@@ -12,6 +12,7 @@ import NotificationSettings, {
   getShownChannelKeys,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/UserSettings/NotificationSettings";
 import UserNotificationSetting from "../../../Models/DatabaseModels/UserNotificationSetting";
+import UserOnCallShiftReminder from "../../../Models/DatabaseModels/UserOnCallShiftReminder";
 import Route from "../../../Types/API/Route";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -75,6 +76,7 @@ describe("user settings > notification settings", () => {
      * ModelAPI.getList, whose calls these tests read as the matrix's own.
      */
     window.localStorage.clear();
+    window.history.replaceState({}, "", "/");
     ConnectedWorkspaces.reset();
     ConnectedWorkspaces.setFetcher(async (): Promise<Array<WorkspaceType>> => {
       return [WorkspaceType.Slack, WorkspaceType.MicrosoftTeams];
@@ -120,6 +122,13 @@ describe("user settings > notification settings", () => {
       .spyOn(ModelAPI, "getList")
       .mockImplementation(
         async (data: Parameters<typeof ModelAPI.getList>[0]): Promise<any> => {
+          if (data.modelType === UserOnCallShiftReminder) {
+            return {
+              data: [],
+              count: 0,
+            };
+          }
+
           const query: Query<UserNotificationSetting> = data.query;
           const eventTypes: Array<string> = (query.eventType as Includes)
             .values as Array<string>;
@@ -296,11 +305,14 @@ describe("user settings > notification settings", () => {
           await screen.findByText("Added as AI agent owner");
         }
       }
-      const eventReads: Array<any> = getList.mock.calls.map(
+      const allReads: Array<any> = getList.mock.calls.map(
         (call: Array<any>): any => {
           return call[0];
         },
       );
+      const eventReads: Array<any> = allReads.filter((call: any): boolean => {
+        return call.modelType === UserNotificationSetting;
+      });
       const queriedTypes: Array<string> = eventReads.flatMap(
         (call: any): Array<string> => {
           return call.query.eventType.values;
@@ -309,7 +321,7 @@ describe("user settings > notification settings", () => {
       expect(queriedTypes.sort()).toEqual(
         Object.values(NotificationSettingEventType).sort(),
       );
-      for (const call of eventReads) {
+      for (const call of allReads) {
         expect(call.query.projectId).toEqual(PROJECT_ID);
         expect(call.query.userId).toEqual(USER_ID);
       }
@@ -417,6 +429,17 @@ describe("user settings > notification settings", () => {
           "You are added as an owner of a Runner, which runs runbook steps and AI code fixes.",
         eventType:
           NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
+      },
+      // #12963: told once each time a Runner goes offline, and once when it is back.
+      {
+        card: "Dashboards & Automation",
+        cardDescription:
+          "Notify me about dashboards, workflows, runbooks and Runners I own.",
+        label: "Runner status changed",
+        description:
+          "A Runner you own goes offline, after five minutes without a heartbeat, and comes back. Sent once each time.",
+        eventType:
+          NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION,
       },
       {
         card: "Monitors",
@@ -1192,6 +1215,7 @@ describe("user settings > notification settings", () => {
         "Every case",
       ]);
       cleanup();
+      window.history.replaceState({}, "", "/");
 
       // A member who chose Low before it was archived keeps it, and sees it.
       openedRow().minimumSecurityCasePriorityId = testPriorityId(

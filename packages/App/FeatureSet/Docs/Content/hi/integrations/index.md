@@ -63,6 +63,7 @@ Jira या Dynamics 365 जैसा दो-तरफ़ा इंटिग्�
 | [Google Workspace](/docs/integrations/google-workspace) | इनबाउंड | Google Workspace साइन-इन, एडमिन बदलाव और Google के अपने डिटेक्शन को सुरक्षा इवेंट में लाता है। |
 | [Cloudflare](/docs/integrations/cloudflare) | इनबाउंड | Cloudflare के फ़ायरवॉल ने जो ब्लॉक किया, चुनौती दी और लॉग किया, उसे आपके ऐप तक पहुँचे अनुरोधों के बगल में सुरक्षा इवेंट में लाता है। |
 | [CrowdSec](/docs/integrations/crowdsec) | इनबाउंड | CrowdSec के अलर्ट को सुरक्षा इवेंट में लाता है, और आपके ब्लॉक किए गए पतों को CrowdSec में बैन करता है। |
+| [NeuVector](/docs/integrations/neuvector) | इनबाउंड | NeuVector के कंटेनर रनटाइम अलर्ट और CVE स्कैन रिपोर्ट को सुरक्षा इवेंट में लाता है, और प्लेबुक से प्रभावित कंटेनरों को क्वारंटीन करता है। |
 
 ### टिकटिंग और IT सर्विस मैनेजमेंट
 

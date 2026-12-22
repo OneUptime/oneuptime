@@ -62,10 +62,13 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentUpgradeModal";
 import {
   AgentKind,
+  CEPH_AGENT_VERSION,
   DATABASE_AGENT_VERSION,
   DOCKER_SWARM_AGENT_VERSION,
   PROXMOX_AGENT_VERSION,
   STORAGE_ARRAY_AGENT_VERSION,
+  VMWARE_AGENT_VERSION,
+  XCP_NG_AGENT_VERSION,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
   getKubernetesAgentChartUpgradeCommand,
@@ -332,8 +335,9 @@ describe("the upgrade dialog", () => {
           return tab.textContent || "";
         }),
     ).toEqual(["Helm 3.14 or later", "Helm 3.13 or earlier"]);
+    // The chart release this OneUptime runs (#13276).
     expect(codeBlocksIn(dialog)).toEqual([
-      getKubernetesAgentChartUpgradeCommand(),
+      getKubernetesAgentChartUpgradeCommand("14.0.14"),
     ]);
     expect(
       within(dialog).getByRole("button", { name: "Copy to clipboard" }),
@@ -348,7 +352,7 @@ describe("the upgrade dialog", () => {
       within(dialog).getByRole("tab", { name: "Helm 3.13 or earlier" }),
     );
     expect(codeBlocksIn(dialog)).toEqual([
-      getKubernetesAgentChartUpgradeFallbackCommand(),
+      getKubernetesAgentChartUpgradeFallbackCommand("14.0.14"),
     ]);
     expect(codeBlocksIn(dialog).join("\n")).not.toMatch(
       /(^|\s)--reuse-values(\s|$)/,
@@ -438,9 +442,13 @@ describe("the upgrade dialog", () => {
     ).toEqual(["Docker CLI", "Docker Compose"]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
 
+    // The AI agent beside it moves to the release this OneUptime runs (#13276).
     expect(codeBlocksIn(dialog)).toEqual([
-      getDockerAgentUpgradeCommand("docker-cli"),
+      getDockerAgentUpgradeCommand("docker-cli", "14.0.14"),
     ]);
+    expect(codeBlocksIn(dialog)[0]).toContain(
+      "docker pull oneuptime/resource-ai-agent:14.0.14\n",
+    );
     expect(within(dialog).getByText("Start the agent again")).toBeVisible();
     const guideLink: HTMLElement = within(dialog).getByRole("link", {
       name: "Open the setup guide",
@@ -450,7 +458,7 @@ describe("the upgrade dialog", () => {
     fireEvent.click(tabs[1]!);
 
     expect(codeBlocksIn(dialog)).toEqual([
-      getDockerAgentUpgradeCommand("docker-compose"),
+      getDockerAgentUpgradeCommand("docker-compose", "14.0.14"),
     ]);
     expect(
       within(dialog).queryByRole("link", { name: "Open the setup guide" }),
@@ -492,14 +500,14 @@ describe("the upgrade dialog", () => {
         }),
     ).toEqual(["Podman CLI", "Podman Compose"]);
     expect(codeBlocksIn(dialog)).toEqual([
-      getPodmanAgentUpgradeCommand("podman-cli"),
+      getPodmanAgentUpgradeCommand("podman-cli", "14.0.14"),
     ]);
 
     fireEvent.click(
       within(dialog).getByRole("tab", { name: "Podman Compose" }),
     );
     expect(codeBlocksIn(dialog)).toEqual([
-      getPodmanAgentUpgradeCommand("podman-compose"),
+      getPodmanAgentUpgradeCommand("podman-compose", "14.0.14"),
     ]);
   });
 
@@ -618,7 +626,8 @@ describe("the upgrade dialog", () => {
         "This Runner runs version 14.0.10. Version 14.0.14 is available.",
       ),
     ).toBeInTheDocument();
-    expect(codeBlocksIn(dialog)).toEqual([getRunnerUpgradeCommand()]);
+    // The image of the release this OneUptime runs (#13062).
+    expect(codeBlocksIn(dialog)).toEqual([getRunnerUpgradeCommand("14.0.14")]);
     expect(
       within(dialog).getByText(
         "Run the docker run command under Setup Instructions on this page. It starts the Runner on the new image with the same ID and key.",
@@ -731,15 +740,16 @@ describe("the hero chip", () => {
  * the release their files pin, so an older one gets the sign, compared with
  * the pin whatever the server's own version is, and the dialog shows that
  * agent's own upgrade, taken from its setup guide. The pin is the collector's
- * release, except Proxmox's and the Storage Array agent's: their files
- * changed on the same collector (#5428; NetApp ONTAP, Dell PowerStore and
- * Dell PowerScale, #11189, #11227, #11233), so they report a release of
- * their own, as the Docker Swarm agent's do - AgentFilesVersion tells an
- * agent on the older files to upgrade.
+ * release for hosts. The agents' files changed on the same collector
+ * (Proxmox's #5428; NetApp ONTAP, Dell PowerStore and Dell PowerScale,
+ * #11189, #11227, #11233; the memory limits of Proxmox's, Ceph's, VMware's,
+ * the Storage Array agent's and XCP-ng's, #12456), so they report a
+ * release of their own, as the Docker Swarm agent's do - AgentFilesVersion
+ * tells an agent on the older files to upgrade.
  */
 describe("the agents that report the collector they pin", () => {
-  // The collector every agent runs since #9828.
-  const COLLECTOR_RELEASE: string = "0.165.0";
+  // The collector every agent runs since #10655 (0.165.0 since #9828).
+  const COLLECTOR_RELEASE: string = "0.166.0";
 
   function outdatedName(pin: string): string {
     return `Agent 0.154.0 is outdated. A newer agent is available: ${pin}. Show how to upgrade.`;
@@ -750,10 +760,10 @@ describe("the agents that report the collector they pin", () => {
   const PINS: Array<[AgentKind, string]> = [
     [AgentKind.HostCollector, COLLECTOR_RELEASE],
     [AgentKind.ProxmoxAgent, PROXMOX_AGENT_VERSION],
-    [AgentKind.CephAgent, COLLECTOR_RELEASE],
-    [AgentKind.VMwareAgent, COLLECTOR_RELEASE],
+    [AgentKind.CephAgent, CEPH_AGENT_VERSION],
+    [AgentKind.VMwareAgent, VMWARE_AGENT_VERSION],
     [AgentKind.StorageArrayAgent, STORAGE_ARRAY_AGENT_VERSION],
-    [AgentKind.XcpNgAgent, COLLECTOR_RELEASE],
+    [AgentKind.XcpNgAgent, XCP_NG_AGENT_VERSION],
   ];
 
   test.each(PINS)(
@@ -773,7 +783,7 @@ describe("the agents that report the collector they pin", () => {
   test.each(PINS)(
     "%s: the pinned release, or a newer one, is drawn exactly as before",
     (kind: AgentKind, pin: string) => {
-      for (const version of [pin, "0.166.0"]) {
+      for (const version of [pin, "0.167.0"]) {
         const { container }: RenderResult = render(
           <AgentVersion kind={kind} version={version} />,
         );
@@ -823,7 +833,7 @@ describe("the agents that report the collector they pin", () => {
     ],
     [
       AgentKind.CephAgent,
-      COLLECTOR_RELEASE,
+      CEPH_AGENT_VERSION,
       "Upgrade the OneUptime Ceph Agent",
       getCephAgentUpgradeCommand(READER_URL),
       getCephAgentDownloadCommand(READER_URL),
@@ -831,7 +841,7 @@ describe("the agents that report the collector they pin", () => {
     ],
     [
       AgentKind.XcpNgAgent,
-      COLLECTOR_RELEASE,
+      XCP_NG_AGENT_VERSION,
       "Upgrade the OneUptime XCP-ng Agent",
       getXcpNgAgentUpgradeCommand(READER_URL),
       getXcpNgAgentDownloadCommand(READER_URL),
@@ -910,7 +920,7 @@ describe("the agents that report the collector they pin", () => {
     );
 
     const chip: HTMLElement = screen.getByRole("button", {
-      name: OUTDATED_COLLECTOR,
+      name: outdatedName(VMWARE_AGENT_VERSION),
     });
     expect(chip).toHaveTextContent("Agent 0.154.0");
     expect(chip.className).toContain("bg-amber-50");
@@ -971,7 +981,9 @@ describe("the agents that report the collector they pin", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: OUTDATED_COLLECTOR }));
+    fireEvent.click(
+      screen.getByRole("button", { name: outdatedName(VMWARE_AGENT_VERSION) }),
+    );
     const dialog: HTMLElement = await screen.findByRole("dialog");
     const codeClasses: () => Array<string> = (): Array<string> => {
       return Array.from(dialog.querySelectorAll("pre code")).map(

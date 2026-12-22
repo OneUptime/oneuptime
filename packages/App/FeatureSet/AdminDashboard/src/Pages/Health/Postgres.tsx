@@ -4,17 +4,25 @@ import EnterprisePluginPage from "../../Enterprise/EnterprisePluginPage";
 import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
 import EnterpriseHealthUpgrade from "./EnterpriseHealthUpgrade";
 import HealthPage from "./HealthPage";
+import PostgresLockWaits from "./PostgresLockWaits";
 import Route from "Common/Types/API/Route";
 import { translationKey } from "Common/Types/Translator";
 import React, { FunctionComponent, ReactElement } from "react";
 
-// PostgreSQL cluster health and its notifications: Enterprise Edition.
+/*
+ * The PostgreSQL page. Its lock waits render on every edition (#12785):
+ * the lock-wait finding sends the admin here on any, to find the query
+ * that holds the lock and end it. PostgreSQL cluster health and its
+ * notifications are an Enterprise Edition feature and come from the
+ * enterprise plugin, or an upsell in its place.
+ */
 const HealthPostgres: FunctionComponent = (): ReactElement => {
   return (
     <HealthPage
       title="PostgreSQL"
       currentRoute={RouteMap[PageMap.HEALTH_POSTGRES] as Route}
     >
+      <PostgresLockWaits />
       <EnterprisePluginPage
         plugin={getAdminDashboardPlugins().HealthPostgres}
         renderUpsell={(): ReactElement => {

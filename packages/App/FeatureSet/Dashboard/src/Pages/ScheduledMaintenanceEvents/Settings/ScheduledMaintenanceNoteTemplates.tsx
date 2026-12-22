@@ -1,5 +1,7 @@
 import ProjectUtil from "Common/UI/Utils/Project";
-import { RouteUtil } from "../../../Utils/RouteMap";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
 import PageComponentProps from "../../PageComponentProps";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -10,7 +12,7 @@ import React, { Fragment, FunctionComponent, ReactElement } from "react";
 
 const ScheduledMaintenanceNoteTemplates: FunctionComponent<
   PageComponentProps
-> = (props: PageComponentProps): ReactElement => {
+> = (): ReactElement => {
   return (
     <Fragment>
       <ModelTable<ScheduledMaintenanceNoteTemplate>
@@ -78,7 +80,16 @@ const ScheduledMaintenanceNoteTemplates: FunctionComponent<
           },
         ]}
         showRefreshButton={true}
-        viewPageRoute={RouteUtil.populateRouteParams(props.pageRoute)}
+        /*
+         * The list's own route, never the page's: this list is also a tab of
+         * a settings page with a route of its own, where View would build
+         * "<that page>/<id>", a URL no route matches, and open a blank page.
+         */
+        viewPageRoute={RouteUtil.populateRouteParams(
+          RouteMap[
+            PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_NOTE_TEMPLATES
+          ] as Route,
+        )}
         filters={[
           {
             field: {

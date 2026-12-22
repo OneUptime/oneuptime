@@ -147,7 +147,7 @@ CrowdSec 警示沒有自己的嚴重程度，因此 OneUptime 依據情境偵測
 
 - 每個封鎖都是一個封鎖決策，像 `cscli decisions add` 那樣建立，情境為 `oneuptime/blocklist`。CrowdSec 把它作為手動決策保存，因此除非你分享手動決策，否則它絕不會與 CrowdSec 的 Central API 分享。OneUptime 只讀取和移除自己的封鎖，絕不動人或 CrowdSec 建立的封鎖。
 - 有結束時間的封鎖會一直持續到恰好那個時間，屆時無論 OneUptime 能否連到 CrowdSec，CrowdSec 都會自行解除它。直到被解除為止的封鎖在 CrowdSec 中是一個 7 天的封鎖，剩餘 3 天或更少時會續期，因此 OneUptime 不再維持的封鎖會在一週內結束。
-- **解除** 會在下一輪處理時、1 分鐘內移除該封鎖。在 CrowdSec 中透過 `cscli decisions delete` 或清空（flush）移除的封鎖，只要封鎖仍然有效，就會在下一輪處理時重新建立。
+- **解除** 會在 1 分鐘內移除該封鎖。在 CrowdSec 中透過 `cscli decisions delete` 或清空（flush）移除的封鎖，只要封鎖仍然有效，就會在幾分鐘內重新建立。
 - 位於 CrowdSec 某個允許清單中的位址或範圍絕不會被封鎖：封鎖會顯示它在那裡未生效，並指明該允許清單；已建立的封鎖會在允許清單包含該位址後被移除。
 - 你專案自己的位址，例如你的 **受信任的代理伺服器**、負載平衡器和邊緣網路，在任何地方都不會被封鎖，包括 CrowdSec。當 CrowdSec 自己封鎖了其中一個時，OneUptime 會告訴你（見 [當 CrowdSec 封鎖你自己的某個位址時](#當-crowdsec-封鎖你自己的某個位址時)）。
 - 網域、URL 或檔案不會傳送給 CrowdSec。

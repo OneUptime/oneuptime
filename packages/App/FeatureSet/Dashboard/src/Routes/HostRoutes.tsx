@@ -13,6 +13,7 @@ import HostArchived from "../Pages/Host/Archived";
 import HostDocumentation from "../Pages/Host/Documentation";
 import HostCollectorConfigs from "../Pages/Host/CollectorConfigs";
 import HostCollectorConfigView from "../Pages/Host/CollectorConfigView";
+import HostCredentialProfiles from "../Pages/Host/CredentialProfiles";
 import HostSettingsOwnerRules from "../Pages/Host/Settings/OwnerRules";
 import HostSettingsLabelRules from "../Pages/Host/Settings/LabelRules";
 import HostRulesAuditLogs from "../Pages/Host/Settings/RulesAuditLogs";
@@ -137,6 +138,15 @@ const HostRoutes: FunctionComponent<ComponentProps> = (
             <HostCollectorConfigView
               {...props}
               pageRoute={RouteMap[PageMap.HOST_COLLECTOR_CONFIG_VIEW] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={HostRoutePath[PageMap.HOST_CREDENTIAL_PROFILES] || ""}
+          element={
+            <HostCredentialProfiles
+              {...props}
+              pageRoute={RouteMap[PageMap.HOST_CREDENTIAL_PROFILES] as Route}
             />
           }
         />

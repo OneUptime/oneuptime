@@ -24,6 +24,10 @@ import { atContainerWidth } from "../EventView/EventHeaderLayout";
  * rows follow the header's own width. From this width the label and the
  * report button share the top row; below it the button moves to the bottom
  * row, after Show more.
+ *
+ * The classes the band takes there are put together (atContainerWidth), so
+ * the stylesheet is built with each (Common/UI/esbuild-tailwind.js):
+ * tailwind-runtime-classes: [@container(min-width:36rem)]:{w-auto,flex-1,order-none,-mt-0.5,flex-row,items-center,justify-between,gap-4,self-auto}
  */
 export const AI_HEADER_WIDE_WIDTH_REM: number = 36;
 

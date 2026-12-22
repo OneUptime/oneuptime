@@ -1,0 +1,47 @@
+{{!--
+  A Runner went offline, or is back (#12963; Workers
+  Runner:UpdateLiveStatus). Sent to the Runner's owners - the project's
+  owners when it has none - under their "Runner status changed"
+  notification setting: once when it has not heartbeated for five minutes
+  of the time the product was receiving, and once when it is back, however
+  often it drops out and comes back in between. The words are made by
+  Common/Server/Utils/Runner/RunnerConnectionNotification: every value is a
+  plain value, escaped where it is shown, but lastHeartbeat, the date as
+  OneUptimeDate writes it in HTML, in the reader's time zones. The sentence
+  that says what to check names the product as the installation goes by
+  ((brandName)).
+--}}
+{{> Start this}}
+
+
+{{> Logo this}}
+{{> EmailTitle title=title}}
+
+{{> InfoBlock plainInfo=summary }}
+
+{{> InfoBlock info="Here are the details: "}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Runner Name:" plainText=runnerName }}
+{{> DetailBoxField title="Runner Description:" plainText=runnerDescription }}
+{{> DetailBoxField title="Runner Status:" plainText=runnerStatus }}
+{{> DetailBoxField title="Last Heartbeat:" text=lastHeartbeat }}
+{{> DetailBoxField title="Project:" plainText=projectName }}
+{{> DetailBoxEnd this }}
+
+{{#if isOffline}}
+{{> InfoBlock plainInfo=(concat "Check that the Runner's container is running and can reach " (brandName) ", and read its log. The Runner's page says when it last heartbeated.") }}
+{{/if}}
+
+{{> ButtonBlock buttonUrl=viewRunnerLink buttonText="View Runner"}}
+
+{{> LinkBlock linkUrl=viewRunnerLink linkLabel="You can also copy and paste this link:"}}
+
+{{> InfoBlock info="You are told once when this Runner goes offline, and once when it is back."}}
+
+{{> OwnerInfo this }}
+{{> UnsubscribeOwnerEmail this }}
+
+{{> Footer this }}
+
+{{> End this}}

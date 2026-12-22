@@ -1005,30 +1005,28 @@ test.describe("the dashboard inside OneUptime", () => {
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
 
-    // The time range picker, in view mode: its button reads Persian (#5287).
+    // The time range picker, in view mode: its button and inline dropdown read Persian (#5287).
     await openApp(page, "wall", "۱ روز گذشته", "?lang=fa");
 
+    const rangeTrigger: Locator = rangeButton(page, "۱ روز گذشته");
     const rail: Locator = await openRangePicker(page, "۱ روز گذشته");
-    const preview: Locator = rail.locator("xpath=following-sibling::*[1]");
-    // In one frame: the picker has only just opened.
-    const [railBox, previewBox] = (await boxesInOneFrame([rail, preview])) as [
-      FrameBox,
-      FrameBox,
-    ];
+    const dropdown: Locator = page.getByTestId("dashboard-time-range-dropdown");
 
-    // Right to left: the rail on the right, the preview on its left...
-    expect(railBox.x).toBeGreaterThanOrEqual(previewBox.x + previewBox.width);
-    // ...and the rule between them, on the preview's right edge.
-    expect(
-      await preview.evaluate((element: HTMLElement): string => {
-        return window.getComputedStyle(element).borderRightWidth;
-      }),
-    ).toBe("1px");
-    expect(
-      await preview.evaluate((element: HTMLElement): string => {
-        return window.getComputedStyle(element).borderLeftWidth;
-      }),
-    ).toBe("0px");
+    await expect(rail.getByRole("radio").first()).toHaveText(
+      "پیش‌فرض (۱ روز گذشته)",
+    );
+
+    const [triggerBox, dropdownBox] = (await boxesInOneFrame([
+      rangeTrigger,
+      dropdown,
+    ])) as [FrameBox, FrameBox];
+
+    // Right to left: opens under its trigger, aligned inside the viewport.
+    expect(dropdownBox.y).toBeGreaterThanOrEqual(
+      triggerBox.y + triggerBox.height - 1,
+    );
+    expect(dropdownBox.x).toBeGreaterThanOrEqual(0);
+    expect(dropdownBox.x + dropdownBox.width).toBeLessThanOrEqual(1280);
   });
 });
 

@@ -64,7 +64,7 @@ export OTEL_EXPORTER_OTLP_HEADERS="x-oneuptime-token=YOUR_INGESTION_TOKEN"
 
 ### 检查数据是否到达
 
-打开 **指标** 并查找 `claude_code.token.usage`，然后打开 **产品 → AI / LLM** 并进入 **用量** ：你的成本会显示在你的邮箱下，并标注 **来自用量指标** 。
+打开 **指标** 并查找 `claude_code.token.usage`，然后打开 **产品 → LLM 可观测性** 并进入 **用量** ：你的成本会显示在你的邮箱下，并标注 **来自用量指标** 。
 :::
 
 若要把指标和事件发送到不同的地方，请改为设置 `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` 和 `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`，并使用完整路径（`https://oneuptime.com/otlp/v1/metrics`、`https://oneuptime.com/otlp/v1/logs`）。
@@ -137,7 +137,7 @@ export OTEL_RESOURCE_ATTRIBUTES="user.email=jdoe@example.com,team.id=platform"
 
 ## OneUptime 显示什么
 
-在 **产品 → AI / LLM → 用量** 中，`claude_code.cost.usage` 为 **员工** 、 **团队** 和 **模型** 表提供数据，`claude_code.token.usage` 为 token 总数提供数据。你看到的内容由两条规则决定：
+在 **产品 → LLM 可观测性 → 用量** 中，`claude_code.cost.usage` 为 **员工** 、 **团队** 和 **模型** 表提供数据，`claude_code.token.usage` 为 token 总数提供数据。你看到的内容由两条规则决定：
 
 - **Claude Code 与你的应用一起计数。** 它的指标归在它自己的服务下，因此它的支出会加到你的应用发送到同一个项目的 AI 调用上。如果你开启它的追踪（测试版），请为所有人开启：从那时起，Claude Code 只按其追踪计数，只计一次。请参阅 [每个服务按其发送的数据计数](/docs/telemetry/ai-llm-observability#每个服务按其发送的数据计数)。
 - **来自指标的行不指明任何调用。** 它会在名称下方注明 **来自用量指标** ，其调用单元格显示 `—`， **提供商** 表会把它归入 **未归属** ：这些指标不指明提供商。

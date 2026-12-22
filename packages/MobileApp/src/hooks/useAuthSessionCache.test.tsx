@@ -194,7 +194,7 @@ describe("signing out", () => {
 });
 
 describe("the session ending on its own", () => {
-  test("the auth-failure handler empties the cache too", async () => {
+  test("the auth-failure handler empties the cache, SSO tokens, and denials too", async () => {
     seedPreviousSession();
 
     await renderAuthProvider();
@@ -208,5 +208,6 @@ describe("the session ending on its own", () => {
 
     expect(cachedEntryCount()).toBe(0);
     expect(currentAuth().isAuthenticated).toBe(false);
+    expect(clearAllSsoTokens).toHaveBeenCalled();
   });
 });

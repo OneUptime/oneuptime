@@ -1,0 +1,214 @@
+<%#
+  A serverless function's overview page in the Dashboard: process-order-webhook
+  receiving data on AWS Lambda (us-east-1, nodejs 20), with 4 golden metric
+  tiles (Invocations, Error rate, p95 duration, Instances), Invocations + Errors
+  and p95 duration trend charts, and a compact Details strip.
+-%>
+<%
+  const specChips = [
+    { label: 'aws_lambda', tone: 'bg-indigo-50 font-mono text-indigo-700 ring-indigo-200' },
+    { label: 'us-east-1', tone: 'bg-gray-100 font-mono text-gray-700 ring-gray-200' },
+    { label: 'nodejs 20', tone: 'bg-gray-100 font-mono text-gray-700 ring-gray-200' },
+  ];
+
+  const goldenTiles = [
+    {
+      label: 'Invocations',
+      value: '42.8K',
+      valueTone: 'text-gray-950',
+      sub: 'selected range',
+      iconTile: 'bg-blue-50 text-blue-600 ring-blue-200',
+      icon: 'M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z',
+      barWidth: '',
+      barColor: '',
+    },
+    {
+      label: 'Error rate',
+      value: '1.4%',
+      valueTone: 'text-rose-700',
+      sub: '598 errored',
+      iconTile: 'bg-rose-50 text-rose-600 ring-rose-200',
+      icon: 'M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z',
+      barWidth: 'w-[18%]',
+      barColor: 'bg-rose-500',
+    },
+    {
+      label: 'p95 duration',
+      value: '208 ms',
+      valueTone: 'text-gray-950',
+      sub: 'selected range',
+      iconTile: 'bg-violet-50 text-violet-600 ring-violet-200',
+      icon: 'M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z',
+      barWidth: '',
+      barColor: '',
+    },
+    {
+      label: 'Instances',
+      value: '19',
+      valueTone: 'text-gray-950',
+      sub: 'active',
+      iconTile: 'bg-amber-50 text-amber-600 ring-amber-200',
+      icon: 'M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9',
+      barWidth: '',
+      barColor: '',
+    },
+  ];
+
+  const details = [
+    { label: 'Function Version', value: '$LATEST (v42)' },
+    { label: 'Cloud Account', value: '842109481102' },
+    { label: 'Runtime', value: 'nodejs 20.x' },
+    { label: 'Memory', value: '512 MB' },
+  ];
+-%>
+<div role="img" aria-label="OneUptime Serverless function overview for process-order-webhook on aws_lambda in us-east-1 running nodejs 20: Receiving data, last seen 4 seconds ago. Four golden metric tiles show 42.8K invocations, 1.4% error rate (598 errored), 208 ms p95 duration, and 19 active instances. Below are trend charts for Invocations with error spikes and p95 duration peaking at 208 ms, followed by function details including version $LATEST (v42), cloud account 842109481102, nodejs 20.x runtime, and 512 MB memory.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Serverless <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="font-medium text-gray-700">process-order-webhook</span></div>
+
+      <!-- ResourceHeroLayout card -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-gradient-to-r from-indigo-50 via-white to-white p-4 shadow-sm">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex min-w-0 items-start gap-3">
+            <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-200">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" /></svg>
+            </span>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="text-[16px] font-semibold tracking-tight text-gray-950">process-order-webhook</p>
+                <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Receiving data</span>
+              </div>
+              <p class="mt-0.5 truncate font-mono text-[10.5px] text-gray-500">faas.name: acme-prod-process-order-webhook <span class="font-sans text-gray-400">· Last seen 4 seconds ago</span></p>
+            </div>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-600 shadow-sm">
+              <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+              Auto-refresh: 30s
+            </span>
+            <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-600 shadow-sm">
+              <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+              Past 1 hour
+            </span>
+          </div>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2.5">
+          <% specChips.forEach(function (chip) { -%>
+          <span class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] ring-1 ring-inset <%= chip.tone %>"><%= chip.label %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 4 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-4 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white px-3.5 py-3 shadow-sm">
+          <div class="flex items-center justify-between gap-2">
+            <p class="truncate text-[10.5px] font-medium text-gray-600"><%= tile.label %></p>
+            <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md ring-1 ring-inset <%= tile.iconTile %>">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tile.icon %>" /></svg>
+            </span>
+          </div>
+          <p class="mt-1.5 text-[21px] font-semibold leading-tight tabular-nums <%= tile.valueTone %>"><%= tile.value %></p>
+          <p class="mt-0.5 truncate text-[10.5px] text-gray-500"><%= tile.sub %></p>
+          <% if (tile.barWidth) { -%>
+          <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.barWidth %> <%= tile.barColor %>"></div>
+          </div>
+          <% } -%>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- 2 Trend Charts -->
+      <div class="mt-3 grid grid-cols-2 gap-3">
+        <!-- Invocations + Errors -->
+        <div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+          <div class="flex items-baseline justify-between gap-2">
+            <div>
+              <p class="text-[13px] font-semibold text-gray-950">Invocations</p>
+              <p class="mt-0.5 text-[10.5px] text-gray-500">42.8K total · 598 errors</p>
+            </div>
+            <div class="flex items-center gap-3 text-[10px] text-gray-500">
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-indigo-500"></span>Invocations</span>
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-rose-500"></span>Errors</span>
+            </div>
+          </div>
+          <svg class="mt-3 h-[126px] w-full" viewBox="0 0 360 120" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="mock-serverless-inv" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#6366f1" stop-opacity="0.22" />
+                <stop offset="100%" stop-color="#6366f1" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="mock-serverless-err" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.25" />
+                <stop offset="100%" stop-color="#f43f5e" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="24" x2="360" y2="24" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="56" x2="360" y2="56" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="88" x2="360" y2="88" stroke="#f3f4f6" stroke-width="1" />
+            <!-- Invocations area & line -->
+            <path d="M0,74 L30,68 L60,62 L90,66 L120,52 L150,46 L180,40 L210,48 L240,32 L270,26 L300,34 L330,28 L360,30 L360,116 L0,116 Z" fill="url(#mock-serverless-inv)" />
+            <polyline fill="none" stroke="#6366f1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,74 30,68 60,62 90,66 120,52 150,46 180,40 210,48 240,32 270,26 300,34 330,28 360,30" />
+            <!-- Error spikes -->
+            <path d="M0,114 L30,114 L60,113 L90,114 L120,112 L150,113 L180,104 L210,112 L240,94 L270,84 L300,106 L330,112 L360,113 L360,116 L0,116 Z" fill="url(#mock-serverless-err)" />
+            <polyline fill="none" stroke="#f43f5e" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,114 30,114 60,113 90,114 120,112 150,113 180,104 210,112 240,94 270,84 300,106 330,112 360,113" />
+          </svg>
+          <div class="mt-1.5 flex justify-between font-mono text-[9.5px] text-gray-400">
+            <span>12:00</span><span>12:15</span><span>12:30</span><span>12:45</span><span>13:00</span>
+          </div>
+        </div>
+
+        <!-- p95 duration -->
+        <div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+          <div class="flex items-baseline justify-between gap-2">
+            <div>
+              <p class="text-[13px] font-semibold text-gray-950">p95 duration</p>
+              <p class="mt-0.5 text-[10.5px] text-gray-500">Execution time per invocation</p>
+            </div>
+            <span class="rounded-full bg-violet-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-violet-700 ring-1 ring-inset ring-violet-200">Peak 208 ms</span>
+          </div>
+          <div class="relative mt-3">
+            <div class="pointer-events-none absolute inset-x-0 top-[14%] flex justify-end pr-1 font-mono text-[9px] text-gray-400">250 ms</div>
+            <div class="pointer-events-none absolute inset-x-0 top-[53%] flex justify-end pr-1 font-mono text-[9px] text-gray-400">150 ms</div>
+            <svg class="h-[126px] w-full" viewBox="0 0 360 120" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="mock-serverless-dur" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.18" />
+                  <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              <line x1="0" y1="24" x2="360" y2="24" stroke="#e5e7eb" stroke-dasharray="3 3" stroke-width="1" />
+              <line x1="0" y1="68" x2="360" y2="68" stroke="#e5e7eb" stroke-dasharray="3 3" stroke-width="1" />
+              <line x1="0" y1="106" x2="360" y2="106" stroke="#f3f4f6" stroke-width="1" />
+              <path d="M0,78 L30,74 L60,76 L90,70 L120,72 L150,66 L180,60 L210,64 L240,46 L270,36 L300,52 L330,62 L360,58 L360,116 L0,116 Z" fill="url(#mock-serverless-dur)" />
+              <polyline fill="none" stroke="#8b5cf6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,78 30,74 60,76 90,70 120,72 150,66 180,60 210,64 240,46 270,36 300,52 330,62 360,58" />
+            </svg>
+            <span class="absolute left-[75%] top-[30%] h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-violet-600 shadow-sm"></span>
+          </div>
+          <div class="mt-1.5 flex justify-between font-mono text-[9.5px] text-gray-400">
+            <span>12:00</span><span>12:15</span><span>12:30</span><span>12:45</span><span>13:00</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact Details strip -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+        <div class="border-b border-gray-100 px-4 py-2">
+          <p class="text-[12px] font-semibold text-gray-950">Details</p>
+        </div>
+        <div class="grid grid-cols-4 divide-x divide-gray-100">
+          <% details.forEach(function (d) { -%>
+          <div class="px-4 py-2.5">
+            <p class="text-[10px] text-gray-500"><%= d.label %></p>
+            <p class="mt-0.5 truncate font-mono text-[11.5px] font-semibold text-gray-900"><%= d.value %></p>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

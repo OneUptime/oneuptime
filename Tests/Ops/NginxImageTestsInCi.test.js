@@ -13,19 +13,20 @@
  * listens and their IPv6 twins, nginx -t on the result - was checked by
  * nobody (#8286).
  *
- * The image job of test.nginx.yaml builds the ingress image's own base stage
- * (packages/Nginx/Dockerfile.tpl, --target base: the nginx, njs, bash,
- * openssl and Node.js the image ships), so there is no second nginx tag to
+ * The image job of test.nginx.yaml builds the ingress image's test stage
+ * (packages/Nginx/Dockerfile.tpl, --target test: the image's own base stage,
+ * with the nginx, njs, bash and openssl the image ships, and Node.js, which
+ * it does not ship, added for the tests), so there is no second nginx tag to
  * keep in step, and runs every Nginx test in it with RUN_NGINX_IMAGE_TESTS=1,
- * as root, the checkout mounted whole (the tests read Home, App and Common)
- * and read-only. This suite holds
+ * as root, the checkout mounted whole (the tests read Home, App, Common and
+ * the Rust sidecar) and read-only. This suite holds
  *
  *   - the job to that, in that order, with the Docker Hub mirror before its
  *     first pull, the public.ecr.aws base image warmed, the build retried and
  *     every step under a timeout;
- *   - the Dockerfile.tpl to having a base stage that holds no gomplate
- *     template, so building the .tpl as it is builds what the release renders,
- *     and that the image that ships is built FROM;
+ *   - the Dockerfile.tpl to having a base stage that the image that ships is
+ *     built FROM, and a test stage FROM it, which hold no gomplate template,
+ *     so building the .tpl as it is builds what the release renders;
  *   - every Nginx test that reads RUN_NGINX_IMAGE_TESTS to being one npm run
  *     test runs, and to saying, when it skips, how to run it.
  */
@@ -140,12 +141,12 @@ describe("the Nginx Test workflow's image job", () => {
     );
   });
 
-  test("builds the ingress image's own base stage, from its Dockerfile, with no sudo", () => {
+  test("builds the ingress image's test stage, from its Dockerfile, with no sudo", () => {
     const build = stepCommand(steps[BUILD]);
 
     expect(build).toMatch(/^docker build /);
     expect(build).toContain(`-f ./${DOCKERFILE}`);
-    expect(build).toContain("--target base");
+    expect(build).toContain("--target test");
     expect(build.trim().endsWith(" .")).toBe(true);
     expect(builtTag()).not.toBeNull();
   });
@@ -174,11 +175,14 @@ describe("the Nginx Test workflow's image job", () => {
   });
 });
 
-describe("the ingress Dockerfile the job builds its base stage of", () => {
+describe("the ingress Dockerfile the job builds its test stage of", () => {
   const dockerfile = read(DOCKERFILE);
   const stages = stagesOf(dockerfile);
   const baseIndex = stages.findIndex((stage) => {
     return stage.name === "base";
+  });
+  const testIndex = stages.findIndex((stage) => {
+    return stage.name === "test";
   });
 
   test("has a base stage, FROM nginx, that the image that ships is built FROM", () => {
@@ -190,22 +194,39 @@ describe("the ingress Dockerfile the job builds its base stage of", () => {
     expect(stages[stages.length - 1].name).toBeNull();
   });
 
-  test("holds no gomplate template up to its base stage, so the .tpl as it is builds what the release renders", () => {
-    const upToBase = dockerfile.split(/^FROM base AS build$/m)[0];
-
-    expect(upToBase).toContain(" AS base");
-    expect(upToBase).not.toMatch(/\{\{|\}\}/);
+  test("has a test stage FROM that base, which the image that ships is not built from", () => {
+    expect(testIndex).toBeGreaterThan(baseIndex);
+    expect(stages[testIndex].from).toBe("base");
+    expect(testIndex).toBeLessThan(stages.length - 1);
   });
 
-  test("installs in its base stage what the image-only tests run: bash, openssl and Node.js", () => {
-    const base = stages[baseIndex].lines.join("\n");
+  test("holds no gomplate template up to its test stage, so the .tpl as it is builds what the release renders", () => {
+    const upToTest = dockerfile.split(/^FROM base$/m)[0];
+
+    expect(upToTest).toContain(" AS base");
+    expect(upToTest).toContain("FROM base AS test");
+    expect(upToTest).not.toMatch(/\{\{|\}\}/);
+  });
+
+  test("installs what the image-only tests run: bash and openssl in its base stage, and Node.js in its test stage", () => {
+    // Each stage's instructions, without its comments.
+    const instructionsOf = (stage) => {
+      return stage.lines
+        .filter((line) => {
+          return !/^\s*#/.test(line);
+        })
+        .join("\n");
+    };
+    const base = instructionsOf(stages[baseIndex]);
+    const testStage = instructionsOf(stages[testIndex]);
 
     expect(base).toMatch(/apk add --no-cache [^\n]*\bbash\b/);
     expect(base).toMatch(/apk add --no-cache [^\n]*\bopenssl\b/);
-    expect(base).toContain(
+    expect(base).not.toMatch(/\bnode\b|\bnpm\b/);
+    expect(testStage).toContain(
       "COPY --from=node26 /usr/local/bin/node /usr/local/bin/node",
     );
-    expect(base).toContain("/usr/local/bin/npm");
+    expect(testStage).toContain("/usr/local/bin/npm");
   });
 });
 

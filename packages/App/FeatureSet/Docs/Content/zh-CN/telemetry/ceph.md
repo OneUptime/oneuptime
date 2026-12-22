@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `CEPH_CLUSTER_NAME` | 否 | 集群在 OneUptime 中的名称，作为 `ceph.cluster.name` 资源属性打到每个指标上。请保持不变：之后更改它会注册另一个集群。默认为 `ceph`。 |
 | `CEPH_MGR_ENDPOINTS` | 是 | 每个 mgr 守护进程，写成放在方括号中、以逗号分隔的 `host:port` 列表，例如 `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`。安装脚本会为你加上方括号。 |
 | `CEPH_AGENT_CONTAINER_NAME` | 否 | Collector 的容器名称。默认为 `oneuptime-ceph-agent`。同一台机器上第二个集群的代理需要自己的容器名称：参见 [监控多个集群](#监控多个集群)。除非你自行设置，否则安装脚本会按新代理的文件夹为其容器命名，并在你再次运行脚本时保留这些名称。 |
@@ -263,7 +263,7 @@ docker compose down
 
 ## AI 代理
 
-代理的 `docker-compose.yml` 还会运行 **Ceph AI 代理**，即 `oneuptime-ceph-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`）。当 OneUptime AI 调查此集群上的事件或警报时，它通过该代理运行只读的 `ceph` 命令——`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`——并且仅在你允许时应用修复，例如把 OSD 重新标记为 in 或清除 `noout`。它和 Collector 一样，注册为名为 `CEPH_CLUSTER_NAME` 的集群，并显示在 OneUptime 中该集群的 **人工智能 → AI 代理** 页面上。
+代理的 `docker-compose.yml` 还会运行 **Ceph AI 代理**，即 `oneuptime-ceph-ai-agent`（镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。当 OneUptime AI 调查此集群上的事件或警报时，它通过该代理运行只读的 `ceph` 命令——`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`——并且仅在你允许时应用修复，例如把 OSD 重新标记为 in 或清除 `noout`。它和 Collector 一样，注册为名为 `CEPH_CLUSTER_NAME` 的集群，并显示在 OneUptime 中该集群的 **人工智能 → AI 代理** 页面上。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查该集群上的事件和警报，集群的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - **它自己的 Ceph 客户端就是硬性边界。** 它以 `client.oneuptime-ai` 身份连接，使用集群的最小 `ceph.conf` 和该客户端的密钥环，二者放在 `docker-compose.yml` 旁边的 `ceph/` 文件夹中（以只读方式挂载到 `/etc/ceph`）。只有读取 caps 时，它运行的任何命令都无法更改集群。全新安装时，`install.sh` 会提议创建该客户端；再次运行时绝不会创建。切勿把 admin 密钥环放进该文件夹。

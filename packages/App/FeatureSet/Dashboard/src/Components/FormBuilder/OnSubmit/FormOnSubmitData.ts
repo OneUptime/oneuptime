@@ -10,6 +10,7 @@ import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import Team from "Common/Models/DatabaseModels/Team";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
+import Workflow from "Common/Models/DatabaseModels/Workflow";
 import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -337,6 +338,11 @@ const HELD_RECORD_READS: Record<
           member.user?.name?.toString() || member.user?.email?.toString() || "",
       };
     },
+  },
+  [FormTargetSettingReferenceModel.Workflow]: {
+    modelType: Workflow,
+    select: { _id: true, name: true } as never,
+    toRecord: toNamedRecord,
   },
 };
 

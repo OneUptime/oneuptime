@@ -167,7 +167,7 @@ At skrive den kræver tilladelse til at redigere advarslen, ud over tilladelsen 
 Advarslens side **Tilstandstidslinje** er en optegnelse over hver tilstand, den har været i. Dens kort tegner dem som en tidslinje: et bånd med hver tilstand så lang, som den varede, og under det hvert skift med det nyeste først. **Tabel** i kortets overskrift viser dem i stedet som rækker, med **Advarselsstatus**, **Begynder den**, **Slutter den** og **Varighed**.
 
 - **Vis årsag** viser den grundårsag, der blev registreret med det skift.
-- **Vis logge** viser, hvad OneUptime registrerede, da advarslen skiftede, for eksempel den monitorkontrol, der forårsagede det.
+- **Vis logge** viser, hvad OneUptime registrerede, da advarslen skiftede, for eksempel den monitorkontrol, der forårsagede det. Når ændringen er mere end 90 dage gammel, viser den kun kontrollens resumé, medmindre en selvhostet server beholder kontroller i deres helhed længere: se [Dataopbevaring](/docs/telemetry/data-retention).
 
 Rækker kan tilføjes og slettes, men ikke redigeres, og en advarsel beholder altid mindst én. Sletter du den seneste række, sættes advarslen tilbage i tilstanden fra rækken før den.
 

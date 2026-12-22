@@ -39,6 +39,7 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import ArchiveResourceCard from "../../../Components/TelemetryResource/ArchiveResourceCard";
 import DeviceHealthOidsFormField from "../../../Components/NetworkDevice/DeviceHealthOidsFormField";
 import SnmpTableEditor from "../../../Components/NetworkDevice/SnmpTableEditor";
+import { RoleNameWithIcon } from "../../../Components/NetworkDevice/RoleIcon";
 import { SnmpTableDefinition } from "Common/Types/Monitor/SnmpMonitor/SnmpTable";
 import SnmpTableListUtil, {
   MAX_DEVICE_SPECIFIC_TABLES,
@@ -672,6 +673,7 @@ const NetworkDeviceSettings: FunctionComponent<
               field: {
                 networkDeviceRole: {
                   name: true,
+                  topologyIcon: true,
                 },
               },
               title: DEVICE_ROLE_FIELD_TITLE,
@@ -684,10 +686,12 @@ const NetworkDeviceSettings: FunctionComponent<
                     </span>
                   );
                 }
+                // With the icon the map draws the role with (#12555).
                 return (
-                  <span className="text-sm text-gray-900">
-                    {item.networkDeviceRole.name}
-                  </span>
+                  <RoleNameWithIcon
+                    name={item.networkDeviceRole.name}
+                    icon={item.networkDeviceRole.topologyIcon}
+                  />
                 );
               },
             },

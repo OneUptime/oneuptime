@@ -511,6 +511,9 @@ const RECOVERY_KEYS: Array<string> = [
  */
 const SAVE_CODE_KEYS: Array<string> = [
   "login.backupCodes.continue",
+  "login.backupCodes.copied",
+  "login.backupCodes.copy",
+  "login.backupCodes.copyFailed",
   "login.backupCodes.download",
   "login.backupCodes.fileHeading",
   "login.backupCodes.fileInstruction",
@@ -1064,16 +1067,17 @@ describe("the recovery link is offered to everyone, not only to accounts that ha
      */
     expect(loginSource).toContain("setIsUsingBackupCode(false)");
     expect(loginSource).toMatch(
-      /\(selectedTotpAuth \|\| selectedWebAuthn \|\| isUsingBackupCode\) \?/,
+      /\(isUsingBackupCode \|\| \(totpAuthList\.length \+ webAuthnList\.length > 1 && \(selectedTotpAuth \|\| selectedWebAuthn\)\)\) \?/,
     );
 
     /*
      * The clear and the two selections happen together, in the one handler.
      * Clearing only the selections leaves `isUsingBackupCode` true, the picker
-     * hidden, and the recovery screen still on screen.
+     * hidden, and the recovery screen still on screen. For a single TOTP-only
+     * account (#11933), going back returns straight to its authenticator input.
      */
     expect(loginSource).toMatch(
-      /setSelectedTotpAuth\(undefined\); setSelectedWebAuthn\(undefined\); setIsUsingBackupCode\(false\);/,
+      /setSelectedTotpAuth\(\s*isSingleTotpOnly \? totpAuthList\[0\] : undefined,?\s*\); setSelectedWebAuthn\(undefined\); setIsUsingBackupCode\(false\);/,
     );
   });
 });

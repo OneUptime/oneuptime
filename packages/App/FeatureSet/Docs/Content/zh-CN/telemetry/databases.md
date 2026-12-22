@@ -178,7 +178,7 @@ OneUptime 读取 Pod 元数据、标签、镜像、声明的端口，以及容�
 
 每 5 分钟，每个已连接的 Docker 或 Podman 主机上的容器会以同样的方式按镜像分类，然后按其名称以及 Compose、Swarm 和 Testcontainers 标签分组和过滤，从不按它们运行的命令（见下文）。同一个 Compose 服务（按 Compose 的项目和服务标签）或同一个 Swarm 服务的容器是一个有多个成员的数据库，其工作负载就是该服务（`Compose service/<project>-<service>`、`Swarm service/<service>`）。其他任何容器都以其确切名称（`Container/<name>`）成为单独的数据库，因此 `redis-6379` 和 `redis-6380` 仍是两个。Testcontainers、`docker compose run` 一次性运行、kubelet 在 Docker 节点上运行的容器（Kubernetes 发现会把它们作为 Pod 找到）以及运行不到 10 分钟的容器，永远不会成为数据库。容器的年龄就是它的运行时间，因此已经运行了这么久的容器会在安装代理后的第一次运行中成为数据库。**实例** 统计正在运行的容器，每个容器的页面都会链接回它的数据库（**Open database**）。以同一名称注册了两次的主机只读取一次，使用最近看到的那次注册。
 
-一旦代理的 `otel-collector-config.yaml` 复制了这些标签（`container_labels_to_metric_labels`），代理就会随每个容器的指标一起发送它们。旧版 Docker 或 Podman 代理不会这样做：请更新它，否则每个容器都会成为单独的数据库，包括 Testcontainers 运行和一次性运行。
+一旦代理的 `otel-collector-config.yaml` 复制了这些标签（`container_labels_to_resource_attributes`），代理就会随每个容器的指标一起发送它们。旧版 Docker 或 Podman 代理不会这样做：请更新它，否则每个容器都会成为单独的数据库，包括 Testcontainers 运行和一次性运行。
 
 与 Kubernetes 不同，容器的命令行从不读取（代理不会发送它，因为其中可能含有密钥），因此用数据库镜像长期运行的客户端或调试容器（`sleep infinity`、`psql` 或 `redis-cli` 循环）在运行 10 分钟后就会成为数据库。归档它即可将其移除：由人员归档的数据库会保持归档状态。如果不管它，它会在容器停止 7 天后被 [自动归档](#生命周期归档和保留)。
 
@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime 实例 URL（例如 `https://oneuptime.com` 或你的自托管主机） |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥 |
 | `DATABASE_SYSTEM` | 是 | 引擎，标记为 `db.system.name`：`postgresql`、`mysql`、`mariadb`、`redis`、`valkey`、`keydb`、`dragonfly`、`mongodb`、`microsoft.sql_server`、`oracle.db`、`elasticsearch`、`opensearch` 或 `memcached`。`install.sh` 接受常见写法并下载对应的配置 |
 | `DATABASE_ENDPOINT` | 是 | 代理连接的 `host:port`。代理运行在数据库所在机器上时，使用 `host.docker.internal:<port>`（如果被拒绝，见 [故障排除](#故障排查)）。对于 Elasticsearch / OpenSearch 是一个 URL：`http://host:9200`，TLS 用 `https://` |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | 单独的 `DATABASE_ENDPOINT` 主机部分；SQL Server 接收器分别接收主机和端口。由 `install.sh` 写入 |
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI 代理
 
-Database Agent 的 `docker-compose.yml` 还会运行 **数据库 AI 代理**，即 `oneuptime-database-ai-agent` 服务（镜像 `oneuptime/resource-ai-agent:release`）。当 OneUptime AI 调查此数据库上的事件或警报时，它会向代理请求诊断信息（`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`），并且仅在你允许时应用修复：取消一个正在运行的查询或结束一个会话。`db` 不是 SQL：每条命令都是固定目录中的一个操作，由代理通过引擎自己的驱动程序在只读会话中运行，每条语句都有时间限制。OneUptime AI 从不编写 SQL、Redis 命令或 MongoDB shell 代码，返回的查询文本中每个字面量都会被替换为 `?`。
+Database Agent 的 `docker-compose.yml` 还会运行 **数据库 AI 代理**，即 `oneuptime-database-ai-agent` 服务（镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。当 OneUptime AI 调查此数据库上的事件或警报时，它会向代理请求诊断信息（`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`），并且仅在你允许时应用修复：取消一个正在运行的查询或结束一个会话。`db` 不是 SQL：每条命令都是固定目录中的一个操作，由代理通过引擎自己的驱动程序在只读会话中运行，每条语句都有时间限制。OneUptime AI 从不编写 SQL、Redis 命令或 MongoDB shell 代码，返回的查询文本中每个字面量都会被替换为 `?`。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查此数据库上的事件和警报，数据库的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - 它支持 PostgreSQL、MySQL（以及 MariaDB 和 Percona Server）、Redis（以及 Valkey、KeyDB 和 Dragonfly）和 MongoDB。对于 SQL Server、Oracle、Elasticsearch / OpenSearch 和 Memcached，它不运行任何东西，并在数据库的 **人工智能 → AI 代理** 页面上说明这一点。
@@ -483,7 +483,7 @@ Database Agent 的 `docker-compose.yml` 还会运行 **数据库 AI 代理**，�
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -507,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.166.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -711,7 +711,6 @@ SQL Server 的 `sqlserver.*.rate` 指标（批处理请求、编译、锁等待�
 
 | 变量 | 默认值 | 控制的内容 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 在每次 10 分钟运行所查看的 15 分钟窗口内，一个端点需要收到多少个查询，追踪才会为它创建数据库（`pg.connect` 之类的连接 span 不计入） |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | 在追踪、Kubernetes、Docker、Podman 和 Collector 停止创建新数据库之前，一个项目可以拥有的活跃且未归档的已发现数据库数量。只有手动创建的数据库不受此限制；`0` 关闭自动创建 |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 未经改动的已发现数据库在多少天未被看到后被归档（最少 1） |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector 沉默多少分钟后 Engine metrics 显示已断开（最少 10）：距离最后的数据至少这么久，并且最多再多约 12 分钟（见 [生命周期](#生命周期归档和保留)） |

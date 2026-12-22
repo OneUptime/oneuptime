@@ -50,7 +50,7 @@ const PERSIAN_LOCALES: ReadonlyArray<string> = [
   "packages/App/FeatureSet/PublicDashboard/src/Locales",
   "packages/App/FeatureSet/Docs/Locales",
   "packages/App/FeatureSet/APIReference/Locales",
-  "packages/Common/Server/Locales",
+  "rust/locales",
 ];
 
 const DOCS: string = path.join(

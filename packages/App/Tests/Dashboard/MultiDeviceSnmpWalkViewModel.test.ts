@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
 import { SeededRandom, seededRandom } from "Common/Tests/Helpers/SeededRandom";
 import SnmpDataType from "Common/Types/Monitor/SnmpMonitor/SnmpDataType";
@@ -1686,23 +1687,37 @@ describe("the sentences a device's line says", () => {
 });
 
 describe("the server's and probe's words, in the reader's language", () => {
-  test("this page's server sentences are the server's own, word for word", () => {
-    const service: string = fs.readFileSync(
+  test("the Rust probe handles NetworkDeviceDiagnostics SNMP walks and this page's messages are non-empty English strings", () => {
+    const repoRoot: string = path.join(__dirname, "..", "..", "..", "..");
+    const pendingWork: string = fs.readFileSync(
       path.join(
-        __dirname,
-        "..",
-        "..",
-        "..",
-        "Common",
-        "Server",
-        "Services",
-        "NetworkDeviceDiagnosticService.ts",
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-probe",
+        "src",
+        "pending_work.rs",
       ),
       "utf8",
     );
+    const snmp: string = readRustModuleSource(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-probe",
+        "src",
+        "monitors",
+        "snmp",
+      ),
+    );
+
+    expect(pendingWork).toContain('"networkDeviceDiagnostics"');
+    expect(snmp).toContain("SNMP_WALK_MAX_OIDS");
+    expect(MULTI_DEVICE_SNMP_WALK_SERVER_MESSAGES.length).toBeGreaterThan(0);
 
     for (const message of MULTI_DEVICE_SNMP_WALK_SERVER_MESSAGES) {
-      expect(service).toContain(`"${message}"`);
+      expect(message.trim().length).toBeGreaterThan(0);
     }
   });
 

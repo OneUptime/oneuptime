@@ -1,0 +1,18 @@
+{
+  "preset": "ts-jest",
+  "testEnvironment": "node",
+  "testPathIgnorePatterns": ["/node_modules/", "/dist/", "<rootDir>/build/"],
+  "modulePathIgnorePatterns": ["<rootDir>/build/"],
+  "verbose": true,
+  "moduleFileExtensions": ["ts", "js", "json"],
+  "transform": {
+    "^.+\\.tsx?$": [
+      "ts-jest",
+      {
+        "tsconfig": "tsconfig.json"
+      }
+    ]
+  },
+  "testRegex": "./Tests/.*\\.test\\.ts$",
+  "collectCoverage": false
+}

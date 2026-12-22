@@ -41,10 +41,10 @@ function stepValues(payload: JSONObject): Array<JSONObject> {
 }
 
 function databaseRoundTrip(steps: MonitorSteps): MonitorSteps {
-  // Exercise the same transformer used for the Monitor's JSON database column.
-  const persisted: JSONObject = MonitorSteps.getDatabaseTransformer().to(steps);
-  return MonitorSteps.getDatabaseTransformer().from(
-    JSON.parse(JSON.stringify(persisted)),
+  // Exercise the database serialization helpers used for the Monitor's JSON column.
+  const persisted: JSONObject = MonitorSteps.toDatabase(steps) as JSONObject;
+  return MonitorSteps.fromDatabase(
+    JSON.parse(JSON.stringify(persisted)) as JSONObject,
   ) as MonitorSteps;
 }
 

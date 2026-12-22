@@ -1,0 +1,461 @@
+//! A data check's health, kept on the check (Node's `DataCheckHealthSync`,
+//! #6554).
+//!
+//! Checks lists failing checks first and filters by health on the server, so
+//! a failing check is never on the third page while the first shows passing
+//! ones. Health is worked out by the rule the Status column reads
+//! ([`data_check_health`], Node's `getDataCheckHealth`: failing while an alert
+//! of its monitor is open, could not run when its query failed, ...), and
+//! written to `DataCheck.health` and `healthRank` whenever what it is worked
+//! out from changes: the check runs, dbt reports its test, an alert of its
+//! monitor moves, it is turned on or off, or its alert is set up or removed.
+//!
+//! Only an alert every reader may see counts (read as no one: the alerts that
+//! are not private), so a check whose open alert is private is listed as its
+//! last run says to those it is private from.
+//!
+//! Nothing here fails: a health that cannot be written stays as it was, and
+//! the next change writes it.
+
+use chrono::{DateTime, Utc};
+use sqlx::{PgPool, Row};
+use std::collections::{BTreeMap, HashSet};
+use uuid::Uuid;
+
+/// `DataCheckType.DbtTest`: a test of the project's dbt models, run by dbt and
+/// read from its artifacts.
+pub const DBT_TEST_CHECK_TYPE: &str = "dbt Test";
+
+/// What a dbt test's check holds of a test the data failed
+/// (`DBT_TEST_FAILED_STATUS`).
+pub const DBT_TEST_FAILED_STATUS: &str = "Failed";
+
+/// What a dbt test's check holds of a test that did not run
+/// (`DBT_TEST_ERRORED_STATUS`).
+pub const DBT_TEST_ERRORED_STATUS: &str = "Errored";
+
+/// `DataCheckRunStatus.Failed`: a check of OneUptime's own whose query could
+/// not run.
+pub const CHECK_RUN_FAILED_STATUS: &str = "Failed";
+
+/// The most checks one refresh reads (`MAX_CHECKS_PER_REFRESH`).
+pub const MAX_CHECKS_PER_REFRESH: usize = 1_000;
+
+/// How a check stands now, in a word (`DataCheckHealth`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DataCheckHealth {
+    /// Its alert is open, or dbt failed its test: the data broke what the check says.
+    Failing,
+    /// Its query failed last time, so nothing is known of what it tests.
+    CouldNotRun,
+    /// It ran, and its alert is not open.
+    Passing,
+    /// It ran, and has no alert to say whether what it found is wrong.
+    NoAlert,
+    /// It has not run yet.
+    Waiting,
+    /// Turned off: it does not run.
+    Off,
+}
+
+impl DataCheckHealth {
+    /// The order checks are listed in, worst first (`DATA_CHECK_HEALTH_ORDER`).
+    pub const ORDER: [Self; 6] = [
+        Self::Failing,
+        Self::CouldNotRun,
+        Self::Passing,
+        Self::NoAlert,
+        Self::Waiting,
+        Self::Off,
+    ];
+
+    /// The word the check keeps (`DataCheck.health`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Failing => "Failing",
+            Self::CouldNotRun => "Could Not Run",
+            Self::Passing => "Passing",
+            Self::NoAlert => "No Alert",
+            Self::Waiting => "Waiting",
+            Self::Off => "Off",
+        }
+    }
+
+    /// Its place in [`Self::ORDER`], 0 for failing (`getDataCheckHealthRank`).
+    pub fn rank(self) -> i32 {
+        Self::ORDER
+            .iter()
+            .position(|health| *health == self)
+            .and_then(|rank| i32::try_from(rank).ok())
+            .unwrap_or(6)
+    }
+
+    /// The health a check keeps as this word, none for a word that is none of them.
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ORDER
+            .into_iter()
+            .find(|health| health.as_str() == word)
+    }
+}
+
+/// What a check's health is worked out from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DataCheckHealthFacts<'a> {
+    /// `isEnabled`: only `Some(false)` is off.
+    pub is_enabled: Option<bool>,
+    /// Whether it ran (`lastRunAt` is set).
+    pub has_run: bool,
+    /// `lastRunStatus`.
+    pub last_run_status: Option<&'a str>,
+    /// Whether it is a dbt test, whose result is dbt's verdict with or without an alert.
+    pub is_dbt_test: bool,
+    /// Whether it has an alert (`monitorId` is set).
+    pub has_alert: bool,
+    /// Whether an alert of its monitor is open.
+    pub has_open_alert: bool,
+}
+
+/// `getDataCheckHealth`: how a check stands.
+pub fn data_check_health(facts: DataCheckHealthFacts<'_>) -> DataCheckHealth {
+    if facts.is_enabled == Some(false) {
+        return DataCheckHealth::Off;
+    }
+    // An open alert is the check failing, whatever its last run: someone is told.
+    if facts.has_open_alert {
+        return DataCheckHealth::Failing;
+    }
+    if facts.is_dbt_test {
+        return match facts.last_run_status {
+            Some(DBT_TEST_FAILED_STATUS) => DataCheckHealth::Failing,
+            Some(DBT_TEST_ERRORED_STATUS) => DataCheckHealth::CouldNotRun,
+            _ if facts.has_run => DataCheckHealth::Passing,
+            _ => DataCheckHealth::Waiting,
+        };
+    }
+    if facts.last_run_status == Some(CHECK_RUN_FAILED_STATUS) {
+        return DataCheckHealth::CouldNotRun;
+    }
+    if !facts.has_run {
+        return DataCheckHealth::Waiting;
+    }
+    if facts.has_alert {
+        DataCheckHealth::Passing
+    } else {
+        DataCheckHealth::NoAlert
+    }
+}
+
+/// A check as its health is worked out and kept (`DataCheckHealthSync.SELECT`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckHealthRow {
+    /// The check.
+    pub id: Uuid,
+    /// Its project.
+    pub project_id: Uuid,
+    /// `checkType`.
+    pub check_type: Option<String>,
+    /// `isEnabled`.
+    pub is_enabled: Option<bool>,
+    /// `lastRunAt`.
+    pub last_run_at: Option<DateTime<Utc>>,
+    /// `lastRunStatus`.
+    pub last_run_status: Option<String>,
+    /// `monitorId`: its alert's monitor.
+    pub monitor_id: Option<Uuid>,
+    /// The health it keeps now.
+    pub health: Option<String>,
+    /// The rank it keeps now.
+    pub health_rank: Option<i32>,
+}
+
+impl CheckHealthRow {
+    /// Its health, with `has_open_alert` saying whether an alert of its monitor is open.
+    pub fn health_with(&self, has_open_alert: bool) -> DataCheckHealth {
+        data_check_health(DataCheckHealthFacts {
+            is_enabled: self.is_enabled,
+            has_run: self.last_run_at.is_some(),
+            last_run_status: self.last_run_status.as_deref(),
+            is_dbt_test: self.check_type.as_deref() == Some(DBT_TEST_CHECK_TYPE),
+            has_alert: self.monitor_id.is_some(),
+            has_open_alert,
+        })
+    }
+
+    /// Whether what it keeps is already `health` (`isStored`).
+    pub fn keeps(&self, health: DataCheckHealth) -> bool {
+        self.health.as_deref() == Some(health.as_str()) && self.health_rank == Some(health.rank())
+    }
+}
+
+/// The checks `ids` (of `project_id` when given), as their health is worked out from.
+pub async fn read_check_health_rows(
+    pool: &PgPool,
+    ids: &[Uuid],
+    project_id: Option<Uuid>,
+) -> Result<Vec<CheckHealthRow>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "projectId", "checkType", "isEnabled", "lastRunAt", "lastRunStatus",
+                  "monitorId", "health", "healthRank"
+           FROM "DataCheck"
+           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
+             AND ($2::uuid IS NULL OR "projectId" = $2)
+           LIMIT $3"#,
+    )
+    .bind(ids)
+    .bind(project_id)
+    .bind(i64::try_from(ids.len()).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(CheckHealthRow {
+                id: row.try_get("_id")?,
+                project_id: row.try_get("projectId")?,
+                check_type: row.try_get("checkType")?,
+                is_enabled: row.try_get("isEnabled")?,
+                last_run_at: row.try_get("lastRunAt")?,
+                last_run_status: row.try_get("lastRunStatus")?,
+                monitor_id: row.try_get("monitorId")?,
+                health: row.try_get("health")?,
+                health_rank: row.try_get("healthRank")?,
+            })
+        })
+        .collect()
+}
+
+/// The monitors of `monitor_ids` with an alert of `project_id` open now that
+/// no one is kept from: not private, in a state that is not resolved by the
+/// project's rule (at or below its resolved state, or flagged resolved).
+pub async fn monitors_with_open_public_alerts(
+    pool: &PgPool,
+    project_id: Uuid,
+    monitor_ids: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    if monitor_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        r#"WITH resolved AS (
+               SELECT MIN("order") AS min_order
+               FROM "AlertState"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isResolvedState" = TRUE
+           )
+           SELECT DISTINCT alert_row."monitorId"
+           FROM "Alert" alert_row
+           JOIN "AlertState" state_row
+             ON state_row."_id" = alert_row."currentAlertStateId"
+            AND state_row."projectId" = $1
+            AND state_row."deletedAt" IS NULL
+           CROSS JOIN resolved
+           WHERE alert_row."projectId" = $1
+             AND alert_row."monitorId" = ANY($2)
+             AND alert_row."deletedAt" IS NULL
+             AND (alert_row."isPrivate" IS NULL OR alert_row."isPrivate" = FALSE)
+             AND COALESCE(state_row."isResolvedState", FALSE) = FALSE
+             AND (resolved.min_order IS NULL OR state_row."order" < resolved.min_order)"#,
+    )
+    .bind(project_id)
+    .bind(monitor_ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+/// `DataCheckHealthSync.refreshChecks`: works out the health of the checks
+/// `check_ids` (at most [`MAX_CHECKS_PER_REFRESH`], of `project_id` when given)
+/// now and writes each one that changed. Returns how many were written. Never
+/// fails: what cannot be read or written is logged, and stays as it was.
+pub async fn refresh_checks(pool: &PgPool, check_ids: &[Uuid], project_id: Option<Uuid>) -> usize {
+    let mut seen = HashSet::new();
+    let ids: Vec<Uuid> = check_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .take(MAX_CHECKS_PER_REFRESH)
+        .collect();
+    if ids.is_empty() {
+        return 0;
+    }
+    match read_check_health_rows(pool, &ids, project_id).await {
+        Ok(rows) => write_health_of(pool, &rows).await,
+        Err(error) => {
+            tracing::error!(
+                "Data Observability: could not keep the health of {} checks: {error}",
+                ids.len()
+            );
+            0
+        }
+    }
+}
+
+/// `DataCheckHealthSync.writeHealthOf`: works out each check's health with the
+/// alerts no one is kept from, and writes those that changed. A project whose
+/// alerts cannot be read writes nothing: a failing check is never written as
+/// passing because a read failed.
+pub async fn write_health_of(pool: &PgPool, checks: &[CheckHealthRow]) -> usize {
+    let mut by_project: BTreeMap<Uuid, Vec<&CheckHealthRow>> = BTreeMap::new();
+    for check in checks {
+        by_project.entry(check.project_id).or_default().push(check);
+    }
+    let mut written = 0;
+    for (project_id, project_checks) in by_project {
+        let mut monitor_ids: Vec<Uuid> = project_checks
+            .iter()
+            .filter_map(|check| check.monitor_id)
+            .collect();
+        monitor_ids.sort_unstable();
+        monitor_ids.dedup();
+        let open = match monitors_with_open_public_alerts(pool, project_id, &monitor_ids).await {
+            Ok(open) => open,
+            Err(error) => {
+                tracing::error!(
+                    "Data Observability: could not keep the health of {} checks: {error}",
+                    project_checks.len()
+                );
+                continue;
+            }
+        };
+        for check in project_checks {
+            let has_open_alert = check.monitor_id.is_some_and(|id| open.contains(&id));
+            let health = check.health_with(has_open_alert);
+            if check.keeps(health) {
+                continue;
+            }
+            let result = sqlx::query(
+                r#"UPDATE "DataCheck"
+                   SET "health" = $2, "healthRank" = $3,
+                       "updatedAt" = now(), "version" = COALESCE("version", 0) + 1
+                   WHERE "_id" = $1"#,
+            )
+            .bind(check.id)
+            .bind(health.as_str())
+            .bind(health.rank())
+            .execute(pool)
+            .await;
+            match result {
+                Ok(_) => written += 1,
+                Err(error) => tracing::error!(
+                    "Data Observability: could not write the health of check {}: {error}",
+                    check.id
+                ),
+            }
+        }
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts() -> DataCheckHealthFacts<'static> {
+        DataCheckHealthFacts {
+            is_enabled: Some(true),
+            ..DataCheckHealthFacts::default()
+        }
+    }
+
+    #[test]
+    fn the_order_is_worst_first_and_each_word_reads_back() {
+        let ranks: Vec<i32> = DataCheckHealth::ORDER.iter().map(|h| h.rank()).collect();
+        assert_eq!(ranks, vec![0, 1, 2, 3, 4, 5]);
+        for health in DataCheckHealth::ORDER {
+            assert_eq!(DataCheckHealth::parse(health.as_str()), Some(health));
+        }
+        assert_eq!(DataCheckHealth::CouldNotRun.as_str(), "Could Not Run");
+        assert_eq!(DataCheckHealth::NoAlert.as_str(), "No Alert");
+        assert_eq!(DataCheckHealth::parse("Healthy"), None);
+    }
+
+    #[test]
+    fn a_check_turned_off_is_off_whatever_else() {
+        let health = data_check_health(DataCheckHealthFacts {
+            is_enabled: Some(false),
+            has_open_alert: true,
+            has_run: true,
+            ..facts()
+        });
+        assert_eq!(health, DataCheckHealth::Off);
+        // Only false is off: a check with no answer runs.
+        let unset = data_check_health(DataCheckHealthFacts {
+            is_enabled: None,
+            ..facts()
+        });
+        assert_eq!(unset, DataCheckHealth::Waiting);
+    }
+
+    #[test]
+    fn an_open_alert_is_failing_whatever_the_last_run() {
+        for status in [None, Some("Ran"), Some("Failed"), Some("Passed")] {
+            for is_dbt_test in [false, true] {
+                let health = data_check_health(DataCheckHealthFacts {
+                    has_open_alert: true,
+                    has_alert: true,
+                    has_run: true,
+                    last_run_status: status,
+                    is_dbt_test,
+                    ..facts()
+                });
+                assert_eq!(health, DataCheckHealth::Failing);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dbt_test_is_judged_by_dbt_with_or_without_an_alert() {
+        let dbt = |status: Option<&'static str>, has_run: bool| {
+            data_check_health(DataCheckHealthFacts {
+                is_dbt_test: true,
+                last_run_status: status,
+                has_run,
+                ..facts()
+            })
+        };
+        assert_eq!(dbt(Some("Failed"), true), DataCheckHealth::Failing);
+        assert_eq!(dbt(Some("Errored"), true), DataCheckHealth::CouldNotRun);
+        assert_eq!(dbt(Some("Passed"), true), DataCheckHealth::Passing);
+        assert_eq!(dbt(Some("Warned"), true), DataCheckHealth::Passing);
+        assert_eq!(dbt(None, false), DataCheckHealth::Waiting);
+    }
+
+    #[test]
+    fn a_check_of_oneuptimes_own_is_judged_by_its_run_and_its_alert() {
+        let own = |status: Option<&'static str>, has_run: bool, has_alert: bool| {
+            data_check_health(DataCheckHealthFacts {
+                last_run_status: status,
+                has_run,
+                has_alert,
+                ..facts()
+            })
+        };
+        assert_eq!(
+            own(Some("Failed"), true, true),
+            DataCheckHealth::CouldNotRun
+        );
+        assert_eq!(own(None, false, true), DataCheckHealth::Waiting);
+        assert_eq!(own(Some("Ran"), true, true), DataCheckHealth::Passing);
+        assert_eq!(own(Some("Ran"), true, false), DataCheckHealth::NoAlert);
+    }
+
+    #[test]
+    fn a_row_keeps_a_health_only_with_its_rank() {
+        let row = CheckHealthRow {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            check_type: Some(DBT_TEST_CHECK_TYPE.to_string()),
+            is_enabled: Some(true),
+            last_run_at: Some(Utc::now()),
+            last_run_status: Some("Failed".to_string()),
+            monitor_id: None,
+            health: Some("Failing".to_string()),
+            health_rank: Some(0),
+        };
+        assert_eq!(row.health_with(false), DataCheckHealth::Failing);
+        assert!(row.keeps(DataCheckHealth::Failing));
+        let wrong_rank = CheckHealthRow {
+            health_rank: Some(4),
+            ..row.clone()
+        };
+        assert!(!wrong_rank.keeps(DataCheckHealth::Failing));
+    }
+}

@@ -18,6 +18,7 @@ import {
   getTroubleshootScriptDownloadCommand,
 } from "../../../Components/SetupGuide/AgentInstallCommands";
 import { InstallScriptName } from "Common/Types/InstallScripts/InstallScripts";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The in-app guide for connecting XCP-ng pools: the OneUptime XCP-ng Agent
@@ -125,6 +126,8 @@ export interface XcpNgSetupGuideOptions {
    * Omitted on the product pages.
    */
   xenOrchestraName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION).
+  serverVersion?: unknown;
 }
 
 interface GuideContext {
@@ -134,6 +137,7 @@ interface GuideContext {
   method: XcpNgConnectMethod;
   // The Xen Orchestra name the guide knows, or "".
   xenOrchestraName: string;
+  serverVersion?: unknown;
 }
 
 function isPrefilled(context: { apiKey: string; hasApiKey: boolean }): boolean {
@@ -310,6 +314,20 @@ It installs to \`${XCP_NG_AGENT_INSTALL_DIR}\`, writes a \`0600\` \`.env\` file 
 
 function getDockerComposeStep(context: GuideContext): SetupGuideStep {
   const xenOrchestraName: string = context.xenOrchestraName || "Xen Orchestra";
+  const aiAgentImageTag: string | null =
+    getResourceAiAgentImageTagEnvAssignment(context.serverVersion);
+  const envLines: Array<string> = [
+    `ONEUPTIME_URL=${context.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${context.apiKey}`,
+    "XO_SCHEME=https",
+    `XO_ADDRESS=${XCP_NG_EXAMPLE_XO_ADDRESS}`,
+    "XO_OPENMETRICS_SECRET='your-plugin-secret'",
+    `XO_NAME=${shellQuote(xenOrchestraName)}`,
+  ];
+
+  if (aiAgentImageTag) {
+    envLines.push(aiAgentImageTag);
+  }
 
   return {
     title: "Install the agent",
@@ -325,15 +343,7 @@ ${getXcpNgAgentDownloadCommand(context.oneuptimeUrl)}`,
 
 Create a \`.env\` file next to them — it holds the plugin's secret, so keep it private with \`chmod 600 .env\`:
 
-${codeBlock(
-  "bash",
-  `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${context.apiKey}
-XO_SCHEME=https
-XO_ADDRESS=${XCP_NG_EXAMPLE_XO_ADDRESS}
-XO_OPENMETRICS_SECRET='your-plugin-secret'
-XO_NAME=${shellQuote(xenOrchestraName)}`,
-)}
+${codeBlock("bash", envLines.join("\n"))}
 
 - Set \`XO_ADDRESS\` to Xen Orchestra's \`host\` or \`host:port\`, without \`https://\`.
 - Put the plugin's secret between single quotes. If it holds a \`$\`, write each one as \`$$\`: the collector reads the value once more.
@@ -405,6 +415,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | \`ONEUPTIME_AI_ALLOW_WRITES\` | No | \`true\` lets the AI agent apply fixes, with the token for changes. Anything else keeps it read-only |
 | \`ONEUPTIME_AI_WRITE_TARGETS\` | No | The \`vm/<uuid>\`, \`host/<uuid>\`, \`pbd/<uuid>\` or \`schedule/<uuid>\` a fix may touch, comma-separated (default: all) |
 | \`ONEUPTIME_AI_PROTECTED_TARGETS\` | No | The same, for what OneUptime AI must never change: the VM the AI agent runs in, and Xen Orchestra's own |
+| \`ONEUPTIME_AI_AGENT_IMAGE_TAG\` | No | The AI agent's image tag: the release this OneUptime runs, which the install script writes, so the AI agent never runs ahead of it (default: \`release\`, the newest release) |
 | \`LOG_LEVEL\` | No | The AI agent's log level: \`debug\`, \`info\` (default), \`warn\` or \`error\` |
 | \`COMPOSE_PROFILES\` | No | \`xcp-ng-ai-agent\` starts the AI agent; the install script writes it when the read token is set |
 | \`${XCP_NG_AI_AGENT_CONTAINER_NAME_VARIABLE}\` | No | The AI agent's container name (default: \`${XCP_NG_AI_AGENT_CONTAINER}\`). The install script names a second Xen Orchestra's AI agent after its collector (\`${XCP_NG_AI_AGENT_CONTAINER}-lab\` beside \`${XCP_NG_AGENT_CONTAINER}-lab\`) unless you set it, and keeps it when you run the script again |
@@ -640,6 +651,7 @@ export function getXcpNgSetupGuide(
     hasApiKey: options.hasApiKey,
     method: options.method,
     xenOrchestraName: (options.xenOrchestraName || "").trim(),
+    serverVersion: options.serverVersion,
   };
 
   return {

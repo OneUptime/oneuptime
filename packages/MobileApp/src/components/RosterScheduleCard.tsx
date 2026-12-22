@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   View,
   Pressable,
@@ -21,6 +21,10 @@ interface RosterScheduleCardProps {
   now: number;
   onShareCalendar?: (entry: ProjectOnCallScheduleItem) => void;
   isSharingCalendar?: boolean;
+  onArrangeCover?: (
+    entry: ProjectOnCallScheduleItem,
+    direction: "cover-me" | "take-over",
+  ) => void;
 }
 
 export function displayNameForUser(user: OnCallUserRef | null): string {
@@ -59,9 +63,11 @@ export default function RosterScheduleCard({
   now,
   onShareCalendar,
   isSharingCalendar = false,
+  onArrangeCover,
 }: RosterScheduleCardProps): React.JSX.Element {
   const { theme } = useTheme();
   const { colors } = theme;
+  const [isExpanded, setIsExpanded] = useState<boolean>(false);
   const schedule: ProjectOnCallScheduleItem["item"] = entry.item;
   const isCovered: boolean = Boolean(schedule.currentUserOnRoster);
   const isMe: boolean = Boolean(
@@ -72,27 +78,34 @@ export default function RosterScheduleCard({
     schedule.rosterHandoffAt,
     now,
   );
+  const handoffExactLabel: string | null = formatShiftTime(
+    schedule.rosterHandoffAt,
+    now,
+  );
   const nextStartLabel: string | null = formatShiftTime(
     schedule.rosterNextStartAt,
     now,
   );
+  const coverDirection: "cover-me" | "take-over" = isMe
+    ? "cover-me"
+    : "take-over";
+  const coverLabel: string = !isCovered
+    ? "Cover gap"
+    : isMe
+      ? "Cover for me"
+      : "Take over";
 
   return (
-    <Card
-      testID={`roster-card-${schedule._id}`}
-      style={
-        isCovered
-          ? undefined
-          : { borderColor: withAlpha(colors.statusWarning, 0.45) }
-      }
-    >
+    /*
+     * A gap is said once, in the coverage panel under the title: the card
+     * around it stays a plain card, so a roster with several gaps does not
+     * turn into a wall of orange.
+     */
+    <Card testID={`roster-card-${schedule._id}`}>
       <View
         style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}
       >
-        <AppText
-          variant="headline"
-          style={{ flex: 1, fontSize: 17, lineHeight: 23 }}
-        >
+        <AppText variant="headline" style={{ flex: 1 }}>
           {schedule.name}
         </AppText>
         {onShareCalendar ? (
@@ -166,7 +179,7 @@ export default function RosterScheduleCard({
           {isCovered ? (
             <AppText
               variant="subhead"
-              weight="700"
+              weight="600"
               color={colors.oncallActive}
               accessible={false}
             >
@@ -212,7 +225,7 @@ export default function RosterScheduleCard({
             {isCovered ? currentName : "Nobody on call"}
           </AppText>
         </View>
-        {isMe ? <StatusPill label="YOU" tone="success" size="sm" /> : null}
+        {isMe ? <StatusPill label="You" tone="success" size="sm" /> : null}
       </View>
 
       {handoffLabel || schedule.nextUserOnRoster ? (
@@ -265,6 +278,185 @@ export default function RosterScheduleCard({
           ) : null}
         </View>
       ) : null}
+
+      {isExpanded ? (
+        <View
+          testID={`roster-details-${schedule._id}`}
+          style={{
+            marginTop: spacing.md,
+            paddingTop: spacing.md,
+            borderTopWidth: 1,
+            borderTopColor: colors.borderSubtle,
+            gap: spacing.xs + 2,
+          }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              gap: spacing.sm,
+            }}
+          >
+            <AppText variant="footnote" tone="secondary">
+              Project
+            </AppText>
+            <AppText variant="footnote" weight="600">
+              {entry.projectName}
+            </AppText>
+          </View>
+          {schedule.currentUserOnRoster?.email ? (
+            <View
+              style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                gap: spacing.sm,
+              }}
+            >
+              <AppText variant="footnote" tone="secondary">
+                Current responder
+              </AppText>
+              <AppText
+                variant="footnote"
+                weight="600"
+                numberOfLines={1}
+                style={{ flexShrink: 1 }}
+              >
+                {schedule.currentUserOnRoster.email}
+              </AppText>
+            </View>
+          ) : null}
+          {handoffExactLabel ? (
+            <View
+              style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                gap: spacing.sm,
+              }}
+            >
+              <AppText variant="footnote" tone="secondary">
+                Handoff time
+              </AppText>
+              <AppText variant="footnote" weight="600">
+                {handoffExactLabel}
+              </AppText>
+            </View>
+          ) : null}
+          {schedule.nextUserOnRoster?.email ? (
+            <View
+              style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                gap: spacing.sm,
+              }}
+            >
+              <AppText variant="footnote" tone="secondary">
+                Next responder
+              </AppText>
+              <AppText
+                variant="footnote"
+                weight="600"
+                numberOfLines={1}
+                style={{ flexShrink: 1 }}
+              >
+                {schedule.nextUserOnRoster.email}
+              </AppText>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      <View
+        style={{
+          marginTop: spacing.md,
+          paddingTop: spacing.md,
+          borderTopWidth: 1,
+          borderTopColor: colors.borderSubtle,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: spacing.sm,
+          flexWrap: "wrap",
+        }}
+      >
+        <Pressable
+          testID={`roster-details-toggle-${schedule._id}`}
+          accessibilityRole="button"
+          accessibilityLabel={
+            isExpanded
+              ? `Hide schedule details for ${schedule.name}`
+              : `Show schedule details for ${schedule.name}`
+          }
+          accessibilityState={{ expanded: isExpanded }}
+          aria-expanded={isExpanded}
+          onPress={(): void => {
+            setIsExpanded((prev: boolean) => {
+              return !prev;
+            });
+          }}
+          style={({ pressed }: { pressed: boolean }): ViewStyle => {
+            return {
+              minHeight: touchTarget,
+              paddingHorizontal: spacing.md,
+              borderRadius: radius.md,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.xs,
+              backgroundColor: pressed
+                ? colors.backgroundTertiary
+                : "transparent",
+            };
+          }}
+        >
+          <Ionicons
+            name={isExpanded ? "chevron-up" : "chevron-down"}
+            size={16}
+            color={colors.textSecondary}
+          />
+          <AppText variant="subhead" weight="600" tone="secondary">
+            {isExpanded ? "Hide details" : "Details"}
+          </AppText>
+        </Pressable>
+
+        {onArrangeCover ? (
+          <Pressable
+            testID={`roster-cover-${schedule._id}`}
+            accessibilityRole="button"
+            accessibilityLabel={`${coverLabel} for ${schedule.name}`}
+            onPress={(): void => {
+              onArrangeCover(entry, coverDirection);
+            }}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                minHeight: touchTarget,
+                paddingHorizontal: spacing.md,
+                borderRadius: radius.md,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: spacing.xs + 2,
+                flexGrow: isCovered ? 0 : 1,
+                // The fix for a gap is an action like any other: accent, not alarm.
+                backgroundColor: pressed
+                  ? withAlpha(colors.actionPrimary, theme.dark ? 0.24 : 0.14)
+                  : colors.cardAccent,
+              };
+            }}
+          >
+            <Ionicons
+              name={isCovered ? "swap-horizontal-outline" : "shield-outline"}
+              size={16}
+              color={colors.actionPrimary}
+            />
+            <AppText
+              variant="subhead"
+              weight="600"
+              color={colors.actionPrimary}
+            >
+              {coverLabel}
+            </AppText>
+          </Pressable>
+        ) : null}
+      </View>
     </Card>
   );
 }

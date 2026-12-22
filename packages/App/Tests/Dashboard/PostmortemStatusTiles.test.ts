@@ -61,7 +61,7 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
  * severity?" - with chips over the list and a tile per status above it.
  * A tile is worth having only if three things agree: the number on it, the
  * rows its click puts on screen, and the chip that click lights. Those are
- * built in three places (a COUNT in PostmortemStatusSummaryCards, the
+ * built in three places (a grouped count in PostmortemStatusSummaryCards, the
  * Postmortem Status chip's query, the tile's click), all from the modules
  * pinned here.
  */

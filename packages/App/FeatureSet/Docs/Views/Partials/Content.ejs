@@ -5,9 +5,11 @@
  * screen reader switches voice for it.
  */
 var isOtherLanguage = typeof contentLang !== 'undefined' && contentLang && contentLang !== lang;
+var categoryUrl = category && (category.url || (category.links && category.links.length > 0 && category.links[0].url)) ? (category.url || category.links[0].url) : null;
+var isDocsHub = (typeof githubPath !== 'undefined' && githubPath === 'introduction/getting-started') || (link && link.url && /\/introduction\/getting-started\/?$/.test(link.url));
 %>
 <article class="docs-article">
-    <nav aria-label="Breadcrumb" class="mb-5">
+    <nav aria-label="<%= t('ui.breadcrumbAria') %>" class="mb-5">
         <ol class="docs-breadcrumb flex flex-wrap items-center gap-x-1.5 gap-y-1">
             <li>
                 <a href="/docs/<%= lang %>/introduction/getting-started"><%- t('ui.docs') %></a>
@@ -17,16 +19,25 @@ var isOtherLanguage = typeof contentLang !== 'undefined' && contentLang && conte
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
                 </svg>
             </li>
-            <li><span><%- category.title %></span></li>
+            <li>
+                <% if (categoryUrl) { %>
+                <a href="<%= categoryUrl %>"><%- category.title %></a>
+                <% } else { %>
+                <span><%- category.title %></span>
+                <% } %>
+            </li>
             <li aria-hidden="true" class="flex items-center">
                 <svg class="docs-breadcrumb__sep docs-rtl-mirror" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
                 </svg>
             </li>
-            <li><span class="docs-breadcrumb__current"><%- link.title %></span></li>
+            <li aria-current="page"><span class="docs-breadcrumb__current"><%- link.title %></span></li>
         </ol>
     </nav>
 
+    <% if (isDocsHub) { %>
+    <%- include('./DocsHubHero.ejs', { link: link, t: t, lang: lang, markdownUrl: typeof markdownUrl !== 'undefined' ? markdownUrl : null }) %>
+    <% } else { %>
     <header class="mb-8">
         <h1 class="docs-title"><%- link.title %></h1>
         <% if (typeof markdownUrl !== 'undefined' && markdownUrl) { %>
@@ -48,9 +59,32 @@ var isOtherLanguage = typeof contentLang !== 'undefined' && contentLang && conte
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
                 <span><%- t('ui.viewAsMarkdown') %></span>
             </a>
+            <a class="docs-page-action" href="/docs/llms.txt" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                <span><%- t('ui.llmsTxt') %></span>
+            </a>
         </div>
         <% } %>
     </header>
+    <% } %>
+
+    <!-- Collapsible On This Page TOC for mobile & tablet (< xl) -->
+    <details id="mobile-toc" class="docs-mobile-toc mb-6 xl:hidden" hidden>
+        <summary class="docs-mobile-toc__summary">
+            <span class="flex items-center gap-2">
+                <svg class="h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h10M4 18h14"/>
+                </svg>
+                <span><%- t('ui.onThisPage') %></span>
+            </span>
+            <svg class="docs-mobile-toc__chevron h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+            </svg>
+        </summary>
+        <nav aria-label="<%= t('ui.onThisPage') %>" class="docs-mobile-toc__body">
+            <ul id="mobile-toc-list" role="list"></ul>
+        </nav>
+    </details>
 
     <div class="docs-content" id="docs-content"<% if (isOtherLanguage) { %> lang="<%= contentLang %>" dir="<%= contentDir %>"<% } %>>
         <%- content %>

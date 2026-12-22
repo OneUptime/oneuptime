@@ -290,6 +290,13 @@ export interface ReauthenticationStatus {
   methods: ReauthenticationMethods;
   // For an account that confirms by signing in again (methods.signInAgain).
   signInAgain: ReauthenticationSignInAgain | null;
+  /*
+   * True when the account confirms with a password AND this session signed in
+   * through a provider (Google, Microsoft, SAML, OIDC, Vercel): lets the
+   * prompt help existing accounts made before `isPasswordGenerated` (#10528)
+   * find Forgot password? if they never set a password of their own.
+   */
+  signedInWithProvider?: boolean | undefined;
 }
 
 /*
@@ -407,6 +414,7 @@ export interface ReauthenticationStatusJSON {
   windowInMinutes: number;
   methods: ReauthenticationMethods;
   signInAgain: ReauthenticationSignInAgain | null;
+  signedInWithProvider?: boolean | undefined;
 }
 
 export const reauthenticationStatusToJSON: (
@@ -441,6 +449,7 @@ export const reauthenticationStatusToJSON: (
           canUseSignInLink: status.signInAgain.canUseSignInLink,
         }
       : null,
+    ...(status.signedInWithProvider ? { signedInWithProvider: true } : {}),
   };
 };
 
@@ -550,5 +559,8 @@ export const readReauthenticationStatus: (
       methodsJson["signInAgain"] === true
         ? readSignInAgain(json["signInAgain"])
         : null,
+    ...(json["signedInWithProvider"] === true
+      ? { signedInWithProvider: true }
+      : {}),
   };
 };

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import DatabasePerspectiveBar from "../../../Components/DatabaseCrossLinks/DatabasePerspectiveBar";
 import DatabaseServerTablesCard from "../../../Components/DataObservability/DatabaseServerTablesCard";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -817,6 +818,17 @@ const DatabaseServerOverview: FunctionComponent<
      * render after ResourceOverview too, so they zoom and reset with it.
      */
     <TimeRangeZoomScope timeRange={timeRange} onTimeRangeChange={setTimeRange}>
+      <DatabasePerspectiveBar
+        className="mb-4"
+        source={{
+          active: "performance",
+          databaseServerId: modelId,
+          name: r.name || "",
+          dbSystem: r.dbSystem,
+          serverAddress: r.serverAddress,
+          endpoints,
+        }}
+      />
       {!isScoped || isIdOnly ? (
         <div className="mb-6">
           <DatabaseServerUnscopedBanner

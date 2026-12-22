@@ -21,6 +21,7 @@ import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
+import AlertCustomField from "../../../Models/DatabaseModels/AlertCustomField";
 import CustomRole from "../../../Models/DatabaseModels/CustomRole";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import Models from "../../../Models/DatabaseModels/Index";
@@ -1184,18 +1185,29 @@ describe("AI Assistants", () => {
     );
   });
 
-  test("for a workflow, which the MCP server does not cover: says so, and works through the API", () => {
+  test("for a resource the MCP server does not cover: says so, and works through the API", () => {
+    const alertCustomField: AlertCustomField = new AlertCustomField();
+    alertCustomField._id = WORKFLOW_ID;
+    alertCustomField.name = "Customer Tier";
+
     const guide: DeveloperDocsGuide = getDeveloperDocsGuide(
       DeveloperDocsPageType.AiAssistants,
-      workflowRecordContext(),
+      context({
+        resource: getDeveloperDocsResource(AlertCustomField),
+        record: {
+          id: WORKFLOW_ID,
+          displayName: "Customer Tier",
+          json: BaseModel.toJSON(alertCustomField, AlertCustomField),
+        },
+      }),
     );
 
     expect(guide.notice).toBe(
-      "OneUptime's MCP server does not have tools for workflows yet. An assistant that can run commands (Claude Code, Cursor, or GitHub Copilot in agent mode) can still work with this workflow through the REST API.",
+      "OneUptime's MCP server does not have tools for alert custom fields yet. An assistant that can run commands (Claude Code, Cursor, or GitHub Copilot in agent mode) can still work with this alert custom field through the REST API.",
     );
     expect(stepTitles(guide)).toEqual([
       "Create an API key",
-      'Ask about the workflow "Send weekly report"',
+      'Ask about the alert custom field "Customer Tier"',
     ]);
   });
 });

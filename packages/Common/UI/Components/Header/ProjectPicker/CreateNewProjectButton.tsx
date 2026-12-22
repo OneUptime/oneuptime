@@ -36,15 +36,16 @@ const CreateNewProjectButton: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
 
   return (
-    <li
-      className={`relative select-none py-2.5 px-3 mx-2 mt-2 cursor-pointer hover:bg-indigo-100 rounded-lg transition-colors duration-150 border ${
+    <button
+      type="button"
+      tabIndex={-1}
+      data-testid="project-picker-create-button"
+      className={`relative flex w-full items-center gap-3 select-none py-2 px-3 cursor-pointer hover:bg-indigo-100 rounded-lg transition-colors duration-150 border text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
         props.isActive && props.showsActive
           ? CREATE_PROJECT_ACTIVE_ROW_CLASS_NAME
           : CREATE_PROJECT_ROW_CLASS_NAME
       }`}
       id={props.id}
-      role="option"
-      aria-selected={Boolean(props.isActive)}
       onMouseMove={() => {
         props.onPointerOver?.();
       }}
@@ -52,16 +53,14 @@ const CreateNewProjectButton: FunctionComponent<ComponentProps> = (
         props.onCreateButtonClicked();
       }}
     >
-      <div className="flex items-center gap-3">
-        <Icon
-          icon={IconProp.Add}
-          className="h-5 w-5 flex-shrink-0 text-indigo-500"
-        />
-        <span className="text-sm font-medium text-indigo-600">
-          {translator.translateText("Create New Project")}
-        </span>
-      </div>
-    </li>
+      <Icon
+        icon={IconProp.Add}
+        className="h-5 w-5 flex-shrink-0 text-indigo-500"
+      />
+      <span className="text-sm font-medium text-indigo-600">
+        {translator.translateText("Create New Project")}
+      </span>
+    </button>
   );
 };
 

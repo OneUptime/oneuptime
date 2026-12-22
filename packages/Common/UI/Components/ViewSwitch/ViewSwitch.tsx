@@ -49,7 +49,7 @@ export const VIEW_SWITCH_CLASS_NAME: string =
   "inline-flex shrink-0 items-center rounded-lg bg-gray-100 p-0.5";
 
 export const VIEW_SWITCH_OPTION_CLASS_NAME: string =
-  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
+  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium transition-[color,background-color,box-shadow] duration-150 ease-out motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
 
 export const VIEW_SWITCH_ACTIVE_CLASS_NAME: string =
   "bg-white text-gray-900 shadow-sm";

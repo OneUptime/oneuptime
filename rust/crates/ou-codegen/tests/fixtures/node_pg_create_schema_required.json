@@ -1,0 +1,1881 @@
+{
+  "AIAgent": [
+    "name"
+  ],
+  "AIAgentOwnerTeam": [
+    "aiAgentId",
+    "teamId"
+  ],
+  "AIAgentOwnerUser": [
+    "aiAgentId",
+    "userId"
+  ],
+  "AIAgentTaskPullRequest": [
+    "pullRequestState",
+    "title"
+  ],
+  "AIConversation": [],
+  "AIPostmortemRule": [
+    "name"
+  ],
+  "Alert": [
+    "alertSeverityId",
+    "title"
+  ],
+  "AlertCustomField": [
+    "name"
+  ],
+  "AlertEpisode": [
+    "title"
+  ],
+  "AlertEpisodeFeed": [
+    "alertEpisodeFeedEventType",
+    "alertEpisodeId",
+    "displayColor",
+    "feedInfoInMarkdown"
+  ],
+  "AlertEpisodeInternalNote": [
+    "alertEpisodeId"
+  ],
+  "AlertEpisodeLabelRule": [
+    "name"
+  ],
+  "AlertEpisodeMember": [
+    "alertEpisodeId",
+    "alertId"
+  ],
+  "AlertEpisodeOnCallRule": [
+    "name"
+  ],
+  "AlertEpisodeOnCallRuleOwningTeam": [
+    "alertEpisodeOnCallRuleId",
+    "teamId"
+  ],
+  "AlertEpisodeOwnerRule": [
+    "name"
+  ],
+  "AlertEpisodeOwnerTeam": [
+    "alertEpisodeId",
+    "teamId"
+  ],
+  "AlertEpisodeOwnerUser": [
+    "alertEpisodeId",
+    "userId"
+  ],
+  "AlertEpisodePrivacyRule": [
+    "name"
+  ],
+  "AlertEpisodeStateTimeline": [
+    "alertEpisodeId",
+    "alertStateId"
+  ],
+  "AlertFeed": [
+    "alertFeedEventType",
+    "alertId",
+    "displayColor",
+    "feedInfoInMarkdown"
+  ],
+  "AlertGroupingRule": [
+    "name"
+  ],
+  "AlertIncidentRule": [
+    "name"
+  ],
+  "AlertInternalNote": [
+    "alertId"
+  ],
+  "AlertLabelRule": [
+    "name"
+  ],
+  "AlertMeasurement": [
+    "endAnchorType",
+    "name",
+    "startAnchorType"
+  ],
+  "AlertNoteTemplate": [
+    "templateDescription",
+    "templateName"
+  ],
+  "AlertOnCallRule": [
+    "name"
+  ],
+  "AlertOnCallRuleOwningTeam": [
+    "alertOnCallRuleId",
+    "teamId"
+  ],
+  "AlertOwnerRule": [
+    "name"
+  ],
+  "AlertOwnerTeam": [
+    "alertId",
+    "teamId"
+  ],
+  "AlertOwnerUser": [
+    "alertId",
+    "userId"
+  ],
+  "AlertPrivacyRule": [
+    "name"
+  ],
+  "AlertReminderRule": [
+    "name",
+    "reminderIntervalInMinutes"
+  ],
+  "AlertSeverity": [
+    "color",
+    "name"
+  ],
+  "AlertState": [
+    "color",
+    "name"
+  ],
+  "AlertStateTimeline": [
+    "alertId",
+    "alertStateId"
+  ],
+  "AlertVideoCall": [
+    "alertId"
+  ],
+  "ApiKey": [
+    "expiresAt",
+    "name"
+  ],
+  "ApiKeyCustomRole": [
+    "apiKeyId",
+    "customRoleId"
+  ],
+  "ApiKeyPermission": [
+    "apiKeyId",
+    "permission"
+  ],
+  "AuditLogExport": [
+    "destinationType",
+    "name"
+  ],
+  "AutoRemediationRule": [
+    "name",
+    "triggerEntityType"
+  ],
+  "CephCluster": [
+    "name"
+  ],
+  "CephClusterFeed": [
+    "cephClusterFeedEventType",
+    "cephClusterId",
+    "displayColor",
+    "feedInfoInMarkdown"
+  ],
+  "CephClusterLabelRule": [
+    "name"
+  ],
+  "CephClusterOwnerRule": [
+    "name"
+  ],
+  "CephClusterOwnerTeam": [
+    "cephClusterId",
+    "teamId"
+  ],
+  "CephClusterOwnerUser": [
+    "cephClusterId",
+    "userId"
+  ],
+  "CloudAccount": [
+    "accountId",
+    "name",
+    "provider"
+  ],
+  "CloudBudget": [
+    "monthlyAmount",
+    "name"
+  ],
+  "CloudConnection": [
+    "name",
+    "provider",
+    "secrets"
+  ],
+  "CloudCostGroup": [
+    "cloudCostViewId",
+    "name"
+  ],
+  "CloudCostLineItem": [
+    "amount",
+    "name",
+    "startDate"
+  ],
+  "CloudCostReport": [
+    "name"
+  ],
+  "CloudCostSetting": [],
+  "CloudCostView": [
+    "name"
+  ],
+  "CloudOffHoursSchedule": [
+    "name",
+    "tagKey",
+    "tagValue"
+  ],
+  "CloudRequiredTag": [
+    "tagKey"
+  ],
+  "CloudResource": [
+    "name",
+    "resourceIdentifier"
+  ],
+  "CloudResourceFeed": [
+    "cloudResourceFeedEventType",
+    "cloudResourceId",
+    "displayColor",
+    "feedInfoInMarkdown"
+  ],
+  "CloudResourceLabelRule": [
+    "name"
+  ],
+  "CloudResourceOwnerRule": [
+    "name"
+  ],
+  "CloudResourceOwnerTeam": [
+    "cloudResourceId",
+    "teamId"
+  ],
+  "CloudResourceOwnerUser": [
+    "cloudResourceId",
+    "userId"
+  ],
+  "CloudTagSetting": [],
+  "CodeRepository": [
+    "name",
+    "organizationName",
+    "repositoryHostedAt",
+    "repositoryName"
+  ],
+  "CustomRole": [
+    "name"
+  ],
+  "CustomRolePermission": [
+    "customRoleId",
+    "permission"
+  ],
+  "Dashboard": [
+    "name"
+  ],
+  "DashboardDomain": [
+    "dashboardId",
+    "domainId"
+  ],
+  "DashboardLabelRule": [
+    "name"
+  ],
+  "DashboardOIDC": [
+    "clientId",
+    "clientSecret",
+    "dashboardId",
+    "description",
+    "discoveryURL",
+    "emailClaimName",
+    "issuerURL",
+    "name",
+    "scopes"
+  ],
+  "DashboardOwnerRule": [
+    "name"
+  ],
+  "DashboardOwnerTeam": [
+    "dashboardId",
+    "teamId"
+  ],
+  "DashboardOwnerUser": [
+    "dashboardId",
+    "userId"
+  ],
+  "DashboardPlaylist": [
+    "name"
+  ],
+  "DashboardPrivateUser": [
+    "dashboardId",
+    "email"
+  ],
+  "DashboardSSO": [
+    "dashboardId",
+    "description",
+    "digestMethod",
+    "issuerURL",
+    "name",
+    "publicCertificate",
+    "signOnURL",
+    "signatureMethod"
+  ],
+  "DataAsset": [
+    "assetKey",
+    "dataStoreId",
+    "name"
+  ],
+  "DataAssetFeed": [
+    "dataAssetFeedEventType",
+    "dataAssetId",
+    "displayColor",
+    "feedInfoInMarkdown"
+  ],
+  "DataAssetLabelRule": [
+    "name"
+  ],
+  "DataAssetOwnerRule": [
+    "name"
+  ],
+  "DataAssetOwnerTeam": [
+    "dataAssetId",
+    "teamId"
+  ],
+  "DataAssetOwnerUser": [
+    "dataAssetId",
+    "userId"
+  ],
+  "DataBiConnection": [
+    "name",
+    "tool"
+  ],
+  "DataCheck": [
+    "checkType",
+    "dataAssetId",
+    "name"
+  ],
+  "DataIssueReport": [
+    "dataAssetId",
+    "note"
+  ],
+  "DataObservabilitySetting": [],
+  "DataPipelineOwnerRule": [
+    "name"
+  ],
+  "DataPipelineOwnerTeam": [
+    "dataPipelineId",
+    "teamId"
+  ],
+  "DataPipelineOwnerUser": [
+    "dataPipelineId",
+    "userId"
+  ],
+  "DataProduct": [
+    "name"
+  ],
+  "DataReconciliation": [
+    "name",
+    "sourceMeasure",
+    "targetMeasure",
+    "tolerance",
+    "toleranceType"
+  ],
+  "DataSecurityCheckSetting": [
+    "checkId"
+  ],
+  "DataSecurityComplianceSetting": [
+    "framework",
+    "resourceId",
+    "resourceType"
+  ],
+  "DataSecurityCustomDataType": [
+    "category",
+    "name",
+    "sensitivity"
+  ],
+  "DataSecurityIssuePullRequest": [
+    "dataSecurityIssueId",
+    "pullRequestUrl"
+  ],
+  "DataSecurityResidencyRule": [
+    "name"
+  ],
+  "DataSecuritySetting": [],
+  "DataSource": [
+    "dataSourceType",
+    "name"
+  ],
+  "DataStore": [
+    "kind",
+    "name"
+  ],
+  "DataStoreFeed": [
+    "dataStoreFeedEventType",
+    "dataStoreId",
+    "displayColor",
+    "feedInfoInMarkdown"
+  ],
+  "DataStoreLabelRule": [
+    "name"
+  ],
+  "DataStoreOwnerRule": [
+    "name"
+  ],
+  "DataStoreOwnerTeam": [
+    "dataStoreId",
+    "teamId"
+  ],
+  "DataStoreOwnerUser": [
+    "dataStoreId",
+    "userId"
+  ],
+  "DatabaseServer": [
+    "dbSystem",
+    "name"
+  ],
+  "DatabaseServerEndpoint": [
+    "databaseServerId",
+    "endpoint"
+  ],
+  "DatabaseServerFeed": [
+    "databaseServerFeedEventType",
+    "databaseServerId",
+    "displayColor",
+    "feedInfoInMarkdown"
+  ],
+  "DatabaseServerLabelRule": [
+    "name"
+  ],
+  "DatabaseServerOwnerRule": [
+    "name"
+  ],
+  "DatabaseServerOwnerTeam": [
+    "databaseServerId",
+    "teamId"
+  ],
+  "DatabaseServerOwnerUser": [
+    "databaseServerId",
+    "userId"
+  ],
+  "DetectionRule": [
+    "name",
+    "sigmaRuleYaml"
+  ],
+  "DetectionRuleException": [
+    "detectionRuleId",
+    "kind",
+    "reason"
+  ],
+  "DockerHost": [
+    "hostIdentifier",
+    "name"
+  ],
+  "DockerHostFeed": [
+    "displayColor",
+    "dockerHostFeedEventType",
+    "dockerHostId",
+    "feedInfoInMarkdown"
+  ],
+  "DockerHostLabelRule": [
+    "name"
+  ],
+  "DockerHostOwnerRule": [
+    "name"
+  ],
+  "DockerHostOwnerTeam": [
+    "dockerHostId",
+    "teamId"
+  ],
+  "DockerHostOwnerUser": [
+    "dockerHostId",
+    "userId"
+  ],
+  "DockerSwarmCluster": [
+    "name"
+  ],
+  "DockerSwarmClusterFeed": [
+    "displayColor",
+    "dockerSwarmClusterFeedEventType",
+    "dockerSwarmClusterId",
+    "feedInfoInMarkdown"
+  ],
+  "DockerSwarmClusterLabelRule": [
+    "name"
+  ],
+  "DockerSwarmClusterOwnerRule": [
+    "name"
+  ],
+  "DockerSwarmClusterOwnerTeam": [
+    "dockerSwarmClusterId",
+    "teamId"
+  ],
+  "DockerSwarmClusterOwnerUser": [
+    "dockerSwarmClusterId",
+    "userId"
+  ],
+  "Domain": [
+    "domain"
+  ],
+  "ExceptionSavedView": [
+    "name"
+  ],
+  "ExternalMcpServer": [
+    "name",
+    "url"
+  ],
+  "File": [
+    "fileType",
+    "name"
+  ],
+  "Form": [
+    "name"
+  ],
+  "FormDomain": [
+    "domainId",
+    "formId"
+  ],
+  "FormOIDC": [
+    "clientId",
+    "clientSecret",
+    "description",
+    "discoveryURL",
+    "emailClaimName",
+    "formId",
+    "issuerURL",
+    "name",
+    "scopes"
+  ],
+  "FormPrivateUser": [
+    "email",
+    "formId"
+  ],
+  "FormSSO": [
+    "description",
+    "digestMethod",
+    "formId",
+    "issuerURL",
+    "name",
+    "publicCertificate",
+    "signOnURL",
+    "signatureMethod"
+  ],
+  "Holiday": [
+    "holidayCalendarId",
+    "name",
+    "startsOn"
+  ],
+  "HolidayCalendar": [
+    "name"
+  ],
+  "Host": [
+    "hostIdentifier",
+    "name"
+  ],
+  "HostCollectorConfig": [
+    "name"
+  ],
+  "HostCredentialProfile": [
+    "authMethod",
+    "name",
+    "protocol"
+  ],
+  "HostFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "hostFeedEventType",
+    "hostId"
+  ],
+  "HostLabelRule": [
+    "name"
+  ],
+  "HostOwnerRule": [
+    "name"
+  ],
+  "HostOwnerTeam": [
+    "hostId",
+    "teamId"
+  ],
+  "HostOwnerUser": [
+    "hostId",
+    "userId"
+  ],
+  "Incident": [
+    "incidentSeverityId",
+    "title"
+  ],
+  "IncidentAlert": [
+    "alertId",
+    "incidentId"
+  ],
+  "IncidentCustomField": [
+    "name"
+  ],
+  "IncidentEpisode": [
+    "title"
+  ],
+  "IncidentEpisodeFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "incidentEpisodeFeedEventType",
+    "incidentEpisodeId"
+  ],
+  "IncidentEpisodeInternalNote": [
+    "incidentEpisodeId"
+  ],
+  "IncidentEpisodeLabelRule": [
+    "name"
+  ],
+  "IncidentEpisodeMember": [
+    "incidentEpisodeId",
+    "incidentId"
+  ],
+  "IncidentEpisodeOnCallRule": [
+    "name"
+  ],
+  "IncidentEpisodeOnCallRuleOwningTeam": [
+    "incidentEpisodeOnCallRuleId",
+    "teamId"
+  ],
+  "IncidentEpisodeOwnerRule": [
+    "name"
+  ],
+  "IncidentEpisodeOwnerTeam": [
+    "incidentEpisodeId",
+    "teamId"
+  ],
+  "IncidentEpisodeOwnerUser": [
+    "incidentEpisodeId",
+    "userId"
+  ],
+  "IncidentEpisodePrivacyRule": [
+    "name"
+  ],
+  "IncidentEpisodePublicNote": [
+    "incidentEpisodeId"
+  ],
+  "IncidentEpisodeRoleMember": [
+    "incidentEpisodeId",
+    "incidentRoleId",
+    "userId"
+  ],
+  "IncidentEpisodeStateTimeline": [
+    "incidentEpisodeId",
+    "incidentStateId"
+  ],
+  "IncidentFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "incidentFeedEventType",
+    "incidentId"
+  ],
+  "IncidentGroupingRule": [
+    "name"
+  ],
+  "IncidentInternalNote": [
+    "incidentId"
+  ],
+  "IncidentLabelRule": [
+    "name"
+  ],
+  "IncidentMeasurement": [
+    "endAnchorType",
+    "name",
+    "startAnchorType"
+  ],
+  "IncidentMember": [
+    "incidentId",
+    "incidentRoleId",
+    "userId"
+  ],
+  "IncidentNoteTemplate": [
+    "templateDescription",
+    "templateName"
+  ],
+  "IncidentOnCallRule": [
+    "name"
+  ],
+  "IncidentOnCallRuleOwningTeam": [
+    "incidentOnCallRuleId",
+    "teamId"
+  ],
+  "IncidentOwnerRule": [
+    "name"
+  ],
+  "IncidentOwnerRuleOwningTeam": [
+    "incidentOwnerRuleId",
+    "teamId"
+  ],
+  "IncidentOwnerTeam": [
+    "incidentId",
+    "teamId"
+  ],
+  "IncidentOwnerUser": [
+    "incidentId",
+    "userId"
+  ],
+  "IncidentPostmortemActionItem": [
+    "incidentId",
+    "title"
+  ],
+  "IncidentPostmortemComment": [
+    "incidentId",
+    "note"
+  ],
+  "IncidentPostmortemStatus": [
+    "color",
+    "name"
+  ],
+  "IncidentPostmortemTemplate": [
+    "templateDescription",
+    "templateName"
+  ],
+  "IncidentPostmortemVersion": [
+    "incidentId"
+  ],
+  "IncidentPrivacyRule": [
+    "name"
+  ],
+  "IncidentPublicNote": [
+    "incidentId"
+  ],
+  "IncidentReminderRule": [
+    "name",
+    "reminderIntervalInMinutes"
+  ],
+  "IncidentRole": [
+    "color",
+    "name"
+  ],
+  "IncidentSeverity": [
+    "color",
+    "name"
+  ],
+  "IncidentSla": [
+    "incidentId",
+    "incidentSlaRuleId"
+  ],
+  "IncidentSlaRule": [
+    "name"
+  ],
+  "IncidentState": [
+    "color",
+    "name"
+  ],
+  "IncidentStateTimeline": [
+    "incidentId",
+    "incidentStateId"
+  ],
+  "IncidentTemplate": [
+    "templateDescription",
+    "templateName",
+    "title"
+  ],
+  "IncidentTemplateOwnerTeam": [
+    "incidentTemplateId",
+    "teamId"
+  ],
+  "IncidentTemplateOwnerUser": [
+    "incidentTemplateId",
+    "userId"
+  ],
+  "IncidentVideoCall": [
+    "incidentId"
+  ],
+  "IncomingCallLogItem": [
+    "incomingCallLogId",
+    "incomingCallPolicyId"
+  ],
+  "IncomingCallPolicy": [
+    "name"
+  ],
+  "IncomingCallPolicyEscalationRule": [
+    "incomingCallPolicyId"
+  ],
+  "IncomingCallPolicyLabelRule": [
+    "name"
+  ],
+  "IncomingCallPolicyOwnerRule": [
+    "name"
+  ],
+  "IncomingCallPolicyOwnerTeam": [
+    "incomingCallPolicyId",
+    "teamId"
+  ],
+  "IncomingCallPolicyOwnerUser": [
+    "incomingCallPolicyId",
+    "userId"
+  ],
+  "IncomingRequestSecret": [
+    "name"
+  ],
+  "InventoryItem": [
+    "entityType"
+  ],
+  "InventoryItemCustomField": [
+    "name"
+  ],
+  "InventoryItemRelationship": [
+    "fromEntityKey",
+    "relationshipType",
+    "source",
+    "toEntityKey"
+  ],
+  "IoTDeviceCredential": [
+    "externalId",
+    "iotFleetId"
+  ],
+  "IoTFleet": [
+    "name"
+  ],
+  "IoTFleetLabelRule": [
+    "name"
+  ],
+  "IoTFleetOwnerRule": [
+    "name"
+  ],
+  "IoTFleetOwnerTeam": [
+    "iotFleetId",
+    "teamId"
+  ],
+  "IoTFleetOwnerUser": [
+    "iotFleetId",
+    "userId"
+  ],
+  "KubernetesCluster": [
+    "clusterIdentifier",
+    "name"
+  ],
+  "KubernetesClusterFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "kubernetesClusterFeedEventType",
+    "kubernetesClusterId"
+  ],
+  "KubernetesClusterLabelRule": [
+    "name"
+  ],
+  "KubernetesClusterOwnerRule": [
+    "name"
+  ],
+  "KubernetesClusterOwnerTeam": [
+    "kubernetesClusterId",
+    "teamId"
+  ],
+  "KubernetesClusterOwnerUser": [
+    "kubernetesClusterId",
+    "userId"
+  ],
+  "Label": [
+    "color",
+    "name"
+  ],
+  "LlmCostBudget": [
+    "dailyBudgetInUSD",
+    "name"
+  ],
+  "LlmModelPrice": [
+    "inputPricePerMillionTokensInUSD",
+    "modelPrefix",
+    "outputPricePerMillionTokensInUSD"
+  ],
+  "LlmObservabilityConnection": [
+    "name",
+    "provider",
+    "secrets"
+  ],
+  "LlmProvider": [
+    "llmType",
+    "name"
+  ],
+  "LogDropFilter": [
+    "action",
+    "filterQuery",
+    "name"
+  ],
+  "LogPipeline": [
+    "name"
+  ],
+  "LogPipelineProcessor": [
+    "logPipelineId",
+    "name",
+    "processorType"
+  ],
+  "LogRecordingRule": [
+    "name"
+  ],
+  "LogSavedView": [
+    "name"
+  ],
+  "LogScrubRule": [
+    "name",
+    "patternType"
+  ],
+  "MessageQueue": [
+    "destinationName",
+    "messagingSystem",
+    "name"
+  ],
+  "MessageQueueLabelRule": [
+    "name"
+  ],
+  "MessageQueueOwnerRule": [
+    "name"
+  ],
+  "MessageQueueOwnerTeam": [
+    "messageQueueId",
+    "teamId"
+  ],
+  "MessageQueueOwnerUser": [
+    "messageQueueId",
+    "userId"
+  ],
+  "MetricPipelineRule": [
+    "name",
+    "ruleType"
+  ],
+  "MetricRecordingRule": [
+    "name"
+  ],
+  "MetricSavedView": [
+    "name"
+  ],
+  "MetricType": [
+    "name"
+  ],
+  "Monitor": [
+    "monitorType",
+    "name"
+  ],
+  "MonitorCustomField": [
+    "name"
+  ],
+  "MonitorFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "monitorFeedEventType",
+    "monitorId"
+  ],
+  "MonitorGroup": [
+    "name"
+  ],
+  "MonitorGroupOwnerTeam": [
+    "monitorGroupId",
+    "teamId"
+  ],
+  "MonitorGroupOwnerUser": [
+    "monitorGroupId",
+    "userId"
+  ],
+  "MonitorGroupResource": [
+    "monitorGroupId",
+    "monitorId"
+  ],
+  "MonitorLabelRule": [
+    "name"
+  ],
+  "MonitorOwnerRule": [
+    "name"
+  ],
+  "MonitorOwnerTeam": [
+    "monitorId",
+    "teamId"
+  ],
+  "MonitorOwnerUser": [
+    "monitorId",
+    "userId"
+  ],
+  "MonitorProbe": [
+    "monitorId",
+    "probeId"
+  ],
+  "MonitorSecret": [
+    "name"
+  ],
+  "MonitorStatus": [
+    "color",
+    "name"
+  ],
+  "MonitorStatusTimeline": [
+    "monitorId",
+    "monitorStatusId"
+  ],
+  "MonitorTemplate": [
+    "monitorType",
+    "templateName"
+  ],
+  "NetworkAddressName": [
+    "address",
+    "name"
+  ],
+  "NetworkAlertPolicy": [
+    "monitorTemplateId",
+    "name"
+  ],
+  "NetworkDevice": [
+    "hostname",
+    "name"
+  ],
+  "NetworkDeviceAutoImportRule": [
+    "name"
+  ],
+  "NetworkDeviceDiagnostic": [
+    "diagnosticType",
+    "networkDeviceId"
+  ],
+  "NetworkDeviceDiscoveryScan": [
+    "cidr",
+    "probeId"
+  ],
+  "NetworkDeviceLabelRule": [
+    "name"
+  ],
+  "NetworkDeviceLink": [
+    "fromDeviceId",
+    "toDeviceId"
+  ],
+  "NetworkDeviceLinkRule": [
+    "childDeviceLabels",
+    "name",
+    "parentDeviceLabels"
+  ],
+  "NetworkDeviceNamingRule": [
+    "name",
+    "namePattern"
+  ],
+  "NetworkDeviceOidTemplate": [
+    "name"
+  ],
+  "NetworkDeviceOwnerRule": [
+    "name"
+  ],
+  "NetworkDeviceOwnerTeam": [
+    "networkDeviceId",
+    "teamId"
+  ],
+  "NetworkDeviceOwnerUser": [
+    "networkDeviceId",
+    "userId"
+  ],
+  "NetworkDeviceRole": [
+    "name"
+  ],
+  "NetworkEndpoint": [
+    "macAddress"
+  ],
+  "NetworkSite": [
+    "name"
+  ],
+  "NetworkSiteAssignmentRule": [
+    "siteId"
+  ],
+  "NetworkSiteLink": [
+    "fromSiteId",
+    "toSiteId"
+  ],
+  "NetworkSiteOwnerTeam": [
+    "networkSiteId",
+    "teamId"
+  ],
+  "NetworkSiteOwnerUser": [
+    "networkSiteId",
+    "userId"
+  ],
+  "NetworkSiteStatusTimeline": [
+    "monitorStatusId",
+    "siteId"
+  ],
+  "NetworkSiteType": [
+    "name"
+  ],
+  "NetworkSnmpCredentialProfile": [
+    "name"
+  ],
+  "NetworkTopologySuppression": [
+    "nodeKey"
+  ],
+  "OnCallDutyPolicy": [
+    "name"
+  ],
+  "OnCallDutyPolicyCustomField": [
+    "name"
+  ],
+  "OnCallDutyPolicyEscalationRule": [
+    "name",
+    "onCallDutyPolicyId"
+  ],
+  "OnCallDutyPolicyEscalationRuleSchedule": [
+    "onCallDutyPolicyEscalationRuleId",
+    "onCallDutyPolicyId"
+  ],
+  "OnCallDutyPolicyEscalationRuleTeam": [
+    "onCallDutyPolicyEscalationRuleId",
+    "onCallDutyPolicyId"
+  ],
+  "OnCallDutyPolicyEscalationRuleUser": [
+    "onCallDutyPolicyEscalationRuleId",
+    "onCallDutyPolicyId",
+    "userId"
+  ],
+  "OnCallDutyPolicyExecutionLog": [
+    "userNotificationEventType"
+  ],
+  "OnCallDutyPolicyFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "onCallDutyPolicyFeedEventType",
+    "onCallDutyPolicyId"
+  ],
+  "OnCallDutyPolicyLabelRule": [
+    "name"
+  ],
+  "OnCallDutyPolicyOwnerRule": [
+    "name"
+  ],
+  "OnCallDutyPolicyOwnerTeam": [
+    "onCallDutyPolicyId",
+    "teamId"
+  ],
+  "OnCallDutyPolicyOwnerUser": [
+    "onCallDutyPolicyId",
+    "userId"
+  ],
+  "OnCallDutyPolicySchedule": [
+    "name"
+  ],
+  "OnCallDutyPolicyScheduleLabelRule": [
+    "name"
+  ],
+  "OnCallDutyPolicyScheduleLayer": [
+    "handOffTime",
+    "name",
+    "onCallDutyPolicyScheduleId",
+    "startsAt"
+  ],
+  "OnCallDutyPolicyScheduleLayerUser": [
+    "onCallDutyPolicyScheduleId",
+    "onCallDutyPolicyScheduleLayerId",
+    "userId"
+  ],
+  "OnCallDutyPolicyScheduleOwnerRule": [
+    "name"
+  ],
+  "OnCallDutyPolicyScheduleOwnerTeam": [
+    "onCallDutyPolicyScheduleId",
+    "teamId"
+  ],
+  "OnCallDutyPolicyScheduleOwnerUser": [
+    "onCallDutyPolicyScheduleId",
+    "userId"
+  ],
+  "OnCallDutyPolicyTimeLog": [
+    "startsAt",
+    "userId"
+  ],
+  "OnCallDutyPolicyUserOverride": [
+    "endsAt",
+    "overrideUserId",
+    "startsAt"
+  ],
+  "OpenStackCloud": [
+    "name"
+  ],
+  "OpenStackCloudFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "openStackCloudFeedEventType",
+    "openStackCloudId"
+  ],
+  "OpenStackCloudLabelRule": [
+    "name"
+  ],
+  "OpenStackCloudOwnerRule": [
+    "name"
+  ],
+  "OpenStackCloudOwnerTeam": [
+    "openStackCloudId",
+    "teamId"
+  ],
+  "OpenStackCloudOwnerUser": [
+    "openStackCloudId",
+    "userId"
+  ],
+  "PacketCapture": [
+    "interfaceName",
+    "probeId"
+  ],
+  "PodmanHost": [
+    "hostIdentifier",
+    "name"
+  ],
+  "PodmanHostFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "podmanHostFeedEventType",
+    "podmanHostId"
+  ],
+  "PodmanHostLabelRule": [
+    "name"
+  ],
+  "PodmanHostOwnerRule": [
+    "name"
+  ],
+  "PodmanHostOwnerTeam": [
+    "podmanHostId",
+    "teamId"
+  ],
+  "PodmanHostOwnerUser": [
+    "podmanHostId",
+    "userId"
+  ],
+  "Probe": [
+    "name"
+  ],
+  "ProbeOwnerTeam": [
+    "probeId",
+    "teamId"
+  ],
+  "ProbeOwnerUser": [
+    "probeId",
+    "userId"
+  ],
+  "Project": [
+    "name"
+  ],
+  "ProjectCallSMSConfig": [
+    "name"
+  ],
+  "ProjectSMTPConfig": [
+    "fromEmail",
+    "fromName",
+    "name"
+  ],
+  "ProjectUserProfile": [
+    "userId"
+  ],
+  "ProxmoxCluster": [
+    "name"
+  ],
+  "ProxmoxClusterFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "proxmoxClusterFeedEventType",
+    "proxmoxClusterId"
+  ],
+  "ProxmoxClusterLabelRule": [
+    "name"
+  ],
+  "ProxmoxClusterOwnerRule": [
+    "name"
+  ],
+  "ProxmoxClusterOwnerTeam": [
+    "proxmoxClusterId",
+    "teamId"
+  ],
+  "ProxmoxClusterOwnerUser": [
+    "proxmoxClusterId",
+    "userId"
+  ],
+  "PublicNoteApprovalStep": [
+    "eventType"
+  ],
+  "RecommendationDismissal": [
+    "recommendationId",
+    "recommendationType"
+  ],
+  "RumApplication": [
+    "appIdentifier",
+    "name"
+  ],
+  "RumApplicationLabelRule": [
+    "name"
+  ],
+  "RumApplicationOwnerRule": [
+    "name"
+  ],
+  "RumApplicationOwnerTeam": [
+    "rumApplicationId",
+    "teamId"
+  ],
+  "RumApplicationOwnerUser": [
+    "rumApplicationId",
+    "userId"
+  ],
+  "RumProductAnalyticsSavedView": [
+    "name",
+    "rumApplicationId",
+    "viewType"
+  ],
+  "Runbook": [
+    "name"
+  ],
+  "RunbookExecution": [
+    "runbookId"
+  ],
+  "RunbookLabelRule": [
+    "name"
+  ],
+  "RunbookOwnerRule": [
+    "name"
+  ],
+  "RunbookOwnerTeam": [
+    "runbookId",
+    "teamId"
+  ],
+  "RunbookOwnerUser": [
+    "runbookId",
+    "userId"
+  ],
+  "RunbookRule": [
+    "name",
+    "triggerEntityType"
+  ],
+  "RunbookVariable": [
+    "name"
+  ],
+  "Runner": [
+    "name"
+  ],
+  "RunnerOwnerTeam": [
+    "runnerId",
+    "teamId"
+  ],
+  "RunnerOwnerUser": [
+    "runnerId",
+    "userId"
+  ],
+  "ScheduledMaintenance": [
+    "endsAt",
+    "startsAt",
+    "title"
+  ],
+  "ScheduledMaintenanceCustomField": [
+    "name"
+  ],
+  "ScheduledMaintenanceExternalCalendar": [
+    "calendarUrl",
+    "name"
+  ],
+  "ScheduledMaintenanceFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "scheduledMaintenanceFeedEventType",
+    "scheduledMaintenanceId"
+  ],
+  "ScheduledMaintenanceLabelRule": [
+    "name"
+  ],
+  "ScheduledMaintenanceMeasurement": [
+    "endAnchorType",
+    "name",
+    "startAnchorType"
+  ],
+  "ScheduledMaintenanceNoteTemplate": [
+    "templateDescription",
+    "templateName"
+  ],
+  "ScheduledMaintenanceOwnerRule": [
+    "name"
+  ],
+  "ScheduledMaintenanceOwnerTeam": [
+    "scheduledMaintenanceId",
+    "teamId"
+  ],
+  "ScheduledMaintenanceOwnerUser": [
+    "scheduledMaintenanceId",
+    "userId"
+  ],
+  "ScheduledMaintenancePublicNote": [
+    "scheduledMaintenanceId"
+  ],
+  "ScheduledMaintenanceReminderRule": [
+    "name",
+    "reminderIntervalInMinutes"
+  ],
+  "ScheduledMaintenanceState": [
+    "color",
+    "name"
+  ],
+  "ScheduledMaintenanceStateTimeline": [
+    "scheduledMaintenanceId",
+    "scheduledMaintenanceStateId"
+  ],
+  "ScheduledMaintenanceTemplate": [
+    "templateName",
+    "title"
+  ],
+  "ScheduledMaintenanceTemplateOwnerTeam": [
+    "scheduledMaintenanceTemplateId",
+    "teamId"
+  ],
+  "ScheduledMaintenanceTemplateOwnerUser": [
+    "scheduledMaintenanceTemplateId",
+    "userId"
+  ],
+  "SecurityAutomaticResponsePolicy": [
+    "name"
+  ],
+  "SecurityBlock": [
+    "value"
+  ],
+  "SecurityBlockCloudWaf": [],
+  "SecurityBlocklistFeed": [
+    "name"
+  ],
+  "SecurityCase": [
+    "title"
+  ],
+  "SecurityCaseCustomField": [
+    "name"
+  ],
+  "SecurityCaseEvidence": [
+    "kind",
+    "name",
+    "securityCaseId"
+  ],
+  "SecurityCaseNote": [
+    "note",
+    "securityCaseId"
+  ],
+  "SecurityCaseNoteTemplate": [
+    "note",
+    "templateName"
+  ],
+  "SecurityCasePriority": [
+    "color",
+    "name"
+  ],
+  "SecurityCasePullRequest": [
+    "pullRequestUrl",
+    "securityCaseId"
+  ],
+  "SecurityCaseStatus": [
+    "color",
+    "name"
+  ],
+  "SecurityCaseTask": [
+    "securityCaseId",
+    "title"
+  ],
+  "SecurityEntityCriticality": [
+    "criticality",
+    "value"
+  ],
+  "SecurityEventConnection": [
+    "name",
+    "provider",
+    "secrets"
+  ],
+  "SecurityEventDestination": [
+    "name",
+    "provider",
+    "secrets"
+  ],
+  "SecurityHunt": [
+    "name"
+  ],
+  "SecurityLogSource": [],
+  "SecurityPlaybook": [
+    "name"
+  ],
+  "SecurityPlaybookRun": [
+    "securityCaseId",
+    "securityPlaybookId"
+  ],
+  "SecurityProtectedEntity": [
+    "entityType",
+    "value"
+  ],
+  "SecurityTelemetrySource": [
+    "kind"
+  ],
+  "SecurityWatchlist": [
+    "entityType",
+    "name"
+  ],
+  "SecurityWatchlistItem": [
+    "securityWatchlistId",
+    "value"
+  ],
+  "ServerlessFunction": [
+    "functionIdentifier",
+    "name"
+  ],
+  "ServerlessFunctionLabelRule": [
+    "name"
+  ],
+  "ServerlessFunctionOwnerRule": [
+    "name"
+  ],
+  "ServerlessFunctionOwnerTeam": [
+    "serverlessFunctionId",
+    "teamId"
+  ],
+  "ServerlessFunctionOwnerUser": [
+    "serverlessFunctionId",
+    "userId"
+  ],
+  "Service": [
+    "name"
+  ],
+  "ServiceAINote": [
+    "note",
+    "serviceId"
+  ],
+  "ServiceCustomField": [
+    "name"
+  ],
+  "ServiceFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "serviceFeedEventType",
+    "serviceId"
+  ],
+  "ServiceLabelRule": [
+    "name"
+  ],
+  "ServiceLevelObjective": [
+    "name",
+    "targetPercentage"
+  ],
+  "ServiceLevelObjectiveBurnRateRule": [
+    "burnRateThreshold",
+    "longWindowInMinutes",
+    "name",
+    "serviceLevelObjectiveId",
+    "shortWindowInMinutes"
+  ],
+  "ServiceLevelObjectiveErrorBudgetPolicyTier": [
+    "name",
+    "serviceLevelObjectiveId",
+    "thresholdPercentage",
+    "whatWeDo"
+  ],
+  "ServiceLevelObjectiveFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "serviceLevelObjectiveFeedEventType",
+    "serviceLevelObjectiveId"
+  ],
+  "ServiceLevelObjectiveLabelRule": [
+    "name"
+  ],
+  "ServiceLevelObjectiveMonitorRule": [
+    "name",
+    "serviceLevelObjectiveId"
+  ],
+  "ServiceLevelObjectiveOwnerRule": [
+    "name"
+  ],
+  "ServiceLevelObjectiveOwnerTeam": [
+    "serviceLevelObjectiveId",
+    "teamId"
+  ],
+  "ServiceLevelObjectiveOwnerUser": [
+    "serviceLevelObjectiveId",
+    "userId"
+  ],
+  "ServiceOwnerRule": [
+    "name"
+  ],
+  "ServiceOwnerTeam": [
+    "serviceId",
+    "teamId"
+  ],
+  "ServiceOwnerUser": [
+    "serviceId",
+    "userId"
+  ],
+  "StatusPage": [
+    "name"
+  ],
+  "StatusPageAnnouncement": [
+    "description",
+    "showAnnouncementAt",
+    "title"
+  ],
+  "StatusPageAnnouncementTemplate": [
+    "description",
+    "templateName",
+    "title"
+  ],
+  "StatusPageCustomField": [
+    "name"
+  ],
+  "StatusPageDomain": [
+    "domainId",
+    "statusPageId"
+  ],
+  "StatusPageFooterLink": [
+    "link",
+    "statusPageId",
+    "title"
+  ],
+  "StatusPageGroup": [
+    "name",
+    "statusPageId"
+  ],
+  "StatusPageHeaderLink": [
+    "link",
+    "statusPageId",
+    "title"
+  ],
+  "StatusPageHistoryChartBarColorRule": [
+    "barColor",
+    "statusPageId",
+    "uptimePercentGreaterThanOrEqualTo"
+  ],
+  "StatusPageLabelRule": [
+    "name"
+  ],
+  "StatusPageMonitorGroupRule": [
+    "name",
+    "statusPageId"
+  ],
+  "StatusPageMonitorRule": [
+    "name",
+    "statusPageId"
+  ],
+  "StatusPageOIDC": [
+    "clientId",
+    "clientSecret",
+    "description",
+    "discoveryURL",
+    "emailClaimName",
+    "issuerURL",
+    "name",
+    "scopes",
+    "statusPageId"
+  ],
+  "StatusPageOwnerRule": [
+    "name"
+  ],
+  "StatusPageOwnerTeam": [
+    "statusPageId",
+    "teamId"
+  ],
+  "StatusPageOwnerUser": [
+    "statusPageId",
+    "userId"
+  ],
+  "StatusPagePrivateUser": [
+    "statusPageId"
+  ],
+  "StatusPageResource": [
+    "displayName",
+    "statusPageId"
+  ],
+  "StatusPageSCIM": [
+    "bearerToken",
+    "name",
+    "statusPageId"
+  ],
+  "StatusPageSSO": [
+    "description",
+    "digestMethod",
+    "issuerURL",
+    "name",
+    "publicCertificate",
+    "signOnURL",
+    "signatureMethod",
+    "statusPageId"
+  ],
+  "StatusPageSubscriber": [
+    "statusPageId"
+  ],
+  "StatusPageSubscriberNotificationTemplate": [
+    "eventType",
+    "notificationMethod",
+    "templateBody",
+    "templateName"
+  ],
+  "StatusPageSubscriberNotificationTemplateStatusPage": [
+    "statusPageId",
+    "statusPageSubscriberNotificationTemplateId"
+  ],
+  "StorageArray": [
+    "name"
+  ],
+  "StorageArrayFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "storageArrayFeedEventType",
+    "storageArrayId"
+  ],
+  "StorageArrayLabelRule": [
+    "name"
+  ],
+  "StorageArrayOwnerRule": [
+    "name"
+  ],
+  "StorageArrayOwnerTeam": [
+    "storageArrayId",
+    "teamId"
+  ],
+  "StorageArrayOwnerUser": [
+    "storageArrayId",
+    "userId"
+  ],
+  "TableView": [
+    "name",
+    "tableId"
+  ],
+  "Team": [
+    "name"
+  ],
+  "TeamComplianceSetting": [
+    "ruleType",
+    "teamId"
+  ],
+  "TeamCustomField": [
+    "name"
+  ],
+  "TeamCustomRole": [
+    "customRoleId",
+    "teamId"
+  ],
+  "TeamMember": [
+    "teamId",
+    "userId"
+  ],
+  "TeamMemberCustomField": [
+    "name"
+  ],
+  "TeamOwnerTeam": [
+    "ownedTeamId",
+    "teamId"
+  ],
+  "TeamOwnerUser": [
+    "ownedTeamId",
+    "userId"
+  ],
+  "TeamPermission": [
+    "permission",
+    "teamId"
+  ],
+  "TelemetryDsym": [
+    "architecture",
+    "binaryName",
+    "debugId",
+    "symbols"
+  ],
+  "TelemetryException": [
+    "primaryEntityId"
+  ],
+  "TelemetryIngestionKey": [
+    "name"
+  ],
+  "TelemetryIngestionTeamLabelBudget": [],
+  "TelemetrySourceMap": [
+    "bundlePath",
+    "serviceId",
+    "serviceVersion"
+  ],
+  "ThreatIntelFeed": [
+    "name"
+  ],
+  "TraceDropFilter": [
+    "action",
+    "filterQuery",
+    "name"
+  ],
+  "TracePipeline": [
+    "name"
+  ],
+  "TracePipelineProcessor": [
+    "name",
+    "processorType",
+    "tracePipelineId"
+  ],
+  "TraceRecordingRule": [
+    "name"
+  ],
+  "TraceSavedView": [
+    "name"
+  ],
+  "TraceScrubRule": [
+    "name",
+    "patternType"
+  ],
+  "VMwareHealthRuleOverride": [
+    "scope",
+    "vmwareVCenterId"
+  ],
+  "VMwareHealthSetting": [],
+  "VMwareVCenter": [
+    "name"
+  ],
+  "VMwareVCenterFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "vmwareVCenterFeedEventType",
+    "vmwareVCenterId"
+  ],
+  "VMwareVCenterLabelRule": [
+    "name"
+  ],
+  "VMwareVCenterOwnerRule": [
+    "name"
+  ],
+  "VMwareVCenterOwnerTeam": [
+    "teamId",
+    "vmwareVCenterId"
+  ],
+  "VMwareVCenterOwnerUser": [
+    "userId",
+    "vmwareVCenterId"
+  ],
+  "VideoCallConnection": [
+    "name",
+    "provider"
+  ],
+  "Workflow": [
+    "name"
+  ],
+  "WorkflowLabelRule": [
+    "name"
+  ],
+  "WorkflowLog": [],
+  "WorkflowOwnerRule": [
+    "name"
+  ],
+  "WorkflowOwnerTeam": [
+    "teamId",
+    "workflowId"
+  ],
+  "WorkflowOwnerUser": [
+    "userId",
+    "workflowId"
+  ],
+  "WorkflowVariable": [
+    "name"
+  ],
+  "WorkspaceNotificationRule": [
+    "eventType",
+    "name",
+    "workspaceType"
+  ],
+  "WorkspaceNotificationRuleOwningTeam": [
+    "teamId",
+    "workspaceNotificationRuleId"
+  ],
+  "WorkspaceNotificationSummary": [
+    "isEnabled",
+    "name",
+    "numberOfDaysOfData",
+    "summaryType",
+    "workspaceType"
+  ],
+  "WorkspaceUserGroup": [
+    "onCallDutyPolicySchedules",
+    "workspaceGroupId",
+    "workspaceType"
+  ],
+  "XcpNgPool": [
+    "name",
+    "poolIdentifier"
+  ],
+  "XcpNgPoolFeed": [
+    "displayColor",
+    "feedInfoInMarkdown",
+    "xcpNgPoolFeedEventType",
+    "xcpNgPoolId"
+  ],
+  "XcpNgPoolLabelRule": [
+    "name"
+  ],
+  "XcpNgPoolOwnerRule": [
+    "name"
+  ],
+  "XcpNgPoolOwnerTeam": [
+    "teamId",
+    "xcpNgPoolId"
+  ],
+  "XcpNgPoolOwnerUser": [
+    "userId",
+    "xcpNgPoolId"
+  ]
+}

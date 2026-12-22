@@ -247,6 +247,12 @@ export function buildMonitorMetricQueryConfig(data: {
             monitorMetricType,
           ),
       },
+      /*
+       * Each series' whole map on purpose (#12507): what tells a monitor's
+       * series apart depends on its type - the probe, the step, the host,
+       * disk or interface it checked - and resolveSeriesTitle names each line
+       * from whichever of them the series has.
+       */
       groupBy: {
         attributes: true,
       },

@@ -25,9 +25,9 @@ Etiketter og ejere er det, du filtrerer og grupperer ressourcer efter, de afgør
 
 ## Hvor du finder reglerne
 
-Hvert produkt med etiketter og ejere har begge slags under sine **Indstillinger** (for monitorer, statussider, hændelser, alarmer, planlagt vedligeholdelse og Datasikkerhed under **Regler**): monitorer, hændelser og hændelsesepisoder, alarmer og alarmepisoder, vedligeholdelseshændelser, statussider, tjenester, værter, Kubernetes-klynger, Docker-værter, Docker Swarm-klynger, Podman-værter, Proxmox-klynger, OpenStack-skyer, VMware vCentre, Ceph-klynger, storage-arrays, databaser, datalagre, tabeller, køer, IoT-flåder, serverless-funktioner, cloud-ressourcer, RUM-applikationer, dashboards, vagtpolitikker, vagtplaner, politikker for indgående opkald, arbejdsgange, runbooks, netværksenheder og SLO'er.
+Hvert produkt med etiketter og ejere har begge slags under sine **Indstillinger** (for monitorer, statussider, hændelser, advarsler, planlagt vedligeholdelse og Datasikkerhed under **Regler**): monitorer, hændelser og hændelsesepisoder, advarsler og advarselsepisoder, vedligeholdelseshændelser, statussider, tjenester, værter, Kubernetes-klynger, Docker-værter, Docker Swarm-klynger, Podman-værter, Proxmox-klynger, OpenStack-skyer, VMware vCentre, Ceph-klynger, storage-arrays, databaser, datalagre, tabeller, køer, IoT-flåder, serverless-funktioner, cloud-ressourcer, RUM-applikationer, dashboards, vagtpolitikker, vagtplaner, politikker for indgående opkald, arbejdsgange, runbooks, netværksenheder og SLO'er.
 
-Etiketregler for monitorer ligger for eksempel under **Monitorer → Regler → Etiketregler**, og etiketregler for SLO'er under **SLOs → Indstillinger → Etiketregler**. **Indstillinger** og **Regler** er foldet sammen i sidemenuen fra start: klik på sektionens titel for at åbne den. Siderne for hændelser og alarmer har en fane **Hændelsesregler** (eller **Advarselsregler**) og en fane **Episoderegler**.
+Etiketregler for monitorer ligger for eksempel under **Monitorer → Regler → Etiketregler**, og etiketregler for SLO'er under **SLOs → Indstillinger → Etiketregler**. **Indstillinger** og **Regler** er foldet sammen i sidemenuen fra start: klik på sektionens titel for at åbne den. Siderne for hændelser og advarsler har en fane **Hændelsesregler** (eller **Advarselsregler**) og en fane **Episoderegler**.
 
 ## Opret en regel
 
@@ -57,7 +57,7 @@ I trinnet **Etiketter** vælger du **Etiketter at tilføje**. I en ejerregel hed
 I det sidste trin klikker du igen på knappen, der er opkaldt efter reglen, for eksempel **Opret Monitor Label Rule**. Reglen starter som aktiveret, og listen viser den med et grønt mærke **Aktiveret**.
 :::
 
-En ny regel skal tilføje noget: mindst én etiket (eller ejer) eller, i en regel for hændelser, alarmer eller planlagt vedligeholdelse, noget den nedarver (se nedenfor). For at sætte en regel på pause uden at slette den slår du **Aktiveret** fra i dens redigeringsformular; listen viser så et gråt mærke **Deaktiveret**. På en ejerregel for hændelser eller advarsler er et team under **Opretterens team** også nok.
+En ny regel skal tilføje noget: mindst én etiket (eller ejer) eller, i en regel for hændelser, advarsler eller planlagt vedligeholdelse, noget den nedarver (se nedenfor). For at sætte en regel på pause uden at slette den slår du **Aktiveret** fra i dens redigeringsformular; listen viser så et gråt mærke **Deaktiveret**. På en ejerregel for hændelser eller advarsler er et team under **Opretterens team** også nok.
 
 ### Uanset hvordan reglen oprettes
 
@@ -66,7 +66,7 @@ Det samme gælder for en regel, der oprettes via API'et, Terraform, en arbejdsga
 | Regel | Besked |
 | --- | --- |
 | Etiketregel | This label rule adds nothing. Choose at least one label in Labels to Add. |
-| Etiketregel for hændelser, alarmer eller planlagt vedligeholdelse | This label rule adds nothing. Choose at least one label in Labels to Add, or turn on an Inherit Labels switch. |
+| Etiketregel for hændelser, advarsler eller planlagt vedligeholdelse | This label rule adds nothing. Choose at least one label in Labels to Add, or turn on an Inherit Labels switch. |
 | Ejerregel | This owner rule adds nothing. Choose at least one user or team in Owner Users or Owner Teams. |
 | Ejerregel for hændelser eller advarsler | This owner rule adds nothing. Choose at least one user or team in Owner Users or Owner Teams, a team in Creator's Teams, or turn on an Inherit Owners switch. |
 | Ejerregel for planlagt vedligeholdelse | This owner rule adds nothing. Choose at least one user or team in Owner Users or Owner Teams, or turn on an Inherit Owners switch. |
@@ -78,9 +78,9 @@ Regler, du allerede har, røres ikke: se [Rediger en regel](#rediger-en-regel).
 
 ## Nedarv etiketter og ejere
 
-Regler for hændelser, alarmer og planlagt vedligeholdelse kan også give videre, hvad de ressourcer, en begivenhed berører, bærer. Under **Etiketter at tilføje** (eller **Ejere**) indeholder den sammenfoldede sektion **Nedarv etiketter** (eller **Nedarv ejere**) seks kontakter:
+Regler for hændelser, advarsler og planlagt vedligeholdelse kan også give videre, hvad de ressourcer, en begivenhed berører, bærer. Under **Etiketter at tilføje** (eller **Ejere**) indeholder den sammenfoldede sektion **Nedarv etiketter** (eller **Nedarv ejere**) seks kontakter:
 
-- **Nedarv etiketter fra monitorer**: hver etiket på hændelsens monitorer sættes også på hændelsen. En alarm har én monitor, så i en alarmregel hedder kontakten **Nedarv etiketter fra monitor** (og i en ejerregel for alarmer **Nedarv ejere fra monitor**).
+- **Nedarv etiketter fra monitorer**: hver etiket på hændelsens monitorer sættes også på hændelsen. En advarsel har én monitor, så i en advarselsregel hedder kontakten **Nedarv etiketter fra monitor** (og i en ejerregel for advarsler **Nedarv ejere fra monitor**).
 - **Nedarv etiketter fra værter**, **Nedarv etiketter fra Kubernetes-klynger**, **Nedarv etiketter fra Docker-værter**, **Inherit Labels From Podman Hosts** og **Nedarv etiketter fra tjenester** gør det samme for de ressourcer.
 
 Ejerregler har de samme seks kontakter for ejere (**Nedarv ejere fra monitorer** og så videre). Så længe ingen kontakt er slået til, fortæller den sammenfoldede sektion, hvad den bruges til; i en regel, der nedarver, åbner den af sig selv. Episoderegler har ingen nedarvningskontakter.
@@ -91,7 +91,7 @@ En regel, der nedarver, kan lade **Etiketter at tilføje** (eller **Ejere**) væ
 | --- | --- |
 | **Nedarv etiketter fra monitorer** | _Nedarv etiketter fra: monitorer_ |
 | **Nedarv etiketter fra monitorer** og **Nedarv etiketter fra værter** | _Nedarv etiketter fra: monitorer, værter_ |
-| **Nedarv etiketter fra monitor**, i en alarmregel | _Nedarv etiketter fra: monitor_ |
+| **Nedarv etiketter fra monitor**, i en advarselsregel | _Nedarv etiketter fra: monitor_ |
 
 Navnet følger kontakterne, indtil du vælger en etiket (så får reglen navn efter sine etiketter) eller skriver et navn selv.
 

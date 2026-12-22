@@ -199,12 +199,12 @@ tests:
       - equal:
           path: spec.maxReplicaCount
           value: 100
-      - equal:
+      # Never below one replica, so KEDA would ignore both (and warn about
+      # them): keda-polling-cooldown_test.yaml covers when they are written.
+      - notExists:
           path: spec.pollingInterval
-          value: 30
-      - equal:
+      - notExists:
           path: spec.cooldownPeriod
-          value: 300
       - equal:
           path: spec.fallback
           value:
@@ -238,12 +238,12 @@ tests:
       - equal:
           path: spec.maxReplicaCount
           value: 8
-      - equal:
+      # At two replicas or more KEDA ignores both, so they are left out even
+      # when set. keda-polling-cooldown_test.yaml covers the scale-to-zero case.
+      - notExists:
           path: spec.pollingInterval
-          value: 15
-      - equal:
+      - notExists:
           path: spec.cooldownPeriod
-          value: 120
       - notExists:
           path: spec.fallback
 

@@ -8,20 +8,19 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("statusPage")
@@ -77,9 +76,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription: "Manage custom domains for your status page",
 })
 @OwnedThrough("statusPageId", StatusPage)
-@Entity({
-  name: "StatusPageDomain",
-})
 export default class StatusPageDomain extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -109,18 +105,6 @@ export default class StatusPageDomain extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -144,7 +128,6 @@ export default class StatusPageDomain extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -152,11 +135,6 @@ export default class StatusPageDomain extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -186,18 +164,6 @@ export default class StatusPageDomain extends BaseModel {
     type: TableColumnType.Entity,
     modelType: Domain,
   })
-  @ManyToOne(
-    () => {
-      return Domain;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "domainId" })
   public domain?: Domain = undefined;
 
   @ColumnAccessControl({
@@ -221,16 +187,10 @@ export default class StatusPageDomain extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     example: "d4e5f6a7-b8c9-0123-def4-567890abcdef",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public domainId?: ObjectID = undefined;
 
@@ -263,18 +223,6 @@ export default class StatusPageDomain extends BaseModel {
     description:
       "Relation to Status Page Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -298,18 +246,12 @@ export default class StatusPageDomain extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Status Page ID",
     description: "ID of your Status Page resource where this object belongs",
     example: "b2c3d4e5-f6a7-8901-bcde-f1234567890a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -349,11 +291,6 @@ export default class StatusPageDomain extends BaseModel {
       "Subdomain label for your status page such as 'status'. Leave blank or enter @ to use the root domain.",
     example: "status",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public subdomain?: string = undefined;
 
   @UniqueColumnBy("projectId")
@@ -379,12 +316,6 @@ export default class StatusPageDomain extends BaseModel {
     description:
       "Full domain of your status page (like status.acmeinc.com). This is autogenerated and is derived from subdomain and domain.",
     example: "status.acmeinc.com",
-  })
-  @Index()
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public fullDomain?: string = undefined;
 
@@ -417,18 +348,6 @@ export default class StatusPageDomain extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -459,11 +378,6 @@ export default class StatusPageDomain extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-234567890abc",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   /*
@@ -483,11 +397,6 @@ export default class StatusPageDomain extends BaseModel {
     type: TableColumnType.ShortText,
     title: "CNAME Verification Token",
     description: "CNAME Verification Token",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public cnameVerificationToken?: string = undefined;
 
@@ -512,12 +421,6 @@ export default class StatusPageDomain extends BaseModel {
     title: "CNAME Verified",
     description: "Is CNAME Verified?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isCnameVerified?: boolean = undefined;
 
@@ -556,12 +459,6 @@ export default class StatusPageDomain extends BaseModel {
     description: "Is SSL ordered?",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isSslOrdered?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -586,12 +483,6 @@ export default class StatusPageDomain extends BaseModel {
     title: "SSL Provisioned",
     description: "Is SSL provisioned?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isSslProvisioned?: boolean = undefined;
 
@@ -628,11 +519,6 @@ export default class StatusPageDomain extends BaseModel {
     description:
       "Your certificate for the domain, in PEM, with its chain. Used when Is Custom Certificate is on.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    unique: false,
-  })
   public customCertificate?: string = undefined;
 
   @ColumnAccessControl({
@@ -647,9 +533,10 @@ export default class StatusPageDomain extends BaseModel {
     /*
      * Write-only: nobody reads the key back through the API - not a Viewer,
      * not the people who may change it. It is written with the certificate
-     * and kept encrypted at rest; nginx reads it as OneUptime to serve the
-     * domain (Nginx/Jobs/WriteCustomCertsToDisk), and the edit form leaves
-     * it blank, keeping the stored one (ModelForm's write-only fields).
+     * and kept encrypted at rest; the ingress reads it as OneUptime to serve
+     * the domain (App/API/IngressCertificates.ts, rust/crates/ou-ingress),
+     * and the edit form leaves it blank, keeping the stored one (ModelForm's
+     * write-only fields).
      */
     read: [],
     update: [
@@ -667,11 +554,6 @@ export default class StatusPageDomain extends BaseModel {
     type: TableColumnType.VeryLongText,
     description:
       "The private key of your certificate, in PEM, without a passphrase. Used when Is Custom Certificate is on. Write-only: kept encrypted and never returned by the API.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    unique: false,
   })
   public customCertificateKey?: string = undefined;
 
@@ -709,13 +591,65 @@ export default class StatusPageDomain extends BaseModel {
     description:
       "When on, the domain is served with your own certificate (custom_certificate and its key) instead of one OneUptime gets from Let's Encrypt.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false, // default is false
-  })
   public isCustomCertificate?: boolean = undefined;
+
+  /*
+   * When the certificate its owner uploaded expires (#12972): OneUptime's,
+   * read from the certificate whenever a write saves one
+   * (UploadedCertificate.normalize), and by a data migration for the rows
+   * saved before it was kept (AddCustomCertificateExpiresAt). Null without
+   * one, or with one that cannot be read - which keeps serving all the
+   * same. Setup health, the Custom Domains page, Admin Health and the
+   * emails to the project's owners say when it is near.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageDomain,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    computed: true,
+    type: TableColumnType.Date,
+    title: "Custom Certificate Expires At",
+    description:
+      "When the certificate uploaded for this domain expires. OneUptime reads it from the certificate whenever one is saved.",
+    serverOwned: ServerOwned.Always,
+  })
+  public customCertificateExpiresAt?: Date = undefined;
+
+  /*
+   * What OneUptime last found about to stop this domain's certificate
+   * working, for a cause only its project can fix, and when the project's
+   * owners were emailed of it (#12983, CustomDomainCertificateNotice): kept
+   * by the daily run that emails them (CustomDomainCertificateNotices), and
+   * read by the project's Setup health. OneUptime's own: never read or
+   * written through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    computed: true,
+    type: TableColumnType.JSON,
+    title: "Certificate Notice",
+    description:
+      "What OneUptime last found about to stop this domain's certificate working, and when the Project Owners were emailed of it.",
+    serverOwned: ServerOwned.Always,
+  })
+  public certificateNotice?: JSONObject = undefined;
 
   /*
    * When a reissue of this domain's Let's Encrypt certificate was last
@@ -752,11 +686,6 @@ export default class StatusPageDomain extends BaseModel {
     title: "Certificate Reissue Requested At",
     description:
       "When a reissue of the SSL certificate for this domain was last requested. Used to rate limit how often a certificate can be reissued.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public certificateReissueRequestedAt?: Date = undefined;
 }

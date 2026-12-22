@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const path = require("node:path");
 const fs = require("node:fs");
-const { installFixtures } = require("./fixtures");
+const { installFixtures, INBOX_TAB_NAME } = require("./fixtures");
 
 /*
  * A PAGE AGAIN: the on-call policy's acknowledgement timeout ran out with the
@@ -81,7 +81,7 @@ async function capture(page, name, testInfo) {
 }
 
 async function openInboxCategory(page, category) {
-  const inbox = page.getByRole("tab", { name: "Inbox", exact: true });
+  const inbox = page.getByRole("tab", { name: INBOX_TAB_NAME });
   if ((await inbox.getAttribute("aria-selected")) !== "true") {
     await inbox.click();
   }
@@ -117,6 +117,7 @@ for (const record of RECORDS) {
     await expect(page.getByText("Overview", { exact: true })).toBeVisible();
     await openInboxCategory(page, record.category);
     await page
+      .getByTestId("response-list")
       .getByText("Background jobs processing slowly", { exact: true })
       .first()
       .click();
@@ -237,6 +238,7 @@ test("in dark mode, the page again reads as a warning on the dark surface", asyn
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
   await openInboxCategory(page, "incidents");
   await page
+    .getByTestId("response-list")
     .getByText("Background jobs processing slowly", { exact: true })
     .first()
     .click();

@@ -91,6 +91,7 @@ const PRODUCTION_ID: string = "b7000000-0000-4000-8000-0000000000d1";
 const STAGING_ID: string = "b7000000-0000-4000-8000-0000000000d2";
 const SANDBOX_ID: string = "b7000000-0000-4000-8000-0000000000d3";
 const PERSONAL_ID: string = "b7000000-0000-4000-8000-0000000000d4";
+const DEMO_ID: string = "b7000000-0000-4000-8000-0000000000d7";
 const TEST_ONE_ID: string = "b7000000-0000-4000-8000-0000000000d5";
 const TEST_TWO_ID: string = "b7000000-0000-4000-8000-0000000000d6";
 
@@ -111,6 +112,7 @@ const PROJECTS: Array<Project> = [
   project(STAGING_ID, "Acme Staging"),
   project(SANDBOX_ID, "Sandbox"),
   project(PERSONAL_ID, "Personal"),
+  project(DEMO_ID, "Demo"),
 ];
 
 let calls: Array<string>;
@@ -261,7 +263,7 @@ describe("the open project's row is marked", () => {
     }
   });
 
-  test("the dot is for the eye only: hidden from a screen reader, and the row's words stay the project's name", () => {
+  test("the checkmark and monogram are decorative: hidden from a screen reader, and the accessible name stays the project's name", () => {
     render(picker());
     openWithPointer();
 
@@ -269,16 +271,20 @@ describe("the open project's row is marked", () => {
     const mark: HTMLElement = within(staging).getByTestId(
       PROJECT_PICKER_OPEN_PROJECT_MARK_TEST_ID,
     );
+    const monogram: HTMLElement = within(staging).getByTestId(
+      "project-picker-monogram",
+    );
 
     expect(mark).toHaveAttribute("aria-hidden", "true");
-    expect(staging.textContent).toBe("Acme Staging");
+    expect(monogram).toHaveAttribute("aria-hidden", "true");
+    expect(monogram).toHaveTextContent("AS");
     // The row a screen reader hears is the project, then "current".
     expect(
       screen.getByRole("option", { name: "Acme Staging", current: true }),
     ).toBe(staging);
   });
 
-  test("the dot comes right after the name, 6px from it, and never shrinks, so a long name cut short still shows it", () => {
+  test("the checkmark comes after the name and never shrinks, so a long name cut short still shows it", () => {
     render(
       picker({
         projects: [
@@ -304,44 +310,13 @@ describe("the open project's row is marked", () => {
     expect(mark.getAttribute("class")).toBe(
       PROJECT_PICKER_OPEN_PROJECT_MARK_CLASS_NAME,
     );
-    /*
-     * A 6px dot that keeps its room, pulled 6px back from the row's 12px
-     * gap on the reading side (margin-inline-start), and nothing inside it.
-     */
     expect(PROJECT_PICKER_OPEN_PROJECT_MARK_CLASS_NAME.split(" ")).toEqual(
-      expect.arrayContaining([
-        "flex-shrink-0",
-        "h-1.5",
-        "w-1.5",
-        "rounded-full",
-        "-ms-1.5",
-      ]),
+      expect.arrayContaining(["flex-shrink-0", "text-indigo-600"]),
     );
     expect(PROJECT_PICKER_OPEN_PROJECT_MARK_CLASS_NAME).not.toMatch(
       /(^|\s)-?m[lr]-/,
     );
-    expect(mark.childElementCount).toBe(0);
-  });
-
-  test("it is the products menu's dot for the page the person is on: one mark for where you are", () => {
-    const productsMenu: string = fs.readFileSync(
-      path.join(__dirname, "../../../UI/Components/Navbar/NavBarMenuModal.tsx"),
-      "utf8",
-    );
-    const productsMenuDot: RegExpMatchArray | null = productsMenu.match(
-      /\{isCurrent && \(\s*<span\s+aria-hidden="true"\s+className="([^"]+)"/,
-    );
-
-    expect(productsMenuDot).not.toBeNull();
-
-    // The same size, shape and colour; the picker adds only its spacing.
-    expect(
-      PROJECT_PICKER_OPEN_PROJECT_MARK_CLASS_NAME.split(" ")
-        .filter((name: string): boolean => {
-          return name !== "-ms-1.5";
-        })
-        .sort(),
-    ).toEqual(productsMenuDot![1]!.split(" ").sort());
+    expect(mark.querySelector("svg")).not.toBeNull();
   });
 
   test("two projects with the same name are told apart by id: only the open one is marked", () => {
@@ -390,16 +365,16 @@ describe("the open project's row is marked", () => {
     type("sandbox");
     expect(
       options().map((option: HTMLElement) => {
-        return option.textContent;
+        return option.querySelector('[dir="auto"]')?.textContent;
       }),
-    ).toEqual(["Sandbox", "Create New Project"]);
+    ).toEqual(["Sandbox"]);
     expect(markedOptions()).toEqual([]);
 
     type("");
     expect(markedOptions()).toEqual([optionFor(STAGING_ID)]);
   });
 
-  test("an open project a master admin blocked shows its dot, then its Blocked pill at the row's end", () => {
+  test("an open project a master admin blocked shows its Blocked pill and its checkmark at the row's end", () => {
     render(
       picker({
         projects: [
@@ -418,7 +393,7 @@ describe("the open project's row is marked", () => {
       "project-picker-blocked",
     );
 
-    expect(mark.nextElementSibling).toBe(blocked);
+    expect(blocked.nextElementSibling).toBe(mark);
     // At the row's end on the page's side: start and end, never left.
     expect(blocked.className).toContain("ms-auto");
     expect(blocked.className).not.toContain("ml-auto");
@@ -459,16 +434,16 @@ describe("the open project's row is marked", () => {
    * (WCAG 1.4.11): the dark theme leaves it as it is, as it does the
    * products menu's (Playwright measures both, ProjectPickerSearch.spec).
    */
-  test("in the dark theme the dot keeps its indigo, as the products menu's does", () => {
+  test("in the dark theme the checkmark uses the accent indigo mapped by Theme.css", () => {
     const theme: string = fs.readFileSync(
       path.join(__dirname, "../../../UI/Styles/Theme.css"),
       "utf8",
     );
 
     expect(PROJECT_PICKER_OPEN_PROJECT_MARK_CLASS_NAME).toContain(
-      "bg-indigo-500",
+      "text-indigo-600",
     );
-    expect(theme).not.toMatch(/\.bg-indigo-500(?![/\w-])/);
+    expect(theme).toMatch(/\.text-indigo-600\b/);
   });
 });
 

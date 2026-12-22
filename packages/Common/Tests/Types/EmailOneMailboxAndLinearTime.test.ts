@@ -207,9 +207,9 @@ describe("an email value is text", () => {
       _type: ObjectType.Email,
       value: "Ops <ops@example.com>",
     });
-    const readAgain: Email | null = Email.getDatabaseTransformer().from(
-      stored,
-    ) as Email | null;
+    const readAgain: Email | null = Email.fromDatabase(
+      stored as unknown as string,
+    );
 
     expect(readAgain).toBeInstanceOf(Email);
     expect(readAgain?.toString()).toBe("ops <ops@example.com>");

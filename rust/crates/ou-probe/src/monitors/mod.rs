@@ -1,0 +1,3977 @@
+//! Unified monitor execution engines for `ou-probe`.
+
+pub(crate) mod cadence;
+pub(crate) mod check_budget;
+pub mod custom_code;
+pub(crate) mod database;
+mod dispatch;
+pub mod dns_domain;
+pub(crate) mod dns_monitor;
+pub(crate) mod icmp_capability;
+pub mod network;
+pub(crate) mod online_check;
+pub(crate) mod ping;
+pub(crate) mod probe_egress;
+pub(crate) mod revocation;
+pub mod snmp;
+pub(crate) mod snmp_des;
+pub(crate) mod sql;
+pub mod ssl;
+pub mod status_page;
+pub(crate) mod step_limits;
+pub mod synthetic;
+pub mod totp;
+pub mod website_api;
+
+#[cfg(test)]
+mod coverage_tests;
+
+use crate::config::ProbeConfig;
+use crate::monitors::custom_code::{execute_custom_code, CustomCodeOptions};
+use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
+use crate::monitors::dns_domain::{
+    is_valid_domain, lookup_domain, normalize_domain, query_dnssec, system_dns_servers, RdapEgress,
+    DEFAULT_WHOIS_SERVER, DNS_PORT,
+};
+use crate::monitors::dns_monitor::{
+    dnssec_server, query_dns, DnsCheck, DnsQuestion, DEFAULT_DNS_RETRIES, DNSSEC_FALLBACK_SERVER,
+};
+use crate::monitors::icmp_capability::{IcmpCapability, IcmpStatus};
+use crate::monitors::network::{
+    check_port, check_port_with_options, check_port_with_resolver, query_ntp,
+    query_ntp_with_resolver, strip_ipv6_brackets, HostResolver, NetworkPathMonitor,
+    PinnedHostResolver, SystemResolver,
+};
+use crate::monitors::online_check::OnlineCheck;
+use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
+use crate::monitors::probe_egress::{CheckTarget, EgressReport};
+use crate::monitors::revocation::RevocationEgress;
+use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
+use crate::monitors::sql::js_truthy;
+use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
+use crate::monitors::ssl::{check_certificate, check_certificate_with_resolver};
+use crate::monitors::status_page::{check_external_status_page, ExternalStatusPageConfig};
+use crate::monitors::step_limits::{
+    resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS, LOOKUP_REQUEST_TIMEOUT_MS,
+    SHORT_REQUEST_TIMEOUT_MS,
+};
+use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint, BrowserRunnerKey};
+use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
+use crate::monitors::website_api::{
+    execute_http_monitor, validate_target_host, ApiRequestBody, HttpMonitorRequestConfig,
+    StatusCodeRange, TargetHostCheck, MONITOR_TARGET_LABEL,
+};
+use crate::network_device::DeviceReachabilityCheck;
+use crate::outbound_proxy::ProbeProxy;
+use crate::trusted_ca::TrustedCas;
+use crate::wire::{
+    BrowserType, DatabaseMonitorResponse, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse,
+    DomainLookupMethod, DomainMonitorResponse, ExternalStatusPageProviderType, NetworkPathTrace,
+    NtpMonitorResponse, PingMonitorResponse, ProbeMonitorResponse, ScreenSizeType,
+    SnmpMonitorResponse, SqlMonitorResponse, SslMonitorResponse, TaggedDestination, TaggedPort,
+    TraceRoute,
+};
+use chrono::Utc;
+use http::Method;
+use ou_http_kit::SsrfPolicy;
+use ou_runtime::app_metrics::probe as metrics;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// DNSSEC resolvers used when a monitor lists none (`MonitorStepDnssecMonitor.ts`).
+const DEFAULT_DNSSEC_RESOLVERS: [&str; 3] = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
+
+/// The monitor types whose failed check the TS probe follows with a traceroute
+/// (`PATH_TRACED_MONITOR_TYPES`): their steps keep time for one.
+const PATH_TRACED_MONITOR_TYPES: [&str; 4] = ["Ping", "IP", "Port", "NTP"];
+
+/// The system resolver configuration, naming the DNS servers a DNS step without one asks.
+const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
+
+/// The retries of a Domain, DNSSEC or External Status Page step whose own setting is not a
+/// usable count (`DEFAULT_RETRIES_WHEN_UNSET` of each).
+const DEFAULT_LOOKUP_RETRIES: u32 = 2;
+
+/// Unified monitor step executor dispatching every OneUptime monitor type.
+#[derive(Debug, Clone)]
+pub struct MonitorExecutor {
+    ssrf_policy: SsrfPolicy,
+    private_network_hint: String,
+    /// The certificate authorities of your own every check over TLS trusts beside the
+    /// public ones (`NODE_EXTRA_CA_CERTS`).
+    trusted_cas: TrustedCas,
+    /// The proxy Website, API, External Status Page, SSL Certificate and Domain checks go
+    /// through (`HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY`).
+    proxy: ProbeProxy,
+    custom_code_timeout: Duration,
+    synthetic_timeout: Duration,
+    retry_limit: u32,
+    snmp_get_chunk_size: usize,
+    certificate_revocation_check_enabled: bool,
+    browser_runner: BrowserRunnerClient,
+    path_monitor: NetworkPathMonitor,
+    rdap_base_url: Option<String>,
+    rdap_bootstrap_url: Option<String>,
+    whois_server: Option<String>,
+    resolv_conf_path: PathBuf,
+    /// Whom a DNS step without a server asks whether its answer is DNSSEC-validated.
+    dnssec_fallback_server: SocketAddr,
+    host_resolver: Arc<dyn HostResolver>,
+    /// Asked before a failed check is reported: a probe that is itself offline reports
+    /// nothing.
+    online_check: OnlineCheck,
+    /// Each Database monitor's counters at its last check, for the next check's ratios.
+    database_counters: CounterHistory,
+    /// What Ping and IP checks ping with.
+    ping_program: PingProgram,
+    /// Whether they can ping, or connect to their destination's port 80 instead.
+    icmp: IcmpCapability,
+}
+
+impl MonitorExecutor {
+    /// Constructs a `MonitorExecutor` configured from `ProbeConfig`.
+    pub fn from_config(config: &ProbeConfig) -> Self {
+        revocation::cache::caches().set_max_mb(config.crl_cache_max_mb);
+        let ssrf_policy = SsrfPolicy {
+            allow_private_networks: config.allow_private_network_monitors,
+            opaque_errors: !config.allow_private_network_monitors,
+            ..SsrfPolicy::default()
+        };
+        let endpoint = config
+            .browser_runner_url
+            .as_deref()
+            .and_then(|raw| BrowserRunnerEndpoint::parse(raw).ok());
+        let online_check = OnlineCheck::new(
+            config.billing_enabled,
+            config.hold_results_when_offline,
+            ssrf_policy.clone(),
+        )
+        .with_trusted_cas(config.trusted_cas.clone())
+        .with_proxy(config.proxy.clone());
+        let private_network_hint = config.private_network_refusal_hint().to_string();
+        Self {
+            ssrf_policy,
+            private_network_hint: private_network_hint.clone(),
+            trusted_cas: config.trusted_cas.clone(),
+            proxy: config.proxy.clone(),
+            custom_code_timeout: Duration::from_millis(config.custom_code_script_timeout_ms),
+            synthetic_timeout: Duration::from_millis(config.synthetic_script_timeout_ms),
+            retry_limit: config.monitor_retry_limit,
+            snmp_get_chunk_size: config.snmp_get_chunk_size,
+            certificate_revocation_check_enabled: config.certificate_revocation_check_enabled,
+            browser_runner: BrowserRunnerClient::new(
+                endpoint,
+                config.synthetic_max_concurrency,
+                config.allow_private_network_monitors,
+            )
+            .with_key(BrowserRunnerKey::from_settings(
+                config.browser_runner_key.as_deref(),
+                config.browser_runner_key_file.as_deref(),
+            ))
+            .with_private_network_hint(private_network_hint)
+            .with_screenshot_bytes_per_check(config.synthetic_max_screenshot_bytes_per_check)
+            .with_runner_concurrency_discovery(true),
+            path_monitor: NetworkPathMonitor::new(config.max_concurrent_traceroutes),
+            rdap_base_url: None,
+            rdap_bootstrap_url: None,
+            whois_server: Some(DEFAULT_WHOIS_SERVER.to_string()),
+            resolv_conf_path: PathBuf::from(RESOLV_CONF_PATH),
+            dnssec_fallback_server: DNSSEC_FALLBACK_SERVER,
+            host_resolver: Arc::new(SystemResolver),
+            online_check,
+            database_counters: CounterHistory::default(),
+            ping_program: PingProgram::default(),
+            icmp: IcmpCapability::default(),
+        }
+    }
+
+    /// Returns the configured maximum OIDs per SNMP GET PDU (`PROBE_SNMP_GET_CHUNK_SIZE`).
+    pub const fn snmp_get_chunk_size(&self) -> usize {
+        self.snmp_get_chunk_size
+    }
+
+    /// Queries the browser runner's `/healthz` endpoint (if configured) to cap synthetic
+    /// concurrency to `min(PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY, runner_concurrency)`.
+    pub async fn sync_browser_runner_concurrency(&self) -> Option<usize> {
+        self.browser_runner.sync_runner_concurrency().await
+    }
+
+    /// Overrides the synthetic retry delay (used by tests for fast retry verification).
+    #[cfg(test)]
+    pub(crate) fn with_synthetic_retry_delay(mut self, delay: Duration) -> Self {
+        self.browser_runner = self.browser_runner.with_retry_delay(delay);
+        self
+    }
+
+    /// Decides whether this probe pings its Ping and IP monitors or connects to their port 80
+    /// instead, then checks again every `recheck_interval` while it does not ping
+    /// (`Register.reportIfOffline`, `ProbeCapabilityCheck.startPeriodicRecheck`). Runs until
+    /// dropped.
+    pub fn watch_icmp_capability(
+        &self,
+        recheck_interval: Duration,
+    ) -> impl std::future::Future<Output = ()> + '_ {
+        self.icmp.watch(&self.online_check, recheck_interval)
+    }
+
+    /// Asks whether this probe reaches the internet as it starts and every `interval` after
+    /// (`ProbeEgress.start`). Runs until dropped.
+    pub fn watch_egress(&self, interval: Duration) -> impl std::future::Future<Output = ()> + '_ {
+        self.online_check.watch_egress(interval)
+    }
+
+    /// What is known of this probe's internet access, once it was asked.
+    pub(crate) fn egress_report(&self) -> Option<EgressReport> {
+        self.online_check.egress_report()
+    }
+
+    /// Whether this probe pings its Ping and IP monitors, or connects to their port 80 instead,
+    /// and why (`ProbeCapabilityCheck.getSnapshot`).
+    pub(crate) fn icmp_status(&self) -> IcmpStatus {
+        self.icmp.status()
+    }
+
+    /// Runs a ping reachability check against `host` using the executor's configured ping program
+    /// (or TCP port-80 fallback if ICMP is unavailable). Used by network-device polling & diagnostics.
+    pub async fn ping_host_for_device(
+        &self,
+        host: &str,
+        timeout: Duration,
+    ) -> crate::wire::PingMonitorResponse {
+        let Some(target) = PingTarget::new(host) else {
+            return crate::wire::PingMonitorResponse {
+                packets_sent: 0,
+                packets_received: 0,
+                packet_loss_percent: 100.0,
+                min_round_trip_time_in_ms: None,
+                avg_round_trip_time_in_ms: None,
+                max_round_trip_time_in_ms: None,
+                jitter_in_ms: None,
+                is_reachable: Some(false),
+                failure_cause: Some(format!("\"{host}\" is not a valid hostname or IP address.")),
+            };
+        };
+        if self.icmp.is_fallback_active() {
+            let out = check_port(target.address(), self.icmp.fallback_port(), timeout, 0).await;
+            return crate::wire::PingMonitorResponse {
+                packets_sent: 1,
+                packets_received: u32::from(out.is_online),
+                packet_loss_percent: if out.is_online { 0.0 } else { 100.0 },
+                min_round_trip_time_in_ms: out.response_time_in_ms,
+                avg_round_trip_time_in_ms: out.response_time_in_ms,
+                max_round_trip_time_in_ms: out.response_time_in_ms,
+                jitter_in_ms: Some(0.0),
+                is_reachable: Some(out.is_online),
+                failure_cause: (!out.is_online && !out.failure_cause.is_empty())
+                    .then_some(out.failure_cause),
+            };
+        }
+        let check = PingCheck {
+            program: &self.ping_program,
+            timeout,
+            retries: 0,
+            monitor_id: None,
+            online_check: None,
+        };
+        match ping(&target, check).await {
+            Some(out) => out
+                .ping_response
+                .unwrap_or(crate::wire::PingMonitorResponse {
+                    packets_sent: 5,
+                    packets_received: if out.is_online { 5 } else { 0 },
+                    packet_loss_percent: if out.is_online { 0.0 } else { 100.0 },
+                    min_round_trip_time_in_ms: out.response_time_in_ms,
+                    avg_round_trip_time_in_ms: out.response_time_in_ms,
+                    max_round_trip_time_in_ms: out.response_time_in_ms,
+                    jitter_in_ms: None,
+                    is_reachable: Some(out.is_online),
+                    failure_cause: (!out.is_online && !out.failure_cause.is_empty())
+                        .then_some(out.failure_cause),
+                }),
+            None => crate::wire::PingMonitorResponse {
+                packets_sent: 0,
+                packets_received: 0,
+                packet_loss_percent: 100.0,
+                min_round_trip_time_in_ms: None,
+                avg_round_trip_time_in_ms: None,
+                max_round_trip_time_in_ms: None,
+                jitter_in_ms: None,
+                is_reachable: Some(false),
+                failure_cause: Some("Ping could not be executed".to_string()),
+            },
+        }
+    }
+
+    /// Runs a bounded ping check returning `(DeviceReachabilityCheck, Option<PingMonitorResponse>)`.
+    pub async fn check_device_reachability(
+        &self,
+        host: &str,
+        timeout: Duration,
+    ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
+        let Some(target) = PingTarget::new(host) else {
+            return (
+                DeviceReachabilityCheck {
+                    is_online: false,
+                    avg_rtt_ms: None,
+                    packet_loss_percent: None,
+                    failure_cause: Some(format!(
+                        "\"{host}\" is not a valid hostname or IP address."
+                    )),
+                    resolved_host: None,
+                    resolved_address: None,
+                    packets_sent: None,
+                    packets_received: None,
+                },
+                None,
+            );
+        };
+        let target_is_dns = target.address().parse::<IpAddr>().is_err();
+        if self.icmp.is_fallback_active() {
+            let out = check_port(target.address(), self.icmp.fallback_port(), timeout, 0).await;
+            let failure =
+                (!out.is_online && !out.failure_cause.is_empty()).then_some(out.failure_cause);
+            let resolved_address = if target_is_dns {
+                tokio::time::timeout(
+                    timeout.min(Duration::from_secs(2)),
+                    tokio::net::lookup_host((target.address(), self.icmp.fallback_port())),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|mut iter| iter.next())
+                .map(|sock| sock.ip().to_string())
+            } else {
+                None
+            };
+            let resolved_host = resolved_address
+                .as_ref()
+                .map(|_| target.address().to_string());
+            let packets_sent = 1u32;
+            let packets_received = u32::from(out.is_online);
+            let packet_loss_percent = if out.is_online { 0.0 } else { 100.0 };
+            let ping_resp = PingMonitorResponse {
+                packets_sent,
+                packets_received,
+                packet_loss_percent,
+                min_round_trip_time_in_ms: out.response_time_in_ms,
+                avg_round_trip_time_in_ms: out.response_time_in_ms,
+                max_round_trip_time_in_ms: out.response_time_in_ms,
+                jitter_in_ms: Some(0.0),
+                is_reachable: Some(out.is_online),
+                failure_cause: failure.clone(),
+            };
+            return (
+                DeviceReachabilityCheck {
+                    is_online: out.is_online,
+                    avg_rtt_ms: out.response_time_in_ms,
+                    packet_loss_percent: Some(packet_loss_percent),
+                    failure_cause: failure,
+                    resolved_host,
+                    resolved_address,
+                    packets_sent: Some(packets_sent),
+                    packets_received: Some(packets_received),
+                },
+                Some(ping_resp),
+            );
+        }
+        let check = PingCheck {
+            program: &self.ping_program,
+            timeout,
+            retries: 0,
+            monitor_id: None,
+            online_check: None,
+        };
+        match ping(&target, check).await {
+            Some(out) => {
+                let avg = out
+                    .ping_response
+                    .as_ref()
+                    .and_then(|p| p.avg_round_trip_time_in_ms)
+                    .or(out.response_time_in_ms);
+                let loss = out.ping_response.as_ref().map(|p| p.packet_loss_percent);
+                let failure =
+                    (!out.is_online && !out.failure_cause.is_empty()).then_some(out.failure_cause);
+                let packets_sent = out
+                    .ping_response
+                    .as_ref()
+                    .map(|p| p.packets_sent)
+                    .or(out.packets_sent);
+                let packets_received = out
+                    .ping_response
+                    .as_ref()
+                    .map(|p| p.packets_received)
+                    .or(out.packets_received);
+                let (resolved_host, resolved_address) = if target_is_dns {
+                    match out
+                        .resolved_address
+                        .filter(|ip| ip.parse::<IpAddr>().is_ok())
+                    {
+                        Some(ip) => (Some(target.address().to_string()), Some(ip)),
+                        None => (None, None),
+                    }
+                } else {
+                    (None, None)
+                };
+                (
+                    DeviceReachabilityCheck {
+                        is_online: out.is_online,
+                        avg_rtt_ms: avg,
+                        packet_loss_percent: loss,
+                        failure_cause: failure,
+                        resolved_host,
+                        resolved_address,
+                        packets_sent,
+                        packets_received,
+                    },
+                    out.ping_response,
+                )
+            }
+            None => (
+                DeviceReachabilityCheck {
+                    is_online: false,
+                    avg_rtt_ms: None,
+                    packet_loss_percent: Some(100.0),
+                    failure_cause: Some("Ping could not be executed".to_string()),
+                    resolved_host: None,
+                    resolved_address: None,
+                    packets_sent: None,
+                    packets_received: None,
+                },
+                None,
+            ),
+        }
+    }
+
+    /// Runs a traceroute path diagnostic using the executor's bounded `NetworkPathMonitor`.
+    pub async fn trace_network_path(&self, host: &str, timeout: Duration) -> NetworkPathTrace {
+        self.path_monitor.diagnose(host, true, timeout).await
+    }
+
+    /// How an SSL Certificate check asks a certificate's issuer whether it has revoked it;
+    /// `None` when the probe is set not to ask (`PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`).
+    fn revocation_egress(&self) -> Option<RevocationEgress> {
+        self.certificate_revocation_check_enabled
+            .then(|| RevocationEgress {
+                ssrf_policy: self.ssrf_policy.clone(),
+                private_network_hint: self.private_network_hint.clone(),
+                proxy: self.proxy.clone(),
+                trusted_cas: self.trusted_cas.clone(),
+            })
+    }
+
+    /// Returns `(playwrightReady, playwrightError)` from the configured browser runner client.
+    pub fn playwright_status(&self) -> (bool, Option<String>) {
+        self.browser_runner.playwright_status()
+    }
+
+    async fn trace_failed_network_path(&self, destination: &str) -> NetworkPathTrace {
+        match check_budget::path_trace_timeout() {
+            Some(left) => self.path_monitor.diagnose(destination, true, left).await,
+            None => path_trace_skipped(destination),
+        }
+    }
+
+    /// Overrides the traceroute binary used by `NetworkPathMonitor` (in tests).
+    #[cfg(test)]
+    pub(crate) fn with_traceroute_program(mut self, program: PathBuf) -> Self {
+        self.path_monitor = self.path_monitor.with_traceroute_program(program);
+        self
+    }
+
+    /// Overrides the `SsrfPolicy` (useful in loopback integration tests).
+    pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
+        self.ssrf_policy = policy;
+        self
+    }
+
+    /// Points the Domain monitor at another RDAP service (a local fake in tests) and clears
+    /// the default internet WHOIS fallback so unit tests never contact `whois.iana.org` unless
+    /// they opt in with [`Self::with_whois_server`].
+    #[cfg(test)]
+    pub(crate) fn with_rdap_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.rdap_base_url = Some(base_url.into());
+        self.whois_server = None;
+        self
+    }
+
+    /// Points the Domain monitor's WHOIS fallback at a local test server (or `None` to disable).
+    #[cfg(test)]
+    pub(crate) fn with_whois_server(mut self, server: Option<String>) -> Self {
+        self.whois_server = server;
+        self
+    }
+
+    /// Reads the system DNS servers from another resolv.conf (a fixture in tests).
+    #[cfg(test)]
+    pub(crate) fn with_resolv_conf_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.resolv_conf_path = path.into();
+        self
+    }
+
+    /// Asks `server` whether a DNS step's answer is DNSSEC-validated when the step names no
+    /// server (a local fake in tests).
+    #[cfg(test)]
+    pub(crate) fn with_dnssec_fallback_server(mut self, server: SocketAddr) -> Self {
+        self.dnssec_fallback_server = server;
+        self
+    }
+
+    /// Looks up the names of DNS and DNSSEC servers with `resolver` (a fake in tests).
+    #[cfg(test)]
+    pub(crate) fn with_host_resolver(mut self, resolver: impl HostResolver + 'static) -> Self {
+        self.host_resolver = Arc::new(resolver);
+        self
+    }
+
+    /// Asks `check` whether this probe is online (one asking local fakes in tests).
+    #[cfg(test)]
+    pub(crate) fn with_online_check(mut self, check: OnlineCheck) -> Self {
+        self.online_check = check;
+        self
+    }
+
+    /// Pings with `program` (fake scripts in tests).
+    #[cfg(test)]
+    pub(crate) fn with_ping_program(mut self, program: PingProgram) -> Self {
+        self.ping_program = program;
+        self
+    }
+
+    /// Learns whether this probe pings from `icmp` (one looking at fakes in tests).
+    #[cfg(test)]
+    pub(crate) fn with_icmp_capability(mut self, icmp: IcmpCapability) -> Self {
+        self.icmp = icmp;
+        self
+    }
+
+    /// Executes all steps in a monitor wire JSON payload returned by `/monitor/list`
+    /// or `/monitor-test/list` and produces one `ProbeMonitorResponse` per step that reports
+    /// one.
+    pub async fn execute_monitor_json(
+        &self,
+        monitor: &Value,
+        probe_id: &str,
+    ) -> Vec<ProbeMonitorResponse> {
+        let monitor_id = extract_id(monitor.get("_id").or_else(|| monitor.get("id")))
+            .unwrap_or_else(|| "unknown-monitor".to_string());
+        let project_id =
+            extract_id(monitor.get("projectId")).unwrap_or_else(|| "unknown-project".to_string());
+        // A monitor without a type is one the probe does not check.
+        let monitor_type = monitor
+            .get("monitorType")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        let steps = monitor
+            .pointer("/monitorSteps/value/monitorStepsInstanceArray")
+            .or_else(|| monitor.pointer("/monitorSteps/monitorStepsInstanceArray"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let type_attribute = if monitor_type.is_empty() {
+            "unknown"
+        } else {
+            monitor_type
+        };
+        if steps.is_empty() {
+            metrics::MONITOR_CHECK_COUNT.add(
+                1.0,
+                &[("monitor.type", type_attribute), ("outcome", "no_step")],
+            );
+        }
+
+        let mut results = Vec::with_capacity(steps.len());
+        for step in &steps {
+            // The step's time in its check's budget: what is left of it, and at least the
+            // step's share, some kept for the traceroute a failed network check may take.
+            check_budget::start_step(
+                steps.len(),
+                PATH_TRACED_MONITOR_TYPES.contains(&monitor_type),
+            );
+            let step_val = step.get("value").unwrap_or(step);
+            // In a scheduled check, what the step checks: a failure of a public address may
+            // be held while a self-hosted probe has lost the internet access it had.
+            probe_egress::start_step(|| CheckTarget::of(&monitor_id, monitor_type, step_val));
+            let step_id = extract_id(step_val.get("id")).unwrap_or_else(|| "step-0".to_string());
+            let started = Instant::now();
+            let resp = Box::pin(self.execute_step(
+                monitor_type,
+                &project_id,
+                &monitor_id,
+                &step_id,
+                probe_id,
+                step_val,
+            ))
+            .await;
+            record_check(type_attribute, resp.as_ref(), started.elapsed());
+            results.extend(resp);
+        }
+        results
+    }
+
+    /// Executes a single monitor step and populates the exact `ProbeMonitorResponse`, or
+    /// reports nothing (`None`) when the check failed because this probe itself is offline.
+    pub async fn execute_step(
+        &self,
+        monitor_type: &str,
+        project_id: &str,
+        monitor_id: &str,
+        step_id: &str,
+        probe_id: &str,
+        step: &Value,
+    ) -> Option<ProbeMonitorResponse> {
+        let mut resp = ProbeMonitorResponse::new(project_id, monitor_id, step_id, probe_id);
+        resp.monitored_at = Utc::now();
+        // Monitor.ts: what the step sets for an attempt's time and the retries after a
+        // failed one, else 60 seconds and the probe's PROBE_MONITOR_RETRY_LIMIT.
+        let ctx = dispatch::StepExecCtx {
+            monitor_type,
+            monitor_id,
+            step,
+            totp_secrets: parse_totp_secrets(step.get("totpSecrets")),
+            request_timeout: resolve_timeout(step, None, DEFAULT_REQUEST_TIMEOUT_MS),
+            retries: resolve_retry_count(step, None, self.retry_limit, self.retry_limit),
+        };
+
+        match monitor_type {
+            "Website" => self.execute_website_step(ctx, &mut resp).await?,
+            "API" => self.execute_api_step(ctx, &mut resp).await?,
+            "Port" => self.execute_port_step(&ctx, &mut resp).await?,
+            "Ping" | "IP" => self.execute_ping_or_ip_step(&ctx, &mut resp).await?,
+            "SSL Certificate" => self.execute_ssl_step(&ctx, &mut resp).await,
+            "DNS" => self.execute_dns_step(&ctx, &mut resp).await?,
+            "DNSSEC" => self.execute_dnssec_step(&ctx, &mut resp).await,
+            "Domain" => self.execute_domain_step(&ctx, &mut resp).await?,
+            "NTP" => self.execute_ntp_step(&ctx, &mut resp).await?,
+            "External Status Page" => {
+                self.execute_external_status_page_step(&ctx, &mut resp)
+                    .await?;
+            }
+            "SQL Query" => self.execute_sql_query_step(&ctx, &mut resp).await?,
+            "Database" => self.execute_database_step(&ctx, &mut resp).await?,
+            "Custom JavaScript Code" => self.execute_custom_code_step(ctx, &mut resp).await,
+            "Network Device" | "SNMP" => self.execute_snmp_step(&ctx, &mut resp).await,
+            "Synthetic Monitor" => self.execute_synthetic_step(&ctx, &mut resp).await,
+            // A type the probe does not check (Manual, Incoming Request, Server, ...) gets
+            // the bare result, as Monitor.ts gives it: no verdict for its criteria.
+            _ => {}
+        }
+        Some(resp)
+    }
+}
+
+/// Why a non-HTTP monitor step refused to dial its target host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TargetRefusal {
+    failure_cause: String,
+    /// True when DNS resolution failed under strict policy (not a policy block),
+    /// so an offline probe may still suppress reporting via `OnlineCheck`.
+    check_probe_online: bool,
+    /// True when DNS resolution itself timed out.
+    is_timeout: bool,
+}
+
+/// Why a configured server's name gave no address to query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ServerLookupFailure {
+    /// The lookup failed or found no address.
+    Unresolved,
+    /// The lookup did not finish within the check timeout.
+    TimedOut,
+    /// The server host or a resolved IP violated the probe's SSRF policy.
+    Refused(String),
+}
+
+impl ServerLookupFailure {
+    /// The failure cause reported for the server `host` (`role` says what it is).
+    fn cause(self, role: &str, host: &str) -> String {
+        match self {
+            Self::Unresolved => format!("Could not resolve {role} '{host}'"),
+            Self::TimedOut => format!("Timed out resolving {role} '{host}'"),
+            Self::Refused(reason) => reason,
+        }
+    }
+
+    /// Whether the lookup ran out of time.
+    fn is_timeout(&self) -> bool {
+        *self == Self::TimedOut
+    }
+}
+
+/// Why the DNSSEC step cannot query its resolvers: the failure cause, and `Some(true)`
+/// when looking up a resolver's name timed out.
+type ResolverFailure = (String, Option<bool>);
+
+impl MonitorExecutor {
+    /// Validates a non-HTTP monitor target `host` against `self.ssrf_policy` before dialing.
+    async fn validate_monitor_target_host(
+        &self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<Option<Vec<IpAddr>>, TargetRefusal> {
+        match validate_target_host(
+            host,
+            port,
+            &self.ssrf_policy,
+            Some(&self.private_network_hint),
+            MONITOR_TARGET_LABEL,
+            self.host_resolver.as_ref(),
+            timeout,
+        )
+        .await
+        {
+            TargetHostCheck::Allowed(ips) => Ok(Some(ips)),
+            TargetHostCheck::Refused(failure_cause) => Err(TargetRefusal {
+                failure_cause,
+                check_probe_online: false,
+                is_timeout: false,
+            }),
+            TargetHostCheck::Unresolved { timed_out } => {
+                if self.ssrf_policy.allow_private_networks {
+                    Ok(None)
+                } else {
+                    Err(TargetRefusal {
+                        failure_cause: if self.ssrf_policy.opaque_errors {
+                            "Target could not be reached.".to_string()
+                        } else if timed_out {
+                            format!("Timed out resolving '{host}'")
+                        } else {
+                            format!("Could not resolve '{host}'")
+                        },
+                        check_probe_online: true,
+                        is_timeout: timed_out,
+                    })
+                }
+            }
+        }
+    }
+
+    /// Resolves a configured server (an IP address, or a hostname looked up within
+    /// `timeout`, the check's) and validates the host and all resolved IPs against
+    /// `self.ssrf_policy`, returning the first approved socket address to query.
+    async fn resolve_server_addr(
+        &self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<SocketAddr, ServerLookupFailure> {
+        match validate_target_host(
+            host,
+            port,
+            &self.ssrf_policy,
+            Some(&self.private_network_hint),
+            MONITOR_TARGET_LABEL,
+            self.host_resolver.as_ref(),
+            timeout,
+        )
+        .await
+        {
+            TargetHostCheck::Allowed(ips) => ips
+                .into_iter()
+                .next()
+                .map(|ip| SocketAddr::new(ip, port))
+                .ok_or(ServerLookupFailure::Unresolved),
+            TargetHostCheck::Refused(reason) => Err(ServerLookupFailure::Refused(reason)),
+            TargetHostCheck::Unresolved { timed_out: true } => Err(ServerLookupFailure::TimedOut),
+            TargetHostCheck::Unresolved { timed_out: false } => {
+                Err(ServerLookupFailure::Unresolved)
+            }
+        }
+    }
+
+    /// Whether a Website or API check's outcome is to be reported: a request that never got
+    /// an answer only once the probe found itself online, unless it ran out of time or its
+    /// target cannot be used as configured (`WebsiteMonitor.ping`, `ApiMonitor.ping`).
+    async fn is_reportable(&self, out: &website_api::HttpMonitorOutcome) -> bool {
+        !out.verifies_probe_is_online() || self.online_check.can_probe_website_monitors().await
+    }
+
+    /// Resolves the DNSSEC step's resolvers. An entry is an IP address or hostname
+    /// queried on port 53, or an `IP:port` / `[IPv6]:port` socket address.
+    async fn resolve_dnssec_resolvers(
+        &self,
+        cfg: &Value,
+        timeout: Duration,
+    ) -> Result<Vec<SocketAddr>, ResolverFailure> {
+        let mut resolvers = Vec::new();
+        for entry in dnssec_resolver_entries(cfg) {
+            let addr = match entry.parse::<SocketAddr>() {
+                Ok(addr) => {
+                    self.validate_monitor_target_host(&addr.ip().to_string(), addr.port(), timeout)
+                        .await
+                        .map_err(|refusal| (refusal.failure_cause, Some(refusal.is_timeout)))?;
+                    addr
+                }
+                Err(_) if is_resolver_host(entry) => self
+                    .resolve_server_addr(entry, DNS_PORT, timeout)
+                    .await
+                    .map_err(|failure| {
+                        let timed_out = failure.is_timeout();
+                        let cause = failure.cause("DNSSEC resolver", entry);
+                        (cause, timed_out.then_some(true))
+                    })?,
+                Err(_) => return Err((format!("Invalid resolver: {entry}"), None)),
+            };
+            resolvers.push(addr);
+        }
+        Ok(resolvers)
+    }
+}
+
+/// Whether a DNSSEC resolver entry is an IP address or a host name, as the TS probe's
+/// `DnssecMonitorUtil.isValidHostnameOrIP` accepts them.
+fn is_resolver_host(entry: &str) -> bool {
+    let is_alphanumeric = |c: char| c.is_ascii_alphanumeric();
+    entry.parse::<IpAddr>().is_ok()
+        || (entry.len() <= 253
+            && entry.starts_with(is_alphanumeric)
+            && entry.ends_with(is_alphanumeric)
+            && entry
+                .chars()
+                .all(|c| is_alphanumeric(c) || c == '-' || c == '.'))
+}
+
+/// The DNSSEC step's non-empty `resolvers` strings, or the defaults when it lists
+/// none (as `MonitorStepDnssecMonitorUtil.fromJSON` normalizes them).
+fn dnssec_resolver_entries(cfg: &Value) -> Vec<&str> {
+    let configured: Vec<&str> = cfg
+        .get("resolvers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    if configured.is_empty() {
+        DEFAULT_DNSSEC_RESOLVERS.to_vec()
+    } else {
+        configured
+    }
+}
+
+fn apply_http_outcome(resp: &mut ProbeMonitorResponse, out: website_api::HttpMonitorOutcome) {
+    resp.is_online = Some(out.is_online);
+    resp.is_timeout = Some(out.is_timeout);
+    resp.response_time_in_ms = Some(out.response_time_in_ms);
+    resp.response_code = out.response_code;
+    resp.response_headers = if out.response_headers.is_empty() {
+        None
+    } else {
+        Some(out.response_headers)
+    };
+    resp.response_body = out.response_body;
+    resp.http_timings = out.http_timings;
+    resp.failure_cause = out.failure_cause;
+    resp.request_failed_details = out.request_failed_details;
+    resp.probe_attempts = Some(out.probe_attempts);
+    resp.total_attempts = Some(out.total_attempts);
+}
+
+/// Computes whether a Website step should be probed with `HEAD` first
+/// (`MonitorUtil.isHeadRequest`): prefers the server's precomputed `useHeadRequest` hint,
+/// then respects non-GET `requestType`, then checks inline `monitorCriteria` if present.
+fn is_website_head_request(step: &Value) -> bool {
+    if let Some(hint) = step.get("useHeadRequest").and_then(Value::as_bool) {
+        return hint;
+    }
+    if let Some(req_type) = step.get("requestType").and_then(Value::as_str) {
+        if req_type.eq_ignore_ascii_case("HEAD") {
+            return true;
+        }
+        if !req_type.eq_ignore_ascii_case("GET") {
+            return false;
+        }
+    }
+    let criteria_arr = step
+        .pointer("/monitorCriteria/value/monitorCriteriaInstanceArray")
+        .or_else(|| step.pointer("/monitorCriteria/monitorCriteriaInstanceArray"))
+        .and_then(Value::as_array);
+    if let Some(criteria) = criteria_arr {
+        if !criteria.is_empty() {
+            for instance in criteria {
+                let inner = instance.get("value").unwrap_or(instance);
+                if let Some(filters) = inner.get("filters").and_then(Value::as_array) {
+                    for filter in filters {
+                        if matches!(
+                            filter.get("checkOn").and_then(Value::as_str),
+                            Some("Response Body" | "JavaScript Expression")
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Applies Website/API step TLS, redirect, and revocation options onto `cfg`
+/// (`Monitor.ts` + `HttpMonitorRequest.ts`).
+fn apply_step_http_options(
+    cfg: &mut HttpMonitorRequestConfig,
+    step: &Value,
+    check_certificate_revocation: bool,
+) {
+    if step
+        .get("doNotFollowRedirects")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        cfg.follow_redirects = false;
+    }
+    cfg.allow_self_signed_certificates = step
+        .get("allowSelfSignedCertificates")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    cfg.tls_client_certificate = step
+        .get("tlsClientCertificate")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    cfg.tls_client_key = step
+        .get("tlsClientKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    cfg.tls_client_key_passphrase = step
+        .get("tlsClientKeyPassphrase")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    cfg.check_certificate_revocation = check_certificate_revocation;
+}
+
+fn parse_healthy_error_status_codes(value: Option<&Value>) -> Option<Vec<StatusCodeRange>> {
+    let arr = value?.as_array()?;
+    let mut ranges = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Some(code) = item.as_u64().and_then(|c| u16::try_from(c).ok()) {
+            ranges.push(StatusCodeRange {
+                min: code,
+                max: code,
+            });
+        } else if let Some(pair) = item.as_array() {
+            // Wire format from `ou-monitor/src/retry_hints.rs`: `[min, max]` tuples (e.g. `[401, 401]`).
+            if pair.len() == 2 {
+                let min = pair[0].as_u64().and_then(|c| u16::try_from(c).ok());
+                let max = pair[1].as_u64().and_then(|c| u16::try_from(c).ok());
+                if let (Some(min), Some(max)) = (min, max) {
+                    if min <= max {
+                        ranges.push(StatusCodeRange { min, max });
+                    }
+                }
+            }
+        } else if let Some(obj) = item.as_object() {
+            let min = obj
+                .get("min")
+                .or_else(|| obj.get("start"))
+                .and_then(Value::as_u64)
+                .and_then(|c| u16::try_from(c).ok());
+            let max = obj
+                .get("max")
+                .or_else(|| obj.get("end"))
+                .and_then(Value::as_u64)
+                .and_then(|c| u16::try_from(c).ok());
+            if let (Some(min), Some(max)) = (min, max) {
+                if min <= max {
+                    ranges.push(StatusCodeRange { min, max });
+                }
+            }
+        }
+    }
+    Some(ranges)
+}
+
+fn extract_id(val: Option<&Value>) -> Option<String> {
+    let v = val?;
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(m) => m
+            .get("value")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        _ => None,
+    }
+}
+
+fn extract_wrapped_str(val: Option<&Value>) -> Option<String> {
+    extract_id(val)
+}
+
+fn extract_port(val: Option<&Value>) -> Option<u16> {
+    let v = val?;
+    match v {
+        Value::Number(n) => n.as_u64().and_then(|x| u16::try_from(x).ok()),
+        Value::Object(m) => m
+            .get("value")
+            .and_then(|x| {
+                x.as_u64()
+                    .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
+            })
+            .and_then(|x| u16::try_from(x).ok()),
+        _ => None,
+    }
+}
+
+fn extract_string_map(val: Option<&Value>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Some(map) = val.and_then(Value::as_object) {
+        for (k, v) in map {
+            if let Some(s) = v.as_str() {
+                out.insert(k.clone(), s.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn parse_totp_secrets(val: Option<&Value>) -> BTreeMap<String, TotpSecretSpec> {
+    let mut out = BTreeMap::new();
+    if let Some(map) = val.and_then(Value::as_object) {
+        for (k, v) in map {
+            if let Ok(spec) = serde_json::from_value::<TotpSecretSpec>(v.clone()) {
+                out.insert(k.clone(), spec);
+            } else if let Some(raw_secret) = v.as_str() {
+                out.insert(
+                    k.clone(),
+                    TotpSecretSpec {
+                        secret: raw_secret.to_string(),
+                        algorithm: TotpAlgorithm::Sha1,
+                        digits: 6,
+                        period: 30,
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
+/// A Ping or IP step's destination as reported, and the host it pings
+/// (`MonitorStep.fromJSON`, `PingMonitor.getPingTarget`): a URL's host, a host name's or an
+/// address's value as written. `None` for a destination of no such type.
+fn ping_destination(value: Option<&Value>) -> Option<(TaggedDestination, String)> {
+    let value = value?;
+    let text = value.get("value").and_then(Value::as_str)?.to_string();
+    match value.get("_type").and_then(Value::as_str)? {
+        "URL" => {
+            let host = url::Url::parse(text.trim())
+                .ok()
+                .and_then(|url| url.host_str().map(ToString::to_string))
+                .unwrap_or_default();
+            Some((TaggedDestination::Url(text), host))
+        }
+        "Hostname" => Some((TaggedDestination::Hostname(text.clone()), text)),
+        "IP" => Some((TaggedDestination::Ip(text.clone()), text)),
+        _ => None,
+    }
+}
+
+fn destination_for_host(host: &str) -> TaggedDestination {
+    if host.parse::<IpAddr>().is_ok() {
+        TaggedDestination::Ip(host.to_string())
+    } else {
+        TaggedDestination::Hostname(host.to_string())
+    }
+}
+
+/// Where an NTP step's request goes, as the TS `NtpMonitor.getTarget` works it out from the
+/// step's destination and port: a port written into the destination
+/// (`ntp.example.com:1123`, `[2001:db8::1]:1123`, a URL's) wins, then the step's port, then
+/// 123. IPv6 brackets are URL syntax and are dropped; a bare IPv6 address keeps its colons.
+fn ntp_target(destination: &str, step_port: Option<u16>) -> (String, u16) {
+    let destination = destination.trim();
+    let (host, written_port) = if let Some(url) = destination
+        .contains("://")
+        .then(|| url::Url::parse(destination).ok())
+        .flatten()
+    {
+        let host = url.host_str().unwrap_or_default();
+        (
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string(),
+            url.port(),
+        )
+    } else if let Some((ip, rest)) = destination
+        .strip_prefix('[')
+        .and_then(|bracketed| bracketed.split_once(']'))
+    {
+        (
+            ip.to_string(),
+            rest.strip_prefix(':').and_then(|p| p.parse().ok()),
+        )
+    } else {
+        match destination.split_once(':') {
+            Some((host, port)) if !port.contains(':') => (host.to_string(), port.parse().ok()),
+            _ => (destination.to_string(), None),
+        }
+    };
+    let port = [written_port, step_port]
+        .into_iter()
+        .flatten()
+        .find(|port| *port > 0)
+        .unwrap_or(123);
+    (host, port)
+}
+
+/// The path trace of a step whose check used the time its budget has (`Monitor.ts`).
+fn path_trace_skipped(destination: &str) -> NetworkPathTrace {
+    NetworkPathTrace {
+        dns_lookup: None,
+        trace_route: Some(TraceRoute {
+            hops: Vec::new(),
+            destination_address: destination.to_string(),
+            destination_host_name: None,
+            is_complete: false,
+            total_hops: 0,
+            failed_hop: None,
+            failure_message: Some(
+                "Network path trace skipped: the check used the time it has within the \
+                 monitor's interval. Lower the step's timeout or retries to leave time for it."
+                    .to_string(),
+            ),
+        }),
+        timestamp: Utc::now(),
+    }
+}
+
+/// The step's lookup method (`DomainMonitorUtil.getLookupMethod`): the one it names, else
+/// `Auto`.
+fn domain_lookup_method(cfg: &Value) -> DomainLookupMethod {
+    cfg.get("lookupMethod")
+        .and_then(|method| serde_json::from_value(method.clone()).ok())
+        .unwrap_or(DomainLookupMethod::Auto)
+}
+
+/// Parses a Port step's `monitorDestination` and `monitorDestinationPort` (`PortMonitor.ts`):
+/// extracts embedded `:port` from URLs, `[ipv6]:port`, or `host:port` (embedded port wins),
+/// and strips URL brackets around IPv6 addresses (`[2001:db8::1]` -> `2001:db8::1`).
+fn port_target(destination: &str, step_port: Option<u16>) -> (String, Option<u16>) {
+    let dest = destination.trim();
+    let (host, written_port) = if dest.contains("://") {
+        if let Ok(url) = url::Url::parse(dest) {
+            let h = strip_ipv6_brackets(url.host_str().unwrap_or_default()).to_string();
+            (h, url.port())
+        } else {
+            (strip_ipv6_brackets(dest).to_string(), None)
+        }
+    } else if let Some((bracketed, rest)) = dest.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        let port = rest.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        (bracketed.to_string(), port)
+    } else if dest.parse::<IpAddr>().is_ok() {
+        // Bare IPv4 or bare IPv6 (multiple colons) with no port.
+        (dest.to_string(), None)
+    } else if let Some((h, p)) = dest.rsplit_once(':') {
+        if !h.contains(':') {
+            if let Ok(port) = p.parse::<u16>() {
+                (h.to_string(), Some(port))
+            } else {
+                (dest.to_string(), None)
+            }
+        } else {
+            (dest.to_string(), None)
+        }
+    } else {
+        (dest.to_string(), None)
+    };
+    let port = [written_port, step_port]
+        .into_iter()
+        .flatten()
+        .find(|p| *p > 0);
+    (host, port)
+}
+
+fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
+    let dest = dest.trim();
+    if dest.contains("://") {
+        if let Ok(url) = url::Url::parse(dest) {
+            if let Some(host) = url.host_str() {
+                let port = url.port_or_known_default().unwrap_or(default_port);
+                return (strip_ipv6_brackets(host).to_string(), port);
+            }
+        }
+    }
+    if let Some((bracketed, rest)) = dest.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        let port = rest
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        return (bracketed.to_string(), port);
+    }
+    // Bare IPv6 literal (`2001:db8::1`) has colons that are NOT a host:port separator.
+    if dest.parse::<IpAddr>().is_ok() {
+        return (dest.to_string(), default_port);
+    }
+    if let Some((h, p)) = dest.rsplit_once(':') {
+        if !h.contains(':') {
+            if let Ok(port) = p.parse::<u16>() {
+                return (h.to_string(), port);
+            }
+        }
+    }
+    (dest.to_string(), default_port)
+}
+
+/// Records a step's check as the TS probe's `MonitorUtil.probeMonitorStep` does: `skipped`
+/// when it reports nothing, else `timeout`, `offline` or `online` (a step that says neither
+/// online nor offline, such as a synthetic one's, is `online`).
+fn record_check(monitor_type: &str, response: Option<&ProbeMonitorResponse>, took: Duration) {
+    let outcome = match response {
+        None => "skipped",
+        Some(response) if response.is_timeout == Some(true) => "timeout",
+        Some(response) if response.is_online == Some(false) => "offline",
+        Some(_) => "online",
+    };
+    let attributes = [("monitor.type", monitor_type), ("outcome", outcome)];
+    metrics::MONITOR_CHECK_COUNT.add(1.0, &attributes);
+    metrics::MONITOR_CHECK_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitors::probe_egress::ReferenceSitesVerdict;
+    use crate::test_support::{
+        dns_reply, fake_ping, joined, loopback_ssrf_policy, serve, write_script, FakeDns,
+        FakeResolver, DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
+    };
+    use crate::wire::PingFallbackCause;
+    use axum::body::Bytes;
+    use axum::http::{HeaderMap, Method as AxumMethod};
+    use axum::routing::{any, get, post};
+    use axum::{Json, Router};
+    use ou_config::EnvSource;
+    use parking_lot::Mutex;
+    use rustls::crypto::aws_lc_rs;
+    use rustls::ServerConfig;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::{TcpListener, UdpSocket};
+    use tokio_rustls::TlsAcceptor;
+
+    type TestResult = Result<(), crate::test_support::BoxError>;
+
+    /// #14534: the CRLs the probe keeps are held to `PROBE_CRL_CACHE_MAX_MB`.
+    #[tokio::test]
+    async fn the_crls_kept_are_held_to_the_megabytes_the_probe_is_set_to(
+    ) -> Result<(), crate::test_support::BoxError> {
+        executor_with(&[("PROBE_CRL_CACHE_MAX_MB", "256")])?;
+        assert_eq!(revocation::cache::caches().max_mb(), 256);
+        Ok(())
+    }
+
+    /// An executor with fast, retry-free checks that may reach loopback fakes.
+    fn executor_with(
+        extra_env: &[(&str, &str)],
+    ) -> Result<MonitorExecutor, crate::test_support::BoxError> {
+        let mut env = vec![
+            ("ONEUPTIME_URL", "http://127.0.0.1:3002"),
+            ("PROBE_ID", "probe-exec"),
+            ("PROBE_KEY", "a-valid-random-key-for-executor"),
+            ("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "5000"),
+            ("PROBE_MONITOR_RETRY_LIMIT", "0"),
+        ];
+        env.extend_from_slice(extra_env);
+        let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env), None)?;
+        Ok(MonitorExecutor::from_config(&cfg).with_ssrf_policy(loopback_ssrf_policy()))
+    }
+
+    fn executor() -> Result<MonitorExecutor, crate::test_support::BoxError> {
+        executor_with(&[])
+    }
+
+    async fn run_step(
+        exec: &MonitorExecutor,
+        monitor_type: &str,
+        step: Value,
+    ) -> Result<ProbeMonitorResponse, crate::test_support::BoxError> {
+        Ok(
+            Box::pin(exec.execute_step(
+                monitor_type,
+                "proj-1",
+                "mon-1",
+                "step-1",
+                "probe-1",
+                &step,
+            ))
+            .await
+            .ok_or("the check reported nothing")?,
+        )
+    }
+
+    /// Echoes `queries` DNS queries back as NOERROR responses without answers.
+    async fn answer_dns(socket: UdpSocket, queries: usize) -> std::io::Result<()> {
+        let mut buf = [0u8; 512];
+        for _ in 0..queries {
+            let (n, peer) = socket.recv_from(&mut buf).await?;
+            let mut reply = buf[..n].to_vec();
+            reply[2..4].copy_from_slice(&[0x81, 0x80]);
+            socket.send_to(&reply, peer).await?;
+        }
+        Ok(())
+    }
+
+    async fn start_dns(queries: usize) -> std::io::Result<SocketAddr> {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = socket.local_addr()?;
+        tokio::spawn(answer_dns(socket, queries));
+        Ok(addr)
+    }
+
+    /// Answers one NTP request as a synchronized stratum-2 server.
+    async fn answer_ntp(socket: UdpSocket) -> std::io::Result<()> {
+        let mut request = [0u8; 48];
+        let (_, peer) = socket.recv_from(&mut request).await?;
+        let mut reply = [0u8; 48];
+        reply[0] = (4 << 3) | 4;
+        reply[1] = 2;
+        reply[24..32].copy_from_slice(&request[40..48]);
+        let now = network::NtpPacket::unix_ms_to_ntp_timestamp(Utc::now().timestamp_millis());
+        reply[32..40].copy_from_slice(&now);
+        reply[40..48].copy_from_slice(&now);
+        socket.send_to(&reply, peer).await?;
+        Ok(())
+    }
+
+    /// Serves one TLS handshake with a fresh self-signed certificate for 127.0.0.1;
+    /// the task ends once the client has finished or abandoned the handshake.
+    async fn start_self_signed_tls() -> Result<
+        (SocketAddr, tokio::task::JoinHandle<std::io::Result<()>>),
+        crate::test_support::BoxError,
+    > {
+        let dir = tempfile::tempdir()?;
+        let (key_path, cert_path) = (dir.path().join("key.pem"), dir.path().join("cert.der"));
+        let out = std::process::Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-days",
+                "1",
+            ])
+            .args([
+                "-subj",
+                "/CN=probe-test",
+                "-addext",
+                "subjectAltName=IP:127.0.0.1",
+                "-outform",
+                "DER",
+            ])
+            .arg("-keyout")
+            .arg(&key_path)
+            .arg("-out")
+            .arg(&cert_path)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let key_b64: String = std::fs::read_to_string(&key_path)?
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            key_b64,
+        )?));
+        let cert = CertificateDer::from(std::fs::read(&cert_path)?);
+        let tls = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(accept_one_tls(listener, TlsAcceptor::from(Arc::new(tls))));
+        Ok((addr, server))
+    }
+
+    async fn accept_one_tls(listener: TcpListener, acceptor: TlsAcceptor) -> std::io::Result<()> {
+        let (stream, _) = listener.accept().await?;
+        if acceptor.accept(stream).await.is_err() {
+            // Strict pass rejected the self-signed certificate; serve the lenient second pass.
+            let (stream2, _) = listener.accept().await?;
+            let _ = acceptor.accept(stream2).await;
+        }
+        Ok(())
+    }
+
+    /// Echoes the request's method, headers and body as JSON.
+    async fn echo_request(method: AxumMethod, headers: HeaderMap, body: Bytes) -> Json<Value> {
+        let headers: BTreeMap<String, String> = headers
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        Json(json!({
+            "method": method.as_str(),
+            "headers": headers,
+            "body": String::from_utf8_lossy(&body),
+        }))
+    }
+
+    async fn start_http_target() -> std::io::Result<SocketAddr> {
+        serve(
+            Router::new()
+                .route("/ping", get(|| async { Json(json!({ "ok": true })) }))
+                .route("/echo", any(echo_request)),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn monitor_json_steps_carry_their_wire_ids() -> TestResult {
+        let addr = start_http_target().await?;
+        let monitor = json!({
+            "_id": { "_type": "ObjectID", "value": "mon-web" },
+            "projectId": { "_type": "ObjectID", "value": "proj-web" },
+            "monitorType": "Website",
+            "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
+                "value": {
+                    "id": "step-web",
+                    "monitorDestination": { "_type": "URL", "value": format!("http://{addr}/ping") }
+                }
+            }] } }
+        });
+        let results = Box::pin(executor()?.execute_monitor_json(&monitor, "probe-1")).await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].monitor_id.as_str(), "mon-web");
+        assert_eq!(results[0].project_id.as_str(), "proj-web");
+        assert_eq!(results[0].monitor_step_id.as_str(), "step-web");
+        assert_eq!(results[0].is_online, Some(true));
+        assert_eq!(results[0].response_code, Some(200));
+        // The check is counted and timed, by its monitor type and outcome.
+        let online = [("monitor.type", "Website"), ("outcome", "online")];
+        assert_eq!(metrics::MONITOR_CHECK_COUNT.sum_of(&online), 1.0);
+        assert_eq!(metrics::MONITOR_CHECK_DURATION.count_of(&online), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_check_is_counted_by_its_outcome_and_a_monitor_without_steps_as_no_step(
+    ) -> TestResult {
+        let exec = executor()?;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let offline = json!({
+            "_id": "mon-port",
+            "monitorType": "Port",
+            "monitorSteps": { "monitorStepsInstanceArray": [{
+                "monitorDestination": { "_type": "Hostname", "value": "127.0.0.1" },
+                "monitorDestinationPort": { "_type": "Port", "value": closed },
+                "timeout": 1000,
+                "retryCount": 0
+            }] }
+        });
+        let results = Box::pin(exec.execute_monitor_json(&offline, "probe-1")).await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].is_online, Some(false));
+        let attributes = [("monitor.type", "Port"), ("outcome", "offline")];
+        assert_eq!(metrics::MONITOR_CHECK_COUNT.sum_of(&attributes), 1.0);
+        assert_eq!(metrics::MONITOR_CHECK_DURATION.count_of(&attributes), 1);
+
+        let no_steps = Box::pin(exec.execute_monitor_json(&json!({ "_id": "m" }), "probe-1")).await;
+        assert!(no_steps.is_empty());
+        let no_step = [("monitor.type", "unknown"), ("outcome", "no_step")];
+        assert_eq!(metrics::MONITOR_CHECK_COUNT.sum_of(&no_step), 1.0);
+        // A monitor without steps is counted, never timed.
+        assert_eq!(metrics::MONITOR_CHECK_DURATION.count_of(&no_step), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn monitor_json_without_ids_uses_placeholders() -> TestResult {
+        let exec = executor()?;
+        let plain = json!({
+            "id": "mon-plain",
+            "monitorType": "Custom JavaScript Code",
+            "monitorSteps": { "monitorStepsInstanceArray": [{ "customCode": "return 1;" }] }
+        });
+        let results = Box::pin(exec.execute_monitor_json(&plain, "probe-1")).await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].monitor_id.as_str(), "mon-plain");
+        assert_eq!(results[0].project_id.as_str(), "unknown-project");
+        assert_eq!(results[0].monitor_step_id.as_str(), "step-0");
+        assert_eq!(results[0].is_online, Some(true));
+
+        let numeric_id = json!({
+            "_id": 42,
+            "monitorType": "Manual",
+            "monitorSteps": { "monitorStepsInstanceArray": [{}] }
+        });
+        let results = Box::pin(exec.execute_monitor_json(&numeric_id, "probe-1")).await;
+        assert_eq!(results[0].monitor_id.as_str(), "unknown-monitor");
+
+        let no_steps = Box::pin(exec.execute_monitor_json(&json!({ "_id": "m" }), "probe-1")).await;
+        assert!(no_steps.is_empty());
+
+        // A monitor without a type is not checked: its step gets the bare result.
+        let untyped = json!({
+            "_id": "m",
+            "monitorSteps": { "monitorStepsInstanceArray": [{ "monitorDestination": "http://127.0.0.1:1/" }] }
+        });
+        let results = Box::pin(exec.execute_monitor_json(&untyped, "probe-1")).await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].is_online, None);
+        assert_eq!(results[0].monitor_destination, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn website_step_checks_the_destination_with_get_or_head() -> TestResult {
+        let addr = start_http_target().await?;
+        let exec = executor()?;
+        for request_type in ["GET", "HEAD"] {
+            let res = run_step(
+                &exec,
+                "Website",
+                json!({
+                    "monitorDestination": { "_type": "URL", "value": format!("http://{addr}/ping") },
+                    "requestType": request_type
+                }),
+            )
+            .await?;
+            assert_eq!(res.is_online, Some(true), "{request_type}");
+            assert_eq!(res.response_code, Some(200), "{request_type}");
+            assert!(res.response_headers.is_some(), "{request_type}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_that_gets_no_response_reports_no_headers() -> TestResult {
+        let res = run_step(
+            &executor()?,
+            "Website",
+            json!({ "monitorDestination": "http://127.0.0.1:1/" }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.response_code, None);
+        assert_eq!(res.response_headers, None);
+        assert!(!res.failure_cause.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_step_sets_its_own_attempt_time_and_retries() -> TestResult {
+        // A server that takes connections and never answers them.
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                held.push(listener.accept().await);
+            }
+        });
+        let started = std::time::Instant::now();
+        let res = run_step(
+            &executor()?,
+            "Website",
+            json!({
+                "monitorDestination": format!("http://{addr}/"),
+                "requestTimeoutInMs": 200,
+                "retryCount": 1,
+            }),
+        )
+        .await?;
+        silent.abort();
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(res.total_attempts, Some(2));
+        // Two attempts of 200 ms, not of the 60 s a step without a timeout waits.
+        assert!(started.elapsed() < Duration::from_secs(10));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn api_step_sends_the_configured_method_headers_and_json_body() -> TestResult {
+        let addr = start_http_target().await?;
+        let res = run_step(
+            &executor()?,
+            "API",
+            json!({
+                "monitorDestination": { "_type": "URL", "value": format!("http://{addr}/echo") },
+                "requestType": "PUT",
+                "requestHeaders": { "x-test": "1", "x-number": 5, "x-otp": "{{monitorSecrets.OTP}}" },
+                "requestBody": { "a": 1 },
+                "totpSecrets": { "OTP": "JBSWY3DPEHPK3PXP" }
+            }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        let echoed = res.response_body.ok_or("missing body")?;
+        assert_eq!(echoed["method"], json!("PUT"));
+        assert_eq!(echoed["headers"]["x-test"], json!("1"));
+        assert_eq!(echoed["headers"]["x-number"], Value::Null);
+        // The generated TOTP code reached the server and is redacted from the result.
+        assert_eq!(echoed["headers"]["x-otp"], json!("******"));
+        assert_eq!(echoed["body"], json!(r#"{"a":1}"#));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn api_step_sends_text_or_no_body() -> TestResult {
+        let addr = start_http_target().await?;
+        let exec = executor()?;
+        // `requestBodyFormat: "Text"` sends raw text with text/plain;charset=UTF-8.
+        let text_res = run_step(
+            &exec,
+            "API",
+            json!({
+                "monitorDestination": format!("http://{addr}/echo"),
+                "requestType": "POST",
+                "requestBodyFormat": "Text",
+                "requestBody": "plain text"
+            }),
+        )
+        .await?;
+        let text_echoed = text_res.response_body.ok_or("missing body")?;
+        assert_eq!(text_echoed["method"], json!("POST"));
+        assert_eq!(text_echoed["body"], json!("plain text"));
+        assert_eq!(
+            text_echoed["headers"]["content-type"],
+            json!("text/plain;charset=UTF-8")
+        );
+
+        // Non-JSON string under default JSON format fails fast without sending.
+        let invalid_json = run_step(
+            &exec,
+            "API",
+            json!({
+                "monitorDestination": format!("http://{addr}/echo"),
+                "requestType": "POST",
+                "requestBody": "plain text"
+            }),
+        )
+        .await?;
+        assert_eq!(invalid_json.is_online, Some(false));
+        assert!(invalid_json.failure_cause.contains("not valid JSON"));
+
+        // Empty / null body sends no body and carries Node's default JSON Content-Type.
+        for body in [json!(""), Value::Null] {
+            let res = run_step(
+                &exec,
+                "API",
+                json!({
+                    "monitorDestination": format!("http://{addr}/echo"),
+                    "requestType": "POST",
+                    "requestBody": body
+                }),
+            )
+            .await?;
+            let echoed = res.response_body.ok_or("missing body")?;
+            assert_eq!(echoed["method"], json!("POST"));
+            assert_eq!(echoed["body"], json!(""));
+            assert_eq!(
+                echoed["headers"]["content-type"],
+                json!("application/json;charset=UTF-8")
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn port_step_reports_open_ports_and_traces_closed_ones() -> TestResult {
+        let addr = start_http_target().await?;
+        let exec = executor()?;
+        let open = run_step(
+            &exec,
+            "Port",
+            json!({
+                "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                "monitorDestinationPort": { "_type": "Port", "value": addr.port() }
+            }),
+        )
+        .await?;
+        assert_eq!(open.is_online, Some(true));
+        assert_eq!(open.monitor_destination_port, Some(TaggedPort(addr.port())));
+        assert!(open.network_path_trace.is_none());
+
+        let closed = run_step(
+            &exec,
+            "Port",
+            json!({
+                "monitorDestination": { "_type": "Hostname", "value": "127.0.0.1" },
+                "monitorDestinationPort": { "_type": "Port", "value": "1" }
+            }),
+        )
+        .await?;
+        assert_eq!(closed.is_online, Some(false));
+        assert!(closed.network_path_trace.is_some());
+        Ok(())
+    }
+
+    /// An online check whose rounds all fail: its site, and port 80 of it, refuse.
+    fn offline_check() -> std::io::Result<OnlineCheck> {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        Ok(OnlineCheck::asking(vec![format!("http://{closed}/")])
+            .connecting(vec![("127.0.0.1".to_string(), closed.port())]))
+    }
+
+    #[tokio::test]
+    async fn a_port_step_without_time_left_for_a_trace_says_so() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let step = json!({
+            "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+            "monitorDestinationPort": { "_type": "Port", "value": closed.port() }
+        });
+        let exec = executor()?;
+        let res =
+            check_budget::run(Some(Duration::from_secs(1)), run_step(&exec, "Port", step)).await?;
+        assert_eq!(res.is_online, Some(false));
+        let trace = res
+            .network_path_trace
+            .and_then(|trace| trace.trace_route)
+            .ok_or("missing trace")?;
+        assert_eq!(trace.destination_address, "127.0.0.1");
+        assert!(!trace.is_complete && trace.hops.is_empty());
+        assert_eq!(
+            trace.failure_message.as_deref(),
+            Some(
+                "Network path trace skipped: the check used the time it has within the \
+                 monitor's interval. Lower the step's timeout or retries to leave time for it."
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_attempt_waits_no_longer_than_its_check_has_left() -> TestResult {
+        let silent = TcpListener::bind("127.0.0.1:0").await?;
+        let step = json!({
+            "monitorDestination": format!("http://{}/", silent.local_addr()?),
+            "requestTimeoutInMs": 60000,
+        });
+        let exec = executor()?;
+        let started = std::time::Instant::now();
+        let checked = check_budget::run(
+            Some(Duration::from_millis(1_500)),
+            run_step(&exec, "Website", step),
+        );
+        let res = tokio::time::timeout(Duration::from_secs(20), checked).await??;
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_cannot_connect_anywhere_reports_no_port_result() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let step = json!({
+            "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+            "monitorDestinationPort": { "_type": "Port", "value": closed.port() }
+        });
+        let exec = executor()?.with_online_check(offline_check()?);
+        let reported =
+            Box::pin(exec.execute_step("Port", "proj-1", "mon-1", "step-1", "probe-1", &step))
+                .await;
+        assert!(reported.is_none());
+
+        // The port round connects: the closed port is reported.
+        let open = TcpListener::bind("127.0.0.1:0").await?;
+        let online = OnlineCheck::asking(Vec::new())
+            .connecting(vec![("127.0.0.1".to_string(), open.local_addr()?.port())]);
+        let res = run_step(&executor()?.with_online_check(online), "Port", step).await?;
+        assert_eq!(res.is_online, Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_fallback_of_a_probe_that_cannot_connect_anywhere_reports_nothing() -> TestResult
+    {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(closed.port());
+        icmp.decide_at_start(&OnlineCheck::new(false, true, SsrfPolicy::default()))
+            .await;
+        let exec = executor()?
+            .with_icmp_capability(icmp)
+            .with_online_check(offline_check()?);
+        let step = json!({ "monitorDestination": { "_type": "IP", "value": "127.0.0.1" } });
+        let reported =
+            Box::pin(exec.execute_step("Ping", "proj-1", "mon-1", "step-1", "probe-1", &step))
+                .await;
+        assert!(reported.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_offline_reports_no_website_or_api_result() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let step = json!({ "monitorDestination": format!("http://{closed}/") });
+        let exec = executor()?.with_online_check(offline_check()?);
+        for monitor_type in ["Website", "API"] {
+            let reported = Box::pin(exec.execute_step(
+                monitor_type,
+                "proj-1",
+                "mon-1",
+                "step-1",
+                "probe-1",
+                &step,
+            ))
+            .await;
+            assert!(reported.is_none(), "{monitor_type}");
+        }
+        // A target that cannot be used as configured is reported as it is.
+        let res = run_step(
+            &exec,
+            "Website",
+            json!({ "monitorDestination": "ftp://127.0.0.1/" }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(false));
+        // So is a request that ran out of time.
+        let silent = TcpListener::bind("127.0.0.1:0").await?;
+        let res = run_step(
+            &exec,
+            "API",
+            json!({
+                "monitorDestination": format!("http://{}/", silent.local_addr()?),
+                "requestTimeoutInMs": 200,
+            }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
+        Ok(())
+    }
+
+    /// An executor whose pings run the fake `ping` and `ping6` in `dir`.
+    fn pinging_executor(
+        dir: &std::path::Path,
+    ) -> Result<MonitorExecutor, crate::test_support::BoxError> {
+        Ok(executor()?.with_ping_program(PingProgram::in_dir(dir, Duration::from_secs(5))))
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_pings_its_destination_as_the_step_says() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", PING_ANSWERED, 0)?;
+        fake_ping(dir.path(), "ping6", PING_ANSWERED, 0)?;
+        let exec = pinging_executor(dir.path())?;
+        for (destination, reported) in [
+            (
+                json!({ "_type": "IP", "value": "127.0.0.1" }),
+                TaggedDestination::Ip("127.0.0.1".into()),
+            ),
+            (
+                json!({ "_type": "Hostname", "value": "probe.example" }),
+                TaggedDestination::Hostname("probe.example".into()),
+            ),
+            (
+                json!({ "_type": "URL", "value": "https://[::1]:8443/health" }),
+                TaggedDestination::Url("https://[::1]:8443/health".into()),
+            ),
+        ] {
+            let step = json!({
+                "monitorDestination": destination,
+                "requestTimeoutInMs": 2500,
+                "retryCount": 2,
+            });
+            let res = run_step(&exec, "IP", step).await?;
+            assert_eq!(res.monitor_destination, Some(reported));
+            assert_eq!(res.is_online, Some(true));
+            assert_eq!(res.is_timeout, None);
+            assert_eq!(res.response_time_in_ms, Some(1.0));
+            assert_eq!(res.total_attempts, Some(1));
+            assert_eq!(res.probe_attempts.map(|attempts| attempts.len()), Some(1));
+            assert!(res
+                .ping_response
+                .is_some_and(|stats| stats.packets_received == 5));
+            assert!(res.ping_fallback.is_none());
+        }
+        // Each reply waited for as long as the step says, in whole seconds.
+        #[cfg(target_os = "linux")]
+        let (expected_v4, expected_v6) = (
+            "-n -W 3 -c 5 -s 56 -i 0.2 -- 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 -- probe.example LANG=C\n",
+            "-n -W 3 -c 5 -s 56 -i 0.2 -- ::1 LANG=C\n",
+        );
+        #[cfg(not(target_os = "linux"))]
+        let (expected_v4, expected_v6) = (
+            "-n -W 3 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 probe.example LANG=C\n",
+            "-n -W 3 -c 5 -s 56 -i 0.2 ::1 LANG=C\n",
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping.args"))?,
+            expected_v4
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping6.args"))?,
+            expected_v6
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_without_a_destination_pings_nothing() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let exec = pinging_executor(dir.path())?;
+        for step in [
+            json!({}),
+            json!({ "monitorDestination": "127.0.0.1" }),
+            json!({ "monitorDestination": { "_type": "Port", "value": "80" } }),
+            json!({ "monitorDestination": { "_type": "IP", "value": 1 } }),
+        ] {
+            let res = run_step(&exec, "Ping", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, "");
+            assert_eq!(res.monitor_destination, None);
+        }
+        for value in [" ", "https:// /"] {
+            let step = json!({ "monitorDestination": { "_type": "URL", "value": value } });
+            let res = run_step(&exec, "Ping", step).await?;
+            assert_eq!(res.is_online, Some(false));
+            assert_eq!(res.failure_cause, "Ping target has no hostname");
+            assert_eq!(res.monitor_destination, None);
+        }
+        assert!(!dir.path().join("ping.args").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_tries_a_silent_host_as_often_as_the_step_says() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
+        let step = json!({
+            "monitorDestination": { "_type": "IP", "value": "192.0.2.1" },
+            "retryCount": 1,
+        });
+        let res = run_step(&pinging_executor(dir.path())?, "Ping", step).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(
+            res.failure_cause,
+            "Error: Unable to reach host 192.0.2.1. No ICMP echo reply from 192.0.2.1 (5 sent) Monitor ID: mon-1"
+        );
+        assert_eq!(res.total_attempts, Some(2));
+        assert!(res.ping_response.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_of_a_probe_that_cannot_ping_connects_to_port_80() -> TestResult {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(port);
+        // A self-hosted probe reaches the sites it needs, so it falls back.
+        icmp.decide_at_start(&OnlineCheck::new(false, true, SsrfPolicy::default()))
+            .await;
+        let exec = executor()?.with_icmp_capability(icmp);
+        let step = json!({
+            "monitorDestination": { "_type": "Hostname", "value": "127.0.0.1" },
+            "retryCount": 2,
+        });
+        let res = run_step(&exec, "Ping", step).await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.total_attempts, Some(1));
+        assert!(res.port_timings.is_some());
+        assert!(res.ping_response.is_none());
+        let fallback = res.ping_fallback.ok_or("no pingFallback")?;
+        assert_eq!(fallback.port, port);
+        assert_eq!(fallback.cause, PingFallbackCause::NoIcmpOnProbe);
+        assert!(fallback
+            .reason
+            .starts_with("ICMP ping binary (/bin/ping) was not found."));
+
+        // A port that refuses: offline, with its attempts and why.
+        drop(listener);
+        let step = json!({
+            "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+            "retryCount": 1,
+        });
+        let res = run_step(&exec, "IP", step).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.total_attempts, Some(2));
+        assert!(res.request_failed_details.is_some());
+        assert!(res.ping_fallback.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_executor_learns_whether_it_can_ping_and_keeps_watching() -> TestResult {
+        let exec = executor()?.with_icmp_capability(IcmpCapability::looking_at(Vec::new()));
+        // Watching never ends: it is stopped once the probe has decided.
+        let watched = tokio::time::timeout(
+            Duration::from_millis(500),
+            exec.watch_icmp_capability(Duration::from_secs(600)),
+        )
+        .await;
+        assert!(watched.is_err());
+        assert!(exec.icmp.is_fallback_active());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_cannot_ping_the_reference_sites_reports_no_ping_result() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let exec = executor()?
+            .with_ping_program(program.clone())
+            .with_online_check(
+                OnlineCheck::asking(Vec::new()).pinging(vec!["192.0.2.9".into()], program),
+            );
+        let monitor = json!({
+            "_id": "mon-ping",
+            "monitorType": "Ping",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": { "id": "step-ping", "retryCount": 0, "monitorDestination": { "_type": "IP", "value": "192.0.2.1" } } },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
+        Ok(())
+    }
+
+    /// Each check over TLS, run by an executor whose probe trusts `trusted_ca_file`
+    /// (`NODE_EXTRA_CA_CERTS`, unset when `None`), against a server of `ca`'s: whether each
+    /// was online, by monitor type.
+    async fn checks_over_tls(
+        ca: &crate::test_support::TestCa,
+        trusted_ca_file: Option<&str>,
+    ) -> Result<Vec<(&'static str, Option<bool>)>, crate::test_support::BoxError> {
+        let (addr, server) = crate::test_support::serve_https(ca, "{}").await?;
+        let env: Vec<(&str, &str)> = trusted_ca_file
+            .map(|file| ("NODE_EXTRA_CA_CERTS", file))
+            .into_iter()
+            .collect();
+        let exec = executor_with(&env)?.with_rdap_base_url(format!("https://{addr}/domain/"));
+        let url = format!("https://{addr}/");
+        let mut online = Vec::new();
+        for (monitor_type, step) in [
+            ("Website", json!({ "monitorDestination": url })),
+            ("API", json!({ "monitorDestination": url })),
+            ("SSL Certificate", json!({ "monitorDestination": url })),
+            (
+                "Custom JavaScript Code",
+                json!({ "customCode": format!("const r = await axios.get('{url}'); return r.status;") }),
+            ),
+            (
+                "Domain",
+                json!({ "domainMonitor": { "domainName": "example.com" } }),
+            ),
+        ] {
+            let res = run_step(&exec, monitor_type, step).await?;
+            let is_online = match monitor_type {
+                // An SSL check is online when it reached the server; whether the certificate is
+                // trusted is its validity.
+                "SSL Certificate" => res.ssl_response.and_then(|ssl| ssl.is_valid_certificate),
+                _ => res.is_online,
+            };
+            online.push((monitor_type, is_online));
+        }
+        server.abort();
+        Ok(online)
+    }
+
+    #[tokio::test]
+    async fn checks_over_tls_trust_the_certificate_authorities_of_node_extra_ca_certs() -> TestResult
+    {
+        let ca = crate::test_support::TestCa::new()?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("trusted.pem");
+        std::fs::write(&file, ca.pem())?;
+        let file = file.display().to_string();
+        let every = |online: Option<bool>| -> Vec<(&'static str, Option<bool>)> {
+            [
+                "Website",
+                "API",
+                "SSL Certificate",
+                "Custom JavaScript Code",
+                "Domain",
+            ]
+            .into_iter()
+            .map(|monitor_type| (monitor_type, online))
+            .collect()
+        };
+        // Trusted through NODE_EXTRA_CA_CERTS, as the Node probe trusted it.
+        assert_eq!(checks_over_tls(&ca, Some(&file)).await?, every(Some(true)));
+        // Not trusted without it.
+        assert_eq!(checks_over_tls(&ca, None).await?, every(Some(false)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checks_go_through_the_proxy_where_the_node_probe_s_went() -> TestResult {
+        use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
+        let ca = crate::test_support::TestCa::new()?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("trusted.pem");
+        std::fs::write(&file, ca.pem())?;
+        let file = file.display().to_string();
+        let (server, task) = crate::test_support::serve_https(&ca, "{}").await?;
+        let proxy = FakeProxy::start(server, ProxyAnswer::Opens, None).await?;
+        let port = server.port();
+        let exec = executor_with(&[
+            ("NODE_EXTRA_CA_CERTS", file.as_str()),
+            ("HTTPS_PROXY_URL", proxy.url.as_str()),
+        ])?
+        .with_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: ["localhost", "127.0.0.1/32", "::1/128"]
+                .into_iter()
+                .flat_map(ou_http_kit::AllowlistEntry::parse)
+                .collect(),
+            ..SsrfPolicy::default()
+        })
+        .with_rdap_base_url(format!("https://localhost:{port}/domain/"));
+        let url = format!("https://localhost:{port}/");
+        for (monitor_type, step) in [
+            ("Website", json!({ "monitorDestination": url })),
+            ("API", json!({ "monitorDestination": url })),
+            ("SSL Certificate", json!({ "monitorDestination": url })),
+            (
+                "Custom JavaScript Code",
+                json!({ "customCode": format!("const r = await axios.get('{url}'); return r.status;") }),
+            ),
+            (
+                "Domain",
+                json!({ "domainMonitor": { "domainName": "example.com" } }),
+            ),
+        ] {
+            let res = run_step(&exec, monitor_type, step).await?;
+            assert_eq!(
+                (monitor_type, res.is_online),
+                (monitor_type, Some(true)),
+                "{}",
+                res.failure_cause
+            );
+        }
+
+        // Website, API, and Domain (RDAP) checks tunnel to the address they approved (pinning
+        // DNS against rebinding); SSL Certificate tunnels to the name; Custom Code checks go
+        // directly, as on the Node probe.
+        let address = tokio::net::lookup_host(("localhost", port))
+            .await?
+            .next()
+            .ok_or("localhost resolves to nothing")?;
+        let connects: Vec<String> = proxy
+            .requests()
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            connects,
+            [
+                format!("CONNECT {address} HTTP/1.1"),
+                format!("CONNECT {address} HTTP/1.1"),
+                format!("CONNECT localhost:{port} HTTP/1.1"),
+                format!("CONNECT {address} HTTP/1.1"),
+            ]
+        );
+        task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ssl_step_inspects_the_served_certificate() -> TestResult {
+        let (addr, server) = start_self_signed_tls().await?;
+        let res = run_step(
+            &executor()?,
+            "SSL Certificate",
+            json!({ "monitorDestination": format!("https://127.0.0.1:{}", addr.port()) }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        let ssl = res.ssl_response.ok_or("missing SSL response")?;
+        assert_eq!(ssl.is_self_signed, Some(true));
+        assert_eq!(ssl.is_valid_certificate, Some(false));
+        // Why the certificate is not valid is the step's failure cause.
+        assert_eq!(
+            Some(res.failure_cause.as_str()),
+            ssl.certificate_validation_error.as_deref()
+        );
+        assert_eq!(res.is_timeout, None);
+        assert!(res.response_time_in_ms.is_some());
+        assert_eq!(res.total_attempts, Some(1));
+        joined(server).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ssl_step_tries_an_unreachable_server_again_a_second_later() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let started = std::time::Instant::now();
+        let res = run_step(
+            &executor()?,
+            "SSL Certificate",
+            json!({ "monitorDestination": format!("https://{closed}"), "retryCount": 1 }),
+        )
+        .await?;
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        let failed = format!("TCP connect to {closed} failed: ");
+        assert!(
+            res.failure_cause.starts_with(&failed),
+            "{}",
+            res.failure_cause
+        );
+        assert_eq!(res.response_time_in_ms, None);
+        assert_eq!(res.total_attempts, Some(2));
+        let attempts = res.probe_attempts.ok_or("missing attempts")?;
+        assert!(attempts.iter().map(|a| a.attempt_number).eq([1, 2]));
+        assert!(attempts
+            .iter()
+            .all(|a| !a.is_online && a.failure_cause.as_ref() == Some(&res.failure_cause)));
+        // No certificate was seen: none that is valid, nor one signed by itself.
+        let ssl = res.ssl_response.ok_or("missing SSL response")?;
+        assert_eq!(ssl.is_valid_certificate, Some(false));
+        assert_eq!(ssl.is_self_signed, Some(false));
+        assert_eq!(ssl.certificate_validation_error.as_deref(), Some(""));
+        assert_eq!(ssl.certificate_validation_error_code.as_deref(), Some(""));
+        assert_eq!(ssl.common_name, None);
+        Ok(())
+    }
+
+    /// Answers every DNS query with one address, validated (AD) when it asks for DNSSEC (DO).
+    fn answer_with_an_address(query: &[u8]) -> Option<Vec<u8>> {
+        let flags = if query[11] == 1 { DNS_FLAG_AD } else { 0 };
+        Some(dns_reply(query, flags, &[(None, 1, 60, vec![10, 0, 0, 1])]))
+    }
+
+    /// Answers every DNS query that the name does not exist.
+    fn answer_nxdomain(query: &[u8]) -> Option<Vec<u8>> {
+        Some(dns_reply(query, 3, &[]))
+    }
+
+    #[tokio::test]
+    async fn dns_step_queries_the_configured_resolver() -> TestResult {
+        let server = FakeDns::start(answer_with_an_address).await?;
+        let res = run_step(
+            &executor()?,
+            "DNS",
+            json!({ "dnsMonitor": {
+                "queryName": "example.com",
+                "recordType": "A",
+                "hostname": "127.0.0.1",
+                "port": server.address.port()
+            } }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        assert_eq!(res.is_timeout, None);
+        assert_eq!(res.total_attempts, Some(1));
+        assert!(res
+            .probe_attempts
+            .is_some_and(|attempts| attempts.len() == 1));
+        let dns = res.dns_response.ok_or("missing DNS response")?;
+        assert_eq!(
+            dns.records
+                .iter()
+                .map(|record| record.value.as_str())
+                .collect::<Vec<_>>(),
+            ["10.0.0.1"]
+        );
+        assert_eq!(dns.is_dnssec_valid, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_step_without_a_server_asks_each_system_nameserver_in_turn() -> TestResult {
+        let silent = FakeDns::start(|_| None).await?;
+        let answering = FakeDns::start(answer_with_an_address).await?;
+        let dir = tempfile::tempdir()?;
+        let resolv_conf = dir.path().join("resolv.conf");
+        let nameservers = format!(
+            "nameserver {}\nnameserver {}\n",
+            silent.address, answering.address
+        );
+        std::fs::write(&resolv_conf, nameservers)?;
+        let exec = executor()?.with_resolv_conf_path(&resolv_conf);
+        // The dashboard saves a blank hostname; the step's port only applies to a named server.
+        for step in [
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "", "timeout": 250 } }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": " ", "port": 9, "timeout": 250 } }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "timeout": 250 } }),
+        ] {
+            let res = run_step(&exec, "DNS", step.clone()).await?;
+            assert_eq!(res.is_online, Some(true), "{step}: {}", res.failure_cause);
+        }
+        // The first does not answer within a quarter second, so the second is asked.
+        assert_eq!((silent.queries().len(), answering.queries().len()), (3, 3));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_step_looks_up_a_named_server() -> TestResult {
+        let server = FakeDns::start(answer_with_an_address).await?;
+        let address = server.address;
+        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[address.ip()]));
+        let res = run_step(
+            &exec,
+            "DNS",
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example", "port": address.port() } }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_without_a_configuration_or_a_name_are_refused() -> TestResult {
+        let exec = executor()?;
+        for (step, cause) in [
+            (json!({}), "DNS configuration not specified"),
+            (
+                json!({ "dnsMonitor": null }),
+                "DNS configuration not specified",
+            ),
+            (
+                json!({ "dnsMonitor": {} }),
+                "DNS query name (domain) not specified",
+            ),
+            (
+                json!({ "dnsMonitor": { "queryName": "" } }),
+                "DNS query name (domain) not specified",
+            ),
+        ] {
+            let res = run_step(&exec, "DNS", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, cause);
+            assert!(res.dns_response.is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_retry_as_the_step_else_its_configuration_says() -> TestResult {
+        let server = FakeDns::start(answer_nxdomain).await?;
+        let exec = executor()?;
+        let config = json!({
+            "queryName": "nx.example",
+            "hostname": "127.0.0.1",
+            "port": server.address.port(),
+            "retries": 1,
+        });
+        let res = run_step(&exec, "DNS", json!({ "dnsMonitor": config })).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.failure_cause, "queryA ENOTFOUND nx.example");
+        assert_eq!(res.total_attempts, Some(2));
+        let res = run_step(
+            &exec,
+            "DNS",
+            json!({ "dnsMonitor": config, "retryCount": 0 }),
+        )
+        .await?;
+        assert_eq!(res.total_attempts, Some(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_ask_whether_answers_are_validated_when_they_want_to_know() -> TestResult {
+        let server = FakeDns::start(answer_with_an_address).await?;
+        let fallback = FakeDns::start(answer_with_an_address).await?;
+        let dir = tempfile::tempdir()?;
+        let resolv_conf = dir.path().join("resolv.conf");
+        std::fs::write(&resolv_conf, format!("nameserver {}\n", server.address))?;
+        let exec = executor()?
+            .with_resolv_conf_path(&resolv_conf)
+            .with_dnssec_fallback_server(fallback.address);
+        // Without a server of its own, the step asks the validating fallback.
+        let step = json!({ "checkDnssec": true, "dnsMonitor": { "queryName": "example.com" } });
+        let res = run_step(&exec, "DNS", step).await?;
+        assert_eq!(
+            res.dns_response.and_then(|dns| dns.is_dnssec_valid),
+            Some(true)
+        );
+        let step = json!({ "checkDnssec": true, "dnsMonitor": {
+            "queryName": "example.com",
+            "hostname": "127.0.0.1",
+            "port": server.address.port(),
+        } });
+        let res = run_step(&exec, "DNS", step).await?;
+        assert_eq!(
+            res.dns_response.and_then(|dns| dns.is_dnssec_valid),
+            Some(true)
+        );
+        assert_eq!((server.queries().len(), fallback.queries().len()), (3, 1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_self_hosted_probe_that_lost_the_internet_holds_scheduled_failures_of_public_addresses(
+    ) -> TestResult {
+        let server = FakeDns::start(answer_nxdomain).await?;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let public = FakeResolver::answering(&[[1, 1, 1, 1].into()]);
+        let online_check =
+            OnlineCheck::self_hosted_asking(vec![format!("http://{closed}/")], public);
+        online_check
+            .egress()
+            .record(&ReferenceSitesVerdict::ONLINE, Utc::now());
+        // A DNS server named in public: the probe looks it up as the fake.
+        let exec = executor()?
+            .with_host_resolver(FakeResolver::answering(&[[127, 0, 0, 1].into()]))
+            .with_online_check(online_check.clone());
+        let monitor = json!({
+            "_id": "mon-dns",
+            "monitorType": "DNS",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": { "id": "step-dns", "dnsMonitor": {
+                    "queryName": "nx.example",
+                    "hostname": "dns.public.example",
+                    "port": server.address.port(),
+                } } },
+            ] },
+        });
+        let scheduled =
+            probe_egress::run_scheduled(Box::pin(exec.execute_monitor_json(&monitor, "probe-1")))
+                .await;
+        assert!(scheduled.is_empty());
+        let report = online_check.egress_report();
+        assert_eq!(report.map(|report| report.held_monitor_count), Some(1));
+        // A monitor test is reported as it is.
+        let tested = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert_eq!(tested.len(), 1);
+        assert_eq!(tested[0].is_online, Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_offline_reports_no_dns_result() -> TestResult {
+        let server = FakeDns::start(answer_nxdomain).await?;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec =
+            executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let monitor = json!({
+            "_id": "mon-dns",
+            "monitorType": "DNS",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": { "id": "step-dns", "dnsMonitor": {
+                    "queryName": "nx.example",
+                    "hostname": "127.0.0.1",
+                    "port": server.address.port(),
+                } } },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_report_servers_that_do_not_resolve() -> TestResult {
+        let exec = executor()?.with_host_resolver(FakeResolver::failing("no such host"));
+        let dns = run_step(
+            &exec,
+            "DNS",
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example" } }),
+        )
+        .await?;
+        assert_eq!(dns.is_online, Some(false));
+        assert_eq!(
+            dns.failure_cause,
+            "Could not resolve DNS server 'dns.example'"
+        );
+        assert_eq!(dns.dns_response.and_then(|d| d.is_timeout), Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_name_lookups_give_up_at_the_check_timeout() -> TestResult {
+        let exec = executor_with(&[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "1000")])?
+            .with_host_resolver(FakeResolver::hanging());
+        let (dns, dnssec) = tokio::join!(
+            run_step(
+                &exec,
+                "DNS",
+                json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example" } }),
+            ),
+            run_step(
+                &exec,
+                "DNSSEC",
+                json!({ "domainName": "example.com", "resolvers": ["dns.example"] }),
+            ),
+        );
+        let (dns, dnssec) = (dns?, dnssec?);
+        assert_eq!(
+            dns.failure_cause,
+            "Timed out resolving DNS server 'dns.example'"
+        );
+        assert_eq!(dns.dns_response.and_then(|d| d.is_timeout), Some(true));
+        assert_eq!(
+            dnssec.failure_cause,
+            "Timed out resolving DNSSEC resolver 'dns.example'"
+        );
+        assert_eq!(
+            dnssec.dnssec_response.and_then(|d| d.is_timeout),
+            Some(true)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dnssec_step_queries_the_configured_resolvers() -> TestResult {
+        // DNSKEY and DS from the primary resolver, one A query per resolver, and NS enumeration.
+        let resolver = start_dns(4).await?;
+        let res = run_step(
+            &executor()?,
+            "DNSSEC",
+            json!({ "dnssecMonitor": { "domainName": "example.com", "resolvers": [resolver.to_string()] } }),
+        )
+        .await?;
+        let dnssec = res.dnssec_response.ok_or("missing DNSSEC response")?;
+        assert_eq!(dnssec.domain_name, "example.com");
+        assert_eq!(dnssec.resolver_checks.len(), 1);
+        assert_eq!(dnssec.resolver_checks[0].resolver, "127.0.0.1");
+        assert_eq!(dnssec.resolver_checks[0].error, None);
+        assert!(!dnssec.is_zone_signed);
+        // An unsigned zone answers, but its chain does not validate.
+        assert_eq!(res.is_online, Some(true));
+        assert_eq!(res.failure_cause, "DNSSEC chain validation failed.");
+        assert_eq!(res.total_attempts, Some(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_dnssec_chain_that_does_not_validate_is_checked_again_a_second_later() -> TestResult {
+        // Five queries a sweep (DNSKEY, DS, SOA, A, NS).
+        let resolver = start_dns(10).await?;
+        let started = std::time::Instant::now();
+        let res = run_step(
+            &executor()?,
+            "DNSSEC",
+            json!({ "dnssecMonitor": {
+                "domainName": "example.com",
+                "resolvers": [resolver.to_string()],
+                "retries": 1,
+            } }),
+        )
+        .await?;
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert_eq!(res.is_online, Some(true));
+        assert_eq!(res.failure_cause, "DNSSEC chain validation failed.");
+        assert_eq!(res.total_attempts, Some(2));
+        let attempts = res.probe_attempts.ok_or("missing attempts")?;
+        assert!(attempts.iter().map(|a| a.attempt_number).eq([1, 2]));
+        assert!(attempts.iter().all(|a| a.is_online
+            && a.failure_cause.as_deref() == Some("DNSSEC chain validation failed.")));
+        // The second sweep was answered too.
+        let dnssec = res.dnssec_response.ok_or("missing DNSSEC response")?;
+        assert_eq!(dnssec.resolver_checks[0].error, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dnssec_step_rejects_invalid_resolver_entries() -> TestResult {
+        // Entries `DnssecMonitorUtil.isValidHostnameOrIP` rejects, even where a lookup would answer.
+        let exec =
+            executor()?.with_host_resolver(FakeResolver::answering(&[[127, 0, 0, 1].into()]));
+        for entry in [
+            "no\0such-host",
+            "dns example",
+            "-dns.example",
+            "dns.example.",
+            "dns_1.example",
+        ] {
+            let res = run_step(
+                &exec,
+                "DNSSEC",
+                json!({ "domainName": "example.com", "resolvers": ["127.0.0.1", entry] }),
+            )
+            .await?;
+            assert_eq!(res.is_online, Some(false));
+            assert_eq!(res.failure_cause, format!("Invalid resolver: {entry}"));
+            let dnssec = res.dnssec_response.ok_or("missing DNSSEC response")?;
+            assert_eq!(dnssec.domain_name, "example.com");
+            assert_eq!(dnssec.is_timeout, None);
+            assert!(dnssec.resolver_checks.is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dnssec_step_reports_a_resolver_name_that_does_not_resolve() -> TestResult {
+        let exec = executor()?.with_host_resolver(FakeResolver::failing("no such host"));
+        let res = run_step(
+            &exec,
+            "DNSSEC",
+            json!({ "domainName": "example.com", "resolvers": ["127.0.0.1", "dns.example"] }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(
+            res.failure_cause,
+            "Could not resolve DNSSEC resolver 'dns.example'"
+        );
+        let dnssec = res.dnssec_response.ok_or("missing DNSSEC response")?;
+        assert_eq!(dnssec.is_timeout, None);
+        assert!(dnssec.resolver_checks.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dnssec_resolvers_default_to_public_resolvers_on_port_53() -> TestResult {
+        for cfg in [
+            json!({}),
+            json!({ "resolvers": [] }),
+            json!({ "resolvers": ["", 7] }),
+        ] {
+            assert_eq!(
+                dnssec_resolver_entries(&cfg),
+                DEFAULT_DNSSEC_RESOLVERS.to_vec(),
+                "{cfg}"
+            );
+        }
+        let exec =
+            executor()?.with_host_resolver(FakeResolver::answering(&[[192, 0, 2, 53].into()]));
+        let cfg = json!({ "resolvers": ["9.9.9.9", "[::1]:5353", "::1", "dns.example"] });
+        assert_eq!(
+            exec.resolve_dnssec_resolvers(&cfg, Duration::from_secs(5))
+                .await,
+            Ok(vec![
+                "9.9.9.9:53".parse::<SocketAddr>()?,
+                "[::1]:5353".parse()?,
+                "[::1]:53".parse()?,
+                "192.0.2.53:53".parse()?,
+            ])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn domain_step_reads_registration_data_from_rdap() -> TestResult {
+        let app = Router::new().route(
+            "/domain/example.com",
+            get(|| async {
+                Json(json!({
+                    "ldhName": "EXAMPLE.COM",
+                    "events": [{ "eventAction": "expiration", "eventDate": "2030-08-13T04:00:00Z" }]
+                }))
+            }),
+        );
+        let addr = serve(app).await?;
+        let exec = executor()?.with_rdap_base_url(format!("http://{addr}/domain/"));
+
+        let found = run_step(
+            &exec,
+            "Domain",
+            json!({ "domainMonitor": { "domainName": "Example.COM." } }),
+        )
+        .await?;
+        assert_eq!(found.is_online, Some(true), "{}", found.failure_cause);
+        assert_eq!(found.is_timeout, Some(false));
+        assert_eq!(found.total_attempts, Some(1));
+        let domain = found.domain_response.ok_or("missing domain response")?;
+        assert_eq!(domain.domain_name, "example.com");
+        assert!(domain.expires_date.is_some());
+        let attempts = domain.probe_attempts.ok_or("missing attempts")?;
+        assert!(attempts.len() == 1 && attempts[0].is_online);
+
+        // A registry that says the domain is not registered has shown the network works: the
+        // failure is reported however the probe's online check would answer.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec = exec.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let missing = run_step(
+            &exec,
+            "Domain",
+            json!({ "domainName": "missing.org", "lookupMethod": "RDAP" }),
+        )
+        .await?;
+        assert_eq!(missing.is_online, Some(false));
+        assert_eq!(missing.failure_cause, "RDAP returned HTTP 404 Not Found");
+        assert_eq!(missing.is_timeout, Some(false));
+        assert_eq!(missing.total_attempts, Some(1));
+        let domain = missing.domain_response.ok_or("missing domain response")?;
+        assert!(!domain.is_online);
+        assert_eq!(domain.domain_name, "missing.org");
+        assert_eq!(domain.failure_cause, "RDAP returned HTTP 404 Not Found");
+        assert_eq!(domain.lookup_method, Some(DomainLookupMethod::Rdap));
+        Ok(())
+    }
+
+    /// A registry at the returned base URL that counts its visitors and answers each with
+    /// `status` after `delay`.
+    async fn counted_registry(
+        status: http::StatusCode,
+        delay: Duration,
+    ) -> std::io::Result<(String, Arc<AtomicUsize>)> {
+        let visits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&visits);
+        let app = Router::new().route(
+            "/domain/{name}",
+            get(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    tokio::time::sleep(delay).await;
+                    status
+                }
+            }),
+        );
+        Ok((format!("http://{}/domain/", serve(app).await?), visits))
+    }
+
+    #[tokio::test]
+    async fn a_domain_lookup_that_fails_is_tried_again_a_second_later() -> TestResult {
+        let (registry, visits) =
+            counted_registry(http::StatusCode::SERVICE_UNAVAILABLE, Duration::ZERO).await?;
+        let exec = executor()?
+            .with_rdap_base_url(registry)
+            .with_whois_server(None);
+        let started = std::time::Instant::now();
+        let res = run_step(
+            &exec,
+            "Domain",
+            json!({ "domainMonitor": { "domainName": "example.com", "retries": 1 } }),
+        )
+        .await?;
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert_eq!(visits.load(Ordering::SeqCst), 2);
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(
+            res.failure_cause,
+            "RDAP returned HTTP 503 Service Unavailable"
+        );
+        assert_eq!(res.total_attempts, Some(2));
+        let attempts = res.probe_attempts.ok_or("missing attempts")?;
+        assert!(attempts.iter().map(|a| a.attempt_number).eq([1, 2]));
+        assert!(attempts
+            .iter()
+            .all(|a| !a.is_online && a.failure_cause.as_ref() == Some(&res.failure_cause)));
+        let domain = res.domain_response.ok_or("missing domain response")?;
+        assert_eq!(domain.lookup_method, Some(DomainLookupMethod::Auto));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_domain_lookup_that_times_out_is_reported_in_the_probe_s_words() -> TestResult {
+        let (registry, _) = counted_registry(http::StatusCode::OK, Duration::from_secs(5)).await?;
+        let exec = executor()?
+            .with_rdap_base_url(registry)
+            .with_whois_server(None);
+        let res = run_step(
+            &exec,
+            "Domain",
+            json!({ "domainName": "example.com", "requestTimeoutInMs": 200 }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(
+            res.failure_cause,
+            "Request was tried 1 times and it timed out."
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_offline_reports_no_domain_result() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec = executor()?
+            .with_rdap_base_url(format!("http://{closed}/domain/"))
+            .with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let reported = Box::pin(exec.execute_step(
+            "Domain",
+            "proj-1",
+            "mon-1",
+            "step-1",
+            "probe-1",
+            &json!({ "domainName": "example.com" }),
+        ))
+        .await;
+        assert!(reported.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn domain_step_rejects_invalid_names_without_a_lookup() -> TestResult {
+        let res = run_step(
+            &executor()?,
+            "Domain",
+            json!({ "domainMonitor": { "domainName": "not_a_domain" } }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(
+            res.failure_cause,
+            "\"not_a_domain\" is not a valid domain name."
+        );
+        assert_eq!(res.domain_response.and_then(|d| d.total_attempts), Some(0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ntp_step_queries_the_step_destination_and_port() -> TestResult {
+        for written_into_the_destination in [false, true] {
+            let socket = UdpSocket::bind("127.0.0.1:0").await?;
+            let port = socket.local_addr()?.port();
+            let server = tokio::spawn(answer_ntp(socket));
+            let step = if written_into_the_destination {
+                json!({
+                    "monitorDestination": { "_type": "Hostname", "value": format!("127.0.0.1:{port}") },
+                    "monitorDestinationPort": { "_type": "Port", "value": 9 }
+                })
+            } else {
+                json!({
+                    "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                    "monitorDestinationPort": { "_type": "Port", "value": port }
+                })
+            };
+            let res = run_step(&executor()?, "NTP", step).await?;
+            joined(server).await??;
+            assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+            assert_eq!(res.monitor_destination_port, Some(TaggedPort(port)));
+            assert!(res.ntp_response.is_some_and(|ntp| ntp.is_synchronized));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_ntp_step_tries_a_silent_server_again_and_counts_the_attempts() -> TestResult {
+        let silent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = silent.local_addr()?;
+        let res = run_step(
+            &executor()?,
+            "NTP",
+            json!({
+                "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                "monitorDestinationPort": { "_type": "Port", "value": addr.port() },
+                "requestTimeoutInMs": 100,
+                "retryCount": 1,
+            }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(
+            res.failure_cause,
+            format!("No NTP reply from {addr} within 0.1 seconds. Tried 2 times.")
+        );
+        // A server that never answered took no time to.
+        assert_eq!(res.response_time_in_ms, None);
+        assert_eq!(res.total_attempts, Some(2));
+        assert_eq!(res.probe_attempts.map(|a| a.len()), Some(2));
+        assert_eq!(
+            res.request_failed_details.map(|d| d.failed_phase),
+            Some(crate::wire::RequestFailedPhase::RequestTimeout)
+        );
+        assert_eq!(res.ntp_response.and_then(|ntp| ntp.port), Some(addr.port()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_ntp_step_without_a_server_fails_without_asking_anyone() -> TestResult {
+        for step in [
+            json!({}),
+            json!({ "monitorDestination": { "_type": "Hostname", "value": " " } }),
+        ] {
+            let res = run_step(&executor()?, "NTP", step).await?;
+            assert_eq!(res.is_online, Some(false));
+            assert_eq!(res.failure_cause, "NTP server is not specified.");
+            assert!(res.ntp_response.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ntp_targets_are_read_as_the_ts_probe_reads_them() {
+        for (destination, step_port, host, port) in [
+            ("time.example", None, "time.example", 123),
+            ("time.example", Some(1123), "time.example", 1123),
+            ("time.example:2123", Some(1123), "time.example", 2123),
+            ("time.example:0", Some(1123), "time.example", 1123),
+            ("time.example:http", None, "time.example", 123),
+            ("192.0.2.1:2123", None, "192.0.2.1", 2123),
+            ("2001:db8::1", Some(1123), "2001:db8::1", 1123),
+            ("[2001:db8::1]", None, "2001:db8::1", 123),
+            ("[2001:db8::1]:2123", Some(1123), "2001:db8::1", 2123),
+            ("ntp://[2001:db8::1]:2123", None, "2001:db8::1", 2123),
+            ("ntp://time.example", Some(1123), "time.example", 1123),
+            (" time.example ", None, "time.example", 123),
+        ] {
+            assert_eq!(
+                ntp_target(destination, step_port),
+                (host.to_string(), port),
+                "{destination}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn external_status_page_step_checks_the_named_components() -> TestResult {
+        let app = Router::new().route(
+            "/summary.json",
+            get(|| async {
+                Json(json!({
+                    "status": { "indicator": "none" },
+                    "components": [{ "id": "1", "name": "API", "group": false, "status": "operational" }],
+                    "incidents": []
+                }))
+            }),
+        );
+        let addr = serve(app).await?;
+        let res = run_step(
+            &executor()?,
+            "External Status Page",
+            json!({ "externalStatusPageMonitor": {
+                "statusPageUrl": format!("http://{addr}/summary.json"),
+                "provider": "Auto",
+                "componentGroupName": "Core",
+                "componentNames": ["API"]
+            } }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        let page = res
+            .external_status_page_response
+            .ok_or("missing status page response")?;
+        assert_eq!(page.component_names, Some(vec!["API".to_string()]));
+        assert_eq!(page.component_group_name.as_deref(), Some("Core"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sql_query_steps_need_a_configuration_a_host_and_a_query() -> TestResult {
+        let exec = executor()?;
+        for (step, cause) in [
+            (json!({}), "SQL monitor configuration not specified"),
+            (
+                json!({ "sqlMonitor": null }),
+                "SQL monitor configuration not specified",
+            ),
+            (
+                json!({ "sqlMonitor": { "query": "SELECT 1" } }),
+                "Database host not specified",
+            ),
+            (
+                json!({ "sqlMonitor": { "host": "db.internal" } }),
+                "SQL query not specified",
+            ),
+        ] {
+            let res = run_step(&exec, "SQL Query", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, cause);
+            assert!(res.sql_query_monitor_response.is_none());
+        }
+        Ok(())
+    }
+
+    /// A SQL Query step against the database at `addr`.
+    fn sql_query_step(addr: SocketAddr, retry_count: u32) -> Value {
+        json!({
+            "id": "step-sql",
+            "retryCount": retry_count,
+            "sqlMonitor": {
+                "databaseType": "PostgreSQL",
+                "host": addr.ip().to_string(),
+                "port": addr.port(),
+                "databaseName": "app",
+                "username": "monitor",
+                "password": concat!("hun", "ter2"),
+                "query": "SELECT pg_sleep(30)",
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn a_sql_query_step_runs_its_query_as_often_as_the_step_says() -> TestResult {
+        let server = sql::fakes::postgres(sql::fakes::script(vec![(
+            "DECLARE",
+            sql::fakes::Answer::Error(
+                "57014".to_string(),
+                "canceling statement due to statement timeout".to_string(),
+            ),
+        )]))
+        .await?;
+        let res = run_step(&executor()?, "SQL Query", sql_query_step(server.addr, 1)).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(
+            res.failure_cause,
+            "canceling statement due to statement timeout"
+        );
+        assert_eq!(res.total_attempts, Some(2));
+        assert_eq!(res.probe_attempts.map(|attempts| attempts.len()), Some(2));
+        assert_eq!(
+            res.sql_query_monitor_response
+                .and_then(|sql| sql.query_error)
+                .as_deref(),
+            Some("canceling statement due to statement timeout")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_offline_reports_no_sql_query_result() -> TestResult {
+        // Neither the database nor the one reference site can be reached.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec =
+            executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let monitor = json!({
+            "_id": "mon-sql",
+            "monitorType": "SQL Query",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": sql_query_step(closed, 0) },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn database_steps_need_a_configuration_and_a_host() -> TestResult {
+        let exec = executor()?;
+        for (step, cause) in [
+            (json!({}), "Database monitor configuration not specified"),
+            (
+                json!({ "databaseMonitor": false }),
+                "Database monitor configuration not specified",
+            ),
+            (
+                json!({ "databaseMonitor": { "databaseType": "MySQL" } }),
+                "Database host not specified",
+            ),
+            (
+                json!({ "databaseMonitor": "db.internal" }),
+                "Database host not specified",
+            ),
+        ] {
+            let res = run_step(&exec, "Database", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, cause);
+            assert!(res.database_monitor_response.is_none());
+        }
+        Ok(())
+    }
+
+    /// A Database step against the PostgreSQL database at `addr`.
+    fn database_step(addr: SocketAddr, retry_count: u32) -> Value {
+        json!({
+            "id": "step-db",
+            "retryCount": retry_count,
+            "databaseMonitor": {
+                "databaseType": "PostgreSQL",
+                "host": addr.ip().to_string(),
+                "port": addr.port(),
+                "databaseName": "app",
+                "username": "monitor",
+                "password": concat!("hun", "ter2"),
+                "enabledMetricGroups": ["Storage"],
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn a_database_step_reports_its_check() -> TestResult {
+        let server = sql::fakes::postgres(sql::fakes::script(vec![(
+            "has_stats_access",
+            sql::fakes::Answer::Rows(
+                vec![sql::fakes::FakeColumn::pg("engine_version", 25)],
+                vec![vec![Some(b"PostgreSQL 16.4".to_vec())]],
+            ),
+        )]))
+        .await?;
+        let res = run_step(&executor()?, "Database", database_step(server.addr, 0)).await?;
+        assert_eq!(res.is_online, Some(true));
+        assert_eq!(res.is_timeout, None);
+        assert_eq!(res.failure_cause, "");
+        assert_eq!(res.total_attempts, Some(1));
+        let db = res
+            .database_monitor_response
+            .ok_or("no database response")?;
+        assert_eq!(res.response_time_in_ms, Some(db.response_time_in_ms));
+        assert_eq!(res.probe_attempts, db.probe_attempts);
+        assert_eq!(db.engine_version.as_deref(), Some("PostgreSQL 16.4"));
+        assert_eq!(db.collected_groups, ["Storage"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_database_step_is_tried_as_often_as_the_step_says() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let res = run_step(&executor()?, "Database", database_step(closed, 1)).await?;
+        let cause = format!("connect ECONNREFUSED ***:{}", closed.port());
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.failure_cause, cause);
+        assert_eq!(res.total_attempts, Some(2));
+        assert_eq!(res.probe_attempts.map(|attempts| attempts.len()), Some(2));
+        assert_eq!(
+            res.database_monitor_response
+                .and_then(|db| db.connection_error)
+                .as_deref(),
+            Some(cause.as_str())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_offline_reports_no_database_result() -> TestResult {
+        // Neither the database nor the one reference site can be reached.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec =
+            executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let monitor = json!({
+            "_id": "mon-db",
+            "monitorType": "Database",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": database_step(closed, 0) },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn custom_code_step_reports_the_script_result() -> TestResult {
+        let exec = executor()?;
+        let ok = run_step(
+            &exec,
+            "Custom JavaScript Code",
+            json!({ "customCode": "console.log('hi'); return { data: { v: 42 } };" }),
+        )
+        .await?;
+        assert_eq!(ok.is_online, Some(true));
+        let cc = ok
+            .custom_code_monitor_response
+            .ok_or("missing custom code response")?;
+        assert_eq!(cc.result, Some(json!({ "v": 42 })));
+        assert_eq!(cc.log_messages, vec!["hi".to_string()]);
+
+        let failed = run_step(
+            &exec,
+            "Custom JavaScript Code",
+            json!({ "customCode": "throw 'boom';" }),
+        )
+        .await?;
+        assert_eq!(failed.is_online, Some(false));
+        assert_eq!(failed.failure_cause, "boom");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn synthetic_step_runs_on_the_configured_browser_runner() -> TestResult {
+        let app = Router::new().route(
+            "/run",
+            post(|| async {
+                Json(json!({ "result": { "ok": true }, "logMessages": [], "capturedMetrics": [], "executionTimeInMS": 5.0 }))
+            }),
+        );
+        let addr = serve(app).await?;
+        let runner_url = format!("http://{addr}");
+        let exec = executor_with(&[("PROBE_BROWSER_RUNNER_URL", runner_url.as_str())])?;
+        let res = run_step(
+            &exec,
+            "Synthetic Monitor",
+            json!({ "customCode": "return 1;", "browserTypes": ["Chromium", "Netscape"], "screenSizeTypes": ["Desktop"] }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        let runs = res
+            .synthetic_monitor_response
+            .ok_or("missing synthetic response")?;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].result, Some(json!({ "ok": true })));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn synthetic_step_reads_retry_count_on_error_and_retries_failing_script() -> TestResult {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/run",
+            post(move || {
+                let attempts = Arc::clone(&attempts_ref);
+                async move {
+                    let n = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        Json(json!({
+                            "scriptError": "flaky element not found",
+                            "logMessages": [],
+                            "capturedMetrics": [],
+                            "executionTimeInMS": 12.0
+                        }))
+                    } else {
+                        Json(json!({
+                            "result": { "recovered": true },
+                            "logMessages": [],
+                            "capturedMetrics": [],
+                            "executionTimeInMS": 15.0
+                        }))
+                    }
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let runner_url = format!("http://{addr}");
+        let exec = executor_with(&[("PROBE_BROWSER_RUNNER_URL", runner_url.as_str())])?
+            .with_synthetic_retry_delay(Duration::from_millis(1));
+        let res = run_step(
+            &exec,
+            "Synthetic Monitor",
+            json!({
+                "customCode": "return 1;",
+                "browserTypes": ["Chromium"],
+                "screenSizeTypes": ["Desktop"],
+                "retryCountOnError": 2
+            }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        let runs = res
+            .synthetic_monitor_response
+            .ok_or("missing synthetic response")?;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].total_attempts, Some(2));
+        let history = runs[0]
+            .retry_attempts
+            .as_ref()
+            .ok_or("missing retry_attempts")?;
+        assert_eq!(history.len(), 2);
+        assert_eq!(
+            history[0].script_error.as_deref(),
+            Some("flaky element not found")
+        );
+        assert_eq!(history[1].script_error, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn private_network_hint_propagates_to_http_status_page_custom_code_and_synthetic(
+    ) -> TestResult {
+        let seen_hint = Arc::new(Mutex::new(None::<String>));
+        let seen_ref = Arc::clone(&seen_hint);
+        let app = Router::new().route(
+            "/run",
+            post(move |Json(job): Json<Value>| {
+                let seen = Arc::clone(&seen_ref);
+                async move {
+                    *seen.lock() = job
+                        .get("privateNetworkHint")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                    Json(json!({ "result": "ok", "executionTimeInMS": 5.0 }))
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let runner_url = format!("http://{addr}");
+
+        // Self-hosted global probe (REGISTER_PROBE_KEY set, billing off)
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:9"),
+            ("PROBE_ID", "probe-global"),
+            ("PROBE_KEY", "a-strong-random-key-global"),
+            ("REGISTER_PROBE_KEY", "reg-key-global"),
+            ("PROBE_BROWSER_RUNNER_URL", runner_url.as_str()),
+            ("PROBE_HOLD_RESULTS_WHEN_OFFLINE", "false"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let expected_hint = cfg.private_network_refusal_hint();
+        assert!(expected_hint.contains("probes.<name>.allowPrivateNetworkMonitors"));
+        let exec = MonitorExecutor::from_config(&cfg);
+
+        // Website (literal private IP reports Node EgressGuard reason + probe hint)
+        let web = run_step(
+            &exec,
+            "Website",
+            json!({ "monitorDestination": "http://10.0.0.5/" }),
+        )
+        .await?;
+        assert_eq!(
+            web.failure_cause,
+            format!("Monitor target host 10.0.0.5 is not allowed: private network address.{expected_hint}")
+        );
+
+        // API (literal private IP reports Node EgressGuard reason + probe hint)
+        let api = run_step(
+            &exec,
+            "API",
+            json!({ "monitorDestination": "http://192.168.1.10/api", "requestType": "GET" }),
+        )
+        .await?;
+        assert_eq!(
+            api.failure_cause,
+            format!("Monitor target host 192.168.1.10 is not allowed: private network address.{expected_hint}")
+        );
+
+        // External Status Page
+        let sp = run_step(
+            &exec,
+            "External Status Page",
+            json!({
+                "externalStatusPageMonitor": {
+                    "statusPageUrl": "http://172.16.0.10/summary.json"
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(
+            sp.failure_cause,
+            format!("Monitor target host 172.16.0.10 is not allowed: private network address.{expected_hint}")
+        );
+
+        // Custom JavaScript Code
+        let cc = run_step(
+            &exec,
+            "Custom JavaScript Code",
+            json!({
+                "customCode": "await axios.get('http://10.0.0.5/');"
+            }),
+        )
+        .await?;
+        assert!(
+            cc.failure_cause.contains(expected_hint),
+            "custom code missing hint: {}",
+            cc.failure_cause
+        );
+        assert!(!cc.failure_cause.contains("10.0.0.5"));
+
+        // Synthetic forwards privateNetworkHint to browser runner
+        let _ = run_step(
+            &exec,
+            "Synthetic Monitor",
+            json!({
+                "customCode": "return 1;",
+                "browserTypes": ["Chromium"],
+                "screenSizeTypes": ["Desktop"]
+            }),
+        )
+        .await?;
+        assert_eq!(seen_hint.lock().as_deref(), Some(expected_hint));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn synthetic_step_without_a_runner_reports_the_failure() -> TestResult {
+        let res = run_step(
+            &executor()?,
+            "Synthetic Monitor",
+            json!({ "customCode": "return 1;", "browserTypes": ["Chromium"], "screenSizeTypes": ["Desktop"] }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(false));
+        assert!(!res.failure_cause.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_type_the_probe_does_not_check_gets_the_bare_result() -> TestResult {
+        let res = run_step(&executor()?, "Manual", json!({ "monitorDestination": "x" })).await?;
+        assert_eq!(res.is_online, None);
+        assert_eq!(res.failure_cause, "");
+        assert_eq!(res.monitor_destination, None);
+        assert_eq!(res.monitor_step_id.as_str(), "step-1");
+        Ok(())
+    }
+
+    #[test]
+    fn string_maps_keep_only_string_values() {
+        let map = extract_string_map(Some(&json!({ "a": "1", "b": 2, "c": null })));
+        assert_eq!(map, BTreeMap::from([("a".to_string(), "1".to_string())]));
+        assert!(extract_string_map(Some(&json!("not a map"))).is_empty());
+        assert!(extract_string_map(None).is_empty());
+    }
+
+    #[test]
+    fn totp_secrets_accept_full_specs_and_bare_base32_strings() {
+        let secrets = parse_totp_secrets(Some(&json!({
+            "FULL": { "secret": "JBSWY3DPEHPK3PXP", "algorithm": "SHA256", "digits": 8, "period": 60 },
+            "BARE": "JBSWY3DPEHPK3PXP",
+            "BAD": 5
+        })));
+        assert_eq!(secrets.len(), 2);
+        assert_eq!(
+            secrets.get("FULL"),
+            Some(&TotpSecretSpec {
+                secret: "JBSWY3DPEHPK3PXP".to_string(),
+                algorithm: TotpAlgorithm::Sha256,
+                digits: 8,
+                period: 60,
+            })
+        );
+        assert_eq!(
+            secrets
+                .get("BARE")
+                .map(|s| (s.algorithm, s.digits, s.period)),
+            Some((TotpAlgorithm::Sha1, 6, 30))
+        );
+    }
+
+    #[test]
+    fn host_and_port_come_from_urls_host_port_pairs_or_the_default() {
+        for (dest, expected) in [
+            ("https://example.com", ("example.com", 443)),
+            ("http://example.com:8080/x", ("example.com", 8080)),
+            ("example.com:8443", ("example.com", 8443)),
+            ("example.com", ("example.com", 443)),
+            // No host in the URL, an unparseable URL and a non-numeric port all keep the input.
+            ("file:///etc/hosts", ("file:///etc/hosts", 443)),
+            ("https://exa mple.com", ("https://exa mple.com", 443)),
+            ("example.com:https", ("example.com:https", 443)),
+        ] {
+            assert_eq!(
+                parse_host_port(dest, 443),
+                (expected.0.to_string(), expected.1),
+                "{dest}"
+            );
+        }
+    }
+
+    #[test]
+    fn ports_and_destinations_parse_from_wire_values() {
+        assert_eq!(extract_port(Some(&json!(8080))), Some(8080));
+        assert_eq!(extract_port(Some(&json!({ "value": "8081" }))), Some(8081));
+        assert_eq!(extract_port(Some(&json!(70000))), None);
+        assert_eq!(extract_port(Some(&json!("bad"))), None);
+        assert!(matches!(
+            destination_for_host("example.com"),
+            TaggedDestination::Hostname(_)
+        ));
+        assert!(matches!(
+            destination_for_host("::1"),
+            TaggedDestination::Ip(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn executes_network_device_and_snmp_monitor_steps(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::monitors::snmp::{
+            decode_snmp_message, encode_snmp_v1_v2c_message, SnmpValue, SnmpVarbind,
+            PDU_GET_RESPONSE,
+        };
+        use tokio::net::UdpSocket;
+
+        let sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = sock.local_addr()?;
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let agent = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    recv = sock.recv_from(&mut buf) => {
+                        let Ok((len, peer)) = recv else { break };
+                        let Ok(req) = decode_snmp_message(&buf[..len]) else { continue };
+                        let vbs = vec![SnmpVarbind {
+                            oid: "1.3.6.1.2.1.1.1.0".to_string(),
+                            value: SnmpValue::OctetString(b"Core Firewall".to_vec()),
+                        }];
+                        if let Ok(pkt) = encode_snmp_v1_v2c_message(
+                            req.version,
+                            req.community.as_deref().unwrap_or("public"),
+                            PDU_GET_RESPONSE,
+                            req.request_id,
+                            0,
+                            0,
+                            &vbs,
+                        ) {
+                            let _ = sock.send_to(&pkt, peer).await;
+                        }
+                    }
+                }
+            }
+        });
+
+        let env = ou_config::EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "probe-snmp-step"),
+            ("PROBE_KEY", "a-strong-random-key-for-snmp-step"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let exec = MonitorExecutor::from_config(&cfg).with_ssrf_policy(loopback_ssrf_policy());
+
+        for monitor_type in ["Network Device", "SNMP"] {
+            let monitor = json!({
+                "_id": "mon-snmp-1",
+                "projectId": "proj-1",
+                "monitorType": monitor_type,
+                "monitorSteps": {
+                    "monitorStepsInstanceArray": [{
+                        "id": "step-snmp-1",
+                        "snmpMonitor": {
+                            "snmpVersion": "2c",
+                            "hostname": "127.0.0.1",
+                            "port": addr.port(),
+                            "communityString": "public",
+                            "timeout": 2000,
+                            "retries": 0,
+                            "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
+                        }
+                    }]
+                }
+            });
+            let results = exec.execute_monitor_json(&monitor, "probe-snmp-step").await;
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].is_online, Some(true), "{monitor_type}");
+            let snmp = results[0]
+                .snmp_response
+                .as_ref()
+                .ok_or("expected snmp_response")?;
+            assert!(snmp.is_online);
+            assert_eq!(snmp.oid_responses[0].value, json!("Core Firewall"));
+        }
+
+        let _ = stop_tx.send(());
+        let _ = agent.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn port_step_without_port_fails_with_node_message() -> TestResult {
+        let exec = executor()?;
+        let res = run_step(
+            &exec,
+            "Port",
+            json!({
+                "monitorDestination": { "_type": "Hostname", "value": "127.0.0.1" }
+            }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.response_time_in_ms, Some(0.0));
+        assert_eq!(
+            port_target("[2001:db8::1]", Some(443)),
+            ("2001:db8::1".to_string(), Some(443))
+        );
+        assert_eq!(
+            port_target("[2001:db8::1]:8443", Some(443)),
+            ("2001:db8::1".to_string(), Some(8443))
+        );
+        assert_eq!(
+            port_target("example.com:8443", Some(443)),
+            ("example.com".to_string(), Some(8443))
+        );
+        assert_eq!(
+            parse_host_port("2001:db8::1", 443),
+            ("2001:db8::1".to_string(), 443)
+        );
+        assert_eq!(
+            parse_host_port("[2001:db8::1]", 443),
+            ("2001:db8::1".to_string(), 443)
+        );
+        assert_eq!(
+            parse_host_port("https://[2001:db8::1]:8443/x", 443),
+            ("2001:db8::1".to_string(), 8443)
+        );
+
+        // Missing configuration for Network Device / Domain / External Status Page leaves
+        // is_online None (no verdict) with Node's exact sentences.
+        let nd_missing = run_step(&exec, "Network Device", json!({})).await?;
+        assert_eq!(nd_missing.is_online, None);
+        assert_eq!(
+            nd_missing.failure_cause,
+            "Network Device configuration not available. The referenced device may have been deleted."
+        );
+        let dom_missing = run_step(&exec, "Domain", json!({})).await?;
+        assert_eq!(dom_missing.is_online, None);
+        assert_eq!(
+            dom_missing.failure_cause,
+            "Domain configuration not specified"
+        );
+        let sp_missing = run_step(&exec, "External Status Page", json!({})).await?;
+        assert_eq!(sp_missing.is_online, None);
+        assert_eq!(
+            sp_missing.failure_cause,
+            "External status page configuration not specified"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_ping_ip_port_and_ntp_steps_run_real_traceroute() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let fake_traceroute = write_script(
+            dir.path(),
+            "traceroute",
+            "#!/bin/sh\necho 'traceroute to 127.0.0.1 (127.0.0.1), 15 hops max'\necho ' 1  127.0.0.1  0.5 ms'\n",
+        )?;
+        fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let silent_ntp = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let ntp_port = silent_ntp.local_addr()?.port();
+
+        let exec = executor()?
+            .with_traceroute_program(fake_traceroute)
+            .with_ping_program(PingProgram::in_dir(dir.path(), Duration::from_secs(1)));
+
+        // Failed Port step -> runs traceroute.
+        let port_res = run_step(
+            &exec,
+            "Port",
+            json!({
+                "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                "monitorDestinationPort": { "_type": "Port", "value": closed.port() }
+            }),
+        )
+        .await?;
+        assert_eq!(port_res.is_online, Some(false));
+        let port_tr = port_res
+            .network_path_trace
+            .and_then(|t| t.trace_route)
+            .ok_or("expected traceroute on failed Port step")?;
+        assert!(port_tr.is_complete);
+        assert_eq!(port_tr.total_hops, 1);
+
+        // Failed Ping step -> runs traceroute.
+        let ping_res = run_step(
+            &exec,
+            "Ping",
+            json!({
+                "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                "requestTimeoutInMs": 500
+            }),
+        )
+        .await?;
+        assert_eq!(ping_res.is_online, Some(false));
+        let ping_tr = ping_res
+            .network_path_trace
+            .and_then(|t| t.trace_route)
+            .ok_or("expected traceroute on failed Ping step")?;
+        assert!(ping_tr.is_complete);
+
+        // Failed IP step -> runs traceroute.
+        let ip_res = run_step(
+            &exec,
+            "IP",
+            json!({
+                "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                "requestTimeoutInMs": 500
+            }),
+        )
+        .await?;
+        assert_eq!(ip_res.is_online, Some(false));
+        let ip_tr = ip_res
+            .network_path_trace
+            .and_then(|t| t.trace_route)
+            .ok_or("expected traceroute on failed IP step")?;
+        assert!(ip_tr.is_complete);
+
+        // Failed NTP step -> runs traceroute.
+        let ntp_res = run_step(
+            &exec,
+            "NTP",
+            json!({
+                "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                "monitorDestinationPort": { "_type": "Port", "value": ntp_port },
+                "requestTimeoutInMs": 100
+            }),
+        )
+        .await?;
+        assert_eq!(ntp_res.is_online, Some(false));
+        let ntp_tr = ntp_res
+            .network_path_trace
+            .and_then(|t| t.trace_route)
+            .ok_or("expected traceroute on failed NTP step")?;
+        assert!(ntp_tr.is_complete);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_http_monitors_enforce_ssrf_policy_and_never_dial_or_traceroute_refused_targets(
+    ) -> TestResult {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::{TcpListener, UdpSocket};
+
+        // Live local TCP & UDP sentinels prove refused checks never touch 127.0.0.1.
+        let tcp_hits = Arc::new(AtomicUsize::new(0));
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let tcp_port = tcp_listener.local_addr()?.port();
+        let tcp_hits_bg = Arc::clone(&tcp_hits);
+        let tcp_task = tokio::spawn(async move {
+            while let Ok((_stream, _)) = tcp_listener.accept().await {
+                tcp_hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let udp_hits = Arc::new(AtomicUsize::new(0));
+        let udp_sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let udp_port = udp_sock.local_addr()?.port();
+        let udp_hits_bg = Arc::clone(&udp_hits);
+        let udp_task = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            while udp_sock.recv_from(&mut buf).await.is_ok() {
+                udp_hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let ping_dir = tempfile::tempdir()?;
+        fake_ping(ping_dir.path(), "ping", PING_ANSWERED, 0)?;
+
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:9"),
+            ("PROBE_ID", "probe-ssrf-strict"),
+            ("PROBE_KEY", "a-strong-random-key-ssrf-strict"),
+            ("REGISTER_PROBE_KEY", "reg-key-ssrf-strict"),
+            ("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", "false"),
+            ("PROBE_HOLD_RESULTS_WHEN_OFFLINE", "false"),
+            ("PROBE_MONITOR_RETRY_LIMIT", "0"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let expected_hint = cfg.private_network_refusal_hint();
+        let strict_exec = MonitorExecutor::from_config(&cfg)
+            .with_ping_program(PingProgram::in_dir(ping_dir.path(), Duration::from_secs(2)));
+
+        // 1. Port monitor: loopback & RFC1918 refused without dialing or tracerouting.
+        for (target_ip, expected_sub) in [
+            ("127.0.0.1", "loopback address"),
+            ("10.0.0.5", "private network address"),
+            ("169.254.169.254", "link-local address"),
+        ] {
+            let res = run_step(
+                &strict_exec,
+                "Port",
+                json!({
+                    "monitorDestination": target_ip,
+                    "monitorDestinationPort": tcp_port,
+                    "requestTimeoutInMs": 1000
+                }),
+            )
+            .await?;
+            assert_eq!(res.is_online, Some(false), "Port {target_ip}");
+            assert!(
+                res.failure_cause.contains(expected_sub),
+                "Port {target_ip}: {}",
+                res.failure_cause
+            );
+            assert!(
+                res.network_path_trace.is_none(),
+                "Port {target_ip} must not traceroute on SSRF refusal"
+            );
+        }
+
+        // 2. Ping & IP monitors: loopback & RFC1918 refused without spawning ping.
+        for monitor_type in ["Ping", "IP"] {
+            let res = run_step(
+                &strict_exec,
+                monitor_type,
+                json!({
+                    "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                    "requestTimeoutInMs": 1000
+                }),
+            )
+            .await?;
+            assert_eq!(res.is_online, Some(false), "{monitor_type}");
+            assert!(
+                res.failure_cause.contains("loopback address"),
+                "{monitor_type}: {}",
+                res.failure_cause
+            );
+            assert!(res.network_path_trace.is_none());
+        }
+        assert!(
+            !ping_dir.path().join("ping.args").exists(),
+            "ping binary must never be spawned for SSRF-refused targets"
+        );
+
+        // 3. SSL Certificate monitor: loopback & private IP refused without TCP connect.
+        let ssl_res = run_step(
+            &strict_exec,
+            "SSL Certificate",
+            json!({
+                "monitorDestination": format!("https://127.0.0.1:{tcp_port}/"),
+                "requestTimeoutInMs": 1000
+            }),
+        )
+        .await?;
+        assert_eq!(ssl_res.is_online, Some(false));
+        assert!(
+            ssl_res.failure_cause.contains("loopback address"),
+            "{}",
+            ssl_res.failure_cause
+        );
+
+        // 4. DNS monitor with custom loopback/private resolver: refused without UDP packet.
+        let dns_res = run_step(
+            &strict_exec,
+            "DNS",
+            json!({
+                "dnsMonitor": {
+                    "queryName": "example.com",
+                    "hostname": "127.0.0.1",
+                    "port": udp_port,
+                    "retries": 0
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(dns_res.is_online, Some(false));
+        assert!(
+            dns_res.failure_cause.contains("loopback address"),
+            "{}",
+            dns_res.failure_cause
+        );
+
+        // 5. DNSSEC monitor with custom loopback resolver: refused without UDP packet.
+        let dnssec_res = run_step(
+            &strict_exec,
+            "DNSSEC",
+            json!({
+                "dnssecMonitor": {
+                    "domainName": "example.com",
+                    "resolvers": [format!("127.0.0.1:{udp_port}")],
+                    "retries": 0
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(dnssec_res.is_online, Some(false));
+        assert!(
+            dnssec_res.failure_cause.contains("loopback address"),
+            "{}",
+            dnssec_res.failure_cause
+        );
+
+        // 6. NTP monitor: loopback refused without UDP packet or traceroute.
+        let ntp_res = run_step(
+            &strict_exec,
+            "NTP",
+            json!({
+                "monitorDestination": "127.0.0.1",
+                "monitorDestinationPort": udp_port,
+                "requestTimeoutInMs": 1000
+            }),
+        )
+        .await?;
+        assert_eq!(ntp_res.is_online, Some(false));
+        assert!(
+            ntp_res.failure_cause.contains("loopback address"),
+            "{}",
+            ntp_res.failure_cause
+        );
+        assert!(ntp_res.network_path_trace.is_none());
+
+        // 7. SQL Query monitor: loopback & RFC1918 refused without TCP connect.
+        let sql_res = run_step(
+            &strict_exec,
+            "SQL Query",
+            json!({
+                "sqlMonitor": {
+                    "databaseType": "PostgreSQL",
+                    "host": "127.0.0.1",
+                    "port": tcp_port,
+                    "database": "postgres",
+                    "query": "SELECT 1"
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(sql_res.is_online, Some(false));
+        assert!(
+            sql_res.failure_cause.contains("loopback address"),
+            "{}",
+            sql_res.failure_cause
+        );
+
+        // 8. Database monitor: RFC1918 refused with private-network hint without TCP connect.
+        let db_res = run_step(
+            &strict_exec,
+            "Database",
+            json!({
+                "databaseMonitor": {
+                    "databaseType": "PostgreSQL",
+                    "host": "10.0.0.5",
+                    "port": tcp_port,
+                    "database": "postgres"
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(db_res.is_online, Some(false));
+        assert!(
+            db_res.failure_cause.contains("private network address")
+                && db_res.failure_cause.contains(expected_hint),
+            "{}",
+            db_res.failure_cause
+        );
+
+        // 9. SNMP / Network Device monitors: loopback refused without UDP packet.
+        for monitor_type in ["SNMP", "Network Device"] {
+            let snmp_res = run_step(
+                &strict_exec,
+                monitor_type,
+                json!({
+                    "snmpMonitor": {
+                        "snmpVersion": "2c",
+                        "hostname": "127.0.0.1",
+                        "port": udp_port,
+                        "communityString": "public",
+                        "timeout": 1000,
+                        "retries": 0
+                    }
+                }),
+            )
+            .await?;
+            assert_eq!(snmp_res.is_online, Some(false), "{monitor_type}");
+            assert!(
+                snmp_res.failure_cause.contains("loopback address"),
+                "{monitor_type}: {}",
+                snmp_res.failure_cause
+            );
+        }
+
+        // 10. Hostname resolving to RFC1918 via DNS is also refused under strict policy.
+        let rebind_exec = strict_exec
+            .clone()
+            .with_host_resolver(FakeResolver::answering(&[[10, 0, 0, 5].into()]));
+        let rebind_port = run_step(
+            &rebind_exec,
+            "Port",
+            json!({
+                "monitorDestination": "rebind.evil.example",
+                "monitorDestinationPort": tcp_port,
+                "requestTimeoutInMs": 1000
+            }),
+        )
+        .await?;
+        assert_eq!(rebind_port.is_online, Some(false));
+        assert!(
+            rebind_port.failure_cause.contains(expected_hint),
+            "rebind refusal should carry private-network hint: {}",
+            rebind_port.failure_cause
+        );
+
+        // Verify ZERO packets or connections reached local TCP/UDP sentinels under strict policy.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(tcp_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(udp_hits.load(Ordering::SeqCst), 0);
+
+        // 11. With private/loopback allowed (self-hosted probe / allowlist), Port connects cleanly.
+        let allowed_exec = strict_exec.with_ssrf_policy(loopback_ssrf_policy());
+        let ok_port = run_step(
+            &allowed_exec,
+            "Port",
+            json!({
+                "monitorDestination": "127.0.0.1",
+                "monitorDestinationPort": tcp_port,
+                "requestTimeoutInMs": 1000
+            }),
+        )
+        .await?;
+        assert_eq!(ok_port.is_online, Some(true), "{}", ok_port.failure_cause);
+
+        tcp_task.abort();
+        udp_task.abort();
+        Ok(())
+    }
+}

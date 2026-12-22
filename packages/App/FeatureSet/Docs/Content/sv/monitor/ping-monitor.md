@@ -11,7 +11,7 @@ En ping-monitor kontrollerar att en värd svarar på ping (ICMP-ekobegäranden) 
 
 ## Så fungerar det
 
-Vid varje kontroll skickar en sond fem ekobegäranden till värden. Om minst ett svar kommer tillbaka är värden online, och sonden registrerar den genomsnittliga tur och retur-tiden som svarstid, tillsammans med paketförlusten, jittret och det snabbaste och långsammaste svaret. Om inget svar kommer tillbaka försöker sonden igen, upp till det antal återförsök du tillåter. Sedan kör OneUptime resultatet genom monitorns kriterier.
+Vid varje kontroll skickar en sond fem ekobegäranden till värden, med en femtedels sekund mellan dem. Om minst ett svar kommer tillbaka är värden online, och sonden registrerar den genomsnittliga tur och retur-tiden som svarstid, tillsammans med paketförlusten, jittret och det snabbaste och långsammaste svaret. Om inget svar kommer tillbaka försöker sonden igen, upp till det antal återförsök du tillåter. Sedan kör OneUptime resultatet genom monitorns kriterier.
 
 ```mermaid title="En kontroll av en värd"
 flowchart TB
@@ -68,7 +68,7 @@ Behåll eller ändra **Sonder** och **Övervakningsintervall** (det börjar på 
 | Fält | Standard | Vad du anger |
 | --- | --- | --- |
 | **Värdnamn eller IP-adress** | Ingen | Värden som ska pingas, som `example.com`, `192.168.1.1` eller `2001:db8::1`. Ett värdnamn slås upp vid varje kontroll, så monitorn följer DNS-ändringar. |
-| **Begärandetimeout (sekunder)** (under **Fler fält**) | `60` | Hur länge det väntas på ett svar vid varje försök. Maxvärdet är 60 sekunder. |
+| **Begärandetimeout (sekunder)** (under **Fler fält**) | `5` | Hur länge det väntas på ett svar vid varje försök, efter dess sista ekobegäran. Maxvärdet är 60 sekunder. |
 | **Återförsök vid misslyckande** (under **Fler fält**) | Sondens standard, oftast `3` | Hur många gånger ett misslyckat försök görs om. Maxvärdet är 3. |
 
 **Återförsök vid misslyckande** räknar återförsök _efter_ det första försöket, så `0` kör kontrollen en gång och `2` upp till tre gånger. Lämnas fältet tomt används sondens standard: 3, om inte sondens `PROBE_MONITOR_RETRY_LIMIT` säger något annat. Varje fel görs om, tidsgränser inräknade, med en paus på en sekund mellan försöken. En lyckad kontroll vars svar tog längre än 10 sekunder kontrolleras också igen.
@@ -139,6 +139,8 @@ För att bara larma när latensen förblir hög slår du på **Utvärdera dessa 
 
 :::details Värden är uppe, men monitorn säger offline
 Värden, eller en brandvägg framför den, svarar inte på ICMP-ekobegäranden från sonden. Många servrar och molnnätverk släpper ping som standard. Tillåt ICMP-ekobegäranden från sonderna, eller bevaka i stället en tjänst på värden med en [portmonitor](/docs/monitor/port-monitor). **Nätverksväg vid felet** på den misslyckade kontrollen visar hur långt vägen nådde.
+
+Om kontrollens resultat visar **Kontrolleras med** kunde sonden inte skicka ping och kontrollerade i stället TCP-port `80`, så en värd som svarar på ping men inte har något på port `80`, till exempel en router, visas som offline. Kör monitorn på en sond som kan skicka ping.
 :::
 
 :::details Kontrollen misslyckas med "This probe could not resolve" för värden
@@ -147,6 +149,8 @@ Sondens DNS-server känner inte till värdnamnet. Kontrollera namnet, eller ange
 
 :::details Paketförlust och jitter är tomma
 Sonden som körde kontrollen kan inte skicka ping, så den kontrollerade i stället TCP-port `80`, som inte mäter någon av dem. Kör monitorn på en sond som får skicka ICMP.
+
+Kontrollens resultat säger det under **Kontrolleras med**, med sondens orsak. För att ge en [anpassad sond](/docs/probe/custom-probe) tillbaka dess ping ger du dess container `CAP_NET_RAW` eller anger `net.ipv4.ping_group_range` och startar sedan om den; där dess nätverk blockerar ICMP tillåter du utgående ICMP från den. Sondens sida visar under **Självkontroller** om den kan skicka ping. En global sond körs av den som driver din OneUptime-server, inte av ditt projekt, så dess resultat ger ingen orsak: välj en annan sond under **Konfiguration → Sonder och intervall**, till exempel en anpassad sond som kan skicka ping.
 :::
 
 ## Nästa steg

@@ -125,10 +125,11 @@ is listed in `unhandled`; the spec's `afterEach` fails when that list is not emp
   every tile built the same way with an icon of its own; the old grey requirements box and
   the Setup guides list are gone.
 - **Accessibility**: named regions and lists, each tile's button named "Connect <product>"
-  and described by its category, the guide link named for its product; Tab visits each tile
-  and then its guide in catalog order; a focused tile shows a 2px indigo ring around the whole
-  tile, Enter and Space open the form with that product chosen, and Escape or Cancel hands
-  focus back to the tile.
+  and described by its category, the guide link named for its product, the plus beside the
+  logo hidden from screen readers; Tab visits the category filters (All, then each category
+  with its count), then each tile and then its guide in catalog order; a focused tile shows a
+  2px indigo ring around the whole tile, Enter and Space open the form with that product
+  chosen, and Escape or Cancel hands focus back to the tile.
 - **Actions**: a click anywhere on a tile (category, blank padding, badge, plus, name) opens
   the real Add connection dialog on the Provider step with exactly that provider
   `aria-checked`, and Next reaches that provider's Connection step and setup guide; the

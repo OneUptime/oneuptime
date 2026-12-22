@@ -147,7 +147,7 @@ Comment un bannissement est créé, et comment il prend fin :
 
 - Chaque blocage est une décision de bannissement, créée comme `cscli decisions add` en crée une, sous le scénario `oneuptime/blocklist`. CrowdSec la conserve comme une décision manuelle : elle n'est donc jamais partagée avec la Central API de CrowdSec, sauf si vous partagez les décisions manuelles. OneUptime ne lit et ne supprime que ses propres bannissements, jamais un bannissement créé par une personne ou par CrowdSec.
 - Un blocage avec une fin est un bannissement jusqu'à exactement cette fin, et CrowdSec le lève alors de lui-même, que OneUptime puisse le joindre ou non. Un blocage valable jusqu'à sa levée est un bannissement de 7 jours, renouvelé dès qu'il reste 3 jours ou moins : un bannissement que OneUptime ne maintient plus prend donc fin en une semaine.
-- **Lever** supprime le bannissement au passage suivant, en moins d'une minute. Un bannissement supprimé dans CrowdSec, par `cscli decisions delete` ou un flush, est recréé au passage suivant tant que le blocage dure.
+- **Lever** supprime le bannissement en moins d'une minute. Un bannissement supprimé dans CrowdSec, par `cscli decisions delete` ou un flush, est recréé en quelques minutes tant que le blocage dure.
 - Une adresse ou une plage présente sur l'une des listes d'autorisation de CrowdSec n'est jamais bannie : le blocage l'indique comme non appliqué à cet endroit, en nommant la liste d'autorisation, et un bannissement déjà créé est supprimé dès qu'une liste d'autorisation contient l'adresse.
 - Les propres adresses de votre projet, comme vos **Proxys de confiance**, vos répartiteurs de charge et vos réseaux en périphérie, ne sont jamais bloquées nulle part, CrowdSec compris. Quand CrowdSec en bannit une lui-même, OneUptime le signale (voir [Quand CrowdSec bannit l'une de vos propres adresses](#quand-crowdsec-bannit-lune-de-vos-propres-adresses)).
 - Un domaine, une URL ou un fichier n'est pas envoyé à CrowdSec.
@@ -200,13 +200,13 @@ Quand une alerte que CrowdSec envoie contient une décision sur l'une de ces adr
 
 - l'événement de sécurité de l'alerte commence par là, comme dans `CrowdSec banned your own address 203.0.113.10.`, et dit ce qu'est l'adresse ; ses attributs `oneuptime.crowdsec.own_address` la nomment ;
 - un dossier à part s'ouvre, High, quel que soit le réglage **Ouvrir des dossiers à partir de** de la connexion, et un bannissement ultérieur de l'adresse s'y ajoute tant qu'il est ouvert. Une connexion qui n'est pas activée n'en ouvre aucun ;
-- vos administrateurs de la sécurité, ou vos propriétaires du projet s'il n'y en a aucun, reçoivent par e-mail un lien vers le dossier.
+- vos Administrateurs de la sécurité, ou vos Propriétaires du projet s'il n'y en a aucun, reçoivent par e-mail un lien vers le dossier.
 
 Une adresse privée ne compte que là où l'un de vos enregistrements la nomme, comme une plage de proxys de confiance : le `crowdsecurity/whitelists` de CrowdSec lui-même écarte les plages privées par défaut. Ce qui protège une adresse n'est nommé que là où tous ceux qui lisent le dossier peuvent le voir, si bien que le nom d'un hôte ou d'une ressource cloud est omis.
 
 Le **Plan de réponse** du dossier contient la correction :
 
-1. **Lever le bannissement de CrowdSec** met fin, via la connexion, à chaque décision en vigueur sur l'adresse, quel qu'en soit l'auteur : un clic tant que **Bloquer des adresses avec CrowdSec** est activé, pour les propriétaires du projet, les administrateurs du projet et les administrateurs de la sécurité. Sinon, l'étape donne la commande à exécuter sur l'hôte CrowdSec :
+1. **Lever le bannissement de CrowdSec** met fin, via la connexion, à chaque décision en vigueur sur l'adresse, quel qu'en soit l'auteur : un clic tant que **Bloquer des adresses avec CrowdSec** est activé, pour les Propriétaires du projet, les Administrateurs du projet et les Administrateurs de la sécurité. Sinon, l'étape donne la commande à exécuter sur l'hôte CrowdSec :
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

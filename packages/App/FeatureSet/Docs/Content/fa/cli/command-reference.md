@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident، monitor<br/>و هر منبع دیگر"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | کلید API برای همین دستور | `ONEUPTIME_API_KEY`، سپس کلید زمینه |
 | `--url <url>` | نشانی OneUptime شما برای همین دستور | `ONEUPTIME_URL`، سپس URL زمینه |
 | `--context <name>` | زمینهٔ ذخیره‌شده‌ای که این دستور به کار می‌برد | زمینهٔ فعلی |
-| `-o, --output <format>` | `json`، `table` یا `wide` | `table` در ترمینال، `json` در پایپ |
+| `-o, --output <format>` | `json`، `table`، `wide` یا `yaml` | `table` در ترمینال، `json` در پایپ |
 | `--json` | همان `-o json` | |
+| `-q, --quiet` | فقط شناسه‌های منبع را چاپ می‌کند، هر خط یک شناسه | |
 | `--no-color` | بدون رنگ چاپ می‌کند | رنگی، مگر این‌که `NO_COLOR` تنظیم شده باشد |
 | `-V, --version` | نسخهٔ CLI را چاپ می‌کند | |
 | `-h, --help` | راهنمای یک دستور را نشان می‌دهد | |
@@ -103,7 +104,7 @@ oneuptime context delete <name>
 
 ## دستورهای منابع
 
-`<resource>` دستور یک نوع رکورد است، از جدول [منابع](#منابع)، مانند `incident` یا `monitor`. یک منبع عملیاتی را دارد که API برای آن می‌پذیرد، بیشترشان هر شش عملیات را، و `oneuptime <resource> --help` عملیات خود آن را فهرست می‌کند. برای نمونه‌ها [عملیات روی منابع](/docs/cli/resource-operations) را ببینید.
+`<resource>` دستور یک نوع رکورد است، از جدول [منابع](#منابع)، مانند `incident` یا `monitor`. یک منبع عملیاتی را دارد که API برای آن می‌پذیرد، بیشترشان هر هفت عملیات را، و `oneuptime <resource> --help` عملیات خود آن را فهرست می‌کند. برای نمونه‌ها [عملیات روی منابع](/docs/cli/resource-operations) را ببینید.
 
 ### `oneuptime <resource> list`
 
@@ -192,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | گزینه | الزامی | چیست |
 | --- | --- | --- |
+| `--query <json>` | خیر | یک فیلتر، به‌صورت JSON. بدون آن، هر رکوردی که کلید می‌تواند بخواند |
+
+### `oneuptime <resource> count-by-group`
+
+رکوردها را بر اساس مقدارهای یک تا سه فیلد می‌شمارد و برای هر مقدار یک ردیف با تعدادش چاپ می‌کند، بزرگ‌ترها اول، تا ۱٬۰۰۰ ردیف.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| گزینه | الزامی | چیست |
+| --- | --- | --- |
+| `--group-by <fields>` | بله | یک تا سه فیلد که با ویرگول از هم جدا می‌شوند، مانند `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` فیلدهایی را که یک منبع بر اساس آن‌ها گروه‌بندی می‌شود فهرست می‌کند |
 | `--query <json>` | خیر | یک فیلتر، به‌صورت JSON. بدون آن، هر رکوردی که کلید می‌تواند بخواند |
 
 ### `oneuptime <resource> fields`
@@ -322,6 +336,7 @@ CLI همراه با OneUptime منتشر می‌شود، پس `oneuptime resourc
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | هیچ، یا `miscDataProps` با `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` و `groupBy` |
 
 یک کنش وضعیت‌های پروژهٔ شما و رکورد را می‌خواند، سپس همان‌طور که دکمهٔ داشبورد می‌کند، یک سطر در خط زمانی وضعیت رکورد می‌سازد: `acknowledge` روی یک حادثه یک `incident-state-timeline` می‌سازد. `add-note` یک `incident-internal-note` می‌سازد، یا با `--public` یک `incident-public-note`. یک پرچم ایمیل نخست اعضای تیم پروژه را که آن نشانی را دارند فهرست می‌کند. وقتی OneUptime فیلدی را که کلید نمی‌تواند بخواند رد کند، یک list یا یک get بدون آن دوباره می‌خواهد.
 
@@ -370,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-پس از یک ساخت، از CI یا یک مرحلهٔ ساخت Xcode، فایل‌های dSYM یک برنامهٔ iOS را می‌فرستد تا فریم‌های کرش‌ها و هنگ‌های آن در **استثناها** با نام تابع‌هایشان نام‌گذاری شوند و از یک انتشار به انتشار بعدی بر اساس همین تابع‌ها گروه‌بندی شوند. هر dSYM را روی دستگاه شما می‌خواند: یک بستهٔ `.dSYM`، پوشه‌ای از آن‌ها مانند پوشهٔ `dSYMs` یک آرشیو، یک فایل zip از آن‌ها به همان شکلی که App Store Connect می‌دهد، یا فایل DWARF یک dSYM. تنها UUID، معماری و نام تابع‌های هر فایل باینری را می‌فرستد، و با یک کلید دریافت دادهٔ تله‌متری می‌نویسد، نه با کلید API. فایل باینری‌ای که تابع‌هایش از آن حذف شده باشد با یک هشدار کنار گذاشته می‌شود. [فایل‌های dSYM را بارگذاری کنید](/docs/rum/mobile-setup#فایلهای-dsym-را-بارگذاری-کنید) را ببینید.
+پس از یک ساخت، از CI یا یک مرحلهٔ ساخت Xcode، فایل‌های dSYM یک برنامهٔ iOS را می‌فرستد تا فریم‌های کرش‌ها و هنگ‌های آن در **استثناها** با نام تابع‌هایشان نام‌گذاری شوند و از یک انتشار به انتشار بعدی بر اساس همین تابع‌ها گروه‌بندی شوند. هر dSYM را روی دستگاه شما می‌خواند: یک بستهٔ `.dSYM`، پوشه‌ای از آن‌ها مانند پوشهٔ `dSYMs` یک آرشیو، یک فایل zip از آن‌ها به همان شکلی که App Store Connect می‌دهد، یا فایل DWARF یک dSYM. تنها UUID، معماری و نام تابع‌های هر فایل باینری را می‌فرستد، و با یک کلید دریافت دادهٔ تله‌متری می‌نویسد، نه با کلید API. فایل باینری‌ای که تابع‌هایش از آن حذف شده باشد با یک هشدار کنار گذاشته می‌شود. وقتی OneUptime مشغول است و می‌خواهد که صبر کند، همان‌قدر که خواسته شده و حداکثر یک دقیقه صبر می‌کند و آن‌ها را دوباره می‌فرستد؛ پس از پنجمین تلاش، با خطا پایان می‌یابد. [فایل‌های dSYM را بارگذاری کنید](/docs/rum/mobile-setup#فایلهای-dsym-را-بارگذاری-کنید) را ببینید.
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -421,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-اطلاعات ورود CLI، دسترس‌پذیری سرور، هماهنگی نسخهٔ CLI و سرور، احراز هویت و `/api/admin/health/doctor` را هنگام استفاده از کلید مدیر بررسی می‌کند.
+اطلاعات ورود CLI، دسترس‌پذیری سرور، هماهنگی نسخهٔ CLI و سرور و احراز هویت را بررسی می‌کند، و با یک کلید API ارشد، آنچه بررسی‌های خود سرور یافته‌اند را هم: یافته‌هایی که سلامت OneUptime در داشبورد مدیریت فهرست می‌کند، از `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+بررسی `server-health` وقتی سرور یافته‌ای برای رفع فهرست کند، مانند پاسخ ندادن PostgreSQL، ناموفق می‌شود، و فرمان آنگاه با کد 1 خارج می‌شود. وقتی یافته‌ای فقط ارزش نگاه کردن دارد، یا وقتی یکی از بررسی‌های سرور نتوانست اجرا شود، هشدار می‌دهد، و فقط وقتی موفق می‌شود که سرور هیچ مشکلی پیدا نکرده باشد. هر یافته زیر بررسی، همراه راه رفعش، چاپ می‌شود. با هر کلید API دیگری از این بررسی گذشته می‌شود.
+
+با `--json`، بررسی `server-health` یک فهرست `findings` دارد که هر کدام `id` پایدار سرور (مانند `postgres` یا `setup-email`)، `level` (`fix` یا `warn`)، `title`، `sentence`، `fix` و `link` (صفحهٔ داشبورد مدیریت یا راهنمایی که در آن رفع می‌شود) را دارد، و یک فهرست `unchecked` از بررسی‌هایی که نتوانستند اجرا شوند، که هر کدام `check`، `title` و `sentence` را دارد.
+
+با `--compose` یا `--kubernetes`، خود یک نصب را بررسی می‌کند، بدون کلید API. `--compose` بررسی‌های `npm run doctor` را در پوشه‌ای اجرا می‌کند که OneUptime با Docker Compose در آن نصب شده است، پوشهٔ داده‌شده یا پوشهٔ فعلی: بررسی‌های خود آن پوشه، پس همیشه بررسی‌های نسخه‌ای که آنجا نصب است. آن‌ها را با `node` موجود در `PATH` شما اجرا می‌کند، همان‌طور که `npm run doctor` اجرا می‌کند. `--kubernetes` release مربوط به Helm را که `kubectl` به آن می‌رسد بررسی می‌کند، روی هر رایانه‌ای که `kubectl` دارد، از جمله Windows، بدون bash، jq یا curl: هر پاد و اینکه چرا یکی راه نمی‌افتد یا مدام دوباره راه‌اندازی می‌شود، گره‌هایی که روی آن‌ها اجرا می‌شوند، Job مهاجرت یک ارتقا، PersistentVolumeClaimها، مقیاس‌دهی خودکار، آنچه چارت در مقادیر شما یافت، آنچه OneUptime می‌گوید در خودش ایراد دارد، که از درون پاد برنامه پرسیده می‌شود، و اینکه آیا نشانی‌ای که مردم باز می‌کنند از رایانهٔ شما با گواهی‌ای که به آن اعتماد دارد به همین OneUptime می‌رسد. `--context` آنجا زمینهٔ kubectl را نام می‌برد، همان‌طور که `--kube-context` نام می‌برد. `diagnose.sh` همچنان پایگاه‌های داده را از درون پادهایشان، مصرف منابع و ingress را بررسی می‌کند، و بستهٔ پشتیبانی را می‌نویسد.
+
+هر دو آنچه را یافته‌اند از بدترین به بعد چاپ می‌کنند، هر یافته با راه‌حلش، زیر شناسه‌هایی که `npm run doctor` و `diagnose.sh` به آن‌ها می‌دهند، و آنچه OneUptime می‌گوید در خودش ایراد دارد را با همان کلمات. با `--json` هر دو اجرا را به‌صورت یک سند JSON با یک شکل چاپ می‌کنند، همانی که `Scripts/Install/DoctorReport.schema.json` توصیف می‌کند، که `tool` آن برای `--compose` برابر `npm-run-doctor` و برای `--kubernetes` برابر `oneuptime-doctor` است. با `-q` وقتی همه چیز درست است چیزی چاپ نمی‌کنند، و در غیر این صورت فقط آنچه نیاز به توجه دارد. هر دو وقتی چیزی نیاز به رفع ندارد با `0` و وقتی دارد با `1` خارج می‌شوند. `--compose` فقط وقتی با `2` خارج می‌شود که خود doctor نتوانسته باشد اجرا شود یا کارش را تمام کند، همان‌طور که `npm run doctor` خارج می‌شود: گزینه‌ای که نمی‌پذیرد، پوشه‌ای که هیچ OneUptime در آن نصب نیست، بستهٔ پشتیبانی‌ای که نتوانسته بنویسد، یا خطایی از خودش. بررسی‌ای از خود OneUptime که نتوانسته اجرا شود آنجا فهرست می‌شود و کد را تغییر نمی‌دهد. `--kubernetes` وقتی با `2` خارج می‌شود که چیزی نیاز به رفع ندارد اما بررسی‌ای نتوانسته اجرا شود، یا هیچ‌کدام نتوانسته‌اند، همان‌طور که `diagnose.sh` خارج می‌شود: گزینه‌ای به آن داده شده که نمی‌پذیرد، `kubectl` وجود ندارد، به خوشه نمی‌توان رسید، نمی‌تواند تشخیص دهد OneUptime در کدام فضای نام اجرا می‌شود، Kubernetes مجوزی را که یک بررسی نیاز دارد نداده است، `kubectl` نتوانسته آنچه را یک بررسی نیاز دارد بخواند، `--component` جزئی را نام می‌برد که OneUptime اجرا نمی‌کند، یا یکی از بررسی‌های خود OneUptime نتوانسته اجرا شود.
+
+| گزینه | الزامی | چیست | پیش‌فرض |
+| --- | --- | --- | --- |
+| `--compose [folder]` | خیر | OneUptime نصب‌شده با Docker Compose در این پوشه را، با بررسی‌های `npm run doctor`، بررسی می‌کند | پوشهٔ فعلی |
+| `--kubernetes` | خیر | release مربوط به OneUptime در Helm را که `kubectl` به آن می‌رسد بررسی می‌کند | |
+| `-n, --namespace <namespace>` | خیر | با `--kubernetes`: فضای نامی که OneUptime در آن اجرا می‌شود | فضای نام پادهایی که برچسب `appname=oneuptime` دارند |
+| `-r, --release <release>` | خیر | با `--kubernetes`: release مربوط به Helm | از برچسب‌های پاد برنامه خوانده می‌شود |
+| `--kube-context <context>` | خیر | با `--kubernetes`: زمینهٔ kubectl که به کار می‌رود | زمینهٔ فعلی |
+| `--component <component>` | خیر | با `--kubernetes`: فقط لاگ‌های این جزء را بخوان، مانند `app` یا `nginx` | همهٔ اجزا |
+| `--all` | خیر | بررسی‌هایی را هم که گذشتند فهرست کن | |
+| `--logs` | خیر | خطاهایی را که هر جزء در لاگ نوشت نشان بده | |
+| `--since <duration>` | خیر | با `--logs`: تا چه اندازه به عقب بخوانی، مانند `30m`، `6h` یا `2d` | `1h` |
+| `--reference <reference>` | خیر | با `--compose`: خط‌های لاگی را نشان بده که شناسهٔ ارجاعی را که یک پیام خطا داد نام می‌برند | |
+| `--fix` | خیر | با `--compose`: هر راه‌حلی را که می‌تواند انجام دهد پیشنهاد کن، و وقتی پاسخ بله دادید انجامش بده | |
+| `--yes` | خیر | با `--fix`: هر راه‌حلی را که پیشنهاد می‌کند بی‌پرسش انجام بده | |
+| `--bundle` | خیر | با `--compose`: یک بایگانی هم برای پیوست به درخواست پشتیبانی بنویس. در Kubernetes، `diagnose.sh --bundle` آن را می‌نویسد | |
 
 ### `oneuptime logs`
 
@@ -443,11 +484,11 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | خیر | فیلتر متن لاگ‌هایی که با این عبارت هم‌خوانی دارند | |
 | `--limit <n>` | خیر | بیشینهٔ تعداد ردیف‌های لاگ در هر پرس‌وجو | `50` |
 | `-f, --follow` | خیر | ادامهٔ بررسی برای لاگ‌های جدید تا زمان توقف | |
-| `--interval <seconds>` | خیر | بازهٔ بررسی بر حسب ثانیه هنگام فعال بودن `--follow` | `2` |
+| `--interval <seconds>` | خیر | بازهٔ بررسی بر حسب ثانیه هنگام فعال بودن `--follow`. پس از هر بررسی بدون لاگ تازه، زمان انتظار دو برابر می‌شود، تا حداکثر ۳۰ ثانیه، و با رسیدن لاگ‌های تازه به همین بازه برمی‌گردد | `2` |
 
 ### `oneuptime completion`
 
-اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh` یا `fish` تولید می‌کند.
+اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh`، `fish` یا `powershell` تولید می‌کند. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
 
 ```bash
 oneuptime completion <shell>
@@ -455,7 +496,16 @@ oneuptime completion <shell>
 
 | آرگومان | الزامی | چیست |
 | --- | --- | --- |
-| `<shell>` | بله | پوستهٔ هدف: `bash`، `zsh` یا `fish` |
+| `<shell>` | بله | پوستهٔ هدف: `bash`، `zsh`، `fish` یا `powershell` |
+
+Load the script in your shell's startup file:
+
+| Shell | Line to add |
+| --- | --- |
+| bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
+| zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |
+| fish (`~/.config/fish/config.fish`) | `oneuptime completion fish \| source` |
+| PowerShell (`$PROFILE`) | `oneuptime completion powershell \| Out-String \| Invoke-Expression` |
 
 ### `oneuptime version`
 

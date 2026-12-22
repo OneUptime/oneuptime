@@ -187,22 +187,19 @@ jest.mock(
       default: {
         formatCpuValue: actual.default.formatCpuValue,
         formatMemoryValue: actual.default.formatMemoryValue,
-        fetchResourceListWithMemory: () => {
-          return Promise.resolve([
-            {
-              name: "api-7d9f",
-              namespace: "shop",
-              cpuUtilization: 0.4,
-              memoryUsageBytes: 512 * 1024 * 1024,
-              memoryLimitBytes: null,
-              status: "",
-              age: "",
-              additionalAttributes: { "resource.k8s.node.name": "node-a" },
-            },
-          ]);
-        },
-        fetchNodeAllocatableMemory: () => {
-          return Promise.resolve(new Map<string, number>());
+        fetchTopPods: () => {
+          const pod: Record<string, unknown> = {
+            name: "api-7d9f",
+            namespace: "shop",
+            cpuUtilization: 0.4,
+            memoryUsageBytes: 512 * 1024 * 1024,
+            memoryLimitBytes: null,
+            memoryUtilization: null,
+            status: "",
+            age: "",
+            additionalAttributes: {},
+          };
+          return Promise.resolve({ byCpu: [pod], byMemory: [pod] });
         },
       },
     };

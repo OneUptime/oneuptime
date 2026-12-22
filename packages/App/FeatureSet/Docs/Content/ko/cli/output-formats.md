@@ -24,11 +24,12 @@ flowchart TB
 | `table` | 최대 여섯 열의 표. 레코드 하나는 필드마다 한 행 | 터미널에서 읽기 |
 | `json` | OneUptime이 보낸 그대로의 응답을 공백 두 칸으로 들여씀 | 스크립트, `jq`, 파일 |
 | `wide` | 필드마다 열이 있는 표 | 많은 필드를 한눈에 비교 |
+| `yaml` | YAML 형식의 응답 | 구성 파일 및 읽기 쉬운 자동화 |
 
 `-o`와 `--json`은 모든 명령에서, 명령줄 어디에 써도 작동합니다. 레코드를 출력하는 명령은 다이어그램처럼 형식을 고릅니다. `delete`나 `acknowledge`처럼 응답이 문장인 명령은 `-o json`이나 `--json`으로 JSON을 요청하지 않는 한 터미널에서도 파이프에서도 문장을 출력합니다. `-o`의 다른 값은 요청을 보내기 전에 거부됩니다.
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## 표
@@ -148,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | 아무것도 찾지 못한 `list` | `No results found.` | `[]` |
 | `get` 또는 `create` | 필드마다 한 행 | 레코드 |
 | `count` | 숫자 | 숫자 |
+| `count-by-group` | 그룹마다 한 행과 그 개수 | `groups`와 `hasMore` |
 | `update` | 빈 줄 | `{}` |
 | `delete` | `Monitor <id> deleted successfully.` | 레코드의 `_id`와 `"deleted": true` |
 | `acknowledge`, `resolve`, `start`, `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | 레코드의 `_id`, `action`, 바뀌었는지를 나타내는 `changed`, `state` |

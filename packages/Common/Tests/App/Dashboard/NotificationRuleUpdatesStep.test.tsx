@@ -9,6 +9,8 @@ import path from "path";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import NotificationRuleUpdatesForm from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleUpdatesForm";
 import {
+  BROADCAST_KEY_UPDATES_DESCRIPTION,
+  BROADCAST_KEY_UPDATES_TITLE,
   CHOOSE_UPDATES_DESCRIPTION,
   CHOOSE_UPDATES_TITLE,
   EVERY_UPDATE_TITLE,
@@ -17,6 +19,10 @@ import {
   MENTION_WHO_IS_ON_CALL_DESCRIPTION,
   MENTION_WHO_IS_ON_CALL_SUMMARY,
   MENTION_WHO_IS_ON_CALL_TITLE,
+  POST_UPDATES_IN_THREAD_DESCRIPTION,
+  POST_UPDATES_IN_THREAD_SUMMARY,
+  POST_UPDATES_IN_THREAD_TITLE,
+  POST_UPDATES_IN_THREAD_WITH_BROADCAST_SUMMARY,
   UPDATES_COPY,
   UPDATES_SECTION_TITLE,
   UpdateKindCopy,
@@ -24,6 +30,7 @@ import {
   UpdatesEventType,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleUpdatesCopy";
 import UpdatesRuleSummary from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleViewElement/UpdatesRuleSummary";
+import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import {
   DEFAULT_DASHBOARD_LANGUAGE,
   SUPPORTED_DASHBOARD_LANGUAGE_CODES,
@@ -120,6 +127,13 @@ function everySentence(): Array<string> {
     MENTION_WHO_IS_ON_CALL_TITLE,
     MENTION_WHO_IS_ON_CALL_DESCRIPTION,
     MENTION_WHO_IS_ON_CALL_SUMMARY,
+    // Existing-channel thread switches, and their card lines (#12997).
+    POST_UPDATES_IN_THREAD_TITLE,
+    POST_UPDATES_IN_THREAD_DESCRIPTION,
+    BROADCAST_KEY_UPDATES_TITLE,
+    BROADCAST_KEY_UPDATES_DESCRIPTION,
+    POST_UPDATES_IN_THREAD_SUMMARY,
+    POST_UPDATES_IN_THREAD_WITH_BROADCAST_SUMMARY,
   ];
 
   for (const eventType of UPDATES_EVENT_TYPES) {
@@ -213,6 +227,7 @@ function ruleOf(
 function renderStep(data: {
   rule?: IncidentNotificationRule | undefined;
   eventType?: UpdatesEventType | undefined;
+  workspaceType?: WorkspaceType | undefined;
   error?: string | undefined;
   instance: i18n;
 }): Array<IncidentNotificationRule> {
@@ -231,6 +246,7 @@ function renderStep(data: {
           setRule(value);
         }}
         eventType={data.eventType || NotificationRuleEventType.Incident}
+        workspaceType={data.workspaceType}
         error={data.error}
       />
     );
@@ -1422,5 +1438,182 @@ describe("a security case rule's step (#7936)", () => {
     expect(
       screen.getByTestId("notification-rule-updates-nothing-chosen"),
     ).toHaveTextContent("With none ticked, the rule posts nothing.");
+  });
+});
+
+describe("existing-channel thread switches (#12997)", () => {
+  test("shown for existing-channel lifecycle rules, hidden for dedicated-channel-only or non-threadable rules", async () => {
+    const instance: i18n = await dashboardIn(ENGLISH);
+
+    renderStep({
+      rule: ruleOf(),
+      eventType: NotificationRuleEventType.Incident,
+      workspaceType: WorkspaceType.Slack,
+      instance: instance,
+    });
+    expect(
+      screen.getByTestId("notification-rule-updates-thread"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("notification-rule-updates-broadcast"),
+    ).toBeNull();
+    cleanup();
+
+    // Dedicated-channel-only rule: no threading card.
+    renderStep({
+      rule: {
+        ...ruleOf(),
+        shouldPostToExistingChannel: false,
+        shouldCreateNewChannel: true,
+      } as IncidentNotificationRule,
+      eventType: NotificationRuleEventType.Incident,
+      workspaceType: WorkspaceType.Slack,
+      instance: instance,
+    });
+    expect(screen.queryByTestId("notification-rule-updates-thread")).toBeNull();
+    cleanup();
+
+    // On-call policy and security case rules: no threading card.
+    for (const eventType of [
+      NotificationRuleEventType.OnCallDutyPolicy,
+      NotificationRuleEventType.SecurityCase,
+    ] as Array<UpdatesEventType>) {
+      renderStep({
+        rule: ruleOf(),
+        eventType: eventType,
+        workspaceType: WorkspaceType.Slack,
+        instance: instance,
+      });
+      expect(
+        screen.queryByTestId("notification-rule-updates-thread"),
+      ).toBeNull();
+      cleanup();
+    }
+  });
+
+  test("toggling thread on Slack reveals broadcast switch, and toggling thread off clears both flags", async () => {
+    const changes: Array<IncidentNotificationRule> = renderStep({
+      rule: ruleOf(),
+      eventType: NotificationRuleEventType.Incident,
+      workspaceType: WorkspaceType.Slack,
+      instance: await dashboardIn(ENGLISH),
+    });
+
+    await userEvent.click(
+      screen.getByTestId("notification-rule-updates-thread-toggle"),
+    );
+
+    expect(changes[changes.length - 1]!.shouldPostUpdatesInThread).toBe(true);
+    expect(
+      screen.getByTestId("notification-rule-updates-broadcast"),
+    ).toBeVisible();
+
+    await userEvent.click(
+      screen.getByTestId("notification-rule-updates-broadcast-toggle"),
+    );
+
+    expect(
+      changes[changes.length - 1]!.shouldBroadcastKeyUpdatesInChannel,
+    ).toBe(true);
+
+    // Turning thread off removes both flags.
+    await userEvent.click(
+      screen.getByTestId("notification-rule-updates-thread-toggle"),
+    );
+
+    expect("shouldPostUpdatesInThread" in changes[changes.length - 1]!).toBe(
+      false,
+    );
+    expect(
+      "shouldBroadcastKeyUpdatesInChannel" in changes[changes.length - 1]!,
+    ).toBe(false);
+  });
+
+  test("broadcast switch is hidden on Mattermost, Microsoft Teams, and Matrix", async () => {
+    const instance: i18n = await dashboardIn(ENGLISH);
+
+    for (const workspaceType of [
+      WorkspaceType.Mattermost,
+      WorkspaceType.MicrosoftTeams,
+      WorkspaceType.Matrix,
+    ]) {
+      renderStep({
+        rule: {
+          ...ruleOf(),
+          shouldPostUpdatesInThread: true,
+        } as IncidentNotificationRule,
+        eventType: NotificationRuleEventType.Incident,
+        workspaceType: workspaceType,
+        instance: instance,
+      });
+
+      expect(
+        screen.getByTestId("notification-rule-updates-thread"),
+      ).toBeVisible();
+      expect(
+        screen.queryByTestId("notification-rule-updates-broadcast"),
+      ).toBeNull();
+      cleanup();
+    }
+  });
+
+  test("UpdatesRuleSummary shows thread summary lines with and without broadcast", async () => {
+    const instance: i18n = await dashboardIn(ENGLISH);
+
+    render(
+      <I18nextProvider i18n={instance}>
+        <UpdatesRuleSummary
+          rule={{
+            shouldPostToExistingChannel: true,
+            shouldPostUpdatesInThread: true,
+          }}
+          eventType={NotificationRuleEventType.Incident}
+          workspaceType={WorkspaceType.Slack}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(
+      screen.getByTestId("notification-rule-updates-summary-thread"),
+    ).toHaveTextContent(POST_UPDATES_IN_THREAD_SUMMARY);
+    cleanup();
+
+    render(
+      <I18nextProvider i18n={instance}>
+        <UpdatesRuleSummary
+          rule={{
+            shouldPostToExistingChannel: true,
+            shouldPostUpdatesInThread: true,
+            shouldBroadcastKeyUpdatesInChannel: true,
+          }}
+          eventType={NotificationRuleEventType.Incident}
+          workspaceType={WorkspaceType.Slack}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(
+      screen.getByTestId("notification-rule-updates-summary-thread"),
+    ).toHaveTextContent(POST_UPDATES_IN_THREAD_WITH_BROADCAST_SUMMARY);
+    cleanup();
+
+    // Non-Slack workspace shows the plain thread line even if broadcast flag exists in JSON.
+    render(
+      <I18nextProvider i18n={instance}>
+        <UpdatesRuleSummary
+          rule={{
+            shouldPostToExistingChannel: true,
+            shouldPostUpdatesInThread: true,
+            shouldBroadcastKeyUpdatesInChannel: true,
+          }}
+          eventType={NotificationRuleEventType.Incident}
+          workspaceType={WorkspaceType.Mattermost}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(
+      screen.getByTestId("notification-rule-updates-summary-thread"),
+    ).toHaveTextContent(POST_UPDATES_IN_THREAD_SUMMARY);
   });
 });

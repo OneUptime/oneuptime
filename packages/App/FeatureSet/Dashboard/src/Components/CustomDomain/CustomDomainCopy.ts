@@ -1,5 +1,8 @@
 import { CustomDomainCertificateStatus } from "Common/Types/CustomDomain/CustomDomainVerification";
 import { CustomDomainCertificate } from "Common/Types/CustomDomain/CustomDomainCertificates";
+import UploadedCertificateStageUtil, {
+  UploadedCertificateStage,
+} from "Common/Types/CustomDomain/UploadedCertificateStage";
 import Protocol from "Common/Types/API/Protocol";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
@@ -64,6 +67,13 @@ export enum CustomDomainState {
   WaitingForDns = "WaitingForDns",
   // Verified, and served with the certificate its owner uploaded.
   UsesUploadedCertificate = "UsesUploadedCertificate",
+  /*
+   * Served with its uploaded certificate, which expires within 30 days
+   * (#12972, UploadedCertificateStage): its owner uploads a renewed one.
+   */
+  UploadedCertificateExpiring = "UploadedCertificateExpiring",
+  // Its uploaded certificate has expired: browsers refuse it.
+  UploadedCertificateExpired = "UploadedCertificateExpired",
   // Verified; the free certificate is being ordered or written out.
   IssuingCertificate = "IssuingCertificate",
   // Verified, no certificate yet, and the last order failed.
@@ -87,6 +97,8 @@ export interface CustomDomainStateInput {
   isCustomCertificate?: boolean | undefined;
   isSslOrdered?: boolean | undefined;
   isSslProvisioned?: boolean | undefined;
+  // When its uploaded certificate expires; unknown for one not read.
+  customCertificateExpiresAt?: Date | string | null | undefined;
 }
 
 /*
@@ -112,6 +124,24 @@ export const getCustomDomainState: (
   }
 
   if (domain.isCustomCertificate) {
+    // How close its certificate is to expiring (#12972).
+    const stage: UploadedCertificateStage | null =
+      UploadedCertificateStageUtil.stageOf(
+        domain.customCertificateExpiresAt,
+        now || new Date(),
+      );
+
+    if (stage === UploadedCertificateStage.Expired) {
+      return CustomDomainState.UploadedCertificateExpired;
+    }
+
+    if (
+      stage === UploadedCertificateStage.ExpiresSoon ||
+      stage === UploadedCertificateStage.ExpiresThisWeek
+    ) {
+      return CustomDomainState.UploadedCertificateExpiring;
+    }
+
     return CustomDomainState.UsesUploadedCertificate;
   }
 
@@ -231,6 +261,12 @@ export const CUSTOM_DOMAIN_STATUS: Record<CustomDomainState, string> = {
   ),
   [CustomDomainState.UsesUploadedCertificate]: translationKey(
     "Uses your uploaded certificate.",
+  ),
+  [CustomDomainState.UploadedCertificateExpiring]: translationKey(
+    "Uploaded certificate expires soon. Upload a renewed one.",
+  ),
+  [CustomDomainState.UploadedCertificateExpired]: translationKey(
+    "Uploaded certificate expired. Upload a renewed one.",
   ),
   [CustomDomainState.IssuingCertificate]: translationKey(
     "Issuing a free certificate, usually within 15 minutes.",
@@ -377,14 +413,19 @@ export const CustomDomainCopy: {
   dnsSetupRootDomain: translationKey(
     "This is a root domain. If your DNS provider does not allow a CNAME record on it, add an ALIAS, ANAME or flattened CNAME record with the same value instead.",
   ),
+  /*
+   * How often the sweeps look for a missing record: less often the longer
+   * it is missing (Common/Server/Utils/CustomDomain/CnameCheckSchedule,
+   * #12165). GuidesDocsFacts holds these sentences to its constants.
+   */
   dnsSetupWhatHappensNext: translationKey(
-    "We check for this record every 15 minutes, and once it is live we issue a free SSL certificate for this domain. Added it already? Click Check now.",
+    "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we issue a free SSL certificate for this domain. Added it already? Click Check now.",
   ),
   dnsSetupWhatHappensNextUploaded: translationKey(
-    "We check for this record every 15 minutes, and once it is live we serve this domain with the certificate you uploaded. Added it already? Click Check now.",
+    "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Once it is live, we serve this domain with the certificate you uploaded. Added it already? Click Check now.",
   ),
   dnsSetupWhatHappensNextWithoutFreeCertificate: translationKey(
-    "We check for this record every 15 minutes. Added it already? Click Check now.",
+    "We check for this record every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that. Added it already? Click Check now.",
   ),
   dnsSetupVerifiedWithoutFreeCertificate: translationKey(
     "This installation issues no free certificates: serve HTTPS for this domain at your own proxy, or upload a certificate.",
@@ -417,7 +458,7 @@ export const CustomDomainCopy: {
   dnsSetupCnamePurpose: translationKey("Points {{domain}} to OneUptime."),
   dnsSetupCheckedAt: translationKey("Checked at {{time}}."),
   dnsSetupWhatHappensNextTwoRecords: translationKey(
-    "Add both records, then click Check now. As soon as the TXT record is found, we add this domain and check its CNAME record, and after that we keep checking every 15 minutes.",
+    "Add both records, then click Check now. As soon as the TXT record is found, we add this domain and check its CNAME record. After that we keep checking it every 15 minutes for the first hour, hourly for the first day, daily for the first 30 days and weekly after that.",
   ),
   verifyDomainIntro: translationKey(
     "Add this record at your DNS provider, then click Verify Domain.",
@@ -590,11 +631,50 @@ export const ADD_CUSTOM_DOMAIN_TEST_IDS: {
 export const CUSTOM_DOMAINS_GUIDE_LINK_TEST_ID: string =
   "custom-domains-guide-link";
 
+/*
+ * When an uploaded certificate that expires soon, or has, expires: the
+ * line under the Status column's state (#12972). {{date}} is the reader's
+ * own way of writing it.
+ */
+export const UPLOADED_CERTIFICATE_EXPIRY_NOTE: {
+  expiring: string;
+  expired: string;
+} = {
+  expiring: translationKey("It expires on {{date}}."),
+  expired: translationKey("It expired on {{date}}."),
+};
+
+// When a domain's uploaded certificate expires, for the states about it.
+export const getUploadedCertificateExpiry: (
+  state: CustomDomainState,
+  domain: CustomDomainStateInput,
+) => Date | undefined = (
+  state: CustomDomainState,
+  domain: CustomDomainStateInput,
+): Date | undefined => {
+  if (
+    state !== CustomDomainState.UploadedCertificateExpiring &&
+    state !== CustomDomainState.UploadedCertificateExpired
+  ) {
+    return undefined;
+  }
+
+  const expiresAt: Date | undefined = domain.customCertificateExpiresAt
+    ? new Date(domain.customCertificateExpiresAt)
+    : undefined;
+
+  return expiresAt && !Number.isNaN(expiresAt.getTime())
+    ? expiresAt
+    : undefined;
+};
+
 // data-testids of the Status column.
 export const STATUS_TEST_IDS: {
   status: string;
   certificateError: string;
+  uploadedCertificateExpiry: string;
 } = {
   status: "custom-domain-status",
   certificateError: "custom-domain-status-certificate-error",
+  uploadedCertificateExpiry: "custom-domain-status-uploaded-certificate-expiry",
 };

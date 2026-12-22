@@ -41,6 +41,16 @@ export const LIVE_ROWS_MIN_INTERVAL_IN_MS: number = 5000;
 export const LIVE_ROWS_HOLD_RECHECK_IN_MS: number = 2000;
 
 /*
+ * How often an active queue - Active Incidents, Active Alerts - reads its
+ * page again when nothing was heard (BaseModelTable's livePollIntervalInMs).
+ * A safety net under the live rows, for what they cannot hear: a dropped
+ * connection, or what a row shows from another table, like its owners. It
+ * was every 20 seconds, on top of the live rows: with each read's owners, 9
+ * requests a minute a tab, most of them of nothing that had changed (#12431).
+ */
+export const ACTIVE_QUEUE_POLL_INTERVAL_IN_MS: number = 120000;
+
+/*
  * How long the pointer must have been still, or off the rows, before they
  * move. A row read in above the one under the pointer moves that one down
  * as it is clicked: the click lands on the next incident and opens it.

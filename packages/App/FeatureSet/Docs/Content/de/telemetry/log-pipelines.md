@@ -30,7 +30,7 @@ flowchart TB
 
 - **Pipelines laufen der Reihe nach** – in der Reihenfolge der Liste, die Sie durch Ziehen der Zeilen ändern. Eine Pipeline berührt nur die Protokolle, auf die ihr Filter zutrifft, und jede Pipeline mit zutreffendem Filter läuft, nicht nur die erste.
 - **Auch Prozessoren laufen der Reihe nach**, und jeder sieht, was der vorige erzeugt hat; ein Parser muss also vor einem Prozessor stehen, der die von ihm extrahierten Felder liest. Auch der Filter einer späteren Pipeline sieht, was frühere Pipelines geändert haben.
-- **Die Verarbeitung geschieht bei der Aufnahme.** Eine Änderung an einer Pipeline wirkt auf Protokolle, die danach eintreffen, innerhalb etwa einer Minute; bereits gespeicherte Protokolle werden nicht erneut verarbeitet.
+- **Die Verarbeitung geschieht bei der Aufnahme.** Eine Änderung an einer Pipeline wirkt auf Protokolle, die danach eintreffen, innerhalb weniger Sekunden; bereits gespeicherte Protokolle werden nicht erneut verarbeitet.
 - **Ein Prozessor verwirft oder leert nie ein Protokoll.** Eine Zeile, die ein Parser nicht lesen kann, läuft unverändert durch. Um Protokolle zu verwerfen, verwenden Sie **Protokolle → Einstellungen → Drop-Filter**.
 - **Nur aktivierte Pipelines und Prozessoren laufen.** Schalten Sie einen auf seiner Seite aus, um ihn zu pausieren, ohne seine Einrichtung zu verlieren.
 
@@ -66,7 +66,7 @@ Klicken Sie unter **Prozessoren** auf **Prozessor hinzufügen**, geben Sie einen
 
 ### In die richtige Reihenfolge bringen
 
-Ziehen Sie Prozessoren, um ihre Ausführungsreihenfolge zu ändern, und ziehen Sie Pipelines in der Liste **Pipelines** auf dieselbe Weise. Neue Protokolle werden innerhalb etwa einer Minute verarbeitet.
+Ziehen Sie Prozessoren, um ihre Ausführungsreihenfolge zu ändern, und ziehen Sie Pipelines in der Liste **Pipelines** auf dieselbe Weise. Neue Protokolle werden innerhalb weniger Sekunden verarbeitet.
 :::
 
 ### Filterbedingungen

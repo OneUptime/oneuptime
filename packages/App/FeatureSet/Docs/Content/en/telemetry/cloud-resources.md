@@ -626,7 +626,6 @@ Self-hosted installations can change these with environment variables on the app
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | Days without a metric before a resource is archived (at least 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | Live resources a project may hold before discovery stops creating more (`0` turns discovery off) |
 
 ## Alerting on a resource
 

@@ -17,6 +17,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * A PLAN THE PROJECT DOES NOT HAVE, AND A VALUE ANOTHER RECORD HOLDS, IN
@@ -68,24 +69,16 @@ describe("a feature the plan does not include", () => {
     },
   );
 
-  test("every plan check refuses with it, never the old words", () => {
-    for (const file of [
-      "Common/Server/Types/Database/Permissions/BillingPermission.ts",
-      "Common/Server/Types/Database/Permissions/ColumnPermission.ts",
-      "Common/Server/Types/AnalyticsDatabase/ModelPermission.ts",
-      "Common/Server/API/TestSendAccess.ts",
-    ]) {
-      const source: string = fs.readFileSync(path.join(PACKAGES, file), "utf8");
+  test("Rust RBAC plan checks refuse with the same sentence, never the old words", () => {
+    const repoRoot: string = path.resolve(PACKAGES, "..");
+    const rbac: string = readRustModuleSource(
+      path.join(repoRoot, "rust/crates/ou-db-pg/src/rbac"),
+    );
 
-      expect({
-        file,
-        uses: source.includes("getPlanRequiredMessage("),
-      }).toEqual({ file, uses: true });
-      expect({ file, old: source.includes("to access this feature") }).toEqual({
-        file,
-        old: false,
-      });
-    }
+    expect(rbac).toContain(
+      "This feature needs the {} plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
+    );
+    expect(rbac).not.toContain("to access this feature");
   });
 });
 
@@ -124,13 +117,17 @@ describe("a value another record holds", () => {
     },
   );
 
-  test("the database's unique check refuses with it", () => {
+  test("Rust Postgres service translates unique-constraint violations cleanly", () => {
+    const repoRoot: string = path.resolve(PACKAGES, "..");
     const source: string = fs.readFileSync(
-      path.join(PACKAGES, "Common/Server/Services/DatabaseService.ts"),
+      path.join(
+        repoRoot,
+        "rust/crates/ou-db-pg/src/service/slug_and_errors.rs",
+      ),
       "utf8",
     );
 
-    expect(source).toContain("getUniqueValueTakenMessage({");
-    expect(source).not.toContain("Please choose a different");
+    expect(source).toContain('if !detail.contains("already exists")');
+    expect(source).toContain("already exists.");
   });
 });

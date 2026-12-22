@@ -101,7 +101,7 @@ Pour aller plus loin, passez la liste de **Spans** à **Analytique**. Choisissez
 
 ## Suivre, enregistrer et partager
 
-- Cliquez sur **En pause** au-dessus de la liste pour activer les mises à jour en direct. Le bouton affiche alors **En direct**, et la liste cherche de nouveaux spans toutes les 10 secondes. Cliquez de nouveau pour mettre en pause.
+- Cliquez sur **En direct** au-dessus de la liste pour activer les mises à jour en direct. La liste cherche de nouveaux spans toutes les 10 secondes, se met automatiquement en pause (en affichant **En pause**) pendant que vous inspectez un span ou faites défiler la liste, et s'arrête lorsque vous cliquez de nouveau sur le bouton.
 - **Vues enregistrées** garde une recherche, ses filtres et la plage de temps sous un nom, pour tout le projet. Les vues enregistrées fonctionnent comme dans l'[Explorateur de journaux](/docs/telemetry/logs-explorer#enregistrer-une-vue).
 - Les boutons **Journaux** et **Métriques** ouvrent ces explorateurs sur la même fenêtre de temps, avec autant de votre filtrage qu'ils peuvent en utiliser. Pointez un bouton pour voir ce qu'il ne peut pas reprendre.
 
@@ -117,7 +117,7 @@ Limitez-le à certains services avec la liste déroulante à côté du sélecteu
 
 ## Trouver et corriger les opérations lentes ou en échec avec l'IA
 
-Chaque heure, OneUptime parcourt les traces de la dernière heure de chaque service à la recherche d'opérations lentes, qui échouent ou dont les traces ne disent pas pourquoi, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour la corriger. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
+Chaque heure, OneUptime parcourt les traces de la dernière heure de chaque service à la recherche d'opérations lentes, qui échouent ou dont les traces ne disent pas pourquoi, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour la corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
 Une opération, ce sont les spans d'un même nom dans un service, comme `GET /orders`. OneUptime lit un service dès qu'il a envoyé au moins 100 spans dans la dernière heure, et enregistre trois sortes de constats :
 
@@ -131,13 +131,13 @@ OneUptime AI n'ouvre de lui-même la pull request d'une opération en échec qu'
 
 ### L'activer
 
-**Traces → IA → Paramètres** contient l'interrupteur **Trouver et corriger les opérations lentes ou en échec**, activé pour les nouveaux projets. Avec **Activer l'IA** désactivé, les opérations lentes ou en échec sont toujours trouvées, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
+**Traces → IA → Paramètres** contient deux interrupteurs : **Trouver les opérations lentes ou en échec**, activé par défaut pour chaque projet (en lecture seule ; ne modifie aucun code), et **Corriger les opérations lentes ou en échec avec des pull requests**, désactivé jusqu'à ce que vous l'activiez. Avec **Activer l'IA** désactivé, les opérations lentes ou en échec sont toujours trouvées, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
 
 OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), une par constat, et jamais plus que la limite de pull requests IA ouvertes d'un dépôt.
 
 ### Règles IA
 
-Sans règle, OneUptime AI examine immédiatement chaque problème qu'il trouve dans vos traces et ouvre une pull request pour chacun de ceux qu'il peut corriger. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
+Sans règle, OneUptime AI examine immédiatement chaque problème dans vos traces et ouvre une pull request pour chacun de ceux qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
 
 | Étape | Ce qu'elle décide |
 | --- | --- |
@@ -150,7 +150,7 @@ Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs M
 ### Voir ce qu'il a fait
 
 - **Traces → IA → Analyses** liste ce qu'OneUptime a trouvé, chaque constat avec ses preuves et **Ouvrir dans Traces**, qui ouvre les spans concernés, de l'heure où il a été trouvé, dans le **Lecteur**. Sur une opération en échec, **Créer un moniteur** configure un moniteur de traces sur ses spans en échec.
-- **Traces → IA → Journaux** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune et ce que chaque investigation a trouvé. Une pull request dit où en est sa tâche dans Code : un correctif redemandé avec Réessayer après un échec n'apparaît plus comme en échec, avec la pull request qu'il a ouverte.
+- **Traces → IA → Activité** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune et ce que chaque investigation a trouvé. Une pull request dit où en est sa tâche dans Code : un correctif redemandé avec Réessayer après un échec n'apparaît plus comme en échec, avec la pull request qu'il a ouverte.
 - Dans Code, la tâche indique qu'OneUptime l'a lancée, avec un lien vers son constat, et la pull request explique pourquoi elle a été ouverte.
 
 ## Ce qui arrive aux spans à leur arrivée

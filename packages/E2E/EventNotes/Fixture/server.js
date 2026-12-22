@@ -15,7 +15,7 @@ const output = path.join(
   repository,
   "output/playwright/event-notes-ui/fixture",
 );
-const port = Number(process.env.EVENT_NOTES_FIXTURE_PORT || 4223);
+const port = Number(process.env.EVENT_NOTES_FIXTURE_PORT || 4229);
 const config = createConfig({
   serviceName: "event-notes-fixture",
   publicPath: "/dist/",
@@ -39,7 +39,7 @@ config.minify = false;
 config.logLevel = "warning";
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 /*
  * What the Dashboard's index.ejs loads right after the runtime: left and
@@ -66,7 +66,7 @@ const tailwindConfig = `tailwind.config={darkMode:"class",theme:{extend:{fontFam
  */
 const inter = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 const dashboardIndex = fs.readFileSync(
   path.join(repository, "packages/App/FeatureSet/Dashboard/views/index.ejs"),

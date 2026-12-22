@@ -110,6 +110,8 @@ De API beantwoordt de routes van de HTTP-API van Loki, met `GET` of `POST`, onde
 
 Tijden zijn nanoseconden sinds 1970, Unix-seconden of RFC 3339, en een bereik is het uur vóór `end`, tenzij het iets anders zegt. Een logquery antwoordt met `limit` regels, standaard 100, de nieuwste eerst, behalve met `direction=forward`. Antwoorden zijn in het formaat van Loki, en fouten zijn platte tekst, zoals Loki ze schrijft. `/loki/api/v1/status/buildinfo` antwoordt als een Loki 3-server.
 
+Antwoorden op metriekquery's worden een paar seconden bewaard. Een metriekquery waarvan het tijdstip nu is, of waarvan het bereik nu eindigt, wordt hoogstens eens per 15 seconden berekend en gedeeld door iedereen die hem stelt en dezelfde services mag lezen; een bereik van meer dan een uur wordt hoogstens elke 30 seconden berekend, van meer dan een dag elke 45, en van een week of meer elke 60. Zo delen de kijkers van een dashboard één antwoord, en kan het nieuwste punt zoveel seconden oud zijn. Een metriekquery van een eerder tijdstip of bereik antwoordt voor precies het tijdstip dat hij vraagt, en een logquery leest zijn regels elke keer. Een metriekquery die met een bewaard antwoord wordt beantwoord, telt mee voor de 12.000 verzoeken per minuut, maar niet voor de 1.200.
+
 ## Limieten
 
 Elke query is begrensd, zodat een dashboard met veel panelen OneUptime niet kan overbelasten:
@@ -123,7 +125,8 @@ Elke query is begrensd, zodat een dashboard met veel panelen OneUptime niet kan 
 | Punten in één reeks van een bereikquery | 11.000 |
 | Logs die één leesactie teruggeeft | 64 MB |
 | Tijd die een leesactie mag duren | 30 seconden |
-| Query's die een project per minuut mag sturen | 1.200 |
+| Verzoeken die een project per minuut mag sturen | 12.000 |
+| Verzoeken per minuut die niet met een bewaard antwoord worden beantwoord | 1.200 |
 
 Een metriekquery waarvan de pijplijn alleen uit regelfilters bestaat, zoals `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, wordt geteld waar de logs staan, en leest dus helemaal geen regels.
 
@@ -138,7 +141,7 @@ De selector vindt logs zonder een waarde te noemen, zoals `{service_name=~".*"}`
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-De dashboards en clients van het project stuurden deze minuut meer dan 1.200 query's naar de API. De panelen laden de volgende minuut weer; vernieuw dashboards minder vaak om eronder te blijven.
+De dashboards en clients van het project stuurden deze minuut meer dan 1.200 verzoeken die niet met een bewaard antwoord werden beantwoord, of meer dan 12.000 in totaal. De panelen laden de volgende minuut weer; vernieuw dashboards minder vaak om eronder te blijven.
 :::
 
 ## Volgende stappen

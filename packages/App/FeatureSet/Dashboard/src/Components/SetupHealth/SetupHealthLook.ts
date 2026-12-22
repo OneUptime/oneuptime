@@ -105,12 +105,17 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.MonitorAlertsPageNobody]: IconProp.AltGlobe,
   [SetupHealthCheck.PolicyHasNoEscalationRules]: IconProp.Call,
   [SetupHealthCheck.PolicyReachesNobody]: IconProp.Call,
+  [SetupHealthCheck.PolicyLaterLevelReachesNobody]: IconProp.Call,
+  [SetupHealthCheck.PolicyBrokenRepeatLoop]: IconProp.Call,
   [SetupHealthCheck.ResponderCannotBePaged]: IconProp.User,
   // A phone method the project asks people on call for (#7449).
   [SetupHealthCheck.ResponderHasNoPhone]: IconProp.DevicePhoneMobile,
   [SetupHealthCheck.ChannelOff]: IconProp.BellSlash,
   [SetupHealthCheck.NoBalance]: IconProp.Billing,
   [SetupHealthCheck.ServerCannotSend]: IconProp.Email,
+  // A project's own Twilio config or mail server that fails (#12937).
+  [SetupHealthCheck.ProjectTwilioConfigFailing]: IconProp.SMS,
+  [SetupHealthCheck.ProjectSmtpConfigFailing]: IconProp.Email,
   // An owner the Created email never reaches (#9371): who is emailed.
   [SetupHealthCheck.OwnerNotEmailed]: IconProp.Email,
   [SetupHealthCheck.PolicyNotRun]: IconProp.Call,
@@ -122,10 +127,34 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.StatusPageDomainNotVerified]: IconProp.Link,
   // A padlock: what a browser shows, or does not, for a certificate.
   [SetupHealthCheck.StatusPageDomainCertificateFailed]: IconProp.Lock,
+  // About to stop working (#12983): the same padlock.
+  [SetupHealthCheck.StatusPageDomainCertificateEnding]: IconProp.Lock,
+  [SetupHealthCheck.DashboardDomainNotVerified]: IconProp.Link,
+  [SetupHealthCheck.DashboardDomainCertificateFailed]: IconProp.Lock,
+  [SetupHealthCheck.FormDomainNotVerified]: IconProp.Link,
+  [SetupHealthCheck.FormDomainCertificateFailed]: IconProp.Lock,
   [SetupHealthCheck.OneOwner]: IconProp.Team,
   [SetupHealthCheck.WorkspaceNotUsed]: IconProp.Chat,
+  // A connection or a rule's channel that refuses posts (#12939).
+  [SetupHealthCheck.WorkspaceConnectionBroken]: IconProp.Chat,
+  [SetupHealthCheck.WorkspaceRuleChannelBroken]: IconProp.Chat,
   [SetupHealthCheck.TelemetryNotWatched]: IconProp.Logs,
   [SetupHealthCheck.IngestionKeyNeverUsed]: IconProp.Key,
+  [SetupHealthCheck.ProbeDisconnected]: IconProp.Signal,
+  [SetupHealthCheck.ProbeOutdated]: IconProp.Signal,
+  [SetupHealthCheck.RunnerDisconnected]: IconProp.CommandLine,
+  [SetupHealthCheck.RunnerOutdated]: IconProp.CommandLine,
+  [SetupHealthCheck.HostDisconnected]: IconProp.CPUChip,
+  [SetupHealthCheck.KubernetesClusterDisconnected]: IconProp.Cube,
+  [SetupHealthCheck.DockerHostDisconnected]: IconProp.SquareStack,
+  [SetupHealthCheck.CloudConnectionFailed]: IconProp.Cloud,
+  [SetupHealthCheck.SecurityEventConnectionFailed]: IconProp.ShieldCheck,
+  [SetupHealthCheck.DataConnectionFailed]: IconProp.Database,
+  [SetupHealthCheck.AgentOutdated]: IconProp.ArrowPath,
+  // What no monitor alerts on (#12553): the resource's own icon, as when it is disconnected.
+  [SetupHealthCheck.HostNotWatched]: IconProp.CPUChip,
+  [SetupHealthCheck.KubernetesClusterNotWatched]: IconProp.Cube,
+  [SetupHealthCheck.DockerHostNotWatched]: IconProp.SquareStack,
 };
 
 // What the server cannot send: an email, an SMS, a call.
@@ -141,6 +170,7 @@ const WORKSPACE_ICONS: Readonly<Record<WorkspaceType, IconProp>> = {
   [WorkspaceType.Slack]: IconProp.Slack,
   [WorkspaceType.MicrosoftTeams]: IconProp.MicrosoftTeams,
   [WorkspaceType.Mattermost]: IconProp.Mattermost,
+  [WorkspaceType.Matrix]: IconProp.Matrix,
 };
 
 export function getSetupHealthFindingIcon(
@@ -153,7 +183,11 @@ export function getSetupHealthFindingIcon(
     );
   }
 
-  if (finding.check === SetupHealthCheck.WorkspaceNotUsed) {
+  if (
+    finding.check === SetupHealthCheck.WorkspaceNotUsed ||
+    finding.check === SetupHealthCheck.WorkspaceConnectionBroken ||
+    finding.check === SetupHealthCheck.WorkspaceRuleChannelBroken
+  ) {
     return (
       WORKSPACE_ICONS[finding.subject as WorkspaceType] ||
       CHECK_ICONS[finding.check]
@@ -171,9 +205,25 @@ export const RECORD_ICONS: Readonly<Record<SetupHealthRecordKind, IconProp>> = {
   [SetupHealthRecordKind.User]: IconProp.User,
   [SetupHealthRecordKind.StatusPage]: IconProp.Window,
   [SetupHealthRecordKind.StatusPageDomain]: IconProp.Link,
+  [SetupHealthRecordKind.Dashboard]: IconProp.ChartPie,
+  [SetupHealthRecordKind.DashboardDomain]: IconProp.Link,
+  [SetupHealthRecordKind.Form]: IconProp.ClipboardDocumentList,
+  [SetupHealthRecordKind.FormDomain]: IconProp.Link,
   [SetupHealthRecordKind.TelemetryIngestionKey]: IconProp.Key,
   [SetupHealthRecordKind.Project]: IconProp.Folder,
+  [SetupHealthRecordKind.ProjectCallSMSConfig]: IconProp.SMS,
+  [SetupHealthRecordKind.ProjectSmtpConfig]: IconProp.Email,
+  [SetupHealthRecordKind.WorkspaceProjectAuthToken]: IconProp.Chat,
+  [SetupHealthRecordKind.WorkspaceNotificationRule]: IconProp.Bell,
   [SetupHealthRecordKind.Team]: IconProp.Team,
   [SetupHealthRecordKind.IncidentOwnerRule]: IconProp.User,
   [SetupHealthRecordKind.AlertOwnerRule]: IconProp.User,
+  [SetupHealthRecordKind.Probe]: IconProp.Signal,
+  [SetupHealthRecordKind.Runner]: IconProp.CommandLine,
+  [SetupHealthRecordKind.Host]: IconProp.CPUChip,
+  [SetupHealthRecordKind.KubernetesCluster]: IconProp.Cube,
+  [SetupHealthRecordKind.DockerHost]: IconProp.SquareStack,
+  [SetupHealthRecordKind.CloudConnection]: IconProp.Cloud,
+  [SetupHealthRecordKind.SecurityEventConnection]: IconProp.ShieldCheck,
+  [SetupHealthRecordKind.DataBiConnection]: IconProp.Database,
 };

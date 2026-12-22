@@ -112,9 +112,10 @@ describe("the words for where a request came from, and what a rule could not cou
      * listed, and the warnings under the list (#11388, #11389); an AWS load
      * balancer's private addresses unread (#11492), an Application Gateway
      * with a TCP or TLS listener (#11494) and a Network Load Balancer's own
-     * addresses unread (#11495).
+     * addresses unread (#11495), and HAProxy's log format given for
+     * nginx's (#11387).
      */
-    expect(sentencesOf(ProxiesCopy)).toHaveLength(58);
+    expect(sentencesOf(ProxiesCopy)).toHaveLength(59);
     expect(sentencesOf(UncountedCopy)).toHaveLength(3);
     // Each reason a proxy is not vouched for, and how to trust it (#11498).
     expect(sentencesOf(UnvouchedCopy)).toHaveLength(7);

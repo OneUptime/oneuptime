@@ -1,4 +1,4 @@
-import { BASE_URL } from "../../Config";
+import { BASE_URL, registerUrl } from "../../Config";
 import {
   APIRequestContext,
   APIResponse,
@@ -11,9 +11,8 @@ import {
 import URL from "Common/Types/API/URL";
 import { expectNoSidewaysScroll } from "../../SuiteHelpers/PageFit";
 
-const registrationUrl: string = URL.fromString(BASE_URL.toString())
-  .addRoute("/accounts/register")
-  .toString();
+// With the stack's setup token: a fresh stack's register page draws its form only with it.
+const registrationUrl: string = registerUrl().toString();
 const signupUrl: string = URL.fromString(BASE_URL.toString())
   .addRoute("/identity/signup")
   .toString();

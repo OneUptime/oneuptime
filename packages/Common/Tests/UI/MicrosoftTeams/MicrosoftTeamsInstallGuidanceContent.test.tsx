@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
 import * as React from "react";
 import fs from "fs";
 import path from "path";
+import { listRustModuleFiles } from "../../Helpers/RustSource";
 
 /*
  * The self-hosted Microsoft Teams failure this suite guards is a content bug,
@@ -870,11 +871,17 @@ describe("Settings navigation path is stated consistently", () => {
       REPO_ROOT,
       "App/FeatureSet/Dashboard/src/Components/MicrosoftTeams/MicrosoftTeamsChatsCard.tsx",
     ),
-    path.join(
-      REPO_ROOT,
-      "Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeams.ts",
+    ...listRustModuleFiles(
+      path.resolve(REPO_ROOT, "../rust/crates/ou-notifications/src/teams"),
     ),
-    path.join(REPO_ROOT, "Common/Server/API/MicrosoftTeamsAPI.ts"),
+    path.resolve(
+      REPO_ROOT,
+      "../rust/crates/ou-notifications/src/router/mod.rs",
+    ),
+    path.resolve(
+      REPO_ROOT,
+      "../rust/crates/ou-notifications/src/router/teams_handlers.rs",
+    ),
   ];
 
   test("the settings side menu really does call the section 'Workspace'", () => {

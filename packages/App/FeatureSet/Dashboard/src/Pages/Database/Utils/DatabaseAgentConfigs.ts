@@ -41,7 +41,7 @@ export const DATABASE_AGENT_ENGINES: ReadonlyArray<DatabaseAgentEngine> = [
 ];
 
 export const DATABASE_AGENT_COLLECTOR_IMAGE: string =
-  "otel/opentelemetry-collector-contrib:0.165.0";
+  "otel/opentelemetry-collector-contrib:0.166.0";
 
 export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
   oneuptime-database-agent:
@@ -59,7 +59,7 @@ export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
     # too - or an installed agent is never told to upgrade:
     # packages/Common/Tests/App/Dashboard/AgentFilesVersion.test.ts fails
     # until the version moves with the files.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # Deliberately no container_name: one agent monitors ONE database, so a
     # machine watching several databases runs several copies of this file
     # in several directories, and Compose names each container after its
@@ -142,6 +142,15 @@ export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
       # OneUptime yet under that address — such names never register a
       # database on their own.
       - DATABASE_SERVER_ID=\${DATABASE_SERVER_ID:-}
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=256MiB
+    # A quarter above the memory limiter's limit_mib (256) in each
+    # configs/<receiver>.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. GOMEMLIMIT is the
+    # limiter's. Raise the three together.
+    mem_limit: 320m
     restart: unless-stopped
     logging:
       driver: json-file
@@ -163,7 +172,7 @@ export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
   # runs nothing and says so there. See README.md ("OneUptime AI agent").
   # Remove this service if you do not use OneUptime AI.
   oneuptime-database-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:\${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     # No container_name, like the collector: one install per database.
     # It only talks to the database and to OneUptime: no root, no
     # capabilities, a read-only root filesystem and a tmpfs for /tmp.
@@ -465,7 +474,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -511,8 +520,9 @@ processors:
   batch:
     timeout: 10s
     send_batch_size: 1024
+    send_batch_max_size: 4096
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
@@ -524,8 +534,19 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -740,7 +761,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -786,8 +807,9 @@ processors:
   batch:
     timeout: 10s
     send_batch_size: 1024
+    send_batch_max_size: 4096
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
@@ -799,8 +821,19 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -931,7 +964,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -965,8 +998,9 @@ processors:
   batch:
     timeout: 10s
     send_batch_size: 1024
+    send_batch_max_size: 4096
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
@@ -978,8 +1012,19 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -1131,7 +1176,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1177,8 +1222,9 @@ processors:
   batch:
     timeout: 10s
     send_batch_size: 1024
+    send_batch_max_size: 4096
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
@@ -1190,8 +1236,19 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -1327,7 +1384,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1372,8 +1429,9 @@ processors:
   batch:
     timeout: 10s
     send_batch_size: 1024
+    send_batch_max_size: 4096
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
@@ -1385,8 +1443,19 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -1507,7 +1576,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1552,8 +1621,9 @@ processors:
   batch:
     timeout: 10s
     send_batch_size: 1024
+    send_batch_max_size: 4096
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
@@ -1565,8 +1635,19 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -1670,7 +1751,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1704,8 +1785,9 @@ processors:
   batch:
     timeout: 10s
     send_batch_size: 1024
+    send_batch_max_size: 4096
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
@@ -1717,8 +1799,19 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -1790,7 +1883,7 @@ processors:
       # (0.165.1: docker-compose.yml hands the AI agent beside it its Data
       # Observability settings).
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.1"
         action: upsert
       # Defensive: the receiver does not set service.name, but
       # OTEL_RESOURCE_ATTRIBUTES or a customised pipeline could. OneUptime
@@ -1824,8 +1917,9 @@ processors:
   batch:
     timeout: 10s
     send_batch_size: 1024
+    send_batch_max_size: 4096
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
@@ -1837,8 +1931,19 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:

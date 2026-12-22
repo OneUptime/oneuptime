@@ -269,10 +269,13 @@ describe("On-call follows one global project", () => {
       projectId: "project-a",
       projectName: "Production",
     });
-    expect(fetchMyOnCallPages).toHaveBeenCalledWith({
-      projectId: "project-a",
-      projectName: "Production",
-    });
+    expect(fetchMyOnCallPages).toHaveBeenCalledWith(
+      {
+        projectId: "project-a",
+        projectName: "Production",
+      },
+      { limit: 25 },
+    );
     expect(fetchMyShifts).toHaveBeenCalledWith(expect.any(Object), "project-a");
     expect(fetchPersonalCalendarFeed).toHaveBeenCalledWith("project-a");
     calls.forEach((mock: jest.Mock) => {
@@ -453,6 +456,123 @@ describe("On-call follows one global project", () => {
     expect(result.current.shifts.isLoading).toBe(false);
     calls.forEach((mock: jest.Mock) => {
       expect(mock).not.toHaveBeenCalled();
+    });
+  });
+
+  test("pages keep placeholder data while paginating the same project, never across a project switch", async (): Promise<void> => {
+    let resolveNextBatch: ((pages: OnCallPageItem[]) => void) | null = null;
+    let resolveProjectB: ((pages: OnCallPageItem[]) => void) | null = null;
+    (fetchMyOnCallPages as jest.Mock).mockImplementation(
+      (
+        { projectId }: { projectId: string },
+        options?: { limit?: number },
+      ): Promise<OnCallPageItem[]> => {
+        if (projectId === "project-a" && options?.limit === 50) {
+          return new Promise<OnCallPageItem[]>(
+            (resolve: (pages: OnCallPageItem[]) => void) => {
+              resolveNextBatch = resolve;
+            },
+          );
+        }
+        if (projectId === "project-b") {
+          return new Promise<OnCallPageItem[]>(
+            (resolve: (pages: OnCallPageItem[]) => void) => {
+              resolveProjectB = resolve;
+            },
+          );
+        }
+        return Promise.resolve([
+          {
+            _id: `${projectId}-1`,
+            projectId,
+            projectName: projectId,
+            createdAt: "2026-09-10T08:00:00Z",
+            acknowledgedAt: null,
+            triggeredByIncident: null,
+            triggeredByAlert: null,
+            triggeredByIncidentEpisode: null,
+            triggeredByAlertEpisode: null,
+          },
+        ]);
+      },
+    );
+
+    const rendered: Awaited<
+      ReturnType<typeof renderHook<ReturnType<typeof useMyOnCallPages>, number>>
+    > = await renderHook(
+      (limit: number) => {
+        return useMyOnCallPages({ limit });
+      },
+      {
+        initialProps: 25,
+        wrapper: createQueryWrapper(client),
+      },
+    );
+
+    await waitFor(() => {
+      expect(rendered.result.current.pages).toHaveLength(1);
+    });
+    expect(rendered.result.current.pages[0]?.projectId).toBe("project-a");
+
+    // Same project, larger batch: keep loaded pages on screen while fetching.
+    await rendered.rerender(50);
+    expect(rendered.result.current.pages).toHaveLength(1);
+    expect(rendered.result.current.pages[0]?.projectId).toBe("project-a");
+    expect(rendered.result.current.isLoading).toBe(false);
+
+    if (resolveNextBatch) {
+      (resolveNextBatch as (pages: OnCallPageItem[]) => void)([
+        {
+          _id: "project-a-1",
+          projectId: "project-a",
+          projectName: "project-a",
+          createdAt: "2026-09-10T08:00:00Z",
+          acknowledgedAt: null,
+          triggeredByIncident: null,
+          triggeredByAlert: null,
+          triggeredByIncidentEpisode: null,
+          triggeredByAlertEpisode: null,
+        },
+        {
+          _id: "project-a-2",
+          projectId: "project-a",
+          projectName: "project-a",
+          createdAt: "2026-09-10T07:00:00Z",
+          acknowledgedAt: null,
+          triggeredByIncident: null,
+          triggeredByAlert: null,
+          triggeredByIncidentEpisode: null,
+          triggeredByAlertEpisode: null,
+        },
+      ]);
+    }
+    await waitFor(() => {
+      expect(rendered.result.current.pages).toHaveLength(2);
+    });
+
+    // Different project while pending: never show project-a's pages under project-b.
+    mockSelection.current = PROJECT_B;
+    await rendered.rerender(25);
+    expect(rendered.result.current.pages).toEqual([]);
+    expect(rendered.result.current.isLoading).toBe(true);
+
+    if (resolveProjectB) {
+      (resolveProjectB as (pages: OnCallPageItem[]) => void)([
+        {
+          _id: "project-b-1",
+          projectId: "project-b",
+          projectName: "project-b",
+          createdAt: "2026-09-10T08:00:00Z",
+          acknowledgedAt: null,
+          triggeredByIncident: null,
+          triggeredByAlert: null,
+          triggeredByIncidentEpisode: null,
+          triggeredByAlertEpisode: null,
+        },
+      ]);
+    }
+    await waitFor(() => {
+      expect(rendered.result.current.pages[0]?.projectId).toBe("project-b");
     });
   });
 });

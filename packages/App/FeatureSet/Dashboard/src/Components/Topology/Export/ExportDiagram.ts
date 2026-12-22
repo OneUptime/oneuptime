@@ -16,7 +16,7 @@ import {
 import { TopologyConnectorSegment } from "../LeafBlockConnectors";
 import { resolvePrintColor } from "./ExportColor";
 import { ExportItem, textItem } from "./ExportItems";
-import { shapeItems } from "./ExportShapes";
+import { roleIconItems, shapeItems } from "./ExportShapes";
 import { TextMeasure } from "./ExportText";
 
 /*
@@ -25,11 +25,11 @@ import { TextMeasure } from "./ExportText";
  * Everything here is one decision of the live canvas (NetworkDeviceGraph),
  * read from the same place (TOPOLOGY_DRAWING_STYLE and the helpers beside
  * it): hulls behind links behind nodes; a node as its attention ring, its
- * silhouette, its interface badge and its wrapped name; the same colours,
- * opacities, stroke widths and dash patterns, in layout units scaled to
- * points. What the canvas draws see-through — a dimmed device, a hull, an
- * attention ring — the page draws see-through too, so a link under a faded
- * device is still there on paper.
+ * silhouette, its role's icon or its interface badge, and its wrapped name;
+ * the same colours, opacities, stroke widths and dash patterns, in layout
+ * units scaled to points. What the canvas draws see-through — a dimmed
+ * device, a hull, an attention ring — the page draws see-through too, so a
+ * link under a faded device is still there on paper.
  */
 
 // Room kept under a label's last baseline for descenders, in layout units.
@@ -141,7 +141,7 @@ export function measureWorldBounds(
 
 /**
  * The drawing's items, in paint order: hulls (and their captions), links,
- * then each node — attention ring, silhouette, badge, name.
+ * then each node — attention ring, silhouette, icon or badge, name.
  */
 export function buildDiagramItems(
   viewModel: TopologyViewModel,
@@ -289,6 +289,24 @@ export function buildDiagramItems(
         fillOpacity: glyphFillOpacityFor(nodeView.kind) * opacity,
         strokeOpacity: opacity,
       });
+    }
+
+    // The role's icon, where the canvas draws it (#12555).
+    if (nodeView.icon) {
+      for (const item of roleIconItems(
+        `node-icon:${nodeView.id}`,
+        nodeView.icon,
+        cx,
+        py(nodeView.y + footprint.shape.iconOffsetY),
+        footprint.shape.iconSize * s,
+        resolvePrintColor(nodeView.iconColor),
+      )) {
+        items.push({
+          ...item,
+          fillOpacity: opacity,
+          strokeOpacity: opacity,
+        });
+      }
     }
 
     if (nodeView.badge) {

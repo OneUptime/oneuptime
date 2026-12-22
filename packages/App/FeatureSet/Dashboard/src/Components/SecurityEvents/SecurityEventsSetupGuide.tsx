@@ -2,6 +2,7 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
@@ -9,6 +10,7 @@ import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngesti
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
@@ -47,6 +49,9 @@ import { getFluentBitHostAndPort } from "../Telemetry/CompatibleIngestGuide";
  * pasted into a terminal produces a fully populated event rather than a
  * row of blanks.
  */
+
+// How often the guide looks for the first event while it waits for one.
+export const SECURITY_EVENTS_VERIFY_POLL_MS: number = 5000;
 
 type Source = "http" | "fluentbit" | "secops";
 
@@ -191,57 +196,73 @@ const SecurityEventsSetupGuide: FunctionComponent = (): ReactElement => {
     key: tokenValue,
   });
 
+  /*
+   * Bumped when the guide stops looking - the data is confirmed, or the
+   * guide goes away: a look that answers after that changes nothing.
+   */
+  const verifyRun: React.MutableRefObject<number> = useRef<number>(0);
+
+  const checkForEvents: () => Promise<void> = async (): Promise<void> => {
+    const run: number = verifyRun.current;
+
+    try {
+      const endTime: Date = OneUptimeDate.getCurrentDate();
+
+      const count: number = await AnalyticsModelAPI.count<SecurityEvent>(
+        SecurityEvent,
+        {
+          projectId: ProjectUtil.getCurrentProjectId()!,
+          time: new InBetween<Date>(verifyStartTime, endTime),
+        } as Query<SecurityEvent>,
+      );
+
+      if (run !== verifyRun.current) {
+        return;
+      }
+
+      if (count > 0) {
+        setEventCount(count);
+        setIsDataConfirmed(true);
+      } else {
+        setHasVerifyError(false);
+      }
+    } catch {
+      /*
+       * Transient failures (network blips, gateway restarts) are
+       * expected mid-setup. Surface a quiet retry note rather than an
+       * alarming error state — polling continues regardless.
+       */
+      if (run === verifyRun.current) {
+        setHasVerifyError(true);
+      }
+    }
+  };
+
+  // The first look, at once, as the guide opens.
   useEffect(() => {
     if (isDataConfirmed) {
       return;
     }
 
-    let cancelled: boolean = false;
-
-    const checkForEvents: () => Promise<void> = async (): Promise<void> => {
-      try {
-        const endTime: Date = OneUptimeDate.getCurrentDate();
-
-        const count: number = await AnalyticsModelAPI.count<SecurityEvent>(
-          SecurityEvent,
-          {
-            projectId: ProjectUtil.getCurrentProjectId()!,
-            time: new InBetween<Date>(verifyStartTime, endTime),
-          } as Query<SecurityEvent>,
-        );
-
-        if (cancelled) {
-          return;
-        }
-
-        if (count > 0) {
-          setEventCount(count);
-          setIsDataConfirmed(true);
-        } else {
-          setHasVerifyError(false);
-        }
-      } catch {
-        /*
-         * Transient failures (network blips, gateway restarts) are
-         * expected mid-setup. Surface a quiet retry note rather than an
-         * alarming error state — polling continues regardless.
-         */
-        if (!cancelled) {
-          setHasVerifyError(true);
-        }
-      }
-    };
-
     checkForEvents().catch(() => {});
-    const pollIntervalId: ReturnType<typeof setInterval> = setInterval(() => {
-      checkForEvents().catch(() => {});
-    }, 5000);
 
     return () => {
-      cancelled = true;
-      clearInterval(pollIntervalId);
+      verifyRun.current += 1;
     };
   }, [isDataConfirmed, verifyStartTime]);
+
+  /*
+   * Then a look every SECURITY_EVENTS_VERIFY_POLL_MS until the first event
+   * is in, paused while the tab is hidden (#12692): none while it is
+   * hidden, one on coming back, and none while the last look is still
+   * running.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return checkForEvents().catch(() => {});
+    },
+    isDataConfirmed ? null : SECURITY_EVENTS_VERIFY_POLL_MS,
+  );
 
   const curlSnippet: (data: {
     format: string;

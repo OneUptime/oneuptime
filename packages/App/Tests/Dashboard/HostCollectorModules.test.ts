@@ -27,12 +27,14 @@ import {
   isCurrentHostCollectorConfigVersion,
 } from "../../FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorConfigVersions";
 import {
+  ANDROID_AGENT_APK_DOWNLOAD_URL,
   DEFAULT_HOST_ADD_OPTION,
   HOST_ADD_AI_AGENT_STEP_DESCRIPTION,
   HOST_ADD_AI_AGENT_STEP_TITLE,
   HOST_ADD_OPTIONS,
   HOST_ADD_PLACEHOLDER_NOTE,
   HostAddOption,
+  getAndroidManagedConfigJson,
   getHostAddAiAgentCommand,
   getHostAddCommand,
   getHostAddGuide,
@@ -730,15 +732,16 @@ describe("the Add Host guide", () => {
   const URL: string = "https://oneuptime.example.com";
   const KEY: string = "a1b2c3d4-0000-4000-8000-00000000f00d";
 
-  test("offers Linux, Windows and macOS, Linux first: a cluster's nodes are not a system to pick", () => {
+  test("offers Linux, Windows, macOS and Android, Linux first: a cluster's nodes are not a system to pick", () => {
     expect(
       HOST_ADD_OPTIONS.map((option: { key: string }): string => {
         return option.key;
       }),
-    ).toEqual(["linux", "windows", "darwin"]);
+    ).toEqual(["linux", "windows", "darwin", "android"]);
     expect(DEFAULT_HOST_ADD_OPTION).toBe("linux");
     expect(resolveHostAddOption("nonsense")).toBe("linux");
     expect(resolveHostAddOption("darwin")).toBe("darwin");
+    expect(resolveHostAddOption("android")).toBe("android");
     // A link to an old Kubernetes choice opens on Linux, not on a guide that is gone.
     expect(resolveHostAddOption("kubernetes")).toBe("linux");
   });
@@ -746,10 +749,12 @@ describe("the Add Host guide", () => {
   test("a host whose system OneUptime knows gets only that system's command", () => {
     const keys: (
       osType: HostCollectorOsType | null | undefined,
+      options?: { includeAndroid?: boolean | undefined },
     ) => Array<HostAddOption> = (
       osType: HostCollectorOsType | null | undefined,
+      options?: { includeAndroid?: boolean | undefined },
     ): Array<HostAddOption> => {
-      return getHostAddOptions(osType).map(
+      return getHostAddOptions(osType, options).map(
         (option: { key: HostAddOption }): HostAddOption => {
           return option.key;
         },
@@ -759,10 +764,17 @@ describe("the Add Host guide", () => {
     expect(keys(HostCollectorOsType.Linux)).toEqual(["linux"]);
     expect(keys(HostCollectorOsType.Windows)).toEqual(["windows"]);
     expect(keys(HostCollectorOsType.MacOS)).toEqual(["darwin"]);
-    // Unknown, or not one system: the reader picks.
-    expect(keys(null)).toEqual(["linux", "windows", "darwin"]);
-    expect(keys(undefined)).toEqual(["linux", "windows", "darwin"]);
+    // Unknown, or not one system: the reader picks (including Android when adding a host).
+    expect(keys(null)).toEqual(["linux", "windows", "darwin", "android"]);
+    expect(keys(undefined)).toEqual(["linux", "windows", "darwin", "android"]);
     expect(keys(HostCollectorOsType.Any)).toEqual([
+      "linux",
+      "windows",
+      "darwin",
+      "android",
+    ]);
+    // Handing over an existing server's collector omits Android.
+    expect(keys(null, { includeAndroid: false })).toEqual([
       "linux",
       "windows",
       "darwin",
@@ -1026,6 +1038,76 @@ describe("the Add Host guide", () => {
         }).steps,
       ).toHaveLength(1);
     }
+  });
+
+  test("Android guide provides the signed APK download, Esper and EMM managed configurations, and Dashboard locale keys", () => {
+    const guide: ReturnType<typeof getHostAddGuide> = getHostAddGuide({
+      oneuptimeUrl: `${URL}/`,
+      apiKey: KEY,
+      option: "android",
+    });
+
+    expect(guide.keyStep?.hideValues).toBe(true);
+    expect(DASHBOARD_EN[guide.keyStep!.description!]).toBe(
+      guide.keyStep!.description,
+    );
+    expect(guide.steps).toHaveLength(2);
+    expect(guide.steps[0]!.markdown).toContain(ANDROID_AGENT_APK_DOWNLOAD_URL);
+    expect(guide.steps[1]!.note).toBeUndefined();
+
+    const variantLabels: Array<string> = (guide.steps[1]!.variants || []).map(
+      (variant: { label: string }): string => {
+        return variant.label;
+      },
+    );
+    expect(variantLabels).toEqual([
+      "Esper",
+      "Microsoft Intune",
+      "Workspace ONE UEM",
+      "SOTI MobiControl",
+      "Single device (ADB)",
+    ]);
+
+    const esperMarkdown: string = guide.steps[1]!.variants![0]!.markdown;
+    expect(esperMarkdown).toContain(
+      getAndroidManagedConfigJson({
+        oneuptimeUrl: URL,
+        apiKey: KEY,
+        deviceNamePlaceholder: "${esper.deviceName}",
+        deviceSerialPlaceholder: "${esper.serialNumber}",
+      }),
+    );
+    expect(esperMarkdown).not.toContain(`${URL}/"`);
+
+    for (const step of guide.steps) {
+      expect(DASHBOARD_EN[step.title]).toBe(step.title);
+      expect(DASHBOARD_EN[step.description!]).toBe(step.description);
+    }
+    for (const topic of [
+      ...(guide.advanced || []),
+      ...(guide.troubleshooting || []),
+    ]) {
+      expect(DASHBOARD_EN[topic.title]).toBe(topic.title);
+      if (topic.summary) {
+        expect(DASHBOARD_EN[topic.summary]).toBe(topic.summary);
+      }
+    }
+    for (const link of guide.links || []) {
+      expect(DASHBOARD_EN[link.title]).toBe(link.title);
+    }
+    expect(
+      guide.links?.map((l: { url: string }) => {
+        return l.url;
+      }),
+    ).toContain("/docs/telemetry/android-agent");
+
+    const placeholderGuide: ReturnType<typeof getHostAddGuide> =
+      getHostAddGuide({
+        oneuptimeUrl: URL,
+        apiKey: SETUP_GUIDE_API_KEY_PLACEHOLDER,
+        option: "android",
+      });
+    expect(placeholderGuide.steps[1]!.note).toBe(HOST_ADD_PLACEHOLDER_NOTE);
   });
 });
 

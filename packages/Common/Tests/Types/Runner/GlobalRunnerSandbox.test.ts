@@ -94,6 +94,69 @@ describe("parseGlobalRunnerSandboxReport", () => {
   );
 });
 
+describe("a Runner that inherited file descriptors (#15699)", () => {
+  test("its report names them: whole numbers past the standard streams", () => {
+    expect(
+      parseGlobalRunnerSandboxReport(
+        hostInfoOf({
+          user: GlobalRunnerStepUser.OwnUser,
+          network: GlobalRunnerStepNetwork.None,
+          inheritedDescriptors: [142, 145, 2, 1.5, "7"] as never,
+        }),
+      ),
+    ).toEqual({
+      user: GlobalRunnerStepUser.OwnUser,
+      network: GlobalRunnerStepNetwork.None,
+      inheritedDescriptors: [142, 145],
+    });
+    expect(
+      parseGlobalRunnerSandboxReport(
+        hostInfoOf({
+          user: GlobalRunnerStepUser.OwnUser,
+          network: GlobalRunnerStepNetwork.None,
+          inheritedDescriptors: [],
+        }),
+      ),
+    ).toEqual({
+      user: GlobalRunnerStepUser.OwnUser,
+      network: GlobalRunnerStepNetwork.None,
+    });
+  });
+
+  test("runs no step, said before what a step would get", () => {
+    expect(
+      getGlobalRunnerSandboxShortfalls({
+        user: GlobalRunnerStepUser.OwnUser,
+        network: GlobalRunnerStepNetwork.None,
+        inheritedDescriptors: [142],
+      }),
+    ).toEqual([GlobalRunnerSandboxShortfall.InheritedDescriptors]);
+    expect(
+      getGlobalRunnerSandboxShortfalls({
+        user: GlobalRunnerStepUser.RunnerUser,
+        userReason: GlobalRunnerStepUserReason.NoPrivilege,
+        network: GlobalRunnerStepNetwork.None,
+        inheritedDescriptors: [142],
+      }),
+    ).toEqual([
+      GlobalRunnerSandboxShortfall.InheritedDescriptors,
+      GlobalRunnerSandboxShortfall.OwnUserNoPrivilege,
+    ]);
+    expect(
+      getGlobalRunnerSandboxShortfalls({
+        user: GlobalRunnerStepUser.RunnerUser,
+        userReason: GlobalRunnerStepUserReason.NotInstalled,
+        network: GlobalRunnerStepNetwork.Shared,
+        networkReason: GlobalRunnerStepNetworkReason.NotInstalled,
+        inheritedDescriptors: [142],
+      }),
+    ).toEqual([
+      GlobalRunnerSandboxShortfall.InheritedDescriptors,
+      GlobalRunnerSandboxShortfall.NotInstalled,
+    ]);
+  });
+});
+
 describe("getGlobalRunnerSandboxShortfalls", () => {
   test("none for a Runner whose steps get a user of their own and no network", () => {
     expect(

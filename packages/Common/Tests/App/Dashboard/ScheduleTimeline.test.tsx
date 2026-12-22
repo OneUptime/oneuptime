@@ -114,6 +114,50 @@ jest.mock(
   },
 );
 
+let lastOverrideModalProps: Record<string, any> | null = null;
+
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/UserOverrideFormModal",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: Record<string, any>) => {
+        lastOverrideModalProps = props;
+        return (
+          <div
+            data-testid="mock-user-override-modal"
+            data-away-user-id={props["initialAwayUserId"] || ""}
+            data-starts-at={
+              props["initialTimes"]?.startsAt?.toISOString() || ""
+            }
+            data-ends-at={props["initialTimes"]?.endsAt?.toISOString() || ""}
+          >
+            {props["beforeFormElement"]}
+            <button
+              type="button"
+              data-testid="mock-override-save"
+              onClick={() => {
+                props["onSaved"]?.();
+              }}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              data-testid="mock-override-close"
+              onClick={() => {
+                props["onClose"]?.();
+              }}
+            >
+              Close
+            </button>
+          </div>
+        );
+      },
+    };
+  },
+);
+
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
@@ -133,10 +177,13 @@ import TimelineGrid from "../../../../App/FeatureSet/Dashboard/src/Components/On
 import TimelineModel, {
   TimelineData,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/TimelineModel";
+import { getColorPreferences } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerUserColors";
 import ScheduleTimelineLayout, {
   TimelineRange,
   TimelineViewMode,
 } from "../../../Types/OnCallDutyPolicy/ScheduleTimelineLayout";
+import Permission from "../../../Types/Permission";
+import PermissionUtil from "../../../UI/Utils/Permission";
 
 // Thursday. The week on screen is Mon 14 - Sun 20 September 2026 (UTC).
 const NOW: Date = new Date("2026-09-17T12:00:00.000Z");
@@ -951,6 +998,13 @@ describe("highlighting a person", () => {
 
     fireEvent.click(bar);
 
+    const popover: HTMLElement = await screen.findByTestId(
+      "timeline-shift-popover",
+    );
+    fireEvent.click(
+      within(popover).getByTestId("timeline-shift-highlight-button"),
+    );
+
     expect(bar).toHaveAttribute("aria-pressed", "true");
     expect(
       screen.getAllByTestId("timeline-person").find((element: HTMLElement) => {
@@ -959,8 +1013,320 @@ describe("highlighting a person", () => {
     ).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(bar);
+    const secondPopover: HTMLElement = await screen.findByTestId(
+      "timeline-shift-popover",
+    );
+    fireEvent.click(
+      within(secondPopover).getByTestId("timeline-shift-highlight-button"),
+    );
 
     expect(bar).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+/*
+ * Everyone on the timeline in a colour of their own (#13789): the legend's
+ * dot, the bars' edges and avatars agree, nobody shares a colour while one
+ * is free, and a filter never repaints the people it leaves.
+ */
+describe("each person's colour", () => {
+  /*
+   * A colour's red, green and blue as hex, however the browser wrote it: a
+   * bar that runs in from before the window edges in its colour at 60%.
+   */
+  function channels(cssColor: string): string {
+    if (cssColor.startsWith("#")) {
+      return cssColor.toLowerCase();
+    }
+
+    const match: RegExpMatchArray | null = cssColor.match(
+      /rgba?\((\d+),\s*(\d+),\s*(\d+)/,
+    );
+
+    if (!match) {
+      throw new Error(`Not a colour: "${cssColor}"`);
+    }
+
+    return `#${[match[1], match[2], match[3]]
+      .map((channel: string | undefined): string => {
+        return Number(channel).toString(16).padStart(2, "0");
+      })
+      .join("")}`;
+  }
+
+  // A person's legend dot, as the browser reads its colour.
+  function legendColor(userId: string): string {
+    const chip: HTMLElement | undefined = screen
+      .getAllByTestId("timeline-person")
+      .find((element: HTMLElement) => {
+        return element.getAttribute("data-user-id") === userId;
+      });
+
+    if (!chip) {
+      throw new Error(`${userId} is not in the legend`);
+    }
+
+    return channels(
+      (chip.querySelector("span") as HTMLElement).style.backgroundColor,
+    );
+  }
+
+  // The colour down the leading edge of each of a person's bars.
+  function barColors(userId: string): Array<string> {
+    return screen
+      .getAllByTestId("timeline-shift-bar")
+      .filter((bar: HTMLElement) => {
+        return bar.getAttribute("data-user-id") === userId;
+      })
+      .map((bar: HTMLElement) => {
+        return channels(bar.style.borderLeftColor);
+      });
+  }
+
+  // Two ids whose own colour is the same one, the first sorting first.
+  function twoWantingOneColor(): [string, string] {
+    const byColor: Map<number, string> = new Map<number, string>();
+
+    for (let index: number = 10; index < 100; index++) {
+      const userId: string = `u-${index}`;
+      const own: number = getColorPreferences(userId)[0]!;
+      const other: string | undefined = byColor.get(own);
+
+      if (other) {
+        return [other, userId];
+      }
+
+      byColor.set(own, userId);
+    }
+
+    throw new Error("No two ids want one colour.");
+  }
+
+  test("is the same on the legend and on every bar, and nobody shares one", async () => {
+    renderTimeline();
+    await loaded();
+
+    const people: Array<string> = ["u-alice", "u-bob", "u-carol", "u-dan"];
+    const colors: Array<string> = people.map(legendColor);
+
+    expect(new Set<string>(colors).size).toBe(people.length);
+
+    people.forEach((userId: string, index: number) => {
+      const bars: Array<string> = barColors(userId);
+
+      expect(bars.length).toBeGreaterThan(0);
+
+      for (const color of bars) {
+        expect({ userId, color }).toEqual({ userId, color: colors[index] });
+      }
+    });
+  });
+
+  test("a filter never repaints the people it leaves", async () => {
+    const [first, second] = twoWantingOneColor();
+
+    /*
+     * `first` is on call now on Payments; `second` was on SRE primary, which
+     * nobody covers now. Coloured alone, `second` would take the colour
+     * they and `first` both want - so the filter that hides Payments would
+     * repaint them.
+     */
+    answerWith(
+      timeline({
+        schedules: [
+          {
+            ...PAYMENTS,
+            shifts: [
+              {
+                ...PAYMENTS.shifts[0]!,
+                userId: first,
+                userName: "First Person",
+                end: "2026-09-24T09:00:00.000Z",
+              },
+            ],
+          },
+          {
+            ...SRE,
+            shifts: [
+              {
+                ...SRE.shifts[0]!,
+                userId: second,
+                userName: "Second Person",
+              },
+            ],
+          },
+          LEGACY,
+        ],
+      }),
+    );
+
+    renderTimeline();
+    await loaded();
+
+    const before: string = legendColor(second);
+
+    expect(before).not.toBe(legendColor(first));
+
+    fireEvent.click(screen.getByTestId("timeline-summary-uncovered-now"));
+
+    expect(rowIds()).toEqual(["s-sre", "s-sre", "s-legacy"]);
+    expect(
+      screen.getAllByTestId("timeline-person").map((element: HTMLElement) => {
+        return element.getAttribute("data-user-id");
+      }),
+    ).toEqual([second]);
+    expect(legendColor(second)).toBe(before);
+    expect(barColors(second)).toEqual([before, before]);
+  });
+});
+
+describe("actionable shift bars and coverage gap blocks (issue #11994)", () => {
+  test("clicking a shift bar opens a LayeredPopover and pre-fills UserOverrideFormModal on Override this shift, then refreshes on save", async () => {
+    lastOverrideModalProps = null;
+    jest
+      .spyOn(PermissionUtil, "getAllPermissions")
+      .mockReturnValue([Permission.ProjectOwner]);
+    jest.spyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue({
+      globalPermissions: [Permission.ProjectOwner],
+    } as any);
+
+    renderTimeline();
+    await loaded();
+
+    const bobBar: HTMLElement = within(row("s-pay"))
+      .getAllByTestId("timeline-shift-bar")
+      .find((element: HTMLElement) => {
+        return element.getAttribute("data-user-id") === "u-bob";
+      }) as HTMLElement;
+
+    fireEvent.click(bobBar);
+
+    const popover: HTMLElement = await screen.findByTestId(
+      "timeline-shift-popover",
+    );
+    expect(popover).toHaveTextContent("Bob");
+
+    const overrideBtn: HTMLElement = within(popover).getByTestId(
+      "timeline-shift-override-button",
+    );
+    expect(overrideBtn).toHaveTextContent("Override this shift");
+    fireEvent.click(overrideBtn);
+
+    const modal: HTMLElement = await screen.findByTestId(
+      "mock-user-override-modal",
+    );
+    expect(modal).toHaveAttribute("data-away-user-id", "u-bob");
+    expect(modal).toHaveAttribute("data-starts-at", "2026-09-17T09:00:00.000Z");
+    expect(modal).toHaveAttribute("data-ends-at", "2026-09-24T09:00:00.000Z");
+    expect(
+      within(modal).getByTestId("timeline-override-modal-context"),
+    ).toHaveTextContent("Overriding shift on Payments");
+    expect(lastOverrideModalProps?.["initialAwayUserId"]).toBe("u-bob");
+
+    const callsBeforeSave: number = getMock.mock.calls.length;
+    fireEvent.click(within(modal).getByTestId("mock-override-save"));
+
+    await waitFor(() => {
+      expect(getMock.mock.calls.length).toBeGreaterThan(callsBeforeSave);
+    });
+    expect(
+      screen.queryByTestId("mock-user-override-modal"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("clicking an amber coverage gap opens a LayeredPopover and pre-fills UserOverrideFormModal on Fill this coverage gap", async () => {
+    lastOverrideModalProps = null;
+    jest
+      .spyOn(PermissionUtil, "getAllPermissions")
+      .mockReturnValue([Permission.ProjectOwner]);
+    jest.spyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue({
+      globalPermissions: [Permission.ProjectOwner],
+    } as any);
+
+    renderTimeline();
+    await loaded();
+
+    const gapButton: HTMLElement = within(row("s-legacy")).getAllByTestId(
+      "timeline-gap",
+    )[0]!;
+    expect(gapButton.tagName).toBe("BUTTON");
+    expect(gapButton).toHaveAttribute("type", "button");
+
+    fireEvent.click(gapButton);
+
+    const popover: HTMLElement = await screen.findByTestId(
+      "timeline-gap-popover",
+    );
+    expect(popover).toHaveTextContent("No one on call");
+    expect(
+      within(popover).getByTestId("timeline-gap-open-layers"),
+    ).toHaveTextContent("Edit schedule layers");
+
+    const fillBtn: HTMLElement = within(popover).getByTestId(
+      "timeline-gap-fill-button",
+    );
+    expect(fillBtn).toHaveTextContent("Fill this coverage gap");
+    fireEvent.click(fillBtn);
+
+    const modal: HTMLElement = await screen.findByTestId(
+      "mock-user-override-modal",
+    );
+    expect(modal).toHaveAttribute("data-away-user-id", "");
+    expect(modal).toHaveAttribute("data-starts-at", "2026-09-14T00:00:00.000Z");
+    expect(modal).toHaveAttribute("data-ends-at", "2026-09-21T00:00:00.000Z");
+    expect(
+      within(modal).getByTestId("timeline-override-modal-context"),
+    ).toHaveTextContent("Filling coverage gap on Legacy");
+
+    const callsBeforeSave: number = getMock.mock.calls.length;
+    fireEvent.click(within(modal).getByTestId("mock-override-save"));
+
+    await waitFor(() => {
+      expect(getMock.mock.calls.length).toBeGreaterThan(callsBeforeSave);
+    });
+  });
+
+  test("hides override actions in shift and gap popovers when user lacks create override permission", async () => {
+    jest.spyOn(PermissionUtil, "getAllPermissions").mockReturnValue([]);
+    jest.spyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue({
+      globalPermissions: [],
+    } as any);
+
+    renderTimeline();
+    await loaded();
+
+    const bobBar: HTMLElement = within(row("s-pay"))
+      .getAllByTestId("timeline-shift-bar")
+      .find((element: HTMLElement) => {
+        return element.getAttribute("data-user-id") === "u-bob";
+      }) as HTMLElement;
+
+    fireEvent.click(bobBar);
+
+    const shiftPopover: HTMLElement = await screen.findByTestId(
+      "timeline-shift-popover",
+    );
+    expect(
+      within(shiftPopover).queryByTestId("timeline-shift-override-button"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(shiftPopover).getByTestId("timeline-shift-highlight-button"),
+    ).toBeInTheDocument();
+
+    const gapButton: HTMLElement = within(row("s-legacy")).getAllByTestId(
+      "timeline-gap",
+    )[0]!;
+    fireEvent.click(gapButton);
+
+    const gapPopover: HTMLElement = await screen.findByTestId(
+      "timeline-gap-popover",
+    );
+    expect(
+      within(gapPopover).queryByTestId("timeline-gap-fill-button"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(gapPopover).getByTestId("timeline-gap-open-layers"),
+    ).toBeInTheDocument();
   });
 });
 

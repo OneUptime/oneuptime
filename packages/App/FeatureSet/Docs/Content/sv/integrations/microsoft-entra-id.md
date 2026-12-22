@@ -5,7 +5,7 @@ Importera inloggningarna, katalogändringarna och riskidentifieringarna i [Micro
 :::cards
 - [Konfigurera anslutningen](#konfigurera-anslutningen): En appregistrering, dess behörigheter och anslutningens formulär.
 - [Vad som importeras](#vad-som-importeras): Vilka poster, och hur var och en blir en säkerhetshändelse.
-- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar det föregående med 30 minuter.
+- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar det föregående med 10 minuter.
 - [Felsökning](#felsökning): Vad varje fel betyder och vad du ska ändra.
 :::
 
@@ -105,7 +105,7 @@ Samma inloggningar, katalogändringar och riskidentifieringar kan också nå One
 
 - **Poster läses efter när Entra ID registrerade dem**, `activityDateTime` för en ändring, `createdDateTime` för en inloggning och `detectedDateTime` för en riskidentifiering.
 - **Den första avsökningen ser 24 timmar bakåt**, så att en ny anslutning direkt visar sina senaste poster.
-- **Varje senare avsökning börjar 30 minuter före den sparade markören.** Microsoft dokumenterar att båda loggarna kommer minuter för sent, så överlappningen läser en försenad post vid nästa avsökning, och dubbletter tas bort efter post-ID inom projektet.
+- **Varje senare avsökning börjar 10 minuter före den sparade markören.** Microsoft dokumenterar att båda loggarna kommer minuter för sent, så överlappningen läser en försenad post vid nästa avsökning, och dubbletter tas bort efter post-ID inom projektet. En gång i timmen läser en avsökning även de 3 timmarna före markören igen, och dess kontroll **Read late records** visar vad den hittade, så en post som Microsoft gör läsbar upp till 2 timmar för sent läses inom ungefär en timme.
 - **En avsökning läser högst 24 timmar förbi markören.** En anslutning vars markör har hamnat efter kommer ikapp i en serie fönster på 24 timmar.
 - **En klientorganisation utan Microsoft Entra ID P1 eller P2** importerar sina katalogändringar, och varje körnings kontroll **Read sign-ins** varnar för att inloggningarna inte lästes.
 - **En misslyckad körning ändrar ingenting.** Efter ett nätverksfel, eller en felstatus från Graph, förblir markören och fönsterlängden som de var, och nästa avsökning läser samma fönster igen. Det enda undantaget är en begäran som fick tidsgräns: markören stannar, men nästa fönster är hälften så långt, eftersom ett fönster som är för tungt för att besvaras i tid skulle få tidsgräns vid varje försök.

@@ -724,7 +724,7 @@ describe.each([
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
   });
 

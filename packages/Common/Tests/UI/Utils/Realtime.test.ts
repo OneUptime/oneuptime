@@ -1,6 +1,7 @@
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseType from "../../../Types/BaseDatabase/DatabaseType";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import EventName from "../../../Types/Realtime/EventName";
 import ListenToModelEventJSON from "../../../Types/Realtime/ListenToModelEventJSON";
@@ -33,6 +34,53 @@ interface EmittedEvent {
   whileConnected: boolean;
 }
 
+// socket.io's acknowledgement under timeout(): an error, or the server's answer.
+type Answer = (error: Error | null, answer?: unknown) => void;
+
+// A join sent with an acknowledgement, waiting for the test to answer it.
+interface WaitingJoin {
+  event: string;
+  data: unknown;
+  answer: Answer;
+}
+
+/*
+ * The room a join or a leave names, as the server names it from the request
+ * (Server/Utils/Realtime); null for any other event.
+ */
+const roomNamedBy: (event: string, data: unknown) => string | null = (
+  event: string,
+  data: unknown,
+): string | null => {
+  const request: ListenToModelEventJSON = data as ListenToModelEventJSON;
+
+  if (
+    event === EventName.ListenToProjectUsage ||
+    event === EventName.StopListenToProjectUsage
+  ) {
+    return RealtimeUtil.getProjectUsageRoomId(request.tenantId);
+  }
+
+  if (
+    event === EventName.ListenToModalEvent ||
+    event === EventName.StopListenToModelEvent
+  ) {
+    return request.modelId
+      ? RealtimeUtil.getRecordRoomId(
+          request.tenantId,
+          request.modelName,
+          request.modelId,
+        )
+      : RealtimeUtil.getRoomId(
+          request.tenantId,
+          request.modelName,
+          request.eventType,
+        );
+  }
+
+  return null;
+};
+
 /*
  * Just enough of a socket.io-client Socket. Like the real one it only says it
  * is connected once the server has accepted the connection, which the test
@@ -44,6 +92,12 @@ class FakeSocket {
   public connectCalls: number = 0;
   public disconnectCalls: number = 0;
   private listeners: Map<string, Array<Listener>> = new Map();
+  /*
+   * The rooms the server holds this connection in, as the joins and leaves
+   * it was sent say (#12410). The server lets go of them all with the
+   * connection.
+   */
+  private roomsOnServer: Set<string> = new Set();
 
   public on(event: string, listener: Listener): FakeSocket {
     const existing: Array<Listener> = this.listeners.get(event) || [];
@@ -72,12 +126,71 @@ class FakeSocket {
     return this;
   }
 
+  /*
+   * The joins the page asked the server to answer (#12589), oldest first. A
+   * test answers them (answerJoins), or lets the time run out.
+   */
+  public waitingJoins: Array<WaitingJoin> = [];
+
+  /*
+   * socket.io's timeout(ms).emit(event, data, answer): the answer is called
+   * with the server's reply, or with an error once `ms` passes without one.
+   */
+  public timeout(ms: number): {
+    emit: (event: string, data: unknown, answer: Answer) => FakeSocket;
+  } {
+    return {
+      emit: (event: string, data: unknown, answer: Answer): FakeSocket => {
+        let settled: boolean = false;
+        const settle: Answer = (error: Error | null, reply?: unknown): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          answer(error, reply);
+        };
+        const timer: ReturnType<typeof setTimeout> = setTimeout((): void => {
+          settle(new Error("operation has timed out"));
+        }, ms);
+        (timer as { unref?: () => void }).unref?.();
+
+        this.waitingJoins.push({ event: event, data: data, answer: settle });
+        return this.emit(event, data);
+      },
+    };
+  }
+
+  // Test side: the server answers every join waiting, with this outcome.
+  public answerJoins(outcome: string): void {
+    const waiting: Array<WaitingJoin> = this.waitingJoins;
+    this.waitingJoins = [];
+
+    for (const join of waiting) {
+      join.answer(null, { outcome: outcome });
+    }
+  }
+
   public emit(event: string, data: unknown): FakeSocket {
     this.emitted.push({
       event: event,
       data: data,
       whileConnected: this.connected,
     });
+
+    const room: string | null = this.connected
+      ? roomNamedBy(event, data)
+      : null;
+
+    if (
+      room &&
+      (event === EventName.ListenToModalEvent ||
+        event === EventName.ListenToProjectUsage)
+    ) {
+      this.roomsOnServer.add(room);
+    } else if (room) {
+      this.roomsOnServer.delete(room);
+    }
+
     return this;
   }
 
@@ -89,7 +202,27 @@ class FakeSocket {
   public disconnect(): FakeSocket {
     this.disconnectCalls++;
     this.connected = false;
+    this.roomsOnServer.clear();
     return this;
+  }
+
+  // Test side: the rooms the server holds the connection in, by name.
+  public serverRooms(): Array<string> {
+    return Array.from(this.roomsOnServer).sort();
+  }
+
+  // Test side: each leave the page asked for, in order.
+  public leaveRequests(): Array<{ event: string; data: unknown }> {
+    return this.emitted
+      .filter((emitted: EmittedEvent) => {
+        return (
+          emitted.event === EventName.StopListenToModelEvent ||
+          emitted.event === EventName.StopListenToProjectUsage
+        );
+      })
+      .map((emitted: EmittedEvent) => {
+        return { event: emitted.event, data: emitted.data };
+      });
   }
 
   // Test side: the server accepted a (re)connection.
@@ -126,12 +259,15 @@ class FakeSocket {
 
 let mockSocket: FakeSocket = new FakeSocket();
 let mockSocketsCreated: number = 0;
+// What each socket was opened with: its URL, then its options.
+let mockSocketArguments: Array<Array<unknown>> = [];
 
 jest.mock("socket.io-client", () => {
   return {
     __esModule: true,
-    default: (): FakeSocket => {
+    default: (...args: Array<unknown>): FakeSocket => {
       mockSocketsCreated++;
+      mockSocketArguments.push(args);
       return mockSocket;
     },
   };
@@ -198,18 +334,28 @@ const OTHER_TENANT_ID: ObjectID = new ObjectID(
 const MODEL_ID: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 /*
- * Realtime only reads a model type's class name, so a named class stands in
- * for the real (and heavy) models.
+ * Realtime only reads a model type's table name, the name the server knows
+ * it by, so a class with a table name stands in for the real (and heavy)
+ * models. Each class is named as a minified build leaves it, "e": a read of
+ * a class's own name would ask for, and listen in, the wrong room (#12419).
  */
-const Incident: { new (): BaseModel } = class Incident {} as unknown as {
-  new (): BaseModel;
+type StandInFunction = <Model>(tableName: string) => { new (): Model };
+
+const standIn: StandInFunction = <Model>(
+  tableName: string,
+): { new (): Model } => {
+  const modelType: { new (): { tableName: string } } = class {
+    public tableName: string = tableName;
+  };
+
+  Object.defineProperty(modelType, "name", { value: "e" });
+
+  return modelType as unknown as { new (): Model };
 };
-const Alert: { new (): BaseModel } = class Alert {} as unknown as {
-  new (): BaseModel;
-};
-const Log: { new (): AnalyticsBaseModel } = class Log {} as unknown as {
-  new (): AnalyticsBaseModel;
-};
+
+const Incident: { new (): BaseModel } = standIn<BaseModel>("Incident");
+const Alert: { new (): BaseModel } = standIn<BaseModel>("Alert");
+const Log: { new (): AnalyticsBaseModel } = standIn<AnalyticsBaseModel>("Log");
 
 type RequestForFunction = (
   modelName: string,
@@ -240,6 +386,7 @@ describe("Realtime (UI) subscriptions", () => {
     jest.resetModules();
     mockSocket = new FakeSocket();
     mockSocketsCreated = 0;
+    mockSocketArguments = [];
 
     const loaded: LoadedModules = await loadModules();
     Realtime = loaded.Realtime;
@@ -322,6 +469,243 @@ describe("Realtime (UI) subscriptions", () => {
       expect(() => {
         stop();
       }).not.toThrow();
+    });
+
+    test("a model is asked for and heard by its table's name, which the server names its rooms by, not by its class's (#12419)", () => {
+      // The class is Log; its table, and so its rooms, LogItemV3.
+      const LogItemV3: { new (): AnalyticsBaseModel } =
+        standIn<AnalyticsBaseModel>("LogItemV3");
+      Object.defineProperty(LogItemV3, "name", { value: "Log" });
+
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      Realtime.listenToAnalyticsModelEvent(
+        {
+          modelType: LogItemV3,
+          eventType: ModelEventType.Create,
+          tenantId: TENANT_ID,
+        },
+        () => {},
+      );
+
+      expect(mockSocket.listenRequests()).toEqual([
+        requestFor(
+          "LogItemV3",
+          ModelEventType.Create,
+          TENANT_ID,
+          DatabaseType.AnalyticsDatabase,
+        ),
+      ]);
+      expect(
+        mockSocket.listenerCount(
+          RealtimeUtil.getRoomId(TENANT_ID, "LogItemV3", ModelEventType.Create),
+        ),
+      ).toBe(1);
+      expect(
+        mockSocket.listenerCount(
+          RealtimeUtil.getRoomId(TENANT_ID, "Log", ModelEventType.Create),
+        ),
+      ).toBe(0);
+    });
+  });
+
+  /*
+   * Every listener used to send a join, even when the socket was in the room
+   * already, and each join cost the server a full decision of who may hear
+   * it. The server now answers a join with its outcome when asked, and the
+   * page asks for a room once while that answer is Joined (#12589).
+   */
+  describe("asking the server for a room once, however many parts listen there (#12589)", () => {
+    const listen: (tenantId?: ObjectID) => () => void = (
+      tenantId: ObjectID = TENANT_ID,
+    ): (() => void) => {
+      return Realtime.listenToModelEvent(
+        {
+          modelType: Incident,
+          eventType: ModelEventType.Create,
+          tenantId: tenantId,
+        },
+        () => {},
+      );
+    };
+
+    const connected: () => void = (): void => {
+      Realtime.init();
+      mockSocket.acceptConnection();
+    };
+
+    test("two listeners to one room ask once, and once it is answered Joined, a third asks nothing", () => {
+      connected();
+      const received: Array<string> = [];
+      Realtime.listenToModelEvent(
+        {
+          modelType: Incident,
+          eventType: ModelEventType.Create,
+          tenantId: TENANT_ID,
+        },
+        (modelId: ObjectID) => {
+          received.push(modelId.toString());
+        },
+      );
+      listen();
+
+      expect(mockSocket.listenRequests()).toEqual([
+        requestFor("Incident", ModelEventType.Create),
+      ]);
+
+      mockSocket.answerJoins("Joined");
+      listen();
+
+      expect(mockSocket.listenRequests()).toEqual([
+        requestFor("Incident", ModelEventType.Create),
+      ]);
+
+      // Each listener still hears the room.
+      mockSocket.deliver(
+        RealtimeUtil.getRoomId(TENANT_ID, "Incident", ModelEventType.Create),
+        { modelId: MODEL_ID },
+      );
+      expect(received).toEqual([MODEL_ID]);
+      expect(
+        mockSocket.listenerCount(
+          RealtimeUtil.getRoomId(TENANT_ID, "Incident", ModelEventType.Create),
+        ),
+      ).toBe(3);
+    });
+
+    test.each([
+      "NotAuthorized",
+      "Failed",
+      "SsoRequired",
+      "AuthenticationRequired",
+      "InvalidRequest",
+    ])(
+      "a join answered %s is asked for again by the next listener",
+      (outcome: string) => {
+        connected();
+        listen();
+        mockSocket.answerJoins(outcome);
+        listen();
+
+        expect(mockSocket.listenRequests()).toEqual([
+          requestFor("Incident", ModelEventType.Create),
+          requestFor("Incident", ModelEventType.Create),
+        ]);
+      },
+    );
+
+    test("a server that answers nothing (an older release): once JOIN_ANSWER_TIMEOUT_IN_MS passes, the next listener asks again", () => {
+      jest.useFakeTimers();
+      connected();
+      listen();
+      listen();
+
+      expect(mockSocket.listenRequests().length).toBe(1);
+
+      jest.advanceTimersByTime(Realtime.JOIN_ANSWER_TIMEOUT_IN_MS);
+      listen();
+
+      expect(mockSocket.listenRequests().length).toBe(2);
+    });
+
+    test("a reconnect asks for every room again, once, and an answer from the connection before says nothing about the new one", () => {
+      connected();
+      listen();
+      listen();
+      const joinOfTheOldConnection: WaitingJoin = mockSocket.waitingJoins[0]!;
+      mockSocket.clearEmitted();
+
+      mockSocket.disconnect();
+      mockSocket.acceptConnection();
+
+      expect(mockSocket.listenRequests()).toEqual([
+        requestFor("Incident", ModelEventType.Create),
+      ]);
+
+      // Joined, but on the old connection: the new one's join still decides.
+      joinOfTheOldConnection.answer(null, { outcome: "Joined" });
+      mockSocket.answerJoins("Failed");
+      listen();
+
+      expect(mockSocket.listenRequests().length).toBe(2);
+    });
+
+    test("a room left is asked for again by its next listener", () => {
+      jest.useFakeTimers();
+      connected();
+      const stop: () => void = listen();
+      mockSocket.answerJoins("Joined");
+
+      stop();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS);
+      expect(mockSocket.leaveRequests().length).toBe(1);
+
+      listen();
+
+      expect(mockSocket.listenRequests().length).toBe(2);
+    });
+
+    test("the server says the socket left a project's rooms: their next listener asks again, and another project's does not", () => {
+      connected();
+      listen(TENANT_ID);
+      listen(OTHER_TENANT_ID);
+      mockSocket.answerJoins("Joined");
+      mockSocket.clearEmitted();
+
+      mockSocket.deliver(EventName.ProjectRoomsLeft, {
+        tenantId: TENANT_ID.toString().toUpperCase(),
+      });
+      listen(TENANT_ID);
+      listen(OTHER_TENANT_ID);
+
+      expect(mockSocket.listenRequests()).toEqual([
+        requestFor("Incident", ModelEventType.Create, TENANT_ID),
+      ]);
+    });
+
+    test("a project that requires an SSO sign-in: its rooms are asked for again", () => {
+      connected();
+      listen(TENANT_ID);
+      mockSocket.answerJoins("Joined");
+      mockSocket.clearEmitted();
+
+      mockSocket.deliver(EventName.SsoAuthorizationRequired, {
+        tenantId: TENANT_ID.toString(),
+      });
+      listen(TENANT_ID);
+
+      expect(mockSocket.listenRequests()).toEqual([
+        requestFor("Incident", ModelEventType.Create, TENANT_ID),
+      ]);
+    });
+
+    test("an ended session (the socket left every room): every room is asked for again", () => {
+      connected();
+      listen(TENANT_ID);
+      mockSocket.answerJoins("Joined");
+      mockSocket.clearEmitted();
+
+      mockSocket.deliver(EventName.AuthenticationRequired, {});
+      listen(TENANT_ID);
+
+      expect(mockSocket.listenRequests()).toEqual([
+        requestFor("Incident", ModelEventType.Create, TENANT_ID),
+      ]);
+    });
+
+    test("a project's usage room is asked for once too", () => {
+      connected();
+      Realtime.listenToProjectUsage(TENANT_ID, () => {});
+      Realtime.listenToProjectUsage(TENANT_ID, () => {});
+      mockSocket.answerJoins("Joined");
+      Realtime.listenToProjectUsage(TENANT_ID, () => {});
+
+      expect(
+        mockSocket.emitted.filter((emitted: EmittedEvent): boolean => {
+          return emitted.event === EventName.ListenToProjectUsage;
+        }).length,
+      ).toBe(1);
     });
   });
 
@@ -732,6 +1116,366 @@ describe("Realtime (UI) subscriptions", () => {
           RealtimeUtil.getRoomId(TENANT_ID, "Log", ModelEventType.Create),
         ),
       ).toBe(0);
+    });
+  });
+
+  /*
+   * #12410: once nothing on the page listens in a room, the server is asked
+   * to leave it - ROOM_LEAVE_DELAY_IN_MS later, so a page that goes and
+   * comes back keeps it. Before, the socket stayed in every room it had
+   * joined until the connection was replaced (the session's renewal, every
+   * 15 minutes), and each event of those rooms asked the server who may
+   * read it for this page's person too.
+   */
+  describe("leaving a room nothing listens in (#12410)", () => {
+    const INCIDENTS_CREATED: string = RealtimeUtil.getRoomId(
+      TENANT_ID,
+      "Incident",
+      ModelEventType.Create,
+    );
+
+    type ListenFunction = (
+      modelType?: { new (): BaseModel },
+      eventType?: ModelEventType,
+      modelId?: ObjectID,
+    ) => () => void;
+
+    const listen: ListenFunction = (
+      modelType: { new (): BaseModel } = Incident,
+      eventType: ModelEventType = ModelEventType.Create,
+      modelId?: ObjectID,
+    ): (() => void) => {
+      return Realtime.listenToModelEvent(
+        {
+          modelType: modelType,
+          eventType: eventType,
+          tenantId: TENANT_ID,
+          ...(modelId ? { modelId: modelId } : {}),
+        },
+        () => {},
+      );
+    };
+
+    const eventsSent: () => Array<string> = (): Array<string> => {
+      return mockSocket.emitted.map((emitted: EmittedEvent) => {
+        return emitted.event;
+      });
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    test("two listeners to one room: it is left once, ROOM_LEAVE_DELAY_IN_MS after the last of them stopped", () => {
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      const first: () => void = listen();
+      const second: () => void = listen();
+
+      expect(mockSocket.serverRooms()).toEqual([INCIDENTS_CREATED]);
+
+      first();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS * 3);
+
+      // The other listener still holds it.
+      expect(mockSocket.leaveRequests()).toEqual([]);
+      expect(mockSocket.serverRooms()).toEqual([INCIDENTS_CREATED]);
+
+      second();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS - 1);
+
+      expect(mockSocket.leaveRequests()).toEqual([]);
+
+      jest.advanceTimersByTime(1);
+
+      expect(mockSocket.leaveRequests()).toEqual([
+        {
+          event: EventName.StopListenToModelEvent,
+          data: requestFor("Incident", ModelEventType.Create),
+        },
+      ]);
+      expect(mockSocket.serverRooms()).toEqual([]);
+
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS * 10);
+
+      expect(mockSocket.leaveRequests()).toHaveLength(1);
+    });
+
+    test("a page that comes back within the delay keeps its room: nothing is left, and its own delay counts from when it stops", () => {
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      // A route change between pages of the same list, a component mounted twice.
+      const stop: () => void = listen();
+
+      stop();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS - 1);
+
+      const again: () => void = listen();
+
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS * 3);
+
+      expect(mockSocket.leaveRequests()).toEqual([]);
+      expect(mockSocket.serverRooms()).toEqual([INCIDENTS_CREATED]);
+
+      again();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS);
+
+      expect(mockSocket.leaveRequests()).toHaveLength(1);
+      expect(mockSocket.serverRooms()).toEqual([]);
+    });
+
+    test("a listener stopped twice asks for one leave", () => {
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      const stop: () => void = listen();
+
+      stop();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS / 2);
+      stop();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS * 3);
+
+      expect(mockSocket.leaveRequests()).toHaveLength(1);
+    });
+
+    test("each room is left as it was joined: a record's own, an analytics model's, a project's usage room", () => {
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      const record: ObjectID = new ObjectID(MODEL_ID);
+      const stops: Array<() => void> = [
+        listen(Incident, ModelEventType.Update, record),
+        Realtime.listenToAnalyticsModelEvent(
+          {
+            modelType: Log,
+            eventType: ModelEventType.Create,
+            tenantId: TENANT_ID,
+          },
+          () => {},
+        ),
+        Realtime.listenToProjectUsage(TENANT_ID, () => {}),
+      ];
+
+      expect(mockSocket.serverRooms()).toEqual(
+        [
+          RealtimeUtil.getRecordRoomId(TENANT_ID, "Incident", record),
+          RealtimeUtil.getRoomId(TENANT_ID, "Log", ModelEventType.Create),
+          RealtimeUtil.getProjectUsageRoomId(TENANT_ID),
+        ].sort(),
+      );
+
+      for (const stop of stops) {
+        stop();
+      }
+
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS);
+
+      expect(mockSocket.leaveRequests()).toEqual([
+        {
+          event: EventName.StopListenToModelEvent,
+          data: {
+            ...requestFor("Incident", ModelEventType.Update),
+            modelId: MODEL_ID,
+          },
+        },
+        {
+          event: EventName.StopListenToModelEvent,
+          data: requestFor(
+            "Log",
+            ModelEventType.Create,
+            TENANT_ID,
+            DatabaseType.AnalyticsDatabase,
+          ),
+        },
+        {
+          event: EventName.StopListenToProjectUsage,
+          data: { tenantId: TENANT_ID.toString() },
+        },
+      ]);
+      expect(mockSocket.serverRooms()).toEqual([]);
+    });
+
+    test("a room listened to again after it was left is joined again, after the leave", () => {
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      const stop: () => void = listen();
+
+      stop();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS);
+      listen();
+
+      expect(eventsSent()).toEqual([
+        EventName.ListenToModalEvent,
+        EventName.StopListenToModelEvent,
+        EventName.ListenToModalEvent,
+      ]);
+      expect(mockSocket.serverRooms()).toEqual([INCIDENTS_CREATED]);
+    });
+
+    test("a reconnect within the delay: the new connection is in no room, so nothing is left, and the room is not joined again", () => {
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      const stop: () => void = listen();
+
+      stop();
+      mockSocket.disconnect();
+      mockSocket.acceptConnection();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS * 3);
+
+      expect(eventsSent()).toEqual([EventName.ListenToModalEvent]);
+      expect(mockSocket.serverRooms()).toEqual([]);
+    });
+
+    test("disconnected when the delay runs out: nothing is sent, then or once it reconnects", () => {
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      const stop: () => void = listen();
+
+      stop();
+      mockSocket.disconnect();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS);
+
+      // socket.io would have kept it, and sent it once connected again.
+      expect(
+        mockSocket.emitted.filter((emitted: EmittedEvent) => {
+          return !emitted.whileConnected;
+        }),
+      ).toEqual([]);
+
+      mockSocket.acceptConnection();
+
+      expect(eventsSent()).toEqual([EventName.ListenToModalEvent]);
+      expect(mockSocket.serverRooms()).toEqual([]);
+    });
+
+    test("a listener that stops before the socket ever connects: nothing is sent for it at all", () => {
+      const stop: () => void = listen();
+
+      stop();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS);
+      mockSocket.acceptConnection();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS);
+
+      expect(mockSocket.emitted).toEqual([]);
+    });
+
+    /*
+     * The tab of someone at work: the header listens for as long as it is
+     * open, and each page they go to listens to a live list - its model's
+     * creates, updates and deletes (ModelTable/UseLiveRows) - and to one
+     * record. Before #12410 its socket ended in every room it had joined.
+     */
+    test("fifty pages in one tab: the socket is in the rooms of the page on screen and the header's - and, for ROOM_LEAVE_DELAY_IN_MS, the page before's - never more", () => {
+      Realtime.init();
+      mockSocket.acceptConnection();
+
+      Realtime.listenToProjectUsage(TENANT_ID, () => {});
+      listen(Incident, ModelEventType.Create);
+
+      const headerRooms: Array<string> = mockSocket.serverRooms();
+
+      expect(headerRooms).toHaveLength(2);
+
+      interface OpenPage {
+        rooms: Array<string>;
+        close: () => void;
+      }
+
+      const openPage: (index: number) => OpenPage = (
+        index: number,
+      ): OpenPage => {
+        const modelType: { new (): BaseModel } =
+          index % 2 === 0 ? Incident : Alert;
+        const record: ObjectID = new ObjectID(
+          `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        );
+        const stops: Array<() => void> = [
+          listen(modelType, ModelEventType.Create),
+          listen(modelType, ModelEventType.Update),
+          listen(modelType, ModelEventType.Delete),
+          listen(modelType, ModelEventType.Update, record),
+        ];
+
+        return {
+          rooms: [
+            ...[
+              ModelEventType.Create,
+              ModelEventType.Update,
+              ModelEventType.Delete,
+            ].map((eventType: ModelEventType): string => {
+              return RealtimeUtil.getRoomId(
+                TENANT_ID,
+                new modelType().tableName as string,
+                eventType,
+              );
+            }),
+            RealtimeUtil.getRecordRoomId(
+              TENANT_ID,
+              new modelType().tableName as string,
+              record,
+            ),
+          ],
+          close: (): void => {
+            for (const stop of stops) {
+              stop();
+            }
+          },
+        };
+      };
+
+      const onScreen: (page: OpenPage) => Array<string> = (
+        page: OpenPage,
+      ): Array<string> => {
+        return Array.from(new Set([...headerRooms, ...page.rooms])).sort();
+      };
+
+      let page: OpenPage = openPage(0);
+      let mostRooms: number = mockSocket.serverRooms().length;
+
+      for (let index: number = 1; index < 50; index++) {
+        // A minute on the page, then on to the next.
+        jest.advanceTimersByTime(60 * 1000);
+
+        expect(mockSocket.serverRooms()).toEqual(onScreen(page));
+
+        page.close();
+        page = openPage(index);
+        mostRooms = Math.max(mostRooms, mockSocket.serverRooms().length);
+      }
+
+      jest.advanceTimersByTime(60 * 1000);
+
+      expect(mockSocket.serverRooms()).toEqual(onScreen(page));
+      expect(mostRooms).toBeLessThanOrEqual(headerRooms.length + 2 * 4);
+
+      /*
+       * What it used to end in: every room it joined - the header's, both
+       * models' three, and fifty records'.
+       */
+      const joined: Set<string | null> = new Set(
+        mockSocket.emitted
+          .filter((emitted: EmittedEvent) => {
+            return (
+              emitted.event === EventName.ListenToModalEvent ||
+              emitted.event === EventName.ListenToProjectUsage
+            );
+          })
+          .map((emitted: EmittedEvent) => {
+            return roomNamedBy(emitted.event, emitted.data);
+          }),
+      );
+
+      expect(joined.size).toBe(1 + 2 * 3 + 50);
+
+      page.close();
+      jest.advanceTimersByTime(Realtime.ROOM_LEAVE_DELAY_IN_MS);
+
+      expect(mockSocket.serverRooms()).toEqual(headerRooms);
     });
   });
 
@@ -1566,6 +2310,54 @@ describe("Realtime (UI) subscriptions", () => {
       );
 
       expect(getOpenLiveConnection()).toBe(Realtime);
+    });
+  });
+
+  /*
+   * How the connection opens (#12173): straight over a WebSocket - one
+   * request, after which the connection stays with the App server that
+   * answered it - and over long-polling, tried at once, only where a
+   * WebSocket cannot open. RealtimeConnectionAcrossAppServers.test.ts opens
+   * real connections with these options across three App servers.
+   */
+  describe("how the connection opens (#12173)", () => {
+    const OPENS_WITH: JSONObject = {
+      path: "/realtime/socket",
+      transports: ["websocket", "polling"],
+      tryAllTransports: true,
+    };
+
+    test("on the realtime route, a WebSocket first, long-polling only when a WebSocket cannot open", () => {
+      Realtime.init();
+
+      expect(mockSocketArguments).toHaveLength(1);
+      expect(mockSocketArguments[0]![1]).toEqual(OPENS_WITH);
+    });
+
+    test("a subscription that opens the connection opens it the same way", () => {
+      Realtime.listenToModelEvent(
+        {
+          modelType: Incident,
+          eventType: ModelEventType.Create,
+          tenantId: TENANT_ID,
+        },
+        () => {},
+      );
+
+      expect(mockSocketArguments).toHaveLength(1);
+      expect(mockSocketArguments[0]![1]).toEqual(OPENS_WITH);
+    });
+
+    test("each connection gets options of its own, as socket.io writes into those it is given", async () => {
+      const { getRealtimeConnectionOptions } = await import(
+        "../../../UI/Utils/RealtimeConnectionOptions"
+      );
+
+      const first: JSONObject = getRealtimeConnectionOptions() as JSONObject;
+      first["path"] = "/socket.io";
+      (first["transports"] as Array<string>).push("webtransport");
+
+      expect(getRealtimeConnectionOptions()).toEqual(OPENS_WITH);
     });
   });
 });

@@ -1030,7 +1030,7 @@ describe("the tiers table", () => {
 
     expect(mockTableProps!.cardProps!.title).toBe("Error Budget Policy");
     expect(mockTableProps!.cardProps!.description).toBe(
-      `What the team agreed to do as this SLO's error budget runs down. The SLO stays in the deepest tier its budget reached until the budget is ${SLO_AT_RISK_RECOVERY_MARGIN_PERCENTAGE} points above its threshold (${SLO_BUDGET_EXHAUSTED_RECOVERY_PERCENTAGE}% for a 0% tier).`,
+      `Release governance and deployment freezes as error budget runs down (use Burn Rate Rules for paging). Stays in the deepest tier until budget recovers ${SLO_AT_RISK_RECOVERY_MARGIN_PERCENTAGE} points (${SLO_BUDGET_EXHAUSTED_RECOVERY_PERCENTAGE}% for 0%).`,
     );
     expect(mockTableProps!.documentationLink!.toString()).toBe(
       "/docs/slo/error-budget-policy",

@@ -12,11 +12,14 @@ import {
   isWeeklyInterval,
 } from "./LayerRotationUtil";
 import { cloneScheduleLayer } from "./LayersDraft";
+import LayerHolidaysField from "../HolidayCalendar/LayerHolidaysField";
+import { HolidayCalendarChoice } from "../HolidayCalendar/UseHolidayCalendars";
 import RestrictionTimesFieldElement, {
   getDayOfWeekMenuOptions,
   getShownTimezone,
 } from "./RestrictionTimesFieldElement";
 import OneUptimeDate from "Common/Types/Date";
+import ObjectID from "Common/Types/ObjectID";
 import DayOfWeek from "Common/Types/Day/DayOfWeek";
 import Recurring from "Common/Types/Events/Recurring";
 import { JSONObject } from "Common/Types/JSON";
@@ -74,6 +77,11 @@ export interface ComponentProps {
   focusesNameOnOpen?: boolean | undefined;
   disabled?: boolean | undefined;
   validationErrors?: LayerConfigValidationErrors | undefined;
+  /*
+   * The project's holiday calendars, for the layer's Holidays menu (#12639);
+   * null while they are read. Left out, the menu is not shown.
+   */
+  holidayCalendars?: Array<HolidayCalendarChoice> | null | undefined;
 }
 
 /*
@@ -181,7 +189,7 @@ export const validateLayerConfig: (
         restrictionStart.getSeconds() === restrictionEnd.getSeconds()
       ) {
         errors.restrictionTimes = translator.translateTemplate(
-          "From and To cannot be the same time. Choose a longer window, or No Restrictions to be on call around the clock.",
+          "From and To cannot be the same time. Choose a longer window, or 24/7 to be on call around the clock.",
         );
       }
     }
@@ -193,7 +201,7 @@ export const validateLayerConfig: (
         parsed.weeklyRestrictionTimes.length === 0)
     ) {
       errors.restrictionTimes = translator.translateTemplate(
-        "Select at least one day or active window, or choose No Restrictions to be on call around the clock.",
+        "Select at least one day or active window, or choose 24/7 to be on call around the clock.",
       );
     }
   }
@@ -566,22 +574,36 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
           </p>
         </div>
 
-        <div>
-          <FieldLabelElement title="Restrictions" required={true} />
-          <div className="mt-1.5">
-            <RestrictionTimesFieldElement
-              value={layer.restrictionTimes}
-              timezone={props.timezone}
-              marksWindowsToCheck={true}
-              error={inlineErrors.restrictionTimes}
-              onChange={(value: RestrictionTimes) => {
-                emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
-                  draft.restrictionTimes = value;
-                });
-              }}
-            />
-          </div>
-        </div>
+        {/*
+         * One choice under the section's own words: 24/7, a preset, or
+         * Custom (#13777). A "Restrictions" label over it named, in the
+         * engine's word, what the heading already says.
+         */}
+        <RestrictionTimesFieldElement
+          value={layer.restrictionTimes}
+          timezone={props.timezone}
+          marksWindowsToCheck={true}
+          error={inlineErrors.restrictionTimes}
+          onChange={(value: RestrictionTimes) => {
+            emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+              draft.restrictionTimes = value;
+            });
+          }}
+        />
+
+        {props.holidayCalendars !== undefined && (
+          <LayerHolidaysField
+            calendars={props.holidayCalendars}
+            value={layer.holidayCalendarId}
+            disabled={props.disabled}
+            onChange={(holidayCalendarId: ObjectID | null) => {
+              emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                draft.holidayCalendarId = (holidayCalendarId ||
+                  undefined) as ObjectID;
+              });
+            }}
+          />
+        )}
       </div>
 
       {/* Folded More fields: Description & Effective from */}

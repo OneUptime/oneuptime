@@ -14,7 +14,7 @@ import {
   ServiceMonitorDefaultMissing,
   ServiceMonitorDefaults,
   pickServiceMonitorDefaults,
-} from "Common/Utils/GuidedSetup/ServiceMonitorRecords";
+} from "Common/Utils/GuidedSetup/ServiceMonitorDefaults";
 
 /*
  * Why a member whose role may not create monitors cannot add the
@@ -63,10 +63,10 @@ const MISSING_DEFAULT_MESSAGES: Readonly<
     "This project has no offline monitor status. Add one under Monitors → Settings → Monitor Status.",
   ),
   [ServiceMonitorDefaultMissing.IncidentSeverity]: translationKey(
-    "This project has no incident severity. Add one under Incidents → Settings → Incident Severity.",
+    "This project has no incident severity. Add one under Incidents → Settings → States & Severities.",
   ),
   [ServiceMonitorDefaultMissing.AlertSeverity]: translationKey(
-    "This project has no alert severity. Add one under Alerts → Settings → Alert Severity.",
+    "This project has no alert severity. Add one under Alerts → Settings → States & Severities.",
   ),
 };
 

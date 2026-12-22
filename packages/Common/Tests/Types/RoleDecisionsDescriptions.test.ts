@@ -5,10 +5,10 @@ import WorkflowVariable from "../../Models/DatabaseModels/WorkflowVariable";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import Dictionary from "../../Types/Dictionary";
 import { ALWAYS_SELECTABLE_COLUMNS } from "../../Types/HeldPermissions";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../Types/PermissionDescriptions";
 import { WORKFLOW_RUN_PERMISSIONS } from "../../Types/Workflow/WorkflowRunPermissions";
 import { PROJECT_NOTIFICATION_CHANNEL_COLUMN_BY_CHANNEL } from "../../Utils/Project/NotificationChannels";
 import { PROJECT_BILLING_CONTACT_COLUMNS } from "../../Utils/Project/ProjectBilling";
@@ -24,9 +24,9 @@ import { describe, expect, test } from "@jest/globals";
  */
 
 function describeRole(permission: Permission): string {
-  const props: PermissionProps | undefined =
-    PermissionHelper.getAllPermissionProps().find(
-      (candidate: PermissionProps): boolean => {
+  const props: DescribedPermissionProps | undefined =
+    PermissionDescriptions.getAllPermissionProps().find(
+      (candidate: DescribedPermissionProps): boolean => {
         return candidate.permission === permission;
       },
     );

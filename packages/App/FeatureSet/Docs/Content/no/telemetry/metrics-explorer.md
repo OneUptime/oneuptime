@@ -109,7 +109,7 @@ Dra over et diagram for å zoome inn på et øyeblikk, og dobbeltklikk for å zo
 ## Bruk det du har vist i diagrammet
 
 - **Handlinger → Opprett monitor fra denne visningen** åpner en ny målingsmonitor der disse spørringene og formlene allerede er fylt inn. Se [Målingsmonitor](/docs/monitor/metrics-monitor).
-- **Handlinger → Add to dashboard** legger diagrammet til et dashbord du velger. Du trenger tillatelse til å redigere det dashbordet.
+- **Handlinger → Legg til i dashbord** legger diagrammet til et dashbord du velger. Du trenger tillatelse til å redigere det dashbordet.
 - **Kopier lenke** kopierer en lenke til nøyaktig denne visningen: spørringer, formler og tidsintervall.
 - **Lagrede visninger** tar vare på visningen under et navn for alle i prosjektet. **Leser** har egne lagrede visninger for søket og filtrene sine. Lagrede visninger fungerer som i [Loggutforsker](/docs/telemetry/logs-explorer#lagre-en-visning).
 
@@ -119,7 +119,7 @@ Fanen **Innsikt** teller målingene i et tidsintervall: **Aktive målinger**, **
 
 ## Forbedre målinger og legg til de som mangler med KI
 
-Hver time går OneUptime gjennom målingene tjenestene dine sendte i siste time etter dem som registrerer for mange verdier, histogrammer der bøttene ikke passer, og travle tjenester som ikke sender noen målinger for forespørslene sine. Det den finner, registrerer den som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom målingene tjenestene dine sendte i siste time etter dem som registrerer for mange verdier, histogrammer der bøttene ikke passer, og travle tjenester som ikke sender noen målinger for forespørslene sine. Det den finner, registrerer den som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 OneUptime leser nøye de 10 målingene tjenestene dine sendte flest datapunkter for i timen, hver med minst 1 000 av dem, og registrerer fire typer funn:
 
@@ -134,13 +134,13 @@ Et funn lagrer aldri verdiene til et attributt: bare attributtets navn, hvor man
 
 ### Slå det på
 
-**Målinger → KI → Innstillinger** har bryteren **Forbedre målinger og legg til de som mangler**, som er på for nye prosjekter. Når **Aktiver AI** er av, blir problemer i målingene dine fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
+**Målinger → KI → Innstillinger** har to brytere: **Finn målingsproblemer og manglende målinger**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Forbedre målinger og legg til de som mangler med pull-forespørsler**, av til du slår den på. Når **Aktiver AI** er av, blir problemer i målingene dine fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
 OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI hvert problem den finner i målingene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI hvert problem i målingene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |
@@ -153,7 +153,7 @@ Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandø
 ### Se hva den gjorde
 
 - **Målinger → KI → Innsikt** viser hva OneUptime fant, hvert funn med bevisene og **Åpne i Målinger**, som åpner målingen for tjenesten fra timen det ble funnet i. En tjeneste uten målinger, eller uten målinger for forespørslene sine, tilbyr i stedet **Åpne i Spor**: spansene målingene ville målt.
-- **Målinger → KI → Logger** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver og hva hver undersøkelse fant. En pull-forespørsel sier hvordan oppgaven i Code står nå: en retting som ble bedt om på nytt med Prøv igjen etter at den mislyktes, står ikke lenger som mislykket og viser hvilken pull-forespørsel den åpnet.
+- **Målinger → KI → Aktivitet** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver og hva hver undersøkelse fant. En pull-forespørsel sier hvordan oppgaven i Code står nå: en retting som ble bedt om på nytt med Prøv igjen etter at den mislyktes, står ikke lenger som mislykket og viser hvilken pull-forespørsel den åpnet.
 - I Kode sier oppgaven at OneUptime startet den, med en lenke til funnet, og pull-forespørselen sier hvorfor den ble åpnet.
 
 ### Registrer forespørselsmålinger uten å endre kode

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en" id="home">
+
+<meta http-equiv="content-type" content="text/html;charset=utf-8" />
+
+<head>
+  <title>{{ seo.title }}</title>
+  <meta name="description" content="{{ seo.description }}">
+  {{ include_partial("head.html.j2", {"enableGoogleTagManager": ((enableGoogleTagManager) if ((enableGoogleTagManager is defined and enableGoogleTagManager is not none)) else (false))}) | safe }}  {{ include_partial("Partials/tailwind-stylesheet.html.j2", {}) | safe }}</head>
+
+<body>
+  {{ include_partial("nav.html.j2", {}) | safe }}
+  <main id="main-content">
+    <!-- Hero Section -->
+    <div class="relative isolate overflow-hidden bg-white" id="data-observability-hero-section">
+      <div class="absolute inset-x-0 top-0 -z-10 h-[40rem] bg-[radial-gradient(55%_60%_at_50%_0%,rgba(8,145,178,0.09),transparent_70%)]" aria-hidden="true"></div>
+
+      <div class="pb-8 pt-20 sm:pt-28 lg:pt-32">
+        <div class="mx-auto max-w-7xl px-6 lg:px-8">
+          <div class="mx-auto max-w-3xl text-center">
+            <p class="text-sm font-medium text-cyan-700 mb-4">Data Observability</p>
+
+            <h1 class="text-4xl font-semibold tracking-tight text-gray-900 sm:text-5xl lg:text-6xl">
+              Know your data is fresh before anyone asks
+            </h1>
+            <p class="mt-6 text-lg leading-8 text-gray-600 max-w-2xl mx-auto">
+              Watch every table in PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena and Microsoft Dataverse. OneUptime learns each table's rhythm from the catalog, brings back only a number from each check by default, and ties every late or broken table to the pipeline run, deploy or upstream table behind it.
+            </p>
+
+            <div class="mt-10 flex items-center justify-center gap-x-6">
+              <a href="/accounts/register"
+                class="rounded-lg bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-gray-800 transition-colors">
+                Get started
+              </a>
+              <a href="/docs/data-observability/index" class="text-sm font-semibold text-gray-900 hover:text-gray-600 transition-colors">
+                Read the docs <span aria-hidden="true">&rarr;</span>
+              </a>
+            </div>
+
+            <div class="mt-12 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-sm text-gray-500">
+              <span>Freshness &amp; volume</span>
+              <span class="max-sm:hidden sm:inline text-gray-300">|</span>
+              <span>Checks &amp; reconciliations</span>
+              <span class="max-sm:hidden sm:inline text-gray-300">|</span>
+              <span>Lineage &amp; pipelines</span>
+              <span class="max-sm:hidden sm:inline text-gray-300">|</span>
+              <span>Data products &amp; SLAs</span>
+            </div>
+          </div>
+
+          <!-- The product, on a stage -->
+          <div class="mt-16 sm:mt-20">
+            <div class="relative mx-auto max-w-5xl rounded-[1.75rem] bg-gradient-to-b from-slate-100 via-slate-50 to-emerald-50/70 p-2 ring-1 ring-inset ring-gray-200/70 sm:p-6 lg:p-10">
+              {# Drawn at its desktop width, and scaled down on smaller screens the way a screenshot would be. #}              <div class="mx-auto w-[45rem] [zoom:0.4] sm:[zoom:0.75] md:[zoom:0.9] lg:w-auto lg:[zoom:1]">
+                {{ include_partial("Partials/home-mocks/mock-data-observability.html.j2", {}) | safe }}              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {{ include_partial("logo-roll.html.j2", {}) | safe }}
+    <!-- How It Works Section -->
+    <div class="bg-white py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center">
+          <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">
+            Watching every table in five minutes
+          </h2>
+          <p class="mt-4 text-lg leading-8 text-gray-600">
+            Nothing to configure per table. A read-only login, or a probe in your network, is all it takes.
+          </p>
+        </div>
+
+        <div class="mx-auto mt-16 max-w-5xl">
+          <div class="grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-4">
+            <!-- Step 1 -->
+            <div class="relative">
+              <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-cyan-50 text-sm font-semibold text-cyan-700 ring-1 ring-cyan-200 mb-4">1</div>
+              <h3 class="text-base font-semibold text-gray-900 mb-2">Connect a database</h3>
+              <p class="text-sm leading-6 text-gray-600">A read-only login, or an environment variable on a probe in your network, so the connection string never leaves it.</p>
+            </div>
+            <!-- Step 2 -->
+            <div class="relative">
+              <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-cyan-50 text-sm font-semibold text-cyan-700 ring-1 ring-cyan-200 mb-4">2</div>
+              <h3 class="text-base font-semibold text-gray-900 mb-2">Every table appears</h3>
+              <p class="text-sm leading-6 text-gray-600">Rows, size, columns and last change, read from the catalog every five minutes. No table is scanned.</p>
+            </div>
+            <!-- Step 3 -->
+            <div class="relative">
+              <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-cyan-50 text-sm font-semibold text-cyan-700 ring-1 ring-cyan-200 mb-4">3</div>
+              <h3 class="text-base font-semibold text-gray-900 mb-2">Rhythms are learned</h3>
+              <p class="text-sm leading-6 text-gray-600">How often each table changes, how long each pipeline runs, and when its next run is due.</p>
+            </div>
+            <!-- Step 4 -->
+            <div class="relative">
+              <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-cyan-50 text-sm font-semibold text-cyan-700 ring-1 ring-cyan-200 mb-4">4</div>
+              <h3 class="text-base font-semibold text-gray-900 mb-2">Alerts with their cause</h3>
+              <p class="text-sm leading-6 text-gray-600">Late, shrinking or reshaped tables page your on-call, with the run, deploy or upstream table behind them.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Why OneUptime Section -->
+    <div class="bg-gray-50 py-24 sm:py-32">
+      <div class="mx-auto max-w-7xl px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center">
+          <h2 class="text-3xl font-bold tracking-tight text-gray-900 sm:text-4xl lg:text-5xl">
+            Data problems, solved where you already work
+          </h2>
+          <p class="mt-6 text-lg leading-8 text-gray-600">
+            A data alert in OneUptime is an ordinary alert: it pages on-call, opens incidents, shows on status pages and counts against SLOs.
+          </p>
+        </div>
+
+        <div class="mx-auto mt-16 grid max-w-5xl grid-cols-1 gap-8 lg:grid-cols-2">
+          <!-- Feature 1: One issue per cause -->
+          <div class="rounded-2xl bg-white p-8 ring-1 ring-gray-200">
+            <h3 class="text-xl font-bold tracking-tight text-gray-900">One issue per cause</h3>
+            <p class="mt-3 text-sm leading-6 text-gray-600">
+              Lineage comes from OpenLineage, dbt, Fivetran, Airbyte, views and the databases' own query history. When an upstream table, pipeline or database already has an alert open, every alert downstream joins it, already acknowledged: a broken load pages once.
+            </p>
+          </div>
+
+          <!-- Feature 2: Checks -->
+          <div class="rounded-2xl bg-white p-8 ring-1 ring-gray-200">
+            <h3 class="text-xl font-bold tracking-tight text-gray-900">Checks that say whether the data is right</h3>
+            <p class="mt-3 text-sm leading-6 text-gray-600">
+              Nulls, duplicates, ranges, accepted values, formats, orphans and your own SQL, per tenant or region. Suggested from your columns, written from a sentence by OneUptime AI, and reconciled between a table and its copy. Only a number leaves the database, unless you choose to keep a masked sample of failing rows.
+            </p>
+          </div>
+
+          <!-- Feature 3: Data products -->
+          <div class="rounded-2xl bg-white p-8 ring-1 ring-gray-200">
+            <h3 class="text-xl font-bold tracking-tight text-gray-900">A freshness promise people can see</h3>
+            <p class="mt-3 text-sm leading-6 text-gray-600">
+              Group the tables a dashboard or report reads into a data product with an SLA. It goes on your status page, is tracked as an SLO, and carries a "data as of" badge you can embed anywhere.
+            </p>
+          </div>
+
+          <!-- Feature 4: AI -->
+          <div class="rounded-2xl bg-white p-8 ring-1 ring-gray-200">
+            <h3 class="text-xl font-bold tracking-tight text-gray-900">OneUptime AI knows your data</h3>
+            <p class="mt-3 text-sm leading-6 text-gray-600">
+              Investigations of data alerts start from the table's writers, runs and lineage. Ask in Slack or Microsoft Teams whether a table is fresh and what it is built from, and let AI agents check through the MCP server before they use it.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {{ include_partial("Partials/enterprise-ready.html.j2", {}) | safe }}    {{ include_partial("features-table.html.j2", {}) | safe }}    {{ include_partial("cta.html.j2", {}) | safe }}  </main>
+
+  {{ include_partial("footer.html.j2", {}) | safe }}  {{ include_partial("Partials/video-script.html.j2", {}) | safe }}
+</body>
+
+</html>

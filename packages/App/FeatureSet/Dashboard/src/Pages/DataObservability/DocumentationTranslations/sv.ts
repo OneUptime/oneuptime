@@ -32,7 +32,7 @@ Använd en **skrivskyddad inloggning**. Välj **Anslut en databas** i översikte
 
 - **OneUptime ansluter**: klistra in en anslutningssträng. Den lagras krypterad och visas aldrig igen.
 - **En sond i mitt nätverk ansluter**: välj en av projektets sonder och ange den miljövariabel på sonden som innehåller anslutningssträngen (till exempel \`ORDERS_DB_URL\`). Anslutningssträngen lämnar aldrig ditt nätverk. Uppdatera sonden till den senaste versionen först.
-- **Min Database Agent ansluter**: välj den databasserver som dess Database Agent körs bredvid, och ange den databas på servern som ska läsas. Agenten läser den med egna inloggningar, så ingen sparas i OneUptime. Den läser PostgreSQL, MySQL och MariaDB så snart dess ägare anger \`ONEUPTIME_DATA_OBSERVABILITY=true\` där den körs.
+- **Min Database Agent ansluter**: välj den databasserver som dess Database Agent körs bredvid, och ange den databas på servern som ska läsas (eller lämna databasnamnet tomt för MySQL och MariaDB för att övervaka alla databaser som dess inloggning kan läsa). Agenten läser den med egna inloggningar, så ingen sparas i OneUptime. Den läser PostgreSQL, MySQL och MariaDB så snart dess ägare anger \`ONEUPTIME_DATA_OBSERVABILITY=true\` där den körs.
 
 En databas som redan är ansluten för Datasäkerhet bevakas också.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL och MariaDB (\`performance_schema\` låter OneUptime se skrivningar mellan insamlingarna):
+MySQL och MariaDB (utelämna databasnamnet och ge behörighet på \`*.*\` för att övervaka alla databaser som inloggningen kan läsa; \`performance_schema\` låter OneUptime se skrivningar mellan insamlingarna):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -167,7 +167,7 @@ Microsoft Dataverse: en miljö är en databas, med dess tabeller i \`dbo\`, som 
 { "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "...", "clientId": "...", "clientSecret": "..." }
 \`\`\`
 
-Var femte minut ger Web API varje tabells definition, dess rader, från den ögonblicksbild som Dataverse tar en gång om dagen (de släpar alltså efter med upp till en dag), och dess nyaste \`modifiedon\`, som är när den senast ändrades. Dess kolumner läses en gång i timmen. Varje läsning räknas mot appens begärandegränser i Dataverse, och en insamling som ombeds sakta ner lämnar resten till nästa. En miljö innehåller hundratals egna tabeller, så bara de centrala affärstabellerna (konton, kontakter, leads, affärsmöjligheter, offerter, order, fakturor, produkter, ärenden, e-postmeddelanden, telefonsamtal, avtalade tider, uppgifter och anteckningar) och dina egna anpassade tabeller bevakas. Tabeller från Microsofts appar (\`msdyn_\`, \`adx_\` och de andra \`ms\`-prefixen) utelämnas: ange vilken annan tabell som helst som ska bevakas, som i \`"tables": ["msdyn_workorder"]\`.
+Var femte minut ger Web API varje tabells definition, dess rader, från den ögonblicksbild som Dataverse tar en gång om dagen (de släpar alltså efter med upp till en dag), och dess nyaste \`modifiedon\`, som är när den senast ändrades. Dess kolumner läses en gång i timmen. Varje läsning räknas mot appens begärandegränser i Dataverse, och en insamling som ombeds sakta ner lämnar resten till nästa. En miljö innehåller hundratals egna tabeller, så bara de centrala affärstabellerna (konton, kontakter, leads, affärsmöjligheter, offerter, order, fakturor, produkter, ärenden, e-postmeddelanden, telefonsamtal, avtalade tider, uppgifter och anteckningar) och dina egna anpassade tabeller bevakas. Tabeller från Microsofts appar (\`msdyn_\`, \`adx_\` och de andra \`ms\`-prefixen) utelämnas, liksom de tabeller som Microsofts egna lösningar lägger till utan utgivarprefix, som \`aiinsightcard\`. För att bevaka en annan tabell anger du den med dess logiska namn, som \`msdyn_workorder\`, under databasens **Inställningar** eller i anslutningen, som i \`"tables": ["msdyn_workorder"]\`. En tabell som inte längre bevakas glöms bort med sina kontroller och sin historik och rapporteras aldrig som borttagen.
 
 Datakontroller körs som skrivskyddad SQL på miljöns TDS-endpoint, på port 1433 eller 5558. Den är påslagen om inte en administratör har stängt av den; där åtkomstkontroll på användarnivå är påslagen för den behöver appens roll behörigheten **Allow user to access TDS endpoint**. Dess SQL har inga reguljära uttryck, inget \`WITH\` och inget stickprov.
 

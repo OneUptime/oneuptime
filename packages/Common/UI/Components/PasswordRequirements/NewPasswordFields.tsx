@@ -162,6 +162,7 @@ export const getConfirmPasswordField: <TEntity>(
     fieldType: FormFieldSchemaType.Password,
     autoComplete: "new-password",
     isOwnCredential: options.isOwnPassword !== false,
+    showPasswordToggle: options.showPasswordToggle,
     placeholder: confirmPasswordTitle,
     isPlaceholderTranslated: true,
     title: confirmPasswordTitle,

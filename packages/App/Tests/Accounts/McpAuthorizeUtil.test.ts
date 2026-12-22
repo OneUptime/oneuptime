@@ -40,18 +40,20 @@ const MCP_OAUTH_SRC: string = nodePath.join(
   __dirname,
   "..",
   "..",
-  "FeatureSet",
-  "MCP",
-  "OAuth",
+  "..",
+  "..",
+  "rust",
+  "crates",
+  "ou-mcp",
+  "src",
 );
 
 type EnumValuesFunction = (fileName: string, enumName: string) => Array<string>;
 
 /*
- * The string values of an enum, read out of the server source. The server
- * modules cannot be imported here without their whole graph (services, the
- * database layer), and what is being compared is a wire contract: the
- * strings, not the symbols.
+ * The string values of a Rust enum's `as_str` method, read out of the server
+ * source. What is being compared is a wire contract: the strings, not the
+ * symbols.
  */
 const enumValues: EnumValuesFunction = (
   fileName: string,
@@ -61,15 +63,23 @@ const enumValues: EnumValuesFunction = (
     nodePath.join(MCP_OAUTH_SRC, fileName),
     "utf8",
   );
-  const start: number = source.indexOf(`export enum ${enumName} {`);
+  const start: number = source.indexOf(`impl ${enumName} {`);
 
   if (start === -1) {
-    throw new Error(`${fileName} no longer declares enum ${enumName}`);
+    throw new Error(`${fileName} no longer declares impl ${enumName}`);
   }
 
-  const body: string = source.slice(start, source.indexOf("\n}", start));
+  const fnStart: number = source.indexOf("fn as_str", start);
+
+  if (fnStart === -1) {
+    throw new Error(`${fileName} no longer declares ${enumName}::as_str`);
+  }
+
+  const matchStart: number = source.indexOf("match self {", fnStart);
+  const matchEnd: number = source.indexOf("\n        }", matchStart);
+  const body: string = source.slice(matchStart, matchEnd);
   const values: Array<string> = [];
-  const pattern: RegExp = /[=]\s*"([^"]+)"/g;
+  const pattern: RegExp = /[=]>\s*"([^"]+)"/g;
 
   let match: RegExpExecArray | null = pattern.exec(body);
 
@@ -163,10 +173,7 @@ describe("which error the consent screen shows", () => {
      * can only be reached by a hand-made link.
      */
     expect([...KNOWN_DISPLAY_ERROR_CODES].sort()).toEqual(
-      enumValues(
-        "AuthorizationRequest.ts",
-        "AuthorizationDisplayErrorCode",
-      ).sort(),
+      enumValues("authorization.rs", "AuthorizationDisplayErrorCode").sort(),
     );
 
     expect(KNOWN_DISPLAY_ERROR_CODES).toEqual([
@@ -225,8 +232,8 @@ describe("which error the consent screen shows", () => {
 describe("why a project cannot be chosen", () => {
   test("the page has wording for exactly the reasons the server gives", () => {
     const serverReasons: Array<string> = enumValues(
-      "ConsentEndpoint.ts",
-      "ConsentProjectRefusal",
+      "consent.rs",
+      "ProjectRefusal",
     );
 
     expect([...serverReasons].sort()).toEqual([
@@ -425,18 +432,18 @@ describe("where the browser may be sent after a decision", () => {
      * added to one and not the other is a gap.
      */
     const serverSource: string = fs.readFileSync(
-      nodePath.join(MCP_OAUTH_SRC, "RedirectUri.ts"),
+      nodePath.join(MCP_OAUTH_SRC, "oauth.rs"),
       "utf8",
     );
     const listPattern: RegExp =
-      /const FORBIDDEN_SCHEMES: Set<string> = new Set<string>\(\[([\s\S]*?)\]\)/;
-    const schemePattern: RegExp = /"([a-z-]+:)"/g;
+      /const FORBIDDEN_REDIRECT_SCHEMES: \[&str; \d+\] = \[([\s\S]*?)\];/;
+    const schemePattern: RegExp = /"([a-z-]+)"/g;
 
     const serverList: string = (serverSource.match(listPattern) || [])[1] || "";
     const serverSchemes: Array<string> = Array.from(
       serverList.matchAll(schemePattern),
       (match: RegExpMatchArray): string => {
-        return match[1] as string;
+        return `${match[1] as string}:`;
       },
     );
 

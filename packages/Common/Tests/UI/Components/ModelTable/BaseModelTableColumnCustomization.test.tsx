@@ -680,11 +680,12 @@ describe("BaseModelTable column customization", () => {
        * Tables opt out when their layout is load-bearing. Honouring a stored
        * layout there would break the surrounding page, and the viewer would
        * have no control to undo it with - the Columns button is gone too.
+       * Filter sits on the primary toolbar now, so with no overflow items left
+       * no empty More options button is drawn either.
        */
       expect(getHeaders()).toEqual(ALL_TITLES);
-      expect(
-        screen.queryByRole("button", { name: "More options" }),
-      ).not.toBeNull();
+      expect(screen.queryByRole("button", { name: /^Filter/ })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "More options" })).toBeNull();
       expect(screen.queryByText("Columns")).toBeNull();
     });
   });

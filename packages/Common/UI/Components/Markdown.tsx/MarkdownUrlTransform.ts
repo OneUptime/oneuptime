@@ -1,5 +1,10 @@
 import { UrlTransform, defaultUrlTransform } from "react-markdown";
 import { parseInlineImageDataUri } from "../../../Utils/Markdown/InlineImageDataUri";
+import {
+  ParsedMarkdownImageSize,
+  parseMarkdownImageSize,
+  withMarkdownImageSize,
+} from "../../../Utils/Markdown/MarkdownImageSize";
 
 /*
  * Which URLs the Markdown viewer keeps.
@@ -38,11 +43,13 @@ export const markdownUrlTransform: UrlTransform = (
   const address: string = url.replace(ISOLATE_MARKS_IN_ADDRESS, "");
 
   if (key === "src" && node.tagName === "img") {
-    const inlineImageDataUri: string | undefined =
-      parseInlineImageDataUri(address)?.dataUri;
+    const parsedSize: ParsedMarkdownImageSize = parseMarkdownImageSize(address);
+    const inlineImageDataUri: string | undefined = parseInlineImageDataUri(
+      parsedSize.url,
+    )?.dataUri;
 
     if (inlineImageDataUri) {
-      return inlineImageDataUri;
+      return withMarkdownImageSize(inlineImageDataUri, parsedSize.width);
     }
   }
 

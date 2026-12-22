@@ -1,0 +1,160 @@
+# postgresOperator.cnpg.synchronousReplicas went into the Cluster with no
+# check against its instances (#12872): one instance with synchronousReplicas
+# 1 asked for a standby that cannot exist, and with exactly one standby per
+# synchronous replica every standby restart stopped all writes. The chart now
+# refuses the first, counting instances after the scale profile, and says the
+# second in NOTES; dataDurability: preferred keeps writes going instead.
+suite: synchronous replication fits the CloudNativePG cluster it is set on
+templates:
+  - templates/postgresql-cnpg-cluster.yaml
+  - templates/NOTES.txt
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: refuses one instance with a synchronous replica, naming both values
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.synchronousReplicas: 1
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.synchronousReplicas is 1, but postgresOperator.cnpg.instances is 1: the cluster has 0 standby(s), and every commit would wait for 1, so PostgreSQL would take no writes. Set postgresOperator.cnpg.instances to 3 (synchronousReplicas + 2, so writes go on while one standby restarts), or lower synchronousReplicas."
+
+  - it: refuses as many synchronous replicas as instances
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 2
+      postgresOperator.cnpg.synchronousReplicas: 2
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.synchronousReplicas is 2, but postgresOperator.cnpg.instances is 2: the cluster has 1 standby(s), and every commit would wait for 2, so PostgreSQL would take no writes. Set postgresOperator.cnpg.instances to 4 (synchronousReplicas + 2, so writes go on while one standby restarts), or lower synchronousReplicas."
+
+  - it: counts the instances a scale profile gives, and says where they come from
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      scale: medium
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.synchronousReplicas: 3
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.synchronousReplicas is 3, but postgresOperator.cnpg.instances is 1, which scale: medium makes 3: the cluster has 2 standby(s), and every commit would wait for 3, so PostgreSQL would take no writes. Set postgresOperator.cnpg.instances to 5 (synchronousReplicas + 2, so writes go on while one standby restarts), or lower synchronousReplicas."
+
+  - it: takes a synchronous replica on the three instances of the medium profile
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      scale: medium
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.synchronousReplicas: 1
+    asserts:
+      - equal:
+          path: spec.instances
+          value: 3
+      - equal:
+          path: spec.postgresql.synchronous
+          value:
+            method: any
+            number: 1
+
+  - it: says nothing of synchronousReplicas when it is off, whatever the instances
+    template: templates/NOTES.txt
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 1
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "PostgreSQL stops taking writes"
+
+  - it: renders two instances with one synchronous replica, and says writes stop while the standby is down
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 2
+      postgresOperator.cnpg.synchronousReplicas: 1
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        equal:
+          path: spec.postgresql.synchronous
+          value:
+            method: any
+            number: 1
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n\\nACTION RECOMMENDED -- PostgreSQL stops taking writes while any one of its standbys is down\\.\\n\\npostgresOperator\\.cnpg\\.synchronousReplicas is 1 and the CloudNativePG\\ncluster has 2 instances: every commit waits for 1 standby\\(s\\),\\nand the cluster has exactly 1\\."
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "Set\\npostgresOperator\\.cnpg\\.instances to 3, or set\\npostgresOperator\\.cnpg\\.dataDurability: preferred to keep taking writes then,\\non fewer copies\\."
+
+  - it: says nothing with three instances and one synchronous replica
+    template: templates/NOTES.txt
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 3
+      postgresOperator.cnpg.synchronousReplicas: 1
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "PostgreSQL stops taking writes"
+
+  - it: says it with the medium profile's three instances and two synchronous replicas
+    template: templates/NOTES.txt
+    set:
+      scale: medium
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.synchronousReplicas: 2
+    asserts:
+      - matchRegexRaw:
+          pattern: "postgresOperator\\.cnpg\\.synchronousReplicas is 2 and the CloudNativePG\\ncluster has 3 instances"
+
+  - it: writes dataDurability into the Cluster, and says nothing when it is preferred
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 2
+      postgresOperator.cnpg.synchronousReplicas: 1
+      postgresOperator.cnpg.dataDurability: preferred
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        equal:
+          path: spec.postgresql.synchronous
+          value:
+            method: any
+            number: 1
+            dataDurability: preferred
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "PostgreSQL stops taking writes"
+
+  - it: still says it when dataDurability is required, CloudNativePG's default
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 2
+      postgresOperator.cnpg.synchronousReplicas: 1
+      postgresOperator.cnpg.dataDurability: required
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        equal:
+          path: spec.postgresql.synchronous.dataDurability
+          value: required
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "PostgreSQL stops taking writes while any one of its standbys is down"
+
+  - it: refuses a dataDurability CloudNativePG does not know
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.dataDurability: strict
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/postgresOperator/cnpg/dataDurability': value must be one of '', 'required', 'preferred'
+
+  - it: leaves dataDurability out without synchronous replication
+    template: templates/postgresql-cnpg-cluster.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.dataDurability: preferred
+    asserts:
+      - notExists:
+          path: spec.postgresql.synchronous

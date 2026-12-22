@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import {
   View,
   Platform,
@@ -9,6 +9,10 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { radius, spacing, useTheme } from "../../theme";
 import { useAuth } from "../../hooks/useAuth";
+import {
+  usePasskeyAuthSession,
+  type PasskeyRunContext,
+} from "../../hooks/usePasskeyAuthSession";
 import { LoginResponse } from "../../api/auth";
 import { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useNavigation } from "@react-navigation/native";
@@ -120,20 +124,15 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
     useState<boolean>(false);
 
   // The passkey's setup in flight, and what it last said.
-  const [passkeyProgress, setPasskeyProgress] =
-    useState<PasskeyEnrolmentProgress | null>(null);
-  const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null);
-  const [passkeyError, setPasskeyError] = useState<string | null>(null);
-  const passkeyAttempt: React.MutableRefObject<AbortController | null> =
-    useRef<AbortController | null>(null);
-  const isPasskeyBusy: boolean = passkeyProgress !== null;
-
-  useEffect(() => {
-    return (): void => {
-      passkeyAttempt.current?.abort();
-      passkeyAttempt.current = null;
-    };
-  }, []);
+  const passkey: ReturnType<
+    typeof usePasskeyAuthSession<PasskeyEnrolmentProgress>
+  > = usePasskeyAuthSession<PasskeyEnrolmentProgress>({
+    canceledNotice: PASSKEY_CANCELED_NOTICE,
+  });
+  const passkeyProgress: PasskeyEnrolmentProgress | null = passkey.progress;
+  const passkeyNotice: string | null = passkey.notice;
+  const passkeyError: string | null = passkey.error;
+  const isPasskeyBusy: boolean = passkey.isBusy;
 
   const otpUrl: string = pendingTwoFactor?.enrolment?.twoFactorOtpUrl || "";
   const secret: string = secretFromOtpUrl(otpUrl);
@@ -198,7 +197,7 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
   };
 
   const submit: () => Promise<void> = async (): Promise<void> => {
-    if (isLoading) {
+    if (isLoading || isPasskeyBusy) {
       return;
     }
     if (!code.trim()) {
@@ -226,79 +225,52 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
   };
 
   const createPasskey: () => Promise<void> = async (): Promise<void> => {
-    if (passkeyAttempt.current) {
-      return;
-    }
+    await passkey.start(
+      async ({
+        signal,
+        onProgress,
+        isActive,
+      }: PasskeyRunContext<PasskeyEnrolmentProgress>): Promise<void> => {
+        const outcome: PasskeyEnrolmentOutcome = await enrolPasskey({
+          signal,
+          onProgress,
+        });
 
-    const attempt: AbortController = new AbortController();
-    passkeyAttempt.current = attempt;
-    setPasskeyError(null);
-    setPasskeyNotice(null);
-    setPasskeyProgress("preparing");
+        if (outcome.status === "enrolled") {
+          followUp(outcome.response);
+          return;
+        }
 
-    try {
-      const outcome: PasskeyEnrolmentOutcome = await enrolPasskey({
-        signal: attempt.signal,
-        onProgress: (progress: PasskeyEnrolmentProgress): void => {
-          if (passkeyAttempt.current === attempt && !attempt.signal.aborted) {
-            setPasskeyProgress(progress);
-          }
-        },
-      });
+        if (!isActive()) {
+          return;
+        }
 
-      if (outcome.status === "enrolled") {
-        followUp(outcome.response);
-        return;
-      }
+        if (outcome.status === "unsupported") {
+          // The authenticator app is the way, and the screen says why.
+          setIsPasskeyUnsupported(true);
+          setStep("authenticatorApp");
+          return;
+        }
 
-      if (passkeyAttempt.current !== attempt) {
-        return;
-      }
-
-      if (outcome.status === "unsupported") {
-        // The authenticator app is the way, and the screen says why.
-        setIsPasskeyUnsupported(true);
-        setStep("authenticatorApp");
-        return;
-      }
-
-      setPasskeyNotice(PASSKEY_CANCELED_NOTICE);
-    } catch (err: unknown) {
-      if (passkeyAttempt.current === attempt && !attempt.signal.aborted) {
-        setPasskeyError(getFriendlyErrorMessage(err));
-      }
-    } finally {
-      if (passkeyAttempt.current === attempt) {
-        passkeyAttempt.current = null;
-        setPasskeyProgress(null);
-      }
-    }
+        passkey.setNotice(PASSKEY_CANCELED_NOTICE);
+      },
+      { blocked: isLoading },
+    );
   };
 
   const cancelPasskey: () => void = (): void => {
-    // Once the passkey is being saved, it is the account's: no going back.
-    if (passkeyProgress === "verifying") {
-      return;
-    }
-    passkeyAttempt.current?.abort();
-    passkeyAttempt.current = null;
-    setPasskeyProgress(null);
-    setPasskeyNotice(PASSKEY_CANCELED_NOTICE);
+    passkey.cancel();
   };
 
   const chooseAnotherWay: () => void = (): void => {
-    passkeyAttempt.current?.abort();
-    passkeyAttempt.current = null;
-    setPasskeyProgress(null);
-    setPasskeyNotice(null);
-    setPasskeyError(null);
+    passkey.abortSilently();
+    passkey.clearFeedback();
     setError(null);
     setStep("choose");
   };
 
   const startOver: () => void = (): void => {
-    passkeyAttempt.current?.abort();
-    passkeyAttempt.current = null;
+    passkey.abortSilently();
 
     /*
      * Clears the submitted credentials as well as the enrolment: those are the
@@ -307,7 +279,11 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
      * attempt.
      */
     cancelTwoFactor();
-    navigation.navigate("Login");
+    if (typeof navigation.popTo === "function") {
+      navigation.popTo("Login");
+    } else {
+      navigation.navigate("Login");
+    }
   };
 
   const renderSignInAsSomebodyElse: () => React.JSX.Element =
@@ -374,11 +350,37 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
     );
   };
 
+  if (!pendingTwoFactor?.enrolment) {
+    return (
+      <AuthLayout
+        title="Protect your account"
+        eyebrow="Two-factor setup"
+        icon="shield-checkmark-outline"
+        compact
+        description="Your sign-in session is no longer active."
+      >
+        <Card
+          testID="no-pending-enrolment"
+          style={{ alignItems: "center", gap: spacing.md }}
+        >
+          <IconBadge name="time-outline" size="lg" shape="circle" />
+          <AppText variant="subhead" tone="secondary" align="center">
+            This sign-in has expired. Enter your email and password again to
+            start over.
+          </AppText>
+        </Card>
+        <View style={{ marginTop: spacing.lg }}>
+          {renderSignInAsSomebodyElse()}
+        </View>
+      </AuthLayout>
+    );
+  }
+
   if (step === "choose" && isPasskeyOffered) {
     return (
       <AuthLayout
         title="Protect your account"
-        eyebrow="TWO-FACTOR SETUP"
+        eyebrow="Two-factor setup"
         icon="shield-checkmark-outline"
         compact
         description="Your administrator requires two-factor authentication. Choose how you'll confirm it's you."
@@ -416,7 +418,7 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
     return (
       <AuthLayout
         title="Create a passkey"
-        eyebrow="TWO-FACTOR SETUP"
+        eyebrow="Two-factor setup"
         icon="finger-print-outline"
         compact
         description="Your phone's browser opens to create it. Next time, sign in with your passkey: no password or code to type."
@@ -507,7 +509,7 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
   return (
     <AuthLayout
       title="Protect your account"
-      eyebrow="TWO-FACTOR SETUP"
+      eyebrow="Two-factor setup"
       icon="shield-checkmark-outline"
       compact
       description="Set up an authenticator in two steps to finish signing in securely."

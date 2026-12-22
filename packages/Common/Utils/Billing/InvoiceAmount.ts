@@ -39,3 +39,53 @@ export function formatInvoiceAmount(data: {
 
   return `${amount} ${currency}`;
 }
+
+/*
+ * Totals a list of invoices' amounts, grouped by currency in the order each
+ * currency appears: "32.00 USD" when every invoice shares a currency, or
+ * "22.00 USD + 10.00 EUR" if a customer was ever invoiced in more than one.
+ */
+export function formatInvoiceAmountsTotal(
+  invoices: ReadonlyArray<{
+    amount: number | string | null | undefined;
+    currencyCode: string | null | undefined;
+  }>,
+): string {
+  const totalsByCurrency: Map<string, number> = new Map<string, number>();
+
+  for (const invoice of invoices) {
+    if (invoice.amount === null || invoice.amount === undefined) {
+      continue;
+    }
+
+    if (typeof invoice.amount === "string" && invoice.amount.trim() === "") {
+      continue;
+    }
+
+    const minorUnits: number = Number(invoice.amount);
+
+    if (!Number.isFinite(minorUnits)) {
+      continue;
+    }
+
+    const currency: string =
+      invoice.currencyCode?.toString().trim().toUpperCase() || "USD";
+
+    totalsByCurrency.set(
+      currency,
+      (totalsByCurrency.get(currency) || 0) + minorUnits,
+    );
+  }
+
+  return Array.from(totalsByCurrency.entries())
+    .map(([currencyCode, total]: [string, number]): string => {
+      return formatInvoiceAmount({
+        amount: total,
+        currencyCode: currencyCode,
+      });
+    })
+    .filter((formatted: string): boolean => {
+      return Boolean(formatted);
+    })
+    .join(" + ");
+}

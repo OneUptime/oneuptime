@@ -161,16 +161,16 @@ const loadAdmin: (data: {
     });
     jest.doMock(LOADER_MODULE, () => {
       const actual: {
-        loadLocaleResource: (code: string) => Promise<unknown>;
+        loadLocale: (code: string) => Promise<unknown>;
       } = jest.requireActual(LOADER_MODULE) as {
-        loadLocaleResource: (code: string) => Promise<unknown>;
+        loadLocale: (code: string) => Promise<unknown>;
       };
 
       return {
         ...actual,
-        loadLocaleResource: (code: string): Promise<unknown> => {
+        loadLocale: (code: string): Promise<unknown> => {
           asked.push(code);
-          return actual.loadLocaleResource(code);
+          return actual.loadLocale(code);
         },
       };
     });

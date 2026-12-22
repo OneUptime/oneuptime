@@ -197,6 +197,7 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Checks",
     "Read & write",
     "Permissions & events",
+    "Check suite",
     "Issue comment",
     "Pull request",
     "Pull request review",
@@ -377,6 +378,8 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     // What a fix that waits for approval shows under each change.
     "What it does, in plain words.",
     "How the same change went before.",
+    // An alert storm's alerts of one signal share one investigation (#12350).
+    "joins the investigation already under way of another alert",
   ],
   [INFRASTRUCTURE_AI_AGENTS]: [
     "resource AI agents",
@@ -503,10 +506,10 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Your permissions decide.",
     "A tool gets only what it takes.",
     "Enable AI stops every call.",
-    // A Project Admin marks a tool read-only (#11081).
+    // A Project Admin marks a tool read-only (#11081, #11841).
     "One tool at a time.",
     "Only a tool its server says nothing about.",
-    "Never a tool that plainly changes things.",
+    "Extra check for tools that look like they may change things.",
     "A mark stops applying when the server changes the tool.",
     "Who and when are recorded.",
     // In Slack and Microsoft Teams (#11082).
@@ -514,6 +517,8 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Only the tools that read.",
     "As the person who asked.",
     "Everyone in the conversation reads the answer",
+    // In Runbook AI steps (#13147).
+    "Runbook AI steps",
   ],
   [MCP_SERVER]: [
     "OneUptime Cloud",

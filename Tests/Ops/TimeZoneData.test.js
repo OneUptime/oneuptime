@@ -20,11 +20,14 @@
  *   - the issue opens on the first day a copy is behind, is rewritten while
  *     one is, and closes once every copy is current; only an issue with
  *     exactly its title counts;
- *   - the copies read are every Node.js base image the Dockerfile
- *     templates build from, the moment-timezone the Common lockfile pins,
- *     and docker-compose.base.yml's ClickHouse - not its Postgres, which
- *     cuts nothing in a zone (a status page's days reach it as instants,
- *     #10039).
+ *   - the copies read are the jiff-tzdb the Cargo lockfiles pin (the
+ *     server's, which rust/crates/ou-tz reads; no lockfile builds chrono-tz,
+ *     stuck at 2025b, any more: #14528), the moment-timezone the Common
+ *     lockfile pins (the browser bundles') and docker-compose.base.yml's
+ *     ClickHouse, read from mirror.gcr.io - not its Postgres, which cuts
+ *     nothing in a zone (a status page's days reach it as instants,
+ *     #10039), and no Node.js image: the server is Rust, and no image that
+ *     still runs Node.js shows a time.
  *
  * And the workflow around them: weekly and by hand, the report on main
  * only and the only job that may write issues. Nothing here reaches the
@@ -36,13 +39,16 @@ const os = require("os");
 const path = require("path");
 const yaml = require("js-yaml");
 const {
+  CARGO_LOCKFILES,
   GRACE_DAYS,
   assess,
   compareReleases,
   composeImage,
   issueBody,
+  jiffTzdbReleaseFromTzname,
+  jiffTzdbVersionsFromCargoLock,
+  mirrorImage,
   momentTimezoneVersionFromLockfile,
-  nodeImagesFromDockerfiles,
   parseRelease,
   readIanaRelease,
   sourcesToRead,
@@ -191,19 +197,115 @@ describe("what the check reads", () => {
     }).toThrow("no moment-timezone");
   });
 
-  test("the Node.js images are every FROM of a node image, once each", () => {
+  test("jiff-tzdb's versions are the ones a Cargo.lock builds from crates.io", () => {
+    const lockfile = [
+      "version = 4",
+      "",
+      "[[package]]",
+      'name = "jiff"',
+      'version = "1.1.1"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      "",
+      "[[package]]",
+      'name = "jiff-tzdb"',
+      'version = "1.0.0"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      'checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"',
+      "",
+      "[[package]]",
+      'name = "jiff-tzdb"',
+      'version = "0.1.4"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      "",
+      "[[package]]",
+      'name = "jiff-tzdb-platform"',
+      'version = "1.0.0"',
+      'source = "registry+https://github.com/rust-lang/crates.io-index"',
+      "",
+      "[[package]]",
+      'name = "jiff-tzdb"',
+      'version = "1.1.0"',
+      'source = "git+https://github.com/BurntSushi/jiff#abc"',
+    ].join("\n");
+
+    // A git checkout is not a crates.io crate: the check could not read it.
+    expect(jiffTzdbVersionsFromCargoLock(lockfile)).toEqual(["0.1.4", "1.0.0"]);
     expect(
-      nodeImagesFromDockerfiles([
-        "FROM public.ecr.aws/docker/library/node:26-alpine3.24 AS base\nRUN x\nFROM public.ecr.aws/docker/library/node:26-alpine3.24 AS runtime",
-        "# FROM node:1 in a comment is not one\nFROM public.ecr.aws/docker/library/node:26-bookworm-slim",
-        "FROM nginx:1.30.7-alpine3.24 AS base",
-        "from --platform=linux/amd64 public.ecr.aws/docker/library/node:26-trixie-slim",
-      ]),
-    ).toEqual([
-      "public.ecr.aws/docker/library/node:26-alpine3.24",
-      "public.ecr.aws/docker/library/node:26-bookworm-slim",
-      "public.ecr.aws/docker/library/node:26-trixie-slim",
-    ]);
+      jiffTzdbVersionsFromCargoLock('[[package]]\nname = "jiff"\n'),
+    ).toEqual([]);
+  });
+
+  test("both Cargo lockfiles the images are built from pin one jiff-tzdb, the one Cargo.toml asks for and ou-tz reads", () => {
+    const manifest = fs.readFileSync(
+      path.join(REPO_ROOT, "rust", "Cargo.toml"),
+      "utf8",
+    );
+    const wanted = /^jiff-tzdb = "(\d+)\.(\d+)"/m.exec(manifest);
+
+    expect(CARGO_LOCKFILES).toEqual(["rust/Cargo.lock", "ee/Rust/Cargo.lock"]);
+    expect(wanted).not.toBeNull();
+    for (const lockfile of CARGO_LOCKFILES) {
+      const versions = jiffTzdbVersionsFromCargoLock(
+        fs.readFileSync(path.join(REPO_ROOT, lockfile), "utf8"),
+      );
+
+      expect({ lockfile, versions: versions.length }).toEqual({
+        lockfile,
+        versions: 1,
+      });
+      expect(versions[0].startsWith(`${wanted[1]}.${wanted[2]}.`)).toBe(true);
+    }
+
+    // The crate every zone of the server comes from reads that copy.
+    expect(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "rust", "crates", "ou-tz", "Cargo.toml"),
+        "utf8",
+      ),
+    ).toMatch(/^jiff-tzdb\.workspace = true$/m);
+  });
+
+  test("no Cargo lockfile builds chrono-tz, whose data stopped at 2025b (#14528)", () => {
+    /*
+     * The check reads jiff-tzdb's release only: a crate that brought
+     * chrono-tz back would work out times with data nothing checks.
+     */
+    for (const lockfile of CARGO_LOCKFILES) {
+      expect({
+        lockfile,
+        chronoTz: /^name = "chrono-tz"$/m.test(
+          fs.readFileSync(path.join(REPO_ROOT, lockfile), "utf8"),
+        ),
+      }).toEqual({ lockfile, chronoTz: false });
+    }
+  });
+
+  test("jiff-tzdb's release is the VERSION of its tzname.rs", () => {
+    expect(
+      jiffTzdbReleaseFromTzname(
+        'pub(super) static VERSION: &str = "2026f";\n\npub(super) static TZNAME_TO_OFFSET: &[(&str, core::ops::Range<usize>)] = &[',
+      ),
+    ).toBe("2026f");
+    expect(() => {
+      return jiffTzdbReleaseFromTzname(
+        "pub(super) static TZNAME_TO_OFFSET: &[(&str, core::ops::Range<usize>)] = &[",
+      );
+    }).toThrow("names no VERSION");
+  });
+
+  test("a Docker Hub image is read from mirror.gcr.io, another registry's from that registry", () => {
+    expect(mirrorImage("clickhouse/clickhouse-server:26.7.38.18")).toBe(
+      "mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18",
+    );
+    expect(mirrorImage("postgres:15")).toBe(
+      "mirror.gcr.io/library/postgres:15",
+    );
+    expect(mirrorImage("public.ecr.aws/docker/library/node:26")).toBe(
+      "public.ecr.aws/docker/library/node:26",
+    );
+    expect(mirrorImage("localhost:5000/clickhouse:1")).toBe(
+      "localhost:5000/clickhouse:1",
+    );
   });
 
   test("a Compose service's image is read from its own block", () => {
@@ -232,7 +334,7 @@ describe("what the check reads", () => {
     }).toThrow("no service missing");
   });
 
-  test("the copies are moment-timezone, every Node.js base image, and Compose's ClickHouse - not its Postgres", () => {
+  test("the copies are the server's jiff-tzdb, the browser's moment-timezone and Compose's ClickHouse - not Postgres, nor Node.js", () => {
     const sources = sourcesToRead();
     const names = sources.map((candidate) => {
       return candidate.name;
@@ -241,35 +343,29 @@ describe("what the check reads", () => {
       path.join(REPO_ROOT, "docker-compose.base.yml"),
       "utf8",
     );
+    const jiffTzdb = jiffTzdbVersionsFromCargoLock(
+      fs.readFileSync(path.join(REPO_ROOT, "rust", "Cargo.lock"), "utf8"),
+    )[0];
 
-    expect(names[0]).toMatch(/^moment-timezone \d+\.\d+\.\d+$/);
-    expect(names).toContain(
+    expect(names).toEqual([
+      `jiff-tzdb ${jiffTzdb}`,
+      expect.stringMatching(/^moment-timezone \d+\.\d+\.\d+$/),
       `ClickHouse ${composeImage(compose, "clickhouse").split(":").pop()}`,
-    );
+    ]);
+    // The server's and the Enterprise Edition's binaries carry the same one.
+    expect(sources[0].where).toBe("rust/Cargo.lock, ee/Rust/Cargo.lock");
     /*
      * Postgres cuts no day in a zone: a status page's days reach it as
-     * instants worked out with moment's data (#10039), so its zoneinfo is no
-     * copy to keep current.
+     * instants worked out with jiff-tzdb's data (#10039), so its zoneinfo is
+     * no copy to keep current. Nor is Node.js's ICU: the server is Rust, and
+     * the images that still run Node.js (the browser runner, the SIP voice
+     * gateway) show no time.
      */
     expect(
       names.some((name) => {
-        return name.startsWith("Postgres");
+        return name.startsWith("Postgres") || name.startsWith("Node.js");
       }),
     ).toBe(false);
-
-    // Every image the App, Probe, Runner and Nginx images start from.
-    for (const template of [
-      "packages/App/Dockerfile.tpl",
-      "packages/Probe/Dockerfile.tpl",
-      "packages/Runner/Dockerfile.tpl",
-      "packages/Nginx/Dockerfile.tpl",
-    ]) {
-      for (const image of nodeImagesFromDockerfiles([
-        fs.readFileSync(path.join(REPO_ROOT, template), "utf8"),
-      ])) {
-        expect(names).toContain(`Node.js in ${image}`);
-      }
-    }
 
     for (const candidate of sources) {
       expect(typeof candidate.read).toBe("function");
@@ -372,14 +468,14 @@ describe("the issue's text", () => {
     [
       source("moment-timezone 0.6.6", "2026f"),
       {
-        ...source("Node.js in node:26-alpine3.24", "2026e"),
-        update: "wait for Node.js",
-        where: "the Dockerfile.tpl FROM lines",
+        ...source("jiff-tzdb 1.0.0", "2026e"),
+        update: "move jiff-tzdb",
+        where: "rust/Cargo.lock",
       },
       {
-        ...source("Node.js in node:26-bookworm-slim", "2026e"),
-        update: "wait for Node.js",
-        where: "the Dockerfile.tpl FROM lines",
+        ...source("jiff-tzdb 0.1.4", "2025b"),
+        update: "move jiff-tzdb",
+        where: "rust/Cargo.lock",
       },
       source("ClickHouse 26.7.38.18", "2026e"),
       source("Postgres 15", null),
@@ -408,7 +504,7 @@ describe("the issue's text", () => {
 
   test("says how to update each copy that is not current, once per way", () => {
     expect(body).toContain(
-      "- **Node.js in node:26-alpine3.24**, **Node.js in node:26-bookworm-slim** (the Dockerfile.tpl FROM lines): wait for Node.js",
+      "- **jiff-tzdb 1.0.0**, **jiff-tzdb 0.1.4** (rust/Cargo.lock): move jiff-tzdb",
     );
     expect(body).toContain(
       "- **ClickHouse 26.7.38.18** (ClickHouse 26.7.38.18's place): update ClickHouse 26.7.38.18",
@@ -418,11 +514,21 @@ describe("the issue's text", () => {
 
   test("says when the workflow starts to fail, and names the tests that pin British Columbia", () => {
     expect(body).toContain("fails from 2026-11-27 (30 days after the release)");
-    expect(body).toContain("TimezoneBritishColumbia.test.ts");
-    expect(body).toContain("BritishColumbiaZoneClickhouse.test.ts");
     expect(body).toContain(
-      "MonitorStatusTimelineBritishColumbiaPostgres.test.ts",
+      "`packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` (moment-timezone)",
     );
+    expect(body).toContain(
+      "`rust/crates/ou-tz/tests/british_columbia.rs` (the server's, jiff-tzdb)",
+    );
+    for (const test of [
+      "packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts",
+      "rust/crates/ou-tz/tests/british_columbia.rs",
+    ]) {
+      expect({
+        test,
+        exists: fs.existsSync(path.join(REPO_ROOT, test)),
+      }).toEqual({ test, exists: true });
+    }
   });
 });
 
@@ -564,7 +670,16 @@ describe("the workflow", () => {
     );
   });
 
-  test("pulls the images people pull, not a mirror's copy of the tag", () => {
+  test("reads ClickHouse's pinned patch from mirror.gcr.io, nothing from Docker Hub without an account", () => {
+    const clickhouse = sourcesToRead().find((candidate) => {
+      return candidate.name.startsWith("ClickHouse");
+    });
+
+    // A patch is never pushed again: the mirror's copy is the one people pull.
+    expect(clickhouse.image).toMatch(
+      /^mirror\.gcr\.io\/clickhouse\/clickhouse-server:\d+\.\d+\.\d+\.\d+$/,
+    );
+    // The image is named in the script, not mirrored for the whole job.
     expect(JSON.stringify(workflow.jobs.check.steps)).not.toContain(
       "docker-hub-mirror",
     );

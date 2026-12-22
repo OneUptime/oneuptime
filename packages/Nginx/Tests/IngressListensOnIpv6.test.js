@@ -40,6 +40,9 @@ const {
   readNginxConf,
   readTemplate,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
+const { reservePorts } = require("./ReservePorts");
+const { scriptPath } = require("./StubNginx");
 
 const template = readTemplate();
 const nginxConf = readNginxConf();
@@ -71,7 +74,7 @@ const scriptSkipReason = hasShellAndEnvsubst
  * `nginx -t` and live runs need the shipped image's nginx or newer: the
  * config uses `http2 on;`, which nginx before 1.25.1 refuses.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 function localNginxVersion() {
   const probe = spawnSync("nginx", ["-v"], { encoding: "utf8" });
@@ -177,7 +180,7 @@ function runScript(templateText, environment) {
     const result = spawnSync("sh", [SCRIPT_PATH], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: scriptPath(),
         NGINX_ENVSUBST_TEMPLATE_DIR: templateDirectory,
         NGINX_ENVSUBST_OUTPUT_DIR: outputDirectory,
         ...environment,
@@ -269,11 +272,11 @@ function mainConfIn(prefix) {
     });
 }
 
-// The rendered server config, with the log folder its access_log lines name moved too.
+// The rendered server config, with the folders of its logs and caches moved too.
 function writeServerConf(prefix, rendered) {
   fs.writeFileSync(
     path.join(prefix, "conf.d", "default.conf"),
-    rendered.replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`),
+    defaultConfInPrefix(rendered, prefix),
   );
 }
 
@@ -308,6 +311,11 @@ test("every listen on the ingress ports in the template is followed by its IPv6 
       /^\$\{PROVISION_SSL_LISTEN_DIRECTIVE\}$/,
       "${PROVISION_SSL_IPV6_LISTEN_DIRECTIVE}",
     ],
+    // OTLP over gRPC without TLS, on a port of its own (#12977).
+    [
+      /^\s*listen \$\{NGINX_LISTEN_ADDRESS\}4317 default_server \$\{NGINX_LISTEN_OPTIONS\};/,
+      "${NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE}",
+    ],
   ];
 
   for (const [listenLine, twin] of twins) {
@@ -327,12 +335,24 @@ test("every listen on the ingress ports in the template is followed by its IPv6 
     );
   }
 
+  /*
+   * The primary's port for this server's own requests while the PROXY
+   * protocol is on, 7848 (#12980), has no twin: Docker Compose publishes it
+   * on 127.0.0.1 alone, and hands it in over IPv4.
+   */
+  const localListen = lines.findIndex((line) => {
+    return /^\s*listen \$\{NGINX_LISTEN_ADDRESS\}7848;/.test(line);
+  });
+
+  assert.notEqual(localListen, -1, "the primary's 7848 listen");
+  assert.equal(lines[localListen + 1].trim(), "# END proxy-protocol-local");
+
   // And nothing else listens on an ingress port behind the script's back.
   const listenLines = lines.filter((line) => {
     return /^\s*listen\s/.test(line) || /^\$\{\w*LISTEN\w*\}$/.test(line);
   });
 
-  assert.equal(listenLines.length, 8, listenLines.join("\n"));
+  assert.equal(listenLines.length, 11, listenLines.join("\n"));
 });
 
 test("NGINX_LISTEN_OPTIONS is written on the default_server listen of each port, and nowhere else", () => {
@@ -340,7 +360,8 @@ test("NGINX_LISTEN_OPTIONS is written on the default_server listen of each port,
     return line.includes("${NGINX_LISTEN_OPTIONS}");
   });
 
-  assert.equal(optionLines.length, 2);
+  // 7849, 7850 and the OTLP over gRPC port, 4317 (#12977).
+  assert.equal(optionLines.length, 3);
 
   for (const line of optionLines) {
     assert.match(line, /\bdefault_server\b/);
@@ -350,7 +371,7 @@ test("NGINX_LISTEN_OPTIONS is written on the default_server listen of each port,
     optionLines.map((line) => {
       return /\}(\d+)\b/.exec(line)[1];
     }),
-    INGRESS_PORTS,
+    INGRESS_PORTS.concat(["4317"]),
   );
 
   // The primary's listen on 7850, which PROVISION_SSL adds, takes none.
@@ -732,21 +753,6 @@ function startApp() {
   });
 }
 
-function freePort(host) {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-
-    probe.once("error", reject);
-    probe.listen(0, host, () => {
-      const { port } = probe.address();
-
-      probe.close(() => {
-        resolve(port);
-      });
-    });
-  });
-}
-
 function wait(milliseconds) {
   return new Promise((resolve) => {
     setTimeout(resolve, milliseconds);
@@ -767,13 +773,13 @@ function canConnect(host, port) {
   });
 }
 
-function getThrough(host, port, hostHeader) {
+function getThrough(host, port, hostHeader, requestPath = "/api/status") {
   return new Promise((resolve, reject) => {
     const request = http.request(
       {
         host,
         port,
-        path: "/api/status",
+        path: requestPath,
         method: "GET",
         headers: {
           Host: hostHeader,
@@ -818,8 +824,7 @@ test(
     let output = "";
 
     try {
-      const httpPort = await freePort("127.0.0.1");
-      const tlsPort = await freePort("127.0.0.1");
+      const [httpPort, tlsPort] = await reservePorts(2, "127.0.0.1");
 
       // Rendered by the real script, then moved onto free loopback ports.
       const rendered = runScript(
@@ -887,11 +892,18 @@ test(
       assert.ok(listening, `nginx did not start: ${output}`);
 
       // The primary server (the installation's own HOST) and the default one.
-      for (const hostHeader of [
-        "oneuptime.example.com",
-        "status.example.org",
+      // Custom-domain servers block control-plane /api/* routes (#14866), so
+      // probe status.example.org at "/" where public status pages live.
+      for (const [hostHeader, requestPath] of [
+        ["oneuptime.example.com", "/api/status"],
+        ["status.example.org", "/"],
       ]) {
-        const overIpv6 = await getThrough("::1", httpPort, hostHeader);
+        const overIpv6 = await getThrough(
+          "::1",
+          httpPort,
+          hostHeader,
+          requestPath,
+        );
 
         assert.equal(overIpv6.status, 200, overIpv6.body);
         assert.deepEqual(JSON.parse(overIpv6.body), {
@@ -899,7 +911,12 @@ test(
           realIp: "::1",
         });
 
-        const overIpv4 = await getThrough("127.0.0.1", httpPort, hostHeader);
+        const overIpv4 = await getThrough(
+          "127.0.0.1",
+          httpPort,
+          hostHeader,
+          requestPath,
+        );
 
         assert.equal(overIpv4.status, 200, overIpv4.body);
         assert.deepEqual(JSON.parse(overIpv4.body), {

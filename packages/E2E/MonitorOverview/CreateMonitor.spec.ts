@@ -2112,10 +2112,23 @@ test.describe("Quick Setup's alert templates", () => {
       "The cluster's agent sends no data for 10 minutes.",
     );
 
-    // The criteria the default made: the cluster is offline while silent.
+    /*
+     * The rule the default made: Stopped Reporting's own, a count of the
+     * cluster's heartbeat over ten minutes that fires when nothing arrives
+     * (RecommendationCriteriaBuilder), not the new monitor's "is offline"
+     * criteria it replaced - the picker and the rule say the same alert.
+     */
+    await expect(page.getByTestId("telemetry-rule-editor")).toBeVisible();
+    await expect(page.getByTestId("telemetry-rule-sentence")).toContainText(
+      "samples_received over the last 10 minutes",
+    );
     await expect(
-      page.getByTestId("monitor-criteria-header").first(),
-    ).toContainText("Cluster Stopped Reporting");
+      page
+        .getByTestId("telemetry-rule-incident")
+        .getByPlaceholder("e.g., {{monitorName}} is down"),
+    ).toHaveValue(
+      "[K8s] Cluster Stopped Reporting - Production cluster health",
+    );
 
     // A metric of your own, or a query, waits under More fields.
     const moreFields: Locator = setup.getByTestId("folded-section").filter({
@@ -2269,12 +2282,18 @@ test.describe("Quick Setup's alert templates", () => {
     ])) as [FrameBox, FrameBox];
     expect(timeRangeBox.y - (pickedBox.y + pickedBox.height)).toBeLessThan(40);
 
-    const criteria: Locator = page
-      .getByTestId("monitor-criteria-header")
-      .first();
-    await expect(criteria).toContainText("etcd No Leader");
+    const ruleEditor: Locator = page.getByTestId("telemetry-rule-editor");
+    await expect(ruleEditor).toBeVisible();
+    await expect(page.getByTestId("telemetry-rule-sentence")).toContainText(
+      "etcd_has_leader",
+    );
+    await expect(
+      page
+        .getByTestId("telemetry-rule-incident")
+        .getByPlaceholder("e.g., {{monitorName}} is down"),
+    ).toHaveValue(/etcd No Leader/);
     // Everything a pick changed fits one screen under the cluster picker.
-    expect((await boxOf(criteria)).y - pickedBox.y).toBeLessThan(600);
+    expect((await boxOf(ruleEditor)).y - pickedBox.y).toBeLessThan(600);
 
     await screenshot(page, "create-monitor-alert-template-picked");
 
@@ -2303,18 +2322,10 @@ test.describe("Quick Setup's alert templates", () => {
     await openKubernetesQuickSetup(page);
 
     await page.getByTestId("alert-template-k8s-high-cpu").click();
-    const criteriaName: Locator = page
-      .getByTestId("monitor-criteria-header")
-      .first();
-    await expect(criteriaName).toContainText("High CPU");
-
-    // Change what the template made: its incident's title.
-    await criteriaName.locator("button[aria-expanded]").first().click();
+    // Change what the template made: its incident's title in the rule editor (#11673).
     const incidentTitle: Locator = page
-      .getByTestId("monitor-criteria-body")
-      .first()
-      .getByPlaceholder("e.g., {{monitorName}} is down")
-      .first();
+      .getByTestId("telemetry-rule-incident")
+      .getByPlaceholder("e.g., {{monitorName}} is down");
     await expect(incidentTitle).toHaveValue(/High CPU/);
     await incidentTitle.fill("CPU is pegged on a node");
 
@@ -2348,13 +2359,13 @@ test.describe("Quick Setup's alert templates", () => {
     await expect(page.getByTestId("alert-template-change")).toBeFocused();
     await expect(incidentTitle).toHaveValue("CPU is pegged on a node");
 
-    // Another template is a new pick: folded into it, its criteria in.
+    // Another template is a new pick: folded into it, its rule in.
     await page.getByTestId("alert-template-change").click();
     await page.getByTestId("alert-template-k8s-node-not-ready").click();
     await expect(page.getByTestId("alert-template-picked-name")).toHaveText(
       "Node Not Ready",
     );
-    await expect(criteriaName).toContainText("Node Not Ready");
+    await expect(incidentTitle).toHaveValue(/Node Not Ready/);
   });
 
   test("fits a phone: one row a line, and the folded template uses the screen's width", async ({
@@ -2500,12 +2511,15 @@ test.describe("Create Monitor's plainer fields", () => {
     const list: Locator = page.getByRole("navigation", { name: "Progress" });
     await expect(list).toBeVisible({ timeout: 30000 });
 
-    const titleHeights: Array<number> = [];
-    for (const step of await list.getByRole("listitem").all()) {
-      titleHeights.push((await boxOf(step)).height);
-    }
+    const steps: Array<Locator> = await list.getByRole("listitem").all();
+    const [listBox, ...stepBoxes] = await boxesInOneFrame([list, ...steps]);
+    const titleHeights: Array<number> = stepBoxes.map(
+      (stepBox: FrameBox): number => {
+        return stepBox.height;
+      },
+    );
 
-    return { width: (await boxOf(list)).width, titleHeights: titleHeights };
+    return { width: listBox!.width, titleHeights: titleHeights };
   }
 
   test("the step list keeps every title on one line, and its width, on every step", async ({

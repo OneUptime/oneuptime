@@ -94,7 +94,7 @@ curl -fsSLO https://oneuptime.com/install/vmware-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -117,7 +117,7 @@ Collector、設定、ユニットをダウンロードし、`/opt/oneuptime-vmwa
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.166.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -143,7 +143,7 @@ sudoedit /opt/oneuptime-vmware-agent/.env
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -197,7 +197,7 @@ Docker Compose はこれらを `.env` (`docker-compose.yml` の横にあるも�
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。インスタンスが HTTP のみの場合は、`http://` とそのポートを使います。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
 | `VMWARE_VCENTER_NAME` | いいえ | OneUptime での vCenter の名前で、すべてのメトリクスに `vmware.vcenter.name` リソース属性として付与されます。変えないでください。あとで変更すると別の vCenter として登録されます。既定は `vmware-vcenter` です。 |
 | `VCENTER_ENDPOINT` | はい | vCenter Server またはスタンドアロンの ESXi ホストのスキームとホスト。 **末尾に** `/sdk` **は付けません** (例: `https://vcsa.example.com`)。 |
 | `VCENTER_USERNAME` | はい | Read-Only ロールを持つ vSphere ユーザー。例: `oneuptime@vsphere.local` (Active Directory の ID ソースの場合は `DOMAIN\user`)。 |
@@ -447,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.166.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ sudo rm -r /opt/oneuptime-vmware-agent
 
 ## AI エージェント
 
-エージェントの `docker-compose.yml` は **VMware AI エージェント** (`oneuptime-vmware-ai-agent`、イメージ `oneuptime/resource-ai-agent:release`) も実行します。OneUptime AI がこの vCenter のインシデントやアラートを調査する間、これを通じて読み取り専用の `govc` コマンド (`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`) を実行し、許可した場合に限り、VM をパワーオンに戻すなどの修正を適用します。Collector と同じく `VMWARE_VCENTER_NAME` という名前の vCenter として登録され、OneUptime では vCenter の **AI → AI エージェント** ページに表示されます。
+エージェントの `docker-compose.yml` は **VMware AI エージェント** (`oneuptime-vmware-ai-agent`、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) も実行します。OneUptime AI がこの vCenter のインシデントやアラートを調査する間、これを通じて読み取り専用の `govc` コマンド (`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`) を実行し、許可した場合に限り、VM をパワーオンに戻すなどの修正を適用します。Collector と同じく `VMWARE_VCENTER_NAME` という名前の vCenter として登録され、OneUptime では vCenter の **AI → AI エージェント** ページに表示されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこの vCenter のインシデントやアラートを調査し、vCenter の **概要** ページにエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - **vSphere のロールが越えられない上限です**。調査は Collector の **Read-Only** ユーザー (`VCENTER_USERNAME` / `VCENTER_PASSWORD`) でログインし、このユーザーは読み取り以外何もできません。修正には、VM のパワーオン、パワーオフ、リセットができるロール (`VirtualMachine.Interact.PowerOn`、`PowerOff`、`Reset`) を持つ AI エージェント専用のユーザーが必要です。そのロールは AI が修正してよいフォルダーにだけ割り当て、`ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD` として設定します。

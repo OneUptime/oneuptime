@@ -69,6 +69,12 @@ export interface IncidentDeclaredByHand {
   // Whether the project's switch is on (isOn).
   isSwitchOn: boolean;
   /*
+   * Whether the project requires an on-call policy when declaring an incident
+   * (#11488): while on, every open incident declared by hand pages a policy
+   * and never starts acknowledged through this switch.
+   */
+  isOnCallPolicyRequired?: boolean | undefined;
+  /*
    * Whether something already says where the incident starts: a state the
    * person picked, or the one the template it is declared from names.
    */
@@ -94,12 +100,13 @@ export default class IncidentDeclaredByHandStart {
 
   /*
    * Whether an incident declared by hand starts in the project's
-   * acknowledged state: the switch is on, nothing names where it starts, and
-   * it pages nobody.
+   * acknowledged state: the switch is on, an on-call policy is not required,
+   * nothing names where it starts, and it pages nobody.
    */
   public static startsAcknowledged(declared: IncidentDeclaredByHand): boolean {
     return (
       declared.isSwitchOn &&
+      !declared.isOnCallPolicyRequired &&
       !declared.hasStartingState &&
       declared.onCallPolicyCount === 0
     );

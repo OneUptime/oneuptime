@@ -39,11 +39,18 @@ function installNetwork(): FakeNetwork {
       const answered: ReturnType<typeof response> = answer();
       if (answered.status >= 200 && answered.status < 300) {
         const body: Uint8Array = init.body as Uint8Array;
-        delivered.push(
-          JSON.parse(
-            strFromU8(body.slice(0, body.indexOf(10))),
-          ) as SessionReplayChunkEnvelope,
-        );
+        let offset: number = 0;
+        while (offset < body.byteLength) {
+          const newline: number = body.indexOf(10, offset);
+          if (newline === -1) {
+            break;
+          }
+          const env: SessionReplayChunkEnvelope = JSON.parse(
+            strFromU8(body.slice(offset, newline)),
+          ) as SessionReplayChunkEnvelope;
+          delivered.push(env);
+          offset = newline + 1 + env.payloadBytes;
+        }
       }
       return answered;
     },
@@ -139,7 +146,7 @@ describe("mobile transport offline mode", () => {
 
     network.setUp(true);
     await jest.advanceTimersByTimeAsync(
-      OFFLINE_RETRY_MS[OFFLINE_RETRY_MS.length - 1]!,
+      OFFLINE_RETRY_MS[OFFLINE_RETRY_MS.length - 1]! + 15_000,
     );
 
     expect(network.postedIndexes()).toEqual(
@@ -165,9 +172,13 @@ describe("mobile transport offline mode", () => {
       5_000, 15_000, 30_000, 60_000, 60_000, 60_000,
     ];
     for (const wait of waits) {
-      await jest.advanceTimersByTimeAsync(wait - 1);
       const before: number = network.fetch.mock.calls.length;
-      await jest.advanceTimersByTimeAsync(1);
+      const startMs: number = Date.now();
+      await jest.runOnlyPendingTimersAsync();
+      const elapsedMs: number = Date.now() - startMs;
+      const maxJitter: number = Math.min(Math.round(wait * 0.25), 15_000);
+      expect(elapsedMs).toBeGreaterThanOrEqual(wait);
+      expect(elapsedMs).toBeLessThan(wait + maxJitter);
       expect(network.fetch.mock.calls.length).toBe(before + 1);
     }
 
@@ -261,7 +272,7 @@ describe("mobile transport offline mode", () => {
     await flush();
     expect(network.postedIndexes()).toEqual([]);
 
-    await jest.advanceTimersByTimeAsync(60_000);
+    await jest.advanceTimersByTimeAsync(60_000 + 15_000);
     expect(network.postedIndexes()).toEqual([0]);
   });
 
@@ -271,15 +282,18 @@ describe("mobile transport offline mode", () => {
     const transport: ReplayTransport = makeTransport(network, outbox);
 
     network.setUp(false);
-    for (let index: number = 0; index < 6; index += 1) {
+    for (let index: number = 0; index < 12; index += 1) {
       await transport.enqueue(envelope({ chunkIndex: index }), "[{}]");
     }
 
-    /* Every device of the fleet reconnects at once; the project's rate is spent. */
+    /*
+     * Batch 1 [0..7] lands, then the project's rate is spent on Batch 2 [8..11]
+     * twice before succeeding on retry.
+     */
     let answered: number = 0;
     network.answer.mockImplementation(() => {
       answered += 1;
-      return answered === 3 || answered === 4
+      return answered === 2 || answered === 3
         ? response(429, {}, { "retry-after": "20" })
         : response(202, { directive: "continue" });
     });
@@ -288,13 +302,15 @@ describe("mobile transport offline mode", () => {
     transport.resume();
     await flush();
 
-    expect(network.postedIndexes()).toEqual([0, 1]);
+    expect(network.postedIndexes()).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
     expect(await attemptsOf(outbox)).toEqual([0, 0, 0, 0]);
 
-    await jest.advanceTimersByTimeAsync(20_000);
-    await jest.advanceTimersByTimeAsync(20_000);
+    await jest.advanceTimersByTimeAsync(25_000);
+    await jest.advanceTimersByTimeAsync(25_000);
 
-    expect(network.postedIndexes()).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(network.postedIndexes()).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+    ]);
     expect(diagnostics).not.toContain("chunk-retry-exhausted");
   });
 
@@ -307,8 +323,8 @@ describe("mobile transport offline mode", () => {
       return response(500);
     });
     await transport.enqueue(envelope({ chunkIndex: 0 }), "[{}]");
-    await jest.advanceTimersByTimeAsync(15_000);
-    await jest.advanceTimersByTimeAsync(15_000);
+    await jest.advanceTimersByTimeAsync(18_750);
+    await jest.advanceTimersByTimeAsync(18_750);
 
     expect(diagnostics).toContain("chunk-retry-exhausted");
     expect(await outbox.entries()).toEqual([]);

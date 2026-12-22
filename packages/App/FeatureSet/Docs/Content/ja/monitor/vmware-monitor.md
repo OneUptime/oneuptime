@@ -32,7 +32,7 @@ flowchart TB
 
 ## 始める前に
 
-- **vCenter のメトリクスを収集します**。[VMware Agent](/docs/telemetry/vmware) を使うか、[エージェントなしで](/docs/telemetry/vmware-agentless) 収集します。どちらも、最上位の vCenter オブジェクトで **Read-Only** ロールを持ち、**Propagate to children** にチェックを入れた vSphere ユーザーを使います。エージェントは `ONEUPTIME_URL`、`ONEUPTIME_TELEMETRY_INGESTION_KEY`、`VMWARE_VCENTER_NAME`、`VCENTER_ENDPOINT`、`VCENTER_USERNAME`、`VCENTER_PASSWORD` を読み取ります。
+- **vCenter のメトリクスを収集します**。[VMware Agent](/docs/telemetry/vmware) を使うか、[エージェントなしで](/docs/telemetry/vmware-agentless) 収集します。どちらも、最上位の vCenter オブジェクトで **Read-Only** ロールを持ち、**Propagate to children** にチェックを入れた vSphere ユーザーを使います。エージェントは `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`VMWARE_VCENTER_NAME`、`VCENTER_ENDPOINT`、`VCENTER_USERNAME`、`VCENTER_PASSWORD` を読み取ります。
 - **vCenter が登録されていることを確認します。** **製品 → インフラストラクチャ → VMware → すべての vCenter** に表示されます。エージェント経由の場合は、最初の完全な収集の後に `VMWARE_VCENTER_NAME` の名前で、エージェントなしの場合は接続した時点から表示されます。
 
 ## VMware モニターを作成する

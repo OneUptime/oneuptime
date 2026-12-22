@@ -6,6 +6,7 @@ import {
   toDefaultLadderSteps,
   toDefaultSteps,
 } from "./ProjectPagingDefaultsWords";
+import { getChannelsNotSentNow } from "./StepsNotSentNow";
 import { canUpdateProjectColumns } from "../../../Pages/Settings/ProjectColumnEditGate";
 import { usePushNotificationsTurnedOff } from "../../../Utils/PushNotificationsTurnedOff";
 import Project from "Common/Models/DatabaseModels/Project";
@@ -14,6 +15,8 @@ import { JSONObject } from "Common/Types/JSON";
 import { PagingLadderStep } from "Common/Types/NotificationRule/PagingLadder";
 import { toPagingLadderDefaultJSON } from "Common/Types/NotificationRule/PagingLadderDefault";
 import ObjectID from "Common/Types/ObjectID";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
+import { ProjectCanSendAnswer } from "Common/Types/ServerSending/ProjectCanSend";
 import Button, {
   ButtonSize,
   ButtonStyleType,
@@ -23,6 +26,7 @@ import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProductEvents from "Common/UI/Utils/ProductEvents";
+import { useProjectCanSend } from "Common/UI/Utils/ServerSending";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -63,6 +67,9 @@ const DefaultPagingLadderCard: FunctionComponent<
 > = (props: DefaultPagingLadderCardProps): ReactElement => {
   const translator: Translator = useTranslator();
   const isPushTurnedOff: boolean = usePushNotificationsTurnedOff() === true;
+  const projectCanSend: ProjectCanSendAnswer | null = useProjectCanSend();
+  const channelsNotSentNow: Array<OnCallPageChannel> =
+    getChannelsNotSentNow(projectCanSend);
   const isEditable: boolean = canUpdateProjectColumns(DEFAULT_LADDER_COLUMNS);
 
   const [savedSteps, setSavedSteps] = useState<Array<PagingLadderStep> | null>(
@@ -185,6 +192,8 @@ const DefaultPagingLadderCard: FunctionComponent<
         methods={getDefaultLadderChannelChoices()}
         isEditable={isEditable}
         isPushTurnedOff={isPushTurnedOff}
+        channelsNotSentNow={channelsNotSentNow}
+        isDefaultLadder={true}
         differences={[]}
         severityColors={{}}
         onSave={(steps: Array<PagingLadderStep>): Promise<void> => {

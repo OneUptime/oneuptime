@@ -29,7 +29,7 @@ flowchart TB
 | Workload | Soort | Wat hij doet | Draait |
 | --- | --- | --- | --- |
 | Clustercollector | Deployment | Clustermetrics, Kubernetes-events en de specificaties van pods, nodes en workloads, uit de Kubernetes-API. | Altijd |
-| Nodecollector | DaemonSet | Podlogs uit `/var/log/pods`, kubelet- en cAdvisor-metrics en de OS-metrics van de node. | Overal behalve op EKS Fargate |
+| Nodecollector | DaemonSet | Podlogs uit `/var/log/pods`, kubelet-metrics en, als je ze aanzet, cAdvisor-metrics en de OS-metrics van de node. | Overal behalve op EKS Fargate |
 | eBPF-instrumentatie (OBI) | DaemonSet | HTTP-, gRPC-, SQL- en Redis-traces en requestmetrics van elke pod, en de servicemap. | Standaard, behalve op GKE Autopilot en EKS Fargate |
 | Kubernetes-AI-agent | Deployment | Alleen-lezen `kubectl` voor OneUptime AI terwijl die een incident of waarschuwing onderzoekt. | Standaard |
 | Logtailer | Deployment | Podlogs via de Kubernetes-API, waar de nodecollector ze niet kan lezen. | Met de presets `gke-autopilot`, `eks-fargate` en `openshift-restricted` |
@@ -64,7 +64,7 @@ Vervang `YOUR_ONEUPTIME_URL`, `YOUR_ONEUPTIME_API_KEY` (de ingestiesleutel) en d
 Zelfbeheerde clusters, EKS on EC2, GKE Standard, AKS, minikube, kind en k3s:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -74,7 +74,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -85,7 +85,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -96,7 +96,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -107,7 +107,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 :::
 
-**AI-onderzoeken staan standaard aan.** `aiAgent.enabled=true` draait de [Kubernetes-AI-agent](#kubernetes-ai-agent) naast de collector: als er op dit cluster een incident of waarschuwing ontstaat, onderzoekt OneUptime AI die met alleen-lezen `kubectl` (`get`, `describe`, `logs`, `events`, `top`) en verandert niets. Correcties blijven uit tot je ze toestaat. Gebruik in plaats daarvan `--set aiAgent.enabled=false` om zonder te installeren.
+**Elke opdracht zet AI-onderzoeken aan.** `aiAgent.enabled=true` draait de [Kubernetes-AI-agent](#kubernetes-ai-agent) naast de collector: als er op dit cluster een incident of waarschuwing ontstaat, onderzoekt OneUptime AI die met alleen-lezen `kubectl` (`get`, `describe`, `logs`, `events`, `top`) en verandert niets. Correcties blijven uit tot je ze toestaat. De chart laat de AI-agent uit zolang `aiAgent.enabled` niet is gezet: gebruik in plaats daarvan `--set aiAgent.enabled=false` om zonder te installeren.
 
 ### Controleren of de pods draaien
 
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-De nodecollector draait nog steeds en leest kubelet- en cAdvisor-metrics zonder `hostPath`, en een logtailer-Deployment leest podlogs via de Kubernetes-API:
+De nodecollector draait nog steeds en leest kubelet-metrics zonder `hostPath`, en een logtailer-Deployment leest podlogs via de Kubernetes-API:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ Een update vervangt de hele configuratie: een waarde die je weglaat, valt terug 
 
 | `preset` | Gebruiken voor | Podlogs | Nodemetrics |
 | --- | --- | --- | --- |
-| `standard` (standaard) | Zelfbeheerde clusters, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | De nodecollector leest `/var/log/pods` via `hostPath` (laagste overhead) | Kubelet, cAdvisor en de OS-metrics van de node |
-| `gke-autopilot` | **GKE Autopilot** | De logtailer leest ze via de Kubernetes-API (geen `hostPath`, geen hosttoegang) | Kubelet en cAdvisor, zonder `hostPath` |
+| `standard` (standaard) | Zelfbeheerde clusters, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | De nodecollector leest `/var/log/pods` via `hostPath` (laagste overhead) | Kubelet-metrics, en cAdvisor en de OS-metrics van de node als ze aan staan |
+| `gke-autopilot` | **GKE Autopilot** | De logtailer leest ze via de Kubernetes-API (geen `hostPath`, geen hosttoegang) | Kubelet-metrics, en cAdvisor als die aan staat, zonder `hostPath` |
 | `eks-fargate` | **EKS Fargate** | De logtailer leest ze via de Kubernetes-API (geen `hostPath`, geen hosttoegang) | Geen: Fargate draait geen DaemonSets |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | De nodecollector leest `/var/log/pods` via `hostPath`, onder een security context constraint die de chart ervoor aanmaakt | Kubelet, cAdvisor en de OS-metrics van de node |
-| `openshift-restricted` | **OpenShift**, als een beheerder geen SCC wil toevoegen | De logtailer leest ze via de Kubernetes-API (geen `hostPath`, geen hosttoegang) | Kubelet en cAdvisor, zonder `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | De nodecollector leest `/var/log/pods` via `hostPath`, onder een security context constraint die de chart ervoor aanmaakt | Kubelet-metrics, en cAdvisor en de OS-metrics van de node als ze aan staan |
+| `openshift-restricted` | **OpenShift**, als een beheerder geen SCC wil toevoegen | De logtailer leest ze via de Kubernetes-API (geen `hostPath`, geen hosttoegang) | Kubelet-metrics, en cAdvisor als die aan staat, zonder `hostPath` |
 
 Twijfel je, begin dan met `standard`. Mislukt de installatie met een Pod Security-fout die `hostPath` noemt, installeer dan opnieuw met `preset=gke-autopilot` (of `eks-fargate` op Fargate). GKE Autopilot en EKS Fargate weigeren ook geprivilegieerde pods, die eBPF en de profiler nodig hebben, dus die twee presets laten beide weg. Gebruik op OpenShift `openshift`, of `openshift-restricted` als een beheerder geen SCC wil toevoegen: zie [OpenShift](#openshift).
 
@@ -240,7 +240,7 @@ Voor het aanmaken van de SCC's zijn cluster-admin-rechten nodig. Zonder de prese
 **Als een beheerder geen SCC wil toevoegen,** installeer dan met `--set preset=openshift-restricted`. De chart maakt dan geen SCC aan en elke pod draait onder `restricted-v2`, zoals bij `gke-autopilot`. Het cluster blijft als OpenShift zichtbaar. Daarmee lever je in:
 
 - Podlogs van de nodes: de logtailer leest ze via de Kubernetes-API, met één langlopende verbinding per container.
-- De OS-metrics van de node. Node-, pod- en containermetrics blijven: de nodecollector leest de kubelet en cAdvisor via het netwerk.
+- De OS-metrics van de node. Node-, pod- en containermetrics blijven: de nodecollector leest de kubelet via het netwerk.
 - eBPF-traces en de profiler, wat `ebpf.enabled` en `profiling.enabled` ook zeggen. Stuur de traces van je services met een OpenTelemetry-SDK om ze te traceren.
 - Auditlogs, die van de node worden gelezen.
 
@@ -269,13 +269,13 @@ Om ze terug te krijgen, stap je bij een upgrade als cluster-admin over op `opens
 | Kubernetes-events | Elk event, Warning en Normal, uit elke namespace en van elk soort object: zie [Kubernetes-events](#kubernetes-events) |
 | Podlogs | De stdout en stderr van elke container (via `hostPath` op standaardclusters, via de Kubernetes-API op Autopilot en Fargate) |
 | OpenShift-objecten (de OpenShift-presets) | ClusterOperators, de ClusterVersion, Routes, DeploymentConfigs en Services: zie [OpenShift](#openshift) |
-| RBAC, serviceaccounts en NetworkPolicies | Roles, ClusterRoles en hun rolbindingen, ServiceAccounts en NetworkPolicies, alleen-lezen, elke `resourceSpecs.interval`, om de hardening van het cluster te beoordelen: zie [Clusterhardening](#clusterhardening). Er wordt nooit een Secret gelezen |
-| Applicatietraces (eBPF, standaard aan) | HTTP-, gRPC-, SQL- en Redis-spans van elke pod, zonder SDK of codewijzigingen |
+| RBAC, serviceaccounts en NetworkPolicies | Roles, ClusterRoles en hun rolbindingen, ServiceAccounts en NetworkPolicies, alleen-lezen, elke wijziging zodra die gebeurt en allemaal opnieuw elke `resourceSpecs.watchResyncInterval`, om de hardening van het cluster te beoordelen: zie [Clusterhardening](#clusterhardening). Er wordt nooit een Secret gelezen |
+| Applicatietraces (eBPF, standaard uit) | HTTP-, gRPC-, SQL- en Redis-spans van elke pod, zonder SDK of codewijzigingen |
 | HTTP RED-metrics (eBPF) | `http.server.request.duration`, en de groottes van request- en responsebody's, per service |
 | Servicegraaf (eBPF) | Randen met requestrate, latentie en fouten tussen aanroeper en aangeroepene, die de servicemap tekenen |
 | Netwerkflowmetrics (eBPF) | TCP- en UDP-tellers voor bytes en pakketten van pod naar pod, met Kubernetes-metadata |
 | TCP-statistieken (eBPF) | Tellers voor round-trip-tijd, mislukte verbindingen en retransmissies per node |
-| Workloadkosten (standaard aan, behalve op GKE Autopilot en EKS Fargate) | Uitgaven per namespace, workload en pod, met inactiviteit en efficiëntie, ook als metrics om op te waarschuwen, en de uurkosten van nodes en volumes: zie [Kubernetes-kostenobservability](/docs/telemetry/kubernetes-cost) |
+| Workloadkosten (standaard uit) | Uitgaven per namespace, workload en pod, met inactiviteit en efficiëntie, ook als metrics om op te waarschuwen, en de uurkosten van nodes en volumes: zie [Kubernetes-kostenobservability](/docs/telemetry/kubernetes-cost) |
 
 ## Kubernetes-events
 
@@ -313,7 +313,7 @@ Elk event is ook een log. Een waarschuwing wordt opgeslagen met de ernst **Waars
 | `k8s.object.name` | `aks-userpool-11935137-vmss00000o` |
 | `k8s.namespace.name` | `default` |
 
-Doorzoek ze in **Logboeken**, of laat de events die je niet wilt vallen met een drop-filter. Om bericht te krijgen wanneer er een gebeurt, schakel je **Warning Events** in op de pagina **Aanbevelingen** van het cluster, of kies je **Meldingen voor waarschuwingen inschakelen** onderaan zijn pagina **Gebeurtenissen**: een [logmonitor](/docs/monitor/logs-monitor) op de waarschuwingen van het cluster die één melding per object en reden geeft, en die oplost zodra er 5 minuten zonder nieuwe waarschuwing over voorbij zijn. Om alleen over sommige redenen bericht te krijgen, voeg je `k8s.event.reason` toe aan het filter.
+Doorzoek ze in **Logboeken**, of laat de events die je niet wilt vallen met een drop-filter. Om bericht te krijgen wanneer er een gebeurt, schakel je **Warning Events** in op de pagina **Aanbevelingen** van het cluster, of kies je **Waarschuwingen voor Warning-gebeurtenissen inschakelen** onderaan zijn pagina **Gebeurtenissen**: een [logmonitor](/docs/monitor/logs-monitor) op de Warning-gebeurtenissen van het cluster die één waarschuwing per object en reden geeft, en die oplost zodra er 5 minuten zonder nieuwe Warning-gebeurtenis over voorbij zijn. Om alleen over sommige redenen bericht te krijgen, voeg je `k8s.event.reason` toe aan het filter.
 
 ## Clusterhardening
 
@@ -344,7 +344,7 @@ De controles van de benchmark voor nodes en het controlevlak, namelijk de flags 
 - Zijn serviceaccount koppelt geen token aan en is aan geen enkele rol gebonden, en een NetworkPolicy houdt de pods van kube-bench van het netwerk weg. kube-bench schrijft het nummer en het resultaat van elke check als het beëindigingsbericht van zijn container, dat de resource-momentopnamen van de agent al versturen.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set compliance.nodeBenchmark.enabled=true
 ```
@@ -379,7 +379,7 @@ Schakel uit wat niet op een cluster van toepassing is. Elke schakelaar hoort all
 
 ### Wat de agent ervoor leest
 
-`resourceSpecs.compliance` (standaard aan) leest elke `resourceSpecs.interval` Roles, ClusterRoles en hun rolbindingen, ServiceAccounts en NetworkPolicies, met alleen `get`, `list` en `watch` daarop. Er wordt nooit een Secret gelezen: een ServiceAccount noemt alleen de namen van zijn token-Secrets, en OneUptime laat zelfs die namen weg. Staat het uit (`--set resourceSpecs.compliance=false`), dan zijn de RBAC-, serviceaccount- en NetworkPolicy-controles van de benchmark *niet geëvalueerd*, en worden de Pod Security Standards nog steeds op basis van de pods beoordeeld.
+`resourceSpecs.compliance` (standaard aan) leest Roles, ClusterRoles en hun rolbindingen, ServiceAccounts en NetworkPolicies, met alleen `get`, `list` en `watch` daarop. De agent houdt ze in de gaten, zodat elke wijziging OneUptime bereikt zodra die gebeurt, en leest ze allemaal opnieuw elke `resourceSpecs.watchResyncInterval`; met `resourceSpecs.watch=false` leest hij ze in plaats daarvan elke `resourceSpecs.interval`. Er wordt nooit een Secret gelezen: een ServiceAccount noemt alleen de namen van zijn token-Secrets, en OneUptime laat zelfs die namen weg. Staat het uit (`--set resourceSpecs.compliance=false`), dan zijn de RBAC-, serviceaccount- en NetworkPolicy-controles van de benchmark *niet geëvalueerd*, en worden de Pod Security Standards nog steeds op basis van de pods beoordeeld.
 
 ### De eigen rechten van de agent
 
@@ -400,20 +400,20 @@ Elke optie hieronder is een Helm-waarde. Stel hem in bij de installatie, of op e
 
 ### De ingestiesleutel in een Secret bewaren
 
-`--set oneuptime.apiKey` bewaart de sleutel in de values van de release, die Helm bij elke revisie opslaat. Om hem daarbuiten te houden, zet je de sleutel in een Secret in de namespace van de agent, onder `api-key`, en geef je in plaats daarvan dat Secret op:
+`--set oneuptime.ingestionKey` (of verouderd `--set oneuptime.apiKey`) bewaart de sleutel in de values van de release, die Helm bij elke revisie opslaat. Om hem daarbuiten te houden, zet je de sleutel in een Secret in de namespace van de agent, onder `api-key`, en geef je in plaats daarvan dat Secret op:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
   --namespace oneuptime-agent \
   --from-literal=api-key="YOUR_ONEUPTIME_API_KEY"
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set oneuptime.ingestionKey="" \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-Elke workload van de agent leest de sleutel dan uit dat Secret, en de chart maakt zelf geen Secret aan. Stel `oneuptime.apiKey` of `oneuptime.existingSecretName` in, niet allebei: de chart weigert die twee samen. Het Secret kan afkomstig zijn van alles wat Secrets schrijft, zoals de External Secrets Operator.
+Elke workload van de agent leest de sleutel dan uit dat Secret, en de chart maakt zelf geen Secret aan. Stel `oneuptime.ingestionKey` (of verouderd `oneuptime.apiKey`) of `oneuptime.existingSecretName` in, niet allebei: de chart weigert die twee samen. Het Secret kan afkomstig zijn van alles wat Secrets schrijft, zoals de External Secrets Operator.
 
 ### Namespacefiltering
 
@@ -431,7 +431,7 @@ Een patroon matcht de volledige namespacenaam en mag `*` bevatten (`team-*`). He
 Om podlogs en eBPF-detectie te beperken tot een paar namespaces:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -460,6 +460,22 @@ Voeg die scopes toe aan een regel om ook metrics of spans met een namespace te f
 > Metrics op node- en clusterniveau blijven altijd behouden. Een namespace hoort bij een pod, niet bij een node, dus series zoals node-CPU, nodegeheugen en bestandssysteemgebruik hebben niets om op te matchen en worden nooit weggelaten: een regel met scope `metrics` snoeit series per pod zonder een node die slecht gaat te verbergen.
 
 Kubernetes-events worden bij de agent niet op namespace gefilterd: hij stuurt ze allemaal, die van de systeemnamespaces inbegrepen. Om er een paar te laten vallen, gebruik je **Logboeken → Instellingen → Drop-filters** in OneUptime, die de `k8s.namespace.name` van een event kunnen matchen.
+
+### De logs van een pod overslaan
+
+Een pod die zijn logs zelf via OTLP verstuurt, schrijft ze ook naar stdout, dus de agent zou elke regel een tweede keer versturen: zonder trace-ID, met een severity die uit de stream is geraden en onder de naam van de workload. Annoteer je de podtemplate van zo'n workload, dan laat de agent zijn stdout en stderr in beide logmodi met rust:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+De nodecollector verwijdert de records van de pod voordat ze de node verlaten, en de logtailer opent er geen stream voor. Alleen de waarde `"false"` telt. De eBPF-traces van de pod, zijn metrics en de Kubernetes-events over de pod worden niet beïnvloed.
+
+De Helm-chart van OneUptime annoteert zijn eigen pods zo zolang `openTelemetryExporter` hun logs verstuurt; zet `openTelemetryExporter.skipAgentPodLogs` op `false` om de kopie van de agent te houden. Uitvoer die de eigen logger van een pod nooit ziet, zoals de crashmelding van een runtime, staat dan alleen in `kubectl logs`; de agent meldt de herstart en de reden ervan nog steeds.
 
 ### Filteren op log-severity
 
@@ -574,7 +590,7 @@ Match op patroon in plaats van op exacte naam:
 De filters hierboven verwijderen een categorie telemetrie: een namespace, een severity, een metricnaam. Sampling behoudt elke categorie en dunt in plaats daarvan de populatie uit. Stel `sampling.traces.percentage` in op het aandeel traces dat je wilt behouden:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -608,7 +624,7 @@ Dat behoudt één trace op de tien en laat de andere negen bij de agent vallen, 
 Als je geen podlogs nodig hebt:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -617,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-Je metrics worden niet beïnvloed: de nodecollector blijft draaien voor kubelet-, cAdvisor- en hostmetrics en stopt alleen met het lezen van podlogs. Op logs gebaseerde waarschuwingen stoppen, en verder niets.
+Je metrics worden niet beïnvloed: de nodecollector blijft ervoor draaien en stopt alleen met het lezen van podlogs. Op logs gebaseerde waarschuwingen stoppen, en verder niets.
 
 ### Een bepaalde logverzamelmodus afdwingen
 
@@ -627,16 +643,16 @@ Je metrics worden niet beïnvloed: de nodecollector blijft draaien voor kubelet-
 - `logs.mode=api`: de Deployment van de Kubernetes-API-logtailer (werkt op elk cluster).
 - `logs.mode=disabled`: geen podlogs.
 
-De modus bepaalt alleen waar podlogs vandaan komen: nodemetrics worden hoe dan ook verzameld, dus `api` en `disabled` behouden je kubelet-, cAdvisor- en hostmetrics. De uitzondering is het platform: EKS Fargate kan helemaal geen DaemonSets inplannen, dus het heeft geen nodecollector en geen node-, pod- of containermetrics. GKE Autopilot draait de nodecollector maar blokkeert `hostPath`, dus het verzamelt kubelet- en cAdvisor-metrics zonder die van `hostmetrics` (schijf-I/O, inodes, NIC-fouten), die `/proc` en `/sys` van de host lezen.
+De modus bepaalt alleen waar podlogs vandaan komen: nodemetrics worden hoe dan ook verzameld, dus `api` en `disabled` behouden je kubelet-, cAdvisor- en hostmetrics. De uitzondering is het platform: EKS Fargate kan helemaal geen DaemonSets inplannen, dus het heeft geen nodecollector en geen node-, pod- of containermetrics. GKE Autopilot draait de nodecollector maar blokkeert `hostPath`, dus het verzamelt kubelet-metrics zonder die van `hostmetrics` (schijf-I/O, inodes, NIC-fouten), die `/proc` en `/sys` van de host lezen.
 
-Op clusters met Windows-nodepools dekt de modus `daemonset` alleen de Linux-nodes, omdat elke agentimage alleen voor Linux is. Voeg `--set logs.windowsPods.enabled=true` toe om de API-logtailer ernaast te draaien, alleen voor de pods op Windows-nodes: Linux-pods houden het lokale volgen van bestanden op de node, en de twee sturen nooit twee keer dezelfde regel. Daarvoor is een `kubernetes-log-tailer`-image nodig die minstens zo nieuw is als de chart: een oudere image negeert de beperking en stuurt Linux-logs twee keer.
+Op clusters met Windows-nodepools dekt de modus `daemonset` alleen de Linux-nodes, omdat elke agentimage alleen voor Linux is. Voeg `--set logs.windowsPods.enabled=true` toe om de API-logtailer ernaast te draaien, alleen voor de pods op Windows-nodes: Linux-pods houden het lokale volgen van bestanden op de node, en de twee sturen nooit twee keer dezelfde regel. De tailer draait vanuit de image `oneuptime/agent`, die zich aan de beperking houdt, en de chart weigert waarden die nog de image `kubernetes-log-tailer` noemen, die hij heeft vervangen.
 
 ### Controlevlakmonitoring inschakelen
 
 De pagina **Controlevlak** van het cluster toont grafieken voor etcd, de API-server, de scheduler en de controller manager. Zet `controlPlane.enabled` aan en de agent leest de API-server waar die binnen elk cluster antwoordt, `https://kubernetes.default.svc:443/metrics`, met het token van zijn serviceaccount:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -648,7 +664,7 @@ Dat adres is de standaardwaarde van de chart voor `controlPlane.apiServer.endpoi
 etcd, de scheduler en de controller manager draaien op de controlevlaknodes, en de scrape draait in de pod van de agent, die geen hostnetwerk heeft: `localhost` is daar de pod zelf. Daarom zijn `controlPlane.etcd.endpoints`, `controlPlane.scheduler.endpoints` en `controlPlane.controllerManager.endpoints` leeg tot je het adres van elke node opgeeft, en een onderdeel zonder endpoints wordt niet gescrapet:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -680,7 +696,7 @@ oc create secret generic etcd-client-cert \
   --from-file=tls.crt=etcd-cert/tls.crt \
   --from-file=tls.key=etcd-cert/tls.key
 rm -r etcd-cert
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -696,7 +712,7 @@ Beheerde Kubernetes-diensten (EKS, GKE, AKS) stellen etcd, de scheduler en de co
 Het tabblad **CoreDNS** van de pagina **Controlevlak** toont grafieken voor DNS-query's, latentie, de cache en forwarding. Het verzamelen daarvan staat standaard uit:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set coreDns.enabled=true
@@ -709,14 +725,14 @@ De agent scrapet poort `9153` van de pods met het label `k8s-app=kube-dns` in `k
 De pagina **Service Mesh** van het cluster toont grafieken voor Istio en Linkerd. De agent scrapet één mesh, die `serviceMesh.provider` noemt (`istio` of `linkerd`):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set serviceMesh.enabled=true \
   --set serviceMesh.provider=istio
 ```
 
-Voor Istio leest hij de Envoy-statistieken van elke `istio-proxy`-sidecar (poort `15090`); voor Linkerd de beheerpoort van elke `linkerd-proxy`. Het controlevlak van geen van beide meshes wordt gescrapet: istiod (de kaart **Pilot**) en de onderdelen identity, destination en proxy-injector van Linkerd (de kaart **Controlevlak**) bedienen hun metrics op eigen beheerpoorten, dus die kaarten zeggen dat in plaats van grafieken te tonen.
+Voor Istio leest hij de Envoy-statistieken van elke `istio-proxy`-sidecar (poort `15090`); voor Linkerd de beheerpoort van elke `linkerd-proxy`. Het controlevlak van geen van beide meshes wordt gescrapet: istiod (de kaart **Pilot**) en de onderdelen identity, destination en proxy-injector van Linkerd (de kaart **Controlevlak**) bedienen hun metrics op eigen beheerpoorten, dus die kaarten zeggen dat in plaats van grafieken te tonen. Van elke sidecar bewaart hij alleen de metrieken die die pagina in grafieken toont, en de buckets van de verzoeklatentie voor percentielen, elke 30 seconden: een sidecar levert honderden series, en elke pod in de mesh heeft er een. Voeg hun namen toe aan `serviceMesh.istio.metricsAllowlist` of `serviceMesh.linkerd.metricsAllowlist` om meer te bewaren, of stel de lijst in op `[]` om ze allemaal te bewaren.
 
 ### Metrics die de agent niet verzamelt
 
@@ -724,10 +740,10 @@ Sommige grafieken tonen metrics waarvoor de agent geen scrape heeft: **kube-prox
 
 ### Kostenobservability inschakelen
 
-Kostenobservability staat standaard aan: het overzicht van het cluster en de pagina **Kosten** tonen wat elke namespace, workload en pod kost, met inactieve capaciteit en hoeveel van elk request wordt gebruikt, en je kunt de kostenmetrics in grafieken zetten en erop waarschuwen. Het staat standaard uit bij de presets `gke-autopilot` en `eks-fargate`, die elke pod afrekenen op zijn requests, en op een agent die werd geïnstalleerd voordat het standaard aan stond. Zet het daar aan:
+Kostenobservability staat standaard uit. Staat het aan, dan tonen het overzicht van het cluster en de pagina **Kosten** wat elke namespace, workload en pod kost, met inactieve capaciteit en hoeveel van elk request wordt gebruikt, en kun je de kostenmetrics in grafieken zetten en erop waarschuwen. `cost.enabled=auto` en `profile=full` zetten het ook aan, behalve bij de presets `gke-autopilot` en `eks-fargate`, die elke pod afrekenen op zijn requests. Zet het aan met één upgrade:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -740,7 +756,7 @@ Dat alleen is al een volledige installatie: de chart levert de opensource-engine
 Elk resource-attribuut dat begint met `oneuptime.label.` wordt een projectlabel, gekoppeld aan het cluster en aan de services en hosts die deze agent meldt: `oneuptime.label.<dimension>=<value>` is het label `<dimension>:<value>`. Geef labels bij de installatie mee met `--set oneuptime.labels.<key>=<value>`:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -766,9 +782,9 @@ clusterName: prod
 
 Labels worden hoofdletterongevoelig vergeleken, dus een bestaand label `Production` dat je met de hand hebt aangemaakt, wordt hergebruikt in plaats van gedupliceerd, en labels die in OneUptime zijn toegevoegd, worden nooit door de agent verwijderd.
 
-## Applicatietraces en HTTP-metrics via eBPF (standaard aan)
+## Applicatietraces en HTTP-metrics via eBPF (standaard uit)
 
-De chart draait op elke node een DaemonSet met [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/). Die laadt eBPF-programma's in de kernel en vangt het HTTP- en HTTPS-, gRPC-, SQL- en Redis-verkeer op van elke ondersteunde runtime (Go, .NET, Java, Node.js, Python, Ruby, Rust), zonder SDK en zonder sidecar. De traces en requestmetrics gaan daarna via de collector in het cluster naar OneUptime.
+Met `ebpf.enabled=true` (of `profile=full`) draait de chart op elke node een DaemonSet met [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/). Die laadt eBPF-programma's in de kernel en vangt het HTTP- en HTTPS-, gRPC-, SQL- en Redis-verkeer op van elke ondersteunde runtime (Go, .NET, Java, Node.js, Python, Ruby, Rust), zonder SDK en zonder sidecar. De traces en requestmetrics gaan daarna via de collector in het cluster naar OneUptime.
 
 Hij heeft Linux-kernel 5.8 of later met BTF nodig (standaard op Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL en Stream 9+), en zijn DaemonSet draait geprivilegieerd, omdat het laden van eBPF-programma's dat vereist.
 
@@ -797,22 +813,19 @@ Namen komen uit het verkeer. HTTP-spans gebruiken het routesjabloon van de app a
 
 Als een app al traces exporteert met een OpenTelemetry-SDK, merkt OBI dat op en stopt hij met het sturen van eBPF-traces voor die app, zodat hij niet dubbel wordt getraced (`ebpf.excludeOtelInstrumentedServices=true`, de standaard van OBI). Stel hem in op `false` als die SDK naar een ander project rapporteert en je in dit project ook eBPF-traces voor de app wilt.
 
-### eBPF-auto-instrumentatie uitschakelen
+### eBPF-auto-instrumentatie inschakelen
 
-Zet eBPF uit wanneer:
+eBPF staat standaard uit. Zet het aan met de upgrade hieronder, behalve wanneer:
 
 - Je installeert op **GKE Autopilot** of **EKS Fargate**: die platforms weigeren geprivilegieerde pods, dus `preset=gke-autopilot` en `preset=eks-fargate` laten eBPF al voor je weg, en de profiler daarmee ook. `preset=openshift-restricted` doet hetzelfde op OpenShift.
 - De nodes een kernel ouder dan 5.8 draaien zonder BTF-backports.
 - Je al traces vanuit OpenTelemetry-SDK's in elke app stuurt en ook de eBPF-metrics niet wilt. (Alleen voor de traces hoeft het niet: OBI stopt met eBPF-traces voor een app waarvan hij ziet dat die zijn eigen traces exporteert, zoals hierboven.)
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
-  --create-namespace \
-  --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
-  --set clusterName="my-cluster" \
-  --set ebpf.enabled=false
+  --reset-then-reuse-values \
+  --set ebpf.enabled=true
 ```
 
 ### Afzonderlijke signaalfamilies aan- of uitzetten
@@ -836,13 +849,13 @@ Het injecteren van de header betekent dat verkeer dat al onderweg is, wordt hers
 
 Als er op dit cluster een incident of waarschuwing ontstaat, onderzoekt OneUptime AI die. De **Kubernetes-AI-agent** van de chart geeft haar een terminal: hij voert alleen-lezen `kubectl` uit zoals een dienstdoende engineer zou doen (de falende pod beschrijven, zijn events lezen, de logs van de crashende container volgen, de nodecapaciteit controleren) en vermeldt elk commando op de incidentpagina.
 
-De agent staat **standaard aan** en is **alleen-lezen**: een kleine Deployment (`kubernetes-agent-ai-agent`, podlabel `component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) waarvan het ServiceAccount alleen mag lezen. Hij registreert zich met dezelfde `oneuptime.apiKey` en `clusterName` die de collector gebruikt, dus er is niets in te stellen in het dashboard: de pagina **AI-agent** van het cluster (Kubernetes → cluster → AI → Agent) toont hem binnen een minuut als verbonden, en **Verbinding testen**, in het menu **⋯** naast die status, voert `kubectl version` en `kubectl auth can-i --list` via hem uit. Alles wat AI ermee heeft gedaan, staat op de pagina **AI-logboeken** van het cluster (AI → Logboeken), en wat er over het cluster te weten valt — de problemen die steeds terugkomen en waarom, de node of workload achter de meeste ervan, wat AI heeft opgelost — op de pagina **AI-inzichten** (AI → Insights). De agent wordt geleverd met een vastgezette kubectl (v1.36.7). Het is geen Runner en hij verschijnt nooit onder Runbooks → Runners: OneUptime geeft hem nooit inloggegevens, voert er nooit runbooks op uit, en hij wordt nooit geaccepteerd als commando-Runner van een AI-regel.
+De agent staat **standaard uit** en is **alleen-lezen**: elke installatieopdracht hierboven zet hem aan (`--set aiAgent.enabled=true`), en `profile=full` ook. Het is een kleine Deployment (`kubernetes-agent-ai-agent`, podlabel `component=ai-agent`, image `oneuptime/agent`) waarvan het ServiceAccount alleen mag lezen. Hij registreert zich met dezelfde `oneuptime.ingestionKey` (of verouderd `oneuptime.apiKey`) en `clusterName` die de collector gebruikt, dus er is niets in te stellen in het dashboard: de pagina **AI-agent** van het cluster (Kubernetes → cluster → AI → Agent) toont hem binnen een minuut als verbonden, en **Verbinding testen**, in het menu **⋯** naast die status, voert `kubectl version` en `kubectl auth can-i --list` via hem uit. Alles wat AI ermee heeft gedaan, staat op de pagina **AI-logboeken** van het cluster (AI → Logboeken), en wat er over het cluster te weten valt — de problemen die steeds terugkomen en waarom, de node of workload achter de meeste ervan, wat AI heeft opgelost — op de pagina **AI-inzichten** (AI → Insights). De agent wordt geleverd met een vastgezette kubectl (v1.37.4). Het is geen Runner en hij verschijnt nooit onder Runbooks → Runners: OneUptime geeft hem nooit inloggegevens, voert er nooit runbooks op uit, en hij wordt nooit geaccepteerd als commando-Runner van een AI-regel.
 
 Werk bij een agent die is geïnstalleerd voordat de AI-agent bestond eerst je chartindex bij en upgrade daarna (upgrade op een zelf-gehoste OneUptime eerst OneUptime — zie [De agent upgraden](#de-agent-upgraden)):
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```
@@ -864,7 +877,7 @@ Correcties staan uit tot je ze inschakelt met `aiAgent.fixes` — een aparte, op
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -877,7 +890,7 @@ Of voor het hele cluster:
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -903,17 +916,17 @@ Welke modus ook, een schrijfactie in kube-system, kube-public of kube-node-lease
 
 | Waarde | Standaard | Wat hij doet |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Draai de Kubernetes-AI-agent met alleen-lezen RBAC (voor het hele cluster). `false` verwijdert hem. |
+| `aiAgent.enabled` | `false` | Draai de Kubernetes-AI-agent met alleen-lezen RBAC (voor het hele cluster). `false` verwijdert hem. |
 | `aiAgent.investigation` | niet ingesteld (`true`) | Of OneUptime AI alleen-lezen `kubectl` uitvoert tijdens het onderzoek. De AI-agentpagina van het cluster toont het alleen-lezen. |
 | `aiAgent.fixes` | niet ingesteld (`off`) | `off`, `ask-for-approval`, `automatic` of `bypass-approval`. Elk niveau behalve `off` verleent de schrijfwerkwoorden hieronder. De AI-agentpagina van het cluster toont het alleen-lezen. |
 | `aiAgent.remediation.enabled` | `false` | Vervangen door `aiAgent.fixes`, en alleen gelezen zolang die niet is ingesteld. Verleent ook de schrijfwerkwoorden die de correcties van OneUptime AI gebruiken: patch/update op Deployments, StatefulSets, DaemonSets, ReplicaSets (en hun scale-subresource), Jobs, CronJobs, Pods en HPA's; create op Jobs en HPA's; delete alleen op Pods en Jobs. Hij verleent nooit Secrets, `exec`, `attach`, `port-forward`, CRD's of RBAC-schrijfrechten, dus een wijziging aan elke andere soort — een Deployment verwijderen, een Service of ConfigMap labelen — mislukt met `Forbidden`, zelfs als die is goedgekeurd. |
 | `aiAgent.remediation.namespaces` | `[]` | Bind de schrijfrol alleen in deze namespaces, met één RoleBinding per namespace; een schrijfactie elders wordt geweigerd wanneer die wordt voorgesteld of goedgekeurd, en door de AI-agent. Elke namespace moet al bestaan, anders mislukt de upgrade. Leeg bindt hem voor het hele cluster; `--set-json 'aiAgent.remediation.namespaces=[]'` reset een opgeslagen lijst (`--set aiAgent.remediation.namespaces=null` reset een opgeslagen lijst niet onder `--reuse-values`). De eigen namespace van de agent kan niet worden opgegeven. |
 | `aiAgent.remediation.nodeOperations` | `true` | Verleent met `remediation.enabled` ook cordon/uncordon/taint (patch op nodes) en drain (pod-evictions), voor het hele cluster. Stel `false` in om correcties weg te houden van nodes: geen node-RBAC, nodebewerkingen worden geweigerd wanneer ze worden voorgesteld of goedgekeurd, en de AI-agent weigert ze (`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`). |
-| `aiAgent.image.repository` | `oneuptime/kubernetes-ai-agent` | De image van de agent. Wijs hem naar je mirror als nodes niet van Docker Hub kunnen pullen. |
-| `aiAgent.image.tag` | `release` | `release` beweegt mee met elke OneUptime-release; zet een versie vast om hem te houden. |
+| `aiAgent.image.repository` | `oneuptime/agent` | De image van de agent. Wijs hem naar je mirror als nodes niet van Docker Hub kunnen pullen. |
+| `aiAgent.image.tag` | `appVersion` van de chart (`release` bij ontwikkelbuilds) | Gebruikt standaard de OneUptime-releaseversie van de chart bij gepubliceerde charts, of `release` bij ontwikkelbuilds; stel een versie in om dit te overschrijven. |
 | `aiAgent.image.pullPolicy` | `Always` voor `release`, `IfNotPresent` voor een vastgezette tag | Laat hem leeg voor die standaard, zodat de gecachte agent van een node nooit een upgrade overleeft. |
 | `aiAgent.imagePullSecrets` | `[]` | Pull-secrets voor een privéregistry of mirror, als `[{name: <secret>}]`. |
-| `aiAgent.resources` | Requests `50m` / `64Mi`, limits `500m` / `256Mi` | De agent is inactief tussen commando's. |
+| `aiAgent.resources` | Requests `25m` / `32Mi`, limits `250m` / `128Mi` | De agent is inactief tussen commando's. |
 | `aiAgent.extraEnv` | `[]` | Extra `EnvVar`-objecten voor de container van de agent — bijv. `HTTPS_PROXY` / `NO_PROXY` achter een egress-proxy, die de agent respecteert. Namen die de chart zelf instelt (zoals `ONEUPTIME_KUBECTL_ALLOW_WRITES`, `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`, `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS` of `ONEUPTIME_KUBERNETES_CLUSTER_NAME`) laten de render mislukken in plaats van de waarde van de chart ongemerkt te vervangen. |
 
 ### Als de AI-agent geen verbinding maakt
@@ -936,7 +949,7 @@ Is de agent ouder dan je OneUptime, dan verschijnt er een waarschuwingsteken naa
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -946,7 +959,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -954,16 +967,18 @@ Gebruik geen `--reuse-values`: dat behoudt ook de standaardwaarden van de chart 
 
 Mislukt de upgrade met `namespaces "<name>" not found`, dan noemt `aiAgent.remediation.namespaces` (of het oudere `aiAccess.remediation.namespaces`) een namespace die niet (meer) bestaat: de chart zet een RoleBinding in elke genoemde namespace en maakt er nooit een aan. Maak de namespace aan, of upgrade met de lijst zonder die namespace (`--set "aiAgent.remediation.namespaces={web}"`), of met `--set-json 'aiAgent.remediation.namespaces=[]'` om terug te gaan naar de binding voor het hele cluster. `--set aiAgent.remediation.namespaces=null` reset een opgeslagen lijst niet onder `--reuse-values` en mislukt dus met dezelfde fout.
 
+> **De Kubernetes-AI-agent, eBPF-auto-instrumentatie en kostenmonitoring draaien nu alleen als je ze aanzet.** Eerdere charts draaiden alle drie standaard (`aiAgent.enabled` en `ebpf.enabled` waren `true`, en `cost.enabled` was `auto`), en de upgrade hierboven neemt voor elke waarde die je niet hebt gezet de standaardwaarden van de nieuwe chart over, dus zet die elk van de drie uit die je agent op zijn oude standaard liet staan. Een cluster dat voor de AI-agent op de oude standaard vertrouwde, moet `aiAgent.enabled: true` zetten, anders verliest OneUptime AI zijn `kubectl` op het cluster; doe hetzelfde met `ebpf.enabled: true` voor eBPF-traces en `cost.enabled: auto` voor kostenmonitoring. Voeg ze toe aan de upgrade (`--set aiAgent.enabled=true`), of zet `profile=full`, dat alle drie aanzet.
+
 > **De RBAC-controles van de CIS Benchmark vereisen een geüpgradede agent.** Een agent van vóór `resourceSpecs.compliance` verstuurt geen RBAC, serviceaccounts of NetworkPolicies, dus vermeldt de pagina **Compliance** van het cluster dat de RBAC-, serviceaccount- en NetworkPolicy-controles van de benchmark *niet geëvalueerd* zijn, en hoe je dat oplost. Upgrade de agent met `resourceSpecs.compliance` aan, zoals standaard het geval is: daarvoor is collector 0.125.0 of later nodig. Na de upgrade kent de agent `nodes/proxy` ook niet meer toe waar geen enkele node het nodig heeft: zie [De eigen rechten van de agent](#de-eigen-rechten-van-de-agent).
 
 > **eBPF-spanmetrics hebben nieuwe namen.** `ebpf.features.spanMetrics` stuurt nu `traces.span.metrics.calls` en `traces.span.metrics.duration` (seconden) in plaats van `traces_spanmetrics_calls_total` en `traces_spanmetrics_latency`: dezelfde series, onder de namen die OBI behoudt (de oude heeft hij verouderd verklaard). Een dashboard, grafiek of metricmonitor op een oude naam krijgt na de upgrade geen nieuwe gegevens meer, zonder fout — zet hem over op de nieuwe naam, en werk elke `filters.metrics`-vermelding bij die een oude naam noemt.
 
 ### Upgraden naar de Kubernetes-AI-agent
 
-De chart draait nu standaard de [Kubernetes-AI-agent](#kubernetes-ai-agent). Die vervangt de Runner in het cluster (`component=ai-runner`) die `aiAccess.enabled=true` in eerdere versies installeerde. Voordat je upgradet:
+De chart draait de [Kubernetes-AI-agent](#kubernetes-ai-agent) als `aiAgent.enabled` true is, of met `profile=full`: voeg `--set aiAgent.enabled=true` toe aan de upgrade. Die vervangt de Runner in het cluster (`component=ai-runner`) die `aiAccess.enabled=true` in eerdere versies installeerde. Voordat je upgradet:
 
 - **Zelf-gehoste OneUptime: upgrade eerst de OneUptime-server.** De AI-agent heeft een API nodig die oudere servers niet hebben. Tegen zo'n server logt hij "This OneUptime server does not have the Kubernetes AI agent API" en probeert hij het elke 5 minuten opnieuw — en de upgrade heeft de oude Runner in het cluster al verwijderd, dus OneUptime AI heeft geen kubectl-toegang tot de server is geüpgraded. Kun je de server nog niet upgraden, installeer dan de chartversie die erbij past (`--version <your OneUptime version>`).
-- **De upgrade voegt een pod toe die `docker.io/oneuptime/kubernetes-ai-agent` pullt.** Pullen je nodes via een mirror of een image-allowlist, en upgrade je met `--wait` of `--atomic`, met Terraform of met Flux (die beide standaard wachten), mirror dan eerst de image en stel `aiAgent.image.repository` in (en `aiAgent.imagePullSecrets` voor een privéregistry) — of geef `--set aiAgent.enabled=false` mee. Anders wordt de pod nooit gereed, loopt de upgrade in een time-out en rolt `--atomic` de hele release terug, de collector inbegrepen.
+- **De upgrade voegt een pod toe die `docker.io/oneuptime/agent` pullt.** Pullen je nodes via een mirror of een image-allowlist, en upgrade je met `--wait` of `--atomic`, met Terraform of met Flux (die beide standaard wachten), mirror dan eerst de image en stel `aiAgent.image.repository` in (en `aiAgent.imagePullSecrets` voor een privéregistry) — of geef `--set aiAgent.enabled=false` mee. Anders wordt de pod nooit gereed, loopt de upgrade in een time-out en rolt `--atomic` de hele release terug, de collector inbegrepen.
 
 Je `aiAccess`-instellingen worden overgenomen:
 
@@ -1014,7 +1029,7 @@ Containerlogs zijn bijna altijd het grootste deel van de ingestie: één record 
 - Wil je alleen logs uit een paar namespaces? Gebruik een include-regel voor `podLogs`. De matching gebeurt bij de bron, dus gefilterde namespaces worden nooit gelezen, en eBPF-telemetrie wordt niet beïnvloed:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production"],"scopes":["podLogs"]}]'
 ```
@@ -1023,7 +1038,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Gaat het je alleen om waarschuwingen en fouten? `filters.logs.minSeverity` laat de rest bij de agent vallen. Op een spraakzaam cluster is dit vaak de grootste losse besparing, omdat INFO en DEBUG het grootste deel zijn van wat applicaties schrijven (zie [Filteren op log-severity](#filteren-op-log-severity) voor hoe de severity wordt gelezen):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.logs.minSeverity=WARN
 ```
@@ -1031,7 +1046,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Heb je helemaal geen podlogs in OneUptime nodig? Zet ze uit:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.enabled=false
 ```
@@ -1045,7 +1060,7 @@ eBPF geeft je traces, RED-metrics, de servicemap en netwerkflowmetrics zonder co
 - Stuur je al traces vanuit OpenTelemetry-SDK's, of wil je geen automatische traces? Zet eBPF uit:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.enabled=false
 ```
@@ -1053,7 +1068,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Behoud de traces en laat de zware metricfamilies vallen. De [tabel met signaalfamilies](#afzonderlijke-signaalfamilies-aan-of-uitzetten) noemt elke vlag `ebpf.features.*`; de netwerk- en spanmetrics zijn de grootste, en als je die uitzet, blijven traces, HTTP RED-metrics en de servicemap behouden:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.features.networkMetrics=false \
   --set ebpf.features.tcpStats=false \
@@ -1064,7 +1079,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Instrumenteer alleen de runtimes die ertoe doen. Standaard koppelt OBI zich aan elk proces dat hij herkent (`ebpf.autoTargetExe: "*"`); beperk dat, of voeg binaries toe aan de overslaglijst (`ebpf.excludeExePaths` in de values van de chart), om de services en traces die de agent produceert te verminderen. `--set` splitst op komma's, dus escape de komma tussen de twee patronen:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set 'ebpf.autoTargetExe=*/python\,*/java'
 ```
@@ -1074,7 +1089,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 Het metricvolume is evenredig aan hoe vaak de agent scrapet. Een interval verdubbelen halveert ongeveer de datapunten van die metric, met dezelfde dekking en een grovere resolutie. Als een resolutie van 30 seconden meer is dan je nodig hebt, zijn 60 of 120 seconden een grote, veilige besparing:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set collectionInterval=60s \
   --set hostMetrics.collectionInterval=60s \
@@ -1082,21 +1097,22 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (standaard `30s`) stuurt de node-, pod- en containermetrics (`kubeletstats`) en de clusterstatusmetrics (`k8s_cluster`) aan: het grootste deel van het metricvolume.
-- `hostMetrics.collectionInterval` en `cadvisor.scrapeInterval` dekken de OS-metrics van de nodes en de tellers voor throttling en OOM.
-- `resourceSpecs.interval` (standaard `300s`) bepaalt hoe vaak volledige resourcespecificaties (labels, annotaties, status) worden gelezen: verhoog hem als specificatiewijzigingen niet snel zichtbaar hoeven te worden.
+- `hostMetrics.collectionInterval` en `cadvisor.scrapeInterval` dekken de OS-metrics van de nodes en de tellers voor throttling en OOM, die standaard uit staan.
+- `resourceSpecs.interval` (standaard `300s`) bepaalt hoe vaak volledige resourcespecificaties (labels, annotaties, status) worden gelezen: verhoog hem als specificatiewijzigingen niet snel zichtbaar hoeven te worden. Een object dat sinds de vorige keer lezen niet is veranderd, wordt hoogstens eens per uur als logrecord opgeslagen, dus een langer interval bespaart meer werk van de agent en uitgaand verkeer dan logopslag. De ClusterOperators en de ClusterVersion van OpenShift worden bij elke keer lezen opgeslagen, voor hun waarschuwingen.
+- `resourceSpecs.watch` (standaard `true`) laat de agent in plaats daarvan Roles, ClusterRoles en hun rolbindingen, ServiceAccounts, NetworkPolicies en PersistentVolumes in de gaten houden: elke wijziging wordt verzonden zodra die gebeurt, een verwijderd object verdwijnt van de pagina's van het cluster zodra de verwijdering binnenkomt, en ze worden allemaal opnieuw gelezen elke `resourceSpecs.watchResyncInterval` (standaard `1h`). De andere soorten blijven op `resourceSpecs.interval`, omdat hun gezondheid wordt beoordeeld op hoe lang een toestand al duurt, zoals een pod die al vijf minuten in afwachting is. Upgrade op een zelf-gehoste OneUptime de server vóór de agent, of stel `resourceSpecs.watch=false` in: een oudere server haalt bewaakte objecten tussen twee van die leesbeurten van de pagina's van het cluster.
 - De optionele scrapers hebben hun eigen: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Metric-kardinaliteit begrensd houden
 
 Kardinaliteit, het aantal verschillende series, telt even zwaar als frequentie, omdat elke serie afzonderlijk wordt opgeslagen en gefactureerd.
 
-- cAdvisor heeft bewust een allowlist. De cAdvisor-receiver (standaard aan) kan honderden metrics uitgeven; de chart stuurt alleen de tellers voor CPU-throttling en OOM-kills in `cadvisor.metricsAllowlist` door, voor je eigen grafieken en metric-monitors: geen ingebouwd sjabloon leest ze. Houd de lijst kort: elke vermelding wordt per container behouden, dus één metric meer vermenigvuldigt zich met het aantal containers in het cluster. kube-state-metrics staat standaard uit; zet je het aan (`kubeStateMetrics.enabled=true`), dan werkt zijn `kubeStateMetrics.metricsAllowlist` op dezelfde manier, en moet elke vermelding de hele naam van een metric dekken.
+- cAdvisor heeft bewust een allowlist. De cAdvisor-receiver (standaard uit) kan honderden metrics uitgeven; de chart stuurt alleen de tellers voor CPU-throttling en OOM-kills in `cadvisor.metricsAllowlist` door, voor je eigen grafieken en metric-monitors: geen ingebouwd sjabloon leest ze. Houd de lijst kort: elke vermelding wordt per container behouden, dus één metric meer vermenigvuldigt zich met het aantal containers in het cluster. kube-state-metrics staat standaard uit; zet je het aan (`kubeStateMetrics.enabled=true`), dan werkt zijn `kubeStateMetrics.metricsAllowlist` op dezelfde manier, en moet elke vermelding de hele naam van een metric dekken.
 - Volumemetrics (`kubeletstats.volumeMetrics.enabled`, standaard aan) geven vijf series voor elk volume met gegevens in elke pod (een claim, een emptyDir, een hostPath), vullen het gebruik, de vrije ruimte en de capaciteit op de pagina's van de Persistent Volume Claims en de sjabloon PVC Almost Full, en zetten een bijna volle claim onder Vraagt aandacht van het cluster. De configMap-, secret-, downwardAPI- en serviceaccounttokenvolumes van een pod, die het grootste deel van deze series waren, worden op de node weggelaten. Nog steeds veel op stateful workloads (Kafka, databases) met duizenden PVC's: zet ze daar uit als je de schijfruimte van PVC's niet bewaakt, met `--set kubeletstats.volumeMetrics.enabled=false`.
 - Verzadigingsmetrics (`kubeletstats.utilizationMetrics.enabled`, standaard aan) voegen 8 afgeleide families "% van request of limit" toe. Ze kosten geen extra scrape, maar gebruik je de monitors voor CPU en geheugen ten opzichte van de limit niet, laat ze dan vallen met `--set kubeletstats.utilizationMetrics.enabled=false`.
 - Laat metrics op naam vallen met `filters.metrics.exclude`, dat over alle receivers heen werkt, voor alles wat de allowlists van de receivers niet kunnen uitdrukken (zie [Metrics op naam opnemen of uitsluiten](#metrics-op-naam-opnemen-of-uitsluiten)):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.metrics.matchType=regexp \
   --set-json 'filters.metrics.exclude=["^container_network_"]'
@@ -1105,7 +1121,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Laat de metrics van een hele namespace vallen met een exclude-regel met scope `metrics`. Series per pod en per container worden gefilterd, en node- en clusterseries zonder namespace blijven altijd behouden:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"exclude","namespaces":["noisy-*"],"scopes":["metrics"]}]'
 ```
@@ -1123,14 +1139,14 @@ Deze staan standaard uit omdat ze belasting toevoegen. Zet er een alleen aan als
 | `ebpf.features.networkInterZoneMetrics` | Verdubbelt de netwerkflowseries |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Meer Prometheus-scrapejobs |
 
-Kostenobservability (`cost.enabled`) staat daarentegen standaard aan: drie kleine pods, een kostenrij per uur per container en een scrape van één prijsreeks per node, volume en load balancer. Zet het uit met `--set cost.enabled=false` als je het niet gebruikt.
+Kostenobservability (`cost.enabled`) staat ook standaard uit: aanzetten voegt drie kleine pods, een kostenrij per uur per container en een scrape van één prijsreeks per node, volume en load balancer toe. Zet het aan met `--set cost.enabled=auto` (of `--set profile=full`) wanneer je het wilt.
 
 ### Traces samplen in plaats van ze te laten vallen
 
 Elke instelling hierboven koopt volume door iets op te geven: een namespace die je niet meer bewaakt, een severity die je niet meer behoudt, een metricfamilie die je niet meer verzamelt. Sampling is de uitzondering, en op een druk cluster is het vaak de grootste besparing voor het kleinste verlies:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -1183,7 +1199,7 @@ ebpf:
 ```
 
 ```bash
-helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f lean-values.yaml
 ```
@@ -1215,7 +1231,7 @@ Je cluster weigert `hostPath`, zoals GKE Autopilot en EKS Fargate doen. Schakel 
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot   # or eks-fargate
@@ -1238,7 +1254,7 @@ curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/
 4. Antwoordt het `401`, dan is de sleutel in je release onjuist of ingetrokken. Kopieer een actieve sleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels** en rol hem uit:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set oneuptime.ingestionKey=<LIVE_KEY>
 ```

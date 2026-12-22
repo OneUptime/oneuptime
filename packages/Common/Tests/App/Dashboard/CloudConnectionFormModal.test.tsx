@@ -38,9 +38,11 @@ import {
   GCP_DATA_SECURITY_RESPONSE_ROLE_ID,
   getCloudConnectionSetupCommand,
 } from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import API from "../../../UI/Utils/API/API";
+import { APIRequestBody, APIRequestOptions } from "../../../Utils/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getShownDropdownValue, pickDropdownOption } from "../../DropdownPicks";
@@ -49,6 +51,7 @@ import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import CloudConnectionFormModal, {
   getOfferedMethods,
+  readCreatedCloudConnectionId,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Connect/CloudConnectionFormModal";
 
 /*
@@ -65,7 +68,10 @@ import CloudConnectionFormModal, {
  *   - the Test step tests what the form holds by itself as it opens -
  *     never before, though a form draws every step's fields before it
  *     opens its first - and Test again tests again; Connect saves it for
- *     the server to name, and says it is new;
+ *     the server to name, and tells the page it is new, its id as the
+ *     server answered, how often it is read and the account and Regions
+ *     its test found: what the dialog that follows needs to set its logs
+ *     up (#12549);
  *   - an edit keeps the stored secret unless a new one is typed.
  */
 
@@ -122,29 +128,40 @@ const NO_ROLE: CloudConnectionAwsRoleSetup = {
   externalId: "",
 };
 
-let createSpy: jest.SpyInstance<any, any>;
-let updateSpy: jest.SpyInstance<any, any>;
-let postSpy: jest.SpyInstance<any, any>;
+let createSpy: jest.Spied<typeof ModelAPI.create>;
+let updateSpy: jest.Spied<typeof ModelAPI.updateById>;
+let postSpy: jest.Spied<typeof API.post>;
 
 beforeEach(() => {
   goTo(`/dashboard/${PROJECT_ID}/cloud/connect`);
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
-  createSpy = getJestSpyOn(ModelAPI, "create").mockResolvedValue({});
-  updateSpy = getJestSpyOn(ModelAPI, "updateById").mockResolvedValue({});
-  postSpy = getJestSpyOn(API, "post").mockResolvedValue({
-    data: {
-      provider: "azure",
-      status: "pass",
-      message: "Signed in.",
-      accounts: ["sub-1"],
-      resourceCount: 2,
-      resourceTypes: [{ type: "Microsoft.Compute/virtualMachines", count: 2 }],
-      regions: [{ region: "westeurope", count: 2 }],
-      durationMs: 10,
-    },
-  });
+  createSpy = jest
+    .spyOn(ModelAPI, "create")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
+  updateSpy = jest
+    .spyOn(ModelAPI, "updateById")
+    .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
+  getJestSpyOn(ModelAPI, "getList").mockResolvedValue({ data: [], count: 0 });
+  postSpy = jest.spyOn(API, "post").mockResolvedValue(
+    new HTTPResponse<JSONObject>(
+      200,
+      {
+        provider: "azure",
+        status: "pass",
+        message: "Signed in.",
+        accounts: ["sub-1"],
+        resourceCount: 2,
+        resourceTypes: [
+          { type: "Microsoft.Compute/virtualMachines", count: 2 },
+        ],
+        regions: [{ region: "westeurope", count: 2 }],
+        durationMs: 10,
+      },
+      {},
+    ),
+  );
 });
 
 afterEach(() => {
@@ -154,6 +171,17 @@ afterEach(() => {
 
 function modal(): HTMLElement {
   return screen.getByTestId("modal");
+}
+
+// The body a test of the connection was posted with: the form posts a JSON object.
+function postedBody(call: number = 0): JSONObject {
+  const body: APIRequestBody | undefined = postSpy.mock.calls[call]![0].data;
+
+  if (!body || Array.isArray(body) || Buffer.isBuffer(body)) {
+    throw new Error("The test was posted without a JSON object.");
+  }
+
+  return body;
 }
 
 async function openForm(data: {
@@ -385,7 +413,7 @@ describe("what to read: one account or the organization", () => {
       expect(postSpy).toHaveBeenCalledTimes(1);
     });
 
-    expect(postSpy.mock.calls[0]![0].data.config).toMatchObject({
+    expect(postedBody()["config"]).toMatchObject({
       readScope: "organization",
     });
   });
@@ -468,7 +496,7 @@ describe("every cloud, one paste", () => {
     await next();
     await pressTest();
 
-    const request: { data: JSONObject } = postSpy.mock.calls[0]![0];
+    const request: APIRequestOptions = postSpy.mock.calls[0]![0];
 
     expect(request.data).toEqual({
       provider: CloudProvider.AWS,
@@ -507,10 +535,10 @@ describe("every cloud, one paste", () => {
     await next();
     await pressTest();
 
-    const request: { data: JSONObject } = postSpy.mock.calls[0]![0];
-    const secrets: JSONObject = request.data["secrets"] as JSONObject;
+    const body: JSONObject = postedBody();
+    const secrets: JSONObject = body["secrets"] as JSONObject;
 
-    expect(request.data["provider"]).toBe(CloudProvider.GCP);
+    expect(body["provider"]).toBe(CloudProvider.GCP);
     expect(
       JSON.parse(secrets["serviceAccountJson"] as string) as JSONObject,
     ).toEqual(GCP_KEY);
@@ -627,6 +655,12 @@ describe("testing and connecting", () => {
 
   test("the Test step tests what was pasted by itself; Test again tests again; Connect saves it for the server to name", async () => {
     const onSaved: MockFunction = getJestMockFunction();
+    // The server answers with the connection it made.
+    const created: CloudConnection = new CloudConnection();
+    created._id = "30000000-0000-4000-8000-000000000003";
+    createSpy.mockResolvedValue(
+      new HTTPResponse<JSONObject>(200, { _id: created._id }, {}),
+    );
 
     await openForm({ provider: CloudProvider.Azure, onSaved });
     await stepTitles();
@@ -643,8 +677,7 @@ describe("testing and connecting", () => {
       within(modal()).getByTestId("cloud-connection-test-button"),
     ).toHaveTextContent("Test again");
 
-    const request: { url: { toString: () => string }; data: JSONObject } =
-      postSpy.mock.calls[0]![0];
+    const request: APIRequestOptions = postSpy.mock.calls[0]![0];
 
     expect(request.url.toString()).toMatch(/\/cloud-connection\/test$/);
     expect(request.data).toEqual({
@@ -702,10 +735,100 @@ describe("testing and connecting", () => {
       tenantId: TENANT,
       clientId: APP,
     });
+    /*
+     * What the dialog that follows says, and needs to open the
+     * connection's streaming on its logs: its id, how often it is read,
+     * and the subscription and Regions the test found (#12549).
+     */
     expect(onSaved).toHaveBeenCalledWith({
       name: "Microsoft Azure",
       isNew: true,
+      readIntervalInMinutes: 5,
+      connectionId: "30000000-0000-4000-8000-000000000003",
+      reach: {
+        accounts: ["sub-1"],
+        regions: [{ region: "westeurope", count: 2 }],
+      },
     });
+  });
+
+  test("a failed test leaves no account or Regions to start a streaming dialog from; an answer without an id names none", async () => {
+    const onSaved: MockFunction = getJestMockFunction();
+    postSpy.mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          provider: "azure",
+          status: "fail",
+          message: "The client secret is wrong.",
+          accounts: ["sub-1"],
+          regions: [{ region: "westeurope", count: 2 }],
+          durationMs: 10,
+        },
+        {},
+      ),
+    );
+
+    await openForm({ provider: CloudProvider.Azure, onSaved });
+    await stepTitles();
+    await next();
+    await paste(AZURE_OUTPUT);
+    await next();
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        within(modal()).getByTestId("modal-footer-submit-button"),
+      );
+    });
+
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+
+    expect(onSaved).toHaveBeenCalledWith({
+      name: "Microsoft Azure",
+      isNew: true,
+      readIntervalInMinutes: 5,
+      connectionId: undefined,
+      reach: undefined,
+    });
+  });
+});
+
+describe("the id the server answers a new connection with", () => {
+  const ID: string = "30000000-0000-4000-8000-000000000003";
+
+  test("read from the connection it made, or the record it answered with", () => {
+    const created: CloudConnection = new CloudConnection();
+    created._id = ID;
+
+    expect(readCreatedCloudConnectionId(created)).toBe(ID);
+    expect(readCreatedCloudConnectionId({ _id: ID })).toBe(ID);
+    expect(readCreatedCloudConnectionId({ id: ID })).toBe(ID);
+    expect(readCreatedCloudConnectionId({ _id: ID.toUpperCase() })).toBe(
+      ID.toUpperCase(),
+    );
+  });
+
+  test("anything that is no connection's id is none", () => {
+    for (const answer of [
+      undefined,
+      null,
+      "",
+      ID,
+      [],
+      [{ _id: ID }],
+      {},
+      { _id: "not-an-id" },
+      { _id: 42 },
+      { id: `${ID}?logs=1` },
+    ]) {
+      expect(readCreatedCloudConnectionId(answer)).toBeUndefined();
+    }
   });
 });
 
@@ -770,9 +893,13 @@ describe("editing a connection", () => {
     // A blank secret keeps the stored one.
     expect(update.data).not.toHaveProperty("secrets");
     expect(createSpy).not.toHaveBeenCalled();
+    // An edit is no new connection: nothing to set up after it.
     expect(onSaved).toHaveBeenCalledWith({
       name: "Contoso production",
       isNew: false,
+      readIntervalInMinutes: 5,
+      connectionId: undefined,
+      reach: undefined,
     });
   });
 });
@@ -1089,7 +1216,7 @@ describe("Data Security's settings, under the command", () => {
     await next();
 
     await within(modal()).findByTestId("cloud-connection-test-pass");
-    expect(postSpy.mock.calls[0]![0].data.config).toMatchObject({
+    expect(postedBody()["config"]).toMatchObject({
       dataSecurity: "content",
       dataSecurityResponse: "block",
     });
@@ -1354,7 +1481,7 @@ describe("Data Security's settings, under the command", () => {
 
     // The Test step tests by itself as it opens.
     await within(modal()).findByTestId("cloud-connection-test-pass");
-    expect(postSpy.mock.calls[0]![0].data.config).toMatchObject({
+    expect(postedBody()["config"]).toMatchObject({
       securityCaseChecks: "on",
       dataSecurity: "off",
       wafBlocklist: "off",

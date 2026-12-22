@@ -189,8 +189,14 @@ export const getIncidentEventItem: GetIncidentEventItemFunction = (
 
   const timeline: Array<TimelineItem> = [];
 
-  let currentStateStatus: string = "";
-  let currentStatusColor: Color = Green;
+  let currentStateStatus: string = incident.currentIncidentState?.name
+    ? translateStatusName(
+        StateListType.IncidentState,
+        incident.currentIncidentState.name,
+      )
+    : "";
+  let currentStatusColor: Color = incident.currentIncidentState?.color || Green;
+  let latestStateTimelineDate: Date | null = null;
 
   const statusPageId: ObjectID | null = StatusPageUtil.getStatusPageId();
   const statusPageIdString: string | null = statusPageId
@@ -325,7 +331,16 @@ export const getIncidentEventItem: GetIncidentEventItemFunction = (
         iconColor: incidentStateTimeline.incidentState.color || Gray500,
       });
 
-      if (!currentStateStatus) {
+      const timelineDate: Date =
+        incidentStateTimeline?.startsAt ||
+        (incidentStateTimeline?.createdAt as Date);
+
+      if (
+        !incident.currentIncidentState?.name &&
+        (!latestStateTimelineDate ||
+          OneUptimeDate.isAfter(timelineDate, latestStateTimelineDate))
+      ) {
+        latestStateTimelineDate = timelineDate;
         currentStateStatus = translateStatusName(
           StateListType.IncidentState,
           incidentStateTimeline.incidentState?.name,
@@ -610,8 +625,14 @@ export const getEpisodeEventItem: GetEpisodeEventItemFunction = (
 
   const timeline: Array<TimelineItem> = [];
 
-  let currentStateStatus: string = "";
-  let currentStatusColor: Color = Green;
+  let currentStateStatus: string = episode.currentIncidentState?.name
+    ? translateStatusName(
+        StateListType.IncidentState,
+        episode.currentIncidentState.name,
+      )
+    : "";
+  let currentStatusColor: Color = episode.currentIncidentState?.color || Green;
+  let latestStateTimelineDate: Date | null = null;
 
   if (isSummary) {
     // If this is summary then reverse the order so we show the latest first
@@ -741,7 +762,16 @@ export const getEpisodeEventItem: GetEpisodeEventItemFunction = (
         iconColor: episodeStateTimeline.incidentState.color || Gray500,
       });
 
-      if (!currentStateStatus) {
+      const timelineDate: Date =
+        episodeStateTimeline?.startsAt ||
+        (episodeStateTimeline?.createdAt as Date);
+
+      if (
+        !episode.currentIncidentState?.name &&
+        (!latestStateTimelineDate ||
+          OneUptimeDate.isAfter(timelineDate, latestStateTimelineDate))
+      ) {
+        latestStateTimelineDate = timelineDate;
         currentStateStatus = translateStatusName(
           StateListType.IncidentState,
           episodeStateTimeline.incidentState?.name,
@@ -907,11 +937,16 @@ const Detail: FunctionComponent<PageComponentProps> = (
       let incidentLookupError: unknown = null;
 
       try {
-        const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
+        /*
+         * Read with GET (#12391), the incident and the episode below alike: a
+         * page for everyone answers with an ETag that the browser, and any
+         * cache in front of OneUptime, keeps for a few seconds; a page that
+         * is not is answered no-store, kept by none.
+         */
+        const response: HTTPResponse<JSONObject> = await API.get<JSONObject>({
           url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
             `/incidents/${id.toString()}/${itemId?.toString()}`,
           ),
-          data: {},
           headers: API.getDefaultHeaders(),
         });
 
@@ -979,15 +1014,12 @@ const Detail: FunctionComponent<PageComponentProps> = (
       // If not found as incident, try as episode
       if (!foundIncident) {
         try {
-          const response: HTTPResponse<JSONObject> = await API.post<JSONObject>(
-            {
-              url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-                `/episodes/${id.toString()}/${itemId?.toString()}`,
-              ),
-              data: {},
-              headers: API.getDefaultHeaders(),
-            },
-          );
+          const response: HTTPResponse<JSONObject> = await API.get<JSONObject>({
+            url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
+              `/episodes/${id.toString()}/${itemId?.toString()}`,
+            ),
+            headers: API.getDefaultHeaders(),
+          });
 
           if (response.isSuccess()) {
             const data: JSONObject = response.data;

@@ -56,6 +56,19 @@ export const LOADER_CACHE_CONTROL: string = "public, max-age=300";
 
 export const RECORDER_CACHE_CONTROL: string = "no-store";
 
+/*
+ * Content-hashed recorder URLs (/telemetry/session-replay/latest/recorder.<hash>.js)
+ * are immutable by construction: the hash is derived from the exact SHA-384
+ * digest of the built recorder.js bytes, and the server only serves the file
+ * when the requested hash matches the current manifest. Browsers and CDNs can
+ * therefore cache the ~105 KB bundle for a year without ever mismatching SRI,
+ * while /latest/recorder.js stays `no-store` for backward compatibility.
+ */
+export const IMMUTABLE_RECORDER_CACHE_CONTROL: string =
+  "public, max-age=31536000, immutable";
+
+export const IMMUTABLE_RECORDER_HASH_PATTERN: RegExp = /^[A-Za-z0-9_-]{12,64}$/;
+
 export const ARTIFACT_CONTENT_TYPE: string =
   "application/javascript; charset=utf-8";
 
@@ -238,4 +251,51 @@ export function getArtifactFilePath(fileName: string): string | null {
  */
 export function getLatestRecorderPath(): string | null {
   return getArtifactFilePath("recorder.js");
+}
+
+/*
+ * Derive a short, URL-safe content hash from a validated SHA-384 SRI string
+ * ("sha384-<base64>"). 16 base64url chars = 96 bits of SHA-384 digest, which
+ * changes on any byte change to recorder.js and needs no Node crypto import.
+ */
+export function deriveRecorderContentHash(integrity: string): string | null {
+  const match: RegExpMatchArray | null =
+    SHA384_INTEGRITY_PATTERN.exec(integrity);
+
+  if (!match || !match[1]) {
+    return null;
+  }
+
+  return match[1]
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/[=]/g, "")
+    .slice(0, 16);
+}
+
+/* Content hash for the currently built recorder.js artifact, or null if not built. */
+export function getRecorderContentHash(): string | null {
+  const integrity: string | null = getRecorderIntegrity();
+
+  return integrity ? deriveRecorderContentHash(integrity) : null;
+}
+
+/*
+ * Resolve the immutable content-hashed recorder artifact only when the
+ * requested hash exactly matches the current build's content hash. Returning
+ * null on any mismatch ensures a pod during a rolling deploy answers 404
+ * (no-store) instead of serving different bytes under an immutable cache URL.
+ */
+export function getImmutableRecorderPath(hash: string): string | null {
+  if (!IMMUTABLE_RECORDER_HASH_PATTERN.test(hash)) {
+    return null;
+  }
+
+  const currentHash: string | null = getRecorderContentHash();
+
+  if (!currentHash || hash !== currentHash) {
+    return null;
+  }
+
+  return getLatestRecorderPath();
 }

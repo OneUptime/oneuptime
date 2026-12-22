@@ -131,6 +131,7 @@ describe("what a code reads as", () => {
       "Slack was not connected",
       "Microsoft Teams was not connected",
       "Mattermost was not connected",
+      "Matrix was not connected",
       "GitHub was not connected",
       "Zoom was not connected",
       "Google Meet was not connected",
@@ -150,6 +151,7 @@ describe("what a code reads as", () => {
       "You do not have permission to connect this project to Slack.",
       "You do not have permission to connect this project to Microsoft Teams.",
       "You do not have permission to connect this project to Mattermost.",
+      "You do not have permission to connect this project to Matrix.",
       "You do not have permission to add code repositories to this project.",
       // Zoom, Google Meet and Microsoft Teams meetings share one question.
       "You do not have permission to connect video call providers in this project.",
@@ -515,35 +517,50 @@ describe("the pages the callbacks send the browser to are the Dashboard's", () =
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_SLACK_INTEGRATION,
         [ConnectStartPage.UserSettings]:
           PageMap.USER_SETTINGS_SLACK_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]: PageMap.USER_SETTINGS_ONBOARDING,
       },
       [ConnectProvider.MicrosoftTeams]: {
         [ConnectStartPage.ProjectSettings]:
           PageMap.SETTINGS_MICROSOFT_TEAMS_INTEGRATION,
         [ConnectStartPage.UserSettings]:
           PageMap.USER_SETTINGS_MICROSOFT_TEAMS_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]: PageMap.USER_SETTINGS_ONBOARDING,
       },
       [ConnectProvider.Mattermost]: {
         [ConnectStartPage.ProjectSettings]:
           PageMap.SETTINGS_MATTERMOST_INTEGRATION,
         [ConnectStartPage.UserSettings]:
           PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]:
+          PageMap.SETTINGS_MATTERMOST_INTEGRATION,
+      },
+      [ConnectProvider.Matrix]: {
+        [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_MATRIX_INTEGRATION,
+        [ConnectStartPage.UserSettings]:
+          PageMap.USER_SETTINGS_MATRIX_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]:
+          PageMap.SETTINGS_MATRIX_INTEGRATION,
       },
       [ConnectProvider.GitHub]: {
         [ConnectStartPage.ProjectSettings]: PageMap.CODE,
         [ConnectStartPage.UserSettings]: PageMap.CODE,
+        [ConnectStartPage.MemberOnboarding]: PageMap.CODE,
       },
       // A project's video calls live in its settings only.
       [ConnectProvider.Zoom]: {
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_VIDEO_CALLS,
         [ConnectStartPage.UserSettings]: PageMap.SETTINGS_VIDEO_CALLS,
+        [ConnectStartPage.MemberOnboarding]: PageMap.SETTINGS_VIDEO_CALLS,
       },
       [ConnectProvider.GoogleMeet]: {
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_VIDEO_CALLS,
         [ConnectStartPage.UserSettings]: PageMap.SETTINGS_VIDEO_CALLS,
+        [ConnectStartPage.MemberOnboarding]: PageMap.SETTINGS_VIDEO_CALLS,
       },
       [ConnectProvider.MicrosoftTeamsMeetings]: {
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_VIDEO_CALLS,
         [ConnectStartPage.UserSettings]: PageMap.SETTINGS_VIDEO_CALLS,
+        [ConnectStartPage.MemberOnboarding]: PageMap.SETTINGS_VIDEO_CALLS,
       },
     };
 

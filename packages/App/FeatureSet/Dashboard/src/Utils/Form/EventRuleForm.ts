@@ -1,4 +1,5 @@
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import HolidayCalendar from "Common/Models/DatabaseModels/HolidayCalendar";
 import AlertEpisodeOnCallRuleOwningTeam from "Common/Models/DatabaseModels/AlertEpisodeOnCallRuleOwningTeam";
 import AlertOnCallRuleOwningTeam from "Common/Models/DatabaseModels/AlertOnCallRuleOwningTeam";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -18,6 +19,9 @@ import WorkingHours, {
   WORKING_HOURS_WEEKLY_WINDOW_EMPTY_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import ReminderStopState from "Common/Types/Reminder/ReminderStopState";
+import ReminderTarget, {
+  getEffectiveReminderTarget,
+} from "Common/Types/Reminder/ReminderTarget";
 import {
   MAX_REMINDER_INTERVAL_IN_MINUTES,
   MIN_REMINDER_INTERVAL_IN_MINUTES,
@@ -486,6 +490,20 @@ export const canOneUptimeAiRespondFirst: (
 
 export const WORKING_HOURS_TIMEZONE_DESCRIPTION: string = translationKey(
   "The time zone the working hours are in.",
+);
+
+/*
+ * The holidays the working hours leave out (#12639): a record that matches
+ * the rule on one is paged about when the working hours after it begin.
+ */
+export const WORKING_HOURS_HOLIDAYS_TITLE: string = translationKey("Holidays");
+
+export const WORKING_HOURS_HOLIDAYS_DESCRIPTION: string = translationKey(
+  "A holiday calendar whose holidays are not working days: what matches on one pages on the next working day. Add them under On-Call > Holiday Calendars.",
+);
+
+export const WORKING_HOURS_HOLIDAYS_PLACEHOLDER: string = translationKey(
+  "None: every working day pages",
 );
 
 export const WORKING_HOURS_DESCRIPTION: string = translationKey(
@@ -1014,6 +1032,25 @@ export const getOnCallRuleActionFields: <TEntity>(
       isListedWhileFolded: isNeverListedWhileFolded,
       onChange: keepWorkingHoursOnTheClock,
     },
+    {
+      field: {
+        workingHoursHolidayCalendar: true,
+      } as unknown as SelectFormFields<TEntity>,
+      title: WORKING_HOURS_HOLIDAYS_TITLE,
+      description: WORKING_HOURS_HOLIDAYS_DESCRIPTION,
+      stepId: "on-call",
+      fieldType: FormFieldSchemaType.Dropdown,
+      dropdownModal: {
+        type: HolidayCalendar,
+        labelField: "name",
+        valueField: "_id",
+      },
+      placeholder: WORKING_HOURS_HOLIDAYS_PLACEHOLDER,
+      required: false,
+      showIf: isWorkingHoursRule,
+      collapsibleSection: moreFields,
+      isListedWhileFolded: isNeverListedWhileFolded,
+    },
     // Last under More fields: the teams that alone may change the rule.
     getRuleOwningTeamsFormField<TEntity>({
       owningTeamModelType: ON_CALL_RULE_OWNING_TEAMS[record],
@@ -1410,6 +1447,66 @@ export const REMINDER_INTERVAL_DESCRIPTIONS: Record<
   ),
 };
 
+export const REMINDER_TARGET_TITLE: string = translationKey("Who to Remind");
+
+export const REMINDER_TARGET_TITLES: Record<ReminderTarget, string> = {
+  [ReminderTarget.OwnersAndWorkspaceChannels]: translationKey(
+    "Owners and workspace channels",
+  ),
+  [ReminderTarget.WorkspaceChannelsOnly]: translationKey(
+    "Workspace channels only",
+  ),
+  [ReminderTarget.OwnersOnly]: translationKey("Incident owners only"),
+};
+
+export const REMINDER_TARGET_DESCRIPTIONS: Record<ReminderTarget, string> = {
+  [ReminderTarget.OwnersAndWorkspaceChannels]: translationKey(
+    "Remind the incident's owners and post status check-ins to its workspace channels.",
+  ),
+  [ReminderTarget.WorkspaceChannelsOnly]: translationKey(
+    "Post status check-ins and active bridge links to workspace channels without emailing, texting or calling owners.",
+  ),
+  [ReminderTarget.OwnersOnly]: translationKey(
+    "Remind the incident's owners directly without posting to workspace channels.",
+  ),
+};
+
+export const REMINDER_MESSAGE_TITLE: string =
+  translationKey("Reminder Message");
+
+export const REMINDER_MESSAGE_DESCRIPTION: string = translationKey(
+  "Optional message included in each reminder posted to workspace channels.",
+);
+
+export const REMINDER_MESSAGE_PLACEHOLDER: string = translationKey(
+  "e.g. Please join the incident bridge and share your latest update.",
+);
+
+export const readReminderTarget: (value: unknown) => ReminderTarget = (
+  value: unknown,
+): ReminderTarget => {
+  return getEffectiveReminderTarget(
+    typeof value === "string" ? value : undefined,
+  );
+};
+
+export const getReminderTargetFoldedValue: (
+  values: unknown,
+) => string | null = (values: unknown): string | null => {
+  const target: ReminderTarget = readReminderTarget(
+    asRecord(values)["reminderTarget"],
+  );
+
+  if (target === ReminderTarget.OwnersAndWorkspaceChannels) {
+    return null;
+  }
+
+  return (
+    getGlobalTranslator().translateText(REMINDER_TARGET_TITLES[target]) ||
+    REMINDER_TARGET_TITLES[target]
+  );
+};
+
 /**
  * Everything on an incident's or an alert's reminder rule's Reminders step:
  * how often it reminds (30 minutes for a new rule), when it stops - Resolved
@@ -1512,6 +1609,65 @@ export const getReminderRuleActionFields: <TEntity>(
       required: false,
       collapsibleSection: moreFields,
     },
+    ...(record === "incident"
+      ? [
+          {
+            field: {
+              reminderTarget: true,
+            } as unknown as SelectFormFields<TEntity>,
+            title: REMINDER_TARGET_TITLE,
+            stepId: "reminder-settings",
+            fieldType: FormFieldSchemaType.RadioButton,
+            required: false,
+            hideOptionalLabel: true,
+            hideColumnDescription: true,
+            dataTestId: "reminder-target",
+            defaultValue: ReminderTarget.OwnersAndWorkspaceChannels,
+            radioButtonOptions: [
+              {
+                title:
+                  REMINDER_TARGET_TITLES[
+                    ReminderTarget.OwnersAndWorkspaceChannels
+                  ],
+                description:
+                  REMINDER_TARGET_DESCRIPTIONS[
+                    ReminderTarget.OwnersAndWorkspaceChannels
+                  ],
+                value: ReminderTarget.OwnersAndWorkspaceChannels,
+              },
+              {
+                title:
+                  REMINDER_TARGET_TITLES[ReminderTarget.WorkspaceChannelsOnly],
+                description:
+                  REMINDER_TARGET_DESCRIPTIONS[
+                    ReminderTarget.WorkspaceChannelsOnly
+                  ],
+                value: ReminderTarget.WorkspaceChannelsOnly,
+              },
+              {
+                title: REMINDER_TARGET_TITLES[ReminderTarget.OwnersOnly],
+                description:
+                  REMINDER_TARGET_DESCRIPTIONS[ReminderTarget.OwnersOnly],
+                value: ReminderTarget.OwnersOnly,
+              },
+            ],
+            collapsibleSection: moreFields,
+            getFoldedValue: getReminderTargetFoldedValue,
+          },
+          {
+            field: {
+              reminderMessage: true,
+            } as unknown as SelectFormFields<TEntity>,
+            title: REMINDER_MESSAGE_TITLE,
+            description: REMINDER_MESSAGE_DESCRIPTION,
+            placeholder: REMINDER_MESSAGE_PLACEHOLDER,
+            stepId: "reminder-settings",
+            fieldType: FormFieldSchemaType.LongText,
+            required: false,
+            collapsibleSection: moreFields,
+          },
+        ]
+      : []),
   ];
 };
 

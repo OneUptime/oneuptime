@@ -12,14 +12,14 @@ La liste de blocage de votre projet peut être appliquée dans les ACL web AWS W
 
 ```mermaid title="D'un blocage à AWS WAF"
 flowchart TB
-    Block["Un blocage de la liste<br/>de blocage"] --> Pass["Le passage de OneUptime,<br/>chaque minute"]
+    Block["Un blocage de la liste<br/>de blocage"] --> Pass["Le passage de OneUptime,<br/>quand un blocage change"]
     Pass --> Sets["Ensembles d'adresses IP<br/>de OneUptime, dans la<br/>région de l'ACL web"]
     Sets --> Rule["Règle de OneUptime<br/>dans l'ACL web"]
     Rule --> Requests["Les requêtes de l'adresse<br/>sont bloquées"]
     Pass -->|relit les ensembles| Enforced["Appliqué sur :<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime tient ses propres ensembles d'adresses IP dans chaque région où se trouve une ACL web choisie, et dans chaque ACL web une règle qui bloque les adresses qu'ils contiennent. Chaque minute, il écrit une fois chaque ensemble avec ce que contient la liste de blocage, puis relit les ensembles. Sur la page **Liste de blocage**, la colonne **Appliqué sur** d'un blocage ne nomme AWS WAF (prod-alb) qu'une fois qu'AWS WAF détient le blocage et que la règle de l'ACL web bloque son ensemble ; jusque-là, le blocage n'est pas appliqué.
+OneUptime tient ses propres ensembles d'adresses IP dans chaque région où se trouve une ACL web choisie, et dans chaque ACL web une règle qui bloque les adresses qu'ils contiennent. Dans la minute qui suit la création, la levée ou la modification d'un blocage, OneUptime écrit une fois chaque ensemble avec ce que contient la liste de blocage, puis relit les ensembles. Il les relit en outre toutes les quelques minutes, si bien qu'un blocage retiré d'un ensemble dans AWS y est remis. Sur la page **Liste de blocage**, la colonne **Appliqué sur** d'un blocage ne nomme AWS WAF (prod-alb) qu'une fois qu'AWS WAF détient le blocage et que la règle de l'ACL web bloque son ensemble ; jusque-là, le blocage n'est pas appliqué.
 
 ## Avant de commencer
 

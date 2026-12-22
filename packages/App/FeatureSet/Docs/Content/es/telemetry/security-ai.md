@@ -260,7 +260,7 @@ Cuando un caso declara un incidente, la investigación con IA del incidente tamb
 
 ## Costes y límites
 
-Una clasificación es trabajo de OneUptime AI, como la investigación de un incidente. En OneUptime Cloud se paga con los créditos de IA del proyecto, y cuenta para los límites diarios de IA propios del proyecto (**Límites diarios**, en **Ajustes del proyecto → IA → Funciones de IA**). Los límites diarios de incidentes y alertas no se aplican. Un caso tiene una sola clasificación a la vez, y los registros de IA (**Ajustes del proyecto → IA → Registros de IA**) listan sus llamadas.
+Una clasificación es trabajo de OneUptime AI, como la investigación de un incidente. En OneUptime Cloud se paga con los créditos de IA del proyecto, y cuenta para los límites diarios de IA propios del proyecto (**Límites diarios**, en **Ajustes del proyecto → IA → Funciones de IA**). Los límites diarios de incidentes y alertas no se aplican. Un caso tiene una sola clasificación a la vez, y los registros de IA (**Ajustes del proyecto → IA → Actividad de IA**) listan sus llamadas.
 
 Cuando el proyecto se queda sin créditos de IA o alcanza un límite diario de IA, los casos nuevos no se clasifican: la tarjeta dice por qué, y **Clasificar con IA** vuelve a funcionar en cuanto se añaden créditos o el límite se reinicia. Cuando OneUptime AI gestiona un caso, lee el propio plan y las comprobaciones del caso en lugar de preguntar al LLM, y se detiene en los mismos límites: deriva el caso a personas, y dice por qué.
 

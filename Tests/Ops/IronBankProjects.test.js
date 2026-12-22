@@ -16,8 +16,8 @@
  *     Helm values (IronBank/values.yaml) run that release under the name Iron
  *     Bank will publish it; its manifest's labels are ones Iron Bank's schema
  *     allows; its other
- *     resources (the probe's ODBC driver) are pinned by checksum and copied
- *     by the Dockerfile, which copies nothing else from its build context; its
+ *     resources, if it has any (none has today), are pinned by checksum and
+ *     copied by the Dockerfile, which copies nothing else from its build context; its
  *     RUN instructions fetch nothing but Alpine or Debian packages; and its
  *     LICENSE, Renovate configuration and justifications are in order.
  *
@@ -54,8 +54,9 @@ const { readJustifications } = require("../../Scripts/IronBank/NewFindings");
 
 const NAMES = ["App", "Ingress", "Runner", "Probe"];
 
-// They run as root, as their releases do (IronBank/README.md says why).
-const ROOT = ["Ingress", "Probe"];
+// Only Ingress runs as root (nginx master binds/renders config); Rust App, Probe, and Runner run as 65532:65532.
+const ROOT = ["Ingress"];
+const RUST_PROJECTS = ["App", "Runner", "Probe"];
 
 // Their new high and critical findings warn for now; the others' fail the job.
 const REPORT_ONLY = ["Runner", "Probe"];
@@ -78,29 +79,17 @@ const RELEASES = {
     builtIn: [],
   },
   Runner: {
-    template: "packages/Runner/Dockerfile.tpl",
-    stages: ["base", null],
+    template: "rust/Dockerfile.runner",
+    stages: ["runtime"],
     fromBase: [],
     // kubectl, which the release downloads and checks against its sha256.
     builtIn: ["/usr/local/bin/kubectl"],
   },
   Probe: {
-    template: "packages/Probe/Dockerfile.tpl",
-    stages: [null],
+    template: "rust/Dockerfile.probe",
+    stages: ["runtime"],
     fromBase: [],
-    // The release downloads with curl and this build does not, nothing in the
-    // probe runs it, and with libcurl4 it is 50 of the high and critical
-    // findings in Iron Bank's scans.
-    leftOut: ["curl"],
-    // Node.js, which the release's base image (Node's) has and Iron Bank's
-    // Debian image does not; the browsers Playwright downloaded; and the
-    // synthetic monitors' helpers it compiled.
-    builtIn: [
-      "/usr/local/bin/node",
-      "/usr/local/lib/node_modules",
-      "/ms-playwright-browsers",
-      "/usr/lib/oneuptime-probe",
-    ],
+    builtIn: [],
   },
 };
 
@@ -128,10 +117,13 @@ const ALLOWED_COMMANDS = [
   /^([A-Z_]+=\S+ )*apt-get install -y --no-install-recommends( [a-z0-9/][a-z0-9.+_/-]*)+$/,
   /^apt-get purge -y --auto-remove( [a-z0-9][a-z0-9.+_-]*)+$/,
   /^update-ca-certificates$/,
+  /^setcap cap_net_raw\+p \/usr\/bin\/ping$/,
+  /^groupadd --gid 65532 --system nonroot$/,
+  /^useradd --uid 65532 --gid 65532 --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$/,
   /^rm -rf( \/\S+)+$/,
   /^mkdir (-p )?\/\S+$/,
   /^chmod \d+ \/\S+$/,
-  /^chown \d+:\d+ \/\S+$/,
+  /^chown (-R )?\d+:\d+ \/\S+$/,
   /^ln -s \/\S+ \/\S+$/,
   /^npm config set [a-z-]+ \S+( --global)?$/,
   // Playwright's own list of the libraries its browsers need, installed with
@@ -141,7 +133,7 @@ const ALLOWED_COMMANDS = [
 
 // What a release's Dockerfile does that its copy repeats as it is.
 const REPEATED =
-  /^(npm config set |ln -s |mkdir \/tmp\/npm$|chmod 2777 \/tmp\/npm$|chown 1000:1000 \/tmp\/npm$|update-ca-certificates$)/;
+  /^(npm config set |ln -s |mkdir \/tmp\/npm$|chmod 2777 \/tmp\/npm$|chown 1000:1000 \/tmp\/npm$|update-ca-certificates$|setcap cap_net_raw\+p \/usr\/bin\/ping$|groupadd --gid 65532 --system nonroot$|useradd --uid 65532 --gid 65532 --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$)/;
 
 const projects = Object.fromEntries(
   NAMES.map((name) => {
@@ -247,11 +239,18 @@ describe.each(NAMES)("IronBank/%s follows Iron Bank's rules", (name) => {
       project.stages.map((stage) => {
         return [stage.name, stage.from];
       }),
-    ).toEqual([
-      ["release", tag],
-      ["shipped", "release"],
-      [null, "${base_registry}/${base_image}:${base_tag}"],
-    ]);
+    ).toEqual(
+      RUST_PROJECTS.includes(name)
+        ? [
+            ["release", tag],
+            [null, "${base_registry}/${base_image}:${base_tag}"],
+          ]
+        : [
+            ["release", tag],
+            ["shipped", "release"],
+            [null, "${base_registry}/${base_image}:${base_tag}"],
+          ],
+    );
     expect(environment["APP_VERSION"]).toBe(version);
     expect(gitSha).toMatch(/^[0-9a-f]{40}$/);
     expect(pairs(project.finalInstructions, "LABEL")).toEqual(
@@ -380,19 +379,26 @@ describe.each(NAMES)("IronBank/%s follows Iron Bank's rules", (name) => {
   });
 
   test("the release's files reach it without the release's tests, in no layer of the image", () => {
+    if (RUST_PROJECTS.includes(name)) {
+      // Rust release images never copy Common/Tests or app/Tests,
+      // and distroless Rust images have no shell for an intermediate rm stage.
+      expect(
+        project.stages.find((stage) => {
+          return stage.name === "shipped";
+        }),
+      ).toBeUndefined();
+      return;
+    }
+
     // One of Common's test fixtures is what ClamAV calls phishing, and Iron
     // Bank's pipeline fails an image on any ClamAV detection.
     const shipped = project.stages.find((stage) => {
       return stage.name === "shipped";
     });
 
-    // The App's and the probe's leave out Data Security's model too: it comes
-    // from the manifest's resources (IronBankDataSecurityModel.test.js).
     expect(instructions(shipped.body)).toEqual([
       "USER root",
-      name === "App" || name === "Probe"
-        ? "RUN rm -rf /usr/src/Common/Tests /usr/src/app/Tests /usr/src/DataSecurityModel"
-        : "RUN rm -rf /usr/src/Common/Tests /usr/src/app/Tests",
+      "RUN rm -rf /usr/src/Common/Tests /usr/src/app/Tests",
     ]);
     expect(
       copies(project.finalInstructions).filter((copy) => {
@@ -403,9 +409,9 @@ describe.each(NAMES)("IronBank/%s follows Iron Bank's rules", (name) => {
     ]);
   });
 
-  test(`it runs as ${ROOT.includes(name) ? "root, as its release does" : "node"}, from an absolute WORKDIR`, () => {
+  test(`it runs as ${ROOT.includes(name) ? "root, as its release does" : "numeric nonroot 65532:65532"}, from an absolute WORKDIR`, () => {
     expect(last(project.finalInstructions, "USER")).toBe(
-      ROOT.includes(name) ? "USER root" : "USER node",
+      ROOT.includes(name) ? "USER root" : "USER 65532:65532",
     );
     for (const workdir of all(project.finalInstructions, "WORKDIR")) {
       expect(workdir).toMatch(/^WORKDIR \//);

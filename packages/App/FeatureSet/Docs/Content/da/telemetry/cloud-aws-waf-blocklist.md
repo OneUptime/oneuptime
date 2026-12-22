@@ -12,14 +12,14 @@ Dit projekts blokeringsliste kan håndhæves i de web-ACL'er i AWS WAF, der stå
 
 ```mermaid title="Fra en blokering til AWS WAF"
 flowchart TB
-    Block["En blokering på<br/>blokeringslisten"] --> Pass["OneUptimes gennemløb,<br/>hvert minut"]
+    Block["En blokering på<br/>blokeringslisten"] --> Pass["OneUptimes gennemløb,<br/>når en blokering ændres"]
     Pass --> Sets["OneUptimes IP-sets<br/>i web-ACL'ens region"]
     Sets --> Rule["OneUptimes regel<br/>i web-ACL'en"]
     Rule --> Requests["Anmodninger fra adressen<br/>blokeres"]
     Pass -->|"læser IP-sets tilbage"| Enforced["Håndhævet hos:<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime vedligeholder sine egne IP-sets i hver region, som en valgt web-ACL ligger i, og en regel i hver web-ACL, der blokerer adresserne i dem. Hvert minut skriver den hvert set én gang med det, blokeringslisten indeholder, og læser dem derefter tilbage. På siden **Blokeringsliste** nævner en blokerings **Håndhævet hos** først AWS WAF (prod-alb), når AWS WAF indeholder blokeringen, og web-ACL'ens regel blokerer det set, blokeringen ligger i; indtil da er den ikke håndhævet.
+OneUptime vedligeholder sine egne IP-sets i hver region, som en valgt web-ACL ligger i, og en regel i hver web-ACL, der blokerer adresserne i dem. Inden for et minut efter, at en blokering er oprettet, ophævet eller ændret, skriver den hvert set én gang med det, blokeringslisten indeholder, og læser dem derefter tilbage. Derudover læser den dem tilbage med få minutters mellemrum, så en blokering, der er taget ud af et set i AWS, lægges tilbage. På siden **Blokeringsliste** nævner en blokerings **Håndhævet hos** først AWS WAF (prod-alb), når AWS WAF indeholder blokeringen, og web-ACL'ens regel blokerer det set, blokeringen ligger i; indtil da er den ikke håndhævet.
 
 ## Før du begynder
 

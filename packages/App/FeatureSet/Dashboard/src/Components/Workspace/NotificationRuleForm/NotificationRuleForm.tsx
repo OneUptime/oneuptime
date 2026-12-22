@@ -31,12 +31,16 @@ import User from "Common/Models/DatabaseModels/User";
 import FilterCondition from "Common/Types/Filter/FilterCondition";
 import { isFilterConditionNeeded } from "Common/Types/Filter/FilterConditionUtil";
 import NotificationRuleConditions from "./NotificationRuleConditions";
+import AdditionalTeamsChannelsField from "./AdditionalTeamsChannelsField";
 import NotificationRuleCondition from "Common/Types/Workspace/NotificationRules/NotificationRuleCondition";
 import Field, {
+  CustomElementProps,
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
-import BaseNotificationRule from "Common/Types/Workspace/NotificationRules/BaseNotificationRule";
+import BaseNotificationRule, {
+  ExistingTeamChannels,
+} from "Common/Types/Workspace/NotificationRules/BaseNotificationRule";
 import AlertNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/AlertNotificationRule";
 import ScheduledMaintenanceNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/ScheduledMaintenanceNotificationRule";
 import MonitorNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/MonitorNotificationRule";
@@ -47,11 +51,16 @@ import {
   SlackOrganizationWorkspace,
 } from "Common/Models/DatabaseModels/WorkspaceProjectAuthToken";
 import { WorkspaceChannelNumberPrefixes } from "Common/Utils/Workspace/WorkspaceChannelName";
+import WorkspaceChannelTopicSetting, {
+  WorkspaceChannelTopicEventType,
+} from "Common/Utils/Workspace/WorkspaceChannelTopicSetting";
 import {
   CHANNEL_NAME_PREFIX_DESCRIPTIONS,
   ChannelNamePreview,
 } from "./ChannelNamePreview";
 import {
+  ADDITIONAL_TEAMS_DESCRIPTION,
+  ADDITIONAL_TEAMS_TITLE,
   ALSO_INVITE_BUTTON_TEXT,
   ALSO_INVITE_DESCRIPTION,
   ALSO_INVITE_EMPTY_TEXT,
@@ -70,6 +79,8 @@ import {
   EXISTING_CHANNELS_TEAM_DESCRIPTION,
   INCIDENT_ROLES_DESCRIPTION,
   INCIDENT_ROLES_TITLE,
+  KEEP_TOPIC_DESCRIPTIONS,
+  KEEP_TOPIC_TITLES,
   MENTION_ON_CALL_BUTTON_TEXT,
   MENTION_ON_CALL_DESCRIPTION,
   MENTION_ON_CALL_EMPTY_TEXT,
@@ -100,8 +111,7 @@ import {
   SlackRuleWorkspaces,
   TEAM_PLACEHOLDER,
   TEAM_TITLE,
-  TEAMS_WHO_JOINS_NOTE,
-  WHO_JOINS_SECTION_DESCRIPTION,
+  WHO_JOINS_SECTION_DESCRIPTIONS,
   WHO_JOINS_SECTION_TITLE,
 } from "./NotificationRuleCopy";
 import NotificationRuleSummary from "./NotificationRuleSummary";
@@ -584,6 +594,44 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
         return Boolean(formValue.shouldPostToExistingChannel) || false;
       },
     },
+    ...(isTeams
+      ? [
+          {
+            field: {
+              additionalExistingTeamChannels: true,
+            },
+            title: ADDITIONAL_TEAMS_TITLE,
+            description: ADDITIONAL_TEAMS_DESCRIPTION,
+            fieldType: FormFieldSchemaType.CustomComponent,
+            required: false,
+            hideOptionalLabel: true,
+            showIf: (formValue: FormValues<BaseNotificationRule>) => {
+              return Boolean(formValue.shouldPostToExistingChannel);
+            },
+            getCustomElement: (
+              value: FormValues<NotificationRulesType>,
+              elementProps: CustomElementProps,
+            ): ReactElement => {
+              const additionalRows: Array<ExistingTeamChannels> = Array.isArray(
+                (value as BaseNotificationRule)?.additionalExistingTeamChannels,
+              )
+                ? (value as BaseNotificationRule)
+                    .additionalExistingTeamChannels!
+                : [];
+
+              return (
+                <AdditionalTeamsChannelsField
+                  value={additionalRows}
+                  teamOptions={teamOptions}
+                  onChange={(nextRows: Array<ExistingTeamChannels>) => {
+                    elementProps.onChange?.(nextRows);
+                  }}
+                />
+              );
+            },
+          },
+        ]
+      : []),
   ];
 
   // Chats are a Microsoft Teams only destination.
@@ -678,10 +726,11 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * Microsoft Teams: the same section as Slack's, with what Teams does in
-   * place of the boxes - its heading and the note under it, as Slack's
-   * heading and its sentence - and the schedules whose on-call person is
-   * @mentioned in the channel: Teams adds nobody to one.
+   * Microsoft Teams: the same section as the other workspaces', with what
+   * Teams does in place of the boxes - its heading and its sentence
+   * (WHO_JOINS_SECTION_DESCRIPTIONS), as each workspace has its own - and
+   * the schedules whose on-call person is @mentioned in the channel: Teams
+   * adds nobody to one.
    */
   const whoJoinsFields: Array<Field<NotificationRulesType>> = isTeams
     ? [
@@ -693,7 +742,9 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
           sectionTitle: WHO_JOINS_SECTION_TITLE,
           sectionDescription: (
             <span data-testid="who-joins-teams-note">
-              {translator.translateText(TEAMS_WHO_JOINS_NOTE)}
+              {translator.translateText(
+                WHO_JOINS_SECTION_DESCRIPTIONS[props.workspaceType],
+              )}
             </span>
           ),
           fieldType: FormFieldSchemaType.CustomComponent,
@@ -741,7 +792,8 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
               ...(index === 0
                 ? {
                     sectionTitle: WHO_JOINS_SECTION_TITLE,
-                    sectionDescription: WHO_JOINS_SECTION_DESCRIPTION,
+                    sectionDescription:
+                      WHO_JOINS_SECTION_DESCRIPTIONS[props.workspaceType],
                   }
                 : {}),
             };
@@ -781,9 +833,16 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
         },
       ];
 
-  // Rarely needed: a prefix in front of the channel's name.
+  // Rarely needed: a prefix in front of the channel's name, and its topic.
   const channelNameSection: FormFieldCollapsibleSection<NotificationRulesType> =
     getAdvancedFormSection<NotificationRulesType>({ id: "channel-name" });
+
+  // The kind of record whose channel keeps its topic here, if it does.
+  const keepsTopicEventType: WorkspaceChannelTopicEventType | null =
+    WorkspaceChannelTopicSetting.isWorkspaceWithTopic(props.workspaceType) &&
+    WorkspaceChannelTopicSetting.isEventTypeWithTopic(props.eventType)
+      ? props.eventType
+      : null;
 
   // A channel of the record's own, and who joins it: only where it can have one.
   if (channelEventType) {
@@ -870,6 +929,33 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
           );
         },
       },
+      /*
+       * The channel's topic - its header in Mattermost - says where the
+       * record stands: severity, state, Incident Commander and title, and
+       * changes as they do (WorkspaceChannelTopic, #13788). On for every
+       * rule unless turned off here - a rule saved before the switch starts
+       * on it (defaultValue), as the server acts on it - so it folds with
+       * the prefix under More fields, whose line names it when it is off.
+       * Only where the channel shows a topic: never Microsoft Teams
+       * (WorkspaceChannelTopicSetting).
+       */
+      ...(keepsTopicEventType
+        ? [
+            {
+              field: {
+                keepChannelTopicUpToDate: true,
+              } as never,
+              title: KEEP_TOPIC_TITLES[props.workspaceType],
+              description: KEEP_TOPIC_DESCRIPTIONS[keepsTopicEventType],
+              fieldType: FormFieldSchemaType.Toggle,
+              required: false,
+              defaultValue: true,
+              dataTestId: "keep-channel-topic-up-to-date",
+              showIf: createsChannel,
+              collapsibleSection: channelNameSection,
+            } as Field<NotificationRulesType>,
+          ]
+        : []),
       /*
        * Who joins the channel, under a heading of its own, last: the fold
        * above it is the channel's, so it sits with the channel's switches,

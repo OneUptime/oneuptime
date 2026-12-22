@@ -352,7 +352,10 @@ test.describe("an API key's page", () => {
     const ownReads: Array<RecordedList> = (
       await fixtureLog(page)
     ).listRequests.filter((request: RecordedList): boolean => {
-      return request.tableName === "ApiKeyPermission";
+      // ApiKeyProductAccess reads all product-level rows (with query.permission) to show effective access.
+      return (
+        request.tableName === "ApiKeyPermission" && !request.query["permission"]
+      );
     });
     expect(ownReads.length).toBeGreaterThan(0);
     for (const request of ownReads) {
@@ -829,8 +832,9 @@ test.describe("Create API Key", () => {
 
     /*
      * The key first, then the role given to it; then the key is shown once
-     * (it is stored as its hash, #8902), and Done, the dialog's only way
-     * out, opens its page.
+     * (it is stored as its hash, #8902). Clicking Done before copying warns
+     * that the key cannot be shown again (#12003); confirming Done anyway
+     * closes the dialog and opens its page.
      */
     const shownOnce: Locator = dialog(page).filter({
       has: page.getByTestId("api-key-shown-once"),
@@ -840,6 +844,11 @@ test.describe("Create API Key", () => {
     );
     await expect(page).toHaveURL(/\/settings\/api-keys$/);
     await shownOnce.getByRole("button", { name: "Done" }).click();
+    await expect(
+      shownOnce.getByTestId("shown-once-uncopied-warning"),
+    ).toBeVisible();
+    await expect(page).toHaveURL(/\/settings\/api-keys$/);
+    await shownOnce.getByRole("button", { name: "Done anyway" }).click();
     await expect(shownOnce).toHaveCount(0);
     await expectPath(page, KEY_PAGE_PATH);
     const keys: Array<Record<string, unknown>> = await createsOf(

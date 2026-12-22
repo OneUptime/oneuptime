@@ -503,3 +503,56 @@ describe("JSON attributes", () => {
     expect(status.schema["color"]?.description).toBe("Color of the status.");
   });
 });
+
+describe("OpenAPI 3.1 nullable type arrays", () => {
+  test("unwraps [type, null] arrays into their Terraform attribute types", () => {
+    const spec: any = JSON.parse(JSON.stringify(buildFixtureSpec()));
+    spec.openapi = "3.1.0";
+    const createProps: any =
+      spec.components.schemas.MonitorCreateSchema.properties;
+    const modelProps: any = spec.components.schemas.Monitor.properties;
+
+    createProps.nullableCount = { type: ["integer", "null"] };
+    createProps.nullableRatio = { type: ["number", "null"] };
+    createProps.nullableFlag = { type: ["boolean", "null"] };
+    createProps.nullableMeta = { type: ["object", "null"] };
+    createProps.nullableLabels = {
+      type: ["array", "null"],
+      items: {
+        type: ["object", "null"],
+        properties: { _id: { type: "string", format: "uuid" } },
+      },
+    };
+    createProps.nullableTags = {
+      type: ["array", "null"],
+      items: { type: ["string", "null"] },
+    };
+    Object.assign(modelProps, {
+      nullableCount: createProps.nullableCount,
+      nullableRatio: createProps.nullableRatio,
+      nullableFlag: createProps.nullableFlag,
+      nullableMeta: createProps.nullableMeta,
+      nullableLabels: createProps.nullableLabels,
+      nullableTags: createProps.nullableTags,
+    });
+
+    const parser: OpenAPIParser = new OpenAPIParser();
+    parser.setSpec(spec);
+    const monitor: TerraformResource = parser
+      .getResources()
+      .find((r: TerraformResource) => {
+        return r.name === "monitor";
+      })!;
+
+    expect(monitor.schema["nullable_count"]?.type).toBe("number");
+    expect(monitor.schema["nullable_ratio"]?.type).toBe("number");
+    expect(monitor.schema["nullable_flag"]?.type).toBe("bool");
+    expect(monitor.schema["nullable_meta"]?.type).toBe("string");
+    expect(monitor.schema["nullable_meta"]?.isComplexObject).toBe(true);
+    expect(monitor.schema["nullable_labels"]?.type).toBe("set");
+    expect(monitor.schema["nullable_labels"]?.elementKind).toBe("entity");
+    expect(monitor.schema["nullable_tags"]?.type).toBe("set");
+    expect(monitor.schema["nullable_tags"]?.elementKind).toBe("scalar");
+    expect(monitor.schema["nullable_tags"]?.elementType).toBe("string");
+  });
+});

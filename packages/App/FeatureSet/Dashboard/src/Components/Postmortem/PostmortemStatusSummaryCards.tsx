@@ -1,4 +1,5 @@
 import Incident from "Common/Models/DatabaseModels/Incident";
+import { CountByGroupResult } from "Common/Types/Database/CountByGroup";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
 import InfoCard from "Common/UI/Components/InfoCard/InfoCard";
@@ -22,7 +23,10 @@ import {
   FacetSelectionMap,
 } from "../ResourceOwners/FacetTileSelection";
 import {
+  POSTMORTEM_STATUS_SUMMARY_GROUP_BY,
   PostmortemStatusTile,
+  countPostmortemStatusTiles,
+  getPostmortemStatusSummaryQuery,
   getPostmortemStatusTileCountClassName,
   getPostmortemStatusTilesGridClassName,
   isPostmortemStatusTileApplied,
@@ -81,29 +85,23 @@ const PostmortemStatusSummaryCards: FunctionComponent<ComponentProps> = (
 
     try {
       /*
-       * One COUNT per tile, all in parallel, each on the incidents of the
-       * project in that status - what the tile's click shows.
+       * Every tile's incidents in one read: the project's incidents counted
+       * by postmortem status, each tile's number the group of its status -
+       * what the tile's click shows (#12442).
        */
-      const values: Array<number> = await Promise.all(
-        props.tiles.map((tile: PostmortemStatusTile): Promise<number> => {
-          return ModelAPI.count<Incident>({
-            modelType: Incident,
-            query: {
-              projectId: props.projectId,
-              postmortemStatusId: new ObjectID(tile.statusId),
-            },
-          });
-        }),
-      );
+      const groups: CountByGroupResult = await ModelAPI.countByGroup<Incident>({
+        modelType: Incident,
+        query: getPostmortemStatusSummaryQuery(props.projectId),
+        groupBy: POSTMORTEM_STATUS_SUMMARY_GROUP_BY,
+      });
 
       if (requestId !== latestRequestIdRef.current) {
         return;
       }
 
-      const nextCounts: PostmortemStatusCounts = {};
-
-      props.tiles.forEach((tile: PostmortemStatusTile, index: number) => {
-        nextCounts[tile.statusId] = values[index] || 0;
+      const nextCounts: PostmortemStatusCounts = countPostmortemStatusTiles({
+        groups: groups.groups,
+        tiles: props.tiles,
       });
 
       setCounts(nextCounts);

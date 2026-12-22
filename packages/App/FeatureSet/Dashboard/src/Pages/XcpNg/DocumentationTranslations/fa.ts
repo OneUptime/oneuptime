@@ -80,6 +80,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| `ONEUPTIME_AI_WRITE_TARGETS` | خیر | `vm/<uuid>`، `host/<uuid>`، `pbd/<uuid>` یا `schedule/<uuid>` که یک اصلاح می‌تواند به آن‌ها دست بزند، جداشده با ویرگول (پیش‌فرض: همه) |",
   "| `ONEUPTIME_AI_PROTECTED_TARGETS` | No | The same, for what OneUptime AI must never change: the VM the AI agent runs in, and Xen Orchestra's own |":
     "| `ONEUPTIME_AI_PROTECTED_TARGETS` | خیر | همین، برای آنچه OneUptime AI هرگز نباید تغییر دهد: ماشین مجازی‌ای که عامل هوش مصنوعی در آن اجرا می‌شود، و ماشین مجازی خودِ Xen Orchestra |",
+  "| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | No | The AI agent's image tag: the release this OneUptime runs, which the install script writes, so the AI agent never runs ahead of it (default: `release`, the newest release) |":
+    "| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | خیر | تگ ایمیج عامل هوش مصنوعی: انتشاری که این OneUptime اجرا می‌کند، که اسکریپت نصب آن را می‌نویسد، تا عامل هوش مصنوعی هرگز از آن جلوتر نرود (پیش‌فرض: `release`، جدیدترین انتشار) |",
   "| `LOG_LEVEL` | No | The AI agent's log level: `debug`, `info` (default), `warn` or `error` |":
     "| `LOG_LEVEL` | خیر | سطح لاگ عامل هوش مصنوعی: `debug`، `info` (پیش‌فرض)، `warn` یا `error` |",
   "| `COMPOSE_PROFILES` | No | `xcp-ng-ai-agent` starts the AI agent; the install script writes it when the read token is set |":

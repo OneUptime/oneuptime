@@ -84,7 +84,7 @@ Når personen godtar, er den med i prosjektet med en gang, med teamets tillatels
 | --- | --- |
 | **Bruker** | Navn og e-postadresse. Til personen godtar, navnet du skrev inn for personen, hvis det finnes. |
 | **Team** | Hvert av prosjektets team personen er med i eller invitert til. |
-| **Status** | **Medlem** når personen har blitt med, med antallet invitasjoner til andre team som ikke er godtatt ennå. **Invitasjon sendt** til da, eller **E-post ikke sendt** når e-posttjenesten avviste den siste invitasjonsmeldingen. På en selvhostet server som ikke kan sende e-post ennå, **Invitert** i stedet: invitasjonen opprettes, men ingen e-post sendes. |
+| **Status** | **Medlem** når personen har blitt med, med antallet invitasjoner til andre team som ikke er godtatt ennå. **Invitasjon sendt** til da, **E-post ikke sendt** når e-posttjenesten avviste den siste invitasjonsmeldingen, eller **E-post returnert** når personens egen e-postserver avviste den. På en selvhostet server som ikke kan sende e-post ennå, **Invitert** i stedet: invitasjonen opprettes, men ingen e-post sendes. |
 
 Filtrer listen etter **Bruker**, **Status** eller **Team**. Klikk på en rad for å åpne personens side:
 
@@ -162,6 +162,10 @@ På en selvhostet server som ikke kan sende e-post ennå, kan heller ikke regist
 
 :::details En person viser E-post ikke sendt
 E-posttjenesten avviste den siste invitasjonsmeldingen, så ingenting nådde personen. Pek på **E-post ikke sendt**, eller trykk på den, for å se hvorfor, slik fanen **E-post** under prosjektets **Varslingslogger** sier det. Sjekk adressen du inviterte, og når e-post virker, åpner du radmenyen til personen under **Brukere**, **⋯**, og klikker på **Send invitasjon på nytt**: Personen vises som **Invitasjon sendt** igjen når den er sendt. På en selvhostet server kan serverens administrator sende personen invitasjonslenken i stedet: En hovedadministrator klikker på **Hent invitasjonslenke** i samme meny.
+:::
+
+:::details En person viser E-post returnert
+E-posttjenesten sendte den siste invitasjonsmeldingen, og personens egen e-postserver avviste den permanent, slik den gjør for en adresse som ikke finnes eller en postkasse som er stengt. Pek på **E-post returnert**, eller trykk på den, for å se svaret fra den serveren, slik fanen **E-post** under prosjektets **Varslingslogger** sier det. Sjekk adressen du inviterte, og åpne så radmenyen til personen under **Brukere**, **⋯**, og klikk på **Send invitasjon på nytt**: Personen vises som **Invitasjon sendt** igjen når den er sendt. Er adressen feil, klikker du på **Fjern fra prosjekt** i samme meny og inviterer riktig adresse.
 :::
 
 :::details Inviter bruker sier at brukerne styres av SCIM Push Groups

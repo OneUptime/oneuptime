@@ -295,7 +295,7 @@ Die Antwort, gekürzt:
 ```
 :::
 
-Die Anfragen von OneUptime selbst enthalten mehr: seine Anweisungen, den Gesprächsverlauf, die Werkzeuge, die das Modell aufrufen darf, und ein Token-Limit. Aus der Antwort liest es den Text, die Werkzeugaufrufe, den Grund, warum das Modell aufgehört hat, und den Token-Verbrauch, den **Projekteinstellungen** > **KI** > **KI-Protokolle** für jede Anfrage auflistet. **Zusätzliche Parameter** des Anbieters werden jeder Anfrage hinzugefügt.
+Die Anfragen von OneUptime selbst enthalten mehr: seine Anweisungen, den Gesprächsverlauf, die Werkzeuge, die das Modell aufrufen darf, und ein Token-Limit. Aus der Antwort liest es den Text, die Werkzeugaufrufe, den Grund, warum das Modell aufgehört hat, und den Token-Verbrauch, den **Projekteinstellungen** > **KI** > **KI-Aktivität** für jede Anfrage auflistet. **Zusätzliche Parameter** des Anbieters werden jeder Anfrage hinzugefügt.
 
 ## Microsoft Entra ID und Ressourcen ohne Schlüssel
 

@@ -100,6 +100,7 @@ const DockerHostLogs: FunctionComponent<
        * instead of raw OTel resource keys and the host's machine id.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`docker-host-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.DockerHost,

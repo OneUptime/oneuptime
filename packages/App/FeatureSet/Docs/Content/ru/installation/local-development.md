@@ -66,7 +66,7 @@ npm run dev
 
 ### Откройте OneUptime
 
-Откройте `http://localhost` и зарегистрируйтесь. Первая учётная запись становится мастер-администратором, который может открыть Admin Dashboard по адресу `http://localhost/admin`.
+Откройте ссылку для регистрации, которую App записывает в свой журнал при запуске, в строке, начинающейся с `Create the admin account at`, и зарегистрируйтесь. Создать первую учётную запись может только ссылка с токеном настройки из `config.env`. Первая учётная запись становится мастер-администратором, который может открыть Admin Dashboard по адресу `http://localhost/admin`.
 :::
 
 ## Работа с кодом
@@ -110,6 +110,17 @@ cd packages/App
 npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
+
+### Сборка сервера на Rust
+
+Сервер написан на Rust: его крейты находятся в `rust/`, а крейты Enterprise Edition — в `ee/Rust/`. Стек разработки собирает его из вашей рабочей копии в Linux-контейнере (`rust/Dockerfile.app`), в том числе на macOS.
+
+Чтобы собрать его с помощью `cargo` вне контейнеров, используйте Linux. В Debian или Ubuntu установите `build-essential`, `pkg-config` и `libssl-dev`, а также Rust через rustup, который берёт версию из `rust/rust-toolchain.toml`. На macOS запускайте `cargo` в виртуальной машине Linux или в Linux-контейнере: нативная сборка `cargo build` на macOS пока не работает ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
 
 ### Миграции баз данных
 

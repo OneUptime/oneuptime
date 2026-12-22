@@ -4,6 +4,7 @@ import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSk
 import SloActiveBurnEventsCard from "../../../Components/Slo/SloActiveBurnEventsCard";
 import SloBudgetBurnDownCard from "../../../Components/Slo/SloBudgetBurnDownCard";
 import SloBurnRateRulesSummaryCard from "../../../Components/Slo/SloBurnRateRulesSummaryCard";
+import SloPagingChainCard from "../../../Components/Slo/SloPagingChainCard";
 import UsedByCard from "../../../Components/UsedBy/UsedByCard";
 import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
 import SloErrorBudgetPolicyTierCard from "../../../Components/Slo/SloErrorBudgetPolicyTierCard";
@@ -340,6 +341,11 @@ const SloView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           <SloActiveBurnEventsCard
             sloId={modelId}
             refreshToken={data.refreshCount}
+          />
+          <SloPagingChainCard
+            sloId={modelId}
+            rules={data.burnRateRules}
+            error={data.burnRateRulesError}
           />
           <SloBurnRateRulesSummaryCard
             sloId={modelId}

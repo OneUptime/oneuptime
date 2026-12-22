@@ -184,16 +184,7 @@ export default function SecurityCasesScreen(): React.JSX.Element {
 
   const listHeader: React.JSX.Element = (
     <View style={{ marginBottom: spacing.xs }}>
-      <Text
-        style={{
-          ...typography.footnote,
-          paddingHorizontal: spacing.xs,
-          color: theme.colors.textSecondary,
-        }}
-      >
-        Open cases, the most urgent first.
-      </Text>
-      <View style={{ marginTop: spacing.md }}>
+      <View>
         <SearchField
           value={search}
           onChangeText={(value: string): void => {

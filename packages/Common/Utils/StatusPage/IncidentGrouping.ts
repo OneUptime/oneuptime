@@ -51,6 +51,13 @@ export const GROUP_INCIDENTS_BY_EPISODE_COLUMN: string =
   "groupIncidentsByEpisode";
 
 /*
+ * Whether an episode lists its individual member incidents under "Related
+ * incidents" while the page shows both incidents and episodes.
+ */
+export const SHOW_RELATED_INCIDENTS_ON_EPISODES_COLUMN: string =
+  "showRelatedIncidentsOnEpisodes";
+
+/*
  * The key the overview's, the incident list's and the episode list's
  * answers name the page's mode by.
  */
@@ -58,10 +65,19 @@ export const INCIDENT_LIST_MODE_RESPONSE_KEY: string = "incidentListMode";
 
 /*
  * The key an episode lists its incidents under in those answers, while the
- * page shows both incidents and episodes (linksIncidentsAndEpisodes): the
- * incidents of it the page shows, newest first.
+ * page shows both incidents and episodes (linksIncidentsAndEpisodes) and
+ * showRelatedIncidentsOnEpisodes is on: the incidents of it the page shows,
+ * newest first.
  */
 export const EPISODE_INCIDENTS_KEY: string = "incidents";
+
+/*
+ * The key an episode carries the ids of its shown incidents under when
+ * grouped by episode with showRelatedIncidentsOnEpisodes off: enough for
+ * cards and the RSS feed to fold those incidents into the episode card
+ * without exposing their internal titles.
+ */
+export const EPISODE_INCIDENT_IDS_KEY: string = "incidentIds";
 
 /*
  * The key an incident's own answer (the incident read by its id) names the
@@ -72,11 +88,12 @@ export const EPISODE_INCIDENTS_KEY: string = "incidents";
  */
 export const PART_OF_EPISODES_RESPONSE_KEY: string = "partOfEpisodes";
 
-// What decides the mode: the page's three switches, as read or as stored.
+// What decides the mode: the page's switches, as read or as stored.
 export interface StatusPageIncidentListSwitches {
   showIncidentsOnStatusPage?: unknown;
   showEpisodesOnStatusPage?: unknown;
   groupIncidentsByEpisode?: unknown;
+  showRelatedIncidentsOnEpisodes?: unknown;
 }
 
 // The cards a list draws, in the order it was handed them.
@@ -175,6 +192,23 @@ export default class StatusPageIncidentGrouping {
   }
 
   /*
+   * Whether an episode lists its individual member incidents on its card,
+   * its own page and the RSS feed: while the page shows both incidents and
+   * episodes and showRelatedIncidentsOnEpisodes is not turned off. Missing
+   * or undefined counts as on (the column's default).
+   */
+  public static showsRelatedIncidentsOnEpisodes(
+    switches: StatusPageIncidentListSwitches | null | undefined,
+  ): boolean {
+    const mode: StatusPageIncidentListMode = this.getMode(switches);
+
+    return (
+      this.linksIncidentsAndEpisodes(mode) &&
+      switches?.showRelatedIncidentsOnEpisodes !== false
+    );
+  }
+
+  /*
    * The cards a list draws in the page's mode, from the incidents and the
    * episodes the page shows. Grouped, an episode is drawn only when it holds
    * an incident (getEpisodeIncidentIds: the incidents of it the page shows),
@@ -229,19 +263,35 @@ export default class StatusPageIncidentGrouping {
   }
 
   /*
-   * The ids of the incidents an episode lists, as an answer sends the
-   * episode: its EPISODE_INCIDENTS_KEY, each incident with its _id.
+   * The ids of the incidents an episode holds, as an answer sends the
+   * episode: from EPISODE_INCIDENTS_KEY when related incidents are listed,
+   * or from EPISODE_INCIDENT_IDS_KEY when grouped by episode with related
+   * incidents hidden.
    */
   public static getEpisodeIncidentIdsFromJson(
     episode: JSONObject | null | undefined,
   ): Array<string> {
-    return this.getEpisodeIncidentsFromJson(episode)
+    const fromIncidents: Array<string> = this.getEpisodeIncidentsFromJson(
+      episode,
+    )
       .map((incident: JSONObject): string | undefined => {
         return this.normalizeId(incident["_id"]);
       })
       .filter((id: string | undefined): id is string => {
         return Boolean(id);
       });
+
+    if (fromIncidents.length > 0) {
+      return fromIncidents;
+    }
+
+    const rawIds: unknown = episode?.[EPISODE_INCIDENT_IDS_KEY];
+
+    if (!Array.isArray(rawIds)) {
+      return [];
+    }
+
+    return this.normalizeIds(rawIds);
   }
 
   // The incidents an episode lists, as an answer sends them.

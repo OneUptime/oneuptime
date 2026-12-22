@@ -139,15 +139,16 @@ jest.mock("../../../UI/Components/Charts/Line/LineChart", () => {
   };
 });
 
+import HostServiceMonitorsApi from "../../../../App/FeatureSet/Dashboard/src/Components/Host/HostServiceMonitorsApi";
 import HostServiceView from "../../../../App/FeatureSet/Dashboard/src/Pages/Host/View/ServiceView";
 import HostSystemdUnitView from "../../../../App/FeatureSet/Dashboard/src/Pages/Host/View/SystemdUnitView";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import Host from "../../../Models/DatabaseModels/Host";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Metric from "../../../Models/AnalyticsModels/Metric";
-import Includes from "../../../Types/BaseDatabase/Includes";
 import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
 import { buildHostMonitorConfig } from "../../../Types/Monitor/HostAlertTemplates";
+import { HostServiceKind } from "../../../Types/Monitor/HostServiceMonitors";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import { MetricMonitorQueryLanguage } from "../../../Types/Monitor/MonitorStepMetricMonitor";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
@@ -462,26 +463,23 @@ describe("a Windows service's page, with no monitor watching the service", () =>
     expect(target.params.get("systemdUnit")).toBeNull();
   });
 
-  test("reads the project's Host and Metrics monitors that are not archived, with their steps", async () => {
+  test("asks the server which monitors watch the service, naming the service and its host, once", async () => {
+    const asked: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      HostServiceMonitorsApi,
+      "findMonitors",
+    );
+
     renderServicePage();
     await screen.findByText("No monitor watches this service yet.");
 
-    const request: ListRequest = modelListMock.mock.calls
-      .map((call: Array<unknown>): ListRequest => {
-        return call[0] as ListRequest;
-      })
-      .find((list: ListRequest): boolean => {
-        return list.modelType === Monitor;
-      })!;
-
-    expect(request.query["isArchived"]).toBe(false);
-    expect((request.query["monitorType"] as Includes).values).toEqual([
-      MonitorType.Host,
-      MonitorType.Metrics,
-    ]);
-    expect(request.select).toEqual(
-      expect.objectContaining({ monitorSteps: true, name: true }),
-    );
+    // The server reads the monitors and their steps (#12433); the page reads none.
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(asked.mock.calls[0]![0]).toEqual({
+      kind: HostServiceKind.WindowsService,
+      serviceName: "Spooler",
+      hostId: HOST_ID,
+      hostIdentifier: "web-01",
+    });
   });
 
   test("a name with characters an address escapes is the service's own", async () => {

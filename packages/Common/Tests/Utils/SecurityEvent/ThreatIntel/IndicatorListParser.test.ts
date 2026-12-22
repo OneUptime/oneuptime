@@ -171,9 +171,30 @@ describe("each value is typed by its shape", () => {
     expect(classifyIndicatorValue(longUrl)).toBeNull();
   });
 
+  test("canonicalizes IPv4-mapped IPv6 and expanded IPv6 addresses", () => {
+    expect(classifyIndicatorValue("::ffff:198.51.100.7")).toEqual({
+      type: ThreatIntelIndicatorType.Ipv4Address,
+      value: "198.51.100.7",
+    });
+    expect(classifyIndicatorValue("[::FFFF:198.51.100.7]:443")).toEqual({
+      type: ThreatIntelIndicatorType.Ipv4Address,
+      value: "198.51.100.7",
+    });
+    expect(classifyIndicatorValue("2001:0DB8:0:0::1")).toEqual({
+      type: ThreatIntelIndicatorType.Ipv6Address,
+      value: "2001:db8::1",
+    });
+    expect(classifyIndicatorValue("[2001:db8:0:0::1]:443")).toEqual({
+      type: ThreatIntelIndicatorType.Ipv6Address,
+      value: "2001:db8::1",
+    });
+  });
+
   test("values are stored as a STIX pattern's are, so both kinds of feed match the same events", () => {
     for (const [pattern, listValue] of [
       ["[ipv4-addr:value = '192.0.2.44']", "192.0.2.44"],
+      ["[ipv6-addr:value = '::ffff:198.51.100.7']", "::ffff:198.51.100.7"],
+      ["[ipv6-addr:value = '2001:db8:0:0::1']", "2001:db8:0:0::1"],
       ["[domain-name:value = 'C2.Evil.Example']", "C2.Evil.Example"],
       ["[url:value = 'http://Evil.Example/x']", "http://Evil.Example/x"],
       [`[file:hashes.'SHA-256' = '${SHA256.toUpperCase()}']`, SHA256],

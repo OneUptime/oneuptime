@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Ouvrir la page d'export
 
-Pour un projet, allez dans **Paramètres du projet → Journaux d'audit → Export**. Pour toute l'instance, allez dans **Paramètres → Export du journal d'audit** dans l'Admin Dashboard.
+Pour un projet, allez dans **Paramètres du projet → Sécurité → Journaux d'audit** et ouvrez l'onglet **Export**. Pour toute l'instance, allez dans **Paramètres → Export du journal d'audit** dans l'Admin Dashboard.
 
 ### Choisir une destination
 

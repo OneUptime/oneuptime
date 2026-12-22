@@ -24,7 +24,7 @@ const LOCALE_DIRS: Record<string, string> = {
   Accounts: "App/FeatureSet/Accounts/src/Locales",
   AdminDashboard: "App/FeatureSet/AdminDashboard/src/Locales",
   PublicDashboard: "App/FeatureSet/PublicDashboard/src/Locales",
-  Server: "Common/Server/Locales",
+  Server: "../rust/locales",
 };
 
 type LocaleTree = { [key: string]: string | LocaleTree };
@@ -178,6 +178,7 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "Apple Calendar / Outlook",
     "Google Calendar",
     "MS Teams",
+    "RSS",
     "Slack",
     "email@yourcompany.com",
     "https://example.com/webhook",
@@ -189,6 +190,8 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "{{channel}}:",
   ],
   Server: [
+    // A product's name, as the AdminDashboard list keeps it: the capacity email's (#12803).
+    "Valkey",
     "{{first}} {{second}}",
     "{{hours}} {{minutes}}",
     "{{lead}}: {{record}}",
@@ -249,6 +252,9 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "Valkey",
     "Wasabi",
     "WhatsApp",
+    // Meta's own products, by their names, in Settings > WhatsApp's set-up steps (#13268).
+    "Meta Business Manager",
+    "Meta WhatsApp",
     "Windows",
     // The product's name, from a shared file it draws, as the Dashboard keeps it.
     "XCP-ng",
@@ -260,6 +266,8 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     // Settings > Help and Support's example link (#10864).
     "https://help.yourcompany.com",
     "internal-probe",
+    // A license's other contacts, the field's example addresses (#13779).
+    "it@acme.com, ops@acme.com",
     "member@company.com",
     "mm",
     "pg {{version}}",
@@ -272,12 +280,57 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "{{time}} (UTC)",
     "⌘ / Ctrl + ↵",
     /*
-     * A label before its value, as the shared tables join them (#11625):
-     * Arabic's colon is the same, and it writes only its comma its own way
-     * (JoiningMarksInReadersLanguage).
+     * A label before its value, as the shared tables join them (#11625),
+     * and a stacked progress bar segment's hover, its label before its
+     * count (Feedback's panels), as the Dashboard's own Arabic list keeps
+     * it: Arabic's colon is the same, and it writes only its comma its own
+     * way (JoiningMarksInReadersLanguage).
      */
     "{{label}}:",
+    "{{label}}: {{count}}",
     "{{label}}: {{identifier}}",
+    /*
+     * Names every language writes as English (AdminOwnPagesStringsLocales'
+     * READ_AS_WRITTEN): an app a OneUptime Health finding is about (#12944),
+     * and where outage notifications go (Settings > Email).
+     */
+    "Matrix",
+    "Mattermost",
+    "Opsgenie",
+    "PagerDuty",
+    // Settings > Email's example Amazon SNS topic, typed over (#12950).
+    "arn:aws:sns:us-east-1:123456789012:ses-events",
+    // A global probe's check on the Fleet card, as the Dashboard keeps it.
+    "Ping",
+    // The proxies Network & domains' address check names, by their own names (#12976).
+    "Apache",
+    "Caddy",
+    "Cloudflare",
+    "Envoy",
+    "HAProxy",
+    "Nginx",
+    "Traefik",
+    "ingress-nginx",
+    // A title and its full stop, as the Server list keeps it: Arabic's full stop is the same.
+    "{{title}}.",
+    /*
+     * The SMS and call provider forms (#13352), as every language writes
+     * them (the Dashboard's i18n/SameAsEnglish.json): a request's HTTP
+     * method, kept in Latin letters as HTTPS is, and two providers' names.
+     */
+    "GET",
+    "POST",
+    "PUT",
+    "SMSEagle",
+    "Teltonika",
+    /*
+     * The Custom Channels page's MQTT placeholders (#13445), as every
+     * language keeps them (AdminOwnPagesStringsLocales'
+     * ENTERPRISE_READ_AS_WRITTEN): an example username, typed over, and the
+     * PEM header a certificate starts with.
+     */
+    "oneuptime-notifier",
+    "-----BEGIN CERTIFICATE-----",
   ],
 };
 
@@ -712,8 +765,8 @@ describe("the Dashboard's most-used words, in Arabic", () => {
     const navbar: LocaleTree = arabic["navbar"] as LocaleTree;
 
     expect(arabic["Code"]).toBe("التعليمات البرمجية");
-    expect((navbar["categories"] as LocaleTree)["code"]).toBe(
-      "التعليمات البرمجية",
+    expect((navbar["categories"] as LocaleTree)["ai"]).toBe(
+      "الذكاء الاصطناعي والتعليمات البرمجية",
     );
     expect((navbar["items"] as LocaleTree)["codeTitle"]).toBe(
       "التعليمات البرمجية",

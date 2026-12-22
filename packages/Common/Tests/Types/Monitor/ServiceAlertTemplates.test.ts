@@ -17,6 +17,7 @@ import MonitorStepExceptionMonitor from "../../../Types/Monitor/MonitorStepExcep
 import MonitorStepLogMonitor from "../../../Types/Monitor/MonitorStepLogMonitor";
 import LogSeverity from "../../../Types/Log/LogSeverity";
 import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData";
+import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
 import MetricFormulaConfigData from "../../../Types/Metrics/MetricFormulaConfigData";
 import {
   AnomalyDetectionSensitivity,
@@ -1357,6 +1358,20 @@ describe("ServiceAlertTemplates", () => {
       expect(getServiceAlertTemplateById("service-error-burst")!.severity).toBe(
         "Critical",
       );
+    });
+
+    it("uses Max on gauge metrics that split by CPU mode or memory pool", () => {
+      const cpuAgg: unknown = buildStep(
+        getServiceAlertTemplateById("service-process-cpu-saturation")!,
+      ).data?.metricMonitor?.metricViewConfig?.queryConfigs?.[0]
+        ?.metricQueryData?.filterData?.["aggegationType"];
+      const nonHeapAgg: unknown = buildStep(
+        getServiceAlertTemplateById("service-java-non-heap-growth")!,
+      ).data?.metricMonitor?.metricViewConfig?.queryConfigs?.[0]
+        ?.metricQueryData?.filterData?.["aggegationType"];
+
+      expect(cpuAgg).toBe(MetricsAggregationType.Max);
+      expect(nonHeapAgg).toBe(MetricsAggregationType.Max);
     });
   });
 });

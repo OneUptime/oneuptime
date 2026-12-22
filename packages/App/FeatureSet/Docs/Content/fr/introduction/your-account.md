@@ -24,6 +24,7 @@ Cliquez sur votre photo en haut à droite du tableau de bord.
 | Élément | Ce qu'il fait |
 | --- | --- |
 | **Profil utilisateur** | Ouvre **Profil utilisateur** : votre nom, votre adresse e-mail, votre fuseau horaire, votre langue, votre photo et la sécurité de votre connexion. |
+| **Mes notifications et astreintes** | Ouvre **Paramètres utilisateur** pour le projet en cours : comment OneUptime vous joint et quand il vous alerte. |
 | **Tableau de bord admin** | Ouvre l'Admin Dashboard. Seuls les administrateurs principaux d'une installation auto-hébergée le voient. |
 | **Thème** | Règle le thème du tableau de bord : **Clair**, **Sombre** ou **Système**, qui est clair ou sombre selon le réglage de votre appareil. |
 | **Se déconnecter** | Vous déconnecte, aussitôt sur chaque serveur OneUptime. Là où votre administrateur l'a prévu, vous déconnecte aussi de votre fournisseur d'identité. |
@@ -59,13 +60,14 @@ Choisissez **Photo de profil**, cliquez sur **Update Profile Picture** et télé
 
 ## Se connecter en sécurité
 
-Dépliez **Sécurité** dans le menu latéral de **Profil utilisateur**. La section compte trois pages.
+Dépliez **Sécurité** dans le menu latéral de **Profil utilisateur**. La section compte quatre pages.
 
 | Page | À quoi elle sert |
 | --- | --- |
 | **Gestion des mots de passe** | Définir un nouveau mot de passe. |
 | **Clés d'accès** | Se connecter sans mot de passe, avec votre empreinte digitale, votre visage, le verrouillage de votre écran ou une clé de sécurité. |
 | **Authentification à deux facteurs** | Demander une deuxième étape après votre mot de passe ou un lien envoyé par e-mail : un code issu d'une application, ou une clé de sécurité. |
+| **Sessions actives** | Consulter les navigateurs et appareils actuellement connectés à votre compte, révoquer une session précise ou déconnecter toutes les autres sessions. |
 
 ### Changer votre mot de passe
 

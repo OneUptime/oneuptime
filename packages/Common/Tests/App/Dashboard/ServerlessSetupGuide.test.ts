@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import {
   DEFAULT_SERVERLESS_PLATFORM,
   LAMBDA_EXEC_WRAPPER,
@@ -134,12 +135,6 @@ const settingsStep: (guide: SetupGuideContent) => SetupGuideStep = (
  * wrap-regex rule rejects `/.../.test(line)`.
  */
 const VARIABLE_LINE: RegExp = /^[A-Z][A-Z0-9_]*=/;
-/*
- * The function sweep: the status module's minutes (15) of time OneUptime
- * was receiving, after which the status reads No recent invocations.
- */
-const FUNCTION_QUIET_AFTER_STATUS_MINUTES: RegExp =
-  /markDisconnectedFunctions[\s\S]*?ReceivingCoverage\.getSilenceCutoff\(\{\s*silenceInMinutes: SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES,/;
 const REFERENCE_ROW: RegExp = /^\| `[A-Z_]+` \|/;
 
 // The NAME=value lines of the code blocks in a piece of markdown.
@@ -975,70 +970,98 @@ describe("what the guide says matches the product", () => {
   const read: (relativePath: string) => string = (
     relativePath: string,
   ): string => {
-    return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+    const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+    if (relativePath.startsWith("rust/")) {
+      return readRustModuleSource(fullPath);
+    }
+
+    return fs.readFileSync(fullPath, "utf8");
   };
 
   /*
-   * resolveServerlessFunctionIdentity decides which function a batch is (an
-   * explicit faas.name, or else service.name on a serverless
-   * cloud.platform), stampServerlessFunctionNameAttribute writes a
-   * service.name identity onto the batch as faas.name, and
-   * autoDiscoverServerless registers the function and reads the rest.
+   * serverless_function (Node's resolveServerlessFunctionIdentity) decides
+   * which function a resource is of: its faas.name, or else its
+   * service.name on a serverless cloud.platform. Discovery registers the
+   * function with the facts the attribute table lists, and the ingest
+   * writes a service.name identity onto the telemetry as faas.name.
    */
-  test("ingest registers a function from faas.name or service.name and reads the attributes the table lists", () => {
-    const ingest: string = read(
-      "packages/App/FeatureSet/Telemetry/Services/OtelIngestBaseService.ts",
-    );
-    const identityStart: number = ingest.indexOf(
-      "protected static resolveServerlessFunctionIdentity(",
-    );
-    const discoveryStart: number = ingest.indexOf(
-      "protected static async autoDiscoverServerless(",
-    );
-    const end: number = ingest.indexOf(
-      "protected static async promoteOneuptimeLabelsToServerlessFunction(",
-    );
-    expect(identityStart).toBeGreaterThan(-1);
-    expect(discoveryStart).toBeGreaterThan(identityStart);
-    expect(end).toBeGreaterThan(discoveryStart);
+  const between: (text: string, start: string, end: string) => string = (
+    text: string,
+    start: string,
+    end: string,
+  ): string => {
+    const from: number = text.indexOf(start);
+    expect({ start, found: from > -1 }).toEqual({ start, found: true });
+    const to: number = text.indexOf(end, from);
+    expect({ end, found: to > from }).toEqual({ end, found: true });
+    return text.slice(from, to);
+  };
 
-    const identity: string = ingest.slice(identityStart, discoveryStart);
-    for (const attribute of ["faas.name", "cloud.platform", "service.name"]) {
+  test("ingest names a function by faas.name, or service.name on a serverless cloud.platform, and reads the attributes the table lists", () => {
+    const discovery: string = read(
+      "rust/crates/ou-telemetry/src/discovery/mod.rs",
+    );
+    const identity: string = between(
+      discovery,
+      "pub fn serverless_function(",
+      "\n}\n",
+    );
+    for (const attribute of ["faas.name", "service.name"]) {
       expect(identity).toContain(`"${attribute}"`);
     }
-    expect(identity).toContain("FAAS_CLOUD_PLATFORM_VALUES");
+    expect(identity).toContain("is_faas_platform(");
 
-    const discovery: string = ingest.slice(discoveryStart, end);
-    expect(discovery).toContain("this.resolveServerlessFunctionIdentity(");
-    for (const attribute of [
-      "faas.version",
-      "faas.instance",
-      "cloud.provider",
-      "cloud.region",
-      "cloud.account.id",
-      "process.runtime.name",
-      "process.runtime.version",
-    ]) {
-      expect(discovery).toContain(`"${attribute}"`);
+    const platforms: string = read(
+      "rust/crates/ou-telemetry/src/discovery/cloud_platform.rs",
+    );
+    const faasPlatforms: string = between(
+      platforms,
+      "const FAAS_PLATFORMS",
+      "];",
+    );
+    for (const value of FAAS_CLOUD_PLATFORM_VALUES) {
+      expect(faasPlatforms).toContain(`"${value}"`);
     }
-    expect(discovery).toContain("promoteOneuptimeLabelsToServerlessFunction");
+    expect(platforms).toContain('"faas.instance"');
+
+    const registration: string = between(
+      discovery,
+      "if let Some((name, _)) = serverless_function(attributes) {",
+      "found.push(function);",
+    );
+    expect(registration).toContain("Kind::ServerlessFunction");
+    expect(registration).toContain('"faas.version"');
+    const facts: Array<[string, string]> = [
+      ["CLOUD_PROVIDER", "cloud.provider"],
+      ["CLOUD_REGION", "cloud.region"],
+      ["CLOUD_ACCOUNT", "cloud.account.id"],
+      ["RUNTIME_NAME", "process.runtime.name"],
+      ["RUNTIME_VERSION", "process.runtime.version"],
+    ];
+    for (const [fact, attribute] of facts) {
+      expect(registration).toContain(fact);
+      const definition: string =
+        discovery.split("\n").find((line: string): boolean => {
+          return line.startsWith(`const ${fact}:`);
+        }) || "";
+      expect({ fact, definition }).toEqual({
+        fact,
+        definition: expect.stringContaining(`&["${attribute}"]`),
+      });
+    }
   });
 
-  test("ingest writes a service.name identity onto every signal's telemetry as faas.name, as the guide says", () => {
-    const ingest: string = read(
-      "packages/App/FeatureSet/Telemetry/Services/OtelIngestBaseService.ts",
+  test("ingest writes a service.name identity onto the telemetry as faas.name, as the guide says", () => {
+    const resolution: string = read(
+      "rust/crates/ou-telemetry/src/service_resolution",
     );
-    expect(ingest).toContain(
-      "protected static stampServerlessFunctionNameAttribute(",
+    const stamp: string = between(
+      resolution,
+      "if let Some((name, true)) = discovery::serverless_function(attributes) {",
+      "}",
     );
-    for (const signal of ["Traces", "Logs", "Metrics", "Profiles"]) {
-      expect({
-        signal,
-        stamps: read(
-          `packages/App/FeatureSet/Telemetry/Services/Otel${signal}IngestService.ts`,
-        ).includes("this.stampServerlessFunctionNameAttribute("),
-      }).toEqual({ signal, stamps: true });
-    }
+    expect(stamp).toContain('stamps.insert("resource.faas.name".to_string()');
   });
 
   test("the Azure Functions guide follows the docs page's Azure Functions section", () => {
@@ -1076,15 +1099,14 @@ describe("what the guide says matches the product", () => {
   });
 
   test("a function turns quiet after the status module's 15 minutes without telemetry", () => {
-    const service: string = read(
-      "packages/Common/Server/Services/ServerlessFunctionService.ts",
+    const domainSweeps: string = read(
+      "rust/crates/ou-workers/src/executors/domain_sweeps.rs",
     );
-    // 15 minutes of time OneUptime was receiving (issue #2825).
-    expect(service).toMatch(FUNCTION_QUIET_AFTER_STATUS_MINUTES);
+    expect(domainSweeps).toContain('"Serverless:CleanupStaleResources"');
     expect(SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES).toBe(15);
   });
 
-  test("label and owner rules exist and run when a function is created", () => {
+  test("label and owner rules exist and are registered in Rust model hooks", () => {
     for (const page of ["LabelRules", "OwnerRules"]) {
       expect(
         fs.existsSync(
@@ -1092,12 +1114,11 @@ describe("what the guide says matches the product", () => {
         ),
       ).toBe(true);
     }
-    const service: string = read(
-      "packages/Common/Server/Services/ServerlessFunctionService.ts",
+    const hooks: string = read(
+      "rust/crates/ou-model-hooks/src/label_and_owner_rules.rs",
     );
-    expect(service).toMatch(
-      /onCreateSuccess[\s\S]*?ServerlessFunctionLabelRuleEngineService[\s\S]*?ServerlessFunctionOwnerRuleEngineService/,
-    );
+    expect(hooks).toContain('"ServerlessFunctionLabelRule"');
+    expect(hooks).toContain('"ServerlessFunctionOwnerRule"');
   });
 
   test("the Lambda wrapper path and layer docs match the docs page", () => {
@@ -1110,14 +1131,14 @@ describe("what the guide says matches the product", () => {
   });
 
   test("the validate endpoint the guide checks the key with exists", () => {
-    expect(
-      read("packages/App/FeatureSet/Telemetry/API/OTelIngest.ts"),
-    ).toContain('"/otlp/v1/validate"');
+    expect(read("rust/crates/ou-telemetry/src/otlp_http.rs")).toContain(
+      '"/otlp/v1/validate"',
+    );
   });
 
   test("a Browser key is refused without an Origin header, as the troubleshooting says", () => {
-    expect(
-      read("packages/Common/Server/Middleware/TelemetryIngest.ts"),
-    ).toContain("This request did not send an Origin header");
+    expect(read("rust/crates/ou-telemetry/src/auth.rs")).toContain(
+      "This request did not send an Origin header",
+    );
   });
 });

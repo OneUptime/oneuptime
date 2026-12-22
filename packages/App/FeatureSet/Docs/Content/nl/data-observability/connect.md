@@ -13,7 +13,7 @@ Kies op **Data Observability > Databases** de knop **Een database koppelen**, en
 
 - **OneUptime maakt verbinding**: plak een verbindingsreeks. Die wordt versleuteld opgeslagen, alleen door de workers van OneUptime gebruikt en nooit meer getoond.
 - **Een sonde in mijn netwerk maakt verbinding**: kies een van je sondes en geef de naam op van de omgevingsvariabele op de sonde die de verbindingsreeks bevat, zoals `ORDERS_DB_URL`. De verbindingsreeks verlaat je netwerk nooit. Zie [Aangepaste sondes](/docs/probe/custom-probe).
-- **Mijn Database Agent maakt verbinding**: kies de databaseserver waarnaast zijn [Database Agent](/docs/telemetry/databases) al draait, en geef de database daarop op die gelezen moet worden. De agent leest hem met logins uit zijn eigen omgeving, dus er wordt geen login in OneUptime opgeslagen. Zie [Via een Database Agent](#via-een-database-agent).
+- **Mijn Database Agent maakt verbinding**: kies de databaseserver waarnaast zijn [Database Agent](/docs/telemetry/databases) al draait, en geef de database daarop op die gelezen moet worden (of laat de databasenaam leeg bij MySQL en MariaDB om elke database te volgen die zijn login kan lezen). De agent leest hem met logins uit zijn eigen omgeving, dus er wordt geen login in OneUptime opgeslagen. Zie [Via een Database Agent](#via-een-database-agent).
 
 Een database die al voor Gegevensbeveiliging is gekoppeld, wordt ook bewaakt, zonder dat je iets hoeft te koppelen, net als elke BigQuery-dataset die je [cloudkoppeling](/docs/telemetry/cloud-accounts) heeft gevonden.
 
@@ -25,7 +25,7 @@ Een database die al voor Gegevensbeveiliging is gekoppeld, wordt ook bewaakt, zo
 
 Een Database Agent bereikt zijn databaseserver al en stuurt de metrics ervan. Hij kan de PostgreSQL-, MySQL- en MariaDB-databases van die server ook voor Data Observability lezen, zodra de eigenaar dat inschakelt: voeg `ONEUPTIME_DATA_OBSERVABILITY=true` toe aan de `.env` van de agent en voer `docker compose up -d` uit. Tot die tijd staat de agent in de lijst met **Data Observability uit**, en een database die via hem is gekoppeld, zegt wat je moet doen.
 
-OneUptime vertelt de agent welke database hij moet lezen en welke controles aan de beurt zijn, elk met zijn type en de tabel en kolommen die hij leest. Het stuurt nooit een statement of een login. De agent bouwt elk statement zelf, uit dezelfde vaste vormen die de eigen collectors van OneUptime gebruiken, en voert elk uit in een alleen-lezen transactie met een limiet van 30 seconden. Hij voert een controle alleen uit wanneer elke tabel en kolom die ze noemt in de catalogus staat die hij net heeft gelezen, bindt elke waarde waarmee de controle vergelijkt, en stuurt per controle één getal terug, nooit een rij. Controles van het type **Aangepaste SQL** en **Mislukte rijen** draaien alleen waar de eigenaar van de agent `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` instelt; elders melden ze dat, en draait elke andere controle.
+OneUptime vertelt de agent welke database hij moet lezen (of elke toegankelijke niet-systeemdatabase op een MySQL- of MariaDB-server wanneer er geen database is opgegeven) en welke controles aan de beurt zijn, elk met zijn type en de tabel en kolommen die hij leest. Het stuurt nooit een statement of een login. De agent bouwt elk statement zelf, uit dezelfde vaste vormen die de eigen collectors van OneUptime gebruiken, en voert elk uit in een alleen-lezen transactie met een limiet van 30 seconden. Hij voert een controle alleen uit wanneer elke tabel en kolom die ze noemt in de catalogus staat die hij net heeft gelezen, bindt elke waarde waarmee de controle vergelijkt, en stuurt per controle één getal terug, nooit een rij. Controles van het type **Aangepaste SQL** en **Mislukte rijen** draaien alleen waar de eigenaar van de agent `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` instelt; elders melden ze dat, en draait elke andere controle.
 
 De agent leest de catalogus met `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`, of met de login van de collector, en voert controles uit met `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`, of met de login van de catalogus: geef elk alleen wat de tabbladen hieronder ervoor opsommen. De README van de agent somt elke variabele op.
 
@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-De verbindingsreeks: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime leest `pg_class`, `pg_stat_user_tables` en `pg_attribute`: een tabel is gewijzigd wanneer haar insert-, update- of delete-tellers bewogen, en gelezen wanneer haar scantellers dat deden.
+Vereist PostgreSQL 10 of nieuwer. De verbindingsreeks: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime leest `pg_class`, `pg_stat_user_tables` en `pg_attribute`: een tabel is gewijzigd wanneer haar insert-, update- of delete-tellers bewogen, en gelezen wanneer haar scantellers dat deden.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-Met `performance_schema` ziet OneUptime schrijf- en leesacties tussen twee verzamelrondes; zonder dat zegt `information_schema.TABLES` nog steeds wanneer elke tabel voor het laatst is gewijzigd.
+Vereist MySQL 5.7 of nieuwer, of MariaDB 10.1 of nieuwer. Met `performance_schema` ziet OneUptime schrijf- en leesacties tussen twee verzamelrondes; zonder dat zegt `information_schema.TABLES` nog steeds wanneer elke tabel voor het laatst is gewijzigd. Geef een database op om alleen die te volgen, of laat hem weg (en geef rechten op `*.*` in plaats van `orders.*`) om elke database te volgen die de login kan lezen, behalve die van de server zelf.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle wordt gelezen via het eigen protocol, zonder een Oracle-client te installeren: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. De login ziet de tabellen die hij mag lezen: geef `READ` op elke tabel die bewaakt moet worden, zodat hij ze kan opvragen maar nooit vergrendelen of wijzigen. `SELECT_CATALOG_ROLE` laat OneUptime de grootte van elke tabel lezen, en `ALL_TAB_MODIFICATIONS` geeft de inserts, updates en deletes van elke tabel sinds de laatste statistieken, en wanneer hij voor het laatst wijzigde.
+Vereist Oracle Database 12.1 of nieuwer. Oracle wordt gelezen via het eigen protocol, zonder een Oracle-client te installeren: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. De login ziet de tabellen die hij mag lezen: geef `READ` op elke tabel die bewaakt moet worden, zodat hij ze kan opvragen maar nooit vergrendelen of wijzigen. `SELECT_CATALOG_ROLE` laat OneUptime de grootte van elke tabel lezen, en `ALL_TAB_MODIFICATIONS` geeft de inserts, updates en deletes van elke tabel sinds de laatste statistieken, en wanneer hij voor het laatst wijzigde.
 @tab Amazon Athena
 Eén Glue-database is één database. De tabellen en views, hun kolommen en statistieken en de laatste commit van elke Iceberg-tabel komen uit de API van de Glue Data Catalog, die geen gegevens leest en niets kost. Controles draaien als Athena-query's in de workgroup die je opgeeft. Maak verbinding met de sleutels van een IAM-gebruiker of -rol die `glue:GetDatabase` en `glue:GetTables` mag aanroepen en voor controles Athena-query's in de workgroup mag uitvoeren met leestoegang tot de gegevens van de tabellen:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB wordt gelezen met de eigen driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, of `mongodb://` met de hosts van een replica set. Een database in het pad is de enige die bewaakt wordt; zonder pad wordt elke database bewaakt die de login mag lezen, en `{ role: "read", db: "orders" }` in plaats van `readAnyDatabase` beperkt hem tot één. De documenten, grootte en schrijfacties van elke collectie komen uit `$collStats`, en wanneer er voor het laatst een document bij kwam uit de nieuwste `_id`. De velden komen uit het JSON-schema van de validator, of anders uit de namen en typen van de velden van de 100 nieuwste documenten, in de database bepaald zodat geen waarde haar verlaat. Documenten worden gelezen op een secondary als die er is, en een aangepaste controle is een aggregatiepijplijn, als JSON.
+Vereist MongoDB 4.4 of nieuwer. MongoDB wordt gelezen met de eigen driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, of `mongodb://` met de hosts van een replica set. Een database in het pad is de enige die bewaakt wordt; zonder pad wordt elke database bewaakt die de login mag lezen, en `{ role: "read", db: "orders" }` in plaats van `readAnyDatabase` beperkt hem tot één. De documenten, grootte en schrijfacties van elke collectie komen uit `$collStats`, en wanneer er voor het laatst een document bij kwam uit de nieuwste `_id`. De velden komen uit het JSON-schema van de validator, of anders uit de namen en typen van de velden van de 100 nieuwste documenten, in de database bepaald zodat geen waarde haar verlaat. Documenten worden gelezen op een secondary als die er is, en een aangepaste controle is een aggregatiepijplijn, als JSON.
 @tab Microsoft Dataverse
 OneUptime meldt zich als app aan bij de omgeving. Registreer er een in Microsoft Entra ID en geef die een clientgeheim. Voeg de app daarna als toepassingsgebruiker toe aan de omgeving: open in het Power Platform admin center de omgeving en daarna **Settings** > **Users + permissions** > **Application users** > **New app user**. Geef hem een beveiligingsrol die de bewaakte tabellen mag lezen.
 

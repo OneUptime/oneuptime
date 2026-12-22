@@ -30,6 +30,7 @@ import StatusPageThemePreview from "./StatusPageThemePreview";
 
 export interface ComponentProps {
   statusPageId: ObjectID;
+  onThemeSaved?: ((theme: StatusPageTheme) => void) | undefined;
 }
 
 // Under the choices, for a page whose custom code is drawn on it.
@@ -85,6 +86,7 @@ const StatusPageThemeCard: FunctionComponent<ComponentProps> = (
       getNote={(page: StatusPage): ReactElement | null => {
         return hasStatusPageCustomCode(page) ? <CustomCodeNote /> : null;
       }}
+      onThemeSaved={props.onThemeSaved}
       testId={STATUS_PAGE_THEME_CARD_TEST_ID}
     />
   );

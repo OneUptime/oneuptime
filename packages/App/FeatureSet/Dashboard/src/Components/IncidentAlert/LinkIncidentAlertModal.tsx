@@ -1,4 +1,8 @@
-import { isAlreadyLinkedError } from "./IncidentAlertLink";
+import {
+  getIncidentAlertLinkDropdownConfig,
+  IncidentAlertLinkDropdownConfig,
+  isAlreadyLinkedError,
+} from "./IncidentAlertLink";
 import { DatabaseBaseModelType } from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { INCIDENT_ALERT_ALREADY_LINKED_MESSAGE } from "Common/Types/Incident/IncidentAlertLink";
 import { JSONValue } from "Common/Types/JSON";
@@ -91,6 +95,9 @@ const LinkIncidentAlertModal: FunctionComponent<ComponentProps> = (
   const initialValues: LinkIncidentAlertFormData = useMemo(() => {
     return selectedId ? { linkedRecordId: selectedId } : {};
   }, [selectedId]);
+  const dropdownConfig: IncidentAlertLinkDropdownConfig = useMemo(() => {
+    return getIncidentAlertLinkDropdownConfig(props.modelType);
+  }, [props.modelType]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -187,6 +194,10 @@ const LinkIncidentAlertModal: FunctionComponent<ComponentProps> = (
               type: props.modelType,
               labelField: "title",
               valueField: "_id",
+              searchFields: dropdownConfig.searchFields,
+              extraSelect: dropdownConfig.extraSelect,
+              sort: dropdownConfig.sort,
+              formatOption: dropdownConfig.formatOption,
             },
             dropdownOptions: options,
           },

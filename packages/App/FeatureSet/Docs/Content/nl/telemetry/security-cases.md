@@ -104,7 +104,7 @@ Elke pagina houdt bovenaan de kop van de zaak: nummer, prioriteit, status en tit
 - **Impact**, op het **Overzicht**: wat de zaak in gevaar brengt: of OneUptime heeft gezien dat haar records vanaf het internet werden bereikt, wie de eigenaar is, wat er het laatst aan veranderde, en de gegevens in gevaar - de opslagen met gevoelige gegevens die de zaak noemt of waar haar gebruikers en rollen bij kunnen (zie [Integraties van Gegevensbeveiliging](/docs/data-security/integrations#security-operations)). Klap het open om te zien wat elk record aanroept en waardoor het wordt aangeroepen, welke monitors en statuspagina's het in de gaten houden en met welke machines de adressen van de zaak praatten.
 - **MITRE ATT&CK**, op het **Overzicht**: de tactieken en technieken waarop haar detecties zijn gemapt, elk gelinkt aan de bijbehorende pagina op attack.mitre.org.
 - **Tijdlijn**: alles wat er met de zaak gebeurde, met wie het deed.
-- **Verloop**: wat er gebeurde, op volgorde, in heel OneUptime: elke detectie en de beveiligingsgebeurtenissen erachter, hoe ver hun verzoeken kwamen, de uitzonderingen die ze opwierpen, de wijzigingen aan de records die de zaak noemt, de incidenten en meldingen die daarop ontstonden, en wat het team deed. De vele sondes van een scanner zijn één regel, en elke regel opent wat hij noemt, zoals de trace van het verzoek of de uitzondering.
+- **Verloop**: wat er gebeurde, op volgorde, in heel OneUptime: elke detectie en de beveiligingsgebeurtenissen erachter, hoe ver hun verzoeken kwamen, de uitzonderingen die ze opwierpen, de wijzigingen aan de records die de zaak noemt, de incidenten en waarschuwingen die daarop ontstonden, en wat het team deed. De vele sondes van een scanner zijn één regel, en elke regel opent wat hij noemt, zoals de trace van het verzoek of de uitzondering.
 - **Detecties**: wat afging en zo de zaak opende of eraan werd toegevoegd, hoe vaak, en de laatste overeenkomende gebeurtenis.
 - **Entiteiten**: de gebruikers, hosts en adressen waar de zaak over gaat, met hun activiteit in al je beveiligingsgebeurtenissen van de afgelopen 7 dagen. Elk ervan opent in **Correleren**.
 - **Verbonden signalen**: de hosts, clusters, services en leden die de zaak noemt, zoals OneUptime ze kent, en wat er op elk ervan gebeurde rond de detecties: hun logboeken, traces en metrieken, wat erop openstaat en wat er is veranderd. Zie [Verbonden signalen](/docs/telemetry/security-connected-signals).
@@ -225,7 +225,7 @@ De kaarten worden getoond aan de lezers van de zaak die ook de opslag en de bevi
 
 ## Zaakprioriteiten en zaakstatussen
 
-Elk project heeft zijn eigen zaakprioriteiten en zaakstatussen, onder **Producten → Beveiligingsgebeurtenissen → Instellingen → Zaakprioriteiten** en **Zaakstatussen**. Hernoem ze, geef ze een andere kleur, sleep ze in een andere volgorde en voeg je eigen toe, zoals een status "Triage" of een prioriteit "Noodgeval" boven **Kritiek**. Een nieuwe naam verschijnt overal tegelijk: in de wachtrij, op de zaakpagina's en het overzicht, in meldingen, in Slack, Microsoft Teams en Mattermost, en in playbookberichten.
+Elk project heeft zijn eigen zaakprioriteiten en zaakstatussen, onder **Producten → Beveiligingsgebeurtenissen → Instellingen → Zaakprioriteiten** en **Zaakstatussen**. Hernoem ze, geef ze een andere kleur, sleep ze in een andere volgorde en voeg je eigen toe, zoals een status "Triage" of een prioriteit "Noodgeval" boven **Kritiek**. Een nieuwe naam verschijnt overal tegelijk: in de wachtrij, op de zaakpagina's en het overzicht, in meldingen, in Slack, Microsoft Teams, Mattermost en Matrix, en in playbookberichten.
 
 Sommige zijn ingebouwd, omdat OneUptime leest wat ze betekenen. Je kunt ze hernoemen en een andere kleur geven, maar niet verwijderen of archiveren, en ze houden hun volgorde:
 
@@ -238,7 +238,7 @@ Sommige zijn ingebouwd, omdat OneUptime leest wat ze betekenen. Je kunt ze herno
 | De prioriteiten Kritiek, High, Medium, Low en Informatief | Een detectie opent haar zaak met de prioriteit van haar ernst, en een zaak die iemand opent, begint op Medium |
 
 - Waar een status staat, bepaalt hoe een zaak erin telt, zoals de kolom **Telt als** laat zien: vanaf de bevestigde status omlaag als bevestigd, vanaf de ingeperkte status omlaag als ingeperkt, vanaf de gesloten status omlaag als gesloten. Een status die je toevoegt, komt net boven de gesloten status, en wie een zaak in een status zet die haar sluit, wordt eerst om een oordeel gevraagd.
-- De rang van een prioriteit is hoe dringend ze is, de dringendste eerst: **Voor zaken van minstens**, de keuzes bij meldingen en de regels voor Slack, Microsoft Teams en Mattermost lezen deze volgorde. Een prioriteit die je toevoegt, komt achteraan, en de kolom **Ernst van de detectie** laat zien welke detecties hun zaken met welke ingebouwde prioriteit openen.
+- De rang van een prioriteit is hoe dringend ze is, de dringendste eerst: **Voor zaken van minstens**, de keuzes bij meldingen en de regels voor Slack, Microsoft Teams, Mattermost en Matrix lezen deze volgorde. Een prioriteit die je toevoegt, komt achteraan, en de kolom **Ernst van de detectie** laat zien welke detecties hun zaken met welke ingebouwde prioriteit openen.
 
 Wil je een eigen status of prioriteit niet meer gebruiken, gebruik dan **Archiveren** in de rij ervan. Niemand kan hem dan nog kiezen, en de API, Terraform en MCP weigeren hem, maar de zaken die hem hebben, houden hem, en je kunt er nog steeds op filteren. Gearchiveerde waarden staan in de ingeklapte sectie **Gearchiveerde zaakstatussen** of **Gearchiveerde zaakprioriteiten** onder de tabel, waar **Uit het archief halen** er een terugzet. **Verwijderen** wordt geweigerd zolang zaken de waarde hebben of een playbook vanaf de prioriteit draait.
 
@@ -319,9 +319,9 @@ Voor beveiligingszaken worden geen WhatsApp-berichten verstuurd. Een pushmelding
 
 Een stap die op uw goedkeuring wacht, bereikt u in Slack of Microsoft Teams als een bericht waaruit u hem kunt goedkeuren, en de e-mail ervan zegt wat de stap gaat doen en waarom: zie [Goedkeuren vanuit Slack en Microsoft Teams](#goedkeuren-vanuit-slack-en-microsoft-teams).
 
-### Plaatsen in kanalen van Slack, Microsoft Teams en Mattermost
+### Plaatsen in kanalen van Slack, Microsoft Teams, Mattermost en Matrix
 
-Om in een kanaal te plaatsen, voeg je een regel toe onder **Producten → Beveiligingsgebeurtenissen → Werkruimte → Slack** (of **Microsoft Teams** of **Mattermost**). Is er geen gekoppeld, dan is de enige vermelding in dat onderdeel **Werkruimte koppelen**. Een regel noemt de kanalen waarin hij plaatst (en, in Microsoft Teams, de chats) en, als je wilt, de zaken waarvoor hij geldt:
+Om in een kanaal te plaatsen, voeg je een regel toe onder **Producten → Beveiligingsgebeurtenissen → Werkruimte → Slack** (of **Microsoft Teams**, **Mattermost** of **Matrix**). Is er geen gekoppeld, dan is de enige vermelding in dat onderdeel **Werkruimte koppelen**. Een regel noemt de kanalen waarin hij plaatst (en, in Microsoft Teams, de chats) en, als je wilt, de zaken waarvoor hij geldt:
 
 | Voorwaarde | Matcht op |
 | --- | --- |
@@ -380,6 +380,7 @@ Een uitgeschakeld playbook draait niet vanzelf en ook niet met de hand.
 | Inperken | End the user's Okta sessions | Meldt de gebruiker waar de zaak over gaat af bij Okta en trekt zijn tokens in |
 | Inperken | Contain the host in CrowdStrike | Isoleert de host waar de zaak over gaat van het netwerk met CrowdStrike Falcon |
 | Inperken | Isolate the device in Microsoft Defender | Isoleert de host waar de zaak over gaat met Microsoft Defender for Endpoint |
+| Inperken | Quarantine the container in NeuVector | Plaatst de container of Kubernetes-pod waar de zaak over gaat in quarantaine in NeuVector en blokkeert al het netwerkverkeer |
 | Inperken | Disable the user in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account uit van de gebruiker waar de zaak over gaat |
 | Inperken | Sign the user out of Microsoft Entra ID | Meldt de gebruiker waar de zaak over gaat overal af bij Microsoft Entra ID en trekt de vernieuwingstokens in |
 | Inperken | Suspend the user in Google Workspace | Schort in Google Workspace de gebruiker op waar de zaak over gaat |
@@ -387,6 +388,7 @@ Een uitgeschakeld playbook draait niet vanzelf en ook niet met de hand.
 | Inperken | Unsuspend the user in Okta | Heft in Okta de schorsing op van de gebruiker waar de zaak over gaat |
 | Inperken | Lift containment in CrowdStrike | Heft voor de host waar de zaak over gaat de netwerkisolatie van CrowdStrike Falcon op |
 | Inperken | Release the device in Microsoft Defender | Haalt in Microsoft Defender for Endpoint de host waar de zaak over gaat uit isolatie |
+| Inperken | Release the container in NeuVector | Haalt de container of Kubernetes-pod waar de zaak over gaat uit quarantaine in NeuVector |
 | Inperken | Enable the user in Microsoft Entra ID | Schakelt in Microsoft Entra ID het account weer in van de gebruiker waar de zaak over gaat |
 | Inperken | Unsuspend the user in Google Workspace | Heft in Google Workspace de opschorting op van de gebruiker waar de zaak over gaat |
 | Inperken | Openbare toegang tot gegevensopslagen blokkeren | Blokkeert de openbare toegang tot elke bucket of elk opslagaccount waar de zaak over gaat, via de cloudkoppeling ervan |
@@ -401,7 +403,7 @@ Een uitgeschakeld playbook draait niet vanzelf en ook niet met de hand.
 
 Een playbook heeft hoogstens 25 stappen. Ze draaien op volgorde, elk zodra de vorige klaar is. Elke stap kan ook:
 
-- **Goedkeuring nodig**: de uitvoering vóór de stap stilzetten totdat iemand hem op de zaak goedkeurt. De negen stappen die iemand de toegang ontnemen, zetten de uitvoering altijd stil, tenzij een Beveiligingsbeheerder dit uitzet. **Run a runbook**, **Post a status page announcement** en de twee stappen voor gegevensopslagen beginnen met goedkeuring aan, omdat ze opdrachten op uw systemen uitvoeren, uw klanten toespreken of de instellingen van een cloud wijzigen; wie de stap toevoegt, kan het uitzetten.
+- **Goedkeuring nodig**: de uitvoering vóór de stap stilzetten totdat iemand hem op de zaak goedkeurt. De tien stappen die iemand de toegang ontnemen, zetten de uitvoering altijd stil, tenzij een Beveiligingsbeheerder dit uitzet. **Run a runbook**, **Post a status page announcement** en de twee stappen voor gegevensopslagen beginnen met goedkeuring aan, omdat ze opdrachten op uw systemen uitvoeren, uw klanten toespreken of de instellingen van een cloud wijzigen; wie de stap toevoegt, kan het uitzetten.
 - **Deze stap uitvoeren**: **Altijd**, of alleen na resultaten van stappen ervoor, zoals **Entiteiten controleren in dreigingsinformatie** die een bekende kwaadaardige entiteit vindt; zie [Vertakken op het resultaat van een stap](#vertakken-op-het-resultaat-van-een-stap).
 - **Doorgaan bij fout**: de volgende stap uitvoeren, ook als deze mislukt. Staat dit uit, dan stopt een mislukte stap de uitvoering. Dit staat onder **Meer velden**, samen met **Deze stap uitvoeren**.
 
@@ -445,6 +447,7 @@ De inperkingsstappen werken via een verbinding die meer dan leestoegang nodig he
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Een API-token dat gebruikers mag beheren |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Een API-client met schrijfrechten in de scope Hosts |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Een app met de machtiging Machine.Isolate |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Een controller-URL en een API-sleutel of gebruikersaccount met machtiging om workloads te bekijken en in quarantaine te plaatsen |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Een app met de toepassingsmachtigingen User.Read.All, User.EnableDisableAccount.All en User.RevokeSessions.All |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domeinbrede delegatie met de scopes admin.directory.user en admin.directory.user.security, voor een beheerder die de gebruiker beheert |
 | Openbare toegang tot gegevensopslagen blokkeren, Delen van gegevensopslag intrekken | De cloudkoppeling van de opslag | **Gegevensbeveiligingsrespons** aangezet, en de installatieopdracht ervan opnieuw uitgevoerd |
@@ -462,11 +465,11 @@ De twee stappen voor gegevensopslagen werken op de gegevensopslagen waar de zaak
 
 #### Beschermde entiteiten
 
-**Beschermde entiteiten**, onder **Playbooks** in het menu, toont de gebruikers, hosts, IP-adressen, domeinen en bestanden die geen enkel playbook inperkt en de blokkeerlijst nooit blokkeert, zoals noodaccounts, domeincontrollers, VPN-gateways, kantooradressen, je domeinen en je builds. Een waarde matcht ongeacht hoofdletters, en `*` staat voor elke reeks tekens: `svc-*` beschermt elk serviceaccount. Een adresvermelding is een adres of een bereik, zoals `203.0.113.0/24`, dat elk adres erin beschermt. Een domeinvermelding, zoals `status.acme.com`, wordt nooit geblokkeerd, en een domein erboven evenmin, omdat de blokkering ervan haar mee zou blokkeren; schrijf `*.` voor een domein, zoals `*.acme.com`, om ook elke naam eronder te beschermen. Een bestandshashvermelding, MD5, SHA-1 of SHA-256, beschermt dat bestand: zet de hashes van de software die je levert in de lijst. Een stap meldt een beschermde gebruiker of host als beschermd en laat hem ongemoeid. Beveiligingsbeheerders houden de lijst bij.
+**Beschermde entiteiten**, onder **Playbooks** in het menu, toont de gebruikers, hosts, containers, IP-adressen, domeinen en bestanden die geen enkel playbook inperkt en de blokkeerlijst nooit blokkeert, zoals noodaccounts, domeincontrollers, VPN-gateways, kantooradressen, je domeinen en je builds. Een waarde matcht ongeacht hoofdletters, en `*` staat voor elke reeks tekens: `svc-*` beschermt elk serviceaccount. Een adresvermelding is een adres of een bereik, zoals `203.0.113.0/24`, dat elk adres erin beschermt. Een domeinvermelding, zoals `status.acme.com`, wordt nooit geblokkeerd, en een domein erboven evenmin, omdat de blokkering ervan haar mee zou blokkeren; schrijf `*.` voor een domein, zoals `*.acme.com`, om ook elke naam eronder te beschermen. Een bestandshashvermelding, MD5, SHA-1 of SHA-256, beschermt dat bestand: zet de hashes van de software die je levert in de lijst. Een stap meldt een beschermde gebruiker of host als beschermd en laat hem ongemoeid. Beveiligingsbeheerders houden de lijst bij.
 
 #### Goedkeuring
 
-De negen stappen die iemand de toegang ontnemen, wachten op goedkeuring. Alleen een Beveiligingsbeheerder kan **Goedkeuring nodig** voor een ervan uitzetten, en OneUptime legt vast wie dat deed. De goedkeuring toont onder **Toepassen op** de gebruikers of hosts waarop de stap zou werken, allemaal aangevinkt: vink uit wat hij ongemoeid moet laten. Beschermde gebruikers en hosts staan er niet tussen. Wie een uitvoering heeft gestart, kan haar stappen niet goedkeuren: dat doet iemand anders, maar afwijzen kan die persoon nog wel.
+De tien stappen die iemand de toegang ontnemen, wachten op goedkeuring. Alleen een Beveiligingsbeheerder kan **Goedkeuring nodig** voor een ervan uitzetten, en OneUptime legt vast wie dat deed. De goedkeuring toont onder **Toepassen op** de gebruikers of hosts waarop de stap zou werken, allemaal aangevinkt: vink uit wat hij ongemoeid moet laten. Beschermde gebruikers en hosts staan er niet tussen. Wie een uitvoering heeft gestart, kan haar stappen niet goedkeuren: dat doet iemand anders, maar afwijzen kan die persoon nog wel.
 
 #### Goedkeuren vanuit Slack en Microsoft Teams
 
@@ -481,7 +484,7 @@ Mattermost krijgt de goedkeuring als tekst, zonder knoppen.
 
 #### Ongedaan maken
 
-De herstelstappen werken op de gebruikers of hosts waar de zaak over gaat, net als de stappen die ze terugdraaien. Zodra de uitvoering is gestopt, heeft een ingeperkte gebruiker of host ook een eigen knop op zijn stap: **Opschorting opheffen**, **Indamming opheffen**, **Vrijgeven**, **Inschakelen** of **Opheffen**. Een afmelding kan niet ongedaan worden gemaakt. Elke herstelactie wordt bewaard op de tijdlijn van de zaak en in het auditlogboek van het project. In de app OneUptime On-Call toont de zaak wat de playbooks ervan hebben ingeperkt, en elk daarvan kan daar ongedaan worden gemaakt.
+De herstelstappen werken op de gebruikers of hosts waar de zaak over gaat, net als de stappen die ze terugdraaien. Zodra de uitvoering is gestopt, heeft een ingeperkte gebruiker, host of container ook een eigen knop op zijn stap: **Opschorting opheffen**, **Indamming opheffen**, **Vrijgeven**, **Inschakelen** of **Opheffen**. Een afmelding kan niet ongedaan worden gemaakt. Elke herstelactie wordt bewaard op de tijdlijn van de zaak en in het auditlogboek van het project. In de app OneUptime On-Call toont de zaak wat de playbooks ervan hebben ingeperkt, en elk daarvan kan daar ongedaan worden gemaakt.
 
 ### Blokkeerlijst
 
@@ -543,7 +546,7 @@ Daarboven toont een strook hoe beveiliging is ingericht: de bronnen, detecties, 
 
 - **Entiteitrisico** rangschikt de gebruikers, hosts en adressen op hun risicoscore, de riskantste eerst, en **Riskantste entiteiten** op het overzicht toont de top van diezelfde lijst. Selecteer een entiteit om te zien waarom ze riskant is. Onder de lijst zoekt **Een entiteit opzoeken** elke waarde op in 30 dagen aan gebeurtenissen, ook een domein of een bestandshash, en opent die in **Correleren**.
 - **Regelbibliotheek** bevat kant-en-klare detectieregels voor dreigingen rond identiteit, endpoints, cloud, netwerk, web en Kubernetes. Elke regel is een Sigma-regel, geschreven voor de velden waarnaar elke gekoppelde bron wordt genormaliseerd. De rij van een regel toont wat hij vindt, de MITRE ATT&CK-tactieken en -technieken waarmee hij is gelabeld, de gebeurtenissen die hij leest en of daarvan in de afgelopen 7 dagen iets is binnengekomen (**Ontvangen** of **Niet ontvangen**), en zijn ernst. Beperk de lijst op categorie, op de gegevens die de regels lezen en op of u ze hebt toegevoegd, of doorzoek hem op naam, ATT&CK-techniek of ernst; het adres van de pagina bewaart de filters. Selecteer een regel voor de details: hoe u begint met het verzenden van de gebeurtenissen die hij leest, hoe hij draait en zijn Sigma-regel. **Toevoegen** maakt hem aan als een eigen detectieregel, ingeschakeld en zo ingesteld dat hij zaken opent in plaats van waarschuwingen; wijzig hem onder **Detectieregels** zoals elke andere. De regels die als **Aanbevolen** zijn gemarkeerd, vinden bedreigingen in gegevens die OneUptime al heeft, en één knop voegt de regels toe die u nog niet hebt.
-- **ATT&CK-dekking** toont de tactieken van MITRE ATT&CK, elk met hoeveel van haar technieken je ingeschakelde regels dekken en voor hoeveel meer de **Regelbibliotheek** regels heeft. Open een tactiek voor haar technieken, of schakel over naar **Matrix** voor de hele matrix. Selecteer een techniek om de regels uit de bibliotheek te zien die hem dekken, en open de **Regelbibliotheek** op die regels.
+- **ATT&CK-dekking** toont de tactieken van MITRE ATT&CK, elk met hoeveel van haar technieken je ingeschakelde regels dekken en voor hoeveel meer de **Regelbibliotheek** regels heeft. Open een tactiek voor haar technieken, of schakel over naar **ATT&CK-matrix** voor de hele matrix. Selecteer een techniek om de regels uit de bibliotheek te zien die hem dekken, en open de **Regelbibliotheek** op die regels.
 
 ## Automatiseren
 

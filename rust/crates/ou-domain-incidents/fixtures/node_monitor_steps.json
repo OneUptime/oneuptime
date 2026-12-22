@@ -1,0 +1,116 @@
+{
+  "source": "MonitorSteps.getDefaultMonitorSteps for an API monitor named Checkout API, its incidents given the on-call policy, stored by the column's transformer (MonitorSteps.toDatabase), run under jest in packages/Common (#13930)",
+  "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+      "monitorStepsInstanceArray": [
+        {
+          "_type": "MonitorStep",
+          "value": {
+            "id": "79ad0da5-c735-4bd0-b3dc-486261b64900",
+            "monitorCriteria": {
+              "_type": "MonitorCriteria",
+              "value": {
+                "monitorCriteriaInstanceArray": [
+                  {
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                      "id": "d92bf888-7db8-4757-8319-69370c3f58f9",
+                      "monitorStatusId": "a1000000-0000-4000-8000-000000000002",
+                      "filterCondition": "Any",
+                      "filters": [
+                        {
+                          "checkOn": "Is Online",
+                          "filterType": "False"
+                        },
+                        {
+                          "checkOn": "Response Status Code",
+                          "filterType": "Greater Than Or Equal To",
+                          "value": 400
+                        },
+                        {
+                          "checkOn": "Response Status Code",
+                          "filterType": "Less Than",
+                          "value": 200
+                        }
+                      ],
+                      "incidents": [
+                        {
+                          "title": "Checkout API is offline",
+                          "description": "Checkout API is not responding, or is responding with an error status code.",
+                          "incidentSeverityId": {
+                            "_type": "ObjectID",
+                            "value": "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b"
+                          },
+                          "autoResolveIncident": true,
+                          "id": "1ed66c9e-8108-4e40-b0b7-b503424c77f0",
+                          "onCallPolicyIds": [
+                            {
+                              "_type": "ObjectID",
+                              "value": "7c8d9e0f-1a2b-4c3d-8e5f-6a7b8c9d0e1f"
+                            }
+                          ]
+                        }
+                      ],
+                      "alerts": [
+                        {
+                          "title": "Checkout API is offline",
+                          "description": "Checkout API is not responding, or is responding with an error status code.",
+                          "alertSeverityId": {
+                            "_type": "ObjectID",
+                            "value": "a1000000-0000-4000-8000-000000000003"
+                          },
+                          "autoResolveAlert": true,
+                          "id": "103f1fe9-3b64-42e1-b40a-ac76c8ad2a60",
+                          "onCallPolicyIds": []
+                        }
+                      ],
+                      "createAlerts": false,
+                      "changeMonitorStatus": true,
+                      "createIncidents": true,
+                      "name": "Check if Checkout API is offline",
+                      "description": "This criteria checks if the Checkout API is offline or responds with an error status code"
+                    }
+                  },
+                  {
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                      "id": "bd2de3d5-ab84-4e1e-8ca0-ed81032fb4cc",
+                      "monitorStatusId": "a1000000-0000-4000-8000-000000000001",
+                      "filterCondition": "All",
+                      "filters": [
+                        {
+                          "checkOn": "Is Online",
+                          "filterType": "True"
+                        },
+                        {
+                          "checkOn": "Response Status Code",
+                          "filterType": "Greater Than Or Equal To",
+                          "value": 200
+                        },
+                        {
+                          "checkOn": "Response Status Code",
+                          "filterType": "Less Than",
+                          "value": 400
+                        }
+                      ],
+                      "incidents": [],
+                      "alerts": [],
+                      "createAlerts": false,
+                      "changeMonitorStatus": true,
+                      "createIncidents": false,
+                      "name": "Check if Checkout API is online",
+                      "description": "This criteria checks if the Checkout API is online and responds with a 2xx or 3xx status code"
+                    }
+                  }
+                ]
+              }
+            },
+            "requestType": "GET"
+          }
+        }
+      ],
+      "defaultMonitorStatusId": "a1000000-0000-4000-8000-000000000001"
+    }
+  }
+}

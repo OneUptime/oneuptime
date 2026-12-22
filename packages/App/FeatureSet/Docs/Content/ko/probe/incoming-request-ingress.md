@@ -52,12 +52,12 @@ flowchart TB
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
   -e PROBE_INGRESS_PORT=3875 \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 `--network host` 없이 실행한다면 `-p 3875:3875`로 포트를 게시하세요.
@@ -65,7 +65,7 @@ docker run --name oneuptime-probe --network host \
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
@@ -73,7 +73,7 @@ services:
       - ONEUPTIME_URL=https://oneuptime.com
       - PROBE_INGRESS_PORT=3875
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 `network_mode: host` 없이 실행한다면 `ports:` 아래에 `"3875:3875"`로 포트를 게시하세요.
@@ -94,7 +94,7 @@ spec:
     spec:
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
               value: "<probe-key>"

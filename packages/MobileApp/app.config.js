@@ -61,8 +61,36 @@ function withCriticalAlertsEntitlement(config, env) {
   };
 }
 
+function isDeGoogledAndroidEnabled(env) {
+  return (env || {}).EXPO_ANDROID_DEGOOGLED === "true";
+}
+
+/*
+ * De-Googled MDM Android build variant: removes google-services.json so the
+ * offline Gradle build does not require Firebase/Google Play Services, and
+ * defaults Android push transport to UnifiedPush (ntfy / NextPush / MQTT bridge).
+ */
+function withAndroidDeGoogledVariant(config, env) {
+  if (!isDeGoogledAndroidEnabled(env)) {
+    return config;
+  }
+
+  const nextAndroid = { ...(config.android || {}) };
+  delete nextAndroid.googleServicesFile;
+
+  return {
+    ...config,
+    android: nextAndroid,
+    extra: {
+      ...(config.extra || {}),
+      unifiedPushPreferred: true,
+    },
+  };
+}
+
 module.exports = ({ config }) => {
-  return withCriticalAlertsEntitlement(config, process.env);
+  const withIos = withCriticalAlertsEntitlement(config, process.env);
+  return withAndroidDeGoogledVariant(withIos, process.env);
 };
 
 module.exports.IOS_CRITICAL_ALERTS_ENTITLEMENT =
@@ -70,3 +98,5 @@ module.exports.IOS_CRITICAL_ALERTS_ENTITLEMENT =
 module.exports.isCriticalAlertsEntitlementEnabled =
   isCriticalAlertsEntitlementEnabled;
 module.exports.withCriticalAlertsEntitlement = withCriticalAlertsEntitlement;
+module.exports.isDeGoogledAndroidEnabled = isDeGoogledAndroidEnabled;
+module.exports.withAndroidDeGoogledVariant = withAndroidDeGoogledVariant;

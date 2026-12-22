@@ -36,7 +36,7 @@ flowchart TB
 3. De Runner vraagt OneUptime elke 5 seconden om werk en meldt elke 60 seconden dat hij leeft.
 4. Wanneer u een JavaScript-, Bash-, SSH- of kubectl-stap schrijft, kiest u de Runner uit een vervolgkeuzelijst onder **Meer velden** van de stap. De stap is aan die Runner gekoppeld. Een stap die er geen kiest, loopt op de standaard-Runner van het project, als u er een hebt ingesteld, en anders loopt een JavaScript-stap op **Globale Runner**.
 5. Wanneer de stap loopt, zet de Worker een taak in de wachtrij waarvan `targetAgentId` naar die Runner wijst. Alleen die Runner kan hem oppakken.
-6. De Runner voert de job lokaal uit — `bash -c <script>` voor Bash en kubectl, een `isolated-vm`-sandbox voor JavaScript, een SSH-verbinding die het script met bash op de machine uitvoert —, legt het resultaat vast, verbergt daarin de geheimen van de stap en stuurt het terug. De Worker hervat het runbook met het resultaat.
+6. De Runner voert de job lokaal uit — `bash -c <script>` voor Bash en kubectl, de eigen JavaScript-sandbox van de Runner voor JavaScript, een SSH-verbinding die het script met bash op de machine uitvoert —, legt het resultaat vast, verbergt daarin de geheimen van de stap en stuurt het terug. De Worker hervat het runbook met het resultaat.
 
 De Runner heeft alleen **uitgaand HTTPS** naar uw OneUptime-instantie nodig. Hij accepteert geen inkomende verbindingen.
 
@@ -66,7 +66,7 @@ Globale Runners zijn de Runners die OneUptime voor elk project draait. Een JavaS
 
 Een globale Runner voert de stappen van veel projecten uit, dus elke stap wordt gescheiden gehouden van alle andere:
 
-- Elke stap loopt in een eigen `isolated-vm`-sandbox, gemaakt voor die stap en daarna weggegooid: geen bestanden, geen processen, geen omgevingsvariabelen en niets dat van de ene stap naar de volgende bewaard blijft. De sandbox zelf loopt in een proces dat alleen voor die ene stap wordt gestart, als een eigen gebruiker: dat proces heeft niets van de sleutel, de instellingen of de bestanden van de Runner en eindigt met de stap. Het proces van de stap heeft bovendien geen eigen netwerk — het kan geen enkele socket openen —, zodat code die uit de sandbox is ontsnapt op zichzelf niets bereikt, niet je cluster, niet je Docker Compose-netwerk, niet de Kubernetes-API en geen cloud-metadata-endpoint; de Runner doet de HTTP-verzoeken van de stap voor hem, via dezelfde controle. Dit geldt op Docker Compose en in Kubernetes, inclusief de beperkte beveiligingscontext van OpenShift, zonder enige extra capability.
+- Elke stap loopt in een eigen JavaScript-sandbox, gemaakt voor die stap en daarna weggegooid: geen bestanden, geen processen, geen omgevingsvariabelen en niets dat van de ene stap naar de volgende bewaard blijft. De sandbox zelf loopt in een proces dat alleen voor die ene stap wordt gestart, als een eigen gebruiker: dat proces heeft niets van de sleutel, de instellingen of de bestanden van de Runner en eindigt met de stap. Het proces van de stap heeft bovendien geen eigen netwerk — het kan geen enkele socket openen —, zodat code die uit de sandbox is ontsnapt op zichzelf niets bereikt, niet je cluster, niet je Docker Compose-netwerk, niet de Kubernetes-API en geen cloud-metadata-endpoint; de Runner doet de HTTP-verzoeken van de stap voor hem, via dezelfde controle. Dit geldt op Docker Compose en in Kubernetes, inclusief de beperkte beveiligingscontext van OpenShift, zonder enige extra capability.
 - Zijn HTTP-verzoeken bereiken alleen openbare internetadressen, nooit een privé-, loopback- of link-local-adres of een cloudmetadata-endpoint, zodat een globale Runner nooit uw netwerk bereikt.
 - Hij krijgt een geheime variabele alleen als haar schakelaar **Globale Runners mogen het gebruiken** aan staat, en alleen voor een stap van het eigen project van de variabele.
 - Een project voert hooguit drie stappen tegelijk uit op globale Runners, zodat geen project ze voor zichzelf houdt.
@@ -86,6 +86,20 @@ Op OneUptime Cloud draait OneUptime ze. Een zelf gehoste installatie draait stan
 Een hoofdbeheerder kan er meer toevoegen, om stappen en codecorrecties vanaf andere hosts uit te voeren: open in het beheerdashboard **Instellingen** en daarna **Globale Runners**, maak er een aan en voer de opdracht die zijn **ID en sleutel tonen** geeft uit op een host die het internet bereikt. Houd de standaardinstellingen van die container aan: een container die met `no-new-privileges` of zonder de capabilities `SETUID` en `SETGID` wordt gestart, kan niet elke stap als een eigen gebruiker uitvoeren, dus zijn stappen lopen als de eigen gebruiker van de Runner, nog steeds elk in een eigen proces, en zijn log zegt dat.
 
 Om de meegeleverde uit te zetten, stelt u `GLOBAL_RUNNER_REPLICAS=0` in de `config.env` van Docker Compose in, of `globalRunner.enabled` op `false` in de Helm-chart. Zonder enige globale Runner toont **Runbooks → Runbook-agenten** alleen uw eigen Runners, en kiezen elke JavaScript-stap en elke coderepository een daarvan.
+
+### Wanneer een globale Runner geen heartbeats meer stuurt
+
+Een globale Runner heeft geen eigenaren om te waarschuwen, dus OneUptime waarschuwt de hoofdbeheerders wanneer er een geen heartbeats meer stuurt:
+
+- **OneUptime-gezondheid**, in het Admin Dashboard, noemt elke globale Runner die 5 minuten geen heartbeat heeft gestuurd, en sinds wanneer. Zolang geen andere globale Runner heartbeats stuurt, is het iets om op te lossen, omdat runbookstappen die globale Runners gebruiken wachten en daarna mislukken. Het verdwijnt zodra de Runner weer een heartbeat stuurt.
+- De **Storingsmeldingen** zeggen wanneer een globale Runner offline gaat, en nog eens wanneer er geen enkele meer offline is, zoals ze dat doen wanneer e-mail of de globale sondes stoppen. Zie [Bericht krijgen als e-mail of de sondes stoppen](/docs/emails/email-providers#bericht-krijgen-als-e-mail-of-de-sondes-stoppen).
+- De checklist op `/admin/setup` zegt of een globale Runner heartbeats stuurt, zolang er een is.
+
+Van een globale Runner die nog nooit een heartbeat heeft gestuurd, wordt niet gezegd dat hij offline is, omdat nog niemand hem heeft gestart, en de minuten dat OneUptime zelf onbereikbaar was, tellen niet mee. Zolang Runbooks en Code allebei uit staan op de server, wordt er niets over globale Runners gezegd.
+
+Om er een terug te brengen, start u zijn container opnieuw op zijn host en leest u in zijn log de reden. Controleer voor die van de installatie zelf de service `global-runner` in Docker Compose, of de deployment `globalRunner` in de Helm-chart. Een globale Runner die u hebt toegevoegd en die voorgoed weg is, verwijdert u op de pagina **Globale Runners**.
+
+De pagina **Globale Runners** toont onder de status van elke Runner ook zijn versie, en wanneer die ouder is dan die van de server: haal dan zijn image opnieuw op en start hem opnieuw.
 
 ## Voordat u begint
 
@@ -125,7 +139,17 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
+```
+
+Elke OneUptime serveert het installatiescript voor zijn eigen release: de opdracht hieronder downloadt het van `https://oneuptime.com`, dus vervang dat adres bij een zelf gehoste OneUptime door je URL. Het installatiescript wordt eerst als `install.sh` opgeslagen, zodat je het kunt lezen voordat je het uitvoert.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Controleren dat de agent verbonden is
@@ -137,7 +161,7 @@ Ga terug naar **Runbooks → Runbook-agenten**. Binnen een minuut na het starten
 Draait een agent een oudere versie dan uw OneUptime, dan verschijnt op zijn pagina een waarschuwingsteken naast zijn **Versie van runbook-agent**. Kies het om te zien hoe u bijwerkt: haal de nieuwe image op en verwijder de container, en voer dan de installatieopdracht uit stap 2 opnieuw uit. Een agent die de Kubernetes-agentchart installeerde, wordt in plaats daarvan met de chart bijgewerkt.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -157,7 +181,7 @@ Open **Meer velden** van de stap: de vervolgkeuzelijst **Runner** toont elke Run
 Klik op **Stappen opslaan**. Wanneer een uitvoering de stap bereikt, zet de Worker een taak in de wachtrij voor het ID van die Runner, en alleen die Runner kan hem oppakken. Een stap op **Globale Runner** wacht op de globale Runner die vrij is.
 :::
 
-Bash wordt uitgevoerd met `bash -c`. JavaScript loopt in een `isolated-vm`-sandbox op de Runner, zonder toegang tot het bestandssysteem of processen; het kan openbare HTTP-API's aanroepen met `axios`, maar geen adressen in een privénetwerk. Een SSH- of kubectl-stap meldt zich aan met een geheime [runbookvariabele](/docs/runbooks/variables), die de Runner van de stap moet vermelden onder **Je Runners die het mogen gebruiken**.
+Bash wordt uitgevoerd met `bash -c`. JavaScript loopt in de eigen JavaScript-sandbox van de Runner, zonder toegang tot het bestandssysteem of processen; het kan openbare HTTP-API's aanroepen met `axios`, maar geen adressen in een privénetwerk. Een SSH- of kubectl-stap meldt zich aan met een geheime [runbookvariabele](/docs/runbooks/variables), die de Runner van de stap moet vermelden onder **Je Runners die het mogen gebruiken**.
 
 Meer dan één Runner nodig? Maak ze en richt elke stap op de juiste. Voor redundantie draait u een tweede Runner en verdeelt u de stappen over beide, of houdt u een reserve-runbook bij waarvan de stappen op de andere Runner zijn gericht.
 
@@ -233,6 +257,8 @@ Het enige wat dit u niet kan vertellen, is hoe ver een script kwam voordat de Wo
 ### Geen agent online
 
 Is de gekozen Runner offline wanneer de stap loopt, dan wacht de taak als `Pending` tot de claim timeout verstrijkt, en mislukt de stap vervolgens met "No runbook agent picked up this step before the wait window expired." Op de pagina **Runbook-agenten** controleert u de dekking voordat u een runbook in een echte situatie uitvoert. Een stap op een globale Runner mislukt in plaats daarvan met "No global Runner picked up this step before the wait window expired."
+
+Zodat u ervan hoort voordat een runbook erop stuit, krijgen de eigenaren van een Runner, die op zijn pagina staan, één keer bericht wanneer hij offline gaat, na 5 minuten zonder heartbeat, en één keer wanneer hij terug is. Een Runner zonder eigenaren waarschuwt de Projecteigenaren. Ieder kiest hoe hij het hoort met **Status van Runner gewijzigd**, onder **Gebruikersinstellingen → Meldingsinstellingen**: het staat standaard aan per e-mail.
 
 ### Uitvoerlimiet
 

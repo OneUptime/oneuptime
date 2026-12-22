@@ -174,7 +174,7 @@ function sightings(
 
 const DASHBOARD: string = "App/FeatureSet/Dashboard/src/Locales";
 const ADMIN_DASHBOARD: string = "App/FeatureSet/AdminDashboard/src/Locales";
-const SERVER: string = "Common/Server/Locales";
+const SERVER: string = "../rust/locales";
 
 describe("the rest of the on-call names, in every Dashboard language (#8435)", () => {
   test("the locales folder is the Dashboard's", () => {

@@ -49,7 +49,7 @@ On **Test**, click **Test connection**. OneUptime reads the last 7 days of usage
 Click **Connect**. The first read starts within a minute and brings in the last 30 days.
 :::
 
-Connected accounts are listed under the tiles, with their **Status** and **Last read**. **Read now** reads at once, **Test** checks the stored settings again, **Turn off** stops reading and keeps what was read, and **Edit** changes the settings: a secret left blank keeps the stored one. **View error** shows why a read failed, with any secret removed. A working account's status names the last day it had usage or, when its reads found none, the first day they read; an Azure connection that finds no resource says so.
+Connected accounts are listed under the tiles, with their **Status** and **Last read**. **Read now** reads at once, **Test** checks the stored settings again, **Turn off** stops reading and keeps what was read, and **Edit** changes the settings: a secret left blank keeps the stored one. **View error** shows why a read failed, with any secret removed. A working account's status names the last day it had usage or, when its reads found none, the first day they read. An Azure connection whose app can read no Azure OpenAI or Foundry resource is **Not working**, and says which role to give. Changing an account's settings or credentials starts its reads over, back 30 days.
 
 ## What each provider gives
 
@@ -162,6 +162,8 @@ On the Enterprise plan, Cursor can also send its usage as it happens, with its O
 
 Open **Usage** and pick **Provider accounts**. It shows the cost, tokens and requests your accounts reported for the time range, ranked by **Model**, **Person**, **Provider**, **Project or resource**, **API key** or **Connection**. The range starts at its first day's UTC midnight, because providers report whole days.
 
+An account whose last read failed is named above the figures, because what it used since may be missing from them. **Open Connect** shows why, and what to do.
+
 **Provider accounts** and **Your AI calls** are never added together. A call your app makes with a key of a connected account is in both, so adding them would count it twice.
 
 ## Budgets and alerts
@@ -183,6 +185,7 @@ Each point is stamped at the start of its UTC day. It carries `oneuptime.llm.con
 | Read | When |
 | --- | --- |
 | The first | Within a minute of connecting, back 30 days |
+| After its settings or credentials change | Within a minute, back 30 days |
 | The next ones | Every 15 minutes |
 | After a key or permission is refused | 60 minutes later |
 | After any other failure | 15 minutes later |
@@ -205,6 +208,10 @@ Check that you copied all of it, that it has not been revoked, and that it is th
 
 :::details The credential works, but it may not read what the connection needs
 Give it the role this page names for the provider: Monitoring Reader on the Azure subscription, the two CloudWatch actions on AWS, Monitoring Viewer on the Google Cloud project.
+:::
+
+:::details Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources
+The app sees no Azure OpenAI or Foundry resource in the subscription: its role was given somewhere else, or **Subscription ID** names another subscription. Give it the Monitoring Reader role on the subscription, or on the resource groups, that hold them, then click **Read now**: the read brings in the days it missed.
 :::
 
 :::details Cursor accepted the key, but it may not read the team's usage

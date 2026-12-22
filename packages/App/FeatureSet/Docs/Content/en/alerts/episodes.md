@@ -11,7 +11,7 @@ When a database goes down, twenty monitors can raise twenty alerts within minute
 
 ## How grouping works
 
-Grouping runs once for each new alert, right after its on-call policies run. The alert is checked against your enabled grouping rules, from the top of the list down, and the first rule that matches it decides its episode. An alert that no rule matches stays on its own.
+Grouping runs once for each new alert, right before its on-call policies run. The alert is checked against your enabled grouping rules, from the top of the list down, and the first rule that matches it decides its episode. An alert that no rule matches stays on its own.
 
 ```mermaid title="Where a new alert goes"
 flowchart TB
@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **The rule's conditions** decide which alerts it applies to. A rule with none applies to every new alert.
-- **The grouping key** decides which alerts share an episode: those with the same monitor, the same severity, the same title, those on services that call each other on the Service Map, or whatever mix the rule groups by. A rule that groups by nothing puts every alert it matches into one episode.
+- **The grouping key** decides which alerts share an episode: those with the same monitor, the same affected resource, the same severity, the same title, those on services that call each other on the Service Map, or whatever mix the rule groups by. A rule that groups by nothing puts every alert it matches into one episode.
 - **The time window** decides how long an episode keeps taking alerts. With it on, an alert joins only if it arrives within the window of the episode's last alert. With it off, matching alerts keep joining until the episode is resolved.
 - **Wait for more alerts** decides when a new episode opens. Off, as a new rule starts, the first matching alert opens one. On, an alert waits on its own until the number of matching alerts of its group you set are ongoing, and then one episode opens with all of them. See [Open an episode only for several alerts](#open-an-episode-only-for-several-alerts).
 
@@ -41,22 +41,24 @@ Go to **Alerts → Rules → Grouping Rules**. The **Rules** section of the side
 
 ### Start from a template
 
-A project with no grouping rules sees five ready-made rules instead of an empty list; once you have rules, **Create from Template** on the card opens them. **Add Rule** saves one in a single click, enabled, at the end of the list, and applying to every new alert. Edit it afterwards like any other rule.
+A project with no grouping rules sees seven ready-made rules instead of an empty list; once you have rules, **Create from Template** on the card opens them. **Add Rule** saves one in a single click, enabled, at the end of the list, and applying to every new alert. Edit it afterwards like any other rule.
 
 | Template                               | Groups                                                    | Time window |
 | -------------------------------------- | --------------------------------------------------------- | ----------- |
 | **Group alerts from the same monitor** | One episode per monitor                                   | 30 minutes  |
+| **Group alerts on the same affected resource** | One episode per affected resource, even across monitors | 30 minutes  |
 | **Group alerts that happen together**  | One shared episode, whatever the monitor                  | 10 minutes  |
 | **Group alerts on connected services** | One episode for services that call each other on the Service Map | 30 minutes  |
 | **Group alerts by severity**           | One episode per severity                                  | 30 minutes  |
 | **Group repeats of the same alert**    | One episode per alert title, numbers and case ignored     | 1 hour      |
+| **Consolidate flapping alerts** | One episode per monitor with flapping detection, cooldown and notification suppression | 30 minutes |
 
 ### Create your own
 
 :::steps
 #### Answer how to group
 
-Click **Create Custom Rule** under the templates, or **Create Alert Grouping Rule** on the card once you have rules. On the **Grouping** step, **Group alerts by** asks one question: **Monitor**, **Everything Together**, **Connected Services**, **Severity**, **Title** or **Custom**. The **Name** follows your answer until you type your own.
+Click **Create Custom Rule** under the templates, or **Create Alert Grouping Rule** on the card once you have rules. On the **Grouping** step, **Group alerts by** asks one question: **Monitor**, **Affected Resource**, **Everything Together**, **Connected Services**, **Severity**, **Title** or **Custom**. The **Name** follows your answer until you type your own.
 
 #### Set the time window
 
@@ -64,7 +66,7 @@ Click **Create Custom Rule** under the templates, or **Create Alert Grouping Rul
 
 #### Combine fields, for Custom
 
-**Custom** adds a **Group By** step with six switches: **Group By Monitor**, **Group By Alert Severity**, **Group By Alert Title**, **Group By Alert Labels**, **Group By Monitor Labels** and **Group By Connected Services**. Labels group by their exact set.
+**Custom** adds a **Group By** step with eight switches: **Group By Monitor**, **Group By Alert Severity**, **Group By Alert Title**, **Group By Alert Labels**, **Group By Monitor Labels**, **Group By Connected Services**, **Group By Affected Resource** and **Group By Alert Series**. Labels group by their exact set.
 
 #### Narrow it down
 
@@ -75,8 +77,8 @@ Everything else a rule can do is folded under **More fields** at the end of the 
 
 | Group                     | Settings                                                                                                   |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **On-Call & Ownership**   | **On-Call Policies** to run when the rule opens an episode, and **Episode Owners**.                   |
-| **Episode Lifecycle**     | **Wait for more alerts**, a switch with a count, then **Reopen recently resolved episodes**, **Wait before resolving an episode** and **Resolve quiet episodes**, each a switch with its minutes. |
+| **On-Call & Ownership**   | **On-Call Policies** to run when the rule opens an episode, and **Episode Owners**, **Notify on episode instead of each alert**.                   |
+| **Episode Lifecycle**     | **Wait for more alerts**, a switch with a count, then **Reopen recently resolved episodes**, **Wait before resolving an episode** and **Resolve quiet episodes**, **Detect and dampen flapping**, each a switch with its minutes. |
 | **Details**               | The rule's **Description**, the **Episode Title Template**, the **Episode Description Template** and **Episode Labels**. |
 
 Rules are checked from the top of the list down, and the first match wins: drag a rule to change its place. Put specific rules above broad ones. The list's **Grouping** column says what each rule does in a sentence, such as "One episode per monitor".
@@ -115,16 +117,18 @@ Without a template, an episode is named after the monitor of its first alert, or
 | `{{monitorName}}`      | The name of the first alert's monitor.                                 |
 | `{{alertCount}}`       | How many alerts the episode holds, written again as alerts join or leave. |
 
-A variable the first alert has no value for, or one that is not on this list, is left out. When the first alert is private, `{{alertTitle}}` and `{{alertDescription}}` read "Private alert", because the episode is not private.
+A variable the first alert has no value for, or one that is not on this list, is left out. When the first alert is private, `{{alertTitle}}` and `{{alertDescription}}` read "Private alert", because the episode is not private. A description is kept whole, however long it is, and a title longer than 500 characters is cut to fit, ending in "…". If a rule matches an alert but cannot open an episode for it, the alert's feed shows **Episode Not Opened** with the reason, and you can add the alert to an episode from the alerts list.
 
 ## How an episode behaves
 
 An episode moves through your alert states, the same list alerts use, and has its own owners, notes, root cause and remediation notes.
 
 - **Its severity rises with its alerts.** It starts with its first alert's severity, and takes the severity of any more severe alert that joins it, "more severe" meaning higher in **Alerts → Settings → Alert Severity**.
-- **Its state moves its alerts.** Acknowledge or resolve an episode, or move it to a state of your own, and every alert in it moves too, except an alert already in that state or past it.
-- **It resolves itself** once every alert in it is resolved. **Wait before resolving an episode** holds it open for that many minutes first, in case an alert comes back.
+- **Its state moves its alerts.** Acknowledge or resolve an episode, or move it to a state of your own, and every alert in it moves too, except an alert already in that state or past it. Each alert's move is recorded in its own timeline and feed. In Slack and Microsoft Teams, the episode's own state change says how many of its alerts moved with it: one message, not one per alert. An alert with a channel of its own is also told of its move there, as when it moves on its own. A channel your alert rules post to that does not hear of the episode is told once of the alerts it moved, in one message that names them.
+- **It resolves itself** once every alert in it is resolved. **Wait before resolving an episode** holds it open for that many minutes first, in case an alert comes back. It also acknowledges itself once every alert in it is acknowledged or resolved, stopping its on-call policies.
 - **It can reopen.** With **Reopen recently resolved episodes** on, a matching alert that arrives within the minutes after the episode resolved reopens it, instead of opening another. It is the one move back up the list of states, and it does not reopen the episode's alerts.
+- **Alerts that join are announced together.** The alerts a grouping rule adds to the episode in the 10 seconds after one joins are named in one entry on its feed, filed when the first of them joined, and that entry is posted once to the episode's Slack or Microsoft Teams channel. A storm of a thousand alerts is one message, not a thousand. Alerts you add yourself, or through the API or a workflow, are posted as you add them.
+- **Its pages come first.** A new episode's rules and pages run right away, in the server that opened it. Its Slack and Microsoft Teams channels and its **Episode Created** post run after them, in a background job, and each worker runs a set number of these jobs at a time (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 by default): in an alert storm they wait their turn in the queue, and paging never does. An episode resolved before its job runs gets no channel of its own; its **Episode Created** post still goes to the channels your rules name. If that server stops part-way (a deploy or a crash), the job takes over about a minute later. It runs every step that was not finished, and a policy that already paged is not paged again.
 
 > [!WARNING]
 > **Resolve quiet episodes** resolves an episode when no new alert has joined it for the minutes you set, and resolves every alert still open in it too. Use it for noise you are sure needs no answer.
@@ -180,7 +184,7 @@ An episode you create has no grouping rule, so the list shows its **Grouping Rul
 | Side menu section | Pages                                                              |
 | ----------------- | ------------------------------------------------------------------ |
 | **Overview** | **Overview**, **State Timeline**, **Member Alerts**, **Owners** |
-| **Investigation** | **Description**, **Root Cause**, **Remediation Notes**, **Private Notes** |
+| **Investigation** | **Description**, **Root Cause**, **Remediation**, **Private Notes** |
 | **Developer** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI Assistants** |
 | **Advanced** | **Audit Logs**, **Delete Episode** |
 

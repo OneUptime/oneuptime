@@ -155,21 +155,15 @@ describe("BasicForm step navigation", () => {
     expect(screen.getByRole("status")).toHaveClass("lg:hidden");
   });
 
-  test("returns through a completed sidebar step or the Back button and preserves edits without submission", async () => {
+  test("returns through a completed sidebar step and preserves edits without a Back button or submission", async () => {
     const { user, handleSubmit }: RenderWizardResult = renderWizard();
     await enterName();
     await goNext(user);
     await screen.findByRole("textbox", { name: "Confirmation Text" });
 
-    expect(screen.getByRole("button", { name: "Back" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Back" }));
-
-    await expectInputValue("Name", "Production");
-    expect(handleSubmit).not.toHaveBeenCalled();
-
-    // Sidebar step navigation continues to work as well.
-    await goNext(user);
-    await screen.findByRole("textbox", { name: "Confirmation Text" });
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
     await goToStep(user, "Details");
 
     await expectInputValue("Name", "Production");
@@ -313,7 +307,7 @@ describe("BasicForm step navigation", () => {
     expect(handleSubmit).not.toHaveBeenCalled();
   });
 
-  test("preserves progress and values through loading with Back disabled while loading", async () => {
+  test("preserves progress and values through loading without adding a Back button", async () => {
     const { user, rerender, view }: RenderWizardResult = renderWizard();
     await enterName();
     await goNext(user);
@@ -321,7 +315,9 @@ describe("BasicForm step navigation", () => {
     rerender(view({ isLoading: true }));
 
     expect(screen.getByRole("status")).toHaveTextContent("Step 2 of 2");
-    expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
     rerender(view({ isLoading: false }));
     await goToStep(user, "Details");
     await expectInputValue("Name", "Production");
@@ -345,8 +341,10 @@ describe("BasicForm step navigation", () => {
     });
     expect(screen.getByRole("status")).toHaveTextContent("Step 3 of 3");
 
-    expect(screen.getByRole("button", { name: "Back" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
+    await goToStep(user, "Confirmation");
     await expectInputValue("Confirmation Text", "Ready");
     expect(handleSubmit).not.toHaveBeenCalled();
   });
@@ -426,9 +424,131 @@ describe("BasicForm step navigation", () => {
     );
     await screen.findByRole("textbox", { name: "Name" });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("form-compact-steps")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Back" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save" })).toBeVisible();
+  });
+
+  test("renders a single responsive stepper (compact horizontal pills + progress bar below lg, vertical sidebar at lg+) with unique DOM step labels and aria-current", async () => {
+    const { user, handleSubmit, container }: RenderWizardResult =
+      renderWizard();
+    await screen.findByRole("textbox", { name: "Name" });
+
+    const compact: HTMLElement = screen.getByTestId("form-compact-steps");
+    expect(compact).toHaveClass("lg:hidden");
+
+    const progressTrack: HTMLElement = screen.getByTestId(
+      "form-compact-steps-progress",
+    );
+    expect((progressTrack.firstElementChild as HTMLElement).style.width).toBe(
+      "50%",
+    );
+
+    // Only one [aria-current="step"] and one exact label per step (active or inactive) exist in the DOM.
+    expect(container.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    expect(screen.getAllByText("Details", { exact: true })).toHaveLength(1);
+    expect(screen.getAllByText("Confirmation", { exact: true })).toHaveLength(
+      1,
+    );
+
+    // On Step 1: Details is active (aria-current="step"), Confirmation is not a button.
+    const activePill: HTMLElement = screen.getByTestId("form-step-details");
+    expect(activePill.tagName).toBe("SPAN");
+    expect(activePill).toHaveAttribute("aria-current", "step");
+
+    const unreachedPill: HTMLElement = screen.getByTestId(
+      "form-step-confirmation",
+    );
+    expect(unreachedPill.tagName).toBe("SPAN");
+
+    // Advance to Step 2.
+    await enterName();
+    await goNext(user);
+    await screen.findByRole("textbox", { name: "Confirmation Text" });
+
+    expect(container.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    expect(screen.getAllByText("Details")).toHaveLength(1);
+
+    expect(
+      (
+        screen.getByTestId("form-compact-steps-progress")
+          .firstElementChild as HTMLElement
+      ).style.width,
+    ).toBe("100%");
+
+    // Completed Step 1 is now a touch-friendly <button type="button"> step.
+    const completedPill: HTMLElement = screen.getByTestId("form-step-details");
+    expect(completedPill.tagName).toBe("BUTTON");
+    expect(completedPill).toHaveAttribute("type", "button");
+    expect(completedPill).toHaveClass("[@media(pointer:coarse)]:min-h-11");
+    expect(completedPill.querySelector("svg")).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Back" }),
+    ).not.toBeInTheDocument();
+
+    // Tapping the completed step returns to Step 1 and preserves edits.
+    await user.click(completedPill);
+    await expectInputValue("Name", "Production");
+    expect(handleSubmit).not.toHaveBeenCalled();
+  });
+
+  test("stepper lets users jump to any step by label when allowAnyStepNavigation is enabled", async () => {
+    const user: UserEvent = userEvent.setup({ delay: null });
+
+    const { container } = render(
+      <BasicForm
+        id="compact-any-step"
+        fields={FIELDS}
+        steps={STEPS}
+        initialValues={{ name: "Production", kind: "server" }}
+        allowAnyStepNavigation={true}
+        onSubmit={getJestMockFunction()}
+        submitButtonText="Save"
+        disableAutofocus={true}
+      />,
+    );
+
+    await screen.findByRole("textbox", { name: "Name" });
+
+    expect(container.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    const futurePill: HTMLElement = screen.getByTestId(
+      "form-step-confirmation",
+    );
+    expect(futurePill.tagName).toBe("BUTTON");
+    expect(futurePill).toHaveAttribute("type", "button");
+
+    // Clicking by visible step text resolves unambiguously to the single step.
+    await user.click(screen.getByText("Confirmation"));
+    expect(
+      await screen.findByRole("textbox", { name: "Confirmation Text" }),
+    ).toBeVisible();
+  });
+
+  test("keeps the step sidebar non-shrinking on desktop while constraining width below lg", async () => {
+    renderWizard();
+    await screen.findByRole("textbox", { name: "Name" });
+
+    const nav: HTMLElement = screen.getByRole("navigation", {
+      name: "Progress",
+    });
+    const stepsWrapper: HTMLElement | null = nav.parentElement;
+    const sidebarColumn: HTMLElement | null =
+      stepsWrapper?.parentElement ?? null;
+
+    expect(nav).toHaveClass("max-lg:min-w-0", "max-lg:max-w-full");
+    expect(nav).not.toHaveClass("min-w-0");
+
+    expect(stepsWrapper).toHaveClass("max-lg:min-w-0", "max-lg:max-w-full");
+    expect(stepsWrapper).not.toHaveClass("min-w-0");
+
+    expect(sidebarColumn).toHaveClass(
+      "flex-none",
+      "max-lg:min-w-0",
+      "max-lg:max-w-full",
+    );
+    expect(sidebarColumn).not.toHaveClass("min-w-0");
+    expect(sidebarColumn?.style.flex).toBe("");
   });
 });

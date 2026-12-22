@@ -97,8 +97,9 @@ jest.mock(
 );
 
 /*
- * The resolved/archived fingerprint lookup the exception preview runs:
- * every read it asks for, by what it asks.
+ * Every other list of the project's records the forms read, by what each
+ * asks. The exception preview reads none: the server leaves out the
+ * exceptions its monitor does not count (#12661).
  */
 const mockListReads: Array<JSONObject> = [];
 
@@ -834,14 +835,11 @@ describe("Exception monitor filters", () => {
       });
     });
 
-    // Opened: the resolved and archived groups it leaves out are read.
-    expect(mockListReads).toHaveLength(2);
-    expect(mockListReads).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ isResolved: true }),
-        expect.objectContaining({ isArchived: true }),
-      ]),
-    );
+    /*
+     * Opened: the list, and nothing else. The resolved and archived
+     * exceptions it leaves out are the server's to read (#12661).
+     */
+    expect(mockListReads).toEqual([]);
     expect(screen.getByTestId("exceptions-preview")).toBeInTheDocument();
   });
 

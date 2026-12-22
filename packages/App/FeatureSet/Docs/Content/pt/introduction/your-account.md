@@ -24,6 +24,7 @@ Clique na sua foto, no canto superior direito do painel.
 | Item | O que faz |
 | --- | --- |
 | **Perfil do usuário** | Abre **Perfil do usuário**: seu nome, seu e-mail, seu fuso horário, seu idioma, sua foto e a segurança do seu login. |
+| **Minhas notificações e plantão** | Abre **Configurações do usuário** para o projeto atual: como o OneUptime entra em contato com você e quando aciona seu plantão. |
 | **Painel do administrador** | Abre o Admin Dashboard. Só os administradores principais de uma instalação auto-hospedada o veem. |
 | **Tema** | Define o tema do painel: **Claro**, **Escuro** ou **Sistema**, que é claro ou escuro conforme a configuração do seu dispositivo. |
 | **Sair** | Encerra sua sessão, na hora, em todos os servidores do OneUptime. Onde o seu administrador configurou, encerra também a sua sessão no provedor de identidade. |
@@ -59,13 +60,14 @@ Escolha **Foto do perfil**, clique em **Update Profile Picture** e envie uma ima
 
 ## Entrar com segurança
 
-Expanda **Segurança** no menu lateral de **Perfil do usuário**. Ela tem três páginas.
+Expanda **Segurança** no menu lateral de **Perfil do usuário**. Ela tem quatro páginas.
 
 | Página | Para que serve |
 | --- | --- |
 | **Gerenciamento de senhas** | Definir uma senha nova. |
 | **Chaves de acesso** | Entrar sem senha, com sua digital, seu rosto, o bloqueio de tela ou uma chave de segurança. |
 | **Autenticação de dois fatores** | Pedir uma segunda etapa depois da senha ou de um link enviado por e-mail: um código de um app, ou uma chave de segurança. |
+| **Sessões ativas** | Revisar os navegadores e dispositivos conectados à sua conta no momento, revogar uma sessão individual ou encerrar todas as outras sessões. |
 
 ### Mudar sua senha
 

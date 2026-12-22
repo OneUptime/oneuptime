@@ -90,6 +90,15 @@ const PHONE_NAME_REGEX: RegExp = /phone/i;
 const NOT_A_PHONE_NUMBER_NAME_REGEX: RegExp =
   /^(?:is|has|should|show|can|use)[A-Z_]|^[A-Z0-9_]+$|(?:Width|Height|Count|Length|Size|Index|Id|Ids|Sid|Error|Errors|Lock|Kind|Type|Label|Title|Description|Placeholder|Url|Route|Code|At|Date)$/;
 
+/*
+ * A static UI copy catalog (SCREAMING_SNAKE_COPY or PascalCaseCopy) holds
+ * translation keys and UI labels, never a runtime phone number value.
+ * Lowercase variables like `userCopy` stay excluded so `userCopy.phone` is
+ * still flagged.
+ */
+const COPY_CATALOG_OBJECT_REGEX: RegExp =
+  /^(?:[A-Z][A-Z0-9_]*_COPY|[A-Z][A-Za-z0-9]*Copy)$/;
+
 // A function that gives a number's text: getIncomingCallPolicyPhoneNumberText.
 const PHONE_NUMBER_TEXT_FUNCTION_REGEX: RegExp = /PhoneNumbers?Text$/;
 
@@ -214,6 +223,12 @@ function isPhoneNumberValue(expression: ts.Expression): boolean {
   }
 
   if (ts.isPropertyAccessExpression(target)) {
+    const owner: ts.Expression = unwrap(target.expression);
+
+    if (ts.isIdentifier(owner) && COPY_CATALOG_OBJECT_REGEX.test(owner.text)) {
+      return false;
+    }
+
     return isPhoneNumberName(target.name.text);
   }
 

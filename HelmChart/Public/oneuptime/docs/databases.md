@@ -9,12 +9,76 @@ OneUptime uses three databases:
 Each one ships **built-in** (a single, standalone instance — great for getting
 started) and can instead point at an **external** database you manage. For
 production high availability, PostgreSQL and ClickHouse can run under a
-**bundled operator**.
+**bundled operator**, which `highAvailability: true` turns on for a new install
+([High availability](#high-availability)).
 
 > **Migrating an existing install** from a standalone database to its operator?
-> Follow the runbooks:
+> The chart moves it in two upgrades, with `migrateFrom: standalone`:
 > [PostgreSQL: Standalone → CloudNativePG](../../../Docs/MigratePostgresStandaloneToOperator.md) ·
 > [ClickHouse: Standalone → Altinity](../../../Docs/MigrateClickhouseStandaloneToOperator.md).
+
+---
+
+## High availability
+
+One setting runs PostgreSQL and ClickHouse highly available on a new install:
+
+```yaml
+highAvailability: true
+```
+
+It installs both bundled operators and runs:
+
+- **PostgreSQL**, which holds OneUptime's job queues too, on CloudNativePG: a
+  primary and two hot standbys, with automatic failover
+  ([Operator-managed PostgreSQL](#operator-managed-high-availability));
+- **ClickHouse** on the Altinity operator: two replicas per shard and a
+  three-node ClickHouse Keeper
+  ([Operator-managed ClickHouse](#operator-managed-high-availability-1)).
+
+PostgreSQL, ClickHouse and the Keeper each get a PodDisruptionBudget, so a
+node drain takes down one copy at a time. Instances and replicas you set
+yourself win
+(`postgresOperator.cnpg.instances`,
+`clickhouseOperator.altinity.cluster.replicasCount`), and so does a larger
+number from a `scale` profile. Pair it with a profile from `medium` up, which
+runs the stateless services with two or more replicas too
+([Sizing](sizing.md)).
+
+**What stays a single pod.** The cache Valkey: the chart does not replicate
+it, and OneUptime waits for it while it restarts. For a cache that fails over,
+point OneUptime at a replicated Valkey of your own with Sentinel
+(`valkey.enabled: false` and `externalValkey.sentinel`, see
+[External](#external-1)).
+
+**It moves no data.** On an install whose data is in the built-in PostgreSQL
+and ClickHouse, `highAvailability: true` switches nothing: the databases stay
+where they are, and the install notes print the upgrade that starts moving
+each one (`migrateFrom: standalone`, linked above). A new install whose name
+finds the volume of an earlier one keeps that database on its built-in
+StatefulSet too.
+
+**Under `helm template`** (Argo CD, a pipe into kubectl), the chart cannot look
+at the cluster to tell a new install from one with data, so it asks for the
+operator values beside `highAvailability`:
+
+```yaml
+highAvailability: true
+postgresOperator:
+  cnpg:
+    enabled: true   # false for an install with data in the built-in PostgreSQL
+clickhouseOperator:
+  altinity:
+    enabled: true   # false for an install with data in the built-in ClickHouse
+```
+
+Either value, once set, decides for its database, and `highAvailability` then
+only sizes it. Flux installs through Helm, which looks at the cluster, so with
+Flux the chart decides as it does for `helm upgrade`.
+
+Turning `highAvailability` off later moves nothing back: while the data is on
+the operators, the chart refuses the upgrade unless those two values are set
+`true`.
 
 ---
 
@@ -29,34 +93,45 @@ postgresql:
   enabled: true
   image:
     repository: postgres
-    tag: "latest"
+    tag: "15"
     pullPolicy: IfNotPresent
   auth:
-    username: oneuptime
     database: oneuptimedb
     # Auto-generated if not provided
-    password:
-  architecture: standalone
+    postgresPassword:
+    # Or read the password from an existing Secret (recommended for GitOps)
+    existingSecret:
+      name:
+      passwordKey:
   primary:
     service:
       type: ClusterIP
       ports:
         postgresql: "5432"
-    terminationGracePeriodSeconds: 0
+    terminationGracePeriodSeconds: 60
     persistence:
       enabled: true
       size: 25Gi
       storageClass: ""
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-  resources: {}
-  # Optional PostgreSQL configuration
-  # configuration: |-
-  #   max_connections = 500
-  #   shared_buffers = 128MB
-  #   effective_cache_size = 4GB
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    resources: {}
+    # Optional PostgreSQL configuration (shared_buffers = 25% RAM and
+    # effective_cache_size = 60% RAM are auto-derived once resources.limits.memory is set)
+    # configuration: |-
+    #   max_connections = 500
+    #   shared_buffers = 256MB
+    #   effective_cache_size = 3GB
 ```
+
+PostgreSQL does not start on data another major version made, so the pod
+checks the data's version first: an install that began on `postgres:latest`
+(8.0.5124 until 18.1.0) holds the data of 17 or 18, not the 15 the chart pins.
+Its init container `check-data-version` then stops the pod in `Init:Error`,
+names the `postgresql.image.tag` to set in
+`kubectl logs <pod> -c check-data-version`, and leaves the data as it was. See
+[PostgreSQL on Helm before 18.1.0](https://oneuptime.com/docs/installation/upgrading#postgresql-on-helm-before-1810).
 
 ### External
 
@@ -76,14 +151,33 @@ externalPostgres:
   # Use an existing secret instead of an inline password
   existingSecret:
     name:
-    passwordKey:   # key in the secret holding the password
+    passwordKey:   # key in the secret holding the password (default: password)
   database:
   ssl:
     enabled: false
-    ca:       # required when ssl.enabled is true
-    cert:     # optional
-    key:      # optional
+    ca:       # the CA that signed its certificate, unless a public CA did
+    cert:     # optional: a client certificate
+    key:      # optional: its key
+    verify:   # true: check its certificate (see TLS below)
+  # Optional: the size of its disk (500Gi), for OneUptime Health
+  volumeSize:
 ```
+
+Set `volumeSize` to the size of the disk your PostgreSQL keeps its data on:
+**OneUptime Health** then says how full it is, and **Health > Capacity** emails
+the master admins before it fills. The chart cannot see an external database's
+disk, so without it nothing is said of it. Set it again when you grow the disk.
+
+The chart refuses to install with `postgresql.enabled: false` and no
+`externalPostgres.host`, unless `postgresOperator.cnpg` runs PostgreSQL, rather
+than leave OneUptime looking for a host named `postgres`. Set `password` or
+`existingSecret`, not both; `existingSecret.passwordKey` is `password` when
+empty. With PgBouncer in front (`pgbouncer.enabled`, or a `scale` profile that
+turns it on), one of them is required: PgBouncer signs the app in with that
+password, and the chart refuses to install without it.
+
+For TLS, the CA your provider needs, and checking PostgreSQL's certificate,
+see [TLS to a database of yours](#tls-to-a-database-of-yours).
 
 ### Operator-managed (high availability)
 
@@ -112,6 +206,12 @@ StatefulSet/Service/ConfigMaps are not rendered, and OneUptime connects (as the
 `postgres` superuser) to the cluster's read-write service
 `<release>-postgresql-cnpg-rw`.
 
+`helm upgrade` refuses an `imageName` of an older PostgreSQL major version than
+the cluster runs, which could not start on its data, and names the image to
+keep: a cluster that began on `:latest`, before 18.1.0, runs 17 or 18. A newer
+major version goes through, and CloudNativePG 1.26 or later, as the chart
+installs, upgrades the data to it.
+
 **Replication** is controlled by `instances`:
 
 - `instances: 1` — a single primary, no replicas.
@@ -132,12 +232,23 @@ postgresOperator:
 ```
 
 Keep `instances >= synchronousReplicas + 2` so writes don't block when a single
-standby is briefly unavailable.
+standby is briefly unavailable. The chart refuses `synchronousReplicas` at or
+above the cluster's `instances` (counted after the scale profile), since no
+commit could finish, and `helm upgrade` warns when there is exactly one
+instance more: every standby restart (a node drain, a minor upgrade) then stops
+all writes until the standby is back. `dataDurability: preferred` keeps taking
+writes while standbys are missing, on fewer copies; the default (CloudNativePG's
+`required`) waits for them.
 
 **Read scaling.** The operator also creates `<release>-postgresql-cnpg-ro`
 (load-balanced across replicas) and `<release>-postgresql-cnpg-r` (any instance).
-Point read-heavy/reporting workloads at `-ro`; the OneUptime app itself uses the
-`-rw` (primary) endpoint.
+When `postgresOperator.cnpg.instances > 1`, this chart automatically wires
+`DATABASE_READ_REPLICA_HOST` and `DATABASE_READ_REPLICA_PORT` to `-ro` for
+runtime pods (control explicitly with `postgresOperator.cnpg.readReplica.enabled`,
+or configure `externalPostgres.readReplica` for external PostgreSQL). OneUptime
+reads the API's counts, and the pages of timelines, feeds and logs, from it while
+the replica is at most a second behind and no write of the last 5 seconds could
+be missed; everything else goes to the primary.
 
 **Backups.** Enable scheduled, online volume-snapshot backups — native, with no
 object store or extra components:
@@ -153,11 +264,15 @@ postgresOperator:
 ```
 
 This configures CSI snapshot backups and creates a `ScheduledBackup` (requires a
-CSI driver with `VolumeSnapshot` support). Restore is a new cluster that
-bootstraps from a snapshot (optionally to a point in time) — see
-[Docs/Postgres.md](../../../Docs/Postgres.md). Note: CloudNativePG does **not**
-auto-prune volume snapshots, so prune old snapshots yourself, or use object-store
-backups (Barman Cloud Plugin) for automatic retention + continuous PITR.
+CSI driver with `VolumeSnapshot` support). Each snapshot is the data as it was
+when it was taken: a restore brings that moment back, and loses what was written
+since. There is no point-in-time recovery between snapshots, which would need
+continuous WAL archiving to an object store (the Barman Cloud plugin) that this
+chart does not set up. To restore one, the cluster is created again from it with
+`postgresOperator.cnpg.recovery` — see
+[Restore the CloudNativePG cluster from a volume snapshot](../../../Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot).
+Note: CloudNativePG does **not** auto-prune volume snapshots, so delete old
+backups and their snapshots yourself.
 
 **Sharding is not supported.** Neither CloudNativePG nor this chart shards
 PostgreSQL horizontally, and OneUptime does not need it at typical scale. Scale
@@ -166,14 +281,23 @@ table partitioning for very large tables.
 
 > **Bundled-operator notes.** The CloudNativePG operator is cluster-scoped and
 > owns the CloudNativePG CRDs. Do not enable it in more than one OneUptime
-> release per cluster, and note that `helm uninstall` can remove the CRDs (and
-> cascade-delete clusters) — back up first. Tune the operator itself under the
-> top-level `cloudnative-pg:` values.
+> release per cluster. The chart marks its `Cluster`
+> `helm.sh/resource-policy: keep`, so `helm uninstall`, or an upgrade that
+> turns the operator off, leaves the database in place: delete it yourself
+> (`kubectl delete cluster <release>-postgresql-cnpg`) once nothing needs it.
+> Deleting a CRD still deletes every object of it, so back up before you
+> remove the operator itself. Tune the operator under the top-level
+> `cloudnative-pg:` values.
 
 Enabling the operator bootstraps a **fresh, empty** cluster — it does not migrate
-data from an existing StatefulSet. Follow the
-[migration runbook](../../../Docs/MigratePostgresStandaloneToOperator.md) to move
-your data, and see [Docs/Postgres.md](../../../Docs/Postgres.md) for day-2
+data from an existing StatefulSet. So on an install whose data is in the
+built-in Postgres, the chart refuses to turn the operator on (and, the other
+way round, to turn it off while the data is in its cluster) rather than point
+OneUptime at an empty database. To move your data, set
+`postgresOperator.cnpg.migrateFrom: standalone` with the operator: the chart
+copies the data and switches OneUptime over in two upgrades
+([migration guide](../../../Docs/MigratePostgresStandaloneToOperator.md)).
+`allowDatabaseLayoutChange: true` lets one upgrade through on purpose. See [Docs/Postgres.md](../../../Docs/Postgres.md) for day-2
 operations (including [PgBouncer connection pooling](../../../Docs/Postgres.md)).
 
 ---
@@ -260,7 +384,11 @@ PersistentVolumeClaim at `/data`, and its cap is derived at 60% of the limit to
 leave room for the fork that rewrites that file. Switching persistence on or off
 on an installed release changes the StatefulSet's volume claims, which
 Kubernetes does not allow: run
-`kubectl delete statefulset <release>-valkey --cascade=orphan` first.
+`kubectl delete statefulset <release>-valkey --cascade=orphan` first (with
+`gitops: argocd`, the sync does it for you, see
+[Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template)).
+Growing an existing volume needs no such step: see
+[Growing a data volume](#growing-a-data-volume).
 
 **Health checks.** The liveness probe is a TCP connect to the Valkey port, so a
 server that is busy (draining a deep queue, loading its append-only file) is
@@ -283,14 +411,39 @@ externalValkey:
   # Use an existing secret instead of an inline password
   existingSecret:
     name:
-    passwordKey:   # key in the secret holding the password
+    passwordKey:   # key in the secret holding the password (default: password)
   database:
+  # Optional Redis/Valkey Sentinel HA configuration:
+  sentinel:
+    enabled: false
+    nodes: []         # e.g. ["sentinel-0:26379", "sentinel-1:26379", "sentinel-2:26379"]
+    masterName: ""    # e.g. "mymaster"
+    password: ""
+    existingSecret:
+      name: ""
+      passwordKey: sentinel-password
   tls:
     enabled: false
-    ca:       # required when tls.enabled is true
-    cert:     # optional
-    key:      # optional
+    sentinelMode: false
+    ca:       # the CA that signed its certificate, unless a public CA did
+    cert:     # optional: a client certificate
+    key:      # optional: its key
 ```
+
+The chart refuses to install with `valkey.enabled: false` and neither
+`externalValkey.host` nor `externalValkey.sentinel`, rather than leave OneUptime
+looking for a host named `redis`. Set `password` or `existingSecret`, not
+both; `existingSecret.passwordKey` is `password` when empty. For TLS, see
+[TLS to a database of yours](#tls-to-a-database-of-yours).
+
+
+### What a restart of Valkey loses
+
+Nothing that has to be kept. Valkey holds caches, rate limit counters, locks,
+live updates and other short-lived state, which OneUptime makes again as it
+goes. The jobs waiting to run are in PostgreSQL, so `valkey.queue` and
+`externalValkey.queue`, which gave the queues a Valkey of their own up to
+18.7.0, do nothing now.
 
 ---
 
@@ -314,7 +467,7 @@ clickhouse:
     tag: "26.7.38.18"
     pullPolicy: IfNotPresent
   service:
-    type: LoadBalancer
+    type: ClusterIP
     ports:
       http: "8123"
       tcp: "9000"
@@ -330,6 +483,46 @@ clickhouse:
   affinity: {}
   resources: {}
 ```
+
+### S3 / GCS / Azure Cold Tiering
+
+Both the built-in ClickHouse (`clickhouse.tieredStorage`) and the Altinity
+operator (`clickhouseOperator.altinity.storage`) support hot/cold tiered storage
+to S3 (or S3-compatible stores like MinIO/R2), Google Cloud Storage, or Azure
+Blob Storage. Recent data stays on fast local SSDs (`hot`), while older parts
+move automatically to object storage (`cold`) once free local disk falls below
+`moveFactor` (default `0.2`), backed by an optional local read cache:
+
+```yaml
+clickhouse: # or clickhouseOperator.altinity (using key `storage:`)
+  tieredStorage:
+    enabled: true
+    type: s3 # s3 | gcs | azure
+    policyName: hot_to_cold
+    moveFactor: "0.2"
+    setAsDefaultPolicy: true
+    cache:
+      enabled: true
+      maxSize: 10Gi
+    s3:
+      endpoint: "https://my-bucket.s3.us-east-1.amazonaws.com/clickhouse/"
+      useEnvironmentCredentials: true # IAM role / IRSA, or set false + existingSecret.name
+```
+
+Credentials are injected via environment variables (`from_env`), never stored in
+plaintext ConfigMaps or ClickHouseInstallation specs. A secret set in the values
+(`s3.secretAccessKey`, `gcs.secretAccessKey`, `azure.connectionString` or
+`azure.accountKey`) is kept in `<release>-secrets`, which the ClickHouse pods
+read it from, so no pod spec holds it either, and the pods restart when it
+changes; `existingSecret.name` keeps it out of your values as well.
+
+If your S3-compatible endpoint (such as internal Ceph RGW or MinIO) uses an
+HTTPS certificate signed by a private PKI certificate authority, set
+`ssl.trustedCaBundle` (`pem`, `existingConfigMap`, or `existingSecret`). Both
+standalone ClickHouse and the Altinity `ClickHouseInstallation` mount that
+bundle and render an OpenSSL client drop-in (`config.d/trusted-ca.xml`) so
+cold tiering and `BACKUP ... TO S3(...)` verify the certificate automatically
+without disabling TLS verification.
 
 ### Operator-managed (high availability)
 
@@ -364,9 +557,12 @@ StatefulSet/Service/ConfigMap are not rendered, and OneUptime connects (as the
 `<release>-clickhouse-altinity` on port `8123`. A ClickHouse Keeper ensemble
 (`<release>-clickhouse-keeper`) is created to coordinate replication; bring your
 own ZooKeeper/Keeper instead with `clickhouseOperator.altinity.zookeeper.nodes`.
-Follow the [migration runbook](../../../Docs/MigrateClickhouseStandaloneToOperator.md)
-to move your data, and see [Docs/Clickhouse.md](../../../Docs/Clickhouse.md) for
-scaling and backups (via [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)).
+To switch an existing install, set `clickhouseOperator.altinity.migrateFrom: standalone`
+with the operator: the chart switches OneUptime over in two upgrades, and keeps
+the built-in ClickHouse running in between for you to copy its telemetry
+([migration guide](../../../Docs/MigrateClickhouseStandaloneToOperator.md)).
+See [Docs/Clickhouse.md](../../../Docs/Clickhouse.md) for scaling and backups
+(via [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)).
 
 > **Bundled-operator notes.** The Altinity operator is cluster-scoped and owns
 > the ClickHouse CRDs. Do not enable it in more than one OneUptime release per
@@ -393,16 +589,169 @@ externalClickhouse:
   # Use an existing secret instead of an inline password
   existingSecret:
     name:
-    passwordKey:   # key in the secret holding the password
+    passwordKey:   # key in the secret holding the password (default: password)
   database:
+  # Optional dedicated read-replica endpoint (CLICKHOUSE_READ_HOST / CLICKHOUSE_READ_PORT)
+  readReplica:
+    host: ""
+    port: ""
   tls:
     enabled: false
-    ca:       # required when tls.enabled is true
-    cert:     # optional
-    key:      # optional
+    ca:       # the CA that signed its certificate, unless a public CA did
+    cert:     # optional: a client certificate, sent with a CA
+    key:      # optional: its key
 ```
 
+The chart refuses to install with `clickhouse.enabled: false` and no
+`externalClickhouse.host`, unless `clickhouseOperator.altinity` runs ClickHouse,
+rather than leave OneUptime looking for a host named `clickhouse`. Set
+`password` or `existingSecret`, not both; `existingSecret.passwordKey` is
+`password` when empty. For TLS, see
+[TLS to a database of yours](#tls-to-a-database-of-yours).
+
+## TLS to a database of yours
+
+With `externalPostgres.ssl.enabled`, `externalClickhouse.tls.enabled` or
+`externalValkey.tls.enabled` set to `true`, OneUptime connects to that
+database over TLS, and never in plaintext. Given a CA (`ca`), it checks the
+server's certificate against it; given none, against the public CAs, which
+sign the certificates of many managed databases. TLS to
+ClickHouse is HTTPS, whatever `externalClickhouse.isHostHttps` says, so set
+`externalClickhouse.port` to its HTTPS port (8443 by default).
+
+The CA each managed database needs:
+
+| Provider | Database | `ca` |
+|---|---|---|
+| Amazon RDS and Aurora | PostgreSQL | Amazon RDS's bundle, [`global-bundle.pem`](https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem) |
+| Google Cloud SQL | PostgreSQL | The instance's server CA certificate (`server-ca.pem`), from its Connections page |
+| Azure Database for PostgreSQL | PostgreSQL | None: a public CA signs its certificate |
+| Amazon ElastiCache, with encryption in transit | Valkey | None: a public CA signs its certificate |
+| Azure Cache for Redis | Valkey | None: a public CA signs its certificate (port 6380) |
+| Google Memorystore for Redis, with in-transit encryption | Valkey | The instance's server CA certificate (`serverCaCerts` in `gcloud redis instances describe`) |
+| ClickHouse Cloud | ClickHouse | None: a public CA signs its certificate (port 8443) |
+
+OneUptime also checks that the certificate names the host it connects to
+(`host`): connect by a name the certificate holds, not by an address it does
+not.
+
+ClickHouse's and Valkey's certificates are always checked: no setting accepts
+one that does not pass. When one does not, give the CA that signed it, unless a
+public CA did; set `host` to a name the certificate holds (`openssl s_client
+-connect <host>:<port> -servername <host> </dev/null | openssl x509 -noout -ext
+subjectAltName` prints them); or give the server a certificate for the name
+OneUptime connects by, which cert-manager can issue from a CA of your own.
+
+### Check PostgreSQL's certificate
+
+ClickHouse's and Valkey's certificates are always checked. PostgreSQL's is
+checked when `externalPostgres.ssl.verify` is `true`, and PgBouncer in front of
+it then connects with `server_tls_sslmode` `verify-full`:
+
+```yaml
+externalPostgres:
+  ssl:
+    enabled: true
+    ca: |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
+    verify: true
+```
+
+Left empty, `verify` is `true` when you give no CA, client certificate or key.
+When you give one, `helm install` checks the certificate as well, and an
+install that runs already keeps what it does, so that no upgrade cuts off one
+whose certificate does not pass: one that checks goes on checking (the
+ConfigMap `<release>-external-postgres-tls` keeps that for the next upgrade),
+and one from before checking became the default goes on connecting without
+checking. `helm template` (Argo CD) cannot tell a new install from one of
+those, and checks with a CA only when `verify` says so. Unchecked, the
+connection is encrypted, but whoever can get between OneUptime and PostgreSQL
+can pose as the database: `helm install`, the chart's findings and **OneUptime
+Health** say so until you set `verify: true`.
+`externalPostgres.ssl.rejectUnauthorized` is its other name, after
+`DATABASE_SSL_REJECT_UNAUTHORIZED`, which it sets: set one of them.
+
+When the certificate does not pass, OneUptime does not connect, and the app,
+the workers and the migrate Job log `TLS verification of PostgreSQL's
+certificate failed`, with what TLS verification found, such as `certificate
+signed by unknown issuer (UnknownIssuer)` or `certificate not valid for name
+... (NotValidForName)`.
+
+### The CA and client certificate from a Secret
+
+To keep the CA, and a client certificate and its key, out of your values, put
+them in a Secret of yours, such as one cert-manager makes, and name its keys:
+
+```yaml
+externalPostgres:
+  ssl:
+    enabled: true
+    existingSecret:
+      name: postgres-tls
+      caKey: ca.crt      # the default; empty: no CA from the Secret
+      certKey: tls.crt   # a client certificate, with keyKey
+      keyKey: tls.key
+```
+
+`externalClickhouse.tls.existingSecret` and `externalValkey.tls.existingSecret`
+read the same keys. Set the Secret, or `ca`, `cert` and `key`, not both: the
+chart refuses both.
+
+With PgBouncer in front of PostgreSQL (`pgbouncer.enabled`, or a `scale`
+profile that turns it on), OneUptime's pods reach PostgreSQL through it.
+PgBouncer checks the certificate as OneUptime does, with the same CA, and
+presents the same client certificate and key to a server that asks for one,
+such as Cloud SQL with trusted client certificates required, or
+`clientcert=verify-full` in `pg_hba.conf`. The migrate Job connects directly,
+with the same.
+
 ---
+
+## Growing a data volume
+
+Raise the size and run `helm upgrade`:
+
+| Volume | Setting |
+| --- | --- |
+| Built-in Postgres | `postgresql.primary.persistence.size` |
+| Built-in ClickHouse | `clickhouse.persistence.size` |
+| Built-in Valkey (with persistence on) | `valkey.master.persistence.size` |
+| CloudNativePG | `postgresOperator.cnpg.persistence.size` (the operator resizes its own volumes) |
+| Altinity ClickHouse | `clickhouseOperator.altinity.persistence.size` (likewise) |
+| ClickHouse Keeper (with the Altinity operator) | `clickhouseOperator.altinity.keeper.persistence.size` (each replica's) |
+| vLLM's model cache (with persistence on) | `vllm.persistence.size` (each replica's) |
+
+Kubernetes does not let a StatefulSet's volume template change once it exists,
+so for the built-in databases, ClickHouse Keeper and vLLM the chart keeps the
+template as it was, with the size and storage class its volumes were created
+with, and grows the existing claims in place, from a hook that runs before the
+upgrade applies anything (`templates/storage-grow.yaml`). The storage driver
+then grows the disk, online with most drivers. `kubectl get pvc` shows the new
+capacity once it is done. A change to `global.storageClass`, or to a volume's
+own storage class, leaves the claims that exist on the class they have.
+
+With Argo CD (`gitops: argocd`), raise the size in the application's values
+and sync. A hook that runs before the sync applies anything grows the claims
+the same way, then has the sync make the StatefulSet again with the new size
+in its template (`templates/storage-sync-job.yaml`, see
+[Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template)).
+
+- A claim grows only when its storage class allows it
+  (`kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion`).
+  When it does not, the hook fails, the upgrade stops before changing anything,
+  and its log says what to do instead.
+- A volume cannot shrink. A size below the current one is ignored, and the
+  install notes say so.
+- A `scale:` profile's sizes apply to new volumes only. A bigger disk costs
+  more and cannot be shrunk again, so turning on a profile does not grow an
+  existing one: the install notes name the setting that does.
+
+The CloudNativePG `Cluster` and the Altinity `ClickHouseInstallation` are kept
+when you `helm uninstall` or turn their operator off
+(`helm.sh/resource-policy: keep`), and the ClickHouse volumes are
+`reclaimPolicy: Retain`: delete them yourself once nothing needs them.
 
 ## More database docs
 

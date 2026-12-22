@@ -82,6 +82,7 @@ Kriterier afgør, hvornår certifikatet tæller som i orden, forringet eller fej
 | **Certifikatet er udløbet** | **Sand**, **Falsk** | Certifikatets udløbsdato er passeret. |
 | **Certifikatet er tilbagekaldt** | **Sand**, **Falsk** | Certifikatets udsteder har tilbagekaldt det. **Falsk**, når udstederen siger, at det ikke er tilbagekaldt, og når det ikke kunne kontrolleres. |
 | **Certifikatet er selvsigneret** | **Sand**, **Falsk** | Certifikatet, eller et i dets kæde, er selvsigneret. |
+| **Understøtter post-kvante nøgleudveksling** | **Sand**, **Falsk** | Endpointet forhandler en post-kvante hybrid TLS 1.3-nøgleudvekslingsgruppe (`X25519MLKEM768`, `SecP256r1MLKEM768` eller `SecP384r1MLKEM1024`). Uden match, når kontrollen ikke kunne køres. |
 | **Dage til udløb** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | Dage, indtil certifikatet udløber. |
 | **Timer til udløb** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | Timer, indtil certifikatet udløber. |
 

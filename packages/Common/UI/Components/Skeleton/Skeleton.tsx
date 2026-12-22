@@ -27,7 +27,14 @@ export interface ComponentProps {
 }
 
 /*
- * A single pulsing placeholder block. Purely decorative - the wrapper that
+ * Directional shimmer class defined in Styles/Theme.css: glides gently when
+ * prefers-reduced-motion: no-preference holds, and settles on a static neutral
+ * surface under reduced motion (both light and dark themes).
+ */
+export const SKELETON_SHIMMER_CLASS_NAME: string = "ou-skeleton-shimmer";
+
+/*
+ * A single shimmering placeholder block. Purely decorative - the wrapper that
  * composes skeletons into a loading state owns the role="status" / sr-only
  * announcement, so each block hides itself from the accessibility tree.
  */
@@ -43,7 +50,7 @@ const Skeleton: FunctionComponent<ComponentProps> = (
     <div
       data-testid={props.dataTestId || "skeleton"}
       aria-hidden={true}
-      className={`motion-safe:animate-pulse rounded bg-gray-200${
+      className={`${SKELETON_SHIMMER_CLASS_NAME} rounded bg-gray-200${
         props.className ? ` ${props.className}` : ""
       }${widthClass}`}
     ></div>

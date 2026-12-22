@@ -130,7 +130,7 @@ export function getDatabaseBreadcrumbs(path: string): Array<Link> | undefined {
       "Databases",
       "View Database",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.DATABASE_SERVER_VIEW_AI_AGENT, [
       "Project",

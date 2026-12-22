@@ -2,10 +2,17 @@ import AnalyticsBaseModel from "./AnalyticsBaseModel/AnalyticsBaseModel";
 import Route from "../../Types/API/Route";
 import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
+import {
+  CREATED_AT_INDEX_MAX_VALUES,
+  CREATED_AT_INDEX_NAME,
+  arrivalSecondsSkipIndex,
+} from "../../Types/AnalyticsDatabase/ArrivalIndex";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { mapKeysDefaultExpression } from "../../Types/AnalyticsDatabase/MapKeysColumn";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import { JSONObject } from "../../Types/JSON";
@@ -167,26 +174,20 @@ function arrayTextColumn(
 }
 
 /*
- * The index on createdAt, when each row arrived. Scheduled detection rules
- * judge the events that arrived since their last run, whenever they
- * happened (#10337), and the table is sorted by when events happened: the
- * index lets that read skip every granule that holds no row that arrived
- * in the run, so it reads the granules the run's events are in - about
- * what an on-time read of the same minutes would, and one more for each
- * late event - not the whole day late events may come from.
- *
- * A set of each granule's arrival seconds, not their minimum and maximum:
- * a granule's few events that arrived hours late stretch its range over
- * every run in between, and a minmax index read every granule of the
- * hours a source's lateness spans (measured on ClickHouse 26.7 at 15,000
- * events a minute with a long tail of late ones: 645 granules a run with
- * minmax, 77 with this). Up to SECURITY_EVENT_CREATED_AT_INDEX_MAX_VALUES
- * values a granule, 16 KB at most; a granule that arrived over more
- * seconds than that - a project of fewer than about 150 events a minute,
- * whose whole day is a couple of dozen granules - keeps none, and is read.
+ * The index on createdAt, when each row arrived (ArrivalIndex). Scheduled
+ * detection rules judge the events that arrived since their last run,
+ * whenever they happened (#10337), and the table is sorted by when events
+ * happened: the index lets that read skip every granule that holds no row
+ * that arrived in the run, so it reads the granules the run's events are
+ * in - about what an on-time read of the same minutes would, and one more
+ * for each late event - not the whole day late events may come from. A
+ * project of fewer than about 150 events a minute, whose whole day is a
+ * couple of dozen granules, keeps no set for a granule, and is read.
  */
-export const SECURITY_EVENT_CREATED_AT_INDEX_NAME: string = "idx_created_at";
-export const SECURITY_EVENT_CREATED_AT_INDEX_MAX_VALUES: number = 4096;
+export const SECURITY_EVENT_CREATED_AT_INDEX_NAME: string =
+  CREATED_AT_INDEX_NAME;
+export const SECURITY_EVENT_CREATED_AT_INDEX_MAX_VALUES: number =
+  CREATED_AT_INDEX_MAX_VALUES;
 
 /*
  * Not @OperationalResource, which Log and Span both are.
@@ -554,6 +555,7 @@ export default class SecurityEvent extends AnalyticsBaseModel {
       description: "Attribute keys extracted from attributes",
       required: true,
       defaultValue: [],
+      defaultExpression: mapKeysDefaultExpression("attributes"),
       type: TableColumnType.ArrayText,
       skipIndex: {
         name: "idx_attribute_keys",
@@ -669,16 +671,21 @@ export default class SecurityEvent extends AnalyticsBaseModel {
        * noisy security source still spreads evenly across shards.
        */
       shardingKey: "cityHash64(projectId, primaryEntityId, time)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts, as on Log: security event retention is set
+       * per source service, and one day holds every project's events. With
+       * the setting the longest-lived row of a part kept the rest of the
+       * day on disk as long (#12219).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      /*
+       * Rows expire one at a time, rounded up to the midnight after their
+       * retentionDate and lined up with their partition's day. See
+       * RetentionTtl.
+       */
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
       defaultSortColumn: "time",
-      createdAtSkipIndex: {
-        name: SECURITY_EVENT_CREATED_AT_INDEX_NAME,
-        type: SkipIndexType.Set,
-        params: [SECURITY_EVENT_CREATED_AT_INDEX_MAX_VALUES],
-        granularity: 1,
-      },
+      createdAtSkipIndex: arrivalSecondsSkipIndex(),
     });
   }
 

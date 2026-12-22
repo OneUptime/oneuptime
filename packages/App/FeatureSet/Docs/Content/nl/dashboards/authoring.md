@@ -37,7 +37,7 @@ De sjablonen, per categorie waaronder de kiezer ze toont:
 
 | Categorie | Sjablonen |
 | --- | --- |
-| Bewaking en APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Bewaking en APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incidentrespons | Incident Dashboard, Alert Dashboard |
 | Infrastructuur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ Klik erop. De widget komt op de eerste vrije plek in het raster waar hij past, e
 
 ### Stel in wat hij toont
 
-Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Klaar**.
+Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Toepassen** om je wijzigingen te behouden of op **Annuleren** om bewerkingen aan die widget te negeren.
 
 ### Zet hem op zijn plek
 
@@ -108,7 +108,7 @@ In leesmodus bepaalt de tijdsbereikkiezer van de werkbalk het venster dat elke g
 
 Lijsten met incidenten, waarschuwingen, monitors en resources tonen hun huidige toestand, wat het tijdsbereik ook is.
 
-Naast het tijdsbereik leest het menu voor automatisch vernieuwen elke widget opnieuw elke 5 seconden, 10 seconden, 30 seconden, 1 minuut, 5 minuten of 15 minuten, met een aftelling tot de volgende vernieuwing. Laat het uit staan terwijl je onderzoek doet, zodat het beeld stil blijft staan. Het dashboard opent met zijn standaard automatisch vernieuwen: uit, tenzij iemand die het bewerkt iets anders instelt.
+Naast het tijdsbereik leest het menu voor automatisch vernieuwen elke widget opnieuw elke 5 seconden, 10 seconden, 30 seconden, 1 minuut, 5 minuten of 15 minuten, met een aftelling tot de volgende vernieuwing. Een widget die buiten beeld is gescrold, wordt opnieuw gelezen zodra je ernaar terugscrolt. Zijn de leesacties van de vorige vernieuwing nog niet allemaal terug als de volgende aan de beurt is, zoals wanneer de server traag is, dan slaat het dashboard die vernieuwing over in plaats van alles twee keer op te vragen. Laat het uit staan terwijl je onderzoek doet, zodat het beeld stil blijft staan. Het dashboard opent met zijn standaard automatisch vernieuwen: uit, tenzij iemand die het bewerkt iets anders instelt.
 
 De tijdsbereikkiezer, de variabelen en automatisch vernieuwen verschijnen zodra het dashboard een widget heeft.
 

@@ -700,10 +700,10 @@ export function getOpenStackExporterRequestsPerMinute(
  */
 
 /*
- * What TelemetryUsageBillingService bills a metric row as when ClickHouse has no size for it
- * (AVERAGE_METRIC_ROW_SIZE_IN_BYTES, whose default this is). The bill itself reads byteSize(*)
- * of the real rows, so this is an estimate: a series with many labels, such as an instance's,
- * costs more than this, and one with none costs less.
+ * What a metric row is estimated at here (the default of AVERAGE_METRIC_ROW_SIZE_IN_BYTES, which
+ * nothing reads any more). The bill itself is metered from ClickHouse's own size of each data
+ * point, so this is an estimate: a series with many labels, such as an instance's, costs more
+ * than this, and one with none costs less.
  */
 export const OPENSTACK_AVERAGE_METRIC_ROW_SIZE_IN_BYTES: number = 1024;
 

@@ -36,6 +36,8 @@ import {
 } from "../../Components/Infrastructure/FirstRecordWatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import AddResourceModal from "../../Components/ResourceOnboarding/AddResourceModal";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import KUBERNETES_CLUSTER_ONBOARDING from "../../Components/Kubernetes/KubernetesClusterOnboarding";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import KUBERNETES_CLUSTER_SHOWCASE from "../../Components/Kubernetes/KubernetesClusterShowcase";
@@ -132,6 +134,14 @@ const KubernetesClusters: FunctionComponent<
    */
   return (
     <Fragment>
+      {(firstRecordWatch.count ?? 0) > 0 ? (
+        <FleetBaselineAlertsBanner
+          resourceType={MonitorRecommendationResourceType.Kubernetes}
+          refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+        />
+      ) : (
+        <></>
+      )}
       <ModelTable<KubernetesCluster>
         modelType={KubernetesCluster}
         // Archive in each row's ⋯ menu, as in Bulk Actions.

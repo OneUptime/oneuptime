@@ -3,9 +3,13 @@ import {
   StatusPageLanguage,
   SUPPORTED_STATUS_PAGE_LANGUAGES,
 } from "Common/Types/StatusPage/StatusPageLanguage";
-import Icon from "Common/UI/Components/Icon/Icon";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
+import {
+  changeVisitorLanguage,
+  getCurrentVisitorLanguage,
+  onVisitorLanguageChanged,
+} from "Common/UI/Utils/VisitorLanguage";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -34,7 +38,7 @@ export const getLanguageChoiceTestId: (code: string) => string = (
 const LanguageSwitcher: FunctionComponent = (): ReactElement => {
   const { i18n } = useTranslation();
   const [currentLanguage, setCurrentLanguage] = useState<string>(
-    i18n.resolvedLanguage || i18n.language || "en",
+    i18n?.resolvedLanguage || i18n?.language || getCurrentVisitorLanguage(),
   );
 
   useEffect(() => {
@@ -44,11 +48,15 @@ const LanguageSwitcher: FunctionComponent = (): ReactElement => {
       setCurrentLanguage(lng);
     };
 
-    i18n.on?.("languageChanged", handleLanguageChanged);
+    if (typeof i18n?.on === "function") {
+      i18n.on("languageChanged", handleLanguageChanged);
 
-    return () => {
-      i18n.off?.("languageChanged", handleLanguageChanged);
-    };
+      return (): void => {
+        i18n.off?.("languageChanged", handleLanguageChanged);
+      };
+    }
+
+    return onVisitorLanguageChanged(handleLanguageChanged);
   }, [i18n]);
 
   const selectLanguage: (code: string) => void = (code: string): void => {
@@ -60,8 +68,10 @@ const LanguageSwitcher: FunctionComponent = (): ReactElement => {
 
     setCurrentLanguage(code);
 
-    if (typeof i18n.changeLanguage === "function") {
+    if (typeof i18n?.changeLanguage === "function") {
       void i18n.changeLanguage(code);
+    } else {
+      void changeVisitorLanguage(code);
     }
   };
 
@@ -85,17 +95,9 @@ const LanguageSwitcher: FunctionComponent = (): ReactElement => {
                 key={language.code}
                 text={language.nativeName}
                 isUserContent={true}
+                icon={isInUse ? IconProp.Check : undefined}
+                isIconSpaceReserved={true}
                 isChecked={isInUse}
-                rightElement={
-                  isInUse ? (
-                    <span className="ml-3 flex">
-                      <Icon
-                        icon={IconProp.Check}
-                        className="h-4 w-4 text-indigo-600"
-                      />
-                    </span>
-                  ) : undefined
-                }
                 dataTestId={getLanguageChoiceTestId(language.code)}
                 onClick={() => {
                   selectLanguage(language.code);

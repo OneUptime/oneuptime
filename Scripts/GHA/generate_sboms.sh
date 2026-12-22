@@ -100,28 +100,28 @@ if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 # Keep in sync with the *-docker-image-build jobs in release.yml. The drift
-# check below fails the build if they diverge, so adding a 15th image without
+# check below fails the build if they diverge, so adding an image without
 # adding it here is caught in CI rather than silently shipping an SBOM set that
 # is missing an image.
 IMAGES=(
+	agent
 	runner
 	app
+	browser-runner
 	docker-agent
 	e2e
-	kubernetes-ai-agent
-	kubernetes-cost-agent
-	kubernetes-log-tailer
 	nginx
 	podman-agent
 	probe
 	resource-ai-agent
+	sip-voice-gateway
 	test
 	test-server
 )
 
 # Images release.yml builds that this script deliberately does not scan. The
 # drift check below requires every built image to appear in exactly one of the
-# two lists, so a fifteenth image still cannot silently skip SBOM coverage — it
+# two lists, so another image still cannot silently skip SBOM coverage — it
 # has to be named here, on purpose.
 #
 # home is the marketing site and documentation hub for oneuptime.com, and it is
@@ -264,7 +264,7 @@ scan_image() {
 # image and scan it out of the local daemon instead.
 #
 # The image is removed immediately afterwards. home is ~8GB and this loop makes
-# 28 scans, so anything left behind would fill the runner.
+# 30 scans, so anything left behind would fill the runner.
 scan_image_via_docker() {
 	local ref="$1"
 	local platform="$2"
@@ -300,15 +300,18 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 # Serialize docker-pull fallbacks so concurrent workers never race on pulling/
 # removing the same image tag or fill the runner disk with multiple images.
+# noclobber makes the redirection create the lock file exclusively (O_EXCL),
+# so one worker holds it at a time. Not mkdir: uutils' mkdir, Ubuntu 26.04's
+# and so the runners', says it made a directory another worker made first.
 acquire_docker_lock() {
-	local lock_dir="${WORK_DIR}/docker.lock"
-	while ! mkdir "$lock_dir" 2>/dev/null; do
+	local lock="${WORK_DIR}/docker.lock"
+	while ! (set -o noclobber; : >"$lock") 2>/dev/null; do
 		sleep 0.05
 	done
 }
 
 release_docker_lock() {
-	rmdir "${WORK_DIR}/docker.lock" 2>/dev/null || true
+	rm -f "${WORK_DIR}/docker.lock"
 }
 
 TASK_REFS=()
@@ -350,7 +353,7 @@ scan_one() {
 	{
 		echo "📦 Scanning ${ref} (${platform})"
 
-		# Retried rather than run once: this loop makes 28 reads of every layer
+		# Retried rather than run once: this loop makes 30 reads of every layer
 		# of every image, which is enough to trip GHCR's rate limiter. See
 		# Scripts/GHA/retry.sh — the retry is conditional, so a tag that
 		# genuinely is not there still fails on the first attempt.

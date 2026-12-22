@@ -311,10 +311,7 @@ describe("password fields across the frontends", () => {
         "new-password",
         "current-password",
       ],
-      // A dashboard's private users (#10250): the same two, on its own pages.
-      "App/FeatureSet/PublicDashboard/src/Pages/SignIn/ResetPassword.tsx": [
-        "new-password",
-      ],
+      // A dashboard's private users (#10250): sign-in here, reset password through getNewPasswordFields below.
       "App/FeatureSet/PublicDashboard/src/Pages/SignIn/SignIn.tsx": [
         "current-password",
       ],
@@ -361,6 +358,7 @@ describe("password fields across the frontends", () => {
     for (const ownPasswordPage of [
       "Accounts/src/Pages/Register.tsx",
       "Accounts/src/Pages/ResetPassword.tsx",
+      "PublicDashboard/src/Pages/SignIn/ResetPassword.tsx",
       "StatusPage/src/Pages/Accounts/ResetPassword.tsx",
       "Dashboard/src/Pages/Global/UserProfile/Password.tsx",
     ]) {

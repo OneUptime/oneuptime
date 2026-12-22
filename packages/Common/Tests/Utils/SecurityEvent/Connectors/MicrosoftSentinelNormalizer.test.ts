@@ -419,11 +419,20 @@ describe("MicrosoftSentinelNormalizer", () => {
         MicrosoftSentinelNormalizer.normalize(richIncident());
       expect(created.time.toISOString()).toBe("2026-09-12T13:15:30.123Z");
 
+      expect(created).not.toHaveProperty("storedTimeRange");
+
       const modifiedOnly: JSONObject = richIncident();
       delete (modifiedOnly["properties"] as JSONObject)["createdTimeUtc"];
       expect(
         MicrosoftSentinelNormalizer.normalize(modifiedOnly).time.toISOString(),
       ).toBe("2026-09-12T14:00:00.000Z");
+      /*
+       * lastModifiedTimeUtc moves each time the incident changes: a copy
+       * stored before can have any time (#12238).
+       */
+      expect(
+        MicrosoftSentinelNormalizer.normalize(modifiedOnly).storedTimeRange,
+      ).toBeNull();
 
       const timeless: JSONObject = richIncident();
       delete (timeless["properties"] as JSONObject)["createdTimeUtc"];
@@ -433,6 +442,7 @@ describe("MicrosoftSentinelNormalizer", () => {
         MicrosoftSentinelNormalizer.normalize(timeless);
       expect(event.time.getTime()).toBeGreaterThanOrEqual(before);
       expect(event.time.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(event.storedTimeRange).toBeNull();
     });
 
     test("builds a message from the title, then the description, then the incident number", () => {

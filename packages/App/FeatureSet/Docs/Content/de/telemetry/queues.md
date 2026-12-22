@@ -90,7 +90,7 @@ Jedes Messaging-Attribut in OpenTelemetry ist noch als in Entwicklung markiert, 
 - **Das Ziel**: der erste der Schlüssel `messaging.destination.template`, `messaging.destination.name`, `messaging.source.template`, `messaging.source.name`, `messaging.destination` und `message_bus.destination`, den der Span trägt. Ein Span ohne jeden davon greift auf die eigenen Schlüssel seines Systems zurück: die SQS-Warteschlangen-URL (`aws.sqs.queue.url`, `aws.queue_url` oder eine Warteschlangen-URL in `messaging.url`, `server.address` oder `net.peer.name`), den SNS-Topic-ARN (`aws.sns.topic.arn`) und bei RabbitMQ den Routing Key (`messaging.rabbitmq.destination.routing_key` oder `messaging.rabbitmq.routing_key`), der der Name der Warteschlange ist, wenn eine Nachricht über den Default Exchange läuft.
 - **Die Richtung**: zuerst `messaging.operation.type`, dann die Span-Art – PRODUCER veröffentlicht, CONSUMER konsumiert –, dann das ältere `messaging.operation`, dann `messaging.operation.name` und bei SQS und SNS die AWS-SDK-Operation in `rpc.method` (`SendMessage`, `ReceiveMessage`, …). Die Art hat Vorrang vor den älteren Schlüsseln, weil manche Instrumentierungen sie falsch befüllt haben: confluent-kafka für Python schrieb `receive` in seine Producer-Spans.
 
-Eine Warteschlange wird aus Traces **angelegt**, sobald ihre Spans im 15-Minuten-Fenster, das ein Durchlauf betrachtet, mindestens 3 zählen (`MESSAGE_QUEUE_MIN_SPANS`), damit ein einmaliges Skript keine anlegt, und nur solange das Projekt unter seinem [Budget für automatisches Anlegen](#das-budget-für-automatisches-anlegen) liegt. Spans, die keine Warteschlange anlegen, zählen trotzdem für eine bestehende.
+Eine Warteschlange wird aus Traces **angelegt**, sobald ihre Spans im 15-Minuten-Fenster, das ein Durchlauf betrachtet, mindestens 3 zählen, damit ein einmaliges Skript keine anlegt, und nur solange das Projekt unter seinem [Budget für automatisches Anlegen](#das-budget-für-automatisches-anlegen) liegt. Spans, die keine Warteschlange anlegen, zählen trotzdem für eine bestehende.
 
 Jeder Messaging-Span wird beim Ingest außerdem mit seiner Warteschlange markiert, sodass der Tab **Traces** der Warteschlange jeden Span zeigt, der sie nennt – auch Spans, die gesendet wurden, bevor die Warteschlange angelegt wurde.
 
@@ -156,7 +156,7 @@ OneUptime entscheidet im Zweifel gegen eine Warteschlange: Ein Name, der pro Anf
 
 ### Das Budget für automatisches Anlegen
 
-Traces und Broker-Metriken legen nur dann selbstständig Warteschlangen an, solange das Projekt weniger als 500 aktive, nicht archivierte erkannte Warteschlangen hat (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, siehe [Abstimmung für Self-Hosting](#abstimmung-für-self-hosting)). Von Hand angelegte Warteschlangen zählen nie und werden nie blockiert; archivierte Warteschlangen zählen nicht, daher gibt die [automatische Archivierung](#lebenszyklus-und-archivierung) Budget frei; und bereits vorhandene Warteschlangen werden weiter zugeordnet und aktualisiert.
+Traces und Broker-Metriken legen nur dann selbstständig Warteschlangen an, solange das Projekt weniger als 500 aktive, nicht archivierte erkannte Warteschlangen hat. Von Hand angelegte Warteschlangen zählen nie und werden nie blockiert; archivierte Warteschlangen zählen nicht, daher gibt die [automatische Archivierung](#lebenszyklus-und-archivierung) Budget frei; und bereits vorhandene Warteschlangen werden weiter zugeordnet und aktualisiert.
 
 ### Lebenszyklus und Archivierung
 
@@ -1047,8 +1047,6 @@ Self-Hosting-Installationen können die Erkennung mit diesen Umgebungsvariablen 
 
 | Variable | Standard | Was sie steuert |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | Spans, die ein Ziel innerhalb des 15-Minuten-Fensters braucht, das jeder 10-Minuten-Durchlauf betrachtet, bevor Traces dafür eine Warteschlange anlegen |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | Aktive, nicht archivierte erkannte Warteschlangen, die ein Projekt haben kann, bevor Traces und Broker-Metriken keine neuen mehr anlegen. Von Hand angelegte Warteschlangen sind ausgenommen; `0` schaltet das automatische Anlegen aus |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | Tage ohne Sichtung, bevor eine unberührte erkannte Warteschlange archiviert wird (mindestens 1) |
 
 ## Fehlerbehebung

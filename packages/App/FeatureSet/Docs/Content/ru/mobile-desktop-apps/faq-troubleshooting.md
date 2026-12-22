@@ -20,7 +20,7 @@ iPhone и iPad с iOS или iPadOS 16.4 или новее, а также тел
 :::
 
 :::details Работает ли оно с OneUptime на своём сервере?
-Да. Введите `https://`-адрес вашего OneUptime при запуске приложения или нажмите **Change Server** на экране входа. По умолчанию ваш сервер отправляет вызовы на телефоны через push-ретранслятор OneUptime, поэтому ему не нужна учётная запись Apple, Google или Expo: см. [Push-уведомления](/docs/self-hosted/push-notifications).
+Да. На экране входа нажмите **Using self-hosted? Change server** и введите `https://`-адрес вашего OneUptime. По умолчанию ваш сервер отправляет вызовы на телефоны через push-ретранслятор OneUptime, поэтому ему не нужна учётная запись Apple, Google или Expo: см. [Push-уведомления](/docs/self-hosted/push-notifications).
 :::
 
 :::details Можно ли пользоваться им в нескольких проектах?

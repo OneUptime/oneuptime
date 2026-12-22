@@ -8,6 +8,8 @@ import React, {
   useState,
 } from "react";
 import Card from "Common/UI/Components/Card/Card";
+import Icon from "Common/UI/Components/Icon/Icon";
+import IconProp from "Common/Types/Icon/IconProp";
 import SeriesLabelsViewer from "Common/UI/Components/Monitor/SeriesLabelsViewer";
 import SeriesDebugCommandsViewer from "Common/UI/Components/Monitor/SeriesDebugCommandsViewer";
 import SeriesDebugHints from "Common/Types/Monitor/SeriesContext/SeriesDebugHints";
@@ -33,6 +35,11 @@ export interface ComponentProps {
    * the card reads them itself.
    */
   seriesLabels?: JSONObject | null | undefined;
+  /*
+   * Embedded inside the unified Affected Resources card: renders series labels
+   * and debug commands as clean inline sections with no nested <Card>.
+   */
+  hideCard?: boolean | undefined;
 }
 
 type NormalizeLabelsFunction = (
@@ -169,6 +176,9 @@ const IncidentAffectedResources: FunctionComponent<ComponentProps> = (
     });
   }, [incidentIdString, hasSeriesLabels]);
 
+  const [isDebugCommandsOpen, setIsDebugCommandsOpen] =
+    useState<boolean>(false);
+
   if (!seriesLabels) {
     return <Fragment />;
   }
@@ -182,6 +192,66 @@ const IncidentAffectedResources: FunctionComponent<ComponentProps> = (
       seriesLabels: seriesLabels,
       metricNames: metricNames,
     }).length > 0;
+
+  if (props.hideCard) {
+    return (
+      <div
+        className="mt-3 space-y-3 border-t border-gray-100 pt-3"
+        data-testid="embedded-series-affected-resource"
+      >
+        <div>
+          <div className="mb-1.5 text-xs font-medium text-gray-600">
+            {translator.translateText("Triggered series resource")}
+          </div>
+          {hasDisplayLabels ? (
+            <SeriesLabelsViewer seriesLabels={seriesLabels} />
+          ) : (
+            <div className="text-sm text-gray-500">
+              {translator.translateText("No resource labels on this incident.")}
+            </div>
+          )}
+        </div>
+        {hasDebugCommands ? (
+          <div className="border-t border-gray-100 pt-2.5">
+            <button
+              type="button"
+              data-testid="embedded-debug-commands-toggle"
+              aria-expanded={isDebugCommandsOpen}
+              onClick={() => {
+                setIsDebugCommandsOpen((open: boolean): boolean => {
+                  return !open;
+                });
+              }}
+              className="flex w-full items-center justify-between rounded-md py-1 text-left text-xs font-medium text-gray-700 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <span>{translator.translateText("Debug commands")}</span>
+              <Icon
+                icon={
+                  isDebugCommandsOpen
+                    ? IconProp.ChevronUp
+                    : IconProp.ChevronDown
+                }
+                className="h-4 w-4 shrink-0 text-gray-500"
+              />
+            </button>
+            {isDebugCommandsOpen ? (
+              <div className="mt-2">
+                <SeriesDebugCommandsViewer
+                  monitorType={monitorType}
+                  seriesLabels={seriesLabels}
+                  metricNames={metricNames}
+                />
+              </div>
+            ) : (
+              <Fragment />
+            )}
+          </div>
+        ) : (
+          <Fragment />
+        )}
+      </div>
+    );
+  }
 
   return (
     <Fragment>

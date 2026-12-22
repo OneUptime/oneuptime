@@ -1,0 +1,1151 @@
+{
+ "kinds": [
+  {
+   "provider": "aws",
+   "kind": "ecs-service",
+   "displayName": "ECS service"
+  },
+  {
+   "provider": "aws",
+   "kind": "ec2-instance",
+   "displayName": "EC2 instance"
+  },
+  {
+   "provider": "aws",
+   "kind": "rds-instance",
+   "displayName": "RDS instance"
+  },
+  {
+   "provider": "aws",
+   "kind": "rds-cluster",
+   "displayName": "Aurora cluster"
+  },
+  {
+   "provider": "aws",
+   "kind": "autoscaling-group",
+   "displayName": "Auto Scaling group"
+  },
+  {
+   "provider": "aws",
+   "kind": "lambda-function",
+   "displayName": "Lambda function"
+  },
+  {
+   "provider": "aws",
+   "kind": "lambda-alias",
+   "displayName": "Lambda alias"
+  },
+  {
+   "provider": "aws",
+   "kind": "sqs-queue",
+   "displayName": "SQS queue"
+  },
+  {
+   "provider": "aws",
+   "kind": "elb-target-group",
+   "displayName": "target group"
+  },
+  {
+   "provider": "aws",
+   "kind": "elb-load-balancer",
+   "displayName": "load balancer"
+  },
+  {
+   "provider": "aws",
+   "kind": "apprunner-service",
+   "displayName": "App Runner service"
+  },
+  {
+   "provider": "aws",
+   "kind": "beanstalk-environment",
+   "displayName": "Elastic Beanstalk environment"
+  },
+  {
+   "provider": "azure",
+   "kind": "app-service",
+   "displayName": "App Service or Function App"
+  },
+  {
+   "provider": "azure",
+   "kind": "app-service-plan",
+   "displayName": "App Service plan"
+  },
+  {
+   "provider": "azure",
+   "kind": "container-app",
+   "displayName": "Container App"
+  },
+  {
+   "provider": "azure",
+   "kind": "container-group",
+   "displayName": "container group"
+  },
+  {
+   "provider": "azure",
+   "kind": "virtual-machine",
+   "displayName": "virtual machine"
+  },
+  {
+   "provider": "azure",
+   "kind": "vm-scale-set",
+   "displayName": "VM scale set"
+  },
+  {
+   "provider": "azure",
+   "kind": "postgresql-flexible-server",
+   "displayName": "PostgreSQL flexible server"
+  },
+  {
+   "provider": "azure",
+   "kind": "mysql-flexible-server",
+   "displayName": "MySQL flexible server"
+  },
+  {
+   "provider": "azure",
+   "kind": "sql-failover-group",
+   "displayName": "SQL failover group"
+  },
+  {
+   "provider": "gcp",
+   "kind": "compute-instance",
+   "displayName": "Compute Engine VM"
+  },
+  {
+   "provider": "gcp",
+   "kind": "cloud-run-service",
+   "displayName": "Cloud Run service"
+  },
+  {
+   "provider": "gcp",
+   "kind": "managed-instance-group",
+   "displayName": "managed instance group"
+  },
+  {
+   "provider": "gcp",
+   "kind": "cloud-sql-instance",
+   "displayName": "Cloud SQL instance"
+  },
+  {
+   "provider": "gcp",
+   "kind": "app-engine-service",
+   "displayName": "App Engine service"
+  }
+ ],
+ "operations": [
+  {
+   "name": "describe",
+   "aliases": [],
+   "summary": "shows the resource's live settings and status",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "ecs-service",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "ECS DescribeServices"
+    },
+    {
+     "provider": "aws",
+     "kind": "ec2-instance",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "EC2 DescribeInstances and DescribeInstanceStatus"
+    },
+    {
+     "provider": "aws",
+     "kind": "rds-instance",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "RDS DescribeDBInstances"
+    },
+    {
+     "provider": "aws",
+     "kind": "rds-cluster",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "RDS DescribeDBClusters"
+    },
+    {
+     "provider": "aws",
+     "kind": "autoscaling-group",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Auto Scaling DescribeAutoScalingGroups"
+    },
+    {
+     "provider": "aws",
+     "kind": "lambda-function",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Lambda GetFunctionConfiguration and GetFunctionConcurrency"
+    },
+    {
+     "provider": "aws",
+     "kind": "lambda-alias",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Lambda GetAlias, and its function's GetFunctionConfiguration and GetFunctionConcurrency"
+    },
+    {
+     "provider": "aws",
+     "kind": "sqs-queue",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "SQS GetQueueAttributes"
+    },
+    {
+     "provider": "aws",
+     "kind": "elb-target-group",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Elastic Load Balancing DescribeTargetGroups"
+    },
+    {
+     "provider": "aws",
+     "kind": "elb-load-balancer",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Elastic Load Balancing DescribeLoadBalancers"
+    },
+    {
+     "provider": "aws",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "OneUptime's stored copy from the account's last read, marked NOT LIVE: AWS has no one call for every kind"
+    },
+    {
+     "provider": "azure",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Azure Resource Manager GET of the resource (with its instance view for a VM), or Resource Graph for a kind without one"
+    },
+    {
+     "provider": "gcp",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Cloud Asset Inventory's current record of the resource"
+    }
+   ],
+   "flags": []
+  },
+  {
+   "name": "recent-events",
+   "aliases": [
+    "events"
+   ],
+   "summary": "lists what the platform did to the resource lately: deployments and service events, RDS events, scaling activities, resource health and activity log entries",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "ECS DescribeServices events, RDS DescribeEvents, Auto Scaling DescribeScalingActivities, or CloudTrail LookupEvents for anything else"
+    },
+    {
+     "provider": "azure",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Azure Resource Health availability and the Activity Log of the resource"
+    },
+    {
+     "provider": "gcp",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "the resource's Admin Activity audit log entries"
+    }
+   ],
+   "flags": [
+    {
+     "name": "hours",
+     "kind": "Integer",
+     "valueLabel": "N",
+     "description": "the last N hours (1-72, default 6)",
+     "minimum": 1,
+     "maximum": 72,
+     "required": false
+    },
+    {
+     "name": "limit",
+     "kind": "Integer",
+     "valueLabel": "N",
+     "description": "at most N rows (1-200, default 50)",
+     "minimum": 1,
+     "maximum": 200,
+     "required": false
+    }
+   ]
+  },
+  {
+   "name": "target-health",
+   "aliases": [],
+   "summary": "shows which backends a load balancer counts as healthy, and why the others are not",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "elb-target-group",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Elastic Load Balancing DescribeTargetHealth of the target group"
+    },
+    {
+     "provider": "aws",
+     "kind": "elb-load-balancer",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Elastic Load Balancing DescribeTargetGroups and DescribeTargetHealth of each of its target groups"
+    }
+   ],
+   "flags": []
+  },
+  {
+   "name": "quota-usage",
+   "aliases": [
+    "quotas"
+   ],
+   "summary": "shows the account's usage against its limits for the resource's service, in the resource's Region",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Service Quotas ListServiceQuotas for the resource's service, with each quota's usage metric from CloudWatch"
+    },
+    {
+     "provider": "azure",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "the Compute usages of the resource's location"
+    },
+    {
+     "provider": "gcp",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Cloud Monitoring's quota usage and limit series for the resource's region"
+    }
+   ],
+   "flags": [
+    {
+     "name": "limit",
+     "kind": "Integer",
+     "valueLabel": "N",
+     "description": "at most N rows (1-200, default 50)",
+     "minimum": 1,
+     "maximum": 200,
+     "required": false
+    }
+   ]
+  },
+  {
+   "name": "read-logs",
+   "aliases": [
+    "logs"
+   ],
+   "summary": "shows the resource's recent log lines, newest first, optionally only those containing --filter; off until someone lets AI read the account's logs",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "lambda-function",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "CloudWatch Logs FilterLogEvents on the function's log group"
+    },
+    {
+     "provider": "aws",
+     "kind": "lambda-alias",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "CloudWatch Logs FilterLogEvents on its function's log group"
+    },
+    {
+     "provider": "aws",
+     "kind": "ecs-service",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "CloudWatch Logs FilterLogEvents on the log groups its task definition names"
+    },
+    {
+     "provider": "aws",
+     "kind": "rds-instance",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "CloudWatch Logs FilterLogEvents on the instance's exported log groups"
+    },
+    {
+     "provider": "aws",
+     "kind": "rds-cluster",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "CloudWatch Logs FilterLogEvents on the cluster's exported log groups"
+    },
+    {
+     "provider": "aws",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "CloudWatch Logs FilterLogEvents on a log group named by its ARN"
+    },
+    {
+     "provider": "azure",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "a resource-centric Log Analytics query of the resource's logs"
+    },
+    {
+     "provider": "gcp",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Cloud Logging entries.list for the resource"
+    }
+   ],
+   "flags": [
+    {
+     "name": "filter",
+     "kind": "SearchText",
+     "valueLabel": "TEXT",
+     "description": "only lines containing TEXT (1-128 letters, digits, spaces and . _ : / @ = , + # ( ) -)",
+     "required": false
+    },
+    {
+     "name": "minutes",
+     "kind": "Integer",
+     "valueLabel": "N",
+     "description": "the last N minutes (1-1440, default 60)",
+     "minimum": 1,
+     "maximum": 1440,
+     "required": false
+    },
+    {
+     "name": "limit",
+     "kind": "Integer",
+     "valueLabel": "N",
+     "description": "at most N rows (1-200, default 50)",
+     "minimum": 1,
+     "maximum": 200,
+     "required": false
+    }
+   ]
+  },
+  {
+   "name": "whoami",
+   "aliases": [],
+   "summary": "shows the account the Cloud AI agent acts in, the operations its role allows and whether it may change anything",
+   "takesResource": false,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "STS GetCallerIdentity"
+    },
+    {
+     "provider": "azure",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "Azure Resource Manager GET of the subscription"
+    },
+    {
+     "provider": "gcp",
+     "kind": "*",
+     "tier": "Read",
+     "requiresHuman": false,
+     "apiCall": "the metadata server's project and service account"
+    }
+   ],
+   "flags": []
+  },
+  {
+   "name": "restart-service",
+   "aliases": [],
+   "summary": "restarts the service on the version it runs now: a new ECS deployment (a rolling replacement), an App Runner redeploy while it deploys its source's every new version on its own, an Elastic Beanstalk environment's app servers, an App Service, Function App or Container App revision restart, or a container group's containers",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "ecs-service",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "ecs:UpdateService with forceNewDeployment"
+    },
+    {
+     "provider": "aws",
+     "kind": "apprunner-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "apprunner:StartDeployment (a redeploy of the version it runs, automatic deployments on)"
+    },
+    {
+     "provider": "aws",
+     "kind": "beanstalk-environment",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "elasticbeanstalk:RestartAppServer (every instance's app server, on the version it runs)"
+    },
+    {
+     "provider": "azure",
+     "kind": "app-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.Web/sites restart"
+    },
+    {
+     "provider": "azure",
+     "kind": "container-app",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.App/containerApps revision restart of its latest ready revision"
+    },
+    {
+     "provider": "azure",
+     "kind": "container-group",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.ContainerInstance/containerGroups restart (its containers, in place)"
+    }
+   ],
+   "flags": []
+  },
+  {
+   "name": "start-instance",
+   "aliases": [],
+   "summary": "starts a stopped instance, virtual machine or container group",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "ec2-instance",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "ec2:StartInstances"
+    },
+    {
+     "provider": "aws",
+     "kind": "rds-instance",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "rds:StartDBInstance"
+    },
+    {
+     "provider": "azure",
+     "kind": "virtual-machine",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.Compute/virtualMachines start"
+    },
+    {
+     "provider": "azure",
+     "kind": "container-group",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.ContainerInstance/containerGroups start"
+    },
+    {
+     "provider": "gcp",
+     "kind": "compute-instance",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "compute.instances.start"
+    }
+   ],
+   "flags": []
+  },
+  {
+   "name": "scale-out",
+   "aliases": [],
+   "summary": "raises a service's or group's desired count, within its limits: an ECS service's desired count, an Auto Scaling group's desired capacity, an App Service plan's or VM scale set's instance count, a Cloud Run service's minimum instances, a managed instance group's size or the instances of an App Engine service's manually scaled version",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "ecs-service",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "ecs:UpdateService with desiredCount"
+    },
+    {
+     "provider": "aws",
+     "kind": "autoscaling-group",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "autoscaling:SetDesiredCapacity"
+    },
+    {
+     "provider": "azure",
+     "kind": "app-service-plan",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.Web/serverfarms update of sku.capacity"
+    },
+    {
+     "provider": "azure",
+     "kind": "vm-scale-set",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.Compute/virtualMachineScaleSets update of sku.capacity"
+    },
+    {
+     "provider": "gcp",
+     "kind": "cloud-run-service",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "run.services.patch of scaling.minInstanceCount"
+    },
+    {
+     "provider": "gcp",
+     "kind": "managed-instance-group",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "compute.instanceGroupManagers.resize"
+    },
+    {
+     "provider": "gcp",
+     "kind": "app-engine-service",
+     "tier": "SafeWrite",
+     "requiresHuman": false,
+     "apiCall": "appengine.apps.services.versions.patch of manualScaling.instances (the version that serves all its traffic)"
+    }
+   ],
+   "flags": [
+    {
+     "name": "count",
+     "kind": "Integer",
+     "valueLabel": "N",
+     "description": "the new desired count, above the current one and within the group's maximum (at most double the current count where the platform sets no maximum; 1-1000)",
+     "minimum": 1,
+     "maximum": 1000,
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "scale-in",
+   "aliases": [],
+   "summary": "lowers a service's or group's desired count, never below its minimum or to zero",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "ecs-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "ecs:UpdateService with desiredCount"
+    },
+    {
+     "provider": "aws",
+     "kind": "autoscaling-group",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "autoscaling:SetDesiredCapacity"
+    },
+    {
+     "provider": "azure",
+     "kind": "app-service-plan",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.Web/serverfarms update of sku.capacity"
+    },
+    {
+     "provider": "azure",
+     "kind": "vm-scale-set",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.Compute/virtualMachineScaleSets update of sku.capacity"
+    },
+    {
+     "provider": "gcp",
+     "kind": "cloud-run-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "run.services.patch of scaling.minInstanceCount"
+    },
+    {
+     "provider": "gcp",
+     "kind": "managed-instance-group",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "compute.instanceGroupManagers.resize"
+    },
+    {
+     "provider": "gcp",
+     "kind": "app-engine-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "appengine.apps.services.versions.patch of manualScaling.instances (the version that serves all its traffic)"
+    }
+   ],
+   "flags": [
+    {
+     "name": "count",
+     "kind": "Integer",
+     "valueLabel": "N",
+     "description": "the new desired count, below the current one and not below the group's minimum (1-1000; never 0)",
+     "minimum": 1,
+     "maximum": 1000,
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "reboot-instance",
+   "aliases": [],
+   "summary": "reboots an instance, a virtual machine or a database server in place (an RDS instance without failover)",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "ec2-instance",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "ec2:RebootInstances"
+    },
+    {
+     "provider": "aws",
+     "kind": "rds-instance",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "rds:RebootDBInstance without ForceFailover"
+    },
+    {
+     "provider": "azure",
+     "kind": "virtual-machine",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.Compute/virtualMachines restart"
+    },
+    {
+     "provider": "azure",
+     "kind": "postgresql-flexible-server",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.DBforPostgreSQL/flexibleServers restart"
+    },
+    {
+     "provider": "azure",
+     "kind": "mysql-flexible-server",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.DBforMySQL/flexibleServers restart"
+    },
+    {
+     "provider": "gcp",
+     "kind": "compute-instance",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "compute.instances.reset"
+    },
+    {
+     "provider": "gcp",
+     "kind": "cloud-sql-instance",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Cloud SQL instances.restart"
+    }
+   ],
+   "flags": []
+  },
+  {
+   "name": "roll-back-service",
+   "aliases": [
+    "rollback-service"
+   ],
+   "summary": "moves a service back to the version it ran before (or to --to): an ECS service's previous task definition, a Lambda alias's previous version, an App Service slot swap back, a Container App's or Cloud Run service's traffic to its previous revision, or an App Engine service's traffic to its previous version",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "ecs-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "ecs:UpdateService with taskDefinition (a revision of the service's own family)"
+    },
+    {
+     "provider": "aws",
+     "kind": "lambda-alias",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "lambda:UpdateAlias with FunctionVersion (a version of the same function)"
+    },
+    {
+     "provider": "azure",
+     "kind": "app-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.Web/sites slotsswap between --slot and production"
+    },
+    {
+     "provider": "azure",
+     "kind": "container-app",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "Microsoft.App/containerApps update of its traffic weights (a revision of the same app)"
+    },
+    {
+     "provider": "gcp",
+     "kind": "cloud-run-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "run.services.patch of its traffic (a revision of the same service)"
+    },
+    {
+     "provider": "gcp",
+     "kind": "app-engine-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "appengine.apps.services.patch of its traffic split (a version of the same service)"
+    }
+   ],
+   "flags": [
+    {
+     "name": "to",
+     "kind": "Version",
+     "valueLabel": "VERSION",
+     "description": "the version to move to (a task definition family:revision, a Lambda version, a revision or App Engine version name); without it, the one before the current one",
+     "required": false,
+     "kinds": [
+      "ecs-service",
+      "lambda-alias",
+      "container-app",
+      "cloud-run-service",
+      "app-engine-service"
+     ]
+    },
+    {
+     "name": "slot",
+     "kind": "SlotName",
+     "valueLabel": "SLOT",
+     "description": "the deployment slot to swap with production (swapping the same pair again puts each version back)",
+     "required": true,
+     "kinds": [
+      "app-service"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "set-concurrency",
+   "aliases": [],
+   "summary": "sets how many copies may run at once: a Lambda function's reserved concurrency or a Cloud Run service's maximum instances",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "lambda-function",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "lambda:PutFunctionConcurrency (DeleteFunctionConcurrency for none)"
+    },
+    {
+     "provider": "gcp",
+     "kind": "cloud-run-service",
+     "tier": "RiskyWrite",
+     "requiresHuman": false,
+     "apiCall": "run.services.patch of the template's scaling.maxInstanceCount"
+    }
+   ],
+   "flags": [
+    {
+     "name": "value",
+     "kind": "Limit",
+     "valueLabel": "N|none",
+     "description": "the new limit (1-10000; never 0, which would stop it), or none for no explicit limit",
+     "minimum": 1,
+     "maximum": 10000,
+     "required": true
+    }
+   ]
+  },
+  {
+   "name": "fail-over-database",
+   "aliases": [
+    "failover-database"
+   ],
+   "summary": "fails a database over to its standby: an Aurora cluster failover, an RDS Multi-AZ reboot with failover, a SQL failover group failover or a Cloud SQL failover",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "rds-cluster",
+     "tier": "RiskyWrite",
+     "requiresHuman": true,
+     "apiCall": "rds:FailoverDBCluster"
+    },
+    {
+     "provider": "aws",
+     "kind": "rds-instance",
+     "tier": "RiskyWrite",
+     "requiresHuman": true,
+     "apiCall": "rds:RebootDBInstance with ForceFailover (Multi-AZ only)"
+    },
+    {
+     "provider": "azure",
+     "kind": "sql-failover-group",
+     "tier": "RiskyWrite",
+     "requiresHuman": true,
+     "apiCall": "Microsoft.Sql/servers/failoverGroups failover (planned)"
+    },
+    {
+     "provider": "gcp",
+     "kind": "cloud-sql-instance",
+     "tier": "RiskyWrite",
+     "requiresHuman": true,
+     "apiCall": "Cloud SQL instances.failover (high availability only)"
+    }
+   ],
+   "flags": []
+  },
+  {
+   "name": "stop-instance",
+   "aliases": [],
+   "summary": "stops an instance, virtual machine or container group (an Azure VM is deallocated)",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "ec2-instance",
+     "tier": "RiskyWrite",
+     "requiresHuman": true,
+     "apiCall": "ec2:StopInstances"
+    },
+    {
+     "provider": "azure",
+     "kind": "virtual-machine",
+     "tier": "RiskyWrite",
+     "requiresHuman": true,
+     "apiCall": "Microsoft.Compute/virtualMachines deallocate"
+    },
+    {
+     "provider": "azure",
+     "kind": "container-group",
+     "tier": "RiskyWrite",
+     "requiresHuman": true,
+     "apiCall": "Microsoft.ContainerInstance/containerGroups stop"
+    },
+    {
+     "provider": "gcp",
+     "kind": "compute-instance",
+     "tier": "RiskyWrite",
+     "requiresHuman": true,
+     "apiCall": "compute.instances.stop"
+    }
+   ],
+   "flags": []
+  },
+  {
+   "name": "redrive-queue",
+   "aliases": [],
+   "summary": "moves the messages of an SQS dead-letter queue back to the queue they came from",
+   "takesResource": true,
+   "kinds": [
+    {
+     "provider": "aws",
+     "kind": "sqs-queue",
+     "tier": "RiskyWrite",
+     "requiresHuman": true,
+     "apiCall": "sqs:StartMessageMoveTask from the dead-letter queue to its source queue"
+    }
+   ],
+   "flags": []
+  }
+ ],
+ "neverOperations": [
+  {
+   "words": [
+    "delete",
+    "terminate",
+    "remove",
+    "destroy",
+    "rm",
+    "purge",
+    "purge-queue",
+    "delete-service",
+    "terminate-instance",
+    "delete-instance"
+   ],
+   "reason": "deleting, terminating or purging anything is never available"
+  },
+  {
+   "words": [
+    "iam",
+    "attach-role-policy",
+    "put-role-policy",
+    "create-access-key",
+    "create-role",
+    "role-assignment",
+    "add-iam-policy-binding",
+    "set-iam-policy"
+   ],
+   "reason": "IAM roles, policies, users and keys are never changed"
+  },
+  {
+   "words": [
+    "authorize-security-group-ingress",
+    "security-group",
+    "firewall",
+    "nsg",
+    "route-table",
+    "open-port"
+   ],
+   "reason": "security groups, network security groups, firewall rules and route tables are never changed"
+  },
+  {
+   "words": [
+    "get-secret-value",
+    "secret",
+    "secrets",
+    "kms",
+    "decrypt",
+    "get-parameter"
+   ],
+   "reason": "secrets and keys are never read or changed"
+  },
+  {
+   "words": [
+    "s3",
+    "get-object",
+    "put-object",
+    "query",
+    "scan",
+    "sql",
+    "exec",
+    "run-command",
+    "ssm",
+    "ssh"
+   ],
+   "reason": "storage and database contents are never read or written, and nothing runs inside a resource"
+  },
+  {
+   "words": [
+    "resize-instance",
+    "modify-instance",
+    "change-instance-type",
+    "snapshot",
+    "create-snapshot",
+    "restore",
+    "restore-db-instance",
+    "set-min",
+    "set-max",
+    "update-auto-scaling-group"
+   ],
+   "reason": "instance types, snapshots and restores, and a group's minimum or maximum are never changed"
+  },
+  {
+   "words": [
+    "update-environment",
+    "rebuild-environment",
+    "swap-environment-cnames",
+    "pause-service",
+    "resume-service"
+   ],
+   "reason": "deploying a version to an Elastic Beanstalk environment, rebuilding one or swapping its URL, and pausing an App Runner service are left to a person"
+  }
+ ],
+ "aliasesOfChanges": {
+  "restart": "restart-service",
+  "force-new-deployment": "restart-service",
+  "redeploy": "restart-service",
+  "start-deployment": "restart-service",
+  "restart-app-server": "restart-service",
+  "migrate-traffic": "roll-back-service",
+  "start": "start-instance",
+  "start-instances": "start-instance",
+  "start-vm": "start-instance",
+  "stop": "stop-instance",
+  "stop-instances": "stop-instance",
+  "deallocate": "stop-instance",
+  "reboot": "reboot-instance",
+  "reboot-instances": "reboot-instance",
+  "reset": "reboot-instance",
+  "scale": "scale-out or scale-in",
+  "set-desired-capacity": "scale-out or scale-in",
+  "update-service": "restart-service, scale-out, scale-in or roll-back-service",
+  "rollback": "roll-back-service",
+  "roll-back": "roll-back-service",
+  "failover": "fail-over-database",
+  "put-function-concurrency": "set-concurrency",
+  "redrive": "redrive-queue",
+  "start-message-move-task": "redrive-queue",
+  "get": "describe",
+  "show": "describe",
+  "status": "describe",
+  "health": "target-health",
+  "describe-target-health": "target-health",
+  "quota": "quota-usage",
+  "log": "read-logs",
+  "tail": "read-logs",
+  "who-am-i": "whoami",
+  "get-caller-identity": "whoami"
+ },
+ "standIns": {
+  "aws": [
+   "arn:aws:ecs:us-east-1:123456789012:service/stand-in/service-1",
+   "arn:aws:ec2:us-east-1:123456789012:instance/i-00000000000000001",
+   "arn:aws:rds:us-east-1:123456789012:db:stand-in-1",
+   "arn:aws:rds:us-east-1:123456789012:cluster:stand-in-1",
+   "arn:aws:autoscaling:us-east-1:123456789012:autoScalingGroup:00000000-0000-0000-0000-000000000001:autoScalingGroupName/stand-in-1",
+   "arn:aws:lambda:us-east-1:123456789012:function:stand-in-1",
+   "arn:aws:lambda:us-east-1:123456789012:function:stand-in:alias-1",
+   "arn:aws:sqs:us-east-1:123456789012:stand-in-1",
+   "arn:aws:apprunner:us-east-1:123456789012:service/stand-in-1/00000000000000000000000000000001",
+   "arn:aws:elasticbeanstalk:us-east-1:123456789012:environment/stand-in/stand-in-1",
+   "arn:aws:ecs:us-east-1:123456789012:service/stand-in/service-2",
+   "arn:aws:ec2:us-east-1:123456789012:instance/i-00000000000000002",
+   "arn:aws:rds:us-east-1:123456789012:db:stand-in-2",
+   "arn:aws:rds:us-east-1:123456789012:cluster:stand-in-2",
+   "arn:aws:autoscaling:us-east-1:123456789012:autoScalingGroup:00000000-0000-0000-0000-000000000002:autoScalingGroupName/stand-in-2",
+   "arn:aws:lambda:us-east-1:123456789012:function:stand-in-2",
+   "arn:aws:lambda:us-east-1:123456789012:function:stand-in:alias-2",
+   "arn:aws:sqs:us-east-1:123456789012:stand-in-2",
+   "arn:aws:apprunner:us-east-1:123456789012:service/stand-in-2/00000000000000000000000000000002",
+   "arn:aws:elasticbeanstalk:us-east-1:123456789012:environment/stand-in/stand-in-2"
+  ],
+  "azure": [
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Web/sites/site-1",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Web/serverfarms/plan-1",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.App/containerApps/app-1",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.ContainerInstance/containerGroups/group-1",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Compute/virtualMachines/vm-1",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Compute/virtualMachineScaleSets/vmss-1",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg-1",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.DBforMySQL/flexibleServers/mysql-1",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Sql/servers/sql/failoverGroups/group-1",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Web/sites/site-2",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Web/serverfarms/plan-2",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.App/containerApps/app-2",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.ContainerInstance/containerGroups/group-2",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Compute/virtualMachines/vm-2",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Compute/virtualMachineScaleSets/vmss-2",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg-2",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.DBforMySQL/flexibleServers/mysql-2",
+   "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/stand-in/providers/Microsoft.Sql/servers/sql/failoverGroups/group-2"
+  ],
+  "gcp": [
+   "//compute.googleapis.com/projects/stand-in/zones/us-central1-a/instances/vm-1",
+   "//compute.googleapis.com/projects/stand-in/zones/us-central1-a/instanceGroupManagers/group-1",
+   "//run.googleapis.com/projects/stand-in/locations/us-central1/services/service-1",
+   "//cloudsql.googleapis.com/projects/stand-in/instances/sql-1",
+   "//appengine.googleapis.com/apps/stand-in/services/service-1",
+   "//compute.googleapis.com/projects/stand-in/zones/us-central1-a/instances/vm-2",
+   "//compute.googleapis.com/projects/stand-in/zones/us-central1-a/instanceGroupManagers/group-2",
+   "//run.googleapis.com/projects/stand-in/locations/us-central1/services/service-2",
+   "//cloudsql.googleapis.com/projects/stand-in/instances/sql-2",
+   "//appengine.googleapis.com/apps/stand-in/services/service-2"
+  ]
+ }
+}

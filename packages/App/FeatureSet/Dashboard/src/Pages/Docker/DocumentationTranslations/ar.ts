@@ -67,8 +67,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| `ghcr.io/oneuptime/docker-agent:release` | الصورة نفسها، منسوخة على GHCR |",
   "Use one in place of `oneuptime/docker-agent:release` at the end of the `docker run` command.":
     "استخدم أحدها بدلًا من `oneuptime/docker-agent:release` في نهاية الأمر `docker run`.",
-  "**Upgrade** — pull the latest image and remove the running agent:":
-    "**الترقية**: اسحب أحدث صورة واحذف الوكيل قيد التشغيل:",
+  "**Upgrade** — pull the collector's latest image and the AI agent for the release this OneUptime runs, then remove the running containers:":
+    "**الترقية**: اسحب أحدث صورة للمجمّع ووكيل الذكاء الاصطناعي للإصدار الذي يشغّله OneUptime هذا، ثم أزل الحاويات قيد التشغيل:",
   "Then run both `docker run` commands from step 2 again.":
     "ثم شغّل أمري `docker run` من الخطوة 2 من جديد.",
   "**Uninstall:**": "**إلغاء التثبيت:**",
@@ -130,8 +130,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **الإصلاحات تُفعَّل عند الطلب.** أضف `- ONEUPTIME_AI_ALLOW_WRITES=true` إلى قائمة `environment:` الخاصة به لتسمح له بإعادة تشغيل حاوية مسمّاة أو تشغيلها أو إيقافها أو إيقافها مؤقتًا أو إنهائها قسرًا أو تغيير حدودها. يحدد `ONEUPTIME_AI_FIXES` بجانبه ما إذا كان كل إصلاح يحتاج إلى موافقة (`ask-for-approval` أو `automatic` أو `bypass-approval`)، وتعرض ذلك صفحة **الذكاء الاصطناعي ← وكيل ذكاء اصطناعي** الخاصة بالمضيف. يحدد `ONEUPTIME_AI_WRITE_TARGETS` (أنماط glob مفصولة بفواصل، مثل `web-*,api-*`) الحاويات المسموح بها؛ ويضيف `ONEUPTIME_AI_PROTECTED_TARGETS` حاويات يجب ألا يغيّرها أبدًا. ولا يغيّر نفسه ولا المجمّع أبدًا.",
   "Use one in place of `oneuptime/docker-agent:release` on the agent's `image:` line.":
     "استخدم أحدها بدلًا من `oneuptime/docker-agent:release` في سطر `image:` الخاص بالوكيل.",
-  "**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:":
-    "**الترقية**: في المجلد الذي يحتوي docker-compose.yml، اسحب أحدث الصور وأعد إنشاء الحاويات:",
+  "**Upgrade** — in the folder that holds docker-compose.yml, update the AI agent to the release this OneUptime runs, pull the images and recreate the containers:":
+    "**الترقية**: في المجلد الذي يحتوي docker-compose.yml، حدّث وكيل الذكاء الاصطناعي إلى الإصدار الذي يشغّله OneUptime هذا، واسحب الصور وأعد إنشاء الحاويات:",
   "**Uninstall** — stop and remove everything the file started:":
     "**إلغاء التثبيت**: أوقف واحذف كل ما شغّله الملف:",
   'The agent must run as root to read `/var/run/docker.sock`. Make sure the agent\'s service has `user: "0:0"` in docker-compose.yml.':

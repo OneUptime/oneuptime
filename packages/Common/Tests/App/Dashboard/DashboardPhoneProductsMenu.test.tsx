@@ -70,8 +70,7 @@ const FOLDED: Array<string> = [
   "Observability",
   // Its own section since #5592, right after Observability.
   "Security",
-  "AI",
-  "Code",
+  "AI & Code",
   "Resources",
   "Infrastructure",
   "Cloud",
@@ -198,6 +197,8 @@ describe("the phone menu folds the products like the desktop menu", () => {
       "Home",
       ...ESSENTIALS,
       "Hosts",
+      "Network",
+      "IoT",
       "Kubernetes",
       "Docker",
       "Docker Swarm",
@@ -208,8 +209,6 @@ describe("the phone menu folds the products like the desktop menu", () => {
       "XCP-ng",
       "Ceph",
       "Storage Arrays",
-      "Network",
-      "IoT",
       "User Settings",
     ]);
     expect(
@@ -248,7 +247,7 @@ describe("the phone menu folds the products like the desktop menu", () => {
       within(menu).getByRole("button", { name: "Infrastructure" }),
     ).toHaveAttribute("aria-expanded", "true");
     expect(within(menu).getByRole("link", { name: "Kubernetes" })).toHaveClass(
-      "bg-gray-100",
+      "bg-indigo-50",
     );
     expect(folded(menu)).not.toContain("Infrastructure");
   });
@@ -256,12 +255,12 @@ describe("the phone menu folds the products like the desktop menu", () => {
   test("a section opened on a phone is open in the desktop products menu too", () => {
     const { unmount } = render(navbar());
     const menu: HTMLElement = openPhoneMenu();
-    fireEvent.click(within(menu).getByRole("button", { name: "Code" }));
+    fireEvent.click(within(menu).getByRole("button", { name: "AI & Code" }));
     unmount();
 
     expect(
       JSON.parse(window.localStorage.getItem(CATEGORY_FOLDS_STORAGE_KEY)!),
-    ).toEqual({ Code: true });
+    ).toEqual({ "AI & Code": true });
 
     setViewportWidth(DESKTOP_WIDTH);
     render(navbar());
@@ -271,7 +270,7 @@ describe("the phone menu folds the products like the desktop menu", () => {
       name: "Products menu",
     });
     expect(
-      within(dialog).getByRole("button", { name: "Code" }),
+      within(dialog).getByRole("button", { name: "AI & Code" }),
     ).toHaveAttribute("aria-expanded", "true");
     expect(within(dialog).getByRole("option", { name: /^Code/ })).toBeVisible();
   });

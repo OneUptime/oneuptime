@@ -59,12 +59,10 @@
     },
     "/compare/datadog": {
       "mobile": [
-        "color-contrast",
-        "heading-order"
+        "color-contrast"
       ],
       "desktop": [
-        "color-contrast",
-        "heading-order"
+        "color-contrast"
       ]
     },
     "/integrations": {
@@ -121,62 +119,28 @@
       ]
     },
     "/docs/en/introduction/getting-started": {
-      "mobile": [
-        "color-contrast",
-        "landmark-one-main"
-      ],
-      "desktop": [
-        "color-contrast",
-        "landmark-one-main"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/docs/en/terraform/quick-start": {
-      "mobile": [
-        "color-contrast",
-        "landmark-one-main"
-      ],
-      "desktop": [
-        "color-contrast",
-        "landmark-one-main"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/docs/fa/introduction/getting-started": {
-      "mobile": [
-        "landmark-one-main"
-      ],
-      "desktop": [
-        "landmark-one-main"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/docs/zh-CN/introduction/getting-started": {
-      "mobile": [
-        "color-contrast",
-        "landmark-one-main"
-      ],
-      "desktop": [
-        "color-contrast",
-        "landmark-one-main"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/reference/en/introduction": {
-      "mobile": [
-        "color-contrast"
-      ],
-      "desktop": [
-        "color-contrast"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/reference/en/monitor": {
-      "mobile": [
-        "color-contrast",
-        "definition-list",
-        "heading-order"
-      ],
-      "desktop": [
-        "color-contrast",
-        "definition-list",
-        "heading-order"
-      ]
+      "mobile": [],
+      "desktop": []
     }
   }
 }

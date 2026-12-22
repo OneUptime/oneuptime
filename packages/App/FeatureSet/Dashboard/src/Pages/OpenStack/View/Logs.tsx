@@ -141,6 +141,7 @@ const OpenStackCloudLogs: FunctionComponent<
        * label: "Cloud" (as on the Metrics tab) instead of the raw OTel key.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`openstack-cloud-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.OpenStackCloud,

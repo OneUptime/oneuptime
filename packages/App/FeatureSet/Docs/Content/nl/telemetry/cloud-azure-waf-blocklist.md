@@ -12,13 +12,13 @@ De blokkeerlijst van je project kan worden toegepast in het Azure WAF-beleid van
 
 ```mermaid title="Van een blokkering naar Azure WAF"
 flowchart TB
-    Block["Een blokkering op<br/>de blokkeerlijst"] --> Pass["Ronde van OneUptime,<br/>elke minuut"]
+    Block["Een blokkering op<br/>de blokkeerlijst"] --> Pass["Ronde van OneUptime,<br/>als een blokkering wijzigt"]
     Pass --> Rules["Aangepaste regels<br/>van OneUptime<br/>in het WAF-beleid"]
     Rules --> Requests["Aanvragen van het adres<br/>worden geblokkeerd"]
     Pass -->|leest het beleid terug| Enforced["Toegepast bij:<br/>Azure WAF (prod-waf)"]
 ```
 
-OneUptime houdt eigen aangepaste regels bij in elk WAF-beleid dat je kiest, en zet daarin de adressen die de blokkeerlijst blokkeert. Elke minuut schrijft het het beleid één keer met wat de blokkeerlijst bevat, en daarna leest het het beleid terug. Op de pagina **Blokkeerlijst** noemt **Toegepast bij** van een blokkering pas Azure WAF (prod-waf) zodra het beleid de blokkering bevat en Azure de wijziging heeft doorgevoerd; tot dan wordt ze niet toegepast.
+OneUptime houdt eigen aangepaste regels bij in elk WAF-beleid dat je kiest, en zet daarin de adressen die de blokkeerlijst blokkeert. Binnen een minuut nadat een blokkering is gemaakt, opgeheven of gewijzigd, schrijft het het beleid één keer met wat de blokkeerlijst bevat, en daarna leest het het beleid terug. Daarnaast leest het het beleid om de paar minuten terug, zodat een blokkering die er in Azure uit is gehaald, wordt teruggezet. Op de pagina **Blokkeerlijst** noemt **Toegepast bij** van een blokkering pas Azure WAF (prod-waf) zodra het beleid de blokkering bevat en Azure de wijziging heeft doorgevoerd; tot dan wordt ze niet toegepast.
 
 ## Voordat je begint
 

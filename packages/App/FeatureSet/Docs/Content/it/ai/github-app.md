@@ -144,6 +144,7 @@ Nelle impostazioni **Permissions & events** della tua GitHub App, iscriviti a:
 
 | Evento | Serve per |
 | --- | --- |
+| **Check suite** | il risultato della CI di una pull request di correzione, appena la sua CI finisce. GitHub offre questo evento solo a un'app con il permesso **Checks** |
 | **Issue comment** | i comandi con `@mention` in issue e pull request |
 | **Issues** | assegnare una issue all'app, e l'etichetta di trigger |
 | **Pull request** | una review richiesta all'app, e le revisioni di produzione delle pull request quando si aprono e cambiano |

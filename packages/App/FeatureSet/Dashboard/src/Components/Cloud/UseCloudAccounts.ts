@@ -24,9 +24,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
  * The project's cloud accounts as the Cloud Overview, Costs, Savings and
  * Budgets read them: each with how it is read, how many resources it holds,
  * what it costs and what it could save (its summaries), and all of them as
- * one - costs and savings in the currency most of them are billed in. One
- * list read, since the summaries are on the accounts; Refresh reads it
- * again.
+ * one - costs in the currency that counts the most of them (Costs' own
+ * rule, getCloudCostTotalsCurrency: US dollars where their clouds convert
+ * enough of them, #12585), savings and commitments in the one most of them
+ * are billed in, as their clouds give them only in it. One list read,
+ * since the summaries are on the accounts; Refresh reads it again.
  */
 
 export interface CloudAccountRow {
@@ -122,7 +124,11 @@ export function isCloudCostBasisPending(
   });
 }
 
-// Every account as one: costs first, savings in the costs' currency.
+/*
+ * Every account as one: costs first, savings in the currency most of the
+ * accounts read are billed in (billedCurrency) - a cloud gives its ways to
+ * spend less only in the currency it bills in, never in US dollars.
+ */
 export function totalCloudAccounts(
   accounts: Array<CloudAccountRow>,
 ): CloudAccountsTotals {
@@ -140,7 +146,7 @@ export function totalCloudAccounts(
           return account.savingsSummary;
         },
       ),
-      currency: costs.accountsRead > 0 ? costs.currency : undefined,
+      currency: costs.accountsRead > 0 ? costs.billedCurrency : undefined,
     }),
     resources: accounts.reduce((sum: number, account: CloudAccountRow) => {
       return sum + account.resourceCount;

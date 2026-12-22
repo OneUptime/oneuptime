@@ -4,7 +4,7 @@ Installera **OneUptime On-Call** från App Store på en iPhone eller iPad, anslu
 
 :::cards
 - [Installera appen](#installera-appen): Från App Store.
-- [Logga in](#logga-in): Adressen till ditt OneUptime, sedan ditt konto.
+- [Logga in](#logga-in): OneUptime Cloud eller ditt eget OneUptime, sedan ditt konto.
 - [Kontrollera att larmen når enheten](#kontrollera-att-larmen-når-enheten): Hitta den i instrumentpanelen och testa den.
 - [Ring igenom tyst läge](#ring-igenom-tyst-läge): Kritiska larm, larmljudet och dess volym.
 - [Felsökning](#felsökning): Problem med inloggning, aviseringar och kritiska larm.
@@ -28,24 +28,25 @@ App Store håller appen uppdaterad så länge **Appuppdateringar** är på, unde
 
 ```mermaid title="Vad appen gör när du loggar in"
 flowchart TB
-    Address["Du anger adressen<br/>till ditt OneUptime"]
-    Check["Appen kontrollerar att<br/>ditt OneUptime svarar"]
-    SignIn["Du loggar in: lösenord,<br/>passnyckel eller SSO"]
+    Cloud["Appen öppnas på<br/>inloggningsskärmen<br/>för OneUptime Cloud"]
+    Server["Egen drift: du byter<br/>server, och appen<br/>kontrollerar att ditt<br/>OneUptime svarar"]
+    SignIn["Du loggar in: lösenord,<br/>Google, Microsoft,<br/>passnyckel eller SSO"]
     Allow["Du tillåter notiser"]
     Register["Appen registrerar<br/>enheten i vart och<br/>ett av dina projekt"]
     Rules["Varje projekt visar<br/>enheten, med<br/>standardjourreglerna"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Ange adressen till ditt OneUptime
-Öppna appen. Behåll `https://oneuptime.com` på **Connect your workspace** för OneUptime Cloud, eller ange adressen till ditt eget OneUptime, och tryck på **Connect**. Appen går vidare så snart `https://<your-oneuptime>/api/status` svarar.
+### Anslut till ditt OneUptime
+Öppna appen. Den öppnas på **Welcome back**, inloggningsskärmen för OneUptime Cloud, `https://oneuptime.com`: på OneUptime Cloud finns det inget att ändra. För ett OneUptime i egen drift trycker du på **Using self-hosted? Change server** längst ned, anger adressen till ditt OneUptime på **Connect your workspace** och trycker på **Connect**. Appen går vidare så snart `https://<your-oneuptime>/api/status` svarar. Inloggningsskärmen visar sedan ditt OneUptime under **Connected server**.
 
 ### Logga in på ditt konto
 Använd det sätt ditt konto loggar in på:
 
 - Din e-postadress och ditt lösenord, sedan **Sign In**. **Forgot password?** mejlar dig en länk för att välja ett nytt.
 - **Sign in with SSO**, om din organisation använder enkel inloggning. Välj din leverantör, eller ange din jobbmejladress och tryck på **Continue**. En säker webbläsare öppnas, och du är tillbaka i appen så snart du har loggat in.
+- **Continue with Google** eller **Sign in with Microsoft**, när ditt OneUptime erbjuder dem, som OneUptime Cloud gör. En säker webbläsare öppnas, och du är tillbaka i appen så snart du har loggat in.
 - **Sign in with a passkey**, när du har lagt till en i instrumentpanelen: se [Lägg till en passnyckel](/docs/introduction/your-account#lägg-till-en-passnyckel). Ett webbläsarblad öppnas för att bekräfta den och skickar dig sedan tillbaka.
 
 Med tvåfaktorsautentisering påslagen anger du den sexsiffriga koden från din autentiseringsapp, eller en av dina reservkoder. En säkerhetsnyckel kan inte användas i appen. Kräver din administratör tvåfaktorsautentisering och du inte har konfigurerat den ännu, konfigurerar appen först en autentiseringsapp tillsammans med dig.
@@ -98,10 +99,10 @@ flowchart TB
 När iOS frågar om OneUptime On-Call får skicka kritiska larm trycker du på **Tillåt**. iOS lägger då till ett reglage **Kritiska larm** för appen under **Inställningar → Notiser → OneUptime On-Call**, där du kan ändra dig senare. Raden under appens reglage säger om larm kommer att ringa igenom.
 
 ### Välj ett larmljud och dess volym
-Tryck på **Alarm sound** under reglaget. Förutom enhetens eget ljud för kritiska larm erbjuder appen Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar mjukt och blir starkare. Tryck på spela upp bredvid ett ljud för att höra det. Välj sedan volymen ett larm spelas med: 25 %, 50 %, 75 % eller 100 %, standardvärdet.
+Tryck på **Alarm Sound** under reglaget. Förutom enhetens eget ljud för kritiska larm erbjuder appen Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar mjukt och blir starkare. Tryck på spela upp bredvid ett ljud för att höra det. Välj sedan volymen ett larm spelas med: 25 %, 50 %, 75 % eller 100 %, standardvärdet.
 :::
 
-Bara jourlarm ringer igenom, och bara från jourregler satta till **Kritiskt larm**, standardvärdet. En regel satt till **Normal** följer enhetens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med enheten i tyst läge för att höra vad ett larm kommer att göra. Förhandslyssningen på skärmen **Alarm sound** spelas med ringvolymen och inte alls i tyst läge; ett riktigt larm ringer igenom tyst läge med den volym du valde.
+Bara jourlarm ringer igenom, och bara från jourregler satta till **Kritiskt larm**, standardvärdet. En regel satt till **Normal** följer enhetens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med enheten i tyst läge för att höra vad ett larm kommer att göra. Förhandslyssningen på skärmen **Alarm Sound** spelas med ringvolymen och inte alls i tyst läge; ett riktigt larm ringer igenom tyst läge med den volym du valde.
 
 > [!NOTE]
 > Kritiska larm kräver OneUptime On-Call 1.5.0 eller senare från App Store. Tidigare versioner byggdes utan Apples tillstånd för kritiska larm, så iOS erbjöd dem aldrig reglaget.
@@ -143,7 +144,7 @@ Slå först på **Critical On-Call Alerts** i appen: iOS lägger till sitt regla
 :::
 
 :::details Kritiska larm är tysta
-Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas. Kontrollera att **Kritiska larm** är på under **Inställningar → Notiser → OneUptime On-Call**, och att volymen på appens skärm **Alarm sound** inte står lågt.
+Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas. Kontrollera att **Kritiska larm** är på under **Inställningar → Notiser → OneUptime On-Call**, och att volymen på appens skärm **Alarm Sound** inte står lågt.
 :::
 
 :::details Inget reglage för Biometric Unlock

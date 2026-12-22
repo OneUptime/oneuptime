@@ -21,9 +21,9 @@ import ExternalMcpServerToolList from "../../../../App/FeatureSet/Dashboard/src/
 import ExternalMcpServerToolsCard from "../../../../App/FeatureSet/Dashboard/src/Components/ExternalMcpServer/ExternalMcpServerToolsCard";
 import MarkExternalMcpToolModal from "../../../../App/FeatureSet/Dashboard/src/Components/ExternalMcpServer/MarkExternalMcpToolModal";
 import {
+  EXTERNAL_MCP_TOOL_MARK_CAUTIONS,
   EXTERNAL_MCP_TOOL_MARK_COPY,
-  EXTERNAL_MCP_TOOL_MARK_REFUSALS,
-  getExternalMcpToolMarkRefusalSentence,
+  getExternalMcpToolMarkCautionSentence,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ExternalMcpServer/ExternalMcpServerCopy";
 import {
   ExternalMcpToolRow,
@@ -42,7 +42,7 @@ import UserModel from "../../../Models/DatabaseModels/User";
 import ExternalMcpServerTransport from "../../../Types/AI/ExternalMcpServer/ExternalMcpServerTransport";
 import { ExternalMcpServerTool } from "../../../Types/AI/ExternalMcpServer/ExternalMcpServerTool";
 import {
-  ExternalMcpToolMarkRefusalKind,
+  ExternalMcpToolMarkCautionKind,
   ExternalMcpToolReadOnlyStatus,
 } from "../../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
@@ -139,8 +139,8 @@ function tools(): Array<ExternalMcpServerTool> {
       description: "Delete a Kubernetes resource",
       readsOnly: false,
       fingerprint: "3".repeat(64),
-      markRefusal: {
-        kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
+      markCaution: {
+        kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
         word: "delete",
       },
       argumentNames: ["resource_type"],
@@ -255,11 +255,7 @@ describe("each tool's row: its status, its mark, and whether it can be marked", 
         false,
       ],
       ["k8s_get_events", ExternalMcpToolReadOnlyStatus.MarkLapsed, true],
-      [
-        "k8s_delete_resource",
-        ExternalMcpToolReadOnlyStatus.CannotBeMarked,
-        false,
-      ],
+      ["k8s_delete_resource", ExternalMcpToolReadOnlyStatus.NotMarked, true],
       [
         "restart_deployment",
         ExternalMcpToolReadOnlyStatus.ServerMarksChange,
@@ -268,7 +264,7 @@ describe("each tool's row: its status, its mark, and whether it can be marked", 
     ]);
   });
 
-  test("with no mark, the tool the server says nothing about is the one to mark", () => {
+  test("with no mark, every unannotated tool the server says nothing about is markable (including cautioned ones)", () => {
     const rows: Array<ExternalMcpToolRow> = getExternalMcpToolRows({
       tools: tools(),
     });
@@ -276,7 +272,10 @@ describe("each tool's row: its status, its mark, and whether it can be marked", 
     expect(rowOf(rows, "k8s_get_resources").status).toBe(
       ExternalMcpToolReadOnlyStatus.NotMarked,
     );
-    expect(countExternalMcpToolsToMark(rows)).toBe(2);
+    expect(rowOf(rows, "k8s_delete_resource").status).toBe(
+      ExternalMcpToolReadOnlyStatus.NotMarked,
+    );
+    expect(countExternalMcpToolsToMark(rows)).toBe(3);
     expect(countExternalMcpToolsServerMarksAsChange(rows)).toBe(1);
   });
 
@@ -329,23 +328,41 @@ describe("each tool's row: its status, its mark, and whether it can be marked", 
     expect(rows[0]!.canBeMarked).toBe(false);
   });
 
-  test("a refusal is said in the reader's words, its value and argument named", () => {
+  test("a caution is said in the reader's words, its value and argument named", () => {
     expect(
-      getExternalMcpToolMarkRefusalSentence({
-        kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      getExternalMcpToolMarkCautionSentence({
+        kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
+        word: "invoke",
+      }),
+    ).toEqual({
+      template: EXTERNAL_MCP_TOOL_MARK_CAUTIONS.nameSaysItChanges,
+      values: { word: "invoke" },
+    });
+    expect(
+      getExternalMcpToolMarkCautionSentence({
+        kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
         word: "delete",
         argument: "operation",
       }),
     ).toEqual({
-      template: EXTERNAL_MCP_TOOL_MARK_REFUSALS.argumentValueCanChange,
+      template: EXTERNAL_MCP_TOOL_MARK_CAUTIONS.argumentValueCanChange,
       values: { word: "delete", argument: "operation" },
     });
     expect(
-      getExternalMcpToolMarkRefusalSentence({
-        kind: ExternalMcpToolMarkRefusalKind.RunsWhatItIsGiven,
+      getExternalMcpToolMarkCautionSentence({
+        kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
+        word: "dry_run",
+      }),
+    ).toEqual({
+      template: EXTERNAL_MCP_TOOL_MARK_CAUTIONS.argumentCanChange,
+      values: { word: "dry_run" },
+    });
+    expect(
+      getExternalMcpToolMarkCautionSentence({
+        kind: ExternalMcpToolMarkCautionKind.RunsWhatItIsGiven,
         word: "command",
       }).template,
-    ).toBe(EXTERNAL_MCP_TOOL_MARK_REFUSALS.runsWhatItIsGiven);
+    ).toBe(EXTERNAL_MCP_TOOL_MARK_CAUTIONS.runsWhatItIsGiven);
   });
 });
 
@@ -531,8 +548,8 @@ describe("the list of tools", () => {
       const buttons: Array<HTMLElement> = screen.getAllByTestId(
         "external-mcp-server-tool-mark-button",
       );
-      // k8s_get_resources and k8s_get_events: the two the server says nothing about.
-      expect(buttons).toHaveLength(2);
+      // k8s_get_resources, k8s_get_events and k8s_delete_resource: all unannotated tools.
+      expect(buttons).toHaveLength(3);
       expect(buttons[0]).toHaveTextContent("Mark as Read-Only");
 
       fireEvent.click(
@@ -588,18 +605,23 @@ describe("the list of tools", () => {
       expect(row.mark).toBe(MARKS[0]);
     });
 
-    test("a tool that can never be marked says why, and has no button", () => {
-      renderForAdmin();
+    test("a cautioned tool offers Mark as Read-Only and hands the tool on to the dialog (#11841)", () => {
+      const onMark: Mock<(tool: ExternalMcpServerTool) => void> =
+        jest.fn<(tool: ExternalMcpServerTool) => void>();
+      renderForAdmin(onMark);
 
-      const refused: HTMLElement = listItem("k8s_delete_resource");
+      const cautioned: HTMLElement = listItem("k8s_delete_resource");
       expect(
-        within(refused).getByTestId("external-mcp-server-tool-mark-refused"),
-      ).toHaveTextContent(
-        "Can't be marked read-only: “delete” in its name says it changes things.",
-      );
-      expect(
-        within(refused).queryByTestId("external-mcp-server-tool-mark-button"),
+        within(cautioned).queryByTestId(
+          "external-mcp-server-tool-mark-refused",
+        ),
       ).toBeNull();
+      fireEvent.click(
+        within(cautioned).getByTestId("external-mcp-server-tool-mark-button"),
+      );
+
+      expect(onMark).toHaveBeenCalledTimes(1);
+      expect(onMark.mock.calls[0]![0].name).toBe("k8s_delete_resource");
     });
 
     test("tools the server marks either way have no button", () => {
@@ -682,7 +704,100 @@ describe("the dialog that marks a tool", () => {
     ).toHaveTextContent(
       "Your name and the time are recorded. If the server changes this tool, the mark stops applying until someone marks it again.",
     );
+    expect(screen.queryByTestId("mark-external-mcp-tool-caution")).toBeNull();
+    expect(
+      screen.queryByTestId("mark-external-mcp-tool-caution-confirm"),
+    ).toBeNull();
+    expect(screen.getByTestId("modal-footer-submit-button")).toBeEnabled();
     expect(create).not.toHaveBeenCalled();
+  });
+
+  test("a cautioned tool (like invoke_agent) shows the warning banner and requires explicit confirmation before marking (#11841)", async () => {
+    const create: CreateSpy = spyOnCreate().mockResolvedValue({} as never);
+    const toast: SpyInstance<typeof Toast.success> = jest
+      .spyOn(Toast, "success")
+      .mockReturnValue("toast-caution");
+    const onMarked: Mock<() => void> = jest.fn<() => void>();
+    renderDialog(onMarked, (): void => {}, {
+      name: "invoke_agent",
+      description: "Invoke a kAgent agent with a task.",
+      readsOnly: false,
+      fingerprint: "5".repeat(64),
+      markCaution: {
+        kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
+        word: "invoke",
+      },
+      argumentNames: ["agent", "task"],
+    });
+
+    const cautionAlert: HTMLElement = screen.getByTestId(
+      "mark-external-mcp-tool-caution",
+    );
+    expect(cautionAlert).toHaveTextContent(
+      "This tool looks like it may change things",
+    );
+    expect(cautionAlert).toHaveTextContent(
+      "“invoke” in its name suggests it may change things.",
+    );
+
+    const submitButton: HTMLElement = screen.getByTestId(
+      "modal-footer-submit-button",
+    );
+    const confirmCheckbox: HTMLElement = screen.getByTestId(
+      "mark-external-mcp-tool-caution-confirm",
+    );
+
+    expect(submitButton).toBeDisabled();
+    expect(confirmCheckbox).not.toBeChecked();
+
+    // Clicking while disabled sends nothing.
+    fireEvent.click(submitButton);
+    expect(create).not.toHaveBeenCalled();
+
+    // Ticking the confirmation checkbox enables marking.
+    fireEvent.click(confirmCheckbox);
+    expect(confirmCheckbox).toBeChecked();
+    expect(submitButton).toBeEnabled();
+
+    // Unticking disables it again.
+    fireEvent.click(confirmCheckbox);
+    expect(submitButton).toBeDisabled();
+
+    // Re-tick and submit.
+    fireEvent.click(confirmCheckbox);
+    await act(async () => {
+      fireEvent.click(submitButton);
+    });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(
+      (create.mock.calls[0]![0].model as ExternalMcpToolReadOnlyMark).toolName,
+    ).toBe("invoke_agent");
+    expect(toast).toHaveBeenCalledWith("invoke_agent marked read-only");
+    expect(onMarked).toHaveBeenCalledTimes(1);
+  });
+
+  test("an argument-based caution (like sql or action) names the exact argument in the warning banner", () => {
+    renderDialog(
+      (): void => {},
+      (): void => {},
+      {
+        name: "query_db",
+        description: "Run a read-only SQL query.",
+        readsOnly: false,
+        fingerprint: "6".repeat(64),
+        markCaution: {
+          kind: ExternalMcpToolMarkCautionKind.RunsWhatItIsGiven,
+          word: "sql",
+        },
+        argumentNames: ["sql"],
+      },
+    );
+
+    expect(
+      screen.getByTestId("mark-external-mcp-tool-caution"),
+    ).toHaveTextContent("It runs whatever its sql argument says.");
+    expect(screen.getByTestId("modal-footer-submit-button")).toBeDisabled();
   });
 
   test("its one button marks the tool, says so, and the card shows it", async () => {
@@ -808,11 +923,11 @@ describe("the server's Tools card", () => {
     expect(
       screen.getByTestId("external-mcp-server-tool-mark-hint"),
     ).toHaveTextContent(
-      "The server doesn't say whether 2 tools only read. Mark the ones you know only read, and OneUptime AI can use them without asking.",
+      "The server doesn't say whether 3 tools only read. Mark the ones you know only read, and OneUptime AI can use them without asking.",
     );
     expect(
       screen.getAllByTestId("external-mcp-server-tool-mark-button"),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 
   test("marking goes through the dialog, and the card then shows who marked it", async () => {
@@ -861,7 +976,55 @@ describe("the server's Tools card", () => {
     expect(getList.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(
       screen.getByTestId("external-mcp-server-tool-mark-hint"),
-    ).toHaveTextContent("The server doesn't say whether 1 tool only reads.");
+    ).toHaveTextContent("The server doesn't say whether 2 tools only read.");
+  });
+
+  test("marking a cautioned tool on the card requires confirming the dialog warning, then marks it read-only (#11841)", async () => {
+    signedInAs([Permission.ProjectAdmin]);
+    const create: CreateSpy = spyOnCreate().mockImplementation((async () => {
+      marks = [
+        markOf({
+          toolName: "k8s_delete_resource",
+          toolFingerprint: "3".repeat(64),
+          name: "Jane Doe",
+        }),
+      ];
+      return {};
+    }) as never);
+    await renderCard();
+
+    await act(async () => {
+      fireEvent.click(
+        within(listItem("k8s_delete_resource")).getByTestId(
+          "external-mcp-server-tool-mark-button",
+        ),
+      );
+    });
+
+    expect(
+      screen.getByTestId("mark-external-mcp-tool-caution"),
+    ).toHaveTextContent("“delete” in its name suggests it may change things.");
+    expect(screen.getByTestId("modal-footer-submit-button")).toBeDisabled();
+
+    fireEvent.click(
+      screen.getByTestId("mark-external-mcp-tool-caution-confirm"),
+    );
+    expect(screen.getByTestId("modal-footer-submit-button")).toBeEnabled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+    });
+
+    await waitFor(() => {
+      expect(listItem("k8s_delete_resource")).toHaveAttribute(
+        "data-reads-only",
+        "true",
+      );
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(listItem("k8s_delete_resource")).toHaveTextContent(
+      "Marked read-only by Jane Doe on",
+    );
   });
 
   test("Remove Mark takes the mark away at once, says so, and the tool may change things again", async () => {

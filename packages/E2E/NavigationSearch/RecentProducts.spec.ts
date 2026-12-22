@@ -1,5 +1,6 @@
 import { ConsoleMessage, expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
+import { boxesInOneFrame } from "../SuiteHelpers/Frames";
 
 /*
  * The products menu's "Recently visited" row shows six products.
@@ -253,10 +254,7 @@ const openFromMenu: (page: Page, product: Product) => Promise<void> = async (
 const cardRows: (cards: Locator) => Promise<Array<Array<Box>>> = async (
   cards: Locator,
 ): Promise<Array<Array<Box>>> => {
-  const boxes: Array<Box> = [];
-  for (let index: number = 0; index < (await cards.count()); index++) {
-    boxes.push(await boxOf(cards.nth(index)));
-  }
+  const boxes: Array<Box> = await boxesInOneFrame(await cards.all());
   const rows: Array<Array<Box>> = [];
   for (const box of boxes) {
     const row: Array<Box> | undefined = rows.find(

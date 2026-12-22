@@ -101,7 +101,7 @@ För mer byter du listan från **Spans** till **Analyser**. Välj en tidsserie, 
 
 ## Följ, spara och dela
 
-- Klicka på **Pausad** ovanför listan för att slå på liveuppdateringar. Knappen visar då **Live**, och listan letar efter nya spans var tionde sekund. Klicka igen för att pausa.
+- Klicka på **Live** ovanför listan för att slå på liveuppdateringar. Listan letar efter nya spans var tionde sekund, pausar automatiskt (och visar **Pausad**) medan du granskar en span eller skrollar nedåt, och stängs av när du klickar på knappen igen.
 - **Sparade vyer** behåller en sökning, dess filter och tidsintervallet under ett namn, för alla i projektet. Sparade vyer fungerar som i [Loggutforskare](/docs/telemetry/logs-explorer#spara-en-vy).
 - Knapparna **Loggar** och **Mätvärden** öppnar de utforskarna för samma tidsfönster, med så mycket av din filtrering som de kan använda. Peka på en knapp för att se vad den inte kan ta med sig.
 
@@ -117,7 +117,7 @@ Begränsa den till vissa tjänster med listrutan bredvid tidsväljaren.
 
 ## Hitta och åtgärda långsamma och felande operationer med AI
 
-Varje timme går OneUptime igenom varje tjänsts spår från den senaste timmen efter operationer som är långsamma, som misslyckas eller vars spår inte kan visa varför, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Varje timme går OneUptime igenom varje tjänsts spår från den senaste timmen efter operationer som är långsamma, som misslyckas eller vars spår inte kan visa varför, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 En operation är en tjänsts spans med samma namn, till exempel `GET /orders`. OneUptime läser en tjänst så snart den har skickat minst 100 spans under den senaste timmen, och registrerar tre sorters fynd:
 
@@ -131,13 +131,13 @@ OneUptime AI öppnar bara själv pull requesten för en felande operation när d
 
 ### Slå på det
 
-**Spår → AI → Inställningar** har reglaget **Hitta och åtgärda långsamma och felande operationer**, som är på för nya projekt. När **Aktivera AI** är av hittas långsamma och felande operationer fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
+**Spår → AI → Inställningar** har två reglage: **Hitta långsamma och felande operationer**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Åtgärda långsamma och felande operationer med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas långsamma och felande operationer fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
 OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje problem den hittar i dina spår och öppnar en pull request för vart och ett den kan åtgärda. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI direkt varje problem i dina spår och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |
@@ -150,7 +150,7 @@ Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LL
 ### Se vad den gjorde
 
 - **Spår → AI → Insikter** visar vad OneUptime hittade, varje fynd med sina bevis och **Öppna i Spår**, som öppnar de spans det gäller, från timmen då det hittades, i **Tittare**. För en felande operation skapar **Skapa monitor** en spårmonitor för dess misslyckade spans.
-- **Spår → AI → Loggar** visar varje utredning och varje pull request, nyast först, med hur var och en står och vad varje utredning hittade. En pull request visar hur dess uppgift i Code står nu: en åtgärd som begärdes igen med Försök igen efter att den misslyckades visas inte längre som misslyckad och anger den pull request den öppnade.
+- **Spår → AI → Aktivitet** visar varje utredning och varje pull request, nyast först, med hur var och en står och vad varje utredning hittade. En pull request visar hur dess uppgift i Code står nu: en åtgärd som begärdes igen med Försök igen efter att den misslyckades visas inte längre som misslyckad och anger den pull request den öppnade.
 - I Kod säger uppgiften att OneUptime startade den, med en länk till dess fynd, och pull requesten säger varför den öppnades.
 
 ## Vad som händer med spans när de kommer in

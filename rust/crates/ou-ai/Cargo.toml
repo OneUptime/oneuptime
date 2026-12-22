@@ -1,0 +1,104 @@
+[package]
+name = "ou-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The in-memory stand-ins written for tests (`InMemoryObservabilityExecutor`): never in a
+# server build, so the server cannot run on them (#14408).
+testkit = []
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+brotli.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+fred.workspace = true
+futures.workspace = true
+hex.workspace = true
+http.workspace = true
+hyper.workspace = true
+ou-base-api.workspace = true
+# The plan's active monitor limit, as a create of a monitor says it (`setup_actions::plan_limits`).
+ou-billing.workspace = true
+ou-cache.workspace = true
+ou-code-host.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-data-classifier.workspace = true
+ou-databases.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-http-kit.workspace = true
+# The words of a record a setup action makes, in the language of the person it is made for.
+ou-i18n.workspace = true
+ou-jobs.workspace = true
+ou-kubectl-policy.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-markdown.workspace = true
+# The entry an incident's feed gets when a merged AI pull request did one of its postmortem's
+# action items.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+# Slack and Microsoft Teams action handlers & modal/card types for AI remediation approvals (#15545).
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+# What a resource AI agent will make of a command, judged before it is queued (Node's
+# chokepoint): the same pure policy the agent enforces.
+ou-resource-policy.workspace = true
+ou-runtime.workspace = true
+# The JavaScript number and text rules the feature flag cohorts are read and written by
+# (`feature_flags`), as Node's were.
+ou-sandbox.workspace = true
+ou-schema-ir.workspace = true
+ou-security.workspace = true
+ou-security-connectors.workspace = true
+ou-telemetry.workspace = true
+ou-wire.workspace = true
+# The Workflow Builder's components and checks, which Ask AI builds a workflow from a draft with
+# (`setup_actions::workflow`).
+ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
+parking_lot.workspace = true
+rand.workspace = true
+regex-automata.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+# The tests' GitHub App signs with an RSA key made when they run: no key is committed.
+aws-lc-rs.workspace = true
+ou-ai = { path = ".", features = ["testkit"] }
+futures.workspace = true
+# The tests reach a Git server on this machine, which the egress guard never lets them.
+ou-code-host = { workspace = true, features = ["testing"] }
+http-body-util.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+# Test connection through a Runner runs the Runner's ingress and executor (tests only).
+ou-runbook.workspace = true
+# Test connection of an AI provider account asks a fake provider (tests only).
+ou-security-connectors = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+# A read of a company AI tool writes its conversations through a trace ingest whose WAL is kept
+# in a directory of the test's own (tests only).
+tempfile.workspace = true
+tower.workspace = true
+tracing-subscriber.workspace = true

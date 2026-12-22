@@ -341,7 +341,7 @@ test.describe("Copy link copies, or says it could not (issue #5132)", () => {
 
   // The fixture server, read from another name: same port, other host.
   function originOn(baseURL: string | undefined, host: string): string {
-    const url: URL = new URL(baseURL || "http://127.0.0.1:4341");
+    const url: URL = new URL(baseURL || "http://127.0.0.1:4342");
 
     return `http://${host}:${url.port}`;
   }

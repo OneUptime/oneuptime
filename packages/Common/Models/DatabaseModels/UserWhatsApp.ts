@@ -6,8 +6,6 @@ import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessContro
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import OwnerOnlyColumn from "../../Types/Database/AccessControl/OwnerOnlyColumn";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +17,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
 import Text from "../../Types/Text";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * `read` names Permission.CurrentUser and nothing else. That single entry is
@@ -60,9 +57,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [Permission.CurrentUser],
 })
 @CrudApiEndpoint(new Route("/user-whatsapp"))
-@Entity({
-  name: "UserWhatsApp",
-})
 @TableMetadata({
   tableName: "UserWhatsApp",
   singularName: "WhatsApp Number",
@@ -84,18 +78,6 @@ class UserWhatsApp extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -103,18 +85,12 @@ class UserWhatsApp extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -135,13 +111,6 @@ class UserWhatsApp extends BaseModel {
     type: TableColumnType.Phone,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    unique: false,
-    nullable: false,
-    transformer: Phone.getDatabaseTransformer(),
-  })
   public phone?: Phone = undefined;
 
   @ColumnAccessControl({
@@ -156,18 +125,6 @@ class UserWhatsApp extends BaseModel {
     title: "User",
     description: "Relation to User who this WhatsApp number belongs to",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -180,12 +137,6 @@ class UserWhatsApp extends BaseModel {
     title: "User ID",
     description: "User ID who this WhatsApp number belongs to",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  @Index()
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -201,18 +152,6 @@ class UserWhatsApp extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -225,11 +164,6 @@ class UserWhatsApp extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -245,11 +179,22 @@ class UserWhatsApp extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isVerified?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [Permission.CurrentUser],
+    update: [],
+  })
+  @TableColumn({
+    title: "Added by Admin",
+    description:
+      "Whether this WhatsApp number was added by an administrator rather than the user.",
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    defaultValue: false,
+  })
+  public isAddedByAdmin?: boolean = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -284,11 +229,6 @@ class UserWhatsApp extends BaseModel {
       return Text.generateRandomText(64);
     },
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-  })
   public verificationCode?: string = undefined;
 
   @ColumnAccessControl({
@@ -310,10 +250,6 @@ class UserWhatsApp extends BaseModel {
     description: "When the verification code on this row stops being accepted",
     computed: true,
     type: TableColumnType.Date,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public verificationCodeExpiresAt?: Date = undefined;
 
@@ -338,11 +274,6 @@ class UserWhatsApp extends BaseModel {
     computed: true,
     type: TableColumnType.Number,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public verificationFailedAttempts?: number = undefined;
 
   @ColumnAccessControl({
@@ -363,10 +294,6 @@ class UserWhatsApp extends BaseModel {
     description: "When a verification code was last sent for this row",
     computed: true,
     type: TableColumnType.Date,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public verificationCodeSentAt?: Date = undefined;
 }

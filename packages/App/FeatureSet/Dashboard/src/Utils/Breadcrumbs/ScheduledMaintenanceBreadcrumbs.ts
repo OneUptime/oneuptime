@@ -110,6 +110,10 @@ export function getScheduleMaintenanceBreadcrumbs(
       ["Project", "Scheduled Maintenance", "Mattermost"],
     ),
     ...BuildBreadcrumbLinksByTitles(
+      PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX,
+      ["Project", "Scheduled Maintenance", "Matrix"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
       PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTIONS,
       ["Project", "Scheduled Maintenance", "Workspace"],
     ),
@@ -124,7 +128,12 @@ export function getScheduleMaintenanceBreadcrumbs(
     ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS,
-      ["Project", "Scheduled Maintenance", "View Maintenance Event", "AI Logs"],
+      [
+        "Project",
+        "Scheduled Maintenance",
+        "View Maintenance Event",
+        "AI Activity",
+      ],
     ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.SCHEDULED_MAINTENANCE_VIEW_RUNBOOKS,

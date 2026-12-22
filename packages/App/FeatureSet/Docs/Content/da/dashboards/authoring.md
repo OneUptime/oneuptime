@@ -37,7 +37,7 @@ Skabelonerne, efter den kategori, vælgeren viser dem under:
 
 | Kategori | Skabeloner |
 | --- | --- |
-| Overvågning og APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Overvågning og APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Hændelseshåndtering | Incident Dashboard, Alert Dashboard |
 | Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ Klik på den. Widgetten lander på det første ledige sted i gitteret, hvor den 
 
 ### Angiv, hvad den viser
 
-Indstillingsdialogen viser en **Live Preview** af widgetten over dens indstillinger, og forhåndsvisningen følger hver ændring, du laver. Vælg, hvad widgetten læser (en metrikforespørgsel, et filter, en tekst), og hvordan den ser ud, og klik så på **Færdig**.
+Indstillingsdialogen viser en **Live Preview** af widgetten over dens indstillinger, og forhåndsvisningen følger hver ændring, du laver. Vælg, hvad widgetten læser (en metrikforespørgsel, et filter, en tekst), og hvordan den ser ud, og klik så på **Anvend** for at beholde dine ændringer eller **Annuller** for at kassere redigeringer af den widget.
 
 ### Sæt den på plads
 
@@ -108,7 +108,7 @@ I visningstilstand angiver værktøjslinjens tidsintervalvælger det vindue, som
 
 Lister over hændelser, advarsler, monitorer og ressourcer viser deres aktuelle tilstand, uanset tidsintervallet.
 
-Ved siden af tidsintervallet læser menuen for automatisk opdatering hver widget igen med 5 sekunders, 10 sekunders, 30 sekunders, 1 minuts, 5 minutters eller 15 minutters mellemrum og viser en nedtælling til næste opdatering. Lad den være slået fra, mens du undersøger noget, så visningen holder sig stille. Dashboardet åbner med sin automatiske standardopdatering: slået fra, medmindre en, der redigerer det, vælger en anden.
+Ved siden af tidsintervallet læser menuen for automatisk opdatering hver widget igen med 5 sekunders, 10 sekunders, 30 sekunders, 1 minuts, 5 minutters eller 15 minutters mellemrum og viser en nedtælling til næste opdatering. En widget, der er rullet ud af syne, læses igen, når du ruller tilbage til den. Hvis den sidste opdaterings læsninger ikke alle er kommet tilbage inden den næste, som når serveren er langsom, springer dashboardet den opdatering over i stedet for at spørge om det hele to gange. Lad den være slået fra, mens du undersøger noget, så visningen holder sig stille. Dashboardet åbner med sin automatiske standardopdatering: slået fra, medmindre en, der redigerer det, vælger en anden.
 
 Tidsintervalvælgeren, variablerne og den automatiske opdatering vises, så snart dashboardet har en widget.
 

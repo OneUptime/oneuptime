@@ -198,8 +198,9 @@ describe("every entry point into a dashboard write is permission-gated", () => {
     );
     // The write's own refusal: why on the board, then a rejection.
     expect(source).toContain(
-      "setSaveError(API.getFriendlyErrorMessage(err as Error)); setIsSaving(false); throw err;",
+      "setSaveError(API.getFriendlyErrorMessage(err as Error));",
     );
+    expect(source).toContain("} setIsSaving(false); throw err;");
     /*
      * The toolbar's Save Changes and the leave question's both run that one
      * save; the toolbar's says it worked, and shows why it did not.

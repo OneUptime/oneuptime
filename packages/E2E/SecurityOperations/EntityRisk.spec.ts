@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
 
@@ -840,23 +841,30 @@ test.describe("an entity's page", () => {
       const header: Locator = entityHeader(page);
       await expect(header).toContainText(CFO, { timeout: 30000 });
 
-      const headerBox: { x: number; y: number; width: number } =
-        await boxOf(header);
-      const kind: { y: number; height: number } = await boxOf(
-        header.getByTestId("entity-risk-kind"),
-      );
-      const title: { y: number } = await boxOf(
-        header.getByRole("heading", { level: 1 }),
-      );
-      const correlate: { x: number; y: number; width: number } = await boxOf(
-        header.getByTestId("entity-risk-open-in-correlate"),
-      );
-      const search: { x: number; y: number; width: number } = await boxOf(
-        header.getByTestId("entity-risk-search-its-events"),
-      );
-      const more: { x: number; y: number; width: number } = await boxOf(
-        header.getByTestId("entity-risk-more"),
-      );
+      const [headerBox, kind, title, correlate, search, more] = (
+        await boxesInOneFrame([
+          header,
+          header.getByTestId("entity-risk-kind"),
+          header.getByRole("heading", { level: 1 }),
+          header.getByTestId("entity-risk-open-in-correlate"),
+          header.getByTestId("entity-risk-search-its-events"),
+          header.getByTestId("entity-risk-more"),
+        ])
+      ).map((drawn: FrameBox) => {
+        return {
+          x: Math.round(drawn.x),
+          y: Math.round(drawn.y),
+          width: Math.round(drawn.width),
+          height: Math.round(drawn.height),
+        };
+      }) as [
+        { x: number; y: number; width: number; height: number },
+        { x: number; y: number; width: number; height: number },
+        { x: number; y: number; width: number; height: number },
+        { x: number; y: number; width: number; height: number },
+        { x: number; y: number; width: number; height: number },
+        { x: number; y: number; width: number; height: number },
+      ];
       const right: number = headerBox.x + headerBox.width;
       const isWide: boolean = headerBox.width >= 58 * 16;
       if (width === 1440) {

@@ -125,8 +125,9 @@ export enum ProbeFailureCause {
    * A step that needs a one-time code, withheld from a custom probe too old
    * to make one (issue #9759): OneUptime writes it as the probe's result,
    * since the probe would have sent {{monitorSecrets.NAME}} as written. It
-   * says to update the probe to the latest release, never which: see
-   * ProbeCapability, "why no sentence names it".
+   * says to update the probe to the latest release: a OneUptime that runs
+   * no release, a development build, writes it, and one that runs a
+   * release names that release (…NamingServerRelease, #13061).
    */
   ProbeTooOldForOneTimeCodes = "ProbeTooOldForOneTimeCodes",
 
@@ -141,8 +142,8 @@ export enum ProbeFailureCause {
    * An API step whose request body is a JSON array, a single value or
    * text, withheld from a custom probe too old to send one (issue #10737):
    * OneUptime writes it as the probe's result, since the probe would have
-   * failed it with "Expected JSONObject, but got JSONArray". Named no
-   * release, as the one above.
+   * failed it with "Expected JSONObject, but got JSONArray". Written by a
+   * OneUptime that runs no release, as the one above.
    */
   ProbeTooOldForRequestBody = "ProbeTooOldForRequestBody",
 
@@ -154,6 +155,18 @@ export enum ProbeFailureCause {
    */
   ProbeTooOldForOneTimeCodesNamingRelease = "ProbeTooOldForOneTimeCodesNamingRelease",
   ProbeTooOldForRequestBodyNamingRelease = "ProbeTooOldForRequestBodyNamingRelease",
+
+  /*
+   * The two first ones as a OneUptime that runs a release writes them
+   * (#13061): naming that release, which every way to start or update a
+   * custom probe starts (#12960, Types/Probe/ProbeImage), and which makes
+   * one-time codes and sends any request body, as the OneUptime that checks
+   * for them does. The latest release can be newer than a self-hosted
+   * OneUptime that has not upgraded yet, and may not be in the registry it
+   * pulls from.
+   */
+  ProbeTooOldForOneTimeCodesNamingServerRelease = "ProbeTooOldForOneTimeCodesNamingServerRelease",
+  ProbeTooOldForRequestBodyNamingServerRelease = "ProbeTooOldForRequestBodyNamingServerRelease",
 }
 
 /*
@@ -341,6 +354,16 @@ export const PROBE_FAILURE_CAUSES: Readonly<Record<ProbeFailureCause, string>> =
     [ProbeFailureCause.ProbeTooOldForRequestBodyNamingRelease]: translationKey(
       "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime {{version}} or later.",
     ),
+
+    [ProbeFailureCause.ProbeTooOldForOneTimeCodesNamingServerRelease]:
+      translationKey(
+        "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.",
+      ),
+
+    [ProbeFailureCause.ProbeTooOldForRequestBodyNamingServerRelease]:
+      translationKey(
+        "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.",
+      ),
   };
 
 /*
@@ -368,7 +391,10 @@ export interface ProbeFailureCauseValues {
   output?: string | undefined;
   monitorId?: string | undefined;
   clause?: string | undefined;
-  // A release, in the wordings kept from before (…NamingRelease).
+  /*
+   * A release: the one this OneUptime runs (…NamingServerRelease), or the
+   * one a wording kept from before names (…NamingRelease).
+   */
   version?: string | undefined;
 }
 
@@ -738,6 +764,8 @@ const READING_ORDER: ReadonlyArray<ProbeFailureCause> = [
   ProbeFailureCause.ProbeTooOldForRequestBody,
   ProbeFailureCause.ProbeTooOldForOneTimeCodesNamingRelease,
   ProbeFailureCause.ProbeTooOldForRequestBodyNamingRelease,
+  ProbeFailureCause.ProbeTooOldForOneTimeCodesNamingServerRelease,
+  ProbeFailureCause.ProbeTooOldForRequestBodyNamingServerRelease,
   ...PROBE_SIDE_CAUSES,
   ...CLAUSES,
 ];

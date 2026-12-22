@@ -1,0 +1,1600 @@
+{
+  "cases": [
+    {
+      "name": "text_only",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: 7bit\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "html_only",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: 7bit\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hi</p>\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "nothing",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "nothing_with_a_file",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [
+          {
+            "fileName": "a.csv",
+            "mimeType": "text/csv",
+            "base64": "YSxiCg=="
+          }
+        ],
+        "headers": {}
+      },
+      "message": "Content-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.csv\r\nFrom: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/csv; name=a.csv\r\n\r\nYSxiCg==\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "text_ends_with_cr",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi\r",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: 7bit\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "text_ends_with_lf",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi\n",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: 7bit\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "html_only_with_image_and_file",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "",
+        "html": "<img src=\"cid:i@x\">",
+        "inlineImages": [
+          {
+            "contentId": "i@x",
+            "fileName": "i.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [
+          {
+            "fileName": "a.csv",
+            "mimeType": "text/csv",
+            "base64": "YSxiCg=="
+          }
+        ],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: multipart/related; type=\"text/html\";\r\n boundary=\"--_NmP-0123456789abcdef-Part_2\"\r\n\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<img src=\"cid:i@x\">\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: image/png; name=i.png\r\nContent-ID: <i@x>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=i.png\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-0123456789abcdef-Part_2--\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/csv; name=a.csv\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\nYSxiCg==\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "html_only_with_image_and_files",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "",
+        "html": "<img src=\"cid:i@x\">",
+        "inlineImages": [
+          {
+            "contentId": "i@x",
+            "fileName": "i.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [
+          {
+            "fileName": "a.csv",
+            "mimeType": "text/csv",
+            "base64": "YQo="
+          },
+          {
+            "fileName": "b.csv",
+            "mimeType": "text/csv",
+            "base64": "Ygo="
+          }
+        ],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: multipart/related; type=\"text/html\";\r\n boundary=\"--_NmP-0123456789abcdef-Part_2\"\r\n\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<img src=\"cid:i@x\">\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: image/png; name=i.png\r\nContent-ID: <i@x>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=i.png\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-0123456789abcdef-Part_2--\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/csv; name=a.csv\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\nYQo=\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/csv; name=b.csv\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=b.csv\r\n\r\nYgo=\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "text_with_image_no_html",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "",
+        "inlineImages": [
+          {
+            "contentId": "i@x",
+            "fileName": "i.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: image/png; name=i.png\r\nContent-ID: <i@x>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=i.png\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "text_and_one_file",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [
+          {
+            "fileName": "a.csv",
+            "mimeType": "text/csv",
+            "base64": "YSxiCg=="
+          }
+        ],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/csv; name=a.csv\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\nYSxiCg==\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "only_files",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [
+          {
+            "fileName": "a.csv",
+            "mimeType": "text/csv",
+            "base64": "YQo="
+          },
+          {
+            "fileName": "b.csv",
+            "mimeType": "text/csv",
+            "base64": "Ygo="
+          }
+        ],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/csv; name=a.csv\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.csv\r\n\r\nYQo=\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/csv; name=b.csv\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=b.csv\r\n\r\nYgo=\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "recipient_copied_too",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [
+          "jane@acme.test",
+          "ops@acme.test",
+          "ops@acme.test"
+        ],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nCc: jane@acme.test, ops@acme.test, ops@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test",
+          "ops@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "file_without_a_type",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [
+          {
+            "fileName": "data.bin",
+            "mimeType": "",
+            "base64": "eA=="
+          }
+        ],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_2\"\r\n\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_2--\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: application/octet-stream; name=data.bin\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=data.bin\r\n\r\neA==\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "image_without_a_name",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<img src=\"cid:i@x\">",
+        "inlineImages": [
+          {
+            "contentId": "i@x",
+            "fileName": "",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: multipart/related; type=\"text/html\";\r\n boundary=\"--_NmP-0123456789abcdef-Part_3\"\r\n\r\n----_NmP-0123456789abcdef-Part_3\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<img src=\"cid:i@x\">\r\n----_NmP-0123456789abcdef-Part_3\r\nContent-Type: image/png; name=attachment-1.png\r\nContent-ID: <i@x>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=attachment-1.png\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-0123456789abcdef-Part_3--\r\n\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "lenient_base64",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [
+          {
+            "fileName": "a.bin",
+            "mimeType": "application/octet-stream",
+            "base64": "aGVs-_bG8\n gd29y=bGQ"
+          },
+          {
+            "fileName": "b.bin",
+            "mimeType": "application/octet-stream",
+            "base64": "aGVsbG8gd29ybGQx"
+          }
+        ],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_2\"\r\n\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_2--\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: application/octet-stream; name=a.bin\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.bin\r\n\r\naGVs+/bG8gd29w==\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: application/octet-stream; name=b.bin\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=b.bin\r\n\r\naGVsbG8gd29ybGQx\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "text_lines",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "trailing space \nline=end=\nwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\nvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\n\ttab first\r\nlone\rcr\n.dot\nend",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\ntrailing space=20\nline=3Dend=3D\nwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww=\r\nwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\nvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv=\r\nvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\n\ttab first\r\nlone\rcr\n.dot\nend\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "text_unicode_lines",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Grüße ääääääääääääääääääääääääääääääääääääääää\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxé\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy=\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz \nfin",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nGr=C3=BC=C3=9Fe =C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=\r\n=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=\r\n=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=\r\n=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4=C3=A4\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=C3=A9\nyyyyyyyyyyyyyyyyyyyyyyyyyy=\r\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy=3D\nzzzzzzzzzzzzzzzzzzzzzzzz=\r\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz=20\nfin\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "text_mostly_non_latin",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. ",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: base64\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR0L0u\r\nINCY0L3RhtC40LTQtdC90YIg0YDQtdGI0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9\r\nLiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI0ZHQ\r\nvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR\r\n0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjR\r\nkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI\r\n0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXR\r\niNGR0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC1\r\n0YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR0L0uINCY0L3RhtC40LTQtdC90YIg0YDQ\r\ntdGI0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA\r\n0LXRiNGR0L0uIA==\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "long_text_without_breaks",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "custom_headers",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "Arc-Seal": "3",
+          "In-Reply-To": "abc@acme.test",
+          "List-Unsubscribe": "<https://acme.test/u>",
+          "X-Control": "a\u0001b",
+          "X-Long": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+          "X-Quote": "say \"hi\"",
+          "X-Report-Id": "42",
+          "X-Unicode": "Grüße ✅",
+          "bimi-x": "4",
+          "content-features": "8",
+          "dkim-test": "2",
+          "mime-thing": "1",
+          "x-check-md5": "6",
+          "x-feedback-fbl": "5",
+          "x-smtpapi": "{\"a\":1}",
+          "x-spf": "7"
+        }
+      },
+      "message": "ARC-Seal: 3\r\nIn-Reply-To: <abc@acme.test>\r\nList-Unsubscribe: <https://acme.test/u>\r\nX-Control: =?UTF-8?Q?a=01b?=\r\nX-Long: word word word word word word word word word word word word word\r\n word word word word word word word word word word word word word word word\r\n word word \r\nX-Quote: =?UTF-8?Q?say_=22hi=22?=\r\nX-Report-ID: 42\r\nX-Unicode: =?UTF-8?B?R3LDvMOfZSDinIU=?=\r\nBIMI-X: 4\r\nContent-features: 8\r\nDKIM-Test: 2\r\nMIME-Thing: 1\r\nX-Check-MD5: 6\r\nX-Feedback-FBL: 5\r\nX-SMTPAPI: =?UTF-8?Q?=7B=22a=22=3A1=7D?=\r\nX-SPF: 7\r\nFrom: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "custom_structural_headers",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "Content-Transfer-Encoding": "base64",
+          "Date": "Mon, 1 Jan 2024 00:00:00 +0000",
+          "MIME-Version": "2.0"
+        }
+      },
+      "message": "Content-Transfer-Encoding: base64\r\nDate: Mon, 1 Jan 2024 00:00:00 +0000\r\nMIME-Version: 2.0\r\nFrom: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSGk=\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "custom_content_type",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "Content-Type": "text/plain; charset=iso-8859-1; format=flowed"
+        }
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: 7bit\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=iso-8859-1; format=flowed\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "custom_multipart_type",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "Content-Type": "multipart/alternative; boundary=\"given-boundary\""
+        }
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=given-boundary\r\nContent-Type: multipart/alternative; boundary=given-boundary\r\n\r\n--given-boundary\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n--given-boundary\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n--given-boundary--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "empty_header_value",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "X-Blank": "   ",
+          "X-Empty": ""
+        }
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "addresses",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@127.0.0.1",
+        "cc": [
+          "ops@0x7f.1",
+          "jane..doe@acme.test",
+          "\"q\"@acme.test",
+          "a\"b@acme.test",
+          "\"@acme.test",
+          "user"
+        ],
+        "replyTo": "\"x\\\"y\"@acme.test",
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@127.0.0.1\r\nCc: ops@127.0.0.1, <\"jane..doe\"@acme.test>, <\"q\"@acme.test>,\r\n <\"a\\\"b\"@acme.test>, <\"\\\"\"@acme.test>, <user>\r\nReply-To: <\"x\\\"y\"@acme.test>\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@127.0.0.1",
+          "ops@127.0.0.1",
+          "\"jane..doe\"@acme.test",
+          "\"q\"@acme.test",
+          "\"a\\\"b\"@acme.test",
+          "\"\\\"\"@acme.test",
+          "user"
+        ]
+      }
+    },
+    {
+      "name": "names",
+      "input": {
+        "fromName": "Ops (EU) Team",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: \"Ops (EU) Team\" <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "name_with_unicode_only",
+      "input": {
+        "fromName": "Ж",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: =?UTF-8?B?0JY=?= <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "subject_with_spaces_only",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "   ",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "unnamed_parts",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<img src=\"cid:a@x\"><img src=\"cid:b@x\"><img src=\"cid:c@x\">",
+        "inlineImages": [
+          {
+            "contentId": "a@x",
+            "fileName": "",
+            "mimeType": "image/jpeg",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "b@x",
+            "fileName": "",
+            "mimeType": "image/gif",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "c@x",
+            "fileName": "",
+            "mimeType": "image/webp",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [
+          {
+            "fileName": "",
+            "mimeType": "text/csv",
+            "base64": "YQo="
+          },
+          {
+            "fileName": "",
+            "mimeType": "application/pdf",
+            "base64": "JVBERg=="
+          },
+          {
+            "fileName": "",
+            "mimeType": "application/octet-stream",
+            "base64": "eA=="
+          },
+          {
+            "fileName": "",
+            "mimeType": "text/plain",
+            "base64": "dA=="
+          },
+          {
+            "fileName": "",
+            "mimeType": "weird/type",
+            "base64": "dw=="
+          }
+        ],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_2\"\r\n\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: multipart/related; type=\"text/html\";\r\n boundary=\"--_NmP-0123456789abcdef-Part_4\"\r\n\r\n----_NmP-0123456789abcdef-Part_4\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<img src=\"cid:a@x\"><img src=\"cid:b@x\"><img src=\"cid:c@x\">\r\n----_NmP-0123456789abcdef-Part_4\r\nContent-Type: image/jpeg; name=attachment-1.jpeg\r\nContent-ID: <a@x>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=attachment-1.jpeg\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-0123456789abcdef-Part_4\r\nContent-Type: image/gif; name=attachment-2.gif\r\nContent-ID: <b@x>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=attachment-2.gif\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-0123456789abcdef-Part_4\r\nContent-Type: image/webp; name=attachment-3.webp\r\nContent-ID: <c@x>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=attachment-3.webp\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-0123456789abcdef-Part_4--\r\n\r\n----_NmP-0123456789abcdef-Part_2--\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/csv; name=attachment-4.csv\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=attachment-4.csv\r\n\r\nYQo=\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: application/pdf; name=attachment-5.pdf\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=attachment-5.pdf\r\n\r\nJVBERg==\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: application/octet-stream; name=attachment-6.*\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=attachment-6.*\r\n\r\neA==\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; name=attachment-7.txt\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=attachment-7.txt\r\n\r\ndA==\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: weird/type; name=attachment-8.bin\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=attachment-8.bin\r\n\r\ndw==\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "base64_with_a_lone_last_character",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [
+          {
+            "fileName": "c.bin",
+            "mimeType": "application/octet-stream",
+            "base64": "aGVsbG8gd"
+          }
+        ],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_2\"\r\n\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_2\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_2--\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: application/octet-stream; name=c.bin\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=c.bin\r\n\r\naGVsbG8g\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "custom_disposition",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "Content-Disposition": "inline"
+        }
+      },
+      "message": "Content-Disposition: inline\r\nFrom: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: 7bit\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "header_key_words",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "dkim_y-z": "2",
+          "id-x": "4",
+          "mimeo-x": "1",
+          "x-id": "3"
+        }
+      },
+      "message": "Dkim_y-Z: 2\r\nId-X: 4\r\nMimeo-X: 1\r\nX-ID: 3\r\nFrom: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "content_type_params",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "Content-Type": "text/plain; x=\"a\\\"b;c\"; y=2; x=3; =4; z"
+        }
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: 7bit\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; x*0*=utf-8''a%22b%3Bc; y=2; z=\"\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "odd_addresses",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [
+          "",
+          "ja<ne>@acme.test",
+          "\u0001ops@acme.test",
+          "\"a\\\"@acme.test",
+          "\"\"\"@acme.test",
+          "<>"
+        ],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Hi",
+        "html": "<p>Hi</p>",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nCc: <\"ja ne \"@acme.test>, ops@acme.test, <\"\\\"a\\\\\\\"\"@acme.test>,\r\n <\"\\\"\\\"\\\"\"@acme.test>\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-0123456789abcdef-Part_1\"\r\n\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi\r\n----_NmP-0123456789abcdef-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi</p>\r\n----_NmP-0123456789abcdef-Part_1--\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test",
+          "\"ja ne \"@acme.test",
+          "ops@acme.test",
+          "\"\\\"a\\\\\\\"\"@acme.test",
+          "\"\\\"\\\"\\\"\"@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_escapes_0",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaéééééééééééééééééééééééééééééé end",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9 end\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_escapes_1",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaéééééééééééééééééééééééééééééé end",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9 end\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_escapes_2",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaéééééééééééééééééééééééééééééé end",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9 end\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_escapes_3",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaéééééééééééééééééééééééééééééé end",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9 end\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_escapes_4",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaéééééééééééééééééééééééééééééé end",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9 end\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_escapes_5",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaéééééééééééééééééééééééééééééé end",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9 end\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_euro_0",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb€€€€€€€€€€€€cccccccccccccccccccccccccccccc",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=E2=82=AC=E2=82=AC=\r\n=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=\r\n=E2=82=AC=E2=82=ACcccccccccccccccccccccccccccccc\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_euro_1",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb€€€€€€€€€€€€cccccccccccccccccccccccccccccc",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=E2=82=AC=\r\n=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=\r\n=E2=82=AC=E2=82=AC=E2=82=ACcccccccccccccccccccccccccccccc\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_euro_2",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb€€€€€€€€€€€€cccccccccccccccccccccccccccccc",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=E2=82=AC=\r\n=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=\r\n=E2=82=AC=E2=82=AC=E2=82=ACcccccccccccccccccccccccccccccc\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_equals_0",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddd==============================é",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\ndddddddddddddddddddddddddddddddddddddddddddddddddddddddddd=3D=3D=3D=3D=3D=\r\n=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=\r\n=C3=A9\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_equals_1",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd==============================é",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd=3D=3D=3D=3D=3D=\r\n=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=\r\n=C3=A9\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_equals_2",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd==============================é",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\ndddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd=3D=3D=3D=3D=3D=\r\n=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=3D=\r\n=C3=A9\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_newline_at_window_end",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyé",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy=\r\nyyyyy=C3=A9\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_newline_then_cr_in_tail",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\nff\rggggggggggggggggggggggggggggggggggggggggé",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\neeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\nff\rggggggggggg=\r\nggggggggggggggggggggggggggggg=C3=A9\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_newline_in_tail",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\niiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiié",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\niiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii=C3=A9\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "qp_long_line_of_escapes",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "éééééjjjjjjjjjjjjjjjjjjjj€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {}
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: base64\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nw6nDqcOpw6nDqWpqampqampqampqampqampqampq4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs\r\n4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs\r\n4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs4oKs\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "text_plain_lookalike",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Grüße",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "Content-Type": "text/plainx"
+        }
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plainx\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nGr=C3=BC=C3=9Fe\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    },
+    {
+      "name": "text_plain_with_a_suffix",
+      "input": {
+        "fromName": "OneUptime",
+        "fromAddress": "notifications@oneuptime.test",
+        "to": "jane@acme.test",
+        "cc": [],
+        "replyTo": null,
+        "subject": "Subject",
+        "text": "Grüße",
+        "html": "",
+        "inlineImages": [],
+        "attachments": [],
+        "headers": {
+          "Content-Type": "text/plain-ish"
+        }
+      },
+      "message": "From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Subject\r\nMessage-ID: <01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>\r\nContent-Transfer-Encoding: quoted-printable\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain-ish; charset=utf-8\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nGr=C3=BC=C3=9Fe\r\n",
+      "messageId": "<01234567-89ab-cdef-0123-456789abcdef@oneuptime.test>",
+      "envelope": {
+        "from": "notifications@oneuptime.test",
+        "to": [
+          "jane@acme.test"
+        ]
+      }
+    }
+  ],
+  "dataStream": [
+    {
+      "input": "",
+      "output": "\r\n.\r\n"
+    },
+    {
+      "input": "a",
+      "output": "a\r\n.\r\n"
+    },
+    {
+      "input": "a\r",
+      "output": "a\r\n.\r\n"
+    },
+    {
+      "input": "a\n",
+      "output": "a\r\n.\r\n"
+    },
+    {
+      "input": "a\r\n",
+      "output": "a\r\n.\r\n"
+    },
+    {
+      "input": ".a",
+      "output": "..a\r\n.\r\n"
+    },
+    {
+      "input": "a\n.b",
+      "output": "a\r\n..b\r\n.\r\n"
+    },
+    {
+      "input": "a\r.b",
+      "output": "a\r\n..b\r\n.\r\n"
+    },
+    {
+      "input": "a\r\n.b",
+      "output": "a\r\n..b\r\n.\r\n"
+    },
+    {
+      "input": "\r\r\n\n",
+      "output": "\r\n\r\n\r\n.\r\n"
+    },
+    {
+      "input": "..\n..",
+      "output": "...\r\n...\r\n.\r\n"
+    },
+    {
+      "input": "end\r\n.\r\n",
+      "output": "end\r\n..\r\n.\r\n"
+    }
+  ],
+  "hostnames": [
+    {
+      "hostname": "",
+      "name": "[127.0.0.1]"
+    },
+    {
+      "hostname": "dev",
+      "name": "[127.0.0.1]"
+    },
+    {
+      "hostname": "dev.example.com",
+      "name": "dev.example.com"
+    },
+    {
+      "hostname": "10.0.0.1",
+      "name": "[10.0.0.1]"
+    },
+    {
+      "hostname": "1000.0.0.1",
+      "name": "1000.0.0.1"
+    },
+    {
+      "hostname": "10.0.0",
+      "name": "10.0.0"
+    },
+    {
+      "hostname": "1.2.3.4.5",
+      "name": "1.2.3.4.5"
+    },
+    {
+      "hostname": "host.local",
+      "name": "host.local"
+    }
+  ],
+  "qpWrap": [
+    {
+      "input": "short",
+      "output": "short"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C3=A9bbbbbbbbbb",
+      "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\n=C3=A9bbbbbbbbbb"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C3=A9bbbbbbbbbb",
+      "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\n=C3=A9bbbbbbbbbb"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C",
+      "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\na=\r\n=C"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=",
+      "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\na=\r\n="
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx yyyyyyyyyyyyyy=C3zzzzzzzzzz",
+      "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx =\r\nyyyyyyyyyyyyyy=C3zzzzzzzzzz"
+    },
+    {
+      "input": "=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9",
+      "output": "=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=\r\n=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9"
+    },
+    {
+      "input": "=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC",
+      "output": "=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=\r\n=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC=\r\n=E2=82=AC=E2=82=AC=E2=82=AC=E2=82=AC"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=41=42cccccccccc",
+      "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\n=41=42cccccccccc"
+    },
+    {
+      "input": "a\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nb",
+      "output": "a\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nba\r\nb"
+    },
+    {
+      "input": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq=F0=9F=98=80rrrrrrrrrrrrrrrrrrrr",
+      "output": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq=\r\n=F0=9F=98=80rrrrrrrrrrrrrrrrrrrr"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=C3=A9=C",
+      "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\n=C3=A9=\r\n=C"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabc=C3=A",
+      "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\nabc=\r\n=C3=\r\n=A"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=41=42=4",
+      "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\r\n=41=42=\r\n=4"
+    }
+  ]
+}

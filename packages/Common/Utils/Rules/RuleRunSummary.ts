@@ -78,7 +78,7 @@ export default class RuleRunSummary {
       case RuleRunAction.MarkPrivate:
         return `Make the existing ${meta.resourcePlural} this rule matches private. Nothing is made public again, so running this more than once is safe.`;
       case RuleRunAction.SyncStatusPageMonitors:
-        return "Add the monitors this rule matches to this status page, and remove the ones it added that no longer match. Monitors added by hand are never touched.";
+        return `Add the ${meta.resourcePlural} this rule matches to this status page, and remove the ones it added that no longer match. ${capitalize(meta.resourcePlural)} added by hand are never touched.`;
       case RuleRunAction.SyncSloMonitors:
         /*
          * Says "this SLO's enabled monitor rules", not "this rule": membership
@@ -100,7 +100,7 @@ export default class RuleRunSummary {
     );
 
     if (meta.action === RuleRunAction.SyncStatusPageMonitors) {
-      return "Re-sync this status page with this rule now: add the monitors it matches and remove the ones it added that no longer match.";
+      return `Re-sync this status page with this rule now: add the ${meta.resourcePlural} it matches and remove the ones it added that no longer match.`;
     }
 
     if (meta.action === RuleRunAction.SyncSloMonitors) {
@@ -131,7 +131,7 @@ export default class RuleRunSummary {
     );
 
     if (meta.action === RuleRunAction.SyncStatusPageMonitors) {
-      return `Re-sync this status page against ${rules}? Each rule adds the monitors it matches and removes the monitors it added that no longer match. Monitors added by hand are never touched.`;
+      return `Re-sync this status page against ${rules}? Each rule adds the ${meta.resourcePlural} it matches and removes the ${meta.resourcePlural} it added that no longer match. ${capitalize(meta.resourcePlural)} added by hand are never touched.`;
     }
 
     if (meta.action === RuleRunAction.SyncSloMonitors) {
@@ -181,7 +181,7 @@ export default class RuleRunSummary {
     const result: RuleRunResult = data.result;
 
     if (meta.action === RuleRunAction.SyncStatusPageMonitors) {
-      return RuleRunSummary.describeStatusPageSync(result);
+      return RuleRunSummary.describeStatusPageSync(result, meta);
     }
 
     if (meta.action === RuleRunAction.SyncSloMonitors) {
@@ -307,9 +307,13 @@ export default class RuleRunSummary {
     return lines.join(" ");
   }
 
-  private static describeStatusPageSync(result: RuleRunResult): string {
+  // What a status page sync did, in the rule's own nouns: monitors or monitor groups.
+  private static describeStatusPageSync(
+    result: RuleRunResult,
+    meta: RuleRunTypeMetadata,
+  ): string {
     const monitors: (value: number) => string = (value: number): string => {
-      return count(value, "monitor", "monitors");
+      return resources(value, meta);
     };
 
     const changes: Array<string> = [];

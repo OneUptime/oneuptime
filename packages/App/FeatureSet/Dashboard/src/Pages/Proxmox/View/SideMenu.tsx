@@ -186,7 +186,7 @@ const ProxmoxClusterSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.PROXMOX_CLUSTER_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },
@@ -360,7 +360,7 @@ const ProxmoxClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
         <SideMenuItem
           link={{

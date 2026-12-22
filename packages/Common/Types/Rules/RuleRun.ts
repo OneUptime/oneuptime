@@ -23,8 +23,10 @@ export enum RuleRunAction {
   AddOwners = "AddOwners",
   MarkPrivate = "MarkPrivate",
   /*
-   * Status page monitor rules already re-evaluate themselves whenever they are
-   * saved. Running one re-syncs the page, which repairs drift.
+   * Status page monitor rules, and monitor group rules, already re-evaluate
+   * themselves whenever they are saved. Running one re-syncs the page, which
+   * repairs drift. The rule's nouns say whether it adds monitors or monitor
+   * groups.
    */
   SyncStatusPageMonitors = "SyncStatusPageMonitors",
   /*
@@ -110,6 +112,7 @@ export enum RuleRunType {
   StatusPageLabelRule = "StatusPageLabelRule",
   StatusPageOwnerRule = "StatusPageOwnerRule",
   StatusPageMonitorRule = "StatusPageMonitorRule",
+  StatusPageMonitorGroupRule = "StatusPageMonitorGroupRule",
   StorageArrayLabelRule = "StorageArrayLabelRule",
   StorageArrayOwnerRule = "StorageArrayOwnerRule",
   VMwareVCenterLabelRule = "VMwareVCenterLabelRule",
@@ -405,6 +408,11 @@ export const RULE_RUN_TYPE_METADATA: Readonly<
     RuleRunAction.SyncStatusPageMonitors,
     "monitor",
     "monitors",
+  ),
+  [RuleRunType.StatusPageMonitorGroupRule]: metadata(
+    RuleRunAction.SyncStatusPageMonitors,
+    "monitor group",
+    "monitor groups",
   ),
   [RuleRunType.StorageArrayLabelRule]: metadata(
     Labels,

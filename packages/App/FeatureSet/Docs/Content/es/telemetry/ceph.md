@@ -77,7 +77,7 @@ Crea un archivo `.env` junto a ellos:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ El script de instalación las escribe en `/opt/oneuptime-ceph-agent/.env`; una i
 | Variable | Obligatoria | Descripción |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sí | Tu URL de OneUptime, como `https://oneuptime.com` o tu instancia autoalojada. Usa `http://` y su puerto si la instancia solo admite HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
+| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
 | `CEPH_CLUSTER_NAME` | No | El nombre del clúster en OneUptime, marcado en cada métrica como el atributo de recurso `ceph.cluster.name`. Mantenlo estable: cambiarlo más tarde registra un segundo clúster. Su valor predeterminado es `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Sí | Cada daemon mgr como una lista `host:port` separada por comas y entre corchetes, como `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. El script de instalación añade los corchetes por ti. |
 | `CEPH_AGENT_CONTAINER_NAME` | No | El nombre del contenedor del colector. Su valor predeterminado es `oneuptime-ceph-agent`. El agente de un segundo clúster en la misma máquina necesita nombres propios: consulta [Supervisar varios clústeres](#supervisar-varios-clústeres). El script de instalación nombra los contenedores de un agente nuevo según su carpeta, salvo que los establezcas tú, y los conserva cuando vuelves a ejecutar el script. |
@@ -263,7 +263,7 @@ Si creaste el cliente de Ceph del agente de IA, elimínalo en un nodo de adminis
 
 ## Agente de IA
 
-El `docker-compose.yml` del agente también ejecuta el **Agente de IA de Ceph**, `oneuptime-ceph-ai-agent` (imagen `oneuptime/resource-ai-agent:release`). Mientras OneUptime AI investiga un incidente o una alerta en este clúster, ejecuta a través de él comandos `ceph` de solo lectura — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — y, solo si lo permites, aplica correcciones como volver a marcar un OSD como in o quitar `noout`. Se registra como el clúster llamado `CEPH_CLUSTER_NAME`, igual que el colector, y aparece en la página **IA → Agente de IA** del clúster en OneUptime.
+El `docker-compose.yml` del agente también ejecuta el **Agente de IA de Ceph**, `oneuptime-ceph-ai-agent` (imagen `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Mientras OneUptime AI investiga un incidente o una alerta en este clúster, ejecuta a través de él comandos `ceph` de solo lectura — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — y, solo si lo permites, aplica correcciones como volver a marcar un OSD como in o quitar `noout`. Se registra como el clúster llamado `CEPH_CLUSTER_NAME`, igual que el colector, y aparece en la página **IA → Agente de IA** del clúster en OneUptime.
 
 - **Las investigaciones con IA están activadas por defecto.** En cuanto el agente se conecta, OneUptime AI investiga con él los incidentes y alertas de este clúster, y la **Vista general** del clúster muestra el estado del agente. Para detenerlo, establece `ONEUPTIME_AI_INVESTIGATION=false` donde se ejecuta el agente (**Cambiar** en **Lo que puede hacer la IA**, en la página del agente de IA, muestra cómo), u omite el agente.
 - **Su propio cliente de Ceph es el límite estricto.** Se conecta como `client.oneuptime-ai`, con el `ceph.conf` mínimo del clúster y el keyring de ese cliente en una carpeta `ceph/` junto a `docker-compose.yml` (montada en solo lectura en `/etc/ceph`). Con caps de lectura, nada de lo que ejecuta puede cambiar el clúster. En una instalación nueva, `install.sh` ofrece crear el cliente; volver a ejecutarlo nunca lo hace. Nunca pongas el keyring de admin en esa carpeta.

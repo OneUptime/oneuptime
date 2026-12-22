@@ -5,8 +5,10 @@ import ImportGroupsFromCsvModal from "../../../Components/StatusPage/ImportGroup
 import StatusPageResourcePanel from "../../../Components/StatusPage/StatusPageResourcePanel";
 import {
   STATUS_PAGE_GROUP_NAME_PLACEHOLDER,
+  STATUS_PAGE_GROUP_STATUS_AGGREGATION_OPTIONS,
   STATUS_PAGE_GROUP_VIEW_MODE_OPTIONS,
   getStatusPageGroupLayoutSection,
+  isThresholdStatusAggregation,
 } from "../../../Components/StatusPage/StatusPageGroupFormSections";
 import PageComponentProps from "../../PageComponentProps";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -16,6 +18,11 @@ import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
+import StatusPageGroupStatusAggregation, {
+  DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+  MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+  MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+} from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import {
@@ -247,6 +254,8 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
             columnAxisLabel: true,
             rowAxisValues: true,
             columnAxisValues: true,
+            statusAggregation: true,
+            offlineThresholdPercent: true,
           },
           sort: {
             order: SortOrder.Ascending,
@@ -945,6 +954,66 @@ const StatusPageResources: FunctionComponent<PageComponentProps> = (
         required: false,
         defaultValue: true,
         description: "Shows the group's status beside its name.",
+        collapsibleSection: advancedSection,
+      },
+      {
+        field: {
+          statusAggregation: true,
+        },
+        title: "Status Aggregation",
+        hideColumnDescription: true,
+        fieldType: FormFieldSchemaType.RadioButton,
+        radioButtonOptions: STATUS_PAGE_GROUP_STATUS_AGGREGATION_OPTIONS,
+        required: false,
+        // One of the four is always picked: there is nothing to leave out.
+        hideOptionalLabel: true,
+        defaultValue: StatusPageGroupStatusAggregation.WorstStatus,
+        collapsibleSection: advancedSection,
+      },
+      {
+        field: {
+          offlineThresholdPercent: true,
+        },
+        title: "Offline Threshold (%)",
+        description:
+          "Percentage of monitored items (1 to 100) that must be offline to mark this group Offline.",
+        fieldType: FormFieldSchemaType.Number,
+        placeholder: "50",
+        defaultValue: DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+        required: true,
+        validation: {
+          minValue: MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+          maxValue: MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+        },
+        showIf: (item: FormValues<StatusPageGroup>): boolean => {
+          return isThresholdStatusAggregation(item.statusAggregation);
+        },
+        customValidation: (
+          values: FormValues<StatusPageGroup>,
+        ): string | null => {
+          if (!isThresholdStatusAggregation(values.statusAggregation)) {
+            return null;
+          }
+
+          const rawValue: unknown = values.offlineThresholdPercent;
+          const parsed: number =
+            typeof rawValue === "number" ? rawValue : Number(rawValue);
+
+          if (
+            !Number.isFinite(parsed) ||
+            !Number.isInteger(parsed) ||
+            parsed < MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT ||
+            parsed > MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT
+          ) {
+            return (
+              translator.translateText(
+                "Enter a whole number between 1 and 100.",
+              ) || "Enter a whole number between 1 and 100."
+            );
+          }
+
+          return null;
+        },
         collapsibleSection: advancedSection,
       },
       {

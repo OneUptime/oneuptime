@@ -268,6 +268,7 @@ High CPU Utilization は、デバイスが CPU 使用率を報告するように
 ## 次のステップ
 
 :::cards
+- [エージェントなしのホスト](/docs/telemetry/hosts-agentless): エージェントを使わずに、プローブから Linux、Windows、SNMP、ベアメタル BMC ホストを監視します。
 - [ホスト OpenTelemetry Collector](/docs/telemetry/host-otel-collector): このモニターが読み取るコレクターをインストールして設定します。
 - [サーバー / VM モニター](/docs/monitor/server-monitor): エージェントがデータを送るマシン用のモニター。
 - [メトリクス モニター](/docs/monitor/metrics-monitor): ホストやサービスをまたいで、あらゆるメトリクスでアラートを出します。

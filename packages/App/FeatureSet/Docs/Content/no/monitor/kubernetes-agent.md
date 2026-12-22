@@ -3,7 +3,7 @@
 OneUptimes Kubernetes-agent er et Helm-chart som samler inn målingene, hendelsene og pod-loggene i clusteret ditt, applikasjonsspor fanget med eBPF og operativsystemmålingene til hver node, og sender dem til OneUptime. Én `helm install` setter den opp, uten kodeendringer i appene dine. [Kubernetes-monitorer](/docs/monitor/kubernetes-monitor) varsler ut fra det den sender.
 
 > [!NOTE]
-> Denne siden og [Kubernetes-agent](/docs/telemetry/kubernetes-agent) installerer det samme OneUptime Kubernetes Agent Helm-chartet. Bruk denne siden for en rask trinnvis Helm-installasjon med forhåndsinnstilling for plattformen din, eller åpne [Kubernetes-agent](/docs/telemetry/kubernetes-agent) for den fullstendige hovedreferansen (alle alternativer, Amazon EKS-tillegget, OpenShift og Kubernetes AI-agenten).
+> Denne siden og Kubernetes-agent installerer det samme OneUptime Kubernetes Agent Helm-chartet. Bruk denne siden for en rask trinnvis Helm-installasjon med forhåndsinnstilling for plattformen din, eller åpne [Kubernetes-agent](/docs/telemetry/kubernetes-agent) for den fullstendige hovedreferansen (alle alternativer, Amazon EKS-tillegget, OpenShift og Kubernetes AI-agenten).
 
 :::cards
 - [Installer agenten](#installer-agenten): Fire trinn med Helm.
@@ -32,9 +32,9 @@ flowchart LR
 | Workload | Type | Hva den gjør | På som standard |
 | --- | --- | --- | --- |
 | Cluster-collector | Deployment | Clustermålinger, Kubernetes-hendelser og de fullstendige spesifikasjonene for pods, noder og workloads, fra Kubernetes-API-et. | Ja |
-| Node-collector | DaemonSet | Pod-logger fra `/var/log/pods`, kubelet- og cAdvisor-målinger og nodens operativsystemmålinger. | Ja |
-| eBPF-instrumentering (OBI) | DaemonSet | HTTP-, gRPC-, SQL- og Redis-spor og forespørselsmålinger fra hver pod, og tjenestekartet. | Ja |
-| Kubernetes AI-agent | Deployment | Lar OneUptime AI kjøre skrivebeskyttet `kubectl` mens den undersøker en hendelse eller et varsel på dette clusteret. | Ja |
+| Node-collector | DaemonSet | Pod-logger fra `/var/log/pods`, kubelet-målinger og, når du slår dem på, cAdvisor-målinger og nodens operativsystemmålinger. | Ja |
+| eBPF-instrumentering (OBI) | DaemonSet | HTTP-, gRPC-, SQL- og Redis-spor og forespørselsmålinger fra hver pod, og tjenestekartet. | Nei |
+| Kubernetes AI-agent | Deployment | Lar OneUptime AI kjøre skrivebeskyttet `kubectl` mens den undersøker en hendelse eller et varsel på dette clusteret. | Nei |
 | Kostnadsmotor og poller | Deployments | Hva hvert namespace og hver workload koster: OpenCost, den lille Prometheus-en den trenger, og kostnadsagenten som sender det de regner ut. | Ja, unntatt med presetene `gke-autopilot` og `eks-fargate` |
 | Logg-tailer | Deployment | Pod-logger gjennom Kubernetes-API-et, der node-collectoren ikke kan lese dem. | Med presetene `gke-autopilot`, `eks-fargate` og `openshift-restricted` |
 | eBPF-profiler | DaemonSet | Kontinuerlige CPU-flammegrafer for hver prosess. | Nei |
@@ -64,7 +64,7 @@ helm repo update
 Erstatt URL-en med OneUptime-URL-en din, og de to plassholderne med inntaksnøkkelen din og clusterets navn:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -93,11 +93,11 @@ Noen Kubernetes-plattformer lar ikke en workload montere et `hostPath`-volum ell
 
 | Preset | Brukes til | Pod-logger | På hver node |
 | --- | --- | --- | --- |
-| `standard` (standard) | Selvadministrert, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Node-collectoren leser `/var/log/pods` | Kubelet-, cAdvisor- og operativsystemmålinger |
-| `gke-autopilot` | **GKE Autopilot** | Logg-taileren leser dem gjennom Kubernetes-API-et | Kubelet- og cAdvisor-målinger, uten `hostPath` |
+| `standard` (standard) | Selvadministrert, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Node-collectoren leser `/var/log/pods` | Kubelet-målinger, og cAdvisor- og operativsystemmålinger når de er slått på |
+| `gke-autopilot` | **GKE Autopilot** | Logg-taileren leser dem gjennom Kubernetes-API-et | Kubelet-målinger, og cAdvisor-målinger når de er slått på, uten `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Logg-taileren leser dem gjennom Kubernetes-API-et | Ingenting: Fargate kjører ingen DaemonSets |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Node-collectoren leser `/var/log/pods` | Kubelet-, cAdvisor- og operativsystemmålinger |
-| `openshift-restricted` | **OpenShift**, hvis en administrator ikke vil legge til en SCC | Logg-taileren leser dem gjennom Kubernetes-API-et | Kubelet- og cAdvisor-målinger, uten `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Node-collectoren leser `/var/log/pods` | Kubelet-målinger, og cAdvisor- og operativsystemmålinger når de er slått på |
+| `openshift-restricted` | **OpenShift**, hvis en administrator ikke vil legge til en SCC | Logg-taileren leser dem gjennom Kubernetes-API-et | Kubelet-målinger, og cAdvisor-målinger når de er slått på, uten `hostPath` |
 
 Er du usikker, lar du `preset` stå tom for å få `standard`. Hvis installasjonen feiler med en Pod Security-feil som nevner `hostPath`, installerer du på nytt med `gke-autopilot`, eller `eks-fargate` på EKS Fargate.
 
@@ -108,7 +108,7 @@ På OpenShift er `restricted-v2` standard-SCC-en (security context constraint), 
 :::tabs
 @tab Standard
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -116,7 +116,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -125,7 +125,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -134,7 +134,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -150,7 +150,7 @@ Hvis en administrator ikke vil legge til en SCC, installerer du i stedet med `--
 Etiketter du angir ved installasjonen, knyttes til clusteret og til tjenestene og vertene denne agenten rapporterer. `--set oneuptime.labels.<key>=<value>` blir en prosjektetikett med navnet `<key>:<value>`:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -175,7 +175,7 @@ clusterName: prod
 ```
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f values.yaml
 ```
@@ -201,27 +201,27 @@ Windows-noder kjører aldri en agent-pod. Data på clusternivå om dem og podene
 For også å samle inn loggene fra pods på Windows-noder slår du på hybridmodusen:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.windowsPods.enabled=true
 ```
 
 Logg-taileren kjører da ved siden av node-collectorene, bare for podene på Windows-noder. Linux-pods beholder den billigere fillesingen, og de to deler podene etter nodens operativsystem, så ingen logglinje sendes to ganger.
 
-- **Versjonen av tailer-imaget.** Delingen som bare gjelder Windows, er innebygd i imaget `kubernetes-log-tailer`. Et eldre image ignorerer den og følger *alle* pods, så loggene til hver Linux-pod sendes to ganger. Ikke lås `logs.api.image.tag` til en versjon som er eldre enn chartets utgivelse, og hvis en node kan ha et gammelt `release`-image i hurtigbufferen, legger du til `--set logs.api.image.pullPolicy=Always` i oppgraderingen.
+- **Versjonen av tailer-imaget.** Delingen som bare gjelder Windows, er innebygd i loggtaileren, som kjører fra imaget `oneuptime/agent`. Chartet avviser verdier som fortsatt navngir imaget `kubernetes-log-tailer` som det erstattet: sett `logs.api.image.repository` til `oneuptime/agent` eller til speilet ditt av det. Ikke lås `logs.api.image.tag` til en versjon som er eldre enn chartets utgivelse, og hvis en node kan ha et gammelt `release`-image i hurtigbufferen, legger du til `--set logs.api.image.pullPolicy=Always` i oppgraderingen.
 - **Filtrering etter alvorlighetsgrad.** Med `filters.logs.minSeverity` satt blir en linje uten gjenkjennelig alvorlighetsgrad forkastet på node-collectorens vei, men beholdt på logg-tailerens - se [Filtrering etter loggalvorlighetsgrad](/docs/telemetry/kubernetes-agent#filtrering-etter-loggalvorlighetsgrad). Windows-pods kan da sende flere linjer uten nivå enn Linux-pods.
 
 ## Applikasjonsspor med eBPF
 
-Chartet kjører [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på hver node. OBI laster eBPF-programmer inn i Linux-kjernen og følger med på nettverkstrafikken til hver pod, så det kan gjenskape HTTP- og HTTPS-, gRPC- og SQL- og Redis-kall uten noen endring i appene dine: ingen SDK, ingen sidecar. Det sender dem til OneUptime som spor og forespørselsmålinger.
+Med `--set ebpf.enabled=true` (eller `--set profile=full`) kjører chartet [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på hver node. OBI laster eBPF-programmer inn i Linux-kjernen og følger med på nettverkstrafikken til hver pod, så det kan gjenskape HTTP- og HTTPS-, gRPC- og SQL- og Redis-kall uten noen endring i appene dine: ingen SDK, ingen sidecar. Det sender dem til OneUptime som spor og forespørselsmålinger.
 
 Tjenestene dine vises under **Produkter → Spor** og på tjenestekartet innen et minutt eller to, med `k8s.cluster.name` satt til clusterets navn, så du kan filtrere etter cluster.
 
-### Når du skal slå av eBPF
+### Slå på eBPF
 
-eBPF er slått på som standard. Slå det av med `--set ebpf.enabled=false` når:
+eBPF er slått av som standard. Slå det på med `--set ebpf.enabled=true`, unntatt når:
 
-- Clusteret er **GKE Autopilot** eller **EKS Fargate**. Presetene deres gjør det for deg: de plattformene avviser privilegerte pods, og OBI må være privilegert for å laste programmene sine.
+- Clusteret er **GKE Autopilot** eller **EKS Fargate**. Presetene deres lar eBPF være av, uansett hva `ebpf.enabled` sier: de plattformene avviser privilegerte pods, og OBI må være privilegert for å laste programmene sine.
 - Nodene kjører en kjerne som er eldre enn **Linux 5.8**, uten BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 og nyere er greit.
 - Appene dine allerede sender spor med en OpenTelemetry-SDK, og du ikke vil ha dem dobbelt.
 
@@ -259,7 +259,7 @@ OBI fører også sporet videre gjennom et kall: når pod A kaller pod B over HTT
 - **Enhver annen logglinje** samles inn uendret, uten koblingen, med mindre du også setter `ebpf.logEnricher.plainText=true`. OBI legger da til ` trace_id=… span_id=…` på den, og node-collectoren flytter id-ene over på loggposten og fjerner dem fra linjen, så OneUptime viser den slik appen din skrev den. Linjen i containerens loggfil, som `kubectl logs` skriver ut, beholder annotasjonen.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.logToTraceCorrelation=true
 ```
@@ -318,7 +318,7 @@ ebpf:
 
 | Innstilling | Standard | Hva den gjør |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | Kjører eBPF-DaemonSettet. `false` utelater det. |
+| `ebpf.enabled` | `false` | Kjører eBPF-DaemonSettet. `false` utelater det. |
 | `ebpf.image.tag` | `v0.14.0` | OBI-imaget. OBI er før 1.0: lås en versjon du har testet, og test på nytt før du bytter den. |
 | `ebpf.autoTargetExe` | `*` | Globs for kjørbare filer som skal instrumenteres, skilt med komma. Snevre den inn, som i `*/python,*/java`, for å instrumentere færre runtimes. |
 | `ebpf.excludeExePaths` | Shells, clusterets infrastruktur, service mesh-sidecars, CNI-agenter, nettlesere, ClickHouse, collectorer og OBI selv | Globs for kjørbare filer som skal hoppes over, skilt med komma. En bred glob hopper også over dine egne binærfiler. |
@@ -356,23 +356,23 @@ Profilering krever **Linux 5.10** eller nyere og en privilegert pod med nodens p
 
 | Innstilling | Standard | Hva den legger til |
 | --- | --- | --- |
-| `hostMetrics.enabled` | på | Hver nodes operativsystemmålinger fra `/proc` og `/sys`: diskens I/O-køer, filsystemenes inoder, feil på nettverksgrensesnitt, paging og load average. Kjører i node-collectoren, uten ekstra pods. |
+| `hostMetrics.enabled` | av | Hver nodes operativsystemmålinger fra `/proc` og `/sys`: diskens I/O-køer, filsystemenes inoder, feil på nettverksgrensesnitt, paging og load average. Kjører i node-collectoren, uten ekstra pods. Ingen OneUptime-side eller monitormal leser dem, og node-collectoren monterer nodens rotfilsystem for å lese dem: slå dem på for egne diagrammer og monitorer. |
 | `kubeletstats.utilizationMetrics.enabled` | på | CPU og minne for containere og pods i prosent av request og limit, som malene Pod CPU Saturating Container Limit og Pod Memory Saturating Container Limit leser. En container uten limit (eller request) får ingen av disse seriene, og en pod bare når hver container i den har en. |
 | `kubeletstats.volumeMetrics.enabled` | på | Ledig og total plass for hver PVC (`k8s.volume.available`, `k8s.volume.capacity`), navngitt etter claimet sitt: brukt, ledig og kapasitet på sidene for Persistent Volume Claims, og det malen PVC Almost Full leser. Fra 80 % fullt vises et claim under klyngens Krever oppmerksomhet. Noen få serier per volum per pod, for volumene som har data (claims, emptyDirs, hostPaths): en pods configMap-, secret-, downwardAPI- og serviceaccount-token-volumer droppes på noden. |
-| `cadvisor.enabled` | på | CPU-struping og OOM-avslutninger fra hver kubelets `/metrics/cadvisor`: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` og `container_oom_events_total`, og ingenting annet. |
+| `cadvisor.enabled` | av | CPU-struping og OOM-avslutninger fra hver kubelets `/metrics/cadvisor`: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` og `container_oom_events_total`, og ingenting annet. Ingen OneUptime-side eller monitormal leser dem, og hver scrape får kubelet til å lage cAdvisor-målingene for alle containerne sine: slå den på for egne diagrammer og monitorer. |
 | `kubeStateMetrics.enabled` | av | Pod-faser (Pending, Terminating), pods som ikke kan planlegges, containeres venteårsaker (CrashLoopBackOff, ImagePullBackOff) og bruk av ressurskvoter, fra kube-state-metrics. `kubeStateMetrics.mode: bundled` (standarden) kjører en liten kube-state-metrics for deg; `external` leser en du allerede kjører, på `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | av | Kubernetes' revisjonslogg, `/var/log/kubernetes/audit.log`: hver forespørsel til API-et, fra hvem og på hva. Bare selvadministrerte clustere: administrerte (EKS, GKE, AKS, DOKS) sender den til skyleverandøren. |
 | `csi.enabled` | av | Målinger fra CSI-lagringsdrivere, fra pods med etiketten `app=csi-driver` eller `app.kubernetes.io/component=csi-driver`: tider for å koble til og fra volumer, klargjøringsfeil, IOPS. |
 | `coreDns.enabled` | av | CoreDNS' målinger på `:9153/metrics`: spørringsrate, latens, treff i hurtigbufferen og feil. |
 | `controlPlane.enabled` | av | API-serveren på adressen sin inne i klyngen, og etcd, scheduleren og controller manageren på endepunktene du oppgir ([Aktiver overvåking av kontrollplanet](/docs/telemetry/kubernetes-agent#aktiver-overvåking-av-kontrollplanet)). Bare selvadministrerte clustere: administrerte eksponerer dem ikke. |
-| `cost.enabled` | `auto` | Hva hvert namespace og hver workload koster, med ledig kapasitet og effektivitet, også som målinger å varsle på: på, unntatt med presetene `gke-autopilot` og `eks-fargate`; `false` slår det av. Se [Kubernetes-kostnadsobserverbarhet](/docs/telemetry/kubernetes-cost). |
+| `cost.enabled` | `false` | Hva hvert namespace og hver workload koster, med ledig kapasitet og effektivitet, også som målinger å varsle på: på, unntatt med presetene `gke-autopilot` og `eks-fargate`; `false` slår det av. Se [Kubernetes-kostnadsobserverbarhet](/docs/telemetry/kubernetes-cost). |
 
 ## Vanlige innstillinger
 
 | Innstilling | Standard | Hva den gjør |
 | --- | --- | --- |
 | `oneuptime.url` | (påkrevd) | OneUptime-URL-en din. |
-| `oneuptime.apiKey` | (påkrevd) | Inntaksnøkkelen, fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. Sendes som headeren `x-oneuptime-token`; en prosjekt-API-nøkkel virker ikke. |
+| `oneuptime.ingestionKey` | (påkrevd) | Inntaksnøkkelen, fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. Sendes som headeren `x-oneuptime-token`; en prosjekt-API-nøkkel virker ikke. Tidligere alias: `oneuptime.apiKey`. |
 | `clusterName` | (påkrevd) | Clusterets navn, unikt i prosjektet. Hver post bærer det som `k8s.cluster.name`. |
 | `preset` | (tom: `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift` eller `openshift-restricted`. Se [Velg et preset](#velg-et-preset). |
 | `oneuptime.labels` | `{}` | Etiketter for hver post fra denne agenten. Se [Merk clusteret med etiketter](#merk-clusteret-med-etiketter). |
@@ -385,18 +385,18 @@ Profilering krever **Linux 5.10** eller nyere og en privilegert pod med nodens p
 | `logs.windowsPods.enabled` | `false` | Følger også pods på Windows-noder. Se [Clustere med flere operativsystemer](#clustere-med-flere-operativsystemer-windows-nodepooler). |
 | `logs.api.replicas` | `1` | Replikaer av logg-taileren, i modusen `api`. |
 | `logs.extraOperators` | `[]` | Dine egne collector-operatorer, for et loggformat agenten ikke leser, i modusen `daemonset`. Se [Lese ditt eget loggformat](/docs/telemetry/kubernetes-agent#lese-ditt-eget-loggformat). |
-| `ebpf.enabled` | `true` | eBPF-spor og forespørselsmålinger. Se [Applikasjonsspor med eBPF](#applikasjonsspor-med-ebpf). |
+| `ebpf.enabled` | `false` | eBPF-spor og forespørselsmålinger. Se [Applikasjonsspor med eBPF](#applikasjonsspor-med-ebpf). |
 | `profiling.enabled` | `false` | CPU-flammegrafer. Se [Kontinuerlig CPU-profilering](#kontinuerlig-cpu-profilering). |
 | `kubeStateMetrics.enabled` | `false` | Clustertilstand fra kube-state-metrics. |
-| `aiAgent.enabled` | `true` | Kubernetes AI-agenten. Se [Kubernetes AI-agent](/docs/telemetry/kubernetes-agent#kubernetes-ai-agent) for hva den har lov til å gjøre. |
+| `aiAgent.enabled` | `false` | Kubernetes AI-agenten. Se [Kubernetes AI-agent](/docs/telemetry/kubernetes-agent#kubernetes-ai-agent) for hva den har lov til å gjøre. |
 
-Chartets [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) lister opp og forklarer hver innstilling, og [Kubernetes-agent](/docs/telemetry/kubernetes-agent) dekker filtrering, sampling og å holde datamengden nede.
+Chartets [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/kubernetes-agent/values.yaml) lister opp og forklarer hver innstilling, og [Kubernetes-agent](/docs/telemetry/kubernetes-agent) dekker filtrering, sampling og å holde datamengden nede.
 
 ## Oppgradering
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -406,7 +406,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -442,7 +442,7 @@ Clusteret blokkerer `hostPath`. Bytt til et preset som leser logger gjennom Kube
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot
@@ -490,7 +490,7 @@ En APM-agent som lastes gjennom `LD_PRELOAD`, er i de samme podene: se [APM-agen
 Fordel namespaces på flere releases, hver installert med sine egne namespace-regler:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent \
+helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --set preset=gke-autopilot \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
   ...

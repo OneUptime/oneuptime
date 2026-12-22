@@ -382,11 +382,15 @@ test.describe("Project Settings > AI > LLM Providers: adding a provider", () => 
     await openCreate(page);
     await pick(page, "OpenAICompatible");
 
-    // Model Name says it is optional, and what a blank one gets.
+    /*
+     * Model Name says it is optional, and what a blank one gets. Its label
+     * starts with its name: Fast Model Name's, under More fields (#12383),
+     * is optional too.
+     */
     await expect(
       dialog(page)
         .locator("label")
-        .filter({ hasText: "Model Name" })
+        .filter({ hasText: /^Model Name/ })
         .filter({ hasText: "Optional" }),
     ).toHaveCount(1);
     await expect(hint(page, "model-name")).toHaveText(
@@ -443,12 +447,14 @@ test.describe("Project Settings > AI > LLM Providers: adding a provider", () => 
    * one quiet line now. Measured here in a real browser, where jsdom can
    * only read class names.
    *
-   * It holds four fields since the Response Timeout joined the description,
-   * the default switch and the parameters (issue #6438). A line names up to
-   * four (FoldedSectionItem), so it names them all, and here they are wider
-   * than the form: the list wraps, each name whole, under the title - a
-   * line or two of text, as the monitor form's More fields is held to
-   * (MonitorOverview/CreateMonitor.spec.ts), never the card it was.
+   * It holds five fields since the Fast Model Name (#12383) joined the
+   * description, the default switch, the parameters and the Response
+   * Timeout (issue #6438). A line names up to four, and one left over is
+   * named rather than counted (FoldedSectionItem), so it names them all,
+   * and here they are wider than the form: the list wraps, each name whole,
+   * under the title - a line or two of text, as the monitor form's More
+   * fields is held to (MonitorOverview/CreateMonitor.spec.ts), never the
+   * card it was.
    */
   test("More fields is one quiet line: no frame, no tile, its names wrapped whole under its title, its fields opened in place", async ({
     page,
@@ -468,7 +474,7 @@ test.describe("Project Settings > AI > LLM Providers: adding a provider", () => 
     // What is inside, after the title, on the same line.
     await expect(more).toContainText(/^More fields\s*·\s*Description/);
 
-    // Every field it holds, by name: four, so none is counted as "1 more".
+    // Every field it holds, by name: five, so none is counted as "1 more".
     const names: Array<string> = (
       await more.getByTestId("folded-section-item").allTextContents()
     ).map((name: string): string => {
@@ -479,6 +485,7 @@ test.describe("Project Settings > AI > LLM Providers: adding a provider", () => 
       "Set as Default",
       "Additional Parameters",
       "Response Timeout (Seconds)",
+      "Fast Model Name",
     ]);
     await expect(more.getByTestId("folded-section-more")).toHaveCount(0);
 
@@ -592,8 +599,56 @@ test.describe("Project Settings > AI > LLM Providers: adding a provider", () => 
       await more.boundingBox();
 
     expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-    // A few short lines of text at most, never the card it was.
-    expect(box!.height).toBeLessThanOrEqual(80);
+
+    /*
+     * A few short lines of text at most, never the card it was. Each name
+     * wraps whole, one row of text, under the title: the title and the
+     * first two names, then a row for each of the other three, too wide to
+     * share one - four rows for the five fields since the Fast Model Name
+     * (#12383), where the four before it took three.
+     */
+    const line: {
+      titleX: number;
+      entries: Array<{ x: number; y: number; height: number }>;
+    } = await more.evaluate(
+      (
+        element: Element,
+      ): {
+        titleX: number;
+        entries: Array<{ x: number; y: number; height: number }>;
+      } => {
+        const title: Element = element.querySelector(
+          "[data-testid='folded-section-title']",
+        )!;
+        const contents: Element = element.querySelector(
+          "[data-testid='folded-section-contents']",
+        )!;
+
+        return {
+          titleX: title.getBoundingClientRect().x,
+          entries: Array.from(contents.children).map((child: Element) => {
+            const rect: DOMRect = child.getBoundingClientRect();
+            return { x: rect.x, y: rect.y, height: rect.height };
+          }),
+        };
+      },
+    );
+
+    expect(line.entries.length).toBe(5);
+
+    for (const entry of line.entries) {
+      expect(entry.height).toBeLessThanOrEqual(26);
+      expect(entry.x).toBeGreaterThanOrEqual(line.titleX - 1);
+    }
+
+    const rows: Set<number> = new Set<number>(
+      line.entries.map((entry: { y: number }): number => {
+        return Math.round(entry.y);
+      }),
+    );
+    expect(rows.size).toBeLessThanOrEqual(4);
+    // Four rows of text: about 100 pixels, where one row is 25.
+    expect(box!.height).toBeLessThanOrEqual(104);
     await expectNoSidewaysScroll(page);
     await shoot(page, "form-connection-more-fields-line-phone");
   });

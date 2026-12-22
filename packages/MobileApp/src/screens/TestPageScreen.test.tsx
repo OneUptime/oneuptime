@@ -24,6 +24,8 @@ import { TEST_PAGE_TEXT } from "../oncall/testPage";
  */
 
 const mockGoBack: jest.Mock = jestGlobal.fn() as unknown as jest.Mock;
+const mockNavigate: jest.Mock = jestGlobal.fn() as unknown as jest.Mock;
+const mockCanGoBack: { current: boolean } = { current: true };
 const mockSetParams: jest.Mock = jestGlobal.fn() as unknown as jest.Mock;
 const mockParams: {
   current: {
@@ -40,7 +42,14 @@ const mockError: jest.Mock = jestGlobal.fn() as unknown as jest.Mock;
 jest.mock("@react-navigation/native", () => {
   return {
     useNavigation: () => {
-      return { goBack: mockGoBack, setParams: mockSetParams };
+      return {
+        goBack: mockGoBack,
+        navigate: mockNavigate,
+        canGoBack: () => {
+          return mockCanGoBack.current;
+        },
+        setParams: mockSetParams,
+      };
     },
     useRoute: () => {
       return { params: mockParams.current };
@@ -102,6 +111,8 @@ beforeEach(() => {
     return false;
   });
   mockGoBack.mockClear();
+  mockNavigate.mockClear();
+  mockCanGoBack.current = true;
   mockSetParams.mockClear();
   mockSuccess.mockClear();
   mockError.mockClear();
@@ -291,6 +302,60 @@ describe("opened by a tap on the push", () => {
 
     expect(isDisabled("test-page-acknowledge")).toBe(false);
     expect(screen.queryByTestId("test-page-failed")).toBeNull();
+  });
+
+  test("shows notFound state when the server responds 400 or 404", async () => {
+    mockIsAcknowledged.mockImplementation(async () => {
+      const err: Error & { response?: { status: number } } = new Error(
+        "Not found",
+      );
+      err.response = { status: 400 };
+      throw err;
+    });
+
+    await render(<TestPageScreen />);
+    await settle();
+
+    expect(textOf("test-page-title")).toBe(TEST_PAGE_TEXT.notFoundTitle);
+    expect(textOf("test-page-message")).toBe(TEST_PAGE_TEXT.notFound);
+    expect(screen.getByTestId("test-page-done")).toBeTruthy();
+  });
+
+  test("falls back to OnCallOverview when Done is pressed and canGoBack is false", async () => {
+    mockCanGoBack.current = false;
+    mockIsAcknowledged.mockImplementation(async () => {
+      return true;
+    });
+
+    await render(<TestPageScreen />);
+    await settle();
+
+    await fireEvent.press(screen.getByTestId("test-page-done"));
+    expect(mockGoBack).not.toHaveBeenCalled();
+    expect(mockNavigate).toHaveBeenCalledWith("OnCallOverview");
+  });
+
+  test("checks a second test page cleanly even after acknowledging a first via push action", async () => {
+    mockParams.current = {
+      messageId: "message-1",
+      projectId: "project-1",
+      acknowledgeRequestId: "req-1",
+    };
+    const rendered: Awaited<ReturnType<typeof render>> = await render(
+      <TestPageScreen />,
+    );
+    await settle();
+    expect(mockAcknowledge).toHaveBeenCalledWith("project-1", "message-1");
+
+    // Navigate to a different test page without an acknowledgeRequestId.
+    mockParams.current = {
+      messageId: "message-2",
+      projectId: "project-1",
+    };
+    await rendered.rerender(<TestPageScreen />);
+    await settle();
+    expect(mockIsAcknowledged).toHaveBeenCalledWith("project-1", "message-2");
+    expect(textOf("test-page-title")).toBe(TEST_PAGE_TEXT.heading);
   });
 });
 

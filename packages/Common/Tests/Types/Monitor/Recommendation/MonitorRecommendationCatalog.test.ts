@@ -17,6 +17,7 @@ import { getAllDockerSwarmAlertTemplates } from "../../../../Types/Monitor/Docke
 import {
   getAllHostAlertTemplates,
   getAndroidHostAlertTemplates,
+  getBareMetalHostAlertTemplates,
 } from "../../../../Types/Monitor/HostAlertTemplates";
 import { getAllIoTAlertTemplates } from "../../../../Types/Monitor/IotAlertTemplates";
 import { getAllKubernetesAlertTemplates } from "../../../../Types/Monitor/KubernetesAlertTemplates";
@@ -182,9 +183,11 @@ const MODULE_EXPECTATIONS: Array<ModuleExpectation> = [
   {
     resourceType: MonitorRecommendationResourceType.Host,
     monitorTypes: [MonitorType.Host],
-    // An Android device's own are offered to a host whose OS is Android alone (#9802).
+    // Android and bare-metal Redfish BMC templates are offered to matching hosts alone.
     templateCount:
-      getAllHostAlertTemplates().length + getAndroidHostAlertTemplates().length,
+      getAllHostAlertTemplates().length +
+      getAndroidHostAlertTemplates().length +
+      getBareMetalHostAlertTemplates().length,
     contextFreeTemplateCount: getAllHostAlertTemplates().length,
     identifierFieldName: "hostIdentifier",
   },
@@ -1398,7 +1401,7 @@ describe("MonitorRecommendationCatalog", () => {
     });
 
     it("the platforms' sets partition the whole catalog", () => {
-      // FlashArray, FlashBlade, PowerStore, ONTAP, PowerMax (read by a probe) and PowerScale.
+      // FlashArray, FlashBlade, PowerStore, ONTAP, PowerMax, PowerScale and HPE 3PAR / Primera / Alletra.
       const sets: Array<Array<string>> = [
         StorageSystem.PureStorageFlashArray,
         StorageSystem.PureStorageFlashBlade,
@@ -1406,6 +1409,8 @@ describe("MonitorRecommendationCatalog", () => {
         StorageSystem.NetAppOntap,
         StorageSystem.DellPowerMax,
         StorageSystem.DellPowerScale,
+        StorageSystem.Hpe3par,
+        StorageSystem.HpeNimble,
       ].map((storageSystem: StorageSystem): Array<string> => {
         return storageArrayTemplateIds({ storageSystem });
       });
@@ -1429,6 +1434,24 @@ describe("MonitorRecommendationCatalog", () => {
       expect(powerMax[0]).toBe("powermax-array-stopped-reporting");
       for (const id of powerMax) {
         expect(id.startsWith("powermax-")).toBe(true);
+      }
+      // An HPE 3PAR / Primera / Alletra 9000 array is offered HPE's own (#11842), its heartbeat first.
+      const hpe: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.Hpe3par,
+      });
+      expect(hpe[0]).toBe("hpewsapi-array-stopped-reporting");
+      expect(hpe).toHaveLength(15);
+      for (const id of hpe) {
+        expect(id.startsWith("hpewsapi-")).toBe(true);
+      }
+      // An HPE Alletra 6000 / Nimble group is offered Nimble's own (#11856), its heartbeat first.
+      const nimble: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.HpeNimble,
+      });
+      expect(nimble[0]).toBe("hpenimble-array-stopped-reporting");
+      expect(nimble).toHaveLength(14);
+      for (const id of nimble) {
+        expect(id.startsWith("hpenimble-")).toBe(true);
       }
     });
 
@@ -1884,5 +1907,37 @@ describe("an OpenStack cloud's recommendations", () => {
         return recommendation.templateId;
       }),
     ).toContain("openstack-stack-failed");
+  });
+});
+
+describe("a bare-metal Redfish BMC host's recommendations", () => {
+  test("offers Stopped Reporting and the four Redfish BMC hardware templates", () => {
+    const recommendations: Array<MonitorRecommendation> =
+      MonitorRecommendationCatalog.getRecommendations(
+        MonitorRecommendationResourceType.Host,
+        { hostIsBareMetalBmc: true },
+      );
+
+    expect(
+      recommendations.map((recommendation: MonitorRecommendation): string => {
+        return recommendation.templateId;
+      }),
+    ).toEqual([
+      "host-stopped-reporting",
+      ...getBareMetalHostAlertTemplates().map((template: { id: string }) => {
+        return template.id;
+      }),
+    ]);
+
+    for (const template of getBareMetalHostAlertTemplates()) {
+      expect(
+        MonitorRecommendationCatalog.getRecommendationById(
+          buildRecommendationId(
+            MonitorRecommendationResourceType.Host,
+            template.id,
+          ),
+        ),
+      ).toBeDefined();
+    }
   });
 });

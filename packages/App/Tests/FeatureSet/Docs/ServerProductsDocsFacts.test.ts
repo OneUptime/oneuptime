@@ -22,8 +22,8 @@ import path from "path";
  * the code: the presets and what each keeps on, the setting's name and its
  * values, the settings of the profile, the services that still run, and
  * where config.env, Docker Compose and the Helm chart set it - and what
- * the profile needs, as it was measured (#7477), in every language. No
- * memory or CPU figure is given that was not measured.
+ * the profile needs, as it was measured (#7477, and again for #12605), in
+ * every language. No memory or CPU figure is given that was not measured.
  */
 
 const REPOSITORY: string = path.join(__dirname, "..", "..", "..", "..", "..");
@@ -57,15 +57,21 @@ const page: (language: string, name: string) => string = (
 const ENGLISH_COMPOSE: string = page("en", "installation/docker-compose");
 
 /*
- * What the profile needs, as it was measured for #7477: release 15.0.0 under
- * Docker Compose, each service held to the same 4 CPU cores, from empty
+ * What the profile needs, as it was measured for #12605: release 18.3.0
+ * under Docker Compose, with that release's docker-compose.yml and
+ * config.example.env, each service held to the same 4 CPU cores, from empty
  * volumes; memory as docker stats reports it, in MiB, the mean of five
  * readings 30 seconds apart - at rest (10 minutes after OneUptime was up,
  * no monitors) and 30 minutes after 100 Website monitors that check every
- * minute and a public status page were added. The readings and the scripts
- * that took them are on #7477. Pinned, so a figure changes only by
- * measuring again.
+ * minute and a public status page that shows them were added, the probe at
+ * its defaults. The peak is the most the six used together, read every 2
+ * seconds or so, while they started again with the monitors' data. Release
+ * 15.0.0 was measured the same way (#7477). The readings, and how they were
+ * taken, are on #12605. Pinned, so a figure changes only by measuring again.
  */
+// The release the figures were measured on, as each page names it.
+const MEASURED_RELEASE: string = "18.3.0";
+
 interface MeasuredRow {
   service: string;
   rest: number;
@@ -73,18 +79,24 @@ interface MeasuredRow {
 }
 
 const MEASURED: Array<MeasuredRow> = [
-  { service: "ingress", rest: 304, monitors: 302 },
-  { service: "app", rest: 782, monitors: 849 },
-  { service: "probe-1", rest: 286, monitors: 231 },
-  { service: "postgres", rest: 228, monitors: 269 },
-  { service: "clickhouse", rest: 661, monitors: 818 },
-  { service: "valkey", rest: 13, monitors: 17 },
+  { service: "ingress", rest: 397, monitors: 389 },
+  { service: "app", rest: 623, monitors: 659 },
+  { service: "probe-1", rest: 196, monitors: 173 },
+  { service: "postgres", rest: 186, monitors: 198 },
+  { service: "clickhouse", rest: 550, monitors: 574 },
+  { service: "valkey", rest: 12, monitors: 13 },
 ];
 
-const MEASURED_REST_TOTAL: number = 2274;
-const MEASURED_MONITORS_TOTAL: number = 2486;
+const MEASURED_REST_TOTAL: number = 1964;
+const MEASURED_MONITORS_TOTAL: number = 2006;
 // The most the services used together while OneUptime started.
-const MEASURED_STARTUP_PEAK: number = 3584;
+const MEASURED_STARTUP_PEAK: number = 3639;
+// The data's disk after the 30 minutes with the monitors (du), in MiB.
+const MEASURED_POSTGRES_DISK: number = 189;
+const MEASURED_CLICKHOUSE_DISK: number = 322;
+// The ingress with a worker per core, on a server with this many cores.
+const MEASURED_INGRESS_CORES: number = 32;
+const MEASURED_INGRESS_ON_MORE_CORES: number = 655;
 
 const SERVICES_THAT_RUN: ReadonlyArray<string> = [
   "ingress",
@@ -172,6 +184,7 @@ const RUNBOOK_TRIGGER_WORDS: Record<RunbookTriggerType, string> = {
   [RunbookTriggerType.Schedule]: "schedule",
   [RunbookTriggerType.Webhook]: "webhook",
   [RunbookTriggerType.SecurityPlaybook]: "a security playbook",
+  [RunbookTriggerType.Workflow]: "a workflow",
 };
 
 // "a, b and c" / "a, b or c".
@@ -261,7 +274,7 @@ describe("the English section", () => {
     expect(ENGLISH_SECTION).toContain("monitors keep checking");
     expect(ENGLISH_SECTION).toContain("published status pages stay up");
     expect(ENGLISH_SECTION).toContain(
-      "The API, workflows and the Slack, Microsoft Teams and Mattermost apps refuse to create, change or delete the product's records",
+      "The API, workflows and the Slack, Microsoft Teams, Mattermost and Matrix apps refuse to create, change or delete the product's records",
     );
     expect(ENGLISH_SECTION).toContain("Reading still works");
   });
@@ -316,7 +329,7 @@ describe("the English section", () => {
 
   test("says what it was measured on, and gives the server it needs in place of the requirements", () => {
     expect(ENGLISH_SECTION).toContain(
-      "Measured on release 15.0.0 with Docker Compose, each service held to the same 4 CPU cores, as on a 4-core server.",
+      `Measured on release ${MEASURED_RELEASE} with Docker Compose, each service held to the same 4 CPU cores, as on a 4-core server.`,
     );
     expect(ENGLISH_SECTION).toContain(
       `up to ${english(MEASURED_STARTUP_PEAK)} MiB together`,
@@ -331,10 +344,19 @@ describe("the English section", () => {
     expect(ENGLISH_SECTION).not.toContain("Size the server by the");
   });
 
-  test("says how many monitors one probe checks at once, that it is not held to that many a minute, and what the measurement set", () => {
+  test("gives the data's disk and the ingress on more cores as they were measured", () => {
+    expect(ENGLISH_SECTION).toContain(
+      `After those 30 minutes, PostgreSQL's data took ${english(MEASURED_POSTGRES_DISK)} MiB and ClickHouse's ${english(MEASURED_CLICKHOUSE_DISK)} MiB`,
+    );
+    expect(ENGLISH_SECTION).toContain(
+      `so on a server with more cores it uses more: about ${english(MEASURED_INGRESS_ON_MORE_CORES)} MiB on ${MEASURED_INGRESS_CORES} cores.`,
+    );
+  });
+
+  test("says how many monitors one probe checks at once, that it is not held to that many a minute, and that the measurement kept its defaults", () => {
     const compose: string = read("docker-compose.base.yml");
     const example: string = read("config.example.env");
-    const fetchList: string = read("packages/Probe/Jobs/Monitor/FetchList.ts");
+    const probeConfig: string = read("rust/crates/ou-probe/src/config.rs");
 
     expect(example).toMatch(/^GLOBAL_PROBE_1_MONITORING_WORKERS=5$/m);
     expect(example).toMatch(/^GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=10$/m);
@@ -345,8 +367,10 @@ describe("the English section", () => {
       "PROBE_MONITOR_FETCH_LIMIT: ${GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT}",
     );
     // At once: the workers times the monitors each asks for (#9488).
-    expect(fetchList).toContain(
-      "MONITOR_CHECKS_AT_ONCE: number =\n  PROBE_MONITORING_WORKERS * PROBE_MONITOR_FETCH_LIMIT;",
+    expect(probeConfig).toContain('"PROBE_MONITORING_WORKERS"');
+    expect(probeConfig).toContain('"PROBE_MONITOR_FETCH_LIMIT"');
+    expect(probeConfig).toContain(
+      "self.monitoring_workers\n            .saturating_mul(self.monitor_fetch_limit)",
     );
     expect(ENGLISH_SECTION).toContain(
       "With its default settings, one probe checks up to 50 monitors at once: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) of 10 monitors each (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`).",
@@ -362,8 +386,17 @@ describe("the English section", () => {
     expect(ENGLISH_SECTION).toContain(
       "It asks for more as soon as it has room, so it is not limited to 50 monitors a minute: measured with 252 Website, API and Port monitors that check every minute, it checked each of them every minute.",
     );
+    /*
+     * Release 15.0.0's probe asked once a minute, and its measurement (#7477)
+     * set GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20 for the 100 monitors to be
+     * checked every minute. Release 18.3.0's kept up at its defaults: each
+     * monitor was checked every minute of the 30 (#12605).
+     */
     expect(ENGLISH_SECTION).toContain(
-      "The probe of release 15.0.0 asked only once a minute, so it checked at most 50 monitors a minute: for the 100 monitors to be checked every minute, the measurement above set `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` in `config.env`.",
+      "The measurement above kept these defaults: the probe checked each of the 100 monitors every minute.",
+    );
+    expect(ENGLISH_SECTION).not.toContain(
+      "GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20",
     );
     expect(ENGLISH_SECTION).toContain(
       "A probe that falls behind says so on OneUptime Health in the Admin Dashboard",
@@ -374,7 +407,7 @@ describe("the English section", () => {
 describe.each(LANGUAGES)("the %s docs", (language: string) => {
   const compose: string = page(language, "installation/docker-compose");
 
-  test("give the measured figures: every service's, the totals and the peak while starting", () => {
+  test("give the measured figures: every service's, the totals, the peak while starting, the data's disk and the ingress on more cores", () => {
     const stated: Set<string> = statedNumbers(compose);
 
     for (const value of [
@@ -384,6 +417,9 @@ describe.each(LANGUAGES)("the %s docs", (language: string) => {
       MEASURED_REST_TOTAL,
       MEASURED_MONITORS_TOTAL,
       MEASURED_STARTUP_PEAK,
+      MEASURED_POSTGRES_DISK,
+      MEASURED_CLICKHOUSE_DISK,
+      MEASURED_INGRESS_ON_MORE_CORES,
     ]) {
       expect({ value, stated: true }).toEqual({
         value,
@@ -391,8 +427,16 @@ describe.each(LANGUAGES)("the %s docs", (language: string) => {
       });
     }
 
-    expect(compose).toContain("`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`");
-    expect(compose).toContain("`docker stats`");
+    // The release it was measured on, where the page says how.
+    const measuredOn: Array<string> = compose
+      .split("\n")
+      .filter((line: string): boolean => {
+        return line.includes("`docker stats`");
+      });
+    expect(measuredOn).toHaveLength(1);
+    expect(measuredOn[0]).toContain(MEASURED_RELEASE);
+    // The probe kept its defaults, as the English page says.
+    expect(compose).not.toContain("GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20");
   });
 
   test("say how many monitors one probe checks at once, with its settings, and how many it kept up with (#9488)", () => {
@@ -480,14 +524,21 @@ describe("where the starting value is set", () => {
     expect(read("HelmChart/Public/oneuptime/values.yaml")).toMatch(
       /^products:\n {2}onThisServer: everything$/m,
     );
-    expect(read("HelmChart/Public/oneuptime/templates/_helpers.tpl")).toContain(
-      "- name: SERVER_PRODUCTS",
-    );
+    expect(
+      read(
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
+      ),
+    ).toContain("- name: SERVER_PRODUCTS");
   });
 
   test("the server reads it", () => {
-    expect(read("packages/Common/Server/EnvironmentConfig.ts")).toContain(
-      'process.env["SERVER_PRODUCTS"]',
+    const serverProducts: string = read(
+      "rust/crates/ou-db-pg/src/server_products.rs",
     );
+
+    expect(serverProducts).toContain(
+      'pub const SERVER_PRODUCTS_ENV_VAR: &str = "SERVER_PRODUCTS";',
+    );
+    expect(serverProducts).toContain("env.get(SERVER_PRODUCTS_ENV_VAR)");
   });
 });

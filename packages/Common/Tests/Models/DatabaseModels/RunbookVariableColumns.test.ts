@@ -1,7 +1,8 @@
 import RunbookVariable from "../../../Models/DatabaseModels/RunbookVariable";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import TableColumnType from "../../../Types/Database/TableColumnType";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

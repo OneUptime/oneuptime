@@ -66,7 +66,7 @@ It asks for your sudo password, then builds the images and starts the containers
 
 ### Open OneUptime
 
-Open `http://localhost` and sign up. The first account becomes the master admin, who can open the Admin Dashboard at `http://localhost/admin`.
+Open the sign-up link the App writes to its log as it starts, on the line that begins with `Create the admin account at`, and sign up. Only a link that holds the setup token in `config.env` can create the first account. The first account becomes the master admin, who can open the Admin Dashboard at `http://localhost/admin`.
 :::
 
 ## Work on the code
@@ -110,6 +110,17 @@ cd packages/App
 npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
+
+### Build the Rust server
+
+The server is written in Rust: its crates are in `rust/`, and the Enterprise Edition's in `ee/Rust/`. The development stack builds it from your checkout in a Linux container (`rust/Dockerfile.app`), on macOS too.
+
+To build it with `cargo` outside the containers, use Linux. On Debian or Ubuntu, install `build-essential`, `pkg-config` and `libssl-dev`, and Rust with rustup, which takes the version from `rust/rust-toolchain.toml`. On macOS, run `cargo` in a Linux VM or a Linux container: a native `cargo build` on macOS does not work yet ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
 
 ### Database migrations
 

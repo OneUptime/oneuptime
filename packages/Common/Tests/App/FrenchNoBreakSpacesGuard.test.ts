@@ -5,7 +5,7 @@ import type { i18n as I18nInstance } from "i18next";
 import path from "path";
 import { makeT as makeApiReferenceT } from "../../../App/FeatureSet/APIReference/Utils/I18n";
 import { makeT as makeDocsT } from "../../../App/FeatureSet/Docs/Utils/I18n";
-import { getServerTranslator } from "../../Server/Utils/ServerTranslation";
+import { getServerTranslator } from "../Helpers/ServerLocales";
 import { HtmlMarkupReplacer, replaceHtmlMarkup } from "../../Types/HtmlMarkup";
 import {
   NoBreakLocaleTree,
@@ -232,14 +232,14 @@ const FRENCH_LOCALES: ReadonlyArray<FrenchLocale> = [
     },
   },
   {
-    file: "Common/Server/Locales/fr.json",
+    file: "../rust/locales/fr.json",
     draw: (at: Array<string>): string => {
       return SERVER_FRENCH.translateText(at[0] as string) as string;
     },
   },
 ];
 
-// Every French locale file under the product's packages, from packages/.
+// Every French locale file under the product's packages and rust/locales, from packages/.
 function findFrenchLocaleFiles(): Array<string> {
   const found: Array<string> = [];
 
@@ -258,11 +258,11 @@ function findFrenchLocaleFiles(): Array<string> {
     }
   }
 
-  const server: string = path.join(
+  const server: string = path.resolve(
     PACKAGES,
-    "Common",
-    "Server",
-    "Locales",
+    "..",
+    "rust",
+    "locales",
     "fr.json",
   );
 

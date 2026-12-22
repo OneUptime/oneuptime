@@ -32,7 +32,7 @@ Gebruik een **alleen-lezen login**. Kies in het overzicht of bij Databases **Een
 
 - **OneUptime maakt verbinding**: plak een verbindingsreeks. Die wordt versleuteld opgeslagen en nooit meer getoond.
 - **Een sonde in mijn netwerk maakt verbinding**: kies een van de sondes van dit project en geef de omgevingsvariabele van de sonde op die de verbindingsreeks bevat (bijvoorbeeld \`ORDERS_DB_URL\`). De verbindingsreeks verlaat uw netwerk nooit. Werk de sonde eerst bij naar de nieuwste versie.
-- **Mijn Database Agent maakt verbinding**: kies de databaseserver waarnaast zijn Database Agent draait, en geef de database daarop op die gelezen moet worden. De agent leest hem met eigen logins, dus in OneUptime wordt er geen opgeslagen. Hij leest PostgreSQL, MySQL en MariaDB zodra de eigenaar \`ONEUPTIME_DATA_OBSERVABILITY=true\` instelt waar hij draait.
+- **Mijn Database Agent maakt verbinding**: kies de databaseserver waarnaast zijn Database Agent draait, en geef de database daarop op die gelezen moet worden (of laat de databasenaam leeg bij MySQL en MariaDB om elke database te volgen die zijn login kan lezen). De agent leest hem met eigen logins, dus in OneUptime wordt er geen opgeslagen. Hij leest PostgreSQL, MySQL en MariaDB zodra de eigenaar \`ONEUPTIME_DATA_OBSERVABILITY=true\` instelt waar hij draait.
 
 Een database die al voor Gegevensbeveiliging is gekoppeld, wordt ook bewaakt.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL en MariaDB (met \`performance_schema\` ziet OneUptime schrijfacties tussen verzamelingen):
+MySQL en MariaDB (laat de databasenaam weg en geef rechten op \`*.*\` om elke database te volgen die de login kan lezen; met \`performance_schema\` ziet OneUptime schrijfacties tussen verzamelingen):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -167,7 +167,7 @@ Microsoft Dataverse: één omgeving is een database, met de tabellen in \`dbo\`,
 { "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "...", "clientId": "...", "clientSecret": "..." }
 \`\`\`
 
-Elke vijf minuten geeft de Web API de definitie van elke tabel, de rijen, uit de momentopname die Dataverse eenmaal per dag maakt (ze lopen dus tot een dag achter), en de nieuwste \`modifiedon\`, het moment van de laatste wijziging. De kolommen worden eenmaal per uur gelezen. Elke leesactie telt mee voor de Dataverse-aanvraaglimieten van de app, en een verzameling die wordt gevraagd te vertragen, laat de rest over aan de volgende. Een omgeving bevat honderden eigen tabellen, dus alleen de belangrijkste bedrijfstabellen (accounts, contactpersonen, leads, verkoopkansen, offertes, orders, facturen, producten, cases, e-mails, telefoongesprekken, afspraken, taken en notities) en uw eigen aangepaste tabellen worden bewaakt. Tabellen van de apps van Microsoft (\`msdyn_\`, \`adx_\` en de andere \`ms\`-voorvoegsels) worden weggelaten: noem elke andere tabel die u wilt bewaken, zoals in \`"tables": ["msdyn_workorder"]\`.
+Elke vijf minuten geeft de Web API de definitie van elke tabel, de rijen, uit de momentopname die Dataverse eenmaal per dag maakt (ze lopen dus tot een dag achter), en de nieuwste \`modifiedon\`, het moment van de laatste wijziging. De kolommen worden eenmaal per uur gelezen. Elke leesactie telt mee voor de Dataverse-aanvraaglimieten van de app, en een verzameling die wordt gevraagd te vertragen, laat de rest over aan de volgende. Een omgeving bevat honderden eigen tabellen, dus alleen de belangrijkste bedrijfstabellen (accounts, contactpersonen, leads, verkoopkansen, offertes, orders, facturen, producten, cases, e-mails, telefoongesprekken, afspraken, taken en notities) en uw eigen aangepaste tabellen worden bewaakt. Tabellen van de apps van Microsoft (\`msdyn_\`, \`adx_\` en de andere \`ms\`-voorvoegsels) worden weggelaten, net als de tabellen die de eigen oplossingen van Microsoft zonder uitgeversvoorvoegsel toevoegen, zoals \`aiinsightcard\`. Om een andere tabel te bewaken, noemt u die bij de logische naam, zoals \`msdyn_workorder\`, in de **Instellingen** van de database, of in de verbinding, zoals in \`"tables": ["msdyn_workorder"]\`. Een tabel die niet meer wordt bewaakt, wordt met zijn controles en geschiedenis vergeten en nooit als verwijderd gemeld.
 
 Datacontroles draaien als alleen-lezen SQL op het TDS-endpoint van de omgeving, op poort 1433 of 5558. Het staat aan, tenzij een beheerder het heeft uitgezet; waar toegangsbeheer op gebruikersniveau ervoor aan staat, heeft de rol van de app de bevoegdheid **Allow user to access TDS endpoint** nodig. De SQL ervan kent geen reguliere expressies, geen \`WITH\` en geen steekproef.
 

@@ -71,6 +71,24 @@ export function revocationStatusLabel(
   }
 }
 
+export function postQuantumKeyExchangeLabel(
+  sslResponse: SslMonitorResponse,
+): string | null {
+  if (sslResponse.supportsPostQuantumKeyExchange === true) {
+    return sslResponse.postQuantumKeyExchangeGroup
+      ? translateTemplate("Supported ({{group}})", {
+          group: sslResponse.postQuantumKeyExchangeGroup,
+        })
+      : translateTemplate("Supported");
+  }
+
+  if (sslResponse.supportsPostQuantumKeyExchange === false) {
+    return translateTemplate("Classical Only");
+  }
+
+  return null;
+}
+
 interface CertificateSummaryProps extends ComponentProps {
   sslResponse: SslMonitorResponse;
 }
@@ -164,6 +182,22 @@ const CertificateSummary: FunctionComponent<CertificateSummaryProps> = (
       title: translationKey("Fingerprint 256"),
       value: sslResponse.fingerprint256,
       isWide: true,
+    },
+    {
+      title: translationKey("TLS Version"),
+      value: sslResponse.tlsProtocol,
+    },
+    {
+      title: translationKey("TLS Cipher Suite"),
+      value: sslResponse.tlsCipher,
+    },
+    {
+      title: translationKey("Public Key"),
+      value: sslResponse.publicKeyAlgorithm,
+    },
+    {
+      title: translationKey("Post-Quantum Key Exchange"),
+      value: postQuantumKeyExchangeLabel(sslResponse) || undefined,
     },
     // Where the issuer's answer came from: "Stapled OCSP", "OCSP" or "CRL".
     {

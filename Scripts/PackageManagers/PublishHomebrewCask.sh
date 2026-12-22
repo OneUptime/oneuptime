@@ -5,13 +5,12 @@
 #
 #   brew install oneuptime/tap/oneuptime-infrastructure-agent
 #
-# GoReleaser writes the cask (agents/InfrastructureAgent/.goreleaser.yaml,
-# homebrew_casks) in infrastructure-agent-build; release.yml's
-# publish-infrastructure-agent-homebrew job runs this once the GitHub release
-# the cask downloads from is published. Environment:
+# PackageRustAgentRelease.sh writes the cask in infrastructure-agent-build;
+# release.yml's publish-infrastructure-agent-homebrew job runs this once the
+# GitHub release the cask downloads from is published. Environment:
 #
 #   PACKAGE_VERSION           the release's version
-#   CASK_FILE                 the cask GoReleaser wrote for it
+#   CASK_FILE                 the cask PackageRustAgentRelease.sh wrote for it
 #   HOMEBREW_TAP_DEPLOY_KEY   private key of a deploy key with write access to
 #                             OneUptime/homebrew-tap
 #

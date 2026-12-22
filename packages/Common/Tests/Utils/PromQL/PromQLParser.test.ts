@@ -39,6 +39,7 @@ import {
   MAX_PATTERN_STEPS,
   PromQLPatternError,
   readNamedCapture,
+  toClickHouseAnchoredPattern,
 } from "../../../Utils/PromQL/PromQLRegex";
 import { WIDER_CASE_FOLDS } from "../../../Utils/PromQL/RE2CharacterClass";
 import { getCaseVariants } from "../../../Utils/LinearRegExp/CaseCanonicalization";
@@ -1370,11 +1371,48 @@ describe("PromQL regular expressions", () => {
     expect(getCachedPatternCount()).toBe(2);
   });
 
-  test("keep the pattern for engines that speak RE2, anchored as Prometheus anchors it", () => {
-    expect(compilePromQLRegex("a|b").anchoredPattern).toBe("^(?s:a|b)$");
-    expect(compilePromQLRegex("(?m)api").anchoredPattern).toBe(
-      "^(?s:(?m)api)$",
+  test("keep the pattern as ClickHouse's match() is asked it: anchored as Prometheus anchors it, the pattern's own flags inside its group", () => {
+    expect(compilePromQLRegex("a|b").clickHousePattern).toBe(
+      "(?s)\\A(?:a|b)\\z",
     );
+    expect(compilePromQLRegex("(?m)api").clickHousePattern).toBe(
+      "(?s)\\A(?:(?m)api)\\z",
+    );
+    expect(compilePromQLRegex("check.+").clickHousePattern).toBe(
+      toClickHouseAnchoredPattern("check.+"),
+    );
+  });
+
+  /*
+   * ClickHouse 24.8's match() reads the flags of a group that opens with
+   * text as text the value must hold: ^(?s:check.+)$ asked "checkout" for
+   * "s:check", and a LogQL {service_name=~"check.+"} read no lines (#12718).
+   * The pattern's own (?s) stands ahead of \A, where no text follows it.
+   */
+  test("never open a flag group, nor follow a flag, with text of their own: ClickHouse 24.8 reads it as text a value must hold (#12718)", () => {
+    // What is written around a pattern: the pattern goes inside (?:).
+    const around: string = toClickHouseAnchoredPattern("");
+
+    expect(around).toBe("(?s)\\A(?:)\\z");
+    expect(around).not.toMatch(/\(\?[a-zA-Z-]+:/);
+    expect(around).not.toMatch(/\(\?[a-zA-Z-]+\)[^\\(]/);
+
+    for (const pattern of [
+      "check.+",
+      "checkout",
+      "a|b",
+      "GET|POST",
+      ".*",
+      "s",
+      "us-east-.*",
+    ]) {
+      expect(toClickHouseAnchoredPattern(pattern)).toBe(
+        `(?s)\\A(?:${pattern})\\z`,
+      );
+      expect(compilePromQLRegex(pattern).clickHousePattern).not.toContain(
+        "(?s:",
+      );
+    }
   });
 });
 

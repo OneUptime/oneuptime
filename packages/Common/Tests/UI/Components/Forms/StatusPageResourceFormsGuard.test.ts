@@ -172,6 +172,8 @@ describe("the status page resource forms", () => {
         "description",
         "isExpandedByDefault",
         "showCurrentStatus",
+        "statusAggregation",
+        "offlineThresholdPercent",
         "showUptimePercent",
         "uptimePercentPrecision",
       ]);
@@ -214,6 +216,9 @@ describe("the status page resource forms", () => {
       expect(defaults).toMatchObject({
         viewMode: "StatusPageGroupViewMode.List",
         showCurrentStatus: "true",
+        statusAggregation: "StatusPageGroupStatusAggregation.WorstStatus",
+        offlineThresholdPercent:
+          "DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT",
         showUptimePercent: "false",
         uptimePercentPrecision: "UptimePrecision.ONE_DECIMAL",
       });

@@ -536,7 +536,11 @@ const CustomFieldsPageBase: (
         id="custom-fields-table"
         name={"Settings > " + props.title}
         saveFilterProps={{
-          tableId: "settings-custom-fields-" + props.modelType.name + "-table",
+          // By its table's name: a class's own name is what the bundler left of it (#12419).
+          tableId:
+            "settings-custom-fields-" +
+            new props.modelType().tableName +
+            "-table",
         }}
         isDeleteable={true}
         isEditable={true}

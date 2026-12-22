@@ -61,6 +61,8 @@ import Navigation from "../../../UI/Utils/Navigation";
 const PRODUCTION_ID: string = "b7000000-0000-4000-8000-0000000000c1";
 const STAGING_ID: string = "b7000000-0000-4000-8000-0000000000c2";
 const SANDBOX_ID: string = "b7000000-0000-4000-8000-0000000000c3";
+const PERSONAL_ID: string = "b7000000-0000-4000-8000-0000000000c4";
+const DEMO_ID: string = "b7000000-0000-4000-8000-0000000000c5";
 
 function project(id: string, name: string): Project {
   const item: Project = new Project();
@@ -73,19 +75,22 @@ const PROJECTS: Array<Project> = [
   project(PRODUCTION_ID, "Acme Production"),
   project(STAGING_ID, "Acme Staging"),
   project(SANDBOX_ID, "Sandbox"),
+  project(PERSONAL_ID, "Personal"),
+  project(DEMO_ID, "Demo"),
 ];
 
 let calls: Array<string>;
 
 function picker(
   props: {
+    projects?: Array<Project>;
     selectedProjectName?: string;
     hideCreateProjectButton?: boolean;
   } = {},
 ): React.ReactElement {
   return (
     <ProjectPicker
-      projects={PROJECTS}
+      projects={props.projects || PROJECTS}
       selectedProjectIcon={IconProp.Folder}
       selectedProjectName={props.selectedProjectName || "Acme Production"}
       hideCreateProjectButton={props.hideCreateProjectButton}
@@ -162,8 +167,12 @@ afterEach(() => {
   LeaveGuard.reset();
 });
 
+function optionName(option: HTMLElement): string {
+  return option.querySelector('[dir="auto"]')?.textContent || "";
+}
+
 describe("the list a screen reader meets", () => {
-  test("is a listbox named Projects, holding the projects and Create New Project, and nothing else", () => {
+  test("is a listbox named Projects holding the projects, with Create New Project pinned in a non-scrolling footer outside it", () => {
     render(picker());
     openWithPointer();
 
@@ -172,23 +181,41 @@ describe("the list a screen reader meets", () => {
     });
     const options: Array<HTMLElement> = within(list).getAllByRole("option");
 
-    expect(
-      options.map((option: HTMLElement): string => {
-        return option.textContent || "";
-      }),
-    ).toEqual([
+    expect(options.map(optionName)).toEqual([
       "Acme Production",
       "Acme Staging",
       "Sandbox",
-      "Create New Project",
+      "Personal",
+      "Demo",
     ]);
     // The search box sits above the list, outside it.
     expect(within(list).queryByRole("combobox")).toBeNull();
     expect(within(list).queryByRole("textbox")).toBeNull();
     expect(list.contains(searchBox())).toBe(false);
     expect(list.children).toHaveLength(options.length);
+    // Create New Project sits in its pinned border-t footer outside the scrolling list.
+    const footer: HTMLElement = screen.getByTestId("project-picker-footer");
+    expect(list.contains(footer)).toBe(false);
+    expect(footer).toHaveClass("border-t");
+    expect(
+      within(footer).getByTestId("project-picker-create-button"),
+    ).toHaveTextContent("Create New Project");
     // Not named by an id no element has.
     expect(list).not.toHaveAttribute("aria-labelledby");
+  });
+
+  test("the trigger button points aria-labelledby at real labels rather than a dangling listbox-label", () => {
+    render(picker());
+    const button: HTMLElement = pickerButton();
+    const labelledBy: string = button.getAttribute("aria-labelledby") || "";
+
+    expect(labelledBy).not.toContain("listbox-label");
+    const refIds: Array<string> = labelledBy.split(/\s+/).filter(Boolean);
+    expect(refIds.length).toBeGreaterThanOrEqual(2);
+    for (const id of refIds) {
+      expect(document.getElementById(id)).not.toBeNull();
+    }
+    expect(button).toHaveAccessibleName("Project Acme Production");
   });
 
   test("every row has an id of its own: none shared, none the old listbox-option-0, each project's naming the project", () => {
@@ -256,7 +283,7 @@ describe("the list a screen reader meets", () => {
     expect(box).toHaveAttribute("aria-controls", listbox().id);
     expect(box).toHaveAttribute("aria-expanded", "true");
     expect(box).toHaveAttribute("aria-autocomplete", "list");
-    expect(box).toHaveAttribute("placeholder", "Search projects...");
+    expect(box).toHaveAttribute("placeholder", "Search projects…");
     // The first row, and a row that is on the page.
     expect(activeOptionId()).toBe(optionIds()[0]);
     expect(document.getElementById(activeOptionId()!)).not.toBeNull();
@@ -304,13 +331,17 @@ describe("the list from the keyboard", () => {
     expect(searchBox()).not.toHaveFocus();
   });
 
-  test("Down and Up move through the rows, stopping at either end, and the row says it is the one", () => {
+  test("Down and Up move through the rows and pinned Create footer, stopping at either end", () => {
     render(picker());
     openWithEnter();
 
     const ids: Array<string> = optionIds();
+    const createButton: HTMLElement = screen.getByTestId(
+      "project-picker-create-button",
+    );
+    const allRowIds: Array<string> = [...ids, createButton.id];
     const expectActive: (index: number) => void = (index: number): void => {
-      expect(activeOptionId()).toBe(ids[index]);
+      expect(activeOptionId()).toBe(allRowIds[index]);
       within(listbox())
         .getAllByRole("option")
         .forEach((option: HTMLElement, at: number) => {
@@ -326,12 +357,16 @@ describe("the list from the keyboard", () => {
     expectActive(1);
     press("ArrowDown");
     press("ArrowDown");
-    expectActive(3);
+    press("ArrowDown");
+    press("ArrowDown");
+    expectActive(5);
     // The last row stays the last: no wrap to the top.
     press("ArrowDown");
-    expectActive(3);
+    expectActive(5);
     press("ArrowUp");
-    expectActive(2);
+    expectActive(4);
+    press("ArrowUp");
+    press("ArrowUp");
     press("ArrowUp");
     press("ArrowUp");
     press("ArrowUp");
@@ -374,9 +409,9 @@ describe("the list from the keyboard", () => {
     render(picker());
     openWithEnter();
 
-    const createRow: HTMLElement = within(listbox())
-      .getByText("Create New Project")
-      .closest('[role="option"]') as HTMLElement;
+    const createRow: HTMLElement = screen.getByTestId(
+      "project-picker-create-button",
+    );
 
     // At rest: its own light indigo row.
     for (const name of CREATE_PROJECT_ROW_CLASS_NAME.split(" ")) {
@@ -450,18 +485,15 @@ describe("the list from the keyboard", () => {
 
     fireEvent.change(searchBox(), { target: { value: "acme" } });
 
-    expect(
-      within(listbox())
-        .getAllByRole("option")
-        .map((option: HTMLElement): string => {
-          return option.textContent || "";
-        }),
-    ).toEqual(["Acme Production", "Acme Staging", "Create New Project"]);
+    expect(within(listbox()).getAllByRole("option").map(optionName)).toEqual([
+      "Acme Production",
+      "Acme Staging",
+    ]);
     expect(activeOptionId()).toBe(optionIds()[0]);
 
     press("ArrowDown");
     press("ArrowDown");
-    // Sandbox is not listed: Down goes from Acme Staging to Create New Project.
+    // Sandbox is not listed: Down goes from Acme Staging to Create New Project in the footer.
     expect(document.getElementById(activeOptionId()!)).toHaveTextContent(
       "Create New Project",
     );
@@ -483,9 +515,9 @@ describe("the list from the keyboard", () => {
   test("Enter on Create New Project creates one", () => {
     render(picker());
     openWithEnter();
-    press("ArrowDown");
-    press("ArrowDown");
-    press("ArrowDown");
+    for (let step: number = 0; step < PROJECTS.length; step++) {
+      press("ArrowDown");
+    }
     press("Enter");
 
     expect(calls).toEqual(["create"]);
@@ -496,16 +528,13 @@ describe("the list from the keyboard", () => {
     render(picker({ hideCreateProjectButton: true }));
     openWithEnter();
 
-    expect(optionIds()).toHaveLength(3);
-    press("ArrowDown");
-    press("ArrowDown");
-    press("ArrowDown");
-    expect(activeOptionId()).toBe(optionIds()[2]);
+    expect(optionIds()).toHaveLength(PROJECTS.length);
+    for (let step: number = 0; step < PROJECTS.length + 2; step++) {
+      press("ArrowDown");
+    }
+    expect(activeOptionId()).toBe(optionIds()[PROJECTS.length - 1]);
     press("Enter");
-    expect(calls).toEqual([
-      "selected Sandbox",
-      `navigate /dashboard/${SANDBOX_ID}`,
-    ]);
+    expect(calls).toEqual(["selected Demo", `navigate /dashboard/${DEMO_ID}`]);
   });
 
   test("a search that finds no project lists no row, not even Create New Project, and Enter opens nothing", () => {
@@ -528,23 +557,43 @@ describe("the list from the keyboard", () => {
     );
   });
 
-  test("Tab moves the focus on and puts the list away behind it, after the focus has moved", async () => {
+  test("Tab hands focus back to the picker button and puts the list away so the browser moves on from it", () => {
     render(picker());
     openWithEnter();
     expect(listbox()).toBeInTheDocument();
 
-    press("Tab");
-    // Not before the browser moves the focus: the box is still there.
-    expect(screen.queryByRole("listbox")).toBeInTheDocument();
-    expect(searchBox()).toBeInTheDocument();
-
-    await act(async () => {
-      await new Promise<void>((resolve: () => void) => {
-        setTimeout(resolve, 0);
-      });
+    const notPrevented: boolean = fireEvent.keyDown(searchBox(), {
+      key: "Tab",
     });
+
+    expect(notPrevented).toBe(true);
+    expect(pickerButton()).toHaveFocus();
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(calls).toEqual([]);
+  });
+
+  test("Shift+Tab returns focus to the picker button and puts the list away both with and without the filter box", () => {
+    // With filter box (> 4 projects)
+    const first: ReturnType<typeof render> = render(picker());
+    openWithEnter();
+    expect(searchBox()).toHaveFocus();
+
+    fireEvent.keyDown(searchBox(), { key: "Tab", shiftKey: true });
+
+    expect(pickerButton()).toHaveFocus();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    first.unmount();
+
+    // Without filter box (<= 4 projects): focus lands on the listbox directly.
+    render(picker({ projects: PROJECTS.slice(0, 2) }));
+    openWithEnter();
+    expect(listbox()).toHaveFocus();
+
+    fireEvent.keyDown(listbox(), { key: "Tab", shiftKey: true });
+
+    expect(pickerButton()).toHaveFocus();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(calls).toEqual([]);
   });
 

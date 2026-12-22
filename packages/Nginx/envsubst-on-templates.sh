@@ -36,7 +36,7 @@ ensure_placeholder_certificate() {
     return 1
   fi
 
-  echo "$ME: Generating temporary self-signed certificate for '$domain' while awaiting ACME provisioning."
+  echo "$ME: Generating temporary self-signed certificate for '$domain' ${PLACEHOLDER_REASON}."
 
   tmp_dir=$(mktemp -d)
   if [ ! -d "$tmp_dir" ]; then
@@ -86,20 +86,148 @@ if [ -z "${NGINX_LISTEN_ADDRESS}" ] && [ -f "${NGINX_IPV6_SUPPORT_FILE}" ]; then
   export NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE="    listen [::]:7850 ssl default_server;"
   export NGINX_IPV6_LISTEN_DIRECTIVE="    listen [::]:7849;"
   NGINX_IPV6_LISTEN_SSL_DIRECTIVE="    listen [::]:7850 ssl;"
+  # OTLP over gRPC without TLS (#12977), where NGINX_OTLP_GRPC keeps its server.
+  export NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE="    listen [::]:4317 default_server;"
 else
   export NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE=""
   export NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE=""
   export NGINX_IPV6_LISTEN_DIRECTIVE=""
   NGINX_IPV6_LISTEN_SSL_DIRECTIVE=""
+  export NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE=""
 fi
+
+# THE PROXY PROTOCOL (#12980)
+#
+# A load balancer that ends each connection itself (DigitalOcean's,
+# Hetzner's, Linode's, an AWS Classic Load Balancer, HAProxy) hands the
+# ingress every visitor from its own address. Most can send the PROXY
+# protocol, which names the visitor at the start of each connection. With
+# NGINX_PROXY_PROTOCOL "true", the ports people reach the ingress on - 7849,
+# 7850 and the OTLP over gRPC port, 4317 - take only connections that open
+# with it, and nginx drops any other: proxy_protocol joins
+# NGINX_LISTEN_OPTIONS, which the template writes on each port's
+# default_server listen (nginx takes it once per address and port), and the
+# IPv6 twins of those listens. For a connection from
+# NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES - IP addresses and CIDR ranges,
+# separated by commas or spaces: the load balancer's - the visitor it names
+# becomes the connection's address ($remote_addr, and so X-Forwarded-For and
+# the edge rate limit's key); a connection from anywhere else keeps its own.
+# The primary server takes this server's own requests on 7848 without it
+# (the bundled probes, npm start's check, npm run doctor); Kubernetes'
+# probes ask the sidecar on 7851, which is not nginx's. Anything but "true"
+# leaves the rendered configuration as it is without the setting.
+
+# Whether $1 is an IP address or a CIDR range, as set_real_ip_from takes
+# it: four numbers from 0 to 255 separated by dots, or eight groups of up to
+# four hex digits separated by colons (fewer around one "::"), either with a
+# prefix length of up to 32 or 128 after a slash. npm start reads the
+# setting the same way (Scripts/Install/ProxyProtocolCheck.js), and stops on
+# an entry that is neither.
+is_address_or_range() {
+  local entry="$1"
+  local address="${1%%/*}"
+  local prefix=""
+  local maximum=32
+  local separators octet
+
+  case "${entry}" in
+    */*/*) return 1 ;;
+    */*)
+      prefix="${entry#*/}"
+      case "${prefix}" in
+        "" | *[!0-9]*) return 1 ;;
+      esac
+      ;;
+  esac
+
+  case "${address}" in
+    *:*)
+      maximum=128
+      case "${address}" in
+        *[!0-9A-Fa-f:]* | *:::* | *::*::* | :[!:]* | *[!:]:) return 1 ;;
+        *[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]*) return 1 ;;
+      esac
+      # Eight groups have seven colons; "::" stands for one group or more,
+      # and at either end it brings a colon of its own.
+      separators=$(printf '%s' "${address}" | tr -cd ':')
+      case "${address}" in
+        ::* | *::) [ "${#separators}" -le 8 ] || return 1 ;;
+        *::*) [ "${#separators}" -le 7 ] || return 1 ;;
+        *) [ "${#separators}" -eq 7 ] || return 1 ;;
+      esac
+      ;;
+    *)
+      case "${address}" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+      esac
+      separators=$(printf '%s' "${address}" | tr -cd '.')
+      [ "${#separators}" -eq 3 ] || return 1
+      for octet in $(printf '%s' "${address}" | tr '.' ' '); do
+        if [ "${#octet}" -gt 3 ] || [ "${octet}" -gt 255 ]; then
+          return 1
+        fi
+      done
+      ;;
+  esac
+
+  if [ -n "${prefix}" ]; then
+    if [ "${#prefix}" -gt 3 ] || [ "${prefix}" -gt "${maximum}" ]; then
+      return 1
+    fi
+  fi
+
+  return 0
+}
+
+NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES=""
+
+if [ "${NGINX_PROXY_PROTOCOL}" = "true" ]; then
+  # No file name expansion of what the setting holds.
+  set -f
+  for trusted_address in $(printf '%s' "${NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES}" | tr ',' ' '); do
+    if is_address_or_range "${trusted_address}"; then
+      NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES="${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}set_real_ip_from ${trusted_address}; "
+    else
+      echo "$ME: WARNING: NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES names \"${trusted_address}\", which is no IP address or CIDR range, so it is left out." >&2
+    fi
+  done
+  set +f
+
+  if [ -z "${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}" ]; then
+    echo "$ME: WARNING: NGINX_PROXY_PROTOCOL is true, but NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES names no address to take visitors' addresses from, so every visitor keeps the load balancer's." >&2
+  fi
+
+  export NGINX_LISTEN_OPTIONS="${NGINX_LISTEN_OPTIONS:+${NGINX_LISTEN_OPTIONS} }proxy_protocol"
+
+  if [ -n "${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}" ]; then
+    export NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE="${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE%;} proxy_protocol;"
+    export NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE="${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE%;} proxy_protocol;"
+    export NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE="${NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE%;} proxy_protocol;"
+  fi
+fi
+
+# One line: set_real_ip_from for each trusted address.
+export NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES="${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES% }"
 
 # Prepare conditional SSL directives for templates that need them.
 #
 # NGINX_LISTEN_OPTIONS are options of the listening socket, which nginx takes
 # once for each address and port: the template writes them on the
-# default_server listen of 7849 and of 7850, so the primary's own listen on
-# 7850 below carries none.
-if [ -n "${PROVISION_SSL}" ]; then
+# default_server listen of 7849, of 7850 and of the OTLP over gRPC port, 4317
+# (#12977), so the primary's own listen on 7850 below carries none.
+#
+# HOST's TLS server serves ServerCerts/<HOST's name>.crt and .key: the
+# certificate Let's Encrypt issues with PROVISION_SSL, or your own with
+# SSL_CERTIFICATE_FILE (HostCertificate.js, #12971), which run.sh and the
+# certificate sidecar copy there. Until one is there, a temporary self-signed
+# certificate is.
+OWN_CERTIFICATE_FILE=$(printf '%s' "${SSL_CERTIFICATE_FILE:-}" | tr -d '[:space:]')
+if [ -n "${OWN_CERTIFICATE_FILE}" ]; then
+  PLACEHOLDER_REASON="until your own certificate (SSL_CERTIFICATE_FILE) can be served: the ingress's log says why it cannot"
+else
+  PLACEHOLDER_REASON="while awaiting ACME provisioning"
+fi
+if [ -n "${PROVISION_SSL}" ] || [ -n "${OWN_CERTIFICATE_FILE}" ]; then
   if [ -n "${SERVER_CERT_PATH}" ] && [ -n "${SERVER_CERT_KEY_PATH}" ]; then
     if ensure_placeholder_certificate "${SERVER_CERT_PATH}" "${SERVER_CERT_KEY_PATH}" "${PRIMARY_DOMAIN_LOWER}"; then
       export PROVISION_SSL_LISTEN_DIRECTIVE="    listen ${NGINX_LISTEN_ADDRESS}7850 ssl;"
@@ -161,10 +289,54 @@ auto_envsubst() {
       sed -i '/^[[:space:]]*server_names_hash_max_size[[:space:]]/d' "$tmpfile"
     fi
 
-    # Upstream keepalive is off (docker-compose default): strip the upstream{}
-    # pool blocks so nginx uses the resolver + per-request $backend_app path.
+    # Upstream keepalive is off (Docker Compose and the Helm chart turn it on
+    # unless told otherwise): strip the upstream{} pool blocks so nginx uses
+    # the resolver + per-request $backend_app path.
     if [ "${NGINX_UPSTREAM_KEEPALIVE}" != "true" ]; then
       sed -i '/# BEGIN upstream-keepalive/,/# END upstream-keepalive/d' "$tmpfile"
+    fi
+
+    # Edge proxy_cache micro-cache for public status-page GET routes. Kept only
+    # for "true", which Docker Compose and the Helm chart pass unless told
+    # otherwise (#12394).
+    if [ "${NGINX_STATUS_PAGE_PROXY_CACHE}" != "true" ]; then
+      sed -i '/# BEGIN status-page-proxy-cache/,/# END status-page-proxy-cache/d' "$tmpfile"
+    fi
+
+    # Opt-in edge rate limiting for public status-page/dashboard traffic.
+    if [ "${NGINX_EDGE_RATE_LIMIT}" != "true" ]; then
+      sed -i '/# BEGIN edge-rate-limit/,/# END edge-rate-limit/d' "$tmpfile"
+    fi
+
+    # OTLP over gRPC without TLS, on 4317 (#12977). Kept only for "true",
+    # which Docker Compose passes while ONEUPTIME_OTLP_GRPC_PORT publishes a
+    # port, and the Helm chart while nginx.ports.otlpGrpc names one.
+    if [ "${NGINX_OTLP_GRPC}" != "true" ]; then
+      sed -i '/# BEGIN otlp-grpc/,/# END otlp-grpc/d' "$tmpfile"
+    fi
+
+    # The PROXY protocol (#12980): the local port and the visitor's address
+    # are kept only for "true", the address only with one to trust.
+    if [ "${NGINX_PROXY_PROTOCOL}" != "true" ]; then
+      sed -i '/# BEGIN proxy-protocol-/,/# END proxy-protocol-/d' "$tmpfile"
+    elif [ -z "${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}" ]; then
+      sed -i '/# BEGIN proxy-protocol-realip/,/# END proxy-protocol-realip/d' "$tmpfile"
+    fi
+
+    # Custom-domain HTTP isolation and primary localhost/ingress alias guard
+    # (#14866): active whenever HOST names a real host (HOST_SERVER_NAME is
+    # non-empty). Stripped when HOST is localhost, ingress, or unset so stock
+    # self-hosted installs reached via localhost or a LAN IP keep working
+    # unchanged. HTTPS custom domains (7850, StatusPageCerts) always isolate
+    # control-plane routes regardless of HOST.
+    if [ -z "${HOST_SERVER_NAME}" ]; then
+      sed -i '/# BEGIN primary-internal-host-guard/,/# END primary-internal-host-guard/d' "$tmpfile"
+      sed -i '/# BEGIN custom-domain-http-guard/,/# END custom-domain-http-guard/d' "$tmpfile"
+    fi
+
+    # HOST only through a trusted edge: kept only for "true" (below).
+    if [ "${NGINX_TRUSTED_EDGE_ONLY}" != "true" ]; then
+      sed -i '/# BEGIN trusted-edge-only/,/# END trusted-edge-only/d' "$tmpfile"
     fi
 
     echo "$ME: Running envsubst on $template to $output_path"
@@ -225,22 +397,118 @@ case "${HOST_WITHOUT_PORT_LOWER}" in
   *) export HOST_SERVER_NAME="${HOST_WITHOUT_PORT}" ;;
 esac
 
-# Upstream connection pooling (keepalive). When enabled, proxy_pass targets the
-# named upstream{} pools (kept in the template above); the pool pins the backend
-# to an address resolved once at load, which is only safe when that address is
-# stable for the life of the process — true for a Kubernetes Service ClusterIP,
-# not for a docker-compose container that can change IP. open-source nginx
-# cannot combine an upstream{} keepalive pool with runtime DNS re-resolution, so
-# when disabled we fall back to the resolver + per-request $backend_app variable
-# already baked into the template. These target vars are single-line and safe
-# for envsubst; the pool block itself is toggled by the sed removal above.
+# HOST ONLY THROUGH A TRUSTED EDGE
+#
+# A CDN such as Cloudflare in front of HOST guards it only while nobody can
+# go around it. The ingress's own address takes every connection, as status
+# pages and dashboards on custom domains point there directly, so a client
+# that connects to it and names HOST skips the CDN. With
+# NGINX_TRUSTED_EDGE_ONLY "true", the primary server - HOST, localhost and
+# ingress - answers 403 to a connection from anywhere but
+# NGINX_TRUSTED_EDGE_ADDRESSES (IP addresses and CIDR ranges, separated by
+# commas or spaces: the CDN's) and the private networks of this host and the
+# cluster, which the template's geo lists. The servers of custom domains and
+# the OTLP over gRPC port take every connection as before. Anything but
+# "true" leaves the rendered configuration as it is without the setting.
+#
+# The template decides by the address each connection reached the ingress
+# from, so the ingress has to see it: under Kubernetes' default
+# externalTrafficPolicy, Cluster, every visitor arrives from a node's
+# private address, and is let in.
+NGINX_TRUSTED_EDGE_GEO_ENTRIES=""
+
+if [ "${NGINX_TRUSTED_EDGE_ONLY}" = "true" ]; then
+  # No file name expansion of what the setting holds.
+  set -f
+  trusted_edge_seen=" "
+  trusted_edge_count=0
+  for edge_address in $(printf '%s' "${NGINX_TRUSTED_EDGE_ADDRESSES}" | tr ',' ' '); do
+    if ! is_address_or_range "${edge_address}"; then
+      echo "$ME: WARNING: NGINX_TRUSTED_EDGE_ADDRESSES names \"${edge_address}\", which is no IP address or CIDR range, so it is left out." >&2
+      continue
+    fi
+
+    # Each once: nginx warns of a network a geo lists twice.
+    case "${trusted_edge_seen}" in
+      *" ${edge_address} "*) continue ;;
+    esac
+    trusted_edge_seen="${trusted_edge_seen}${edge_address} "
+    trusted_edge_count=$((trusted_edge_count + 1))
+
+    NGINX_TRUSTED_EDGE_GEO_ENTRIES="${NGINX_TRUSTED_EDGE_GEO_ENTRIES}    ${edge_address} 1;
+"
+  done
+  set +f
+
+  if [ "${trusted_edge_count}" -eq 0 ]; then
+    echo "$ME: WARNING: NGINX_TRUSTED_EDGE_ONLY is true, but NGINX_TRUSTED_EDGE_ADDRESSES names no address or range, so ${HOST_WITHOUT_PORT:-HOST} answers only this host, the cluster and its private networks: everyone else gets 403." >&2
+  else
+    echo "$ME: ${HOST_WITHOUT_PORT:-HOST} answers 403 to a connection from anywhere but the ${trusted_edge_count} addresses and ranges of NGINX_TRUSTED_EDGE_ADDRESSES and the private networks of this host and the cluster (NGINX_TRUSTED_EDGE_ONLY). Status pages and dashboards on custom domains take every connection."
+  fi
+
+  # Behind a load balancer that sends the PROXY protocol, every connection
+  # comes from the load balancer, a private address, unless nginx takes the
+  # visitor's from the protocol (#12980).
+  if [ "${NGINX_PROXY_PROTOCOL}" = "true" ] && [ -z "${NGINX_PROXY_PROTOCOL_TRUSTED_DIRECTIVES}" ]; then
+    echo "$ME: WARNING: NGINX_TRUSTED_EDGE_ONLY is true and the PROXY protocol is on, but NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES names no address, so every connection is the load balancer's, which ${HOST_WITHOUT_PORT:-HOST} lets in. Set NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES to the load balancer's addresses." >&2
+  fi
+
+  # HOST localhost or ingress: the primary server answers those two names
+  # alone, which no CDN proxies, and people reach OneUptime at the default
+  # server, which the setting leaves as it is.
+  if [ -z "${HOST_SERVER_NAME}" ]; then
+    echo "$ME: WARNING: NGINX_TRUSTED_EDGE_ONLY is true, but HOST is \"${HOST}\", which no CDN proxies, so it guards nothing. Set HOST to the name your CDN serves OneUptime at." >&2
+  fi
+fi
+
+# The trusted edge's lines of the template's geo, one for each address.
+export NGINX_TRUSTED_EDGE_GEO_ENTRIES="${NGINX_TRUSTED_EDGE_GEO_ENTRIES%?}"
+
+# Dedicated ingest tier defaults to the app backend when unset so Docker
+# Compose and single-tier Helm behave identically to a single upstream.
+export SERVER_INGEST_HOSTNAME="${SERVER_INGEST_HOSTNAME:-${SERVER_APP_HOSTNAME}}"
+export INGEST_PORT="${INGEST_PORT:-${APP_PORT}}"
+
+# The app's pods, each by its own address (#12595): the Helm chart's
+# <release>-app-headless Service, by which the backend_app_realtime pool keeps
+# a page's long-polling requests on one pod. Unset, the app's own address:
+# Docker Compose runs one app.
+export SERVER_APP_REALTIME_HOSTNAME="${SERVER_APP_REALTIME_HOSTNAME:-${SERVER_APP_HOSTNAME}}"
+
+# Upstream connection pooling (keepalive), on in Docker Compose and the Helm
+# chart unless told otherwise (#12139). When enabled, proxy_pass targets the
+# named upstream{} pools (kept in the template above) with nginx 1.27.3+ native
+# `zone` + `resolve` so DNS changes re-resolve automatically without pinning a
+# stale container/pod IP: nginx starts while the name does not resolve yet, and
+# looks it up again every 30 seconds. Set NGINX_UPSTREAM_RESOLVE=false to omit
+# `resolve` if a deployment runs behind a static IP without DNS. When keepalive
+# is disabled, we fall back to the resolver + per-request $backend_app /
+# $backend_ingest variables already baked into the template.
 if [ "${NGINX_UPSTREAM_KEEPALIVE}" = "true" ]; then
   export BACKEND_APP_TARGET="http://backend_app"
+  # backend_app or backend_app_realtime, by the request (#12595).
+  export BACKEND_APP_REALTIME_TARGET="http://\$realtime_backend"
   export BACKEND_APP_GRPC_TARGET="grpc://backend_app_grpc"
+  export BACKEND_INGEST_TARGET="http://backend_ingest"
+  export BACKEND_INGEST_GRPC_TARGET="grpc://backend_ingest_grpc"
   export NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS="${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-64}"
+  if [ "${NGINX_UPSTREAM_RESOLVE}" = "false" ] || [ "${NGINX_UPSTREAM_RESOLVE}" = "off" ]; then
+    export NGINX_UPSTREAM_SERVER_PARAMS=""
+    # Without `resolve`, nginx looks each name up once, as it starts, and does
+    # not start while one does not resolve: it could not follow the app's pods
+    # as they come and go, so long-polling goes to the app's own address, as
+    # every other request does.
+    export SERVER_APP_REALTIME_HOSTNAME="${SERVER_APP_HOSTNAME}"
+  else
+    export NGINX_UPSTREAM_SERVER_PARAMS="resolve"
+  fi
 else
   export BACKEND_APP_TARGET="\$backend_app"
+  export BACKEND_APP_REALTIME_TARGET="\$backend_app"
   export BACKEND_APP_GRPC_TARGET="\$backend_app_grpc"
+  export BACKEND_INGEST_TARGET="\$backend_ingest"
+  export BACKEND_INGEST_GRPC_TARGET="\$backend_ingest_grpc"
+  export NGINX_UPSTREAM_SERVER_PARAMS=""
 fi
 
 # HTTP/2 for HOST: NGINX_HTTP2, the primary server's `http2` directive.
@@ -275,9 +543,206 @@ esac
 if [ "${NGINX_HTTP2}" = "off" ]; then
   if [ -n "${PROVISION_SSL_LISTEN_DIRECTIVE}" ]; then
     echo "$ME: HTTP/2 is off for ${HOST_WITHOUT_PORT} (NGINX_HTTP2=off): OTLP over gRPC to it stops, and OTLP over HTTP and browsers keep working over HTTP/1.1."
-  else
+  elif [ "${NGINX_OTLP_GRPC}" != "true" ]; then
     echo "$ME: NGINX_HTTP2 is off, which changes nothing here: the ingress serves no HTTPS for HOST, and so speaks only HTTP/1.1 to it."
   fi
+  # The OTLP over gRPC port speaks HTTP/2 under the same switch (#12977).
+  if [ "${NGINX_OTLP_GRPC}" = "true" ]; then
+    echo "$ME: HTTP/2 is off on the OTLP over gRPC port too (NGINX_HTTP2=off): OTLP over gRPC without TLS stops there, and OTLP over HTTP keeps working."
+  fi
+fi
+
+# The edge rate limit's rate and burst (NGINX_EDGE_RATE_LIMIT=true): how many
+# requests a second each visitor address may send to the public status page
+# and dashboard APIs, and how many more at once, before nginx answers 429.
+#
+# Whole numbers, up to 999999: at least 1 request a second, a burst of 0 or
+# more. Unset or empty, they are 60 and 120. Anything else keeps those too,
+# and says so here: nginx refuses a rate it cannot read, and the ingress has
+# to start whatever its rate limit says.
+edge_rate_limit_number() {
+  setting_name="$1"
+  setting_value=$(printf '%s' "$2" | tr -d '[:space:]')
+  setting_default="$3"
+  setting_minimum="$4"
+
+  if [ -z "${setting_value}" ]; then
+    printf '%s' "${setting_default}"
+    return 0
+  fi
+
+  case "${setting_value}" in
+    *[!0-9]*) ;;
+    *)
+      # Without leading zeros, as nginx reads a number.
+      setting_value=$(printf '%s' "${setting_value}" | sed 's/^0*\([0-9]\)/\1/')
+      if [ "${#setting_value}" -le 6 ] && [ "${setting_value}" -ge "${setting_minimum}" ]; then
+        printf '%s' "${setting_value}"
+        return 0
+      fi
+      ;;
+  esac
+
+  echo "$ME: WARNING: ${setting_name} is \"$2\", which is not a whole number from ${setting_minimum} to 999999, so it stays ${setting_default}." >&2
+  printf '%s' "${setting_default}"
+}
+
+export NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND "${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}" 60 1)"
+export NGINX_EDGE_RATE_LIMIT_BURST="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_BURST "${NGINX_EDGE_RATE_LIMIT_BURST}" 120 0)"
+
+# TLS protocol policy and key-exchange groups (ssl_protocols, ssl_ecdh_curve).
+#
+# NGINX_SSL_PROTOCOLS defaults to "TLSv1.2 TLSv1.3" and also accepts "TLSv1.3"
+# for strict TLS 1.3-only deployments. Deprecated protocols (SSLv3, TLSv1,
+# TLSv1.1) and malformed strings are rejected with a warning so the ingress
+# always starts with a safe configuration.
+DEFAULT_NGINX_SSL_PROTOCOLS="TLSv1.2 TLSv1.3"
+nginx_ssl_protocols_normalized=$(printf '%s' "${NGINX_SSL_PROTOCOLS}" | tr '\t\r\n' '   ' | sed 's/^ *//;s/ *$//;s/  */ /g' | tr '[:upper:]' '[:lower:]')
+case "${nginx_ssl_protocols_normalized}" in
+  "" | "tlsv1.2 tlsv1.3" | "tlsv1.3 tlsv1.2")
+    export NGINX_SSL_PROTOCOLS="TLSv1.2 TLSv1.3"
+    ;;
+  "tlsv1.3")
+    export NGINX_SSL_PROTOCOLS="TLSv1.3"
+    ;;
+  *)
+    echo "$ME: WARNING: NGINX_SSL_PROTOCOLS is \"${NGINX_SSL_PROTOCOLS}\", which is not supported (use \"TLSv1.2 TLSv1.3\" or \"TLSv1.3\"), so it stays \"${DEFAULT_NGINX_SSL_PROTOCOLS}\"." >&2
+    export NGINX_SSL_PROTOCOLS="${DEFAULT_NGINX_SSL_PROTOCOLS}"
+    ;;
+esac
+
+# NGINX_SSL_ECDH_CURVE prioritizes IETF/NIST post-quantum hybrid ML-KEM groups
+# (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024) ahead of classical
+# ECDHE fallback (X25519, prime256v1, secp384r1, secp521r1). Operators can
+# override it with any OpenSSL TLS group list (or "auto"); values containing
+# whitespace or nginx syntax characters are rejected so a typo cannot break
+# startup or inject directives.
+DEFAULT_NGINX_SSL_ECDH_CURVE="X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1"
+nginx_ssl_ecdh_curve_trimmed=$(printf '%s' "${NGINX_SSL_ECDH_CURVE}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+if [ -z "${nginx_ssl_ecdh_curve_trimmed}" ]; then
+  export NGINX_SSL_ECDH_CURVE="${DEFAULT_NGINX_SSL_ECDH_CURVE}"
+else
+  case "${nginx_ssl_ecdh_curve_trimmed}" in
+    *[!A-Za-z0-9_.:/?*-]*)
+      echo "$ME: WARNING: NGINX_SSL_ECDH_CURVE is \"${NGINX_SSL_ECDH_CURVE}\", which contains disallowed characters, so it stays \"${DEFAULT_NGINX_SSL_ECDH_CURVE}\"." >&2
+      export NGINX_SSL_ECDH_CURVE="${DEFAULT_NGINX_SSL_ECDH_CURVE}"
+      ;;
+    *[A-Za-z0-9]*)
+      export NGINX_SSL_ECDH_CURVE="${nginx_ssl_ecdh_curve_trimmed}"
+      ;;
+    *)
+      echo "$ME: WARNING: NGINX_SSL_ECDH_CURVE is \"${NGINX_SSL_ECDH_CURVE}\", which is not a valid OpenSSL group list, so it stays \"${DEFAULT_NGINX_SSL_ECDH_CURVE}\"." >&2
+      export NGINX_SSL_ECDH_CURVE="${DEFAULT_NGINX_SSL_ECDH_CURVE}"
+      ;;
+  esac
+fi
+
+# Whether the nginx in the image takes NGINX_SSL_ECDH_CURVE (#13985).
+#
+# OpenSSL refuses a whole group list for one group it does not know, and
+# nginx then does not start: "SSL_CTX_set1_curves_list(...) failed". The
+# default list's ML-KEM groups need OpenSSL 3.5, which an nginx linked
+# against an older one (Iron Bank's nginx-alpine, say) does not have, and an
+# operator's own list can hold a typo. So the list is first tried on this
+# nginx: `nginx -t` on a config of its own whose one server answers no TLS
+# handshake (ssl_reject_handshake), so it needs no certificate. Taken, it
+# stays as it is. Refused, each of its groups is tried alone, and the
+# ingress keeps those nginx takes, in their order, and says which it left
+# out - or offers "auto", OpenSSL's own choice, when it takes none. When
+# nginx cannot be asked - none on PATH, no folder for the config, or
+# prime256v1 refused too, which every OpenSSL with TLS knows - the list
+# stays as it is.
+nginx_takes_ecdh_curve() {
+  cat > "${ecdh_curve_probe_directory}/nginx.conf" <<PROBE
+error_log stderr;
+events {}
+http {
+    server {
+        listen 127.0.0.1:443 ssl;
+        ssl_reject_handshake on;
+        ssl_ecdh_curve $1;
+    }
+}
+PROBE
+  nginx -t -q -e stderr -p "${ecdh_curve_probe_directory}/" -c "${ecdh_curve_probe_directory}/nginx.conf" >/dev/null 2>&1
+}
+
+if command -v nginx >/dev/null 2>&1 &&
+  ecdh_curve_probe_directory=$(mktemp -d "${TMPDIR:-/tmp}/oneuptime-ecdh-curve.XXXXXX" 2>/dev/null); then
+  if ! nginx_takes_ecdh_curve "${NGINX_SSL_ECDH_CURVE}" && nginx_takes_ecdh_curve prime256v1; then
+    ecdh_curve_taken=""
+    ecdh_curve_left_out=""
+    ecdh_curve_left_out_count=0
+    # Its groups, split at each ":", and at each "/" of OpenSSL 3.5's tuples.
+    ecdh_curve_rest="${NGINX_SSL_ECDH_CURVE}:"
+    while [ -n "${ecdh_curve_rest}" ]; do
+      ecdh_curve_group="${ecdh_curve_rest%%[/:]*}"
+      ecdh_curve_rest="${ecdh_curve_rest#*[/:]}"
+      if [ -z "${ecdh_curve_group}" ]; then
+        continue
+      fi
+      if nginx_takes_ecdh_curve "${ecdh_curve_group}"; then
+        ecdh_curve_taken="${ecdh_curve_taken:+${ecdh_curve_taken}:}${ecdh_curve_group}"
+      else
+        ecdh_curve_left_out="${ecdh_curve_left_out:+${ecdh_curve_left_out}, }${ecdh_curve_group}"
+        ecdh_curve_left_out_count=$((ecdh_curve_left_out_count + 1))
+      fi
+    done
+    if [ -n "${ecdh_curve_taken}" ]; then
+      ecdh_curve_them="them"
+      if [ "${ecdh_curve_left_out_count}" -eq 1 ]; then
+        ecdh_curve_them="it"
+      fi
+      echo "$ME: WARNING: NGINX_SSL_ECDH_CURVE is \"${NGINX_SSL_ECDH_CURVE}\", and the OpenSSL this nginx links does not know ${ecdh_curve_left_out}, so the ingress leaves ${ecdh_curve_them} out and offers \"${ecdh_curve_taken}\"." >&2
+    else
+      ecdh_curve_taken="auto"
+      echo "$ME: WARNING: NGINX_SSL_ECDH_CURVE is \"${NGINX_SSL_ECDH_CURVE}\", and the OpenSSL this nginx links knows none of its groups, so the ingress offers \"auto\", OpenSSL's own choice." >&2
+    fi
+    export NGINX_SSL_ECDH_CURVE="${ecdh_curve_taken}"
+  fi
+  rm -rf "${ecdh_curve_probe_directory}" || true
+fi
+
+# How long nginx caches DNS answers for upstream hosts (e.g. `app`).
+# Defaults to 30s (used by Kubernetes where ClusterIP Services stay fixed).
+# Docker Compose sets 5s so nginx follows a recreated `app` container to its
+# new bridge IP within 5 seconds instead of timing out against the old IP for
+# up to 30 seconds. Accepts whole nginx duration tokens (e.g. 5s, 30s, 1m);
+# malformed values fall back to 30s with a warning so nginx always starts.
+DEFAULT_NGINX_RESOLVER_VALID="30s"
+nginx_resolver_valid_trimmed=$(printf '%s' "${NGINX_RESOLVER_VALID}" | tr -d '[:space:]')
+if [ -z "${nginx_resolver_valid_trimmed}" ]; then
+  export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+else
+  case "${nginx_resolver_valid_trimmed}" in
+    *[!0-9smhd]*)
+      echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+      export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+      ;;
+    *[smhd])
+      nginx_resolver_valid_amount="${nginx_resolver_valid_trimmed%?}"
+      case "${nginx_resolver_valid_amount}" in
+        "" | *[!0-9]*)
+          echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+          export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+          ;;
+        *)
+          nginx_resolver_valid_unit="${nginx_resolver_valid_trimmed#${nginx_resolver_valid_amount}}"
+          nginx_resolver_valid_amount=$(printf '%s' "${nginx_resolver_valid_amount}" | sed 's/^0*\([0-9]\)/\1/')
+          if [ "${#nginx_resolver_valid_amount}" -le 6 ] && [ "${nginx_resolver_valid_amount}" -ge 1 ]; then
+            export NGINX_RESOLVER_VALID="${nginx_resolver_valid_amount}${nginx_resolver_valid_unit}"
+          else
+            echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+            export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+          fi
+          ;;
+      esac
+      ;;
+    *)
+      echo "$ME: WARNING: NGINX_RESOLVER_VALID is \"${NGINX_RESOLVER_VALID}\", which is not a valid duration (such as 5s or 30s), so it stays \"${DEFAULT_NGINX_RESOLVER_VALID}\"." >&2
+      export NGINX_RESOLVER_VALID="${DEFAULT_NGINX_RESOLVER_VALID}"
+      ;;
+  esac
 fi
 
 auto_envsubst

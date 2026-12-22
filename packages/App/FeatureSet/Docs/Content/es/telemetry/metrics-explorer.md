@@ -119,7 +119,7 @@ La pestaña **Análisis** cuenta las métricas de un intervalo de tiempo: **Mét
 
 ## Mejorar las métricas y añadir las que faltan con IA
 
-Cada hora OneUptime revisa las métricas que sus servicios enviaron en la última hora en busca de las que registran demasiados valores, de histogramas cuyos buckets no encajan y de servicios con mucho tráfico que no envían métricas de sus solicitudes. Registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request para corregirlo. Nunca se fusiona nada: su equipo revisa cada pull request.
+Cada hora OneUptime revisa las métricas que sus servicios enviaron en la última hora en busca de las que registran demasiados valores, de histogramas cuyos buckets no encajan y de servicios con mucho tráfico que no envían métricas de sus solicitudes. Registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request para corregirlo cuando la corrección está activada. Nunca se fusiona nada: su equipo revisa cada pull request.
 
 OneUptime lee con detalle las 10 métricas para las que sus servicios enviaron más puntos de datos en la hora, cada una con al menos 1,000 de ellos, y registra cuatro tipos de hallazgo:
 
@@ -134,13 +134,13 @@ Un hallazgo nunca guarda los valores de un atributo: solo el nombre del atributo
 
 ### Activarlo
 
-**Métricas → IA → Ajustes** contiene el interruptor **Mejorar las métricas y añadir las que faltan**, activado en los proyectos nuevos. Con **Habilitar IA** desactivado, los problemas de sus métricas se siguen encontrando, pero la IA de OneUptime no hace nada con ellos. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
+**Métricas → IA → Ajustes** contiene dos interruptores: **Encontrar problemas de métricas y métricas faltantes**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Mejorar las métricas y añadir las que faltan con pull requests**, desactivado hasta que lo actives. Con **Habilitar IA** desactivado, los problemas de sus métricas se siguen encontrando, pero la IA de OneUptime no hace nada con ellos. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
 La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
 
 ### Reglas de IA
 
-Sin reglas, la IA de OneUptime analiza de inmediato cada problema que encuentra en sus métricas y abre una pull request para cada uno que pueda corregir. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
+Sin reglas, la IA de OneUptime analiza de inmediato cada problema en tus métricas y abre una pull request para cada uno que pueda corregir mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
 
 | Paso | Qué decide |
 | --- | --- |
@@ -153,7 +153,7 @@ En **Más campos** una regla elige los repositorios de código, los servidores M
 ### Ver lo que hizo
 
 - **Métricas → IA → Hallazgos** muestra lo que OneUptime encontró, cada hallazgo con sus pruebas y **Abrir en Métricas**, que abre su métrica para su servicio, de la hora en que se encontró. Un servicio sin métricas, o sin métricas de sus solicitudes, ofrece en su lugar **Abrir en Trazas**: los spans que sus métricas medirían.
-- **Métricas → IA → Registros** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada una y lo que encontró cada investigación. Una pull request dice cómo está ahora su tarea en Code: una corrección que se volvió a pedir con Volver a intentar después de fallar ya no aparece como fallida y nombra la pull request que abrió.
+- **Métricas → IA → Actividad** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada una y lo que encontró cada investigación. Una pull request dice cómo está ahora su tarea en Code: una corrección que se volvió a pedir con Volver a intentar después de fallar ya no aparece como fallida y nombra la pull request que abrió.
 - En Código, la tarea indica que OneUptime la inició, con un enlace a su hallazgo, y la pull request explica por qué se abrió.
 
 ### Registrar métricas de solicitudes sin cambiar el código

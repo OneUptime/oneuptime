@@ -62,6 +62,7 @@ Abra **Produtos → Recursos → Inventário**. O menu lateral tem estas página
 | --- | --- |
 | **Visão geral** | Quantos itens você tem, o que são, quantos ficaram em silêncio e o que foi adicionado mais recentemente. |
 | **Todos os itens** | Todos os itens. Pesquise por nome, descrição ou chave de identidade, filtre a lista por tipo, origem, status, localização ou campo personalizado e adicione um item manualmente. |
+| **Frota** | Cada agente, coletor, sonda personalizada, Runner e conexão de nuvem, segurança ou dados em uma única visão, com integridade, status da versão e orientação rápida de atualização ou solução de problemas. |
 | **Dispositivos gerenciados** | As suas conexões de gerenciadores de dispositivos — Esper, Microsoft Intune, Workspace ONE UEM e SOTI MobiControl — e todos os dispositivos que elas importam, com o status, o grupo, o modelo e o sistema operacional de cada um. |
 | **Topologia** | Como os itens se conectam: os serviços, o que eles chamam e os hosts, pods e dispositivos em que rodam. |
 | **Em silêncio** | Os itens sem notícias há mais de um dia: itens descobertos que não enviaram telemetria e dispositivos que pararam de fazer check-in no gerenciador de dispositivos deles. |
@@ -70,7 +71,7 @@ Abra **Produtos → Recursos → Inventário**. O menu lateral tem estas página
 | **Ajuda → Documentação** | Um guia curto do inventário, com os tipos de item que ele reconhece. |
 | **Avançado → Arquivado** | Os itens que você arquivou. Desarquive-os aqui. |
 
-Abra um item, e o menu lateral dele tem a sua **Visão geral** (o tipo, a origem e o status, e cada atributo observado nele), as suas **Conexões** e os seus **Campos personalizados**; os seus **Registros**, **Traços**, **Métricas**, **Perfis** e **Exceções**; e os seus **Incidentes**, **Alertas** e **Manutenção programada**. Em **Avançado** ficam as suas **Configurações**, os seus **Registros de auditoria** e **Excluir item**. As páginas de telemetria mostram o que o próprio item enviou. Os incidentes, alertas e eventos de manutenção são os do serviço, host ou cluster do Kubernetes que o item representa; em qualquer outro item, essas páginas dizem qual recurso consultar em vez disso.
+Abra um item, e o menu lateral dele tem a sua **Visão geral** (o tipo, a origem e o status, e cada atributo observado nele), as suas **Conexões** e os seus **Campos personalizados**; os seus **Registros**, **Traços**, **Métricas**, **Perfis** e **Exceções**; e os seus **Incidentes**, **Alertas** e **Manutenção programada**. Em **Avançado** ficam as suas **Configurações**, os seus **Registros de auditoria** e **Excluir item**. As páginas de telemetria mostram o que o próprio item enviou. Os incidentes, alertas e eventos de manutenção são os do recurso vinculado que o item representa — um serviço, host, cluster Kubernetes, Proxmox, Ceph ou Docker Swarm, host Docker ou Podman, vCenter, pool do XCP-ng, nuvem OpenStack, storage array, banco de dados ou recurso de nuvem; em qualquer outro item, essas páginas dizem qual recurso consultar em vez disso.
 
 ### Onde um item está
 

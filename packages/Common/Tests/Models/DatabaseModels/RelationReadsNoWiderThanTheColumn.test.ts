@@ -188,6 +188,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "cloudPlatform",
         "cloudProvider",
         "cloudRegion",
+        /*
+         * Agent or probe (#13586), as a vCenter's and an XCP-ng pool's
+         * collectionMethod are. Where and how a probe polls the host - its
+         * address, port, protocol, probe, credential profile and status -
+         * is read on the host only, as a vCenter's collection probe is.
+         */
+        "collectionMethod",
         "containerRuntime",
         "cpuCores",
         "deploymentEnvironment",
@@ -533,6 +540,7 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "key",
         "name",
         "order",
+        "topologyIcon",
         "topologyShape",
       ],
       NetworkSiteType: [
@@ -613,6 +621,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
   },
   {
     reason:
+      "The episode an alert is in (#13515), by its number and whether it is flapping, beside its title (above): the alerts list's Episode column names and links it on every row, and marks a flapping one, for every reader of the alert - who reads the alert, not always the episode. The on-call, notification and workspace logs that name an episode read its title already, and these say no more of it. Nothing else of an episode is a relation's: its alerts, its owners and the policies it pages are read on the episode alone.",
+    columns: {
+      AlertEpisode: ["episodeNumber", "episodeNumberWithPrefix", "isFlapping"],
+    },
+  },
+  {
+    reason:
       "Which on-call policy, escalation rule, schedule and run paged a person, and through which custom channel: every member reads their own on-call logs, notification logs and notification rules, each kept to them, and what paged them is the point of each; the Incident and Alert tiers read which policies an incident or an alert pages.",
     columns: {
       CustomNotificationChannel: ["name"],
@@ -655,6 +670,16 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "currentUserIdOnRoster",
         "name",
         "shiftConfigVersion",
+      ],
+    },
+  },
+  {
+    reason:
+      "Whether a schedule is on call only in its layers' active hours, and, while nobody is on call because it is outside them, when they begin (#12654): the rest of what its roster says, read with it. A policy's levels read them with the schedule joined to an escalation rule, to tell off hours from a coverage gap; every other relation that reaches a schedule - the notification and on-call logs, its layers and layer users, an incoming call policy's rules - already reads who is on call on it now (currentUserIdOnRoster, above), for the same readers by the same read, and these say no more than why nobody is, and until when.",
+    columns: {
+      OnCallDutyPolicySchedule: [
+        "coversOnlyActiveHours",
+        "rosterOffHoursUntil",
       ],
     },
   },
@@ -714,6 +739,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
   },
   {
     reason:
+      "Which provider an SMS and call configuration sends through - Twilio, Telnyx, Vonage, an SMPP or HTTP gateway, a SIP voice gateway (#13311): its kind, beside its name and what it is used for. A status page's and an incoming call policy's relations already read those two (above), for the same readers by the same read, and this says no more than which kind of provider it is. Never the provider's settings or secrets: providerConfig is read on the configuration alone, and providerSecrets is encrypted and write-only (EncryptedColumnsStayOffRelations).",
+    columns: {
+      ProjectCallSMSConfig: ["providerType"],
+    },
+  },
+  {
+    reason:
       "The whole a part belongs to, named by the part a custom role is given to read: a log or trace pipeline by its processors, a call - who called and when - by its steps, a call policy and its escalation rule by the calls they routed, a form by its submissions, a runbook by its runs, a grouping rule by the episodes it grouped, a RUM application by its sessions, replays and requests. A reader of the parts reads which whole they are parts of.",
     columns: {
       AlertGroupingRule: ["name"],
@@ -756,6 +788,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "name",
         "sortOrder",
       ],
+    },
+  },
+  {
+    reason:
+      "The alert incident rule that declared an incident (#13428), by its name, as an episode names the grouping rule that grouped it: the incident's readers read which rule that is on the incident itself (alertIncidentRuleId), and the Incident tiers read its name in the entry the incident's feed opens with, \"Alert Incident Rule executed: <name>\", which its Slack and Microsoft Teams channels are sent too. Nothing else of the rule: what it matches, how long it waits and how it groups alerts are no relation's label.",
+    columns: {
+      AlertIncidentRule: ["name"],
     },
   },
   {
@@ -1241,7 +1280,12 @@ describe("a Security record's details are no relation's label (#10310)", () => {
       labels: ["isEnabled", "name", "provider"],
       heldCount: 8,
     },
-    { model: new DataSecurityScan(), labels: ["kind"], heldCount: 13 },
+    {
+      model: new DataSecurityScan(),
+      labels: ["kind"],
+      // With the requests a configuration read sent the cloud (#12357).
+      heldCount: 14,
+    },
     {
       model: new SecurityCase(),
       labels: ["caseNumber", "caseNumberWithPrefix"],
@@ -1320,7 +1364,7 @@ describe("a Security record's details are no relation's label (#10310)", () => {
   test("as 17.1.0 shipped them, the guard names each detail through each relation that read it wider, and who read it", () => {
     const held: Array<TableColumnMetadata> = RECORDS.flatMap(heldOf);
 
-    expect(held).toHaveLength(74);
+    expect(held).toHaveLength(75);
 
     // The column metadata is the models' own: planted off, and put back.
     for (const metadata of held) {
@@ -1363,7 +1407,7 @@ describe("a Security record's details are no relation's label (#10310)", () => {
        * through four (a store's, a scan's, a cloud resource's and a cloud
        * WAF's, #10344).
        */
-      expect(unrecorded).toHaveLength(19 + 8 + 13 + 21 * 3 + 7 * 4 + 6);
+      expect(unrecorded).toHaveLength(19 + 8 + 14 + 21 * 3 + 7 * 4 + 6);
     } finally {
       for (const metadata of held) {
         metadata.relationReaders = RelationReaders.ColumnReaders;

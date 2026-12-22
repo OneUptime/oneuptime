@@ -111,11 +111,11 @@ tests:
           content:
             name: APP_ONLY
             value: "1"
-      - notContains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: CHART_WIDE
-          any: true
+            value: "1"
 
   - it: hands cumulative over as it is set
     templates:

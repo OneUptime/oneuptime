@@ -101,14 +101,12 @@ SendGrid डैशबोर्ड में **Settings** > **Inbound Parse** प
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
-INBOUND_EMAIL_PROVIDER=SendGrid
 INBOUND_EMAIL_DOMAIN=inbound.yourdomain.com
 INBOUND_EMAIL_WEBHOOK_SECRET=replace-with-a-strong-random-secret
 ```
 @tab Kubernetes
 ```yaml title="values.yaml"
 inboundEmail:
-  provider: "SendGrid"
   domain: "inbound.yourdomain.com"
   webhookSecret: "replace-with-a-strong-random-secret"
 ```
@@ -133,7 +131,6 @@ inboundEmail:
 
 | वेरिएबल | Helm मान | विवरण | आवश्यक | डिफ़ॉल्ट |
 | --- | --- | --- | --- | --- |
-| `INBOUND_EMAIL_PROVIDER` | `inboundEmail.provider` | इनबाउंड ईमेल प्रदाता। केवल SendGrid उपलब्ध है। | नहीं | `SendGrid` |
 | `INBOUND_EMAIL_DOMAIN` | `inboundEmail.domain` | इनबाउंड ईमेल के लिए कॉन्फ़िगर किया गया सबडोमेन। इसके सेट होने तक आने वाला ईमेल बंद रहता है। | हाँ | खाली |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | `inboundEmail.webhookSecret` | वह सीक्रेट जिससे वेबहुक URL का आख़िरी सेगमेंट `/incoming-email/sendgrid/YOUR_SECRET` मेल खाना चाहिए। जब तक यह खाली या प्लेसहोल्डर है, हर ईमेल अस्वीकार किया जाता है। | हाँ | खाली |
 

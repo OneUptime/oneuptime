@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react";
 import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ResourceGuideProps,
@@ -16,6 +17,7 @@ import { CEPH_EXAMPLE_CLUSTER_NAME } from "../../Pages/Ceph/Utils/DocumentationM
  */
 const CEPH_CLUSTER_ONBOARDING: ResourceOnboarding = {
   modelType: CephCluster,
+  resourceType: MonitorRecommendationResourceType.Ceph,
   addTitle: translationKey("Add Ceph Cluster"),
   addDescription: translationKey(
     "Run the OneUptime Ceph agent next to the cluster. The cluster shows up here as soon as the agent connects.",

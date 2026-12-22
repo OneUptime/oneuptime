@@ -203,6 +203,9 @@ const ALAN: string = "95260000-0000-4000-8000-000000000004";
 const ADA: string = "95260000-0000-4000-8000-000000000005";
 
 const REFUSAL: string = "550 5.1.1 Mailbox unavailable";
+// What her own mail server answered, when it refused the email for good (#13093).
+const BOUNCE: string =
+  "550 5.1.1 The email account that you tried to reach does not exist";
 const LINK: string =
   "https://oneuptime.example.com/accounts/register?email=grace%40example.com&token=95260000-0000-4000-8000-0000000000fe";
 
@@ -238,6 +241,8 @@ type Request = { url: URL; data: JSONObject; headers?: unknown };
 
 let postSpy: SpyInstance<typeof API.post>;
 let fetchSpy: SpyInstance<typeof API.fetch>;
+// Whose latest invitation email was not sent, as the server answers.
+let notSentInvitees: Array<JSONObject>;
 
 function requestsTo(route: string): Array<Request> {
   return postSpy.mock.calls
@@ -256,6 +261,9 @@ function asks(): Array<Request> {
 beforeEach(() => {
   mockCanSendEmail = true;
   mockTables.length = 0;
+  notSentInvitees = [
+    { projectId: ACME, userId: GRACE, statusMessage: REFUSAL },
+  ];
 
   jest
     .spyOn(Navigation, "getLastParamAsObjectID")
@@ -284,11 +292,7 @@ beforeEach(() => {
     ) {
       return new HTTPResponse<JSONObject>(
         200,
-        {
-          invitees: [
-            { projectId: ACME, userId: GRACE, statusMessage: REFUSAL },
-          ],
-        },
+        { invitees: notSentInvitees },
         {},
       );
     }
@@ -483,6 +487,33 @@ describe.each(TABLES)(
       );
     });
 
+    // The regression: #13093.
+    test("a row whose latest invitation email bounced says Email Bounced, with its answer, and to check the address", async () => {
+      notSentInvitees = [
+        {
+          projectId: ACME,
+          userId: GRACE,
+          statusMessage: BOUNCE,
+          isBounced: true,
+        },
+      ];
+
+      await renderPage(Page, tableId);
+      await rowsFetched(tableId, [GRACE_ROW, ALAN_ROW]);
+      await answerDrawn(tableId);
+
+      expect(statusText(tableId, GRACE_ROW)).toBe("Email Bounced");
+      expect(statusText(tableId, ALAN_ROW)).toBe("Invitation Sent");
+
+      render(<>{statusElement(tableId, GRACE_ROW)}</>);
+
+      expect(
+        screen.getByTestId(EMAIL_NOT_SENT_PILL_TEST_ID),
+      ).toHaveAccessibleDescription(
+        `Their mail server refused their invitation email. ${BOUNCE} Check their email address, then use Resend Invitation.`,
+      );
+    });
+
     test("that row offers Get Invitation Link, in a dialog that says the email was not sent", async () => {
       await renderPage(Page, tableId);
       await rowsFetched(tableId, [GRACE_ROW, ALAN_ROW]);
@@ -527,6 +558,46 @@ describe.each(TABLES)(
       expect(linkRequests[0]!.data).toEqual({
         teamMemberId: GRACE_ROW.id!.toString(),
       });
+    });
+
+    // The regression: #13093, in the dialog.
+    test("a row whose invitation email bounced offers Get Invitation Link, in a dialog that says their mail server refused it, and to check the address", async () => {
+      notSentInvitees = [
+        {
+          projectId: ACME,
+          userId: GRACE,
+          statusMessage: BOUNCE,
+          isBounced: true,
+        },
+      ];
+
+      await renderPage(Page, tableId);
+      await rowsFetched(tableId, [GRACE_ROW, ALAN_ROW]);
+
+      await waitFor(() => {
+        expect(
+          isOffered(tableId, INVITATION_LINK_COPY.getLink, GRACE_ROW),
+        ).toBe(true);
+      });
+
+      await act(async (): Promise<void> => {
+        actionTitled(tableId, INVITATION_LINK_COPY.getLink).onClick(
+          GRACE_ROW,
+          () => {},
+          () => {},
+        );
+      });
+
+      expect(
+        await screen.findByTestId("invitation-link-value"),
+      ).toHaveTextContent(LINK);
+      expect(
+        screen.getByText(
+          "Their mail server refused the invitation email to grace@example.com. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.",
+        ),
+      ).toBeInTheDocument();
+      // It was sent.
+      expect(screen.queryByText(/was not sent/)).toBeNull();
     });
 
     test("every pending row offers Resend Invitation, sent in no project; a member's row does not", async () => {

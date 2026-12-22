@@ -118,16 +118,14 @@ function sourcesUnder(directory: string): Array<string> {
   return files;
 }
 
-// The product's sources that could link a page or draw a list. Tests are not sources.
+// The product's TypeScript sources that could link a page or draw a list. Tests are not sources.
 function productSources(): Array<string> {
   return [
     ...sourcesUnder(path.join(PACKAGES, "App", "FeatureSet")),
-    ...sourcesUnder(path.join(PACKAGES, "Common", "Server")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "UI")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "Types")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "Utils")),
     ...sourcesUnder(path.join(REPO_ROOT, "ee", "Dashboard")),
-    ...sourcesUnder(path.join(REPO_ROOT, "ee", "Server")),
   ];
 }
 
@@ -293,24 +291,5 @@ describe("the old addresses are named once, and linked from nowhere", () => {
     expect(routes).toContain(
       "<MovedPageRedirect pageMap={PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS} searchParams={getStatusPageSubscriberChannelQuery(channel)} />",
     );
-  });
-
-  test("the server's email links to the tab through the same vocabulary", () => {
-    const notice: string = collapsed(
-      fs.readFileSync(
-        path.join(
-          PACKAGES,
-          "Common",
-          "Server",
-          "Utils",
-          "StatusPage",
-          "StatusPageSubscriberUnsubscribeNotice.ts",
-        ),
-        "utf8",
-      ),
-    );
-
-    expect(notice).toContain("return STATUS_PAGE_SUBSCRIBERS_PAGE_PATH;");
-    expect(notice).toContain("getStatusPageSubscriberChannelQuery(");
   });
 });

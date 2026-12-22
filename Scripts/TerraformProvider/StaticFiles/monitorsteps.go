@@ -186,6 +186,7 @@ var monitorStepsCheckOnValues = []string{
 	"Is Valid Certificate",
 	"Is Not A Valid Certificate",
 	"Is Revoked Certificate",
+	"Supports Post-Quantum Key Exchange",
 	"Is Request Timeout",
 	"Result Value",
 	"Error",

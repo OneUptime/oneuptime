@@ -1,0 +1,684 @@
+use super::*;
+
+#[test]
+fn ai_daily_limits_refuse_zero_with_enable_ai_guidance() {
+    let mut row = PgRow::new();
+    row.insert("aiDailyTokenLimit".to_string(), json!(0));
+    let err = apply_ai_daily_limit_rules(&mut row, false);
+    assert_eq!(
+        err,
+        Err(DbError::BadData(
+            "The daily AI token limit must be a whole number from 1 to 2,000,000,000. Leave it empty for no limit. To turn OneUptime AI off, use Enable AI.".to_string()
+        ))
+    );
+
+    let mut spend = PgRow::new();
+    spend.insert("aiDailySpendLimitInUSD".to_string(), json!(0));
+    let spend_err = apply_ai_daily_limit_rules(&mut spend, true);
+    assert_eq!(
+        spend_err,
+        Err(DbError::BadData(
+            "The daily AI spend limit must be a whole number of US dollars from 1 to 1,000,000. Leave it empty for no limit. To turn OneUptime AI off, use Enable AI.".to_string()
+        ))
+    );
+
+    let mut bad_str = PgRow::new();
+    bad_str.insert("aiDailyTokenLimit".to_string(), json!("abc"));
+    assert!(
+        apply_ai_daily_limit_rules(&mut bad_str, false).is_err_and(|e| e
+            .to_string()
+            .contains("To turn OneUptime AI off, use Enable AI."))
+    );
+
+    let mut valid = PgRow::new();
+    valid.insert("aiDailyTokenLimit".to_string(), json!(100_000));
+    valid.insert("aiDailySpendLimitInUSD".to_string(), json!(50));
+    assert!(apply_ai_daily_limit_rules(&mut valid, true).is_ok());
+
+    // Self-hosted (billing disabled) refuses spend limit; blank string clears to null; null passes.
+    let mut no_billing = PgRow::new();
+    no_billing.insert("aiDailySpendLimitInUSD".to_string(), json!(50));
+    assert!(apply_ai_daily_limit_rules(&mut no_billing, false)
+        .is_err_and(|e| e.to_string().contains("billing is enabled")));
+
+    let mut clear_and_null = PgRow::new();
+    clear_and_null.insert("aiDailyTokenLimit".to_string(), json!("   "));
+    clear_and_null.insert("aiDailySpendLimitInUSD".to_string(), Value::Null);
+    assert!(apply_ai_daily_limit_rules(&mut clear_and_null, false).is_ok());
+    assert_eq!(clear_and_null.get("aiDailyTokenLimit"), Some(&Value::Null));
+
+    let mut over_max = PgRow::new();
+    over_max.insert("aiDailyTokenLimit".to_string(), json!(2_000_000_001i64));
+    assert!(apply_ai_daily_limit_rules(&mut over_max, true).is_err());
+}
+
+#[test]
+fn coercion_and_comma_formatting_handle_edge_cases() {
+    assert_eq!(coerce_i64(&json!(42)), Some(42));
+    assert_eq!(coerce_i64(&json!(42.0)), Some(42));
+    assert_eq!(coerce_i64(&json!(42.5)), None);
+    assert_eq!(coerce_i64(&json!(" -123 ")), Some(-123));
+    assert_eq!(coerce_i64(&json!("   ")), None);
+    assert_eq!(coerce_i64(&json!("-")), None);
+    assert_eq!(coerce_i64(&json!("12a")), None);
+    assert_eq!(coerce_i64(&json!(true)), None);
+
+    assert_eq!(coerce_f64(&json!(3.25)), Some(3.25));
+    assert_eq!(coerce_f64(&json!(" 10.5 ")), Some(10.5));
+    assert_eq!(coerce_f64(&json!("")), None);
+    assert_eq!(coerce_f64(&json!("NaN")), None);
+    assert_eq!(coerce_f64(&json!("inf")), None);
+    assert_eq!(coerce_f64(&json!(false)), None);
+
+    assert_eq!(format_commas(0), "0");
+    assert_eq!(format_commas(999), "999");
+    assert_eq!(format_commas(1_000), "1,000");
+    assert_eq!(format_commas(2_000_000_000), "2,000,000,000");
+    assert_eq!(format_commas(-12_345), "-12,345");
+}
+
+#[test]
+fn apply_new_project_defaults_fills_missing_and_preserves_explicit() {
+    let mut row = PgRow::new();
+    row.insert("incidentNumberPrefix".to_string(), json!("   "));
+    row.insert("alertNumberPrefix".to_string(), json!("CUSTOM-"));
+    row.insert("enableSecurityRiskCases".to_string(), json!(false));
+    row.insert("requireUniqueNames".to_string(), Value::Null);
+    apply_new_project_defaults(&mut row);
+
+    assert_eq!(row.get("incidentNumberPrefix"), Some(&json!("INC-")));
+    assert_eq!(row.get("alertNumberPrefix"), Some(&json!("CUSTOM-")));
+    assert_eq!(row.get("enableSecurityRiskCases"), Some(&json!(false)));
+    assert_eq!(
+        row.get("securityTrustPrivateAddresses"),
+        Some(&json!(false))
+    );
+    assert_eq!(row.get("requireUniqueNames"), Some(&json!(true)));
+    for col in NEW_PROJECT_AI_DEFAULT_COLUMNS {
+        assert_eq!(row.get(*col), Some(&json!(true)), "missing default {col}");
+    }
+}
+
+#[test]
+fn data_residency_and_number_prefix_and_next_number_rules() {
+    // Data residency
+    let mut row = PgRow::new();
+    row.insert("dataResidency".to_string(), Value::Null);
+    assert!(apply_data_residency_rules(&mut row, false).is_ok());
+
+    row.insert("dataResidency".to_string(), json!(123));
+    assert!(apply_data_residency_rules(&mut row, true).is_err());
+
+    row.insert("dataResidency".to_string(), json!("  "));
+    assert!(apply_data_residency_rules(&mut row, false).is_ok());
+    assert_eq!(row.get("dataResidency"), Some(&Value::Null));
+
+    row.insert(
+        "dataResidency".to_string(),
+        json!("a".repeat(MAX_DATA_RESIDENCY_LENGTH + 1)),
+    );
+    assert!(apply_data_residency_rules(&mut row, true).is_err());
+
+    row.insert("dataResidency".to_string(), json!("eu-west-1"));
+    assert!(apply_data_residency_rules(&mut row, false).is_err());
+    assert!(apply_data_residency_rules(&mut row, true).is_ok());
+    assert_eq!(row.get("dataResidency"), Some(&json!("eu-west-1")));
+
+    // Number prefixes
+    let mut p = PgRow::new();
+    p.insert("incidentNumberPrefix".to_string(), Value::Null);
+    assert!(apply_number_prefix_rules(&mut p).is_ok());
+
+    p.insert("incidentNumberPrefix".to_string(), json!(42));
+    assert!(apply_number_prefix_rules(&mut p).is_err());
+
+    p.insert("incidentNumberPrefix".to_string(), json!("   "));
+    assert!(apply_number_prefix_rules(&mut p).is_ok());
+    assert_eq!(p.get("incidentNumberPrefix"), Some(&Value::Null));
+
+    p.insert(
+        "incidentNumberPrefix".to_string(),
+        json!("A".repeat(MAX_NUMBER_PREFIX_LENGTH + 1)),
+    );
+    assert!(apply_number_prefix_rules(&mut p).is_err());
+
+    p.insert("incidentNumberPrefix".to_string(), json!("INC BAD"));
+    assert!(apply_number_prefix_rules(&mut p).is_err());
+
+    p.insert("incidentNumberPrefix".to_string(), json!("SEV1"));
+    assert!(apply_number_prefix_rules(&mut p).is_err_and(|e| e.to_string().contains("SEV142")));
+
+    p.insert("incidentNumberPrefix".to_string(), json!(" OPS_A/B:C# "));
+    assert!(apply_number_prefix_rules(&mut p).is_ok());
+    assert_eq!(p.get("incidentNumberPrefix"), Some(&json!("OPS_A/B:C#")));
+    assert!(is_allowed_prefix_char('\u{0301}'));
+
+    // Next number starts-at
+    let mut n = PgRow::new();
+    n.insert("incidentNumbersStartAt".to_string(), Value::Null);
+    assert!(apply_next_number_rules(&mut n).is_ok());
+
+    n.insert("incidentNumbersStartAt".to_string(), json!(" "));
+    assert!(apply_next_number_rules(&mut n).is_ok());
+    assert_eq!(n.get("incidentNumbersStartAt"), Some(&Value::Null));
+
+    n.insert("incidentNumbersStartAt".to_string(), json!("not-a-num"));
+    assert!(apply_next_number_rules(&mut n).is_err());
+
+    n.insert("incidentNumbersStartAt".to_string(), json!(0));
+    assert!(apply_next_number_rules(&mut n).is_err());
+
+    n.insert(
+        "incidentNumbersStartAt".to_string(),
+        json!(MAX_NEXT_NUMBER + 1),
+    );
+    assert!(apply_next_number_rules(&mut n).is_err());
+
+    n.insert("incidentNumbersStartAt".to_string(), json!("1000"));
+    assert!(apply_next_number_rules(&mut n).is_ok());
+    assert_eq!(n.get("incidentNumbersStartAt"), Some(&json!(1000)));
+}
+
+#[test]
+fn ai_run_limits_telemetry_budget_retention_and_ai_context_rules() {
+    // AI run limits
+    let mut r = PgRow::new();
+    r.insert("aiRunMaxModelCalls".to_string(), Value::Null);
+    r.insert("aiRunMaxToolCalls".to_string(), json!(" "));
+    r.insert("aiRunMaxTokens".to_string(), json!("5000"));
+    r.insert("aiRunTimeLimitInMinutes".to_string(), json!(30));
+    r.insert("aiRunCommandTimeLimitInMinutes".to_string(), json!(15));
+    assert!(apply_ai_run_limit_rules(&mut r).is_ok());
+    assert_eq!(r.get("aiRunMaxToolCalls"), Some(&Value::Null));
+    assert_eq!(r.get("aiRunMaxTokens"), Some(&json!(5000)));
+
+    let mut bad_time = PgRow::new();
+    bad_time.insert("aiRunTimeLimitInMinutes".to_string(), json!("bad"));
+    assert!(apply_ai_run_limit_rules(&mut bad_time)
+        .is_err_and(|e| e.to_string().contains("Leave it empty for the default.")));
+
+    let mut bad_tokens = PgRow::new();
+    bad_tokens.insert("aiRunMaxTokens".to_string(), json!(500));
+    assert!(apply_ai_run_limit_rules(&mut bad_tokens)
+        .is_err_and(|e| e.to_string().contains("Leave it empty for no limit.")));
+
+    // Telemetry ingestion budget
+    let mut tb = PgRow::new();
+    let over_col = TELEMETRY_BUDGET_OVERRIDE_COLUMNS[0];
+    let share_col = TELEMETRY_BUDGET_PROJECT_SHARE_COLUMNS[0];
+    tb.insert(over_col.to_string(), Value::Null);
+    tb.insert(share_col.to_string(), Value::Null);
+    assert!(apply_telemetry_ingestion_budget_rules(&mut tb).is_ok());
+
+    tb.insert(over_col.to_string(), json!(" "));
+    tb.insert(share_col.to_string(), json!(" "));
+    assert!(apply_telemetry_ingestion_budget_rules(&mut tb).is_ok());
+    assert_eq!(tb.get(over_col), Some(&Value::Null));
+    assert_eq!(tb.get(share_col), Some(&Value::Null));
+
+    tb.insert(over_col.to_string(), json!("bad"));
+    assert!(apply_telemetry_ingestion_budget_rules(&mut tb).is_err());
+
+    tb.insert(over_col.to_string(), json!(-1.0));
+    assert!(apply_telemetry_ingestion_budget_rules(&mut tb).is_err());
+
+    tb.insert(over_col.to_string(), json!(0.0));
+    tb.insert(share_col.to_string(), json!("bad"));
+    assert!(apply_telemetry_ingestion_budget_rules(&mut tb).is_err());
+
+    tb.insert(share_col.to_string(), json!(0.0));
+    assert!(apply_telemetry_ingestion_budget_rules(&mut tb).is_err());
+
+    tb.insert(share_col.to_string(), json!(12.5));
+    assert!(apply_telemetry_ingestion_budget_rules(&mut tb).is_ok());
+    assert_eq!(tb.get(share_col), Some(&json!(12.5)));
+
+    // Max telemetry retention
+    let mut ret = PgRow::new();
+    ret.insert("maxTelemetryRetentionInDays".to_string(), Value::Null);
+    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_ok());
+
+    ret.insert("maxTelemetryRetentionInDays".to_string(), json!(" "));
+    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_ok());
+    assert_eq!(ret.get("maxTelemetryRetentionInDays"), Some(&Value::Null));
+
+    ret.insert("maxTelemetryRetentionInDays".to_string(), json!("nope"));
+    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_err());
+
+    ret.insert("maxTelemetryRetentionInDays".to_string(), json!(0));
+    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_err());
+
+    ret.insert("maxTelemetryRetentionInDays".to_string(), json!(90));
+    assert!(apply_project_max_telemetry_retention_rule(&mut ret).is_ok());
+    assert_eq!(ret.get("maxTelemetryRetentionInDays"), Some(&json!(90)));
+
+    // AI context
+    let mut ctx = PgRow::new();
+    ctx.insert("aiContext".to_string(), Value::Null);
+    assert!(apply_ai_context_rules(&mut ctx).is_ok());
+
+    ctx.insert("aiContext".to_string(), json!(123));
+    assert!(apply_ai_context_rules(&mut ctx).is_err());
+
+    ctx.insert("aiContext".to_string(), json!("   "));
+    assert!(apply_ai_context_rules(&mut ctx).is_ok());
+    assert_eq!(ctx.get("aiContext"), Some(&Value::Null));
+
+    ctx.insert(
+        "aiContext".to_string(),
+        json!("x".repeat(MAX_AI_CONTEXT_CHARACTERS + 1)),
+    );
+    assert!(apply_ai_context_rules(&mut ctx).is_err());
+
+    ctx.insert("aiContext".to_string(), json!("Production payment cluster"));
+    assert!(apply_ai_context_rules(&mut ctx).is_ok());
+}
+
+#[test]
+fn security_risk_auto_response_ai_hold_and_trusted_proxy_rules() {
+    // Risk threshold
+    let mut risk = PgRow::new();
+    risk.insert("securityRiskCaseThreshold".to_string(), json!("bad"));
+    assert!(apply_security_risk_rules(&mut risk).is_err());
+    risk.insert("securityRiskCaseThreshold".to_string(), json!(0));
+    assert!(apply_security_risk_rules(&mut risk).is_err());
+    risk.insert("securityRiskCaseThreshold".to_string(), json!(75));
+    assert!(apply_security_risk_rules(&mut risk).is_ok());
+    assert_eq!(risk.get("securityRiskCaseThreshold"), Some(&json!(75)));
+
+    // Automatic response limit
+    let mut lim = PgRow::new();
+    lim.insert(
+        "securityAutomaticResponseMaxBlocksPerHour".to_string(),
+        json!("bad"),
+    );
+    assert!(apply_security_automatic_response_limit_rules(&mut lim).is_err());
+    lim.insert(
+        "securityAutomaticResponseMaxBlocksPerHour".to_string(),
+        json!(501),
+    );
+    assert!(apply_security_automatic_response_limit_rules(&mut lim).is_err());
+    lim.insert(
+        "securityAutomaticResponseMaxBlocksPerHour".to_string(),
+        json!(25),
+    );
+    assert!(apply_security_automatic_response_limit_rules(&mut lim).is_ok());
+
+    // Security case AI hold
+    let mut hold = PgRow::new();
+    hold.insert(
+        "securityCaseAiHoldBelowPriorityId".to_string(),
+        json!(Uuid::new_v4().to_string()),
+    );
+    assert!(apply_security_case_ai_hold_rules(&mut hold, true).is_err());
+    assert!(apply_security_case_ai_hold_rules(&mut hold, false).is_ok());
+
+    hold.insert("securityCaseAiHoldMinutes".to_string(), json!("nope"));
+    assert!(apply_security_case_ai_hold_rules(&mut hold, false).is_err());
+    hold.insert("securityCaseAiHoldMinutes".to_string(), json!(99_999));
+    assert!(apply_security_case_ai_hold_rules(&mut hold, false).is_err());
+    hold.insert("securityCaseAiHoldMinutes".to_string(), json!(15));
+    assert!(apply_security_case_ai_hold_rules(&mut hold, false).is_ok());
+
+    // Trusted proxy entry parser
+    assert_eq!(
+        parse_trusted_proxy_entry("203.0.113.7"),
+        Ok(("203.0.113.7".to_string(), false))
+    );
+    assert_eq!(
+        parse_trusted_proxy_entry("203.0.113.7/24"),
+        Ok(("203.0.113.0/24".to_string(), false))
+    );
+    assert_eq!(
+        parse_trusted_proxy_entry("10.0.0.1/0"),
+        Ok(("0.0.0.0/0".to_string(), true))
+    );
+    assert!(parse_trusted_proxy_entry("203.0.113.7/33").is_err());
+    assert_eq!(
+        parse_trusted_proxy_entry("2001:db8::1/32"),
+        Ok(("2001:db8::/32".to_string(), false))
+    );
+    assert_eq!(
+        parse_trusted_proxy_entry("2001:db8::1/0"),
+        Ok(("::/0".to_string(), true))
+    );
+    assert!(parse_trusted_proxy_entry("2001:db8::1/129").is_err());
+    assert!(parse_trusted_proxy_entry("not-an-ip").is_err());
+
+    // Trusted proxy field rules
+    let mut tp = PgRow::new();
+    tp.insert("securityTrustedProxies".to_string(), Value::Null);
+    assert!(apply_security_trusted_proxy_rules(&mut tp).is_ok());
+
+    tp.insert("securityTrustedProxies".to_string(), json!(123));
+    assert!(apply_security_trusted_proxy_rules(&mut tp).is_err());
+
+    tp.insert(
+        "securityTrustedProxies".to_string(),
+        json!("a".repeat(MAX_TRUSTED_PROXIES_TEXT_LENGTH + 1)),
+    );
+    assert!(apply_security_trusted_proxy_rules(&mut tp).is_err());
+
+    tp.insert("securityTrustedProxies".to_string(), json!("a".repeat(80)));
+    assert!(apply_security_trusted_proxy_rules(&mut tp).is_err_and(|e| e.to_string().contains('…')));
+
+    tp.insert("securityTrustedProxies".to_string(), json!("bad-entry"));
+    assert!(apply_security_trusted_proxy_rules(&mut tp).is_err());
+
+    tp.insert("securityTrustedProxies".to_string(), json!("10.0.0.0/4"));
+    assert!(apply_security_trusted_proxy_rules(&mut tp)
+        .is_err_and(|e| e.to_string().contains("covers too much")));
+
+    let too_many: String = (0..=MAX_TRUSTED_PROXIES)
+        .map(|i| format!("10.0.{}.{}", i / 256, i % 256))
+        .collect::<Vec<_>>()
+        .join("\n");
+    tp.insert("securityTrustedProxies".to_string(), json!(too_many));
+    assert!(apply_security_trusted_proxy_rules(&mut tp).is_err());
+
+    tp.insert(
+        "securityTrustedProxies".to_string(),
+        json!("# only comment\n  "),
+    );
+    assert!(apply_security_trusted_proxy_rules(&mut tp).is_ok());
+    assert_eq!(tp.get("securityTrustedProxies"), Some(&Value::Null));
+
+    tp.insert(
+        "securityTrustedProxies".to_string(),
+        json!("203.0.113.7, 203.0.113.7 # dup\n203.0.113.9/24"),
+    );
+    assert!(apply_security_trusted_proxy_rules(&mut tp).is_ok());
+    assert_eq!(
+        tp.get("securityTrustedProxies"),
+        Some(&json!("203.0.113.7\n203.0.113.0/24"))
+    );
+}
+
+#[test]
+fn access_log_format_topology_retention_table_columns_ladder_and_call_template_rules() {
+    // Access log format
+    let mut lf = PgRow::new();
+    lf.insert("securityAccessLogFormat".to_string(), Value::Null);
+    assert!(apply_security_access_log_format_rules(&mut lf).is_ok());
+    lf.insert("securityAccessLogFormat".to_string(), json!(9));
+    assert!(apply_security_access_log_format_rules(&mut lf).is_err());
+    lf.insert("securityAccessLogFormat".to_string(), json!("   "));
+    assert!(apply_security_access_log_format_rules(&mut lf).is_ok());
+    assert_eq!(lf.get("securityAccessLogFormat"), Some(&Value::Null));
+    lf.insert(
+        "securityAccessLogFormat".to_string(),
+        json!("$".repeat(MAX_ACCESS_LOG_FORMAT_LENGTH + 1)),
+    );
+    assert!(apply_security_access_log_format_rules(&mut lf).is_err());
+    lf.insert(
+        "securityAccessLogFormat".to_string(),
+        json!("option httplog %ci %ST"),
+    );
+    assert!(apply_security_access_log_format_rules(&mut lf)
+        .is_err_and(|e| e.to_string().contains("HAProxy")));
+    lf.insert(
+        "securityAccessLogFormat".to_string(),
+        json!("'$remote_addr unclosed"),
+    );
+    assert!(apply_security_access_log_format_rules(&mut lf)
+        .is_err_and(|e| e.to_string().contains("never closes")));
+    lf.insert("securityAccessLogFormat".to_string(), json!("no vars here"));
+    assert!(apply_security_access_log_format_rules(&mut lf)
+        .is_err_and(|e| e.to_string().contains("names no field")));
+    lf.insert(
+        "securityAccessLogFormat".to_string(),
+        json!("'$status $request'"),
+    );
+    assert!(apply_security_access_log_format_rules(&mut lf)
+        .is_err_and(|e| e.to_string().contains("$remote_addr")));
+    lf.insert(
+        "securityAccessLogFormat".to_string(),
+        json!("# comment\nlog_format main '$remote_addr - \\\"$request\\\" $status';"),
+    );
+    assert!(apply_security_access_log_format_rules(&mut lf).is_ok());
+
+    // Network topology layout
+    let mut topo = PgRow::new();
+    topo.insert("defaultNetworkTopologyLayout".to_string(), Value::Null);
+    assert!(apply_default_network_topology_layout_rules(&mut topo).is_ok());
+    topo.insert("defaultNetworkTopologyLayout".to_string(), json!(5));
+    assert!(apply_default_network_topology_layout_rules(&mut topo).is_err());
+    topo.insert("defaultNetworkTopologyLayout".to_string(), json!("  "));
+    assert!(apply_default_network_topology_layout_rules(&mut topo).is_ok());
+    assert_eq!(topo.get("defaultNetworkTopologyLayout"), Some(&Value::Null));
+    topo.insert("defaultNetworkTopologyLayout".to_string(), json!("invalid"));
+    assert!(apply_default_network_topology_layout_rules(&mut topo).is_err());
+    topo.insert(
+        "defaultNetworkTopologyLayout".to_string(),
+        json!(NETWORK_TOPOLOGY_LAYOUTS[0]),
+    );
+    assert!(apply_default_network_topology_layout_rules(&mut topo).is_ok());
+
+    // Discovered device retention
+    let mut dev = PgRow::new();
+    dev.insert("discoveredDeviceRetentionInDays".to_string(), json!("x"));
+    assert!(apply_discovered_device_retention_rules(&mut dev).is_err());
+    dev.insert("discoveredDeviceRetentionInDays".to_string(), json!(15));
+    assert!(apply_discovered_device_retention_rules(&mut dev).is_err());
+    dev.insert("discoveredDeviceRetentionInDays".to_string(), json!(0));
+    assert!(apply_discovered_device_retention_rules(&mut dev).is_ok());
+    dev.insert("discoveredDeviceRetentionInDays".to_string(), json!(30));
+    assert!(apply_discovered_device_retention_rules(&mut dev).is_ok());
+
+    // Resolved record retention + postmortem statuses
+    let mut rr = PgRow::new();
+    rr.insert(
+        "keepIncidentsInPostmortemStatusIds".to_string(),
+        json!("bad"),
+    );
+    assert!(apply_resolved_record_retention_rules(&mut rr).is_err());
+    rr.insert("keepIncidentsInPostmortemStatusIds".to_string(), json!([]));
+    assert!(apply_resolved_record_retention_rules(&mut rr).is_err());
+    let too_many_ids: Vec<Value> = (0..=MAX_KEPT_POSTMORTEM_STATUSES)
+        .map(|_| json!(Uuid::new_v4().to_string()))
+        .collect();
+    rr.insert(
+        "keepIncidentsInPostmortemStatusIds".to_string(),
+        Value::Array(too_many_ids),
+    );
+    assert!(apply_resolved_record_retention_rules(&mut rr).is_err());
+    rr.insert(
+        "keepIncidentsInPostmortemStatusIds".to_string(),
+        json!([123]),
+    );
+    assert!(apply_resolved_record_retention_rules(&mut rr).is_err());
+    rr.insert(
+        "keepIncidentsInPostmortemStatusIds".to_string(),
+        json!(["not-a-uuid"]),
+    );
+    assert!(apply_resolved_record_retention_rules(&mut rr).is_err());
+    let id1 = Uuid::new_v4().to_string();
+    rr.insert(
+        "keepIncidentsInPostmortemStatusIds".to_string(),
+        json!([id1.to_uppercase(), id1.clone()]),
+    );
+    rr.insert("incidentRetentionInDays".to_string(), json!("bad"));
+    assert!(apply_resolved_record_retention_rules(&mut rr).is_err());
+    rr.insert("incidentRetentionInDays".to_string(), json!(45));
+    assert!(apply_resolved_record_retention_rules(&mut rr).is_err());
+    rr.insert("incidentRetentionInDays".to_string(), json!(90));
+    rr.insert("alertRetentionInDays".to_string(), json!(0));
+    assert!(apply_resolved_record_retention_rules(&mut rr).is_ok());
+    assert_eq!(
+        rr.get("keepIncidentsInPostmortemStatusIds"),
+        Some(&json!([id1]))
+    );
+
+    // Default table columns
+    let mut tc = PgRow::new();
+    tc.insert("defaultTableColumns".to_string(), Value::Null);
+    assert!(apply_default_table_columns_rules(&mut tc).is_ok());
+    tc.insert("defaultTableColumns".to_string(), json!("bad"));
+    assert!(apply_default_table_columns_rules(&mut tc).is_err());
+    let mut huge_tables = Map::new();
+    for i in 0..=MAX_DEFAULT_TABLE_COLUMNS_TABLES {
+        huge_tables.insert(format!("t{i}"), json!({ "order": ["a"] }));
+    }
+    tc.insert(
+        "defaultTableColumns".to_string(),
+        Value::Object(huge_tables),
+    );
+    assert!(apply_default_table_columns_rules(&mut tc).is_err());
+    tc.insert(
+        "defaultTableColumns".to_string(),
+        json!({ "": { "order": [] } }),
+    );
+    assert!(apply_default_table_columns_rules(&mut tc).is_err());
+    tc.insert(
+        "defaultTableColumns".to_string(),
+        json!({ "incidents": "bad" }),
+    );
+    assert!(apply_default_table_columns_rules(&mut tc).is_err());
+    tc.insert(
+        "defaultTableColumns".to_string(),
+        json!({ "incidents": { "order": "bad" } }),
+    );
+    assert!(apply_default_table_columns_rules(&mut tc).is_err());
+    let too_many_cols: Vec<Value> = (0..=MAX_TABLE_LAYOUT_COLUMN_IDS)
+        .map(|i| json!(format!("c{i}")))
+        .collect();
+    tc.insert(
+        "defaultTableColumns".to_string(),
+        json!({ "incidents": { "order": too_many_cols } }),
+    );
+    assert!(apply_default_table_columns_rules(&mut tc).is_err());
+    tc.insert(
+        "defaultTableColumns".to_string(),
+        json!({ "incidents": { "order": [1] } }),
+    );
+    assert!(apply_default_table_columns_rules(&mut tc).is_err());
+    tc.insert(
+        "defaultTableColumns".to_string(),
+        json!({ "incidents": { "order": [""] } }),
+    );
+    assert!(apply_default_table_columns_rules(&mut tc).is_err());
+    tc.insert(
+        "defaultTableColumns".to_string(),
+        json!({ "incidents": { "order": [], "hidden": [] } }),
+    );
+    assert!(apply_default_table_columns_rules(&mut tc).is_ok());
+    assert_eq!(tc.get("defaultTableColumns"), Some(&Value::Null));
+    tc.insert(
+        "defaultTableColumns".to_string(),
+        json!({ "incidents": { "order": ["title", "title", "state"], "hidden": ["id"] } }),
+    );
+    assert!(apply_default_table_columns_rules(&mut tc).is_ok());
+    assert_eq!(
+        tc.get("defaultTableColumns"),
+        Some(&json!({ "incidents": { "order": ["title", "state"], "hidden": ["id"] } }))
+    );
+
+    // Default paging ladder
+    let mut pl = PgRow::new();
+    pl.insert("defaultPagingLadder".to_string(), Value::Null);
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_ok());
+    pl.insert("defaultPagingLadder".to_string(), json!("bad"));
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_err());
+    let too_many_steps: Vec<Value> = (0..=MAX_PAGING_LADDER_DEFAULT_STEPS)
+        .map(|i| json!({ "channel": "Push", "notifyAfterMinutes": i }))
+        .collect();
+    pl.insert(
+        "defaultPagingLadder".to_string(),
+        Value::Array(too_many_steps),
+    );
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_err());
+    pl.insert("defaultPagingLadder".to_string(), json!(["not-obj"]));
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_err());
+    pl.insert(
+        "defaultPagingLadder".to_string(),
+        json!([{ "channel": "Fax", "notifyAfterMinutes": 0 }]),
+    );
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_err());
+    pl.insert(
+        "defaultPagingLadder".to_string(),
+        json!([{ "channel": "Push", "notifyAfterMinutes": 2000 }]),
+    );
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_err());
+    pl.insert(
+        "defaultPagingLadder".to_string(),
+        json!([{ "channel": "Push", "notifyAfterMinutes": 0, "pushNotificationLevel": "Loud" }]),
+    );
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_err());
+    pl.insert(
+        "defaultPagingLadder".to_string(),
+        json!([{ "channel": "Push", "notifyAfterMinutes": 0, "repeatEveryMinutes": "x" }]),
+    );
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_err());
+    pl.insert(
+        "defaultPagingLadder".to_string(),
+        json!([{ "channel": "Push", "notifyAfterMinutes": 0, "repeatEveryMinutes": 7 }]),
+    );
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_err());
+    pl.insert(
+        "defaultPagingLadder".to_string(),
+        json!([{ "channel": "Email", "notifyAfterMinutes": 0, "repeatEveryMinutes": 5 }]),
+    );
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_err());
+    pl.insert("defaultPagingLadder".to_string(), json!([]));
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_ok());
+    assert_eq!(pl.get("defaultPagingLadder"), Some(&Value::Null));
+    pl.insert(
+        "defaultPagingLadder".to_string(),
+        json!([
+            { "channel": "Email", "notifyAfterMinutes": 5, "repeatEveryMinutes": 0 },
+            { "channel": "Push", "notifyAfterMinutes": 0, "pushNotificationLevel": "Critical", "repeatEveryMinutes": 5 },
+            { "channel": "Push", "notifyAfterMinutes": 0, "pushNotificationLevel": "Standard" }
+        ]),
+    );
+    assert!(apply_default_paging_ladder_rules(&mut pl).is_ok());
+    assert_eq!(
+        pl.get("defaultPagingLadder"),
+        Some(&json!([
+            { "channel": "Push", "notifyAfterMinutes": 0, "pushNotificationLevel": "Critical", "repeatEveryMinutes": 5 },
+            { "channel": "Email", "notifyAfterMinutes": 5 }
+        ]))
+    );
+
+    // Audit log retention
+    let mut al = PgRow::new();
+    al.insert("auditLogsRetentionInDays".to_string(), json!("bad"));
+    assert!(apply_audit_log_retention_rules(&mut al).is_err());
+    al.insert("auditLogsRetentionInDays".to_string(), json!(0));
+    assert!(apply_audit_log_retention_rules(&mut al).is_err());
+    al.insert("auditLogsRetentionInDays".to_string(), json!(90));
+    assert!(apply_audit_log_retention_rules(&mut al).is_ok());
+
+    // Call message template
+    let mut cm = PgRow::new();
+    cm.insert("callMessageTemplate".to_string(), Value::Null);
+    assert!(apply_call_message_template_rules(&mut cm).is_ok());
+    cm.insert("callMessageTemplate".to_string(), json!(42));
+    assert!(apply_call_message_template_rules(&mut cm).is_err());
+    cm.insert("callMessageTemplate".to_string(), json!("  "));
+    assert!(apply_call_message_template_rules(&mut cm).is_ok());
+    assert_eq!(cm.get("callMessageTemplate"), Some(&Value::Null));
+    cm.insert(
+        "callMessageTemplate".to_string(),
+        json!("a".repeat(CALL_MESSAGE_TEMPLATE_MAX_LENGTH + 1)),
+    );
+    assert!(apply_call_message_template_rules(&mut cm).is_err());
+    cm.insert(
+        "callMessageTemplate".to_string(),
+        json!("Alert: {{notAVar}}"),
+    );
+    assert!(apply_call_message_template_rules(&mut cm).is_err());
+    cm.insert(
+        "callMessageTemplate".to_string(),
+        json!(" {{title}} {{unclosed"),
+    );
+    assert!(apply_call_message_template_rules(&mut cm).is_ok());
+    assert_eq!(
+        cm.get("callMessageTemplate"),
+        Some(&json!("{{title}} {{unclosed"))
+    );
+
+    // Full validate_project_settings entry point
+    let mut full = PgRow::new();
+    apply_new_project_defaults(&mut full);
+    assert!(validate_project_settings(&mut full, true, true).is_ok());
+}

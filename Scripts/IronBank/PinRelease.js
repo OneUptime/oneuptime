@@ -23,20 +23,19 @@
  * probe. The digest is the linux/amd64 image of the release's tag on Docker
  * Hub. APP_VERSION and GIT_SHA are read from that image's own environment, so
  * the Iron Bank image reports the version and commit the release does: a COPY
- * --from brings files and no environment, and without them the services say
- * "unknown" for both (packages/Common/Server/EnvironmentConfig.ts). The App's
- * image must also be the Enterprise Edition: its com.oneuptime.edition label
- * says so.
+ * --from brings files and no environment, and the services read both from
+ * it. The App's image must also be the Enterprise Edition: its
+ * com.oneuptime.edition label says so.
  *
- *   node Scripts/IronBank/PinRelease.js --version 14.0.102
- *   node Scripts/IronBank/PinRelease.js --project Probe --version 14.0.102 --check
+ *   node Scripts/IronBank/PinRelease.js --version <version>
+ *   node Scripts/IronBank/PinRelease.js --project Probe --version <version> --check
  *
  * --project defaults to App. --check changes nothing, and fails when the files
  * are not pinned to that release as Docker Hub has it: the Iron Bank Preflight
  * workflow runs it on pull requests, so a hand edit cannot leave a digest or a
  * commit that is not the release's. --dir points it at another copy of the
- * project. Other resources a manifest lists (the probe's ODBC driver) are not
- * the release's, and stay as they are.
+ * project. Other resources a manifest lists (none does today) are not the
+ * release's, and stay as they are.
  *
  * Every value is found by a pattern that must match exactly once, so a file
  * whose layout drifted fails here instead of keeping the old release in one
@@ -45,10 +44,10 @@
  *
  * The Dockerfile sets the release's start command again (a COPY --from
  * brings files, not a CMD), so it also refuses, pinning or checking, a release
- * whose own start command runs another file than the Dockerfile's: since the
- * images run the JavaScript their build compiles, the start command runs
- * Index.js, which no release built before then has (they ran Index.ts through
- * ts-node), so an earlier release cannot be pinned under it.
+ * whose own start command runs another file than the Dockerfile's. The
+ * App's, the Probe's and the Runner's start the Rust binaries, which a release
+ * whose images are Node.js ones does not have (it starts Index.js, or Index.ts
+ * through ts-node before that), so such a release cannot be pinned under them.
  */
 
 const fs = require("fs");
@@ -317,8 +316,10 @@ function releaseEnvironment(config, version, project = PROJECTS.App) {
 
 /**
  * The file a start command runs: the last word of its last argument. The
- * Node.js images start `sh -c "<heap rule> && exec node ... Index.js"`, the
- * ingress `./run.sh` (which runs the release's own start script).
+ * Rust images start their binary (the probe's with `--role probe`, so its word
+ * is `probe`), the ingress `./run.sh` (which runs the release's own start
+ * script), and the Node.js images of earlier releases
+ * `sh -c "<heap rule> && exec node ... Index.js"`.
  * @param {Array<string>} command - A CMD, as Docker keeps it
  * @returns {string}
  */
@@ -330,26 +331,43 @@ function startedFile(command) {
 }
 
 /**
- * The start command of a Dockerfile's last stage, as Docker keeps it: an exec
- * form as written, a shell form run by /bin/sh -c.
+ * Parses the last instruction matching `keyword` in the final stage of a
+ * Dockerfile as Docker keeps it: an exec form as written, a shell form run by
+ * /bin/sh -c.
  * @param {string} dockerfile
+ * @param {"ENTRYPOINT"|"CMD"} keyword
  * @returns {Array<string>}
  */
-function dockerfileCommand(dockerfile) {
-  const lines = dockerfile.split("\n").filter((line) => {
-    return /^CMD\s/.test(line);
+function lastStageInstruction(dockerfile, keyword) {
+  const finalStage = dockerfile.split(/^FROM\s/m).slice(-1)[0] || dockerfile;
+  const pattern = new RegExp(`^${keyword}\\s`);
+  const lines = finalStage.split("\n").filter((line) => {
+    return pattern.test(line);
   });
   if (lines.length === 0) {
     return [];
   }
-  const text = lines[lines.length - 1].slice("CMD".length).trim();
+  const text = lines[lines.length - 1].slice(keyword.length).trim();
   return text.startsWith("[") ? JSON.parse(text) : ["/bin/sh", "-c", text];
+}
+
+/**
+ * The start command of a Dockerfile's last stage, as Docker keeps it:
+ * ENTRYPOINT followed by CMD, each in exec or shell form.
+ * @param {string} dockerfile
+ * @returns {Array<string>}
+ */
+function dockerfileCommand(dockerfile) {
+  return [
+    ...lastStageInstruction(dockerfile, "ENTRYPOINT"),
+    ...lastStageInstruction(dockerfile, "CMD"),
+  ];
 }
 
 /**
  * Why the release cannot run under the Dockerfile's start command, or null.
  * @param {string} dockerfile - The project's Dockerfile
- * @param {Array<string>} releaseCommand - The release image's CMD
+ * @param {Array<string>} releaseCommand - The release image's Entrypoint + Cmd
  * @returns {string|null}
  */
 function startCommandMismatch(dockerfile, releaseCommand) {
@@ -358,7 +376,7 @@ function startCommandMismatch(dockerfile, releaseCommand) {
   if (ours === theirs) {
     return null;
   }
-  return `the release's own start command runs ${theirs || "nothing"}, and the Dockerfile's runs ${ours || "nothing"}. Pin a release whose image starts ${ours || "the same file"} (a release built before the images ran precompiled JavaScript started Index.ts through ts-node)`;
+  return `the release's own start command runs ${theirs || "nothing"}, and the Dockerfile's runs ${ours || "nothing"}. Pin a release whose image starts ${ours || "the same file"}`;
 }
 
 function sleep(milliseconds) {
@@ -437,7 +455,10 @@ async function readRelease(version, project = PROJECTS.App) {
   return {
     version,
     digest,
-    command: (config.config || {}).Cmd || [],
+    command: [
+      ...((config.config || {}).Entrypoint || []),
+      ...((config.config || {}).Cmd || []),
+    ],
     ...releaseEnvironment(config, version, project),
   };
 }

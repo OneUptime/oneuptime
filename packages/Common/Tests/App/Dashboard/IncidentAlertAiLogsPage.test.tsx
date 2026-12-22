@@ -346,7 +346,7 @@ describe.each(
 
       const heading: HTMLElement = await findTestId("ai-logs-page-heading");
 
-      expect(heading).toHaveTextContent("AI Logs");
+      expect(heading).toHaveTextContent("AI Activity");
       expect(heading).toHaveTextContent(product.subtitle);
 
       await findTestId("ai-logs-entries");

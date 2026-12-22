@@ -5,11 +5,12 @@ import AlertStateTimeline from "Common/Models/DatabaseModels/AlertStateTimeline"
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { StateListType } from "Common/Utils/StateOrder";
 import EventRootCauseMetricChart, {
   RootCauseEventReader,
   RootCauseMoments,
+  readRootCauseMomentsListBestEffort,
 } from "../Telemetry/EventRootCauseMetricChart";
 import { readRootCauseMonitorSteps } from "../Telemetry/RootCauseMonitorSteps";
 import { MONITOR_THROUGH_RELATION_SELECT } from "../Monitor/ReadMonitorSteps";
@@ -53,54 +54,54 @@ export const ALERT_ROOT_CAUSE_READER: RootCauseEventReader = {
       : null;
   },
   readMoments: async (alertId: ObjectID): Promise<RootCauseMoments> => {
-    const [timelines, states]: [
-      ListResult<AlertStateTimeline>,
-      ListResult<AlertState>,
-    ] = await Promise.all([
-      ModelAPI.getList<AlertStateTimeline>({
-        modelType: AlertStateTimeline,
-        query: {
-          alertId: alertId,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          _id: true,
-          startsAt: true,
-          alertStateId: true,
-        },
-        sort: {
-          startsAt: SortOrder.Ascending,
-        },
-      }),
-      ModelAPI.getList<AlertState>({
-        modelType: AlertState,
-        query: {},
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-          isAcknowledgedState: true,
-          isResolvedState: true,
-          order: true,
-        },
-        sort: {
-          order: SortOrder.Ascending,
-        },
-      }),
-    ]);
+    const [timelines, states]: [Array<AlertStateTimeline>, Array<AlertState>] =
+      await Promise.all([
+        readRootCauseMomentsListBestEffort(new AlertStateTimeline(), () => {
+          return ModelAPI.getList<AlertStateTimeline>({
+            modelType: AlertStateTimeline,
+            query: {
+              alertId: alertId,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: {
+              _id: true,
+              startsAt: true,
+              alertStateId: true,
+            },
+            sort: {
+              startsAt: SortOrder.Ascending,
+            },
+          });
+        }),
+        readRootCauseMomentsListBestEffort(new AlertState(), () => {
+          return ModelAPI.getList<AlertState>({
+            modelType: AlertState,
+            query: {},
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: {
+              _id: true,
+              name: true,
+              isAcknowledgedState: true,
+              isResolvedState: true,
+              order: true,
+            },
+            sort: {
+              order: SortOrder.Ascending,
+            },
+          });
+        }),
+      ]);
 
     return {
-      stateTimeline: (timelines.data || []).map(
-        (timeline: AlertStateTimeline) => {
-          return {
-            stateId: timeline.alertStateId?.toString(),
-            startsAt: timeline.startsAt,
-          };
-        },
-      ),
-      states: (states.data || []) as Array<AlertState>,
+      stateTimeline: timelines.map((timeline: AlertStateTimeline) => {
+        return {
+          stateId: timeline.alertStateId?.toString(),
+          startsAt: timeline.startsAt,
+        };
+      }),
+      states: states,
     };
   },
 };

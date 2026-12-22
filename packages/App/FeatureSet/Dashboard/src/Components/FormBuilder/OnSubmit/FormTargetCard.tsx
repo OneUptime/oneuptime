@@ -34,8 +34,9 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
  * What each submission through the form creates: an incident, an alert or a
  * scheduled maintenance event, as three cards to choose between - one
  * choice, read across. A card the reader may not choose is drawn locked,
- * with why on hover: changing the form takes Edit Form, and making it
- * create alerts takes permission to create alerts too (#10760).
+ * with why on hover: changing the form takes Edit Form, and setting it up
+ * for a target takes permission to create that kind of record too (#10760,
+ * #10943).
  *
  * Changing it is one request that writes the new target, the questions kept
  * for it (convertFormFieldsForTarget: nothing the submitter is asked goes

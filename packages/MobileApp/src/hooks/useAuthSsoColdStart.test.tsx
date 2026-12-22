@@ -466,35 +466,24 @@ describe("AuthProvider primes the SSO token caches at startup", () => {
   });
 });
 
-describe("AuthProvider before a server URL is configured", () => {
+describe("AuthProvider on a fresh install with no saved server URL", () => {
   beforeEach(() => {
     hasServerUrlSpy().mockResolvedValue(false as never);
   });
 
-  test("the app asks for the server URL", async () => {
+  test("defaults straight to OneUptime Cloud sign-in without blocking on ServerUrlScreen", async () => {
     await renderAuthProvider();
 
-    expect(currentAuth().needsServerUrl).toBe(true);
+    expect(currentAuth().needsServerUrl).toBe(false);
     expect(currentAuth().isAuthenticated).toBe(false);
   });
 
-  test("no launch callback is consumed", async () => {
-    /*
-     * There is no server to reconcile a callback against, and consuming one
-     * here would burn the URL - it can only be read once - leaving nothing to
-     * finish the login with after the user finally enters their server URL.
-     */
+  test("still checks launch callbacks and primes SSO token caches", async () => {
     await renderAuthProvider();
 
-    expect(consumeInitialSpy()).not.toHaveBeenCalled();
-    expect(completeLoginSpy()).not.toHaveBeenCalled();
-  });
-
-  test("no SSO token caches are touched", async () => {
-    await renderAuthProvider();
-
-    expect(getSsoTokensSpy()).not.toHaveBeenCalled();
-    expect(getGlobalSsoTokenSpy()).not.toHaveBeenCalled();
+    expect(consumeInitialSpy()).toHaveBeenCalled();
+    expect(getSsoTokensSpy()).toHaveBeenCalled();
+    expect(getGlobalSsoTokenSpy()).toHaveBeenCalled();
   });
 });
 

@@ -212,7 +212,7 @@ El tiempo de espera de sentencia predeterminado es deliberadamente más ajustado
 Para que la contraseña nunca se guarde en texto plano en el monitor:
 
 :::steps
-1. Ve a **Monitores → Ajustes → Secretos** y crea un [secreto de monitor](/docs/monitor/monitor-secrets).
+1. Ve a **Monitores → Ajustes → Secretos salientes de monitores** y crea un [secreto de monitor](/docs/monitor/monitor-secrets).
 2. Ponle un nombre (por ejemplo `dbPassword`) y da acceso a este monitor.
 3. En el campo **Contraseña** del monitor, escribe `{{monitorSecrets.dbPassword}}`.
 :::

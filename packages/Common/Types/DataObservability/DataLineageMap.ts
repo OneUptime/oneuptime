@@ -132,12 +132,14 @@ export const MAX_DATA_LINEAGE_MAP_SEARCH_MATCHES: number = 100;
 export const MAX_DATA_LINEAGE_MAP_SEARCH_LENGTH: number = 100;
 
 /*
- * Where a map starts (#6547): the whole project, one database, or a
- * search of the whole project. Both narrow it together.
+ * Where a map starts (#6547): the whole project, one database, one BI tool, or
+ * a search of the whole project. Any combination narrows it together.
  */
 export interface DataLineageMapRequest {
   // The flows of this database's tables, and the cards they join.
   dataStoreId?: string | undefined;
+  // The dashboards of this BI tool, their tables, and the flows those tables join.
+  dataBiConnectionId?: string | undefined;
   // The flows of the tables, pipelines, services and dashboards whose names hold these words.
   search?: string | undefined;
 }
@@ -146,9 +148,9 @@ const UUID_PATTERN: RegExp =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /*
- * A map's request as sent: the database by its ID, the search trimmed and
- * at most MAX_DATA_LINEAGE_MAP_SEARCH_LENGTH long, each left out when empty.
- * A string says why it was refused.
+ * A map's request as sent: the database and BI tool by their IDs, the search
+ * trimmed and at most MAX_DATA_LINEAGE_MAP_SEARCH_LENGTH long, each left out
+ * when empty. A string says why it was refused.
  */
 export function readDataLineageMapRequest(
   body: unknown,
@@ -164,6 +166,7 @@ export function readDataLineageMapRequest(
   const fields: Record<string, unknown> = body as Record<string, unknown>;
   const request: DataLineageMapRequest = {};
   const dataStoreId: unknown = fields["dataStoreId"];
+  const dataBiConnectionId: unknown = fields["dataBiConnectionId"];
   const search: unknown = fields["search"];
 
   if (dataStoreId !== undefined && dataStoreId !== null && dataStoreId !== "") {
@@ -172,6 +175,21 @@ export function readDataLineageMapRequest(
     }
 
     request.dataStoreId = dataStoreId.toLowerCase();
+  }
+
+  if (
+    dataBiConnectionId !== undefined &&
+    dataBiConnectionId !== null &&
+    dataBiConnectionId !== ""
+  ) {
+    if (
+      typeof dataBiConnectionId !== "string" ||
+      !UUID_PATTERN.test(dataBiConnectionId)
+    ) {
+      return "Name the BI tool by its ID.";
+    }
+
+    request.dataBiConnectionId = dataBiConnectionId.toLowerCase();
   }
 
   if (search !== undefined && search !== null) {
@@ -193,11 +211,13 @@ export function readDataLineageMapRequest(
   return request;
 }
 
-// Whether a request starts the map somewhere: one database, or a search.
+// Whether a request starts the map somewhere: one database, one BI tool, or a search.
 export function isFocusedDataLineageMapRequest(
   request: DataLineageMapRequest,
 ): boolean {
-  return Boolean(request.dataStoreId || request.search);
+  return Boolean(
+    request.dataStoreId || request.dataBiConnectionId || request.search,
+  );
 }
 
 // The most BI tools the map tells of whose dashboards are on no watched table.
@@ -712,11 +732,55 @@ export function chooseDataLineageMapFlows(data: {
 }
 
 /*
+ * Round-robin dashboards across BI tools while keeping each tool's relative
+ * order intact. When a project connects several BI tools, interleaving keeps
+ * one high-volume tool from filling the whole dashboard budget before other
+ * tools get a card on the map. With one tool, the order is unchanged.
+ */
+export function interleaveBiDashboardsByTool<
+  TRow extends { tool?: string | null | undefined },
+>(rows: Array<TRow>): Array<TRow> {
+  const buckets: Map<string, Array<TRow>> = new Map();
+
+  for (const row of rows) {
+    const key: string = (row.tool || "").trim().toLowerCase();
+    const list: Array<TRow> | undefined = buckets.get(key);
+
+    if (list) {
+      list.push(row);
+    } else {
+      buckets.set(key, [row]);
+    }
+  }
+
+  if (buckets.size <= 1) {
+    return rows;
+  }
+
+  const groups: Array<Array<TRow>> = Array.from(buckets.values());
+  const result: Array<TRow> = [];
+  let index: number = 0;
+
+  while (result.length < rows.length) {
+    for (const group of groups) {
+      if (index < group.length) {
+        result.push(group[index]!);
+      }
+    }
+
+    index++;
+  }
+
+  return result;
+}
+
+/*
  * Which more dashboards fit in the room the flows and the dashboards on
  * their tables leave: first those on watched tables nothing else draws -
  * each with its tables, as many as fit - then those on no watched table,
- * with their datasets and data sources. Each in the order read; one too
- * big for the room left is passed over, and the map says there were more.
+ * with their datasets and data sources. Balanced across BI tools by default
+ * so one large tool cannot crowd out others; one too big for the room left is
+ * passed over, and the map says there were more.
  */
 export function chooseDataLineageMapBiDashboards(data: {
   // The project's dashboards, the most to draw first.
@@ -727,6 +791,8 @@ export function chooseDataLineageMapBiDashboards(data: {
   dashboardRoom: number;
   // More dashboards than were read.
   hadMoreRows?: boolean | undefined;
+  // False preserves strict input order (for ranked search matches). Defaults to true.
+  balanceByTool?: boolean | undefined;
 }): DataLineageMapBiChoice {
   const drawn: Set<string> = new Set(data.drawnDataAssetIds);
   const drawnUpstream: Set<string> = new Set();
@@ -741,8 +807,23 @@ export function chooseDataLineageMapBiDashboards(data: {
       return !data.drawnDashboardIds.has(row.dataDashboardId);
     },
   );
+  const shouldBalance: boolean = data.balanceByTool !== false;
+  const rawTableCandidates: Array<DataLineageMapDashboardRow> =
+    candidates.filter((row: DataLineageMapDashboardRow): boolean => {
+      return row.dataAssetIds.length > 0;
+    });
+  const rawUpstreamCandidates: Array<DataLineageMapDashboardRow> =
+    candidates.filter((row: DataLineageMapDashboardRow): boolean => {
+      return row.dataAssetIds.length === 0;
+    });
+  const tableCandidates: Array<DataLineageMapDashboardRow> = shouldBalance
+    ? interleaveBiDashboardsByTool(rawTableCandidates)
+    : rawTableCandidates;
+  const upstreamCandidates: Array<DataLineageMapDashboardRow> = shouldBalance
+    ? interleaveBiDashboardsByTool(rawUpstreamCandidates)
+    : rawUpstreamCandidates;
 
-  for (const row of candidates) {
+  for (const row of tableCandidates) {
     const tables: Array<string> = Array.from(new Set(row.dataAssetIds)).slice(
       0,
       MAX_DATA_LINEAGE_MAP_TABLES_PER_DASHBOARD,
@@ -771,11 +852,7 @@ export function chooseDataLineageMapBiDashboards(data: {
     tableDashboards.push({ ...row, dataAssetIds: tables });
   }
 
-  for (const row of candidates) {
-    if (row.dataAssetIds.length > 0) {
-      continue;
-    }
-
+  for (const row of upstreamCandidates) {
     const ids: Array<string> = getUpstreamNodeIds(
       getLineageMapUpstreamCards(row.upstream),
     );

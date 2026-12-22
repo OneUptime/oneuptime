@@ -12,7 +12,9 @@ import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
-import ShownOnceSecretModal from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
+import ShownOnceSecretModal, {
+  getApiKeyShownOnceSnippets,
+} from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import API from "Common/UI/Utils/API/API";
 import PermissionGate, {
   PermissionGateResult,
@@ -136,6 +138,7 @@ const ResetApiKeyCard: FunctionComponent<ComponentProps> = (
           description={ApiKeyShownOnceCopy.shownOnceDescription}
           doneButtonText={ApiKeyShownOnceCopy.done}
           secret={shownKey}
+          snippets={getApiKeyShownOnceSnippets(shownKey)}
           onDone={() => {
             setShownKey(null);
           }}

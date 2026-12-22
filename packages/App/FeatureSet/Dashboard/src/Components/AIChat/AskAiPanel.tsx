@@ -1,7 +1,14 @@
 import AIConversation from "Common/Models/DatabaseModels/AIConversation";
+import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Link from "Common/UI/Components/Link/Link";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
+import {
+  findOpenAskAiPanel,
+  hasOpenDialogOtherThan,
+  isAskAiShortcut,
+} from "./AskAiShortcut";
 import { movePageDock, usePageDock } from "Common/UI/Utils/PageDock";
 import { usePageInert } from "Common/UI/Utils/PageInert";
 import { usePageScrollLock } from "Common/UI/Utils/PageScrollLock";
@@ -20,6 +27,10 @@ import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import EventName from "../../Utils/EventName";
 import AIChatUnavailableView from "./AIChatUnavailableView";
+import {
+  ASK_AI_CODE_HANDOFF_LABEL,
+  buildCodeHandoffRoute,
+} from "./AskAiCodeHandoff";
 import AskAiConversation from "./AskAiConversation";
 import AskAiDocsResults from "./AskAiDocsResults";
 import AskAiHistory from "./AskAiHistory";
@@ -102,8 +113,6 @@ const ICON_BUTTON_CLASS_NAME: string =
 const FOCUSABLE_SELECTOR: string =
   'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
-const PANEL_SELECTOR: string = '[data-testid="ask-ai-panel"]';
-
 const COMPOSER_TEXT_BOX_SELECTOR: string =
   '[data-testid="ai-chat-composer"] textarea';
 
@@ -180,19 +189,6 @@ function getFocusableElements(panel: HTMLElement): Array<HTMLElement> {
       element.getAttribute("aria-hidden") !== "true" &&
       isRendered
     );
-  });
-}
-
-function findOpenPanel(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(PANEL_SELECTOR);
-}
-
-// Whether a modal dialog is up, Ask AI's own sheet aside.
-function hasOpenDialogOtherThan(panel: HTMLElement | null): boolean {
-  return Array.from(
-    document.querySelectorAll('[role="dialog"][aria-modal="true"]'),
-  ).some((dialog: Element): boolean => {
-    return dialog !== panel;
   });
 }
 
@@ -424,17 +420,38 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
         ? activeConversation.title
         : (translator.translateText("Ask AI") as string);
 
+  const codeHandoffRoute: Route | null =
+    chat.pageContext && chat.isPageContextAttached
+      ? buildCodeHandoffRoute(chat.pageContext, translator)
+      : null;
+
   const contextChip: ReactElement | undefined = chat.pageContext ? (
-    <PageContextChip
-      context={chat.pageContext}
-      isAttached={chat.isPageContextAttached}
-      onAttach={() => {
-        chat.setIsPageContextAttached(true);
-      }}
-      onDetach={() => {
-        chat.setIsPageContextAttached(false);
-      }}
-    />
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <PageContextChip
+        context={chat.pageContext}
+        isAttached={chat.isPageContextAttached}
+        onAttach={() => {
+          chat.setIsPageContextAttached(true);
+        }}
+        onDetach={() => {
+          chat.setIsPageContextAttached(false);
+        }}
+      />
+      {codeHandoffRoute ? (
+        <Link
+          to={codeHandoffRoute}
+          data-testid="ask-ai-code-handoff"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-700 transition-colors hover:bg-violet-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+        >
+          <Icon icon={IconProp.Code} className="h-3.5 w-3.5 flex-shrink-0" />
+          <span className="truncate">
+            {translator.translateText(ASK_AI_CODE_HANDOFF_LABEL)}
+          </span>
+        </Link>
+      ) : (
+        <></>
+      )}
+    </div>
   ) : undefined;
 
   const controls: ReactElement = (
@@ -712,6 +729,21 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
                   chat.openConversation(conversationId);
                 }}
                 onDeleteConversation={chat.deleteConversation}
+                onRenameConversation={(
+                  conversationId: string,
+                  title: string,
+                ) => {
+                  chat.renameConversation(conversationId, title).catch(() => {
+                    // handled in the hook
+                  });
+                }}
+                hasMore={chat.hasMoreConversations}
+                isLoadingMore={chat.isLoadingMoreConversations}
+                onLoadMore={() => {
+                  chat.loadMoreConversations().catch(() => {
+                    // handled in the hook
+                  });
+                }}
               />
             </div>
           ) : (
@@ -742,7 +774,25 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
                     />
                   </div>
                 ) : (
-                  <AskAiConversation chat={chat} />
+                  <AskAiConversation
+                    chat={chat}
+                    onFocusComposer={() => {
+                      const textarea: HTMLTextAreaElement | null =
+                        panelRef.current?.querySelector<HTMLTextAreaElement>(
+                          COMPOSER_TEXT_BOX_SELECTOR,
+                        ) || null;
+                      if (!textarea) {
+                        return;
+                      }
+                      textarea.focus({ preventScroll: true });
+                      if (typeof requestAnimationFrame === "function") {
+                        requestAnimationFrame(() => {
+                          const end: number = textarea.value.length;
+                          textarea.setSelectionRange(end, end);
+                        });
+                      }
+                    }}
+                  />
                 )}
                 <div
                   aria-hidden="true"
@@ -846,7 +896,7 @@ const AskAiPanel: FunctionComponent = (): ReactElement => {
        * does not focus itself again: asked from a button on the page, this is
        * where the person goes next, to read what is there and send it.
        */
-      findOpenPanel()
+      findOpenAskAiPanel()
         ?.querySelector<HTMLElement>(COMPOSER_TEXT_BOX_SELECTOR)
         ?.focus({ preventScroll: true });
 
@@ -881,7 +931,7 @@ const AskAiPanel: FunctionComponent = (): ReactElement => {
     shouldGiveFocusBackRef.current =
       !active ||
       active === document.body ||
-      Boolean(findOpenPanel()?.contains(active));
+      Boolean(findOpenAskAiPanel()?.contains(active));
     isForwardingRef.current = false;
     setIsOpen(false);
     setIsHistoryOpen(false);
@@ -935,36 +985,12 @@ const AskAiPanel: FunctionComponent = (): ReactElement => {
     const onKeyDown: (event: KeyboardEvent) => void = (
       event: KeyboardEvent,
     ): void => {
-      if (
-        !(event.metaKey || event.ctrlKey) ||
-        event.shiftKey ||
-        event.altKey ||
-        event.key.toLowerCase() !== "i" ||
-        event.defaultPrevented
-      ) {
+      // Not while typing in a text box but Ask AI's own (AskAiShortcut).
+      if (!isAskAiShortcut(event)) {
         return;
       }
 
-      /*
-       * Cmd/Ctrl+I is also the universal italics shortcut: while the user is
-       * typing in any input, textarea, or rich-text editor, leave the event
-       * alone so note/postmortem editors keep their formatting shortcut.
-       * Ask AI's own composer has no italics: there, the keys close it.
-       */
-      const target: HTMLElement | null = event.target as HTMLElement | null;
-      const isInAskAi: boolean = Boolean(target?.closest?.(PANEL_SELECTOR));
-
-      if (
-        target &&
-        !isInAskAi &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-
-      const panel: HTMLElement | null = findOpenPanel();
+      const panel: HTMLElement | null = findOpenAskAiPanel();
 
       // A dialog over the page keeps the focus it is holding, and these keys.
       if (hasOpenDialogOtherThan(panel)) {

@@ -1,0 +1,966 @@
+{
+  "hostname": "dev",
+  "scenarios": [
+    {
+      "name": "ehlo_says_goodbye",
+      "ehlo": "421 4.3.2 Service shutting down\r\n",
+      "rules": [],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "<connect>",
+        "EHLO [127.0.0.1]"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Server terminates connection. response=421 4.3.2 Service shutting down: 421 4.3.2 Service shutting down",
+          "responseCode": 421,
+          "response": "421 4.3.2 Service shutting down",
+          "code": "ECONNECTION"
+        }
+      }
+    },
+    {
+      "name": "helo_after_a_refused_ehlo",
+      "auth": true,
+      "ehlo": "502 5.5.2 Error: command not recognized\r\n",
+      "rules": [
+        [
+          "HELO",
+          "250 fake.smtp.test\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "HELO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "helo_refused_too",
+      "ehlo": "502 5.5.2 Error: command not recognized\r\n",
+      "rules": [
+        [
+          "HELO",
+          "501 5.5.4 Syntax: HELO hostname\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "HELO [127.0.0.1]",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "HELO [127.0.0.1]",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "HELO [127.0.0.1]"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Invalid HELO. response=501 5.5.4 Syntax: HELO hostname: 501 5.5.4 Syntax: HELO hostname",
+          "responseCode": 501,
+          "response": "501 5.5.4 Syntax: HELO hostname",
+          "code": "EPROTOCOL"
+        }
+      }
+    },
+    {
+      "name": "ehlo_refused_when_tls_is_required",
+      "secure": true,
+      "ehlo": "502 5.5.2 Error: command not recognized\r\n",
+      "rules": [],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "<connect>",
+        "EHLO [127.0.0.1]"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "EHLO failed but HELO does not support required STARTTLS. response=502 5.5.2 Error: command not recognized: 502 5.5.2 Error: command not recognized",
+          "responseCode": 502,
+          "response": "502 5.5.2 Error: command not recognized",
+          "code": "ECONNECTION"
+        }
+      }
+    },
+    {
+      "name": "tls_required_but_not_offered",
+      "secure": true,
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [
+        [
+          "STARTTLS",
+          "454 4.7.0 TLS not available\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "STARTTLS",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "STARTTLS",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "STARTTLS"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Error upgrading connection with STARTTLS: 454 4.7.0 TLS not available",
+          "responseCode": 454,
+          "response": "454 4.7.0 TLS not available",
+          "code": "ETLS"
+        }
+      }
+    },
+    {
+      "name": "login_with_auth_login",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250 AUTH LOGIN\r\n",
+      "rules": [
+        [
+          "AUTH LOGIN",
+          "334 VXNlcm5hbWU6\r\n"
+        ],
+        [
+          "Zml4dHVyZS11c2Vy",
+          "334 UGFzc3dvcmQ6\r\n"
+        ],
+        [
+          "Zml4dHVyZS1wYXNzd29yZA==",
+          "235 2.7.0 Authentication successful\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN",
+        "Zml4dHVyZS11c2Vy",
+        "Zml4dHVyZS1wYXNzd29yZA==",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "auth_login_not_asking_for_the_user",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250 AUTH LOGIN\r\n",
+      "rules": [
+        [
+          "AUTH LOGIN",
+          "504 5.5.4 Unrecognized authentication type\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Invalid login sequence while waiting for \"334 VXNlcm5hbWU6\": 504 5.5.4 Unrecognized authentication type",
+          "responseCode": 504,
+          "response": "504 5.5.4 Unrecognized authentication type",
+          "code": "EAUTH"
+        }
+      }
+    },
+    {
+      "name": "auth_login_not_asking_for_the_password",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250 AUTH LOGIN\r\n",
+      "rules": [
+        [
+          "AUTH LOGIN",
+          "334 VXNlcm5hbWU6\r\n"
+        ],
+        [
+          "Zml4dHVyZS11c2Vy",
+          "535 5.7.8 Unknown user\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN",
+        "Zml4dHVyZS11c2Vy",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN",
+        "Zml4dHVyZS11c2Vy",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN",
+        "Zml4dHVyZS11c2Vy"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Invalid login sequence while waiting for \"334 UGFzc3dvcmQ6\": 535 5.7.8 Unknown user",
+          "responseCode": 535,
+          "response": "535 5.7.8 Unknown user",
+          "code": "EAUTH"
+        }
+      }
+    },
+    {
+      "name": "auth_login_password_refused",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250 AUTH LOGIN\r\n",
+      "rules": [
+        [
+          "AUTH LOGIN",
+          "334 VXNlcm5hbWU6\r\n"
+        ],
+        [
+          "Zml4dHVyZS11c2Vy",
+          "334 UGFzc3dvcmQ6\r\n"
+        ],
+        [
+          "Zml4dHVyZS1wYXNzd29yZA==",
+          "535 5.7.8 Authentication credentials invalid\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN",
+        "Zml4dHVyZS11c2Vy",
+        "Zml4dHVyZS1wYXNzd29yZA==",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN",
+        "Zml4dHVyZS11c2Vy",
+        "Zml4dHVyZS1wYXNzd29yZA==",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH LOGIN",
+        "Zml4dHVyZS11c2Vy",
+        "Zml4dHVyZS1wYXNzd29yZA=="
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Invalid login: 535 5.7.8 Authentication credentials invalid",
+          "responseCode": 535,
+          "response": "535 5.7.8 Authentication credentials invalid",
+          "code": "EAUTH"
+        }
+      }
+    },
+    {
+      "name": "login_with_cram_md5",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250 AUTH CRAM-MD5\r\n",
+      "rules": [
+        [
+          "AUTH CRAM-MD5",
+          "334 PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UuZXhhbXBsZS5uZXQ+\r\n"
+        ],
+        [
+          "Zml4dHVyZS11c2Vy",
+          "235 2.7.0 Authentication successful\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH CRAM-MD5",
+        "Zml4dHVyZS11c2VyIDUwNDIxNjE4ZDdlNDhhYjMzYWZkN2Y3OTEyNWExZTRh",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "cram_md5_without_a_challenge",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250 AUTH CRAM-MD5\r\n",
+      "rules": [
+        [
+          "AUTH CRAM-MD5",
+          "334\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH CRAM-MD5",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH CRAM-MD5",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH CRAM-MD5"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Invalid login sequence while waiting for server challenge string: 334",
+          "responseCode": 334,
+          "response": "334",
+          "code": "EAUTH"
+        }
+      }
+    },
+    {
+      "name": "cram_md5_with_a_long_password",
+      "auth": true,
+      "password": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppü",
+      "ehlo": "250-fake.smtp.test\r\n250 AUTH CRAM-MD5\r\n",
+      "rules": [
+        [
+          "AUTH CRAM-MD5",
+          "334 PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UuZXhhbXBsZS5uZXQ+\r\n"
+        ],
+        [
+          "Zml4dHVyZS11c2Vy",
+          "235 2.7.0 Authentication successful\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH CRAM-MD5",
+        "Zml4dHVyZS11c2VyIDE0ZGEwOWRkNWVmZTlmM2UxZWFhNWMxYzFhY2ZiOTU0",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "cram_md5_with_a_challenge_beyond_ascii",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250 AUTH CRAM-MD5\r\n",
+      "rules": [
+        [
+          "AUTH CRAM-MD5",
+          "334 POn/MT4=\r\n"
+        ],
+        [
+          "Zml4dHVyZS11c2Vy",
+          "235 2.7.0 Authentication successful\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH CRAM-MD5",
+        "Zml4dHVyZS11c2VyIGE4YzE0MjkyN2QyZjZjODRhZGVmODE0ODRhMzJkMTU2",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "images_refused_for_their_size",
+      "images": true,
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [],
+      "dataAnswer": "552 5.3.4 Message size exceeds fixed maximum message size\r\n",
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>",
+        "RSET"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Message failed: 552 5.3.4 Message size exceeds fixed maximum message size",
+          "responseCode": 552,
+          "response": "552 5.3.4 Message size exceeds fixed maximum message size",
+          "code": "EMESSAGE"
+        }
+      }
+    },
+    {
+      "name": "cram_md5_refused",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250 AUTH CRAM-MD5\r\n",
+      "rules": [
+        [
+          "AUTH CRAM-MD5",
+          "334 PDE4OTYuNjk3MTcwOTUyQHBvc3RvZmZpY2UuZXhhbXBsZS5uZXQ+\r\n"
+        ],
+        [
+          "Zml4dHVyZS11c2Vy",
+          "535 5.7.8 Authentication failed\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH CRAM-MD5",
+        "Zml4dHVyZS11c2VyIDUwNDIxNjE4ZDdlNDhhYjMzYWZkN2Y3OTEyNWExZTRh",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH CRAM-MD5",
+        "Zml4dHVyZS11c2VyIDUwNDIxNjE4ZDdlNDhhYjMzYWZkN2Y3OTEyNWExZTRh",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH CRAM-MD5",
+        "Zml4dHVyZS11c2VyIDUwNDIxNjE4ZDdlNDhhYjMzYWZkN2Y3OTEyNWExZTRh"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Invalid login sequence while waiting for \"235\": 535 5.7.8 Authentication failed",
+          "responseCode": 535,
+          "response": "535 5.7.8 Authentication failed",
+          "code": "EAUTH"
+        }
+      }
+    },
+    {
+      "name": "auth_plain_answered_with_a_challenge",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [
+        [
+          "AUTH PLAIN",
+          "334 \r\n"
+        ],
+        [
+          "",
+          "235 2.7.0 Authentication successful\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "auth_plain_refused",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [
+        [
+          "AUTH PLAIN",
+          "535 5.7.8 Authentication credentials invalid\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Invalid login: 535 5.7.8 Authentication credentials invalid",
+          "responseCode": 535,
+          "response": "535 5.7.8 Authentication credentials invalid",
+          "code": "EAUTH"
+        }
+      }
+    },
+    {
+      "name": "no_login_offered",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250 SIZE 10240000\r\n",
+      "rules": [],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "a_line_without_a_code",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\nAUTH PLAIN\r\n",
+      "rules": [],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "sender_refused",
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [
+        [
+          "MAIL FROM",
+          "550 5.7.1 Sender address rejected\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RSET"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Mail command failed: 550 5.7.1 Sender address rejected",
+          "responseCode": 550,
+          "response": "550 5.7.1 Sender address rejected",
+          "code": "EENVELOPE"
+        }
+      }
+    },
+    {
+      "name": "every_recipient_refused",
+      "cc": [
+        "ops@acme.test"
+      ],
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [
+        [
+          "RCPT TO",
+          "550 5.1.1 Recipient address rejected\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "RCPT TO:<ops@acme.test>",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "RCPT TO:<ops@acme.test>",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "RCPT TO:<ops@acme.test>",
+        "RSET"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Can't send mail - all recipients were rejected: 550 5.1.1 Recipient address rejected",
+          "responseCode": 550,
+          "response": "550 5.1.1 Recipient address rejected",
+          "code": "EENVELOPE"
+        }
+      }
+    },
+    {
+      "name": "a_recipient_deferred_another_refused",
+      "cc": [
+        "ops@acme.test"
+      ],
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [
+        [
+          "RCPT TO:<jane@",
+          "450 4.2.0 Try again later\r\n"
+        ],
+        [
+          "RCPT TO:<ops@",
+          "550 5.1.1 No such user\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "RCPT TO:<ops@acme.test>",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "RCPT TO:<ops@acme.test>",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "RCPT TO:<ops@acme.test>",
+        "RSET"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Can't send mail - all recipients were rejected: 450 4.2.0 Try again later",
+          "responseCode": 450,
+          "response": "450 4.2.0 Try again later",
+          "code": "EENVELOPE"
+        }
+      }
+    },
+    {
+      "name": "one_recipient_taken",
+      "cc": [
+        "ops@acme.test"
+      ],
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [
+        [
+          "RCPT TO:<jane@",
+          "550 5.1.1 No such user\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "RCPT TO:<ops@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "data_refused",
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [
+        [
+          "DATA",
+          "554 5.3.4 Message too big for system\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "RSET"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Data command failed: 554 5.3.4 Message too big for system",
+          "responseCode": 554,
+          "response": "554 5.3.4 Message too big for system",
+          "code": "EENVELOPE"
+        }
+      }
+    },
+    {
+      "name": "message_refused",
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [],
+      "dataAnswer": "552 5.3.4 Message size exceeds fixed maximum message size\r\n",
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>",
+        "RSET",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>",
+        "RSET"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Message failed: 552 5.3.4 Message size exceeds fixed maximum message size",
+          "responseCode": 552,
+          "response": "552 5.3.4 Message size exceeds fixed maximum message size",
+          "code": "EMESSAGE"
+        }
+      }
+    },
+    {
+      "name": "starttls_offered",
+      "auth": true,
+      "ehlo": "250-fake.smtp.test\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n",
+      "ehloAfterTls": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "STARTTLS",
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "4ABCDEF123",
+        "error": null
+      }
+    },
+    {
+      "name": "starttls_refused",
+      "ehlo": "250-fake.smtp.test\r\n250 STARTTLS\r\n",
+      "rules": [
+        [
+          "STARTTLS",
+          "454 4.7.0 TLS not available due to local problem\r\n"
+        ]
+      ],
+      "from": "notifications@oneuptime.test",
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "STARTTLS",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "STARTTLS",
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "STARTTLS"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Error upgrading connection with STARTTLS: 454 4.7.0 TLS not available due to local problem",
+          "responseCode": 454,
+          "response": "454 4.7.0 TLS not available due to local problem",
+          "code": "ETLS"
+        }
+      }
+    },
+    {
+      "name": "international_sender",
+      "direct": true,
+      "from": "jürgen@oneuptime.test",
+      "ehlo": "250-fake.smtp.test\r\n250 SMTPUTF8\r\n",
+      "rules": [],
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<jürgen@oneuptime.test> SMTPUTF8",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "<ID@oneuptime.test>",
+        "error": null
+      }
+    },
+    {
+      "name": "international_sender_refused",
+      "direct": true,
+      "from": "jürgen@oneuptime.test",
+      "ehlo": "250-fake.smtp.test\r\n250 SMTPUTF8\r\n",
+      "rules": [
+        [
+          "MAIL FROM",
+          "550 5.6.7 Non-ASCII addresses are not permitted\r\n"
+        ]
+      ],
+      "to": "jane@acme.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<jürgen@oneuptime.test> SMTPUTF8"
+      ],
+      "outcome": {
+        "messageId": null,
+        "error": {
+          "message": "Internationalized mailbox name not allowed: 550 5.6.7 Non-ASCII addresses are not permitted",
+          "responseCode": 550,
+          "response": "550 5.6.7 Non-ASCII addresses are not permitted",
+          "code": "EENVELOPE"
+        }
+      }
+    },
+    {
+      "name": "international_without_smtputf8",
+      "direct": true,
+      "to": "jürgen@acme.test",
+      "ehlo": "250-fake.smtp.test\r\n250-SIZE 10240000\r\n250 AUTH PLAIN LOGIN\r\n",
+      "rules": [],
+      "from": "notifications@oneuptime.test",
+      "cc": [],
+      "session": [
+        "<connect>",
+        "EHLO [127.0.0.1]",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jürgen@acme.test>",
+        "DATA",
+        "<message>"
+      ],
+      "outcome": {
+        "messageId": "<ID@oneuptime.test>",
+        "error": null
+      }
+    }
+  ]
+}

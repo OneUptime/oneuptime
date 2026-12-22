@@ -17,7 +17,10 @@ import { TelemetryLoadError } from "../../../Utils/Telemetry/TelemetryLoadError"
 import AttributeKeySentence, {
   LOADING_ATTRIBUTE_VALUES_SENTENCE,
 } from "../../TelemetryViewer/components/AttributeKeySentence";
-import TelemetrySearchSuggestions from "../../TelemetryViewer/components/TelemetrySearchSuggestions";
+import TelemetrySearchSuggestions, {
+  MAX_VISIBLE_SUGGESTIONS,
+} from "../../TelemetryViewer/components/TelemetrySearchSuggestions";
+import { filterAndScoreSuggestions } from "../../TelemetryViewer/components/TelemetrySearchScoring";
 import LogSearchHelp from "./LogSearchHelp";
 import lookupTable, { readOwnValue } from "../../../../Utils/LookupTable";
 import { isInsideComponent } from "../../../Types/UseComponentOutsideClick";
@@ -31,7 +34,12 @@ export interface LogSearchBarProps {
   // Telemetry attribute keys (no leading `@`) — used as `@attr:value`.
   attributeSuggestions?: Array<string> | undefined;
   valueSuggestions?: Record<string, Array<string>> | undefined;
-  onFieldValueSelect?: ((fieldKey: string, value: string) => void) | undefined;
+  onFieldValueSelect?:
+    | ((fieldKey: string, value: string) => boolean | void)
+    | undefined;
+  onFieldValueExclude?:
+    | ((fieldKey: string, value: string) => boolean | void)
+    | undefined;
   placeholder?: string | undefined;
   // Loading state for `@attribute` autocomplete (initial fetch of keys).
   isAttributesLoading?: boolean | undefined;
@@ -133,15 +141,16 @@ const LogSearchBar: React.ForwardRefExoticComponent<
           partialValue,
           props.valueSuggestions || {},
         )
-      : activeSuggestions.filter((s: string): boolean => {
-          if (!normalizedWord && !hasAtPrefix) {
-            return false;
-          }
-          if (hasAtPrefix && normalizedWord.length === 0) {
-            return true;
-          }
-          return s.toLowerCase().startsWith(normalizedWord.toLowerCase());
-        });
+      : !normalizedWord && !hasAtPrefix
+        ? []
+        : hasAtPrefix && normalizedWord.length === 0
+          ? activeSuggestions
+          : filterAndScoreSuggestions(activeSuggestions, normalizedWord);
+
+    const visibleSuggestionCount: number = Math.min(
+      filteredSuggestions.length,
+      MAX_VISIBLE_SUGGESTIONS,
+    );
 
     /*
      * Show a loader inside the dropdown while the parent is fetching:
@@ -202,9 +211,99 @@ const LogSearchBar: React.ForwardRefExoticComponent<
       setIsRetrySelected(false);
     }, [currentWord]);
 
+    const applySuggestion: (suggestion: string) => void = useCallback(
+      (suggestion: string): void => {
+        const negPrefix: string = isNegatedWord ? "-" : "";
+        const atPrefix: string = hasAtPrefix ? "@" : "";
+
+        if (isValueMode) {
+          const parts: Array<string> = props.value.split(/\s+/);
+          parts.pop(); // remove the field:partialValue
+
+          if (isNegatedWord) {
+            let consumed: boolean | void = false;
+            if (props.onFieldValueExclude) {
+              consumed = props.onFieldValueExclude(fieldPrefix, suggestion);
+            }
+
+            if (consumed === false) {
+              const completedToken: string = `${negPrefix}${atPrefix}${fieldPrefix}:${suggestion}`;
+              props.onChange(
+                parts.length > 0
+                  ? `${parts.join(" ")} ${completedToken}`
+                  : completedToken,
+              );
+              setShowSuggestions(false);
+              setShowHelp(false);
+              inputRef.current?.focus();
+              return;
+            }
+
+            const remaining: string = parts.join(" ");
+            props.onChange(remaining ? remaining + " " : "");
+            setShowSuggestions(false);
+            setShowHelp(false);
+            inputRef.current?.focus();
+            return;
+          }
+
+          // Value mode: apply as a chip via onFieldValueSelect
+          let consumed: boolean | void = undefined;
+          if (props.onFieldValueSelect) {
+            consumed = props.onFieldValueSelect(fieldPrefix, suggestion);
+          }
+
+          if (consumed === false) {
+            const completedToken: string = `${atPrefix}${fieldPrefix}:${suggestion}`;
+            props.onChange(
+              parts.length > 0
+                ? `${parts.join(" ")} ${completedToken}`
+                : completedToken,
+            );
+            setShowSuggestions(false);
+            setShowHelp(false);
+            inputRef.current?.focus();
+            return;
+          }
+
+          // Remove the current field:value term from the search text
+          const remaining: string = parts.join(" ");
+          props.onChange(remaining ? remaining + " " : "");
+          setShowSuggestions(false);
+          setShowHelp(false);
+          inputRef.current?.focus();
+          return;
+        }
+
+        /*
+         * Field name mode: preserve any leading `-` negation and `@`
+         * attribute trigger, then append colon.
+         */
+        const parts: Array<string> = props.value.split(/\s+/);
+
+        if (parts.length > 0) {
+          parts[parts.length - 1] = `${negPrefix}${atPrefix}${suggestion}:`;
+        }
+
+        props.onChange(parts.join(" "));
+        setShowSuggestions(false);
+        setShowHelp(false);
+        inputRef.current?.focus();
+      },
+      [props, isValueMode, isNegatedWord, fieldPrefix, hasAtPrefix],
+    );
+
     const handleKeyDown: (e: KeyboardEvent<HTMLInputElement>) => void =
       useCallback(
         (e: KeyboardEvent<HTMLInputElement>): void => {
+          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            props.onSubmit();
+            setShowSuggestions(false);
+            setShowHelp(false);
+            return;
+          }
+
           if (e.key === "Enter") {
             if (shouldShowSuggestions && retrySelected) {
               setIsRetrySelected(false);
@@ -217,7 +316,7 @@ const LogSearchBar: React.ForwardRefExoticComponent<
               shouldShowSuggestions &&
               !isLoadingForCurrentMode &&
               selectedSuggestionIndex >= 0 &&
-              selectedSuggestionIndex < filteredSuggestions.length
+              selectedSuggestionIndex < visibleSuggestionCount
             ) {
               applySuggestion(filteredSuggestions[selectedSuggestionIndex]!);
               e.preventDefault();
@@ -225,21 +324,18 @@ const LogSearchBar: React.ForwardRefExoticComponent<
             }
 
             /*
-             * In value mode with a typed value, apply it as a chip — the
-             * chip is compiled with the same search grammar as the raw
-             * query string, so `@platform.team:a*` stays a prefix match.
-             *
-             * A negated token (`-severity:debug`) is the one shape a chip
-             * cannot carry: the chip's key would be the literal
-             * "-severity". Those fall through to a plain submit, where the
-             * parser reads the `-` as the negation it is.
+             * In value mode with a typed value, apply it as an include or
+             * exclude chip when a handler is wired. When negated without an
+             * exclude handler (or when the handler returns false), fall
+             * through to submit so the raw query parser handles negation.
              */
-            if (
-              isValueMode &&
-              !isNegatedWord &&
-              partialValue.length > 0 &&
-              props.onFieldValueSelect
-            ) {
+            const valueHandler:
+              | ((fieldKey: string, value: string) => boolean | void)
+              | undefined = isNegatedWord
+              ? props.onFieldValueExclude
+              : props.onFieldValueSelect;
+
+            if (isValueMode && partialValue.length > 0 && valueHandler) {
               /*
                * Prefer a match from the suggestion list (so casing matches
                * what's actually in the data); otherwise accept the typed
@@ -261,7 +357,19 @@ const LogSearchBar: React.ForwardRefExoticComponent<
                   ? filteredSuggestions[0]!
                   : partialValue);
 
-              props.onFieldValueSelect(fieldPrefix, resolvedMatch);
+              const consumed: boolean | void = valueHandler(
+                fieldPrefix,
+                resolvedMatch,
+              );
+
+              if (consumed === false) {
+                props.onSubmit();
+                setShowSuggestions(false);
+                setShowHelp(false);
+                e.preventDefault();
+                return;
+              }
+
               const parts: Array<string> = props.value.split(/\s+/);
               parts.pop();
               const remaining: string = parts.join(" ");
@@ -294,8 +402,11 @@ const LogSearchBar: React.ForwardRefExoticComponent<
               setIsRetrySelected(true);
               return;
             }
+            if (visibleSuggestionCount === 0) {
+              return;
+            }
             setSelectedSuggestionIndex((prev: number): number => {
-              return Math.min(prev + 1, filteredSuggestions.length - 1);
+              return Math.min(prev + 1, visibleSuggestionCount - 1);
             });
             return;
           }
@@ -306,6 +417,9 @@ const LogSearchBar: React.ForwardRefExoticComponent<
               setIsRetrySelected(false);
               return;
             }
+            if (visibleSuggestionCount === 0) {
+              return;
+            }
             setSelectedSuggestionIndex((prev: number): number => {
               return Math.max(prev - 1, 0);
             });
@@ -314,7 +428,9 @@ const LogSearchBar: React.ForwardRefExoticComponent<
         [
           shouldShowSuggestions,
           selectedSuggestionIndex,
+          visibleSuggestionCount,
           filteredSuggestions,
+          applySuggestion,
           isValueMode,
           isNegatedWord,
           fieldPrefix,
@@ -325,45 +441,6 @@ const LogSearchBar: React.ForwardRefExoticComponent<
           retrySelected,
         ],
       );
-
-    const applySuggestion: (suggestion: string) => void = useCallback(
-      (suggestion: string): void => {
-        if (isValueMode) {
-          // Value mode: apply as a chip via onFieldValueSelect
-          if (props.onFieldValueSelect) {
-            props.onFieldValueSelect(fieldPrefix, suggestion);
-          }
-
-          // Remove the current field:value term from the search text
-          const parts: Array<string> = props.value.split(/\s+/);
-          parts.pop(); // remove the field:partialValue
-          const remaining: string = parts.join(" ");
-          props.onChange(remaining ? remaining + " " : "");
-          setShowSuggestions(false);
-          setShowHelp(false);
-          inputRef.current?.focus();
-          return;
-        }
-
-        /*
-         * Field name mode: append colon (re-prefix `@` for attribute keys
-         * since they're stored without it)
-         */
-        const parts: Array<string> = props.value.split(/\s+/);
-
-        if (parts.length > 0) {
-          parts[parts.length - 1] = hasAtPrefix
-            ? "@" + suggestion + ":"
-            : suggestion + ":";
-        }
-
-        props.onChange(parts.join(" "));
-        setShowSuggestions(false);
-        setShowHelp(false);
-        inputRef.current?.focus();
-      },
-      [props, isValueMode, fieldPrefix, hasAtPrefix],
-    );
 
     const handleExampleClick: (example: string) => void = useCallback(
       (example: string): void => {
@@ -476,6 +553,15 @@ const LogSearchBar: React.ForwardRefExoticComponent<
             spellCheck={false}
             autoComplete="off"
           />
+          {!isFocused && props.value.length === 0 && (
+            <kbd
+              aria-hidden="true"
+              className="pointer-events-none max-sm:hidden flex-none rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[11px] leading-none text-gray-500 sm:inline-flex"
+              title={translator.translateText("Press / to search")}
+            >
+              /
+            </kbd>
+          )}
           {props.value.length > 0 && (
             <button
               type="button"
@@ -502,6 +588,8 @@ const LogSearchBar: React.ForwardRefExoticComponent<
             onSelect={applySuggestion}
             fieldContext={isValueMode ? fieldPrefix : undefined}
             isAttributeMode={hasAtPrefix}
+            query={isValueMode ? partialValue : normalizedWord}
+            isNegated={isNegatedWord}
             isLoading={isLoadingForCurrentMode}
             loadingMessage={loadingMessage}
             emptyMessage={emptyMessage}
@@ -586,10 +674,7 @@ function getValueSuggestions(
     return values;
   }
 
-  const lowerPartial: string = partialValue.toLowerCase();
-  return values.filter((v: string): boolean => {
-    return v.toLowerCase().startsWith(lowerPartial);
-  });
+  return filterAndScoreSuggestions(values, partialValue);
 }
 
 LogSearchBar.displayName = "LogSearchBar";

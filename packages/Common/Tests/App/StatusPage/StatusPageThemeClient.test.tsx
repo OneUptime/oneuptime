@@ -24,8 +24,6 @@ import StatusPageTheme, {
   STATUS_PAGE_VISITOR_THEME_STORAGE_KEY,
 } from "../../../Types/StatusPage/StatusPageTheme";
 import { THEME_CHANGE_EVENT } from "../../../UI/Utils/Theme";
-import File from "../../../Models/DatabaseModels/File";
-import MimeType from "../../../Types/File/MimeType";
 import StatusPageThemeUtil from "../../../../App/FeatureSet/StatusPage/src/Utils/StatusPageTheme";
 import ThemeSwitch, {
   THEME_SWITCH_CLASS_NAME,
@@ -653,11 +651,11 @@ describe("the footer's controls for the visitor", () => {
     expect(button.className).toBe(THEME_SWITCH_CLASS_NAME);
     // 28px square, around a 16px icon.
     expect(button).toHaveClass("h-7", "w-7", "-my-1.5");
-    // A soft ground on hover, and the keyboard's ring.
+    // A soft ground on hover, and the neutral keyboard ring.
     expect(button).toHaveClass(
       "hover:bg-gray-100",
       "focus-visible:ring-2",
-      "focus-visible:ring-indigo-500",
+      "focus-visible:ring-gray-500",
     );
   });
 });
@@ -704,25 +702,10 @@ describe("the logo's backdrop", () => {
         StatusPageThemeUtil.setPageTheme(theme);
       });
 
-      const logo: File = new File();
-      logo.file = new Uint8Array([
-        60, 115, 118, 103, 47, 62,
-      ]) as unknown as Buffer;
-      logo.fileType = MimeType.svg;
-
-      // jsdom has no object URLs; the header draws the logo from one.
-      Object.defineProperty(URL, "createObjectURL", {
-        configurable: true,
-        writable: true,
-        value: (): string => {
-          return "blob:logo";
-        },
-      });
-
       render(
         <StatusPageHeader
           links={[]}
-          logo={logo}
+          logoUrl="/status-page-api/logo/3f3f3f3f-0000-4000-8000-0000000000a1"
           logoAltText="Acme"
           onLogoClicked={() => {}}
         />,

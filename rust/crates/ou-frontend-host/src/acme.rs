@@ -1,0 +1,2121 @@
+//! Real RFC 8555 ACME v2 client, PostgreSQL/in-memory ACME storage, PKCS#10 DER CSR generation
+//! and uploaded custom domain certificate validation (`UploadedCertificate.ts`) (`#14444`). The
+//! DNS providers of a DNS-01 challenge are [`crate::dns01`]'s, and what a failed order says is
+//! [`crate::acme_order_error`]'s.
+
+use crate::dns01::{AcmeDnsProvider, AcmeDnsRecord};
+use crate::tls::{
+    certificate_covers_host, compile_certified_key, normalize_hostname, parse_pem_blocks,
+    parse_x509_der, read_der_tlv, AcmeChallengeStore, AcmeConfig, TlsError,
+};
+use async_trait::async_trait;
+use aws_lc_rs::error::Unspecified;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{
+    EcdsaKeyPair, EcdsaSigningAlgorithm, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING,
+    ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING, RSA_PKCS1_SHA256,
+};
+use base64::alphabet;
+use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::Engine as _;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use hmac::{Hmac, Mac};
+use ou_admin::certificates::{EncryptionSecrets, ACME_ACCOUNT_KEY_RECORD_DOMAIN};
+use ou_http_kit::{node_tls_config, unanswered_code, unanswered_reason, CertificateCheck};
+#[cfg(any(test, feature = "testing"))]
+use parking_lot::RwLock;
+use rustls::sign::CertifiedKey;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+#[cfg(any(test, feature = "testing"))]
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+// ============================================================================
+// Uploaded Custom Domain Certificate Validation (`UploadedCertificate.ts`)
+// ============================================================================
+
+/// Refusal when either certificate or private key is missing (`UploadedCertificateRefusals.ts`).
+pub const UPLOADED_CERTIFICATE_MISSING_MESSAGE: &str =
+    "To serve your own certificate, add both the certificate and its private key.";
+
+/// Refusal when the PEM certificate cannot be parsed.
+pub const UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE: &str =
+    "The certificate could not be read. Paste it in PEM format, starting with -----BEGIN CERTIFICATE-----.";
+
+/// Refusal when the leaf certificate has already expired.
+pub const UPLOADED_CERTIFICATE_EXPIRED_MESSAGE: &str =
+    "The certificate has expired, so browsers would refuse it. Paste the renewed certificate.";
+
+/// Refusal when the leaf certificate's `notBefore` is in the future.
+pub const UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE: &str =
+    "The certificate is not valid yet, so browsers would refuse it. Paste it once its validity has started, or paste one that is valid now.";
+
+/// Refusal when neither SANs nor CN (including single-label wildcards) cover the custom domain.
+pub const UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE: &str =
+    "The certificate is not for this domain: none of its names, wildcards included, covers it. Paste a certificate issued for this domain.";
+
+/// Refusal when the private key PEM cannot be parsed.
+pub const UPLOADED_KEY_UNREADABLE_MESSAGE: &str =
+    "The private key could not be read. Paste it in PEM format, starting with -----BEGIN PRIVATE KEY-----.";
+
+/// Refusal when the private key is encrypted with a passphrase.
+pub const UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE: &str =
+    "The private key is protected by a passphrase. Paste it without one: the server has to read it to serve the certificate.";
+
+/// Refusal when the private key does not match the leaf (first) certificate in the chain.
+pub const UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE: &str =
+    "The private key does not belong to this certificate. Paste the private key the certificate was issued for.";
+
+/// Structured refusal from validating a customer-uploaded certificate/key pair.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct UploadedCertificateError {
+    /// Exact Dashboard-localized refusal sentence (never quotes key or cert material).
+    pub message: &'static str,
+}
+
+/// Validated customer-uploaded certificate ready to be saved on `StatusPageDomain`,
+/// `DashboardDomain`, or `FormDomain`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ValidatedUploadedCertificate {
+    /// Trimmed PEM certificate chain.
+    pub certificate_pem: String,
+    /// Trimmed PEM private key.
+    pub private_key_pem: String,
+    /// Leaf certificate `notBefore` timestamp.
+    pub issued_at: DateTime<Utc>,
+    /// Leaf certificate `notAfter` timestamp (saved to `customCertificateExpiresAt`).
+    pub expires_at: DateTime<Utc>,
+}
+
+impl fmt::Debug for ValidatedUploadedCertificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidatedUploadedCertificate")
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("private_key_pem", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Validates a customer-uploaded custom domain certificate and private key against `domain` at
+/// timestamp `now` (`UploadedCertificate.ts`). Never logs or quotes private key material.
+pub fn validate_uploaded_custom_domain_certificate(
+    domain: &str,
+    cert_pem: Option<&str>,
+    key_pem: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<ValidatedUploadedCertificate, UploadedCertificateError> {
+    let cert_trimmed = cert_pem.map(str::trim).unwrap_or("");
+    let key_trimmed = key_pem.map(str::trim).unwrap_or("");
+    if cert_trimmed.is_empty() || key_trimmed.is_empty() {
+        return Err(UploadedCertificateError {
+            message: UPLOADED_CERTIFICATE_MISSING_MESSAGE,
+        });
+    }
+
+    // 1. Parse PEM certificate blocks and verify leaf X.509 structure.
+    let mut cert_ders: Vec<CertificateDer<'static>> = Vec::new();
+    let mut leaf_info = None;
+    for (label, decoded) in parse_pem_blocks(cert_trimmed) {
+        if label != "CERTIFICATE" {
+            continue;
+        }
+        let der = decoded.map_err(|_| UploadedCertificateError {
+            message: UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
+        })?;
+        let parsed = parse_x509_der(&der).map_err(|_| UploadedCertificateError {
+            message: UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
+        })?;
+        if leaf_info.is_none() {
+            leaf_info = Some(parsed);
+        }
+        cert_ders.push(CertificateDer::from(der));
+    }
+    let Some(leaf) = leaf_info else {
+        return Err(UploadedCertificateError {
+            message: UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
+        });
+    };
+
+    // 2. Validate private key PEM (reject passphrase-encrypted keys explicitly).
+    if key_trimmed.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+        || key_trimmed.contains("Proc-Type: 4,ENCRYPTED")
+    {
+        return Err(UploadedCertificateError {
+            message: UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE,
+        });
+    }
+    let key_der = parse_uploaded_key_der(key_trimmed)?;
+    let signing_key =
+        rustls::crypto::aws_lc_rs::sign::any_supported_type(&key_der).map_err(|_| {
+            UploadedCertificateError {
+                message: UPLOADED_KEY_UNREADABLE_MESSAGE,
+            }
+        })?;
+
+    // 3. Verify private key matches the leaf (first) certificate in the chain.
+    let candidate = CertifiedKey::new(cert_ders, signing_key);
+    if candidate.keys_match().is_err() {
+        return Err(UploadedCertificateError {
+            message: UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE,
+        });
+    }
+
+    // 4. Verify validity window at `now`.
+    if leaf.not_after <= now {
+        return Err(UploadedCertificateError {
+            message: UPLOADED_CERTIFICATE_EXPIRED_MESSAGE,
+        });
+    }
+    if leaf.not_before > now {
+        return Err(UploadedCertificateError {
+            message: UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE,
+        });
+    }
+
+    // 5. Verify leaf SANs / CN cover `domain` (wildcards supported).
+    let normalized_domain = normalize_hostname(domain);
+    if !normalized_domain.is_empty() && !certificate_covers_host(&leaf, &normalized_domain) {
+        return Err(UploadedCertificateError {
+            message: UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE,
+        });
+    }
+
+    Ok(ValidatedUploadedCertificate {
+        certificate_pem: cert_trimmed.to_string(),
+        private_key_pem: key_trimmed.to_string(),
+        issued_at: leaf.not_before,
+        expires_at: leaf.not_after,
+    })
+}
+
+fn parse_uploaded_key_der(
+    key_pem: &str,
+) -> Result<PrivateKeyDer<'static>, UploadedCertificateError> {
+    for (label, decoded) in parse_pem_blocks(key_pem) {
+        if !label.ends_with("PRIVATE KEY") {
+            continue;
+        }
+        let der = decoded.map_err(|_| UploadedCertificateError {
+            message: UPLOADED_KEY_UNREADABLE_MESSAGE,
+        })?;
+        return match label.as_str() {
+            "PRIVATE KEY" => Ok(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der))),
+            "EC PRIVATE KEY" => Ok(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(der))),
+            "RSA PRIVATE KEY" => Ok(PrivateKeyDer::Pkcs1(der.into())),
+            _ => Err(UploadedCertificateError {
+                message: UPLOADED_KEY_UNREADABLE_MESSAGE,
+            }),
+        };
+    }
+    Err(UploadedCertificateError {
+        message: UPLOADED_KEY_UNREADABLE_MESSAGE,
+    })
+}
+
+// ============================================================================
+// The ACME server's problems (RFC 7807)
+// ============================================================================
+
+/// RFC 7807 ACME problem details object returned by an ACME server or authorization challenge.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcmeProblemDetails {
+    /// RFC 8555 error URN (e.g. `"urn:ietf:params:acme:error:caa"`).
+    #[serde(rename = "type", default)]
+    pub problem_type: String,
+    /// Human-readable CA error detail.
+    #[serde(default)]
+    pub detail: String,
+    /// HTTP status code if reported.
+    #[serde(default)]
+    pub status: Option<u16>,
+    /// Optional subproblems.
+    #[serde(default)]
+    pub subproblems: Vec<AcmeProblemDetails>,
+}
+
+// ============================================================================
+// ACME Persistent Storage Trait (`PgAcmeStorage` + `InMemoryAcmeStorage`)
+// ============================================================================
+
+/// Stored ACME certificate row (`AcmeCertificate` table).
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredAcmeCertificate {
+    /// Normalized domain name.
+    pub domain: String,
+    /// Full PEM certificate chain (leaf first).
+    pub certificate_pem: String,
+    /// Private key PEM: empty when [`PgAcmeStorage`] keeps one it cannot decrypt.
+    pub private_key_pem: String,
+    /// Certificate `notBefore` (`issuedAt`).
+    pub issued_at: DateTime<Utc>,
+    /// Certificate `notAfter` (`expiresAt`).
+    pub expires_at: DateTime<Utc>,
+}
+
+impl fmt::Debug for StoredAcmeCertificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredAcmeCertificate")
+            .field("domain", &self.domain)
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("private_key_pem", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Persistent backing store for ACME account keys, HTTP-01 challenges, and issued certificates.
+#[async_trait]
+pub trait AcmeStorage: Send + Sync + fmt::Debug {
+    /// Loads the installation's ACME account private key as it was stored (a PEM, or a PEM
+    /// encoded in base64, as [`decode_account_key`] reads it), or `None` when none is stored.
+    async fn load_account_key(&self) -> Result<Option<String>, TlsError>;
+    /// Stores `key_pem` as the installation's ACME account private key when none is stored yet,
+    /// and returns the key stored now: `key_pem`, or the one stored before it. A stored key is
+    /// never replaced, since the installation's ACME account is that key's (Node's
+    /// `persistAcmeAccountKeyToDatabase` with `preferExisting`).
+    async fn create_account_key(&self, key_pem: &str) -> Result<String, TlsError>;
+    /// Persists an HTTP-01 challenge (`token` -> `key_authorization`) for `domain`.
+    async fn save_http01_challenge(
+        &self,
+        domain: &str,
+        token: &str,
+        key_authorization: &str,
+    ) -> Result<(), TlsError>;
+    /// Deletes an HTTP-01 challenge after validation completes or fails.
+    async fn delete_http01_challenge(&self, token: &str) -> Result<(), TlsError>;
+    /// Reads the latest stored ACME certificate for `domain`.
+    async fn get_certificate(
+        &self,
+        domain: &str,
+    ) -> Result<Option<StoredAcmeCertificate>, TlsError>;
+    /// Inserts or replaces the ACME certificate for `domain`.
+    async fn upsert_certificate(&self, cert: &StoredAcmeCertificate) -> Result<(), TlsError>;
+}
+
+/// The account key record's `certificate`, as Node wrote it (`persistAcmeAccountKeyToDatabase`).
+pub const ACME_ACCOUNT_KEY_RECORD_CERTIFICATE: &str = "ACME_ACCOUNT_KEY";
+
+/// The installation's account key: the oldest live account key record that holds one, as Node
+/// read it (`readPersistedAcmeAccountKeyFromDatabase`, `createdAt` ascending).
+const ACCOUNT_KEY_SQL: &str = r#"SELECT "certificateKey" FROM "AcmeCertificate"
+    WHERE "domain" = $1 AND "deletedAt" IS NULL AND "certificateKey" <> ''
+    ORDER BY "createdAt" ASC, "_id" ASC LIMIT 1"#;
+
+/// The account key record Node made: never expiring (`ACME_ACCOUNT_KEY_SENTINEL_EXPIRES_AT`),
+/// so no sweep of expired certificates removes it.
+const CREATE_ACCOUNT_KEY_SQL: &str = r#"INSERT INTO "AcmeCertificate"
+    ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt",
+     "version", "createdAt", "updatedAt")
+    VALUES ($1, $2, $3, $4, $5, TIMESTAMPTZ '9999-12-31 23:59:59+00', 1, $5, $5)"#;
+
+/// The advisory lock the processes that make the account key record take in turn, so the
+/// installation keeps one key however many of them order at once.
+const ACCOUNT_KEY_LOCK: i64 = 0x6f75_6163_6d65_6b79;
+
+/// PostgreSQL-backed [`AcmeStorage`] reading/writing `"AcmeCertificate"` and `"AcmeChallenge"`.
+///
+/// `"AcmeCertificate"."certificateKey"` is kept encrypted at rest with `ENCRYPTION_SECRET`, as
+/// Node's `DatabaseService` kept it (`encrypted: true`): the issued certificates' private keys
+/// and the account key alike. A key stored before it was kept encrypted reads as itself.
+#[derive(Debug, Clone)]
+pub struct PgAcmeStorage {
+    pool: PgPool,
+    secrets: EncryptionSecrets,
+}
+
+impl PgAcmeStorage {
+    /// Creates a new PostgreSQL ACME storage backed by `pool`, its private keys encrypted with
+    /// `secrets` (`ENCRYPTION_SECRET`, and `ENCRYPTION_SECRET_PREVIOUS` during a rotation).
+    pub fn new(pool: PgPool, secrets: EncryptionSecrets) -> Self {
+        Self { pool, secrets }
+    }
+
+    /// The installation's account key as it was stored, decrypted.
+    fn open_account_key(&self, stored: String) -> Result<String, TlsError> {
+        self.secrets
+            .decrypt(Some(stored))
+            .map_err(|_| TlsError::Acme(ACCOUNT_KEY_UNDECRYPTABLE_MESSAGE.to_string()))?
+            .ok_or_else(|| TlsError::Acme(ACCOUNT_KEY_UNREADABLE_MESSAGE.to_string()))
+    }
+}
+
+/// The account key OneUptime keeps cannot be decrypted (`AcmeCertificate`'s account key record).
+pub const ACCOUNT_KEY_UNDECRYPTABLE_MESSAGE: &str = "The Let's Encrypt account key OneUptime keeps in its database cannot be decrypted with ENCRYPTION_SECRET (nor ENCRYPTION_SECRET_PREVIOUS). OneUptime keeps it as it is rather than make a new one, so this installation keeps its Let's Encrypt account: set ENCRYPTION_SECRET back to the secret it was stored with, or set LETS_ENCRYPT_ACCOUNT_KEY.";
+
+/// The account key OneUptime keeps is no private key it can sign with.
+pub const ACCOUNT_KEY_UNREADABLE_MESSAGE: &str = "The Let's Encrypt account key OneUptime keeps in its database is not an RSA, P-256 or P-384 private key. OneUptime keeps it as it is rather than make a new one, so this installation keeps its Let's Encrypt account: set LETS_ENCRYPT_ACCOUNT_KEY to the account's key.";
+
+#[async_trait]
+impl AcmeStorage for PgAcmeStorage {
+    async fn load_account_key(&self) -> Result<Option<String>, TlsError> {
+        let stored: Option<String> = sqlx::query_scalar(ACCOUNT_KEY_SQL)
+            .bind(ACME_ACCOUNT_KEY_RECORD_DOMAIN)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| TlsError::Acme(format!("failed to load ACME account key: {e}")))?;
+        stored
+            .map(|stored| self.open_account_key(stored))
+            .transpose()
+    }
+
+    async fn create_account_key(&self, key_pem: &str) -> Result<String, TlsError> {
+        let failed =
+            |what: &'static str| move |e: sqlx::Error| TlsError::Acme(format!("{what}: {e}"));
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(failed("failed to store ACME account key"))?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(ACCOUNT_KEY_LOCK)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed("failed to store ACME account key"))?;
+        let stored: Option<String> = sqlx::query_scalar(ACCOUNT_KEY_SQL)
+            .bind(ACME_ACCOUNT_KEY_RECORD_DOMAIN)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed("failed to check ACME account key"))?;
+        if let Some(stored) = stored {
+            tx.commit()
+                .await
+                .map_err(failed("failed to check ACME account key"))?;
+            return self.open_account_key(stored);
+        }
+        sqlx::query(CREATE_ACCOUNT_KEY_SQL)
+            .bind(Uuid::new_v4())
+            .bind(ACME_ACCOUNT_KEY_RECORD_DOMAIN)
+            .bind(ACME_ACCOUNT_KEY_RECORD_CERTIFICATE)
+            .bind(self.secrets.encrypt(key_pem))
+            .bind(Utc::now())
+            .execute(&mut *tx)
+            .await
+            .map_err(failed("failed to insert ACME account key"))?;
+        tx.commit()
+            .await
+            .map_err(failed("failed to insert ACME account key"))?;
+        Ok(key_pem.to_string())
+    }
+
+    async fn save_http01_challenge(
+        &self,
+        domain: &str,
+        token: &str,
+        key_authorization: &str,
+    ) -> Result<(), TlsError> {
+        let now = Utc::now();
+        sqlx::query(r#"DELETE FROM "AcmeChallenge" WHERE "token" = $1"#)
+            .bind(token)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| TlsError::Acme(format!("failed to clear prior ACME challenge: {e}")))?;
+
+        sqlx::query(
+            r#"INSERT INTO "AcmeChallenge"
+               ("_id", "domain", "token", "challenge", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 1, $5, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(normalize_hostname(domain))
+        .bind(token)
+        .bind(key_authorization)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| TlsError::Acme(format!("failed to store ACME HTTP-01 challenge: {e}")))?;
+        Ok(())
+    }
+
+    async fn delete_http01_challenge(&self, token: &str) -> Result<(), TlsError> {
+        sqlx::query(r#"DELETE FROM "AcmeChallenge" WHERE "token" = $1"#)
+            .bind(token)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| TlsError::Acme(format!("failed to delete ACME HTTP-01 challenge: {e}")))?;
+        Ok(())
+    }
+
+    async fn get_certificate(
+        &self,
+        domain: &str,
+    ) -> Result<Option<StoredAcmeCertificate>, TlsError> {
+        let norm = normalize_hostname(domain);
+        let row: Option<(String, String, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+            r#"SELECT "domain", "certificate", "certificateKey", "issuedAt", "expiresAt"
+               FROM "AcmeCertificate"
+               WHERE LOWER("domain") = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .bind(&norm)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| TlsError::Acme(format!("failed to query ACME certificate: {e}")))?;
+
+        let Some((domain, certificate_pem, stored_key, issued_at, expires_at)) = row else {
+            return Ok(None);
+        };
+        // Whether to renew is read from the dates alone, as Node read it (its order selected no
+        // key): a key no secret opens is replaced by the renewal's when it is due.
+        let private_key_pem = match self.secrets.decrypt(Some(stored_key)) {
+            Ok(key) => key.unwrap_or_default(),
+            Err(_) => {
+                tracing::warn!(
+                    domain = %domain,
+                    "the private key of this domain's Let's Encrypt certificate cannot be decrypted with ENCRYPTION_SECRET (nor ENCRYPTION_SECRET_PREVIOUS); its renewal replaces it when it is due"
+                );
+                String::new()
+            }
+        };
+        Ok(Some(StoredAcmeCertificate {
+            domain,
+            certificate_pem,
+            private_key_pem,
+            issued_at,
+            expires_at,
+        }))
+    }
+
+    async fn upsert_certificate(&self, cert: &StoredAcmeCertificate) -> Result<(), TlsError> {
+        let norm = normalize_hostname(&cert.domain);
+        let now = Utc::now();
+        let existing: Option<(Uuid,)> = sqlx::query_as(
+            r#"SELECT "_id" FROM "AcmeCertificate"
+               WHERE LOWER("domain") = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .bind(&norm)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| TlsError::Acme(format!("failed to check existing ACME certificate: {e}")))?;
+
+        // Stored encrypted, as Node's `DatabaseService` stored it on every order and renewal.
+        let stored_key = self.secrets.encrypt(&cert.private_key_pem);
+        if let Some((id,)) = existing {
+            sqlx::query(
+                r#"UPDATE "AcmeCertificate"
+                   SET "domain" = $1, "certificate" = $2, "certificateKey" = $3,
+                       "issuedAt" = $4, "expiresAt" = $5, "updatedAt" = $6, "version" = "version" + 1
+                   WHERE "_id" = $7"#,
+            )
+            .bind(&norm)
+            .bind(&cert.certificate_pem)
+            .bind(&stored_key)
+            .bind(cert.issued_at)
+            .bind(cert.expires_at)
+            .bind(now)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| TlsError::Acme(format!("failed to update ACME certificate: {e}")))?;
+        } else {
+            sqlx::query(
+                r#"INSERT INTO "AcmeCertificate"
+                   ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt",
+                    "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $7)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(&norm)
+            .bind(&cert.certificate_pem)
+            .bind(&stored_key)
+            .bind(cert.issued_at)
+            .bind(cert.expires_at)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| TlsError::Acme(format!("failed to insert ACME certificate: {e}")))?;
+        }
+        Ok(())
+    }
+}
+
+/// In-memory [`AcmeStorage`] for unit and integration tests.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Debug, Default)]
+pub struct InMemoryAcmeStorage {
+    account_key: RwLock<Option<String>>,
+    challenges: RwLock<HashMap<String, String>>,
+    certificates: RwLock<HashMap<String, StoredAcmeCertificate>>,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl InMemoryAcmeStorage {
+    /// Creates an empty in-memory ACME storage.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reads an HTTP-01 challenge token currently stored in memory (for tests).
+    pub fn get_challenge(&self, token: &str) -> Option<String> {
+        self.challenges.read().get(token).cloned()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+#[async_trait]
+impl AcmeStorage for InMemoryAcmeStorage {
+    async fn load_account_key(&self) -> Result<Option<String>, TlsError> {
+        Ok(self.account_key.read().clone())
+    }
+
+    async fn create_account_key(&self, key_pem: &str) -> Result<String, TlsError> {
+        Ok(self
+            .account_key
+            .write()
+            .get_or_insert_with(|| key_pem.to_string())
+            .clone())
+    }
+
+    async fn save_http01_challenge(
+        &self,
+        _domain: &str,
+        token: &str,
+        key_authorization: &str,
+    ) -> Result<(), TlsError> {
+        self.challenges
+            .write()
+            .insert(token.to_string(), key_authorization.to_string());
+        Ok(())
+    }
+
+    async fn delete_http01_challenge(&self, token: &str) -> Result<(), TlsError> {
+        self.challenges.write().remove(token);
+        Ok(())
+    }
+
+    async fn get_certificate(
+        &self,
+        domain: &str,
+    ) -> Result<Option<StoredAcmeCertificate>, TlsError> {
+        Ok(self
+            .certificates
+            .read()
+            .get(&normalize_hostname(domain))
+            .cloned())
+    }
+
+    async fn upsert_certificate(&self, cert: &StoredAcmeCertificate) -> Result<(), TlsError> {
+        self.certificates
+            .write()
+            .insert(normalize_hostname(&cert.domain), cert.clone());
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Pure-Rust RFC 2986 PKCS#10 DER CSR
+// ============================================================================
+
+fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(content.len() + 5);
+    out.push(tag);
+    let len = content.len();
+    if len < 0x80 {
+        out.push(len as u8);
+    } else if len <= 0xff {
+        out.push(0x81);
+        out.push(len as u8);
+    } else if len <= 0xffff {
+        out.push(0x82);
+        out.push((len >> 8) as u8);
+        out.push((len & 0xff) as u8);
+    } else {
+        out.push(0x83);
+        out.push((len >> 16) as u8);
+        out.push(((len >> 8) & 0xff) as u8);
+        out.push((len & 0xff) as u8);
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+fn der_sequence(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for p in parts {
+        body.extend_from_slice(p);
+    }
+    der_tlv(0x30, &body)
+}
+
+fn der_set(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for p in parts {
+        body.extend_from_slice(p);
+    }
+    der_tlv(0x31, &body)
+}
+
+fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(bytes.len() + 1);
+    body.push(0x00);
+    body.extend_from_slice(bytes);
+    der_tlv(0x03, &body)
+}
+
+fn encode_pem(label: &str, der: &[u8]) -> String {
+    let b64 = BASE64_STD.encode(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        out.push_str(&String::from_utf8_lossy(chunk));
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
+}
+
+/// Generates a fresh ECDSA P-256 PKCS#8 key pair and returns `(pkcs8_der, pkcs8_pem)`.
+pub fn generate_p256_key_pair_pem() -> Result<(Vec<u8>, String), TlsError> {
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+        .map_err(|e| TlsError::Acme(format!("ECDSA P-256 key generation failed: {e}")))?;
+    let der = pkcs8.as_ref().to_vec();
+    let pem = encode_pem("PRIVATE KEY", &der);
+    Ok((der, pem))
+}
+
+/// Generates a valid RFC 2986 PKCS#10 DER Certificate Signing Request for `domain` (including
+/// Subject CN and `subjectAltName` `dNSName` extension), returning `(csr_der, cert_private_key_pem)`.
+pub fn build_p256_csr_der(domain: &str) -> Result<(Vec<u8>, String), TlsError> {
+    let clean_domain = normalize_hostname(domain);
+    if clean_domain.is_empty() {
+        return Err(TlsError::Acme(
+            "cannot build CSR for empty domain".to_string(),
+        ));
+    }
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+        .map_err(|e| TlsError::Acme(format!("CSR key generation failed: {e}")))?;
+    let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
+        .map_err(|e| TlsError::Acme(format!("CSR key load failed: {e}")))?;
+
+    // Subject: CN = <domain>
+    let cn_rdn = der_set(&[der_sequence(&[
+        der_tlv(0x06, &[0x55, 0x04, 0x03]),
+        der_tlv(0x0c, clean_domain.as_bytes()),
+    ])]);
+    let subject = der_sequence(&[cn_rdn]);
+
+    // SubjectPublicKeyInfo: id-ecPublicKey (1.2.840.10045.2.1) + prime256v1 (1.2.840.10045.3.1.7)
+    let spki_alg = der_sequence(&[
+        der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]),
+        der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
+    ]);
+    let spki = der_sequence(&[spki_alg, der_bit_string(key_pair.public_key().as_ref())]);
+
+    // Attributes [0]: extensionRequest (1.2.840.113549.1.9.14) -> subjectAltName (2.5.29.17) -> dNSName [2]
+    let san_seq = der_sequence(&[der_tlv(0x82, clean_domain.as_bytes())]);
+    let san_ext = der_sequence(&[der_tlv(0x06, &[0x55, 0x1d, 0x11]), der_tlv(0x04, &san_seq)]);
+    let ext_req_attr = der_sequence(&[
+        der_tlv(
+            0x06,
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x0e],
+        ),
+        der_set(&[der_sequence(&[san_ext])]),
+    ]);
+    let attributes = der_tlv(0xa0, &ext_req_attr);
+
+    let cri = der_sequence(&[der_tlv(0x02, &[0x00]), subject, spki, attributes]);
+
+    // ecdsa-with-SHA256: 1.2.840.10045.4.3.2
+    let sig_alg = der_sequence(&[der_tlv(
+        0x06,
+        &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02],
+    )]);
+    let sig = key_pair
+        .sign(&rng, &cri)
+        .map_err(|e| TlsError::Acme(format!("CSR signing failed: {e}")))?;
+
+    let csr_der = der_sequence(&[cri, sig_alg, der_bit_string(sig.as_ref())]);
+    let key_pem = encode_pem("PRIVATE KEY", pkcs8.as_ref());
+    Ok((csr_der, key_pem))
+}
+
+// ============================================================================
+// ACME Account Key: RSA (RS256), ECDSA P-256 (ES256) or P-384 (ES384)
+// ============================================================================
+
+/// `LETS_ENCRYPT_ACCOUNT_KEY` holds no private key the ACME client can sign with.
+pub const ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE: &str = "LETS_ENCRYPT_ACCOUNT_KEY is not an RSA, P-256 or P-384 private key: set it to a private key made with openssl, encoded in base64.";
+
+/// Base64 read as leniently as Node's `Buffer.from(value, "base64")`: with padding or without,
+/// and the bits a last character leaves over ignored.
+const NODE_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true),
+);
+
+/// The PEM of an ACME account key as Node read it from `LETS_ENCRYPT_ACCOUNT_KEY` or from the
+/// account key record (`decodeStoredAccountKeyToBase64`, then `orderAndStoreCertificate`): the
+/// PEM itself, or the PEM encoded in base64 (`Buffer.from(value, "base64").toString()`), each with
+/// the `\n`s written in it made line breaks. `None` when `value` is blank.
+pub fn decode_account_key(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let pem = if trimmed.contains("-----BEGIN") {
+        trimmed.to_string()
+    } else {
+        String::from_utf8_lossy(&decode_base64_as_node(trimmed)).into_owned()
+    };
+    Some(pem.replace("\\n", "\n"))
+}
+
+/// The bytes Node's `Buffer.from(value, "base64")` reads from `value`: the characters of either
+/// base64 alphabet before the first `=`, anything else (line breaks, spaces) skipped.
+fn decode_base64_as_node(value: &str) -> Vec<u8> {
+    let mut digits: String = value
+        .chars()
+        .take_while(|c| *c != '=')
+        .filter_map(|c| match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '+' | '/' => Some(c),
+            '-' => Some('+'),
+            '_' => Some('/'),
+            _ => None,
+        })
+        .collect();
+    // A last character alone holds no whole byte, and Node reads none from it.
+    if digits.len() % 4 == 1 {
+        digits.pop();
+    }
+    NODE_BASE64.decode(digits.as_bytes()).unwrap_or_default()
+}
+
+/// A curve Let's Encrypt takes an ACME account key on: the key's signing algorithm, the curve's
+/// JWK name, the JWS algorithm it signs with, and the length of each coordinate of its points.
+#[derive(Clone, Copy)]
+struct AccountKeyCurve {
+    signing: &'static EcdsaSigningAlgorithm,
+    crv: &'static str,
+    alg: &'static str,
+    coordinate_len: usize,
+}
+
+/// Every curve Let's Encrypt takes an account key on, as acme-client signed with each.
+const ACCOUNT_KEY_CURVES: [AccountKeyCurve; 2] = [
+    AccountKeyCurve {
+        signing: &ECDSA_P256_SHA256_FIXED_SIGNING,
+        crv: "P-256",
+        alg: "ES256",
+        coordinate_len: 32,
+    },
+    AccountKeyCurve {
+        signing: &ECDSA_P384_SHA384_FIXED_SIGNING,
+        crv: "P-384",
+        alg: "ES384",
+        coordinate_len: 48,
+    },
+];
+
+/// The private key an ACME account's requests are signed with.
+enum AccountKeySigner {
+    /// An elliptic-curve key (`ES256`, `ES384`).
+    Ecdsa(EcdsaKeyPair),
+    /// An RSA key (`RS256`: RSASSA-PKCS1-v1_5 with SHA-256), as acme-client's
+    /// `createPrivateKey` made them for Node.
+    Rsa(RsaKeyPair),
+}
+
+/// An ACME account key: the key its requests are signed with, the JWS algorithm they are signed
+/// with, and its public JWK with that JWK's RFC 7638 thumbprint.
+struct AcmeAccountKey {
+    signer: AccountKeySigner,
+    alg: &'static str,
+    jwk_value: serde_json::Value,
+    canonical_jwk_json: String,
+    thumbprint: String,
+}
+
+impl AcmeAccountKey {
+    /// The account key `pem` holds: an RSA key (PKCS#1 `RSA PRIVATE KEY`, or PKCS#8
+    /// `PRIVATE KEY`) or an elliptic-curve key on P-256 or P-384 (SEC1 `EC PRIVATE KEY`, or
+    /// PKCS#8), as openssl makes them.
+    fn from_pem(pem: &str) -> Result<Self, TlsError> {
+        for (label, der) in parse_pem_blocks(pem) {
+            match label.as_str() {
+                "PRIVATE KEY" => return Self::from_pkcs8_der(&der?),
+                "RSA PRIVATE KEY" => {
+                    let key_pair = RsaKeyPair::from_der(&der?).map_err(|e| {
+                        TlsError::Acme(format!("invalid RSA ACME account key: {e}"))
+                    })?;
+                    return Self::from_rsa(key_pair);
+                }
+                "EC PRIVATE KEY" => return Self::from_ec_der(&der?),
+                // Such as the `EC PARAMETERS` `openssl ecparam -genkey` writes before its key.
+                _ => {}
+            }
+        }
+        Err(TlsError::Acme(
+            "ACME account key PEM holds no PRIVATE KEY, RSA PRIVATE KEY or EC PRIVATE KEY block"
+                .to_string(),
+        ))
+    }
+
+    fn from_pkcs8_der(der: &[u8]) -> Result<Self, TlsError> {
+        match RsaKeyPair::from_pkcs8(der) {
+            Ok(key_pair) => Self::from_rsa(key_pair),
+            Err(_) => Self::from_ec_der(der),
+        }
+    }
+
+    /// An elliptic-curve key in PKCS#8 or SEC1 DER, on the first curve that takes it.
+    fn from_ec_der(der: &[u8]) -> Result<Self, TlsError> {
+        let (curve, key_pair) = ACCOUNT_KEY_CURVES
+            .into_iter()
+            .find_map(|curve| {
+                EcdsaKeyPair::from_private_key_der(curve.signing, der)
+                    .ok()
+                    .map(|key_pair| (curve, key_pair))
+            })
+            .ok_or_else(|| {
+                TlsError::Acme(
+                    "ACME account key is neither RSA nor elliptic-curve on P-256 or P-384"
+                        .to_string(),
+                )
+            })?;
+        let point = key_pair.public_key().as_ref();
+        let len = curve.coordinate_len;
+        if point.len() != 1 + 2 * len || point[0] != 0x04 {
+            return Err(TlsError::Acme(format!(
+                "ACME account public key is not an uncompressed {} point",
+                curve.crv
+            )));
+        }
+        let x = BASE64_URL.encode(&point[1..=len]);
+        let y = BASE64_URL.encode(&point[1 + len..]);
+        // RFC 7638 canonical JWK JSON (exact lexicographical key order, zero whitespace).
+        let canonical_jwk_json = format!(
+            r#"{{"crv":"{}","kty":"EC","x":"{x}","y":"{y}"}}"#,
+            curve.crv
+        );
+        Self::with_jwk(
+            AccountKeySigner::Ecdsa(key_pair),
+            curve.alg,
+            canonical_jwk_json,
+        )
+    }
+
+    fn from_rsa(key_pair: RsaKeyPair) -> Result<Self, TlsError> {
+        let canonical_jwk_json = rsa_canonical_jwk(key_pair.public_key().as_ref())?;
+        Self::with_jwk(AccountKeySigner::Rsa(key_pair), "RS256", canonical_jwk_json)
+    }
+
+    fn with_jwk(
+        signer: AccountKeySigner,
+        alg: &'static str,
+        canonical_jwk_json: String,
+    ) -> Result<Self, TlsError> {
+        let jwk_value = serde_json::from_str(&canonical_jwk_json)
+            .map_err(|e| TlsError::Acme(format!("invalid ACME account JWK: {e}")))?;
+        let thumbprint = jwk_thumbprint(&canonical_jwk_json);
+        Ok(Self {
+            signer,
+            alg,
+            jwk_value,
+            canonical_jwk_json,
+            thumbprint,
+        })
+    }
+
+    /// The JWS signature of `signing_input`: `r || s` for an elliptic-curve key, the RSASSA-PKCS1-v1_5
+    /// signature for an RSA key (RFC 7518 3.3, 3.4).
+    fn sign(&self, signing_input: &[u8]) -> Result<Vec<u8>, TlsError> {
+        let rng = SystemRandom::new();
+        let failed = |e: Unspecified| TlsError::Acme(format!("ACME JWS signing failed: {e}"));
+        match &self.signer {
+            AccountKeySigner::Ecdsa(key_pair) => key_pair
+                .sign(&rng, signing_input)
+                .map(|signature| signature.as_ref().to_vec())
+                .map_err(failed),
+            AccountKeySigner::Rsa(key_pair) => {
+                let mut signature = vec![0u8; key_pair.public_modulus_len()];
+                key_pair
+                    .sign(&RSA_PKCS1_SHA256, &rng, signing_input, &mut signature)
+                    .map_err(failed)?;
+                Ok(signature)
+            }
+        }
+    }
+
+    fn sign_jws(
+        &self,
+        url: &str,
+        nonce: &str,
+        kid: Option<&str>,
+        payload: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, TlsError> {
+        let protected = match kid {
+            Some(kid_url) => serde_json::json!({
+                "alg": self.alg,
+                "kid": kid_url,
+                "nonce": nonce,
+                "url": url
+            }),
+            None => serde_json::json!({
+                "alg": self.alg,
+                "jwk": self.jwk_value,
+                "nonce": nonce,
+                "url": url
+            }),
+        };
+        let protected_b64 = BASE64_URL.encode(protected.to_string().as_bytes());
+        let payload_b64 = match payload {
+            Some(val) => BASE64_URL.encode(val.to_string().as_bytes()),
+            None => String::new(), // POST-as-GET (RFC 8555 Section 6.3)
+        };
+        let signing_input = format!("{protected_b64}.{payload_b64}");
+        let signature_b64 = BASE64_URL.encode(self.sign(signing_input.as_bytes())?);
+        Ok(serde_json::json!({
+            "protected": protected_b64,
+            "payload": payload_b64,
+            "signature": signature_b64
+        }))
+    }
+
+    fn build_eab_jws_for_url(
+        &self,
+        new_account_url: &str,
+        kid: &str,
+        hmac_b64: &str,
+    ) -> Result<serde_json::Value, TlsError> {
+        let key_bytes = BASE64_URL
+            .decode(hmac_b64.as_bytes())
+            .map_err(|e| TlsError::Acme(format!("invalid ACME_EAB_HMAC_KEY base64url: {e}")))?;
+        let protected = serde_json::json!({
+            "alg": "HS256",
+            "kid": kid,
+            "url": new_account_url
+        });
+        let protected_b64 = BASE64_URL.encode(protected.to_string().as_bytes());
+        let payload_b64 = BASE64_URL.encode(self.canonical_jwk_json.as_bytes());
+        let signing_input = format!("{protected_b64}.{payload_b64}");
+        let mut mac = Hmac::<Sha256>::new_from_slice(&key_bytes)
+            .map_err(|e| TlsError::Acme(format!("EAB HMAC error: {e}")))?;
+        mac.update(signing_input.as_bytes());
+        let signature_b64 = BASE64_URL.encode(mac.finalize().into_bytes());
+        Ok(serde_json::json!({
+            "protected": protected_b64,
+            "payload": payload_b64,
+            "signature": signature_b64
+        }))
+    }
+}
+
+/// The RFC 7638 canonical JWK of an RSA public key (`{"e":..,"kty":"RSA","n":..}`, members in
+/// that order, no whitespace), from its PKCS#1 DER (`RSAPublicKey ::= SEQUENCE { modulus INTEGER,
+/// publicExponent INTEGER }`): each integer base64url-encoded without the leading zero bytes DER
+/// writes before a positive integer whose high bit is set (RFC 7518 6.3.1).
+fn rsa_canonical_jwk(public_key_der: &[u8]) -> Result<String, TlsError> {
+    let not_rsa = || TlsError::Acme("ACME account public key is not a PKCS#1 RSA key".to_string());
+    let (0x30, body, _) = read_der_tlv(public_key_der)? else {
+        return Err(not_rsa());
+    };
+    let (0x02, modulus, rest) = read_der_tlv(body)? else {
+        return Err(not_rsa());
+    };
+    let (0x02, exponent, _) = read_der_tlv(rest)? else {
+        return Err(not_rsa());
+    };
+    let unsigned = |integer: &[u8]| {
+        let start = integer
+            .iter()
+            .position(|byte| *byte != 0)
+            .unwrap_or(integer.len());
+        BASE64_URL.encode(&integer[start..])
+    };
+    Ok(format!(
+        r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#,
+        unsigned(exponent),
+        unsigned(modulus)
+    ))
+}
+
+/// A JWK's RFC 7638 thumbprint: the SHA-256 of its canonical JSON, base64url-encoded.
+fn jwk_thumbprint(canonical_jwk_json: &str) -> String {
+    BASE64_URL.encode(Sha256::digest(canonical_jwk_json.as_bytes()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcmeDirectory {
+    new_nonce: String,
+    new_account: String,
+    new_order: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AcmeOrderResponse {
+    status: String,
+    #[serde(default)]
+    authorizations: Vec<String>,
+    finalize: String,
+    #[serde(default)]
+    certificate: Option<String>,
+    #[serde(default)]
+    error: Option<AcmeProblemDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AcmeChallengeObject {
+    #[serde(rename = "type")]
+    challenge_type: String,
+    url: String,
+    token: String,
+    #[serde(default)]
+    error: Option<AcmeProblemDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AcmeAuthorizationResponse {
+    status: String,
+    #[serde(default)]
+    challenges: Vec<AcmeChallengeObject>,
+}
+
+/// Tuning options for [`AcmeOrderExecutor`].
+#[derive(Debug, Clone)]
+pub struct AcmeOrderOptions {
+    /// Poll interval when waiting for authorization or order finalization.
+    pub poll_interval: Duration,
+    /// Maximum polling attempts per authorization or finalization step.
+    pub max_poll_attempts: usize,
+}
+
+impl Default for AcmeOrderOptions {
+    fn default() -> Self {
+        Self {
+            poll_interval: Duration::from_secs(2),
+            max_poll_attempts: 45,
+        }
+    }
+}
+
+/// A request of an order that got no answer at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnansweredRequest {
+    /// Where it went.
+    pub url: String,
+    /// Node's code for why, where it has one (`ECONNREFUSED`).
+    pub code: Option<String>,
+    /// Why, in words.
+    pub message: String,
+}
+
+impl UnansweredRequest {
+    /// Why the request to `url` got no answer, as `error` tells it.
+    pub(crate) fn of(url: &str, error: &reqwest::Error) -> Self {
+        let message = unanswered_reason(error, &[]).to_string();
+        // What Node adds for its own command line says nothing of this server.
+        let message = message
+            .split_once("; if the root CA is installed locally")
+            .map_or(message.as_str(), |(reason, _)| reason)
+            .to_string();
+        Self {
+            url: url.to_string(),
+            code: unanswered_code(error).map(ToString::to_string),
+            message,
+        }
+    }
+}
+
+/// Why an order failed, as [`AcmeOrderExecutor`] met it. [`crate::acme_order_error::describe`]
+/// puts it in words, and says whose move it is.
+#[derive(Debug, thiserror::Error)]
+pub enum AcmeOrderError {
+    /// The ACME server refused: an error answer's problem document, or the one of an
+    /// authorization or an order it found invalid.
+    #[error("{} ({})", .problem.detail, .problem.problem_type)]
+    Refused {
+        /// What it said.
+        problem: Box<AcmeProblemDetails>,
+        /// When it takes another order, from its `Retry-After` header.
+        retry_after: Option<DateTime<Utc>>,
+    },
+    /// A request of the order got no answer at all.
+    #[error("no answer from {}: {}", .0.url, .0.message)]
+    Unanswered(UnansweredRequest),
+    /// The ACME server's directory answered, but with no directory.
+    #[error("the ACME directory answered with {}", .status.map_or_else(|| "nothing it could read".to_string(), |status| format!("HTTP {status}")))]
+    NoDirectory {
+        /// The HTTP error it answered with; `None` for an answer that is no directory.
+        status: Option<u16>,
+    },
+    /// OneUptime itself will not order with what it is given (a setting, an account key it cannot
+    /// use), and says what to change.
+    #[error("{0}")]
+    NotOrdered(String),
+    /// Anything else: the database, an answer that makes no sense.
+    #[error(transparent)]
+    Tls(TlsError),
+}
+
+impl From<TlsError> for AcmeOrderError {
+    fn from(error: TlsError) -> Self {
+        match error {
+            TlsError::Acme(sentence)
+                if [
+                    ACCOUNT_KEY_UNDECRYPTABLE_MESSAGE,
+                    ACCOUNT_KEY_UNREADABLE_MESSAGE,
+                    ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE,
+                ]
+                .contains(&sentence.as_str()) =>
+            {
+                Self::NotOrdered(sentence)
+            }
+            error => Self::Tls(error),
+        }
+    }
+}
+
+/// How often a request the ACME server did not answer, or was too busy for, is sent again
+/// (`ACME_RETRY_MAX_ATTEMPTS`).
+const BUSY_RETRIES: usize = 2;
+
+/// How long an order waits before it sends one again, when the server does not say
+/// (`ACME_RETRY_DEFAULT_DELAY_IN_SECONDS`).
+const BUSY_DELAY: Duration = Duration::from_secs(2);
+
+/// The longest an order waits for a busy server: a longer `Retry-After` is a rate limit, which
+/// the order says at once.
+const LONGEST_BUSY_DELAY: Duration = Duration::from_secs(10);
+
+/// Real RFC 8555 ACME v2 order and renewal executor.
+pub struct AcmeOrderExecutor {
+    config: AcmeConfig,
+    http: reqwest::Client,
+    busy_delay: Duration,
+    challenges: AcmeChallengeStore,
+    dns_provider: Option<Arc<dyn AcmeDnsProvider>>,
+    /// The PEM of `LETS_ENCRYPT_ACCOUNT_KEY`'s key, when it is set.
+    account_key_override: Option<String>,
+}
+
+impl fmt::Debug for AcmeOrderExecutor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcmeOrderExecutor")
+            .field("directory_url", &self.config.directory_url)
+            .field("dns_provider", &self.dns_provider)
+            .field(
+                "account_key",
+                &self.account_key_override.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl AcmeOrderExecutor {
+    /// Creates a production executor validating `config` (HTTPS directory URL, complete EAB).
+    pub fn new(
+        config: AcmeConfig,
+        challenges: AcmeChallengeStore,
+        dns_provider: Option<Arc<dyn AcmeDnsProvider>>,
+    ) -> Result<Self, TlsError> {
+        config.validate()?;
+        // Trusting this process's roots, a certificate it refuses told in Node's words.
+        let tls = node_tls_config(CertificateCheck::Required)
+            .map_err(|e| TlsError::Acme(format!("ACME HTTP client setup failed: {e}")))?;
+        let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| TlsError::Acme(format!("ACME HTTP client setup failed: {e}")))?;
+        Ok(Self {
+            config,
+            http,
+            busy_delay: BUSY_DELAY,
+            challenges,
+            dns_provider,
+            account_key_override: None,
+        })
+    }
+
+    /// Creates an executor with a custom `reqwest::Client` (e.g. for local mock ACME / Pebble
+    /// tests with custom root CAs or loopback HTTP), which asks a busy server again at once.
+    pub fn with_custom_client(
+        config: AcmeConfig,
+        http: reqwest::Client,
+        challenges: AcmeChallengeStore,
+        dns_provider: Option<Arc<dyn AcmeDnsProvider>>,
+    ) -> Self {
+        Self {
+            config,
+            http,
+            busy_delay: Duration::from_millis(5),
+            challenges,
+            dns_provider,
+            account_key_override: None,
+        }
+    }
+
+    /// Signs every order with the account key `LETS_ENCRYPT_ACCOUNT_KEY` gives, as Node did, in
+    /// place of the one OneUptime keeps in its database. `value` is the setting as it is set: a
+    /// private key's PEM encoded in base64, as `config.example.env` documents it, or the PEM
+    /// itself ([`decode_account_key`]). Blank or `None` keeps to the stored key.
+    ///
+    /// # Errors
+    /// When `value` holds no RSA, P-256 or P-384 private key
+    /// ([`ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE`]): no order could be signed with it.
+    pub fn with_account_key_setting(mut self, value: Option<&str>) -> Result<Self, TlsError> {
+        let pem = value.and_then(decode_account_key);
+        if let Some(pem) = pem.as_deref() {
+            AcmeAccountKey::from_pem(pem)
+                .map_err(|_| TlsError::Acme(ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE.to_string()))?;
+        }
+        self.account_key_override = pem;
+        Ok(self)
+    }
+
+    /// Executes a complete RFC 8555 ACME v2 certificate issuance flow for `domain` and stores
+    /// the resulting certificate and key in `storage`.
+    pub async fn issue_certificate(
+        &self,
+        domain: &str,
+        storage: &dyn AcmeStorage,
+        options: &AcmeOrderOptions,
+    ) -> Result<StoredAcmeCertificate, AcmeOrderError> {
+        let norm_domain = normalize_hostname(domain);
+        if norm_domain.is_empty() {
+            return Err(AcmeOrderError::Tls(TlsError::Acme(
+                "ACME domain cannot be empty".to_string(),
+            )));
+        }
+
+        // 1. Fetch ACME directory
+        let directory_url = &self.config.directory_url;
+        let dir_resp = self
+            .ask(directory_url, || self.http.get(directory_url))
+            .await?;
+        if !dir_resp.status().is_success() {
+            return Err(AcmeOrderError::NoDirectory {
+                status: Some(dir_resp.status().as_u16()),
+            });
+        }
+        let directory: AcmeDirectory = dir_resp.json().await.map_err(|e| {
+            tracing::debug!("{directory_url} answered with no ACME directory: {e}");
+            AcmeOrderError::NoDirectory { status: None }
+        })?;
+
+        // 2. The account key: LETS_ENCRYPT_ACCOUNT_KEY's, or the one stored (made once)
+        let account_key = self.load_or_create_account_key(storage).await?;
+
+        // 3. Obtain initial anti-replay nonce
+        let mut nonce = self.fetch_nonce(&directory.new_nonce).await?;
+
+        // 4. Register or look up ACME account (with optional RFC 8555 EAB signed over directory.new_account)
+        let mut account_payload = serde_json::json!({
+            "termsOfServiceAgreed": true
+        });
+        if let Some(ref email) = self
+            .config
+            .contact_email
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            let mailto = if email.starts_with("mailto:") {
+                email.to_string()
+            } else {
+                format!("mailto:{}", email.trim())
+            };
+            account_payload["contact"] = serde_json::json!([mailto]);
+        }
+        if let (Some(kid), Some(hmac_b64)) = (
+            self.config
+                .eab_kid
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+            self.config
+                .eab_hmac_key
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+        ) {
+            let eab = account_key.build_eab_jws_for_url(&directory.new_account, kid, hmac_b64)?;
+            account_payload["externalAccountBinding"] = eab;
+        }
+        let acc_resp = self
+            .signed_post(
+                &directory.new_account,
+                &directory.new_nonce,
+                &account_key,
+                None,
+                Some(&account_payload),
+                &mut nonce,
+            )
+            .await?;
+        let account_kid = acc_resp
+            .headers()
+            .get(http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string)
+            .ok_or_else(|| {
+                TlsError::Acme("ACME newAccount response missing Location account URL".to_string())
+            })?;
+
+        // 5. Create new order for `norm_domain`
+        let order_payload = serde_json::json!({
+            "identifiers": [{ "type": "dns", "value": norm_domain }]
+        });
+        let order_resp = self
+            .signed_post(
+                &directory.new_order,
+                &directory.new_nonce,
+                &account_key,
+                Some(&account_kid),
+                Some(&order_payload),
+                &mut nonce,
+            )
+            .await?;
+        let order_url = order_resp
+            .headers()
+            .get(http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let mut order: AcmeOrderResponse = order_resp
+            .json()
+            .await
+            .map_err(|e| TlsError::Acme(format!("invalid ACME newOrder JSON: {e}")))?;
+
+        // 6. Complete every authorization via DNS-01 (when configured) or HTTP-01
+        for authz_url in &order.authorizations {
+            self.fulfill_authorization(
+                authz_url,
+                &directory.new_nonce,
+                &account_key,
+                &account_kid,
+                &mut nonce,
+                &norm_domain,
+                storage,
+                options,
+            )
+            .await?;
+        }
+
+        // 7. Generate PKCS#10 DER CSR + fresh P-256 domain key & finalize order
+        let (csr_der, cert_key_pem) = build_p256_csr_der(&norm_domain)?;
+        let finalize_payload = serde_json::json!({
+            "csr": BASE64_URL.encode(&csr_der)
+        });
+        let fin_resp = self
+            .signed_post(
+                &order.finalize,
+                &directory.new_nonce,
+                &account_key,
+                Some(&account_kid),
+                Some(&finalize_payload),
+                &mut nonce,
+            )
+            .await?;
+        order = fin_resp
+            .json()
+            .await
+            .map_err(|e| TlsError::Acme(format!("invalid ACME finalize JSON: {e}")))?;
+
+        // 8. Poll order URL until `valid` and certificate URL is ready
+        let poll_url = order_url.unwrap_or_else(|| order.finalize.clone());
+        let mut attempts = 0usize;
+        while order.status != "valid" || order.certificate.is_none() {
+            if order.status == "invalid" {
+                let problem = order.error.unwrap_or_else(|| AcmeProblemDetails {
+                    problem_type: "urn:ietf:params:acme:error:orderNotReady".to_string(),
+                    detail: "ACME order became invalid during finalization.".to_string(),
+                    status: Some(403),
+                    subproblems: Vec::new(),
+                });
+                return Err(refused(problem, None));
+            }
+            attempts += 1;
+            if attempts > options.max_poll_attempts {
+                return Err(AcmeOrderError::Tls(TlsError::Acme(format!(
+                    "timed out waiting for ACME order for {norm_domain} to become valid (last status: {})",
+                    order.status
+                ))));
+            }
+            tokio::time::sleep(options.poll_interval).await;
+            let poll_resp = self
+                .signed_post(
+                    &poll_url,
+                    &directory.new_nonce,
+                    &account_key,
+                    Some(&account_kid),
+                    None,
+                    &mut nonce,
+                )
+                .await?;
+            order = poll_resp
+                .json()
+                .await
+                .map_err(|e| TlsError::Acme(format!("invalid ACME order poll JSON: {e}")))?;
+        }
+
+        // 9. Download issued PEM certificate chain via POST-as-GET
+        let cert_url = order.certificate.ok_or_else(|| {
+            TlsError::Acme("ACME order became valid without certificate URL".to_string())
+        })?;
+        let cert_resp = self
+            .signed_post(
+                &cert_url,
+                &directory.new_nonce,
+                &account_key,
+                Some(&account_kid),
+                None,
+                &mut nonce,
+            )
+            .await?;
+        let cert_pem = cert_resp
+            .text()
+            .await
+            .map_err(|e| TlsError::Acme(format!("failed to read issued certificate PEM: {e}")))?;
+
+        // 10. Parse leaf X.509 validity and verify key matches leaf before persisting
+        let leaf_der = parse_pem_blocks(&cert_pem)
+            .into_iter()
+            .find_map(|(label, res)| (label == "CERTIFICATE").then_some(res))
+            .ok_or_else(|| {
+                TlsError::Acme("ACME server returned PEM without a CERTIFICATE block".to_string())
+            })??;
+        let leaf_info = parse_x509_der(&leaf_der)?;
+        compile_certified_key(&cert_pem, &cert_key_pem)?;
+
+        let stored = StoredAcmeCertificate {
+            domain: norm_domain,
+            certificate_pem: cert_pem.trim().to_string(),
+            private_key_pem: cert_key_pem,
+            issued_at: leaf_info.not_before,
+            expires_at: leaf_info.not_after,
+        };
+        storage.upsert_certificate(&stored).await?;
+        Ok(stored)
+    }
+
+    /// The account key this order is signed with, as Node chose it
+    /// (`getOrCreateAcmeAccountKeyInBase64`): `LETS_ENCRYPT_ACCOUNT_KEY`'s when it is set, else the
+    /// one `storage` keeps, else a new one, stored once. A stored key this client cannot use fails
+    /// the order and stays as it is: replacing it would lose the installation's ACME account.
+    async fn load_or_create_account_key(
+        &self,
+        storage: &dyn AcmeStorage,
+    ) -> Result<AcmeAccountKey, TlsError> {
+        if let Some(ref pem) = self.account_key_override {
+            return AcmeAccountKey::from_pem(pem)
+                .map_err(|_| TlsError::Acme(ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE.to_string()));
+        }
+        let stored = match storage.load_account_key().await? {
+            Some(stored) => stored,
+            None => {
+                let (_, pem) = generate_p256_key_pair_pem()?;
+                storage.create_account_key(&pem).await?
+            }
+        };
+        decode_account_key(&stored)
+            .and_then(|pem| AcmeAccountKey::from_pem(&pem).ok())
+            .ok_or_else(|| TlsError::Acme(ACCOUNT_KEY_UNREADABLE_MESSAGE.to_string()))
+    }
+
+    /// How long to wait before a request is sent again: one that could not be sent, or one the
+    /// server was too busy for (429 or 5xx; RFC 8555 6.6). `None` when it is not sent again, as
+    /// one that used all of its time up is not: the order has no more to give it.
+    fn wait_before_retry(
+        &self,
+        answer: &Result<reqwest::Response, reqwest::Error>,
+        retries: &mut usize,
+    ) -> Option<Duration> {
+        let is_busy = match answer {
+            Ok(answer) => {
+                answer.status() == http::StatusCode::TOO_MANY_REQUESTS
+                    || answer.status().is_server_error()
+            }
+            Err(error) => !error.is_timeout(),
+        };
+        if !is_busy || *retries == 0 {
+            return None;
+        }
+        let delay = answer
+            .as_ref()
+            .ok()
+            .and_then(parse_retry_after)
+            .and_then(|at| (at - Utc::now()).to_std().ok())
+            .unwrap_or(self.busy_delay);
+        if delay > LONGEST_BUSY_DELAY {
+            return None;
+        }
+        *retries -= 1;
+        Some(delay)
+    }
+
+    /// Sends a request that changes nothing, again while the server is busy or out of reach.
+    async fn ask(
+        &self,
+        url: &str,
+        request: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, AcmeOrderError> {
+        let mut retries = BUSY_RETRIES;
+        loop {
+            let answer = request().send().await;
+            match self.wait_before_retry(&answer, &mut retries) {
+                Some(delay) => tokio::time::sleep(delay).await,
+                None => return answer.map_err(|error| unanswered(url, &error)),
+            }
+        }
+    }
+
+    async fn fetch_nonce(&self, new_nonce_url: &str) -> Result<String, AcmeOrderError> {
+        let resp = self
+            .ask(new_nonce_url, || self.http.head(new_nonce_url))
+            .await?;
+        extract_replay_nonce(&resp).ok_or_else(|| {
+            AcmeOrderError::Tls(TlsError::Acme(
+                "ACME newNonce response missing Replay-Nonce".to_string(),
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn signed_post(
+        &self,
+        url: &str,
+        new_nonce_url: &str,
+        account_key: &AcmeAccountKey,
+        kid: Option<&str>,
+        payload: Option<&serde_json::Value>,
+        nonce: &mut String,
+    ) -> Result<reqwest::Response, AcmeOrderError> {
+        let mut retries = BUSY_RETRIES;
+        let mut may_take_another_nonce = true;
+        loop {
+            let jws = account_key.sign_jws(url, nonce, kid, payload)?;
+            let answer = self
+                .http
+                .post(url)
+                .header(http::header::CONTENT_TYPE, "application/jose+json")
+                .json(&jws)
+                .send()
+                .await;
+            let next_nonce = answer.as_ref().ok().and_then(extract_replay_nonce);
+            if let Some(delay) = self.wait_before_retry(&answer, &mut retries) {
+                tokio::time::sleep(delay).await;
+                // The nonce it was signed with is spent, whatever came of the request.
+                *nonce = match next_nonce {
+                    Some(next_nonce) => next_nonce,
+                    None => self.fetch_nonce(new_nonce_url).await?,
+                };
+                continue;
+            }
+            let resp = answer.map_err(|error| unanswered(url, &error))?;
+            let has_next_nonce = next_nonce.is_some();
+            if let Some(next_nonce) = next_nonce {
+                *nonce = next_nonce;
+            }
+            if resp.status().is_success() {
+                return Ok(resp);
+            }
+            let status = resp.status();
+            let retry_after = parse_retry_after(&resp);
+            let body_text = resp.text().await.unwrap_or_default();
+            let Ok(problem) = serde_json::from_str::<AcmeProblemDetails>(&body_text) else {
+                return Err(AcmeOrderError::Tls(TlsError::Acme(format!(
+                    "ACME POST {url} returned HTTP {}: {}",
+                    status.as_u16(),
+                    body_text.trim()
+                ))));
+            };
+            // RFC 8555 Section 6.5: retry once on badNonce with the fresh Replay-Nonce.
+            let is_bad_nonce = problem
+                .problem_type
+                .to_ascii_lowercase()
+                .ends_with(":badnonce");
+            if !(is_bad_nonce && may_take_another_nonce) {
+                return Err(refused(problem, retry_after));
+            }
+            may_take_another_nonce = false;
+            if !has_next_nonce {
+                *nonce = self.fetch_nonce(new_nonce_url).await?;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fulfill_authorization(
+        &self,
+        authz_url: &str,
+        new_nonce_url: &str,
+        account_key: &AcmeAccountKey,
+        account_kid: &str,
+        nonce: &mut String,
+        domain: &str,
+        storage: &dyn AcmeStorage,
+        options: &AcmeOrderOptions,
+    ) -> Result<(), AcmeOrderError> {
+        let resp = self
+            .signed_post(
+                authz_url,
+                new_nonce_url,
+                account_key,
+                Some(account_kid),
+                None,
+                nonce,
+            )
+            .await?;
+        let authz: AcmeAuthorizationResponse = resp
+            .json()
+            .await
+            .map_err(|e| TlsError::Acme(format!("invalid ACME authorization JSON: {e}")))?;
+        if authz.status == "valid" {
+            return Ok(());
+        }
+
+        // Over DNS alone with a provider (`HOST` with `ACME_DNS_PROVIDER`), so port 80 can stay
+        // closed; else on port 80.
+        let challenge_type = match self.dns_provider {
+            Some(_) => "dns-01",
+            None => "http-01",
+        };
+        let challenge = authz
+            .challenges
+            .iter()
+            .find(|c| c.challenge_type == challenge_type)
+            .ok_or_else(|| {
+                TlsError::Acme(format!(
+                    "the ACME server offered no {challenge_type} challenge for {domain}"
+                ))
+            })?;
+
+        let key_authorization = format!("{}.{}", challenge.token, account_key.thumbprint);
+        let answered_over_dns = self
+            .dns_provider
+            .as_ref()
+            .map(|provider| (provider, AcmeDnsRecord::proving(domain, &key_authorization)));
+        if let Some((provider, record)) = &answered_over_dns {
+            tracing::debug!(full_domain = %domain, "Adding the TXT record {} through {}", record.name, provider.title());
+            if let Err(refusal) = provider.add_txt_record(record).await {
+                // One that was added, and is not served in time, is not left behind either.
+                remove_txt_record(provider.as_ref(), record).await;
+                return Err(AcmeOrderError::NotOrdered(refusal));
+            }
+        } else {
+            self.challenges
+                .set(challenge.token.clone(), key_authorization.clone());
+            storage
+                .save_http01_challenge(domain, &challenge.token, &key_authorization)
+                .await?;
+        }
+
+        // Notify CA to validate challenge, then poll authorization until valid/invalid,
+        // ALWAYS cleaning up challenge state in both memory/PG and DNS!
+        let trigger_and_poll = async {
+            let empty_obj = serde_json::json!({});
+            let _ = self
+                .signed_post(
+                    &challenge.url,
+                    new_nonce_url,
+                    account_key,
+                    Some(account_kid),
+                    Some(&empty_obj),
+                    nonce,
+                )
+                .await?;
+
+            for _ in 0..options.max_poll_attempts {
+                let poll_resp = self
+                    .signed_post(
+                        authz_url,
+                        new_nonce_url,
+                        account_key,
+                        Some(account_kid),
+                        None,
+                        nonce,
+                    )
+                    .await?;
+                let updated: AcmeAuthorizationResponse = poll_resp
+                    .json()
+                    .await
+                    .map_err(|e| TlsError::Acme(format!("invalid ACME authz poll JSON: {e}")))?;
+                match updated.status.as_str() {
+                    "valid" => return Ok(()),
+                    "invalid" => {
+                        let problem = updated
+                            .challenges
+                            .into_iter()
+                            .find_map(|c| c.error)
+                            .unwrap_or_else(|| AcmeProblemDetails {
+                                problem_type: "urn:ietf:params:acme:error:unauthorized".to_string(),
+                                detail: format!("ACME challenge validation failed for {domain}."),
+                                status: Some(403),
+                                subproblems: Vec::new(),
+                            });
+                        return Err(refused(problem, None));
+                    }
+                    _ => {
+                        tokio::time::sleep(options.poll_interval).await;
+                    }
+                }
+            }
+            Err(AcmeOrderError::Tls(TlsError::Acme(format!(
+                "timed out waiting for ACME authorization for {domain}"
+            ))))
+        }
+        .await;
+
+        // Guaranteed cleanup
+        if let Some((provider, record)) = &answered_over_dns {
+            remove_txt_record(provider.as_ref(), record).await;
+        } else {
+            self.challenges.remove(&challenge.token);
+            let _ = storage.delete_http01_challenge(&challenge.token).await;
+        }
+
+        trigger_and_poll
+    }
+}
+
+/// Removes a challenge's record after its order, whatever came of it. One left behind is said,
+/// and does no harm.
+async fn remove_txt_record(provider: &dyn AcmeDnsProvider, record: &AcmeDnsRecord) {
+    if let Err(reason) = provider.remove_txt_record(record).await {
+        let reason = reason.trim();
+        let reason = reason.strip_suffix('.').unwrap_or(reason);
+        tracing::warn!(
+            "Could not remove the TXT record {} through {} after the order: {reason}. It does no harm: remove it by hand when you like.",
+            record.name,
+            provider.title()
+        );
+    }
+}
+
+/// The ACME server's refusal.
+fn refused(problem: AcmeProblemDetails, retry_after: Option<DateTime<Utc>>) -> AcmeOrderError {
+    AcmeOrderError::Refused {
+        problem: Box::new(problem),
+        retry_after,
+    }
+}
+
+/// A request to `url` that got no answer.
+fn unanswered(url: &str, error: &reqwest::Error) -> AcmeOrderError {
+    AcmeOrderError::Unanswered(UnansweredRequest::of(url, error))
+}
+
+fn extract_replay_nonce(resp: &reqwest::Response) -> Option<String> {
+    resp.headers()
+        .get("replay-nonce")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn parse_retry_after(resp: &reqwest::Response) -> Option<DateTime<Utc>> {
+    let raw = resp
+        .headers()
+        .get(http::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if let Ok(secs) = raw.parse::<i64>() {
+        return Some(Utc::now() + ChronoDuration::seconds(secs.max(0)));
+    }
+    DateTime::parse_from_rfc2822(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+#[cfg(test)]
+mod account_key_tests {
+    use super::*;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::KeySize;
+    use aws_lc_rs::signature::{
+        EcdsaVerificationAlgorithm, Ed25519KeyPair, UnparsedPublicKey, VerificationAlgorithm,
+        ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED, ECDSA_P521_SHA512_FIXED_SIGNING,
+        RSA_PKCS1_2048_8192_SHA256,
+    };
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// The RSA key of RFC 7638's example (3.1), and the thumbprint it gives.
+    const RFC_7638_N: &str = "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw";
+    const RFC_7638_E: &str = "AQAB";
+    const RFC_7638_THUMBPRINT: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
+
+    /// `bytes` as a positive DER INTEGER: a zero byte first when the high bit is set.
+    fn der_unsigned(bytes: &[u8]) -> Vec<u8> {
+        let mut content = Vec::with_capacity(bytes.len() + 1);
+        if bytes.first().is_some_and(|byte| byte & 0x80 != 0) {
+            content.push(0);
+        }
+        content.extend_from_slice(bytes);
+        der_tlv(0x02, &content)
+    }
+
+    /// The PKCS#1 DER (`RSAPublicKey`) of the RSA public JWK `jwk`.
+    fn rsa_public_key_of(jwk: &serde_json::Value) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let n = BASE64_URL.decode(jwk["n"].as_str().ok_or("jwk without n")?)?;
+        let e = BASE64_URL.decode(jwk["e"].as_str().ok_or("jwk without e")?)?;
+        Ok(der_sequence(&[der_unsigned(&n), der_unsigned(&e)]))
+    }
+
+    /// The inner private key of a PKCS#8 `PrivateKeyInfo`: an RSA key's `RSAPrivateKey`
+    /// (PKCS#1), an elliptic-curve key's `ECPrivateKey` (SEC1).
+    fn inner_key(pkcs8: &[u8]) -> Result<Vec<u8>, TlsError> {
+        let (_, info, _) = read_der_tlv(pkcs8)?;
+        let (_, _, rest) = read_der_tlv(info)?;
+        let (_, _, rest) = read_der_tlv(rest)?;
+        let (_, key, _) = read_der_tlv(rest)?;
+        Ok(key.to_vec())
+    }
+
+    /// `jws` checked as an ACME server checks it: signed over `protected.payload` by
+    /// `public_key` with `algorithm`. Its protected header.
+    fn verified_header(
+        jws: &serde_json::Value,
+        algorithm: &'static dyn VerificationAlgorithm,
+        public_key: &[u8],
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let protected = jws["protected"].as_str().ok_or("no protected header")?;
+        let payload = jws["payload"].as_str().ok_or("no payload")?;
+        let signature = BASE64_URL.decode(jws["signature"].as_str().ok_or("no signature")?)?;
+        UnparsedPublicKey::new(algorithm, public_key)
+            .verify(format!("{protected}.{payload}").as_bytes(), &signature)
+            .map_err(|_| "the JWS signature does not verify")?;
+        Ok(serde_json::from_slice(&BASE64_URL.decode(protected)?)?)
+    }
+
+    /// Signs a newAccount request and one of the account's own with `key`, and checks both.
+    fn signs_requests_with(
+        key: &AcmeAccountKey,
+        algorithm: &'static dyn VerificationAlgorithm,
+        public_key: &[u8],
+    ) -> TestResult {
+        let payload = serde_json::json!({ "termsOfServiceAgreed": true });
+        let jws = key.sign_jws("https://ca.test/new-account", "n-1", None, Some(&payload))?;
+        let header = verified_header(&jws, algorithm, public_key)?;
+        assert_eq!(header["alg"], key.alg);
+        assert_eq!(header["jwk"], key.jwk_value);
+        assert_eq!(header["nonce"], "n-1");
+        assert_eq!(header["url"], "https://ca.test/new-account");
+        assert_eq!(
+            BASE64_URL.decode(jws["payload"].as_str().ok_or("no payload")?)?,
+            payload.to_string().into_bytes()
+        );
+
+        let jws = key.sign_jws(
+            "https://ca.test/order/1",
+            "n-2",
+            Some("https://ca.test/acct/1"),
+            None,
+        )?;
+        let header = verified_header(&jws, algorithm, public_key)?;
+        assert_eq!(header["kid"], "https://ca.test/acct/1");
+        assert!(header.get("jwk").is_none());
+        assert_eq!(jws["payload"], "");
+
+        // A request signed by another key is not this key's.
+        let tampered = serde_json::json!({
+            "protected": jws["protected"],
+            "payload": BASE64_URL.encode(b"{}"),
+            "signature": jws["signature"],
+        });
+        assert!(verified_header(&tampered, algorithm, public_key).is_err());
+        assert_eq!(key.thumbprint, jwk_thumbprint(&key.canonical_jwk_json));
+        Ok(())
+    }
+
+    #[test]
+    fn an_rsa_jwk_and_its_thumbprint_are_rfc_7638s() -> TestResult {
+        let n = BASE64_URL.decode(RFC_7638_N)?;
+        let e = BASE64_URL.decode(RFC_7638_E)?;
+        // DER writes the modulus after a zero byte: its high bit is set.
+        assert!(n[0] & 0x80 != 0);
+        let public_key = der_sequence(&[der_unsigned(&n), der_unsigned(&e)]);
+        let jwk = rsa_canonical_jwk(&public_key)?;
+        assert_eq!(
+            jwk,
+            format!(r#"{{"e":"{RFC_7638_E}","kty":"RSA","n":"{RFC_7638_N}"}}"#)
+        );
+        assert_eq!(jwk_thumbprint(&jwk), RFC_7638_THUMBPRINT);
+
+        for not_rsa in [
+            vec![0x02, 0x01, 0x01],
+            der_sequence(&[der_unsigned(&e)]),
+            Vec::new(),
+        ] {
+            assert!(rsa_canonical_jwk(&not_rsa).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rsa_account_keys_sign_rs256() -> TestResult {
+        let generated = RsaKeyPair::generate(KeySize::Rsa2048)?;
+        let pkcs8: Pkcs8V1Der<'static> = generated.as_der()?;
+        let pkcs8 = pkcs8.as_ref().to_vec();
+        let public_key = generated.public_key().as_ref().to_vec();
+        // PKCS#1, as acme-client's `createPrivateKey` wrote Node's, and PKCS#8, as openssl 3 does.
+        for pem in [
+            encode_pem("RSA PRIVATE KEY", &inner_key(&pkcs8)?),
+            encode_pem("PRIVATE KEY", &pkcs8),
+        ] {
+            let key = AcmeAccountKey::from_pem(&pem)?;
+            assert_eq!(key.alg, "RS256");
+            assert_eq!(key.jwk_value["kty"], "RSA");
+            // The JWK is the key's own public key, its modulus without DER's zero byte.
+            assert_eq!(rsa_public_key_of(&key.jwk_value)?, public_key);
+            let n = BASE64_URL.decode(key.jwk_value["n"].as_str().ok_or("no n")?)?;
+            assert_eq!(n.len(), 256);
+            assert_ne!(n[0], 0);
+            assert_eq!(
+                key.canonical_jwk_json,
+                format!(
+                    r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#,
+                    key.jwk_value["e"].as_str().unwrap_or(""),
+                    key.jwk_value["n"].as_str().unwrap_or("")
+                )
+            );
+            signs_requests_with(&key, &RSA_PKCS1_2048_8192_SHA256, &public_key)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn elliptic_curve_account_keys_sign_es256_and_es384() -> TestResult {
+        let rng = SystemRandom::new();
+        let curves: [(
+            &'static EcdsaSigningAlgorithm,
+            &'static EcdsaVerificationAlgorithm,
+            &str,
+            &str,
+            &[u8],
+        ); 2] = [
+            (
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                &ECDSA_P256_SHA256_FIXED,
+                "ES256",
+                "P-256",
+                &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],
+            ),
+            (
+                &ECDSA_P384_SHA384_FIXED_SIGNING,
+                &ECDSA_P384_SHA384_FIXED,
+                "ES384",
+                "P-384",
+                &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22],
+            ),
+        ];
+        for (signing, verifying, alg, crv, curve_oid) in curves {
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(signing, &rng)?;
+            let public_key = EcdsaKeyPair::from_pkcs8(signing, pkcs8.as_ref())?
+                .public_key()
+                .as_ref()
+                .to_vec();
+            // PKCS#8, and SEC1 after the `EC PARAMETERS` that `openssl ecparam -genkey` writes.
+            let sec1 = format!(
+                "{}{}",
+                encode_pem("EC PARAMETERS", curve_oid),
+                encode_pem("EC PRIVATE KEY", &inner_key(pkcs8.as_ref())?)
+            );
+            for pem in [encode_pem("PRIVATE KEY", pkcs8.as_ref()), sec1] {
+                let key = AcmeAccountKey::from_pem(&pem)?;
+                assert_eq!(key.alg, alg);
+                assert_eq!(key.jwk_value["kty"], "EC");
+                assert_eq!(key.jwk_value["crv"], crv);
+                let x = BASE64_URL.decode(key.jwk_value["x"].as_str().ok_or("no x")?)?;
+                let y = BASE64_URL.decode(key.jwk_value["y"].as_str().ok_or("no y")?)?;
+                assert_eq!([&[0x04][..], &x, &y].concat(), public_key);
+                assert_eq!(
+                    key.canonical_jwk_json,
+                    format!(
+                        r#"{{"crv":"{crv}","kty":"EC","x":"{}","y":"{}"}}"#,
+                        BASE64_URL.encode(&x),
+                        BASE64_URL.encode(&y)
+                    )
+                );
+                signs_requests_with(&key, verifying, &public_key)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn keys_let_s_encrypt_refuses_are_refused() -> TestResult {
+        let rng = SystemRandom::new();
+        let ed25519 = Ed25519KeyPair::generate_pkcs8(&rng)?;
+        let p521 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P521_SHA512_FIXED_SIGNING, &rng)?;
+        for not_an_account_key in [
+            encode_pem("PRIVATE KEY", ed25519.as_ref()),
+            encode_pem("PRIVATE KEY", p521.as_ref()),
+            encode_pem("RSA PRIVATE KEY", &der_sequence(&[der_unsigned(&[1])])),
+            encode_pem("EC PRIVATE KEY", &der_sequence(&[der_unsigned(&[1])])),
+            encode_pem("CERTIFICATE", b"no key"),
+            "-----BEGIN PRIVATE KEY-----\n!!!!\n-----END PRIVATE KEY-----\n".to_string(),
+            "no key".to_string(),
+            String::new(),
+        ] {
+            assert!(AcmeAccountKey::from_pem(&not_an_account_key).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn account_keys_decode_as_node_decoded_them() {
+        let pem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg\n-----END PRIVATE KEY-----\n";
+        let documented = BASE64_STD.encode(pem);
+        assert!(documented.starts_with("LS0tLS"));
+        assert_eq!(decode_account_key(&documented).as_deref(), Some(pem));
+
+        // Lines wrapped as `base64` wraps them, spaces around, the URL-safe alphabet, no padding,
+        // and text after the padding: Node's `Buffer.from(value, "base64")` reads them all so.
+        let wrapped = documented
+            .as_bytes()
+            .chunks(76)
+            .map(String::from_utf8_lossy)
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let url_safe = BASE64_URL.encode(pem);
+        for value in [
+            wrapped,
+            format!("  {documented}\n"),
+            url_safe.clone(),
+            documented.trim_end_matches('=').to_string(),
+            format!("{documented}=and after"),
+        ] {
+            assert_eq!(
+                decode_account_key(&value).as_deref(),
+                Some(pem),
+                "{value:?}"
+            );
+        }
+        assert_eq!(decode_base64_as_node("QUJD"), b"ABC");
+        assert_eq!(decode_base64_as_node("QUI"), b"AB");
+        assert_eq!(decode_base64_as_node("QUI="), b"AB");
+        assert_eq!(decode_base64_as_node(" QU\tJ D\n"), b"ABC");
+        assert_eq!(decode_base64_as_node("QUJD=QUJD"), b"ABC");
+        assert_eq!(decode_base64_as_node("-_8"), [0xfb, 0xff]);
+        // A last character alone holds no byte: Node reads none from it.
+        assert_eq!(decode_base64_as_node("QUJDR"), b"ABC");
+
+        // The PEM itself, and the `\n`s written in either made line breaks.
+        let escaped = pem.trim_end().replace('\n', "\\n");
+        assert_eq!(decode_account_key(pem).as_deref(), Some(pem.trim_end()));
+        assert_eq!(
+            decode_account_key(&escaped).as_deref(),
+            Some(pem.trim_end())
+        );
+        assert_eq!(
+            decode_account_key(&BASE64_STD.encode(&escaped)).as_deref(),
+            Some(pem.trim_end())
+        );
+
+        for blank in ["", "  ", "\n\t "] {
+            assert_eq!(decode_account_key(blank), None);
+        }
+    }
+}

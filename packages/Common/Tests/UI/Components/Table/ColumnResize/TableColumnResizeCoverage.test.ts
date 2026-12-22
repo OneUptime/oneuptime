@@ -183,6 +183,11 @@ const LEFT_OUT: Record<string, LeftOut> = {
       tables: 2,
       why: "A preview of a file's groups before they are imported, and what the import did with each line.",
     },
+  "packages/App/FeatureSet/AdminDashboard/src/Components/User/BulkImportUserProfilesModal.tsx":
+    {
+      tables: 1,
+      why: "A preview of a CSV file's user profile rows before they are imported.",
+    },
   "packages/App/FeatureSet/Dashboard/src/Components/StatusPage/HistoryChartBarColorPreview.tsx":
     {
       tables: 1,

@@ -48,7 +48,10 @@ import PermissionGate, {
   ModelAction,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
+import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import WorkflowVariable from "Common/Models/DatabaseModels/WorkflowVariable";
 import CreateOAuthWorkflowVariableModal from "./CreateOAuthWorkflowVariableModal";
 import WorkflowVariableTokenRefreshModal from "./WorkflowVariableTokenRefreshModal";
@@ -134,27 +137,46 @@ const WorkflowVariablesTable: FunctionComponent<ComponentProps> = (
    * picks the main button by style. Outline keeps this one in the menu even
    * when the Create button is not there to be picked first.
    */
-  const moreMenuButtons: Array<CardButtonSchema> = isCreateOAuthVisible
-    ? [
-        {
-          title: "Create OAuth 2.0 Variable",
-          icon: IconProp.Key,
-          buttonStyle: ButtonStyleType.OUTLINE,
-          buttonSize: ButtonSize.Small,
-          disabled: !createGate.isAllowed,
-          tooltip: createGate.isAllowed
-            ? "A variable whose value is an access token OneUptime fetches from your identity provider and keeps fresh."
-            : createGate.disabledReason,
-          onClick: () => {
-            if (!createGate.isAllowed) {
-              return;
-            }
+  const moreMenuButtons: Array<CardButtonSchema> = [
+    ...(isCreateOAuthVisible
+      ? [
+          {
+            title: "Create OAuth 2.0 Variable",
+            icon: IconProp.Key,
+            buttonStyle: ButtonStyleType.OUTLINE,
+            buttonSize: ButtonSize.Small,
+            disabled: !createGate.isAllowed,
+            tooltip: createGate.isAllowed
+              ? "A variable whose value is an access token OneUptime fetches from your identity provider and keeps fresh."
+              : createGate.disabledReason,
+            onClick: () => {
+              if (!createGate.isAllowed) {
+                return;
+              }
 
-            setShowCreateOAuthModal(true);
+              setShowCreateOAuthModal(true);
+            },
           },
-        },
-      ]
-    : [];
+        ]
+      : []),
+    ...(isGlobal
+      ? [
+          {
+            title: "Runbook Global Variables",
+            icon: IconProp.BookOpen,
+            buttonStyle: ButtonStyleType.OUTLINE,
+            buttonSize: ButtonSize.Small,
+            onClick: () => {
+              Navigation.navigate(
+                RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.RUNBOOKS_VARIABLES] as Route,
+                ),
+              );
+            },
+          },
+        ]
+      : []),
+  ];
 
   const onOAuthVariableCreated: (
     variable: WorkflowVariable,
@@ -240,7 +262,7 @@ const WorkflowVariablesTable: FunctionComponent<ComponentProps> = (
         cardProps={{
           title: isGlobal ? "Global Variables" : "Workflow Variables",
           description: isGlobal
-            ? "Values every workflow in this project can use, such as API keys and URLs. Create an OAuth 2.0 variable from the More menu."
+            ? "Values every workflow and runbook in this project can use via {{global.variables.NAME}}, such as API keys and URLs. Create an OAuth 2.0 variable from the More menu."
             : "Values only this workflow can use, such as API keys and URLs. Create an OAuth 2.0 variable from the More menu.",
           buttons: moreMenuButtons,
         }}

@@ -1,4 +1,4 @@
-import { BASE_URL } from "../../Config";
+import { BASE_URL, IS_BILLING_ENABLED } from "../../Config";
 import {
   gotoProjectPage,
   registerAndCreateProject,
@@ -97,9 +97,16 @@ test.describe("fix pull requests are each AI rule's", () => {
     test.setTimeout(300000);
     page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.setDefaultTimeout(30000);
+    /*
+     * Code repositories need the Growth plan, and a rule that names one is
+     * held to its caller's read of them: on a project below it, the last
+     * test's foreign repository is refused for the plan before the project
+     * is asked about it (RelationListPermission's findReadableIds).
+     */
     projectId = await registerAndCreateProject({
       page,
       projectNamePrefix: "E2E rule pull requests",
+      preferredPlanName: IS_BILLING_ENABLED ? "Growth" : undefined,
     });
   });
 

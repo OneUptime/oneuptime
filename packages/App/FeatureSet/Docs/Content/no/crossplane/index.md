@@ -39,7 +39,7 @@ kubectl apply -f provider.yaml
 kubectl get providers.pkg.crossplane.io provider-oneuptime
 ```
 
-Når både `INSTALLED` og `HEALTHY` viser `True`, kjører provideren. Den samme pakken ligger på Docker Hub, som `docker.io/oneuptime/provider-oneuptime`.
+Når både `INSTALLED` og `HEALTHY` viser `True`, kjører provideren. Den samme pakken ligger på Docker Hub, som `docker.io/oneuptime/provider-oneuptime`, og på Upbound, som `xpkg.upbound.io/oneuptime/provider-oneuptime`. [Upbound Marketplace](https://marketplace.upbound.io/providers/oneuptime/provider-oneuptime/) viser den med alle ressurstypene den forvalter.
 
 ### Velg en versjon
 

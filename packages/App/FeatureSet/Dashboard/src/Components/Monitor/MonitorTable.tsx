@@ -25,6 +25,7 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import {
   ModalTableBulkDefaultActions,
+  ModelTableRead,
   SaveFilterProps,
 } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -113,6 +114,23 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import useMonitorTemplateBulkActions from "./TemplateChange/useMonitorTemplateBulkActions";
 import { MonitorTemplateChangeDialogTemplate } from "./TemplateChange/MonitorTemplateChangeDialog";
+import MonitorStatusSummaryCards from "./MonitorStatusSummaryCards";
+import {
+  applyMonitorStatusSummaryTile,
+  MONITOR_MONITORING_FACET,
+  MonitorStatusBuckets,
+  MonitorStatusSummaryTile,
+  shouldShowMonitorStatusSummary,
+} from "./MonitorStatusSummaryTiles";
+import { MonitorRowTelemetry } from "./MonitorListTelemetry";
+import useMonitorListTelemetry, {
+  UseMonitorListTelemetryResult,
+} from "./useMonitorListTelemetry";
+import RelativeTime from "../EpisodeView/RelativeTime";
+import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatMilliseconds } from "Common/Utils/Milliseconds";
+import { MONITORS_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
 export interface ComponentProps {
   query?: Query<Monitor> | undefined;
@@ -159,6 +177,12 @@ export interface ComponentProps {
    * still run, and the page shows it (MonitorTemplateChangesNotice, #11454).
    */
   onTemplateChangeDialogClosed?: (() => void) | undefined;
+  /*
+   * Whether to show the fleet status summary strip above the table. Enabled
+   * by default on unscoped live monitor lists and hidden automatically on
+   * archived or pre-filtered status pages.
+   */
+  showStatusSummary?: boolean | undefined;
 }
 
 const MonitorsTable: FunctionComponent<ComponentProps> = (
@@ -187,6 +211,20 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
   );
 
   const isArchivedView: boolean = Boolean(props.isArchivedView);
+
+  const showStatusSummary: boolean = shouldShowMonitorStatusSummary({
+    query: props.query,
+    isArchivedView: isArchivedView,
+    showStatusSummary: props.showStatusSummary,
+  });
+
+  const currentProjectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+  const {
+    getTelemetryForMonitor,
+    isTelemetryLoadingForMonitor,
+    onMonitorsFetched,
+  }: UseMonitorListTelemetryResult = useMonitorListTelemetry();
 
   /*
    * The archive state is part of every mount's scope, set here rather than by
@@ -501,6 +539,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
         return buildEnumFacetQuery(values, operator);
       },
     },
+    ...(showStatusSummary ? [MONITOR_MONITORING_FACET] : []),
     ...(isScopedToTemplate ? [] : [monitorTemplateFacet]),
   ];
 
@@ -511,7 +550,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
    * per-table id for the pages that embed this table without saved views.
    */
   const tableUrlStateKey: string =
-    props.saveFilterProps?.tableId || "monitors-table";
+    props.saveFilterProps?.tableId || MONITORS_LIST_URL_STATE_KEY;
 
   /*
    * One chip per custom field this project has defined, appended after the
@@ -527,6 +566,9 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
     filterBar,
     emptyState: facetEmptyState,
     mergeFiltersIntoQuery,
+    facetSelections,
+    facetOperators,
+    setFacetSelection,
     facetSaveState,
     restoreFacetState,
   } = useResourceOwners<Monitor>({
@@ -700,8 +742,107 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
     ];
   }
 
+  const onSummaryTileClick: (
+    tile: MonitorStatusSummaryTile,
+    statusBuckets: MonitorStatusBuckets,
+  ) => void = (
+    tile: MonitorStatusSummaryTile,
+    statusBuckets: MonitorStatusBuckets,
+  ): void => {
+    if (!setFacetSelection) {
+      return;
+    }
+
+    applyMonitorStatusSummaryTile({
+      tile: tile,
+      statusBuckets: statusBuckets,
+      facetSelections: facetSelections || {},
+      facetOperators: facetOperators || {},
+      setFacetSelection: setFacetSelection,
+    });
+  };
+
+  const inlineTelemetryColumns: Array<Column<Monitor>> = isArchivedView
+    ? []
+    : [
+        {
+          id: "latestResponseTime",
+          field: {
+            _id: true,
+          },
+          title: "Response Time",
+          type: FieldType.Element,
+          disableSort: true,
+          hideOnMobile: true,
+          getElement: (item: Monitor): ReactElement => {
+            if (isTelemetryLoadingForMonitor(item)) {
+              return <InlineValueSkeleton widthClassName="w-12" />;
+            }
+
+            const telemetry: MonitorRowTelemetry = getTelemetryForMonitor(item);
+
+            if (telemetry.responseTimeInMs === null) {
+              return <TableEmptyValue />;
+            }
+
+            return (
+              <span className="text-sm tabular-nums text-gray-700">
+                {formatMilliseconds(translator, telemetry.responseTimeInMs, {
+                  maximumFractionDigits: 0,
+                })}
+              </span>
+            );
+          },
+        },
+        {
+          id: "lastChecked",
+          field: {
+            _id: true,
+          },
+          title: "Last Checked",
+          type: FieldType.Element,
+          disableSort: true,
+          hideOnMobile: true,
+          getElement: (item: Monitor): ReactElement => {
+            if (isTelemetryLoadingForMonitor(item)) {
+              return <InlineValueSkeleton widthClassName="w-16" />;
+            }
+
+            const telemetry: MonitorRowTelemetry = getTelemetryForMonitor(item);
+
+            if (!telemetry.lastCheckedAt) {
+              return <TableEmptyValue />;
+            }
+
+            return (
+              <RelativeTime
+                date={telemetry.lastCheckedAt}
+                className="text-sm text-gray-700"
+              />
+            );
+          },
+        },
+      ];
+
   return (
     <div>
+      {showStatusSummary && currentProjectId ? (
+        <MonitorStatusSummaryCards
+          projectId={currentProjectId}
+          baseQuery={scopedQuery}
+          facetSelections={facetSelections || {}}
+          facetOperators={facetOperators || {}}
+          onTileClick={onSummaryTileClick}
+          /*
+           * Read again when the page asks, or the monitors' template
+           * changed. As monitors change it reads again on its own, at most
+           * every 30 s: not with the table's reads below (#12436).
+           */
+          refreshToken={`${props.refreshToggle || ""}-${templateChangeToggle}`}
+        />
+      ) : (
+        <></>
+      )}
       <ModelTable<Monitor>
         modelType={Monitor}
         enableJsonImportExport={!props.disableCreate && !isArchivedView}
@@ -786,8 +927,22 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery(scopedQuery)}
-        onFetchSuccess={(data: Array<Monitor>) => {
-          onResourcesFetched(data);
+        /*
+         * The rows' owners and probe readings. A read the list makes to
+         * keep itself current, of the same rows, keeps those on show while
+         * they are recent (#12431, #12436): such a read is the list's own
+         * request alone, where it was eight or nine.
+         */
+        onFetchSuccess={(
+          data: Array<Monitor>,
+          _totalCount: number,
+          read?: ModelTableRead,
+        ) => {
+          onResourcesFetched(data, { isBackground: read?.isBackground });
+
+          if (!isArchivedView) {
+            onMonitorsFetched(data, { isBackground: read?.isBackground });
+          }
         }}
         createEditModalWidth={ModalWidth.Large}
         cardProps={{
@@ -815,6 +970,11 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
           firstMeasuredAt: true,
           createdAt: true,
           monitoringInterval: true,
+          telemetryMonitorLastMonitorAt: true,
+          serverMonitorRequestReceivedAt: true,
+          incomingRequestMonitorHeartbeatCheckedAt: true,
+          incomingEmailMonitorLastEmailReceivedAt: true,
+          incomingEmailMonitorHeartbeatCheckedAt: true,
         }}
         noItemsMessage={props.noItemsMessage}
         showRefreshButton={true}
@@ -924,6 +1084,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
               );
             },
           },
+          ...inlineTelemetryColumns,
           ...(isScopedToTemplate ? [] : [monitorTemplateColumn]),
           {
             field: {

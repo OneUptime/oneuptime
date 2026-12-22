@@ -1,4 +1,4 @@
-import { sha256Hex } from "../AutoRemediation/RemediationPlanFingerprint";
+import { sha256Hex } from "../../Utils/DataSecurity/Sha256Hex";
 import { DataStoreKind } from "./DataStoreKind";
 import { RUM_SESSION_TAGS_PREFIX } from "./RumSessionPlaces";
 import { toStableJsonText } from "./DataSecurityAi";

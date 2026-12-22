@@ -11,17 +11,18 @@ import {
   ocsfEventClassByUid,
 } from "../../Types/SecurityEvent/OcsfEventClass";
 import {
-  ProcessFields,
-  ProcessReading,
   buildObservables,
   buildProcessFields,
   contentHashEventUid,
   flattenPayload,
   mergeProcessReadings,
   parseEventTime,
+  ProcessFields,
+  ProcessReading,
   readString,
   readStringArray,
   readValue,
+  sourceTimeOrNow,
 } from "./NormalizerHelpers";
 
 /*
@@ -468,7 +469,7 @@ export default class UdmNormalizer {
       (eventType ? prettifyUdmEventType(eventType) : "Security event");
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time),
       eventUid,
       categoryUid,
       categoryName,

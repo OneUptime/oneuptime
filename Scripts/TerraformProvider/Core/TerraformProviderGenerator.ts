@@ -71,7 +71,6 @@ release:
 
 	GOOS=windows GOARCH=386 go build -o ./builds/\${BINARY}_windows_386.exe
 	GOOS=windows GOARCH=amd64 go build -o ./builds/\${BINARY}_windows_amd64.exe
-	GOOS=windows GOARCH=arm go build -o ./builds/\${BINARY}_windows_arm.exe
 	GOOS=windows GOARCH=arm64 go build -o ./builds/\${BINARY}_windows_arm64.exe
 
 install: build
@@ -149,6 +148,8 @@ builds:
         goarch: arm
       - goos: solaris
         goarch: arm64
+      - goos: windows
+        goarch: arm
     flags:
       - -trimpath
     ldflags:

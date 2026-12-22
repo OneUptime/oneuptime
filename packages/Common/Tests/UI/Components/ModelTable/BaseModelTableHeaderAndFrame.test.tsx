@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import React from "react";
+import FormValues from "../../../../UI/Components/Forms/Types/FormValues";
 import {
   afterEach,
   beforeEach,
@@ -509,8 +510,8 @@ describe("a table's header controls on a phone", () => {
 
   test("Duplicate opens the Create modal prefilled with cloned values when showDuplicateButton is enabled", async () => {
     const capturedModalArgs: Array<{
-      initialValuesOverride?: JSONObject;
-      createFormTitleOverride?: string;
+      initialValuesOverride?: FormValues<Monitor> | undefined;
+      createFormTitleOverride?: string | undefined;
     }> = [];
     const baseProps: BaseModelTableProps<Monitor> = makeProps({
       title: "Monitors",
@@ -520,8 +521,8 @@ describe("a table's header controls on a phone", () => {
     baseProps.isCreateable = true;
     baseProps.showDuplicateButton = true;
     baseProps.callbacks.showCreateEditModal = (data: {
-      initialValuesOverride?: JSONObject;
-      createFormTitleOverride?: string;
+      initialValuesOverride?: FormValues<Monitor> | undefined;
+      createFormTitleOverride?: string | undefined;
     }): React.ReactElement => {
       capturedModalArgs.push({
         initialValuesOverride: data.initialValuesOverride,

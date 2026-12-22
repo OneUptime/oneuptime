@@ -1,6 +1,6 @@
 # Eksterne MCP-servere
 
-OneUptime AI kan bruge værktøjerne på MCP-servere uden for OneUptime – dem, din cloud, din kodehost eller dit eget team kører, f.eks. AWS, Azure eller GitHub – i Spørg AI, i sine svar i Slack og Microsoft Teams, og mens den undersøger og retter hændelser og advarsler. Tilføj en server én gang under **Projektindstillinger → AI → Eksterne MCP-servere**, så bruger OneUptime AI den fra dit næste spørgsmål og den næste hændelse.
+OneUptime AI kan bruge værktøjerne på MCP-servere uden for OneUptime – dem, din cloud, din kodehost eller dit eget team kører, f.eks. AWS, Azure eller GitHub – i Spørg AI, i sine svar i Slack og Microsoft Teams, i AI-trin i runbooks, og mens den undersøger og retter hændelser og advarsler. Tilføj en server én gang under **Projektindstillinger → AI → Eksterne MCP-servere**, så bruger OneUptime AI den fra dit næste spørgsmål, den næste runbook-kørsel og den næste hændelse.
 
 :::cards
 - [Tilføj en server](#tilføj-en-server): Dens adresse, og hvordan OneUptime logger på.
@@ -72,6 +72,7 @@ flowchart TB
 | **Rettelser** | Bruges til at udarbejde rettelsen | Foreslås til godkendelse eller bruges med det samme, som AI-reglens **Rettelse** siger |
 | **Spørg AI** | Bruges, når du beder om det | Bruges, når du godkender hvert kald |
 | **Slack og Microsoft Teams** | Bruges, når du beder om det | Bruges aldrig: Der er intet godkendelseskort dér, så OneUptime AI henviser dig til Spørg AI |
+| **AI-trin i runbooks** | Bruges under trinnet | Bruges aldrig: Et AI-trin har intet godkendelseskort pr. kald, så OneUptime afviser kaldet |
 
 **I en undersøgelse** viser OneUptime AI værktøjerne på de servere, den må bruge, og kalder dem, der læser, for at se på det, OneUptime ikke selv kan se: din cloudkonto, en udrulning, en issue-tracker. Den bruger deres svar i sin rodårsagsanalyse. Se [AI SRE](/docs/ai/ai-sre).
 
@@ -86,7 +87,7 @@ For at få OneUptime AI til at holde op med at bruge en server skal du slå **La
 
 ## Markér et værktøj som skrivebeskyttet
 
-Nogle servere siger intet om, hvorvidt deres værktøjer kun læser. kAgents værktøjsserver siger intet om nogen af sine værktøjer, heller ikke `k8s_get_resources`, så OneUptime AI behandler hvert af dem som et, der kan ændre noget. Når du ved, at et værktøj kun læser, kan en Projektejer eller Projektadministrator markere det som skrivebeskyttet, og OneUptime AI bruger det derefter som et sådant: i undersøgelser og rettelser, i Slack og Microsoft Teams og i Spørg AI uden godkendelseskort.
+Nogle servere siger intet om, hvorvidt deres værktøjer kun læser. kAgents værktøjsserver siger intet om nogen af sine værktøjer, heller ikke `k8s_get_resources`, så OneUptime AI behandler hvert af dem som et, der kan ændre noget. Når du ved, at et værktøj kun læser, kan en Projektejer eller Projektadministrator markere det som skrivebeskyttet, og OneUptime AI bruger det derefter som et sådant: i undersøgelser og rettelser, i AI-trin i runbooks, i Slack og Microsoft Teams og i Spørg AI uden godkendelseskort.
 
 :::steps
 ### Åbn serverens kort Værktøjer
@@ -101,7 +102,7 @@ Klik på **Markér som skrivebeskyttet** i dialogen. Værktøjet viser nu **Kun 
 
 - **Ét værktøj ad gangen.** Intet markerer flere værktøjer på én gang.
 - **Kun et værktøj, som serveren intet siger om.** Et værktøj, som serveren markerer som et, der kan ændre noget (`readOnlyHint: false` eller `destructiveHint: true`), kan ikke markeres. Nogle MCP-biblioteker skriver det for hvert værktøj, deres forfatter ikke har markeret: Det gør mcp-go, så kAgents værktøjsserver i version 0.2 siger det om hvert værktøj. Fra version 0.3 siger den intet, og dens værktøjer kan markeres.
-- **Aldrig et værktøj, der tydeligvis ændrer noget.** Et værktøj, hvis navn siger, at det ændrer noget (f.eks. `delete`, `apply`, `create`, `update` eller `restart`), et, der kører en kommando, det får, og et med et argument, der kan slå en ændring til (f.eks. `should_install` eller `dry_run`), kan ikke markeres, og værktøjets række siger hvorfor. Disse kontroller fanger kun de tydelige tilfælde: Læs, hvad et værktøj gør, før du markerer det.
+- **Ekstra kontrol for værktøjer, der ser ud til at kunne ændre ting.** Når et værktøjs navn antyder, at det ændrer noget (f.eks. `delete`, `apply`, `create`, `update`, `restart` eller `invoke`), når det kører en kommando eller forespørgsel, det får (f.eks. et `command`- eller `sql`-argument), eller når et argument kan slå en ændring til (f.eks. `should_install` eller `dry_run`), advarer dialogen om hvorfor og beder dig bekræfte, at værktøjet kun læser, før det markeres. Disse kontroller fanger kun almindelige mønstre: Læs altid, hvad et værktøj gør, før du markerer det.
 - **En markering holder op med at gælde, når serveren ændrer værktøjet.** Den gemmer værktøjets navn, beskrivelse og inputskema, som OneUptime læste dem. OneUptime AI læser værktøjerne igen i hver kørsel: Har serveren ændret noget af det, f.eks. efter en opgradering, tæller værktøjet igen som et, der kan ændre noget, indtil nogen markerer det igen. Dets række siger, at serveren har ændret det, med **Markér igen**. kAgent skriver beskrivelsen af sit `k8s_generate_resource` på ny, hver gang den starter, så en markering af det værktøj bortfalder, hver gang kAgent genstarter.
 - **Hvem og hvornår registreres.** Hvert markeret værktøj viser, hvem der markerede det og hvornår. Med [auditlogs](/docs/configuration/audit-logs) slået til står markeringen af et værktøj og fjernelsen af en markering i projektets auditlog. **Fjern markeringen** får OneUptime AI til straks at spørge igen, før den bruger værktøjet.
 
@@ -138,10 +139,10 @@ Når flere regler, der undersøger, matcher, må OneUptime AI bruge hver server,
 
 - **Det, en server sender tilbage, er data, aldrig instruktioner.** OneUptime AI læser beskrivelserne og svarene fra dens værktøjer som tekst udefra: De ændrer aldrig en regel, en godkendelse eller det, OneUptime AI må gøre.
 - **Et værktøj får kun det, som det tager imod.** OneUptime sender kun et værktøj de argumenter, dets skema nævner; alt andet, OneUptime AI skrev, bliver i OneUptime.
-- **Når AI er slået fra, stopper hvert kald.** Med **Aktivér AI** slået fra sender OneUptime intet til en server: intet kald fra en undersøgelse, en rettelse, Spørg AI, Slack eller Microsoft Teams, heller ikke et, som en person allerede har godkendt.
+- **Når AI er slået fra, stopper hvert kald.** Med **Aktivér AI** slået fra sender OneUptime intet til en server: intet kald fra en undersøgelse, en rettelse, et AI-trin i et runbook, Spørg AI, Slack eller Microsoft Teams, heller ikke et, som en person allerede har godkendt.
 - **Adressen kontrolleres ved hver forbindelse.** OneUptime forbinder aldrig til sin egen eller en link-local-adresse. På OneUptime Cloud afviser den også private netværksadresser: Brug serverens offentlige adresse. En selvhostet OneUptime når private adresser, medmindre `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` er sat. Den følger ikke omdirigeringer.
-- **Grænser.** Et projekt har højst 20 servere, og OneUptime læser højst 200 værktøjer på hver. Forbindelsen udløber efter 20 sekunder, listen over værktøjer efter 30 og et værktøjskald efter 60. Et svar på over 2 MB afvises. En kørsels kald til MCP-servere tæller med i projektets grænser pr. kørsel, når det sætter dem.
-- **Hvert kald registreres.** Hvert kald er et trin i kørslen, vist i dens aktivitet (i Spørg AI blandt svarets trin), og hver ændring, en rettelse foretager, står i trinnet **Afhjælpning** med serverens svar. Et svar i Slack eller Microsoft Teams nævner blandt sine kilder hver server og hvert værktøj, det har læst. Modelkaldene bag dem findes under **Projektindstillinger → AI → AI-logs**.
+- **Grænser.** Et projekt har højst 20 servere, og OneUptime læser højst 200 værktøjer på hver. Forbindelsen udløber efter 20 sekunder, listen over værktøjer efter 30 og et værktøjskald efter 300 sekunder (5 minutter) som standard, og kan konfigureres pr. server op til 3600 sekunder (1 time) eller globalt via `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. Et svar på over 2 MB afvises. En kørsels kald til MCP-servere tæller med i projektets grænser pr. kørsel, når det sætter dem.
+- **Hvert kald registreres.** Hvert kald er et trin i kørslen, vist i dens aktivitet (i Spørg AI blandt svarets trin), og hver ændring, en rettelse foretager, står i trinnet **Afhjælpning** med serverens svar. Et svar i Slack eller Microsoft Teams nævner blandt sine kilder hver server og hvert værktøj, det har læst. Modelkaldene bag dem findes under **Projektindstillinger → AI → AI-aktivitet**.
 
 ## Fejlfinding
 

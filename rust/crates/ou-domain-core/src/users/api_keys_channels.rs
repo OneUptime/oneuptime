@@ -1,0 +1,951 @@
+//! ApiKeyAPI, Telegram, workspace/webhook test channels, and push devices.
+
+use super::*;
+
+// ============================================================================
+// ApiKeyAPI's own route: a key made over (hash-only storage, the new secret
+// answered once with Cache-Control: no-store). Making a key is BaseAPI's
+// create, which the app's table routes answer, as Node's do.
+// ============================================================================
+
+pub(super) async fn reset_api_key(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let key_id = parse_uuid(&id, "Invalid API key ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin", "EditProjectApiKey"],
+        "You do not have permission to reset project API keys.",
+    )?;
+    let mut existing = state
+        .store
+        .get_api_key(&key_id)
+        .await?
+        .filter(|k| k.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("API key not found.".to_string()))?;
+    // The key's new value hands its taker everything the key may do: it goes only to who could
+    // give the key each permission it allows, at its labels (Node's
+    // `ApiKeyService.onUpdatePermitted`, `ApiKeyPermissionService.assertCallerCanTakeKey`). A key
+    // resetting itself holds all of its own; OneUptime and a master admin are not held to it.
+    if !props.is_root && !props.is_master_admin {
+        let allows = state
+            .store
+            .api_key_allow_rows(&existing.id, &project_id)
+            .await?;
+        if let Some(permission) = ou_db_pg::grant_ceiling::first_api_key_permission_not_givable(
+            &props,
+            &project_id,
+            &allows,
+        ) {
+            return Err(DomainError::NotAuthorized(
+                ou_db_pg::grant_ceiling::api_key_take_refused_message(&existing.name, permission),
+            ));
+        }
+    }
+
+    let new_plaintext = generate_random_secret_uuid();
+    let new_hash = crate::api_key_hash(&new_plaintext, &state.config.encryption_secret);
+    let new_hint = secret_hint(&new_plaintext);
+    existing.key_hash = new_hash;
+    existing.api_key_hint = new_hint.clone();
+    state.store.upsert_api_key(existing).await?;
+
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "apiKey": new_plaintext,
+            "apiKeyHint": new_hint,
+        }),
+    ))
+}
+
+// ============================================================================
+// Telegram, Workspace/Webhook Test Channels, and Push Devices
+// ============================================================================
+
+pub(super) async fn telegram_verification_info(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let item_id = parse_uuid(
+        payload
+            .get("itemId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?,
+        CHANNEL_NOT_FOUND_MESSAGE,
+    )?;
+    let rec = state
+        .store
+        .get_telegram_channel(&item_id)
+        .await?
+        .filter(|t| t.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
+    if !state
+        .store
+        .is_active_project_member(&rec.project_id, &rec.user_id)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+
+    let bot_username = if let Some(pool) = state.store.pg_pool() {
+        let server_cfg =
+            load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
+                raw.and_then(|s| state.config.read_stored_value(&s))
+            })
+            .await;
+        server_cfg.telegram.bot_username
+    } else {
+        EnvSource::from_process_env()
+            .ok()
+            .and_then(|e| e.get_non_empty("TELEGRAM_BOT_USERNAME"))
+    };
+
+    let info = build_telegram_verification_info(
+        &rec.id,
+        &rec.verification_token,
+        bot_username.as_deref(),
+        rec.is_verified,
+        (!rec.chat_id.is_empty()).then(|| rec.chat_id.clone()),
+    );
+    let val = serde_json::to_value(info).map_err(|e| DomainError::Internal(e.to_string()))?;
+    Ok(Json(val))
+}
+
+pub(super) async fn telegram_resend_verification_code(
+    State(state): State<Arc<CoreDomainState>>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let address = client_ip(&state, &headers, peer);
+    assert_within_verification_limit(
+        &state,
+        VerificationCodeRateLimitBucket::Resend,
+        &payload,
+        &uid,
+        &address,
+    )
+    .await?;
+    let item_id = parse_uuid(
+        payload
+            .get("itemId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?,
+        CHANNEL_NOT_FOUND_MESSAGE,
+    )?;
+    let mut rec = state
+        .store
+        .get_telegram_channel(&item_id)
+        .await?
+        .filter(|t| t.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
+    // Node's UserTelegramService asks this before membership.
+    if rec.is_verified {
+        return Err(DomainError::BadData(
+            CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
+        ));
+    }
+    if !state
+        .store
+        .is_active_project_member(&rec.project_id, &rec.user_id)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+    // The cooldown runs from the current token's issue, which the token says;
+    // a token issued in the future has expired in Node's reading and may be
+    // replaced at once.
+    let now_ms = state.now_ms();
+    let retry_after = resend_retry_after_seconds(
+        telegram_token_issued_at_ms(&rec.verification_token).filter(|sent| *sent <= now_ms),
+        now_ms,
+        state.config.verification_resend_cooldown_seconds,
+    );
+    if retry_after > 0 {
+        return Err(DomainError::TooManyRequests(format!(
+            "Please wait {retry_after} seconds before rotating the Telegram verification code."
+        )));
+    }
+    rec.verification_token = mint_telegram_verification_token(now_ms);
+    state.store.upsert_telegram_channel(rec.clone()).await?;
+    Ok(Json(json!({
+        "sent": true,
+        "itemId": rec.id,
+    })))
+}
+
+pub(super) async fn handle_testable_channel(
+    state: Arc<CoreDomainState>,
+    kind: &str,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let item_id = parse_uuid(
+        payload
+            .get("itemId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?,
+        CHANNEL_NOT_FOUND_MESSAGE,
+    )?;
+    let rec = state
+        .store
+        .get_testable_channel(kind, &item_id)
+        .await?
+        .filter(|r| r.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
+    if !state
+        .store
+        .is_active_project_member(&rec.project_id, &rec.user_id)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+
+    if let Some(pool) = state.store.pg_pool() {
+        let dispatcher = build_live_channel_dispatcher(&state, pool);
+        let about = NotificationAbout {
+            project_id: Uuid::parse_str(&rec.project_id).ok(),
+            user_id: Uuid::parse_str(&rec.user_id).ok(),
+            ..NotificationAbout::default()
+        };
+        let outcome = match kind {
+            "slack" => {
+                dispatcher
+                    .send_workspace_dm(
+                        "Slack",
+                        &rec.target,
+                        "OneUptime Test Notification",
+                        "This is a test notification from OneUptime.",
+                        &about,
+                    )
+                    .await
+            }
+            "microsoft-teams" => {
+                dispatcher
+                    .send_workspace_dm(
+                        "MicrosoftTeams",
+                        &rec.target,
+                        "OneUptime Test Notification",
+                        "This is a test notification from OneUptime.",
+                        &about,
+                    )
+                    .await
+            }
+            "mattermost" => {
+                dispatcher
+                    .send_workspace_dm(
+                        "Mattermost",
+                        &rec.target,
+                        "OneUptime Test Notification",
+                        "This is a test notification from OneUptime.",
+                        &about,
+                    )
+                    .await
+            }
+            "webhook" => {
+                let secret = if let Ok(row_uuid) = Uuid::parse_str(&rec.id) {
+                    sqlx::query_scalar::<_, Option<String>>(
+                        r#"SELECT "secret" FROM "UserWebhook"
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(row_uuid)
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .and_then(|s| state.config.read_stored_value(&s))
+                } else {
+                    None
+                };
+                let test_payload = json!({
+                    "event": "test",
+                    "itemId": rec.id,
+                    "projectId": rec.project_id,
+                    "message": "This is a test notification from OneUptime.",
+                });
+                dispatcher
+                    .send_webhook(
+                        &rec.target,
+                        secret.as_deref(),
+                        Some("test"),
+                        &test_payload,
+                        &about,
+                    )
+                    .await
+            }
+            _ => {
+                return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+            }
+        };
+        return Ok(Json(json!({
+            "sent": outcome.sent,
+            "kind": kind,
+            "itemId": rec.id,
+            "target": rec.target,
+            "status": outcome.log_status,
+            "statusMessage": outcome.status_message,
+        })));
+    }
+
+    Ok(Json(json!({
+        "sent": true,
+        "kind": kind,
+        "itemId": rec.id,
+        "target": rec.target,
+    })))
+}
+
+pub(super) async fn test_slack_channel(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    handle_testable_channel(st, "slack", headers, qp, body).await
+}
+
+pub(super) async fn test_microsoft_teams_channel(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    handle_testable_channel(st, "microsoft-teams", headers, qp, body).await
+}
+
+pub(super) async fn test_mattermost_channel(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    handle_testable_channel(st, "mattermost", headers, qp, body).await
+}
+
+pub(super) async fn test_webhook_channel(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    handle_testable_channel(st, "webhook", headers, qp, body).await
+}
+
+/// Server-wide push notifications disabled message (`PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE`).
+pub(super) const PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE: &str = "Push notifications are turned off on this server. Turn them back on in Admin Dashboard to register devices or send push notifications.";
+
+pub(super) fn read_stated_critical_alert_flag(raw: Option<&Value>) -> Option<bool> {
+    match raw? {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) if s == "true" => Some(true),
+        Value::String(s) if s == "false" => Some(false),
+        _ => None,
+    }
+}
+
+pub(super) fn is_mobile_push_device_type(device_type: &str) -> bool {
+    matches!(device_type, "ios" | "android" | "expo" | "unifiedpush")
+}
+
+pub(super) fn read_push_project_id(payload: &serde_json::Map<String, Value>) -> Option<String> {
+    let raw = payload.get("projectId")?;
+    match raw {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Object(map) => map
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        _ => None,
+    }
+}
+
+pub(super) fn push_device_token_matches(stored: &str, candidate: &str) -> bool {
+    let stored_trimmed = stored.trim();
+    let cand_trimmed = candidate.trim();
+    if stored_trimmed.is_empty() || cand_trimmed.is_empty() {
+        return false;
+    }
+    if timing_safe_equal(stored_trimmed, cand_trimmed) {
+        return true;
+    }
+    let stored_hash = hash_push_device_token(stored_trimmed);
+    if timing_safe_equal(&stored_hash, cand_trimmed) {
+        return true;
+    }
+    let cand_hash = hash_push_device_token(cand_trimmed);
+    timing_safe_equal(stored_trimmed, &cand_hash)
+}
+
+pub(super) async fn push_register(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = match read_push_project_id(&payload) {
+        Some(raw_pid) => parse_uuid(&raw_pid, "Invalid projectId.")?,
+        None => assert_tenant_scoped(&props)?,
+    };
+    let uid = assert_authenticated_project_member(&props, &project_id)?;
+
+    if state
+        .store
+        .get_global_config()
+        .await?
+        .disable_push_notifications
+    {
+        return Err(DomainError::BadData(
+            PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE.to_string(),
+        ));
+    }
+
+    let token = payload
+        .get("deviceToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("deviceToken is required.".to_string()))?;
+
+    let raw_platform = payload
+        .get("deviceType")
+        .or_else(|| payload.get("platform"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let platform = match raw_platform.as_deref() {
+        None => "ios".to_string(),
+        Some(kind @ ("web" | "ios" | "android" | "expo" | "unifiedpush")) => kind.to_string(),
+        Some(_) => {
+            return Err(DomainError::BadData(
+                "Invalid deviceType. Must be one of: web, ios, android, expo, unifiedpush."
+                    .to_string(),
+            ));
+        }
+    };
+    let is_mobile = is_mobile_push_device_type(&platform);
+    let stated_critical = read_stated_critical_alert_flag(payload.get("isCriticalAlertEnabled"));
+
+    // Deduplicate existing device by (userId, projectId, deviceToken) or renew `previousDeviceToken`/`oldDeviceToken`.
+    let existing_devices = state.store.list_push_devices_for_user(&uid).await?;
+    let prev_token = payload
+        .get("previousDeviceToken")
+        .or_else(|| payload.get("oldDeviceToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !push_device_token_matches(s, token));
+
+    if let Some(mut existing) = existing_devices
+        .iter()
+        .find(|d| {
+            d.project_id.eq_ignore_ascii_case(&project_id)
+                && push_device_token_matches(&d.device_token, token)
+        })
+        .cloned()
+    {
+        if is_mobile {
+            if let Some(flag) = stated_critical {
+                existing.critical_alerts_enabled = flag;
+            }
+            if !existing.is_verified {
+                existing.is_verified = true;
+            }
+            state.store.upsert_push_device(existing.clone()).await?;
+        }
+        let mut resp = serde_json::Map::new();
+        resp.insert("success".to_string(), json!(true));
+        resp.insert("deviceId".to_string(), json!(existing.id));
+        resp.insert("alreadyRegistered".to_string(), json!(true));
+        resp.insert("registered".to_string(), json!(true));
+        resp.insert("isVerified".to_string(), json!(existing.is_verified));
+        if is_mobile {
+            resp.insert(
+                "isCriticalAlertEnabled".to_string(),
+                json!(existing.critical_alerts_enabled),
+            );
+        }
+        return Ok(Json(Value::Object(resp)));
+    }
+
+    if is_mobile {
+        if let Some(old_tok) = prev_token {
+            if let Some(mut renewed) = existing_devices.into_iter().find(|d| {
+                d.project_id.eq_ignore_ascii_case(&project_id)
+                    && push_device_token_matches(&d.device_token, old_tok)
+            }) {
+                renewed.device_token = token.to_string();
+                renewed.is_verified = true;
+                if let Some(flag) = stated_critical {
+                    renewed.critical_alerts_enabled = flag;
+                }
+                state.store.upsert_push_device(renewed.clone()).await?;
+                return Ok(Json(json!({
+                    "success": true,
+                    "deviceId": renewed.id,
+                    "alreadyRegistered": true,
+                    "registered": true,
+                    "isVerified": true,
+                    "isCriticalAlertEnabled": renewed.critical_alerts_enabled,
+                })));
+            }
+        }
+    }
+
+    let mut prefs = serde_json::Map::new();
+    if let Some(name) = payload
+        .get("deviceName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        prefs.insert("deviceName".to_string(), json!(name));
+    }
+    if let Some(sound) = payload.get("criticalAlertSound").and_then(Value::as_str) {
+        if is_valid_critical_alert_sound(sound) {
+            prefs.insert("sound".to_string(), json!(sound.trim()));
+        }
+    }
+    if let Some(vol) = payload.get("criticalAlertVolume").and_then(Value::as_u64) {
+        if (10..=100).contains(&vol) {
+            prefs.insert("volume".to_string(), json!(vol));
+        }
+    }
+
+    let critical_enabled = is_mobile && stated_critical.unwrap_or(false);
+    let device = PushDeviceRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        user_id: uid,
+        device_token: token.to_string(),
+        platform,
+        is_verified: true,
+        critical_alerts_enabled: critical_enabled,
+        critical_alert_preferences: Value::Object(prefs),
+    };
+    state.store.upsert_push_device(device.clone()).await?;
+
+    let mut resp = serde_json::Map::new();
+    resp.insert("success".to_string(), json!(true));
+    resp.insert("deviceId".to_string(), json!(device.id));
+    resp.insert("alreadyRegistered".to_string(), json!(false));
+    resp.insert("registered".to_string(), json!(true));
+    resp.insert("isVerified".to_string(), json!(true));
+    if is_mobile {
+        resp.insert(
+            "isCriticalAlertEnabled".to_string(),
+            json!(critical_enabled),
+        );
+    }
+    Ok(Json(Value::Object(resp)))
+}
+
+pub(super) async fn push_unregister(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let device = if let Some(raw_id) = payload.get("deviceId").and_then(Value::as_str) {
+        let device_id = parse_uuid(raw_id, "Invalid deviceId.")?;
+        state
+            .store
+            .get_push_device(&device_id)
+            .await?
+            .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+            .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?
+    } else if let Some(token) = payload
+        .get("deviceToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let project_filter = read_push_project_id(&payload);
+        state
+            .store
+            .list_push_devices_for_user(&uid)
+            .await?
+            .into_iter()
+            .find(|d| {
+                project_filter
+                    .as_deref()
+                    .is_none_or(|pid| d.project_id.eq_ignore_ascii_case(pid))
+                    && push_device_token_matches(&d.device_token, token)
+            })
+            .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?
+    } else {
+        return Err(DomainError::BadData("deviceId is required.".to_string()));
+    };
+    state.store.delete_push_device(&device.id).await?;
+    Ok(Json(json!({ "unregistered": true, "deviceId": device.id })))
+}
+
+pub(super) async fn push_subscription_change(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let new_token = payload
+        .get("newDeviceToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut device = if let Some(raw_id) = payload.get("deviceId").and_then(Value::as_str) {
+        let device_id = parse_uuid(raw_id, "Invalid deviceId.")?;
+        let Some(_tok) = new_token else {
+            return Err(DomainError::BadData(
+                "newDeviceToken is required.".to_string(),
+            ));
+        };
+        state
+            .store
+            .get_push_device(&device_id)
+            .await?
+            .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+            .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?
+    } else if let Some(old_token) = payload
+        .get("oldDeviceToken")
+        .or_else(|| payload.get("previousDeviceToken"))
+        .or_else(|| payload.get("deviceToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some(_tok) = new_token else {
+            return Err(DomainError::BadData(
+                "newDeviceToken is required.".to_string(),
+            ));
+        };
+        let project_filter = read_push_project_id(&payload);
+        state
+            .store
+            .list_push_devices_for_user(&uid)
+            .await?
+            .into_iter()
+            .find(|d| {
+                project_filter
+                    .as_deref()
+                    .is_none_or(|pid| d.project_id.eq_ignore_ascii_case(pid))
+                    && push_device_token_matches(&d.device_token, old_token)
+            })
+            .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?
+    } else {
+        return Err(DomainError::BadData("deviceId is required.".to_string()));
+    };
+
+    let new_token =
+        new_token.ok_or_else(|| DomainError::BadData("newDeviceToken is required.".to_string()))?;
+    device.device_token = new_token.to_string();
+    state.store.upsert_push_device(device.clone()).await?;
+    Ok(Json(json!({ "updated": true, "deviceId": device.id })))
+}
+
+pub(super) async fn push_test_notification(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let did = parse_uuid(&device_id, "Invalid deviceId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let device = state
+        .store
+        .get_push_device(&did)
+        .await?
+        .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+
+    if state
+        .store
+        .get_global_config()
+        .await?
+        .disable_push_notifications
+    {
+        return Err(DomainError::BadData(
+            PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE.to_string(),
+        ));
+    }
+
+    if let Some(pool) = state.store.pg_pool() {
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let expo_token = env.get_non_empty("EXPO_ACCESS_TOKEN");
+        let relay_url = env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL");
+        let (expo_client, via_relay, _) =
+            build_expo_push_client(expo_token.as_deref(), relay_url.as_deref());
+        let vapid_subject = env
+            .get_non_empty("VAPID_SUBJECT")
+            .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_string());
+        let vapid_keys = load_or_create_vapid_keys_with_pool(
+            pool,
+            env.get_non_empty("VAPID_PUBLIC_KEY").as_deref(),
+            env.get_non_empty("VAPID_PRIVATE_KEY").as_deref(),
+            |plain| {
+                if state.config.encryption_secret.is_empty() {
+                    Ok(plain.to_string())
+                } else {
+                    Ok(encrypt_secret_value(plain, &state.config.encryption_secret))
+                }
+            },
+            |raw| {
+                state
+                    .config
+                    .read_stored_value(raw)
+                    .ok_or_else(|| "Unable to decrypt VAPID private key".to_string())
+            },
+        )
+        .await
+        .ok()
+        .flatten();
+
+        let sound = device
+            .critical_alert_preferences
+            .get("sound")
+            .or_else(|| device.critical_alert_preferences.get("criticalAlertSound"))
+            .and_then(Value::as_str)
+            .filter(|s| is_valid_critical_alert_sound(s))
+            .map(str::to_string);
+        let volume = device
+            .critical_alert_preferences
+            .get("volume")
+            .or_else(|| device.critical_alert_preferences.get("criticalAlertVolume"))
+            .and_then(Value::as_u64)
+            .filter(|v| (10..=100).contains(v))
+            .map(|v| (v as f32) / 100.0);
+
+        let level = if device.critical_alerts_enabled {
+            PushDeliveryLevel::Critical
+        } else {
+            PushDeliveryLevel::Standard
+        };
+        let mut data = BTreeMap::new();
+        data.insert("type".to_string(), "test".to_string());
+        data.insert("deviceId".to_string(), device.id.clone());
+        let msg = DevicePushMessage {
+            device_token: &device.device_token,
+            device_type: Some(&device.platform),
+            title: "OneUptime Test Notification",
+            body: "If you can see this, push notifications are working on this device.",
+            url: Some("/dashboard"),
+            level,
+            sound_name: sound.as_deref(),
+            volume,
+            category_id: None,
+            data,
+            tag: Some("test-notification"),
+            icon: None,
+            badge: None,
+            require_interaction: false,
+        };
+        let ssrf_policy = SsrfPolicy::default();
+        let outcome = send_push_to_device(
+            &msg,
+            &expo_client,
+            via_relay,
+            vapid_keys.as_ref(),
+            &vapid_subject,
+            true,
+            &ssrf_policy,
+        )
+        .await;
+
+        if outcome.device_gone {
+            let _ = deactivate_gone_push_device(pool, &device.device_token, None).await;
+        }
+
+        return Ok(Json(json!({
+            "sent": outcome.accepted,
+            "deviceId": device.id,
+            "platform": device.platform,
+            "isCriticalAlert": device.critical_alerts_enabled,
+            "statusMessage": outcome.status_message,
+        })));
+    }
+
+    Ok(Json(json!({
+        "sent": true,
+        "deviceId": device.id,
+        "platform": device.platform,
+    })))
+}
+
+pub(super) async fn push_critical_alerts(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let raw_flag = payload.get("isEnabled").or_else(|| payload.get("enabled"));
+    let enabled = match raw_flag {
+        None => true,
+        Some(v) => read_stated_critical_alert_flag(Some(v)).ok_or_else(|| {
+            DomainError::BadData("isEnabled must be either true or false.".to_string())
+        })?,
+    };
+    let filter_token = payload
+        .get("deviceToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let devices = state.store.list_push_devices_for_user(&uid).await?;
+    let mut updated_count = 0usize;
+    for mut d in devices {
+        if let Some(tok) = filter_token {
+            if !push_device_token_matches(&d.device_token, tok) {
+                continue;
+            }
+        }
+        d.critical_alerts_enabled = enabled;
+        state.store.upsert_push_device(d).await?;
+        updated_count += 1;
+    }
+    Ok(Json(json!({
+        "success": true,
+        "isCriticalAlertEnabled": enabled,
+        "criticalAlertsEnabled": enabled,
+        "devicesUpdated": updated_count,
+    })))
+}
+
+pub(super) async fn push_critical_alert_preferences(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let uid = assert_authenticated_user(&props)?;
+    if let Some(sound) = payload
+        .get("sound")
+        .or_else(|| payload.get("criticalAlertSound"))
+    {
+        let valid = sound.as_str().is_some_and(is_valid_critical_alert_sound);
+        if !valid {
+            return Err(DomainError::BadData(
+                "Invalid critical alert sound. Choose default, klaxon, siren, digital, smoke_alarm or rising.".to_string(),
+            ));
+        }
+    }
+    if let Some(vol) = payload
+        .get("volume")
+        .or_else(|| payload.get("criticalAlertVolume"))
+    {
+        let valid = vol.as_i64().is_some_and(|v| (10..=100).contains(&v));
+        if !valid {
+            return Err(DomainError::BadData(
+                "Critical alert volume must be a whole percentage between 10 and 100.".to_string(),
+            ));
+        }
+    }
+    let filter_token = payload
+        .get("deviceToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let filter_device_id = payload
+        .get("deviceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let devices = state.store.list_push_devices_for_user(&uid).await?;
+    let prefs = Value::Object(payload);
+    for mut d in devices {
+        if let Some(ref tok) = filter_token {
+            if !push_device_token_matches(&d.device_token, tok) {
+                continue;
+            }
+        }
+        if let Some(ref did) = filter_device_id {
+            if !d.id.eq_ignore_ascii_case(did) {
+                continue;
+            }
+        }
+        d.critical_alert_preferences = prefs.clone();
+        state.store.upsert_push_device(d).await?;
+    }
+    Ok(Json(json!({ "updated": true, "preferences": prefs })))
+}
+
+pub(super) async fn push_set_verified(
+    state: Arc<CoreDomainState>,
+    device_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    verified: bool,
+) -> Result<Json<Value>, DomainError> {
+    let did = parse_uuid(&device_id, "Invalid deviceId.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let mut device = state
+        .store
+        .get_push_device(&did)
+        .await?
+        .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
+        .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+    device.is_verified = verified;
+    state.store.upsert_push_device(device.clone()).await?;
+    Ok(Json(json!({
+        "deviceId": device.id,
+        "isVerified": device.is_verified,
+    })))
+}
+
+pub(super) async fn push_verify(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    push_set_verified(st, id, headers, qp, true).await
+}
+
+pub(super) async fn push_unverify(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    push_set_verified(st, id, headers, qp, false).await
+}

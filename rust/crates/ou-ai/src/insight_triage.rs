@@ -1,0 +1,998 @@
+//! The triage of an AI insight (Node's `InsightTriage` and `InsightTriageRunner`, #14462): a
+//! run nobody waits for reads what a detector found, says what it most likely comes from and
+//! what to do first, and ends with a verdict - a fault in the code, a wrong input, a check
+//! doing its job, the environment, or unknown.
+//!
+//! - It runs on the investigation queue, behind the investigations a paged person waits for
+//!   ([`crate::run_queue`]), and only reads this project's telemetry and records.
+//! - Its report and its verdict are kept on the insight, and the verdict on the exception the
+//!   insight is about. An expected refusal's exception is archived when the project asked so.
+//! - A triage that did not finish is tried again from the insight's page.
+//!
+//! - A new one starts by itself: for what AI Insights looks for, and for what a telemetry
+//!   product's own AI looks for, as that product's AI rules say ([`start_waiting_triages`]) -
+//!   and whenever the pull request the product's rules open on their own waits for its verdict.
+//!
+//! The pull requests that wait for the verdict open on their own once it is in: a product's
+//! ([`crate::code_fix::telemetry_ai_routing`]) and AI Insights' own code faults'
+//! ([`crate::code_fix::insight_fix_routing`]), on the scan after it.
+
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::Json;
+use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::server_products::ProductKey;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::ai_rules::{telemetry_rules, telemetry_work, RuleFix, RuleService, TelemetryRule};
+use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
+use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
+use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
+use crate::investigation_report::{did_not_finish, iso_date, TERMINAL_RUN_STATUSES};
+use crate::investigation_start::InvestigationStarter;
+use crate::pipelines::{accessible_insight, authenticate_user, AiState};
+use crate::run_queue::{send_to_workers, INSUFFICIENT_AI_BALANCE, PROVIDER_MISSING};
+use crate::telemetry_ai::lanes::{FixVerdict, TelemetryAiLane};
+
+/// What a triage is told it is (`PREVENTIVE_TRIAGE_FRAMING`).
+const FRAMING: &str = "IMPORTANT — this is PREVENTIVE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic statistical sensor (no AI involved) watched this project's telemetry and filed the finding described below, with the evidence it computed. Your job:
+- Establish the most likely root cause of the finding.
+- Estimate the blast radius: which services/users/operations are affected, and how badly.
+- Recommend exactly ONE next action (the single most useful thing an engineer should do first).
+Cite the evidence for every factual claim. If the telemetry cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: a defect in the monitored code that a code change should fix.
+- user-error: an expected consequence of invalid end-user input (bad parameters, malformed values, garbage in a URL). The code rejected it correctly; the input was wrong.
+- expected-denial: an intentional check doing its job — authentication/authorization failures, plan or paywall rejections, rate limits, or security scanners/fuzzers tripping validation on purpose-built probes.
+- infrastructure: an environmental condition (network timeout, connection reset, resource exhaustion, dependency outage) rather than a logic defect.
+- unknown: the evidence does not support a confident verdict.";
+
+/// What the triage of a service whose exceptions carry no stack trace is told it is
+/// (`EXCEPTION_STACK_TRACE_TRIAGE_FRAMING`).
+const EXCEPTION_STACK_TRACE_FRAMING: &str = "IMPORTANT — this is OBSERVABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's exceptions and found that it records them without a stack trace, so nobody can tell which of its code raised them. Your job:
+- Establish how the service raises and records its exceptions: read its code with the code tools when a repository holds it, and its exceptions with the exception tools.
+- Say why they carry no stack trace: errors raised as strings or plain objects, errors created without a stack (as Go's are unless wrapped), or exceptions recorded by message rather than with the error itself.
+- Recommend exactly ONE change that makes the next exception carry its stack trace, naming the file it goes in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the code raises or records its exceptions in a way a code change should fix.
+- infrastructure: the stack traces are lost outside this code (an agent, a collector, a log shipper or the SDK's configuration) and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to this finding: do not use them.";
+
+/// What the triage of slow code in a service's profiles is told it is
+/// (`PROFILE_TRIAGE_FRAMING`).
+const PROFILE_FRAMING: &str = "IMPORTANT — this is PERFORMANCE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's continuous profiles and found the function described below - part of the application's own code - taking a large or growing share of the service's time, with the numbers it computed. Your job:
+- Establish why that function costs that much: read its code with the code tools when a repository holds it, and its callers and callees with the profile tools.
+- Say whether the cost is avoidable (repeated or unnecessary work, an expensive call inside a loop, a missing cache, a slow algorithm, contention) or inherent to what the service does.
+- Recommend exactly ONE change most likely to win the time back, naming the file it is in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's code does avoidable work that a code change should remove.
+- infrastructure: the cost comes from the environment (CPU limits or throttling, garbage collector or runtime settings, a slow dependency) rather than the code.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to performance findings: do not use them.";
+
+/// What the triage of a slow operation in a service's traces is told it is
+/// (`TRACE_SLOW_TRIAGE_FRAMING`).
+const TRACE_SLOW_FRAMING: &str = "IMPORTANT — this is PERFORMANCE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's traces and found the operation described below slow, with the pattern its slowest request repeats and the numbers it computed. Your job:
+- Establish why the operation does this work this way: read its code with the code tools when a repository holds it, and its traces with the trace tools.
+- Say whether the cost is avoidable (a query or call made once per item instead of once, calls made one after another that could run together, a slow query missing an index, a missing cache) or inherent to what the operation does.
+- Recommend exactly ONE change most likely to win the time back, naming the file it is in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's code does avoidable work that a code change should remove.
+- infrastructure: the time is spent in the environment (a slow dependency, the network, CPU limits) rather than in the code.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to performance findings: do not use them.";
+
+/// What the triage of a failing operation in a service's traces is told it is
+/// (`TRACE_FAILING_TRIAGE_FRAMING`): its verdict decides whether the fix may open on its own.
+const TRACE_FAILING_FRAMING: &str = "IMPORTANT — this is PREVENTIVE TRIAGE of a failing operation, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's traces and found the operation described below failing, with the error its most recent failures recorded and the numbers it computed. Your job:
+- Establish why it fails: read the code that raised the error with the code tools when a repository holds it, and the failed requests with the trace tools.
+- Say whether the failures are a defect in the code, a failure the code means (input it refuses correctly, an intentional denial), or the environment (a dependency down, a timeout, a limit).
+- Recommend exactly ONE next action, naming the file it is in when it is a code change.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: a defect in the operation's code that a code change should fix.
+- user-error: the callers send input the operation refuses, correctly.
+- expected-denial: an intentional check doing its job — authentication or authorization failures, plan or paywall rejections, rate limits.
+- infrastructure: an environmental condition (a dependency outage, a network timeout, resource exhaustion) rather than a logic defect.
+- unknown: the evidence does not support a confident verdict.
+This verdict gates automation: ONLY code-fault findings may get an automatic fix pull request, so classify conservatively — when torn between code-fault and anything else, pick the other one.";
+
+/// What the triage of tracing that cannot say why is told it is
+/// (`TRACE_TRACING_TRIAGE_FRAMING`).
+const TRACE_TRACING_FRAMING: &str = "IMPORTANT — this is OBSERVABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's traces and found that they cannot say why the service or operation described below is slow or fails: its requests record nothing inside them, or most of a slow request's time has no span under it, or its failures record neither an error message nor an exception. Your job:
+- Establish what the code does where the tracing is missing: read it with the code tools when a repository holds it.
+- Say which spans, attributes or recorded errors would let the next slow or failing request say why.
+- Recommend exactly ONE instrumentation change, naming the file it goes in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the code lacks instrumentation that a code change should add.
+- infrastructure: the tracing is set up outside this code (an agent, a collector, a proxy, a sampling rule) and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to tracing findings: do not use them.";
+
+/// What the triage of an error a service logs again and again is told it is
+/// (`LOG_ERROR_TRIAGE_FRAMING`): its verdict decides whether the fix may open on its own.
+const LOG_ERROR_FRAMING: &str = "IMPORTANT — this is PREVENTIVE TRIAGE of an error log, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's logs and found the error message described below logged again and again over the last hour, with the numbers it computed. The message is its pattern: every value that changes from line to line is masked (<num>, <uuid>, <url>...). Your job:
+- Establish why the code logs it: find the log statement with the code tools when a repository holds it (search for the message's own words), and read the requests it was logged in with the trace and log tools.
+- Say whether it is a defect in the code, a condition the code means to report (input it refuses correctly, an intentional denial - logged at the wrong level when it is not an error), or the environment (a dependency down, a timeout, a misconfiguration).
+- Recommend exactly ONE next action, naming the file it is in when it is a code change.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none. Never repeat personal data or secrets you read in a log line.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: a defect in the service's code makes it fail and log this, and a code change should fix it.
+- user-error: the callers send input the code refuses, correctly.
+- expected-denial: an intentional check doing its job — authentication or authorization failures, plan or paywall rejections, rate limits.
+- infrastructure: an environmental condition (a dependency outage, a network timeout, resource exhaustion, configuration) rather than a logic defect.
+- unknown: the evidence does not support a confident verdict.
+This verdict gates automation: ONLY code-fault findings may get an automatic fix pull request, so classify conservatively — when torn between code-fault and anything else, pick the other one.";
+
+/// What the triage of logging a service lacks is told it is (`LOG_MISSING_TRIAGE_FRAMING`).
+const LOG_MISSING_FRAMING: &str = "IMPORTANT — this is OBSERVABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's logs and traces and found that its logs cannot tell what happened: requests of the operation described below fail without writing a single log line, or its logs carry no trace context, so a request's logs cannot be read beside its trace. Your job:
+- Establish what the code does where the logging is missing: read it with the code tools when a repository holds it, and its failed requests with the trace tools.
+- Say which log record, or which wiring of its logger to OpenTelemetry, would let the next failure or request be read in its logs.
+- Recommend exactly ONE logging change, naming the file it goes in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the code lacks logging that a code change should add.
+- infrastructure: the logging is set up outside this code (an agent, a collector, a log shipper, a proxy) and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to logging findings: do not use them.";
+
+/// What the triage of a line that floods a service's logs is told it is
+/// (`LOG_NOISY_TRIAGE_FRAMING`).
+const LOG_NOISY_FRAMING: &str = "IMPORTANT — this is LOG HYGIENE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read a sample of this service's logs and found the message described below - below Error severity - making up a large share of its lines, with the numbers it computed. The message is its pattern: every value that changes from line to line is masked. Your job:
+- Establish why the code logs it so often: find the log statement with the code tools when a repository holds it (search for the message's own words).
+- Say what someone reading the logs needs of it, and whether it can be logged less - at Debug, once per batch or at an interval, or not at all - without losing that.
+- Recommend exactly ONE change, naming the file it is in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none. Never repeat personal data or secrets you read in a log line.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the service's own code logs this line more than anyone needs, and a code change should turn it down.
+- infrastructure: the line is written by a library, a framework, an agent or the platform, and the change belongs in its configuration.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to log hygiene findings: do not use them.";
+
+/// What the triage of a metric that records a value with far too many values is told it is
+/// (`METRIC_CARDINALITY_TRIAGE_FRAMING`).
+const METRIC_CARDINALITY_FRAMING: &str = "IMPORTANT — this is METRICS TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's metrics and found the metric described below recording a value with far too many values - an attribute that took thousands of values in an hour, or an id written into the metric's name - so every value is a series of its own, with the numbers it computed. Your job:
+- Find where the code records this metric and sets that attribute (or builds that name): read it with the code tools when a repository holds it, and the metric with the metric tools.
+- Say what the value is (an id, a full URL, a timestamp, free text) and what bounded value could take its place, if any.
+- Recommend exactly ONE change, naming the file it is in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's code records the value on the metric, and a code change should stop it.
+- infrastructure: a library, an agent or a collector outside this code adds the value, and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to metrics findings: do not use them.";
+
+/// What the triage of a histogram whose buckets do not fit its values is told it is
+/// (`METRIC_HISTOGRAM_TRIAGE_FRAMING`).
+const METRIC_HISTOGRAM_FRAMING: &str = "IMPORTANT — this is METRICS TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's metrics and found the histogram described below putting nearly all of its values in one end bucket - at or below its smallest bound, or above its largest - or recording no buckets at all, so its percentiles cannot be told apart, with the numbers it computed. Your job:
+- Find where the code creates this histogram, and the view or the SDK setting that gives it its buckets: read them with the code tools when a repository holds them.
+- Say why the buckets do not fit: the values are recorded in another unit than the buckets were made for (seconds against the SDKs' default millisecond buckets), or the buckets were never set for this metric.
+- Recommend exactly ONE change - the bucket boundaries, or the unit - naming the file it is in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's code (or its metrics setup in this repository) gives the histogram buckets that do not fit, and a code change should fix them.
+- infrastructure: a library, an agent or a collector outside this code records the histogram, and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to metrics findings: do not use them.";
+
+/// What the triage of a busy service that has never sent a metric is told it is
+/// (`METRIC_MISSING_TRIAGE_FRAMING`).
+const METRIC_MISSING_FRAMING: &str = "IMPORTANT — this is OBSERVABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) found that the service described below sends many spans but has never sent a single metric, so nothing charts or alerts on its request rate, errors or latency over time without reading every span, with the numbers it computed. Your job:
+- Establish how the service's telemetry is set up: read its OpenTelemetry setup with the code tools when a repository holds it, and its busiest operations with the trace tools.
+- Say which metrics it should record first (request count, error count, request duration) and where: the framework instrumentation that would record them, or the code paths to instrument.
+- Recommend exactly ONE change, naming the file it goes in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the code sets up no metrics, and a code change should add them.
+- infrastructure: the service's metrics are recorded or exported outside this code (an agent, a collector, a sidecar, a scrape that names no service), and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to observability findings: do not use them.";
+
+/// What the triage of a busy service that has never sent a request metric is told it is
+/// (`METRIC_MISSING_REQUEST_TRIAGE_FRAMING`).
+const METRIC_MISSING_REQUEST_FRAMING: &str = "IMPORTANT — this is OBSERVABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) found that the service described below sends metrics, and many spans of the requests it handles, but has never sent one of the request metrics OpenTelemetry's semantic conventions name for them (such as http.server.request.duration for HTTP requests), so nothing charts or alerts on its request rate, errors or latency over time without reading every span, with the numbers it computed. Your job:
+- Establish how the service's telemetry is set up: read its OpenTelemetry setup with the code tools when a repository holds it - it exports metrics already - and its busiest requests with the trace tools.
+- Say which instrumentation would record its request metrics, and where: the OpenTelemetry instrumentation package for the framework that handles its requests, or the metrics of the instrumentation it already uses, turned on.
+- Recommend exactly ONE change, naming the file it goes in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the code's instrumentation records no request metrics, and a code change should add them.
+- infrastructure: the service's request metrics are, or belong, outside this code (a collector's span metrics, an agent, a sidecar, a proxy in front of it), and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to observability findings: do not use them.";
+
+/// What a triage is told it is, by the kind of finding (`TRIAGE_FRAMING_BY_TYPE`): the
+/// findings of the detectors that run here that have a framing of their own.
+fn framing_of(insight_type: Option<&str>) -> &'static str {
+    match insight_type {
+        Some(crate::insight_scan::EXCEPTION_MISSING_STACK_TRACE) => EXCEPTION_STACK_TRACE_FRAMING,
+        Some(crate::insight_scan::PROFILE_HOTSPOT) => PROFILE_FRAMING,
+        Some(crate::insight_scan::TRACE_SLOW_OPERATION) => TRACE_SLOW_FRAMING,
+        Some(crate::insight_scan::TRACE_FAILING_OPERATION) => TRACE_FAILING_FRAMING,
+        Some(crate::insight_scan::TRACE_MISSING_TRACING) => TRACE_TRACING_FRAMING,
+        Some(crate::insight_scan::LOG_ERROR_PATTERN) => LOG_ERROR_FRAMING,
+        Some(crate::insight_scan::LOG_MISSING_LOGGING) => LOG_MISSING_FRAMING,
+        Some(crate::insight_scan::LOG_NOISY_PATTERN) => LOG_NOISY_FRAMING,
+        Some(crate::insight_scan::METRIC_HIGH_CARDINALITY) => METRIC_CARDINALITY_FRAMING,
+        Some(crate::insight_scan::METRIC_HISTOGRAM_BUCKETS) => METRIC_HISTOGRAM_FRAMING,
+        Some(crate::insight_scan::METRIC_MISSING_METRICS) => METRIC_MISSING_FRAMING,
+        Some(crate::insight_scan::METRIC_MISSING_REQUEST_METRICS) => METRIC_MISSING_REQUEST_FRAMING,
+        _ => FRAMING,
+    }
+}
+
+/// How much of the stored evidence a triage reads (`MAX_RENDERED_EVIDENCE_CHARS`).
+const MAX_RENDERED_EVIDENCE_CHARS: usize = 4_000;
+
+/// The verdicts a triage may end with.
+const VERDICTS: [&str; 5] = [
+    "code-fault",
+    "user-error",
+    "expected-denial",
+    "infrastructure",
+    "unknown",
+];
+
+const INSIGHT_NOT_FOUND: AiRunRefusal = AiRunRefusal {
+    code: "insight_not_found",
+    message: "This AI insight no longer exists.",
+};
+const INSIGHT_TRIAGE_RUNNING: AiRunRefusal = AiRunRefusal {
+    code: "insight_triage_running",
+    message: "This insight is being triaged already.",
+};
+const TRIAGE_FINISHED: AiRunRefusal = AiRunRefusal {
+    code: "triage_finished",
+    message: "Only a triage that did not finish can be tried again.",
+};
+const INSIGHTS_OFF: AiRunRefusal = AiRunRefusal {
+    code: "insights_off",
+    message: "AI Insights is switched off for this project, so no insight is triaged. A Project Owner or Project Admin can turn on Watch telemetry for problems in AI → Insights → Settings.",
+};
+const NO_PROVIDER_TO_TRIAGE: AiRunRefusal = AiRunRefusal {
+    code: "no_provider_to_triage",
+    message: "This project has no LLM provider to triage with. Add one in Project Settings > AI > LLM Providers, then try again.",
+};
+const TRIAGE_NOT_QUEUED: AiRunRefusal = AiRunRefusal {
+    code: "triage_not_queued",
+    message: "The triage could not start: the project may have reached its daily AI limit, which resets at midnight UTC. Try again later.",
+};
+const TRIAGE_NOT_STARTED: AiRunRefusal = AiRunRefusal {
+    code: "triage_not_started",
+    message: "The triage could not start. Try again in a moment.",
+};
+
+/// A product of telemetry whose own AI works on the problems found in it
+/// (`TELEMETRY_AI_LANES`), as its rules say.
+struct Product {
+    /// What its AI rules name it (`triggerEntityType`).
+    trigger: &'static str,
+    /// The column of its switch.
+    switch: &'static str,
+    insight_types: &'static [&'static str],
+    /// Whether AI Insights works on them while its own switch is off.
+    is_shared: bool,
+    /// How often it is looked at, in minutes.
+    scan_every_minutes: i64,
+}
+
+const PRODUCTS: [Product; 6] = [
+    Product {
+        trigger: "Exception",
+        switch: "enableExceptionInsights",
+        insight_types: &["NewException", "ExceptionSpike"],
+        is_shared: true,
+        scan_every_minutes: 15,
+    },
+    Product {
+        trigger: "Exception",
+        switch: "enableExceptionInsights",
+        insight_types: &["ExceptionMissingStackTrace"],
+        is_shared: false,
+        scan_every_minutes: 15,
+    },
+    Product {
+        trigger: "Profile",
+        switch: "enableProfileInsights",
+        insight_types: &["ProfileHotspot"],
+        is_shared: false,
+        scan_every_minutes: 60,
+    },
+    Product {
+        trigger: "Trace",
+        switch: "enableTraceInsights",
+        insight_types: &[
+            "TraceSlowOperation",
+            "TraceFailingOperation",
+            "TraceMissingTracing",
+        ],
+        is_shared: false,
+        scan_every_minutes: 60,
+    },
+    Product {
+        trigger: "Log",
+        switch: "enableLogInsights",
+        insight_types: &["LogErrorPattern", "LogMissingLogging", "LogNoisyPattern"],
+        is_shared: false,
+        scan_every_minutes: 60,
+    },
+    Product {
+        trigger: "Metric",
+        switch: "enableMetricInsights",
+        insight_types: &[
+            "MetricHighCardinality",
+            "MetricHistogramBuckets",
+            "MetricMissingMetrics",
+            "MetricMissingRequestMetrics",
+        ],
+        is_shared: false,
+        scan_every_minutes: 60,
+    },
+];
+
+/// Who works on an insight.
+enum WorkedOnBy {
+    /// Its product's own AI, as the product's rules say.
+    Product(&'static Product),
+    /// AI Insights.
+    AiInsights,
+    /// Nobody: what looks for it is switched off.
+    Nobody,
+}
+
+/// A project's switches, as the triage reads them.
+struct Switches(sqlx::postgres::PgRow);
+
+impl Switches {
+    async fn load(pool: &PgPool, project_id: Uuid) -> Result<Option<Self>, sqlx::Error> {
+        Ok(sqlx::query(
+            r#"SELECT COALESCE("enableAi", TRUE) AS "enableAi", "enableAiInsights",
+                      "enableProfileInsights", "enableTraceInsights", "enableExceptionInsights",
+                      "enableLogInsights", "enableMetricInsights",
+                      "enableAutomaticProfileRemediation", "enableAutomaticTraceRemediation",
+                      "enableAutomaticExceptionRemediation", "enableAutomaticLogRemediation",
+                      "enableAutomaticMetricRemediation"
+                 FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?
+        .map(Self))
+    }
+
+    fn is_on(&self, switch: &str) -> Result<bool, sqlx::Error> {
+        self.0.try_get(switch)
+    }
+
+    /// Whether the product working on an insight of this type opens its pull requests on its
+    /// own: its insights switch and its fix switch both on (`isFixOn`).
+    fn is_fix_on(&self, insight_type: &str) -> Result<bool, sqlx::Error> {
+        let Some(lane) = TelemetryAiLane::of_insight_type(insight_type) else {
+            return Ok(false);
+        };
+        let definition = lane.definition();
+        Ok(self
+            .0
+            .try_get::<Option<bool>, _>(definition.insights_switch_column)?
+            == Some(true)
+            && self
+                .0
+                .try_get::<Option<bool>, _>(definition.fix_switch_column)?
+                == Some(true))
+    }
+
+    /// Who works on an insight of this type (`getLaneWorkingOn`).
+    fn who_works_on(&self, insight_type: &str) -> Result<WorkedOnBy, sqlx::Error> {
+        let product = PRODUCTS
+            .iter()
+            .find(|product| product.insight_types.contains(&insight_type));
+        Ok(match product {
+            Some(product) if self.is_on(product.switch)? => WorkedOnBy::Product(product),
+            Some(product) if !product.is_shared => WorkedOnBy::Nobody,
+            _ if self.is_on("enableAiInsights")? => WorkedOnBy::AiInsights,
+            _ => WorkedOnBy::Nobody,
+        })
+    }
+}
+
+/// Queues a triage of the insight (`enqueueInsightTriage`), one at a time, and links it to the
+/// insight, whose page shows it. `Ok(Err)` is why none was queued.
+async fn enqueue_insight_triage(
+    starter: &InvestigationStarter<'_>,
+    insight_id: Uuid,
+    llm_provider_id: Option<Uuid>,
+) -> Result<Result<Uuid, AiRunRefusal>, sqlx::Error> {
+    let pool = starter.pool;
+    let insight = sqlx::query(
+        r#"SELECT "projectId", "insightType" FROM "AIInsight"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(insight_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(insight) = insight else {
+        return Ok(Err(INSIGHT_NOT_FOUND));
+    };
+    let project_id: Uuid = insight.try_get("projectId")?;
+    let Some(switches) = Switches::load(pool, project_id).await? else {
+        return Ok(Err(INSIGHT_NOT_FOUND));
+    };
+    if !switches.is_on("enableAi")? {
+        return Ok(Err(AI_OFF));
+    }
+    let insight_type: String = insight.try_get("insightType")?;
+    if matches!(switches.who_works_on(&insight_type)?, WorkedOnBy::Nobody) {
+        return Ok(Err(INSIGHTS_OFF));
+    }
+    if let Some(project_llm) = starter.project_llm {
+        match project_llm
+            .automatic_work_blocker(project_id, llm_provider_id)
+            .await
+        {
+            Ok(Some(PROVIDER_MISSING)) => return Ok(Err(NO_PROVIDER_TO_TRIAGE)),
+            // Credits are asked for by the call itself, which says so.
+            Ok(None | Some(INSUFFICIENT_AI_BALANCE)) => {}
+            Ok(Some(_)) => return Ok(Err(TRIAGE_NOT_QUEUED)),
+            Err(error) => {
+                tracing::error!(%insight_id, "AI insights: could not read what stops OneUptime AI: {error}");
+                return Ok(Err(TRIAGE_NOT_STARTED));
+            }
+        }
+        if project_llm
+            .queueing_must_skip(project_id, None, None)
+            .await
+            .is_some()
+        {
+            return Ok(Err(TRIAGE_NOT_QUEUED));
+        }
+    }
+
+    let mut tx = pool.begin().await?;
+    // One at a time: whoever asks second finds the first one's run.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("ai-insight-triage:{insight_id}"))
+        .execute(&mut *tx)
+        .await?;
+    let is_running: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "AIRun"
+                WHERE "triggeredByAiInsightId" = $1 AND "runType" = 'Investigation'
+                  AND status <> ALL($2) AND "deletedAt" IS NULL)"#,
+    )
+    .bind(insight_id)
+    .bind(&TERMINAL_RUN_STATUSES[..])
+    .fetch_one(&mut *tx)
+    .await?;
+    if is_running {
+        return Ok(Err(INSIGHT_TRIAGE_RUNNING));
+    }
+    let run_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIRun" (
+               "version", "projectId", "runType", "status", "attemptCount", "handedBackCount",
+               "codeFixRecommendation", "triggeredByAiInsightId", "llmProviderId"
+           )
+           VALUES (1, $1, 'Investigation', 'Queued', 0, 0, 'NotRecommended', $2, $3)
+           RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(insight_id)
+    .bind(llm_provider_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "AIInsight" SET "triageAiRunId" = $2, "updatedAt" = now(), "version" = "version" + 1
+            WHERE "_id" = $1"#,
+    )
+    .bind(insight_id)
+    .bind(run_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if let Err(error) = send_to_workers(pool, run_id, project_id, "Investigation").await {
+        tracing::error!(%run_id, "AI: could not send a run to the workers; the poller sends it again: {error}");
+    }
+    Ok(Ok(run_id))
+}
+
+/// How old an insight may be for its triage to be started by itself, in days.
+const MAX_AGE_DAYS: i64 = 7;
+/// How many triages of an insight may fail before only a person starts another.
+const MAX_FAILED_TRIAGES: i64 = 3;
+/// How many insights one look reads (`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`).
+const MAX_INSIGHTS_PER_LOOK: i64 = 50;
+
+/// Starts the triages the project's open insights wait for, the most severe first
+/// (`resweepUntriagedInsights`, `TelemetryAiRouting.sweepLane`). How many were queued.
+/// - What a product's own AI works on is triaged once, while it is still found, as the rules
+///   of the product say: all of it with no rule set up, else what a matching rule
+///   investigates, after the rule's wait.
+/// - What AI Insights works on is triaged until three triages failed.
+pub async fn start_waiting_triages(
+    starter: &InvestigationStarter<'_>,
+    project_id: Uuid,
+) -> Result<u64, sqlx::Error> {
+    let pool = starter.pool;
+    let Some(switches) = Switches::load(pool, project_id).await? else {
+        return Ok(0);
+    };
+    if !switches.is_on("enableAi")? {
+        return Ok(0);
+    }
+    let now = Utc::now();
+    let mut waiting = sqlx::query(
+        r#"SELECT i."_id", i."insightType", i."telemetryServiceId", i."firstSeenAt", i."lastSeenAt",
+                  i."fingerprint", i."title", i."severity", i."occurrenceCount", i."evidence",
+                  i."triageAiRunId" IS NOT NULL AS "isStarted", i."fixAiRunId" IS NOT NULL AS "hasFix",
+                  (SELECT COUNT(*) FROM "AIRun" r
+                    WHERE r."triggeredByAiInsightId" = i."_id" AND r."runType" = 'Investigation'
+                      AND r.status IN ('Error', 'Cancelled', 'Stale')) AS "failed",
+                  s."_id" AS "serviceId", s.name AS "serviceName",
+                  ARRAY(SELECT "labelId" FROM "ServiceLabel" WHERE "serviceId" = s."_id") AS "labelIds"
+             FROM "AIInsight" i
+             LEFT JOIN "Service" s ON s."_id" = i."telemetryServiceId" AND s."projectId" = $1
+            WHERE i."projectId" = $1 AND i.status IN ('ActionRequired', 'FixOpened')
+              AND i."triageCompletedAt" IS NULL AND i."createdAt" >= $2 AND i."deletedAt" IS NULL
+            ORDER BY array_position(ARRAY['Critical', 'High', 'Medium', 'Low'], i.severity::text) NULLS LAST,
+                     i."occurrenceCount" DESC, i."lastSeenAt" DESC, i."_id"
+            LIMIT $3"#,
+    )
+    .bind(project_id)
+    .bind(now - Duration::days(MAX_AGE_DAYS))
+    .bind(MAX_INSIGHTS_PER_LOOK)
+    .fetch_all(pool)
+    .await?;
+    // Rank untriaged insights by persisted business & user impact priority before queueing.
+    waiting.sort_by(|a, b| {
+        let score_of = |row: &sqlx::postgres::PgRow| {
+            let id = row.try_get::<Uuid, _>("_id").ok().map(|u| u.to_string());
+            let fp = row
+                .try_get::<Option<String>, _>("fingerprint")
+                .ok()
+                .flatten();
+            let title = row.try_get::<Option<String>, _>("title").ok().flatten();
+            let sev = row.try_get::<Option<String>, _>("severity").ok().flatten();
+            let occ = row
+                .try_get::<Option<i32>, _>("occurrenceCount")
+                .ok()
+                .flatten()
+                .map(|c| f64::from(c.max(0)));
+            let detected_ms = row
+                .try_get::<Option<DateTime<Utc>>, _>("lastSeenAt")
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    row.try_get::<Option<DateTime<Utc>>, _>("firstSeenAt")
+                        .ok()
+                        .flatten()
+                })
+                .map_or(0, |dt| dt.timestamp_millis());
+            let evidence = row.try_get::<Option<Value>, _>("evidence").ok().flatten();
+            score_persisted_insight(
+                id.as_deref(),
+                fp.as_deref(),
+                title.as_deref(),
+                sev.as_deref(),
+                occ,
+                detected_ms,
+                evidence.as_ref(),
+            )
+        };
+        compare_impact_priority(&score_of(a), &score_of(b))
+    });
+    let mut rules: HashMap<&'static str, Vec<TelemetryRule>> = HashMap::new();
+    let mut queued = 0;
+    for insight in waiting {
+        let insight_id: Uuid = insight.try_get("_id")?;
+        let evidence: Option<Value> = insight.try_get("evidence")?;
+        // Correlated secondary siblings defer automatic triage to the episode primary.
+        if is_duplicate_fix_suppressed(evidence.as_ref()) {
+            continue;
+        }
+        let insight_type: String = insight.try_get("insightType")?;
+        let llm_provider_id = match switches.who_works_on(&insight_type)? {
+            WorkedOnBy::Nobody => continue,
+            WorkedOnBy::AiInsights => {
+                if insight.try_get::<i64, _>("failed")? >= MAX_FAILED_TRIAGES {
+                    continue;
+                }
+                None
+            }
+            WorkedOnBy::Product(product) => {
+                let last_seen: DateTime<Utc> = insight.try_get("lastSeenAt")?;
+                let is_found = now - last_seen <= Duration::minutes(2 * product.scan_every_minutes);
+                if insight.try_get::<bool, _>("isStarted")? || !is_found {
+                    continue;
+                }
+                let rules = match rules.entry(product.trigger) {
+                    Entry::Occupied(read) => read.into_mut(),
+                    Entry::Vacant(unread) => {
+                        unread.insert(telemetry_rules(pool, project_id, product.trigger).await?)
+                    }
+                };
+                let service = RuleService {
+                    id: insight.try_get("serviceId")?,
+                    name: insight
+                        .try_get::<Option<String>, _>("serviceName")?
+                        .unwrap_or_default(),
+                    label_ids: insight
+                        .try_get::<Vec<Uuid>, _>("labelIds")?
+                        .into_iter()
+                        .collect(),
+                };
+                let Some(work) =
+                    telemetry_work(rules, &service, switches.is_fix_on(&insight_type)?)
+                else {
+                    continue;
+                };
+                let first_seen: DateTime<Utc> = insight.try_get("firstSeenAt")?;
+                let is_waiting = now - first_seen < Duration::minutes(i64::from(work.wait_minutes));
+                // A pull request the rules open on their own that waits for the verdict has
+                // the problem investigated, whatever the rules say of investigating it.
+                let needs_verdict = work.fix == RuleFix::WithoutAsking
+                    && !insight.try_get::<bool, _>("hasFix")?
+                    && FixVerdict::of(&insight_type, false, None) != FixVerdict::NotNeeded;
+                if !(work.investigate || needs_verdict) || is_waiting {
+                    continue;
+                }
+                work.llm_provider_id
+            }
+        };
+        match enqueue_insight_triage(starter, insight_id, llm_provider_id).await? {
+            Ok(_) => queued += 1,
+            // What stops one for the project stops the next one too.
+            Err(refusal) if refusal != INSIGHT_TRIAGE_RUNNING => {
+                tracing::debug!(%project_id, %insight_id, "AI insights: no triage was started: {}", refusal.message);
+                break;
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(queued)
+}
+
+/// `POST /ai-insight/triage-try-again` (`InsightTriage.tryAgain`): the insight triaged again,
+/// with the same LLM provider, after a triage that did not finish. Answers `{ runId }`.
+pub(crate) async fn insight_triage_try_again(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, CardError> {
+    if let Some(products) = state.server_products() {
+        products
+            .assert_product_is_on(ProductKey::AIInsights)
+            .await?;
+    }
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let insight = accessible_insight(&state, caller.as_ref(), &body).await?;
+    let failed = |error: sqlx::Error| {
+        tracing::error!("AI insights: could not start a triage: {error}");
+        CardError::from(TRIAGE_NOT_STARTED)
+    };
+    let (pool, _) = database(&state)?;
+    let insight_id = Uuid::parse_str(&insight.id).map_err(|_| INSIGHT_NOT_FOUND)?;
+    let last = sqlx::query(
+        r#"SELECT r.status, r."llmProviderId" FROM "AIInsight" i
+             JOIN "AIRun" r ON r."_id" = i."triageAiRunId" AND r."deletedAt" IS NULL
+            WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
+    )
+    .bind(insight_id)
+    .fetch_optional(&pool)
+    .await
+    .map_err(failed)?;
+    let Some(last) = last else {
+        return Err(TRIAGE_FINISHED.into());
+    };
+    let status: String = last.try_get("status").map_err(failed)?;
+    if !TERMINAL_RUN_STATUSES.contains(&status.as_str()) {
+        return Err(INSIGHT_TRIAGE_RUNNING.into());
+    }
+    if !did_not_finish(&status) {
+        return Err(TRIAGE_FINISHED.into());
+    }
+    let llm_provider_id: Option<Uuid> = last.try_get("llmProviderId").map_err(failed)?;
+    let starter = InvestigationStarter {
+        pool: &pool,
+        project_llm: state.project_llm.as_deref(),
+        server_products: None,
+    };
+    let run_id = enqueue_insight_triage(&starter, insight_id, llm_provider_id)
+        .await
+        .map_err(failed)??;
+    Ok(Json(json!({ "runId": run_id.to_string() })))
+}
+
+/// The finding a triage reads (`buildInsightSummary`), or `None` when the insight is gone.
+pub(crate) async fn insight_summary(
+    pool: &PgPool,
+    project_id: Uuid,
+    insight_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let Some(insight) = sqlx::query(
+        r#"SELECT "insightType", "title", "severity", "serviceName", "metricName", "traceId",
+                  "firstSeenAt", "lastSeenAt", "occurrenceCount", "detailMarkdown", "evidence"
+             FROM "AIInsight" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(insight_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let text = |name: &str| insight.try_get::<Option<String>, _>(name);
+    let mut lines = vec![
+        framing_of(text("insightType")?.as_deref()).to_string(),
+        String::new(),
+        "# Insight finding".to_string(),
+    ];
+    for (label, name) in [
+        ("Finding type", "insightType"),
+        ("Title", "title"),
+        ("Severity", "severity"),
+    ] {
+        let value = text(name)?.filter(|value| !value.is_empty());
+        lines.push(format!("{label}: {}", value.as_deref().unwrap_or("N/A")));
+    }
+    for (label, name) in [
+        ("Attributed service", "serviceName"),
+        ("Metric", "metricName"),
+        ("Representative trace id", "traceId"),
+    ] {
+        if let Some(value) = text(name)?.filter(|value| !value.is_empty()) {
+            lines.push(format!("{label}: {value}"));
+        }
+    }
+    for (label, name) in [("First seen", "firstSeenAt"), ("Last seen", "lastSeenAt")] {
+        let at: DateTime<Utc> = insight.try_get(name)?;
+        lines.push(format!("{label}: {}", iso_date(at)));
+    }
+    let count: i32 = insight.try_get("occurrenceCount")?;
+    if count != 0 {
+        lines.push(format!("Times detected: {count}"));
+    }
+    if let Some(detail) = text("detailMarkdown")?.filter(|detail| !detail.is_empty()) {
+        lines.push(String::new());
+        lines.push("## Detector's evidence (deterministic, computed at detect time)".to_string());
+        lines.push(detail);
+    }
+    let evidence: Option<Value> = insight.try_get("evidence")?;
+    if let Some(evidence) = evidence.filter(|evidence| evidence.is_object()) {
+        let rendered: String = format!("{evidence:#}")
+            .chars()
+            .take(MAX_RENDERED_EVIDENCE_CHARS)
+            .collect();
+        lines.push(String::new());
+        lines.push("## Structured evidence".to_string());
+        lines.push(rendered);
+    }
+    Ok(Some(lines.join("\n")))
+}
+
+/// The verdict a triage's report ends with (`parseClassification`): the last line that says
+/// one, whatever stars it is set in; `unknown` without one.
+fn verdict_of(report: &str) -> &'static str {
+    let unset = |text: &str| -> String {
+        text.trim_start_matches(|c: char| c.is_whitespace() || c == '*')
+            .to_string()
+    };
+    report
+        .lines()
+        .filter_map(|line| {
+            let line = unset(line).to_lowercase();
+            let value = unset(line.strip_prefix("classification")?);
+            let value = unset(value.strip_prefix([':', '='])?);
+            VERDICTS.into_iter().find(|verdict| {
+                value.strip_prefix(verdict).is_some_and(|rest| {
+                    !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                })
+            })
+        })
+        .next_back()
+        .unwrap_or("unknown")
+}
+
+/// Keeps a triage's report and verdict on its insight, and the verdict on the exception it is
+/// about (`postAnalysis`, `actOnClassification`). A class someone gave the exception, or its
+/// service declared, outranks the verdict.
+pub(crate) async fn keep_triage(
+    pool: &PgPool,
+    insight_id: Uuid,
+    report: &str,
+) -> Result<(), sqlx::Error> {
+    let verdict = verdict_of(report);
+    let insight = sqlx::query(
+        r#"UPDATE "AIInsight"
+              SET "triageSummaryMarkdown" = $2, "triageCompletedAt" = now(),
+                  classification = $3, "updatedAt" = now(), "version" = "version" + 1
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+        RETURNING "projectId", "telemetryExceptionId",
+                  status NOT IN ('Resolved', 'Dismissed') AS "isOpen""#,
+    )
+    .bind(insight_id)
+    .bind(report)
+    .bind(verdict)
+    .fetch_optional(pool)
+    .await?;
+    let Some(insight) = insight else {
+        return Ok(());
+    };
+    let exception_id: Option<Uuid> = insight.try_get("telemetryExceptionId")?;
+    let Some(exception_id) = exception_id else {
+        return Ok(());
+    };
+    sqlx::query(
+        r#"UPDATE "TelemetryException"
+              SET "aiClassification" = $2,
+                  "errorClass" = CASE WHEN "errorClassSource" = 'default' THEN $2 ELSE "errorClass" END,
+                  "errorClassSource" = CASE WHEN "errorClassSource" = 'default' THEN 'ai' ELSE "errorClassSource" END,
+                  "updatedAt" = now(), "version" = "version" + 1
+            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(exception_id)
+    .bind(verdict)
+    .execute(pool)
+    .await?;
+    if verdict == "expected-denial" && insight.try_get::<bool, _>("isOpen")? {
+        sqlx::query(
+            r#"UPDATE "TelemetryException" e
+                  SET "isArchived" = TRUE, "markedAsArchivedAt" = now(), "updatedAt" = now(),
+                      "version" = e."version" + 1
+                 FROM "Project" p
+                WHERE e."_id" = $1 AND p."_id" = $2
+                  AND p."autoArchiveNonActionableExceptions" = TRUE AND e."isArchived" = FALSE"#,
+        )
+        .bind(exception_id)
+        .bind(insight.try_get::<Uuid, _>("projectId")?)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_stack_trace_is_triaged_as_what_it_is() {
+        let framing = framing_of(Some("ExceptionMissingStackTrace"));
+        assert!(framing.starts_with("IMPORTANT — this is OBSERVABILITY TRIAGE"));
+        assert!(framing.ends_with(
+            "user-error and expected-denial do not apply to this finding: do not use them."
+        ));
+        for other in [Some("NewException"), Some("ErrorLogSpike"), None] {
+            assert_eq!(framing_of(other), FRAMING);
+        }
+        assert!(framing_of(Some("ProfileHotspot"))
+            .starts_with("IMPORTANT — this is PERFORMANCE TRIAGE"));
+        assert!(framing_of(Some("TraceSlowOperation"))
+            .contains("read this service's traces and found the operation described below slow"));
+        // A failing operation's verdict decides whether its fix may open on its own.
+        assert!(framing_of(Some("TraceFailingOperation"))
+            .ends_with("when torn between code-fault and anything else, pick the other one."));
+        assert!(framing_of(Some("TraceMissingTracing")).ends_with(
+            "user-error and expected-denial do not apply to tracing findings: do not use them."
+        ));
+        // An error log's verdict decides whether its fix may open on its own; a log line's
+        // words are never repeated.
+        let error = framing_of(Some("LogErrorPattern"));
+        assert!(error.starts_with("IMPORTANT — this is PREVENTIVE TRIAGE of an error log"));
+        assert!(error.contains("Never repeat personal data or secrets you read in a log line."));
+        assert!(
+            error.ends_with("when torn between code-fault and anything else, pick the other one.")
+        );
+        assert!(framing_of(Some("LogMissingLogging")).ends_with(
+            "user-error and expected-denial do not apply to logging findings: do not use them."
+        ));
+        assert!(framing_of(Some("LogNoisyPattern")).ends_with(
+            "user-error and expected-denial do not apply to log hygiene findings: do not use them."
+        ));
+        // A metric finding is never an expected error: the two verdicts are ruled out.
+        for (insight_type, opening, closing) in [
+            (
+                "MetricHighCardinality",
+                "METRICS TRIAGE",
+                "metrics findings",
+            ),
+            (
+                "MetricHistogramBuckets",
+                "METRICS TRIAGE",
+                "metrics findings",
+            ),
+            (
+                "MetricMissingMetrics",
+                "OBSERVABILITY TRIAGE",
+                "observability findings",
+            ),
+            (
+                "MetricMissingRequestMetrics",
+                "OBSERVABILITY TRIAGE",
+                "observability findings",
+            ),
+        ] {
+            let framing = framing_of(Some(insight_type));
+            assert!(
+                framing.starts_with(&format!("IMPORTANT — this is {opening}")),
+                "{insight_type}"
+            );
+            assert!(
+                framing.ends_with(&format!(
+                    "user-error and expected-denial do not apply to {closing}: do not use them."
+                )),
+                "{insight_type}"
+            );
+        }
+        assert!(framing_of(Some("MetricHistogramBuckets"))
+            .contains("seconds against the SDKs' default millisecond buckets"));
+    }
+
+    #[test]
+    fn the_last_verdict_of_a_report_counts() {
+        for (report, verdict) in [
+            (
+                "It timed out.\nClassification: infrastructure",
+                "infrastructure",
+            ),
+            ("**Classification:** code-fault", "code-fault"),
+            (
+                "Classification: unknown at first.\n  * Classification = User-Error.",
+                "user-error",
+            ),
+            ("The classification: code-fault", "unknown"),
+            ("Classification: code-faulty", "unknown"),
+            ("", "unknown"),
+        ] {
+            assert_eq!(verdict_of(report), verdict, "{report}");
+        }
+    }
+}

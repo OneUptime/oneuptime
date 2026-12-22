@@ -3,8 +3,6 @@ import User from "./User";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -17,15 +15,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Service from "./Service";
 import { AggregationTemporality } from "../AnalyticsModels/Metric";
@@ -72,15 +61,19 @@ import { AggregationTemporality } from "../AnalyticsModels/Metric";
   read: false,
 })
 @CrudApiEndpoint(new Route("/metric-type"))
+/*
+ * One row per metric name in a project, held by the database (#12213):
+ * @UniqueColumnBy on `name` checks before a create, which two ingest
+ * workers creating a new metric at once both pass. Every read names the
+ * project, and most a name too: this finds the one row, finds a project's
+ * whole catalog, and serves the project's delete.
+ */
 @TableMetadata({
   tableName: "MetricType",
   singularName: "Metric Type",
   pluralName: "Metric Types",
   icon: IconProp.Graph,
   tableDescription: "List of all the metrics ingested with OpenTelemetry",
-})
-@Entity({
-  name: "MetricType",
 })
 export default class MetricType extends BaseModel {
   @ColumnAccessControl({
@@ -108,18 +101,6 @@ export default class MetricType extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -158,23 +139,6 @@ export default class MetricType extends BaseModel {
     description: "List of services this metric is related to",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Service;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MetricTypeService",
-    inverseJoinColumn: {
-      name: "serviceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "metricTypeId",
-      referencedColumnName: "_id",
-    },
-  })
   public services?: Array<Service> = undefined;
 
   @ColumnAccessControl({
@@ -195,18 +159,12 @@ export default class MetricType extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -239,13 +197,7 @@ export default class MetricType extends BaseModel {
     title: "Name",
     description: "Any friendly name of this object",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
-  @Index()
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -277,10 +229,6 @@ export default class MetricType extends BaseModel {
     title: "Description",
     description: "Metric description",
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public description?: string = undefined;
 
@@ -314,11 +262,6 @@ export default class MetricType extends BaseModel {
     description: "Metric description",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public unit?: string = undefined;
 
   @ColumnAccessControl({
@@ -351,10 +294,6 @@ export default class MetricType extends BaseModel {
     description:
       "Whether this metric is a monotonic counter (only ever increases), as reported by OpenTelemetry at ingest. Null when the instrument type does not carry monotonicity (e.g. gauges).",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
   })
   public isMonotonic?: boolean = undefined;
 
@@ -390,11 +329,6 @@ export default class MetricType extends BaseModel {
       "OpenTelemetry aggregation temporality of this metric (Delta or Cumulative), as reported at ingest. Null when unknown.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public aggregationTemporality?: AggregationTemporality = undefined;
 
   @ColumnAccessControl({
@@ -423,18 +357,6 @@ export default class MetricType extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -460,11 +382,6 @@ export default class MetricType extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

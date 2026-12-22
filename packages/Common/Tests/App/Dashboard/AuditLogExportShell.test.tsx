@@ -339,19 +339,19 @@ describe("the exports a project below the plan still has", () => {
 });
 
 describe("the Settings side menu", () => {
-  test("lists Export under Audit Logs, after its Settings", async () => {
+  test("groups Audit Logs under Security and keeps it active on the Export tab route", async () => {
     pinDeployment("self-hosted-enterprise");
     goTo(`/dashboard/${PROJECT_ID}/settings/audit-logs/export`);
 
     await renderMenu(<SettingsSideMenu />);
 
-    const links: Array<{ title: string; href: string }> = linksIn("Audit Logs");
+    const links: Array<{ title: string; href: string }> = linksIn("Security");
 
     expect(
       links.map((link: { title: string }) => {
         return link.title;
       }),
-    ).toEqual(["Audit Logs", "Settings", "Export"]);
-    expect(links[2]!.href).toBe(routeFor(PageMap.SETTINGS_AUDIT_LOGS_EXPORT));
+    ).toEqual(["SSO", "SCIM", "Audit Logs"]);
+    expect(links[2]!.href).toBe(routeFor(PageMap.SETTINGS_AUDIT_LOGS));
   });
 });

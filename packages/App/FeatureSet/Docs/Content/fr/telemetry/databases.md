@@ -178,7 +178,7 @@ OneUptime lit les métadonnées des pods, les étiquettes, les images, les ports
 
 Toutes les 5 minutes, les conteneurs de chaque hôte Docker ou Podman connecté sont classés par image de la même façon, puis regroupés et filtrés selon leurs noms et leurs étiquettes Compose, Swarm et Testcontainers — jamais selon la commande qu'ils exécutent (voir ci-dessous). Les conteneurs d'un même service Compose (selon les étiquettes de projet et de service Compose) ou d'un même service Swarm forment une base de données à plusieurs membres, et sa charge de travail est ce service (`Compose service/<project>-<service>`, `Swarm service/<service>`). Tout autre conteneur est sa propre base de données sous son nom exact (`Container/<name>`), de sorte que `redis-6379` et `redis-6380` restent deux. Les Testcontainers, les exécutions ponctuelles `docker compose run`, les conteneurs que le kubelet exécute sur un nœud Docker (la découverte Kubernetes les trouve en tant que pods) et les conteneurs qui tournent moins de 10 minutes ne deviennent jamais des bases de données. L'âge d'un conteneur est sa durée de fonctionnement ; un conteneur qui tourne déjà depuis aussi longtemps devient donc une base de données dès la première exécution après l'installation de l'agent. **Instances** compte les conteneurs en cours d'exécution, et la page de chaque conteneur renvoie à sa base de données (**Open database**). Un hôte enregistré deux fois sous le même nom est lu une seule fois, via l'enregistrement vu le plus récemment.
 
-L'agent envoie ces étiquettes avec les métriques de chaque conteneur, dès que son `otel-collector-config.yaml` les copie (`container_labels_to_metric_labels`). Un agent Docker ou Podman plus ancien ne le fait pas : mettez-le à jour, sinon chaque conteneur est une base de données à part entière, exécutions Testcontainers et ponctuelles comprises.
+L'agent envoie ces étiquettes avec les métriques de chaque conteneur, dès que son `otel-collector-config.yaml` les copie (`container_labels_to_resource_attributes`). Un agent Docker ou Podman plus ancien ne le fait pas : mettez-le à jour, sinon chaque conteneur est une base de données à part entière, exécutions Testcontainers et ponctuelles comprises.
 
 Contrairement à Kubernetes, la ligne de commande d'un conteneur n'est jamais lue — les agents ne l'envoient pas, car elle peut contenir des secrets —, donc un conteneur client ou de débogage de longue durée issu d'une image de base de données (`sleep infinity`, une boucle `psql` ou `redis-cli`) devient une base de données après 10 minutes de fonctionnement. Archivez-le pour l'écarter : une base de données qu'une personne a archivée reste archivée. Laissée telle quelle, elle est [archivée automatiquement](#cycle-de-vie-archivage-et-rétention) 7 jours après l'arrêt du conteneur.
 
@@ -330,7 +330,7 @@ Créez un fichier `.env` à côté (`chmod 600 .env` — il contient un mot de p
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ Après la première collecte, la base de données apparaît sous **Bases de donn
 | Variable | Obligatoire | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Oui | L'URL de votre instance OneUptime (par exemple `https://oneuptime.com` ou votre hôte auto-hébergé) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** |
+| `ONEUPTIME_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** |
 | `DATABASE_SYSTEM` | Oui | Le moteur, apposé en tant que `db.system.name` : `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` ou `memcached`. `install.sh` accepte les orthographes courantes et télécharge la configuration correspondante |
 | `DATABASE_ENDPOINT` | Oui | `host:port` auquel l'agent se connecte. Utilisez `host.docker.internal:<port>` quand l'agent s'exécute sur la machine de la base de données (voir [Dépannage](#dépannage) si c'est refusé). Pour Elasticsearch / OpenSearch, une URL : `http://host:9200`, ou `https://` pour TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | L'hôte de `DATABASE_ENDPOINT` seul — le récepteur SQL Server prend l'hôte et le port séparément. `install.sh` l'écrit |
@@ -431,7 +431,7 @@ L'agent indique comme **Version de l'agent** la version de ses fichiers : la ver
 
 ## Agent IA
 
-Le `docker-compose.yml` du Database Agent exécute aussi l'**Agent IA de base de données**, le service `oneuptime-database-ai-agent` (image `oneuptime/resource-ai-agent:release`). Pendant que OneUptime AI enquête sur un incident ou une alerte de cette base de données, il demande à l'agent des diagnostics — `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` — et, seulement si vous l'autorisez, applique une correction : annuler une requête en cours ou mettre fin à une session. `db` n'est pas du SQL : chaque commande est une opération d'un catalogue fixe que l'agent exécute par le pilote propre au moteur, dans une session en lecture seule avec une limite de temps sur chaque instruction. OneUptime AI n'écrit jamais de SQL, de commande Redis ni de code shell MongoDB, et le texte des requêtes revient avec chaque littéral remplacé par `?`.
+Le `docker-compose.yml` du Database Agent exécute aussi l'**Agent IA de base de données**, le service `oneuptime-database-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Pendant que OneUptime AI enquête sur un incident ou une alerte de cette base de données, il demande à l'agent des diagnostics — `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` — et, seulement si vous l'autorisez, applique une correction : annuler une requête en cours ou mettre fin à une session. `db` n'est pas du SQL : chaque commande est une opération d'un catalogue fixe que l'agent exécute par le pilote propre au moteur, dans une session en lecture seule avec une limite de temps sur chaque instruction. OneUptime AI n'écrit jamais de SQL, de commande Redis ni de code shell MongoDB, et le texte des requêtes revient avec chaque littéral remplacé par `?`.
 
 - **Les enquêtes IA sont activées par défaut.** Dès que l'agent se connecte, OneUptime AI s'en sert pour enquêter sur les incidents et les alertes de cette base de données, et la **Vue d'ensemble** de la base affiche l'état de l'agent. Pour arrêter, définissez `ONEUPTIME_AI_INVESTIGATION=false` là où s'exécute l'agent (**Modifier** sous **Ce que l'IA peut faire** sur la page de l'agent IA montre comment), ou n'installez pas l'agent.
 - Il prend en charge PostgreSQL, MySQL (ainsi que MariaDB et Percona Server), Redis (ainsi que Valkey, KeyDB et Dragonfly) et MongoDB. Pour SQL Server, Oracle, Elasticsearch / OpenSearch et Memcached, il n'exécute rien et le dit sur la page **IA → Agent IA** de la base de données.
@@ -483,7 +483,7 @@ Placez la configuration de votre moteur dans une ConfigMap et les secrets dans u
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -507,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.166.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -711,7 +711,6 @@ Les installations auto-hébergées peuvent régler la découverte avec ces varia
 
 | Variable | Défaut | Ce qu'elle contrôle |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Les requêtes dont un point de terminaison a besoin dans la fenêtre de 15 minutes qu'examine chaque exécution de 10 minutes avant que les traces créent une base de données pour lui (les spans de connexion comme `pg.connect` ne comptent pas) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Les bases découvertes actives et non archivées qu'un projet peut avoir avant que les traces, Kubernetes, Docker, Podman et les collecteurs cessent d'en créer de nouvelles. Seules les bases créées à la main en sont exemptées ; `0` désactive la création automatique |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Les jours sans observation avant qu'une base découverte intacte soit archivée (minimum 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Les minutes de silence du collecteur avant que les métriques du moteur indiquent Déconnecté (minimum 10) — au moins cette durée après les dernières données, et jusqu'à environ 12 minutes de plus (voir [Cycle de vie](#cycle-de-vie-archivage-et-rétention)) |

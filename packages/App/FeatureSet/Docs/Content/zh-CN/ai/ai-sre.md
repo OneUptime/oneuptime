@@ -126,15 +126,15 @@ OneUptime AI 为事件或警报制定的修复也以同样的方式读取：它�
 
 集群的 **概览** 以一张汇总 AI 代理页面的 **AI 代理** 卡片结尾：代理是否已连接、**使用 kubectl 调查** 是否开启、修复如何运行（**关闭**、**请求批准**、**自动** 或 **跳过批准**）以及需要注意什么，并附有指向 AI 代理页面的链接，可以在那里更改这些设置。
 
-### Kubernetes AI 代理——默认开启，只读
+### Kubernetes AI 代理——默认关闭，只读
 
-[OneUptime Kubernetes 代理](/docs/telemetry/kubernetes-agent) 的 chart 默认运行 Kubernetes AI 代理：一个小 Pod（`component=ai-agent`，镜像 `oneuptime/kubernetes-ai-agent`），带有一个 **只读** 的 ServiceAccount。它使用 chart 已在使用的 API 密钥连接，因此无需在仪表板中进行任何设置：一分钟内，集群的 AI 代理页面就会将其显示为 **已连接**，并且 **使用 kubectl 调查** 处于开启状态——除非有人已经在那里为集群选择了 AI 设置，这些设置会保持不变。
+[OneUptime Kubernetes 代理](/docs/telemetry/kubernetes-agent) 的 chart 在 `aiAgent.enabled` 为 true（本文档和仪表板中的每条安装命令都这样设置）或使用 `profile=full` 时运行 Kubernetes AI 代理：一个小 Pod（`component=ai-agent`，镜像 `oneuptime/agent`），带有一个 **只读** 的 ServiceAccount。它使用 chart 已在使用的 API 密钥连接，因此无需在仪表板中进行任何设置：一分钟内，集群的 AI 代理页面就会将其显示为 **已连接**，并且 **使用 kubectl 调查** 处于开启状态——除非有人已经在那里为集群选择了 AI 设置，这些设置会保持不变。
 
-对于在 Kubernetes AI 代理出现之前安装的代理，请先刷新 chart 索引，然后再升级：
+对于未启用它安装的代理，或在 Kubernetes AI 代理出现之前安装的代理，请先刷新 chart 索引，然后再升级：
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```
@@ -162,7 +162,7 @@ AI 代理在每次心跳时都会向 OneUptime 报告这两个值，OneUptime �
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -175,7 +175,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -248,7 +248,7 @@ AI 代理页面上的 **修复** 有四种设置（chart 的 `aiAgent.fixes`：`
 自动模式的允许列表是逐词与解析后的命令进行匹配的，而不是作为自由文本：`*` 只代表恰好一个词（一个镜像、一个名称），绝不代表额外的对象、标志或第二个 `-n`，并且命令使用的每个标志都必须在条目中写出。`kubectl set image deployment/web * -n web` 允许在 `web` 中为 `web` 使用新镜像，仅此而已。条目必须写出其动词——以及 `rollout`、`set` 或 `create` 的子命令——而不能用 `*` 代替，并且在可选的开头 `kubectl` 之后必须多于一个词；违反这些规则的条目，例如 `scale` 或 `kubectl *`，永远无法预先批准任何更改，保存时会被拒绝。
 
 :::details 永远不会运行的命令，以及命令如何被解读
-有些命令 **永远** 不会运行，无论处于何种模式，即使有人批准也不会。命令策略会拒绝它们，并且会执行三次——由服务器的工具、由服务器加入队列的关卡，以及由 AI 代理在启动 `kubectl` 之前：`exec`、`attach`、`cp`、`port-forward`、`proxy`、`debug`、`run`、`edit`、`apply`、`replace`、`diff`、kubectl 插件以及不在其列表中的任何其他动词，任何文件输入（`-f`、`-k`）或读取文件的输出格式（`-o jsonpath-file=`、`-o go-template-file=`、`-o custom-columns-file=`、`--template`，以及没有内联模板的单独 `-o jsonpath`/`go-template`/`custom-columns`），凭据、模拟身份（`--as`、`--as-group`、`--as-uid`、`--as-user-extra`）、集群选择、`--kuberc`、原始 API 和详细日志标志，使用 **任何** 动词操作的 Secret 对象——OneUptime AI 从不读取、更改、删除或创建 Secret，`create secret`、`create token` 和 `set env --resolve` 也随之被拒绝——任何授予 RBAC 的操作（`create role`、`create clusterrole`、`create rolebinding`、`create clusterrolebinding`、`set subject`），`certificate approve`，`set serviceaccount`，带 `--image` 的 `create deployment`、`create cronjob` 或 `create job`（`create job --from=cronjob/…` 仍属于风险较高的更改），`expose --overrides` 或 `--override-type`（覆盖可以让 kubectl 创建 Job、ClusterRoleBinding 或其他任何类型的对象，而不是 Service），不是 JSON 的 `patch` 正文（kubectl 会把它当作 YAML 读取，而 YAML 的标签可以写出任何检查都看不到的字段），更改 Pod 模板的 ServiceAccount、卷或安全设置的补丁（包括主机端口、用户命名空间退出选项 `hostUsers` 和运行时类 `runtimeClassName`），替换 Pod 模板的整个部分而不是在其中设置字段的补丁（strategic-merge 的 `$patch: replace`、设置整个 `containers` 列表的 merge patch，或替换或移除 Pod 规约的 JSON patch）——这会在不提及的情况下丢弃那些设置——通过 `--all` 或选择器而非名称选中的 Namespace 对象上的标签或注解，对 RBAC 对象、CustomResourceDefinitions、APIServices、准入 webhook 配置或准入策略的任何写入——`patch`、`label`、`annotate`、`set`——带 `--all-namespaces` 的写入、`delete --all`，以及删除命名空间、节点、卷、CRD 或集群角色。标志的解析方式与 kubectl 相同，因此被禁止的标志或类型无法躲在另一个后面：组合的短标志会逐个字母拆开（`-As` 会被识别），值可选的标志（`--cascade`、`--dry-run`、`--validate`）永远不会吞掉下一个词，并且除 `-n`/`--namespace`、`--request-timeout` 和 `--match-server-version` 之外的每个标志都必须位于动词之后（以及 `rollout`、`set`、`create`、`auth`、`cluster-info` 和 `top` 的子命令之后），因为 kubectl 会先选定命令再解析标志。AI 代理自带固定版本的 kubectl（v1.36.7）并关闭 kuberc，因此在策略检查之后，kuberc 文件无法再为命令添加默认值或别名。它为每条命令提供一个指向已挂载令牌文件的、用于其自身 ServiceAccount 的私有 kubeconfig，绝不提供令牌的副本。
+有些命令 **永远** 不会运行，无论处于何种模式，即使有人批准也不会。命令策略会拒绝它们，并且会执行三次——由服务器的工具、由服务器加入队列的关卡，以及由 AI 代理在启动 `kubectl` 之前：`exec`、`attach`、`cp`、`port-forward`、`proxy`、`debug`、`run`、`edit`、`apply`、`replace`、`diff`、kubectl 插件以及不在其列表中的任何其他动词，任何文件输入（`-f`、`-k`）或读取文件的输出格式（`-o jsonpath-file=`、`-o go-template-file=`、`-o custom-columns-file=`、`--template`，以及没有内联模板的单独 `-o jsonpath`/`go-template`/`custom-columns`），凭据、模拟身份（`--as`、`--as-group`、`--as-uid`、`--as-user-extra`）、集群选择、`--kuberc`、原始 API 和详细日志标志，使用 **任何** 动词操作的 Secret 对象——OneUptime AI 从不读取、更改、删除或创建 Secret，`create secret`、`create token` 和 `set env --resolve` 也随之被拒绝——任何授予 RBAC 的操作（`create role`、`create clusterrole`、`create rolebinding`、`create clusterrolebinding`、`set subject`），`certificate approve`，`set serviceaccount`，带 `--image` 的 `create deployment`、`create cronjob` 或 `create job`（`create job --from=cronjob/…` 仍属于风险较高的更改），`expose --overrides` 或 `--override-type`（覆盖可以让 kubectl 创建 Job、ClusterRoleBinding 或其他任何类型的对象，而不是 Service），不是 JSON 的 `patch` 正文（kubectl 会把它当作 YAML 读取，而 YAML 的标签可以写出任何检查都看不到的字段），更改 Pod 模板的 ServiceAccount、卷或安全设置的补丁（包括主机端口、用户命名空间退出选项 `hostUsers` 和运行时类 `runtimeClassName`），替换 Pod 模板的整个部分而不是在其中设置字段的补丁（strategic-merge 的 `$patch: replace`、设置整个 `containers` 列表的 merge patch，或替换或移除 Pod 规约的 JSON patch）——这会在不提及的情况下丢弃那些设置——通过 `--all` 或选择器而非名称选中的 Namespace 对象上的标签或注解，对 RBAC 对象、CustomResourceDefinitions、APIServices、准入 webhook 配置或准入策略的任何写入——`patch`、`label`、`annotate`、`set`——带 `--all-namespaces` 的写入、`delete --all`，以及删除命名空间、节点、卷、CRD 或集群角色。标志的解析方式与 kubectl 相同，因此被禁止的标志或类型无法躲在另一个后面：组合的短标志会逐个字母拆开（`-As` 会被识别），值可选的标志（`--cascade`、`--dry-run`、`--validate`）永远不会吞掉下一个词，并且除 `-n`/`--namespace`、`--request-timeout` 和 `--match-server-version` 之外的每个标志都必须位于动词之后（以及 `rollout`、`set`、`create`、`auth`、`cluster-info` 和 `top` 的子命令之后），因为 kubectl 会先选定命令再解析标志。AI 代理自带固定版本的 kubectl（v1.37.4）并关闭 kuberc，因此在策略检查之后，kuberc 文件无法再为命令添加默认值或别名。它为每条命令提供一个指向已挂载令牌文件的、用于其自身 ServiceAccount 的私有 kubeconfig，绝不提供令牌的副本。
 :::
 
 ### AI 代理的 RBAC 限制什么、不限制什么
@@ -404,6 +404,7 @@ OneUptime AI 通过事件所影响的集群或主机上的 AI 代理进行修复
 - 当新事件或警报 **将 AI 调查加入队列** 时，该事件或警报的自动补救会推迟到调查 **结束** 为止——任何最终结果都算：分析已发布、运行在重试后出错、在队列中过期，或变得过时。只有这时AI 规则才会运行，因此补救规划器始终以已发布的根本原因分析作为输入，而不是与它赛跑。
 - 当 **没有调查加入队列** 时（调查已关闭，或者您设置的严重程度下限、冷却时间或预算跳过了它），补救会在事件或警报创建时立即触发，与以前完全相同。自动补救从不依赖 AI 调查通道是否启用。
 - 当 AI 规则让 OneUptime AI **在调查前等待** 时（参见 [调查前等待](#调查前等待)），补救不会跟着等待：它在事件或警报创建时触发，与没有调查加入队列时一样。
+- **加入另一条警报正在进行的调查** 的新警报（参见 [成本控制](#成本控制)）会像等待自己的调查一样等待该调查：调查结束后，AI 规则会针对它包含的每条警报运行。
 - **创建时就已解决** 的事件或警报既不会被调查，也不会被补救：它在被记录之前就已经结束了。它的 **OneUptime AI** 卡片会说明这一点，您仍然可以向 OneUptime AI 询问它。参见 [以已确认或已解决状态宣布](/docs/incidents/declaring-incidents#声明时即已确认或已解决)。
 
 失败、过期或变得过时的调查仍会放行补救——推迟只是让补救等到结果明确为止；它从不取消补救。
@@ -512,7 +513,7 @@ OneUptime AI 在规划之前会读取同一份记录：当证据与以前在此�
   - **OneUptime AI 在此做了什么** ——脚注：有多少次调查，以及 30 天内创建的事件中 AI 调查了多少，修复和命令及其中失败的数量，每天的调查次数，修复和修复拉取请求的最终结果，以及 AI 为什么没有调查其他事件，并附有通往决定此事的 AI 设置的路径。当修复是从 Slack 或 Microsoft Teams 批准的，它还会说明修复是在哪里批准的：在 OneUptime 中、在 Slack 中或在 Microsoft Teams 中。这里同样可以点击失败命令的数量打开它们。修复拉取请求只计一次，按其任务在 Code 中的当前状态计算：通过重试再次请求并打开了拉取请求的修复，计为已打开。
 
   查看修复数量需要读取自动补救建议的权限；没有该权限时，这些数字会被省略，而不是显示为零。
-- **日志** （**事件 → 人工智能 → 日志**、**警报 → 人工智能 → 日志**）——每次调查、修复、修复拉取请求和命令，按时间倒序，每项都链接到其事件或警报。调查的摘要是其 TL;DR，如果无法写出 TL;DR，则是其报告开头的摘要。可以按某一类筛选，并使用 **加载更早的条目** 向前翻页。查看命令需要读取 Runner 作业的权限，查看修复需要读取自动补救建议的权限；页面会说明它为您的角色省略了哪些类别。修复拉取请求是一个条目，说明其任务在 Code 中的当前状态，以及其拉取请求合并后生产环境显示的结果，无论是任务的哪一回合打开了它。
+- **活动** （**事件 → 人工智能 → 活动**、**警报 → 人工智能 → 活动**）——每次调查、修复、修复拉取请求和命令，按时间倒序，每项都链接到其事件或警报。调查的摘要是其 TL;DR，如果无法写出 TL;DR，则是其报告开头的摘要。可以按某一类筛选，并使用 **加载更早的条目** 向前翻页。查看命令需要读取 Runner 作业的权限，查看修复需要读取自动补救建议的权限；页面会说明它为您的角色省略了哪些类别。修复拉取请求是一个条目，说明其任务在 Code 中的当前状态，以及其拉取请求合并后生产环境显示的结果，无论是任务的哪一回合打开了它。
 
 AI 设置和 AI 规则以前位于 `…/settings/ai` 和 `…/settings/auto-remediation-rules`，之后规则位于 `…/ai/auto-remediation-rules`；这些地址仍然可用，会打开 **人工智能 → 设置**，规则现在位于其中的 **更多设置** 下。
 
@@ -541,7 +542,7 @@ AI 设置和 AI 规则以前位于 `…/settings/ai` 和 `…/settings/auto-reme
 
 ## 成本控制
 
-下面的每项限制都是可选的，在您设置之前都不会生效：开启自动调查时，每个新事件和警报都会被调查，无论其严重程度如何，并且没有任何东西限制运行的调查或修复任务的数量。警报的数量可能远多于事件，因此当您需要一个上限时，就应该使用这些控制项。
+下面的每项限制都是可选的，在您设置之前都不会生效：开启自动调查时，每个新事件和警报都会被调查，无论其严重程度如何，并且没有任何东西限制运行的调查或修复任务的数量。警报的数量可能远多于事件，因此当您需要一个上限时，就应该使用这些控制项。 即使没有上限，警报风暴也不会逐条调查：当两条警报来自同一监视器并由同一条件打开时（无论序列如何，例如一个指标监视器的 50 台主机），或者当[警报分组](/docs/alerts/episodes)把两者放进同一片段时，新警报不会开始自己的调查，而是加入另一条警报正在进行的调查。该调查会查看它覆盖的每个序列，并在报告中说明哪些发现适用于哪个序列；报告也会发布到它覆盖的每条警报的时间线上，开头一行会写明该警报的序列。其 **OneUptime AI** 卡片会指明它包含在哪条警报的调查中。当该警报或另一条警报是私有的、项目中有团队、自定义角色或 API 密钥只按所有者或标签读取、AI 规则让 OneUptime AI 在调查前等待，或者对于不同序列或监视器的警报、调查它们的 AI 规则不同时，警报仍会有自己的调查。一个项目的警报风暴也不会拖住另一个项目的新事件或该项目自己的事件：当服务器上的所有 AI 工作进程都在忙时，下一个开始的调查是加入队列时其项目中正在运行或等待的事件调查（或警报调查）最少的那个。事件和警报的调查总是先于后台工作开始，例如洞察分诊和自动补救。
 
 它们折叠在每种信号类型 AI 设置页面底部的 **更多设置** 下，与 AI 规则放在一起（参见 [哪些事件会被调查和修复](#哪些事件会被调查和修复)），事件页面上还有事后分析规则（参见 [自动事后分析](#自动事后分析)），位于 **事件 → 人工智能 → 设置** 和 **警报 → 人工智能 → 设置**，分为三个各自在一个页面上编辑的部分：**调查哪些事件** （或警报：严重程度下限和冷却时间）、**调查限制** （并发上限和时间限制）以及 **每日限制** （token 和修复任务限制）。折叠时，**更多设置** 会列出其规则表和三个部分，并说明默认值的作用——每个事件（或警报）都会被调查，无论其严重程度如何，修复开启期间每个都会被修复，每个已解决的事件都会获得一份事后分析草稿，没有任何东西限制 OneUptime AI 的工作量——一旦设置了某条规则或某项限制，就会显示包含它的表格或部分。展开后它是一张卡片：每个表格和每组限制都是其中的一个部分，各有自己的标题和 **编辑** 或 **创建** 按钮，并用分隔线与下一部分隔开。
 
@@ -560,7 +561,7 @@ AI 设置和 AI 规则以前位于 `…/settings/ai` 和 `…/settings/auto-reme
 
 本页上的每个 token 限制都按调用的 token 所花的成本来计算，AI 日志以及 OneUptime Cloud 上的 AI 积分也是如此。模型新读取的 token，以及它写出的每个 token，都按一个计算。一次调查或一个询问 AI 的回答由多次调用组成，每次调用都会重新发送整个对话：提供商会从它的提示缓存中提供它已经见过的部分，价格只是原价的一小部分。从该缓存读取或写入缓存的 token，按调用所用模型相对新 token 收取的价格计算：在 Claude 和 OpenAI 当前的模型上，读取的 token 按十分之一个 token 计算（在 Claude Opus 5.5 和 Sonnet 5.5 上按二十分之一，在 gpt-4o 上按一半），写入 Anthropic 缓存或 GPT-5.6 起写入 OpenAI 缓存的 token 按 1.25 个计算。OneUptime 不知道其缓存价格的模型，读取的 token 按十分之一个 token 计算，写入的 token 按 1.25 个计算。
 
-AI 日志（**项目设置 → 人工智能 → AI 日志**）列出每次调用及其计入的 token，并在下方显示它总共使用了多少 token，以及其中有多少来自缓存或写入了缓存。对于 Anthropic（包括 Microsoft Foundry 中的 Claude），OneUptime 会将系统提示、工具和对话标记为可缓存，因此调查的每次调用都会从缓存中读取最新工具结果之前的全部内容。OpenAI 和 Azure OpenAI 会自行缓存重复的提示。
+AI 日志（**项目设置 → 人工智能 → AI 活动**）列出每次调用及其计入的 token，并在下方显示它总共使用了多少 token，以及其中有多少来自缓存或写入了缓存。对于 Anthropic（包括 Microsoft Foundry 中的 Claude），OneUptime 会将系统提示、工具和对话标记为可缓存，因此调查的每次调用都会从缓存中读取最新工具结果之前的全部内容。OpenAI 和 Azure OpenAI 会自行缓存重复的提示。
 
 ### 项目自身的每日限制
 
@@ -571,7 +572,7 @@ AI 日志（**项目设置 → 人工智能 → AI 日志**）列出每次调用
 
 未设置（默认）表示 **没有限制**。限制是至少为 1 的整数；要关闭 AI，请使用 **启用 AI**。一天指一个 UTC 日，与事件和警报的限制相同：用量从 UTC 午夜开始计算，并在下一个 UTC 午夜重新计数。折叠时，该部分会说明适用的限制以及 AI 今天的用量，例如"每天最多 200,000 个 token。今天已用：45,210 个 token。"只有项目所有者或拥有 **Manage Billing** 的人可以更改这些限制：也就是可以关闭 AI 的那些人。
 
-一旦达到限制，新的 AI 工作会停止到 UTC 午夜。已在运行的调用会完成，之后的每次调用都会被拒绝，并附上一句话，说明达到了哪项限制、用了多少，以及谁可以在哪里更改："A Project Owner or someone with Manage Billing can raise or remove the limit in Project Settings → AI → AI Features → More settings." 询问 AI、**Generate with AI** 按钮、工作流、运行手册步骤，以及 Slack 和 Microsoft Teams 都会用这句话回答，每次被拒绝的调用都会以 **已达每日上限** 状态列在 AI 日志（**项目设置 → 人工智能 → AI 日志**）中。自动调查、事后分析草稿和洞察分诊根本不会启动。在此期间创建的事件或警报会在其 AI 调查卡片中说明这一点，并为可以更改限制的人附上指向限制的链接。事件和警报的每日 token 限制在项目自身的限制之下仍然适用：AI 会在先达到的那一项限制处停止。
+一旦达到限制，新的 AI 工作会停止到 UTC 午夜。已在运行的调用会完成，之后的每次调用都会被拒绝，并附上一句话，说明达到了哪项限制、用了多少，以及谁可以在哪里更改："A Project Owner or someone with Manage Billing can raise or remove the limit in Project Settings → AI → AI Features → More settings." 询问 AI、**Generate with AI** 按钮、工作流、运行手册步骤，以及 Slack 和 Microsoft Teams 都会用这句话回答，每次被拒绝的调用都会以 **已达每日上限** 状态列在 AI 日志（**项目设置 → 人工智能 → AI 活动**）中。自动调查、事后分析草稿和洞察分诊根本不会启动。在此期间创建的事件或警报会在其 AI 调查卡片中说明这一点，并为可以更改限制的人附上指向限制的链接。事件和警报的每日 token 限制在项目自身的限制之下仍然适用：AI 会在先达到的那一项限制处停止。
 
 #### 达到限制时
 
@@ -590,7 +591,7 @@ OneUptime AI 的一次运行——一次调查、询问 AI、Slack 或 Microsoft
 在 OneUptime Cloud 上，使用全局提供商的 OneUptime AI 由项目的 AI 积分支付，位于 **项目设置 → 人工智能 → AI 积分**。积分用完时会发生什么，取决于同一页面上的 **自动充值**：
 
 - **自动充值开启**：第一个发现积分已用完的 AI 调用会添加自动充值所设定的金额，从项目的卡片扣款，然后运行。在同一时刻到达的调用只会扣款一次。在积分低于其阈值时开启自动充值，会立即添加积分，就像短信和通话余额的自动充值那样。
-- **自动充值关闭**：OneUptime AI 停止。每次 AI 调用都会被拒绝，并说明谁可以在哪里添加积分："A Project Owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits." 每次被拒绝的调用都会以 **AI 积分已用完** 状态列在 AI 日志（**项目设置 → 人工智能 → AI 日志**）中。自动调查和事后分析草稿不会启动，AI 代理页面和代码会显示项目的 AI 积分已用完。
+- **自动充值关闭**：OneUptime AI 停止。每次 AI 调用都会被拒绝，并说明谁可以在哪里添加积分："A Project Owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits." 每次被拒绝的调用都会以 **AI 积分已用完** 状态列在 AI 日志（**项目设置 → 人工智能 → AI 活动**）中。自动调查和事后分析草稿不会启动，AI 代理页面和代码会显示项目的 AI 积分已用完。
 - **自动充值无法从卡片扣款** （没有付款方式，或卡片被拒绝）：OneUptime AI 以同样的方式停止，所有者会收到说明充值失败的电子邮件。自动充值会在一小时后再次尝试扣款。手动添加积分或再次保存自动充值会立即重试。在此之前，**AI 积分** 会在顶部向打开它的每个人说明这一点：会请项目所有者或拥有 **Manage Billing** 的人检查付款方式或添加积分，其他人则会被告知谁可以处理。
 
 **项目所有者会收到电子邮件** ，在 OneUptime AI 第一次因积分不足而停止时：当花掉最后积分的调用完成时，或者当某次 AI 调用被拒绝或某次调查被跳过时。邮件会说明该怎么做，并链接到 **AI 积分**。每次积分用完时发送一次；添加积分后，下一次用完时会再发送一封。
@@ -599,7 +600,7 @@ OneUptime AI 的一次运行——一次调查、询问 AI、Slack 或 Microsoft
 
 - **始终只读。** 自主调查使用一组精选的只读工具运行（指标、日志、追踪、异常和变更查询——包括 `baseline_anomaly`，它会根据学习到的每周各时段正常范围来判断指标）。AI 无法在调查中确认、解决、呼叫或修改任何内容。
 - **出处在服务器端生成** ，来源于实际执行过的工具调用——模型无法为它从未读取过的数据捏造出处。
-- **完整的审计跟踪。** 每次调查都会作为一次 AI 运行记录下来，并带有有序的事件轨迹（每次 LLM 调用和工具调用），每次 LLM 调用都会在 AI 日志页面（**项目设置 → 人工智能 → AI 日志**）中连同 token 数和成本一起计量。工具返回给事件或警报调查的内容会随其运行保留 30 天，只有服务器可以读取，以便在调查看到的数据上试用新的模型或提示；这些内容会随运行一起删除。
+- **完整的审计跟踪。** 每次调查都会作为一次 AI 运行记录下来，并带有有序的事件轨迹（每次 LLM 调用和工具调用），每次 LLM 调用都会在 AI 日志页面（**项目设置 → 人工智能 → AI 活动**）中连同 token 数和成本一起计量。运行及其轨迹会保留 90 天，或保留自托管安装的管理员在 Admin Dashboard 中为 AI 历史记录设置的时长。在 OneUptime Cloud 上，AI 日志会保留 30 天然后删除；自托管安装会保留 90 天，或保留管理员在 Admin Dashboard 中为运行日志设置的时长。工具返回给事件或警报调查的内容会随其运行保留 30 天，只有服务器可以读取，以便在调查看到的数据上试用新的模型或提示；这些内容会随运行一起删除。
 - **机密会被遮盖** ，在向 LLM 发送任何内容之前从工具结果中移除（令牌、凭据、密钥模式），电子邮件地址、公网 IP 地址、卡号、电话号码和美国社会安全号码也会被移除，查找方式与数据安全相同：没有其他形式的电话号码或社会安全号码，只有在旁边有指明它的词，或位于名称指明它的列中时才会被找到，因此时间戳、追踪 ID 和 span ID 以及其他数字都会保留。安全事件的工具会保留安全问题所涉及的 IP 地址、电子邮件地址、电话号码和文件哈希，并移除机密、卡号和社会安全号码。
 - **图片不在模型读取的内容之内。** 嵌入在事件或警报文本中的图片——描述中合成监视器的截图、粘贴到备注中的图片——是数百 KB 的 base64，模型无法读取，而且每次调用都会为其计费。它会被替换为一条简短的说明，例如 `[image omitted: JPEG, 340 KB]`，调查的活动记录会说明省略了什么。超过 4,000 个字符的描述、根本原因或备注也会以同样的方式截断，并以一条说明缺失多少内容的备注结尾（起草的事后分析或备注中为 16,000 个字符）。人们仍然能看到每张图片：改变的只是模型读取的内容。
 - **自托管 = 零第三方数据外流。** 使用您自己的 LLM 提供商（包括本地 Ollama），遥测数据永远不会离开您的基础设施。
@@ -626,7 +627,7 @@ OneUptime AI 的一次运行——一次调查、询问 AI、Slack 或 Microsoft
 | 指标漂移 | 某个指标本周的平均值与上周同一指标相比变动了 50%+ | 始终为 Low——漂移的方向无法说明变化是好是坏，因此漂移永远不会被自动修复 |
 | 部署退化 | 某个服务在一次已记录的部署之后 30 分钟内的表现，比部署之前 30 分钟明显变差，所依据的阈值与调查把变更认定为可疑变更时所用的阈值相同（参见 [部署与变更](/docs/telemetry/change-events)）。洞察会指出这次部署：它的版本、它的提交，以及发生了变化的信号 | Medium；有两个信号发生变化或十分之一的 span 失败时为 High |
 
-每个发现都会成为一个安静收件箱中的 **AI 洞察** ——仪表板中的 **产品 → AI → AI 洞察**。收件箱首先显示最该先看的内容：最重要的未关闭发现（最严重、最近出现的）及其分诊结论，在某个服务特别突出时，显示大多数未关闭发现背后的服务，以及本周新增了多少。洞察 **从不呼叫任何人，也从不打开事件**；它们会一直等到有人查看。反复出现的发现会刷新其现有洞察（最后出现时间、出现次数），而不是堆积重复项，您关闭的发现会在 7 天内不出现在您的收件箱中，每次扫描每个项目最多记录 10 条新洞察。
+每个发现都会成为一个安静收件箱中的 **AI 洞察** ——仪表板中的 **产品 → AI 与代码 → AI 洞察**。收件箱首先显示最该先看的内容：最重要的未关闭发现（最严重、最近出现的）及其分诊结论，在某个服务特别突出时，显示大多数未关闭发现背后的服务，以及本周新增了多少。洞察 **从不呼叫任何人，也从不打开事件**；它们会一直等到有人查看。反复出现的发现会刷新其现有洞察（最后出现时间、出现次数），而不是堆积重复项，您关闭的发现会在 7 天内不出现在您的收件箱中，每次扫描每个项目最多记录 10 条新洞察。
 
 配置了 LLM 提供商时，每条新洞察还会得到一次 **分诊分析** ：一次只读、带出处的 AI 调查——与自主调查相同的引擎、相同的审计跟踪和相同的每次运行限制——评估可能的根本原因、影响范围，以及值得采取的那一个下一步行动。洞察分诊不附属于任何事件或警报，因此它永远不会计入事件或警报的每日 token 限制。结果会保存在洞察页面上。没有提供商时，您仍然会得到洞察；只是跳过了 AI 分诊。
 
@@ -634,7 +635,7 @@ OneUptime AI 的一次运行——一次调查、询问 AI、Slack 或 Microsoft
 
 此外，OneUptime AI 还可以为证据最充分的洞察类型打开 **修复拉取请求** ：新出现和激增的异常（通过现有的异常修复流水线）以及追踪延迟退化（基于记录在洞察上的 span 证据）。错误日志激增、指标漂移和部署退化永远不会被自动修复。每个自动修复 PR 都以可供审查的状态打开，并且需要人工审查——不存在自动合并。事件和警报之外的 AI 工作没有每日修复任务限制，因此这些拉取请求遇到的唯一上限是仓库的未关闭 PR 上限（如果您设置了的话）。当“异常”自己的 AI 部分开启时，新出现和激增的异常改由那里按其 AI 规则调查和修复：参见 [异常](/docs/telemetry/exceptions#用-ai-查找并修复新出现和激增的异常)。
 
-这三项设置都 **对新项目默认开启** （在此默认值之前创建的项目会保留其设置），位于 **产品 → AI → AI 洞察 → 设置**。每一项都是一个开关，一经切换就会保存：
+**监视遥测中的问题** 和 **归档预期内的异常** **对新项目默认开启**，而 **当洞察指向你的代码时打开修复拉取请求** 在你开启前保持 **关闭**（在此默认值之前创建的项目会保留其设置），位于 **产品 → AI 与代码 → AI 洞察 → 设置**。每一项都是一个开关，一经切换就会保存：
 
 1. **监视遥测中的问题** ——开启监视循环、收件箱和分诊。
 2. **当洞察指向你的代码时打开修复拉取请求** ——为符合条件的洞察开启修复任务的创建。这需要与手动"Fix with AI"流程相同的设置：已连接的仓库和一个 LLM 提供商。

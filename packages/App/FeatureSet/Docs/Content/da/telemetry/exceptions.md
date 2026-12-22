@@ -169,7 +169,7 @@ AI har først brug for tre ting: en LLM-udbyder, et forbundet lager (på GitHub,
 
 ## Find og ret nye og stigende undtagelser med AI
 
-Hvert 15. minut gennemgår OneUptime dine undtagelser for nye, for dem, der pludselig sker langt oftere, og for tjenester, hvis undtagelser ikke har noget stack trace, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request for dem, den kan rette. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
+Hvert 15. minut gennemgår OneUptime dine undtagelser for nye, for dem, der pludselig sker langt oftere, og for tjenester, hvis undtagelser ikke har noget stack trace, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request for dem, den kan rette, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
 | Fund | Hvornår OneUptime opretter det | Pull requesten |
 | --- | --- | --- |
@@ -183,13 +183,13 @@ OneUptime AI åbner kun selv en for en undtagelse, der er rejst i din egen kode:
 
 ### Slå det til
 
-**Undtagelser → AI → Indstillinger** rummer kontakten **Find og ret nye og stigende undtagelser**, der er slået til for nye projekter. Mens den er slået fra, hører nye og stigende undtagelser som før til AI-indsigter: se [AI SRE](/docs/ai/ai-sre#indsigter-proaktiv-detektion). Er **Aktivér AI** slået fra, findes de stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et lager forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert lager ændres på den Runner, som lageret vælger i Kode.
+**Undtagelser → AI → Indstillinger** rummer to kontakter: **Find nye og stigende undtagelser**, der er slået til som standard for alle projekter (skrivebeskyttet; ændrer ingen kode), og **Ret nye og stigende undtagelser med pull requests**, der er slået fra, indtil du slår den til. Mens **Find nye og stigende undtagelser** er slået fra, hører nye og stigende undtagelser som før til AI-indsigter: se [AI SRE](/docs/ai/ai-sre#indsigter-proaktiv-detektion). Er **Aktivér AI** slået fra, findes de stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et lager forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert lager ændres på den Runner, som lageret vælger i Kode.
 
 OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), én for hvert fund, og aldrig flere end et lagers grænse for åbne AI-pull requests.
 
 ### AI-regler
 
-Uden regler undersøger OneUptime AI straks hver undtagelse, den finder, og åbner en pull request for hver, den kan rette. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
+Uden regler undersøger OneUptime AI straks hver undtagelse, den finder, og åbner en pull request for hver, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
 
 | Trin | Hvad det afgør |
 | --- | --- |
@@ -202,7 +202,7 @@ Under **Flere felter** vælger en regel de kodelagre, MCP-servere og den LLM-udb
 ### Se, hvad den gjorde
 
 - **Undtagelser → AI → Indsigter** viser, hvad OneUptime fandt, hvert fund med sine beviser, rammerne fra din kode i dets stack trace medregnet. **View Exception Group** åbner undtagelsen, og for en tjenestes manglende stack traces åbner **Åbn i Undtagelser** dens uløste undtagelser fra det seneste døgn.
-- **Undtagelser → AI → Protokoller** viser hver undersøgelse og hver pull request, nyeste først, med status for hver og det, hver undersøgelse fandt. En pull request siger, hvordan dens opgave i Code står nu: en rettelse, der blev bedt om igen med Prøv igen, efter at den mislykkedes, står ikke længere som mislykket og nævner den pull request, den åbnede.
+- **Undtagelser → AI → Aktivitet** viser hver undersøgelse og hver pull request, nyeste først, med status for hver og det, hver undersøgelse fandt. En pull request siger, hvordan dens opgave i Code står nu: en rettelse, der blev bedt om igen med Prøv igen, efter at den mislykkedes, står ikke længere som mislykket og nævner den pull request, den åbnede.
 - Pull requesten siger, hvorfor den blev åbnet, med et link til dens fund. En ny eller stigende undtagelses pull request linker også til undtagelsen og vises på undtagelsens side **Ret med AI**. I Kode nævner dens opgave den undtagelse, den retter, eller det fund, den kom fra.
 
 ## Indsigter i undtagelser
@@ -222,7 +222,7 @@ Fingeraftrykket omfatter beskeden og stack trace. Når de er forskellige, for ek
 
 Slå **Delt af en scrub-regel** ved siden af **Tildelt til mig** til for kun at vise disse par: hvert par står så én gang på listen, ved den undtagelse, reglen delte fra, og diagrammet og tallene i sidepanelet tæller kun de undtagelser. Knappen vises, så længe projektet har et par at flette, med antallet af dem, listen rummer i sin status, sit tidsinterval og sine filtre, og gemte visninger og links husker den.
 
-Når OneUptime ikke kan læse, hvilken undtagelse en forekomst hører til, prøver den igen og tæller forekomsten, så snart den kan: den laver aldrig en undtagelse nummer to for en fejl, den allerede har. En undtagelse, som en tidligere version af OneUptime lavede to gange på den måde, hvor den anden gav en alarm som en ny undtagelse, flettes tilbage i den første ved sin næste forekomst, eller efter en opgradering, når dens fejl aldrig sker igen: den ældste beholdes, intet giver en alarm, og **Fjern fletning** gør det om. Et par, som OneUptime ikke kan bevise er én fejl, for eksempel et, hvis tekst en scrub-regel har ændret, forbliver to: flet dem fra **Lignende undtagelser**.
+Når OneUptime ikke kan læse, hvilken undtagelse en forekomst hører til, prøver den igen og tæller forekomsten, så snart den kan: den laver aldrig en undtagelse nummer to for en fejl, den allerede har. En undtagelse, som en tidligere version af OneUptime lavede to gange på den måde, hvor den anden gav en advarsel som en ny undtagelse, flettes tilbage i den første ved sin næste forekomst, eller efter en opgradering, når dens fejl aldrig sker igen: den ældste beholdes, intet giver en advarsel, og **Fjern fletning** gør det om. Et par, som OneUptime ikke kan bevise er én fejl, for eksempel et, hvis tekst en scrub-regel har ændret, forbliver to: flet dem fra **Lignende undtagelser**.
 :::
 
 :::details En undtagelses fingeraftryk ændrede sig

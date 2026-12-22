@@ -28,6 +28,7 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { StateListType } from "../StateOrder";
 import { getClientResourceName } from "./ClientResourceNames";
+import { hasCountByGroupColumns } from "./CountByGroupFacts";
 import { getApiSingularName } from "../ModelApiName";
 import {
   describePersonEmail,
@@ -105,9 +106,14 @@ export enum CliOperation {
   Update = "update",
   Delete = "delete",
   Count = "count",
+  // How many records have each value of one to three fields (#12709).
+  CountByGroup = "count-by-group",
 }
 
-// The order the CLI adds a resource's operations in, as it always has.
+/*
+ * The order the CLI adds a resource's operations in, as it always has, a
+ * grouped count after the count.
+ */
 export const CLI_OPERATIONS: ReadonlyArray<CliOperation> = [
   CliOperation.List,
   CliOperation.Get,
@@ -115,6 +121,7 @@ export const CLI_OPERATIONS: ReadonlyArray<CliOperation> = [
   CliOperation.Update,
   CliOperation.Delete,
   CliOperation.Count,
+  CliOperation.CountByGroup,
 ];
 
 /*
@@ -256,7 +263,7 @@ export function isCliServerSetColumn(columnName: string): boolean {
  */
 
 function operationsFrom(
-  operations: TerraformModelOperations,
+  operations: TerraformModelOperations & { canCountByGroup: boolean },
 ): Array<CliOperation> {
   return CLI_OPERATIONS.filter((operation: CliOperation): boolean => {
     switch (operation) {
@@ -264,6 +271,8 @@ function operationsFrom(
       case CliOperation.Get:
       case CliOperation.Count:
         return operations.canRead;
+      case CliOperation.CountByGroup:
+        return operations.canRead && operations.canCountByGroup;
       case CliOperation.Create:
         return operations.canCreate;
       case CliOperation.Update:
@@ -280,7 +289,9 @@ function operationsFrom(
  * A record's operations: the requests the API documents for it. None when
  * it is not in the API, and none for a record only its own user may read
  * (a user's sessions, their two-factor keys): an API key reaches none of
- * those, so the CLI makes no command a key could never run.
+ * those, so the CLI makes no command a key could never run. A grouped
+ * count only where the API documents one: a record with a field to group
+ * by, whose service answers it (CountByGroupFacts, #12670).
  */
 export function getCliDatabaseOperations(
   modelType: DatabaseBaseModelType,
@@ -293,9 +304,16 @@ export function getCliDatabaseOperations(
  * model each time it starts, and making each one once saves a tenth of
  * that start. isModelInPublicApi and getTerraformModelOperations, read off
  * the one instance.
+ *
+ * Whether a record counts by group reads its fields' access rules, which
+ * for every model at once took more than the rest of the CLI's start: a
+ * caller that only asks whether a model is a resource at all leaves it out
+ * (withCountByGroup: false), and works it out for the one it runs
+ * (CliResources).
  */
 export function getCliDatabaseOperationsOf(
   model: DatabaseBaseModel,
+  options?: { withCountByGroup?: boolean | undefined } | undefined,
 ): Array<CliOperation> {
   if (!(model.tableName && model.enableDocumentation && model.crudApiPath)) {
     return [];
@@ -306,6 +324,8 @@ export function getCliDatabaseOperationsOf(
     canRead: !isApiExcludedForPermissions(model.readRecordPermissions),
     canUpdate: !isApiExcludedForPermissions(model.updateRecordPermissions),
     canDelete: !isApiExcludedForPermissions(model.deleteRecordPermissions),
+    canCountByGroup:
+      options?.withCountByGroup !== false && hasCountByGroupColumns(model),
   });
 }
 
@@ -318,7 +338,7 @@ export function isAnalyticsModelInPublicApi(
   return Boolean(model.tableName && model.crudApiPath);
 }
 
-// Telemetry's operations, by the same rule as a record's.
+// Telemetry's operations, by the same rule as a record's: no grouped count.
 export function getCliAnalyticsOperations(
   modelType: AnalyticsBaseModelType,
 ): Array<CliOperation> {
@@ -338,6 +358,7 @@ export function getCliAnalyticsOperationsOf(
     canRead: !isApiExcludedForPermissions(model.getReadPermissions()),
     canUpdate: !isApiExcludedForPermissions(model.getUpdatePermissions()),
     canDelete: !isApiExcludedForPermissions(model.getDeletePermissions()),
+    canCountByGroup: false,
   });
 }
 

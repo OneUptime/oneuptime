@@ -5,9 +5,8 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
+import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,7 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import Query from "../../Types/BaseDatabase/Query";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Sort from "../../Types/BaseDatabase/Sort";
@@ -31,15 +29,14 @@ import { JSONObject } from "../../Types/JSON";
   delete: PlanType.Free,
 })
 @EnableDocumentation()
+@CurrentUserCanAccessRecordBy("createdByUserId")
 @TenantColumn("projectId")
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
-    Permission.ProjectMember,
-    Permission.Viewer,
-    Permission.ProjectUser,
     Permission.CreateTableView,
+    Permission.CurrentUser,
   ],
   read: [
     Permission.ProjectOwner,
@@ -55,18 +52,14 @@ import { JSONObject } from "../../Types/JSON";
   delete: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
-    Permission.ProjectMember,
-    Permission.Viewer,
-    Permission.ProjectUser,
     Permission.DeleteTableView,
+    Permission.CurrentUser,
   ],
   update: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
-    Permission.ProjectMember,
-    Permission.Viewer,
-    Permission.ProjectUser,
     Permission.EditTableView,
+    Permission.CurrentUser,
   ],
 })
 @EnableWorkflow({
@@ -84,18 +77,13 @@ import { JSONObject } from "../../Types/JSON";
   tableDescription:
     "Table View is view settings for a table in a project. It contains columns, filters, and other settings.",
 })
-@Entity({
-  name: "TableView",
-})
 export default class TableView extends BaseModel {
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -118,28 +106,14 @@ export default class TableView extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -154,7 +128,6 @@ export default class TableView extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -163,21 +136,14 @@ export default class TableView extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -193,10 +159,8 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -207,21 +171,14 @@ export default class TableView extends BaseModel {
     description: "Any friendly name of this object",
     example: "Production Monitors View",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -237,10 +194,8 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -251,21 +206,14 @@ export default class TableView extends BaseModel {
     description: "ID of the table this view is for",
     example: "Monitor",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public tableId?: string = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -281,10 +229,8 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -294,21 +240,14 @@ export default class TableView extends BaseModel {
     description: "Friendly description that will help you remember",
     example: "A table view for all production monitors with active alerts",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -332,28 +271,14 @@ export default class TableView extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -375,21 +300,14 @@ export default class TableView extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -405,10 +323,8 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -420,21 +336,14 @@ export default class TableView extends BaseModel {
     description: "Filters for this table view",
     example: '{"status": "active", "priority": "high"}',
   })
-  @Column({
-    type: ColumnType.JSON,
-    unique: false,
-    nullable: false,
-  })
   public query?: Query<BaseModel | AnalyticsBaseModel> = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -450,10 +359,8 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -465,21 +372,14 @@ export default class TableView extends BaseModel {
     description: "Sort for this table view",
     example: '{"createdAt": -1}',
   })
-  @Column({
-    type: ColumnType.JSON,
-    unique: false,
-    nullable: false,
-  })
   public sort?: Sort<BaseModel | AnalyticsBaseModel> = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -495,10 +395,8 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -512,22 +410,14 @@ export default class TableView extends BaseModel {
     isDefaultValueColumn: true,
     example: 10,
   })
-  @Column({
-    type: ColumnType.Number,
-    unique: false,
-    nullable: false,
-    default: 10,
-  })
   public itemsOnPage?: number = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -543,10 +433,8 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -559,21 +447,14 @@ export default class TableView extends BaseModel {
       "Facet selections (owner, labels, status, etc.) for this table view",
     example: '{"selectedOwnerKeys": ["user:abc"], "facetSelections": {}}',
   })
-  @Column({
-    type: ColumnType.JSON,
-    unique: false,
-    nullable: true,
-  })
   public facets?: JSONObject = undefined;
 
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.CreateTableView,
+      Permission.CurrentUser,
     ],
     read: [
       Permission.ProjectOwner,
@@ -589,10 +470,8 @@ export default class TableView extends BaseModel {
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.ProjectUser,
       Permission.EditTableView,
+      Permission.CurrentUser,
     ],
   })
   @TableColumn({
@@ -605,11 +484,6 @@ export default class TableView extends BaseModel {
       "Which columns are shown, and in what order, for this table view",
     example:
       '{"order": ["name", "currentMonitorStatus"], "hidden": ["labels"]}',
-  })
-  @Column({
-    type: ColumnType.JSON,
-    unique: false,
-    nullable: true,
   })
   public columns?: JSONObject = undefined;
 }

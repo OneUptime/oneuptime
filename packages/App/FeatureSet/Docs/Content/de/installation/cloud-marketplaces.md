@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Marketplace-Eintrag | Noch nicht öffentlich: [Kontaktieren Sie uns](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Noch nicht öffentlich: [Kontaktieren Sie uns](https://oneuptime.com/enterprise/demo) |
+| Marketplace-Eintrag | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | Läuft auf | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | Sie installieren es | Mit Helm, aus der Registry des Marketplace-Eintrags | Im Azure-Portal | In der Google Cloud Console |
 | Womit OneUptime meldet | Die IAM-Rolle seines Kubernetes-Dienstkontos | Die verwaltete Identität, die Azure der Installation zuweist | Das Reporting-Secret, das Google Cloud Marketplace für die Bereitstellung anlegt |
@@ -102,7 +102,13 @@ Beim Start migriert OneUptime zuerst seine Datenbank, was bei einer neuen Instal
 kubectl get service --namespace <namespace>
 ```
 
-Der Dienst, dessen Name auf `-nginx` endet, hat eine `EXTERNAL-IP`: Legen Sie für Ihren Domainnamen einen DNS-Eintrag an, der auf diese Adresse zeigt. Öffnen Sie den Domainnamen und registrieren Sie sich. Das erste Konto einer neuen Installation wird ihr Master-Admin, der das Admin-Dashboard unter `/admin` öffnen kann.
+Der Dienst, dessen Name auf `-nginx` endet, hat eine `EXTERNAL-IP`: Legen Sie für Ihren Domainnamen einen DNS-Eintrag an, der auf diese Adresse zeigt. Das erste Konto einer neuen Installation wird ihr Master-Admin, der das Admin-Dashboard unter `/admin` öffnen kann. Nur der Registrierungslink, der das Einrichtungstoken der Installation enthält, kann es erstellen. Dieser Befehl gibt den Link aus, mit dem Namen, den Sie der Installation gegeben haben, anstelle von `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Öffnen Sie ihn und registrieren Sie sich.
 
 Innerhalb einer Stunde zeigt das Editions-Label die Enterprise Edition, lizenziert über Ihren Marketplace. Master-Admins sehen das Editions-Label in der Kopfzeile des Admin-Dashboards und in der Fußzeile des Dashboards.
 

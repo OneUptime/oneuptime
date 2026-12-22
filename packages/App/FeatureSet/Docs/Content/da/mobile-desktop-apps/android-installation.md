@@ -4,7 +4,7 @@ Installer **OneUptime On-Call** på en Android-telefon eller -tablet, forbind de
 
 :::cards
 - [Installer appen](#installer-appen): Fra Google Play, eller APK'en på en telefon uden Google Play.
-- [Log ind](#log-ind): Dit OneUptimes adresse, derefter din konto.
+- [Log ind](#log-ind): OneUptime Cloud eller dit eget OneUptime, derefter din konto.
 - [Tjek, at alarmer når telefonen](#tjek-at-alarmer-når-telefonen): Find telefonen i dashboardet, og test den.
 - [Ring igennem lydløs](#ring-igennem-lydløs): Kritiske advarsler og alarmlyden.
 - [Fejlfinding](#fejlfinding): Problemer med login, notifikationer og installation.
@@ -38,24 +38,25 @@ En APK opdaterer ikke sig selv: installer den nyeste oven på den en gang imelle
 
 ```mermaid title="Hvad appen gør, når du logger ind"
 flowchart TB
-    Address["Du indtaster dit<br/>OneUptimes adresse"]
-    Check["Appen tjekker, at dit<br/>OneUptime svarer"]
-    SignIn["Du logger ind:<br/>adgangskode,<br/>adgangsnøgle eller SSO"]
+    Cloud["Appen åbner på<br/>OneUptime Clouds<br/>loginskærm"]
+    Server["Selv-hostet: du<br/>skifter server, og<br/>appen tjekker, at dit<br/>OneUptime svarer"]
+    SignIn["Du logger ind:<br/>adgangskode, Google,<br/>Microsoft, adgangsnøgle<br/>eller SSO"]
     Allow["Du tillader notifikationer"]
     Register["Appen registrerer<br/>telefonen i hvert<br/>af dine projekter"]
     Rules["Hvert projekt viser<br/>telefonen, med<br/>standardvagtreglerne"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Indtast dit OneUptimes adresse
-Åbn appen. Behold `https://oneuptime.com` på **Connect your workspace** til OneUptime Cloud, eller indtast adressen på dit eget OneUptime, og tryk på **Connect**. Appen går videre, så snart `https://<your-oneuptime>/api/status` svarer.
+### Forbind med dit OneUptime
+Åbn appen. Den åbner på **Welcome back**, loginskærmen for OneUptime Cloud, `https://oneuptime.com`: på OneUptime Cloud er der intet at ændre. På et selv-hostet OneUptime skal du trykke på **Using self-hosted? Change server** nederst, indtaste adressen på dit OneUptime på **Connect your workspace** og trykke på **Connect**. Appen går videre, så snart `https://<your-oneuptime>/api/status` svarer. Loginskærmen viser derefter dit OneUptime under **Connected server**.
 
 ### Log ind på din konto
 Brug den måde, din konto logger ind på:
 
 - Din e-mail og adgangskode, derefter **Sign In**. **Forgot password?** e-mailer dig et link til at vælge en ny.
 - **Sign in with SSO**, hvis din organisation bruger single sign-on. Vælg din udbyder, eller indtast din arbejds-e-mail og tryk på **Continue**. En sikker browser åbner, og du er tilbage i appen, så snart du er logget ind.
+- **Continue with Google** eller **Sign in with Microsoft**, når dit OneUptime tilbyder dem, som OneUptime Cloud gør. En sikker browser åbner, og du er tilbage i appen, så snart du er logget ind.
 - **Sign in with a passkey**, når du har tilføjet en i dashboardet: se [Tilføj en adgangsnøgle](/docs/introduction/your-account#tilføj-en-adgangsnøgle). Din browser åbner for at bekræfte den og sender dig derefter tilbage.
 
 Med tofaktorgodkendelse slået til indtaster du den sekscifrede kode fra din godkendelsesapp, eller en af dine backupkoder. En sikkerhedsnøgle kan ikke bruges i appen. Kræver din administrator tofaktorgodkendelse, og har du ikke sat den op endnu, sætter appen først en godkendelsesapp op sammen med dig.
@@ -68,7 +69,7 @@ Appen registrerer derefter telefonen i hvert af dine projekter. Hvert projekt vi
 
 Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skærm for at skifte. Et projekt, der kræver single sign-on, står som **SSO Required** under **Settings → Manage Projects**, indtil du trykker på **Authenticate with SSO** dér.
 
-Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en alarm når telefonen, også om natten med Forstyr ikke slået til. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal adgang til Forstyr ikke tillades i Androids indstillinger, slås kritiske advarsler til, så snart du vender tilbage til appen.
+Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en advarsel når telefonen, også om natten med Forstyr ikke slået til. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal adgang til Forstyr ikke tillades i Androids indstillinger, slås kritiske advarsler til, så snart du vender tilbage til appen.
 
 ## Tjek, at alarmer når telefonen
 
@@ -84,7 +85,7 @@ Dine vagtregler bestemmer, hvilke alarmer der går til telefonen, og hvor hurtig
 
 ## Ring igennem lydløs
 
-Som standard følger en vagtalarm telefonens lydindstillinger: en telefon på lydløs forbliver stille, og Forstyr ikke holder alarmen tilbage. Kritiske advarsler lader vagtalarmer ringe igennem begge. De er slået fra, indtil du slår dem til, telefon for telefon.
+Som standard følger en vagtalarm telefonens lydindstillinger: en telefon på lydløs forbliver stille, og Forstyr ikke holder advarslen tilbage. Kritiske advarsler lader vagtalarmer ringe igennem begge. De er slået fra, indtil du slår dem til, telefon for telefon.
 
 ```mermaid title="Om en vagtalarm ringer igennem på Android"
 flowchart TB
@@ -108,10 +109,10 @@ flowchart TB
 Android åbner sin liste **Adgang til Forstyr ikke**. Slå adgangen til for OneUptime On-Call, og gå tilbage til appen: den tjekker adgangen og siger under kontakten, om alarmer vil ringe igennem.
 
 ### Vælg en alarmlyd
-Tryk på **Alarm sound** under kontakten. Ud over telefonens egen lyd tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. En kritisk alarm spiller med telefonens alarmlydstyrke, så hold den skruet op.
+Tryk på **Alarm Sound** under kontakten. Ud over telefonens egen lyd tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. En kritisk alarm spiller med telefonens alarmlydstyrke, så hold den skruet op.
 :::
 
-Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen på lydløs for at høre, hvad en alarm vil gøre.
+Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen på lydløs for at høre, hvad en advarsel vil gøre.
 
 ## Undgå, at alarmer kommer for sent
 

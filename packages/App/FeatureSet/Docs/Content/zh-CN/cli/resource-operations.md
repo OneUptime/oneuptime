@@ -1,6 +1,6 @@
 # 资源操作
 
-每种记录都有自己的命令，例如 `incident`、`monitor` 或 `status-page`，并带有 API 为它接受的操作：大多数是 `list`、`get`、`create`、`update`、`delete` 和 `count`。本页介绍每个操作，以及筛选、分页和书写记录所用的标志，还有执行仪表盘按钮所做操作的命令。
+每种记录都有自己的命令，例如 `incident`、`monitor` 或 `status-page`，并带有 API 为它接受的操作：大多数是 `list`、`get`、`create`、`update`、`delete`、`count` 和 `count-by-group`。本页介绍每个操作，以及筛选、分页和书写记录所用的标志，还有执行仪表盘按钮所做操作的命令。
 
 :::cards
 - [找到某种记录的命令](#找到某种记录的命令): oneuptime resources 会把它们全部列出。
@@ -39,7 +39,7 @@ oneuptime resources
 
 用 `oneuptime resources --type database` 或 `--type analytics` 只显示一种类型。[命令参考](/docs/cli/command-reference#资源) 列出了每条命令。
 
-资源接受 API 为它接受的操作。大多数资源接受全部六种；由 OneUptime 自己写入的资源（例如邮件日志）是只读的。`oneuptime <resource> --help` 列出资源的子命令。
+资源接受 API 为它接受的操作。大多数资源接受全部七种；由 OneUptime 自己写入的资源（例如邮件日志）是只读的。`oneuptime <resource> --help` 列出资源的子命令。
 
 ## 查看资源的字段
 
@@ -81,7 +81,7 @@ oneuptime incident list -o json
 oneuptime incident list --all --fields title,currentIncidentState.name,createdAt -o json
 ```
 
-列表会向 OneUptime 请求密钥可读取的每条记录的所有字段。`--fields` 则只请求它指定的字段，点号后面的则是关联记录的字段，例如 `currentIncidentState.name`。表格显示六个字段；JSON 显示全部（参见 [输出格式](/docs/cli/output-formats)）。`--all` 每次读取 100 条记录，逐页读完，最多 100,000 条；`count` 会告诉你总数。
+列表会向 OneUptime 请求密钥可读取的每条记录的所有字段。`--fields` 则只请求它指定的字段，点号后面的则是关联记录的字段，例如 `currentIncidentState.name`。表格显示六个字段；JSON 显示全部（参见 [输出格式](/docs/cli/output-formats)）。`--all` 每次读取 100 条记录，逐页读完，最多 100,000 条；`count` 会告诉你总数。机密字段（例如遥测接入密钥的密钥或探测器的密钥）会被省略，除非 `--fields` 指定了它们。
 
 标签按名称排列，而不是最新的在前：名称以数字开头的标签排在前面，按该数字的大小排序（`2. Team` 在 `10. Owner` 之前），其余标签按字母顺序排在后面。通过拖动排序的记录（例如事件状态）按该顺序列出。要按其他顺序列出，请指定 `--sort`。
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 CLI 只打印一个数字，在表格和 JSON 中都一样，所以脚本可以直接读取它。
+
+## 按字段统计记录
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` 接受一到三个字段，以逗号分隔，`oneuptime <resource> count-by-group --help` 会列出资源可以分组的字段。CLI 为每个值打印一行及其数量，数量最多的在前；JSON 打印 OneUptime 的应答，包括其中的 `groups` 和 `hasMore`。分组超过 1,000 个时，它打印数量最多的 1,000 个，并说明还有更多。密钥无权读取的记录不会被计入。
 
 ## 故障排除
 

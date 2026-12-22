@@ -577,6 +577,48 @@ describe("the report as written", () => {
     ]);
   });
 
+  test("accounts counted in US dollars, as their clouds converted them, are named before those left out (#12585)", () => {
+    const text: CloudCostReportText = writeCloudCostReport({
+      content: content({
+        convertedCurrencies: [
+          { name: "Azure EU", currency: "EUR" },
+          { name: "Tokyo", currency: "JPY" },
+        ],
+        otherCurrencies: [{ name: "AWS China", currency: "CNY" }],
+      }),
+      translator: ENGLISH,
+    });
+
+    expect(text.notes.slice(-3)).toEqual([
+      "Cost basis: Amortized. Currency: USD. A cloud reports the last day or two late, and in part.",
+      "In US dollars, as their cloud converted their costs: Azure EU (EUR), Tokyo (JPY).",
+      "Left out, as billed in another currency: AWS China (CNY).",
+    ]);
+
+    // None converted: nothing said of it.
+    expect(
+      writeCloudCostReport({
+        content: content({ convertedCurrencies: [] }),
+        translator: ENGLISH,
+      }).notes.join(" "),
+    ).not.toContain("converted");
+
+    // In the reader's language, the accounts as named.
+    expect(
+      writeCloudCostReport({
+        content: content({
+          convertedCurrencies: [{ name: "Azure EU", currency: "EUR" }],
+        }),
+        translator: createTranslator((sentence: string) => {
+          return sentence ===
+            "In US dollars, as their cloud converted their costs: {{accounts}}."
+            ? "In US-Dollar, umgerechnet von ihrer Cloud: {{accounts}}."
+            : undefined;
+        }, "de"),
+      }).notes,
+    ).toContain("In US-Dollar, umgerechnet von ihrer Cloud: Azure EU (EUR).");
+  });
+
   test("in German: the reader's sentences, figures and dates; names as written", () => {
     const text: CloudCostReportText = writeCloudCostReport({
       content: content({

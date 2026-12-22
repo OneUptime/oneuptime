@@ -114,9 +114,9 @@ const MonitorSecrets: FunctionComponent<
           },
         ]}
         cardProps={{
-          title: "Monitor Secrets",
+          title: "Outbound Monitor Secrets",
           description:
-            "Monitor secrets are used to store sensitive information like API keys, passwords, etc. that can be shared with monitors.",
+            "Credentials your monitors send out when checking APIs, websites, scripts, or databases. For secrets external callers send to OneUptime, use Inbound Webhook Secrets.",
         }}
         documentationLink={Route.fromString("/docs/monitor/monitor-secrets")}
         viewPageRoute={Navigation.getCurrentRoute()}

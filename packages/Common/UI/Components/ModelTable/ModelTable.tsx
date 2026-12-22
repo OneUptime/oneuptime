@@ -55,6 +55,7 @@ import BaseModelTable, {
   BaseTableProps,
   BulkActionProps,
   ModalType,
+  ModelTableRead,
   translateCreateAction,
 } from "./BaseModelTable";
 import {
@@ -65,7 +66,6 @@ import {
   BULK_ACTION_CONCURRENCY,
   runBulkAction,
 } from "../BulkUpdate/BulkActionRunner";
-import ImportModelsModal from "../ImportExport/ImportModelsModal";
 import ActionButtonSchema from "../ActionButton/ActionButtonSchema";
 import { ActionMenuGroup } from "../ActionButton/ActionMenuGroup";
 import {
@@ -89,7 +89,25 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
-import React, { ReactElement, useEffect, useState } from "react";
+import React, {
+  lazy,
+  ReactElement,
+  Suspense,
+  useEffect,
+  useState,
+} from "react";
+
+/*
+ * Import JSON's dialog downloads when it is opened (#12634). Imported with
+ * the table, its code editor and the YAML reader the editor checks with
+ * (js-yaml) came with every page that draws a table: some 82 KB before
+ * compression of a project's monitors list, for a dialog few open.
+ */
+const ImportModelsModal: React.LazyExoticComponent<
+  typeof import("../ImportExport/ImportModelsModal").default
+> = lazy(() => {
+  return import("../ImportExport/ImportModelsModal");
+});
 
 /*
  * The create dialog's title. A table's own verb ("Add", "Invite") gets its
@@ -125,6 +143,9 @@ import {
   withRuleEmptiedLimitsMarker,
 } from "../RuleCriteria/RuleEmptiedLimitsNote";
 import RuleBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/RuleBaseModel";
+
+// The spaces a table's name may have ("Reseller Plan"), which an element's id may not.
+const SPACES: RegExp = /\s+/g;
 
 /**
  * The columns of the fields an Edit form leaves out (doNotShowWhenEditing):
@@ -206,6 +227,12 @@ const ModelTable: <TBaseModel extends BaseModel>(
 ): ReactElement => {
   const modelAPI: typeof ModelAPI = props.modelAPI || ModelAPI;
   const model: TBaseModel = new props.modelType();
+
+  /*
+   * What the table's forms are named and found by: its table's name, without
+   * spaces. A class's own name is what the bundler left of it (#12419).
+   */
+  const formKey: string = (model.tableName || "").replace(SPACES, "");
 
   /*
    * On a private incident, alert or episode's page, what the reader holds
@@ -637,7 +664,12 @@ const ModelTable: <TBaseModel extends BaseModel>(
   const onFetchSuccess: (
     data: Array<TBaseModel>,
     totalCount: number,
-  ) => void = (data: Array<TBaseModel>, totalCount: number): void => {
+    read?: ModelTableRead | undefined,
+  ) => void = (
+    data: Array<TBaseModel>,
+    totalCount: number,
+    read?: ModelTableRead | undefined,
+  ): void => {
     if (isRowOwnershipWanted) {
       setRowIds(
         data
@@ -653,7 +685,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
       setPartRows(data);
     }
 
-    props.onFetchSuccess?.(data, totalCount);
+    props.onFetchSuccess?.(data, totalCount, read);
   };
 
   if (props.enableJsonImportExport) {
@@ -698,20 +730,28 @@ const ModelTable: <TBaseModel extends BaseModel>(
   return (
     <>
       {showImportModal && (
-        <ImportModelsModal<TBaseModel>
-          modelType={props.modelType as { new (): TBaseModel }}
-          modelAPI={modelAPI}
-          onClose={() => {
-            setShowImportModal(false);
-          }}
-          onImportComplete={(result: ImportResult) => {
-            if (result.successCount > 0) {
-              setImportRefreshCounter((counter: number) => {
-                return counter + 1;
-              });
-            }
-          }}
-        />
+        /*
+         * Nothing shows while the dialog's code downloads, as nothing does
+         * before it opens; a download that fails reaches the page's error
+         * boundary, which moves a tab a deploy left behind onto the new
+         * version (ChunkLoadRecovery).
+         */
+        <Suspense fallback={<></>}>
+          <ImportModelsModal
+            modelType={props.modelType as { new (): TBaseModel }}
+            modelAPI={modelAPI}
+            onClose={() => {
+              setShowImportModal(false);
+            }}
+            onImportComplete={(result: ImportResult) => {
+              if (result.successCount > 0) {
+                setImportRefreshCounter((counter: number) => {
+                  return counter + 1;
+                });
+              }
+            }}
+          />
+        </Suspense>
       )}
       <BaseModelTable
         {...props}
@@ -932,9 +972,9 @@ const ModelTable: <TBaseModel extends BaseModel>(
                 modelType={props.modelType}
                 formProps={{
                   summary: props.formSummary,
-                  name: `create-${props.modelType.name}-from`,
+                  name: `create-${formKey}-from`,
                   modelType: props.modelType,
-                  id: `create-${props.modelType.name}-from`,
+                  id: `create-${formKey}-from`,
                   fields:
                     props.formFields?.filter(
                       (field: ModelField<TBaseModel>) => {
@@ -1021,9 +1061,9 @@ const ModelTable: <TBaseModel extends BaseModel>(
                 onSuccess={data.onSuccess}
                 modelType={props.modelType}
                 formProps={{
-                  name: `rename-${props.modelType.name}-form`,
+                  name: `rename-${formKey}-form`,
                   modelType: props.modelType,
-                  id: `rename-${props.modelType.name}-form`,
+                  id: `rename-${formKey}-form`,
                   fields: nameField ? [nameField] : [],
                   steps: [],
                   formType: FormType.Update,

@@ -373,10 +373,11 @@ describe("scheduled maintenance overview: columns", () => {
   test("refreshes the feed after state changes and edits", () => {
     expect(page).toContain("refreshToken={feedRefreshToken}");
     /*
-     * State changes, two edits, people added to the event's channel, owners
-     * added from the header, and publishing it now from the header's band.
+     * State changes, two edits, people added to the event's channel, form
+     * submission replies, owners added from the header, publishing it now
+     * from the header's band, and posting an update from the hero composer.
      */
-    expect(count(page, "setFeedRefreshToken((token: number) => {")).toBe(6);
+    expect(count(page, "setFeedRefreshToken((token: number) => {")).toBe(8);
     expect(feed).toContain("refreshToken?: number | undefined;");
     expect(feed).toContain("refreshToken: props.refreshToken,");
   });

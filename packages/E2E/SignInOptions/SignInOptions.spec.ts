@@ -1,4 +1,5 @@
 import { Locator, Page, TestInfo, expect, test } from "@playwright/test";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { settledSidewaysScrollOf } from "../SuiteHelpers/PageFit";
 import { SUPPORTED_ACCOUNTS_LANGUAGE_CODES } from "Common/Types/Accounts/AccountsLanguage";
 import { SUPPORTED_STATUS_PAGE_LANGUAGE_CODES } from "Common/Types/StatusPage/StatusPageLanguage";
@@ -61,6 +62,12 @@ const MORE_WAYS: string = "more-ways-to-sign-in";
 const SUBMIT: string = '[id$="-form-submit-button"]';
 // Between the instance-wide providers and the email lookup.
 const PROVIDERS_DIVIDER: string = '[data-testid="global-providers-divider"]';
+/*
+ * The setup token of the sign-up link a server's install prints (#12837):
+ * only that link draws the form that creates a server's first account.
+ * The page sends it with the sign-up, which this fixture never answers.
+ */
+const FIRST_ACCOUNT_SETUP_TOKEN: string = "3f6c1b9a7d2e4c58b0a1f9e7d6c5b4a3";
 
 // Button's PRIMARY: white words on indigo-600.
 const FILLED_LOOK: { background: string; color: string } = {
@@ -537,6 +544,23 @@ const box: (locator: Locator) => Promise<Rect> = async (
   });
 };
 
+/*
+ * Boxes compared with each other, read in one frame: two read apart come
+ * from two moments, and the page may move in between.
+ */
+const boxes: (locators: Array<Locator>) => Promise<Array<Rect>> = async (
+  locators: Array<Locator>,
+): Promise<Array<Rect>> => {
+  return (await boxesInOneFrame(locators)).map((drawn: FrameBox): Rect => {
+    return {
+      left: drawn.x,
+      right: drawn.x + drawn.width,
+      top: drawn.y,
+      bottom: drawn.y + drawn.height,
+    };
+  });
+};
+
 test.describe("The other ways to sign in, as the browser draws them", () => {
   test("the sign-in page: under Sign in, 'or', Microsoft, More ways to sign in, then single sign-on and the passkey, each as wide as Sign in and as tall", async ({
     page,
@@ -547,19 +571,14 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
 
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      const login: Rect = await box(page.locator(SUBMIT));
-      const divider: Rect = await box(
+      const [login, divider, more, ...options] = (await boxes([
+        page.locator(SUBMIT),
         page.getByTestId("sign-in-options-divider"),
-      );
-      const more: Rect = await box(page.getByTestId(MORE_WAYS));
-      const options: Array<Rect> = [];
-      for (const testId of [
-        "microsoft-sign-in",
-        "sso-login",
-        "passkey-login",
-      ]) {
-        options.push(await box(page.getByTestId(testId)));
-      }
+        page.getByTestId(MORE_WAYS),
+        page.getByTestId("microsoft-sign-in"),
+        page.getByTestId("sso-login"),
+        page.getByTestId("passkey-login"),
+      ])) as [Rect, Rect, Rect, ...Array<Rect>];
 
       expect(divider.top).toBeGreaterThanOrEqual(login.bottom);
       expect(options[0]!.top).toBeGreaterThanOrEqual(divider.bottom);
@@ -717,14 +736,12 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
     await open(page, "page=sso&globalsso=1");
     await page.setViewportSize({ width: 390, height: 900 });
 
-    const submit: Rect = await box(page.locator(SUBMIT));
-    const divider: Rect = await box(
+    const [submit, divider, password, providers] = (await boxes([
+      page.locator(SUBMIT),
       page.getByTestId("sign-in-options-divider"),
-    );
-    const password: Rect = await box(page.getByTestId("password-login"));
-    const providers: Rect = await box(
+      page.getByTestId("password-login"),
       page.getByTestId("global-providers-divider"),
-    );
+    ])) as [Rect, Rect, Rect, Rect];
 
     expect(providers.bottom).toBeLessThanOrEqual(submit.top);
     expect(divider.top).toBeGreaterThanOrEqual(submit.bottom);
@@ -790,7 +807,7 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
     expect(wrapped).toEqual(expect.arrayContaining(["ru"]));
   });
 
-  test("the sign-up page: 'or', then Sign up with Microsoft, as wide as Sign Up, in every language", async ({
+  test("the sign-up page: Sign up with Microsoft above 'or' and the form, as wide as Sign Up, in every language", async ({
     page,
   }: {
     page: Page;
@@ -798,14 +815,17 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
     await open(page, "page=register&ms=1");
     await page.setViewportSize({ width: 390, height: 900 });
 
-    const submit: Rect = await box(page.locator(SUBMIT));
-    const divider: Rect = await box(
+    const [microsoft, divider, form, submit] = (await boxes([
+      page.getByTestId("microsoft-sign-in"),
       page.getByTestId("sign-up-options-divider"),
-    );
-    const microsoft: Rect = await box(page.getByTestId("microsoft-sign-in"));
+      page.locator("#register-form"),
+      page.locator(SUBMIT),
+    ])) as [Rect, Rect, Rect, Rect];
 
-    expect(divider.top).toBeGreaterThanOrEqual(submit.bottom);
-    expect(microsoft.top).toBeGreaterThanOrEqual(divider.bottom);
+    // OAuth sign-up sits above 'or' and the email sign-up form (#11680).
+    expect(divider.top).toBeGreaterThanOrEqual(microsoft.bottom);
+    expect(form.top).toBeGreaterThanOrEqual(divider.bottom);
+    expect(submit.top).toBeGreaterThanOrEqual(divider.bottom);
     expect(Math.abs(widthOf(microsoft) - widthOf(submit))).toBeLessThanOrEqual(
       0.5,
     );
@@ -824,22 +844,32 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
   });
 
   /*
-   * A self-hosted server with no account yet (fu-platform): the sign-up page
-   * says the account made there becomes the server's admin, under its
-   * title, and offers no way to sign in - there is nobody to sign in as. The
-   * line wraps inside its column at every width, in every language.
+   * A self-hosted server with no account yet (fu-platform), opened from the
+   * sign-up link its install printed, which holds the server's setup token
+   * (#12837): the sign-up page says the account made there becomes the
+   * server's admin, under its title, and offers no way to sign in - there
+   * is nobody to sign in as. Nor does it offer Microsoft's sign-up, whose
+   * sign-in carries no setup token: the form is the one way in. The line
+   * wraps inside its column at every width, in every language.
    */
   test("the sign-up page of a server with no account yet: its line under the title, and no way to sign in, in every language", async ({
     page,
   }: {
     page: Page;
   }) => {
-    await open(page, "page=register&ms=1&firstaccount=1");
+    await page.goto(
+      `/?page=register&ms=1&firstaccount=1&setup=${FIRST_ACCOUNT_SETUP_TOKEN}`,
+    );
 
     const line: Locator = page.getByTestId("register-subtitle");
     await expect(line).toHaveText(
       "This OneUptime server has no accounts yet. The account you create now becomes its admin.",
     );
+    await page.evaluate(async (): Promise<void> => {
+      await document.fonts.ready;
+    });
+    await expect(page.locator("#register-form")).toBeVisible();
+    await expect(page.locator(OPTIONS)).toHaveCount(0);
     await expect(page.getByTestId("register-have-account")).toHaveCount(0);
     await expect(page.locator('a[href="/accounts/login"]')).toHaveCount(0);
 
@@ -888,6 +918,70 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
     await expect(page.locator('a[href="/accounts/login"]')).toHaveCount(0);
   });
 
+  /*
+   * The same page opened without that link (#12837): no form, which the
+   * server would refuse, but who can create the first account and where the
+   * person who installed the server finds the link again - and still no way
+   * to sign in, or to sign up with Microsoft. Its words stay inside the page
+   * on the narrowest phone, in every language.
+   */
+  test("the sign-up page of a server with no account yet, opened without its setup link: where the link is, and no form, in every language", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.goto("/?page=register&ms=1&firstaccount=1");
+
+    const where: Locator = page.getByTestId("register-setup-link-needed");
+
+    await expect(
+      page.getByRole("heading", { name: "Create the admin account" }),
+    ).toBeVisible();
+    await expect(page.getByTestId("register-subtitle")).toHaveText(
+      "This OneUptime server has no accounts yet. Only the person who installed it can create the first one, which becomes its admin.",
+    );
+    await expect(where).toContainText(
+      "Open the sign-up link the install printed. It ends with ?setup= and the server's setup token.",
+    );
+    await expect(where.getByRole("listitem")).toHaveCount(3);
+    await page.evaluate(async (): Promise<void> => {
+      await document.fonts.ready;
+    });
+    await expect(page.locator("#register-form")).toHaveCount(0);
+    await expect(page.locator(OPTIONS)).toHaveCount(0);
+    await expect(page.locator('a[href="/accounts/login"]')).toHaveCount(0);
+
+    const problems: Array<string> = [];
+
+    await page.setViewportSize({ width: PHONE_WIDTHS[0]!, height: 900 });
+
+    for (const language of SUPPORTED_ACCOUNTS_LANGUAGE_CODES) {
+      await page.evaluate(async (code: string): Promise<void> => {
+        await (
+          window as unknown as {
+            __setLanguage: (language: string) => Promise<void>;
+          }
+        ).__setLanguage(code);
+      }, language);
+
+      const scrollsSideways: boolean =
+        (await settledSidewaysScrollOf(page)) > 0;
+      const overflows: boolean = await where.evaluate(
+        (element: Element): boolean => {
+          return element.scrollWidth > element.clientWidth + 1;
+        },
+      );
+
+      if (scrollsSideways || overflows) {
+        problems.push(
+          `${language} at ${PHONE_WIDTHS[0]}px: ${JSON.stringify({ scrollsSideways, overflows })}`,
+        );
+      }
+    }
+
+    expect(problems).toEqual([]);
+  });
+
   test("the sign-up page of a server that has accounts: no line under the title, and the way to sign in", async ({
     page,
   }: {
@@ -908,8 +1002,10 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
     await open(page, "page=statuspage");
     await page.setViewportSize({ width: 390, height: 900 });
 
-    const submit: Rect = await box(page.locator(SUBMIT));
-    const sso: Rect = await box(page.getByTestId("sso-login"));
+    const [submit, sso] = (await boxes([
+      page.locator(SUBMIT),
+      page.getByTestId("sso-login"),
+    ])) as [Rect, Rect];
     expect(Math.abs(widthOf(sso) - widthOf(submit))).toBeLessThanOrEqual(0.5);
     expect(Math.abs(heightOf(sso) - heightOf(submit))).toBeLessThanOrEqual(0.5);
 
@@ -1021,12 +1117,18 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
 
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      const submit: Rect = await box(page.locator(SUBMIT));
-      const divider: Rect = await box(page.locator(PROVIDERS_DIVIDER));
+      const providers: Array<Locator> = await page
+        .getByTestId("sso-provider")
+        .all();
+      const [submit, divider, ...providerBoxes] = (await boxes([
+        page.locator(SUBMIT),
+        page.locator(PROVIDERS_DIVIDER),
+        ...providers,
+      ])) as [Rect, Rect, ...Array<Rect>];
       let above: Rect | null = null;
 
-      for (const provider of await page.getByTestId("sso-provider").all()) {
-        const rect: Rect = await box(provider);
+      for (const [index, provider] of providers.entries()) {
+        const rect: Rect = providerBoxes[index]!;
 
         if (above) {
           expect(rect.top).toBeGreaterThanOrEqual(above.bottom);
@@ -1109,29 +1211,33 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
 
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      const card: Rect = await box(page.getByTestId("sso-projects"));
-      let first: Rect | null = null;
-
-      for (const provider of await page
+      const providers: Array<Locator> = await page
         .getByTestId("sso-project-provider")
-        .all()) {
-        const rect: Rect = await box(provider);
+        .all();
+      const [card, ...providerRects] = await boxes([
+        page.getByTestId("sso-projects"),
+        ...providers,
+      ]);
+      const first: Rect | undefined = providerRects[0];
+
+      for (let index: number = 0; index < providers.length; index++) {
+        const provider: Locator = providers[index]!;
+        const rect: Rect = providerRects[index]!;
 
         // One column of outlined buttons, as wide as each other, in the card.
-        if (first) {
+        if (index > 0 && first) {
           expect(Math.abs(rect.left - first.left)).toBeLessThanOrEqual(0.5);
           expect(Math.abs(widthOf(rect) - widthOf(first))).toBeLessThanOrEqual(
             0.5,
           );
         }
-        expect(rect.left).toBeGreaterThan(card.left);
-        expect(rect.right).toBeLessThan(card.right);
+        expect(rect.left).toBeGreaterThan(card!.left);
+        expect(rect.right).toBeLessThan(card!.right);
         expect(
           await provider.evaluate((element: Element): string => {
             return window.getComputedStyle(element).backgroundColor;
           }),
         ).not.toBe(FILLED_LOOK.background);
-        first = first || rect;
       }
     }
 
@@ -1182,8 +1288,10 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
 
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      const login: Rect = await box(page.locator(SUBMIT));
-      const sso: Rect = await box(page.getByTestId("sso-login"));
+      const [login, sso] = (await boxes([
+        page.locator(SUBMIT),
+        page.getByTestId("sso-login"),
+      ])) as [Rect, Rect];
 
       expect(sso.top).toBeGreaterThanOrEqual(login.bottom);
       expect(Math.abs(widthOf(sso) - widthOf(login))).toBeLessThanOrEqual(0.5);
@@ -1235,8 +1343,10 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
           ).__setLanguage(code);
         }, language);
         const where: string = `${language} at ${width}px`;
-        const login: Rect = await box(page.locator(SUBMIT));
-        const more: Rect = await box(page.getByTestId(MORE_WAYS));
+        const [login, more] = (await boxes([
+          page.locator(SUBMIT),
+          page.getByTestId(MORE_WAYS),
+        ])) as [Rect, Rect];
         const centre: (rect: Rect) => number = (rect: Rect): number => {
           return (rect.left + rect.right) / 2;
         };
@@ -1270,11 +1380,11 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
     await openFolded(page, "page=login&ms=1&folded=1");
     await page.setViewportSize({ width: 390, height: 900 });
 
-    const divider: Rect = await box(
+    const [divider, microsoft, more] = (await boxes([
       page.getByTestId("sign-in-options-divider"),
-    );
-    const microsoft: Rect = await box(page.getByTestId("microsoft-sign-in"));
-    const more: Rect = await box(page.getByTestId(MORE_WAYS));
+      page.getByTestId("microsoft-sign-in"),
+      page.getByTestId(MORE_WAYS),
+    ])) as [Rect, Rect, Rect];
 
     expect(microsoft.top).toBeGreaterThanOrEqual(divider.bottom);
     expect(more.top).toBeGreaterThanOrEqual(microsoft.bottom);
@@ -1287,10 +1397,12 @@ test.describe("The other ways to sign in, as the browser draws them", () => {
       "true",
     );
     // Measured again: pressing it may have scrolled the page.
-    const opened: Rect = await box(page.getByTestId(MORE_WAYS));
-    const sso: Rect = await box(page.getByTestId("sso-login"));
-    const passkey: Rect = await box(page.getByTestId("passkey-login"));
-    const login: Rect = await box(page.locator(SUBMIT));
+    const [opened, sso, passkey, login] = (await boxes([
+      page.getByTestId(MORE_WAYS),
+      page.getByTestId("sso-login"),
+      page.getByTestId("passkey-login"),
+      page.locator(SUBMIT),
+    ])) as [Rect, Rect, Rect, Rect];
     expect(sso.top).toBeGreaterThanOrEqual(opened.bottom);
     expect(passkey.top).toBeGreaterThanOrEqual(sso.bottom);
     expect(Math.abs(widthOf(sso) - widthOf(login))).toBeLessThanOrEqual(0.5);

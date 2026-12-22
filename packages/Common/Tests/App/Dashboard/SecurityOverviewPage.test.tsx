@@ -23,6 +23,7 @@ import SecurityCaseApi, {
   SecurityOverview,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi";
 import { SECURITY_GETTING_STARTED_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecurityGettingStarted";
+import SecuritySetupApi from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecuritySetupApi";
 import {
   SECURITY_OVERVIEW_SPACING_CLASS_NAME,
   SECURITY_OVERVIEW_STATUS_ID,
@@ -137,8 +138,9 @@ import { WIDTHS_IN_PX } from "../../RenderedMarkup";
  * quiet", and under it the pipeline, each part a link with how it is doing -
  * and the charts only once there is something to chart. Every state is
  * drawn: the first reads in flight, a read that failed with Try again, a
- * project nothing watches. SecurityCaseApi is the page's only door to the
- * server, so it is what is stubbed.
+ * project nothing watches. SecurityCaseApi and SecuritySetupApi, the
+ * setup's calls (#12636), are the page's only doors to the server, so they
+ * are what is stubbed.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -284,7 +286,7 @@ beforeEach(() => {
       },
     );
   jest
-    .spyOn(SecurityCaseApi, "getSetupStatus")
+    .spyOn(SecuritySetupApi, "getSetupStatus")
     .mockImplementation(async (): Promise<SecuritySetupStatus> => {
       // The last answer repeats for every later read.
       const answer: SecuritySetupStatus | Error =
@@ -447,8 +449,8 @@ describe("a project that has not set Security up", () => {
   });
 
   test("Turn on recommended turns it all on in one call, says what it did, and hands the main button to the test", async () => {
-    const turnOn: SpyInstance<typeof SecurityCaseApi.turnOnRecommended> = jest
-      .spyOn(SecurityCaseApi, "turnOnRecommended")
+    const turnOn: SpyInstance<typeof SecuritySetupApi.turnOnRecommended> = jest
+      .spyOn(SecuritySetupApi, "turnOnRecommended")
       .mockResolvedValue({
         rulesAdded: 19,
         rulesTurnedOn: 0,
@@ -474,7 +476,7 @@ describe("a project that has not set Security up", () => {
     await waitFor(() => {
       expect(step("sources")).toHaveAttribute("data-done", "true");
     });
-    expect(SecurityCaseApi.getSetupStatus).toHaveBeenCalledTimes(2);
+    expect(SecuritySetupApi.getSetupStatus).toHaveBeenCalledTimes(2);
     expect(step("detections")).toHaveAttribute("data-done", "true");
     expect(step("responses")).toHaveAttribute("data-done", "true");
     expect(step("test")).toHaveAttribute("data-done", "false");
@@ -490,8 +492,8 @@ describe("a project that has not set Security up", () => {
   });
 
   test("the test attack names the case it opened and links to it; Done puts the card away and the pipeline takes its place", async () => {
-    const test: SpyInstance<typeof SecurityCaseApi.runSetupTest> = jest
-      .spyOn(SecurityCaseApi, "runSetupTest")
+    const test: SpyInstance<typeof SecuritySetupApi.runSetupTest> = jest
+      .spyOn(SecuritySetupApi, "runSetupTest")
       .mockResolvedValue({
         eventsSent: 12,
         caseId: CASE_ID,
@@ -570,7 +572,7 @@ describe("a project that has not set Security up", () => {
   test("a failed click says why, in the card", async () => {
     // A refusal the server words for people, as SecurityCaseApi throws it.
     jest
-      .spyOn(SecurityCaseApi, "turnOnRecommended")
+      .spyOn(SecuritySetupApi, "turnOnRecommended")
       .mockRejectedValue(
         new SecurityApiError("You may not add detection rules.", 403),
       );
@@ -596,8 +598,8 @@ describe("a project that has not set Security up", () => {
           }
         : { isAllowed: true };
     };
-    const turnOn: SpyInstance<typeof SecurityCaseApi.turnOnRecommended> =
-      jest.spyOn(SecurityCaseApi, "turnOnRecommended");
+    const turnOn: SpyInstance<typeof SecuritySetupApi.turnOnRecommended> =
+      jest.spyOn(SecuritySetupApi, "turnOnRecommended");
     await renderPage();
 
     const turnOnButton: HTMLElement = screen.getByTestId(
@@ -760,8 +762,8 @@ describe("when Turn on recommended cannot do everything", () => {
   }
 
   test("names what it could not do and why, says the rest is on, and Try again - the main button now - does the rest", async () => {
-    const turnOn: SpyInstance<typeof SecurityCaseApi.turnOnRecommended> = jest
-      .spyOn(SecurityCaseApi, "turnOnRecommended")
+    const turnOn: SpyInstance<typeof SecuritySetupApi.turnOnRecommended> = jest
+      .spyOn(SecuritySetupApi, "turnOnRecommended")
       .mockResolvedValueOnce(
         result({
           rulesAdded: 18,
@@ -833,7 +835,7 @@ describe("when Turn on recommended cannot do everything", () => {
 
   test("a click that fails whole says so in the card, with the server's sentence, and offers Try again", async () => {
     jest
-      .spyOn(SecurityCaseApi, "turnOnRecommended")
+      .spyOn(SecuritySetupApi, "turnOnRecommended")
       .mockRejectedValue(
         new SecurityApiError(
           "Turning on detection rules takes a role that can create them.",
@@ -899,7 +901,9 @@ describe("when Turn on recommended cannot do everything", () => {
   ])(
     "a click that fails whole with $name says so in the product's words, never the raw message",
     async ({ error, raw }: { error: Error; raw: string }) => {
-      jest.spyOn(SecurityCaseApi, "turnOnRecommended").mockRejectedValue(error);
+      jest
+        .spyOn(SecuritySetupApi, "turnOnRecommended")
+        .mockRejectedValue(error);
       await renderPage();
 
       await clickTurnOn();
@@ -920,8 +924,8 @@ describe("when Turn on recommended cannot do everything", () => {
   );
 
   test("each click's answer is drawn afresh: a Try again that comes back with the same thing missing is announced again", async () => {
-    const turnOn: SpyInstance<typeof SecurityCaseApi.turnOnRecommended> = jest
-      .spyOn(SecurityCaseApi, "turnOnRecommended")
+    const turnOn: SpyInstance<typeof SecuritySetupApi.turnOnRecommended> = jest
+      .spyOn(SecuritySetupApi, "turnOnRecommended")
       .mockResolvedValue(result({ rulesAdded: 18, problems: [problem()] }));
     await renderPage();
 
@@ -946,7 +950,7 @@ describe("when Turn on recommended cannot do everything", () => {
   });
 
   test("the box reads as a title, a list of what is missing and a note", async () => {
-    jest.spyOn(SecurityCaseApi, "turnOnRecommended").mockResolvedValue(
+    jest.spyOn(SecuritySetupApi, "turnOnRecommended").mockResolvedValue(
       result({
         rulesAdded: 18,
         problems: [
@@ -983,7 +987,7 @@ describe("when Turn on recommended cannot do everything", () => {
   });
 
   test("a click that turned nothing on does not say the rest is on", async () => {
-    jest.spyOn(SecurityCaseApi, "turnOnRecommended").mockResolvedValue(
+    jest.spyOn(SecuritySetupApi, "turnOnRecommended").mockResolvedValue(
       result({
         problems: [
           problem({
@@ -1011,7 +1015,7 @@ describe("when Turn on recommended cannot do everything", () => {
   });
 
   test("a record OneUptime would not save says why in its own words; a plan says its own sentence; your logs read by their switch", async () => {
-    jest.spyOn(SecurityCaseApi, "turnOnRecommended").mockResolvedValue(
+    jest.spyOn(SecuritySetupApi, "turnOnRecommended").mockResolvedValue(
       result({
         rulesAdded: 17,
         problems: [
@@ -1049,7 +1053,7 @@ describe("when Turn on recommended cannot do everything", () => {
   });
 
   test(`more than ${MAX_PROBLEMS_SHOWN} things: the first ${MAX_PROBLEMS_SHOWN}, and Show N more opens the rest`, async () => {
-    jest.spyOn(SecurityCaseApi, "turnOnRecommended").mockResolvedValue(
+    jest.spyOn(SecuritySetupApi, "turnOnRecommended").mockResolvedValue(
       result({
         problems: Array.from({ length: MAX_PROBLEMS_SHOWN + 2 }).map(
           (_value: unknown, index: number): TurnOnRecommendedProblem => {
@@ -1097,7 +1101,7 @@ describe("when Turn on recommended cannot do everything", () => {
   });
 
   test("a test attack that completes the steps while something is still missing: Done leads, and Try again stays beside it", async () => {
-    jest.spyOn(SecurityCaseApi, "turnOnRecommended").mockResolvedValue(
+    jest.spyOn(SecuritySetupApi, "turnOnRecommended").mockResolvedValue(
       result({
         rulesAdded: 19,
         logsTurnedOn: true,
@@ -1105,7 +1109,7 @@ describe("when Turn on recommended cannot do everything", () => {
         problems: [problem()],
       }),
     );
-    jest.spyOn(SecurityCaseApi, "runSetupTest").mockResolvedValue({
+    jest.spyOn(SecuritySetupApi, "runSetupTest").mockResolvedValue({
       eventsSent: 12,
       caseId: CASE_ID,
       caseNumber: "#7",
@@ -1142,7 +1146,7 @@ describe("when Turn on recommended cannot do everything", () => {
 
   test("a test attack that fails says so in the card, in the same box", async () => {
     jest
-      .spyOn(SecurityCaseApi, "runSetupTest")
+      .spyOn(SecuritySetupApi, "runSetupTest")
       .mockRejectedValue(
         new SecurityApiError(
           "Running a test takes a role that can read cases.",
@@ -1177,7 +1181,7 @@ describe("when Turn on recommended cannot do everything", () => {
 
   test("a test attack that fails on OneUptime's side says so in the product's words", async () => {
     jest
-      .spyOn(SecurityCaseApi, "runSetupTest")
+      .spyOn(SecuritySetupApi, "runSetupTest")
       .mockRejectedValue(new SecurityApiError("Server Error", 500));
     await renderPage();
 
@@ -1201,10 +1205,10 @@ describe("when Turn on recommended cannot do everything", () => {
 
   test("the box and the test's box can show together, and neither carries an id the other repeats", async () => {
     jest
-      .spyOn(SecurityCaseApi, "turnOnRecommended")
+      .spyOn(SecuritySetupApi, "turnOnRecommended")
       .mockResolvedValue(result({ rulesAdded: 18, problems: [problem()] }));
     jest
-      .spyOn(SecurityCaseApi, "runSetupTest")
+      .spyOn(SecuritySetupApi, "runSetupTest")
       .mockRejectedValue(new SecurityApiError("Server Error", 500));
     await renderPage();
 
@@ -2503,7 +2507,7 @@ describe("a server that cannot answer the set-up figures", () => {
       expect(screen.getByTestId(SECURITY_PIPELINE_ID)).toBeInTheDocument();
     });
     expect(screen.queryByTestId("security-pipeline-error")).toBeNull();
-    expect(SecurityCaseApi.getSetupStatus).toHaveBeenCalledTimes(2);
+    expect(SecuritySetupApi.getSetupStatus).toHaveBeenCalledTimes(2);
     expect(SecurityCaseApi.getOverview).toHaveBeenCalledTimes(2);
     expect(stage("sources")).toHaveTextContent("1 source");
   });
@@ -2799,8 +2803,8 @@ describe("the top card", () => {
   });
 
   test("the test attack from the quiet band: its case turns the band to Needs attention, and the line linking to the case stays", async () => {
-    const runTest: SpyInstance<typeof SecurityCaseApi.runSetupTest> = jest
-      .spyOn(SecurityCaseApi, "runSetupTest")
+    const runTest: SpyInstance<typeof SecuritySetupApi.runSetupTest> = jest
+      .spyOn(SecuritySetupApi, "runSetupTest")
       .mockResolvedValue({
         eventsSent: 12,
         caseId: CASE_ID,
@@ -2849,7 +2853,7 @@ describe("the top card", () => {
 
   test("a test attack that fails from the band says why in the amber box: a failure on OneUptime's side in the product's words, a role's sentence as the server words it", async () => {
     jest
-      .spyOn(SecurityCaseApi, "runSetupTest")
+      .spyOn(SecuritySetupApi, "runSetupTest")
       .mockRejectedValueOnce(new SecurityApiError("Server Error", 500))
       .mockRejectedValueOnce(
         new SecurityApiError(
@@ -3051,7 +3055,7 @@ describe("before the first reads land, and when they cannot", () => {
   });
 
   test("a read again that fails keeps what the page already shows", async () => {
-    jest.spyOn(SecurityCaseApi, "runSetupTest").mockResolvedValue({
+    jest.spyOn(SecuritySetupApi, "runSetupTest").mockResolvedValue({
       eventsSent: 12,
       caseId: null,
       caseNumber: null,

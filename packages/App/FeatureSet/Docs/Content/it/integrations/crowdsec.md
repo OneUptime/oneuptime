@@ -147,7 +147,7 @@ Come nasce un ban, e come finisce:
 
 - Ogni blocco è una decisione di ban, creata come la crea `cscli decisions add`, con lo scenario `oneuptime/blocklist`. CrowdSec la conserva come decisione manuale, quindi non viene mai condivisa con la Central API di CrowdSec, a meno che tu non condivida le decisioni manuali. OneUptime legge e rimuove solo i propri ban, mai uno creato da una persona o da CrowdSec.
 - Un blocco con una scadenza è un ban fino esattamente a quella scadenza, e CrowdSec lo revoca allora da solo, che OneUptime possa raggiungerlo o no. Un blocco fino alla revoca è un ban di 7 giorni, rinnovato quando restano 3 giorni o meno, così un ban che OneUptime non mantiene più finisce entro una settimana.
-- **Revoca** rimuove il ban al passaggio successivo, entro un minuto. Un ban rimosso in CrowdSec, con `cscli decisions delete` o un flush, viene ricreato al passaggio successivo finché il blocco dura.
+- **Revoca** rimuove il ban entro un minuto. Un ban rimosso in CrowdSec, con `cscli decisions delete` o un flush, viene ricreato entro pochi minuti finché il blocco dura.
 - Un indirizzo o un intervallo su una delle allowlist di CrowdSec non viene mai bannato: il blocco lo mostra lì come non applicato, nominando l'allowlist, e un ban già creato viene rimosso appena un'allowlist contiene l'indirizzo.
 - Gli indirizzi del tuo progetto, come i tuoi **Proxy attendibili**, i bilanciatori di carico e le reti perimetrali, non vengono mai bloccati da nessuna parte, CrowdSec compreso. Quando CrowdSec stesso ne banna uno, OneUptime lo segnala (vedi [Quando CrowdSec banna uno dei tuoi indirizzi](#quando-crowdsec-banna-uno-dei-tuoi-indirizzi)).
 - Un dominio, un URL o un file non vengono inviati a CrowdSec.
@@ -200,13 +200,13 @@ Quando un avviso inviato da CrowdSec contiene una decisione su uno di questi ind
 
 - l'evento di sicurezza dell'avviso si apre con questo, come in `CrowdSec banned your own address 203.0.113.10.`, e dice che cos'è l'indirizzo; i suoi attributi `oneuptime.crowdsec.own_address` lo nominano;
 - si apre un caso a parte, High, qualunque sia l'**Apri casi da** della connessione, e un ban successivo dell'indirizzo vi si aggiunge finché è aperto. Una connessione non abilitata non ne apre nessuno;
-- i tuoi amministratori della sicurezza, o i tuoi proprietari del progetto se non ce ne sono, ricevono via email un link al caso.
+- i tuoi Amministratori della sicurezza, o i tuoi Proprietari del progetto se non ce ne sono, ricevono via email un link al caso.
 
 Un indirizzo privato conta solo dove uno dei tuoi record lo nomina, come un intervallo di proxy attendibili: il `crowdsecurity/whitelists` di CrowdSec stesso esclude gli intervalli privati per impostazione predefinita. Ciò che protegge un indirizzo viene nominato solo dove chiunque legga il caso può vederlo, quindi il nome di un host o di una risorsa cloud viene omesso.
 
 Il **Piano di risposta** del caso contiene la correzione:
 
-1. **Revoca il ban di CrowdSec** pone fine, tramite la connessione, a ogni decisione in vigore sull'indirizzo, chiunque l'abbia presa: un clic finché **Blocca indirizzi con CrowdSec** è attivo, per i proprietari del progetto, gli amministratori del progetto e gli amministratori della sicurezza. Altrimenti il passaggio fornisce il comando da eseguire sull'host di CrowdSec:
+1. **Revoca il ban di CrowdSec** pone fine, tramite la connessione, a ogni decisione in vigore sull'indirizzo, chiunque l'abbia presa: un clic finché **Blocca indirizzi con CrowdSec** è attivo, per i Proprietari del progetto, gli Amministratori del progetto e gli Amministratori della sicurezza. Altrimenti il passaggio fornisce il comando da eseguire sull'host di CrowdSec:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

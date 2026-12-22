@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` یا نمونه خودمیزبان شما. اگر نمونه فقط HTTP دارد، از `http://` و پورتش استفاده کنید. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
 | `PROXMOX_CLUSTER_NAME` | بله | نام خوشه در OneUptime، که به‌صورت ویژگی منبع `proxmox.cluster.name` روی هر متریک مُهر زده می‌شود. ثابتش نگه دارید: تغییرش در آینده خوشه دومی ثبت می‌کند. پیش‌فرض آن `proxmox-cluster` است. |
 | `PVE_HOST` | بله | گرهی که صادرکننده خوشه را از API آن در Proxmox VE می‌خواند و عامل هوش مصنوعی از آن پرس‌وجو می‌کند، مانند `192.168.1.10`. تا وقتی API آن پاسخ نمی‌دهد، هر دو از گره بعدی در `PVE_NODES` استفاده می‌کنند که پاسخ می‌دهد. |
 | `PVE_NODES` | در یک خوشه | نشانی API خود هر گره، جداشده با ویرگول درون کروشه، مانند `[192.168.1.10,192.168.1.11,192.168.1.12]`. صادرکننده راه‌اندازی هنگام بوت، همتاسازی و اشتراک را فقط برای گرهی می‌خواند که از آن می‌پرسد، پس از هر گره به نوبت پرسیده می‌شود، و وقتی `PVE_HOST` از کار می‌افتد، عامل خوشه را از گره بعدی در این فهرست می‌خواند. پیش‌فرض فقط `PVE_HOST` است که برای یک گره تنها کافی است. |
@@ -262,7 +262,7 @@ pvesh delete /cluster/notifications/endpoints/webhook/oneuptime
 ایمیج استاندارد `otel/opentelemetry-collector-contrib` با `FROM scratch` ساخته شده است: `journalctl` را که گیرنده journald اجرا می‌کند ندارد، و با کاربری اجرا می‌شود که نمی‌تواند ژورنال را بخواند. این پوشش را بسازید و `image:` را در `docker-compose.yml` به آن نشانه بگیرید:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.166.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -397,7 +397,7 @@ docker compose down
 
 ## عامل هوش مصنوعی
 
-`docker-compose.yml` عامل، **عامل هوش مصنوعی Proxmox** را هم اجرا می‌کند، یعنی `oneuptime-proxmox-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`). هنگامی که OneUptime AI یک حادثه یا هشدار را روی این خوشه بررسی می‌کند، فرمان‌های فقط‌خواندنی `pvesh` را از راه آن اجرا می‌کند — `pvesh get /cluster/status`، `pvesh get /nodes/pve1/qemu/101/status/current`، `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — و فقط اگر اجازه دهید اصلاح‌هایی مانند روشن کردن یا راه‌اندازی دوباره یک مهمان را اعمال می‌کند. هیچ فایل دودویی `pvesh` در آن نیست: هر فرمان دقیقاً به یک فراخوانی API در Proxmox VE روی `PVE_HOST` تبدیل می‌شود، با توکنی از همان `.env`. مانند کالکتور، به‌صورت خوشه‌ای با نام `PROXMOX_CLUSTER_NAME` ثبت می‌شود و در صفحه **عامل هوش مصنوعی** خوشه در OneUptime دیده می‌شود.
+`docker-compose.yml` عامل، **عامل هوش مصنوعی Proxmox** را هم اجرا می‌کند، یعنی `oneuptime-proxmox-ai-agent` (ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). هنگامی که OneUptime AI یک حادثه یا هشدار را روی این خوشه بررسی می‌کند، فرمان‌های فقط‌خواندنی `pvesh` را از راه آن اجرا می‌کند — `pvesh get /cluster/status`، `pvesh get /nodes/pve1/qemu/101/status/current`، `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — و فقط اگر اجازه دهید اصلاح‌هایی مانند روشن کردن یا راه‌اندازی دوباره یک مهمان را اعمال می‌کند. هیچ فایل دودویی `pvesh` در آن نیست: هر فرمان دقیقاً به یک فراخوانی API در Proxmox VE روی `PVE_HOST` تبدیل می‌شود، با توکنی از همان `.env`. مانند کالکتور، به‌صورت خوشه‌ای با نام `PROXMOX_CLUSTER_NAME` ثبت می‌شود و در صفحه **عامل هوش مصنوعی** خوشه در OneUptime دیده می‌شود.
 
 - **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** همین که عامل وصل شود، OneUptime AI حادثه‌ها و هشدارهای این خوشه را با آن بررسی می‌کند و **نمای کلی** خوشه وضعیت عامل را نشان می‌دهد. برای توقف، `ONEUPTIME_AI_INVESTIGATION=false` را جایی که عامل اجرا می‌شود تنظیم کنید (**تغییر** زیر **کارهای مجاز هوش مصنوعی** در صفحه عامل هوش مصنوعی روشش را نشان می‌دهد)، یا عامل را کنار بگذارید.
 - توکن API مرز سخت است. بررسی‌ها از توکن PVEAuditor کالکتور (`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`) استفاده می‌کنند که می‌تواند بخواند و هیچ کار دیگری نه؛ اگر صادرکننده خودتان را اجرا می‌کنید و هیچ توکنی در `.env` ندارید، یکی بیفزایید. اصلاح‌ها به توکنی از آنِ خود عامل هوش مصنوعی نیاز دارند که بتواند مهمان‌ها را روشن و خاموش کند (`VM.PowerMgmt`، برای نمونه نقش `PVEVMUser` روی `/vms` یا روی یک استخر)، که به‌صورت `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET` تنظیم می‌شود.

@@ -1056,7 +1056,7 @@ test.describe("a link's own theme", () => {
     await expectScheme(page, "light");
     expect(new URL(page.url()).searchParams.get("theme")).toBe("light");
 
-    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
     await page.getByRole("button", { name: "Unlock Dashboard" }).click();
 
     await expect(readyLocator(page, "dashboard")!).toBeVisible();
@@ -1098,7 +1098,7 @@ test.describe("the password prompt", () => {
     expect(await lowContrastTexts(page)).toEqual([]);
     await shoot(page, testInfo, "prompt-dark");
 
-    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
     await page.getByRole("button", { name: "Unlock Dashboard" }).click();
 
     await expect(readyLocator(page, "dashboard")!).toBeVisible();

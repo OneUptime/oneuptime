@@ -21,6 +21,7 @@ Att skicka kräver aldrig inkommande åtkomst: OneUptime ansluter utåt till din
 | Någon kopplar sitt Telegram-konto | Telegram | Ja, eller polla Telegram och tillåt ingenting |
 | Någon klickar på en knapp i ett meddelande i Slack eller Microsoft Teams | Slack eller Microsoft | Nej: ingen av dem publicerar fasta adresser |
 | WhatsApp rapporterar att ett meddelande har levererats eller lästs | Meta | Nej: Meta publicerar inga fasta adresser |
+| Serverns e-posttjänst rapporterar att ett e-postmeddelande studsade, markerades som spam eller levererades | Amazon SNS, SendGrid, Mailgun, Postmark eller Resend | Bara där e-posttjänsten publicerar de adresser den postar från |
 
 En egenvärdad server pratar direkt med de här leverantörerna, aldrig via OneUptimes egna servrar, så det finns ingen lista med OneUptime-adresser att tillåta.
 
@@ -79,6 +80,10 @@ När en jourhavande trycker 1 för att bekräfta ett samtal postar Twilio knappt
 
 Larm och bekräftelser behöver ingenting inkommande. Meta postar leverans- och läskvitton till `/api/notification/whatsapp/webhook`; utan dem kan OneUptimes WhatsApp-logg inte visa om ett meddelande levererades, lästes eller misslyckades efter att Meta tagit emot det. Meta signerar varje begäran och publicerar inga fasta adresser.
 
+### E-post
+
+Att skicka e-post behöver ingenting inkommande. För att läsa studsar och spamklagomål postar serverns e-posttjänst dem till `POST /api/notification/email/events/<mail service>`, till exempel `/api/notification/email/events/sendgrid`; utan dem står ett e-postmeddelande som studsade efter att e-posttjänsten tog emot det kvar som **Framgång** i E-postloggen. Varje e-posttjänst signerar sina händelser, och OneUptime avvisar varje händelse som inte är signerad med det du sparade: se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål).
+
 ### Slack och Microsoft Teams
 
 Knappar, menyer och kommandon i deras meddelanden anropar din server, från adresser som ingen av dem publicerar. Sökvägarna, och hur du publicerar dem, finns i [Slack-integration](/docs/self-hosted/slack-integration) och [Microsoft Teams-integration](/docs/self-hosted/microsoft-teams-integration).
@@ -86,6 +91,8 @@ Knappar, menyer och kommandon i deras meddelanden anropar din server, från adre
 ## Nästa steg
 
 :::cards
+- [Telegram-integration](/docs/self-hosted/telegram-integration): Anslut en Telegram-bot med polling utan konfiguration eller med en webhook.
+- [WhatsApp-integration](/docs/self-hosted/whatsapp-integration): Anslut Meta WhatsApp Business med valfria leveranswebhooks.
 - [Twilio-integration](/docs/self-hosted/twilio-integration): SMS och samtal via ditt eget Twilio-konto.
 - [Push-aviseringar](/docs/self-hosted/push-notifications): Push-reläet, och vad din server och telefonerna når.
 - [Appar – Översikt](/docs/mobile-desktop-apps/index): Anslut appen OneUptime On-Call till din server.

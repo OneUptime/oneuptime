@@ -102,7 +102,7 @@ Fluentd 的配置文件通常是 `/etc/fluent/fluentd.conf`，旧的 td-agent �
 </label>
 ```
 
-`json_array true` 让缓冲区的每个块都以一个 JSON 数组发送，`flush_interval 10s` 则每 10 秒发送一次缓冲区。`chunk_limit_size 900k` 让每个请求都小于 1 MB，这是 OneUptime 在这个端点上接受的上限。
+`json_array true` 让缓冲区的每个块都以一个 JSON 数组发送，`flush_interval 10s` 则每 10 秒发送一次缓冲区。`chunk_limit_size 900k` 让每个请求都远小于 50 MB，这是 OneUptime 在这个端点上接受的上限。
 
 Fluentd 自己的默认设置也可以：不设 `content_type` 和 `json_array true` 时，Fluentd 会发送按行分隔的 JSON，每行一条记录，OneUptime 会把每一行读作它所表示的记录，无论是否使用 `compress gzip`。
 
@@ -272,7 +272,7 @@ Fluentd 日志会像其他日志一样经过你的[日志管道](/docs/telemetry
 :::
 
 :::details Fluentd 记录了 `413`
-请求超过了 1 MB，这是 OneUptime 在这个端点上接受的上限。请像上面的配置那样，在 `<buffer>` 部分设置 `chunk_limit_size 900k`。
+请求超过了 50 MB，这是 OneUptime 在这个端点上接受的上限。请像上面的配置那样，在 `<buffer>` 部分设置 `chunk_limit_size 900k`。
 :::
 
 :::details Fluentd 记录了 `429`、`502`、`503` 或 `504`

@@ -38,14 +38,14 @@ data:
         error_mode: ignore
 
     processors:
+      # Bound profiler RSS below the container cgroup limit before the kernel
+      # OOMKills the DaemonSet pod during stack/symbol spikes.
+      memory_limiter:
+        {{- include "kubernetes-agent.memoryLimiter" (.Values.profiling.resources.limits.memory | default "2Gi") | nindent 8 }}
+
       # Stamp every profile with cluster + k8s metadata so they're
-      # filterable in the dashboard. We keep this minimal: the OTLP
-      # profile signal in v0.152.0 of the otelcol-ebpf-profiler
-      # distribution is alpha, and several processors (batch,
-      # memory_limiter) don't yet implement the profiles consumer
-      # interface — leaving them in the pipeline crashes the collector
-      # at startup. The profiler's `reporter_interval` handles batching
-      # at the receiver, so a downstream batch processor is redundant.
+      # filterable in the dashboard. The profiler's `reporter_interval` handles
+      # batching at the receiver, so a downstream batch processor is redundant.
       resource:
         attributes:
           - key: k8s.cluster.name
@@ -81,17 +81,18 @@ data:
         endpoint: "{{ .Values.oneuptime.url }}/otlp"
         profiles_endpoint: "{{ .Values.oneuptime.url }}/otlp/v1/profiles"
         encoding: proto
+        compression: gzip
         headers:
           x-oneuptime-token: "${env:ONEUPTIME_API_KEY}"
         sending_queue:
           enabled: true
           num_consumers: 4
-          queue_size: 1000
+          queue_size: 128
         retry_on_failure:
           enabled: true
           initial_interval: 5s
           max_interval: 60s
-          max_elapsed_time: 300s
+          max_elapsed_time: 120s
 
     service:
       extensions:
@@ -101,6 +102,7 @@ data:
           receivers:
             - profiling
           processors:
+            - memory_limiter
             - resource
           exporters:
             - otlp_http/oneuptime

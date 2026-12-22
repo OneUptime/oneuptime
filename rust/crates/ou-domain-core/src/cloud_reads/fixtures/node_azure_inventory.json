@@ -1,0 +1,1480 @@
+{
+ "inventoryQuery": "Resources\n| where type in~ ('microsoft.compute/virtualmachines', 'microsoft.compute/virtualmachinescalesets', 'microsoft.compute/disks', 'microsoft.network/loadbalancers', 'microsoft.network/applicationgateways', 'microsoft.network/publicipaddresses', 'microsoft.network/natgateways', 'microsoft.network/virtualnetworkgateways', 'microsoft.network/expressroutecircuits', 'microsoft.network/azurefirewalls', 'microsoft.network/frontdoors', 'microsoft.cdn/profiles', 'microsoft.network/trafficmanagerprofiles', 'microsoft.network/networkinterfaces', 'microsoft.network/virtualnetworks', 'microsoft.network/privateendpoints', 'microsoft.network/dnszones', 'microsoft.network/bastionhosts', 'microsoft.storage/storageaccounts', 'microsoft.recoveryservices/vaults', 'microsoft.web/sites', 'microsoft.web/sites/slots', 'microsoft.web/serverfarms', 'microsoft.web/staticsites', 'microsoft.app/containerapps', 'microsoft.app/managedenvironments', 'microsoft.containerinstance/containergroups', 'microsoft.containerservice/managedclusters', 'microsoft.containerregistry/registries', 'microsoft.signalrservice/signalr', 'microsoft.sql/servers/databases', 'microsoft.sql/servers/elasticpools', 'microsoft.sql/managedinstances', 'microsoft.dbforpostgresql/flexibleservers', 'microsoft.dbformysql/flexibleservers', 'microsoft.documentdb/databaseaccounts', 'microsoft.cache/redis', 'microsoft.cache/redisenterprise', 'microsoft.servicebus/namespaces', 'microsoft.eventhub/namespaces', 'microsoft.eventgrid/topics', 'microsoft.eventgrid/systemtopics', 'microsoft.eventgrid/namespaces', 'microsoft.apimanagement/service', 'microsoft.logic/workflows', 'microsoft.datafactory/factories', 'microsoft.synapse/workspaces', 'microsoft.kusto/clusters', 'microsoft.streamanalytics/streamingjobs', 'microsoft.cognitiveservices/accounts', 'microsoft.search/searchservices', 'microsoft.machinelearningservices/workspaces', 'microsoft.keyvault/vaults', 'microsoft.insights/components', 'microsoft.operationalinsights/workspaces', 'microsoft.automation/automationaccounts', 'microsoft.devices/iothubs', 'microsoft.network/networksecuritygroups', 'microsoft.network/applicationgatewaywebapplicationfirewallpolicies', 'microsoft.network/frontdoorwebapplicationfirewallpolicies')\n| project id, name, type, location, resourceGroup, subscriptionId, tags, kind, managedBy,\n  skuName = tostring(sku.name), skuTier = tostring(sku.tier),\n  provisioningState = tostring(properties.provisioningState),\n  state = tostring(properties.state),\n  vmSize = tostring(properties.hardwareProfile.vmSize),\n  vmId = tostring(properties.vmId),\n  powerState = tostring(properties.extended.instanceView.powerState.displayStatus),\n  osType = tostring(properties.storageProfile.osDisk.osType),\n  version = tostring(properties.version),\n  serverFarmId = tostring(properties.serverFarmId),\n  virtualMachineId = tostring(properties.virtualMachine.id),\n  privateEndpointId = tostring(properties.privateEndpoint.id),\n  ipConfigurationId = tostring(properties.ipConfiguration.id),\n  ipConfigurations = properties.ipConfigurations,\n  defaultHostName = tostring(properties.defaultHostName),\n  hostNames = properties.hostNames,\n  fullyQualifiedDomainName = tostring(properties.fullyQualifiedDomainName),\n  fqdn = tostring(properties.fqdn),\n  dnsFqdn = tostring(properties.dnsSettings.fqdn),\n  ipAddress = tostring(properties.ipAddress),\n  hostName = tostring(properties.hostName),\n  documentEndpoint = tostring(properties.documentEndpoint),\n  gatewayUrl = tostring(properties.gatewayUrl),\n  ingressFqdn = tostring(properties.configuration.ingress.fqdn),\n  primaryWeb = tostring(properties.primaryEndpoints.web),\n  primaryBlob = tostring(properties.primaryEndpoints.blob),\n  cname = tostring(properties.cname),\n  virtualNetworkSubnetId = tostring(properties.virtualNetworkSubnetId),\n  subnetId = tostring(properties.subnet.id),\n  gatewayIPConfigurations = properties.gatewayIPConfigurations,\n  frontendIPConfigurations = properties.frontendIPConfigurations,\n  agentPoolProfiles = properties.agentPoolProfiles,\n  networkInterfaceConfigurations = properties.virtualMachineProfile.networkProfile.networkInterfaceConfigurations,\n  infrastructureSubnetId = tostring(properties.vnetConfiguration.infrastructureSubnetId),\n  networkSecurityGroupId = tostring(properties.networkSecurityGroup.id),\n  managedEnvironmentId = coalesce(tostring(properties.managedEnvironmentId), tostring(properties.environmentId)),\n  elasticPoolId = tostring(properties.elasticPoolId),\n  natGatewayId = tostring(properties.natGateway.id),\n  natGatewaySubnets = iff(type =~ 'microsoft.network/natgateways', properties.subnets, dynamic(null)),\n  privateLinkServiceConnections = properties.privateLinkServiceConnections,\n  manualPrivateLinkServiceConnections = properties.manualPrivateLinkServiceConnections,\n  gatewayBackendPools = iff(type =~ 'microsoft.network/applicationgateways', properties.backendAddressPools, dynamic(null)),\n  securityRules = iff(type =~ 'microsoft.network/networksecuritygroups', properties.securityRules, dynamic(null)),\n  nodeResourceGroup = tostring(properties.nodeResourceGroup),\n  layer4ListenerCount = iff(type =~ 'microsoft.network/applicationgateways', coalesce(array_length(properties.listeners), 0), long(null)),\n  diskSizeGB = iff(type =~ 'microsoft.compute/disks', tolong(properties.diskSizeGB), long(null))",
+ "subnetQuery": "Resources\n| where type =~ 'microsoft.network/virtualnetworks'\n| mv-expand subnet = properties.subnets limit 2000\n| where isnotempty(tostring(subnet.id))\n| project id = tostring(subnet.id), name = strcat(name, '/', tostring(subnet.name)), type = 'microsoft.network/virtualnetworks/subnets', location, resourceGroup, subscriptionId,\n  provisioningState = tostring(subnet.properties.provisioningState),\n  addressPrefix = tostring(subnet.properties.addressPrefix),\n  addressPrefixes = subnet.properties.addressPrefixes,\n  networkSecurityGroupId = tostring(subnet.properties.networkSecurityGroup.id),\n  routeTableId = tostring(subnet.properties.routeTable.id),\n  delegations = subnet.properties.delegations,\n  networkSubnetCount = array_length(properties.subnets)",
+ "rows": [
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/vm-1",
+   "name": "vm-1",
+   "type": "microsoft.compute/virtualmachines",
+   "location": "westeurope",
+   "resourceGroup": "web",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {
+    "env": "prod",
+    "team": "payments",
+    "  ": "dropped",
+    "Owner": "  ana  "
+   },
+   "vmSize": "Standard_D2s_v3",
+   "vmId": "a1b2c3d4-0000-1111-2222-333344445555",
+   "powerState": "VM running",
+   "osType": "Linux",
+   "provisioningState": "Succeeded",
+   "skuName": "",
+   "kind": ""
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic",
+   "name": "vm-1-nic",
+   "type": "microsoft.network/networkinterfaces",
+   "location": "westeurope",
+   "resourceGroup": "web",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "virtualMachineId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/vm-1",
+   "networkSecurityGroupId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkSecurityGroups/nic-nsg",
+   "ipConfigurations": [
+    {
+     "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic/ipConfigurations/ipconfig1",
+     "properties": {
+      "subnet": {
+       "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app"
+      },
+      "loadBalancerBackendAddressPools": [
+       {
+        "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/loadBalancers/lb-1/backendAddressPools/pool-1"
+       }
+      ],
+      "applicationGatewayBackendAddressPools": [
+       {
+        "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/applicationGateways/agw-1/backendAddressPools/web"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Network/networkInterfaces/shopdata-pe.nic.1234",
+   "name": "shopdata-pe.nic.1234",
+   "type": "microsoft.network/networkinterfaces",
+   "location": "westeurope",
+   "resourceGroup": "data",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "privateEndpointId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Network/privateEndpoints/shopdata-pe",
+   "ipConfigurations": [
+    {
+     "properties": {
+      "subnet": {
+       "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/loadBalancers/lb-1",
+   "name": "lb-1",
+   "type": "microsoft.network/loadbalancers",
+   "location": "westeurope",
+   "resourceGroup": "web",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "skuName": "Standard",
+   "skuTier": "Regional",
+   "frontendIPConfigurations": [
+    {
+     "properties": {
+      "subnet": {
+       "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/applicationGateways/agw-1",
+   "name": "agw-1",
+   "type": "microsoft.network/applicationgateways",
+   "location": "westeurope",
+   "resourceGroup": "web",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "layer4ListenerCount": 0,
+   "gatewayIPConfigurations": [
+    {
+     "properties": {
+      "subnet": {
+       "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/web"
+      }
+     }
+    }
+   ],
+   "gatewayBackendPools": [
+    {
+     "properties": {
+      "backendAddresses": [
+       {
+        "fqdn": "Shop.AzureWebsites.net"
+       },
+       {
+        "ipAddress": "10.0.1.4"
+       },
+       {
+        "fqdn": "shop.azurewebsites.net"
+       }
+      ]
+     }
+    },
+    {
+     "properties": {
+      "backendAddresses": [
+       {
+        "fqdn": "legacy.example.com"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/shop/providers/Microsoft.Web/sites/shop",
+   "name": "shop",
+   "type": "microsoft.web/sites",
+   "location": "westeurope",
+   "resourceGroup": "shop",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {
+    "hidden-link: /app-insights-resource-id": "/subscriptions/x"
+   },
+   "kind": "app,linux",
+   "state": "Running",
+   "serverFarmId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/shop/providers/Microsoft.Web/serverFarms/shop-plan",
+   "defaultHostName": "shop.azurewebsites.net",
+   "hostNames": [
+    "shop.azurewebsites.net",
+    "www.Shop.example.com"
+   ],
+   "virtualNetworkSubnetId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/web"
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+   "name": "web-nsg",
+   "type": "microsoft.network/networksecuritygroups",
+   "location": "westeurope",
+   "resourceGroup": "net",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "securityRules": [
+    {
+     "properties": {
+      "direction": "Inbound",
+      "access": "Deny",
+      "protocol": "*",
+      "sourceAddressPrefix": "*",
+      "destinationPortRange": "*",
+      "priority": 4096
+     }
+    },
+    {
+     "properties": {
+      "direction": "Inbound",
+      "access": "Allow",
+      "protocol": "Tcp",
+      "sourceAddressPrefix": "Internet",
+      "destinationPortRange": "443",
+      "priority": 100
+     }
+    },
+    {
+     "properties": {
+      "direction": "Inbound",
+      "access": "Allow",
+      "protocol": "Udp",
+      "sourceAddressPrefixes": [
+       "10.0.0.0/8",
+       "10.1.0.0/16"
+      ],
+      "destinationPortRanges": [
+       "8000-8100",
+       "9000"
+      ],
+      "priority": 200,
+      "sourceApplicationSecurityGroups": [
+       {
+        "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/applicationSecurityGroups/web-asg"
+       }
+      ]
+     }
+    },
+    {
+     "properties": {
+      "direction": "Outbound",
+      "protocol": "Tcp",
+      "destinationAddressPrefix": "10.0.0.0/8",
+      "destinationPortRanges": [
+       "80",
+       "443"
+      ],
+      "priority": 300
+     }
+    },
+    {
+     "properties": {
+      "direction": "Outbound",
+      "access": "Allow",
+      "protocol": "",
+      "priority": "x"
+     }
+    }
+   ]
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+   "name": "vnet-1/app",
+   "type": "microsoft.network/virtualnetworks/subnets",
+   "location": "westeurope",
+   "resourceGroup": "net",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "provisioningState": "Succeeded",
+   "addressPrefix": "10.0.1.0/24",
+   "networkSecurityGroupId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+   "routeTableId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/routeTables/rt-1",
+   "delegations": [
+    {
+     "properties": {
+      "serviceName": "Microsoft.Web/serverFarms"
+     }
+    }
+   ],
+   "networkSubnetCount": 3
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/web",
+   "name": "vnet-1/web",
+   "type": "microsoft.network/virtualnetworks/subnets",
+   "location": "westeurope",
+   "resourceGroup": "net",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "addressPrefixes": [
+    "10.0.2.0/24",
+    "fd00::/64"
+   ],
+   "networkSubnetCount": 3
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/aks",
+   "name": "vnet-1/aks",
+   "type": "microsoft.network/virtualnetworks/subnets",
+   "location": "westeurope",
+   "resourceGroup": "net",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "addressPrefix": "10.0.8.0/21",
+   "networkSecurityGroupId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+   "networkSubnetCount": 3
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/big/providers/Microsoft.Network/virtualNetworks/big-net/subnets/s-1",
+   "name": "big-net/s-1",
+   "type": "microsoft.network/virtualnetworks/subnets",
+   "location": "westeurope",
+   "resourceGroup": "big",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "networkSubnetCount": 2500
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/big/providers/Microsoft.Network/virtualNetworks/big-net/subnets/s-2",
+   "name": "big-net/s-2",
+   "type": "microsoft.network/virtualnetworks/subnets",
+   "location": "westeurope",
+   "resourceGroup": "big",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "networkSubnetCount": 2500
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+   "name": "vnet-1",
+   "type": "microsoft.network/virtualnetworks",
+   "location": "westeurope",
+   "resourceGroup": "net",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {
+    "env": "prod"
+   }
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1/databases/orders",
+   "name": "sql-1/orders",
+   "type": "microsoft.sql/servers/databases",
+   "location": "westeurope",
+   "resourceGroup": "data",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "elasticPoolId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1/elasticPools/pool-1",
+   "skuName": "ElasticPool",
+   "kind": "v12.0,user"
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1/elasticPools/pool-1",
+   "name": "sql-1/pool-1",
+   "type": "microsoft.sql/servers/elasticpools",
+   "location": "westeurope",
+   "resourceGroup": "data",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {}
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/disks/vm-1-os",
+   "name": "vm-1-os",
+   "type": "microsoft.compute/disks",
+   "location": "westeurope",
+   "resourceGroup": "web",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "managedBy": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/vm-1",
+   "diskSizeGB": 128,
+   "skuName": "Premium_LRS"
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/publicIPAddresses/vm-1-ip",
+   "name": "vm-1-ip",
+   "type": "microsoft.network/publicipaddresses",
+   "location": "westeurope",
+   "resourceGroup": "web",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "ipConfigurationId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic/ipConfigurations/ipconfig1",
+   "ipAddress": "20.1.2.3",
+   "dnsFqdn": "vm-1.westeurope.cloudapp.azure.com."
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/natGateways/nat-1",
+   "name": "nat-1",
+   "type": "microsoft.network/natgateways",
+   "location": "westeurope",
+   "resourceGroup": "net",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "natGatewaySubnets": [
+    {
+     "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app"
+    },
+    {
+     "id": ""
+    }
+   ]
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/publicIPAddresses/nat-ip",
+   "name": "nat-ip",
+   "type": "microsoft.network/publicipaddresses",
+   "location": "westeurope",
+   "resourceGroup": "net",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "natGatewayId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/natGateways/nat-1",
+   "ipAddress": "20.9.9.9"
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.ContainerService/managedClusters/aks-1",
+   "name": "aks-1",
+   "type": "microsoft.containerservice/managedclusters",
+   "location": "westeurope",
+   "resourceGroup": "web",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "nodeResourceGroup": "MC_web_aks-1_westeurope",
+   "version": "1.30.3"
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/MC_web_aks-1_westeurope/providers/Microsoft.Compute/virtualMachineScaleSets/aks-nodes",
+   "name": "aks-nodes",
+   "type": "microsoft.compute/virtualmachinescalesets",
+   "location": "westeurope",
+   "resourceGroup": "mc_web_aks-1_westeurope",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "networkInterfaceConfigurations": [
+    {
+     "properties": {
+      "networkSecurityGroup": {
+       "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkSecurityGroups/nic-nsg"
+      },
+      "ipConfigurations": [
+       {
+        "properties": {
+         "subnet": {
+          "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/aks"
+         },
+         "loadBalancerBackendAddressPools": [
+          {
+           "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/loadBalancers/lb-1/backendAddressPools/aks"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/MC_web_aks-1_westeurope/providers/Microsoft.Compute/virtualMachines/aks-node-0",
+   "name": "aks-node-0",
+   "type": "microsoft.compute/virtualmachines",
+   "location": "westeurope",
+   "resourceGroup": "mc_web_aks-1_westeurope",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "vmSize": "Standard_D4s_v5"
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Storage/storageAccounts/shopdata",
+   "name": "shopdata",
+   "type": "microsoft.storage/storageaccounts",
+   "location": "westeurope",
+   "resourceGroup": "data",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "kind": "StorageV2",
+   "skuName": "Standard_GRS",
+   "primaryWeb": "https://shopdata.z6.web.core.windows.net/",
+   "primaryBlob": "https://shopdata.blob.core.windows.net/"
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Network/privateEndpoints/shopdata-pe",
+   "name": "shopdata-pe",
+   "type": "microsoft.network/privateendpoints",
+   "location": "westeurope",
+   "resourceGroup": "data",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "subnetId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+   "privateLinkServiceConnections": [
+    {
+     "properties": {
+      "privateLinkServiceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Storage/storageAccounts/shopdata"
+     }
+    }
+   ],
+   "manualPrivateLinkServiceConnections": [
+    {
+     "properties": {
+      "privateLinkServiceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.KeyVault/vaults/kv-1"
+     }
+    }
+   ]
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/apps/providers/Microsoft.App/containerApps/api",
+   "name": "api",
+   "type": "microsoft.app/containerapps",
+   "location": "westeurope",
+   "resourceGroup": "apps",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "managedEnvironmentId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/apps/providers/Microsoft.App/managedEnvironments/apps-env",
+   "ingressFqdn": "api.happyfield-1234.westeurope.azurecontainerapps.io"
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/apps/providers/Microsoft.App/managedEnvironments/apps-env",
+   "name": "apps-env",
+   "type": "microsoft.app/managedenvironments",
+   "location": "westeurope",
+   "resourceGroup": "apps",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {},
+   "infrastructureSubnetId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/aks"
+  },
+  {
+   "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/waf-1",
+   "name": "waf-1",
+   "type": "microsoft.network/applicationgatewaywebapplicationfirewallpolicies",
+   "location": "westeurope",
+   "resourceGroup": "web",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555",
+   "tags": {}
+  },
+  {
+   "id": "",
+   "name": "nothing",
+   "type": "microsoft.compute/virtualmachines"
+  },
+  {
+   "id": "not-an-arm-id",
+   "name": "odd",
+   "type": "microsoft.compute/virtualmachines",
+   "subscriptionId": "11111111-2222-3333-4444-555555555555"
+  }
+ ],
+ "items": [
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Compute/virtualMachines",
+    "name": "vm-1",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "web",
+    "identifier": "azure:90c81886c78b8478e4afea57da24fc6337565e88"
+   },
+   "displayName": "vm-1",
+   "tags": {
+    "env": "prod",
+    "team": "payments",
+    "Owner": "ana"
+   },
+   "properties": {
+    "provisioningState": "Succeeded",
+    "vmSize": "Standard_D2s_v3",
+    "vmId": "a1b2c3d4-0000-1111-2222-333344445555",
+    "powerState": "VM running",
+    "osType": "Linux"
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    },
+    {
+     "kind": "protected-by",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkSecurityGroups/nic-nsg",
+     "targetType": "Microsoft.Network/networkSecurityGroups"
+    },
+    {
+     "kind": "protected-by",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+     "targetType": "Microsoft.Network/networkSecurityGroups"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "9b4f39b1b5b8657d4f38cf7a656d28c16c94e24e2ff468c36de19958c78f5b3f"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/networkInterfaces",
+    "name": "vm-1-nic",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "web",
+    "identifier": "azure:57e1815c0e724aa3595fff2f4bc64ceab3e21f4a"
+   },
+   "displayName": "vm-1-nic",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "attached-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/vm-1",
+     "targetType": "Microsoft.Compute/virtualMachines"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    },
+    {
+     "kind": "protected-by",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkSecurityGroups/nic-nsg",
+     "targetType": "Microsoft.Network/networkSecurityGroups"
+    },
+    {
+     "kind": "protected-by",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+     "targetType": "Microsoft.Network/networkSecurityGroups"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "0062c671fd8ed79f093c176d2881cfd5a8f459d680e5248d71ca84600658ba0d"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/networkInterfaces",
+    "name": "shopdata-pe.nic.1234",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Network/networkInterfaces/shopdata-pe.nic.1234",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "data",
+    "identifier": "azure:adadf28e1ca2d9bcea23736dc272c83393184f9b"
+   },
+   "displayName": "shopdata-pe.nic.1234",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "attached-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Network/privateEndpoints/shopdata-pe",
+     "targetType": "Microsoft.Network/privateEndpoints"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    },
+    {
+     "kind": "protected-by",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+     "targetType": "Microsoft.Network/networkSecurityGroups"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "e25b607ac48e55af7620f19db055723beb6c4c28aa455ebb1bb530dc5b645043"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/loadBalancers",
+    "name": "lb-1",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/loadBalancers/lb-1",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "web",
+    "identifier": "azure:2dd1f2cecb7a28632196338d546fd94dd748efc0"
+   },
+   "displayName": "lb-1",
+   "tags": {},
+   "properties": {
+    "skuName": "Standard",
+    "skuTier": "Regional"
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    },
+    {
+     "kind": "routes-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic",
+     "targetType": "Microsoft.Network/networkInterfaces"
+    },
+    {
+     "kind": "routes-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/vm-1",
+     "targetType": "Microsoft.Compute/virtualMachines"
+    },
+    {
+     "kind": "routes-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/MC_web_aks-1_westeurope/providers/Microsoft.Compute/virtualMachineScaleSets/aks-nodes",
+     "targetType": "Microsoft.Compute/virtualMachineScaleSets"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "64a28d3c22d343c527c4c7e1733d7d3f04914ff278c5d6402b5ef3150c3b36fa"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/applicationGateways",
+    "name": "agw-1",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/applicationGateways/agw-1",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "web",
+    "identifier": "azure:94f91fb2b86ae489593c44ac11ac9c0fb6dee3fb"
+   },
+   "displayName": "agw-1",
+   "tags": {},
+   "properties": {
+    "layer4ListenerCount": 0
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/web",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    },
+    {
+     "kind": "routes-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic",
+     "targetType": "Microsoft.Network/networkInterfaces"
+    },
+    {
+     "kind": "routes-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/shop/providers/Microsoft.Web/sites/shop",
+     "targetType": "Microsoft.Web/sites"
+    },
+    {
+     "kind": "routes-to",
+     "target": "10.0.1.4"
+    },
+    {
+     "kind": "routes-to",
+     "target": "legacy.example.com"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "3ac9b23a2e35cc4acbd4d04790a3e08548990e46808d0cc598c0150e6d47b9b9"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Web/sites",
+    "name": "shop",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/shop/providers/Microsoft.Web/sites/shop",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "shop",
+    "identifier": "azure:9ad21ceaa52662aff58cb2fc9d1b442602a7fb6d"
+   },
+   "displayName": "shop",
+   "tags": {
+    "hidden-link: /app-insights-resource-id": "/subscriptions/x"
+   },
+   "properties": {
+    "kind": "app,linux",
+    "state": "Running"
+   },
+   "relationships": [
+    {
+     "kind": "part-of",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/shop/providers/Microsoft.Web/serverFarms/shop-plan",
+     "targetType": "Microsoft.Web/serverFarms"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/web",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    }
+   ],
+   "endpoints": [
+    "shop.azurewebsites.net",
+    "www.shop.example.com"
+   ],
+   "fingerprint": "0b96f0df97bfa56424ea1d7b4e6d188173c671000ad1446e8a989f9d5de3203b"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/networkSecurityGroups",
+    "name": "web-nsg",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "net",
+    "identifier": "azure:ebe8381244673467ac6464b401416b1c47ce2b3a"
+   },
+   "displayName": "web-nsg",
+   "tags": {},
+   "properties": {
+    "inbound": [
+     "Allow tcp:443 from Internet (100)",
+     "Allow udp:8000-8100,9000 from 10.0.0.0/8, 10.1.0.0/16, web-asg (200)",
+     "Deny all from * (4096)"
+    ],
+    "outbound": [
+     "Allow all to *",
+     "Allow tcp:80,443 to 10.0.0.0/8 (300)"
+    ]
+   },
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "6d3e8c26d9761e6b9321b2f7d9dd2d96b1face44a2c4d93185c065687613e0e1"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/virtualNetworks/subnets",
+    "name": "vnet-1/app",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "net",
+    "identifier": "azure:bcdbff49db61dc420d4a5eccc4740732ae37dbf2"
+   },
+   "displayName": "vnet-1/app",
+   "tags": {},
+   "properties": {
+    "provisioningState": "Succeeded",
+    "addressPrefix": "10.0.1.0/24",
+    "delegatedTo": [
+     "Microsoft.Web/serverFarms"
+    ]
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    },
+    {
+     "kind": "protected-by",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+     "targetType": "Microsoft.Network/networkSecurityGroups"
+    },
+    {
+     "kind": "attached-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/routeTables/rt-1",
+     "targetType": "Microsoft.Network/routeTables"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "ce28c2ca58600a824515bb8ec1b5a45fc8cd68ef97c70e92ee7cdb30a7c55b2a"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/virtualNetworks/subnets",
+    "name": "vnet-1/web",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/web",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "net",
+    "identifier": "azure:29f745850e1383ca7f6a216ee793ebca7e6e0175"
+   },
+   "displayName": "vnet-1/web",
+   "tags": {},
+   "properties": {
+    "addressPrefixes": [
+     "10.0.2.0/24",
+     "fd00::/64"
+    ]
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "1ffe12598b4d86db94e03ab87844c1703a1b06e1120115eb06b9ecc7f920ed42"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/virtualNetworks/subnets",
+    "name": "vnet-1/aks",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/aks",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "net",
+    "identifier": "azure:952526d1103cba5b7b7bc978934df2bb26899e4a"
+   },
+   "displayName": "vnet-1/aks",
+   "tags": {},
+   "properties": {
+    "addressPrefix": "10.0.8.0/21"
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    },
+    {
+     "kind": "protected-by",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+     "targetType": "Microsoft.Network/networkSecurityGroups"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "633dc5e3ee2a6a5886a8402a104bdf052a203fcbee4a798340bbfa67cc592aa6"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/virtualNetworks/subnets",
+    "name": "big-net/s-1",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/big/providers/Microsoft.Network/virtualNetworks/big-net/subnets/s-1",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "big",
+    "identifier": "azure:233163d4c4c20255bb7cb1ab0e1e2343cb5c310a"
+   },
+   "displayName": "big-net/s-1",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/big/providers/Microsoft.Network/virtualNetworks/big-net",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "672ae5eca9c7f0933b0290f8482d2e1303736a5110ed2eba1ac67aa8aa81451e"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/virtualNetworks/subnets",
+    "name": "big-net/s-2",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/big/providers/Microsoft.Network/virtualNetworks/big-net/subnets/s-2",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "big",
+    "identifier": "azure:71f31a424325a4c7a163f55043d8530501678f81"
+   },
+   "displayName": "big-net/s-2",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/big/providers/Microsoft.Network/virtualNetworks/big-net",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "11feb68bc61777b7b044844e2cda46e916837a08a087e60d522213bec88317b9"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/virtualNetworks",
+    "name": "vnet-1",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "net",
+    "identifier": "azure:ec443b2c50eb00b40885276763149853c8fa2356"
+   },
+   "displayName": "vnet-1",
+   "tags": {
+    "env": "prod"
+   },
+   "properties": {},
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "3f3466ee6df26f82829e23bc812b14d7884f0b0700cafb3f2b276b93e9eac0f0"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Sql/servers/databases",
+    "name": "sql-1/orders",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1/databases/orders",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "data",
+    "identifier": "azure:9b74d46cc1e012fa9df26750a2081464c60e7a5c"
+   },
+   "displayName": "sql-1/orders",
+   "tags": {},
+   "properties": {
+    "kind": "v12.0,user",
+    "skuName": "ElasticPool"
+   },
+   "relationships": [
+    {
+     "kind": "part-of",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1"
+    },
+    {
+     "kind": "part-of",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1/elasticPools/pool-1",
+     "targetType": "Microsoft.Sql/servers/elasticPools"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "beffa5455e66286f6d52d0c41dafeb5edc2fd106e2e909ee6c21d09986c3b61b"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Sql/servers/elasticpools",
+    "name": "sql-1/pool-1",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1/elasticPools/pool-1",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "data",
+    "identifier": "azure:f9c9dc3c3a9dcc473fae3c984e94f9b065eea7c4"
+   },
+   "displayName": "sql-1/pool-1",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "part-of",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "ff62137b0516b8a38cd4f8d0d843f52d6f9cab389ae124d5d15aae1cc2e0a67c"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Compute/disks",
+    "name": "vm-1-os",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/disks/vm-1-os",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "web",
+    "identifier": "azure:64e9d54f9f3d3c02226c6f4233a684a20cf470bf"
+   },
+   "displayName": "vm-1-os",
+   "tags": {},
+   "properties": {
+    "skuName": "Premium_LRS",
+    "diskSizeGB": 128
+   },
+   "relationships": [
+    {
+     "kind": "attached-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/vm-1"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "078d40f4dc660b11d8c340a3206c8fb49d1042fa6c32608fc33f98b61d81ad7e"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/publicIPAddresses",
+    "name": "vm-1-ip",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/publicIPAddresses/vm-1-ip",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "web",
+    "identifier": "azure:43cf2496dbc5fcbb50f42bade96a00bf24e74f7a"
+   },
+   "displayName": "vm-1-ip",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "attached-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic"
+    }
+   ],
+   "endpoints": [
+    "vm-1.westeurope.cloudapp.azure.com",
+    "20.1.2.3"
+   ],
+   "fingerprint": "dcb2fe24d04d3b69dc95fc4fb5bb0bd04ddfcc75e6e628e52caff27742aecde6"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/natGateways",
+    "name": "nat-1",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/natGateways/nat-1",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "net",
+    "identifier": "azure:4a817b87b2cc09c7c885a3fb5fae9d5d629a9f00"
+   },
+   "displayName": "nat-1",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "attached-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "attached-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "260bddfc7e9469cf363cf66db5ef98d2b3e434bcd4253104c6064e5944cd6261"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/publicIPAddresses",
+    "name": "nat-ip",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/publicIPAddresses/nat-ip",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "net",
+    "identifier": "azure:f827508ecfa2ccc40d1540c49934c08b3a33a8eb"
+   },
+   "displayName": "nat-ip",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "attached-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/natGateways/nat-1",
+     "targetType": "Microsoft.Network/natGateways"
+    }
+   ],
+   "endpoints": [
+    "20.9.9.9"
+   ],
+   "fingerprint": "279951f57c4bbba0d11b1ca7148ff48405c63499574ad88e766161d55eb9106b"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.ContainerService/managedClusters",
+    "name": "aks-1",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.ContainerService/managedClusters/aks-1",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "web",
+    "identifier": "azure:13021b35a2b14e4e4f18946f3566bea3a3c25fc1"
+   },
+   "displayName": "aks-1",
+   "tags": {},
+   "properties": {
+    "version": "1.30.3"
+   },
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/aks",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "4bea626bcfee511da3c6bcf3b8e6c5e8f07dbc6647228d878e2f155208c3c6f8"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Compute/virtualMachineScaleSets",
+    "name": "aks-nodes",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/MC_web_aks-1_westeurope/providers/Microsoft.Compute/virtualMachineScaleSets/aks-nodes",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "MC_web_aks-1_westeurope",
+    "identifier": "azure:b55d6bb08ee29c0c87924fcf83b228fe31321a53"
+   },
+   "displayName": "aks-nodes",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/aks",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    },
+    {
+     "kind": "protected-by",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkSecurityGroups/nic-nsg",
+     "targetType": "Microsoft.Network/networkSecurityGroups"
+    },
+    {
+     "kind": "protected-by",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/web-nsg",
+     "targetType": "Microsoft.Network/networkSecurityGroups"
+    },
+    {
+     "kind": "part-of",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.ContainerService/managedClusters/aks-1",
+     "targetType": "Microsoft.ContainerService/managedClusters"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "c5de54927e963cfb294d74d4560add8957864deb6c041abc7c83e26a22cb1879"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Compute/virtualMachines",
+    "name": "aks-node-0",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/MC_web_aks-1_westeurope/providers/Microsoft.Compute/virtualMachines/aks-node-0",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "MC_web_aks-1_westeurope",
+    "identifier": "azure:97b247a2f200de9fdaaed17aecd0fbebf5936762"
+   },
+   "displayName": "aks-node-0",
+   "tags": {},
+   "properties": {
+    "vmSize": "Standard_D4s_v5"
+   },
+   "relationships": [
+    {
+     "kind": "part-of",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.ContainerService/managedClusters/aks-1",
+     "targetType": "Microsoft.ContainerService/managedClusters"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "1f5a18e96d2024d7ff0c1b28251f2dc635874902b9c2775258d788d7aa0a119e"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Storage/storageAccounts",
+    "name": "shopdata",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Storage/storageAccounts/shopdata",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "data",
+    "identifier": "azure:7640807b9325d3aba6f6f62cb71b8b674b055528"
+   },
+   "displayName": "shopdata",
+   "tags": {},
+   "properties": {
+    "kind": "StorageV2",
+    "skuName": "Standard_GRS"
+   },
+   "relationships": [],
+   "endpoints": [
+    "shopdata.z6.web.core.windows.net",
+    "shopdata.blob.core.windows.net"
+   ],
+   "fingerprint": "1f71e0b3d8ca498268e22a729fad5de76a3a7fdd3cfc0cf8579d4d086146643c"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/privateEndpoints",
+    "name": "shopdata-pe",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Network/privateEndpoints/shopdata-pe",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "data",
+    "identifier": "azure:876e6eefb7cf8e757448fd643484bd6cf4d4e659"
+   },
+   "displayName": "shopdata-pe",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    },
+    {
+     "kind": "routes-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Storage/storageAccounts/shopdata"
+    },
+    {
+     "kind": "routes-to",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.KeyVault/vaults/kv-1"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "2f4c28f77bb0a6b4d51e2cc7ad1749524289706cb9482abbbee244f9cc921722"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.App/containerApps",
+    "name": "api",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/apps/providers/Microsoft.App/containerApps/api",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "apps",
+    "identifier": "azure:8569b6aed8be1e99a3b25bb3f7c461b63959f477"
+   },
+   "displayName": "api",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "part-of",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/apps/providers/Microsoft.App/managedEnvironments/apps-env",
+     "targetType": "Microsoft.App/managedEnvironments"
+    }
+   ],
+   "endpoints": [
+    "api.happyfield-1234.westeurope.azurecontainerapps.io"
+   ],
+   "fingerprint": "50060c63fb9a009c48548c71486c50d397d68d79d44cbed985bb2c04b746bcb3"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.App/managedEnvironments",
+    "name": "apps-env",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/apps/providers/Microsoft.App/managedEnvironments/apps-env",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "apps",
+    "identifier": "azure:37ca1ce8bba8efdcc58e150040de90d55df94589"
+   },
+   "displayName": "apps-env",
+   "tags": {},
+   "properties": {},
+   "relationships": [
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/aks",
+     "targetType": "Microsoft.Network/virtualNetworks/subnets"
+    },
+    {
+     "kind": "runs-in",
+     "target": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1",
+     "targetType": "Microsoft.Network/virtualNetworks"
+    }
+   ],
+   "endpoints": [],
+   "fingerprint": "6a3a2239047626f25f9a24d94bb69f575b0d005cd40a7ee00d863f81d02eb4ac"
+  },
+  {
+   "resource": {
+    "provider": "azure",
+    "resourceType": "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies",
+    "name": "waf-1",
+    "providerResourceId": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/waf-1",
+    "accountId": "11111111-2222-3333-4444-555555555555",
+    "region": "westeurope",
+    "resourceGroup": "web",
+    "identifier": "azure:197d1b0787a140dafa140b8f4cd44d41c3e6515b"
+   },
+   "displayName": "waf-1",
+   "tags": {},
+   "properties": {},
+   "relationships": [],
+   "endpoints": [],
+   "fingerprint": "edfde6c733447ed3283e81766375fda8c6f5cd6f7f1a9f1411e7494b53045034"
+  }
+ ],
+ "withoutMetrics": [
+  "/subscriptions/11111111-2222-3333-4444-555555555555/resourcegroups/data/providers/microsoft.network/networkinterfaces/shopdata-pe.nic.1234"
+ ],
+ "crowded": [
+  {
+   "name": "big-net",
+   "subnets": 2500
+  }
+ ],
+ "describeOne": "The virtual network big-net has 2500 subnets: the first 2000 are listed, the most Resource Graph lists of one network.",
+ "describeMany": "7 virtual networks have more than 2000 subnets (net-0 2001, net-1 2002, net-2 2003, net-3 2004, net-4 2005 and 2 more): the first 2000 of each are listed, the most Resource Graph lists of one network.",
+ "describeTwo": "2 virtual networks have more than 2000 subnets (net-0 2001, net-1 2002): the first 2000 of each are listed, the most Resource Graph lists of one network.",
+ "literals": [
+  [
+   "plain",
+   "'plain'"
+  ],
+  [
+   "it's",
+   "'it\\'s'"
+  ],
+  [
+   "back\\slash",
+   "'back\\\\slash'"
+  ],
+  [
+   "line\nbreak\r\ttab",
+   "'line\\nbreak\\r\\ttab'"
+  ],
+  [
+   "bell\u0007delc1",
+   "'bell\\u0007del\\u007fc1\\u0085'"
+  ],
+  [
+   "sep par ",
+   "'sep\\u2028par\\u2029'"
+  ],
+  [
+   "emoji 😀",
+   "'emoji 😀'"
+  ],
+  [
+   "dq \"x\"",
+   "'dq \"x\"'"
+  ]
+ ],
+ "owning": [
+  [
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic/ipConfigurations/ipconfig1",
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic"
+  ],
+  [
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic",
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkInterfaces/vm-1-nic"
+  ],
+  [
+   "garbage",
+   ""
+  ],
+  [
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/loadBalancers/lb-1/backendAddressPools/pool-1",
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/loadBalancers/lb-1"
+  ]
+ ],
+ "parents": [
+  [
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1/databases/orders",
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-1"
+  ],
+  [
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/vm-1",
+   ""
+  ],
+  [
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1"
+  ],
+  [
+   "x",
+   ""
+  ]
+ ],
+ "networks": [
+  [
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/app",
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1"
+  ],
+  [
+   " /subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets/web ",
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1"
+  ],
+  [
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/vm-1",
+   ""
+  ],
+  [
+   "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-1/subnets",
+   ""
+  ]
+ ]
+}

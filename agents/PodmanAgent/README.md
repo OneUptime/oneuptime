@@ -17,6 +17,7 @@ podman run -d \
   --name oneuptime-podman-agent \
   --user 0:0 \
   --restart unless-stopped \
+  --memory 640m \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -v /var/lib/containers/storage:/var/lib/containers/storage:ro \
   -e ONEUPTIME_URL="https://oneuptime.com" \

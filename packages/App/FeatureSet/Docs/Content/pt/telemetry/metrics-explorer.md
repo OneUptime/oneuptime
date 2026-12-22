@@ -109,7 +109,7 @@ Arraste sobre um gráfico para dar zoom em um momento, e clique duas vezes para 
 ## Usar o que você colocou no gráfico
 
 - **Ações → Criar monitor a partir desta visualização** abre um novo monitor de métricas com estas consultas e fórmulas já preenchidas. Veja [Monitor de métricas](/docs/monitor/metrics-monitor).
-- **Ações → Add to dashboard** adiciona o gráfico a um painel que você escolher. Você precisa de permissão para editar esse painel.
+- **Ações → Adicionar ao painel** adiciona o gráfico a um painel que você escolher. Você precisa de permissão para editar esse painel.
 - **Copiar link** copia um link exatamente para esta visualização: consultas, fórmulas e intervalo de tempo.
 - **Visualizações salvas** guarda a visualização com um nome, para todos no projeto. O **Visualizador** tem as próprias visualizações salvas, para a pesquisa e os filtros dele. As visualizações salvas funcionam como no [Explorador de registros](/docs/telemetry/logs-explorer#salvar-uma-visualização).
 
@@ -119,7 +119,7 @@ A aba **Insights** conta as métricas de um intervalo de tempo: **Métricas ativ
 
 ## Melhorar as métricas e adicionar as que faltam com IA
 
-A cada hora o OneUptime procura, nas métricas que seus serviços enviaram na última hora, as que registram valores demais, histogramas cujos buckets não se ajustam e serviços movimentados que não enviam métricas das suas requisições. Ele registra o que encontra como insights de IA, com as evidências. Em seguida, o OneUptime AI analisa cada um e abre um pull request para corrigi-lo. Nada é mesclado: sua equipe revisa cada pull request.
+A cada hora o OneUptime procura, nas métricas que seus serviços enviaram na última hora, as que registram valores demais, histogramas cujos buckets não se ajustam e serviços movimentados que não enviam métricas das suas requisições. Ele registra o que encontra como insights de IA, com as evidências. Em seguida, o OneUptime AI analisa cada um e abre um pull request para corrigi-lo quando a correção está ativada. Nada é mesclado: sua equipe revisa cada pull request.
 
 O OneUptime lê com atenção as 10 métricas para as quais seus serviços enviaram mais pontos de dados na hora, cada uma com pelo menos 1.000 deles, e registra quatro tipos de constatação:
 
@@ -134,13 +134,13 @@ Uma constatação nunca armazena os valores de um atributo: só o nome do atribu
 
 ### Ativar
 
-**Métricas → IA → Configurações** contém a chave **Melhorar as métricas e adicionar as que faltam**, ativada em projetos novos. Com **Habilitar IA** desativado, os problemas nas suas métricas continuam sendo encontrados, mas o OneUptime AI não faz nada com eles. Para abrir pull requests, o OneUptime AI precisa de um repositório conectado em [Código](/docs/ai/ai-agent): a página diz primeiro o que falta. O código de cada repositório é alterado no Runner que o repositório escolhe em Código.
+**Métricas → IA → Configurações** contém duas chaves: **Encontrar problemas de métricas e métricas ausentes**, ativada por padrão em todos os projetos (somente leitura; não altera nenhum código), e **Melhorar as métricas e adicionar as que faltam com pull requests**, desativada até você ativá-la. Com **Habilitar IA** desativado, os problemas nas suas métricas continuam sendo encontrados, mas o OneUptime AI não faz nada com eles. Para abrir pull requests, o OneUptime AI precisa de um repositório conectado em [Código](/docs/ai/ai-agent): a página diz primeiro o que falta. O código de cada repositório é alterado no Runner que o repositório escolhe em Código.
 
 O OneUptime AI abre por conta própria no máximo 5 pull requests por dia (UTC), um por constatação, e nunca mais do que o limite de pull requests de IA abertos de um repositório.
 
 ### Regras de IA
 
-Sem regras, o OneUptime AI analisa imediatamente cada problema que encontra nas suas métricas e abre um pull request para cada um que puder corrigir. As **Regras de IA** em **Mais configurações** restringem isso, em três etapas:
+Sem regra, o OneUptime AI analisa imediatamente cada problema nas suas métricas e abre um pull request para cada um que puder corrigir enquanto a correção estiver ativada. As **Regras de IA** em **Mais configurações** restringem isso, em três etapas:
 
 | Etapa | O que ela decide |
 | --- | --- |
@@ -153,7 +153,7 @@ Em **Mais campos** uma regra escolhe os repositórios de código, os servidores 
 ### Ver o que ele fez
 
 - **Métricas → IA → Insights** lista o que o OneUptime encontrou, cada constatação com suas evidências e **Abrir em Métricas**, que abre a métrica dela para o seu serviço, da hora em que foi encontrada. Um serviço sem métricas, ou sem métricas das suas requisições, oferece **Abrir em Traços** no lugar: os spans que suas métricas mediriam.
-- **Métricas → IA → Registros** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou. Um pull request diz como a tarefa dele está agora no Code: uma correção pedida de novo com Tentar novamente depois de falhar não aparece mais como falha e mostra o pull request que ela abriu.
+- **Métricas → IA → Atividade** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou. Um pull request diz como a tarefa dele está agora no Code: uma correção pedida de novo com Tentar novamente depois de falhar não aparece mais como falha e mostra o pull request que ela abriu.
 - Em Código, a tarefa diz que o OneUptime a iniciou, com um link para a constatação, e o pull request diz por que foi aberto.
 
 ### Registrar métricas de requisições sem alterar o código

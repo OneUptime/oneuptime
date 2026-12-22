@@ -66,7 +66,7 @@ Den ber om sudo-passordet ditt, bygger så images og starter containerne i bakgr
 
 ### Åpne OneUptime
 
-Åpne `http://localhost` og registrer deg. Den første kontoen blir master-admin, som kan åpne Admin Dashboard på `http://localhost/admin`.
+Åpne registreringslenken som Appen skriver til loggen sin når den starter, på linjen som begynner med `Create the admin account at`, og registrer deg. Bare en lenke som inneholder oppsettstokenet i `config.env`, kan opprette den første kontoen. Den første kontoen blir master-admin, som kan åpne Admin Dashboard på `http://localhost/admin`.
 :::
 
 ## Jobb med koden
@@ -110,6 +110,17 @@ cd packages/App
 npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
+
+### Bygg Rust-serveren
+
+Serveren er skrevet i Rust: cratene ligger i `rust/`, og Enterprise Editions i `ee/Rust/`. Utviklingsstakken bygger den fra din utsjekk i en Linux-container (`rust/Dockerfile.app`), også på macOS.
+
+Bruk Linux for å bygge den med `cargo` utenfor containerne. På Debian eller Ubuntu installerer du `build-essential`, `pkg-config` og `libssl-dev`, og Rust med rustup, som henter versjonen fra `rust/rust-toolchain.toml`. På macOS kjører du `cargo` i en Linux-VM eller en Linux-container: `cargo build` direkte på macOS fungerer ikke ennå ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
 
 ### Databasemigreringer
 

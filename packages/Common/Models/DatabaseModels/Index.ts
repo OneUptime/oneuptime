@@ -93,6 +93,8 @@ import VMwareVCenterOwnerUser from "./VMwareVCenterOwnerUser";
 import VMwareVCenterConnectionTest from "./VMwareVCenterConnectionTest";
 import VMwareResource from "./VMwareResource";
 import Host from "./Host";
+import HostCredentialProfile from "./HostCredentialProfile";
+import HostConnectionTest from "./HostConnectionTest";
 import HostOwnerTeam from "./HostOwnerTeam";
 import HostOwnerUser from "./HostOwnerUser";
 import HostLogSession from "./HostLogSession";
@@ -165,6 +167,8 @@ import CallLog from "./CallLog";
 // Date migration
 import DataMigration from "./DataMigration";
 import MigrationFailure from "./MigrationFailure";
+import MigrationRun from "./MigrationRun";
+import ClickhouseSchemaSync from "./ClickhouseSchemaSync";
 import Domain from "./Domain";
 import EmailLog from "./EmailLog";
 import EmailVerificationToken from "./EmailVerificationToken";
@@ -172,11 +176,19 @@ import File from "./File";
 import ShownImage from "./ShownImage";
 import GlobalConfig from "./GlobalConfig";
 import InstanceHealthLog from "./InstanceHealthLog";
+import InstanceCapacitySample from "./InstanceCapacitySample";
+import InstanceHealthFindingPeriod from "./InstanceHealthFindingPeriod";
+import InstanceHealthCheckRun from "./InstanceHealthCheckRun";
+import InstanceChangeEvent from "./InstanceChangeEvent";
 import ServerEmailLog from "./ServerEmailLog";
 import ProductFeedback from "./ProductFeedback";
 import InstanceReceivingPeriod from "./InstanceReceivingPeriod";
+import InstanceIngestLossPeriod from "./InstanceIngestLossPeriod";
 import InstanceTokenSigningKey from "./InstanceTokenSigningKey";
 import InstanceSamlSigningKey from "./InstanceSamlSigningKey";
+import InstanceVapidKey from "./InstanceVapidKey";
+import InstanceEncryptionKeyCheck from "./InstanceEncryptionKeyCheck";
+import EncryptionSecretPendingRehash from "./EncryptionSecretPendingRehash";
 // Incidents
 import Incident from "./Incident";
 import IncidentFeed from "./IncidentFeed";
@@ -186,6 +198,10 @@ import IncidentNoteTemplate from "./IncidentNoteTemplate";
 import IncidentPostmortemTemplate from "./IncidentPostmortemTemplate";
 import IncidentPostmortemStatus from "./IncidentPostmortemStatus";
 import IncidentPostmortemActionItem from "./IncidentPostmortemActionItem";
+import IncidentPostmortemDocument from "./IncidentPostmortemDocument";
+import IncidentPostmortemDocumentEdit from "./IncidentPostmortemDocumentEdit";
+import IncidentPostmortemComment from "./IncidentPostmortemComment";
+import IncidentPostmortemVersion from "./IncidentPostmortemVersion";
 import IncidentOwnerTeam from "./IncidentOwnerTeam";
 import IncidentOwnerUser from "./IncidentOwnerUser";
 import IncidentRole from "./IncidentRole";
@@ -289,6 +305,7 @@ import SecurityProtectedEntity from "./SecurityProtectedEntity";
 import SecurityUserErasureRequest from "./SecurityUserErasureRequest";
 import SecurityBlock from "./SecurityBlock";
 import SecurityBlockEnforcement from "./SecurityBlockEnforcement";
+import SecurityBlockDestinationConfirmation from "./SecurityBlockDestinationConfirmation";
 import SecurityBlockCloudWaf from "./SecurityBlockCloudWaf";
 import SecurityBlocklistFeed from "./SecurityBlocklistFeed";
 import SecurityBlocklistFeedFetch from "./SecurityBlocklistFeedFetch";
@@ -350,6 +367,9 @@ import OnCallDutyPolicyFeed from "./OnCallDutyPolicyFeed";
 import OnCallDutyPolicySchedule from "./OnCallDutyPolicySchedule";
 import OnCallDutyPolicyScheduleLayer from "./OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "./OnCallDutyPolicyScheduleLayerUser";
+// The days a schedule layer is off on, and an on-call rule leaves out of its working hours
+import HolidayCalendar from "./HolidayCalendar";
+import Holiday from "./Holiday";
 import OnCallDutyPolicyScheduleOwnerTeam from "./OnCallDutyPolicyScheduleOwnerTeam";
 import OnCallDutyPolicyScheduleOwnerUser from "./OnCallDutyPolicyScheduleOwnerUser";
 // On-call calendar feeds and shift reminders
@@ -416,6 +436,8 @@ import GlobalOIDCProject from "./GlobalOidcProject";
 import PromoCode from "./PromoCode";
 import EnterpriseLicense from "./EnterpriseLicense";
 import EnterpriseLicenseInstance from "./EnterpriseLicenseInstance";
+import EnterpriseLicenseAccessLink from "./EnterpriseLicenseAccessLink";
+import EnterpriseLicenseActivity from "./EnterpriseLicenseActivity";
 import OpenSourceDeployment from "./OpenSourceDeployment";
 import Reseller from "./Reseller";
 import ResellerPlan from "./ResellerPlan";
@@ -545,10 +567,12 @@ import TelemetryIngestionTeamLabelBudget from "./TelemetryIngestionTeamLabelBudg
 import TelemetryException from "./TelemetryException";
 import TelemetryExceptionActivity from "./TelemetryExceptionActivity";
 import TelemetrySourceMap from "./TelemetrySourceMap";
+import TelemetrySourceMapContent from "./TelemetrySourceMapContent";
 import TelemetryDsym from "./TelemetryDsym";
 import InventoryItem from "./InventoryItem";
 import InventoryItemCustomField from "./InventoryItemCustomField";
 import InventoryItemRelationship from "./InventoryItemRelationship";
+import ServiceCustomField from "./ServiceCustomField";
 import ScheduledMaintenanceTemplate from "./ScheduledMaintenanceTemplate";
 import ScheduledMaintenanceTemplateOwnerTeam from "./ScheduledMaintenanceTemplateOwnerTeam";
 import ScheduledMaintenanceTemplateOwnerUser from "./ScheduledMaintenanceTemplateOwnerUser";
@@ -637,6 +661,7 @@ import MonitorLabelRule from "./MonitorLabelRule";
 import StatusPageOwnerRule from "./StatusPageOwnerRule";
 import StatusPageLabelRule from "./StatusPageLabelRule";
 import StatusPageMonitorRule from "./StatusPageMonitorRule";
+import StatusPageMonitorGroupRule from "./StatusPageMonitorGroupRule";
 import HostOwnerRule from "./HostOwnerRule";
 import HostLabelRule from "./HostLabelRule";
 import ServiceOwnerRule from "./ServiceOwnerRule";
@@ -834,6 +859,7 @@ const AllModelTypes: Array<{
   SecurityUserErasureRequest,
   SecurityBlock,
   SecurityBlockEnforcement,
+  SecurityBlockDestinationConfirmation,
   SecurityBlockCloudWaf,
   SecurityBlocklistFeed,
   SecurityBlocklistFeedFetch,
@@ -906,6 +932,10 @@ const AllModelTypes: Array<{
   IncidentPostmortemTemplate,
   IncidentPostmortemStatus,
   IncidentPostmortemActionItem,
+  IncidentPostmortemDocument,
+  IncidentPostmortemDocumentEdit,
+  IncidentPostmortemComment,
+  IncidentPostmortemVersion,
   Form,
   FormSubmission,
   FormSubmissionFollower,
@@ -999,6 +1029,7 @@ const AllModelTypes: Array<{
   StatusPageOwnerRule,
   StatusPageLabelRule,
   StatusPageMonitorRule,
+  StatusPageMonitorGroupRule,
   HostOwnerRule,
   HostLabelRule,
   ServiceOwnerRule,
@@ -1151,6 +1182,8 @@ const AllModelTypes: Array<{
   DataMigration,
 
   MigrationFailure,
+  MigrationRun,
+  ClickhouseSchemaSync,
 
   ShortLink,
 
@@ -1167,15 +1200,25 @@ const AllModelTypes: Array<{
   PromoCode,
   EnterpriseLicense,
   EnterpriseLicenseInstance,
+  EnterpriseLicenseAccessLink,
+  EnterpriseLicenseActivity,
   OpenSourceDeployment,
 
   GlobalConfig,
   InstanceHealthLog,
+  InstanceCapacitySample,
+  InstanceHealthFindingPeriod,
+  InstanceHealthCheckRun,
+  InstanceChangeEvent,
   ServerEmailLog,
   ProductFeedback,
   InstanceReceivingPeriod,
+  InstanceIngestLossPeriod,
   InstanceTokenSigningKey,
   InstanceSamlSigningKey,
+  InstanceVapidKey,
+  InstanceEncryptionKeyCheck,
+  EncryptionSecretPendingRehash,
 
   MonitorGroup,
   MonitorGroupOwnerTeam,
@@ -1185,6 +1228,8 @@ const AllModelTypes: Array<{
   OnCallDutyPolicySchedule,
   OnCallDutyPolicyScheduleLayer,
   OnCallDutyPolicyScheduleLayerUser,
+  HolidayCalendar,
+  Holiday,
   OnCallDutyPolicyScheduleOwnerTeam,
   OnCallDutyPolicyScheduleOwnerUser,
   OnCallDutyPolicyScheduleCalendarFeed,
@@ -1260,10 +1305,12 @@ const AllModelTypes: Array<{
   TelemetryException,
   TelemetryExceptionActivity,
   TelemetrySourceMap,
+  TelemetrySourceMapContent,
   TelemetryDsym,
   InventoryItem,
   InventoryItemCustomField,
   InventoryItemRelationship,
+  ServiceCustomField,
 
   TableView,
 
@@ -1407,6 +1454,8 @@ const AllModelTypes: Array<{
   VMwareVCenterConnectionTest,
   VMwareResource,
   Host,
+  HostCredentialProfile,
+  HostConnectionTest,
   HostOwnerTeam,
   HostOwnerUser,
   HostLogSession,

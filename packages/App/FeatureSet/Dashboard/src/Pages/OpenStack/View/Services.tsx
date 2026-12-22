@@ -16,6 +16,7 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   Fragment,
   FunctionComponent,
@@ -178,15 +179,18 @@ const OpenStackCloudServices: FunctionComponent<
     };
   }, [searchToAsk, modelId.toString()]);
 
-  // The tab someone leaves open while a service is down has to keep telling the truth.
-  useEffect(() => {
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      read.reload();
-    }, REFRESH_EVERY_MS);
-    return () => {
-      clearInterval(timer);
-    };
-  }, []);
+  /*
+   * The tab someone leaves open while a service is down has to keep telling the truth: read
+   * again every minute while it is shown, and once on coming back to it after a minute or
+   * more away. A read still running is left to land: reading again would replace it, and a
+   * read that always took longer than a minute would never land.
+   */
+  useVisibilityAwareInterval((): void => {
+    if (read.isLoading) {
+      return;
+    }
+    read.reload();
+  }, REFRESH_EVERY_MS);
 
   if (read.isLoading && !read.data) {
     return <PageSkeleton />;

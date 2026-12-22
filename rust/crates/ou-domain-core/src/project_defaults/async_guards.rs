@@ -1,0 +1,882 @@
+//! Asynchronous project setting and policy validation guards.
+
+use super::*;
+
+/// Validates and normalizes `Project.callVoice` (including the server's
+/// `letProjectsChooseCallVoice` switch and Cloud restriction).
+pub async fn apply_call_voice_rules(
+    service: &PgService,
+    data: &mut PgRow,
+    props: &InteractionProps,
+    billing_enabled: bool,
+) -> Result<(), DbError> {
+    let Some(raw) = data.get("callVoice").cloned() else {
+        return Ok(());
+    };
+    if raw.is_null() {
+        return Ok(());
+    }
+    let Some(text) = raw.as_str() else {
+        let display: String = raw.to_string().chars().take(100).collect();
+        return Err(DbError::BadData(format!(
+            "The call voice \"{display}\" is not one OneUptime offers. Choose one of {}, or leave it empty for your Twilio account's default voice.",
+            CALL_VOICE_VALUES.join(", ")
+        )));
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        data.insert("callVoice".to_string(), Value::Null);
+        return Ok(());
+    }
+    if !CALL_VOICE_VALUES.contains(&trimmed) {
+        let display: String = trimmed.chars().take(100).collect();
+        return Err(DbError::BadData(format!(
+            "The call voice \"{display}\" is not one OneUptime offers. Choose one of {}, or leave it empty for your Twilio account's default voice.",
+            CALL_VOICE_VALUES.join(", ")
+        )));
+    }
+    if !props.is_root {
+        if billing_enabled {
+            return Err(DbError::BadData(
+                PROJECT_CALL_VOICE_NOT_ON_CLOUD_MESSAGE.to_string(),
+            ));
+        }
+        let mut can_choose = false;
+        if let Some(gc_table) = find_table("GlobalConfig") {
+            let sel =
+                Map::from_iter([("letProjectsChooseCallVoice".to_string(), Value::Bool(true))]);
+            if let Ok(found) = service
+                .find_by(
+                    gc_table,
+                    Map::new(),
+                    Some(&sel),
+                    None,
+                    0,
+                    1,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await
+            {
+                can_choose = found
+                    .rows
+                    .first()
+                    .and_then(|r| r.get("letProjectsChooseCallVoice"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            }
+        }
+        if !can_choose {
+            return Err(DbError::BadData(
+                PROJECT_CALL_VOICE_NOT_OFFERED_MESSAGE.to_string(),
+            ));
+        }
+    }
+    data.insert("callVoice".to_string(), Value::String(trimmed.to_string()));
+    Ok(())
+}
+
+/// What somebody who is not a master admin is told when the server lets only its admins create
+/// projects (`ProjectService.onBeforeCreate`, `disableUserProjectCreation`).
+pub const PROJECT_CREATION_RESTRICTED_MESSAGE: &str = "Project creation is restricted to admin users only on this OneUptime Server. Please contact your server admin.";
+
+/// Checks creator existence, `GlobalConfig.disableUserProjectCreation`,
+/// duplicate project name for the creator, and copies creator contact &
+/// attribution fields onto `data` (`ProjectService.onBeforeCreate`).
+pub async fn apply_creator_checks_and_contact(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    data: &mut PgRow,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let raw_name = data
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let Some(project_name) = raw_name else {
+        return Err(DbError::BadData("Give the project a name.".to_string()));
+    };
+
+    let creator_id = if !props.is_root {
+        let uid = props
+            .user_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                DbError::NotAuthorized("You must be signed in to create a project.".to_string())
+            })?
+            .to_string();
+        data.insert("createdByUserId".to_string(), Value::String(uid.clone()));
+        Some(uid)
+    } else {
+        props
+            .user_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                data.get("createdByUserId")
+                    .and_then(ou_db_pg::relation_id::read)
+            })
+    };
+
+    let Some(creator_id) = creator_id else {
+        return Ok(());
+    };
+
+    if let (Some(user_table), Ok(creator_uuid)) =
+        (find_table("User"), Uuid::parse_str(creator_id.trim()))
+    {
+        let mut uselect = Map::from_iter([
+            ("name".to_string(), Value::Bool(true)),
+            ("email".to_string(), Value::Bool(true)),
+            ("isMasterAdmin".to_string(), Value::Bool(true)),
+            ("companyPhoneNumber".to_string(), Value::Bool(true)),
+            ("companyName".to_string(), Value::Bool(true)),
+        ]);
+        for &col in UTM_AND_ATTRIBUTION_COLUMNS {
+            uselect.insert(col.to_string(), Value::Bool(true));
+        }
+        let user_row = service
+            .find_one_by_id(user_table, creator_uuid, Some(&uselect), &root_no_hooks())
+            .await?;
+
+        if user_row.is_none() && !props.is_root {
+            return Err(DbError::BadData("User not found.".to_string()));
+        }
+
+        if let Some(user) = user_row {
+            let is_master_admin = user
+                .get("isMasterAdmin")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !props.is_root && !is_master_admin {
+                if let Some(gc_table) = find_table("GlobalConfig") {
+                    let sel = Map::from_iter([(
+                        "disableUserProjectCreation".to_string(),
+                        Value::Bool(true),
+                    )]);
+                    // A setting that cannot be read refuses the create, as Node's read did: a
+                    // server closed to new projects never opens because its database stalled.
+                    // No settings row at all is the default, which lets people create projects.
+                    let found = service
+                        .find_by(
+                            gc_table,
+                            Map::new(),
+                            Some(&sel),
+                            None,
+                            0,
+                            1,
+                            &root_no_hooks(),
+                            false,
+                        )
+                        .await?;
+                    if found
+                        .rows
+                        .first()
+                        .and_then(|r| r.get("disableUserProjectCreation"))
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                    {
+                        return Err(DbError::NotAuthorized(
+                            PROJECT_CREATION_RESTRICTED_MESSAGE.to_string(),
+                        ));
+                    }
+                }
+            }
+
+            // Copy creator contact fields when not already set on the create payload.
+            for (project_col, user_col) in [
+                ("createdOwnerName", "name"),
+                ("createdOwnerEmail", "email"),
+                ("createdOwnerPhone", "companyPhoneNumber"),
+                ("createdOwnerCompanyName", "companyName"),
+            ] {
+                if data.get(project_col).is_none_or(Value::is_null) {
+                    if let Some(val) = user.get(user_col).filter(|v| !v.is_null()) {
+                        data.insert(project_col.to_string(), val.clone());
+                    }
+                }
+            }
+            for &col in UTM_AND_ATTRIBUTION_COLUMNS {
+                if data.get(col).is_none_or(Value::is_null) {
+                    if let Some(val) = user.get(col).filter(|v| !v.is_null()) {
+                        data.insert(col.to_string(), val.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // Check duplicate project name among the creator's projects (case-insensitive trimmed).
+    if !props.ignore_hooks {
+        let mut candidate_project_ids: HashSet<String> = HashSet::new();
+        if let Some(global) = props.user_global_access_permission.as_ref() {
+            for pid in &global.project_ids {
+                candidate_project_ids.insert(pid.trim().to_ascii_lowercase());
+            }
+        }
+        if let Some(tm_table) = find_table("TeamMember") {
+            let mut tmq = Map::new();
+            tmq.insert("userId".to_string(), Value::String(creator_id.clone()));
+            let tmsel = Map::from_iter([("projectId".to_string(), Value::Bool(true))]);
+            if let Ok(found) = service
+                .find_by(
+                    tm_table,
+                    tmq,
+                    Some(&tmsel),
+                    None,
+                    0,
+                    LIMIT_MAX,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await
+            {
+                for row in found.rows {
+                    if let Some(pid) = row.get("projectId").and_then(ou_db_pg::relation_id::read) {
+                        candidate_project_ids.insert(pid.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+
+        if !candidate_project_ids.is_empty() {
+            let ids_vec: Vec<Value> = candidate_project_ids
+                .into_iter()
+                .map(Value::String)
+                .collect();
+            let mut pq = Map::new();
+            pq.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": ids_vec }),
+            );
+            let psel = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("name".to_string(), Value::Bool(true)),
+            ]);
+            let existing = service
+                .find_by(
+                    project_table,
+                    pq,
+                    Some(&psel),
+                    None,
+                    0,
+                    LIMIT_MAX,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows;
+            let wanted_lower = project_name.to_ascii_lowercase();
+            let duplicate = existing.iter().find(|row| {
+                row.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.trim().to_ascii_lowercase() == wanted_lower)
+            });
+            if let Some(duplicate) = duplicate {
+                // The project that has the name, where the caller may read it (`NameTakenBy`).
+                let holder = duplicate.get("_id").and_then(ou_db_pg::relation_id::read);
+                let taken_by = service
+                    .taken_by(project_table, holder.as_deref(), false, props)
+                    .await;
+                return Err(DbError::NameTaken {
+                    message: DUPLICATE_PROJECT_NAME_MESSAGE.to_string(),
+                    key_columns: vec!["name".to_string()],
+                    constraint: None,
+                    taken_by: Some(Box::new(taken_by)),
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Refuses turning on `requireApprovalForIncidentPublicNotes` or
+/// `requireApprovalForScheduledMaintenancePublicNotes` when no approval step
+/// names at least one approver user or team (`PublicNoteApprovalPolicy.assertCanTurnOn`).
+pub async fn assert_public_note_approval_can_turn_on(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let turning_incident =
+        update_by.data.get("requireApprovalForIncidentPublicNotes") == Some(&Value::Bool(true));
+    let turning_maintenance = update_by
+        .data
+        .get("requireApprovalForScheduledMaintenancePublicNotes")
+        == Some(&Value::Bool(true));
+    if !turning_incident && !turning_maintenance {
+        return Ok(());
+    }
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let projects = service
+        .find_rows_and_hold_update_to_them(project_table, update_by, &select)
+        .await?;
+
+    let mut checks: Vec<(&str, &str)> = Vec::new();
+    if turning_incident {
+        checks.push(("Incident", NO_INCIDENT_PUBLIC_NOTE_APPROVER_MESSAGE));
+    }
+    if turning_maintenance {
+        checks.push((
+            "ScheduledMaintenance",
+            NO_MAINTENANCE_PUBLIC_NOTE_APPROVER_MESSAGE,
+        ));
+    }
+
+    for row in &projects {
+        let Some(project_id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            continue;
+        };
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            continue;
+        };
+        for &(event_type, message) in &checks {
+            let has_approver = if let Some(pool) = service.primary_pool() {
+                sqlx::query_scalar::<_, bool>(
+                    r#"SELECT EXISTS (
+                           SELECT 1 FROM "PublicNoteApprovalStep" s
+                           WHERE s."projectId" = $1
+                             AND s."eventType" = $2
+                             AND s."deletedAt" IS NULL
+                             AND (
+                               EXISTS (SELECT 1 FROM "PublicNoteApprovalStepUser" u WHERE u."publicNoteApprovalStepId" = s."_id")
+                               OR EXISTS (SELECT 1 FROM "PublicNoteApprovalStepTeam" t WHERE t."publicNoteApprovalStepId" = s."_id")
+                             )
+                       )"#,
+                )
+                .bind(project_uuid)
+                .bind(event_type)
+                .fetch_one(pool)
+                .await
+                .map_err(|err| DbError::Database(err.to_string()))?
+            } else if let Some(step_table) = find_table("PublicNoteApprovalStep") {
+                let mut sq = Map::new();
+                sq.insert("projectId".to_string(), Value::String(project_id.clone()));
+                sq.insert(
+                    "eventType".to_string(),
+                    Value::String(event_type.to_string()),
+                );
+                let ssel = Map::from_iter([
+                    ("_id".to_string(), Value::Bool(true)),
+                    ("approverUsers".to_string(), json!({ "_id": true })),
+                    ("approverTeams".to_string(), json!({ "_id": true })),
+                ]);
+                let steps = service
+                    .find_by(
+                        step_table,
+                        sq,
+                        Some(&ssel),
+                        None,
+                        0,
+                        LIMIT_MAX,
+                        &root_no_hooks(),
+                        false,
+                    )
+                    .await?
+                    .rows;
+                steps.iter().any(|s| {
+                    s.get("approverUsers")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+                        || s.get("approverTeams")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty())
+                })
+            } else {
+                false
+            };
+
+            if !has_approver {
+                return Err(DbError::BadData(message.to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses turning on `requireOnCallPolicyWhenDeclaringIncident` when a project
+/// has no active (unarchived) `OnCallDutyPolicy`
+/// (`IncidentOnCallPolicyRequirementReader.assertCanTurnOn`).
+pub async fn assert_require_on_call_policy_can_turn_on(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    if update_by
+        .data
+        .get("requireOnCallPolicyWhenDeclaringIncident")
+        != Some(&Value::Bool(true))
+    {
+        return Ok(());
+    }
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let projects = service
+        .find_rows_and_hold_update_to_them(project_table, update_by, &select)
+        .await?;
+
+    let Some(policy_table) = find_table("OnCallDutyPolicy") else {
+        return Ok(());
+    };
+    for row in &projects {
+        let Some(project_id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            continue;
+        };
+        let active_count = if let Some(pool) = service.primary_pool() {
+            if let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) {
+                sqlx::query_scalar::<_, i64>(
+                    r#"SELECT COUNT(*) FROM "OnCallDutyPolicy"
+                       WHERE "projectId" = $1
+                         AND "deletedAt" IS NULL
+                         AND COALESCE("isArchived", false) = false"#,
+                )
+                .bind(project_uuid)
+                .fetch_one(pool)
+                .await
+                .map_err(|err| DbError::Database(err.to_string()))?
+            } else {
+                0
+            }
+        } else {
+            let mut pq = Map::new();
+            pq.insert("projectId".to_string(), Value::String(project_id));
+            pq.insert("isArchived".to_string(), Value::Bool(false));
+            i64::try_from(
+                service
+                    .count_by(policy_table, pq, None, &root_no_hooks(), false)
+                    .await?
+                    .count,
+            )
+            .unwrap_or(i64::MAX)
+        };
+        if active_count == 0 {
+            return Err(DbError::BadData(
+                NO_ACTIVE_ON_CALL_POLICY_TO_TURN_ON_MESSAGE.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Counts `(total_secrets, covering_secrets)` for `project_id`, excluding any
+/// secret IDs in `excluded_ids` (`IncomingRequestSecretService.getCoverageOfProject`).
+pub async fn count_incoming_request_secrets(
+    service: &PgService,
+    project_id: &str,
+    excluded_ids: &HashSet<String>,
+) -> Result<(usize, usize), DbError> {
+    let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+        return Ok((0, 0));
+    };
+    if let Some(pool) = service.primary_pool() {
+        let rows: Vec<(Uuid, Option<String>, bool, bool)> = sqlx::query_as(
+            r#"SELECT s."_id",
+                      s."monitorAccess",
+                      EXISTS (SELECT 1 FROM "IncomingRequestSecretMonitor" m WHERE m."incomingRequestSecretId" = s."_id") AS has_monitors,
+                      EXISTS (SELECT 1 FROM "IncomingRequestSecretLabel" l WHERE l."incomingRequestSecretId" = s."_id") AS has_labels
+               FROM "IncomingRequestSecret" s
+               WHERE s."projectId" = $1 AND s."deletedAt" IS NULL"#,
+        )
+        .bind(project_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?;
+
+        let mut total = 0usize;
+        let mut covering = 0usize;
+        for (sid, access, has_monitors, has_labels) in rows {
+            if excluded_ids.contains(&sid.to_string().to_ascii_lowercase()) {
+                continue;
+            }
+            total += 1;
+            let mode = access.as_deref().unwrap_or("All Monitors");
+            let covers = match mode {
+                "All Monitors" => true,
+                "Specific Monitors" => has_monitors,
+                "Monitors With Labels" => has_labels,
+                _ => false,
+            };
+            if covers {
+                covering += 1;
+            }
+        }
+        return Ok((total, covering));
+    }
+
+    let Some(secret_table) = find_table("IncomingRequestSecret") else {
+        return Ok((0, 0));
+    };
+    let mut sq = Map::new();
+    sq.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    let ssel = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("monitorAccess".to_string(), Value::Bool(true)),
+        ("monitors".to_string(), json!({ "_id": true })),
+        ("labels".to_string(), json!({ "_id": true })),
+    ]);
+    let rows = service
+        .find_by(
+            secret_table,
+            sq,
+            Some(&ssel),
+            None,
+            0,
+            LIMIT_MAX,
+            &root_no_hooks(),
+            false,
+        )
+        .await?
+        .rows;
+
+    let mut total = 0usize;
+    let mut covering = 0usize;
+    for row in rows {
+        let Some(sid) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            continue;
+        };
+        if excluded_ids.contains(&sid.to_ascii_lowercase()) {
+            continue;
+        }
+        total += 1;
+        let mode = row
+            .get("monitorAccess")
+            .and_then(Value::as_str)
+            .unwrap_or("All Monitors");
+        let covers = match mode {
+            "All Monitors" => true,
+            "Specific Monitors" => row
+                .get("monitors")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty()),
+            "Monitors With Labels" => row
+                .get("labels")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty()),
+            _ => false,
+        };
+        if covers {
+            covering += 1;
+        }
+    }
+    Ok((total, covering))
+}
+
+/// Refuses turning on `requireIncomingRequestSecret` when a project has no
+/// secret or no secret covering at least one monitor
+/// (`ProjectService.assertIncomingRequestSecretCanTurnOn`).
+pub async fn assert_incoming_request_secret_can_turn_on(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    if update_by.data.get("requireIncomingRequestSecret") != Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let projects = service
+        .find_rows_and_hold_update_to_them(project_table, update_by, &select)
+        .await?;
+    let empty = HashSet::new();
+    for row in &projects {
+        let Some(project_id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            continue;
+        };
+        let (total, covering) =
+            count_incoming_request_secrets(service, &project_id, &empty).await?;
+        if total < 1 {
+            return Err(DbError::BadData(
+                NO_INCOMING_REQUEST_SECRET_TO_REQUIRE_MESSAGE.to_string(),
+            ));
+        }
+        if covering < 1 {
+            return Err(DbError::BadData(
+                NO_COVERING_INCOMING_REQUEST_SECRET_MESSAGE.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Verifies every ID in `keepIncidentsInPostmortemStatusIds` belongs to the
+/// project being updated (`ProjectService.assertKeptPostmortemStatusesAreTheProjects`).
+pub async fn assert_kept_postmortem_statuses_are_the_projects(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let Some(status_ids) = update_by
+        .data
+        .get("keepIncidentsInPostmortemStatusIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(());
+    };
+    let Some(status_table) = find_table("IncidentPostmortemStatus") else {
+        return Ok(());
+    };
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let projects = service
+        .find_rows_and_hold_update_to_them(project_table, update_by, &select)
+        .await?;
+
+    let id_values: Vec<Value> = status_ids.iter().cloned().map(Value::String).collect();
+    for row in &projects {
+        let Some(project_id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            continue;
+        };
+        let mut q = Map::new();
+        q.insert("projectId".to_string(), Value::String(project_id));
+        q.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": id_values }),
+        );
+        let found = service
+            .count_by(status_table, q, None, &root_no_hooks(), false)
+            .await?
+            .count;
+        if found as usize != status_ids.len() {
+            return Err(DbError::BadData(
+                KEPT_POSTMORTEM_STATUS_NOT_THE_PROJECTS_MESSAGE.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Verifies any changed `*NumbersStartAt` is strictly above the project's
+/// current counter (`ProjectService.checkNumbersStartAboveHighest`).
+pub async fn check_numbers_start_above_highest(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let changing: Vec<(&str, &str, &str, &str)> = NUMBERED_RECORD_KINDS
+        .iter()
+        .copied()
+        .filter(|&(_, starts_at, _, _)| update_by.data.get(starts_at).is_some_and(|v| !v.is_null()))
+        .collect();
+    if changing.is_empty() {
+        return Ok(());
+    }
+
+    let mut select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    for &(counter_col, starts_at_col, _, _) in &changing {
+        select.insert(counter_col.to_string(), Value::Bool(true));
+        select.insert(starts_at_col.to_string(), Value::Bool(true));
+    }
+    let projects = service
+        .find_rows_and_hold_update_to_them(project_table, update_by, &select)
+        .await?;
+
+    for row in &projects {
+        for &(counter_col, starts_at_col, title, record_name) in &changing {
+            let Some(new_start) = update_by.data.get(starts_at_col).and_then(coerce_i64) else {
+                continue;
+            };
+            let existing_start = row.get(starts_at_col).and_then(coerce_i64);
+            if existing_start == Some(new_start) {
+                continue;
+            }
+            let highest = row.get(counter_col).and_then(coerce_i64).unwrap_or(0);
+            if new_start <= highest {
+                return Err(DbError::BadData(format!(
+                    "{title} must be higher than {highest}, the highest {record_name} number used so far. A number is never used twice."
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verifies `securityCaseAiHoldBelowPriorityId` references a live, unarchived
+/// `SecurityCasePriority` of the project (`ProjectService.checkSecurityCaseAiHoldPriority`).
+pub async fn check_security_case_ai_hold_priority(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let Some(picked_val) = update_by
+        .data
+        .get("securityCaseAiHoldBelowPriorityId")
+        .filter(|v| !v.is_null())
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let Some(picked_id) = ou_db_pg::relation_id::read(&picked_val)
+        .and_then(|s| Uuid::parse_str(s.trim()).ok().map(|u| u.to_string()))
+    else {
+        return Err(DbError::BadData(
+            "Pick one of this project's case priorities for OneUptime AI to respond first below."
+                .to_string(),
+        ));
+    };
+    let Some(priority_table) = find_table("SecurityCasePriority") else {
+        return Ok(());
+    };
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let projects = service
+        .find_rows_and_hold_update_to_them(project_table, update_by, &select)
+        .await?;
+
+    for row in &projects {
+        let Some(project_id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            continue;
+        };
+        let mut pq = Map::new();
+        pq.insert("projectId".to_string(), Value::String(project_id));
+        pq.insert("_id".to_string(), Value::String(picked_id.clone()));
+        let psel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+            ("isArchived".to_string(), Value::Bool(true)),
+        ]);
+        let found = service
+            .find_by(
+                priority_table,
+                pq,
+                Some(&psel),
+                None,
+                0,
+                1,
+                &root_no_hooks(),
+                false,
+            )
+            .await?;
+        let Some(priority) = found.rows.first() else {
+            return Err(DbError::BadData(
+                "Pick one of this project's case priorities for OneUptime AI to respond first below.".to_string(),
+            ));
+        };
+        if priority.get("isArchived") == Some(&Value::Bool(true)) {
+            let name = priority
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("This priority");
+            return Err(DbError::BadData(format!(
+                "{name} is archived. Pick a priority your cases still use for OneUptime AI to respond first below."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Checks `defaultTelemetryRetentionInDays` and `telemetryRetentionConfig`
+/// against the effective telemetry retention maximum (`Project.maxTelemetryRetentionInDays`
+/// or `GlobalConfig.maxTelemetryRetentionInDays`) for non-root callers.
+pub async fn assert_project_telemetry_retention_within_limit(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    patch: &PgRow,
+    update_by: Option<&mut UpdateBy>,
+    is_root: bool,
+) -> Result<(), DbError> {
+    if is_root {
+        return Ok(());
+    }
+    let touches_default = patch.contains_key("defaultTelemetryRetentionInDays");
+    let touches_config = patch.contains_key("telemetryRetentionConfig");
+    if !touches_default && !touches_config {
+        return Ok(());
+    }
+
+    let mut server_max: Option<i64> = None;
+    if let Some(gc_table) = find_table("GlobalConfig") {
+        let sel = Map::from_iter([("maxTelemetryRetentionInDays".to_string(), Value::Bool(true))]);
+        if let Ok(found) = service
+            .find_by(
+                gc_table,
+                Map::new(),
+                Some(&sel),
+                None,
+                0,
+                1,
+                &root_no_hooks(),
+                false,
+            )
+            .await
+        {
+            server_max = found
+                .rows
+                .first()
+                .and_then(|r| r.get("maxTelemetryRetentionInDays"))
+                .and_then(coerce_i64)
+                .filter(|&d| d > 0);
+        }
+    }
+
+    let check_against_max = |effective_max: i64| -> Result<(), DbError> {
+        if let Some(days) = patch
+            .get("defaultTelemetryRetentionInDays")
+            .and_then(coerce_i64)
+        {
+            if days > effective_max {
+                return Err(DbError::BadData(format!(
+                    "Default telemetry retention ({days} days) cannot exceed the maximum allowed retention of {effective_max} days."
+                )));
+            }
+        }
+        if let Some(cfg) = patch
+            .get("telemetryRetentionConfig")
+            .and_then(Value::as_object)
+        {
+            for (signal, val) in cfg {
+                if let Some(days) = coerce_i64(val) {
+                    if days > effective_max {
+                        return Err(DbError::BadData(format!(
+                            "Telemetry retention for {signal} ({days} days) cannot exceed the maximum allowed retention of {effective_max} days."
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+
+    let patch_max = patch
+        .get("maxTelemetryRetentionInDays")
+        .and_then(coerce_i64)
+        .filter(|&d| d > 0);
+
+    if let Some(upd) = update_by {
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("maxTelemetryRetentionInDays".to_string(), Value::Bool(true)),
+        ]);
+        let projects = service
+            .find_rows_and_hold_update_to_them(project_table, upd, &sel)
+            .await?;
+        for row in &projects {
+            let effective_max = patch_max
+                .or_else(|| {
+                    row.get("maxTelemetryRetentionInDays")
+                        .and_then(coerce_i64)
+                        .filter(|&d| d > 0)
+                })
+                .or(server_max);
+            if let Some(max_days) = effective_max {
+                check_against_max(max_days)?;
+            }
+        }
+    } else if let Some(max_days) = patch_max.or(server_max) {
+        check_against_max(max_days)?;
+    }
+    Ok(())
+}

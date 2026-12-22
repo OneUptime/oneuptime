@@ -25,6 +25,10 @@ export function getMonitorBreadcrumbs(path: string): Array<Link> | undefined {
       PageMap.MONITORS_WORKSPACE_CONNECTION_MATTERMOST,
       ["Project", "Monitors", "Mattermost"],
     ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX,
+      ["Project", "Monitors", "Matrix"],
+    ),
     // which chat workspaces are connected, and how to connect one
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITORS_WORKSPACE_CONNECTIONS, [
       "Project",
@@ -224,11 +228,11 @@ export function getMonitorBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Monitors",
       "Settings",
-      "Secrets",
+      "Outbound Monitor Secrets",
     ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS,
-      ["Project", "Monitors", "Settings", "Incoming Request Secrets"],
+      ["Project", "Monitors", "Settings", "Inbound Webhook Secrets"],
     ),
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITORS_SETTINGS_PROBES, [
       "Project",

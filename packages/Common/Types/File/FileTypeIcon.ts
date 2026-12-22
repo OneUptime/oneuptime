@@ -24,6 +24,10 @@ export const getFileTypeIcon: GetFileTypeIconFunction = (
     return IconProp.Photo;
   }
 
+  if (type.startsWith("video/")) {
+    return IconProp.Film;
+  }
+
   if (
     type === MimeType.csv ||
     type === MimeType.xls ||

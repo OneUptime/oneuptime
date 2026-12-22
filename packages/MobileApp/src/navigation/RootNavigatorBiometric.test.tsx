@@ -1,5 +1,5 @@
 import React from "react";
-import { Text } from "react-native";
+import { AppState, Text, type AppStateStatus } from "react-native";
 import {
   act,
   fireEvent,
@@ -486,6 +486,36 @@ describe("RootNavigator with the biometric lock switched on", () => {
     await passTheLock();
 
     expect(screen.queryByTestId("biometric-lock")).toBeNull();
+  });
+
+  test("returning from background re-locks the workspace when biometric lock is enabled", async () => {
+    let appStateHandler: ((nextState: AppStateStatus) => void) | null = null;
+    const addListenerSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(AppState, "addEventListener")
+      .mockImplementation(
+        (_type: string, listener: (state: AppStateStatus) => void) => {
+          appStateHandler = listener;
+          return { remove: jest.fn() } as never;
+        },
+      );
+
+    try {
+      await renderApp();
+      await passTheLock();
+      expect(screen.getByTestId("main-tabs")).toBeTruthy();
+
+      await act(async (): Promise<void> => {
+        appStateHandler?.("background");
+        appStateHandler?.("active");
+      });
+
+      await waitFor((): void => {
+        expect(screen.getByTestId("biometric-lock")).toBeTruthy();
+      });
+      expect(screen.queryByTestId("main-tabs")).toBeNull();
+    } finally {
+      addListenerSpy.mockRestore();
+    }
   });
 });
 

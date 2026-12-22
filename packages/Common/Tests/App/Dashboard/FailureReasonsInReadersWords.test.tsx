@@ -69,7 +69,7 @@ import {
   TWILIO_ERROR_CODE_LINK_TEXT,
   getDeliveryReason,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationLogs/DeliveryReason";
-import { TWILIO_ERROR_CODE_LINK_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationLogs/SmsErrorCode";
+import { TWILIO_ERROR_CODE_LINK_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationLogs/SmsErrorCodeWords";
 import {
   LOG_CALL_OUTCOME_SENTENCES,
   LOG_PAGE_LINE_SENTENCES,

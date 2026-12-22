@@ -10,7 +10,7 @@ import {
   shellQuote,
   systemdEnvQuote,
 } from "../../../Components/SetupGuide/SetupGuide";
-import { VMWARE_AGENT_VERSION } from "../../../Components/AgentVersion/AgentKind";
+import { VMWARE_AGENT_COLLECTOR_VERSION } from "../../../Components/AgentVersion/AgentKind";
 import {
   AgentContainerNames,
   getAgentContainerNameRows,
@@ -27,6 +27,7 @@ import {
   InstallScriptName,
   getInstallFileUrl,
 } from "Common/Types/InstallScripts/InstallScripts";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The in-app install guide for the OneUptime VMware agent
@@ -158,9 +159,11 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     # install.sh downloads next to this file. The native \`vcenter\`
     # receiver talks to vCenter directly, so no exporter sidecar is
     # needed. This is the version Tests/Ops/validate-collector-configs.sh
-    # validates the config against, and the one the config reports as the
-    # agent's version (oneuptime.agent.version); bump the three together.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    # validates the config against. The config reports the agent's version
+    # (oneuptime.agent.version): this pin, its last number raised each time
+    # the agent's files change on it - this file too - or an installed agent
+    # is never told to upgrade; a new pin starts again at its own version.
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # The container's name, from .env: a second vCenter's agent on this
     # machine, in a directory of its own, has names of its own, which
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring
@@ -195,6 +198,15 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
       # Full-inventory poll interval. Raise to 5m/10m for very large
       # vCenters (thousands of VMs).
       - VCENTER_COLLECTION_INTERVAL=\${VCENTER_COLLECTION_INTERVAL:-2m}
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=512MiB
+    # A quarter above the memory limiter's limit_mib (512) in
+    # otel-collector-config.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. GOMEMLIMIT is the
+    # limiter's. Raise the three together.
+    mem_limit: 640m
     restart: unless-stopped
     logging:
       driver: json-file
@@ -210,7 +222,7 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
   # shows up on that vCenter's AI -> AI agent page. See README.md
   # ("OneUptime AI agent"). Remove this service if you do not use OneUptime AI.
   oneuptime-vmware-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:\${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     # Named beside the collector, from .env (see above).
     container_name: \${VMWARE_AI_AGENT_CONTAINER_NAME:-oneuptime-vmware-ai-agent}
     # It only talks HTTPS to vCenter and OneUptime: no root, no capabilities,
@@ -375,10 +387,10 @@ processors:
         value: "\${env:VMWARE_VCENTER_NAME}"
         action: upsert
       # Shown as the agent version on the vCenter's page, with a sign when
-      # a newer one is out. Keep it in step with the collector image
-      # docker-compose.yml pins.
+      # a newer one is out. The collector image docker-compose.yml pins, its
+      # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.165.0"
+        value: "0.166.1"
         action: upsert
       # Defensive: the native vcenter receiver does not synthesize
       # service.name / service.instance.id, but OTEL_RESOURCE_ATTRIBUTES
@@ -402,7 +414,7 @@ processors:
     # disk datapoints. Splitting would zero counts and flip VMs "off".
     send_batch_size: 8192
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     # The receiver materialises the whole inventory on every collection;
     # 512 MiB leaves ample headroom for vCenters with thousands of VMs.
     limit_mib: 512
@@ -411,9 +423,20 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
       x-oneuptime-ingestion-key: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -462,6 +485,14 @@ ExecStart=/opt/oneuptime-vmware-agent/otelcol-contrib --config=/opt/oneuptime-vm
 Restart=always
 RestartSec=10
 TimeoutStopSec=30
+# The memory the Docker install gives the collector (docker-compose.yml).
+# GOMEMLIMIT, the Go runtime's soft limit, is the memory limiter's limit_mib
+# (512) in otel-collector-config.yaml, so the collector collects garbage
+# harder as it nears it. MemoryMax is a quarter above it: the limiter sheds
+# load first, and this stops a collector that cannot keep up before it takes
+# the machine's memory. Raise the three together.
+Environment=GOMEMLIMIT=512MiB
+MemoryMax=640M
 # The collector only talks to vCenter and to OneUptime, so it runs as a
 # throwaway unprivileged user that can write nowhere and holds no
 # capabilities. The optional syslog listener needs none either: port 5514
@@ -496,7 +527,7 @@ WantedBy=multi-user.target
  */
 export function getVMwareNativeInstallCommand(oneuptimeUrl: string): string {
   return `cd "$(mktemp -d)"
-VERSION=${VMWARE_AGENT_VERSION}   # the collector release the agent pins
+VERSION=${VMWARE_AGENT_COLLECTOR_VERSION}   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \\
   ${VMWARE_COLLECTOR_RELEASES_URL}/download/v\${VERSION}/otelcol-contrib_\${VERSION}_linux_\${ARCH}.tar.gz
@@ -582,6 +613,8 @@ export interface VMwareSetupGuideOptions {
    * Omitted on the product pages, where the guide suggests a name instead.
    */
   vcenterName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION): pins the AI agent's image tag (#13276).
+  serverVersion?: unknown;
 }
 
 interface GuideContext {
@@ -591,6 +624,7 @@ interface GuideContext {
   method: VMwareInstallMethod;
   vcenterName: string;
   isVCenterNameKnown: boolean;
+  serverVersion?: unknown;
 }
 
 /*
@@ -672,15 +706,27 @@ export function getVMwareEnvFile(data: {
   oneuptimeUrl: string;
   apiKey: string;
   vcenterName: string;
+  serverVersion?: unknown;
 }): string {
-  return `ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${data.apiKey}
-VMWARE_VCENTER_NAME=${shellQuote(data.vcenterName)}
-VCENTER_ENDPOINT=https://vcsa.example.com
-VCENTER_USERNAME=oneuptime@vsphere.local
-VCENTER_PASSWORD='a-strong-password'
-VCENTER_INSECURE_SKIP_VERIFY=true
-VCENTER_COLLECTION_INTERVAL=2m`;
+  const aiImageTag: string | null = getResourceAiAgentImageTagEnvAssignment(
+    data.serverVersion,
+  );
+  const lines: Array<string> = [
+    `ONEUPTIME_URL=${data.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${data.apiKey}`,
+    `VMWARE_VCENTER_NAME=${shellQuote(data.vcenterName)}`,
+    "VCENTER_ENDPOINT=https://vcsa.example.com",
+    "VCENTER_USERNAME=oneuptime@vsphere.local",
+    "VCENTER_PASSWORD='a-strong-password'",
+    "VCENTER_INSECURE_SKIP_VERIFY=true",
+    "VCENTER_COLLECTION_INTERVAL=2m",
+  ];
+
+  if (aiImageTag) {
+    lines.push(aiImageTag);
+  }
+
+  return lines.join("\n");
 }
 
 function isPrefilled(context: GuideContext): boolean {
@@ -847,6 +893,7 @@ ${codeBlock(
     oneuptimeUrl: context.oneuptimeUrl,
     apiKey: context.apiKey,
     vcenterName: context.vcenterName,
+    serverVersion: context.serverVersion,
   }),
 )}
 
@@ -884,7 +931,7 @@ function getLinuxServiceStep(context: GuideContext): SetupGuideStep {
     title: "Install the agent",
     description:
       "Download the collector and its files, write the agent's settings and start it as a systemd service.",
-    markdown: `Run these on the Linux machine that will host the agent. They download \`otelcol-contrib\` ${VMWARE_AGENT_VERSION} — the release of the upstream OpenTelemetry Collector the agent pins — with the agent's \`otel-collector-config.yaml\` and its systemd unit from this OneUptime, and install them to \`${VMWARE_AGENT_INSTALL_DIR}\`:
+    markdown: `Run these on the Linux machine that will host the agent. They download \`otelcol-contrib\` ${VMWARE_AGENT_COLLECTOR_VERSION} — the release of the upstream OpenTelemetry Collector the agent pins — with the agent's \`otel-collector-config.yaml\` and its systemd unit from this OneUptime, and install them to \`${VMWARE_AGENT_INSTALL_DIR}\`:
 
 ${codeBlock("bash", getVMwareNativeInstallCommand(context.oneuptimeUrl))}
 
@@ -1488,6 +1535,7 @@ export function getVMwareSetupGuide(
     method: options.method,
     vcenterName: knownVCenterName || VMWARE_EXAMPLE_VCENTER_NAME,
     isVCenterNameKnown: Boolean(knownVCenterName),
+    serverVersion: options.serverVersion,
   };
 
   return {

@@ -40,8 +40,9 @@ interface ListRequest {
 let listRequests: Array<ListRequest> = [];
 let countQueries: Array<Record<string, unknown>> = [];
 let rows: Array<unknown> = [];
-// Where "Find and fix slow code" stands, as POST /telemetry-ai/readiness says.
-let isLaneOn: boolean = true;
+// Where "Find slow code" and fixing stand, as POST /telemetry-ai/readiness says.
+let isInsightsOn: boolean = true;
+let isFixOn: boolean = false;
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -56,11 +57,37 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
           limit: request.limit,
         };
       },
-      count: async (request: {
+      /*
+       * The status strip's one grouped count (#12442): the insights the
+       * query finds, by the columns it groups on.
+       */
+      countByGroup: async (request: {
         query: Record<string, unknown>;
-      }): Promise<number> => {
+        groupBy: Array<string>;
+      }): Promise<unknown> => {
         countQueries.push(request.query);
-        return rows.length;
+
+        const groups: Map<
+          string,
+          { values: Record<string, unknown>; count: number }
+        > = new Map();
+
+        for (const row of rows as Array<Record<string, unknown>>) {
+          const values: Record<string, unknown> = {};
+
+          for (const column of request.groupBy) {
+            values[column] = row[column] ?? null;
+          }
+
+          const key: string = JSON.stringify(values);
+          const group: { values: Record<string, unknown>; count: number } =
+            groups.get(key) || { values: values, count: 0 };
+
+          group.count++;
+          groups.set(key, group);
+        }
+
+        return { groups: Array.from(groups.values()), hasMore: false };
       },
       getCommonHeaders: (): Record<string, string> => {
         return {};
@@ -152,7 +179,8 @@ beforeEach(() => {
   listRequests = [];
   countQueries = [];
   rows = [slowCode()];
-  isLaneOn = true;
+  isInsightsOn = true;
+  isFixOn = false;
 
   jest
     .spyOn(API, "post")
@@ -169,7 +197,8 @@ beforeEach(() => {
           {
             lane: TelemetryAiLane.Profile,
             isAiEnabled: true,
-            isLaneOn,
+            isInsightsOn,
+            isFixOn,
             connectedRepositoryCount: 1,
             blocker: null,
             automaticFixesToday: 0,
@@ -287,9 +316,9 @@ describe("Profiler → AI → Insights", () => {
     );
   });
 
-  test("with none found while Find and fix slow code is off: nothing is looked for, and the way to turn it on", async () => {
+  test("with none found while Find slow code is off: nothing is looked for, and the way to turn it on", async () => {
     rows = [];
-    isLaneOn = false;
+    isInsightsOn = false;
     const navigate: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation((): void => {
@@ -322,8 +351,27 @@ describe("Profiler → AI → Insights", () => {
     );
   });
 
+  test("with none found while Find slow code is on and fixing is off (default): shows normal active empty state", async () => {
+    rows = [];
+    isInsightsOn = true;
+    isFixOn = false;
+
+    await renderPage();
+
+    expect(
+      await screen.findByText(
+        TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Profile].insightsEmptyTitle,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        TELEMETRY_AI_LANE_COPY[TelemetryAiLane.Profile].insightsOffEmptyTitle,
+      ),
+    ).not.toBeInTheDocument();
+  });
+
   test("the switch's state changes the empty state's words only: the list is not read again for it", async () => {
-    isLaneOn = false;
+    isInsightsOn = false;
 
     await renderPage();
 
@@ -341,14 +389,16 @@ describe("Profiler → AI → Insights", () => {
   test("a row says its finding in up to two lines, and not its kind: every row here is slow code", async () => {
     await renderPage();
 
-    const title: HTMLElement = await screen.findByText(
+    const titleLink: HTMLElement = await screen.findByText(
       "OrderParser.parse takes 18% of the CPU time in checkout",
     );
+    const titleParagraph: HTMLElement = titleLink.closest("p") as HTMLElement;
 
-    expect(title.className).toContain("line-clamp-2");
-    expect(title.className).not.toContain("truncate");
+    expect(titleParagraph).not.toBeNull();
+    expect(titleParagraph.className).toContain("line-clamp-2");
+    expect(titleParagraph.className).not.toContain("truncate");
 
-    const row: HTMLElement = title.closest("a") as HTMLElement;
+    const row: HTMLElement = titleLink.closest("li") as HTMLElement;
 
     expect(row).toHaveTextContent("checkout");
     expect(row).not.toHaveTextContent("Slow Code");

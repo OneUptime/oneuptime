@@ -6,7 +6,6 @@ import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import UserUtil from "Common/UI/Utils/User";
 import URL from "Common/Types/API/URL";
-import EmailLog from "Common/Models/DatabaseModels/EmailLog";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 
 /*
@@ -23,12 +22,19 @@ import TeamMember from "Common/Models/DatabaseModels/TeamMember";
  * is true, or null while it is read: the page says what it always said),
  * but for one email that did not go: a pending person whose latest
  * invitation email the mail service refused says Email Not Sent, not
- * Invitation Sent (#9511, Components/User/PendingInvitationPill).
+ * Invitation Sent (#9511, Components/User/PendingInvitationPill) - or Email
+ * Bounced, when their own mail server refused it (#13093).
  */
 
 // The Admin Dashboard's Settings > Emails and Settings > Probes, under ADMIN_DASHBOARD_URL.
 export const ADMIN_EMAIL_SETTINGS_ROUTE: string = "/settings/smtp";
 export const ADMIN_GLOBAL_PROBES_ROUTE: string = "/settings/probes";
+// Its Settings > Call and SMS and Settings > Push Notifications (#12938).
+export const ADMIN_CALL_AND_SMS_SETTINGS_ROUTE: string =
+  "/settings/call-and-sms";
+export const ADMIN_PUSH_SETTINGS_ROUTE: string = "/settings/push-notifications";
+// Its OneUptime Health (#12790).
+export const ADMIN_HEALTH_ROUTE: string = "/health";
 
 export const getAdminEmailSettingsUrl: () => URL = (): URL => {
   return URL.fromString(ADMIN_DASHBOARD_URL.toString()).addRoute(
@@ -70,6 +76,8 @@ export const SERVER_EMAIL_COPY: {
   emailNotSentForAdmin: string;
   emailNotSentAskAdmin: string;
   emailNotSentCheckAddress: string;
+  emailBouncedPill: string;
+  emailBounced: string;
 } = {
   createMonitorDescription: translationKey(
     "Pick what to monitor and give it a name. When something goes wrong, OneUptime opens an incident or alert. This server cannot send email yet, so nobody is emailed: ask your server's admin to set up email.",
@@ -120,11 +128,18 @@ export const SERVER_EMAIL_COPY: {
   ),
   /*
    * Anybody else, on OneUptime Cloud, which has no server's admin to ask:
-   * its email works, so the address is what to look at first.
+   * its email works, so the address is what to look at first. And every
+   * reader, master admins too, of an invitation email that bounced
+   * (#13093): email works there as well.
    */
-  emailNotSentCheckAddress: translationKey(
-    "Check their email address, then use Resend Invitation.",
-  ),
+  emailNotSentCheckAddress: INVITATION_EMAIL_NOT_SENT_COPY.checkAddress,
+  /*
+   * A pending person's pill, in place of Email Not Sent, when the mail
+   * service took their latest invitation email and their own mail server
+   * then refused it for good (#13093), as the Email Logs' Bounced says it.
+   */
+  emailBouncedPill: INVITATION_EMAIL_NOT_SENT_COPY.bouncedPill,
+  emailBounced: INVITATION_EMAIL_NOT_SENT_COPY.bounced,
 };
 
 export interface ServerEmail {
@@ -165,20 +180,10 @@ export const canGetInvitationLinks: (serverEmail: ServerEmail) => boolean = (
 
 /*
  * Whether a list asks which of its pending people's latest invitation
- * email was not sent (#9511, useInvitationEmailsNotSent): for a reader who
- * may read the project's Email Logs, where the failure and its reason are
- * kept - the server reads them with the reader's own permissions whatever a
- * page asks - on a server not known to be unable to send email, where
- * every pending person says Invited already.
+ * emails were not sent is canReadInvitationEmailsNotSent, in
+ * Utils/InvitationEmailsNotSent: it reads the Email Log model, which every
+ * page's frame, loading this file, would otherwise load before it draws.
  */
-export const canReadInvitationEmailsNotSent: (
-  serverEmail: ServerEmail,
-) => boolean = (serverEmail: ServerEmail): boolean => {
-  return (
-    !cannotSendEmail(serverEmail) &&
-    PermissionGate.check(new EmailLog(), ModelAction.Read).isAllowed
-  );
-};
 
 /*
  * Whether a pending row whose latest invitation email was not sent offers

@@ -24,11 +24,12 @@ flowchart TB
 | `table` | En tabel med op til seks kolonner; én post som én række pr. felt | At læse i en terminal |
 | `json` | Svaret, som OneUptime sendte det, indrykket med to mellemrum | Scripts, `jq` og filer |
 | `wide` | En tabel med en kolonne til hvert felt | At sammenligne mange felter på et øjeblik |
+| `yaml` | Svaret som YAML | Konfigurationsfiler og læsbar automatisering |
 
 `-o` og `--json` virker på hver kommando, hvor som helst på kommandolinjen. En kommando, der udskriver poster, vælger sit format, som diagrammet viser. En kommando, hvis svar er en sætning, for eksempel `delete` eller `acknowledge`, udskriver sætningen, både i en terminal og i en pipe, medmindre `-o json` eller `--json` beder om JSON. Enhver anden værdi af `-o` afvises, før der sendes en anmodning:
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## Tabel
@@ -148,6 +149,7 @@ Poster og antal går til standard-output, og fejl og advarsler til standard-fejl
 | En `list`, der ikke finder noget | `No results found.` | `[]` |
 | En `get` eller en `create` | En række pr. felt | Posten |
 | En `count` | Tallet | Tallet |
+| En `count-by-group` | En række pr. gruppe med dens antal | `groups` og `hasMore` |
 | En `update` | En tom linje | `{}` |
 | En `delete` | `Monitor <id> deleted successfully.` | Postens `_id` og `"deleted": true` |
 | En `acknowledge`, `resolve`, `start` eller `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | Postens `_id`, `action`, om den blev ændret (`changed`), og dens `state` |

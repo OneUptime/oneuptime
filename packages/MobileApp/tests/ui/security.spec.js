@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const path = require("node:path");
 const fs = require("node:fs");
-const { installFixtures, projects, caseIds } = require("./fixtures");
+const { installFixtures, projects, caseIds, INBOX_TAB_NAME } = require("./fixtures");
 
 /*
  * Security cases in the web rendering of the app, on each phone size and a
@@ -70,7 +70,7 @@ test("somebody who cannot see security cases keeps the Inbox and Home they had",
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
   await expect(page.getByTestId("home-row-security-cases")).toHaveCount(0);
 
-  await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
   await expect(page.getByTestId("inbox-category-incidents")).toBeVisible();
   await expect(page.getByTestId("inbox-category-security")).toHaveCount(0);
   // The one question asked, and nothing read past it.

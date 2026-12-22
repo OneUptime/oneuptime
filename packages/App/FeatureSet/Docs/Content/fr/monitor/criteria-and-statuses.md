@@ -184,7 +184,12 @@ Il établit la chaîne comme le fait un vrai incident ou une vraie alerte : avec
 | **Règles d'astreinte** | Les règles d'astreinte qui lui correspondent. Pour une règle qui porte sur le propriétaire d'une alerte, la ligne dit quel propriétaire la fait correspondre. |
 | **Politique d'astreinte** | Chaque politique que ces règles déclenchent : qui sa première règle d'escalade atteint en ce moment et par quel moyen, et qui elle n'atteint pas, et pourquoi. |
 | **Pages de statut** | Les pages de statut qui l'affichent, chacune avec le groupe de moniteurs par lequel elle affiche le moniteur. |
+| **Canaux de messagerie** | Les règles de notification Slack, Microsoft Teams, Mattermost et Matrix correspondantes qui publient lors des changements de statut, incidents ou alertes. |
+| **Règle de regroupement** | La règle de regroupement d'alertes ou d'incidents qui le regroupe en un épisode, et qui cet épisode alerte : les règles d'astreinte d'épisode qui lui correspondent, les règles d'étiquettes d'épisode dont les étiquettes les font correspondre, et chaque politique par laquelle il alerte, avec les personnes qu'elle atteint en ce moment. Une règle qui n'ouvre l'épisode qu'une fois plusieurs incidents ou alertes correspondants en cours dit combien. |
 | **Règle d'incident** | Pour une alerte : la règle d'incident des alertes qui en déclare un incident, aussitôt ou une fois que l'alerte est restée ouverte, et cet incident, décrit comme tout incident. |
+| **Flux de travail** | Les flux de travail activés déclenchés lorsque ce moniteur met à jour son statut ou ouvre un incident ou une alerte publique. |
+| **Dépendances** | Les moniteurs en amont dont dépend ce moniteur, en indiquant quand l'un supprime actuellement les alertes. |
+| **Maintenance** | Les fenêtres de maintenance planifiée en cours ou à venir qui couvrent ce moniteur. |
 
 ### Ce qui empêche de prévenir
 
@@ -195,12 +200,14 @@ Il établit la chaîne comme le fait un vrai incident ou une vraie alerte : avec
 | Le moniteur ouvre des alertes, et seuls les incidents ont des règles d'astreinte. | **Configurer les alertes d'astreinte** |
 | Une politique d'astreinte n'a aucune règle d'escalade. | **Ouvrir la politique d'astreinte** |
 | Une politique d'astreinte n'atteint personne en ce moment. | **Ouvrir la politique d'astreinte** |
-| Une personne qu'une politique alerte est injoignable : elle s'est désinscrite, n'a aucune méthode vérifiée, ou n'a aucune règle pour la gravité dans un projet sans solution de repli. | **Ouvrir la disponibilité** |
+| Une politique d'astreinte n'atteint personne en ce moment à un niveau d'escalade ultérieur. | **Ouvrir la politique d'astreinte** |
+| Une politique d'astreinte a la répétition activée avec 0 répétition, elle s'arrête donc après un passage. | **Ouvrir la politique d'astreinte** |
+| Une personne qu'une politique alerte est injoignable : elle s'est désinscrite, n'a aucune méthode vérifiée, n'est alertée que là où ses dernières alertes n'ont pas été livrées, ou n'a aucune règle pour la gravité dans un projet sans solution de repli. | **Ouvrir la disponibilité** |
 | Les SMS, les appels, WhatsApp ou Telegram sont désactivés dans le projet. | **Ouvrir les canaux de notification** |
 | Le projet n'a plus de solde pour les SMS et les appels (OneUptime Cloud). | **Ouvrir la facturation** |
 | Le serveur ne peut pas encore envoyer d'e-mails ni de SMS, ni passer d'appels. | **Ouvrir le tableau de bord admin**, pour les administrateurs du serveur |
 
-Une alerte qu'une règle d'incident des alertes transforme en un incident qui alerte quelqu'un n'est pas une rupture : ce sont les politiques de l'incident qui sont vérifiées.
+Une alerte qu'une règle d'incident des alertes transforme en un incident qui alerte quelqu'un n'est pas une rupture : ce sont les politiques de l'incident qui sont vérifiées. Il en va de même d'un incident ou d'une alerte pour lequel seul l'épisode qu'ouvre sa règle de regroupement alerte quelqu'un : ce sont les politiques de l'épisode qui sont vérifiées.
 
 Les propriétaires qui ne reçoivent pas d'e-mail sont listés après les ruptures, chacun avec la raison et l'endroit où il est désigné : une personne qui n'est pas membre du projet, une équipe sans aucun membre du projet (**Ouvrir l'équipe**), ou une équipe d'un autre projet, désignée dans les critères (**Ouvrir les critères**), sur l'équipement réseau que surveille le moniteur (**Ouvrir l'équipement réseau**) ou par une règle de propriétaire (**Ouvrir les règles de propriétaire**). L'e-mail part quand même, aux propriétaires qu'il atteint ou aux Propriétaires du projet : ce ne sont donc pas des ruptures. La santé de la configuration les liste aussi, comme points à corriger.
 

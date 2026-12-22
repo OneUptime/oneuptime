@@ -21,6 +21,8 @@ import {
   getFeedClock,
 } from "Common/UI/Components/Feed/FeedTime";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -430,6 +432,15 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
     translator: translator,
   });
 
+  const isSwitchDisabled: boolean = isLoading || isSaving || !gate.isAllowed;
+  const hasLockedReason: boolean = Boolean(
+    !isLoading && !gate.isAllowed && gate.disabledReason,
+  );
+  const logsSwitchId: string = `${SECURITY_LOGS_SOURCE_CARD_ID}-switch`;
+  const logsLabelId: string = `${SECURITY_LOGS_SOURCE_CARD_ID}-label`;
+  const logsDescriptionId: string = `${SECURITY_LOGS_SOURCE_CARD_ID}-description`;
+  const logsDisabledReasonId: string = `${SECURITY_LOGS_SOURCE_CARD_ID}-disabled-reason`;
+
   return (
     <Card
       title="Your logs"
@@ -440,31 +451,137 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
         data-testid={SECURITY_LOGS_SOURCE_CARD_ID}
         className="space-y-5"
       >
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-          <Toggle
-            title="Find security events in your logs"
-            description="Every minute, OneUptime reads this project's new logs and turns the lines it recognizes into security events. Your logs stay as they are."
-            value={isSwitchOn}
-            disabled={isLoading || isSaving || !gate.isAllowed}
-            tooltip={gate.isAllowed ? undefined : gate.disabledReason}
-            // The permission check words its reason in the reader's language.
-            isTooltipTranslated={true}
-            dataTestId="security-logs-source-toggle"
-            onChange={(value: boolean) => {
-              void flip(value);
-            }}
-          />
-          <p
-            role="status"
-            className="text-xs text-gray-500 sm:pt-1"
-            data-testid="security-logs-source-saving"
-          >
-            {isSaving
-              ? translator.translateText("Saving…")
-              : isSaved
-                ? translator.translateText("Saved")
-                : ""}
-          </p>
+        <div className="rounded-lg border border-gray-200 bg-white">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3.5 gap-y-2 px-4 py-4 sm:gap-y-1.5">
+            <div
+              aria-hidden="true"
+              className={
+                isSwitchOn
+                  ? "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-200 sm:row-span-2"
+                  : "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-50 text-gray-500 ring-1 ring-inset ring-gray-200 sm:row-span-2"
+              }
+            >
+              <Icon icon={IconProp.Logs} className="h-4 w-4" />
+            </div>
+
+            <div className="min-w-0 self-center sm:self-start">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <label
+                  id={logsLabelId}
+                  htmlFor={logsSwitchId}
+                  className={
+                    isSwitchDisabled
+                      ? "text-sm font-semibold text-gray-900"
+                      : "cursor-pointer text-sm font-semibold text-gray-900"
+                  }
+                >
+                  {translator.translateText(
+                    "Find security events in your logs",
+                  )}
+                </label>
+                {!isLoading ? (
+                  <Pill
+                    text={
+                      isOn && source?.lastError
+                        ? "Failed"
+                        : isOn
+                          ? "Watching"
+                          : "Off"
+                    }
+                    tone={
+                      isOn && source?.lastError
+                        ? PillTone.Danger
+                        : isOn
+                          ? PillTone.Success
+                          : PillTone.Paused
+                    }
+                    dataTestId="security-logs-source-pill"
+                  />
+                ) : (
+                  <></>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-0.5 flex shrink-0 flex-col-reverse items-end gap-1 sm:row-span-2 sm:flex-row sm:items-center sm:gap-2.5">
+              <p
+                role="status"
+                className={
+                  isSaved && !isSaving
+                    ? "inline-flex items-center gap-1 text-xs font-medium text-emerald-700"
+                    : "text-xs text-gray-500"
+                }
+                data-testid="security-logs-source-saving"
+              >
+                {isSaving ? (
+                  translator.translateText("Saving…")
+                ) : isSaved ? (
+                  <>
+                    <Icon
+                      icon={IconProp.Check}
+                      className="h-3.5 w-3.5 shrink-0"
+                    />
+                    <span>{translator.translateText("Saved")}</span>
+                  </>
+                ) : (
+                  ""
+                )}
+              </p>
+              <Toggle
+                id={logsSwitchId}
+                ariaLabelledby={logsLabelId}
+                ariaDescribedby={
+                  hasLockedReason
+                    ? `${logsDescriptionId} ${logsDisabledReasonId}`
+                    : logsDescriptionId
+                }
+                value={isSwitchOn}
+                disabled={isSwitchDisabled}
+                dataTestId="security-logs-source-toggle"
+                onChange={(value: boolean) => {
+                  void flip(value);
+                }}
+              />
+            </div>
+
+            <div className="col-span-3 min-w-0 space-y-1.5 sm:col-span-1 sm:col-start-2">
+              <p
+                id={logsDescriptionId}
+                className="text-sm leading-5 text-gray-600"
+              >
+                {translator.translateText(
+                  "Every minute, OneUptime reads this project's new logs and turns the lines it recognizes into security events. Your logs stay as they are.",
+                )}
+              </p>
+
+              {hasLockedReason ? (
+                <div
+                  id={logsDisabledReasonId}
+                  data-testid="security-logs-source-disabled-reason"
+                  className="flex items-start gap-1.5 text-xs leading-5 text-gray-500"
+                >
+                  <Icon
+                    icon={IconProp.Lock}
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  />
+                  <span className="min-w-0">{gate.disabledReason}</span>
+                </div>
+              ) : (
+                <></>
+              )}
+
+              {statusLines.length > 0 ? (
+                <p
+                  className="text-xs leading-5 text-gray-500"
+                  data-testid="security-logs-source-status"
+                >
+                  {statusLines.join(" ")}
+                </p>
+              ) : (
+                <></>
+              )}
+            </div>
+          </div>
         </div>
 
         {error ? (
@@ -473,17 +590,6 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
             data-testid="security-logs-source-error"
           >
             <ErrorInSentence message={error} showWhereToLook={true} />
-          </p>
-        ) : (
-          <></>
-        )}
-
-        {statusLines.length > 0 ? (
-          <p
-            className="text-sm text-gray-600"
-            data-testid="security-logs-source-status"
-          >
-            {statusLines.join(" ")}
           </p>
         ) : (
           <></>

@@ -249,6 +249,7 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   pagingAgain: string;
   testPageSentToFirstLevel: string;
   levelSkippedByEscalation: string;
+  levelNotDelivered: string;
   skippedAsEscalated: string;
   directPageNobodyToPage: string;
   pageSent: string;
@@ -284,6 +285,10 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
   ),
   levelSkippedByEscalation: translationKey(
     "Skipped: the page was escalated past this level.",
+  ),
+  // A level none of whose pages was delivered (#12945).
+  levelNotDelivered: translationKey(
+    "No page at this level was delivered, so the policy moved on at once.",
   ),
   skippedAsEscalated: translationKey(
     "Skipped because they escalated this page.",
@@ -482,13 +487,18 @@ export const LOG_MERGED_PAGE_SENTENCES: Readonly<{
   ),
 };
 
-// A provider's delivery report, by the status it says (SmsStatus, WhatsAppStatus).
+/*
+ * A provider's delivery report, by the status it says (SmsStatus,
+ * WhatsAppStatus) - and an email's bounce, which the server's own mail
+ * service reported (MailStatus.Bounced, #13086).
+ */
 export const LOG_PROVIDER_STATUS_SENTENCES: Readonly<Record<string, string>> = {
   Delivered: translationKey("The provider delivered it."),
   Undelivered: translationKey("The provider could not deliver it."),
   Failed: translationKey("The provider could not send it."),
   Sent: translationKey("The provider sent it."),
   Read: translationKey("The person read it."),
+  Bounced: translationKey("The recipient's mail server refused it."),
 };
 
 // A person's page that stopped because its record was acknowledged.
@@ -823,6 +833,7 @@ const WHOLE_LINE_SENTENCES: Readonly<
   [OnCallLogLineCode.DirectPageTimedOut]: "directPageTimedOut",
   [OnCallLogLineCode.DirectPageNeverStarted]: "directPageNeverStarted",
   [OnCallLogLineCode.LevelSkippedByEscalation]: "levelSkippedByEscalation",
+  [OnCallLogLineCode.LevelNotDelivered]: "levelNotDelivered",
   [OnCallLogLineCode.SkippedAsEscalated]: "skippedAsEscalated",
   [OnCallLogLineCode.DirectPageNobodyToPage]: "directPageNobodyToPage",
   [OnCallLogLineCode.PageSent]: "pageSent",

@@ -59,14 +59,25 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
 });
 
 jest.mock("../../../UI/Components/Pill/Pill", () => {
+  const { getPillToneColor } = jest.requireActual(
+    "../../../UI/Components/Pill/PillTone",
+  ) as {
+    getPillToneColor: (tone: string | undefined) => { toString: () => string };
+  };
+
   return {
     __esModule: true,
     default: (props: {
       text: string;
-      color: { toString: () => string };
+      color?: { toString: () => string } | undefined;
+      tone?: string | undefined;
     }): ReactElement => {
+      const resolvedColor: string = props.color
+        ? props.color.toString()
+        : getPillToneColor(props.tone).toString();
+
       return (
-        <span data-testid="pill" data-color={props.color.toString()}>
+        <span data-testid="pill" data-color={resolvedColor}>
           {props.text}
         </span>
       );
@@ -328,6 +339,6 @@ describe("User Settings > Notification Logs > Timeline", () => {
     ).toBe("Acknowledged");
     expect(
       statusPill(table(), notification(UserNotificationStatus.Error)),
-    ).toEqual({ text: "Error", color: Yellow.toString() });
+    ).toEqual({ text: "Error", color: Red.toString() });
   });
 });

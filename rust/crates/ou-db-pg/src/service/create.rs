@@ -1,0 +1,836 @@
+//! Record creation pipeline, create permission checks, and private-parent guards.
+
+use super::*;
+use crate::creator_owner::is_owned_by_creator_first;
+use crate::file_references;
+use crate::heap_future::boxed;
+use crate::hooks::{CreateBy, FailedStatement, HookContext, ModelHooks, OnCreate, UpdateBy};
+use crate::metadata::{
+    find_column, is_server_owned_on_create, list_order_spec, operational_wildcard_for,
+};
+use crate::project_references::{self, refusal_message};
+use crate::props::{DatabaseRequestType, DbError, InteractionProps};
+use crate::query::{compile_insert, extract_uuid, ScopedQueryBranch};
+use crate::rbac::{effective_column_permissions, RbacEngine};
+use crate::record_privacy::{narrows_writes, private_parent_write_reason, PrivateRecordColumn};
+use crate::relation_id;
+use crate::unique_constraints::is_numbers_taken_name;
+use chrono::Utc;
+use ou_schema_ir::PgTableDescriptor;
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+impl PgService {
+    /// Creates a new record through the complete OneUptime write pipeline:
+    /// client `_id` guard -> `CreatePermission` -> `on_before_create` -> ID gen (v7/v4) ->
+    /// `Slugify` -> `UserAttribution` -> encrypt/hash -> `INSERT` -> `on_create_success` ->
+    /// Audit / Workflow (fail-closed privacy guard) / Realtime emitters.
+    pub async fn create(
+        &self,
+        table: &'static PgTableDescriptor,
+        raw_data: PgRow,
+        props: &InteractionProps,
+        initial_fields_left_out: Vec<String>,
+    ) -> Result<CreateResult, DbError> {
+        let mut create_by = CreateBy::new(raw_data, props.clone());
+        create_by.fields_left_out = initial_fields_left_out;
+        boxed(|| self.create_with(table, create_by)).await
+    }
+
+    /// Node's `create`: `create`, as a `CreateBy` asks it, with the table's hooks run where
+    /// `DatabaseService` runs them (see `ModelHooks`).
+    pub async fn create_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        create_by: CreateBy,
+    ) -> Result<CreateResult, DbError> {
+        let hooks = self.hooks_for(table.table_name);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let mut handed_back = None;
+        let mut statement = FailedStatement::AROUND_WRITE;
+        // Boxed: a hook's own writes run inside this one, and an unboxed pipeline would be
+        // held whole in the future of every write that nests it, so a chain of hooks outgrew
+        // a 2 MiB thread's stack in an unoptimized build (#15108). Built in a frame of its own
+        // (`heap_future::boxed`), so not even the caller's frame holds it while it is boxed.
+        let result =
+            boxed(|| self.create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement))
+                .await;
+        if let (Err(error), Some(hooks)) = (&result, hooks) {
+            hooks
+                .on_create_error(ctx, error, handed_back.as_mut(), statement)
+                .await;
+        }
+        result
+    }
+
+    /// The rest of a create, from its `INSERT` on, for a row OneUptime wrote itself in a
+    /// transaction of its own: the grouping engine writes the episode it opens and the records it
+    /// puts in one under one lock, as Node's create of each would have. The audit log hears of
+    /// the row, the table's `on_create_success` hooks run with `create_by`, the workflows that
+    /// start on a create of the table start, and open pages hear of it - as of a create through
+    /// [`Self::create_with`]. `on_before_create` does not run: the row holds what it would have
+    /// written. Reads the row as it is now, and hands back what the hooks made of it; `Ok(None)`
+    /// when the row is gone.
+    pub async fn announce_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        record_id: Uuid,
+        create_by: CreateBy,
+    ) -> Result<Option<PgRow>, DbError> {
+        let mut read_as = InteractionProps::root();
+        read_as.ignore_hooks = true;
+        let Some(persisted) =
+            boxed(|| self.find_one_by_id(table, record_id, None, &read_as)).await?
+        else {
+            return Ok(None);
+        };
+        let hooks = self
+            .hooks_for(table.table_name)
+            .filter(|_| !create_by.props.ignore_hooks);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let props = create_by.props.clone();
+        let mut on_create = OnCreate::new(create_by);
+        let record_id_text = record_id.to_string();
+        let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id_text);
+        let tenant_id = Self::event_tenant_id(table, &persisted, &props);
+        boxed(|| {
+            self.after_create_media_and_usage(table, record_id, &persisted, tenant_id.as_deref())
+        })
+        .await;
+        boxed(|| {
+            self.emit_audit(
+                table,
+                DatabaseRequestType::Create,
+                &record_id_text,
+                tenant_id.clone(),
+                &props,
+            )
+        })
+        .await;
+        let mut announced = persisted;
+        if let Some(hooks) = hooks {
+            match hooks
+                .on_create_success(ctx, &mut on_create, announced)
+                .await
+            {
+                Ok(record) => announced = record,
+                Err(error) => {
+                    boxed(|| {
+                        self.emit_realtime(
+                            table,
+                            DatabaseRequestType::Create,
+                            &record_id_text,
+                            tenant_id,
+                        )
+                    })
+                    .await;
+                    return Err(error);
+                }
+            }
+        }
+        boxed(|| {
+            self.emit_workflow_with_meta(
+                table,
+                (DatabaseRequestType::Create, table.workflow_create),
+                &record_id_text,
+                tenant_id.clone(),
+                &announced,
+                WorkflowUpdateMeta::default(),
+            )
+        })
+        .await;
+        drop(_creating_guard);
+        boxed(|| {
+            self.emit_realtime(
+                table,
+                DatabaseRequestType::Create,
+                &record_id_text,
+                tenant_id,
+            )
+        })
+        .await;
+        Ok(Some(announced))
+    }
+
+    async fn create_pipeline(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        create_by: CreateBy,
+        handed_back: &mut Option<OnCreate>,
+        statement: &mut FailedStatement,
+    ) -> Result<CreateResult, DbError> {
+        let table = ctx.table;
+        let CreateBy {
+            data: mut raw_data,
+            misc_data_props,
+            props,
+            mut fields_left_out,
+            server_set_columns,
+            caller_holds_follow_up,
+        } = create_by;
+        enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
+        fill_id_columns_from_relations(
+            table,
+            &mut raw_data,
+            &props,
+            DatabaseRequestType::Create,
+            &mut fields_left_out,
+        );
+
+        // Reject client-supplied `_id` for non-root / non-master-admin callers
+        if !props.is_root && !props.is_master_admin {
+            if let Some(supplied_id) = raw_data.get("_id") {
+                if !supplied_id.is_null() {
+                    return Err(DbError::BadData(
+                        "Client-supplied '_id' is not allowed on create.".to_string(),
+                    ));
+                }
+            }
+        }
+
+        let rbac_res =
+            self.config
+                .rbac
+                .check_create_permission(table, &raw_data, &props, fields_left_out)?;
+        let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
+        let hooks = hooks.filter(|_| !props.ignore_hooks);
+        let mut data = rbac_res.data;
+        // Node's ServerSetColumns: what OneUptime writes on the caller's create, once the
+        // caller's own columns are checked - a column of the table only.
+        for (column, value) in server_set_columns {
+            if find_column(table, &column).is_some() {
+                data.insert(column, value);
+            }
+        }
+        let mut create_by = CreateBy {
+            data,
+            misc_data_props,
+            props,
+            fields_left_out: rbac_res.fields_left_out,
+            server_set_columns: PgRow::new(),
+            caller_holds_follow_up,
+        };
+        normalize_bytea_base64_for_hooks(table, &mut create_by.data);
+        // What the create asks for may stand already (Node's `create` overrides).
+        if let Some(hooks) = hooks {
+            if let Some(record) = hooks.standing_record(ctx, &create_by).await? {
+                return Ok(CreateResult {
+                    record,
+                    fields_left_out: create_by.fields_left_out,
+                });
+            }
+        }
+        let checked = hooks.map(|_| create_by.data.clone());
+        // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
+        // private record only through its owners, and under a parent its creator may read.
+        let parent =
+            boxed(|| self.check_created_under_private_parent(table, &create_by, None)).await?;
+        let parents =
+            boxed(|| self.check_create_parents(table, &create_by.data, &create_by.props, None))
+                .await?;
+        // Node's checkNamedLists: the records it names are ones its creator may read.
+        let named = boxed(|| self.check_records_named_by_create(table, &create_by, None)).await?;
+        // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
+        // before its own: the records the create names are its project's.
+        if !create_by.props.ignore_hooks {
+            boxed(|| project_references::check_create(ctx, hooks, &mut create_by)).await?;
+        }
+        let on_create = match hooks.zip(checked) {
+            Some((hooks, checked)) => {
+                let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
+                refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
+                self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
+                // And after them, when they named another parent, or other records.
+                boxed(|| {
+                    self.check_created_under_private_parent(table, &on_create.create_by, parent)
+                })
+                .await?;
+                boxed(|| {
+                    self.check_records_named_by_create(table, &on_create.create_by, Some(&named))
+                })
+                .await?;
+                on_create
+            }
+            None => {
+                refuse_server_only_columns_sent(table, &server_only_sent, &create_by)?;
+                handed_back.insert(OnCreate::new(create_by))
+            }
+        };
+        // Under the parent the hooks left it with, or under none. See the helper.
+        boxed(|| {
+            self.check_create_parents(
+                table,
+                &on_create.create_by.data,
+                &on_create.create_by.props,
+                Some(&parents),
+            )
+        })
+        .await?;
+        // Node's checkNamedPrivateRecords and checkCreateScope, on the record as it will be
+        // saved.
+        boxed(|| {
+            self.check_named_private_records(
+                table,
+                &on_create.create_by.data,
+                &on_create.create_by.props,
+            )
+        })
+        .await?;
+        boxed(|| {
+            self.check_create_scope_of(
+                table,
+                &on_create.create_by.data,
+                &on_create.create_by.props,
+                None,
+            )
+        })
+        .await?;
+        // Node's assertFileReferencesOwnedOnCreate: the files it names are its owner's.
+        file_references::check_create(self, table, &on_create.create_by.data).await?;
+        let data = &mut on_create.create_by.data;
+
+        // Node's ListOrderMaintainer.planCreate: append @ListOrderColumn records (both
+        // drag-ordered and numbered lists) to the end of their scope when neither the
+        // caller nor a hook set the order column (#14404 & #14405).
+        boxed(|| self.plan_create_list_order(table, data)).await?;
+        let record_id = stamp_create_defaults(table, data);
+
+        if let Some(hooks) = hooks {
+            hooks
+                .on_before_create_unique_check(ctx, &mut on_create.create_by)
+                .await?;
+            hooks.on_create_permitted(ctx, on_create).await?;
+        }
+
+        // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
+        // (#14405 Finding 1). A name OneUptime picked for the person is numbered first, when
+        // it is taken (`RequiredUniqueNames`, `numbersTakenName`).
+        if !on_create.create_by.props.ignore_hooks {
+            if is_numbers_taken_name(&on_create.create_by.misc_data_props) {
+                let props = on_create.create_by.props.clone();
+                let data = &mut on_create.create_by.data;
+                boxed(|| self.number_taken_name(table, data, &props, None)).await?;
+            }
+            boxed(|| {
+                self.check_unique_constraints_for_row(
+                    table,
+                    &on_create.create_by.data,
+                    &on_create.create_by.props,
+                    None,
+                    None,
+                )
+            })
+            .await?;
+        }
+
+        // UserAttribution, stamped once the record's checks have passed
+        let props = on_create.create_by.props.clone();
+        // Node's `isOwnedByCreatorFirst`: a create the caller's permission let through only as one
+        // they will own, of a kind with owner rows of its own, makes them its owner before
+        // anything else happens to it, or is undone (`creator_owner`).
+        let is_owned_by_creator_first = is_owned_by_creator_first(table, &props);
+        self.stamp_attribution(table, &mut on_create.create_by.data, &props, true);
+        let _ = self.stamp_switch_attribution(table, &mut on_create.create_by.data, &props);
+
+        // Extract M2M relation arrays before scalar INSERT, and encrypt & hash sensitive
+        // columns prior to storage
+        let mut stored_row = on_create.create_by.data.clone();
+        let m2m_writes = extract_m2m_writes(table, &mut stored_row)?;
+        self.protect_write_columns(table, &mut stored_row, false)?;
+        normalize_bytea_for_wire(table, &mut stored_row);
+        if self.executor.enforces_required_fields() {
+            check_required_fields(table, &mut stored_row, &props)?;
+        }
+
+        let compiled = compile_insert(table, &stored_row)?;
+        // Marked for the read replica's routing as it starts, and once it is done, in the
+        // caller's project and the record's (Node's `markWriteForReadReplica`).
+        let record_tenants: Vec<String> = Self::tenant_of_row(table, &stored_row)
+            .into_iter()
+            .collect();
+        self.config
+            .replica_router
+            .mark_write(&props, table.table_name, &record_tenants)
+            .await;
+        *statement = FailedStatement::write(true);
+        let inserted = self
+            .executor
+            .insert(&InsertExecRequest {
+                table,
+                compiled,
+                row: stored_row,
+                m2m_writes,
+            })
+            .await;
+        let persisted = match (inserted, hooks) {
+            // Another create made the record first: the create answers with that one.
+            (
+                Err(taken @ (DbError::NameTaken { .. } | DbError::ValueTaken { .. })),
+                Some(hooks),
+            ) => {
+                let standing = hooks.standing_record(ctx, &on_create.create_by).await?;
+                let Some(record) = standing else {
+                    return Err(taken);
+                };
+                return Ok(CreateResult {
+                    record,
+                    fields_left_out: std::mem::take(&mut on_create.create_by.fields_left_out),
+                });
+            }
+            (inserted, _) => inserted?,
+        };
+        *statement = FailedStatement::AROUND_WRITE;
+        self.config
+            .replica_router
+            .mark_write(&props, table.table_name, &record_tenants)
+            .await;
+
+        self.after_create_insert(
+            ctx,
+            hooks,
+            on_create,
+            persisted,
+            record_id,
+            is_owned_by_creator_first,
+            &props,
+        )
+        .await
+    }
+
+    async fn plan_create_list_order(
+        &self,
+        table: &'static PgTableDescriptor,
+        data: &mut PgRow,
+    ) -> Result<(), DbError> {
+        let Some(spec) = list_order_spec(table.table_name) else {
+            return Ok(());
+        };
+        if find_column(table, spec.column).is_none()
+            || !data.get(spec.column).is_none_or(Value::is_null)
+        {
+            return Ok(());
+        }
+        let mut scope_query = Map::new();
+        for scope_col in spec.scope_columns {
+            match data.get(*scope_col).and_then(relation_id::read) {
+                Some(val) => {
+                    scope_query.insert((*scope_col).to_string(), Value::String(val));
+                }
+                None => return Ok(()),
+            }
+        }
+        let mut sib_select = Map::new();
+        sib_select.insert("_id".to_string(), Value::Bool(true));
+        sib_select.insert(spec.column.to_string(), Value::Bool(true));
+        if find_column(table, "createdAt").is_some() {
+            sib_select.insert("createdAt".to_string(), Value::Bool(true));
+        }
+        let mut root = InteractionProps::root();
+        root.ignore_hooks = true;
+        let found = boxed(|| {
+            self.find_by(
+                table,
+                scope_query,
+                Some(&sib_select),
+                None,
+                0,
+                10_000,
+                &root,
+                false,
+            )
+        })
+        .await?;
+        let siblings: Vec<crate::list_order::ListOrderItem> = found
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let id = row.get("_id").and_then(relation_id::read)?;
+                let value = row.get(spec.column).and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_i64().map(|i| i as f64))
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                });
+                let created_at = row
+                    .get("createdAt")
+                    .and_then(Value::as_str)
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.timestamp_millis());
+                Some(crate::list_order::ListOrderItem {
+                    id,
+                    value,
+                    created_at,
+                })
+            })
+            .collect();
+        let order_value = if spec.is_numbered_list {
+            let max_num = siblings
+                .iter()
+                .filter_map(|s| s.value)
+                .fold(0.0_f64, f64::max)
+                .floor() as i64;
+            json!(max_num + 1)
+        } else {
+            let sort_order = crate::list_order::SortOrder::from_descending(spec.descending);
+            let next_val = crate::list_order::append_value(&siblings, sort_order);
+            if next_val.fract() == 0.0 {
+                json!(next_val as i64)
+            } else {
+                json!(next_val)
+            }
+        };
+        data.insert(spec.column.to_string(), order_value);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn after_create_insert(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        on_create: &mut OnCreate,
+        mut persisted: PgRow,
+        record_id_uuid: Uuid,
+        is_owned_by_creator_first: bool,
+        props: &InteractionProps,
+    ) -> Result<CreateResult, DbError> {
+        let table = ctx.table;
+        // Decrypt for caller & hooks
+        self.decrypt_row(table, &mut persisted);
+
+        // Node: in the audit log at once, as inserted; then `onCreateSuccess`; then the
+        // workflows; open pages hear of the record last, and even when `onCreateSuccess`
+        // fails, as the record is kept.
+        let record_id = record_id_uuid.to_string();
+        // Hold `RecordsBeingCreated` until after `on-create` workflow emission so updates
+        // performed inside `on_create_success` mark `is_part_of_create = true` (#14146).
+        let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id);
+        // Its creator's own, before anything else: or the create is undone (Node's
+        // `makeCreatorOwnerOrUndo`).
+        if is_owned_by_creator_first {
+            boxed(|| self.make_creator_owner_or_undo(table, record_id_uuid, &persisted, props))
+                .await?;
+        }
+        let tenant_id = Self::event_tenant_id(table, &persisted, props);
+        // Best-effort ShownImages + PublishedImages (`#14421` Finding 7) and
+        // ProjectUsageChanged on first product record (`#14486` Finding 8).
+        boxed(|| {
+            self.after_create_media_and_usage(
+                table,
+                record_id_uuid,
+                &persisted,
+                tenant_id.as_deref(),
+            )
+        })
+        .await;
+        boxed(|| {
+            self.emit_audit(
+                table,
+                DatabaseRequestType::Create,
+                &record_id,
+                tenant_id.clone(),
+                props,
+            )
+        })
+        .await;
+        if let Some(hooks) = hooks {
+            match hooks.on_create_success(ctx, on_create, persisted).await {
+                Ok(record) => persisted = record,
+                Err(error) => {
+                    boxed(|| {
+                        self.emit_realtime(
+                            table,
+                            DatabaseRequestType::Create,
+                            &record_id,
+                            tenant_id,
+                        )
+                    })
+                    .await;
+                    return Err(error);
+                }
+            }
+        }
+        // Node's `autoOwnerOnCreate`: its creator one of its owners, once its hooks are done,
+        // best effort (a create its owning relied on made them one already, above).
+        if !props.ignore_hooks && !is_owned_by_creator_first {
+            boxed(|| self.auto_owner_on_create(table, record_id_uuid, &persisted, props)).await;
+        }
+        if let Some(hooks) = hooks {
+            boxed(|| hooks.after_create_owners(ctx, on_create, &persisted)).await;
+        }
+        let starts_workflows = table.workflow_create && on_create.starts_workflows;
+        boxed(|| {
+            self.emit_workflow_with_meta(
+                table,
+                (DatabaseRequestType::Create, starts_workflows),
+                &record_id,
+                tenant_id.clone(),
+                &persisted,
+                WorkflowUpdateMeta::default(),
+            )
+        })
+        .await;
+        drop(_creating_guard);
+        boxed(|| self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id))
+            .await;
+
+        Ok(CreateResult {
+            record: persisted,
+            fields_left_out: std::mem::take(&mut on_create.create_by.fields_left_out),
+        })
+    }
+
+    /// Node's `checkCreatePermissionsOnRecord`, of what `on_before_create` wrote: a column the
+    /// hook set or changed is one the create's props must be able to set, unless it is
+    /// OneUptime's to set (a server-owned column, or one whose create list is empty: no caller's
+    /// own value got this far) or the props are OneUptime's or a master admin's.
+    fn check_columns_hook_wrote(
+        &self,
+        table: &PgTableDescriptor,
+        checked: &PgRow,
+        create_by: &CreateBy,
+    ) -> Result<(), DbError> {
+        if writes_any_row(&create_by.props) {
+            return Ok(());
+        }
+        let written: PgRow = create_by
+            .data
+            .iter()
+            .filter(|(column, value)| checked.get(*column) != Some(*value))
+            .filter(|(column, _)| {
+                find_column(table, column).is_some_and(|col| {
+                    let may_set =
+                        effective_column_permissions(table, col, DatabaseRequestType::Create);
+                    !is_server_owned_on_create(col) && !may_set.is_empty()
+                })
+            })
+            .map(|(column, value)| (column.clone(), value.clone()))
+            .collect();
+        if written.is_empty() {
+            return Ok(());
+        }
+        self.config
+            .rbac
+            .check_create_permission(table, &written, &create_by.props, Vec::new())
+            .map(|_| ())
+    }
+
+    /// Node's `checkCallerMayCreate`: whether a create of `data` made with `props` would be let
+    /// through, asked without making it - the checks `create_with` runs before it writes, in its
+    /// order: the record's project and the ids its relations name, no `_id` of the caller's own,
+    /// the table's create permission and its columns (`check_create_permission`), a part going
+    /// on a private incident, alert or episode only through its owners, every record it names
+    /// held to its project - looked up here, as for a create that runs no hooks - and what the
+    /// caller's create permission reaches (`check_create_scope_of`). The table's own hooks, and
+    /// what they decide besides, are not asked. Throws what the create would throw.
+    pub async fn check_caller_may_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        data: PgRow,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let mut data = data;
+        let mut fields_left_out = Vec::new();
+        enforce_tenant_relation_matches_scalar(table, &mut data, props)?;
+        fill_id_columns_from_relations(
+            table,
+            &mut data,
+            props,
+            DatabaseRequestType::Create,
+            &mut fields_left_out,
+        );
+        if !props.is_root
+            && !props.is_master_admin
+            && data.get("_id").is_some_and(|id| !id.is_null())
+        {
+            return Err(DbError::BadData(
+                "Client-supplied '_id' is not allowed on create.".to_string(),
+            ));
+        }
+        let checked =
+            self.config
+                .rbac
+                .check_create_permission(table, &data, props, fields_left_out)?;
+        let server_only_sent = server_only_columns_sent(table, &checked.data, props);
+        let mut create_by = CreateBy {
+            data: checked.data,
+            misc_data_props: Map::new(),
+            props: props.clone(),
+            fields_left_out: checked.fields_left_out,
+            server_set_columns: PgRow::new(),
+            caller_holds_follow_up: false,
+        };
+        self.check_created_under_private_parent(table, &create_by, None)
+            .await?;
+        let parents = self
+            .check_create_parents(table, &create_by.data, props, None)
+            .await?;
+        self.check_records_named_by_create(table, &create_by, None)
+            .await?;
+        self.check_named_private_records(table, &create_by.data, props)
+            .await?;
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        project_references::check_create(ctx, None, &mut create_by).await?;
+        refuse_server_only_columns_sent(table, &server_only_sent, &create_by)?;
+        self.check_create_parents(table, &create_by.data, props, Some(&parents))
+            .await?;
+        self.check_create_scope_of(table, &create_by.data, props, None)
+            .await
+    }
+
+    /// Node's `CreatePermission.checkParentIds`, for a parent that can be private: a part of a
+    /// private incident, alert or episode - a note, an owner, a state change, a member - goes
+    /// on it, or moves to it (`op`), only with the permission of a team that owns it or of a
+    /// person who does. `sent` is the parent the write names, as it names it. One the caller
+    /// sees is refused in so many words; one they do not, as one that does not exist - telling
+    /// them nothing about it. Nothing to ask of a parent that is not private, of one that does
+    /// not exist (the reference checks answer for those), or of a caller who acts on every
+    /// private record.
+    pub(super) async fn check_private_parent(
+        &self,
+        table: &'static PgTableDescriptor,
+        (parent, sent, id): (PrivateRecordColumn, &Value, Uuid),
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<(), DbError> {
+        if self
+            .private_record_reached(table, op, id, parent.kind, props)
+            .await?
+        {
+            return Ok(());
+        }
+        let records = parent.kind.records()?;
+        // The parent's read rule held (BasePermission.isHeldToParentRead): one who may read
+        // none of the parent's kind - a link to an incident, which an alert's reader makes - is
+        // told nothing about it.
+        let held = RbacEngine::held_permissions_for(props, props.tenant_id.as_deref());
+        let wildcard = operational_wildcard_for(records, DatabaseRequestType::Read);
+        let seen = match (
+            held.is_granted_any(records.read_permissions(), wildcard),
+            parent.kind.self_filter(props),
+        ) {
+            (true, Some(readable)) => !self
+                .find_ids_in_project(records, &[id], props, readable)
+                .await?
+                .is_empty(),
+            _ => false,
+        };
+        if seen {
+            return Err(DbError::NotAuthorized(format!(
+                "You do not have permission to {} {}. {}",
+                op.verb(),
+                table.singular_name,
+                private_parent_write_reason(parent.kind.noun)
+            )));
+        }
+        let named = sent
+            .as_str()
+            .map_or(id.to_string(), |text| text.trim().to_string());
+        Err(DbError::BadData(refusal_message(
+            Some(&table.singular_name.to_lowercase()),
+            &[format!("{} \"{named}\"", records.singular_name)],
+        )))
+    }
+
+    /// Node's `CreatePermission.checkParentPermission`, for a parent that can be private: the
+    /// parent `create_by` names, held as a create under it (`check_private_parent`) unless it
+    /// is `checked`, the one asked about before the hooks ran. The parent it names.
+    async fn check_created_under_private_parent(
+        &self,
+        table: &'static PgTableDescriptor,
+        create_by: &CreateBy,
+        checked: Option<Uuid>,
+    ) -> Result<Option<Uuid>, DbError> {
+        let named = parent_named(table, &create_by.data);
+        if let Some(named) = named.filter(|(_, _, id)| Some(*id) != checked) {
+            let create = DatabaseRequestType::Create;
+            self.check_private_parent(table, named, &create_by.props, create)
+                .await?;
+        }
+        Ok(named.map(|(_, _, id)| id))
+    }
+
+    /// Node's `UpdatePermission.checkParentPermission`, for a parent that can be private: an
+    /// update that moves a part to a private record it is not under yet - one of the rows it
+    /// writes, read through `branches`, has another parent - is held as a create under it is
+    /// (`check_private_parent`). The parents the rows have are not asked about again, and an
+    /// update that writes no row asks nothing.
+    pub(super) async fn check_moved_private_parent(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &UpdateBy,
+        branches: &[ScopedQueryBranch],
+    ) -> Result<(), DbError> {
+        let props = &update_by.props;
+        let Some(named) = parent_named(table, &update_by.data) else {
+            return Ok(());
+        };
+        if !narrows_writes(table.table_name, props) {
+            return Ok(());
+        }
+        let (parent, _, id) = named;
+        let mut select = Map::new();
+        select.insert(parent.column.to_string(), Value::Bool(true));
+        let rows = self
+            .rows_an_update_writes(table, update_by, branches, &select)
+            .await?;
+        if rows.iter().all(|row| id_in(row, parent.column) == Some(id)) {
+            return Ok(());
+        }
+        self.check_private_parent(table, named, props, DatabaseRequestType::Update)
+            .await
+    }
+}
+
+fn stamp_create_defaults(table: &PgTableDescriptor, data: &mut PgRow) -> Uuid {
+    // Generate UUIDv7 for time-ordered tables (@TimeOrderedIds), UUIDv4 otherwise
+    let record_id = if let Some(existing_id) = data.get("_id").and_then(|v| extract_uuid(v).ok()) {
+        existing_id
+    } else if table.has_time_ordered_ids {
+        Uuid::now_v7()
+    } else {
+        Uuid::new_v4()
+    };
+    data.insert("_id".to_string(), Value::String(record_id.to_string()));
+
+    // Node's generateSlug (@SlugifyColumn): the slug is written from its source column
+    // over any slug the data holds. A source that is missing or blank is a random name
+    // (Faker.generateName), so every record has a slug; one that is not text (its column
+    // is text) is read as missing, where Node would slug its String().
+    if let (Some(src_col), Some(dst_col)) = (table.slugify_column, table.save_slug_to_column) {
+        let source = data
+            .get(src_col)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim_matches(is_js_space).is_empty())
+            .map_or_else(random_name, ToString::to_string);
+        let max_len = find_column(table, dst_col)
+            .and_then(|c| c.length)
+            .and_then(|s| s.parse::<usize>().ok());
+        let slug = Slug::get_slug(&source, max_len);
+        data.insert(dst_col.to_string(), Value::String(slug));
+    }
+
+    // Timestamps and version
+    let now = Value::String(Utc::now().to_rfc3339());
+    let stamps = [
+        ("createdAt", now.clone()),
+        ("updatedAt", now),
+        ("version", json!(1)),
+    ];
+    let held = stamps
+        .into_iter()
+        .filter(|(column, _)| find_column(table, column).is_some());
+    for (column, value) in held {
+        data.entry(column.to_string()).or_insert(value);
+    }
+    record_id
+}

@@ -89,6 +89,15 @@ const InventorySideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.INVENTORY] as Route,
             ),
           },
+          activeRoutes: [
+            new Route(
+              RouteUtil.populateRouteParams(
+                RouteMap[PageMap.INVENTORY_ROOT] as Route,
+              )
+                .toString()
+                .replace(/\/\*$/, ""),
+            ),
+          ],
           icon: IconProp.ChartBar,
         },
         {
@@ -99,6 +108,19 @@ const InventorySideMenu: FunctionComponent = (): ReactElement => {
             ),
           },
           icon: IconProp.List,
+        },
+        /*
+         * Unified Fleet console (#11670): every connected collector, agent,
+         * custom probe, runner, and cloud/security/data connection in one view.
+         */
+        {
+          link: {
+            title: "Fleet",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INVENTORY_FLEET] as Route,
+            ),
+          },
+          icon: IconProp.Signal,
         },
         /*
          * The fleet a device management service such as Esper enrolls:
@@ -128,6 +150,15 @@ const InventorySideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.TOPOLOGY] as Route,
             ),
           },
+          activeRoutes: [
+            new Route(
+              RouteUtil.populateRouteParams(
+                RouteMap[PageMap.TOPOLOGY_ROOT] as Route,
+              )
+                .toString()
+                .replace(/\/\*$/, ""),
+            ),
+          ],
           icon: IconProp.FlowDiagram,
         },
         {

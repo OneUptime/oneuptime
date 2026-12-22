@@ -20,7 +20,7 @@ Em iPhones e iPads com iOS ou iPadOS 16.4 ou posterior, e em celulares e tablets
 :::
 
 :::details Ele funciona com um OneUptime auto-hospedado?
-Sim. Digite o endereço `https://` do seu OneUptime quando o aplicativo abrir, ou toque em **Change Server** na tela de login. Por padrão, o seu servidor envia os acionamentos aos celulares pelo relay push do OneUptime, então não precisa de conta na Apple, no Google ou na Expo: veja [Notificações push](/docs/self-hosted/push-notifications).
+Sim. Na tela de login, toque em **Using self-hosted? Change server** e digite o endereço `https://` do seu OneUptime. Por padrão, o seu servidor envia os acionamentos aos celulares pelo relay push do OneUptime, então não precisa de conta na Apple, no Google ou na Expo: veja [Notificações push](/docs/self-hosted/push-notifications).
 :::
 
 :::details Posso usá-lo com vários projetos?

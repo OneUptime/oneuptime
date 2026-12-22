@@ -1,4 +1,16 @@
 import { fillTemplate, translationKey } from "../Translator";
+import AgentVersionUtil, {
+  AgentVersionStatus,
+} from "../../Utils/AgentVersionUtil";
+import VersionUtil from "../../Utils/VersionUtil";
+import UploadedCertificateStageUtil, {
+  UploadedCertificateStage,
+} from "../CustomDomain/UploadedCertificateStage";
+import { HOST_COLLECTOR_PINNED_VERSION } from "../HostCollector/HostCollector";
+import ProbeReportedVersionUtil, {
+  ProbeReleaseComparison,
+  ProbeReleaseStatus,
+} from "../Probe/ProbeReportedVersion";
 import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
@@ -14,6 +26,7 @@ import {
   WhoIsToldResult,
   WhoIsToldServerChannel,
   getWhoIsToldBreaksForReader,
+  getWhoIsToldPagedPolicies,
   hasWhoIsToldHiddenEvent,
 } from "../Monitor/WhoIsTold";
 import {
@@ -21,6 +34,9 @@ import {
   getOnCallPageChannelName,
 } from "../OnCallDutyPolicy/OnCallPageChannel";
 import { OnCallTestPageRecordKind } from "../OnCallDutyPolicy/OnCallTestPage";
+import ProjectSendingHealthUtil, {
+  ProjectTwilioFailing,
+} from "../ProjectSending/ProjectSendingHealth";
 
 /*
  * SETUP HEALTH (#6812): ONE LIST OF WHAT IS MISCONFIGURED IN A PROJECT, EACH
@@ -89,10 +105,18 @@ export enum SetupHealthCheck {
   MonitorAlertsPageNobody = "monitor_alerts_page_nobody",
   PolicyHasNoEscalationRules = "policy_has_no_escalation_rules",
   PolicyReachesNobody = "policy_reaches_nobody",
+  PolicyLaterLevelReachesNobody = "policy_later_level_reaches_nobody",
+  PolicyBrokenRepeatLoop = "policy_broken_repeat_loop",
   ResponderCannotBePaged = "responder_cannot_be_paged",
   ChannelOff = "channel_off",
   NoBalance = "no_balance",
   ServerCannotSend = "server_cannot_send",
+  /*
+   * A project's own Twilio config or mail server whose sends fail
+   * (#12937): what goes out through it doesn't arrive.
+   */
+  ProjectTwilioConfigFailing = "project_twilio_config_failing",
+  ProjectSmtpConfigFailing = "project_smtp_config_failing",
   // From the chains' owners no Created email reaches (#9371).
   OwnerNotEmailed = "owner_not_emailed",
   /*
@@ -109,10 +133,46 @@ export enum SetupHealthCheck {
   StatusPageShowsNoMonitor = "status_page_shows_no_monitor",
   StatusPageDomainNotVerified = "status_page_domain_not_verified",
   StatusPageDomainCertificateFailed = "status_page_domain_certificate_failed",
+  /*
+   * A custom domain whose certificate is about to stop working, for a cause
+   * only the project can fix (#12983): its owners are emailed of it too.
+   */
+  StatusPageDomainCertificateEnding = "status_page_domain_certificate_ending",
+  DashboardDomainNotVerified = "dashboard_domain_not_verified",
+  DashboardDomainCertificateFailed = "dashboard_domain_certificate_failed",
+  FormDomainNotVerified = "form_domain_not_verified",
+  FormDomainCertificateFailed = "form_domain_certificate_failed",
   OneOwner = "one_owner",
   WorkspaceNotUsed = "workspace_not_used",
+  /*
+   * A Slack or Microsoft Teams connection that refuses every post - the
+   * app uninstalled, its token revoked - and a notification rule whose
+   * channel refuses its posts - archived, deleted, the app removed from
+   * it (#12939).
+   */
+  WorkspaceConnectionBroken = "workspace_connection_broken",
+  WorkspaceRuleChannelBroken = "workspace_rule_channel_broken",
   TelemetryNotWatched = "telemetry_not_watched",
   IngestionKeyNeverUsed = "ingestion_key_never_used",
+  // Fleet: disconnected or failing agents, probes, runners, and connections (#11670).
+  ProbeDisconnected = "probe_disconnected",
+  ProbeOutdated = "probe_outdated",
+  RunnerDisconnected = "runner_disconnected",
+  RunnerOutdated = "runner_outdated",
+  HostDisconnected = "host_disconnected",
+  KubernetesClusterDisconnected = "kubernetes_cluster_disconnected",
+  DockerHostDisconnected = "docker_host_disconnected",
+  CloudConnectionFailed = "cloud_connection_failed",
+  SecurityEventConnectionFailed = "security_event_connection_failed",
+  DataConnectionFailed = "data_connection_failed",
+  AgentOutdated = "agent_outdated",
+  /*
+   * A host, Kubernetes cluster or Docker host that reports to OneUptime, and
+   * that no monitor alerts on (#12553): when it breaks, nobody is told.
+   */
+  HostNotWatched = "host_not_watched",
+  KubernetesClusterNotWatched = "kubernetes_cluster_not_watched",
+  DockerHostNotWatched = "docker_host_not_watched",
 }
 
 /*
@@ -120,12 +180,20 @@ export enum SetupHealthCheck {
  * first, then what is checked and shown, then the project.
  */
 export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
+  // At the top of its level: a domain about to stop opening over HTTPS (#12983).
+  SetupHealthCheck.StatusPageDomainCertificateEnding,
   SetupHealthCheck.ServerCannotSend,
+  SetupHealthCheck.ProjectTwilioConfigFailing,
+  SetupHealthCheck.ProjectSmtpConfigFailing,
+  SetupHealthCheck.WorkspaceConnectionBroken,
+  SetupHealthCheck.WorkspaceRuleChannelBroken,
   SetupHealthCheck.NoBalance,
   SetupHealthCheck.ChannelOff,
   SetupHealthCheck.MonitorAlertsPageNobody,
   SetupHealthCheck.PolicyHasNoEscalationRules,
   SetupHealthCheck.PolicyReachesNobody,
+  SetupHealthCheck.PolicyLaterLevelReachesNobody,
+  SetupHealthCheck.PolicyBrokenRepeatLoop,
   SetupHealthCheck.ResponderCannotBePaged,
   SetupHealthCheck.ResponderHasNoPhone,
   SetupHealthCheck.MonitorPagesNobody,
@@ -135,10 +203,29 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.ScheduleHasNobodyOnCall,
   SetupHealthCheck.LowBalance,
   SetupHealthCheck.MonitorNotChecked,
+  SetupHealthCheck.ProbeDisconnected,
+  SetupHealthCheck.RunnerDisconnected,
+  SetupHealthCheck.HostDisconnected,
+  SetupHealthCheck.KubernetesClusterDisconnected,
+  SetupHealthCheck.DockerHostDisconnected,
+  SetupHealthCheck.CloudConnectionFailed,
+  SetupHealthCheck.SecurityEventConnectionFailed,
+  SetupHealthCheck.DataConnectionFailed,
   SetupHealthCheck.StatusPageShowsNoMonitor,
   SetupHealthCheck.StatusPageDomainNotVerified,
   SetupHealthCheck.StatusPageDomainCertificateFailed,
+  SetupHealthCheck.DashboardDomainNotVerified,
+  SetupHealthCheck.DashboardDomainCertificateFailed,
+  SetupHealthCheck.FormDomainNotVerified,
+  SetupHealthCheck.FormDomainCertificateFailed,
   SetupHealthCheck.MonitorOffForLong,
+  SetupHealthCheck.ProbeOutdated,
+  SetupHealthCheck.RunnerOutdated,
+  SetupHealthCheck.AgentOutdated,
+  // What no monitor alerts on: each host, cluster and Docker host, then the telemetry.
+  SetupHealthCheck.HostNotWatched,
+  SetupHealthCheck.KubernetesClusterNotWatched,
+  SetupHealthCheck.DockerHostNotWatched,
   SetupHealthCheck.TelemetryNotWatched,
   SetupHealthCheck.IngestionKeyNeverUsed,
   SetupHealthCheck.WorkspaceNotUsed,
@@ -156,13 +243,35 @@ export enum SetupHealthRecordKind {
   User = "User",
   StatusPage = "StatusPage",
   StatusPageDomain = "StatusPageDomain",
+  Dashboard = "Dashboard",
+  DashboardDomain = "DashboardDomain",
+  Form = "Form",
+  FormDomain = "FormDomain",
   TelemetryIngestionKey = "TelemetryIngestionKey",
   Project = "Project",
+  // A project's own Twilio config and mail server (#12937).
+  ProjectCallSMSConfig = "ProjectCallSMSConfig",
+  ProjectSmtpConfig = "ProjectSmtpConfig",
+  /*
+   * A project's Slack or Microsoft Teams connection, and a notification
+   * rule that posts there (#12939).
+   */
+  WorkspaceProjectAuthToken = "WorkspaceProjectAuthToken",
+  WorkspaceNotificationRule = "WorkspaceNotificationRule",
   // A team named as an owner that the Created email reaches nobody through (#9371).
   Team = "Team",
   // An owner rule that adds someone no Created email reaches (#9371).
   IncidentOwnerRule = "IncidentOwnerRule",
   AlertOwnerRule = "AlertOwnerRule",
+  // Fleet runtimes and connections (#11670).
+  Probe = "Probe",
+  Runner = "Runner",
+  Host = "Host",
+  KubernetesCluster = "KubernetesCluster",
+  DockerHost = "DockerHost",
+  CloudConnection = "CloudConnection",
+  SecurityEventConnection = "SecurityEventConnection",
+  DataBiConnection = "DataBiConnection",
 }
 
 export interface SetupHealthRecord {
@@ -185,13 +294,29 @@ export enum SetupHealthFix {
   OnCallSchedule = "OnCallSchedule",
   OnCallReadiness = "OnCallReadiness",
   ProjectNotificationSettings = "ProjectNotificationSettings",
+  /*
+   * A project's own Twilio configs and mail servers (#12937): their tables,
+   * under Notification Channels' More settings.
+   */
+  ProjectTwilioConfigs = "ProjectTwilioConfigs",
+  ProjectSmtpConfigs = "ProjectSmtpConfigs",
   ProjectBilling = "ProjectBilling",
   // Self-hosted: the Admin Dashboard's settings, for the server's admins.
   ServerSettings = "ServerSettings",
   StatusPageResources = "StatusPageResources",
   StatusPageDomains = "StatusPageDomains",
+  DashboardDomains = "DashboardDomains",
+  FormDomains = "FormDomains",
   ProjectOwners = "ProjectOwners",
   WorkspaceNotificationRules = "WorkspaceNotificationRules",
+  /*
+   * A Slack or Microsoft Teams connection that stopped taking posts
+   * (#12939): the workspace's page in Project Settings, where it is
+   * connected again (by the finding's subject, its WorkspaceType). A rule
+   * whose channel refuses its posts: the project's notification rules.
+   */
+  WorkspaceConnection = "WorkspaceConnection",
+  ProjectWorkspaceNotificationRules = "ProjectWorkspaceNotificationRules",
   // The ingestion key's own page: when it was last used, and Delete.
   TelemetryIngestionKey = "TelemetryIngestionKey",
   /*
@@ -203,6 +328,23 @@ export enum SetupHealthFix {
   NetworkDeviceOwners = "NetworkDeviceOwners",
   IncidentOwnerRules = "IncidentOwnerRules",
   AlertOwnerRules = "AlertOwnerRules",
+  // Fleet runtimes and connections (#11670).
+  ProbeOverview = "ProbeOverview",
+  RunnerOverview = "RunnerOverview",
+  HostOverview = "HostOverview",
+  KubernetesClusterOverview = "KubernetesClusterOverview",
+  DockerHostOverview = "DockerHostOverview",
+  CloudConnect = "CloudConnect",
+  SecurityEventConnections = "SecurityEventConnections",
+  DataBiConnections = "DataBiConnections",
+  Fleet = "Fleet",
+  /*
+   * A host's, a cluster's or a Docker host's recommended monitors (#12553),
+   * each a click away, for it alone or for every one of its kind.
+   */
+  HostRecommendations = "HostRecommendations",
+  KubernetesClusterRecommendations = "KubernetesClusterRecommendations",
+  DockerHostRecommendations = "DockerHostRecommendations",
 }
 
 // Why a responder can't be paged (ResponderCannotBePaged's reasons), worst first.
@@ -210,6 +352,8 @@ export enum SetupHealthResponderReason {
   NotAMember = "not_a_member",
   InvitationNotAccepted = "invitation_not_accepted",
   NoVerifiedMethod = "no_verified_method",
+  // The last pages sent to every method a page would use were not delivered (#12946).
+  PagesNotDelivered = "pages_not_delivered",
   NoRuleNoFallback = "no_rule_no_fallback",
   OptedOut = "opted_out",
 }
@@ -219,6 +363,7 @@ export const SETUP_HEALTH_RESPONDER_REASON_ORDER: ReadonlyArray<SetupHealthRespo
     SetupHealthResponderReason.NotAMember,
     SetupHealthResponderReason.InvitationNotAccepted,
     SetupHealthResponderReason.NoVerifiedMethod,
+    SetupHealthResponderReason.PagesNotDelivered,
     SetupHealthResponderReason.NoRuleNoFallback,
     SetupHealthResponderReason.OptedOut,
   ];
@@ -238,14 +383,33 @@ export enum SetupHealthMonitorReason {
 }
 
 /*
- * Why a custom domain is not served over HTTPS
- * (StatusPageDomainCertificateFailed's reasons): the states of the Custom
- * Domains page's Status column that say a certificate failed -
- * "Could not issue a free certificate yet" and "Certificate expired".
+ * Why a custom domain is not served over HTTPS (StatusPageDomainCertificateFailed,
+ * DashboardDomainCertificateFailed, and FormDomainCertificateFailed's reasons):
+ * the states of the Custom Domains page's Status column that say a certificate
+ * failed or an uploaded certificate is expiring / expired.
  */
 export enum SetupHealthCertificateReason {
   NotIssued = "not_issued",
   Expired = "expired",
+  /*
+   * The certificate its owner uploaded expires within 30 days, or has
+   * expired (#12972, UploadedCertificateStage): only a renewed one,
+   * uploaded, fixes it.
+   */
+  UploadedExpiring = "uploaded_expiring",
+  UploadedExpired = "uploaded_expired",
+}
+
+/*
+ * Why a custom domain's free certificate is about to stop working
+ * (StatusPageDomainCertificateEnding's reasons, #12983): what the daily run
+ * found and emailed the project's owners of (CustomDomainCertificateNotice).
+ * Its renewal has failed for a day with under three weeks left, or its
+ * CNAME record no longer points here while the certificate still serves.
+ */
+export enum SetupHealthCertificateEndingReason {
+  RenewalFailing = "renewal_failing",
+  CnameRemoved = "cname_removed",
 }
 
 /*
@@ -325,6 +489,13 @@ export interface SetupHealthFinding {
    */
   startsAt?: string | undefined;
   balanceInUSDCents?: number | undefined;
+  /*
+   * What another system said of it, in its own words - Twilio's, a mail
+   * server's (#12937) - folded under Details, never translated. Only for
+   * the readers who may read those words (SetupHealthReadable.detailIds):
+   * left out for everyone else.
+   */
+  details?: string | undefined;
 }
 
 /*
@@ -339,11 +510,15 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   monitorAlertsPageNobody: string;
   policyHasNoEscalationRules: string;
   policyReachesNobody: string;
+  policyLaterLevelReachesNobody: string;
+  policyBrokenRepeatLoop: string;
   responderCannotBePaged: Readonly<Record<SetupHealthResponderReason, string>>;
   responderHasNoPhone: string;
   channelOff: string;
   noBalance: string;
   serverCannotSend: Readonly<Record<WhoIsToldServerChannel, string>>;
+  projectTwilioConfigFailing: Readonly<Record<ProjectTwilioFailing, string>>;
+  projectSmtpConfigFailing: string;
   ownerNotEmailed: Readonly<Record<SetupHealthOwnerSubject, string>>;
   policyNotRun: string;
   scheduleHasNobodyOnCall: Readonly<Record<SetupHealthScheduleReason, string>>;
@@ -355,10 +530,37 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   statusPageDomainCertificateFailed: Readonly<
     Record<SetupHealthCertificateReason, string>
   >;
+  statusPageDomainCertificateEnding: Readonly<
+    Record<SetupHealthCertificateEndingReason, string>
+  >;
+  dashboardDomainNotVerified: string;
+  dashboardDomainCertificateFailed: Readonly<
+    Record<SetupHealthCertificateReason, string>
+  >;
+  formDomainNotVerified: string;
+  formDomainCertificateFailed: Readonly<
+    Record<SetupHealthCertificateReason, string>
+  >;
   oneOwner: string;
   workspaceNotUsed: string;
+  workspaceConnectionBroken: string;
+  workspaceRuleChannelBroken: string;
   telemetryNotWatched: string;
   ingestionKeyNeverUsed: string;
+  probeDisconnected: string;
+  probeOutdated: string;
+  runnerDisconnected: string;
+  runnerOutdated: string;
+  hostDisconnected: string;
+  kubernetesClusterDisconnected: string;
+  dockerHostDisconnected: string;
+  cloudConnectionFailed: string;
+  securityEventConnectionFailed: string;
+  dataConnectionFailed: string;
+  agentOutdated: string;
+  hostNotWatched: string;
+  kubernetesClusterNotWatched: string;
+  dockerHostNotWatched: string;
 }> = {
   monitorTellsNobody: translationKey(
     "{{monitor}} tells nobody when it goes down: none of its criteria changes its status or opens an incident or an alert.",
@@ -380,6 +582,12 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   policyReachesNobody: translationKey(
     "On-call policy {{policy}} reaches nobody right now: nobody is on call in its first escalation rule.",
   ),
+  policyLaterLevelReachesNobody: translationKey(
+    "On-call policy {{policy}} reaches nobody right now in escalation level {{level}}: nobody is on call there.",
+  ),
+  policyBrokenRepeatLoop: translationKey(
+    "On-call policy {{policy}} has repeat turned on with 0 repeats, so it stops after one pass.",
+  ),
   responderCannotBePaged: {
     [SetupHealthResponderReason.NotAMember]: translationKey(
       "{{name}} is no longer a member of this project, but an on-call policy still pages them.",
@@ -389,6 +597,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     ),
     [SetupHealthResponderReason.NoVerifiedMethod]: translationKey(
       "{{name}} has no verified notification method, so pages don't reach them.",
+    ),
+    [SetupHealthResponderReason.PagesNotDelivered]: translationKey(
+      "The last pages sent to {{name}} were not delivered, so pages don't reach them.",
     ),
     [SetupHealthResponderReason.NoRuleNoFallback]: translationKey(
       "{{name}} has no on-call rule for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",
@@ -417,6 +628,24 @@ export const SETUP_HEALTH_WORDS: Readonly<{
       "This server can't make phone calls yet, so call pages are not sent.",
     ),
   },
+  /*
+   * A project's own Twilio config or mail server whose sends fail
+   * (#12937), by what of it fails: what goes through it doesn't arrive.
+   */
+  projectTwilioConfigFailing: {
+    [ProjectTwilioFailing.SmsAndCalls]: translationKey(
+      "SMS and calls through Twilio config {{config}} have failed since {{time}}, so the pages sent through it don't arrive.",
+    ),
+    [ProjectTwilioFailing.Sms]: translationKey(
+      "SMS through Twilio config {{config}} have failed since {{time}}, so the SMS pages sent through it don't arrive.",
+    ),
+    [ProjectTwilioFailing.Calls]: translationKey(
+      "Calls through Twilio config {{config}} have failed since {{time}}, so the call pages made through it don't arrive.",
+    ),
+  },
+  projectSmtpConfigFailing: translationKey(
+    "Email through SMTP config {{config}} has failed since {{time}}, so the status page emails sent through it don't arrive.",
+  ),
   /*
    * The card says the team's in these words, and the rest in two sentences
    * of its own (why, then where they are named): here each is one, with
@@ -489,6 +718,54 @@ export const SETUP_HEALTH_WORDS: Readonly<{
     [SetupHealthCertificateReason.Expired]: translationKey(
       "{{domain}} doesn't open status page {{statusPage}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
     ),
+    [SetupHealthCertificateReason.UploadedExpiring]: translationKey(
+      "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or status page {{statusPage}} stops opening over HTTPS on it.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpired]: translationKey(
+      "{{domain}} doesn't open status page {{statusPage}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
+    ),
+  },
+  statusPageDomainCertificateEnding: {
+    [SetupHealthCertificateEndingReason.RenewalFailing]: translationKey(
+      "The SSL certificate of {{domain}} has failed to renew for more than a day: {{reason}} Status page {{statusPage}} stops opening over HTTPS on it on {{time}}.",
+    ),
+    [SetupHealthCertificateEndingReason.CnameRemoved]: translationKey(
+      "{{domain}} no longer points to OneUptime, so its SSL certificate can't be renewed. Point its CNAME record back to OneUptime before {{time}}, when status page {{statusPage}} stops opening over HTTPS on it.",
+    ),
+  },
+  dashboardDomainNotVerified: translationKey(
+    "{{domain}} doesn't open dashboard {{dashboard}} yet: its CNAME record isn't verified.",
+  ),
+  dashboardDomainCertificateFailed: {
+    [SetupHealthCertificateReason.NotIssued]: translationKey(
+      "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS yet: its free SSL certificate couldn't be issued.",
+    ),
+    [SetupHealthCertificateReason.Expired]: translationKey(
+      "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpiring]: translationKey(
+      "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or dashboard {{dashboard}} stops opening over HTTPS on it.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpired]: translationKey(
+      "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
+    ),
+  },
+  formDomainNotVerified: translationKey(
+    "{{domain}} doesn't open form {{form}} yet: its CNAME record isn't verified.",
+  ),
+  formDomainCertificateFailed: {
+    [SetupHealthCertificateReason.NotIssued]: translationKey(
+      "{{domain}} doesn't open form {{form}} over HTTPS yet: its free SSL certificate couldn't be issued.",
+    ),
+    [SetupHealthCertificateReason.Expired]: translationKey(
+      "{{domain}} doesn't open form {{form}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpiring]: translationKey(
+      "The SSL certificate uploaded for {{domain}} expires on {{time}}. Upload a renewed certificate before then, or form {{form}} stops opening over HTTPS on it.",
+    ),
+    [SetupHealthCertificateReason.UploadedExpired]: translationKey(
+      "{{domain}} doesn't open form {{form}} over HTTPS: the SSL certificate uploaded for it expired on {{time}}. Upload a renewed certificate.",
+    ),
   },
   oneOwner: translationKey(
     "This project has only one owner. Make a second person an owner, so somebody can always manage it.",
@@ -496,11 +773,59 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   workspaceNotUsed: translationKey(
     "{{workspace}} is connected, but no notification rule posts to it.",
   ),
+  /*
+   * A Slack or Microsoft Teams connection, or a rule's channel, that
+   * refuses the posts (#12939): what the workspace said is under Details.
+   */
+  workspaceConnectionBroken: translationKey(
+    "{{workspace}} has refused OneUptime's posts since {{time}}, so the messages your notification rules post there don't arrive.",
+  ),
+  workspaceRuleChannelBroken: translationKey(
+    "Notification rule {{rule}} hasn't been able to post to a {{workspace}} channel since {{time}}, so its messages don't arrive there.",
+  ),
   telemetryNotWatched: translationKey(
     "Telemetry arrives in this project, but no monitor alerts on it.",
   ),
   ingestionKeyNeverUsed: translationKey(
     "No data has arrived with ingestion key {{key}} since it was created.",
+  ),
+  probeDisconnected: translationKey("Custom probe {{probe}} is disconnected."),
+  probeOutdated: translationKey(
+    "Custom probe {{probe}} runs version {{current}}, behind {{latest}}.",
+  ),
+  runnerDisconnected: translationKey("Runner {{runner}} is disconnected."),
+  runnerOutdated: translationKey(
+    "Runner {{runner}} runs version {{current}}, behind {{latest}}.",
+  ),
+  hostDisconnected: translationKey(
+    "Host {{host}} stopped reporting to OneUptime.",
+  ),
+  kubernetesClusterDisconnected: translationKey(
+    "Kubernetes cluster {{cluster}} stopped reporting to OneUptime.",
+  ),
+  dockerHostDisconnected: translationKey(
+    "Docker host {{host}} stopped reporting to OneUptime.",
+  ),
+  cloudConnectionFailed: translationKey(
+    "Cloud connection {{connection}} failed its last sync.",
+  ),
+  securityEventConnectionFailed: translationKey(
+    "Security connection {{connection}} failed its last sync.",
+  ),
+  dataConnectionFailed: translationKey(
+    "Data connection {{connection}} failed its last sync.",
+  ),
+  agentOutdated: translationKey(
+    "Agent on {{resource}} runs version {{current}}, behind {{latest}}.",
+  ),
+  hostNotWatched: translationKey(
+    "Host {{host}} reports to OneUptime, but no monitor alerts on it.",
+  ),
+  kubernetesClusterNotWatched: translationKey(
+    "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.",
+  ),
+  dockerHostNotWatched: translationKey(
+    "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.",
   ),
 };
 
@@ -578,16 +903,104 @@ export interface SetupHealthFacts {
   balance: SetupHealthBalanceFact | null;
   // Self-hosted: whether the server can send email; null when not known.
   serverCanSendEmail: boolean | null;
+  /*
+   * The project's own Twilio configs and mail servers whose sends fail
+   * (#12937): only those. Left out when not read.
+   */
+  projectSenders?: Array<SetupHealthProjectSenderFact> | undefined;
   // Every monitor of the project that is not archived.
   monitors: Array<SetupHealthMonitorFact>;
   statusPages: Array<SetupHealthStatusPageFact>;
   statusPageDomains: Array<SetupHealthDomainFact>;
+  dashboardDomains?: Array<SetupHealthDashboardDomainFact> | undefined;
+  formDomains?: Array<SetupHealthFormDomainFact> | undefined;
   owners: SetupHealthOwnersFact | null;
   // The chat workspaces the project has connected.
   workspaces: Array<SetupHealthWorkspaceFact>;
+  /*
+   * The notification rules whose channel refused their posts (#12939):
+   * only those. Left out when not read.
+   */
+  brokenWorkspaceRules?: Array<SetupHealthWorkspaceRuleFact> | undefined;
   telemetry: SetupHealthTelemetryFact | null;
   // The project's telemetry ingestion keys.
   ingestionKeys: Array<SetupHealthIngestionKeyFact>;
+  /*
+   * Fleet runtimes and connections (#11670): custom probes, project runners,
+   * infrastructure collectors, and cloud/security/data connections. Read only
+   * for products enabled on the server and in use in this project.
+   */
+  fleet?: SetupHealthFleetFacts | undefined;
+}
+
+export interface SetupHealthProbeFact {
+  id: string;
+  name: string;
+  isDisconnected: boolean;
+  reportedVersion?: string | null | undefined;
+  lastAlive?: string | null | undefined;
+}
+
+export interface SetupHealthRunnerFact {
+  id: string;
+  name: string;
+  isDisconnected: boolean;
+  agentVersion?: string | null | undefined;
+}
+
+export type SetupHealthCollectorRecordKind =
+  | SetupHealthRecordKind.Host
+  | SetupHealthRecordKind.KubernetesCluster
+  | SetupHealthRecordKind.DockerHost;
+
+export interface SetupHealthCollectorResourceFact {
+  id: string;
+  name: string;
+  kind: SetupHealthCollectorRecordKind;
+  isDisconnected: boolean;
+  agentVersion?: string | null | undefined;
+  /*
+   * The value a monitor's step names it by (InfrastructureResourceBinding):
+   * a host's or a Docker host's host name, a cluster's identifier. Null or
+   * left out when not read: then only a step bound to its id names it.
+   */
+  identifier?: string | null | undefined;
+}
+
+/*
+ * WHAT ONE STEP OF A HOST, KUBERNETES OR DOCKER MONITOR WATCHES (#12553):
+ * the kind of resource, and the resource as the step names it - by the id
+ * it is bound to, and by its value. A step that names none (no id, no
+ * value) watches every resource of its kind: a fleet monitor (#11672).
+ */
+export interface SetupHealthMonitorWatch {
+  kind: SetupHealthCollectorRecordKind;
+  resourceId: string;
+  identifier: string;
+}
+
+export type SetupHealthConnectionRecordKind =
+  | SetupHealthRecordKind.CloudConnection
+  | SetupHealthRecordKind.SecurityEventConnection
+  | SetupHealthRecordKind.DataBiConnection;
+
+export interface SetupHealthConnectionFact {
+  id: string;
+  name: string;
+  kind: SetupHealthConnectionRecordKind;
+  isEnabled: boolean;
+  lastError: string | null;
+}
+
+export interface SetupHealthFleetFacts {
+  // This OneUptime server's own version (APP_VERSION), for release comparisons.
+  serverVersion: string | null;
+  // Pinned version the host collector guide installs (defaults to HOST_COLLECTOR_PINNED_VERSION).
+  hostCollectorLatestVersion?: string | null | undefined;
+  probes: Array<SetupHealthProbeFact>;
+  runners: Array<SetupHealthRunnerFact>;
+  resources: Array<SetupHealthCollectorResourceFact>;
+  connections: Array<SetupHealthConnectionFact>;
 }
 
 export interface SetupHealthResponderFact {
@@ -612,6 +1025,30 @@ export interface SetupHealthScheduleFact {
   gapStartsAt: string | null;
 }
 
+export type SetupHealthProjectSenderRecordKind =
+  | SetupHealthRecordKind.ProjectCallSMSConfig
+  | SetupHealthRecordKind.ProjectSmtpConfig;
+
+/*
+ * A project's own Twilio config or mail server whose sends fail, as its
+ * sending health says (Types/ProjectSending/ProjectSendingHealth, #12937).
+ */
+export interface SetupHealthProjectSenderFact {
+  id: string;
+  name: string;
+  kind: SetupHealthProjectSenderRecordKind;
+  /*
+   * What of a Twilio config fails: its SMS, its calls or both
+   * (ProjectTwilioFailing). Empty for a mail server.
+   */
+  failing: string;
+  // Since when, as an ISO date.
+  failingSince: string;
+  // The provider's words for the latest failure, and its code, as it gave them.
+  lastFailure: string | null;
+  errorCode: string | null;
+}
+
 export interface SetupHealthBalanceFact {
   balanceInUSDCents: number;
   isAutoRechargeOn: boolean;
@@ -632,6 +1069,12 @@ export interface SetupHealthMonitorFact {
   areAllProbesDisconnected: boolean;
   // A Logs, Metrics, Traces or Exceptions monitor (MonitorTypeHelper.isTelemetryMonitor).
   isTelemetryMonitor: boolean;
+  /*
+   * The hosts, clusters or Docker hosts a Host, Kubernetes or Docker
+   * monitor watches, a step at a time (#12553). Empty or left out for any
+   * other monitor.
+   */
+  watches?: Array<SetupHealthMonitorWatch> | undefined;
 }
 
 export interface SetupHealthStatusPageFact {
@@ -652,12 +1095,31 @@ export interface SetupHealthDomainFact {
   // Served with a certificate its owner uploaded: there is none to issue.
   isCustomCertificate?: boolean | undefined;
   /*
+   * When that certificate expires, as an ISO date (#12972); null or left
+   * out when it could not be read, or by a server from before it was kept.
+   */
+  uploadedCertificateExpiresAt?: string | null | undefined;
+  /*
    * Where its free certificate stands, as the Custom Domains page's Status
    * column reads it (CertificateOrder.getCertificateStates): read only for
    * a verified domain with no uploaded certificate, on an installation that
    * issues free certificates. Undefined or null when not read.
    */
   certificate?: SetupHealthDomainCertificateFact | null | undefined;
+  /*
+   * What the daily run found about to stop its free certificate working,
+   * and emailed the project's owners of (#12983); null or left out when
+   * nothing, or by a server from before it was kept.
+   */
+  certificateNotice?: SetupHealthDomainCertificateNoticeFact | null | undefined;
+}
+
+export interface SetupHealthDomainCertificateNoticeFact {
+  reason: SetupHealthCertificateEndingReason;
+  // Why, in English: the words of its last failed order (#12969).
+  why: string;
+  // When its certificate expires, as an ISO date.
+  stopsWorkingAt: string;
 }
 
 export interface SetupHealthDomainCertificateFact {
@@ -665,6 +1127,42 @@ export interface SetupHealthDomainCertificateFact {
   expiresAt: string | null;
   // Its last order failed, and no order since has succeeded.
   hasOrderFailed: boolean;
+}
+
+export interface SetupHealthDashboardDomainFact {
+  id: string;
+  fullDomain: string;
+  dashboardId: string;
+  dashboardName: string;
+  isCnameVerified: boolean;
+  // When it was added, as an ISO date.
+  createdAt: string | null;
+  // Served with a certificate its owner uploaded: there is none to issue.
+  isCustomCertificate?: boolean | undefined;
+  /*
+   * When that certificate expires, as an ISO date (#13241); null or left
+   * out when it could not be read, or by a server from before it was kept.
+   */
+  uploadedCertificateExpiresAt?: string | null | undefined;
+  certificate?: SetupHealthDomainCertificateFact | null | undefined;
+}
+
+export interface SetupHealthFormDomainFact {
+  id: string;
+  fullDomain: string;
+  formId: string;
+  formName: string;
+  isCnameVerified: boolean;
+  // When it was added, as an ISO date.
+  createdAt: string | null;
+  // Served with a certificate its owner uploaded: there is none to issue.
+  isCustomCertificate?: boolean | undefined;
+  /*
+   * When that certificate expires, as an ISO date (#13241); null or left
+   * out when it could not be read, or by a server from before it was kept.
+   */
+  uploadedCertificateExpiresAt?: string | null | undefined;
+  certificate?: SetupHealthDomainCertificateFact | null | undefined;
 }
 
 export interface SetupHealthIngestionKeyFact {
@@ -693,6 +1191,26 @@ export interface SetupHealthWorkspaceFact {
   workspaceName: string;
   // How many notification rules post to it.
   ruleCount: number;
+  /*
+   * The project's connection to it, and when it stopped taking posts (an
+   * ISO date) with what the workspace said - "token_revoked" (#12939).
+   * Null or left out while it works.
+   */
+  connectionId?: string | undefined;
+  brokenSince?: string | null | undefined;
+  brokenReason?: string | null | undefined;
+}
+
+// A notification rule whose channel refused its posts (#12939).
+export interface SetupHealthWorkspaceRuleFact {
+  id: string;
+  name: string;
+  // Slack, MicrosoftTeams or Mattermost (WorkspaceType).
+  workspaceType: string;
+  // Since when, as an ISO date.
+  brokenSince: string;
+  // The channel, and what the workspace said: "#incidents: is_archived".
+  brokenReason: string | null;
 }
 
 export interface SetupHealthTelemetryFact {
@@ -732,6 +1250,7 @@ export function makeSetupHealthFinding(data: {
   fixRecordId?: string | undefined;
   startsAt?: string | undefined;
   balanceInUSDCents?: number | undefined;
+  details?: string | undefined;
 }): SetupHealthFinding {
   const values: Record<string, string> = data.values || {};
   const subject: string = data.subject || "";
@@ -761,6 +1280,10 @@ export function makeSetupHealthFinding(data: {
 
   if (data.balanceInUSDCents !== undefined) {
     finding.balanceInUSDCents = data.balanceInUSDCents;
+  }
+
+  if (data.details) {
+    finding.details = data.details;
   }
 
   return finding;
@@ -794,6 +1317,9 @@ const PERSON_PROBLEM_REASONS: Readonly<
   [WhoIsToldPersonProblem.NoRuleNoFallback]:
     SetupHealthResponderReason.NoRuleNoFallback,
   [WhoIsToldPersonProblem.OptedOut]: SetupHealthResponderReason.OptedOut,
+  // Paged only where their last pages were not delivered (#13085, #13086), as Readiness says it (#12946).
+  [WhoIsToldPersonProblem.PagesNotDelivered]:
+    SetupHealthResponderReason.PagesNotDelivered,
 };
 
 // A responder who can't be paged, for one reason.
@@ -1207,6 +1733,54 @@ function getBreakFinding(data: {
         values: { policy: name },
       });
     }
+    case WhoIsToldBreakKind.PolicyLaterLevelReachesNobody: {
+      if (!brk.policyId) {
+        return null;
+      }
+
+      const name: string =
+        brk.policyName || policyName(data.facts, brk.policyId);
+      const level: string = String(brk.levelOrder || 2);
+
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.PolicyLaterLevelReachesNobody,
+        level: SetupHealthLevel.WorthFixing,
+        subject: level,
+        record: {
+          kind: SetupHealthRecordKind.OnCallDutyPolicy,
+          id: brk.policyId,
+          name: name,
+        },
+        related: [data.monitor],
+        fix: SetupHealthFix.OnCallPolicy,
+        fixRecordId: brk.policyId,
+        words: SETUP_HEALTH_WORDS.policyLaterLevelReachesNobody,
+        values: { policy: name, level: level },
+      });
+    }
+    case WhoIsToldBreakKind.PolicyBrokenRepeatLoop: {
+      if (!brk.policyId) {
+        return null;
+      }
+
+      const name: string =
+        brk.policyName || policyName(data.facts, brk.policyId);
+
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.PolicyBrokenRepeatLoop,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.OnCallDutyPolicy,
+          id: brk.policyId,
+          name: name,
+        },
+        related: [data.monitor],
+        fix: SetupHealthFix.OnCallPolicy,
+        fixRecordId: brk.policyId,
+        words: SETUP_HEALTH_WORDS.policyBrokenRepeatLoop,
+        values: { policy: name },
+      });
+    }
     case WhoIsToldBreakKind.PersonUnreachable: {
       const reason: SetupHealthResponderReason | undefined = brk.problem
         ? PERSON_PROBLEM_REASONS[brk.problem]
@@ -1356,8 +1930,9 @@ function getPolicyIdsNamedByCriteria(
 }
 
 /*
- * A policy nothing runs: no enabled on-call rule of any kind names it, and
- * no monitor's criteria does. It pages nobody unless somebody adds it to an
+ * A policy nothing runs: no enabled on-call rule of any kind names it, nor
+ * any enabled grouping rule for the episodes it opens (#12124), and no
+ * monitor's criteria does. It pages nobody unless somebody adds it to an
  * incident by hand.
  */
 export function getPolicyNotRunFindings(
@@ -1458,7 +2033,8 @@ export function usesPaidMessages(facts: SetupHealthFacts): boolean {
   for (const chain of facts.chains) {
     for (const item of chain.criteria) {
       for (const event of item.events) {
-        for (const policy of event.policies) {
+        // Its own page, and its episode's (#12124).
+        for (const policy of getWhoIsToldPagedPolicies(event)) {
           for (const person of policy.people as Array<WhoIsToldPerson>) {
             for (const channel of person.channels) {
               if (
@@ -1528,6 +2104,78 @@ export function getServerFindings(
   }
 
   return [serverFinding(facts, WhoIsToldServerChannel.Email, [])];
+}
+
+const TWILIO_FAILING_VALUES: ReadonlyArray<string> =
+  Object.values(ProjectTwilioFailing);
+
+/*
+ * A project's own Twilio config or mail server whose sends fail (#12937):
+ * on-call SMS and calls go through the project's default Twilio config
+ * and never fall back to the server's own account, and a status page's
+ * email through the mail server it names - so what goes through one that
+ * fails doesn't arrive. Named, with since when, and with what Twilio or
+ * the mail server said for those who may read it.
+ */
+export function getProjectSenderFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const sender of facts.projectSenders || []) {
+    if (!sender.id || !sender.failingSince) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: sender.kind,
+      id: sender.id,
+      name: sender.name,
+    };
+
+    const values: Record<string, string> = {
+      config: sender.name,
+      time: formatEnglishTime(sender.failingSince),
+    };
+
+    if (sender.kind === SetupHealthRecordKind.ProjectSmtpConfig) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.ProjectSmtpConfigFailing,
+          level: SetupHealthLevel.PagesWillNotArrive,
+          record: record,
+          fix: SetupHealthFix.ProjectSmtpConfigs,
+          words: SETUP_HEALTH_WORDS.projectSmtpConfigFailing,
+          values: values,
+          startsAt: sender.failingSince,
+          details: sender.lastFailure || undefined,
+        }),
+      );
+      continue;
+    }
+
+    const failing: ProjectTwilioFailing = TWILIO_FAILING_VALUES.includes(
+      sender.failing,
+    )
+      ? (sender.failing as ProjectTwilioFailing)
+      : ProjectTwilioFailing.SmsAndCalls;
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.ProjectTwilioConfigFailing,
+        level: SetupHealthLevel.PagesWillNotArrive,
+        record: record,
+        reason: failing,
+        fix: SetupHealthFix.ProjectTwilioConfigs,
+        words: SETUP_HEALTH_WORDS.projectTwilioConfigFailing[failing],
+        values: values,
+        startsAt: sender.failingSince,
+        details: ProjectSendingHealthUtil.getTwilioWords(sender) || undefined,
+      }),
+    );
+  }
+
+  return findings;
 }
 
 // A monitor's record, from what the server read of it.
@@ -1703,11 +2351,22 @@ export function getStatusPageDomainFindings(
  * being issued, with no failed order, is not a failure.
  */
 export function getDomainCertificateReason(
-  domain: SetupHealthDomainFact,
+  domain: Pick<
+    SetupHealthDomainFact,
+    | "isCnameVerified"
+    | "isCustomCertificate"
+    | "createdAt"
+    | "certificate"
+    | "uploadedCertificateExpiresAt"
+  >,
   now: number,
 ): SetupHealthCertificateReason | null {
   const certificate: SetupHealthDomainCertificateFact | null | undefined =
     domain.certificate;
+
+  if (domain.isCnameVerified && domain.isCustomCertificate) {
+    return getUploadedCertificateReason(domain, now);
+  }
 
   if (!domain.isCnameVerified || domain.isCustomCertificate || !certificate) {
     return null;
@@ -1736,10 +2395,49 @@ export function getDomainCertificateReason(
 }
 
 /*
+ * Why the certificate a verified domain's owner uploaded is about to stop
+ * serving it, or has (#12972): it expires within
+ * UPLOADED_CERTIFICATE_WARNING_DAYS (UploadedCertificateStage), or has
+ * expired. Null while it has
+ * longer, or when its expiry is not known - a certificate that cannot be
+ * read keeps serving as it did.
+ */
+export function getUploadedCertificateReason(
+  domain: Pick<SetupHealthDomainFact, "uploadedCertificateExpiresAt">,
+  now: number,
+): SetupHealthCertificateReason | null {
+  const stage: UploadedCertificateStage | null =
+    UploadedCertificateStageUtil.stageOf(
+      domain.uploadedCertificateExpiresAt,
+      new Date(now),
+    );
+
+  if (stage === UploadedCertificateStage.Expired) {
+    return SetupHealthCertificateReason.UploadedExpired;
+  }
+
+  return stage === UploadedCertificateStage.ExpiresSoon ||
+    stage === UploadedCertificateStage.ExpiresThisWeek
+    ? SetupHealthCertificateReason.UploadedExpiring
+    : null;
+}
+
+function getUploadedCertificateExpiresAtForReason(
+  domain: Pick<SetupHealthDomainFact, "uploadedCertificateExpiresAt">,
+  reason: SetupHealthCertificateReason,
+): string | null {
+  return reason === SetupHealthCertificateReason.UploadedExpiring ||
+    reason === SetupHealthCertificateReason.UploadedExpired
+    ? domain.uploadedCertificateExpiresAt || null
+    : null;
+}
+
+/*
  * A status page's custom domain whose CNAME record is verified, but whose
  * free certificate does not serve it: the page does not open on it over
  * HTTPS. A domain served with a certificate its owner uploaded has none to
- * issue.
+ * issue - but is told when that certificate is about to expire, or has
+ * (#12972).
  */
 export function getStatusPageDomainCertificateFindings(
   facts: SetupHealthFacts,
@@ -1754,6 +2452,9 @@ export function getStatusPageDomainCertificateFindings(
     if (!reason) {
       continue;
     }
+
+    const uploadedExpiresAt: string | null =
+      getUploadedCertificateExpiresAtForReason(domain, reason);
 
     findings.push(
       makeSetupHealthFinding({
@@ -1778,7 +2479,328 @@ export function getStatusPageDomainCertificateFindings(
         values: {
           domain: domain.fullDomain,
           statusPage: domain.statusPageName,
+          // When an uploaded certificate expires, the reader's way (#12972).
+          ...(uploadedExpiresAt
+            ? { time: formatEnglishTime(uploadedExpiresAt) }
+            : {}),
         },
+        startsAt: uploadedExpiresAt || undefined,
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
+ * A status page's custom domain whose free certificate is about to stop
+ * working, for a cause only the project can fix (#12983), as the daily run
+ * found it and emailed the project's owners: at the top of the page, so
+ * whoever opens it sees it too, the email or not.
+ */
+export function getStatusPageDomainCertificateEndingFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const now: number = new Date(facts.now).getTime();
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const domain of facts.statusPageDomains) {
+    const notice: SetupHealthDomainCertificateNoticeFact | null | undefined =
+      domain.certificateNotice;
+
+    if (!notice || domain.isCustomCertificate) {
+      continue;
+    }
+
+    const stopsWorkingAt: number = new Date(notice.stopsWorkingAt).getTime();
+    const servedUntil: number = domain.certificate?.expiresAt
+      ? new Date(domain.certificate.expiresAt).getTime()
+      : Number.NaN;
+
+    /*
+     * Past its date, the Custom Domains Status column says it expired; a
+     * certificate renewed since the run found it has put it right.
+     */
+    if (
+      Number.isNaN(stopsWorkingAt) ||
+      stopsWorkingAt <= now ||
+      (!Number.isNaN(servedUntil) && servedUntil !== stopsWorkingAt)
+    ) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.StatusPageDomainCertificateEnding,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.StatusPageDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        reason: notice.reason,
+        related: [
+          {
+            kind: SetupHealthRecordKind.StatusPage,
+            id: domain.statusPageId,
+            name: domain.statusPageName,
+          },
+        ],
+        fix: SetupHealthFix.StatusPageDomains,
+        fixRecordId: domain.statusPageId,
+        words:
+          SETUP_HEALTH_WORDS.statusPageDomainCertificateEnding[notice.reason],
+        values: {
+          domain: domain.fullDomain,
+          statusPage: domain.statusPageName,
+          reason: notice.why,
+          time: formatEnglishTime(notice.stopsWorkingAt),
+        },
+        startsAt: notice.stopsWorkingAt,
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
+ * A dashboard's custom domain whose CNAME record has not been verified past
+ * the initial grace window: the dashboard does not open on it yet.
+ */
+export function getDashboardDomainFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const domains: Array<SetupHealthDashboardDomainFact> =
+    facts.dashboardDomains || [];
+
+  if (domains.length === 0) {
+    return [];
+  }
+
+  const now: number = new Date(facts.now).getTime();
+
+  return domains
+    .filter((domain: SetupHealthDashboardDomainFact): boolean => {
+      if (domain.isCnameVerified) {
+        return false;
+      }
+
+      const createdAt: number = domain.createdAt
+        ? new Date(domain.createdAt).getTime()
+        : Number.NaN;
+
+      return (
+        Number.isNaN(createdAt) ||
+        now - createdAt > DOMAIN_VERIFICATION_GRACE_IN_MS
+      );
+    })
+    .map((domain: SetupHealthDashboardDomainFact): SetupHealthFinding => {
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.DashboardDomainNotVerified,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: domain.dashboardId,
+            name: domain.dashboardName,
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: domain.dashboardId,
+        words: SETUP_HEALTH_WORDS.dashboardDomainNotVerified,
+        values: {
+          domain: domain.fullDomain,
+          dashboard: domain.dashboardName,
+        },
+      });
+    });
+}
+
+/*
+ * A dashboard's custom domain whose CNAME record is verified, but whose free
+ * SSL certificate has expired or failed issuance, or whose uploaded
+ * certificate expires within 30 days or has expired (#13241).
+ */
+export function getDashboardDomainCertificateFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const domains: Array<SetupHealthDashboardDomainFact> =
+    facts.dashboardDomains || [];
+
+  if (domains.length === 0) {
+    return [];
+  }
+
+  const now: number = new Date(facts.now).getTime();
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const domain of domains) {
+    const reason: SetupHealthCertificateReason | null =
+      getDomainCertificateReason(domain, now);
+
+    if (!reason) {
+      continue;
+    }
+
+    const uploadedExpiresAt: string | null =
+      getUploadedCertificateExpiresAtForReason(domain, reason);
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        reason: reason,
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: domain.dashboardId,
+            name: domain.dashboardName,
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: domain.dashboardId,
+        words: SETUP_HEALTH_WORDS.dashboardDomainCertificateFailed[reason],
+        values: {
+          domain: domain.fullDomain,
+          dashboard: domain.dashboardName,
+          // When an uploaded certificate expires, the reader's way (#13241).
+          ...(uploadedExpiresAt
+            ? { time: formatEnglishTime(uploadedExpiresAt) }
+            : {}),
+        },
+        startsAt: uploadedExpiresAt || undefined,
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
+ * A form's custom domain whose CNAME record has not been verified past the
+ * initial grace window: the form does not open on it yet.
+ */
+export function getFormDomainFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const domains: Array<SetupHealthFormDomainFact> = facts.formDomains || [];
+
+  if (domains.length === 0) {
+    return [];
+  }
+
+  const now: number = new Date(facts.now).getTime();
+
+  return domains
+    .filter((domain: SetupHealthFormDomainFact): boolean => {
+      if (domain.isCnameVerified) {
+        return false;
+      }
+
+      const createdAt: number = domain.createdAt
+        ? new Date(domain.createdAt).getTime()
+        : Number.NaN;
+
+      return (
+        Number.isNaN(createdAt) ||
+        now - createdAt > DOMAIN_VERIFICATION_GRACE_IN_MS
+      );
+    })
+    .map((domain: SetupHealthFormDomainFact): SetupHealthFinding => {
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.FormDomainNotVerified,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: domain.formId,
+            name: domain.formName,
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: domain.formId,
+        words: SETUP_HEALTH_WORDS.formDomainNotVerified,
+        values: {
+          domain: domain.fullDomain,
+          form: domain.formName,
+        },
+      });
+    });
+}
+
+/*
+ * A form's custom domain whose CNAME record is verified, but whose free SSL
+ * certificate has expired or failed issuance, or whose uploaded certificate
+ * expires within 30 days or has expired (#13241).
+ */
+export function getFormDomainCertificateFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const domains: Array<SetupHealthFormDomainFact> = facts.formDomains || [];
+
+  if (domains.length === 0) {
+    return [];
+  }
+
+  const now: number = new Date(facts.now).getTime();
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const domain of domains) {
+    const reason: SetupHealthCertificateReason | null =
+      getDomainCertificateReason(domain, now);
+
+    if (!reason) {
+      continue;
+    }
+
+    const uploadedExpiresAt: string | null =
+      getUploadedCertificateExpiresAtForReason(domain, reason);
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        reason: reason,
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: domain.formId,
+            name: domain.formName,
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: domain.formId,
+        words: SETUP_HEALTH_WORDS.formDomainCertificateFailed[reason],
+        values: {
+          domain: domain.fullDomain,
+          form: domain.formName,
+          // When an uploaded certificate expires, the reader's way (#13241).
+          ...(uploadedExpiresAt
+            ? { time: formatEnglishTime(uploadedExpiresAt) }
+            : {}),
+        },
+        startsAt: uploadedExpiresAt || undefined,
       }),
     );
   }
@@ -1818,7 +2840,8 @@ export function getWorkspaceFindings(
 ): Array<SetupHealthFinding> {
   return facts.workspaces
     .filter((workspace: SetupHealthWorkspaceFact): boolean => {
-      return workspace.ruleCount === 0;
+      // One that refuses every post says so instead (getWorkspaceBrokenFindings).
+      return workspace.ruleCount === 0 && !workspace.brokenSince;
     })
     .map((workspace: SetupHealthWorkspaceFact): SetupHealthFinding => {
       return makeSetupHealthFinding({
@@ -1831,6 +2854,86 @@ export function getWorkspaceFindings(
         values: { workspace: workspace.workspaceName },
       });
     });
+}
+
+/*
+ * A Slack or Microsoft Teams connection that refuses OneUptime's posts,
+ * and a notification rule whose channel refuses its posts (#12939), as the
+ * posts wrote them (WorkspaceBrokenState): since when, and what the
+ * workspace said under Details. A rule's is said only while its
+ * workspace is connected and its connection works: a broken connection
+ * refuses for every rule, and is the one to fix first.
+ */
+export function getWorkspaceBrokenFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const workspace of facts.workspaces) {
+    if (!workspace.brokenSince || !workspace.connectionId) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.WorkspaceConnectionBroken,
+        level: SetupHealthLevel.PagesWillNotArrive,
+        record: {
+          kind: SetupHealthRecordKind.WorkspaceProjectAuthToken,
+          id: workspace.connectionId,
+          name: workspace.workspaceName,
+        },
+        subject: workspace.workspaceType,
+        fix: SetupHealthFix.WorkspaceConnection,
+        words: SETUP_HEALTH_WORDS.workspaceConnectionBroken,
+        values: {
+          workspace: workspace.workspaceName,
+          time: formatEnglishTime(workspace.brokenSince),
+        },
+        startsAt: workspace.brokenSince,
+        details: workspace.brokenReason || undefined,
+      }),
+    );
+  }
+
+  for (const rule of facts.brokenWorkspaceRules || []) {
+    if (!rule.id || !rule.brokenSince) {
+      continue;
+    }
+
+    const workspace: SetupHealthWorkspaceFact | undefined =
+      facts.workspaces.find((item: SetupHealthWorkspaceFact): boolean => {
+        return item.workspaceType === rule.workspaceType;
+      });
+
+    if (!workspace || workspace.brokenSince) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.WorkspaceRuleChannelBroken,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.WorkspaceNotificationRule,
+          id: rule.id,
+          name: rule.name,
+        },
+        subject: rule.workspaceType,
+        fix: SetupHealthFix.ProjectWorkspaceNotificationRules,
+        words: SETUP_HEALTH_WORDS.workspaceRuleChannelBroken,
+        values: {
+          rule: rule.name,
+          workspace: workspace.workspaceName,
+          time: formatEnglishTime(rule.brokenSince),
+        },
+        startsAt: rule.brokenSince,
+        details: rule.brokenReason || undefined,
+      }),
+    );
+  }
+
+  return findings;
 }
 
 // Telemetry arrives, and no monitor of logs, metrics, traces or exceptions watches it.
@@ -1942,6 +3045,431 @@ export function getIngestionKeyFindings(
     });
 }
 
+// Placeholder version reported before a OneUptime release version is baked in.
+const ONEUPTIME_FLEET_PLACEHOLDER_VERSIONS: ReadonlyArray<string> = ["1.0.0"];
+
+/*
+ * Fleet health findings (#11670): disconnected or failing runtimes and
+ * connections (WorthFixing), and outdated custom probes, runners or agents
+ * (Suggestion). Only emits findings for records present in facts.fleet — a
+ * project that doesn't use a product produces zero findings.
+ */
+export function getFleetFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const fleet: SetupHealthFleetFacts | undefined = facts.fleet;
+
+  if (!fleet) {
+    return [];
+  }
+
+  const findings: Array<SetupHealthFinding> = [];
+  const serverVersion: string | null = VersionUtil.canonicalize(
+    fleet.serverVersion,
+  );
+  const hostCollectorLatest: string | null = VersionUtil.canonicalize(
+    fleet.hostCollectorLatestVersion ?? HOST_COLLECTOR_PINNED_VERSION,
+  );
+
+  for (const probe of fleet.probes) {
+    if (!probe.id) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: SetupHealthRecordKind.Probe,
+      id: probe.id,
+      name: probe.name,
+    };
+
+    if (probe.isDisconnected) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.ProbeDisconnected,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.ProbeOverview,
+          fixRecordId: probe.id,
+          words: SETUP_HEALTH_WORDS.probeDisconnected,
+          values: { probe: probe.name },
+        }),
+      );
+    }
+
+    if (serverVersion && probe.reportedVersion) {
+      const comparison: ProbeReleaseComparison =
+        ProbeReportedVersionUtil.getReleaseStatus({
+          isGlobalProbe: false,
+          reportedVersion: probe.reportedVersion,
+          lastAlive: probe.lastAlive || null,
+          serverVersion: serverVersion,
+        });
+
+      const probeRelease: string | null = ProbeReportedVersionUtil.getRelease(
+        probe.reportedVersion,
+      );
+
+      if (
+        comparison.status === ProbeReleaseStatus.Outdated &&
+        probeRelease &&
+        comparison.serverRelease
+      ) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.ProbeOutdated,
+            level: SetupHealthLevel.Suggestion,
+            record: record,
+            fix: SetupHealthFix.ProbeOverview,
+            fixRecordId: probe.id,
+            words: SETUP_HEALTH_WORDS.probeOutdated,
+            values: {
+              probe: probe.name,
+              current: probeRelease,
+              latest: comparison.serverRelease,
+            },
+          }),
+        );
+      }
+    }
+  }
+
+  for (const runner of fleet.runners) {
+    if (!runner.id) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: SetupHealthRecordKind.Runner,
+      id: runner.id,
+      name: runner.name,
+    };
+
+    if (runner.isDisconnected) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.RunnerDisconnected,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.RunnerOverview,
+          fixRecordId: runner.id,
+          words: SETUP_HEALTH_WORDS.runnerDisconnected,
+          values: { runner: runner.name },
+        }),
+      );
+    }
+
+    if (serverVersion && runner.agentVersion) {
+      const status: AgentVersionStatus = AgentVersionUtil.getStatus({
+        agentVersion: runner.agentVersion,
+        latestVersion: serverVersion,
+        placeholderVersions: ONEUPTIME_FLEET_PLACEHOLDER_VERSIONS,
+      });
+
+      if (status === AgentVersionStatus.Outdated) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.RunnerOutdated,
+            level: SetupHealthLevel.Suggestion,
+            record: record,
+            fix: SetupHealthFix.Fleet,
+            words: SETUP_HEALTH_WORDS.runnerOutdated,
+            values: {
+              runner: runner.name,
+              current:
+                VersionUtil.canonicalize(runner.agentVersion) ||
+                runner.agentVersion,
+              latest: serverVersion,
+            },
+          }),
+        );
+      }
+    }
+  }
+
+  for (const resource of fleet.resources) {
+    if (!resource.id) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: resource.kind,
+      id: resource.id,
+      name: resource.name,
+    };
+
+    if (resource.isDisconnected) {
+      if (resource.kind === SetupHealthRecordKind.Host) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.HostDisconnected,
+            level: SetupHealthLevel.WorthFixing,
+            record: record,
+            fix: SetupHealthFix.HostOverview,
+            fixRecordId: resource.id,
+            words: SETUP_HEALTH_WORDS.hostDisconnected,
+            values: { host: resource.name },
+          }),
+        );
+      } else if (resource.kind === SetupHealthRecordKind.KubernetesCluster) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.KubernetesClusterDisconnected,
+            level: SetupHealthLevel.WorthFixing,
+            record: record,
+            fix: SetupHealthFix.KubernetesClusterOverview,
+            fixRecordId: resource.id,
+            words: SETUP_HEALTH_WORDS.kubernetesClusterDisconnected,
+            values: { cluster: resource.name },
+          }),
+        );
+      } else if (resource.kind === SetupHealthRecordKind.DockerHost) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.DockerHostDisconnected,
+            level: SetupHealthLevel.WorthFixing,
+            record: record,
+            fix: SetupHealthFix.DockerHostOverview,
+            fixRecordId: resource.id,
+            words: SETUP_HEALTH_WORDS.dockerHostDisconnected,
+            values: { host: resource.name },
+          }),
+        );
+      }
+    }
+
+    const latestVersion: string | null =
+      resource.kind === SetupHealthRecordKind.Host
+        ? hostCollectorLatest
+        : serverVersion;
+    const placeholders: ReadonlyArray<string> | undefined =
+      resource.kind === SetupHealthRecordKind.KubernetesCluster
+        ? ONEUPTIME_FLEET_PLACEHOLDER_VERSIONS
+        : undefined;
+
+    if (latestVersion && resource.agentVersion) {
+      const status: AgentVersionStatus = AgentVersionUtil.getStatus({
+        agentVersion: resource.agentVersion,
+        latestVersion: latestVersion,
+        placeholderVersions: placeholders,
+      });
+
+      if (status === AgentVersionStatus.Outdated) {
+        findings.push(
+          makeSetupHealthFinding({
+            check: SetupHealthCheck.AgentOutdated,
+            level: SetupHealthLevel.Suggestion,
+            record: record,
+            fix: SetupHealthFix.Fleet,
+            words: SETUP_HEALTH_WORDS.agentOutdated,
+            values: {
+              resource: resource.name,
+              current:
+                VersionUtil.canonicalize(resource.agentVersion) ||
+                resource.agentVersion,
+              latest: latestVersion,
+            },
+          }),
+        );
+      }
+    }
+  }
+
+  for (const connection of fleet.connections) {
+    if (!connection.id || !connection.isEnabled || !connection.lastError) {
+      continue;
+    }
+
+    const record: SetupHealthRecord = {
+      kind: connection.kind,
+      id: connection.id,
+      name: connection.name,
+    };
+
+    if (connection.kind === SetupHealthRecordKind.CloudConnection) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.CloudConnectionFailed,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.CloudConnect,
+          words: SETUP_HEALTH_WORDS.cloudConnectionFailed,
+          values: { connection: connection.name },
+        }),
+      );
+    } else if (
+      connection.kind === SetupHealthRecordKind.SecurityEventConnection
+    ) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.SecurityEventConnectionFailed,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.SecurityEventConnections,
+          words: SETUP_HEALTH_WORDS.securityEventConnectionFailed,
+          values: { connection: connection.name },
+        }),
+      );
+    } else if (connection.kind === SetupHealthRecordKind.DataBiConnection) {
+      findings.push(
+        makeSetupHealthFinding({
+          check: SetupHealthCheck.DataConnectionFailed,
+          level: SetupHealthLevel.WorthFixing,
+          record: record,
+          fix: SetupHealthFix.DataBiConnections,
+          words: SETUP_HEALTH_WORDS.dataConnectionFailed,
+          values: { connection: connection.name },
+        }),
+      );
+    }
+  }
+
+  return findings;
+}
+
+/*
+ * A step's value and a resource's, as InfrastructureResourceBinding matches
+ * them: the spaces around it and its case aside. Host names are stored
+ * trimmed and lowercased; a cluster's identifier is bound case aside too.
+ */
+function isSameResourceValue(
+  stepValue: string | null | undefined,
+  resourceValue: string | null | undefined,
+): boolean {
+  const step: string = (stepValue || "").trim().toLowerCase();
+
+  return step.length > 0 && step === (resourceValue || "").trim().toLowerCase();
+}
+
+/*
+ * Whether one step of a monitor watches a resource: a step of its kind that
+ * names no resource watches every one (a fleet monitor, #11672), else the
+ * one it is bound to by id, or the one its value names. Any of them is
+ * enough: a resource is never said to be unwatched by mistake.
+ */
+export function doesSetupHealthWatchCover(data: {
+  watch: SetupHealthMonitorWatch;
+  resource: SetupHealthCollectorResourceFact;
+}): boolean {
+  const { watch, resource } = data;
+
+  if (watch.kind !== resource.kind) {
+    return false;
+  }
+
+  if (!watch.resourceId && !(watch.identifier || "").trim()) {
+    return true;
+  }
+
+  if (watch.resourceId && watch.resourceId === resource.id) {
+    return true;
+  }
+
+  return isSameResourceValue(watch.identifier, resource.identifier);
+}
+
+// Each kind's check, fix, words, and the name its words set in.
+const NOT_WATCHED: Readonly<
+  Record<
+    SetupHealthCollectorRecordKind,
+    {
+      check: SetupHealthCheck;
+      fix: SetupHealthFix;
+      words: string;
+      value: string;
+    }
+  >
+> = {
+  [SetupHealthRecordKind.Host]: {
+    check: SetupHealthCheck.HostNotWatched,
+    fix: SetupHealthFix.HostRecommendations,
+    words: SETUP_HEALTH_WORDS.hostNotWatched,
+    value: "host",
+  },
+  [SetupHealthRecordKind.KubernetesCluster]: {
+    check: SetupHealthCheck.KubernetesClusterNotWatched,
+    fix: SetupHealthFix.KubernetesClusterRecommendations,
+    words: SETUP_HEALTH_WORDS.kubernetesClusterNotWatched,
+    value: "cluster",
+  },
+  [SetupHealthRecordKind.DockerHost]: {
+    check: SetupHealthCheck.DockerHostNotWatched,
+    fix: SetupHealthFix.DockerHostRecommendations,
+    words: SETUP_HEALTH_WORDS.dockerHostNotWatched,
+    value: "host",
+  },
+};
+
+/*
+ * WHAT NO MONITOR ALERTS ON (#12553): each host, Kubernetes cluster and
+ * Docker host that reports to OneUptime while no monitor that is on
+ * watches it. When it breaks, nobody is told. Every resource's
+ * Recommendations page says what to watch it with; this is the one list of
+ * the resources that have nothing at all, across the project.
+ *
+ * A suggestion, as TelemetryNotWatched is: a resource read for its charts
+ * alone is often fine as it is, and a team that watches it some other way
+ * dismisses it with a reason. One that stopped reporting is the
+ * Disconnected checks' finding, not this one; a monitor turned off watches
+ * nothing. The fix opens its Recommendations page, where its recommended
+ * monitors are made for it alone, or for every one of its kind.
+ */
+export function getResourceNotWatchedFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const resources: Array<SetupHealthCollectorResourceFact> =
+    facts.fleet?.resources || [];
+
+  if (resources.length === 0) {
+    return [];
+  }
+
+  const watches: Array<SetupHealthMonitorWatch> = facts.monitors
+    .filter((monitor: SetupHealthMonitorFact): boolean => {
+      return !monitor.isTurnedOff;
+    })
+    .flatMap(
+      (monitor: SetupHealthMonitorFact): Array<SetupHealthMonitorWatch> => {
+        return monitor.watches || [];
+      },
+    );
+
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const resource of resources) {
+    if (!resource.id || resource.isDisconnected) {
+      continue;
+    }
+
+    const isWatched: boolean = watches.some(
+      (watch: SetupHealthMonitorWatch): boolean => {
+        return doesSetupHealthWatchCover({ watch, resource });
+      },
+    );
+
+    if (isWatched) {
+      continue;
+    }
+
+    const kind: (typeof NOT_WATCHED)[SetupHealthCollectorRecordKind] =
+      NOT_WATCHED[resource.kind];
+    const name: string = resource.name || resource.identifier || "";
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: kind.check,
+        level: SetupHealthLevel.Suggestion,
+        record: { kind: resource.kind, id: resource.id, name: name },
+        fix: kind.fix,
+        fixRecordId: resource.id,
+        words: kind.words,
+        values: { [kind.value]: name },
+      }),
+    );
+  }
+
+  return findings;
+}
+
 // The rules, each a function of the facts.
 export const SETUP_HEALTH_RULES: ReadonlyArray<
   (facts: SetupHealthFacts) => Array<SetupHealthFinding>
@@ -1956,6 +3484,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getResponderFindings,
   getResponderPhoneFindings,
   getServerFindings,
+  getProjectSenderFindings,
   getOwnerNotEmailedFindings,
   getPolicyNotRunFindings,
   getScheduleFindings,
@@ -1965,10 +3494,18 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getStatusPageFindings,
   getStatusPageDomainFindings,
   getStatusPageDomainCertificateFindings,
+  getStatusPageDomainCertificateEndingFindings,
+  getDashboardDomainFindings,
+  getDashboardDomainCertificateFindings,
+  getFormDomainFindings,
+  getFormDomainCertificateFindings,
   getOwnerFindings,
   getWorkspaceFindings,
+  getWorkspaceBrokenFindings,
   getTelemetryFindings,
   getIngestionKeyFindings,
+  getFleetFindings,
+  getResourceNotWatchedFindings,
 ];
 
 function addRelated(
@@ -2200,6 +3737,8 @@ export interface SetupHealthReadable {
   policyIds: ReadonlySet<string>;
   scheduleIds: ReadonlySet<string>;
   statusPageIds: ReadonlySet<string>;
+  dashboardIds?: ReadonlySet<string> | undefined;
+  formIds?: ReadonlySet<string> | undefined;
   ingestionKeyIds: ReadonlySet<string>;
   // The caller may read the project's on-call policies (and so Readiness).
   canReadResponders: boolean;
@@ -2210,6 +3749,33 @@ export interface SetupHealthReadable {
   teamIds?: ReadonlySet<string> | undefined;
   incidentOwnerRuleIds?: ReadonlySet<string> | undefined;
   alertOwnerRuleIds?: ReadonlySet<string> | undefined;
+  // A project's own Twilio configs and mail servers (#12937): none when not said.
+  projectCallSmsConfigIds?: ReadonlySet<string> | undefined;
+  projectSmtpConfigIds?: ReadonlySet<string> | undefined;
+  /*
+   * The project's Slack and Microsoft Teams connections, and its
+   * notification rules (#12939): none when not said.
+   */
+  workspaceConnectionIds?: ReadonlySet<string> | undefined;
+  workspaceNotificationRuleIds?: ReadonlySet<string> | undefined;
+  /*
+   * The records whose findings' details - another system's own words - the
+   * caller may read (SetupHealthFinding.details): a project's own Twilio
+   * config's or mail server's, for its owners and admins (#12937), and
+   * what Slack or Microsoft Teams said of a connection or a rule's channel,
+   * for whoever may read it (#12939). None when not said: no finding keeps
+   * its details.
+   */
+  detailIds?: ReadonlySet<string> | undefined;
+  // Fleet runtimes and connections (#11670): none when not said.
+  probeIds?: ReadonlySet<string> | undefined;
+  runnerIds?: ReadonlySet<string> | undefined;
+  hostIds?: ReadonlySet<string> | undefined;
+  kubernetesClusterIds?: ReadonlySet<string> | undefined;
+  dockerHostIds?: ReadonlySet<string> | undefined;
+  cloudConnectionIds?: ReadonlySet<string> | undefined;
+  securityEventConnectionIds?: ReadonlySet<string> | undefined;
+  dataBiConnectionIds?: ReadonlySet<string> | undefined;
 }
 
 function isRecordReadable(
@@ -2225,21 +3791,51 @@ function isRecordReadable(
       return readable.scheduleIds.has(record.id);
     case SetupHealthRecordKind.StatusPage:
       return readable.statusPageIds.has(record.id);
+    case SetupHealthRecordKind.Dashboard:
+      return Boolean(readable.dashboardIds?.has(record.id));
+    case SetupHealthRecordKind.Form:
+      return Boolean(readable.formIds?.has(record.id));
     case SetupHealthRecordKind.TelemetryIngestionKey:
       return readable.ingestionKeyIds.has(record.id);
     case SetupHealthRecordKind.User:
       return readable.canReadResponders;
     case SetupHealthRecordKind.StatusPageDomain:
-      // Read through its status page (isFindingReadable).
+    case SetupHealthRecordKind.DashboardDomain:
+    case SetupHealthRecordKind.FormDomain:
+      // Read through its parent resource (isFindingReadable).
       return false;
     case SetupHealthRecordKind.Project:
       return true;
+    case SetupHealthRecordKind.ProjectCallSMSConfig:
+      return Boolean(readable.projectCallSmsConfigIds?.has(record.id));
+    case SetupHealthRecordKind.ProjectSmtpConfig:
+      return Boolean(readable.projectSmtpConfigIds?.has(record.id));
+    case SetupHealthRecordKind.WorkspaceProjectAuthToken:
+      return Boolean(readable.workspaceConnectionIds?.has(record.id));
+    case SetupHealthRecordKind.WorkspaceNotificationRule:
+      return Boolean(readable.workspaceNotificationRuleIds?.has(record.id));
     case SetupHealthRecordKind.Team:
       return Boolean(readable.teamIds?.has(record.id));
     case SetupHealthRecordKind.IncidentOwnerRule:
       return Boolean(readable.incidentOwnerRuleIds?.has(record.id));
     case SetupHealthRecordKind.AlertOwnerRule:
       return Boolean(readable.alertOwnerRuleIds?.has(record.id));
+    case SetupHealthRecordKind.Probe:
+      return Boolean(readable.probeIds?.has(record.id));
+    case SetupHealthRecordKind.Runner:
+      return Boolean(readable.runnerIds?.has(record.id));
+    case SetupHealthRecordKind.Host:
+      return Boolean(readable.hostIds?.has(record.id));
+    case SetupHealthRecordKind.KubernetesCluster:
+      return Boolean(readable.kubernetesClusterIds?.has(record.id));
+    case SetupHealthRecordKind.DockerHost:
+      return Boolean(readable.dockerHostIds?.has(record.id));
+    case SetupHealthRecordKind.CloudConnection:
+      return Boolean(readable.cloudConnectionIds?.has(record.id));
+    case SetupHealthRecordKind.SecurityEventConnection:
+      return Boolean(readable.securityEventConnectionIds?.has(record.id));
+    case SetupHealthRecordKind.DataBiConnection:
+      return Boolean(readable.dataBiConnectionIds?.has(record.id));
   }
 }
 
@@ -2256,6 +3852,24 @@ export function isSetupHealthFindingReadable(
     });
   }
 
+  if (finding.record.kind === SetupHealthRecordKind.DashboardDomain) {
+    return finding.related.some((record: SetupHealthRecord): boolean => {
+      return (
+        record.kind === SetupHealthRecordKind.Dashboard &&
+        Boolean(readable.dashboardIds?.has(record.id))
+      );
+    });
+  }
+
+  if (finding.record.kind === SetupHealthRecordKind.FormDomain) {
+    return finding.related.some((record: SetupHealthRecord): boolean => {
+      return (
+        record.kind === SetupHealthRecordKind.Form &&
+        Boolean(readable.formIds?.has(record.id))
+      );
+    });
+  }
+
   return isRecordReadable(finding.record, readable);
 }
 
@@ -2268,7 +3882,7 @@ export function redactSetupHealthFindings(
       return isSetupHealthFindingReadable(finding, readable);
     })
     .map((finding: SetupHealthFinding): SetupHealthFinding => {
-      return {
+      const redacted: SetupHealthFinding = {
         ...finding,
         related: finding.related.filter(
           (record: SetupHealthRecord): boolean => {
@@ -2276,6 +3890,16 @@ export function redactSetupHealthFindings(
           },
         ),
       };
+
+      // Another system's words, only for whoever may read them (#12937).
+      if (
+        redacted.details !== undefined &&
+        !readable.detailIds?.has(finding.record.id)
+      ) {
+        delete redacted.details;
+      }
+
+      return redacted;
     });
 }
 
@@ -2310,16 +3934,42 @@ export function doesSetupHealthFindingConcernRecord(
     return true;
   }
 
-  return (
+  if (
     record.kind === SetupHealthRecordKind.StatusPage &&
-    finding.record.kind === SetupHealthRecordKind.StatusPageDomain &&
-    finding.related.some((related: SetupHealthRecord): boolean => {
+    finding.record.kind === SetupHealthRecordKind.StatusPageDomain
+  ) {
+    return finding.related.some((related: SetupHealthRecord): boolean => {
       return (
         related.kind === SetupHealthRecordKind.StatusPage &&
         related.id === record.id
       );
-    })
-  );
+    });
+  }
+
+  if (
+    record.kind === SetupHealthRecordKind.Dashboard &&
+    finding.record.kind === SetupHealthRecordKind.DashboardDomain
+  ) {
+    return finding.related.some((related: SetupHealthRecord): boolean => {
+      return (
+        related.kind === SetupHealthRecordKind.Dashboard &&
+        related.id === record.id
+      );
+    });
+  }
+
+  if (
+    record.kind === SetupHealthRecordKind.Form &&
+    finding.record.kind === SetupHealthRecordKind.FormDomain
+  ) {
+    return finding.related.some((related: SetupHealthRecord): boolean => {
+      return (
+        related.kind === SetupHealthRecordKind.Form && related.id === record.id
+      );
+    });
+  }
+
+  return false;
 }
 
 export function getSetupHealthFindingsForRecord(

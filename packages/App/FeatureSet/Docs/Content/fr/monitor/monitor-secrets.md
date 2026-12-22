@@ -33,7 +33,7 @@ La sonde qui exécute la vérification reçoit la valeur, donc un moniteur qui u
 ### Ajouter un secret
 
 :::steps
-1. Allez dans **Moniteurs → Paramètres → Secrets** et cliquez sur **Créer : Secret de moniteur**.
+1. Allez dans **Moniteurs → Paramètres → Secrets sortants des moniteurs** et cliquez sur **Créer : Secret de moniteur**.
 2. Saisissez un **Nom** et la **Valeur du secret**. Le nom est ce à quoi vous faites référence, par exemple `ApiKey`. Il ne peut contenir que des lettres, des chiffres, des traits d'union (`-`) et des traits de soulignement (`_`), et deux secrets d'un même projet ne peuvent pas avoir le même. Pour la clé de configuration à deux facteurs d'un site, choisissez d'abord **Code à usage unique (TOTP)** (voir [Se connecter avec un code à usage unique](#se-connecter-avec-un-code-à-usage-unique)).
 3. À l'étape **Accès**, choisissez quels moniteurs peuvent l'utiliser (voir la section suivante), puis cliquez sur **Créer : Secret de moniteur**.
 :::
@@ -101,7 +101,7 @@ Quand vous testez un moniteur avant de l'enregistrer, seuls les secrets disponib
 Certains sites demandent, à la connexion, un code issu d'une application d'authentification. Un secret **Code à usage unique (TOTP)** contient la clé de configuration de ce site, pour qu'un moniteur puisse se connecter comme vous : partout où le moniteur utilise le secret, la sonde produit le code actuel à partir de sa propre horloge, au moment où la vérification en a besoin. La clé de configuration est enregistrée chiffrée et n'est plus jamais affichée, comme toute valeur de secret, et elle n'est jamais écrite dans le moniteur.
 
 1. Activez la connexion à deux facteurs pour le compte avec lequel le moniteur se connecte. Là où le site affiche un code QR, demandez plutôt à saisir la clé à la main, et copiez la clé de configuration ou le lien `otpauth://`.
-2. Allez dans **Moniteurs → Paramètres → Secrets**, cliquez sur **Créer : Secret de moniteur**, choisissez **Code à usage unique (TOTP)**, et collez la clé ou le lien dans **Clé de configuration**.
+2. Allez dans **Moniteurs → Paramètres → Secrets sortants des moniteurs**, cliquez sur **Créer : Secret de moniteur**, choisissez **Code à usage unique (TOTP)**, et collez la clé ou le lien dans **Clé de configuration**.
 3. Vérifiez que le **Code actuel** affiché en dessous correspond au code qu'affiche maintenant votre application d'authentification, puis choisissez quels moniteurs peuvent utiliser le secret à l'étape **Accès**, comme pour tout secret.
 
 | Ce que vous collez | Les codes que le moniteur produit |

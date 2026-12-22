@@ -1517,11 +1517,11 @@ describe("the addresses are the ones a server serves", () => {
   };
 
   test.each([...OTEL_SIGNALS])(
-    "the App serves %s at /otlp/v1/<signal>, which the ingress sends it as it is",
+    "the Rust telemetry server serves %s at /otlp/v1/<signal>, which the ingress sends it as it is",
     (signal: OtelSignal) => {
-      expect(read("../../FeatureSet/Telemetry/API/OTelIngest.ts")).toContain(
-        `"/otlp/v1/${signal}"`,
-      );
+      expect(
+        read("../../../../rust/crates/ou-telemetry/src/otlp_http.rs"),
+      ).toContain(`"/otlp/v1/${signal}"`);
       expect(read("../../../Nginx/default.conf.template")).toContain(
         "location /otlp {",
       );

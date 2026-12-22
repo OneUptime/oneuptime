@@ -147,7 +147,7 @@ Hur en bannlysning skapas, och hur den upphör:
 
 - Varje blockering är ett bannlysningsbeslut, skapat så som `cscli decisions add` skapar ett, under scenariot `oneuptime/blocklist`. CrowdSec behåller det som ett manuellt beslut, så det delas aldrig med CrowdSecs Central API om du inte delar manuella beslut. OneUptime läser och tar bara bort sina egna bannlysningar, aldrig en som en person eller CrowdSec har skapat.
 - En blockering med ett slut är en bannlysning till exakt det slutet, och CrowdSec häver den då själv, oavsett om OneUptime kan nå CrowdSec eller inte. En blockering tills den hävs är en bannlysning på 7 dagar, som förnyas när 3 dagar eller mindre återstår, så en bannlysning som OneUptime inte längre upprätthåller upphör inom en vecka.
-- **Häv** tar bort bannlysningen vid nästa genomgång, inom en minut. En bannlysning som tas bort i CrowdSec, med `cscli decisions delete` eller en flush, skapas igen vid nästa genomgång så länge blockeringen varar.
+- **Häv** tar bort bannlysningen inom en minut. En bannlysning som tas bort i CrowdSec, med `cscli decisions delete` eller en flush, skapas igen inom några minuter så länge blockeringen varar.
 - En adress eller ett intervall på en av CrowdSecs tillåtelselistor bannlyses aldrig: blockeringen visar den som inte tillämpad där, med tillåtelselistans namn, och en redan skapad bannlysning tas bort så snart en tillåtelselista innehåller adressen.
 - Ditt projekts egna adresser, till exempel dina **Betrodda proxyservrar**, lastbalanserare och edge-nätverk, blockeras aldrig någonstans, inte heller i CrowdSec. När CrowdSec själv bannlyser en av dem säger OneUptime det (se [När CrowdSec bannlyser en av dina egna adresser](#när-crowdsec-bannlyser-en-av-dina-egna-adresser)).
 - En domän, en URL eller en fil skickas inte till CrowdSec.
@@ -200,13 +200,13 @@ När ett larm som CrowdSec skickar innehåller ett beslut om en av de adresserna
 
 - larmets säkerhetshändelse börjar med det, som i `CrowdSec banned your own address 203.0.113.10.`, och säger vad adressen är; dess attribut `oneuptime.crowdsec.own_address` anger den;
 - ett eget ärende öppnas, High, oavsett anslutningens **Öppna ärenden från**, och en senare bannlysning av adressen läggs till i det medan det är öppet. En anslutning som inte är aktiverad öppnar inget;
-- dina säkerhetsadministratörer, eller dina projektägare där det inte finns någon, får ett e-postmeddelande med en länk till ärendet.
+- dina Säkerhetsadministratörer, eller dina Projektägare där det inte finns någon, får ett e-postmeddelande med en länk till ärendet.
 
 En privat adress räknas bara där en av dina poster anger den, till exempel ett intervall av betrodda proxyservrar: CrowdSecs eget `crowdsecurity/whitelists` håller som standard privata intervall utanför. Det som skyddar en adress anges bara där alla som läser ärendet får se det, så namnet på en värd eller en molnresurs utelämnas.
 
 Ärendets **Responsplan** har åtgärden:
 
-1. **Häv CrowdSecs bannlysning** avslutar via anslutningen varje beslut som gäller för adressen, oavsett vem som fattade det: ett klick medan **Blockera adresser med CrowdSec** är påslaget, för projektägare, projektadministratörer och säkerhetsadministratörer. Annars ger steget kommandot som ska köras på CrowdSec-värden:
+1. **Häv CrowdSecs bannlysning** avslutar via anslutningen varje beslut som gäller för adressen, oavsett vem som fattade det: ett klick medan **Blockera adresser med CrowdSec** är påslaget, för Projektägare, Projektadministratörer och Säkerhetsadministratörer. Annars ger steget kommandot som ska köras på CrowdSec-värden:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

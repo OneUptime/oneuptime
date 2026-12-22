@@ -54,7 +54,7 @@ const DashboardSideMenu: FunctionComponent = (): ReactElement => {
         },
         {
           link: {
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.PROFILES_AI_LOGS] as Route,
             ),

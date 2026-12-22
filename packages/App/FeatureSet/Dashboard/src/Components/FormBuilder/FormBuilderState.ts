@@ -312,8 +312,13 @@ export const updateFormField: UpdateFormFieldFunction = (data: {
 
     if (updated.isHidden) {
       updated.isRequired = false;
+      delete updated.visibleWhen;
     } else {
       delete updated.isHidden;
+    }
+
+    if (!updated.visibleWhen) {
+      delete updated.visibleWhen;
     }
 
     return updated;
@@ -373,9 +378,19 @@ export const removeFormField: RemoveFormFieldFunction = (data: {
   }
 
   return {
-    fields: data.fields.filter((candidate: FormField): boolean => {
-      return candidate.id !== data.id;
-    }),
+    fields: data.fields
+      .filter((candidate: FormField): boolean => {
+        return candidate.id !== data.id;
+      })
+      .map((candidate: FormField): FormField => {
+        if (candidate.visibleWhen?.fieldId === data.id) {
+          const cleaned: FormField = { ...candidate };
+          delete cleaned.visibleWhen;
+          return cleaned;
+        }
+
+        return candidate;
+      }),
     selectedId: null,
   };
 };

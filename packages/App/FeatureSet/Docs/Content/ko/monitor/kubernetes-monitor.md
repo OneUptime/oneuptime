@@ -24,7 +24,7 @@ flowchart TB
 
 - 클러스터에서 OneUptime Kubernetes 에이전트가 실행 중이어야 합니다. [Kubernetes 에이전트(Helm 설치)](/docs/monitor/kubernetes-agent)를 참고하세요. 설치 후 몇 분 안에 클러스터가 **Kubernetes** 에 나타납니다.
 - 컨트롤 플레인 템플릿(**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**)에는 에이전트의 컨트롤 플레인 수집 `controlPlane.enabled`가 필요합니다. 이것으로 API 서버는 바로 읽히지만, etcd와 스케줄러는 엔드포인트도 지정해야 합니다([컨트롤 플레인 모니터링 활성화](/docs/telemetry/kubernetes-agent#컨트롤-플레인-모니터링-활성화) 참고). 관리형 클러스터(EKS, GKE, AKS)는 이 엔드포인트를 노출하지 않으므로, 그곳에서는 이 모니터들이 데이터를 받지 못합니다.
-- 비용 템플릿(**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**)에는 에이전트의 비용 모니터링이 필요합니다. 이는 `gke-autopilot`과 `eks-fargate` 프리셋을 제외하면 기본적으로 켜져 있습니다([Kubernetes 비용 옵저버빌리티](/docs/telemetry/kubernetes-cost) 참고).
+- 비용 템플릿(**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**)에는 에이전트의 비용 모니터링이 필요합니다. 이는 `--set cost.enabled=true`로 켤 때까지 꺼져 있습니다([Kubernetes 비용 옵저버빌리티](/docs/telemetry/kubernetes-cost) 참고).
 
 ## Kubernetes 모니터 만들기
 

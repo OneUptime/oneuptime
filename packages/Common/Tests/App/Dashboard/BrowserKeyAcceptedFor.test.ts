@@ -206,24 +206,24 @@ describe("what a Browser key is accepted for", () => {
   });
 
   test("the token check says it to whoever checks a Browser key, Sentry's browser SDKs included", () => {
-    const answer: string = between(
-      read("packages/App/FeatureSet/Telemetry/API/OTelIngest.ts"),
-      "message: isBrowserKey",
-      '"Ingestion token is valid."',
+    const validateBlock: string = between(
+      read("rust/crates/ou-telemetry/src/auth.rs"),
+      "let message = match policy.key_type {",
+      "TelemetryIngestionKeyType::Mobile =>",
     );
 
-    expect(answer).toContain(JSON.stringify(TOKEN_CHECK));
+    expect(validateBlock).toContain(JSON.stringify(TOKEN_CHECK));
   });
 
   // A Mobile key's answer says where it works, and where it does not (#6457).
   test("the token check tells a Mobile key's holder it works only from a mobile app", () => {
-    const answer: string = between(
-      read("packages/App/FeatureSet/Telemetry/API/OTelIngest.ts"),
-      ": isMobileKey",
+    const validateBlock: string = between(
+      read("rust/crates/ou-telemetry/src/auth.rs"),
+      "let message = match policy.key_type {",
       '"Ingestion token is valid."',
     );
 
-    expect(answer).toContain(JSON.stringify(MOBILE_TOKEN_CHECK));
+    expect(validateBlock).toContain(JSON.stringify(MOBILE_TOKEN_CHECK));
   });
 
   test("the Key Type column's description, which the API reference and the OpenAPI spec show, says it with Sentry events", () => {

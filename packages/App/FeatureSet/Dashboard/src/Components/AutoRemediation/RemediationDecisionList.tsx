@@ -61,10 +61,20 @@ const DECISION_LINK_CLASS_NAME: string =
  * so Tab goes on from the card and a screen reader reads it. A place that
  * is not on the page leaves the page as it is.
  */
+export const REVEAL_PAGE_PLACE_EVENT: string = "oneuptime:reveal-page-place";
+
 export function goToPagePlace(
   placeId: string,
   from?: Element | null | undefined,
 ): boolean {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent(REVEAL_PAGE_PLACE_EVENT, {
+        detail: { placeId },
+      }),
+    );
+  }
+
   const element: HTMLElement | null = document.getElementById(placeId);
 
   if (!element) {

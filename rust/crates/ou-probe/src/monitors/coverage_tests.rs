@@ -1,0 +1,469 @@
+use super::*;
+use crate::config::ProbeConfig;
+use crate::monitors::network::SystemResolver;
+use crate::monitors::status_page::{
+    check_external_status_page, ExternalStatusPageConfig, ONEUPTIME_IP_NOT_ALLOWED_MESSAGE,
+    ONEUPTIME_PRIVATE_MESSAGE,
+};
+use crate::monitors::website_api::validate_target_host;
+use crate::outbound_proxy::ProbeProxy;
+use crate::trusted_ca::TrustedCas;
+use crate::wire::ExternalStatusPageProviderType;
+use ou_config::EnvSource;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use serde_json::json;
+use std::collections::BTreeMap;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+#[tokio::test]
+async fn monitors_mod_covers_device_ping_icmp_fallback_and_status_code_range_parsers() -> TestResult
+{
+    // 1. parse_healthy_error_status_codes (u16, [min, max], {min, max}, {start, end}, inverted ignored)
+    let parsed = parse_healthy_error_status_codes(Some(&json!([
+        401,
+        [403, 405],
+        [500, 400],
+        {"min": 429, "max": 429},
+        {"start": 502, "end": 504},
+        {"start": 505, "end": 500}
+    ])))
+    .ok_or("expected ranges")?;
+    assert_eq!(parsed.len(), 4);
+    assert!(parsed[0].contains(401));
+    assert!(parsed[1].contains(404));
+    assert!(parsed[2].contains(429));
+    assert!(parsed[3].contains(503));
+    assert!(parse_healthy_error_status_codes(None).is_none());
+
+    // extract_id, extract_wrapped_str, extract_port
+    assert_eq!(extract_id(Some(&json!("abc"))).as_deref(), Some("abc"));
+    assert_eq!(
+        extract_wrapped_str(Some(&json!({"value": "xyz"}))).as_deref(),
+        Some("xyz")
+    );
+    assert_eq!(extract_id(Some(&json!(123))), None);
+    assert_eq!(extract_port(Some(&json!(443))), Some(443));
+    assert_eq!(extract_port(Some(&json!("8080"))), None);
+    assert_eq!(extract_port(Some(&json!({"value": "8080"}))), Some(8080));
+    assert_eq!(extract_port(Some(&json!({"value": 8443}))), Some(8443));
+
+    // 2. MonitorExecutor ping_host_for_device & check_device_reachability with ICMP TCP fallback!
+    let tcp_l = TcpListener::bind("127.0.0.1:0").await?;
+    let tcp_port = tcp_l.local_addr()?.port();
+    let accept_task = tokio::spawn(async move {
+        for _ in 0..4 {
+            let _ = tcp_l.accept().await;
+        }
+    });
+
+    let mut env_map = BTreeMap::new();
+    env_map.insert(
+        "PROBE_ID".to_string(),
+        "11111111-2222-3333-4444-555555555555".to_string(),
+    );
+    env_map.insert(
+        "PROBE_KEY".to_string(),
+        "k-valid-1234567890abcdef".to_string(),
+    );
+    env_map.insert(
+        "ONEUPTIME_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    );
+    let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env_map), None)?;
+    let mut executor = MonitorExecutor::from_config(&cfg);
+    executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(tcp_port);
+    executor.icmp.decide_at_start(&executor.online_check).await;
+
+    // Invalid host on both helpers
+    let bad_p = executor
+        .ping_host_for_device("", Duration::from_millis(500))
+        .await;
+    assert_eq!(bad_p.is_reachable, Some(false));
+    let (bad_r, bad_pr) = executor
+        .check_device_reachability("", Duration::from_millis(500))
+        .await;
+    assert!(!bad_r.is_online && bad_pr.is_none());
+
+    // Native ping_host_for_device on healthy IcmpCapability (exercises native PingCheck path!)
+    let native_exec = MonitorExecutor::from_config(&cfg);
+    let native_ping = native_exec
+        .ping_host_for_device("127.0.0.1", Duration::from_secs(1))
+        .await;
+    assert!(native_ping.packets_sent > 0 || native_ping.is_reachable.is_some());
+
+    // TCP fallback against listening port (IP literal & DNS localhost)
+    let ok_p = executor
+        .ping_host_for_device("127.0.0.1", Duration::from_secs(1))
+        .await;
+    assert_eq!(ok_p.is_reachable, Some(true));
+    let (ok_r_ip, _) = executor
+        .check_device_reachability("127.0.0.1", Duration::from_secs(1))
+        .await;
+    assert!(ok_r_ip.is_online);
+    let (ok_r_dns, _) = executor
+        .check_device_reachability("localhost", Duration::from_secs(1))
+        .await;
+    assert!(ok_r_dns.is_online);
+    assert_eq!(ok_r_dns.resolved_host.as_deref(), Some("localhost"));
+    assert!(ok_r_dns.resolved_address.is_some());
+
+    // TCP fallback against closed port
+    let closed_l = TcpListener::bind("127.0.0.1:0").await?;
+    let closed_p = closed_l.local_addr()?.port();
+    drop(closed_l);
+    executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(closed_p);
+    executor.icmp.decide_at_start(&executor.online_check).await;
+    let fail_p = executor
+        .ping_host_for_device("127.0.0.1", Duration::from_millis(500))
+        .await;
+    assert_eq!(fail_p.is_reachable, Some(false));
+    let (fail_r, _) = executor
+        .check_device_reachability("127.0.0.1", Duration::from_millis(500))
+        .await;
+    assert!(!fail_r.is_online);
+
+    accept_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitors_d5_covers_status_page_provider_dispatch_refusals_and_fallbacks() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let mode = std::sync::Arc::new(parking_lot::Mutex::new("oneuptime_ok".to_string()));
+    let mode_c = std::sync::Arc::clone(&mode);
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let m = mode_c.lock().clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                let path = first.split_whitespace().nth(1).unwrap_or("/");
+                let (status, ct, body) = match m.as_str() {
+                    "oneuptime_401" if path.contains("status-page-api") => {
+                        ("401 Unauthorized", "application/json", json!({"error": "private"}).to_string())
+                    }
+                    "oneuptime_403" if path.contains("status-page-api") => {
+                        ("403 Forbidden", "application/json", json!({"error": "ip"}).to_string())
+                    }
+                    "oneuptime_ok" if path.contains("status-page-api") => (
+                        "200 OK",
+                        "application/json",
+                        json!({
+                            "overallStatus": {"name": "Operational"},
+                            "resources": [
+                                {"name": "API", "status": {"name": "Operational", "isOperationalState": true}}
+                            ],
+                            "activeIncidents": [],
+                            "ongoingScheduledMaintenance": []
+                        })
+                        .to_string(),
+                    ),
+                    "incident_io" if path.starts_with("/proxy/") => (
+                        "200 OK",
+                        "application/json",
+                        json!({
+                            "summary": {
+                                "name": "Demo",
+                                "affected_components": [],
+                                "ongoing_incidents": [],
+                                "in_progress_maintenances": [],
+                                "structure": {"items": []}
+                            }
+                        })
+                        .to_string(),
+                    ),
+                    "atlassian" if path == "/api/v2/status.json" => (
+                        "200 OK",
+                        "application/json",
+                        json!({"page": {"name": "Atl"}, "status": {"indicator": "none", "description": "All Systems Operational"}}).to_string(),
+                    ),
+                    "atlassian" if path == "/api/v2/components.json" => (
+                        "200 OK",
+                        "application/json",
+                        json!({"components": [{"id": "c1", "name": "Web", "status": "operational"}]}).to_string(),
+                    ),
+                    "atlassian" if path == "/api/v2/incidents/unresolved.json" => (
+                        "200 OK",
+                        "application/json",
+                        json!({"incidents": []}).to_string(),
+                    ),
+                    "rss" if path == "/feed.xml" => (
+                        "200 OK",
+                        "application/xml",
+                        r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Status</title></channel></rss>"#.to_string(),
+                    ),
+                    _ => ("404 Not Found", "text/plain", "nope".to_string()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    let ssrf = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: ["127.0.0.1", "localhost"]
+            .into_iter()
+            .filter_map(AllowlistEntry::parse)
+            .collect(),
+        ..Default::default()
+    };
+    let mk_cfg = |path: &str, provider: ExternalStatusPageProviderType| ExternalStatusPageConfig {
+        url: format!("http://127.0.0.1:{port}{path}"),
+        provider,
+        component_group_name: None,
+        component_names: Vec::new(),
+        timeout: Duration::from_secs(2),
+        ssrf_policy: ssrf.clone(),
+        trusted_cas: TrustedCas::default(),
+        proxy: ProbeProxy::default(),
+        private_network_hint: None,
+    };
+
+    // 1. Explicit OneUptime 401 -> ONEUPTIME_PRIVATE_MESSAGE (no retry!)
+    *mode.lock() = "oneuptime_401".to_string();
+    let r401 = check_external_status_page(
+        &mk_cfg(
+            "/status-page/11111111-2222-3333-4444-555555555555",
+            ExternalStatusPageProviderType::OneUptime,
+        ),
+        1,
+        None,
+    )
+    .await
+    .ok_or("expected 401 response")?;
+    assert!(!r401.is_online);
+    assert_eq!(r401.failure_cause, ONEUPTIME_PRIVATE_MESSAGE);
+    assert_eq!(r401.total_attempts, Some(1));
+
+    // 2. Explicit OneUptime 403 -> ONEUPTIME_IP_NOT_ALLOWED_MESSAGE
+    *mode.lock() = "oneuptime_403".to_string();
+    let r403 = check_external_status_page(
+        &mk_cfg(
+            "/status-page/11111111-2222-3333-4444-555555555555",
+            ExternalStatusPageProviderType::OneUptime,
+        ),
+        1,
+        None,
+    )
+    .await
+    .ok_or("expected 403 response")?;
+    assert!(!r403.is_online);
+    assert_eq!(r403.failure_cause, ONEUPTIME_IP_NOT_ALLOWED_MESSAGE);
+
+    // 3. Auto mode falling through incident.io -> Atlassian -> OneUptime 200
+    *mode.lock() = "oneuptime_ok".to_string();
+    let r_auto = check_external_status_page(
+        &mk_cfg(
+            "/status-page/11111111-2222-3333-4444-555555555555",
+            ExternalStatusPageProviderType::Auto,
+        ),
+        0,
+        None,
+    )
+    .await
+    .ok_or("expected auto oneuptime")?;
+    assert!(r_auto.is_online);
+
+    // 4. Explicit IncidentIo & Explicit AtlassianStatuspage & Explicit Rss
+    *mode.lock() = "incident_io".to_string();
+    let r_inc = check_external_status_page(
+        &mk_cfg("/", ExternalStatusPageProviderType::IncidentIo),
+        0,
+        None,
+    )
+    .await
+    .ok_or("expected incident.io")?;
+    assert!(r_inc.is_online);
+
+    *mode.lock() = "atlassian".to_string();
+    let r_atl = check_external_status_page(
+        &mk_cfg("/", ExternalStatusPageProviderType::AtlassianStatuspage),
+        0,
+        None,
+    )
+    .await
+    .ok_or("expected atlassian")?;
+    assert!(r_atl.is_online);
+
+    *mode.lock() = "rss".to_string();
+    let r_rss = check_external_status_page(
+        &mk_cfg("/feed.xml", ExternalStatusPageProviderType::Rss),
+        0,
+        None,
+    )
+    .await
+    .ok_or("expected rss")?;
+    assert!(r_rss.is_online);
+
+    srv.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints() -> TestResult {
+    // 1. validate_target_host private IP + private hostname with private_network_hint
+    let strict = SsrfPolicy::default();
+    let priv_ip = validate_target_host(
+        "10.0.0.5",
+        443,
+        &strict,
+        Some(" Use a private probe."),
+        "Monitor target",
+        &SystemResolver,
+        Duration::from_secs(1),
+    )
+    .await;
+    assert!(format!("{priv_ip:?}").contains("Use a private probe."));
+    let priv_host = validate_target_host(
+        "api.default.svc.cluster.local",
+        443,
+        &strict,
+        Some(" Use a private probe."),
+        "Monitor target",
+        &SystemResolver,
+        Duration::from_secs(1),
+    )
+    .await;
+    assert!(format!("{priv_host:?}").contains("Use a private probe."));
+
+    // 2. MonitorExecutor Port monitor on "localhost" (hits PinnedHostResolver) & Ping monitor with ICMP fallback on "localhost" & empty destination!
+    let tcp_l = TcpListener::bind("127.0.0.1:0").await?;
+    let tcp_port = tcp_l.local_addr()?.port();
+    let acc = tokio::spawn(async move {
+        loop {
+            if tcp_l.accept().await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut env_map = BTreeMap::new();
+    env_map.insert(
+        "PROBE_ID".to_string(),
+        "11111111-2222-3333-4444-555555555555".to_string(),
+    );
+    env_map.insert(
+        "PROBE_KEY".to_string(),
+        "k-valid-1234567890abcdef".to_string(),
+    );
+    env_map.insert(
+        "ONEUPTIME_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    );
+    let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env_map), None)?;
+    let mut executor = MonitorExecutor::from_config(&cfg);
+    executor.ssrf_policy = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: ["127.0.0.1", "localhost"]
+            .into_iter()
+            .filter_map(AllowlistEntry::parse)
+            .collect(),
+        ..Default::default()
+    };
+    executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(tcp_port);
+    executor.icmp.decide_at_start(&executor.online_check).await;
+
+    let port_mon = json!({
+        "_id": "m-port",
+        "monitorType": "Port",
+        "monitorSteps": {
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "value": {
+                        "id": "s1",
+                        "monitorDestination": {"value": "localhost"},
+                        "monitorDestinationPort": {"value": tcp_port},
+                        "doNotFollowRedirects": false
+                    }
+                }]
+            }
+        }
+    });
+    let port_res = executor.execute_monitor_json(&port_mon, "p1").await;
+    assert_eq!(port_res.len(), 1);
+    assert_eq!(port_res[0].is_online, Some(true));
+
+    let ping_mon = json!({
+        "_id": "m-ping",
+        "monitorType": "Ping",
+        "monitorSteps": {
+            "value": {
+                "monitorStepsInstanceArray": [
+                    {"value": {"id": "s-empty"}},
+                    {"value": {"id": "s-bad", "monitorDestination": {"_type": "Hostname", "value": "   "}}},
+                    {"value": {"id": "s-ok", "monitorDestination": {"_type": "Hostname", "value": "localhost"}}}
+                ]
+            }
+        }
+    });
+    let ping_res = executor.execute_monitor_json(&ping_mon, "p1").await;
+    assert_eq!(ping_res.len(), 3);
+    assert_eq!(ping_res[2].is_online, Some(true));
+
+    // 3. Native check_device_reachability on "localhost" (healthy IcmpCapability)
+    let native_exec = MonitorExecutor::from_config(&cfg);
+    let (reach, _) = native_exec
+        .check_device_reachability("localhost", Duration::from_secs(1))
+        .await;
+    let _ = reach.is_online;
+
+    // 4. DNSSEC resolver error branches (invalid syntax, refused private IP:port, unresolvable hostname)
+    let mut strict_exec = MonitorExecutor::from_config(&cfg);
+    strict_exec.ssrf_policy = SsrfPolicy::default();
+    for resolvers in [
+        json!(["!bad resolver!"]),
+        json!(["10.0.0.5:53"]),
+        json!(["nxdomain.invalid.example"]),
+    ] {
+        let dnssec_mon = json!({
+            "_id": "m-dnssec",
+            "monitorType": "DNSSEC",
+            "monitorSteps": {
+                "value": {
+                    "monitorStepsInstanceArray": [{
+                        "value": {
+                            "id": "s-dnssec",
+                            "monitorDestination": {"_type": "Hostname", "value": "example.com"},
+                            "dnssecMonitor": {"resolvers": resolvers, "timeout": 300}
+                        }
+                    }]
+                }
+            }
+        });
+        let r = strict_exec.execute_monitor_json(&dnssec_mon, "p1").await;
+        assert_eq!(r.len(), 1);
+    }
+
+    // 5. is_website_head_request all branches
+    assert!(is_website_head_request(&json!({"useHeadRequest": true})));
+    assert!(!is_website_head_request(&json!({"useHeadRequest": false})));
+    assert!(is_website_head_request(&json!({"requestType": "HEAD"})));
+    assert!(!is_website_head_request(&json!({"requestType": "POST"})));
+    assert!(!is_website_head_request(&json!({
+        "requestType": "GET",
+        "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {"filters": [{"checkOn": "Response Body"}]}}]}}
+    })));
+    assert!(is_website_head_request(&json!({
+        "requestType": "GET",
+        "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {"filters": [{"checkOn": "Response Status Code"}]}}]}}
+    })));
+    assert!(!is_website_head_request(&json!({})));
+
+    acc.abort();
+    Ok(())
+}

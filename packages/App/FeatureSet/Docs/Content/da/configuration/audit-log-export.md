@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Åbn eksportsiden
 
-For et projekt skal du gå til **Projektindstillinger → Auditlogs → Eksport**. For hele instansen skal du gå til **Indstillinger → Eksport af auditlog** i Admin Dashboard.
+For et projekt skal du gå til **Projektindstillinger → Sikkerhed → Auditlogs** og åbn fanen **Eksport**. For hele instansen skal du gå til **Indstillinger → Eksport af auditlog** i Admin Dashboard.
 
 ### Vælg en destination
 

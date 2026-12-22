@@ -9,6 +9,8 @@ An on-call schedule decides who is on call at any moment. People take turns in i
 - [Who takes turns](#who-takes-turns): Create a schedule with its first rotation.
 - [Layers](#layers): Stack rotations, limit on-call hours and add fall-back cover.
 - [When someone is away](#when-someone-is-away): Skip someone in the rotation until they are back.
+- [Holidays](#holidays): Keep your team's holidays once, and take a layer off call on them.
+- [On-call hours](#on-call-hours): Say a schedule is meant to have somebody on call only during its layers' active hours.
 - [API and Terraform](#creating-schedules-with-the-api-or-terraform): Create schedules and their rotations as code.
 :::
 
@@ -33,7 +35,7 @@ flowchart TB
     carol -->|"back to the first"| alice
 ```
 
-**Who takes turns?** is optional. Leave it empty and the schedule starts without layers: it puts nobody on call until you add a layer on its **Layers** page. The question is asked only of people who may add layers.
+**Who takes turns?** is optional. Leave it empty and the schedule starts without layers: it puts nobody on call until you add a layer on its **Layers** page. That page opens with **Layer 1** ready to fill in, and nothing is saved until you click **Save changes**. The question is asked only of people who may add layers.
 
 Everything else waits under **More fields**, folded until you open it:
 
@@ -66,12 +68,13 @@ flowchart TB
 | Field | What it sets |
 | --- | --- |
 | **Layer name** | What the layer covers, such as "Weekday primary". |
-| **Rotation starts at** | The date and time the layer's rotation begins. |
-| **Rotate every** | How often on-call duty passes to the next person in the layer. |
-| **First hand-off time** | The first hand-off to the next person, at or after the start. Later hand-offs follow every rotation interval. |
-| **Restrictions** | The hours the layer is on call, under **Active hours**: **No Restrictions**, **Specific Times of the Day** or **Specific Times of the Week**, in the schedule's time zone. Outside them, lower layers take over. |
+| **Cadence** | How long each turn lasts: **Daily**, **Weekly**, or **Custom**, set under **Rotate every**. |
+| **Handoff day and time** | When each turn passes to the next person: a day and a time for turns counted in weeks, otherwise only the **Handoff time**. |
+| **Active hours** | The hours the layer is on call, in the schedule's time zone: **24/7**, **Business hours (Mon–Fri, 9:00–17:00)**, **Weeknights & weekends**, **Weekdays only**, or **Custom**, for **Specific Times of the Day** or **Specific Times of the Week**. Outside them, lower layers take over. |
+| **Holidays** | A holiday calendar whose holidays the layer is off on, or **None: on call on holidays too**. See [Holidays](#holidays). |
+| **Effective from** | Under **More fields**: when the first person in the layer goes on call. |
 
-A window of **Specific Times of the Week** runs from the day and time under **From:** to the day and time under **To:**, and the days it shows are the days it is on call. A window whose times fall on other days than it was saved with, such as one written through the API with its times dated on other days, or one saved before its schedule's time zone changed, is marked **Active hours to check** on its layer, and says under it which days it was saved as. It stays on call on the days shown, and **Save Layer** keeps it there: pick the days you mean before you save.
+A window of **Specific Times of the Week** runs from the day and time under **From:** to the day and time under **To:**, and the days it shows are the days it is on call. A window whose times fall on other days than it was saved with, such as one written through the API with its times dated on other days, or one saved before its schedule's time zone changed, is marked **Active hours to check** on its layer, and says under it which days it was saved as. It stays on call on the days shown, and **Save changes** keeps it there: pick the days you mean before you save.
 
 With active hours, each window is a shift of its own. From 17:00 to 07:00 is one shift, ending at 07:00 the next morning, on the **Schedule Timeline**, in the emails, in the mobile app and in Slack and Microsoft Teams alike, in the schedule's time zone and on the nights the clocks change. A person's turn is all their windows until the next hand-off, and they are told once each way: "You are now on-call" as the first window of their turn opens, with when that window ends and when their turn does, and "You are no longer on-call" as its last window closes, not at every window. To be reminded before every window, pick a time on **Remind me before shifts**, as [Calendar Feeds](/docs/on-call/calendar-feeds#reminders-and-reassignment-notices) describes. When someone else holds the pager between two of their windows, through an override or a lower layer, or a change to the layers gives the next window to someone else, that is a hand-off, told as one. Their on-call time is still recorded window by window, and the on-call policy's channels and feed still say each time who is on call.
 
@@ -86,9 +89,9 @@ Changes to who takes turns wait until you save them, so you can make several and
 
 **Save changes** saves every change at once. Who is on call is then worked out once, for the layers as saved: someone who goes on or off call, or is next, hears it once, not once for each change. **Discard** puts the layers back as they were last saved. Leaving the page before you save asks first: **Save Changes** saves and then leaves, **Keep Editing** stays on it, and **Discard Changes** leaves without saving.
 
-If someone else changed the layers after you opened the page, your changes are not saved over theirs. The bar says so, and **Reload layers** shows the layers as they are now, for you to make your changes again. **Add Layer** adds its layer at once, and a layer's settings are saved with its own **Save Layer** button.
+If someone else changed the layers after you opened the page, your changes are not saved over theirs. The bar says so, and **Reload layers** shows the layers as they are now, for you to make your changes again. A layer added with **Add Layer**, and a change to a layer's settings, wait for **Save changes** too.
 
-Each person keeps one colour everywhere, so you can follow them at a glance: on every layer, in the final schedule and its overrides, and on the **Schedule Timeline**.
+Each person has a colour of their own, so you can follow them at a glance: on every layer, in the final schedule and its overrides, and on the **Schedule Timeline**. On a schedule of up to eight people, no two share a colour, and adding someone to it never changes anyone else's.
 
 ## When someone is away
 
@@ -109,6 +112,42 @@ With the API, a user override (`/api/on-call-duty-policy-user-override`) created
 
 A schedule's **Overview** has a **Used by** card: the on-call policies whose escalation rules page whoever is on call, with the rules that do. When none does, it says so and links to the on-call policies. Deleting the schedule, on its page or from the list, says first which policies page it. Policies you may not open are counted, not named. A schedule that has the same name as another schedule, from before names had to differ, is marked **Same name as another schedule** on the **On-Call Schedules** list, which says how many there are: compare their layers, then rename one with **Rename** on its row.
 
+## Holidays
+
+Public holidays are kept once, in a holiday calendar, instead of as an override for each person on each holiday:
+
+:::steps
+1. Go to **On-Call** > **Holiday Calendars** and click **Create Holiday Calendar**. Give it a **Name**, such as "Denmark".
+2. On the calendar's page, click **Add Holiday** for each holiday, with its **Name** and **First day**, and a **Final day** for a holiday of more than one day.
+3. On a schedule's **Layers** page, expand a layer, pick the calendar under **Holidays** and click **Save changes**.
+:::
+
+Rather than typing the holidays in, a calendar can follow a public holiday calendar: under **Calendar Link** on its page, click **Add link** and paste that calendar's iCal (.ics) link. OneUptime reads it at once and every day after that, and keeps its all-day events as holidays, so next year's are there without anyone typing them in. The link is stored encrypted and never shown again: the card shows the site it is read from, when it was last read, and what went wrong if a read failed.
+
+On each holiday, from the start of the day to its end on the schedule's clock, nobody in the layer is on call:
+
+- The layers below it take over, as they do outside its active hours. With no layer below, nobody is paged.
+- Turns go on as usual: a holiday moves nobody's turn.
+- Someone who joins the layer later is off on the holidays at once, with nothing to add for them.
+- The layer's card names the calendar, and the layer, the final schedule, the **Schedule Timeline** and the calendar feeds leave the holidays out.
+
+For example, a layer on call Monday to Friday from 08:00 to 16:00 in Europe/Copenhagen, off on a calendar with 25 December in it, has nobody on call on Friday 25 December 2026, and is on call again from 08:00 on Monday 28 December. An on-call rule that pages only during working hours can leave the same holidays out: see [Alert Rules & Settings](/docs/alerts/settings) and [Incident Settings & Automation](/docs/incidents/settings).
+
+## On-call hours
+
+A schedule covers around the clock unless it says otherwise: any time nobody is on call in it is a coverage gap. For a team on call only in office hours, whose layers are active Monday to Friday from 08:00 to 16:00, that makes every evening and weekend a gap.
+
+To have somebody on call only during the layers' active hours, open the schedule's **Overview** and turn on **Only during the layers' active hours** on the **On-Call Hours** card. It is saved as soon as you switch it, and it is off for every schedule until you turn it on. The schedule's on-call hours are then the hours at least one of its layers is active: each layer's **Active hours**, from when the layer starts, leaving out its **Holidays**. Outside them is off hours, when nobody is meant to be on call:
+
+- The final schedule says **Off hours** and until when, instead of a gap, and counts only the on-call hours when it says how much is covered.
+- The **Schedule Timeline** draws no gap outside the on-call hours, and says **Off hours** under the schedule's name.
+- The **On-Call Schedules** list and the on-call policies that page the schedule say **Off hours** too, and Setup Health does not count it as a schedule with nobody on call.
+- A gap inside the on-call hours is still a gap, and is warned of as before.
+
+No page is dropped because of off hours. When a page goes through every escalation rule and reaches nobody while a schedule its rules page is in its off hours, its run waits as **Waiting**, says when paging starts, and pages again from the first escalation rule when the schedule's on-call hours begin. If the incident or alert is acknowledged or resolved first, the run ends without paging. A test page does not wait: it shows what a page would do now.
+
+On-call hours that do not begin again within 62 days are not off hours: nobody on call then is a gap. While a schedule covers around the clock, its final schedule and its **Layers** page say when its gaps fall outside the layers' active hours, with a link to the switch.
+
 ## Creating schedules with the API or Terraform
 
 On-call schedules are the `/api/on-call-duty-policy-schedule` resource; their layers and the people in them are the `/api/on-call-duty-schedule-layer` and `/api/on-call-duty-schedule-layer-user` resources.
@@ -116,6 +155,8 @@ On-call schedules are the `/api/on-call-duty-policy-schedule` resource; their la
 - Creating a schedule with `firstLayerUsers` (a list of user ids, in the order they take turns) in its `miscDataProps` gives it its first layer, as the dashboard does: **Layer 1**, on call from now, around the clock. `firstLayerRotation` says how long each turn lasts, as a rotation such as `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; without it, a week. Every user must be a member of the project and the caller must be allowed to create layers, or the schedule is not created.
 - A schedule created without them has no layers, as before; Terraform's schedule resource does not send them.
 - A layer created without a `rotation` hands off every week, and one without `restrictionTimes` is on call around the clock, as a new layer in the dashboard starts.
+- Holiday calendars are the `/api/holiday-calendar` resource, and their holidays the `/api/holiday` resource: a holiday's `startsOn` and `endsOn` are dates such as `2026-12-25`, and a calendar's `calendarUrl`, its iCal link, can be written but is never read back. A layer's `holidayCalendarId` is the calendar it is off on; `null` puts it on call on holidays again.
+- A schedule's `coversOnlyActiveHours`, `false` unless set, is `true` when somebody is meant to be on call only during its layers' active hours. `rosterOffHoursUntil` is read-only: while the schedule is in its off hours, it is when its on-call hours begin.
 - A layer's `restrictionTimes`, its active hours, names its type under `restrictionType`: `None` (on call around the clock), `Daily` or `Weekly`. `restictionType`, its older spelling without the second "r", is read too, and every answer carries the type under both, so a client or a Terraform configuration written with either keeps working; the layer is stored with `restrictionType`. `restictionType` in answers is deprecated: answers carry it until the first major version released on or after 1 June 2027, and writes will always read it. Write `restrictionType`.
 - A `Weekly` window, `{"startDay", "startTime", "endDay", "endTime"}`, is on call on the days it names: its `startTime` and `endTime` must fall on its `startDay` and `endDay` in the schedule's time zone. A window whose time falls on another day is refused with a `400` that names the window, the day its time falls on, and a time on the named day to send instead. A day left out is the day its time falls on. A window sent back exactly as the layer holds it is not judged again, so a client that reads a layer and writes it back is not refused for it. In a schedule without a time zone, whose times are read in the server's, a time is refused only when it falls on its day in no time zone.
 - Upgrading OneUptime moves each stored window whose times fall on other days than it names, and on those days in no time zone, onto the days it names at the same time of day, and works out who is on call again. A window whose times fall on its days in another time zone, as one set in another zone or saved before its schedule's time zone changed can, is left as it pages and marked **Active hours to check**.

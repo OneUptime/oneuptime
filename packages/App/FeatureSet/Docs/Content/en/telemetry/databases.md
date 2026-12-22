@@ -178,7 +178,7 @@ OneUptime reads pod metadata, labels, images, declared ports and what a containe
 
 Every 5 minutes the containers of each connected Docker or Podman host are classified by image the same way, then grouped and filtered by their names and their Compose, Swarm and Testcontainers labels — never by the command they run (see below). Containers of one Compose service (by the Compose project and service labels) or one Swarm service are one database with several members, and its workload is that service (`Compose service/<project>-<service>`, `Swarm service/<service>`). Any other container is its own database under its exact name (`Container/<name>`), so `redis-6379` and `redis-6380` stay two. Testcontainers, `docker compose run` one-offs, containers the kubelet runs on a Docker node (Kubernetes discovery finds those as pods) and containers that run for less than 10 minutes never become databases. A container's age is its uptime, so one that has already run that long becomes a database on the first run after the agent is installed. **Instances** counts the running containers, and each container's page links back to its database (**Open database**). A host registered twice under the same name is read once, through the registration seen most recently.
 
-The agent sends those labels with each container's metrics, once its `otel-collector-config.yaml` copies them (`container_labels_to_metric_labels`). An older Docker or Podman agent does not: update it, or every container is a database of its own, Testcontainers runs and one-offs included.
+The agent sends those labels with each container's metrics, once its `otel-collector-config.yaml` copies them (`container_labels_to_resource_attributes`). An older Docker or Podman agent does not: update it, or every container is a database of its own, Testcontainers runs and one-offs included.
 
 Unlike in Kubernetes, a container's command line is never read — the agents do not send it, since it can carry secrets — so a long-running client or debug container of a database image (`sleep infinity`, a `psql` or `redis-cli` loop) becomes a database once it has run for 10 minutes. Archive it to dismiss it: a database a person archived stays archived. Left alone, it is [archived automatically](#lifecycle-archiving-and-retention) 7 days after the container stops.
 
@@ -330,7 +330,7 @@ Create a `.env` file next to them (`chmod 600 .env` — it holds a password):
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ After the first collection the database appears under **Databases** — or, if O
 | Variable | Required | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Yes | Your OneUptime instance URL (for example `https://oneuptime.com` or your self-hosted host) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | The ingestion key from **Project Settings → Telemetry & APM → Ingestion Keys** |
+| `ONEUPTIME_INGESTION_KEY` | Yes | The ingestion key from **Project Settings → Telemetry & APM → Ingestion Keys** |
 | `DATABASE_SYSTEM` | Yes | The engine, stamped as `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` or `memcached`. `install.sh` accepts the usual spellings and downloads the matching config |
 | `DATABASE_ENDPOINT` | Yes | `host:port` the agent connects to. Use `host.docker.internal:<port>` when the agent runs on the database machine (see [Troubleshooting](#troubleshooting) if that is refused). For Elasticsearch / OpenSearch a URL: `http://host:9200`, or `https://` for TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | `DATABASE_ENDPOINT`'s host on its own — the SQL Server receiver takes host and port apart. `install.sh` writes it |
@@ -431,7 +431,7 @@ The agent reports the version of its files as its **Agent Version**: the collect
 
 ## AI agent
 
-The Database Agent's `docker-compose.yml` also runs the **Database AI agent**, the `oneuptime-database-ai-agent` service (image `oneuptime/resource-ai-agent:release`). While OneUptime AI investigates an incident or alert on this database it asks the agent for diagnostics — `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` — and, only if you allow it, applies a fix: cancelling one running query or ending one session. `db` is not SQL: each command is one operation from a fixed catalog that the agent runs through the engine's own driver, in a read-only session with a time limit on every statement. OneUptime AI never writes SQL, a Redis command or MongoDB shell code, and query text comes back with every literal replaced by `?`.
+The Database Agent's `docker-compose.yml` also runs the **Database AI agent**, the `oneuptime-database-ai-agent` service (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). While OneUptime AI investigates an incident or alert on this database it asks the agent for diagnostics — `db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem` — and, only if you allow it, applies a fix: cancelling one running query or ending one session. `db` is not SQL: each command is one operation from a fixed catalog that the agent runs through the engine's own driver, in a read-only session with a time limit on every statement. OneUptime AI never writes SQL, a Redis command or MongoDB shell code, and query text comes back with every literal replaced by `?`.
 
 - **AI investigations are on by default.** Once the agent connects, OneUptime AI investigates incidents and alerts on this database with it, and the database's **Overview** shows the agent's status. To stop, set `ONEUPTIME_AI_INVESTIGATION=false` where the agent runs (**Change** under **What AI may do** on the AI agent page shows how), or leave the agent out.
 - It supports PostgreSQL, MySQL (and MariaDB and Percona Server), Redis (and Valkey, KeyDB and Dragonfly) and MongoDB. For SQL Server, Oracle, Elasticsearch / OpenSearch and Memcached it runs nothing and says so on the database's **AI → AI agent** page.
@@ -483,7 +483,7 @@ Put the config for your engine in a ConfigMap and the secrets in a Secret (write
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -507,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.166.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -711,7 +711,6 @@ Self-hosted installations can tune discovery with these environment variables on
 
 | Variable | Default | What it controls |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Queries an endpoint needs within the 15-minute window each 10-minute run looks at before traces create a database for it (connection spans such as `pg.connect` do not count) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Live, non-archived discovered databases a project can have before traces, Kubernetes, Docker, Podman and collectors stop creating new ones. Only databases created by hand are exempt; `0` turns automatic creation off |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Days unseen before an untouched discovered database is archived (minimum 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutes of collector silence before Engine metrics reads Disconnected (minimum 10) — at least this long after the last data, and up to about 12 minutes more (see [Lifecycle](#lifecycle-archiving-and-retention)) |

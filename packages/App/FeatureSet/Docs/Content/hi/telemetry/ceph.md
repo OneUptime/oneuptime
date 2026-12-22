@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। अगर इंस्टेंस सिर्फ़ HTTP पर है तो `http://` और उसका पोर्ट उपयोग करें। |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `CEPH_CLUSTER_NAME` | नहीं | OneUptime में क्लस्टर का नाम, हर मेट्रिक पर `ceph.cluster.name` रिसोर्स एट्रिब्यूट के रूप में लगाया गया। इसे स्थिर रखें: बाद में बदलने से एक दूसरा क्लस्टर रजिस्टर होता है। डिफ़ॉल्ट `ceph` है। |
 | `CEPH_MGR_ENDPOINTS` | हाँ | हर mgr डेमन, वर्गाकार कोष्ठकों में कॉमा से अलग `host:port` सूची के रूप में, जैसे `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`। इंस्टॉल स्क्रिप्ट आपके लिए कोष्ठक जोड़ देती है। |
 | `CEPH_AGENT_CONTAINER_NAME` | नहीं | कलेक्टर के कंटेनर का नाम। डिफ़ॉल्ट `oneuptime-ceph-agent` है। उसी मशीन पर दूसरे क्लस्टर के एजेंट को अपने अलग नाम चाहिए: देखें [कई क्लस्टर की निगरानी](#कई-क्लस्टर-की-निगरानी)। अगर आप इन्हें सेट नहीं करते, तो इंस्टॉल स्क्रिप्ट नए एजेंट के कंटेनरों के नाम उसके फ़ोल्डर पर रखती है, और स्क्रिप्ट फिर से चलाने पर उन्हें बनाए रखती है। |
@@ -263,7 +263,7 @@ docker compose down
 
 ## AI एजेंट
 
-एजेंट की `docker-compose.yml` **Ceph AI एजेंट** भी चलाती है, `oneuptime-ceph-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`)। जब OneUptime AI इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करता है, तो वह इसके ज़रिए केवल-पढ़ने वाले `ceph` कमांड चलाता है — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — और, सिर्फ़ आपकी अनुमति होने पर, सुधार लागू करता है, जैसे किसी OSD को फिर से in चिह्नित करना या `noout` हटाना। यह कलेक्टर की तरह `CEPH_CLUSTER_NAME` नाम वाले क्लस्टर के रूप में रजिस्टर होता है, और OneUptime में क्लस्टर के **एआई → AI एजेंट** पेज पर दिखता है।
+एजेंट की `docker-compose.yml` **Ceph AI एजेंट** भी चलाती है, `oneuptime-ceph-ai-agent` (इमेज `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)। जब OneUptime AI इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करता है, तो वह इसके ज़रिए केवल-पढ़ने वाले `ceph` कमांड चलाता है — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — और, सिर्फ़ आपकी अनुमति होने पर, सुधार लागू करता है, जैसे किसी OSD को फिर से in चिह्नित करना या `noout` हटाना। यह कलेक्टर की तरह `CEPH_CLUSTER_NAME` नाम वाले क्लस्टर के रूप में रजिस्टर होता है, और OneUptime में क्लस्टर के **एआई → AI एजेंट** पेज पर दिखता है।
 
 - **AI जाँच डिफ़ॉल्ट रूप से चालू है।** एजेंट के कनेक्ट होते ही OneUptime AI इस क्लस्टर की घटनाओं और अलर्ट की जाँच इसके साथ करता है, और क्लस्टर का **अवलोकन** एजेंट की स्थिति दिखाता है। रोकने के लिए, जहाँ एजेंट चलता है वहाँ `ONEUPTIME_AI_INVESTIGATION=false` सेट करें (AI एजेंट पेज पर **AI क्या कर सकता है** के अंतर्गत **बदलें** तरीका दिखाता है), या एजेंट को छोड़ दें।
 - **इसका अपना Ceph क्लाइंट ही पक्की सीमा है।** यह `client.oneuptime-ai` के रूप में कनेक्ट होता है, क्लस्टर के न्यूनतम `ceph.conf` और उस क्लाइंट के कीरिंग के साथ, जो `docker-compose.yml` के बगल में एक `ceph/` फ़ोल्डर में होते हैं (`/etc/ceph` पर केवल-पढ़ने के लिए माउंट)। पढ़ने वाले caps के साथ, यह जो भी चलाए, क्लस्टर को बदल नहीं सकता। नए इंस्टॉल पर `install.sh` क्लाइंट बनाने की पेशकश करती है; दोबारा चलाने पर कभी नहीं बनाती। उस फ़ोल्डर में एडमिन कीरिंग कभी न रखें।

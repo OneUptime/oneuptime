@@ -68,8 +68,18 @@ const READERS: Record<string, string> = {
   "packages/App/FeatureSet/Dashboard/src/Components/Monitor/ProbesTooOld.ts":
     "reads it to name, in the monitor forms, the probes too old for what the monitor's steps need; the probe's name is drawn, not its release",
   "packages/App/FeatureSet/Dashboard/src/Components/Monitor/ProbesTooOldWarning.tsx":
-    "asks for it with the project's probes, for ProbesTooOld to read",
+    "asks for it with the project's and global probes, for ProbesTooOld to read",
+  "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts":
+    "reads reportedVersion from custom Probes to feed FleetConsoleView, which draws every probe release through ProbeVersionElement",
 };
+
+/*
+ * The Admin Dashboard reads no reportedVersion of its own: OneUptime
+ * Health > Global Probes marks each global probe's release on its row of
+ * the fleet (#13563), which the server reads from reportedVersion
+ * (App/API/AdminHealth's readGlobalProbeFleet, #13123; FleetHealthRoute
+ * and HealthFleet test it).
+ */
 
 const BLOCK_COMMENT: RegExp = /\/\*[\s\S]*?\*\//g;
 const LINE_COMMENT: RegExp = /(^|[^:])\/\/[^\n]*/g;

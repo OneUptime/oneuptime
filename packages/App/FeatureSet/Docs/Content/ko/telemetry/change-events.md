@@ -36,6 +36,7 @@ flowchart LR
 | 클라우드 변경 | 연결된 클라우드 계정의 활동 로그가 변경을 기록할 때: AWS CloudTrail, Azure 활동 로그 또는 Google Cloud의 Admin Activity 감사 로그 | `cloud` |
 | 공급자 이벤트 | 클라우드 공급자가 계정에 대한 상태 이벤트를 게시할 때: AWS Health, Azure Service Health 또는 Resource Health, 또는 Google Cloud Service Health | `cloud-health` |
 | OpenStack 변경 | OpenStack 클라우드 자체의 알림이 그 일부에 일어난 일을 알려 줄 때, 또는 Nova에 대한 프로브의 읽기: [수명 주기 이벤트](/docs/telemetry/openstack#라이프사이클-이벤트) 참조 | `openstack` |
+| GitHub 배포 또는 릴리스 | GitHub App으로 연결된 저장소가 배포의 성공, 실패, 비활성화 또는 릴리스 게시를 보고할 때 | `github` |
 
 - **서비스가 처음 보고하는 버전은 배포가 아니라 기준선입니다.** 몇 달 동안 실행된 서비스가 OneUptime이 그 텔레메트리를 받기 시작한 순간에 배포되는 것은 아닙니다.
 - **최근 30일 안에 보고된 적 있는 버전으로의 롤백은 기록되지 않습니다.** 그 버전은 새것이 아니기 때문입니다. OneUptime AI가 실행한 롤백은 수정으로 기록됩니다.
@@ -148,7 +149,7 @@ OneUptime AI가 연 수정 풀 리퀘스트도 같은 방식으로 확인됩니�
 
 이름이 `oneuptime.`으로 시작하는 속성은 OneUptime 자체의 것이므로 파이프라인이 보낸 내용에서 제거됩니다. 파이프라인이 기록한 모든 변경은 `oneuptime.change.source`에 그 사실이 표시되며, 그 값은 `api`입니다.
 
-클라우드 계정에서 읽은 변경은 OpenTelemetry 이름 `cloud.provider`, `cloud.account.id`, `cloud.region`, `cloud.resource_id`로 계정과 리소스를 나타내고, 작업은 `oneuptime.cloud.operation`, 실행한 사람은 `oneuptime.cloud.actor`, 실패 여부는 `oneuptime.change.status`, OneUptime에서 쓰는 리소스 이름은 `oneuptime.cloud.resource_name`, 클라우드 계정은 `oneuptime.cloud_account.id`에 담습니다. 호출이 가리키는 리소스는 최대 20개까지 모두 `oneuptime.cloud.resource_ids`에 담기므로, 인스턴스 세 개를 시작하는 호출은 세 개 모두를 가리킵니다. 제목은 API와 OneUptime AI가 읽는 대로 영어로 저장되고, 각 페이지는 이 속성들로 읽는 사람의 언어에 맞춰 표시합니다. 클라우드 AI 에이전트를 통해 OneUptime AI가 만든 변경은 이를 `oneuptime.change.made_by`(값은 `oneuptime-ai`)에 표시하고, 에이전트의 작업을 `oneuptime.runner_job.id`에, 그 수정을 `oneuptime.auto_remediation_suggestion.id`에, 그것을 계획한 AI 실행을 `oneuptime.ai_run.id`에, 수정인지 롤백인지를 `oneuptime.ai.step`(`fix` 또는 `rollback`)에, 수정한 인시던트나 경고를 `oneuptime.incident.id` 또는 `oneuptime.alert.id`에 기록합니다. OneUptime이 계정의 역할에 로그인하는 세션에서 직접 만든 변경(데이터 보안의 수정 중 하나)은 이를 `oneuptime.change.made_by`에 `oneuptime-cloud-connection`으로 표시합니다. 데이터베이스 스냅샷을 복원할 수 있는 대상의 변경은 누군가를 추가했는지를 `oneuptime.cloud.grants_access`에 `true` 또는 `false`로 표시하지만, 어떤 계정인지는 표시하지 않습니다.
+클라우드 계정에서 읽은 변경은 OpenTelemetry 이름 `cloud.provider`, `cloud.account.id`, `cloud.region`, `cloud.resource_id`로 계정과 리소스를 나타내고, 작업은 `oneuptime.cloud.operation`, 실행한 사람은 `oneuptime.cloud.actor`, 실패 여부는 `oneuptime.change.status`, OneUptime에서 쓰는 리소스 이름은 `oneuptime.cloud.resource_name`, 클라우드 계정은 `oneuptime.cloud_account.id`에 담습니다. 호출이 가리키는 리소스는 최대 20개까지 모두 `oneuptime.cloud.resource_ids`에 담기므로, 인스턴스 세 개를 시작하는 호출은 세 개 모두를 가리킵니다. 제목은 API와 OneUptime AI가 읽는 대로 영어로 저장되고, 각 페이지는 이 속성들로 읽는 사람의 언어에 맞춰 표시합니다. 클라우드 AI 에이전트를 통해 OneUptime AI가 만든 변경은 이를 `oneuptime.change.made_by`(값은 `oneuptime-ai`)에 표시하고, 에이전트의 작업을 `oneuptime.runner_job.id`에, 그 수정을 `oneuptime.auto_remediation_suggestion.id`에, 그것을 계획한 AI 실행을 `oneuptime.ai_run.id`에, 수정인지 롤백인지를 `oneuptime.ai.step`(`fix` 또는 `rollback`)에, 수정한 인시던트나 경고를 `oneuptime.incident.id` 또는 `oneuptime.alert.id`에 기록합니다. OneUptime이 계정의 역할에 로그인하는 세션에서 직접 만든 변경(데이터 보안의 수정 중 하나)은 이를 `oneuptime.change.made_by`에 `oneuptime-cloud-connection`으로 표시합니다. 데이터베이스 스냅샷을 복원할 수 있는 대상의 변경은 누군가를 추가했는지를 `oneuptime.cloud.grants_access`에 `true` 또는 `false`로 표시하지만, 어떤 계정인지는 표시하지 않습니다. `dynamodb:UpdateTable` 변경은 테이블의 암호화 키, 삭제 방지, 복제본 또는 스트림을 바꿨는지를 `oneuptime.cloud.changes_posture`에 `true` 또는 `false`로 표시하며, 데이터 보안은 바꾼 경우에만 계정을 다시 읽습니다.
 
 ### 한도
 

@@ -10,6 +10,8 @@ import { Route as PageRoute, Routes } from "react-router-dom";
 // Pages
 import AIInsights from "../Pages/AIInsights/Insights";
 
+import ClosedLoopOverview from "../Pages/AIInsights/ClosedLoopOverview";
+
 import AIInsightsSettings from "../Pages/AIInsights/Settings";
 
 import AIInsightView from "../Pages/AIInsights/View/Index";
@@ -31,6 +33,15 @@ const AIInsightsRoutes: FunctionComponent<ComponentProps> = (
             <AIInsights
               {...props}
               pageRoute={RouteMap[PageMap.AI_INSIGHTS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.AI_INSIGHTS_CLOSED_LOOP)}
+          element={
+            <ClosedLoopOverview
+              {...props}
+              pageRoute={RouteMap[PageMap.AI_INSIGHTS_CLOSED_LOOP] as Route}
             />
           }
         />

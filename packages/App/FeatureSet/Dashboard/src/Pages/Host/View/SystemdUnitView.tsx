@@ -40,11 +40,8 @@ import YAxis, {
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
-import {
-  AutoRefreshInterval,
-  getAutoRefreshIntervalInMs,
-} from "Common/Types/Dashboard/DashboardViewConfig";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
+import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
 import {
   RESOURCE_HERO_CONTROLS_CLASS_NAME,
   RESOURCE_HERO_CONTROLS_TEST_ID,
@@ -319,21 +316,6 @@ const HostSystemdUnitView: FunctionComponent<
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
-  const [autoRefreshInterval, setAutoRefreshInterval] =
-    useState<AutoRefreshInterval>(() => {
-      if (typeof window === "undefined") {
-        return AutoRefreshInterval.THIRTY_SECONDS;
-      }
-      const stored: string | null =
-        window.localStorage?.getItem(REFRESH_STORAGE_KEY) ?? null;
-      if (
-        stored &&
-        (Object.values(AutoRefreshInterval) as Array<string>).includes(stored)
-      ) {
-        return stored as AutoRefreshInterval;
-      }
-      return AutoRefreshInterval.THIRTY_SECONDS;
-    });
 
   /*
    * Manual refresh and time-range changes (a zoom, its reset, the picker)
@@ -500,12 +482,13 @@ const HostSystemdUnitView: FunctionComponent<
      */
   }, [timeRange, unitName, modelId.toString()]);
 
-  useEffect(() => {
-    const ms: number | null = getAutoRefreshIntervalInMs(autoRefreshInterval);
-    if (ms === null) {
-      return undefined;
-    }
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+  /*
+   * Pauses while the tab is hidden and catches up with one load when it is
+   * shown again; the reader's interval is kept under REFRESH_STORAGE_KEY.
+   */
+  const { autoRefreshInterval, setAutoRefreshInterval } = useAutoRefresh({
+    storageKey: REFRESH_STORAGE_KEY,
+    onRefresh: (): void => {
       // Let a fetch that is still running land (see fetchInFlightRef).
       if (fetchInFlightRef.current) {
         return;
@@ -513,11 +496,8 @@ const HostSystemdUnitView: FunctionComponent<
       fetchDataRef.current().catch((err: Error) => {
         setError(API.getFriendlyMessage(err));
       });
-    }, ms);
-    return () => {
-      clearInterval(timer);
-    };
-  }, [autoRefreshInterval]);
+    },
+  });
 
   /*
    * The hero's Failed is the unit's now when the samples drawn were read
@@ -599,20 +579,11 @@ const HostSystemdUnitView: FunctionComponent<
       ? readSystemdUnitFailure(journal.lines)
       : null;
 
-  const onAutoRefreshIntervalChange: (interval: AutoRefreshInterval) => void = (
-    interval: AutoRefreshInterval,
-  ): void => {
-    setAutoRefreshInterval(interval);
-    if (typeof window !== "undefined") {
-      window.localStorage?.setItem(REFRESH_STORAGE_KEY, interval);
-    }
-  };
-
   const renderRefreshControl: () => ReactElement = (): ReactElement => {
     return (
       <AutoRefreshControl
         autoRefreshInterval={autoRefreshInterval}
-        onAutoRefreshIntervalChange={onAutoRefreshIntervalChange}
+        onAutoRefreshIntervalChange={setAutoRefreshInterval}
         onManualRefresh={() => {
           fetchDataRef.current().catch((err: Error) => {
             setError(API.getFriendlyMessage(err));

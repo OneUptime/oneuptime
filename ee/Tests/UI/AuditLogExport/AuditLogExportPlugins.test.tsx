@@ -40,8 +40,10 @@ import AdminAuditLogExportPlugins from "../../../AdminDashboard/AuditLogExport/P
 import { AUDIT_LOG_EXPORT_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/AuditLogExport/AuditLogExportPaths";
 import { BACKUPS_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/Backups/BackupsPaths";
 import { CUSTOM_CHANNELS_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/CustomChannels/CustomChannelsPaths";
+import { HELP_AND_SUPPORT_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/HelpAndSupport/HelpAndSupportPaths";
 import {
   ENTERPRISE_SETTINGS_PAGES,
+  EnterpriseSettingsServerSideMenuItems,
   EnterpriseSettingsSideMenuItems,
 } from "../../../AdminDashboard/EnterpriseSettings";
 import { WHITE_LABEL_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/WhiteLabel/WhiteLabelSettingsAPI";
@@ -112,7 +114,7 @@ describe("the Admin Dashboard plugin", () => {
     expect(typeof pages[0]!.component).toBe("object");
   });
 
-  test("merges its page with License's, Session Length's, Backups', Custom Channels' and White Label's: the plugin keeps them all", () => {
+  test("merges its page with License's, Session Length's, Help and Support's, Backups', Custom Channels' and White Label's: the plugin keeps them all", () => {
     expect(
       ENTERPRISE_SETTINGS_PAGES.map((page: EnterpriseSettingsPage) => {
         return page.path;
@@ -120,6 +122,7 @@ describe("the Admin Dashboard plugin", () => {
     ).toEqual([
       LICENSE_SETTINGS_PAGE_PATH,
       SESSION_LENGTH_SETTINGS_PAGE_PATH,
+      HELP_AND_SUPPORT_SETTINGS_PAGE_PATH,
       AUDIT_LOG_EXPORT_SETTINGS_PAGE_PATH,
       BACKUPS_SETTINGS_PAGE_PATH,
       CUSTOM_CHANNELS_SETTINGS_PAGE_PATH,
@@ -131,16 +134,19 @@ describe("the Admin Dashboard plugin", () => {
     expect(AdminEnterprisePlugins.SettingsSideMenuItems).toBe(
       EnterpriseSettingsSideMenuItems,
     );
+    expect(AdminEnterprisePlugins.SettingsServerSideMenuItems).toBe(
+      EnterpriseSettingsServerSideMenuItems,
+    );
   });
 
-  test("core's Settings side menu shows Audit Log Export in Basic, after Authentication", () => {
+  test("core's Settings side menu shows Audit Log Export under Server, after API Key", () => {
     jest.spyOn(Navigation, "isOnThisPage").mockReturnValue(false);
 
     render(<SettingsSideMenu />);
 
     const entry: HTMLElement = screen.getByText("Audit Log Export");
-    const authentication: HTMLElement = screen.getAllByText(
-      "sideMenu.settingsAuthentication",
+    const apiKey: HTMLElement = screen.getAllByText(
+      "sideMenu.settingsApiKey",
     )[0] as HTMLElement;
 
     expect(entry.closest("a")).toHaveAttribute(
@@ -148,15 +154,14 @@ describe("the Admin Dashboard plugin", () => {
       "/admin/settings/audit-log-export",
     );
     expect(
-      authentication.compareDocumentPosition(entry) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      apiKey.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
-  test("its entry is there without the white-label license, and White Label's is not", () => {
+  test("its entry is in Server settings without the white-label license, and White Label's is not", () => {
     jest.spyOn(Navigation, "isOnThisPage").mockReturnValue(false);
 
-    render(<EnterpriseSettingsSideMenuItems />);
+    render(<EnterpriseSettingsServerSideMenuItems />);
 
     expect(screen.getByText("Audit Log Export")).toBeInTheDocument();
     expect(document.querySelector('a[href*="white-label"]')).toBeNull();

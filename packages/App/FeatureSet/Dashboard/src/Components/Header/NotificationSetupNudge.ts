@@ -1,4 +1,5 @@
 import {
+  getUndeliveredMethods,
   READINESS_STATUS_NOT_REACHABLE,
   READINESS_STATUS_PARTIALLY_READY,
   UserReadinessWire,
@@ -17,6 +18,8 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  * (hasNotificationSetupToFinish), read from the person's own readiness:
  *
  *   - nothing can reach them (NotReachable);
+ *   - the last pages sent to one of their methods were not delivered
+ *     (#12946: NotReachable, or PartiallyReady while another reaches them);
  *   - a severity has no rule of theirs (PartiallyReady);
  *   - their project asks everyone on call for a phone method, and they
  *     have none verified (#7449).
@@ -29,6 +32,8 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 export enum NotificationSetupReason {
   NothingReaches = "nothing_reaches",
+  // The last pages sent to one of their methods were not delivered (#12946).
+  PagesNotDelivered = "pages_not_delivered",
   RuleGaps = "rule_gaps",
   NoPhone = "no_phone",
 }
@@ -36,6 +41,7 @@ export enum NotificationSetupReason {
 export const NOTIFICATION_SETUP_NUDGE_COPY: {
   title: string;
   nothingReaches: string;
+  pagesNotDelivered: string;
   ruleGaps: string;
   noPhone: string;
   hide: string;
@@ -43,6 +49,7 @@ export const NOTIFICATION_SETUP_NUDGE_COPY: {
   title: translationKey("Finish setting up your notifications"),
   // The setup checklist's own headline for the same state, as a sentence.
   nothingReaches: translationKey("Nothing can reach you yet."),
+  pagesNotDelivered: translationKey("Your last pages were not delivered."),
   ruleGaps: translationKey("Some severities have no notification rule yet."),
   // How to Reach Me's own words for the project's ask.
   noPhone: translationKey(
@@ -71,6 +78,15 @@ export const getNotificationSetupReason: (
     return null;
   }
 
+  /*
+   * A method whose last pages were not delivered (#12946) says the most: it
+   * is why nothing reaches them, or a page that will not arrive however
+   * their rules are set.
+   */
+  if (getUndeliveredMethods(readiness).length > 0) {
+    return NotificationSetupReason.PagesNotDelivered;
+  }
+
   if (readiness.status === READINESS_STATUS_NOT_REACHABLE) {
     return NotificationSetupReason.NothingReaches;
   }
@@ -89,6 +105,8 @@ export const getNotificationSetupReasonText: (
   switch (reason) {
     case NotificationSetupReason.NothingReaches:
       return NOTIFICATION_SETUP_NUDGE_COPY.nothingReaches;
+    case NotificationSetupReason.PagesNotDelivered:
+      return NOTIFICATION_SETUP_NUDGE_COPY.pagesNotDelivered;
     case NotificationSetupReason.NoPhone:
       return NOTIFICATION_SETUP_NUDGE_COPY.noPhone;
     default:

@@ -2245,6 +2245,65 @@ describe("classifyContainer (Docker / Podman)", () => {
     );
   });
 
+  test("reads container.label.<key> labels (docker_stats container_labels_to_resource_attributes) the same as bare labels", () => {
+    expect(
+      classifyContainer({
+        name: "shop-db-1",
+        imageName: "postgres:16",
+        labels: {
+          "container.label.com.docker.compose.project": "shop",
+          "container.label.com.docker.compose.service": "db",
+          "container.label.com.docker.compose.oneoff": "False",
+        },
+      }),
+    ).toMatchObject({
+      workloadKind: "Compose service",
+      workloadName: "shop-db",
+    });
+
+    expect(
+      classifyContainer({
+        name: "shop_db_1",
+        imageName: "postgres:16",
+        labels: {
+          "container.label.io.podman.compose.project": "shop",
+          "container.label.io.podman.compose.service": "db",
+        },
+      }),
+    ).toMatchObject({
+      workloadKind: "Compose service",
+      workloadName: "shop-db",
+    });
+
+    expect(
+      classifyContainer({
+        name: "mystack_db.1.x7y8z9abcdefghijklmnopqrs",
+        imageName: "postgres:16",
+        labels: {
+          "container.label.com.docker.swarm.service.name": "mystack_db",
+        },
+      }),
+    ).toMatchObject({
+      workloadKind: "Swarm service",
+      workloadName: "mystack_db",
+    });
+
+    for (const labels of [
+      { "container.label.org.testcontainers": "true" },
+      { "container.label.org.testcontainers.sessionId": "0f1e2d3c" },
+      { "container.label.com.docker.compose.oneoff": "True" },
+      { "container.label.io.kubernetes.pod.name": "orders-db-0" },
+    ]) {
+      expect(
+        classifyContainer({
+          name: "eager_turing",
+          imageName: "postgres:16",
+          labels,
+        }),
+      ).toBeNull();
+    }
+  });
+
   test("Docker's comma-joined Names keep the first", () => {
     expect(
       classifyContainer({ name: "/web-db,/web-db-alias", imageName: "mongo:7" })

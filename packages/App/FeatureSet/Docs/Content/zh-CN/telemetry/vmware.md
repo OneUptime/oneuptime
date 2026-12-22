@@ -94,7 +94,7 @@ curl -fsSLO https://oneuptime.com/install/vmware-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -117,7 +117,7 @@ docker compose up -d
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.166.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -143,7 +143,7 @@ sudoedit /opt/oneuptime-vmware-agent/.env
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -197,7 +197,7 @@ Docker Compose 从 `.env`（位于 `docker-compose.yml` 旁边）中读取这些
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `VMWARE_VCENTER_NAME` | 否 | vCenter 在 OneUptime 中的名称，作为 `vmware.vcenter.name` 资源属性打到每个指标上。请保持不变：之后更改它会注册另一个 vCenter。默认为 `vmware-vcenter`。 |
 | `VCENTER_ENDPOINT` | 是 | vCenter Server 或独立 ESXi 主机的协议和主机，**不带** `/sdk`，例如 `https://vcsa.example.com`。 |
 | `VCENTER_USERNAME` | 是 | 具有 Read-Only 角色的 vSphere 用户，例如 `oneuptime@vsphere.local`（对于 Active Directory 身份源则为 `DOMAIN\user`）。 |
@@ -447,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.166.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ sudo rm -r /opt/oneuptime-vmware-agent
 
 ## AI 代理
 
-代理的 `docker-compose.yml` 还会运行 **VMware AI 代理**，即 `oneuptime-vmware-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`）。当 OneUptime AI 调查此 vCenter 上的事件或警报时，它通过该代理运行只读的 `govc` 命令——`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`——并且仅在你允许时应用修复，例如把 VM 重新开机。它和 Collector 一样，注册为名为 `VMWARE_VCENTER_NAME` 的 vCenter，并显示在 OneUptime 中该 vCenter 的 **人工智能 → AI 代理** 页面上。
+代理的 `docker-compose.yml` 还会运行 **VMware AI 代理**，即 `oneuptime-vmware-ai-agent`（镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。当 OneUptime AI 调查此 vCenter 上的事件或警报时，它通过该代理运行只读的 `govc` 命令——`govc vm.info web-01`、`govc events -n 50 /DC/vm/web-01`、`govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average`——并且仅在你允许时应用修复，例如把 VM 重新开机。它和 Collector 一样，注册为名为 `VMWARE_VCENTER_NAME` 的 vCenter，并显示在 OneUptime 中该 vCenter 的 **人工智能 → AI 代理** 页面上。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查该 vCenter 上的事件和警报，vCenter 的 **概览** 页面会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - **vSphere 角色就是硬性边界。** 调查以 Collector 的 **Read-Only** 用户（`VCENTER_USERNAME` / `VCENTER_PASSWORD`）登录，该用户只能读取，别无他用。修复需要一个 AI 代理专用的用户，其角色可以为 VM 开机、关机和重置（`VirtualMachine.Interact.PowerOn`、`PowerOff` 和 `Reset`），只在 AI 可以修复的文件夹上授予，并设置为 `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`。

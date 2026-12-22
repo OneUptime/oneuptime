@@ -8,8 +8,15 @@ import {
   useLoadSignInManagement,
 } from "../../../Components/UserProfile/SignInManagement";
 import Route from "Common/Types/API/Route";
+import IconProp from "Common/Types/Icon/IconProp";
 import Link from "Common/Types/Link";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import Page from "Common/UI/Components/Page/Page";
+import Navigation from "Common/UI/Utils/Navigation";
+import ProjectUtil from "Common/UI/Utils/Project";
 import React, { FunctionComponent, ReactElement, Suspense } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 
@@ -25,6 +32,10 @@ const secondaryBreadcrumbs: Array<SecondaryBreadcrumb> = [
   {
     page: PageMap.USER_TWO_FACTOR_AUTH,
     title: "Two-factor authentication",
+  },
+  {
+    page: PageMap.USER_ACTIVE_SESSIONS,
+    title: "Active Sessions",
   },
   { page: PageMap.USER_PROFILE_DELETE, title: "Delete Account" },
 ];
@@ -70,12 +81,32 @@ const UserProfileLayout: FunctionComponent = (): ReactElement => {
     });
   }
 
+  const hasCurrentProject: boolean = Boolean(ProjectUtil.getCurrentProjectId());
+
   return (
     <SignInManagementContext.Provider value={signInManagement}>
       <Page
         title="User Profile"
         breadcrumbLinks={breadcrumbLinks}
         sideMenu={<SideMenu signInManagement={signInManagement} />}
+        headerRight={
+          hasCurrentProject ? (
+            <Button
+              title="My Notifications & On-Call"
+              icon={IconProp.Bell}
+              buttonStyle={ButtonStyleType.OUTLINE}
+              buttonSize={ButtonSize.Small}
+              dataTestId="user-profile-open-user-settings"
+              onClick={() => {
+                Navigation.navigate(
+                  RouteUtil.populateRouteParams(
+                    RouteMap[PageMap.USER_SETTINGS] as Route,
+                  ),
+                );
+              }}
+            />
+          ) : undefined
+        }
       >
         <Suspense fallback={<PageSkeleton />}>
           <Outlet />

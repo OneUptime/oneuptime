@@ -1,7 +1,20 @@
 {{- if not $.Values.deployment.disableDeployments }}
+{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
 {{- range $key, $val := $.Values.probes }}
-{{- if or (not (hasKey $val "enabled")) $val.enabled }}
-{{- $probeContainerSecurityContext := deepCopy (default (dict) $.Values.probeContainerSecurityContext) }}
+{{- $probeEnabled := or (not (hasKey $val "enabled")) $val.enabled }}
+{{- if $probeEnabled }}
+{{- $probePort := 3874 }}
+{{- if and $val.ports $val.ports.http }}
+{{- $probePort = $val.ports.http }}
+{{- end }}
+{{- $probeEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "probe" "Configured" $val.resources) | fromYaml }}
+{{- $probeExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $val.extraVolumes "Root" $) }}
+{{- $probeExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $val.extraVolumeMounts "Root" $) }}
+{{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv "Root" $) }}
+{{- $probeHpaActive := and (not $val.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $val.autoscaling)) "true") }}
+{{- $probeKedaActive := and (not $val.disableAutoscaler) $.Values.keda.enabled (and $val.keda $val.keda.enabled) }}
+{{- /* Under platform.preset, the preset's in place of the root supervisor's (_security-context.tpl). */}}
+{{- $probeContainerSecurityContext := ternary (include "oneuptime.securityContext.presetContainer" $ | fromYaml) (deepCopy (default (dict) $.Values.probeContainerSecurityContext)) (ne (include "oneuptime.platformPreset" $) "") }}
 {{- if $.Values.containerSecurityContext }}
 {{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $.Values.containerSecurityContext }}
 {{- if hasKey $.Values.containerSecurityContext "seccompProfile" }}
@@ -31,16 +44,16 @@ spec:
   selector:
     matchLabels:
       app: {{ printf "%s-%s" $.Release.Name (printf "probe-%s" $key)  }}
-  {{- if and (ne $val.replicaCount nil) $val.disableAutoscaler }}
-  replicas: {{ $val.replicaCount }}
-  {{- else }}
-  {{- if or (not (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $val.autoscaling)) "true")) ($val.disableAutoscaler) }}
-  replicas: {{ $.Values.deployment.replicaCount }}
-  {{- end }}
+  {{- if not (or $probeHpaActive $probeKedaActive) }}
+  replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "probe" "Configured" $val.replicaCount "StockDefault" 1 "Fallback" $.Values.deployment.replicaCount) }}
   {{- end }}
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
     metadata:
+      {{- with (include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection "ExtraEnv" $probeExtraEnv)) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
       labels:
         app: {{ printf "%s-%s" $.Release.Name (printf "probe-%s" $key)  }}
         {{- if $.Values.deployment.includeTimestampLabel }}
@@ -48,7 +61,12 @@ spec:
         {{- end }}
         appname: oneuptime
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $val.terminationGracePeriodSeconds "Default" 90) }}
       automountServiceAccountToken: {{ default false $val.automountServiceAccountToken }}
+      # No Kubernetes service-link variables (#12961): a Service called redis
+      # in this namespace would give the pod REDIS_PORT=tcp://<address>:6379,
+      # the name of a OneUptime setting. Nothing here reads them.
+      enableServiceLinks: false
       # DNS resolution for probe pods. Probes resolve mostly EXTERNAL hostnames,
       # so the cluster default (ndots:5 + a multi-entry search list) fans every
       # lookup out into ~7 queries and funnels them through a single upstream
@@ -73,12 +91,9 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $val.podSecurityContext }}
-      securityContext:
-        {{- toYaml $val.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $val.podSecurityContext "User" "probe" "Indent" 6) }}
+      {{- with $val.serviceAccountName }}
+      serviceAccountName: {{ . | quote }}
       {{- end }}
       {{- if $val.hostAliases }}
       hostAliases:
@@ -99,28 +114,65 @@ spec:
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "probe") }}
           name: {{ printf "%s-%s" $.Release.Name (printf "probe-%s" $key)  }}
+          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $val.preStopSleepSeconds "DefaultSeconds" 0) | nindent 10 }}
+          {{- if $.Values.startupProbe.enabled }}
+          startupProbe:
+            httpGet:
+              path: /status/live
+              port: {{ $probePort }}
+            periodSeconds: {{ $.Values.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.startupProbe.timeoutSeconds | default 5 }}
+            failureThreshold: {{ $.Values.startupProbe.failureThreshold }}
+          {{- end }}
+          {{- if $.Values.livenessProbe.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: {{ $probePort }}
+            periodSeconds: {{ $.Values.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.livenessProbe.timeoutSeconds }}
+            initialDelaySeconds: {{ $.Values.livenessProbe.initialDelaySeconds }}
+            failureThreshold: {{ $.Values.livenessProbe.failureThreshold | default 3 }}
+          {{- end }}
+          {{- if $.Values.readinessProbe.enabled }}
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: {{ $probePort }}
+            periodSeconds: {{ $.Values.readinessProbe.periodSeconds }}
+            initialDelaySeconds: {{ $.Values.readinessProbe.initialDelaySeconds }}
+            timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
+          {{- end }}
           {{- if $probeContainerSecurityContext }}
           securityContext:
             {{- toYaml $probeContainerSecurityContext | nindent 12 }}
           {{- end }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           volumeMounts:
+            # The browser runner's browsers write here (_browser-runner.tpl
+            # mounts both volumes into its container too).
             - name: synthetic-runtime-tmp
               mountPath: /tmp
-            # Not used by the synthetic runtime's browsers: Playwright starts
-            # Chromium with --disable-dev-shm-usage, so Chromium keeps its
-            # shared memory in the per-execution run directory under /tmp
-            # (above), and Firefox uses memfd.
+            # Not used by the browsers: Playwright starts Chromium with
+            # --disable-dev-shm-usage, so Chromium keeps its shared memory
+            # under /tmp (above), and Firefox uses memfd.
             - name: dshm
               mountPath: /dev/shm
-            {{- with (default $.Values.extraVolumeMounts $val.extraVolumeMounts) }}
-            {{- toYaml . | nindent 12 }}
+            {{- with include "oneuptime.probe.browserRunner.keyVolumeMount" (dict "Probe" $val) }}{{ . | trim | nindent 12 }}{{- end }}
+            {{- if $probeExtraVolumeMounts }}
+            {{- $probeExtraVolumeMounts | nindent 12 }}
             {{- end }}
           env:
             - name: BILLING_ENABLED
               value: {{ $.Values.billing.enabled | squote }}
+            {{- /* Its own, or the chart-wide one (#12835); none where its merged extraEnv sets one, which wins (#13019). */}}
+            {{- if not (has "LOG_LEVEL" (include "oneuptime.extraEnvNames" (dict "ExtraEnv" $probeExtraEnv) | fromJson).names) }}
             - name: LOG_LEVEL
-              value: {{ include "oneuptime.envValue" $.Values.logLevel }}
+              value: {{ include "oneuptime.envValue" ($val.logLevel | default $.Values.logLevel) }}
+            {{- end }}
+            - name: LOG_FORMAT
+              value: {{ include "oneuptime.envValue" $.Values.logFormat }}
             - name: PORT
               {{- if and $val.ports $val.ports.http }}
               value: {{ $val.ports.http | squote }}
@@ -128,20 +180,69 @@ spec:
               value: "3874"
               {{- end }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+              {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.openTelemetryExporter).existingSecret "KeyOf" "headersKey" "Key" "headers") }}
+              {{- . | nindent 14 }}
+              {{- else }}
+              {{- /* From <release>-integrations when set, and the revision restarts the probe when they change (#12865). */}}
+              {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS") }}
+              {{- . | nindent 14 }}
+              {{- else }}
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
+              {{- end }}
+              {{- end }}
+            {{- with include "oneuptime.integrations.revisionEnv" (dict "Values" $.Values "Names" (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}
             {{- if $.Values.openTelemetryExporter.metricsTemporality }}
             - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}
             {{- end }}
+            {{- if not (kindIs "invalid" $.Values.openTelemetryExporter.tracesSampleRatio) }}
+            - name: OPENTELEMETRY_TRACES_SAMPLE_RATIO
+              value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $.Values.openTelemetryExporter.ingestTracesSampleRatio) }}
+            - name: OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO
+              value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}
+            {{- end }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name (printf "probe-%s" $key))) | nindent 12 }}
             - name: ONEUPTIME_URL
+              {{- if $ingestEnabled }}
+              value: http://{{ $.Release.Name }}-ingest.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.ingest.ports.http }}
+              {{- else }}
               value: http://{{ $.Release.Name }}-app.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.app.ports.http }}
+              {{- end }}
             - name: PROBE_NAME
               value: {{ include "oneuptime.envValue" $val.name }}
             - name: PROBE_DESCRIPTION
               value: {{ include "oneuptime.envValue" $val.description }}
+            # How the chart runs this probe, which it reports on /alive: OneUptime
+            # Health's advice then names probes.<name>'s own values and, while an
+            # autoscaler runs its replicas, that autoscaler's maximum, not
+            # replicaCount (#12962).
+            - name: PROBE_DEPLOYED_BY
+              value: "helm"
+            - name: PROBE_HELM_VALUES_PATH
+              value: {{ printf "probes.%s" $key | quote }}
+            - name: PROBE_AUTOSCALER
+              {{- if $probeKedaActive }}
+              value: "keda"
+              {{- else if $probeHpaActive }}
+              value: "hpa"
+              {{- else }}
+              value: "none"
+              {{- end }}
+            {{- if $probeKedaActive }}
+            {{- with $val.keda.maxReplicas }}
+            - name: PROBE_AUTOSCALER_MAX_REPLICAS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- else if $probeHpaActive }}
+            - name: PROBE_AUTOSCALER_MAX_REPLICAS
+              value: {{ include "oneuptime.autoscaler.maxReplicas" (dict "Values" $.Values "Override" $val.autoscaling) | quote }}
+            {{- end }}
             - name: PROBE_MONITORING_WORKERS
               value: {{ $val.monitoringWorkers | squote }}
             # Retries after the first attempt; 0 turns retries off. Only an unset
@@ -155,14 +256,15 @@ spec:
             # syntheticMonitorScriptTimeoutInMs
             - name: PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS
               value: {{ $val.syntheticMonitorScriptTimeoutInMs | squote }}
+            # Unset, the probe fits how many synthetic checks run at once,
+            # and the memory each may hold, to its memory limit (#12132).
+            {{- if $val.syntheticMonitorMaxConcurrency }}
             - name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
-              value: {{ default 4 $val.syntheticMonitorMaxConcurrency | squote }}
-            - name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
-              value: {{ printf "%.0f" (float64 (default 1610612736 $val.syntheticMonitorMaxProcessTreeRssBytes)) | squote }}
-            - name: PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES
-              value: {{ printf "%.0f" (float64 (default 268435456 $val.syntheticMonitorMaxDiskBytes)) | squote }}
-            - name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED
-              value: {{ default false $val.syntheticMonitorChromiumSandboxEnabled | squote }}
+              value: {{ $val.syntheticMonitorMaxConcurrency | squote }}
+            {{- end }}
+            # The browser runner beside it runs its synthetic checks, and holds
+            # each to the disk and memory limits (_browser-runner.tpl).
+            {{- with include "oneuptime.probe.browserRunner.env" (dict "Probe" $val) }}{{ . | trim | nindent 12 }}{{- end }}
             # Whether API, Website, External Status Page, Custom JavaScript
             # Code and Synthetic monitors on this probe may reach private
             # network addresses.
@@ -173,11 +275,31 @@ spec:
             # a warning) when BILLING_ENABLED above is "true". Issue #3879.
             - name: PROBE_ALLOW_PRIVATE_NETWORK_MONITORS
               value: {{ default false $val.allowPrivateNetworkMonitors | squote }}
+            # Whether this probe holds the results of failed checks of public
+            # addresses while it has lost the internet access it had (#12957,
+            # #13081). Unset uses the probe's own default (true); false reports
+            # every failed check as it is.
+            {{- if kindIs "bool" $val.holdResultsWhenOffline }}
+            - name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+              value: {{ $val.holdResultsWhenOffline | squote }}
+            {{- end }}
+            # Whether this probe sends its recent warnings, errors, connection
+            # failures and startup settings with its check-ins (#12964, #13081).
+            # Unset uses the probe's own default (true); false keeps them in its
+            # own log.
+            {{- if kindIs "bool" $val.sendRecentLogs }}
+            - name: PROBE_SEND_RECENT_LOGS
+              value: {{ $val.sendRecentLogs | squote }}
+            {{- end }}
             - name: PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS
               value: {{ $val.customCodeMonitorScriptTimeoutInMs | squote }}
             - name: PROBE_KEY
+              {{- /* The key set in the values, from the release Secret, which holds it trimmed (oneuptime.releaseKeys.inline, #12865). */}}
               {{- if $val.key }}
-              value: {{ include "oneuptime.envValue" $val.key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+                  key: {{ printf "probe-%s" $key }}
               {{- else if (($val.existingSecret).name) }}
               valueFrom:
                 secretKeyRef:
@@ -189,6 +311,10 @@ spec:
                   name: {{ printf "%s-%s" $.Release.Name "secrets"  }}
                   key: {{printf "probe-%s" $key}}
               {{- end }}
+            {{- /* Restarts the probe when its key or registerProbeKey, set in the values, changes. */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list (printf "probe-%s" $key) "register-probe-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: PROBE_MONITOR_FETCH_LIMIT
               value: {{ $val.monitorFetchLimit | squote }}
             {{- if $val.networkDevicePollConcurrency }}
@@ -202,6 +328,9 @@ spec:
             {{- if $val.disableTelemetryCollection }}
             - name: DISABLE_TELEMETRY
               value: {{ $val.disableTelemetryCollection | quote }}
+            {{- end }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
             {{- end }}
             {{- if $val.enableProfiling }}
             - name: ENABLE_PROFILING
@@ -219,18 +348,27 @@ spec:
             - name: NO_PROXY
               value: {{ $val.proxy.noProxy | squote }}
             {{- end }}
+            {{- /* The chart's outbound proxy, for a probe that sets no proxy of its own (#12973). */}}
+            {{- if not (and $val.proxy (or $val.proxy.httpProxyUrl $val.proxy.httpsProxyUrl $val.proxy.noProxy)) }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $probeExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
+            {{- end }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
-            {{- with (default $.Values.extraEnv $val.extraEnv) }}
-            {{- toYaml . | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $val.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $val.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $probeExtraEnv) | nindent 12 }}
+            {{- if $probeExtraEnv }}
+            {{- $probeExtraEnv | nindent 12 }}
             {{- end }}
           ports:
-            - containerPort: {{ if and $val.ports $val.ports.http }}{{ $val.ports.http }}{{ else }}3874{{ end }}
+            - containerPort: {{ $probePort }}
               protocol: TCP
               name: http
-          {{- if $val.resources }}
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          {{- if $probeEffResources }}
           resources:
-            {{- toYaml $val.resources | nindent 12 }}
+            {{- toYaml $probeEffResources | nindent 12 }}
           {{- end }}
+        {{- with include "oneuptime.probe.browserRunner.container" (dict "Probe" $val "Root" $) }}{{ . | trim | nindent 8 }}{{- end }}
         {{- if $val.additionalContainers }}
         {{ toYaml $val.additionalContainers | nindent 8 }}
         {{- end }}
@@ -242,8 +380,9 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: {{ default "512Mi" $val.syntheticMonitorSharedMemorySizeLimit | quote }}
-        {{- with (default $.Values.extraVolumes $val.extraVolumes) }}
-        {{- toYaml . | nindent 8 }}
+        {{- with include "oneuptime.probe.browserRunner.keyVolume" (dict "Probe" $val) }}{{ . | trim | nindent 8 }}{{- end }}
+        {{- if $probeExtraVolumes }}
+        {{- $probeExtraVolumes | nindent 8 }}
         {{- end }}
       restartPolicy: {{ $.Values.image.restartPolicy }}
 ---
@@ -259,17 +398,12 @@ spec:
 {{- include "oneuptime.pdb" (dict "ServiceName" (printf "probe-%s" $key) "Override" $val.podDisruptionBudget "Release" $.Release "Values" $.Values) }}
 ---
 
-{{- end }}
-
 # OneUptime probe Service
-{{- $probePort := 3874 }}
-{{- if and $val.ports $val.ports.http }}
-{{- $probePort = $val.ports.http }}
-{{- end }}
 {{- $probePorts := dict "port" $probePort -}}
 {{- $probeServiceArgs := dict "ServiceName" (printf "probe-%s" $key) "Ports" $probePorts "Release" $.Release "Values" $.Values -}}
 {{- include "oneuptime.service" $probeServiceArgs }}
 ---
 
+{{- end }}
 {{- end }}
 {{- end }}

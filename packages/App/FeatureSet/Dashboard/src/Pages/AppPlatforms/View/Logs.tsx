@@ -155,6 +155,7 @@ const CloudResourceLogs: FunctionComponent<
   return (
     <Fragment>
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`cloud-resource-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.CloudResource,

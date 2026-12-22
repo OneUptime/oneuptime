@@ -4,7 +4,11 @@ import SessionIdentity, {
   SessionRotationReason,
   StoredSessionState,
 } from "../../../Utils/Rum/SessionIdentity";
-import SessionReplayIngestBounds from "../../../Utils/Rum/SessionReplayIngestBounds";
+import SessionReplayIngestBounds, {
+  STORABLE_DATE_TIME64_MAX_UNIX_MS,
+  STORABLE_DATE_TIME64_MIN_UNIX_MS,
+} from "../../../Utils/Rum/SessionReplayIngestBounds";
+import OneUptimeDate from "../../../Types/Date";
 
 const NOW: number = 1_700_000_000_000;
 const MINUTE: number = 60 * 1000;
@@ -463,6 +467,119 @@ describe("SessionIdentity", () => {
     it("returns zero rather than NaN for unusable input", () => {
       expect(SessionReplayIngestBounds.getClockSkewMs(Number.NaN, NOW)).toBe(0);
       expect(SessionReplayIngestBounds.getClockSkewMs(NOW, Number.NaN)).toBe(0);
+    });
+
+    /*
+     * #12594: the header writes the skew as digits into an Int64, and a
+     * send stamp of 1e300 wrote "1e+300", which ClickHouse refused to read,
+     * failing the header's insert.
+     */
+    it("is held within Number.MAX_SAFE_INTEGER either way, so it is always written as digits", () => {
+      const cases: Array<[number, number]> = [
+        [1e300, Number.MAX_SAFE_INTEGER],
+        [1e21, Number.MAX_SAFE_INTEGER],
+        [-1e300, -Number.MAX_SAFE_INTEGER],
+        [Number.MAX_SAFE_INTEGER + NOW, Number.MAX_SAFE_INTEGER],
+      ];
+
+      for (const [clientSendUnixMs, expected] of cases) {
+        const skew: number = SessionReplayIngestBounds.getClockSkewMs(
+          clientSendUnixMs,
+          NOW,
+        );
+
+        expect(skew).toBe(expected);
+        expect(String(Math.trunc(skew))).toMatch(/^-?\d+$/);
+      }
+    });
+
+    it("leaves a skew of decades untouched", () => {
+      const fiftyYears: number = 50 * 365 * 24 * HOUR;
+
+      expect(
+        SessionReplayIngestBounds.getClockSkewMs(NOW + fiftyYears, NOW),
+      ).toBe(fiftyYears);
+      expect(SessionReplayIngestBounds.getClockSkewMs(0, NOW)).toBe(-NOW);
+    });
+  });
+
+  /*
+   * #12594: the header keeps the start a device reported, unclamped, so a
+   * skewed recording is diagnosable. A reading past what DateTime64(9)
+   * holds was a header ClickHouse refused (DECIMAL_OVERFLOW).
+   */
+  describe("clampToStorableUnixMs", () => {
+    it("spans 1900-01-01 to the last whole second DateTime64(9) holds", () => {
+      expect(STORABLE_DATE_TIME64_MIN_UNIX_MS).toBe(
+        new Date("1900-01-01T00:00:00.000Z").getTime(),
+      );
+      expect(STORABLE_DATE_TIME64_MAX_UNIX_MS).toBe(
+        new Date("2262-04-11T23:47:16.000Z").getTime(),
+      );
+
+      // 2^63 - 1 nanoseconds, the most an Int64 holds, in whole seconds.
+      expect(STORABLE_DATE_TIME64_MAX_UNIX_MS / 1000).toBe(
+        Number(BigInt("9223372036854775807") / BigInt(1_000_000_000)),
+      );
+    });
+
+    it("leaves every reading inside the range as it is", () => {
+      for (const unixMs of [
+        NOW,
+        0,
+        -1,
+        STORABLE_DATE_TIME64_MIN_UNIX_MS,
+        STORABLE_DATE_TIME64_MAX_UNIX_MS,
+        new Date("1969-07-20T20:17:40.000Z").getTime(),
+      ]) {
+        expect(SessionReplayIngestBounds.clampToStorableUnixMs(unixMs)).toBe(
+          unixMs,
+        );
+      }
+    });
+
+    it("holds a reading past either end at that end", () => {
+      const cases: Array<[number, number]> = [
+        [1e13, STORABLE_DATE_TIME64_MAX_UNIX_MS],
+        [
+          STORABLE_DATE_TIME64_MAX_UNIX_MS + 1,
+          STORABLE_DATE_TIME64_MAX_UNIX_MS,
+        ],
+        [8.64e15, STORABLE_DATE_TIME64_MAX_UNIX_MS],
+        [Number.MAX_VALUE, STORABLE_DATE_TIME64_MAX_UNIX_MS],
+        [Number.POSITIVE_INFINITY, STORABLE_DATE_TIME64_MAX_UNIX_MS],
+        [-1e13, STORABLE_DATE_TIME64_MIN_UNIX_MS],
+        [
+          STORABLE_DATE_TIME64_MIN_UNIX_MS - 1,
+          STORABLE_DATE_TIME64_MIN_UNIX_MS,
+        ],
+        [Number.NEGATIVE_INFINITY, STORABLE_DATE_TIME64_MIN_UNIX_MS],
+      ];
+
+      for (const [unixMs, expected] of cases) {
+        expect(SessionReplayIngestBounds.clampToStorableUnixMs(unixMs)).toBe(
+          expected,
+        );
+      }
+    });
+
+    it("holds NaN at the minimum", () => {
+      expect(SessionReplayIngestBounds.clampToStorableUnixMs(Number.NaN)).toBe(
+        STORABLE_DATE_TIME64_MIN_UNIX_MS,
+      );
+    });
+
+    it("writes the ends as ClickHouse reads them", () => {
+      expect(
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(STORABLE_DATE_TIME64_MAX_UNIX_MS),
+        ),
+      ).toBe("2262-04-11 23:47:16.000000000");
+      expect(
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(STORABLE_DATE_TIME64_MIN_UNIX_MS),
+        ),
+      ).toBe("1900-01-01 00:00:00.000000000");
     });
   });
 

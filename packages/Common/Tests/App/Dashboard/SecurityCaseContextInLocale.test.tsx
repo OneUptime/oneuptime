@@ -1103,4 +1103,57 @@ describe("the Impact, in English", () => {
     expect(title).toHaveTextContent("Deploy checkout 2.3.1");
     expect(title).toHaveAttribute("dir", "auto");
   });
+
+  /*
+   * #12542: a case's changes could not be read, for every case. Not knowing
+   * is never told as nothing changed: the last change is left out, and the
+   * notes say why.
+   */
+  test("changes it couldn't read, or may not, are said so - never as nothing changed", async () => {
+    for (const [sources, note] of [
+      [
+        {
+          unreadableSources: [],
+          failedSources: [SecurityCaseImpactSource.Changes],
+        },
+        "The changes couldn't be read this time.",
+      ],
+      [
+        {
+          unreadableSources: [SecurityCaseImpactSource.Changes],
+          failedSources: [],
+        },
+        "Your role can't read the changes, so the impact leaves them out.",
+      ],
+    ] as Array<[Partial<SecurityCaseImpactJson>, string]>) {
+      const unknown: SecurityCaseImpactJson = impact(sources);
+
+      unknown.records[0]!.lastChange = null;
+
+      const card: HTMLElement = await drawImpact("en", unknown);
+
+      expect(
+        screen.queryByTestId(
+          Copy.SECURITY_CASE_CONTEXT_TEST_IDS.impactLastChange,
+        ),
+      ).toBeNull();
+      expect(card).not.toHaveTextContent("Nothing changed on these records");
+      expect(
+        screen.getByTestId(Copy.SECURITY_CASE_CONTEXT_TEST_IDS.impactNotes),
+      ).toHaveTextContent(note);
+      cleanup();
+    }
+
+    // Read, and nothing found: that is said.
+    const quiet: SecurityCaseImpactJson = impact({
+      unreadableSources: [],
+      failedSources: [],
+    });
+
+    quiet.records[0]!.lastChange = null;
+    await drawImpact("en", quiet);
+    expect(lastChange()).toHaveTextContent(
+      "Nothing changed on these records in the week before the case.",
+    );
+  });
 });

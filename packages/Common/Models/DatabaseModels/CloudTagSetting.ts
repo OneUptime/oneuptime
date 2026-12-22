@@ -6,7 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,15 +17,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * How a project is told about a new cloud resource without a required tag
@@ -101,10 +91,6 @@ const readPermissions: Array<Permission> = [
   update: writePermissions,
   delete: [],
 })
-@Index(["projectId"], { unique: true })
-@Entity({
-  name: "CloudTagSetting",
-})
 export default class CloudTagSetting extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -118,18 +104,6 @@ export default class CloudTagSetting extends BaseModel {
     title: "Project",
     description: "Relation to the project these settings belong to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -143,11 +117,6 @@ export default class CloudTagSetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project these settings belong to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -165,11 +134,6 @@ export default class CloudTagSetting extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public notifyPeople?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -185,11 +149,6 @@ export default class CloudTagSetting extends BaseModel {
       "Email each new resource on its own, as soon as it is found. Off: one email an hour with everything new.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public emailEachResource?: boolean = undefined;
 
@@ -207,11 +166,6 @@ export default class CloudTagSetting extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public raiseAlert?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -226,18 +180,6 @@ export default class CloudTagSetting extends BaseModel {
     title: "Alert Severity",
     description: "The severity of the alerts raised.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertSeverityId" })
   public alertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl({
@@ -245,18 +187,12 @@ export default class CloudTagSetting extends BaseModel {
     read: readPermissions,
     update: writePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Alert Severity ID",
     description:
       "ID of the severity of the alerts raised. Empty: the project's least severe.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertSeverityId?: ObjectID = undefined;
 
@@ -271,23 +207,6 @@ export default class CloudTagSetting extends BaseModel {
     modelType: OnCallDutyPolicy,
     title: "On-Call Policies",
     description: "The on-call policies the alerts page.",
-  })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudTagSettingOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudTagSettingId",
-      referencedColumnName: "_id",
-    },
   })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
@@ -306,10 +225,6 @@ export default class CloudTagSetting extends BaseModel {
     title: "Watch State",
     description:
       "When OneUptime first saw each account fully listed, and the last day it counted their resources. Used by OneUptime only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public watchState?: JSONObject = undefined;
 }

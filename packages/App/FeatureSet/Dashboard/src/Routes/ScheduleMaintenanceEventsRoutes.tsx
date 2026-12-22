@@ -20,6 +20,7 @@ import ScheduledMaintenanceEventViewDelete from "../Pages/ScheduledMaintenanceEv
 
 import ScheduledMaintenanceEventsWorkspaceConnectionMicrosoftTeams from "../Pages/ScheduledMaintenanceEvents/WorkspaceConnectionMicrosoftTeams";
 import ScheduledMaintenanceEventsWorkspaceConnectionMattermost from "../Pages/ScheduledMaintenanceEvents/WorkspaceConnectionMattermost";
+import ScheduledMaintenanceEventsWorkspaceConnectionMatrix from "../Pages/ScheduledMaintenanceEvents/WorkspaceConnectionMatrix";
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 
 import ScheduledMaintenanceEventViewOwner from "../Pages/ScheduledMaintenanceEvents/View/Owners";
@@ -38,7 +39,7 @@ import ScheduledMaintenanceEventsViewCustomFields from "../Pages/ScheduledMainte
 
 import ScheduledMaintenanceEventViewNotificationLogs from "../Pages/ScheduledMaintenanceEvents/View/NotificationLogs";
 
-import ScheduledMaintenanceEventViewAILogs from "../Pages/ScheduledMaintenanceEvents/View/AILogs";
+import MovedPageRedirect from "../Components/Routing/MovedPageRedirect";
 
 import ScheduledMaintenanceEventViewDescription from "../Pages/ScheduledMaintenanceEvents/View/Description";
 
@@ -231,6 +232,25 @@ const ScheduledMaintenanceEventsRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={
             ScheduledMaintenanceEventsRoutePath[
+              PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX
+            ] || ""
+          }
+          element={
+            <ScheduledMaintenanceEventsWorkspaceConnectionMatrix
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap
+                    .SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            ScheduledMaintenanceEventsRoutePath[
               PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTIONS
             ] || ""
           }
@@ -244,6 +264,9 @@ const ScheduledMaintenanceEventsRoutes: FunctionComponent<ComponentProps> = (
               }
               mattermostPage={
                 PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATTERMOST
+              }
+              matrixPage={
+                PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX
               }
             />
           }
@@ -631,16 +654,18 @@ const ScheduledMaintenanceEventsRoutes: FunctionComponent<ComponentProps> = (
             />
           }
         />
+        {/*
+         * Scheduled maintenance events have no AI rules or remediation, so the
+         * orphaned AI Logs tab was removed (#11676). Old bookmarks forward to
+         * Notification Logs instead of showing a permanently empty page.
+         */}
         <PageRoute
           path={RouteUtil.getLastPathForKey(
             PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS,
           )}
           element={
-            <ScheduledMaintenanceEventViewAILogs
-              {...props}
-              pageRoute={
-                RouteMap[PageMap.SCHEDULED_MAINTENANCE_VIEW_AI_LOGS] as Route
-              }
+            <MovedPageRedirect
+              pageMap={PageMap.SCHEDULED_MAINTENANCE_VIEW_NOTIFICATION_LOGS}
             />
           }
         />

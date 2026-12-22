@@ -24,11 +24,12 @@ flowchart TB
 | `table` | 最多六欄的表格；單筆記錄以每個欄位一列顯示 | 在終端機中閱讀 |
 | `json` | OneUptime 傳送的原樣回應，以兩個空格縮排 | 指令碼、`jq` 和檔案 |
 | `wide` | 每個欄位一欄的表格 | 一眼比較許多欄位 |
+| `yaml` | YAML 格式的回應 | 組態檔與易讀的自動化腳本 |
 
 `-o` 和 `--json` 適用於每個命令，可以寫在命令列的任何位置。印出記錄的命令依圖中所示選擇格式。回應是一句話的命令（例如 `delete` 或 `acknowledge`）無論在終端機還是管道中都印出這句話，除非 `-o json` 或 `--json` 要求 JSON。`-o` 的其他任何值都會在傳送請求之前被拒絕：
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## 表格
@@ -148,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | 什麼都沒找到的 `list` | `No results found.` | `[]` |
 | `get` 或 `create` | 每個欄位一列 | 該記錄 |
 | `count` | 該數字 | 該數字 |
+| `count-by-group` | 每個分組一列，附帶數量 | `groups` 和 `hasMore` |
 | `update` | 一個空白行 | `{}` |
 | `delete` | `Monitor <id> deleted successfully.` | 記錄的 `_id` 和 `"deleted": true` |
 | `acknowledge`、`resolve`、`start` 或 `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | 記錄的 `_id`、`action`、表示是否更改的 `changed` 以及它的 `state` |

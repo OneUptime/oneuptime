@@ -31,7 +31,7 @@ flowchart TB
 | Trinntype | Kjører på | Hvordan |
 | --- | --- | --- |
 | Manual | En person | Kjøringen venter til noen fullfører trinnet eller hopper over det. |
-| JavaScript | En Runner | I en `isolated-vm`-sandkasse. |
+| JavaScript | En Runner | I Runnerens egen JavaScript-sandkasse. |
 | HTTP request | OneUptime Worker | Et utgående HTTP-kall. |
 | Bash | En Runner | `bash -c <script>`. |
 | SSH | En Runner | En SSH-forbindelse som kjører skriptet med bash på maskinen, logget på med en hemmelig [variabel](/docs/runbooks/variables). |
@@ -46,7 +46,7 @@ Utsendingsmodellen:
 
 1. Den som skriver runbook-trinnet, velger en Runner fra nedtrekkslisten.
 2. Når trinnet kjører, setter Workeren inn en rad i `RunnerJob` med `targetAgentId` satt til ID-en til den Runneren, eller til ID-en til prosjektets standard-Runner for et trinn som ikke valgte noen, og statusen `Pending`. Et JavaScript-trinn som ikke valgte noen, får i et prosjekt uten standard-Runner som bruker globale Runnere, `runsOnGlobalRunner` i stedet.
-3. Nettopp den Runneren (og bare den) tar jobben atomisk, kjører den lokalt — Bash og kubectl via `bash -c <script>`, JavaScript i en `isolated-vm`-sandkasse, SSH gjennom en forbindelse til maskinen, hver med variablene den nevner satt inn — og sender resultatet tilbake. Enhver global Runner kan ta en jobb med `runsOnGlobalRunner`.
+3. Nettopp den Runneren (og bare den) tar jobben atomisk, kjører den lokalt — Bash og kubectl via `bash -c <script>`, JavaScript i sin egen JavaScript-sandkasse, SSH gjennom en forbindelse til maskinen, hver med variablene den nevner satt inn — og sender resultatet tilbake. Enhver global Runner kan ta en jobb med `runsOnGlobalRunner`.
 4. Workeren fortsetter runbooket med resultatet.
 
 Det finnes ikke lenger noe miljøflagg `RUNBOOK_BASH_ENABLED`. Om disse trinnene virker i en installasjon, avhenger bare av om prosjektet har en tilkoblet Runner med **Kjører runbooks** slått på. Et JavaScript-trinn fungerer også på en global Runner.
@@ -87,13 +87,15 @@ Hvordan roller og detaljerte tillatelser virker sammen, kan du lese under [Bruke
 
 ## Kø og worker
 
-Runbook-kjøringer kjører i BullMQ-køen `Runbook`. Hver Worker-prosess kjører opptil 25 kjøringer samtidig; tallet er fastsatt i koden og settes ikke med en miljøvariabel.
+Runbook-kjøringer går på BullMQ-køen `Runbook`. Hver Worker-prosess kjører som standard opptil 25 kjøringer samtidig; sett `RUNBOOK_CONCURRENCY` for å øke eller senke antallet.
 
 Når et manuelt trinn krysses av via API-et, settes kjøringen i kø igjen for å fortsette fra neste trinn. Den venter som `Scheduled` til en Worker tar den igjen, og en kjøring i kø feiles aldri fordi den venter.
 
+Jobben til en kjøring i kø kan gå tapt før en Worker tar den: Valkey startet på nytt uten å beholde dataene sine, eller jobben feilet før kjøringen ble merket som Running. Hvert femte minutt ser OneUptime etter jobben til hver kjøring som har ventet i fem minutter eller mer. Når jobben er borte, settes kjøringen i kø igjen, så den starter innen ti minutter, og siden dens sier når. En kjøring der jobben går tapt igjen etter at den er satt i kø på nytt tre ganger, eller som da har ventet i et døgn, feiles med årsaken, så den ikke lenger holder igjen tidsplanen til runbooken sin. En kjøring der jobben fortsatt ligger i køen, får være i fred, uansett hvor lenge den venter.
+
 ## Herdingsmerknader
 
-- **JavaScript, Bash, SSH og kubectl** kjører på en Runner-vert du kontrollerer, ikke på OneUptime Worker. JavaScript kjører i sitt eget `isolated-vm`-isolat med 128 MB minne og uten tilgang til Runnerens filsystem eller prosesser; det kan sende HTTP-forespørsler med `axios`, men forespørsler til private nettverk, loopback- og link-local-adresser avvises. Bash kjører via `bash -c`, med et tidsavbrudd som håndheves på Runneren. Et JavaScript-trinn som ikke velger noen, kjører på prosjektets standard-Runner eller, hvis det ikke er angitt en, på en global Runner.
+- **JavaScript, Bash, SSH og kubectl** kjører på en Runner-vert du kontrollerer, ikke på OneUptime Worker. JavaScript kjører i Runnerens egen JavaScript-sandkasse, en separat tolk med 128 MB minne og uten tilgang til Runnerens filsystem eller prosesser; det kan sende HTTP-forespørsler med `axios`, men forespørsler til private nettverk, loopback- og link-local-adresser avvises. Bash kjører via `bash -c`, med et tidsavbrudd som håndheves på Runneren. Et JavaScript-trinn som ikke velger noen, kjører på prosjektets standard-Runner eller, hvis det ikke er angitt en, på en global Runner.
 - **SSH-trinn** logger bare på når maskinen legger fram en av vertsnøklene trinnet oppgir. Et trinn som ikke oppgir noen, godtar enhver nøkkel, og utdataene nevner den maskinen la fram, så den kan oppgis i trinnet.
 - **HTTP-trinn** bruker en tillatende statusvalidering, slik at et 4xx- eller 5xx-svar registreres som et mislykket trinn i stedet for å bli kastet som et unntak, og den registrerte outputen viser hva motparten faktisk returnerte. Omdirigeringer følges ikke. Workeren kaller aldri loopback- eller link-local-adresser, for eksempel et metadataendepunkt i skyen; på OneUptime Cloud avviser den også private nettverksadresser, og en selvhostet OneUptime avviser dem med `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **AI-trinn** ser aldri private hendelsesnotater eller meldinger fra Slack og Microsoft Teams, og outputen fra tidligere trinn skannes etter hemmeligheter, som sladdes før den når modellen. Innebygde bilder og lange kodede data utelates fra prompten. Se [AI](/docs/runbooks/authoring#ai).

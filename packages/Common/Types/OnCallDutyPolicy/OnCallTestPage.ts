@@ -89,6 +89,25 @@ export function getOnCallTestPageRuleType(
 }
 
 /*
+ * The On-Call Rules a real page of this kind runs
+ * (UserOnCallLogService.getNotificationRuleType): a person's rules for
+ * incidents or for alerts - or, for the page of an episode a grouping rule
+ * opens (#12124), their rules for incident episodes or for alert episodes.
+ */
+export function getOnCallPageRuleType(data: {
+  kind: OnCallTestPageRecordKind;
+  isEpisode: boolean;
+}): NotificationRuleType {
+  if (!data.isEpisode) {
+    return getOnCallTestPageRuleType(data.kind);
+  }
+
+  return data.kind === OnCallTestPageRecordKind.Alert
+    ? NotificationRuleType.ON_CALL_EXECUTED_ALERT_EPISODE
+    : NotificationRuleType.ON_CALL_EXECUTED_INCIDENT_EPISODE;
+}
+
+/*
  * The list a test page's severity comes from: an incident severity, or an
  * alert severity - so its name is read against that list's defaults alone
  * (OnCallPageWords.getOnCallPageStateName).
@@ -832,6 +851,11 @@ export interface OnCallTestPagePreviewMethod {
   address?: string | undefined;
   // "After 5 minutes" on a real page; a test sends it at once.
   notifyAfterMinutes: number;
+  /*
+   * Whether a page may use it: verified - or an SMS or a call to a number
+   * an administrator added, on a server that pages such numbers before
+   * they are verified (#11265, #12627).
+   */
   isVerified: boolean;
   canAcknowledge: boolean;
   /*
@@ -842,6 +866,14 @@ export interface OnCallTestPagePreviewMethod {
    * method for a person with no rule.
    */
   isFallback?: boolean | undefined;
+  /*
+   * An SMS or WhatsApp number whose last pages were not delivered, as On-Call
+   * Readiness marks it (ReadinessMethod.isUndelivered, #12946): still paged,
+   * but counted as reaching nobody. Said only when the reader asked
+   * (getPreviewMethodsOfRule's undeliveredMethodIds): the view of who would
+   * be told does (#13085); a test's own preview does not.
+   */
+  isUndelivered?: boolean | undefined;
 }
 
 /*
@@ -920,6 +952,12 @@ export enum OnCallTestPageNotPagedCode {
   NobodyNextInRotation = "NobodyNextInRotation",
   // A schedule it names has nobody on call now.
   NobodyOnCall = "NobodyOnCall",
+  /*
+   * A schedule it names is in its off hours (#12654): it covers only its
+   * layers' active hours, and nobody is meant to be on call now. A page
+   * that reaches nobody waits until its on-call hours begin.
+   */
+  OffHours = "OffHours",
   // Somebody it names is away, and nobody covers for them.
   AwayWithNobodyCovering = "AwayWithNobodyCovering",
   // Somebody it names is not a member of the project.
@@ -932,8 +970,10 @@ export interface OnCallTestPageNotPaged {
   levelOrder?: number | undefined;
   // TeamHasNoMembers.
   teamName?: string | undefined;
-  // NobodyNextInRotation, NobodyOnCall.
+  // NobodyNextInRotation, NobodyOnCall, OffHours.
   scheduleName?: string | undefined;
+  // OffHours: when the schedule's on-call hours begin, as an ISO date.
+  onCallHoursBeginAt?: string | undefined;
   // AwayWithNobodyCovering, NotProjectMember.
   userName?: string | undefined;
   // AwayWithNobodyCovering: when they are back, as an ISO date.

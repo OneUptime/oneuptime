@@ -11,7 +11,7 @@ Un monitor IP controlla che un indirizzo IPv4 o IPv6 risponda al ping (richieste
 
 ## Come funziona
 
-Un monitor IP esegue lo stesso controllo di un [monitor ping](/docs/monitor/ping-monitor). A ogni controllo una sonda invia cinque richieste di eco all'indirizzo. Se torna almeno una risposta, l'indirizzo è online, e la sonda registra il tempo medio di andata e ritorno come tempo di risposta, insieme alla perdita di pacchetti, al jitter e alle risposte più veloce e più lenta. Se non torna alcuna risposta, la sonda riprova, fino al numero di nuovi tentativi che consentite. OneUptime passa poi il risultato attraverso i criteri del monitor.
+Un monitor IP esegue lo stesso controllo di un [monitor ping](/docs/monitor/ping-monitor). A ogni controllo una sonda invia cinque richieste di eco all'indirizzo, a un quinto di secondo l'una dall'altra. Se torna almeno una risposta, l'indirizzo è online, e la sonda registra il tempo medio di andata e ritorno come tempo di risposta, insieme alla perdita di pacchetti, al jitter e alle risposte più veloce e più lenta. Se non torna alcuna risposta, la sonda riprova, fino al numero di nuovi tentativi che consentite. OneUptime passa poi il risultato attraverso i criteri del monitor.
 
 ```mermaid title="Un controllo di un indirizzo IP"
 flowchart TB
@@ -75,7 +75,7 @@ Mantenete o cambiate le **Sonde** e l'**Intervallo di monitoraggio** (parte da *
 | Campo | Predefinito | Cosa inserire |
 | --- | --- | --- |
 | **Indirizzo IP** | Nessuno | Un indirizzo IPv4, come `192.168.1.1`, o un indirizzo IPv6, come `2001:db8::1`. Le parentesi quadre attorno a un indirizzo IPv6 vengono rimosse. |
-| **Timeout della richiesta (secondi)** (sotto **Altri campi**) | `60` | Quanto attendere una risposta a ogni tentativo. Il massimo è 60 secondi. |
+| **Timeout della richiesta (secondi)** (sotto **Altri campi**) | `5` | Quanto attendere una risposta a ogni tentativo, dopo la sua ultima richiesta di eco. Il massimo è 60 secondi. |
 | **Tentativi in caso di errore** (sotto **Altri campi**) | Il predefinito della sonda, di solito `3` | Quante volte ritentare un tentativo fallito. Il massimo è 3. |
 
 **Tentativi in caso di errore** conta i nuovi tentativi _dopo_ il primo, quindi `0` esegue il controllo una volta e `2` fino a tre volte. Se lasciato vuoto, usa il predefinito della sonda: 3, a meno che `PROBE_MONITOR_RETRY_LIMIT` della sonda non dica altro. Ogni errore viene ritentato, timeout compresi, con una pausa di un secondo tra i tentativi. Anche un controllo riuscito le cui risposte hanno impiegato più di 10 secondi viene ricontrollato.

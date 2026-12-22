@@ -66,12 +66,12 @@ The recorded page's own assets are covered against a second origin. With
 stylesheet on another host that hides the banner. rrweb keeps every image,
 and every stylesheet it could not read, as an address, so the replay has to
 load them from the site the recording was made on. `Fixture/server.js`
-serves that site on `http://localhost:4213` (bound to `127.0.0.1`;
+serves that site on `http://localhost:4215` (bound to `127.0.0.1`;
 `SESSION_REPLAY_ASSET_PORT` moves it), which is a different site from the
 page's `127.0.0.1:4212`, as a real recorded site is. It serves only the
 files under `/replay-assets/` that the fixture names; anything else is a 404,
 never the fixture's HTML. The recording's Meta event names a page on that
-site (`http://localhost:4213/checkout`), as a real recording names the page
+site (`http://localhost:4215/checkout`), as a real recording names the page
 it was made on, scrubbed to origin and path. `RecordedAssets.spec.ts` pins
 what the replay loads, what still cannot load and what the player says
 about it, that the recorded page still runs, connects to, frames, plays and
@@ -129,7 +129,7 @@ Dashboard.
   captured while the stage is still loading it, with no timing involved.
 
 The page is served with its own policy, `connect-src 'self'; font-src 'self'
-data: http://localhost:4213`. The replay iframe is `about:blank`, so it
+data: http://localhost:4215`. The replay iframe is `about:blank`, so it
 inherits that policy on top of the one the stage injects, and both are
 enforced. That is why `font-src` names the recorded site: without it, the
 page's policy and not the replay's would be what refuses the recorded page's

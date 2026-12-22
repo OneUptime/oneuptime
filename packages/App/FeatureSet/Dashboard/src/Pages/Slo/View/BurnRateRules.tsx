@@ -371,7 +371,7 @@ const SloBurnRateRules: FunctionComponent<
         cardProps={{
           title: "Burn Rate Rules",
           description:
-            "Raise alerts and declare incidents when the error budget is being spent too fast. Rules fire only when both the long and short windows exceed the threshold.",
+            "Real-time paging when your error budget burns too fast. Rules open alerts or incidents when both windows exceed the threshold (use Error Budget Policy for release freezes).",
         }}
         noItemsMessage="No burn rate rules yet, so nothing pages anyone when the error budget burns. Add a fast-burn rule."
         helpContent={{

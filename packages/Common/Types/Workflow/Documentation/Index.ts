@@ -10,7 +10,9 @@
 import ComponentMetadata, { NodeDataProp } from "../Component";
 import ComponentID from "../ComponentID";
 import { getAIGenerateTextDocumentation } from "./AIDocumentation";
+import { getRequestApprovalDocumentation } from "./ApprovalDocumentation";
 import { getOpenStackProposeFixDocumentation } from "./OpenStackDocumentation";
+import { getVerifyProductionHealthDocumentation } from "./ProductionVerifyDocumentation";
 import {
   getApiDeleteDocumentation,
   getApiGetByIdDocumentation,
@@ -54,6 +56,7 @@ import {
 } from "./TriggerDocumentation";
 import {
   getExecuteWorkflowDocumentation,
+  getForEachDocumentation,
   getGetAttachmentsFromRecordDocumentation,
   getGetFilesFromMarkdownDocumentation,
   getIfElseDocumentation,
@@ -62,9 +65,11 @@ import {
   getJsonToTextDocumentation,
   getLogDocumentation,
   getMergeJsonDocumentation,
+  getRunRunbookDocumentation,
   getSleepDocumentation,
   getSwitchDocumentation,
   getTextToJsonDocumentation,
+  getTransformDataDocumentation,
 } from "./UtilityDocumentation";
 
 export const BUILT_IN_COMPONENT_DOCUMENTATION: Record<
@@ -98,8 +103,13 @@ export const BUILT_IN_COMPONENT_DOCUMENTATION: Record<
   [ComponentID.SendEmail]: getSendEmailDocumentation,
   [ComponentID.IfElse]: getIfElseDocumentation,
   [ComponentID.Switch]: getSwitchDocumentation,
+  [ComponentID.TransformData]: getTransformDataDocumentation,
+  [ComponentID.ForEach]: getForEachDocumentation,
   [ComponentID.WorkflowRun]: getExecuteWorkflowDocumentation,
+  [ComponentID.RunbookRun]: getRunRunbookDocumentation,
   [ComponentID.Sleep]: getSleepDocumentation,
+  [ComponentID.RequestApproval]: getRequestApprovalDocumentation,
+  [ComponentID.VerifyProductionHealth]: getVerifyProductionHealthDocumentation,
   [ComponentID.GetFilesFromMarkdown]: getGetFilesFromMarkdownDocumentation,
   [ComponentID.GetAttachmentsFromRecord]:
     getGetAttachmentsFromRecordDocumentation,

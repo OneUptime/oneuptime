@@ -82,8 +82,7 @@ Klikk på **Legg til betalingsmetode** på kortet **Betalingsmetoder**.
 Skriv inn betalingsopplysningene, og klikk på **Save payment method**. Metoden du legger til, blir standard, og når du legger til en, slås betaling etter bruk på. Det endrer ikke abonnementet ditt.
 :::
 
-- **Angi som standard** gjør en annen metode i listen til den fakturaer belastes.
-- **Re-sync Autopay**, på standardmetoden, retter en fornyelse som fortsatt belaster et eldre kort.
+- **Angi som standard** gjør en annen metode på listen til den fakturaer og abonnementsfornyelser belastes fra.
 - Prosjektet beholder minst én betalingsmetode: legg til en annen før du sletter den siste.
 
 ## Fakturaadresse og faktura-e-post

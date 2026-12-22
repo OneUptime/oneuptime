@@ -93,10 +93,11 @@ const PRODUCTS: Array<Product> = [
     landingRoute: PageMap.ALERTS,
     aiPages: [
       [PageMap.ALERTS_AI_INSIGHTS, "Insights"],
-      [PageMap.ALERTS_AI_LOGS, "Logs"],
+      [PageMap.ALERTS_AI_LOGS, "Activity"],
       [PageMap.ALERTS_SETTINGS_AI, "Settings"],
     ],
     rulePages: [
+      [PageMap.ALERTS_SETTINGS_ALL_RULES, "All Rules"],
       [PageMap.ALERTS_SETTINGS_GROUPING_RULES, "Grouping Rules"],
       [PageMap.ALERTS_SETTINGS_ON_CALL_RULES, "On-Call Rules"],
       [PageMap.ALERTS_SETTINGS_INCIDENT_RULES, "Incident Rules"],
@@ -117,10 +118,11 @@ const PRODUCTS: Array<Product> = [
     landingRoute: PageMap.INCIDENTS,
     aiPages: [
       [PageMap.INCIDENTS_AI_INSIGHTS, "Insights"],
-      [PageMap.INCIDENTS_AI_LOGS, "Logs"],
+      [PageMap.INCIDENTS_AI_LOGS, "Activity"],
       [PageMap.INCIDENTS_SETTINGS_AI, "Settings"],
     ],
     rulePages: [
+      [PageMap.INCIDENTS_SETTINGS_ALL_RULES, "All Rules"],
       [PageMap.INCIDENTS_SETTINGS_GROUPING_RULES, "Grouping Rules"],
       [PageMap.INCIDENTS_SETTINGS_ON_CALL_RULES, "On-Call Rules"],
       [PageMap.INCIDENTS_SETTINGS_OWNER_RULES, "Owner Rules"],

@@ -3,10 +3,12 @@ import AppLink from "../AppLink/AppLink";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { HomeCounts } from "./HomeOverviewData";
+import { HomeOwnerFacets } from "./HomeOwnerFilter";
 import { formatRelativeTime, isJustNow } from "./HomeRelativeTime";
 import OverviewStats from "./OverviewStats";
 import {
   getProjectHealth,
+  OWNERS_SCOPE_NOTE,
   ProjectHealth,
   ProjectHealthKind,
   ProjectHealthTone,
@@ -28,6 +30,10 @@ import React, { FunctionComponent, ReactElement } from "react";
  * thing open - red for an incident, amber for anything else that needs
  * someone, indigo for maintenance in progress, green when all is well and
  * grey before anything is monitored.
+ *
+ * Filtered by owner (#12701), it says so under the sentence, in every state
+ * but the one whose headline already names the owners picked: a red "2
+ * active incidents" that are one team's must not read as the project's.
  */
 
 export interface ComponentProps {
@@ -45,6 +51,20 @@ export interface ComponentProps {
    * does what it suggests.
    */
   canCreateMonitor?: boolean | undefined;
+  /*
+   * A product signal with nothing on screen yet is still being read
+   * (UseHomeOverview's isAwaitingSignals, #12726). A signal can only add
+   * work: incidents or issues already found are said at once, and anything
+   * else waits for it, so the headline never says all is well a moment
+   * before Data Observability's issues land.
+   */
+  isAwaitingSignals?: boolean | undefined;
+  /*
+   * The counts are what the Owner chip's people and teams own (#12701), and
+   * the numbers open their lists with the same chip set (`ownerFacets`).
+   */
+  isFilteredByOwner?: boolean | undefined;
+  ownerFacets?: HomeOwnerFacets | null | undefined;
 }
 
 /*
@@ -80,9 +100,20 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
 
-  const health: ProjectHealth | null = props.counts
-    ? getProjectHealth(props.counts)
+  const verdict: ProjectHealth | null = props.counts
+    ? getProjectHealth(props.counts, {
+        isFilteredByOwner: props.isFilteredByOwner,
+      })
     : null;
+
+  // What the headline says now: nothing yet, while a signal may still move it.
+  const health: ProjectHealth | null =
+    verdict &&
+    props.isAwaitingSignals &&
+    verdict.kind !== ProjectHealthKind.Incidents &&
+    verdict.kind !== ProjectHealthKind.NeedsAttention
+      ? null
+      : verdict;
 
   const getUpdatedElement: () => ReactElement | null =
     (): ReactElement | null => {
@@ -140,7 +171,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
   );
 
   // Nothing could be read at all: say so, and offer to try again.
-  if (!props.isLoading && !health) {
+  if (!props.isLoading && !verdict) {
     return (
       <section
         data-testid="home-project-health"
@@ -197,20 +228,20 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm"
     >
       <div
-        className={`flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-start sm:justify-between md:px-6 ${TONE_CLASS_NAMES[tone].band}`}
+        className={`flex flex-col gap-4 px-5 py-5 transition-colors duration-300 ease-out motion-reduce:transition-none sm:flex-row sm:items-start sm:justify-between md:px-6 ${TONE_CLASS_NAMES[tone].band}`}
       >
         <div className="flex min-w-0 items-start gap-4">
           {health ? (
             <span
-              className={`relative flex h-11 w-11 flex-none items-center justify-center rounded-full ${TONE_CLASS_NAMES[tone].disc}`}
+              className={`relative flex h-11 w-11 flex-none items-center justify-center rounded-full transition-colors duration-300 ease-out motion-reduce:transition-none ${TONE_CLASS_NAMES[tone].disc}`}
               aria-hidden="true"
             >
               {/*
-               * A ring ripples out of the disc while an incident is open:
+               * A calm ring ripples out of the disc while an incident is open:
                * "this is happening right now". Never under reduced motion.
                */}
               {health.kind === ProjectHealthKind.Incidents ? (
-                <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-40 motion-safe:animate-ping"></span>
+                <span className="ou-status-ring absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-0"></span>
               ) : null}
               <Icon
                 icon={health.icon}
@@ -218,11 +249,11 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
               />
             </span>
           ) : (
-            <span className="h-11 w-11 flex-none animate-pulse rounded-full bg-gray-200"></span>
+            <span className="h-11 w-11 flex-none motion-safe:animate-pulse rounded-full bg-gray-200"></span>
           )}
           <div className="min-w-0">
             {health ? (
-              <>
+              <div className="ou-animate-fade-in">
                 <h2
                   data-testid="home-health-headline"
                   className="text-lg font-semibold text-gray-900 sm:text-xl"
@@ -235,6 +266,21 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
                 >
                   {translateProjectHealthText(translator, health.summary)}
                 </p>
+                {props.isFilteredByOwner &&
+                health.kind !== ProjectHealthKind.OwnersClear ? (
+                  <p
+                    data-testid="home-health-owner-scope"
+                    className="mt-2 flex max-w-2xl items-start gap-1.5 text-xs font-medium text-gray-600"
+                  >
+                    <Icon
+                      icon={IconProp.Filter}
+                      className="mt-px h-3.5 w-3.5 flex-none"
+                    />
+                    <span className="min-w-0">
+                      {translator.translateText(OWNERS_SCOPE_NOTE)}
+                    </span>
+                  </p>
+                ) : null}
                 {health.kind === ProjectHealthKind.NotSetUp &&
                 props.canCreateMonitor ? (
                   <AppLink
@@ -254,17 +300,17 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
                     </span>
                   </AppLink>
                 ) : null}
-              </>
+              </div>
             ) : (
               <div data-testid="home-health-loading" className="space-y-2">
-                <div className="h-6 w-56 animate-pulse rounded bg-gray-200"></div>
-                <div className="h-4 w-80 max-w-full animate-pulse rounded bg-gray-200"></div>
+                <div className="h-6 w-56 motion-safe:animate-pulse rounded bg-gray-200"></div>
+                <div className="h-4 w-80 max-w-full motion-safe:animate-pulse rounded bg-gray-200"></div>
               </div>
             )}
           </div>
         </div>
         <div className="flex flex-none items-center gap-2 text-xs text-gray-500 sm:pt-1">
-          {props.error && health ? (
+          {props.error && verdict ? (
             <span
               data-testid="home-health-refresh-failed"
               className="font-medium text-red-600"
@@ -278,7 +324,11 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
           {refreshButton}
         </div>
       </div>
-      <OverviewStats counts={props.counts} isLoading={props.isLoading} />
+      <OverviewStats
+        counts={props.counts}
+        isLoading={props.isLoading}
+        ownerFacets={props.isFilteredByOwner ? props.ownerFacets : null}
+      />
     </section>
   );
 };

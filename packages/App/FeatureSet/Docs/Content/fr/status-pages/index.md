@@ -88,18 +88,17 @@ Ensuite, à peu près par ordre d'utilité :
 
 ## Où se trouve chaque chose
 
-Une fois une page de statut ouverte, son propre menu latéral gauche est réparti en huit sections. Servez-vous-en comme d'une carte pour le reste de cette partie de la documentation.
+Une fois une page de statut ouverte, son propre menu latéral gauche est réparti en sept sections. Servez-vous-en comme d'une carte pour le reste de cette partie de la documentation.
 
 | Section | Ce qu'elle contient |
 | --- | --- |
 | **Vue d'ensemble** | **Vue d'ensemble**, **Annonces**, **Propriétaires**. |
 | **Ressources** | Un seul écran **Ressources** — les groupes à gauche, les moniteurs du groupe sélectionné à droite. |
-| **Règles** | **Règles de moniteurs** — des règles qui ajoutent à la page chaque moniteur correspondant, maintenant et plus tard. |
+| **Règles** | **Règles de moniteurs** — des règles qui ajoutent à la page chaque moniteur correspondant, maintenant et plus tard. **Règles de groupes de moniteurs** — la même chose pour les groupes de moniteurs, chacun ajouté sur une seule ligne, lorsque le projet a activé les groupes de moniteurs. |
 | **Abonnés** | **Abonnés** (une seule page, avec un onglet par canal : E-mail, SMS, Slack, Microsoft Teams et Webhook), **Paramètres des abonnés**, **Journaux de notification** — ce qui a été envoyé aux abonnés. |
-| **Image de marque** | **Image de marque** (logo, titre, favicon, liens, pied de page, couleurs et langues, sur une seule page), **Domaines personnalisés**, **HTML, CSS et JavaScript**. |
-| **Sécurité** | **Accès** (qui peut voir la page), **Utilisateurs privés**, **Authentification unique** (un onglet pour SAML et un pour OIDC), **SCIM**. |
+| **Image de marque** | **Apparence** (logo, titre, favicon, liens, pied de page, couleurs, langues et HTML, CSS et JavaScript personnalisés avec aperçu en direct), **Domaines personnalisés**. |
 | **Développeurs** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistants IA** — la page en tant que code. |
-| **Avancé** | **MCP**, **Statut intégré**, **Rapports**, **Champs personnalisés**, **Paramètres**, **Journaux d'audit**, **Supprimer la page de statut**. |
+| **Avancé** | **Accès et sécurité** (qui peut voir la page, utilisateurs privés, authentification unique SAML et OIDC, et SCIM), **Partage et rapports** (rapports par e-mail, badge de statut intégré et MCP), **Champs personnalisés**, **Paramètres**, **Journaux d'audit**, **Supprimer la page de statut**. |
 
 Seules **Vue d'ensemble** et **Ressources**, ce que la page montre, sont ouvertes au départ. Toutes les autres sections sont repliées au départ, comme les sections peu utilisées de chaque menu de OneUptime : cliquez sur le titre d'une section pour afficher ses pages. Une section s'ouvre d'elle-même dès que vous êtes sur l'une de ses pages, comme **Paramètres** ou **Abonnés**.
 
@@ -120,6 +119,7 @@ La page publique est une application à part, avec un petit ensemble de routes :
 - `/incidents` et `/incidents/:id` — la liste des incidents et un incident donné.
 - `/announcements` et `/announcements/:id`.
 - `/scheduled-events` et `/scheduled-events/:id`.
+- `/requests` — l'onglet **Demandes**, où les visiteurs remplissent les formulaires que la page joint et suivent les demandes qu'ils ont envoyées. Il n'apparaît que si la page joint un formulaire.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` et `/unsubscribe/:token` — les liens des messages que reçoivent les abonnés.
 - `/rss` — le flux.
@@ -154,6 +154,7 @@ Ce que voient les visiteurs se règle dans une seule carte : **Ce que montre vot
 - **Afficher uniquement les incidents limités à cette page** (`onlyShowScopedIncidents`) — également dans la ligne des incidents, désactivé par défaut. Activez-le et la page n'affiche, et ne notifie à ses abonnés, que les incidents qui lui sont limités avec **Limiter à ces pages de statut**. Les incidents qui ne sont limités à aucune page, y compris ceux qu'un moniteur, Slack, Microsoft Teams, l'API ou l'IA ouvre de lui-même, ne l'atteignent jamais tant que quelqu'un n'y ajoute pas la page. Il décide aussi quels incidents amènent leurs épisodes sur la page, c'est pourquoi il reste quand **Afficher les incidents** est désactivé. Pour des pages qui partagent des moniteurs mais servent des publics différents, voir [Une page de statut par public](/docs/status-pages/one-status-page-per-audience).
 - **Afficher les épisodes** (`showEpisodesOnStatusPage`) — activé par défaut, avec **Afficher … jours d'historique** (`showEpisodeHistoryInDays`, 14 par défaut) et **Afficher les étiquettes d'épisode** (`showEpisodeLabelsOnStatusPage`, désactivé par défaut). Les épisodes sont un modèle à part avec leurs propres points de terminaison, pas une vue des incidents.
 - **Afficher les incidents regroupés par épisode** (`groupIncidentsByEpisode`) — sous **Afficher les épisodes**, activé par défaut pour une nouvelle page de statut, et proposé tant que la page montre à la fois les incidents et les épisodes. Chaque épisode s'affiche alors sur une seule carte : ce qui s'est passé, les ressources que touchent ses incidents, sous leur nom sur la page, et ses incidents, repliés en dessous jusqu'à ce qu'un visiteur les ouvre, chacun avec son état et un lien vers sa propre page. Ces incidents n'ont pas de carte à eux ; un incident qui ne fait partie d'aucun épisode que la page montre garde sa carte. La carte ne liste que les incidents que la page montrerait aussi individuellement, jamais un incident masqué des pages de statut, privé, limité à d'autres pages ou sur un moniteur que la page ne liste pas, et un épisode qui n'en a aucun n'est pas listé. S'il est désactivé, chaque incident et chaque épisode a sa propre carte, si bien qu'un incident d'un épisode apparaît deux fois. Qu'il soit activé ou non, la page d'un épisode liste ces incidents, et la page d'un incident indique de quel épisode il fait partie. Sur une page créée avant que ce paramètre n'existe, il est désactivé, et la page continue de montrer ce qu'elle a toujours montré jusqu'à ce que vous l'activiez.
+- **Afficher les incidents associés sur les épisodes** (`showRelatedIncidentsOnEpisodes`) — sous **Afficher les épisodes**, activé par défaut et proposé tant que la page affiche à la fois les incidents et les épisodes. Activé, chaque épisode liste ses incidents individuels sous **Incidents associés** sur sa carte, sa propre page et le flux RSS. Désactivez-le pour n'afficher sur un épisode que les ressources affectées (sous leurs noms sur la page de statut), sans lister ses incidents individuels ; lorsque **Afficher les incidents regroupés par épisode** est également activé, les détails journaliers de l'historique de disponibilité affichent aussi l'épisode à la place de ses incidents regroupés.
 - **Afficher les annonces** (`showAnnouncementsOnStatusPage`) — activé par défaut, avec **Afficher … jours d'historique** (`showAnnouncementHistoryInDays`, 14 par défaut).
 - **Afficher les événements de maintenance** (`showScheduledMaintenanceEventsOnStatusPage`) — activé par défaut, avec **Afficher … jours d'historique** (`showScheduledEventHistoryInDays`, 14 par défaut) et **Afficher les étiquettes des événements de maintenance** (`showScheduledEventLabelsOnStatusPage`, désactivé par défaut).
 - **Historique de disponibilité** — tout ce qui concerne la disponibilité de la page, en une ligne :

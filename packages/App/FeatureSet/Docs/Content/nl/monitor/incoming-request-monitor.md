@@ -99,7 +99,7 @@ Wilt u velden in de body aanspreken (`{{requestBody.status}}` in een incidenttit
 | `application/cloudevents+json`, of een ander `+json`-type | De geparste JSON: zo levert Azure Event Grid CloudEvents af. |
 | Alles anders, of geen | Een lege body (`{}`), dus geen enkele verwijzing naar `requestBody` wordt opgelost, en een sjabloon laat die letterlijk staan. |
 
-Bodies tot 50 MB worden geaccepteerd; een grotere wordt geweigerd met een `413`. Comprimeer de body niet met `Content-Encoding: gzip`: dan wordt hij niet als JSON opgeslagen, en worden paden erin niet opgelost.
+Bodies tot 50 MB worden geaccepteerd; een grotere wordt geweigerd met een `413`. Bodies die met `Content-Encoding: gzip` zijn gecomprimeerd, worden gedecomprimeerd (tot 50 MB) en op basis van hun inhoudstype gelezen, net als ongecomprimeerde bodies.
 
 ### Een heartbeat sturen
 
@@ -200,7 +200,7 @@ Projecteigenaren en Projectbeheerders beheren de geheimen en de schakelaar, en d
 :::steps
 ### Een geheim aanmaken
 
-Ga naar **Monitoren → Instellingen → Geheimen voor inkomende aanvragen** en maak een geheim aan. Geef het een naam en OneUptime genereert de waarde; kopieer die uit de lijst.
+Ga naar **Monitoren → Instellingen → Inkomende webhookgeheimen** en maak een geheim aan. Geef het een naam en OneUptime genereert de waarde; kopieer die uit de lijst.
 
 ### Het vanaf elke afzender versturen
 
@@ -431,7 +431,7 @@ Voor een monitor waar andere systemen hun waarschuwingen naartoe sturen, zou een
 
 ## In Slack plaatsen zonder iemand op te roepen
 
-Een stagingomgeving, of een product waarvan de problemen kunnen wachten, wil een verzoek misschien in een chatkanaal plaatsen zonder iemand op te roepen. Een waarschuwing die geen bereikbaarheidsbeleid noemt doet dat: ze wordt via de werkruimteregels van het project in Slack, Microsoft Teams of Mattermost geplaatst en start geen escalatie.
+Een stagingomgeving, of een product waarvan de problemen kunnen wachten, wil een verzoek misschien in een chatkanaal plaatsen zonder iemand op te roepen. Een waarschuwing die geen bereikbaarheidsbeleid noemt doet dat: ze wordt via de werkruimteregels van het project in Slack, Microsoft Teams, Mattermost of Matrix geplaatst en start geen escalatie.
 
 :::steps
 1. Open het criterium en zet onder **Acties** de optie **Wanneer filters overeenkomen, maak een waarschuwing aan.** aan. Laat het **Bereikbaarheidsbeleid** ervan leeg.
@@ -570,7 +570,7 @@ Een monitor die groepeert op een veld van de payload houdt elk verzoek in Valkey
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` tot `512` | De megabytes aan verzoeken die één monitor laat wachten. Daarboven worden de oudste wachtende overgeslagen. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` tot `1000` | De verzoeken die één job toetst voordat de job van de monitor opnieuw in de wachtrij komt, achter elke job die al wacht. |
 
-Verhoog de eerste twee voor afzenders die in hardere vlagen sturen, zoals een core-switch die uitvalt en in één keer duizenden waarschuwingen afvuurt, en verlaag de tweede voor een kleine Valkey. Als verzoeken worden overgeslagen, zegt de kaart **Monitorsamenvatting** welke grens werd bereikt. Een waarde die geen geheel getal binnen het bereik is, wordt niet gebruikt: de standaard wel, en de app schrijft een melding in het log die de instelling noemt.
+Verhoog de eerste twee voor afzenders die in hardere vlagen sturen, zoals een core-switch die uitvalt en in één keer duizenden waarschuwingen afvuurt, en verlaag de tweede voor een kleine Valkey. Als verzoeken worden overgeslagen, zegt de kaart **Monitorsamenvatting** welke grens werd bereikt. Een waarde die geen geheel getal binnen het bereik is, wordt niet gebruikt: de standaard wel, en de app schrijft een waarschuwing in het log die de instelling noemt.
 
 ## Volgende stappen
 

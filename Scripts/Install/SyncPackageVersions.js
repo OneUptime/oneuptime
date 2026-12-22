@@ -3,6 +3,13 @@
 // Without this, internal packages (Common, App, Probe, ...) stay at 1.0.0 in source
 // and vulnerability scanners flag them as outdated.
 //
+// And into the Rust workspaces (rust/ and ee/Rust/): the version every crate
+// takes from [workspace.package], the version each crate names for another it
+// builds by path, and each local crate's version in the Cargo.lock beside it.
+// The server, the CLI, the Runner and the agent report that version where
+// APP_VERSION is not set (`oneuptime --version`, the doctor's report), so a
+// release whose crates kept the last one said it was the last one (#14399).
+//
 // Usage:
 //   node Scripts/Install/SyncPackageVersions.js          # sync all package.json (and lockfiles) to VERSION
 //   node Scripts/Install/SyncPackageVersions.js --check  # exit non-zero if any drift
@@ -155,6 +162,168 @@ function syncLockfile(file, version, checkOnly) {
   return { changed: true, prev };
 }
 
+/*
+ * The Rust workspaces, each a Cargo.toml with a [workspace.package] version
+ * that its crates take (`version.workspace = true`), and a Cargo.lock.
+ */
+const RUST_WORKSPACES = ["rust", path.join("ee", "Rust")];
+
+// A workspace's manifests: its own and its crates', at most two folders down (crates/<name>, bins/<name>, <name>).
+const RUST_MANIFEST_DEPTH = 2;
+const RUST_IGNORED_DIRS = new Set(["target", "tests", "fixtures"]);
+
+function cargoManifestsOf(dir, depth, out) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    return out;
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isFile() && entry.name === "Cargo.toml") {
+      out.push(path.join(dir, entry.name));
+    } else if (
+      entry.isDirectory() &&
+      depth < RUST_MANIFEST_DEPTH &&
+      !IGNORED_DIRS.has(entry.name) &&
+      !RUST_IGNORED_DIRS.has(entry.name) &&
+      !isInstalledPackages(entry.name) &&
+      !entry.name.startsWith(".")
+    ) {
+      cargoManifestsOf(path.join(dir, entry.name), depth + 1, out);
+    }
+  }
+  return out;
+}
+
+const TOML_SECTION = /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$/;
+const WORKSPACE_VERSION_LINE = /^(\s*version\s*=\s*")([^"]*)(".*)$/;
+// A dependency built by path that names its version: `ou-config = { version = "18.7.0", path = "crates/ou-config" }`.
+const PATH_DEPENDENCY_LINE = /^\s*[A-Za-z0-9_-]+\s*=\s*\{.*\bpath\s*=\s*"/;
+const INLINE_VERSION = /(\bversion\s*=\s*")([^"]*)(")/;
+
+/*
+ * A Cargo.toml's versions of ours: [workspace.package]'s, and the version a
+ * dependency built by path names. Everything else - a registry dependency's
+ * version, a crate's own `version.workspace = true` - is left as it is, and
+ * the file is rewritten line by line, never reformatted.
+ */
+function syncCargoManifest(file, version, checkOnly) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    return { skipped: true };
+  }
+  const newline = raw.includes("\r\n") ? "\r\n" : "\n";
+  const lines = raw.split(newline);
+  let section = "";
+  let found = false;
+  let prev = null;
+  let changed = false;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const header = line.match(TOML_SECTION);
+    if (header) {
+      section = header[1];
+      continue;
+    }
+    if (section === "workspace.package") {
+      const match = line.match(WORKSPACE_VERSION_LINE);
+      if (match) {
+        found = true;
+        prev = prev || match[2];
+        if (match[2] !== version) {
+          changed = true;
+          lines[index] = `${match[1]}${version}${match[3]}`;
+        }
+      }
+      continue;
+    }
+    if (PATH_DEPENDENCY_LINE.test(line)) {
+      const match = line.match(INLINE_VERSION);
+      if (match) {
+        found = true;
+        prev = prev || match[2];
+        if (match[2] !== version) {
+          changed = true;
+          lines[index] = line.replace(INLINE_VERSION, `$1${version}$3`);
+        }
+      }
+    }
+  }
+  if (!found) return { skipped: true };
+  if (!changed) return { changed: false, prev };
+  if (!checkOnly) {
+    fs.writeFileSync(file, lines.join(newline));
+  }
+  return { changed: true, prev };
+}
+
+/*
+ * A Cargo.lock's local crates - a [[package]] with no `source`, built from
+ * this repository by path - at `version`. A crate from a registry or git
+ * always names its source, and is never touched.
+ */
+function syncCargoLockfile(file, version, checkOnly) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    return { skipped: true };
+  }
+  const newline = raw.includes("\r\n") ? "\r\n" : "\n";
+  const blocks = raw.split(`[[package]]${newline}`);
+  let prev = null;
+  let changed = false;
+  let local = 0;
+  for (let index = 1; index < blocks.length; index++) {
+    const block = blocks[index];
+    if (/^source\s*=/m.test(block)) continue;
+    const match = block.match(/^(version\s*=\s*")([^"]*)(")/m);
+    if (!match) continue;
+    local++;
+    prev = prev || match[2];
+    if (match[2] !== version) {
+      changed = true;
+      blocks[index] = block.replace(
+        /^(version\s*=\s*")([^"]*)(")/m,
+        `$1${version}$3`,
+      );
+    }
+  }
+  if (local === 0) return { skipped: true };
+  if (!changed) return { changed: false, prev };
+  if (!checkOnly) {
+    fs.writeFileSync(file, blocks.join(`[[package]]${newline}`));
+  }
+  return { changed: true, prev };
+}
+
+// The Rust workspaces' manifests and lockfiles, each with what syncing it did.
+function syncRustWorkspaces(version, checkOnly) {
+  const results = [];
+  for (const workspace of RUST_WORKSPACES) {
+    const dir = path.join(REPO_ROOT, workspace);
+    if (!fs.existsSync(path.join(dir, "Cargo.toml"))) continue;
+    for (const manifest of cargoManifestsOf(dir, 0, [])) {
+      results.push({
+        file: manifest,
+        result: syncCargoManifest(manifest, version, checkOnly),
+      });
+    }
+    const lockfile = path.join(dir, "Cargo.lock");
+    if (fs.existsSync(lockfile)) {
+      results.push({
+        file: lockfile,
+        result: syncCargoLockfile(lockfile, version, checkOnly),
+      });
+    }
+  }
+  return results;
+}
+
 function main() {
   const args = new Set(process.argv.slice(2));
   const checkOnly = args.has("--check");
@@ -165,6 +334,15 @@ function main() {
   const leftAlone = [];
   let skipped = 0;
   let lockfiles = 0;
+  let cargoFiles = 0;
+
+  for (const { file, result } of syncRustWorkspaces(targetVersion, checkOnly)) {
+    if (result.skipped) continue;
+    cargoFiles++;
+    if (result.changed) {
+      drifted.push({ file: path.relative(REPO_ROOT, file), prev: result.prev });
+    }
+  }
   for (const file of files) {
     const result = syncFile(file, targetVersion, checkOnly);
     if (result.skipped) {
@@ -206,7 +384,7 @@ function main() {
   if (drifted.length === 0) {
     if (leftAlone.length === 0) {
       console.log(
-        `All ${files.length - skipped} package.json file(s) and ${lockfiles} package-lock.json file(s) already at ${targetVersion}.`,
+        `All ${files.length - skipped} package.json file(s) and ${lockfiles} package-lock.json file(s)${cargoFiles > 0 ? `, and ${cargoFiles} Cargo.toml / Cargo.lock file(s),` : ""} already at ${targetVersion}.`,
       );
     }
     return;
@@ -220,7 +398,7 @@ function main() {
 
   if (checkOnly) {
     console.error(
-      `\n${drifted.length} package.json / package-lock.json file(s) out of sync with VERSION (${targetVersion}).`,
+      `\n${drifted.length} package.json / package-lock.json / Cargo.toml / Cargo.lock file(s) out of sync with VERSION (${targetVersion}).`,
     );
     console.error(
       "Run 'npm run sync-package-versions' from the repo root and commit the changes.",
@@ -229,7 +407,7 @@ function main() {
   }
 
   console.log(
-    `\nSynced ${drifted.length} package.json / package-lock.json file(s) to ${targetVersion}.`,
+    `\nSynced ${drifted.length} package.json / package-lock.json / Cargo.toml / Cargo.lock file(s) to ${targetVersion}.`,
   );
 }
 

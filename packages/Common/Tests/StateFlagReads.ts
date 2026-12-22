@@ -32,13 +32,11 @@ export const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../..");
  * (the core test job runs without ee/).
  */
 const SCANNED_DIRECTORIES: Array<string> = [
-  "packages/Common/Server",
   "packages/Common/Utils",
   "packages/Common/UI",
   "packages/Common/Types",
   "packages/App/FeatureSet",
   "packages/MobileApp/src",
-  "ee/Server",
   "ee/Dashboard",
   "ee/AdminDashboard",
 ];

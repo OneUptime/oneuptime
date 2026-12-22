@@ -1,0 +1,93 @@
+# What the cluster collector takes out of the Kubernetes objects it sends
+# (#12451): metadata.managedFields, which client set which field, and the
+# kubectl.kubernetes.io/last-applied-configuration annotation, a second copy
+# of the manifest a client-side `kubectl apply` was given. Nothing in
+# OneUptime reads either from the objects the agent sends (the YAML tab hides
+# managedFields; the GitOps checks read both from the cluster, live), and on
+# a k3s cluster they were 35% of the bytes of a pull.
+#
+# transform/k8s-object-trim runs in the logs pipeline, which carries every
+# pulled object, every watched Event and the compliance and OpenShift kinds:
+# after the memory limiter (and the Route key's redaction, which stays first),
+# before anything else holds the record. Each statement checks the map it
+# edits, so an object without annotations is left alone instead of logging an
+# error on every pull. The same statements run on 0.96.0, which an upgrade
+# with --reuse-values keeps. Tests/Ops/agent-object-trim-behaviour.sh runs them
+# in both collectors.
+suite: the cluster collector sends Kubernetes objects without managedFields and kubectl's last-applied annotation
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+templates:
+  - templates/configmap-deployment.yaml
+  - templates/configmap-daemonset.yaml
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.apiKey: key-123
+tests:
+  - it: takes both off a pulled object and off a watched one, each statement guarded on the map it edits
+    template: templates/configmap-deployment.yaml
+    asserts:
+      # The whole processor, up to the blank line after it: a statement
+      # added, dropped or unguarded fails here.
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  transform/k8s-object-trim:\n    error_mode: ignore\n    log_statements:\n      - context: log\n        statements:\n          - delete_key\(body\["metadata"\], "managedFields"\) where IsMap\(body\) and IsMap\(body\["metadata"\]\)\n          - delete_key\(body\["metadata"\]\["annotations"\], "kubectl\.kubernetes\.io/last-applied-configuration"\) where IsMap\(body\) and IsMap\(body\["metadata"\]\) and IsMap\(body\["metadata"\]\["annotations"\]\)\n          - delete_key\(body\["object"\]\["metadata"\], "managedFields"\) where IsMap\(body\) and IsMap\(body\["object"\]\) and IsMap\(body\["object"\]\["metadata"\]\)\n          - delete_key\(body\["object"\]\["metadata"\]\["annotations"\], "kubectl\.kubernetes\.io/last-applied-configuration"\) where IsMap\(body\) and IsMap\(body\["object"\]\) and IsMap\(body\["object"\]\["metadata"\]\) and IsMap\(body\["object"\]\["metadata"\]\["annotations"\]\)\n\n'
+
+  - it: runs it in the logs pipeline right after the memory limiter, before anything else holds the record
+    template: templates/configmap-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes\n        - resource\n        - transform/severity\n(?:        #[^\n]*\n)*        - batch\n      exporters:\n        - otlp_http$'
+
+  - it: runs it nowhere else, since only the logs pipeline carries objects
+    template: templates/configmap-deployment.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '- transform/k8s-object-trim\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?s)- transform/k8s-object-trim\n.*- transform/k8s-object-trim\n'
+
+  - it: runs it after the Route key's redaction on OpenShift, which stays first
+    template: templates/configmap-deployment.yaml
+    set:
+      preset: openshift
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/openshift\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes$'
+
+  - it: still trims the watched Events when the resource specs are not pulled
+    template: templates/configmap-deployment.yaml
+    set:
+      resourceSpecs.enabled: false
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  transform/k8s-object-trim:\n    error_mode: ignore\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - k8s_attributes$'
+
+  - it: renders the same statements for 0.96.0, which an upgrade with --reuse-values keeps
+    template: templates/configmap-deployment.yaml
+    set:
+      image.tag: "0.96.0"
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^          - delete_key\(body\["object"\]\["metadata"\]\["annotations"\], "kubectl\.kubernetes\.io/last-applied-configuration"\) where IsMap\(body\) and IsMap\(body\["object"\]\) and IsMap\(body\["object"\]\["metadata"\]\) and IsMap\(body\["object"\]\["metadata"\]\["annotations"\]\)$'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8sobjects\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8sattributes$'
+
+  - it: leaves the node collector alone, whose logs are pod log lines, not objects
+    template: templates/configmap-daemonset.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'k8s-object-trim'

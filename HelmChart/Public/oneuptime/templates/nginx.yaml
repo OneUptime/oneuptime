@@ -1,4 +1,48 @@
 {{- if and $.Values.nginx.enabled (not $.Values.deployment.disableDeployments) }}
+{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
+{{- $nginxEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "nginx" "Configured" $.Values.nginx.resources) | fromYaml }}
+{{- $nginxExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.nginx.extraVolumes "Root" $) }}
+{{- $nginxExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.nginx.extraVolumeMounts "Root" $) }}
+{{- $nginxExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.nginx.extraEnv "Root" $) }}
+{{- $nginxHpaActive := and (not $.Values.nginx.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.nginx.autoscaling)) "true") }}
+{{- /* The status page micro-cache, on unless nginx.statusPageProxyCache.enabled is false: values without the key keep it on. */}}
+{{- $statusPageProxyCacheEnabled := ne (toString (dig "enabled" true ($.Values.nginx.statusPageProxyCache | default (dict)))) "false" }}
+{{- /* The edge rate limit, off unless nginx.edgeRateLimit.enabled is true. */}}
+{{- $edgeRateLimit := $.Values.nginx.edgeRateLimit | default (dict) }}
+{{- $edgeRateLimitEnabled := eq (toString (dig "enabled" false $edgeRateLimit)) "true" }}
+{{- /* The PROXY protocol (#12980), off unless nginx.proxyProtocol.enabled is true, and then with the addresses to take visitors' from. */}}
+{{- $proxyProtocol := $.Values.nginx.proxyProtocol | default (dict) }}
+{{- $proxyProtocolEnabled := eq (toString (dig "enabled" false $proxyProtocol)) "true" }}
+{{- $proxyProtocolTrusted := list }}
+{{- range ((dig "trustedAddresses" (list) $proxyProtocol) | default (list)) }}
+{{- if trim (toString .) }}
+{{- $proxyProtocolTrusted = append $proxyProtocolTrusted (trim (toString .)) }}
+{{- end }}
+{{- end }}
+{{- if and $proxyProtocolEnabled (not $proxyProtocolTrusted) }}
+{{- fail "nginx.proxyProtocol.enabled needs nginx.proxyProtocol.trustedAddresses: the addresses and CIDR ranges connections reach the gateway's pods from, such as 10.0.0.0/8 for your nodes' network. The gateway takes the visitor's address from the PROXY protocol of those connections alone." }}
+{{- end }}
+{{- /* An ingress controller or a Gateway of yours in front sends the gateway no PROXY protocol, so the gateway would refuse everyone it passes on. */}}
+{{- if and $proxyProtocolEnabled (eq (include "oneuptime.edge.fronted" $) "true") }}
+{{- fail "nginx.proxyProtocol.enabled has the gateway take only connections that open with the PROXY protocol, and your ingress controller or Gateway (ingress.enabled, gatewayApi.enabled) sends it none, so the gateway would refuse everyone they pass on. Have the load balancer in front of your controller send the PROXY protocol to the controller instead, and turn nginx.proxyProtocol.enabled off." }}
+{{- end }}
+{{- /* host only through a trusted edge (nginx.trustedEdge), off unless enabled is true, and then with the edge's addresses: addresses (Cloudflare's unless set) and extraAddresses, each once. */}}
+{{- $trustedEdge := $.Values.nginx.trustedEdge | default (dict) }}
+{{- $trustedEdgeEnabled := eq (toString (dig "enabled" false $trustedEdge)) "true" }}
+{{- $trustedEdgeAddresses := list }}
+{{- range (concat ((dig "addresses" (list) $trustedEdge) | default (list)) ((dig "extraAddresses" (list) $trustedEdge) | default (list))) }}
+{{- if trim (toString .) }}
+{{- $trustedEdgeAddresses = append $trustedEdgeAddresses (trim (toString .)) }}
+{{- end }}
+{{- end }}
+{{- $trustedEdgeAddresses = uniq $trustedEdgeAddresses }}
+{{- if and $trustedEdgeEnabled (not $trustedEdgeAddresses) }}
+{{- fail "nginx.trustedEdge.enabled needs nginx.trustedEdge.addresses or nginx.trustedEdge.extraAddresses: the IP addresses and CIDR ranges of the CDN that serves host. addresses holds Cloudflare's unless you set it. Without one, host would refuse everyone outside the cluster." }}
+{{- end }}
+{{- /* Behind an ingress controller or a Gateway of yours, every connection comes from the controller, inside the cluster, which the gateway lets in. */}}
+{{- if and $trustedEdgeEnabled (eq (include "oneuptime.edge.fronted" $) "true") }}
+{{- fail "nginx.trustedEdge.enabled has the gateway refuse host to every connection but your CDN's and the cluster's, and behind your ingress controller or Gateway (ingress.enabled, gatewayApi.enabled) every connection comes from the controller, inside the cluster, so it would let everyone in. Accept host only from your CDN's addresses at your controller instead, and turn nginx.trustedEdge.enabled off." }}
+{{- end }}
 
 # OneUptime nginx Deployment
 apiVersion: apps/v1
@@ -18,12 +62,8 @@ spec:
   selector:
     matchLabels:
       app: {{ printf "%s-%s" $.Release.Name "nginx"  }}
-  {{- if $.Values.nginx.replicaCount }}
-  replicas: {{ $.Values.nginx.replicaCount }}
-  {{- else }}
-  {{- if or (not (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.nginx.autoscaling)) "true")) ($.Values.nginx.disableAutoscaler) }}
-  replicas: {{ $.Values.deployment.replicaCount }}
-  {{- end }}
+  {{- if not $nginxHpaActive }}
+  replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "nginx" "Configured" $.Values.nginx.replicaCount "StockDefault" 1 "Fallback" $.Values.deployment.replicaCount) }}
   {{- end }}
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
@@ -35,6 +75,8 @@ spec:
         {{- end }}
         appname: oneuptime
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.nginx.terminationGracePeriodSeconds "Default" ($.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
+      enableServiceLinks: false
       volumes:
         - name: status-page-certs
           emptyDir:
@@ -42,6 +84,17 @@ spec:
         - name: server-certs
           emptyDir:
             sizeLimit: "1Gi"
+        {{- with include "oneuptime.ownCertificate.secret" $ }}
+        # Your own certificate for host (ssl.certificate.existingSecret,
+        # #12971): the whole Secret, so the kubelet updates its files when it
+        # changes, and the gateway serves the new ones within a minute or two.
+        # Optional: without it the gateway serves a temporary certificate and
+        # says why, rather than keep everyone out (templates/_own-certificate.tpl).
+        - name: host-certificate
+          secret:
+            secretName: {{ . | quote }}
+            optional: true
+        {{- end }}
         - name: cache
           emptyDir:
             sizeLimit: "1Gi"
@@ -51,16 +104,28 @@ spec:
         - name: run
           emptyDir:
             sizeLimit: "1Gi"
-        {{- with (default $.Values.extraVolumes $.Values.nginx.extraVolumes) }}
-        {{- toYaml . | nindent 8 }}
+        # The frontends' content-hashed chunks and versioned assets, kept at
+        # the gateway (static_asset_cache in its config, #12395): nginx keeps
+        # them under 512 MB, apart from the request bodies under
+        # /var/cache/nginx.
+        - name: static-asset-cache
+          emptyDir:
+            sizeLimit: "1Gi"
+        {{- if $statusPageProxyCacheEnabled }}
+        # The status page micro-cache's own disk, apart from the request
+        # bodies under /var/cache/nginx: nginx keeps the cache under 256 MB
+        # (max_size in the gateway's config), and this leaves it room.
+        - name: status-page-cache
+          emptyDir:
+            sizeLimit: "512Mi"
         {{- end }}
-      {{- if $.Values.nginx.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.nginx.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+        {{- with (include "oneuptime.postgres.passwordFile.volume" $) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- if $nginxExtraVolumes }}
+        {{- $nginxExtraVolumes | nindent 8 }}
+        {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.nginx.podSecurityContext "User" "nginx" "Indent" 6) }}
       {{- if $.Values.nginx.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.nginx.hostAliases | nindent 8 }}
@@ -81,8 +146,18 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.nginx.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
+      {{- $sysctlTuning := and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
+      {{- /*
+        The certificate sidecar, oneuptime-ingress, connects until
+        PostgreSQL answers, with its status server up meanwhile
+        (connect_until_connected, rust/crates/ou-ingress/src/from_database.rs).
+        An image older than 18.5.0 exits instead, and waits for PostgreSQL in
+        an init container (oneuptime.postgres.runtimeWaitInitContainer).
+      */}}
+      {{- $postgresWait := include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "nginx" "Own" $.Values.nginx.containerSecurityContext) }}
+      {{- if or $sysctlTuning $postgresWait }}
       initContainers:
-        {{- if and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
+        {{- if $sysctlTuning }}
         # Widen the ephemeral source-port range and enable TIME_WAIT reuse so
         # the ingress never runs out of local ports while proxying the ingest
         # and telemetry firehose to the backend Service. These net.* sysctls
@@ -117,13 +192,14 @@ spec:
               cpu: 50m
               memory: 32Mi
         {{- end }}
-        # The certificate sidecar connects to PostgreSQL as it starts, and the
-        # container exits when it cannot: wait for it here rather than restart
-        # while it starts (oneuptime.postgres.runtimeWaitInitContainer).
-        {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "nginx" "SecurityContext" ($.Values.nginx.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
+        {{- with $postgresWait }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- end }}
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "nginx") }}
           name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
+          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $.Values.nginx.preStopSleepSeconds "DefaultSeconds" ($.Values.deployment.preStopSleepSeconds | default 10)) | nindent 10 }}
           {{- if $.Values.startupProbe.enabled }}
           # Startup probe
           startupProbe:
@@ -131,6 +207,7 @@ spec:
               path: /status/live
               port: 7851
             periodSeconds: {{ $.Values.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.startupProbe.timeoutSeconds | default 5 }}
             failureThreshold: {{ $.Values.startupProbe.failureThreshold }}
           {{- end }}
           {{- if $.Values.livenessProbe.enabled }}
@@ -142,9 +219,10 @@ spec:
             periodSeconds: {{ $.Values.livenessProbe.periodSeconds }}
             timeoutSeconds: {{ $.Values.livenessProbe.timeoutSeconds }}
             initialDelaySeconds: {{ $.Values.livenessProbe.initialDelaySeconds }}
+            failureThreshold: {{ $.Values.livenessProbe.failureThreshold | default 3 }}
           {{- end }}
           {{- if $.Values.readinessProbe.enabled }}
-          # Readyness Probe
+          # Readiness Probe
           readinessProbe:
             httpGet:
               path: /status/ready
@@ -152,32 +230,53 @@ spec:
             periodSeconds: {{ $.Values.readinessProbe.periodSeconds }}
             initialDelaySeconds: {{ $.Values.readinessProbe.initialDelaySeconds }}
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
           volumeMounts:
             - name: status-page-certs
               mountPath: /etc/nginx/certs/StatusPageCerts
             - name: server-certs
               mountPath: /etc/nginx/certs/ServerCerts
+            {{- if include "oneuptime.ownCertificate.secret" $ }}
+            - name: host-certificate
+              mountPath: {{ include "oneuptime.ownCertificate.mountPath" $ }}
+              readOnly: true
+            {{- end }}
             - name: cache
               mountPath: /var/cache/nginx
             - name: conf
               mountPath: /etc/nginx/conf.d
             - name: run
               mountPath: /var/run
-            {{- with (default $.Values.extraVolumeMounts $.Values.nginx.extraVolumeMounts) }}
-            {{- toYaml . | nindent 12 }}
+            - name: static-asset-cache
+              mountPath: /var/cache/nginx/static
+            {{- if $statusPageProxyCacheEnabled }}
+            - name: status-page-cache
+              mountPath: /var/cache/nginx/status-page
             {{- end }}
-          {{- if $.Values.nginx.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.nginx.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+            {{- with (include "oneuptime.postgres.passwordFile.volumeMount" $) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- if $nginxExtraVolumeMounts }}
+            {{- $nginxExtraVolumeMounts | nindent 12 }}
+            {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.nginx.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
-            {{- include "oneuptime.env.common" . | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" ($.Values.nginx.databaseMaxOpenConnections | default $.Values.deployment.databaseMaxOpenConnections)) | nindent 12 }}
+            {{- /* WithoutIntegrations: the gateway reads none of the integrations' credentials, nor the secrets of CAPTCHA, Google Analytics, web push, Expo or the queue dashboard (#12865). */ -}}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WithoutIntegrations" true "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "WithoutIntegrations" true "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.nginx.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
+            {{- if include "oneuptime.ownCertificate.secret" $ }}
+            # The private key of your own certificate for host, from the
+            # Secret mounted above; SSL_CERTIFICATE_FILE names the
+            # certificate in every pod (#12971).
+            - name: SSL_CERTIFICATE_KEY_FILE
+              value: {{ printf "%s/tls.key" (include "oneuptime.ownCertificate.mountPath" $) | quote }}
+            {{- end }}
             - name: NGINX_LISTEN_ADDRESS
               value: {{ $.Values.nginx.listenAddress | quote }}
             - name: NGINX_LISTEN_OPTIONS
@@ -187,6 +286,17 @@ spec:
             # off, so values without the key keep it on, as it always was.
             - name: NGINX_HTTP2
               value: {{ ternary "off" "on" (eq (toString $.Values.nginx.http2) "false") | quote }}
+            # TLS protocol policy and post-quantum hybrid ML-KEM key-exchange
+            # group preference (nginx.sslProtocols, nginx.sslEcdhCurve).
+            - name: NGINX_SSL_PROTOCOLS
+              value: {{ default "TLSv1.2 TLSv1.3" $.Values.nginx.sslProtocols | quote }}
+            - name: NGINX_SSL_ECDH_CURVE
+              value: {{ default "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1" $.Values.nginx.sslEcdhCurve | quote }}
+            # OTLP over gRPC without TLS on 4317 (#12977): the gateway's
+            # script keeps the server for it only for "true", while
+            # nginx.ports.otlpGrpc names a port.
+            - name: NGINX_OTLP_GRPC
+              value: {{ ternary "true" "false" (not (empty $.Values.nginx.ports.otlpGrpc)) | quote }}
             # Ingest access logging. `default "on"` is deliberately fail-safe:
             # an empty override -- or a YAML-boolean `off` written unquoted,
             # which Helm sees as empty -- keeps the ingest logs rather than
@@ -194,10 +304,52 @@ spec:
             # "0"/"no" reaches nginx's map and turns them off.
             - name: NGINX_INGEST_ACCESS_LOG
               value: {{ default "on" $.Values.nginx.ingestAccessLog | quote }}
+            {{- if $ingestEnabled }}
+            - name: SERVER_INGEST_HOSTNAME
+              value: {{ $.Release.Name }}-ingest.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
+            - name: INGEST_PORT
+              value: {{ $.Values.ingest.ports.http | quote }}
+            {{- end }}
+            # The status page micro-cache (nginx.statusPageProxyCache) and the
+            # edge rate limit (nginx.edgeRateLimit): the gateway's script keeps
+            # each in its config only for "true".
+            - name: NGINX_STATUS_PAGE_PROXY_CACHE
+              value: {{ ternary "true" "false" $statusPageProxyCacheEnabled | quote }}
+            - name: NGINX_EDGE_RATE_LIMIT
+              value: {{ ternary "true" "false" $edgeRateLimitEnabled | quote }}
+            - name: NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND
+              value: {{ int (dig "requestsPerSecond" 60 $edgeRateLimit) | quote }}
+            - name: NGINX_EDGE_RATE_LIMIT_BURST
+              value: {{ int (dig "burst" 120 $edgeRateLimit) | quote }}
+            {{- if $proxyProtocolEnabled }}
+            # The PROXY protocol (nginx.proxyProtocol, #12980): the gateway's
+            # script has 7849, 7850 and 4317 take only connections that open
+            # with it, and takes the visitor's address from those that come
+            # from these addresses. The probes ask the sidecar on 7851.
+            - name: NGINX_PROXY_PROTOCOL
+              value: "true"
+            - name: NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES
+              value: {{ join "," $proxyProtocolTrusted | quote }}
+            {{- end }}
+            {{- if $trustedEdgeEnabled }}
+            # host only through a trusted edge (nginx.trustedEdge): the
+            # gateway's script has the server of host answer 403 to a
+            # connection from anywhere but these addresses and the cluster's
+            # private networks. Custom domains take every connection.
+            - name: NGINX_TRUSTED_EDGE_ONLY
+              value: "true"
+            - name: NGINX_TRUSTED_EDGE_ADDRESSES
+              value: {{ join "," $trustedEdgeAddresses | quote }}
+            {{- end }}
             - name: NGINX_UPSTREAM_KEEPALIVE
               value: {{ (and $.Values.nginx.upstreamKeepalive $.Values.nginx.upstreamKeepalive.enabled) | default false | quote }}
             - name: NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS
               value: {{ (default 64 (and $.Values.nginx.upstreamKeepalive $.Values.nginx.upstreamKeepalive.connections)) | quote }}
+            # The app's pods, each by its own address (the app-headless
+            # Service): the pools keep a page's live updates over HTTP
+            # long-polling on one of them, by a cookie (#12595).
+            - name: SERVER_APP_REALTIME_HOSTNAME
+              value: {{ $.Release.Name }}-app-headless.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
             {{- if $.Values.nginx.serverNamesHash.bucketSize }}
             - name: SERVER_NAMES_HASH_BUCKET_SIZE
               value: {{ $.Values.nginx.serverNamesHash.bucketSize | quote }}
@@ -212,8 +364,10 @@ spec:
               value: "7851" # Port for the nodejs server for live and ready status
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.nginx.disableTelemetryCollection | quote }}
-            {{- with (default $.Values.extraEnv $.Values.nginx.extraEnv) }}
-            {{- toYaml . | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.nginx.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.nginx.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $nginxExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
+            {{- if $nginxExtraEnv }}
+            {{- $nginxExtraEnv | nindent 12 }}
             {{- end }}
           ports:
             - containerPort: 7849
@@ -223,9 +377,15 @@ spec:
             - containerPort: 7850
               protocol: TCP
               name: statuspage-ssl
-          {{- if $.Values.nginx.resources }}
+            {{- if $.Values.nginx.ports.otlpGrpc }}
+            # OTLP over gRPC without TLS (nginx.ports.otlpGrpc, #12977).
+            - containerPort: 4317
+              protocol: TCP
+              name: otlp-grpc
+            {{- end }}
+          {{- if $nginxEffResources }}
           resources:
-            {{- toYaml $.Values.nginx.resources | nindent 12 }}
+            {{- toYaml $nginxEffResources | nindent 12 }}
           {{- end }}
       restartPolicy: {{ $.Values.image.restartPolicy }}
 
@@ -241,6 +401,28 @@ spec:
 {{- end }}
 
 {{- if and $.Values.nginx.enabled (not $.Values.deployment.disableDeployments) }}
+{{- /*
+  The Service's type (oneuptime.gateway.service, in _edge.tpl): nginx.service.type,
+  or LoadBalancer, or ClusterIP on a new install that an ingress controller or
+  a Gateway of yours fronts; an upgrade that turns the Ingress or the routes
+  on keeps a LoadBalancer or NodePort Service as it is. When the chart made
+  it internal itself, what only a Service visitors reach from outside the
+  cluster takes is left out: a values file can carry it for the LoadBalancer
+  it had before. A GKE Ingress reaches an internal Service only through
+  network endpoint groups (cloud.google.com/neg). On bare metal, the Service
+  asks MetalLB for its address from the pool the chart creates
+  (oneuptime.metalLb.pool, in _metallb.tpl), under the annotation's name and
+  its older one, unless nginx.service.annotations names a pool itself.
+*/}}
+{{- $gatewayService := include "oneuptime.gateway.service" $ | fromYaml }}
+{{- $gatewayFronted := eq (include "oneuptime.edge.fronted" $) "true" }}
+{{- $madeInternal := and $gatewayFronted (not $gatewayService.explicit) (not $gatewayService.external) }}
+{{- $gkeIngress := and (eq (include "oneuptime.ingress.rendered" $) "true") (has (include "oneuptime.ingress.class" $) (list "gce" "gce-internal")) (eq (include "oneuptime.ingress.backend" $ | fromYaml).via "gateway") }}
+{{- $metalLbPool := include "oneuptime.metalLb.pool" $ | fromYaml }}
+{{- $ownAnnotations := $.Values.nginx.service.annotations | default dict }}
+{{- $poolNamed := or (hasKey $ownAnnotations "metallb.io/address-pool") (hasKey $ownAnnotations "metallb.universe.tf/address-pool") }}
+{{- $addMetalLbPool := and $metalLbPool.name (not $poolNamed) }}
+{{- $addGkeNeg := and $gkeIngress (eq $gatewayService.type "ClusterIP") (not (hasKey $ownAnnotations "cloud.google.com/neg")) }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -251,18 +433,24 @@ metadata:
     appname: oneuptime
   name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
   namespace: {{ $.Release.Namespace }}
+  {{- if or $addMetalLbPool $addGkeNeg $.Values.nginx.service.annotations }}
   annotations:
-  {{- if $.Values.metalLb.enabled }}
-    metallb.universe.tf/address-pool: {{ printf "%s-%s" $.Release.Name "metallb-address-pool"  }}
+  {{- if $addMetalLbPool }}
+    metallb.io/address-pool: {{ $metalLbPool.name }}
+    metallb.universe.tf/address-pool: {{ $metalLbPool.name }}
+  {{- end }}
+  {{- if $addGkeNeg }}
+    cloud.google.com/neg: '{"ingress": true}'
   {{- end }}
   {{- if $.Values.nginx.service.annotations }}
   {{- toYaml $.Values.nginx.service.annotations | trim | nindent 4 }}
   {{- end }}
+  {{- end }}
 spec:
-  {{- if $.Values.nginx.service.loadBalancerClass }}
+  {{- if and $.Values.nginx.service.loadBalancerClass (not $madeInternal) }}
   loadBalancerClass: {{ $.Values.nginx.service.loadBalancerClass }}
   {{- end }}
-  {{- if $.Values.nginx.service.loadBalancerIP }}
+  {{- if and $.Values.nginx.service.loadBalancerIP (not $madeInternal) }}
   loadBalancerIP: {{ $.Values.nginx.service.loadBalancerIP }}
   {{- end }}
   {{- if $.Values.nginx.service.externalIPs }}
@@ -276,13 +464,17 @@ spec:
     a node's (Cluster, Kubernetes' default, which applies while this is
     empty). Kubernetes takes it only for a Service visitors reach from outside
     the cluster - a LoadBalancer or NodePort one, or one with externalIPs - so
-    the chart says so rather than hand the API a Service it refuses.
+    the chart says so rather than hand the API a Service it refuses, unless
+    it made the Service internal itself (the notes say it is left out).
   */}}
   {{- with $.Values.nginx.service.externalTrafficPolicy }}
-  {{- if not (or (has (default "ClusterIP" $.Values.nginx.service.type) (list "LoadBalancer" "NodePort")) $.Values.nginx.service.externalIPs) }}
+  {{- if not $gatewayService.external }}
+  {{- if not $madeInternal }}
   {{- fail "nginx.service.externalTrafficPolicy applies only to a Service visitors reach from outside the cluster: set nginx.service.type to LoadBalancer or NodePort, or leave externalTrafficPolicy empty." }}
   {{- end }}
+  {{- else }}
   externalTrafficPolicy: {{ . }}
+  {{- end }}
   {{- end }}
   ports:
     - port: {{ $.Values.nginx.ports.http }}
@@ -291,13 +483,14 @@ spec:
     - port: {{ $.Values.nginx.ports.https }}
       targetPort: 7850
       name: statuspage-ssl
+    {{- if $.Values.nginx.ports.otlpGrpc }}
+    - port: {{ $.Values.nginx.ports.otlpGrpc }}
+      targetPort: 4317
+      name: otlp-grpc
+    {{- end }}
   selector:
       app: {{ printf "%s-%s" $.Release.Name "nginx"  }}
-  {{- if $.Values.nginx.service.type }}
-  type: {{ $.Values.nginx.service.type }}
-  {{- else }}
-  type: ClusterIP
-  {{- end }}
+  type: {{ $gatewayService.type }}
 ---
 
 # OneUptime nginx PodDisruptionBudget

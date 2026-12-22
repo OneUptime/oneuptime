@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 68903,
-    "untranslated": 8257
+    "keys": 70212,
+    "untranslated": 7340
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -178,6 +178,7 @@
     "HAProxy",
     "HTTP {{status}}",
     "Hardware",
+    "Hardware: {{value}}",
     "Hash",
     "Hawaii",
     "Hello world",
@@ -222,6 +223,7 @@
     "KeyDB",
     "Keystone",
     "Kilohertz",
+    "Kiosk",
     "Kolla-Ansible",
     "Kubelet",
     "LUN",
@@ -269,6 +271,7 @@
     "Missouri",
     "Model",
     "Model {{name}}",
+    "Modem",
     "MongoDB",
     "Monitor",
     "Mons",
@@ -353,6 +356,7 @@
     "PowerStore",
     "Powered by OneUptime",
     "Principal",
+    "Printer",
     "Problem",
     "PromQL",
     "Prompt",
@@ -362,6 +366,7 @@
     "Pull requests",
     "Push",
     "Qtree",
+    "RAM: {{value}}",
     "RTT",
     "RX",
     "RabbitMQ",
@@ -407,6 +412,7 @@
     "Send (Enter)",
     "Send test",
     "Send {{command}}",
+    "Sensor",
     "Server",
     "Server / VM",
     "Server: {{server}}",
@@ -474,6 +480,7 @@
     "Type",
     "Type: {{type}}",
     "UID",
+    "UPS",
     "USD",
     "UTC",
     "Unisphere",

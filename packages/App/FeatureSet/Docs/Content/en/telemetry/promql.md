@@ -125,6 +125,8 @@ The API answers the Prometheus HTTP API's routes, with `GET` or `POST`, under `/
 
 Times are Unix seconds or RFC 3339, durations are seconds or a duration such as `15s`, and answers are in Prometheus' format. `/api/v1/status/buildinfo` answers as a Prometheus 3 server; rules and alerts are empty, because OneUptime alerts with [monitors](/docs/monitor/metrics-monitor).
 
+Answers are kept for a few seconds. A query whose time, or whose range's end, is now is worked out at most once every 15 seconds and shared by everyone who asks it and may read the same services; a range of more than an hour is worked out at most every 30 seconds, of more than a day every 45, and of a week or more every 60. So the viewers of a dashboard share one answer, and its newest point can be that many seconds old. A query of an earlier time or range answers exactly the time it asks. A query answered from what was kept counts toward the 12,000 requests a minute, not toward the 1,200.
+
 ## What PromQL covers
 
 - **Selectors** with every matcher (`=`, `!=`, `=~`, `!~`), ranges, `offset`, `@` (with `start()` and `end()`) and subqueries.
@@ -147,7 +149,8 @@ Every query is bounded, so a dashboard of many panels cannot overload OneUptime:
 | Time evaluating may take | 30 seconds |
 | How far back a selector looks for a series' latest sample | 5 minutes |
 | A subquery's step, when the query leaves it out | 1 minute |
-| Queries a project may send each minute | 1,200 |
+| Requests a project may send each minute | 12,000 |
+| Requests each minute not answered from what was kept | 1,200 |
 
 ## Troubleshooting
 
@@ -164,7 +167,7 @@ The query asks for more than a read may hold. Add label matchers, shorten the ti
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-The project's dashboards, Grafana and scripts together sent more than 1,200 queries to the API this minute. The panels load again in the next minute; refresh dashboards less often to stay under it.
+The project's dashboards, Grafana and scripts together sent more than 1,200 requests this minute that were not answered from what was kept, or more than 12,000 in all. The panels load again in the next minute; refresh dashboards less often to stay under it.
 :::
 
 ## Next steps

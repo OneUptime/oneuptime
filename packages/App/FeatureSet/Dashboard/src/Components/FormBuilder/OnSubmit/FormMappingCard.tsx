@@ -158,8 +158,8 @@ const FormMappingCard: FunctionComponent<ComponentProps> = (
 
   /*
    * Edit Form, then what setting a form up for its target takes: changing
-   * how an alert form makes its alerts takes permission to create alerts,
-   * as the server asks (FormService.assertMaySetUpTarget).
+   * how a form makes its records takes permission to create that kind of
+   * record, as the server asks (FormService.assertMaySetUpTarget).
    */
   const formUpdateGate: PermissionGateResult = PermissionGate.check(
     new Form(),
@@ -212,14 +212,28 @@ const FormMappingCard: FunctionComponent<ComponentProps> = (
     setUnsavedValues(values);
 
     try {
+      const existingSettings: FormTargetSettings = readFormTargetSettings({
+        targetType: props.targetType,
+        value: props.targetSettings,
+      });
+      const packed: FormTargetSettings = packFormSettingsValues({
+        targetType: props.targetType,
+        values: values,
+      });
+
       await ModelAPI.updateById<Form>({
         modelType: Form,
         id: props.formId,
         data: {
-          targetSettings: packFormSettingsValues({
-            targetType: props.targetType,
-            values: values,
-          }),
+          targetSettings: {
+            ...packed,
+            ...(existingSettings.webhookUrl
+              ? { webhookUrl: existingSettings.webhookUrl }
+              : {}),
+            ...(existingSettings.triggerWorkflowId
+              ? { triggerWorkflowId: existingSettings.triggerWorkflowId }
+              : {}),
+          },
         },
       });
 

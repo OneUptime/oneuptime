@@ -88,18 +88,17 @@ Als Nächstes, grob nach Nutzen sortiert:
 
 ## Wo alles liegt
 
-Sobald eine Statusseite geöffnet ist, ist ihr eigenes Seitenmenü links in acht Abschnitte gegliedert. Nutzen Sie es als Karte für den Rest dieses Dokumentationsbereichs.
+Sobald eine Statusseite geöffnet ist, ist ihr eigenes Seitenmenü links in sieben Abschnitte gegliedert. Nutzen Sie es als Karte für den Rest dieses Dokumentationsbereichs.
 
 | Abschnitt | Was er enthält |
 | --- | --- |
 | **Übersicht** | **Übersicht**, **Ankündigungen**, **Eigentümer**. |
 | **Ressourcen** | Ein einziger Bildschirm **Ressourcen** – links die Gruppen, rechts die Monitore der gewählten Gruppe. |
-| **Regeln** | **Monitor-Regeln** – Regeln, die jeden passenden Monitor der Seite hinzufügen, jetzt und später. |
+| **Regeln** | **Monitor-Regeln** – Regeln, die jeden passenden Monitor der Seite hinzufügen, jetzt und später. **Monitor-Gruppen-Regeln** – dasselbe für Monitor-Gruppen, jede als eine Zeile hinzugefügt, wenn im Projekt Monitor-Gruppen aktiviert sind. |
 | **Abonnenten** | **Abonnenten** (eine Seite mit einem Tab für jeden Kanal: E-Mail, SMS, Slack, Microsoft Teams und Webhook), **Abonnenten-Einstellungen**, **Benachrichtigungsprotokolle** – was an Abonnenten gesendet wurde. |
-| **Branding** | **Branding** (Logo, Titel, Favicon, Links, Fußzeile, Farben und Sprachen, auf einer Seite), **Benutzerdefinierte Domains**, **HTML, CSS und JavaScript**. |
-| **Sicherheit** | **Zugriff** (wer die Seite sehen darf), **Private Benutzer**, **Single Sign-On** (je ein Tab für SAML und OIDC), **SCIM**. |
+| **Branding** | **Darstellung** (Logo, Titel, Favicon, Links, Fußzeile, Farben, Sprachen sowie benutzerdefiniertes HTML, CSS und JavaScript mit Live-Vorschau), **Benutzerdefinierte Domains**. |
 | **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI**, **KI-Assistenten** – die Seite als Code. |
-| **Erweitert** | **MCP**, **Eingebetteter Status**, **Berichte**, **Benutzerdefinierte Felder**, **Einstellungen**, **Audit-Protokolle**, **Statusseite löschen**. |
+| **Erweitert** | **Zugriff & Sicherheit** (wer die Seite sehen darf, private Benutzer, Single Sign-On für SAML und OIDC sowie SCIM), **Freigabe & Berichte** (E-Mail-Berichte, eingebettetes Status-Badge und MCP), **Benutzerdefinierte Felder**, **Einstellungen**, **Audit-Protokolle**, **Statusseite löschen**. |
 
 Nur **Übersicht** und **Ressourcen**, also das, was die Seite zeigt, sind anfangs geöffnet. Jeder andere Abschnitt ist anfangs eingeklappt, wie die selten genutzten Abschnitte jedes Menüs in OneUptime: Klicken Sie auf den Titel eines Abschnitts, um seine Seiten einzublenden. Ein Abschnitt öffnet sich von selbst, sobald Sie auf einer seiner Seiten sind, etwa auf **Einstellungen** oder **Abonnenten**.
 
@@ -120,6 +119,7 @@ Die öffentliche Seite ist eine eigene App mit wenigen Routen:
 - `/incidents` und `/incidents/:id` – die Vorfallliste und ein einzelner Vorfall.
 - `/announcements` und `/announcements/:id`.
 - `/scheduled-events` und `/scheduled-events/:id`.
+- `/requests` — der Tab **Anfragen**, in dem Besucher die Formulare ausfüllen, die die Seite anhängt, und ihre gesendeten Anfragen verfolgen. Er erscheint nur, wenn die Seite ein Formular anhängt.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` und `/unsubscribe/:token` – die Links in den Nachrichten, die Abonnenten bekommen.
 - `/rss` – der Feed.
@@ -154,6 +154,7 @@ Was Besucher sehen, legen Sie in einer Karte fest: **Was Ihre Statusseite zeigt*
 - **Nur auf diese Seite beschränkte Vorfälle anzeigen** (`onlyShowScopedIncidents`) – ebenfalls in der Vorfallzeile, standardmäßig aus. Schalten Sie es ein, und die Seite zeigt nur noch die Vorfälle, die mit **Auf diese Statusseiten beschränken** auf sie beschränkt sind, und benachrichtigt ihre Abonnenten nur darüber. Vorfälle, die auf keine Seite beschränkt sind, einschließlich derer, die ein Monitor, Slack, Microsoft Teams, die API oder KI von sich aus eröffnet, erreichen sie nie, bis jemand die Seite zu ihnen hinzufügt. Es entscheidet auch, welche Vorfälle ihre Episoden auf die Seite bringen, und bleibt deshalb, wenn **Vorfälle anzeigen** aus ist. Für Seiten, die Monitore teilen, aber unterschiedliche Zielgruppen bedienen, siehe [Eine Statusseite pro Zielgruppe](/docs/status-pages/one-status-page-per-audience).
 - **Episoden anzeigen** (`showEpisodesOnStatusPage`) – standardmäßig an, mit **Die letzten … Tage anzeigen** (`showEpisodeHistoryInDays`, Standard 14) und **Episodenbeschriftungen anzeigen** (`showEpisodeLabelsOnStatusPage`, standardmäßig aus). Episoden sind ein eigenes Modell mit eigenen Endpunkten, keine Ansicht von Vorfällen.
 - **Vorfälle nach Episode gruppiert anzeigen** (`groupIncidentsByEpisode`) – unter **Episoden anzeigen**, bei einer neuen Statusseite standardmäßig an und angeboten, solange die Seite sowohl Vorfälle als auch Episoden zeigt. Jede Episode erscheint dann als eine Karte: was passiert ist, die von ihren Vorfällen betroffenen Ressourcen mit ihren Namen auf der Seite und darunter ihre Vorfälle, eingeklappt, bis ein Besucher sie öffnet, jeder mit seinem Status und einem Link auf seine eigene Seite. Diese Vorfälle erhalten keine eigene Karte; ein Vorfall, der in keiner Episode ist, die die Seite zeigt, behält seine Karte. Die Karte listet nur die Vorfälle auf, die die Seite auch einzeln zeigen würde, nie einen, der auf Statusseiten ausgeblendet, privat oder auf andere Seiten beschränkt ist oder einen Monitor betrifft, den die Seite nicht auflistet, und eine Episode ohne einen solchen Vorfall wird nicht aufgeführt. Ausgeschaltet hat jeder Vorfall und jede Episode eine eigene Karte, sodass ein Vorfall in einer Episode zweimal erscheint. Ob an oder aus, die Seite einer Episode listet diese Vorfälle auf, und die Seite eines Vorfalls sagt, zu welcher Episode er gehört. Bei einer Seite, die angelegt wurde, bevor es diese Einstellung gab, ist sie aus, und die Seite zeigt weiter, was sie immer gezeigt hat, bis Sie sie einschalten.
+- **Zugehörige Vorfälle bei Episoden anzeigen** (`showRelatedIncidentsOnEpisodes`) – unter **Episoden anzeigen**, standardmäßig an und angeboten, solange die Seite sowohl Vorfälle als auch Episoden zeigt. Eingeschaltet listet jede Episode ihre einzelnen Vorfälle unter **Zugehörige Vorfälle** auf ihrer Karte, ihrer eigenen Seite und im RSS-Feed auf. Schalten Sie dies aus, um bei einer Episode nur die betroffenen Ressourcen (mit ihren Namen auf der Statusseite) ohne einzelne Vorfälle anzuzeigen; ist **Vorfälle nach Episode gruppiert anzeigen** ebenfalls an, zeigen die Tagesdetails des Betriebszeitverlaufs statt der gruppierten Vorfälle ebenfalls die Episode.
 - **Ankündigungen anzeigen** (`showAnnouncementsOnStatusPage`) – standardmäßig an, mit **Die letzten … Tage anzeigen** (`showAnnouncementHistoryInDays`, Standard 14).
 - **Wartungsereignisse anzeigen** (`showScheduledMaintenanceEventsOnStatusPage`) – standardmäßig an, mit **Die letzten … Tage anzeigen** (`showScheduledEventHistoryInDays`, Standard 14) und **Labels der Wartungsereignisse anzeigen** (`showScheduledEventLabelsOnStatusPage`, standardmäßig aus).
 - **Verfügbarkeitsverlauf** – alles zur Verfügbarkeit der Seite, in einer Zeile:

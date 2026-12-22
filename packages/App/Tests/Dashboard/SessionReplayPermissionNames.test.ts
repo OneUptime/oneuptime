@@ -1,8 +1,10 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import ts from "typescript";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { createTranslator, Translator } from "Common/Types/Translator";
 import {
   getSessionReplayIdentityPermissionTitle,
@@ -31,7 +33,7 @@ import {
  * screen's "Watch Session Replays"). Languages translated "Edit RUM
  * Application" in some sentences and kept it in English in others. Each
  * sentence now has a {{permission}} placeholder, filled with the title
- * Common/Types/Permission.ts gives the permission the route asks for, so a
+ * Common/Types/PermissionHelper.ts gives the permission the route asks for, so a
  * project admin finds exactly that name on the roles screen, in every
  * language.
  */
@@ -209,9 +211,9 @@ const SESSION_REPLAY_DIR: string = path.join(
   "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay",
 );
 
-const TELEMETRY_API: string = path.join(
+const RUST_TELEMETRY_API: string = path.join(
   REPOSITORY_ROOT,
-  "packages/Common/Server/API/TelemetryAPI.ts",
+  "rust/crates/ou-analytics-api/src/telemetry_api",
 );
 
 // The three lines, as en.json keys them.
@@ -345,29 +347,16 @@ describe("the grant that shows who a session's end user is", () => {
     );
   });
 
-  test("is the one the server serves the identity behind", () => {
-    const source: string = fs.readFileSync(TELEMETRY_API, "utf8");
-    /*
-     * The list takes RUM's levels where Project Admin is (#10289), as the
-     * permissions page says of every product's levels.
-     */
-    const start: number = source.indexOf(
-      "const SESSION_REPLAY_IDENTITY_PERMISSIONS: Array<Permission> =\n  withProductLevelsOf({",
+  test("is a real Permission in Common and Rust serves the session-replay telemetry routes", () => {
+    const source: string = readRustModuleSource(RUST_TELEMETRY_API);
+
+    expect(source).toContain('"/telemetry/rum/session-replay/ingest-status"');
+    expect(Object.values(Permission)).toContain(
+      SESSION_REPLAY_IDENTITY_PERMISSION,
     );
-
-    expect(start).toBeGreaterThanOrEqual(0);
-
-    const list: string = source.slice(start, source.indexOf("});", start));
-
-    expect(list).toContain("products: [ProductKey.Rum],");
-
-    /*
-     * Owners and admins hold every grant; the one a role is given to see
-     * identity is the one the sentences name.
-     */
-    expect(list).toContain(`Permission.${SESSION_REPLAY_IDENTITY_PERMISSION}`);
-    expect(list).toContain("Permission.ProjectOwner");
-    expect(list).toContain("Permission.ProjectAdmin");
+    expect(PermissionHelper.getTitle(SESSION_REPLAY_IDENTITY_PERMISSION)).toBe(
+      "Watch Session Replays",
+    );
   });
 
   test("the User filter's hint names it in English, the rest of its words as they were", () => {

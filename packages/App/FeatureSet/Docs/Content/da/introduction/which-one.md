@@ -94,22 +94,22 @@ Brug Værter til alle nye Linux-, Windows- og macOS-servere. Server- / VM-monito
 | Valg | Hvad det giver dig | Brug det når |
 | --- | --- | --- |
 | [Server- / VM-monitor](/docs/monitor/server-monitor) | Ældre monitor fødet af infrastrukturagenten med kriterier, der opretter advarsler eller hændelser for CPU, hukommelse, disk eller processer. | Du allerede har Server- / VM-monitorer kørende og vil beholde dem som de er. |
-| [Værter](/docs/telemetry/hosts) | Anbefalet til alle nye servere: OpenTelemetry Collector styret via OpAMP med metrikker, logfiler, processer, værtsmonitorer og koblinger til tjenester og spor. | Du tilføjer en ny server eller VM eller vil have flådeomfattende infrastrukturovervågning og fjernkonfiguration. |
+| [Værter](/docs/telemetry/hosts) | Anbefalet til alle nye servere: OpenTelemetry Collector styret via OpAMP med metrikker, logfiler, processer, værtsmonitorer og koblinger til tjenester og spor. | Du tilføjer en ny server eller VM eller vil have flådeomfattende infrastrukturobservabilitet og fjernkonfiguration. |
 
-En Server- / VM-monitor bruger monitorens hemmelige nøgle; Værter bruger en indlæsningsnøgle.
+En Server- / VM-monitor bruger monitorens hemmelige nøgle; Værter bruger en indtagelsesnøgle.
 
 ## Webside, API, Syntetisk eller Real User Monitoring?
 
-De tre første kører kontroller fra prober efter en tidsplan. Den fjerde måler, hvad rigtige browsere og mobilapps faktisk oplever.
+De tre første kører kontroller fra sonder efter en tidsplan. Den fjerde måler, hvad rigtige browsere og mobilapps faktisk oplever.
 
 | Valg | Sådan kontrollerer den | Brug det når |
 | --- | --- | --- |
-| [Webside-monitor](/docs/monitor/website-monitor) | Indlæser en URL fra en probe og kontrollerer HTTP-status, svartid, headere og sidetekst. | Du vil have hurtige oppetidskontroller for en webside eller webshop. |
+| [Webside-monitor](/docs/monitor/website-monitor) | Indlæser en URL fra en sonde og kontrollerer HTTP-status, svartid, headere og sidetekst. | Du vil have hurtige oppetidskontroller for en webside eller webshop. |
 | [API-monitor](/docs/monitor/api-monitor) | Sender en HTTP-forespørgsel med egen metode, headere og brødtekst og kontrollerer JSON-felter, status og latenstid. | Du vil verificere REST-, GraphQL- eller webhook-slutpunkter. |
 | [Syntetisk monitor](/docs/monitor/synthetic-monitor) | Kører et Playwright-script i en ægte hovedløs browser gennem flertrinsforløb som login og betaling. | Du har brug for at teste interaktive brugerrejser, JavaScript-rendering eller skærmbilleder. |
 | [Real User Monitoring](/docs/rum/index) | Indsamler sideindlæsninger, Core Web Vitals, netværkskald og frontend-fejl fra rigtige besøg. | Du vil se, hvordan rigtige brugere oplever din app på tværs af enheder og regioner. |
 
-Brug prober til at opdage nedbrud selv uden trafik, og Real User Monitoring til at se rigtige brugeres oplevelse.
+Brug sonder til at opdage nedbrud selv uden trafik, og Real User Monitoring til at se rigtige brugeres oplevelse.
 
 ## Drop-filter, rensningsregel, logpipeline eller Scrub It?
 

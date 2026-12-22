@@ -24,6 +24,7 @@ Haz clic en tu foto, arriba a la derecha del panel.
 | Elemento | Qué hace |
 | --- | --- |
 | **Perfil de usuario** | Abre **Perfil de usuario**: tu nombre, tu correo, tu zona horaria, tu idioma, tu foto y la seguridad de tu inicio de sesión. |
+| **Mis notificaciones y guardias** | Abre **Ajustes de usuario** para el proyecto actual: cómo te contacta OneUptime y cuándo te avisa de guardia. |
 | **Panel de administración** | Abre el Admin Dashboard. Solo lo ven los administradores principales de una instalación autoalojada. |
 | **Tema** | Define el tema del panel: **Claro**, **Oscuro** o **Sistema**, que es claro u oscuro según cómo esté configurado tu dispositivo. |
 | **Cerrar sesión** | Cierra tu sesión, al instante en cada servidor de OneUptime. Donde tu administrador lo ha configurado, también cierra tu sesión en tu proveedor de identidad. |
@@ -59,13 +60,14 @@ Elige **Foto de perfil**, haz clic en **Actualizar foto de perfil** y sube una i
 
 ## Iniciar sesión de forma segura
 
-Despliega **Seguridad** en el menú lateral de **Perfil de usuario**. Tiene tres páginas.
+Despliega **Seguridad** en el menú lateral de **Perfil de usuario**. Tiene cuatro páginas.
 
 | Página | Para qué sirve |
 | --- | --- |
 | **Gestión de contraseñas** | Establecer una contraseña nueva. |
 | **Llaves de acceso** | Iniciar sesión sin contraseña, con tu huella, tu cara, el bloqueo de pantalla o una llave de seguridad. |
 | **Autenticación de dos factores** | Pedir un segundo paso después de tu contraseña o de un enlace enviado por correo: un código de una aplicación, o una llave de seguridad. |
+| **Sesiones activas** | Revisar los navegadores y dispositivos con sesión iniciada en tu cuenta, revocar una sesión individual o cerrar sesión en el resto. |
 
 ### Cambiar tu contraseña
 

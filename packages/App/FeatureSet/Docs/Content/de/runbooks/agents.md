@@ -36,7 +36,7 @@ flowchart TB
 3. Der Runner fragt OneUptime alle 5 Sekunden nach Arbeit und meldet alle 60 Sekunden, dass er lebt.
 4. Wenn Sie einen JavaScript-, Bash-, SSH- oder kubectl-Schritt schreiben, wählen Sie den Runner aus einer Dropdown-Liste unter **Weitere Felder** des Schritts. Der Schritt ist an diesen Runner gebunden. Ein Schritt, der keinen wählt, läuft auf dem Standard-Runner des Projekts, wenn Sie einen festgelegt haben, und ein JavaScript-Schritt sonst auf **Globaler Runner**.
 5. Wenn der Schritt läuft, reiht der Worker einen Job ein, dessen `targetAgentId` auf diesen Runner zeigt. Nur dieser Runner kann ihn übernehmen.
-6. Der Runner führt den Job lokal aus — `bash -c <script>` für Bash und kubectl, eine `isolated-vm`-Sandbox für JavaScript, eine SSH-Verbindung, die das Skript mit bash auf dem Rechner ausführt —, erfasst das Ergebnis, verbirgt darin die Geheimnisse des Schritts und meldet es zurück. Der Worker setzt das Runbook mit dem Ergebnis fort.
+6. Der Runner führt den Job lokal aus — `bash -c <script>` für Bash und kubectl, die eigene JavaScript-Sandbox des Runners für JavaScript, eine SSH-Verbindung, die das Skript mit bash auf dem Rechner ausführt —, erfasst das Ergebnis, verbirgt darin die Geheimnisse des Schritts und meldet es zurück. Der Worker setzt das Runbook mit dem Ergebnis fort.
 
 Der Runner braucht nur **ausgehendes HTTPS** zu Ihrer OneUptime-Instanz. Er nimmt keine eingehenden Verbindungen an.
 
@@ -66,7 +66,7 @@ Globale Runner sind die Runner, die OneUptime für jedes Projekt betreibt. Ein J
 
 Ein globaler Runner führt die Schritte vieler Projekte aus, daher wird jeder Schritt von allen anderen getrennt gehalten:
 
-- Jeder Schritt läuft in einer eigenen `isolated-vm`-Sandbox, die für diesen Schritt erstellt und danach verworfen wird: keine Dateien, keine Prozesse, keine Umgebungsvariablen und nichts, was von einem Schritt zum nächsten erhalten bleibt. Die Sandbox selbst läuft in einem Prozess, der nur für diesen einen Schritt gestartet wird, als eigener Benutzer: Der Prozess hat nichts vom Schlüssel, von den Einstellungen oder den Dateien des Runners und endet mit dem Schritt. Der Prozess des Schritts hat zudem kein eigenes Netzwerk — er kann keinen Socket öffnen —, sodass Code, der aus der Sandbox ausgebrochen ist, von sich aus nichts erreicht, weder Ihr Cluster noch Ihr Docker-Compose-Netzwerk, die Kubernetes-API oder einen Cloud-Metadaten-Endpunkt; der Runner stellt die HTTP-Anfragen des Schritts für ihn, über dieselbe Prüfung. Das gilt unter Docker Compose und in Kubernetes, einschließlich des eingeschränkten Sicherheitskontexts von OpenShift, ohne zusätzliche Capability.
+- Jeder Schritt läuft in einer eigenen JavaScript-Sandbox, die für diesen Schritt erstellt und danach verworfen wird: keine Dateien, keine Prozesse, keine Umgebungsvariablen und nichts, was von einem Schritt zum nächsten erhalten bleibt. Die Sandbox selbst läuft in einem Prozess, der nur für diesen einen Schritt gestartet wird, als eigener Benutzer: Der Prozess hat nichts vom Schlüssel, von den Einstellungen oder den Dateien des Runners und endet mit dem Schritt. Der Prozess des Schritts hat zudem kein eigenes Netzwerk — er kann keinen Socket öffnen —, sodass Code, der aus der Sandbox ausgebrochen ist, von sich aus nichts erreicht, weder Ihr Cluster noch Ihr Docker-Compose-Netzwerk, die Kubernetes-API oder einen Cloud-Metadaten-Endpunkt; der Runner stellt die HTTP-Anfragen des Schritts für ihn, über dieselbe Prüfung. Das gilt unter Docker Compose und in Kubernetes, einschließlich des eingeschränkten Sicherheitskontexts von OpenShift, ohne zusätzliche Capability.
 - Seine HTTP-Anfragen erreichen nur öffentliche Internetadressen, nie eine private, Loopback- oder Link-Local-Adresse oder einen Cloud-Metadaten-Endpunkt, sodass ein globaler Runner nie Ihr Netzwerk erreicht.
 - Er erhält eine geheime Variable nur, wenn ihr Schalter **Globale Runner dürfen es nutzen** eingeschaltet ist, und nur für einen Schritt aus dem eigenen Projekt der Variable.
 - Ein Projekt führt höchstens drei Schritte gleichzeitig auf globalen Runnern aus, sodass kein Projekt sie für sich allein belegt.
@@ -86,6 +86,20 @@ In OneUptime Cloud betreibt OneUptime sie. Eine selbst gehostete Installation be
 Ein Master-Admin kann weitere hinzufügen, um Schritte und Codekorrekturen von anderen Hosts aus auszuführen: Öffnen Sie im Admin-Dashboard **Einstellungen**, dann **Globale Runner**, legen Sie einen an und führen Sie den Befehl, den sein **ID und Schlüssel anzeigen** liefert, auf einem Host aus, der das Internet erreicht. Behalten Sie die Standardeinstellungen dieses Containers bei: Ein Container, der mit `no-new-privileges` oder ohne die Capabilities `SETUID` und `SETGID` gestartet wird, kann nicht jeden Schritt als eigenen Benutzer ausführen; seine Schritte laufen dann als Benutzer des Runners, weiterhin jeder in einem eigenen Prozess, und sein Log sagt das.
 
 Um den mitgelieferten auszuschalten, setzen Sie `GLOBAL_RUNNER_REPLICAS=0` in der `config.env` von Docker Compose oder `globalRunner.enabled` auf `false` im Helm-Chart. Ganz ohne globalen Runner listet **Runbooks → Runbook-Agents** nur Ihre eigenen Runner auf, und jeder JavaScript-Schritt und jedes Code-Repository wählt einen davon.
+
+### Wenn ein globaler Runner keinen Heartbeat mehr sendet
+
+Ein globaler Runner hat keine Eigentümer, die man benachrichtigen könnte, daher benachrichtigt OneUptime die Master-Admins, wenn einer keinen Heartbeat mehr sendet:
+
+- **OneUptime-Zustand** im Admin-Dashboard nennt jeden globalen Runner, der seit 5 Minuten keinen Heartbeat gesendet hat, und seit wann. Solange kein anderer globaler Runner Heartbeats sendet, ist das zu beheben, da Runbook-Schritte, die globale Runner verwenden, warten und dann fehlschlagen. Der Befund verschwindet, sobald der Runner wieder einen Heartbeat sendet.
+- Die **Ausfallbenachrichtigungen** melden, wenn ein globaler Runner offline geht, und noch einmal, wenn keiner mehr online ist, wie sie es tun, wenn E-Mail oder die globalen Sonden ausfallen. Siehe [Erfahren, wenn E-Mail oder die Sonden ausfallen](/docs/emails/email-providers#erfahren-wenn-e-mail-oder-die-sonden-ausfallen).
+- Die Checkliste unter `/admin/setup` sagt, ob ein globaler Runner Heartbeats sendet, solange es einen gibt.
+
+Ein globaler Runner, der nie einen Heartbeat gesendet hat, gilt nicht als offline, da ihn noch niemand gestartet hat, und die Minuten, in denen OneUptime selbst ausgefallen war, zählen nicht. Solange Runbooks und Code auf dem Server beide ausgeschaltet sind, wird über globale Runner nichts gemeldet.
+
+Um einen zurückzuholen, starten Sie seinen Container auf seinem Host erneut und lesen Sie in seinem Log den Grund nach. Für den eigenen der Installation prüfen Sie den Dienst `global-runner` in Docker Compose oder das Deployment `globalRunner` im Helm-Chart. Einen globalen Runner, den Sie hinzugefügt haben und der endgültig weg ist, löschen Sie auf der Seite **Globale Runner**.
+
+Die Seite **Globale Runner** nennt außerdem unter dem Status jedes Runners sein Release und sagt, wenn es älter ist als das des Servers: Ziehen Sie dann sein Image erneut und starten Sie ihn neu.
 
 ## Bevor Sie beginnen
 
@@ -125,7 +139,17 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
+```
+
+Jede OneUptime-Instanz stellt das Installationsskript für ihre eigene Version bereit: Der folgende Befehl lädt es von `https://oneuptime.com` herunter, ersetzen Sie es bei einem selbst gehosteten OneUptime also durch Ihre URL. Das Installationsskript wird zuerst als `install.sh` gespeichert, damit Sie es vor dem Ausführen lesen können.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Prüfen, dass der Agent verbunden ist
@@ -137,7 +161,7 @@ Gehen Sie zurück zu **Runbooks → Runbook-Agents**. Innerhalb einer Minute nac
 Läuft ein Agent mit einer älteren Version als Ihr OneUptime, erscheint auf seiner Seite neben seiner **Runbook-Agent-Version** ein Warnzeichen. Wählen Sie es aus, um zu sehen, wie Sie aktualisieren: das neue Image ziehen und den Container entfernen, dann den Installationsbefehl aus Schritt 2 erneut ausführen. Einen Agenten, den das Kubernetes-Agent-Chart installiert hat, aktualisieren Sie stattdessen mit dem Chart.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -157,7 +181,7 @@ Fügen Sie in den **Schritte** Ihres Runbooks einen JavaScript-, Bash-, SSH- ode
 Klicken Sie auf **Schritte speichern**. Wenn ein Lauf den Schritt erreicht, reiht der Worker einen Job für die ID dieses Runners ein, und nur dieser Runner kann ihn übernehmen. Ein Schritt auf **Globaler Runner** wartet auf den globalen Runner, der gerade frei ist.
 :::
 
-Bash wird mit `bash -c` ausgeführt. JavaScript läuft in einer `isolated-vm`-Sandbox auf dem Runner, ohne Zugriff auf Dateisystem oder Prozesse; es kann öffentliche HTTP-APIs mit `axios` aufrufen, aber keine Adressen in einem privaten Netz. Ein SSH- oder kubectl-Schritt meldet sich mit einer geheimen [Runbook-Variable](/docs/runbooks/variables) an, die den Runner des Schritts unter **Ihre Runner, die es nutzen dürfen** aufführen muss.
+Bash wird mit `bash -c` ausgeführt. JavaScript läuft in der eigenen JavaScript-Sandbox des Runners, ohne Zugriff auf Dateisystem oder Prozesse; es kann öffentliche HTTP-APIs mit `axios` aufrufen, aber keine Adressen in einem privaten Netz. Ein SSH- oder kubectl-Schritt meldet sich mit einer geheimen [Runbook-Variable](/docs/runbooks/variables) an, die den Runner des Schritts unter **Ihre Runner, die es nutzen dürfen** aufführen muss.
 
 Brauchen Sie mehr als einen Runner? Erstellen Sie sie und richten Sie jeden Schritt auf den passenden. Für Redundanz betreiben Sie einen zweiten Runner und teilen Ihre Schritte zwischen beiden auf, oder Sie halten ein Ersatz-Runbook bereit, dessen Schritte auf den anderen Runner zielen.
 
@@ -233,6 +257,8 @@ Das Einzige, was sich so nicht sagen lässt, ist, wie weit ein Skript kam, bevor
 ### Kein Agent online
 
 Ist der gewählte Runner offline, wenn der Schritt läuft, wartet der Job als `Pending`, bis das Übernahme-Timeout abgelaufen ist, und dann schlägt der Schritt fehl mit "No runbook agent picked up this step before the wait window expired." Auf der Seite **Runbook-Agents** prüfen Sie die Abdeckung, bevor Sie ein Runbook im Ernstfall ausführen. Ein Schritt auf einem globalen Runner schlägt stattdessen fehl mit "No global Runner picked up this step before the wait window expired."
+
+Damit Sie davon erfahren, bevor ein Runbook es tut, werden die Eigentümer eines Runners, die auf seiner Seite stehen, einmal benachrichtigt, wenn er offline geht, nach 5 Minuten ohne Heartbeat, und einmal, wenn er zurück ist. Ein Runner ohne Eigentümer benachrichtigt die Projektinhaber. Jede Person wählt mit **Runner-Status geändert** unter **Benutzereinstellungen → Benachrichtigungseinstellungen**, wie sie davon erfährt: Anfangs ist es per E-Mail eingeschaltet.
 
 ### Ausgabegrenze
 

@@ -101,7 +101,7 @@ Für mehr schalten Sie die Liste von **Spans** auf **Analysen** um. Wählen Sie 
 
 ## Verfolgen, speichern und teilen
 
-- Klicken Sie über der Liste auf **Pausiert**, um Live-Aktualisierungen einzuschalten. Die Schaltfläche zeigt dann **Live**, und die Liste sucht alle 10 Sekunden nach neuen Spans. Klicken Sie erneut darauf, um zu pausieren.
+- Klicken Sie über der Liste auf **Live**, um Live-Aktualisierungen einzuschalten. Die Liste sucht alle 10 Sekunden nach neuen Spans, pausiert automatisch (und zeigt **Pausiert**), während Sie einen Span prüfen oder nach unten scrollen, und schaltet sich aus, wenn Sie erneut auf die Schaltfläche klicken.
 - **Gespeicherte Ansichten** behält eine Suche, ihre Filter und den Zeitraum unter einem Namen, für alle im Projekt. Gespeicherte Ansichten funktionieren wie im [Protokoll-Explorer](/docs/telemetry/logs-explorer#eine-ansicht-speichern).
 - Die Schaltflächen **Protokolle** und **Metriken** öffnen diese Explorer für dasselbe Zeitfenster, mit so viel von Ihrer Filterung, wie sie nutzen können. Zeigen Sie auf eine Schaltfläche, um zu sehen, was sie nicht übernehmen kann.
 
@@ -117,7 +117,7 @@ Beschränken Sie ihn mit der Auswahlliste neben der Zeitauswahl auf bestimmte Di
 
 ## Langsame und fehlschlagende Vorgänge mit KI finden und beheben
 
-Jede Stunde durchsucht OneUptime die Traces jedes Dienstes aus der letzten Stunde nach Vorgängen, die langsam sind, die fehlschlagen oder deren Traces nicht zeigen, warum, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der ihn behebt. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
+Jede Stunde durchsucht OneUptime die Traces jedes Dienstes aus der letzten Stunde nach Vorgängen, die langsam sind, die fehlschlagen oder deren Traces nicht zeigen, warum, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der ihn behebt, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
 Ein Vorgang sind die Spans eines Dienstes mit demselben Namen, etwa `GET /orders`. OneUptime liest einen Dienst, sobald er in der letzten Stunde mindestens 100 Spans gesendet hat, und legt drei Arten von Befunden an:
 
@@ -131,13 +131,13 @@ OneUptime AI öffnet den Pull Request für einen fehlschlagenden Vorgang nur dan
 
 ### Einschalten
 
-**Traces → KI → Einstellungen** enthält den Schalter **Langsame und fehlschlagende Vorgänge finden und beheben**, der für neue Projekte eingeschaltet ist. Ist **KI aktivieren** aus, werden langsame und fehlschlagende Vorgänge weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
+**Traces → KI → Einstellungen** enthält zwei Schalter: **Langsame und fehlschlagende Vorgänge finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Langsame und fehlschlagende Vorgänge mit Pull Requests beheben**, ausgeschaltet, bis Sie ihn einschalten. Ist **KI aktivieren** aus, werden langsame und fehlschlagende Vorgänge weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
 OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
 ### KI-Regeln
 
-Ohne Regel untersucht OneUptime AI jedes Problem, das es in Ihren Traces findet, sofort und öffnet für jedes, das es beheben kann, einen Pull Request. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
+Ohne Regel untersucht OneUptime AI jedes Problem in Ihren Traces sofort und öffnet für jedes, das es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
 
 | Schritt | Was er entscheidet |
 | --- | --- |
@@ -150,7 +150,7 @@ Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server
 ### Sehen, was es getan hat
 
 - **Traces → KI → Einblicke** listet, was OneUptime gefunden hat, jeden Befund mit seinen Belegen und **In Traces öffnen**, das die betroffenen Spans aus der Stunde, in der er gefunden wurde, im **Betrachter** öffnet. Bei einem fehlschlagenden Vorgang richtet **Monitor erstellen** einen Traces-Monitor auf seine fehlgeschlagenen Spans ein.
-- **Traces → KI → Protokolle** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand und dem, was jede Untersuchung gefunden hat. Ein Pull Request sagt, wie seine Aufgabe in Code jetzt steht: Eine Korrektur, die nach einem Fehlschlag mit Erneut versuchen noch einmal angefragt wurde, gilt nicht mehr als fehlgeschlagen und nennt den Pull Request, den sie geöffnet hat.
+- **Traces → KI → Aktivität** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand und dem, was jede Untersuchung gefunden hat. Ein Pull Request sagt, wie seine Aufgabe in Code jetzt steht: Eine Korrektur, die nach einem Fehlschlag mit Erneut versuchen noch einmal angefragt wurde, gilt nicht mehr als fehlgeschlagen und nennt den Pull Request, den sie geöffnet hat.
 - In Code sagt die Aufgabe, dass OneUptime sie gestartet hat, mit einem Link zu ihrem Befund, und der Pull Request sagt, warum er geöffnet wurde.
 
 ## Was mit Spans beim Eintreffen geschieht

@@ -54,13 +54,13 @@ Dove un percorso qui sotto riporta `{statusPageIdOrDomain}`, puoi inviare l'ID d
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | La pagina in breve: lo stato generale, lo stato di ogni risorsa e se una manutenzione in corso la riguarda, gli incidenti attivi, e la manutenzione in corso e in arrivo. |
 | `/uptime/{statusPageId}` | `POST` | Le percentuali di disponibilità per risorsa e per gruppo, in un intervallo di date. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Gli incidenti che la pagina elenca, con le loro note pubbliche e i cambi di stato. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Un incidente. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Gli episodi di incidenti che la pagina elenca. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Un episodio. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Un incidente. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Gli episodi di incidenti che la pagina elenca. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Un episodio. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Gli eventi di manutenzione che la pagina elenca, con le loro note pubbliche e i cambi di stato. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Un evento di manutenzione. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Un evento di manutenzione. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Gli annunci che la pagina elenca. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Un annuncio. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Un annuncio. |
 
 Gli endpoint seguono le impostazioni della pagina stessa, nella scheda **Cosa mostra la tua pagina di stato** (vedi [Scegliere che cosa compare sulla pagina](/docs/status-pages/index#scegliere-che-cosa-compare-sulla-pagina)):
 
@@ -70,13 +70,15 @@ Gli endpoint seguono le impostazioni della pagina stessa, nella scheda **Cosa mo
 
 **Quali incidenti restituisce una pagina.** L'endpoint degli incidenti restituisce gli incidenti sui monitor della pagina, meno quelli limitati ad altre pagine di stato, e meno ogni incidente non limitato a questa pagina se la pagina mostra solo gli incidenti limitati a lei (vedi [Una pagina di stato per pubblico](/docs/status-pages/one-status-page-per-audience)). Le pagine a cui un incidente è limitato non fanno mai parte della risposta.
 
-**Come una pagina organizza i suoi incidenti.** La panoramica e gli elenchi degli incidenti e degli episodi indicano la modalità della pagina in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, o `None` nella panoramica di una pagina che non mostra né incidenti né episodi. Finché la pagina mostra sia gli incidenti sia gli episodi, ogni episodio in `episodes` e `activeEpisodes` include `incidents`: quelli dei suoi incidenti che la pagina mostra, dal più recente al più vecchio, ciascuno con il suo `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` e `monitors`. Un incidente letto tramite il suo ID include allora `partOfEpisodes`: ogni episodio di cui fa parte, con il suo `_id` e il suo `title`. In modalità raggruppata per episodio, con **Mostra incidenti raggruppati per episodio** attivo, la pagina disegna un episodio come un'unica scheda e lascia i suoi incidenti fuori dalle schede degli incidenti, e un episodio di cui la pagina non mostra alcun incidente resta fuori dagli elenchi; `incidents` e `activeIncidents` contengono comunque ogni incidente che la pagina mostra, quindi chi ignora gli episodi non ne perde nessuno. Ovunque un incidente o un episodio nomini i suoi `monitors`, sono solo quelli della pagina.
+**Come una pagina organizza i suoi incidenti.** La panoramica e gli elenchi degli incidenti e degli episodi indicano la modalità della pagina in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, o `None` nella panoramica di una pagina che non mostra né incidenti né episodi. Finché la pagina mostra sia gli incidenti sia gli episodi, ogni episodio in `episodes` e `activeEpisodes` include `incidents`: quelli dei suoi incidenti che la pagina mostra, dal più recente al più vecchio, ciascuno con il suo `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` e `monitors`. Un incidente letto tramite il suo ID include allora `partOfEpisodes`: ogni episodio di cui fa parte, con il suo `_id` e il suo `title`. In modalità raggruppata per episodio, con **Mostra incidenti raggruppati per episodio** attivo, la pagina disegna un episodio come un'unica scheda e lascia i suoi incidenti fuori dalle schede degli incidenti, e un episodio di cui la pagina non mostra alcun incidente resta fuori dagli elenchi; `incidents` e `activeIncidents` contengono comunque ogni incidente che la pagina mostra, quindi chi ignora gli episodi non ne perde nessuno. Ovunque un incidente o un episodio nomini i suoi `monitors`, sono solo quelli della pagina. Quando **Mostra incidenti correlati negli episodi** è disattivato, `incidents` viene omesso (non vengono inviati i titoli dei singoli incidenti sull'episodio); mentre **Mostra incidenti raggruppati per episodio** è attivo, ogni episodio porta invece `incidentIds` così i lettori possono comunque raggruppare quegli incidenti nella scheda dell'episodio.
 
 ## Leggere la panoramica
 
 La panoramica è una sola richiesta per l'intera pagina. Sono gli stessi dati che disegna la pagina di stato, e hanno al massimo 15 secondi.
 
 I giorni delle barre di disponibilità sono giorni UTC, a meno che non indichiate un fuso orario: aggiungete `?timezone=Asia/Shanghai` a una `GET`, oppure inviate `{"timezone": "Asia/Shanghai"}` come corpo di una `POST`, e `uptimeDailyAggregate` e `monitorGroupUptimeDailyAggregate` vengono divisi nei giorni di quel fuso, come la pagina di stato chiede per ogni visitatore. Un fuso che il server non conosce vale UTC, ed entrambi dicono nel loro `timezone` in quale fuso sono stati divisi.
+
+`monitorStatusTimelines` contiene i cambi di stato dei monitor della pagina nel periodo delle barre di disponibilità, i più recenti per primi, al massimo 10.000: su una pagina i cui monitor oscillano, la maggior parte della risposta. La pagina di stato non ne disegna nulla e chiede la panoramica senza di essi, e potete farlo anche voi: aggiungete `?monitorStatusTimelines=false` a una `GET`, oppure inviate `{"monitorStatusTimelines": false}` come corpo di una `POST`. Le barre e le percentuali di disponibilità vengono lette da `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` e `monitorGroupMergedDowntime`, che il server misura a partire da ogni cambio di stato.
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ Lo stato complessivo è il peggior stato attuale dei monitor e dei gruppi di mon
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Lo stato attuale di ogni gruppo di monitor della pagina, e i monitor che contiene. |
 | `notMonitoredResourceIds` | Gli ID delle risorse che la pagina mostra come **Non monitorato**: un monitor con il monitoraggio disattivato, o un gruppo di monitor i cui monitor lo hanno tutti disattivato. Include anche le risorse di `notMonitoredYetResourceIds`. Non decidono alcuno stato, e un gruppo così non ha voce in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Gli ID delle risorse che la pagina mostra come **Non ancora monitorato**: un monitor che niente ha ancora controllato, ancora nello stato operativo in cui parte ogni monitor, o un gruppo di monitor in cui nessun monitor è stato ancora controllato. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ciò da cui vengono disegnate le barre di disponibilità, e le regole di colore delle barre della pagina. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ciò da cui vengono disegnate le barre di disponibilità, e le regole di colore delle barre della pagina. |
+| `monitorStatusTimelines` | I cambi di stato dei monitor della pagina nel periodo delle barre di disponibilità, i più recenti per primi, al massimo 10.000. Assenti quando chiedete la panoramica senza di essi. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Gli incidenti non risolti che la pagina mostra, le loro note pubbliche e i cambi di stato, e gli stati degli incidenti del progetto. |
 | `timelineIncidents` | Gli incidenti nella finestra delle barre di disponibilità, compresi quelli risolti, per i tooltip delle barre. |
-| `timelineEpisodes` | Su una pagina che mostra gli episodi ma non gli incidenti, ciò che elencano al loro posto i tooltip delle barre di disponibilità e la finestra di dialogo di ogni giorno: ogni episodio dietro un incidente nella finestra delle barre e, di ciascuno dei suoi incidenti che la pagina mostrerebbe singolarmente, solo il `declaredAt` e i `monitors` della pagina. Vuoto su ogni altra pagina. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Lo stesso per gli episodi di incidenti. Ogni episodio include `monitors`, i monitor della pagina interessati dai suoi incidenti mostrati, e, finché la pagina mostra anche gli incidenti, `incidents`. |
+| `timelineEpisodes` | Su una pagina che mostra gli episodi ma non gli incidenti — o una pagina che raggruppa gli incidenti per episodio con **Mostra incidenti correlati negli episodi** disattivato — ciò che i tooltip e le finestre giornaliere delle barre elencano al posto degli incidenti raggruppati: ogni episodio dietro un incidente nella finestra delle barre, con solo `declaredAt` e i `monitors` della pagina di ciascuno dei suoi incidenti che la pagina mostrerebbe da solo. Vuoto su ogni altra pagina. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Lo stesso per gli episodi di incidenti. Ogni episodio porta `monitors`, i monitor della pagina su cui ricadono gli incidenti mostrati, e, finché la pagina mostra anche gli incidenti, `incidents` (oppure `incidentIds` quando è raggruppato con **Mostra incidenti correlati negli episodi** disattivato). |
 | `incidentListMode` | Come la pagina organizza i suoi incidenti ed episodi: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` o `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | Gli eventi di manutenzione in arrivo o in corso, le loro note pubbliche e i cambi di stato. |
 | `timelineScheduledMaintenanceEvents` | Gli eventi di manutenzione nella finestra delle barre di disponibilità già iniziati, in corso o conclusi, per i tooltip delle barre e la finestra di dialogo di ogni giorno: quelli che la pagina mostra e che includono uno dei suoi monitor, ciascuno solo con i monitor della pagina. |
@@ -343,7 +346,7 @@ Il tempo conta come inattività quando il suo stato di monitor è uno degli stat
 
 ## Incidenti, episodi, manutenzione e annunci
 
-Gli endpoint degli elenchi rispondono a `GET` oltre che a `POST`; quelli del singolo elemento e quelli degli episodi rispondono a `POST`.
+Ciascuno di questi endpoint, quelli degli elenchi come quelli del singolo elemento, risponde a `GET` oltre che a `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ Gli endpoint degli elenchi rispondono a `GET` oltre che a `POST`; quelli del sin
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -413,7 +416,7 @@ Un errore risponde con un codice di stato e un corpo JSON che ne spiega il motiv
 
 - **RSS.** Ogni pagina di stato serve `/rss`, un feed dei suoi incidenti ed episodi, annunci ed eventi di manutenzione, ciascuno datato come lo data la pagina, con gli incidenti organizzati come li organizza la pagina. Vedi [Il badge incorporabile e il feed RSS](/docs/status-pages/index#il-badge-incorporabile-e-il-feed-rss).
 - **llms.txt.** Accanto a `/rss`, ogni pagina di stato serve `/llms.txt`, che indirizza gli agenti di IA verso il feed RSS e il JSON della panoramica.
-- **MCP.** Gli agenti di IA possono leggere la pagina tramite il server MCP di OneUptime all'indirizzo `https://oneuptime.com/mcp`, senza chiave API, passando l'ID o il dominio della pagina come `statusPageIdOrDomain`. È attivo per impostazione predefinita; disattivalo con **Abilita server MCP** in **Avanzato → MCP** nel menu laterale della pagina. Vedi [Server MCP](/docs/ai/mcp-server).
+- **MCP.** Gli agenti di IA possono leggere la pagina tramite il server MCP di OneUptime all'indirizzo `https://oneuptime.com/mcp`, senza chiave API, passando l'ID o il dominio della pagina come `statusPageIdOrDomain`. È attivo per impostazione predefinita; disattivalo con **Abilita server MCP** in **Avanzato → Condivisione e report** (nella scheda **MCP**) nel menu laterale della pagina. Vedi [Server MCP](/docs/ai/mcp-server).
 - **L'API REST.** Per creare o modificare pagine di stato, risorse, iscritti e annunci, usa l'[API di OneUptime](/docs/api-reference/api-reference) con una chiave API.
 
 ## Passaggi successivi

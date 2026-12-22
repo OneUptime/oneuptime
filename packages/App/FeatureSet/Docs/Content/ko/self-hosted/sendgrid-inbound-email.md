@@ -101,14 +101,12 @@ Destination URL과 같은 시크릿으로 수신 이메일 변수를 설정하�
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
-INBOUND_EMAIL_PROVIDER=SendGrid
 INBOUND_EMAIL_DOMAIN=inbound.yourdomain.com
 INBOUND_EMAIL_WEBHOOK_SECRET=replace-with-a-strong-random-secret
 ```
 @tab Kubernetes
 ```yaml title="values.yaml"
 inboundEmail:
-  provider: "SendGrid"
   domain: "inbound.yourdomain.com"
   webhookSecret: "replace-with-a-strong-random-secret"
 ```
@@ -133,7 +131,6 @@ inboundEmail:
 
 | 변수 | Helm 값 | 설명 | 필수 | 기본값 |
 | --- | --- | --- | --- | --- |
-| `INBOUND_EMAIL_PROVIDER` | `inboundEmail.provider` | 수신 이메일 공급자. SendGrid만 지원합니다. | 아니요 | `SendGrid` |
 | `INBOUND_EMAIL_DOMAIN` | `inboundEmail.domain` | 수신 이메일용으로 설정한 하위 도메인. 설정하기 전까지 수신 이메일은 꺼져 있습니다. | 예 | 비어 있음 |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | `inboundEmail.webhookSecret` | 웹훅 URL의 마지막 세그먼트 `/incoming-email/sendgrid/YOUR_SECRET`이 일치해야 하는 시크릿. 비어 있거나 자리 표시자인 동안 모든 이메일이 거부됩니다. | 예 | 비어 있음 |
 

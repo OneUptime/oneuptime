@@ -7,6 +7,7 @@ import ComponentMetadata, {
 } from "./../Component";
 import { translationKey } from "../../Translator";
 import { API_CERTIFICATE_ARGUMENTS } from "./ApiCertificates";
+import { RETRY_ARGUMENTS } from "./RetryConfig";
 
 const components: Array<ComponentMetadata> = [
   {
@@ -51,6 +52,7 @@ const components: Array<ComponentMetadata> = [
           'Example: {"header1": "value1", "header2": "value2", ....}',
       },
       ...API_CERTIFICATE_ARGUMENTS,
+      ...RETRY_ARGUMENTS,
     ],
     returnValues: [
       {
@@ -156,6 +158,7 @@ const components: Array<ComponentMetadata> = [
           'Example: {"header1": "value1", "header2": "value2", ....}',
       },
       ...API_CERTIFICATE_ARGUMENTS,
+      ...RETRY_ARGUMENTS,
     ],
     returnValues: [
       {
@@ -261,6 +264,7 @@ const components: Array<ComponentMetadata> = [
           'Example: {"header1": "value1", "header2": "value2", ....}',
       },
       ...API_CERTIFICATE_ARGUMENTS,
+      ...RETRY_ARGUMENTS,
     ],
     returnValues: [
       {
@@ -366,6 +370,7 @@ const components: Array<ComponentMetadata> = [
           'Example: {"header1": "value1", "header2": "value2", ....}',
       },
       ...API_CERTIFICATE_ARGUMENTS,
+      ...RETRY_ARGUMENTS,
     ],
     returnValues: [
       {
@@ -471,6 +476,7 @@ const components: Array<ComponentMetadata> = [
           'Example: {"header1": "value1", "header2": "value2", ....}',
       },
       ...API_CERTIFICATE_ARGUMENTS,
+      ...RETRY_ARGUMENTS,
     ],
     returnValues: [
       {
@@ -585,6 +591,7 @@ const components: Array<ComponentMetadata> = [
           'Example: {"header1": "value1", "header2": "value2", ....}',
       },
       ...API_CERTIFICATE_ARGUMENTS,
+      ...RETRY_ARGUMENTS,
     ],
     returnValues: [
       {

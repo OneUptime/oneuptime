@@ -19,6 +19,13 @@ export interface GlobalConfigVars {
    */
   canSendEmail: boolean;
   /*
+   * True when the server's global Twilio / SMS-and-Call gateway is set up
+   * and able to send, so project notification settings can surface inherited
+   * server defaults. Optional so older test stubs stay compatible; read as
+   * false when omitted.
+   */
+  canSendSmsOrCall?: boolean | undefined;
+  /*
    * Whether a project chooses the voice of its calls through the server's
    * Twilio account (#11065, Types/Call/ProjectCallVoice): only once the
    * server's master admin let projects, and never on OneUptime Cloud. Read
@@ -74,6 +81,7 @@ export default class GlobalConfigUtil {
       disableUserProjectCreation: Boolean(data?.["disableUserProjectCreation"]),
       disablePushNotifications: Boolean(data?.["disablePushNotifications"]),
       canSendEmail: data?.["canSendEmail"] !== false,
+      canSendSmsOrCall: data?.["canSendSmsOrCall"] === true,
       canProjectsChooseCallVoice: data?.["canProjectsChooseCallVoice"] === true,
     };
   }

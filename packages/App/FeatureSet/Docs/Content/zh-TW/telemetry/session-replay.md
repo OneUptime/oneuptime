@@ -39,7 +39,7 @@ flowchart TB
 - 一個 RUM 應用程式。在 **產品 → 資源 → 真實使用者監測** 下建立，或讓你的遙測資料建立它：請參閱 [管理應用程式](/docs/rum/applications) 。
 - 一個 **瀏覽器** 擷取金鑰，來自 **專案設定 → 遙測與 APM → 擷取金鑰** 。Browser 金鑰只在你為它列出的來源上有效：請參閱 [在正式環境中設定允許的來源](#在正式環境中設定允許的來源) 。React Native 應用程式則改用它已隨附的 **行動裝置** 金鑰傳送。
 
-工作階段重播預設為開啟。它的設定位於三個地方：
+工作階段重播在 OneUptime Cloud 上預設為開啟。自行託管的伺服器則要等管理者開啟後才會提供：請參閱 [自行託管說明](#自行託管說明)。它的設定位於三個地方：
 
 | 位置 | 內容 |
 | --- | --- |
@@ -77,7 +77,7 @@ flowchart TB
 開啟你的某個頁面，四處點按幾秒鐘。大約一分鐘內，該工作階段就會出現在應用程式的 **工作階段重播** 頁面上，標示為 **正在錄製** 。如果沒有出現，應用程式的 **健康狀況** 頁面會說明原因：請參閱 [錄製健康狀態](#錄製健康狀態) 。
 :::
 
-`/v1/recorder.js` 處的指令碼是一個小型載入器。它會檢查 Do Not Track，取得你的應用程式的策略，然後才載入 `/latest/recorder.js` 。策略與錄製器都以 `no-store` 提供，因此任何一方的變更都會在下一次頁面載入時生效，不需要等待瀏覽器快取到期。
+`/v1/recorder.js` 處的指令碼是一個小型載入器。它會檢查 Do Not Track，取得你的應用程式的策略，然後才載入策略指定的錄製器建置版本；每個建置版本都有自己的位址，瀏覽器會保留它。當你的頁面沒有指明訪客時（沒有 `data-oneuptime-user-ref` 或 `userRef` ），瀏覽器也會將策略保留最多一分鐘，因此對策略的變更會在兩分鐘內到達新的頁面載入。指明訪客的頁面每次載入都會取得策略，而已經在錄製的頁面會繼續使用它開始時的策略。
 
 ### 指令碼標籤屬性
 
@@ -883,7 +883,7 @@ URL 永遠不會包含參照。它包含 `userKey`（儲存此人所用的假名
 - 把 [滾動時間視窗](/docs/monitor/metrics-monitor#滾動時間視窗) 設為 15 分鐘或更長。資料點每 5 分鐘抵達一個，因此更短的時間範圍可能只包含一個資料點或一個都沒有，而空的時間範圍會解決警示：只要有一次執行延遲，就會讓警示反覆跳動。
 - 把查詢的彙總設為 **最大** ，把條件的彙總設為 **最大值** 。 **總和** 會把讀數加在一起 — 每日數字的各個複本（每個正在錄製的應用程式一個），以及在條件中時間範圍內的每個讀數 — 而 **計數** 統計的是讀數的個數，而不是使用它們的值。
 - 依 `rumApplicationId` 篩選每月那一組以監看一個應用程式，或依它 [分組](/docs/monitor/metrics-monitor#依序列警示group-by) 以便每個應用程式一個警示。每日那一組不需要篩選：一個監控就涵蓋整個專案。
-- 把 **如果沒有資料** （在條件的 **更多欄位** 下）保留為 **Ignore** 。這裡出現缺口是正常的 — 在當天或當月第一次上傳之前，或計數器無法讀取期間，不會寫入任何內容 — 而 **觸發器** 會在每個缺口處發出警示。
+- 把 **如果沒有資料** （在條件的 **更多欄位** 下）保留為 **Ignore** 。這裡出現缺口是正常的 — 在當天或當月第一次上傳之前，或計數器無法讀取期間，不會寫入任何內容 — 而 **觸發器** 會在每個缺口處發出警示。 On a criterion that only brings the monitor back, as each recommendation's Healthy does, set it to **Treat As Zero** instead: an empty window then counts as 0%, so once the day's or the month's count starts again, the monitor is back on its default status when the alert resolves. On **Ignore**, an empty window meets no criterion: the alert resolves, but the monitor keeps the status it took when the alert opened, until the next upload.
 - 依百分比發出警示，而不是依位元組。上限以二進位單位計算 — Health 頁面上的「GB」是 1024³ 位元組 — 而圖表以十進位單位縮放位元組，所以用完預設 1 GB 上限的一天，在圖表上顯示為大約 1.07 GB。
 
 **警示何時開啟與解決。** 超出會在下一次每 5 分鐘一次的執行中寫入，因此警示會在大約 6 分鐘內開啟。在數值重新降到臨界值以下 10 到 15 分鐘後，當最後一個等於或高於臨界值的讀數離開 15 分鐘的時間範圍時，警示解決：每日警示會在 00:10–00:15 UTC 左右自行解決，每月警示在當月 1 日的同一時間解決，或在提高預算後 10 到 15 分鐘解決。在 00:00 UTC 之前最後幾分鐘內用完的每日上限，可能根本不會產生警示：下一次執行還沒來得及寫入，這一天就結束了。
@@ -1151,11 +1151,13 @@ flowchart TB
 
 ## 自行託管說明
 
-- 工作階段重播在部署層級預設為開啟。設定 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` 可以為整個執行個體關閉它 — 此後，已經在客戶頁面上執行的錄製器會停止錄製，而不只是停止上傳。
-- 設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` 以限制磁碟用量。重播是系統中最大的資料表，不設上限的設定可能會把 ClickHouse 推向容量修剪。用完上限後， **健康狀況** 頁面會顯示「Uploads paused for today」。上限由應用程式執行，而 [儲存預算警示](#儲存預算警示) 背後的百分比由背景工作程序根據它自己的那份變數複本計算，所以兩者需要相同的值。使用 Docker Compose 時，請在 `config.env` 中設定它：一個 `app` 容器同時執行這兩者。使用 Helm 時，請在 chart 的通用 `extraEnv` 中設定它，如果你設定了 `app.extraEnv` 或 `worker.extraEnv` ，也要在其中設定，因為設定了自己 `extraEnv` 的元件會取代 chart 的通用清單，而不是附加到其中。用量計數器保存在 Valkey 中，而 Valkey 預設不做持久化，因此重新啟動 Valkey 會把它們歸零：今天的用量以及每個應用程式本月的用量，都會從 0 重新開始。
+- 在自行託管的伺服器上，工作階段重播在你開啟之前都是關閉的，以免在你規劃好容量之前，錄製內容就填滿 ClickHouse 的磁碟。請先規劃磁碟大小和下方的每日上限。然後在 Docker Compose 上，於 `config.env` 中設定 `SESSION_REPLAY_ENABLED_BY_DEFAULT=true` 並執行 `npm start`。在 Kubernetes 上，於 Helm 值中設定 `sessionReplay.enabledByDefault: true` 並執行 `helm upgrade`。將它設回 `false` 即可為整個伺服器關閉它：此後，已經在客戶頁面上執行的錄製器會停止錄製，而不只是停止上傳。
+- 設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` 以限制磁碟用量。重播是系統中最大的資料表，不設上限的設定可能會把 ClickHouse 推向容量修剪。用完上限後， **健康狀況** 頁面會顯示「Uploads paused for today」。上限由應用程式執行，而 [儲存預算警示](#儲存預算警示) 背後的百分比由背景工作程序根據它自己的那份變數複本計算，所以兩者需要相同的值。使用 Docker Compose 時，請在 `config.env` 中設定它：一個 `app` 容器同時執行這兩者。使用 Helm 時，請設定 `sessionReplay.maxBytesPerProjectPerDay`：chart 會為 `app` 和 `worker` Pod 提供相同的值。同名的 `extraEnv` 項目會優先於它，而元件自己的 `extraEnv` 項目又會優先於 chart 層級的同名項目，因此如果你在 `extraEnv` 中設定它，請在 chart 層級設定。用量計數器保存在 Valkey 中，而 Valkey 預設不做持久化，因此重新啟動 Valkey 會把它們歸零：今天的用量以及每個應用程式本月的用量，都會從 0 重新開始。
+- `SESSION_REPLAY_INGEST_ENABLED=false`（在 Helm 上為 `sessionReplay.ingestEnabled: false`）會一次拒絕所有專案的每一段錄製，而不變更任何專案的設定。錄製器會被告知停止，**健康狀況** 頁面會顯示此部署已關閉擷取。
+- 每個工作階段重播設定都列在 `config.example.env` 中並附有說明，也列在 Helm chart 的 `sessionReplay` 值中：請參閱 chart 的 [工作階段重播](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#session-replay) 設定。
 - 錄製儲存在 ClickHouse 中。不需要物件儲存。
 - 反向 Proxy 加入 OneUptime 儀表板的 `Content-Security-Policy` 標頭同樣適用於重播內部，因此它的 `img-src` 、 `style-src` 與 `font-src` 必須允許你錄製的頁面載入圖片、樣式表與字型的網站。請參閱 [重播中的圖片、樣式與字型](#重播中的圖片樣式與字型) 。
-- `SESSION_REPLAY_DEBUG=true` 會讓這個部署提供的每個錄製器把它的決定輸出到瀏覽器主控台。這是唯一一個不需要有人守在出問題的瀏覽器前的診斷開關，所以當客戶在一個你無法開啟主控台的頁面上回報「什麼都沒發生」時，它很有用。它不會變更任何策略 — 不變更取樣、遮罩或同意 — 但它會在每個錄製器執行的每個頁面上記錄日誌，所以請開啟它，收集一次重新載入的日誌，然後關閉。
+- `SESSION_REPLAY_DEBUG=true`（在 Helm 上為 `sessionReplay.debug: true`）會讓這個部署提供的每個錄製器把它的決定輸出到瀏覽器主控台。這是唯一一個不需要有人守在出問題的瀏覽器前的診斷開關，所以當客戶在一個你無法開啟主控台的頁面上回報「什麼都沒發生」時，它很有用。它不會變更任何策略 — 不變更取樣、遮罩或同意 — 但它會在每個錄製器執行的每個頁面上記錄日誌，所以請開啟它，收集一次重新載入的日誌，然後關閉。
 
 ## 後續步驟
 

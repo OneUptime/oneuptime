@@ -110,6 +110,8 @@ Die API beantwortet die Routen der HTTP-API von Loki, mit `GET` oder `POST`, unt
 
 Zeiten sind Nanosekunden seit 1970, Unix-Sekunden oder RFC 3339, und ein Bereich ist die Stunde vor `end`, sofern er nichts anderes sagt. Eine Log-Abfrage antwortet mit `limit` Zeilen, standardmäßig 100, die neuesten zuerst, außer bei `direction=forward`. Antworten sind im Format von Loki, und Fehler sind reiner Text, wie Loki sie schreibt. `/loki/api/v1/status/buildinfo` antwortet wie ein Loki-3-Server.
 
+Antworten auf Metrikabfragen werden einige Sekunden lang aufbewahrt. Eine Metrikabfrage, deren Zeitpunkt jetzt ist oder deren Bereich jetzt endet, wird höchstens alle 15 Sekunden einmal ausgewertet und mit allen geteilt, die sie stellen und dieselben Dienste lesen dürfen; ein Bereich von mehr als einer Stunde wird höchstens alle 30 Sekunden ausgewertet, einer von mehr als einem Tag alle 45 und einer von einer Woche oder mehr alle 60. So teilen sich die Betrachter eines Dashboards eine Antwort, und deren neuester Punkt kann so viele Sekunden alt sein. Eine Metrikabfrage eines früheren Zeitpunkts oder Bereichs antwortet für genau den Zeitpunkt, nach dem sie fragt, und eine Log-Abfrage liest ihre Zeilen jedes Mal. Eine Metrikabfrage, die mit einer aufbewahrten Antwort beantwortet wird, zählt zu den 12.000 Anfragen pro Minute, nicht aber zu den 1.200.
+
 ## Grenzen
 
 Jede Abfrage ist begrenzt, damit ein Dashboard mit vielen Panels OneUptime nicht überlasten kann:
@@ -123,7 +125,8 @@ Jede Abfrage ist begrenzt, damit ein Dashboard mit vielen Panels OneUptime nicht
 | Punkte in einer Reihe einer Bereichsabfrage | 11.000 |
 | Logs, die ein Lesevorgang zurückgibt | 64 MB |
 | Zeit, die ein Lesevorgang dauern darf | 30 Sekunden |
-| Abfragen, die ein Projekt pro Minute senden darf | 1.200 |
+| Anfragen, die ein Projekt pro Minute senden darf | 12.000 |
+| Anfragen pro Minute, die nicht mit einer aufbewahrten Antwort beantwortet werden | 1.200 |
 
 Eine Metrikabfrage, deren Pipeline nur aus Zeilenfiltern besteht, etwa `sum(count_over_time({service_name="checkout"} |= "error" [5m]))`, wird dort gezählt, wo die Logs liegen, und liest daher überhaupt keine Zeilen.
 
@@ -138,7 +141,7 @@ Der Selektor trifft Logs, ohne einen Wert zu nennen, etwa `{service_name=~".*"}`
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Die Dashboards und Clients des Projekts haben in dieser Minute mehr als 1.200 Abfragen an die API gesendet. Die Panels laden in der nächsten Minute wieder; aktualisieren Sie Dashboards seltener, um darunter zu bleiben.
+Die Dashboards und Clients des Projekts haben in dieser Minute mehr als 1.200 Anfragen gesendet, die nicht mit einer aufbewahrten Antwort beantwortet wurden, oder mehr als 12.000 insgesamt. Die Panels laden in der nächsten Minute wieder; aktualisieren Sie Dashboards seltener, um darunter zu bleiben.
 :::
 
 ## Nächste Schritte

@@ -2,8 +2,13 @@ import {
   composedValue,
   createTranslator,
   fillTemplate,
+  formatInline,
+  formatList,
   getPluralCategory,
+  getSentenceLanguage,
   getSentenceParts,
+  getTemplateAround,
+  getTemplatePlaceholders,
   isComposedValue,
   isOneFormOnlyForOne,
   isTranslatableTerm,
@@ -13,13 +18,28 @@ import {
   toLabelTerm,
   toSentenceTerm,
   translatableTerm,
+  translateNamedAction,
   translationKey,
   Translator,
 } from "../../../UI/Utils/TranslateTemplate";
 import {
+  getCodeInSentence,
+  setCodeApartInSentence,
+} from "../../../Types/CodeInSentence";
+import { withMeaningKeyAsItsWord } from "../../../Types/MeaningKeys";
+import {
+  withDurationWordsHeld,
+  withNoBreakSpaces,
+  withPlainSpaces,
+} from "../../../Types/NoBreakSpaces";
+import {
   FIRST_STRONG_ISOLATE,
+  isNumberAlone,
+  isNumberJoinedToASign,
   POP_DIRECTIONAL_ISOLATE,
+  setApartInSentence,
 } from "../../../Types/ReadingDirection";
+import { writeStatusChangeNote } from "../../../Utils/Monitor/StatusChangeNotes";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -1788,5 +1808,137 @@ describe("composedValue", () => {
     withPiecesOnly.translateTemplate(NEEDS, { permissions: value });
 
     expect(languages).toEqual(["de", "en"]);
+  });
+});
+
+describe("defensive handling of missing or malformed translation inputs", () => {
+  test("translatableTerm coerces undefined and null without rendering [object Object]", () => {
+    const missing: ReturnType<typeof translatableTerm> = translatableTerm(
+      undefined as unknown as string,
+    );
+    const fromNull: ReturnType<typeof translatableTerm> = translatableTerm(
+      null as unknown as string,
+    );
+
+    expect(missing).toEqual({ translatableTerm: "", inSentence: false });
+    expect(isTranslatableTerm(missing)).toBe(true);
+    expect(isTranslatableTerm(fromNull)).toBe(true);
+    expect(
+      german.translateTemplate("Create {{itemName}}", { itemName: missing }),
+    ).toBe(" erstellen");
+    expect(
+      english.translateTemplate("Create {{itemName}}", { itemName: missing }),
+    ).toBe("Create ");
+  });
+
+  test("string helpers tolerate undefined and null inputs without throwing", () => {
+    expect(toSentenceTerm(undefined as unknown as string, "en")).toBe("");
+    expect(toLabelTerm(undefined as unknown as string, "en")).toBe("");
+    expect(getTemplatePlaceholders(undefined as unknown as string)).toEqual([]);
+    expect(isOneFormOnlyForOne(undefined as unknown as PluralTemplate)).toBe(
+      false,
+    );
+    expect(fillTemplate(undefined as unknown as string)).toBe("");
+    expect(
+      fillTemplate("Hello {{name}}", null as unknown as Record<string, string>),
+    ).toBe("Hello {{name}}");
+    expect(
+      fillTemplate("Hello {{name}}", {
+        name: undefined as unknown as string,
+      }),
+    ).toBe("Hello ");
+    expect(german.translateTemplate(undefined as unknown as string)).toBe("");
+    expect(
+      german.translatePlural(undefined as unknown as PluralTemplate, 1),
+    ).toBe("");
+    expect(
+      german.translatePlural(
+        {
+          one: undefined as unknown as string,
+          other: undefined as unknown as string,
+        },
+        1,
+      ),
+    ).toBe("");
+    expect(german.formatNumber(undefined as unknown as number)).toBe("");
+    expect(
+      getSentenceLanguage(german, undefined as unknown as PluralTemplate),
+    ).toBe("de");
+    expect(
+      translateNamedAction(german, {
+        template: "Create {{itemName}}",
+        itemName: undefined as unknown as string,
+      }),
+    ).toBe(" erstellen");
+    expect(
+      getSentenceParts({
+        translator: german,
+        template: undefined as unknown as string,
+        slots: ["a"],
+      }),
+    ).toEqual([]);
+    expect(
+      getTemplateAround(german, undefined as unknown as string, "a"),
+    ).toEqual({ before: "", after: "" });
+    expect(formatList(undefined as unknown as Array<string>, german)).toBe("");
+    expect(formatInline(undefined as unknown as Array<string>, german)).toBe(
+      "",
+    );
+  });
+
+  test("composedValue returning undefined does not crash wordless, translated, or RTL templates", () => {
+    const broken: ReturnType<typeof composedValue> = composedValue(
+      (): string => {
+        return undefined as unknown as string;
+      },
+    );
+    const persian: Translator = createTranslator(
+      (key: string): string | undefined => {
+        return key === "Check {{x}}" ? "بررسی {{x}}" : undefined;
+      },
+      "fa",
+    );
+
+    expect(english.translateTemplate("{{x}}", { x: broken })).toBe("");
+    expect(english.translateTemplate("Check {{x}}", { x: broken })).toBe(
+      "Check ",
+    );
+    expect(
+      persian.translateTemplate(
+        "Check {{x}}",
+        { x: broken },
+        { setsValuesApart: true },
+      ),
+    ).toBe("بررسی ");
+    expect(
+      japanese.translateTemplate("{{a}} {{b}}", { a: broken, b: "ok" }),
+    ).toBe(" ok");
+  });
+
+  test("i18n companion utilities tolerate undefined and non-string inputs", () => {
+    expect(withMeaningKeyAsItsWord(undefined as unknown as string)).toBe("");
+    expect(
+      withNoBreakSpaces(
+        undefined as unknown as string,
+        undefined as unknown as string,
+        "fr",
+      ),
+    ).toBe("");
+    expect(withDurationWordsHeld(undefined as unknown as string)).toBe("");
+    expect(withPlainSpaces(undefined as unknown as string)).toBe("");
+    expect(setApartInSentence(undefined as unknown as string, "rtl")).toBe("");
+    expect(isNumberAlone(undefined as unknown as string)).toBe(false);
+    expect(
+      isNumberJoinedToASign(
+        undefined as unknown as string,
+        undefined as unknown as string,
+        undefined as unknown as string,
+      ),
+    ).toBe(false);
+    expect(getCodeInSentence(undefined as unknown as string)).toEqual([]);
+    expect(setCodeApartInSentence(undefined as unknown as string, "ar")).toBe(
+      "",
+    );
+    expect(writeStatusChangeNote(undefined as unknown as string)).toBe("");
   });
 });

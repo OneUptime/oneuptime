@@ -7,8 +7,9 @@
 # back, and OTLP over gRPC to host is refused meanwhile, so it is easy to
 # leave off after the upgrade that brings the fix. The notes say so at every
 # install and upgrade while it is off, and only where it changes anything: a
-# gateway this chart runs that serves host over HTTPS itself (ssl.provision).
-# Without that, the gateway speaks HTTP/1.1 alone and the value does nothing.
+# gateway this chart runs that serves host over HTTPS itself (ssl.provision),
+# or takes OTLP over gRPC on a port of its own (nginx.ports.otlpGrpc, #12977).
+# Without either, the gateway speaks HTTP/1.1 alone and the value does nothing.
 # npm start's checks say the same on Docker Compose (Scripts/Install/Doctor.js).
 suite: the notes while nginx.http2 keeps HTTP/2 off
 release:
@@ -95,22 +96,34 @@ tests:
       - notMatchRegexRaw:
           pattern: 'HTTP/2 is off'
 
-  # Without ssl.provision the gateway serves no HTTPS for host: nothing to turn off.
-  - it: says nothing without ssl.provision, where the value changes nothing
+  # Without ssl.provision the gateway serves no HTTPS for host, and without
+  # nginx.ports.otlpGrpc no OTLP over gRPC: nothing to turn off.
+  - it: says nothing without ssl.provision or the OTLP over gRPC port, where the value changes nothing
     set:
       host: oneuptime.example.com
       ssl.provision: false
+      nginx.ports.otlpGrpc: null
       nginx.http2: false
     asserts:
       - notMatchRegexRaw:
           pattern: 'HTTP/2 is off'
 
-  - it: says nothing on the chart's defaults, which leave ssl.provision off
+  # gRPC needs HTTP/2 on the OTLP over gRPC port too (#12977).
+  - it: says it without ssl.provision while the gateway takes OTLP over gRPC on a port of its own
+    set:
+      host: oneuptime.example.com
+      ssl.provision: false
+      nginx.http2: false
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nHTTP/2 is off for oneuptime\.example\.com \(nginx\.http2: false\), so OTLP over gRPC to it is refused\.\n'
+
+  - it: says it on the chart's defaults too, whose gateway takes OTLP over gRPC on port 4317
     set:
       nginx.http2: false
     asserts:
-      - notMatchRegexRaw:
-          pattern: 'HTTP/2 is off'
+      - matchRegexRaw:
+          pattern: 'HTTP/2 is off for localhost \(nginx\.http2: false\)'
 
   - it: says nothing when the chart runs no gateway of its own
     set:

@@ -8,9 +8,11 @@ import {
   getSloSliTypeChoices,
   getSloWindowTypeChoices,
   isSloAdvancedAtDefaults,
+  pickSloFormFields,
   SLO_ADVANCED_DEFAULTS_SUMMARY,
   SLO_CREATE_FORM_STEPS,
   SLO_CREATE_INITIAL_VALUES,
+  SLO_CREATE_ON_CALL_DUTY_POLICIES_FIELD_KEY,
   SLO_MAX_LATENCY_THRESHOLD_IN_MILLISECONDS,
   SLO_SLI_TYPE_CHOICE_DESCRIPTIONS,
   SLO_SUGGESTED_TARGET_PERCENTAGE,
@@ -21,6 +23,8 @@ import {
   validateTargetPercentage,
   validateWindowDays,
 } from "../../FeatureSet/Dashboard/src/Pages/Slo/SloFormFields";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
@@ -82,6 +86,7 @@ const CREATE_FIELDS: Array<SloField> = getSloFormFields();
 // The first step: what the SLO measures.
 const MEASURES_COLUMNS: Array<string> = [
   "sliType",
+  "monitors",
   "services",
   "latencyThresholdInMilliseconds",
   // Which of the services' requests count (#8444).
@@ -102,7 +107,11 @@ const METRIC_COLUMNS: Array<string> = [
 ];
 
 // The last step's open fields.
-const OPEN_COLUMNS: Array<string> = ["name", "targetPercentage"];
+const OPEN_COLUMNS: Array<string> = [
+  "name",
+  "targetPercentage",
+  SLO_CREATE_ON_CALL_DUTY_POLICIES_FIELD_KEY,
+];
 
 const FOLDED_COLUMNS: Array<string> = [
   "description",
@@ -322,13 +331,13 @@ describe("the SLO create form", () => {
   });
 
   /*
-   * What it measures, and for a request SLO its services, a latency SLO's
-   * threshold and an optional request filter (#8444) - only the answer is
-   * shown for a monitor uptime SLO; a Metric SLO's metric (#8445), its
-   * column unseen and one of its two good parts shown, so four at most;
-   * then the name, the target and the fold.
+   * What it measures, with an optional inline monitors picker for Monitor
+   * Uptime SLOs, and for a request SLO its services, a latency SLO's
+   * threshold and an optional request filter (#8444); a Metric SLO's metric
+   * (#8445), its column unseen and one of its two good parts shown, so four
+   * at most; then the name, target, optional on-call policies and the fold.
    */
-  test("is four rows on what it measures, six on a metric and three on the objective", () => {
+  test("is five rows on what it measures, six on a metric and four on the objective", () => {
     const rowsOn: (stepId: string) => number = (stepId: string): number => {
       return countRows(
         CREATE_FIELDS.filter((field: SloField): boolean => {
@@ -342,9 +351,9 @@ describe("the SLO create form", () => {
         return [step.id, rowsOn(step.id)];
       }),
     ).toEqual([
-      ["measures", 4],
+      ["measures", 5],
       ["metric", 6],
-      ["objective", 3],
+      ["objective", 4],
     ]);
   });
 
@@ -360,7 +369,6 @@ describe("the SLO create form", () => {
   });
 
   test.each([
-    "monitors",
     "monitorLabels",
     "autoAddedMonitors",
     "multiMonitorMode",
@@ -373,6 +381,47 @@ describe("the SLO create form", () => {
       expect(CREATE_FIELDS.map(columnOf)).not.toContain(column);
     },
   );
+
+  test("offers an optional inline Monitors picker only for Monitor Uptime SLOs", () => {
+    const monitors: SloField = fieldFor("monitors");
+    const show: (values: SloValues) => boolean = monitors.showIf!;
+
+    expect(monitors.title).toBe("Monitors");
+    expect(monitors.fieldType).toBe(FormFieldSchemaType.MultiSelectDropdown);
+    expect(monitors.dropdownModal?.type).toBe(Monitor);
+    expect(monitors.required).toBe(false);
+    expect(monitors.stepId).toBe("measures");
+    expect(show(withValues({ sliType: SliType.MonitorUptime }))).toBe(true);
+    expect(show({} as SloValues)).toBe(true);
+
+    for (const sliType of [
+      SliType.RequestSuccess,
+      SliType.RequestLatency,
+      SliType.Metric,
+    ]) {
+      expect(show(withValues({ sliType: sliType }))).toBe(false);
+    }
+  });
+
+  test("offers an optional On-Call Policies picker on the Objective step without leaking it into pickSloFormFields", () => {
+    const onCall: SloField = fieldFor(
+      SLO_CREATE_ON_CALL_DUTY_POLICIES_FIELD_KEY,
+    );
+
+    expect(onCall.title).toBe("On-Call Policies");
+    expect(onCall.fieldType).toBe(FormFieldSchemaType.MultiSelectDropdown);
+    expect(onCall.dropdownModal?.type).toBe(OnCallDutyPolicy);
+    expect(onCall.required).toBe(false);
+    expect(onCall.stepId).toBe("objective");
+    expect(onCall.overrideFieldKey).toBe(
+      SLO_CREATE_ON_CALL_DUTY_POLICIES_FIELD_KEY,
+    );
+
+    // Edit cards pick real columns by name; onCallDutyPolicies is create-only.
+    expect(
+      pickSloFormFields(["name", "targetPercentage"]).map(columnOf),
+    ).toEqual(["name", "targetPercentage"]);
+  });
 
   test("keeps the at-risk threshold beside the window it is measured over", () => {
     // Both fold in the one section; neither is on a page of its own.

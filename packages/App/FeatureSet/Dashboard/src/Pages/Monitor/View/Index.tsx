@@ -56,7 +56,6 @@ import useMonitorUptimeSummary, {
   UseMonitorUptimeSummaryResult,
 } from "../../../Components/Monitor/Overview/useMonitorUptimeSummary";
 import Summary from "../../../Components/Monitor/SummaryView/Summary";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import PageComponentProps from "../../PageComponentProps";
 import MonitorViewOutletContext from "./MonitorViewOutletContext";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -71,6 +70,10 @@ import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import { getMonitorTargetHosts } from "Common/Utils/SecurityCase/SecurityConnectionMatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import CardSections from "Common/UI/Components/Card/CardSections";
+import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
+import { foldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
+import IconProp from "Common/Types/Icon/IconProp";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -84,13 +87,26 @@ import { MonitorUptimeCaveat } from "Common/Utils/Monitor/MonitorUptimeSummaryUt
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   MutableRefObject,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
 } from "react";
 import { useOutletContext } from "react-router-dom";
+
+/*
+ * What Security Events found about the monitor's hosts downloads when the
+ * card draws (#12616): its API reads the setup model, which brings the
+ * detection rule library (115 KB) with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 /*
  * Monitor Overview: "is this monitor healthy, and is it actually checking?"
@@ -386,6 +402,10 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           statusReason={statusReason}
           monitorId={modelId}
           monitorType={monitorType}
+          monitorSteps={monitor.monitorSteps}
+          probes={probes}
+          disabledProbeIds={disabledProbeIds}
+          probeLoadError={probeLoadError}
           presentation={presentation}
           owners={ownersResult.owners}
           isRefreshing={data.isRefreshing}
@@ -603,95 +623,162 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           />
 
           {/*
-           * "Used by" (#6813): the status pages, monitor groups, SLOs,
-           * maintenance, monitors, workflows and dashboards that refer to
-           * this monitor - beside who is told, the other half of what it
-           * is connected to. Read again on Refresh.
+           * Status & Checks: groups recent status changes with the family's
+           * own card (probes, connection, or manual guide) into one card so
+           * the narrow side column stays scannable (4 focused cards total).
            */}
-          <UsedByCard
-            recordKind={UsedByRecordKind.Monitor}
-            recordId={modelId}
-            refreshToken={data.manualRefreshCount}
-            headerLayout="stacked"
-          />
+          <div
+            className="mb-5"
+            data-testid="monitor-overview-status-checks-card"
+          >
+            <FoldedSection
+              title="Status & Checks"
+              icon={IconProp.Signal}
+              description="Recent status changes and how this monitor runs."
+              items={[
+                foldedSectionItem("Recent status changes"),
+                ...(sections.sideCard === "probes"
+                  ? [foldedSectionItem("Probes")]
+                  : sections.sideCard === "connection"
+                    ? [foldedSectionItem("Connection")]
+                    : sections.sideCard === "manual"
+                      ? [foldedSectionItem("Manual monitor")]
+                      : []),
+              ]}
+              defaultCollapsed={false}
+              isElevated={true}
+              isBodyFlush={true}
+            >
+              <CardSections>
+                <MonitorStatusChangesCard
+                  monitorId={modelId}
+                  statusRows={data.statusRows}
+                />
+
+                {/* The family's own card: at most one of these three. */}
+                {sections.sideCard === "probes" ? (
+                  <MonitorProbesCard
+                    monitorId={modelId}
+                    probes={data.probes}
+                    summary={presentationInput.probes}
+                    /*
+                     * Row health comes from the summary. The card only asks
+                     * whether a row's next check is still ahead, which is a
+                     * question about the commit, not about when held results
+                     * were read.
+                     */
+                    now={now}
+                    minimumProbeAgreement={
+                      presentationInput.minimumProbeAgreement
+                    }
+                  />
+                ) : (
+                  <></>
+                )}
+
+                {sections.sideCard === "connection" &&
+                sections.connection !== null ? (
+                  <MonitorConnectionCard
+                    monitorId={modelId}
+                    kind={sections.connection}
+                    monitor={monitor}
+                  />
+                ) : (
+                  <></>
+                )}
+
+                {sections.sideCard === "manual" ? (
+                  <MonitorManualGuideCard monitorId={modelId} />
+                ) : (
+                  <></>
+                )}
+              </CardSections>
+            </FoldedSection>
+          </div>
 
           {/*
-           * What Security Events found about the hosts it checks this
-           * week, for whoever may read it - only for a monitor that checks
-           * a host (a website, an API, a ping, a port, a certificate, a DNS
-           * name or a domain): a heartbeat or a script has nothing to be
-           * named by. Read again on a Refresh, not on every poll. Stacked,
-           * as every card of this one-third column is.
+           * Details & Connections: consolidates monitor metadata, Used by,
+           * Security connections, Linked Resources, and Custom Fields into
+           * one collapsible card so secondary reference cards do not crowd
+           * out triage information.
            */}
-          {getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? (
-            <ResourceSecurityCard
-              kind={SecurityConnectionKind.Monitor}
-              modelId={modelId}
-              refreshToken={data.manualRefreshCount}
-              headerLayout="stacked"
-            />
-          ) : (
-            <></>
-          )}
+          <div
+            className="mb-5"
+            data-testid="monitor-overview-details-connections-card"
+          >
+            <FoldedSection
+              title="Details & Connections"
+              icon={IconProp.Cog}
+              description="Monitor details, references, linked resources, and custom fields."
+              items={[
+                foldedSectionItem("Monitor Details"),
+                foldedSectionItem("Used by"),
+                ...(getMonitorTargetHosts(monitor.monitorSteps).length > 0
+                  ? [foldedSectionItem("Security")]
+                  : []),
+                foldedSectionItem("Linked Resources"),
+                foldedSectionItem("Custom Fields"),
+              ]}
+              defaultCollapsed={true}
+              isElevated={true}
+              isBodyFlush={true}
+            >
+              <CardSections>
+                <MonitorOverviewDetailsCard
+                  monitorId={modelId}
+                  refresher={data.manualRefreshCount % 2 === 1}
+                  onSaveSuccess={onDetailsSaved}
+                  monitorType={monitor?.monitorType}
+                  isMadeForDevice={Boolean(
+                    monitor?.autoProvisionedNetworkDeviceId,
+                  )}
+                />
 
-          <MonitorStatusChangesCard
-            monitorId={modelId}
-            statusRows={data.statusRows}
-          />
+                {/*
+                 * "Used by" (#6813): the status pages, monitor groups, SLOs,
+                 * maintenance, monitors, workflows and dashboards that refer
+                 * to this monitor - beside who is told, the other half of what
+                 * it is connected to. Read again on Refresh.
+                 */}
+                <UsedByCard
+                  recordKind={UsedByRecordKind.Monitor}
+                  recordId={modelId}
+                  refreshToken={data.manualRefreshCount}
+                  headerLayout="stacked"
+                />
 
-          {/* The family's own card: at most one of these three. */}
-          {sections.sideCard === "probes" ? (
-            <MonitorProbesCard
-              monitorId={modelId}
-              probes={data.probes}
-              summary={presentationInput.probes}
-              /*
-               * Row health comes from the summary. The card only asks
-               * whether a row's next check is still ahead, which is a
-               * question about the commit, not about when held results
-               * were read.
-               */
-              now={now}
-              minimumProbeAgreement={presentationInput.minimumProbeAgreement}
-            />
-          ) : (
-            <></>
-          )}
+                {/*
+                 * What Security Events found about the hosts it checks this
+                 * week, for whoever may read it - only for a monitor that
+                 * checks a host (a website, an API, a ping, a port, a
+                 * certificate, a DNS name or a domain). Nothing shows while
+                 * its code downloads, as nothing does while it reads.
+                 */}
+                {getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? (
+                  <Suspense fallback={<></>}>
+                    <ResourceSecurityCard
+                      kind={SecurityConnectionKind.Monitor}
+                      modelId={modelId}
+                      refreshToken={data.manualRefreshCount}
+                      headerLayout="stacked"
+                    />
+                  </Suspense>
+                ) : (
+                  <></>
+                )}
 
-          {sections.sideCard === "connection" &&
-          sections.connection !== null ? (
-            <MonitorConnectionCard
-              monitorId={modelId}
-              kind={sections.connection}
-              monitor={monitor}
-            />
-          ) : (
-            <></>
-          )}
+                <MonitorLinkedResourcesCard monitorId={modelId} />
 
-          {sections.sideCard === "manual" ? (
-            <MonitorManualGuideCard monitorId={modelId} />
-          ) : (
-            <></>
-          )}
-
-          <MonitorOverviewDetailsCard
-            monitorId={modelId}
-            refresher={data.manualRefreshCount % 2 === 1}
-            onSaveSuccess={onDetailsSaved}
-            monitorType={monitor?.monitorType}
-            isMadeForDevice={Boolean(monitor?.autoProvisionedNetworkDeviceId)}
-          />
-
-          <MonitorLinkedResourcesCard monitorId={modelId} />
-
-          <OverviewCustomFields
-            modelId={modelId}
-            modelType={Monitor}
-            customFieldType={MonitorCustomField}
-            resourceName="Monitor"
-            headerLayout="stacked"
-          />
+                <OverviewCustomFields
+                  modelId={modelId}
+                  modelType={Monitor}
+                  customFieldType={MonitorCustomField}
+                  resourceName="Monitor"
+                  headerLayout="stacked"
+                />
+              </CardSections>
+            </FoldedSection>
+          </div>
         </div>
       </div>
     </Fragment>

@@ -2,6 +2,7 @@ import AnalyticsBaseModel from "./AnalyticsBaseModel/AnalyticsBaseModel";
 import Route from "../../Types/API/Route";
 import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
@@ -667,9 +668,17 @@ export default class ProfileSample extends AnalyticsBaseModel {
       partitionKey: "toYYYYMMDD(time)",
       // Shard by profileId so all samples of a profile co-locate on one shard.
       shardingKey: "cityHash64(profileId)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts, as on Profile: retention is set per
+       * service, and one day holds every project's samples (#12219).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      /*
+       * Rows expire one at a time, rounded up to the midnight after their
+       * retentionDate and lined up with their partition's day. See
+       * RetentionTtl.
+       */
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
       defaultSortColumn: "time",
     });
   }

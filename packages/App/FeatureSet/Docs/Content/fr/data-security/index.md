@@ -83,7 +83,7 @@ La **Chronologie** d'un magasin de données indique ce qui lui est arrivé, et q
 | Quoi | Quand |
 | --- | --- |
 | Trouver de nouveaux magasins de données | Toutes les 15 minutes |
-| Lire la configuration d'une connexion cloud | Une fois par jour, et dans l'heure qui suit l'enregistrement par CloudTrail d'une modification de l'accès, du chiffrement, des sauvegardes ou du partage d'un magasin de données AWS |
+| Lire la configuration d'une connexion cloud | Une fois par jour, et dans l'heure qui suit l'enregistrement par CloudTrail d'une modification de l'accès, du chiffrement, des sauvegardes ou du partage d'un magasin de données de l'un de ses comptes AWS, mais au plus tôt 3 heures après la dernière lecture de ce compte. Dans une organisation AWS, cette lecture ne porte que sur les comptes concernés par une telle modification |
 | Échantillonner le contenu d'un magasin de données | Toutes les 24 heures, ou aussi souvent que l'indique **Analyser toutes les (heures)** |
 | Échantillonner la télémétrie de chaque service | Toutes les heures, sur sa dernière heure |
 | Demander à un cluster de recherche que vous exploitez s'il répond sans identifiants | À chacune de ses analyses du contenu |

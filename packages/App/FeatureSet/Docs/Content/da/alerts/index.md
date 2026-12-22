@@ -58,14 +58,14 @@ Udløs en advarsel, når dit team bør kigge, før nogen udenfor opdager noget, 
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Advarsler**     | **Alle advarsler** og **Aktive advarsler**, hvis røde mærke tæller de advarsler, der endnu ikke er løst.                    |
 | **Episoder** | **Alle episoder** og **Aktive episoder**: relaterede advarsler samlet i ét problem at arbejde på. |
-| **AI**            | **Indsigter**, **Protokoller** og **Indstillinger**: hvad OneUptime AI har lært af dine advarsler, alt, hvad den har gjort, og hvad den må gøre. |
-| **Arbejdsområde** | **Slack**, **Microsoft Teams** og **Mattermost**, alt efter hvad projektet har forbundet, eller **Forbind et arbejdsområde**, når det har ingen af dem. |
-| **Regler**        | **Grupperingsregler**, **Vagtregler**, **Hændelsesregler**, **Ejerregler**, **Runbook-regler**, **Privatlivsregler**, **Etiketregler**, **Påmindelsesregler**, **Auditlogs**. |
-| **Indstillinger** | **Advarselsstatus**, **Advarselsalvor**, **Noteskabeloner**, **Brugerdefinerede felter**, **Målinger**, **Medlemskab af episoder**, **Nummerering**, **Dataopbevaring**. |
+| **AI**            | **Indsigter**, **Aktivitet** og **Indstillinger**: hvad OneUptime AI har lært af dine advarsler, alt, hvad den har gjort, og hvad den må gøre. |
+| **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**, alt efter hvad projektet har forbundet, eller **Forbind et arbejdsområde**, når det har ingen af dem. |
+| **Regler** | **Alle regler**, **Grupperingsregler**, **Vagtregler**, **Hændelsesregler**, **Ejerregler**, **Runbook-regler**, **Privatlivsregler**, **Etiketregler**, **Påmindelsesregler**, **Auditlogs**. |
+| **Indstillinger** | **Tilstande og alvorlighed**, **Skabeloner og felter**, **Nummerering**, **Dataopbevaring**. |
 
 **Advarsler** og **Episoder** er åbne; **AI**, **Arbejdsområde**, **Regler**, **Indstillinger** og **Udvikler** er foldet sammen fra start, og en sektion åbner af sig selv, når du er på en af dens sider. Konfigurationen af advarsler ligger her, ikke i **Projektindstillinger**.
 
-Listen viser **Advarselsnummer**, **Titel**, **Tilstand**, **Alvorlighed**, **Berørte ressourcer** (advarslens monitor først), **Oprettet**, **Varighed**, **Etiketter** og **Ejere**. Vælg advarsler for at handle på flere på én gang: **Bekræft**, **Løs**, **Skift tilstand**, **Skift alvorlighed**, **Tildel til mig**, **Tilføj ejer**, **Fjern ejer**, **Tilføj etiketter**, **Fjern etiketter**, **Tilknyt til hændelse**, **Erklær hændelse** eller slet dem.
+Listen viser **Advarselsnummer**, **Titel**, **Tilstand**, **Alvorlighed**, **Berørte ressourcer** (tilknyttet infrastruktur eller tjenester, eller advarslens monitor hvis ingen er tilknyttet), **Oprettet**, **Løst** (hvornår den blev løst; kolonnen er skjult, indtil du slår den til under **Kolonner** i menuen **⋯** på listen), **Varighed**, **Episode**, **Etiketter** og **Ejere**. Vælg advarsler for at handle på flere på én gang: **Bekræft**, **Løs**, **Skift tilstand**, **Skift alvorlighed**, **Tildel til mig**, **Tilføj ejer**, **Fjern ejer**, **Tilføj etiketter**, **Fjern etiketter**, **Tilknyt til hændelse**, **Erklær hændelse** eller slet dem.
 
 Menuen **⋯** for enden af hver advarsels række gør det samme for netop den advarsel: **Bekræft** og **Løs**, så længe advarslen kan tage det skridt, **Skift tilstand**, **Skift alvorlighed**, **Tildel til mig**, indtil du ejer den, og **Tilføj ejer** for at give den videre til en anden.
 
@@ -98,13 +98,15 @@ I det øjeblik en advarsel oprettes, gennemgår OneUptime disse trin i denne ræ
 1. **Den får et nummer og en tilstand.** Advarselsnummeret kommer fra en tæller pr. projekt og vises med dit præfiks (`ALT-42`). Advarslen starter i din oprettelsestilstand, medmindre formularen, API'et, en arbejdsgang eller Spørg AI valgte en anden.
 2. **Privatlivsregler kører først**, så alt efter dem ved, om advarslen er privat.
 3. **Ejere og etiketter tilføjes**: dem, monitorens kriterier eller forespørgslen nævner, derefter dem fra matchende ejer- og etiketregler.
-4. **Feedet og dine chatværktøjer hører om den.** En post **Advarsel oprettet** skrives i **Advarselsfeed** som feedets første post, og de kanaler, dine Slack- og Microsoft Teams-regler nævner, får besked; en regel kan oprette en kanal til advarslen. Reglerne ser de ejere og etiketter, advarslen blev oprettet med, så en regel, der spørger, hvem der ejer en advarsel, eller hvilke etiketter den har, også slår den op. Det, der i mellemtiden er sagt om advarslen, f.eks. de netop tilføjede ejere, følger efter **Advarsel oprettet** i de kanaler.
-5. **Vagtregler tilføjer deres politikker**, derefter starter runbook-regler de runbooks, der matcher.
+4. **Vagtregler tilføjer deres politikker**, derefter starter runbook-regler de runbooks, der matcher.
+5. **Grupperingsregler lægger den i en episode**, når en af dem matcher. Se [Advarselsepisoder og grupperingsregler](/docs/alerts/episodes).
 6. **Vagtpolitikker kører.** Hver politik på advarslen tilkalder sine personer parallelt; at én fejler, stopper ikke de andre. Derefter erklærer den første matchende hændelsesregel en hændelse ud fra advarslen, med det samme eller når dens ventetid er gået.
-7. **Grupperingsregler lægger den i en episode**, når en af dem matcher. Se [Advarselsepisoder og grupperingsregler](/docs/alerts/episodes).
+7. **Feedet og dine chatværktøjer hører om den.** En post **Advarsel oprettet** skrives i **Advarselsfeed** som feedets første post, og de kanaler, dine Slack- og Microsoft Teams-regler nævner, får besked; en regel kan oprette en kanal til advarslen. Reglerne ser de ejere og etiketter, advarslen blev oprettet med, så en regel, der spørger, hvem der ejer en advarsel, eller hvilke etiketter den har, også slår den op. Det, der i mellemtiden er sagt om advarslen, f.eks. de netop tilføjede ejere og hvem der blev tilkaldt, følger efter **Advarsel oprettet** i de kanaler. Tilkaldet venter aldrig på Slack eller Microsoft Teams: når de er langsomme, er det kun disse beskeder, der kommer for sent, og en kanal oprettet til advarslen tilføjer de personer, der allerede er tilkaldt, når dens regel tilføjer folk på vagt.
 8. **Påmindelser planlægges**, når en påmindelsesregel matcher, og **OneUptime AI** undersøger advarslen, når **Undersøg nye advarsler** er slået til under **Advarsler → AI → Indstillinger**, og retter den, når **Ret nye advarsler automatisk** er slået til. Se [AI SRE](/docs/ai/ai-sre).
 
 Et baggrundsjob giver advarslens ejere besked omkring et minut efter, at den er oprettet, alle de ejere, den har til den tid, og arbejdsgangsudløseren **Ved oprettelse: Advarsel** starter enhver arbejdsgang, der bygger på den.
+
+Reglerne, tilkaldene og grupperingen kører med det samme på den server, der modtog oprettelsen. Feedposten og chatbeskederne, påmindelser og OneUptime AI kører i et baggrundsjob, og hver worker kører et fast antal af disse jobs ad gangen (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard). I en storm af advarsler venter de på deres tur i køen, og et projekt med færre nye advarsler kommer først. En advarsel, der er løst, før dens job kører, får ingen egen kanal; dens besked **Advarsel oprettet** går stadig til de kanaler, dine regler nævner. Stopper serveren, før tilkaldene er færdige, overtager jobbet cirka et minut senere. Det kører hvert trin, der ikke blev færdigt, og intet kører to gange: en politik, der allerede har tilkaldt, tilkalder ikke igen.
 
 For at gøre personer og teams til advarslens ejere, når den oprettes, så denne besked når dem og ikke Projektejere, giver du dem med ved oprettelsen: over API'et sender du deres id'er i `miscDataProps` som `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }` med `POST /api/alert`; i en arbejdsgang vælger du dem under **Ejer-brugere** og **Ejer-teams** i **Opret Advarsel (én post)**; over MCP giver du `ownerUsers` og `ownerTeams` til `create_alert`. En anmodning, hvis afsender ikke må tilføje de ejere, afvises, før noget gemmes. Ejere, som en separat anmodning tilføjer efter oprettelsen, hører kun om den, hvis de er tilføjet inden for det minut.
 
@@ -137,7 +139,7 @@ Mens du arbejder med den, skriver du det, du lærer, ned som **Private noter**, 
 | **Oversigt** | **Oversigt** og **Tilstandstidslinje** |
 | **Undersøgelse** | **Beskrivelse**, **Grundårsag**, **Afhjælpning**, **Runbooks**, **Tilknyttede hændelser**, **Private noter** |
 | **Team** | **Vagtudførelser** og **Ejere**: hvem der blev tilkaldt for advarslen, og hvem der ejer den |
-| **Notifikationer**      | **Notifikationslogs** og **AI-logs**: hver besked, der er sendt om advarslen, og alt, hvad AI gjorde for den |
+| **Notifikationer**      | **Notifikationslogs** og **AI-aktivitet**: hver besked, der er sendt om advarslen, og alt, hvad AI gjorde for den |
 | **Udvikler**         | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: advarslen styret fra kode                            |
 | **Avanceret** | **Brugerdefinerede felter**, **Indstillinger**, **Auditlogs**, **Slet advarsel** |
 

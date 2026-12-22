@@ -119,6 +119,23 @@ export async function rawSql(): Promise<void> {
   await WidgetService.executeQuery('INSERT INTO "Widget" ("name") VALUES ($1)');
   await WidgetService.executeQuery('DELETE FROM "Widget" WHERE "_id" = $1');
 }
+
+export async function manyRows(first: string, second: string): Promise<void> {
+  await WidgetService.updateManyByIdWithoutHooks({
+    rows: [
+      { id: first, data: { name: "x" } },
+      { id: second, data: { color: "red", ...(first ? { description: "y" } : {}) } },
+    ],
+  });
+}
+
+export async function manyRowsMapped(ids: Array<string>): Promise<void> {
+  await WidgetService.updateManyByIdWithoutHooks({
+    rows: ids.map((id: string) => {
+      return { id, data: { name: id } };
+    }),
+  });
+}
 `,
 };
 
@@ -137,6 +154,7 @@ beforeAll(() => {
     writeMethods: new Set<string>([
       "updateColumnsByIdWithoutHooks",
       "compareAndSetColumnsByIdWithoutHooks",
+      "updateManyByIdWithoutHooks",
     ]),
   }).scan([path.join(root, "Common", "Server")]);
 });
@@ -174,6 +192,19 @@ describe("the scan finds", () => {
 
   test("no columns when the code does not say them", () => {
     expect(only("unknownColumns").columns).toBeNull();
+  });
+
+  test("the columns of a write of many rows: every row's, when its rows are written out (#12296)", () => {
+    const write: HookFreeWrite = only("manyRows");
+
+    expect(write.form).toBe(HookFreeWriteForm.WithoutHooks);
+    expect(write.action).toBe(HookFreeWriteAction.Update);
+    expect(write.modelFile).toBe("Widget");
+    expect(write.columns).toEqual(["color", "description", "name"]);
+  });
+
+  test("no columns for rows built any other way", () => {
+    expect(only("manyRowsMapped").columns).toBeNull();
   });
 
   test("a service's own write, through this", () => {

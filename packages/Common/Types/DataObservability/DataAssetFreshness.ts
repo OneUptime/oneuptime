@@ -73,6 +73,19 @@ export function getDataAssetLateAt(data: {
   return new Date(changedAt + allowedSeconds * 1000);
 }
 
+/*
+ * THE TABLES LATE AT A MOMENT ARE THE ONES WHOSE lateAt IS AT OR BEFORE THIS.
+ *
+ * A table is late once it is a whole second past its lateAt
+ * (getDataAssetFreshness says how late in whole seconds, and a table 0
+ * seconds late is fresh), so a read of the late tables by their lateAt
+ * (DataAsset.lateAt) asks for those at or before one second ago, and finds
+ * exactly the tables the rule calls late.
+ */
+export function getDataAssetLateBefore(now: Date): Date {
+  return new Date(now.getTime() - 1000);
+}
+
 export function getDataAssetFreshness(data: {
   kind: DataAssetKind | undefined | null;
   lastChangedAt: Date | undefined | null;

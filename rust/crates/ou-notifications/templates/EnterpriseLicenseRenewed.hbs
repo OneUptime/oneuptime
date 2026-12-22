@@ -1,0 +1,39 @@
+{{> Start this}}
+
+{{> Logo this}}
+
+{{!--
+  An Enterprise license whose expiry moved later (#13779), to its contacts
+  - each with a link of their own to the license page - and to the master
+  admins of its installations, who are told what to do on theirs without a
+  link (licensePageUrl unset).
+--}}
+
+{{> EmailTitle title="Your OneUptime Enterprise license is renewed" }}
+
+{{> InfoBlock plainInfo=(concat "Your OneUptime Enterprise license for " companyName " now runs until " expiresAt ". Thank you for renewing.")}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Company:" plainText=companyName }}
+{{> DetailBoxField title="License key:" plainText=licenseKey }}
+{{> DetailBoxField title="Users:" plainText=userLimit }}
+{{> DetailBoxField title="Valid until:" plainText=expiresAt }}
+{{> DetailBoxEnd this }}
+
+{{> InfoBlock plainInfo="Installations activated online with the license key pick up the new expiry by themselves within a day. To pick it up now, click Refresh license on Admin Dashboard > Settings > License."}}
+
+{{> InfoBlock plainInfo="Installations activated offline with a license token need a new token: the token holds the expiry date. Get one for each installation on your license page, and activate it before the current one expires."}}
+
+{{#if licensePageUrl}}
+{{> ButtonBlock buttonUrl=licensePageUrl buttonText="View Your License"}}
+
+{{> InfoBlock plainInfo=(concat "This link is yours alone and works for " linkValidDays " days. Whoever has it can see your license key, so please do not forward it.")}}
+{{else}}
+{{> InfoBlock plainInfo="Your license page is open to the license's contacts at your company, who were sent a link to it."}}
+{{/if}}
+
+{{> InfoBlock plainInfo=recipientReason}}
+
+{{> Footer this }}
+
+{{> End this}}

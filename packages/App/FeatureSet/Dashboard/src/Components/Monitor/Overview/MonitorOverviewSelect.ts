@@ -94,11 +94,14 @@ export const MONITOR_OVERVIEW_PROBE_FULL_SELECT: Select<MonitorProbe> = {
 };
 
 /*
- * The newest few timeline rows: enough for "Recent status changes", for how
- * long the current status has held and for drift detection. The 90-day
- * history comes from the uptime-summary aggregate, never from these rows.
+ * The newest timeline rows: enough for "Recent status changes" (the card draws
+ * the latest 5), for how long the current status has held, for drift detection,
+ * and for live flapping detection over the last 30 minutes (issue #13248). The
+ * 90-day history comes from the uptime-summary aggregate, never from these rows.
+ * 20 rows hold 19 changes at most: when they all fall inside the 30 minutes, the
+ * flapping notice says "19 or more" (detectMonitorFlapping's rowLimit, #13529).
  */
-export const MONITOR_OVERVIEW_STATUS_ROW_LIMIT: number = 5;
+export const MONITOR_OVERVIEW_STATUS_ROW_LIMIT: number = 20;
 
 export const MONITOR_OVERVIEW_STATUS_ROW_SELECT: Select<MonitorStatusTimeline> =
   {

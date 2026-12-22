@@ -37,7 +37,7 @@
 
 | カテゴリ | テンプレート |
 | --- | --- |
-| 監視と APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 監視と APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | インシデント対応 | Incident Dashboard, Alert Dashboard |
 | インフラストラクチャ | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ### 表示する内容を設定する
 
-設定ダイアログでは、設定の上にウィジェットの **ライブプレビュー** が表示され、変更のたびにプレビューが追従します。ウィジェットが読み取る内容（メトリクスのクエリ、フィルター、テキスト）と見た目を選び、**完了** をクリックします。
+設定ダイアログでは、設定の上にウィジェットの **ライブプレビュー** が表示され、変更のたびにプレビューが追従します。ウィジェットが読み取る内容（メトリクスのクエリ、フィルター、テキスト）と見た目を選び、**適用** をクリックして変更を保持するか、**キャンセル** をクリックしてそのウィジェットの編集を破棄します。
 
 ### 配置する
 
@@ -108,7 +108,7 @@ flowchart TB
 
 インシデント、アラート、モニター、リソースの一覧は、時間範囲にかかわらず現在の状態を表示します。
 
-時間範囲の隣にある自動更新メニューは、5 秒、10 秒、30 秒、1 分、5 分、15 分ごとにすべてのウィジェットを読み直し、次の更新までのカウントダウンを表示します。調査中は表示が動かないよう、オフにしておいてください。ダッシュボードはデフォルトの自動更新で開きます。編集する人が別の間隔を設定しない限り、オフです。
+時間範囲の隣にある自動更新メニューは、5 秒、10 秒、30 秒、1 分、5 分、15 分ごとにすべてのウィジェットを読み直し、次の更新までのカウントダウンを表示します。スクロールして見えなくなったウィジェットは、そこまでスクロールして戻ったときに読み直されます。次の更新の時点で前回の更新の読み込みがすべて戻っていない場合（サーバーが遅いときなど）、ダッシュボードはすべてを二重に要求せず、その更新をスキップします。調査中は表示が動かないよう、オフにしておいてください。ダッシュボードはデフォルトの自動更新で開きます。編集する人が別の間隔を設定しない限り、オフです。
 
 時間範囲ピッカー、変数、自動更新は、ダッシュボードにウィジェットが 1 つでもあれば表示されます。
 

@@ -1,0 +1,511 @@
+//! Wave 5: `StatusPageAPI`, `StatusPageSubscriberAPI`, `StatusPageAnnouncementAPI`,
+//! Status Page RSS & `/llms.txt`, `ScheduledMaintenanceAPI` (forward-only stages &
+//! batched monitor pause/release), `FormAPI` (share-key & custom-domain public routes,
+//! foreign-page origin guard, JSON body enforcement, separate read/submit rate limits),
+//! and `FormFollowUpRecordAPI`.
+
+mod embedded_and_maintenance;
+mod form_submit_and_follow_up;
+mod status_pages;
+mod status_pages_items;
+
+pub use embedded_and_maintenance::*;
+use form_submit_and_follow_up::*;
+pub use status_pages::*;
+pub use status_pages_items::*;
+
+use crate::custom_domain_readiness;
+use crate::state::{PlatformDomainState, StatusPageContent, StatusPageRecord};
+use crate::status_page_content;
+use crate::status_page_reach;
+use crate::status_page_subscribers;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::Router;
+use serde_json::Value;
+use std::sync::Arc;
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+/// A project attachment that is not there, or not the reader's (Node's words).
+pub(super) const ATTACHMENT_NOT_FOUND: &str = "Attachment not found";
+
+/// Exact static HTML returned by legacy `GET /status-page-subscriber/unsubscribe/:id`
+/// when the subscriber ID is invalid or unknown (never echoes request input).
+pub const OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"robots\" content=\"noindex\" /><meta name=\"referrer\" content=\"no-referrer\" /><title>Unsubscribe link out of date</title></head><body><p>This unsubscribe link is out of date. To unsubscribe, use the unsubscribe link at the bottom of a recent message from the status page.</p></body></html>";
+
+/// Header required on public form GET reads (`FormPublic.ts`).
+pub const FORM_PAGE_HEADER: &str = "x-oneuptime-form";
+/// Required value for `FORM_PAGE_HEADER`.
+pub const FORM_PAGE_HEADER_VALUE: &str = "1";
+
+// ============================================================================
+// Pure Engines: Scheduled Maintenance State Machine & RSS / llms.txt Rendering
+// ============================================================================
+
+/// Escapes XML special characters for RSS 2.0 feeds and SVG badges.
+pub fn escape_xml(input: &str) -> String {
+    ou_config::escape::escape_xml(input)
+}
+
+/// Renders an RSS 2.0 XML document for a public Status Page reached at `link`.
+pub fn render_status_page_rss(
+    page: &StatusPageRecord,
+    content: &StatusPageContent,
+    link: &str,
+) -> String {
+    let mut xml = String::new();
+    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    xml.push_str("<rss version=\"2.0\">\n<channel>\n");
+    xml.push_str(&format!("<title>{}</title>\n", escape_xml(&page.name)));
+    xml.push_str(&format!("<link>{}</link>\n", escape_xml(link)));
+    xml.push_str(&format!(
+        "<description>{}</description>\n",
+        escape_xml(&page.description)
+    ));
+
+    for inc in &content.incidents {
+        let title = inc
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Incident");
+        let desc = inc.get("description").and_then(Value::as_str).unwrap_or("");
+        let id = inc.get("id").and_then(Value::as_str).unwrap_or("incident");
+        xml.push_str(&format!(
+            "<item><title>{}</title><description>{}</description><guid>incident-{}</guid></item>\n",
+            escape_xml(title),
+            escape_xml(desc),
+            escape_xml(id)
+        ));
+    }
+
+    for ann in &content.announcements {
+        let title = ann
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Announcement");
+        let desc = ann.get("description").and_then(Value::as_str).unwrap_or("");
+        let id = ann
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("announcement");
+        xml.push_str(&format!(
+            "<item><title>{}</title><description>{}</description><guid>announcement-{}</guid></item>\n",
+            escape_xml(title),
+            escape_xml(desc),
+            escape_xml(id)
+        ));
+    }
+
+    xml.push_str("</channel>\n</rss>\n");
+    xml
+}
+
+/// What a status page's `/llms.txt` says, as StatusPage's LlmsTxt.ts writes
+/// it: the page's title, what a status page is, and where its RSS feed and
+/// its overview JSON are.
+pub fn render_status_page_llms_txt(
+    title: &str,
+    rss_feed_url: &str,
+    overview_api_url: &str,
+) -> String {
+    format!(
+        "# {title} Status\n\n> This is a service status page powered by OneUptime. It shows real-time status, incidents, announcements, and maintenance events.\n\n- [RSS Feed]({rss_feed_url}): RSS feed of incidents, announcements, and maintenance events.\n- [Status Overview JSON]({overview_api_url}): Machine-readable JSON overview of the current status, resources, active incidents, announcements, and maintenance events (HTTP GET).\n"
+    )
+}
+
+/// `{protocol}://{host}` of a request as Express's `req.protocol` and
+/// `req.get("host")` read it behind OneUptime's own proxies: the first
+/// X-Forwarded-Proto, else http, and the Host header as sent.
+pub fn request_origin(headers: &HeaderMap) -> String {
+    let protocol = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|protocol| !protocol.is_empty())
+        .unwrap_or("http");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    format!("{protocol}://{host}")
+}
+
+/// A status page's `/llms.txt` answer, as LlmsTxt.ts sends it: under the
+/// page's own host, or - on its `/status-page/{id}` preview path - under that
+/// path; its overview JSON always under the host's `/status-page-api`.
+pub fn status_page_llms_txt_response(
+    page: &StatusPageRecord,
+    headers: &HeaderMap,
+    is_preview: bool,
+) -> Response {
+    let origin = request_origin(headers);
+    let base_url = if is_preview {
+        format!("{origin}/status-page/{}", page.id)
+    } else {
+        origin.clone()
+    };
+    llms_txt_ok_response(
+        render_status_page_llms_txt(
+            &page.name,
+            &format!("{base_url}/rss"),
+            &format!("{origin}/status-page-api/overview/{}", page.id),
+        ),
+        page.is_search_engine_indexing_enabled,
+    )
+}
+
+/// LlmsTxt.ts's answer for a status page it cannot serve: 404, not to be
+/// indexed, "Status page not found" (sent by Express as HTML).
+pub fn status_page_llms_not_found_response() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            ),
+            (
+                header::HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex"),
+            ),
+        ],
+        "Status page not found",
+    )
+        .into_response()
+}
+
+// ============================================================================
+// Router Mounting
+// ============================================================================
+
+/// Builds all `/api` routes for Status Pages, Scheduled Maintenance, and Forms.
+pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
+    status_page_api_routes().merge(maintenance_and_form_api_routes())
+}
+
+fn status_page_api_routes() -> Router<Arc<PlatformDomainState>> {
+    Router::new()
+        // -- StatusPage Assets / SEO / Badges / Attachments --
+        .route("/status-page/seo/{statusPageIdOrDomain}", get(status_page_seo))
+        .route(
+            "/status-page/favicon/{statusPageIdOrDomain}",
+            get(status_page_favicon),
+        )
+        .route(
+            "/status-page/logo/{statusPageIdOrDomain}",
+            get(status_page_logo),
+        )
+        .route(
+            "/status-page/dark-theme-logo/{statusPageIdOrDomain}",
+            get(status_page_dark_logo),
+        )
+        .route(
+            "/status-page/cover-image/{statusPageIdOrDomain}",
+            get(status_page_cover_image),
+        )
+        .route("/status-page/badge/{statusPageId}", get(status_page_badge))
+        .route(
+            "/status-page/incident-public-note/attachment/{statusPageId}/{incidentId}/{noteId}/{fileId}",
+            get(status_page_content::incident_public_note_attachment),
+        )
+        .route(
+            "/status-page/incident-episode-public-note/attachment/{statusPageId}/{episodeId}/{noteId}/{fileId}",
+            get(status_page_content::incident_episode_public_note_attachment),
+        )
+        .route(
+            "/status-page/incident/postmortem/attachment/{statusPageId}/{incidentId}/{fileId}",
+            get(status_page_content::incident_postmortem_attachment),
+        )
+        .route(
+            "/status-page/scheduled-maintenance-public-note/attachment/{statusPageId}/{scheduledMaintenanceId}/{noteId}/{fileId}",
+            get(status_page_maintenance_note_attachment),
+        )
+        .route(
+            "/status-page/status-page-announcement/attachment/{statusPageId}/{announcementId}/{fileId}",
+            get(status_page_announcement_attachment),
+        )
+        // -- StatusPage Public / Private Data (GET & POST) --
+        .route(
+            "/status-page/overview/{statusPageIdOrDomain}",
+            get(status_page_overview).post(status_page_overview),
+        )
+        .route(
+            "/status-page/summary/{statusPageIdOrDomain}",
+            get(status_page_summary).post(status_page_summary),
+        )
+        .route(
+            "/status-page/incidents/{statusPageIdOrDomain}",
+            get(status_page_incidents).post(status_page_incidents),
+        )
+        .route(
+            "/status-page/incidents/{statusPageIdOrDomain}/{incidentId}",
+            get(status_page_incident_item).post(status_page_incident_item),
+        )
+        .route(
+            "/status-page/episodes/{statusPageIdOrDomain}",
+            get(status_page_episodes).post(status_page_episodes),
+        )
+        .route(
+            "/status-page/episodes/{statusPageIdOrDomain}/{episodeId}",
+            get(status_page_episode_item).post(status_page_episode_item),
+        )
+        .route(
+            "/status-page/scheduled-maintenance-events/{statusPageIdOrDomain}",
+            get(status_page_maintenances).post(status_page_maintenances),
+        )
+        .route(
+            "/status-page/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}",
+            get(status_page_maintenance_item).post(status_page_maintenance_item),
+        )
+        .route(
+            "/status-page/announcements/{statusPageIdOrDomain}",
+            get(status_page_content::announcements).post(status_page_content::announcements),
+        )
+        .route(
+            "/status-page/announcements/{statusPageIdOrDomain}/{announcementId}",
+            get(status_page_content::announcement).post(status_page_content::announcement),
+        )
+        .route(
+            "/status-page/resources/{statusPageId}",
+            post(status_page_resources),
+        )
+        .route(
+            "/status-page/resources/{statusPageId}/{subscriberId}/{token}",
+            post(status_page_subscriber_resources),
+        )
+        .route(
+            "/status-page/uptime/{statusPageId}",
+            post(status_page_uptime),
+        )
+        // -- StatusPage Auth & Domains --
+        .route("/status-page/domain", post(status_page_domain_lookup))
+        .route(
+            "/status-page/master-page/{statusPageId}",
+            get(status_page_master_page).post(status_page_master_page),
+        )
+        .route(
+            "/status-page/master-password/{statusPageId}",
+            post(status_page_master_password),
+        )
+        .route("/status-page/sso/{statusPageId}", post(status_page_sso))
+        .route("/status-page/oidc/{statusPageId}", post(status_page_oidc))
+        .route(
+            "/status-page/cname-verification/{token}",
+            get(status_page_cname_verification),
+        )
+        .route(
+            "/status-page/custom-domain-readiness/{proof}",
+            get(custom_domain_readiness::readiness_get)
+                .post(custom_domain_readiness::readiness_post),
+        )
+        .route(
+            "/status-page/.well-known/acme-challenge/{token}",
+            get(status_page_acme_challenge),
+        )
+        .route(
+            "/status-page/listing-monitors",
+            post(crate::status_page_listing_monitors::post_status_pages_listing_monitors),
+        )
+        .route(
+            "/status-page/test-email-report",
+            post(crate::status_page_test_report::post_status_page_test_email_report),
+        )
+        // -- StatusPage Subscribers --
+        .route(
+            "/status-page/subscribe/{statusPageId}",
+            post(status_page_subscribers::subscribe),
+        )
+        .route(
+            "/status-page/manage-subscription/{statusPageId}",
+            post(status_page_subscribers::manage_subscription),
+        )
+        .route(
+            "/status-page/confirm-subscription/{statusPageSubscriberId}",
+            get(status_page_subscribers::confirm_subscription),
+        )
+        .route(
+            "/status-page/unsubscribe/{statusPageId}/{subscriberId}/{token}",
+            get(status_page_subscribers::get_unsubscribe_link_details)
+                .post(status_page_subscribers::unsubscribe_with_link),
+        )
+        .route(
+            "/status-page/update-subscription/{statusPageId}/{subscriberId}/{token}",
+            put(status_page_subscribers::update_subscription),
+        )
+        .route(
+            "/status-page/get-subscription/{statusPageId}/{subscriberId}/{token}",
+            post(status_page_subscribers::get_subscription),
+        )
+        // -- Legacy StatusPageSubscriberAPI (non-mutating redirect without exposing token) --
+        .route(
+            "/status-page-subscriber/unsubscribe/{id}",
+            get(legacy_status_page_unsubscribe),
+        )
+        // -- StatusPageAnnouncementAPI --
+        .route(
+            "/status-page-announcement/attachment/{projectId}/{announcementId}/{fileId}",
+            get(announcement_attachment),
+        )
+        .route(
+            "/status-page-announcement/reach",
+            post(status_page_reach::announcement),
+        )
+        // -- Embedded Forms on Status Page --
+        .route(
+            "/status-page/forms/{statusPageId}",
+            get(status_page_list_forms),
+        )
+        .route(
+            "/status-page/forms/{statusPageId}/{formId}",
+            get(status_page_get_form),
+        )
+        .route(
+            "/status-page/forms/{statusPageId}/{formId}/submit",
+            post(status_page_submit_form),
+        )
+        .route(
+            "/status-page/forms/{statusPageId}/{formId}/follow-up",
+            post(status_page_form_follow_up),
+        )
+        .route(
+            "/status-page/forms/{statusPageId}/{formId}/follow-up/reply",
+            post(status_page_form_follow_up_reply),
+        )
+        .route(
+            "/status-page/forms/{statusPageId}/{formId}/follow-up/people",
+            post(status_page_form_follow_up_people),
+        )
+        .route(
+            "/status-page/forms/{statusPageId}/{formId}/follow-up/stop",
+            post(status_page_form_follow_up_stop),
+        )
+}
+
+fn maintenance_and_form_api_routes() -> Router<Arc<PlatformDomainState>> {
+    Router::new()
+        // -- ScheduledMaintenanceAPI & Companions --
+        // (`/scheduled-maintenance/generate-note-from-ai/:id`, which drafts a note with
+        // OneUptime AI, is served by `ou-domain-incidents` with the other "Generate with AI"
+        // routes.)
+        .route(
+            "/scheduled-maintenance/public-note-reach",
+            post(status_page_reach::maintenance_public_note),
+        )
+        .route(
+            "/scheduled-maintenance/reach",
+            post(status_page_reach::maintenance_event),
+        )
+        .route(
+            "/scheduled-maintenance-template/reach",
+            post(status_page_reach::maintenance_template),
+        )
+        .route(
+            "/scheduled-maintenance-external-calendar/{id}/read-now",
+            post(crate::external_calendar_read_now::post_external_calendar_read_now),
+        )
+        .route(
+            "/scheduled-maintenance-public-note/attachment/{projectId}/{noteId}/{fileId}",
+            get(maintenance_public_note_attachment),
+        )
+        .route(
+            "/scheduled-maintenance-internal-note/attachment/{projectId}/{noteId}/{fileId}",
+            get(maintenance_internal_note_attachment),
+        )
+        // -- FormAPI (Share-Key Public Routes) --
+        .route(
+            "/form/public/{shareKey}/sign-in-state",
+            get(form_public_sign_in_state),
+        )
+        .route("/form/public/{shareKey}", get(form_public_get))
+        .route("/form/public/{shareKey}/submit", post(form_public_submit))
+        .route(
+            "/form/public/{shareKey}/follow-up",
+            post(form_public_follow_up),
+        )
+        .route(
+            "/form/public/{shareKey}/follow-up/reply",
+            post(form_public_follow_up_reply),
+        )
+        .route(
+            "/form/public/{shareKey}/follow-up/people",
+            post(form_public_follow_up_people),
+        )
+        .route(
+            "/form/public/{shareKey}/follow-up/stop",
+            post(form_public_follow_up_stop),
+        )
+        .route(
+            "/form/public/{shareKey}/follow-up/mine",
+            get(form_public_follow_up_mine),
+        )
+        // -- FormAPI (Custom-Domain Public Routes) --
+        .route(
+            "/form/custom-domain/sign-in-state",
+            get(form_custom_domain_sign_in_state),
+        )
+        .route("/form/custom-domain", get(form_custom_domain_get))
+        .route(
+            "/form/custom-domain/submit",
+            post(form_custom_domain_submit),
+        )
+        .route(
+            "/form/custom-domain/follow-up",
+            post(form_custom_domain_follow_up),
+        )
+        .route(
+            "/form/custom-domain/follow-up/reply",
+            post(form_custom_domain_follow_up_reply),
+        )
+        .route(
+            "/form/custom-domain/follow-up/people",
+            post(form_custom_domain_follow_up_people),
+        )
+        .route(
+            "/form/custom-domain/follow-up/stop",
+            post(form_custom_domain_follow_up_stop),
+        )
+        .route(
+            "/form/custom-domain/follow-up/mine",
+            get(form_custom_domain_follow_up_mine),
+        )
+        .route(
+            "/form/custom-domain/cname-verification/{token}",
+            get(form_custom_domain_cname_verification),
+        )
+        // -- FormFollowUpRecordAPI (Staff Routes) --
+        .route(
+            "/form-follow-up/{recordType}/{recordId}",
+            get(staff_follow_up_get),
+        )
+        .route(
+            "/form-follow-up/{recordType}/{recordId}/reply",
+            post(staff_follow_up_reply),
+        )
+        .route(
+            "/form-follow-up/{recordType}/{recordId}/people",
+            post(staff_follow_up_add_person),
+        )
+        .route(
+            "/form-follow-up/{recordType}/{recordId}/people/{followerId}/remove",
+            post(staff_follow_up_remove_person),
+        )
+}
+
+/// Builds root-level Status Page RSS & `/llms.txt` routes (`StatusPage/Serve.ts`).
+pub fn root_serve_routes() -> Router<Arc<PlatformDomainState>> {
+    Router::new()
+        .route("/rss", get(status_page_rss_by_host))
+        .route(
+            "/status-page/{statusPageId}/rss",
+            get(status_page_rss_by_id),
+        )
+        .route(
+            "/status-page/{statusPageId}/llms.txt",
+            get(status_page_llms_by_id),
+        )
+}

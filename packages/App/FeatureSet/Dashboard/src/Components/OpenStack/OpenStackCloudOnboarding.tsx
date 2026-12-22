@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react";
 import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ResourceGuideProps,
@@ -16,6 +17,7 @@ import { OPENSTACK_EXAMPLE_CLOUD_NAME } from "../../Pages/OpenStack/Utils/Docume
  */
 const OPENSTACK_CLOUD_ONBOARDING: ResourceOnboarding = {
   modelType: OpenStackCloud,
+  resourceType: MonitorRecommendationResourceType.OpenStack,
   addTitle: translationKey("Add OpenStack Cloud"),
   addDescription: translationKey(
     "Connect the cloud with the OneUptime OpenStack agent. It shows up here as soon as its first data arrives.",

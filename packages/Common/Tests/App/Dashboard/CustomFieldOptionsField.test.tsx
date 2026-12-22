@@ -64,6 +64,7 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import IncidentCustomField from "../../../Models/DatabaseModels/IncidentCustomField";
 import InventoryItemCustomField from "../../../Models/DatabaseModels/InventoryItemCustomField";
 import SecurityCaseCustomField from "../../../Models/DatabaseModels/SecurityCaseCustomField";
+import ServiceCustomField from "../../../Models/DatabaseModels/ServiceCustomField";
 import MonitorCustomField from "../../../Models/DatabaseModels/MonitorCustomField";
 import OnCallDutyPolicyCustomField from "../../../Models/DatabaseModels/OnCallDutyPolicyCustomField";
 import ScheduledMaintenanceCustomField from "../../../Models/DatabaseModels/ScheduledMaintenanceCustomField";
@@ -454,6 +455,7 @@ describe("what each resource's records are called", () => {
         SecurityCaseCustomField,
         { singular: "Security Case", plural: "Security Cases" },
       ],
+      [ServiceCustomField, { singular: "Service", plural: "Services" }],
     ];
 
     for (const [modelType, name] of expected) {

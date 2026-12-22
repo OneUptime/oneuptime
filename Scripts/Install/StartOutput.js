@@ -3,9 +3,10 @@
 /*
  * `npm start` runs a few small scripts before Docker Compose starts anything
  * (Preflight.js, GenerateDatabasePassword.js, ReplacePlaceholderSecrets.js,
- * FollowIngressPort.js, CheckIngressPorts.js). Each says what it found or did
- * in one line, indented under the heading Preflight.js prints, and marked the
- * same way, so a newcomer reads one list rather than five scripts' styles:
+ * FollowIngressPort.js, PointCnameRecordsAtHost.js, StopTurnedOffServices.js,
+ * CheckIngressPorts.js). Each says what it found or did in one line,
+ * indented under the heading Preflight.js prints, and marked the same way,
+ * so a newcomer reads one list rather than seven scripts' styles:
  *
  *   ✓  done, or fine as it is
  *   !  worth knowing, or worth fixing; OneUptime starts anyway
@@ -50,6 +51,18 @@ const listed = (items) => {
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 };
 
+/*
+ * An amount of memory or disk as people read it on their server's specs:
+ * in GB of 1000^3 bytes, to one decimal below 10 GB ("7.8 GB", "120 GB").
+ */
+const GIGABYTE = 1000 * 1000 * 1000;
+
+const gigabytes = (bytes) => {
+  const value = bytes / GIGABYTE;
+
+  return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} GB`;
+};
+
 module.exports = {
   MARKS,
   HEADING,
@@ -58,4 +71,5 @@ module.exports = {
   warn,
   stop,
   listed,
+  gigabytes,
 };

@@ -1,0 +1,104 @@
+# syntax=docker/dockerfile:1.7
+# Multi-arch image for the Rust OneUptime Runner (`oneuptime-runner`).
+# Includes pinned, sha256-verified `kubectl` (matching packages/Runner/Dockerfile.tpl),
+# the JavaScript sandbox a global Runner keeps each step apart with, and runs as
+# numeric nonroot 65532:65532 for Kubernetes Pod Security `restricted`.
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
+ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
+
+FROM ${RUST_IMAGE} AS builder
+WORKDIR /src
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY rust/ ./rust/
+WORKDIR /src/rust
+RUN cargo build --release --bin oneuptime-runner \
+    --bin javascript-sandbox --bin javascript-sandbox-step --bin javascript-sandbox-no-network
+
+FROM ${DEBIAN_IMAGE} AS runtime
+
+LABEL org.opencontainers.image.title="OneUptime Runner"
+LABEL org.opencontainers.image.description="One self-hosted agent that executes runbook steps in your own infrastructure, runs kubectl for OneUptime AI on the clusters it is given access to, and opens AI code-fix pull requests in your repositories."
+LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
+LABEL org.opencontainers.image.url="https://oneuptime.com"
+LABEL org.opencontainers.image.vendor="OneUptime"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+COPY ./packages/Common/SslCertificates /usr/local/share/ca-certificates
+
+RUN apt-get update -qq \
+    && apt-get upgrade -y -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        bash \
+        bzip2 \
+        ca-certificates \
+        curl \
+        git \
+        openssh-client \
+        procps \
+        tini \
+        unzip \
+        wget \
+        xz-utils \
+    && update-ca-certificates \
+    && groupadd --gid 65532 --system nonroot \
+    && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pinned kubectl (version + per-arch sha256).
+ARG TARGETARCH
+ARG KUBECTL_VERSION=v1.37.4
+ARG KUBECTL_SHA256_AMD64=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
+ARG KUBECTL_SHA256_ARM64=266da77a984d697e61062c7e37ddfee81b95804913ea7e564a9188a04784d871
+RUN set -eu \
+    && arch="${TARGETARCH:-amd64}" \
+    && case "${arch}" in \
+         amd64) sha256="${KUBECTL_SHA256_AMD64}" ;; \
+         arm64) sha256="${KUBECTL_SHA256_ARM64}" ;; \
+         *) echo "unsupported TARGETARCH ${arch}" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL --retry 6 --retry-all-errors -o /tmp/kubectl \
+         "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${arch}/kubectl" \
+    && echo "${sha256}  /tmp/kubectl" | sha256sum -c - \
+    && install -o root -g root -m 0755 /tmp/kubectl /usr/local/bin/kubectl \
+    && rm -f /tmp/kubectl \
+    && kubectl version --client
+
+WORKDIR /app
+COPY --from=builder /src/rust/target/release/oneuptime-runner /usr/local/bin/oneuptime-runner
+
+# A global Runner's JavaScript sandbox (rust/crates/ou-js-step-sandbox): each
+# step runs in a process of its own. The launcher starts that process as a user
+# of its own: setuid root, run by the nonroot group alone, never by a step's own
+# user, which is in no group. Its step side, which the launcher runs beside it
+# as the step's user, and the no-network filter, which keeps the step's process
+# off every socket with a seccomp filter, are root's and run by everyone (every
+# step's user runs them), and never setuid: they need no privilege. Then each
+# runs once, in the image as it ships: the launcher must answer a call it does
+# not know with its usage code (64) and pass its check (0: as root here, it can
+# switch users, and its step side is beside it), and the no-network filter's
+# check must pass (0: the kernel lets a process filter its own system calls).
+COPY --from=builder /src/rust/target/release/javascript-sandbox /usr/lib/oneuptime-runner/javascript-sandbox
+COPY --from=builder /src/rust/target/release/javascript-sandbox-step /usr/lib/oneuptime-runner/javascript-sandbox-step
+COPY --from=builder /src/rust/target/release/javascript-sandbox-no-network /usr/lib/oneuptime-runner/javascript-sandbox-no-network
+RUN chown root:root /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner/javascript-sandbox-step /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+    && chmod 0755 /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner/javascript-sandbox-step /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+    && chown root:nonroot /usr/lib/oneuptime-runner/javascript-sandbox \
+    && chmod 4750 /usr/lib/oneuptime-runner/javascript-sandbox \
+    && { /usr/lib/oneuptime-runner/javascript-sandbox 2>/dev/null; test $? -eq 64; } \
+    && { /usr/lib/oneuptime-runner/javascript-sandbox check; test $? -eq 0; } \
+    && { /usr/lib/oneuptime-runner/javascript-sandbox-no-network check; test $? -eq 0; }
+
+ARG GIT_SHA=unknown
+ARG APP_VERSION=unknown
+ENV GIT_SHA=${GIT_SHA} \
+    APP_VERSION=${APP_VERSION} \
+    PORT=3875
+LABEL org.opencontainers.image.revision="${GIT_SHA}"
+LABEL org.opencontainers.image.version="${APP_VERSION}"
+
+EXPOSE 3875
+USER 65532:65532
+# tini stays PID 1 and reaps zombie children spawned by bash/kubectl steps.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/oneuptime-runner"]

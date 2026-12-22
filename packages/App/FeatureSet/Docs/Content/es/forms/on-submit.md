@@ -31,7 +31,7 @@ La tarjeta **Lo que crea cada envío** guarda la elección que hiciste al crear 
 - **Alerta** — cada envío crea una alerta, así que se avisa a sus propietarios sin declarar un incidente. Úsalo para advertencias y cosas que revisar.
 - **Mantenimiento programado** — cada envío programa un evento de mantenimiento. Úsalo para solicitudes de cambio y de mantenimiento.
 
-**Alerta** solo se ofrece a quien puede crear alertas: consulta [Permisos](/docs/forms/index#permisos). Elegir otra opción te pide confirmación, porque el formulario cambia con ella:
+Cada opción solo se ofrece a quien puede crear ese tipo de registro: consulta [Permisos](/docs/forms/index#permisos). Elegir otra opción te pide confirmación, porque el formulario cambia con ella:
 
 - El título, la descripción y las etiquetas siguen vinculados: todos los tipos de registro los tienen. Entre un incidente y un evento de mantenimiento, también siguen vinculados los monitores. Una alerta tiene sus propias gravedades y un solo monitor, así que una pregunta de gravedad o de monitores no conserva su vínculo al cambiar a una alerta o desde ella.
 - Cualquier otra pregunta vinculada — una gravedad, una elección de monitor o de página de estado, un campo personalizado del tipo anterior — se convierte en una pregunta propia del formulario, con el mismo texto, cuya respuesta se lista en la nota privada.

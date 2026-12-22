@@ -76,7 +76,7 @@ function App() {
   );
 }
 
-// No top-level await: the bundle keeps the frontends' es2017 target.
+// No top-level await: the bundle keeps the frontends' es2020 target.
 i18next
   .use(initReactI18next)
   .init({

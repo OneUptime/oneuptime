@@ -757,6 +757,8 @@ describe("the Twilio Config table", () => {
      */
     expect(lastTableProps()["selectMoreFields"]).toEqual({
       usedFor: true,
+      providerType: true,
+      providerConfig: true,
       twilioSmsPhoneNumbers: true,
       twilioSecondaryPhoneNumbers: true,
       isProjectDefaultForSms: true,
@@ -1192,9 +1194,12 @@ describe("the Twilio Config table's columns", () => {
       }),
     ).toEqual([
       "Name",
+      "Provider",
       "Used For",
       "Phone Numbers",
       "Project Default",
+      // Whether messages through it go out (#12937).
+      "Status",
       // The voice its calls speak with (#10948): most keep the default.
       "Call Voice",
       "Twilio Account SID",

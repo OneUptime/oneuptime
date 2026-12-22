@@ -62,6 +62,7 @@ En relation som OneUptime har upptäckt tas bort när den inte har setts igen p�
 | --- | --- |
 | **Översikt** | Hur många objekt du har, vad de är, hur många som har tystnat och vad som lades till senast. |
 | **Alla objekt** | Alla objekt. Sök på namn, beskrivning eller identitetsnyckel, avgränsa listan efter typ, källa, status, var ett objekt finns eller anpassat fält, och lägg till ett objekt manuellt. |
+| **Flotta** | Varje ansluten agent, insamlare, anpassad sond, Runner samt moln-, säkerhets- eller dataanslutning i en vy, med hälsa, versionsstatus och snabb vägledning för uppgradering eller felsökning. |
 | **Hanterade enheter** | Dina MDM-anslutningar – Esper, Microsoft Intune, Workspace ONE UEM och SOTI MobiControl – och varje enhet som de importerar, med dess status, grupp, modell och operativsystem. |
 | **Topologi** | Hur objekten hänger ihop: tjänster, vad de anropar, och de värdar, poddar och enheter de körs på. |
 | **Tystnat** | De objekt som inget har hörts från på mer än ett dygn: upptäckta objekt som inte har skickat någon telemetri och enheter som har slutat checka in hos sin MDM. |
@@ -70,7 +71,7 @@ En relation som OneUptime har upptäckt tas bort när den inte har setts igen p�
 | **Hjälp → Dokumentation** | En kort guide till inventariet, med de typer av objekt det känner igen. |
 | **Avancerad → Arkiverad** | De objekt du har arkiverat. Återställ dem härifrån. |
 
-Öppna ett objekt, så har dess egen sidomeny objektets **Översikt** (typ, källa och status, och varje attribut som har observerats på det), dess **Anslutningar** och dess **Anpassade fält**; dess **Loggar**, **Spår**, **Mätvärden**, **Profiler** och **Undantag**; och dess **Incidenter**, **Larm** och **Schemalagt underhåll**. Under **Avancerad** finns dess **Inställningar**, dess **Granskningsloggar** och **Ta bort objekt**. Telemetrisidorna visar det som objektet självt har skickat. Incidenterna, larmen och underhållshändelserna är de som hör till den tjänst, värd eller det Kubernetes-kluster som objektet står för; på alla andra objekt talar de sidorna om vilken resurs du ska titta på i stället.
+Öppna ett objekt, så har dess egen sidomeny objektets **Översikt** (typ, källa och status, och varje attribut som har observerats på det), dess **Anslutningar** och dess **Anpassade fält**; dess **Loggar**, **Spår**, **Mätvärden**, **Profiler** och **Undantag**; och dess **Incidenter**, **Larm** och **Schemalagt underhåll**. Under **Avancerad** finns dess **Inställningar**, dess **Granskningsloggar** och **Ta bort objekt**. Telemetrisidorna visar det som objektet självt har skickat. Incidenterna, larmen och underhållshändelserna är de som hör till den länkade resurs som objektet står för — en tjänst, värd, ett Kubernetes-, Proxmox-, Ceph- eller Docker Swarm-kluster, en Docker- eller Podman-värd, en vCenter, en XCP-ng-pool, ett OpenStack-moln, en lagringsenhet, en databas eller en molnresurs; på alla andra objekt talar de sidorna om vilken resurs du ska titta på i stället.
 
 ### Var ett objekt finns
 

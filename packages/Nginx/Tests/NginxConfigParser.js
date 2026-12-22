@@ -217,6 +217,48 @@ function readTemplate() {
 }
 
 /**
+ * The template, or a render of it, without the OTLP over gRPC port's server
+ * (#12977), as envsubst-on-templates.sh renders it while NGINX_OTLP_GRPC is
+ * not "true". That server takes gRPC alone, on 4317, and answers everything
+ * else with a 404, so it holds to none of the rules OneUptime's own server
+ * blocks hold to: OtlpGrpcPort.test.js holds it to its own.
+ */
+function withoutOtlpGrpcPort(source) {
+  return source.replace(
+    /^[ \t]*# BEGIN otlp-grpc[\s\S]*?# END otlp-grpc\n/gm,
+    "",
+  );
+}
+
+/**
+ * The template, or a render of it, without what the PROXY protocol adds to
+ * it (#12980): the visitor's address taken from it, at the http{} level,
+ * and the primary server's port for this server's own requests, 7848. The
+ * script strips both while NGINX_PROXY_PROTOCOL is not "true".
+ */
+function withoutProxyProtocol(source) {
+  return source.replace(
+    /^[ \t]*# BEGIN proxy-protocol-([a-z]+)\n[\s\S]*?# END proxy-protocol-\1\n/gm,
+    "",
+  );
+}
+
+/**
+ * The template, or a render of it, without HOST's trusted edge: the geo of
+ * the addresses the primary server takes connections from, at the http{}
+ * level, and the primary server's 403 to every other address. The script
+ * strips both while NGINX_TRUSTED_EDGE_ONLY is not "true", so a test's own
+ * render of the setting left unset strips them too. TrustedEdgeOnly.test.js
+ * runs the real script with it on.
+ */
+function withoutTrustedEdgeOnly(source) {
+  return source.replace(
+    /^[ \t]*# BEGIN trusted-edge-only\n[\s\S]*?# END trusted-edge-only\n/gm,
+    "",
+  );
+}
+
+/**
  * The listen directives envsubst-on-templates.sh exports for a container, so
  * a test's render listens where the container's would.
  *
@@ -315,6 +357,83 @@ function primaryHttp2Environment(setting = "") {
   };
 }
 
+const DEFAULT_NGINX_SSL_PROTOCOLS = "TLSv1.2 TLSv1.3";
+const DEFAULT_NGINX_SSL_ECDH_CURVE =
+  "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1";
+
+/**
+ * What envsubst-on-templates.sh exports for NGINX_SSL_PROTOCOLS and
+ * NGINX_SSL_ECDH_CURVE. NginxTlsPqc.test.js runs the real script and holds
+ * it to this model.
+ */
+function sslTlsEnvironment({ protocols = "", ecdhCurve = "" } = {}) {
+  const normalizedProtocols = String(protocols)
+    .replace(/[\t\r\n]/g, " ")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+
+  let sslProtocols = DEFAULT_NGINX_SSL_PROTOCOLS;
+
+  if (normalizedProtocols === "tlsv1.3") {
+    sslProtocols = "TLSv1.3";
+  } else if (
+    normalizedProtocols === "" ||
+    normalizedProtocols === "tlsv1.2 tlsv1.3" ||
+    normalizedProtocols === "tlsv1.3 tlsv1.2"
+  ) {
+    sslProtocols = DEFAULT_NGINX_SSL_PROTOCOLS;
+  }
+
+  const trimmedCurve = String(ecdhCurve).trim();
+  let sslEcdhCurve = DEFAULT_NGINX_SSL_ECDH_CURVE;
+
+  if (
+    trimmedCurve !== "" &&
+    /^[A-Za-z0-9_.:/?*-]+$/.test(trimmedCurve) &&
+    /[A-Za-z0-9]/.test(trimmedCurve)
+  ) {
+    sslEcdhCurve = trimmedCurve;
+  }
+
+  return {
+    NGINX_SSL_PROTOCOLS: sslProtocols,
+    NGINX_SSL_ECDH_CURVE: sslEcdhCurve,
+  };
+}
+
+const DEFAULT_NGINX_RESOLVER_VALID = "30s";
+
+/**
+ * What envsubst-on-templates.sh exports for NGINX_RESOLVER_VALID, the
+ * `valid=` of every resolver line in the template
+ * (`resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};`): how long
+ * nginx keeps an answer when it looks the app's name up (#13783). Docker
+ * Compose sets 5s; the Helm chart sets nothing, which is 30s.
+ *
+ * The setting without its spaces, when that is a whole number of 1 to 6
+ * digits once its leading zeros are gone, at least 1, followed by one of the
+ * units s, m, h or d: " 05s " is "5s". Anything else is 30s, the setting unset
+ * or empty included, and the script warns of a value it does not take: nginx
+ * refuses a `valid=` it cannot read, and the ingress has to start.
+ *
+ * ComposeUpstreamKeepalive.test.js runs the real script and holds it to this.
+ */
+function resolverValidEnvironment(setting = "") {
+  // The script's `tr -d '[:space:]'`.
+  const value = String(setting).replace(/[ \t\n\v\f\r]/g, "");
+  const match = /^([0-9]+)([smhd])$/.exec(value);
+  // Its `sed 's/^0*\([0-9]\)/\1/'`: the leading zeros, never the last digit.
+  const amount = match ? match[1].replace(/^0*([0-9])/, "$1") : "";
+
+  return {
+    NGINX_RESOLVER_VALID:
+      match && amount.length <= 6 && Number(amount) >= 1
+        ? `${amount}${match[2]}`
+        : DEFAULT_NGINX_RESOLVER_VALID,
+  };
+}
+
 function readNginxConf() {
   return fs.readFileSync(NGINX_CONF_PATH, "utf8");
 }
@@ -324,12 +443,20 @@ module.exports = {
   TEMPLATE_PATH,
   NGINX_CONF_PATH,
   readTemplate,
+  withoutOtlpGrpcPort,
+  withoutProxyProtocol,
+  withoutTrustedEdgeOnly,
   readNginxConf,
   ingressListenEnvironment,
   PRIMARY_SERVER_FIXED_NAMES,
   primaryServerNameEnvironment,
   PRIMARY_HTTP2_OFF_SETTINGS,
   primaryHttp2Environment,
+  DEFAULT_NGINX_SSL_PROTOCOLS,
+  DEFAULT_NGINX_SSL_ECDH_CURVE,
+  sslTlsEnvironment,
+  DEFAULT_NGINX_RESOLVER_VALID,
+  resolverValidEnvironment,
   stripComments,
   findBlocks,
   getServerBlocks,

@@ -30,7 +30,7 @@ flowchart TB
 
 - **Os pipelines são executados em ordem**: a ordem da lista, que você muda arrastando as linhas. Um pipeline só mexe nos registros com que o filtro dele corresponde, e todo pipeline cujo filtro corresponde é executado, não só o primeiro.
 - **Os processadores também são executados em ordem**, e cada um vê o que o anterior produziu, então um analisador precisa vir antes de um processador que lê os campos que ele extrai. O filtro de um pipeline posterior também vê o que os pipelines anteriores mudaram.
-- **O processamento acontece na ingestão.** Alterar um pipeline afeta os registros que chegam depois, em cerca de um minuto; registros já armazenados não são reprocessados.
+- **O processamento acontece na ingestão.** Alterar um pipeline afeta os registros que chegam depois, em poucos segundos; registros já armazenados não são reprocessados.
 - **Um processador nunca descarta nem esvazia um registro.** Uma linha que um analisador não consegue ler passa sem alteração. Para descartar registros, use **Registros → Configurações → Filtros de descarte**.
 - **Só pipelines e processadores habilitados são executados.** Desligue um na página dele para pausá-lo sem perder a configuração.
 
@@ -66,7 +66,7 @@ Em **Processadores**, clique em **Adicionar processador**, informe um **Nome do 
 
 ### Colocá-los em ordem
 
-Arraste os processadores para mudar a ordem em que são executados, e arraste os pipelines na lista **Pipelines** da mesma forma. Os registros novos são processados em cerca de um minuto.
+Arraste os processadores para mudar a ordem em que são executados, e arraste os pipelines na lista **Pipelines** da mesma forma. Os registros novos são processados em poucos segundos.
 :::
 
 ### Condições de filtro

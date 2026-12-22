@@ -1,3 +1,4 @@
+import URL from "../API/URL";
 import ObjectID from "../ObjectID";
 import {
   FORM_ALERT_TITLE_MAX_LENGTH,
@@ -22,6 +23,8 @@ import FormTargetType, { FORM_TARGET_TYPE_TEXT } from "./FormTargetType";
  * Pure, with no database or React imports.
  */
 
+const HTTP_URL_PREFIX_PATTERN: RegExp = /^https?:\/\//i;
+
 export interface IncidentFormTargetSettings {
   // The title when the form does not ask for one, or it is left empty.
   defaultTitle?: string | undefined;
@@ -39,6 +42,10 @@ export interface IncidentFormTargetSettings {
   // The incident's owners, told when it is declared.
   ownerUserIds?: Array<string> | undefined;
   ownerTeamIds?: Array<string> | undefined;
+  // Optional POST webhook URL called with the submission payload after creation.
+  webhookUrl?: string | undefined;
+  // Optional Workflow ID triggered with the submission payload after creation.
+  triggerWorkflowId?: string | undefined;
 }
 
 export interface ScheduledMaintenanceFormTargetSettings {
@@ -59,6 +66,8 @@ export interface ScheduledMaintenanceFormTargetSettings {
    * subscribers are told the event was scheduled.
    */
   notifySubscribers?: boolean | undefined;
+  webhookUrl?: string | undefined;
+  triggerWorkflowId?: string | undefined;
 }
 
 /*
@@ -88,6 +97,8 @@ export interface AlertFormTargetSettings {
   // The alert's owners, told when it is created.
   ownerUserIds?: Array<string> | undefined;
   ownerTeamIds?: Array<string> | undefined;
+  webhookUrl?: string | undefined;
+  triggerWorkflowId?: string | undefined;
 }
 
 export type FormTargetSettings =
@@ -107,9 +118,22 @@ export enum FormTargetSettingReferenceModel {
   User = "User",
   Team = "Team",
   StatusPage = "StatusPage",
+  Workflow = "Workflow",
 }
 
-type SettingKind = "title" | "id" | "ids" | "boolean";
+type SettingKind = "title" | "id" | "ids" | "boolean" | "url";
+
+const WEBHOOK_URL_MAX_LENGTH: number = 2048;
+
+const AUTOMATION_SETTINGS: Array<SettingDefinition> = [
+  { key: "webhookUrl", title: "Webhook URL", kind: "url" },
+  {
+    key: "triggerWorkflowId",
+    title: "Trigger Workflow",
+    kind: "id",
+    model: FormTargetSettingReferenceModel.Workflow,
+  },
+];
 
 interface SettingDefinition {
   key: string;
@@ -252,9 +276,12 @@ const ALERT_SETTINGS: Array<SettingDefinition> = [
 ];
 
 const SETTINGS_BY_TARGET: Record<FormTargetType, Array<SettingDefinition>> = {
-  [FormTargetType.Incident]: INCIDENT_SETTINGS,
-  [FormTargetType.ScheduledMaintenance]: SCHEDULED_MAINTENANCE_SETTINGS,
-  [FormTargetType.Alert]: ALERT_SETTINGS,
+  [FormTargetType.Incident]: [...INCIDENT_SETTINGS, ...AUTOMATION_SETTINGS],
+  [FormTargetType.ScheduledMaintenance]: [
+    ...SCHEDULED_MAINTENANCE_SETTINGS,
+    ...AUTOMATION_SETTINGS,
+  ],
+  [FormTargetType.Alert]: [...ALERT_SETTINGS, ...AUTOMATION_SETTINGS],
 };
 
 const TITLE_MAX_LENGTH: Record<FormTargetType, number> = {
@@ -358,6 +385,30 @@ export const readFormTargetSettings: ReadFormTargetSettingsFunction = (data: {
         }
         break;
       }
+
+      case "url": {
+        const trimmed: string = typeof raw === "string" ? raw.trim() : "";
+
+        if (
+          trimmed &&
+          trimmed.length <= WEBHOOK_URL_MAX_LENGTH &&
+          HTTP_URL_PREFIX_PATTERN.test(trimmed)
+        ) {
+          try {
+            const parsed: URL = URL.fromString(trimmed);
+
+            if (
+              parsed.protocol === "http://" ||
+              parsed.protocol === "https://"
+            ) {
+              settings[definition.key] = trimmed;
+            }
+          } catch {
+            // Invalid stored URLs are ignored on read.
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -453,6 +504,39 @@ export const validateFormTargetSettings: ValidateFormTargetSettingsFunction =
         case "boolean":
           if (typeof raw !== "boolean") {
             problems.push(`${definition.title} must be true or false.`);
+          }
+          break;
+
+        case "url":
+          if (typeof raw !== "string") {
+            problems.push(`${definition.title} must be a valid URL.`);
+          } else if (raw.trim() !== "") {
+            const trimmed: string = raw.trim();
+
+            if (trimmed.length > WEBHOOK_URL_MAX_LENGTH) {
+              problems.push(
+                `${definition.title} cannot be more than ${WEBHOOK_URL_MAX_LENGTH} characters.`,
+              );
+            } else if (!HTTP_URL_PREFIX_PATTERN.test(trimmed)) {
+              problems.push(
+                `${definition.title} must start with http:// or https://.`,
+              );
+            } else {
+              try {
+                const parsed: URL = URL.fromString(trimmed);
+
+                if (
+                  parsed.protocol !== "http://" &&
+                  parsed.protocol !== "https://"
+                ) {
+                  problems.push(
+                    `${definition.title} must start with http:// or https://.`,
+                  );
+                }
+              } catch {
+                problems.push(`${definition.title} must be a valid URL.`);
+              }
+            }
           }
           break;
       }

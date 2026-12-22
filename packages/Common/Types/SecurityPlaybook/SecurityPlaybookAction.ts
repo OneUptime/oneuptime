@@ -38,6 +38,7 @@ export enum SecurityPlaybookActionType {
   EndOktaSessions = "End Okta Sessions",
   ContainCrowdStrikeHost = "Contain CrowdStrike Host",
   IsolateDefenderDevice = "Isolate Defender Device",
+  QuarantineNeuVectorWorkload = "Quarantine NeuVector Workload",
   DisableEntraIdUser = "Disable Entra ID User",
   SignOutEntraIdUser = "Sign Out Entra ID User",
   SuspendGoogleWorkspaceUser = "Suspend Google Workspace User",
@@ -45,6 +46,7 @@ export enum SecurityPlaybookActionType {
   UnsuspendOktaUser = "Unsuspend Okta User",
   LiftCrowdStrikeContainment = "Lift CrowdStrike Containment",
   ReleaseDefenderDevice = "Release Defender Device",
+  UnquarantineNeuVectorWorkload = "Unquarantine NeuVector Workload",
   EnableEntraIdUser = "Enable Entra ID User",
   UnsuspendGoogleWorkspaceUser = "Unsuspend Google Workspace User",
   BlockDataStorePublicAccess = "Block Data Store Public Access",
@@ -310,6 +312,17 @@ export const SECURITY_PLAYBOOK_ACTIONS: ReadonlyArray<SecurityPlaybookActionDefi
       entityType: SecurityEntityType.Host,
     },
     {
+      type: SecurityPlaybookActionType.QuarantineNeuVectorWorkload,
+      title: "Quarantine the container in NeuVector",
+      description:
+        "Quarantine the container or Kubernetes pod the case is about in NeuVector, blocking all network traffic until it is released.",
+      category: SecurityPlaybookActionCategory.Contain,
+      icon: IconProp.Cube,
+      isDisruptive: true,
+      connectionProvider: SecurityEventConnectorProvider.NeuVector,
+      entityType: SecurityEntityType.Container,
+    },
+    {
       type: SecurityPlaybookActionType.DisableEntraIdUser,
       title: "Disable the user in Microsoft Entra ID",
       description:
@@ -388,6 +401,18 @@ export const SECURITY_PLAYBOOK_ACTIONS: ReadonlyArray<SecurityPlaybookActionDefi
       connectionProvider: SecurityEventConnectorProvider.MicrosoftDefenderXdr,
       entityType: SecurityEntityType.Host,
       undoes: SecurityPlaybookActionType.IsolateDefenderDevice,
+    },
+    {
+      type: SecurityPlaybookActionType.UnquarantineNeuVectorWorkload,
+      title: "Release the container in NeuVector",
+      description:
+        "Release the container or Kubernetes pod the case is about from NeuVector quarantine, so it reaches the network again.",
+      category: SecurityPlaybookActionCategory.Contain,
+      icon: IconProp.LockOpen,
+      isDisruptive: false,
+      connectionProvider: SecurityEventConnectorProvider.NeuVector,
+      entityType: SecurityEntityType.Container,
+      undoes: SecurityPlaybookActionType.QuarantineNeuVectorWorkload,
     },
     {
       type: SecurityPlaybookActionType.EnableEntraIdUser,

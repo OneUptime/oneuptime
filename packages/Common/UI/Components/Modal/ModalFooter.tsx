@@ -2,6 +2,7 @@ import Button, { ButtonStyleType } from "../Button/Button";
 import ButtonType from "../Button/ButtonTypes";
 import Icon from "../Icon/Icon";
 import IconProp from "../../../Types/Icon/IconProp";
+import useTranslateValue from "../../Utils/Translation";
 import type { ModalSecondaryButton } from "./Modal";
 import React, {
   FunctionComponent,
@@ -13,6 +14,8 @@ import React, {
 export interface ComponentProps {
   onClose?: undefined | (() => void) | undefined;
   submitButtonText?: undefined | string;
+  submitShortcutHint?: string | undefined;
+  submitAriaKeyShortcuts?: string | undefined;
   onSubmit?: (() => void) | undefined;
   submitButtonStyleType?: undefined | ButtonStyleType;
   closeButtonStyleType?: undefined | ButtonStyleType;
@@ -22,7 +25,6 @@ export interface ComponentProps {
   closeButtonText?: undefined | string;
   leftFooterElement?: ReactElement | undefined;
   hasContentHiddenBelow?: boolean | undefined;
-  backButton?: ModalSecondaryButton | undefined;
   secondaryButton?: ModalSecondaryButton | undefined;
   // The close button is locked while what the dialog started runs (Modal's isCloseDisabled).
   isCloseDisabled?: boolean | undefined;
@@ -46,6 +48,7 @@ export const MODAL_FOOTER_BUTTON_CLASS_NAME: string = "max-sm:w-full";
 const ModalFooter: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const { translateString } = useTranslateValue();
   const discardBarRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
 
@@ -81,7 +84,8 @@ const ModalFooter: FunctionComponent<ComponentProps> = (
             className="h-4 w-4 shrink-0 text-amber-600"
           />
           <span>
-            {props.discardConfirmMessage || "Discard unsaved changes?"}
+            {props.discardConfirmMessage ||
+              translateString("Discard unsaved changes?")}
           </span>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
@@ -120,7 +124,6 @@ const ModalFooter: FunctionComponent<ComponentProps> = (
     !props.onClose &&
     !props.onSubmit &&
     !props.leftFooterElement &&
-    !props.backButton &&
     !props.secondaryButton
   ) {
     return <></>;
@@ -159,26 +162,6 @@ const ModalFooter: FunctionComponent<ComponentProps> = (
             }}
             disabled={Boolean(props.isCloseDisabled)}
             dataTestId="modal-footer-close-button"
-            className={MODAL_FOOTER_BUTTON_CLASS_NAME}
-          />
-        ) : (
-          <></>
-        )}
-
-        {props.backButton ? (
-          <Button
-            // Plain, like Cancel and Next: Back moves to the previous step.
-            buttonStyle={ButtonStyleType.NORMAL}
-            title={props.backButton.title}
-            isTitleTranslated={true}
-            onClick={() => {
-              props.backButton?.onClick();
-            }}
-            disabled={props.backButton.disabled || false}
-            type={ButtonType.Button}
-            dataTestId={
-              props.backButton.dataTestId || "modal-footer-back-button"
-            }
             className={MODAL_FOOTER_BUTTON_CLASS_NAME}
           />
         ) : (
@@ -228,6 +211,9 @@ const ModalFooter: FunctionComponent<ComponentProps> = (
             }
             dataTestId="modal-footer-submit-button"
             className={MODAL_FOOTER_BUTTON_CLASS_NAME}
+            shortcutHint={props.submitShortcutHint}
+            isShortcutHintVisualOnly={Boolean(props.submitShortcutHint)}
+            ariaKeyShortcuts={props.submitAriaKeyShortcuts}
           />
         ) : (
           <></>

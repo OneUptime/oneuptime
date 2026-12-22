@@ -93,18 +93,23 @@ interface ListRequest {
   select: Record<string, unknown>;
   sort: Record<string, unknown>;
   limit: number;
+  // Asked once the menu was opened: EntityDropdown's own search.
+  isSearch: boolean;
 }
 
 let listRequests: Array<ListRequest> = [];
 
 /*
  * What each list request answers: the rows the form's own fetch gets, and
- * - for EntityDropdown's search as the menu opens (it asks for 50 at a time)
- * - the same rows WITHOUT their colours, so a dot on screen can only have
- * come from the options the form handed the dropdown.
+ * - for EntityDropdown's search as the menu opens - the same rows WITHOUT
+ * their colours, so a dot on screen can only have come from the options
+ * the form handed the dropdown. The form reads the first page its dropdown
+ * opens on, of the search's size (#12413), so the two are told apart by
+ * when they are asked: the search once the menu is opened.
  */
 let rowsForForm: Array<unknown> = [];
 let rowsForSearch: Array<unknown> = [];
+let isMenuOpened: boolean = false;
 
 jest.mock("../../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -124,11 +129,14 @@ jest.mock("../../../../UI/Utils/ModelAPI/ModelAPI", () => {
         skip: number;
         limit: number;
       }> => {
+        const isSearch: boolean = isMenuOpened;
+
         listRequests.push({
           tableName: new data.modelType().tableName || "",
           select: data.select,
           sort: data.sort,
           limit: data.limit,
+          isSearch: isSearch,
         });
 
         // Cross a task boundary, as a real request does.
@@ -136,8 +144,7 @@ jest.mock("../../../../UI/Utils/ModelAPI/ModelAPI", () => {
           setTimeout(resolve, 0);
         });
 
-        const rows: Array<unknown> =
-          data.limit === 50 ? rowsForSearch : rowsForForm;
+        const rows: Array<unknown> = isSearch ? rowsForSearch : rowsForForm;
 
         return { data: rows, count: rows.length, skip: 0, limit: data.limit };
       },
@@ -273,7 +280,7 @@ async function renderForm(
 
 function formRequestsFor(tableName: string): Array<ListRequest> {
   return listRequests.filter((request: ListRequest): boolean => {
-    return request.tableName === tableName && request.limit !== 50;
+    return request.tableName === tableName && !request.isSearch;
   });
 }
 
@@ -281,6 +288,8 @@ async function openMenu(): Promise<HTMLElement> {
   const input: HTMLElement = await screen.findByRole("combobox", {
     name: FIELD_NAME,
   });
+
+  isMenuOpened = true;
 
   await act(async (): Promise<void> => {
     fireEvent.focus(input);
@@ -334,6 +343,7 @@ describe("a state dropdown in a ModelForm shows each state's colour", () => {
     listRequests = [];
     rowsForForm = statesInOrder(true);
     rowsForSearch = statesInOrder(false);
+    isMenuOpened = false;
   });
 
   afterEach(() => {
@@ -477,6 +487,7 @@ describe("ModelForm's dropdown cache knows a list's order", () => {
     listRequests = [];
     rowsForForm = statesInOrder(true);
     rowsForSearch = statesInOrder(false);
+    isMenuOpened = false;
   });
 
   afterEach(() => {

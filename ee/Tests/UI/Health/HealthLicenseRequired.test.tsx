@@ -23,7 +23,6 @@ import HealthOverview from "../../../AdminDashboard/Health/Overview";
 import HealthQueues from "../../../AdminDashboard/Health/Queues";
 import BackgroundQueues from "../../../AdminDashboard/Health/BackgroundQueues";
 import ClickhouseCluster from "../../../AdminDashboard/Health/ClickhouseCluster";
-import DiagnosticLogs from "../../../AdminDashboard/Health/DiagnosticLogs";
 import PostgresCluster from "../../../AdminDashboard/Health/PostgresCluster";
 import QueryConsole from "../../../AdminDashboard/Health/QueryConsole";
 import RedisHealth from "../../../AdminDashboard/Health/RedisHealth";
@@ -162,7 +161,8 @@ const renderScreen: (Screen: FunctionComponent) => void = (
 
 /*
  * The screens that ask the Health API as soon as they mount, and a piece of
- * their own content that must not render on a license error.
+ * their own content that must not render on a license error. The overview's
+ * tiles need no license, so it has tests of its own below.
  */
 const SCREENS_THAT_LOAD_ON_MOUNT: Array<{
   name: string;
@@ -170,12 +170,6 @@ const SCREENS_THAT_LOAD_ON_MOUNT: Array<{
   apiPath: string;
   content: string;
 }> = [
-  {
-    name: "Overview",
-    Screen: HealthOverview,
-    apiPath: "/admin/health/overview",
-    content: "Cluster health",
-  },
   {
     name: "Queues",
     Screen: HealthQueues,
@@ -292,6 +286,8 @@ describe("HealthLicenseRequired", () => {
     );
     expect(HEALTH_LICENSE_REQUIRED_DESCRIPTION).toContain("keep working");
     expect(HEALTH_LICENSE_REQUIRED_DESCRIPTION).toContain("Support Bundle");
+    // Every edition's since #12830.
+    expect(HEALTH_LICENSE_REQUIRED_DESCRIPTION).toContain("Diagnostic Logs");
   });
 
   /*
@@ -382,29 +378,49 @@ describe("the Health screens that load on mount", () => {
       expect(screen.queryByTestId(NOTICE_TEST_ID)).not.toBeInTheDocument();
     },
   );
-});
 
-describe("the Health screens that load on demand", () => {
-  test("Diagnostic logs shows the license notice when loading answers 402", async () => {
+  /*
+   * The overview's tiles are every edition's, coloured by what needs
+   * attention (#13561): a lapsed license takes only its live figures.
+   */
+  test("Overview keeps every part's tile on a 402, without figures, with the license notice under them, not the raw message", async () => {
     answerEveryRequestWith(errorResponse(402, SERVER_LICENSE_MESSAGE));
 
-    renderScreen(DiagnosticLogs);
-    fireEvent.click(screen.getByRole("button", { name: "Load logs" }));
+    renderScreen(HealthOverview);
 
-    expect(await screen.findByTestId(NOTICE_TEST_ID)).toBeInTheDocument();
+    const notice: HTMLElement = await screen.findByTestId(NOTICE_TEST_ID);
+    const tiles: HTMLElement = screen.getByTestId("health-tiles");
+
+    expect(screen.getAllByRole("link")).toHaveLength(8);
+    expect(screen.queryByTestId("health-tile-figure")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("health-tile-figure-loading"),
+    ).not.toBeInTheDocument();
+    expect(
+      tiles.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(screen.queryByText(SERVER_LICENSE_MESSAGE)).not.toBeInTheDocument();
+    expect(String(mockApiGet.mock.calls[0]?.[0]?.url)).toContain(
+      "/admin/health/overview",
+    );
   });
 
-  test("Diagnostic logs shows the server's message on a 500", async () => {
+  test("Overview still shows the server's message, and no license notice, on a 500, under its tiles", async () => {
     answerEveryRequestWith(errorResponse(500, SERVER_ERROR_MESSAGE));
 
-    renderScreen(DiagnosticLogs);
-    fireEvent.click(screen.getByRole("button", { name: "Load logs" }));
+    renderScreen(HealthOverview);
 
     expect(await screen.findByText(SERVER_ERROR_MESSAGE)).toBeInTheDocument();
+    expect(screen.getByTestId("health-tiles")).toBeInTheDocument();
     expect(screen.queryByTestId(NOTICE_TEST_ID)).not.toBeInTheDocument();
   });
+});
 
+/*
+ * The diagnostic logs are core's on every edition (#12830), never behind the
+ * license: HealthShells.test.tsx in Common draws them.
+ */
+describe("the Health screens that load on demand", () => {
   const openFailedJobs: () => void = (): void => {
     render(
       <BackgroundQueues

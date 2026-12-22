@@ -288,7 +288,7 @@ Puis un fichier `.env` :
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Le script d'installation les écrit dans `/opt/oneuptime-openstack-agent/.env` ;
 | Variable | Obligatoire | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Oui | L'URL de votre OneUptime, comme `https://oneuptime.com` ou votre instance auto-hébergée. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
+| `ONEUPTIME_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
 | `OPENSTACK_CLOUD_NAME` | Oui | Le nom du cloud dans OneUptime, apposé sur chaque métrique comme attribut de ressource `openstack.cloud.name`. Gardez-le stable : le changer enregistre un nouveau cloud. Vaut `openstack` par défaut. |
 | `OPENSTACK_AUTH_URL` | Exporter intégré | Une réponse au script d'installation : l'URL d'authentification Keystone. `/v3` est ajouté s'il manque. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Oui | Les régions, entre crochets, comme `[RegionOne,RegionTwo]`, chacune étant le nom d'une entrée de `clouds.yaml`. Vaut `[RegionOne]` par défaut. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Sans argument, le script regarde la machine, et demande s'il ne peut pas le déterminer. Il demande l'URL de votre OneUptime, la clé d'ingestion, le nom du cloud, qui doit être le nom que le cloud a dans OneUptime, et la région que sert cette machine. Chaque réponse fonctionne aussi comme variable d'environnement, si bien qu'une exécution sur toute une flotte ne demande rien : `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` et `OPENSTACK_LOGS_PROFILE`. Le relancer est la mise à niveau, et il conserve chaque réponse.
+Sans argument, le script regarde la machine, et demande s'il ne peut pas le déterminer. Il demande l'URL de votre OneUptime, la clé d'ingestion, le nom du cloud, qui doit être le nom que le cloud a dans OneUptime, et la région que sert cette machine. Chaque réponse fonctionne aussi comme variable d'environnement, si bien qu'une exécution sur toute une flotte ne demande rien : `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` et `OPENSTACK_LOGS_PROFILE`. Le relancer est la mise à niveau, et il conserve chaque réponse.
 
 | Variable | À quoi elle sert |
 | --- | --- |
@@ -1547,7 +1547,7 @@ Archiver le cloud ne désactive rien de tout cela. Un cloud archivé est seuleme
 
 ## Agent IA
 
-Le `docker-compose.yml` de l'agent exécute aussi l'**Agent IA OpenStack**, `oneuptime-openstack-ai-agent` (image `oneuptime/resource-ai-agent:release`). Pendant que l'IA de OneUptime investigue un incident ou une alerte sur ce cloud, elle exécute par son intermédiaire des commandes `openstack` en lecture seule — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — et cite ce qu'elle a exécuté. Il n'y a pas de binaire `openstack` dans l'agent et pas de shell : chaque commande devient un `GET` vers le service qui y répond, avec l'identifiant propre à l'agent. L'agent s'enregistre avec le même `OPENSTACK_CLOUD_NAME` que celui que rapporte le collector, il sert donc ce cloud.
+Le `docker-compose.yml` de l'agent exécute aussi l'**Agent IA OpenStack**, `oneuptime-openstack-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Pendant que l'IA de OneUptime investigue un incident ou une alerte sur ce cloud, elle exécute par son intermédiaire des commandes `openstack` en lecture seule — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — et cite ce qu'elle a exécuté. Il n'y a pas de binaire `openstack` dans l'agent et pas de shell : chaque commande devient un `GET` vers le service qui y répond, avec l'identifiant propre à l'agent. L'agent s'enregistre avec le même `OPENSTACK_CLOUD_NAME` que celui que rapporte le collector, il sert donc ce cloud.
 
 - **Les investigations par IA sont activées par défaut.** Dès que l'agent se connecte, l'IA de OneUptime investigue avec lui les incidents et alertes de ce cloud, et la **Vue d'ensemble** du cloud montre l'état de l'agent. Pour l'arrêter, définissez `ONEUPTIME_AI_INVESTIGATION=false` là où s'exécute l'agent. **IA → Agent IA** contient l'état de l'agent, **Tester la connexion**, **Réinitialiser l'agent** et les instructions d'installation, **IA → Analyses** ce qu'il a fait, et **IA → Journaux** les commandes qu'il a exécutées.
 - **Il lit, jusqu'à ce que vous disiez le contraire.** Les correctifs sont désactivés jusqu'à ce que vous les activiez deux fois, et utilisent un identifiant à eux : voir [Correctifs](#correctifs). Les utilisateurs, identifiants et attributions de rôle de Keystone, les consoles, ce qu'un invité a affiché et les secrets de Barbican lui sont interdits, en lecture comme en modification.
@@ -1741,17 +1741,17 @@ Les images sont figées dans `docker-compose.yml`, ce que vous mettez en miroir 
 
 | Image | D'où elle vient | À quoi elle sert |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Le collector. Toujours, et les profils de [journaux](#journaux-de-service) et de [traces](#tracer-les-requêtes-à-travers-le-plan-de-contrôle) exécutent le même |
+| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | Le collector. Toujours, et les profils de [journaux](#journaux-de-service) et de [traces](#tracer-les-requêtes-à-travers-le-plan-de-contrôle) exécutent le même |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | L'exporter intégré, et celui qui lit les quotas de projet. Inutile si vous [exécutez votre propre exporter](#installer-et-démarrer-lagent) |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | L'[agent IA](#agent-ia). Inutile si vous retirez son service de `docker-compose.yml`. Le tag `release` bouge à chaque version de OneUptime, copiez-le donc à nouveau quand vous mettez à niveau |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | L'[agent IA](#agent-ia). Inutile si vous retirez son service de `docker-compose.yml`. Le tag correspond à votre version de OneUptime, copiez donc le tag de la nouvelle version quand vous mettez à niveau |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Seulement le [chemin par la base de données](/docs/telemetry/openstack-very-large-clouds#le-chemin-par-la-base-de-données) |
 
 Les deux qui nomment un digest sont copiées par digest, un miroir qui conserve le digest contient donc les mêmes octets. Sur une machine qui atteint internet et votre registre, `crane copy` le conserve (`skopeo copy --all --preserve-digests` aussi). Ou enregistrez-les dans un fichier avec `docker save`, transportez-le de l'autre côté, et faites `docker load` sur la machine de l'agent.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 Ensuite, sur la machine de l'agent, exécutez [le script d'installation](#installer-et-démarrer-lagent) comme d'habitude, depuis votre propre OneUptime. Il essaie de récupérer les images, le dit quand il ne le peut pas, et démarre avec celles que la machine possède. Avec un registre, changez chaque `image:` de `docker-compose.yml` pour votre copie et exécutez `docker compose up -d`. `install.sh` remplace `docker-compose.yml` à chaque exécution et garde le vôtre modifié sous le nom `docker-compose.yml.bak.<timestamp>`, refaites donc la modification après une [mise à niveau](#mettre-à-niveau-lagent).

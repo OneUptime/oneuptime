@@ -78,6 +78,12 @@ export interface FilterChipDropdownOption {
   isNotFound?: boolean | undefined;
   // An archived record: drawn "{{name}} (archived)" in the reader's words.
   isArchived?: boolean | undefined;
+  /*
+   * A label OneUptime writes, not a record's name - the Owner chip's Me and
+   * My teams: English, drawn in the reader's words (getFilterChipOptionLabel)
+   * wherever the chip draws it, so it follows a change of language.
+   */
+  translatesLabel?: boolean | undefined;
 }
 
 export const FILTER_CHIP_NOT_FOUND_LABEL: string = translationKey(
@@ -91,7 +97,8 @@ export const FILTER_CHIP_ARCHIVED_LABEL: string = translationKey(
 /*
  * What the chip calls an option, in its list and on the chip itself: its
  * label as written (a record's name), "No longer available" for a pick
- * whose record is gone, its name marked archived for an archived one.
+ * whose record is gone, its name marked archived for an archived one, and
+ * a label OneUptime writes (translatesLabel) in the reader's words.
  */
 export const getFilterChipOptionLabel: (
   option: FilterChipDropdownOption,
@@ -100,6 +107,10 @@ export const getFilterChipOptionLabel: (
   option: FilterChipDropdownOption,
   translator: Pick<Translator, "translateText" | "translateTemplate">,
 ): string => {
+  if (option.translatesLabel) {
+    return translator.translateText(option.label) || option.label;
+  }
+
   if (option.isNotFound) {
     return (
       translator.translateText(FILTER_CHIP_NOT_FOUND_LABEL) ||
@@ -121,6 +132,19 @@ export interface FilterChipPersonAvatar {
   // A person's user id, for their profile picture.
   userId?: string | undefined;
   hasProfilePicture?: boolean | undefined;
+  /*
+   * The name the avatar is drawn from - its initials and its colour - where
+   * the option's label is not the person's name: the Owner chip's Me is
+   * drawn as the person signed in, in the colour the Owners column gives
+   * them.
+   */
+  name?: string | undefined;
+  /*
+   * Teams rather than one team - the Owner chip's My teams: a dark team
+   * tile with a people icon in place of initials, so it never reads as a
+   * team of its own.
+   */
+  isTeams?: boolean | undefined;
 }
 
 /**

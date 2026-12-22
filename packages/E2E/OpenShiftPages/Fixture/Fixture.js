@@ -50,6 +50,7 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
+import { answerKubernetesWarningEventsMonitors } from "../../SuiteHelpers/KubernetesWarningEventsMonitorsAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import KubernetesLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/Layout";
 import KubernetesOverview from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/Index";
@@ -1363,6 +1364,21 @@ async function handleApi(method, options) {
     });
   }
 
+  // Batched exemplar availability check (#11778): OpenShift metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
+
   /*
    * Which of the cluster's recommended monitors a monitor covers already,
    * for its Recommendations page and the menu's count (#11074): none, as
@@ -1376,6 +1392,20 @@ async function handleApi(method, options) {
   });
   if (coverage) {
     return coverage;
+  }
+
+  /*
+   * Which monitors alert on the cluster's warnings, for the Events page's
+   * last line (#12433): none, as the project has no monitors.
+   */
+  const warningEventsMonitors = answerKubernetesWarningEventsMonitors({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+  });
+  if (warningEventsMonitors) {
+    return warningEventsMonitors;
   }
 
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });

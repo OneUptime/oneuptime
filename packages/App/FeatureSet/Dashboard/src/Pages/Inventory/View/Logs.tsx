@@ -20,6 +20,7 @@ const InventoryItemLogs: FunctionComponent<
       render={(signal: InventorySignalRenderProps): ReactElement => {
         return (
           <LogsViewer
+            offersCreateMonitor={true}
             id={`inventory-item-logs-${signal.modelId.toString()}`}
             savedViewScope={buildSavedViewScope(
               SavedViewScopeKind.InventoryItem,

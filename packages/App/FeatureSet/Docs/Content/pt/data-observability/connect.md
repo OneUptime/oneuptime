@@ -13,7 +13,7 @@ Em **Observabilidade de dados > Bancos de dados**, escolha **Conectar um banco d
 
 - **O OneUptime conecta**: cole uma string de conexão. Ela é armazenada criptografada, usada apenas pelos workers do OneUptime e nunca mais é exibida.
 - **Uma sonda na minha rede conecta**: escolha uma das suas sondas e informe o nome da variável de ambiente, na sonda, que contém a string de conexão, como `ORDERS_DB_URL`. A string de conexão nunca sai da sua rede. Veja [Sondas personalizadas](/docs/probe/custom-probe).
-- **Meu Database Agent conecta**: escolha o servidor de banco de dados ao lado do qual o [Database Agent](/docs/telemetry/databases) dele já roda e informe o banco de dados a ler nesse servidor. O agente o lê com logins do próprio ambiente, então nenhum login é salvo no OneUptime. Veja [Por meio de um Database Agent](#por-meio-de-um-database-agent).
+- **Meu Database Agent conecta**: escolha o servidor de banco de dados ao lado do qual o [Database Agent](/docs/telemetry/databases) dele já roda e informe o banco de dados a ler nesse servidor (ou deixe o nome do banco de dados vazio no MySQL e no MariaDB para acompanhar todos os bancos de dados que o login dele pode ler). O agente o lê com logins do próprio ambiente, então nenhum login é salvo no OneUptime. Veja [Por meio de um Database Agent](#por-meio-de-um-database-agent).
 
 Um banco de dados já conectado para a Segurança de dados também é observado, sem nada para conectar, assim como cada dataset do BigQuery que a sua [conexão de nuvem](/docs/telemetry/cloud-accounts) encontrou.
 
@@ -25,7 +25,7 @@ Um banco de dados já conectado para a Segurança de dados também é observado,
 
 Um Database Agent já alcança o servidor de banco de dados dele e envia as métricas desse servidor. Ele também pode ler os bancos de dados PostgreSQL, MySQL e MariaDB desse servidor para a Observabilidade de dados, assim que o responsável por ele ativar isso: adicione `ONEUPTIME_DATA_OBSERVABILITY=true` ao `.env` do agente e execute `docker compose up -d`. Até lá, o agente aparece com **Observabilidade de dados desativada**, e um banco de dados conectado por meio dele diz o que fazer.
 
-O OneUptime informa ao agente qual banco de dados ler e quais verificações estão pendentes, cada uma com o seu tipo e a tabela e as colunas que lê. Ele nunca envia uma instrução nem um login. O agente monta cada instrução sozinho, a partir das mesmas formas fixas que os coletores do próprio OneUptime usam, e executa cada uma em uma transação somente leitura com limite de 30 segundos. Ele só executa uma verificação quando cada tabela e coluna que ela cita está no catálogo que ele acabou de ler, vincula cada valor com o qual a verificação compara e devolve um número por verificação, nunca uma linha. As verificações **SQL personalizado** e **Linhas com falha** só rodam onde o responsável pelo agente define `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; nos outros lugares elas avisam isso, e todas as demais verificações rodam.
+O OneUptime informa ao agente qual banco de dados ler (ou todos os bancos de dados acessíveis que não sejam do sistema em um servidor MySQL ou MariaDB quando nenhum banco de dados for informado) e quais verificações estão pendentes, cada uma com o seu tipo e a tabela e as colunas que lê. Ele nunca envia uma instrução nem um login. O agente monta cada instrução sozinho, a partir das mesmas formas fixas que os coletores do próprio OneUptime usam, e executa cada uma em uma transação somente leitura com limite de 30 segundos. Ele só executa uma verificação quando cada tabela e coluna que ela cita está no catálogo que ele acabou de ler, vincula cada valor com o qual a verificação compara e devolve um número por verificação, nunca uma linha. As verificações **SQL personalizado** e **Linhas com falha** só rodam onde o responsável pelo agente define `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; nos outros lugares elas avisam isso, e todas as demais verificações rodam.
 
 O agente lê o catálogo com `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`, ou com o login do coletor, e executa as verificações com `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`, ou com o login do catálogo: conceda a cada um só o que as abas abaixo listam para ele. O README do agente lista todas as variáveis.
 
@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-A string de conexão: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. O OneUptime lê `pg_class`, `pg_stat_user_tables` e `pg_attribute`: uma tabela mudou quando os contadores de inserção, atualização ou exclusão dela se moveram, e foi lida quando os contadores de varredura se moveram.
+Requer PostgreSQL 10 ou posterior. A string de conexão: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. O OneUptime lê `pg_class`, `pg_stat_user_tables` e `pg_attribute`: uma tabela mudou quando os contadores de inserção, atualização ou exclusão dela se moveram, e foi lida quando os contadores de varredura se moveram.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` permite que o OneUptime veja escritas e leituras entre uma coleta e outra; sem ele, `information_schema.TABLES` ainda diz quando cada tabela mudou pela última vez.
+Requer MySQL 5.7 ou posterior, ou MariaDB 10.1 ou posterior. `performance_schema` permite que o OneUptime veja escritas e leituras entre uma coleta e outra; sem ele, `information_schema.TABLES` ainda diz quando cada tabela mudou pela última vez. Informe um banco de dados para acompanhar somente ele, ou deixe-o de fora (e conceda permissões em `*.*` em vez de `orders.*`) para acompanhar todos os bancos de dados que o login pode ler, exceto os do próprio servidor.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-O Oracle é lido pelo próprio protocolo, sem instalar um cliente Oracle: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. O usuário vê as tabelas que pode ler: conceda `READ` em cada tabela a monitorar, o que permite consultá-las sem nunca bloqueá-las ou alterá-las. `SELECT_CATALOG_ROLE` permite ao OneUptime ler o tamanho de cada tabela, e `ALL_TAB_MODIFICATIONS` dá os inserts, updates e deletes de cada tabela desde as últimas estatísticas, e quando ela mudou pela última vez.
+Requer Oracle Database 12.1 ou posterior. O Oracle é lido pelo próprio protocolo, sem instalar um cliente Oracle: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. O usuário vê as tabelas que pode ler: conceda `READ` em cada tabela a monitorar, o que permite consultá-las sem nunca bloqueá-las ou alterá-las. `SELECT_CATALOG_ROLE` permite ao OneUptime ler o tamanho de cada tabela, e `ALL_TAB_MODIFICATIONS` dá os inserts, updates e deletes de cada tabela desde as últimas estatísticas, e quando ela mudou pela última vez.
 @tab Amazon Athena
 Um banco de dados do Glue é um banco de dados. Suas tabelas e views, suas colunas e estatísticas, e o último commit de cada tabela Iceberg vêm da API do Glue Data Catalog, que não lê dados e não custa nada. As verificações são executadas como consultas do Athena no workgroup que você indicar. Conecte-se com as chaves de um usuário ou função do IAM que possa chamar `glue:GetDatabase` e `glue:GetTables` e, para as verificações, executar consultas do Athena no workgroup com acesso de leitura aos dados das tabelas:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-O MongoDB é lido pelo próprio driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, ou `mongodb://` com os hosts de um replica set. Um banco de dados no caminho é o único monitorado; sem ele, cada banco que o usuário pode ler é monitorado, e `{ role: "read", db: "orders" }` no lugar de `readAnyDatabase` o limita a um. Os documentos, o tamanho e as escritas de cada coleção vêm de `$collStats`, e quando ela recebeu o último documento, do seu `_id` mais recente. Seus campos vêm do esquema JSON do validador ou, senão, dos nomes e tipos dos campos dos seus 100 documentos mais recentes, calculados no banco para que nenhum valor saia dele. Os documentos são lidos em um secundário quando há um, e uma verificação personalizada é um pipeline de agregação, em JSON.
+Requer MongoDB 4.4 ou posterior. O MongoDB é lido pelo próprio driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, ou `mongodb://` com os hosts de um replica set. Um banco de dados no caminho é o único monitorado; sem ele, cada banco que o usuário pode ler é monitorado, e `{ role: "read", db: "orders" }` no lugar de `readAnyDatabase` o limita a um. Os documentos, o tamanho e as escritas de cada coleção vêm de `$collStats`, e quando ela recebeu o último documento, do seu `_id` mais recente. Seus campos vêm do esquema JSON do validador ou, senão, dos nomes e tipos dos campos dos seus 100 documentos mais recentes, calculados no banco para que nenhum valor saia dele. Os documentos são lidos em um secundário quando há um, e uma verificação personalizada é um pipeline de agregação, em JSON.
 @tab Microsoft Dataverse
 O OneUptime se conecta ao ambiente como um aplicativo. Registre um no Microsoft Entra ID e dê a ele um segredo do cliente. Depois, adicione-o ao ambiente como usuário de aplicativo: no Power Platform admin center, abra o ambiente e depois **Settings** > **Users + permissions** > **Application users** > **New app user**. Dê a ele uma função de segurança que possa ler as tabelas que você observa.
 

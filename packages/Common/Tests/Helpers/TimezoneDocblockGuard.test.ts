@@ -95,13 +95,12 @@ describe("every test that runs in a zone asks for it in a docblock Jest reads", 
 
   test("the walk reads the test files of every package", () => {
     // Guards the guard: a broken walk would leave the scan reading nothing.
-    expect(testFiles.length).toBeGreaterThan(5000);
+    expect(testFiles.length).toBeGreaterThan(2500);
     expect(testFiles).toEqual(
       expect.arrayContaining([
         "packages/Common/Tests/Types/DateClickhouseFormat.test.ts",
         "packages/Common/Tests/UI/Components/XAxisDaylightSaving.test.ts",
         "packages/App/Tests/Dashboard/ChartGridStep.test.ts",
-        "packages/Probe/Tests/Utils/Monitors/DigOutputLinearTime.test.ts",
       ]),
     );
   });

@@ -30,7 +30,7 @@ flowchart TB
 
 - **Las canalizaciones se ejecutan en orden**: el de la lista, que se cambia arrastrando las filas. Una canalización solo toca los registros con los que coincide su filtro, y se ejecuta toda canalización cuyo filtro coincida, no solo la primera.
 - **Los procesadores también se ejecutan en orden**, y cada uno ve lo que produjo el anterior, así que un analizador tiene que ir antes que un procesador que lee los campos que él extrae. El filtro de una canalización posterior también ve lo que cambiaron las anteriores.
-- **El procesamiento ocurre en la ingesta.** Cambiar una canalización afecta a los registros que llegan después, en aproximadamente un minuto; los registros ya guardados no se vuelven a procesar.
+- **El procesamiento ocurre en la ingesta.** Cambiar una canalización afecta a los registros que llegan después, en unos segundos; los registros ya guardados no se vuelven a procesar.
 - **Un procesador nunca descarta ni vacía un registro.** Una línea que un analizador no puede leer pasa sin cambios. Para descartar registros, use **Registros → Ajustes → Filtros de descarte**.
 - **Solo se ejecutan las canalizaciones y los procesadores habilitados.** Desactive uno en su página para pausarlo sin perder su configuración.
 
@@ -66,7 +66,7 @@ En **Procesadores**, haga clic en **Añadir procesador**, escriba un **Nombre de
 
 ### Ordenarlos
 
-Arrastre los procesadores para cambiar el orden en que se ejecutan, y arrastre las canalizaciones de la lista **Canalizaciones** del mismo modo. Los registros nuevos se procesan en aproximadamente un minuto.
+Arrastre los procesadores para cambiar el orden en que se ejecutan, y arrastre las canalizaciones de la lista **Canalizaciones** del mismo modo. Los registros nuevos se procesan en unos segundos.
 :::
 
 ### Condiciones de filtro

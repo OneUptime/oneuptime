@@ -4,7 +4,7 @@ Installez **OneUptime On-Call** depuis l'App Store sur un iPhone ou un iPad, con
 
 :::cards
 - [Installer l'application](#installer-lapplication): Depuis l'App Store.
-- [Se connecter](#se-connecter): L'adresse de votre OneUptime, puis votre compte.
+- [Se connecter](#se-connecter): OneUptime Cloud ou votre propre OneUptime, puis votre compte.
 - [Vérifier que les alertes atteignent l'appareil](#vérifier-que-les-alertes-atteignent-lappareil): Le trouver dans le tableau de bord et le tester.
 - [Sonner malgré le mode silencieux](#sonner-malgré-le-mode-silencieux): Les alertes critiques, le son d'alarme et son volume.
 - [Dépannage](#dépannage): Problèmes de connexion, de notifications et d'alertes critiques.
@@ -28,24 +28,25 @@ L'App Store tient l'application à jour tant que **Mises à jour des apps** est 
 
 ```mermaid title="Ce que fait l'application quand vous vous connectez"
 flowchart TB
-    Address["Vous saisissez l'adresse<br/>de votre OneUptime"]
-    Check["L'application vérifie que<br/>votre OneUptime répond"]
-    SignIn["Vous vous connectez :<br/>mot de passe,<br/>clé d'accès ou SSO"]
+    Cloud["L'application s'ouvre<br/>sur l'écran de connexion<br/>de OneUptime Cloud"]
+    Server["Auto-hébergé : vous<br/>changez de serveur, et<br/>l'application vérifie que<br/>votre OneUptime répond"]
+    SignIn["Vous vous connectez :<br/>mot de passe, Google,<br/>Microsoft, clé d'accès<br/>ou SSO"]
     Allow["Vous autorisez<br/>les notifications"]
     Register["L'application<br/>enregistre l'appareil<br/>dans chaque projet"]
     Rules["Chaque projet liste<br/>l'appareil, avec les règles<br/>d'astreinte par défaut"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Saisir l'adresse de votre OneUptime
-Ouvrez l'application. Sur **Connect your workspace**, gardez `https://oneuptime.com` pour OneUptime Cloud, ou saisissez l'adresse de votre propre OneUptime, puis touchez **Connect**. L'application continue dès que `https://<your-oneuptime>/api/status` répond.
+### Connecter l'application à votre OneUptime
+Ouvrez l'application. Elle s'ouvre sur **Welcome back**, l'écran de connexion de OneUptime Cloud, `https://oneuptime.com` : sur OneUptime Cloud, il n'y a rien à changer. Sur un OneUptime auto-hébergé, touchez **Using self-hosted? Change server** en bas, saisissez l'adresse de votre OneUptime sur **Connect your workspace**, puis touchez **Connect**. L'application continue dès que `https://<your-oneuptime>/api/status` répond. L'écran de connexion affiche ensuite votre OneUptime sous **Connected server**.
 
 ### Vous connecter à votre compte
 Utilisez la méthode de connexion de votre compte :
 
 - Votre e-mail et votre mot de passe, puis **Sign In**. **Forgot password?** vous envoie par e-mail un lien pour en définir un nouveau.
 - **Sign in with SSO**, si votre organisation utilise l'authentification unique. Choisissez votre fournisseur, ou saisissez votre e-mail professionnel et touchez **Continue**. Un navigateur sécurisé s'ouvre, et vous revenez dans l'application une fois connecté.
+- **Continue with Google** ou **Sign in with Microsoft**, quand votre OneUptime les propose, comme OneUptime Cloud. Un navigateur sécurisé s'ouvre, et vous revenez dans l'application une fois connecté.
 - **Sign in with a passkey**, une fois que vous en avez ajouté une dans le tableau de bord : voir [Ajouter une clé d'accès](/docs/introduction/your-account#ajouter-une-clé-daccès). Une fenêtre de navigateur s'ouvre pour la confirmer, puis vous ramène.
 
 Si l'authentification à deux facteurs est activée, saisissez le code à six chiffres de votre application d'authentification, ou l'un de vos codes de secours. Une clé de sécurité ne peut pas être utilisée dans l'application. Si votre administrateur exige l'authentification à deux facteurs et que vous ne l'avez pas encore configurée, l'application configure d'abord avec vous une application d'authentification.
@@ -98,10 +99,10 @@ Dans l'application, ouvrez **Settings** et activez **Critical On-Call Alerts** s
 Quand iOS demande si OneUptime On-Call peut envoyer des alertes critiques, touchez **Autoriser**. iOS ajoute alors un interrupteur **Alertes critiques** pour l'application sous **Réglages → Notifications → OneUptime On-Call**, où vous pourrez changer d'avis plus tard. La ligne sous l'interrupteur de l'application indique si les alertes sonneront.
 
 ### Choisir un son d'alarme et son volume
-Touchez **Alarm sound** sous l'interrupteur. En plus du son d'alerte critique de l'appareil, elle propose Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement et monte. Touchez lecture à côté d'un son pour l'écouter. Choisissez ensuite le volume auquel une alerte sonne : 25 %, 50 %, 75 % ou 100 %, la valeur par défaut.
+Touchez **Alarm Sound** sous l'interrupteur. En plus du son d'alerte critique de l'appareil, elle propose Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement et monte. Touchez lecture à côté d'un son pour l'écouter. Choisissez ensuite le volume auquel une alerte sonne : 25 %, 50 %, 75 % ou 100 %, la valeur par défaut.
 :::
 
-Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages de l'appareil quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** appareil en silencieux pour entendre ce que fera une alerte. L'aperçu de l'écran **Alarm sound** joue au volume de la sonnerie, et pas du tout en silencieux ; une vraie alerte sonne malgré le mode silencieux au volume que vous avez choisi.
+Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages de l'appareil quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** appareil en silencieux pour entendre ce que fera une alerte. L'aperçu de l'écran **Alarm Sound** joue au volume de la sonnerie, et pas du tout en silencieux ; une vraie alerte sonne malgré le mode silencieux au volume que vous avez choisi.
 
 > [!NOTE]
 > Les alertes critiques demandent OneUptime On-Call 1.5.0 ou version ultérieure depuis l'App Store. Les versions antérieures ont été compilées sans l'autorisation d'Apple pour les alertes critiques : iOS ne leur a donc jamais proposé l'interrupteur.
@@ -143,7 +144,7 @@ Activez d'abord **Critical On-Call Alerts** dans l'application : iOS n'ajoute so
 :::
 
 :::details Les alertes critiques restent muettes
-Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque. Vérifiez que **Alertes critiques** est activé sous **Réglages → Notifications → OneUptime On-Call**, et que le volume de l'écran **Alarm sound** de l'application n'est pas trop bas.
+Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque. Vérifiez que **Alertes critiques** est activé sous **Réglages → Notifications → OneUptime On-Call**, et que le volume de l'écran **Alarm Sound** de l'application n'est pas trop bas.
 :::
 
 :::details Pas d'interrupteur Biometric Unlock

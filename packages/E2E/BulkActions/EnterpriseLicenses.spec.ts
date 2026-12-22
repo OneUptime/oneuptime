@@ -537,3 +537,199 @@ test.describe("in German", () => {
     await screenshot(page, "bulk-delete-dialog-german");
   });
 });
+
+/*
+ * A license's own page (#13779): who at the customer is told about the
+ * license, the two actions on their access - each asked first - and what
+ * the customer was sent and did on their license page.
+ */
+const ACME_LICENSE: string =
+  "/admin/settings/enterprise-licenses/6c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e04?page=license";
+
+interface CustomerAccessPost {
+  licenseId: string;
+  action: string;
+  data: Record<string, unknown>;
+}
+
+async function customerAccessPosts(
+  page: Page,
+): Promise<Array<CustomerAccessPost>> {
+  return await page.evaluate((): Array<CustomerAccessPost> => {
+    return (
+      window as unknown as {
+        __fixture: { posts: Array<CustomerAccessPost> };
+      }
+    ).__fixture.posts;
+  });
+}
+
+async function openCustomerAccess(
+  page: Page,
+  search: string = "",
+): Promise<Locator> {
+  await page.goto(`${ACME_LICENSE}${search}`);
+  const access: Locator = page.getByTestId(
+    "enterprise-license-customer-access",
+  );
+  await expect(access).toBeVisible();
+  return access;
+}
+
+// The card that holds a part of the page, by its title.
+function cardTitled(page: Page, title: string): Locator {
+  return page
+    .getByTestId("card")
+    .filter({
+      has: page
+        .getByTestId("card-details-heading")
+        .getByText(title, { exact: true }),
+    })
+    .last();
+}
+
+async function shootCard(
+  page: Page,
+  title: string,
+  name: string,
+): Promise<void> {
+  fs.mkdirSync(SCREENSHOTS, { recursive: true });
+  const card: Locator = cardTitled(page, title);
+  await card.scrollIntoViewIfNeeded();
+  await card.screenshot({
+    path: path.join(SCREENSHOTS, `license-${name}-synthetic.png`),
+    animations: "disabled",
+  });
+}
+
+test.describe("a license's page: its customer's access (#13779)", () => {
+  test("names the contacts, and lists what they were sent and did, newest first", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openCustomerAccess(page);
+
+    await expect(
+      page.getByTestId("enterprise-license-contacts").getByRole("listitem"),
+    ).toHaveText(["it-ops@acme.com", "procurement@acme.com"]);
+    // Sent when the license was issued: nothing is waiting to go.
+    await expect(
+      page.getByTestId("enterprise-license-email-status"),
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId("enterprise-license-customer-access"),
+    ).toContainText(
+      "A contact can also ask for a new link to the license page at http://localhost/accounts/enterprise-license.",
+    );
+
+    const activity: Locator = cardTitled(page, "Customer Activity");
+    await expect(activity.locator("tbody tr")).toHaveCount(4);
+    await expect(activity.locator("tbody tr").first()).toContainText(
+      "License page link",
+    );
+    await expect(activity.locator("tbody tr").first()).toContainText(
+      "procurement@acme.com",
+    );
+    await expect(activity.locator("tbody tr").last()).toContainText(
+      "License email",
+    );
+    await expect(activity.locator("tbody tr").last()).toContainText(
+      "it-ops@acme.com",
+    );
+    await expect(activity.locator("tbody tr").last()).toContainText("Sent");
+    await expect(activity).toContainText("License key viewed");
+    await expect(activity).toContainText("Offline license token created");
+
+    await shootCard(page, "Customer Access", "customer-access");
+    await shootCard(page, "Customer Activity", "customer-activity");
+  });
+
+  test("Send License Email says what it does, asks first, then says to how many it went", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openCustomerAccess(page);
+
+    await page.getByRole("button", { name: "Send License Email" }).click();
+    await expect(dialog(page)).toContainText(
+      "Each contact gets the license email again, with a new link to the license page. Links sent before keep working until they expire.",
+    );
+    expect(await customerAccessPosts(page)).toEqual([]);
+    await screenshot(page, "send-license-email-dialog");
+
+    await dialog(page).getByRole("button", { name: "Send Email" }).click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(
+      page.getByTestId("enterprise-license-customer-access-notice"),
+    ).toHaveText("The license email was sent to 2 addresses.");
+    expect(await customerAccessPosts(page)).toEqual([
+      {
+        licenseId: "6c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e04",
+        action: "send-license-email",
+        data: {},
+      },
+    ]);
+  });
+
+  test("Revoke Page Links says what it does, asks first, then says how many stopped working", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openCustomerAccess(page);
+
+    await page.getByRole("button", { name: "Revoke Page Links" }).click();
+    await expect(dialog(page)).toContainText(
+      "Every link to this license's page stops working now. Its contacts can still ask for a new one with their email address.",
+    );
+    await dialog(page).getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog(page)).toBeHidden();
+    expect(await customerAccessPosts(page)).toEqual([]);
+
+    await page.getByRole("button", { name: "Revoke Page Links" }).click();
+    await dialog(page).getByRole("button", { name: "Revoke Links" }).click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(
+      page.getByTestId("enterprise-license-customer-access-notice"),
+    ).toHaveText("2 page links were revoked.");
+    expect(await customerAccessPosts(page)).toEqual([
+      {
+        licenseId: "6c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e04",
+        action: "revoke-page-links",
+        data: {},
+      },
+    ]);
+  });
+
+  test("in dark mode, the card and the activity are drawn dark", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openCustomerAccess(page, "&theme=dark");
+    await expect(page.locator("html")).toHaveClass(/dark/);
+
+    for (const title of ["Customer Access", "Customer Activity"]) {
+      // The card's frame, which draws its background.
+      const background: string = await cardTitled(page, title)
+        .locator(":scope > div")
+        .first()
+        .evaluate((element: Element): string => {
+          return getComputedStyle(element).backgroundColor;
+        });
+      const [red, green, blue]: Array<number> = (
+        background.match(/\d+(\.\d+)?/g) || ["255", "255", "255"]
+      ).map(Number);
+      // Darker than mid-grey: a light card on a dark page would stand out.
+      expect({ title, dark: red! + green! + blue! < 3 * 128 }).toEqual({
+        title,
+        dark: true,
+      });
+    }
+
+    await shootCard(page, "Customer Access", "customer-access-dark");
+    await shootCard(page, "Customer Activity", "customer-activity-dark");
+  });
+});

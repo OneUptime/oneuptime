@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/react-native-replay",
-  "version": "18.1.0",
+  "version": "18.8.0",
   "description": "Privacy-first OneUptime session replay recorder for React Native applications.",
   "repository": {
     "type": "git",
@@ -66,6 +66,11 @@
   "overrides": {
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.3.2"
+    },
+    "glob": "^14.0.9",
+    "test-exclude": {
+      ".": "^7.0.2",
+      "minimatch": "^11.0.12"
     }
   }
 }

@@ -315,7 +315,7 @@ describe("EntityDropdown inline quick-create", () => {
       Permission.Public,
       Permission.User,
       Permission.CurrentUser,
-      Permission.ReadLabel,
+      Permission.ReadProjectLabel,
     ];
 
     render(

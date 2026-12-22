@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Docker なしの場合は、`systemctl status oneuptime-openstack-agent oneuptim
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー。 |
 | `OPENSTACK_CLOUD_NAME` | はい | OneUptime でのクラウドの名前。すべてのメトリクスに `openstack.cloud.name` リソース属性として付与されます。固定してください。変更すると新しいクラウドとして登録されます。既定値は `openstack`。 |
 | `OPENSTACK_AUTH_URL` | 同梱のエクスポーター | インストールスクリプトの質問への回答で、Keystone の認証 URL。`/v3` がなければ追加されます。 |
 | `OPENSTACK_EXPORTER_CLOUDS` | はい | 角括弧の中のリージョン（`[RegionOne,RegionTwo]` など）。それぞれ `clouds.yaml` のエントリ名です。既定値は `[RegionOne]`。 |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-引数がない場合、スクリプトはマシンを調べ、判断できなければ尋ねます。OneUptime の URL、取り込みキー、クラウドの名前（OneUptime でそのクラウドが持つ名前と同じでなければなりません）、そしてこのマシンが担当するリージョンを尋ねます。すべての回答は環境変数でも指定できるため、多数のマシンに対する実行では何も尋ねられません。`ONEUPTIME_URL`、`ONEUPTIME_TELEMETRY_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME`、`OPENSTACK_LOGS_PROFILE` です。もう一度実行するとアップグレードになり、すべての回答が保持されます。
+引数がない場合、スクリプトはマシンを調べ、判断できなければ尋ねます。OneUptime の URL、取り込みキー、クラウドの名前（OneUptime でそのクラウドが持つ名前と同じでなければなりません）、そしてこのマシンが担当するリージョンを尋ねます。すべての回答は環境変数でも指定できるため、多数のマシンに対する実行では何も尋ねられません。`ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME`、`OPENSTACK_LOGS_PROFILE` です。もう一度実行するとアップグレードになり、すべての回答が保持されます。
 
 | 変数 | 用途 |
 | --- | --- |
@@ -1547,7 +1547,7 @@ openstack volume list --name 'oneuptime-check-'
 
 ## AI エージェント
 
-エージェントの `docker-compose.yml` は、**OpenStack AI エージェント**（`oneuptime-openstack-ai-agent`、イメージ `oneuptime/resource-ai-agent:release`）も動かします。OneUptime AI がこのクラウドのインシデントやアラートを調査する間、これを通じて読み取り専用の `openstack` コマンドを実行します。`openstack compute service list --host compute-01`、`openstack server list --all-projects --limit 50 --host compute-01`、`openstack server event list ID`、`openstack network agent list`、`openstack volume service list` などで、実行したものを引用して示します。エージェントには `openstack` バイナリもシェルもありません。各コマンドは、それに答えるサービスへの 1 回の `GET` になり、エージェント自身の認証情報で実行されます。エージェントは、Collector が報告するのと同じ `OPENSTACK_CLOUD_NAME` で登録されるため、このクラウドを担当します。
+エージェントの `docker-compose.yml` は、**OpenStack AI エージェント**（`oneuptime-openstack-ai-agent`、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）も動かします。OneUptime AI がこのクラウドのインシデントやアラートを調査する間、これを通じて読み取り専用の `openstack` コマンドを実行します。`openstack compute service list --host compute-01`、`openstack server list --all-projects --limit 50 --host compute-01`、`openstack server event list ID`、`openstack network agent list`、`openstack volume service list` などで、実行したものを引用して示します。エージェントには `openstack` バイナリもシェルもありません。各コマンドは、それに答えるサービスへの 1 回の `GET` になり、エージェント自身の認証情報で実行されます。エージェントは、Collector が報告するのと同じ `OPENSTACK_CLOUD_NAME` で登録されるため、このクラウドを担当します。
 
 - **AI による調査は、既定でオンです。** エージェントが接続すると、OneUptime AI はこれを使ってこのクラウドのインシデントやアラートを調査し、クラウドの**概要**にはエージェントのステータスが表示されます。止めるには、エージェントが動作する場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定します。**AI → AI エージェント** には、エージェントのステータス、**接続をテスト**、**エージェントをリセット**、インストール手順があり、**AI → インサイト** には実行した内容、**AI → ログ** には実行したコマンドがあります。
 - **指示がない限り、読み取りのみです。** 修正は、2 回オプトインするまでオフで、専用の認証情報を使います。[修正](#修正)を参照してください。Keystone のユーザー、認証情報、ロールの割り当て、コンソール、ゲストが出力したもの、Barbican のシークレットは、読み取りも変更も禁止されています。
@@ -1741,17 +1741,17 @@ sudo userdel oneuptime-openstack
 
 | イメージ | 入手先 | 用途 |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Collector。常に必要で、[ログ](#サービスログ)と[トレース](#コントロールプレーンでリクエストをトレースする)のプロファイルも同じものを動かします |
+| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | Collector。常に必要で、[ログ](#サービスログ)と[トレース](#コントロールプレーンでリクエストをトレースする)のプロファイルも同じものを動かします |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | 同梱のエクスポーターと、プロジェクトクォータを読み取るもの。[独自のエクスポーターを動かす](#エージェントをインストールして起動する)場合は不要です |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | [AI エージェント](#ai-エージェント)。`docker-compose.yml` からそのサービスを外す場合は不要です。`release` タグは OneUptime のリリースごとに動くため、アップグレードのときにもう一度コピーしてください |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [AI エージェント](#ai-エージェント)。`docker-compose.yml` からそのサービスを外す場合は不要です。タグはお使いの OneUptime リリースと一致するため、アップグレードのときは新しいリリースのタグをコピーしてください |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | [データベース経路](/docs/telemetry/openstack-very-large-clouds#データベース経由)のみ |
 
 ダイジェストを指定している 2 つはダイジェストでコピーされるため、ダイジェストを保持するミラーには同じバイト列が入ります。インターネットとレジストリの両方に到達できるマシンでは、`crane copy` がそれを保持します（`skopeo copy --all --preserve-digests` でも同様です）。または、`docker save` でファイルに保存し、それを持ち込んで、エージェントのマシンで `docker load` します。
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 その後、エージェントのマシンで、お客様自身の OneUptime から、通常どおり[インストールスクリプト](#エージェントをインストールして起動する)を実行します。スクリプトはイメージの pull を試み、できなければその旨を伝えて、マシンにあるもので起動します。レジストリを使う場合は、`docker-compose.yml` の各 `image:` を自分のコピーに変更し、`docker compose up -d` を実行します。`install.sh` は実行のたびに `docker-compose.yml` を置き換え、編集したものを `docker-compose.yml.bak.<timestamp>` として保持するので、[アップグレード](#エージェントをアップグレードする)の後はもう一度編集してください。

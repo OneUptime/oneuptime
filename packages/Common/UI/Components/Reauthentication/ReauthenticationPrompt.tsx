@@ -119,6 +119,7 @@ export const REAUTHENTICATION_PROMPT_COPY: {
   signInAgainVercel: string;
   signInAgainVercelWithLink: string;
   signInAgainVercelWithoutLink: string;
+  neverSetPassword: string;
 } = {
   title: translationKey("Confirm It's You"),
   signInAgainTitle: translationKey("Sign In Again"),
@@ -192,6 +193,14 @@ export const REAUTHENTICATION_PROMPT_COPY: {
   ),
   signInAgainVercelWithoutLink: translationKey(
     "Set a password with Forgot password? on the sign-in page, then confirm it's you with it instead.",
+  ),
+  /*
+   * Existing accounts created through a provider before `isPasswordGenerated`
+   * existed (#10528) cannot be told apart by a migration; when such a session
+   * is asked for a password, tell them how to set one if they never did.
+   */
+  neverSetPassword: translationKey(
+    "Never set a OneUptime password? Set one with Forgot password? on the sign-in page, then confirm it's you with it.",
   ),
 };
 
@@ -486,6 +495,7 @@ interface OpenPrompt {
   windowInMinutes: number;
   purpose: ReauthenticationPurpose;
   signInAgain: ReauthenticationSignInAgain | null;
+  signedInWithProvider: boolean;
   resolve: (isConfirmed: boolean) => void;
 }
 
@@ -537,6 +547,7 @@ const ReauthenticationPrompt: FunctionComponent = (): ReactElement => {
       windowInMinutes: status.windowInMinutes,
       purpose: purpose,
       signInAgain: status.signInAgain,
+      signedInWithProvider: status.signedInWithProvider === true,
       resolve: resolve,
     };
 
@@ -1060,6 +1071,18 @@ const ReauthenticationPrompt: FunctionComponent = (): ReactElement => {
                   );
                 })}
               </div>
+            ) : (
+              <></>
+            )}
+            {prompt.signedInWithProvider ? (
+              <p
+                className="text-sm text-gray-500"
+                data-testid="reauthentication-never-set-password"
+              >
+                {translator.translateText(
+                  REAUTHENTICATION_PROMPT_COPY.neverSetPassword,
+                )}
+              </p>
             ) : (
               <></>
             )}

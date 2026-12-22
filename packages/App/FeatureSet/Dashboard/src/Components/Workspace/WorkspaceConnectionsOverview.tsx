@@ -97,6 +97,7 @@ export interface ComponentProps {
   slackPage: PageMap;
   microsoftTeamsPage: PageMap;
   mattermostPage: PageMap;
+  matrixPage: PageMap;
 }
 
 const WorkspaceConnectionsOverview: FunctionComponent<ComponentProps> = (
@@ -108,6 +109,7 @@ const WorkspaceConnectionsOverview: FunctionComponent<ComponentProps> = (
     [WorkspaceType.Slack]: props.slackPage,
     [WorkspaceType.MicrosoftTeams]: props.microsoftTeamsPage,
     [WorkspaceType.Mattermost]: props.mattermostPage,
+    [WorkspaceType.Matrix]: props.matrixPage,
   };
 
   let body: ReactElement;

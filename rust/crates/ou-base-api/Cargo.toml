@@ -1,0 +1,48 @@
+[package]
+name = "ou-base-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Test doubles (`InMemoryAuthResolver`, `NoopMarkdownFilesResolver`) excluded from production binaries.
+testkit = []
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+ou-auth.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-db-pg.workspace = true
+ou-runtime.workspace = true
+ou-schema-ir.workspace = true
+ou-security.workspace = true
+ou-wire.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+ou-base-api = { path = ".", features = ["testkit"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+tower.workspace = true

@@ -764,6 +764,204 @@ describe("a question nothing answers (#6816)", () => {
     expect(palette()).toBeNull();
   });
 
+  test("Enter asks it while the docs are still searched, and the search counts as one that found nothing (#13528)", async () => {
+    let answerDocs: () => void = (): void => {};
+    const answer: (data: unknown) => unknown = (data: unknown): unknown => {
+      return {
+        ok: true,
+        status: 200,
+        json: (): Promise<unknown> => {
+          return Promise.resolve(data);
+        },
+      };
+    };
+    // The docs search answers when the test says so, as a slow docs server would.
+    fetchMock.mockImplementation((url: unknown): Promise<unknown> => {
+      if (String(url).includes("/search/")) {
+        return new Promise<unknown>((resolve: (value: unknown) => void) => {
+          answerDocs = (): void => {
+            resolve(answer({ results: [] }));
+          };
+        });
+      }
+
+      return Promise.resolve(answer(GLOSSARY));
+    });
+    const foundNothing: () => Array<Array<unknown>> = (): Array<
+      Array<unknown>
+    > => {
+      return sendEventMock.mock.calls.filter(
+        (call: Array<unknown>): boolean => {
+          return call[0] === ProductEventName.SearchFoundNothing;
+        },
+      );
+    };
+
+    render(<DashboardCommandPalette />);
+    openPalette();
+    await search(QUESTION);
+
+    // Search is still searching the docs, and offers the question meanwhile.
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
+    expect(option("fallback-ask-ai-question")).toHaveTextContent(
+      `Ask AI: ${QUESTION}`,
+    );
+
+    fireEvent.keyDown(screen.getByTestId("command-palette-input"), {
+      key: "Enter",
+    });
+
+    expect(takePendingAskAiRequest()).toEqual({ prompt: QUESTION });
+    expect(palette()).toBeNull();
+    expect(foundNothing()).toHaveLength(1);
+    expect(foundNothing()[0]![1]).toMatchObject({
+      source: "command_palette",
+      query_length: QUESTION.length,
+    });
+
+    // The docs answering after Search closed change nothing.
+    await act(async () => {
+      answerDocs();
+    });
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(1100);
+    });
+
+    expect(foundNothing()).toHaveLength(1);
+  });
+
+  test("after records were found, typing a question drops the stale rows at once, offers Ask AI, and Enter asks it instead of opening the stale row (#13537)", async () => {
+    isMasterAdminMock.mockReturnValue(true);
+    let holdNewSearches: boolean = false;
+    const heldResolvers: Array<() => void> = [];
+    const SERVICE_ID: string = "5d6b2a0c-6a3e-4c2b-9f43-3f1b0a7c1d11";
+    const EXTENDED_QUESTION: string = "checkout why did latency spike?";
+
+    getListMock.mockImplementation((data: unknown): Promise<unknown> => {
+      if (holdNewSearches) {
+        return new Promise<unknown>((resolve: (value: unknown) => void) => {
+          heldResolvers.push((): void => {
+            resolve({ data: [], count: 0 });
+          });
+        });
+      }
+
+      const modelType: { new (): unknown } = (
+        data as { modelType: { new (): unknown } }
+      ).modelType;
+
+      if (modelType === Service) {
+        return Promise.resolve({
+          data: [{ _id: SERVICE_ID, name: "Checkout API" }],
+          count: 1,
+        });
+      }
+
+      return Promise.resolve({ data: [], count: 0 });
+    });
+
+    const answer: (data: unknown) => unknown = (data: unknown): unknown => {
+      return {
+        ok: true,
+        status: 200,
+        json: (): Promise<unknown> => {
+          return Promise.resolve(data);
+        },
+      };
+    };
+
+    fetchMock.mockImplementation((url: unknown): Promise<unknown> => {
+      if (String(url).includes("/search/")) {
+        if (holdNewSearches) {
+          return new Promise<unknown>((resolve: (value: unknown) => void) => {
+            heldResolvers.push((): void => {
+              resolve(answer({ results: [] }));
+            });
+          });
+        }
+        return Promise.resolve(answer({ results: [] }));
+      }
+      return Promise.resolve(answer(GLOSSARY));
+    });
+
+    const foundNothing: () => Array<Array<unknown>> = (): Array<
+      Array<unknown>
+    > => {
+      return sendEventMock.mock.calls.filter(
+        (call: Array<unknown>): boolean => {
+          return call[0] === ProductEventName.SearchFoundNothing;
+        },
+      );
+    };
+
+    render(<DashboardCommandPalette />);
+    openPalette();
+    await search("checkout");
+
+    const staleServiceId: string = `services-services-${SERVICE_ID}`;
+    expect(option(staleServiceId)).toHaveTextContent("Checkout API");
+    expect(option(staleServiceId)).toHaveAttribute("aria-selected", "true");
+    expect(option("fallback-ask-ai-question")).toBeNull();
+
+    // Hold the next record & docs searches, then keep typing a question.
+    holdNewSearches = true;
+    fireEvent.change(screen.getByTestId("command-palette-input"), {
+      target: { value: EXTENDED_QUESTION },
+    });
+
+    // Immediately during debounce: stale record is gone and Ask AI is offered & selected.
+    expect(option(staleServiceId)).toBeNull();
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
+    expect(option("fallback-ask-ai-question")).toHaveTextContent(
+      `Ask AI: ${EXTENDED_QUESTION}`,
+    );
+    expect(option("fallback-ask-ai-question")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Advance past debounce so the new record & docs searches are in flight and held.
+    await act(async () => {
+      jest.advanceTimersByTime(250);
+    });
+    await settle();
+
+    expect(heldResolvers.length).toBeGreaterThan(0);
+    expect(option(staleServiceId)).toBeNull();
+    expect(screen.getByTestId("command-palette-searching")).toBeInTheDocument();
+    expect(option("fallback-ask-ai-question")).toHaveTextContent(
+      `Ask AI: ${EXTENDED_QUESTION}`,
+    );
+
+    // Enter asks Ask AI — never opens the stale Checkout API service.
+    fireEvent.keyDown(screen.getByTestId("command-palette-input"), {
+      key: "Enter",
+    });
+
+    expect(navigateMock).not.toHaveBeenCalled();
+    expect(takePendingAskAiRequest()).toEqual({ prompt: EXTENDED_QUESTION });
+    expect(palette()).toBeNull();
+    expect(foundNothing()).toHaveLength(1);
+    expect(foundNothing()[0]![1]).toMatchObject({
+      source: "command_palette",
+      query_length: EXTENDED_QUESTION.length,
+    });
+
+    // Answering the held searches after close changes nothing.
+    await act(async () => {
+      heldResolvers.splice(0).forEach((resolve: () => void): void => {
+        resolve();
+      });
+    });
+    await settle();
+    await act(async () => {
+      jest.advanceTimersByTime(1100);
+    });
+    expect(navigateMock).not.toHaveBeenCalled();
+    expect(foundNothing()).toHaveLength(1);
+  });
+
   test("the search still counts as one that found nothing", async () => {
     render(<DashboardCommandPalette />);
     openPalette();

@@ -105,7 +105,7 @@ Crie um arquivo `.env` ao lado deles. Ele contém o segredo do token, então man
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ O script de instalação grava estes valores em `/opt/oneuptime-proxmox-agent/.e
 | Variável | Obrigatória | Descrição |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sim | A sua URL do OneUptime, como `https://oneuptime.com` ou a sua instância auto-hospedada. Use `http://` e a porta dela se a instância for só HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sim | A chave de ingestão de **Configurações do projeto → Telemetria e APM → Chaves de ingestão**. |
+| `ONEUPTIME_INGESTION_KEY` | Sim | A chave de ingestão de **Configurações do projeto → Telemetria e APM → Chaves de ingestão**. |
 | `PROXMOX_CLUSTER_NAME` | Sim | O nome do cluster no OneUptime, marcado em cada métrica como o atributo de recurso `proxmox.cluster.name`. Mantenha-o estável: mudá-lo depois registra um segundo cluster. O padrão é `proxmox-cluster`. |
 | `PVE_HOST` | Sim | O nó de cuja API do Proxmox VE o exportador lê o cluster e que o agente de IA consulta, como `192.168.1.10`. Enquanto a API dele não responde, os dois usam o próximo nó em `PVE_NODES` que responde. |
 | `PVE_NODES` | Em um cluster | O endereço de API próprio de cada nó, separado por vírgulas e entre colchetes, como `[192.168.1.10,192.168.1.11,192.168.1.12]`. O exportador lê a inicialização no boot, a replicação e a assinatura só do nó que ele consulta, então cada nó é consultado por vez, e o agente lê o cluster a partir do próximo deles quando `PVE_HOST` cai. O padrão é só `PVE_HOST`, o que basta para um único nó. |
@@ -262,7 +262,7 @@ Descomente o receiver `journald` e o pipeline `logs` em `otel-collector-config.y
 A imagem padrão `otel/opentelemetry-collector-contrib` é construída `FROM scratch`: ela não tem `journalctl`, que o receiver do journald executa, e é executada como um usuário que não consegue ler o journal. Construa este wrapper e aponte `image:` em `docker-compose.yml` para ele:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.166.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -397,7 +397,7 @@ Depois exclua o token de API em *Datacenter → Permissions → API Tokens* se n
 
 ## Agente de IA
 
-O `docker-compose.yml` do agente também executa o **Agente de IA do Proxmox**, `oneuptime-proxmox-ai-agent` (imagem `oneuptime/resource-ai-agent:release`). Enquanto a OneUptime AI investiga um incidente ou alerta neste cluster, ela executa por meio dele comandos `pvesh` somente leitura — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — e, só se você permitir, aplica correções como iniciar ou reiniciar um convidado. Não há binário `pvesh` nele: cada comando vira exatamente uma chamada à API do Proxmox VE em `PVE_HOST`, com um token do mesmo `.env`. Ele se registra como o cluster chamado `PROXMOX_CLUSTER_NAME`, como o coletor, e aparece na página **Agente de IA** do cluster no OneUptime.
+O `docker-compose.yml` do agente também executa o **Agente de IA do Proxmox**, `oneuptime-proxmox-ai-agent` (imagem `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Enquanto a OneUptime AI investiga um incidente ou alerta neste cluster, ela executa por meio dele comandos `pvesh` somente leitura — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — e, só se você permitir, aplica correções como iniciar ou reiniciar um convidado. Não há binário `pvesh` nele: cada comando vira exatamente uma chamada à API do Proxmox VE em `PVE_HOST`, com um token do mesmo `.env`. Ele se registra como o cluster chamado `PROXMOX_CLUSTER_NAME`, como o coletor, e aparece na página **Agente de IA** do cluster no OneUptime.
 
 - **As investigações de IA vêm ativadas por padrão.** Assim que o agente se conecta, a OneUptime AI investiga com ele os incidentes e alertas deste cluster, e a **Visão geral** do cluster mostra o status do agente. Para parar, defina `ONEUPTIME_AI_INVESTIGATION=false` onde o agente é executado (**Alterar**, em **O que a IA pode fazer** na página do agente de IA, mostra como), ou deixe o agente de fora.
 - O token de API é o limite rígido. As investigações usam o token PVEAuditor do coletor (`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`), que pode ler e nada mais; se você executa o seu próprio exportador e não tem token em `.env`, adicione um. As correções precisam de um token próprio do agente de IA que possa ligar e desligar convidados (`VM.PowerMgmt`, por exemplo o papel `PVEVMUser` em `/vms` ou em um pool), definido como `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`.

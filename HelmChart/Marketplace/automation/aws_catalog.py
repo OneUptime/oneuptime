@@ -61,6 +61,17 @@ RELEASE_NOTES_LIMIT = 30000
 # error, once the change set is running, and documents no list. The GitHub release's notes have
 # emoji in their headings, and any character a title has, so AWS gets the part it is sure to take.
 NOT_PLAIN_TEXT = re.compile(r"[^\t\n\r\x20-\x7e]+ ?")
+# AWS's review opens every link in every version's notes, and turns down the request to make the
+# product public for one that does not load ("Broken links", naming none). The GitHub release's
+# notes link each commit pushed straight to main, and GitHub answers a commit's page with 502 now
+# and then: AWS found one of 18.0.0's 93 commit links failing (case 00966062, 2026-12-03), and
+# an hour later another failed for us while that one loaded. So AWS gets the notes' words, and one
+# link: the release's own page.
+COMMIT_REFERENCE = re.compile(r" ?\(\[[0-9a-f]{7,40}\]\(https?://[^\s()]+\)\)")
+MARKDOWN_LINK = re.compile(r"\[([^\]\n]*)\]\(https?://[^\s()]*\)")
+BARE_LINK = re.compile(r"<?https?://[^\s<>]*[^\s<>.,;:!?'\")\]]>?")
+INNER_SPACES = re.compile(r"(?<=\S) {2,}(?=\S)")
+BLANK_LINES = re.compile(r"\n{3,}")
 
 # The Kubernetes agent's EKS add-on (build.py --marketplace aws-eks-addon).
 EKS_ADDON = "aws-eks-addon"
@@ -142,18 +153,44 @@ def addon_release_notes(version: str) -> str:
     )
 
 
+def without_links(notes: str) -> str:
+    """The notes' words without their links: a commit's reference goes, a link keeps its text,
+    and a line that only labelled its link ("**Full changelog:** <url>") goes with it."""
+    lines: List[str] = []
+
+    for line in COMMIT_REFERENCE.sub("", notes).splitlines():
+        line = MARKDOWN_LINK.sub(r"\1", line).rstrip()
+        bare: str = BARE_LINK.sub("", line).rstrip()
+
+        if bare != line:
+            words: str = bare.strip("*_ \t")
+
+            if not words or words.endswith(":"):
+                continue
+
+            bare = INNER_SPACES.sub(" ", bare)
+
+        lines.append(bare)
+
+    return BLANK_LINES.sub("\n\n", "\n".join(lines))
+
+
 def release_notes_for(version: str, notes: str = "") -> str:
-    text: str = NOT_PLAIN_TEXT.sub("", notes or "").strip() or (
-        f"OneUptime Enterprise {version}. What changed: "
-        f"https://github.com/OneUptime/oneuptime/releases/tag/{version}"
-    )
+    release: str = f"https://github.com/OneUptime/oneuptime/releases/tag/{version}"
+    text: str = without_links(NOT_PLAIN_TEXT.sub("", notes or "")).strip()
 
-    if len(text) >= RELEASE_NOTES_LIMIT:
-        text = text[: RELEASE_NOTES_LIMIT - 200].rstrip() + (
-            f"\n\nThe rest: https://github.com/OneUptime/oneuptime/releases/tag/{version}"
-        )
+    if not text:
+        return f"OneUptime Enterprise {version}. What changed: {release}"
 
-    return text
+    ending: str = f"\n\nThis release on GitHub: {release}"
+
+    if len(text) + len(ending) > RELEASE_NOTES_LIMIT:
+        # Whole lines only, so no change is cut off in the middle of its sentence.
+        text = text[: RELEASE_NOTES_LIMIT - 200]
+        text = text[: text.rfind("\n")] if "\n" in text else text
+        ending = f"\n\nThe rest: {release}"
+
+    return text.rstrip() + ending
 
 
 def add_version_details(

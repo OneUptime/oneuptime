@@ -321,7 +321,7 @@ describe("How the control is drawn", () => {
     ).toBeUndefined();
   });
 
-  test("the chosen label is bold primary text; the other is secondary", async () => {
+  test("the chosen label is semibold primary text; the other is secondary", async () => {
     await render(
       <SegmentedControl
         segments={SEGMENTS}
@@ -332,9 +332,9 @@ describe("How the control is drawn", () => {
 
     expect(screen.getByText("Alerts")).toHaveStyle({
       color: lightColors.textPrimary,
-      fontWeight: "700",
-      fontSize: typography.subhead.fontSize,
-      lineHeight: typography.subhead.lineHeight,
+      fontWeight: "600",
+      fontSize: typography.footnote.fontSize,
+      lineHeight: typography.footnote.lineHeight,
     });
     expect(screen.getByText("Episodes")).toHaveStyle({
       color: lightColors.textSecondary,
@@ -419,11 +419,15 @@ describe("In dark mode", () => {
       </ThemeProvider>,
     );
 
+    /*
+     * In dark mode the track sits recessed (backgroundSecondary) and the
+     * selected pill rises above it (backgroundTertiary) instead of inverting.
+     */
     expect(tablist()).toHaveStyle({
-      backgroundColor: darkColors.backgroundTertiary,
+      backgroundColor: darkColors.backgroundSecondary,
     });
     expect(screen.getByRole("tab", { name: "Alerts" })).toHaveStyle({
-      backgroundColor: darkColors.backgroundElevated,
+      backgroundColor: darkColors.backgroundTertiary,
       boxShadow: elevation("card", true).boxShadow,
     });
     expect(screen.getByText("Alerts")).toHaveStyle({

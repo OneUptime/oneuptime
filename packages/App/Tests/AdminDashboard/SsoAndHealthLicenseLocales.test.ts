@@ -164,7 +164,7 @@ const RETIRED_SSO_CARD_STRINGS: Array<string> = [
 // The Health screens' license notice: its title, then its description.
 const HEALTH_LICENSE_NOTICE: Array<string> = [
   "Enterprise license required.",
-  "The live OneUptime Health dashboards and the query console need an Enterprise license that includes instance health, and this installation's license is missing, expired or does not include it. Activate or renew the license from the Enterprise Edition badge at the top of the Admin Dashboard. While the license is missing or expired, SCIM provisioning and audit logging are off too; they come back with these screens as soon as a license is activated. ClickHouse capacity, the instance log, Global Probes, Migrations and the Support Bundle keep working without it; find them in the menu on the left.",
+  "The live OneUptime Health dashboards and the query console need an Enterprise license that includes instance health, and this installation's license is missing, expired or does not include it. Activate or renew the license from the Enterprise Edition badge at the top of the Admin Dashboard. While the license is missing or expired, SCIM provisioning and audit logging are off too; they come back with these screens as soon as a license is activated. ClickHouse capacity, the instance log, Diagnostic Logs, Global Probes, Migrations and the Support Bundle keep working without it; find them in the menu on the left.",
 ];
 
 // The notice from while single sign-on stopped with the license.

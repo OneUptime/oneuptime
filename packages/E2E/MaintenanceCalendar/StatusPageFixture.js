@@ -10,7 +10,9 @@ import ScheduledEventList from "../../App/FeatureSet/StatusPage/src/Pages/Schedu
 import ScheduledEventDetail from "../../App/FeatureSet/StatusPage/src/Pages/ScheduledEvent/Detail";
 import API from "../../App/FeatureSet/StatusPage/src/Utils/API";
 import StatusPageUtil from "../../App/FeatureSet/StatusPage/src/Utils/StatusPage";
-import i18n, { i18nReady } from "../../App/FeatureSet/StatusPage/src/Utils/i18n";
+import i18n, {
+  i18nReady,
+} from "../../App/FeatureSet/StatusPage/src/Utils/i18n";
 import "Common/UI/Styles/Theme.css";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -213,7 +215,11 @@ function answer(events) {
   );
 }
 
-API.post = async (options) => {
+/*
+ * The list and an event's page read with GET, with no body (#12391), so a
+ * browser or a cache in front of OneUptime can keep each answer.
+ */
+API.get = async (options) => {
   const path = new URL(options.url.toString(), window.location.origin).pathname;
   state.requests.push(path);
 

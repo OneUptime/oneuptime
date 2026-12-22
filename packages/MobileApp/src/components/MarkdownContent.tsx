@@ -227,6 +227,7 @@ export function createMarkdownStyles(
     h1: {
       ...typography.title2,
       ...heading,
+      fontWeight: "700",
       marginTop: spacing.sm,
       marginBottom: spacing.xs,
     },

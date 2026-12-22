@@ -11,7 +11,7 @@ Un moniteur IP vérifie qu'une adresse IPv4 ou IPv6 répond au ping (requêtes d
 
 ## Fonctionnement
 
-Un moniteur IP exécute la même vérification qu'un [moniteur ping](/docs/monitor/ping-monitor). À chaque vérification, une sonde envoie cinq requêtes d'écho à l'adresse. Si au moins une réponse revient, l'adresse est en ligne, et la sonde enregistre le temps aller-retour moyen comme temps de réponse, avec la perte de paquets, la gigue et les réponses la plus rapide et la plus lente. Si aucune réponse ne revient, la sonde réessaie, jusqu'au nombre de nouvelles tentatives que vous autorisez. OneUptime passe ensuite le résultat dans les critères du moniteur.
+Un moniteur IP exécute la même vérification qu'un [moniteur ping](/docs/monitor/ping-monitor). À chaque vérification, une sonde envoie cinq requêtes d'écho à l'adresse, à un cinquième de seconde d'intervalle. Si au moins une réponse revient, l'adresse est en ligne, et la sonde enregistre le temps aller-retour moyen comme temps de réponse, avec la perte de paquets, la gigue et les réponses la plus rapide et la plus lente. Si aucune réponse ne revient, la sonde réessaie, jusqu'au nombre de nouvelles tentatives que vous autorisez. OneUptime passe ensuite le résultat dans les critères du moniteur.
 
 ```mermaid title="Une vérification d'une adresse IP"
 flowchart TB
@@ -75,7 +75,7 @@ Gardez ou changez les **Sondes** et l'**Intervalle de surveillance** (il commenc
 | Champ | Par défaut | Ce qu'il faut saisir |
 | --- | --- | --- |
 | **Adresse IP** | Aucune | Une adresse IPv4, comme `192.168.1.1`, ou une adresse IPv6, comme `2001:db8::1`. Les crochets autour d'une adresse IPv6 sont retirés. |
-| **Délai d'expiration de la requête (secondes)** (sous **Plus de champs**) | `60` | Combien de temps attendre une réponse à chaque tentative. Le maximum est de 60 secondes. |
+| **Délai d'expiration de la requête (secondes)** (sous **Plus de champs**) | `5` | Combien de temps attendre une réponse à chaque tentative, après sa dernière requête d'écho. Le maximum est de 60 secondes. |
 | **Tentatives en cas d'échec** (sous **Plus de champs**) | Valeur par défaut de la sonde, généralement `3` | Combien de fois retenter une tentative échouée. Le maximum est 3. |
 
 **Tentatives en cas d'échec** compte les nouvelles tentatives _après_ la première, donc `0` exécute la vérification une fois et `2` jusqu'à trois fois. Laissé vide, il utilise la valeur par défaut de la sonde : 3, sauf si `PROBE_MONITOR_RETRY_LIMIT` de la sonde indique autre chose. Chaque échec est retenté, expirations comprises, avec une pause d'une seconde entre les tentatives. Une vérification réussie dont les réponses ont pris plus de 10 secondes est aussi vérifiée à nouveau.

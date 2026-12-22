@@ -67,7 +67,7 @@ flowchart TB
 | **风险评分** | 设置 | 实体风险是否打开案例、在多高风险时打开，以及每个实体的重要程度 |
 | **删除请求** | 设置 | 应请求删除的人，以及每次删除所做的更改 |
 
-只需设置一次的 **检测**、**人工智能**、**连接** 和 **设置** 会保持折叠，直到你打开它们。刚开始使用安全功能？[安全入门](/docs/telemetry/security-getting-started) 两次点击即可完成设置。
+只需设置一次的 **检测**、**剧本**、**人工智能**、**连接** 和 **设置** 会保持折叠，直到你打开它们。刚开始使用安全功能？[安全入门](/docs/telemetry/security-getting-started) 两次点击即可完成设置。
 
 ## 开始之前
 
@@ -130,6 +130,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | `udm` | Google SecOps（Chronicle）UDM 事件（`metadata.event_type` 等） | `chronicle`、`google-secops` |
 | `google-secops-alert` | Google SecOps 检测和警报：SOAR Webhook 和检测流 | `secops-alert`、`detection` |
 | `crowdsec` | CrowdSec 的警报，即其 `http` 通知插件发送的内容（参见 [CrowdSec](/docs/integrations/crowdsec)） | `crowdsec-alert` |
+| `neuvector` | NeuVector（SUSE Security）的 JSON Webhook 和 syslog 负载：运行时威胁、事件、违规、CVE 扫描报告和合规发现（参见 [NeuVector](/docs/integrations/neuvector)） | `neuvector-webhook` |
 | `generic` | 任何其他 JSON，按常见字段名读取 | 无 |
 
 可以用 `?format=`、`x-oneuptime-security-event-format` 标头，或顶层的 `"format"` 字段指定格式。不指定时，每个事件的格式会单独判断，所以一个 Webhook 可以混合发送检测和原始事件。
@@ -205,7 +206,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | CEF、LEEF | 产品的 syslog，由 [rsyslog](/docs/telemetry/syslog) 转发 |
 | Palo Alto Networks、FortiGate、Cisco ASA | 防火墙自身的 syslog，由 [rsyslog](/docs/telemetry/syslog) 转发 |
 | Kubernetes 审计日志 | API 服务器的审计日志文件，由收集器的 `filelog` 接收器读取 |
-| Web 攻击 | Web 服务器的访问日志，由收集器的 `filelog` 接收器读取 |
+| Web 攻击 | Web 服务器的访问日志，或 HAProxy 自己的日志，由收集器的 `filelog` 接收器读取 |
 
 在 **你的日志** 上，每一类都会显示上次发现它的时间，**检查一行日志** 则会在任何日志到达之前，显示你粘贴的一行会变成什么。OneUptime 会像扫描读取你的日志那样，结合你的[受信任的代理](#受信任的代理)和访问日志的设置来读取这一行，所以它指出的客户端与存储的事件将指出的相同，并且不保存任何内容。
 
@@ -268,6 +269,7 @@ Key Vault、存储账户和 Azure SQL 数据库各自保留一份自己的审计
 | Google Workspace | 登录、Google 自身的检测、管理员更改和应用授权，以及云端硬盘中的共享 | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | 其防火墙在边缘拦截、质询和记录的请求，作为 HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | 其通知插件发送的警报，作为 Detection Finding，以及对你封禁的地址的封禁 | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | 通过 JSON Webhook 推送的容器运行时警报和 CVE 扫描报告，以及通过剧本隔离容器 | [NeuVector](/docs/integrations/neuvector) |
 
 - 产品自身的警报，只要级别达到或高于 **打开案例的起始严重程度**（默认为 **高及以上**，你也可以选择其他级别或 **从未**），就会打开 [案例](/docs/telemetry/security-cases)，并按它们涉及的用户、主机或地址分组。
 - 连接按产品创建记录的时间读取记录，而不是按记录所描述活动的时间。每小时运行一次的 SIEM 规则会在它匹配的事件之后很久才创建检测，这些检测仍然会被导入。
@@ -296,7 +298,7 @@ Key Vault、存储账户和 Azure SQL 数据库各自保留一份自己的审计
 
 只有当请求的发送者无法写出某个地址时，事件才会把它指明为请求的来源。这个地址是经过验证的，它会成为事件的 **源 IP**：检测规则会统计它，威胁情报会匹配它，案例的 **响应计划** 会建议封禁它。请求指明的其他任何地址都只是声称的：事件把它保留为 **声称的 IP**，任何功能都不会统计或封禁它。
 
-- 连接本身的地址是经过验证的：服务器跨度的 `network.peer.address`，或 Web 服务器访问日志行的第一个字段。没有人能把它写进请求。
+- 连接本身的地址是经过验证的：服务器跨度的 `network.peer.address`、Web 服务器访问日志行的第一个字段，或 HAProxy 在自己的日志行中最先写下的客户端。没有人能把它写进请求。
 - 在你信任的代理之后，连接的地址是代理的地址，客户端是代理在 `X-Forwarded-For` 中转发的地址。每个代理都会追加它接受连接时的地址，所以 OneUptime 从右往左读取这个标头，取第一个不是你信任的代理的地址。发送者在标头中写的内容落在它的左边，仍然只是声称。
 - 请求对自身指明的地址是声称的：插桩从标头左侧填入的 `client.address`、`X-Forwarded-For` 的其余部分，以及 `Forwarded`。
 
@@ -391,6 +393,13 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
 
 项目所有者、项目管理员或安全管理员可以提供该格式，每次更改都会记录在项目的审计日志中。
 
+#### HAProxy 自己的日志
+
+HAProxy 的 `option httplog` 和 `option httpslog` 日志行会按 HAProxy 写下的样子读取，即使前面有 rsyslog 在 `/var/log/haproxy.log` 中加上的 syslog 头，也不需要 **日志格式**：你为 Web 服务器提供的格式不会改变它们的读取方式。每个事件都会写明客户端、HAProxy 的响应和请求，并把前端、后端和服务器保存在 `haproxy.frontend_name`、`haproxy.backend_name` 和 `haproxy.server_name` 中。
+
+- HAProxy 写下的是连接到它的地址。在负载均衡器之后，请让 HAProxy 改为写下客户端：接受负载均衡器发来的 PROXY 协议（在其 `bind` 行上加 `accept-proxy`），或仅针对负载均衡器的连接，用 `http-request set-src` 从负载均衡器的 `X-Forwarded-For` 设置客户端。请求携带的任何内容，例如 HAProxy 捕获的标头，都不会被当作客户端读取。
+- HAProxy 记录的大小包含标头，所以对 `/.env` 这类包含机密信息的文件返回的 200 无法说明发送了什么，也不会成为事件。HAProxy 后面的 Web 服务器的访问日志会记录它发送内容的大小。
+
 ### 已被清除规则隐藏
 
 清除或遮盖你的日志或追踪的 IP 地址清理规则，会在安全事件读取它们之前隐藏攻击的来源地址。事件仍会被保存，只是没有地址；凡是本应显示地址的地方，它都会说明是某条清理规则隐藏了地址：
@@ -405,7 +414,7 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
 
 按地址计数的检测规则应按 `principalIp` 或 `targetIp` 计数，就像规则库中的规则那样：它们会指出执行哈希的规则所生成令牌背后的地址。某种格式自身的地址字段，例如 `openstack.audit.initiator_address` 或 `asa.src_ip`，只保存日志写下的地址，因此在清理规则隐藏了地址的地方，它会保持为空。
 
-清除或遮盖用户的规则也会以同样的方式隐藏用户：凡是事件本应指出用户的地方，**源用户** 或 **目标用户** 都会说明是某条清理规则隐藏了该用户。在安全事件读取用户的位置，执行哈希的规则会为安全事件保存该用户：请求的 `enduser.id` 或 `user.id` 、AI 调用的用户，以及日志行指出的用户，例如云审计日志的主体。因此，事件会指出令牌背后的用户，关于该用户的案例会指出该账号，剧本也可以像对待其他任何用户一样对该账号采取行动。规则留下的内容保存在 `oneuptime.principal_user_hashed_as` 或 `oneuptime.target_user_hashed_as` 中，方便你在只包含令牌的日志和追踪中找到该用户。没有保存用户的令牌，例如在令牌有密钥之前生成的令牌，仍是事件的用户：规则会把它算作一个账号，任何剧本都不会对它采取行动。
+清除或遮盖用户的规则也会以同样的方式隐藏用户：凡是事件本应指出用户的地方，**源用户** 或 **目标用户** 都会说明是某条清理规则隐藏了该用户。在安全事件读取用户的位置，执行哈希的规则会为安全事件保存该用户：请求的 `enduser.id` 或 `user.id` 、AI 调用的用户，以及日志行指出的用户，例如云审计日志的主体。因此，事件会指出令牌背后的用户，关于该用户的案例会指出该账号，剧本也可以像对待其他任何用户一样对该账号采取行动。规则留下的内容保存在 `oneuptime.principal_user_hashed_as` 或 `oneuptime.target_user_hashed_as` 中，方便你在只包含令牌的日志和追踪中找到该用户。没有保存用户的令牌，例如在令牌有密钥之前生成的令牌，仍是事件的用户：规则会把它算作一个账号，任何剧本都不会对它采取行动。如果某个案例所有事件的用户都被隐藏，它会在 **响应计划** 中说明：它不会让你暂停该账号，而是让你在身份提供商或你自己应用的日志中找到该账号，并提供 **打开清理规则**。
 
 事件面板会在 **源用户** 和 **目标用户** 中所列用户的下方说明这一点：日志显示“在日志中哈希为 …”，从链路追踪读取的用户显示“在追踪中哈希为 …”，其中 … 为令牌。令牌是一个链接，会在事件发生前一天到后一天的日志或链路追踪中，在读取该用户的字段里搜索该令牌：日志行的正文或其某个属性，或者跨度的属性，例如 `user.id` 或 AI 调用的用户。该字段记录在 `oneuptime.principal_user_hashed_field` 或 `oneuptime.target_user_hashed_field` 中。应请求删除的用户会改为显示 **已应请求删除**，事件则显示其令牌：参见[删除个人](#删除个人)。
 
@@ -511,7 +520,7 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
 
 通知 **狩猎发现了安全事件** 会写明狩猎及其搜索、运行发现的事件数量及其到达时间（使用你的时区和你在 [个人资料](/docs/introduction/your-account#编辑你的信息) 中选择的时间格式），并链接到正好显示这些事件的狩猎页面：在它们之前一天的时间范围上加上 **到达** 筛选，去掉它即可看到这段时间里的其他所有事件；其中不包含任何事件本身的内容。每个人默认通过电子邮件和推送接收，并可在 **用户设置 → 通知设置** 中选择渠道。与其他例行邮件一样，它可能会被归入 [邮件汇总](/docs/emails/notification-rollup)。
 
-要将狩猎的发现发布到 Slack、Microsoft Teams 或 Mattermost，请在 **产品 → 安全事件 → 工作区 → Slack**（或 **Microsoft Teams**、**Mattermost**）中，在发布[安全案例](/docs/telemetry/security-cases#发布到-slackmicrosoft-teams-和-mattermost-频道)的规则下方，向 **狩猎规则** 添加规则。规则指定要发布到的频道（在 Microsoft Teams 中还包括聊天），以及（如果需要）它适用的狩猎，按 **狩猎名称** 匹配：名称等于、包含、以你的文本开头或以你的文本结尾。每当计划运行发现事件时，它会发布该狩猎、其搜索、事件数量和时间，并附上指向这些事件的链接，不含事件本身的任何内容。狩猎规则由可以设置安全剧本的角色设置，例如项目所有者、项目管理员或安全管理员。
+要将狩猎的发现发布到 Slack、Microsoft Teams、Mattermost 或 Matrix，请在 **产品 → 安全事件 → 工作区 → Slack**（或 **Microsoft Teams**、**Mattermost**、**Matrix**）中，在发布[安全案例](/docs/telemetry/security-cases#发布到-slackmicrosoft-teamsmattermost-和-matrix-频道)的规则下方，向 **狩猎规则** 添加规则。规则指定要发布到的频道（在 Microsoft Teams 中还包括聊天），以及（如果需要）它适用的狩猎，按 **狩猎名称** 匹配：名称等于、包含、以你的文本开头或以你的文本结尾。每当计划运行发现事件时，它会发布该狩猎、其搜索、事件数量和时间，并附上指向这些事件的链接，不含事件本身的任何内容。狩猎规则由可以设置安全剧本的角色设置，例如项目所有者、项目管理员或安全管理员。
 
 ### 将事件保存到案例
 
@@ -817,7 +826,7 @@ level: high
 - 该 confidence 原本决定的内容，会在无人手动设置的情况下，按指标没有 confidence 的情况重新计算。该匹配打开的案例会采用其检测现在给出的最紧急优先级，人们收到通知时的优先级永远不会比它更紧急，其尚未达成或错过的响应目标也会像更改优先级时那样移动。该匹配打开的警报或事故会采用没有 confidence 的匹配所得到的严重程度，宣布它的那一行也会写明该严重程度，其提醒和事故的 SLA 截止时间也会随之调整。不会再次呼叫或通知任何人：不会运行任何值班策略，也不会发布任何内容。案例的时间线上，或警报或事故的动态中，会有一行说明它因删除而被重新计算，但从不说明它原来是什么。由人打开的案例，或其优先级被人、剧本或 OneUptime AI 更改过的案例，会保留其优先级；严重程度被更改过，或不是 confidence 所给出的严重程度的警报或事故，会保留其严重程度。
 - 等待批准以对此人执行操作的剧本运行或 OneUptime AI 操作会被撤回，并说明原因。
 
-每个请求都会显示其状态（**排队中**、**正在删除**、**已删除** 或 **失败**）以及它所做的更改：删除的保管库条目、不再显示此人的事件和案例，以及撤回的提议。请求显示 **正在删除** 时，其下方的一行会说明进展到了哪一步：将此人从案例和事件中移除、等待这些更改生效、读取 Detection Finding（第几轮，以及已读到哪个 Finding 的时间）、最终检查何时开始，以及最终检查本身。删除在请求提交两分钟后开始，此时所有 OneUptime 服务器都已不再显示此人；只有在每项更改都已应用，并且最后一次读取项目的 Detection Finding 时没有发现任何仍需更改的内容后，请求才会显示 **已删除**。这次读取会等到所有读取过此人名字的检测都不可能仍在运行时才进行，因此请求通常在提交约 15 分钟后显示 **已删除**。如果项目的 Detection Finding 多于一次运行能读取的数量，就会分多次运行读取，每次都从上一次停下的地方继续。失败的请求会重试，五次尝试后会显示 **失败** 及原因，并向项目所有者发送电子邮件。此人的名字仍不会显示，再次提交请求即可重试。
+每个请求都会显示其状态（**排队中**、**正在删除**、**已删除** 或 **失败**）以及它所做的更改：删除的保管库条目、不再显示此人的事件和案例，以及撤回的提议。请求显示 **正在删除** 时，其下方的一行会说明进展到了哪一步：将此人从案例和事件中移除、等待这些更改生效、读取 Detection Finding（第几轮，以及已读到哪个 Finding 的时间）、最终检查何时开始，以及最终检查本身。删除在请求提交两分钟后开始，此时所有 OneUptime 服务器都已不再显示此人；只有在每项更改都已应用，并且最后一次读取项目的 Detection Finding 时没有发现任何仍需更改的内容后，请求才会显示 **已删除**。这次读取会等到所有读取过此人名字的检测都不可能仍在运行时才进行，因此请求通常在提交约 15 分钟后显示 **已删除**。如果项目的事件或 Detection Finding 多于一次运行能读取的数量，就会分多次运行读取，每次都从上一次停下的地方继续。失败的请求会重试，五次尝试后会显示 **失败** 及原因，并向项目所有者发送电子邮件。此人的名字仍不会显示，再次提交请求即可重试。
 
 请求会保留什么：
 

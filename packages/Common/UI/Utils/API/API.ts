@@ -2,7 +2,7 @@ import GlobalEvents from "../GlobalEvents";
 import LocalStorage from "../LocalStorage";
 import { Logger } from "../Logger";
 import Navigation from "../Navigation";
-import PermissionUtil from "../Permission";
+import PermissionUtil, { toPermissionsProjectId } from "../Permission";
 import SessionEndReturn from "../SessionEndReturn";
 import User from "../User";
 import UserActivity from "../UserActivity";
@@ -27,18 +27,26 @@ import SessionEndedException from "../../../Types/Exception/SessionEndedExceptio
 import ReauthenticationRequiredException from "../../../Types/Exception/ReauthenticationRequiredException";
 import UnreadableAnswerException from "../../../Types/Exception/UnreadableAnswerException";
 import {
-  ERROR_REFERENCE_FIELD,
+  getServerMessageWithReference,
   getUnexplainedServerErrorMessage,
-  isErrorReference,
+  readErrorReference,
+  readUnexplainedError,
   SERVER_DOWN_MESSAGE,
   UNEXPLAINED_ERROR_MESSAGES,
 } from "../../../Types/Exception/UnexplainedError";
-import { JSONObject } from "../../../Types/JSON";
+import { JSONArray, JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import {
   UserGlobalAccessPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import {
+  GLOBAL_PERMISSIONS_HASH_HEADER,
+  GLOBAL_PERMISSIONS_HEADER,
+  PERMISSION_SNAPSHOT_ROUTE,
+  PROJECT_PERMISSIONS_HASH_HEADER,
+  PROJECT_PERMISSIONS_HEADER,
+} from "../../../Types/PermissionSnapshot";
 import {
   INACTIVE_FOR_IN_SECONDS_FIELD,
   LONGEST_INACTIVITY_FIELD,
@@ -46,11 +54,15 @@ import {
   REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
   SessionEndReason,
 } from "../../../Types/UserSession/SessionLength";
-import API, { AuthRetryContext } from "../../../Utils/API";
-import { IDENTITY_URL } from "../../Config";
-import { registerPageErrorReader } from "../ErrorReader";
+import API, { APIFetchOptions, AuthRetryContext } from "../../../Utils/API";
+import type AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
+import type BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import { APP_API_URL, IDENTITY_URL } from "../../Config";
+import { getErrorReader, registerPageErrorReader } from "../ErrorReader";
 import BlockedProject from "../BlockedProject";
 import Reauthentication from "../Reauthentication";
+import PermissionSnapshotRefresh from "./PermissionSnapshotRefresh";
+import RequestsInFlight from "./RequestsInFlight";
 
 /*
  * One in-flight refresh per session, shared by every caller in this tab: the
@@ -118,52 +130,184 @@ class BaseAPI extends API {
   }
 
   /*
-   * The permission snapshots an answer carries (Common/UI/Utils/Permission
-   * says where they are kept). A project's snapshot is kept for the project
-   * it names, with the hash sent beside it - whichever tab's request it
-   * answered, and whichever project that tab shows - and the person's
-   * global snapshot with its own hash. A hash is kept only with its
-   * snapshot. A header that cannot be read is left out: it never fails the
-   * request it came on.
+   * Each request, as it leaves, is handed to whoever watches the page's
+   * requests (RequestsInFlight): a dashboard's auto-refresh waits for the
+   * reads its last round sent before it sends the next (#12438). get, post
+   * and the rest send through here, and so do ModelAPI and AnalyticsModelAPI.
+   */
+  public static override async fetch<
+    T extends
+      | JSONObject
+      | JSONArray
+      | BaseModel
+      | Array<BaseModel>
+      | AnalyticsBaseModel
+      | Array<AnalyticsBaseModel>,
+  >(options: APIFetchOptions): Promise<HTTPResponse<T> | HTTPErrorResponse> {
+    const request: Promise<HTTPResponse<T> | HTTPErrorResponse> =
+      super.fetch<T>(options);
+
+    RequestsInFlight.add(request);
+
+    return await request;
+  }
+
+  /*
+   * What an answer says about the person's permission snapshots
+   * (Common/UI/Utils/Permission says where they are kept). It names, by
+   * its hash alone, each snapshot of theirs that changed: their global
+   * one, and theirs in the project its request's tenantid named
+   * (Types/PermissionSnapshot, #13705). Those this browser does not keep
+   * at that hash are fetched (PermissionSnapshotRefresh), and the answer
+   * waits for them - a short while at most - so the page that asked reads
+   * its gates by them as it draws. A server before #13705 sends the
+   * snapshots themselves, and they are kept as they come: a project's for
+   * the project it names, with the hash sent beside it, whichever tab's
+   * request it answered. A hash is kept only with its snapshot. Nothing
+   * here ever fails the request the answer came on.
    */
   protected static override async onResponseSuccessHeaders(
     headers: Dictionary<string>,
+    requestHeaders?: Dictionary<string> | undefined,
   ): Promise<Dictionary<string>> {
+    let refresh: Promise<void> | null = null;
+
     try {
-      BaseAPI.keepPermissionsHeaders(headers);
+      refresh = BaseAPI.keepPermissionsHeaders(headers, requestHeaders);
     } catch {
-      // Not kept: the server sends them again with the next answer.
+      // Not kept: the server says so again with the next answer.
     }
 
-    return Promise.resolve(headers);
+    if (refresh) {
+      await PermissionSnapshotRefresh.waitAtMost(
+        refresh,
+        PermissionSnapshotRefresh.LONGEST_WAIT_IN_MS,
+      );
+    }
+
+    return headers;
   }
 
-  private static keepPermissionsHeaders(headers: Dictionary<string>): void {
-    if (headers && headers["global-permissions"]) {
+  // Keeps what an answer's headers say, and returns the fetch it started or joined, if any.
+  private static keepPermissionsHeaders(
+    headers: Dictionary<string>,
+    requestHeaders: Dictionary<string> | undefined,
+  ): Promise<void> | null {
+    if (!headers) {
+      return null;
+    }
+
+    const globalPermissionsHeader: string | undefined =
+      headers[GLOBAL_PERMISSIONS_HEADER];
+
+    if (globalPermissionsHeader) {
       const globalPermissions: UserGlobalAccessPermission | null =
         BaseAPI.readPermissionsHeader<UserGlobalAccessPermission>(
-          headers["global-permissions"],
+          globalPermissionsHeader,
         );
 
       if (globalPermissions) {
         PermissionUtil.setGlobalPermissions(globalPermissions, {
-          hash: headers["global-permissions-hash"],
+          hash: headers[GLOBAL_PERMISSIONS_HASH_HEADER],
         });
       }
     }
 
-    if (headers && headers["project-permissions"]) {
+    const projectPermissionsHeader: string | undefined =
+      headers[PROJECT_PERMISSIONS_HEADER];
+
+    if (projectPermissionsHeader) {
       const projectPermissions: UserTenantAccessPermission | null =
         BaseAPI.readPermissionsHeader<UserTenantAccessPermission>(
-          headers["project-permissions"],
+          projectPermissionsHeader,
         );
 
       if (projectPermissions) {
         PermissionUtil.setProjectPermissions(projectPermissions, {
-          hash: headers["project-permissions-hash"],
+          hash: headers[PROJECT_PERMISSIONS_HASH_HEADER],
         });
       }
     }
+
+    const projectId: string | null = toPermissionsProjectId(
+      BaseAPI.getTenantIdHeader(requestHeaders),
+    );
+
+    const isProjectSnapshotChanged: boolean = Boolean(
+      !projectPermissionsHeader &&
+        projectId &&
+        BaseAPI.isChangedHash(
+          headers[PROJECT_PERMISSIONS_HASH_HEADER],
+          PermissionUtil.getProjectPermissionsHash(projectId),
+        ),
+    );
+
+    const isGlobalSnapshotChanged: boolean = Boolean(
+      !globalPermissionsHeader &&
+        BaseAPI.isChangedHash(
+          headers[GLOBAL_PERMISSIONS_HASH_HEADER],
+          PermissionUtil.getGlobalPermissionsHash(),
+        ),
+    );
+
+    if (!isProjectSnapshotChanged && !isGlobalSnapshotChanged) {
+      return null;
+    }
+
+    // A project's snapshot is fetched with the global one: one request for both.
+    return PermissionSnapshotRefresh.refresh({
+      projectId: isProjectSnapshotChanged ? projectId : null,
+      fetchSnapshots: BaseAPI.fetchPermissionSnapshots,
+    });
+  }
+
+  // Whether an answer's hash names a snapshot other than the one this browser keeps.
+  private static isChangedHash(
+    answeredHash: string | undefined,
+    keptHash: string | null,
+  ): boolean {
+    return (
+      typeof answeredHash === "string" &&
+      answeredHash.trim().length > 0 &&
+      answeredHash.trim() !== keptHash
+    );
+  }
+
+  /*
+   * GET /api/permission-snapshot: the person's global snapshot and, for a
+   * project, theirs there too - the answer's body, or null when there was
+   * none to read. Sent through API's own fetch, around this class: its
+   * answer carries the snapshots in its body, so it must not wait for a
+   * fetch of them as an answer does here - for itself.
+   */
+  private static async fetchPermissionSnapshots(
+    projectId: string | null,
+  ): Promise<JSONObject | null> {
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+      await API.get<JSONObject>({
+        url: URL.fromString(APP_API_URL.toString()).addRoute(
+          PERMISSION_SNAPSHOT_ROUTE,
+        ),
+        headers: projectId ? { tenantid: projectId } : {},
+        options: {
+          timeout: PermissionSnapshotRefresh.FETCH_TIMEOUT_IN_MS,
+        },
+      });
+
+    // A page a proxy answered with is no answer of the route.
+    if (
+      response instanceof HTTPErrorResponse ||
+      !response.isSuccess() ||
+      response.isText
+    ) {
+      return null;
+    }
+
+    const answer: unknown = response.data;
+
+    return answer && typeof answer === "object" && !Array.isArray(answer)
+      ? (answer as JSONObject)
+      : null;
   }
 
   // A permission header's snapshot, or null when it is not one.
@@ -328,6 +472,8 @@ class BaseAPI extends API {
 
         if (userId) {
           SessionEndReturn.rememberCurrentPage(userId);
+        } else {
+          SessionEndReturn.rememberSignedOutCurrentPage();
         }
       }
 
@@ -771,6 +917,20 @@ class BaseAPI extends API {
 
     if (err instanceof HTTPErrorResponse) {
       /*
+       * Every failure the server answers names a reference to its log lines
+       * (Server/Utils/ServerErrorReference, UnexplainedServerError, #12828):
+       * the sentence is built here from the reference, so ErrorExplanation
+       * can read it back and draw it in the reader's language with a copy
+       * button (#6836). A gateway's page never names one, so an answer that
+       * does is the server's own, whatever its status.
+       */
+      const reference: string | null = readErrorReference(err.data);
+
+      if (reference) {
+        return BaseAPI.explainServerFailure(err.statedMessage, reference);
+      }
+
+      /*
        * A gateway's own 502 / 504 is a page, not a message: the server could
        * not be reached. A 504 the API itself answered is JSON whose message
        * says what happened — a read stopped at its time limit says it took
@@ -783,20 +943,6 @@ class BaseAPI extends API {
 
         // ErrorExplanation draws SERVER_DOWN_MESSAGE as what to do next.
         return apiMessage || SERVER_DOWN_MESSAGE;
-      }
-
-      /*
-       * A failure the server could not explain names a reference to its
-       * log lines (Server/Utils/UnexplainedServerError): the sentence is
-       * built here from the reference, so ErrorExplanation can read it back
-       * and draw it in the reader's language with a copy button (#6836).
-       */
-      const reference: unknown = err.data
-        ? (err.data as JSONObject)[ERROR_REFERENCE_FIELD]
-        : undefined;
-
-      if (isErrorReference(reference)) {
-        return getUnexplainedServerErrorMessage(reference);
       }
 
       /*
@@ -870,6 +1016,33 @@ class BaseAPI extends API {
     }
 
     return UNEXPLAINED_ERROR_MESSAGES.page;
+  }
+
+  /*
+   * A failure the server named its reference for. One it explained - a read
+   * that took too long, a provider that did not answer - is said in its own
+   * words, with what to do next and the reference after them (#12828). One
+   * it could not explain - no words, "Server Error", a page, or the
+   * sentence the server writes for that - is that sentence, with the
+   * reference (#6836).
+   */
+  private static explainServerFailure(
+    stated: string,
+    reference: string,
+  ): string {
+    if (
+      isEmptyErrorPhrase(stated) ||
+      isErrorPage(stated) ||
+      readUnexplainedError(stated)
+    ) {
+      return getUnexplainedServerErrorMessage(reference);
+    }
+
+    return getServerMessageWithReference({
+      message: stated,
+      reference: reference,
+      isCloud: getErrorReader().isCloud,
+    });
   }
 
   /*

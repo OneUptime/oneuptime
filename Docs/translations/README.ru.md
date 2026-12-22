@@ -33,7 +33,7 @@ OneUptime — платформа наблюдаемости с открытым 
 Пользуйтесь [OneUptime Cloud](https://oneuptime.com) или запустите OneUptime на своих серверах.
 
 <p align="center">
-  <img alt="OneUptime во время инцидента: его хронология, кто дежурит, страница статуса и расследование OneUptime AI" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime во время инцидента: что требует внимания, первопричина, которую нашёл OneUptime AI, и открытый им запрос на слияние с исправлением" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## Что умеет OneUptime

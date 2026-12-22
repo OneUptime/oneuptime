@@ -5,6 +5,7 @@ import { useStackScreenOptions } from "./useStackScreenOptions";
 import IncidentsScreen from "../screens/IncidentsScreen";
 import IncidentDetailScreen from "../screens/IncidentDetailScreen";
 import IncidentEpisodeDetailScreen from "../screens/IncidentEpisodeDetailScreen";
+import CreateIncidentScreen from "../screens/CreateIncidentScreen";
 import type { IncidentsStackParamList } from "./types";
 
 const Stack: ReturnType<
@@ -35,6 +36,14 @@ export default function IncidentsStackNavigator(): React.JSX.Element {
         component={IncidentEpisodeDetailScreen}
         options={{
           title: "Episode",
+          ...(Platform.OS === "ios" ? { headerLargeTitle: false } : {}),
+        }}
+      />
+      <Stack.Screen
+        name="CreateIncident"
+        component={CreateIncidentScreen}
+        options={{
+          title: "Declare Incident",
           ...(Platform.OS === "ios" ? { headerLargeTitle: false } : {}),
         }}
       />

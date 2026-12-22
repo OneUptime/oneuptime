@@ -11,7 +11,7 @@ Un moniteur ping vérifie qu'un hôte répond au ping (requêtes d'écho ICMP), 
 
 ## Fonctionnement
 
-À chaque vérification, une sonde envoie cinq requêtes d'écho à l'hôte. Si au moins une réponse revient, l'hôte est en ligne, et la sonde enregistre le temps aller-retour moyen comme temps de réponse, avec la perte de paquets, la gigue et les réponses la plus rapide et la plus lente. Si aucune réponse ne revient, la sonde réessaie, jusqu'au nombre de nouvelles tentatives que vous autorisez. OneUptime passe ensuite le résultat dans les critères du moniteur.
+À chaque vérification, une sonde envoie cinq requêtes d'écho à l'hôte, à un cinquième de seconde d'intervalle. Si au moins une réponse revient, l'hôte est en ligne, et la sonde enregistre le temps aller-retour moyen comme temps de réponse, avec la perte de paquets, la gigue et les réponses la plus rapide et la plus lente. Si aucune réponse ne revient, la sonde réessaie, jusqu'au nombre de nouvelles tentatives que vous autorisez. OneUptime passe ensuite le résultat dans les critères du moniteur.
 
 ```mermaid title="Une vérification d'un hôte"
 flowchart TB
@@ -68,7 +68,7 @@ Gardez ou changez les **Sondes** et l'**Intervalle de surveillance** (il commenc
 | Champ | Par défaut | Ce qu'il faut saisir |
 | --- | --- | --- |
 | **Nom d'hôte ou adresse IP** | Aucun | L'hôte à pinger, comme `example.com`, `192.168.1.1` ou `2001:db8::1`. Un nom d'hôte est résolu à chaque vérification, donc le moniteur suit les changements DNS. |
-| **Délai d'expiration de la requête (secondes)** (sous **Plus de champs**) | `60` | Combien de temps attendre une réponse à chaque tentative. Le maximum est de 60 secondes. |
+| **Délai d'expiration de la requête (secondes)** (sous **Plus de champs**) | `5` | Combien de temps attendre une réponse à chaque tentative, après sa dernière requête d'écho. Le maximum est de 60 secondes. |
 | **Tentatives en cas d'échec** (sous **Plus de champs**) | Valeur par défaut de la sonde, généralement `3` | Combien de fois retenter une tentative échouée. Le maximum est 3. |
 
 **Tentatives en cas d'échec** compte les nouvelles tentatives _après_ la première, donc `0` exécute la vérification une fois et `2` jusqu'à trois fois. Laissé vide, il utilise la valeur par défaut de la sonde : 3, sauf si `PROBE_MONITOR_RETRY_LIMIT` de la sonde indique autre chose. Chaque échec est retenté, expirations comprises, avec une pause d'une seconde entre les tentatives. Une vérification réussie dont les réponses ont pris plus de 10 secondes est aussi vérifiée à nouveau.
@@ -139,6 +139,8 @@ Pour n'alerter que lorsque la latence reste élevée, activez **Évaluer ce crit
 
 :::details L'hôte fonctionne, mais le moniteur le dit hors ligne
 L'hôte, ou un pare-feu devant lui, ne répond pas aux requêtes d'écho ICMP de la sonde. Beaucoup de serveurs et de réseaux cloud ignorent le ping par défaut. Autorisez les requêtes d'écho ICMP depuis les sondes, ou surveillez plutôt un service sur l'hôte avec un [moniteur de port](/docs/monitor/port-monitor). **Chemin réseau au moment de l'échec**, sur la vérification échouée, montre jusqu'où la route est allée.
+
+Si le résultat de la vérification affiche **Vérifié avec**, la sonde n'a pas pu envoyer de pings et a vérifié le port TCP `80` à la place : un hôte qui répond aux pings mais n'a rien sur le port `80`, comme un routeur, apparaît donc hors ligne. Exécutez le moniteur sur une sonde qui peut envoyer des pings.
 :::
 
 :::details La vérification échoue avec « This probe could not resolve » pour l'hôte
@@ -147,6 +149,8 @@ Le serveur DNS de la sonde ne connaît pas le nom d'hôte. Vérifiez le nom, ou 
 
 :::details La perte de paquets et la gigue sont vides
 La sonde qui a exécuté la vérification ne peut pas envoyer de pings, donc elle a vérifié à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
+
+Le résultat de la vérification l'indique sous **Vérifié avec**, avec la raison donnée par la sonde. Pour rendre ses pings à une [sonde personnalisée](/docs/probe/custom-probe), accordez à son conteneur `CAP_NET_RAW` ou définissez `net.ipv4.ping_group_range`, puis redémarrez-la ; là où son réseau bloque l'ICMP, autorisez l'ICMP sortant depuis celle-ci. La page de la sonde indique sous **Auto-vérifications** si elle peut envoyer des pings. Une sonde globale est exploitée par la personne qui gère votre serveur OneUptime, et non par votre projet, si bien que son résultat ne donne aucune raison : choisissez une autre sonde sous **Configuration → Sondes et intervalle**, par exemple une sonde personnalisée qui peut envoyer des pings.
 :::
 
 ## Étapes suivantes

@@ -111,6 +111,17 @@ describe("what a row says", () => {
     expect(onPress).toHaveBeenCalledTimes(1);
   });
 
+  test("shows linked detection counts as secondary context when present", async () => {
+    await render(
+      <SecurityCaseCard
+        securityCase={makeSecurityCase({ detectionCount: 4 })}
+        onPress={jest.fn()}
+      />,
+    );
+
+    expect(screen.getByText("4 detections")).toBeTruthy();
+  });
+
   test("a case without a status or priority read leaves those words out", async () => {
     await render(
       <SecurityCaseCard

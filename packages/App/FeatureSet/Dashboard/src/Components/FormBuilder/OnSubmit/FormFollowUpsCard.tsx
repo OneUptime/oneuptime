@@ -38,8 +38,10 @@ const FormFollowUpsCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const [isOn, setIsOn] = useState<boolean | null>(null);
+  const [showAllRequests, setShowAllRequests] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isSavingVisibility, setIsSavingVisibility] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
 
   const updateGate: PermissionGateResult = PermissionGate.check(
@@ -55,11 +57,15 @@ const FormFollowUpsCard: FunctionComponent<ComponentProps> = (
       const form: Form | null = await ModelAPI.getItem<Form>({
         modelType: Form,
         id: props.formId,
-        select: { enableFollowUps: true },
+        select: {
+          enableFollowUps: true,
+          allowSignedInVisitorsToSeeAllRequests: true,
+        },
       });
 
       if (form) {
         setIsOn(form.enableFollowUps === true);
+        setShowAllRequests(form.allowSignedInVisitorsToSeeAllRequests === true);
       } else {
         setError(FormsCopy.formNotFound);
       }
@@ -98,6 +104,33 @@ const FormFollowUpsCard: FunctionComponent<ComponentProps> = (
     setIsSaving(false);
   };
 
+  const changeShowAllRequests: (value: boolean) => Promise<void> = async (
+    value: boolean,
+  ): Promise<void> => {
+    if (isSavingVisibility || !updateGate.isAllowed) {
+      return;
+    }
+
+    const previous: boolean = showAllRequests;
+
+    setShowAllRequests(value);
+    setIsSavingVisibility(true);
+    setError("");
+
+    try {
+      await ModelAPI.updateById<Form>({
+        modelType: Form,
+        id: props.formId,
+        data: { allowSignedInVisitorsToSeeAllRequests: value },
+      });
+    } catch (err) {
+      setShowAllRequests(previous);
+      setError(API.getFriendlyMessage(err));
+    }
+
+    setIsSavingVisibility(false);
+  };
+
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
       return <DetailListSkeleton fields={1} columns={1} />;
@@ -108,7 +141,7 @@ const FormFollowUpsCard: FunctionComponent<ComponentProps> = (
     }
 
     return (
-      <div className="space-y-3">
+      <div className="space-y-4">
         <Toggle
           title={FormsCopy.followUpsToggle}
           description={isOn ? FormsCopy.followUpsOn : FormsCopy.followUpsOff}
@@ -122,6 +155,28 @@ const FormFollowUpsCard: FunctionComponent<ComponentProps> = (
             void change(value);
           }}
         />
+        {isOn ? (
+          <div className="border-t border-gray-100 pt-4">
+            <Toggle
+              title={FormsCopy.followUpsShowAllRequestsToggle}
+              description={
+                showAllRequests
+                  ? FormsCopy.followUpsShowAllRequestsOn
+                  : FormsCopy.followUpsShowAllRequestsOff
+              }
+              value={showAllRequests}
+              disabled={isSavingVisibility || !updateGate.isAllowed}
+              tooltip={updateGate.disabledReason}
+              isTooltipTranslated={true}
+              dataTestId="form-follow-ups-show-all-requests"
+              onChange={(value: boolean) => {
+                void changeShowAllRequests(value);
+              }}
+            />
+          </div>
+        ) : (
+          <></>
+        )}
         {error ? (
           <Alert
             type={AlertType.DANGER}

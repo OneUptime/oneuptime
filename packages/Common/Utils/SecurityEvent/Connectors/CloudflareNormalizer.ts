@@ -25,6 +25,7 @@ import {
   parseEventTime,
   readString,
   readValue,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 import { requestOutcomeFromStatusCode } from "../RequestOutcome";
 import {
@@ -735,7 +736,7 @@ export default class CloudflareNormalizer {
     const time: Date | null = parseEventTime(readValue(raw, "datetime"));
 
     const event: NormalizedSecurityEvent = {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time),
       eventUid: CloudflareNormalizer.eventUid(raw, zone),
       categoryUid,
       categoryName,

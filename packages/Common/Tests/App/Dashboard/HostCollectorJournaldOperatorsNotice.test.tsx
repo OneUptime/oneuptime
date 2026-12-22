@@ -251,7 +251,7 @@ describe("a config whose journald receiver has no operators", () => {
     expect(call.id.toString()).toBe(CONFIG_ID);
     expect(call.data).toEqual({ configYaml: addJournaldOperators(OWN_CONFIG) });
     expect(toastSuccessMock).toHaveBeenCalledWith(
-      "Operators added. The hosts get the new version within a minute.",
+      "Operators added. The hosts get the new version within two minutes.",
     );
     expect(onSavedCount).toBe(1);
     expect(screen.queryByTestId("modal")).toBeNull();
@@ -386,7 +386,7 @@ describe("in Persian", () => {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
     const words: Record<string, string> = persianLocale as unknown as Record<
       string,

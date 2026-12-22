@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Abrir los ajustes del registro de auditoría
 
-Vaya a **Ajustes del proyecto → Registros de auditoría → Ajustes**. **Registros de auditoría** empieza plegado en el menú lateral: haga clic en él para abrirlo.
+Ve a **Ajustes del proyecto → Seguridad → Registros de auditoría** y abre la pestaña **Ajustes**. **Seguridad** aparece contraída en el menú lateral: haz clic en ella para abrirla.
 
 ### Editar los ajustes
 
@@ -60,7 +60,7 @@ Un cambio en estos ajustes se aplica en menos de un minuto.
 
 ## Leer el registro de auditoría
 
-**Ajustes del proyecto → Registros de auditoría → Registros de auditoría** enumera cada entrada del proyecto, las más recientes primero:
+**Ajustes del proyecto → Seguridad → Registros de auditoría** muestra cada entrada del proyecto, las más recientes primero:
 
 | Columna | Qué muestra |
 | --- | --- |
@@ -70,7 +70,7 @@ Un cambio en estos ajustes se aplica en menos de un minuto.
 | **Actor** | Quién hizo el cambio: una persona, una clave de API, un workflow o `System` para un cambio que OneUptime hizo por sí mismo. El cambio de una persona hecho a través de un cliente MCP indica cuál. El cambio de un workflow dice cómo se ejecutó y con los permisos de quién. |
 | **Cambios** | Cuántos campos cambiaron, o se capturaron en una creación o una eliminación. En un inicio de sesión o una sesión, cómo se inició, por qué falló o por qué terminó. Haga clic para ver cada campo. |
 
-Filtre por **Tipo de recurso**, **Nombre del recurso**, **Acción**, **Correo electrónico del usuario**, **Flujo de trabajo ejecutado como**, **Permisos del flujo de trabajo dados por** u **Hora**. Una modificación solo enumera los campos que cambiaron, antes y después, y un guardado que no cambia nada no añade ninguna entrada.
+Filtre por **Tipo de recurso**, **Nombre del recurso**, **Acción**, **Correo electrónico del usuario**, **Tipo de usuario**, **Flujo de trabajo ejecutado como**, **Permisos del flujo de trabajo dados por** u **Hora**. Una modificación solo enumera los campos que cambiaron, antes y después, y un guardado que no cambia nada no añade ninguna entrada.
 
 Un campo que apunta a otro recurso, como el estado de un monitor, muestra el nombre actual de ese recurso con su ID debajo. Un recurso que no puede leer muestra **Nombre oculto**, y uno eliminado desde entonces muestra **Eliminado**.
 
@@ -133,7 +133,7 @@ Los inicios de sesión y las sesiones se registran guarde o no el proyecto los e
 
 ## Cuánto tiempo se conservan las entradas
 
-Cada entrada se conserva durante la **Retención (días)** que tenía el proyecto cuando se registró, y después se elimina. Una retención nueva se aplica a las entradas nuevas: las ya registradas conservan sus fechas. También a través de la API, una retención es un número entero de días de 7 a 180: cualquier otro valor se rechaza.
+Cada entrada se conserva durante la **Retención (días)** que tenía el proyecto cuando se registró, y después se elimina. Deja de mostrarse en cuanto termina su retención, y se elimina del disco en la primera medianoche (hora del servidor de ClickHouse) siguiente. Una retención nueva se aplica a las entradas nuevas: las ya registradas conservan sus fechas. También a través de la API, una retención es un número entero de días de 7 a 180: cualquier otro valor se rechaza.
 
 Para conservar entradas más de 180 días, envíelas a su propio almacenamiento o SIEM a medida que se registran: consulte [Exportación del registro de auditoría](/docs/configuration/audit-log-export). También puede leerlas a través de la API con una clave de API que tenga **Read Audit Log**, y guardarlas donde las necesite. Consulte [Referencia de la API de OneUptime](/docs/api-reference/api-reference).
 
@@ -150,6 +150,8 @@ El registro de auditoría empieza desactivado y no registra nada de antes de act
 
 :::details Falta un cambio en el registro de auditoría
 Compruebe que el recurso está en [Qué se registra](#qué-se-registra), y que el cambio se hizo después de activar el registro de auditoría. Un cambio que OneUptime hizo por sí mismo solo se registra con **Almacenar eventos del sistema** activado.
+
+Si aloja OneUptime usted mismo, una entrada que ClickHouse no pudo guardar se conserva hasta que un administrador maestro la reintenta: la primera página de Estado de OneUptime, en el Admin Dashboard, indica cuántas hay y ofrece reintentarlas. Consulte [Cuando las entradas del registro de auditoría no se pudieron guardar](/docs/self-hosted/architecture#cuando-las-entradas-del-registro-de-auditoría-no-se-pudieron-guardar).
 :::
 
 ## Próximos pasos

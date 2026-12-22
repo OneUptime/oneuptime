@@ -195,7 +195,7 @@ describe("every reason can be explained to the person who hit it", () => {
       ALL_REASONS.map((reason: AIChatUnavailableReason): string => {
         return getAIChatUnavailableCopy(reason).actionLabel;
       }),
-    ).toEqual(["Upgrade plan", "Open AI Features", "Add an LLM provider"]);
+    ).toEqual(["Upgrade plan", "Open AI Features", "Connect an LLM Provider"]);
   });
 
   test("each button's icon is for what it does, not a gear on all three", () => {
@@ -226,13 +226,21 @@ describe("every reason can be explained to the person who hit it", () => {
      * Read as source text rather than imported: AIService is server code with
      * a database-shaped import graph, and this file runs in the browser suite.
      */
-    const aiService: string = fs.readFileSync(
-      path.join(REPO_ROOT, "Common", "Server", "Services", "AIService.ts"),
+    const aiGovernance: string = fs.readFileSync(
+      path.resolve(
+        REPO_ROOT,
+        "..",
+        "rust",
+        "crates",
+        "ou-ai",
+        "src",
+        "governance.rs",
+      ),
       "utf8",
     );
 
-    const message: string = (aiService.match(
-      /AI_DISABLED_MESSAGE:\s*string\s*=\s*\n?\s*"([^"]+)"/,
+    const message: string = (aiGovernance.match(
+      /AI_DISABLED_MESSAGE:\s*&str\s*=\s*\n?\s*"([^"]+)"/,
     ) || [])[1] as string;
 
     expect(message).toBeDefined();

@@ -224,6 +224,10 @@ OneUptime Cloud पर, प्रोजेक्ट **Growth** प्लान �
 `Error: Request failed to https://...` का मतलब है कि CLI उस पते पर OneUptime तक नहीं पहुँच सका। `oneuptime whoami` से URL जाँचें: यह वही पता है जिस पर आप OneUptime खोलते हैं, `https://` के साथ, जैसे `https://oneuptime.com`।
 :::
 
+:::details सर्वर का प्रमाणपत्र स्वीकार नहीं हुआ
+`Error: Request failed to https://... The server's certificate was not accepted` का मतलब है कि सर्वर ने जो प्रमाणपत्र दिखाया, उस पर CLI भरोसा नहीं करता: अक्सर ऐसा प्रमाणपत्र जिसे आपकी कंपनी के अपने प्रमाणपत्र प्राधिकरण ने हस्ताक्षरित किया है, या जिसे TLS की जाँच करने वाला कोई प्रॉक्सी दिखाता है। प्राधिकरण का प्रमाणपत्र एक PEM फ़ाइल में रखें और `NODE_EXTRA_CA_CERTS` को उसके पथ पर सेट करें: CLI सिस्टम के प्रमाणपत्रों के साथ उस पर भी भरोसा करता है। `NODE_TLS_REJECT_UNAUTHORIZED=0` जाँच बंद कर देता है, जो आपको केवल कुछ आज़माने के लिए करना चाहिए।
+:::
+
 ## अगले कदम
 
 :::cards

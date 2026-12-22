@@ -1687,7 +1687,11 @@ export const CODE_SCANNING_GUARD_OPTIONS: Readonly<
   reachesSharedHelpers: reachesCommon,
 };
 
-// The top folders of the repository that hold code.
+/*
+ * The top folders of the repository that hold code. The Rust release's .rs
+ * files are no code this reads, but the pages it serves as Node rendered them
+ * (ou-auth's message_page.html) are: code scanning reads their scripts.
+ */
 export const CODE_ROOTS: ReadonlyArray<string> = [
   "packages",
   "ee",
@@ -1695,6 +1699,7 @@ export const CODE_ROOTS: ReadonlyArray<string> = [
   "agents",
   "Examples",
   "HelmChart",
+  "rust",
 ];
 
 // Code, or a template whose code is read.

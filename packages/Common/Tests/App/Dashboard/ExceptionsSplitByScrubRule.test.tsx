@@ -68,6 +68,7 @@ jest.mock(
 
 const getListMock: MockFunction = getJestMockFunction();
 const countMock: MockFunction = getJestMockFunction();
+const countByGroupMock: MockFunction = getJestMockFunction();
 const postMock: MockFunction = getJestMockFunction();
 const analyticsGetListMock: MockFunction = getJestMockFunction();
 
@@ -80,6 +81,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       count: (...args: Array<any>) => {
         return countMock(...args);
+      },
+      countByGroup: (...args: Array<any>) => {
+        return countByGroupMock(...args);
       },
       getCommonHeaders: () => {
         return {};
@@ -130,6 +134,7 @@ jest.mock("../../../UI/Utils/Telemetry/UseTelemetryEntityNames", () => {
 
 import ExceptionsViewer from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer";
 import { EXCEPTION_LIST_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionListRead";
+import ExceptionsOutsideWindowEmptyState from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsOutsideWindowEmptyState";
 import {
   SPLIT_FINGERPRINT_SELECT,
   forgetRememberedSplitExceptions,
@@ -139,6 +144,7 @@ import {
 import { NO_MATCH_FINGERPRINT } from "../../../../App/FeatureSet/Dashboard/src/Utils/ExceptionsAttributeScope";
 import ExceptionInstance from "../../../Models/AnalyticsModels/ExceptionInstance";
 import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import InBetween from "../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import NotNull from "../../../Types/BaseDatabase/NotNull";
 import ObjectID from "../../../Types/ObjectID";
@@ -205,6 +211,10 @@ let listSplitCount:
   | Error
   | ((query: Record<string, unknown>) => number) = 2;
 let listSplitCountGate: Deferred | null = null;
+// How many an empty list matches outside its window (#13131).
+let outsideWindowCount: number = 0;
+// When set, the list's own reads wait for it.
+let listReadGate: Deferred | null = null;
 // When set, the fingerprints of the split ones wait for it.
 let fingerprintGate: Deferred | null = null;
 let fingerprintReadFails: boolean = false;
@@ -289,12 +299,38 @@ function splitCounts(): Array<Record<string, unknown>> {
 }
 
 /*
- * The toggle's figure: the list's own query with the split filter on - not
- * the project's count, nor an Error Class count (one class, as a word).
+ * An empty list's count of what it matches outside its time window
+ * (#13131): the list's own query without the window - neither `lastSeenAt`
+ * nor an instance scope's fingerprints - so, pressed, with the split filter
+ * on. Every list here comes back empty.
+ */
+function isOutsideWindowCount(query: Record<string, unknown>): boolean {
+  return (
+    !isSplitCount(query) &&
+    "projectId" in query &&
+    !("lastSeenAt" in query) &&
+    !("fingerprint" in query)
+  );
+}
+
+function outsideWindowSplitCounts(): Array<Record<string, unknown>> {
+  return countQueries().filter((query: Record<string, unknown>): boolean => {
+    return (
+      isOutsideWindowCount(query) &&
+      query["splitFromTelemetryExceptionId"] instanceof NotNull
+    );
+  });
+}
+
+/*
+ * The toggle's figure: the list's own query, its time window too, with the
+ * split filter on - not the project's count, nor an Error Class count (one
+ * class, as a word), nor an empty list's count outside its window.
  */
 function isListSplitCount(query: Record<string, unknown>): boolean {
   return (
     !isSplitCount(query) &&
+    !isOutsideWindowCount(query) &&
     query["splitFromTelemetryExceptionId"] instanceof NotNull &&
     typeof query["errorClass"] !== "string"
   );
@@ -310,13 +346,19 @@ function lastListSplitCount(): Record<string, unknown> {
 }
 
 /*
- * The Error Class facet's counts: one per class, from the list's query, each
- * naming its class as a word (the list's own carries the lens's clause).
+ * The Error Class facet's count: one grouped read of the list's query by
+ * class (#12442), the lens's own clause on the class left out.
  */
 function errorClassCounts(): Array<Record<string, unknown>> {
-  return countQueries().filter((query: Record<string, unknown>): boolean => {
-    return typeof query["errorClass"] === "string";
-  });
+  return countByGroupMock.mock.calls
+    .filter((call: Array<unknown>): boolean => {
+      return (call[0] as { groupBy: Array<string> }).groupBy.includes(
+        "errorClass",
+      );
+    })
+    .map((call: Array<unknown>): Record<string, unknown> => {
+      return (call[0] as ReadArgs).query;
+    });
 }
 
 function postsTo(path: string): Array<Record<string, unknown>> {
@@ -472,6 +514,8 @@ beforeEach(() => {
   splitCountGate = null;
   listSplitCount = 2;
   listSplitCountGate = null;
+  outsideWindowCount = 0;
+  listReadGate = null;
   // Each test is a page load in a browser that has seen no project before.
   forgetRememberedSplitExceptions();
   window.localStorage.clear();
@@ -484,6 +528,8 @@ beforeEach(() => {
 
   getListMock.mockReset();
   countMock.mockReset();
+  countByGroupMock.mockReset();
+  countByGroupMock.mockResolvedValue({ groups: [], hasMore: false });
   postMock.mockReset();
   analyticsGetListMock.mockReset();
 
@@ -512,6 +558,10 @@ beforeEach(() => {
       };
     }
 
+    if (read.select === EXCEPTION_LIST_SELECT && listReadGate) {
+      await listReadGate.promise;
+    }
+
     return { data: [], count: 0 };
   });
 
@@ -538,6 +588,10 @@ beforeEach(() => {
       return typeof listSplitCount === "function"
         ? listSplitCount(query)
         : listSplitCount;
+    }
+
+    if (isOutsideWindowCount(query)) {
+      return outsideWindowCount;
     }
 
     return 0;
@@ -1238,13 +1292,18 @@ describe("its figure is what turning it on lists (#11116)", () => {
 
   test("pressed, its figure is the list's own total: the count asks what the list reads", async () => {
     await openAt("");
+    expect(listSplitCounts()).toHaveLength(1);
 
     await pressSplitToggle();
 
+    // Counted again, for the list it narrows to.
+    expect(listSplitCounts()).toHaveLength(2);
     const count: Record<string, unknown> = lastListSplitCount();
     const read: Record<string, unknown> = lastListRead().query;
 
     expect(read["splitFromTelemetryExceptionId"]).toBeInstanceOf(NotNull);
+    // Its window too: the list reads by when each was last seen.
+    expect(read["lastSeenAt"]).toBeInstanceOf(InBetween);
     expect(count).toEqual(read);
   });
 
@@ -1295,6 +1354,36 @@ describe("its figure is what turning it on lists (#11116)", () => {
     await settle();
     expect(listSplitCounts()).toHaveLength(3);
     expect(lastListSplitCount()).toEqual(lastListRead().query);
+  });
+
+  test("pressed on an empty list, what it matches outside its window is counted once its read is back, and is not the figure (#13131)", async () => {
+    outsideWindowCount = 5;
+
+    await openAt("");
+
+    // Pressed, with the list's read held: out, not back.
+    listReadGate = defer();
+    await pressSplitToggle();
+    expect(isNarrowedToSplitOnes(lastListRead())).toBe(true);
+    expect(outsideWindowSplitCounts()).toHaveLength(0);
+
+    await act(async () => {
+      listReadGate!.resolve();
+    });
+    await settle();
+
+    // Back empty: once, the list's own query without its window.
+    const windowless: Record<string, unknown> = { ...lastListRead().query };
+    delete windowless["lastSeenAt"];
+    expect(outsideWindowSplitCounts()).toEqual([windowless]);
+    expect(viewerProps.emptyContent.type).toBe(
+      ExceptionsOutsideWindowEmptyState,
+    );
+    expect(viewerProps.emptyContent.props.countOutsideWindow).toBe(5);
+    // The toggle keeps the list's own figure, counted in the window.
+    expect(listSplitCounts()).toHaveLength(2);
+    expect(lastListSplitCount()).toEqual(lastListRead().query);
+    expect((await drawnToggle()).count).toBe("2");
   });
 
   test("a project with none is never counted again as its list changes", async () => {
@@ -1665,5 +1754,137 @@ describe("Try again, for the list they failed for (#11116)", () => {
     expect(JSON.stringify(postMock.mock.calls)).not.toContain(
       NO_MATCH_FINGERPRINT,
     );
+  });
+});
+
+describe("REGRESSION #13499: every read of the chart again keeps to the chart's own rule", () => {
+  /*
+   * With the split ones' fingerprints failed for the list shown, the
+   * chart's card says why it has nothing, with Try again (#11116). Refresh,
+   * a row's Resolve or Archive and the end of a bulk run read the chart
+   * again without asking: with the no-match fingerprint, and the empty
+   * chart that came back took the error's place, as if there were no
+   * exceptions.
+   */
+  const FAILED: Record<string, string> = {
+    kind: "failed",
+    message: "The split exceptions could not be read",
+  };
+
+  async function pressedWithAFailedRead(): Promise<void> {
+    fingerprintReadFails = true;
+    await openAt("");
+    await pressSplitToggle();
+    expect(viewerProps.histogramError).toEqual(FAILED);
+  }
+
+  // Resolve, in a row's menu, and back.
+  async function resolveARow(): Promise<void> {
+    const row: TelemetryException = exception(SPLIT_A_ID, "fp-split-a");
+    const resolve: any = viewerProps
+      .renderRow(row)
+      .props.actionButtons.find((button: { title: string }): boolean => {
+        return button.title === "Resolve";
+      });
+    await act(async () => {
+      await resolve.onClick(
+        row,
+        (): void => {},
+        (): void => {},
+      );
+    });
+    await settle();
+  }
+
+  // The chart still says why it has nothing, and nothing asked with a stand-in.
+  function expectChartStillSaysWhy(histogramsBefore: number): void {
+    expect(histogramReads()).toHaveLength(histogramsBefore);
+    expect(JSON.stringify(postMock.mock.calls)).not.toContain(
+      NO_MATCH_FINGERPRINT,
+    );
+    expect(viewerProps.histogramError).toEqual(FAILED);
+    expect(viewerProps.histogramLoading).toBe(false);
+    expect(viewerProps.histogramBuckets).toEqual([]);
+  }
+
+  test("Refresh reads the list again, and the chart keeps saying why it has nothing", async () => {
+    await pressedWithAFailedRead();
+    const lists: number = listReads().length;
+    const histograms: number = histogramReads().length;
+
+    await act(async () => {
+      viewerProps.onRefresh();
+    });
+    await settle();
+
+    // Before the fix: a read with the no-match fingerprint, its empty chart in the error's place.
+    expectChartStillSaysWhy(histograms);
+    expect(listReads()).toHaveLength(lists + 1);
+  });
+
+  test("a row's Resolve reads the list again, and the chart keeps saying why it has nothing", async () => {
+    await pressedWithAFailedRead();
+    const lists: number = listReads().length;
+    const histograms: number = histogramReads().length;
+
+    await resolveARow();
+
+    // Before the fix: a read with the no-match fingerprint, its empty chart in the error's place.
+    expectChartStillSaysWhy(histograms);
+    expect(listReads()).toHaveLength(lists + 1);
+  });
+
+  test("the end of a bulk run reads the list again, and the chart keeps saying why it has nothing", async () => {
+    await pressedWithAFailedRead();
+    const lists: number = listReads().length;
+    const histograms: number = histogramReads().length;
+
+    await act(async () => {
+      viewerProps.bulk.onActionEnd();
+    });
+    await settle();
+
+    expectChartStillSaysWhy(histograms);
+    expect(listReads()).toHaveLength(lists + 1);
+  });
+
+  test("Try again in the chart's card is still there, and reads the fingerprints again after a Refresh", async () => {
+    await pressedWithAFailedRead();
+    await act(async () => {
+      viewerProps.onRefresh();
+    });
+    await settle();
+    fingerprintReadFails = false;
+
+    await act(async () => {
+      viewerProps.onRetryHistogram();
+    });
+    await settle();
+
+    expect(splitFingerprintReads()).toHaveLength(2);
+    expect(viewerProps.histogramError).toBeUndefined();
+    expect(lastHistogramRead()["fingerprints"]).toEqual(SPLIT_FINGERPRINTS);
+  });
+
+  test("with the fingerprints in, each reads the chart again, with them", async () => {
+    await openAt("");
+    await pressSplitToggle();
+    const histograms: number = histogramReads().length;
+
+    await act(async () => {
+      viewerProps.onRefresh();
+    });
+    await settle();
+    await resolveARow();
+    await act(async () => {
+      viewerProps.bulk.onActionEnd();
+    });
+    await settle();
+
+    expect(histogramReads()).toHaveLength(histograms + 3);
+    for (const read of histogramReads().slice(histograms)) {
+      expect(read["fingerprints"]).toEqual(SPLIT_FINGERPRINTS);
+    }
+    expect(viewerProps.histogramError).toBeUndefined();
   });
 });

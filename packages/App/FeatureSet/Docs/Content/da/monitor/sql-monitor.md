@@ -49,7 +49,7 @@ Det fulde resultatsæt sendes aldrig til OneUptime, så kundedata kopieres ikke 
 
 MySQL- og PostgreSQL-kompatible motorer, der taler den samme wire-protokol og SQL-dialekt, virker som regel også, men kun de tre motorer ovenfor er officielt testet.
 
-Når den vært og port, monitoren forbinder til, er et af endpointene for en database på siden [Databaser](/docs/telemetry/databases), vises dens advarsler og hændelser også på den databases side (se [Advarsler på en database](/docs/telemetry/databases#alarmer-på-en-database)). En vært, der er angivet som en henvisning til en monitorhemmelighed, matches ikke.
+Når den vært og port, monitoren forbinder til, er et af endpointene for en database på siden [Databaser](/docs/telemetry/databases), vises dens advarsler og hændelser også på den databases side (se [Advarsler på en database](/docs/telemetry/databases#advarsler-på-en-database)). En vært, der er angivet som en henvisning til en monitorhemmelighed, matches ikke.
 
 ## Sikkerhedsmodel
 
@@ -159,12 +159,11 @@ En værdi over maksimum sænkes til maksimum.
 
 For Microsoft SQL Server skal du vælge **Windows Integrated Authentication** under **Godkendelse** for at åbne en betroet forbindelse med sondeprocessens identitet. Formularen skjuler så **Brugernavn** og **Adgangskode**, og ingen af dem sendes videre til driveren. Fordi sonden har brug for en identitet, som dit domæne har tillid til, skal du bruge en selvhostet sonde til denne godkendelsestilstand.
 
-| Sonden kører på | Hvad du skal sætte op |
-|---|---|
-| **Windows** | Kør sondetjenesten som en domænekonto, der har et skrivebeskyttet SQL Server-login. |
-| **Linux eller macOS** | Konfigurér Kerberos til SQL Server-domænet, og giv sondeprocessen en gyldig billet (for eksempel via en keytab). Det officielle Linux-image til sonden indeholder Microsoft ODBC Driver 18, unixODBC og Kerberos-klienten. Montér Kerberos-konfigurationen og billetcachen i containeren, gør dem læsbare for sondeprocessen, og sæt `KRB5_CONFIG` eller `KRB5CCNAME`, når de ikke ligger på standardplaceringen. |
+Sonden logger på med Kerberos, som kun det officielle sonde-image (`oneuptime/probe`) indeholder. Den har brug for:
 
-Sonden har brug for en Microsoft ODBC Driver for SQL Server installeret på den vært, den kører på. Det officielle sonde-image indeholder **ODBC Driver 18**. Når du kører en selvhostet eller brugerdefineret sonde, finder og bruger sonden automatisk den nyeste `ODBC Driver N for SQL Server`, der er registreret på værten (for eksempel Driver 17, hvis det er den, der er installeret) — du behøver ikke have præcis Driver 18. For at låse en bestemt driver skal du sætte miljøvariablen `SQL_SERVER_ODBC_DRIVER` på sonden til driverens nøjagtige navn (for eksempel `ODBC Driver 17 for SQL Server`).
+1. **En konto** i dit domæne til sonden med et skrivebeskyttet SQL Server-login.
+2. **Kerberos-konfigurationen** for SQL Server-domænet. Montér den i containeren som `/etc/krb5.conf`, eller sæt `KRB5_CONFIG` til dens placering. Sonden skal kunne nå en domænecontroller på port `88`.
+3. **En keytab** for den konto. Montér den i containeren, gør den læsbar for sondeprocessen, som kører som bruger `65532`, og sæt `KRB5_CLIENT_KTNAME` til dens sti. Så henter sonden selv sine Kerberos-billetter og fornyer dem. Hvis du selv vedligeholder en billetcache, skal du i stedet sætte `KRB5CCNAME` til den.
 
 SQL Server skal have et passende service principal name `MSSQLSvc`, urene på sonden og domænecontrolleren skal være synkroniserede, og sonden skal kunne slå SQL Server op og nå den via det værtsnavn, som det service principal name dækker. Giv kun den betroede identitet de databaserettigheder, overvågningsforespørgslen har brug for.
 
@@ -211,7 +210,7 @@ WHERE status = 'CANCELLED'
 For at databasens adgangskode aldrig gemmes som ren tekst på monitoren skal du oprette en [monitorhemmelighed](/docs/monitor/monitor-secrets) og henvise til den fra feltet Adgangskode:
 
 :::steps
-1. Gå til **Monitorer → Indstillinger → Hemmeligheder**, og opret en monitorhemmelighed.
+1. Gå til **Monitorer → Indstillinger → Udgående monitorhemmeligheder**, og opret en monitorhemmelighed.
 2. Giv den et navn (for eksempel `dbPassword`), og giv denne monitor adgang til den.
 3. Skriv `{{monitorSecrets.dbPassword}}` i monitorens felt **Adgangskode**.
 :::
@@ -274,7 +273,7 @@ Databasens certifikat er selvsigneret, eller sonden har ikke tillid til det. Sl�
 :::
 
 :::details Integreret Windows-godkendelse mislykkes
-Sonden har brug for en Microsoft ODBC Driver for SQL Server og en identitet, som dit domæne har tillid til. Kør det officielle sonde-image, eller installér driveren, og tjek derefter opsætningen under [Integreret Windows-godkendelse](#integreret-windows-godkendelse).
+Sonden har brug for det officielle sonde-image og en identitet, som dit domæne har tillid til. Fejlen fra tjekket siger, hvorfor Kerberos afviste, for eksempel fordi sonden ikke har en billet, eller fordi domænet ikke har et sådant service principal name. Tjek opsætningen under [Integreret Windows-godkendelse](#integreret-windows-godkendelse).
 :::
 
 ## Næste trin

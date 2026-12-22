@@ -27,6 +27,7 @@ flowchart TB
 ## پیش از شروع
 
 - **Node.js و npm**، یک نسخهٔ LTS فعلی، برای نصب CLI.
+- **رایانه‌ای که CLI برای آن ساخته شده است**: لینوکس روی x64 یا arm64 با هر توزیعی (از جمله Alpine، Debian 12 و Ubuntu 22.04)، macOS روی Intel یا Apple silicon، یا Windows روی x64 یا arm64.
 - **یک کلید API از پروژهٔ شما.** آن را در **تنظیمات پروژه** > **پیشرفته** > **کلیدهای API** با **ساخت کلید API** بسازید: [یک کلید API بسازید](/docs/api-reference/api-reference#یک-کلید-api-بسازید) را ببینید.
 - **در OneUptime Cloud، طرح Growth یا بالاتر.** کلیدهای API یک پروژه فقط روی آن کار می‌کنند: [کلیدهای API و SCIM پایین‌تر از طرحشان](/docs/api-reference/api-reference#کلیدهای-api-و-scim-پایینتر-از-طرحشان) را ببینید.
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+بسته هنگام نصب، CLI ساخته‌شده برای رایانهٔ شما را از انتشار OneUptime در GitHub دانلود می‌کند و آن را با checksumی که در بسته است بررسی می‌کند. پشت یک پراکسی، از پراکسی‌ای می‌گذرد که `HTTPS_PROXY` یا تنظیم `https-proxy` در npm نام می‌برد، و به میزبان‌هایی که `NO_PROXY` فهرست می‌کند مستقیم می‌رسد. بدون دسترسی به GitHub، `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` را برابر آینه‌ای بگذارید که فایل‌های `oneuptime-cli-*` آن انتشار را دارد، یا `ONEUPTIME_CLI_BINARY_PATH` را برابر CLIای که خودتان ساخته‌اید.
 
 CLI همراه با OneUptime منتشر می‌شود و همان شمارهٔ نسخه را دارد. در OneUptime خودمیزبان، CLI هم‌نسخهٔ OneUptime خود را نصب کنید تا دستورهایش با رکوردهای سرور شما جور باشند:
 
@@ -74,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login` کلید را بدون پرسیدن از OneUptime ذخیره می‌کند. `--check` می‌پرسد: پروژهٔ کلید، نسخهٔ OneUptime شما و نسخهٔ CLI را نشان می‌دهد، و این‌که وقتی این دو با هم فرق دارند چه چیزی را نصب کنید. اگر OneUptime کلید را رد کرد، [عیب‌یابی](/docs/cli/authentication#عیبیابی) را ببینید.
+`login` پیش از ذخیرهٔ کلید، آن را با OneUptime بررسی می‌کند. `--check` می‌پرسد: پروژهٔ کلید، نسخهٔ OneUptime شما و نسخهٔ CLI را نشان می‌دهد، و این‌که وقتی این دو با هم فرق دارند چه چیزی را نصب کنید. اگر OneUptime کلید را رد کرد، [عیب‌یابی](/docs/cli/authentication#عیبیابی) را ببینید.
 
 ### حادثه‌هایتان را فهرست کنید
 
@@ -100,14 +103,14 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | یک کلید API و یک نشانی را راستی‌آزمایی و به‌عنوان زمینه ذخیره می‌کند | [احراز هویت](/docs/cli/authentication#ورود) |
 | `oneuptime context list`, `use`, `current`, `delete` | زمینه‌های ذخیره‌شده را فهرست می‌کند، عوض می‌کند، نشان می‌دهد و حذف می‌کند | [احراز هویت](/docs/cli/authentication#زمینهها) |
 | `oneuptime whoami` | URL و کلید API را که دستور بعدی به کار می‌برد نشان می‌دهد، و با `--check` این‌که OneUptime کلید را می‌پذیرد یا نه | [احراز هویت](/docs/cli/authentication#ببینید-cli-از-چه-چیزی-استفاده-خواهد-کرد) |
-| `oneuptime doctor` | اطلاعات ورود، دسترس‌پذیری سرور، تطابق نسخهٔ CLI و سلامت مدیریتی را بررسی می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | اطلاعات ورود، دسترس‌پذیری سرور و تطابق نسخهٔ CLI را بررسی می‌کند، و با یک کلید API ارشد آنچه بررسی‌های خود سرور یافته‌اند را فهرست می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | لاگ‌های برنامه را با فیلتر سرویس، شدت یا زمان پرس‌وجو یا به‌صورت زنده دنبال می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh` یا `fish` چاپ می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh`، `fish` یا `powershell` چاپ می‌کند | [مرجع دستورها](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | یک استقرار، یا تغییری دیگر، را برای نمودارها و OneUptime AI ثبت می‌کند | [استقرارها و تغییرها](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | بررسی‌های داده پروژه را با یک فایل در مخزن شما یکی می‌کند | [مرجع دستورها](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | پس از یک ساخت، آرتیفکت‌های یک پروژهٔ dbt را به مشاهده‌پذیری داده می‌فرستد | [مرجع دستورها](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | پس از یک ساخت، فایل‌های dSYM یک برنامهٔ iOS را می‌فرستد تا کرش‌ها و هنگ‌های آن با نام تابع‌ها خوانده شوند | [راه‌اندازی موبایل](/docs/rum/mobile-setup#فایلهای-dsym-را-بارگذاری-کنید) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | با یک نوع رکورد کار می‌کند | [عملیات روی منابع](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | با یک نوع رکورد کار می‌کند | [عملیات روی منابع](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | فیلدهای یک منبع و پرچم‌هایی را که آن‌ها را تنظیم می‌کنند فهرست می‌کند | [عملیات روی منابع](/docs/cli/resource-operations#دیدن-فیلدهای-یک-منبع) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | روی حادثه‌ها، هشدارها و تعمیر و نگهداری زمان‌بندی‌شده همان کاری را می‌کند که دکمه‌های داشبورد می‌کنند | [عملیات روی منابع](/docs/cli/resource-operations#تأیید-رفع-و-افزودن-یادداشت) |
 | `oneuptime <resource> breakdown`, `export` | هزینهٔ ابری یک دوره را تفکیک می‌کند، یا آن را به‌صورت فایل FOCUS 1.2 خروجی می‌گیرد، برای `cloud-cost` | [گزارش‌ها و خروجی‌ها](/docs/telemetry/cloud-costs#گزارشها-و-خروجیها) |
@@ -124,8 +127,9 @@ oneuptime resources
 | `--api-key <key>` | کلید API برای همین دستور، به‌جای کلید ذخیره‌شده |
 | `--url <url>` | نشانی OneUptime شما برای همین دستور |
 | `--context <name>` | یک زمینهٔ ذخیره‌شده برای همین دستور، به‌جای زمینهٔ فعلی |
-| `-o, --output <format>` | `table`، `json` یا `wide`: [قالب‌های خروجی](/docs/cli/output-formats) را ببینید |
+| `-o, --output <format>` | `table`، `json` یا `wide`, `yaml`: [قالب‌های خروجی](/docs/cli/output-formats) را ببینید |
 | `--json` | همان `-o json` |
+| `-q, --quiet` | فقط شناسه‌های منبع را چاپ می‌کند، هر خط یک شناسه |
 | `--no-color` | بدون رنگ چاپ می‌کند |
 | `-V, --version` | نسخهٔ CLI را چاپ می‌کند |
 | `-h, --help` | راهنمای دستور را نشان می‌دهد |

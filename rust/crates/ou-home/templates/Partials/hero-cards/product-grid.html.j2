@@ -1,0 +1,32 @@
+<!-- Feature grid with categories -->
+<div class="mt-16 space-y-10" id="hero-feature-grid">
+
+  <!-- Essentials -->
+  <div>
+    <h3 class="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-4 text-left">Essentials</h3>
+    <div class="grid grid-cols-2 gap-4 sm:grid-cols-5 sm:gap-5 auto-rows-fr">
+      {{ include_partial("Partials/hero-cards/status-page.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/incidents.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/monitoring.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/on-call.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/scheduled-maintenance.html.j2", {}) | safe }}    </div>
+  </div>
+
+  <!-- Observability -->
+  <div>
+    <h3 class="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-4 text-left">Observability</h3>
+    <div class="grid grid-cols-2 gap-4 sm:grid-cols-5 sm:gap-5 auto-rows-fr">
+      {{ include_partial("Partials/hero-cards/logs.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/metrics.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/traces.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/exceptions.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/ai-observability.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/data-observability.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/data-security.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/profiles.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/rum.html.j2", {}) | safe }}    </div>
+  </div>
+
+  <!-- Infrastructure -->
+  <div>
+    <h3 class="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-4 text-left">Infrastructure</h3>
+    <div class="grid grid-cols-2 gap-4 sm:grid-cols-5 sm:gap-5 auto-rows-fr">
+      {{ include_partial("Partials/hero-cards/kubernetes.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/docker.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/podman.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/host.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/databases.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/queues.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/proxmox.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/vmware.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/xcp-ng.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/ceph.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/storage-arrays.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/openstack.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/docker-swarm.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/serverless.html.j2", {}) | safe }}    </div>
+  </div>
+
+  <!-- Automation & Intelligence -->
+  <div>
+    <h3 class="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-4 text-left">Automation & Intelligence</h3>
+    <div class="grid grid-cols-2 gap-4 sm:grid-cols-4 sm:gap-5 auto-rows-fr">
+      {{ include_partial("Partials/hero-cards/workflows.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/runbooks.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/dashboards.html.j2", {}) | safe }}      {{ include_partial("Partials/hero-cards/ai-agent-grid.html.j2", {}) | safe }}    </div>
+  </div>
+
+</div>

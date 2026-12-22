@@ -56,10 +56,10 @@ Rapporten tæller, hvad der blev oprettet og ikke overført, og viser hvert elem
 | --- | --- | --- |
 | Uptime, SSL and heartbeat checks | Monitorer | Hver kontrol bliver en monitor af samme type, med samme adresse, interval, timeout og den tekst, en side skal eller ikke må indeholde. |
 
-- **HTTP- og HEAD-kontroller** bliver webstedsmonitorer, eller API-monitorer, når de sender data eller headers. StatusCake angiver de statuskoder, der udløser en alarm: Enhver anden kode tæller også som oppe i OneUptime.
+- **HTTP- og HEAD-kontroller** bliver webstedsmonitorer, eller API-monitorer, når de sender data eller headers. StatusCake angiver de statuskoder, der udløser en advarsel: Enhver anden kode tæller også som oppe i OneUptime.
 - **Ping- og TCP-kontroller** bliver ping- og portmonitorer. **SMTP- og SSH-kontroller** bliver portmonitorer på deres port: OneUptime kontrollerer, at porten svarer, ikke samtalen på den.
 - **DNS-kontroller** bliver DNS-monitorer, der spørger den samme server.
-- **SSL-kontroller** bliver SSL-certifikatmonitorer, der advarer lige så tidligt som den første alarm. En oppetidskontrol med SSL-alarmer får også en.
+- **SSL-kontroller** bliver SSL-certifikatmonitorer, der advarer lige så tidligt som den første advarsel. En oppetidskontrol med SSL-advarsler får også en.
 - **Heartbeat-kontroller** bliver monitorer for indgående anmodninger, som går ned, når der ikke er kommet en anmodning i perioden. Hver får en ny adresse i OneUptime.
 
 Hver monitor kontrolleres fra dit projekts sonder, ligesom en, du selv opretter. Et interval, som OneUptime ikke tilbyder, bliver det nærmeste, det tilbyder, og en timeout på over et minut bliver ét minut. Forhåndsvisningen siger, når et af dem ændres.

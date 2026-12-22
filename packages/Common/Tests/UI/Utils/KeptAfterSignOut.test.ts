@@ -46,9 +46,9 @@ const featureSet: (...parts: Array<string>) => string = (
 
 describe("every key on the list is the key its page reads", () => {
   test("the person's theme: the head script of every page of theirs", () => {
-    expect(
-      read("Common", "Server", "Views", "Partials", "Theme.ejs"),
-    ).toContain(`var storageKey = "${THEME_STORAGE_KEY}";`);
+    expect(read("Common", "Views", "Partials", "Theme.ejs")).toContain(
+      `var storageKey = "${THEME_STORAGE_KEY}";`,
+    );
     expect(featureSet("Dashboard", "public", "offline.html")).toContain(
       `window.localStorage.getItem("${THEME_STORAGE_KEY}")`,
     );
@@ -82,23 +82,36 @@ describe("every key on the list is the key its page reads", () => {
   });
 
   test("the docs' own theme switch", () => {
-    expect(featureSet("Docs", "Views", "Partials", "Head.ejs")).toContain(
-      `window.localStorage.getItem('${DOCS_THEME_STORAGE_KEY}')`,
+    const head: string = featureSet("Docs", "Views", "Partials", "Head.ejs");
+    // The page script every docs page links (#12600).
+    const scripts: string = featureSet("Docs", "Static", "js", "docs.js");
+    expect(head).toContain(`var STORAGE_KEY = '${THEME_STORAGE_KEY}';`);
+    expect(head).toContain(`var LEGACY_KEY = '${DOCS_THEME_STORAGE_KEY}';`);
+    expect(scripts).toContain(
+      `var storageKey = (window.__docsTheme && window.__docsTheme.key) || '${THEME_STORAGE_KEY}';`,
     );
-    expect(featureSet("Docs", "Views", "Partials", "Scripts.ejs")).toContain(
-      `window.localStorage.setItem('${DOCS_THEME_STORAGE_KEY}'`,
+    expect(scripts).toContain(
+      `var legacyKey = (window.__docsTheme && window.__docsTheme.legacyKey) || '${DOCS_THEME_STORAGE_KEY}';`,
     );
+    expect(scripts).toContain("window.localStorage.setItem(storageKey, next);");
   });
 
   test("the API reference's own theme switch", () => {
-    expect(
-      featureSet("APIReference", "views", "partials", "head.ejs"),
-    ).toContain(`var STORAGE_KEY = '${API_REFERENCE_THEME_STORAGE_KEY}';`);
+    const head: string = featureSet(
+      "APIReference",
+      "views",
+      "partials",
+      "head.ejs",
+    );
+    expect(head).toContain(`var STORAGE_KEY = '${THEME_STORAGE_KEY}';`);
+    expect(head).toContain(
+      `var LEGACY_KEY = '${API_REFERENCE_THEME_STORAGE_KEY}';`,
+    );
   });
 
   test("the answer on the cookie banner, where it is given and where it is read", () => {
     expect(
-      read("Common", "Server", "Views", "Partials", "AnalyticsConsent.ejs"),
+      read("Common", "Views", "Partials", "AnalyticsConsent.ejs"),
     ).toContain(`var STORAGE_KEY = '${COOKIE_CONSENT_STORAGE_KEY}';`);
     expect(read("Home", "Views", "cookie-banner.ejs")).toContain(
       `localStorage.setItem('${COOKIE_CONSENT_STORAGE_KEY}'`,

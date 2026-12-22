@@ -12,9 +12,9 @@
  *
  * Both read the date against the moment it was read, by the same rule: at
  * or before that moment, to the millisecond, the export is losing entries
- * (#7185). The audit log drops a part of its entries only once every entry
- * in it has passed its date, so the date can have passed while entries
- * still wait: they are being deleted, not all gone.
+ * (#7185). The audit log deletes an entry at the first midnight after its
+ * date, in a background merge (#12222), so the date can have passed while
+ * entries still wait: they are being deleted, not all gone.
  */
 
 // What the export's page reads of a failing export: when its waiting entries start to be deleted.

@@ -16,7 +16,11 @@ import {
 } from "Common/UI/Utils/PrivateRecordScope";
 import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentAlert from "Common/Models/DatabaseModels/IncidentAlert";
 import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalNote";
+import AlertState from "Common/Models/DatabaseModels/AlertState";
+import Project from "Common/Models/DatabaseModels/Project";
+import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import React, {
   FunctionComponent,
   MutableRefObject,
@@ -28,7 +32,13 @@ import React, {
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import API from "Common/UI/Utils/API/API";
+import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
+import Route from "Common/Types/API/Route";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Exception from "Common/Types/Exception/Exception";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
@@ -40,6 +50,9 @@ import EventStatusPanel, {
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { loadIncidentSeverityOptions } from "../EventView/EventSeverityLoader";
+import { EventSeverityOption } from "../EventView/EventSeverityPicker";
+import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
 import {
   getStateChangeFormFields,
   getStateChangeRootCauseFields,
@@ -79,11 +92,28 @@ import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 
 export interface ComponentProps {
   incidentId: ObjectID;
-  onActionComplete: () => void;
+  linkedAlertCount?: number | undefined;
+  /*
+   * What the page does after a state action. Awaited: when the page hands
+   * the header its states and timeline, this is the page reading the
+   * timeline again, and the header holds its buttons until it has (#12443).
+   */
+  onActionComplete: () => void | Promise<void>;
+  /*
+   * The project's incident states and this incident's state timeline, as the
+   * page read them (#12443). Handed down, the header reads neither itself -
+   * not as it mounts, not when refreshToken is bumped, not after its own
+   * state actions - and is drawn at once. Without them, as on its own, it
+   * reads both.
+   */
+  states?: Array<IncidentState> | undefined;
+  stateTimeline?: Array<IncidentStateTimeline> | undefined;
   eventNumber?: string | undefined;
   title?: string | undefined;
   eventStartsAt?: Date | undefined;
-  severity?: { name: string; color: Color } | undefined;
+  severity?:
+    | { id?: string | undefined; name: string; color: Color }
+    | undefined;
   isPrivate?: boolean | undefined;
   /*
    * Where "Notify Status Page Subscribers" starts in the state change form,
@@ -116,6 +146,17 @@ export interface ComponentProps {
    * on screen while it reads.
    */
   refreshToken?: number | undefined;
+  /*
+   * Optional quick-note callback offered as an "Add note" action in the
+   * 1-click Acknowledge confirmation toast.
+   */
+  onPostUpdate?: (() => void) | undefined;
+  /*
+   * Optional override for clicking "View progress" / "View full report" in
+   * the AI investigation notice (e.g., to switch to the Telemetry & AI tab
+   * before scrolling to the panel).
+   */
+  onViewAIInvestigation?: (() => void) | undefined;
 }
 
 /*
@@ -137,6 +178,8 @@ export const IncidentStatePlaceholder: FunctionComponent = (): ReactElement => {
 // What the state buttons' gate asks about: a row of the state timeline.
 const PRIVATE_RECORD_STATE_TIMELINE: IncidentStateTimeline =
   new IncidentStateTimeline();
+// What the inline severity picker's gate asks about: the incident itself.
+const PRIVATE_RECORD_INCIDENT_MODEL: Incident = new Incident();
 
 const ChangeIncidentState: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -151,7 +194,10 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
    */
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(PRIVATE_RECORD_STATE_TIMELINE);
+  const incidentUpdatePrivateOptions: PermissionGateOptions | undefined =
+    usePrivateRecordGateOptions(PRIVATE_RECORD_INCIDENT_MODEL);
   const [showModal, setShowModal] = useState<boolean>(false);
+  const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false);
 
   const notifySubscribersByDefault: boolean =
     props.notifyStatusPageSubscribersByDefault ?? true;
@@ -161,19 +207,31 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
    * Starts true: the header has nothing honest to show (no current state, no
    * actions) until its states and timeline arrive, so it holds a same-sized
    * placeholder rather than rendering a panel that changes shape a moment
-   * later.
+   * later. Handed them by the page, it has them already (#12443).
    */
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState<boolean>(
+    !(props.states && props.stateTimeline),
+  );
 
-  const [incidentStates, setIncidentStates] = useState<IncidentState[]>([]);
+  const [ownIncidentStates, setIncidentStates] = useState<IncidentState[]>([]);
 
   const [selectedIncidentState, setSelectedIncidentState] = useState<
     IncidentState | undefined
   >(undefined);
 
-  const [incidentStateTimelines, setIncidentStateTimelines] = useState<
+  const [ownIncidentStateTimelines, setIncidentStateTimelines] = useState<
     IncidentStateTimeline[]
   >([]);
+
+  // The page's, when it hands them down (#12443); else the header's own.
+  const isHandedDown: boolean = Boolean(props.states && props.stateTimeline);
+  const incidentStates: IncidentState[] =
+    props.states && props.stateTimeline ? props.states : ownIncidentStates;
+  const incidentStateTimelines: IncidentStateTimeline[] =
+    props.states && props.stateTimeline
+      ? props.stateTimeline
+      : ownIncidentStateTimelines;
+
   const [incidentNoteTemplates, setIncidentNoteTemplates] = useState<
     IncidentNoteTemplate[]
   >([]);
@@ -186,6 +244,15 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
    */
   const [noteTemplateVariables, setNoteTemplateVariables] =
     useState<NoteTemplateVariables>({});
+
+  /*
+   * Non-blocking soft warning in the Resolve dialog when linked alerts are
+   * still active: fetched lazily only when the responder opens Resolve.
+   */
+  const [openLinkedAlertWarning, setOpenLinkedAlertWarning] = useState<{
+    openCount: number;
+    willResolveLinkedAlerts: boolean;
+  } | null>(null);
 
   const fetchIncidentStates: PromiseVoidFunction = async (): Promise<void> => {
     const projectId: ObjectID | undefined | null =
@@ -296,6 +363,17 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
   };
 
   useEffect(() => {
+    /*
+     * Handed its states and timeline, the header reads only the note
+     * templates, and is drawn without waiting for them (#12443).
+     */
+    if (isHandedDown) {
+      fetchIncidentNoteTemplates().catch(() => {
+        // Left out of the form: see fetchIncidentNoteTemplates.
+      });
+      return;
+    }
+
     loadPage().catch((err: unknown) => {
       setError(API.getFriendlyMessage(err as Exception));
     });
@@ -318,10 +396,350 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
 
     lastRefreshTokenRef.current = props.refreshToken;
 
+    // Handed down, the page reads it again itself and hands it down (#12443).
+    if (isHandedDown) {
+      return;
+    }
+
     fetchIncidentStateTimelines().catch(() => {
       // Kept as it was: see above.
     });
   }, [props.refreshToken]);
+
+  const currentIncidentStateTimeline: IncidentStateTimeline | undefined =
+    incidentStateTimelines[incidentStateTimelines.length - 1];
+
+  const currentIncidentState: IncidentState | undefined =
+    currentIncidentStateTimeline
+      ? incidentStates.find((state: IncidentState) => {
+          return (
+            state.id?.toString() ===
+            currentIncidentStateTimeline.incidentStateId?.toString()
+          );
+        })
+      : undefined;
+
+  const ackState: IncidentState | undefined =
+    AcknowledgedStateUtil.getAcknowledgedState({
+      list: StateListType.IncidentState,
+      states: incidentStates,
+    }) || undefined;
+
+  const isAcknowledgedStateId: (stateId: string | undefined) => boolean = (
+    stateId: string | undefined,
+  ): boolean => {
+    return AcknowledgedStateUtil.isAcknowledged({
+      list: StateListType.IncidentState,
+      states: incidentStates,
+      stateId: stateId,
+    });
+  };
+
+  const resolvedState: IncidentState | undefined =
+    ResolvedStateUtil.getResolvedState({
+      list: StateListType.IncidentState,
+      states: incidentStates,
+    }) || undefined;
+
+  const resolvedStateIds: Array<string> = ResolvedStateUtil.getResolvedStateIds(
+    {
+      list: StateListType.IncidentState,
+      states: incidentStates,
+    },
+  ).map((stateId: ObjectID) => {
+    return stateId.toString();
+  });
+
+  const isResolvedStateId: (stateId: string | undefined) => boolean = (
+    stateId: string | undefined,
+  ): boolean => {
+    return Boolean(stateId && resolvedStateIds.includes(stateId));
+  };
+
+  const currentStateId: string | undefined =
+    currentIncidentState?.id?.toString();
+
+  const canChangeState: boolean = PermissionGate.check(
+    PRIVATE_RECORD_STATE_TIMELINE,
+    ModelAction.Create,
+    privateRecordOptions,
+  ).isAllowed;
+
+  const canUpdateSeverity: boolean = PermissionGate.check(
+    PRIVATE_RECORD_INCIDENT_MODEL,
+    ModelAction.Update,
+    incidentUpdatePrivateOptions,
+  ).isAllowed;
+
+  const loadNoteTemplateVariables: PromiseVoidFunction =
+    async (): Promise<void> => {
+      // Never the values of an earlier opening: the incident may have moved on.
+      setNoteTemplateVariables({});
+
+      try {
+        setNoteTemplateVariables(
+          await fetchIncidentNoteTemplateVariables(props.incidentId),
+        );
+      } catch {
+        // The template goes in as written.
+      }
+    };
+
+  /*
+   * Instant 1-click Acknowledge (#11674): at 3am, acknowledging an incident
+   * stops on-call paging immediately without a blocking modal. Resolve and
+   * other states keep the modal for resolution notes, root cause, and
+   * subscriber updates.
+   */
+  const acknowledgeImmediately: (
+    targetState: IncidentState,
+  ) => Promise<void> = async (targetState: IncidentState): Promise<void> => {
+    if (isAcknowledging || !targetState.id) {
+      return;
+    }
+
+    const projectId: ObjectID | undefined | null =
+      ProjectUtil.getCurrentProject()?.id;
+
+    if (!projectId) {
+      Toast.error(
+        (translator.translateText(
+          "Could not acknowledge incident",
+        ) as string) || "Could not acknowledge incident",
+        {
+          description: (
+            <ErrorLine
+              message={API.getFriendlyMessage(
+                new BadDataException("ProjectId not found."),
+              )}
+            />
+          ),
+        },
+      );
+      return;
+    }
+
+    setIsAcknowledging(true);
+
+    try {
+      const timeline: IncidentStateTimeline = new IncidentStateTimeline();
+      timeline.projectId = projectId;
+      timeline.incidentId = props.incidentId;
+      timeline.incidentStateId = targetState.id;
+      timeline.shouldStatusPageSubscribersBeNotified = props.isPrivate
+        ? false
+        : notifySubscribersByDefault;
+
+      await ModelAPI.create<IncidentStateTimeline>({
+        model: timeline,
+        modelType: IncidentStateTimeline,
+      });
+
+      // Handed down, the page reads it again: onActionComplete, below.
+      if (!isHandedDown) {
+        try {
+          await fetchIncidentStateTimelines();
+        } catch (err: unknown) {
+          setError(API.getFriendlyMessage(err as Exception));
+        }
+      }
+
+      /*
+       * Waited for: handed down, Acknowledge stays held until the page's
+       * read again shows the incident acknowledged (#12443).
+       */
+      await props.onActionComplete();
+
+      Toast.success(
+        (translator.translateText("Incident acknowledged") as string) ||
+          "Incident acknowledged",
+        props.onPostUpdate
+          ? {
+              action: {
+                title:
+                  (translator.translateText("Add note") as string) ||
+                  "Add note",
+                onClick: props.onPostUpdate,
+              },
+            }
+          : undefined,
+      );
+    } catch (err: unknown) {
+      Toast.error(
+        (translator.translateText(
+          "Could not acknowledge incident",
+        ) as string) || "Could not acknowledge incident",
+        {
+          description: (
+            <ErrorLine message={API.getFriendlyMessage(err as Exception)} />
+          ),
+        },
+      );
+    } finally {
+      setIsAcknowledging(false);
+    }
+  };
+
+  const openModalForState: (stateId: string) => void = (
+    stateId: string,
+  ): void => {
+    const incidentState: IncidentState | undefined = incidentStates.find(
+      (state: IncidentState) => {
+        return state.id?.toString() === stateId;
+      },
+    );
+
+    if (
+      incidentState &&
+      ackState?.id &&
+      incidentState.id?.toString() === ackState.id.toString() &&
+      !isAcknowledgedStateId(currentStateId)
+    ) {
+      void acknowledgeImmediately(incidentState);
+      return;
+    }
+
+    setSelectedIncidentState(incidentState);
+    setShowModal(true);
+
+    if (incidentNoteTemplates.length > 0) {
+      loadNoteTemplateVariables();
+    }
+
+    setOpenLinkedAlertWarning(null);
+
+    if (
+      incidentState &&
+      isResolvedStateId(incidentState.id?.toString()) &&
+      !isResolvedStateId(currentStateId) &&
+      typeof props.linkedAlertCount === "number" &&
+      props.linkedAlertCount > 0 &&
+      typeof ModelAPI.getItem === "function"
+    ) {
+      const projectId: ObjectID | undefined | null =
+        ProjectUtil.getCurrentProject()?.id;
+
+      if (projectId) {
+        try {
+          Promise.all([
+            ModelAPI.getList<IncidentAlert>({
+              modelType: IncidentAlert,
+              query: {
+                projectId: projectId,
+                incidentId: props.incidentId,
+              },
+              select: {
+                _id: true,
+                alert: {
+                  currentAlertStateId: true,
+                },
+              },
+              limit: LIMIT_PER_PROJECT,
+              skip: 0,
+              sort: {},
+            }),
+            ModelAPI.getList<AlertState>({
+              modelType: AlertState,
+              query: {
+                projectId: projectId,
+              },
+              select: {
+                _id: true,
+                order: true,
+                isResolvedState: true,
+              },
+              limit: LIMIT_PER_PROJECT,
+              skip: 0,
+              sort: {
+                order: SortOrder.Ascending,
+              },
+            }),
+            ModelAPI.getItem<Project>({
+              modelType: Project,
+              id: projectId,
+              select: {
+                resolveLinkedAlertsWhenIncidentResolved: true,
+              },
+            }),
+          ])
+            .then(
+              ([linksResult, alertStatesResult, projectResult]: [
+                ListResult<IncidentAlert>,
+                ListResult<AlertState>,
+                Project | null,
+              ]) => {
+                const resolvedAlertState: AlertState | null =
+                  ResolvedStateUtil.getResolvedState({
+                    list: StateListType.AlertState,
+                    states: alertStatesResult.data,
+                  });
+                const resolvedOrder: number | undefined =
+                  resolvedAlertState?.order;
+
+                const orderById: Map<string, number> = new Map();
+                for (const state of alertStatesResult.data) {
+                  if (state._id && typeof state.order === "number") {
+                    orderById.set(
+                      state._id.toString().toLowerCase(),
+                      state.order,
+                    );
+                  }
+                }
+
+                let openCount: number = 0;
+
+                for (const link of linksResult.data) {
+                  const stateIdStr: string | undefined =
+                    link.alert?.currentAlertStateId?.toString().toLowerCase();
+                  const order: number | undefined = stateIdStr
+                    ? orderById.get(stateIdStr)
+                    : undefined;
+
+                  if (
+                    resolvedOrder === undefined ||
+                    order === undefined ||
+                    order < resolvedOrder
+                  ) {
+                    openCount += 1;
+                  }
+                }
+
+                if (openCount > 0) {
+                  setOpenLinkedAlertWarning({
+                    openCount: openCount,
+                    willResolveLinkedAlerts:
+                      projectResult?.resolveLinkedAlertsWhenIncidentResolved !==
+                      false,
+                  });
+                }
+              },
+            )
+            .catch(() => {
+              // Never block or fail resolving if linked alerts cannot be checked.
+            });
+        } catch {
+          // Never block or fail resolving if linked alerts cannot be checked.
+        }
+      }
+    }
+  };
+
+  useEventTriageShortcuts({
+    isEnabled: !isLoading && !error && !showModal && !isAcknowledging,
+    onAcknowledge:
+      canChangeState && ackState?.id && !isAcknowledgedStateId(currentStateId)
+        ? () => {
+            openModalForState(ackState.id!.toString());
+          }
+        : undefined,
+    onResolve:
+      canChangeState && resolvedState?.id && !isResolvedStateId(currentStateId)
+        ? () => {
+            openModalForState(resolvedState.id!.toString());
+          }
+        : undefined,
+    onPostUpdate: props.onPostUpdate,
+  });
 
   /*
    * The live region is mounted in every branch, so a status change that lands
@@ -359,77 +777,6 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     );
   }
 
-  /*
-   * The current state is the latest timeline entry's state. Derived during
-   * render rather than copied into state by an effect, which left one painted
-   * frame with no current state - and the wrong action buttons - after every
-   * load.
-   */
-  const currentIncidentStateTimeline: IncidentStateTimeline | undefined =
-    incidentStateTimelines[incidentStateTimelines.length - 1];
-
-  const currentIncidentState: IncidentState | undefined =
-    currentIncidentStateTimeline
-      ? incidentStates.find((state: IncidentState) => {
-          return (
-            state.id?.toString() ===
-            currentIncidentStateTimeline.incidentStateId?.toString()
-          );
-        })
-      : undefined;
-
-  /*
-   * The project's acknowledged state - where Acknowledge moves the incident:
-   * the first from the top flagged acknowledged - and whether a state counts
-   * as acknowledged: it, any state placed after it, or a resolved one
-   * (Common/Utils/AcknowledgedState). Acknowledge is offered only while the
-   * incident is not.
-   */
-  const ackState: IncidentState | undefined =
-    AcknowledgedStateUtil.getAcknowledgedState({
-      list: StateListType.IncidentState,
-      states: incidentStates,
-    }) || undefined;
-
-  const isAcknowledgedStateId: (stateId: string | undefined) => boolean = (
-    stateId: string | undefined,
-  ): boolean => {
-    return AcknowledgedStateUtil.isAcknowledged({
-      list: StateListType.IncidentState,
-      states: incidentStates,
-      stateId: stateId,
-    });
-  };
-
-  /*
-   * The project's resolved state - where Resolve moves the incident - and
-   * every state that counts as resolved: it and any state placed after it
-   * (Common/Utils/ResolvedState).
-   */
-  const resolvedState: IncidentState | undefined =
-    ResolvedStateUtil.getResolvedState({
-      list: StateListType.IncidentState,
-      states: incidentStates,
-    }) || undefined;
-
-  const resolvedStateIds: Array<string> = ResolvedStateUtil.getResolvedStateIds(
-    {
-      list: StateListType.IncidentState,
-      states: incidentStates,
-    },
-  ).map((stateId: ObjectID) => {
-    return stateId.toString();
-  });
-
-  const isResolvedStateId: (stateId: string | undefined) => boolean = (
-    stateId: string | undefined,
-  ): boolean => {
-    return Boolean(stateId && resolvedStateIds.includes(stateId));
-  };
-
-  const currentStateId: string | undefined =
-    currentIncidentState?.id?.toString();
-
   const actions: Array<EventStateAction> = [];
 
   if (ackState && !isAcknowledgedStateId(currentStateId)) {
@@ -439,6 +786,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
       icon: IconProp.Check,
       buttonStyle: ButtonStyleType.PRIMARY,
       id: "incident-acknowledge-btn",
+      shortcutKey: "A",
     });
 
     if (resolvedState) {
@@ -448,6 +796,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         icon: IconProp.CheckCircle,
         buttonStyle: ButtonStyleType.OUTLINE,
         id: "incident-resolve-btn",
+        shortcutKey: "R",
       });
     }
   } else if (resolvedState && !isResolvedStateId(currentStateId)) {
@@ -457,6 +806,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
       icon: IconProp.CheckCircle,
       buttonStyle: ButtonStyleType.PRIMARY,
       id: "incident-resolve-btn",
+      shortcutKey: "R",
     });
   }
 
@@ -489,37 +839,6 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
      */
     durationPrefix = translationKey("Lasted");
   }
-
-  const openModalForState: (stateId: string) => void = (
-    stateId: string,
-  ): void => {
-    const incidentState: IncidentState | undefined = incidentStates.find(
-      (state: IncidentState) => {
-        return state.id?.toString() === stateId;
-      },
-    );
-
-    setSelectedIncidentState(incidentState);
-    setShowModal(true);
-
-    if (incidentNoteTemplates.length > 0) {
-      loadNoteTemplateVariables();
-    }
-  };
-
-  const loadNoteTemplateVariables: PromiseVoidFunction =
-    async (): Promise<void> => {
-      // Never the values of an earlier opening: the incident may have moved on.
-      setNoteTemplateVariables({});
-
-      try {
-        setNoteTemplateVariables(
-          await fetchIncidentNoteTemplateVariables(props.incidentId),
-        );
-      } catch {
-        // The template goes in as written.
-      }
-    };
 
   /*
    * The modal looks its title, description and button text up; the ones
@@ -578,9 +897,34 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
   } else if (isResolveTarget) {
     modalTitle = translator.translateText("Resolve Incident") as string;
     modalSubmitButtonText = translationKey("Resolve");
-    modalDescription = translationKey(
-      "This marks the incident as resolved on the incident timeline.",
-    );
+    if (openLinkedAlertWarning && openLinkedAlertWarning.openCount > 0) {
+      const count: number = openLinkedAlertWarning.openCount;
+      if (openLinkedAlertWarning.willResolveLinkedAlerts) {
+        modalDescription =
+          count === 1
+            ? (translator.translateText(
+                "This marks the incident as resolved on the incident timeline. 1 linked alert is still active and will also be resolved.",
+              ) as string)
+            : translator.translateTemplate(
+                "This marks the incident as resolved on the incident timeline. {{count}} linked alerts are still active and will also be resolved.",
+                { count },
+              );
+      } else {
+        modalDescription =
+          count === 1
+            ? (translator.translateText(
+                "This marks the incident as resolved on the incident timeline. 1 linked alert is still active and will stay open.",
+              ) as string)
+            : translator.translateTemplate(
+                "This marks the incident as resolved on the incident timeline. {{count}} linked alerts are still active and will stay open.",
+                { count },
+              );
+      }
+    } else {
+      modalDescription = translationKey(
+        "This marks the incident as resolved on the incident timeline.",
+      );
+    }
   }
 
   return (
@@ -618,6 +962,32 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         title={props.title}
         currentStateId={currentIncidentState?.id?.toString()}
         severity={props.severity}
+        severityPicker={
+          props.severity && canUpdateSeverity
+            ? {
+                currentSeverityId: props.severity.id,
+                severityList: StateListType.IncidentSeverity,
+                loadSeverities: loadIncidentSeverityOptions,
+                isDisabled: isAcknowledging,
+                onSelect: async (
+                  nextSeverity: EventSeverityOption,
+                ): Promise<void> => {
+                  await ModelAPI.updateById<Incident>({
+                    modelType: Incident,
+                    id: props.incidentId,
+                    data: {
+                      incidentSeverityId: new ObjectID(nextSeverity.id),
+                    },
+                  });
+                  Toast.success(
+                    (translator.translateText("Severity updated") as string) ||
+                      "Severity updated",
+                  );
+                  await props.onActionComplete();
+                },
+              }
+            : undefined
+        }
         isPrivate={props.isPrivate}
         durationPrefix={durationStartsAt ? durationPrefix : undefined}
         durationStartsAt={durationStartsAt}
@@ -625,6 +995,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         actions={actions}
         onActionClick={openModalForState}
         onStateSelect={openModalForState}
+        isDisabled={isAcknowledging}
         secondaryActions={props.secondaryActions}
         facts={props.facts}
         headerNoticeTone="ai"
@@ -637,7 +1008,9 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
               status={props.aiInvestigationStatus!}
               summary={props.aiInvestigationSummary}
               verdict={props.aiInvestigationVerdict}
-              onViewProgress={scrollToAIInvestigationPanel}
+              onViewProgress={
+                props.onViewAIInvestigation || scrollToAIInvestigationPanel
+              }
             />
           ) : undefined
         }
@@ -691,16 +1064,48 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
             return model;
           }}
           onSuccess={async (): Promise<void> => {
+            const wasResolveTarget: boolean = isResolveTarget;
             setShowModal(false);
 
-            try {
-              // refetch timelines so the panel's duration and current state are fresh.
-              await fetchIncidentStateTimelines();
-            } catch (err: unknown) {
-              setError(API.getFriendlyMessage(err as Exception));
+            // Handed down, the page reads it again: onActionComplete, below.
+            if (!isHandedDown) {
+              try {
+                // refetch timelines so the panel's duration and current state are fresh.
+                await fetchIncidentStateTimelines();
+              } catch (err: unknown) {
+                setError(API.getFriendlyMessage(err as Exception));
+              }
             }
 
-            props.onActionComplete();
+            if (wasResolveTarget) {
+              const postmortemRoute: Route = RouteUtil.populateRouteParams(
+                RouteMap[PageMap.INCIDENT_VIEW_POSTMORTEM] as Route,
+                { modelId: props.incidentId },
+              );
+
+              Toast.success(
+                translator.translateText("Incident resolved") ||
+                  "Incident resolved",
+                {
+                  description:
+                    translator.translateText(
+                      "Capture what happened and follow-up action items in a postmortem.",
+                    ) ||
+                    "Capture what happened and follow-up action items in a postmortem.",
+                  action: {
+                    title:
+                      translator.translateText("Write Postmortem") ||
+                      "Write Postmortem",
+                    onClick: () => {
+                      Navigation.navigate(postmortemRoute);
+                    },
+                  },
+                  dataTestId: "incident-resolved-postmortem-toast",
+                },
+              );
+            }
+
+            await props.onActionComplete();
           }}
           formProps={{
             name: "create-incident-state-timeline",

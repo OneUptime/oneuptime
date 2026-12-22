@@ -1,4 +1,4 @@
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import { FilterType } from "Common/Types/Monitor/CriteriaFilter";
 import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstance";

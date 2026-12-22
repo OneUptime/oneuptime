@@ -215,7 +215,7 @@ az container create \
     "OTEL_EXPORTER_OTLP_HEADERS=x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN"
 ```
 
-`host` 检测器的 `host.name`，即容器组的主机名，会成为实例的名称。sidecar Collector 在这里同样适用，因为容器组像 ECS 任务一样运行多个容器：请使用 [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) 中 `detectors: [env]` 加 `OTEL_RESOURCE_ATTRIBUTES` 的方式。如果它发送带有容器组标识的 `container.cpu.utilization` 和 `container.memory.usage`，**CPU** 和 **内存** 磁贴也会由它填充。
+`host` 检测器的 `host.name`，即容器组的主机名，会成为实例的名称。边车收集器在这里同样适用，因为容器组像 ECS 任务一样运行多个容器：请使用 [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) 中 `detectors: [env]` 加 `OTEL_RESOURCE_ATTRIBUTES` 的方式。如果它发送带有容器组标识的 `container.cpu.utilization` 和 `container.memory.usage`，**CPU** 和 **内存** 磁贴也会由它填充。
 
 :::steps
 1. **Azure portal → Container Instances → + Create**。填写 **Basics** 选项卡：资源组、名称、区域和镜像。

@@ -4,15 +4,14 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * What one person chose for themselves in one project (issue #6814): today,
@@ -54,10 +53,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * One row per person in a project. Also how every read finds a person's row
  * (projectId leads), so the table needs no other index.
  */
-@Index(["projectId", "userId"], { unique: true })
-@Entity({
-  name: "ProjectUserPreference",
-})
 export default class ProjectUserPreference extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -71,18 +66,6 @@ export default class ProjectUserPreference extends BaseModel {
     title: "Project",
     description: "The project these choices are for.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -96,11 +79,6 @@ export default class ProjectUserPreference extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project these choices are for.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -116,18 +94,6 @@ export default class ProjectUserPreference extends BaseModel {
     title: "User",
     description: "The person who made these choices.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -135,17 +101,18 @@ export default class ProjectUserPreference extends BaseModel {
     read: [],
     update: [],
   })
+  /*
+   * Deleting a user deletes their choices (ON DELETE CASCADE), and the
+   * database finds them by this: the unique index leads with the project,
+   * so without this one it read every person's choices in every project,
+   * inside the delete (#12212).
+   */
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of the person who made these choices.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -162,10 +129,20 @@ export default class ProjectUserPreference extends BaseModel {
       "The products this person pinned to the nav bar in this project, in the order they were pinned, by their product keys (at most five).",
     example: '["monitors", "logs"]',
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
-  })
   public pinnedProducts?: Array<string> = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Member Onboarding State",
+    description:
+      "When this person finished or deferred guided member onboarding in this project (completedAt, deferredAt).",
+    example: '{"completedAt": "2026-12-01T12:00:00.000Z", "deferredAt": null}',
+  })
+  public memberOnboardingState?: JSONObject = undefined;
 }

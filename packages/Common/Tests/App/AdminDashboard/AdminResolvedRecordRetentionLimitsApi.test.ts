@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import {
   countProjectsReached,
   getProjectsReachedPath,
@@ -64,25 +64,26 @@ describe("the route", () => {
       "/global-config/resolved-record-retention/projects-reached",
     );
 
-    const server: string = fs.readFileSync(
+    const server: string = readRustModuleSource(
       path.join(
         __dirname,
         "..",
         "..",
         "..",
-        "Server",
-        "API",
-        "GlobalConfigAPI.ts",
+        "..",
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-core",
+        "src",
+        "files_settings",
       ),
-      "utf8",
     );
 
     expect(server).toContain(
-      "`${new this.entityType().getCrudApiPath()?.toString()}/${RESOLVED_RECORD_RETENTION_PROJECTS_REACHED_ROUTE}`",
+      `"/global-config/${RESOLVED_RECORD_RETENTION_PROJECTS_REACHED_ROUTE}"`,
     );
-    // Read by kind and maximumInDays, the names the page sends.
-    expect(server).toContain('req.query["kind"]');
-    expect(server).toContain('req.query["maximumInDays"]');
+    expect(server).toContain("get(global_config_retention_projects_reached)");
   });
 
   test("is asked with the limit's kind and days, by GET", async () => {

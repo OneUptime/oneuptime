@@ -310,7 +310,8 @@ const getCarriedRecord: (shape: RecordTabShape) => string = (
 /*
  * The page file the router draws for each page, read from the Routes
  * files: `<Component {...props} pageRoute={RouteMap[PageMap.KEY] as Route}`
- * and the import that names Component.
+ * and the import that names Component, or the lazy page that loads it when
+ * it is first opened, as the monitors' pages do (#12616).
  */
 const getRoutedPageFiles: () => Map<string, string> = (): Map<
   string,
@@ -334,6 +335,12 @@ const getRoutedPageFiles: () => Map<string, string> = (): Map<
     }
 
     for (const match of source.matchAll(
+      /const(\w+):React\.LazyExoticComponent<typeofimport\("\.\.\/Pages\/([^"]+)"\)\.default>=lazy\(\(\)=>\{returnimport\("\.\.\/Pages\/\2"\);\}\);/g,
+    )) {
+      imports.set(match[1]!, `Pages/${match[2]!}.tsx`);
+    }
+
+    for (const match of source.matchAll(
       /<(\w+)\{\.\.\.props\}pageRoute=\{RouteMap\[PageMap\.(\w+)\]asRoute\}/g,
     )) {
       const file: string | undefined = imports.get(match[1]!);
@@ -341,6 +348,46 @@ const getRoutedPageFiles: () => Map<string, string> = (): Map<
       if (file) {
         routed.set(match[2]!, file);
       }
+    }
+  }
+
+  /*
+   * And the pages App.tsx draws itself: the monitors' list, an area of its
+   * own that it loads lazily (withLocaleArea), drawn through a page that
+   * hands it its props and fetches the monitors' routes once it has
+   * settled (#12722).
+   */
+  const app: string = tight("App.tsx");
+  const appPages: Map<string, string> = new Map();
+
+  for (const match of app.matchAll(
+    /const(\w+):LazyRoutes=lazy\(\(\)=>\{returnwithLocaleArea\("\.\/Pages\/([^"]+)",\(\)=>\{returnimport\("\.\/Pages\/\2"\);\}\);\}\);/g,
+  )) {
+    appPages.set(match[1]!, `Pages/${match[2]!}.tsx`);
+  }
+
+  // A page that draws a lazy one with the props it is handed draws that one.
+  for (const drawn of app.matchAll(/return<(\w+)\{\.\.\.props\}\/>;\};/g)) {
+    const wrappers: Array<RegExpMatchArray> = Array.from(
+      app
+        .slice(0, drawn.index)
+        .matchAll(/const(\w+):React\.FunctionComponent<PageComponentProps>=/g),
+    );
+    const wrapper: RegExpMatchArray | undefined = wrappers[wrappers.length - 1];
+    const file: string | undefined = appPages.get(drawn[1]!);
+
+    if (wrapper && file) {
+      appPages.set(wrapper[1]!, file);
+    }
+  }
+
+  for (const match of app.matchAll(
+    /<(\w+)\{\.\.\.commonPageProps\}pageRoute=\{RouteMap\[PageMap\.(\w+)\]asRoute\}/g,
+  )) {
+    const file: string | undefined = appPages.get(match[1]!);
+
+    if (file) {
+      routed.set(match[2]!, file);
     }
   }
 
@@ -389,6 +436,13 @@ const findRecordTabsWithTables: () => Array<{
 describe("every record tab that creates carries its record", () => {
   test("the routes are read: every page the guard knows is drawn", () => {
     expect(ROUTED_PAGE_FILES.size).toBeGreaterThan(100);
+    // Imported where its routes are drawn.
+    expect(ROUTED_PAGE_FILES.get("ALERTS")).toBe("Pages/Alerts/Alerts.tsx");
+    // Loaded by App.tsx, an area of its own, through the page that draws it (#12722).
+    expect(ROUTED_PAGE_FILES.get("MONITORS")).toBe(
+      "Pages/Monitor/Monitors.tsx",
+    );
+    // Loaded when it is first opened (#12616).
     expect(ROUTED_PAGE_FILES.get("MONITOR_VIEW_INCIDENTS")).toBe(
       "Pages/Monitor/View/Incidents.tsx",
     );

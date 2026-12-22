@@ -1,0 +1,3100 @@
+[
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is valid."
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is valid."
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": "Expires In Hours was 660, below the 1000 threshold."
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": "Expires In Days was 27, above the 20 threshold."
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": null
+ },
+ {
+  "response": "validFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": "Expires In Hours was 660, at or above the 16 threshold."
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is valid."
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is valid."
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": "Expires In Hours was 660, below the 1000 threshold."
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": "Expires In Days was 27, above the 20 threshold."
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": null
+ },
+ {
+  "response": "computedValid",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": "Expires In Hours was 660, at or above the 16 threshold."
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not valid: the certificate is self signed."
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is not valid: the certificate is self signed."
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL Certificate is self signed."
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": "Expires In Hours was 660, below the 1000 threshold."
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": "Expires In Days was 27, above the 20 threshold."
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": null
+ },
+ {
+  "response": "computedSelfSigned",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": true,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": "Expires In Hours was 660, at or above the 16 threshold."
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not valid: the certificate has expired."
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is not valid: the certificate has expired."
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is expired."
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": "Expires In Hours was -77, below the 1000 threshold."
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": null
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": "Expires In Days was -3, at or below the 0 threshold."
+ },
+ {
+  "response": "computedExpired",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-10T08:00:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not valid."
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is not valid."
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": null
+ },
+ {
+  "response": "noExpiry",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not valid."
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is not valid."
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": null
+ },
+ {
+  "response": "onlineNoSsl",
+  "probeResponse": {
+   "isOnline": true
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": "Is Online is false."
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": "Is Request Timeout is true."
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate could not be checked because the endpoint is not reachable."
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate could not be checked because the endpoint is not reachable."
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": null
+ },
+ {
+  "response": "offline",
+  "probeResponse": {
+   "isOnline": false,
+   "isTimeout": true
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": "Is Online is false."
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate could not be checked because the endpoint is not reachable."
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate could not be checked because the endpoint is not reachable."
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": "Expires In Hours was 660, below the 1000 threshold."
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": "Expires In Days was 27, above the 20 threshold."
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": null
+ },
+ {
+  "response": "offlineWithSsl",
+  "probeResponse": {
+   "isOnline": false,
+   "sslResponse": {
+    "isValidCertificate": true,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": "Expires In Hours was 660, at or above the 16 threshold."
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not valid."
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is not valid."
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": "Expires In Hours was 660, below the 1000 threshold."
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": "Expires In Days was 27, above the 20 threshold."
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": null
+ },
+ {
+  "response": "nullFlag",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": null,
+    "isSelfSigned": false,
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": "Expires In Hours was 660, at or above the 16 threshold."
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not valid: Hostname/IP does not match certificate's altnames"
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is not valid: Hostname/IP does not match certificate's altnames"
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": "Expires In Hours was 660, below the 1000 threshold."
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": "Expires In Days was 27, above the 20 threshold."
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": null
+ },
+ {
+  "response": "validationError",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isValidCertificate": false,
+    "certificateValidationError": "Hostname/IP does not match certificate's altnames",
+    "expiresAt": "2027-01-10T01:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": "Expires In Hours was 660, at or above the 16 threshold."
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not valid: the certificate has expired."
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is not valid: the certificate has expired."
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is expired."
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": "Expires In Hours was -77, below the 1000 threshold."
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": null
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": "Expires In Days was -3, at or below the 0 threshold."
+ },
+ {
+  "response": "wrappedDates",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": {
+     "_type": "DateTime",
+     "value": "2026-12-10T08:00:00.000Z"
+    }
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "True"
+  },
+  "found": "Is Online is true."
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Online",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Request Timeout",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Valid Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not valid."
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "True"
+  },
+  "found": "SSL certificate is not valid."
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Not A Valid Certificate",
+   "filterType": "False"
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Self Signed Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL Certificate is not self signed."
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "True"
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Is Expired Certificate",
+   "filterType": "False"
+  },
+  "found": "SSL certificate is not expired."
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Less Than",
+   "value": 1000
+  },
+  "found": "Expires In Hours was 0, below the 1000 threshold."
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Greater Than",
+   "value": "20"
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than",
+   "value": "soon"
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Response Time (in ms)",
+   "filterType": "Greater Than",
+   "value": 1
+  },
+  "found": null
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Days",
+   "filterType": "Less Than Or Equal To",
+   "value": 0
+  },
+  "found": "Expires In Days was 0, at or below the 0 threshold."
+ },
+ {
+  "response": "expiresNow",
+  "probeResponse": {
+   "isOnline": true,
+   "sslResponse": {
+    "isSelfSigned": false,
+    "expiresAt": "2026-12-13T13:55:00.000Z"
+   }
+  },
+  "filter": {
+   "checkOn": "Expires In Hours",
+   "filterType": "Greater Than Or Equal To",
+   "value": "0x10"
+  },
+  "found": null
+ }
+]

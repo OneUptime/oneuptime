@@ -626,7 +626,6 @@ Installationer i egen drift kan ändra detta med miljövariabler på appen:
 | Variabel | Standard | Betydelse |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | Dagar utan mätvärde innan en resurs arkiveras (minst 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | Levande resurser som ett projekt får ha innan upptäckten slutar skapa fler (`0` stänger av upptäckten) |
 
 ## Larm på en resurs
 

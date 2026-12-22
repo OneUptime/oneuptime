@@ -237,11 +237,11 @@ async function contrastOf(text: Locator, background: Locator): Promise<number> {
 
 async function screenshot(page: Page, name: string): Promise<void> {
   await fs.mkdir(SCREENSHOTS, { recursive: true });
-  const section: Box = await boxOf(spanTypeSection(page));
-  const tooltips: Array<Box> = [];
-  for (const tooltip of await page.getByRole("tooltip").all()) {
-    tooltips.push(await boxOf(tooltip));
-  }
+  const tooltipLocators: Array<Locator> = await page.getByRole("tooltip").all();
+  const [section, ...tooltips] = (await boxesInOneFrame([
+    spanTypeSection(page),
+    ...tooltipLocators,
+  ])) as [FrameBox, ...Array<FrameBox>];
   const left: number = Math.max(0, section.x - 16);
   const top: number = Math.max(
     0,
@@ -344,14 +344,16 @@ test.describe("Traces explorer: what each Span Type option is", () => {
 
     // Opened to the right of the (i): the title and the options' names stay in view.
     expect(await tooltip.getAttribute("data-placement")).toMatch(/^right/);
-    const tooltipBox: Box = await boxOf(tooltip);
-    expect(tooltipBox.x).toBeGreaterThanOrEqual(infoBox.x + infoBox.width);
-    for (const [name] of CHOICES) {
-      const label: Box = await boxOf(
-        spanTypeSection(page)
+    const [tooltipBox, ...labelBoxes] = (await boxesInOneFrame([
+      tooltip,
+      ...CHOICES.map(([name]: [string, string]): Locator => {
+        return spanTypeSection(page)
           .getByRole("radio", { name: name, exact: true })
-          .getByText(name, { exact: true }),
-      );
+          .getByText(name, { exact: true });
+      }),
+    ])) as [FrameBox, ...Array<FrameBox>];
+    expect(tooltipBox.x).toBeGreaterThanOrEqual(infoBox.x + infoBox.width);
+    for (const label of labelBoxes) {
       expect(label.x + label.width).toBeLessThanOrEqual(tooltipBox.x);
     }
 
@@ -660,21 +662,20 @@ test.describe("Traces explorer on a phone: what each Span Type option is", () =>
     await expect(tooltip).toBeVisible();
 
     // On the screen, nothing cut off at its edges.
-    const box: Box = await boxOf(tooltip);
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(390);
-
+    expect(await tooltip.getAttribute("data-placement")).toMatch(/^top/);
     /*
      * No room to the right on a phone: it opens above the title, so the
      * options it explains stay in view under it.
      */
-    expect(await tooltip.getAttribute("data-placement")).toMatch(/^top/);
-    const firstOption: Box = await boxOf(
+    const [box, firstOption] = (await boxesInOneFrame([
+      tooltip,
       spanTypeSection(page).getByRole("radio", {
         name: "Entry spans",
         exact: true,
       }),
-    );
+    ])) as [FrameBox, FrameBox];
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
     expect(box.y + box.height).toBeLessThanOrEqual(firstOption.y);
 
     await screenshot(page, "span-type-help-390");

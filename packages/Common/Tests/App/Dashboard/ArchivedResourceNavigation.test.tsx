@@ -464,17 +464,27 @@ function renderRoutesAt(product: Product, path: string): void {
       <Routes>
         <PageRoute
           path={RouteUtil.getRouteString(product.rootPage)}
-          element={product.renderRoutes()}
+          element={
+            /*
+             * The boundary the section's layout puts around its routes in the
+             * app: the monitors' pages load when they are first opened (#12616).
+             */
+            <React.Suspense fallback={<div data-testid="page-loading" />}>
+              {product.renderRoutes()}
+            </React.Suspense>
+          }
         />
       </Routes>
     </MemoryRouter>,
   );
 }
 
-function renderedPage(): { name: string; route: string } {
-  const pages: Array<HTMLElement> = screen.queryAllByTestId("page");
+// The page drawn, once its code is in.
+async function renderedPage(): Promise<{ name: string; route: string }> {
+  const pages: Array<HTMLElement> = await screen.findAllByTestId("page");
 
   expect(pages).toHaveLength(1);
+  expect(screen.queryByTestId("page-loading")).toBeNull();
 
   return {
     name: pages[0]!.getAttribute("data-page") || "",
@@ -556,19 +566,19 @@ describe.each(PRODUCTS)(
       ).toEqual(product.archivedBreadcrumbs);
     });
 
-    test("the product's router opens the Archived page at its URL", () => {
+    test("the product's router opens the Archived page at its URL", async () => {
       renderRoutesAt(product, product.archivedPath);
 
-      expect(renderedPage()).toEqual({
+      expect(await renderedPage()).toEqual({
         name: product.archivedPageName,
         route: (RouteMap[product.archivedPage] as Route).toString(),
       });
     });
 
-    test("the product's router still opens a resource at its own URL", () => {
+    test("the product's router still opens a resource at its own URL", async () => {
       renderRoutesAt(product, product.viewPath);
 
-      expect(renderedPage().name).toBe(product.viewPageName);
+      expect((await renderedPage()).name).toBe(product.viewPageName);
     });
   },
 );
@@ -629,10 +639,10 @@ describe("an on-call policy's Settings page", () => {
     ]);
   });
 
-  test("opens inside the policy's own layout", () => {
+  test("opens inside the policy's own layout", async () => {
     renderRoutesAt(PRODUCTS[4]!, POLICY_SETTINGS_PATH);
 
-    expect(renderedPage()).toEqual({
+    expect(await renderedPage()).toEqual({
       name: "OnCallPolicySettings",
       route: (
         RouteMap[PageMap.ON_CALL_DUTY_POLICY_VIEW_SETTINGS] as Route

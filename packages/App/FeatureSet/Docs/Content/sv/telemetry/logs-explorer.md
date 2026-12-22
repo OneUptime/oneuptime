@@ -137,7 +137,7 @@ Välj ett av de vanligaste felen för att se vad som hände runt det: när det i
 
 ## Hitta och åtgärda felloggar, saknade och brusiga loggar med AI
 
-Varje timme går OneUptime igenom varje tjänsts loggar från den senaste timmen efter fel som den loggar om och om igen, misslyckanden som den inte loggar och rader som översvämmar dess loggar, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Varje timme går OneUptime igenom varje tjänsts loggar från den senaste timmen efter fel som den loggar om och om igen, misslyckanden som den inte loggar och rader som översvämmar dess loggar, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 OneUptime registrerar tre sorters fynd:
 
@@ -153,13 +153,13 @@ OneUptime AI öppnar bara själv pull requesten för en fellogg när den hittar 
 
 ### Slå på det
 
-**Loggar → AI → Inställningar** har reglaget **Hitta och åtgärda felloggar, saknade och brusiga loggar**, som är på för nya projekt. När **Aktivera AI** är av hittas felloggar, saknade och brusiga loggar fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
+**Loggar → AI → Inställningar** har två reglage: **Hitta felloggar, saknade och brusiga loggar**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Åtgärda felloggar, saknade och brusiga loggar med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas felloggar, saknade och brusiga loggar fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
 OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telemetri den åtgärdar tillsammans, en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje problem den hittar i dina loggar och öppnar en pull request för vart och ett den kan åtgärda. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI direkt varje problem i dina loggar och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |

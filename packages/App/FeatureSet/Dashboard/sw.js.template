@@ -12,13 +12,16 @@ console.log('[ServiceWorker] OneUptime PWA Service Worker Loaded');
 // GIT_SHA but bundle a different Dashboard, so switching a deployment between
 // them must drop the other edition's cached assets too.
 const CACHE_VERSION = 'oneuptime-v{{APP_VERSION}}-{{EDITION}}-{{GIT_SHA}}'; // Auto-generated version
+// The one cache this worker keeps: the Dashboard's app shell - the files of
+// its bundle, its assets and what it precaches below - so at most the files
+// of the build it was made with. Nothing else a page asks for is kept
+// (#12414): a copy of every page, API answer and file a page fetched used to
+// go to a "-dynamic" cache, unbounded until the next deploy.
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
-const DYNAMIC_CACHE = `${CACHE_VERSION}-dynamic`;
 
-// Cache duration configuration (in milliseconds)
+// How long a kept asset is served before it is refreshed behind the page (in milliseconds)
 const CACHE_DURATIONS = {
   static: 7 * 24 * 60 * 60 * 1000, // 7 days for static assets
-  dynamic: 24 * 60 * 60 * 1000,    // 1 day for dynamic content
 };
 
 // Assets to cache immediately during install
@@ -56,12 +59,13 @@ self.addEventListener('activate', function(event) {
   
   event.waitUntil(
     Promise.all([
-      // Clean up old caches
+      // Clean up every cache but this worker's own: another version's or
+      // edition's, and the copies of pages an older worker kept (#12414).
       caches.keys().then(function(cacheNames) {
         return Promise.all(
           cacheNames.map(function(cacheName) {
-            if (cacheName.startsWith('oneuptime-') && 
-                !cacheName.startsWith(CACHE_VERSION)) {
+            if (cacheName.startsWith('oneuptime-') &&
+                cacheName !== STATIC_CACHE) {
               console.log('[ServiceWorker] Deleting old cache:', cacheName);
               return caches.delete(cacheName);
             }
@@ -81,19 +85,36 @@ self.addEventListener('activate', function(event) {
 self.addEventListener('fetch', function(event) {
   const request = event.request;
   const url = new URL(request.url);
-  
+
   // Skip non-GET requests
   if (request.method !== 'GET') {
     return;
   }
-  
+
   // Skip chrome-extension and other non-http(s) requests
   if (!url.protocol.startsWith('http')) {
     return;
   }
-  
+
+  // Only the Dashboard's own addresses come through here: its pages, for
+  // the offline page, and its app shell, for the cache. Everything else a
+  // page asks for - the API, realtime, files, another frontend's or another
+  // origin's - the browser fetches itself, as it would with no worker
+  // (#12414).
+  if (!isDashboardRequest(url)) {
+    return;
+  }
+
   event.respondWith(handleRequest(request));
 });
+
+// An address of the Dashboard's, on this worker's own origin: /dashboard and below.
+function isDashboardRequest(url) {
+  return (
+    url.origin === self.location.origin &&
+    (url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/'))
+  );
+}
 
 // Request handling with different caching strategies
 async function handleRequest(request) {
@@ -121,17 +142,21 @@ async function handleRequest(request) {
       return await fetch(request);
     }
 
-    // Strategy 1: Network First for HTML pages (with fallback)
+    // Strategy 1: Network for the Dashboard's pages, never kept: each
+    // address is a page of its own, so keeping them kept a copy of every
+    // page visited (#12414). Offline, the offline page (the catch below).
     if (pathname.endsWith('/') || pathname.endsWith('.html') ||
         pathname === '/dashboard' || pathname.startsWith('/dashboard/') && !pathname.includes('.')) {
-      return await networkFirstWithFallback(request, DYNAMIC_CACHE);
+      return await networkFirstWithFallback(request, null);
     }
     
-    // Strategy 1b: Network First for the bundle's own entry, /dist/Index.js.
-    // Its name is the same in every build, so served cache first a browser
-    // kept running the build this worker cached it in: a reload after a
-    // deploy still ran the old Dashboard, asking for chunks the server no
-    // longer has. The copy stays for offline use.
+    // Strategy 1b: Network First for a file of the bundle whose name is the
+    // same in every build: a development build's entry, /dist/Index.js.
+    // Served cache first, a browser kept running the build this worker
+    // cached it in: a reload after a deploy still ran the old Dashboard,
+    // asking for chunks the server no longer has. The copy stays for offline
+    // use. A production build names its entry for its content,
+    // /dist/Index-<HASH>.js (#12411), which Strategy 2 keeps like a chunk.
     if (isMutableBundleFile(pathname)) {
       return await networkFirstWithFallback(request, STATIC_CACHE);
     }
@@ -149,8 +174,9 @@ async function handleRequest(request) {
     }
   
     
-    // Strategy 5: Network First for everything else
-    return await networkFirstWithFallback(request, DYNAMIC_CACHE);
+    // Strategy 5: Network First for everything else, never kept: offline,
+    // only a file this worker precached (its manifest) is answered.
+    return await networkFirstWithFallback(request, null);
     
   } catch (error) {
     console.error('[ServiceWorker] Request handling error:', error);
@@ -172,21 +198,22 @@ async function handleRequest(request) {
   }
 }
 
-// The runtime configuration script: /dashboard/env.js (and any other
-// frontend's /<frontend>/env.js this worker might see).
+// The runtime configuration script: /dashboard/env.js.
 function isRuntimeConfigRequest(pathname) {
   return pathname === '/env.js' || pathname.endsWith('/env.js');
 }
 
-// Which build the server serves: /dashboard/dist/build.json (and any other
-// frontend's), written beside the bundle by Common/UI/esbuild-config.js.
+// Which build the server serves: /dashboard/dist/build.json, written beside
+// the bundle by Common/UI/esbuild-config.js.
 function isBuildManifestRequest(pathname) {
   return pathname.endsWith('/dist/build.json');
 }
 
 // A chunk the frontend build named after a hash of its content (esbuild's
 // "<name>-<HASH>.js"), the same pattern the nginx config caches for a year.
-const CONTENT_HASHED_BUNDLE_FILE = /\/dist\/.+-[A-Z0-9]{8,}\.(js|css)$/;
+// An image or font the build wrote as a file of its own is named the same
+// way: dist/assets/<name>-<HASH>.svg (Common/UI/esbuild-config.js, #12421).
+const CONTENT_HASHED_BUNDLE_FILE = /\/dist\/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$/;
 
 // A file of the bundle whose name does not change with its content.
 function isMutableBundleFile(pathname) {
@@ -228,12 +255,14 @@ function isCacheableResponse(response) {
     });
 }
 
-// Caching Strategy 1: Network First with Fallback (for HTML)
+// Caching Strategy 1: Network First with Fallback. The answer is kept in
+// cacheName where one is given - a file of the app shell - and never where it
+// is null: offline, a copy this worker already keeps answers, or nothing.
 async function networkFirstWithFallback(request, cacheName) {
   try {
     const networkResponse = await fetch(request);
-    
-    if (isCacheableResponse(networkResponse)) {
+
+    if (cacheName && isCacheableResponse(networkResponse)) {
       // Cache successful responses the server lets us keep
       const cache = await caches.open(cacheName);
       cache.put(request, networkResponse.clone());

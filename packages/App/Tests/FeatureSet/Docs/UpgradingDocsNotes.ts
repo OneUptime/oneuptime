@@ -1,4 +1,4 @@
-import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import fs from "fs";
 import path from "path";
 

@@ -34,8 +34,11 @@ fail() {
 
 # The settings the suites run with that differ from config.example.env's.
 # Everything else is appended from the template by MergeEnvTemplate.js below.
+# LOG_LEVEL=ERROR is what config.example.env shipped until #12762, and what
+# the suites that count printed lines were written against.
 cat <<EOL > config.env
 NODE_ENV=test
+LOG_LEVEL=ERROR
 BILLING_ENABLED=true
 DATABASE_HOST=localhost
 DATABASE_PORT=5400

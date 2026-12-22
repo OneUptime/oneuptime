@@ -64,6 +64,7 @@ export type DisplaySwitchColumn =
   | "onlyShowScopedIncidents"
   | "showEpisodesOnStatusPage"
   | "groupIncidentsByEpisode"
+  | "showRelatedIncidentsOnEpisodes"
   | "showEpisodeLabelsOnStatusPage"
   | "showAnnouncementsOnStatusPage"
   | "showScheduledMaintenanceEventsOnStatusPage"
@@ -183,6 +184,8 @@ export const StatusPageDisplaySettingsCopy: {
   hiddenListDescription: string;
   groupedByEpisodeDescription: string;
   notGroupedByEpisodeDescription: string;
+  showRelatedIncidentsOnEpisodesDescription: string;
+  hideRelatedIncidentsOnEpisodesDescription: string;
   uptimeTitle: string;
   uptimeDescription: string;
   overallUptimeDescription: string;
@@ -215,6 +218,12 @@ export const StatusPageDisplaySettingsCopy: {
   ),
   notGroupedByEpisodeDescription: translationKey(
     "Visitors see a card for every incident and another for every episode, so an incident in an episode shows twice.",
+  ),
+  showRelatedIncidentsOnEpisodesDescription: translationKey(
+    "Visitors see an episode's individual incidents listed under it and on its page.",
+  ),
+  hideRelatedIncidentsOnEpisodesDescription: translationKey(
+    "Visitors see only the affected resources on an episode, not its individual incidents.",
   ),
   uptimeTitle: translationKey("Uptime History"),
   uptimeDescription: translationKey(
@@ -334,6 +343,16 @@ export const DISPLAY_SECTIONS: ReadonlyArray<DisplaySectionDefinition> = [
         description: StatusPageDisplaySettingsCopy.groupedByEpisodeDescription,
         offDescription:
           StatusPageDisplaySettingsCopy.notGroupedByEpisodeDescription,
+        isOnlyWhileShown: true,
+        isOnlyWhileShownWith: ["incidents"],
+      },
+      {
+        column: "showRelatedIncidentsOnEpisodes",
+        title: translationKey("Show Related Incidents on Episodes"),
+        description:
+          StatusPageDisplaySettingsCopy.showRelatedIncidentsOnEpisodesDescription,
+        offDescription:
+          StatusPageDisplaySettingsCopy.hideRelatedIncidentsOnEpisodesDescription,
         isOnlyWhileShown: true,
         isOnlyWhileShownWith: ["incidents"],
       },
@@ -724,6 +743,72 @@ export const getDisplaySectionTestId: (id: DisplaySectionId) => string = (
   id: DisplaySectionId,
 ): string => {
   return `status-page-display-section-${id}`;
+};
+
+/*
+ * Read-only view of the display settings that shape the Status Page Live
+ * Preview (navigation tabs, uptime window length, and overall uptime readout),
+ * kept here so every display-setting column stays declared in one place.
+ */
+export interface StatusPagePreviewDisplaySettings {
+  showIncidents: boolean;
+  showAnnouncements: boolean;
+  showScheduledMaintenance: boolean;
+  uptimeHistoryDays: number;
+  showOverallUptimePercent: boolean;
+  overallUptimePrecision: UptimePrecision;
+}
+
+export const getStatusPagePreviewDisplaySelect: () => Select<StatusPage> =
+  (): Select<StatusPage> => {
+    return {
+      showIncidentsOnStatusPage: true,
+      showAnnouncementsOnStatusPage: true,
+      showScheduledMaintenanceEventsOnStatusPage: true,
+      showUptimeHistoryInDays: true,
+      showOverallUptimePercentOnStatusPage: true,
+      overallUptimePercentPrecision: true,
+    };
+  };
+
+export const readStatusPagePreviewDisplaySettings: (
+  statusPage: StatusPage | null,
+) => StatusPagePreviewDisplaySettings = (
+  statusPage: StatusPage | null,
+): StatusPagePreviewDisplaySettings => {
+  const rawDays: number | undefined = statusPage?.showUptimeHistoryInDays;
+  const defaultDays: number = getDisplaySettingDefault(
+    "showUptimeHistoryInDays",
+  ) as number;
+  const clampedDays: number =
+    typeof rawDays === "number" && Number.isFinite(rawDays) && rawDays >= 1
+      ? Math.min(Math.round(rawDays), MAX_UPTIME_HISTORY_DAYS)
+      : defaultDays;
+
+  return {
+    showIncidents:
+      statusPage?.showIncidentsOnStatusPage ??
+      (getDisplaySettingDefault("showIncidentsOnStatusPage") as boolean),
+    showAnnouncements:
+      statusPage?.showAnnouncementsOnStatusPage ??
+      (getDisplaySettingDefault("showAnnouncementsOnStatusPage") as boolean),
+    showScheduledMaintenance:
+      statusPage?.showScheduledMaintenanceEventsOnStatusPage ??
+      (getDisplaySettingDefault(
+        "showScheduledMaintenanceEventsOnStatusPage",
+      ) as boolean),
+    uptimeHistoryDays: clampedDays,
+    showOverallUptimePercent:
+      statusPage?.showOverallUptimePercentOnStatusPage ??
+      (getDisplaySettingDefault(
+        "showOverallUptimePercentOnStatusPage",
+      ) as boolean),
+    overallUptimePrecision:
+      statusPage?.overallUptimePercentPrecision ||
+      (getDisplaySettingDefault(
+        "overallUptimePercentPrecision",
+      ) as UptimePrecision),
+  };
 };
 
 export default StatusPageDisplaySettingsCopy;

@@ -1,0 +1,537 @@
+//! The Runner's loops (`RunnerRuntime::run_until`) against a recording
+//! OneUptime stand-in: what it claims, runs and reports, how it stops, and
+//! what it removes of its steps' secrets when it starts and stops.
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::{Json, Router};
+use ou_config::EnvSource;
+use ou_runbook::{RunnerConfig, RunnerRuntime};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type Responder = Arc<dyn Fn(&str, usize) -> (StatusCode, Value) + Send + Sync>;
+
+/// A port nothing listens on now, for a Runner's own server (`PORT`): Node's
+/// Runner reads `PORT=0` as no port and keeps its default, 3875.
+fn free_port() -> Result<String, Box<dyn std::error::Error>> {
+    Ok(std::net::TcpListener::bind("0.0.0.0:0")?
+        .local_addr()?
+        .port()
+        .to_string())
+}
+
+/// Every request the stand-in saw: its path and JSON body.
+#[derive(Clone, Default)]
+struct Calls(Arc<Mutex<Vec<(String, Value)>>>);
+
+impl Calls {
+    fn to(&self, suffix: &str) -> Vec<Value> {
+        self.0
+            .lock()
+            .iter()
+            .filter(|(path, _)| path.ends_with(suffix))
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+}
+
+#[derive(Clone)]
+struct StandIn {
+    calls: Calls,
+    responder: Responder,
+}
+
+async fn record(State(stand_in): State<StandIn>, request: Request) -> (StatusCode, Json<Value>) {
+    let path = request.uri().path().to_string();
+    let bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let seen = stand_in
+        .calls
+        .0
+        .lock()
+        .iter()
+        .filter(|(earlier, _)| *earlier == path)
+        .count();
+    let (status, answer) = (stand_in.responder)(&path, seen);
+    stand_in.calls.0.lock().push((path, body));
+    (status, Json(answer))
+}
+
+/// The settings a Runner in these tests starts with, talking to `base`, and
+/// the temporary directory it is given (`TMPDIR`), its own: a Runner
+/// empties its steps' directories there when it starts and stops.
+fn runner_env(
+    base: &str,
+    vars: &[(&str, &str)],
+) -> Result<(EnvSource, TempDir), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    let mut env = EnvSource::new();
+    env.set("ONEUPTIME_URL", base);
+    env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
+    env.set("ONEUPTIME_RUNNER_KEY", "runner-key-for-loop-tests");
+    env.set("PORT", free_port()?);
+    env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "1000");
+    env.set("ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS", "1000");
+    env.set("TMPDIR", temp.path().display().to_string());
+    for (name, value) in vars {
+        env.set(*name, *value);
+    }
+    Ok((env, temp))
+}
+
+/// A stand-in answering with `responder`, what it was sent, and where it is.
+async fn stand_in(responder: Responder) -> Result<(Calls, String), Box<dyn std::error::Error>> {
+    let calls = Calls::default();
+    let app = Router::new().fallback(record).with_state(StandIn {
+        calls: calls.clone(),
+        responder,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok((calls, base))
+}
+
+/// Runs a Runner with `vars` against a stand-in answering with `responder`
+/// until `done` holds for what it was sent, or `within` has passed; then
+/// stops it and returns what it was sent.
+async fn run(
+    vars: &[(&str, &str)],
+    responder: Responder,
+    done: impl Fn(&Calls) -> bool,
+    within: Duration,
+) -> Result<Calls, Box<dyn std::error::Error>> {
+    let (calls, base) = stand_in(responder).await?;
+    let (env, _temp) = runner_env(&base, vars)?;
+    let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?;
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(runtime.run_until(stopped));
+    let deadline = Instant::now() + within;
+    while !done(&calls) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stop.send(true)?;
+    tokio::time::timeout(Duration::from_secs(20), running)
+        .await
+        .map_err(|_| "the Runner did not stop")???;
+    Ok(calls)
+}
+
+fn granting(runbooks: bool, ai_commands: bool) -> Value {
+    json!({"capabilities": {
+        "canRunRunbooks": runbooks,
+        "canRunCodeFixTasks": false,
+        "canRunAiCommands": ai_commands,
+    }})
+}
+
+fn bash_job(script: &str) -> Value {
+    json!({"job": {
+        "jobId": Uuid::new_v4(),
+        "stepId": "s1",
+        "stepType": "Bash",
+        "script": script,
+        "timeoutInMs": 30_000,
+    }})
+}
+
+fn origins(claim: &Value) -> Value {
+    claim["allowedOrigins"].clone()
+}
+
+#[tokio::test]
+async fn the_runner_claims_what_it_may_run_runs_it_and_reports_it() -> TestResult {
+    let calls = run(
+        &[],
+        Arc::new(|path: &str, seen: usize| {
+            let answer = if path.ends_with("/runner-ingest/heartbeat") {
+                granting(true, true)
+            } else if path.ends_with("/claim-next-job") && seen == 0 {
+                bash_job("echo ran-by-the-loop")
+            } else if path.ends_with("/claim-next-job") {
+                json!({"job": null})
+            } else {
+                json!({"status": "ok", "accepted": true})
+            };
+            (StatusCode::OK, answer)
+        }),
+        |calls| {
+            !calls.to("/result").is_empty()
+                && calls
+                    .to("/claim-next-job")
+                    .iter()
+                    .any(|claim| origins(claim).as_array().is_some_and(|all| all.len() == 3))
+        },
+        Duration::from_secs(10),
+    )
+    .await?;
+    let results = calls.to("/result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["success"], json!(true));
+    assert!(results[0]["output"]
+        .as_str()
+        .is_some_and(|output| output.contains("ran-by-the-loop")));
+    assert!(calls
+        .to("/claim-next-job")
+        .iter()
+        .any(|claim| origins(claim) == json!(["Runbook", "AiRemediation", "AiInvestigation"])));
+    assert_eq!(calls.to("/disconnect").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runner_granted_only_ai_commands_claims_only_those() -> TestResult {
+    let calls = run(
+        &[],
+        Arc::new(|path: &str, _: usize| {
+            let answer = if path.ends_with("/runner-ingest/heartbeat") {
+                granting(false, true)
+            } else {
+                json!({"job": null})
+            };
+            (StatusCode::OK, answer)
+        }),
+        |calls| {
+            calls
+                .to("/claim-next-job")
+                .iter()
+                .any(|claim| origins(claim) == json!(["AiRemediation", "AiInvestigation"]))
+        },
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert!(calls
+        .to("/claim-next-job")
+        .iter()
+        .any(|claim| origins(claim) == json!(["AiRemediation", "AiInvestigation"])));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runner_that_may_run_nothing_claims_nothing() -> TestResult {
+    let calls = run(
+        &[("ONEUPTIME_RUNNER_ENABLE_RUNBOOKS", "false")],
+        Arc::new(|_: &str, _: usize| (StatusCode::INTERNAL_SERVER_ERROR, json!({}))),
+        |_| false,
+        Duration::from_millis(1_300),
+    )
+    .await?;
+    assert!(!calls.to("/runner-ingest/heartbeat").is_empty());
+    assert!(calls.to("/claim-next-job").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn global_and_agent_runners_ask_only_for_their_step_types() -> TestResult {
+    for (switch, step_types) in [
+        ("ONEUPTIME_RUNNER_IS_GLOBAL", json!(["JavaScript"])),
+        (
+            "ONEUPTIME_KUBERNETES_AGENT_MODE",
+            json!(["Kubectl", "Kubernetes"]),
+        ),
+    ] {
+        let calls = run(
+            &[(switch, "true")],
+            Arc::new(|path: &str, _: usize| {
+                if path.ends_with("/claim-next-job") {
+                    (StatusCode::OK, json!({"job": null}))
+                } else {
+                    (StatusCode::INTERNAL_SERVER_ERROR, json!({}))
+                }
+            }),
+            |calls| !calls.to("/claim-next-job").is_empty(),
+            Duration::from_secs(10),
+        )
+        .await?;
+        let claims = calls.to("/claim-next-job");
+        assert_eq!(claims[0]["stepTypes"], step_types, "{switch}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runner_running_as_many_jobs_as_it_may_claims_no_more() -> TestResult {
+    let calls = run(
+        &[("ONEUPTIME_RUNNER_CONCURRENCY", "1")],
+        Arc::new(|path: &str, _: usize| {
+            let answer = if path.ends_with("/claim-next-job") {
+                bash_job("sleep 4")
+            } else {
+                json!({"status": "ok"})
+            };
+            (StatusCode::OK, answer)
+        }),
+        |_| false,
+        Duration::from_millis(2_500),
+    )
+    .await?;
+    assert_eq!(calls.to("/claim-next-job").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runner_whose_port_is_taken_does_not_start() -> TestResult {
+    let taken = TcpListener::bind("0.0.0.0:0").await?;
+    let port = taken.local_addr()?.port().to_string();
+    let (env, _temp) = runner_env("http://127.0.0.1:9", &[("PORT", &port)])?;
+    let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?;
+    let (_stop, stopped) = watch::channel(false);
+    let refused = runtime.run_until(stopped).await;
+    assert!(refused.is_err_and(|err| err.to_string().contains(&port)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runner_stops_when_nothing_can_tell_it_to_any_more() -> TestResult {
+    let (env, _temp) = runner_env(
+        "http://127.0.0.1:9",
+        &[("ONEUPTIME_RUNNER_ENABLE_RUNBOOKS", "false")],
+    )?;
+    let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?;
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(runtime.run_until(stopped));
+    drop(stop);
+    tokio::time::timeout(Duration::from_secs(10), running).await???;
+    Ok(())
+}
+
+/// Connects to the Runner's `/metrics` server on `port` once it listens.
+async fn connect_to_metrics(port: u16) -> Result<TcpStream, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(stream) => return Ok(stream),
+            Err(err) if Instant::now() >= deadline => return Err(err.into()),
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_connection_left_open_on_the_metrics_port_does_not_hold_the_runner_stop() -> TestResult {
+    // The metrics server listens on every address, so anyone who reaches the
+    // port can open a connection and send half a request.
+    let port = TcpListener::bind("0.0.0.0:0").await?.local_addr()?.port();
+    let (env, _temp) = runner_env(
+        "http://127.0.0.1:9",
+        &[
+            ("ONEUPTIME_RUNNER_ENABLE_RUNBOOKS", "false"),
+            ("PORT", &port.to_string()),
+        ],
+    )?;
+    let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?;
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(runtime.run_until(stopped));
+
+    let mut held = connect_to_metrics(port).await?;
+    held.write_all(b"GET /metrics HTTP/1.1\r\nHost: runner\r\n")
+        .await?;
+    // A whole request on a second connection, answered: the server accepts in
+    // turn, so the half-sent one is in its hands before the stop.
+    let mut scrape = connect_to_metrics(port).await?;
+    scrape
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: runner\r\nConnection: close\r\n\r\n")
+        .await?;
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), scrape.read_to_end(&mut answer))
+        .await
+        .map_err(|_| "the metrics server did not answer")??;
+    assert!(String::from_utf8_lossy(&answer).starts_with("HTTP/1.1 200"));
+
+    stop.send(true)?;
+    tokio::time::timeout(Duration::from_secs(20), running)
+        .await
+        .map_err(|_| "the Runner did not stop: an open metrics connection held it")???;
+    drop(held);
+    Ok(())
+}
+
+/// What the Runner's port answers on `path`, once it listens: its status
+/// and its body.
+async fn probe(port: u16, path: &str) -> Result<(u16, Value), Box<dyn std::error::Error>> {
+    connect_to_metrics(port).await?;
+    let answer = reqwest::get(format!("http://127.0.0.1:{port}{path}")).await?;
+    Ok((answer.status().as_u16(), answer.json().await?))
+}
+
+#[tokio::test]
+async fn a_runner_is_ready_once_oneuptime_answers_its_heartbeat() -> TestResult {
+    for (answers, ready) in [
+        (
+            false,
+            (
+                500,
+                json!({"message": "Runner is not registered with the OneUptime server yet."}),
+            ),
+        ),
+        (true, (200, json!({"status": "ok"}))),
+    ] {
+        let port = TcpListener::bind("0.0.0.0:0").await?.local_addr()?.port();
+        let (calls, base) = stand_in(Arc::new(move |_: &str, _: usize| {
+            if answers {
+                (StatusCode::OK, granting(false, false))
+            } else {
+                (StatusCode::SERVICE_UNAVAILABLE, json!({}))
+            }
+        }))
+        .await?;
+        let (env, _temp) = runner_env(&base, &[("PORT", &port.to_string())])?;
+        let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?;
+        let (stop, stopped) = watch::channel(false);
+        let running = tokio::spawn(runtime.run_until(stopped));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while calls.to("/runner-ingest/heartbeat").is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // The answer is taken in once the heartbeat's request has returned.
+        let mut seen = probe(port, "/status/ready").await?;
+        while seen != ready && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            seen = probe(port, "/status/ready").await?;
+        }
+        assert_eq!(seen, ready, "OneUptime answers: {answers}");
+        assert_eq!(
+            probe(port, "/status/live").await?,
+            (200, json!({"status": "ok"}))
+        );
+        stop.send(true)?;
+        tokio::time::timeout(Duration::from_secs(20), running)
+            .await
+            .map_err(|_| "the Runner did not stop")???;
+    }
+    Ok(())
+}
+
+/// Leaves in `temp` what a step of a Runner killed mid-step leaves: its
+/// directory in the Runner's kubeconfig or SSH directory (`parent`), with
+/// its secret and its HOME.
+fn plant(temp: &Path, parent: &str, step: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let dir = temp.join(parent).join(step);
+    std::fs::create_dir_all(dir.join("home"))?;
+    std::fs::write(dir.join("config"), "left by a step")?;
+    Ok(dir)
+}
+
+/// What is in `dir`, by name.
+fn names_in(dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Starts a Runner with `env` against a stand-in that grants it nothing,
+/// and returns once it has told OneUptime it is there: what it does before
+/// anything else is done. Then `meanwhile` runs, and the Runner is stopped.
+async fn start_then_stop(
+    calls: &Calls,
+    env: &EnvSource,
+    meanwhile: impl FnOnce() -> TestResult,
+) -> TestResult {
+    let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(env)?)?;
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(runtime.run_until(stopped));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while calls.to("/runner-ingest/heartbeat").is_empty() {
+        if Instant::now() >= deadline {
+            return Err("the Runner never told OneUptime it was there".into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    meanwhile()?;
+    stop.send(true)?;
+    tokio::time::timeout(Duration::from_secs(20), running)
+        .await
+        .map_err(|_| "the Runner did not stop")???;
+    Ok(())
+}
+
+fn granting_nothing() -> Responder {
+    Arc::new(|_: &str, _: usize| (StatusCode::OK, granting(false, false)))
+}
+
+#[tokio::test]
+async fn what_a_killed_step_left_is_gone_once_the_runner_starts_and_once_it_stops() -> TestResult {
+    let (calls, base) = stand_in(granting_nothing()).await?;
+    let (env, temp) = runner_env(&base, &[])?;
+    let kubeconfigs = temp.path().join("oneuptime-kubectl");
+    let ssh = temp.path().join("oneuptime-ssh");
+    plant(temp.path(), "oneuptime-kubectl", "job-abc123")?;
+    plant(temp.path(), "oneuptime-kubectl", "job-def456")?;
+    plant(temp.path(), "oneuptime-ssh", "job-0a1b2c")?;
+    // A stray file goes too: nothing else belongs there.
+    std::fs::write(kubeconfigs.join("stray"), "x")?;
+    // What is not in the Runner's step directories stays.
+    std::fs::write(temp.path().join("not-the-runners"), "x")?;
+
+    let mut left_at_start = Vec::new();
+    let mut late = Vec::new();
+    start_then_stop(&calls, &env, || {
+        left_at_start = [names_in(&kubeconfigs)?, names_in(&ssh)?].concat();
+        // What a step leaves while the Runner runs goes when it stops.
+        late = vec![
+            plant(temp.path(), "oneuptime-kubectl", "job-late")?,
+            plant(temp.path(), "oneuptime-ssh", "job-late")?,
+        ];
+        Ok(())
+    })
+    .await?;
+
+    assert_eq!(left_at_start, Vec::<String>::new());
+    assert!(late.iter().all(|dir| !dir.exists()), "{late:?}");
+    assert_eq!(names_in(&kubeconfigs)?, Vec::<String>::new());
+    assert_eq!(names_in(&ssh)?, Vec::<String>::new());
+    assert_eq!(
+        names_in(temp.path())?,
+        ["not-the-runners", "oneuptime-kubectl", "oneuptime-ssh"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runner_removes_nothing_but_what_is_in_its_own_step_directories() -> TestResult {
+    let (calls, base) = stand_in(granting_nothing()).await?;
+    let (env, temp) = runner_env(&base, &[])?;
+    // A link in place of the kubeconfig directory is not followed: what it
+    // leads to is not the Runner's (Node's sweep empties it).
+    let elsewhere = temp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere)?;
+    std::fs::write(elsewhere.join("keep"), "x")?;
+    std::os::unix::fs::symlink(&elsewhere, temp.path().join("oneuptime-kubectl"))?;
+    // A step directory that cannot be removed is left; the rest go.
+    let stuck = plant(temp.path(), "oneuptime-ssh", "job-stuck")?;
+    std::fs::write(stuck.join("home").join("held"), "x")?;
+    std::fs::set_permissions(stuck.join("home"), std::fs::Permissions::from_mode(0o500))?;
+    let other = plant(temp.path(), "oneuptime-ssh", "job-other")?;
+
+    let mut left_at_start = Vec::new();
+    let started = start_then_stop(&calls, &env, || {
+        left_at_start = names_in(&temp.path().join("oneuptime-ssh"))?;
+        Ok(())
+    })
+    .await;
+    let held = stuck.join("home").join("held").exists();
+    std::fs::set_permissions(stuck.join("home"), std::fs::Permissions::from_mode(0o700))?;
+    started?;
+
+    assert_eq!(left_at_start, ["job-stuck"]);
+    assert!(held);
+    assert!(!other.exists());
+    assert_eq!(names_in(&elsewhere)?, ["keep"]);
+    Ok(())
+}

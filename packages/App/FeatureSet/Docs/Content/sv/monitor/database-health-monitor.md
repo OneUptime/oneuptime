@@ -212,7 +212,7 @@ Standardtidsgränsen för satser är medvetet snävare än SQL-fråga-monitorns:
 Så sparas lösenordet aldrig i klartext på monitorn:
 
 :::steps
-1. Gå till **Monitorer → Inställningar → Hemligheter** och skapa en [monitorhemlighet](/docs/monitor/monitor-secrets).
+1. Gå till **Monitorer → Inställningar → Utgående monitorhemligheter** och skapa en [monitorhemlighet](/docs/monitor/monitor-secrets).
 2. Ge den ett namn (till exempel `dbPassword`) och ge den här monitorn åtkomst till den.
 3. Ange `{{monitorSecrets.dbPassword}}` i monitorns fält **Lösenord**.
 :::

@@ -3,7 +3,7 @@
 L'agent Kubernetes de OneUptime est un chart Helm qui collecte les métriques, les événements et les journaux de pods de votre cluster, les traces applicatives capturées avec eBPF et les métriques système de chaque nœud, et les envoie à OneUptime. Un seul `helm install` le met en place, sans aucune modification du code de vos applications. Les [moniteurs Kubernetes](/docs/monitor/kubernetes-monitor) alertent sur ce qu'il envoie.
 
 > [!NOTE]
-> Cette page et [Agent Kubernetes](/docs/telemetry/kubernetes-agent) installent le même chart Helm de l'agent Kubernetes OneUptime. Utilisez cette page pour une installation Helm rapide étape par étape avec un préréglage pour votre plateforme, ou ouvrez [Agent Kubernetes](/docs/telemetry/kubernetes-agent) pour la référence complète principale (toutes les options, l'add-on Amazon EKS, OpenShift et l'agent IA Kubernetes).
+> Cette page et Agent Kubernetes installent le même chart Helm de l'agent Kubernetes OneUptime. Utilisez cette page pour une installation Helm rapide étape par étape avec un préréglage pour votre plateforme, ou ouvrez [Agent Kubernetes](/docs/telemetry/kubernetes-agent) pour la référence complète principale (toutes les options, l'add-on Amazon EKS, OpenShift et l'agent IA Kubernetes).
 
 :::cards
 - [Installer l'agent](#installer-lagent): Quatre étapes avec Helm.
@@ -32,9 +32,9 @@ flowchart LR
 | Workload | Type | Ce qu'il fait | Actif par défaut |
 | --- | --- | --- | --- |
 | Collecteur de cluster | Deployment | Les métriques du cluster, les événements Kubernetes et les spécifications complètes des pods, nœuds et workloads, depuis l'API Kubernetes. | Oui |
-| Collecteur de nœud | DaemonSet | Les journaux de pods depuis `/var/log/pods`, les métriques kubelet et cAdvisor, et les métriques système du nœud. | Oui |
-| Instrumentation eBPF (OBI) | DaemonSet | Les traces HTTP, gRPC, SQL et Redis et les métriques de requêtes de chaque pod, et la carte des services. | Oui |
-| Agent IA Kubernetes | Deployment | Permet à OneUptime AI d'exécuter `kubectl` en lecture seule pendant qu'il enquête sur un incident ou une alerte de ce cluster. | Oui |
+| Collecteur de nœud | DaemonSet | Les journaux de pods depuis `/var/log/pods`, les métriques kubelet et, si vous les activez, les métriques cAdvisor et les métriques système du nœud. | Oui |
+| Instrumentation eBPF (OBI) | DaemonSet | Les traces HTTP, gRPC, SQL et Redis et les métriques de requêtes de chaque pod, et la carte des services. | Non |
+| Agent IA Kubernetes | Deployment | Permet à OneUptime AI d'exécuter `kubectl` en lecture seule pendant qu'il enquête sur un incident ou une alerte de ce cluster. | Non |
 | Moteur de coûts et collecteur de coûts | Deployments | Ce que coûte chaque namespace et chaque workload : OpenCost, le petit Prometheus dont il a besoin, et l'agent de coûts qui envoie ce qu'ils calculent. | Oui, sauf avec les presets `gke-autopilot` et `eks-fargate` |
 | Lecteur de journaux | Deployment | Les journaux de pods via l'API Kubernetes, là où le collecteur de nœud ne peut pas les lire. | Avec les presets `gke-autopilot`, `eks-fargate` et `openshift-restricted` |
 | Profileur eBPF | DaemonSet | Des flame graphs CPU continus de chaque processus. | Non |
@@ -64,7 +64,7 @@ helm repo update
 Remplacez l'URL par votre URL OneUptime, et les deux espaces réservés par votre clé d'ingestion et le nom du cluster :
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -93,11 +93,11 @@ Certaines plateformes Kubernetes ne permettent pas à un workload de monter un v
 
 | Preset | À utiliser pour | Journaux de pods | Sur chaque nœud |
 | --- | --- | --- | --- |
-| `standard` (par défaut) | Autogéré, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Le collecteur de nœud lit `/var/log/pods` | Métriques kubelet, cAdvisor et système |
-| `gke-autopilot` | **GKE Autopilot** | Le lecteur de journaux les lit via l'API Kubernetes | Métriques kubelet et cAdvisor, sans `hostPath` |
+| `standard` (par défaut) | Autogéré, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Le collecteur de nœud lit `/var/log/pods` | Métriques kubelet, et métriques cAdvisor et système une fois activées |
+| `gke-autopilot` | **GKE Autopilot** | Le lecteur de journaux les lit via l'API Kubernetes | Métriques kubelet, et métriques cAdvisor une fois activées, sans `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Le lecteur de journaux les lit via l'API Kubernetes | Rien : Fargate n'exécute aucun DaemonSet |
-| `openshift` | **OpenShift** : OpenShift Container Platform, ROSA, ARO, OKD | Le collecteur de nœud lit `/var/log/pods` | Métriques kubelet, cAdvisor et système |
-| `openshift-restricted` | **OpenShift**, si un administrateur refuse d'ajouter une SCC | Le lecteur de journaux les lit via l'API Kubernetes | Métriques kubelet et cAdvisor, sans `hostPath` |
+| `openshift` | **OpenShift** : OpenShift Container Platform, ROSA, ARO, OKD | Le collecteur de nœud lit `/var/log/pods` | Métriques kubelet, et métriques cAdvisor et système une fois activées |
+| `openshift-restricted` | **OpenShift**, si un administrateur refuse d'ajouter une SCC | Le lecteur de journaux les lit via l'API Kubernetes | Métriques kubelet, et métriques cAdvisor une fois activées, sans `hostPath` |
 
 En cas de doute, laissez `preset` vide pour obtenir `standard`. Si l'installation échoue avec une erreur Pod Security qui mentionne `hostPath`, réinstallez avec `gke-autopilot`, ou `eks-fargate` sur EKS Fargate.
 
@@ -108,7 +108,7 @@ Sur OpenShift, la contrainte de contexte de sécurité (SCC) par défaut, `restr
 :::tabs
 @tab Standard
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -116,7 +116,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -125,7 +125,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -134,7 +134,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -150,7 +150,7 @@ Si un administrateur refuse d'ajouter une SCC, installez plutôt avec `--set pre
 Les labels que vous passez à l'installation sont attachés au cluster, ainsi qu'aux services et aux hôtes que cet agent signale. `--set oneuptime.labels.<key>=<value>` devient un label de projet nommé `<key>:<value>` :
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -175,7 +175,7 @@ clusterName: prod
 ```
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f values.yaml
 ```
@@ -201,27 +201,27 @@ Les nœuds Windows n'exécutent jamais de pod de l'agent. Les données de niveau
 Pour collecter aussi les journaux des pods sur les nœuds Windows, activez le mode hybride :
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.windowsPods.enabled=true
 ```
 
 Le lecteur de journaux tourne alors à côté des collecteurs de nœud, uniquement pour les pods des nœuds Windows. Les pods Linux conservent la lecture de fichiers, moins coûteuse, et les deux se partagent les pods selon l'OS du nœud, donc aucune ligne de journal n'est envoyée deux fois.
 
-- **Version de l'image du lecteur.** La répartition limitée à Windows est intégrée à l'image `kubernetes-log-tailer`. Une image plus ancienne l'ignore et suit *tous* les pods, en envoyant deux fois les journaux de chaque pod Linux. N'épinglez pas `logs.api.image.tag` sur une version plus ancienne que la version du chart, et si un nœud a pu mettre en cache une ancienne image `release`, ajoutez `--set logs.api.image.pullPolicy=Always` à la mise à niveau.
+- **Version de l'image du lecteur.** La répartition limitée à Windows est intégrée au lecteur de journaux, qui s'exécute depuis l'image `oneuptime/agent`. Le chart refuse les valeurs qui nomment encore l'image `kubernetes-log-tailer` qu'elle a remplacée : réglez `logs.api.image.repository` sur `oneuptime/agent`, ou sur votre miroir de celle-ci. N'épinglez pas `logs.api.image.tag` sur une version plus ancienne que la version du chart, et si un nœud a pu mettre en cache une ancienne image `release`, ajoutez `--set logs.api.image.pullPolicy=Always` à la mise à niveau.
 - **Filtrage par gravité.** Avec `filters.logs.minSeverity` défini, une ligne sans gravité reconnaissable est supprimée sur le chemin du collecteur de nœud mais conservée sur celui du lecteur de journaux - voir [Filtrage par gravité des journaux](/docs/telemetry/kubernetes-agent#filtrage-par-gravité-des-journaux). Les pods Windows peuvent alors envoyer davantage de lignes sans niveau que les pods Linux.
 
 ## Traces applicatives avec eBPF
 
-Le chart exécute [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) sur chaque nœud. OBI charge des programmes eBPF dans le noyau Linux et observe le trafic réseau de chaque pod, ce qui lui permet de reconstituer les appels HTTP et HTTPS, gRPC, et SQL et Redis sans aucune modification de vos applications : pas de SDK, pas de sidecar. Il les envoie à OneUptime sous forme de traces et de métriques de requêtes.
+Avec `--set ebpf.enabled=true` (ou `--set profile=full`), le chart exécute [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) sur chaque nœud. OBI charge des programmes eBPF dans le noyau Linux et observe le trafic réseau de chaque pod, ce qui lui permet de reconstituer les appels HTTP et HTTPS, gRPC, et SQL et Redis sans aucune modification de vos applications : pas de SDK, pas de sidecar. Il les envoie à OneUptime sous forme de traces et de métriques de requêtes.
 
 Vos services apparaissent sous **Produits → Traces** et sur la carte des services en une ou deux minutes, avec `k8s.cluster.name` défini sur le nom du cluster, ce qui permet de filtrer par cluster.
 
-### Quand désactiver eBPF
+### Activer eBPF
 
-eBPF est activé par défaut. Désactivez-le avec `--set ebpf.enabled=false` lorsque :
+eBPF est désactivé par défaut. Activez-le avec `--set ebpf.enabled=true`, sauf lorsque :
 
-- Le cluster est **GKE Autopilot** ou **EKS Fargate**. Leurs presets le font pour vous : ces plateformes refusent les pods privilégiés, et OBI doit être privilégié pour charger ses programmes.
+- Le cluster est **GKE Autopilot** ou **EKS Fargate**. Leurs presets laissent eBPF désactivé, quoi que dise `ebpf.enabled` : ces plateformes refusent les pods privilégiés, et OBI doit être privilégié pour charger ses programmes.
 - Les nœuds exécutent un noyau antérieur à **Linux 5.8** sans BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 et les versions ultérieures conviennent.
 - Vos applications envoient déjà des traces avec un SDK OpenTelemetry, et vous ne les voulez pas en double.
 
@@ -259,7 +259,7 @@ OBI propage aussi la trace à travers un appel : lorsque le pod A appelle le pod
 - **Toute autre ligne de journal** est collectée sans changement, sans le lien, sauf si vous définissez aussi `ebpf.logEnricher.plainText=true`. OBI lui ajoute alors ` trace_id=… span_id=…`, et le collecteur de nœud déplace les identifiants vers l'enregistrement de journal et les retire de la ligne, si bien que OneUptime l'affiche telle que votre application l'a écrite. La ligne du fichier de journaux du conteneur, que `kubectl logs` affiche, conserve l'annotation.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.logToTraceCorrelation=true
 ```
@@ -318,7 +318,7 @@ ebpf:
 
 | Option | Par défaut | Ce qu'elle fait |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | Exécute le DaemonSet eBPF. `false` le laisse de côté. |
+| `ebpf.enabled` | `false` | Exécute le DaemonSet eBPF. `false` le laisse de côté. |
 | `ebpf.image.tag` | `v0.14.0` | L'image OBI. OBI est antérieur à la 1.0 : épinglez une version que vous avez testée, et testez à nouveau avant de la changer. |
 | `ebpf.autoTargetExe` | `*` | Des globs des exécutables à instrumenter, séparés par des virgules. Restreignez-le, comme `*/python,*/java`, pour instrumenter moins de runtimes. |
 | `ebpf.excludeExePaths` | Shells, plomberie du cluster, sidecars de service mesh, agents CNI, navigateurs, ClickHouse, collecteurs et OBI lui-même | Des globs des exécutables à ignorer, séparés par des virgules. Un glob trop large ignore aussi vos propres binaires. |
@@ -356,23 +356,23 @@ Le profilage nécessite **Linux 5.10** ou une version ultérieure, et un pod pri
 
 | Option | Par défaut | Ce qu'elle ajoute |
 | --- | --- | --- |
-| `hostMetrics.enabled` | activé | Les métriques système de chaque nœud depuis `/proc` et `/sys` : files d'attente d'E/S disque, inodes des systèmes de fichiers, erreurs des interfaces réseau, pagination et charge moyenne. Tourne dans le collecteur de nœud, sans pod supplémentaire. |
+| `hostMetrics.enabled` | désactivé | Les métriques système de chaque nœud depuis `/proc` et `/sys` : files d'attente d'E/S disque, inodes des systèmes de fichiers, erreurs des interfaces réseau, pagination et charge moyenne. Tourne dans le collecteur de nœud, sans pod supplémentaire. Aucune page ni aucun modèle de moniteur de OneUptime ne les lit, et le collecteur de nœud monte le système de fichiers racine du nœud pour les lire : activez-les pour vos propres graphiques et moniteurs. |
 | `kubeletstats.utilizationMetrics.enabled` | activé | Le CPU et la mémoire des conteneurs et des pods en pourcentage de leur demande et de leur limite, que lisent les modèles Pod CPU Saturating Container Limit et Pod Memory Saturating Container Limit. Un conteneur sans limite (ou sans demande) n'obtient aucune de ces séries, et un pod seulement si chacun de ses conteneurs en a une. |
 | `kubeletstats.volumeMetrics.enabled` | activé | L'espace libre et total de chaque PVC (`k8s.volume.available`, `k8s.volume.capacity`), nommé par sa revendication : l'espace utilisé, libre et la capacité sur les pages des revendications de volume persistant, et ce que lit le modèle PVC Almost Full. Une revendication pleine à 80 % ou plus figure sous Attention requise du cluster. Quelques séries par volume et par pod, pour les volumes qui contiennent des données (revendications, emptyDir, hostPath) : les volumes configMap, secret, downwardAPI et jeton de compte de service d'un pod sont supprimés sur le nœud. |
-| `cadvisor.enabled` | activé | Le bridage du CPU et les arrêts OOM depuis le `/metrics/cadvisor` de chaque kubelet : `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` et `container_oom_events_total`, et rien d'autre. |
+| `cadvisor.enabled` | désactivé | Le bridage du CPU et les arrêts OOM depuis le `/metrics/cadvisor` de chaque kubelet : `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` et `container_oom_events_total`, et rien d'autre. Aucune page ni aucun modèle de moniteur de OneUptime ne les lit, et chaque scrape fait produire au kubelet les métriques cAdvisor de tous ses conteneurs : activez-le pour vos propres graphiques et moniteurs. |
 | `kubeStateMetrics.enabled` | désactivé | Les phases des pods (Pending, Terminating), les pods qui ne peuvent pas être planifiés, les raisons d'attente des conteneurs (CrashLoopBackOff, ImagePullBackOff) et l'utilisation des quotas de ressources, depuis kube-state-metrics. `kubeStateMetrics.mode: bundled` (par défaut) exécute un petit kube-state-metrics pour vous ; `external` lit celui que vous exécutez déjà, à `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | désactivé | Le journal d'audit Kubernetes, `/var/log/kubernetes/audit.log` : chaque requête à l'API, par qui, sur quoi. Clusters autogérés uniquement : les clusters gérés (EKS, GKE, AKS, DOKS) l'envoient au fournisseur cloud. |
 | `csi.enabled` | désactivé | Les métriques des pilotes de stockage CSI, depuis les pods étiquetés `app=csi-driver` ou `app.kubernetes.io/component=csi-driver` : temps d'attachement et de détachement des volumes, échecs de provisionnement, IOPS. |
 | `coreDns.enabled` | désactivé | Les métriques de CoreDNS sur `:9153/metrics` : taux de requêtes, latence, succès du cache et erreurs. |
 | `controlPlane.enabled` | désactivé | Le serveur d'API, à son adresse dans le cluster, ainsi qu'etcd, l'ordonnanceur et le gestionnaire de contrôleurs aux endpoints que vous indiquez ([Activer la surveillance du plan de contrôle](/docs/telemetry/kubernetes-agent#activer-la-surveillance-du-plan-de-contrôle)). Clusters autogérés uniquement : les clusters gérés ne les exposent pas. |
-| `cost.enabled` | `auto` | Ce que coûte chaque namespace et chaque workload, avec la capacité inutilisée et l'efficacité, également sous forme de métriques sur lesquelles déclencher des alertes : activé, sauf avec les presets `gke-autopilot` et `eks-fargate` ; `false` le désactive. Voir [Observabilité des coûts Kubernetes](/docs/telemetry/kubernetes-cost). |
+| `cost.enabled` | `false` | Ce que coûte chaque namespace et chaque workload, avec la capacité inutilisée et l'efficacité, également sous forme de métriques sur lesquelles déclencher des alertes : activé, sauf avec les presets `gke-autopilot` et `eks-fargate` ; `false` le désactive. Voir [Observabilité des coûts Kubernetes](/docs/telemetry/kubernetes-cost). |
 
 ## Options courantes
 
 | Option | Par défaut | Ce qu'elle fait |
 | --- | --- | --- |
 | `oneuptime.url` | (obligatoire) | Votre URL OneUptime. |
-| `oneuptime.apiKey` | (obligatoire) | La clé d'ingestion, depuis **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. Envoyée dans l'en-tête `x-oneuptime-token` ; une clé d'API de projet ne fonctionne pas. |
+| `oneuptime.ingestionKey` | (obligatoire) | La clé d'ingestion, depuis **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. Envoyée dans l'en-tête `x-oneuptime-token` ; une clé d'API de projet ne fonctionne pas. Ancien alias : `oneuptime.apiKey`. |
 | `clusterName` | (obligatoire) | Le nom du cluster, unique dans le projet. Chaque enregistrement le porte sous `k8s.cluster.name`. |
 | `preset` | (vide : `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift` ou `openshift-restricted`. Voir [Choisir un preset](#choisir-un-preset). |
 | `oneuptime.labels` | `{}` | Des labels pour chaque enregistrement de cet agent. Voir [Étiqueter le cluster avec des labels](#étiqueter-le-cluster-avec-des-labels). |
@@ -385,18 +385,18 @@ Le profilage nécessite **Linux 5.10** ou une version ultérieure, et un pod pri
 | `logs.windowsPods.enabled` | `false` | Suit aussi les pods des nœuds Windows. Voir [Clusters multi-OS](#clusters-multi-os-pools-de-nœuds-windows). |
 | `logs.api.replicas` | `1` | Les réplicas du lecteur de journaux, en mode `api`. |
 | `logs.extraOperators` | `[]` | Vos propres operators de collecteur, pour un format de journal que l'agent ne lit pas, en mode `daemonset`. Voir [Lire votre propre format de journal](/docs/telemetry/kubernetes-agent#lire-votre-propre-format-de-journal). |
-| `ebpf.enabled` | `true` | Les traces eBPF et les métriques de requêtes. Voir [Traces applicatives avec eBPF](#traces-applicatives-avec-ebpf). |
+| `ebpf.enabled` | `false` | Les traces eBPF et les métriques de requêtes. Voir [Traces applicatives avec eBPF](#traces-applicatives-avec-ebpf). |
 | `profiling.enabled` | `false` | Les flame graphs CPU. Voir [Profilage CPU continu](#profilage-cpu-continu). |
 | `kubeStateMetrics.enabled` | `false` | L'état du cluster depuis kube-state-metrics. |
-| `aiAgent.enabled` | `true` | L'agent IA Kubernetes. Voir [Agent IA Kubernetes](/docs/telemetry/kubernetes-agent#agent-ia-kubernetes) pour ce qu'il peut faire. |
+| `aiAgent.enabled` | `false` | L'agent IA Kubernetes. Voir [Agent IA Kubernetes](/docs/telemetry/kubernetes-agent#agent-ia-kubernetes) pour ce qu'il peut faire. |
 
-Le [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) du chart liste et explique chaque option, et [Agent Kubernetes](/docs/telemetry/kubernetes-agent) couvre le filtrage, l'échantillonnage et la réduction du volume de données.
+Le [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/kubernetes-agent/values.yaml) du chart liste et explique chaque option, et [Agent Kubernetes](/docs/telemetry/kubernetes-agent) couvre le filtrage, l'échantillonnage et la réduction du volume de données.
 
 ## Mise à niveau
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -406,7 +406,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -442,7 +442,7 @@ Le cluster bloque `hostPath`. Passez à un preset qui lit les journaux via l'API
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot
@@ -490,7 +490,7 @@ Un agent APM qui se charge via `LD_PRELOAD` est dans les mêmes pods : voir [Age
 Répartissez les namespaces entre plusieurs releases, chacune installée avec ses propres règles de namespaces :
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent \
+helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --set preset=gke-autopilot \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
   ...

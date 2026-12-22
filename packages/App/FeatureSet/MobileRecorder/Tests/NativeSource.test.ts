@@ -129,6 +129,36 @@ describe("native view-tree source contracts", () => {
     expect(androidModule).toContain('getMethod("getBorderColor"');
     expect(androidModule).toContain('getMethod("getBorderRadius"');
     expect(androidModule).toContain("pixels / density");
+
+    /*
+     * Reflection lookups must run ONCE at class load time, never per view on
+     * the Android UI thread at 2 Hz.
+     */
+    const putVisualStylesStart: number = androidModule.indexOf(
+      "private void putVisualStyles(",
+    );
+    const readLegacyStart: number = androidModule.indexOf(
+      "private Integer readLegacyReactBackground(",
+    );
+    const toDpStart: number = androidModule.indexOf("private double toDp(");
+    expect(putVisualStylesStart).toBeGreaterThan(-1);
+    expect(readLegacyStart).toBeGreaterThan(putVisualStylesStart);
+    expect(toDpStart).toBeGreaterThan(readLegacyStart);
+
+    const hotPathBody: string = androidModule.slice(
+      putVisualStylesStart,
+      androidModule.indexOf(
+        "private static Method getCachedBorderRadiusResolveMethod(",
+      ),
+    );
+    const legacyHotPathBody: string = androidModule.slice(
+      readLegacyStart,
+      toDpStart,
+    );
+    expect(hotPathBody).not.toContain("Class.forName");
+    expect(hotPathBody).not.toContain(".getMethod(");
+    expect(legacyHotPathBody).not.toContain("Class.forName");
+    expect(legacyHotPathBody).not.toContain(".getMethod(");
   });
 
   test("Android reads legacy RN 0.73 view paint without linking its removed class", () => {
@@ -252,5 +282,51 @@ describe("native view-tree source contracts", () => {
     expect(iosModule).toMatch(
       /Stale\/out-of-root event targets[\s\S]{0,100}resolve\(true\)/u,
     );
+  });
+
+  /*
+   * Issue #12459: Android answers { unchanged: true } for a replay root
+   * whose window has not drawn since the last such walk, from a flag a
+   * draw listener sets. The listener holds nothing but the flag and comes
+   * off the window with the module; iOS has no such method, so JavaScript
+   * walks it in full there.
+   */
+  test("Android skips the walk of a window that has not drawn since the last one", () => {
+    expect(androidModule).toContain("public void captureViewTreeIfChanged(");
+    expect(androidModule).toMatch(
+      /private static final class RedrawFlag implements ViewTreeObserver\.OnDrawListener \{\s*boolean drawn = true;\s*@Override\s*public void onDraw\(\) \{\s*drawn = true;\s*\}\s*\}/u,
+    );
+    expect(androidModule).toMatch(
+      /if \(watchRedraws\(root\) && !redrawFlag\.drawn\) \{\s*WritableMap unchanged = Arguments\.createMap\(\);\s*unchanged\.putBoolean\("unchanged", true\);\s*promise\.resolve\(unchanged\);\s*return;/u,
+    );
+    /* Only a walk that resolved clears the flag. */
+    expect(androidModule).toMatch(
+      /if \(resolveTree\(root, promise\)\) \{[\s\S]{0,120}redrawFlag\.drawn = false;/u,
+    );
+    expect(androidModule.match(/redrawFlag\.drawn = false/gu)).toHaveLength(1);
+
+    /* captureViewTree walks every time, and leaves the watch alone. */
+    const captureViewTreeBody: string = androidModule.slice(
+      androidModule.indexOf("public void captureViewTree("),
+      androidModule.indexOf("public void captureViewTreeIfChanged("),
+    );
+    expect(captureViewTreeBody).toContain("resolveTree(root, promise)");
+    expect(captureViewTreeBody).not.toContain("redrawFlag");
+    expect(captureViewTreeBody).not.toContain("watchRedraws");
+
+    /* Watched only in a window, held weakly, and let go of with the module. */
+    expect(androidModule).toMatch(
+      /if \(root\.isAttachedToWindow\(\) && observer\.isAlive\(\)\) \{\s*observer\.addOnDrawListener\(redrawFlag\);/u,
+    );
+    expect(androidModule).toContain(
+      "observer.removeOnDrawListener(redrawFlag)",
+    );
+    expect(androidModule).toContain("watchedRoot = new WeakReference<>(root);");
+    expect(androidModule).toMatch(
+      /public void invalidate\(\) \{\s*UiThreadUtil\.runOnUiThread\(this::stopWatchingRedraws\);\s*super\.invalidate\(\);/u,
+    );
+
+    expect(iosBridge).not.toContain("captureViewTreeIfChanged");
+    expect(iosModule).not.toContain("captureViewTreeIfChanged");
   });
 });

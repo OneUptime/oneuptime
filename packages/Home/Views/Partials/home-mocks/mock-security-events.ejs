@@ -1,0 +1,173 @@
+<%#
+  OneUptime's Security Events overview for Acme Commerce: the SecurityOverviewStatus
+  banner and 4-stage SecurityPipeline strip, the SecurityAiOverviewBar triage
+  metrics, a 14-day stacked Cases Opened chart, and the Riskiest Entities list.
+-%>
+<%
+  const pipelineStages = [
+    { label: 'SOURCES', value: '9 sources', note: '1.42M events in 24h', valueTone: 'text-gray-950', noteTone: 'text-emerald-700 font-medium' },
+    { label: 'DETECTIONS', value: '64 rules on', note: '58 of 64 recommended', valueTone: 'text-gray-950', noteTone: 'text-gray-500' },
+    { label: 'SECURITY CASES', value: '3 open cases', note: '1 critical · 2 high', valueTone: 'text-red-600', noteTone: 'text-red-700 font-medium' },
+    { label: 'PLAYBOOKS', value: '12 playbooks on', note: '1 step to approve', valueTone: 'text-gray-950', noteTone: 'text-amber-700 font-medium' },
+  ];
+
+  const aiMetrics = [
+    { label: 'Resolved by OneUptime AI', value: '68%', note: 'Of 47 cases' },
+    { label: 'Time to Contain with AI', value: '4m 12s', note: '38m without AI' },
+    { label: 'Time to Close with AI', value: '19m', note: '2h 14m without AI' },
+    { label: 'Approvals Asked', value: '14', note: 'Half answered in 3m' },
+  ];
+
+  // 14 days of opened security cases split by priority (bar heights in px, scaled to 96px max)
+  const dailyCases = [
+    { day: '14d', crit: 0, high: 12, med: 18, low: 14 },
+    { day: '', crit: 0, high: 8, med: 14, low: 10 },
+    { day: '', crit: 10, high: 16, med: 20, low: 12 },
+    { day: '', crit: 0, high: 10, med: 12, low: 16 },
+    { day: '', crit: 0, high: 14, med: 18, low: 8 },
+    { day: '9d', crit: 14, high: 22, med: 16, low: 10 },
+    { day: '', crit: 0, high: 12, med: 14, low: 12 },
+    { day: '', crit: 0, high: 8, med: 16, low: 14 },
+    { day: '', crit: 8, high: 18, med: 22, low: 10 },
+    { day: '', crit: 0, high: 14, med: 12, low: 8 },
+    { day: '4d', crit: 16, high: 24, med: 18, low: 12 },
+    { day: '', crit: 0, high: 12, med: 16, low: 10 },
+    { day: '', crit: 10, high: 20, med: 14, low: 8 },
+    { day: 'Now', crit: 18, high: 26, med: 20, low: 10 },
+  ];
+
+  const riskiestEntities = [
+    { name: 'svc-deploy-bot', kind: 'IAM User', severity: 'Critical', pill: 'bg-red-50 text-red-700 ring-red-200', score: '92', scoreTone: 'text-red-700' },
+    { name: '185.220.101.42', kind: 'IP', severity: 'High', pill: 'bg-orange-50 text-orange-700 ring-orange-200', score: '84', scoreTone: 'text-orange-700' },
+    { name: 'checkout-worker-7c9d', kind: 'Pod', severity: 'High', pill: 'bg-orange-50 text-orange-700 ring-orange-200', score: '76', scoreTone: 'text-orange-700' },
+    { name: 'orders-db-primary', kind: 'Host', severity: 'Medium', pill: 'bg-amber-50 text-amber-700 ring-amber-200', score: '52', scoreTone: 'text-amber-700' },
+  ];
+-%>
+<div role="img" aria-label="OneUptime Security Events overview for Acme Commerce: status banner reads Needs attention with 2 open cases assigned to you and 1 playbook step waiting for approval. The 4-stage pipeline shows 9 sources ingesting 1.42M events in 24h, 64 detection rules on, 3 open security cases (1 critical, 2 high), and 12 playbooks on with 1 step to approve. AI Triage metrics show 68% resolved by OneUptime AI, 4m 12s time to contain versus 38m without AI, 19m time to close versus 2h 14m without AI, and 14 approvals asked. Below are a 14-day Cases Opened stacked bar chart and Riskiest Entities led by svc-deploy-bot (IAM User, Critical, 92) and 185.220.101.42 (IP, High, 84).">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">
+        Project
+        <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        Security Events
+        <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        <span class="text-gray-700">Overview</span>
+      </div>
+
+      <!-- SecurityOverviewStatus hero card -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-red-200 bg-white">
+        <!-- Red top band -->
+        <div class="flex items-center gap-3 bg-red-50 px-4 py-3">
+          <span class="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-red-600 text-white">
+            <svg class="h-[18px] w-[18px]" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" /></svg>
+          </span>
+          <div class="min-w-0 flex-1">
+            <p class="text-[14px] font-semibold text-gray-950">Needs attention</p>
+            <p class="mt-0.5 truncate text-[11.5px] text-gray-700">
+              <span class="font-medium text-red-700">2 open cases assigned to you ›</span>
+              <span class="mx-1.5 text-gray-400">&middot;</span>
+              <span class="font-medium text-amber-800">1 playbook step waiting for approval ›</span>
+            </p>
+          </div>
+          <span class="flex-none rounded-md border border-red-200 bg-white px-2 py-0.5 text-[10.5px] font-medium text-red-700">OCSF</span>
+        </div>
+
+        <!-- 4-Stage SecurityPipeline strip -->
+        <div class="flex items-stretch border-t border-red-100 bg-white">
+          <% pipelineStages.forEach(function (stage, index) { -%>
+          <div class="min-w-0 flex-1 px-3.5 py-3">
+            <p class="truncate text-[9.5px] font-semibold uppercase tracking-wider text-gray-400"><%= stage.label %></p>
+            <p class="mt-1 truncate text-[14px] font-semibold <%= stage.valueTone %>"><%= stage.value %></p>
+            <p class="mt-0.5 truncate text-[10.5px] <%= stage.noteTone %>"><%= stage.note %></p>
+          </div>
+          <% if (index < pipelineStages.length - 1) { -%>
+          <div class="flex flex-none items-center text-gray-300">
+            <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+          </div>
+          <% } -%>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 4-Column SecurityAiOverviewBar -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between border-b border-gray-100 bg-gray-50/70 px-4 py-1.5">
+          <span class="flex items-center gap-1.5 text-[10.5px] font-semibold text-gray-700">
+            <span class="flex h-4 w-4 items-center justify-center rounded bg-indigo-600 text-white"><svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.25" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" /></svg></span>
+            OneUptime AI Triage
+          </span>
+          <span class="text-[10px] text-gray-400">Past 30 days</span>
+        </div>
+        <div class="grid grid-cols-4 divide-x divide-gray-100">
+          <% aiMetrics.forEach(function (metric) { -%>
+          <div class="px-3.5 py-2.5">
+            <p class="truncate text-[10px] font-medium text-gray-500"><%= metric.label %></p>
+            <p class="mt-1 text-[16px] font-semibold leading-none tabular-nums text-gray-950"><%= metric.value %></p>
+            <p class="mt-1 truncate text-[10px] text-gray-500"><%= metric.note %></p>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Bottom 2-col row -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Left: Cases Opened stacked bar chart -->
+        <div class="col-span-7 flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-[13px] font-semibold text-gray-950">Cases Opened</p>
+              <p class="text-[10.5px] text-gray-500">By priority over the last 14 days</p>
+            </div>
+            <div class="flex items-center gap-2.5 text-[10px] text-gray-500">
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-rose-500"></span>Critical</span>
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-orange-400"></span>High</span>
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-amber-300"></span>Medium</span>
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-sky-400"></span>Low</span>
+            </div>
+          </div>
+
+          <div class="mt-4 flex h-[112px] items-end gap-2 border-b border-gray-100 pb-1">
+            <% dailyCases.forEach(function (d) { -%>
+            <div class="flex flex-1 flex-col items-center justify-end gap-[1px]">
+              <% if (d.crit > 0) { -%><span class="w-full rounded-t-[2px] bg-rose-500" style="height: <%= d.crit %>px;"></span><% } -%>
+              <% if (d.high > 0) { -%><span class="w-full <%= d.crit === 0 ? 'rounded-t-[2px]' : '' %> bg-orange-400" style="height: <%= d.high %>px;"></span><% } -%>
+              <% if (d.med > 0) { -%><span class="w-full bg-amber-300" style="height: <%= d.med %>px;"></span><% } -%>
+              <% if (d.low > 0) { -%><span class="w-full rounded-b-[2px] bg-sky-400" style="height: <%= d.low %>px;"></span><% } -%>
+            </div>
+            <% }); -%>
+          </div>
+          <div class="mt-1.5 flex items-center justify-between font-mono text-[9.5px] text-gray-400">
+            <span>14 days ago</span>
+            <span>7 days ago</span>
+            <span>Today</span>
+          </div>
+        </div>
+
+        <!-- Right: Riskiest Entities -->
+        <div class="col-span-5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+            <p class="text-[13px] font-semibold text-gray-950">Riskiest Entities</p>
+            <span class="text-[10px] text-gray-400">Score 0–100</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% riskiestEntities.forEach(function (entity) { -%>
+            <div class="flex items-center justify-between gap-2 px-4 py-2.5">
+              <div class="min-w-0">
+                <p class="truncate font-mono text-[11.5px] font-semibold text-gray-900"><%= entity.name %></p>
+                <p class="mt-0.5 text-[10px] text-gray-500"><%= entity.kind %></p>
+              </div>
+              <div class="flex flex-none items-center gap-2">
+                <span class="rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= entity.pill %>"><%= entity.severity %></span>
+                <span class="w-6 text-right font-mono text-[12px] font-semibold tabular-nums <%= entity.scoreTone %>"><%= entity.score %></span>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

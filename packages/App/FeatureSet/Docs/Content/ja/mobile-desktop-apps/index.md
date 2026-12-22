@@ -54,7 +54,7 @@ flowchart TB
 iPhone や iPad では [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) から、Android では [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) から入手します。Google Play のない Android スマートフォンには、代わりに [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk) をインストールします。同じリンクは、ダッシュボードの **プロジェクト設定 → 通知 → モバイルアプリ** にもあります。
 
 ### お使いの OneUptime に接続する
-アプリを開き、OneUptime Cloud なら `https://oneuptime.com` のまま、それ以外ならお使いの OneUptime のアドレスを入力して、パスワード、パスキー、またはシングルサインオンでサインインします。
+アプリを開くと、OneUptime Cloud（`https://oneuptime.com`）のサインイン画面が表示されます。セルフホストの OneUptime では、**Using self-hosted? Change server** をタップして、お使いの OneUptime のアドレスを入力します。次に、パスワード、パスキー、またはシングルサインオンでサインインします。お使いの OneUptime が提供していれば、Google や Microsoft でもサインインできます。
 
 ### 通知を許可する
 スマートフォンに尋ねられたら許可します。アプリが各プロジェクトにスマートフォンを登録し、オンコールの呼び出しが届くようになります。

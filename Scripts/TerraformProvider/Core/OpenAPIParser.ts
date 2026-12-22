@@ -1335,6 +1335,19 @@ export class OpenAPIParser {
             : readSchema[name]
       ) as TerraformAttribute;
 
+      /*
+       * Read only, and OneUptime rewrites it as the record runs - when a
+       * heartbeat last came, the latest request a monitor received, when
+       * the row was last written (x-oneuptime-volatile). In state, every
+       * refresh would move it, and a plan, `plan -refresh-only` or a drift
+       * check would report OneUptime's own activity as a change nobody
+       * made (#12470). It is no configuration's, so no resource keeps it;
+       * the resource's data source reads it.
+       */
+      if (!inCreate && !inUpdate && OpenAPIParser.isVolatile(source)) {
+        continue;
+      }
+
       if (!inCreate && !inUpdate) {
         // Server-managed: only ever appears in responses.
         schema[name] = {
@@ -1514,6 +1527,15 @@ export class OpenAPIParser {
    * a record was one too, until OneUptime dropped the column no write ever
    * filled in: #10469.)
    */
+  /*
+   * Whether OneUptime rewrites the attribute's value as the record runs
+   * (x-oneuptime-volatile), so a resource leaves it out of state when no
+   * write sets it (#12470).
+   */
+  public static isVolatile(attribute: TerraformAttribute | undefined): boolean {
+    return attribute?.volatile === true;
+  }
+
   public static isBookkeepingField(
     name: string,
     attribute: TerraformAttribute | undefined,
@@ -1678,7 +1700,10 @@ export class OpenAPIParser {
      * data source with nothing but an id.
      */
     const resolved: any = this.resolveSchema(dataSchema);
-    if (resolved?.type === "array" && resolved.items) {
+    if (
+      OpenAPIParser.resolveSchemaType(resolved) === "array" &&
+      resolved.items
+    ) {
       dataSchema = resolved.items;
     }
 
@@ -1787,6 +1812,12 @@ export class OpenAPIParser {
      */
     const serverOwned: TerraformServerOwned | undefined =
       OpenAPIParser.readServerOwned(prop["x-oneuptime-server-owned"]);
+    /*
+     * OneUptime rewrites it as the record runs (ModelSchema's
+     * x-oneuptime-volatile): generateResourceSchema keeps a read-only one
+     * out of resources (#12470).
+     */
+    const isVolatile: boolean = prop["x-oneuptime-volatile"] === true;
 
     const base: TerraformAttribute = {
       type: "string",
@@ -1811,6 +1842,7 @@ export class OpenAPIParser {
         ? { changesOnlyWith }
         : {}),
       ...(serverOwned ? { serverOwned } : {}),
+      ...(isVolatile ? { volatile: true } : {}),
     };
 
     /*
@@ -1867,7 +1899,7 @@ export class OpenAPIParser {
       };
     }
 
-    const propType: string = prop.type || "string";
+    const propType: string = OpenAPIParser.resolveSchemaType(prop) || "string";
 
     switch (propType) {
       case "integer":
@@ -1883,15 +1915,17 @@ export class OpenAPIParser {
         };
       case "array": {
         const items: any = this.resolveSchema(prop.items) || {};
+        const itemsType: string | undefined =
+          OpenAPIParser.resolveSchemaType(items);
         const isEntityArray: boolean =
-          items.type === "object" &&
+          itemsType === "object" &&
           Boolean(items.properties?.["_id"] || items.properties?.["id"]);
         return {
           attribute: {
             ...base,
             type: ordered ? "list" : "set",
             elementKind: isEntityArray ? "entity" : "scalar",
-            elementType: isEntityArray ? "string" : items.type || "string",
+            elementType: isEntityArray ? "string" : itemsType || "string",
           },
           requiredInCreate: required,
         };
@@ -1988,6 +2022,22 @@ export class OpenAPIParser {
       }
     }
     return false;
+  }
+
+  /*
+   * Resolves OpenAPI 3.0 string types (`"integer"`) and OpenAPI 3.1 nullable
+   * type arrays (`["integer", "null"]`) to the underlying non-null JSON type.
+   */
+  private static resolveSchemaType(schema: any): string | undefined {
+    if (!schema) {
+      return undefined;
+    }
+    if (Array.isArray(schema.type)) {
+      return schema.type.find((entry: unknown): entry is string => {
+        return typeof entry === "string" && entry !== "null";
+      });
+    }
+    return typeof schema.type === "string" ? schema.type : undefined;
   }
 
   /*

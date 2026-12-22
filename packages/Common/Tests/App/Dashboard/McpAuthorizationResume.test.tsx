@@ -98,6 +98,9 @@ jest.mock("../../../UI/Utils/Project", () => {
     __esModule: true,
     default: {
       setCurrentProject: jest.fn(),
+      getProjectIdFromUrl: () => {
+        return null;
+      },
       getCurrentProjectId: () => {
         return new actualObjectId.default(
           "8f2a1b3c-4d5e-4f60-9a7b-1c2d3e4f5a6b",

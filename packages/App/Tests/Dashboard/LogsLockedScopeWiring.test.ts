@@ -499,7 +499,13 @@ describe("what the search bar typed reaches every panel", () => {
       "(",
       ")",
     );
-    const update: string = blockAfter(handler, "setFilterOptions(", "(", ")");
+    const typedBranch: string = blockAfter(handler, "} else {", "{", "}");
+    const update: string = blockAfter(
+      typedBranch,
+      "setFilterOptions(",
+      "(",
+      ")",
+    );
 
     /*
      * Order matters: pinned attributes go under the typed ones, then the

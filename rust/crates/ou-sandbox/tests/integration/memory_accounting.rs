@@ -1,0 +1,404 @@
+//! The memory limit counts what a script holds: every value that is alive,
+//! what copies of a value share counted once, and nothing that has been
+//! dropped.
+
+use ou_sandbox::js::regexp::JsRegExp;
+use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
+use serde_json::json;
+
+async fn run(code: &str) -> SandboxResult {
+    SandboxRunner::new()
+        .run_code(
+            code,
+            SandboxOptions {
+                script_timeout_ms: 30_000,
+                ..SandboxOptions::default()
+            },
+        )
+        .await
+}
+
+fn ran_out_of_memory(result: &SandboxResult) -> bool {
+    result
+        .script_error
+        .as_deref()
+        .is_some_and(|error| error.starts_with("Script memory limit exceeded ("))
+}
+
+const FOUR_MIB: usize = 4 * 1024 * 1024;
+
+#[tokio::test]
+async fn copies_of_a_value_share_what_it_holds() {
+    // V8 holds a string once, however many variables and slots refer to it,
+    // and so does the interpreter: twenty copies of 4 MiB are 4 MiB, where
+    // each copy used to be a string of its own, 80 MiB past the 64 MiB limit
+    // (#14098).
+    let copies = run(&format!(
+        "const s = 'x'.repeat(4 * 1024 * 1024); const copies = [{}]; return copies.length;",
+        vec!["s"; 20].join(", ")
+    ))
+    .await;
+    assert_eq!(copies.script_error, None);
+    assert_eq!(copies.return_value, json!(20));
+    assert!(
+        copies.peak_memory_bytes < 2 * FOUR_MIB,
+        "{}",
+        copies.peak_memory_bytes
+    );
+
+    // A closure keeps the scope it was made in, and the copy bound there.
+    let closures = run("const s = 'x'.repeat(4 * 1024 * 1024); const keep = [];
+         for (let i = 0; i < 20; i++) { const copy = s; keep.push(() => copy.length); }
+         return keep.length;")
+    .await;
+    assert_eq!(closures.script_error, None);
+    assert_eq!(closures.return_value, json!(20));
+    assert!(
+        closures.peak_memory_bytes < 2 * FOUR_MIB,
+        "{}",
+        closures.peak_memory_bytes
+    );
+}
+
+#[tokio::test]
+async fn each_character_iterated_is_a_string_of_its_own() {
+    // Iterating a string makes a string of each character, each in a slot
+    // and a holder of its own: 4 Mi of them are past the limit. V8, which
+    // keeps one string for each such character, takes this loop.
+    let characters = run(
+        "const s = 'x'.repeat(4 * 1024 * 1024); let n = 0; for (const c of s) { n++; } return n;",
+    )
+    .await;
+    assert!(
+        ran_out_of_memory(&characters),
+        "{:?}",
+        characters.script_error
+    );
+}
+
+#[tokio::test]
+async fn memory_a_script_lets_go_of_is_free_again() {
+    // Each `+=` drops the shorter string it replaces. Counting every string
+    // ever made, the limit used to be reached at about 11,500 characters.
+    let built =
+        run("let s = ''; for (let i = 0; i < 20000; i++) { s += 'x'; } return s.length;").await;
+    assert_eq!(built.script_error, None);
+    assert_eq!(built.return_value, json!(20000));
+
+    // Fifty calls each copy 8 MiB into the callee's scope, one at a time.
+    let calls = run(
+        "const big = 'x'.repeat(8 * 1024 * 1024); function size(v) { return v.length; }
+         let total = 0; for (let i = 0; i < 50; i++) { total += size(big); } return total;",
+    )
+    .await;
+    assert_eq!(calls.script_error, None);
+    assert_eq!(calls.return_value, json!(50 * 8 * 1024 * 1024));
+
+    // A value that is no longer bound anywhere no longer counts.
+    let replaced = run(
+        "let big = ''; for (let i = 0; i < 40; i++) { big = 'x'.repeat(4 * 1024 * 1024) + i; }
+         return big.length;",
+    )
+    .await;
+    assert_eq!(replaced.script_error, None);
+    assert_eq!(replaced.return_value, json!(4 * 1024 * 1024 + 2));
+}
+
+#[tokio::test]
+async fn backtrack_regex_large_quantifier_does_not_overflow_stack() {
+    // Previously `/(?=a)a+/.test("a".repeat(50000))` pushed ~3 Rust stack frames per
+    // character in `Matcher::eval_repeat`, crashing the thread stack (`#16104`).
+    let ok = run("return /(?=a)a+/.test('a'.repeat(50000));").await;
+    assert_eq!(ok.script_error, None, "{ok:?}");
+    assert_eq!(ok.return_value, json!(true));
+
+    // Lazy single-char quantifier on large input also runs iteratively in O(1) stack.
+    let lazy = run("return /(?=a)a+?b/.test('a'.repeat(50000) + 'b');").await;
+    assert_eq!(lazy.script_error, None, "{lazy:?}");
+    assert_eq!(lazy.return_value, json!(true));
+
+    // Non-atomic quantified group hits the hard recursion depth guard cleanly
+    // instead of overflowing the native stack.
+    let deep_group = run("return /(?=a)(?:a)+/.test('a'.repeat(50000));").await;
+    assert!(
+        deep_group
+            .script_error
+            .as_deref()
+            .is_some_and(|e| e.contains("recursion limit exceeded")),
+        "expected recursion limit error, got {deep_group:?}"
+    );
+}
+
+#[tokio::test]
+async fn backtrack_regex_catastrophic_redos_aborts_fast_with_error() {
+    // Previously `BacktrackRegex::match_at` reset `matcher.steps = 0` on every start
+    // position `pos`, multiplying MAX_BACKTRACK_STEPS by input length and silently
+    // returning `false` (`#16104`).
+    let started = std::time::Instant::now();
+    let res = SandboxRunner::new()
+        .run_code(
+            "return /(?=a)(a+)+c/.test('a'.repeat(50000));",
+            SandboxOptions {
+                script_timeout_ms: 2_000,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    let elapsed = started.elapsed();
+    assert!(
+        res.script_error.as_deref().is_some_and(|e| {
+            e.contains("step limit exceeded")
+                || e.contains("recursion limit exceeded")
+                || e.contains("timed out")
+        }),
+        "expected catastrophic regex to fail loudly (not silent false): {res:?}"
+    );
+    assert!(
+        elapsed.as_millis() < 200,
+        "catastrophic regex took {:?} (expected <200ms): {res:?}",
+        elapsed
+    );
+
+    // Negative lookahead must propagate budget errors rather than treating budget
+    // exhaustion as a non-match (which would falsely invert `(?!...)` to true).
+    let neg_lookahead = SandboxRunner::new()
+        .run_code(
+            "return /(?!(a+)+c)/.test('a'.repeat(30) + '!');",
+            SandboxOptions {
+                script_timeout_ms: 2_000,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert!(
+        neg_lookahead.script_error.is_some(),
+        "negative lookahead must propagate step limit error instead of returning true: {neg_lookahead:?}"
+    );
+
+    // Quadratic backtracking and chained medium ReDoS chunks must also abort fast.
+    for expr in [
+        "return /(?=a)a.*c/.test('a'.repeat(50000));",
+        "return /(?=a)(a+)+c/.test(('a'.repeat(16) + '!').repeat(50));",
+    ] {
+        let started_q = std::time::Instant::now();
+        let quad = SandboxRunner::new()
+            .run_code(
+                expr,
+                SandboxOptions {
+                    script_timeout_ms: 2_000,
+                    ..SandboxOptions::default()
+                },
+            )
+            .await;
+        assert!(
+            quad.script_error
+                .as_deref()
+                .is_some_and(|e| e.contains("step limit exceeded") || e.contains("timed out")),
+            "expected step limit error for {expr}, got {quad:?}"
+        );
+        assert!(
+            started_q.elapsed().as_millis() < 500,
+            "pathological regex {expr} took {:?}",
+            started_q.elapsed()
+        );
+    }
+
+    // Respects tight wall-clock script timeout during backtracking too.
+    let timed = SandboxRunner::new()
+        .run_code(
+            "return /(?=a)(a+)+c/.test('a'.repeat(40));",
+            SandboxOptions {
+                script_timeout_ms: 50,
+                fuel_limit: u64::MAX,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert!(timed.script_error.is_some(), "{timed:?}");
+}
+
+#[tokio::test]
+async fn regexp_linear_scan_on_large_inputs_finds_trailing_matches() {
+    // 1. Bounded-quantifier SQL pattern (`{1,240}`) over 400k+ chars of unclosed brackets
+    //    must compile to linear-time matching and find trailing ALTER TABLE statements.
+    let ident = r#"(?:"[^"]{1,240}"|`[^`]{1,240}`|\[[^\]]{1,240}\]|[A-Za-z_][A-Za-z0-9_$]*)"#;
+    let qualified = format!(r"{ident}(?:\s*\.\s*{ident}){{0,2}}");
+    let alter_re = JsRegExp::compile(
+        &format!(r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?({qualified})\s+([^;]*)"),
+        "i",
+    );
+    assert!(alter_re.is_ok(), "{alter_re:?}");
+    if let Ok(re) = alter_re {
+        let large_sql = format!(
+            "{}\nALTER TABLE orders DROP COLUMN total;",
+            "ALTER TABLE [".repeat(31_000)
+        );
+        assert!(large_sql.len() > 400_000);
+        let matches = re.find_all(&large_sql);
+        assert_eq!(matches.len(), 1, "{matches:?}");
+        assert_eq!(
+            matches[0].groups.get(1).and_then(Option::as_deref),
+            Some("orders")
+        );
+        assert_eq!(
+            matches[0].groups.get(2).and_then(Option::as_deref),
+            Some("DROP COLUMN total")
+        );
+    }
+
+    // 2. Forced-backtrack lookahead pattern scanning linearly across 500k+ chars must NOT
+    //    exhaust MAX_BACKTRACK_STEPS and must find all trailing matches.
+    let lookahead_re =
+        JsRegExp::compile(r"(?=\b)ALTER\s+TABLE\s+(\w+)\s+DROP\s+COLUMN\s+(\w+)", "gi");
+    assert!(lookahead_re.is_ok(), "{lookahead_re:?}");
+    if let Ok(re) = lookahead_re {
+        let large_text = format!(
+            "{}\nALTER TABLE orders DROP COLUMN total;\nALTER TABLE invoices DROP COLUMN legacy;",
+            "SELECT 1; -- padding line\n".repeat(20_000)
+        );
+        assert!(large_text.len() > 500_000);
+        let matches = re.find_all(&large_text);
+        assert_eq!(matches.len(), 2, "{matches:?}");
+        assert_eq!(
+            matches[0].groups.get(1).and_then(Option::as_deref),
+            Some("orders")
+        );
+        assert_eq!(
+            matches[1].groups.get(1).and_then(Option::as_deref),
+            Some("invoices")
+        );
+    }
+
+    // 3. Single-char quantified backtrack pattern over 600k chars runs linearly without tripping
+    //    the backtracking step limit.
+    let ok = run("return /(?=a)a+/.test('a'.repeat(600000));").await;
+    assert_eq!(ok.script_error, None, "{ok:?}");
+    assert_eq!(ok.return_value, json!(true));
+}
+
+#[tokio::test]
+async fn array_flat_dag_and_cycles_fail_fast_within_memory_limit() {
+    // 52-element DAG that expands to 2^26 elements (~2.1 GiB) if unchecked (`#16104`).
+    let dag = SandboxRunner::new()
+        .run_code(
+            "let a = [1, 2]; for (let i = 0; i < 26; i++) { a = [a, a]; } return a.flat(26).length;",
+            SandboxOptions {
+                script_timeout_ms: 5_000,
+                memory_limit_bytes: 8 * 1024 * 1024,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&dag),
+        "expected DAG flat to hit memory limit before allocating: {dag:?}"
+    );
+    assert!(
+        dag.peak_memory_bytes <= 10 * 1024 * 1024,
+        "peak memory should stay bounded near limit, got {}",
+        dag.peak_memory_bytes
+    );
+
+    // Self-referential array with `flat(Infinity)` hits recursion guard cleanly.
+    let cycle = run("const a = []; a.push(a); return a.flat(Infinity);").await;
+    assert!(
+        cycle
+            .script_error
+            .as_deref()
+            .is_some_and(|e| e.contains("Maximum call stack size exceeded")),
+        "expected cyclic flat(Infinity) to throw call stack error: {cycle:?}"
+    );
+}
+
+#[tokio::test]
+async fn string_replace_all_and_concat_and_buffer_concat_check_before_allocate() {
+    let opts = || SandboxOptions {
+        script_timeout_ms: 5_000,
+        memory_limit_bytes: 8 * 1024 * 1024,
+        ..SandboxOptions::default()
+    };
+
+    // `$'` substitution expands each match by up to s.len() (~5 GiB total if unchecked).
+    let dollar_expand = SandboxRunner::new()
+        .run_code(
+            "return 'a'.repeat(100000).replaceAll('a', \"$'\").length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&dollar_expand),
+        "expected replaceAll($') to fail with memory limit: {dollar_expand:?}"
+    );
+
+    // Single `replace` with repeated `$'` also checks before allocating.
+    let single_dollar = SandboxRunner::new()
+        .run_code(
+            "return 'a'.repeat(100000).replace('a', \"$'\".repeat(1000)).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&single_dollar),
+        "expected replace($' * 1000) to fail with memory limit: {single_dollar:?}"
+    );
+
+    // Callback `replaceAll` checks room inside the loop.
+    let cb_replace = SandboxRunner::new()
+        .run_code(
+            "const big = 'x'.repeat(1024 * 1024); return 'a'.repeat(20).replaceAll('a', () => big).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&cb_replace),
+        "expected callback replaceAll to fail with memory limit: {cb_replace:?}"
+    );
+
+    // `String.prototype.concat` checks total length before allocating output string.
+    let str_concat = SandboxRunner::new()
+        .run_code(
+            "const big = 'x'.repeat(2 * 1024 * 1024); return big.concat(big, big, big, big).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&str_concat),
+        "expected String.concat to fail with memory limit: {str_concat:?}"
+    );
+
+    // `Array.prototype.concat` checks total slots before allocating output array.
+    let arr_concat = SandboxRunner::new()
+        .run_code(
+            "const big = new Array(50000).fill(1); return big.concat(big, big, big, big, big).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&arr_concat),
+        "expected Array.concat to fail with memory limit: {arr_concat:?}"
+    );
+
+    // `Array.prototype.flatMap` checks room inside the loop.
+    let flat_map = SandboxRunner::new()
+        .run_code(
+            "const big = new Array(50000).fill(1); return [1,2,3,4,5,6].flatMap(() => big).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&flat_map),
+        "expected Array.flatMap to fail with memory limit: {flat_map:?}"
+    );
+
+    // `TextEncoder.encode` (backed by `Buffer.from`) checks room before copying.
+    let encoded = SandboxRunner::new()
+        .run_code(
+            "const big = 'x'.repeat(5 * 1024 * 1024); return new TextEncoder().encode(big).byteLength;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&encoded),
+        "expected TextEncoder.encode / Buffer.from to fail with memory limit: {encoded:?}"
+    );
+}

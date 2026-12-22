@@ -16,6 +16,7 @@ import {
 } from "../../Components/ToolImport/ToolImportOffer";
 import PageComponentProps from "../PageComponentProps";
 import OneUptimeDate from "Common/Types/Date";
+import ScheduleOnCallHours from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
@@ -24,14 +25,12 @@ import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelAction
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
-import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import OnCallDutySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import OnCallDutyPolicyScheduleOwnerTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleOwnerTeam";
 import OnCallDutyPolicyScheduleOwnerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleOwnerUser";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners";
-import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
-import OnCallDutyPolicyScheduleLayerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
+import { canAddScheduleLayers } from "../../Components/OnCallPolicy/OnCallScheduleLayer/CanAddScheduleLayers";
 import {
   addScheduleFirstLayerMiscData,
   getOnCallScheduleCreateFormFields,
@@ -56,23 +55,6 @@ import useSharedNames, {
   SharedNamesOfList,
 } from "../../Components/SharedName/UseSharedNames";
 import { SharedNameKind } from "Common/Types/Database/SharedNames";
-
-/*
- * Whether the user may add layers and people to them, which "Who takes
- * turns?" does for them: the schedule's first layer is created as the user.
- */
-const canAddScheduleLayers: () => boolean = (): boolean => {
-  return (
-    PermissionGate.check(
-      new OnCallDutyPolicyScheduleLayer(),
-      ModelAction.Create,
-    ).isAllowed &&
-    PermissionGate.check(
-      new OnCallDutyPolicyScheduleLayerUser(),
-      ModelAction.Create,
-    ).isAllowed
-  );
-};
 
 const OnCallDutyPage: FunctionComponent<
   PageComponentProps
@@ -293,6 +275,8 @@ const OnCallDutyPage: FunctionComponent<
          */
         selectMoreFields={{
           rosterNextStartAt: true,
+          // Nobody on call because the schedule is in its off hours (#12654).
+          rosterOffHoursUntil: true,
           nextUserOnRoster: {
             _id: true,
             name: true,
@@ -321,6 +305,44 @@ const OnCallDutyPage: FunctionComponent<
             getElement: (item: OnCallDutySchedule): ReactElement => {
               if (item.currentUserOnRoster) {
                 return <UserElement user={item.currentUserOnRoster} />;
+              }
+
+              /*
+               * Off hours (#12654): a schedule that covers only its layers'
+               * active hours, outside them. Nobody is meant to be on call,
+               * so it is a plain fact, not a warning - with when the hours
+               * begin again.
+               */
+              const offHoursUntil: Date | null =
+                ScheduleOnCallHours.getRosterOffHoursUntil(
+                  item.rosterOffHoursUntil,
+                  OneUptimeDate.getCurrentDate(),
+                );
+
+              if (offHoursUntil) {
+                return (
+                  <div
+                    className="flex flex-col gap-0.5"
+                    data-testid="schedule-off-hours-now"
+                  >
+                    <Pill
+                      text="Off hours"
+                      tone={PillTone.Neutral}
+                      icon={IconProp.Moon}
+                      className="w-fit"
+                    />
+                    <span className="text-xs text-gray-500">
+                      {translator.translateTemplate(
+                        "On-call hours begin {{date}}",
+                        {
+                          date: OneUptimeDate.getDateAsLocalFormattedString(
+                            offHoursUntil,
+                          ),
+                        },
+                      )}
+                    </span>
+                  </div>
+                );
               }
 
               return (

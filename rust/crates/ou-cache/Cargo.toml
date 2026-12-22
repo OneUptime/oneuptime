@@ -1,0 +1,41 @@
+[package]
+name = "ou-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+# `subscriber-client`: a subscriber that subscribes its channels again after a reconnection.
+fred = { workspace = true, features = ["sentinel-auth", "subscriber-client"] }
+moka.workspace = true
+ou-config.workspace = true
+# The roots a TLS connection trusts without VALKEY_TLS_CA: this process's.
+ou-http-kit.workspace = true
+# The metrics of Valkey, its lookups and its locks (the Monitor OneUptime page's).
+ou-runtime.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# The child processes of the tests of what TLS trusts without VALKEY_TLS_CA.
+ou-http-kit = { workspace = true, features = ["testing"] }
+# Certificates for the TLS tests are made when they run: no key is committed.
+rcgen.workspace = true
+# The binaries hold both of rustls' crypto providers (ring comes with reqwest), so the
+# tests do too: a TLS connection must not depend on rustls choosing one by itself.
+rustls = { workspace = true, features = ["ring"] }
+# The Lua scripts' SHA1s are checked against their text.
+sha1.workspace = true
+tempfile.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true

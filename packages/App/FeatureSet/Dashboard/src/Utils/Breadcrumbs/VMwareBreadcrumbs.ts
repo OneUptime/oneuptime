@@ -94,7 +94,7 @@ export function getVMwareBreadcrumbs(path: string): Array<Link> | undefined {
       "VMware",
       "View vCenter",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.VMWARE_VCENTER_VIEW_AI_AGENT, [
       "Project",

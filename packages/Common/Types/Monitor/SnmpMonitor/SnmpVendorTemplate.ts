@@ -612,8 +612,9 @@ const MIKROTIK: SnmpVendorTemplate = {
     {
       // .10.0 is mtxrHlTemperature (board temp); processor temp is .11.0.
       oid: "1.3.6.1.4.1.14988.1.1.3.10.0",
-      name: "Temperature (C)",
-      description: "mtxrHlTemperature — system/board temperature.",
+      name: "Temperature (0.1 C)",
+      description:
+        "mtxrHlTemperature — system/board temperature in tenths of a degree Celsius (e.g. 380 = 38.0 C).",
     },
     {
       oid: "1.3.6.1.4.1.14988.1.1.3.8.0",

@@ -438,7 +438,10 @@ const MatrixRow: FunctionComponent<MatrixRowProps> = (
       SCOPE_SHORT_TITLES[PermissionScope.Labels];
 
     if (labelNames.length > 0) {
-      return `${labelsScopeTitle}: ${labelNames.join(", ")}`;
+      return translator.translateTemplate("{{label}}: {{value}}", {
+        label: labelsScopeTitle,
+        value: labelNames.join(", "),
+      });
     }
 
     return labelsScopeTitle;
@@ -761,7 +764,7 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
 
     ModelAPI.getList<Label>({
       modelType: Label,
-      query: { projectId: projectId },
+      query: { projectId: projectId, isArchived: false },
       select: { _id: true, name: true, color: true },
       limit: LIMIT_PER_PROJECT,
       skip: 0,
@@ -1103,6 +1106,7 @@ const ProductAccessMatrix: FunctionComponent<ProductAccessMatrixProps> = (
         <div className="max-w-sm">
           <Input
             placeholder="Filter products..."
+            isSearchOrFilter={true}
             value={searchQuery}
             onChange={(value: string): void => {
               setSearchQuery(value);

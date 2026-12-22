@@ -162,6 +162,9 @@ const FILLED: Record<SecurityPlaybookActionType, JSONObject> = {
     defenderConnectionId: ID_C,
     isolationType: "Selective",
   },
+  [SecurityPlaybookActionType.QuarantineNeuVectorWorkload]: {
+    neuVectorConnectionId: ID_C,
+  },
   [SecurityPlaybookActionType.DisableEntraIdUser]: {
     entraIdConnectionId: ID_A,
   },
@@ -180,6 +183,9 @@ const FILLED: Record<SecurityPlaybookActionType, JSONObject> = {
   },
   [SecurityPlaybookActionType.ReleaseDefenderDevice]: {
     defenderConnectionId: ID_C,
+  },
+  [SecurityPlaybookActionType.UnquarantineNeuVectorWorkload]: {
+    neuVectorConnectionId: ID_C,
   },
   [SecurityPlaybookActionType.EnableEntraIdUser]: {
     entraIdConnectionId: ID_A,

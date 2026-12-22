@@ -7,7 +7,7 @@ Notification logs list every message OneUptime sent for your project, one tab pe
 - [SMS](#sms): Sending, then Sent, then Delivered, as the carrier reports it.
 - [Calls](#calls): Calling, then how the call ended.
 - [WhatsApp and Telegram](#whatsapp-and-telegram): What each app reports after it takes a message.
-- [Email, push, webhooks and workspaces](#email-push-webhooks-and-workspaces): Success, or Error and why.
+- [Email, push, webhooks and workspaces](#email-push-webhooks-and-workspaces): Success, or Error and why, and whether an email bounced.
 - [When an SMS stays Sent](#when-an-sms-stays-sent): Carriers that never report back, and reports that never arrive.
 :::
 
@@ -23,7 +23,7 @@ Each status is a pill whose colour says where the message is:
 | Yellow | It reached the phone and nobody answered, such as **Missed call**, or it went with a warning. |
 | Red | It did not reach them, such as **Undelivered**, **Failed**, **Error** or **Low Balance**. |
 
-Point at a status, tap it, or move to it with the Tab key, and it says what it means and what comes next. **View Status Message**, in the row's menu, shows what the provider said, such as the message's ID or why it failed. Each tab's **Status** filter lists every status the tab can show, in the order a message moves through them.
+Point at a status, tap it, or move to it with the Tab key, and it says what it means and what comes next. **View Status Message**, in the row's menu, shows what the provider said, such as the message's ID or why it failed. Each tab's **Status** filter lists every status the tab can show, in the order a message moves through them. The SMS, call, WhatsApp, Telegram and webhook tabs can also show an **Attempts** column: how many tries it took to hand the message over. A try that never reached the provider, because its name did not resolve or it refused the connection, is made again a second or two later. A try that may have reached it is never made again, so no message is sent twice.
 
 **Who Was Told**, on an incident's or an alert's overview, a test page's result and your **On-Call Logs** show each message's status the same way, in the same colours: a call that is still ringing reads **Calling** there too, never **Sent**, an SMS its carrier delivered reads **Delivered**, and a WhatsApp message that was opened reads **Read**. Under a message that failed or was not answered, Who Was Told and a test page's result say why in your language: what its error code means and what to do, with the code linked to Twilio's page, or how the call ended.
 
@@ -99,7 +99,11 @@ Telegram reports nothing after it takes a message, so a Telegram message's **Sen
 
 ## Email, push, webhooks and workspaces
 
-These tabs say **Success** or **Error**. **Success** is the last status: the mail server accepted the email, the push service accepted the notification, the webhook's address answered that it took the request, or the workspace did what was asked. OneUptime does not track an email after the mail server accepts it, and a push notification changes to **Error** if the push service reports later that it was not delivered. **View Status Message** says why a message is **Error**, as **Reason** does on the **Workspace** tab.
+These tabs say **Success** or **Error**, and an email can say more, as below. **Success** means the mail server accepted the email, the push service accepted the notification, the webhook's address answered that it took the request, or the workspace did what was asked, and a push notification changes to **Error** if the push service reports later that it was not delivered.
+
+Where the server reads its mail service's bounces and spam complaints (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)), an email sent through the server's own settings moves on from **Success**: to **Delivered** once the recipient's mail server takes it, to **Bounced** if that server refused it for good, or to **Marked as Spam** if the recipient marked it so. Elsewhere, and for an email sent through your project's own mail server, **Success** is its last status.
+
+**View Status Message** says why a message is **Error** or **Bounced**, as **Reason** does on the **Workspace** tab.
 
 ## When an SMS stays Sent
 

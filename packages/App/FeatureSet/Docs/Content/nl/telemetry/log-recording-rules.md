@@ -31,7 +31,7 @@ flowchart TB
 
 - **Eén punt per minuut, per reeks.** Logboeken worden op hun tijdstempel in buckets van 1 minuut gegroepeerd. Elke bucket levert één punt op voor elke afzonderlijke combinatie van waarden van de groeperingsattributen.
 - **Berekend 30 seconden nadat de minuut voorbij is.** Door die korte wachttijd komen logboeken die iets te laat binnenkomen toch nog in hun minuut terecht. Een logboek dat later binnenkomt, wordt niet geteld.
-- **Geen gaten, geen dubbeltellingen.** Elke regel onthoudt de laatste minuut die hij schreef (in de regellijst getoond als **Computed Until**). Na een herstart van de worker of andere uitval haalt hij de gemiste minuten in, tot 60 minuten terug, en schrijft hij dezelfde minuut nooit twee keer.
+- **Geen gaten, geen dubbeltellingen.** Elke regel onthoudt de laatste minuut die hij schreef (in de regellijst getoond als **Berekend tot**). Na een herstart van de worker of andere uitval haalt hij de gemiste minuten in, tot 60 minuten terug, en schrijft hij dezelfde minuut nooit twee keer.
 - **Een telling zonder groepering heeft nooit gaten.** Een minuut zonder overeenkomende logboeken wordt geschreven als `0`. Elke andere regel schrijft niets voor een minuut zonder iets om te aggregeren, zodat grafieken en monitors geen gegevens zien in plaats van een verzonnen nul.
 - **Geschreven zoals elke andere afgeleide metriek.** De punten zijn Gauge-datapunten met de **Naam uitvoermetriek** van de regel, ze dragen de groeperingsattributen en `oneuptime.derived.log_rule_id` (de ID van de regel) en volgen dezelfde bewaartermijn als de punten van de opnameregels voor metrieken en traces: 15 dagen.
 
@@ -54,7 +54,7 @@ Beperk de regel onder **Which Logs** met telemetrieservices, ernstniveaus, tekst
 
 ### Het resultaat opsplitsen en opslaan
 
-Voeg eventueel attributen toe onder **Groeperen op** en een **Eenheid**. Controleer de regel onderaan de editor en sla op. Binnen een paar minuten toont de regellijst een tijd onder **Computed Until**.
+Voeg eventueel attributen toe onder **Groeperen op** en een **Eenheid**. Controleer de regel onderaan de editor en sla op. Binnen een paar minuten toont de regellijst een tijd onder **Berekend tot**.
 :::
 
 | Veld | Wat het doet |
@@ -160,7 +160,7 @@ Via de API, MCP of Terraform is de **definitie** van dezelfde regel:
 
 Herhaal dit met `jitter` (`sdwan.gateway.jitter.ms`, eenheid `ms`) en `packet_loss` (`sdwan.gateway.packet_loss.percent`, eenheid `%`) voor de andere twee SLA-metingen. Een regel **Count of logs**, gefilterd op `gw_status` = `down` en gegroepeerd op `gw_name`, telt de meldingen van uitgevallen gateways per gateway.
 
-Binnen een paar minuten toont de regellijst een tijd onder **Computed Until**, en `sdwan.gateway.latency.ms` verschijnt in de metriekverkenner: kies hem, groepeer op `gw_name` en u hebt één latentielijn per gateway.
+Binnen een paar minuten toont de regellijst een tijd onder **Berekend tot**, en `sdwan.gateway.latency.ms` verschijnt in de metriekverkenner: kies hem, groepeer op `gw_name` en u hebt één latentielijn per gateway.
 
 ### Waarschuwen wanneer de latentie van één gateway hoog blijft
 

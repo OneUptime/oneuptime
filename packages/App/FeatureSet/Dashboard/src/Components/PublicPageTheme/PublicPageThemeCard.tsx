@@ -68,6 +68,8 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   renderPreview: (theme: PublicPageTheme, isSelected: boolean) => ReactElement;
   // A note under the choices, from what was read, or nothing.
   getNote?: ((item: TBaseModel) => ReactElement | null) | undefined;
+  // Called after a theme change saves cleanly (e.g. to refresh a live preview).
+  onThemeSaved?: ((theme: PublicPageTheme) => void) | undefined;
   // The card's data-testid; its parts' are built from it (PublicPageThemeCopy).
   testId: string;
 }
@@ -89,6 +91,7 @@ interface ThemeSettingProps<TBaseModel extends BaseModel> {
   choices: ReadonlyArray<PublicPageThemeChoice>;
   renderPreview: (theme: PublicPageTheme, isSelected: boolean) => ReactElement;
   getNote?: ((item: TBaseModel) => ReactElement | null) | undefined;
+  onThemeSaved?: ((theme: PublicPageTheme) => void) | undefined;
   testId: string;
   loaded: Loaded<TBaseModel>;
 }
@@ -110,6 +113,7 @@ const ThemeSetting: <TBaseModel extends BaseModel>(
           id: props.modelId,
           data: { [PUBLIC_PAGE_THEME_COLUMN]: theme },
         });
+        props.onThemeSaved?.(theme);
       },
     });
 
@@ -245,6 +249,7 @@ const PublicPageThemeCard: <TBaseModel extends BaseModel>(
         choices={props.choices}
         renderPreview={props.renderPreview}
         getNote={props.getNote}
+        onThemeSaved={props.onThemeSaved}
         testId={props.testId}
         loaded={loaded}
       />

@@ -1,0 +1,70 @@
+[package]
+name = "ou-admin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The app-level routes the ingress and the Admin Dashboard ask OneUptime (#14023): the ingress's TLS certificates, whether a name is a custom domain, and OneUptime Health for outside monitors"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+# Gzip compression for GET/POST /api/admin/health/support-bundle.
+flate2.workspace = true
+futures.workspace = true
+hex.workspace = true
+# The keyed fingerprints of the settings every process must share (process_registry.rs).
+http.workspace = true
+# The address check: HTTP/1.1 and HTTP/2 requests on connections of its own (address_check.rs).
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+ou-base-api.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
+# The certificate people get at HOST, read with Node's words for a refusal.
+ou-http-kit.workspace = true
+ou-jobs.workspace = true
+# What a finding quotes of a job's error, or a statement's text, without its secrets.
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-ops.workspace = true
+ou-runtime.workspace = true
+ou-security.workspace = true
+ou-setup.workspace = true
+ou-tz.workspace = true
+ou-wire.workspace = true
+parking_lot.workspace = true
+# A proxy's user name and password, as its URL holds them (network_check.rs).
+percent-encoding.workspace = true
+regex-automata.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+# Opens HOST as a browser does, to read the certificate it serves.
+tokio-rustls.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+log.workspace = true
+# A clock a test moves itself: the kept answer's deadlines (stored_answer.rs).
+tokio = { workspace = true, features = ["test-util"] }
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+rcgen.workspace = true
+tower.workspace = true

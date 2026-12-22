@@ -47,6 +47,8 @@ export enum GuidedSetupKey {
   OnCall = "on_call",
   StatusPage = "status_page",
   Telemetry = "telemetry",
+  Infrastructure = "infrastructure",
+  MemberOnboarding = "member_onboarding",
 }
 
 export const GUIDED_SETUP_KEYS: ReadonlyArray<GuidedSetupKey> = [
@@ -54,6 +56,8 @@ export const GUIDED_SETUP_KEYS: ReadonlyArray<GuidedSetupKey> = [
   GuidedSetupKey.OnCall,
   GuidedSetupKey.StatusPage,
   GuidedSetupKey.Telemetry,
+  GuidedSetupKey.Infrastructure,
+  GuidedSetupKey.MemberOnboarding,
 ];
 
 export const isGuidedSetupKey: (value: unknown) => value is GuidedSetupKey = (

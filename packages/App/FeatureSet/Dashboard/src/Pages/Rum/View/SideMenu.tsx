@@ -87,7 +87,7 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Terminal}
+          icon={IconProp.Logs}
         />
         <SideMenuItem
           link={{
@@ -97,7 +97,7 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
         <SideMenuItem
           link={{
@@ -111,7 +111,12 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
         />
       </SideMenuSection>
 
-      <SideMenuSection title="Product Analytics">
+      {/*
+       * Product Analytics and Session Replay start folded on the application
+       * overview so the menu stays calm (Basic + Observability open), and each
+       * opens automatically whenever you visit any of its own pages.
+       */}
+      <SideMenuSection title="Product Analytics" defaultCollapsed={true}>
         <SideMenuItem
           link={{
             title: "Users",
@@ -197,7 +202,7 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
         />
       </SideMenuSection>
 
-      <SideMenuSection title="Session Replay">
+      <SideMenuSection title="Session Replay" defaultCollapsed={true}>
         <SideMenuItem
           link={{
             title: "Session Replay",

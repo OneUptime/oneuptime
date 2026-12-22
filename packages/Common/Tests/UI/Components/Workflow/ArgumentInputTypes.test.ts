@@ -529,8 +529,14 @@ describe("Rules that hold for every workflow argument", () => {
       /*
        * A switch that says what happens to prose - Note Instead Of
        * Resolving adds the Note rather than resolve - holds none.
+       * Transform Data's "Find Text or Pattern" is a search substring or
+       * regex token paired with single-line "Replace With", not prose.
        */
-      if (item.argument.type === ComponentInputType.Boolean) {
+      if (
+        item.argument.type === ComponentInputType.Boolean ||
+        (item.component.id === ComponentID.TransformData &&
+          item.argument.id === "search")
+      ) {
         continue;
       }
 

@@ -11,11 +11,28 @@ import { translationKey } from "Common/Types/Translator";
  */
 export const PROBE_UPDATE_COPY: {
   olderThanServer: string;
+  howToUpdate: string;
+  newerThanServer: string;
   updateAvailable: string;
 } = {
   // On the probe's page, under its version.
   olderThanServer: translationKey(
     "Older than OneUptime {{version}}, which it reports to. Update the probe to get the latest checks and fixes.",
+  ),
+  /*
+   * Under that: the image of that release, and the install script's own
+   * way (#12960), which pulling its Compose file again never took.
+   */
+  howToUpdate: translationKey(
+    "To update it, start it again from {{image}} with the same ID and key. If install.sh installed it, run update.sh in the folder install.sh made.",
+  ),
+  /*
+   * On the probe's page, under its version, for a probe on a later release
+   * than this OneUptime (#12960): started from the newest image, reporting
+   * to a self-hosted OneUptime that has not upgraded to it yet.
+   */
+  newerThanServer: translationKey(
+    "This probe runs {{probeVersion}}, newer than this OneUptime ({{serverVersion}}). Update OneUptime, or start the probe again from {{image}}.",
   ),
   // In Custom Probes, under a probe's version: a link to how to update it.
   updateAvailable: translationKey("Update available: {{version}}"),

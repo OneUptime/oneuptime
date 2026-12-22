@@ -9,7 +9,7 @@ and `Pages/Settings/ExternalMcpServerView.tsx`), the create and edit form
 connection dialog, the status pill, the Tools card and the switch that turns a
 server off are the production ones. It bundles them with esbuild, replaces
 only the `ModelAPI` / `API` data boundary and the synthetic user's
-permissions, and serves them on `127.0.0.1:4397`
+permissions, and serves them on `127.0.0.1:4396`
 (`EXTERNAL_MCP_SERVERS_FIXTURE_PORT`). No Docker, no database, no sign-in.
 
 ```sh
@@ -50,8 +50,9 @@ The suite drives the pages the way a person does:
   read-only through a dialog that says what marking means before anything
   is sent, and only the server and the tool are sent; a marked tool says
   who marked it, a mark the server's change outdated says so and offers
-  Mark Again, Remove Mark takes a mark away, a tool that can never be
-  marked says why, nothing marks several at once, and a Viewer sees the
+  Mark Again, Remove Mark takes a mark away, a cautioned tool (such as
+  `invoke_agent`) warns and requires explicit confirmation before marking,
+  nothing marks several at once, and a Viewer sees the
   marks with no button - also at phone width and in dark mode.
 
 `Fixture/Fixture.js` records every create (`creates`), read-only mark

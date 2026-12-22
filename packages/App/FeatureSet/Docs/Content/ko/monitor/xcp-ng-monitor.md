@@ -120,7 +120,7 @@ Xen Orchestra는 호스트나 VM을 `uuid` 레이블로, 스토리지 리포지�
 
 **심각도** 는 선택 목록에 표시되는 레이블입니다. 템플릿이 만드는 인시던트와 경고는 프로젝트에서 가장 심각한 인시던트 및 경고 심각도로 시작하니, 기준에서 바꾸세요.
 
-- **Pool Disconnected** 템플릿은 `xcp_pool_connected`가 10분 동안 들어오지 않으면 작동합니다. Xen Orchestra는 풀에 연결된 동안 수집할 때마다 이를 보내고, 풀의 마스터를 잃으면 0을 보내는 대신 보내기를 멈춥니다. Xen Orchestra, 그 플러그인, XCP-ng 에이전트가 멈추거나 에이전트가 OneUptime으로 가는 경로를 잃어도 멈춥니다. 계열이 돌아오면 해결됩니다. 데이터가 멈추면 다른 템플릿은 비교할 것이 없어 마지막 상태를 유지하므로, 이를 알려 주는 것은 이 템플릿입니다.
+- **Pool Disconnected** 템플릿은 `xcp_pool_connected`가 10분 동안 들어오지 않으면 작동합니다. Xen Orchestra는 풀에 연결된 동안 수집할 때마다 이를 보내고, 풀의 마스터를 잃으면 0을 보내는 대신 보내기를 멈춥니다. Xen Orchestra나 그 플러그인이 멈추거나, 프로브의 연결 읽기가 실패하거나(**XCP-ng → 연결**에서 해당 연결 페이지를 확인하면 시크릿 거부, 인증서 변경, 주소 연결 불가, 프로브 오프라인 또는 오래된 버전 여부를 알려 줍니다), XCP-ng 에이전트가 멈추거나 OneUptime으로 가는 경로를 잃어도 멈춥니다. 계열이 돌아오면 해결됩니다. 데이터가 멈추면 다른 템플릿은 비교할 것이 없어 마지막 상태를 유지하므로, 이를 알려 주는 것은 이 템플릿입니다.
 - **Host Offline** 템플릿은 `xcp_ng.host.running`을 읽습니다. 이 계열은 OneUptime이 `xcp_host_status`에서 만들어 내며, Xen Orchestra가 호스트를 Halted로 보고하는 동안, 또는 풀 마스터가 호스트와 연락이 끊겨 상태가 Unknown인 동안 0입니다. HA가 다른 곳에서 다시 시작하지 않는 한 그 호스트에서 실행되던 VM도 다운된 상태입니다.
 - **HA Cannot Tolerate a Host Failure**는 `xcp_ng.pool.ha.can_tolerate_host_failure`를 읽습니다. XAPI에서 직접 읽으면 HA 자체의 계획으로, 오버커밋되었거나 견디도록 설정된 것보다 적은 호스트 장애만 감당하는 상태입니다. 계획을 보고하지 않는 REST API를 가진 Xen Orchestra를 통해 읽으면, VM을 다시 시작할 수 있는 켜져 있고 활성화된 호스트가 두 대 미만인 상태이므로 호스트 두 대짜리 HA 풀에서 한 대를 비활성화하기만 해도 해당됩니다. HA가 꺼져 있는 동안에는 발생하지 않습니다.
 - **VM Stopped** 템플릿은 `xcp_ng.vm.stopped_after_running`을 읽습니다. 지난 24시간 동안 실행된 VM이 Halted 또는 Paused인 동안 1입니다. 하루 넘게 꺼져 있는 VM은 의도적으로 끈 것으로 보아 경고를 멈추고, 일시 중단된 VM은 경고하지 않으며, 컨트롤 도메인과 VM 템플릿은 제외됩니다.
@@ -334,7 +334,7 @@ monitor_steps = [{
 :::
 
 :::details Pool Disconnected가 Xen Orchestra 하나의 모든 풀에서 동시에 작동함
-에이전트, Xen Orchestra, 그 OpenMetrics 플러그인 중 하나가 멈췄거나 에이전트가 OneUptime으로 가는 경로를 잃었습니다. 그 Xen Orchestra의 모든 풀이 함께 조용해졌습니다. [XCP-ng 에이전트 가이드](/docs/telemetry/xcp-ng#문제-해결)에서 설명하듯 에이전트의 `troubleshoot.sh`가 실패하는 단계를 알려 줍니다.
+Xen Orchestra나 그 OpenMetrics 플러그인이 멈췄거나, 프로브의 연결 읽기가 실패하고 있거나, XCP-ng 에이전트가 멈췄거나 OneUptime으로 가는 경로를 잃었습니다. 그 Xen Orchestra의 모든 풀이 함께 조용해졌습니다. 프로브가 읽는 풀이라면 **XCP-ng → 연결**에서 해당 연결 페이지를 여세요. [에이전트 없는 XCP-ng](/docs/telemetry/xcp-ng-agentless#문제-해결)에서 설명하듯 읽기가 왜 실패했는지(시크릿 거부, 인증서 변경, 주소 연결 불가, 프로브 오프라인 또는 오래된 버전) 알려 줍니다. 에이전트의 경우 [XCP-ng 에이전트 가이드](/docs/telemetry/xcp-ng#문제-해결)에서 설명하듯 에이전트의 `troubleshoot.sh`가 실패하는 단계를 알려 줍니다.
 :::
 
 ## 다음 단계

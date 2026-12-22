@@ -1,0 +1,11 @@
+//! Consolidated integration tests for `ou-db-ch` (#15509).
+
+mod client_live;
+mod grouped_metrics_live;
+mod query_generator;
+mod rollup_and_client;
+mod schema_live;
+mod settings_from_env;
+mod statement_and_settings;
+mod statements_live;
+mod telemetry_writer;

@@ -19,12 +19,14 @@ const FEATURE_SETS: string = path.resolve(
  * WHAT EVERY DASHBOARD PAGE LOADS FOR THE ASK AI PANEL (issue #9335).
  *
  * The Dashboard mounts the Ask AI panel at its root (App.tsx), so what the
- * panel imports statically is in the first load of every page. It drew an
- * answer's charts through a static import of ChartWidget, which brought
- * recharts and Common's chart library: some 183 KiB gzipped of every page's
- * first load, though most pages are read without a chat that draws a chart.
- * The chart is a file of its own now (LazyChartWidget), asked for as the
- * panel opens.
+ * panel imports statically was in the first load of every page; since
+ * #12412 it is in the panel's own file, which every page fetches once it
+ * has settled (LazyAskAiPanel, DashboardShellFirstLoadBuild.test.ts). It
+ * drew an answer's charts through a static import of ChartWidget, which
+ * brought recharts and Common's chart library: some 183 KiB gzipped of
+ * every page's first load, though most pages are read without a chat that
+ * draws a chart. The chart is a file of its own now (LazyChartWidget),
+ * asked for as the panel opens.
  *
  * Built as the Dashboard builds (the shared esbuild config, for
  * production), with the panel as the entry (Helpers/FirstLoadBuild). Its

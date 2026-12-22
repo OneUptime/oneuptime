@@ -23,6 +23,7 @@ import {
   isGiveFeedbackCategory,
   isGiveFeedbackEmailed,
   isProductFeedbackKind,
+  isProductFeedbackNeedsAttention,
   readAskedQuestions,
   readFeedbackQuestionKey,
   readGiveFeedbackReceipt,
@@ -743,5 +744,82 @@ describe("what an answer was about, in words", () => {
         topic: "help",
       }),
     ).toBe("help");
+  });
+});
+
+describe("isProductFeedbackNeedsAttention", () => {
+  test("flags hard setup scores, negative ratings, and broken/confusing Give feedback", () => {
+    expect(
+      isProductFeedbackNeedsAttention({
+        kind: ProductFeedbackKind.SetupFlow,
+        topic: "website_down",
+        score: 1,
+        isPositive: null,
+      }),
+    ).toBe(true);
+    expect(
+      isProductFeedbackNeedsAttention({
+        kind: ProductFeedbackKind.SetupFlow,
+        topic: "website_down",
+        score: 2,
+        isPositive: null,
+      }),
+    ).toBe(true);
+    expect(
+      isProductFeedbackNeedsAttention({
+        kind: ProductFeedbackKind.SetupFlow,
+        topic: "website_down",
+        score: 3,
+        isPositive: null,
+      }),
+    ).toBe(false);
+    expect(
+      isProductFeedbackNeedsAttention({
+        kind: ProductFeedbackKind.Explanation,
+        topic: "how_oneuptime_works",
+        score: null,
+        isPositive: false,
+      }),
+    ).toBe(true);
+    expect(
+      isProductFeedbackNeedsAttention({
+        kind: ProductFeedbackKind.Explanation,
+        topic: "how_oneuptime_works",
+        score: null,
+        isPositive: true,
+      }),
+    ).toBe(false);
+    expect(
+      isProductFeedbackNeedsAttention({
+        kind: ProductFeedbackKind.DocsPage,
+        topic: "monitor/website-monitor",
+        score: null,
+        isPositive: false,
+      }),
+    ).toBe(true);
+    expect(
+      isProductFeedbackNeedsAttention({
+        kind: ProductFeedbackKind.General,
+        topic: GiveFeedbackCategory.Broken,
+        score: null,
+        isPositive: null,
+      }),
+    ).toBe(true);
+    expect(
+      isProductFeedbackNeedsAttention({
+        kind: ProductFeedbackKind.General,
+        topic: GiveFeedbackCategory.Confusing,
+        score: null,
+        isPositive: null,
+      }),
+    ).toBe(true);
+    expect(
+      isProductFeedbackNeedsAttention({
+        kind: ProductFeedbackKind.General,
+        topic: GiveFeedbackCategory.Idea,
+        score: null,
+        isPositive: null,
+      }),
+    ).toBe(false);
   });
 });

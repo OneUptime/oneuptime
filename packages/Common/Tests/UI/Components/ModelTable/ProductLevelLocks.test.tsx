@@ -97,7 +97,8 @@ import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/Datab
 import CloudConnection from "../../../../Models/DatabaseModels/CloudConnection";
 import KubernetesCluster from "../../../../Models/DatabaseModels/KubernetesCluster";
 import NetworkDevice from "../../../../Models/DatabaseModels/NetworkDevice";
-import Permission, { PermissionHelper } from "../../../../Types/Permission";
+import Permission from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import ListResult from "../../../../Types/BaseDatabase/ListResult";
 import { JSONObject } from "../../../../Types/JSON";
 

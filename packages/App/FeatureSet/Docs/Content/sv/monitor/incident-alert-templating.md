@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **Titeln är ren text.** Var den än visas läses den exakt som mallen återgav den.
+- **Titeln är ren text.** Var den än visas läses den exakt som mallen återgav den. En titel på över 500 tecken kapas till 500 och slutar med `...`.
 - **Beskrivningen och åtgärdsanteckningarna är Markdown.** Den Markdown du skriver återges, och varje värde som det övervakade systemet skickade sätts in som text, så ingenting i det kan lägga till en länk, en bild eller ett omnämnande. Se [Värden i beskrivningar och åtgärdsanteckningar](#värden-i-beskrivningar-och-åtgärdsanteckningar).
 - **En grupperad monitor fyller i varje incident för sin egen serie.** En monitor som öppnar en incident per värd, podd eller enhet fyller i varje mall med den seriens värden, och lägger till seriens namn i titeln när din mall inte redan nämner det.
 
@@ -465,9 +465,29 @@ Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenSta
 
 Grupperade har de också värdet för varje attribut i **Gruppera efter**, och `seriesLabels`: se [Värden från en grupperad monitor](#värden-från-en-grupperad-monitor). Mallarna för IoT-enhet-monitorn grupperar efter enhet, så en monitor som skapats från en av dem har också `{{device.id}}`.
 
+### Undantagsmonitorer
+
+En incident eller ett larm från en [undantagsmonitor](/docs/monitor/exceptions-monitor) kan nämna de undantag det gäller. `exceptions` listar högst 5 av dem, de med flest förekomster i monitorns fönster först. När kriteriet som öppnade incidenten eller larmet kontrollerar nya undantag eller undantag med regression är det de som listas; annars de undantag som monitorn räknade. Läs ett efter dess position, som i `{{exceptions[0].message}}`, eller vart och ett med `{{#each exceptions}}`.
+
+| Variabel | Vad den innehåller | Typ |
+| --- | --- | --- |
+| `exceptionCount` | Hur många undantag monitorn räknade i sitt fönster. | `number` |
+| `exceptions` | De undantag incidenten eller larmet gäller, högst 5, de med flest förekomster först. | `Array<Object>` |
+| `exceptions[].type` | Undantagets typ, som `TypeError`. | `string` |
+| `exceptions[].message` | Undantagets meddelande, upp till 1 000 tecken. | `string` |
+| `exceptions[].stackTrace` | Undantagets stack trace, upp till 2 000 tecken: dess första och sista rader när den är längre. | `string` |
+| `exceptions[].serviceName` | Tjänsten som rapporterade undantaget. | `string` |
+| `exceptions[].environment` | Miljön för dess senaste förekomst i fönstret, som `production`, när en rapporterades. | `string` |
+| `exceptions[].occurrenceCount` | Hur många gånger undantaget inträffade i fönstret. | `number` |
+| `exceptions[].url` | Länken till undantagets sida i OneUptime. | `string` |
+
+I en titel kapas var och en till en rad på högst 150 tecken, utom `url`. Beskrivningar och åtgärdsanteckningar får hela värdet: lägg en stack trace där i ett kodblock, med en rad med tre backticks ovanför `{{exceptions[0].stackTrace}}` och en under den, så att dess rader förblir som de är.
+
+Undantagen läses när incidenten eller larmet skapas, och bara när dess titel, beskrivning eller åtgärdsanteckningar använder `exceptions`. Meddelanden och stack traces är som de lagrats, efter dina [scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules). När det inte finns något undantag att lista skriver en loop över `exceptions` ingenting, och en platshållare som `{{exceptions[0].message}}` blir kvar som den skrevs.
+
 ### Andra monitortyper
 
-Logs-, Traces-, Exceptions-, Säkerhetshändelser-, AI / LLM- och SQL-fråga-monitorer har inga egna variabler. Använd [variablerna som alla monitorer har](#variabler-som-alla-monitorer-har), och på en grupperad Logs-monitor [gruppvärdena](#värden-från-en-grupperad-monitor).
+Logs-, Traces-, Säkerhetshändelser-, AI / LLM- och SQL-fråga-monitorer har inga egna variabler. Använd [variablerna som alla monitorer har](#variabler-som-alla-monitorer-har), och på en grupperad Logs-monitor [gruppvärdena](#värden-från-en-grupperad-monitor).
 
 ## Exempel
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### Undantag i en tjänst
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 

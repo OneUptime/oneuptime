@@ -6,8 +6,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
@@ -19,7 +17,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import SsoProviderType from "../../Types/SSO/SsoProviderType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who, other than the member who connected a client, may see it and revoke
@@ -113,9 +110,6 @@ const ADMIN_DELETE_PERMISSIONS: Array<Permission> = [
   delete: true,
   ignoreColumns: ["lastUsedAt", "expiresAt", "activatedAt"],
 })
-@Entity({
-  name: "McpOAuthGrant",
-})
 @TableMetadata({
   tableName: "McpOAuthGrant",
   singularName: "MCP Client Authorization",
@@ -138,18 +132,6 @@ export default class McpOAuthGrant extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -157,7 +139,6 @@ export default class McpOAuthGrant extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -165,11 +146,6 @@ export default class McpOAuthGrant extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -185,18 +161,6 @@ export default class McpOAuthGrant extends BaseModel {
     title: "User",
     description: "The member the client acts for",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -204,7 +168,6 @@ export default class McpOAuthGrant extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -212,11 +175,6 @@ export default class McpOAuthGrant extends BaseModel {
     title: "User ID",
     description: "ID of the member the client acts for",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -239,11 +197,6 @@ export default class McpOAuthGrant extends BaseModel {
       "The name the MCP client gave itself when this member connected it",
     example: "Claude Code",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   /*
@@ -257,7 +210,6 @@ export default class McpOAuthGrant extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.LongText,
     required: true,
@@ -265,11 +217,6 @@ export default class McpOAuthGrant extends BaseModel {
     description:
       "The OAuth client id: a registered client's id, or the URL of its Client ID Metadata Document",
     example: "https://claude.ai/oauth/claude-code-client-metadata",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public clientId?: string = undefined;
 
@@ -289,11 +236,6 @@ export default class McpOAuthGrant extends BaseModel {
     description:
       "What the client may do: mcp:read for read-only, mcp:read mcp:write to also make changes",
     example: "mcp:read mcp:write",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public scope?: string = undefined;
 
@@ -315,11 +257,6 @@ export default class McpOAuthGrant extends BaseModel {
     description: "The MCP server URL this authorization was issued for",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public resource?: string = undefined;
 
   /*
@@ -338,10 +275,6 @@ export default class McpOAuthGrant extends BaseModel {
     title: "Connected At",
     description: "When the client finished connecting",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public activatedAt?: Date = undefined;
 
   /*
@@ -356,7 +289,6 @@ export default class McpOAuthGrant extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: true,
@@ -364,10 +296,6 @@ export default class McpOAuthGrant extends BaseModel {
     title: "Expires At",
     description:
       "When this authorization lapses if the client does not use it again",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public expiresAt?: Date = undefined;
 
@@ -383,10 +311,6 @@ export default class McpOAuthGrant extends BaseModel {
     computed: true,
     title: "Last Used At",
     description: "When the client last made a request",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastUsedAt?: Date = undefined;
 
@@ -417,11 +341,6 @@ export default class McpOAuthGrant extends BaseModel {
       "The kind of single sign-on the member had completed when approving",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public ssoProviderType?: SsoProviderType = undefined;
 
   @ColumnAccessControl({
@@ -439,11 +358,6 @@ export default class McpOAuthGrant extends BaseModel {
       "The single sign-on provider the member had signed in through when approving",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public ssoProviderId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -459,10 +373,6 @@ export default class McpOAuthGrant extends BaseModel {
     title: "SSO Expires At",
     description: "Until when that single sign-on is good",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public ssoExpiresAt?: Date = undefined;
 }

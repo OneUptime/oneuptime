@@ -147,7 +147,7 @@ Hoe een ban ontstaat, en hoe hij eindigt:
 
 - Elke blokkering is één ban-beslissing, gemaakt zoals `cscli decisions add` er een maakt, onder het scenario `oneuptime/blocklist`. CrowdSec bewaart haar als een handmatige beslissing, dus wordt ze nooit gedeeld met de Central API van CrowdSec, tenzij je handmatige beslissingen deelt. OneUptime leest en verwijdert alleen zijn eigen bans, nooit een die een persoon of CrowdSec heeft gemaakt.
 - Een blokkering met een einde is een ban tot precies dat einde, en CrowdSec heft hem dan zelf op, of OneUptime het nu kan bereiken of niet. Een blokkering tot ze wordt opgeheven, is een ban van 7 dagen, die wordt verlengd zodra er 3 dagen of minder over zijn, zodat een ban die OneUptime niet meer bijhoudt binnen een week afloopt.
-- **Opheffen** verwijdert de ban bij de volgende ronde, binnen een minuut. Een ban die in CrowdSec is verwijderd, met `cscli decisions delete` of een flush, wordt bij de volgende ronde opnieuw gemaakt zolang de blokkering duurt.
+- **Opheffen** verwijdert de ban binnen een minuut. Een ban die in CrowdSec is verwijderd, met `cscli decisions delete` of een flush, wordt binnen een paar minuten opnieuw gemaakt zolang de blokkering duurt.
 - Een adres of bereik op een van de allowlists van CrowdSec wordt nooit gebannen: de blokkering toont het daar als niet toegepast, met de naam van de allowlist, en een al gemaakte ban wordt verwijderd zodra een allowlist het adres bevat.
 - De eigen adressen van je project, zoals je **Vertrouwde proxy's**, load balancers en edge-netwerken, worden nergens geblokkeerd, ook niet in CrowdSec. Bant CrowdSec er zelf een, dan meldt OneUptime dat (zie [Als CrowdSec een van je eigen adressen bant](#als-crowdsec-een-van-je-eigen-adressen-bant)).
 - Een domein, een URL of een bestand wordt niet naar CrowdSec gestuurd.
@@ -200,13 +200,13 @@ Als een waarschuwing die CrowdSec stuurt een beslissing over een van die adresse
 
 - de beveiligingsgebeurtenis van de waarschuwing begint ermee, zoals in `CrowdSec banned your own address 203.0.113.10.`, en zegt wat het adres is; de attributen `oneuptime.crowdsec.own_address` ervan noemen het;
 - er wordt een eigen zaak geopend, High, wat **Zaken openen vanaf** van de verbinding ook zegt, en een latere ban van het adres komt erbij zolang ze open is. Een verbinding die niet is ingeschakeld, opent er geen;
-- je beveiligingsbeheerders, of je projecteigenaren als die er niet zijn, krijgen een e-mail met een link naar de zaak.
+- je Beveiligingsbeheerders, of je Projecteigenaren als die er niet zijn, krijgen een e-mail met een link naar de zaak.
 
 Een privéadres telt alleen waar een van je records het noemt, zoals een bereik van vertrouwde proxy's: de eigen `crowdsecurity/whitelists` van CrowdSec houdt privébereiken standaard buiten. Wat een adres beschermt, wordt alleen genoemd waar iedereen die de zaak leest het mag zien, dus de naam van een host of een cloudresource wordt weggelaten.
 
 Het **Responsplan** van de zaak bevat de oplossing:
 
-1. **Ban van CrowdSec opheffen** beëindigt via de verbinding elke beslissing die voor het adres van kracht is, wie die ook heeft genomen: één klik zolang **Adressen blokkeren met CrowdSec** aanstaat, voor projecteigenaren, projectbeheerders en beveiligingsbeheerders. Anders geeft de stap de opdracht die je op de CrowdSec-host uitvoert:
+1. **Ban van CrowdSec opheffen** beëindigt via de verbinding elke beslissing die voor het adres van kracht is, wie die ook heeft genomen: één klik zolang **Adressen blokkeren met CrowdSec** aanstaat, voor Projecteigenaren, Projectbeheerders en Beveiligingsbeheerders. Anders geeft de stap de opdracht die je op de CrowdSec-host uitvoert:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

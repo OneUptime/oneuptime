@@ -1,9 +1,16 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import { ON_CALL_SETUP } from "./OnCall/OnCallSetup";
-import { STATUS_PAGE_SETUP } from "./StatusPage/StatusPageSetup";
-import { TELEMETRY_SETUP } from "./Telemetry/TelemetrySetup";
-import { WEBSITE_DOWN_SETUP } from "./WebsiteDown/WebsiteDownSetup";
+/*
+ * The setups' ids, not the setups: Ask AI's panel reads these links, and a
+ * setup's module brings its rules and words, and the service setup's every
+ * kind of monitor's alert templates, with it (#12412).
+ */
+import {
+  ON_CALL_SETUP,
+  STATUS_PAGE_SETUP,
+  TELEMETRY_SETUP,
+  WEBSITE_DOWN_SETUP,
+} from "./GuidedSetupIds";
 import Route from "Common/Types/API/Route";
 import {
   AIChatToolAction,

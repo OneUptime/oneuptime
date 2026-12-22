@@ -46,6 +46,7 @@ export const CALL_AND_SMS_GATEWAY_URL_TITLE: string = "Gateway URL";
 export interface CallAndSmsGateway {
   url: string;
   secret: string;
+  enableStatusCallback?: boolean | undefined;
 }
 
 export default class CallAndSmsProviders {

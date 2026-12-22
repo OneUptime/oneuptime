@@ -260,7 +260,7 @@ Quand un dossier déclare un incident, l'investigation IA de l'incident lit auss
 
 ## Coûts et limites
 
-Une qualification est un travail de OneUptime AI, comme l'investigation d'un incident. Sur OneUptime Cloud, elle est payée avec les crédits IA du projet, et elle compte dans les limites quotidiennes d'IA propres au projet (**Limites quotidiennes**, sous **Paramètres du projet → IA → Fonctionnalités IA**). Les limites quotidiennes des incidents et des alertes ne s'appliquent pas. Un dossier n'a qu'une qualification à la fois, et les journaux IA (**Paramètres du projet → IA → Journaux IA**) listent ses appels.
+Une qualification est un travail de OneUptime AI, comme l'investigation d'un incident. Sur OneUptime Cloud, elle est payée avec les crédits IA du projet, et elle compte dans les limites quotidiennes d'IA propres au projet (**Limites quotidiennes**, sous **Paramètres du projet → IA → Fonctionnalités IA**). Les limites quotidiennes des incidents et des alertes ne s'appliquent pas. Un dossier n'a qu'une qualification à la fois, et les journaux IA (**Paramètres du projet → IA → Activité IA**) listent ses appels.
 
 Quand le projet n'a plus de crédits IA ou a atteint une limite quotidienne d'IA, les nouveaux dossiers ne sont pas qualifiés : la carte dit pourquoi, et **Qualifier avec l'IA** fonctionne de nouveau dès que des crédits sont ajoutés ou que la limite se réinitialise. Quand OneUptime AI traite un dossier, il lit le plan et les vérifications propres au dossier plutôt que d'interroger le LLM, et il s'arrête aux mêmes limites : il confie le dossier à des personnes, en disant pourquoi.
 

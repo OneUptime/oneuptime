@@ -6,16 +6,12 @@ import React, {
 } from "react";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Route from "Common/Types/API/Route";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IconProp from "Common/Types/Icon/IconProp";
-import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import PageMap from "../../Utils/PageMap";
@@ -23,10 +19,8 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import RecommendationFilterUtil, {
   RECOMMENDATION_SELECTION_QUERY_PARAM,
 } from "../Recommendations/RecommendationFilterUtil";
-import {
-  KUBERNETES_WARNING_EVENTS_RECOMMENDATION_ID,
-  findKubernetesWarningEventsMonitors,
-} from "./KubernetesWarningEventsAlert";
+import { KUBERNETES_WARNING_EVENTS_RECOMMENDATION_ID } from "./KubernetesWarningEventsAlert";
+import KubernetesWarningEventsMonitorsApi from "./KubernetesWarningEventsMonitorsApi";
 
 /*
  * The last line of a cluster's Events page: whether its warnings raise
@@ -88,28 +82,18 @@ const KubernetesWarningEventsAlertLine: FunctionComponent<ComponentProps> = (
 
     const load: () => Promise<void> = async (): Promise<void> => {
       try {
-        const monitors: ListResult<Monitor> = await ModelAPI.getList({
-          modelType: Monitor,
-          query: { monitorType: MonitorType.Logs },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            monitorType: true,
-            monitorSteps: true,
-            disableActiveMonitoring: true,
-          },
-          sort: { name: SortOrder.Ascending },
-        });
+        /*
+         * The server matches the project's Logs monitors and answers the
+         * ones that alert, by name (#12433): the page read every one of
+         * them, with all of its steps, to match them here.
+         */
+        const monitors: Array<Monitor> =
+          await KubernetesWarningEventsMonitorsApi.findMonitors(
+            props.clusterIdentifier,
+          );
 
         if (isCurrent) {
-          setAlertingMonitors(
-            findKubernetesWarningEventsMonitors(
-              monitors.data,
-              props.clusterIdentifier,
-            ),
-          );
+          setAlertingMonitors(monitors);
         }
       } catch {
         // A nudge, not a feature of the page: say nothing.

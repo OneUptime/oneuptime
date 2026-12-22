@@ -24,6 +24,7 @@ Klik op uw foto rechtsboven in het dashboard.
 | Item | Wat het doet |
 | --- | --- |
 | **Gebruikersprofiel** | Opent **Gebruikersprofiel**: uw naam, e-mailadres, tijdzone, taal, foto en de beveiliging van uw aanmelding. |
+| **Mijn meldingen & piketdienst** | Opent **Gebruikersinstellingen** voor het huidige project: hoe OneUptime u bereikt en wanneer u wordt opgeroepen. |
 | **Admin-dashboard** | Opent het Admin Dashboard. Alleen hoofdbeheerders van een zelf-gehoste installatie zien dit. |
 | **Thema** | Stelt het thema van het dashboard in: **Licht**, **Donker** of **Systeem**, dat licht of donker is zoals uw apparaat is ingesteld. |
 | **Afmelden** | Meldt u af, meteen op elke OneUptime-server. Waar uw beheerder het heeft ingesteld, meldt het u ook af bij uw identiteitsprovider. |
@@ -59,13 +60,14 @@ Kies **Profielfoto**, klik op **Update Profile Picture** en upload een afbeeldin
 
 ## Veilig inloggen
 
-Klap **Beveiliging** open in het zijmenu van **Gebruikersprofiel**. De sectie heeft drie pagina's.
+Klap **Beveiliging** open in het zijmenu van **Gebruikersprofiel**. De sectie heeft vier pagina's.
 
 | Pagina | Waarvoor ze dient |
 | --- | --- |
 | **Wachtwoordbeheer** | Een nieuw wachtwoord instellen. |
 | **Passkeys** | Zonder wachtwoord inloggen, met uw vingerafdruk, gezicht, schermvergrendeling of een beveiligingssleutel. |
 | **Tweefactorauthenticatie** | Na uw wachtwoord of een gemailde link om een tweede stap vragen: een code uit een app, of een beveiligingssleutel. |
+| **Actieve sessies** | De browsers en apparaten bekijken die op dit moment bij uw account zijn aangemeld, een afzonderlijke sessie intrekken of alle andere sessies afmelden. |
 
 ### Uw wachtwoord wijzigen
 
@@ -104,7 +106,7 @@ De link werkt één keer, gedurende 15 minuten, en een nieuwere link vervangt he
 > [!NOTE]
 > Hoofdbeheerders van een zelf-gehoste installatie kunnen inloglinks uitschakelen met **Inloggen met een gemailde link toestaan**, onder **Admin Dashboard > Instellingen > Authenticatie**. Links die al zijn verstuurd, werken dan niet meer. Zolang de server SSO vereist, biedt de inlogpagina alleen SSO aan.
 
-### Tweefactorauthenticatie inschakelen
+### Tweefactorauthenticatie aanzetten
 
 Tweefactorauthenticatie geldt wanneer u zich aanmeldt met uw wachtwoord of met een gemailde link. Ze wordt pas ingeschakeld als uw tweede stap werkt, dus ze vraagt nooit om een stap die u niet hebt.
 

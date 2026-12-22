@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -16,12 +15,11 @@ import ColorField from "../../Types/Database/ColorField";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
-import ColumnLength from "../../Types/Database/ColumnLength";
 import Color from "../../Types/Color";
 
 export enum AlertFeedEventType {
@@ -42,6 +40,11 @@ export enum AlertFeedEventType {
   OnCallNotification = "OnCallNotification",
   AddedToEpisode = "AddedToEpisode",
   RemovedFromEpisode = "RemovedFromEpisode",
+  /*
+   * A grouping rule matched the alert but could not open an episode for it,
+   * and why (GroupingRuleEpisodeNotOpened). Never posted to a chat channel.
+   */
+  EpisodeNotOpened = "EpisodeNotOpened",
   LinkedToIncident = "LinkedToIncident",
   UnlinkedFromIncident = "UnlinkedFromIncident",
   LabelRuleExecuted = "LabelRuleExecuted",
@@ -89,9 +92,7 @@ export enum AlertFeedEventType {
 })
 @CrudApiEndpoint(new Route("/alert-feed"))
 @OwnedThrough("alertId", Alert)
-@Entity({
-  name: "AlertFeed",
-})
+@TimeOrderedIds()
 @TableMetadata({
   tableName: "AlertFeed",
   singularName: "Alert Feed",
@@ -100,8 +101,10 @@ export enum AlertFeedEventType {
   tableDescription:
     "Log of the entire alert state change. This is a log of all the alert state changes, public notes, more etc.",
 })
-@Index(["alertId", "postedAt"]) // Alert detail page: feed sorted by postedAt
-@Index(["alertId", "aiRunId"]) // Exact AI investigation result lookup
+/*
+ * Alert detail page: feed sorted by postedAt
+ * Exact AI investigation result lookup
+ */
 export default class AlertFeed extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -131,18 +134,6 @@ export default class AlertFeed extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -166,7 +157,6 @@ export default class AlertFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -174,11 +164,6 @@ export default class AlertFeed extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -210,18 +195,6 @@ export default class AlertFeed extends BaseModel {
     title: "Alert",
     description: "Relation to Alert in which this resource belongs",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -245,18 +218,12 @@ export default class AlertFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Alert ID",
     description: "Relation to Alert ID in which this resource belongs",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -281,11 +248,6 @@ export default class AlertFeed extends BaseModel {
     title: "AI Run ID",
     description:
       "AI investigation run that produced this feed item when the event is a root cause.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
 
@@ -318,18 +280,6 @@ export default class AlertFeed extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -359,11 +309,6 @@ export default class AlertFeed extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-345678901234",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -396,11 +341,6 @@ export default class AlertFeed extends BaseModel {
     example:
       "**Alert State Changed**\n\nAlert state changed from *Created* to *Acknowledged* by John Smith.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public feedInfoInMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -429,11 +369,6 @@ export default class AlertFeed extends BaseModel {
     required: false,
     title: "More Information (in Markdown)",
     description: "More information in Markdown",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-    unique: false,
   })
   public moreInformationInMarkdown?: string = undefined;
 
@@ -466,11 +401,6 @@ export default class AlertFeed extends BaseModel {
     description: "Alert Feed Event",
     example: "AlertStateChanged",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public alertFeedEventType?: AlertFeedEventType = undefined;
 
   @ColumnAccessControl({
@@ -501,13 +431,6 @@ export default class AlertFeed extends BaseModel {
     title: "Color",
     description: "Display color for the alert log",
     example: "#e74c3c",
-  })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: false,
-    unique: false,
-    transformer: Color.getDatabaseTransformer(),
   })
   public displayColor?: Color = undefined;
 
@@ -540,18 +463,6 @@ export default class AlertFeed extends BaseModel {
     description:
       "Relation to User who this feed belongs to (if this feed belongs to a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -582,11 +493,6 @@ export default class AlertFeed extends BaseModel {
       "User who this feed belongs to (if this feed belongs to a User)",
     example: "b2c3d4e5-f6a7-8901-bcde-f23456789012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -616,11 +522,6 @@ export default class AlertFeed extends BaseModel {
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public postedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -648,10 +549,6 @@ export default class AlertFeed extends BaseModel {
       authorName: "Aidil Rahman",
       postedAt: "2026-10-08T10:07:00.000Z",
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public savedFromChatMessage?: JSONObject = undefined;
 }

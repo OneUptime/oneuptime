@@ -1,0 +1,68 @@
+[package]
+name = "ou-frontend-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Static frontend SPA host, ACME/X.509 certificate helpers, 17-locale Docs engine, and Schema-IR APIReference"
+
+[lints]
+workspace = true
+
+[features]
+# A test's pages over each resolver, in memory and on PostgreSQL
+# (`ou_frontend_host::testing`).
+testing = ["ou-db-pg/testing", "dep:ou-testkit"]
+
+[dependencies]
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+icu_properties.workspace = true
+minijinja.workspace = true
+moka.workspace = true
+ou-admin = { version = "18.8.0", path = "../ou-admin" }
+ou-auth.workspace = true
+ou-base-api.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-db-pg.workspace = true
+ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
+ou-http-kit.workspace = true
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-runtime.workspace = true
+ou-schema-ir.workspace = true
+ou-security.workspace = true
+ou-testkit = { workspace = true, optional = true }
+parking_lot.workspace = true
+percent-encoding.workspace = true
+pulldown-cmark.workspace = true
+regex-automata.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+ou-frontend-host = { path = ".", features = ["testing"] }
+ou-testkit.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true

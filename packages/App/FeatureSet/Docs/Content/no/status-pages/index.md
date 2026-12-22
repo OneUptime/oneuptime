@@ -88,18 +88,17 @@ Deretter, omtrent i rekkefølge etter nytte:
 
 ## Hvor alt ligger
 
-Når du har åpnet en statusside, er den egne venstremenyen delt inn i åtte seksjoner. Bruk den som kart for resten av denne delen av dokumentasjonen.
+Når du har åpnet en statusside, er den egne venstremenyen delt inn i syv seksjoner. Bruk den som kart for resten av denne delen av dokumentasjonen.
 
 | Seksjon | Hva den inneholder |
 | --- | --- |
 | **Oversikt** | **Oversikt**, **Kunngjøringer**, **Eiere**. |
 | **Ressurser** | Én skjerm **Ressurser** (gruppene til venstre, monitorene i den valgte gruppen til høyre). |
-| **Regler** | **Monitorregler**: regler som legger til hver monitor som samsvarer på siden, nå og senere. |
+| **Regler** | **Monitorregler**: regler som legger til hver monitor som samsvarer på siden, nå og senere. **Monitorgrupperegler**: det samme for monitorgrupper, hver lagt til som én rad, der prosjektet har monitorgrupper slått på. |
 | **Abonnenter** | **Abonnenter** (én side, med en fane for hver kanal: E-post, SMS, Slack, Microsoft Teams og Webhook), **Abonnentsinnstillinger**, **Varslingslogger**: hva som er sendt til abonnentene. |
-| **Merkevare** | **Merkevare** (logo, tittel, favicon, lenker, bunntekst, farger og språk, på én side), **Egendefinerte domener**, **HTML, CSS og JavaScript**. |
-| **Sikkerhet** | **Tilgang** (hvem som kan se siden), **Private brukere**, **Enkel pålogging** (én fane for SAML og én for OIDC), **SCIM**. |
+| **Merkevare** | **Utseende** (logo, tittel, favicon, lenker, bunntekst, farger, språk samt egendefinert HTML, CSS og JavaScript med forhåndsvisning i sanntid), **Egendefinerte domener**. |
 | **Utvikler** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter**: siden som kode. |
-| **Avansert** | **MCP**, **Innebygd status**, **Rapporter**, **Egendefinerte felt**, **Innstillinger**, **Revisjonslogger**, **Slett statusside**. |
+| **Avansert** | **Tilgang og sikkerhet** (hvem som kan se siden, private brukere, enkel pålogging for SAML og OIDC, og SCIM), **Deling og rapporter** (e-postrapporter, innebygd statusmerke og MCP), **Egendefinerte felt**, **Innstillinger**, **Revisjonslogger**, **Slett statusside**. |
 
 Bare **Oversikt** og **Ressurser**, det siden viser, starter åpne. Alle andre seksjoner starter sammenslått, slik som de lite brukte seksjonene i alle OneUptimes menyer: klikk på tittelen til en seksjon for å vise sidene i den. En seksjon åpner seg selv når du er på en av sidene i den, for eksempel **Innstillinger** eller **Abonnenter**.
 
@@ -120,6 +119,7 @@ Den offentlige siden er en egen applikasjon, med et lite sett ruter:
 - `/incidents` og `/incidents/:id`: listen over hendelser og én enkelt hendelse.
 - `/announcements` og `/announcements/:id`.
 - `/scheduled-events` og `/scheduled-events/:id`.
+- `/requests` — fanen **Forespørsler**, der besøkende fyller ut skjemaene siden har knyttet til seg, og følger opp forespørslene de har sendt. Den vises bare når siden har et skjema knyttet til seg.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` og `/unsubscribe/:token`: lenkene i meldingene abonnentene får.
 - `/rss`: strømmen.
@@ -154,6 +154,7 @@ Hva de besøkende ser, angis på ett kort: **Hva statussiden din viser**, under 
 - **Vis bare hendelser som er begrenset til denne siden** (`onlyShowScopedIncidents`): også i hendelsesraden, av som standard. Slå den på, så viser siden, og varsler abonnentene sine om, bare hendelsene som er begrenset til den med **Begrens til disse statussidene**. Hendelser som ikke er begrenset til noen side, også de som en monitor, Slack, Microsoft Teams, API-et eller KI åpner av seg selv, når aldri siden før noen legger siden til dem. Den bestemmer også hvilke hendelser som tar med episodene sine til siden, og derfor er den fortsatt tilgjengelig når **Vis hendelser** er av. For sider som deler monitorer, men betjener ulike målgrupper, se [Én statusside per målgruppe](/docs/status-pages/one-status-page-per-audience).
 - **Vis episoder** (`showEpisodesOnStatusPage`): på som standard, med **Vis de siste … dagene** (`showEpisodeHistoryInDays`, standard 14) og **Vis episodeetiketter** (`showEpisodeLabelsOnStatusPage`, av som standard). Episoder er en egen modell med egne endepunkter, ikke en visning av hendelser.
 - **Vis hendelser gruppert etter episode** (`groupIncidentsByEpisode`): under **Vis episoder**, på som standard for en ny statusside, og tilgjengelig så lenge siden viser både hendelser og episoder. Hver episode vises da som ett kort: hva som skjedde, ressursene som hendelsene i den berører, med navnene de har på siden, og hendelsene, sammenfoldet under episoden til en besøkende åpner dem, hver med tilstanden sin og en lenke til sin egen side. Disse hendelsene får ikke egne kort; en hendelse som ikke er med i noen episode siden viser, beholder kortet sitt. Kortet viser bare hendelsene siden ville vise uavhengig av episoden, aldri en som er skjult på statussider, privat, begrenset til andre sider eller på en monitor som ikke er på siden, og en episode uten slike hendelser vises ikke. Når den er av, har hver hendelse og hver episode sitt eget kort, så en hendelse i en episode vises to ganger. Enten den er på eller av, viser siden til en episode disse hendelsene, og siden til en hendelse sier hvilken episode den er en del av. En side som ble opprettet før denne innstillingen fantes, har den av og fortsetter å vise det den alltid har vist, til du slår den på.
+- **Vis relaterte hendelser på episoder** (`showRelatedIncidentsOnEpisodes`) — under **Vis episoder**, på som standard og tilgjengelig så lenge siden viser både hendelser og episoder. Når den er på, viser hver episode sine enkelthendelser under **Relaterte hendelser** på kortet sitt, på sin egen side og i RSS-feeden. Slå den av for bare å vise berørte ressurser (med navnene sine på statussiden) på en episode uten å liste enkelthendelsene; når **Vis hendelser gruppert etter episode** også er på, viser dagdetaljene i oppetidshistorikken også episoden i stedet for de grupperte hendelsene.
 - **Vis kunngjøringer** (`showAnnouncementsOnStatusPage`): på som standard, med **Vis de siste … dagene** (`showAnnouncementHistoryInDays`, standard 14).
 - **Vis vedlikeholdshendelser** (`showScheduledMaintenanceEventsOnStatusPage`): på som standard, med **Vis de siste … dagene** (`showScheduledEventHistoryInDays`, standard 14) og **Vis etiketter for vedlikeholdshendelser** (`showScheduledEventLabelsOnStatusPage`, av som standard).
 - **Oppetidshistorikk**: alt om sidens oppetid, i én rad:

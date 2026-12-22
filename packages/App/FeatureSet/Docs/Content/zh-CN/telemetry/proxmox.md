@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `PROXMOX_CLUSTER_NAME` | 是 | 集群在 OneUptime 中的名称，作为 `proxmox.cluster.name` 资源属性打到每个指标上。请保持不变：之后更改它会注册另一个集群。默认为 `proxmox-cluster`。 |
 | `PVE_HOST` | 是 | 导出器从其 Proxmox VE API 读取集群、AI 代理所查询的节点，例如 `192.168.1.10`。当它的 API 没有响应时，两者都会使用 `PVE_NODES` 中下一个有响应的节点。 |
 | `PVE_NODES` | 集群中需要 | 每个节点自己的 API 地址，用逗号分隔并放在方括号中，例如 `[192.168.1.10,192.168.1.11,192.168.1.12]`。导出器只读取它所询问的那个节点的开机自启、复制和订阅信息，因此会依次询问每个节点；当 `PVE_HOST` 宕机时，代理会从其中的下一个节点读取集群。默认只有 `PVE_HOST`，对单个节点来说已经足够。 |
@@ -262,7 +262,7 @@ journal 是按主机划分的，因此远程代理无法读取它。这是唯一
 标准的 `otel/opentelemetry-collector-contrib` 镜像是以 `FROM scratch` 构建的：它没有 journald 接收器所运行的 `journalctl`，而且以一个无法读取 journal 的用户运行。请构建下面这个包装镜像，并把 `docker-compose.yml` 中的 `image:` 指向它：
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.166.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -397,7 +397,7 @@ docker compose down
 
 ## AI 代理
 
-代理的 `docker-compose.yml` 还会运行 **Proxmox AI 代理** `oneuptime-proxmox-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`）。当 OneUptime AI 调查此集群上的事件或警报时，它会通过该代理运行只读的 `pvesh` 命令——`pvesh get /cluster/status`、`pvesh get /nodes/pve1/qemu/101/status/current`、`pvesh get /nodes/pve1/tasks --errors 1 --limit 20`——并且只有在你允许时才会应用修复，例如启动或重启客户机。其中并没有 `pvesh` 二进制文件：每条命令都会变成对 `PVE_HOST` 上 Proxmox VE API 的恰好一次调用，使用同一个 `.env` 中的令牌。它像 Collector 一样以名为 `PROXMOX_CLUSTER_NAME` 的集群注册，并会出现在 OneUptime 中该集群的 **AI 代理** 页面上。
+代理的 `docker-compose.yml` 还会运行 **Proxmox AI 代理** `oneuptime-proxmox-ai-agent`（镜像 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。当 OneUptime AI 调查此集群上的事件或警报时，它会通过该代理运行只读的 `pvesh` 命令——`pvesh get /cluster/status`、`pvesh get /nodes/pve1/qemu/101/status/current`、`pvesh get /nodes/pve1/tasks --errors 1 --limit 20`——并且只有在你允许时才会应用修复，例如启动或重启客户机。其中并没有 `pvesh` 二进制文件：每条命令都会变成对 `PVE_HOST` 上 Proxmox VE API 的恰好一次调用，使用同一个 `.env` 中的令牌。它像 Collector 一样以名为 `PROXMOX_CLUSTER_NAME` 的集群注册，并会出现在 OneUptime 中该集群的 **AI 代理** 页面上。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查该集群上的事件和警报，集群的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - API 令牌是硬性限制。调查使用 Collector 的 PVEAuditor 令牌（`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`），它只能读取，不能做其他任何事；如果你运行自己的导出器而 `.env` 中没有令牌，请添加一个。修复需要一个属于 AI 代理自己、可以控制客户机电源的令牌（`VM.PowerMgmt`，例如在 `/vms` 或某一个资源池上的 `PVEVMUser` 角色），设置为 `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`。

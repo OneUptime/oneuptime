@@ -36,6 +36,7 @@ flowchart LR
 | クラウドの変更 | 接続したクラウド アカウントのアクティビティ ログが変更を記録したとき: AWS CloudTrail、Azure のアクティビティ ログ、または Google Cloud の Admin Activity 監査ログ | `cloud` |
 | プロバイダーのイベント | クラウド プロバイダーがアカウントについてヘルス イベントを公開したとき: AWS Health、Azure Service Health または Resource Health、または Google Cloud Service Health | `cloud-health` |
 | OpenStack の変更 | OpenStack クラウド自身の通知が、その一部に起きたことを伝えたとき、またはプローブによる Nova の読み取りで分かったとき: [ライフサイクルイベント](/docs/telemetry/openstack#ライフサイクルイベント)を参照 | `openstack` |
+| GitHub のデプロイまたはリリース | GitHub App で接続したリポジトリが、デプロイの成功、失敗、無効化、またはリリースの公開を報告したとき | `github` |
 
 - **サービスが最初に報告したバージョンは、デプロイではなくベースラインです。** 何か月も稼働しているサービスが、OneUptime がそのテレメトリを受信し始めた瞬間にデプロイされたわけではありません。
 - **過去 30 日間に見られたバージョンへのロールバックは記録されません。** そのバージョンは新しくないからです。OneUptime AI が実行したロールバックは、修正として記録されます。
@@ -148,7 +149,7 @@ OneUptime AI が作成した修正のプルリクエストも、同じ方法で�
 
 名前が `oneuptime.` で始まる属性は OneUptime 自身のもので、パイプラインが送った内容からは削除されます。パイプラインが記録した変更には、そのことが `oneuptime.change.source` に `api` として示されます。
 
-クラウド アカウントから読み取った変更は、アカウントとリソースを OpenTelemetry の名前 `cloud.provider`、`cloud.account.id`、`cloud.region`、`cloud.resource_id` で示し、操作を `oneuptime.cloud.operation`、実行した人を `oneuptime.cloud.actor`、失敗したかどうかを `oneuptime.change.status`、OneUptime でのリソース名を `oneuptime.cloud.resource_name`、クラウド アカウントを `oneuptime.cloud_account.id` に保持します。呼び出しが示すリソースは 20 件まですべて `oneuptime.cloud.resource_ids` に保持されるため、三つのインスタンスを起動する呼び出しは三つすべてを示します。タイトルは API と OneUptime AI が読むとおり英語で保存され、各ページはこれらの属性から読む人の言語で表示します。クラウド AI エージェントを通じて OneUptime AI が行った変更は、そのことを `oneuptime.change.made_by`(値は `oneuptime-ai`)で示し、エージェントのジョブを `oneuptime.runner_job.id`、その修正を `oneuptime.auto_remediation_suggestion.id`、それを計画した AI 実行を `oneuptime.ai_run.id`、修正かそのロールバックかを `oneuptime.ai.step`(`fix` または `rollback`)、修正したインシデントまたはアラートを `oneuptime.incident.id` または `oneuptime.alert.id` に記録します。OneUptime 自身がアカウントのロールにサインインするセッションで行った変更 (データセキュリティの修正のひとつ) は、そのことを `oneuptime.change.made_by` に `oneuptime-cloud-connection` として示します。データベース スナップショットを復元できる相手の変更は、誰かを追加したかどうかを `oneuptime.cloud.grants_access` に `true` または `false` で示しますが、どのアカウントかは示しません。
+クラウド アカウントから読み取った変更は、アカウントとリソースを OpenTelemetry の名前 `cloud.provider`、`cloud.account.id`、`cloud.region`、`cloud.resource_id` で示し、操作を `oneuptime.cloud.operation`、実行した人を `oneuptime.cloud.actor`、失敗したかどうかを `oneuptime.change.status`、OneUptime でのリソース名を `oneuptime.cloud.resource_name`、クラウド アカウントを `oneuptime.cloud_account.id` に保持します。呼び出しが示すリソースは 20 件まですべて `oneuptime.cloud.resource_ids` に保持されるため、三つのインスタンスを起動する呼び出しは三つすべてを示します。タイトルは API と OneUptime AI が読むとおり英語で保存され、各ページはこれらの属性から読む人の言語で表示します。クラウド AI エージェントを通じて OneUptime AI が行った変更は、そのことを `oneuptime.change.made_by`(値は `oneuptime-ai`)で示し、エージェントのジョブを `oneuptime.runner_job.id`、その修正を `oneuptime.auto_remediation_suggestion.id`、それを計画した AI 実行を `oneuptime.ai_run.id`、修正かそのロールバックかを `oneuptime.ai.step`(`fix` または `rollback`)、修正したインシデントまたはアラートを `oneuptime.incident.id` または `oneuptime.alert.id` に記録します。OneUptime 自身がアカウントのロールにサインインするセッションで行った変更 (データセキュリティの修正のひとつ) は、そのことを `oneuptime.change.made_by` に `oneuptime-cloud-connection` として示します。データベース スナップショットを復元できる相手の変更は、誰かを追加したかどうかを `oneuptime.cloud.grants_access` に `true` または `false` で示しますが、どのアカウントかは示しません。`dynamodb:UpdateTable` の変更は、テーブルの暗号化キー、削除保護、レプリカ、ストリームを変更したかどうかを `oneuptime.cloud.changes_posture` に `true` または `false` で示し、データセキュリティは変更した場合にのみアカウントを再度読み取ります。
 
 ### 上限
 

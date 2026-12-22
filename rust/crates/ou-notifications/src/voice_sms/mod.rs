@@ -1,0 +1,165 @@
+//! Twilio Voice/SMS, exact TwiML builder (`<= 4,000` characters), Twilio HMAC-SHA1
+//! webhook signature & dual-lock callback verification, Call & SMS Gateway
+//! (`version: 1`, `3` attempts `[1s, 4s]`), Alternative Telephony Provider
+//! Dispatcher (all 10 alternative providers), and PhoneNumber lifecycle service.
+
+use aws_lc_rs::hmac;
+use base64::Engine as _;
+use ou_delivery_ledger::reason::ReasonSource;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use serde_json::Value;
+use sha2::Digest as _;
+use std::io::Read as _;
+use std::time::Duration;
+use thiserror::Error;
+
+// ============================================================================
+// Constants & Errors
+// ============================================================================
+
+/// Twilio status callback retry fragment appended to webhook URLs.
+pub const TWILIO_CALLBACK_RETRY_FRAGMENT: &str = "#rc=3&rp=ct,5xx";
+/// Twilio AMD machine detection mode.
+pub const TWILIO_MACHINE_DETECTION_MODE: &str = "DetectMessageEnd";
+/// Call & SMS Gateway payload schema version.
+pub const CALL_AND_SMS_GATEWAY_PAYLOAD_VERSION: u32 = 1;
+/// Call & SMS Gateway User-Agent header.
+pub const CALL_AND_SMS_GATEWAY_USER_AGENT: &str = "OneUptime-CallAndSmsGateway/1.0";
+/// Call & SMS Gateway maximum request body length (`200,000` chars).
+pub const MAX_SIGNED_WEBHOOK_BODY_LENGTH: usize = 200_000;
+/// Maximum TwiML iterative shrinking passes.
+pub(super) const MAX_TWIML_FIT_ATTEMPTS: usize = 4;
+/// The key that ends a call's prompt early: none (Node `CALL_KEYPAD_FINISH_ON_KEY`).
+/// Twilio's default `#` ended the prompt with no key at all: the call said its
+/// no-input words and hung up.
+const CALL_KEYPAD_FINISH_ON_KEY: &str = "";
+/// How long a prompt listens for a key when its step names no timeout
+/// (Node `CALL_DEFAULT_PROMPT_TIMEOUT_IN_SECONDS`).
+const CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS: u32 = 5;
+/// The longest a prompt listens for a key (Node `MAX_PROMPT_TIMEOUT_IN_SECONDS`).
+const MAX_PROMPT_TIMEOUT_SECONDS: u32 = 60;
+/// Twilio's REST API.
+const TWILIO_API_BASE_URL: &str = "https://api.twilio.com";
+/// The file of the certificate authorities Twilio's requests trust alone (Node's
+/// TwilioHttpClient reads `TWILIO_CA_BUNDLE`).
+pub(super) const TWILIO_CA_BUNDLE: &str = "TWILIO_CA_BUNDLE";
+/// How the gateway is named where people read about a delivery (Node
+/// `CALL_AND_SMS_GATEWAY_NAME`).
+const CALL_AND_SMS_GATEWAY_NAME: &str = "the SMS and call gateway";
+/// What a test request to the gateway says (Node `buildCallAndSmsGatewayTestPayload`).
+const CALL_AND_SMS_GATEWAY_TEST_MESSAGE: &str =
+    "This is a test of your SMS and call gateway from OneUptime. Answer 2xx and send nothing.";
+/// Waits before the gateway's second and third attempt (Node `SIGNED_WEBHOOK_RETRY_DELAYS_MS`).
+const CALL_AND_SMS_GATEWAY_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_secs(1), Duration::from_secs(4)];
+
+/// Errors returned by voice, SMS, telephony gateway, and phone number operations.
+#[derive(Debug, Error)]
+pub enum TelephonyError {
+    /// Invalid request parameter or configuration.
+    #[error("invalid telephony input: {0}")]
+    Validation(String),
+    /// Provider HTTP API rejected the request.
+    #[error("{provider} returned HTTP {status_code}: {message}")]
+    Provider {
+        /// Provider name.
+        provider: String,
+        /// HTTP status code.
+        status_code: u16,
+        /// Error detail.
+        message: String,
+    },
+    /// Transport / network error.
+    #[error("telephony transport error: {0}")]
+    Transport(String),
+}
+
+/// Why a call or an SMS failed, as OneUptime Health > Delivery counts it
+/// (`NotificationDeliveryReason.fromError`, Twilio's source): Twilio's error code from its
+/// answer, else the HTTP status the provider answered. `None` when it says neither, as for a
+/// provider that was never reached.
+pub fn telephony_failure_reason(error: &TelephonyError) -> Option<String> {
+    let TelephonyError::Provider {
+        provider,
+        status_code,
+        message,
+    } = error
+    else {
+        return None;
+    };
+    if provider == "Twilio" {
+        let code = serde_json::from_str::<Value>(message)
+            .ok()
+            .and_then(|answer| match answer.get("code")? {
+                Value::Number(code) => code.as_i64().map(|code| code.to_string()),
+                Value::String(code) => Some(code.clone()),
+                _ => None,
+            });
+        if let Some(reason) =
+            code.and_then(|code| ou_delivery_ledger::reason::of(ReasonSource::Twilio, &code))
+        {
+            return Some(reason);
+        }
+    }
+    ou_delivery_ledger::reason::of_http_status(*status_code)
+}
+
+/// A request that could not be built — a URL or header value that cannot be sent —
+/// is the configuration's fault; any other failure is the transport's.
+pub(super) fn request_error(error: reqwest::Error) -> TelephonyError {
+    if error.is_builder() {
+        TelephonyError::Validation(error.to_string())
+    } else {
+        TelephonyError::Transport(error.to_string())
+    }
+}
+
+/// What a value put in a URL path is escaped of: everything but letters, digits, `-`,
+/// `_` and `~`.
+pub(super) const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'~');
+
+/// `segment` as one path segment of a URL: a `/`, `?` or `#` in it cannot add segments,
+/// a query or a fragment to the request.
+pub(super) fn path_segment(segment: &str) -> String {
+    utf8_percent_encode(segment, PATH_SEGMENT).to_string()
+}
+
+pub(super) fn hmac_sha256(key: &[u8], data: &[u8]) -> hmac::Tag {
+    hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), data)
+}
+
+mod alternative_providers;
+mod gateway_client;
+#[cfg(test)]
+#[path = "voice_sms_tests.rs"]
+mod tests;
+mod twilio_client;
+mod twiml_speech;
+
+pub use alternative_providers::{
+    build_plivo_voice_xml, build_polly_ssml, build_telnyx_texml, resolve_polly_voice_id,
+    sign_sinch_voice_request, sign_sip_voice_gateway_payload, sign_vonage_jwt, strip_leading_plus,
+    verify_plivo_v3_signature, verify_sip_voice_gateway_signature, AlternativeProviderConfig,
+    AlternativeTelephonyDispatcher, ProviderDispatchResult, TelephonyProviderKind,
+};
+pub use gateway_client::{
+    build_call_and_sms_gateway_payload, verify_gateway_status_callback, CallAndSmsGatewayClient,
+    CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
+    GatewaySendOutcome,
+};
+pub use twilio_client::{
+    compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
+    verify_twilio_webhook_signature, with_twilio_callback_retry_fragment, AvailablePhoneNumber,
+    OwnedPhoneNumber, PurchasedPhoneNumber, TwilioClient, TwilioRetryPolicy,
+};
+pub(crate) use twilio_client::{node_error_code, node_fs_error, server_twilio_http_client};
+pub use twiml_speech::{
+    build_first_spoken_twiml, build_speech_attempts, build_twiml_for_call,
+    build_twiml_for_call_with_speech, get_call_voice, get_call_voice_for_language,
+    get_record_number_speech, get_speech_parts, get_spoken_call_voice, is_ssml_voice,
+    is_twilio_twiml_or_voice_error, render_speech_as_text, render_speech_as_twiml_ssml,
+    resolve_spoken_voice, to_spoken_text, write_code_for_call, CallSpeechOptions, CallVoiceGender,
+    CallVoiceProvider, CatalogCallVoice, SpeechPart, SpokenVoice, TwimlStep,
+    CALL_CODE_CHARACTER_SEPARATOR, CALL_CODE_PAUSE, CALL_LANGUAGE_VOICES, CALL_SPEECH_NUMBER_WORD,
+    CALL_VOICES, ONEUPTIME_SPOKEN_NAME,
+};

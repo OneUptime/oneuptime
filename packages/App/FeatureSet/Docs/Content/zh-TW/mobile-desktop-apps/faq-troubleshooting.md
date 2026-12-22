@@ -20,7 +20,7 @@
 :::
 
 :::details 它適用於自架的 OneUptime 嗎？
-適用。在應用程式啟動時輸入你的 OneUptime 的 `https://` 網址，或在登入畫面上輕觸 **Change Server**。預設情況下，你的伺服器透過 OneUptime 推播中繼向手機傳送呼叫，因此它不需要 Apple、Google 或 Expo 帳號：請參閱 [推播通知](/docs/self-hosted/push-notifications)。
+適用。在登入畫面上輕觸 **Using self-hosted? Change server**，然後輸入你的 OneUptime 的 `https://` 網址。預設情況下，你的伺服器透過 OneUptime 推播中繼向手機傳送呼叫，因此它不需要 Apple、Google 或 Expo 帳號：請參閱 [推播通知](/docs/self-hosted/push-notifications)。
 :::
 
 :::details 我可以在多個專案中使用它嗎？

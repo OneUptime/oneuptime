@@ -23,7 +23,7 @@ flowchart TB
     pipelines --> stored["Salvato, pronto<br/>per la ricerca"]
 ```
 
-- **Agiscono solo sui nuovi record.** Una regola che create o modificate si applica ai record che arrivano circa un minuto dopo. I record già salvati non cambiano.
+- **Agiscono solo sui nuovi record.** Una regola che create o modificate si applica ai record che arrivano pochi secondi dopo. I record già salvati non cambiano.
 - **Un record scartato non esiste più.** Nessuna ricerca, grafico, monitor o regola di registrazione lo vede mai, e non se ne ricava alcuna eccezione. Su OneUptime Cloud non viene nemmeno fatturato.
 - **Ogni elenco viene eseguito in ordine.** Trascinate le righe di un elenco per cambiare l'ordine. Vengono eseguiti solo i filtri e le regole abilitati.
 
@@ -50,7 +50,7 @@ Fate clic su **Crea: Log Scarto Filtro**, oppure su **Crea: Trace Scarto Filtro*
 In **Azione**, lasciate **Scarta** per buttare via ogni record corrispondente, oppure scegliete **Campione** e inserite la **Percentuale di campionamento** da conservare, da 1 a 99. Poi create il filtro.
 :::
 
-Il filtro inizia a scartare entro un minuto. Per salvarlo senza scartare ancora nulla, disattivate **Abilitato** in **Avanzato** prima di crearlo.
+Il filtro inizia a scartare entro pochi secondi. Per salvarlo senza scartare ancora nulla, disattivate **Abilitato** in **Avanzato** prima di crearlo.
 
 > [!WARNING]
 > Un record scartato non si può recuperare. Tenete ristretta la query di un filtro, e controllate il suo conteggio **Scartati** dopo averlo creato.

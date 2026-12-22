@@ -109,7 +109,7 @@ Sleep over een grafiek om op een moment in te zoomen, en dubbelklik om weer uit 
 ## Gebruiken wat u in een grafiek zette
 
 - **Acties → Monitor maken vanuit deze weergave** opent een nieuwe metriekmonitor waarin deze query's en formules al zijn ingevuld. Zie [Metrics-monitor](/docs/monitor/metrics-monitor).
-- **Acties → Add to dashboard** voegt de grafiek toe aan een dashboard naar keuze. U hebt toestemming nodig om dat dashboard te bewerken.
+- **Acties → Toevoegen aan dashboard** voegt de grafiek toe aan een dashboard naar keuze. U hebt toestemming nodig om dat dashboard te bewerken.
 - **Link kopiëren** kopieert een link naar precies deze weergave: query's, formules en tijdsbereik.
 - **Opgeslagen weergaven** bewaart de weergave onder een naam voor iedereen in het project. De **Kijker** heeft eigen opgeslagen weergaven, voor zijn zoekopdracht en filters. Opgeslagen weergaven werken zoals in de [Logboekverkenner](/docs/telemetry/logs-explorer#een-weergave-opslaan).
 
@@ -119,7 +119,7 @@ Het tabblad **Inzichten** telt de metrieken in een tijdsbereik: **Actieve metrie
 
 ## Metrieken verbeteren en ontbrekende toevoegen met AI
 
-Elk uur doorzoekt OneUptime de metrieken die uw services in het afgelopen uur hebben verstuurd op metrieken die te veel waarden vastleggen, histogrammen waarvan de buckets niet passen en drukke services die geen metrieken voor hun verzoeken versturen. Wat het vindt, legt het vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request die het oplost. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
+Elk uur doorzoekt OneUptime de metrieken die uw services in het afgelopen uur hebben verstuurd op metrieken die te veel waarden vastleggen, histogrammen waarvan de buckets niet passen en drukke services die geen metrieken voor hun verzoeken versturen. Wat het vindt, legt het vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request die het oplost wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
 
 OneUptime leest de 10 metrieken waarvoor uw services in dat uur de meeste datapunten verstuurden nauwkeurig, elk met minstens 1.000 datapunten, en legt vier soorten bevindingen vast:
 
@@ -134,13 +134,13 @@ Een bevinding slaat nooit de waarden van een attribuut op: alleen de naam van he
 
 ### Inschakelen
 
-**Metrieken → AI → Instellingen** bevat de schakelaar **Metrieken verbeteren en ontbrekende toevoegen**, die voor nieuwe projecten aan staat. Staat **AI inschakelen** uit, dan worden problemen in uw metrieken nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
+**Metrieken → AI → Instellingen** bevat twee schakelaars: **Metriekproblemen en ontbrekende metrieken vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Metrieken verbeteren en ontbrekende toevoegen met pull requests**, uit totdat u deze aanzet. Staat **AI inschakelen** uit, dan worden problemen in uw metrieken nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
 OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 
-Zonder regel onderzoekt OneUptime AI elk probleem dat het in uw metrieken vindt meteen en opent een pull request voor elk probleem dat het kan oplossen. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
+Zonder regel onderzoekt OneUptime AI elk probleem in uw metrieken meteen en opent voor elk probleem dat het kan oplossen een pull request zolang oplossen aan staat. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
 
 | Stap | Wat die beslist |
 | --- | --- |
@@ -153,7 +153,7 @@ Onder **Meer velden** kiest een regel de coderepositories, de MCP-servers en de 
 ### Zien wat het deed
 
 - **Metrieken → AI → Inzichten** toont wat OneUptime vond, elke bevinding met haar bewijs en **Openen in Metrieken**, dat haar metriek voor haar service opent, uit het uur waarin ze werd gevonden. Een service zonder metrieken, of zonder metrieken voor haar verzoeken, biedt in plaats daarvan **Openen in Traces** aan: de spans die haar metrieken zouden meten.
-- **Metrieken → AI → Logboeken** toont elk onderzoek en elke pull request, nieuwste eerst, met hoe elk ervoor staat en wat elk onderzoek vond. Een pull request zegt hoe de taak ervan nu in Code staat: een fix die na een mislukking met Opnieuw proberen nog eens is gevraagd, staat niet langer als mislukt en noemt de pull request die hij opende.
+- **Metrieken → AI → Activiteit** toont elk onderzoek en elke pull request, nieuwste eerst, met hoe elk ervoor staat en wat elk onderzoek vond. Een pull request zegt hoe de taak ervan nu in Code staat: een fix die na een mislukking met Opnieuw proberen nog eens is gevraagd, staat niet langer als mislukt en noemt de pull request die hij opende.
 - In Code zegt de taak dat OneUptime haar startte, met een link naar haar bevinding, en de pull request zegt waarom hij werd geopend.
 
 ### Verzoekmetrieken vastleggen zonder code te wijzigen

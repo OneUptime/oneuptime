@@ -10,8 +10,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -26,15 +24,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { ResourceAiRemediationMode } from "../../Types/ResourceAiAgent/ResourceAiAccess";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * An account is read, labelled and described by the people who may do so
@@ -110,10 +99,6 @@ const deletePermissions: Array<Permission> = [
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/cloud-account"))
-@Index(["projectId", "provider", "accountId"], { unique: true })
-@Entity({
-  name: "CloudAccount",
-})
 @TableMetadata({
   tableName: "CloudAccount",
   singularName: "Cloud Account",
@@ -141,18 +126,6 @@ export default class CloudAccount extends BaseModel {
     title: "Project",
     description: "Relation to the project this account belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -160,18 +133,12 @@ export default class CloudAccount extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this account belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -194,11 +161,6 @@ export default class CloudAccount extends BaseModel {
       "What the account is called in OneUptime. Starts as the name its cloud gives it, and can be changed.",
     example: "Production",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -211,11 +173,6 @@ export default class CloudAccount extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "What the account is for, in your team's words.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -235,12 +192,6 @@ export default class CloudAccount extends BaseModel {
     isDefaultValueColumn: true,
     example: "NonProduction",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-    default: CloudResourceEnvironment.Unknown,
-  })
   public environment?: CloudResourceEnvironment = undefined;
 
   @ColumnAccessControl({
@@ -248,7 +199,6 @@ export default class CloudAccount extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -258,11 +208,6 @@ export default class CloudAccount extends BaseModel {
     description: "Which cloud the account is in: 'aws', 'azure' or 'gcp'.",
     example: "aws",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public provider?: CloudProvider = undefined;
 
   @ColumnAccessControl({
@@ -270,7 +215,6 @@ export default class CloudAccount extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -280,11 +224,6 @@ export default class CloudAccount extends BaseModel {
     description:
       "The cloud's own id for the account: an AWS account id, an Azure subscription id or a Google Cloud project id.",
     example: "123456789012",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public accountId?: string = undefined;
 
@@ -303,11 +242,6 @@ export default class CloudAccount extends BaseModel {
       "What the cloud calls the account: an AWS account alias, an Azure subscription's or a Google Cloud project's name.",
     example: "acme-production",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public providerAccountName?: string = undefined;
 
   @ColumnAccessControl({
@@ -322,18 +256,6 @@ export default class CloudAccount extends BaseModel {
     title: "Cloud Connection",
     description: "The connection that reads this account, if one does.",
   })
-  @ManyToOne(
-    () => {
-      return CloudConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudConnectionId" })
   public cloudConnection?: CloudConnection = undefined;
 
   @ColumnAccessControl({
@@ -341,7 +263,6 @@ export default class CloudAccount extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -349,11 +270,6 @@ export default class CloudAccount extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Cloud Connection ID",
     description: "ID of the connection that reads this account, if one does.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudConnectionId?: ObjectID = undefined;
 
@@ -363,6 +279,7 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -370,10 +287,6 @@ export default class CloudAccount extends BaseModel {
     title: "Resources",
     description: "How many live resources the account has in OneUptime.",
     example: 42,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public resourceCount?: number = undefined;
 
@@ -383,6 +296,7 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
@@ -390,10 +304,6 @@ export default class CloudAccount extends BaseModel {
     title: "Regions",
     description: "How many regions the account's live resources are in.",
     example: 3,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public regionCount?: number = undefined;
 
@@ -408,10 +318,6 @@ export default class CloudAccount extends BaseModel {
     title: "Resource Summary",
     description:
       "The account's live resources counted by type and by region (CloudAccountSummary).",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public resourceSummary?: JSONObject = undefined;
 
@@ -433,10 +339,6 @@ export default class CloudAccount extends BaseModel {
     description:
       "What the account cost this month so far, at its pace and last month, from its cloud's billing, and whether its costs could be read.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public costSummary?: JSONObject = undefined;
 
   /*
@@ -457,10 +359,6 @@ export default class CloudAccount extends BaseModel {
     description:
       "How many ways to spend less the account's cloud recommends and what they would save a month, and whether they could be read.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public savingsSummary?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -469,6 +367,7 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -476,7 +375,6 @@ export default class CloudAccount extends BaseModel {
     title: "Last Read At",
     description: "When a cloud connection last reached the account.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -491,7 +389,6 @@ export default class CloudAccount extends BaseModel {
     description:
       "When the account's inventory last listed every resource it has.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public inventoryListedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -505,23 +402,6 @@ export default class CloudAccount extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudAccountLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudAccountId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 
@@ -537,18 +417,6 @@ export default class CloudAccount extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this account.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -560,11 +428,6 @@ export default class CloudAccount extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this account.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -593,11 +456,6 @@ export default class CloudAccount extends BaseModel {
     defaultValue: true,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isAiInvestigationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -613,11 +471,6 @@ export default class CloudAccount extends BaseModel {
     description:
       "When on, an investigation may also read this account's recent log lines (CloudWatch Logs, Log Analytics, Cloud Logging) through the read-only connection. Log lines can hold customer data, so this is off until someone turns it on. Anyone who may edit the account can turn it on or off.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isAiLogReadEnabled?: boolean = undefined;
 
@@ -643,12 +496,6 @@ export default class CloudAccount extends BaseModel {
     example: ResourceAiRemediationMode.RequireApproval,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: ResourceAiRemediationMode.Disabled,
-  })
   public aiRemediationMode?: ResourceAiRemediationMode = undefined;
 
   @ColumnAccessControl({
@@ -663,10 +510,6 @@ export default class CloudAccount extends BaseModel {
     description:
       "Optional JSON array of command patterns that Automatic mode may run in this account without approval even though they are riskier changes. Each pattern is one cloud catalog command (cloud <operation> RESOURCE [--flag value]) and is compared with the command word by word: * stands for exactly one word (a resource id, a count), never for extra words or flags, and every flag the command uses must be written out in the pattern. At most 50 patterns of at most 500 characters each; a pattern that is not one valid change for this account's cloud is refused. Destructive operations (Denied tier) never run regardless, and an operation that always needs a human still asks. Adding a pattern needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the account can remove patterns or clear the list.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public aiCommandAllowlist?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -675,15 +518,12 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
     description:
       "When an operation from OneUptime AI last succeeded in this account through its Cloud AI agent. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public aiAccessLastVerifiedAt?: Date = undefined;
 
@@ -693,15 +533,12 @@ export default class CloudAccount extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",
     description:
       "The most recent failure OneUptime AI hit in this account — an operation that failed, or a Cloud AI agent that could not connect to it — kept until the next success. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public aiAccessLastError?: string = undefined;
 
@@ -723,10 +560,6 @@ export default class CloudAccount extends BaseModel {
     title: "AI Access Configured At",
     description:
       "When OneUptime AI access to this account was first configured by anyone saving an AI access setting. Set by the server; never cleared, so a Cloud AI agent that connects later never overwrites a setting an operator chose.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public aiAccessConfiguredAt?: Date = undefined;
 
@@ -750,10 +583,6 @@ export default class CloudAccount extends BaseModel {
     description:
       "When this account's Cloud AI agent was last reset: every key it had stopped working, and it stays disconnected until its setup command runs again. Set by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAgentResetAt?: Date = undefined;
 
   /*
@@ -773,6 +602,5 @@ export default class CloudAccount extends BaseModel {
     description:
       "SHA-256 of the keys the account's Cloud AI agent connects with, and of the ones made for a setup command. Server only; never readable.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public aiAgentKeys?: JSONObject = undefined;
 }

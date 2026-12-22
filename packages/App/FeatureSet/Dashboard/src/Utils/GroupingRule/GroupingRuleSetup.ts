@@ -9,6 +9,18 @@ import {
   getRecordsToOpenEpisode,
   isValidRecordsToOpenEpisode,
 } from "Common/Utils/Episode/EpisodeOpeningThreshold";
+import {
+  DEFAULT_FLAPPING_ALERT_COUNT_THRESHOLD,
+  DEFAULT_FLAPPING_COOLDOWN_MINUTES,
+  DEFAULT_FLAPPING_WINDOW_MINUTES,
+  EffectiveFlappingConfig,
+  MAX_FLAPPING_ALERT_COUNT_THRESHOLD,
+  MAX_FLAPPING_MINUTES,
+  MIN_FLAPPING_ALERT_COUNT_THRESHOLD,
+  getEffectiveFlappingConfig,
+  isValidFlappingAlertCountThreshold,
+  isValidFlappingMinutes,
+} from "Common/Utils/Episode/EpisodeFlapping";
 
 /*
  * The plain-language half of the Incident and Alert Grouping Rules pages.
@@ -69,6 +81,7 @@ export enum GroupingRuleKind {
  */
 export enum GroupingMode {
   Monitor = "monitor",
+  AffectedResource = "affected-resource",
   Severity = "severity",
   Title = "title",
   Everything = "everything",
@@ -140,6 +153,7 @@ export type GroupingRuleValues = Record<string, unknown>;
 
 export interface GroupByFieldNames {
   monitor: string;
+  affectedResource: string;
   severity: string;
   title: string;
   labels: string;
@@ -152,6 +166,7 @@ export const GROUP_BY_FIELD_NAMES: Record<GroupingRuleKind, GroupByFieldNames> =
   {
     [GroupingRuleKind.Incident]: {
       monitor: "groupByMonitor",
+      affectedResource: "groupByAffectedResource",
       severity: "groupBySeverity",
       title: "groupByIncidentTitle",
       labels: "groupByIncidentLabels",
@@ -160,6 +175,7 @@ export const GROUP_BY_FIELD_NAMES: Record<GroupingRuleKind, GroupByFieldNames> =
     },
     [GroupingRuleKind.Alert]: {
       monitor: "groupByMonitor",
+      affectedResource: "groupByAffectedResource",
       severity: "groupBySeverity",
       title: "groupByAlertTitle",
       labels: "groupByAlertLabels",
@@ -176,6 +192,7 @@ export const RESOLVE_DELAY_SETTING_FIELD_KEY: string = "resolveDelaySetting";
 export const INACTIVITY_TIMEOUT_SETTING_FIELD_KEY: string =
   "inactivityTimeoutSetting";
 export const MINIMUM_COUNT_SETTING_FIELD_KEY: string = "minimumCountSetting";
+export const FLAPPING_SETTING_FIELD_KEY: string = "flappingSetting";
 
 /*
  * Wait for more incidents before opening an episode: a switch and a count,
@@ -324,6 +341,15 @@ export const GROUPING_RULE_COPY: {
   legacyAssigneeRemove: string;
   legacyAssigneeLookupFailed: string;
   legacyAssigneeFoldedSummary: string;
+  suppressAlertNotificationsTitle: string;
+  suppressAlertNotificationsDescription: string;
+  flappingDetectionTitle: string;
+  flappingDetectionDescription: string;
+  flappingAlertCountLabel: string;
+  flappingWindowLabel: string;
+  flappingCooldownLabel: string;
+  flappingTriggerSentence: string;
+  flappingCooldownSentence: string;
 } = {
   cardDescription: {
     [GroupingRuleKind.Incident]:
@@ -450,6 +476,19 @@ export const GROUPING_RULE_COPY: {
   // Under the folded More fields header, while the rule still has one.
   legacyAssigneeFoldedSummary:
     "This rule still has a default assignee set by an older version of this form. Open this section to add them as owners or remove it.",
+  suppressAlertNotificationsTitle: "Notify on episode instead of each alert",
+  suppressAlertNotificationsDescription:
+    "Skip each alert's on-call pages, owner emails and chat messages when this rule groups it into an episode. Configure notifications on the episode.",
+  flappingDetectionTitle: "Detect and dampen flapping",
+  flappingDetectionDescription:
+    "Mark an episode as flapping when alerts repeat rapidly, hold auto-resolve open for a cooldown period, and dampen extra reopen notifications.",
+  flappingAlertCountLabel: "Flapping Alert Threshold",
+  flappingWindowLabel: "Flapping Window (minutes)",
+  flappingCooldownLabel: "Flapping Cooldown (minutes)",
+  flappingTriggerSentence:
+    "Mark as flapping when {{count}} alerts arrive within {{window}} minutes",
+  flappingCooldownSentence:
+    "Hold open for {{cooldown}} minutes after all alerts resolve",
 };
 
 export interface GroupingModeOption {
@@ -470,6 +509,17 @@ export const GROUPING_MODE_OPTIONS: Array<GroupingModeOption> = [
         "One episode per monitor. A good default for most teams.",
       [GroupingRuleKind.Alert]:
         "One episode per monitor. A good default for most teams.",
+    },
+  },
+  {
+    mode: GroupingMode.AffectedResource,
+    icon: IconProp.Cube,
+    title: "Affected Resource",
+    description: {
+      [GroupingRuleKind.Incident]:
+        "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors.",
+      [GroupingRuleKind.Alert]:
+        "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors.",
     },
   },
   {
@@ -540,6 +590,7 @@ export interface GroupingRuleTemplate {
   timeWindowMinutes: number;
   name: KindCopy;
   description: KindCopy;
+  extraValues?: Partial<Record<GroupingRuleKind, GroupingRuleValues>>;
 }
 
 export const GROUPING_RULE_TEMPLATES: Array<GroupingRuleTemplate> = [
@@ -557,6 +608,23 @@ export const GROUPING_RULE_TEMPLATES: Array<GroupingRuleTemplate> = [
         "One episode per monitor. Incidents from that monitor join it while they arrive within 30 minutes of each other.",
       [GroupingRuleKind.Alert]:
         "One episode per monitor. Alerts from that monitor join it while they arrive within 30 minutes of each other.",
+    },
+  },
+  {
+    id: "same-affected-resource",
+    mode: GroupingMode.AffectedResource,
+    icon: IconProp.Cube,
+    timeWindowMinutes: 30,
+    name: {
+      [GroupingRuleKind.Incident]:
+        "Group incidents on the same affected resource",
+      [GroupingRuleKind.Alert]: "Group alerts on the same affected resource",
+    },
+    description: {
+      [GroupingRuleKind.Incident]:
+        "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors, while they arrive within 30 minutes of each other. Incidents with no affected resources are grouped by monitor.",
+      [GroupingRuleKind.Alert]:
+        "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors, while they arrive within 30 minutes of each other. Alerts with no affected resources are grouped by monitor.",
     },
   },
   {
@@ -623,22 +691,60 @@ export const GROUPING_RULE_TEMPLATES: Array<GroupingRuleTemplate> = [
         "One episode per alert title, for the same problem firing again and again within an hour. Numbers in titles are ignored.",
     },
   },
+  {
+    id: "flapping-protection",
+    mode: GroupingMode.Monitor,
+    icon: IconProp.Refresh,
+    timeWindowMinutes: 30,
+    name: {
+      [GroupingRuleKind.Incident]: "Consolidate flapping incidents",
+      [GroupingRuleKind.Alert]: "Consolidate flapping alerts",
+    },
+    description: {
+      [GroupingRuleKind.Incident]:
+        "One episode per monitor within 30 minutes, with a 10-minute resolve delay and 30-minute reopen window, so a flapping monitor does not open repeated incidents.",
+      [GroupingRuleKind.Alert]:
+        "One episode per monitor within 30 minutes, with flapping detection, a 15-minute cooldown, and per-alert notification suppression, so a flapping monitor pages once.",
+    },
+    extraValues: {
+      [GroupingRuleKind.Incident]: {
+        enableReopenWindow: true,
+        reopenWindowMinutes: 30,
+        enableResolveDelay: true,
+        resolveDelayMinutes: 10,
+      },
+      [GroupingRuleKind.Alert]: {
+        enableReopenWindow: true,
+        reopenWindowMinutes: 30,
+        enableResolveDelay: true,
+        resolveDelayMinutes: 10,
+        enableFlappingDetection: true,
+        flappingAlertCountThreshold: DEFAULT_FLAPPING_ALERT_COUNT_THRESHOLD,
+        flappingWindowMinutes: DEFAULT_FLAPPING_WINDOW_MINUTES,
+        flappingCooldownMinutes: DEFAULT_FLAPPING_COOLDOWN_MINUTES,
+        suppressAlertNotifications: true,
+      },
+    },
+  },
 ];
 
 // The phrases the list's Grouping column is built from.
 export const GROUPING_SUMMARY_COPY: {
   perMonitor: string;
+  perAffectedResource: string;
   perSeverity: string;
   perTitle: string;
   everything: KindCopy;
   connectedServices: KindCopy;
   perCombination: string;
   fieldMonitor: string;
+  fieldAffectedResource: string;
   fieldSeverity: string;
   fieldTitle: string;
   fieldLabels: KindCopy;
   fieldMonitorLabels: string;
   fieldConnectedServices: string;
+  fieldAlertSeries: string;
   timeWindowOn: KindCopy;
   timeWindowOff: KindCopy;
   opensOnceOngoing: KindCopy;
@@ -646,6 +752,9 @@ export const GROUPING_SUMMARY_COPY: {
   reopens: string;
   waitsBeforeResolving: string;
   resolvesWhenQuiet: KindCopy;
+  detectsFlapping: string;
+  flappingFoldedValue: string;
+  suppressesAlertNotifications: string;
   runsOneOnCallPolicy: string;
   runsOnCallPolicies: string;
   showsOnStatusPages: string;
@@ -657,6 +766,7 @@ export const GROUPING_SUMMARY_COPY: {
   days: string;
 } = {
   perMonitor: "One episode per monitor",
+  perAffectedResource: "One episode per affected resource",
   perSeverity: "One episode per severity",
   perTitle: "One episode per title",
   everything: {
@@ -676,6 +786,7 @@ export const GROUPING_SUMMARY_COPY: {
    */
   perCombination: "One episode per combination of: {{fields}}",
   fieldMonitor: "Monitor",
+  fieldAffectedResource: "Affected Resource",
   fieldSeverity: "Severity",
   fieldTitle: "Title",
   fieldLabels: {
@@ -684,6 +795,7 @@ export const GROUPING_SUMMARY_COPY: {
   },
   fieldMonitorLabels: "Monitor Labels",
   fieldConnectedServices: "Connected Services",
+  fieldAlertSeries: "Alert Series",
   timeWindowOn: {
     [GroupingRuleKind.Incident]:
       "New incidents join while they arrive within {{duration}} of the last one",
@@ -718,6 +830,10 @@ export const GROUPING_SUMMARY_COPY: {
       "Resolves after {{duration}} without new incidents",
     [GroupingRuleKind.Alert]: "Resolves after {{duration}} without new alerts",
   },
+  detectsFlapping:
+    "Detects flapping ({{count}} alerts in {{window}}, {{cooldown}} cooldown)",
+  flappingFoldedValue: "{{count}} alerts / {{window}}, {{cooldown}} cooldown",
+  suppressesAlertNotifications: "Suppresses individual alert notifications",
   runsOneOnCallPolicy: "Runs 1 on-call policy",
   runsOnCallPolicies: "Runs {{count}} on-call policies",
   showsOnStatusPages: "Shows episodes on status pages",
@@ -753,19 +869,24 @@ export const getGroupingMode: (
 ): GroupingMode => {
   const names: GroupByFieldNames = GROUP_BY_FIELD_NAMES[kind];
   const monitor: boolean = isOn(values, names.monitor);
+  const affectedResource: boolean = isOn(values, names.affectedResource);
   const severity: boolean = isOn(values, names.severity);
   const title: boolean = isOn(values, names.title);
   const labels: boolean = isOn(values, names.labels);
   const monitorLabels: boolean = isOn(values, names.monitorLabels);
   const connectedServices: boolean = isOn(values, names.connectedServices);
+  const alertSeries: boolean =
+    kind === GroupingRuleKind.Alert && isOn(values, "groupBySeriesFingerprint");
 
   const switchedOn: number = [
     monitor,
+    affectedResource,
     severity,
     title,
     labels,
     monitorLabels,
     connectedServices,
+    alertSeries,
   ].filter(Boolean).length;
 
   if (switchedOn === 0) {
@@ -774,6 +895,10 @@ export const getGroupingMode: (
 
   if (switchedOn === 1 && monitor) {
     return GroupingMode.Monitor;
+  }
+
+  if (switchedOn === 1 && affectedResource) {
+    return GroupingMode.AffectedResource;
   }
 
   if (switchedOn === 1 && severity) {
@@ -840,11 +965,15 @@ export const getGroupByValuesForMode: (
 
   return {
     [names.monitor]: mode === GroupingMode.Monitor,
+    [names.affectedResource]: mode === GroupingMode.AffectedResource,
     [names.severity]: mode === GroupingMode.Severity,
     [names.title]: mode === GroupingMode.Title,
     [names.labels]: false,
     [names.monitorLabels]: false,
     [names.connectedServices]: mode === GroupingMode.ConnectedServices,
+    ...(kind === GroupingRuleKind.Alert
+      ? { groupBySeriesFingerprint: false }
+      : {}),
   };
 };
 
@@ -1030,6 +1159,7 @@ export const getTemplateRuleValues: (data: {
     ...getGroupByValuesForMode(data.template.mode, data.kind),
     enableTimeWindow: true,
     timeWindowMinutes: data.template.timeWindowMinutes,
+    ...(data.template.extraValues?.[data.kind] || {}),
   };
 };
 
@@ -1299,6 +1429,9 @@ export const getGroupingRuleSummary: (data: {
     case GroupingMode.Monitor:
       grouping = translate(GROUPING_SUMMARY_COPY.perMonitor);
       break;
+    case GroupingMode.AffectedResource:
+      grouping = translate(GROUPING_SUMMARY_COPY.perAffectedResource);
+      break;
     case GroupingMode.Severity:
       grouping = translate(GROUPING_SUMMARY_COPY.perSeverity);
       break;
@@ -1316,6 +1449,10 @@ export const getGroupingRuleSummary: (data: {
 
       if (isOn(rule, names.monitor)) {
         fields.push(translate(GROUPING_SUMMARY_COPY.fieldMonitor));
+      }
+
+      if (isOn(rule, names.affectedResource)) {
+        fields.push(translate(GROUPING_SUMMARY_COPY.fieldAffectedResource));
       }
 
       if (isOn(rule, names.severity)) {
@@ -1336,6 +1473,13 @@ export const getGroupingRuleSummary: (data: {
 
       if (isOn(rule, names.connectedServices)) {
         fields.push(translate(GROUPING_SUMMARY_COPY.fieldConnectedServices));
+      }
+
+      if (
+        data.kind === GroupingRuleKind.Alert &&
+        isOn(rule, "groupBySeriesFingerprint")
+      ) {
+        fields.push(translate(GROUPING_SUMMARY_COPY.fieldAlertSeries));
       }
 
       grouping = translate(GROUPING_SUMMARY_COPY.perCombination, {
@@ -1421,6 +1565,39 @@ export const getGroupingRuleSummary: (data: {
     );
   }
 
+  if (
+    data.kind === GroupingRuleKind.Alert &&
+    isOn(rule, "enableFlappingDetection")
+  ) {
+    const flappingConfig: EffectiveFlappingConfig = getEffectiveFlappingConfig({
+      enableFlappingDetection: true,
+      flappingAlertCountThreshold: rule["flappingAlertCountThreshold"],
+      flappingWindowMinutes: rule["flappingWindowMinutes"],
+      flappingCooldownMinutes: rule["flappingCooldownMinutes"],
+    });
+
+    details.push(
+      translate(GROUPING_SUMMARY_COPY.detectsFlapping, {
+        count: flappingConfig.alertCountThreshold,
+        window: formatGroupingDuration({
+          minutes: flappingConfig.windowMinutes,
+          translate,
+        }),
+        cooldown: formatGroupingDuration({
+          minutes: flappingConfig.cooldownMinutes,
+          translate,
+        }),
+      }),
+    );
+  }
+
+  if (
+    data.kind === GroupingRuleKind.Alert &&
+    isOn(rule, "suppressAlertNotifications")
+  ) {
+    details.push(translate(GROUPING_SUMMARY_COPY.suppressesAlertNotifications));
+  }
+
   const onCallPolicies: unknown = rule["onCallDutyPolicies"];
   const onCallPolicyCount: number = Array.isArray(onCallPolicies)
     ? onCallPolicies.length
@@ -1469,6 +1646,7 @@ export const getGroupingRuleSummarySelect: (
 
   const select: Record<string, unknown> = {
     [names.monitor]: true,
+    [names.affectedResource]: true,
     [names.severity]: true,
     [names.title]: true,
     [names.labels]: true,
@@ -1491,6 +1669,15 @@ export const getGroupingRuleSummarySelect: (
 
   if (kind === GroupingRuleKind.Incident) {
     select["showEpisodeOnStatusPage"] = true;
+  }
+
+  if (kind === GroupingRuleKind.Alert) {
+    select["groupBySeriesFingerprint"] = true;
+    select["enableFlappingDetection"] = true;
+    select["flappingAlertCountThreshold"] = true;
+    select["flappingWindowMinutes"] = true;
+    select["flappingCooldownMinutes"] = true;
+    select["suppressAlertNotifications"] = true;
   }
 
   return select;
@@ -1705,6 +1892,150 @@ export const getMinimumCountFoldedValue: (data: {
     : data.translate(GROUPING_SUMMARY_COPY.minimumCount[data.kind], {
         count: count,
       });
+};
+
+export const parseFlappingAlertCount: (value: unknown) => number | null = (
+  value: unknown,
+): number | null => {
+  let parsed: number = NaN;
+
+  if (typeof value === "number") {
+    parsed = value;
+  } else if (typeof value === "string" && WHOLE_NUMBER_TEXT.test(value)) {
+    parsed = Number(value.trim());
+  }
+
+  return isValidFlappingAlertCountThreshold(parsed) ? parsed : null;
+};
+
+export const parseFlappingMinutes: (value: unknown) => number | null = (
+  value: unknown,
+): number | null => {
+  let parsed: number = NaN;
+
+  if (typeof value === "number") {
+    parsed = value;
+  } else if (typeof value === "string" && WHOLE_NUMBER_TEXT.test(value)) {
+    parsed = Number(value.trim());
+  }
+
+  return isValidFlappingMinutes(parsed) ? parsed : null;
+};
+
+export interface FlappingDisplayValue {
+  enabled: boolean;
+  alertCountThreshold: unknown;
+  windowMinutes: unknown;
+  cooldownMinutes: unknown;
+}
+
+export const getFlappingDisplay: (data: {
+  enabled: unknown;
+  alertCountThreshold: unknown;
+  windowMinutes: unknown;
+  cooldownMinutes: unknown;
+}) => FlappingDisplayValue = (data: {
+  enabled: unknown;
+  alertCountThreshold: unknown;
+  windowMinutes: unknown;
+  cooldownMinutes: unknown;
+}): FlappingDisplayValue => {
+  const enabled: boolean = data.enabled === true;
+
+  return {
+    enabled,
+    alertCountThreshold:
+      data.alertCountThreshold === undefined ||
+      data.alertCountThreshold === null
+        ? DEFAULT_FLAPPING_ALERT_COUNT_THRESHOLD
+        : data.alertCountThreshold,
+    windowMinutes:
+      data.windowMinutes === undefined || data.windowMinutes === null
+        ? DEFAULT_FLAPPING_WINDOW_MINUTES
+        : data.windowMinutes,
+    cooldownMinutes:
+      data.cooldownMinutes === undefined || data.cooldownMinutes === null
+        ? DEFAULT_FLAPPING_COOLDOWN_MINUTES
+        : data.cooldownMinutes,
+  };
+};
+
+export const getFlappingValidationError: (data: {
+  enabled: unknown;
+  alertCountThreshold: unknown;
+  windowMinutes: unknown;
+  cooldownMinutes: unknown;
+  translate: GroupingRuleTranslateFunction;
+}) => string | null = (data: {
+  enabled: unknown;
+  alertCountThreshold: unknown;
+  windowMinutes: unknown;
+  cooldownMinutes: unknown;
+  translate: GroupingRuleTranslateFunction;
+}): string | null => {
+  if (data.enabled !== true) {
+    return null;
+  }
+
+  if (parseFlappingAlertCount(data.alertCountThreshold) === null) {
+    return data.translate(COUNT_VALIDATION_MESSAGE, {
+      min: MIN_FLAPPING_ALERT_COUNT_THRESHOLD,
+      max: MAX_FLAPPING_ALERT_COUNT_THRESHOLD,
+    });
+  }
+
+  if (
+    parseFlappingMinutes(data.windowMinutes) === null ||
+    parseFlappingMinutes(data.cooldownMinutes) === null
+  ) {
+    return data.translate(MINUTES_VALIDATION_MESSAGE, {
+      max: MAX_FLAPPING_MINUTES,
+    });
+  }
+
+  return null;
+};
+
+export const getFlappingFoldedValue: (data: {
+  enabled: unknown;
+  alertCountThreshold: unknown;
+  windowMinutes: unknown;
+  cooldownMinutes: unknown;
+  translate: GroupingRuleTranslateFunction;
+}) => string | null = (data: {
+  enabled: unknown;
+  alertCountThreshold: unknown;
+  windowMinutes: unknown;
+  cooldownMinutes: unknown;
+  translate: GroupingRuleTranslateFunction;
+}): string | null => {
+  if (data.enabled !== true) {
+    return null;
+  }
+
+  const count: number | null = parseFlappingAlertCount(
+    data.alertCountThreshold,
+  );
+  const windowMinutes: number | null = parseFlappingMinutes(data.windowMinutes);
+  const cooldownMinutes: number | null = parseFlappingMinutes(
+    data.cooldownMinutes,
+  );
+
+  if (count === null || windowMinutes === null || cooldownMinutes === null) {
+    return "";
+  }
+
+  return data.translate(GROUPING_SUMMARY_COPY.flappingFoldedValue, {
+    count,
+    window: formatGroupingDuration({
+      minutes: windowMinutes,
+      translate: data.translate,
+    }),
+    cooldown: formatGroupingDuration({
+      minutes: cooldownMinutes,
+      translate: data.translate,
+    }),
+  });
 };
 
 /*

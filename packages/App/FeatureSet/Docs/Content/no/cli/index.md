@@ -27,6 +27,7 @@ Hver ressurs i OneUptime-API-et er en kommando, 450 og flere, fra `incident` og 
 ## Før du begynner
 
 - **Node.js og npm**, i en aktuell LTS-versjon, for å installere CLI-en.
+- **En datamaskin CLI-en er bygget for**: Linux på x64 eller arm64, uansett distribusjon (også Alpine, Debian 12 og Ubuntu 22.04), macOS på Intel eller Apple silicon, eller Windows på x64 eller arm64.
 - **En API-nøkkel til prosjektet ditt.** Opprett en under **Prosjektinnstillinger → Avansert → API-nøkler** med **Opprett API-nøkkel**: se [Opprett en API-nøkkel](/docs/api-reference/api-reference#opprett-en-api-nøkkel).
 - **På OneUptime Cloud abonnementet Growth eller høyere.** Et prosjekts API-nøkler virker bare på det: se [API-nøkler og SCIM under abonnementet sitt](/docs/api-reference/api-reference#api-nøkler-og-scim-under-abonnementet-sitt).
 
@@ -45,6 +46,8 @@ Eller installer pakken `@oneuptime/cli` fra npm selv. Den legger til kommandoen 
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+Under installasjonen laster pakken ned CLI-en som er bygget for datamaskinen din fra OneUptime-utgivelsen på GitHub, og kontrollerer den mot sjekksummen pakken inneholder. Bak en proxy går den gjennom proxyen som `HTTPS_PROXY` eller npm-innstillingen `https-proxy` angir, og når vertene som `NO_PROXY` lister opp direkte. Uten tilgang til GitHub setter du `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` til et speil som har utgivelsens `oneuptime-cli-*`-filer, eller `ONEUPTIME_CLI_BINARY_PATH` til en CLI du har bygget selv.
 
 CLI-en utgis sammen med OneUptime og har samme versjonsnummer. På en selvhostet OneUptime installerer du CLI-en i versjonen til OneUptime-en din, slik at kommandoene passer til postene serveren din har:
 
@@ -74,7 +77,7 @@ Den svarer `Logged in successfully. Context "default" is now active.` På en sel
 oneuptime whoami --check
 ```
 
-`login` lagrer nøkkelen uten å spørre OneUptime om den. `--check` spør: den viser prosjektet til nøkkelen, versjonen av OneUptime-en din og CLI-ens, og hva du skal installere når de to er ulike. Avviser OneUptime nøkkelen, se [Feilsøking](/docs/cli/authentication#feilsøking).
+`login` sjekker nøkkelen hos OneUptime før den lagrer den. `--check` spør: den viser prosjektet til nøkkelen, versjonen av OneUptime-en din og CLI-ens, og hva du skal installere når de to er ulike. Avviser OneUptime nøkkelen, se [Feilsøking](/docs/cli/authentication#feilsøking).
 
 ### List hendelsene dine
 
@@ -100,14 +103,14 @@ Listen viser hver type post du kan jobbe med, og kommandoen dens, for eksempel `
 | `oneuptime login [api-key] [instance-url]` | Bekrefter og lagrer en API-nøkkel og en adresse som en kontekst | [Autentisering](/docs/cli/authentication#logg-inn) |
 | `oneuptime context list`, `use`, `current`, `delete` | Lister, bytter, viser og sletter lagrede kontekster | [Autentisering](/docs/cli/authentication#kontekster) |
 | `oneuptime whoami` | Viser URL-en og API-nøkkelen som neste kommando vil bruke, og med `--check` om OneUptime godtar nøkkelen | [Autentisering](/docs/cli/authentication#sjekk-hva-cli-en-vil-bruke) |
-| `oneuptime doctor` | Sjekker legitimasjon, servertilgjengelighet, CLI-versjonssamsvar og administratorhelse | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Sjekker legitimasjon, servertilgjengelighet og CLI-versjonssamsvar, og med en master-API-nøkkel viser den hva serverens egne sjekker fant | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Spør etter eller følger applikasjonslogger filtrert etter tjeneste, alvorlighetsgrad eller tid | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Skriver ut et shell-fullføringsskript for `bash`, `zsh` eller `fish` | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Skriver ut et shell-fullføringsskript for `bash`, `zsh`, `fish` eller `powershell` | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registrerer en utrulling, eller en annen endring, for diagrammer og OneUptime AI | [Utrullinger og endringer](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Får prosjektets datasjekker til å samsvare med en fil i repositoriet ditt | [Kommandoreferanse](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Sender artefaktene til et dbt-prosjekt etter et bygg til Dataobserverbarhet | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | Sender dSYM-ene til en iOS-app etter et bygg, så krasj og heng i den kan leses etter funksjon | [Mobiloppsett](/docs/rum/mobile-setup#last-opp-dsym-filene-dine) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Jobber med én type post | [Ressursoperasjoner](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | Jobber med én type post | [Ressursoperasjoner](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Lister feltene til en ressurs og flaggene som setter dem | [Ressursoperasjoner](/docs/cli/resource-operations#se-feltene-til-en-ressurs) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Gjør det knappene i dashbordet gjør på hendelser, varsler og planlagt vedlikehold | [Ressursoperasjoner](/docs/cli/resource-operations#bekreft-løs-og-legg-til-notater) |
 | `oneuptime <resource> breakdown`, `export` | Deler opp skyforbruket i en periode, eller eksporterer det som en FOCUS 1.2-fil, for `cloud-cost` | [Rapporter og eksporter](/docs/telemetry/cloud-costs#rapporter-og-eksporter) |
@@ -124,8 +127,9 @@ Disse alternativene virker med hver kommando, før eller etter den:
 | `--api-key <key>` | API-nøkkelen for denne kommandoen, i stedet for den lagrede |
 | `--url <url>` | Adressen til OneUptime-en din for denne kommandoen |
 | `--context <name>` | En lagret kontekst for denne kommandoen, i stedet for den gjeldende |
-| `-o, --output <format>` | `table`, `json` eller `wide`: se [Utdataformater](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` eller `wide`, `yaml`: se [Utdataformater](/docs/cli/output-formats) |
 | `--json` | Det samme som `-o json` |
+| `-q, --quiet` | Skriver bare ut ressurs-ID-er, én per linje |
 | `--no-color` | Skriver ut uten farger |
 | `-V, --version` | Skriver ut CLI-ens versjon |
 | `-h, --help` | Viser hjelpen til kommandoen |

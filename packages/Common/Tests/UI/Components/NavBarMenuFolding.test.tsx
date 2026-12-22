@@ -152,11 +152,11 @@ function plainHeading(category: string): HTMLElement {
   return screen.getByRole("heading", { level: 3, name: category });
 }
 
-function storedFolds(): unknown {
+function storedFolds(): Record<string, unknown> | null {
   const raw: string | null = window.localStorage.getItem(
     CATEGORY_FOLDS_STORAGE_KEY,
   );
-  return raw === null ? null : JSON.parse(raw);
+  return raw === null ? null : (JSON.parse(raw) as Record<string, unknown>);
 }
 
 function categoryButtons(): Array<HTMLElement> {
@@ -848,19 +848,20 @@ describe("the keyboard moves over headings and the products on screen", () => {
 
 describe("search ignores folding", () => {
   test.each([
-    ["k8s", "Kubernetes"],
-    ["RUM", "Real User Monitoring"],
-    ["syslog", "Logs"],
-    ["users", "Users"],
-    ["docker", "Docker"],
+    ["k8s", "Kubernetes", ["Kubernetes"]],
+    ["RUM", "Real User Monitoring", ["Real User Monitoring"]],
+    ["syslog", "Logs", ["Logs"]],
+    // Singular/plural matching also finds Real User Monitoring, ranked after Users.
+    ["users", "Users", ["Users", "Real User Monitoring"]],
+    ["docker", "Docker", ["Docker"]],
   ])(
-    "%j finds %s, though its category is folded",
-    (query: string, title: string) => {
+    "%j finds %s first, though its category is folded",
+    (query: string, title: string, expectedTitles: Array<string>) => {
       renderMenu();
 
       queryFor(query);
 
-      expect(productTitles()).toEqual([title]);
+      expect(productTitles()).toEqual(expectedTitles);
       expect(cursorText()).toBe(title);
     },
   );
@@ -1129,5 +1130,44 @@ describe("a menu that names no categories to open on (the Admin Dashboard's)", (
     expect(
       JSON.parse(window.localStorage.getItem(CATEGORY_FOLDS_STORAGE_KEY)!),
     ).toEqual({ Essentials: false });
+  });
+});
+
+describe("Expand all and Collapse all toolbar toggle (#11991)", () => {
+  test("expands all categories, toggles to Collapse all, folds all without remembering Essentials, and hides while searching", () => {
+    renderMenu();
+
+    const toggleAll: HTMLElement = screen.getByTestId("navbar-menu-toggle-all");
+    expect(toggleAll).toHaveTextContent("Expand all");
+    // Does not carry aria-expanded so category row queries stay cleanly separated.
+    expect(toggleAll).not.toHaveAttribute("aria-expanded");
+
+    // Keeps focus on the search input on mousedown.
+    expect(fireEvent.mouseDown(toggleAll)).toBe(false);
+    fireEvent.click(toggleAll);
+
+    expect(foldedCategories()).toEqual([]);
+    expect(toggleAll).toHaveTextContent("Collapse all");
+    expect(productTitles()).toEqual(
+      CATALOG.map((item: MoreMenuItem): string => {
+        return item.title;
+      }),
+    );
+
+    // Clicking Collapse all folds every category without storing Essentials.
+    fireEvent.click(toggleAll);
+    expect(openCategories()).toEqual([]);
+    expect(toggleAll).toHaveTextContent("Expand all");
+    expect(storedFolds()?.["Essentials"]).toBeUndefined();
+
+    // Hidden while a search filter is active.
+    fireEvent.change(search(), { target: { value: "logs" } });
+    expect(screen.queryByTestId("navbar-menu-toggle-all")).toBeNull();
+  });
+
+  test("omits Expand all / Collapse all when category folding is disabled", () => {
+    renderMenu({ categoriesOpenByDefault: undefined });
+
+    expect(screen.queryByTestId("navbar-menu-toggle-all")).toBeNull();
   });
 });

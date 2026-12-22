@@ -65,7 +65,7 @@ const LOCALE_DIRS: Record<string, string> = {
   Accounts: "App/FeatureSet/Accounts/src/Locales",
   AdminDashboard: "App/FeatureSet/AdminDashboard/src/Locales",
   PublicDashboard: "App/FeatureSet/PublicDashboard/src/Locales",
-  Server: "Common/Server/Locales",
+  Server: "../rust/locales",
   APIReference: "App/FeatureSet/APIReference/Locales",
   Docs: "App/FeatureSet/Docs/Locales",
 };

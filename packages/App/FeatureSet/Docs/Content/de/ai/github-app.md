@@ -144,6 +144,7 @@ Abonnieren Sie in den Einstellungen **Permissions & events** Ihrer GitHub App:
 
 | Ereignis | Nötig für |
 | --- | --- |
+| **Check suite** | das CI-Ergebnis eines Fix-Pull-Requests, sobald seine CI fertig ist. GitHub bietet dieses Ereignis nur einer App mit der Berechtigung **Checks** an |
 | **Issue comment** | `@mention`-Befehle in Issues und Pull Requests |
 | **Issues** | das Zuweisen eines Issues an die App und das Auslöser-Label |
 | **Pull request** | ein bei der App angefragtes Review, und Produktionsprüfungen von Pull Requests, wenn sie geöffnet werden und sich ändern |

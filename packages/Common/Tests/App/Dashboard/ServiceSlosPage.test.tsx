@@ -173,6 +173,7 @@ describe("a service's SLOs page", () => {
       ),
     ).toEqual([
       "sliType",
+      "monitors",
       "services",
       "latencyThresholdInMilliseconds",
       // Which of the service's requests count (#8444).
@@ -185,6 +186,7 @@ describe("a service's SLOs page", () => {
       "sloMetricFilter",
       "name",
       "targetPercentage",
+      "onCallDutyPolicies",
       "description",
       "atRiskThresholdPercentage",
       "windowType",

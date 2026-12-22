@@ -1,0 +1,180 @@
+//! The live updates (`ou_realtime`, #14123): Node's socket.io server at
+//! `/realtime/socket`, which `Realtime.init` starts whatever the role. The
+//! dashboard's pages hear the model events the database layer publishes on
+//! the same bus ([`crate::database::AppDatabase::realtime_bus`]), and edit
+//! the postmortems' shared documents, kept in Node's tables. Every replica
+//! hears every other through Valkey, and Enterprise session lengths (when
+//! provided by the Enterprise module) bound socket lifetimes and evict sockets
+//! on `AccessChange::SessionLengthsChanged`.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::Router;
+use ou_admin::realtime_connections::RealtimeConnectionCounts;
+use ou_ai::TelemetryReadScopes;
+use ou_analytics_api::read_scope::{PgResourceScopeStore, ReadScopes};
+use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::session_length::{
+    SessionLengthRule as AuthSessionLengthRule, SessionLengthSource as AuthSessionLengthSource,
+    SessionLengths as AuthSessionLengths,
+};
+use ou_base_api::PgAuthResolver;
+use ou_cache::CacheError;
+use ou_db_pg::{InteractionProps, SqlxPgExecutor};
+use ou_realtime::{
+    AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError, PgPostmortemDocumentStore,
+    PgRealtimeAuthProvider, RealtimeAuthSources, RealtimeBus, RealtimeServerBuilder,
+    SessionLengthRule, SessionLengths, SessionLengthsSource,
+};
+use ou_workers::executors::incidents::WorkerPostmortemMentionNotifier;
+
+use crate::features::Composition;
+use crate::identity;
+use crate::workers;
+
+/// Adapts `ou-auth`'s [`AuthSessionLengthSource`] (in minutes, from the
+/// Enterprise module) into `ou-realtime`'s [`SessionLengthsSource`] (in
+/// milliseconds), forwarding cache invalidations on
+/// `AccessChange::SessionLengthsChanged`.
+#[derive(Debug, Clone)]
+pub struct AuthSessionLengthsAdapter(pub Arc<dyn AuthSessionLengthSource>);
+
+fn minutes_to_ms(minutes: Option<i64>) -> Option<u64> {
+    minutes
+        .and_then(|m| u64::try_from(m).ok())
+        .map(|m| m.saturating_mul(60_000))
+}
+
+fn to_realtime_rule(rule: AuthSessionLengthRule) -> SessionLengthRule {
+    SessionLengthRule {
+        length_ms: minutes_to_ms(rule.length_in_minutes),
+        idle_timeout_ms: minutes_to_ms(rule.idle_timeout_in_minutes),
+    }
+}
+
+/// Sanitizes `ou-auth` session lengths and converts minute limits to milliseconds
+/// for `ou-realtime`, returning `None` when no valid limit is active.
+pub fn to_realtime_session_lengths(lengths: AuthSessionLengths) -> Option<SessionLengths> {
+    let sanitized = lengths.limits()?;
+    Some(SessionLengths {
+        standard: to_realtime_rule(sanitized.standard),
+        sso: to_realtime_rule(sanitized.sso),
+    })
+}
+
+#[async_trait]
+impl SessionLengthsSource for AuthSessionLengthsAdapter {
+    async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError> {
+        let lengths = self
+            .0
+            .user_session_lengths()
+            .await
+            .map_err(|err| AuthProviderError(err.to_string()))?;
+        Ok(lengths.and_then(to_realtime_session_lengths))
+    }
+
+    fn forget_session_lengths(&self) {
+        self.0.forget_user_session_lengths();
+    }
+}
+
+/// Adapts `ou-analytics-api`'s [`ReadScopes`] into `ou-realtime`'s [`AnalyticsRealtimeAccess`]
+/// so ClickHouse model events (`ExceptionItemV3`) are authorized against the reader's exact
+/// service/label/owner scope without querying ClickHouse (#14120).
+#[derive(Debug)]
+pub struct AnalyticsRealtimeAccessAdapter(ReadScopes);
+
+impl AnalyticsRealtimeAccessAdapter {
+    /// Builds an adapter reading resource ownership and labels from `pool`.
+    pub fn on_postgres(pool: sqlx::PgPool) -> Self {
+        Self(ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool))))
+    }
+}
+
+#[async_trait]
+impl AnalyticsRealtimeAccess for AnalyticsRealtimeAccessAdapter {
+    async fn read_scope(
+        &self,
+        props: &InteractionProps,
+        table_name: &str,
+    ) -> Result<AnalyticsReadScope, AuthProviderError> {
+        let scope = TelemetryReadScopes::read_scope(&self.0, props, table_name)
+            .await
+            .map_err(AuthProviderError)?;
+        Ok(AnalyticsReadScope {
+            readable_ids: scope
+                .readable_ids
+                .map(|ids| ids.into_iter().collect::<HashSet<String>>()),
+            blocked_ids: scope.blocked_ids.into_iter().collect::<HashSet<String>>(),
+        })
+    }
+}
+
+/// The socket's routes for `composition`'s server, on `bus`, with no Enterprise
+/// session length limits.
+pub async fn router(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+    auth: &Arc<PgAuthResolver>,
+    bus: RealtimeBus,
+) -> Result<Router, String> {
+    router_with_session_lengths(composition, signing_key, auth, bus, None).await
+}
+
+/// The socket's routes for `composition`'s server, on `bus`: who a socket
+/// is, as the API tells callers apart (its sessions, `auth`, the shared
+/// database layer, and Enterprise `session_lengths` when present), and the
+/// postmortems' documents in PostgreSQL. The server listens to the bus before
+/// the routes are handed back.
+pub async fn router_with_session_lengths(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+    auth: &Arc<PgAuthResolver>,
+    bus: RealtimeBus,
+    session_lengths: Option<Arc<dyn AuthSessionLengthSource>>,
+) -> Result<Router, String> {
+    let pool = composition.datastores.postgres.clone();
+    let identity = identity::auth_config(&composition.config, &composition.env, signing_key);
+    let mut provider = PgRealtimeAuthProvider::new(RealtimeAuthSources {
+        signing_key: signing_key.clone(),
+        identities: Arc::new(PgIdentityStore::new(pool.clone(), &identity)),
+        resolver: auth.clone(),
+        service: composition.database.service(),
+        executor: Arc::new(SqlxPgExecutor::with_waiters(
+            pool.clone(),
+            None,
+            composition.datastores.postgres_waiters.clone(),
+        )),
+    })
+    .with_analytics_access(Arc::new(AnalyticsRealtimeAccessAdapter::on_postgres(
+        pool.clone(),
+    )));
+    if let Some(lengths) = session_lengths {
+        provider = provider.with_session_lengths(Arc::new(AuthSessionLengthsAdapter(lengths)));
+    }
+    let postmortem_deps = workers::executor_deps(composition, false);
+    let postmortem_store = PgPostmortemDocumentStore::new(pool)
+        .with_dashboard_url(format!("{}/dashboard", postmortem_deps.public_base_url()))
+        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(
+            postmortem_deps,
+        )));
+    let mut builder =
+        RealtimeServerBuilder::new(Arc::new(provider), Arc::new(postmortem_store), bus);
+    // The connections it refuses and takes, where OneUptime Health reads them (#12776).
+    if let Some(valkey) = &composition.datastores.cache {
+        let counts = Arc::new(RealtimeConnectionCounts::new(Arc::clone(valkey)));
+        counts.register();
+        builder = builder.connection_counts(counts);
+    }
+    let server = builder.start().await.map_err(unheard)?;
+    Ok(server.router())
+}
+
+/// Why a server whose socket cannot hear the other servers does not start
+/// its routes: the boot step is tried again.
+fn unheard(error: CacheError) -> String {
+    format!("the live updates other servers send cannot be heard: {error}")
+}

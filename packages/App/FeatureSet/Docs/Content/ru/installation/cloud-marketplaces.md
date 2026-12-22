@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Листинг | Пока не опубликован: [свяжитесь с нами](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Пока не опубликован: [свяжитесь с нами](https://oneuptime.com/enterprise/demo) |
+| Листинг | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | Работает на | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | Установка через | Helm, из реестра листинга | Портал Azure | Консоль Google Cloud |
 | OneUptime отправляет отчёты через | Роль IAM своего сервисного аккаунта Kubernetes | Управляемое удостоверение, которое Azure выдаёт установке | Секрет для отчётов, который Google Cloud Marketplace создаёт для развёртывания |
@@ -102,7 +102,13 @@ serviceAccount:
 kubectl get service --namespace <namespace>
 ```
 
-У сервиса, имя которого заканчивается на `-nginx`, есть `EXTERNAL-IP`: создайте для своего доменного имени DNS-запись, которая указывает на этот адрес. Откройте доменное имя и зарегистрируйтесь. Первая учётная запись новой установки становится её главным администратором, который может открыть Admin Dashboard по адресу `/admin`.
+У сервиса, имя которого заканчивается на `-nginx`, есть `EXTERNAL-IP`: создайте для своего доменного имени DNS-запись, которая указывает на этот адрес. Первая учётная запись новой установки становится её главным администратором, который может открыть Admin Dashboard по адресу `/admin`. Создать её может только ссылка для регистрации с токеном настройки установки. Эта команда выводит ссылку, подставив вместо `<name>` имя, которое вы дали установке:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Откройте её и зарегистрируйтесь.
 
 В течение часа метка редакции покажет Enterprise Edition, лицензированную через ваш маркетплейс. Главные администраторы видят метку редакции в шапке Admin Dashboard и в подвале Dashboard.
 

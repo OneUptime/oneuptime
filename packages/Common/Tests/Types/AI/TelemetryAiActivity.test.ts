@@ -23,7 +23,8 @@ import {
 const READY: TelemetryAiReadinessJSON = {
   lane: TelemetryAiLane.Profile,
   isAiEnabled: true,
-  isLaneOn: true,
+  isInsightsOn: true,
+  isFixOn: true,
   connectedRepositoryCount: 2,
   blocker: null,
   automaticFixesToday: 1,
@@ -78,7 +79,11 @@ describe("parseTelemetryAiReadiness", () => {
     ["a list", [READY]],
     ["text", "ready"],
     ["an unknown lane", { ...READY, lane: "Traces" }],
-    ["a switch that is not a yes or no", { ...READY, isLaneOn: "true" }],
+    [
+      "an insights switch that is not a yes or no",
+      { ...READY, isInsightsOn: "true" },
+    ],
+    ["a fix switch that is not a yes or no", { ...READY, isFixOn: "true" }],
     ["a negative count", { ...READY, connectedRepositoryCount: -1 }],
     ["a count that is not a number", { ...READY, automaticFixesToday: "1" }],
     ["an endless count", { ...READY, connectedRepositoryCount: Infinity }],

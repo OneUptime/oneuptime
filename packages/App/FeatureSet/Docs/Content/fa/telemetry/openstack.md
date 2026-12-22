@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Everything is ready. Begin running and processing data.
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مثل `https://oneuptime.com` یا نمونه خودمیزبان شما. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
 | `OPENSTACK_CLOUD_NAME` | بله | نام ابر در OneUptime، که روی هر متریک به‌صورت ویژگی منبع `openstack.cloud.name` درج می‌شود. آن را ثابت نگه دارید: تغییرش یک ابر جدید ثبت می‌کند. پیش‌فرض `openstack` است. |
 | `OPENSTACK_AUTH_URL` | exporter همراه | پاسخی به اسکریپت نصب: نشانی auth Keystone. اگر `/v3` نباشد اضافه می‌شود. |
 | `OPENSTACK_EXPORTER_CLOUDS` | بله | مناطق، در کروشه، مثل `[RegionOne,RegionTwo]`، هر کدام نام یک ورودی `clouds.yaml`. پیش‌فرض `[RegionOne]` است. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-بدون آرگومان، اسکریپت به ماشین نگاه می‌کند، و اگر نتواند تشخیص دهد می‌پرسد. نشانی OneUptime شما، کلید دریافت داده، نام ابر که باید همان نامی باشد که ابر در OneUptime دارد، و منطقه‌ای که این ماشین به آن سرویس می‌دهد را می‌پرسد. هر پاسخ به‌صورت متغیر محیطی هم کار می‌کند، پس اجرا روی یک ناوگان چیزی نمی‌پرسد: `ONEUPTIME_URL`، `ONEUPTIME_TELEMETRY_INGESTION_KEY`، `OPENSTACK_CLOUD_NAME`، `OPENSTACK_REGION_NAME`، `OPENSTACK_NODE_NAME` و `OPENSTACK_LOGS_PROFILE`. اجرای دوباره همان ارتقاست، و هر پاسخ را نگه می‌دارد.
+بدون آرگومان، اسکریپت به ماشین نگاه می‌کند، و اگر نتواند تشخیص دهد می‌پرسد. نشانی OneUptime شما، کلید دریافت داده، نام ابر که باید همان نامی باشد که ابر در OneUptime دارد، و منطقه‌ای که این ماشین به آن سرویس می‌دهد را می‌پرسد. هر پاسخ به‌صورت متغیر محیطی هم کار می‌کند، پس اجرا روی یک ناوگان چیزی نمی‌پرسد: `ONEUPTIME_URL`، `ONEUPTIME_INGESTION_KEY`، `OPENSTACK_CLOUD_NAME`، `OPENSTACK_REGION_NAME`، `OPENSTACK_NODE_NAME` و `OPENSTACK_LOGS_PROFILE`. اجرای دوباره همان ارتقاست، و هر پاسخ را نگه می‌دارد.
 
 | متغیر | برای چیست |
 | --- | --- |
@@ -1547,7 +1547,7 @@ openstack volume list --name 'oneuptime-check-'
 
 ## عامل هوش مصنوعی
 
-`docker-compose.yml` عامل همچنین **عامل هوش مصنوعی OpenStack**، یعنی `oneuptime-openstack-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`)، را اجرا می‌کند. وقتی هوش مصنوعی OneUptime incident یا هشداری روی این ابر را بررسی می‌کند، دستورهای فقط‌خواندنی `openstack` را از طریق آن اجرا می‌کند — `openstack compute service list --host compute-01`، `openstack server list --all-projects --limit 50 --host compute-01`، `openstack server event list ID`، `openstack network agent list`، `openstack volume service list` — و آنچه اجرا کرده را ذکر می‌کند. در عامل هیچ باینری `openstack` و هیچ shellی نیست: هر دستور به یک `GET` به سرویسی تبدیل می‌شود که به آن پاسخ می‌دهد، با اعتبارنامه خود عامل. عامل با همان `OPENSTACK_CLOUD_NAME` که collector گزارش می‌دهد ثبت می‌شود، پس به همین ابر سرویس می‌دهد.
+`docker-compose.yml` عامل همچنین **عامل هوش مصنوعی OpenStack**، یعنی `oneuptime-openstack-ai-agent` (ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)، را اجرا می‌کند. وقتی هوش مصنوعی OneUptime incident یا هشداری روی این ابر را بررسی می‌کند، دستورهای فقط‌خواندنی `openstack` را از طریق آن اجرا می‌کند — `openstack compute service list --host compute-01`، `openstack server list --all-projects --limit 50 --host compute-01`، `openstack server event list ID`، `openstack network agent list`، `openstack volume service list` — و آنچه اجرا کرده را ذکر می‌کند. در عامل هیچ باینری `openstack` و هیچ shellی نیست: هر دستور به یک `GET` به سرویسی تبدیل می‌شود که به آن پاسخ می‌دهد، با اعتبارنامه خود عامل. عامل با همان `OPENSTACK_CLOUD_NAME` که collector گزارش می‌دهد ثبت می‌شود، پس به همین ابر سرویس می‌دهد.
 
 - **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** وقتی عامل وصل شود، هوش مصنوعی OneUptime با آن incidentها و هشدارهای این ابر را بررسی می‌کند، و **نمای کلی** ابر وضعیت عامل را نشان می‌دهد. برای متوقف کردن، `ONEUPTIME_AI_INVESTIGATION=false` را جایی که عامل اجرا می‌شود تنظیم کنید. **هوش مصنوعی** > **عامل هوش مصنوعی** وضعیت عامل، **آزمایش اتصال**، **بازنشانی عامل** و دستورالعمل نصب را دارد، **هوش مصنوعی** > **بینش‌ها** آنچه انجام داده، و **هوش مصنوعی** > **لاگ‌ها** دستورهایی که اجرا کرده.
 - **تا وقتی چیز دیگری نگویید می‌خواند.** fixها تا وقتی دو بار انتخاب نکنید خاموش‌اند، و از اعتبارنامه مخصوص خودشان استفاده می‌کنند: [Fixها](#fixها) را ببینید. کاربران، اعتبارنامه‌ها و تخصیص نقش‌های Keystone، کنسول‌ها، آنچه guest چاپ کرد و secretهای Barbican برای آن ممنوع‌اند، چه برای خواندن چه برای تغییر.
@@ -1741,17 +1741,17 @@ sudo userdel oneuptime-openstack
 
 | ایمیج | از کجا می‌آید | برای چه |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | collector. همیشه، و پروفایل‌های [لاگ‌ها](#لاگهای-سرویس) و [traceها](#ردیابی-درخواستها-در-صفحه-کنترل) همان را اجرا می‌کنند |
+| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | collector. همیشه، و پروفایل‌های [لاگ‌ها](#لاگهای-سرویس) و [traceها](#ردیابی-درخواستها-در-صفحه-کنترل) همان را اجرا می‌کنند |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | exporter همراه، و آنکه سهمیه‌های پروژه را می‌خواند. اگر [exporter خودتان را اجرا می‌کنید](#عامل-را-نصب-و-راهاندازی-کنید) لازم نیست |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | [عامل هوش مصنوعی](#عامل-هوش-مصنوعی). اگر سرویسش را از `docker-compose.yml` بردارید لازم نیست. tag با نام `release` با هر انتشار OneUptime جلو می‌رود، پس هنگام ارتقا دوباره کپی کنید |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [عامل هوش مصنوعی](#عامل-هوش-مصنوعی). اگر سرویسش را از `docker-compose.yml` بردارید لازم نیست. این tag با انتشار OneUptime شما هماهنگ است، پس هنگام ارتقا tag انتشار جدید را کپی کنید |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | فقط [مسیر پایگاه داده](/docs/telemetry/openstack-very-large-clouds#مسیر-پایگاهداده) |
 
 دو موردی که digest دارند با digest کپی می‌شوند، پس mirrorی که digest را نگه دارد همان بایت‌ها را دارد. روی ماشینی که به اینترنت و رجیستری شما می‌رسد، `crane copy` آن را نگه می‌دارد (`skopeo copy --all --preserve-digests` هم همین‌طور). یا آن‌ها را با `docker save` در فایلی ذخیره کنید، از آن طرف ببرید، و با `docker load` روی ماشین عامل بارگذاری کنید.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 سپس، روی ماشین عامل، [اسکریپت نصب](#عامل-را-نصب-و-راهاندازی-کنید) را مثل همیشه از OneUptime خودتان اجرا کنید. تلاش می‌کند ایمیج‌ها را pull کند، وقتی نتواند همین را می‌گوید، و با آنچه ماشین دارد شروع می‌کند. با رجیستری، هر `image:` در `docker-compose.yml` را به نسخه خودتان تغییر دهید و `docker compose up -d` را اجرا کنید. `install.sh` هر بار که اجرا شود `docker-compose.yml` را جایگزین می‌کند و فایل ویرایش‌شده شما را با نام `docker-compose.yml.bak.<timestamp>` نگه می‌دارد، پس پس از یک [ارتقا](#ارتقای-عامل) ویرایش را دوباره انجام دهید.

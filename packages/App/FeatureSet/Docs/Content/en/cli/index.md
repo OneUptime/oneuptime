@@ -27,6 +27,7 @@ Every resource of the OneUptime API is a command, 450 and more of them, from `in
 ## Before you begin
 
 - **Node.js and npm**, a current LTS release, to install the CLI.
+- **A computer the CLI is built for**: Linux on x64 or arm64, whatever the distribution (Alpine, Debian 12 and Ubuntu 22.04 included), macOS on Intel or Apple silicon, or Windows on x64 or arm64.
 - **An API key of your project.** Create one in **Project Settings → Advanced → API Keys** with **Create API Key**: see [Create an API key](/docs/api-reference/api-reference#create-an-api-key).
 - **On OneUptime Cloud, the Growth plan or above.** A project's API keys work only on it: see [API keys and SCIM below their plan](/docs/api-reference/api-reference#api-keys-and-scim-below-their-plan).
 
@@ -45,6 +46,8 @@ Or install the `@oneuptime/cli` package from npm yourself. It adds the `oneuptim
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+As it installs, the package downloads the CLI built for your computer from the OneUptime release on GitHub, and checks it against the checksum the package holds. Behind a proxy, it goes through the proxy that `HTTPS_PROXY` or npm's `https-proxy` setting names, and reaches the hosts that `NO_PROXY` lists directly. Without access to GitHub, set `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` to a mirror that holds the release's `oneuptime-cli-*` files, or `ONEUPTIME_CLI_BINARY_PATH` to a CLI you built yourself.
 
 The CLI is released with OneUptime and has the same version number. On a self-hosted OneUptime, install the CLI of your OneUptime's version, so its commands match the records your server has:
 
@@ -74,7 +77,7 @@ It answers `Logged in successfully. Context "default" is now active.` On a self-
 oneuptime whoami --check
 ```
 
-`login` saves the key without asking OneUptime about it. `--check` asks: it shows the key's project, your OneUptime's version and the CLI's, and what to install when the two differ. If OneUptime refuses the key, see [Troubleshooting](/docs/cli/authentication#troubleshooting).
+`login` checks the key with OneUptime before saving it. `--check` asks: it shows the key's project, your OneUptime's version and the CLI's, and what to install when the two differ. If OneUptime refuses the key, see [Troubleshooting](/docs/cli/authentication#troubleshooting).
 
 ### List your incidents
 
@@ -100,14 +103,14 @@ The list shows every kind of record you can work with, and its command, such as 
 | `oneuptime login [api-key] [instance-url]` | Verifies and saves an API key and an address as a context | [Authentication](/docs/cli/authentication#log-in) |
 | `oneuptime context list`, `use`, `current`, `delete` | Lists, switches, shows and deletes saved contexts | [Authentication](/docs/cli/authentication#contexts) |
 | `oneuptime whoami` | Shows the URL and API key the next command will use, and with `--check` whether OneUptime takes the key | [Authentication](/docs/cli/authentication#check-what-the-cli-will-use) |
-| `oneuptime doctor` | Checks credentials, server reachability, CLI version match and admin health | [Command Reference](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Checks credentials, server reachability and CLI version match, and with a master API key lists what the server's own checks found | [Command Reference](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Queries or tails application logs filtered by service, severity or time | [Command Reference](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Prints a shell completion script for `bash`, `zsh` or `fish` | [Command Reference](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Prints a shell completion script for `bash`, `zsh`, `fish` or `powershell` | [Command Reference](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Records a deploy, or another change, for charts and OneUptime AI | [Deploys and Changes](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Makes the project's data checks match a file in your repository | [Command Reference](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Sends a dbt project's artifacts after a build to Data Observability | [Command Reference](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | Sends an iOS app's dSYMs after a build, so its crashes and hangs read by function | [Mobile Setup](/docs/rum/mobile-setup#upload-your-dsyms) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Works with one kind of record | [Resource Operations](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | Works with one kind of record | [Resource Operations](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Lists a resource's fields, and the flags that set them | [Resource Operations](/docs/cli/resource-operations#see-a-resources-fields) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Does what the dashboard's buttons do on incidents, alerts and scheduled maintenance | [Resource Operations](/docs/cli/resource-operations#acknowledge-resolve-and-add-notes) |
 | `oneuptime <resource> breakdown`, `export` | Breaks a period's cloud spend down, or exports it as a FOCUS 1.2 file, for `cloud-cost` | [Reports and exports](/docs/telemetry/cloud-costs#reports-and-exports) |
@@ -124,8 +127,9 @@ These options work with every command, before or after it:
 | `--api-key <key>` | The API key for this command, in place of the saved one |
 | `--url <url>` | Your OneUptime's address for this command |
 | `--context <name>` | A saved context for this command, in place of the current one |
-| `-o, --output <format>` | `table`, `json` or `wide`: see [Output Formats](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` or `wide`, `yaml`: see [Output Formats](/docs/cli/output-formats) |
 | `--json` | The same as `-o json` |
+| `-q, --quiet` | Prints only resource IDs, one per line |
 | `--no-color` | Prints without colors |
 | `-V, --version` | Prints the CLI's version |
 | `-h, --help` | Shows the help of the command |

@@ -1822,6 +1822,7 @@ export default class CriteriaFilterUtil {
           i.value === CheckOn.IsExpiredCertificate ||
           i.value === CheckOn.IsNotAValidCertificate ||
           i.value === CheckOn.IsRevokedCertificate ||
+          i.value === CheckOn.SupportsPostQuantumKeyExchange ||
           i.value === CheckOn.ExpiresInDays ||
           i.value === CheckOn.ExpiresInHours
         );
@@ -2551,7 +2552,8 @@ export default class CriteriaFilterUtil {
       checkOn === CheckOn.IsSelfSignedCertificate ||
       checkOn === CheckOn.IsExpiredCertificate ||
       checkOn === CheckOn.IsNotAValidCertificate ||
-      checkOn === CheckOn.IsRevokedCertificate
+      checkOn === CheckOn.IsRevokedCertificate ||
+      checkOn === CheckOn.SupportsPostQuantumKeyExchange
     ) {
       options = options.filter((i: DropdownOption) => {
         return i.value === FilterType.True || i.value === FilterType.False;
@@ -3160,15 +3162,11 @@ export default class CriteriaFilterUtil {
    * thresholds. Their criteria form hides the "Filter Type" dropdown
    * entirely and pins every filter to CheckOn.MetricValue.
    *
-   * Every metric-backed type (MonitorTypeHelper's one list) but IoT Device,
-   * which is left out on purpose: its criteria form keeps the full filter
-   * UI, so its criteria stay filters, not alert rules.
+   * Matches MonitorTypeHelper.isMetricBackedMonitor across every metric
+   * and infrastructure metric monitor type, including IoT Device.
    */
   public static isMetricOnlyMonitorType(monitorType: MonitorType): boolean {
-    return (
-      MonitorTypeHelper.isMetricBackedMonitor(monitorType) &&
-      monitorType !== MonitorType.IoTDevice
-    );
+    return MonitorTypeHelper.isMetricBackedMonitor(monitorType);
   }
 
   /*

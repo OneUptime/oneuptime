@@ -178,7 +178,7 @@ OneUptime पॉड मेटाडेटा, लेबल, इमेज, घो
 
 हर 5 मिनट में हर कनेक्टेड Docker या Podman होस्ट के कंटेनर उसी तरह इमेज के हिसाब से वर्गीकृत किए जाते हैं, फिर उनके नामों और उनके Compose, Swarm और Testcontainers लेबल के हिसाब से समूहित और फ़िल्टर किए जाते हैं, उनके द्वारा चलाए जाने वाले कमांड के हिसाब से कभी नहीं (नीचे देखें)। एक Compose सेवा (Compose प्रोजेक्ट और सेवा लेबल के हिसाब से) या एक Swarm सेवा के कंटेनर कई सदस्यों वाला एक डेटाबेस हैं, और उसका वर्कलोड वही सेवा है (`Compose service/<project>-<service>`, `Swarm service/<service>`)। कोई भी दूसरा कंटेनर अपने सटीक नाम (`Container/<name>`) से अपना अलग डेटाबेस है, इसलिए `redis-6379` और `redis-6380` दो ही रहते हैं। Testcontainers, `docker compose run` के एक बार के रन, Docker नोड पर kubelet द्वारा चलाए जाने वाले कंटेनर (Kubernetes डिस्कवरी उन्हें पॉड के रूप में ढूँढती है) और 10 मिनट से कम चलने वाले कंटेनर कभी डेटाबेस नहीं बनते। कंटेनर की उम्र उसका अपटाइम है, इसलिए जो कंटेनर पहले से इतनी देर चल चुका है, वह एजेंट इंस्टॉल होने के बाद पहले ही रन पर डेटाबेस बन जाता है। **इंस्टेंस** चल रहे कंटेनर गिनता है, और हर कंटेनर का पेज वापस उसके डेटाबेस से लिंक होता है (**Open database**)। एक ही नाम से दो बार रजिस्टर हुआ होस्ट एक ही बार पढ़ा जाता है, सबसे हाल में देखे गए रजिस्ट्रेशन के ज़रिए।
 
-एजेंट हर कंटेनर की मेट्रिक्स के साथ ये लेबल भेजता है, जब उसकी `otel-collector-config.yaml` उन्हें कॉपी करती है (`container_labels_to_metric_labels`)। पुराना Docker या Podman एजेंट ऐसा नहीं करता: उसे अपडेट करें, वरना हर कंटेनर अपना अलग डेटाबेस होगा, Testcontainers रन और एक बार के रन भी।
+एजेंट हर कंटेनर की मेट्रिक्स के साथ ये लेबल भेजता है, जब उसकी `otel-collector-config.yaml` उन्हें कॉपी करती है (`container_labels_to_resource_attributes`)। पुराना Docker या Podman एजेंट ऐसा नहीं करता: उसे अपडेट करें, वरना हर कंटेनर अपना अलग डेटाबेस होगा, Testcontainers रन और एक बार के रन भी।
 
 Kubernetes के विपरीत, कंटेनर की कमांड लाइन कभी नहीं पढ़ी जाती (एजेंट इसे नहीं भेजते, क्योंकि इसमें सीक्रेट हो सकते हैं), इसलिए किसी डेटाबेस इमेज का लंबे समय तक चलने वाला क्लाइंट या डीबग कंटेनर (`sleep infinity`, कोई `psql` या `redis-cli` लूप) 10 मिनट चलने के बाद डेटाबेस बन जाता है। उसे हटाने के लिए आर्काइव करें: जिस डेटाबेस को किसी व्यक्ति ने आर्काइव किया है, वह आर्काइव ही रहता है। अगर छोड़ दिया जाए, तो कंटेनर रुकने के 7 दिन बाद वह [अपने आप आर्काइव](#लाइफ़साइकल-आर्काइविंग-और-प्रतिधारण) हो जाता है।
 
@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपके OneUptime इंस्टेंस का URL (उदाहरण के लिए `https://oneuptime.com` या आपका सेल्फ़-होस्टेड होस्ट) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी |
 | `DATABASE_SYSTEM` | हाँ | इंजन, जो `db.system.name` के रूप में लगाया जाता है: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` या `memcached`। `install.sh` आम वर्तनियाँ स्वीकार करती है और मिलती-जुलती कॉन्फ़िग डाउनलोड करती है |
 | `DATABASE_ENDPOINT` | हाँ | वह `host:port` जिससे एजेंट कनेक्ट होता है। जब एजेंट डेटाबेस मशीन पर चलता हो, तो `host.docker.internal:<port>` इस्तेमाल करें (अगर वह अस्वीकार हो, तो [समस्या निवारण](#समस्या-निवारण) देखें)। Elasticsearch / OpenSearch के लिए एक URL: `http://host:9200`, या TLS के लिए `https://` |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | सिर्फ़ `DATABASE_ENDPOINT` का होस्ट; SQL Server रिसीवर होस्ट और पोर्ट अलग-अलग लेता है। `install.sh` इसे लिखती है |
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI एजेंट
 
-Database Agent की `docker-compose.yml` **डेटाबेस AI एजेंट** भी चलाती है, यानी `oneuptime-database-ai-agent` सेवा (इमेज `oneuptime/resource-ai-agent:release`)। जब OneUptime AI इस डेटाबेस पर किसी घटना या अलर्ट की जाँच करता है, तो वह एजेंट से डायग्नोस्टिक माँगता है (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) और, सिर्फ़ आपकी अनुमति होने पर, एक सुधार लागू करता है: एक चल रही क्वेरी रद्द करना या एक सेशन खत्म करना। `db` SQL नहीं है: हर कमांड एक तय कैटलॉग का एक ऑपरेशन है, जिसे एजेंट इंजन के अपने ड्राइवर से, हर स्टेटमेंट पर समय-सीमा वाले केवल-पढ़ने वाले सेशन में चलाता है। OneUptime AI कभी SQL, कोई Redis कमांड या MongoDB शेल कोड नहीं लिखता, और क्वेरी टेक्स्ट हर लिटरल को `?` से बदलकर लौटता है।
+Database Agent की `docker-compose.yml` **डेटाबेस AI एजेंट** भी चलाती है, यानी `oneuptime-database-ai-agent` सेवा (इमेज `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)। जब OneUptime AI इस डेटाबेस पर किसी घटना या अलर्ट की जाँच करता है, तो वह एजेंट से डायग्नोस्टिक माँगता है (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) और, सिर्फ़ आपकी अनुमति होने पर, एक सुधार लागू करता है: एक चल रही क्वेरी रद्द करना या एक सेशन खत्म करना। `db` SQL नहीं है: हर कमांड एक तय कैटलॉग का एक ऑपरेशन है, जिसे एजेंट इंजन के अपने ड्राइवर से, हर स्टेटमेंट पर समय-सीमा वाले केवल-पढ़ने वाले सेशन में चलाता है। OneUptime AI कभी SQL, कोई Redis कमांड या MongoDB शेल कोड नहीं लिखता, और क्वेरी टेक्स्ट हर लिटरल को `?` से बदलकर लौटता है।
 
 - **AI जाँच डिफ़ॉल्ट रूप से चालू है।** एजेंट के कनेक्ट होते ही OneUptime AI इस डेटाबेस की घटनाओं और अलर्ट की जाँच इसके साथ करता है, और डेटाबेस का **अवलोकन** एजेंट की स्थिति दिखाता है। रोकने के लिए, जहाँ एजेंट चलता है वहाँ `ONEUPTIME_AI_INVESTIGATION=false` सेट करें (AI एजेंट पेज पर **AI क्या कर सकता है** के अंतर्गत **बदलें** तरीका दिखाता है), या एजेंट को छोड़ दें।
 - यह PostgreSQL, MySQL (और MariaDB और Percona Server), Redis (और Valkey, KeyDB और Dragonfly) और MongoDB को सपोर्ट करता है। SQL Server, Oracle, Elasticsearch / OpenSearch और Memcached के लिए यह कुछ नहीं चलाता और डेटाबेस के **एआई → AI एजेंट** पेज पर यही बताता है।
@@ -483,7 +483,7 @@ OneUptime Kubernetes एजेंट वाले क्लस्टर मे�
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -507,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.166.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -711,7 +711,6 @@ SQL Server की `sqlserver.*.rate` मेट्रिक्स (बैच अ�
 
 | वेरिएबल | डिफ़ॉल्ट | यह क्या नियंत्रित करता है |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | हर 10 मिनट के रन द्वारा देखी जाने वाली 15 मिनट की विंडो में किसी एंडपॉइंट को कितनी क्वेरी चाहिए, इससे पहले कि ट्रेस उसके लिए डेटाबेस बनाएँ (`pg.connect` जैसे कनेक्शन स्पैन नहीं गिने जाते) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | किसी प्रोजेक्ट में कितने लाइव, गैर-आर्काइव, पहचाने गए डेटाबेस हो सकते हैं, इससे पहले कि ट्रेस, Kubernetes, Docker, Podman और कलेक्टर नए बनाना बंद करें। सिर्फ़ हाथ से बने डेटाबेस छूट में हैं; `0` ऑटोमैटिक निर्माण बंद करता है |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | किसी अनछुए पहचाने गए डेटाबेस के आर्काइव होने से पहले उसके न दिखने के दिन (कम से कम 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | कलेक्टर के कितने मिनट चुप रहने के बाद Engine metrics डिस्कनेक्टेड दिखाता है (कम से कम 10): आखिरी डेटा के बाद कम से कम इतनी देर, और लगभग 12 मिनट तक और ([लाइफ़साइकल](#लाइफ़साइकल-आर्काइविंग-और-प्रतिधारण) देखें) |

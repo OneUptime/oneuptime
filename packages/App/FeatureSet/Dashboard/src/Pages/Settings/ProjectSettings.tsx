@@ -3,7 +3,8 @@ import PageComponentProps from "../PageComponentProps";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import Navigation from "Common/UI/Utils/Navigation";
+import GlobalEvents from "Common/UI/Utils/GlobalEvents";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "Common/Models/DatabaseModels/Project";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import { BILLING_ENABLED } from "Common/UI/Config";
@@ -13,6 +14,8 @@ import RequireUniqueNamesCard from "../../Components/Project/RequireUniqueNamesC
 import ModelSwitchCard from "Common/UI/Components/ModelSwitch/ModelSwitchCard";
 import { isDashboardRecordingConfigured } from "../../Utils/DashboardRecording/DashboardRecordingConfig";
 import { PROJECT_RECORDING_COPY } from "../../Components/DashboardRecording/DashboardRecordingCopy";
+import EventName from "../../Utils/EventName";
+import { mergeSavedProjectDetails } from "../../Utils/SelectedProjectSwitches";
 
 const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
   return (
@@ -40,8 +43,15 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
             hideColumnDescription: true,
           },
         ]}
-        onSaveSuccess={() => {
-          Navigation.reload();
+        onSaveSuccess={(savedProject: Project) => {
+          const updatedProject: Project = mergeSavedProjectDetails(
+            ProjectUtil.getCurrentProject(),
+            savedProject,
+          );
+          ProjectUtil.setCurrentProject(updatedProject);
+          GlobalEvents.dispatchEvent(EventName.PROJECT_UPDATED, {
+            project: BaseModel.toJSON(updatedProject, Project),
+          });
         }}
         modelDetailProps={{
           modelType: Project,

@@ -82,7 +82,7 @@ function translationIn(language: string): i18n {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
     instances[language] = instance;
   }

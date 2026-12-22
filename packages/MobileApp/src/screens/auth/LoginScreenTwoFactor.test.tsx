@@ -87,8 +87,33 @@ jest.mock("@react-navigation/native", () => {
 
 jest.mock("../../storage/serverUrl", () => {
   return {
+    DEFAULT_SERVER_URL: "https://oneuptime.com",
     getServerUrl: async (): Promise<string> => {
       return "https://oneuptime.com";
+    },
+    isDefaultCloudServerUrl: (url: string): boolean => {
+      return (
+        url.trim().replace(/\/+$/, "").toLowerCase() === "https://oneuptime.com"
+      );
+    },
+    subscribeServerUrlChange: (): (() => void) => {
+      return (): void => {};
+    },
+  };
+});
+
+jest.mock("../../api/sso", () => {
+  return {
+    fetchServerSignInMethods: async (): Promise<{
+      isGoogleSignInEnabled: boolean;
+      isMicrosoftSignInEnabled: boolean;
+      isSsoRequired: boolean;
+    }> => {
+      return {
+        isGoogleSignInEnabled: false,
+        isMicrosoftSignInEnabled: false,
+        isSsoRequired: false,
+      };
     },
   };
 });
@@ -195,11 +220,11 @@ async function renderScreen(): Promise<void> {
   await render(<LoginScreen />);
 
   /*
-   * The server URL is read from storage in an effect, so it is the cheapest
-   * proof that the first asynchronous paint has landed. Skipping this wait
+   * The server URL is read from storage in an effect; for OneUptime Cloud the
+   * self-hosted switch link appears once that read settles. Skipping this wait
    * makes every test in the file race the effect.
    */
-  await screen.findByText("https://oneuptime.com");
+  await screen.findByTestId("self-hosted-change-server");
 }
 
 /** Types both credentials and presses Sign In. */

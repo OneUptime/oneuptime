@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap, {
   RumRoutePath,
@@ -304,12 +305,14 @@ describe("the trails", () => {
 });
 
 describe("the reads the pages call", () => {
-  test("five POST routes under one prefix, as TelemetryAPI registers them", () => {
+  const RUST_TELEMETRY_API_PATH: string = path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-analytics-api/src/telemetry_api",
+  );
+
+  test("five POST routes under one prefix, as the Rust telemetry API registers them", () => {
     const telemetryApi: string = stripComments(
-      fs.readFileSync(
-        path.join(__dirname, "../../../Server/API/TelemetryAPI.ts"),
-        "utf8",
-      ),
+      readRustModuleSource(RUST_TELEMETRY_API_PATH),
     );
 
     for (const route of [
@@ -320,25 +323,13 @@ describe("the reads the pages call", () => {
       PRODUCT_ANALYTICS_PERSON_ROUTE,
     ]) {
       expect(route.startsWith("/telemetry/rum/product-analytics/")).toBe(true);
-    }
-
-    for (const route of [
-      PRODUCT_ANALYTICS_SUMMARY_ROUTE,
-      PRODUCT_ANALYTICS_TREND_ROUTE,
-      PRODUCT_ANALYTICS_BREAKDOWN_ROUTE,
-      PRODUCT_ANALYTICS_PEOPLE_ROUTE,
-      PRODUCT_ANALYTICS_PERSON_ROUTE,
-    ]) {
       expect(telemetryApi).toContain(`"${route}"`);
     }
   });
 
-  test("the six event reads are POST routes under the same prefix, written out so the scope guard reads them", () => {
+  test("the six event reads are POST routes under the same prefix in the Rust telemetry API", () => {
     const telemetryApi: string = stripComments(
-      fs.readFileSync(
-        path.join(__dirname, "../../../Server/API/TelemetryAPI.ts"),
-        "utf8",
-      ),
+      readRustModuleSource(RUST_TELEMETRY_API_PATH),
     );
 
     for (const route of [
@@ -350,11 +341,9 @@ describe("the reads the pages call", () => {
       PRODUCT_ANALYTICS_RETENTION_ROUTE,
     ]) {
       expect(route.startsWith("/telemetry/rum/product-analytics/")).toBe(true);
-      /*
-       * TelemetryRoutesReadScope finds a route by its quoted path: a route
-       * registered through a constant would escape its scope check.
-       */
-      expect(telemetryApi).toContain(`router.post(\n  "${route}",`);
+      expect(telemetryApi).toMatch(
+        new RegExp(`\\.route\\(\\s*"${route}",\\s*post\\(`),
+      );
     }
   });
 

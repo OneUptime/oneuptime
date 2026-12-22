@@ -84,7 +84,7 @@ Al aceptar entra en el proyecto al instante, con los permisos de su equipo y la 
 | --- | --- |
 | **Usuario** | Su nombre y su dirección de correo. Hasta que acepte, el nombre que usted escribió para esa persona, si lo hay. |
 | **Equipos** | Cada equipo del proyecto del que forma parte, o al que está invitada. |
-| **Estado** | **Miembro** una vez que se unió, con el número de invitaciones a otros equipos que aún no aceptó. **Invitación enviada** hasta entonces, o **Correo no enviado** cuando el servicio de correo rechazó su último correo de invitación. En un servidor autoalojado que aún no puede enviar correos electrónicos, **Invitado** en su lugar: la invitación se crea, pero no se envía ningún correo. |
+| **Estado** | **Miembro** una vez que se unió, con el número de invitaciones a otros equipos que aún no aceptó. **Invitación enviada** hasta entonces, **Correo no enviado** cuando el servicio de correo rechazó su último correo de invitación, o **Correo rebotado** cuando su propio servidor de correo lo rechazó. En un servidor autoalojado que aún no puede enviar correos electrónicos, **Invitado** en su lugar: la invitación se crea, pero no se envía ningún correo. |
 
 Filtre la lista por **Usuario**, **Estado** o **Equipo**. Haga clic en una fila para abrir la página de la persona:
 
@@ -162,6 +162,10 @@ En un servidor autoalojado que aún no puede enviar correos electrónicos, regis
 
 :::details Una persona muestra Correo no enviado
 El servicio de correo rechazó su último correo de invitación, así que no le llegó nada. Señale **Correo no enviado**, o tóquelo, para ver el motivo, tal como lo dice la pestaña **Correo electrónico** de los **Registros de notificación** del proyecto. Compruebe la dirección a la que invitó y, cuando el correo funcione, abra el menú de la fila de la persona en **Usuarios**, **⋯**, y haga clic en **Reenviar invitación**: vuelve a aparecer como **Invitación enviada** en cuanto sale. En un servidor autoalojado, el administrador del servidor puede enviarle su enlace de invitación en su lugar: un administrador maestro hace clic en **Obtener enlace de invitación** en el mismo menú.
+:::
+
+:::details Una persona muestra Correo rebotado
+El servicio de correo envió su último correo de invitación, y su propio servidor de correo lo rechazó definitivamente, como hace con una dirección que no existe o un buzón cerrado. Señale **Correo rebotado**, o tóquelo, para ver la respuesta de ese servidor, tal como la dice la pestaña **Correo electrónico** de los **Registros de notificación** del proyecto. Compruebe la dirección a la que invitó y luego abra el menú de la fila de la persona en **Usuarios**, **⋯**, y haga clic en **Reenviar invitación**: vuelve a aparecer como **Invitación enviada** en cuanto sale. Si la dirección es incorrecta, haga clic en **Eliminar del proyecto** en el mismo menú e invite la dirección correcta.
 :::
 
 :::details Invitar usuario dice que los usuarios se gestionan con SCIM Push Groups

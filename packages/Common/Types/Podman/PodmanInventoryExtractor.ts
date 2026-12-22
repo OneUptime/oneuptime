@@ -1,6 +1,16 @@
 import OneUptimeDate from "../Date";
 import { JSONObject } from "../JSON";
-import { ParsedPodmanResource } from "../../Server/Services/PodmanResourceService";
+
+export interface ParsedPodmanResource {
+  kind: string;
+  name: string;
+  containerId: string | null;
+  imageName: string | null;
+  state: string | null;
+  labels: JSONObject | null;
+  resourceCreationTimestamp: Date | null;
+  lastSeenAt: Date;
+}
 
 /*
  * ------------------------------------------------------------------

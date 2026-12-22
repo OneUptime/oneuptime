@@ -1,20 +1,9 @@
-import HeldPermissionsUtil, { HeldPermissions } from "../HeldPermissions";
+import HeldPermissionsUtil from "../HeldPermissions";
 import Permission, {
-  PermissionHelper,
-  UserPermission,
   UserTenantAccessPermission,
+  doesPermissionsIntersect,
   instanceOfUserTenantAccessPermission,
 } from "../Permission";
-
-interface CachedHeldPermissions {
-  length: number;
-  held: HeldPermissions;
-}
-
-const heldPermissionsByRowsCache: WeakMap<
-  ReadonlyArray<UserPermission>,
-  CachedHeldPermissions
-> = new WeakMap();
 
 export default class ModelPermission {
   /*
@@ -32,39 +21,25 @@ export default class ModelPermission {
     modelPermissions: Array<Permission>,
   ): boolean {
     if (instanceOfUserTenantAccessPermission(userProjectPermissions)) {
-      const rows: ReadonlyArray<UserPermission> =
-        userProjectPermissions.permissions;
-      let held: HeldPermissions;
-
-      if (Array.isArray(rows)) {
-        const cached: CachedHeldPermissions | undefined =
-          heldPermissionsByRowsCache.get(rows);
-
-        if (cached && cached.length === rows.length) {
-          held = cached.held;
-        } else {
-          held = HeldPermissionsUtil.fromRows({ rows });
-          heldPermissionsByRowsCache.set(rows, {
-            length: rows.length,
-            held,
-          });
-        }
-      } else {
-        held = HeldPermissionsUtil.fromRows({ rows });
-      }
-
-      return HeldPermissionsUtil.holdsAnyOf(held, modelPermissions || []);
+      return HeldPermissionsUtil.holdsAnyOf(
+        HeldPermissionsUtil.fromRows({
+          rows: userProjectPermissions.permissions,
+        }),
+        modelPermissions || [],
+      );
     }
 
     const userPermissions: Array<Permission> =
       userProjectPermissions as Array<Permission>;
 
+    /*
+     * The function, not PermissionHelper's method: every page that reads a
+     * model reaches this file, and naming PermissionHelper would load its
+     * table there (#12645).
+     */
     return Boolean(
       userPermissions &&
-        PermissionHelper.doesPermissionsIntersect(
-          modelPermissions,
-          userPermissions,
-        ),
+        doesPermissionsIntersect(modelPermissions, userPermissions),
     );
   }
 }

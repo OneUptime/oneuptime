@@ -7,19 +7,17 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import Color from "../../Types/Color";
-import ColumnLength from "../../Types/Database/ColumnLength";
 
 /*
  * Every state change worth remembering about a data store. The overview page
@@ -86,9 +84,7 @@ export enum DataStoreFeedEventType {
 })
 @CrudApiEndpoint(new Route("/data-store-feed"))
 @OwnedThrough("dataStoreId", DataStore)
-@Entity({
-  name: "DataStoreFeed",
-})
+@TimeOrderedIds()
 @TableMetadata({
   tableName: "DataStoreFeed",
   singularName: "Data Store Feed",
@@ -97,7 +93,7 @@ export enum DataStoreFeedEventType {
   tableDescription:
     "Log of everything that happened to this data store - creation, updates, owner changes and the rules that made them.",
 })
-@Index(["dataStoreId", "postedAt"]) // Data Store feed page: feed sorted by postedAt
+// Data Store feed page: feed sorted by postedAt
 export default class DataStoreFeed extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -125,18 +121,6 @@ export default class DataStoreFeed extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -157,7 +141,6 @@ export default class DataStoreFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -165,11 +148,6 @@ export default class DataStoreFeed extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -199,18 +177,6 @@ export default class DataStoreFeed extends BaseModel {
     description: "Relation to Data Store in which this resource belongs",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataStoreId" })
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl({
@@ -231,18 +197,12 @@ export default class DataStoreFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Data Store ID",
     description: "Relation to Data Store ID in which this resource belongs",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataStoreId?: ObjectID = undefined;
 
@@ -273,18 +233,6 @@ export default class DataStoreFeed extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -312,11 +260,6 @@ export default class DataStoreFeed extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -343,11 +286,6 @@ export default class DataStoreFeed extends BaseModel {
     title: "Log (in Markdown)",
     description: "Log of the data store change in Markdown",
     example: "👨🏻‍💻 Added **Jane Doe** as the owner of this data store.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
   })
   public feedInfoInMarkdown?: string = undefined;
 
@@ -377,11 +315,6 @@ export default class DataStoreFeed extends BaseModel {
     example:
       "### Additional Context\n\nThis data store was discovered from incoming telemetry.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-    unique: false,
-  })
   public moreInformationInMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -410,11 +343,6 @@ export default class DataStoreFeed extends BaseModel {
     description: "Data Store Feed Event",
     example: "DataStoreCreated",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public dataStoreFeedEventType?: DataStoreFeedEventType = undefined;
 
   @ColumnAccessControl({
@@ -441,13 +369,6 @@ export default class DataStoreFeed extends BaseModel {
     title: "Color",
     description: "Display color for this feed item",
     example: "#3498db",
-  })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: false,
-    unique: false,
-    transformer: Color.getDatabaseTransformer(),
   })
   public displayColor?: Color = undefined;
 
@@ -478,18 +399,6 @@ export default class DataStoreFeed extends BaseModel {
       "Relation to User who this feed belongs to (if this feed belongs to a User)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -517,11 +426,6 @@ export default class DataStoreFeed extends BaseModel {
       "User who this feed belongs to (if this feed belongs to a User)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -547,11 +451,6 @@ export default class DataStoreFeed extends BaseModel {
     description: "Date and time when the feed was posted",
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public postedAt?: Date = undefined;
 }

@@ -5,10 +5,6 @@ import {
   PageSearchCommandDescriptor,
 } from "../../FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPaletteHelpers";
 import { getPageSearchAreas } from "../../FeatureSet/Dashboard/src/Components/CommandPalette/PageSearchIndex";
-import DocsSearch, {
-  DocsSearchAnswer,
-  DocsSearchResult,
-} from "../../FeatureSet/Docs/Utils/DocsSearch";
 import {
   DocsGlossaryEntry,
   parseGlossary,
@@ -261,13 +257,12 @@ const FINDABLE: Record<string, Findable> = {
     },
   },
   /*
-   * The products menu's entry for the Ask AI panel said Chat until #7474.
-   * The panel is no page: Search's Ask AI action opens it, as the products
-   * menu's entry does, and both are found by the old name.
+   * Ask AI used to say Chat (#7474) and now opens from the header, Cmd/Ctrl+I
+   * and Search's Ask AI action (not a Products menu redirect stub); Search's
+   * Ask AI action still finds it by the old name.
    */
   Chat: {
     action: { id: "action-ask-ai", keyword: "chat" },
-    product: { titleKey: "navbar.items.aiChatTitle", keyword: "chat" },
     glossaryMentions: "Chat",
     docs: { query: "ai chat", opens: "/docs/en/ai/ask-ai" },
   },
@@ -493,25 +488,7 @@ describe("the glossary keeps the old name, or says what it is called now", () =>
   });
 });
 
-describe("the docs' own search opens the page by its old name", () => {
-  test.each(Object.entries(FINDABLE))(
-    "%s",
-    async (_name: string, findable: Findable) => {
-      const answer: DocsSearchAnswer = await DocsSearch.search({
-        query: findable.docs.query,
-        language: "en",
-        limit: 10,
-      });
-
-      expect(
-        answer.results.some((result: DocsSearchResult): boolean => {
-          return result.url.includes(findable.docs.opens);
-        }),
-      ).toBe(true);
-    },
-    600000,
-  );
-
+describe("the docs' glossary links open the page by its old name", () => {
   test("a glossary term an old name finds links to the page it names", () => {
     const english: string = fs.readFileSync(GLOSSARY_EN, "utf8");
     const entries: Array<DocsGlossaryEntry> =

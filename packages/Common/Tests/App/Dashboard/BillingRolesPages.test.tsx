@@ -17,7 +17,8 @@ import BillingInvoice, {
 import BillingPaymentMethod from "../../../Models/DatabaseModels/BillingPaymentMethod";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import SubscriptionPlan from "../../../Types/Billing/SubscriptionPlan";
 import ActionButtonSchema from "../../../UI/Components/ActionButton/ActionButtonSchema";
 import PermissionUtil from "../../../UI/Utils/Permission";
@@ -440,7 +441,7 @@ describe("the gates read the server's lists", () => {
 
 describe("Settings > Billing", () => {
   it.each(BILLING_ROLES)(
-    "%s sees Add Payment Method, Set as Default and Re-sync Autopay locked, saying why",
+    "%s sees Add Payment Method and Set as Default locked, saying why",
     async (role: Permission) => {
       grant([role]);
 
@@ -456,18 +457,16 @@ describe("Settings > Billing", () => {
         ),
       );
 
-      for (const title of ["Set as Default", "Re-sync Autopay"]) {
-        const action: ActionButtonSchema<BillingPaymentMethod> =
-          tableAction<BillingPaymentMethod>(title);
+      const action: ActionButtonSchema<BillingPaymentMethod> =
+        tableAction<BillingPaymentMethod>("Set as Default");
 
-        expect([title, action.disabled]).toEqual([title, true]);
-        expect(action.tooltip).toBe(
-          lockedReason(
-            BillingActionCopy.setDefaultPaymentMethodRefused,
-            PAYMENT_METHOD_SET_DEFAULT_PERMISSIONS,
-          ),
-        );
-      }
+      expect(action.disabled).toBe(true);
+      expect(action.tooltip).toBe(
+        lockedReason(
+          BillingActionCopy.setDefaultPaymentMethodRefused,
+          PAYMENT_METHOD_SET_DEFAULT_PERMISSIONS,
+        ),
+      );
     },
   );
 
@@ -483,9 +482,9 @@ describe("Settings > Billing", () => {
       expect(add.disabled).toBeFalsy();
       expect(add.tooltip).toBeUndefined();
 
-      for (const title of ["Set as Default", "Re-sync Autopay"]) {
-        expect(tableAction<BillingPaymentMethod>(title).disabled).toBeFalsy();
-      }
+      expect(
+        tableAction<BillingPaymentMethod>("Set as Default").disabled,
+      ).toBeFalsy();
     },
   );
 

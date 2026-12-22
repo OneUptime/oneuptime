@@ -1,0 +1,87 @@
+{#
+    A page that is not translated yet shows the English copy. The article is
+    marked as English, so it reads left to right on a right-to-left page and a
+    screen reader switches voice for it. The server says whether the page is
+    the docs' hub (isDocsHub) and where its category opens (category.url).
+#}
+{% set isOtherLanguage = contentLang and contentLang != lang %}
+<article class="docs-article">
+    <nav aria-label="{{ t("ui.breadcrumbAria") }}" class="mb-5">
+        <ol class="docs-breadcrumb flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            <li>
+                <a href="/docs/{{ lang }}/introduction/getting-started">{{ t("ui.docs")|safe }}</a>
+            </li>
+            <li aria-hidden="true" class="flex items-center">
+                <svg class="docs-breadcrumb__sep docs-rtl-mirror" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                </svg>
+            </li>
+            <li>
+                {% if category.url %}
+                <a href="{{ category.url }}">{{ category.title|safe }}</a>
+                {% else %}
+                <span>{{ category.title|safe }}</span>
+                {% endif %}
+            </li>
+            <li aria-hidden="true" class="flex items-center">
+                <svg class="docs-breadcrumb__sep docs-rtl-mirror" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                </svg>
+            </li>
+            <li aria-current="page"><span class="docs-breadcrumb__current">{{ link.title|safe }}</span></li>
+        </ol>
+    </nav>
+
+    {% if isDocsHub %}
+    {% include "docs_hub_hero.html" %}
+    {% else %}
+    <header class="mb-8">
+        <h1 class="docs-title">{{ link.title|safe }}</h1>
+        {% if markdownUrl %}
+        {#
+            The page as Markdown, to read raw or to paste into an AI assistant.
+            The copy button ships hidden: the page's script shows it once it
+            knows the clipboard is there to write to. The Markdown is never a
+            search result of its own (it is served noindex), so search engines
+            are not asked to follow the link to it either.
+        #}
+        <div class="docs-page-actions">
+            <button type="button" class="docs-page-action" data-copy-page data-markdown-url="{{ markdownUrl }}" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+                <span class="docs-page-action__label">{{ t("ui.copyPage")|safe }}</span>
+            </button>
+            <a class="docs-page-action" href="{{ markdownUrl }}" target="_blank" rel="noopener nofollow">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                <span>{{ t("ui.viewAsMarkdown")|safe }}</span>
+            </a>
+            <a class="docs-page-action" href="/docs/llms.txt" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                <span>{{ t("ui.llmsTxt")|safe }}</span>
+            </a>
+        </div>
+        {% endif %}
+    </header>
+    {% endif %}
+
+    <!-- Collapsible On This Page TOC for mobile & tablet (< xl) -->
+    <details id="mobile-toc" class="docs-mobile-toc mb-6 xl:hidden" hidden>
+        <summary class="docs-mobile-toc__summary">
+            <span class="flex items-center gap-2">
+                <svg class="h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h10M4 18h14"/>
+                </svg>
+                <span>{{ t("ui.onThisPage")|safe }}</span>
+            </span>
+            <svg class="docs-mobile-toc__chevron h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+            </svg>
+        </summary>
+        <nav aria-label="{{ t("ui.onThisPage") }}" class="docs-mobile-toc__body">
+            <ul id="mobile-toc-list" role="list"></ul>
+        </nav>
+    </details>
+
+    <div class="docs-content" id="docs-content"{% if isOtherLanguage %} lang="{{ contentLang }}" dir="{{ contentDir }}"{% endif %}>
+        {{ content|safe }}
+    </div>
+</article>

@@ -9,6 +9,8 @@ import {
   TELEMETRY_INGESTION_BUDGET_MAX_DAILY_GB,
   TELEMETRY_INGESTION_BUDGET_MAX_RATE_MB_PER_SECOND,
   TELEMETRY_INGESTION_BUDGET_SIGNALS,
+  TELEMETRY_INGESTION_BUDGET_TOTAL_DAILY_COLUMN,
+  TELEMETRY_INGESTION_BUDGET_TOTAL_RATE_COLUMN,
   TelemetryIngestionBudgetSignal,
 } from "Common/Types/Telemetry/TelemetryIngestionBudget";
 
@@ -18,6 +20,9 @@ import {
  * (Projects > a project). One field per signal, in the order the Usage page
  * lists them, each titled as written here so the Admin locales can word it.
  */
+
+export const TOTAL_DAILY_BUDGET_TITLE: string = "All Signals (GB per day)";
+export const TOTAL_RATE_LIMIT_TITLE: string = "All Signals (MB per second)";
 
 export const DAILY_BUDGET_TITLES: Record<
   TelemetryIngestionBudgetSignal,
@@ -159,4 +164,66 @@ export const getRateLimitDetailFields: <TBaseModel extends BaseModel>(
   level: IngestionBudgetLevel,
 ): Array<DetailField<TBaseModel>> => {
   return getDetailFields<TBaseModel>({ level: level, isDaily: false });
+};
+
+export const getTotalBudgetFormFields: <TBaseModel extends BaseModel>(
+  level: IngestionBudgetLevel,
+) => Array<FormField<TBaseModel>> = <TBaseModel extends BaseModel>(
+  level: IngestionBudgetLevel,
+): Array<FormField<TBaseModel>> => {
+  return [
+    {
+      field: {
+        [TELEMETRY_INGESTION_BUDGET_TOTAL_DAILY_COLUMN]: true,
+      } as unknown as FormField<TBaseModel>["field"],
+      title: TOTAL_DAILY_BUDGET_TITLE,
+      fieldType: FormFieldSchemaType.Number,
+      required: false,
+      hideColumnDescription: true,
+      placeholder: placeholderFor(level),
+      validation: {
+        minValue: level === IngestionBudgetLevel.Project ? 0 : undefined,
+        maxValue: TELEMETRY_INGESTION_BUDGET_MAX_DAILY_GB,
+      },
+    },
+    {
+      field: {
+        [TELEMETRY_INGESTION_BUDGET_TOTAL_RATE_COLUMN]: true,
+      } as unknown as FormField<TBaseModel>["field"],
+      title: TOTAL_RATE_LIMIT_TITLE,
+      fieldType: FormFieldSchemaType.Number,
+      required: false,
+      hideColumnDescription: true,
+      placeholder: placeholderFor(level),
+      validation: {
+        minValue: level === IngestionBudgetLevel.Project ? 0 : undefined,
+        maxValue: TELEMETRY_INGESTION_BUDGET_MAX_RATE_MB_PER_SECOND,
+      },
+    },
+  ];
+};
+
+export const getTotalBudgetDetailFields: <TBaseModel extends BaseModel>(
+  level: IngestionBudgetLevel,
+) => Array<DetailField<TBaseModel>> = <TBaseModel extends BaseModel>(
+  level: IngestionBudgetLevel,
+): Array<DetailField<TBaseModel>> => {
+  return [
+    {
+      field: {
+        [TELEMETRY_INGESTION_BUDGET_TOTAL_DAILY_COLUMN]: true,
+      } as unknown as DetailField<TBaseModel>["field"],
+      title: TOTAL_DAILY_BUDGET_TITLE,
+      fieldType: FieldType.Number,
+      placeholder: placeholderFor(level),
+    },
+    {
+      field: {
+        [TELEMETRY_INGESTION_BUDGET_TOTAL_RATE_COLUMN]: true,
+      } as unknown as DetailField<TBaseModel>["field"],
+      title: TOTAL_RATE_LIMIT_TITLE,
+      fieldType: FieldType.Number,
+      placeholder: placeholderFor(level),
+    },
+  ];
 };

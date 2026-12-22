@@ -148,11 +148,19 @@ test.describe("the cluster's menu", () => {
     await expect(
       menu.getByRole("link", { name: /DeploymentConfigs/ }),
     ).toContainText("3");
+    const networkingToggle: Locator = menu.getByRole("button", {
+      name: "Networking",
+      exact: true,
+    });
+    await expect(networkingToggle).toBeVisible();
+    // Networking starts folded on the cluster Overview (#11667); opening it shows Routes and Services.
+    await expect(networkingToggle).toHaveAttribute("aria-expanded", "false");
+    await networkingToggle.click();
+    await expect(networkingToggle).toHaveAttribute("aria-expanded", "true");
     await expect(menu.getByRole("link", { name: /Routes/ })).toContainText("5");
     await expect(menu.getByRole("link", { name: /Services/ })).toContainText(
       "5",
     );
-    await expect(menu.getByText("Networking", { exact: true })).toBeVisible();
   });
 
   test("the Overview's quick links lead to them", async ({

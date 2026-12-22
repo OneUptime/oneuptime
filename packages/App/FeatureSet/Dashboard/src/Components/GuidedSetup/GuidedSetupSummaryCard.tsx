@@ -5,7 +5,12 @@ import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, { FunctionComponent, ReactElement, ReactNode } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  ReactNode,
+  useState,
+} from "react";
 
 /*
  * THE COMPLETION SUMMARY EVERY GUIDED SETUP ENDS ON: an emerald completion
@@ -54,6 +59,8 @@ const GuidedSetupSummaryCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const [isCelebrationDismissed, setIsCelebrationDismissed] =
+    useState<boolean>(false);
 
   return (
     <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
@@ -75,6 +82,45 @@ const GuidedSetupSummaryCard: FunctionComponent<ComponentProps> = (
         </h2>
       </div>
       <div className="px-5 py-5 sm:px-6">
+        {!isCelebrationDismissed ? (
+          <div
+            data-testid="guided-setup-celebration"
+            role="status"
+            className="ou-animate-panel-in mb-5 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3"
+          >
+            <div className="flex min-w-0 items-start gap-2.5">
+              <span
+                aria-hidden="true"
+                className="mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-full bg-emerald-100 text-emerald-700"
+              >
+                <Icon icon={IconProp.Sparkles} className="h-3.5 w-3.5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-emerald-900">
+                  {translator.translateText("Setup complete")}
+                </p>
+                <p className="mt-0.5 text-xs leading-5 text-emerald-800">
+                  {translator.translateText(
+                    "Everything you configured below is live and ready to use.",
+                  )}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="guided-setup-celebration-dismiss"
+              aria-label={translator.translateText("Dismiss")}
+              onClick={() => {
+                setIsCelebrationDismissed(true);
+              }}
+              className="flex-none rounded-md p-1 text-emerald-700 transition hover:bg-emerald-100 hover:text-emerald-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+            >
+              <Icon icon={IconProp.Close} className="h-4 w-4" />
+            </button>
+          </div>
+        ) : (
+          <></>
+        )}
         <dl className="divide-y divide-gray-100">
           {props.rows.map((row: GuidedSetupSummaryDetailRow): ReactElement => {
             return (

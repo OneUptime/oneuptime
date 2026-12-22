@@ -8,26 +8,37 @@ This image is OneUptime's runner: a self-hosted agent that executes runbook
 steps in your own infrastructure, runs `kubectl` for OneUptime AI on the
 clusters it is given access to, and, when enabled, opens AI code-fix pull
 requests in your repositories. It is the image every OneUptime release
-publishes on Docker Hub as `oneuptime/runner`, on Iron Bank's Node.js 26
+publishes on Docker Hub as `oneuptime/runner`, on Iron Bank's Debian 12
 image. It is licensed under the Apache License 2.0 ([LICENSE](LICENSE)).
 
 ## How it is built
 
-The Dockerfile copies the runner in `/usr/src`, `kubectl` (which the release
-downloads from Kubernetes and checks against its sha256) and the CA
-certificates the release trusts out of the release's image, which
-`hardening_manifest.yaml` pins by digest, onto Iron Bank's Node.js 26 image.
-Both images are Node.js 26 on Debian 13. It then installs the release's Debian
-packages, and sets the release's environment, entrypoint (`tini`), user and
-start command. The source is
+The Dockerfile copies three things out of the release's image, which
+`hardening_manifest.yaml` pins by digest:
+- the runner, `/usr/local/bin/oneuptime-runner`, one Rust binary;
+- `kubectl`, which the release downloads from Kubernetes and checks against its
+  sha256;
+- the CA certificates the release trusts, `/usr/local/share/ca-certificates`.
+
+These go onto Iron Bank's Debian 12 image, the Debian the release is built on.
+The Dockerfile then installs the Debian packages the release keeps:
+- `bash`, `bzip2`, `curl`, `git`, `openssh-client`, `procps`, `unzip`, `wget`
+  and `xz-utils`, which runbook steps run with;
+- `tini`, the entrypoint, which reaps the processes steps leave behind;
+- `ca-certificates`.
+
+It sets the release's environment, working directory (`/app`) and entrypoint
+(`tini`, which starts `/usr/local/bin/oneuptime-runner`). The source is
 [IronBank/Runner](https://github.com/OneUptime/oneuptime/tree/main/IronBank/Runner)
 in OneUptime's repository.
 
+The container runs as user and group 65532 (`nonroot`), as the release's does.
+
 ## Running it
 
-It runs as the `node` user (UID 1000) and connects to your OneUptime. It is
-deployed with the rest of OneUptime by OneUptime's Helm chart, which can run
-this image in place of the Docker Hub one:
+It connects to your OneUptime. It is deployed with the rest of OneUptime by
+OneUptime's Helm chart, which can run this image in place of the Docker Hub
+one:
 
 ```bash
 helm repo add oneuptime https://helm-chart.oneuptime.com/
@@ -37,7 +48,15 @@ helm install my-oneuptime oneuptime/oneuptime \
   --set "imagePullSecrets[0].name=<your Registry1 pull secret>"
 ```
 
-Documentation: [oneuptime.com/docs](https://oneuptime.com/docs).
+| | |
+| --- | --- |
+| Port | 3875 (HTTP) |
+| User | `nonroot` (65532) |
+| Health | `GET /status/live` and `GET /status/ready` |
+| Metrics | `GET /metrics`, in Prometheus's format |
+| Configuration | Environment variables: see [Runners](https://oneuptime.com/docs/runbooks/agents#environment-variables) in OneUptime's documentation |
+
+Documentation: [oneuptime.com/docs/runbooks/agents](https://oneuptime.com/docs/runbooks/agents).
 
 ## Support
 

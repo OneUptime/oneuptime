@@ -18,6 +18,12 @@ import {
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * Refresh (OneUptime issue #5185: "Inventory should support refreshing
@@ -35,6 +41,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * links to its Meraki connection at the foot of the network's Traffic page,
  * where its status says why. The device's Inventory card tells its page
  * once a refresh is answered, so the page reads the rest of the device again.
+ * A refresh is followed only while the tab is shown (#12692).
  *
  * The network is replaced: ModelAPI for the device, API.post for the ask.
  */
@@ -245,6 +252,7 @@ afterEach((): void => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 describe("Inventory's Asset Details card: Refresh", () => {
@@ -386,6 +394,7 @@ describe("Inventory's Asset Details card: Refresh", () => {
 
   test("followed every few seconds until its probe's poll lands: read again, and the page told once", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     const askedAt: string = new Date().toISOString();
     const onRefreshed: MockFunction = getJestMockFunction();
     servePost(probeAnswer(askedAt));
@@ -443,6 +452,7 @@ describe("Inventory's Asset Details card: Refresh", () => {
 
   test("a read that fails while it follows the device keeps Refresh and the line, and the next read finishes it", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     const askedAt: string = new Date().toISOString();
     servePost(probeAnswer(askedAt));
 
@@ -497,6 +507,7 @@ describe("Inventory's Asset Details card: Refresh", () => {
 
   test("following the device reads the device alone: the project's roles are read once", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     const askedAt: string = new Date().toISOString();
     servePost(probeAnswer(askedAt));
     serveDevices(
@@ -535,6 +546,76 @@ describe("Inventory's Asset Details card: Refresh", () => {
     // The device four more times; its roles never again.
     expect(deviceReads()).toBeGreaterThanOrEqual(4);
     expect(roleLists()).toBe(1);
+  });
+
+  /*
+   * #12692: the device was read every five seconds on a setInterval of its
+   * own, in a tab left hidden too, until the time a read takes had passed.
+   */
+  test("followed only while the tab is shown: hidden for an hour, nothing is read; shown again, once at once - late by then, so it stops", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    const askedAt: string = new Date().toISOString();
+    servePost(probeAnswer(askedAt));
+    serveDevices(polledSwitch(), polledSwitch({ refreshRequestedAt: askedAt }));
+
+    render(<InventoryAssetDetailsCard item={mirroredItem()} />);
+
+    await waitFor((): void => {
+      expect(refreshButton(BUTTON)).toBeInTheDocument();
+    });
+    fireEvent.click(refreshButton(BUTTON));
+
+    await waitFor((): void => {
+      expect(statusOf(STATUS)).toHaveAttribute("data-tone", "progress");
+    });
+    const reads: number = deviceReads();
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(deviceReads()).toBe(reads);
+
+    // Shown again: read once, and its clock says what an hour without its probe's poll means.
+    await setTabVisibility("visible");
+    expect(deviceReads()).toBe(reads + 1);
+    expect(statusOf(STATUS)).toHaveTextContent(
+      "Its probe (Branch probe) has not read it yet. Check that the probe is online.",
+    );
+    expect(refreshButton(BUTTON)).not.toBeDisabled();
+
+    await advance(3 * REFRESH_FOLLOW_INTERVAL_MS);
+    expect(deviceReads()).toBe(reads + 1);
+  });
+
+  test("while it follows, a tab hidden for less than the time a read takes: shown again, read once at once, and every five seconds after", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    const askedAt: string = new Date().toISOString();
+    servePost(probeAnswer(askedAt));
+    serveDevices(polledSwitch(), polledSwitch({ refreshRequestedAt: askedAt }));
+
+    render(<InventoryAssetDetailsCard item={mirroredItem()} />);
+
+    await waitFor((): void => {
+      expect(refreshButton(BUTTON)).toBeInTheDocument();
+    });
+    fireEvent.click(refreshButton(BUTTON));
+
+    await waitFor((): void => {
+      expect(statusOf(STATUS)).toHaveAttribute("data-tone", "progress");
+    });
+    const reads: number = deviceReads();
+
+    await setTabVisibility("hidden");
+    await advance(MINUTE);
+    expect(deviceReads()).toBe(reads);
+
+    await setTabVisibility("visible");
+    expect(deviceReads()).toBe(reads + 1);
+    expect(statusOf(STATUS)).toHaveAttribute("data-tone", "progress");
+
+    await advance(REFRESH_FOLLOW_INTERVAL_MS);
+    expect(deviceReads()).toBe(reads + 2);
   });
 
   test("its probe could not reach it: said in amber, the details as last read", async () => {
@@ -935,6 +1016,7 @@ describe("Meraki has not read the device again: the line leads to its connection
 describe("the device's Inventory card tells its page when the device was read again", () => {
   test("once per refresh, when it is answered: read again", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     const askedAt: string = new Date().toISOString();
     const onRead: MockFunction = getJestMockFunction();
     servePost(probeAnswer(askedAt));

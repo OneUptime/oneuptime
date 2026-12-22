@@ -1,0 +1,221 @@
+# PostgreSQL's certificate is checked on a new install, with a CA too
+# (#13107). Before, a CA, client certificate or key left verify off, and
+# helm install and OneUptime Health warned about what the guides set up. An
+# install that runs already keeps what it does: one from before connects as
+# it did, as a certificate that does not pass would cut OneUptime off from
+# its database. The ConfigMap <release>-external-postgres-tls keeps that an
+# install checks, for its next helm upgrade. The kubernetesProvider stands in
+# for a real cluster; with none, Helm renders as helm template does.
+suite: PostgreSQL's certificate is checked on a new install, and an install keeps what it runs
+templates:
+  - templates/app.yaml
+  - templates/pgbouncer.yaml
+  - templates/external-postgres-tls.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: checks the certificate on helm install, with a CA too, and keeps that for the next upgrade
+    kubernetesProvider: &cluster
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/ConfigMap":
+          gvr:
+            version: "v1"
+            resource: "configmaps"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set: &ca-given
+      postgresql:
+        enabled: false
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          ca: a-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "true"
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: data.verify
+          value: "true"
+        template: templates/external-postgres-tls.yaml
+      - equal:
+          path: metadata.name
+          value: ou-external-postgres-tls
+        template: templates/external-postgres-tls.yaml
+
+  - it: has PgBouncer check it too on helm install, with verify-full
+    kubernetesProvider: *cluster
+    set:
+      <<: *ca-given
+      pgbouncer:
+        enabled: true
+    template: templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_sslmode = verify-full$'
+
+  - it: goes on checking on helm upgrade while the ConfigMap says the install checks
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/ConfigMap":
+          gvr:
+            version: "v1"
+            resource: "configmaps"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: ConfigMap
+          apiVersion: v1
+          metadata:
+            name: ou-external-postgres-tls
+            namespace: oneuptime
+          data:
+            verify: "true"
+    set:
+      <<: *ca-given
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "true"
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: data.verify
+          value: "true"
+        template: templates/external-postgres-tls.yaml
+
+  - it: leaves an install from before, which gave a CA, connecting without checking on helm upgrade
+    release:
+      upgrade: true
+    kubernetesProvider: *cluster
+    set:
+      <<: *ca-given
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "false"
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - hasDocuments:
+          count: 0
+        template: templates/external-postgres-tls.yaml
+
+  - it: keeps PgBouncer of an install from before on require on helm upgrade
+    release:
+      upgrade: true
+    kubernetesProvider: *cluster
+    set:
+      <<: *ca-given
+      pgbouncer:
+        enabled: true
+    template: templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_sslmode = require$'
+
+  - it: does not check with a CA under helm template, which cannot tell a new install from one from before
+    set:
+      <<: *ca-given
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "false"
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - hasDocuments:
+          count: 0
+        template: templates/external-postgres-tls.yaml
+
+  - it: keeps verify false on helm install, with no ConfigMap
+    kubernetesProvider: *cluster
+    set:
+      <<: *ca-given
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          ca: a-ca
+          verify: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_SSL_REJECT_UNAUTHORIZED
+            value: "false"
+        template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - hasDocuments:
+          count: 0
+        template: templates/external-postgres-tls.yaml
+
+  - it: keeps that an install checks without a CA, under helm template too, so a CA given later is checked
+    set:
+      postgresql:
+        enabled: false
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+    asserts:
+      - equal:
+          path: data.verify
+          value: "true"
+        template: templates/external-postgres-tls.yaml
+
+  - it: keeps nothing for the built-in PostgreSQL
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/external-postgres-tls.yaml

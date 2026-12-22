@@ -13,6 +13,9 @@ import ServicesGuidedSetup from "../Pages/Service/GuidedSetup";
 import ServiceView from "../Pages/Service/View/Index";
 
 import ServiceViewRecommendations from "../Pages/Service/View/Recommendations";
+import ServiceViewMonitors from "../Pages/Service/View/Monitors";
+import ServiceViewDependencies from "../Pages/Service/View/Dependencies";
+import ServiceViewCustomFields from "../Pages/Service/View/CustomFields";
 
 import ServiceViewLogs from "../Pages/Service/View/Logs";
 import ServiceViewSecurityEvents from "../Pages/Service/View/SecurityEvents";
@@ -50,6 +53,7 @@ import ServiceSettingsOwnerRules from "../Pages/Service/Settings/OwnerRules";
 
 import ServiceSettingsLabelRules from "../Pages/Service/Settings/LabelRules";
 import ServiceRulesAuditLogs from "../Pages/Service/Settings/RulesAuditLogs";
+import ServiceSettingsCustomFields from "../Pages/Service/Settings/CustomFields";
 
 import ServiceArchived from "../Pages/Service/Archived";
 import ServiceLabelRule from "Common/Models/DatabaseModels/ServiceLabelRule";
@@ -138,6 +142,17 @@ const ServiceRoutes: FunctionComponent<ComponentProps> = (
           }
         />
         <PageRoute
+          path={ServiceRoutePath[PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS] || ""}
+          element={
+            <ServiceSettingsCustomFields
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS] as Route
+              }
+            />
+          }
+        />
+        <PageRoute
           path={ServiceRoutePath[PageMap.SERVICE_ARCHIVED] || ""}
           element={
             <ServiceArchived
@@ -193,6 +208,36 @@ const ServiceRoutes: FunctionComponent<ComponentProps> = (
               pageRoute={
                 RouteMap[PageMap.SERVICE_VIEW_RECOMMENDATIONS] as Route
               }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_MONITORS)}
+          element={
+            <ServiceViewMonitors
+              {...props}
+              pageRoute={RouteMap[PageMap.SERVICE_VIEW_MONITORS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_DEPENDENCIES)}
+          element={
+            <ServiceViewDependencies
+              {...props}
+              pageRoute={RouteMap[PageMap.SERVICE_VIEW_DEPENDENCIES] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.SERVICE_VIEW_CUSTOM_FIELDS)}
+          element={
+            <ServiceViewCustomFields
+              {...props}
+              pageRoute={RouteMap[PageMap.SERVICE_VIEW_CUSTOM_FIELDS] as Route}
             />
           }
         />

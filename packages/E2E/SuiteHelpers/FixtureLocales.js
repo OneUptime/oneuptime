@@ -37,13 +37,27 @@ function localeOf(loaded) {
   return loaded;
 }
 
-function hasLoader(loaders, language) {
-  return (
-    typeof language === "string" &&
-    Boolean(loaders) &&
-    Object.prototype.hasOwnProperty.call(loaders, language) &&
-    typeof loaders[language] === "function"
-  );
+/*
+ * The loader of a language other than English, or null: a function the
+ * fixture lists as its own, never one every object inherits, since the
+ * language comes from the page's address ("constructor" or "__proto__"
+ * finds none). Looked up in a Map of the loaders' own entries, never by
+ * indexing the object with the name, as code scanning asks of a name a page
+ * is given (js/unvalidated-dynamic-method-call).
+ */
+function loaderFor(loaders, language) {
+  if (
+    language === "en" ||
+    typeof language !== "string" ||
+    !loaders ||
+    typeof loaders !== "object"
+  ) {
+    return null;
+  }
+
+  const loader = new Map(Object.entries(loaders)).get(language);
+
+  return typeof loader === "function" ? loader : null;
 }
 
 /*
@@ -55,10 +69,11 @@ function hasLoader(loaders, language) {
 async function localeResources(options) {
   const { language, english, loaders } = options || {};
   const resources = { en: { translation: english || {} } };
+  const loader = loaderFor(loaders, language);
 
-  if (language !== "en" && hasLoader(loaders, language)) {
+  if (loader) {
     resources[language] = {
-      translation: localeOf(await loaders[language]()),
+      translation: localeOf(await loader()),
     };
   }
 
@@ -70,16 +85,10 @@ async function localeResources(options) {
  * language's words, once, into `i18n`, then switches to it.
  */
 async function changeToLanguage(i18n, language, loaders) {
-  if (
-    language !== "en" &&
-    hasLoader(loaders, language) &&
-    !i18n.hasResourceBundle(language, "translation")
-  ) {
-    i18n.addResourceBundle(
-      language,
-      "translation",
-      localeOf(await loaders[language]()),
-    );
+  const loader = loaderFor(loaders, language);
+
+  if (loader && !i18n.hasResourceBundle(language, "translation")) {
+    i18n.addResourceBundle(language, "translation", localeOf(await loader()));
   }
 
   await i18n.changeLanguage(language);

@@ -21,7 +21,8 @@ import {
   isScopeShownForPermission,
   readPermissionScope,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/PermissionScopeChoice";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import Label from "../../../Models/DatabaseModels/Label";
 import TeamPermission from "../../../Models/DatabaseModels/TeamPermission";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";

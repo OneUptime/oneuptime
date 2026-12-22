@@ -53,7 +53,7 @@ Les heures sont en UTC : convertissez depuis votre propre fuseau horaire quand v
 | `0 9 * * 1-5` | Tous les jours ouvrés à 9:00 UTC.      |
 | `0 9 * * 1`   | Tous les lundis à 9:00 UTC.            |
 
-Rien n'est planifié tant que le flux de travail est désactivé. Une planification **Variable** lit une variable de flux de travail ou une variable globale, comme `{{local.variables.schedule}}`. Si elle ne donne pas une expression cron valide, le flux de travail n'est pas planifié, et une exécution en échec dans sa liste d'exécutions explique pourquoi.
+Rien n'est planifié tant que le flux de travail est désactivé. Une planification **Variable** lit une variable de flux de travail ou une variable globale, comme `{{local.variables.schedule}}`. Une nouvelle valeur enregistrée dans la variable change aussitôt la planification, sans que le flux de travail soit enregistré. Si elle ne donne pas une expression cron valide, le flux de travail garde la planification qu'il avait, et une ligne **Non planifiée** dans sa liste d'exécutions explique pourquoi. Une variable supprimée laisse la planification telle quelle.
 
 Pour tester le flux de travail sans attendre la planification, cliquez sur **Exécuter le flux de travail** dans le **Constructeur** : une exécution démarre aussitôt.
 

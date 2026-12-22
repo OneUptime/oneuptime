@@ -29,7 +29,9 @@ import {
 import HyphenatedWords from "../HyphenatedWords/HyphenatedWords";
 import useSideMenuHiddenEdges from "./UseSideMenuHiddenEdges";
 import Icon from "../Icon/Icon";
+import Tooltip from "../Tooltip/Tooltip";
 import IconProp from "../../../Types/Icon/IconProp";
+import useSideMenuCollapsed from "./useSideMenuCollapsed";
 import useComponentOutsideClick from "../../Types/UseComponentOutsideClick";
 import Navigation from "../../Utils/Navigation";
 import useTranslateValue from "../../Utils/Translation";
@@ -62,6 +64,8 @@ export interface SideMenuItemProps {
   link: Link;
   // Use a different route for selection when the link target also changes query state.
   activeRoute?: Link["to"] | undefined;
+  // Additional routes (such as preserved tab deep links) that also light this entry.
+  activeRoutes?: Array<Link["to"]> | undefined;
   showAlert?: boolean;
   showWarning?: boolean;
   badge?: number;
@@ -70,6 +74,8 @@ export interface SideMenuItemProps {
   badgeLabel?: string | undefined;
   icon?: IconProp;
   className?: string;
+  groupLabel?: string | undefined;
+  subtitle?: string | undefined;
   subItemLink?: Link | undefined;
   subItemIcon?: IconProp;
   // For CountModelSideMenuItem support
@@ -77,6 +83,12 @@ export interface SideMenuItemProps {
   countQuery?: Query<any>;
   requestOptions?: RequestOptions;
   onCountFetchInit?: () => void;
+  /*
+   * How close together two counts may come while the records it counts
+   * change (CountModelSideMenuItem): the live rows' pace unless the menu
+   * asks for a calmer one, as the Monitors menu does (#12671).
+   */
+  countMinIntervalInMs?: number | undefined;
 }
 
 export interface SideMenuSectionProps {
@@ -96,6 +108,12 @@ export interface ComponentProps {
   className?: string;
   header?: ReactElement;
   footer?: ReactElement;
+  /*
+   * When set (in English, looked up once here), shows a compact inline filter
+   * box above the menu entries that live-filters across folded sections,
+   * auto-expanding matching sections and restoring collapsed state on clear.
+   */
+  filterPlaceholder?: string | undefined;
   // Keep children support for backward compatibility
   children?: ReactElement | Array<ReactElement>;
 }
@@ -220,6 +238,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const [isMobile, setIsMobile] = useState<boolean>(false);
   const [isMobileMenuVisible, setIsMobileMenuVisible] =
     useState<boolean>(false);
+  const [filterQuery, setFilterQuery] = useState<string>("");
+  const filterInputRef: RefObject<HTMLInputElement> =
+    useRef<HTMLInputElement>(null);
   // The lists that scroll: the desktop menu's, and the phone menu's when open.
   const desktopListRef: RefObject<HTMLElement> = useRef<HTMLElement>(null);
   // The desktop menu's card, fitted to end above the window's bottom edge.
@@ -227,6 +248,17 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     useRef<HTMLDivElement>(null);
   const mobileListRef: RefObject<HTMLElement> = useRef<HTMLElement>(null);
   const mobileMenuId: string = `side-menu-${useId()}`;
+  const desktopContentId: string = `side-menu-content-${useId()}`;
+  const collapseToggleRef: RefObject<HTMLButtonElement> =
+    useRef<HTMLButtonElement>(null);
+  const shouldRestoreToggleFocusRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+  const { isCollapsed, toggleCollapsed } = useSideMenuCollapsed();
+  const handleToggleCollapsed: () => void = (): void => {
+    shouldRestoreToggleFocusRef.current =
+      document.activeElement === collapseToggleRef.current;
+    toggleCollapsed();
+  };
   const currentPath: string = Navigation.getCurrentPath().toString();
 
   /*
@@ -266,9 +298,11 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const isEntryLit: (entry: {
     link?: Link | undefined;
     activeRoute?: Link["to"] | undefined;
+    activeRoutes?: Array<Link["to"]> | undefined;
   }) => boolean = (entry: {
     link?: Link | undefined;
     activeRoute?: Link["to"] | undefined;
+    activeRoutes?: Array<Link["to"]> | undefined;
   }): boolean => {
     const matchRoute: Link["to"] | undefined =
       entry.activeRoute || entry.link?.to;
@@ -276,6 +310,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     return Boolean(
       entry.link &&
         ((matchRoute && Navigation.isOnThisPage(matchRoute)) ||
+          entry.activeRoutes?.some((route: Link["to"]): boolean => {
+            return Navigation.isOnThisPage(route);
+          }) ||
           isRowListLink(entry.link, rowList)),
     );
   };
@@ -318,6 +355,21 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       window.removeEventListener("resize", checkMobile);
     };
   }, []);
+
+  /*
+   * Keep keyboard focus on the collapse/expand control across state changes:
+   * the button swaps between the expanded header bar and the collapsed rail,
+   * so without restoring focus a keyboard user toggling the sidebar would
+   * lose focus to document.body.
+   */
+  useEffect(() => {
+    if (!shouldRestoreToggleFocusRef.current) {
+      return;
+    }
+
+    shouldRestoreToggleFocusRef.current = false;
+    collapseToggleRef.current?.focus();
+  }, [isCollapsed]);
 
   // Close mobile menu when clicking on a menu item
   /*
@@ -394,6 +446,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       const childProps: {
         link?: Link | undefined;
         activeRoute?: Link["to"] | undefined;
+        activeRoutes?: Array<Link["to"]> | undefined;
         icon?: IconProp | undefined;
         title?: string | undefined;
         isTitleTranslated?: boolean | undefined;
@@ -401,6 +454,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       } = child.props as {
         link?: Link | undefined;
         activeRoute?: Link["to"] | undefined;
+        activeRoutes?: Array<Link["to"]> | undefined;
         icon?: IconProp | undefined;
         title?: string | undefined;
         isTitleTranslated?: boolean | undefined;
@@ -578,7 +632,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
    * list's fades follow at once, not on the scroll event a frame later.
    */
   useEffect(() => {
-    if (isMobile) {
+    if (isMobile || isCollapsed) {
       return;
     }
 
@@ -594,7 +648,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     return () => {
       window.cancelAnimationFrame(frame);
     };
-  }, [currentPath, isMobile, measureDesktopEdges]);
+  }, [currentPath, isMobile, isCollapsed, measureDesktopEdges]);
 
   /*
    * The desktop menu's card ends above the window's bottom edge wherever it
@@ -605,7 +659,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
    * the page grows then, and the card is fitted again.
    */
   useEffect(() => {
-    if (isMobile) {
+    if (isMobile || isCollapsed) {
       return;
     }
 
@@ -633,7 +687,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       window.removeEventListener("resize", refit);
       pageSize?.disconnect();
     };
-  }, [isMobile]);
+  }, [isMobile, isCollapsed]);
 
   // ...and in the phone's menu, each time it opens.
   useEffect(() => {
@@ -650,6 +704,111 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       window.cancelAnimationFrame(frame);
     };
   }, [isMobile, isMobileMenuVisible, measureMobileEdges]);
+
+  const normalizedFilterQuery: string = filterQuery.trim().toLowerCase();
+  const isFiltering: boolean =
+    Boolean(props.filterPlaceholder) && normalizedFilterQuery.length > 0;
+  const translatedFilterPlaceholder: string = props.filterPlaceholder
+    ? translateString(props.filterPlaceholder) || props.filterPlaceholder
+    : "";
+  const filterAriaLabel: string = translatedFilterPlaceholder
+    .replace(/[…]+$|\.{3}$/, "")
+    .trim();
+
+  const matchesFilterItem: (item: SideMenuItemProps) => boolean = (
+    item: SideMenuItemProps,
+  ): boolean => {
+    const candidates: Array<string | undefined> = [
+      item.link.title,
+      item.link.isTitleTranslated
+        ? undefined
+        : translateString(item.link.title),
+      item.subtitle,
+      item.subtitle ? translateString(item.subtitle) : undefined,
+      item.groupLabel,
+      item.groupLabel ? translateString(item.groupLabel) : undefined,
+      item.subItemLink?.title,
+    ];
+
+    return candidates.some((candidate: string | undefined): boolean => {
+      return Boolean(
+        candidate && candidate.toLowerCase().includes(normalizedFilterQuery),
+      );
+    });
+  };
+
+  const renderFilterInput: (
+    trailingAction?: ReactElement,
+  ) => ReactElement | null = (
+    trailingAction?: ReactElement,
+  ): ReactElement | null => {
+    if (!props.filterPlaceholder) {
+      return null;
+    }
+
+    return (
+      <div
+        className={`flex-shrink-0 border-b border-gray-100 p-2 ${
+          trailingAction ? "flex items-center gap-1.5" : ""
+        }`}
+      >
+        <div
+          className={`group relative ${trailingAction ? "flex-1 min-w-0" : ""}`}
+        >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+          >
+            <Icon icon={IconProp.Search} className="h-4 w-4" />
+          </span>
+          <input
+            ref={filterInputRef}
+            data-unsaved-changes-ignore
+            data-testid="side-menu-filter"
+            type="text"
+            value={filterQuery}
+            onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+              setFilterQuery(event.target.value);
+            }}
+            onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
+              if (event.key === "Escape" && filterQuery) {
+                event.preventDefault();
+                setFilterQuery("");
+              }
+            }}
+            placeholder={translatedFilterPlaceholder}
+            aria-label={filterAriaLabel || translatedFilterPlaceholder}
+            autoComplete="off"
+            spellCheck={false}
+            className={`block w-full rounded-lg border border-gray-200/80 bg-gray-50/70 py-1.5 ps-9 text-sm leading-5 text-gray-900 placeholder-gray-500 transition-all duration-150 hover:border-gray-300 hover:bg-gray-50 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 ${
+              filterQuery ? "pe-8" : "pe-3"
+            }`}
+          />
+          {filterQuery ? (
+            <button
+              type="button"
+              data-testid="side-menu-filter-clear"
+              aria-label={translateString("Clear filter")}
+              title={translateString("Clear filter")}
+              onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => {
+                event.preventDefault();
+              }}
+              onClick={() => {
+                setFilterQuery("");
+                filterInputRef.current?.focus();
+              }}
+              className="absolute inset-y-0 end-1.5 my-auto flex h-6 w-6 items-center justify-center rounded-md text-gray-400 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+            </button>
+          ) : (
+            <></>
+          )}
+        </div>
+        {trailingAction}
+      </div>
+    );
+  };
 
   // Render function for the menu content
   const renderMenuContent: () => ReactElement[] = (): ReactElement[] => {
@@ -673,6 +832,24 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
 
       props.sections.forEach(
         (section: SideMenuSectionProps, sectionIndex: number) => {
+          const translatedSectionTitle: string = section.isTitleTranslated
+            ? section.title
+            : translateString(section.title) || section.title;
+          const sectionTitleMatches: boolean =
+            isFiltering &&
+            (section.title.toLowerCase().includes(normalizedFilterQuery) ||
+              translatedSectionTitle
+                .toLowerCase()
+                .includes(normalizedFilterQuery));
+          const visibleItems: Array<SideMenuItemProps> =
+            !isFiltering || sectionTitleMatches
+              ? section.items
+              : section.items.filter(matchesFilterItem);
+
+          if (isFiltering && visibleItems.length === 0) {
+            return;
+          }
+
           // Build section props conditionally to avoid undefined values
           const sectionProps: {
             key: string;
@@ -683,6 +860,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             collapsible?: boolean;
             isActive: boolean;
             foldMemoryKey: string;
+            forceExpanded?: boolean;
           } = {
             key: `section-${sectionIndex}`,
             title: section.title,
@@ -702,10 +880,13 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           if (section.collapsible !== undefined) {
             sectionProps.collapsible = section.collapsible;
           }
+          if (isFiltering) {
+            sectionProps.forceExpanded = true;
+          }
 
           content.push(
             <SideMenuSection {...sectionProps}>
-              {section.items.map(
+              {visibleItems.map(
                 (item: SideMenuItemProps, itemIndex: number) => {
                   // If item has modelType, render CountModelSideMenuItem
                   if (item.modelType && item.countQuery) {
@@ -714,13 +895,16 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                         key={`section-${sectionIndex}-count-item-${itemIndex}`}
                         link={item.link}
                         activeRoute={item.activeRoute}
+                        activeRoutes={item.activeRoutes}
                         badgeType={item.badgeType}
+                        badgeLabel={item.badgeLabel}
                         modelType={item.modelType as any}
                         countQuery={item.countQuery as any}
                         requestOptions={item.requestOptions}
                         icon={item.icon}
                         className={item.className}
                         onCountFetchInit={item.onCountFetchInit}
+                        countMinIntervalInMs={item.countMinIntervalInMs}
                       />
                     );
                   }
@@ -731,6 +915,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                       key={`section-${sectionIndex}-item-${itemIndex}`}
                       link={item.link}
                       activeRoute={item.activeRoute}
+                      activeRoutes={item.activeRoutes}
                       showAlert={item.showAlert}
                       showWarning={item.showWarning}
                       badge={item.badge}
@@ -738,6 +923,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                       badgeLabel={item.badgeLabel}
                       icon={item.icon}
                       className={item.className}
+                      groupLabel={item.groupLabel}
+                      subtitle={item.subtitle}
                       subItemLink={item.subItemLink}
                       subItemIcon={item.subItemIcon}
                     />
@@ -752,43 +939,55 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
 
     // Render direct items
     if (props.items) {
-      props.items.forEach((item: SideMenuItemProps, itemIndex: number) => {
-        // If item has modelType, render CountModelSideMenuItem
-        if (item.modelType && item.countQuery) {
-          content.push(
-            <CountModelSideMenuItem
-              key={`count-item-${itemIndex}`}
-              link={item.link}
-              activeRoute={item.activeRoute}
-              badgeType={item.badgeType}
-              modelType={item.modelType as any}
-              countQuery={item.countQuery as any}
-              requestOptions={item.requestOptions}
-              icon={item.icon}
-              className={item.className}
-              onCountFetchInit={item.onCountFetchInit}
-            />,
-          );
-        } else {
-          // Otherwise render regular SideMenuItem
-          content.push(
-            <SideMenuItem
-              key={`item-${itemIndex}`}
-              link={item.link}
-              activeRoute={item.activeRoute}
-              showAlert={item.showAlert}
-              showWarning={item.showWarning}
-              badge={item.badge}
-              badgeType={item.badgeType}
-              badgeLabel={item.badgeLabel}
-              icon={item.icon}
-              className={item.className}
-              subItemLink={item.subItemLink}
-              subItemIcon={item.subItemIcon}
-            />,
-          );
-        }
-      });
+      const visibleDirectItems: Array<SideMenuItemProps> = isFiltering
+        ? props.items.filter(matchesFilterItem)
+        : props.items;
+
+      visibleDirectItems.forEach(
+        (item: SideMenuItemProps, itemIndex: number) => {
+          // If item has modelType, render CountModelSideMenuItem
+          if (item.modelType && item.countQuery) {
+            content.push(
+              <CountModelSideMenuItem
+                key={`count-item-${itemIndex}`}
+                link={item.link}
+                activeRoute={item.activeRoute}
+                activeRoutes={item.activeRoutes}
+                badgeType={item.badgeType}
+                badgeLabel={item.badgeLabel}
+                modelType={item.modelType as any}
+                countQuery={item.countQuery as any}
+                requestOptions={item.requestOptions}
+                icon={item.icon}
+                className={item.className}
+                onCountFetchInit={item.onCountFetchInit}
+                countMinIntervalInMs={item.countMinIntervalInMs}
+              />,
+            );
+          } else {
+            // Otherwise render regular SideMenuItem
+            content.push(
+              <SideMenuItem
+                key={`item-${itemIndex}`}
+                link={item.link}
+                activeRoute={item.activeRoute}
+                activeRoutes={item.activeRoutes}
+                showAlert={item.showAlert}
+                showWarning={item.showWarning}
+                badge={item.badge}
+                badgeType={item.badgeType}
+                badgeLabel={item.badgeLabel}
+                icon={item.icon}
+                className={item.className}
+                groupLabel={item.groupLabel}
+                subtitle={item.subtitle}
+                subItemLink={item.subItemLink}
+                subItemIcon={item.subItemIcon}
+              />,
+            );
+          }
+        },
+      );
     }
 
     // Support legacy children prop for backward compatibility
@@ -799,6 +998,30 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             content.push(React.cloneElement(child, { key: `child-${index}` }));
           }
         },
+      );
+    }
+
+    if (isFiltering && content.length === 0) {
+      content.push(
+        <div
+          key="side-menu-filter-empty"
+          data-testid="side-menu-filter-empty"
+          className="px-3 py-6 text-center"
+        >
+          <p className="text-xs font-medium text-gray-600">
+            {translateString("No matching items")}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setFilterQuery("");
+              filterInputRef.current?.focus();
+            }}
+            className="mt-2 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          >
+            {translateString("Clear filter")}
+          </button>
+        </div>,
       );
     }
 
@@ -917,7 +1140,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             className={`
               flex items-center justify-center
               w-6 h-6 rounded-md
-              transition-all duration-200
+              transition-colors duration-150 ease-out motion-reduce:transition-none
               ${isMobileMenuVisible ? "bg-indigo-100 text-indigo-600" : "bg-gray-100 text-gray-500"}
             `}
           >
@@ -933,7 +1156,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           <>
             {/* Backdrop */}
             <div
-              className="fixed inset-0 bg-black/20 z-40 animate-in fade-in duration-200"
+              className="fixed inset-0 bg-black/20 z-40 ou-animate-fade-in"
               onClick={() => {
                 setIsMobileMenuOpen(false);
               }}
@@ -950,7 +1173,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                 border border-gray-200
                 shadow-xl
                 overflow-hidden
-                animate-in slide-in-from-top-2 fade-in duration-200
+                origin-top
+                ou-animate-menu-in
               `}
               role="navigation"
               aria-label={menuName}
@@ -961,6 +1185,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                   {props.header}
                 </div>
               )}
+
+              {/* Optional inline filter */}
+              {renderFilterInput()}
 
               {/*
                * Menu Items. An edge with entries behind it fades out, and
@@ -1004,6 +1231,11 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     );
   }
 
+  const collapseSidebarLabel: string =
+    translateString("Collapse sidebar") || "Collapse sidebar";
+  const expandSidebarLabel: string =
+    translateString("Expand sidebar") || "Expand sidebar";
+
   // Desktop view
   return (
     <aside
@@ -1015,12 +1247,21 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
        * ellipsised on every page that has them. 16px buys those back without
        * taking a visible bite out of the content column.
        *
+       * When collapsed (#13493), narrows to w-10 (40px) so wide tables, charts
+       * and split-screen windows reclaim nearly the full page width, while the
+       * sticky expand control stays in the same place at the top.
+       *
        * `max-md:hidden`, not `hidden`, for the reason given on the NavBar's
        * desktop view: a foreign `.hidden` rule must not remove the menu.
        */
-      className={`max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10 ${props.className || ""}`}
+      className={`${
+        isCollapsed
+          ? "max-md:hidden md:block w-10 flex-shrink-0 mb-10"
+          : "max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10"
+      } transition-[width] duration-200 ease-in-out motion-reduce:transition-none ${props.className || ""}`}
       role="navigation"
       aria-label={menuName}
+      data-collapsed={isCollapsed ? "true" : "false"}
     >
       {/*
        * Stick below the app header, not at the top of the viewport. The header
@@ -1060,46 +1301,118 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             maxHeight: "calc(100vh - var(--app-header-height, 0px) - 3rem)",
           }}
         >
-          {/* Optional Header */}
-          {props.header && (
-            <div className="flex-shrink-0 px-3 py-3 border-b border-gray-100 bg-gradient-to-b from-gray-50 to-white">
-              {props.header}
+          {/* Desktop sidebar collapse / expand bar */}
+          {isCollapsed ? (
+            <Tooltip text="Expand sidebar" isShownOnKeyboardFocusOnly={true}>
+              <button
+                ref={collapseToggleRef}
+                type="button"
+                data-testid="side-menu-collapse-toggle"
+                aria-label={expandSidebarLabel}
+                aria-expanded={!isCollapsed}
+                aria-controls={desktopContentId}
+                onClick={handleToggleCollapsed}
+                className="flex h-10 w-10 items-center justify-center text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+              >
+                <Icon icon={IconProp.ChevronRight} className="h-4 w-4" />
+              </button>
+            </Tooltip>
+          ) : props.filterPlaceholder ? (
+            renderFilterInput(
+              <Tooltip
+                text="Collapse sidebar"
+                isShownOnKeyboardFocusOnly={true}
+              >
+                <button
+                  ref={collapseToggleRef}
+                  type="button"
+                  data-testid="side-menu-collapse-toggle"
+                  aria-label={collapseSidebarLabel}
+                  aria-expanded={!isCollapsed}
+                  aria-controls={desktopContentId}
+                  onClick={handleToggleCollapsed}
+                  className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                >
+                  <Icon icon={IconProp.ChevronLeft} className="h-4 w-4" />
+                </button>
+              </Tooltip>,
+            )
+          ) : (
+            <div className="flex flex-shrink-0 items-center justify-end border-b border-gray-100 px-2 py-1.5">
+              <button
+                ref={collapseToggleRef}
+                type="button"
+                data-testid="side-menu-collapse-toggle"
+                aria-expanded={!isCollapsed}
+                aria-controls={desktopContentId}
+                onClick={handleToggleCollapsed}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11"
+              >
+                <Icon
+                  icon={IconProp.ChevronLeft}
+                  className="h-3.5 w-3.5 flex-shrink-0"
+                />
+                <span>{collapseSidebarLabel}</span>
+              </button>
             </div>
           )}
 
           {/*
-           * Menu Content. Scrolled, or with entries below its fold, the list
-           * fades out at that edge, so the reader sees it goes on - its
-           * scrollbar shows only while it scrolls on many screens - and the
-           * keyboard's focus stays clear of the fades (SideMenuScroll).
+           * Keep the menu body mounted while collapsed (matching
+           * SideMenuSection) so CountModelSideMenuItem live counts never
+           * re-fetch on every toggle, while `invisible` and `aria-hidden`
+           * remove collapsed links from keyboard Tab order and screen readers.
            */}
-          {/*
-           * The list keeps its tag; role="none" leaves the menu one
-           * landmark, the aside's, never an unnamed navigation in it.
-           */}
-          <nav
-            role="none"
-            ref={desktopListRef}
-            className={`p-2 min-h-0 overflow-y-auto ${SIDE_MENU_SCROLL_PADDING_CLASS_NAME} ${getSideMenuFadeClassName(
-              desktopList.hiddenEdges,
-            )}`}
-            data-hidden-top={desktopList.hiddenEdges.top ? "true" : "false"}
-            data-hidden-bottom={
-              desktopList.hiddenEdges.bottom ? "true" : "false"
+          <div
+            id={desktopContentId}
+            aria-hidden={isCollapsed ? true : undefined}
+            className={
+              isCollapsed
+                ? "max-h-0 max-w-0 opacity-0 invisible overflow-hidden pointer-events-none"
+                : "flex flex-col min-h-0 flex-1"
             }
-            onScroll={desktopList.onScroll}
           >
-            <SideMenuRowListContext.Provider value={rowList}>
-              <div className="space-y-1">{renderMenuContent()}</div>
-            </SideMenuRowListContext.Provider>
-          </nav>
+            {/* Optional Header */}
+            {props.header && (
+              <div className="flex-shrink-0 px-3 py-3 border-b border-gray-100 bg-gradient-to-b from-gray-50 to-white">
+                {props.header}
+              </div>
+            )}
 
-          {/* Optional Footer */}
-          {props.footer && (
-            <div className="flex-shrink-0 px-3 py-2 border-t border-gray-100 bg-gray-50/50">
-              {props.footer}
-            </div>
-          )}
+            {/*
+             * Menu Content. Scrolled, or with entries below its fold, the list
+             * fades out at that edge, so the reader sees it goes on - its
+             * scrollbar shows only while it scrolls on many screens - and the
+             * keyboard's focus stays clear of the fades (SideMenuScroll).
+             */}
+            {/*
+             * The list keeps its tag; role="none" leaves the menu one
+             * landmark, the aside's, never an unnamed navigation in it.
+             */}
+            <nav
+              role="none"
+              ref={desktopListRef}
+              className={`p-2 min-h-0 overflow-y-auto ${SIDE_MENU_SCROLL_PADDING_CLASS_NAME} ${getSideMenuFadeClassName(
+                desktopList.hiddenEdges,
+              )}`}
+              data-hidden-top={desktopList.hiddenEdges.top ? "true" : "false"}
+              data-hidden-bottom={
+                desktopList.hiddenEdges.bottom ? "true" : "false"
+              }
+              onScroll={desktopList.onScroll}
+            >
+              <SideMenuRowListContext.Provider value={rowList}>
+                <div className="space-y-1">{renderMenuContent()}</div>
+              </SideMenuRowListContext.Provider>
+            </nav>
+
+            {/* Optional Footer */}
+            {props.footer && (
+              <div className="flex-shrink-0 px-3 py-2 border-t border-gray-100 bg-gray-50/50">
+                {props.footer}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </aside>

@@ -22,6 +22,7 @@ import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { StorageArrayProbeCollector } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollector";
+import StorageSystemUtil from "Common/Types/StorageArray/StorageSystemUtil";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -38,6 +39,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   Fragment,
   FunctionComponent,
@@ -54,7 +56,7 @@ import React, {
  * connected with. Delete is last.
  *
  * While the probe has new settings it has not answered yet, the page asks
- * again every ten seconds.
+ * again every ten seconds while its tab is shown.
  */
 
 const StorageArrayConnectionView: FunctionComponent<
@@ -134,20 +136,19 @@ const StorageArrayConnectionView: FunctionComponent<
       )
     : null;
 
-  // Ask again while the probe has the new settings and has not answered yet.
-  useEffect(() => {
-    if (!view?.isPending) {
-      return undefined;
-    }
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      load().catch(() => {
+  /*
+   * Ask again every ten seconds while the probe has the new settings and has
+   * not answered yet: paused while the tab is hidden, once on coming back,
+   * and never on top of a read still running (#12692).
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return load().catch(() => {
         // A failed background read keeps what the page shows.
       });
-    }, STORAGE_ARRAY_STATUS_POLL_INTERVAL_IN_MS);
-    return () => {
-      clearInterval(timer);
-    };
-  }, [view?.isPending]);
+    },
+    view?.isPending ? STORAGE_ARRAY_STATUS_POLL_INTERVAL_IN_MS : null,
+  );
 
   const reloadAll: () => void = (): void => {
     setDetailRefresher((value: boolean) => {
@@ -231,7 +232,8 @@ const StorageArrayConnectionView: FunctionComponent<
           cardProps={{
             title: "Connection",
             description:
-              "How the probe reaches Unisphere and logs in. The password is never shown.",
+              collector.words.connectionCardDescription ||
+              "How the probe reaches this server and logs in. The password is never shown.",
             buttons: canEdit
               ? [
                   {
@@ -279,6 +281,20 @@ const StorageArrayConnectionView: FunctionComponent<
                   name: true,
                 },
                 title: "Name",
+              },
+              {
+                field: {
+                  storageSystem: true,
+                },
+                title: "Platform",
+                fieldType: FieldType.Element,
+                getElement: (item: StorageArrayConnection): ReactElement => {
+                  return (
+                    <span>
+                      {StorageSystemUtil.getDisplayName(item.storageSystem)}
+                    </span>
+                  );
+                },
               },
               {
                 field: {
@@ -405,7 +421,10 @@ const StorageArrayConnectionView: FunctionComponent<
       {isTesting ? (
         <Modal
           title="Test Connection"
-          description="The probe logs in to Unisphere with the saved settings and password, reads what the account can see on each array, and leaves."
+          description={
+            collector.words.savedTestDescription ||
+            "The probe logs in with the saved settings and password, reads what the account can see, and logs out."
+          }
           modalWidth={ModalWidth.Medium}
           onClose={() => {
             setIsTesting(false);

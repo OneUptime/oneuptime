@@ -90,7 +90,7 @@ Ogni attributo di messaggistica in OpenTelemetry è ancora contrassegnato come i
 - **La destinazione**: la prima delle chiavi `messaging.destination.template`, `messaging.destination.name`, `messaging.source.template`, `messaging.source.name`, `messaging.destination` e `message_bus.destination` presente nello span. Uno span che non ne ha nessuna ricorre alle chiavi proprie del suo sistema: l'URL della coda SQS (`aws.sqs.queue.url`, `aws.queue_url`, o l'URL di una coda in `messaging.url`, `server.address` o `net.peer.name`), l'ARN del topic SNS (`aws.sns.topic.arn`) e, per RabbitMQ, la routing key (`messaging.rabbitmq.destination.routing_key` o `messaging.rabbitmq.routing_key`), che è il nome della coda quando un messaggio passa per l'exchange predefinito.
 - **La direzione**: prima `messaging.operation.type`, poi il tipo di span (PRODUCER pubblica, CONSUMER consuma), poi il vecchio `messaging.operation`, poi `messaging.operation.name` e, per SQS e SNS, l'operazione dell'SDK AWS in `rpc.method` (`SendMessage`, `ReceiveMessage`, …). Il tipo ha la precedenza sulle chiavi più vecchie perché alcune strumentazioni le compilavano in modo sbagliato: confluent-kafka per Python scriveva `receive` sui suoi span di producer.
 
-Una coda viene **creata** dalle tracce non appena i suoi span nella finestra di 15 minuti che un'esecuzione esamina sono almeno 3 (`MESSAGE_QUEUE_MIN_SPANS`), così uno script occasionale non ne crea una, e solo finché il progetto è sotto il suo [limite di creazione automatica](#il-budget-di-creazione-automatica). Gli span che non creano una coda contano comunque per una coda esistente.
+Una coda viene **creata** dalle tracce non appena i suoi span nella finestra di 15 minuti che un'esecuzione esamina sono almeno 3, così uno script occasionale non ne crea una, e solo finché il progetto è sotto il suo [limite di creazione automatica](#il-budget-di-creazione-automatica). Gli span che non creano una coda contano comunque per una coda esistente.
 
 Ogni span di messaggistica viene anche contrassegnato con la sua coda al momento dell'acquisizione, quindi la scheda **Tracce** della coda mostra ogni span che la indica, compresi gli span inviati prima che la coda fosse creata.
 
@@ -156,7 +156,7 @@ OneUptime preferisce sbagliare dalla parte di nessuna coda: un nome inventato pe
 
 ### Il budget di creazione automatica
 
-Le tracce e le metriche del broker creano code da sole solo finché il progetto ha meno di 500 code rilevate attive e non archiviate (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, vedi [Regolazione per installazioni self-hosted](#regolazioni-per-linstallazione-self-hosted)). Le code che crei a mano non contano mai e non vengono mai bloccate; le code archiviate non contano, quindi l'[archiviazione automatica](#ciclo-di-vita-e-archiviazione) libera spazio nel limite; e le code già esistenti continuano a essere associate e aggiornate.
+Le tracce e le metriche del broker creano code da sole solo finché il progetto ha meno di 500 code rilevate attive e non archiviate. Le code che crei a mano non contano mai e non vengono mai bloccate; le code archiviate non contano, quindi l'[archiviazione automatica](#ciclo-di-vita-e-archiviazione) libera spazio nel limite; e le code già esistenti continuano a essere associate e aggiornate.
 
 ### Ciclo di vita e archiviazione
 
@@ -1047,8 +1047,6 @@ Le installazioni self-hosted possono regolare il rilevamento con queste variabil
 
 | Variabile | Predefinito | Che cosa controlla |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | Span di cui una destinazione ha bisogno nella finestra di 15 minuti che ogni esecuzione di 10 minuti esamina prima che le tracce creino una coda per essa |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | Code rilevate attive e non archiviate che un progetto può avere prima che le tracce e le metriche del broker smettano di crearne di nuove. Le code create a mano sono escluse; `0` disattiva la creazione automatica |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | Giorni senza avvistamenti prima che una coda rilevata e non modificata venga archiviata (minimo 1) |
 
 ## Risoluzione dei problemi

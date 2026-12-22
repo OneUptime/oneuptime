@@ -33,7 +33,7 @@ Die Sonde, die die Prüfung ausführt, erhält den Wert. Ein Monitor, der ein Ge
 ### Ein Geheimnis hinzufügen
 
 :::steps
-1. Gehen Sie zu **Monitore → Einstellungen → Geheimnisse** und klicken Sie auf **Monitor-Geheimnis erstellen**.
+1. Gehen Sie zu **Monitore → Einstellungen → Ausgehende Monitor-Geheimnisse** und klicken Sie auf **Monitor-Geheimnis erstellen**.
 2. Geben Sie einen **Name** und den **Geheimniswert** ein. Der Name ist das, worauf Sie verweisen, zum Beispiel `ApiKey`. Er darf nur Buchstaben, Ziffern, Bindestriche (`-`) und Unterstriche (`_`) enthalten, und keine zwei Geheimnisse in einem Projekt teilen sich einen. Wählen Sie für den Zwei-Faktor-Einrichtungsschlüssel einer Website zuerst **Einmalcode (TOTP)** (siehe [Mit einem Einmalcode anmelden](#mit-einem-einmalcode-anmelden)).
 3. Wählen Sie im Schritt **Zugriff**, welche Monitore es verwenden dürfen (siehe den nächsten Abschnitt), und klicken Sie dann auf **Monitor-Geheimnis erstellen**.
 :::
@@ -101,7 +101,7 @@ Wenn Sie einen Monitor testen, bevor Sie ihn speichern, werden nur Geheimnisse a
 Manche Websites verlangen bei der Anmeldung einen Code aus einer Authenticator-App. Ein Geheimnis vom Typ **Einmalcode (TOTP)** enthält den Einrichtungsschlüssel dieser Website, sodass sich ein Monitor so anmelden kann wie Sie: Wo immer der Monitor das Geheimnis verwendet, erzeugt die Sonde den aktuellen Code nach ihrer eigenen Uhr, in dem Moment, in dem die Prüfung ihn braucht. Der Einrichtungsschlüssel wird wie jeder Geheimniswert verschlüsselt gespeichert und nie wieder angezeigt, und er wird nie in den Monitor geschrieben.
 
 1. Schalten Sie die Zwei-Faktor-Anmeldung für das Konto ein, mit dem sich der Monitor anmeldet. Wo die Website einen QR-Code zeigt, wählen Sie stattdessen die manuelle Eingabe des Schlüssels, und kopieren Sie den Einrichtungsschlüssel oder den `otpauth://`-Link.
-2. Gehen Sie zu **Monitore → Einstellungen → Geheimnisse**, klicken Sie auf **Monitor-Geheimnis erstellen**, wählen Sie **Einmalcode (TOTP)** und fügen Sie den Schlüssel oder den Link in das Feld **Einrichtungsschlüssel** ein.
+2. Gehen Sie zu **Monitore → Einstellungen → Ausgehende Monitor-Geheimnisse**, klicken Sie auf **Monitor-Geheimnis erstellen**, wählen Sie **Einmalcode (TOTP)** und fügen Sie den Schlüssel oder den Link in das Feld **Einrichtungsschlüssel** ein.
 3. Prüfen Sie, ob der Code, der darunter als **Aktueller Code** erscheint, mit dem Code übereinstimmt, den Ihre Authenticator-App gerade anzeigt, und wählen Sie dann wie bei jedem Geheimnis im Schritt **Zugriff**, welche Monitore das Geheimnis verwenden dürfen.
 
 | Was Sie einfügen | Die Codes, die der Monitor erzeugt |

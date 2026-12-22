@@ -1,0 +1,16 @@
+# The e2e runner, for Scripts/RustE2E/run.sh: Playwright's JSON report in
+# RUST_E2E_REPORT_DIR, with the run's own options (RUST_E2E_PLAYWRIGHT_ARGS).
+# The suite's image is pulled only when missing, so its specs stay those of
+# the stack's images (E2E_PULL=true pulls them all again).
+services:
+  e2e:
+    pull_policy: missing
+    environment:
+      PLAYWRIGHT_JSON_OUTPUT_FILE: /usr/src/app/rust-e2e-report/report.json
+      RUST_E2E_PLAYWRIGHT_ARGS: ${RUST_E2E_PLAYWRIGHT_ARGS:-}
+    command:
+      - sh
+      - -c
+      - npx playwright test --reporter=line,json $${RUST_E2E_PLAYWRIGHT_ARGS}
+    volumes:
+      - ${RUST_E2E_REPORT_DIR:?Scripts/RustE2E/run.sh sets RUST_E2E_REPORT_DIR}:/usr/src/app/rust-e2e-report

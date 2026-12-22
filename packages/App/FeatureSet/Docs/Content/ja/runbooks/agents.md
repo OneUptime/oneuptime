@@ -36,7 +36,7 @@ flowchart TB
 3. Runner は 5 秒ごとに OneUptime に作業を問い合わせ、60 秒ごとに稼働中であることを報告します。
 4. JavaScript、Bash、SSH、kubectl のステップを書くときに、ステップの **その他の項目** にあるドロップダウンから Runner を選びます。ステップはその Runner に結び付けられます。 Runner を選ばないステップは、設定していればプロジェクトのデフォルト Runner で実行され、設定していなければ JavaScript のステップは **グローバル Runner** で実行されます。
 5. ステップが実行されると、Worker は `targetAgentId` をその Runner にしたジョブをキューに入れます。それを取得できるのはその Runner だけです。
-6. Runner はジョブをローカルで実行し（Bash と kubectl は `bash -c <script>`、JavaScript は `isolated-vm` サンドボックス、SSH はマシン上で bash でスクリプトを実行する SSH 接続）、結果を記録して、その中のステップのシークレットを隠してから返します。Worker はその結果で Runbook を再開します。
+6. Runner はジョブをローカルで実行し（Bash と kubectl は `bash -c <script>`、JavaScript は Runner 独自の JavaScript サンドボックス、SSH はマシン上で bash でスクリプトを実行する SSH 接続）、結果を記録して、その中のステップのシークレットを隠してから返します。Worker はその結果で Runbook を再開します。
 
 Runner に必要なのは、OneUptime インスタンスへの **送信 HTTPS** だけです。受信接続は受け付けません。
 
@@ -66,7 +66,7 @@ Runner を使うと、これらのステップは自分が管理するホスト�
 
 グローバル Runner は多くのプロジェクトのステップを実行するため、各ステップは他のすべてのステップから切り離されています。
 
-- 各ステップは、そのステップのために作られて終了後に破棄される専用の `isolated-vm` サンドボックスで実行されます。ファイルもプロセスも環境変数もなく、あるステップから次のステップへ何も残りません。サンドボックス自体も、そのステップのためだけに起動される専用のプロセスで、専用のユーザーとして実行されます。このプロセスは Runner のキー、設定、ファイルを一切持たず、ステップとともに終了します。 また、ステップのプロセスには自分のネットワークがなく、ソケットを一切開けないため、サンドボックスから抜け出したコードも単独では何にも到達しません。あなたのクラスター、Docker Compose のネットワーク、Kubernetes API、クラウドのメタデータエンドポイントのいずれにもです。Runner が同じチェックを通してステップの HTTP リクエストを代わりに行います。これは Docker Compose でも Kubernetes でも、OpenShift の制限付きセキュリティコンテキストを含め、追加の capability なしで成り立ちます。
+- 各ステップは、そのステップのために作られて終了後に破棄される専用の JavaScript サンドボックスで実行されます。ファイルもプロセスも環境変数もなく、あるステップから次のステップへ何も残りません。サンドボックス自体も、そのステップのためだけに起動される専用のプロセスで、専用のユーザーとして実行されます。このプロセスは Runner のキー、設定、ファイルを一切持たず、ステップとともに終了します。 また、ステップのプロセスには自分のネットワークがなく、ソケットを一切開けないため、サンドボックスから抜け出したコードも単独では何にも到達しません。あなたのクラスター、Docker Compose のネットワーク、Kubernetes API、クラウドのメタデータエンドポイントのいずれにもです。Runner が同じチェックを通してステップの HTTP リクエストを代わりに行います。これは Docker Compose でも Kubernetes でも、OpenShift の制限付きセキュリティコンテキストを含め、追加の capability なしで成り立ちます。
 - HTTP リクエストが届くのは公開インターネットのアドレスだけで、プライベート、ループバック、リンクローカルのアドレスやクラウドのメタデータエンドポイントには決して届きません。そのため、グローバル Runner が自社のネットワークに届くことはありません。
 - シークレット変数を受け取るのは、その変数の **グローバル Runner が使用できる** スイッチがオンの場合だけで、しかも変数自身のプロジェクトのステップに限られます。
 - 1 つのプロジェクトがグローバル Runner で同時に実行するステップは最大 3 つなので、1 つのプロジェクトがグローバル Runner を占有することはありません。
@@ -86,6 +86,20 @@ OneUptime Cloud では OneUptime がグローバル Runner を動かします。
 マスター管理者は、他のホストからステップとコード修正を実行するためにグローバル Runner を追加できます。Admin Dashboard で **設定** 、 **グローバル Runner** の順に開いて作成し、その **ID とキーを表示** が示すコマンドを、インターネットにアクセスできるホストで実行します。そのコンテナの既定値はそのままにしてください。`no-new-privileges` 付きで、または `SETUID` と `SETGID` のケーパビリティなしで起動したコンテナは、各ステップを専用のユーザーとして実行できないため、ステップは Runner 自身のユーザーとして（それでも各ステップは専用のプロセスで）実行され、ログにその旨が出ます。
 
 同梱のグローバル Runner をオフにするには、Docker Compose の `config.env` で `GLOBAL_RUNNER_REPLICAS=0` を設定するか、Helm チャートで `globalRunner.enabled` を `false` にします。グローバル Runner がまったくない場合、 **Runbook → Runner** には自社の Runner だけが表示され、各 JavaScript のステップと各コードリポジトリはそのいずれかを選びます。
+
+### グローバル Runner のハートビートが止まったとき
+
+グローバル Runner には知らせる所有者がいないため、ハートビートが止まると OneUptime はマスター管理者に知らせます。
+
+- Admin Dashboard の **OneUptime のヘルス** に、5 分間ハートビートのない各グローバル Runner が、いつからかとともに表示されます。ハートビートしているグローバル Runner がほかにない間は、グローバル Runner を使う Runbook のステップが待機した後に失敗するため、直すべきものとして表示されます。Runner のハートビートが戻るとすぐに消えます。
+- **停止の通知** は、グローバル Runner がオフラインになったときと、オフラインのものがなくなったときにもう一度、メールやグローバルプローブが止まったときと同じように知らせます。 [メールやプローブが止まったときに知らせを受ける](/docs/emails/email-providers#メールやプローブが止まったときに知らせを受ける) を参照してください。
+- `/admin/setup` のチェックリストには、グローバル Runner がある間は、そのハートビートがあるかどうかが表示されます。
+
+一度もハートビートしたことのないグローバル Runner は、まだ誰も起動していないため、オフラインとは表示されません。OneUptime 自体が停止していた時間も数えません。サーバーで Runbook とコードの両方がオフになっている間は、グローバル Runner について何も表示されません。
+
+復旧するには、そのホストでコンテナをもう一度起動し、ログで理由を確認します。インストール自身のものは、Docker Compose の `global-runner` サービス、または Helm チャートの `globalRunner` デプロイメントを確認します。追加したグローバル Runner がもう戻らない場合は、 **グローバル Runner** ページで削除します。
+
+**グローバル Runner** ページには、各 Runner のリリースもステータスの下に表示され、サーバーより古い場合はそう表示されます。そのときはイメージをもう一度プルして再起動してください。
 
 ## 始める前に
 
@@ -125,7 +139,17 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
+```
+
+各 OneUptime は、自分のリリースのインストールスクリプトを配布します。以下のコマンドは `https://oneuptime.com` からダウンロードするので、セルフホストの OneUptime ではこのアドレスを自分の URL に置き換えてください。インストールスクリプトはまず `install.sh` として保存されるので、実行する前に内容を読めます。
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. エージェントが接続されたことを確認する
@@ -137,7 +161,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 エージェントが OneUptime より古いバージョンで動いていると、そのページの **Runner のバージョン** の横に警告マークが表示されます。それを選ぶとアップグレード方法が表示されます。新しいイメージを取得してコンテナを削除し、ステップ 2 のインストールコマンドを再実行します。Kubernetes エージェントのチャートがインストールしたエージェントは、代わりにチャートでアップグレードします。
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -157,7 +181,7 @@ Runbook の **ステップ** に、JavaScript、Bash、SSH、kubectl のいず�
 **ステップを保存** をクリックします。実行がそのステップに達すると、Worker はその Runner の ID 宛てにジョブをキューに入れ、それを取得できるのはその Runner だけです。 **グローバル Runner** のステップは、空いているグローバル Runner を待ちます。
 :::
 
-Bash は `bash -c` で実行されます。JavaScript は Runner 上の `isolated-vm` サンドボックスで、ファイルシステムやプロセスにアクセスせずに実行されます。`axios` で公開の HTTP API を呼び出せますが、プライベートネットワーク上のアドレスは呼び出せません。SSH と kubectl のステップはシークレットの [Runbook の変数](/docs/runbooks/variables) でサインインし、その変数の **使用できる Runner** にはステップの Runner が含まれている必要があります。
+Bash は `bash -c` で実行されます。JavaScript は Runner 独自の JavaScript サンドボックスで、ファイルシステムやプロセスにアクセスせずに実行されます。`axios` で公開の HTTP API を呼び出せますが、プライベートネットワーク上のアドレスは呼び出せません。SSH と kubectl のステップはシークレットの [Runbook の変数](/docs/runbooks/variables) でサインインし、その変数の **使用できる Runner** にはステップの Runner が含まれている必要があります。
 
 Runner が複数必要ですか？ それぞれを作成し、各ステップに適切な Runner を指定します。冗長性のためには、追加の Runner を動かしてステップを分散するか、ステップがもう一方の Runner を指す予備の Runbook を用意します。
 
@@ -233,6 +257,8 @@ Runbook の実行は最初から最後まで 1 つの Worker で動くため、�
 ### オンラインのエージェントがない
 
 ステップの実行時に選んだ Runner がオフラインだと、ジョブは取得のタイムアウトが過ぎるまで `Pending` で待ち、その後ステップは「No runbook agent picked up this step before the wait window expired.」で失敗します。本番で Runbook を実行する前に、 **Runner** ページで対応範囲を確認してください。 グローバル Runner のステップは、代わりに「No global Runner picked up this step before the wait window expired.」で失敗します。
+
+Runbook より先に気づけるよう、Runner のページで設定した所有者には、ハートビートが 5 分途絶えてオフラインになったときに 1 回、復帰したときに 1 回知らせます。所有者のいない Runner は、プロジェクト所有者に知らせます。知らせの受け取り方は、各自が **ユーザー設定 → 通知設定** の **Runner のステータスが変更されました** で選びます。最初はメールでオンになっています。
 
 ### 出力の上限
 

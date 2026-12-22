@@ -82,6 +82,7 @@ Kriterien entscheiden, wann das Zertifikat als in Ordnung, beeinträchtigt oder 
 | **Zertifikat ist abgelaufen** | **Wahr**, **Falsch** | Das Ablaufdatum des Zertifikats ist überschritten. |
 | **Zertifikat ist widerrufen** | **Wahr**, **Falsch** | Die ausstellende Stelle des Zertifikats hat es widerrufen. **Falsch**, wenn die ausstellende Stelle sagt, dass es nicht widerrufen ist, und wenn das nicht geprüft werden konnte. |
 | **Zertifikat ist selbstsigniert** | **Wahr**, **Falsch** | Das Zertifikat oder eines in seiner Kette ist selbstsigniert. |
+| **Unterstützt Post-Quanten-Schlüsselaustausch** | **Wahr**, **Falsch** | Der Endpunkt handelt eine hybride Post-Quanten-TLS-1.3-Schlüsselaustauschgruppe aus (`X25519MLKEM768`, `SecP256r1MLKEM768` oder `SecP384r1MLKEM1024`). Trifft nicht zu, wenn die Prüfung nicht ausgeführt werden konnte. |
 | **Tage bis zum Ablauf** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Tage, bis das Zertifikat abläuft. |
 | **Stunden bis zum Ablauf** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Stunden, bis das Zertifikat abläuft. |
 

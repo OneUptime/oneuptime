@@ -13,6 +13,7 @@ import React, {
 import TraceElement from "../Traces/TraceElement";
 import SpanStatusElement from "../Span/SpanStatusElement";
 import ObjectID from "Common/Types/ObjectID";
+import RequestOptions from "Common/UI/Utils/API/RequestOptions";
 
 export interface ComponentProps {
   /*
@@ -44,6 +45,13 @@ export interface ComponentProps {
   isMinimalTable?: boolean | undefined;
   // What the table says when no exception matches its query.
   noItemsMessage?: string | undefined;
+  /*
+   * Where the rows are read, when not from the list every other exception
+   * table reads: the Exceptions monitor's preview reads them from the
+   * server's preview of the monitor, which leaves out the exceptions the
+   * monitor does not count (POST /telemetry/exceptions/monitor-preview/list).
+   */
+  fetchRequestOptions?: RequestOptions | undefined;
 }
 
 const ExceptionInstanceTable: FunctionComponent<ComponentProps> = (
@@ -86,6 +94,7 @@ const ExceptionInstanceTable: FunctionComponent<ComponentProps> = (
             }
       }
       query={computedQuery}
+      fetchRequestOptions={props.fetchRequestOptions}
       sortBy="time"
       sortOrder={SortOrder.Descending}
       noItemsMessage={props.noItemsMessage || "No exception instances found."}

@@ -88,18 +88,17 @@ Därefter, ungefär i ordning efter nytta:
 
 ## Var allt finns
 
-När du har öppnat en statussida är dess egen vänstermeny indelad i åtta sektioner. Använd den som karta för resten av den här delen av dokumentationen.
+När du har öppnat en statussida är dess egen vänstermeny indelad i sju sektioner. Använd den som karta för resten av den här delen av dokumentationen.
 
 | Sektion | Vad den innehåller |
 | --- | --- |
 | **Översikt** | **Översikt**, **Meddelanden**, **Ägare**. |
 | **Resurser** | En enda skärm **Resurser** (grupperna till vänster, den valda gruppens monitorer till höger). |
-| **Regler** | **Monitorregler**: regler som lägger till varje monitor som matchar på sidan, nu och senare. |
+| **Regler** | **Monitorregler**: regler som lägger till varje monitor som matchar på sidan, nu och senare. **Monitorgruppsregler**: samma sak för monitorgrupper, var och en tillagd som en rad, där projektet har monitorgrupper aktiverade. |
 | **Prenumeranter** | **Prenumeranter** (en enda sida, med en flik för varje kanal: E-post, SMS, Slack, Microsoft Teams och Webhook), **Prenumerantinställningar**, **Aviseringsloggar**: vad som har skickats till prenumeranterna. |
-| **Varumärke** | **Varumärke** (logotyp, titel, favicon, länkar, sidfot, färger och språk, på en sida), **Anpassade domäner**, **HTML, CSS och JavaScript**. |
-| **Säkerhet** | **Åtkomst** (vem som får se sidan), **Privata användare**, **Enkel inloggning** (en flik vardera för SAML och OIDC), **SCIM**. |
+| **Varumärke** | **Utseende** (logotyp, titel, favicon, länkar, sidfot, färger, språk samt anpassad HTML, CSS och JavaScript med liveförhandsgranskning), **Anpassade domäner**. |
 | **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter**: sidan som kod. |
-| **Avancerad** | **MCP**, **Inbäddad status**, **Rapporter**, **Anpassade fält**, **Inställningar**, **Granskningsloggar**, **Ta bort statussida**. |
+| **Avancerad** | **Åtkomst och säkerhet** (vem som får se sidan, privata användare, enkel inloggning för SAML och OIDC, och SCIM), **Delning och rapporter** (e-postrapporter, inbäddat statusmärke och MCP), **Anpassade fält**, **Inställningar**, **Granskningsloggar**, **Ta bort statussida**. |
 
 Bara **Översikt** och **Resurser**, det sidan visar, börjar öppna. Alla andra sektioner börjar ihopfällda, som de sällan använda sektionerna i alla OneUptimes menyer: klicka på en sektions rubrik för att visa dess sidor. En sektion öppnas av sig själv när du är på en av dess sidor, till exempel **Inställningar** eller **Prenumeranter**.
 
@@ -120,6 +119,7 @@ Den offentliga sidan är en egen applikation, med en liten uppsättning rutter:
 - `/incidents` och `/incidents/:id`: listan över incidenter och en enskild incident.
 - `/announcements` och `/announcements/:id`.
 - `/scheduled-events` och `/scheduled-events/:id`.
+- `/requests` — fliken **Förfrågningar**, där besökare fyller i formulären som sidan har kopplat och följer upp förfrågningarna de har skickat. Den visas bara när sidan har ett kopplat formulär.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` och `/unsubscribe/:token`: länkarna i meddelandena prenumeranterna får.
 - `/rss`: flödet.
@@ -154,6 +154,7 @@ Vad besökarna ser anges på ett enda kort: **Vad din statussida visar**, under 
 - **Visa bara incidenter som är begränsade till den här sidan** (`onlyShowScopedIncidents`): också på incidentraden, av som standard. Slå på den så visar sidan, och aviserar sina prenumeranter om, bara de incidenter som är begränsade till den med **Begränsa till dessa statussidor**. Incidenter som inte är begränsade till någon sida, även de som en monitor, Slack, Microsoft Teams, API:et eller AI öppnar av sig själv, når aldrig sidan förrän någon lägger till sidan i dem. Den avgör också vilka incidenter som tar med sina episoder till sidan, och därför finns den kvar när **Visa incidenter** är av. För sidor som delar monitorer men betjänar olika målgrupper, se [En statussida per målgrupp](/docs/status-pages/one-status-page-per-audience).
 - **Visa episoder** (`showEpisodesOnStatusPage`): på som standard, med **Visa de senaste … dagarna** (`showEpisodeHistoryInDays`, standard 14) och **Visa episodetiketter** (`showEpisodeLabelsOnStatusPage`, av som standard). Episoder är en egen modell med egna slutpunkter, inte en vy av incidenter.
 - **Visa incidenter grupperade per episod** (`groupIncidentsByEpisode`): under **Visa episoder**, på som standard för en ny statussida, och erbjuds så länge sidan visar både incidenter och episoder. Varje episod visas då som ett enda kort: vad som hände, resurserna som dess incidenter påverkar, med deras namn på sidan, och dess incidenter hopfällda under den tills en besökare öppnar dem, var och en med sitt tillstånd och med en länk till sin egen sida. De incidenterna får inget eget kort; en incident som inte ingår i någon episod som sidan visar behåller sitt kort. Kortet listar bara de incidenter som sidan skulle visa var för sig, aldrig en som är dold på statussidor, privat, begränsad till andra sidor eller på en monitor som sidan inte listar, och en episod utan sådana incidenter listas inte. När inställningen är av har varje incident och varje episod ett eget kort, så en incident i en episod visas två gånger. Oavsett om inställningen är på eller av listar en episods sida dess incidenter, och en incidents sida anger vilken episod den ingår i. En sida som skapades innan inställningen fanns har den avslagen och fortsätter att visa det den alltid har visat tills du slår på den.
+- **Visa relaterade incidenter på episoder** (`showRelatedIncidentsOnEpisodes`) — under **Visa episoder**, på som standard och tillgänglig så länge sidan visar både incidenter och episoder. När den är på listar varje episod sina enskilda incidenter under **Relaterade incidenter** på sitt kort, på sin egen sida och i RSS-flödet. Stäng av den för att bara visa berörda resurser (med deras namn på statussidan) på en episod utan att lista de enskilda incidenterna; när **Visa incidenter grupperade per episod** också är på visar dagdetaljerna i drifttidshistoriken också episoden i stället för de grupperade incidenterna.
 - **Visa meddelanden** (`showAnnouncementsOnStatusPage`): på som standard, med **Visa de senaste … dagarna** (`showAnnouncementHistoryInDays`, standard 14).
 - **Visa underhållshändelser** (`showScheduledMaintenanceEventsOnStatusPage`): på som standard, med **Visa de senaste … dagarna** (`showScheduledEventHistoryInDays`, standard 14) och **Visa etiketter för underhållshändelser** (`showScheduledEventLabelsOnStatusPage`, av som standard).
 - **Upptidshistorik**: allt om sidans upptid, på en rad:

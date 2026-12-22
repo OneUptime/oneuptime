@@ -1,0 +1,41 @@
+{{!--
+  The header: the installation's own logo (on its own host), else its name
+  when it goes by another, else OneUptime's logo and name. OneUptime's logo
+  is the image itself (oneUptimeLogoUrl, a data: URL that goes out as an
+  inline attachment - Common/Server/Utils/Mail/EmailLogo.ts), never an
+  address: an email that shows it asks no host for it when it is opened.
+  It is placed raw because it is a value MailService alone sets, holding
+  only letters, digits and "+/=:;,"; escaped, its base64 "=" would read
+  "&#x3D;". Without it - its file could not be read - the name stands alone.
+
+  A screen reader says the name once. Beside OneUptime's logo, whose alt
+  text already says "OneUptime" (and names the link home, when there is
+  one), the name written next to it is the same word again: it is hidden
+  from screen readers (aria-hidden), and stays on screen. Gmail, Outlook
+  and Apple Mail read aria-hidden; a client that drops it reads the name
+  twice, as every client did before. Standing alone, the name is read.
+
+  The name keeps its space from the logo on the side it meets it: the
+  left in an email read from the left, the right in one read from the
+  right (Persian), where the row starts at the right.
+--}}
+<table role="presentation" class="st-Header st-Width st-Width--mobile" border="0" cellpadding="0" cellspacing="0" width="100%" style="width: 100%; table-layout: fixed;">
+  <tr><td class="st-Gutter" style="padding: 32px 40px 28px;">
+    {{#if @root.brandLogoUrl}}<table role="presentation" border="0" cellpadding="0" cellspacing="0"><tr>
+      <td style="vertical-align: middle;">
+        {{#if homeURL}}<a href="{{homeURL}}" style="text-decoration: none;">{{else}}{{#if homeUrl}}<a href="{{homeUrl}}" style="text-decoration: none;">{{/if}}{{/if}}
+          <img src="{{@root.brandLogoUrl}}" height="32" alt="{{#if @root.isBrandRenamed}}{{@root.brandProductName}}{{else}}OneUptime{{/if}}" style="display: block; height: 32px; width: auto; max-width: 200px; border: 0;">
+        {{#if homeURL}}</a>{{else}}{{#if homeUrl}}</a>{{/if}}{{/if}}
+      </td>
+    </tr></table>{{else}}{{#if @root.isBrandRenamed}}<table role="presentation" border="0" cellpadding="0" cellspacing="0"><tr>
+      <td class="st-Wordmark" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 18px; line-height: 24px; font-weight: 700; letter-spacing: -0.5px; color: #0f172a;">{{@root.brandProductName}}</td>
+    </tr></table>{{else}}<table role="presentation" border="0" cellpadding="0" cellspacing="0"><tr>
+      {{#if @root.oneUptimeLogoUrl}}<td width="32" style="width: 32px; vertical-align: middle;">
+        {{#if homeURL}}<a href="{{homeURL}}" style="text-decoration: none;">{{else}}{{#if homeUrl}}<a href="{{homeUrl}}" style="text-decoration: none;">{{/if}}{{/if}}
+          <img src="{{{@root.oneUptimeLogoUrl}}}" width="32" height="32" alt="OneUptime" style="display: block; width: 32px; height: 32px; border-radius: 6px;">
+        {{#if homeURL}}</a>{{else}}{{#if homeUrl}}</a>{{/if}}{{/if}}
+      </td>
+      {{/if}}<td{{#if @root.oneUptimeLogoUrl}} aria-hidden="true"{{/if}} style="{{#if @root.oneUptimeLogoUrl}}{{#if @root.isEmailRightToLeft}}padding-right: 10px; {{else}}padding-left: 10px; {{/if}}{{/if}}font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 18px; line-height: 24px; font-weight: 700; letter-spacing: -0.5px; color: #0f172a;" class="st-Wordmark">OneUptime</td>
+    </tr></table>{{/if}}{{/if}}
+  </td></tr>
+</table>

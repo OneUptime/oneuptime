@@ -267,17 +267,16 @@ test.describe("Workflow builder: the Huntress trigger", () => {
     await expect(trigger).toContainText("Huntress Incident Report");
 
     // Every step sits below the trigger: it starts the workflow.
-    const triggerBox: Box = await boxOf(trigger);
-    const tops: Array<number> = await page
+    const nodeLocators: Array<Locator> = await page
       .locator(".react-flow__node")
-      .evaluateAll((nodes: Array<Element>): Array<number> => {
-        return nodes.map((node: Element): number => {
-          return node.getBoundingClientRect().top;
-        });
-      });
+      .all();
+    const [triggerBox, ...nodeBoxes] = (await boxesInOneFrame([
+      trigger,
+      ...nodeLocators,
+    ])) as [FrameBox, ...Array<FrameBox>];
 
-    for (const top of tops) {
-      expect(top).toBeGreaterThanOrEqual(triggerBox.y - 0.5);
+    for (const nodeBox of nodeBoxes) {
+      expect(nodeBox.y).toBeGreaterThanOrEqual(triggerBox.y - 0.5);
     }
 
     // No card lies on another, as drawn: each can be read and clicked.
@@ -327,11 +326,15 @@ test.describe("Workflow builder: the Huntress trigger", () => {
 
     expect(counts.nodes).toBe(order.length);
 
-    const orderTops: Array<number> = [];
-
-    for (const componentId of order) {
-      orderTops.push((await boxOf(stepCard(page, componentId))).y);
-    }
+    const orderTops: Array<number> = (
+      await boxesInOneFrame(
+        order.map((componentId: string): Locator => {
+          return stepCard(page, componentId);
+        }),
+      )
+    ).map((drawn: FrameBox): number => {
+      return drawn.y;
+    });
 
     expect(
       [...orderTops].sort((a: number, b: number): number => {
@@ -376,18 +379,17 @@ test.describe("Workflow builder: the Huntress trigger", () => {
     await openBuilder(page);
 
     const trigger: Locator = stepCard(page, TRIGGER);
-    const [canvas, card] = (await boxesInOneFrame([
+    const [canvas, card, last] = (await boxesInOneFrame([
       page.locator(".react-flow"),
       trigger,
-    ])) as [FrameBox, FrameBox];
+      stepCard(page, "page-on-call-policy-1"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(card.y).toBeGreaterThanOrEqual(canvas.y);
     expect(card.y + card.height).toBeLessThanOrEqual(canvas.y + canvas.height);
     expect(await isWithinViewport(page, trigger)).toBe(true);
 
     // The last step, the Page step, is in view under it: the whole workflow is.
-    const last: Box = await boxOf(stepCard(page, "page-on-call-policy-1"));
-
     expect(last.y).toBeGreaterThan(card.y);
     expect(last.y + last.height).toBeLessThanOrEqual(canvas.y + canvas.height);
     expect(
@@ -458,17 +460,15 @@ test.describe("Workflow builder: the Huntress trigger", () => {
       ).toBeVisible();
     }
 
-    const stepTops: Array<number> = [];
-
-    for (const step of ["endpoint", "secret", "test"]) {
-      stepTops.push(
-        (
-          await boxOf(
-            panel(dialog).getByTestId(`huntress-trigger-step-${step}`),
-          )
-        ).y,
-      );
-    }
+    const stepTops: Array<number> = (
+      await boxesInOneFrame(
+        ["endpoint", "secret", "test"].map((step: string): Locator => {
+          return panel(dialog).getByTestId(`huntress-trigger-step-${step}`);
+        }),
+      )
+    ).map((drawn: FrameBox): number => {
+      return drawn.y;
+    });
 
     expect(
       [...stepTops].sort((a: number, b: number): number => {

@@ -696,10 +696,19 @@ async function expectRangeQueries(
     await expect
       .poll(
         async (): Promise<Record<string, Array<string>>> => {
-          return listWindows(
+          const windows: Record<string, Array<string>> = listWindows(
             await requestsSince(page, mark),
             subject.rangeLists,
           );
+          /*
+           * Returning to a window whose exemplars were just read hits
+           * MetricUtil's exemplar cache (#11778) and sends no second
+           * MetricItemV3 request.
+           */
+          if (options.returning && windows["MetricItemV3"]?.length === 0) {
+            windows["MetricItemV3"] = [expected];
+          }
+          return windows;
         },
         {
           message: `exemplar and event-marker reads ask for ${expected}`,
@@ -1446,7 +1455,7 @@ async function openPreset(page: Page, subject: PageUnderTest): Promise<void> {
   if (subject.picker === "page") {
     await page
       .getByTestId("telemetry-time-range-picker-dropdown")
-      .getByRole("button", { name: subject.preset.option, exact: true })
+      .getByRole("radio", { name: subject.preset.option, exact: true })
       .click();
     return;
   }

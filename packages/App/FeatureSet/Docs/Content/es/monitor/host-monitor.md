@@ -268,6 +268,7 @@ La consulta no tiene **Agrupar por**. Cada comprobación lee entonces solo el di
 ## Próximos pasos
 
 :::cards
+- [Hosts sin agente](/docs/telemetry/hosts-agentless): Supervisa hosts Linux, Windows, SNMP o BMC bare-metal desde una sonda sin agente.
 - [Colector OpenTelemetry en el host](/docs/telemetry/host-otel-collector): Instalar y configurar el colector que lee este monitor.
 - [Monitor de servidor / VM](/docs/monitor/server-monitor): El monitor de máquinas al que un agente envía informes.
 - [Monitor de métricas](/docs/monitor/metrics-monitor): Alertar sobre cualquier métrica, en hosts y servicios.

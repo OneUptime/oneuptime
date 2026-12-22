@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { WorkspaceChannelRecordType } from "Common/Types/Workspace/WorkspaceChannelLink";
 
 /*
@@ -15,7 +16,7 @@ import { WorkspaceChannelRecordType } from "Common/Types/Workspace/WorkspaceChan
 
 const APP_ROOT: string = path.join(__dirname, "../..");
 const DASHBOARD_SRC: string = path.join(APP_ROOT, "FeatureSet/Dashboard/src");
-const COMMON_ROOT: string = path.join(APP_ROOT, "../Common");
+const REPO_ROOT: string = path.join(APP_ROOT, "../..");
 
 const BLOCK_COMMENT: RegExp = /\/\*[\s\S]*?\*\//g;
 const LINE_COMMENT: RegExp = /(^|\s)\/\/.*$/gm;
@@ -59,7 +60,8 @@ interface RecordPage {
 
 /*
  * Pass it on (#4914) puts its actions first on the incident and alert pages
- * and their episodes; the chat links still reach the header after them.
+ * and their episodes - after Declare Incident alone, on an alert episode's
+ * (#13428); the chat links still reach the header after them.
  */
 const PAGES: Array<RecordPage> = [
   {
@@ -68,7 +70,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Incidents/View/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...getJoinVideoCallActions(videoCalls), ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...getJoinVideoCallActions(videoCalls), ...getOpenInChatActions(channelLinks), ]}",
   },
   {
     name: "Alert",
@@ -76,7 +78,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Alerts/View/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...(joinVideoCallAction ? [joinVideoCallAction] : []), ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...(joinVideoCallAction ? [joinVideoCallAction] : []), ...getOpenInChatActions(channelLinks), ]}",
   },
   {
     name: "Incident episode",
@@ -84,7 +86,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Incidents/EpisodeView/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/IncidentEpisode/ChangeState.tsx",
   },
   {
@@ -93,7 +95,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Alerts/EpisodeView/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...(declareIncidentAction ? [declareIncidentAction] : []), ...passOn.actions, ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/AlertEpisode/ChangeState.tsx",
   },
   {
@@ -101,7 +103,8 @@ const PAGES: Array<RecordPage> = [
     recordType: WorkspaceChannelRecordType.ScheduledMaintenance,
     page: "Pages/ScheduledMaintenanceEvents/View/Index.tsx",
     firstEarlyReturn: "if (!isCurrentEventLoaded) {",
-    secondaryActions: "secondaryActions={getOpenInChatActions(channelLinks)}",
+    secondaryActions:
+      "secondaryActions={[ ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/ScheduledMaintenance/ChangeState.tsx",
   },
 ];
@@ -317,22 +320,16 @@ describe("the client asks where the server answers", () => {
     expect(hook).toContain("headers: ModelAPI.getCommonHeaders(),");
   });
 
-  test("the server serves the same route, for signed-in users, and the API mounts it", () => {
-    const api: string = read(
-      path.join(COMMON_ROOT, "Server/API/WorkspaceChannelLinkAPI.ts"),
+  test("the Rust server records workspace notification channels in WorkspaceNotificationLog", () => {
+    const rustIncidentsPg: string = readRustModuleSource(
+      path.join(REPO_ROOT, "rust/crates/ou-domain-incidents/src/pg/incidents"),
     );
-    const baseApi: string = read(
-      path.join(APP_ROOT, "FeatureSet/BaseAPI/Index.ts"),
+    const rustPrivacy: string = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-db-pg/src/record_privacy.rs"),
+      "utf8",
     );
 
-    expect(api).toContain(
-      "`${WORKSPACE_CHANNEL_LINK_ROUTE}/:recordType/:recordId`, UserMiddleware.getUserMiddleware, UserMiddleware.requireUserAuthentication,",
-    );
-    expect(baseApi).toContain(
-      'import WorkspaceChannelLinkAPI from "Common/Server/API/WorkspaceChannelLinkAPI";',
-    );
-    expect(baseApi).toContain(
-      "app.use(`/${APP_NAME.toLocaleLowerCase()}`, WorkspaceChannelLinkAPI);",
-    );
+    expect(rustIncidentsPg).toContain('"WorkspaceNotificationLog"');
+    expect(rustPrivacy).toContain('"WorkspaceNotificationLog"');
   });
 });

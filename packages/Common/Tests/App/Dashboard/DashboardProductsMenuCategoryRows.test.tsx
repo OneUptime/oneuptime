@@ -61,8 +61,7 @@ const CATEGORIES: Array<string> = [
   "Observability",
   // Security Events and Data Security, filed under Observability until #5550.
   "Security",
-  "AI",
-  "Code",
+  "AI & Code",
   "Resources",
   "Infrastructure",
   // Cloud, App Platforms and Serverless: what a cloud runs for you.

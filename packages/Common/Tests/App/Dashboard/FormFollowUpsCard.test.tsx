@@ -53,7 +53,13 @@ import PermissionGate, {
 
 const FORM_ID: string = "f0f0f0f0-0000-4000-8000-0000000000bb";
 
-let stored: { enableFollowUps?: boolean | undefined } | null | Error = null;
+let stored:
+  | {
+      enableFollowUps?: boolean | undefined;
+      allowSignedInVisitorsToSeeAllRequests?: boolean | undefined;
+    }
+  | null
+  | Error = null;
 let gate: PermissionGateResult = { isAllowed: true };
 
 beforeEach(() => {
@@ -75,6 +81,11 @@ beforeEach(() => {
 
     if (stored.enableFollowUps !== undefined) {
       form.enableFollowUps = stored.enableFollowUps;
+    }
+
+    if (stored.allowSignedInVisitorsToSeeAllRequests !== undefined) {
+      form.allowSignedInVisitorsToSeeAllRequests =
+        stored.allowSignedInVisitorsToSeeAllRequests;
     }
 
     return form;
@@ -103,10 +114,10 @@ async function renderCard(): Promise<void> {
 
 async function loaded(): Promise<HTMLElement> {
   await waitFor(() => {
-    expect(screen.getByRole("switch")).toBeInTheDocument();
+    expect(screen.getByTestId("form-follow-ups")).toBeInTheDocument();
   });
 
-  return screen.getByRole("switch");
+  return screen.getByTestId("form-follow-ups");
 }
 
 describe("reading the form", () => {
@@ -119,7 +130,10 @@ describe("reading the form", () => {
 
     expect(request["modelType"]).toBe(Form);
     expect((request["id"] as ObjectID).toString()).toBe(FORM_ID);
-    expect(request["select"]).toEqual({ enableFollowUps: true });
+    expect(request["select"]).toEqual({
+      enableFollowUps: true,
+      allowSignedInVisitorsToSeeAllRequests: true,
+    });
   });
 
   test("says what the switch does, on and off", async () => {
@@ -190,7 +204,10 @@ describe("flipping the switch", () => {
       expect(screen.getByTestId("form-follow-ups-error")).toBeInTheDocument();
     });
 
-    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("form-follow-ups")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
   });
 
   test("is locked for somebody who may not edit the form", async () => {
@@ -204,5 +221,74 @@ describe("flipping the switch", () => {
     });
 
     expect(updateByIdMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("shared request visibility for signed-in visitors", () => {
+  test("is hidden while Follow-Ups is off and shown off by default when on", async () => {
+    stored = { enableFollowUps: false };
+
+    await renderCard();
+    await loaded();
+
+    expect(
+      screen.queryByTestId("form-follow-ups-show-all-requests"),
+    ).not.toBeInTheDocument();
+
+    cleanup();
+    stored = { enableFollowUps: true };
+
+    await renderCard();
+    await loaded();
+
+    const visibilitySwitch: HTMLElement = screen.getByTestId(
+      "form-follow-ups-show-all-requests",
+    );
+    expect(visibilitySwitch).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByText(FormsCopy.followUpsShowAllRequestsOff),
+    ).toBeInTheDocument();
+  });
+
+  test("saves allowSignedInVisitorsToSeeAllRequests on toggle and reverts on error", async () => {
+    stored = {
+      enableFollowUps: true,
+      allowSignedInVisitorsToSeeAllRequests: false,
+    };
+
+    await renderCard();
+    await loaded();
+
+    const visibilitySwitch: HTMLElement = screen.getByTestId(
+      "form-follow-ups-show-all-requests",
+    );
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(visibilitySwitch);
+    });
+
+    await waitFor(() => {
+      expect(updateByIdMock).toHaveBeenCalledTimes(1);
+    });
+
+    const request: Record<string, unknown> = updateByIdMock.mock
+      .calls[0]![0] as Record<string, unknown>;
+    expect(request["data"]).toEqual({
+      allowSignedInVisitorsToSeeAllRequests: true,
+    });
+    expect(
+      screen.getByText(FormsCopy.followUpsShowAllRequestsOn),
+    ).toBeInTheDocument();
+
+    updateByIdMock.mockRejectedValueOnce(new Error("Denied") as never);
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(visibilitySwitch);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("form-follow-ups-error")).toBeInTheDocument();
+    });
+    expect(visibilitySwitch).toHaveAttribute("aria-checked", "true");
   });
 });

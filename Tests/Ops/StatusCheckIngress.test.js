@@ -151,33 +151,44 @@ describe("Ops Config Test runs these checks", () => {
   });
 
   test("the stand-in App takes for its own the names the App does, and serves the frontends the App serves under them alone", () => {
-    const frontend = fs.readFileSync(
+    const ingress = fs.readFileSync(
       path.join(
         REPO_ROOT,
-        "packages",
-        "App",
-        "FeatureSet",
-        "Frontend",
-        "Index.ts",
+        "rust",
+        "crates",
+        "ou-frontend-host",
+        "src",
+        "ingress.rs",
+      ),
+      "utf8",
+    );
+    const spa = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-frontend-host",
+        "src",
+        "spa.rs",
       ),
       "utf8",
     );
     const standIn = fs.readFileSync(STAND_IN_APP, "utf8");
 
-    expect(frontend).toContain(
-      'process.env["HOST"] || "",\n    "localhost",\n    "ingress",',
+    expect(ingress).toContain(
+      'if normalized.is_empty() || normalized == "localhost" || normalized == "ingress"',
     );
+    expect(ingress).toContain("!primary.is_empty() && normalized == primary");
     expect(standIn).toContain(
       '[process.env.HOST || "", "localhost", "ingress"]',
     );
 
-    for (const prefix of ["/accounts", "/dashboard", "/admin"]) {
-      expect(frontend).toMatch(
-        new RegExp(
-          `routePrefix: "${prefix}",[\\s\\S]{0,200}?primaryHostOnly: true`,
-        ),
-      );
-    }
+    expect(spa).toContain('Self::Accounts => "/accounts",');
+    expect(spa).toContain('Self::Dashboard => "/dashboard",');
+    expect(spa).toContain('Self::Admin => "/admin",');
+    expect(spa).toContain(
+      "matches!(self, Self::Accounts | Self::Dashboard | Self::Admin)",
+    );
     expect(standIn).toContain(
       'const PRIMARY_HOST_ONLY = ["/accounts", "/dashboard", "/admin"];',
     );
@@ -697,7 +708,8 @@ describeRuntime("npm start's status check, against the real ingress", () => {
         "-e",
         "SERVER_HOME_HOSTNAME=home",
         "-e",
-        `BILLING_ENABLED=${settings.get("BILLING_ENABLED")}`,
+        // Docker Compose's default: config.example.env leaves it out (#12851).
+        `BILLING_ENABLED=${settings.get("BILLING_ENABLED") || "false"}`,
         "-e",
         "NGINX_RESOLVER=127.0.0.11",
         "-e",
@@ -1114,10 +1126,16 @@ describeRuntime("npm start's status check, against the real ingress", () => {
         ).toEqual([[pathname, bytes]]);
       }
 
-      // Elsewhere nginx's 1M stays, in the primary and the status-page server alike.
+      /*
+       * Elsewhere nginx's 1M stays, in the primary and the status-page server
+       * alike: a status page's own API takes no more. Not "/": a status page's
+       * domain takes no POST there at all, and answers it 404 whatever its size.
+       */
       const before = requestsSeen().length;
 
-      expect(await postTo(origin, "/", bytes)).toBe(413);
+      expect(await postTo(origin, "/status-page-api/size-check", bytes)).toBe(
+        413,
+      );
       expect(requestsSeen().slice(before)).toEqual([]);
     },
   );

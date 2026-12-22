@@ -40,12 +40,6 @@ export const LISTS_READ_BEFORE_SSO_SIGN_IN: Readonly<Dictionary<string>> = {
     "The project in the person's project list, across projects (POST /project/get-list with is-multi-tenant-query): the mobile app's projects screen lists it and offers the SSO sign-in from it. Every column it may then read names the marker too, below.",
   "Project._id read":
     "The project's id: which project to sign in to. A mirror of the table's list, as every table's _id is.",
-  "Project.createdAt read":
-    "A mirror of the table's list (DatabaseBaseModel.getColumnAccessControlForAllColumns), as every table's is. The select check never weighs it (ColumnPermissions.getExcludedColumnNames).",
-  "Project.updatedAt read":
-    "A mirror of the table's list, as every table's is. The select check never weighs it.",
-  "Project.deletedAt read":
-    "A mirror of the table's list, as every table's is. The select check never weighs it.",
   "Project.name read":
     "The project's name in that list, which the list is sorted by.",
   "Project.slug read":
@@ -58,13 +52,12 @@ export const LISTS_READ_BEFORE_SSO_SIGN_IN: Readonly<Dictionary<string>> = {
     "Whether the project manages its people's sign-in with SSO while it requires SSO: one of its sign-in rules.",
 };
 
-// What every table's metadata columns read: the table's own lists.
-export const COLUMNS_THAT_MIRROR_THE_TABLE: ReadonlyArray<string> = [
-  "_id",
-  "createdAt",
-  "deletedAt",
-  "updatedAt",
-];
+/*
+ * What mirrors the table's own read list verbatim (DatabaseBaseModel): `_id`
+ * alone (#11705). `createdAt`, `updatedAt` and `deletedAt` replace the SSO
+ * marker with Project API Key so an SSO-awaited session cannot read them.
+ */
+export const COLUMNS_THAT_MIRROR_THE_TABLE: ReadonlyArray<string> = ["_id"];
 
 type Operation = "create" | "read" | "update" | "delete";
 

@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **标题是纯文本。** 无论在哪里显示，读起来都和模板渲染的结果完全一样。
+- **标题是纯文本。** 无论在哪里显示，读起来都和模板渲染的结果完全一样。超过 500 个字符的标题会被截到 500 个字符，并以 `...` 结尾。
 - **描述和补救备注是 Markdown。** 你编写的 Markdown 会被渲染，而被监控系统发送的每个值都以文本形式放入，因此其中的任何内容都无法添加链接、图片或提及。请参阅 [描述和补救备注中的值](#描述和补救备注中的值)。
 - **分组监视器会为每个事件填写它自己的序列。** 按主机、Pod 或设备各打开一个事件的监视器，会用该序列的值填写每个模板；如果你的模板还没有写出序列的名称，就会把它加到标题中。
 
@@ -465,9 +465,29 @@ Metrics、Kubernetes、Docker、Host、Podman、Docker Swarm、Proxmox、OpenSta
 
 分组时，它们还有每个 **分组依据** 属性的值以及 `seriesLabels`：请参阅 [分组监视器的值](#分组监视器的值)。IoT 设备 监视器的模板按设备分组，因此用模板创建的监视器还有 `{{device.id}}`。
 
+### 异常监视器
+
+[异常监视器](/docs/monitor/exceptions-monitor)的事件或警报可以写出它所涉及的异常。`exceptions` 最多列出其中 5 个，在监视器窗口内发生次数最多的排在前面。当打开该事件或警报的条件检查的是新异常或回归的异常时，列出的就是这些异常；否则列出监视器统计到的异常。可以按位置读取一个，例如 `{{exceptions[0].message}}`，也可以用 `{{#each exceptions}}` 读取每一个。
+
+| 变量 | 内容 | 类型 |
+| --- | --- | --- |
+| `exceptionCount` | 监视器在其窗口内统计到的异常数。 | `number` |
+| `exceptions` | 事件或警报所涉及的异常，最多 5 个，发生次数最多的排在前面。 | `Array<Object>` |
+| `exceptions[].type` | 异常的类型，例如 `TypeError`。 | `string` |
+| `exceptions[].message` | 异常的消息，最多 1,000 个字符。 | `string` |
+| `exceptions[].stackTrace` | 异常的堆栈追踪，最多 2,000 个字符：更长时保留其开头和末尾的几行。 | `string` |
+| `exceptions[].serviceName` | 报告该异常的服务。 | `string` |
+| `exceptions[].environment` | 窗口内该异常最近一次发生时的环境，例如 `production`，在有报告时提供。 | `string` |
+| `exceptions[].occurrenceCount` | 该异常在窗口内发生的次数。 | `number` |
+| `exceptions[].url` | OneUptime 中该异常页面的链接。 | `string` |
+
+在标题中，除 `url` 外，这些值都会被截成最多 150 个字符的一行。描述和补救备注会得到完整的值：请把堆栈追踪放在那里的代码块中，在 `{{exceptions[0].stackTrace}}` 上方放一行三个反引号，下方也放一行，这样它的各行会保持原样。
+
+异常在事件或警报创建时读取，并且只在其标题、描述或补救备注用到 `exceptions` 时才读取。消息和堆栈追踪与存储时一致，即经过你的 [清理规则](/docs/telemetry/drop-filters-and-scrub-rules) 处理之后的内容。没有可列出的异常时，对 `exceptions` 的循环不会输出任何内容，而 `{{exceptions[0].message}}` 这样的占位符会原样保留。
+
 ### 其他监视器类型
 
-Logs、Traces、Exceptions、安全事件、AI / LLM 和 SQL 查询 监视器没有自己的变量。请使用 [所有监视器都有的变量](#所有监视器都有的变量)，在分组的 Logs 监视器上还可以使用 [分组的值](#分组监视器的值)。
+Logs、Traces、安全事件、AI / LLM 和 SQL 查询 监视器没有自己的变量。请使用 [所有监视器都有的变量](#所有监视器都有的变量)，在分组的 Logs 监视器上还可以使用 [分组的值](#分组监视器的值)。
 
 ## 示例
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### 服务中的异常
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 

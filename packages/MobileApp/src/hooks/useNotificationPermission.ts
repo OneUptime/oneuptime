@@ -61,6 +61,8 @@ export function useNotificationPermission(): NotificationPermission {
   );
   const [isAsking, setIsAsking] = useState<boolean>(false);
   const isMounted: React.MutableRefObject<boolean> = useRef<boolean>(true);
+  const previousStateRef: React.MutableRefObject<NotificationPermissionState> =
+    useRef<NotificationPermissionState>(state);
 
   useEffect((): (() => void) => {
     isMounted.current = true;
@@ -79,8 +81,29 @@ export function useNotificationPermission(): NotificationPermission {
       const response: PermissionResponse =
         await Notifications.getPermissionsAsync();
 
+      const next: NotificationPermissionState =
+        toNotificationPermissionState(response);
+      const wasGranted: boolean =
+        previousStateRef.current === NotificationPermissionState.Granted;
+      const hadSettledBefore: boolean =
+        previousStateRef.current !== NotificationPermissionState.Checking;
+      previousStateRef.current = next;
+
+      /*
+       * Returning from the phone's OS Settings after turning notifications on
+       * must register for push immediately so a test page or real page reaches
+       * this handset without restarting the app.
+       */
+      if (
+        next === NotificationPermissionState.Granted &&
+        hadSettledBefore &&
+        !wasGranted
+      ) {
+        requestPushRegistration();
+      }
+
       if (isMounted.current) {
-        setState(toNotificationPermissionState(response));
+        setState(next);
       }
     } catch (error: unknown) {
       logger.warn("[GetReady] Could not read notification permission:", error);
@@ -138,6 +161,7 @@ export function useNotificationPermission(): NotificationPermission {
 
       const next: NotificationPermissionState =
         toNotificationPermissionState(response);
+      previousStateRef.current = next;
 
       if (next === NotificationPermissionState.Granted) {
         requestPushRegistration();

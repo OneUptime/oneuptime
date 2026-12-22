@@ -66,7 +66,9 @@ import StatusPageIncidentGrouping, {
   StatusPageIncidentListMode,
 } from "Common/Utils/StatusPage/IncidentGrouping";
 import {
+  getEpisodeIncidentIds,
   getEpisodeIncidents,
+  readEpisodeIncidentIds,
   readEpisodeIncidents,
   readIncidentListMode,
 } from "../../Utils/IncidentGrouping";
@@ -81,12 +83,12 @@ const getListCards: (data: {
   mode: StatusPageIncidentListMode;
   incidents: Array<Incident>;
   episodes: Array<IncidentEpisode>;
-  episodeIncidents: Dictionary<Array<Incident>>;
+  episodeIncidentIds: Dictionary<Array<string>>;
 }) => StatusPageIncidentListCards<Incident, IncidentEpisode> = (data: {
   mode: StatusPageIncidentListMode;
   incidents: Array<Incident>;
   episodes: Array<IncidentEpisode>;
-  episodeIncidents: Dictionary<Array<Incident>>;
+  episodeIncidentIds: Dictionary<Array<string>>;
 }): StatusPageIncidentListCards<Incident, IncidentEpisode> => {
   return StatusPageIncidentGrouping.getCards<Incident, IncidentEpisode>({
     mode: data.mode,
@@ -96,14 +98,24 @@ const getListCards: (data: {
       return incident.id?.toString() || incident._id;
     },
     getEpisodeIncidentIds: (episode: IncidentEpisode): Array<string> => {
-      return getEpisodeIncidents(
-        data.episodeIncidents,
+      return getEpisodeIncidentIds(
+        data.episodeIncidentIds,
         episode.id?.toString() || episode._id,
-      ).map((incident: Incident): string => {
-        return (incident.id?.toString() || incident._id || "").toString();
-      });
+      );
     },
   });
+};
+
+// The episodes the tab lists when the page's episodes read is refused or fails: none.
+const noEpisodes: () => JSONObject = (): JSONObject => {
+  return {
+    episodes: [],
+    episodePublicNotes: [],
+    episodeStateTimelines: [],
+    incidentStates: [],
+    statusPageResources: [],
+    monitorsInGroup: {},
+  };
 };
 
 export const RESOLVED_INCIDENTS_PAGE_SIZE: number = 10;
@@ -197,6 +209,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
   const [episodeIncidents, setEpisodeIncidents] = useState<
     Dictionary<Array<Incident>>
   >({});
+  const [episodeIncidentIds, setEpisodeIncidentIds] = useState<
+    Dictionary<Array<string>>
+  >({});
 
   const [allActiveEvents, setAllActiveEvents] = useState<Array<EventWithDate>>(
     [],
@@ -239,42 +254,43 @@ const Overview: FunctionComponent<PageComponentProps> = (
         throw new BadDataException("Status Page ID is required");
       }
 
-      // Fetch incidents
-      const incidentsResponse: HTTPResponse<JSONObject> =
-        await API.post<JSONObject>({
+      /*
+       * The page's incidents and its episodes, read at once (#12505): neither
+       * read needs the other's answer, so the tab waits for one round trip,
+       * not two in a row. Each is read with GET (#12391): a page for everyone
+       * answers with an ETag that the browser, and any cache in front of
+       * OneUptime, keeps for a few seconds; a page that is not is answered
+       * no-store, kept by none.
+       */
+      const incidentsRead: Promise<HTTPResponse<JSONObject>> =
+        API.get<JSONObject>({
           url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
             `/incidents/${id.toString()}`,
           ),
-          data: {},
           headers: API.getDefaultHeaders(),
         });
 
-      // Fetch episodes (may fail if episodes are not enabled)
-      let episodesData: JSONObject = {
-        episodes: [],
-        episodePublicNotes: [],
-        episodeStateTimelines: [],
-        incidentStates: [],
-        statusPageResources: [],
-        monitorsInGroup: {},
-      };
+      /*
+       * The episodes read is refused on a page that has episodes turned off,
+       * and fails the tab in no case: the tab then lists none.
+       */
+      const episodesRead: Promise<JSONObject> = API.get<JSONObject>({
+        url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
+          `/episodes/${id.toString()}`,
+        ),
+        headers: API.getDefaultHeaders(),
+      })
+        .then((episodesResponse: HTTPResponse<JSONObject>): JSONObject => {
+          return episodesResponse.isSuccess()
+            ? episodesResponse.data
+            : noEpisodes();
+        })
+        .catch((): JSONObject => {
+          return noEpisodes();
+        });
 
-      try {
-        const episodesResponse: HTTPResponse<JSONObject> =
-          await API.post<JSONObject>({
-            url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-              `/episodes/${id.toString()}`,
-            ),
-            data: {},
-            headers: API.getDefaultHeaders(),
-          });
-
-        if (episodesResponse.isSuccess()) {
-          episodesData = episodesResponse.data;
-        }
-      } catch {
-        // Episodes endpoint might not be enabled, use empty data
-      }
+      const incidentsResponse: HTTPResponse<JSONObject> = await incidentsRead;
+      const episodesData: JSONObject = await episodesRead;
 
       if (!incidentsResponse.isSuccess()) {
         throw incidentsResponse;
@@ -362,16 +378,19 @@ const Overview: FunctionComponent<PageComponentProps> = (
       );
       const incidentsOfEpisodes: Dictionary<Array<Incident>> =
         readEpisodeIncidents(rawEpisodesArray);
+      const incidentIdsOfEpisodes: Dictionary<Array<string>> =
+        readEpisodeIncidentIds(rawEpisodesArray);
 
       setIncidentListMode(mode);
       setEpisodeIncidents(incidentsOfEpisodes);
+      setEpisodeIncidentIds(incidentIdsOfEpisodes);
 
       const cards: StatusPageIncidentListCards<Incident, IncidentEpisode> =
         getListCards({
           mode: mode,
           incidents: incidents,
           episodes: episodes,
-          episodeIncidents: incidentsOfEpisodes,
+          episodeIncidentIds: incidentIdsOfEpisodes,
         });
 
       setHasEvents(cards.incidents.length > 0 || cards.episodes.length > 0);
@@ -448,7 +467,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
         mode: incidentListMode,
         incidents: incidents,
         episodes: episodes,
-        episodeIncidents: episodeIncidents,
+        episodeIncidentIds: episodeIncidentIds,
       });
 
     // Add incidents
@@ -757,7 +776,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
                   setVisibleResolvedCount(RESOLVED_INCIDENTS_PAGE_SIZE);
                 }
               }}
-              className="block w-full rounded-lg border border-gray-200 bg-white py-2.5 pl-10 pr-10 text-sm text-gray-900 shadow-sm placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 [&::-webkit-search-cancel-button]:appearance-none"
+              className="block h-[38px] w-full rounded-lg border border-gray-200 bg-white py-2 pl-10 pr-10 text-sm text-gray-900 shadow-sm placeholder:text-gray-400 hover:border-gray-300 focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-500 [&::-webkit-search-cancel-button]:appearance-none"
             />
             {searchQuery.trim().length > 0 ? (
               <button

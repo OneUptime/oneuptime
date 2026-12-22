@@ -39,6 +39,22 @@ export default class RealtimeUtil {
     return `${tenantId.toString().toLowerCase()}-ProjectUsage`;
   }
 
+  /*
+   * An incident's postmortem document's room (#12071): where the pages
+   * writing it together hear each other's edits and cursors
+   * (EventName.JoinPostmortemDocument). Named after its project first, as
+   * every room is, so a project's rooms are found - and left - by their
+   * name; ids in lower case, so the server and the page name it alike.
+   */
+  public static getPostmortemDocumentRoomId(
+    tenantId: string | ObjectID,
+    incidentId: string | ObjectID,
+  ): string {
+    return `${tenantId.toString().toLowerCase()}-IncidentPostmortemDocument-${incidentId
+      .toString()
+      .toLowerCase()}`;
+  }
+
   public static getRecordRoomId(
     tenantId: string | ObjectID,
     modelName: string,

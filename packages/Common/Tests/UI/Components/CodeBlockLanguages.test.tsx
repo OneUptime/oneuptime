@@ -14,13 +14,16 @@
  *      justified the trim) stays registered — removing a grammar from the
  *      registry breaks this suite, not a docs page at runtime.
  */
-import CodeBlock from "../../../UI/Components/CodeBlock/CodeBlock";
+import CodeBlock, {
+  loadCodeBlockHighlighter,
+} from "../../../UI/Components/CodeBlock/CodeBlock";
 import { resolveRegisteredLanguage } from "../../../UI/Components/CodeBlock/LanguageRegistry";
 import "@testing-library/jest-dom";
 import { render, RenderResult } from "@testing-library/react";
 import React, { ReactElement } from "react";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -86,6 +89,16 @@ type SpyLike = {
 };
 
 describe("CodeBlock language registry contract", () => {
+  /*
+   * The highlighter loads the first time a code block shows code (#12635),
+   * and a block drawn after is in colour from its first frame: loaded
+   * first, as a page has it once it has shown code, so each block below is
+   * read as drawn (CodeBlockHighlighterLoadsWhenShown holds the load).
+   */
+  beforeAll(async () => {
+    await loadCodeBlockHighlighter();
+  });
+
   let warnSpy: SpyLike;
   let errorSpy: SpyLike;
   let logSpy: SpyLike;

@@ -12,6 +12,7 @@ export interface CategoryProps {
   description?: string | ReactElement | undefined;
   initialValue?: undefined | boolean;
   onChange?: undefined | ((value: boolean, interminate?: boolean) => void);
+  onClick?: undefined | ((event: React.MouseEvent<HTMLInputElement>) => void);
   value?: boolean | undefined;
   readOnly?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -89,6 +90,7 @@ const CheckboxElement: FunctionComponent<CategoryProps> = (
           <input
             id={checkboxId}
             checked={value}
+            onClick={props.onClick}
             onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
               setValue(event.target.checked);
 

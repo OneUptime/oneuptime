@@ -249,14 +249,13 @@ describe("Summary info tells the three empty states apart", () => {
 describe("Monitor > Probes can undo attaching the wrong probe", () => {
   const source: string = readSource("Pages", "Monitor", "View", "Probes.tsx");
 
-  test("does not offer a Probe dropdown the edit form cannot save", () => {
+  test("offers the Probe dropdown on edit so a user can swap the assigned probe in place", () => {
     /*
-     * MonitorProbe.probe is create-only, so ModelForm drops this field from an
-     * Update form - and from the request - with no error at all. Declaring it
-     * without doNotShowWhenEditing is what produced a "Save Changes" modal
-     * with the control the user came for silently missing.
+     * MonitorProbe.probe and probeId now carry update permissions and service
+     * validation, so editing a MonitorProbe row lets users reassign the probe
+     * directly without deleting and recreating the row.
      */
-    expect(source).toContain("doNotShowWhenEditing: true");
+    expect(source).not.toContain("doNotShowWhenEditing: true");
   });
 
   test("drops the orphaned stepId, which matches no declared form step", () => {

@@ -2,8 +2,8 @@ import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { JSONObject } from "../../Types/JSON";
 
-type GroupBy<TBaseModel extends AnalyticsBaseModel | BaseModel | JSONObject> = {
-  [P in keyof TBaseModel]?: true;
+type GroupBy<Entity = AnalyticsBaseModel | BaseModel | JSONObject> = {
+  [P in keyof Entity]?: true;
 };
 
 export default GroupBy;

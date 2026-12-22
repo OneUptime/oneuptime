@@ -49,7 +49,7 @@ function pass(overrides: Partial<RuleRunPassResult> = {}): RuleRunPassResult {
 describe("RuleRunType", () => {
   const ruleTypes: Array<RuleRunType> = Object.values(RuleRunType);
 
-  it("covers every label, owner and privacy rule plus status page and SLO monitor rules", () => {
+  it("covers every label, owner and privacy rule plus status page monitor and monitor group rules and SLO monitor rules", () => {
     const modelFiles: Array<string> = fs
       .readdirSync(MODELS_DIRECTORY)
       .map((fileName: string): string => {
@@ -62,7 +62,11 @@ describe("RuleRunType", () => {
       .filter((modelName: string): boolean => {
         return runnableRuleModelName.test(modelName);
       })
-      .concat(["StatusPageMonitorRule", "ServiceLevelObjectiveMonitorRule"])
+      .concat([
+        "StatusPageMonitorRule",
+        "StatusPageMonitorGroupRule",
+        "ServiceLevelObjectiveMonitorRule",
+      ])
       .sort();
 
     expect([...ruleTypes].sort()).toEqual(expected);

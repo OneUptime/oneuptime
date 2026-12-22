@@ -141,7 +141,7 @@ O que é registrado:
 
 - O log da execução oculta as **Instruções do sistema**, o **Prompt**, o **Contexto** e a **Resposta** do bloco. Os blocos seguintes ainda podem usá-los durante a execução, e um bloco em que você insere um deles o registra pelas regras dele, então inseri-lo é uma escolha de mostrá-lo.
 - O provedor, o modelo, as contagens de tokens, o **ID do log de LLM** e uma mensagem de erro segura continuam visíveis, para operação e cobrança. O erro bruto de um provedor fica fora de todos os logs, porque um provedor pode repetir a requisição nele.
-- Cada chamada aparece em **Configurações do projeto → IA → Registros de IA** com o provedor, o modelo, o status, os tokens, o custo e a cobrança, sem o prompt, a resposta nem o erro bruto.
+- Cada chamada aparece em **Configurações do projeto → IA → Atividade de IA** com o provedor, o modelo, o status, os tokens, o custo e a cobrança, sem o prompt, a resposta nem o erro bruto.
 
 Do que o bloco precisa, e quanto ele custa:
 
@@ -242,7 +242,7 @@ No OneUptime Cloud, os workflows exigem o plano Growth ou superior, e cada plano
 | Scale      | 2.000                         |
 | Enterprise | Sem limite prático            |
 
-A janela é móvel: cada execução que o projeto registra, manual ou por um gatilho, conta por 30 dias. Nos planos Growth e Scale, a página **Fluxos de trabalho** mostra um cartão **Execuções do Fluxo de Trabalho** com quantas o projeto já usou. Quando o limite é atingido, as novas execuções são registradas com o status **Execução excedeu o plano atual** e não rodam, e o mesmo acontece enquanto a assinatura estiver em atraso. Instalações self-hosted sem cobrança não têm limite. Em um plano que não roda workflows, o **Construtor** e a página **Fluxos de trabalho** dizem isso, com um link para fazer upgrade.
+A janela é móvel: cada execução que o projeto registra, manual ou por um gatilho, conta por 30 dias. Nos planos Growth e Scale, a página **Fluxos de trabalho** mostra um cartão **Execuções do Fluxo de Trabalho** com quantas o projeto já usou. Quando o limite é atingido, as novas execuções são registradas com o status **Execução excedeu o plano atual** e não rodam, e o mesmo acontece enquanto a assinatura estiver em atraso. Um fluxo de trabalho agendado mantém seu agendamento: cada execução no horário previsto é registrada da mesma forma, e ele volta a rodar assim que o projeto fica abaixo do limite de novo ou a assinatura é paga. Instalações self-hosted sem cobrança não têm limite. Em um plano que não roda workflows, o **Construtor** e a página **Fluxos de trabalho** dizem isso, com um link para fazer upgrade.
 
 ## Quanto tempo uma execução pode durar
 

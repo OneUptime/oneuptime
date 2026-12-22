@@ -40,7 +40,7 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
-const COMMON_ROOT: string = path.join(__dirname, "..", "..", "..", "Common");
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
 type ReadSourceFunction = (...segments: Array<string>) => string;
 
@@ -405,8 +405,9 @@ describe("every route is actually mounted", () => {
         element: "<MessageQueueRoutes {...commonPageProps} />",
       },
     ]);
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(appRaw)).toContain(
-      'lazy(()=>{returnimport("./Routes/MessageQueueRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/MessageQueueRoutes",()=>{returnimport("./Routes/MessageQueueRoutes");});})',
     );
 
     // Each the only route at its path, so where it sits is where it mounts.
@@ -711,22 +712,22 @@ describe("the navbar entry is translated everywhere", () => {
     expect(text).not.toContain("kubernetes");
   });
 
+  /*
+   * The Dashboard's locale files keep their keys sorted (#13335): every
+   * language in en.json's order, which sorts each object's keys. The two
+   * Queues keys sit side by side, in their sorted place among the products'.
+   */
   test.each(localeFiles)(
-    "%s keeps the Queues keys right after the Databases keys",
+    "%s keeps the Queues keys together, in their sorted place",
     (file: string) => {
-      const lines: Array<string> = fs
-        .readFileSync(path.join(LOCALES_DIR, file), "utf8")
-        .split("\n");
-      const databasesIndex: number = lines.findIndex(
-        (line: string): boolean => {
-          return line.includes('"databasesDescription":');
-        },
+      const keys: Array<string> = Object.keys(
+        readLocale(file)["navbar"]?.["items"] || {},
       );
-      expect(databasesIndex).toBeGreaterThan(-1);
-      expect(lines[databasesIndex + 1]).toContain('"queuesTitle":');
-      expect(lines[databasesIndex + 2]).toContain('"queuesDescription":');
-      // And the Databases pair still follows the Services pair.
-      expect(lines[databasesIndex - 2]).toContain('"servicesDescription":');
+      const queuesIndex: number = keys.indexOf("queuesDescription");
+
+      expect(queuesIndex).toBeGreaterThan(-1);
+      expect(keys[queuesIndex + 1]).toBe("queuesTitle");
+      expect(keys).toEqual([...keys].sort());
     },
   );
 
@@ -793,21 +794,17 @@ describe("the rule forms match exactly what the rule engines evaluate", () => {
     });
   }
 
-  function legacyFields(engineFile: string): Array<string> {
-    const source: string = fs.readFileSync(
-      path.join(COMMON_ROOT, "Server", "Services", engineFile),
-      "utf8",
-    );
-    const match: RegExpMatchArray | null = source.match(
-      /legacyFields\s*:\s*\[([\s\S]*?)\]/,
-    );
-    expect(match).not.toBeNull();
-    return Array.from(match![1]!.matchAll(/"([A-Za-z0-9]+)"/g)).map(
-      (field: RegExpMatchArray): string => {
-        return field[1]!;
-      },
-    );
-  }
+  const rustRulesRegistry: string = fs.readFileSync(
+    path.join(
+      REPO_ROOT,
+      "rust",
+      "crates",
+      "ou-model-hooks",
+      "src",
+      "label_and_owner_rules.rs",
+    ),
+    "utf8",
+  );
 
   const EXPECTED: Array<string> = [
     "messageQueueLabels",
@@ -817,21 +814,11 @@ describe("the rule forms match exactly what the rule engines evaluate", () => {
   ];
 
   test.each([
-    [
-      "LabelRules.tsx",
-      "MessageQueueLabelRule",
-      "LabelRuleTable",
-      "MessageQueueLabelRuleEngineService.ts",
-    ],
-    [
-      "OwnerRules.tsx",
-      "MessageQueueOwnerRule",
-      "RuleTable",
-      "MessageQueueOwnerRuleEngineService.ts",
-    ],
+    ["LabelRules.tsx", "MessageQueueLabelRule", "LabelRuleTable"],
+    ["OwnerRules.tsx", "MessageQueueOwnerRule", "RuleTable"],
   ])(
-    "Settings/%s lists exactly the %s engine's legacy fields, in order",
-    (file: string, model: string, table: string, engine: string) => {
+    "Settings/%s lists the %s match-criteria fields in order and Rust registers the rule table",
+    (file: string, model: string, table: string) => {
       const source: string = readSource(
         "Pages",
         "MessageQueue",
@@ -840,7 +827,7 @@ describe("the rule forms match exactly what the rule engines evaluate", () => {
       );
 
       expect(matchCriteriaFields(source)).toEqual(EXPECTED);
-      expect(legacyFields(engine)).toEqual(EXPECTED);
+      expect(rustRulesRegistry).toContain(`"${model}"`);
       expect(
         RULE_CRITERIA_FIELDS_BY_MODEL[
           model as keyof typeof RULE_CRITERIA_FIELDS_BY_MODEL

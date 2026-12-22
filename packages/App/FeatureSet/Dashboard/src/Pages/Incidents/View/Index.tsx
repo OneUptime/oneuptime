@@ -3,6 +3,7 @@ import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import { StateListType } from "Common/Utils/StateOrder";
 import ChangeIncidentState from "../../../Components/Incident/ChangeState";
+import IncidentPostmortemPromptCard from "../../../Components/Incident/IncidentPostmortemPromptCard";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import OnCallDutyPoliciesView from "../../../Components/OnCallPolicy/OnCallPolicies";
 import SubscriberNotificationStatus, {
@@ -31,6 +32,8 @@ import Navigation from "Common/UI/Utils/Navigation";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import ProjectUtil from "Common/UI/Utils/Project";
+import IncidentStateUtil from "../../../Utils/IncidentState";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import React, {
@@ -66,10 +69,27 @@ import PublicNoteSubscriberNotificationDefault from "Common/Types/StatusPage/Pub
 import InvestigationPanel, {
   InvestigationConversationSlot,
 } from "../../../Components/AI/InvestigationPanel";
+import InvestigationHeaderReader from "../../../Components/AI/InvestigationHeaderReader";
 import InvestigationConversation from "../../../Components/AI/InvestigationConversation/InvestigationConversation";
 import EntityRunbooks from "../../../Components/Runbook/EntityRunbooks";
+import MountWhenTabOpened from "Common/UI/Components/Tabs/MountWhenTabOpened";
 import { AFFECTED_RESOURCES_PLACE_ID } from "../../../Components/AutoRemediation/RemediationDecisionLines";
+import { REVEAL_PAGE_PLACE_EVENT } from "../../../Components/AutoRemediation/RemediationDecisionList";
+import { scrollToAIInvestigationPanel } from "../../../Components/AI/AIInvestigationStatus";
+import {
+  bringPageAnchorIntoView,
+  markPageAnchorLanded,
+} from "Common/UI/Utils/PageAnchor";
 import IncidentAffectedResources from "./AffectedResources";
+import Tabs from "Common/UI/Components/Tabs/Tabs";
+import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
+import useHeroPostUpdate, {
+  HeroPostUpdateControls,
+} from "../../../Components/EventNotes/useHeroPostUpdate";
+import {
+  getIncidentPrivateNoteKind,
+  getIncidentPublicNoteKind,
+} from "../../../Components/EventNotes/NoteKinds/IncidentNoteKinds";
 import MonitorSummarySnapshotCard from "../../../Components/Monitor/MonitorSummarySnapshotCard";
 import IncidentMemberRoleAssignment from "../../../Components/Incident/IncidentMemberRoleAssignment";
 import {
@@ -84,12 +104,15 @@ import { OwnersChange } from "../../../Components/Owners/AddOwners";
 import { PeoplePickerOption } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
 import EventStatTile from "../../../Components/EventView/EventStatTile";
 import EventStatBar from "../../../Components/EventView/EventStatBar";
+import AppLink from "../../../Components/AppLink/AppLink";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
 import {
   EventPanelAction,
   EventStatusFact,
 } from "../../../Components/EventView/EventStatusPanel";
-import EventVideoCallsCard from "../../../Components/VideoCall/EventVideoCallsCard";
+import EventVideoCallsCard, {
+  scrollToCallSummary,
+} from "../../../Components/VideoCall/EventVideoCallsCard";
 import WhoWasToldCard from "../../../Components/WhoWasTold/WhoWasToldCard";
 import { OnCallTestPageRecordKind } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
 import IncidentSecurityCard from "../../../Components/SecurityConnections/IncidentSecurityCard";
@@ -349,6 +372,14 @@ const IncidentView: FunctionComponent<
     undefined,
   );
   /*
+   * When the incident was created, which its declared time need not be:
+   * its paging starts then, and Who Was Told reads often for its first
+   * minutes (#12435).
+   */
+  const [incidentCreatedAt, setIncidentCreatedAt] = useState<Date | undefined>(
+    undefined,
+  );
+  /*
    * What happened and why, for the What happened card that leads the page,
    * and when customer impact began, when somebody recorded it: read with
    * the incident's own row, so the card costs no request of its own.
@@ -375,8 +406,17 @@ const IncidentView: FunctionComponent<
     Date | undefined
   >(undefined);
   const [severity, setSeverity] = useState<
-    { name: string; color: Color } | undefined
+    { id?: string | undefined; name: string; color: Color } | undefined
   >(undefined);
+  const [linkedAlertCount, setLinkedAlertCount] = useState<number>(0);
+  const [hasPostmortemNote, setHasPostmortemNote] = useState<boolean>(false);
+  const [postmortemStatus, setPostmortemStatus] = useState<
+    { name: string; color?: Color | undefined } | undefined
+  >(undefined);
+  const [
+    isPostmortemDraftWaitingForCallTranscript,
+    setIsPostmortemDraftWaitingForCallTranscript,
+  ] = useState<boolean>(false);
   /*
    * Header facts that come from cards which already load them (the roles
    * card and the affected resources card), so the header costs no extra
@@ -538,7 +578,28 @@ const IncidentView: FunctionComponent<
     });
   }, []);
 
-  const refreshFeedAfterAnalysisAvailable: () => void = refreshFeed;
+  /*
+   * The AI report is out, so is its RootCause entry: the feed reads again,
+   * once per run - the header's reader sees the report first, and the AI
+   * card sees it again once its tab is opened (#12512).
+   */
+  const feedRefreshedForRunsRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set<string>());
+  const refreshFeedAfterAnalysisAvailable: (runId: string) => void =
+    useCallback(
+      (runId: string): void => {
+        const runKey: string = `${modelIdString}:${runId}`;
+
+        if (feedRefreshedForRunsRef.current.has(runKey)) {
+          return;
+        }
+
+        feedRefreshedForRunsRef.current.add(runKey);
+        refreshFeed();
+      },
+      [modelIdString, refreshFeed],
+    );
 
   /*
    * The incident's video calls: the card in the right column, and the Join
@@ -578,6 +639,97 @@ const IncidentView: FunctionComponent<
     },
   });
 
+  /*
+   * Hero "Post Update" action (#11674): opens the shared note composer from
+   * the top header in 1 click without scrolling down to the timeline feed.
+   */
+  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+    actionId: "incident-post-update-btn",
+    actionLabel: "Post Update",
+    dialogTitle: "Post Update",
+    publicNoteKind: getIncidentPublicNoteKind({
+      incidentId: modelId,
+      isNotifyingByDefault: notifyStatusPageSubscribersByDefault,
+      isPrivate: isPrivate,
+    }),
+    privateNoteKind: getIncidentPrivateNoteKind({
+      incidentId: modelId,
+    }),
+    onPosted: refreshFeed,
+  });
+
+  // Programmatic overview tab jumps (e.g. from AI header notice, Video Call card, or Remediation links).
+  const [requestedOverviewTab, setRequestedOverviewTab] = useState<
+    string | undefined
+  >(undefined);
+  const activeOverviewTabRef: React.MutableRefObject<string> = useRef<string>(
+    "Overview & Timeline",
+  );
+  const pendingTabActionRef: React.MutableRefObject<{
+    tabName: string;
+    run: () => void;
+  } | null> = useRef<{ tabName: string; run: () => void } | null>(null);
+
+  const switchOverviewTabAndRun: (tabName: string, run: () => void) => void =
+    useCallback((tabName: string, run: () => void): void => {
+      if (activeOverviewTabRef.current === tabName) {
+        run();
+        return;
+      }
+
+      pendingTabActionRef.current = { tabName, run };
+      setRequestedOverviewTab(tabName);
+    }, []);
+
+  const handleViewAIInvestigation: () => void = useCallback((): void => {
+    switchOverviewTabAndRun("Telemetry & AI", () => {
+      scrollToAIInvestigationPanel();
+    });
+  }, [switchOverviewTabAndRun]);
+
+  const handleReviewCallSummary: (callId: string) => void = useCallback(
+    (callId: string): void => {
+      switchOverviewTabAndRun("Telemetry & AI", () => {
+        scrollToCallSummary(callId);
+      });
+    },
+    [switchOverviewTabAndRun],
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+
+    const handleRevealPlace: (event: Event) => void = (event: Event): void => {
+      const placeId: string | undefined = (
+        event as CustomEvent<{ placeId?: string }>
+      ).detail?.placeId;
+
+      if (placeId === AFFECTED_RESOURCES_PLACE_ID) {
+        const from: Element | null = document.activeElement;
+        switchOverviewTabAndRun("Overview & Timeline", () => {
+          const element: HTMLElement | null = document.getElementById(
+            AFFECTED_RESOURCES_PLACE_ID,
+          );
+
+          if (!element) {
+            return;
+          }
+
+          bringPageAnchorIntoView(element);
+          markPageAnchorLanded(element, { takesFocusFrom: from });
+        });
+      }
+    };
+
+    window.addEventListener(REVEAL_PAGE_PLACE_EVENT, handleRevealPlace);
+
+    return () => {
+      window.removeEventListener(REVEAL_PAGE_PLACE_EVENT, handleRevealPlace);
+    };
+  }, [switchOverviewTabAndRun]);
+
   const fetchData: (options: FetchDataOptions) => Promise<void> = async (
     options: FetchDataOptions,
   ): Promise<void> => {
@@ -596,7 +748,7 @@ const IncidentView: FunctionComponent<
       // Independent reads: fetch them together instead of one after another.
       const [incidentTimelines, incidentStates, incident]: [
         ListResult<IncidentStateTimeline>,
-        ListResult<IncidentState>,
+        Array<IncidentState> | null,
         Incident | null,
       ] = await Promise.all([
         ModelAPI.getList<IncidentStateTimeline>({
@@ -620,22 +772,16 @@ const IncidentView: FunctionComponent<
             startsAt: SortOrder.Ascending,
           },
         }),
-        ModelAPI.getList<IncidentState>({
-          modelType: IncidentState,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            isAcknowledgedState: true,
-            isResolvedState: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }),
+        /*
+         * The project's states: on a first load, through the cache, and
+         * handed to the header too (#12443). Nothing this page does changes
+         * them, so a refresh after an action keeps the ones it holds.
+         */
+        options.isBackgroundRefresh
+          ? Promise.resolve(null)
+          : IncidentStateUtil.getIncidentStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
         ModelAPI.getItem<Incident>({
           id: modelId,
           modelType: Incident,
@@ -646,6 +792,8 @@ const IncidentView: FunctionComponent<
             shouldStatusPageSubscribersBeNotifiedOnIncidentCreated: true,
             title: true,
             declaredAt: true,
+            // Who Was Told's pace (#12435).
+            createdAt: true,
             // "Acknowledged in" also says how long after paging.
             firstPagedAt: true,
             // The Declared tile: how long impact had gone on, and by whom.
@@ -664,7 +812,15 @@ const IncidentView: FunctionComponent<
             evaluationDetails: true,
             incidentNumber: true,
             incidentNumberWithPrefix: true,
+            linkedAlertCount: true,
             incidentSeverity: {
+              _id: true,
+              name: true,
+              color: true,
+            },
+            postmortemNote: true,
+            postmortemDraftWaitingSince: true,
+            postmortemStatus: {
               name: true,
               color: true,
             },
@@ -733,6 +889,7 @@ const IncidentView: FunctionComponent<
 
       setIncidentTitle(incident?.title || undefined);
       setIncidentStartedAt(incident?.declaredAt || undefined);
+      setIncidentCreatedAt(incident?.createdAt || undefined);
       setIncidentFirstPagedAt(incident?.firstPagedAt || undefined);
       setIncidentDescription(incident?.description || undefined);
       setIncidentRootCause(incident?.rootCause || undefined);
@@ -752,9 +909,15 @@ const IncidentView: FunctionComponent<
             ? "#" + incident.incidentNumber
             : undefined),
       );
+      setLinkedAlertCount(
+        typeof incident?.linkedAlertCount === "number"
+          ? incident.linkedAlertCount
+          : 0,
+      );
 
       if (incident?.incidentSeverity) {
         setSeverity({
+          id: incident.incidentSeverity.id?.toString(),
           name: incident.incidentSeverity.name || "Unknown",
           color: incident.incidentSeverity.color || Black,
         });
@@ -762,8 +925,23 @@ const IncidentView: FunctionComponent<
         setSeverity(undefined);
       }
 
+      setHasPostmortemNote(Boolean(incident?.postmortemNote?.trim()));
+      setIsPostmortemDraftWaitingForCallTranscript(
+        Boolean(incident?.postmortemDraftWaitingSince),
+      );
+      setPostmortemStatus(
+        incident?.postmortemStatus?.name
+          ? {
+              name: incident.postmortemStatus.name,
+              color: incident.postmortemStatus.color,
+            }
+          : undefined,
+      );
+
       setTelemetryQuery(telemetryQuery);
-      setIncidentStates(incidentStates.data as IncidentState[]);
+      if (incidentStates) {
+        setIncidentStates(incidentStates);
+      }
       setIncidentStateTimeline(
         incidentTimelines.data as IncidentStateTimeline[],
       );
@@ -789,9 +967,13 @@ const IncidentView: FunctionComponent<
    * background: the cards stay mounted, so an open disclosure, the selected
    * telemetry tab, the AI panel's polling and the scroll position all survive
    * an acknowledge or an edit.
+   *
+   * It returns the refresh, for whoever waits for it: the header, after its
+   * own state action, holds its buttons until the timeline it is handed has
+   * been read again (#12443). It never fails: a failure is the refresh error.
    */
-  const refreshData: () => void = (): void => {
-    fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
+  const refreshData: () => Promise<void> = (): Promise<void> => {
+    return fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
       setRefreshError(BaseAPI.getFriendlyMessage(err));
     });
   };
@@ -1245,6 +1427,7 @@ const IncidentView: FunctionComponent<
       <div className="mb-5">
         <ChangeIncidentState
           incidentId={modelId}
+          linkedAlertCount={linkedAlertCount}
           eventNumber={eventNumber}
           title={incidentTitle}
           eventStartsAt={durationStartDate}
@@ -1256,6 +1439,7 @@ const IncidentView: FunctionComponent<
           facts={headerFacts}
           secondaryActions={[
             ...passOn.actions,
+            ...heroPostUpdate.actions,
             ...getJoinVideoCallActions(videoCalls),
             ...getOpenInChatActions(channelLinks),
           ]}
@@ -1263,19 +1447,34 @@ const IncidentView: FunctionComponent<
           aiInvestigationSummary={currentAIInvestigationSummary}
           aiInvestigationVerdict={currentAIInvestigationVerdict}
           refreshToken={headerRefreshToken}
-          onActionComplete={() => {
-            refreshData();
+          onPostUpdate={
+            heroPostUpdate.canPostUpdate
+              ? heroPostUpdate.openComposer
+              : undefined
+          }
+          onViewAIInvestigation={handleViewAIInvestigation}
+          // What this page read, so the header reads neither again (#12443).
+          states={incidentStates}
+          stateTimeline={incidentStateTimeline}
+          onActionComplete={(): Promise<void> => {
+            const refreshed: Promise<void> = refreshData();
+            setDetailsRefresher((current: boolean): boolean => {
+              return !current;
+            });
             // The state change is a new feed entry.
             refreshFeed();
             // Acknowledging it ends the reader's own page, if they had one.
             passOn.refresh();
+            // The header waits for the timeline it is handed to be read again.
+            return refreshed;
           }}
         />
         {passOn.dialog}
+        {heroPostUpdate.dialog}
       </div>
 
       <EventStatBar
-        columns={3}
+        columns={linkedAlertCount > 0 ? 4 : 3}
         ariaLabel="Incident response times"
         className="mb-5"
       >
@@ -1355,697 +1554,813 @@ const IncidentView: FunctionComponent<
           )}
           description={formatDate(responseTimes.resolvedAt)}
         />
+        {linkedAlertCount > 0 && (
+          <EventStatTile
+            variant="segment"
+            label="Linked Alerts"
+            icon={IconProp.Link}
+            value={linkedAlertCount.toString()}
+            note={
+              <AppLink
+                className="text-indigo-600 hover:underline"
+                to={RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route,
+                  { modelId: modelId },
+                )}
+              >
+                <span>{translator.translateText("View linked alerts")}</span>
+              </AppLink>
+            }
+          />
+        )}
       </EventStatBar>
 
-      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
-        <div className="min-w-0 xl:col-span-2">
-          {/*
-           * Lead with what happened - the incident's description and, once
-           * somebody knows it, its root cause - then the AI investigation,
-           * or why it did not start, before the supporting telemetry.
-           */}
-          <EventWhatHappenedCard<Incident>
-            modelType={Incident}
-            modelId={modelId}
-            description={incidentDescription}
-            rootCause={incidentRootCause}
-            evaluationDetails={incidentEvaluationDetails}
-            statusPageRecord="incident"
-            onSaved={() => {
-              refreshData();
-              // An edited root cause is a new feed entry.
-              refreshFeed();
-            }}
-          />
+      {isResolved ? (
+        <IncidentPostmortemPromptCard
+          incidentId={modelId}
+          hasPostmortemNote={hasPostmortemNote}
+          postmortemStatusName={postmortemStatus?.name}
+          postmortemStatusColor={postmortemStatus?.color}
+          isDraftWaitingForCallTranscript={
+            isPostmortemDraftWaitingForCallTranscript
+          }
+        />
+      ) : null}
 
-          <InvestigationPanel
-            subjectType="incident"
-            subjectId={modelId}
-            onStatusChange={onAIInvestigationStatusChange}
-            onReportSummaryChange={onAIInvestigationReportSummaryChange}
-            onVerdictChange={onAIInvestigationVerdictChange}
-            onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
-            // Nothing is tried again on a resolved incident.
-            isRecordResolved={standing === EventStanding.Resolved}
-            renderConversation={(slot: InvestigationConversationSlot) => {
-              return (
-                <InvestigationConversation
+      <Tabs
+        label="Incident sections"
+        variant={TabsVariant.Underline}
+        keepPanelsMounted={true}
+        selectedTabName={requestedOverviewTab}
+        onTabChange={(tab: Tab) => {
+          activeOverviewTabRef.current = tab.name;
+          setRequestedOverviewTab(undefined);
+
+          const pending: { tabName: string; run: () => void } | null =
+            pendingTabActionRef.current;
+
+          if (pending && pending.tabName === tab.name) {
+            pendingTabActionRef.current = null;
+            pending.run();
+          }
+        }}
+        tabs={[
+          {
+            name: "Overview & Timeline",
+            children: (
+              <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
+                <div className="min-w-0 xl:col-span-2">
+                  {/*
+                   * Lead with what happened - the incident's description and,
+                   * once somebody knows it, its root cause - followed directly
+                   * by the live timeline feed so responders at 3am never scroll
+                   * past telemetry and secondary cards to read or post updates.
+                   */}
+                  <EventWhatHappenedCard<Incident>
+                    modelType={Incident}
+                    modelId={modelId}
+                    description={incidentDescription}
+                    rootCause={incidentRootCause}
+                    evaluationDetails={incidentEvaluationDetails}
+                    statusPageRecord="incident"
+                    onSaved={() => {
+                      refreshData();
+                      // An edited root cause is a new feed entry.
+                      refreshFeed();
+                    }}
+                  />
+
+                  <IncidentFeedElement
+                    incidentId={modelId}
+                    refreshToken={feedRefreshToken}
+                    notifyStatusPageSubscribersByDefault={
+                      notifyStatusPageSubscribersByDefault
+                    }
+                    isPrivate={isPrivate}
+                    // Execute On-Call Policy follows where the incident stands.
+                    standing={standing}
+                  />
+                </div>
+
+                <div className="min-w-0 xl:col-span-1">
+                  {/*
+                   * One unified Affected Resources card: the monitors (and the
+                   * status it holds them in), services, infrastructure, SLOs,
+                   * plus the triggered series labels and copyable debug
+                   * commands when a grouped metric monitor raised it.
+                   */}
+                  <CardModelDetail<Incident>
+                    name="Affected Resources"
+                    cardProps={{
+                      title: "Affected Resources",
+                      description:
+                        "Monitors, services, infrastructure and SLOs this incident affects.",
+                      headerLayout: "stacked",
+                      // Where the Remediation card's "Go to Affected Resources" lands.
+                      id: AFFECTED_RESOURCES_PLACE_ID,
+                    }}
+                    createEditModalWidth={ModalWidth.Medium}
+                    isEditable={true}
+                    editButtonText="Edit"
+                    onSaveSuccess={() => {
+                      refreshFeed();
+                    }}
+                    onBeforeUpdate={onBeforeIncidentAffectedResourcesUpdate}
+                    formFields={getIncidentAffectedResourcesFormFields()}
+                    modelDetailProps={{
+                      showDetailsInNumberOfColumns: 1,
+                      style: DetailStyle.Compact,
+                      modelType: Incident,
+                      id: "model-detail-incident-affected-resources",
+                      onItemLoaded: (item: Incident): void => {
+                        // The header's "Monitor(s)" fact, from the row this card already reads.
+                        setAffectedMonitorsState({
+                          subjectId: modelIdString,
+                          value: item.monitors || [],
+                        });
+                      },
+                      fields: [
+                        {
+                          field: {
+                            monitors: {
+                              name: true,
+                              _id: true,
+                            },
+                            hosts: {
+                              name: true,
+                              _id: true,
+                            },
+                            networkDevices: {
+                              name: true,
+                              _id: true,
+                            },
+                            kubernetesClusters: {
+                              name: true,
+                              _id: true,
+                            },
+                            dockerHosts: {
+                              name: true,
+                              _id: true,
+                            },
+                            podmanHosts: {
+                              name: true,
+                              _id: true,
+                            },
+                            proxmoxClusters: {
+                              name: true,
+                              _id: true,
+                            },
+                            openStackClouds: {
+                              name: true,
+                              _id: true,
+                            },
+                            vmwareVCenters: {
+                              name: true,
+                              _id: true,
+                            },
+                            xcpNgPools: {
+                              name: true,
+                              _id: true,
+                            },
+                            cephClusters: {
+                              name: true,
+                              _id: true,
+                            },
+                            storageArrays: {
+                              name: true,
+                              _id: true,
+                            },
+                            dockerSwarmClusters: {
+                              name: true,
+                              _id: true,
+                            },
+                            iotFleets: {
+                              name: true,
+                              _id: true,
+                            },
+                            databaseServers: {
+                              name: true,
+                              _id: true,
+                            },
+                            cloudResources: {
+                              name: true,
+                              _id: true,
+                              // Opens an environment in App Platforms, a resource in Cloud.
+                              cloudResourceKind: true,
+                            },
+                            services: {
+                              name: true,
+                              _id: true,
+                              serviceColor: true,
+                            },
+                            /*
+                             * Shown, never edited: the picker above does not offer
+                             * SLOs and no hidden registration loads them into the
+                             * form, so saving other resources leaves the link a burn
+                             * rate rule wrote untouched.
+                             */
+                            serviceLevelObjectives: {
+                              name: true,
+                              _id: true,
+                            },
+                          },
+                          title: "",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Incident): ReactElement => {
+                            return (
+                              <AffectedResourcesDisplay
+                                monitors={item.monitors || []}
+                                hosts={item.hosts || []}
+                                networkDevices={item.networkDevices || []}
+                                kubernetesClusters={
+                                  item.kubernetesClusters || []
+                                }
+                                dockerHosts={item.dockerHosts || []}
+                                podmanHosts={item.podmanHosts || []}
+                                proxmoxClusters={item.proxmoxClusters || []}
+                                openStackClouds={item.openStackClouds || []}
+                                vmwareVCenters={item.vmwareVCenters || []}
+                                xcpNgPools={item.xcpNgPools || []}
+                                cephClusters={item.cephClusters || []}
+                                storageArrays={item.storageArrays || []}
+                                dockerSwarmClusters={
+                                  item.dockerSwarmClusters || []
+                                }
+                                iotFleets={item.iotFleets || []}
+                                databaseServers={item.databaseServers || []}
+                                cloudResources={item.cloudResources || []}
+                                services={item.services || []}
+                                serviceLevelObjectives={
+                                  item.serviceLevelObjectives || []
+                                }
+                                columns={1}
+                              />
+                            );
+                          },
+                        },
+                        /*
+                         * What its Edit asks under the monitors, shown with them:
+                         * the status the incident puts its monitors in while it is
+                         * open - what their status pages show. Left out while the
+                         * incident has no monitor, as the Edit leaves it out.
+                         */
+                        {
+                          field: {
+                            changeMonitorStatusTo: {
+                              name: true,
+                              color: true,
+                            },
+                          },
+                          title: "Change Monitor Status to",
+                          fieldType: FieldType.Entity,
+                          showIf: (item: Incident): boolean => {
+                            return (item.monitors || []).length > 0;
+                          },
+                          getElement: (item: Incident): ReactElement => {
+                            return (
+                              <ChangeMonitorStatusToElement
+                                monitorStatus={item.changeMonitorStatusTo}
+                              />
+                            );
+                          },
+                        },
+                        /*
+                         * Whether the incident pauses its monitors' checks while it
+                         * is open (#11141), as its Edit asks it. Only for an incident
+                         * declared by hand with monitors: one OneUptime declared
+                         * pauses nothing.
+                         */
+                        {
+                          field: {
+                            pauseMonitoring: true,
+                          },
+                          title: "Pause Monitoring",
+                          fieldType: FieldType.Boolean,
+                          showIf: (item: Incident): boolean => {
+                            return (
+                              (item.monitors || []).length > 0 &&
+                              item.isCreatedAutomatically !== true
+                            );
+                          },
+                          getElement: (item: Incident): ReactElement => {
+                            return (
+                              <BooleanValue
+                                value={item.pauseMonitoring !== false}
+                                dataTestId="incident-affected-resources-pause-monitoring"
+                              />
+                            );
+                          },
+                        },
+                      ],
+                      selectMoreFields: {
+                        isCreatedAutomatically: true,
+                      },
+                      modelId: modelId,
+                    }}
+                  >
+                    <IncidentAffectedResources
+                      incidentId={modelId}
+                      seriesLabels={seriesLabels}
+                      hideCard={true}
+                    />
+                  </CardModelDetail>
+
+                  {/*
+                   * The security case behind the incident, and the open cases naming
+                   * what it affects - under what it affects. Nothing at all for an
+                   * incident Security Events has nothing to say about, or for whoever
+                   * may not read security cases.
+                   */}
+                  <IncidentSecurityCard
+                    incidentId={modelId}
+                    headerLayout="stacked"
+                    refreshToken={feedRefreshToken}
+                  />
+
+                  <EventVideoCallsCard
+                    kind={VideoCallEventKind.Incident}
+                    eventId={modelId}
+                    calls={videoCalls.calls}
+                    hasLoaded={videoCalls.hasLoaded}
+                    error={videoCalls.error}
+                    onRetry={videoCalls.refresh}
+                    onReviewCallSummary={handleReviewCallSummary}
+                    onChanged={() => {
+                      videoCalls.refresh();
+                      // A started call is a new feed entry.
+                      refreshFeed();
+                    }}
+                  />
+
+                  {/*
+                   * Who is in the incident's own channel, beside its call: where its
+                   * responders talk. Only for an incident with a channel of its own.
+                   */}
+                  <RecordChannelMembersCard
+                    recordType={WorkspaceChannelRecordType.Incident}
+                    recordId={modelId}
+                    links={channelLinks}
+                    // Somebody added is a new feed entry.
+                    onChanged={refreshFeed}
+                  />
+
+                  {/*
+                   * A form submission's follow-up, when a form created this record:
+                   * a reply is a new private note in the feed.
+                   */}
+                  <FormFollowUpRecordCard
+                    recordType={FormTargetType.Incident}
+                    recordId={modelId}
+                    onChanged={refreshFeed}
+                  />
+
+                  {/*
+                   * Who was told about the incident, by what, and what failed, as
+                   * it happened (#7075): read again while it is open, and when the
+                   * page does something that tells people.
+                   */}
+                  <WhoWasToldCard
+                    recordKind={OnCallTestPageRecordKind.Incident}
+                    recordId={modelId}
+                    isLive={standing !== EventStanding.Resolved}
+                    recordCreatedAt={incidentCreatedAt}
+                    refreshToken={feedRefreshToken}
+                  />
+
+                  {/* Incident View  */}
+                  <CardModelDetail<Incident>
+                    name="Incident Details"
+                    cardProps={{
+                      title: "Incident Details",
+                      description: "Key facts about this incident.",
+                      headerLayout: "stacked",
+                    }}
+                    isEditable={true}
+                    editButtonText="Edit"
+                    refresher={detailsRefresher}
+                    onSaveSuccess={() => {
+                      // refresh page-level state (title/severity pills) shown in the header above.
+                      refreshData();
+                      refreshFeed();
+                    }}
+                    formFields={[
+                      {
+                        field: {
+                          title: true,
+                        },
+                        title: "Incident Title",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: true,
+                        placeholder: "Incident Title",
+                        validation: {
+                          minLength: 2,
+                        },
+                      },
+
+                      {
+                        field: {
+                          incidentSeverity: true,
+                        },
+                        title: "Incident Severity",
+                        description: "How serious is it?",
+                        fieldType: FormFieldSchemaType.Dropdown,
+                        dropdownModal: {
+                          type: IncidentSeverity,
+                          labelField: "name",
+                          valueField: "_id",
+                          sort: {
+                            order: SortOrder.Ascending,
+                          },
+                        },
+                        required: true,
+                        placeholder: "Incident Severity",
+                      },
+                      getLabelsFormField<Incident>(),
+                    ]}
+                    modelDetailProps={{
+                      selectMoreFields: {
+                        incidentNumberWithPrefix: true,
+                        subscriberNotificationStatusMessage: true,
+                      },
+                      showDetailsInNumberOfColumns: 1,
+                      style: DetailStyle.Compact,
+                      modelType: Incident,
+                      id: "model-detail-incidents",
+                      /*
+                       * When it was declared, and by whom, is the stat bar's
+                       * Declared tile: said once, beside how long the response took.
+                       */
+                      fields: [
+                        {
+                          field: {
+                            onCallDutyPolicies: {
+                              name: true,
+                              _id: true,
+                            },
+                          },
+                          title: "On-Call Policies",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Incident): ReactElement => {
+                            return (
+                              <OnCallDutyPoliciesView
+                                onCallPolicies={item.onCallDutyPolicies || []}
+                              />
+                            );
+                          },
+                        },
+                        {
+                          field: {
+                            subscriberNotificationStatusOnIncidentCreated: true,
+                          },
+                          title: "Subscriber Notification Status",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Incident): ReactElement => {
+                            return (
+                              <div>
+                                <SubscriberNotificationStatus
+                                  status={
+                                    item.subscriberNotificationStatusOnIncidentCreated
+                                  }
+                                  subscriberNotificationStatusMessage={
+                                    item.subscriberNotificationStatusMessage
+                                  }
+                                  statusText={
+                                    IncidentCreatedRenotify.isHiddenFromStatusPagesSkip(
+                                      {
+                                        status:
+                                          item.subscriberNotificationStatusOnIncidentCreated,
+                                        message:
+                                          item.subscriberNotificationStatusMessage,
+                                      },
+                                    )
+                                      ? IncidentCreatedRenotify.hiddenFromStatusPagesLabel
+                                      : undefined
+                                  }
+                                  /*
+                                   * Only for whoever may send it again - it writes
+                                   * the notification's status. A viewer is offered
+                                   * neither Resend nor Retry, as in the notes feed.
+                                   */
+                                  onResendNotification={
+                                    canSendCreatedNotificationAgain
+                                      ? (
+                                          options: ResendNotificationOptions,
+                                        ) => {
+                                          handleResendNotification(
+                                            options,
+                                          ).catch((err: Error) => {
+                                            setResendNotificationErrorState({
+                                              subjectId: modelIdString,
+                                              value:
+                                                BaseAPI.getFriendlyMessage(err),
+                                            });
+                                          });
+                                        }
+                                      : undefined
+                                  }
+                                  /*
+                                   * Resend after a success, Retry after a failure,
+                                   * each confirmed with who it reaches now: the
+                                   * pages of the incident's current scope - for a
+                                   * Retry, without the pages already sent it in
+                                   * full, which it skips - or that it reaches no
+                                   * one.
+                                   */
+                                  resendConfirmation={
+                                    canSendCreatedNotificationAgain
+                                      ? {
+                                          resendDescription:
+                                            SubscriberNotificationResendCopy.incidentCreatedResendDescription,
+                                          retryDescription:
+                                            SubscriberNotificationResendCopy.incidentCreatedRetryDescription,
+                                          retryToAllStatusPagesLabel:
+                                            SubscriberNotificationResendCopy.incidentCreatedRetryToAllStatusPagesLabel,
+                                          retryToAllStatusPagesDescription:
+                                            SubscriberNotificationResendCopy.incidentCreatedResendToAllStatusPagesDescription,
+                                          audience: (
+                                            <SubscriberAudienceSummary
+                                              request={{ incidentId: modelId }}
+                                              dataTestId="incident-created-resend-audience"
+                                              saysWhenNobodyIsNotified={true}
+                                            />
+                                          ),
+                                          retryAudience: (
+                                            <SubscriberAudienceSummary
+                                              request={{
+                                                incidentId: modelId,
+                                                excludeStatusPagesNotifiedOnCreation:
+                                                  true,
+                                              }}
+                                              dataTestId="incident-created-retry-audience"
+                                              saysWhenNobodyIsNotified={true}
+                                            />
+                                          ),
+                                        }
+                                      : undefined
+                                  }
+                                />
+                                {resendNotificationError ? (
+                                  <p
+                                    role="alert"
+                                    className="mt-1.5 text-xs text-red-600"
+                                  >
+                                    <ErrorSentence
+                                      template="Could not resend notifications: {{error}}"
+                                      error={resendNotificationError}
+                                    />
+                                  </p>
+                                ) : (
+                                  <></>
+                                )}
+                              </div>
+                            );
+                          },
+                        },
+                        /*
+                         * The status pages this incident is limited to, read only;
+                         * it is changed on the Settings tab. The pages are read by
+                         * the element itself: this card already reads two lists.
+                         */
+                        {
+                          field: {
+                            isScopedToStatusPages: true,
+                          },
+                          title: IncidentStatusPageScopeCopy.overviewFieldTitle,
+                          fieldType: FieldType.Element,
+                          getElement: (item: Incident): ReactElement => {
+                            return (
+                              <IncidentStatusPageScopeView
+                                isScopedToStatusPages={
+                                  item.isScopedToStatusPages
+                                }
+                                incidentId={modelId}
+                                editRoute={RouteUtil.populateRouteParams(
+                                  RouteMap[
+                                    PageMap.INCIDENT_VIEW_SETTINGS
+                                  ] as Route,
+                                  { modelId: modelId },
+                                )}
+                              />
+                            );
+                          },
+                        },
+                        {
+                          field: {
+                            labels: {
+                              name: true,
+                              color: true,
+                            },
+                          },
+                          title: "Labels",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Incident): ReactElement => {
+                            return (
+                              <LabelsElement labels={item["labels"] || []} />
+                            );
+                          },
+                        },
+                        {
+                          field: {
+                            incidentNumber: true,
+                            incidentNumberWithPrefix: true,
+                          },
+                          title: "Incident Number",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Incident): ReactElement => {
+                            if (!item.incidentNumber) {
+                              return <EmptyValue />;
+                            }
+
+                            return (
+                              <span className="text-sm font-semibold text-gray-900">
+                                {item.incidentNumberWithPrefix ||
+                                  "#" + item.incidentNumber}
+                              </span>
+                            );
+                          },
+                        },
+                        {
+                          field: {
+                            _id: true,
+                          },
+                          title: "Incident ID",
+                          fieldType: FieldType.ObjectID,
+                        },
+                      ],
+                      modelId: modelId,
+                    }}
+                  />
+
+                  {/*
+                   * The project's own measurements - time to mitigate, say - worked
+                   * out for this incident, under its other facts. Drawn only when
+                   * the project shows some on incident pages.
+                   */}
+                  <EventMeasurementsCard
+                    source={INCIDENT_EVENT_MEASUREMENTS}
+                    eventId={modelId}
+                    isEventOver={Boolean(durationEndDate)}
+                    refreshKey={getEventMeasurementRefreshKey({
+                      timeline: incidentStateTimeline,
+                      times: [incidentStartedAt],
+                    })}
+                    headerLayout="stacked"
+                  />
+
+                  <IncidentMemberRoleAssignment
+                    incidentId={modelId}
+                    headerLayout="stacked"
+                    /*
+                     * The header names the commander from what this card reads, and
+                     * follows a change made here at once: no read of its own. A
+                     * commander given in the header makes it read again.
+                     */
+                    onRolesLoaded={onRolesLoaded}
+                    refreshToken={rolesRefreshToken}
+                    onMemberChange={async () => {
+                      // A member change is also a new feed entry.
+                      refreshFeed();
+                    }}
+                  />
+
+                  <OverviewCustomFields
+                    modelId={modelId}
+                    modelType={Incident}
+                    customFieldType={IncidentCustomField}
+                    resourceName="Incident"
+                    headerLayout="stacked"
+                  />
+                </div>
+              </div>
+            ),
+          },
+          {
+            name: "Telemetry & AI",
+            children: (
+              <div className="space-y-6">
+                {/*
+                 * The header's AI status, report summary and verdict, read
+                 * on their own - and nothing else of the investigation -
+                 * until this tab is opened, when the AI card below reads
+                 * them with the rest (#12512). It draws nothing.
+                 */}
+                <InvestigationHeaderReader
                   subjectType="incident"
                   subjectId={modelId}
-                  investigationStage={slot.investigationStage}
-                  fold={slot.fold}
-                  standing={standing}
-                  mayChangeState={mayChangeState}
+                  onStatusChange={onAIInvestigationStatusChange}
+                  onReportSummaryChange={onAIInvestigationReportSummaryChange}
+                  onVerdictChange={onAIInvestigationVerdictChange}
+                  onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
+                  isRecordResolved={standing === EventStanding.Resolved}
                 />
-              );
-            }}
-            renderCallSummaries={() => {
-              return (
-                <CallSummarySection
-                  incidentId={modelId}
-                  calls={videoCalls.calls as Array<IncidentVideoCall>}
-                  onChanged={() => {
-                    videoCalls.refresh();
-                    // A root cause used from the call is a new feed entry.
-                    refreshFeed();
-                  }}
-                />
-              );
-            }}
-          />
 
-          {isMetricSnapshot && telemetryQuery ? (
-            /*
-             * A metrics monitor's incident: the metrics it watched, to
-             * investigate right here - any time range, the ones around the
-             * incident first, any other metric - with its moments marked
-             * on the charts, and the other tabs on the same time range.
-             */
-            <EventMetricInvestigationPanel
-              telemetryQuery={telemetryQuery}
-              evaluationWindow={telemetrySnapshotWindow}
-              seriesSummary={seriesSummary}
-              seriesLabels={seriesLabels}
-              subject={EventMetricSubject.Incident}
-              eventId={modelIdString}
-              startedAt={responseTimes.startedAt}
-              endedAt={durationEndDate}
-              impactStartedAt={incidentImpactStartedAt}
-              stateTimeline={timelineDates}
-              states={incidentStates}
-              stateList={StateListType.IncidentState}
-            />
-          ) : (
-            <></>
-          )}
-
-          {telemetryQuery && !isMetricSnapshot && (
-            /*
-             * A logs, traces or exceptions monitor's incident: what its query
-             * finds, over the window the monitor evaluated or any range
-             * around the incident the reader picks, with the other signals on
-             * tabs that follow the same range.
-             */
-            <TelemetrySnapshotPanel
-              telemetryQuery={telemetryQuery}
-              snapshotWindow={telemetrySnapshotWindow}
-              seriesSummary={seriesSummary}
-              eventNoun="incident"
-              subject={EventMetricSubject.Incident}
-              startedAt={responseTimes.startedAt}
-              endedAt={durationEndDate}
-            />
-          )}
-
-          <MonitorSummarySnapshotCard incidentId={modelId} />
-
-          <IncidentAffectedResources
-            incidentId={modelId}
-            seriesLabels={seriesLabels}
-          />
-
-          <EntityRunbooks incidentId={modelId} hideIfEmpty={true} />
-
-          <IncidentFeedElement
-            incidentId={modelId}
-            refreshToken={feedRefreshToken}
-            notifyStatusPageSubscribersByDefault={
-              notifyStatusPageSubscribersByDefault
-            }
-            isPrivate={isPrivate}
-            // Execute On-Call Policy follows where the incident stands.
-            standing={standing}
-          />
-        </div>
-
-        <div className="min-w-0 xl:col-span-1">
-          {/*
-           * What the incident affects, first in the column beside what
-           * happened: the monitors (and the status it holds them in),
-           * services and infrastructure it hits.
-           */}
-          <CardModelDetail<Incident>
-            name="Affected Resources"
-            cardProps={{
-              title: "Affected Resources",
-              description:
-                "Monitors, services, infrastructure and SLOs this incident affects.",
-              headerLayout: "stacked",
-              // Where the Remediation card's "Go to Affected Resources" lands.
-              id: AFFECTED_RESOURCES_PLACE_ID,
-            }}
-            createEditModalWidth={ModalWidth.Medium}
-            isEditable={true}
-            editButtonText="Edit"
-            onSaveSuccess={() => {
-              refreshFeed();
-            }}
-            onBeforeUpdate={onBeforeIncidentAffectedResourcesUpdate}
-            formFields={getIncidentAffectedResourcesFormFields()}
-            modelDetailProps={{
-              showDetailsInNumberOfColumns: 1,
-              style: DetailStyle.Compact,
-              modelType: Incident,
-              id: "model-detail-incident-affected-resources",
-              onItemLoaded: (item: Incident): void => {
-                // The header's "Monitor(s)" fact, from the row this card already reads.
-                setAffectedMonitorsState({
-                  subjectId: modelIdString,
-                  value: item.monitors || [],
-                });
-              },
-              fields: [
-                {
-                  field: {
-                    monitors: {
-                      name: true,
-                      _id: true,
-                    },
-                    hosts: {
-                      name: true,
-                      _id: true,
-                    },
-                    networkDevices: {
-                      name: true,
-                      _id: true,
-                    },
-                    kubernetesClusters: {
-                      name: true,
-                      _id: true,
-                    },
-                    dockerHosts: {
-                      name: true,
-                      _id: true,
-                    },
-                    podmanHosts: {
-                      name: true,
-                      _id: true,
-                    },
-                    proxmoxClusters: {
-                      name: true,
-                      _id: true,
-                    },
-                    openStackClouds: {
-                      name: true,
-                      _id: true,
-                    },
-                    vmwareVCenters: {
-                      name: true,
-                      _id: true,
-                    },
-                    xcpNgPools: {
-                      name: true,
-                      _id: true,
-                    },
-                    cephClusters: {
-                      name: true,
-                      _id: true,
-                    },
-                    storageArrays: {
-                      name: true,
-                      _id: true,
-                    },
-                    dockerSwarmClusters: {
-                      name: true,
-                      _id: true,
-                    },
-                    iotFleets: {
-                      name: true,
-                      _id: true,
-                    },
-                    databaseServers: {
-                      name: true,
-                      _id: true,
-                    },
-                    cloudResources: {
-                      name: true,
-                      _id: true,
-                      // Opens an environment in App Platforms, a resource in Cloud.
-                      cloudResourceKind: true,
-                    },
-                    services: {
-                      name: true,
-                      _id: true,
-                      serviceColor: true,
-                    },
-                    /*
-                     * Shown, never edited: the picker above does not offer
-                     * SLOs and no hidden registration loads them into the
-                     * form, so saving other resources leaves the link a burn
-                     * rate rule wrote untouched.
-                     */
-                    serviceLevelObjectives: {
-                      name: true,
-                      _id: true,
-                    },
-                  },
-                  title: "",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Incident): ReactElement => {
-                    return (
-                      <AffectedResourcesDisplay
-                        monitors={item.monitors || []}
-                        hosts={item.hosts || []}
-                        networkDevices={item.networkDevices || []}
-                        kubernetesClusters={item.kubernetesClusters || []}
-                        dockerHosts={item.dockerHosts || []}
-                        podmanHosts={item.podmanHosts || []}
-                        proxmoxClusters={item.proxmoxClusters || []}
-                        openStackClouds={item.openStackClouds || []}
-                        vmwareVCenters={item.vmwareVCenters || []}
-                        xcpNgPools={item.xcpNgPools || []}
-                        cephClusters={item.cephClusters || []}
-                        storageArrays={item.storageArrays || []}
-                        dockerSwarmClusters={item.dockerSwarmClusters || []}
-                        iotFleets={item.iotFleets || []}
-                        databaseServers={item.databaseServers || []}
-                        cloudResources={item.cloudResources || []}
-                        services={item.services || []}
-                        serviceLevelObjectives={
-                          item.serviceLevelObjectives || []
-                        }
-                        columns={1}
-                      />
-                    );
-                  },
-                },
-                /*
-                 * What its Edit asks under the monitors, shown with them:
-                 * the status the incident puts its monitors in while it is
-                 * open - what their status pages show. Left out while the
-                 * incident has no monitor, as the Edit leaves it out.
-                 */
-                {
-                  field: {
-                    changeMonitorStatusTo: {
-                      name: true,
-                      color: true,
-                    },
-                  },
-                  title: "Change Monitor Status to",
-                  fieldType: FieldType.Entity,
-                  showIf: (item: Incident): boolean => {
-                    return (item.monitors || []).length > 0;
-                  },
-                  getElement: (item: Incident): ReactElement => {
-                    return (
-                      <ChangeMonitorStatusToElement
-                        monitorStatus={item.changeMonitorStatusTo}
-                      />
-                    );
-                  },
-                },
-                /*
-                 * Whether the incident pauses its monitors' checks while it
-                 * is open (#11141), as its Edit asks it. Only for an incident
-                 * declared by hand with monitors: one OneUptime declared
-                 * pauses nothing.
-                 */
-                {
-                  field: {
-                    pauseMonitoring: true,
-                  },
-                  title: "Pause Monitoring",
-                  fieldType: FieldType.Boolean,
-                  showIf: (item: Incident): boolean => {
-                    return (
-                      (item.monitors || []).length > 0 &&
-                      item.isCreatedAutomatically !== true
-                    );
-                  },
-                  getElement: (item: Incident): ReactElement => {
-                    return (
-                      <BooleanValue
-                        value={item.pauseMonitoring !== false}
-                        dataTestId="incident-affected-resources-pause-monitoring"
-                      />
-                    );
-                  },
-                },
-              ],
-              selectMoreFields: {
-                isCreatedAutomatically: true,
-              },
-              modelId: modelId,
-            }}
-          />
-
-          {/*
-           * The security case behind the incident, and the open cases naming
-           * what it affects - under what it affects. Nothing at all for an
-           * incident Security Events has nothing to say about, or for whoever
-           * may not read security cases.
-           */}
-          <IncidentSecurityCard
-            incidentId={modelId}
-            headerLayout="stacked"
-            refreshToken={feedRefreshToken}
-          />
-
-          <EventVideoCallsCard
-            kind={VideoCallEventKind.Incident}
-            eventId={modelId}
-            calls={videoCalls.calls}
-            hasLoaded={videoCalls.hasLoaded}
-            error={videoCalls.error}
-            onRetry={videoCalls.refresh}
-            onChanged={() => {
-              videoCalls.refresh();
-              // A started call is a new feed entry.
-              refreshFeed();
-            }}
-          />
-
-          {/*
-           * Who is in the incident's own channel, beside its call: where its
-           * responders talk. Only for an incident with a channel of its own.
-           */}
-          <RecordChannelMembersCard
-            recordType={WorkspaceChannelRecordType.Incident}
-            recordId={modelId}
-            links={channelLinks}
-            // Somebody added is a new feed entry.
-            onChanged={refreshFeed}
-          />
-
-          {/*
-           * A form submission's follow-up, when a form created this record:
-           * a reply is a new private note in the feed.
-           */}
-          <FormFollowUpRecordCard
-            recordType={FormTargetType.Incident}
-            recordId={modelId}
-            onChanged={refreshFeed}
-          />
-
-          {/*
-           * Who was told about the incident, by what, and what failed, as
-           * it happened (#7075): read again while it is open, and when the
-           * page does something that tells people.
-           */}
-          <WhoWasToldCard
-            recordKind={OnCallTestPageRecordKind.Incident}
-            recordId={modelId}
-            isLive={standing !== EventStanding.Resolved}
-            refreshToken={feedRefreshToken}
-          />
-
-          {/* Incident View  */}
-          <CardModelDetail<Incident>
-            name="Incident Details"
-            cardProps={{
-              title: "Incident Details",
-              description: "Key facts about this incident.",
-              headerLayout: "stacked",
-            }}
-            isEditable={true}
-            editButtonText="Edit"
-            refresher={detailsRefresher}
-            onSaveSuccess={() => {
-              // refresh page-level state (title/severity pills) shown in the header above.
-              refreshData();
-              refreshFeed();
-            }}
-            formFields={[
-              {
-                field: {
-                  title: true,
-                },
-                title: "Incident Title",
-                fieldType: FormFieldSchemaType.Text,
-                required: true,
-                placeholder: "Incident Title",
-                validation: {
-                  minLength: 2,
-                },
-              },
-
-              {
-                field: {
-                  incidentSeverity: true,
-                },
-                title: "Incident Severity",
-                description: "How serious is it?",
-                fieldType: FormFieldSchemaType.Dropdown,
-                dropdownModal: {
-                  type: IncidentSeverity,
-                  labelField: "name",
-                  valueField: "_id",
-                  sort: {
-                    order: SortOrder.Ascending,
-                  },
-                },
-                required: true,
-                placeholder: "Incident Severity",
-              },
-              getLabelsFormField<Incident>(),
-            ]}
-            modelDetailProps={{
-              selectMoreFields: {
-                incidentNumberWithPrefix: true,
-                subscriberNotificationStatusMessage: true,
-              },
-              showDetailsInNumberOfColumns: 1,
-              style: DetailStyle.Compact,
-              modelType: Incident,
-              id: "model-detail-incidents",
-              /*
-               * When it was declared, and by whom, is the stat bar's
-               * Declared tile: said once, beside how long the response took.
-               */
-              fields: [
-                {
-                  field: {
-                    onCallDutyPolicies: {
-                      name: true,
-                      _id: true,
-                    },
-                  },
-                  title: "On-Call Policies",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Incident): ReactElement => {
-                    return (
-                      <OnCallDutyPoliciesView
-                        onCallPolicies={item.onCallDutyPolicies || []}
-                      />
-                    );
-                  },
-                },
-                {
-                  field: {
-                    subscriberNotificationStatusOnIncidentCreated: true,
-                  },
-                  title: "Subscriber Notification Status",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Incident): ReactElement => {
-                    return (
-                      <div>
-                        <SubscriberNotificationStatus
-                          status={
-                            item.subscriberNotificationStatusOnIncidentCreated
-                          }
-                          subscriberNotificationStatusMessage={
-                            item.subscriberNotificationStatusMessage
-                          }
-                          statusText={
-                            IncidentCreatedRenotify.isHiddenFromStatusPagesSkip(
-                              {
-                                status:
-                                  item.subscriberNotificationStatusOnIncidentCreated,
-                                message:
-                                  item.subscriberNotificationStatusMessage,
-                              },
-                            )
-                              ? IncidentCreatedRenotify.hiddenFromStatusPagesLabel
-                              : undefined
-                          }
-                          /*
-                           * Only for whoever may send it again - it writes
-                           * the notification's status. A viewer is offered
-                           * neither Resend nor Retry, as in the notes feed.
-                           */
-                          onResendNotification={
-                            canSendCreatedNotificationAgain
-                              ? (options: ResendNotificationOptions) => {
-                                  handleResendNotification(options).catch(
-                                    (err: Error) => {
-                                      setResendNotificationErrorState({
-                                        subjectId: modelIdString,
-                                        value: BaseAPI.getFriendlyMessage(err),
-                                      });
-                                    },
-                                  );
-                                }
-                              : undefined
-                          }
-                          /*
-                           * Resend after a success, Retry after a failure,
-                           * each confirmed with who it reaches now: the
-                           * pages of the incident's current scope - for a
-                           * Retry, without the pages already sent it in
-                           * full, which it skips - or that it reaches no
-                           * one.
-                           */
-                          resendConfirmation={
-                            canSendCreatedNotificationAgain
-                              ? {
-                                  resendDescription:
-                                    SubscriberNotificationResendCopy.incidentCreatedResendDescription,
-                                  retryDescription:
-                                    SubscriberNotificationResendCopy.incidentCreatedRetryDescription,
-                                  retryToAllStatusPagesLabel:
-                                    SubscriberNotificationResendCopy.incidentCreatedRetryToAllStatusPagesLabel,
-                                  retryToAllStatusPagesDescription:
-                                    SubscriberNotificationResendCopy.incidentCreatedResendToAllStatusPagesDescription,
-                                  audience: (
-                                    <SubscriberAudienceSummary
-                                      request={{ incidentId: modelId }}
-                                      dataTestId="incident-created-resend-audience"
-                                      saysWhenNobodyIsNotified={true}
-                                    />
-                                  ),
-                                  retryAudience: (
-                                    <SubscriberAudienceSummary
-                                      request={{
-                                        incidentId: modelId,
-                                        excludeStatusPagesNotifiedOnCreation:
-                                          true,
-                                      }}
-                                      dataTestId="incident-created-retry-audience"
-                                      saysWhenNobodyIsNotified={true}
-                                    />
-                                  ),
-                                }
-                              : undefined
-                          }
+                {/*
+                 * What only a reader of this tab needs reads what it shows
+                 * when the tab is first opened, not with the page: the AI
+                 * investigation, whose events, report and evidence are its
+                 * card's alone (#12512), the monitor's telemetry, which is
+                 * ClickHouse reads, and its summary (#12429).
+                 */}
+                <MountWhenTabOpened>
+                  <InvestigationPanel
+                    subjectType="incident"
+                    subjectId={modelId}
+                    onStatusChange={onAIInvestigationStatusChange}
+                    onReportSummaryChange={onAIInvestigationReportSummaryChange}
+                    onVerdictChange={onAIInvestigationVerdictChange}
+                    onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
+                    // Nothing is tried again on a resolved incident.
+                    isRecordResolved={standing === EventStanding.Resolved}
+                    renderConversation={(
+                      slot: InvestigationConversationSlot,
+                    ) => {
+                      return (
+                        <InvestigationConversation
+                          subjectType="incident"
+                          subjectId={modelId}
+                          investigationStage={slot.investigationStage}
+                          fold={slot.fold}
+                          standing={standing}
+                          mayChangeState={mayChangeState}
                         />
-                        {resendNotificationError ? (
-                          <p
-                            role="alert"
-                            className="mt-1.5 text-xs text-red-600"
-                          >
-                            <ErrorSentence
-                              template="Could not resend notifications: {{error}}"
-                              error={resendNotificationError}
-                            />
-                          </p>
-                        ) : (
-                          <></>
-                        )}
-                      </div>
-                    );
-                  },
-                },
-                /*
-                 * The status pages this incident is limited to, read only;
-                 * it is changed on the Settings tab. The pages are read by
-                 * the element itself: this card already reads two lists.
-                 */
-                {
-                  field: {
-                    isScopedToStatusPages: true,
-                  },
-                  title: IncidentStatusPageScopeCopy.overviewFieldTitle,
-                  fieldType: FieldType.Element,
-                  getElement: (item: Incident): ReactElement => {
-                    return (
-                      <IncidentStatusPageScopeView
-                        isScopedToStatusPages={item.isScopedToStatusPages}
-                        incidentId={modelId}
-                        editRoute={RouteUtil.populateRouteParams(
-                          RouteMap[PageMap.INCIDENT_VIEW_SETTINGS] as Route,
-                          { modelId: modelId },
-                        )}
-                      />
-                    );
-                  },
-                },
-                {
-                  field: {
-                    labels: {
-                      name: true,
-                      color: true,
-                    },
-                  },
-                  title: "Labels",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Incident): ReactElement => {
-                    return <LabelsElement labels={item["labels"] || []} />;
-                  },
-                },
-                {
-                  field: {
-                    incidentNumber: true,
-                    incidentNumberWithPrefix: true,
-                  },
-                  title: "Incident Number",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Incident): ReactElement => {
-                    if (!item.incidentNumber) {
-                      return <EmptyValue />;
-                    }
+                      );
+                    }}
+                    renderCallSummaries={() => {
+                      return (
+                        <CallSummarySection
+                          incidentId={modelId}
+                          calls={videoCalls.calls as Array<IncidentVideoCall>}
+                          onChanged={() => {
+                            videoCalls.refresh();
+                            // A root cause used from the call is a new feed entry.
+                            refreshFeed();
+                          }}
+                        />
+                      );
+                    }}
+                  />
 
-                    return (
-                      <span className="text-sm font-semibold text-gray-900">
-                        {item.incidentNumberWithPrefix ||
-                          "#" + item.incidentNumber}
-                      </span>
-                    );
-                  },
-                },
-                {
-                  field: {
-                    _id: true,
-                  },
-                  title: "Incident ID",
-                  fieldType: FieldType.ObjectID,
-                },
-              ],
-              modelId: modelId,
-            }}
-          />
+                  {isMetricSnapshot && telemetryQuery ? (
+                    /*
+                     * A metrics monitor's incident: the metrics it watched, to
+                     * investigate right here - any time range, the ones around the
+                     * incident first, any other metric - with its moments marked
+                     * on the charts, and the other tabs on the same time range.
+                     */
+                    <EventMetricInvestigationPanel
+                      telemetryQuery={telemetryQuery}
+                      evaluationWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      seriesLabels={seriesLabels}
+                      subject={EventMetricSubject.Incident}
+                      eventId={modelIdString}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                      impactStartedAt={incidentImpactStartedAt}
+                      stateTimeline={timelineDates}
+                      states={incidentStates}
+                      stateList={StateListType.IncidentState}
+                    />
+                  ) : (
+                    <></>
+                  )}
 
-          {/*
-           * The project's own measurements - time to mitigate, say - worked
-           * out for this incident, under its other facts. Drawn only when
-           * the project shows some on incident pages.
-           */}
-          <EventMeasurementsCard
-            source={INCIDENT_EVENT_MEASUREMENTS}
-            eventId={modelId}
-            isEventOver={Boolean(durationEndDate)}
-            refreshKey={getEventMeasurementRefreshKey({
-              timeline: incidentStateTimeline,
-              times: [incidentStartedAt],
-            })}
-            headerLayout="stacked"
-          />
+                  {telemetryQuery && !isMetricSnapshot && (
+                    /*
+                     * A logs, traces or exceptions monitor's incident: what its query
+                     * finds, over the window the monitor evaluated or any range
+                     * around the incident the reader picks, with the other signals on
+                     * tabs that follow the same range.
+                     */
+                    <TelemetrySnapshotPanel
+                      telemetryQuery={telemetryQuery}
+                      snapshotWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      eventNoun="incident"
+                      subject={EventMetricSubject.Incident}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                    />
+                  )}
 
-          <IncidentMemberRoleAssignment
-            incidentId={modelId}
-            headerLayout="stacked"
-            /*
-             * The header names the commander from what this card reads, and
-             * follows a change made here at once: no read of its own. A
-             * commander given in the header makes it read again.
-             */
-            onRolesLoaded={onRolesLoaded}
-            refreshToken={rolesRefreshToken}
-            onMemberChange={async () => {
-              // A member change is also a new feed entry.
-              refreshFeed();
-            }}
-          />
-
-          <OverviewCustomFields
-            modelId={modelId}
-            modelType={Incident}
-            customFieldType={IncidentCustomField}
-            resourceName="Incident"
-            headerLayout="stacked"
-          />
-        </div>
-      </div>
+                  <MonitorSummarySnapshotCard incidentId={modelId} />
+                </MountWhenTabOpened>
+              </div>
+            ),
+          },
+          {
+            name: "Runbooks",
+            children: (
+              <div className="space-y-6">
+                {/* The runbooks list reads when the tab is first opened (#12429). */}
+                <MountWhenTabOpened>
+                  <EntityRunbooks incidentId={modelId} hideIfEmpty={false} />
+                </MountWhenTabOpened>
+              </div>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 };

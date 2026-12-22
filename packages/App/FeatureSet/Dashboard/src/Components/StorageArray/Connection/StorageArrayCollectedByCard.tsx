@@ -75,6 +75,7 @@ const StorageArrayCollectedByCard: FunctionComponent<ComponentProps> = (
       select: {
         _id: true,
         name: true,
+        storageSystem: true,
         address: true,
         username: true,
         projectId: true,
@@ -125,7 +126,10 @@ const StorageArrayCollectedByCard: FunctionComponent<ComponentProps> = (
     return (
       <Card
         title="Data Collection"
-        description="No connection lists this array any more, so nothing reads it. Connect the Unisphere that manages it, or check the one that did."
+        description={
+          collector.words.noConnectionDescription ||
+          "No connection lists this array any more, so nothing reads it."
+        }
         rightElement={
           <StatusBadge
             text={translator.translateText("Not collecting") as string}

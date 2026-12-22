@@ -8,8 +8,8 @@
  *
  * Only the ModelAPI/API data boundary and the synthetic user's permission
  * snapshot are replaced; every component is the production one from this
- * branch, and the network device's Connectivity tools are the real
- * DeviceDiagnostics.
+ * branch, and the network device's Connectivity section is the real
+ * DeviceDiagnostics the topology drawer draws.
  *
  * One page, /dashboard/<project>/shared-ui, steered by the query string:
  *   - section=buttons|dialogs|sections|pills|avatars|choices|rules|charts|states|skeletons|keyboard|popups|layered-popups|a11y
@@ -605,7 +605,7 @@ function Buttons() {
       </Card>
 
       <Card
-        title="Connectivity tools"
+        title="Connectivity"
         description="Ping or traceroute this device from its probe, and see its recent round-trip time."
       >
         <DeviceDiagnostics networkDeviceId={new ObjectID(DEVICE_ID)} />

@@ -22,6 +22,7 @@ import userEvent from "@testing-library/user-event";
 import { UserEvent } from "@testing-library/user-event/dist/types/setup/setup";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
@@ -524,7 +525,7 @@ describe("SecurityEventsEmptyState", () => {
       );
 
       expect(card).toContain(`title="Your logs"`);
-      expect(card).toContain(`title="${SECURITY_EVENTS_LOGS_WAY_IN.title}"`);
+      expect(card).toContain(`"${SECURITY_EVENTS_LOGS_WAY_IN.title}"`);
       expect(card).toContain(
         `description="${SECURITY_EVENTS_LOGS_WAY_IN.description}"`,
       );
@@ -1143,65 +1144,44 @@ describe("SecurityEventsEmptyState", () => {
      * The chip is the API, not prose. If the route moved and the chip did
      * not, the empty state would send every new customer to a 404.
      */
-    test("is the route Telemetry actually registers, with the same method", () => {
-      const source: string = fs.readFileSync(
-        path.join(
+    test("is the route Rust ingest actually registers, with the same method", () => {
+      const source: string = readRustModuleSource(
+        path.resolve(
           __dirname,
-          "../../../../App/FeatureSet/Telemetry/API/SecurityEventsIngest.ts",
+          "../../../../../rust/crates/ou-ingest/src/secondary",
         ),
-        "utf8",
       );
-      const routes: Array<{ method: string; path: string }> = Array.from(
-        source.matchAll(/router\.(get|post|put|patch|delete)\(\s*"([^"]+)"/g),
-      ).map((match: RegExpMatchArray): { method: string; path: string } => {
-        return { method: match[1] || "", path: match[2] || "" };
-      });
 
-      expect(
-        routes
-          .filter((route: { method: string; path: string }): boolean => {
-            return route.method === "post";
-          })
-          .map((route: { method: string; path: string }): string => {
-            return route.path;
-          }),
-      ).toEqual([SECURITY_EVENTS_INGEST_PATH]);
-      expect(routes).toEqual([
-        {
-          method: SECURITY_EVENTS_INGEST_METHOD.toLowerCase(),
-          path: SECURITY_EVENTS_INGEST_PATH,
-        },
-      ]);
+      expect(source).toContain(
+        `.route("${SECURITY_EVENTS_INGEST_PATH}", ${SECURITY_EVENTS_INGEST_METHOD.toLowerCase()}(security_events_ingest))`,
+      );
     });
 
     /*
      * The chip shows the path from the host's root. That is only true while
-     * Telemetry mounts the ingest router under "/" as well as "/telemetry";
+     * secondary::router mounts the prefixed routes at "/" as well as "/telemetry";
      * mounted under "/telemetry" alone, the chip would name a 404.
      */
-    test("is served from the root, where Telemetry mounts the ingest router", () => {
-      const source: string = fs.readFileSync(
-        path.join(__dirname, "../../../../App/FeatureSet/Telemetry/Index.ts"),
+    test("is served from the root, where Rust ingest mounts the secondary router", () => {
+      const secondarySource: string = readRustModuleSource(
+        path.resolve(
+          __dirname,
+          "../../../../../rust/crates/ou-ingest/src/secondary",
+        ),
+      );
+      const featuresSource: string = fs.readFileSync(
+        path.resolve(
+          __dirname,
+          "../../../../../rust/crates/ou-app/src/features/core_and_notifications.rs",
+        ),
         "utf8",
       );
 
-      const prefixes: RegExpMatchArray | null = source.match(
-        /const TELEMETRY_PREFIXES: Array<string> = \[([^\]]*)\]/,
+      expect(secondarySource).toContain(
+        '.nest("/telemetry", prefixed.clone().merge(telemetry_only))',
       );
-      expect(prefixes).not.toBeNull();
-      expect(
-        Array.from((prefixes?.[1] || "").matchAll(/"([^"]*)"/g)).map(
-          (match: RegExpMatchArray): string => {
-            return match[1] || "";
-          },
-        ),
-      ).toContain("/");
-      expect(source).toContain(
-        "app.use(TELEMETRY_PREFIXES, SecurityEventsIngestAPI);",
-      );
-      expect(source).toMatch(
-        /import SecurityEventsIngestAPI from "\.\/API\/SecurityEventsIngest";/,
-      );
+      expect(secondarySource).toContain(".merge(prefixed)");
+      expect(featuresSource).toContain("ingest::secondary_router(context)");
     });
 
     /*

@@ -35,7 +35,7 @@ Vá em **Manutenção programada → Configurações → Modelos de manutenção
 
 ### Dar nome ao modelo
 
-Em **Informações do modelo**, dê a ele um **Nome do modelo** e uma **Descrição do modelo**, para que sua equipe saiba quando usá-lo. Os dois são obrigatórios.
+Em **Informações do modelo**, dê a ele um **Nome do modelo** e, opcionalmente, uma **Descrição do modelo**, para que sua equipe saiba quando usá-lo.
 
 ### Descrever o evento
 
@@ -50,7 +50,7 @@ Em **Recursos afetados**, escolha os **Monitores**, o **Alterar status do monito
 Em **Recorrente**, deixe **Evento Recorrente** desativado para um modelo que você usa à mão, ou ative-o, escolha com que frequência ele se repete e seu **Fuso horário**, e defina os horários do primeiro evento em **Primeiro evento**. Clique em **Próximo** para conferir a revisão e depois crie o modelo.
 :::
 
-Um modelo pergunta **Alterar status do monitor para** mesmo quando não nomeia nenhum monitor: o status também vale para os monitores que você adiciona ao agendar um evento a partir dele. Em **Outros recursos afetados**, um modelo aceita hosts, clusters Kubernetes, hosts Docker, hosts Podman e serviços.
+Um modelo pergunta **Alterar status do monitor para** mesmo quando não nomeia nenhum monitor: o status também vale para os monitores que você adiciona ao agendar um evento a partir dele. Em **Outros recursos afetados**, um modelo aceita os mesmos recursos de um evento de manutenção: hosts, clusters, bancos de dados, recursos em nuvem, sites de rede, serviços e mais.
 
 ## O que um modelo preenche
 
@@ -142,7 +142,7 @@ Abra o modelo e confira o **Fuso horário** dele: seus eventos mantêm o horári
 :::
 
 :::details Falta em um evento criado a partir de um modelo um recurso que eu escolhi
-Em **Outros recursos afetados**, um modelo aceita hosts, clusters Kubernetes, hosts Docker, hosts Podman e serviços. Adicione outros tipos de recursos ao próprio evento, com **Editar** no cartão **Recursos afetados** dele.
+Em **Outros recursos afetados**, um modelo aceita os mesmos tipos de recursos de um evento de manutenção. Você também pode ajustá-los no próprio evento com **Editar** no cartão **Recursos afetados** dele.
 :::
 
 ## Próximos passos

@@ -337,6 +337,31 @@ export async function fetchSSOProvidersForProject(
   });
 }
 
+/**
+ * Enabled Project OIDC providers configured for `projectId`.
+ */
+export async function fetchProjectOIDCProvidersForProject(
+  projectId: string,
+): Promise<Array<SSOProvider>> {
+  const serverUrl: string = await getServerUrl();
+
+  const response: AxiosResponse = await axios.post(
+    `${serverUrl}/api/project-oidc/${projectId}/oidc-list`,
+    {},
+    {
+      timeout: 15000,
+    },
+  );
+
+  const items: Array<RawSSOItem> = response.data?.data || [];
+
+  return items.map((item: RawSSOItem) => {
+    const parsed: SSOProvider = parseSSOProvider(item, "project-oidc");
+    parsed.projectId = projectId;
+    return parsed;
+  });
+}
+
 /*
  * ---------------------------------------------------------------------------
  * The hand-off that ends an SSO sign-in (#9989, ../sso/handOff).
@@ -345,6 +370,48 @@ export async function fetchSSOProvidersForProject(
 
 // The answer of GET /identity/sign-in-methods that says the server hands back codes.
 const HAND_OFF_SUPPORTED_FIELD: string = "isMobileSsoHandOffSupported";
+
+export interface ServerSignInMethods {
+  isGoogleSignInEnabled: boolean;
+  isMicrosoftSignInEnabled: boolean;
+  isSsoRequired: boolean;
+}
+
+/**
+ * Reads which OAuth sign-in providers (Google, Microsoft) and SSO rules
+ * `serverUrl` offers via `GET /identity/sign-in-methods`.
+ *
+ * Non-fatal: an unreachable or older server that does not expose those flags
+ * simply resolves with all optional OAuth flags false so password/SSO/passkey
+ * sign-in stays unaffected.
+ */
+export async function fetchServerSignInMethods(
+  serverUrl: string,
+): Promise<ServerSignInMethods> {
+  try {
+    const base: string = serverUrl.replace(/\/+$/, "");
+    const response: AxiosResponse = await axios.get(
+      `${base}/identity/sign-in-methods`,
+      { timeout: 10000 },
+    );
+    const answer: Record<string, unknown> =
+      response.data && typeof response.data === "object"
+        ? (response.data as Record<string, unknown>)
+        : {};
+
+    return {
+      isGoogleSignInEnabled: answer["isGoogleSignInEnabled"] === true,
+      isMicrosoftSignInEnabled: answer["isMicrosoftSignInEnabled"] === true,
+      isSsoRequired: answer["isSsoRequired"] === true,
+    };
+  } catch {
+    return {
+      isGoogleSignInEnabled: false,
+      isMicrosoftSignInEnabled: false,
+      isSsoRequired: false,
+    };
+  }
+}
 
 /**
  * Whether `serverUrl` hands an SSO sign-in the app starts back as a one-time

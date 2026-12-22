@@ -1,0 +1,58 @@
+<!-- Severity Badge -->
+{{!--
+  StatusBadge.hbs cannot be reused here: it switches on five hardcoded
+  badgeType names, and alert severities are project-defined rows, so a project
+  that renamed "High" would silently render no badge at all. This partial
+  takes the severity's OWN colour instead.
+
+  `badgeColor` is a double stash inside a style attribute on purpose:
+  Handlebars.escapeExpression escapes quotes and "=", so a value cannot break
+  out of the attribute. It does not escape CSS, so the value is the #rrggbb
+  that Common/Utils/Email/EmailColorUtil writes, never a colour as a project
+  typed it. It paints the dot and the outline; `badgeTextColor`, the nearest
+  shade of it that reads on white, paints the name - and without one the name
+  takes `badgeColor` itself, as it did before text colours existed.
+--}}
+<table role="presentation"
+  class="st-Copy st-Width st-Width--mobile"
+  border="0"
+  cellpadding="0"
+  cellspacing="0"
+  width="100%"
+  style="width: 100%; table-layout: fixed;"
+>
+  <tbody>
+    <tr>
+      <td
+        class="st-Spacer st-Spacer--gutter"
+        style="border: 0; margin:0; padding: 0; font-size: 1px; line-height: 1px; mso-line-height-rule: exactly;"
+        width="40"
+      >
+        <div class="st-Spacer st-Spacer--filler"></div>
+      </td>
+      <td class="st-Badge-severity" style="border: 0; margin: 0; padding: 0;">
+        <span
+          style="display:inline-block;padding:6px 14px;border-radius:9999px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.5px;background-color:#ffffff;color:{{#if badgeTextColor}}{{badgeTextColor}}{{else}}{{badgeColor}}{{/if}};border:1px solid {{badgeColor}};font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Ubuntu, sans-serif;"
+        ><span class="st-ColorDot" aria-hidden="true" style="display:inline-block;width:8px;height:8px;margin: {{#if @root.isEmailRightToLeft}}0 0 0 8px{{else}}0 8px 0 0{{/if}};border-radius:9999px;background-color:{{badgeColor}};vertical-align:middle;"></span><span style="vertical-align:middle;">{{badgeText}}</span></span>
+      </td>
+      <td
+        class="st-Spacer st-Spacer--gutter"
+        style="border: 0; margin:0; padding: 0; font-size: 1px; line-height: 1px; mso-line-height-rule: exactly;"
+        width="40"
+      >
+        <div class="st-Spacer st-Spacer--filler"></div>
+      </td>
+    </tr>
+    <tr>
+      <td
+        class="st-Spacer st-Spacer--stacked"
+        colspan="3"
+        height="12"
+        style="border: 0; margin: 0; padding: 0; font-size: 1px; line-height: 1px; mso-line-height-rule: exactly;"
+      >
+        <div class="st-Spacer st-Spacer--filler"></div>
+      </td>
+    </tr>
+  </tbody>
+</table>
+<!-- /Severity Badge -->

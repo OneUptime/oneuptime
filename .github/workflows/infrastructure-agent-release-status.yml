@@ -1,8 +1,8 @@
 name: Infrastructure Agent Release Status
 
-# Where the newest release of the infrastructure agent has got to in every place
-# people install it from, as agents/InfrastructureAgent/RELEASING.md describes. The
-# run's summary is the release's record:
+# Where the newest release of the infrastructure agent (rust/bins/oneuptime-agent) has
+# got to in every place people install it from, as Scripts/PackageManagers/README.md
+# ("Checking a release") describes. The run's summary is the release's record:
 #
 #   status      Scripts/PackageManagers/ReleaseStatus.sh: the GitHub release, apt and
 #               yum (packages.oneuptime.com), the Homebrew tap, winget's pull request,

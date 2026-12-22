@@ -286,6 +286,10 @@ test("the Details rows line up with the card's title at every width", () => {
     path.join(commonCard, "Card.tsx"),
     "utf8",
   );
+  const cardClasses: string = fs.readFileSync(
+    path.join(commonCard, "CardClasses.ts"),
+    "utf8",
+  );
   const surface: string = fs.readFileSync(
     path.join(commonCard, "CardSurface.ts"),
     "utf8",
@@ -295,8 +299,11 @@ test("the Details rows line up with the card's title at every width", () => {
   );
 
   // The card's padding, and the ruled list that reaches out by exactly it.
-  expect(card).toContain(
+  expect(cardClasses).toContain(
     'export const CARD_PADDING_CLASS_NAME: string = "py-6 px-5 md:px-6";',
+  );
+  expect(card).toContain(
+    'import { CARD_FRAME_CLASS_NAME, CARD_PADDING_CLASS_NAME } from "./CardClasses";',
   );
   expect(surface).toContain(
     '"-mx-5 -mb-6 divide-y divide-gray-200 border-t border-gray-200 md:-mx-6"',

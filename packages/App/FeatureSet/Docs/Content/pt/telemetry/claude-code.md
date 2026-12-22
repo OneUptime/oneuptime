@@ -64,7 +64,7 @@ As variáveis são lidas quando o Claude Code inicia. As métricas são enviadas
 
 ### Verifique se os dados chegam
 
-Abra **Métricas** e procure `claude_code.token.usage`, depois abra **Produtos → IA / LLM** e vá para **Uso**: seu custo aparece sob seu e-mail, marcado como **Das métricas de uso**.
+Abra **Métricas** e procure `claude_code.token.usage`, depois abra **Produtos → Observabilidade de LLM** e vá para **Uso**: seu custo aparece sob seu e-mail, marcado como **Das métricas de uso**.
 :::
 
 Para enviar métricas e eventos para lugares diferentes, defina em vez disso `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` e `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, com o caminho completo (`https://oneuptime.com/otlp/v1/metrics`, `https://oneuptime.com/otlp/v1/logs`).
@@ -137,7 +137,7 @@ export OTEL_RESOURCE_ATTRIBUTES="user.email=jdoe@example.com,team.id=platform"
 
 ## O que o OneUptime mostra
 
-Em **Produtos → IA / LLM → Uso**, `claude_code.cost.usage` alimenta as tabelas **Funcionário**, **Equipe** e **Modelo**, e `claude_code.token.usage` os totais de tokens. Duas regras decidem o que você vê:
+Em **Produtos → Observabilidade de LLM → Uso**, `claude_code.cost.usage` alimenta as tabelas **Funcionário**, **Equipe** e **Modelo**, e `claude_code.token.usage` os totais de tokens. Duas regras decidem o que você vê:
 
 - **O Claude Code é contado ao lado das suas aplicações.** As métricas dele chegam sob o próprio serviço dele, então o gasto dele é somado às chamadas de IA que as suas aplicações enviam ao mesmo projeto. Se você ativar os traces dele (beta), ative-os para todos: a partir daí o Claude Code é contado só pelos traces, uma vez. Veja [Cada serviço é contado pelo que envia](/docs/telemetry/ai-llm-observability#cada-serviço-é-contado-pelo-que-envia).
 - **Uma linha vinda das métricas não cita nenhuma chamada.** Ela diz **Das métricas de uso** sob o nome dela, a célula de chamadas dela mostra `—`, e a tabela **Provedor** a coloca em **Sem atribuição**: as métricas não citam nenhum provedor.

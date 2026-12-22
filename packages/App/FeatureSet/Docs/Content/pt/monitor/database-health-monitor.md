@@ -212,7 +212,7 @@ O tempo limite de instrução padrão é deliberadamente mais curto que o do mon
 Para que a senha nunca fique guardada em texto puro no monitor:
 
 :::steps
-1. Vá para **Monitores → Configurações → Segredos** e crie um [segredo do monitor](/docs/monitor/monitor-secrets).
+1. Vá para **Monitores → Configurações → Segredos de monitor de saída** e crie um [segredo do monitor](/docs/monitor/monitor-secrets).
 2. Dê um nome a ele (por exemplo `dbPassword`) e dê a este monitor acesso a ele.
 3. No campo **Senha** do monitor, digite `{{monitorSecrets.dbPassword}}`.
 :::

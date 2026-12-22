@@ -10,7 +10,7 @@ the stat tiles (`InfoCard`), the multi-selects' chips (`Dropdown`,
 `PeopleAvatar`, and the radios and checkboxes (`ChoiceRows`, `Checkbox`;
 `?section=choices`), and a rule's conditions
 (`RuleCriteriaBuilder`, `?section=rules`) at the widths rule forms give
-them. A network device's Connectivity tools are
+them. A network device's Connectivity section is
 the real `DeviceDiagnostics`. It bundles the production components with
 esbuild, replaces only the `ModelAPI` / `API` data boundary and the synthetic
 user's permissions, and serves them on `127.0.0.1:4329`. No Docker, no

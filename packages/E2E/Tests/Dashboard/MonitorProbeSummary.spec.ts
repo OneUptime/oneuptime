@@ -378,12 +378,12 @@ test.describe("Monitor summary probe picker", () => {
     await expect(saveButton).toBeVisible({ timeout: 30000 });
 
     /*
-     * No Probe dropdown: MonitorProbe's probe relation is create-only, so
-     * ModelForm dropped that field from the form and from the request with no
-     * message at all. Rendering "Save Changes" over a silently missing control
-     * is what the bug report describes.
+     * MonitorProbe's probe relation is now editable in place (#11675), so the
+     * Probe picker is offered alongside Enabled and switching probes saves.
      */
-    await expect(page.getByRole("combobox", { name: "Probe" })).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "Probe" })).toBeVisible({
+      timeout: 30000,
+    });
 
     // The toggle it CAN save is there.
     const enabledToggle: Locator = page.getByRole("switch", {

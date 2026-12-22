@@ -31,10 +31,10 @@
 #   problem      what people install is missing, wrong or broken, or a winget
 #                pull request needs us
 #
-# and exits 1 when any is a problem. agents/InfrastructureAgent/RELEASING.md
-# says what to do about each. The "Infrastructure Agent Release Status"
-# workflow runs this after every release and every day, and writes each
-# state to $GITHUB_OUTPUT.
+# and exits 1 when any is a problem. Scripts/PackageManagers/README.md
+# documents the package-manager release pipeline. The "Infrastructure Agent
+# Release Status" workflow runs this after every release and every day, and
+# writes each state to $GITHUB_OUTPUT.
 #
 # Needs curl, gh (signed in, or GH_TOKEN), jq, gpg, gzip, python3 and openssl.
 # PACKAGE_REPOSITORY_URL, PACKAGE_SIGNING_KEY_FINGERPRINT and
@@ -50,7 +50,7 @@ readonly CASK="Casks/$PACKAGE.rb"
 readonly WINGET="microsoft/winget-pkgs"
 readonly WINGET_ID="OneUptime.InfrastructureAgent"
 readonly WINGET_DIR="manifests/o/OneUptime/InfrastructureAgent"
-readonly GUIDE="https://github.com/OneUptime/oneuptime/blob/main/agents/InfrastructureAgent/RELEASING.md"
+readonly GUIDE="https://github.com/OneUptime/oneuptime/blob/main/Scripts/PackageManagers/README.md"
 
 REPOSITORY_URL="${PACKAGE_REPOSITORY_URL:-https://packages.oneuptime.com}"
 # key@oneuptime.com, the release key the repositories are signed with.

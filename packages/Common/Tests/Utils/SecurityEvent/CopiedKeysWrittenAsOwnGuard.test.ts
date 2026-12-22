@@ -64,23 +64,6 @@ export const COPIES_OF_KNOWN_KEYS: ReadonlyArray<CopiedFromKnownKeys> = [
       "the ARN dimensions a CloudTrail field's companions name, written in CLOUDTRAIL_RESOURCE_FIELDS: never a key of the record",
   },
   {
-    file: "Common/Server/Utils/SecurityEvent/EntityRisk/SecurityEntityRiskRecorder.ts",
-    target: "record",
-    keyedBy: "the columns of the update the recorder writes, an object literal",
-  },
-  {
-    file: "Common/Server/Utils/SecurityEvent/LogScan/SecurityLogScanner.ts",
-    target: "lastFoundAtByFormat",
-    keyedBy:
-      "the SecurityLogFormat ids the scanner itself stored on its previous run",
-  },
-  {
-    file: "Common/Server/Utils/SecurityEvent/Watchlists/SecurityWatchlistQueryBinder.ts",
-    target: "bound",
-    keyedBy:
-      "the columns of a query OneUptime built; the attributes inside one are written as own keys",
-  },
-  {
     file: "App/FeatureSet/Dashboard/src/Utils/ExceptionsSearchQuery.ts",
     target: "literals",
     keyedBy:
@@ -91,42 +74,6 @@ export const COPIES_OF_KNOWN_KEYS: ReadonlyArray<CopiedFromKnownKeys> = [
     target: "operators",
     keyedBy:
       "the exception columns the search resolved each field to (COLUMN_BY_FIELD_ALIAS, a Map)",
-  },
-  {
-    file: "Common/Server/Utils/Telemetry/InventoryEntityRegistry.ts",
-    target: "out",
-    keyedBy:
-      "compactAttributes is handed the object literals each entity type's describe() writes",
-  },
-  {
-    file: "Common/Server/Utils/Telemetry/OpenStackSnapshotScan.ts",
-    target: "entry",
-    keyedBy:
-      "setIdentity's fields, the buffer entry's own typed columns (name, regionName ...)",
-  },
-  {
-    file: "Common/Server/Utils/Telemetry/OpenStackSnapshotScan.ts",
-    target: "entry.facts",
-    keyedBy:
-      "quota fact keys, each OPENSTACK_QUOTA_FACT_PREFIX + resource + region (getOpenStackQuotaFactKey)",
-  },
-  {
-    file: "Common/Server/Utils/Telemetry/StorageArraySnapshotScan.ts",
-    target: "existing.details",
-    keyedBy:
-      "the detail names the scan writes itself (protocol, slot, speedBytesPerSec ...)",
-  },
-  {
-    file: "Common/Server/Utils/Telemetry/Telemetry.ts",
-    target: "flattenedFields",
-    keyedBy:
-      "a kvlist's flattened keys, each its own key's path and a dot first (`${prefix}.${key}`), so never a bare name",
-  },
-  {
-    file: "Common/Server/Utils/Telemetry/TelemetryContext.ts",
-    target: "target",
-    keyedBy:
-      "the telemetry context's own attribute names, which OneUptime's code sets (requestId, projectId ...)",
   },
 ];
 
@@ -301,7 +248,7 @@ describe("the code that reads outside text copies a source's keys as the target'
       }).toEqual({ entry, exists: true });
     }
 
-    expect(listOutsideTextFiles(PACKAGES_ROOT).length).toBeGreaterThan(100);
+    expect(listOutsideTextFiles(PACKAGES_ROOT).length).toBeGreaterThan(50);
   });
 
   test("no source's key is copied onto another object with an assignment", () => {

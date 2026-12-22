@@ -90,6 +90,10 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "IncidentOwnerTeam",
     "IncidentOwnerUser",
     "IncidentPostmortemActionItem",
+    "IncidentPostmortemComment",
+    "IncidentPostmortemDocument",
+    "IncidentPostmortemDocumentEdit",
+    "IncidentPostmortemVersion",
     "IncidentPostmortemStatus",
     "IncidentPostmortemTemplate",
     "IncidentPrivacyRule",
@@ -145,6 +149,9 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "AlertVideoCall",
   ],
   [ProductKey.OnCall]: [
+    // The days a schedule layer is off on, and working hours leave out.
+    "HolidayCalendar",
+    "Holiday",
     "OnCallDutyPolicy",
     "OnCallDutyPolicyCustomField",
     "OnCallDutyPolicyEscalationRule",
@@ -197,6 +204,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "StatusPageHeaderLink",
     "StatusPageHistoryChartBarColorRule",
     "StatusPageLabelRule",
+    "StatusPageMonitorGroupRule",
     "StatusPageMonitorRule",
     "StatusPageOIDC",
     "StatusPageOwnerRule",
@@ -337,6 +345,8 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "SecurityBlock",
     // A cloud WAF that enforces the blocklist (#10344).
     "SecurityBlockCloudWaf",
+    // When each blocklist destination was last read back (#12499).
+    "SecurityBlockDestinationConfirmation",
     "SecurityBlockEnforcement",
     // A feed firewalls read the blocklist from, and its fetch log (#10345).
     "SecurityBlocklistFeed",
@@ -425,12 +435,14 @@ export const PRODUCT_RECORD_TABLES: Readonly<
   [ProductKey.Services]: [
     "Service",
     "ServiceAINote",
+    "ServiceCustomField",
     "ServiceFeed",
     "ServiceLabelRule",
     "ServiceOwnerRule",
     "ServiceOwnerTeam",
     "ServiceOwnerUser",
     "TelemetrySourceMap",
+    "TelemetrySourceMapContent",
   ],
   [ProductKey.Databases]: [
     "DatabaseServer",
@@ -470,6 +482,8 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "Host",
     "HostCollectorConfig",
     "HostCollectorConfigVersion",
+    "HostConnectionTest",
+    "HostCredentialProfile",
     "HostFeed",
     "HostLabelRule",
     "HostLogSession",
@@ -547,6 +561,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "OpenStackResource",
   ],
   [ProductKey.VMware]: [
+    "VMwareHealthRuleOverride",
     "VMwareHealthSetting",
     "VMwareResource",
     "VMwareVCenter",

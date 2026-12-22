@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Åbn **Produkter → AI / LLM** under **Observabilitet**. Produktet har syv faner:
+Åbn **Produkter → LLM-observabilitet** under **Observabilitet**. Produktet har syv faner:
 
 | Fane | Hvad den viser |
 | --- | --- |
@@ -39,7 +39,7 @@ I trace-fremviseren har spannet for hvert AI-kald også en **LLM**-fane: udbyder
 
 ## Tre veje ind
 
-Alle tre ligger under **Produkter → AI / LLM → Forbind**. Brug én, to eller alle tre: alt lander i de samme **Samtaler**, **Forbrug**, **Advarsler** og **Budgetter**.
+Alle tre ligger under **Produkter → LLM-observabilitet → Forbind**. Brug én, to eller alle tre: alt lander i de samme **Samtaler**, **Forbrug**, **Advarsler** og **Budgetter**.
 
 | Vej ind | Hvad du får | Hvordan |
 | --- | --- | --- |
@@ -280,11 +280,11 @@ Hver model prissættes til sin egen pris, uanset hvilken form dens id har: `gpt-
 
 Tokens, som et span rapporterer som læst fra eller skrevet til udbyderens prompt-cache, prissættes efter udbyderens cachepriser, skrivninger til 5-minutters-prisen, og en model, der tager mere for en lang prompt, som Claude Haiku 5.5 over 100.000 tokens, prissættes efter promptens længde. Overslag er listepriser: rabatter for batch, hurtige tilstande og regionale tillæg medregnes ikke.
 
-For selv at prissætte en model (en forhandlet pris, en fine-tune eller en model, du selv hoster) tilføjer du den på fanen **Priser** under **Tilpassede LLM-priser**: et **Modelpræfiks**, en **Inputpris (USD pr. 1M tokens)** og en **Outputpris (USD pr. 1M tokens)**. Det længste matchende præfiks vinder på tværs af dine priser og den indbyggede liste; ved uafgjort vinder din pris. Din pris opkræves for hver inputtoken, cachet eller ej. En pris gælder for kald, der ankommer omkring et minut efter, at du har gemt den; allerede gemte kald beholder deres omkostning.
+For selv at prissætte en model (en forhandlet pris, en fine-tune eller en model, du selv hoster) tilføjer du den på fanen **Priser** under **Tilpassede LLM-priser**: et **Modelpræfiks**, en **Inputpris (USD pr. 1M tokens)** og en **Outputpris (USD pr. 1M tokens)**. Det længste matchende præfiks vinder på tværs af dine priser og den indbyggede liste; ved uafgjort vinder din pris. Din pris opkræves for hver inputtoken, cachet eller ej. En pris gælder for kald, der ankommer nogle sekunder efter, at du har gemt den; allerede gemte kald beholder deres omkostning.
 
 ## Daglige omkostningsbudgetter
 
-Et budget følger én dags forbrug i USD over UTC-døgnet. Hvert 15. minut lægger OneUptime dagens AI-forbrug sammen (hver tjeneste fra dens AI-kald, eller fra dens omkostningsmetrikker, når dens kald ikke rapporterer nogen omkostninger), viser det på budgettet og udgiver to metrikker. Et budget, hvis **Tæl udgifter fra** er **Udbyderkonti**, tæller i stedet, hvad dine forbundne konti blev faktureret: se [AI-udbyderkonti](/docs/telemetry/ai-provider-accounts#budgetter-og-alarmer).
+Et budget følger én dags forbrug i USD over UTC-døgnet. Hvert 15. minut lægger OneUptime dagens AI-forbrug sammen (hver tjeneste fra dens AI-kald, eller fra dens omkostningsmetrikker, når dens kald ikke rapporterer nogen omkostninger), viser det på budgettet og udgiver to metrikker. Et budget, hvis **Tæl udgifter fra** er **Udbyderkonti**, tæller i stedet, hvad dine forbundne konti blev faktureret: se [AI-udbyderkonti](/docs/telemetry/ai-provider-accounts#budgetter-og-advarsler).
 
 | Metrik | Hvad den er |
 | --- | --- |

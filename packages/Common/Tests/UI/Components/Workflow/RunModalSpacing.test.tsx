@@ -129,9 +129,14 @@ describe("the Run Workflow panel", () => {
 
       // The form's code editor is a file of its own, which arrives a moment later.
       expect(await screen.findByRole("textbox")).toBeInTheDocument();
-      expect(resolveSpaceBelowInPx(form, scrollContainer(), width)).toBe(
-        BOTTOM_SPACE_IN_PX,
+      // Safety options sit right after the form as the panel's last block.
+      const safetyOptions: HTMLElement = screen.getByTestId(
+        "run-modal-safety-options",
       );
+      expect(
+        resolveSpaceBelowInPx(safetyOptions, scrollContainer(), width),
+      ).toBe(BOTTOM_SPACE_IN_PX);
+      expect(form.className).not.toMatch(/(^|\s)m[by]-/);
     },
   );
 

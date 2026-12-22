@@ -100,7 +100,7 @@ import {
  * them; WebsiteDownApi.ts reads and writes the records.
  */
 
-export const WEBSITE_DOWN_SETUP: string = "website_down";
+export { WEBSITE_DOWN_SETUP } from "../GuidedSetupIds";
 
 // The docs' start-to-finish guide to this job (#6821), linked from the page.
 export const WEBSITE_DOWN_SETUP_GUIDE_DOCS_PATH: string =

@@ -45,10 +45,11 @@ docker run -d \
   --name oneuptime-docker-agent \
   --user 0:0 \
   --restart unless-stopped \
+  --memory 640m \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,10 +64,10 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 @tab Docker Compose
 Speichern Sie dies als `docker-compose.yml` in einem Ordner auf dem Host. Der zweite Dienst ist der [KI-Agent](#ki-agent): Lassen Sie ihn weg, um den Collector ohne KI-Untersuchungen auszuführen.
@@ -77,13 +78,14 @@ services:
     image: oneuptime/docker-agent:release
     container_name: oneuptime-docker-agent
     user: "0:0"
+    mem_limit: 640m
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -91,7 +93,7 @@ services:
         max-size: "10m"
         max-file: "3"
   oneuptime-docker-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
     container_name: oneuptime-docker-ai-agent
     user: "0:0"
     restart: unless-stopped
@@ -102,7 +104,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -137,7 +139,7 @@ Everything is ready. Begin running and processing data.
 | Variable | Erforderlich | Beschreibung |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Ihre OneUptime-URL, etwa `https://oneuptime.com` oder Ihre selbst gehostete Instanz. Verwenden Sie `http://` und ihren Port, wenn die Instanz nur HTTP spricht. |
-| `ONEUPTIME_SERVICE_TOKEN` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
 | `DOCKER_HOST_NAME` | Nein | Der Name des Hosts in OneUptime. Standard ist `docker-host`; geben Sie daher jedem Host einen eigenen. |
 | `DOCKER_API_VERSION` | Nein | Die Version der Docker-Engine-API, die der Agent spricht. Standardmäßig leer: Der Agent handelt sie mit dem Daemon aus, sodass jede Docker Engine ab 20.10 funktioniert. Setzen Sie sie nur, um eine Version festzulegen (siehe [Fehlerbehebung](#fehlerbehebung)). |
 | `ONEUPTIME_LOG_OPERATOR_1` bis `ONEUPTIME_LOG_OPERATOR_5` | Nein | Eigene Collector-Operators, je einer als JSON, für ein Log-Format, das der Agent nicht liest. Siehe [Ein eigenes Log-Format lesen](#ein-eigenes-log-format-lesen). |
@@ -222,7 +224,7 @@ Der Collector startet nicht mit einem Operator, den er nicht erstellen kann; pr�
 ```bash
 docker run --rm \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   -e ONEUPTIME_LOG_OPERATOR_1 \
   oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
@@ -238,7 +240,7 @@ Ist der Agent älter als Ihr OneUptime, erscheint ein Warnzeichen neben **Agent-
 @tab Docker CLI
 ```bash
 docker pull oneuptime/docker-agent:release
-docker pull oneuptime/resource-ai-agent:release
+docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 docker stop oneuptime-docker-agent oneuptime-docker-ai-agent
 docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 ```
@@ -246,6 +248,7 @@ docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 Führen Sie dann beide `docker run`-Befehle aus [Agent starten](#agent-starten) erneut aus.
 @tab Docker Compose
 ```bash
+sed -i.bak 's|oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*|oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}|g' docker-compose.yml && rm -f docker-compose.yml.bak
 docker compose pull
 docker compose up -d
 ```
@@ -271,12 +274,12 @@ Der Host bleibt mit den gesendeten Daten in OneUptime. Wenn Sie ihn nicht mehr b
 
 ## KI-Agent
 
-Die Befehle und die Compose-Datei oben, das [`install.sh`](https://oneuptime.com/install/docker-agent) des Docker-Agents und seine [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) führen alle den **Docker-KI-Agent** aus: einen zweiten Container, `oneuptime-docker-ai-agent` (Image `oneuptime/resource-ai-agent:release`), der die lesenden `docker`-Befehle ausführt, die OneUptime AI anfordert, während sie einen Vorfall oder eine Warnung auf diesem Host untersucht — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — und, nur wenn Sie es erlauben, Korrekturen anwendet, etwa einen benannten Container neu zu starten. Er liest dieselben Werte `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` und `DOCKER_HOST_NAME` wie der Collector, bedient also genau diesen Host und erscheint in OneUptime auf der Seite **KI-Agent** des Hosts.
+Die Befehle und die Compose-Datei oben, das [`install.sh`](https://oneuptime.com/install/docker-agent) des Docker-Agents und seine [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) führen alle den **Docker-KI-Agent** aus: einen zweiten Container, `oneuptime-docker-ai-agent` (Image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`), der die lesenden `docker`-Befehle ausführt, die OneUptime AI anfordert, während sie einen Vorfall oder eine Warnung auf diesem Host untersucht — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — und, nur wenn Sie es erlauben, Korrekturen anwendet, etwa einen benannten Container neu zu starten. Er liest dieselben Werte `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` und `DOCKER_HOST_NAME` wie der Collector, bedient also genau diesen Host und erscheint in OneUptime auf der Seite **KI-Agent** des Hosts.
 
 - **KI-Untersuchungen sind standardmäßig aktiviert.** Sobald der Agent verbunden ist, untersucht OneUptime AI Vorfälle und Warnungen auf diesem Host mit ihm, und die **Übersicht** des Hosts zeigt den Status des Agents an. Zum Beenden setzen Sie `ONEUPTIME_AI_INVESTIGATION=false` dort, wo der Agent läuft (**Ändern** unter **Was die KI tun darf** auf der Seite des KI-Agents zeigt, wie), oder lassen den Agent weg.
 - Er ist schreibgeschützt, sofern Sie ihn nicht mit `ONEUPTIME_AI_ALLOW_WRITES=true` starten; `ONEUPTIME_AI_WRITE_TARGETS` (zum Beispiel `web-*,api-*`) begrenzt, welche Container eine Korrektur antasten darf. Starten Sie ihn außerdem mit `ONEUPTIME_AI_FIXES`, um festzulegen, wie Korrekturen ablaufen — `ask-for-approval` (ein Mensch genehmigt jede), `automatic` oder `bypass-approval` —, und die Seite des KI-Agents zeigt es schreibgeschützt an ([Was die KI tun darf, vom Agent festgelegt](/docs/ai/infrastructure-ai-agents#was-die-ki-tun-darf-vom-agenten-festgelegt)).
 - Er läuft als root mit eingehängtem Docker-Socket, weil der Socket root gehört — und wer den Socket nutzen kann, ist root auf diesem Host, ob mit `:ro` oder nicht. Die Grenze ist die Befehlsrichtlinie des Agents: Er führt nie `exec`, `run`, `rm` oder `prune` aus und ändert nie sich selbst, den Collector oder etwas in `ONEUPTIME_AI_PROTECTED_TARGETS` (Globs für Containernamen). Umgebungswerte in der Ausgabe von `docker inspect` werden maskiert, bevor etwas den Host verlässt.
-- `install.sh --no-ai-agent` lässt ihn weg; `docker rm -f oneuptime-docker-ai-agent` entfernt ihn. Aktualisieren Sie ihn wie den Collector: `docker pull oneuptime/resource-ai-agent:release`, ihn entfernen und erneut starten.
+- `install.sh --no-ai-agent` lässt ihn weg; `docker rm -f oneuptime-docker-ai-agent` entfernt ihn. Aktualisieren Sie ihn wie den Collector: `docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`, ihn entfernen und erneut starten.
 
 Was er ausführen darf, wie Korrekturen funktionieren und wie Sie Fehler beheben: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#docker-und-podman-hosts).
 
@@ -309,7 +312,7 @@ Der Agent muss als root laufen, um `/var/run/docker.sock` zu lesen. Prüfen Sie,
 :::details Der Host wird als getrennt angezeigt
 1. Prüfen Sie, ob der Agent läuft: `docker ps --filter name=oneuptime-docker-agent`
 2. Suchen Sie in seinen Logs nach Fehlern: `docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. Prüfen Sie `ONEUPTIME_URL` und `ONEUPTIME_SERVICE_TOKEN`: Der Schlüssel muss ein gültiger Ingestion-Schlüssel sein, der nicht deaktiviert wurde.
+3. Prüfen Sie `ONEUPTIME_URL` und `ONEUPTIME_INGESTION_KEY`: Der Schlüssel muss ein gültiger Ingestion-Schlüssel sein, der nicht deaktiviert wurde.
 4. Prüfen Sie, ob der Host Ihre OneUptime-URL über das Netzwerk erreicht.
 :::
 

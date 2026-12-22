@@ -11,7 +11,7 @@
  */
 
 import yaml from "js-yaml";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import {
   SEND_THROUGH_COLLECTOR_DOCS_PATH,
   SPAN_METRICS_CALLS_METRIC,

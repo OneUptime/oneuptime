@@ -773,7 +773,12 @@ const galeraClusterSizeDroppedTemplate: OpenStackAlertTemplate = {
       ],
       firing: [above("nodes_missing", 0), atLeast("every_node_ready", 1)],
       firingCondition: FilterCondition.All,
-      recovery: [exactly("nodes_missing", 0)],
+      /*
+       * <= 0 rather than == 0: if a target is removed from OPENSTACK_MARIADB_TARGETS
+       * or a node joins before targets are updated, nodes_read - cluster_size is
+       * negative and == 0 would stay wedged open.
+       */
+      recovery: [atMost("nodes_missing", 0)],
       recoveryCondition: FilterCondition.All,
       words: {
         incidentTitle: "[OpenStack] Galera Cluster Size Dropped",

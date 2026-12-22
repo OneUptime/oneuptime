@@ -1,7 +1,6 @@
 import EnableRealtimeEventsOn from "../../../Types/Realtime/EnableRealtimeEventsOn";
 import Route from "../../../Types/API/Route";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
-import ColumnLength from "../../../Types/Database/ColumnLength";
 import RecordActorType, {
   RECORD_ACTOR_COLUMNS,
 } from "../../../Types/Database/RecordActor";
@@ -22,7 +21,6 @@ import { OwnedThroughMetadata } from "../../../Types/Database/AccessControl/Owne
 import { UniqueColumnsTogetherMetadata } from "../../../Types/Database/UniqueColumnsTogether";
 import { ListOrderSettings } from "../../../Types/Database/ListOrderColumn";
 import Columns from "../../../Types/Database/Columns";
-import ColumnType from "../../../Types/Database/ColumnType";
 import TableColumn, {
   TableColumnMetadata,
   TableColumnNames,
@@ -62,17 +60,6 @@ import Permission, {
 import Phone from "../../../Types/Phone";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import Text from "../../../Types/Text";
-import {
-  BaseEntity,
-  Column,
-  CreateDateColumn,
-  DeleteDateColumn,
-  JoinColumn,
-  ManyToOne,
-  PrimaryGeneratedColumn,
-  UpdateDateColumn,
-  VersionColumn,
-} from "typeorm";
 
 export type DbTypes =
   | string
@@ -127,8 +114,17 @@ const mergedColumnAccessControlCache: WeakMap<
   CachedMergedColumnAccessControl
 > = new WeakMap();
 
-const DEFAULT_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = [
-  "_id",
+const DEFAULT_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = ["_id"];
+
+/*
+ * Timestamp columns mirror the table's access control except the SSO marker
+ * (#11705): a session awaiting its project's SSO sign-in reads only what sends
+ * it to sign in (the project's id, name, slug and sign-in rules), not when the
+ * project was created or last changed. Where the table named the SSO marker
+ * for API keys too, Project API Key stands in its place so every member and
+ * API key keeps the exact same read access.
+ */
+const TIMESTAMP_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = [
   "createdAt",
   "deletedAt",
   "updatedAt",
@@ -149,6 +145,32 @@ function buildMergedColumnAccessControl(
 
   for (const key of DEFAULT_ACCESS_CONTROL_COLUMNS) {
     dictionary[key] = defaultAcl;
+  }
+
+  const timestampReadPermissions: Array<Permission> =
+    Array.isArray(model.readRecordPermissions) &&
+    model.readRecordPermissions.includes(Permission.UnAuthorizedSsoUser)
+      ? Array.from(
+          new Set<Permission>(
+            model.readRecordPermissions.map(
+              (permission: Permission): Permission => {
+                return permission === Permission.UnAuthorizedSsoUser
+                  ? Permission.ProjectApiKey
+                  : permission;
+              },
+            ),
+          ),
+        )
+      : model.readRecordPermissions;
+
+  const timestampAcl: ColumnAccessControl = {
+    read: timestampReadPermissions,
+    create: model.createRecordPermissions,
+    update: model.updateRecordPermissions,
+  };
+
+  for (const key of TIMESTAMP_ACCESS_CONTROL_COLUMNS) {
+    dictionary[key] = timestampAcl;
   }
 
   /*
@@ -232,7 +254,7 @@ const getRecordActorReaders: (data: {
   );
 };
 
-export default class DatabaseBaseModel extends BaseEntity {
+export default class DatabaseBaseModel {
   @TableColumn({
     title: "ID",
     type: TableColumnType.ObjectID,
@@ -240,7 +262,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     computed: true,
     canReadOnRelationQuery: true,
   })
-  @PrimaryGeneratedColumn("uuid")
   public _id?: string = undefined;
 
   @TableColumn({
@@ -249,19 +270,19 @@ export default class DatabaseBaseModel extends BaseEntity {
     computed: true,
     description: "Date and Time when the object was created.",
   })
-  @CreateDateColumn({
-    type: ColumnType.Date,
-  })
   public createdAt?: Date = undefined;
 
+  /*
+   * Every write moves it, OneUptime's own included - a monitor's check, a
+   * host's report - so it is volatile: the Terraform provider leaves it out
+   * of its resources, which read lastModifiedAt below instead (#12470).
+   */
   @TableColumn({
     title: "Updated At",
     type: TableColumnType.Date,
     computed: true,
+    volatile: true,
     description: "Date and Time when the object was updated.",
-  })
-  @UpdateDateColumn({
-    type: ColumnType.Date,
   })
   public updatedAt?: Date = undefined;
 
@@ -270,9 +291,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     type: TableColumnType.Date,
     computed: true,
     description: "Date and Time when the object was deleted.",
-  })
-  @DeleteDateColumn({
-    type: ColumnType.Date,
   })
   public deletedAt?: Date = undefined;
 
@@ -283,7 +301,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     description: "Object version",
     hideColumnInDocumentation: true,
   })
-  @VersionColumn()
   public version?: number = undefined;
 
   /*
@@ -318,11 +335,6 @@ export default class DatabaseBaseModel extends BaseEntity {
       "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
     example: "ApiKey",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public createdByActorType?: RecordActorType = undefined;
 
   @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
@@ -334,11 +346,6 @@ export default class DatabaseBaseModel extends BaseEntity {
       "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
     example: "a7c3e1d2-4b5f-4a6e-9c8d-1f2e3d4c5b6a",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByActorId?: ObjectID = undefined;
 
   @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
@@ -348,10 +355,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     computed: true,
     description:
       "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastModifiedAt?: Date = undefined;
 
@@ -365,11 +368,6 @@ export default class DatabaseBaseModel extends BaseEntity {
       "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
     example: "User",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public lastModifiedByActorType?: RecordActorType = undefined;
 
   @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
@@ -380,11 +378,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     description:
       "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
     example: "b8d4f2e3-5c6a-4b7f-8d9e-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public lastModifiedByActorId?: ObjectID = undefined;
 
@@ -406,12 +399,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     description:
       "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
   })
-  @ManyToOne(getUserModelType, {
-    eager: false,
-    nullable: true,
-    createForeignKeyConstraints: false,
-  })
-  @JoinColumn({ name: "lastModifiedByUserId" })
   public lastModifiedByUser?: User = undefined;
 
   @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
@@ -422,11 +409,6 @@ export default class DatabaseBaseModel extends BaseEntity {
     description:
       "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
     example: "c9e5a3f4-6d7b-4c8a-9e0f-3b4c5d6e7f8a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public lastModifiedByUserId?: ObjectID = undefined;
 
@@ -565,8 +547,13 @@ export default class DatabaseBaseModel extends BaseEntity {
   // Read without a read of that record too (CanAccessIfCanReadOn's options).
   public isParentReadOptional!: boolean;
 
+  /*
+   * Set by the @TimeOrderedIds() decorator: a new row of this table takes a
+   * time-ordered id, not a random one (Types/Database/TimeOrderedIds).
+   */
+  public hasTimeOrderedIds!: boolean | null;
+
   public constructor(id?: ObjectID) {
-    super();
     if (id) {
       this.id = id;
     }
@@ -634,7 +621,15 @@ export default class DatabaseBaseModel extends BaseEntity {
   public getColumnAccessControlFor(
     columnName: string,
   ): ColumnAccessControl | null {
-    return getMergedColumnAccessControlReadonly(this)[columnName] || null;
+    const dictionary: Readonly<Dictionary<ColumnAccessControl>> =
+      this.getColumnAccessControlForAllColumns ===
+      DatabaseBaseModel.prototype.getColumnAccessControlForAllColumns
+        ? getMergedColumnAccessControlReadonly(this)
+        : this.getColumnAccessControlForAllColumns();
+
+    return Object.prototype.hasOwnProperty.call(dictionary, columnName)
+      ? dictionary[columnName] || null
+      : null;
   }
 
   public getColumnAccessControlForAllColumns(): Dictionary<ColumnAccessControl> {
@@ -747,6 +742,32 @@ export default class DatabaseBaseModel extends BaseEntity {
   public set id(value: ObjectID | null) {
     if (value) {
       this._id = value.toString();
+    }
+  }
+
+  /*
+   * The id a new row of this table takes when it is given none: a
+   * time-ordered one where the table has them (@TimeOrderedIds), else a
+   * random one, like the column's own default.
+   */
+  public generateIdForNewRow(): ObjectID {
+    return this.hasTimeOrderedIds
+      ? ObjectID.generateTimeOrdered()
+      : ObjectID.generate();
+  }
+
+  /*
+   * A new row of a table with time-ordered ids (@TimeOrderedIds) takes its
+   * id here as TypeORM inserts it, through save() or an INSERT of model
+   * instances, unless it was given one. This runs during the insert, not
+   * before save(): save() first reads any row whose id it is handed, to tell
+   * an update from an insert, so an id set before it would cost every
+   * create a SELECT. A row of any other table still takes the column's
+   * default (uuid_generate_v4()).
+   */
+  public stampTimeOrderedIdOnInsert(): void {
+    if (this.hasTimeOrderedIds && !this._id) {
+      this._id = ObjectID.generateTimeOrdered().toString();
     }
   }
 
@@ -955,11 +976,32 @@ export default class DatabaseBaseModel extends BaseEntity {
     return Text.pascalCaseToDashes(this.tableName as string);
   }
 
+  /*
+   * JSON.stringify calls a value's toJSON with the value's key, so a value
+   * that holds a model class (a table's modelType, a form's props) calls this
+   * with a key and no model type. The class turns into its name rather than
+   * throwing: Jest's workers send a failed assertion's values to the parent
+   * as JSON, and a throw here reported "Test suite failed to run" in place of
+   * the assertion's diff (#13483). A call with a model and its type is
+   * unchanged.
+   */
+  public static toJSON(key: string): string;
   public static toJSON(
     model: DatabaseBaseModel,
     modelType: DatabaseBaseModelType,
-  ): JSONObject {
-    const json: JSONObject = this.toJSONObject(model, modelType);
+  ): JSONObject;
+  public static toJSON(
+    model: DatabaseBaseModel | string,
+    modelType?: DatabaseBaseModelType,
+  ): JSONObject | string {
+    if (typeof model === "string" && modelType === undefined) {
+      return this.name;
+    }
+
+    const json: JSONObject = this.toJSONObject(
+      model as DatabaseBaseModel,
+      modelType as DatabaseBaseModelType,
+    );
     return JSONFunctions.serialize(json);
   }
 

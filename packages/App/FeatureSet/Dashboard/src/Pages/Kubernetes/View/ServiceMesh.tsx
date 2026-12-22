@@ -36,6 +36,10 @@ import { KubernetesMetricsSource } from "../Utils/KubernetesMetricsSetup";
 import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  ClusterMetricRead,
+  getClusterMetricRead,
+} from "../Utils/KubernetesClusterMetricRead";
 
 /*
  * ──────────────────────────────────────────────────────────────────────────────
@@ -51,6 +55,8 @@ interface MetricQuerySpec {
   legendUnit: string;
   metricName: string;
   aggregation: AggregationType;
+  // Datapoint filters of the chart's own, beside the cluster's.
+  attributes?: Record<string, unknown> | undefined;
   yAxisFormatter?: (value: number) => string;
 }
 
@@ -58,6 +64,12 @@ function buildQuery(
   spec: MetricQuerySpec,
   clusterIdentifier: string,
 ): MetricQueryConfigData {
+  const read: ClusterMetricRead = getClusterMetricRead({
+    metricName: spec.metricName,
+    aggregation: spec.aggregation,
+    legend: spec.legend,
+  });
+
   return {
     metricAliasData: {
       metricVariable: spec.variable,
@@ -68,17 +80,18 @@ function buildQuery(
     },
     metricQueryData: {
       filterData: {
-        metricName: spec.metricName,
+        metricName: read.metricName,
         attributes: {
           "resource.k8s.cluster.name": clusterIdentifier,
+          ...(spec.attributes || {}),
         },
-        aggegationType: spec.aggregation,
+        aggegationType: read.aggregation,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      // What the chart draws, by the kind of metric it reads (#12713).
+      ...read.grouping,
     },
+    ...read.drawing,
     yAxisValueFormatter: spec.yAxisFormatter,
   };
 }

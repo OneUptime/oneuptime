@@ -1,0 +1,265 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ou-config",
+    "crates/ou-runtime",
+    "crates/ou-wire",
+    "crates/ou-schema-ir",
+    "crates/ou-crypto",
+    "crates/ou-dsym",
+    "crates/ou-i18n",
+    "crates/ou-ical",
+    "crates/ou-tz",
+    "crates/ou-network-events",
+    "crates/ou-http-kit",
+    "crates/ou-auth",
+    "crates/ou-billing",
+    "crates/ou-blob",
+    "crates/ou-cache",
+    "crates/ou-delivery-ledger",
+    "crates/ou-db-pg",
+    "crates/ou-db-ch",
+    "crates/ou-analytics-api",
+    "crates/ou-base-api",
+    "crates/ou-jobs",
+    "crates/ou-home",
+    "crates/ou-agent",
+    "crates/ou-cli",
+    "crates/ou-probe",
+    "crates/ou-security",
+    "crates/ou-security-connectors",
+    "crates/ou-security-rules",
+    "crates/ou-realtime",
+    "crates/ou-kubernetes",
+    "crates/ou-databases",
+    "crates/ou-message-queues",
+    "crates/ou-openstack",
+    "crates/ou-telemetry",
+    "crates/ou-telemetry-jobs",
+    "crates/ou-ingest",
+    "crates/ou-workers",
+    "crates/ou-monitor",
+    "crates/ou-sandbox",
+    "crates/ou-js-step-sandbox",
+    "crates/ou-workflow",
+    "crates/ou-kubectl-policy",
+    "crates/ou-resource-policy",
+    "crates/ou-command-redaction",
+    "crates/ou-database-agent",
+    "crates/ou-runbook",
+    "crates/ou-ai",
+    "crates/ou-ai-eval",
+    "crates/ou-mcp",
+    "crates/ou-model-hooks",
+    "crates/ou-markdown",
+    "crates/ou-monitor-text",
+    "crates/ou-log-redaction",
+    "crates/ou-data-classifier",
+    "crates/ou-notifications",
+    "crates/ou-sip-gateway",
+    "crates/ou-ops",
+    "crates/ou-domain-core",
+    "crates/ou-domain-incidents",
+    "crates/ou-domain-platform",
+    "crates/ou-domain-security",
+    "crates/ou-code-host",
+    "crates/ou-frontend-host",
+    "crates/ou-codegen",
+    "crates/ou-testkit",
+    "crates/ou-setup",
+    "crates/ou-admin",
+    "crates/ou-ingress",
+    "crates/ou-app",
+    "bins/oneuptime",
+    "bins/oneuptime-home",
+    "bins/oneuptime-runner",
+    "bins/oneuptime-agent",
+    "bins/oneuptime-cli",
+    "bins/oneuptime-ingress",
+    "bins/oneuptime-sip-voice-gateway",
+]
+
+[workspace.package]
+version = "18.8.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+# How the probe's image is built (`rust/Dockerfile.probe`): see ou-probe's Cargo.toml.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ou_mssql_integrated_auth)"] }
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+aes = "0.8"
+async-trait = "0.1"
+aws-lc-rs = "1"
+axum = { version = "0.8", features = ["macros", "ws"] }
+base64 = "0.22"
+brotli = { version = "9", default-features = false, features = ["std"] }
+bytes = "1"
+cbc = { version = "0.1", features = ["alloc"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+crc32fast = "1"
+data-encoding = "2"
+fancy-regex = "0.21"
+flate2 = "1"
+fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
+futures = "0.3"
+hex = "0.4"
+hickory-resolver = "0.26"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+# Unicode's general categories and scripts, as JavaScript's `\p{L}` and `\p{Script=Han}` read them
+# (the docs reader of ou-frontend-host; already built for url's IDNA).
+icu_properties = "2"
+hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
+# The IANA time zone database the server works out times in (ou-tz): jiff reads the copy
+# jiff-tzdb bundles, never the host's zoneinfo. jiff-tzdb is released with every IANA
+# release, so `cargo update -p jiff-tzdb` brings it up to date (#14528).
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-fat", "perf-inline"] }
+jiff-tzdb = "1.0"
+ruzstd = "0.8"
+md-5 = "0.10"
+minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
+moka = { version = "0.12", features = ["future"] }
+mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
+object_store = { version = "0.11", features = ["aws", "gcp", "azure"] }
+oracledb = { version = "26.0.0-beta.7", features = ["chrono"] }
+parking_lot = "0.12"
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+quick-xml = "0.37"
+rand = "0.8"
+# Certificates made at test time (the TLS fixtures of ou-db-ch and ou-cache), never committed keys.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
+regex-automata = "0.4"
+# The JavaScript sandbox reads an expression's syntax tree to fold case as JavaScript does (ou-sandbox).
+regex-syntax = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
+# Pure-Rust SSH2 client (and in-process test server) for agentless Linux/POSIX host collection (ou-probe).
+russh = "0.66"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = "1"
+# The ingress's sidecar: whether it runs as root (to give a private key to nginx's
+# workers) and whether nginx's master process runs (oneuptime-ingress).
+rustix = { version = "1", features = ["process"] }
+# A global Runner's JavaScript step's no-network filter (ou-js-step-sandbox): a
+# seccomp program set without `unsafe` of our own, and the constants it is
+# written with.
+seccompiler = { version = "0.5", default-features = false }
+libc = "0.2"
+# The system's certificate store, as OpenSSL finds it (`SSL_CERT_FILE`, `SSL_CERT_DIR`).
+rustls-native-certs = "0.8"
+scrypt = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha1 = "0.10"
+sha2 = "0.10"
+# An IPv6-only socket beside the IPv4 one: what the probe's receivers listen on (ou-probe).
+socket2 = "0.6"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
+stringprep = "0.1"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+# The SQL Server driver of the probe's SQL Query and Database monitors (TDS over tokio, rustls for TLS).
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono"] }
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = "0.29"
+tokio-util = { version = "0.7", features = ["compat"] }
+tower = { version = "0.5", features = ["util"] }
+log = { version = "0.4", features = ["std"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+unicode-normalization = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+# Your own certificate for HOST, read as the ingress serves it (oneuptime-ingress).
+x509-parser = "0.18"
+webpki-roots = "0.26"
+# The host agent as a Windows service: it answers the service manager, and configure registers it (oneuptime-agent, #14469).
+windows-service = "0.8"
+# What a host collector config is, read as YAML before OneUptime sends it to hosts (ou-ingest host_collector::policy).
+yaml-rust2 = { version = "0.13", default-features = false }
+yrs = "0.28"
+
+ou-admin = { version = "18.8.0", path = "crates/ou-admin" }
+ou-agent = { version = "18.8.0", path = "crates/ou-agent" }
+ou-auth = { version = "18.8.0", path = "crates/ou-auth" }
+ou-base-api = { version = "18.8.0", path = "crates/ou-base-api" }
+ou-billing = { version = "18.8.0", path = "crates/ou-billing" }
+ou-blob = { version = "18.8.0", path = "crates/ou-blob" }
+ou-cache = { version = "18.8.0", path = "crates/ou-cache" }
+ou-cli = { version = "18.8.0", path = "crates/ou-cli" }
+ou-code-host = { version = "18.8.0", path = "crates/ou-code-host" }
+ou-codegen = { version = "18.8.0", path = "crates/ou-codegen" }
+ou-config = { version = "18.8.0", path = "crates/ou-config" }
+ou-crypto = { version = "18.8.0", path = "crates/ou-crypto" }
+ou-data-classifier = { version = "18.8.0", path = "crates/ou-data-classifier" }
+ou-db-ch = { version = "18.8.0", path = "crates/ou-db-ch" }
+ou-delivery-ledger = { version = "18.8.0", path = "crates/ou-delivery-ledger" }
+ou-database-agent = { version = "18.8.0", path = "crates/ou-database-agent" }
+ou-databases = { version = "18.8.0", path = "crates/ou-databases" }
+ou-message-queues = { version = "18.8.0", path = "crates/ou-message-queues" }
+ou-openstack = { version = "18.8.0", path = "crates/ou-openstack" }
+ou-db-pg = { version = "18.8.0", path = "crates/ou-db-pg" }
+ou-dsym = { version = "18.8.0", path = "crates/ou-dsym" }
+ou-home = { version = "18.8.0", path = "crates/ou-home" }
+ou-http-kit = { version = "18.8.0", path = "crates/ou-http-kit" }
+ou-i18n = { version = "18.8.0", path = "crates/ou-i18n" }
+ou-ical = { version = "18.8.0", path = "crates/ou-ical" }
+ou-ingress = { version = "18.8.0", path = "crates/ou-ingress" }
+ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
+ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
+ou-resource-policy = { version = "18.8.0", path = "crates/ou-resource-policy" }
+ou-command-redaction = { version = "18.8.0", path = "crates/ou-command-redaction" }
+ou-kubernetes = { version = "18.8.0", path = "crates/ou-kubernetes" }
+ou-markdown = { version = "18.8.0", path = "crates/ou-markdown" }
+ou-monitor-text = { version = "18.8.0", path = "crates/ou-monitor-text" }
+ou-mcp = { version = "18.8.0", path = "crates/ou-mcp" }
+ou-monitor = { version = "18.8.0", path = "crates/ou-monitor" }
+ou-ops = { version = "18.8.0", path = "crates/ou-ops" }
+ou-probe = { version = "18.8.0", path = "crates/ou-probe" }
+ou-realtime = { version = "18.8.0", path = "crates/ou-realtime" }
+ou-runbook = { version = "18.8.0", path = "crates/ou-runbook" }
+ou-runtime = { version = "18.8.0", path = "crates/ou-runtime" }
+ou-sandbox = { version = "18.8.0", path = "crates/ou-sandbox" }
+ou-js-step-sandbox = { version = "18.8.0", path = "crates/ou-js-step-sandbox" }
+ou-schema-ir = { version = "18.8.0", path = "crates/ou-schema-ir" }
+ou-security = { version = "18.8.0", path = "crates/ou-security" }
+ou-security-connectors = { version = "18.8.0", path = "crates/ou-security-connectors" }
+ou-security-rules = { version = "18.8.0", path = "crates/ou-security-rules" }
+ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
+ou-sip-gateway = { version = "18.8.0", path = "crates/ou-sip-gateway" }
+ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
+ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }
+ou-tz = { version = "18.8.0", path = "crates/ou-tz" }
+ou-network-events = { version = "18.8.0", path = "crates/ou-network-events" }
+ou-wire = { version = "18.8.0", path = "crates/ou-wire" }
+
+[profile.dev]
+# Keep file and line tables for panics and backtraces without full DWARF
+# variable info on every test binary: across 400+ integration test binaries,
+# full debuginfo pushed target/ past 100 GB and filled CI runners.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+opt-level = "s"

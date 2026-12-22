@@ -287,6 +287,20 @@ describe.each(DEFINITION_CASES)(
         return;
       }
 
+      // NeuVector pushes alerts via webhook; controller credentials are optional and only for quarantine (#11811).
+      if (definition.provider === SecurityEventConnectorProvider.NeuVector) {
+        expect(
+          definition.secretFields.map((field: ConnectorField): string => {
+            return `${field.key}:${field.type}:${field.required}`;
+          }),
+        ).toEqual([
+          "apiKey:password:false",
+          "password:password:false",
+          "caCertificate:pem:false",
+        ]);
+        return;
+      }
+
       expect(
         definition.secretFields.some((field: ConnectorField): boolean => {
           return field.required;

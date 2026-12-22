@@ -61,10 +61,30 @@ jest.mock("../../../UI/Utils/Permission", () => {
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import CloudResource from "../../../Models/DatabaseModels/CloudResource";
 import Route from "../../../Types/API/Route";
+import IsNull from "../../../Types/BaseDatabase/IsNull";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
+import NotEqualOrNull from "../../../Types/BaseDatabase/NotEqualOrNull";
+import NotNull from "../../../Types/BaseDatabase/NotNull";
+import {
+  CountByGroupResult,
+  CountByGroupRow,
+  CountByGroupValue,
+} from "../../../Types/Database/CountByGroup";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import { CloudResourceKind } from "../../../Types/Cloud/CloudResourceKind";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import API from "../../../UI/Utils/API/API";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import {
+  appPlatformsSummaryToJSON,
+  summarizeAppPlatformsEnvironments,
+} from "../../../Types/Cloud/AppPlatformsSummary";
+import {
+  CloudEnvironmentStatus,
+  getCloudEnvironmentStatus,
+} from "../../../Types/Cloud/CloudEnvironmentStatus";
+import { JSONObject } from "../../../Types/JSON";
+import JSONFunctions from "../../../Types/JSONFunctions";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import AppPlatformsOverview, {
   ENVIRONMENT_ROW_CLASS_NAME,
@@ -105,7 +125,11 @@ function idOf(number: number): string {
 let rows: Array<Row> = [];
 // What the page asked for, so a test can read the query.
 let listQueries: Array<Record<string, unknown>> = [];
+// The columns each grouped count the page asked for was grouped by.
+let groupedCounts: Array<Array<string>> = [];
 let failLists: boolean = false;
+// The paths the page posted to past ModelAPI: the strip's summary (#12437).
+let posted: Array<string> = [];
 
 function environment(data: {
   id: number;
@@ -136,13 +160,53 @@ function matches(row: Row, query: Record<string, unknown>): boolean {
     if (field === "projectId") {
       continue;
     }
+    const value: unknown = row[field] ?? null;
     if (typeof wanted === "string" || typeof wanted === "boolean") {
-      if (row[field] !== wanted) {
+      if (value !== wanted) {
         return false;
       }
     }
+    // The Platforms card's reads past one page, a status at a time (#12686).
+    if (wanted instanceof IsNull && value !== null) {
+      return false;
+    }
+    if (wanted instanceof NotNull && value === null) {
+      return false;
+    }
+    if (
+      wanted instanceof NotEqualOrNull &&
+      value !== null &&
+      value === wanted.value
+    ) {
+      return false;
+    }
   }
   return true;
+}
+
+// Rows in the order asked: by name, or by when last seen (none last), then name.
+function inOrder(found: Array<Row>, sort: Record<string, unknown>): Array<Row> {
+  return [...found].sort((a: Row, b: Row): number => {
+    for (const column of Object.keys(sort)) {
+      if (column === "lastSeenAt") {
+        const left: number =
+          (a["lastSeenAt"] as Date | null)?.getTime() ?? Infinity;
+        const right: number =
+          (b["lastSeenAt"] as Date | null)?.getTime() ?? Infinity;
+        if (left !== right) {
+          return left < right ? -1 : 1;
+        }
+        continue;
+      }
+      const byText: number = String(a[column] ?? "").localeCompare(
+        String(b[column] ?? ""),
+      );
+      if (byText !== 0) {
+        return byText;
+      }
+    }
+    return 0;
+  });
 }
 
 function cloudRows(query: Record<string, unknown>): Array<Row> {
@@ -151,10 +215,65 @@ function cloudRows(query: Record<string, unknown>): Array<Row> {
   });
 }
 
+/*
+ * The strip's numbers as the server counts them from the rows
+ * (AppPlatformsSummaryReader, #12437): the unarchived environments, by
+ * whether they report and by cloud. The project runs no app.
+ */
+function summaryOfRows(): JSONObject {
+  const environments: Array<Row> = cloudRows({
+    isArchived: false,
+    cloudResourceKind: CloudResourceKind.Environment,
+  });
+  const ofStatus: (status: CloudEnvironmentStatus) => number = (
+    status: CloudEnvironmentStatus,
+  ): number => {
+    return environments.filter((row: Row): boolean => {
+      return (
+        getCloudEnvironmentStatus({
+          otelCollectorStatus: row["otelCollectorStatus"] as string | null,
+          lastSeenAt: row["lastSeenAt"] as Date | null,
+        }) === status
+      );
+    }).length;
+  };
+  const byProvider: Record<string, number> = {};
+
+  for (const provider of Object.values(CloudProvider)) {
+    byProvider[provider] = environments.filter((row: Row): boolean => {
+      return row["cloudProvider"] === provider;
+    }).length;
+  }
+
+  return appPlatformsSummaryToJSON({
+    liveWindowMinutes: 15,
+    deploysWindowHours: 24,
+    ...summarizeAppPlatformsEnvironments({
+      total: environments.length,
+      connected: ofStatus(CloudEnvironmentStatus.Connected),
+      waiting: ofStatus(CloudEnvironmentStatus.Waiting),
+      byProvider,
+    }),
+    liveInstances: 0,
+    apps: 0,
+    runningApps: 0,
+    deploys: 0,
+  });
+}
+
+// A path as the page sent it: no scheme, host or parameters.
+function pathOf(url: unknown): string {
+  return String(url)
+    .replace(/^[a-z]+:\/\/[^/]+/, "")
+    .replace(/\?.*$/, "");
+}
+
 beforeEach(() => {
   rows = [];
   listQueries = [];
+  groupedCounts = [];
   failLists = false;
+  posted = [];
   PermissionGate.clearPermissionPropsCache();
   window.localStorage.clear();
   goTo(APP_PLATFORMS);
@@ -163,9 +282,22 @@ beforeEach(() => {
     modelType: { new (): BaseModel };
     query?: Record<string, unknown>;
     select?: Record<string, unknown>;
+    sort?: Record<string, unknown>;
     limit?: number;
   }): Promise<ListResult<BaseModel>> => {
-    if (new options.modelType().tableName !== "CloudResource") {
+    const isEnvironments: boolean =
+      new options.modelType().tableName === "CloudResource";
+
+    if (isEnvironments) {
+      listQueries.push(options.query || {});
+    }
+
+    // The Platforms card's read fails, and Recent deploys' too.
+    if (failLists) {
+      return Promise.reject(new Error("The list could not be read."));
+    }
+
+    if (!isEnvironments) {
       return Promise.resolve({
         data: [],
         count: 0,
@@ -174,31 +306,50 @@ beforeEach(() => {
       } as ListResult<BaseModel>);
     }
 
-    /*
-     * The strip reads the environments' ids alone, to count their apps
-     * (CloudFleetSummary); the page's own read is the one with their names.
-     */
-    const isStripIdRead: boolean =
-      Object.keys(options.select || {}).join(",") === "_id";
-
-    if (!isStripIdRead) {
-      listQueries.push(options.query || {});
-    }
-
-    if (failLists) {
-      return Promise.reject(new Error("The environments could not be read."));
-    }
-
-    const found: Array<Row> = cloudRows(options.query || {});
+    const found: Array<Row> = inOrder(
+      cloudRows(options.query || {}),
+      options.sort || {},
+    );
 
     return Promise.resolve({
-      data: found.map((row: Row): BaseModel => {
-        return Object.assign(new CloudResource(), row);
-      }),
+      data: found
+        .slice(0, options.limit || found.length)
+        .map((row: Row): BaseModel => {
+          return Object.assign(new CloudResource(), row);
+        }),
       count: found.length,
       skip: 0,
       limit: options.limit || 10,
     } as ListResult<BaseModel>);
+  }) as never);
+
+  // The Platforms card's counts, once its environments are more than one read holds.
+  jest.spyOn(ModelAPI, "countByGroup").mockImplementation(((options: {
+    modelType: { new (): BaseModel };
+    query: Record<string, unknown>;
+    groupBy: Array<string>;
+  }): Promise<CountByGroupResult> => {
+    groupedCounts.push(options.groupBy);
+    const groups: Map<string, CountByGroupRow> = new Map<
+      string,
+      CountByGroupRow
+    >();
+
+    for (const row of cloudRows(options.query)) {
+      const values: Record<string, CountByGroupValue> = {};
+      for (const column of options.groupBy) {
+        values[column] = (row[column] ?? null) as CountByGroupValue;
+      }
+      const key: string = JSON.stringify(values);
+      const group: CountByGroupRow = groups.get(key) || { values, count: 0 };
+      group.count = group.count + 1;
+      groups.set(key, group);
+    }
+
+    return Promise.resolve({
+      groups: Array.from(groups.values()),
+      hasMore: false,
+    });
   }) as never);
 
   jest.spyOn(ModelAPI, "count").mockImplementation(((options: {
@@ -209,6 +360,21 @@ beforeEach(() => {
       return Promise.resolve(0);
     }
     return Promise.resolve(cloudRows(options.query || {}).length);
+  }) as never);
+
+  // Past ModelAPI, only the strip's summary is asked.
+  jest.spyOn(API, "fetch").mockImplementation((async (options: {
+    url: unknown;
+  }): Promise<HTTPResponse<JSONObject>> => {
+    const path: string = pathOf(options.url);
+
+    posted.push(path);
+
+    if (path !== "/api/cloud-resource/app-platforms-summary") {
+      throw new Error(`This test does not answer ${path}.`);
+    }
+
+    return new HTTPResponse<JSONObject>(200, summaryOfRows(), {});
   }) as never);
 });
 
@@ -429,6 +595,7 @@ describe("the Overview, before the first environment", () => {
     expect(screen.queryByTestId("cloud-fleet-summary")).toBeNull();
     expect(screen.queryByTestId("app-platforms-platforms")).toBeNull();
     expect(listQueries).toEqual([]);
+    expect(posted).toEqual([]);
   });
 });
 
@@ -516,6 +683,14 @@ describe("the Overview, with environments", () => {
     expect(listQueries).toEqual([
       { isArchived: false, cloudResourceKind: CloudResourceKind.Environment },
     ]);
+
+    // The strip asked once for its numbers, and counts the four.
+    expect(posted).toEqual(["/api/cloud-resource/app-platforms-summary"]);
+    expect(
+      within(strip)
+        .getAllByTestId("cloud-fleet-summary-tile")[1]!
+        .querySelector(".text-2xl"),
+    ).toHaveTextContent("4");
     expect(screen.queryByText("vm-prod-01")).toBeNull();
     expect(screen.queryByText("old · us-west-2")).toBeNull();
   });
@@ -744,15 +919,69 @@ describe("the Overview, with environments", () => {
     expect(more).toHaveAttribute("href", `${APP_PLATFORMS}/environments`);
   });
 
+  /*
+   * More environments than one read holds (#12686): the card counts them on
+   * the server and reads only the rows each platform lists, so a platform
+   * says how many it has, and lists the ones that need a look, however many
+   * there are.
+   */
+  test("a fleet larger than one read: each platform counts every environment, and lists the ones that need a look", async () => {
+    for (let index: number = 0; index < 150; index++) {
+      const name: string = `svc-${String(index).padStart(3, "0")} · us-east-1`;
+      rows.push(
+        environment({
+          id: 200 + index,
+          name,
+          platform: "aws_ecs",
+          provider: CloudProvider.AWS,
+          // Two never heard from, one quiet for eight hours, the rest connected.
+          connected: index > 2,
+          lastSeenHoursAgo: index === 1 ? 8 : index > 2 ? 0 : undefined,
+        }),
+      );
+    }
+
+    await renderOverview();
+
+    await waitFor(() => {
+      expect(platformGroups()).toHaveLength(3);
+    });
+
+    const ecs: HTMLElement = platformGroups()[0]!;
+
+    // 150 more beside checkout and billing, all counted.
+    expect(ecs).toHaveTextContent("AWS · 152 environments");
+    expect(
+      within(ecs).getByTestId("app-platforms-platform-status"),
+    ).toHaveTextContent("4 environments disconnected");
+    // Waiting first, by name; then the quiet, longest first; then connected, by name.
+    expect(environmentNames(ecs)).toEqual([
+      "svc-000 · us-east-1",
+      "svc-002 · us-east-1",
+      "svc-001 · us-east-1",
+      "billing · eu-west-1",
+      "checkout · us-east-1",
+    ]);
+    expect(
+      within(ecs).getByRole("link", { name: "147 more environments" }),
+    ).toBeInTheDocument();
+    expect(
+      within(platformGroups()[2]!).getByTestId("app-platforms-platform-status"),
+    ).toHaveTextContent("Waiting for first data");
+
+    // Counted on the server, by platform, cloud and status, and the quiet by platform.
+    expect(groupedCounts).toEqual([
+      ["cloudPlatform", "cloudProvider", "otelCollectorStatus"],
+      ["cloudPlatform"],
+    ]);
+  });
+
   test("a failed read says so, and Refresh reads again", async () => {
     failLists = true;
 
     await renderOverview();
 
-    /*
-     * The Platforms card says so, and so does Recent deploys, which reads
-     * the environments first; each card reads again on its own.
-     */
+    // The Platforms card says so, and so does Recent deploys; each reads again on its own.
     await waitFor(() => {
       expect(
         within(cardById("platforms")).getByTestId("refresh-button"),
@@ -774,5 +1003,146 @@ describe("the Overview, with environments", () => {
       expect(platformGroups()).toHaveLength(3);
     });
     expect(listQueries).toHaveLength(2);
+  });
+});
+
+/*
+ * THE REQUESTS THE OVERVIEW SENDS ON LOAD (#12437), counted at the
+ * network's edge with nothing between: fifteen, before - the first
+ * environment's count; the strip's eleven (four counts of the environments,
+ * one a cloud, one of the instances, a list of every environment's id, the
+ * first 10,000, and three counts posting those ids back); the Platforms
+ * card's list; and Recent deploys' two (the ids again, then the deploys).
+ * Four now, and no request carries an environment's id.
+ */
+describe("the requests the Overview sends", () => {
+  interface SentRequest {
+    path: string;
+    body: string;
+  }
+
+  let sent: Array<SentRequest> = [];
+
+  function environmentsAsJSON(): Array<JSONObject> {
+    return cloudRows({
+      isArchived: false,
+      cloudResourceKind: CloudResourceKind.Environment,
+    }).map((row: Row): JSONObject => {
+      return JSONFunctions.serialize(row as JSONObject);
+    });
+  }
+
+  beforeEach(() => {
+    // Nothing between the page and the network but API.fetch.
+    jest.restoreAllMocks();
+    sent = [];
+
+    for (let id: number = 1; id <= 40; id++) {
+      rows.push(
+        environment({
+          id,
+          name: `env-${String(id).padStart(2, "0")}`,
+          platform: id % 2 === 0 ? "aws_ecs" : "gcp_cloud_run",
+          provider: id % 2 === 0 ? CloudProvider.AWS : CloudProvider.GCP,
+          connected: id % 5 !== 0,
+          lastSeenHoursAgo: id % 7 === 0 ? undefined : 1,
+        }),
+      );
+    }
+
+    jest.spyOn(API, "fetch").mockImplementation((async (options: {
+      url: unknown;
+      data?: unknown;
+    }): Promise<HTTPResponse<JSONObject>> => {
+      const path: string = pathOf(options.url);
+
+      sent.push({ path, body: JSON.stringify(options.data ?? null) });
+
+      switch (path) {
+        case "/api/cloud-resource/count":
+          return new HTTPResponse<JSONObject>(
+            200,
+            { count: environmentsAsJSON().length },
+            {},
+          );
+        case "/api/cloud-resource/get-list":
+          return new HTTPResponse<JSONObject>(
+            200,
+            {
+              data: environmentsAsJSON(),
+              count: environmentsAsJSON().length,
+              skip: 0,
+              limit: 10000,
+            },
+            {},
+          );
+        case "/api/cloud-resource/app-platforms-summary":
+          return new HTTPResponse<JSONObject>(200, summaryOfRows(), {});
+        default:
+          return new HTTPResponse<JSONObject>(
+            200,
+            { data: [], count: 0, skip: 0, limit: 10 },
+            {},
+          );
+      }
+    }) as never);
+  });
+
+  test("four on load, the strip's numbers one of them, and never a list of ids", async () => {
+    await renderOverview();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cloud-fleet-summary")).toBeInTheDocument();
+      expect(platformGroups()).toHaveLength(2);
+      expect(
+        within(cardById("recent-deploys")).getByTestId("recent-deploys-empty"),
+      ).toBeInTheDocument();
+    });
+    await act(async () => {
+      await new Promise((resolve: (value: unknown) => void): void => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(
+      sent
+        .map((request: SentRequest): string => {
+          return request.path;
+        })
+        .sort(),
+    ).toEqual([
+      "/api/cloud-app-revision/get-list",
+      "/api/cloud-resource/app-platforms-summary",
+      "/api/cloud-resource/count",
+      "/api/cloud-resource/get-list",
+    ]);
+
+    // The strip counts all forty from its one answer.
+    expect(
+      within(screen.getByTestId("cloud-fleet-summary"))
+        .getAllByTestId("cloud-fleet-summary-tile")[1]!
+        .querySelector(".text-2xl"),
+    ).toHaveTextContent("40");
+
+    for (const request of sent) {
+      // No IN list, and no environment's id, in any request.
+      expect(request.body).not.toContain('"Includes"');
+      expect(request.body).not.toContain(idOf(1));
+      expect(request.body.length).toBeLessThan(1000);
+    }
+
+    // Recent deploys' one read finds the deploys through their environment.
+    const deploys: SentRequest = sent.find((request: SentRequest): boolean => {
+      return request.path === "/api/cloud-app-revision/get-list";
+    })!;
+
+    expect(
+      (JSON.parse(deploys.body) as { query: JSONObject }).query[
+        "cloudResource"
+      ],
+    ).toEqual({
+      isArchived: false,
+      cloudResourceKind: CloudResourceKind.Environment,
+    });
   });
 });

@@ -144,7 +144,7 @@ async function buildMermaidBrowserBundle(esbuild) {
     format: "esm",
     platform: "browser",
     // The frontends' production settings (esbuild-config.js).
-    target: "es2017",
+    target: "es2020",
     minify: true,
     keepNames: true,
     define: {

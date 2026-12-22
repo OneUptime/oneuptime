@@ -12,6 +12,7 @@ import PublicDashboardUtil, {
 } from "../../Utils/PublicDashboard";
 import PublicDashboardSignIn from "../../Utils/SignIn";
 import Route from "Common/Types/API/Route";
+import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { isResetLinkRefusal } from "Common/Types/Accounts/SignInMessages";
@@ -19,13 +20,22 @@ import AuthPage, {
   AUTH_PAGE_LINK_CLASS,
 } from "Common/UI/Components/AuthPage/AuthPage";
 import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
-import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import Icon, { IconType, ThickProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
+import { getNewPasswordFields } from "Common/UI/Components/PasswordRequirements/NewPasswordFields";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, { FunctionComponent, ReactElement, useState } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 /*
  * The page a dashboard's invitation and a reset link open (#10250): a new
@@ -65,10 +75,19 @@ const ResetPasswordPage: FunctionComponent<ComponentProps> = (
   const token: string = getResetPasswordToken(
     Navigation.getCurrentPath().toString(),
   );
+  const passwordRequirementsId: string = useId();
+  const headingRef: React.RefObject<HTMLHeadingElement> =
+    useRef<HTMLHeadingElement>(null);
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [isDone, setIsDone] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (isDone) {
+      headingRef.current?.focus();
+    }
+  }, [isDone]);
 
   if (!dashboardId) {
     return <AuthPageSkeleton fields={1} />;
@@ -121,6 +140,52 @@ const ResetPasswordPage: FunctionComponent<ComponentProps> = (
     formError && isResetLinkRefusal(formError),
   );
 
+  if (isDone) {
+    return (
+      <AuthPage
+        cardClassName="text-center"
+        cardTestId="dashboard-reset-password-success"
+      >
+        <div className="mb-6 flex justify-center">
+          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-green-100 ring-8 ring-green-50">
+            <Icon
+              icon={IconProp.Check}
+              type={IconType.Success}
+              thick={ThickProp.Thick}
+              className="h-8 w-8"
+            />
+          </div>
+        </div>
+        <h1
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-xl font-semibold tracking-tight text-gray-900 focus:outline-none sm:text-2xl"
+        >
+          {props.dashboardName || translate(SIGN_IN_COPY.fallbackTitle)}
+        </h1>
+        <p
+          className="mt-3 text-sm leading-relaxed text-gray-600 sm:text-base"
+          data-testid={RESET_PASSWORD_DONE_TEST_ID}
+        >
+          {translate(RESET_PASSWORD_COPY.done)}
+        </p>
+        <div className="mt-6">
+          <Button
+            title={translate(RESET_PASSWORD_COPY.signIn)}
+            isTitleTranslated={true}
+            buttonStyle={ButtonStyleType.PRIMARY}
+            dataTestId="dashboard-reset-password-sign-in"
+            className="w-full justify-center"
+            style={{ width: "100%", marginInlineStart: "0px" }}
+            onClick={() => {
+              Navigation.navigate(signInRoute);
+            }}
+          />
+        </div>
+      </AuthPage>
+    );
+  }
+
   return (
     <AuthPage
       title={translate(RESET_PASSWORD_COPY.title)}
@@ -138,51 +203,31 @@ const ResetPasswordPage: FunctionComponent<ComponentProps> = (
         </Link>
       }
     >
-      {isDone ? (
-        <div className="space-y-4 text-center">
-          <p
-            className="text-sm text-gray-700"
-            data-testid={RESET_PASSWORD_DONE_TEST_ID}
-          >
-            {translate(RESET_PASSWORD_COPY.done)}
-          </p>
-        </div>
-      ) : (
-        <>
-          <p className="mb-5 text-sm text-gray-600">
-            {translate(RESET_PASSWORD_COPY.prompt)}
-          </p>
-          <BasicForm
-            id="dashboard-reset-password-form"
-            name="Dashboard Reset Password"
-            initialValues={{
-              password: "",
-            }}
-            fields={[
-              {
-                field: {
-                  password: true,
-                },
-                title: RESET_PASSWORD_COPY.passwordLabel,
-                required: true,
-                fieldType: FormFieldSchemaType.Password,
-                // A new password: password managers offer to make one.
-                autoComplete: "new-password",
-                isOwnCredential: true,
-                disableSpellCheck: true,
-              },
-            ]}
-            submitButtonText={RESET_PASSWORD_COPY.submit}
-            maxPrimaryButtonWidth={true}
-            isLoading={isSubmitting}
-            error={formError || undefined}
-            onSubmit={(values: JSONObject) => {
-              void handleSubmit(values);
-            }}
-            footer={<></>}
-          />
-        </>
-      )}
+      <p className="mb-5 text-sm text-gray-600">
+        {translate(RESET_PASSWORD_COPY.prompt)}
+      </p>
+      <BasicForm
+        id="dashboard-reset-password-form"
+        name="Dashboard Reset Password"
+        initialValues={{
+          password: "",
+        }}
+        fields={getNewPasswordFields<JSONObject>({
+          translator: translator,
+          requirementsId: passwordRequirementsId,
+          passwordTitle: translate(RESET_PASSWORD_COPY.passwordLabel),
+          includeConfirmation: false,
+          showPasswordToggle: true,
+        })}
+        submitButtonText={RESET_PASSWORD_COPY.submit}
+        maxPrimaryButtonWidth={true}
+        isLoading={isSubmitting}
+        error={formError || undefined}
+        onSubmit={(values: JSONObject) => {
+          void handleSubmit(values);
+        }}
+        footer={<></>}
+      />
     </AuthPage>
   );
 };

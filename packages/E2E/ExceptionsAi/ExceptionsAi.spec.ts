@@ -57,9 +57,9 @@ const STACK_TRACE_LEAD: string =
 
 // The inbox's opening words, with the switch on and off.
 const INSIGHTS_INTRO: string =
-  "Every 15 minutes OneUptime looks for new exceptions, exceptions that suddenly happen far more often, and exceptions with no stack trace, and files what it finds here with the evidence. OneUptime AI looks into each finding and opens a pull request to fix it, as your AI settings say.";
+  "Every 15 minutes OneUptime looks for new exceptions, exceptions that suddenly happen far more often, and exceptions with no stack trace, and files what it finds here with the evidence. OneUptime AI looks into each finding, and opens a pull request when fixing is on.";
 const INSIGHTS_OFF_INTRO: string =
-  "'Find and fix new and rising exceptions' is off: new and rising exceptions are left to AI Insights and its settings, and OneUptime does not look for missing stack traces. Turn it on in AI Settings.";
+  "'Find new and rising exceptions' is off: new and rising exceptions are left to AI Insights and its settings, and OneUptime does not look for missing stack traces. Turn it on in AI Settings.";
 
 const SCREENSHOTS: string = path.resolve(
   __dirname,
@@ -157,7 +157,7 @@ function exceptionsTabs(page: Page): Locator {
 async function expectAiSection(
   page: Page,
   testInfo: TestInfo,
-  current: "Insights" | "Logs" | "Settings",
+  current: "Insights" | "Activity" | "Settings",
 ): Promise<void> {
   const tabs: Locator = exceptionsTabs(page);
 
@@ -179,7 +179,7 @@ async function expectAiSection(
     name: "Pages in this section",
   });
 
-  for (const item of ["Insights", "Logs", "Settings"]) {
+  for (const item of ["Insights", "Activity", "Settings"]) {
     await expect(menu.getByRole("link", { name: item })).toBeVisible();
   }
 
@@ -223,6 +223,7 @@ test.describe("Exceptions → AI tab", () => {
       /^Exceptions/,
       "Insights",
       "AI",
+      "Settings",
       "Setup Guide",
     ]);
 
@@ -238,31 +239,36 @@ test.describe("Exceptions → AI tab", () => {
 });
 
 test.describe("Exceptions → AI → Settings", () => {
-  test("the switch that is on by default, what pull requests need, and the rules folded under More settings", async ({
+  test("the switches on by default and opt-in for pull requests, what pull requests need, and the rules folded under More settings", async ({
     page,
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
     await inBothThemes(
       page,
-      `${AI}/settings?aiRules=two`,
+      `${AI}/settings?aiRules=two&fix=on`,
       async (theme: "light" | "dark"): Promise<void> => {
         const switches: Locator = page.getByTestId("telemetry-ai-switches");
 
         await expect(switches).toBeVisible({ timeout: 60000 });
+        await expect(switches).toContainText("Find new and rising exceptions");
         await expect(switches).toContainText(
-          "Find and fix new and rising exceptions",
+          "Every 15 minutes OneUptime looks for new and rising exceptions and ones with no stack trace, and files them in Insights. Changes no code.",
         );
         await expect(switches).toContainText(
-          "Every 15 minutes OneUptime looks for new and rising exceptions and ones with no stack trace.",
+          "Fix new and rising exceptions with pull requests",
         );
-        // What it fixes, not a pull request promised for every exception.
         await expect(switches).toContainText(
-          "OneUptime AI fixes what it can with pull requests.",
+          "OneUptime AI opens pull requests for exceptions and missing stack traces it can fix. Nothing is merged automatically.",
         );
         await expect(
           page.getByRole("switch", {
-            name: "Find and fix new and rising exceptions",
+            name: "Find new and rising exceptions",
+          }),
+        ).toHaveAttribute("aria-checked", "true");
+        await expect(
+          page.getByRole("switch", {
+            name: "Fix new and rising exceptions with pull requests",
           }),
         ).toHaveAttribute("aria-checked", "true");
 
@@ -323,7 +329,7 @@ test.describe("Exceptions → AI → Settings", () => {
     await expect(advanced).toBeVisible({ timeout: 60000 });
     // A pull request for each exception it can fix, not for each exception.
     await expect(advanced).toContainText(
-      "OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix.",
+      "OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on.",
     );
     await advanced.getByRole("button", { name: /More settings/ }).click();
 
@@ -331,7 +337,7 @@ test.describe("Exceptions → AI → Settings", () => {
     await expect(page.getByRole("heading", { name: "No rules" })).toBeVisible();
     await expect(
       page.getByText(
-        "Every exception found is looked into, and a pull request opened for each one OneUptime AI can fix.",
+        "Every exception found is looked into, and a pull request opened for each one OneUptime AI can fix while fixing is on.",
       ),
     ).toBeVisible();
     /*
@@ -386,25 +392,29 @@ test.describe("Exceptions → AI → Settings", () => {
     await screenshot(page, testInfo, "settings-new-rule-fix");
   });
 
-  test("with the switch off, nothing is said about pull requests; turned on, it is saved and said under the switch", async ({
+  test("by default finding is on and fixing is off, so nothing is said about pull requests; turned on, it is saved and said under the switch", async ({
     page,
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
-    await page.goto(`${AI}/settings?lane=off`);
+    await page.goto(`${AI}/settings`);
 
     const switches: Locator = page.getByTestId("telemetry-ai-switches");
-    const laneSwitch: Locator = page.getByRole("switch", {
-      name: "Find and fix new and rising exceptions",
+    const insightsSwitch: Locator = page.getByRole("switch", {
+      name: "Find new and rising exceptions",
+    });
+    const fixSwitch: Locator = page.getByRole("switch", {
+      name: "Fix new and rising exceptions with pull requests",
     });
 
-    await expect(laneSwitch).toBeVisible({ timeout: 60000 });
-    await expect(laneSwitch).toHaveAttribute("aria-checked", "false");
+    await expect(insightsSwitch).toBeVisible({ timeout: 60000 });
+    await expect(insightsSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(fixSwitch).toHaveAttribute("aria-checked", "false");
     await expect(page.getByTestId("telemetry-ai-readiness")).toHaveCount(0);
 
-    await laneSwitch.click();
+    await fixSwitch.click();
 
-    await expect(laneSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(fixSwitch).toHaveAttribute("aria-checked", "true");
     await expect(
       switches.getByTestId("telemetry-ai-readiness-ready"),
     ).toContainText(
@@ -427,7 +437,7 @@ test.describe("Exceptions → AI → Settings", () => {
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
-    await page.goto(`${AI}/settings?readiness=connect`);
+    await page.goto(`${AI}/settings?fix=on&readiness=connect`);
 
     const connect: Locator = page
       .getByTestId("telemetry-ai-switches")
@@ -497,16 +507,27 @@ test.describe("Exceptions → AI → Insights", () => {
         ).toBeVisible();
 
         // Three kinds: each row says its own, and the type filter offers them.
-        const kinds: Array<{ title: string; kind: string }> = [
-          { title: NEW_TITLE, kind: "New Exception" },
-          { title: SPIKE_TITLE, kind: "Exception Spike" },
-          { title: STACK_TRACE_TITLE, kind: "Missing Stack Trace" },
+        const kinds: Array<{ id: string; title: string; kind: string }> = [
+          { id: NEW_INSIGHT, title: NEW_TITLE, kind: "New Exception" },
+          { id: SPIKE_INSIGHT, title: SPIKE_TITLE, kind: "Exception Spike" },
+          {
+            id: STACK_TRACE_INSIGHT,
+            title: STACK_TRACE_TITLE,
+            kind: "Missing Stack Trace",
+          },
         ];
 
         for (const row of kinds) {
+          const item: Locator = page
+            .getByTestId("ai-insight-row")
+            .filter({ hasText: row.title });
+          await expect(item).toContainText(row.kind);
           await expect(
-            page.getByRole("link").filter({ hasText: row.title }),
-          ).toContainText(row.kind);
+            item.getByRole("link", { name: row.title }),
+          ).toHaveAttribute(
+            "href",
+            new RegExp(`/exceptions/ai/insights/${row.id}$`),
+          );
         }
 
         // "All types" is the picker's placeholder; the kinds are its choices.
@@ -602,7 +623,7 @@ test.describe("Exceptions → AI → Insights", () => {
     await expect(page.getByText(INSIGHTS_OFF_INTRO)).toHaveCount(0);
   });
 
-  test("none found while the switch is off: it says finding and fixing is off, and the way to turn it on", async ({
+  test("none found while the switch is off: it says finding is off, and the way to turn it on", async ({
     page,
   }: {
     page: Page;
@@ -612,11 +633,13 @@ test.describe("Exceptions → AI → Insights", () => {
       `${AI}/insights?aiInsights=empty&lane=off`,
       async (theme: "light" | "dark"): Promise<void> => {
         await expect(
-          page.getByText("Finding and fixing exceptions is off"),
+          page.getByText(
+            "OneUptime is not looking for new and rising exceptions",
+          ),
         ).toBeVisible({ timeout: 60000 });
         await expect(
           page.getByText(
-            "Turn on 'Find and fix new and rising exceptions' in AI Settings, and OneUptime looks through your exceptions every 15 minutes.",
+            "Turn on 'Find new and rising exceptions' in AI Settings, and OneUptime looks through your exceptions every 15 minutes.",
           ),
         ).toBeVisible();
         await expect(
@@ -634,7 +657,7 @@ test.describe("Exceptions → AI → Insights", () => {
     await page.getByRole("button", { name: "Go to AI Settings" }).click();
     await expect(
       page.getByRole("switch", {
-        name: "Find and fix new and rising exceptions",
+        name: "Find new and rising exceptions",
       }),
     ).toHaveAttribute("aria-checked", "false", { timeout: 60000 });
   });
@@ -1008,7 +1031,7 @@ test.describe("Exceptions → AI → Logs", () => {
           automatic.getByTestId("telemetry-ai-log-verdict"),
         ).toHaveCount(0);
 
-        await expectAiSection(page, testInfo, "Logs");
+        await expectAiSection(page, testInfo, "Activity");
 
         if (isPhone(testInfo)) {
           await expectNoSidewaysScroll(page);
@@ -1064,7 +1087,7 @@ test.describe("Exceptions → AI → Logs", () => {
 
     await page.goto(`${AI}/logs?aiLogs=fail`);
     await expect(
-      page.getByText("Could not load the AI logs", { exact: false }),
+      page.getByText("Could not load the AI activity", { exact: false }),
     ).toBeVisible({ timeout: 60000 });
   });
 });

@@ -32,7 +32,7 @@ Verwenden Sie ein **schreibgeschütztes Login**. Wählen Sie in der Übersicht o
 
 - **OneUptime verbindet sich**: Fügen Sie eine Verbindungszeichenfolge ein. Sie wird verschlüsselt gespeichert und nie wieder angezeigt.
 - **Eine Sonde in meinem Netzwerk verbindet sich**: Wählen Sie eine der Sonden dieses Projekts und benennen Sie die Umgebungsvariable der Sonde, die die Verbindungszeichenfolge enthält (zum Beispiel \`ORDERS_DB_URL\`). Die Verbindungszeichenfolge verlässt Ihr Netzwerk nie. Aktualisieren Sie die Sonde zuerst auf die neueste Version.
-- **Mein Datenbank-Agent verbindet sich**: Wählen Sie den Datenbankserver, neben dem sein Datenbank-Agent läuft, und benennen Sie die Datenbank darauf, die gelesen werden soll. Der Agent liest sie mit eigenen Logins, daher wird keines in OneUptime gespeichert. Er liest PostgreSQL, MySQL und MariaDB, sobald sein Betreiber dort, wo er läuft, \`ONEUPTIME_DATA_OBSERVABILITY=true\` setzt.
+- **Mein Datenbank-Agent verbindet sich**: Wählen Sie den Datenbankserver, neben dem sein Datenbank-Agent läuft, und benennen Sie die Datenbank darauf, die gelesen werden soll (oder lassen Sie den Datenbanknamen bei MySQL und MariaDB leer, um jede Datenbank zu überwachen, die sein Login lesen kann). Der Agent liest sie mit eigenen Logins, daher wird keines in OneUptime gespeichert. Er liest PostgreSQL, MySQL und MariaDB, sobald sein Betreiber dort, wo er läuft, \`ONEUPTIME_DATA_OBSERVABILITY=true\` setzt.
 
 Eine Datenbank, die bereits für die Datensicherheit verbunden ist, wird ebenfalls überwacht.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL und MariaDB (\`performance_schema\` lässt OneUptime Schreibvorgänge zwischen den Erfassungen sehen):
+MySQL und MariaDB (lassen Sie den Datenbanknamen weg und erteilen Sie Rechte auf \`*.*\`, um jede Datenbank zu überwachen, die das Login lesen kann; \`performance_schema\` lässt OneUptime Schreibvorgänge zwischen den Erfassungen sehen):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -167,7 +167,7 @@ Microsoft Dataverse: Eine Umgebung ist eine Datenbank, ihre Tabellen in \`dbo\`,
 { "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "...", "clientId": "...", "clientSecret": "..." }
 \`\`\`
 
-Alle fünf Minuten liefert die Web-API die Definition jeder Tabelle, ihre Zeilen aus dem Snapshot, den Dataverse einmal am Tag erstellt (sie hinken also bis zu einem Tag hinterher), und ihr neuestes \`modifiedon\`, den Zeitpunkt ihrer letzten Änderung. Ihre Spalten werden einmal pro Stunde gelesen. Jeder Lesevorgang zählt gegen die Dataverse-Anforderungslimits der App, und eine Erfassung, die gebeten wird, langsamer zu werden, überlässt den Rest der nächsten. Eine Umgebung enthält Hunderte eigener Tabellen, daher werden nur die zentralen Geschäftstabellen (Konten, Kontakte, Leads, Verkaufschancen, Angebote, Aufträge, Rechnungen, Produkte, Fälle, E-Mails, Telefonanrufe, Termine, Aufgaben und Notizen) und Ihre eigenen benutzerdefinierten Tabellen überwacht. Tabellen der Apps von Microsoft (\`msdyn_\`, \`adx_\` und die anderen \`ms\`-Präfixe) werden ausgelassen: Nennen Sie jede andere Tabelle, die überwacht werden soll, wie in \`"tables": ["msdyn_workorder"]\`.
+Alle fünf Minuten liefert die Web-API die Definition jeder Tabelle, ihre Zeilen aus dem Snapshot, den Dataverse einmal am Tag erstellt (sie hinken also bis zu einem Tag hinterher), und ihr neuestes \`modifiedon\`, den Zeitpunkt ihrer letzten Änderung. Ihre Spalten werden einmal pro Stunde gelesen. Jeder Lesevorgang zählt gegen die Dataverse-Anforderungslimits der App, und eine Erfassung, die gebeten wird, langsamer zu werden, überlässt den Rest der nächsten. Eine Umgebung enthält Hunderte eigener Tabellen, daher werden nur die zentralen Geschäftstabellen (Konten, Kontakte, Leads, Verkaufschancen, Angebote, Aufträge, Rechnungen, Produkte, Fälle, E-Mails, Telefonanrufe, Termine, Aufgaben und Notizen) und Ihre eigenen benutzerdefinierten Tabellen überwacht. Tabellen der Apps von Microsoft (\`msdyn_\`, \`adx_\` und die anderen \`ms\`-Präfixe) werden ausgelassen, ebenso die Tabellen, die Microsofts eigene Lösungen ohne Herausgeberpräfix hinzufügen, etwa \`aiinsightcard\`. Um eine andere Tabelle zu überwachen, nennen Sie sie mit ihrem logischen Namen, etwa \`msdyn_workorder\`, in den **Einstellungen** der Datenbank oder in der Verbindung, wie in \`"tables": ["msdyn_workorder"]\`. Eine Tabelle, die nicht mehr überwacht wird, wird mit ihren Prüfungen und ihrem Verlauf vergessen und nie als gelöscht gemeldet.
 
 Datenprüfungen laufen als schreibgeschütztes SQL auf dem TDS-Endpunkt der Umgebung, auf Port 1433 oder 5558. Er ist eingeschaltet, sofern ein Administrator ihn nicht ausgeschaltet hat; wo die Zugriffskontrolle auf Benutzerebene dafür eingeschaltet ist, braucht die Rolle der App die Berechtigung **Allow user to access TDS endpoint**. Sein SQL kennt keine regulären Ausdrücke, kein \`WITH\` und keine Stichprobe.
 

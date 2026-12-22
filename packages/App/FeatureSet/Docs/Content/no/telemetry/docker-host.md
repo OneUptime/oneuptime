@@ -45,10 +45,11 @@ docker run -d \
   --name oneuptime-docker-agent \
   --user 0:0 \
   --restart unless-stopped \
+  --memory 640m \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,10 +64,10 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 @tab Docker Compose
 Lagre dette som `docker-compose.yml` i en mappe på verten. Den andre tjenesten er [AI-agenten](#ai-agent): utelat den for å kjøre collectoren uten AI-undersøkelser.
@@ -77,13 +78,14 @@ services:
     image: oneuptime/docker-agent:release
     container_name: oneuptime-docker-agent
     user: "0:0"
+    mem_limit: 640m
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -91,7 +93,7 @@ services:
         max-size: "10m"
         max-file: "3"
   oneuptime-docker-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
     container_name: oneuptime-docker-ai-agent
     user: "0:0"
     restart: unless-stopped
@@ -102,7 +104,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -137,7 +139,7 @@ Everything is ready. Begin running and processing data.
 | Variabel | Påkrevd | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | OneUptime-URL-en din, for eksempel `https://oneuptime.com` eller den selvhostede instansen din. Bruk `http://` og porten hvis instansen bare bruker HTTP. |
-| `ONEUPTIME_SERVICE_TOKEN` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
 | `DOCKER_HOST_NAME` | Nei | Vertens navn i OneUptime. Standard er `docker-host`, så gi hver vert sitt eget. |
 | `DOCKER_API_VERSION` | Nei | Versjonen av Docker Engine API som agenten snakker. Tom som standard: agenten forhandler den med daemonen, så enhver Docker Engine fra 20.10 og nyere fungerer. Sett den bare for å feste en versjon (se [Feilsøking](#feilsøking)). |
 | `ONEUPTIME_LOG_OPERATOR_1` til `ONEUPTIME_LOG_OPERATOR_5` | Nei | Dine egne collector-operatorer, én per variabel som JSON, for et loggformat agenten ikke leser. Se [Lese ditt eget loggformat](#lese-ditt-eget-loggformat). |
@@ -222,7 +224,7 @@ Collectoren starter ikke med en operator den ikke kan bygge, så sjekk operatore
 ```bash
 docker run --rm \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   -e ONEUPTIME_LOG_OPERATOR_1 \
   oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
@@ -238,7 +240,7 @@ Når agenten er eldre enn OneUptime-en din, vises et varseltegn ved siden av **A
 @tab Docker CLI
 ```bash
 docker pull oneuptime/docker-agent:release
-docker pull oneuptime/resource-ai-agent:release
+docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 docker stop oneuptime-docker-agent oneuptime-docker-ai-agent
 docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 ```
@@ -246,6 +248,7 @@ docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 Kjør deretter begge `docker run`-kommandoene fra [Start agenten](#start-agenten) på nytt.
 @tab Docker Compose
 ```bash
+sed -i.bak 's|oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*|oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}|g' docker-compose.yml && rm -f docker-compose.yml.bak
 docker compose pull
 docker compose up -d
 ```
@@ -271,12 +274,12 @@ Verten blir værende i OneUptime med dataene den sendte. Hvis du ikke lenger tre
 
 ## AI-agent
 
-Kommandoene og Compose-filen over, Docker-agentens [`install.sh`](https://oneuptime.com/install/docker-agent) og [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) kjører alle **Docker-AI-agenten**: en andre container, `oneuptime-docker-ai-agent` (image `oneuptime/resource-ai-agent:release`), som kjører de skrivebeskyttede `docker`-kommandoene OneUptime AI ber om mens den undersøker en hendelse eller et varsel på denne verten — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — og, bare hvis du tillater det, utfører rettelser som å starte en navngitt container på nytt. Den leser de samme `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` og `DOCKER_HOST_NAME` som collectoren, så den betjener nøyaktig denne verten, og den vises på vertens side **AI-agent** i OneUptime.
+Kommandoene og Compose-filen over, Docker-agentens [`install.sh`](https://oneuptime.com/install/docker-agent) og [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) kjører alle **Docker-AI-agenten**: en andre container, `oneuptime-docker-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`), som kjører de skrivebeskyttede `docker`-kommandoene OneUptime AI ber om mens den undersøker en hendelse eller et varsel på denne verten — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — og, bare hvis du tillater det, utfører rettelser som å starte en navngitt container på nytt. Den leser de samme `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` og `DOCKER_HOST_NAME` som collectoren, så den betjener nøyaktig denne verten, og den vises på vertens side **AI-agent** i OneUptime.
 
 - **AI-undersøkelser er på som standard.** Så snart agenten kobler seg til, undersøker OneUptime AI hendelser og varsler på denne verten med den, og vertens **Oversikt** viser agentens status. For å stoppe, sett `ONEUPTIME_AI_INVESTIGATION=false` der agenten kjører (**Endre** under **Hva AI kan gjøre** på AI-agentsiden viser hvordan), eller utelat agenten.
 - Den er skrivebeskyttet med mindre du starter den med `ONEUPTIME_AI_ALLOW_WRITES=true`; `ONEUPTIME_AI_WRITE_TARGETS` (for eksempel `web-*,api-*`) begrenser hvilke containere en rettelse kan røre. Start den også med `ONEUPTIME_AI_FIXES` for å si hvordan rettelser kjører — `ask-for-approval` (en person godkjenner hver av dem), `automatic` eller `bypass-approval` — og AI-agentsiden viser det skrivebeskyttet ([Hva AI kan gjøre, satt av agenten](/docs/ai/infrastructure-ai-agents#hva-ki-en-kan-gjøre-satt-av-agenten)).
 - Den kjører som root med Docker-socketen montert, fordi socketen eies av root — og den som kan bruke socketen, er root på denne verten, `:ro` eller ikke. Agentens kommandopolicy er grensen: den kjører aldri `exec`, `run`, `rm` eller `prune`, og endrer aldri seg selv, collectoren eller noe i `ONEUPTIME_AI_PROTECTED_TARGETS` (glob-mønstre for containernavn). Miljøverdier i utdata fra `docker inspect` maskeres før noe forlater verten.
-- `install.sh --no-ai-agent` utelater den; `docker rm -f oneuptime-docker-ai-agent` fjerner den. Oppgrader den som collectoren: `docker pull oneuptime/resource-ai-agent:release`, fjern den og start den igjen.
+- `install.sh --no-ai-agent` utelater den; `docker rm -f oneuptime-docker-ai-agent` fjerner den. Oppgrader den som collectoren: `docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`, fjern den og start den igjen.
 
 Hva den kan kjøre, hvordan rettelser fungerer og hvordan du feilsøker den: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#docker-og-podman-verter).
 
@@ -309,7 +312,7 @@ Agenten må kjøre som root for å lese `/var/run/docker.sock`. Sjekk at `--user
 :::details Verten vises som frakoblet
 1. Sjekk at agenten kjører: `docker ps --filter name=oneuptime-docker-agent`
 2. Se etter feil i loggene: `docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. Sjekk `ONEUPTIME_URL` og `ONEUPTIME_SERVICE_TOKEN`: nøkkelen må være en gyldig inntaksnøkkel som ikke er deaktivert.
+3. Sjekk `ONEUPTIME_URL` og `ONEUPTIME_INGESTION_KEY`: nøkkelen må være en gyldig inntaksnøkkel som ikke er deaktivert.
 4. Sjekk at verten kan nå OneUptime-URL-en din over nettverket.
 :::
 

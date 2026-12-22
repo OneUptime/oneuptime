@@ -12,13 +12,13 @@ Die Sperrliste Ihres Projekts kann in den WAF-Richtlinien von Azure WAF durchges
 
 ```mermaid title="Von einer Sperre zu Azure WAF"
 flowchart TB
-    Block["Eine Sperre in der<br/>Sperrliste"] --> Pass["Durchlauf von OneUptime,<br/>jede Minute"]
+    Block["Eine Sperre in der<br/>Sperrliste"] --> Pass["Durchlauf von OneUptime,<br/>bei Änderung einer Sperre"]
     Pass --> Rules["Benutzerdefinierte Regeln<br/>von OneUptime in der<br/>WAF-Richtlinie"]
     Rules --> Requests["Anfragen der Adresse<br/>werden blockiert"]
     Pass -->|liest die Richtlinie zurück| Enforced["Durchgesetzt bei:<br/>Azure WAF (prod-waf)"]
 ```
 
-OneUptime pflegt eigene benutzerdefinierte Regeln in jeder gewählten WAF-Richtlinie und legt die Adressen, die die Sperrliste sperrt, darin ab. Jede Minute schreibt es die Richtlinie einmal mit dem, was die Sperrliste enthält, und liest sie danach zurück. Auf der Seite **Sperrliste** nennt **Durchgesetzt bei** für eine Sperre Azure WAF (prod-waf) erst, wenn die Richtlinie die Sperre enthält und Azure sie angewendet hat; bis dahin ist sie nicht durchgesetzt.
+OneUptime pflegt eigene benutzerdefinierte Regeln in jeder gewählten WAF-Richtlinie und legt die Adressen, die die Sperrliste sperrt, darin ab. Innerhalb einer Minute nach dem Erstellen, Aufheben oder Ändern einer Sperre schreibt es die Richtlinie einmal mit dem, was die Sperrliste enthält, und liest sie danach zurück. Außerdem liest es die Richtlinie alle paar Minuten zurück, sodass eine Sperre, die in Azure aus ihr herausgenommen wurde, wieder eingetragen wird. Auf der Seite **Sperrliste** nennt **Durchgesetzt bei** für eine Sperre Azure WAF (prod-waf) erst, wenn die Richtlinie die Sperre enthält und Azure sie angewendet hat; bis dahin ist sie nicht durchgesetzt.
 
 ## Bevor Sie beginnen
 

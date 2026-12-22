@@ -62,13 +62,23 @@ class Device {
         return response(200, this.config);
       }
       const body: Uint8Array = init.body as Uint8Array;
-      const newline: number = body.indexOf(10);
-      this.posted.push({
-        envelope: JSON.parse(
-          strFromU8(body.slice(0, newline)),
-        ) as SessionReplayChunkEnvelope,
-        text: strFromU8(gunzipSync(body.slice(newline + 1))),
-      });
+      let offset: number = 0;
+      while (offset < body.byteLength) {
+        const newline: number = body.indexOf(10, offset);
+        if (newline === -1) {
+          break;
+        }
+        const envelope: SessionReplayChunkEnvelope = JSON.parse(
+          strFromU8(body.slice(offset, newline)),
+        ) as SessionReplayChunkEnvelope;
+        const payloadStart: number = newline + 1;
+        const payloadEnd: number = payloadStart + envelope.payloadBytes;
+        this.posted.push({
+          envelope,
+          text: strFromU8(gunzipSync(body.slice(payloadStart, payloadEnd))),
+        });
+        offset = payloadEnd;
+      }
       return response(202, { directive: "continue", configEpoch: 7 });
     });
   }
@@ -238,7 +248,7 @@ describe("MobileReplayRecorder offline mode", () => {
     }
 
     device.online = true;
-    await wait(60_000);
+    await wait(60_000 + 15_000);
 
     const frames: Array<PostedFrame> = device.postedFor(
       device.posted[0]!.envelope.tabId,
@@ -326,7 +336,7 @@ describe("MobileReplayRecorder offline mode", () => {
 
     /* Signal returns: the backlog goes, and the policy is fetched fresh. */
     device.online = true;
-    await wait(60_000);
+    await wait(60_000 + 15_000);
 
     const todaysFrames: Array<PostedFrame> = device.posted.slice(postedBefore);
     expect(todaysFrames.length).toBeGreaterThanOrEqual(3);
@@ -549,7 +559,7 @@ describe("MobileReplayRecorder offline mode", () => {
     /* Two hours without signal. */
     jest.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
     device.online = true;
-    await wait(60_000);
+    await wait(60_000 + 15_000);
 
     const last: PostedFrame = device.posted[device.posted.length - 1]!;
     expect(last.envelope.clientSendUnixMs).toBeGreaterThanOrEqual(

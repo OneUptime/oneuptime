@@ -106,6 +106,7 @@ O Telegram limita a velocidade com que um bot envia, principalmente para um grup
 ## Próximos passos
 
 :::cards
+- [Integração com Telegram](/docs/self-hosted/telegram-integration): Conecte um bot do Telegram em um servidor auto-hospedado para alertas pessoais de plantão.
 - [Componentes de workflow](/docs/workflows/components#telegram): Cada configuração da etapa e o que as saídas dela significam.
 - [Discord](/docs/integrations/discord): A mesma ideia, em um canal do Discord.
 - [Execuções de workflow](/docs/workflows/runs-and-logs): Leia o que cada execução do workflow fez.

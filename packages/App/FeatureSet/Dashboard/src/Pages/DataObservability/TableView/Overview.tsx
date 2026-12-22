@@ -18,8 +18,12 @@ import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import AppLink from "../../../Components/AppLink/AppLink";
 import ReportDataProblem from "../../../Components/DataObservability/ReportDataProblem";
-import React, { FunctionComponent, ReactElement } from "react";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
+import React, { FunctionComponent, ReactElement, ReactNode } from "react";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
@@ -41,9 +45,9 @@ const TableOverviewPage: FunctionComponent<
     );
   }
 
-  const fact: (label: string, value: string) => ReactElement = (
+  const fact: (label: string, value: ReactNode) => ReactElement = (
     label: string,
-    value: string,
+    value: ReactNode,
   ): ReactElement => {
     return (
       <div key={label}>
@@ -51,7 +55,7 @@ const TableOverviewPage: FunctionComponent<
           {translator.translateText(label)}
         </dt>
         <dd className="mt-1 break-words text-sm text-gray-900">
-          {value || <EmptyValue />}
+          {value ? value : <EmptyValue />}
         </dd>
       </div>
     );
@@ -114,7 +118,22 @@ const TableOverviewPage: FunctionComponent<
         description="Where this table lives and when OneUptime last read it."
       >
         <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {fact("Database", dataAsset.dataStoreName || "")}
+          {fact(
+            "Database",
+            dataAsset.dataStoreName && dataAsset.dataStoreId ? (
+              <AppLink
+                to={RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.DATA_OBSERVABILITY_STORE_VIEW] as Route,
+                  { modelId: dataAsset.dataStoreId },
+                )}
+                className="text-indigo-600 hover:text-indigo-800 hover:underline"
+              >
+                {dataAsset.dataStoreName}
+              </AppLink>
+            ) : (
+              dataAsset.dataStoreName || ""
+            ),
+          )}
           {fact("Engine", dataAsset.dataStoreKind || "")}
           {fact("Schema", dataAsset.schemaName || "")}
           {fact(

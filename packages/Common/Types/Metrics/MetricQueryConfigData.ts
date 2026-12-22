@@ -86,6 +86,18 @@ export default interface MetricQueryConfigData {
    */
   transformAsRate?: boolean | undefined;
   /*
+   * When true, the query's groups - each a series of its own, after
+   * `transformValue` and `transformAsRate` - are added up into ONE line,
+   * named for the query's legend: a total taken from its parts (#12713).
+   * A cluster's pods' memory is each pod's memory, read per pod and added
+   * up per point in time: summed on the server instead, a bucket holding
+   * two of a pod's samples would count the pod twice, and averaged, it
+   * would be one pod's. Every group is read for it, whatever the chart's
+   * Top-N (a total of the top ten is no total), and the chart shows no
+   * Top-N controls for it. Plain persisted data like the fields above.
+   */
+  sumSeries?: boolean | undefined;
+  /*
    * When true, this query is drawn on the PREVIOUS query's chart panel,
    * sharing its axes, instead of getting a panel of its own. Consecutive
    * flagged queries chain onto the same panel. Has no effect on the

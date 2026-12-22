@@ -38,6 +38,17 @@ export type InvestigationNotStartedCode =
    * (Server/Utils/AI/SRE/InvestigationRuleWait).
    */
   | "resolved_before_investigation"
+  /*
+   * An alert OneUptime AI was already investigating alike: another alert
+   * of the same monitor and criteria - of the same series (#12350) or of
+   * another (#12573) - or of the same alert episode (#12573), whose
+   * investigation was queued or running when this one was created. The
+   * alert joined that investigation instead of starting one of its own
+   * (Server/Utils/AI/SRE/InvestigationCoverage): its report is posted on
+   * this alert's timeline too, and this alert's auto remediation waits for
+   * it. Alerts only, and only ever recorded at creation.
+   */
+  | "covered_by_investigation"
   | "daily_budget_exhausted"
   | "budget_check_failed"
   | "enqueue_failed"
@@ -89,6 +100,11 @@ export interface InvestigationNotStartedFacts {
    * of record. 0 pauses that work rather than running out.
    */
   dailyTokenLimit?: number | undefined;
+  /*
+   * covered_by_investigation: the alert whose investigation covers this
+   * one, numbered as the Dashboard numbers alerts (ALT-42, #42).
+   */
+  coveringAlertNumber?: string | undefined;
 }
 
 export interface InvestigationGateDetails {
@@ -97,6 +113,8 @@ export interface InvestigationGateDetails {
   cooldownWindowMinutes?: number | undefined;
   // no_investigation_rule_matched: how many enabled rules were checked.
   rulesChecked?: number | undefined;
+  // covered_by_investigation: the alert whose investigation covers it.
+  coveringAlertNumber?: string | undefined;
   /*
    * Decided when an investigation rule's wait ended (issue #5074): the
    * wait, in minutes. resolved_before_investigation always has it; with any

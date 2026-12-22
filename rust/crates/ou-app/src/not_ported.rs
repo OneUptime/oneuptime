@@ -1,0 +1,199 @@
+//! What this server does less of than Node did, each with the GitHub issue
+//! that tracks its port (#14403). It succeeds [`crate::not_served`]'s
+//! `NOT_SERVED`, which refuses whole tables and is empty, with three
+//! registers:
+//!
+//! - jobs: `ou_workers::not_ported::NOT_PORTED_JOBS`, which the scheduler
+//!   reads (a job whose work is not ported is neither scheduled nor run);
+//! - routes: [`NOT_PORTED_ROUTES`], the routes that answer that what they
+//!   were asked is "not served by this OneUptime server yet" instead of
+//!   doing what Node did;
+//! - hooks: [`NOT_PORTED_HOOKS`], the tables whose Node service did
+//!   something when a record was created, changed, deleted or read that the
+//!   Rust server does not do.
+//!
+//! The start-up log names all three ([`log`]) and `/api/runtime-info` lists
+//! them under `notPorted` ([`to_json`]).
+//!
+//! # Changing a register
+//!
+//! Entries are sorted (routes by their answer, hooks by table).
+//!
+//! - Port a route: remove it from its entry's `routes`, and the entry with
+//!   its refusal once no route answers it. The test `tests/app/not_ported.rs`
+//!   reads the source of every crate and fails while an answer the register
+//!   names is no longer in it, or while a refusal in it is in neither the
+//!   register nor the test's list of refusals no route answers: a new
+//!   refusal gets an entry, with its issue, in the same change.
+//! - Port a table's hooks: remove its entry, or make it [`Gap::Partial`]
+//!   and say what is still missing. The same test fails while the server
+//!   registers hooks of its own for a table whose entry says
+//!   [`Gap::NotRun`], and while a table whose Node service had hooks has
+//!   none here, no entry, and is not in the test's list of tables whose
+//!   hooks' work is done elsewhere.
+//! - The jobs' register says in its own documentation how to change it.
+
+use ou_workers::not_ported::{self as jobs, Gap, NOT_PORTED_JOBS};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+/// When a Node service's hooks ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum When {
+    /// `onBeforeCreate`, `onCreateSuccess` and the rest of a create.
+    Create,
+    /// `onBeforeUpdate`, `onUpdateSuccess` and the rest of an update.
+    Update,
+    /// `onBeforeDelete`, `onDeleteSuccess` and the rest of a delete.
+    Delete,
+    /// `onBeforeFind`, `onFindSuccess` and the rest of a read.
+    Read,
+}
+
+/// A refusal that routes answer instead of doing what Node did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotPortedRoute {
+    /// The refusal, as written in the source.
+    pub answer: &'static str,
+    /// The routes that answer it to a caller Node's checks let through:
+    /// their methods and paths as served, `:name` for a parameter.
+    pub routes: &'static [&'static str],
+    /// The GitHub issue that tracks their port.
+    pub issue: u32,
+}
+
+impl NotPortedRoute {
+    /// What the refusal names: its answer without "is not served by this
+    /// OneUptime server yet."
+    pub fn what(&self) -> &'static str {
+        [" is not served", " are not served"]
+            .iter()
+            .find_map(|tail| self.answer.split_once(tail).map(|(what, _)| what))
+            .unwrap_or(self.answer)
+    }
+}
+
+/// A table whose Node service did something when a record was created,
+/// changed, deleted or read that this server does not do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotPortedHook {
+    /// The table, as its model names it.
+    pub table: &'static str,
+    /// When Node's hooks ran: the operations they checked or acted on.
+    pub when: &'static [When],
+    /// How much of what they did this server does: [`Gap::NotRun`] none of
+    /// it, [`Gap::Partial`] part of it, outside a hook of the table's own (a
+    /// check every table gets, a unique index, a read filter).
+    pub gap: Gap,
+    /// The GitHub issue that tracks their port.
+    pub issue: u32,
+    /// What Node's hooks did that this server does not.
+    pub missing: &'static str,
+}
+
+/// The refusals routes answer instead of doing what Node did, sorted by
+/// answer; each entry's routes sorted.
+pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[];
+
+/// The tables whose Node service did something on a create, update, delete
+/// or read that this server does not do, wholly or in part, sorted by table.
+pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[];
+
+/// `entries`, grouped by the issue that tracks them, `#N: a, b; #M: c`.
+fn by_issue<'a>(entries: impl Iterator<Item = (u32, &'a str)>) -> String {
+    let mut groups: Vec<(u32, Vec<&str>)> = Vec::new();
+    for (issue, name) in entries {
+        match groups.iter_mut().find(|(group, _)| *group == issue) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((issue, vec![name])),
+        }
+    }
+    groups.sort_by_key(|(issue, _)| *issue);
+    groups
+        .into_iter()
+        .map(|(issue, names)| format!("#{issue}: {}", names.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Says in the log what is not ported yet: the routes that refuse, and
+/// the tables whose Node hooks do not run. The jobs are named by the
+/// background jobs when they start, as they read their register.
+pub fn log() {
+    if !NOT_PORTED_ROUTES.is_empty() {
+        tracing::warn!(
+            "{} routes are not ported to Rust yet and answer that what they were asked is not served (by the issue that tracks each; /api/runtime-info lists the routes): {}.",
+            route_count(),
+            by_issue(NOT_PORTED_ROUTES.iter().map(|entry| (entry.issue, entry.what())))
+        );
+    }
+    if !NOT_PORTED_HOOKS.is_empty() {
+        tracing::warn!(
+            "{} tables' Node hooks are not ported to Rust yet, so what Node did when their records were created, changed or deleted is not done (by the issue that tracks each; /api/runtime-info says what each misses): {}.",
+            NOT_PORTED_HOOKS.len(),
+            by_issue(NOT_PORTED_HOOKS.iter().map(|entry| (entry.issue, entry.table)))
+        );
+    }
+}
+
+/// How many routes answer a refusal of [`NOT_PORTED_ROUTES`].
+fn route_count() -> usize {
+    NOT_PORTED_ROUTES
+        .iter()
+        .map(|entry| entry.routes.len())
+        .sum()
+}
+
+/// What `/api/runtime-info` says under `notPorted`: the three registers,
+/// whatever this server's role runs.
+pub fn to_json() -> Value {
+    let jobs_of = |gap: Gap| jobs::jobs_of(gap).collect::<Vec<_>>();
+    json!({
+        "jobs": {
+            "notRun": jobs_of(Gap::NotRun),
+            "partial": jobs_of(Gap::Partial),
+        },
+        "routes": NOT_PORTED_ROUTES,
+        "hooks": NOT_PORTED_HOOKS,
+        "counts": {
+            "jobs": NOT_PORTED_JOBS.len(),
+            "routes": route_count(),
+            "hooks": NOT_PORTED_HOOKS.len(),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{by_issue, NotPortedRoute};
+
+    #[test]
+    fn a_refusal_names_what_it_refuses() {
+        let route = |answer| NotPortedRoute {
+            answer,
+            routes: &[],
+            issue: 1,
+        };
+        assert_eq!(
+            route("Receiving gaps are not served by this OneUptime server yet.").what(),
+            "Receiving gaps"
+        );
+        assert_eq!(
+            route("Running a rule of this kind is not served by this OneUptime server yet.").what(),
+            "Running a rule of this kind"
+        );
+        assert_eq!(route("Something else.").what(), "Something else.");
+    }
+
+    #[test]
+    fn entries_are_grouped_by_their_issue_in_issue_order() {
+        assert_eq!(
+            by_issue([(2, "b"), (1, "a"), (2, "c")].into_iter()),
+            "#1: a; #2: b, c"
+        );
+        assert_eq!(by_issue(std::iter::empty()), "");
+    }
+}

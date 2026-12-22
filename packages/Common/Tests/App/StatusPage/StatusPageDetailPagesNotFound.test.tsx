@@ -23,15 +23,15 @@ import StatusPageUtil from "../../../../App/FeatureSet/StatusPage/src/Utils/Stat
 const STATUS_PAGE_ID: string = "33333333-3333-4333-8333-333333333333";
 const ITEM_ID: string = "44444444-4444-4444-8444-444444444444";
 
-type PostResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
-type RespondToPostFunction = (url: string) => PostResponse;
+type ReadResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
+type RespondToReadFunction = (url: string) => ReadResponse;
 
 /*
  * Each test swaps this out to describe what the status page API returns for the
  * request the page under test makes.
  */
-let mockRespondToPost: RespondToPostFunction = (): PostResponse => {
-  throw new Error("mockRespondToPost was not set by the test");
+let mockRespondToRead: RespondToReadFunction = (): ReadResponse => {
+  throw new Error("mockRespondToRead was not set by the test");
 };
 
 let mockLogoutCallCount: number = 0;
@@ -56,8 +56,8 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: (options: { url: { toString: () => string } }) => {
-        return Promise.resolve(mockRespondToPost(options.url.toString()));
+      get: (options: { url: { toString: () => string } }) => {
+        return Promise.resolve(mockRespondToRead(options.url.toString()));
       },
       getDefaultHeaders: () => {
         return {};
@@ -159,7 +159,7 @@ describe("Status page detail pages when the item is not available", () => {
      * no monitors on this status page, so the API filters it out and returns an
      * empty list with a 200.
      */
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         return successResponse({
           incidents: [],
@@ -195,7 +195,7 @@ describe("Status page detail pages when the item is not available", () => {
   });
 
   test("incident page surfaces the error when the incident lookup itself fails", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return errorResponse(403, "This status page is not public.");
     };
 
@@ -215,7 +215,7 @@ describe("Status page detail pages when the item is not available", () => {
 
   test("incident page logs the user out when the lookup comes back unauthorized", async () => {
     // An expired session has to reach the auth check rather than read as "not found".
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return errorResponse(401, "Not authorized.");
     };
 
@@ -227,7 +227,7 @@ describe("Status page detail pages when the item is not available", () => {
   });
 
   test("incident page still renders the incident when one is found", async () => {
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         return successResponse({
           incidents: [
@@ -259,7 +259,7 @@ describe("Status page detail pages when the item is not available", () => {
   });
 
   test("scheduled maintenance page shows the empty state when the event is not found", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return successResponse({
         scheduledMaintenanceEvents: [],
         scheduledMaintenanceEventsPublicNotes: [],
@@ -284,7 +284,7 @@ describe("Status page detail pages when the item is not available", () => {
   });
 
   test("announcement page shows the empty state when the announcement is not found", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return successResponse({
         announcements: [],
         statusPageResources: [],

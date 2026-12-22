@@ -12,7 +12,7 @@ import {
   MAX_DATA_STORE_OWNER_EVIDENCE,
 } from "../../Types/DataSecurity/DataStoreOwnerProposal";
 import { isCodeOwnerTeam } from "../CodeRepository/CodeOwners";
-import FeedPersonNameRule from "../../Server/Utils/Feed/FeedPersonNameRule";
+import FeedPersonNameRule from "../Feed/FeedPersonNameRule";
 
 /*
  * WHO THE EVIDENCE OF A STORE'S OWNERS NAMES, IN ONEUPTIME (#10374).

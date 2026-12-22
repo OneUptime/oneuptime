@@ -8,6 +8,7 @@ import {
   TelemetryIngestionBudgetSignalStatus,
   TelemetryIngestionBudgetState,
   TelemetryIngestionBudgetStatus,
+  TelemetryIngestionBudgetTotalStatus,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
 import { Translator } from "../../../Types/Translator";
 import API from "../../Utils/API/API";
@@ -15,7 +16,7 @@ import { translationKey } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import Alert, { AlertType } from "../Alerts/Alert";
 import { ButtonStyleType } from "../Button/Button";
-import Card from "../Card/Card";
+import Card, { CardButtonSchema } from "../Card/Card";
 import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import Pill from "../Pill/Pill";
 import { getTableHeaderButtons } from "../Table/TableHeaderControls";
@@ -28,11 +29,13 @@ import useResizableColumns, {
 } from "../Table/ColumnResize/useResizableColumns";
 import { getTelemetryUsageSignalTitle } from "../TelemetryUsage/TelemetryUsageWords";
 import {
+  ALL_SIGNALS_TOTAL_TITLE,
   formatTelemetryIngestionBudgetBytes,
   formatTelemetryIngestionBudgetRate,
   getTelemetryIngestionBudgetBarPercent,
   hasTelemetryIngestionBudgets,
   isTelemetryIngestionBudgetSignalShown,
+  isTelemetryIngestionBudgetTotalShown,
   TELEMETRY_INGESTION_BUDGET_BAR_COLORS,
   TELEMETRY_INGESTION_BUDGET_SOURCE_LABELS,
   TELEMETRY_INGESTION_BUDGET_STATE_COLORS,
@@ -105,6 +108,12 @@ export interface ComponentProps {
   ingestionKeyId?: string | undefined;
   // Draw nothing when no budget or rate is in force anywhere.
   hideWhenUnbudgeted?: boolean | undefined;
+  // Optional extra action buttons in the header toolbar (e.g. Split by Signal).
+  extraButtons?: Array<CardButtonSchema> | undefined;
+  // Optional callback invoked whenever the status loads or refreshes.
+  onStatusLoaded?:
+    | ((status: TelemetryIngestionBudgetStatus) => void)
+    | undefined;
 }
 
 const getResetsAt: (status: TelemetryIngestionBudgetStatus) => string = (
@@ -353,14 +362,140 @@ const getSignalTableColumnIds: (
   ];
 };
 
+const TotalRow: FunctionComponent<{
+  total: TelemetryIngestionBudgetTotalStatus;
+}> = (props: { total: TelemetryIngestionBudgetTotalStatus }): ReactElement => {
+  const translator: Translator = useTranslator();
+  const state: TelemetryIngestionBudgetState = props.total.state;
+  const label: string = TELEMETRY_INGESTION_BUDGET_STATE_LABELS[state];
+
+  return (
+    <tr
+      key="project-total"
+      data-testid="telemetry-ingestion-budget-row-project-total"
+      className="border-t border-gray-200 bg-gray-50/70"
+    >
+      <td className="py-3 pr-4 align-top text-sm font-semibold text-gray-900">
+        {translator.translateText(ALL_SIGNALS_TOTAL_TITLE) ||
+          ALL_SIGNALS_TOTAL_TITLE}
+      </td>
+      <td className="py-3 pr-4 align-top text-sm text-gray-800">
+        <div className="tabular-nums font-medium">
+          {props.total.usedBytes === null ? (
+            <TableEmptyValue />
+          ) : (
+            formatTelemetryIngestionBudgetBytes(
+              props.total.usedBytes,
+              translator,
+            )
+          )}
+          {props.total.percentUsed !== null ? (
+            <span className="ml-1 font-normal text-gray-500">
+              ({translator.formatNumber(Math.floor(props.total.percentUsed))}%)
+            </span>
+          ) : (
+            <></>
+          )}
+        </div>
+        {props.total.dailyBudgetBytes !== null ? (
+          <div
+            className="mt-1.5 h-1.5 w-32 overflow-hidden rounded-full bg-gray-200/70"
+            role="presentation"
+          >
+            <div
+              className={`h-1.5 rounded-full ${TELEMETRY_INGESTION_BUDGET_BAR_COLORS[state]}`}
+              style={{
+                width: `${getTelemetryIngestionBudgetBarPercent(props.total)}%`,
+              }}
+            />
+          </div>
+        ) : (
+          <></>
+        )}
+      </td>
+      <td className="py-3 pr-4 align-top text-sm text-gray-800">
+        <div className="tabular-nums font-medium">
+          {props.total.dailyBudgetBytes === null ? (
+            <TableEmptyValue />
+          ) : (
+            formatTelemetryIngestionBudgetBytes(
+              props.total.dailyBudgetBytes,
+              translator,
+            )
+          )}
+        </div>
+        {props.total.dailyBudgetSource &&
+        props.total.dailyBudgetBytes !== null ? (
+          <div className="text-xs text-gray-500">
+            {translator.translateText(
+              TELEMETRY_INGESTION_BUDGET_SOURCE_LABELS[
+                props.total.dailyBudgetSource
+              ],
+            )}
+          </div>
+        ) : (
+          <></>
+        )}
+      </td>
+      <td className="max-md:hidden py-3 pr-4 align-top text-sm text-gray-700 md:table-cell">
+        <span className="tabular-nums">
+          {props.total.rateLimitBytesPerSecond === null ? (
+            <TableEmptyValue />
+          ) : (
+            formatTelemetryIngestionBudgetRate(
+              props.total.rateLimitBytesPerSecond,
+              translator,
+            )
+          )}
+        </span>
+      </td>
+      <td className="max-md:hidden py-3 pr-4 align-top text-sm text-gray-700 md:table-cell">
+        <span className="tabular-nums">
+          {props.total.droppedBytes ? (
+            formatTelemetryIngestionBudgetBytes(
+              props.total.droppedBytes,
+              translator,
+            )
+          ) : (
+            <TableEmptyValue />
+          )}
+        </span>
+      </td>
+      <td className="max-md:hidden py-3 pr-4 align-top text-sm text-gray-700 md:table-cell">
+        <span className="tabular-nums">
+          {props.total.throttledRequests ? (
+            translator.translatePlural(
+              {
+                one: "{{count}} request",
+                other: "{{count}} requests",
+              },
+              props.total.throttledRequests,
+            )
+          ) : (
+            <TableEmptyValue />
+          )}
+        </span>
+      </td>
+      <td className="py-3 align-top text-sm">
+        <Pill
+          text={label}
+          color={TELEMETRY_INGESTION_BUDGET_STATE_COLORS[state]}
+        />
+      </td>
+    </tr>
+  );
+};
+
 export const SignalTable: FunctionComponent<{
   scopes: Array<TelemetryIngestionBudgetScopeStatus>;
   nameColumn: SignalTableNameColumn;
   dataTestId: string;
+  projectTotal?: TelemetryIngestionBudgetTotalStatus | null | undefined;
 }> = (props: {
   scopes: Array<TelemetryIngestionBudgetScopeStatus>;
   nameColumn: SignalTableNameColumn;
   dataTestId: string;
+  projectTotal?: TelemetryIngestionBudgetTotalStatus | null | undefined;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const isNamed: boolean = props.nameColumn !== "none";
@@ -478,6 +613,13 @@ export const SignalTable: FunctionComponent<{
           </tr>
         </thead>
         <tbody>
+          {props.nameColumn === "none" &&
+          props.projectTotal &&
+          isTelemetryIngestionBudgetTotalShown(props.projectTotal) ? (
+            <TotalRow total={props.projectTotal} />
+          ) : (
+            <></>
+          )}
           {props.scopes.map(
             (scope: TelemetryIngestionBudgetScopeStatus): ReactElement => {
               return (
@@ -529,6 +671,7 @@ const TelemetryIngestionBudgetStatusCard: FunctionComponent<ComponentProps> = (
 
         if (isCurrent) {
           setStatus(readable);
+          props.onStatusLoaded?.(readable);
         }
       })
       .catch((err: unknown) => {
@@ -564,8 +707,9 @@ const TelemetryIngestionBudgetStatusCard: FunctionComponent<ComponentProps> = (
         : !hasTelemetryIngestionBudgets(status)),
   );
 
-  const refreshButtons: ReturnType<typeof getTableHeaderButtons> =
+  const cardButtons: ReturnType<typeof getTableHeaderButtons> =
     getTableHeaderButtons([
+      ...(props.extraButtons || []),
       {
         title: "",
         buttonStyle: ButtonStyleType.ICON,
@@ -582,11 +726,23 @@ const TelemetryIngestionBudgetStatusCard: FunctionComponent<ComponentProps> = (
    * project's refused it, so it is told on a page with no budget too. Not
    * on a key's own page, whose Refused Telemetry card lists the key's.
    */
+  const refreshOnlyButtons: ReturnType<typeof getTableHeaderButtons> =
+    getTableHeaderButtons([
+      {
+        title: "",
+        buttonStyle: ButtonStyleType.ICON,
+        icon: IconProp.Refresh,
+        onClick: () => {
+          setRefreshCount(refreshCount + 1);
+        },
+      },
+    ]);
+
   const queueRefusals: ReactElement =
     !props.ingestionKeyId && status && !error ? (
       <TelemetryQueueRefusalsCard
         refusals={status.queueRefusals || []}
-        buttons={refreshButtons}
+        buttons={refreshOnlyButtons}
       />
     ) : (
       <></>
@@ -644,6 +800,7 @@ const TelemetryIngestionBudgetStatusCard: FunctionComponent<ComponentProps> = (
           scopes={keyScope ? [keyScope] : [status.project]}
           nameColumn="none"
           dataTestId="telemetry-ingestion-budget-project-table"
+          projectTotal={keyScope ? null : status.projectTotal}
         />
       </div>
     );
@@ -683,7 +840,7 @@ const TelemetryIngestionBudgetStatusCard: FunctionComponent<ComponentProps> = (
             : undefined
         }
         headerLayout="toolbar"
-        buttons={refreshButtons}
+        buttons={cardButtons}
       >
         {getBody()}
       </Card>

@@ -1,0 +1,123 @@
+# A page's live updates over HTTP long-polling, with several app pods (issue
+# #12595). engine.io answers a long-polling page's requests only on the app
+# pod that holds its session, and through the app Service kube-proxy held
+# each of the gateway's pooled connections to some pod, so with more than one
+# app replica such a page kept being refused and reconnecting.
+#
+# The chart now gives the app a headless Service, whose name resolves to each
+# ready app pod, and hands its name to the gateway as
+# SERVER_APP_REALTIME_HOSTNAME: the gateway's /realtime pool keeps a page on
+# one pod by the oneuptime_realtime_route cookie
+# (packages/Nginx/Tests/RealtimeLongPollingAffinity.test.js holds the
+# gateway's side).
+suite: realtime long-polling affinity
+release:
+  name: oneuptime
+  namespace: oneuptime
+templates:
+  - templates/app.yaml
+  - templates/app-headless-service.yaml
+  - templates/nginx.yaml
+tests:
+  - it: gives the app a headless Service on its HTTP port
+    template: templates/app-headless-service.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Service
+      - equal:
+          path: metadata.name
+          value: oneuptime-app-headless
+      - equal:
+          path: spec.clusterIP
+          value: None
+      - equal:
+          path: spec.ports
+          value:
+            - name: http
+              port: 3002
+              targetPort: 3002
+              protocol: TCP
+
+  - it: selects the pods the app Service selects
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    asserts:
+      - equal:
+          path: metadata.name
+          value: oneuptime-app
+      - equal:
+          path: spec.selector
+          value:
+            app: oneuptime-app
+
+  - it: and the headless Service selects the same ones
+    template: templates/app-headless-service.yaml
+    asserts:
+      - equal:
+          path: spec.selector
+          value:
+            app: oneuptime-app
+
+  - it: follows the app's HTTP port
+    template: templates/app-headless-service.yaml
+    set:
+      app.ports.http: 3100
+    asserts:
+      - equal:
+          path: spec.ports[0].port
+          value: 3100
+      - equal:
+          path: spec.ports[0].targetPort
+          value: 3100
+
+  - it: tells the gateway the headless Service's name, for its /realtime pool
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVER_APP_REALTIME_HOSTNAME
+            value: oneuptime-app-headless.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVER_APP_REALTIME_HOSTNAME
+          any: true
+          count: 1
+
+  - it: names it in the cluster's own domain
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      global.clusterDomain: cluster.example
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVER_APP_REALTIME_HOSTNAME
+            value: oneuptime-app-headless.oneuptime.svc.cluster.example
+
+  - it: renders no headless Service without the app
+    template: templates/app-headless-service.yaml
+    set:
+      app.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders no headless Service when the chart deploys no workloads
+    template: templates/app-headless-service.yaml
+    set:
+      deployment.disableDeployments: true
+    asserts:
+      - hasDocuments:
+          count: 0

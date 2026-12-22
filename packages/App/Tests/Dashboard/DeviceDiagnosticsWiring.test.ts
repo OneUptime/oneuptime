@@ -4,7 +4,9 @@ import path from "path";
 
 /*
  * Issue #3745: Ping / Traceroute from the topology drawer and the device
- * Overview.
+ * Overview. Issue #12546: the Overview's Connectivity card moved up, under
+ * the device's health, with the buttons in its header and the latest check
+ * beside the round-trip chart.
  *
  * What is pinned here is wiring — which surface gates on which permission,
  * that the drawer's diagnostics are hidden rather than disabled, that the
@@ -29,18 +31,27 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
-const MIGRATIONS_DIR: string = path.join(
-  COMMON_ROOT,
-  "Server",
-  "Infrastructure",
-  "Postgres",
-  "SchemaMigrations",
+const REPO_ROOT: string = path.join(APP_ROOT, "..", "..");
+const RUST_PG_BASELINE_DIR: string = path.join(
+  REPO_ROOT,
+  "rust",
+  "crates",
+  "ou-db-pg",
+  "baseline",
+);
+const RUST_RECORD_TABLES: string = path.join(
+  REPO_ROOT,
+  "rust",
+  "crates",
+  "ou-db-pg",
+  "src",
+  "server_products",
+  "record_tables.rs",
 );
 
 const IMPORT_SPECIFIER_PATTERN: RegExp = /from\s+"([^"]+)"/g;
 const BROWSER_BOUND_MODULE_PATTERN: RegExp =
   /Utils\/RouteMap|Utils\/PageMap|UI\/Utils\/Navigation|UI\/Utils\/ModelAPI/;
-const EXPORTED_CLASS_PATTERN: RegExp = /export class (\w+)/;
 
 function stripComments(raw: string): string {
   return raw.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
@@ -83,6 +94,13 @@ const CARD: string = readCode(
   "Components",
   "NetworkDevice",
   "DeviceDiagnosticsCard.tsx",
+);
+
+const DIAGNOSTICS: string = readCode(
+  DASHBOARD_SRC,
+  "Components",
+  "NetworkDevice",
+  "DeviceDiagnostics.tsx",
 );
 
 const LATENCY_TREND: string = readCode(
@@ -470,24 +488,52 @@ describe("the pure view-model", () => {
 });
 
 describe("the device Overview page", () => {
-  test("mounts the Connectivity tools card after Connected to", () => {
+  /*
+   * Whether the device can be reached right now, and how well, is part of
+   * "is it OK?" - the question the page answers first (issue #12546). The
+   * card sits right under the health hero and the open incidents and
+   * alerts, above the device's details, its interfaces and what it is
+   * connected to. Under those three it was past the fold, for the check
+   * people open a device page to run.
+   */
+  test("mounts the Connectivity card right under the activity cards, above the device's details", () => {
     expect(OVERVIEW).toContain(
       'import DeviceDiagnosticsCard from "../../../Components/NetworkDevice/DeviceDiagnosticsCard";',
     );
 
-    const attachmentAt: number = OVERVIEW.indexOf("<DeviceAttachmentCard");
+    const heroAt: number = OVERVIEW.indexOf("<DeviceStatusHero");
+    const activityAt: number = OVERVIEW.indexOf("<ResourceActivityCards");
+    const activityEndsAt: number = OVERVIEW.indexOf("/>", activityAt);
     const diagnosticsAt: number = OVERVIEW.indexOf("<DeviceDiagnosticsCard");
+    const detailsAt: number = OVERVIEW.indexOf('name="Network Device Details"');
+    const interfacesAt: number = OVERVIEW.indexOf("<DeviceInterfacesPreview");
+    const attachmentAt: number = OVERVIEW.indexOf("<DeviceAttachmentCard");
 
-    expect(attachmentAt).toBeGreaterThan(-1);
-    expect(diagnosticsAt).toBeGreaterThan(attachmentAt);
+    expect(heroAt).toBeGreaterThan(-1);
+    expect(activityAt).toBeGreaterThan(heroAt);
+    expect(diagnosticsAt).toBeGreaterThan(activityAt);
+    // Nothing between the activity cards and it but a comment's braces.
+    expect(
+      OVERVIEW.slice(activityEndsAt + 2, diagnosticsAt)
+        .replace(/\{\s*\}/g, "")
+        .trim(),
+    ).toBe("");
+    expect(detailsAt).toBeGreaterThan(diagnosticsAt);
+    expect(interfacesAt).toBeGreaterThan(detailsAt);
+    expect(attachmentAt).toBeGreaterThan(interfacesAt);
+    // Once: it moved, it was not copied.
+    expect(OVERVIEW.indexOf("<DeviceDiagnosticsCard", diagnosticsAt + 1)).toBe(
+      -1,
+    );
   });
 
   /*
    * The card is mounted for everyone who can see the device: its latency
-   * trend is read-only. Only the Ping / Traceroute buttons inside it are
-   * behind the create permission — hidden, not disabled, for the same
-   * reason as the drawer's — and the card is handed that decision rather
-   * than making it, so both surfaces gate the same way.
+   * trend and latest check are read-only. Only the Ping / Traceroute
+   * buttons inside it are behind the create permission — hidden, not
+   * disabled, for the same reason as the drawer's — and the card is handed
+   * that decision rather than making it, so both surfaces gate the same
+   * way.
    */
   test("mounts the card unconditionally and hands it the permission", () => {
     expect(OVERVIEW).toMatch(
@@ -501,25 +547,52 @@ describe("the device Overview page", () => {
     );
   });
 
-  test("the card is the one the docs name, and gates only the buttons", () => {
-    expect(CARD).toContain('title="Connectivity tools"');
+  /*
+   * Called what the topology drawer calls the same section, and what the
+   * docs call the card. Ping and Traceroute are the card's header actions
+   * (Card's buttons), offered with the permission and a probe to run from;
+   * the chart and the latest check are drawn for every reader.
+   */
+  test("the card is the one the docs name, and gates only its header buttons", () => {
+    expect(CARD).toContain('title="Connectivity"');
     expect(CARD).toContain("canRunDiagnostics: boolean;");
-    expect(CARD).toContain("<DeviceLatencyTrend");
+    expect(CARD).toContain(
+      "const canPressButtons: boolean = props.canRunDiagnostics && !diagnostics.isDeviceLoading && !diagnostics.deviceError && Boolean(diagnostics.device?.probeId);",
+    );
     expect(CARD).toMatch(
-      /props\.canRunDiagnostics \?[\s\S]*?<DeviceDiagnostics/,
+      /const buttons: Array<ReactElement> \| undefined = canPressButtons \? \[ <Button key="ping"/,
     );
-    expect(CARD).not.toMatch(
-      /props\.canRunDiagnostics[^]*?<DeviceLatencyTrend/,
+    expect(CARD).toContain("buttons={buttons}");
+    // The chart, in the body's grid, behind no condition.
+    expect(CARD).toContain(
+      '<div className="min-w-0"> <DeviceLatencyTrend networkDeviceId={props.modelId} /> </div>',
     );
+    expect(CARD).not.toMatch(/\?\s*\(?\s*<DeviceLatencyTrend/);
   });
 
   /*
-   * DeviceDiagnostics reads the device itself, so the drawer and the card
-   * say "no probe assigned" from the same read; a second read here would
+   * useDeviceDiagnostics reads the device and the latest check, so the
+   * drawer and the card say "no probe assigned" from the same read, and
+   * the card makes no request of its own - a second device read here would
    * be the same request twice per page.
    */
-  test("the card fetches nothing of its own", () => {
-    expect(CARD).not.toContain("ModelAPI");
+  test("the card reads only through the diagnostics hook, which reads the latest check for it", () => {
+    expect(CARD).toContain(
+      "useDeviceDiagnostics({ networkDeviceId: props.modelId, modelAPI: props.modelAPI, readsLatestCheck: true, })",
+    );
+    expect(CARD).not.toMatch(/\.(getItem|getList|create|count|getCount)\b/);
+  });
+
+  /*
+   * The drawer opens for every device clicked across the map: a teammate's
+   * traceroute from forty minutes ago would push each one's links down. It
+   * runs and polls through the same hook, and reads no latest check.
+   */
+  test("the topology drawer's diagnostics read no latest check", () => {
+    expect(DIAGNOSTICS).toContain(
+      "useDeviceDiagnostics({ networkDeviceId: props.networkDeviceId, modelAPI: props.modelAPI, })",
+    );
+    expect(DIAGNOSTICS).not.toContain("readsLatestCheck");
   });
 });
 
@@ -554,34 +627,25 @@ describe("the ping round-trip-time metric name", () => {
   });
 });
 
-describe("the NetworkDeviceDiagnostic migration", () => {
+describe("the NetworkDeviceDiagnostic table in Rust PostgreSQL baseline", () => {
   /*
-   * A generated migration that is not in the Index never runs, and the
-   * first create then fails with "relation does not exist". Only asserted
-   * when a migration exists, because the coordinator generates it after the
-   * model lands.
+   * The Rust backend bootstraps PostgreSQL from ou-db-pg/baseline/schema.sql
+   * and records the TypeORM migration names in typeorm_migrations.tsv; the
+   * table is also listed in server_products/record_tables.rs so CRUD serves it.
    */
-  test("is registered in the migrations Index when one has been generated", () => {
-    const migrationFiles: Array<string> = fs
-      .readdirSync(MIGRATIONS_DIR)
-      .filter((name: string): boolean => {
-        return name.endsWith(".ts") && name.includes("NetworkDeviceDiagnostic");
-      });
+  test("is defined in the baseline schema, migrations ledger and record tables", () => {
+    const schema: string = fs.readFileSync(
+      path.join(RUST_PG_BASELINE_DIR, "schema.sql"),
+      "utf8",
+    );
+    const migrations: string = fs.readFileSync(
+      path.join(RUST_PG_BASELINE_DIR, "typeorm_migrations.tsv"),
+      "utf8",
+    );
+    const recordTables: string = fs.readFileSync(RUST_RECORD_TABLES, "utf8");
 
-    if (migrationFiles.length === 0) {
-      return;
-    }
-
-    const index: string = readCode(MIGRATIONS_DIR, "Index.ts");
-
-    for (const file of migrationFiles) {
-      const source: string = readRaw(MIGRATIONS_DIR, file);
-      const match: RegExpMatchArray | null = source.match(
-        EXPORTED_CLASS_PATTERN,
-      );
-
-      expect([file, match !== null]).toEqual([file, true]);
-      expect([file, index.includes(match![1]!)]).toEqual([file, true]);
-    }
+    expect(schema).toContain('CREATE TABLE public."NetworkDeviceDiagnostic"');
+    expect(migrations).toContain("AddNetworkDeviceDiagnostic1792800000000");
+    expect(recordTables).toContain('"NetworkDeviceDiagnostic"');
   });
 });

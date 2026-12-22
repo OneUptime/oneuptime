@@ -120,11 +120,11 @@ function resolveImport(
   return isRepositoryFile(real) ? real : null;
 }
 
-// A frontend's program, from its tsconfig's files or from these.
-function readProgram(directory: string, fromFiles?: Array<string>): Program {
+// A frontend's program, from its tsconfig's files.
+function readProgram(directory: string): Program {
   const configured: { roots: Array<string>; options: ts.CompilerOptions } =
     readProgramRoots(directory);
-  const roots: Array<string> = fromFiles || configured.roots;
+  const roots: Array<string> = configured.roots;
   const options: ts.CompilerOptions = configured.options;
   const cache: ts.ModuleResolutionCache = ts.createModuleResolutionCache(
     directory,
@@ -222,39 +222,5 @@ describe("each frontend's type-check holds its own files, not the server's", () 
 
       expect(serverOnly).toEqual([]);
     },
-  );
-
-  test("the Admin Dashboard's server is checked with App's, where the server is", () => {
-    const serve: string = fs.realpathSync(
-      path.join(FEATURE_SETS, "AdminDashboard", "Serve.ts"),
-    );
-
-    expect(
-      (programs.get("AdminDashboard") as Program).reachedFrom.has(serve),
-    ).toBe(false);
-    expect(readProgramRoots(APP_DIRECTORY).roots).toContain(serve);
-  });
-
-  test(
-    "the guard reaches the server when a frontend's file imports the gate",
-    () => {
-      // Serve.ts's imports, followed as the Admin Dashboard's program would.
-      const serve: string = fs.realpathSync(
-        path.join(FEATURE_SETS, "AdminDashboard", "Serve.ts"),
-      );
-      const reached: Array<string> = [
-        ...readProgram(path.join(FEATURE_SETS, "AdminDashboard"), [
-          serve,
-        ]).reachedFrom.keys(),
-      ];
-
-      expect(reached).toContain(SERVER_ONLY[1]);
-      expect(
-        reached.filter((file: string): boolean => {
-          return file.startsWith(SERVER_ONLY[0] as string);
-        }).length,
-      ).toBeGreaterThan(100);
-    },
-    WALK_TIMEOUT_IN_MS,
   );
 });

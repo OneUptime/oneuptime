@@ -184,8 +184,8 @@ Feed URLs never redirect. They answer `200` on whichever scheme reaches OneUptim
 Calendar apps do not deliver alarms from subscribed feeds — Google drops them, Apple strips them by default, Outlook flattens them — so OneUptime sends its own.
 
 :::steps
-1. Open **User Settings** > **Profile & Calendar** > **Calendar Feed**.
-2. On the **Remind me before shifts** card, pick lead times: **1 week**, **1 day**, **1 hour**, **15 min** or, with **Custom**, a custom value between 15 minutes and 14 days. You can pick several at once.
+1. Open **User Settings** > **Notification Settings** (On-Call tab) under **Before my on-call shift starts**, or **User Settings** > **Profile & Calendar** > **Calendar Feed** on the **Remind me before shifts** card.
+2. Pick lead times: **1 week**, **1 day** (on by default), **1 hour**, **15 min** or, with **Custom**, a custom value between 15 minutes and 14 days. You can pick several at once.
 3. Choose how reminders reach you under **Before my on-call shift starts** on **User Settings** > **Notification Settings** (On-Call tab). Email and push are on by default.
 :::
 
@@ -246,7 +246,7 @@ The feed shows the rotation **as it is configured now**, including for past days
 OneUptime's own Nginx keeps feed requests out of its logs:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ So a token never lands in a log file next to a client address; the application n
 
 ## Self-hosted configuration
 
-Nothing needs to be switched on: feeds work on every install. Four environment variables control them, set in `config.env` for Docker Compose or under `onCallCalendarFeed` in the Helm values (see the chart's [configuration reference](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
+Nothing needs to be switched on: feeds work on every install. Four environment variables control them, set in `config.env` for Docker Compose or under `onCallCalendarFeed` in the Helm values (see the chart's [configuration reference](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
 
 | Variable | Helm value | Default | Effect |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Nothing needs to be switched on: feeds work on every install. Four environment v
 Also relevant:
 
 - **`HOST` and `HTTP_PROTOCOL`** build the links. If `HOST` is empty or `localhost`, or `HTTP_PROTOCOL` is `http`, the feed page shows a warning and the links will not work from outside. If `HOST` is a private address — `10.x`, `172.16–31.x`, `192.168.x`, a name without a dot such as a container name, or a name under `.internal`, `.local`, `.lan` and the like — the page says Google Calendar and Outlook on the web cannot reach the link; apps on a computer in the same network still can.
-- **`TRUSTED_PROXY_HOPS`** decides which address the per-address limit counts. The default `1` is right for the stock Docker Compose and Helm layouts; add one for every proxy of your own — a CDN, WAF or load balancer — that appends to `X-Forwarded-For`, otherwise every calendar client looks like the same address and shares one budget. See [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) in the chart documentation.
+- **`TRUSTED_PROXY_HOPS`** decides which address the per-address limit counts. The default `1` is right for the stock Docker Compose and Helm layouts; add one for every proxy of your own — a CDN, WAF or load balancer — that appends to `X-Forwarded-For`, otherwise every calendar client looks like the same address and shares one budget. See [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) in the chart documentation.
 - **Redis** backs the caches and the rate limiter. Both degrade gracefully: without Redis, feeds still render, only more slowly, and the limiter lets requests through.
 - In the Helm chart's split mode (`worker.enabled: true`) feeds render on the API tier, so size that tier for a burst of calendar clients polling at the top of the hour.
 - The Nginx access-log exemption shown above is part of the shipped `packages/Nginx/default.conf.template`; keep it if you customise the template.

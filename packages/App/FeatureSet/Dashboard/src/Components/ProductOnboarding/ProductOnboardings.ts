@@ -1,3 +1,4 @@
+import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
@@ -88,6 +89,23 @@ const TELEMETRY_GUIDED_SETUP: ProductOnboarding["guidedSetup"] = {
   buttonTitle: translationKey("Guided setup"),
   modelType: TelemetryIngestionKey,
   alsoCreates: [Monitor],
+};
+
+/*
+ * "Connect your servers, Kubernetes, cloud or Docker" (#11670, #11991),
+ * from the infrastructure products themselves: Hosts, Kubernetes, Docker and
+ * Cloud all open the shared Infrastructure guided setup.
+ */
+const INFRASTRUCTURE_GUIDED_SETUP: ProductOnboarding["guidedSetup"] = {
+  page: PageMap.INFRASTRUCTURE_GUIDED_SETUP,
+  buttonTitle: translationKey("Guided setup"),
+  modelType: TelemetryIngestionKey,
+};
+
+const CLOUD_INFRASTRUCTURE_GUIDED_SETUP: ProductOnboarding["guidedSetup"] = {
+  page: PageMap.INFRASTRUCTURE_GUIDED_SETUP,
+  buttonTitle: translationKey("Guided setup"),
+  modelType: CloudConnection,
 };
 
 export const PRODUCT_ONBOARDINGS: Record<
@@ -207,7 +225,7 @@ export const PRODUCT_ONBOARDINGS: Record<
   },
   [ProductKey.Llm]: {
     page: PageMap.LLM,
-    name: translationKey("AI / LLM"),
+    name: translationKey("LLM Observability"),
     showcase: LLM_SHOWCASE,
     docsRoute: docs("telemetry/ai-llm-observability"),
   },
@@ -237,15 +255,15 @@ export const PRODUCT_ONBOARDINGS: Record<
   },
   [ProductKey.AIInsights]: {
     page: PageMap.AI_INSIGHTS,
-    name: translationKey("Insights"),
+    name: translationKey("AI Insights"),
     showcase: AI_INSIGHTS_SHOWCASE,
-    docsRoute: docs("ai/ai-sre"),
+    docsRoute: docs("ai/ai-sre#insights-proactive-detection"),
   },
   [ProductKey.Code]: {
     page: PageMap.CODE,
     name: translationKey("Code"),
     showcase: CODE_SHOWCASE,
-    docsRoute: docs("ai/github-app"),
+    docsRoute: docs("ai/ai-agent"),
   },
   [ProductKey.Inventory]: {
     page: PageMap.INVENTORY,
@@ -283,18 +301,21 @@ export const PRODUCT_ONBOARDINGS: Record<
     name: translationKey("Hosts"),
     showcase: HOST_SHOWCASE,
     docsRoute: docs("telemetry/hosts"),
+    guidedSetup: INFRASTRUCTURE_GUIDED_SETUP,
   },
   [ProductKey.Kubernetes]: {
     page: PageMap.KUBERNETES_CLUSTERS,
     name: translationKey("Kubernetes"),
     showcase: KUBERNETES_CLUSTER_SHOWCASE,
     docsRoute: docs("telemetry/kubernetes-agent"),
+    guidedSetup: INFRASTRUCTURE_GUIDED_SETUP,
   },
   [ProductKey.Docker]: {
     page: PageMap.DOCKER_HOSTS,
     name: translationKey("Docker"),
     showcase: DOCKER_HOST_SHOWCASE,
     docsRoute: docs("telemetry/docker-host"),
+    guidedSetup: INFRASTRUCTURE_GUIDED_SETUP,
   },
   [ProductKey.DockerSwarm]: {
     page: PageMap.DOCKER_SWARM_CLUSTERS,
@@ -361,6 +382,7 @@ export const PRODUCT_ONBOARDINGS: Record<
     name: translationKey("Cloud"),
     showcase: CLOUD_SHOWCASE,
     docsRoute: docs("telemetry/cloud-accounts"),
+    guidedSetup: CLOUD_INFRASTRUCTURE_GUIDED_SETUP,
   },
   [ProductKey.AppPlatforms]: {
     page: PageMap.APP_PLATFORMS_OVERVIEW,

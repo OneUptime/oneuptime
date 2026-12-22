@@ -283,6 +283,13 @@ export interface MonitorRecommendationContext {
    */
   hostReportsCpu?: boolean | null | undefined;
   /*
+   * Whether the host is a bare-metal server collected out-of-band via
+   * Redfish BMC (`collectionProtocol === HostCollectionProtocol.Redfish`).
+   * Offered hardware BMC alerts (PSU, drive, thermal, power state) instead of
+   * OS-level server alerts it never emits.
+   */
+  hostIsBareMetalBmc?: boolean | null | undefined;
+  /*
    * Whether a probe collects this cloud. Some series only a native read of an API sends, and on an
    * agent's cloud a template over one would never fire. Anything but true withholds them.
    */

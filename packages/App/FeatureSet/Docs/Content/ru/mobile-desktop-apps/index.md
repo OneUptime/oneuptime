@@ -54,7 +54,7 @@ flowchart TB
 Скачайте его из [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) на iPhone или iPad или из [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) на Android. На телефон Android без Google Play установите вместо этого [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk). Те же ссылки есть в панели управления в разделе **Настройки проекта → Уведомления → Мобильные приложения**.
 
 ### Подключите его к вашему OneUptime
-Откройте приложение, оставьте `https://oneuptime.com` для OneUptime Cloud или введите адрес своего OneUptime и войдите с паролем, ключом доступа или через единый вход.
+Откройте приложение: оно открывается на экране входа OneUptime Cloud, `https://oneuptime.com`. Если OneUptime работает на вашем сервере, нажмите **Using self-hosted? Change server** и введите адрес своего OneUptime. Затем войдите с паролем, ключом доступа или через единый вход, или через Google или Microsoft, если ваш OneUptime их предлагает.
 
 ### Разрешите уведомления
 Разрешите их, когда телефон спросит. Приложение зарегистрирует телефон в каждом из ваших проектов, и вызовы дежурных начнут на него приходить.

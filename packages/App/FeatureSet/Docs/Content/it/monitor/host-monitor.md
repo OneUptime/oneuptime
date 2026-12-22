@@ -268,6 +268,7 @@ La query non ha un **Raggruppa per**. Ogni controllo legge allora solo il disco 
 ## Passaggi successivi
 
 :::cards
+- [Host senza agent](/docs/telemetry/hosts-agentless): Monitorare host Linux, Windows, SNMP o BMC bare-metal da una sonda senza agent.
 - [Collector OpenTelemetry sull'host](/docs/telemetry/host-otel-collector): Installare e configurare il collector che questo monitor legge.
 - [Monitor server / VM](/docs/monitor/server-monitor): Il monitor per macchine a cui un agente invia i report.
 - [Monitor metriche](/docs/monitor/metrics-monitor): Avvisare su qualsiasi metrica, tra host e servizi.

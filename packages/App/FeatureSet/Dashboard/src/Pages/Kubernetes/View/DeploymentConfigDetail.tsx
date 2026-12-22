@@ -3,9 +3,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import Card from "Common/UI/Components/Card/Card";
-import MetricQueryConfigData, {
-  ChartSeries,
-} from "Common/Types/Metrics/MetricQueryConfigData";
+import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import React, {
   Fragment,
@@ -19,7 +17,6 @@ import API from "Common/UI/Utils/API/API";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
-import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
 import KubernetesOverviewTab, {
@@ -38,6 +35,11 @@ import { formatKubernetesCount } from "../Utils/KubernetesCount";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
 } from "../Utils/KubernetesCpuUtils";
+import {
+  POD_CPU_SERIES_KEYS,
+  POD_SERIES_KEYS,
+  getPodSeries,
+} from "../Utils/KubernetesMetricSeries";
 import useNodeAllocatableCpu from "../Utils/useNodeAllocatableCpu";
 import { DEPLOYMENT_CONFIG_POD_ATTRIBUTE } from "../Utils/KubernetesOpenShiftResources";
 import {
@@ -200,16 +202,6 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
   const resourceNamespace: string | undefined =
     objectData?.metadata.namespace || namespace;
 
-  const getSeries: (data: AggregateModel) => ChartSeries = (
-    data: AggregateModel,
-  ): ChartSeries => {
-    const attributes: Record<string, unknown> =
-      (data["attributes"] as Record<string, unknown>) || {};
-    const podName: string =
-      (attributes["resource.k8s.pod.name"] as string) || "Unknown Pod";
-    return { title: podName };
-  };
-
   /*
    * Its pods carry no k8s.deployment.name: k8sattributes resolves a
    * ReplicaSet to its Deployment, not a ReplicationController to its
@@ -242,11 +234,9 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: POD_CPU_SERIES_KEYS,
     },
-    getSeries: getSeries,
+    getSeries: getPodSeries,
     transformValue: KubernetesCpuUtils.makeCpuPercentTransform(allocatable),
   };
 
@@ -268,11 +258,9 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      groupByAttributeKeys: POD_SERIES_KEYS,
     },
-    getSeries: getSeries,
+    getSeries: getPodSeries,
     yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart,
   };
 

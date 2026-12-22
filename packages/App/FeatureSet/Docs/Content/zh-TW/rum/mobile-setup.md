@@ -236,7 +236,7 @@ oneuptime dsym upload "$ARCHIVE_PATH/dSYMs" --app storefront-ios --url https://o
 CLI 會讀取 `.dSYM` 套件、包含它們的資料夾和 zip，以及所在位置的 DWARF 檔案，只傳送每個二進位檔的 UUID、架構和函式名稱：大型應用程式的 dSYM 有數百 MB，而其中的名稱只有幾 MB。不使用 CLI 時，請按原樣傳送 dSYM 的 DWARF 檔案，或 `.dSYM` 套件的 zip，每個檔案最大 50 MB：
 
 ```bash
-curl --fail -X POST "https://oneuptime.com/dsyms/v1/upload" \
+curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload" \
   -H "x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN" \
   -F "appName=storefront-ios" \
   -F "dsym=@MyApp.app.dSYM/Contents/Resources/DWARF/MyApp"

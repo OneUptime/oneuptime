@@ -13,7 +13,6 @@ import InventoryAssetDetailsCard from "../../../Components/Inventory/InventoryAs
 import ManagedDeviceCard from "../../../Components/DeviceManagement/ManagedDeviceCard";
 import ManagedDeviceAppsTable from "../../../Components/DeviceManagement/ManagedDeviceAppsTable";
 import { MANAGED_DEVICE_RESOURCE_TYPE } from "Common/Types/DeviceManagement/ManagedDeviceIdentity";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import {
   InventorySourceDescriptor,
@@ -41,13 +40,26 @@ import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 /*
  * An inventory item at a glance: what it is, where it came from, whether it
@@ -253,10 +265,12 @@ const InventoryItemOverview: FunctionComponent<
        * names and its public addresses - for whoever may read it. Nothing
        * for an item that is not a machine (Components/SecurityConnections).
        */}
-      <ResourceSecurityCard
-        kind={SecurityConnectionKind.InventoryItem}
-        modelId={modelId}
-      />
+      <Suspense fallback={<></>}>
+        <ResourceSecurityCard
+          kind={SecurityConnectionKind.InventoryItem}
+          modelId={modelId}
+        />
+      </Suspense>
 
       <InventoryAttributes
         identifyingAttributes={entity.identifyingAttributes}

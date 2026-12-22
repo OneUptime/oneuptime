@@ -23,7 +23,7 @@ flowchart TB
     pipelines --> stored["Lagret, klar<br/>til søk"]
 ```
 
-- **De virker bare på nye poster.** En regel du oppretter eller endrer, gjelder for poster som kommer inn omtrent ett minutt senere. Poster som allerede er lagret, endres ikke.
+- **De virker bare på nye poster.** En regel du oppretter eller endrer, gjelder for poster som kommer inn noen sekunder senere. Poster som allerede er lagret, endres ikke.
 - **En forkastet post er borte.** Ingen søk, grafer, monitorer eller opptaksregler ser den noen gang, og det lages ikke noe unntak fra den. På OneUptime Cloud blir den heller ikke fakturert.
 - **Hver liste kjører i rekkefølge.** Dra radene i en liste for å endre rekkefølgen. Bare aktiverte filtre og regler kjører.
 
@@ -50,7 +50,7 @@ Klikk på **Opprett Logg Drop Filter**, eller på **Opprett Trase-droppfilter** 
 Under **Handling** beholder du **Forkast** for å kaste hver post som stemmer, eller velger **Eksempel** og fyller inn **Prøveprosent** som skal beholdes, fra 1 til 99. Opprett deretter filteret.
 :::
 
-Filteret begynner å forkaste innen ett minutt. For å lagre det uten å forkaste noe ennå slår du av **Aktivert** under **Avansert** før du oppretter det.
+Filteret begynner å forkaste innen få sekunder. For å lagre det uten å forkaste noe ennå slår du av **Aktivert** under **Avansert** før du oppretter det.
 
 > [!WARNING]
 > En forkastet post kan ikke hentes tilbake. Hold spørringen til et filter smal, og følg med på **Forkastet**-telleren etter at du har opprettet det.

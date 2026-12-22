@@ -1,4 +1,7 @@
-import Breadcrumbs from "../../../UI/Components/Breadcrumbs/Breadcrumbs";
+import Breadcrumbs, {
+  BREADCRUMB_CURRENT_CLASS_NAME,
+  BREADCRUMB_LINK_CLASS_NAME,
+} from "../../../UI/Components/Breadcrumbs/Breadcrumbs";
 import Navigation from "../../../UI/Utils/Navigation";
 import { describe, expect, test, jest } from "@jest/globals";
 import Route from "../../../Types/API/Route";
@@ -123,5 +126,57 @@ describe("Breadcrumbs", () => {
     // The first (non-current) link navigates when clicked.
     anchors[0]?.props["onClick"](mockEvent);
     expect(Navigation.navigate).toHaveBeenCalledTimes(1);
+  });
+
+  test("styles the active current breadcrumb in text-gray-900 with no hover shift and no -mt-1 offsets", () => {
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      get() {
+        return { pathname: "/projects/details" };
+      },
+    });
+
+    const links: Array<Link> = [
+      { title: "Home", to: new Route("/") },
+      { title: "Projects", to: new Route("/projects") },
+      { title: "Details", to: new Route("/projects/details") },
+    ];
+
+    const testRenderer: ReactTestRenderer = renderer.create(
+      <Breadcrumbs links={links} />,
+    );
+    const testInstance: ReactTestInstance = testRenderer.root;
+
+    const currentCrumb: ReactTestInstance = testInstance.find(
+      (node: ReactTestInstance) => {
+        return node.type === "span" && node.props["aria-current"] === "page";
+      },
+    );
+
+    expect(currentCrumb.props["className"]).toContain(
+      BREADCRUMB_CURRENT_CLASS_NAME,
+    );
+    expect(currentCrumb.props["className"]).toContain("text-gray-900");
+    expect(currentCrumb.props["className"]).not.toContain("hover:text-");
+
+    const parentAnchor: ReactTestInstance | undefined =
+      testInstance.findAllByType("a")[1];
+    expect(parentAnchor?.props["className"]).toContain(
+      BREADCRUMB_LINK_CLASS_NAME,
+    );
+    expect(parentAnchor?.props["className"]).toContain("text-gray-500");
+    expect(parentAnchor?.props["className"]).toContain("hover:text-gray-700");
+
+    // No element carries legacy -mt-1 alignment hacks.
+    const elementsWithNegativeTopMargin: Array<ReactTestInstance> =
+      testInstance.findAll((node: ReactTestInstance) => {
+        return (
+          typeof node.props["className"] === "string" &&
+          node.props["className"].split(/\s+/).includes("-mt-1")
+        );
+      });
+    expect(elementsWithNegativeTopMargin).toHaveLength(0);
+
+    testRenderer.unmount();
   });
 });

@@ -1,0 +1,29 @@
+<%#
+   An endpoint's parameters under one heading ("Path Parameters", "Request
+   Body"): each one's name, its type and what it does, in one compact row.
+
+   Locals:
+     heading - the heading above the list, or empty for none.
+     items   - [{ name, type, description, link }]: link, when there is one,
+               is { href, text } - the guide that says more, after the
+               description, opened beside the page so its place is kept.
+-%>
+<% if (typeof heading !== 'undefined' && heading) { %>
+<h3 class="ref-params__heading"><%= heading %></h3>
+<% } %>
+<div class="ref-params">
+   <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
+      <% items.forEach(function (item) { %>
+      <li class="ref-param">
+         <dl class="m-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+            <dt class="sr-only"><%= t('ui.srName') %></dt>
+            <dd><code class="inline-code"><%= item.name %></code></dd>
+            <dt class="sr-only"><%= t('ui.srType') %></dt>
+            <dd class="ref-param__type"><%= item.type %></dd>
+            <dt class="sr-only"><%= t('ui.srDescription') %></dt>
+            <dd class="ref-param__description"><%= item.description %><% if (item.link) { %> <a class="ref-param__link" target="_blank" href="<%= item.link.href %>"><%= item.link.text %></a><% } %></dd>
+         </dl>
+      </li>
+      <% }); %>
+   </ul>
+</div>

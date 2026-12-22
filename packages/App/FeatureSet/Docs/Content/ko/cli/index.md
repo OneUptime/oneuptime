@@ -27,6 +27,7 @@ OneUptime API의 모든 리소스는 명령이며, 450개가 넘습니다. `inci
 ## 시작하기 전에
 
 - **Node.js와 npm**: CLI를 설치할 현재 LTS 릴리스.
+- **CLI가 빌드된 컴퓨터**: 배포판에 관계없이 x64 또는 arm64 Linux(Alpine, Debian 12, Ubuntu 22.04 포함), Intel 또는 Apple 실리콘의 macOS, x64 또는 arm64의 Windows.
 - **프로젝트의 API 키.** **프로젝트 설정 → 고급 → API 키**에서 **API 키 만들기**로 만듭니다. [API 키 만들기](/docs/api-reference/api-reference#api-키-만들기)를 참조하세요.
 - **OneUptime Cloud에서는 Growth 플랜 이상.** 프로젝트의 API 키는 이 플랜에서만 작동합니다. [플랜 미만의 API 키와 SCIM](/docs/api-reference/api-reference#플랜-미만의-api-키와-scim)을 참조하세요.
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+설치하는 동안 패키지는 컴퓨터에 맞게 빌드된 CLI를 GitHub의 OneUptime 릴리스에서 내려받고, 패키지에 든 체크섬으로 확인합니다. 프록시 뒤에서는 `HTTPS_PROXY` 또는 npm의 `https-proxy` 설정이 가리키는 프록시를 거치고, `NO_PROXY`에 나열된 호스트에는 직접 연결합니다. GitHub에 접근할 수 없다면 `ONEUPTIME_CLI_DOWNLOAD_BASE_URL`을 릴리스의 `oneuptime-cli-*` 파일이 있는 미러로, 또는 `ONEUPTIME_CLI_BINARY_PATH`를 직접 빌드한 CLI로 설정하세요.
 
 CLI는 OneUptime과 함께 릴리스되며 버전 번호가 같습니다. 자체 호스팅 OneUptime에서는 명령이 서버의 레코드와 맞도록 사용 중인 OneUptime과 같은 버전의 CLI를 설치하세요.
 
@@ -74,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login`은 OneUptime에 묻지 않고 키를 저장합니다. `--check`는 묻습니다. 키의 프로젝트, 사용 중인 OneUptime 버전과 CLI 버전, 그리고 둘이 다를 때 무엇을 설치해야 하는지 보여 줍니다. OneUptime이 키를 거부하면 [문제 해결](/docs/cli/authentication#문제-해결)을 참조하세요.
+`login`은 키를 저장하기 전에 OneUptime에 확인합니다. `--check`는 묻습니다. 키의 프로젝트, 사용 중인 OneUptime 버전과 CLI 버전, 그리고 둘이 다를 때 무엇을 설치해야 하는지 보여 줍니다. OneUptime이 키를 거부하면 [문제 해결](/docs/cli/authentication#문제-해결)을 참조하세요.
 
 ### 인시던트 나열
 
@@ -100,14 +103,14 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | API 키와 주소를 검증하고 컨텍스트로 저장합니다 | [인증](/docs/cli/authentication#로그인) |
 | `oneuptime context list`, `use`, `current`, `delete` | 저장된 컨텍스트를 나열, 전환, 표시, 삭제합니다 | [인증](/docs/cli/authentication#컨텍스트) |
 | `oneuptime whoami` | 다음 명령이 사용할 URL과 API 키를 보여 주며, `--check`를 붙이면 OneUptime이 키를 받아들이는지도 보여 줍니다 | [인증](/docs/cli/authentication#cli가-사용할-값-확인) |
-| `oneuptime doctor` | 자격 증명, 서버 연결성, CLI 버전 일치 및 관리자 상태를 점검합니다 | [명령 참조](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | 자격 증명, 서버 연결성, CLI 버전 일치를 점검하고, 마스터 API 키가 있으면 서버 자체 검사가 발견한 내용을 나열합니다 | [명령 참조](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | 서비스, 심각도 또는 시간별로 필터링해 애플리케이션 로그를 조회하거나 실시간 추적합니다 | [명령 참조](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | `bash`, `zsh` 또는 `fish`용 셸 자동 완성 스크립트를 출력합니다 | [명령 참조](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | `bash`, `zsh`, `fish` 또는 `powershell`용 셸 자동 완성 스크립트를 출력합니다 | [명령 참조](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | 차트와 OneUptime AI를 위해 배포나 다른 변경을 기록합니다 | [배포 및 변경 사항](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | 프로젝트의 데이터 검사를 저장소의 파일과 일치시킵니다 | [명령 참조](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | 빌드 후 dbt 프로젝트의 아티팩트를 데이터 관측 가능성으로 보냅니다 | [명령 참조](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | 빌드 후 iOS 앱의 dSYM을 보내, 크래시와 앱 멈춤을 함수 이름으로 읽을 수 있게 합니다 | [모바일 설정](/docs/rum/mobile-setup#dsym-업로드하기) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | 한 종류의 레코드를 다룹니다 | [리소스 작업](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | 한 종류의 레코드를 다룹니다 | [리소스 작업](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | 리소스의 필드와 그것을 설정하는 플래그를 나열합니다 | [리소스 작업](/docs/cli/resource-operations#리소스의-필드-보기) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | 인시던트, 경고, 예정된 유지 관리에 대해 대시보드 버튼과 같은 일을 합니다 | [리소스 작업](/docs/cli/resource-operations#인지-해결-메모-추가) |
 | `oneuptime <resource> breakdown`, `export` | 기간의 클라우드 지출을 나누어 보여 주거나 FOCUS 1.2 파일로 내보냅니다(`cloud-cost`용) | [보고서와 내보내기](/docs/telemetry/cloud-costs#보고서와-내보내기) |
@@ -124,8 +127,9 @@ oneuptime resources
 | `--api-key <key>` | 저장된 키 대신 이 명령에 쓸 API 키 |
 | `--url <url>` | 이 명령에 쓸 OneUptime 주소 |
 | `--context <name>` | 현재 컨텍스트 대신 이 명령에 쓸 저장된 컨텍스트 |
-| `-o, --output <format>` | `table`, `json` 또는 `wide`: [출력 형식](/docs/cli/output-formats) 참조 |
+| `-o, --output <format>` | `table`, `json` 또는 `wide`, `yaml`: [출력 형식](/docs/cli/output-formats) 참조 |
 | `--json` | `-o json`과 같습니다 |
+| `-q, --quiet` | 리소스 ID만 한 줄에 하나씩 출력합니다 |
 | `--no-color` | 색 없이 출력합니다 |
 | `-V, --version` | CLI 버전을 출력합니다 |
 | `-h, --help` | 명령의 도움말을 보여 줍니다 |

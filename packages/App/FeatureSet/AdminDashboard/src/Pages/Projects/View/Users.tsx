@@ -92,6 +92,8 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
     userPage: Route | null;
     // Their latest invitation email was not sent, on a server that sends email.
     isEmailNotSent: boolean;
+    // Sent, and their own mail server refused it (#13093).
+    isEmailBounced: boolean;
   } | null>(null);
 
   /*
@@ -221,6 +223,10 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
                   isEmailNotSent:
                     !cannotSendEmail &&
                     Boolean(invitationEmailsNotSent.getNotSent(item)),
+                  isEmailBounced:
+                    !cannotSendEmail &&
+                    invitationEmailsNotSent.getNotSent(item)?.isBounced ===
+                      true,
                 });
               },
             }),
@@ -494,6 +500,7 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
                   teamMemberId: teamMember.id,
                   userPage: userPage,
                   isEmailNotSent: false,
+                  isEmailBounced: false,
                 });
               } else if (userPage) {
                 Navigation.navigate(userPage);
@@ -635,6 +642,7 @@ const ProjectUsers: FunctionComponent = (): ReactElement => {
           <InvitationLinkModal
             teamMemberId={invitationLinkFor.teamMemberId}
             isEmailNotSent={invitationLinkFor.isEmailNotSent}
+            isEmailBounced={invitationLinkFor.isEmailBounced}
             onClose={() => {
               const userPage: Route | null = invitationLinkFor.userPage;
               setInvitationLinkFor(null);

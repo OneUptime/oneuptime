@@ -27,6 +27,7 @@ import {
 } from "Common/UI/Utils/PrivateRecordScope";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import OnCallDutyPolicyExecutionLog from "Common/Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import { shouldAttemptRead } from "../../Utils/OverviewSection";
 import InvestigationNotice, {
@@ -217,23 +218,22 @@ const AiHoldNotice: FunctionComponent<ComponentProps> = (
     void readHold();
   }, [readHold, mayReadHold]);
 
-  useEffect(() => {
-    if (!pagingStartsAt) {
-      return;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
+  /*
+   * While a page is held, the hold is read again every 15 seconds - paused
+   * while the tab is hidden, and read once on coming back (#12692). A read
+   * still on its way is left to land, and while Page now is on its way the
+   * read waits: Page now reads the hold itself once the pages have started.
+   */
+  useVisibilityAwareInterval(
+    async (): Promise<void> => {
       if (isPagingRef.current) {
         return;
       }
 
-      void readHold();
-    }, AI_HOLD_NOTICE_REFRESH_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
-  }, [pagingStartsAt?.getTime(), readHold]);
+      await readHold();
+    },
+    pagingStartsAt ? AI_HOLD_NOTICE_REFRESH_MS : null,
+  );
 
   const pageNow: () => Promise<void> = async (): Promise<void> => {
     // Whatever was being read when Page now was pressed is old news now.

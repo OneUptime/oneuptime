@@ -626,7 +626,6 @@ Las instalaciones autoalojadas pueden cambiar estos valores con variables de ent
 | Variable | Valor predeterminado | Significado |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | Días sin métricas antes de que un recurso se archive (al menos 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | Recursos activos que un proyecto puede tener antes de que el descubrimiento deje de crear más (`0` desactiva el descubrimiento) |
 
 ## Alertar sobre un recurso
 

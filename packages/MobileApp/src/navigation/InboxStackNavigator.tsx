@@ -5,6 +5,7 @@ import InboxScreen from "../screens/InboxScreen";
 import { InboxEmptyDetail } from "../screens/EmptyDetailScreens";
 import IncidentDetailScreen from "../screens/IncidentDetailScreen";
 import IncidentEpisodeDetailScreen from "../screens/IncidentEpisodeDetailScreen";
+import CreateIncidentScreen from "../screens/CreateIncidentScreen";
 import AlertDetailScreen from "../screens/AlertDetailScreen";
 import AlertEpisodeDetailScreen from "../screens/AlertEpisodeDetailScreen";
 import SecurityCaseDetailScreen from "../screens/SecurityCaseDetailScreen";
@@ -16,6 +17,8 @@ import type { InboxStackParamList } from "./types";
  * tablet or phone on its side) the inbox list sits on the left and the
  * incident, alert or security case opened from it on the right.
  */
+const OVERLAY_ROUTES: ReadonlyArray<string> = ["CreateIncident"];
+
 const Stack: ReturnType<
   typeof createAdaptiveStackNavigator<InboxStackParamList>
 > = createAdaptiveStackNavigator<InboxStackParamList>();
@@ -54,6 +57,7 @@ export default function InboxStackNavigator(): React.JSX.Element {
       initialRouteName="InboxList"
       screenOptions={screenOptions}
       emptyDetail={InboxEmptyDetail}
+      overlayRouteNames={OVERLAY_ROUTES}
     >
       <Stack.Screen
         name="InboxList"
@@ -85,6 +89,11 @@ export default function InboxStackNavigator(): React.JSX.Element {
         name="SecurityCaseDetail"
         component={SecurityCaseDetailScreen}
         options={{ title: "Security case" }}
+      />
+      <Stack.Screen
+        name="CreateIncident"
+        component={CreateIncidentScreen}
+        options={{ title: "Declare Incident" }}
       />
     </Stack.Navigator>
   );

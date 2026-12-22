@@ -220,7 +220,7 @@ Geben Sie in **Domäne** (Platzhalter `status.example.com`) die ganze Adresse ei
 
 #### Das kostenlose Zertifikat behalten oder ein eigenes hochladen
 
-**Weitere Felder** ist eingeklappt, und sein Kopf sagt, welches Zertifikat die Domain verwenden wird: „Wir stellen ein kostenloses SSL-Zertifikat für diese Domain aus und erneuern es automatisch.“ Öffnen Sie es nur, um ein eigenes Zertifikat zu verwenden: Schalten Sie **Benutzerdefiniertes Zertifikat hochladen** ein und fügen Sie dann **Zertifikat** und **Privater Schlüssel des Zertifikats** im PEM-Format ein. Beide sind dann Pflicht. Der Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt. Ein Zertifikat und ein Schlüssel, die nicht zusammengehören, werden abgelehnt, mit dem Grund unter dem Feld, das nicht stimmt.
+**Weitere Felder** ist eingeklappt, und sein Kopf sagt, welches Zertifikat die Domain verwenden wird: „Wir stellen ein kostenloses SSL-Zertifikat für diese Domain aus und erneuern es automatisch.“ Öffnen Sie es nur, um ein eigenes Zertifikat zu verwenden: Schalten Sie **Benutzerdefiniertes Zertifikat hochladen** ein und fügen Sie dann **Zertifikat** und **Privater Schlüssel des Zertifikats** im PEM-Format ein. Beide sind dann Pflicht. Der Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt. Ein Zertifikat und ein Schlüssel, die nicht zusammengehören, werden abgelehnt, mit dem Grund unter dem Feld, das nicht stimmt. Ebenso ein Zertifikat, das abgelaufen oder noch nicht gültig ist, und eines, dessen Namen die Domain nicht abdecken: Ein Wildcard-Zertifikat deckt die Namen eine Ebene unter seinem eigenen ab.
 
 #### Weiter
 
@@ -255,14 +255,14 @@ OneUptime folgt der ganzen CNAME-Kette, daher zählt auch ein Eintrag, der auf e
 
 Sobald der CNAME-Eintrag gefunden ist, sagt der Dialog „Ihr CNAME-Eintrag ist verifiziert.“ und was als Nächstes mit dem Zertifikat geschieht. Das kostenlose Zertifikat wird in diesem Moment bestellt. Erreichen Anfragen an die Adresse OneUptime trotzdem nicht, etwa weil ein Proxy vor einem selbst gehosteten Server die Adresse nicht weitergibt, sagt der Dialog das: Das Zertifikat kann erst ausgestellt werden, wenn sie es tun.
 
-OneUptime prüft den CNAME-Eintrag jeder nicht verifizierten Domain alle 15 Minuten und verifiziert Ihre, sobald er aktiv ist, ob Sie zurückkommen oder nicht. Bis eine Domain verifiziert ist und ihr Zertifikat bereitsteht, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet. Bei einer verifizierten Domain, deren Zertifikatsbestellung immer wieder fehlschlägt oder deren Zertifikat abgelaufen ist, bestellt **Jetzt prüfen** dort erneut und zeigt, warum die letzte Bestellung fehlgeschlagen ist. Es bestellt höchstens einmal pro Domain alle 15 Minuten; dazwischen versucht OneUptime es von selbst weiter.
+OneUptime prüft den CNAME-Eintrag jeder nicht verifizierten Domain und verifiziert Ihre, sobald er aktiv ist, ob Sie zurückkommen oder nicht: in der ersten Stunde nach dem Hinzufügen der Domain alle 15 Minuten, am ersten Tag stündlich, in den ersten 30 Tagen täglich und danach wöchentlich. Wenn Sie die Domain bearbeiten oder **Jetzt prüfen** keinen Eintrag findet, beginnt das von vorn. Bis eine Domain verifiziert ist und ihr Zertifikat bereitsteht, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet. Bei einer verifizierten Domain, deren Zertifikatsbestellung immer wieder fehlschlägt oder deren Zertifikat abgelaufen ist, bestellt **Jetzt prüfen** dort erneut und zeigt, warum die letzte Bestellung fehlgeschlagen ist. Es bestellt höchstens einmal pro Domain alle 15 Minuten; dazwischen versucht OneUptime es von selbst weiter.
 
 ### SSL-Zertifikate
 
 Jede eigene Domain erhält ein kostenloses Zertifikat von Let's Encrypt, automatisch ausgestellt und erneuert. Es gibt nichts zu klicken:
 
 - **Jetzt prüfen** bestellt das Zertifikat in dem Moment, in dem der Eintrag gefunden wird. Der Dialog sagt dann, dass das Zertifikat meist innerhalb von 15 Minuten aktiv ist.
-- Verifiziert die Prüfung alle 15 Minuten eine Domain, bestellt sie das Zertifikat der Domain in derselben Prüfung.
+- Verifiziert eine planmäßige Prüfung eine Domain, bestellt sie das Zertifikat der Domain in derselben Prüfung.
 - Die Erneuerung erfolgt automatisch, lange bevor das Zertifikat abläuft. Antwortet Ihr DNS für einen Moment nicht, während ein Zertifikat erneuert wird, bleibt das Zertifikat in Gebrauch und wird bei einem späteren Versuch erneuert. Eine fehlgeschlagene DNS-Prüfung entfernt nie ein Zertifikat, das noch gültig ist.
 
 Ein neues Zertifikat wird innerhalb von 15 Minuten nach seiner Ausstellung ausgeliefert, weil Zertifikate in diesem Takt auf die Server geschrieben werden, die für Ihre Domain antworten. Die Spalte Status sagt _meist_ innerhalb von 15 Minuten: Warten viele Domains zugleich, werden sie nach und nach abgearbeitet.
@@ -273,7 +273,9 @@ Schlägt eine Bestellung fehl, sagt die Spalte Status das, mit dem Grund in der 
 
 Haben Sie unter **Weitere Felder** ein eigenes Zertifikat hochgeladen, liefert OneUptime stattdessen dieses aus, innerhalb von 15 Minuten nach dem Speichern. Laden Sie seinen Ersatz vor dem Ablauf hoch, indem Sie die Domain bearbeiten.
 
-Eine selbst gehostete Installation ohne Let's-Encrypt-Kontoschlüssel, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` im Helm-Chart), stellt keine kostenlosen Zertifikate aus. Dort ist eine Domain erreichbar, sobald ihr CNAME-Eintrag verifiziert ist, und ihre Status-Spalte sagt das: Stellen Sie ihr HTTPS über Ihren eigenen Proxy oder Load Balancer bereit, oder laden Sie unter **Weitere Felder** ein Zertifikat hoch.
+Wenn eine Domain aus einem Grund, den nur Ihr Projekt beheben kann, bald nicht mehr über HTTPS erreichbar ist, erhalten die Projektinhaber eine E-Mail, die die Domain, den Grund, das Datum, ab dem sie nicht mehr funktioniert, und ihre Seite **Benutzerdefinierte Domains** nennt, und der Einrichtungsstatus des Projekts zeigt es oben an. Das ist ein kostenloses Zertifikat, dessen Erneuerung seit einem Tag fehlschlägt und das weniger als drei Wochen gültig bleibt, ein CNAME-Eintrag, der nicht mehr auf OneUptime zeigt, während das Zertifikat noch ausgeliefert wird, oder ein von Ihnen hochgeladenes Zertifikat, das innerhalb von 30 Tagen abläuft, und noch einmal innerhalb von 7. Jeder Fall wird einmal gemeldet, in höchstens einer E-Mail am Tag. Ein selbst gehosteter Server sendet keine solche E-Mail mit `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` im Helm-Chart).
+
+Eine selbst gehostete Installation stellt kostenlose Zertifikate aus, wenn sie einen Let's-Encrypt-Kontoschlüssel hat. Mit `PROVISION_SSL=true` (`ssl.provision` im Helm-Chart) erzeugt OneUptime einen und bewahrt ihn auf. Hinter einem eigenen Proxy bewirkt `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` im Helm-Chart) dasselbe: Benutzerdefinierte Domains müssen den Server dann selbst auf den Ports 80 und 443 erreichen. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` im Helm-Chart) setzt stattdessen einen eigenen Schlüssel. Ohne eine dieser Einstellungen stellt sie keine kostenlosen Zertifikate aus. Dort ist eine Domain erreichbar, sobald ihr CNAME-Eintrag verifiziert ist, und ihre Status-Spalte sagt das: Stellen Sie ihr HTTPS über Ihren eigenen Proxy oder Load Balancer bereit, oder laden Sie unter **Weitere Felder** ein Zertifikat hoch.
 
 ### Ein Zertifikat neu ausstellen
 
@@ -290,17 +292,19 @@ Dieselbe Schaltfläche, mit derselben 24-Stunden-Grenze, gibt es bei den eigenen
 
 ### Die Spalte Status der Domain lesen
 
-Die Spalte **Status** sagt, wo jede Domain auf ihrem Weg zu HTTPS steht, in einem von acht Zuständen. Ist eine Bestellung fehlgeschlagen, steht der Grund in der Zeile darunter.
+Die Spalte **Status** sagt, wo jede Domain auf ihrem Weg zu HTTPS steht, in einem von zehn Zuständen. Ist eine Bestellung fehlgeschlagen, steht der Grund in der Zeile darunter.
 
 | Was die Spalte Status sagt | Was es bedeutet |
 | --------------------------- | ------------- |
-| Warten auf DNS: Fügen Sie den CNAME-Eintrag hinzu. | Der CNAME-Eintrag ist noch nicht gefunden. Öffnen Sie **DNS-Einrichtung** für den Eintrag, fügen Sie ihn bei Ihrem DNS-Anbieter hinzu und klicken Sie dann auf **Jetzt prüfen** oder warten Sie auf die Prüfung alle 15 Minuten. |
+| Warten auf DNS: Fügen Sie den CNAME-Eintrag hinzu. | Der CNAME-Eintrag ist noch nicht gefunden. Öffnen Sie **DNS-Einrichtung** für den Eintrag, fügen Sie ihn bei Ihrem DNS-Anbieter hinzu und klicken Sie dann auf **Jetzt prüfen** oder warten Sie auf die nächste planmäßige Prüfung. |
 | Kostenloses Zertifikat wird ausgestellt, meist innerhalb von 15 Minuten. | Der Eintrag ist verifiziert, und das Zertifikat wird bestellt oder geschrieben. Nichts zu tun. |
 | Kostenloses Zertifikat konnte noch nicht ausgestellt werden. Wir versuchen es weiter. | Der Eintrag ist verifiziert, aber die Bestellung seines Zertifikats ist fehlgeschlagen, aus dem Grund in der Zeile darunter. Beheben Sie die Ursache, öffnen Sie dann **DNS-Einrichtung** und klicken Sie auf **Jetzt prüfen**, um sofort erneut zu bestellen. |
 | Zertifikat abgelaufen. Wir versuchen weiter, es zu erneuern. | Das Zertifikat der Domain ist abgelaufen, weil seine Erneuerungen fehlgeschlagen sind. Öffnen Sie **DNS-Einrichtung** und klicken Sie auf **Jetzt prüfen**, um es sofort zu erneuern und den Grund zu sehen. |
 | Zertifikat ausgestellt, wird automatisch erneuert. | Fertig. Die Domain liefert ihr Zertifikat über HTTPS aus, und OneUptime erneuert es. |
 | Zertifikat ausgestellt, aber die Erneuerung ist fehlgeschlagen. Wir versuchen es weiter. | Die Domain liefert noch ein gültiges Zertifikat aus, aber ihre letzte Erneuerung ist fehlgeschlagen, aus dem Grund in der Zeile darunter. OneUptime versucht es lange vor dem Ablauf des Zertifikats erneut. |
 | Verwendet Ihr hochgeladenes Zertifikat. | Der Eintrag ist verifiziert, und die Domain wird mit dem Zertifikat ausgeliefert, das Sie hochgeladen haben. |
+| Das hochgeladene Zertifikat läuft bald ab. Laden Sie ein erneuertes hoch. | Das von Ihnen hochgeladene Zertifikat läuft innerhalb von 30 Tagen ab, an dem Datum in der Zeile darunter. Bearbeiten Sie die Domain und fügen Sie vorher sein erneuertes Zertifikat ein. Der Einrichtungsstatus des Projekts zeigt das ebenfalls an. |
+| Das hochgeladene Zertifikat ist abgelaufen. Laden Sie ein erneuertes hoch. | Das von Ihnen hochgeladene Zertifikat ist an dem Datum in der Zeile darunter abgelaufen, daher lehnen Browser die Domain ab. Bearbeiten Sie die Domain und fügen Sie sein erneuertes Zertifikat ein. |
 | Verifiziert. Verwendet das HTTPS Ihres eigenen Proxys. | Bei einer selbst gehosteten Installation ohne Let's-Encrypt-Kontoschlüssel ist der Eintrag verifiziert und die Domain erreichbar. Ihr HTTPS übernimmt Ihr eigener Proxy, es sei denn, Sie laden ein Zertifikat hoch. |
 
 :::details Eine Domain bleibt lange nach dem Hinzufügen des Eintrags auf „Warten auf DNS“
@@ -308,7 +312,7 @@ Die Spalte **Status** sagt, wo jede Domain auf ihrem Weg zu HTTPS steht, in eine
 :::
 
 :::details Die Spalte Status sagt, dass kein kostenloses Zertifikat ausgestellt werden konnte
-Suchen Sie nach einem CAA-Eintrag Ihrer Domain, der `letsencrypt.org` auslässt, und prüfen Sie bei einer selbst gehosteten Installation, ob Ihr Server auf Port 80 antwortet. Beheben Sie die Ursache und klicken Sie dann in **DNS-Einrichtung** auf **Jetzt prüfen**, um erneut zu bestellen.
+Die Spalte Status nennt den Grund von Let's Encrypt und was dagegen zu tun ist: oft ein CAA-Eintrag Ihrer Domain, der `letsencrypt.org` auslässt, oder bei einer selbst gehosteten Installation ein Server, der nicht auf Port 80 antwortet. Beheben Sie die Ursache und klicken Sie dann in **DNS-Einrichtung** auf **Jetzt prüfen**, um erneut zu bestellen.
 :::
 
 ### Wer prüfen und neu ausstellen darf

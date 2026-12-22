@@ -5,6 +5,7 @@
     "strict": true,
     "paths": {
       "@/*": ["./src/*"],
+      "@oneuptime/sdk": ["../SDK/src/index.ts"],
       "Common/*": ["../Common/build/dist/*"]
     },
     "types": ["jest"]

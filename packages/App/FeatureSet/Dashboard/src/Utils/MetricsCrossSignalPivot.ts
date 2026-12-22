@@ -24,6 +24,7 @@ import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRa
 import {
   DictionaryFilterOperator,
   detectOperatorFromValue,
+  getAppliedDictionaryFilterValue,
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -137,11 +138,34 @@ export const extractScopeFiltersFromQueryConfigs: ExtractScopeFiltersFunction =
           continue;
         }
 
+        /*
+         * Several filters on one key (`@k:a* @k:*b`, #12631): those of them
+         * that apply. One left is read as a lone filter is; several are no
+         * equality the scope can carry, so they are reported, never read
+         * as a blank equality and left out without a word.
+         */
+        let filter: unknown = value;
+
+        if (Array.isArray(value)) {
+          const applied: unknown = getAppliedDictionaryFilterValue(value);
+
+          if (applied === undefined) {
+            continue;
+          }
+
+          if (Array.isArray(applied)) {
+            pushUnique(droppedFilterKeys, key);
+            continue;
+          }
+
+          filter = applied;
+        }
+
         const detected: {
           operator: DictionaryFilterOperator;
           rawValue: string;
           rawValues?: Array<string> | undefined;
-        } = detectOperatorFromValue(value);
+        } = detectOperatorFromValue(filter);
 
         /*
          * The multi-value keys (service / severity) are Array-shaped in

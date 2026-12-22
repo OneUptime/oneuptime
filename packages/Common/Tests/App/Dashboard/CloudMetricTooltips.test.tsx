@@ -38,11 +38,6 @@ interface MockAggregateCall {
   };
 }
 
-interface MockCountCall {
-  modelType: { name: string };
-  query: Record<string, unknown>;
-}
-
 interface MockInstanceRow {
   instanceName: string;
   latestCpuPercent?: number | undefined;
@@ -125,6 +120,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
     default: {
+      getCommonHeaders: (): Record<string, string> => {
+        return {};
+      },
       getItem: (): Promise<unknown> => {
         return Promise.resolve({
           name: "prod · us-east-1",
@@ -155,22 +153,8 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
           ),
         });
       },
-      count: (call: MockCountCall): Promise<number> => {
-        if (call.modelType.name === "CloudResourceInstance") {
-          return Promise.resolve(12);
-        }
-        if (call.query["otelCollectorStatus"] === "connected") {
-          return Promise.resolve(3);
-        }
-        if (call.query["cloudProvider"] === "aws") {
-          return Promise.resolve(4);
-        }
-        if (call.query["cloudProvider"] === "gcp") {
-          return Promise.resolve(1);
-        }
-        if (typeof call.query["cloudProvider"] === "string") {
-          return Promise.resolve(0);
-        }
+      // The environment's apps that send traces, on its Overview.
+      count: (): Promise<number> => {
         return Promise.resolve(5);
       },
     },
@@ -211,12 +195,52 @@ jest.mock("../../../UI/Utils/Navigation", () => {
   };
 });
 
+/*
+ * The fleet strip's numbers come in one request (#12437): five
+ * environments, three of them connected, four on AWS and one on Google
+ * Cloud, and twelve live instances.
+ */
 jest.mock("../../../UI/Utils/API/API", () => {
+  const HTTPResponseModule: {
+    default: new (
+      status: number,
+      data: Record<string, unknown>,
+      headers: Record<string, string>,
+    ) => unknown;
+  } = jest.requireActual("../../../Types/API/HTTPResponse") as {
+    default: new (
+      status: number,
+      data: Record<string, unknown>,
+      headers: Record<string, string>,
+    ) => unknown;
+  };
+
   return {
     __esModule: true,
     default: {
       getFriendlyMessage: (): string => {
         return "failed";
+      },
+      post: (): Promise<unknown> => {
+        return Promise.resolve(
+          new HTTPResponseModule.default(
+            200,
+            {
+              liveWindowMinutes: 15,
+              deploysWindowHours: 24,
+              environments: 5,
+              connectedEnvironments: 3,
+              waitingEnvironments: 0,
+              disconnectedEnvironments: 2,
+              environmentsByProvider: { aws: 4, gcp: 1, azure: 0 },
+              liveInstances: 12,
+              apps: 5,
+              runningApps: 5,
+              deploys: 5,
+            },
+            {},
+          ),
+        );
       },
     },
   };

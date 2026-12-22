@@ -136,6 +136,8 @@ import ListResult from "../../../Types/BaseDatabase/ListResult";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import API from "../../../UI/Utils/API/API";
+import RequestOptions from "../../../UI/Utils/API/RequestOptions";
+import { JSONObject } from "../../../Types/JSON";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
 import { escapeRegExp } from "../../../Utils/RegExpEscape";
@@ -171,6 +173,8 @@ const TABLE_URL_STATE_KEY: string = "exception-instance-table";
 
 interface ListRequest {
   skip: number;
+  query: JSONObject;
+  requestOptions?: RequestOptions | undefined;
 }
 
 // Every list request the table made, in order.
@@ -193,7 +197,7 @@ beforeEach(() => {
       return { data: [], count: 0, skip: 0, limit: 10 };
     },
   );
-  // The resolved and archived exceptions the preview leaves out: none.
+  // Any list of the project's records the page reads: none answered with rows.
   jest.spyOn(ModelAPI, "getList").mockResolvedValue({
     data: [],
     count: 0,
@@ -201,7 +205,7 @@ beforeEach(() => {
     limit: 0,
   } as never);
   jest.spyOn(ModelAPI, "getCommonHeaders").mockReturnValue({} as never);
-  // The merged exceptions it leaves out: never answered, which it outlives.
+  // Any other request: never answered, which the page outlives.
   jest.spyOn(API, "post").mockImplementation((): never => {
     return new Promise(() => {}) as never;
   });
@@ -451,6 +455,29 @@ describe("the Exceptions monitor's Matching exceptions, in Create Monitor's crit
     await sortByTime(fold);
 
     expect(window.location.search).toBe("");
+  });
+
+  /*
+   * #12661: the exceptions the monitor does not count are left out by the
+   * server, from the monitor's settings. The list sent their fingerprints in
+   * its query, and past about 1,800 ClickHouse refused the read.
+   */
+  test("reads its rows from the monitor's preview, sending the monitor's settings and no fingerprint", async () => {
+    const fold: HTMLElement = await openPreviewInTheStep();
+
+    await sortByTime(fold);
+
+    expect(listRequests.length).toBeGreaterThan(1);
+
+    for (const request of listRequests) {
+      expect(request.requestOptions?.overrideRequestUrl?.toString()).toMatch(
+        /\/telemetry\/exceptions\/monitor-preview\/list$/,
+      );
+      expect(
+        request.requestOptions?.additionalRequestBody?.["exceptionMonitor"],
+      ).toMatchObject({ includeResolved: false, includeArchived: false });
+      expect(JSON.stringify(request.query)).not.toContain("fingerprint");
+    }
   });
 });
 

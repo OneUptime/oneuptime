@@ -155,6 +155,7 @@ export const SHARED_FEED_ENTRY_KINDS: {
   Unlinked: FeedEntryKind;
   MemberAdded: FeedEntryKind;
   MemberRemoved: FeedEntryKind;
+  EpisodeNotOpened: FeedEntryKind;
   RoleAssigned: FeedEntryKind;
   RoleUnassigned: FeedEntryKind;
   Other: FeedEntryKind;
@@ -263,6 +264,11 @@ export const SHARED_FEED_ENTRY_KINDS: {
   // A record that joined or left a group: an incident added to an episode.
   MemberAdded: { icon: IconProp.Layers, tone: FeedTone.Neutral },
   MemberRemoved: { icon: IconProp.Layers, tone: FeedTone.Neutral },
+  /*
+   * A grouping rule that matched the record but could not open its episode:
+   * the episode's mark, in red, as something that went wrong.
+   */
+  EpisodeNotOpened: { icon: IconProp.Layers, tone: FeedTone.Danger },
   // Someone given or relieved of a role on the record: Incident Commander.
   RoleAssigned: { icon: IconProp.Identification, tone: FeedTone.People },
   RoleUnassigned: { icon: IconProp.Identification, tone: FeedTone.People },

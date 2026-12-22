@@ -12,14 +12,14 @@
 
 ```mermaid title="从封禁到 AWS WAF"
 flowchart TB
-    Block["封禁列表中的一个封禁"] --> Pass["OneUptime 的处理，<br/>每分钟一次"]
+    Block["封禁列表中的一个封禁"] --> Pass["OneUptime 的处理，<br/>封禁有变化时"]
     Pass --> Sets["OneUptime 的 IP 集<br/>位于 Web ACL 所在区域"]
     Sets --> Rule["OneUptime 的规则<br/>位于 Web ACL 中"]
     Rule --> Requests["来自该地址的请求<br/>被拦截"]
     Pass -->|回读 IP 集| Enforced["生效于：<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime 会在所选 Web ACL 所在的每个区域中保留自己的 IP 集，并在每个 Web ACL 中保留一条规则，封禁这些 IP 集所含的地址。它每分钟用封禁列表中的内容把每个 IP 集写入一次，然后回读这些 IP 集。在 **封禁列表** 页面上，只有当 AWS WAF 持有该封禁、且 Web ACL 的规则封禁了它所在的 IP 集时，该封禁的 **生效于** 才会显示 AWS WAF (prod-alb)；在此之前，它并未生效。
+OneUptime 会在所选 Web ACL 所在的每个区域中保留自己的 IP 集，并在每个 Web ACL 中保留一条规则，封禁这些 IP 集所含的地址。封禁被创建、解除或更改后，它会在一分钟内用封禁列表中的内容把每个 IP 集写入一次，然后回读这些 IP 集。此外，它还会每隔几分钟回读一次这些 IP 集，因此在 AWS 中被移出 IP 集的封禁会被重新放回。在 **封禁列表** 页面上，只有当 AWS WAF 持有该封禁、且 Web ACL 的规则封禁了它所在的 IP 集时，该封禁的 **生效于** 才会显示 AWS WAF (prod-alb)；在此之前，它并未生效。
 
 ## 开始之前
 

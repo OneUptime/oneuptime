@@ -255,11 +255,11 @@ Klik på **Send en testhændelse**. Én `GENERIC_EVENT` fra produktet `OneUptime
 
 ### Vælg, hvad der sendes
 
-Behold **Kun detektioner** under **Hvad der skal sendes**, altså det, dine regler og din trusselsintelligens fandt, og de alarmer, dine forbundne produkter rejste, eller vælg **Alle sikkerhedshændelser**. Klik på **Begynd at sende**.
+Behold **Kun detektioner** under **Hvad der skal sendes**, altså det, dine regler og din trusselsintelligens fandt, og de advarsler, dine forbundne produkter rejste, eller vælg **Alle sikkerhedshændelser**. Klik på **Begynd at sende**.
 :::
 
 - En destination sender de hændelser, der kommer ind fra det øjeblik, den gemmes, aldrig projektets historik, og sender nye hvert minut.
-- Alarmer, som OneUptime har importeret fra Google SecOps, sendes aldrig tilbage dertil.
+- Advarsler, som OneUptime har importeret fra Google SecOps, sendes aldrig tilbage dertil.
 - Når Google SecOps ikke svarer eller afviser en batch, beholder destinationen sin plads og prøver igen ved næste kørsel. Dens **Status** viser **Fejler**, og **Vis fejl** viser, hvad Google SecOps svarede.
 
 ## Fejlfinding

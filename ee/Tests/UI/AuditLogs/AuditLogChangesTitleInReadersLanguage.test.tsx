@@ -129,7 +129,7 @@ describe("the changes dialog's title", () => {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
 
     const words: Record<string, string> = readDashboardLocale("es");
@@ -146,7 +146,7 @@ describe("the changes dialog's title", () => {
       </I18nextProvider>,
     );
 
-    expect(screen.getByTestId("modal-title")).toHaveTextContent(
+    expect(screen.getByTestId("side-over-title")).toHaveTextContent(
       `${words["Delete"]} · ${words["Monitor"]}`,
     );
   });

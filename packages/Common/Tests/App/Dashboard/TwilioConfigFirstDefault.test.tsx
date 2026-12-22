@@ -1175,6 +1175,7 @@ describe("Set as Project Default on a row", () => {
     ).toEqual([
       "Send Test SMS",
       "Send Test Call",
+      "Configure Provider",
       SWITCH_TITLE,
       SMS_TITLE,
       CALLS_TITLE,

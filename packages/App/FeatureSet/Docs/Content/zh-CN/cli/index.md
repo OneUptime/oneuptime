@@ -27,6 +27,7 @@ OneUptime API 的每个资源都是一条命令，共 450 多条，从 `incident
 ## 开始之前
 
 - **Node.js 和 npm**：当前的 LTS 版本，用于安装 CLI。
+- **CLI 已为其构建的计算机**：任何发行版的 x64 或 arm64 Linux（包括 Alpine、Debian 12 和 Ubuntu 22.04），Intel 或 Apple 芯片的 macOS，或 x64 或 arm64 的 Windows。
 - **项目的 API 密钥。** 在 **项目设置 → 高级 → API 密钥** 中通过 **创建API 密钥** 创建：参见 [创建 API 密钥](/docs/api-reference/api-reference#创建-api-密钥)。
 - **在 OneUptime Cloud 上，需要 Growth 套餐或更高。** 项目的 API 密钥只在该套餐上有效：参见 [低于其套餐时的 API 密钥和 SCIM](/docs/api-reference/api-reference#低于其套餐时的-api-密钥和-scim)。
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+安装时，该包会从 GitHub 上的 OneUptime 版本下载为你的计算机构建的 CLI，并用包内的校验和核对它。在代理之后，它会经过 `HTTPS_PROXY` 或 npm 的 `https-proxy` 设置指定的代理，并直接访问 `NO_PROXY` 列出的主机。无法访问 GitHub 时，把 `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` 设为存有该版本 `oneuptime-cli-*` 文件的镜像，或把 `ONEUPTIME_CLI_BINARY_PATH` 设为你自己构建的 CLI。
 
 CLI 与 OneUptime 一同发布，版本号也相同。在自托管的 OneUptime 上，请安装与你的 OneUptime 版本相同的 CLI，让它的命令与你服务器上的记录一致：
 
@@ -74,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login` 保存密钥时不会向 OneUptime 询问它。`--check` 会询问：它显示密钥所属的项目、你的 OneUptime 的版本和 CLI 的版本，以及两者不同时应安装什么。如果 OneUptime 拒绝该密钥，请参见 [故障排除](/docs/cli/authentication#故障排除)。
+`login` 会先向 OneUptime 验证密钥，再保存它。`--check` 会询问：它显示密钥所属的项目、你的 OneUptime 的版本和 CLI 的版本，以及两者不同时应安装什么。如果 OneUptime 拒绝该密钥，请参见 [故障排除](/docs/cli/authentication#故障排除)。
 
 ### 列出你的事件
 
@@ -100,14 +103,14 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | 验证并将 API 密钥和地址保存为上下文 | [认证](/docs/cli/authentication#登录) |
 | `oneuptime context list`, `use`, `current`, `delete` | 列出、切换、显示和删除已保存的上下文 | [认证](/docs/cli/authentication#上下文) |
 | `oneuptime whoami` | 显示下一条命令将使用的 URL 和 API 密钥，加上 `--check` 时还显示 OneUptime 是否接受该密钥 | [认证](/docs/cli/authentication#检查-cli-将使用什么) |
-| `oneuptime doctor` | 检查凭据、服务器可达性、CLI 版本匹配以及管理员健康状态 | [命令参考](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | 检查凭据、服务器可达性和 CLI 版本匹配，并在使用主 API 密钥时列出服务器自身的检查发现了什么 | [命令参考](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | 按服务、严重级别或时间筛选查询或实时跟踪应用日志 | [命令参考](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | 输出适用于 `bash`、`zsh` 或 `fish` 的 Shell 补全脚本 | [命令参考](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | 输出适用于 `bash`、`zsh`、`fish` 或 `powershell` 的 Shell 补全脚本 | [命令参考](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | 为图表和 OneUptime AI 记录一次部署或其他变更 | [部署与变更](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | 让项目的数据检查与你仓库中的一个文件一致 | [命令参考](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | 在构建之后把 dbt 项目的产物发送到数据可观测性 | [命令参考](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | 在构建之后发送 iOS 应用的 dSYM，让它的崩溃和卡顿按函数显示 | [移动端设置](/docs/rum/mobile-setup#上传-dsym) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | 处理一种记录 | [资源操作](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | 处理一种记录 | [资源操作](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | 列出资源的字段以及设置它们的标志 | [资源操作](/docs/cli/resource-operations#查看资源的字段) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | 对事件、警报和计划维护执行仪表盘按钮所做的操作 | [资源操作](/docs/cli/resource-operations#确认解决和添加备注) |
 | `oneuptime <resource> breakdown`, `export` | 拆分某个时段的云支出，或将其导出为 FOCUS 1.2 文件，用于 `cloud-cost` | [报告和导出](/docs/telemetry/cloud-costs#报告和导出) |
@@ -124,8 +127,9 @@ oneuptime resources
 | `--api-key <key>` | 本条命令使用的 API 密钥，代替已保存的密钥 |
 | `--url <url>` | 本条命令使用的 OneUptime 地址 |
 | `--context <name>` | 本条命令使用的已保存上下文，代替当前上下文 |
-| `-o, --output <format>` | `table`、`json` 或 `wide`：参见 [输出格式](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`、`json` 或 `wide`, `yaml`：参见 [输出格式](/docs/cli/output-formats) |
 | `--json` | 等同于 `-o json` |
+| `-q, --quiet` | 仅输出资源 ID，每行一个 |
 | `--no-color` | 不带颜色地打印 |
 | `-V, --version` | 打印 CLI 的版本 |
 | `-h, --help` | 显示命令的帮助 |

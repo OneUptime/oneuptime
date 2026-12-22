@@ -85,6 +85,7 @@ type RecordedModalProps = {
   submitButtonText?: string | undefined;
   submitButtonStyleType?: ButtonStyleType | undefined;
   onClose?: (() => void) | undefined;
+  formProps?: { id?: string | undefined; name?: string | undefined };
 };
 
 let recordedModalProps: Array<RecordedModalProps> = [];
@@ -256,6 +257,27 @@ describe("a table's create dialog title and button", () => {
 
     expect(modal.title).toBe("Add New Permission");
     expect(modal.submitButtonText).toBe("Add Permission");
+  });
+
+  test("the form is named and found by the table's name, whatever a minified build calls the class (#12419)", async () => {
+    const name: PropertyDescriptor | undefined =
+      Object.getOwnPropertyDescriptor(CustomRolePermission, "name");
+
+    try {
+      Object.defineProperty(CustomRolePermission, "name", {
+        value: "e",
+        configurable: true,
+      });
+
+      renderTable({});
+
+      const modal: RecordedModalProps = await openCreate();
+
+      expect(modal.formProps?.id).toBe("create-CustomRolePermission-from");
+      expect(modal.formProps?.name).toBe("create-CustomRolePermission-from");
+    } finally {
+      Object.defineProperty(CustomRolePermission, "name", name!);
+    }
   });
 
   test("never rename the Edit dialog", async () => {

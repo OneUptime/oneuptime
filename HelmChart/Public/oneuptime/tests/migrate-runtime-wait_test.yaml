@@ -167,10 +167,10 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].startupProbe.periodSeconds
-          value: 60
+          value: 5
       - equal:
           path: spec.template.spec.containers[0].startupProbe.failureThreshold
-          value: 18
+          value: 205
       - contains:
           path: spec.template.spec.containers[0].env
           content:

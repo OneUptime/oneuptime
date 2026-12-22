@@ -163,9 +163,17 @@ export default class ProductAnalytics {
   private pageTimer: ReturnType<typeof setInterval> | null = null;
 
   private readonly onHidden: () => void = (): void => {
-    if (this.windowRef.document.visibilityState === "hidden") {
+    if (
+      this.windowRef.document.visibilityState === "hidden" ||
+      this.windowRef.document.hidden === true
+    ) {
+      this.stopPageTimer();
       this.flush(true);
+      return;
     }
+
+    this.checkPage(Date.now());
+    this.startPageTimer();
   };
 
   private readonly onPageHide: () => void = (): void => {
@@ -175,6 +183,31 @@ export default class ProductAnalytics {
   private readonly onRouteEvent: () => void = (): void => {
     this.checkPage(Date.now());
   };
+
+  private startPageTimer(): void {
+    if (this.pageTimer || this.stopReason) {
+      return;
+    }
+
+    this.pageTimer = setInterval((): void => {
+      if (
+        this.windowRef.document.visibilityState === "hidden" ||
+        this.windowRef.document.hidden === true
+      ) {
+        this.stopPageTimer();
+        return;
+      }
+
+      this.checkPage(Date.now());
+    }, PAGE_CHECK_INTERVAL_MS);
+  }
+
+  private stopPageTimer(): void {
+    if (this.pageTimer) {
+      clearInterval(this.pageTimer);
+      this.pageTimer = null;
+    }
+  }
 
   public constructor(
     host: ProductAnalyticsHost,
@@ -198,9 +231,12 @@ export default class ProductAnalytics {
       this.flush(false);
     }, PRODUCT_ANALYTICS_FLUSH_INTERVAL_MS);
 
-    this.pageTimer = setInterval((): void => {
-      this.checkPage(Date.now());
-    }, PAGE_CHECK_INTERVAL_MS);
+    if (
+      this.windowRef.document.visibilityState !== "hidden" &&
+      this.windowRef.document.hidden !== true
+    ) {
+      this.startPageTimer();
+    }
 
     this.windowRef.document.addEventListener("visibilitychange", this.onHidden);
     this.windowRef.addEventListener("pagehide", this.onPageHide);

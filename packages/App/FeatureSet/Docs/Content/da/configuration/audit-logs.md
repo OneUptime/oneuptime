@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Åbn auditloggens indstillinger
 
-Gå til **Projektindstillinger → Auditlogs → Indstillinger**. **Auditlogs** er foldet sammen i sidemenuen fra start: klik på det for at åbne det.
+Gå til **Projektindstillinger → Sikkerhed → Auditlogs**, og åbn fanen **Indstillinger**. **Sikkerhed** er som udgangspunkt foldet sammen i sidemenuen: klik på den for at åbne den.
 
 ### Rediger indstillingerne
 
@@ -60,7 +60,7 @@ En ændring af disse indstillinger træder i kraft inden for et minut.
 
 ## Læs auditloggen
 
-**Projektindstillinger → Auditlogs → Auditlogs** viser hver post i projektet, de nyeste først:
+**Projektindstillinger → Sikkerhed → Auditlogs** viser hver post i projektet, nyeste først:
 
 | Kolonne | Hvad den viser |
 | --- | --- |
@@ -70,19 +70,19 @@ En ændring af disse indstillinger træder i kraft inden for et minut.
 | **Aktør** | Hvem der foretog ændringen: en person, en API-nøgle, en arbejdsgang eller `System` for en ændring, OneUptime selv foretog. En persons ændring via en MCP-klient nævner hvilken. En arbejdsgangs ændring siger, hvad den kørte som, og med hvis tilladelser. |
 | **Ændringer** | Hvor mange felter der blev ændret, eller registreret ved en oprettelse eller sletning. For et login eller en session, hvordan der blev logget ind, hvorfor det mislykkedes, eller hvorfor sessionen sluttede. Klik for at se hvert felt. |
 
-Filtrér efter **Ressourcetype**, **Ressourcenavn**, **Handling**, **Bruger-e-mail**, **Arbejdsgang kørt som**, **Arbejdsgangens tilladelser givet af** eller **Tid**. En ændring viser kun de felter, der blev ændret, før og efter, og en gemning, der ikke ændrer noget, tilføjer ingen post.
+Filtrér efter **Ressourcetype**, **Ressourcenavn**, **Handling**, **Bruger-e-mail**, **User Type**, **Arbejdsgang kørt som**, **Arbejdsgangens tilladelser givet af** eller **Tid**. En ændring viser kun de felter, der blev ændret, før og efter, og en gemning, der ikke ændrer noget, tilføjer ingen post.
 
 Et felt, der peger på en anden ressource, f.eks. en monitors status, viser ressourcens nuværende navn med dens ID nedenunder. En ressource, du ikke må læse, viser **Navn skjult**, og en, der siden er slettet, viser **Slettet**.
 
 En ressource uden sit eget navn får navn efter det, der navngiver den i OneUptime: en undtagelse efter sin type og begyndelsen af sin meddelelse, med id'er, adresser og alt, der ligner en hemmelighed, maskeret, en kørsel af en runbook efter sin runbook, telefonnummeret på en politik for indgående opkald efter nummeret, og en skabelon eller et domæne efter sit eget navn.
 
-Monitorer, hændelser, alarmer, statussider, SLO'er og mange andre ressourcer har også deres egen side **Auditlogs** i et sammenfoldet afsnit af deres sidemenu, som **Avanceret**. Den viser kun den ressources poster, sammen med posterne for det, der hører til den: et SLO's side viser også dets regler og ejere.
+Monitorer, hændelser, advarsler, statussider, SLO'er og mange andre ressourcer har også deres egen side **Auditlogs** i et sammenfoldet afsnit af deres sidemenu, som **Avanceret**. Den viser kun den ressources poster, sammen med posterne for det, der hører til den: et SLO's side viser også dets regler og ejere.
 
 Et produkts regler har også deres egen side, sidst i det afsnit af menuen, der viser dem: **Auditlogs** i et afsnit **Regler**, som **Hændelser → Regler → Auditlogs**, og **Auditlogs for regler** i et afsnit **Indstillinger**, der rummer ejer- og etiketregler, som **Værter → Indstillinger → Auditlogs for regler**. Den viser alle produktets regler, også slettede. Runbook-regler er én slags regel for advarsler, hændelser og vedligeholdelseshændelser, så deres historik findes under **Runbooks → Indstillinger → Auditlogs for regler**.
 
 ## Hvad registreres
 
-Alt, hvad folk opretter, ændrer eller sletter i et projekt, registreres: monitorer, hændelser, alarmer, statussider, arbejdsgange og deres trin, køer, dashboards, vagtpolitikker, teams og hvem der er med i dem, API-nøgler og alle indstillinger. **Ressourcetype** siger, hvad en post handler om, for eksempel `Monitor`, `Workflow` eller `Queue`.
+Alt, hvad folk opretter, ændrer eller sletter i et projekt, registreres: monitorer, hændelser, advarsler, statussider, arbejdsgange og deres trin, køer, dashboards, vagtpolitikker, teams og hvem der er med i dem, API-nøgler og alle indstillinger. **Ressourcetype** siger, hvad en post handler om, for eksempel `Monitor`, `Workflow` eller `Queue`.
 
 | Registreres ikke | Hvorfor |
 | --- | --- |
@@ -133,7 +133,7 @@ Logins og sessioner registreres, uanset om projektet gemmer systemhændelser. En
 
 ## Hvor længe poster gemmes
 
-Hver post gemmes i den **Opbevaring (dage)**, projektet havde, da den blev registreret, og slettes derefter. En ny opbevaring gælder for nye poster: de allerede registrerede poster beholder deres datoer. Også gennem API'et er en opbevaring et helt antal dage fra 7 til 180: enhver anden værdi afvises.
+Hver post gemmes i den **Opbevaring (dage)**, projektet havde, da den blev registreret, og slettes derefter. Den holder op med at blive vist, så snart dens opbevaring udløber, og slettes fra disken ved den første midnat (ClickHouse-servertid) derefter. En ny opbevaring gælder for nye poster: de allerede registrerede poster beholder deres datoer. Også gennem API'et er en opbevaring et helt antal dage fra 7 til 180: enhver anden værdi afvises.
 
 For at gemme poster i mere end 180 dage sender du dem, efterhånden som de registreres, til dit eget lager eller SIEM: se [Eksport af auditlog](/docs/configuration/audit-log-export). Du kan også læse dem via API'et med en API-nøgle, der har **Read Audit Log**, og gemme dem, hvor du har brug for dem. Se [OneUptime API-reference](/docs/api-reference/api-reference).
 
@@ -150,6 +150,8 @@ Auditlogning er slået fra fra start og registrerer intet fra før, den blev sl�
 
 :::details En ændring mangler i auditloggen
 Tjek, at ressourcen står under [Hvad registreres](#hvad-registreres), og at ændringen blev foretaget, efter auditlogning blev slået til. En ændring, OneUptime selv foretog, registreres kun med **Gem systemhændelser** slået til.
+
+Når du selvhoster, bliver en post, ClickHouse ikke kunne gemme, beholdt, indtil en masteradministrator prøver den igen: den første side af OneUptime-tilstand i Admin Dashboard siger, hvor mange der er, og tilbyder at prøve dem igen. Se [Når auditlogposter ikke kunne gemmes](/docs/self-hosted/architecture#når-auditlogposter-ikke-kunne-gemmes).
 :::
 
 ## Næste skridt

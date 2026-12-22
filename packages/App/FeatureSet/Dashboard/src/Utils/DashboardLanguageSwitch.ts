@@ -1,4 +1,5 @@
 import type { i18n as I18n } from "i18next";
+import { loadLocaleAreasIn } from "./LocaleAreas";
 
 /*
  * Shows the Dashboard in `language` - one of the codes it is written in -
@@ -11,6 +12,10 @@ import type { i18n as I18n } from "i18next";
  * loadLanguages resolves at once for anything already loaded (English
  * included), and when the chunk cannot be fetched the switch still
  * happens: i18next then serves the English for the strings it misses.
+ *
+ * The same goes for the words of the areas opened so far, which a
+ * production build ships apart from a language's core (#12408,
+ * Utils/LocaleAreas.ts): the page on screen switches with all of its words.
  */
 export const switchDashboardLanguage: (
   i18n: I18n,
@@ -20,6 +25,12 @@ export const switchDashboardLanguage: (
     await i18n.loadLanguages(language);
   } catch {
     // Fall through to changeLanguage: the English fallback still applies.
+  }
+
+  try {
+    await loadLocaleAreasIn(language);
+  } catch {
+    // Those areas read in English, as above.
   }
 
   await i18n.changeLanguage(language);

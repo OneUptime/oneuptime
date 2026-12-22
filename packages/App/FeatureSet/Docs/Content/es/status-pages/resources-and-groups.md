@@ -9,6 +9,7 @@ Un recurso es una fila de tu página de estado: un monitor o un grupo de monitor
 - [Añadir un monitor](#añadir-un-monitor): Pon un monitor en la página, con el nombre que leen los visitantes.
 - [Grupos](#grupos): Divide la página en secciones y anídalas.
 - [Reglas de monitores](#añadir-monitores-automáticamente-con-reglas-de-monitores): Deja que una regla añada por ti cada monitor que coincida.
+- [Reglas de grupos de monitores](#añadir-grupos-de-monitores-automáticamente-con-reglas-de-grupos-de-monitores): Deja que una regla añada por ti cada grupo de monitores que coincida.
 - [Importar grupos desde CSV](#importar-grupos-desde-csv): Construye una jerarquía profunda de una vez.
 :::
 
@@ -159,6 +160,7 @@ Los dos campos son **Nombre del grupo** (`name`) y **Grupo padre** (`parentStatu
   - **Descripción del grupo** (`description`): Markdown opcional que se muestra bajo el encabezado. Una imagen incluida se muestra a todos los visitantes.
   - **Expandir en la página de estado de forma predeterminada** (`isExpandedByDefault`): activado de forma predeterminada; indica si la sección empieza abierta o plegada para los visitantes.
   - **Mostrar estado actual del grupo** (`showCurrentStatus`): activado de forma predeterminada. Muestra un estado junto al encabezado del grupo.
+  - **Agregación de estado** (`statusAggregation`): **Peor estado** de forma predeterminada; cómo agrupa el estado de sus recursos (**Peor estado**, **Interrupción parcial**, **Umbral de desconexión** o **Mejor estado**), con **Umbral de desconexión (%)** (`offlineThresholdPercent`) cuando se elige **Umbral de desconexión**.
   - **Mostrar % de tiempo de actividad** (`showUptimePercent`): desactivado de forma predeterminada, con **Seleccionar precisión de tiempo de actividad** cuando está activado.
 
 Para cambiar un grupo, usa **Editar grupo** en la cabecera del panel, o **Editar grupo** en el menú de fila del navegador: se abre **Editar grupo de la página de estado**, con un botón **Guardar cambios**. La cabecera del panel muestra etiquetas para los ajustes activados (**Cuadrícula**, **Contraído de forma predeterminada**, **% de tiempo de actividad**), para que veas cómo está configurado un grupo sin abrir el formulario.
@@ -241,6 +243,30 @@ La regla se ejecuta al momento sobre todos los monitores que ya existen, y la li
 
 Después, una regla vuelve a ejecutarse para un monitor cada vez que se crea uno o cambian sus etiquetas, su nombre o su descripción. Una regla solo quita los recursos que añadió: desactivarla o eliminarla los quita de la página, y un monitor que añadiste a mano nunca se toca. Un monitor que ya está en la página nunca se añade dos veces.
 
+## Añadir grupos de monitores automáticamente con reglas de grupos de monitores
+
+Cuando tu proyecto tiene activados los grupos de monitores, una regla de grupos de monitores hace con los grupos de monitores lo que una regla de monitores hace con los monitores: cada grupo de monitores que coincida se añade, como una sola fila, al grupo que elegiste. Las encontrarás en **Reglas → Reglas de grupos de monitores**, debajo de Reglas de monitores en el menú lateral de la página.
+
+:::steps
+### Abrir Reglas de grupos de monitores
+
+Abre la página de estado, elige **Reglas de grupos de monitores** en la sección **Reglas** de su menú lateral y haz clic en **Crear regla de grupos de monitores**.
+
+### Indicar con qué grupos de monitores coincide
+
+En **Coincidencia**, añade al menos una condición sobre **Etiquetas del grupo de monitores** (coincide un grupo de monitores que lleve cualquiera de ellas) o **Nombre del grupo de monitores**. El nombre admite una expresión regular que no distingue mayúsculas y minúsculas (`^team-.*`) o un comodín `*` (`*checkout*`); `.*` coincide con todos los grupos de monitores.
+
+### Elegir adónde van los grupos de monitores
+
+En **Grupo**, elige **Añadir grupos de monitores a**, o déjalo vacío para añadir los grupos de monitores en la parte superior de la página. El **Nombre** de la regla se rellena a partir de él, por ejemplo "Añadir grupos de monitores a Sitio web". **Más campos** tiene las mismas opciones de visualización que una regla de monitores.
+
+### Guardar la regla de grupos de monitores
+
+La regla se ejecuta al momento sobre todos los grupos de monitores que ya existen. Cada fila que añade lleva el nombre de su grupo de monitores.
+:::
+
+Después, una regla vuelve a ejecutarse para un grupo de monitores cada vez que se crea uno o cambian sus etiquetas o su nombre. Como con las reglas de monitores, una regla solo quita las filas que añadió, y un grupo de monitores que ya está en la página nunca se añade dos veces. En Terraform, la regla es el recurso `oneuptime_status_page_monitor_group_rule`, y una fila que añadió la indica en `status_page_monitor_group_rule_id`.
+
 ## Importar grupos desde CSV
 
 Construir a mano una jerarquía profunda es tedioso. **Importar grupos desde CSV**, en el menú de tres puntos de la cabecera de la tarjeta, abre el cuadro de diálogo **Importar grupos desde CSV**.
@@ -277,6 +303,8 @@ Ejecuta la importación. Una tabla **Resultados de la importación** lista cada 
 | `rowAxisValues` | Los valores de las filas, para un grupo de cuadrícula. |
 | `columnAxisLabel` | El nombre de la dimensión de las columnas, para un grupo de cuadrícula. |
 | `columnAxisValues` | Los valores de las columnas, para un grupo de cuadrícula. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` o `Best Status`. |
+| `offlineThresholdPercent` | Porcentaje sin conexión (de 1 a 100), cuando `statusAggregation` es `Threshold`. |
 
 La importación crea grupos, no recursos: añade después los monitores con **Añadir monitor**, **Añadir varios** o una regla de monitores.
 

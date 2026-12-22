@@ -1,4 +1,5 @@
 import MonitorNotCheckedReason from "../MonitorNotCheckedReason";
+import { NetworkDeviceRoleIcon } from "../../NetworkDevice/NetworkDeviceRoleIcon";
 
 /*
  * A derived view of the network topology for one project, built server-side
@@ -186,6 +187,13 @@ export interface NetworkTopologyNode {
   // The configured silhouette. Falls back to the built-in shape for `role`.
   roleShape?: NetworkTopologyNodeShape | undefined;
   /*
+   * The configured icon drawn inside the silhouette (#12555). Absent means no
+   * icon: the node is drawn as its shape alone, as every node was before
+   * roles had icons. There is no built-in fallback, because "no icon" is an
+   * answer a project can give (a Host has none).
+   */
+  roleIcon?: NetworkDeviceRoleIcon | undefined;
+  /*
    * Whether devices of this role sit at the top of the network. Load-bearing:
    * the tiered and radial layouts band by it, so a custom role can be placed
    * at core level without the layout having to recognise its name.
@@ -249,10 +257,31 @@ export interface NetworkTopologyEdgeEndpoint {
   interfaceName?: string | undefined;
   isOperationallyUp?: boolean | undefined;
   isAdministrativelyUp?: boolean | undefined;
+  /*
+   * The speed the port negotiated, in Mbps: the interface row's speedInMbps,
+   * from IF-MIB ifHighSpeed (or ifSpeed). A port that came up at 100 Mbps
+   * where 1 Gbps was expected is the classic cabling or negotiation fault.
+   * Absent when the row has none; a 0, which agents report for a port that
+   * negotiated nothing, is no speed and is never sent
+   * (getKnownSpeedInMbps).
+   */
+  speedInMbps?: number | undefined;
   utilizationPercent?: number | undefined;
   inRateMbps?: number | undefined;
   outRateMbps?: number | undefined;
   errorsPerSecond?: number | undefined;
+}
+
+/*
+ * A port speed worth showing: a positive, finite number of Mbps. Anything
+ * else - 0, a negative, NaN, or the NULL a database hands back for a row
+ * with none - is unknown, so a reader draws nothing rather than "0 Mbps",
+ * and a merge never lets it stand in for a speed another report knew.
+ */
+export function getKnownSpeedInMbps(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
 }
 
 export interface NetworkTopologyEdge {

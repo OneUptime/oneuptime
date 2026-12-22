@@ -546,6 +546,7 @@ test.describe("full screen from the dashboard", () => {
     await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText([
       "Edit Dashboard",
       "Share",
+      "Version History",
       "Full Screen",
       "Open in New Tab",
     ]);
@@ -777,7 +778,7 @@ test.describe("full screen, everything still works", () => {
 
     const settings: Locator = page.getByTestId("modal");
 
-    await press(settings.getByRole("button", { name: "Done" }));
+    await press(settings.getByRole("button", { name: "Apply" }));
     await expect(settings).toHaveCount(0);
     await expect(
       view(page).getByText("Hello, World!", { exact: true }),
@@ -797,7 +798,9 @@ test.describe("full screen, everything still works", () => {
       .getByText("Hello, World!", { exact: true })
       .click({ force: true });
     await expect(page.getByTestId("modal")).toBeVisible();
-    await press(page.getByRole("button", { name: "Delete Widget" }).first());
+    await press(
+      page.getByTestId("modal").getByRole("button", { name: "Delete Widget" }),
+    );
     await press(
       page
         .getByRole("dialog", { name: "Delete Widget?" })
@@ -811,7 +814,7 @@ test.describe("full screen, everything still works", () => {
     await press(page.getByTitle("Add Widget").first());
     await press(page.getByTestId("widget-card-Text"));
     await press(
-      page.getByTestId("modal").getByRole("button", { name: "Done" }),
+      page.getByTestId("modal").getByRole("button", { name: "Apply" }),
     );
 
     await press(page.getByRole("button", { name: "Save Changes" }));
@@ -858,7 +861,7 @@ test.describe("full screen, everything still works", () => {
     await press(page.getByTitle("Add Widget").first());
     await press(page.getByTestId("widget-card-Text"));
     await press(
-      page.getByTestId("modal").getByRole("button", { name: "Done" }),
+      page.getByTestId("modal").getByRole("button", { name: "Apply" }),
     );
     await expect(
       view(page).getByText("Unsaved changes", { exact: true }),
@@ -903,6 +906,7 @@ test.describe("full screen, everything still works", () => {
 
     await press(page.getByRole("radio", { name: "Past 1 Week" }));
 
+    await expect(page.getByRole("radiogroup")).toHaveCount(0);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(view(page).getByText("Past 1 Week")).toBeVisible();
     await expect

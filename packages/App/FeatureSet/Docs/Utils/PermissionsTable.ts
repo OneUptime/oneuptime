@@ -1,15 +1,16 @@
 import { TranslateFn, makeT } from "./I18n";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionGroup } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import { markdownTableCell } from "Common/Utils/Markdown/MarkdownTableCell";
 
 /*
  * Renders the permission reference tables that the docs page embeds.
  *
- * Common/Types/Permission.ts is the ONLY source of permission titles,
+ * The permission table (Common/Types/PermissionHelper.ts, its descriptions
+ * in Types/PermissionDescriptions.ts) is the ONLY source of permission titles,
  * descriptions and groupings — the same list the dashboard's permission
  * picker and the API render from. Nothing here restates a permission; a
  * hand-maintained copy in markdown would drift the moment somebody adds a
@@ -65,12 +66,15 @@ export function toTableCell(text: string): string {
  * and the UI in the same sequence.
  */
 export function groupPermissions(
-  permissions: Array<PermissionProps>,
-): Map<PermissionGroup, Array<PermissionProps>> {
-  const grouped: Map<PermissionGroup, Array<PermissionProps>> = new Map();
+  permissions: Array<DescribedPermissionProps>,
+): Map<PermissionGroup, Array<DescribedPermissionProps>> {
+  const grouped: Map<
+    PermissionGroup,
+    Array<DescribedPermissionProps>
+  > = new Map();
 
   for (const permission of permissions) {
-    const existing: Array<PermissionProps> | undefined = grouped.get(
+    const existing: Array<DescribedPermissionProps> | undefined = grouped.get(
       permission.group,
     );
 
@@ -92,20 +96,22 @@ export function groupPermissions(
  * catalogue straight. Collapsing here as well would only hide the next
  * duplicate from that test.
  */
-export function getAssignablePermissionProps(): Array<PermissionProps> {
-  return PermissionHelper.getTenantPermissionProps();
+export function getAssignablePermissionProps(): Array<DescribedPermissionProps> {
+  return PermissionDescriptions.getTenantPermissionProps();
 }
 
 // Roles — the bundled Admin / Member / Viewer grants per product area.
-export function getRolePermissionProps(): Array<PermissionProps> {
-  return PermissionHelper.getRolePermissionProps();
+export function getRolePermissionProps(): Array<DescribedPermissionProps> {
+  return PermissionDescriptions.getRolePermissionProps();
 }
 
 // Permissions a team can be granted that are not one of the built-in roles.
-export function getGranularPermissionProps(): Array<PermissionProps> {
-  return getAssignablePermissionProps().filter((item: PermissionProps) => {
-    return !item.isRolePermission;
-  });
+export function getGranularPermissionProps(): Array<DescribedPermissionProps> {
+  return getAssignablePermissionProps().filter(
+    (item: DescribedPermissionProps) => {
+      return !item.isRolePermission;
+    },
+  );
 }
 
 function buildTable(
@@ -137,15 +143,15 @@ function buildTable(
  * table.
  */
 function buildGroupedTables(data: {
-  permissions: Array<PermissionProps>;
+  permissions: Array<DescribedPermissionProps>;
   headers: Array<string>;
-  toRow: (permission: PermissionProps) => Array<string>;
+  toRow: (permission: DescribedPermissionProps) => Array<string>;
 }): string {
   const { permissions, headers, toRow } = data;
 
   const grouped: Map<
     PermissionGroup,
-    Array<PermissionProps>
+    Array<DescribedPermissionProps>
   > = groupPermissions(permissions);
 
   const sections: Array<string> = [];
@@ -158,7 +164,7 @@ function buildGroupedTables(data: {
     lines.push(
       ...buildTable(
         headers,
-        groupPermissionProps.map((permission: PermissionProps) => {
+        groupPermissionProps.map((permission: DescribedPermissionProps) => {
           return toRow(permission);
         }),
       ),
@@ -191,7 +197,7 @@ export function getRoleTablesMarkdown(lang: string): string {
       t("ui.permissionsColScope"),
       t("ui.permissionsColDescription"),
     ],
-    toRow: (permission: PermissionProps): Array<string> => {
+    toRow: (permission: DescribedPermissionProps): Array<string> => {
       return [
         toTableCell(permission.title),
         `\`${permission.permission}\``,
@@ -230,7 +236,7 @@ export function getGranularTablesMarkdown(lang: string): string {
       t("ui.permissionsColLabels"),
       t("ui.permissionsColDescription"),
     ],
-    toRow: (permission: PermissionProps): Array<string> => {
+    toRow: (permission: DescribedPermissionProps): Array<string> => {
       return [
         toTableCell(permission.title),
         `\`${permission.permission}\``,
@@ -261,15 +267,14 @@ export function getScopeExemptRolesMarkdown(lang: string): string {
 
   const t: TranslateFn = makeT(lang);
 
-  const exemptRoles: Array<PermissionProps> = getRolePermissionProps().filter(
-    (permission: PermissionProps) => {
+  const exemptRoles: Array<DescribedPermissionProps> =
+    getRolePermissionProps().filter((permission: DescribedPermissionProps) => {
       return !PermissionHelper.isScopeApplicable(permission.permission);
-    },
-  );
+    });
 
   const markdown: string = buildTable(
     [t("ui.permissionsColRole"), t("ui.permissionsColKey")],
-    exemptRoles.map((permission: PermissionProps): Array<string> => {
+    exemptRoles.map((permission: DescribedPermissionProps): Array<string> => {
       return [toTableCell(permission.title), `\`${permission.permission}\``];
     }),
   ).join("\n");
@@ -294,9 +299,9 @@ export function getPermissionGroupCount(): number {
 // Exported for tests — lets them assert on a known permission's row.
 export function getPermissionProps(
   permission: Permission,
-): PermissionProps | undefined {
-  return PermissionHelper.getAllPermissionProps().find(
-    (item: PermissionProps) => {
+): DescribedPermissionProps | undefined {
+  return PermissionDescriptions.getAllPermissionProps().find(
+    (item: DescribedPermissionProps) => {
       return item.permission === permission;
     },
   );

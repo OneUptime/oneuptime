@@ -100,7 +100,7 @@ Med SCIM for statussider klargjør identitetsleverandører private brukere av st
 1. **Gå til innstillingene for statussiden**
 
    - Åpne **Statussider**, og velg statussiden din
-   - Gå til **Sikkerhet** > **SCIM**
+   - Gå til **Avansert** > **Tilgang og sikkerhet** og åpne **SCIM**-fanen
 
 2. **Konfigurer SCIM-innstillingene**
 

@@ -43,6 +43,7 @@ import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import {
@@ -144,20 +145,17 @@ const SecurityCaseAiResponseSection: FunctionComponent<ComponentProps> = (
     void load();
   }, [load]);
 
-  // While OneUptime AI works the case, the section follows it.
-  useEffect(() => {
-    if (!view || !isSecurityCaseAiWorking(view)) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void load();
-    }, SECURITY_CASE_AI_RESPONSE_POLL_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [view?.state, load]);
+  /*
+   * While OneUptime AI works the case, the section follows it: read again
+   * every 10 seconds - paused while the tab is hidden, and read once on
+   * coming back (#12692). A read still on its way is left to land.
+   */
+  useVisibilityAwareInterval(
+    load,
+    view && isSecurityCaseAiWorking(view)
+      ? SECURITY_CASE_AI_RESPONSE_POLL_MS
+      : null,
+  );
 
   const act: (
     key: string,

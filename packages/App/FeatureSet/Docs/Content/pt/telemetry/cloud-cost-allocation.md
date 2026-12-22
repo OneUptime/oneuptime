@@ -159,7 +159,7 @@ O OneUptime cria os grupos que faltam a cada hora: um para cada valor de tag dos
 :::
 
 :::details Os números deixam uma conta de fora
-Os números de uma visão estão na moeda em que a maioria das suas contas é cobrada. Uma conta cobrada em outra fica de fora deles, assim como um lançamento em outra moeda.
+Os números de uma visão estão na moeda em que a maioria das suas contas é cobrada, ou em dólares americanos quando as nuvens delas convertem o suficiente. Uma conta que não pode ser contada nela fica de fora deles, assim como um lançamento em outra moeda.
 :::
 
 ## Próximos passos

@@ -9,6 +9,8 @@
   system.distribution_queue (multi-GiB backlogs) and dashboards only see rows hours
   late once the queue drains.
 
+  It also turns off the query profilers, whose stacks only fed system.trace_log.
+
   This lives in users.d (not config.d) because these are profile-level settings, read
   from the `default` profile the OneUptime user and the background sender both use.
   Mirrors the Altinity-operator defaults in HelmChart values.yaml
@@ -35,6 +37,13 @@
                  or triggering OOM kills. -->
             <max_bytes_before_external_group_by>2147483648</max_bytes_before_external_group_by>
             <max_bytes_before_external_sort>2147483648</max_bytes_before_external_sort>
+            <!-- No query profilers: each samples a stack from every query thread
+                 once a second (real and CPU time) and every 4 MiB of memory a
+                 query takes, and the stacks go only to system.trace_log, which
+                 Clickhouse/config.d/system-log-ttl.xml removes (#12227). -->
+            <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
+            <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
+            <memory_profiler_step>0</memory_profiler_step>
         </default>
     </profiles>
 </clickhouse>

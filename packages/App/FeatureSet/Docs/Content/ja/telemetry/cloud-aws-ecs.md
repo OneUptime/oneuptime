@@ -3,7 +3,7 @@
 Amazon ECS タスクのトレース、ログ、メトリクスを OneUptime に送ります。起動タイプは Fargate と EC2 のどちらでもかまいません。`cloud.platform=aws_ecs` を報告するすべてのタスクは、実行するサービスが一つでも五十でも、AWS アカウントとリージョンごとに一つの **クラウド環境** (例: _AWS ECS · us-east-1 · 123456789012_) に入ります。
 
 :::cards
-- [仕組み](#仕組み): ECS 検出器とサイドカー Collector の役割。
+- [仕組み](#仕組み): ECS 検出器とサイドカーのコレクターの役割。
 - [セットアップ](#セットアップ): トークンを保存し、タスク定義に設定を追加して、デプロイと確認を行います。
 - [完全なタスク定義](#完全なタスク定義): そのまま登録できる完全な Fargate タスク定義。
 - [トラブルシューティング](#トラブルシューティング): PENDING のまま止まるタスク、拒否されるエクスポート、空のインスタンスやタイル。
@@ -11,7 +11,7 @@ Amazon ECS タスクのトレース、ログ、メトリクスを OneUptime に�
 
 ## 仕組み
 
-```mermaid title="サイドカー Collector を持つ ECS タスク"
+```mermaid title="サイドカーのコレクターを持つ ECS タスク"
 flowchart TB
     subgraph task["ECS タスク"]
         app["アプリ"] -->|"OTLP で<br/>localhost:4318"| col["otel-collector<br/>サイドカー"]
@@ -24,7 +24,7 @@ flowchart TB
 
 - **ECS 検出器が環境に名前を付けます。** SDK または Collector にある OpenTelemetry の ECS リソース検出器が、ECS が各コンテナに提供するタスクメタデータエンドポイントを読み取り、タスクが送るすべてのデータにアカウント、リージョン、タスクを付けます。ハードコードするものはありません。
 - **タスクが各インスタンスの名前になります。** 環境の **インスタンス** タブには、実行中のタスクがタスク ID ごとに、CPU とメモリとともに一覧表示されます。
-- **サイドカー Collector が CPU とメモリを追加します。** その `awsecscontainermetrics` レシーバーが、同じエンドポイントから各タスクの CPU とメモリを読み取ります。トークンは Collector が持つので、アプリケーションからは見えません。
+- **サイドカーのコレクターが CPU とメモリを追加します。** その `awsecscontainermetrics` レシーバーが、同じエンドポイントから各タスクの CPU とメモリを読み取ります。トークンは Collector が持つので、アプリケーションからは見えません。
 
 ECS 検出器は次のリソース属性を設定します:
 
@@ -47,14 +47,14 @@ ECS 検出器は次のリソース属性を設定します:
 
 ## テレメトリがタスクから出ていく方法を選ぶ
 
-| | Sidecar collector | SDK direct |
+| | サイドカーのコレクター | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | 追加のコンテナ | 各タスクの `otel-collector` | なし |
 | タスクごとの CPU とメモリ | あり (`awsecscontainermetrics` レシーバーから) | なし |
 | トークンを持つもの | Collector | アプリケーション |
 | シークレットの中身 | トークンのみ | ヘッダー全体 `x-oneuptime-token=...` |
 
-ほとんどのチームはサイドカー Collector を使います。ECS について何も知らないライブラリーのテレメトリにも、`cloud.*` 属性を付けられるからです。サービスが一つだけなら、SDK direct が最も簡単です。以下の各ステップには両方のタブがあります。一方を選ぶと、すべてのステップがそれに従います。
+ほとんどのチームはサイドカーのコレクターを使います。ECS について何も知らないライブラリーのテレメトリにも、`cloud.*` 属性を付けられるからです。サービスが一つだけなら、SDK direct が最も簡単です。以下の各ステップには両方のタブがあります。一方を選ぶと、すべてのステップがそれに従います。
 
 ## セットアップ
 
@@ -65,7 +65,7 @@ ECS 検出器は次のリソース属性を設定します:
 > トークンはシークレットです。AWS Secrets Manager に保存し、タスク定義からは `secrets` と `valueFrom` で参照します。通常の `environment` エントリーに書いたトークンは、タスク定義を読めるすべての人に見え、`describe-task-definition` の出力や CloudFormation の差分にも毎回表示されます。
 
 :::tabs
-@tab Sidecar collector
+@tab サイドカーのコレクター
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ ECS はシークレットの値をそのまま変数に入れますが、`OTEL_E
 ### タスク定義に設定を追加する
 
 :::tabs
-@tab Sidecar collector
+@tab サイドカーのコレクター
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → ファミリーを選択 → **Create new revision**。
 2. **Container - 1** (アプリケーション) で **Environment variables** を展開し、下記のアプリケーション変数を追加します。
 3. **+ Add container**: 名前は `otel-collector`、イメージは `otel/opentelemetry-collector-contrib:latest` (動作を確認したらバージョンを固定します)、**Essential container: No**。**Docker configuration → Command** に `--config=env:OTEL_COLLECTOR_CONFIG` を入力します。
@@ -335,7 +335,7 @@ ECS で起きる障害を、起きる順に並べています:
 :::
 
 :::details Collector のログに 401 が出る
-シークレットの値が間違っています。サイドカー Collector ではトークンだけ、SDK direct ではヘッダー全体 `x-oneuptime-token=...` でなければなりません。トークン自体は [接続を確認する](#接続を確認する) のコマンドで確認します。
+シークレットの値が間違っています。サイドカーのコレクターではトークンだけ、SDK direct ではヘッダー全体 `x-oneuptime-token=...` でなければなりません。トークン自体は [接続を確認する](#接続を確認する) のコマンドで確認します。
 :::
 
 :::details 環境は表示されるが、インスタンスが空

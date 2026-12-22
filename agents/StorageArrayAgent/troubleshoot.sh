@@ -550,7 +550,7 @@ if [ -n "$MODE" ]; then
       fail "No answer from $PROBE_URL (curl exit $PROBE_EXIT)."
       detail "curl: $PROBE_HEAD"
       ARRAY_VERDICT="EXPORTER_DOWN"
-      add_finding "Dell's exporter does not answer. It needs COMPOSE_PROFILES=powerstore in $ENV_FILE, and its image is built the first time it starts (that needs quay.io and github.com); with the bulk archive on, it waits a minute after it starts before it answers. Check: cd $DIR && docker compose ps, and docker compose logs powerstore-exporter"
+      add_finding "Dell's exporter does not answer. It needs COMPOSE_PROFILES=powerstore in $ENV_FILE, and its image is built the first time it starts (that needs public.ecr.aws and github.com); with the bulk archive on, it waits a minute after it starts before it answers. Check: cd $DIR && docker compose ps, and docker compose logs powerstore-exporter"
     elif [ "$PROBE_CODE" = "200" ] && printf '%s\n' "$PROBE_BODY" | grep -q "^$INFO_METRIC{"; then
       ARRAY_VERDICT="OK"
       INFO_NAME=$(metric_label "$INFO_METRIC" name "$PROBE_BODY")

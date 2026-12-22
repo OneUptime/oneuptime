@@ -194,7 +194,6 @@ describe("the rules and the pages' helpers stay React-free", () => {
   test.each([
     "Types/DatabaseServer/DatabaseHealth.ts",
     "Types/DatabaseServer/DatabaseEngineReadings.ts",
-    "Server/Utils/Telemetry/DatabaseEngineReadingsScan.ts",
   ])("Common/%s", (relativePath: string) => {
     const source: string = fs.readFileSync(
       path.join(COMMON, ...relativePath.split("/")),

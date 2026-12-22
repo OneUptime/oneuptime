@@ -1,0 +1,1832 @@
+{
+ "placements": {
+  "0a1b2c3d-0000-4000-8000-000000000001": {
+   "hypervisorName": "compute1",
+   "regionName": "RegionOne",
+   "projectId": "p1",
+   "aggregates": [
+    "ssd"
+   ],
+   "hypervisorCapacity": {
+    "cores": 16,
+    "memoryBytes": 68719476736
+   },
+   "vcpus": 2
+  },
+  "0a1b2c3d-0000-4000-8000-000000000002": {
+   "hypervisorName": "compute1",
+   "regionName": "RegionOne",
+   "projectId": "p2",
+   "aggregates": [
+    "ssd"
+   ],
+   "hypervisorCapacity": {
+    "cores": 16,
+    "memoryBytes": 68719476736
+   },
+   "vcpus": null
+  },
+  "0a1b2c3d-0000-4000-8000-000000000003": {
+   "hypervisorName": "compute2",
+   "regionName": null,
+   "projectId": "p1",
+   "aggregates": [],
+   "hypervisorCapacity": {
+    "cores": null,
+    "memoryBytes": null
+   },
+   "vcpus": 4
+  }
+ },
+ "batches": [
+  {
+   "time": 1796893200000,
+   "options": null,
+   "instanceCount": 3,
+   "readings": [
+    {
+     "metric": "libvirt_domain_info_cpu_time_seconds_total",
+     "value": 100,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_openstack_info",
+     "value": 1,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "instance_id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "project_id": "p1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_openstack_info",
+     "value": 1,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2",
+      "instance_id": "0a1b2c3d-0000-4000-8000-000000000002"
+     }
+    },
+    {
+     "metric": "libvirt_domain_info_virtual_cpus",
+     "value": 4,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2"
+     }
+    },
+    {
+     "metric": "libvirt_domain_info_cpu_time_seconds_total",
+     "value": 50,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2"
+     }
+    },
+    {
+     "metric": "libvirt_domain_vcpu_delay_seconds_total",
+     "value": 1,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "vcpu": "0"
+     }
+    },
+    {
+     "metric": "libvirt_domain_vcpu_delay_seconds_total",
+     "value": 2,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "vcpu": "1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_available_bytes",
+     "value": 4000,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_usable_bytes",
+     "value": 1000,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 4100,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_block_stats_read_bytes_total",
+     "value": 0,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "target_device": "vda"
+     }
+    },
+    {
+     "metric": "libvirt_domain_block_stats_read_requests_total",
+     "value": 0,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "target_device": "vda"
+     }
+    },
+    {
+     "metric": "libvirt_domain_block_stats_read_time_seconds_total",
+     "value": 0,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "target_device": "vda"
+     }
+    },
+    {
+     "metric": "libvirt_domain_interface_stats_receive_bytes_total",
+     "value": 10,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "target_device": "tap1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_info_cpu_time_seconds_total",
+     "value": 5,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "unknown"
+     }
+    },
+    {
+     "metric": "node_load1",
+     "value": 0.5,
+     "labels": {}
+    }
+   ],
+   "kept": [
+    "libvirt_domain_info_cpu_time_seconds_total",
+    "libvirt_domain_openstack_info",
+    "libvirt_domain_openstack_info",
+    "libvirt_domain_info_virtual_cpus",
+    "libvirt_domain_info_cpu_time_seconds_total",
+    "libvirt_domain_vcpu_delay_seconds_total",
+    "libvirt_domain_vcpu_delay_seconds_total",
+    "libvirt_domain_memory_stats_available_bytes",
+    "libvirt_domain_memory_stats_usable_bytes",
+    "libvirt_domain_memory_stats_rss_bytes",
+    "libvirt_domain_block_stats_read_bytes_total",
+    "libvirt_domain_block_stats_read_requests_total",
+    "libvirt_domain_block_stats_read_time_seconds_total",
+    "libvirt_domain_interface_stats_receive_bytes_total",
+    "libvirt_domain_info_cpu_time_seconds_total",
+    "node_load1"
+   ],
+   "made": [
+    {
+     "name": "openstack.hypervisor.instances.memory.resident",
+     "unit": "By",
+     "value": 4100,
+     "at": 1796893200000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.utilization",
+     "unit": "%",
+     "value": 0.000005966285243630409,
+     "at": 1796893200000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.reporting",
+     "unit": "{instance}",
+     "value": 1,
+     "at": 1796893200000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.resident",
+     "unit": "By",
+     "value": 4100,
+     "at": 1796893200000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.usage",
+     "unit": "By",
+     "value": 3000,
+     "at": 1796893200000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796893260000,
+   "options": {},
+   "instanceCount": 3,
+   "readings": [
+    {
+     "metric": "libvirt_domain_openstack_info",
+     "value": 1,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "instance_id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "project_id": "p1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_info_cpu_time_seconds",
+     "value": 160,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_info_cpu_time_seconds_total",
+     "value": 80,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2"
+     }
+    },
+    {
+     "metric": "libvirt_domain_vcpu_delay_seconds_total",
+     "value": 4,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "vcpu": "0"
+     }
+    },
+    {
+     "metric": "libvirt_domain_vcpu_delay_seconds_total",
+     "value": 8,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "vcpu": "1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_available_bytes",
+     "value": 4000,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_usable_bytes",
+     "value": 500,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_available_bytes",
+     "value": 8000,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_unused_bytes",
+     "value": 6000,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 4200,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_block_stats_read_bytes_total",
+     "value": 6000,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "target_device": "vda"
+     }
+    },
+    {
+     "metric": "libvirt_domain_block_stats_read_requests_total",
+     "value": 60,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "target_device": "vda"
+     }
+    },
+    {
+     "metric": "libvirt_domain_block_stats_read_time_seconds_total",
+     "value": 0.3,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "target_device": "vda"
+     }
+    },
+    {
+     "metric": "libvirt_domain_interface_stats_receive_bytes_total",
+     "value": 4,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "target_device": "tap1"
+     }
+    }
+   ],
+   "kept": [
+    "libvirt_domain_openstack_info",
+    "libvirt_domain_info_cpu_time_seconds",
+    "libvirt_domain_info_cpu_time_seconds_total",
+    "libvirt_domain_vcpu_delay_seconds_total",
+    "libvirt_domain_vcpu_delay_seconds_total",
+    "libvirt_domain_memory_stats_available_bytes",
+    "libvirt_domain_memory_stats_usable_bytes",
+    "libvirt_domain_memory_stats_available_bytes",
+    "libvirt_domain_memory_stats_unused_bytes",
+    "libvirt_domain_memory_stats_rss_bytes",
+    "libvirt_domain_block_stats_read_bytes_total",
+    "libvirt_domain_block_stats_read_requests_total",
+    "libvirt_domain_block_stats_read_time_seconds_total",
+    "libvirt_domain_interface_stats_receive_bytes_total"
+   ],
+   "made": [
+    {
+     "name": "openstack.hypervisor.instances.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1.5,
+     "at": 1796893260000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.cpu.utilization",
+     "unit": "%",
+     "value": 9.375,
+     "at": 1796893260000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.resident",
+     "unit": "By",
+     "value": 4200,
+     "at": 1796893260000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.utilization",
+     "unit": "%",
+     "value": 0.000006111804395914078,
+     "at": 1796893260000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.reporting",
+     "unit": "{instance}",
+     "value": 2,
+     "at": 1796893260000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.cpu.contention",
+     "unit": "%",
+     "value": 7.500000000000001,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.cpu.usage",
+     "unit": "{cpu}",
+     "value": 0.5,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000002",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p2",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.cpu.utilization",
+     "unit": "%",
+     "value": 50,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.cpu.utilization",
+     "unit": "%",
+     "value": 12.5,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000002",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p2",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.disk.read.latency",
+     "unit": "ms",
+     "value": 5,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne",
+      "device": "vda"
+     }
+    },
+    {
+     "name": "openstack.instance.disk.read.operations",
+     "unit": "{operation}/s",
+     "value": 1,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne",
+      "device": "vda"
+     }
+    },
+    {
+     "name": "openstack.instance.disk.read.rate",
+     "unit": "By/s",
+     "value": 100,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne",
+      "device": "vda"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.resident",
+     "unit": "By",
+     "value": 4200,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.usage",
+     "unit": "By",
+     "value": 3500,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.usage",
+     "unit": "By",
+     "value": 2000,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000002",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p2",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.network.receive.rate",
+     "unit": "By/s",
+     "value": 0.06666666666666667,
+     "at": 1796893260000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne",
+      "device": "tap1"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796893230000,
+   "options": null,
+   "instanceCount": 3,
+   "readings": [
+    {
+     "metric": "libvirt_domain_info_cpu_time_seconds_total",
+     "value": 130,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 1,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    }
+   ],
+   "kept": [
+    "libvirt_domain_info_cpu_time_seconds_total",
+    "libvirt_domain_memory_stats_rss_bytes"
+   ],
+   "made": [
+    {
+     "name": "openstack.hypervisor.instances.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1.5,
+     "at": 1796893230000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.cpu.utilization",
+     "unit": "%",
+     "value": 9.375,
+     "at": 1796893230000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.resident",
+     "unit": "By",
+     "value": 4200,
+     "at": 1796893230000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.utilization",
+     "unit": "%",
+     "value": 0.000006111804395914078,
+     "at": 1796893230000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.reporting",
+     "unit": "{instance}",
+     "value": 2,
+     "at": 1796893230000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796894280000,
+   "options": null,
+   "instanceCount": 3,
+   "readings": [
+    {
+     "metric": "libvirt_domain_info_cpu_time_seconds_total",
+     "value": 0,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2"
+     }
+    },
+    {
+     "metric": "libvirt_domain_info_cpu_time_seconds_total",
+     "value": 200,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    }
+   ],
+   "kept": [
+    "libvirt_domain_info_cpu_time_seconds_total",
+    "libvirt_domain_info_cpu_time_seconds_total"
+   ],
+   "made": [
+    {
+     "name": "openstack.hypervisor.instances.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1,
+     "at": 1796894280000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.cpu.utilization",
+     "unit": "%",
+     "value": 6.25,
+     "at": 1796894280000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.resident",
+     "unit": "By",
+     "value": 4200,
+     "at": 1796894280000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.utilization",
+     "unit": "%",
+     "value": 0.000006111804395914078,
+     "at": 1796894280000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.reporting",
+     "unit": "{instance}",
+     "value": 1,
+     "at": 1796894280000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796894400000,
+   "options": {
+    "mode": "all"
+   },
+   "instanceCount": 100000,
+   "readings": [
+    {
+     "metric": "ceilometer_cpu",
+     "value": 60000000000,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_vcpus",
+     "value": 4,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_memory_usage",
+     "value": 512,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_memory_resident",
+     "value": 600,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_disk_device_read_bytes",
+     "value": 1000,
+     "labels": {
+      "resource": "instance-00000003-0a1b2c3d-0000-4000-8000-000000000003-vda",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_network_outgoing_bytes",
+     "value": 7,
+     "labels": {
+      "resource": "instance-00000003-0a1b2c3d-0000-4000-8000-000000000003-tap3",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_unknown_thing",
+     "value": 7,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_cpu",
+     "value": 1,
+     "labels": {
+      "resource": "not an instance"
+     }
+    }
+   ],
+   "kept": [
+    "ceilometer_cpu",
+    "ceilometer_vcpus",
+    "ceilometer_memory_usage",
+    "ceilometer_memory_resident",
+    "ceilometer_disk_device_read_bytes",
+    "ceilometer_network_outgoing_bytes",
+    "ceilometer_unknown_thing",
+    "ceilometer_cpu"
+   ],
+   "made": [
+    {
+     "name": "openstack.instance.memory.resident",
+     "unit": "By",
+     "value": 629145600,
+     "at": 1796894400000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.usage",
+     "unit": "By",
+     "value": 536870912,
+     "at": 1796894400000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796894460000,
+   "options": {
+    "mode": "all"
+   },
+   "instanceCount": 100000,
+   "readings": [
+    {
+     "metric": "ceilometer_cpu",
+     "value": 60000000000,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_memory_usage",
+     "value": 512,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    }
+   ],
+   "kept": [
+    "ceilometer_cpu",
+    "ceilometer_memory_usage"
+   ],
+   "made": []
+  },
+  {
+   "time": 1796894700000,
+   "options": {
+    "mode": "all"
+   },
+   "instanceCount": 100000,
+   "readings": [
+    {
+     "metric": "ceilometer_cpu",
+     "value": 360000000000,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_memory_usage",
+     "value": 512,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_memory_resident",
+     "value": 700,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_disk_device_read_bytes",
+     "value": 4000,
+     "labels": {
+      "resource": "instance-00000003-0a1b2c3d-0000-4000-8000-000000000003-vda",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_network_outgoing_bytes",
+     "value": 7,
+     "labels": {
+      "resource": "instance-00000003-0a1b2c3d-0000-4000-8000-000000000003-tap3",
+      "project": "p3"
+     }
+    }
+   ],
+   "kept": [
+    "ceilometer_cpu",
+    "ceilometer_memory_usage",
+    "ceilometer_memory_resident",
+    "ceilometer_disk_device_read_bytes",
+    "ceilometer_network_outgoing_bytes"
+   ],
+   "made": [
+    {
+     "name": "openstack.instance.memory.resident",
+     "unit": "By",
+     "value": 734003200,
+     "at": 1796894700000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796895000000,
+   "options": {
+    "mode": "all"
+   },
+   "instanceCount": 100000,
+   "readings": [
+    {
+     "metric": "ceilometer_cpu",
+     "value": 660000000000,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_memory_usage",
+     "value": 512,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_disk_device_read_bytes",
+     "value": 4000,
+     "labels": {
+      "resource": "instance-00000003-0a1b2c3d-0000-4000-8000-000000000003-vda",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_network_outgoing_bytes",
+     "value": 7,
+     "labels": {
+      "resource": "instance-00000003-0a1b2c3d-0000-4000-8000-000000000003-tap3",
+      "project": "p3"
+     }
+    }
+   ],
+   "kept": [
+    "ceilometer_cpu",
+    "ceilometer_memory_usage",
+    "ceilometer_disk_device_read_bytes",
+    "ceilometer_network_outgoing_bytes"
+   ],
+   "made": [
+    {
+     "name": "openstack.instance.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1,
+     "at": 1796895000000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2"
+     }
+    },
+    {
+     "name": "openstack.instance.cpu.utilization",
+     "unit": "%",
+     "value": 25,
+     "at": 1796895000000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.usage",
+     "unit": "By",
+     "value": 536870912,
+     "at": 1796895000000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2"
+     }
+    },
+    {
+     "name": "openstack.instance.network.transmit.rate",
+     "unit": "By/s",
+     "value": 0,
+     "at": 1796895000000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2",
+      "device": "tap3"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796895720000,
+   "options": {
+    "mode": "all"
+   },
+   "instanceCount": 100000,
+   "readings": [
+    {
+     "metric": "ceilometer_cpu",
+     "value": 660000000000,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_memory_usage",
+     "value": 512,
+     "labels": {
+      "resource": "0A1B2C3D-0000-4000-8000-000000000003",
+      "project": "p3"
+     }
+    },
+    {
+     "metric": "ceilometer_disk_device_read_bytes",
+     "value": 4000,
+     "labels": {
+      "resource": "instance-00000003-0a1b2c3d-0000-4000-8000-000000000003-vda",
+      "project": "p3"
+     }
+    }
+   ],
+   "kept": [
+    "ceilometer_cpu",
+    "ceilometer_memory_usage",
+    "ceilometer_disk_device_read_bytes"
+   ],
+   "made": [
+    {
+     "name": "openstack.instance.cpu.usage",
+     "unit": "{cpu}",
+     "value": 0,
+     "at": 1796895720000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2"
+     }
+    },
+    {
+     "name": "openstack.instance.cpu.utilization",
+     "unit": "%",
+     "value": 0,
+     "at": 1796895720000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2"
+     }
+    },
+    {
+     "name": "openstack.instance.disk.read.rate",
+     "unit": "By/s",
+     "value": 0,
+     "at": 1796895720000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2",
+      "device": "vda"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.usage",
+     "unit": "By",
+     "value": 536870912,
+     "at": 1796895720000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000003",
+      "openstack.instance.source": "ceilometer",
+      "openstack.project.id": "p3",
+      "hostname": "compute2"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796895780000,
+   "options": {
+    "mode": "selected",
+    "projectIds": [
+     "p1",
+     "p1",
+     " "
+    ],
+    "aggregates": []
+   },
+   "instanceCount": 3,
+   "readings": [
+    {
+     "metric": "libvirt_domain_openstack_info",
+     "value": 1,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "instance_id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "project_id": "p1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_openstack_info",
+     "value": 1,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2",
+      "instance_id": "0a1b2c3d-0000-4000-8000-000000000002"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 10,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 20,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2"
+     }
+    },
+    {
+     "metric": "node_load1",
+     "value": 0.5,
+     "labels": {}
+    }
+   ],
+   "kept": [
+    "libvirt_domain_openstack_info",
+    "libvirt_domain_memory_stats_rss_bytes",
+    "node_load1"
+   ],
+   "made": [
+    {
+     "name": "openstack.hypervisor.instances.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1,
+     "at": 1796895780000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.cpu.utilization",
+     "unit": "%",
+     "value": 6.25,
+     "at": 1796895780000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.resident",
+     "unit": "By",
+     "value": 30,
+     "at": 1796895780000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.utilization",
+     "unit": "%",
+     "value": 4.3655745685100555e-8,
+     "at": 1796895780000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.reporting",
+     "unit": "{instance}",
+     "value": 2,
+     "at": 1796895780000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.resident",
+     "unit": "By",
+     "value": 10,
+     "at": 1796895780000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796895840000,
+   "options": {
+    "mode": "selected",
+    "projectIds": [],
+    "aggregates": [
+     "ssd"
+    ]
+   },
+   "instanceCount": 3,
+   "readings": [
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 11,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 21,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2"
+     }
+    }
+   ],
+   "kept": [
+    "libvirt_domain_memory_stats_rss_bytes",
+    "libvirt_domain_memory_stats_rss_bytes"
+   ],
+   "made": [
+    {
+     "name": "openstack.hypervisor.instances.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1,
+     "at": 1796895840000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.cpu.utilization",
+     "unit": "%",
+     "value": 6.25,
+     "at": 1796895840000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.resident",
+     "unit": "By",
+     "value": 32,
+     "at": 1796895840000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.utilization",
+     "unit": "%",
+     "value": 4.6566128730773926e-8,
+     "at": 1796895840000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.reporting",
+     "unit": "{instance}",
+     "value": 2,
+     "at": 1796895840000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.resident",
+     "unit": "By",
+     "value": 11,
+     "at": 1796895840000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.resident",
+     "unit": "By",
+     "value": 21,
+     "at": 1796895840000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000002",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p2",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796895900000,
+   "options": {
+    "mode": "off"
+   },
+   "instanceCount": 3,
+   "readings": [
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 12,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 22,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-2"
+     }
+    }
+   ],
+   "kept": [],
+   "made": [
+    {
+     "name": "openstack.hypervisor.instances.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1,
+     "at": 1796895900000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.cpu.utilization",
+     "unit": "%",
+     "value": 6.25,
+     "at": 1796895900000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.resident",
+     "unit": "By",
+     "value": 34,
+     "at": 1796895900000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.utilization",
+     "unit": "%",
+     "value": 4.9476511776447296e-8,
+     "at": 1796895900000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.reporting",
+     "unit": "{instance}",
+     "value": 2,
+     "at": 1796895900000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796895960000,
+   "options": {
+    "mode": "neither"
+   },
+   "instanceCount": 501,
+   "readings": [
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 13,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    },
+    {
+     "metric": "node_load1",
+     "value": 0.5,
+     "labels": {}
+    }
+   ],
+   "kept": [
+    "node_load1"
+   ],
+   "made": [
+    {
+     "name": "openstack.hypervisor.instances.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1,
+     "at": 1796895960000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.cpu.utilization",
+     "unit": "%",
+     "value": 6.25,
+     "at": 1796895960000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.resident",
+     "unit": "By",
+     "value": 35,
+     "at": 1796895960000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.utilization",
+     "unit": "%",
+     "value": 5.093170329928398e-8,
+     "at": 1796895960000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.reporting",
+     "unit": "{instance}",
+     "value": 2,
+     "at": 1796895960000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    }
+   ]
+  },
+  {
+   "time": 1796898600000,
+   "options": null,
+   "instanceCount": 3,
+   "readings": [
+    {
+     "metric": "libvirt_domain_openstack_info",
+     "value": 1,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1",
+      "instance_id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "project_id": "p1"
+     }
+    },
+    {
+     "metric": "libvirt_domain_memory_stats_rss_bytes",
+     "value": 14,
+     "labels": {
+      "openstack_exporter_host": "compute1",
+      "domain": "instance-1"
+     }
+    }
+   ],
+   "kept": [
+    "libvirt_domain_openstack_info",
+    "libvirt_domain_memory_stats_rss_bytes"
+   ],
+   "made": [
+    {
+     "name": "openstack.hypervisor.instances.cpu.usage",
+     "unit": "{cpu}",
+     "value": 1,
+     "at": 1796898600000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.cpu.utilization",
+     "unit": "%",
+     "value": 6.25,
+     "at": 1796898600000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.resident",
+     "unit": "By",
+     "value": 14,
+     "at": 1796898600000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.memory.utilization",
+     "unit": "%",
+     "value": 2.0372681319713593e-8,
+     "at": 1796898600000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.hypervisor.instances.reporting",
+     "unit": "{instance}",
+     "value": 1,
+     "at": 1796898600000,
+     "labels": {
+      "hostname": "compute1",
+      "openstack.instance.source": "libvirt",
+      "openstack.region.name": "RegionOne"
+     }
+    },
+    {
+     "name": "openstack.instance.memory.resident",
+     "unit": "By",
+     "value": 14,
+     "at": 1796898600000,
+     "labels": {
+      "openstack.instance.id": "0a1b2c3d-0000-4000-8000-000000000001",
+      "openstack.instance.source": "libvirt",
+      "openstack.project.id": "p1",
+      "hostname": "compute1",
+      "openstack.region.name": "RegionOne"
+     }
+    }
+   ]
+  }
+ ],
+ "states": {
+  "libvirt|compute1": {
+   "d": {
+    "instance-1": "0a1b2c3d-0000-4000-8000-000000000001"
+   },
+   "i": {
+    "0a1b2c3d-0000-4000-8000-000000000001": {
+     "s": {
+      "identity": [
+       1796898600000,
+       1,
+       1796898600000,
+       null
+      ],
+      "cpu": [
+       1796894280000,
+       200,
+       1796894280000,
+       null
+      ],
+      "delay:0": [
+       1796893260000,
+       4,
+       1796893260000,
+       0.05
+      ],
+      "delay:1": [
+       1796893260000,
+       8,
+       1796893260000,
+       0.1
+      ],
+      "memoryAvailable": [
+       1796893260000,
+       4000,
+       1796893260000,
+       null
+      ],
+      "memoryUsable": [
+       1796893260000,
+       500,
+       1796893260000,
+       null
+      ],
+      "memoryResident": [
+       1796898600000,
+       14,
+       1796898600000,
+       null
+      ],
+      "rb:vda": [
+       1796893260000,
+       6000,
+       1796893260000,
+       100
+      ],
+      "rr:vda": [
+       1796893260000,
+       60,
+       1796893260000,
+       1
+      ],
+      "rt:vda": [
+       1796893260000,
+       0.3,
+       1796893260000,
+       0.005
+      ],
+      "rx:tap1": [
+       1796893260000,
+       4,
+       1796893260000,
+       0.06666666666666667
+      ]
+     },
+     "p": "p1",
+     "u": [
+      1796898600000,
+      1,
+      14
+     ],
+     "m": 1796893260000
+    }
+   }
+  },
+  "ceilometer|": {
+   "d": {},
+   "i": {
+    "0a1b2c3d-0000-4000-8000-000000000003": {
+     "s": {
+      "cpu": [
+       1796895720000,
+       660,
+       1796895720000,
+       0
+      ],
+      "memoryUsage": [
+       1796895000000,
+       536870912,
+       1796895720000,
+       null
+      ],
+      "memoryResident": [
+       1796894700000,
+       734003200,
+       1796894700000,
+       null
+      ],
+      "rb:vda": [
+       1796895000000,
+       4000,
+       1796895720000,
+       0
+      ],
+      "tx:tap3": [
+       1796894700000,
+       7,
+       1796895000000,
+       0
+      ]
+     },
+     "p": "p3",
+     "v": 4,
+     "u": [
+      1796895720000,
+      0,
+      734003200
+     ],
+     "c": [
+      1796894700000,
+      1796895000000
+     ]
+    }
+   }
+  }
+ }
+}

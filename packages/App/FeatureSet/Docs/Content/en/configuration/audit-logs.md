@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Open the audit log settings
 
-Go to **Project Settings → Audit Logs → Settings**. **Audit Logs** starts folded in the side menu: click it to open it.
+Go to **Project Settings → Security → Audit Logs** and open the **Settings** tab. **Security** starts folded in the side menu: click it to open it.
 
 ### Edit the settings
 
@@ -60,7 +60,7 @@ A change to these settings applies within a minute.
 
 ## Read the audit log
 
-**Project Settings → Audit Logs → Audit Logs** lists every entry in the project, newest first:
+**Project Settings → Security → Audit Logs** lists every entry in the project, newest first:
 
 | Column | What it shows |
 | --- | --- |
@@ -70,7 +70,7 @@ A change to these settings applies within a minute.
 | **Actor** | Who made the change: a person, an API key, a workflow, or `System` for a change OneUptime made by itself. A person's change made through an MCP client says which one. A workflow's change says what it ran as and with whose permissions. |
 | **Changes** | How many fields changed, or were captured for a create or a delete. For a sign-in or a session, how it signed in, why it failed or why it ended. Click it to see each field. |
 
-Filter by **Resource Type**, **Resource Name**, **Action**, **User Email**, **Workflow Ran As**, **Workflow Permissions Given By** or **Time**. An update lists only the fields that changed, before and after, and a save that changes nothing adds no entry.
+Filter by **Resource Type**, **Resource Name**, **Action**, **User Email**, **User Type**, **Workflow Ran As**, **Workflow Permissions Given By** or **Time**. An update lists only the fields that changed, before and after, and a save that changes nothing adds no entry.
 
 A field that points to another resource, such as a monitor's status, shows that resource's current name, with its ID under it. A resource you may not read shows **Name hidden**, and one deleted since shows **Deleted**.
 
@@ -133,7 +133,7 @@ Sign-ins and sessions are recorded whether or not the project stores system even
 
 ## How long entries are kept
 
-Each entry is kept for the **Retention (days)** the project had when it was recorded, then deleted. A new retention applies to new entries: the entries recorded so far keep their dates. Through the API too, a retention is a whole number of days from 7 to 180: any other value is refused.
+Each entry is kept for the **Retention (days)** the project had when it was recorded, then deleted. It stops showing as soon as its retention ends, and is deleted from disk at the first midnight (ClickHouse server time) after that. A new retention applies to new entries: the entries recorded so far keep their dates. Through the API too, a retention is a whole number of days from 7 to 180: any other value is refused.
 
 To keep entries longer than 180 days, send them to your own storage or SIEM as they are recorded: see [Audit Log Export](/docs/configuration/audit-log-export). You can also read them through the API with an API key that holds **Read Audit Log**, and store them where you need them. See [API Reference](/docs/api-reference/api-reference).
 
@@ -150,6 +150,8 @@ Audit logging starts off, and records nothing from before it was turned on. If t
 
 :::details A change is missing from the audit log
 Check that the resource is in [What is recorded](#what-is-recorded), and that the change was made after audit logging was turned on. A change OneUptime made by itself is recorded only with **Store System Events** on.
+
+When you self-host, an entry ClickHouse could not store is kept until a master admin retries it: the first page of OneUptime Health, in the Admin Dashboard, says how many there are and offers to retry them. See [When audit log entries could not be stored](/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored).
 :::
 
 ## Next steps

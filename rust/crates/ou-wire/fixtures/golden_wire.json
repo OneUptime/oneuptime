@@ -1,0 +1,1080 @@
+{
+  "objectTypeCount": 56,
+  "objectTypes": [
+    "ObjectID",
+    "Decimal",
+    "Name",
+    "EqualTo",
+    "EqualToOrNull",
+    "MonitorSteps",
+    "MonitorStep",
+    "Recurring",
+    "RestrictionTimes",
+    "MonitorCriteria",
+    "PositiveNumber",
+    "MonitorCriteriaInstance",
+    "NotEqual",
+    "NotEqualOrNull",
+    "Email",
+    "Phone",
+    "Color",
+    "Domain",
+    "Version",
+    "IP",
+    "Route",
+    "URL",
+    "Permission",
+    "Search",
+    "MultiSearch",
+    "GreaterThan",
+    "GreaterThanOrEqual",
+    "GreaterThanOrNull",
+    "LessThanOrNull",
+    "LessThan",
+    "LessThanOrEqual",
+    "Port",
+    "Hostname",
+    "HashedString",
+    "DateTime",
+    "Buffer",
+    "InBetween",
+    "NotNull",
+    "IsNull",
+    "Includes",
+    "IncludesAll",
+    "IncludesAnyOfGroups",
+    "IncludesNone",
+    "IncludesNoneOrNull",
+    "StartsWith",
+    "EndsWith",
+    "NotContains",
+    "Wildcard",
+    "NotWildcard",
+    "OnWatchlist",
+    "NotOnWatchlist",
+    "OwnedBy",
+    "LinkedTo",
+    "FilterGroups",
+    "DashboardComponent",
+    "DashboardViewConfig"
+  ],
+  "variants": {
+    "ObjectID": {
+      "wire": {
+        "_type": "ObjectID",
+        "value": "11111111-1111-4111-8111-111111111111"
+      },
+      "roundTripped": {
+        "_type": "ObjectID",
+        "value": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    "Decimal": {
+      "wire": {
+        "_type": "Decimal",
+        "value": "42.5"
+      },
+      "roundTripped": {
+        "_type": "Decimal",
+        "value": "42.5"
+      }
+    },
+    "Name": {
+      "wire": {
+        "_type": "Name",
+        "value": "Ada Lovelace"
+      },
+      "roundTripped": {
+        "_type": "Name",
+        "value": "Ada Lovelace"
+      }
+    },
+    "Email": {
+      "wire": {
+        "_type": "Email",
+        "value": "ada@oneuptime.com"
+      },
+      "roundTripped": {
+        "_type": "Email",
+        "value": "ada@oneuptime.com"
+      }
+    },
+    "Phone": {
+      "wire": {
+        "_type": "Phone",
+        "value": "+14155552671"
+      },
+      "roundTripped": {
+        "_type": "Phone",
+        "value": "+14155552671"
+      }
+    },
+    "Color": {
+      "wire": {
+        "_type": "Color",
+        "value": "#000000"
+      },
+      "roundTripped": {
+        "_type": "Color",
+        "value": "#000000"
+      }
+    },
+    "Domain": {
+      "wire": {
+        "_type": "Domain",
+        "value": "oneuptime.com"
+      },
+      "roundTripped": {
+        "_type": "Domain",
+        "value": "oneuptime.com"
+      }
+    },
+    "Version": {
+      "wire": {
+        "_type": "Version",
+        "value": "18.7.0"
+      },
+      "roundTripped": {
+        "_type": "Version",
+        "value": "18.7.0"
+      }
+    },
+    "IP": {
+      "wire": {
+        "value": "203.0.113.42",
+        "_type": "IP"
+      },
+      "roundTripped": {
+        "value": "203.0.113.42",
+        "_type": "IP"
+      }
+    },
+    "Route": {
+      "wire": {
+        "_type": "Route",
+        "value": "/api/incident"
+      },
+      "roundTripped": {
+        "_type": "Route",
+        "value": "/api/incident"
+      }
+    },
+    "URL": {
+      "wire": {
+        "_type": "URL",
+        "value": "https://oneuptime.com/dashboard?tab=1"
+      },
+      "roundTripped": {
+        "_type": "URL",
+        "value": "https://oneuptime.com/dashboard?tab=1"
+      }
+    },
+    "Permission": {
+      "wire": "ProjectOwner",
+      "roundTripped": "ProjectOwner"
+    },
+    "Port": {
+      "wire": {
+        "_type": "Port",
+        "value": 8443
+      },
+      "roundTripped": {
+        "_type": "Port",
+        "value": 8443
+      }
+    },
+    "Hostname": {
+      "wire": {
+        "_type": "Hostname",
+        "value": "api.oneuptime.com"
+      },
+      "roundTripped": {
+        "_type": "Hostname",
+        "value": "api.oneuptime.com"
+      }
+    },
+    "HashedString": {
+      "wire": {
+        "_type": "HashedString",
+        "value": "deadbeef"
+      },
+      "roundTripped": {
+        "_type": "HashedString",
+        "value": "deadbeef"
+      }
+    },
+    "DateTime": {
+      "wire": {
+        "_type": "DateTime",
+        "value": "2026-01-15T12:30:45.123Z"
+      },
+      "roundTripped": {
+        "_type": "DateTime",
+        "value": "2026-01-15T12:30:45.123Z"
+      }
+    },
+    "Buffer": {
+      "wire": {
+        "_type": "Buffer",
+        "value": {
+          "type": "Buffer",
+          "data": [
+            0,
+            1,
+            2,
+            255,
+            65,
+            66
+          ]
+        }
+      },
+      "roundTripped": {
+        "_type": "Buffer",
+        "value": {
+          "type": "Buffer",
+          "data": [
+            0,
+            1,
+            2,
+            255,
+            65,
+            66
+          ]
+        }
+      }
+    },
+    "PositiveNumber": {
+      "wire": {
+        "_type": "PositiveNumber",
+        "value": 7
+      },
+      "roundTripped": {
+        "_type": "PositiveNumber",
+        "value": 7
+      }
+    },
+    "Recurring": {
+      "wire": {
+        "_type": "Recurring",
+        "value": {
+          "intervalType": "Day",
+          "intervalCount": {
+            "_type": "PositiveNumber",
+            "value": 2
+          }
+        }
+      },
+      "roundTripped": {
+        "_type": "Recurring",
+        "value": {
+          "intervalType": "Day",
+          "intervalCount": {
+            "_type": "PositiveNumber",
+            "value": 2
+          }
+        }
+      }
+    },
+    "RestrictionTimes": {
+      "wire": {
+        "_type": "RestrictionTimes",
+        "value": {
+          "restrictionType": "None",
+          "restictionType": "None",
+          "dayRestrictionTimes": null,
+          "weeklyRestrictionTimes": []
+        }
+      },
+      "roundTripped": {
+        "_type": "RestrictionTimes",
+        "value": {
+          "restrictionType": "None",
+          "restictionType": "None",
+          "dayRestrictionTimes": null,
+          "weeklyRestrictionTimes": []
+        }
+      }
+    },
+    "MonitorSteps": {
+      "wire": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "step-1",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://status.oneuptime.com/health"
+                },
+                "monitorDestinationPort": {
+                  "_type": "Port",
+                  "value": 443
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "crit-1",
+                          "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+                          "filterCondition": "All",
+                          "filters": [],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "isEnabled": true,
+                          "name": "Healthy",
+                          "description": "All checks pass"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "22222222-2222-4222-8222-222222222222"
+        }
+      },
+      "roundTripped": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "step-1",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://status.oneuptime.com/health"
+                },
+                "monitorDestinationPort": {
+                  "_type": "Port",
+                  "value": 443
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "crit-1",
+                          "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+                          "filterCondition": "All",
+                          "filters": [],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "isEnabled": true,
+                          "name": "Healthy",
+                          "description": "All checks pass"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "22222222-2222-4222-8222-222222222222"
+        }
+      }
+    },
+    "MonitorStep": {
+      "wire": {
+        "_type": "MonitorStep",
+        "value": {
+          "id": "step-1",
+          "monitorDestination": {
+            "_type": "URL",
+            "value": "https://status.oneuptime.com/health"
+          },
+          "monitorDestinationPort": {
+            "_type": "Port",
+            "value": 443
+          },
+          "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+              "monitorCriteriaInstanceArray": [
+                {
+                  "_type": "MonitorCriteriaInstance",
+                  "value": {
+                    "id": "crit-1",
+                    "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+                    "filterCondition": "All",
+                    "filters": [],
+                    "incidents": [],
+                    "alerts": [],
+                    "createAlerts": false,
+                    "changeMonitorStatus": true,
+                    "createIncidents": false,
+                    "isEnabled": true,
+                    "name": "Healthy",
+                    "description": "All checks pass"
+                  }
+                }
+              ]
+            }
+          },
+          "requestType": "GET"
+        }
+      },
+      "roundTripped": {
+        "_type": "MonitorStep",
+        "value": {
+          "id": "step-1",
+          "monitorDestination": {
+            "_type": "URL",
+            "value": "https://status.oneuptime.com/health"
+          },
+          "monitorDestinationPort": {
+            "_type": "Port",
+            "value": 443
+          },
+          "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+              "monitorCriteriaInstanceArray": [
+                {
+                  "_type": "MonitorCriteriaInstance",
+                  "value": {
+                    "id": "crit-1",
+                    "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+                    "filterCondition": "All",
+                    "filters": [],
+                    "incidents": [],
+                    "alerts": [],
+                    "createAlerts": false,
+                    "changeMonitorStatus": true,
+                    "createIncidents": false,
+                    "isEnabled": true,
+                    "name": "Healthy",
+                    "description": "All checks pass"
+                  }
+                }
+              ]
+            }
+          },
+          "requestType": "GET"
+        }
+      }
+    },
+    "MonitorCriteria": {
+      "wire": {
+        "_type": "MonitorCriteria",
+        "value": {
+          "monitorCriteriaInstanceArray": [
+            {
+              "_type": "MonitorCriteriaInstance",
+              "value": {
+                "id": "crit-1",
+                "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+                "filterCondition": "All",
+                "filters": [],
+                "incidents": [],
+                "alerts": [],
+                "createAlerts": false,
+                "changeMonitorStatus": true,
+                "createIncidents": false,
+                "isEnabled": true,
+                "name": "Healthy",
+                "description": "All checks pass"
+              }
+            }
+          ]
+        }
+      },
+      "roundTripped": {
+        "_type": "MonitorCriteria",
+        "value": {
+          "monitorCriteriaInstanceArray": [
+            {
+              "_type": "MonitorCriteriaInstance",
+              "value": {
+                "id": "crit-1",
+                "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+                "filterCondition": "All",
+                "filters": [],
+                "incidents": [],
+                "alerts": [],
+                "createAlerts": false,
+                "changeMonitorStatus": true,
+                "createIncidents": false,
+                "isEnabled": true,
+                "name": "Healthy",
+                "description": "All checks pass"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "MonitorCriteriaInstance": {
+      "wire": {
+        "_type": "MonitorCriteriaInstance",
+        "value": {
+          "id": "crit-1",
+          "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+          "filterCondition": "All",
+          "filters": [],
+          "incidents": [],
+          "alerts": [],
+          "createAlerts": false,
+          "changeMonitorStatus": true,
+          "createIncidents": false,
+          "isEnabled": true,
+          "name": "Healthy",
+          "description": "All checks pass"
+        }
+      },
+      "roundTripped": {
+        "_type": "MonitorCriteriaInstance",
+        "value": {
+          "id": "crit-1",
+          "monitorStatusId": "11111111-1111-4111-8111-111111111111",
+          "filterCondition": "All",
+          "filters": [],
+          "incidents": [],
+          "alerts": [],
+          "createAlerts": false,
+          "changeMonitorStatus": true,
+          "createIncidents": false,
+          "isEnabled": true,
+          "name": "Healthy",
+          "description": "All checks pass"
+        }
+      }
+    },
+    "DashboardComponent": {
+      "wire": {
+        "_type": "DashboardComponent",
+        "componentId": {
+          "_type": "ObjectID",
+          "value": "11111111-1111-4111-8111-111111111111"
+        },
+        "componentType": "Chart",
+        "topInDashboardUnits": 0,
+        "leftInDashboardUnits": 0,
+        "widthInDashboardUnits": 6,
+        "heightInDashboardUnits": 4,
+        "minWidthInDashboardUnits": 2,
+        "minHeightInDashboardUnits": 2
+      },
+      "roundTripped": {
+        "_type": "DashboardComponent",
+        "componentId": {
+          "_type": "ObjectID",
+          "value": "11111111-1111-4111-8111-111111111111"
+        },
+        "componentType": "Chart",
+        "topInDashboardUnits": 0,
+        "leftInDashboardUnits": 0,
+        "widthInDashboardUnits": 6,
+        "heightInDashboardUnits": 4,
+        "minWidthInDashboardUnits": 2,
+        "minHeightInDashboardUnits": 2
+      }
+    },
+    "DashboardViewConfig": {
+      "wire": {
+        "_type": "DashboardViewConfig",
+        "components": [],
+        "heightInDashboardUnits": 12
+      },
+      "roundTripped": {
+        "_type": "DashboardViewConfig",
+        "components": [],
+        "heightInDashboardUnits": 12
+      }
+    },
+    "EqualTo": {
+      "wire": {
+        "_type": "EqualTo",
+        "value": "active"
+      },
+      "roundTripped": {
+        "_type": "EqualTo",
+        "value": "active"
+      }
+    },
+    "EqualToOrNull": {
+      "wire": {
+        "_type": "EqualToOrNull",
+        "value": 10
+      },
+      "roundTripped": {
+        "_type": "EqualToOrNull",
+        "value": 10
+      }
+    },
+    "NotEqual": {
+      "wire": {
+        "_type": "NotEqual",
+        "value": "closed"
+      },
+      "roundTripped": {
+        "_type": "NotEqual",
+        "value": "closed"
+      }
+    },
+    "NotEqualOrNull": {
+      "wire": {
+        "_type": "NotEqualOrNull",
+        "value": 0
+      },
+      "roundTripped": {
+        "_type": "NotEqualOrNull",
+        "value": 0
+      }
+    },
+    "GreaterThan": {
+      "wire": {
+        "_type": "GreaterThan",
+        "value": 100
+      },
+      "roundTripped": {
+        "_type": "GreaterThan",
+        "value": 100
+      }
+    },
+    "GreaterThanOrEqual": {
+      "wire": {
+        "_type": "GreaterThanOrEqual",
+        "value": 200
+      },
+      "roundTripped": {
+        "_type": "GreaterThanOrEqual",
+        "value": 200
+      }
+    },
+    "GreaterThanOrNull": {
+      "wire": {
+        "_type": "GreaterThanOrNull",
+        "value": 5
+      },
+      "roundTripped": {
+        "_type": "GreaterThanOrNull",
+        "value": 5
+      }
+    },
+    "LessThan": {
+      "wire": {
+        "_type": "LessThan",
+        "value": 50
+      },
+      "roundTripped": {
+        "_type": "LessThan",
+        "value": 50
+      }
+    },
+    "LessThanOrEqual": {
+      "wire": {
+        "_type": "LessThanOrEqual",
+        "value": 75
+      },
+      "roundTripped": {
+        "_type": "LessThanOrEqual",
+        "value": 75
+      }
+    },
+    "LessThanOrNull": {
+      "wire": {
+        "_type": "LessThanOrNull",
+        "value": 10
+      },
+      "roundTripped": {
+        "_type": "LessThanOrNull",
+        "value": 10
+      }
+    },
+    "InBetween": {
+      "wire": {
+        "_type": "InBetween",
+        "startValue": 1,
+        "endValue": 10
+      },
+      "roundTripped": {
+        "_type": "InBetween",
+        "startValue": 1,
+        "endValue": 10
+      }
+    },
+    "InBetweenExclusiveEnd": {
+      "wire": {
+        "_type": "InBetween",
+        "startValue": 1,
+        "endValue": 10,
+        "includesEnd": false
+      },
+      "roundTripped": {
+        "_type": "InBetween",
+        "startValue": 1,
+        "endValue": 10,
+        "includesEnd": false
+      }
+    },
+    "NotNull": {
+      "wire": {
+        "_type": "NotNull",
+        "value": null
+      },
+      "roundTripped": {
+        "_type": "NotNull",
+        "value": null
+      }
+    },
+    "IsNull": {
+      "wire": {
+        "_type": "IsNull",
+        "value": null
+      },
+      "roundTripped": {
+        "_type": "IsNull",
+        "value": null
+      }
+    },
+    "Search": {
+      "wire": {
+        "_type": "Search",
+        "value": "latency"
+      },
+      "roundTripped": {
+        "_type": "Search",
+        "value": "latency"
+      }
+    },
+    "MultiSearch": {
+      "wire": {
+        "_type": "MultiSearch",
+        "value": "timeout",
+        "fields": [
+          "title",
+          "description"
+        ]
+      },
+      "roundTripped": {
+        "_type": "MultiSearch",
+        "value": "timeout",
+        "fields": [
+          "title",
+          "description"
+        ]
+      }
+    },
+    "Includes": {
+      "wire": {
+        "_type": "Includes",
+        "value": [
+          {
+            "_type": "ObjectID",
+            "value": "11111111-1111-4111-8111-111111111111"
+          },
+          "label-a"
+        ]
+      },
+      "roundTripped": {
+        "_type": "Includes",
+        "value": [
+          {
+            "_type": "ObjectID",
+            "value": "11111111-1111-4111-8111-111111111111"
+          },
+          "label-a"
+        ]
+      }
+    },
+    "IncludesAll": {
+      "wire": {
+        "_type": "IncludesAll",
+        "value": [
+          "tag-1",
+          "tag-2"
+        ]
+      },
+      "roundTripped": {
+        "_type": "IncludesAll",
+        "value": [
+          "tag-1",
+          "tag-2"
+        ]
+      }
+    },
+    "IncludesAnyOfGroups": {
+      "wire": {
+        "_type": "IncludesAnyOfGroups",
+        "value": [
+          [
+            "g1-a",
+            "g1-b"
+          ],
+          [
+            "g2-a"
+          ]
+        ]
+      },
+      "roundTripped": {
+        "_type": "IncludesAnyOfGroups",
+        "value": [
+          [
+            "g1-a",
+            "g1-b"
+          ],
+          [
+            "g2-a"
+          ]
+        ]
+      }
+    },
+    "IncludesNone": {
+      "wire": {
+        "_type": "IncludesNone",
+        "value": [
+          "ignored"
+        ]
+      },
+      "roundTripped": {
+        "_type": "IncludesNone",
+        "value": [
+          "ignored"
+        ]
+      }
+    },
+    "IncludesNoneOrNull": {
+      "wire": {
+        "_type": "IncludesNoneOrNull",
+        "value": [
+          "muted"
+        ]
+      },
+      "roundTripped": {
+        "_type": "IncludesNoneOrNull",
+        "value": [
+          "muted"
+        ]
+      }
+    },
+    "StartsWith": {
+      "wire": {
+        "_type": "StartsWith",
+        "value": "prod-"
+      },
+      "roundTripped": {
+        "_type": "StartsWith",
+        "value": "prod-"
+      }
+    },
+    "EndsWith": {
+      "wire": {
+        "_type": "EndsWith",
+        "value": ".internal"
+      },
+      "roundTripped": {
+        "_type": "EndsWith",
+        "value": ".internal"
+      }
+    },
+    "NotContains": {
+      "wire": {
+        "_type": "NotContains",
+        "value": "debug"
+      },
+      "roundTripped": {
+        "_type": "NotContains",
+        "value": "debug"
+      }
+    },
+    "Wildcard": {
+      "wire": {
+        "_type": "Wildcard",
+        "value": [
+          "svc-*",
+          "api-?"
+        ]
+      },
+      "roundTripped": {
+        "_type": "Wildcard",
+        "value": [
+          "svc-*",
+          "api-?"
+        ]
+      }
+    },
+    "NotWildcard": {
+      "wire": {
+        "_type": "NotWildcard",
+        "value": [
+          "test-*"
+        ]
+      },
+      "roundTripped": {
+        "_type": "NotWildcard",
+        "value": [
+          "test-*"
+        ]
+      }
+    },
+    "OnWatchlist": {
+      "wire": {
+        "_type": "OnWatchlist",
+        "value": "11111111-1111-4111-8111-111111111111"
+      },
+      "roundTripped": {
+        "_type": "OnWatchlist",
+        "value": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    "NotOnWatchlist": {
+      "wire": {
+        "_type": "NotOnWatchlist",
+        "value": "22222222-2222-4222-8222-222222222222"
+      },
+      "roundTripped": {
+        "_type": "NotOnWatchlist",
+        "value": "22222222-2222-4222-8222-222222222222"
+      }
+    },
+    "OwnedBy": {
+      "wire": {
+        "_type": "OwnedBy",
+        "match": "AnyOf",
+        "userIds": [
+          "11111111-1111-4111-8111-111111111111"
+        ],
+        "teamIds": [
+          "22222222-2222-4222-8222-222222222222"
+        ],
+        "me": true
+      },
+      "roundTripped": {
+        "_type": "OwnedBy",
+        "match": "AnyOf",
+        "userIds": [
+          "11111111-1111-4111-8111-111111111111"
+        ],
+        "teamIds": [
+          "22222222-2222-4222-8222-222222222222"
+        ],
+        "me": true
+      }
+    },
+    "LinkedTo": {
+      "wire": {
+        "_type": "LinkedTo",
+        "match": "NoneOf",
+        "relations": {
+          "monitors": [
+            "11111111-1111-4111-8111-111111111111"
+          ]
+        }
+      },
+      "roundTripped": {
+        "_type": "LinkedTo",
+        "match": "NoneOf",
+        "relations": {
+          "monitors": [
+            "11111111-1111-4111-8111-111111111111"
+          ]
+        }
+      }
+    },
+    "FilterGroups": {
+      "wire": {
+        "_type": "FilterGroups",
+        "match": "AnyOf",
+        "groups": [
+          {
+            "severity": {
+              "_type": "EqualTo",
+              "value": "critical"
+            },
+            "archived": {
+              "_type": "IsNull",
+              "value": null
+            }
+          },
+          {
+            "name": {
+              "_type": "NotEqual",
+              "value": "test"
+            }
+          }
+        ]
+      },
+      "roundTripped": {
+        "_type": "FilterGroups",
+        "match": "AnyOf",
+        "groups": [
+          {
+            "severity": {
+              "_type": "EqualTo",
+              "value": "critical"
+            },
+            "archived": {
+              "_type": "IsNull",
+              "value": null
+            }
+          },
+          {
+            "name": {
+              "_type": "NotEqual",
+              "value": "test"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "protoDeserialize": {
+    "input": {
+      "__proto__": "drop-at-root",
+      "safe": 1,
+      "nested": {
+        "__proto__": "keep-primitive",
+        "ok": true
+      },
+      "nestedObj": {
+        "__proto__": {
+          "polluted": true
+        },
+        "ok": true
+      }
+    },
+    "output": {
+      "safe": 1,
+      "nested": {
+        "__proto__": "keep-primitive",
+        "ok": true
+      },
+      "nestedObj": {
+        "ok": true
+      }
+    }
+  },
+  "nestJson": {
+    "input": {
+      "a.b": 1,
+      "a.__proto__": "keep",
+      "a.__proto__.x": "drop",
+      "constructor.prototype.pwn": "drop",
+      "__proto__.polluted": "drop"
+    },
+    "output": {
+      "a": {
+        "b": 1,
+        "__proto__": "keep"
+      }
+    }
+  }
+}

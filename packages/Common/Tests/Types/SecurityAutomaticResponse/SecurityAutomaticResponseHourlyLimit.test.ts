@@ -166,6 +166,7 @@ describe("the project's column", () => {
       [
         column,
         "securityAccessLogFormat",
+        "securityPrivateAddressesNoticeDismissedAt",
         "securityReadAccessLogForwardedFor",
         "securityTrustOwnLoadBalancers",
         "securityTrustPrivateAddresses",

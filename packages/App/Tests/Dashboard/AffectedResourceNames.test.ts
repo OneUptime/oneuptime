@@ -4,6 +4,8 @@ import {
   AffectedResourceLists,
   getAffectedResourceNames,
   getAffectedResourcesExportValue,
+  getPreferredAffectedResourceKeys,
+  hasConcreteAffectedResources,
 } from "../../FeatureSet/Dashboard/src/Components/AffectedResources/AffectedResourceNames";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -11,10 +13,10 @@ import path from "path";
 
 /*
  * AffectedResourceNames: the names an Affected Resources cell lists, in its
- * order, for a list's CSV export. The alerts list has no Monitor column - its
- * Affected Resources names the alert's monitor, first - so the file has to
- * name the monitor first too, not last as reading the column's fields in
- * declaration order did.
+ * order, for a list's CSV export. Concrete affected resources come first
+ * (hosts, network devices, clusters, databases, cloud resources, services,
+ * SLOs) and monitors last — matching AffectedResourcesCell and
+ * CONFIGURATION_ITEM_PRECEDENCE.
  *
  * The cell itself is drawn and read beside the export in Common/Tests/App/
  * Dashboard/AlertsTableAffectedResources; here the helper's own rules, and
@@ -53,7 +55,7 @@ describe("the names an Affected Resources cell lists", () => {
       return match[1] as string;
     });
 
-    // Every kind of resource the cell draws, monitors first, cloud resources included.
+    // Every kind of resource the cell draws, concrete resources first and monitors last.
     expect(cellOrder).toHaveLength(19);
     expect(cellOrder.indexOf("cloudResources")).toBe(
       cellOrder.indexOf("databaseServers") + 1,
@@ -62,25 +64,26 @@ describe("the names an Affected Resources cell lists", () => {
     expect(cellOrder.indexOf("networkDevices")).toBe(
       cellOrder.indexOf("hosts") + 1,
     );
-    expect(cellOrder[0]).toBe("monitors");
+    expect(cellOrder[0]).toBe("hosts");
+    expect(cellOrder[cellOrder.length - 1]).toBe("monitors");
     expect([...AFFECTED_RESOURCE_LIST_ORDER]).toEqual(cellOrder);
   });
 
-  test("start with the monitor, then the rest in the cell's order, whatever order they are given in", () => {
+  test("put concrete resources ahead of monitors, in the cell's order, whatever order they are given in", () => {
     const lists: AffectedResourceLists = {
+      monitors: named("oneuptime-test - High Node Memory Utilization"),
       serviceLevelObjectives: named("Checkout availability"),
       services: named("checkout-api"),
       kubernetesClusters: named("oneuptime-test"),
       hosts: named("web-01"),
-      monitors: named("oneuptime-test - High Node Memory Utilization"),
     };
 
     expect(getAffectedResourceNames(lists)).toEqual([
-      "oneuptime-test - High Node Memory Utilization",
       "web-01",
       "oneuptime-test",
       "checkout-api",
       "Checkout availability",
+      "oneuptime-test - High Node Memory Utilization",
     ]);
   });
 
@@ -126,7 +129,7 @@ describe("an Affected Resources cell in a CSV export", () => {
         monitors: named("oneuptime-test - High Node Memory Utilization"),
         kubernetesClusters: named("oneuptime-test"),
       }),
-    ).toBe("oneuptime-test - High Node Memory Utilization; oneuptime-test");
+    ).toBe("oneuptime-test; oneuptime-test - High Node Memory Utilization");
   });
 
   test("is empty when nothing is attached", () => {
@@ -137,5 +140,80 @@ describe("an Affected Resources cell in a CSV export", () => {
     expect(
       getAffectedResourcesExportValue({ monitors: named("Developer portal") }),
     ).toBe("Developer portal");
+  });
+});
+
+describe("hasConcreteAffectedResources", () => {
+  test("is false when nothing or only monitors are attached", () => {
+    expect(hasConcreteAffectedResources({})).toBe(false);
+    expect(
+      hasConcreteAffectedResources({ monitors: named("Developer portal") }),
+    ).toBe(false);
+    expect(
+      hasConcreteAffectedResources({
+        monitors: named("Developer portal"),
+        hosts: [],
+        services: [],
+      }),
+    ).toBe(false);
+  });
+
+  test("is true when any non-monitor affected resource is attached", () => {
+    expect(
+      hasConcreteAffectedResources({
+        monitors: named("STG IMS AKS - Warning Events"),
+        kubernetesClusters: named("STG IMS AKS"),
+      }),
+    ).toBe(true);
+    expect(
+      hasConcreteAffectedResources({
+        serviceLevelObjectives: named("Checkout availability"),
+      }),
+    ).toBe(true);
+    expect(
+      hasConcreteAffectedResources({
+        cloudResources: named("wb-pr-storage"),
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("getPreferredAffectedResourceKeys", () => {
+  test("returns active inclusive affectedResources facet selections", () => {
+    expect(
+      getPreferredAffectedResourceKeys({
+        facetSelections: {
+          affectedResources: ["service:svc-1", "host:host-1"],
+        },
+        facetOperators: {
+          affectedResources: "is",
+        },
+      }),
+    ).toEqual(["service:svc-1", "host:host-1"]);
+  });
+
+  test("defaults missing operator to inclusive", () => {
+    expect(
+      getPreferredAffectedResourceKeys({
+        facetSelections: {
+          affectedResources: ["kubernetesCluster:k8s-1"],
+        },
+      }),
+    ).toEqual(["kubernetesCluster:k8s-1"]);
+  });
+
+  test("returns empty for exclusive or empty operators and missing state", () => {
+    expect(
+      getPreferredAffectedResourceKeys({
+        facetSelections: {
+          affectedResources: ["service:svc-1"],
+        },
+        facetOperators: {
+          affectedResources: "is_not",
+        },
+      }),
+    ).toEqual([]);
+    expect(getPreferredAffectedResourceKeys(undefined)).toEqual([]);
+    expect(getPreferredAffectedResourceKeys({})).toEqual([]);
   });
 });

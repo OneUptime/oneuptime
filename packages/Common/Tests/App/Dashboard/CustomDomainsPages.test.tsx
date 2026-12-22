@@ -496,13 +496,12 @@ describe.each(PAGES)("Custom Domains on $name", (page: PageCase) => {
    */
   async function loadCertificates(
     certificates: Array<JSONObject>,
-  ): Promise<jest.SpyInstance<any, any>> {
-    const get: jest.SpyInstance<any, any> = getJestSpyOn(
-      API,
-      "get",
-    ).mockResolvedValue(
-      new HTTPResponse(200, { domains: certificates }, {}) as never,
-    );
+  ): Promise<jest.Spied<typeof API.get>> {
+    const get: jest.Spied<typeof API.get> = jest
+      .spyOn(API, "get")
+      .mockResolvedValue(
+        new HTTPResponse(200, { domains: certificates }, {}) as never,
+      );
 
     await act(async (): Promise<void> => {
       tableProps().onFetchSuccess!(mockRows, mockRows.length);
@@ -779,7 +778,7 @@ describe.each(PAGES)("Custom Domains on $name", (page: PageCase) => {
     test("reads this page's certificates whenever the table loads its rows", async () => {
       renderPage();
 
-      const get: jest.SpyInstance<any, any> = await loadCertificates([]);
+      const get: jest.Spied<typeof API.get> = await loadCertificates([]);
 
       expect(get).toHaveBeenCalledTimes(1);
       expect(String(get.mock.calls[0]![0].url)).toContain(
@@ -830,6 +829,35 @@ describe.each(PAGES)("Custom Domains on $name", (page: PageCase) => {
       );
       expect(errorOf(PROVISIONED)).toBeNull();
       expect(errorOf(VERIFIED)).toBeNull();
+    });
+
+    test("exposes semantic state attributes and error callout colors for expired, failing, renewal-failed, and issued certificates (#13012)", async () => {
+      renderWithCertificateTrouble();
+      await loadCertificates(certificatesOfTheTroubledRows());
+
+      expect(
+        within(rowOf(FAILING)).getByTestId(STATUS_TEST_IDS.status),
+      ).toHaveAttribute("data-state", CustomDomainState.CertificateFailed);
+      expect(
+        within(rowOf(FAILING)).getByTestId(STATUS_TEST_IDS.certificateError),
+      ).toHaveClass("border-red-200", "bg-red-50", "text-red-700");
+
+      expect(
+        within(rowOf(EXPIRED)).getByTestId(STATUS_TEST_IDS.status),
+      ).toHaveAttribute("data-state", CustomDomainState.CertificateExpired);
+
+      expect(
+        within(rowOf(RENEWAL_FAILED)).getByTestId(STATUS_TEST_IDS.status),
+      ).toHaveAttribute("data-state", CustomDomainState.RenewalFailed);
+      expect(
+        within(rowOf(RENEWAL_FAILED)).getByTestId(
+          STATUS_TEST_IDS.certificateError,
+        ),
+      ).toHaveClass("border-amber-200", "bg-amber-50", "text-amber-700");
+
+      expect(
+        within(rowOf(PROVISIONED)).getByTestId(STATUS_TEST_IDS.status),
+      ).toHaveAttribute("data-state", CustomDomainState.CertificateIssued);
     });
 
     test("a failing order and an expired certificate offer DNS Setup, whose Check now tries again", async () => {
@@ -1111,12 +1139,11 @@ describe.each(PAGES)("Custom Domains on $name", (page: PageCase) => {
     test("Check now in that dialog asks this page's kind of domain", async () => {
       renderPage();
 
-      const get: jest.SpyInstance<any, any> = getJestSpyOn(
-        API,
-        "get",
-      ).mockResolvedValue(
-        new HTTPResponse(200, { certificateStatus: "Issuing" }, {}) as never,
-      );
+      const get: jest.Spied<typeof API.get> = jest
+        .spyOn(API, "get")
+        .mockResolvedValue(
+          new HTTPResponse(200, { certificateStatus: "Issuing" }, {}) as never,
+        );
 
       fireEvent.click(
         within(rowOf(UNVERIFIED)).getByRole("button", { name: "DNS Setup" }),
@@ -1186,12 +1213,11 @@ describe.each(PAGES)("Custom Domains on $name", (page: PageCase) => {
     test("their DNS Setup shows the record, with Check now locked and the reason under it", async () => {
       mockPermissions = [Permission.Viewer];
 
-      const get: jest.SpyInstance<any, any> = getJestSpyOn(
-        API,
-        "get",
-      ).mockResolvedValue(
-        new HTTPResponse(200, { certificateStatus: "Issuing" }, {}) as never,
-      );
+      const get: jest.Spied<typeof API.get> = jest
+        .spyOn(API, "get")
+        .mockResolvedValue(
+          new HTTPResponse(200, { certificateStatus: "Issuing" }, {}) as never,
+        );
 
       renderPage();
 
@@ -1366,20 +1392,19 @@ describe.each(PAGES)("Custom Domains on $name", (page: PageCase) => {
         limit: 1,
       } as never);
 
-      const create: jest.SpyInstance<any, any> = getJestSpyOn(
-        ModelAPI,
-        "create",
-      ).mockResolvedValue(
-        new HTTPResponse(
-          200,
-          {
-            _id: ObjectID.generate().toString(),
-            fullDomain: "new.acme.com",
-            subdomain: "new",
-          },
-          {},
-        ) as never,
-      );
+      const create: jest.Spied<typeof ModelAPI.create> = jest
+        .spyOn(ModelAPI, "create")
+        .mockResolvedValue(
+          new HTTPResponse(
+            200,
+            {
+              _id: ObjectID.generate().toString(),
+              fullDomain: "new.acme.com",
+              subdomain: "new",
+            },
+            {},
+          ) as never,
+        );
 
       renderPage([], { _id: PROJECT_ID.toString() } as unknown as Project);
 

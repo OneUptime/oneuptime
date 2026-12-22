@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ResourceGuideProps,
@@ -16,6 +17,7 @@ import { KUBERNETES_EXAMPLE_CLUSTER_NAME } from "../../Pages/Kubernetes/Utils/Do
  */
 const KUBERNETES_CLUSTER_ONBOARDING: ResourceOnboarding = {
   modelType: KubernetesCluster,
+  resourceType: MonitorRecommendationResourceType.Kubernetes,
   addTitle: translationKey("Add Kubernetes Cluster"),
   addDescription: translationKey(
     "Install the OneUptime agent with Helm. The cluster shows up here as soon as the agent connects.",

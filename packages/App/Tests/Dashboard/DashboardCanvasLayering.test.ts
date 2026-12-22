@@ -212,7 +212,7 @@ const PAGE_CHROME: Array<{ name: string; zIndex: number }> = [
     zIndex: Number(
       anchor(
         readSource("Common", "UI", "Components", "Modal", "Modal.tsx"),
-        /<div className="relative z-(\d+)">/,
+        /<div\s+className="relative z-(\d+)"\s+data-testid="modal-portal-root"/,
         "Modal's root",
       ),
     ),
@@ -340,12 +340,16 @@ describe("the dashboard canvas cannot paint over the page (issue #3660)", () => 
       });
     }
 
-    test("and a merely selected widget would outrank the sticky header", () => {
+    test("and the toolbar's popup still clears the sticky header while a selected tile stays raised on the board", () => {
       const header: number = PAGE_CHROME[0]!.zIndex;
 
-      expect(
-        DashboardStackingLayers.canvasSelectedComponent,
-      ).toBeGreaterThanOrEqual(header);
+      expect(DashboardStackingLayers.toolbarPopup).toBeGreaterThan(header);
+      expect(DashboardStackingLayers.canvasSelectedComponent).toBeGreaterThan(
+        0,
+      );
+      expect(DashboardStackingLayers.canvasSelectedComponent).toBeLessThan(
+        DashboardStackingLayers.toolbarPopup,
+      );
     });
   });
 

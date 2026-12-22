@@ -7,6 +7,7 @@ import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.EditText;
@@ -28,6 +29,7 @@ import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.uimanager.RootView;
 import com.facebook.react.uimanager.UIManagerHelper;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.Locale;
 
@@ -39,10 +41,170 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
     private static final int MAX_TAP_TEST_ID_LENGTH = 200;
     private static final int MAX_TAP_TEST_IDS = 32;
 
+    /*
+     * Reflection caches for React Native 0.81+ BackgroundStyleApplicator and
+     * legacy RN 0.73-0.80 ReactViewBackgroundDrawable. Resolved ONCE at class
+     * initialization so putVisualStyles() never performs Class.forName(),
+     * getMethod(), or throws ReflectiveOperationException per view on the UI
+     * thread at 2 Hz.
+     */
+    private static final boolean HAS_BACKGROUND_STYLE_APPLICATOR;
+    private static final Method APPLICATOR_GET_BACKGROUND_COLOR;
+    private static final Method APPLICATOR_GET_BORDER_WIDTH;
+    private static final Method APPLICATOR_GET_BORDER_COLOR;
+    private static final Method APPLICATOR_GET_BORDER_RADIUS;
+    private static final Object LOGICAL_EDGE_ALL;
+    private static final Object BORDER_RADIUS_ALL;
+    private static volatile Method BORDER_RADIUS_RESOLVE_METHOD;
+    private static volatile Class<?> BORDER_RADIUS_RESOLVE_CLASS;
+
+    private static final boolean HAS_LEGACY_REACT_BACKGROUND;
+    private static final Class<?> LEGACY_BACKGROUND_CLASS;
+    private static final Method LEGACY_GET_COLOR;
+    private static final Method LEGACY_GET_FULL_BORDER_WIDTH;
+    private static final Method LEGACY_GET_BORDER_COLOR;
+    private static final Method LEGACY_GET_FULL_BORDER_RADIUS;
+    private static final int LEGACY_SPACING_ALL;
+
+    static {
+        boolean hasApplicator = false;
+        Method applicatorBg = null;
+        Method applicatorBorderWidth = null;
+        Method applicatorBorderColor = null;
+        Method applicatorBorderRadius = null;
+        Object logicalEdgeAll = null;
+        Object borderRadiusAll = null;
+        Method resolveMethod = null;
+        Class<?> resolveClass = null;
+
+        try {
+            Class<?> applicator = Class.forName(
+                "com.facebook.react.uimanager.BackgroundStyleApplicator"
+            );
+            applicatorBg = applicator.getMethod(
+                "getBackgroundColor",
+                View.class
+            );
+            hasApplicator = true;
+
+            try {
+                Class<?> logicalEdge = Class.forName(
+                    "com.facebook.react.uimanager.style.LogicalEdge"
+                );
+                logicalEdgeAll = findEnumConstant(logicalEdge, "ALL");
+                if (logicalEdgeAll != null) {
+                    applicatorBorderWidth = applicator.getMethod("getBorderWidth", View.class, logicalEdge);
+                    applicatorBorderColor = applicator.getMethod("getBorderColor", View.class, logicalEdge);
+                }
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+                /* Border getters unavailable on this RN build. */
+            }
+
+            try {
+                Class<?> radiusProperty = Class.forName(
+                    "com.facebook.react.uimanager.style.BorderRadiusProp"
+                );
+                borderRadiusAll = findEnumConstant(radiusProperty, "BORDER_RADIUS");
+                if (borderRadiusAll != null) {
+                    applicatorBorderRadius = applicator.getMethod("getBorderRadius", View.class, radiusProperty);
+                }
+                Class<?> lengthPercentage = Class.forName(
+                    "com.facebook.react.uimanager.LengthPercentage"
+                );
+                resolveMethod = lengthPercentage.getMethod("resolve", float.class);
+                resolveClass = lengthPercentage;
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+                /* Border radius getters unavailable on this RN build. */
+            }
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+            /* RN before 0.81 uses the legacy drawable path below. */
+        }
+
+        HAS_BACKGROUND_STYLE_APPLICATOR = hasApplicator;
+        APPLICATOR_GET_BACKGROUND_COLOR = applicatorBg;
+        APPLICATOR_GET_BORDER_WIDTH = applicatorBorderWidth;
+        APPLICATOR_GET_BORDER_COLOR = applicatorBorderColor;
+        APPLICATOR_GET_BORDER_RADIUS = applicatorBorderRadius;
+        LOGICAL_EDGE_ALL = logicalEdgeAll;
+        BORDER_RADIUS_ALL = borderRadiusAll;
+        BORDER_RADIUS_RESOLVE_METHOD = resolveMethod;
+        BORDER_RADIUS_RESOLVE_CLASS = resolveClass;
+
+        boolean hasLegacy = false;
+        Class<?> legacyClass = null;
+        Method legacyGetColor = null;
+        Method legacyGetFullBorderWidth = null;
+        Method legacyGetBorderColor = null;
+        Method legacyGetFullBorderRadius = null;
+        int legacySpacingAll = 8;
+
+        try {
+            legacyClass = Class.forName(
+                "com.facebook.react.views.view.ReactViewBackgroundDrawable"
+            );
+            legacyGetColor = legacyClass.getMethod("getColor");
+            legacyGetFullBorderWidth = legacyClass.getMethod("getFullBorderWidth");
+            legacyGetBorderColor = legacyClass.getMethod("getBorderColor", int.class);
+            legacyGetFullBorderRadius = legacyClass.getMethod("getFullBorderRadius");
+            Class<?> spacing = Class.forName(
+                "com.facebook.react.uimanager.Spacing"
+            );
+            legacySpacingAll = spacing.getField("ALL").getInt(null);
+            hasLegacy = true;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+            /* Legacy ReactViewBackgroundDrawable absent on RN 0.81+. */
+        }
+
+        HAS_LEGACY_REACT_BACKGROUND = hasLegacy;
+        LEGACY_BACKGROUND_CLASS = legacyClass;
+        LEGACY_GET_COLOR = legacyGetColor;
+        LEGACY_GET_FULL_BORDER_WIDTH = legacyGetFullBorderWidth;
+        LEGACY_GET_BORDER_COLOR = legacyGetBorderColor;
+        LEGACY_GET_FULL_BORDER_RADIUS = legacyGetFullBorderRadius;
+        LEGACY_SPACING_ALL = legacySpacingAll;
+    }
+
+    private static Object findEnumConstant(Class<?> enumClass, String name) {
+        Object[] constants = enumClass.getEnumConstants();
+        if (constants == null) {
+            return null;
+        }
+        for (Object constant : constants) {
+            if (name.equals(constant.toString())) {
+                return constant;
+            }
+        }
+        return null;
+    }
+
     private static final class TraversalState {
         int visited = 0;
         int truncated = 0;
     }
+
+    /*
+     * Set by every draw of the window the watched replay root is in, and
+     * cleared by a walk of captureViewTreeIfChanged (#12459). A change to
+     * anything a walk reads - a view's position, size, visibility, alpha,
+     * paint or children - invalidates that view, and the window draws
+     * before it shows the change: a window that has not drawn since the
+     * last walk still shows what that walk read. The listener holds the
+     * flag alone, so a window it is left on never keeps this module or its
+     * React context alive. Read and written on the UI thread only.
+     */
+    private static final class RedrawFlag implements ViewTreeObserver.OnDrawListener {
+        boolean drawn = true;
+
+        @Override
+        public void onDraw() {
+            drawn = true;
+        }
+    }
+
+    private final RedrawFlag redrawFlag = new RedrawFlag();
+    /* Weak: watching never keeps a replay root, or a window it left, alive. */
+    private WeakReference<View> watchedRoot = new WeakReference<>(null);
+    private WeakReference<ViewTreeObserver> watchedTreeObserver = new WeakReference<>(null);
 
     OneUptimeReplayViewTreeModule(ReactApplicationContext reactContext) {
         super(reactContext);
@@ -54,43 +216,55 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
         return "OneUptimeReplayViewTree";
     }
 
+    /* The module is going away, on a reload: it stops watching the window. */
+    @Override
+    public void invalidate() {
+        UiThreadUtil.runOnUiThread(this::stopWatchingRedraws);
+        super.invalidate();
+    }
+
     @ReactMethod
     public void captureViewTree(double rootTagValue, Promise promise) {
         final int rootTag = (int) rootTagValue;
         UiThreadUtil.runOnUiThread(() -> {
             try {
-                UIManager uiManager = UIManagerHelper.getUIManagerForReactTag(
-                    getReactApplicationContext(),
-                    rootTag
-                );
-                if (uiManager == null) {
-                    promise.reject("E_UI_MANAGER", "React Native UIManager is unavailable.");
-                    return;
+                View root = resolveReplayRoot(rootTag, promise);
+                if (root != null) {
+                    resolveTree(root, promise);
                 }
+            } catch (Throwable exception) {
+                promise.reject("E_CAPTURE", "Unable to serialize the native view tree.", exception);
+            }
+        });
+    }
 
-                View root = uiManager.resolveView(rootTag);
+    /*
+     * The tree, as captureViewTree gives it, or { unchanged: true } when the
+     * root's window has not drawn since this method last walked that root
+     * (#12459): a screen nothing is changing is not walked, copied across
+     * the bridge and diffed twice a second. A root not watched yet - the
+     * first, another one, or the same one in a new window - is walked, and
+     * watched from then on. captureViewTree leaves the watch alone.
+     */
+    @ReactMethod
+    public void captureViewTreeIfChanged(double rootTagValue, Promise promise) {
+        final int rootTag = (int) rootTagValue;
+        UiThreadUtil.runOnUiThread(() -> {
+            try {
+                View root = resolveReplayRoot(rootTag, promise);
                 if (root == null) {
-                    promise.reject("E_ROOT_VIEW", "Replay root view was not found.");
                     return;
                 }
-
-                int[] rootLocation = new int[2];
-                root.getLocationOnScreen(rootLocation);
-                TraversalState state = new TraversalState();
-                WritableMap serialized = serializeView(
-                    root,
-                    rootLocation[0],
-                    rootLocation[1],
-                    0,
-                    true,
-                    state
-                );
-                if (serialized == null) {
-                    promise.reject("E_EMPTY_ROOT", "Replay root view could not be serialized.");
+                if (watchRedraws(root) && !redrawFlag.drawn) {
+                    WritableMap unchanged = Arguments.createMap();
+                    unchanged.putBoolean("unchanged", true);
+                    promise.resolve(unchanged);
                     return;
                 }
-                serialized.putInt("truncatedNodes", state.truncated);
-                promise.resolve(serialized);
+                if (resolveTree(root, promise)) {
+                    /* Draws run on this thread too: none came during the walk. */
+                    redrawFlag.drawn = false;
+                }
             } catch (Throwable exception) {
                 promise.reject("E_CAPTURE", "Unable to serialize the native view tree.", exception);
             }
@@ -230,6 +404,77 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
                 promise.resolve(Arguments.createArray());
             }
         });
+    }
+
+    /* The replay root, or null once the promise is rejected for want of it. */
+    private View resolveReplayRoot(int rootTag, Promise promise) {
+        UIManager uiManager = UIManagerHelper.getUIManagerForReactTag(
+            getReactApplicationContext(),
+            rootTag
+        );
+        if (uiManager == null) {
+            promise.reject("E_UI_MANAGER", "React Native UIManager is unavailable.");
+            return null;
+        }
+
+        View root = uiManager.resolveView(rootTag);
+        if (root == null) {
+            promise.reject("E_ROOT_VIEW", "Replay root view was not found.");
+        }
+        return root;
+    }
+
+    /* Walks the root and resolves with its tree; false when it rejected. */
+    private boolean resolveTree(View root, Promise promise) {
+        int[] rootLocation = new int[2];
+        root.getLocationOnScreen(rootLocation);
+        TraversalState state = new TraversalState();
+        WritableMap serialized = serializeView(
+            root,
+            rootLocation[0],
+            rootLocation[1],
+            0,
+            true,
+            state
+        );
+        if (serialized == null) {
+            promise.reject("E_EMPTY_ROOT", "Replay root view could not be serialized.");
+            return false;
+        }
+        serialized.putInt("truncatedNodes", state.truncated);
+        promise.resolve(serialized);
+        return true;
+    }
+
+    /*
+     * Puts the redraw flag on the root's window, and says whether it was on
+     * it already: only then does the flag tell anything about this root. A
+     * root out of any window is walked every time, unwatched: an observer
+     * taken from it then is a stand-in its window replaces on attach.
+     */
+    private boolean watchRedraws(View root) {
+        ViewTreeObserver observer = root.getViewTreeObserver();
+        if (watchedRoot.get() == root && watchedTreeObserver.get() == observer
+            && observer.isAlive()) {
+            return true;
+        }
+        stopWatchingRedraws();
+        if (root.isAttachedToWindow() && observer.isAlive()) {
+            observer.addOnDrawListener(redrawFlag);
+            watchedRoot = new WeakReference<>(root);
+            watchedTreeObserver = new WeakReference<>(observer);
+        }
+        return false;
+    }
+
+    private void stopWatchingRedraws() {
+        ViewTreeObserver observer = watchedTreeObserver.get();
+        if (observer != null && observer.isAlive()) {
+            observer.removeOnDrawListener(redrawFlag);
+        }
+        watchedRoot = new WeakReference<>(null);
+        watchedTreeObserver = new WeakReference<>(null);
+        redrawFlag.drawn = true;
     }
 
     private WritableMap serializeView(
@@ -429,9 +674,10 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
     }
 
     /*
-     * RN 0.81 moved backgrounds and borders out of ColorDrawable. Reflection
-     * keeps this library binary-compatible with 0.73-0.80 while using the
-     * public 0.81+ BackgroundStyleApplicator getters when they are present.
+     * RN 0.81 moved backgrounds and borders out of ColorDrawable. Cached
+     * reflection keeps this library binary-compatible with 0.73-0.80 while
+     * using the public 0.81+ BackgroundStyleApplicator getters without per-view
+     * Class.forName or getMethod overhead on the Android UI thread.
      * Only visual paint values are requested; no props or content are read.
      */
     private void putVisualStyles(View view, WritableMap node) {
@@ -445,73 +691,75 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
             backgroundColor = legacyBackgroundColor;
         }
 
-        try {
-            Class<?> applicator = Class.forName(
-                "com.facebook.react.uimanager.BackgroundStyleApplicator"
-            );
-            Method getBackgroundColor = applicator.getMethod(
-                "getBackgroundColor",
-                View.class
-            );
-            Object reflectedBackground = getBackgroundColor.invoke(null, view);
-            if (reflectedBackground instanceof Number) {
-                backgroundColor = ((Number) reflectedBackground).intValue();
-            }
+        if (HAS_BACKGROUND_STYLE_APPLICATOR) {
+            try {
+                if (APPLICATOR_GET_BACKGROUND_COLOR != null) {
+                    Object reflectedBackground = APPLICATOR_GET_BACKGROUND_COLOR.invoke(
+                        null,
+                        view
+                    );
+                    if (reflectedBackground instanceof Number) {
+                        backgroundColor = ((Number) reflectedBackground).intValue();
+                    }
+                }
 
-            Class<?> logicalEdge = Class.forName(
-                "com.facebook.react.uimanager.style.LogicalEdge"
-            );
-            Object allEdges = enumConstant(logicalEdge, "ALL");
-            if (allEdges != null) {
-                Object reflectedWidth = applicator
-                    .getMethod("getBorderWidth", View.class, logicalEdge)
-                    .invoke(null, view, allEdges);
-                if (reflectedWidth instanceof Number) {
-                    double width = ((Number) reflectedWidth).doubleValue();
-                    if (Double.isFinite(width) && width > 0) {
-                        node.putDouble("borderWidth", width);
-                        Object reflectedColor = applicator
-                            .getMethod("getBorderColor", View.class, logicalEdge)
-                            .invoke(null, view, allEdges);
-                        if (reflectedColor instanceof Number) {
-                            node.putString(
-                                "borderColor",
-                                cssColor(((Number) reflectedColor).intValue())
-                            );
+                if (LOGICAL_EDGE_ALL != null && APPLICATOR_GET_BORDER_WIDTH != null) {
+                    Object reflectedWidth = APPLICATOR_GET_BORDER_WIDTH.invoke(
+                        null,
+                        view,
+                        LOGICAL_EDGE_ALL
+                    );
+                    if (reflectedWidth instanceof Number) {
+                        double width = ((Number) reflectedWidth).doubleValue();
+                        if (Double.isFinite(width) && width > 0) {
+                            node.putDouble("borderWidth", width);
+                            if (APPLICATOR_GET_BORDER_COLOR != null) {
+                                Object reflectedColor = APPLICATOR_GET_BORDER_COLOR.invoke(
+                                    null,
+                                    view,
+                                    LOGICAL_EDGE_ALL
+                                );
+                                if (reflectedColor instanceof Number) {
+                                    node.putString(
+                                        "borderColor",
+                                        cssColor(((Number) reflectedColor).intValue())
+                                    );
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            Class<?> radiusProperty = Class.forName(
-                "com.facebook.react.uimanager.style.BorderRadiusProp"
-            );
-            Object allCorners = enumConstant(radiusProperty, "BORDER_RADIUS");
-            if (allCorners != null) {
-                Object radius = applicator
-                    .getMethod("getBorderRadius", View.class, radiusProperty)
-                    .invoke(null, view, allCorners);
-                if (radius != null) {
-                    Object reflectedRadius = radius
-                        .getClass()
-                        .getMethod("resolve", float.class)
-                        .invoke(
-                            radius,
-                            (float) toDp(
-                                view,
-                                Math.min(view.getWidth(), view.getHeight())
-                            )
+                if (BORDER_RADIUS_ALL != null && APPLICATOR_GET_BORDER_RADIUS != null) {
+                    Object radius = APPLICATOR_GET_BORDER_RADIUS.invoke(
+                        null,
+                        view,
+                        BORDER_RADIUS_ALL
+                    );
+                    if (radius != null) {
+                        Method resolveMethod = getCachedBorderRadiusResolveMethod(
+                            radius.getClass()
                         );
-                    if (reflectedRadius instanceof Number) {
-                        double radiusPx = ((Number) reflectedRadius).doubleValue();
-                        if (Double.isFinite(radiusPx) && radiusPx > 0) {
-                            node.putDouble("borderRadius", radiusPx);
+                        if (resolveMethod != null) {
+                            Object reflectedRadius = resolveMethod.invoke(
+                                radius,
+                                (float) toDp(
+                                    view,
+                                    Math.min(view.getWidth(), view.getHeight())
+                                )
+                            );
+                            if (reflectedRadius instanceof Number) {
+                                double radiusPx = ((Number) reflectedRadius).doubleValue();
+                                if (Double.isFinite(radiusPx) && radiusPx > 0) {
+                                    node.putDouble("borderRadius", radiusPx);
+                                }
+                            }
                         }
                     }
                 }
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+                /* RN before the style getter API uses the legacy drawable fallback. */
             }
-        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
-            /* RN before the style getter API uses the legacy drawable fallback. */
         }
 
         if (backgroundColor != null) {
@@ -519,29 +767,42 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
         }
     }
 
+    private static Method getCachedBorderRadiusResolveMethod(Class<?> radiusClass) {
+        if (BORDER_RADIUS_RESOLVE_CLASS == radiusClass) {
+            return BORDER_RADIUS_RESOLVE_METHOD;
+        }
+        try {
+            Method method = radiusClass.getMethod("resolve", float.class);
+            BORDER_RADIUS_RESOLVE_METHOD = method;
+            BORDER_RADIUS_RESOLVE_CLASS = radiusClass;
+            return method;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+            BORDER_RADIUS_RESOLVE_METHOD = null;
+            BORDER_RADIUS_RESOLVE_CLASS = radiusClass;
+            return null;
+        }
+    }
+
     /*
      * RN 0.73-0.80 stores normal React view paint in
      * ReactViewBackgroundDrawable. Referencing that class directly would make
      * this package fail to load once RN removes it, so the compatibility path
-     * checks the exact class name and calls only its public visual getters.
+     * checks the cached class and calls only its cached public visual getters.
      */
     private Integer readLegacyReactBackground(View view, WritableMap node) {
+        if (!HAS_LEGACY_REACT_BACKGROUND || LEGACY_BACKGROUND_CLASS == null) {
+            return null;
+        }
+
         Object background = view.getBackground();
-        if (background == null || !(
-            "com.facebook.react.views.view.ReactViewBackgroundDrawable"
-        ).equals(background.getClass().getName())) {
+        if (background == null || background.getClass() != LEGACY_BACKGROUND_CLASS) {
             return null;
         }
 
         try {
-            Class<?> legacyDrawable = background.getClass();
-            Object reflectedBackground = legacyDrawable
-                .getMethod("getColor")
-                .invoke(background);
+            Object reflectedBackground = LEGACY_GET_COLOR.invoke(background);
 
-            Object reflectedWidth = legacyDrawable
-                .getMethod("getFullBorderWidth")
-                .invoke(background);
+            Object reflectedWidth = LEGACY_GET_FULL_BORDER_WIDTH.invoke(background);
             if (reflectedWidth instanceof Number) {
                 double width = toDp(
                     view,
@@ -550,13 +811,10 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
                 if (Double.isFinite(width) && width > 0) {
                     node.putDouble("borderWidth", width);
 
-                    Class<?> spacing = Class.forName(
-                        "com.facebook.react.uimanager.Spacing"
+                    Object reflectedColor = LEGACY_GET_BORDER_COLOR.invoke(
+                        background,
+                        LEGACY_SPACING_ALL
                     );
-                    int allEdges = spacing.getField("ALL").getInt(null);
-                    Object reflectedColor = legacyDrawable
-                        .getMethod("getBorderColor", int.class)
-                        .invoke(background, allEdges);
                     if (reflectedColor instanceof Number) {
                         node.putString(
                             "borderColor",
@@ -566,9 +824,7 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
                 }
             }
 
-            Object reflectedRadius = legacyDrawable
-                .getMethod("getFullBorderRadius")
-                .invoke(background);
+            Object reflectedRadius = LEGACY_GET_FULL_BORDER_RADIUS.invoke(background);
             if (reflectedRadius instanceof Number) {
                 double radius = toDp(
                     view,
@@ -585,19 +841,6 @@ public final class OneUptimeReplayViewTreeModule extends ReactContextBaseJavaMod
         } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
             return null;
         }
-    }
-
-    private Object enumConstant(Class<?> enumClass, String name) {
-        Object[] constants = enumClass.getEnumConstants();
-        if (constants == null) {
-            return null;
-        }
-        for (Object constant : constants) {
-            if (name.equals(constant.toString())) {
-                return constant;
-            }
-        }
-        return null;
     }
 
     private double toDp(View view, double pixels) {

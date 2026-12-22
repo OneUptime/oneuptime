@@ -756,8 +756,8 @@ describe("readPrefilledWindow", () => {
     const params: CreateOnCallOverrideParams = prefill();
 
     expect(readPrefilledWindow(params)).toEqual({
-      startsAt: new Date(params.startsAt),
-      endsAt: new Date(params.endsAt),
+      startsAt: new Date(params.startsAt ?? ""),
+      endsAt: new Date(params.endsAt ?? ""),
     });
   });
 
@@ -961,24 +961,25 @@ describe("CreateOnCallOverrideScreen form layout", () => {
     ).toHaveTextContent("Acme");
   });
 
-  test("duration presets are chips: the selected one is filled", async (): Promise<void> => {
+  test("duration presets are chips: the selected one takes the soft accent fill", async (): Promise<void> => {
     await render(<CreateOnCallOverrideScreen />);
 
     expect(flatStyle("duration-4").backgroundColor).toBe(
-      lightColors.actionPrimary,
+      lightColors.cardAccent,
     );
+    expect(flatStyle("duration-4").borderColor).toBe(lightColors.actionPrimary);
     expect(flatStyle("duration-8").backgroundColor).toBe(
       lightColors.backgroundElevated,
     );
     expect(flatStyle("duration-8").minHeight).toBeGreaterThanOrEqual(48);
     expect(
       within(screen.getByTestId("duration-4")).getByText("4 hours"),
-    ).toHaveStyle({ color: lightColors.textInverse });
+    ).toHaveStyle({ color: lightColors.actionPrimary });
 
     await fireEvent.press(screen.getByTestId("duration-8"));
 
     expect(flatStyle("duration-8").backgroundColor).toBe(
-      lightColors.actionPrimary,
+      lightColors.cardAccent,
     );
     expect(flatStyle("duration-4").backgroundColor).toBe(
       lightColors.backgroundElevated,
@@ -1076,11 +1077,11 @@ describe("CreateOnCallOverrideScreen form layout", () => {
         darkColors.backgroundElevated,
       );
       expect(flatStyle("duration-4").backgroundColor).toBe(
-        darkColors.actionPrimary,
+        darkColors.cardAccent,
       );
       expect(
         within(screen.getByTestId("duration-4")).getByText("4 hours"),
-      ).toHaveStyle({ color: darkColors.textInverse });
+      ).toHaveStyle({ color: darkColors.actionPrimary });
       expect(flatStyle("override-preview").backgroundColor).toBe(
         darkColors.cardAccent,
       );
@@ -2093,5 +2094,32 @@ describe("CreateOnCallOverrideScreen for someone who manages their own team's ov
 
     expect(lastCreateInput().onCallDutyPolicyId).toBe(PAYMENTS.policyId);
     expect(lastCreateInput().routeAlertsToUserId).toBe(TEAMMATE);
+  });
+
+  test("allows creating a rotation skip override (routeAlertsToUserId=null) and scheduling with quick presets", async (): Promise<void> => {
+    mockProjects.current = [PROJECTS[0]!];
+    mockRouteParams.current = undefined;
+    mockCreateOverride.mockClear();
+
+    await render(<CreateOnCallOverrideScreen />);
+
+    await fireEvent.press(screen.getByText("The rotation"));
+    expect(screen.getByTestId("create-override-rotation-covers")).toBeTruthy();
+    expect(screen.queryByTestId("open-user-picker")).toBeNull();
+
+    await fireEvent.press(screen.getByText("Schedule for later"));
+    expect(screen.getByTestId("future-override-presets")).toBeTruthy();
+    await fireEvent.press(screen.getByTestId("override-preset-tomorrow"));
+
+    // Verify 48pt touch target on steppers
+    const stepperStyle: { minHeight?: number } = StyleSheet.flatten(
+      screen.getByTestId("override-start-adjust-60").props.style,
+    ) as { minHeight?: number };
+    expect(stepperStyle.minHeight).toBe(48);
+
+    await fireEvent.press(screen.getByTestId("submit-override"));
+    expect(mockCreateOverride).toHaveBeenCalledTimes(1);
+    expect(lastCreateInput().overrideUserId).toBe(ME);
+    expect(lastCreateInput().routeAlertsToUserId).toBeNull();
   });
 });

@@ -1,0 +1,114 @@
+# Outbound timeouts when OneUptime AI calls External MCP servers (issue #13148).
+# Both app (Incident AI / Alert AI / Ask AI chat turns & connection tests) and
+# worker (autonomous investigations & auto-remediation) must receive the
+# configured values, large values (>= 1e6) must render as plain integers (never
+# scientific notation), and upgraded values files without `externalMcp` must
+# render safely with the defaults.
+
+suite: external MCP server timeouts
+release:
+  name: oneuptime
+  namespace: default
+tests:
+  - it: defaults connect to 20s, list to 30s, and tool calls to 5m on app
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_CONNECT_TIMEOUT_MS
+            value: "20000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_LIST_TIMEOUT_MS
+            value: "30000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS
+            value: "300000"
+
+  - it: passes custom timeouts through as plain integers (no exponent notation above 1e6)
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      externalMcp.connectTimeoutInMs: 45000
+      externalMcp.listTimeoutInMs: 60000
+      externalMcp.toolCallTimeoutInMs: 1800000
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_CONNECT_TIMEOUT_MS
+            value: "45000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_LIST_TIMEOUT_MS
+            value: "60000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS
+            value: "1800000"
+
+  - it: still renders with a values file that predates externalMcp
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      externalMcp: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_CONNECT_TIMEOUT_MS
+            value: "20000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_LIST_TIMEOUT_MS
+            value: "30000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS
+            value: "300000"
+
+  - it: reaches the worker too
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      externalMcp.connectTimeoutInMs: 30000
+      externalMcp.listTimeoutInMs: 90000
+      externalMcp.toolCallTimeoutInMs: 1200000
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_CONNECT_TIMEOUT_MS
+            value: "30000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_LIST_TIMEOUT_MS
+            value: "90000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS
+            value: "1200000"

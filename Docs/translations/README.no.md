@@ -33,7 +33,7 @@ OneUptime er en observerbarhetsplattform med åpen kildekode. Den sjekker at net
 Du kan bruke [OneUptime Cloud](https://oneuptime.com) eller kjøre OneUptime på dine egne servere.
 
 <p align="center">
-  <img alt="OneUptime under en hendelse: tidslinjen, hvem som har vakt, statussiden og undersøkelsen fra OneUptime AI" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime under en hendelse: hva som trenger oppmerksomhet, årsaken OneUptime AI fant, og pull-forespørselen med rettelsen som den åpnet" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## Hva den gjør

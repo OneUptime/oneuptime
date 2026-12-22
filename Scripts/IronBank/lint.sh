@@ -14,8 +14,8 @@
 #      the last user, no USER, a relative WORKDIR, a mounted docker socket)
 #      fail here, as they fail Iron Bank's review. Iron Bank accepts root with
 #      a justification: with ALLOW_ROOT=1 the two root rules are reported and
-#      do not fail. The workflow sets it for the ingress and the probe, which
-#      run as root as their releases do (IronBank/README.md says why).
+#      do not fail. The workflow sets it for the ingress, which runs as root
+#      as its release does (IronBank/README.md says why).
 #
 # Usage:
 #   bash Scripts/IronBank/lint.sh IronBank/App

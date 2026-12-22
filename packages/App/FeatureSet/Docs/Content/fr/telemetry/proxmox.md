@@ -105,7 +105,7 @@ Créez un fichier `.env` à côté. Il contient le secret du jeton : gardez-le p
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Le script d'installation les écrit dans `/opt/oneuptime-proxmox-agent/.env` ; u
 | Variable | Obligatoire | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Oui | Votre URL OneUptime, comme `https://oneuptime.com` ou votre instance auto-hébergée. Utilisez `http://` et son port si l'instance ne parle que HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
+| `ONEUPTIME_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
 | `PROXMOX_CLUSTER_NAME` | Oui | Le nom du cluster dans OneUptime, apposé sur chaque métrique comme attribut de ressource `proxmox.cluster.name`. Gardez-le stable : le modifier plus tard enregistre un second cluster. Par défaut `proxmox-cluster`. |
 | `PVE_HOST` | Oui | Le nœud sur l'API Proxmox VE duquel l'exporteur lit le cluster et qu'interroge l'agent IA, comme `192.168.1.10`. Tant que son API ne répond pas, tous deux utilisent le nœud suivant de `PVE_NODES` qui répond. |
 | `PVE_NODES` | Sur un cluster | L'adresse d'API propre à chaque nœud, séparée par des virgules et entre crochets, comme `[192.168.1.10,192.168.1.11,192.168.1.12]`. L'exporteur ne lit le démarrage au boot, la réplication et l'abonnement que pour le nœud qu'il interroge, donc chaque nœud est interrogé à tour de rôle, et l'agent lit le cluster sur le suivant d'entre eux quand `PVE_HOST` tombe. Par défaut `PVE_HOST` seul, ce qui suffit pour un nœud unique. |
@@ -262,7 +262,7 @@ Décommentez le receiver `journald` et le pipeline `logs` dans `otel-collector-c
 L'image standard `otel/opentelemetry-collector-contrib` est construite `FROM scratch` : elle n'a pas de `journalctl`, que le receiver journald exécute, et s'exécute sous un utilisateur qui ne peut pas lire le journal. Construisez ce wrapper et pointez dessus l'`image:` de `docker-compose.yml` :
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.166.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -397,7 +397,7 @@ Supprimez ensuite le jeton d'API sous *Datacenter → Permissions → API Tokens
 
 ## Agent IA
 
-Le `docker-compose.yml` de l'agent exécute aussi l'**Agent IA Proxmox**, `oneuptime-proxmox-ai-agent` (image `oneuptime/resource-ai-agent:release`). Pendant que OneUptime AI enquête sur un incident ou une alerte sur ce cluster, elle exécute à travers lui des commandes `pvesh` en lecture seule — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — et, uniquement si vous l'autorisez, applique des corrections comme le démarrage ou le redémarrage d'un invité. Il ne contient aucun binaire `pvesh` : chaque commande devient exactement un appel à l'API Proxmox VE sur `PVE_HOST`, avec un jeton du même `.env`. Il s'enregistre comme le cluster nommé `PROXMOX_CLUSTER_NAME`, comme le collecteur, et apparaît sur la page **Agent IA** du cluster dans OneUptime.
+Le `docker-compose.yml` de l'agent exécute aussi l'**Agent IA Proxmox**, `oneuptime-proxmox-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Pendant que OneUptime AI enquête sur un incident ou une alerte sur ce cluster, elle exécute à travers lui des commandes `pvesh` en lecture seule — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — et, uniquement si vous l'autorisez, applique des corrections comme le démarrage ou le redémarrage d'un invité. Il ne contient aucun binaire `pvesh` : chaque commande devient exactement un appel à l'API Proxmox VE sur `PVE_HOST`, avec un jeton du même `.env`. Il s'enregistre comme le cluster nommé `PROXMOX_CLUSTER_NAME`, comme le collecteur, et apparaît sur la page **Agent IA** du cluster dans OneUptime.
 
 - **Les enquêtes IA sont activées par défaut.** Dès que l'agent se connecte, OneUptime AI enquête avec lui sur les incidents et les alertes de ce cluster, et la **Vue d'ensemble** du cluster affiche l'état de l'agent. Pour arrêter, définissez `ONEUPTIME_AI_INVESTIGATION=false` là où l'agent s'exécute (**Modifier**, sous **Ce que l'IA peut faire** sur la page de l'agent IA, montre comment), ou ne lancez pas l'agent.
 - Le jeton d'API est la limite stricte. Les enquêtes utilisent le jeton PVEAuditor du collecteur (`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`), qui peut lire et rien d'autre ; si vous utilisez votre propre exporteur et n'avez aucun jeton dans `.env`, ajoutez-en un. Les corrections nécessitent un jeton propre à l'agent IA qui peut démarrer et arrêter les invités (`VM.PowerMgmt`, par exemple le rôle `PVEVMUser` sur `/vms` ou sur un pool), défini comme `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`.

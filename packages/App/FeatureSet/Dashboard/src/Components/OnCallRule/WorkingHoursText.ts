@@ -111,6 +111,17 @@ export const WORKING_HOURS_ROW_SUMMARY: string = translationKey(
 );
 
 /*
+ * A rule whose working hours leave a holiday calendar's holidays out
+ * (#12639): its row, and the sentence under its choice, say so.
+ */
+export const WORKING_HOURS_ROW_SUMMARY_WITHOUT_HOLIDAYS: string =
+  translationKey("Pages only {{hours}}, not on holidays");
+
+export const WORKING_HOURS_HOLIDAYS_NOTE: string = translationKey(
+  "On a holiday of the holiday calendar picked, paging starts on the next working day.",
+);
+
+/*
  * The dash of a range - "Mon–Fri", "09:00–17:00" - held to the words on
  * either side by word joiners, so a line never breaks inside a range:
  * "09:00–" at the end of one line and "17:00" on the next.
@@ -135,7 +146,19 @@ export interface WorkingHoursOfRule {
   whenToPage?: OnCallRuleWhenToPage | string | null | undefined;
   workingHours?: RestrictionTimes | JSONObject | null | undefined;
   workingHoursTimezone?: string | null | undefined;
+  // The holiday calendar the hours leave out: its id, or the form's pick.
+  workingHoursHolidayCalendarId?: unknown;
+  workingHoursHolidayCalendar?: unknown;
 }
+
+// Whether the rule's working hours leave a holiday calendar's holidays out.
+export const hasHolidayCalendar: (rule: WorkingHoursOfRule) => boolean = (
+  rule: WorkingHoursOfRule,
+): boolean => {
+  return Boolean(
+    rule.workingHoursHolidayCalendarId || rule.workingHoursHolidayCalendar,
+  );
+};
 
 /*
  * "17:00" as the reader's clock shows it: "17:00", "17.00" in Danish,
@@ -348,16 +371,18 @@ export const getWorkingHoursSummary: (
     timezone: rule.workingHoursTimezone,
   });
 
-  if (!start) {
-    return options.translator.translateTemplate(templates.startsWhenTheyBegin, {
-      hours: hours,
-    });
-  }
+  const summary: string = start
+    ? options.translator.translateTemplate(templates.startsAt, {
+        hours: hours,
+        time: formatClock(start, options),
+      })
+    : options.translator.translateTemplate(templates.startsWhenTheyBegin, {
+        hours: hours,
+      });
 
-  return options.translator.translateTemplate(templates.startsAt, {
-    hours: hours,
-    time: formatClock(start, options),
-  });
+  return hasHolidayCalendar(rule)
+    ? `${summary} ${options.translator.translateText(WORKING_HOURS_HOLIDAYS_NOTE)}`
+    : summary;
 };
 
 /*
@@ -399,9 +424,16 @@ export const getWorkingHoursRowSummary: (
 
   const hours: string | null = describeWorkingHours(rule, options);
 
-  return hours
-    ? options.translator.translateTemplate(WORKING_HOURS_ROW_SUMMARY, {
-        hours: hours,
-      })
-    : null;
+  if (!hours) {
+    return null;
+  }
+
+  return options.translator.translateTemplate(
+    hasHolidayCalendar(rule)
+      ? WORKING_HOURS_ROW_SUMMARY_WITHOUT_HOLIDAYS
+      : WORKING_HOURS_ROW_SUMMARY,
+    {
+      hours: hours,
+    },
+  );
 };

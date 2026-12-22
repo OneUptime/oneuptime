@@ -36,6 +36,10 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - the replaced load's answer landing does not let the timer replace the
  *     zoom's load while that one still runs;
  *   - a load that fails, or finds no host, lets the timer go on too.
+ *
+ * And, since the pages share useAutoRefresh (#12426), a tab left hidden
+ * asks for nothing - on-call engineers leave a host open for days - and
+ * catches up with one load the moment it is shown again.
  */
 
 const HOST_ID: string = "84858d6c-1111-4aaa-8bbb-000000000001";
@@ -155,6 +159,9 @@ import {
   expectRefreshSettled,
   expectRefreshSpinning,
   refreshButton,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
 } from "./SlowLoadHarness";
 import {
   chartWindows,
@@ -517,6 +524,7 @@ async function mountPainted(pageCase: HostPageCase): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  tickOnTheInterval();
   window.localStorage.clear();
   getItemMock.mockReset();
   getListMock.mockReset();
@@ -542,7 +550,88 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.useRealTimers();
+  resetTabVisibility();
 });
+
+// Every read a load of any of the four pages makes, answered or parked.
+function readsSoFar(): number {
+  return (
+    getItemMock.mock.calls.length +
+    getListMock.mock.calls.length +
+    aggregateMock.mock.calls.length
+  );
+}
+
+describe.each(HOST_PAGES)(
+  "%s: a hidden tab asks for nothing",
+  (_name: string, pageCase: HostPageCase) => {
+    test("hidden for ten minutes it reads nothing; shown again, it loads once at once, then on its interval", async () => {
+      await mountPainted(pageCase);
+      const reads: number = readsSoFar();
+
+      await advance(10_000);
+      await setTabVisibility("hidden");
+      await advance(10 * 60_000);
+
+      expect(readsSoFar()).toBe(reads);
+      expect(backlog.calls()).toHaveLength(0);
+
+      // Shown again: one load, at once, for the half hour up to now.
+      await setTabVisibility("visible");
+      expect(backlog.calls()).toHaveLength(pageCase.callsPerLoad);
+      expect(backlog.calls().every(endsAt(at("12:10:10")))).toBe(true);
+      expectRefreshSpinning();
+
+      await backlog.release(endsAt(at("12:10:10")));
+      expect(chartWindows()).toEqual(
+        same(windowOf(at("11:40:10"), at("12:10:10")), pageCase.charts),
+      );
+      expectRefreshSettled();
+
+      // And the next one a whole interval later, not before.
+      await advance(AUTO_REFRESH_MS - 1_000);
+      expect(backlog.calls()).toHaveLength(0);
+      await advance(1_000);
+      expect(backlog.calls()).toHaveLength(pageCase.callsPerLoad);
+      expect(backlog.calls().every(endsAt(at("12:10:40")))).toBe(true);
+    });
+
+    test("hidden for less than its interval it catches up with nothing: the next load comes when the interval is up", async () => {
+      await mountPainted(pageCase);
+
+      await advance(10_000);
+      await setTabVisibility("hidden");
+      await advance(5_000);
+      await setTabVisibility("visible");
+      expect(backlog.calls()).toHaveLength(0);
+
+      // 12:00:30, thirty seconds after the last load started.
+      await advance(14_000);
+      expect(backlog.calls()).toHaveLength(0);
+      await advance(1_000);
+      expect(backlog.calls()).toHaveLength(pageCase.callsPerLoad);
+      expect(backlog.calls().every(endsAt(at("12:00:30")))).toBe(true);
+    });
+
+    test("a load still running when the tab comes back is left to land, not doubled", async () => {
+      await mountPainted(pageCase);
+
+      // 12:00:30: the tick's load is slow, and the tab is hidden while it runs.
+      await advance(AUTO_REFRESH_MS);
+      expect(backlog.calls()).toHaveLength(pageCase.callsPerLoad);
+      await setTabVisibility("hidden");
+      await advance(5 * 60_000);
+      await setTabVisibility("visible");
+
+      expect(backlog.calls()).toHaveLength(pageCase.callsPerLoad);
+      await backlog.release(endsAt(at("12:00:30")));
+      expect(chartWindows()).toEqual(
+        same(windowOf(at("11:30:30"), at("12:00:30")), pageCase.charts),
+      );
+      expectRefreshSettled();
+    });
+  },
+);
 
 describe.each(HOST_PAGES)(
   "%s: loads that outlast the auto-refresh",

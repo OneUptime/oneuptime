@@ -304,17 +304,29 @@ describe("the dark theme logo's column", () => {
   });
 
   test("removing the file leaves the dashboard without it, never takes the dashboard with it", () => {
-    const repository: string = path.join(__dirname, "..", "..", "..");
-    const migration: string = fs.readFileSync(
+    const repoRoot: string = path.resolve(
+      __dirname,
+      "..",
+      "..",
+      "..",
+      "..",
+      "..",
+    );
+    const schema: string = fs.readFileSync(
+      path.join(repoRoot, "rust/crates/ou-db-pg/baseline/schema.sql"),
+      "utf8",
+    );
+    const migrations: string = fs.readFileSync(
       path.join(
-        repository,
-        "Server/Infrastructure/Postgres/SchemaMigrations/1808710000000-AddDashboardDarkThemeLogoKey.ts",
+        repoRoot,
+        "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv",
       ),
       "utf8",
     );
 
-    expect(migration).toContain(
-      'FOREIGN KEY ("darkThemeLogoFileId") REFERENCES "File"("_id") ON DELETE SET NULL',
+    expect(migrations).toContain("AddDashboardDarkThemeLogoKey1808710000000");
+    expect(schema).toContain(
+      'FOREIGN KEY ("darkThemeLogoFileId") REFERENCES public."File"(_id) ON DELETE SET NULL',
     );
   });
 });

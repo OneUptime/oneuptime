@@ -21,6 +21,7 @@ import useSetupChecklist, {
   SetupChecklistState,
 } from "../../UserSettings/SetupChecklist/useSetupChecklist";
 import MobileAppCodes from "../../NotificationMethods/MobileAppCodes";
+import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import {
   MobileAppOffer,
@@ -278,8 +279,8 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
               className="block space-y-2 pt-1"
               data-testid={`member-first-steps-${tile.step}-loading`}
             >
-              <span className="block h-3 w-2/3 animate-pulse rounded bg-gray-200" />
-              <span className="block h-3 w-1/2 animate-pulse rounded bg-gray-100" />
+              <span className="block h-3 w-2/3 motion-safe:animate-pulse rounded bg-gray-200" />
+              <span className="block h-3 w-1/2 motion-safe:animate-pulse rounded bg-gray-100" />
             </span>
           ) : (
             <>
@@ -413,14 +414,30 @@ const MemberFirstStepsCard: FunctionComponent<CardProps> = (
       title={MEMBER_FIRST_STEPS_COPY.title}
       description={MEMBER_FIRST_STEPS_COPY.description}
       rightElement={
-        <Button
-          title={WELCOME_CHECKLIST_COPY.hideButton}
-          buttonStyle={ButtonStyleType.SECONDARY_LINK}
-          buttonSize={ButtonSize.Small}
-          disabled={props.isSaving}
-          onClick={hide}
-          dataTestId="member-first-steps-hide"
-        />
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            title="Guided setup"
+            icon={IconProp.RocketLaunch}
+            buttonStyle={ButtonStyleType.SECONDARY_LINK}
+            buttonSize={ButtonSize.Small}
+            onClick={() => {
+              Navigation.navigate(
+                RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.USER_SETTINGS_ONBOARDING] as Route,
+                ),
+              );
+            }}
+            dataTestId="member-first-steps-guided-onboarding"
+          />
+          <Button
+            title={WELCOME_CHECKLIST_COPY.hideButton}
+            buttonStyle={ButtonStyleType.SECONDARY_LINK}
+            buttonSize={ButtonSize.Small}
+            disabled={props.isSaving}
+            onClick={hide}
+            dataTestId="member-first-steps-hide"
+          />
+        </div>
       }
     >
       <div data-testid={MEMBER_FIRST_STEPS_TEST_ID}>

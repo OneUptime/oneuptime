@@ -150,7 +150,7 @@ A tick says someone did a step. OneUptime also checks the steps of a case's **Re
 - When a step that was done stops holding, the plan says so at its top, the case's **Timeline** says what OneUptime saw, and the people on the case are told: see [Notifications](#notifications).
 - OneUptime cannot see an address's requests when your app sends it no traces or logs, when its traces do not say which address each request came from, or when they carry the addresses of Cloudflare or a load balancer in front of your app instead of your visitors'. Record the connection's own address and the `X-Forwarded-For` header on your app's server spans, and make sure the proxy in front of it is one Security Events trusts: see [Which address an event names](/docs/telemetry/security-events#which-address-an-event-names).
 - OneUptime reads accounts and hosts through the project's connections to the products that hold them, the ones [Responding through OneUptime](#responding-through-oneuptime) uses. With none, it cannot tell.
-- A product that does not answer, or a read that fails, never counts as a step not done: the step says OneUptime could not check it just now, and OneUptime tries again in a few minutes.
+- A product that does not answer, or a read that fails, never counts as a step not done: the step says OneUptime could not check it just now, and OneUptime tries again in a few minutes, then twice as long each time it still cannot, and at least once an hour. Your app's requests from an address are counted once, a quarter hour at a time when it is an hour old, so each check reads only the last hour or so of your traces and logs, however much your app sends: a trace or log line that reaches OneUptime more than an hour after its request is not counted. A case whose requests are not counted yet, such as one that was open before you upgraded, is counted an hour of requests at a time, checking again each minute, and until it is, its steps say OneUptime could not read your app's requests just now.
 - A fix of a route is checked only once the attack itself is turned away: a deploy alone is not a fix. OneUptime waits for so many attacks turned away since the fix shipped that, at the rate they got through before, at least one would almost surely (95%) have got through had nothing changed, and never fewer than 3. The step says how many it waits for, and watches the route for 7 days after the fix ships, as in "Watching /api/search until Nov 27". When almost none got through before, the attacks cannot show a fix worked, and the step stays **Looks Done** for you to confirm.
 - OneUptime sees a fix ship when it sees the service's deploys: send them to OneUptime, or report `service.version` in your app's telemetry (see [Deploys and Changes](/docs/telemetry/change-events)). A pull request **Fix the code with AI** opened is kept on the case, and its deploy is matched to its commit. Requests stopped at your edge, by Cloudflare for example, never reached your app, so they say nothing of the fix.
 - Fixed the route in a pull request of your own? **Link Pull Request**, on the route's Fix step, takes its address. OneUptime follows it as it follows its own: it reads when it merges, matches its merge commit to the deploy that shipped it, and the step then says "Since v2.4.1 shipped..." with the pull request one click away. Its repository must be connected under Code (GitHub, GitLab, Forgejo or Gitea), so OneUptime can read it; a pull request elsewhere is refused, saying why, and the fix still counts once a deploy of the service is recorded. Linking one takes a role that can work the case's tasks; anyone who can see the case sees the links, and a link added or taken off, its merge and the deploy that shipped it as they happen, without reloading. The case's **Timeline** says who linked one, when it shipped, and who took one off.
@@ -225,7 +225,7 @@ The cards are drawn for the case's readers who may read the store and its findin
 
 ## Case priorities and statuses
 
-Each project keeps its own case priorities and statuses, under **Products → Security Events → Settings → Case Priorities** and **Case Statuses**. Rename them, recolor them, drag them into another order, and add your own, such as a "Triage" status or an "Emergency" priority above **Critical**. A new name shows everywhere at once: in the queue, on the case pages and the overview, in notifications, in Slack, Microsoft Teams and Mattermost, and in playbook messages.
+Each project keeps its own case priorities and statuses, under **Products → Security Events → Settings → Case Priorities** and **Case Statuses**. Rename them, recolor them, drag them into another order, and add your own, such as a "Triage" status or an "Emergency" priority above **Critical**. A new name shows everywhere at once: in the queue, on the case pages and the overview, in notifications, in Slack, Microsoft Teams, Mattermost and Matrix, and in playbook messages.
 
 Some are built in, because OneUptime reads what they mean. They can be renamed and recolored, but not deleted or archived, and they keep their order:
 
@@ -238,7 +238,7 @@ Some are built in, because OneUptime reads what they mean. They can be renamed a
 | The Critical, High, Medium, Low and Informational priorities | A detection opens its case at the one of its severity, and a case someone opens starts at Medium |
 
 - Where a status sits decides what a case in it counts as, as the **Counts as** column shows: from the acknowledged status down, acknowledged; from the contained status down, contained; from the closed status down, closed. A status you add goes just above the closed status, and moving a case into a status that closes it asks for a verdict first.
-- A priority's rank is how urgent it is, the most urgent first: **For Cases At Least**, the notification choices and the Slack, Microsoft Teams and Mattermost rules read this order. A priority you add goes to the end, and the **Detection severity** column shows which detections open their cases at each built-in priority.
+- A priority's rank is how urgent it is, the most urgent first: **For Cases At Least**, the notification choices and the Slack, Microsoft Teams, Mattermost and Matrix rules read this order. A priority you add goes to the end, and the **Detection severity** column shows which detections open their cases at each built-in priority.
 
 To stop using a status or priority of your own, use **Archive** on its row. Nobody can pick it again, and the API, Terraform and MCP refuse it, but the cases that have it keep it, and you can still filter by it. Archived values are listed in the folded **Archived Case Statuses** or **Archived Case Priorities** section under the table, where **Unarchive** puts one back. **Delete** is refused while cases have the value or a playbook runs from the priority.
 
@@ -319,9 +319,9 @@ WhatsApp messages are not sent for security cases. A push notification opens the
 
 A step waiting for your approval reaches you in Slack or Microsoft Teams as a message you can approve from, and its email says what the step will do and why: see [Approve from Slack and Microsoft Teams](#approve-from-slack-and-microsoft-teams).
 
-### Post to Slack, Microsoft Teams and Mattermost channels
+### Post to Slack, Microsoft Teams, Mattermost and Matrix channels
 
-To post to a channel, add a rule under **Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**). With none connected, the section's one entry is **Connect a workspace**. A rule names the channels to post to (and, in Microsoft Teams, the chats) and, if you want, the cases it is for:
+To post to a channel, add a rule under **Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**, or **Matrix**). With none connected, the section's one entry is **Connect a workspace**. A rule names the channels to post to (and, in Microsoft Teams, the chats) and, if you want, the cases it is for:
 
 | Condition | Matches on |
 | --- | --- |
@@ -380,6 +380,7 @@ A disabled playbook runs neither by itself nor by hand.
 | Contain | End the user's Okta sessions | Signs the user the case is about out of Okta and revokes their tokens |
 | Contain | Contain the host in CrowdStrike | Network-contains the host the case is about with CrowdStrike Falcon |
 | Contain | Isolate the device in Microsoft Defender | Isolates the host the case is about with Microsoft Defender for Endpoint |
+| Contain | Quarantine the container in NeuVector | Quarantines the container or Kubernetes pod the case is about in NeuVector, blocking all network traffic |
 | Contain | Disable the user in Microsoft Entra ID | Disables the account of the user the case is about in Microsoft Entra ID |
 | Contain | Sign the user out of Microsoft Entra ID | Signs the user the case is about out of Microsoft Entra ID everywhere and revokes their refresh tokens |
 | Contain | Suspend the user in Google Workspace | Suspends the user the case is about in Google Workspace |
@@ -387,6 +388,7 @@ A disabled playbook runs neither by itself nor by hand.
 | Contain | Unsuspend the user in Okta | Unsuspends the user the case is about in Okta |
 | Contain | Lift containment in CrowdStrike | Lifts CrowdStrike Falcon's network containment from the host the case is about |
 | Contain | Release the device in Microsoft Defender | Releases the host the case is about from isolation in Microsoft Defender for Endpoint |
+| Contain | Release the container in NeuVector | Releases the container or Kubernetes pod the case is about from NeuVector quarantine |
 | Contain | Enable the user in Microsoft Entra ID | Enables the account of the user the case is about in Microsoft Entra ID again |
 | Contain | Unsuspend the user in Google Workspace | Unsuspends the user the case is about in Google Workspace |
 | Contain | Block public access to data stores | Blocks public access to each bucket or storage account the case is about, through its cloud connection |
@@ -401,7 +403,7 @@ A disabled playbook runs neither by itself nor by hand.
 
 A playbook has at most 25 steps. They run in order, each once the one before it is done. Every step can also:
 
-- **Needs Approval**: stop the run before the step until someone approves it on the case. The nine steps that cut someone off always do, unless a Security Admin turns it off. **Run a runbook**, **Post a status page announcement** and the two data store steps start with it on, since they run commands on your systems, speak to your customers or change a cloud's settings; whoever adds the step can turn it off.
+- **Needs Approval**: stop the run before the step until someone approves it on the case. The ten steps that cut someone off always do, unless a Security Admin turns it off. **Run a runbook**, **Post a status page announcement** and the two data store steps start with it on, since they run commands on your systems, speak to your customers or change a cloud's settings; whoever adds the step can turn it off.
 - **Run This Step**: **Always**, or only after results of steps before it, such as **Check entities against threat intel** finding a known-bad entity; see [Branch on a step's result](#branch-on-a-steps-result).
 - **Carry On If It Fails**: run the next step even if this one fails. Off, a failed step stops the run. It waits under **More fields**, with **Run This Step**.
 
@@ -445,6 +447,7 @@ The Contain steps act through a connection that needs more than read access: a [
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | An API token allowed to manage users |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | An API client with the Hosts write scope |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | An app with the Machine.Isolate permission |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | A Controller URL and an API key or user account allowed to view and quarantine workloads |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | An app with the User.Read.All, User.EnableDisableAccount.All and User.RevokeSessions.All application permissions |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domain-wide delegation with the admin.directory.user and admin.directory.user.security scopes, for an administrator who manages the user |
 | Block public access to data stores, Revoke data store sharing | The store's cloud connection | **Data security response** turned on, and its setup command run again |
@@ -462,11 +465,11 @@ The two data store steps act on the data stores the case is about, at most 10: t
 
 #### Protected entities
 
-**Protected Entities**, under **Playbooks** in the menu, lists the users, hosts, IP addresses, domains and files no playbook contains and the blocklist never blocks, such as break-glass accounts, domain controllers, VPN gateways, office addresses, your domains and your builds. A value matches whatever its case, and `*` stands for any run of characters: `svc-*` protects every service account. An address entry is an address or a range, such as `203.0.113.0/24`, which protects every address in it. A domain entry, such as `status.acme.com`, is never blocked, nor is a domain above it, whose block would block it too; write `*.` before a domain, such as `*.acme.com`, to protect every name under it as well. A file hash entry, MD5, SHA-1 or SHA-256, protects that file: list the hashes of the software you ship. A step reports a protected user or host as protected and leaves it alone. Security Admins keep the list.
+**Protected Entities**, under **Playbooks** in the menu, lists the users, hosts, containers, IP addresses, domains and files no playbook contains and the blocklist never blocks, such as break-glass accounts, domain controllers, VPN gateways, office addresses, your domains and your builds. A value matches whatever its case, and `*` stands for any run of characters: `svc-*` protects every service account. An address entry is an address or a range, such as `203.0.113.0/24`, which protects every address in it. A domain entry, such as `status.acme.com`, is never blocked, nor is a domain above it, whose block would block it too; write `*.` before a domain, such as `*.acme.com`, to protect every name under it as well. A file hash entry, MD5, SHA-1 or SHA-256, protects that file: list the hashes of the software you ship. A step reports a protected user or host as protected and leaves it alone. Security Admins keep the list.
 
 #### Approval
 
-The nine steps that cut someone off wait for approval. Only a Security Admin can turn **Needs Approval** off for one, and OneUptime records who did. The approval lists the users or hosts the step would act on under **Act On**, every one ticked: untick any it should leave alone. Protected ones are not offered. Whoever started a run cannot approve its steps: someone else does, though they can still reject it.
+The ten steps that cut someone off wait for approval. Only a Security Admin can turn **Needs Approval** off for one, and OneUptime records who did. The approval lists the users or hosts the step would act on under **Act On**, every one ticked: untick any it should leave alone. Protected ones are not offered. Whoever started a run cannot approve its steps: someone else does, though they can still reject it.
 
 #### Approve from Slack and Microsoft Teams
 
@@ -481,7 +484,7 @@ Mattermost gets the approval as text, without buttons.
 
 #### Undo
 
-The undo steps act on the users or hosts the case is about, like the steps they undo. Once the run has stopped, a contained user or host also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release**, **Enable** or **Lift**. A sign-out cannot be undone. Every undo is kept on the case's timeline and in the project's audit log. In the OneUptime On-Call app, the case lists what its playbooks contained, each of which can be undone from there.
+The undo steps act on the users or hosts the case is about, like the steps they undo. Once the run has stopped, a contained user, host or container also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release**, **Enable** or **Lift**. A sign-out cannot be undone. Every undo is kept on the case's timeline and in the project's audit log. In the OneUptime On-Call app, the case lists what its playbooks contained, each of which can be undone from there.
 
 ### Blocklist
 
@@ -543,7 +546,7 @@ Above them, a strip shows how Security is set up: its sources, detections, cases
 
 - **Entity Risk** ranks the users, hosts and addresses by their risk score, the riskiest first, and the Overview's **Riskiest Entities** shows the top of the same list. Select an entity to see why it is risky. Under the list, **Look Up an Entity** looks any value up across 30 days of events, a domain or a file hash too, and opens it in **Correlate**.
 - **Rule Library** has ready-made detection rules, for identity, endpoint, cloud, network, web and Kubernetes threats. Each is a Sigma rule written for the fields every connected source is normalized to. Its row says what it finds, the MITRE ATT&CK tactics and techniques it is tagged with, the events it reads and whether any arrived in the last 7 days (**Receiving** or **Not receiving**), and its severity. Narrow the list by category, by the data the rules read and by whether you have added them, or search it by name, ATT&CK technique or severity; the page's address keeps the filters. Select a rule for its details: how to start sending the events it reads, how it runs, and its Sigma rule. **Add** creates it as a detection rule of yours, on, and opening cases rather than alerts; change it under **Detection Rules** like any other. The rules marked **Recommended** find threats in data OneUptime already has, and one button adds the ones you do not have yet.
-- **ATT&CK Coverage** lists the MITRE ATT&CK tactics, each with how many of its techniques your enabled rules cover, and how many more the **Rule Library** has rules for. Open a tactic for its techniques, or switch to **Matrix** for the whole matrix. Select a technique to see the library rules that cover it, and open the **Rule Library** on them.
+- **ATT&CK Coverage** lists the MITRE ATT&CK tactics, each with how many of its techniques your enabled rules cover, and how many more the **Rule Library** has rules for. Open a tactic for its techniques, or switch to **ATT&CK matrix** for the whole matrix. Select a technique to see the library rules that cover it, and open the **Rule Library** on them.
 
 ## Automate
 

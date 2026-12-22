@@ -62,6 +62,7 @@ Open **Products → Resources → Inventory**. Its side menu has these pages. **
 | --- | --- |
 | **Overview** | How many items you have, what they are, how many have gone quiet, and what was added most recently. |
 | **All Items** | Every item. Search by name, description or identity key, narrow the list by type, source, status, where an item sits or custom field, and add an item by hand. |
+| **Fleet** | Every connected agent, collector, custom probe, Runner, and cloud, security or data connection in one view, with health, version status and quick upgrade or troubleshooting guidance. |
 | **Managed Devices** | Your device manager connections - Esper, Microsoft Intune, Workspace ONE UEM and SOTI MobiControl - and every device they import with its status, group, model and operating system. |
 | **Topology** | How the items connect: services, what they call, and the hosts, pods and devices they run on. |
 | **Gone Quiet** | The items not heard from for more than a day: discovered items that sent no telemetry, and devices that stopped checking in with their device manager. |
@@ -70,7 +71,7 @@ Open **Products → Resources → Inventory**. Its side menu has these pages. **
 | **Help → Documentation** | A short guide to Inventory, with the kinds of item it recognises. |
 | **Advanced → Archived** | The items you archived. Unarchive them from here. |
 
-Open an item, and its own side menu has its **Overview** (its type, source and status, and every attribute observed on it), its **Connections** and its **Custom Fields**; its **Logs**, **Traces**, **Metrics**, **Profiles** and **Exceptions**; and its **Incidents**, **Alerts** and **Scheduled Maintenance**. Under **Advanced** are its **Settings**, its **Audit Logs** and **Delete Item**. The telemetry pages show what the item itself sent. The incidents, alerts and maintenance events are those of the service, host or Kubernetes cluster the item stands for; on any other item, those pages say which resource to look at instead.
+Open an item, and its own side menu has its **Overview** (its type, source and status, and every attribute observed on it), its **Connections** and its **Custom Fields**; its **Logs**, **Traces**, **Metrics**, **Profiles** and **Exceptions**; and its **Incidents**, **Alerts** and **Scheduled Maintenance**. Under **Advanced** are its **Settings**, its **Audit Logs** and **Delete Item**. The telemetry pages show what the item itself sent. The incidents, alerts and maintenance events are those of the linked resource the item stands for — a service, host, Kubernetes, Proxmox, Ceph or Docker Swarm cluster, Docker or Podman host, vCenter, XCP-ng pool, OpenStack cloud, storage array, database or cloud resource; on any other item, those pages say which resource to look at instead.
 
 ### Where an item sits
 

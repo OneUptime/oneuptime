@@ -12,13 +12,13 @@ A lista de bloqueio do seu projeto pode ser aplicada nas políticas de seguranç
 
 ```mermaid title="De um bloqueio ao Cloud Armor"
 flowchart TB
-    Block["Um bloqueio na lista<br/>de bloqueio"] --> Pass["A passagem do OneUptime,<br/>a cada minuto"]
+    Block["Um bloqueio na lista<br/>de bloqueio"] --> Pass["A passagem do OneUptime,<br/>quando um bloqueio muda"]
     Pass --> Rules["Regras do OneUptime,<br/>ou os grupos<br/>de endereços dele"]
     Rules --> Requests["As requisições do<br/>endereço são negadas"]
     Pass -->|relê a política| Enforced["Aplicado por:<br/>Cloud Armor (prod-lb)"]
 ```
 
-O OneUptime mantém regras próprias em cada política de segurança que você escolher, e coloca nelas os endereços que a lista de bloqueio bloqueia. A cada minuto, ele altera o que mudou, uma regra por vez, e depois relê a política. Na página **Lista de bloqueio**, a coluna **Aplicado por** de um bloqueio só nomeia Cloud Armor (prod-lb) depois que a política contém o bloqueio; até lá, o bloqueio não é aplicado.
+O OneUptime mantém regras próprias em cada política de segurança que você escolher, e coloca nelas os endereços que a lista de bloqueio bloqueia. Em até um minuto após um bloqueio ser criado, revogado ou alterado, o OneUptime altera o que mudou, uma regra por vez, e depois relê a política. Além disso, ele relê a política a cada poucos minutos, então um bloqueio retirado dela no Google Cloud é colocado de volta. Na página **Lista de bloqueio**, a coluna **Aplicado por** de um bloqueio só nomeia Cloud Armor (prod-lb) depois que a política contém o bloqueio; até lá, o bloqueio não é aplicado.
 
 ## Antes de começar
 

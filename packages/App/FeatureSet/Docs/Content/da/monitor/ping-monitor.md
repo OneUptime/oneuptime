@@ -11,7 +11,7 @@ En ping-monitor tjekker, at en vært svarer på ping (ICMP-ekkoanmodninger), og 
 
 ## Sådan virker det
 
-Ved hvert tjek sender en sonde fem ekkoanmodninger til værten. Kommer der mindst ét svar tilbage, er værten online, og sonden registrerer den gennemsnitlige rundturstid som svartid sammen med pakketabet, jitteren og det hurtigste og langsomste svar. Kommer der intet svar tilbage, prøver sonden igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
+Ved hvert tjek sender en sonde fem ekkoanmodninger til værten med et femtedels sekunds mellemrum. Kommer der mindst ét svar tilbage, er værten online, og sonden registrerer den gennemsnitlige rundturstid som svartid sammen med pakketabet, jitteren og det hurtigste og langsomste svar. Kommer der intet svar tilbage, prøver sonden igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
 
 ```mermaid title="Ét tjek af en vært"
 flowchart TB
@@ -68,7 +68,7 @@ Behold eller ret **Sonder** og **Overvågningsinterval** (det starter på **Hver
 | Felt | Standard | Hvad du angiver |
 | --- | --- | --- |
 | **Værtsnavn eller IP-adresse** | Ingen | Værten, der skal pinges, som `example.com`, `192.168.1.1` eller `2001:db8::1`. Et værtsnavn slås op ved hvert tjek, så monitoren følger DNS-ændringer. |
-| **Anmodningstimeout (sekunder)** (under **Flere felter**) | `60` | Hvor længe der ventes på et svar ved hvert forsøg. Maksimum er 60 sekunder. |
+| **Anmodningstimeout (sekunder)** (under **Flere felter**) | `5` | Hvor længe der ventes på et svar ved hvert forsøg efter dets sidste ekkoanmodning. Maksimum er 60 sekunder. |
 | **Genforsøg ved fejl** (under **Flere felter**) | Sondens standard, som regel `3` | Hvor mange gange et mislykket forsøg gentages. Maksimum er 3. |
 
 **Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Hver fejl forsøges igen, timeouts medregnet, med en pause på et sekund mellem forsøgene. Et vellykket tjek, hvis svar tog længere end 10 sekunder, tjekkes også igen.
@@ -139,6 +139,8 @@ For kun at advare, når latensen forbliver høj, slår du **Evaluér disse krite
 
 :::details Værten kører, men monitoren siger offline
 Værten, eller en firewall foran den, svarer ikke på ICMP-ekkoanmodninger fra sonden. Mange servere og cloudnetværk dropper ping som standard. Tillad ICMP-ekkoanmodninger fra sonderne, eller overvåg i stedet en tjeneste på værten med en [port-monitor](/docs/monitor/port-monitor). **Netværkssti på fejltidspunktet** på det mislykkede tjek viser, hvor langt ruten nåede.
+
+Hvis tjekkets resultat viser **Tjekket med**, kunne sonden ikke sende ping og tjekkede i stedet TCP-port `80`, så en vært, der svarer på ping, men intet har på port `80`, f.eks. en router, står som offline. Kør monitoren på en sonde, der kan sende ping.
 :::
 
 :::details Tjekket fejler med "This probe could not resolve" for værten
@@ -147,6 +149,8 @@ Sondens DNS-server kender ikke værtsnavnet. Tjek navnet, eller angiv i stedet I
 
 :::details Pakketab og jitter er tomme
 Sonden, der kørte tjekket, kan ikke sende ping, så den tjekkede i stedet TCP-port `80`, som ikke måler nogen af dem. Kør monitoren på en sonde, der må sende ICMP.
+
+Tjekkets resultat siger det under **Tjekket med** med sondens begrundelse. For at give en [brugerdefineret sonde](/docs/probe/custom-probe) sine ping tilbage skal du give dens container `CAP_NET_RAW` eller sætte `net.ipv4.ping_group_range` og derefter genstarte den; hvor dens netværk blokerer ICMP, så tillad udgående ICMP fra den. Sondens side viser under **Selvtjek**, om den kan sende ping. En global sonde køres af den, der driver din OneUptime-server, ikke af dit projekt, så dens resultat giver ingen begrundelse: vælg en anden sonde under **Konfiguration → Sonder og interval**, f.eks. en brugerdefineret sonde, der kan sende ping.
 :::
 
 ## Næste skridt

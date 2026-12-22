@@ -1,0 +1,112 @@
+# The Enterprise Edition's Rust crates, under the OneUptime Enterprise
+# License (ee/LICENSE), like everything in ee/.
+#
+# A workspace of its own, with its own lockfile, so a Community Edition build
+# of rust/ never needs or sees ee/: the crates here depend on the crates in
+# rust/crates by path, as ee/package.json depends on Common and App through
+# file:, and nothing in rust/ depends on them.
+#
+# The third-party dependencies below are rust/Cargo.toml's, at the same
+# versions and with the same features: keep the two in step. Cargo.lock
+# started as a copy of rust/Cargo.lock, so both resolve each crate they share
+# to the same version.
+
+[workspace]
+resolver = "2"
+members = ["ou-ee", "oneuptime-enterprise"]
+
+[workspace.package]
+# rust/Cargo.toml's, so the Enterprise crates ship as one release with the
+# Community crates they are built from.
+version = "18.8.0"
+edition = "2021"
+
+# rust/Cargo.toml's lints.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+async-trait = "0.1"
+aws-lc-rs = "1"
+axum = { version = "0.8", features = ["macros", "ws"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+parking_lot = "0.12"
+rand = "0.8"
+regex-automata = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+# This workspace's crates.
+ou-ee = { path = "ou-ee" }
+
+# The Community Edition's crates, from rust/crates (Apache-2.0).
+oneuptime = { path = "../../rust/bins/oneuptime" }
+ou-app = { path = "../../rust/crates/ou-app" }
+ou-auth = { path = "../../rust/crates/ou-auth" }
+ou-base-api = { path = "../../rust/crates/ou-base-api" }
+ou-billing = { path = "../../rust/crates/ou-billing" }
+ou-cache = { path = "../../rust/crates/ou-cache" }
+ou-config = { path = "../../rust/crates/ou-config" }
+ou-crypto = { path = "../../rust/crates/ou-crypto" }
+ou-db-ch = { path = "../../rust/crates/ou-db-ch" }
+ou-db-pg = { path = "../../rust/crates/ou-db-pg" }
+ou-domain-core = { path = "../../rust/crates/ou-domain-core" }
+ou-domain-platform = { path = "../../rust/crates/ou-domain-platform" }
+ou-frontend-host = { path = "../../rust/crates/ou-frontend-host" }
+ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
+ou-jobs = { path = "../../rust/crates/ou-jobs" }
+ou-log-redaction = { path = "../../rust/crates/ou-log-redaction" }
+ou-model-hooks = { path = "../../rust/crates/ou-model-hooks" }
+ou-notifications = { path = "../../rust/crates/ou-notifications" }
+ou-runtime = { path = "../../rust/crates/ou-runtime" }
+ou-schema-ir = { path = "../../rust/crates/ou-schema-ir" }
+ou-security = { path = "../../rust/crates/ou-security" }
+ou-telemetry-jobs = { path = "../../rust/crates/ou-telemetry-jobs" }
+ou-testkit = { path = "../../rust/crates/ou-testkit" }
+ou-wire = { path = "../../rust/crates/ou-wire" }
+ou-workers = { path = "../../rust/crates/ou-workers" }
+
+# rust/Cargo.toml's release profile, which must stay the same as it is
+# there. A profile is the building workspace's, not the built crate's, and
+# rust/Dockerfile.app builds the Enterprise server into the target
+# directory the Community server was built in: with the same profile it is
+# the same kind of build, and it reuses the artifacts of the crates the
+# two share instead of compiling them again with other flags.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+opt-level = "s"

@@ -165,6 +165,7 @@ describe("how every product is drawn", () => {
         ProviderLogo.AwsSecurityHub,
         ProviderLogo.CrowdStrike,
         ProviderLogo.CrowdSec,
+        ProviderLogo.NeuVector,
         ProviderLogo.Groq,
         ProviderLogo.MicrosoftCopilot,
       ].sort(),

@@ -95,7 +95,7 @@ const MonitorIncomingRequestSecrets: FunctionComponent<
           projectId: projectId,
         }}
         id="incoming-request-secrets-table"
-        name="Monitors > Settings > Incoming Request Secrets"
+        name="Monitors > Settings > Inbound Webhook Secrets"
         userPreferencesKey="incoming-request-secrets-table"
         isDeleteable={true}
         isEditable={true}

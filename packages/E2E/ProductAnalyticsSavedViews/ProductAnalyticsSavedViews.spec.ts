@@ -521,7 +521,7 @@ test.describe("a saved funnel on a dashboard", () => {
       settings.getByRole("combobox").first(),
       /Checkout/,
     );
-    await press(settings.getByRole("button", { name: "Done" }));
+    await press(settings.getByRole("button", { name: "Apply" }));
     await expect(settings).toHaveCount(0);
     await press(
       page.getByRole("button", { name: "Save Changes", exact: true }),

@@ -135,6 +135,18 @@ jest.mock(
 );
 
 jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/DatabaseCrossLinks/DatabasePerspectiveBar",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
+
+jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/CustomFields/OverviewCustomFields",
   () => {
     return {

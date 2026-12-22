@@ -12,13 +12,13 @@ Your project's blocklist can be enforced in the Azure WAF policies of your Appli
 
 ```mermaid title="From a block to Azure WAF"
 flowchart TB
-    Block["A block on the blocklist"] --> Pass["OneUptime's pass,<br/>every minute"]
+    Block["A block on the blocklist"] --> Pass["OneUptime's pass,<br/>when a block changes"]
     Pass --> Rules["OneUptime's custom rules<br/>in the WAF policy"]
     Rules --> Requests["Requests from the address<br/>are blocked"]
     Pass -->|reads the policy back| Enforced["Enforced at:<br/>Azure WAF (prod-waf)"]
 ```
 
-OneUptime keeps custom rules of its own in each WAF policy you pick, and puts the addresses the blocklist blocks in them. Every minute it writes the policy once with what the blocklist holds, then reads it back. On the **Blocklist** page, a block's **Enforced At** names Azure WAF (prod-waf) only once the policy holds the block and Azure has applied the change; until then it is not enforced.
+OneUptime keeps custom rules of its own in each WAF policy you pick, and puts the addresses the blocklist blocks in them. Within a minute of a block being made, lifted or changed, it writes the policy once with what the blocklist holds, then reads it back. It reads the policy back every few minutes besides, so a block taken out of it in Azure is put back. On the **Blocklist** page, a block's **Enforced At** names Azure WAF (prod-waf) only once the policy holds the block and Azure has applied the change; until then it is not enforced.
 
 ## Before you begin
 

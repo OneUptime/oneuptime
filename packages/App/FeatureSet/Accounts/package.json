@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/accounts",
-  "version": "18.1.0",
+  "version": "18.8.0",
   "license": "Apache-2.0",
   "private": false,
   "repository": {
@@ -34,12 +34,11 @@
   },
   "dependencies": {
     "Common": "file:../../../Common",
-    "ejs": "^3.1.10",
-    "i18next": "^23.16.8",
+    "i18next": "^27.2.10",
     "i18next-browser-languagedetector": "^8.2.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-i18next": "^15.7.4",
+    "react-i18next": "^18.0.3",
     "react-router-dom": "^7.18.3",
     "use-async-effect": "^2.2.7"
   },
@@ -51,5 +50,10 @@
     "nodemon": "^3.1.14",
     "ts-node": "^10.9.1",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "nodemon": {
+      "minimatch": "^11.0.12"
+    }
   }
 }

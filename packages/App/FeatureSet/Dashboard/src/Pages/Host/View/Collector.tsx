@@ -2,6 +2,7 @@ import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import Host from "Common/Models/DatabaseModels/Host";
+import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
 import { getHostCollectorOsType } from "Common/Types/HostCollector/HostCollector";
 import React, {
   Fragment,
@@ -21,6 +22,7 @@ import HostCollectorCard, {
   HOST_COLLECTOR_CARD_SELECT,
 } from "../../../Components/HostCollector/HostCollectorCard";
 import HostCollectorOnHostCard from "../../../Components/HostCollector/HostCollectorOnHostCard";
+import HostProbeCollectionCard from "../../../Components/HostCollector/HostProbeCollectionCard";
 import {
   HostCollectorState,
   getHostCollectorState,
@@ -74,6 +76,7 @@ const HostCollector: FunctionComponent<
       select: {
         ...HOST_COLLECTOR_CARD_SELECT,
         hostIdentifier: true,
+        collectionMethod: true,
       } as Select<Host>,
     })
       .then((item: Host | null) => {
@@ -168,6 +171,40 @@ const HostCollector: FunctionComponent<
           </Link>
         }
       />
+    );
+  }
+
+  if (host.collectionMethod === HostCollectionMethod.Probe) {
+    return (
+      <Fragment>
+        <HostProbeCollectionCard
+          hostId={modelId}
+          onChanged={() => {
+            setRefreshToken((token: number): number => {
+              return token + 1;
+            });
+          }}
+        />
+        <FoldedSection
+          title="Upgrade to OpenTelemetry Collector"
+          icon={IconProp.Server}
+          summary="Install the collector on this host to add logs, continuous profiling, eBPF, and the Host AI agent while keeping this host's history."
+          defaultCollapsed={true}
+          isElevated={true}
+        >
+          <AddHostGuide
+            isBare={true}
+            osType={getHostCollectorOsType(host.osType)}
+            hideManualInstallTopic={true}
+            hostId={modelId}
+            onHostConnected={() => {
+              setRefreshToken((token: number): number => {
+                return token + 1;
+              });
+            }}
+          />
+        </FoldedSection>
+      </Fragment>
     );
   }
 

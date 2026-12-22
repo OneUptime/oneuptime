@@ -120,7 +120,7 @@ export const DATA_SECURITY_SHOWCASE: ResourceShowcase = {
 
 export const AI_INSIGHTS_SHOWCASE: ResourceShowcase = {
   icon: IconProp.LightBulb,
-  eyebrow: translationKey("Insights"),
+  eyebrow: translationKey("AI Insights"),
   title: translationKey("Problems found for you, before they page anyone"),
   description: translationKey(
     "OneUptime AI watches this project's telemetry and files a quiet insight when something looks off. It never pages anyone.",

@@ -354,35 +354,43 @@ describe("the breadcrumbs", () => {
   test("every page has its trail", () => {
     expect(titles(PageMap.LLM_CONVERSATIONS)).toEqual([
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Conversations",
     ]);
     expect(titles(PageMap.LLM_CONVERSATION_VIEW)).toEqual([
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Conversations",
       "Conversation",
     ]);
     expect(titles(PageMap.LLM_ALERTS)).toEqual([
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Alerts",
     ]);
-    expect(titles(PageMap.LLM_CALLS)).toEqual(["Project", "AI / LLM", "Calls"]);
-    expect(titles(PageMap.LLM_USAGE)).toEqual(["Project", "AI / LLM", "Usage"]);
+    expect(titles(PageMap.LLM_CALLS)).toEqual([
+      "Project",
+      "LLM Observability",
+      "Calls",
+    ]);
+    expect(titles(PageMap.LLM_USAGE)).toEqual([
+      "Project",
+      "LLM Observability",
+      "Usage",
+    ]);
     expect(titles(PageMap.LLM_BUDGETS)).toEqual([
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Budgets",
     ]);
     expect(titles(PageMap.LLM_PRICING)).toEqual([
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Pricing",
     ]);
     expect(titles(PageMap.LLM_CONNECT)).toEqual([
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Connect",
     ]);
   });

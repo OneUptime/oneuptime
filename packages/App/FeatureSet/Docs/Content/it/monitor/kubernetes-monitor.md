@@ -24,7 +24,7 @@ flowchart TB
 
 - L'agente Kubernetes di OneUptime in esecuzione nel cluster. Vedete [Agente Kubernetes (installazione Helm)](/docs/monitor/kubernetes-agent); il cluster compare in **Kubernetes** pochi minuti dopo l'installazione.
 - Per i modelli del piano di controllo (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): la raccolta del piano di controllo da parte dell'agente, `controlPlane.enabled`, che legge l'API server fin da subito; etcd e lo scheduler hanno anche bisogno dei loro endpoint (si veda [Attivare il monitoraggio del piano di controllo](/docs/telemetry/kubernetes-agent#attivare-il-monitoraggio-del-piano-di-controllo)). I cluster gestiti (EKS, GKE, AKS) non espongono questi endpoint, quindi lì quei monitor non ricevono mai dati.
-- Per i modelli dei costi (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): il monitoraggio dei costi dell'agente, attivo per impostazione predefinita tranne con i preset `gke-autopilot` ed `eks-fargate` (si veda [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost)).
+- Per i modelli dei costi (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): il monitoraggio dei costi dell'agente, che resta disattivato finché non lo attivi con `--set cost.enabled=true` (si veda [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost)).
 
 ## Creare un monitor Kubernetes
 

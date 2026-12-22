@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { pageRoutesIn, routeMapPath, routesAt } from "../Helpers/PageRoutes";
 
 /*
@@ -76,10 +77,16 @@ function readAdminSource(relativePath: string): string {
   );
 }
 
-function readAppSource(relativePath: string): string {
-  return stripComments(
-    fs.readFileSync(nodePath.join(__dirname, "../..", relativePath), "utf8"),
-  );
+const REPO_ROOT: string = nodePath.join(__dirname, "../../../..");
+
+function readRepoSource(relativePath: string): string {
+  const fullPath: string = nodePath.join(REPO_ROOT, relativePath);
+  const raw: string =
+    fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()
+      ? readRustModuleSource(fullPath)
+      : fs.readFileSync(fullPath, "utf8");
+
+  return stripComments(raw);
 }
 
 function routePath(pageKey: string): string {
@@ -103,33 +110,48 @@ const clickhousePageSource: string = readAdminSource(
 const healthLayoutSource: string = readAdminSource(
   "Pages/Health/HealthPage.tsx",
 );
-const adminHealthApiSource: string = readAppSource("API/AdminHealth.ts");
-const adminHealthProbesSource: string = readAppSource(
-  "API/AdminHealthProbes.ts",
+const ouAdminRouterSource: string = readRepoSource(
+  "rust/crates/ou-admin/src/lib.rs",
 );
-const appIndexSource: string = readAppSource("Index.ts");
+const ouAppEnterpriseSource: string = readRepoSource(
+  "rust/crates/ou-app/src/enterprise.rs",
+);
+const ouAppFeaturesSource: string = readRepoSource(
+  "rust/crates/ou-app/src/features",
+);
+
+/*
+ * Core CI jobs (App Test) delete ee/ before running; Enterprise Edition Test
+ * keeps ee/. When ee/ is present, the Rust governance files must exist —
+ * never silently skip.
+ */
+function hasEe(): boolean {
+  return fs.existsSync(nodePath.join(REPO_ROOT, "ee"));
+}
 
 /*
  * Every Health page whose content is an Enterprise feature, and the plugin
  * key its shell renders. The Community pages (ClickHouse capacity, the
- * instance log, probes, migrations, the support bundle) are not in this list.
+ * instance log, the diagnostic logs, probes, migrations, the support bundle)
+ * are not in this list.
  */
 const ENTERPRISE_HEALTH_SHELLS: Array<{ file: string; pluginKey: string }> = [
   { file: "Index.tsx", pluginKey: "HealthOverview" },
   { file: "Queues.tsx", pluginKey: "HealthQueues" },
   { file: "Postgres.tsx", pluginKey: "HealthPostgres" },
   { file: "Redis.tsx", pluginKey: "HealthRedis" },
-  { file: "Logs.tsx", pluginKey: "HealthLogs" },
   { file: "Telemetry.tsx", pluginKey: "HealthTelemetry" },
   { file: "QueryConsole.tsx", pluginKey: "HealthQueryConsole" },
   { file: "Clickhouse.tsx", pluginKey: "HealthClickhouseCluster" },
 ];
 
-// The Enterprise screens that moved to ee/AdminDashboard/Health.
+/*
+ * The Enterprise screens that moved to ee/AdminDashboard/Health. The
+ * diagnostic logs came back to core, for every edition (#12830).
+ */
 const MOVED_TO_ENTERPRISE: Array<string> = [
   "BackgroundQueues.tsx",
   "ClickhouseCluster.tsx",
-  "DiagnosticLogs.tsx",
   "PostgresCluster.tsx",
   "PostgresHealthSettings.tsx",
   "RedisHealth.tsx",
@@ -225,7 +247,7 @@ describe("Health > Telemetry route", () => {
 describe("Health > Telemetry page registration", () => {
   test("App.tsx imports the page", () => {
     expect(appSource).toContain(
-      'import HealthTelemetry from "./Pages/Health/Telemetry"',
+      'const HealthTelemetry: LazyPage = lazy(() => {\n  return import("./Pages/Health/Telemetry");\n});',
     );
   });
 
@@ -413,87 +435,38 @@ describe("API wiring", () => {
 
   /*
    * The screens build their URLs as APP_API_URL + "/admin/health/<route>",
-   * and the server mounts this router at "/api/admin/health". If either half
-   * moves, every request 404s and the page shows an error instead of numbers.
+   * and the Rust server mounts core admin health routes and the enterprise
+   * admin health router at "/api/admin/health".
    */
   test("the health router is mounted where the screens look for it", () => {
-    expect(appIndexSource).toContain(
-      `expressApp.use("${HEALTH_API_PREFIX}", AdminHealthAPI)`,
+    expect(ouAdminRouterSource).toContain(`"${HEALTH_API_PREFIX}"`);
+    expect(ouAppFeaturesSource).toContain("build_admin_router(state)");
+  });
+
+  test("the enterprise health router mounts at the same /api/admin/health prefix", () => {
+    expect(ouAppEnterpriseSource).toContain(
+      `Self::AdminHealth => Router::new().nest("${HEALTH_API_PREFIX}", router),`,
     );
   });
 
-  /*
-   * The ingestion routes are served by the enterprise module's router. It has
-   * to sit at the same prefix and AHEAD of core's, whose fallbacks would
-   * otherwise answer every request with a 402.
-   */
-  test("the enterprise health router is mounted at the same prefix, ahead of core's", () => {
-    const enterpriseMountAt: number = appIndexSource.indexOf(
-      `expressApp.use("${HEALTH_API_PREFIX}", enterpriseAdminHealthRouter)`,
-    );
-    const coreMountAt: number = appIndexSource.indexOf(
-      `expressApp.use("${HEALTH_API_PREFIX}", AdminHealthAPI)`,
-    );
+  test("the enterprise governance router serves both ingestion paths", () => {
+    if (!hasEe()) {
+      return;
+    }
 
-    expect(enterpriseMountAt).toBeGreaterThan(-1);
-    expect(enterpriseMountAt).toBeLessThan(coreMountAt);
+    for (const relativePath of ["ee/Rust/ou-ee/src/pg_governance.rs"]) {
+      expect(fs.existsSync(nodePath.join(REPO_ROOT, relativePath))).toBe(true);
+      const source: string = readRepoSource(relativePath);
+
+      expect(source).toContain('"/clickhouse-telemetry-ingestion"');
+      expect(source).toContain('"/clickhouse-telemetry-ingestion-by-project"');
+    }
   });
 
-  /*
-   * The two routes themselves are Enterprise code. Core keeps a fallback for
-   * each path, so the Community Edition answers 402 (with a reason) instead
-   * of 404.
-   */
-  test("core keeps a fallback for both ingestion paths", () => {
-    const fallbacksAt: number = adminHealthApiSource.indexOf(
-      "export const HEALTH_DASHBOARD_PATHS",
-    );
-    const fallbackList: string = adminHealthApiSource.slice(
-      fallbacksAt,
-      adminHealthApiSource.indexOf("];", fallbacksAt),
-    );
-
-    expect(fallbacksAt).toBeGreaterThan(-1);
-    expect(fallbackList).toContain('"/clickhouse-telemetry-ingestion"');
-    expect(fallbackList).toContain(
-      '"/clickhouse-telemetry-ingestion-by-project"',
-    );
-  });
-
-  // Nothing in core serves the per-project figures any more.
-  test("core no longer reads per-project ingestion", () => {
-    expect(adminHealthApiSource).not.toContain(
-      "getTelemetryIngestionByProject",
-    );
-    expect(adminHealthProbesSource).not.toContain(
-      "getTelemetryIngestionByProject",
-    );
-  });
-
-  /*
-   * The by-signal figures come from the shared probe, which the enterprise
-   * dashboard route reads too. Re-inlining the query is how the dashboard and
-   * the bundle start disagreeing about what counts as telemetry.
-   */
-  test("the by-signal figures are read from the one shared probe", () => {
-    expect(adminHealthProbesSource).toContain(
-      'from "Common/Server/Utils/InstanceHealth/TelemetryIngestion"',
-    );
-    expect(adminHealthProbesSource).toContain(
-      "getTelemetryIngestionBySignal()",
-    );
-    expect(adminHealthApiSource).toContain('from "./AdminHealthProbes"');
-  });
-
-  /*
-   * The support bundle carries the by-signal ingestion figures, on every
-   * edition. Moving the probe out of this file must not have dropped them
-   * from the bundle operators send us when they report an ingest problem.
-   */
-  test("the support bundle still carries the by-signal ingestion figures", () => {
-    expect(adminHealthApiSource).toContain("clickhouseTelemetryIngestion,");
-    expect(adminHealthApiSource).toContain(
-      "getClickhouseTelemetryIngestion(),",
+  // Core admin router does not serve the enterprise per-project ingestion route.
+  test("core admin router does not serve per-project ingestion", () => {
+    expect(ouAdminRouterSource).not.toContain(
+      "clickhouse-telemetry-ingestion-by-project",
     );
   });
 });

@@ -259,4 +259,42 @@ describe("CommandPalette: a search that found nothing", () => {
 
     expect(screen.getByTestId("command-palette-empty")).toBeInTheDocument();
   });
+
+  test("closing during the debounce before a provider has searched does not report the query as found nothing", async () => {
+    const foundNothing: jest.Mock = jest.fn();
+    const provider: PaletteSearchProvider = {
+      id: "incidents",
+      title: "Incidents",
+      search: (): Promise<Array<PaletteSearchResult>> => {
+        return Promise.resolve([
+          { id: "i-1", title: "Database outage", onSelect: (): void => {} },
+        ]);
+      },
+    };
+
+    const view: ReturnType<typeof render> = render(
+      <CommandPalette
+        commands={COMMANDS}
+        searchProviders={[provider]}
+        isOpen={true}
+        onClose={(): void => {}}
+        onSearchFoundNothing={foundNothing}
+      />,
+    );
+
+    typeQuery("database outage");
+    await advance(PROVIDER_SEARCH_DEBOUNCE_MS / 2);
+
+    view.rerender(
+      <CommandPalette
+        commands={COMMANDS}
+        searchProviders={[provider]}
+        isOpen={false}
+        onClose={(): void => {}}
+        onSearchFoundNothing={foundNothing}
+      />,
+    );
+
+    expect(foundNothing).not.toHaveBeenCalled();
+  });
 });

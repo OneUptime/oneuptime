@@ -23,6 +23,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const getItemMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
+const createMock: MockFunction = getJestMockFunction();
+const updateByIdMock: MockFunction = getJestMockFunction();
 const modelFormModalMock: MockFunction = getJestMockFunction();
 
 jest.mock("react-i18next", () => {
@@ -51,6 +53,12 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       getList: (...args: Array<unknown>) => {
         return getListMock(...args);
+      },
+      create: (...args: Array<unknown>) => {
+        return createMock(...args);
+      },
+      updateById: (...args: Array<unknown>) => {
+        return updateByIdMock(...args);
       },
     },
   };
@@ -596,7 +604,11 @@ const lastModalProps: LastModalPropsFunction = (): Record<string, any> => {
 beforeEach((): void => {
   getItemMock.mockReset();
   getListMock.mockReset();
+  createMock.mockReset();
+  updateByIdMock.mockReset();
   modelFormModalMock.mockReset();
+  createMock.mockResolvedValue({ data: {} } as never);
+  updateByIdMock.mockResolvedValue({} as never);
   // These drive the buttons, not who may press them.
   allowStateChanges();
 
@@ -1000,25 +1012,40 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
     expect(view.container).not.toHaveTextContent("Resolved in");
   });
 
-  test("Acknowledge opens the acknowledge modal with the episode wording", async () => {
-    installFakeServer(episodeCase);
+  test("Acknowledge transitions immediately in 1 click without opening a modal", async () => {
+    const server: FakeServer = installFakeServer(episodeCase);
 
-    await renderLoaded(episodeCase);
+    const { onActionComplete } = await renderLoaded(episodeCase);
 
-    fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+    server.setStage("acknowledged");
 
-    const modal: HTMLElement = screen.getByTestId("state-change-modal");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+    });
 
-    expect(within(modal).getByRole("heading")).toHaveTextContent(
-      "Acknowledge Episode",
+    await waitFor((): void => {
+      expect(onActionComplete).toHaveBeenCalledTimes(1);
+    });
+
+    expect(screen.queryByTestId("state-change-modal")).toBeNull();
+    expect(createMock).toHaveBeenCalledTimes(1);
+
+    const createCall: { model: any; modelType: unknown } = createMock.mock
+      .calls[0]![0] as { model: any; modelType: unknown };
+
+    expect(createCall.modelType).toBe(episodeCase.timelineModel);
+    expect(createCall.model.projectId.toString()).toBe(PROJECT_ID);
+    expect(createCall.model[episodeCase.episodeIdField].toString()).toBe(
+      EPISODE_ID,
     );
-    expect(modal).toHaveTextContent(
-      `also updates all ${episodeCase.noun}s in this episode`,
+    expect(createCall.model[episodeCase.stateIdField].toString()).toBe(
+      ACKNOWLEDGED_STATE_ID,
     );
-    expect(
-      within(modal).getByRole("button", { name: "Acknowledge" }),
-    ).toBeInTheDocument();
-    expect(lastModalProps()["modelType"]).toBe(episodeCase.timelineModel);
+
+    await waitFor((): void => {
+      expect(actionButtons()).toHaveLength(1);
+    });
+    expect(actionButtons()[0]).toHaveAttribute("id", "episode-resolve-btn");
   });
 
   test("Resolve opens the resolve modal", async () => {
@@ -1077,7 +1104,7 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
 
     await renderLoaded(episodeCase);
 
-    fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
 
     await waitFor((): void => {
       const fields: Array<Record<string, any>> =
@@ -1106,7 +1133,7 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
 
     const { onActionComplete } = await renderLoaded(episodeCase);
 
-    fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
     fireEvent.click(screen.getByRole("button", { name: "Close modal" }));
 
     expect(screen.queryByTestId("state-change-modal")).toBeNull();
@@ -1118,16 +1145,14 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
 
     const { onActionComplete } = await renderLoaded(episodeCase);
 
-    fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
 
-    server.setStage("acknowledged");
+    server.setStage("resolved");
 
     const modal: HTMLElement = screen.getByTestId("state-change-modal");
 
     await act(async () => {
-      fireEvent.click(
-        within(modal).getByRole("button", { name: "Acknowledge" }),
-      );
+      fireEvent.click(within(modal).getByRole("button", { name: "Resolve" }));
     });
 
     await waitFor((): void => {
@@ -1140,16 +1165,13 @@ describe.each(CASES)("$noun episode header", (episodeCase: EpisodeCase) => {
 
     expect(model.projectId.toString()).toBe(PROJECT_ID);
     expect(model[episodeCase.episodeIdField].toString()).toBe(EPISODE_ID);
-    expect(model[episodeCase.stateIdField].toString()).toBe(
-      ACKNOWLEDGED_STATE_ID,
-    );
+    expect(model[episodeCase.stateIdField].toString()).toBe(RESOLVED_STATE_ID);
 
-    // The header reloaded in place: the next action is Resolve.
+    // The header reloaded in place: resolved episodes have no state action buttons left.
     await waitFor((): void => {
-      expect(actionButtons()).toHaveLength(1);
+      expect(actionButtons()).toHaveLength(0);
     });
 
-    expect(actionButtons()[0]).toHaveAttribute("id", "episode-resolve-btn");
     expect(getItemMock).toHaveBeenCalledTimes(2);
     expect(listCallsFor(episodeCase.timelineModel)).toBe(2);
     expect(screen.queryByTestId("state-change-modal")).toBeNull();

@@ -55,6 +55,9 @@ import useShowcaseCreateForm, {
 } from "../../Components/ResourceShowcase/UseShowcaseCreateForm";
 import DATABASE_SHOWCASE from "../../Components/DatabaseServer/DatabaseShowcase";
 import DatabaseAddedModal from "../../Components/DatabaseServer/DatabaseAddedModal";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { findFirstWithFleetBaselines } from "../../Components/Recommendations/FleetBaselineDetection";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import DatabaseServerSummaryStrip from "../../Components/DatabaseServer/DatabaseServerSummaryStrip";
 import DatabaseRunsOnLink from "../../Components/DatabaseServer/DatabaseRunsOnLink";
 import DatabaseLastSeenCell from "../../Components/DatabaseServer/DatabaseLastSeenCell";
@@ -140,6 +143,10 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
     id: ObjectID;
     name: string;
   } | null>(null);
+  // First supported engine seen in the table, for project-level fleet baseline alerts (#11672).
+  const [detectedEngine, setDetectedEngine] = useState<string | undefined>(
+    undefined,
+  );
   // When the strip last counted; it counts when it mounts with the page.
   const summaryRefreshedAtRef: React.MutableRefObject<number> = useRef<number>(
     Date.now(),
@@ -291,9 +298,23 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * whose engine metrics stopped (DatabaseHealth).
        */}
       {(firstRecordWatch.count ?? 0) > 0 ? (
-        <DatabaseFleetAttentionCard
-          refreshToken={`${firstRecordWatch.refreshToken}-${summaryRefreshToken}`}
-        />
+        <Fragment>
+          <DatabaseFleetAttentionCard
+            refreshToken={`${firstRecordWatch.refreshToken}-${summaryRefreshToken}`}
+          />
+          {detectedEngine ? (
+            <FleetBaselineAlertsBanner
+              resourceType={MonitorRecommendationResourceType.DatabaseServer}
+              resourceContext={{
+                databaseEngine: detectedEngine,
+                databaseEngineMetricsReported: true,
+              }}
+              refreshToken={`${firstRecordWatch.refreshToken}-${summaryRefreshToken}`}
+            />
+          ) : (
+            <></>
+          )}
+        </Fragment>
       ) : (
         <></>
       )}
@@ -326,6 +347,28 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
         }}
         onFetchSuccess={(data: Array<DatabaseServer>) => {
           onResourcesFetched(data);
+          // Which engine's alerts to offer, asked once the rows are in (#12704).
+          void findFirstWithFleetBaselines<DatabaseServer>({
+            resourceType: MonitorRecommendationResourceType.DatabaseServer,
+            rows: data,
+            contextOf: (row: DatabaseServer) => {
+              return row.dbSystem
+                ? {
+                    databaseEngine: row.dbSystem,
+                    databaseEngineMetricsReported: true,
+                  }
+                : null;
+            },
+          })
+            .then((row: DatabaseServer | undefined) => {
+              const supportedEngine: string | undefined = row?.dbSystem;
+              if (supportedEngine && supportedEngine !== detectedEngine) {
+                setDetectedEngine(supportedEngine);
+              }
+            })
+            .catch(() => {
+              // No banner: the list works without it.
+            });
           if (
             isDatabaseFleetSummaryStale({
               lastRefreshedAt: summaryRefreshedAtRef.current,

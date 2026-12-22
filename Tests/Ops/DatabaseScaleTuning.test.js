@@ -21,11 +21,11 @@ describe("PostgreSQL, Valkey, and ClickHouse compose scale tuning", () => {
 
     const joined = pg.command.join(" ");
     for (const flag of [
-      "max_connections=250",
-      "shared_buffers=256MB",
-      "effective_cache_size=1GB",
-      "work_mem=8MB",
-      "maintenance_work_mem=128MB",
+      "max_connections=${POSTGRES_MAX_CONNECTIONS:-500}",
+      "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}",
+      "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-3GB}",
+      "work_mem=${POSTGRES_WORK_MEM:-4MB}",
+      "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}",
       "random_page_cost=1.1",
       "effective_io_concurrency=200",
       "wal_compression=on",
@@ -33,9 +33,11 @@ describe("PostgreSQL, Valkey, and ClickHouse compose scale tuning", () => {
       "jit=off",
       "lock_timeout=3s",
       "idle_in_transaction_session_timeout=60s",
+      "autovacuum_max_workers=${POSTGRES_AUTOVACUUM_MAX_WORKERS:-4}",
       "autovacuum_vacuum_scale_factor=0.05",
       "autovacuum_analyze_scale_factor=0.02",
       "autovacuum_vacuum_cost_limit=1000",
+      "autovacuum_work_mem=${POSTGRES_AUTOVACUUM_WORK_MEM:-128MB}",
       "log_min_duration_statement=1000",
     ]) {
       expect(joined).toContain(flag);
@@ -72,6 +74,8 @@ describe("PostgreSQL, Valkey, and ClickHouse compose scale tuning", () => {
     expect(root.name).toBe("clickhouse");
     expect(childText(root, "max_concurrent_queries")).toBe("10000");
     expect(childText(root, "max_server_memory_usage_to_ram_ratio")).toBe("0.8");
+    // No absolute cap unless config.env sets one (#12131).
+    expect(childText(root, "max_server_memory_usage")).toBe("0");
     expect(childText(root, "uncompressed_cache_size")).toBe("0");
     expect(childText(root, "mark_cache_size")).toBe("536870912");
     expect(childText(root, "index_mark_cache_size")).toBe("268435456");
@@ -79,11 +83,11 @@ describe("PostgreSQL, Valkey, and ClickHouse compose scale tuning", () => {
     expect(compose.services.clickhouse.volumes).toContain(
       "./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml",
     );
-    expect(readFile("Scripts/Perf/stack.sh")).toContain(
-      "Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml:ro",
-    );
     expect(readFile("Clickhouse/config.xml")).toContain(
       "<uncompressed_cache_size>0</uncompressed_cache_size>",
+    );
+    expect(readFile("Clickhouse/config.xml")).toContain(
+      "<total_memory_profiler_step>0</total_memory_profiler_step>",
     );
   });
 

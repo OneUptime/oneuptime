@@ -161,10 +161,15 @@ import {
   expectRefreshSettled,
   expectRefreshSpinning,
   refreshButton,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
 } from "./SlowLoadHarness";
 import {
   chartWindows,
   customRangeLabel,
+  Deferred,
+  deferred,
   doubleClick,
   dragAcross,
   flush,
@@ -287,6 +292,7 @@ async function mountPainted(): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  tickOnTheInterval();
   window.localStorage.clear();
   getItemMock.mockReset();
   getListMock.mockReset();
@@ -348,6 +354,97 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.useRealTimers();
+  resetTabVisibility();
+});
+
+// Every read the overview has made: the cluster, its inventory, the analytics.
+function readsSoFar(): number {
+  return (
+    getItemMock.mock.calls.length +
+    getListMock.mock.calls.length +
+    aggregateMock.mock.calls.length
+  );
+}
+
+function otherQueriesSoFar(): number {
+  return aggregateMock.mock.calls.length - aggregateCallsNamed(GOLDEN_METRICS);
+}
+
+/*
+ * The overview shares useAutoRefresh (#12426): a tab left hidden asks for
+ * nothing, and catches up with one round the moment it is shown again. The
+ * inventory and the replication health are a tick's promise: a tick that
+ * comes while they still run waits for them rather than reading again.
+ */
+describe("Proxmox cluster overview in a hidden tab, and a slow inventory", () => {
+  test("hidden for ten minutes it reads nothing; shown again, one round at once: the golden metrics, the inventory and the replication health", async () => {
+    await mountPainted();
+    const reads: number = readsSoFar();
+
+    await advance(10_000);
+    await setTabVisibility("hidden");
+    await advance(10 * 60_000);
+    expect(readsSoFar()).toBe(reads);
+    expect(backlog.calls()).toHaveLength(0);
+
+    const inventoryLoads: number = getListMock.mock.calls.length;
+    const otherQueries: number = otherQueriesSoFar();
+    await setTabVisibility("visible");
+
+    expect(backlog.calls()).toHaveLength(GOLDEN_METRICS.length);
+    expect(backlog.calls().every(endsAt(at("12:10:10")))).toBe(true);
+    expect(getListMock.mock.calls.length).toBeGreaterThan(inventoryLoads);
+    expect(otherQueriesSoFar()).toBeGreaterThan(otherQueries);
+
+    await backlog.release(endsAt(at("12:10:10")));
+    expect(chartWindows()).toEqual(
+      same(windowOf(at("11:40:10"), at("12:10:10")), CHARTS),
+    );
+    expectRefreshSettled();
+  });
+
+  test("an inventory read that outlasts the interval is left to land: the tick that comes while it runs reads nothing, the one after it has landed reads again", async () => {
+    await mountPainted();
+    // From here the golden metrics answer at once; only the inventory is slow.
+    slow = false;
+    const answerAtOnce: (request: unknown) => Promise<unknown> =
+      getListMock.getMockImplementation() as (
+        request: unknown,
+      ) => Promise<unknown>;
+    const heldInventory: Array<() => Promise<void>> = [];
+    getListMock.mockImplementation((request: unknown): Promise<unknown> => {
+      if ((request as { modelType: unknown }).modelType !== ProxmoxResource) {
+        return answerAtOnce(request);
+      }
+      const read: Deferred<unknown> = deferred<unknown>();
+      heldInventory.push(async (): Promise<void> => {
+        read.resolve(await answerAtOnce(request));
+        await flush();
+      });
+      return read.promise;
+    });
+
+    // 12:00:30: the tick reads the whole round; the inventory is slow.
+    await advance(AUTO_REFRESH_MS);
+    expect(heldInventory).toHaveLength(1);
+    const golden: number = aggregateCallsNamed(GOLDEN_METRICS);
+    const otherQueries: number = otherQueriesSoFar();
+
+    // 12:01:00: that read is still running, so this tick reads nothing.
+    await advance(AUTO_REFRESH_MS);
+    expect(heldInventory).toHaveLength(1);
+    expect(aggregateCallsNamed(GOLDEN_METRICS)).toBe(golden);
+    expect(otherQueriesSoFar()).toBe(otherQueries);
+
+    // It lands, and 12:01:30's tick reads the whole round again.
+    await heldInventory[0]!();
+    await advance(AUTO_REFRESH_MS);
+    expect(heldInventory).toHaveLength(2);
+    expect(aggregateCallsNamed(GOLDEN_METRICS)).toBe(
+      golden + GOLDEN_METRICS.length,
+    );
+    expect(otherQueriesSoFar()).toBeGreaterThan(otherQueries);
+  });
 });
 
 describe("Proxmox cluster overview: golden loads that outlast the auto-refresh", () => {

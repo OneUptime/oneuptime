@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपका OneUptime URL, जैसे `https://oneuptime.com` या आपका सेल्फ़-होस्टेड इंस्टेंस। अगर इंस्टेंस सिर्फ़ HTTP पर है तो `http://` और उसका पोर्ट उपयोग करें। |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी। |
 | `PROXMOX_CLUSTER_NAME` | हाँ | OneUptime में क्लस्टर का नाम, हर मेट्रिक पर `proxmox.cluster.name` रिसोर्स एट्रिब्यूट के रूप में लगाया गया। इसे स्थिर रखें: बाद में बदलने से एक दूसरा क्लस्टर रजिस्टर होता है। डिफ़ॉल्ट `proxmox-cluster` है। |
 | `PVE_HOST` | हाँ | वह नोड जिसके Proxmox VE API से एक्सपोर्टर क्लस्टर पढ़ता है और जिससे AI एजेंट क्वेरी करता है, जैसे `192.168.1.10`। जब तक उसका API जवाब नहीं देता, दोनों `PVE_NODES` के अगले ऐसे नोड का उपयोग करते हैं जो जवाब देता है। |
 | `PVE_NODES` | क्लस्टर पर | हर नोड का अपना API पता, अल्पविराम से अलग और वर्गाकार कोष्ठकों में, जैसे `[192.168.1.10,192.168.1.11,192.168.1.12]`। एक्सपोर्टर बूट पर शुरू होना, रेप्लिकेशन और सब्सक्रिप्शन सिर्फ़ उसी नोड के लिए पढ़ता है जिससे वह पूछता है, इसलिए हर नोड से बारी-बारी से पूछा जाता है, और जब `PVE_HOST` बंद हो जाए, तो एजेंट क्लस्टर को इनमें से अगले नोड से पढ़ता है। डिफ़ॉल्ट रूप से सिर्फ़ `PVE_HOST`, जो एक अकेले नोड के लिए काफ़ी है। |
@@ -262,7 +262,7 @@ pvesh delete /cluster/notifications/endpoints/webhook/oneuptime
 मानक `otel/opentelemetry-collector-contrib` इमेज `FROM scratch` बनाई गई है: इसमें `journalctl` नहीं है, जिसे journald रिसीवर चलाता है, और यह ऐसे उपयोगकर्ता के रूप में चलती है जो जर्नल नहीं पढ़ सकता। यह रैपर बनाएँ और `docker-compose.yml` में `image:` को उसकी ओर इंगित करें:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.166.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -397,7 +397,7 @@ docker compose down
 
 ## AI एजेंट
 
-एजेंट की `docker-compose.yml` **Proxmox AI एजेंट** भी चलाती है, `oneuptime-proxmox-ai-agent` (इमेज `oneuptime/resource-ai-agent:release`)। जब OneUptime AI इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करता है, तो वह इसके ज़रिए केवल-पढ़ने वाले `pvesh` कमांड चलाता है — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — और सिर्फ़ आपकी अनुमति होने पर किसी गेस्ट को शुरू करने या रीबूट करने जैसे सुधार लागू करता है। इसमें कोई `pvesh` बाइनरी नहीं है: हर कमांड `PVE_HOST` पर Proxmox VE API की ठीक एक कॉल बनता है, उसी `.env` के एक टोकन के साथ। यह कलेक्टर की तरह `PROXMOX_CLUSTER_NAME` नाम वाले क्लस्टर के रूप में रजिस्टर होता है, और OneUptime में क्लस्टर के **AI एजेंट** पेज पर दिखता है।
+एजेंट की `docker-compose.yml` **Proxmox AI एजेंट** भी चलाती है, `oneuptime-proxmox-ai-agent` (इमेज `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)। जब OneUptime AI इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करता है, तो वह इसके ज़रिए केवल-पढ़ने वाले `pvesh` कमांड चलाता है — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — और सिर्फ़ आपकी अनुमति होने पर किसी गेस्ट को शुरू करने या रीबूट करने जैसे सुधार लागू करता है। इसमें कोई `pvesh` बाइनरी नहीं है: हर कमांड `PVE_HOST` पर Proxmox VE API की ठीक एक कॉल बनता है, उसी `.env` के एक टोकन के साथ। यह कलेक्टर की तरह `PROXMOX_CLUSTER_NAME` नाम वाले क्लस्टर के रूप में रजिस्टर होता है, और OneUptime में क्लस्टर के **AI एजेंट** पेज पर दिखता है।
 
 - **AI जाँच डिफ़ॉल्ट रूप से चालू है।** एजेंट के कनेक्ट होते ही OneUptime AI इस क्लस्टर की घटनाओं और अलर्ट की जाँच इसके साथ करता है, और क्लस्टर का **अवलोकन** एजेंट की स्थिति दिखाता है। रोकने के लिए, जहाँ एजेंट चलता है वहाँ `ONEUPTIME_AI_INVESTIGATION=false` सेट करें (AI एजेंट पेज पर **AI क्या कर सकता है** के अंतर्गत **बदलें** तरीका दिखाता है), या एजेंट को छोड़ दें।
 - API टोकन ही कठोर सीमा है। जाँच कलेक्टर के PVEAuditor टोकन (`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`) का उपयोग करती है, जो पढ़ सकता है और कुछ नहीं; अगर आप अपना एक्सपोर्टर चलाते हैं और `.env` में कोई टोकन नहीं है, तो एक जोड़ें। सुधारों को AI एजेंट का अपना ऐसा टोकन चाहिए जो गेस्ट को चालू और बंद कर सके (`VM.PowerMgmt`, उदाहरण के लिए `/vms` या किसी एक पूल पर `PVEVMUser` भूमिका), जो `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET` के रूप में सेट हो।

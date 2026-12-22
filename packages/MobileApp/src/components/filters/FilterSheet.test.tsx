@@ -279,6 +279,110 @@ describe("FilterSheet", () => {
     expect(chip.props.accessibilityLabel).toBe("Severity: Critical");
     expect(chip.props.accessibilityRole).toBe("button");
   });
+
+  test("pluralizes 'matches' when search hits multiple hidden options and clears search on close", async () => {
+    const many: Array<FilterOption> = Array.from(
+      { length: 24 },
+      (_: unknown, index: number) => {
+        return { id: `l-${index}`, label: `svc-${index}` };
+      },
+    );
+    const { rerender } = await render(
+      <ThemeProvider>
+        <FilterSheet
+          visible
+          list="incidents"
+          noun="incidents"
+          canFilterByMe
+          value={emptyFilters()}
+          options={{ ...OPTIONS, labels: list(many) }}
+          onApply={jest.fn()}
+          onClose={jest.fn()}
+        />
+      </ThemeProvider>,
+    );
+
+    await fireEvent.changeText(
+      screen.getByTestId("filter-search-label"),
+      "svc",
+    );
+    expect(
+      screen.getByText("8 more matches. Keep typing to narrow it down."),
+    ).toBeTruthy();
+
+    await rerender(
+      <ThemeProvider>
+        <FilterSheet
+          visible={false}
+          list="incidents"
+          noun="incidents"
+          canFilterByMe
+          value={emptyFilters()}
+          options={{ ...OPTIONS, labels: list(many) }}
+          onApply={jest.fn()}
+          onClose={jest.fn()}
+        />
+      </ThemeProvider>,
+    );
+    await rerender(
+      <ThemeProvider>
+        <FilterSheet
+          visible
+          list="incidents"
+          noun="incidents"
+          canFilterByMe
+          value={emptyFilters()}
+          options={{ ...OPTIONS, labels: list(many) }}
+          onApply={jest.fn()}
+          onClose={jest.fn()}
+        />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByTestId("filter-search-label").props.value).toBe("");
+  });
+
+  test("makes teams 9-12 reachable via owner search and filters small team groups when searching people", async () => {
+    const teams: Array<FilterOption> = Array.from(
+      { length: 10 },
+      (_: unknown, index: number) => {
+        return { id: `t-${index}`, label: `Team ${index}` };
+      },
+    );
+    await renderSheet({
+      options: {
+        ...OPTIONS,
+        teams: list(teams),
+        people: list([{ id: "u-1", label: "Alex Morgan" }]),
+      },
+    });
+
+    // Teams > 8 exposes the owner search input so teams 9 & 10 are reachable.
+    await fireEvent.changeText(
+      screen.getByTestId("filter-search-owner"),
+      "Team 9",
+    );
+    expect(screen.getByTestId("filter-option-owner-team-t-9")).toBeTruthy();
+    expect(screen.queryByTestId("filter-option-owner-team-t-0")).toBeNull();
+  });
+
+  test("retries both teams and people when both owner option queries fail", async () => {
+    const retryTeams: jest.Mock = jest.fn();
+    const retryPeople: jest.Mock = jest.fn();
+    await renderSheet({
+      options: {
+        ...OPTIONS,
+        teams: { ...NO_OPTIONS, isError: true, onRetry: retryTeams },
+        people: { ...NO_OPTIONS, isError: true, onRetry: retryPeople },
+      },
+    });
+
+    await fireEvent.press(
+      screen.getByLabelText("Retry loading people and teams"),
+    );
+    expect(retryTeams).toHaveBeenCalledTimes(1);
+    expect(retryPeople).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("FilterButton", () => {

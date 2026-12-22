@@ -3,9 +3,11 @@ import ProviderLogo from "../ProviderLogo/ProviderLogo";
 import ComponentMetadata, { ComponentCategory } from "./Component";
 import APIComponents from "./Components/API";
 import AIComponents from "./Components/AI";
+import ApprovalComponents from "./Components/Approval";
 import ConditionComponents from "./Components/Condition";
 import DiscordComponents from "./Components/Discord";
 import EmailComponents from "./Components/Email";
+import ForEachComponents from "./Components/ForEach";
 import FromAnotherToolComponents, {
   FROM_OTHER_TOOLS_COMPONENT_CATEGORY,
 } from "./Components/FromAnotherTool";
@@ -21,6 +23,7 @@ import LogComponents from "./Components/Log";
 import ManualComponents from "./Components/Manual";
 import MarkdownFilesComponents from "./Components/MarkdownFiles";
 import RecordAttachmentsComponents from "./Components/RecordAttachments";
+import RunbookComponents from "./Components/Runbook";
 import MattermostComponents from "./Components/Mattermost";
 import MicrosoftTeamsComponents from "./Components/MicrosoftTeams";
 import OpenStackComponents, {
@@ -29,11 +32,13 @@ import OpenStackComponents, {
 import OnCallComponents, {
   ON_CALL_COMPONENT_CATEGORY,
 } from "./Components/OnCall";
+import ProductionVerifyComponents from "./Components/ProductionVerify";
 import ScheduleComponents from "./Components/Schedule";
 import SlackComponents from "./Components/Slack";
 import SleepComponents from "./Components/Sleep";
 import SwitchComponents from "./Components/Switch";
 import TelegramComponents from "./Components/Telegram";
+import TransformComponents from "./Components/Transform";
 import WebhookComponents from "./Components/Webhook";
 import WorkflowComponents from "./Components/Workflow";
 import ZabbixComponents, {
@@ -65,9 +70,14 @@ const components: Array<ComponentMetadata> = [
   ...HuntressComponents,
   ...ZabbixComponents,
   ...WorkflowComponents,
+  ...RunbookComponents,
+  ...TransformComponents,
+  ...ForEachComponents,
   ...ManualComponents,
   ...MicrosoftTeamsComponents,
   ...SleepComponents,
+  ...ApprovalComponents,
+  ...ProductionVerifyComponents,
   ...MarkdownFilesComponents,
   ...RecordAttachmentsComponents,
 ];

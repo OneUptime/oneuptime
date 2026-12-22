@@ -52,10 +52,14 @@ jest.mock(
   },
 );
 
+// The tiles stubbed; the totals the breakdown hands them are its own read's.
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmUsageTotals",
   () => {
     return {
+      ...(jest.requireActual(
+        "../../../../App/FeatureSet/Dashboard/src/Components/AI/LlmUsageTotals",
+      ) as Record<string, unknown>),
       __esModule: true,
       default: () => {
         return null;

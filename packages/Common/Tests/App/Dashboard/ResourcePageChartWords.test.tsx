@@ -155,6 +155,9 @@ jest.mock("../../../UI/Utils/Navigation", () => {
       getQueryStringByName: () => {
         return null;
       },
+      setQueryString: () => {
+        return undefined;
+      },
       navigate: () => {
         return undefined;
       },
@@ -177,6 +180,12 @@ jest.mock("../../../UI/Utils/Project", () => {
           "../../../Types/ObjectID",
         ) as { default: new (id: string) => unknown };
         return new ObjectIDType("10000000-0000-4000-8000-000000000001");
+      },
+      getCurrentPlan: () => {
+        return null;
+      },
+      getCurrentProject: () => {
+        return null;
       },
     },
   };
@@ -371,6 +380,9 @@ async function everyChart(
   Page: React.FunctionComponent<PageComponentProps>,
   instance: i18n,
 ): Promise<Array<ChartWords>> {
+  // Reset any ?tab= query param written by clicking tabs in a prior render.
+  window.history.replaceState({}, "", window.location.pathname || "/");
+
   await act(async () => {
     render(
       <I18nextProvider i18n={instance}>

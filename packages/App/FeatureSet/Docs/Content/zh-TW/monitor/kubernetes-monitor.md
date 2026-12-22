@@ -24,7 +24,7 @@ flowchart TB
 
 - 叢集中正在執行 OneUptime Kubernetes 代理程式。請參閱 [Kubernetes 代理程式(Helm 安裝)](/docs/monitor/kubernetes-agent)；安裝後幾分鐘，叢集就會出現在 **Kubernetes** 下。
 - 控制平面範本（**etcd No Leader**、**API Server Request Saturation**、**Scheduler Backlog**）需要代理程式的控制平面擷取，也就是 `controlPlane.enabled`，它開箱即可讀取 API 伺服器；etcd 和排程器還需要列出它們的端點（請參閱 [啟用控制平面監控](/docs/telemetry/kubernetes-agent#啟用控制平面監控)）。代管叢集（EKS、GKE、AKS）不公開這些端點，因此在那裡這些監測器永遠收不到資料。
-- 成本範本（**Cluster Daily Cost Over Budget**、**Namespace Daily Cost Over Budget**、**High Idle Spend**）需要代理程式的成本監控，它預設為開啟，但 `gke-autopilot` 和 `eks-fargate` 預設組合除外（請參閱 [Kubernetes 成本可觀測性](/docs/telemetry/kubernetes-cost)）。
+- 成本範本（**Cluster Daily Cost Over Budget**、**Namespace Daily Cost Over Budget**、**High Idle Spend**）需要代理程式的成本監控，它在你用 `--set cost.enabled=true` 開啟之前一直是關閉的（請參閱 [Kubernetes 成本可觀測性](/docs/telemetry/kubernetes-cost)）。
 
 ## 建立 Kubernetes 監測器
 

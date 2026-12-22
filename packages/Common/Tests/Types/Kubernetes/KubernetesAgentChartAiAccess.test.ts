@@ -91,15 +91,13 @@ const TELEMETRY_DOC_PATH: string = path.join(
 );
 const RUNNER_DOCKERFILE_PATH: string = path.join(
   REPO_ROOT,
-  "packages",
-  "Runner",
-  "Dockerfile.tpl",
+  "rust",
+  "Dockerfile.runner",
 );
 const AGENT_DOCKERFILE_PATH: string = path.join(
   REPO_ROOT,
-  "agents",
-  "KubernetesAIAgent",
-  "Dockerfile.tpl",
+  "rust",
+  "Dockerfile.oneuptime-agent",
 );
 
 // Where the values.yaml block for the agent starts, and where it ends.
@@ -574,8 +572,8 @@ describe("the kubernetes-agent chart's aiAgent values and schema", () => {
       },
       imagePullSecrets: [],
       resources: {
-        requests: { cpu: "50m", memory: "64Mi" },
-        limits: { cpu: "500m", memory: "256Mi" },
+        requests: { cpu: "25m", memory: "32Mi" },
+        limits: { cpu: "250m", memory: "128Mi" },
       },
     });
   });

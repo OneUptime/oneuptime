@@ -19,7 +19,7 @@ import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
- * HOME FOLLOWS WHAT IT COUNTS AS IT CHANGES (#8963).
+ * HOME FOLLOWS WHAT IT COUNTS AS IT CHANGES (#8963), ONE PART AT A TIME (#12439).
  *
  * Home's headline, its five numbers and Needs attention are read in one
  * batch (UseHomeOverview), and used to be read again only on Refresh, or
@@ -27,24 +27,25 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * offline, an incident a probe opened, an alert a teammate resolved left
  * Home where it was. Every kind the batch counts is announced by the server
  * as it changes (enableRealtimeEventsOn), and Home now hears those
- * announcements for the open project and reads the batch again:
+ * announcements for the open project and reads again the part each moves:
  *
  *   - for every kind it counts: incidents, alerts, monitors, maintenance
- *     events and SLOs, each kind of change;
- *   - at once, then at most once every five seconds however many changes
- *     arrive (one coalesced read);
+ *     events and SLOs, each kind of change, each its own part;
+ *   - at once, then at most once every 30 seconds however many changes of
+ *     that kind arrive (one coalesced read a part);
  *   - quietly: what is on screen stays, the refresh button stays still, and
  *     a read that fails keeps it;
  *   - never while the tab is hidden: once when it is looked at again;
- *   - a change heard while a read is out waits for it, and is read after;
+ *   - a change heard while the batch is out waits for it, and is read after;
  *   - for the project on show, and never again once Home has gone.
  *
  * Upcoming maintenance follows its events the same way, so an event that
  * starts leaves it as it appears under maintenance in progress.
  *
  * The app's live connection is faked where Home asks for it
- * (LiveConnection); the batch and the card's reads are stubbed at their
- * edges.
+ * (LiveConnection); the batch, each part's read and the card's reads are
+ * stubbed at their edges. HomeRefreshesOnlyWhatChanged reads the parts
+ * through to the server, and counts the requests.
  */
 
 interface Subscription {
@@ -102,6 +103,32 @@ jest.mock("../../../UI/Utils/LiveConnection", () => {
 });
 
 const fetchOverviewMock: MockFunction = getJestMockFunction();
+/*
+ * Each part's read, and each total's, by the name its read had in
+ * HomeOverviewData before the server read them in one request (#12710): a
+ * request for some parts and totals (fetchHomeOverviewParts) reads each of
+ * them here, so a test counts the reads of a part as it did. The requests
+ * themselves are counted too (partsRequestMock).
+ */
+const partMocks: Record<string, MockFunction> = {
+  fetchActiveIncidents: getJestMockFunction(),
+  fetchActiveAlerts: getJestMockFunction(),
+  fetchNotOperationalMonitors: getJestMockFunction(),
+  fetchOngoingMaintenance: getJestMockFunction(),
+  fetchSlosNeedingAttention: getJestMockFunction(),
+  fetchTotalMonitors: getJestMockFunction(),
+  fetchTotalSlos: getJestMockFunction(),
+};
+const PART_READ_NAMES: Record<string, string> = {
+  activeIncidents: "fetchActiveIncidents",
+  activeAlerts: "fetchActiveAlerts",
+  notOperationalMonitors: "fetchNotOperationalMonitors",
+  ongoingMaintenance: "fetchOngoingMaintenance",
+  slosNeedingAttention: "fetchSlosNeedingAttention",
+  totalMonitors: "fetchTotalMonitors",
+  totalSlos: "fetchTotalSlos",
+};
+const partsRequestMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
 const cacheListMock: MockFunction = getJestMockFunction();
 
@@ -115,6 +142,9 @@ jest.mock(
     return {
       __esModule: true,
       ...actual,
+      fetchHomeOverviewParts: (...args: Array<unknown>) => {
+        return partsRequestMock(...args);
+      },
       fetchHomeOverview: (...args: Array<unknown>) => {
         return fetchOverviewMock(...args);
       },
@@ -171,8 +201,13 @@ jest.mock("react-i18next", () => {
   };
 });
 
-import { HomeOverviewData } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
+import {
+  HomeList,
+  HomeOverviewData,
+  HomeOverviewLoad,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import useHomeOverview, {
+  HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS,
   HOME_OVERVIEW_LIVE_MODEL_TYPES,
   HOME_OVERVIEW_STALE_AFTER_MS,
   UseHomeOverviewResult,
@@ -180,7 +215,6 @@ import useHomeOverview, {
 import UpcomingMaintenance, {
   UPCOMING_MAINTENANCE_LIVE_MODEL_TYPES,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/UpcomingMaintenance";
-import { LIVE_ROWS_MIN_INTERVAL_IN_MS } from "../../../UI/Components/ModelTable/LiveRows";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -193,18 +227,27 @@ const PROJECT_ID: string = "65f00000000000000000cccc";
 const OTHER_PROJECT_ID: string = "65f00000000000000000dddd";
 const currentProjectId: ObjectID | null = new ObjectID(PROJECT_ID);
 
-const INTERVAL: number = LIVE_ROWS_MIN_INTERVAL_IN_MS;
+// How close together two reads of one part may come.
+const INTERVAL: number = HOME_OVERVIEW_LIVE_MIN_INTERVAL_IN_MS;
 
-// The batch's answer, with this many monitors not operational.
+function listOf<T>(count: number): HomeList<T> {
+  return { items: [], count: count };
+}
+
+/*
+ * The batch's answer, with this many monitors not operational. Some monitors
+ * and SLOs are set up: a change of theirs reads its part alone (with none,
+ * it reads the total too - HomeRefreshesOnlyWhatChanged).
+ */
 function overviewWith(notOperational: number): HomeOverviewData {
   return {
-    activeIncidents: { items: [], count: 0 },
-    activeAlerts: { items: [], count: 0 },
-    notOperationalMonitors: { items: [], count: notOperational },
-    ongoingMaintenance: { items: [], count: 0 },
-    slosNeedingAttention: { items: [], count: 0 },
+    activeIncidents: listOf(0),
+    activeAlerts: listOf(0),
+    notOperationalMonitors: listOf(notOperational),
+    ongoingMaintenance: listOf(0),
+    slosNeedingAttention: listOf(0),
     totalMonitors: 4,
-    totalSlos: 0,
+    totalSlos: 2,
   };
 }
 
@@ -214,6 +257,9 @@ let answers: Array<HomeOverviewData> = [];
 function answerWith(...next: Array<HomeOverviewData>): void {
   answers = next;
 }
+
+// The monitors part answers these in turn, the last one again.
+let monitorAnswers: Array<number> = [];
 
 const active: () => Array<Subscription> = (): Array<Subscription> => {
   return subscriptions.filter((subscription: Subscription): boolean => {
@@ -237,12 +283,13 @@ async function announce(
     }
     await Promise.resolve();
   });
+  await settle();
 }
 
 // Lets every read started settle, and React draw what it read.
 async function settle(): Promise<void> {
   await act(async (): Promise<void> => {
-    for (let index: number = 0; index < 5; index++) {
+    for (let index: number = 0; index < 8; index++) {
       await Promise.resolve();
     }
   });
@@ -304,12 +351,44 @@ async function mountOverview(
   return mounted as unknown as Mounted;
 }
 
+// The batch's reads.
 function reads(): number {
   return fetchOverviewMock.mock.calls.length;
 }
 
+// A part's reads, by the name of its read.
+function partReads(name: string): number {
+  return partMocks[name]!.mock.calls.length;
+}
+
+// Every part's reads, of every kind.
+function allPartReads(): number {
+  return Object.keys(partMocks).reduce((sum: number, name: string): number => {
+    return sum + partReads(name);
+  }, 0);
+}
+
 function notOperationalShown(mounted: Mounted): number | undefined {
   return mounted.result.current.data?.notOperationalMonitors.count;
+}
+
+// What a part's read, or a total's, answers unless a test says otherwise.
+function answerPart(name: string): Promise<unknown> {
+  if (name === "fetchTotalMonitors") {
+    return Promise.resolve(4);
+  }
+
+  if (name === "fetchTotalSlos") {
+    return Promise.resolve(2);
+  }
+
+  if (name === "fetchNotOperationalMonitors") {
+    const count: number =
+      monitorAnswers.length > 1 ? monitorAnswers.shift()! : monitorAnswers[0]!;
+    return Promise.resolve(listOf(count));
+  }
+
+  return Promise.resolve(listOf(0));
 }
 
 beforeEach(() => {
@@ -326,16 +405,50 @@ beforeEach(() => {
   });
 
   answerWith(overviewWith(0));
-  fetchOverviewMock.mockImplementation((): Promise<HomeOverviewData> => {
+  fetchOverviewMock.mockImplementation((): Promise<HomeOverviewLoad> => {
     const answer: HomeOverviewData =
       answers.length > 1 ? answers.shift()! : answers[0]!;
-    return Promise.resolve(answer);
+    // What Home shows at once; nothing lands after it here (#12726).
+    return Promise.resolve({ data: answer, later: [] });
   });
+
+  monitorAnswers = [0];
+  for (const name of Object.keys(partMocks)) {
+    partMocks[name]!.mockImplementation((): Promise<unknown> => {
+      return answerPart(name);
+    });
+  }
+
+  // One request for the parts and totals it names: each read as before.
+  partsRequestMock.mockImplementation((async (
+    projectId: ObjectID,
+    read: { parts: Array<string>; totals: Array<string> },
+  ): Promise<Record<string, unknown>> => {
+    const names: Array<string> = [...read.parts, ...read.totals];
+    const values: Array<unknown> = await Promise.all(
+      names.map((name: string): Promise<unknown> => {
+        return partMocks[PART_READ_NAMES[name]!]!(
+          projectId,
+        ) as Promise<unknown>;
+      }),
+    );
+    const answer: Record<string, unknown> = {};
+
+    names.forEach((name: string, index: number): void => {
+      answer[name] = values[index];
+    });
+
+    return answer;
+  }) as never);
 });
 
 afterEach(() => {
   cleanup();
   fetchOverviewMock.mockReset();
+  partsRequestMock.mockReset();
+  for (const name of Object.keys(partMocks)) {
+    partMocks[name]!.mockReset();
+  }
   getListMock.mockReset();
   cacheListMock.mockReset();
   jest.useRealTimers();
@@ -396,9 +509,9 @@ describe("what Home listens for", () => {
   });
 });
 
-describe("Home reads again as what it counts changes", () => {
+describe("Home reads again the part a change moves", () => {
   test("a monitor going offline moves its number at once, without a reload", async () => {
-    answerWith(overviewWith(0), overviewWith(1));
+    monitorAnswers = [1];
     const mounted: Mounted = await mountOverview();
 
     expect(reads()).toBe(1);
@@ -406,23 +519,43 @@ describe("Home reads again as what it counts changes", () => {
 
     await announce("Monitor", "Update");
 
-    expect(reads()).toBe(2);
+    // The monitors part alone: not the batch, nor any other part.
+    expect(reads()).toBe(1);
+    expect(partReads("fetchNotOperationalMonitors")).toBe(1);
+    expect(allPartReads()).toBe(1);
     expect(notOperationalShown(mounted)).toBe(1);
   });
 
   test.each([
-    ["an incident opened", "Incident", "Create"],
-    ["an alert resolved", "Alert", "Update"],
-    ["a maintenance event deleted", "ScheduledMaintenance", "Delete"],
-    ["an SLO at risk", "ServiceLevelObjective", "Update"],
+    ["an incident opened", "Incident", "Create", "fetchActiveIncidents"],
+    ["an alert resolved", "Alert", "Update", "fetchActiveAlerts"],
+    [
+      "a maintenance event deleted",
+      "ScheduledMaintenance",
+      "Delete",
+      "fetchOngoingMaintenance",
+    ],
+    [
+      "an SLO at risk",
+      "ServiceLevelObjective",
+      "Update",
+      "fetchSlosNeedingAttention",
+    ],
   ])(
-    "%s reads the batch again",
-    async (_what: string, modelName: string, eventType: string) => {
+    "%s reads its own part again, and nothing else",
+    async (
+      _what: string,
+      modelName: string,
+      eventType: string,
+      part: string,
+    ) => {
       await mountOverview();
 
       await announce(modelName, eventType);
 
-      expect(reads()).toBe(2);
+      expect(reads()).toBe(1);
+      expect(partReads(part)).toBe(1);
+      expect(allPartReads()).toBe(1);
     },
   );
 
@@ -431,34 +564,38 @@ describe("Home reads again as what it counts changes", () => {
 
     await announce("Monitor");
 
-    expect((fetchOverviewMock.mock.calls[1]![0] as ObjectID).toString()).toBe(
-      PROJECT_ID,
-    );
+    expect(
+      (
+        partMocks["fetchNotOperationalMonitors"]!.mock.calls[0]![0] as ObjectID
+      ).toString(),
+    ).toBe(PROJECT_ID);
   });
 
   test("quietly: what is on screen stays, and the refresh button stays still", async () => {
     answerWith(overviewWith(2));
     const mounted: Mounted = await mountOverview();
 
-    let finish: (data: HomeOverviewData) => void = (): void => {};
-    fetchOverviewMock.mockImplementationOnce((): Promise<HomeOverviewData> => {
-      return new Promise<HomeOverviewData>(
-        (resolve: (data: HomeOverviewData) => void): void => {
-          finish = resolve;
-        },
-      );
-    });
+    let finish: (list: HomeList<Monitor>) => void = (): void => {};
+    partMocks["fetchNotOperationalMonitors"]!.mockImplementationOnce(
+      (): Promise<HomeList<Monitor>> => {
+        return new Promise<HomeList<Monitor>>(
+          (resolve: (list: HomeList<Monitor>) => void): void => {
+            finish = resolve;
+          },
+        );
+      },
+    );
 
     await announce("Monitor");
 
     // Mid-read: the numbers stay, nothing spins, nothing loads.
-    expect(reads()).toBe(2);
+    expect(partReads("fetchNotOperationalMonitors")).toBe(1);
     expect(notOperationalShown(mounted)).toBe(2);
     expect(mounted.result.current.isRefreshing).toBe(false);
     expect(mounted.result.current.isLoading).toBe(false);
 
     await act(async (): Promise<void> => {
-      finish(overviewWith(3));
+      finish(listOf<Monitor>(3));
       await Promise.resolve();
     });
     await settle();
@@ -467,7 +604,7 @@ describe("Home reads again as what it counts changes", () => {
     expect(mounted.result.current.loadedAt).not.toBeNull();
   });
 
-  test("a burst of changes, of every kind, is two reads", async () => {
+  test("a burst of changes, of every kind, is two reads of each part it moves", async () => {
     await mountOverview();
 
     for (let index: number = 0; index < 300; index++) {
@@ -476,24 +613,35 @@ describe("Home reads again as what it counts changes", () => {
       await announce("Alert", "Delete");
     }
 
-    // The first load, and the first change at once.
-    expect(reads()).toBe(2);
+    // The first change of each kind, at once.
+    expect(partReads("fetchNotOperationalMonitors")).toBe(1);
+    expect(partReads("fetchActiveIncidents")).toBe(1);
+    expect(partReads("fetchActiveAlerts")).toBe(1);
 
     await advance(INTERVAL);
-    expect(reads()).toBe(3);
+    expect(partReads("fetchNotOperationalMonitors")).toBe(2);
+    expect(partReads("fetchActiveIncidents")).toBe(2);
+    expect(partReads("fetchActiveAlerts")).toBe(2);
 
-    // Nothing more was announced: nothing more is read.
+    // Nothing more was announced: nothing more is read, and never the batch.
     await advance(INTERVAL * 4);
-    expect(reads()).toBe(3);
+    expect(partReads("fetchNotOperationalMonitors")).toBe(2);
+    expect(partReads("fetchActiveIncidents")).toBe(2);
+    expect(partReads("fetchActiveAlerts")).toBe(2);
+    expect(partReads("fetchOngoingMaintenance")).toBe(0);
+    expect(partReads("fetchSlosNeedingAttention")).toBe(0);
+    expect(reads()).toBe(1);
   });
 
   test("a read that fails keeps what is on screen, and says nothing", async () => {
     answerWith(overviewWith(5));
     const mounted: Mounted = await mountOverview();
 
-    fetchOverviewMock.mockImplementationOnce((): Promise<HomeOverviewData> => {
-      return Promise.reject(new Error("Network error"));
-    });
+    partMocks["fetchNotOperationalMonitors"]!.mockImplementationOnce(
+      (): Promise<HomeList<Monitor>> => {
+        return Promise.reject(new Error("Network error"));
+      },
+    );
 
     await announce("Monitor");
 
@@ -501,31 +649,34 @@ describe("Home reads again as what it counts changes", () => {
     expect(mounted.result.current.error).toBe("");
 
     // The next change reads again.
-    answerWith(overviewWith(6));
+    monitorAnswers = [6];
     await advance(INTERVAL);
     await announce("Monitor");
 
     expect(notOperationalShown(mounted)).toBe(6);
   });
 
-  test("a change heard while the first load is still out waits for it, and reads after it", async () => {
+  test("a change heard while the first load is still out waits for it, and reads its part after it", async () => {
     let finishFirst: (data: HomeOverviewData) => void = (): void => {};
-    fetchOverviewMock.mockImplementationOnce((): Promise<HomeOverviewData> => {
-      return new Promise<HomeOverviewData>(
-        (resolve: (data: HomeOverviewData) => void): void => {
-          finishFirst = resolve;
+    fetchOverviewMock.mockImplementationOnce((): Promise<HomeOverviewLoad> => {
+      return new Promise<HomeOverviewLoad>(
+        (resolve: (load: HomeOverviewLoad) => void): void => {
+          finishFirst = (data: HomeOverviewData): void => {
+            resolve({ data: data, later: [] });
+          };
         },
       );
     });
-    answerWith(overviewWith(7));
+    monitorAnswers = [7];
 
     const mounted: Mounted = await mountOverview();
     expect(mounted.result.current.isLoading).toBe(true);
 
     await announce("Monitor");
 
-    // The first load is not dropped for it: one read is out.
+    // The first load is not dropped for it, and its part waits.
     expect(reads()).toBe(1);
+    expect(partReads("fetchNotOperationalMonitors")).toBe(0);
 
     await act(async (): Promise<void> => {
       finishFirst(overviewWith(1));
@@ -533,8 +684,9 @@ describe("Home reads again as what it counts changes", () => {
     });
     await settle();
 
-    // Then the change is read.
-    expect(reads()).toBe(2);
+    // Then the change's part is read.
+    expect(reads()).toBe(1);
+    expect(partReads("fetchNotOperationalMonitors")).toBe(1);
     expect(notOperationalShown(mounted)).toBe(7);
     expect(mounted.result.current.isLoading).toBe(false);
   });
@@ -547,16 +699,21 @@ describe("a hidden Home tab", () => {
     await setVisibility("hidden");
     await announce("Monitor");
     await announce("Incident", "Create");
-    await advance(INTERVAL * 3);
+    // Under a minute: nothing on screen is stale yet.
+    await advance(INTERVAL);
 
-    expect(reads()).toBe(1);
+    expect(allPartReads()).toBe(0);
 
     await setVisibility("visible");
 
-    expect(reads()).toBe(2);
+    // The two parts that changed, once each; nothing was stale.
+    expect(partReads("fetchNotOperationalMonitors")).toBe(1);
+    expect(partReads("fetchActiveIncidents")).toBe(1);
+    expect(allPartReads()).toBe(2);
+    expect(reads()).toBe(1);
   });
 
-  test("hidden for over a minute, with changes heard: still read once when it is looked at again", async () => {
+  test("hidden for over a minute, with changes heard: the batch once when it is looked at again, and the part that changed", async () => {
     await mountOverview();
 
     await setVisibility("hidden");
@@ -566,6 +723,7 @@ describe("a hidden Home tab", () => {
     await setVisibility("visible");
 
     expect(reads()).toBe(2);
+    expect(partReads("fetchNotOperationalMonitors")).toBe(1);
   });
 
   test("hidden for over a minute with nothing heard: read once, as before", async () => {
@@ -576,6 +734,7 @@ describe("a hidden Home tab", () => {
     await setVisibility("visible");
 
     expect(reads()).toBe(2);
+    expect(allPartReads()).toBe(0);
   });
 });
 
@@ -600,20 +759,20 @@ describe("starting over and stopping", () => {
       }),
     ).toBe(true);
 
-    const readsBefore: number = reads();
-
     // The first project's subscriptions are stopped: a change there reads nothing.
     await act(async (): Promise<void> => {
       first[0]!.onEvent("7b3b1548-23cd-46ab-8359-280eb34362af");
       await Promise.resolve();
     });
     await settle();
-    expect(reads()).toBe(readsBefore);
+    expect(allPartReads()).toBe(0);
 
     await announce("Monitor");
-    expect(reads()).toBe(readsBefore + 1);
+    expect(partReads("fetchNotOperationalMonitors")).toBe(1);
     expect(
-      (fetchOverviewMock.mock.calls[readsBefore]![0] as ObjectID).toString(),
+      (
+        partMocks["fetchNotOperationalMonitors"]!.mock.calls[0]![0] as ObjectID
+      ).toString(),
     ).toBe(OTHER_PROJECT_ID);
   });
 
@@ -621,7 +780,7 @@ describe("starting over and stopping", () => {
     const mounted: Mounted = await mountOverview();
 
     await announce("Monitor");
-    expect(reads()).toBe(2);
+    expect(partReads("fetchNotOperationalMonitors")).toBe(1);
 
     // A second change waits for the interval...
     await announce("Monitor");
@@ -631,8 +790,9 @@ describe("starting over and stopping", () => {
 
     expect(active()).toHaveLength(0);
 
-    await advance(INTERVAL * 2);
-    expect(reads()).toBe(2);
+    await advance(INTERVAL * 20);
+    expect(allPartReads()).toBe(1);
+    expect(reads()).toBe(1);
     expect(jest.getTimerCount()).toBe(0);
   });
 });

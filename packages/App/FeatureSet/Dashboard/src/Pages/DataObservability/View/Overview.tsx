@@ -1,5 +1,6 @@
 import PageComponentProps from "../../PageComponentProps";
 import AppLink from "../../../Components/AppLink/AppLink";
+import DatabasePerspectiveBar from "../../../Components/DatabaseCrossLinks/DatabasePerspectiveBar";
 import DataObservabilityApi from "../../../Components/DataObservability/DataObservabilityApi";
 import { getLateTablesRoute } from "../../../Components/DataObservability/DataObservabilityListRoutes";
 import SkippedTablesCard from "../../../Components/DataObservability/SkippedTablesCard";
@@ -91,6 +92,16 @@ const StoreOverviewPage: FunctionComponent<
 
   return (
     <div className="space-y-5">
+      <DatabasePerspectiveBar
+        source={{
+          active: "quality",
+          dataStoreId: dataStoreId,
+          name: store.name,
+          kind: store.kind,
+          isTableHealthEnabled: store.isTableHealthEnabled,
+          databaseServerName: store.databaseServerName,
+        }}
+      />
       <EventStatBar
         columns={3}
         ariaLabel="Database health"

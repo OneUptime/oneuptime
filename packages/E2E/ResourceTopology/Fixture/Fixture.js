@@ -397,6 +397,7 @@ const store = {
    * makes the row there), so the vCenter's map judges by the defaults.
    */
   VMwareHealthSetting: [],
+  VMwareHealthRuleOverride: [],
   KubernetesCluster: [
     {
       _id: IDS.kubernetes,

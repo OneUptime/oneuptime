@@ -30,7 +30,6 @@
 # one is moved by hand. It is Node.js 26.12.1, the October 2026 security
 # release (CVE-2026-111497, the Brotli decoder's out-of-bounds write).
 FROM clickhouse/clickhouse-server:26.7.38.18@sha256:503d89887bcc767ad3f00864259f57a6ee842c3ebedc53a62889f5ed6cdc1360 AS clickhouse
-FROM public.ecr.aws/docker/library/golang:1.25.0-bookworm@sha256:81dc45d05a7444ead8c92a389621fafabc8e40f8fd1a19d7e5df14e61e98bc1a AS go
 FROM public.ecr.aws/docker/library/node:26-bookworm-slim@sha256:28147155d47dc31abe0a46e0d12b59b2fb3d0a2dcc5dc65fce76a074180b16fe
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -65,12 +64,6 @@ RUN ln -s clickhouse /usr/bin/clickhouse-server \
     && mkdir -p /var/lib/clickhouse /var/log/clickhouse-server \
         /etc/clickhouse-server/config.d /etc/clickhouse-server/users.d \
     && chown clickhouse:clickhouse /var/lib/clickhouse /var/log/clickhouse-server
-
-# The Go toolchain, for the Infrastructure Agent. GOTOOLCHAIN=local keeps go
-# from fetching another toolchain.
-COPY --from=go /usr/local/go /usr/local/go
-ENV PATH=/usr/local/go/bin:/root/go/bin:${PATH} \
-    GOTOOLCHAIN=local
 
 # npm as the repository's images configure it: retry a dropped download,
 # serialise install scripts (esbuild's postinstall races extraction on
@@ -119,6 +112,7 @@ RUN mkdir -p /usr/src \
 # not built: packages/E2E - browser end-to-end tests that drive a running stack; test code, not shipped
 # not built: packages/TestServer - the fixture server the end-to-end tests monitor; never deployed
 # not built: packages/MobileApp - the on-call app for iOS and Android, built by Expo's cloud service; a client of the same API, whose server enforces every permission, so its large React Native toolchain is left out
+# not built: packages/SDK - @oneuptime/sdk, the TypeScript client of the same API, which runs in its users' own programs with their own API keys; the server enforces every permission, and nothing in the image runs it
 # not built: Scripts - developer and release tooling (OpenAPI, Terraform and docs generators); never deployed
 # not built: Scripts/TerraformProvider - generates the Terraform provider, which is published from its own repository and runs with its user's own API key
 # not built: Scripts/CrossplaneProvider - generates the Crossplane provider from the Terraform provider; the release publishes its package, which runs in its user's cluster with their own API key
@@ -139,33 +133,14 @@ packages/App/FeatureSet/Dashboard npm ci
 packages/App/FeatureSet/MobileRecorder npm ci
 packages/App/FeatureSet/PublicDashboard npm ci
 packages/App/FeatureSet/StatusPage npm ci
-packages/CLI npm ci
+packages/BrowserRunner npm ci
 packages/Home npm ci
 packages/Nginx npm ci
-packages/Probe npm ci
-packages/Runner npm ci
-agents/KubernetesAIAgent npm ci
-agents/KubernetesCostAgent npm ci
-agents/KubernetesLogTailer npm ci
-agents/ResourceAIAgent npm ci
 EOF
 
 RUN --mount=type=cache,target=/root/.npm bash .oss-scanner/run-in-parallel.sh 1 <<'EOF'
 ee npm ci --ignore-scripts
 EOF
-
-# aedes (the MQTT broker) publishes its examples/, whose package.json carries
-# the name of a known malware package; nothing loads it. The App image deletes
-# it for the same reason: so that nobody chases it.
-RUN rm -rf packages/App/node_modules/aedes/examples
-
-# The Infrastructure Agent's modules, and its packages and tests compiled
-# once, so `go build` and `go test` start from a warm cache offline.
-RUN cd agents/InfrastructureAgent \
-    && go mod download \
-    && go build ./... \
-    && go vet ./... \
-    && go test -count=1 -run '^$' ./...
 
 # --- Build -------------------------------------------------------------------
 #
@@ -179,37 +154,18 @@ packages/Common npm run compile
 packages/App npm run build-frontends:prod
 packages/App npm run compile
 packages/App/FeatureSet/MobileRecorder npm run build
-packages/CLI npm run compile
+packages/BrowserRunner npm run compile
 packages/Home npm run compile
-packages/Nginx npm run compile
-packages/Probe npm run compile
-packages/Runner npm run compile
 ee npm run compile
-agents/KubernetesAIAgent npm run compile
-agents/KubernetesCostAgent npm run compile
-agents/KubernetesLogTailer npm run compile
-agents/ResourceAIAgent npm run compile
 EOF
 
-# The Probe's synthetic monitors, as the Probe image runs them: Chromium and
-# Firefox where the Probe looks for them, the Firefox no-sync library the
-# synthetic runtime preloads, and the root-only helper that reads a check's
-# memory (packages/Probe/Dockerfile.tpl explains each).
+# The BrowserRunner's synthetic monitors, as the BrowserRunner image runs them:
+# Chromium and Firefox where BrowserRunner looks for them.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright-browsers
 RUN apt-get update \
-    && (cd packages/Probe && npx playwright install --with-deps chromium firefox) \
+    && (cd packages/BrowserRunner && npx playwright install --with-deps chromium firefox) \
     && rm -rf /var/lib/apt/lists/* \
-    && chmod -R a+rX /ms-playwright-browsers \
-    && mkdir -p /usr/lib/oneuptime-probe \
-    && gcc -shared -fPIC -O2 -Wall -Wextra -Werror \
-        -o /usr/lib/oneuptime-probe/libsynthetic-no-sync.so \
-        packages/Probe/Utils/Monitors/SyntheticRuntime/Native/synthetic-no-sync.c \
-    && gcc -O2 -Wall -Wextra -Werror \
-        -o /usr/lib/oneuptime-probe/synthetic-process-memory \
-        packages/Probe/Utils/Monitors/SyntheticRuntime/Native/synthetic-process-memory.c \
-    && chmod 0755 /usr/lib/oneuptime-probe \
-    && chmod 0644 /usr/lib/oneuptime-probe/libsynthetic-no-sync.so \
-    && chmod 0700 /usr/lib/oneuptime-probe/synthetic-process-memory
+    && chmod -R a+rX /ms-playwright-browsers
 
 # --- Datastores and settings ---------------------------------------------------
 #
@@ -235,7 +191,6 @@ RUN set -e \
         echo "BILLING_ENABLED=true"; \
         echo "HOST=localhost"; \
         echo "SERVER_APP_HOSTNAME=localhost"; \
-        echo "SERVER_HOME_HOSTNAME=localhost"; \
         echo "DATABASE_HOST=localhost"; \
         echo "DATABASE_PORT=5400"; \
         echo "DATABASE_MIGRATIONS_HOST=localhost"; \
@@ -249,7 +204,6 @@ RUN set -e \
         echo "CLICKHOUSE_HOST=localhost"; \
         echo "CLICKHOUSE_PORT=8123"; \
         echo "CLICKHOUSE_PASSWORD=${clickhouse_password}"; \
-        echo "TEST_CLICKHOUSE_URL=http://default:${clickhouse_password}@localhost:8123"; \
         echo "ONEUPTIME_SECRET=$(secret)"; \
         echo "ENCRYPTION_SECRET=$(secret)"; \
         echo "REGISTER_PROBE_KEY=$(secret)"; \
@@ -284,11 +238,9 @@ RUN set -e \
     && su postgres -c "createdb --port 5400 $(sed -n 's/^DATABASE_NAME=//p' config.env | head -n 1)" \
     && pg_ctlcluster 15 main stop
 
-# Offline from here on: npm and go fail at once instead of retrying a network
+# Offline from here on: npm fails at once instead of retrying a network
 # that is not there.
 RUN npm config set offline true --global
-ENV GOPROXY=off \
-    GOFLAGS=-mod=readonly
 
 WORKDIR /src
 CMD ["bash"]

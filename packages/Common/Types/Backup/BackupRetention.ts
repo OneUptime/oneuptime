@@ -1,4 +1,8 @@
-import { BackupRunKind, BackupRunStatus } from "./BackupRunTypes";
+import {
+  BackupRunKind,
+  BackupRunStatus,
+  BackupRunTrigger,
+} from "./BackupRunTypes";
 
 /*
  * Which backups "Keep backups for N days" deletes: every backup that
@@ -8,6 +12,10 @@ import { BackupRunKind, BackupRunStatus } from "./BackupRunTypes";
  * turned off, a license that lapsed) therefore never leave the instance
  * without a backup to restore.
  *
+ * The newest backup taken before an upgrade that succeeded is kept as well,
+ * until the next upgrade's backup succeeds (#12908): it is the one an
+ * upgrade's rollback restores, however long ago the upgrade was.
+ *
  * Pure: the scheduler hands it the runs and the time, and deletes what it
  * names, at the destination and then the row.
  */
@@ -16,6 +24,8 @@ export interface BackupRetentionCandidate {
   id: string;
   kind: BackupRunKind;
   status: BackupRunStatus;
+  // Why it was taken; a backup before an upgrade is kept longer (#12908).
+  trigger?: BackupRunTrigger | undefined;
   // When it started, or was queued when it never started.
   startedAt: Date;
 }
@@ -25,6 +35,11 @@ export interface BackupRetentionDecision {
   deleteIds: Array<string>;
   // Kept although older than the retention: the newest backup that succeeded.
   keptNewestSucceededId: string | null;
+  /*
+   * Kept although older than the retention: the newest backup taken before
+   * an upgrade that succeeded, when it is not the newest backup (#12908).
+   */
+  keptBeforeUpgradeId?: string | undefined;
 }
 
 const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
@@ -65,6 +80,7 @@ export function selectBackupsToDelete(data: {
   );
 
   let newestSucceeded: BackupRetentionCandidate | null = null;
+  let newestBeforeUpgrade: BackupRetentionCandidate | null = null;
 
   for (const candidate of backups) {
     if (candidate.status !== BackupRunStatus.Succeeded) {
@@ -76,6 +92,14 @@ export function selectBackupsToDelete(data: {
       candidate.startedAt.getTime() > newestSucceeded.startedAt.getTime()
     ) {
       newestSucceeded = candidate;
+    }
+
+    if (
+      candidate.trigger === BackupRunTrigger.BeforeUpgrade &&
+      (!newestBeforeUpgrade ||
+        candidate.startedAt.getTime() > newestBeforeUpgrade.startedAt.getTime())
+    ) {
+      newestBeforeUpgrade = candidate;
     }
   }
 
@@ -96,6 +120,10 @@ export function selectBackupsToDelete(data: {
         return false;
       }
 
+      if (newestBeforeUpgrade && candidate.id === newestBeforeUpgrade.id) {
+        return false;
+      }
+
       return candidate.startedAt.getTime() < cutoff.getTime();
     },
   );
@@ -106,7 +134,7 @@ export function selectBackupsToDelete(data: {
     },
   );
 
-  return {
+  const decision: BackupRetentionDecision = {
     deleteIds: deletable.map((candidate: BackupRetentionCandidate): string => {
       return candidate.id;
     }),
@@ -115,4 +143,14 @@ export function selectBackupsToDelete(data: {
         ? newestSucceeded.id
         : null,
   };
+
+  if (
+    newestBeforeUpgrade &&
+    newestBeforeUpgrade.id !== newestSucceeded?.id &&
+    newestBeforeUpgrade.startedAt.getTime() < cutoff.getTime()
+  ) {
+    decision.keptBeforeUpgradeId = newestBeforeUpgrade.id;
+  }
+
+  return decision;
 }

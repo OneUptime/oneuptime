@@ -288,7 +288,7 @@ Derefter en `.env`-fil:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Installationsscriptet skriver dem til `/opt/oneuptime-openstack-agent/.env`; en 
 | Variabel | Påkrævet | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, såsom `https://oneuptime.com` eller din selvhostede instans. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
 | `OPENSTACK_CLOUD_NAME` | Ja | Cloudens navn i OneUptime, stemplet på hver metrik som ressourceattributten `openstack.cloud.name`. Hold det stabilt: en ændring registrerer en ny cloud. Er som standard `openstack`. |
 | `OPENSTACK_AUTH_URL` | Medfølgende exporter | Et svar til installationsscriptet: Keystones auth-URL. `/v3` tilføjes, hvis det mangler. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Ja | Regionerne, i firkantede parenteser, såsom `[RegionOne,RegionTwo]`, hver navnet på en post i `clouds.yaml`. Er som standard `[RegionOne]`. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Uden argument kigger scriptet på maskinen og spørger, hvis det ikke kan se det. Det spørger efter din OneUptime-URL, indtagelsesnøglen, cloudens navn, som skal være det navn, clouden har i OneUptime, og den region, denne maskine betjener. Hvert svar virker også som en miljøvariabel, så en kørsel på tværs af en flåde spørger ikke om noget: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` og `OPENSTACK_LOGS_PROFILE`. At køre det igen er opgraderingen og beholder hvert svar.
+Uden argument kigger scriptet på maskinen og spørger, hvis det ikke kan se det. Det spørger efter din OneUptime-URL, indtagelsesnøglen, cloudens navn, som skal være det navn, clouden har i OneUptime, og den region, denne maskine betjener. Hvert svar virker også som en miljøvariabel, så en kørsel på tværs af en flåde spørger ikke om noget: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` og `OPENSTACK_LOGS_PROFILE`. At køre det igen er opgraderingen og beholder hvert svar.
 
 | Variabel | Hvad den er til |
 | --- | --- |
@@ -1547,7 +1547,7 @@ At arkivere clouden slår intet af dette fra. En arkiveret cloud er kun skjult i
 
 ## AI-agent
 
-Agentens `docker-compose.yml` kører også **OpenStack AI-agent**, `oneuptime-openstack-ai-agent` (image `oneuptime/resource-ai-agent:release`). Mens OneUptime AI undersøger en hændelse eller advarsel på denne cloud, kører den skrivebeskyttede `openstack`-kommandoer gennem den — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — og angiver, hvad den kørte. Der er ingen `openstack`-binær i agenten og intet shell: hver kommando bliver til ét `GET` til den tjeneste, der besvarer den, med agentens egen legitimation. Agenten registrerer sig med det samme `OPENSTACK_CLOUD_NAME`, collectoren rapporterer, så den betjener denne cloud.
+Agentens `docker-compose.yml` kører også **OpenStack AI-agent**, `oneuptime-openstack-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Mens OneUptime AI undersøger en hændelse eller advarsel på denne cloud, kører den skrivebeskyttede `openstack`-kommandoer gennem den — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — og angiver, hvad den kørte. Der er ingen `openstack`-binær i agenten og intet shell: hver kommando bliver til ét `GET` til den tjeneste, der besvarer den, med agentens egen legitimation. Agenten registrerer sig med det samme `OPENSTACK_CLOUD_NAME`, collectoren rapporterer, så den betjener denne cloud.
 
 - **AI-undersøgelser er slået til som standard.** Når agenten forbinder, undersøger OneUptime AI hændelser og advarsler på denne cloud med den, og cloudens **Oversigt** viser agentens status. For at stoppe skal du sætte `ONEUPTIME_AI_INVESTIGATION=false`, hvor agenten kører. **AI → AI-agent** har agentens status, **Test forbindelse**, **Nulstil agent** og installationsvejledningen, **AI → Indsigter** hvad den har gjort og **AI → Protokoller** de kommandoer, den kørte.
 - **Den læser, til du siger andet.** Rettelser er slået fra, til du vælger dem til to gange, og bruger en legitimation for sig: se [Rettelser](#rettelser). Keystones brugere, legitimationer og rolletildelinger, konsoller, hvad en gæst udskrev, og Barbicans hemmeligheder er forbudt for den, både at læse og at ændre.
@@ -1741,17 +1741,17 @@ Imagene er låst fast i `docker-compose.yml`, så det, du spejler, er præcis de
 
 | Image | Hvor det kommer fra | Hvad det er til |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Collectoren. Altid, og profilerne for [logs](#tjenesteprotokoller) og [spor](#spor-forespørgsler-gennem-kontrolplanet) kører den samme |
+| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | Collectoren. Altid, og profilerne for [logs](#tjenesteprotokoller) og [spor](#spor-forespørgsler-gennem-kontrolplanet) kører den samme |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | Den medfølgende exporter og den, der læser projektkvoter. Ikke nødvendig, hvis du [kører din egen exporter](#installér-og-start-agenten) |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | [AI-agenten](#ai-agent). Ikke nødvendig, hvis du tager dens tjeneste ud af `docker-compose.yml`. Tagget `release` flytter sig med hver OneUptime-udgivelse, så kopiér det igen, når du opgraderer |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [AI-agenten](#ai-agent). Ikke nødvendig, hvis du tager dens tjeneste ud af `docker-compose.yml`. Tagget følger din OneUptime-udgivelse, så kopiér den nye udgivelses tag, når du opgraderer |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Kun [databasestien](/docs/telemetry/openstack-very-large-clouds#databasestien) |
 
 De to, der nævner en digest, kopieres efter digest, så et spejl, der beholder digesten, rummer de samme bytes. På en maskine, der når internettet og dit register, beholder `crane copy` den (`skopeo copy --all --preserve-digests` gør det også). Eller gem dem i en fil med `docker save`, bær den over, og `docker load` den på agentens maskine.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 Kør derefter på agentens maskine [installationsscriptet](#installér-og-start-agenten) som sædvanligt, fra din egen OneUptime. Det forsøger at hente imagene, siger det, når det ikke kan, og starter med dem, maskinen har. Med et register skal du ændre hver `image:` i `docker-compose.yml` til din kopi og køre `docker compose up -d`. `install.sh` erstatter `docker-compose.yml` hver gang, det kører, og beholder din redigerede som `docker-compose.yml.bak.<timestamp>`, så foretag ændringen igen efter en [opgradering](#opgradering-af-agenten).

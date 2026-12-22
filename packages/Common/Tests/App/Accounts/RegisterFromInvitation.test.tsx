@@ -288,7 +288,6 @@ async function setField(name: string, value: string): Promise<void> {
 // What the sign-up sent, beside the account.
 async function signUp(buttonName: string): Promise<JSONObject> {
   await setField("password", PASSWORD);
-  await setField("confirmPassword", PASSWORD);
 
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: buttonName }));
@@ -886,5 +885,29 @@ describe("picking a provider tells the server the invitation's link first", () =
     await renderPage();
 
     expect(told).toEqual([]);
+  });
+
+  test("hides the Cloud credit-card notice when signing up from a team invitation (#11895)", async () => {
+    const uiConfig: { BILLING_ENABLED: boolean } = jest.requireActual(
+      "../../../UI/Config",
+    ) as { BILLING_ENABLED: boolean };
+    const previousBilling: boolean = uiConfig.BILLING_ENABLED;
+    Object.defineProperty(uiConfig, "BILLING_ENABLED", {
+      value: true,
+      configurable: true,
+    });
+
+    try {
+      answer = "pending";
+      await renderPage();
+
+      expect(screen.queryByTestId("register-no-credit-card")).toBeNull();
+      expect(screen.queryByText(english.register.noCreditCard)).toBeNull();
+    } finally {
+      Object.defineProperty(uiConfig, "BILLING_ENABLED", {
+        value: previousBilling,
+        configurable: true,
+      });
+    }
   });
 });

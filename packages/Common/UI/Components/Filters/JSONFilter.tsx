@@ -19,6 +19,8 @@ export interface ComponentProps<T extends GenericObject> {
   loadingJsonValueKeys?: Array<string> | undefined;
   onJsonValueSearch?: ((key: string, searchText: string) => void) | undefined;
   enableOperators?: boolean | undefined;
+  // Rows on one key all apply, as a list (DictionaryForm, #12631).
+  joinsRowsOnOneKey?: boolean | undefined;
 }
 
 type JSONFilterFunction = <T extends GenericObject>(
@@ -41,6 +43,7 @@ const JSONFilter: JSONFilterFunction = <T extends GenericObject>(
         loadingValueKeys={props.loadingJsonValueKeys}
         onValueSearch={props.onJsonValueSearch}
         enableOperators={props.enableOperators}
+        joinsRowsOnOneKey={props.joinsRowsOnOneKey}
         addButtonSuffix={filter.title}
         keyPlaceholder={"Key"}
         valuePlaceholder={"Value"}

@@ -10,8 +10,6 @@ import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -30,7 +28,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * SOMETHING ONEUPTIME AI WANTS DONE ABOUT A DATA SECURITY ISSUE (#10364):
@@ -92,9 +89,6 @@ const serverWrittenColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-ai-proposal"))
-@Entity({
-  name: "DataSecurityAiProposal",
-})
 @TableMetadata({
   tableName: "DataSecurityAiProposal",
   singularName: "Data Security AI Proposal",
@@ -109,8 +103,6 @@ const serverWrittenColumnAccess: {
   update: [],
   delete: [],
 })
-@Index(["projectId", "status", "riskScore"])
-@Index(["projectId", "dataSecurityIssueId", "kind"])
 export default class DataSecurityAiProposal extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -120,33 +112,15 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Project",
     description: "Relation to the project this proposal belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this proposal belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -159,22 +133,9 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "Relation to the issue the proposal is for; empty for an owner rule, and for owners of a store with no issue.",
   })
-  @ManyToOne(
-    () => {
-      return DataSecurityIssue;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataSecurityIssueId" })
   public dataSecurityIssue?: DataSecurityIssue = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -183,11 +144,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Data Security Issue ID",
     description:
       "The issue the proposal is for. Empty for an owner rule, which is for no one issue, and for the owners of a store that has no issue (#10374).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataSecurityIssueId?: ObjectID = undefined;
 
@@ -200,22 +156,9 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "Relation to the store the proposal is for; empty for an owner rule.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataStoreId" })
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -224,11 +167,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Data Store ID",
     description:
       "The store the proposal is for: the issue's store, or the store whose owners it proposes. Empty for an owner rule, which is for the project's stores (#10374).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataStoreId?: ObjectID = undefined;
 
@@ -241,22 +179,9 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "Relation to the group of issues one mistake made whose fix the proposal is (#10370); empty for any other proposal.",
   })
-  @ManyToOne(
-    () => {
-      return DataSecurityIssueGroup;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataSecurityIssueGroupId" })
   public dataSecurityIssueGroup?: DataSecurityIssueGroup = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -265,11 +190,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Data Security Issue Group ID",
     description:
       "The group of issues whose cause the proposal fixes once (#10370): one pull request, or one approval for the stores made in the console. Such a proposal names no one issue.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataSecurityIssueGroupId?: ObjectID = undefined;
 
@@ -284,11 +204,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "What OneUptime AI proposes: ScrubTelemetry, the scrub rules that hide a telemetry issue's data from now on.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public kind?: DataSecurityAiProposalKind = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -301,11 +216,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Work",
     description:
       "The kind of work it is, whose autonomy the project's AI rules set: Analyze, Contain, Fix or Judge.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public work?: DataSecurityAiWork = undefined;
 
@@ -320,15 +230,9 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "What kind of change it is, which decides what may run without asking: MaskOnly (hides data in OneUptime, undone by deleting what it made), OpensPullRequest, RecordsJudgement, ChangesAccess, Deletes, Pages, ChangesWhoIsTold or ChangesCloudSettings. Deleting data, paging people, changing who is told about a store and changing a cloud store's settings always ask.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public safety?: DataSecurityAiChangeSafety = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(DataSecurityAiProposalStatus),
@@ -341,12 +245,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     defaultValue: DataSecurityAiProposalStatus.Proposed,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: DataSecurityAiProposalStatus.Proposed,
-  })
   public status?: DataSecurityAiProposalStatus = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -357,11 +255,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Title",
     description: "What OneUptime AI proposes, in a line.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public title?: string = undefined;
 
@@ -374,10 +267,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "A preview of the change a person can read before approving it: each rule it makes, and where.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-  })
   public changeMarkdown?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -388,10 +277,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Why",
     description:
       "Why OneUptime AI proposes it, with the facts it rests on: the check, the data types and where they were found - never a value.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public reasonMarkdown?: string = undefined;
 
@@ -404,10 +289,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "How the change is proven to have worked: the issue's own check, run again - never OneUptime AI's word.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-  })
   public proofMarkdown?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -417,10 +298,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     computed: true,
     title: "How to Undo It",
     description: "What Undo does, and what it cannot take back.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public undoMarkdown?: string = undefined;
 
@@ -433,10 +310,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "The change, as its action reads it to make it: for ScrubTelemetry, each finding's data type and place. Names and ids only.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public plan?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -447,11 +320,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Plan Key",
     description:
       "What makes two proposals the same change: OneUptime AI never proposes one for an issue again, unless the last one expired.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public planKey?: string = undefined;
 
@@ -464,11 +332,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "A fingerprint of the plan: an approval names the one its person was shown, and a plan that changed since is not approved.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public planFingerprint?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -479,10 +342,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Result",
     description:
       "What making it made, for Undo to take back: for ScrubTelemetry, the scrub rules it created.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public result?: JSONObject = undefined;
 
@@ -498,11 +357,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public riskScore?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -516,11 +370,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "What the project's AI rules (or its defaults) allowed for this kind of work when it was proposed: Suggest or WithoutAsking.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public autonomy?: DataSecurityAiAutonomy = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -533,11 +382,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Why It Asks",
     description:
       "Why a change OneUptime AI could have made on its own waits for a person: the work asks first, the change always asks, a rule must name it, it could not prove it is safe, two people approve it, the hour's circuit breaker, or the repository's cap on open AI pull requests.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public askReason?: DataSecurityAiAskReason = undefined;
 
@@ -557,11 +401,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "The AI rule that allowed it; empty when the project's defaults did.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public autoRemediationRuleId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -573,11 +412,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "AI Rule Name",
     description:
       "What the AI rule that allowed it was called when it was proposed; empty when the project's defaults did.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public autoRemediationRuleName?: string = undefined;
 
@@ -595,11 +429,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "AI Run ID",
     description: "The AI run that made the proposal, when one did.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public aiRunId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -611,18 +440,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "Relation to the person who gave the first of the two approvals a riskier change needs, where the project asks for two.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "firstApprovedByUserId" })
   public firstApprovedByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -634,11 +451,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "First Approved By ID",
     description: "The person who gave the first of two approvals.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public firstApprovedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -648,10 +460,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     computed: true,
     title: "First Approved At",
     description: "When the first of two approvals was given.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public firstApprovedAt?: Date = undefined;
 
@@ -664,11 +472,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "The plan the first approval was given to: a second approval runs only that plan.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public firstApprovedPlanFingerprint?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -680,18 +483,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "Relation to the person who approved it, whose permissions the change was made with; empty for one made without asking.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "approvedByUserId" })
   public approvedByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -702,11 +493,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Approved By ID",
     description: "The person who approved it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public approvedByUserId?: ObjectID = undefined;
 
@@ -719,14 +505,9 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Approved At",
     description: "When it was approved.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public approvedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: false,
@@ -734,10 +515,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Applied At",
     description: "When the change was made: after approval, or without asking.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public appliedAt?: Date = undefined;
 
@@ -749,18 +526,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Dismissed By",
     description: "Relation to the person who dismissed it.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dismissedByUserId" })
   public dismissedByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -771,11 +536,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Dismissed By ID",
     description: "The person who dismissed it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dismissedByUserId?: ObjectID = undefined;
 
@@ -788,10 +548,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Dismissed At",
     description: "When it was dismissed.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public dismissedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -801,11 +557,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     computed: true,
     title: "Why Dismissed",
     description: "Why the person dismissed it.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public dismissReason?: string = undefined;
 
@@ -817,18 +568,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Undone By",
     description: "Relation to the person who undid the change.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "undoneByUserId" })
   public undoneByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -840,11 +579,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Undone By ID",
     description: "The person who undid the change.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public undoneByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -855,10 +589,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Undone At",
     description: "When the change was undone.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public undoneAt?: Date = undefined;
 
@@ -872,10 +602,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "When it stopped being needed: its issue resolved, or was accepted or set aside, before anyone acted on it.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public expiredAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -886,10 +612,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Change Failed At",
     description: "When making the change failed.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public failedAt?: Date = undefined;
 
@@ -902,11 +624,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     description:
       "What stopped the change, in the words of what refused it. Nothing changed.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public failureMessage?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -918,10 +635,6 @@ export default class DataSecurityAiProposal extends BaseModel {
     title: "Proven At",
     description:
       "When the issue's own check passed after the change was made: the proof that it worked.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public verifiedAt?: Date = undefined;
 }

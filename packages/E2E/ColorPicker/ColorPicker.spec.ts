@@ -376,6 +376,19 @@ test.describe("the Create Label dialog's color", () => {
 });
 
 test.describe("a custom field's option colors (the popover)", () => {
+  /*
+   * The options are drawn at once and drawn again, each row wired up to be
+   * dragged, once the drag-and-drop library has loaded: a trigger found
+   * before then is taken out of the page under the test (Firefox, nightly
+   * of 2026-12-12). So each test starts once all six rows are wired up.
+   */
+  const openOptions: (page: Page) => Promise<void> = async (
+    page: Page,
+  ): Promise<void> => {
+    await open(page, "scenario=options");
+    await expect(page.locator("[data-rbd-draggable-id]")).toHaveCount(6);
+  };
+
   type TriggerFunction = (page: Page, index: number) => Locator;
 
   const trigger: TriggerFunction = (page: Page, index: number): Locator => {
@@ -389,7 +402,7 @@ test.describe("a custom field's option colors (the popover)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, "scenario=options");
+    await openOptions(page);
 
     const last: Locator = trigger(page, 5);
 
@@ -421,7 +434,7 @@ test.describe("a custom field's option colors (the popover)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, "scenario=options");
+    await openOptions(page);
 
     const high: Locator = trigger(page, 2);
 
@@ -446,7 +459,7 @@ test.describe("a custom field's option colors (the popover)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, "scenario=options");
+    await openOptions(page);
 
     await trigger(page, 1).click();
     await page
@@ -467,7 +480,7 @@ test.describe("a custom field's option colors (the popover)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, "scenario=options");
+    await openOptions(page);
 
     await trigger(page, 0).click();
     await expect(page.getByTestId("color-picker-popup")).toBeVisible();
@@ -483,7 +496,7 @@ test.describe("a custom field's option colors (the popover)", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, "scenario=options");
+    await openOptions(page);
 
     await trigger(page, 0).click();
     await expect(page.getByTestId("color-picker-popup")).toBeVisible();
@@ -501,7 +514,7 @@ test.describe("a custom field's option colors (the popover)", () => {
   }, testInfo: TestInfo) => {
     test.skip(isMobile(testInfo), "a phone's dialog fills the screen");
 
-    await open(page, "scenario=options");
+    await openOptions(page);
 
     await trigger(page, 0).click();
     await expect(page.getByTestId("color-picker-popup")).toBeVisible();

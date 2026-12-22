@@ -168,7 +168,7 @@ OneUptime beantwoordt elke levering zoals Firehose verwacht:
 | `402` | Het project kan niet voor telemetrie worden gefactureerd | Verstuurt hem tot een uur lang opnieuw |
 | `403` | De koppeling staat uit, of het project kan geen telemetrie aannemen | Verstuurt hem tot een uur lang opnieuw |
 | `413` | Het verzoek is groter dan 4 MiB, of wordt uitgepakt groter dan 32 MiB | Bewaart hem in de bucket |
-| `429` | De streams van de koppeling verstuurden meer dan 600 leveringen in een minuut | Verstuurt hem later opnieuw |
+| `429` | De streams van de koppeling verstuurden meer dan 600 leveringen in een minuut, of OneUptime slaat eerder verstuurde telemetrie nog op | Verstuurt hem later opnieuw |
 
 ## Problemen oplossen
 

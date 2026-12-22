@@ -17,6 +17,11 @@ export function getHostBreadcrumbs(path: string): Array<Link> | undefined {
       "Collector Configs",
       "View Config",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.HOST_CREDENTIAL_PROFILES, [
+      "Project",
+      "Hosts",
+      "Credential Profiles",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.HOST_VIEW, [
       "Project",
       "Hosts",
@@ -46,7 +51,7 @@ export function getHostBreadcrumbs(path: string): Array<Link> | undefined {
       "Hosts",
       "View Host",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.HOST_VIEW_AI_AGENT, [
       "Project",

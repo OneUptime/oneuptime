@@ -1,4 +1,13 @@
+import {
+  AiRemediationCommandGitOps,
+  AiRemediationGitOpsLastingFixStatus,
+  AiRemediationGitOpsLastingFixTriggerReason,
+  AiRemediationGitOpsUtil,
+  AiRemediationRevertWatch,
+  GitOpsController,
+} from "../../../Types/AutoRemediation/AiRemediationGitOps";
 import AiResourceType from "../../../Types/ResourceAiAgent/AiResourceType";
+import RunbookStepType from "../../../Types/Runbook/RunbookStepType";
 import {
   CLOUD_CHANGE_OPERATION_NAMES,
   CLOUD_OPERATIONS,
@@ -12,10 +21,14 @@ import {
   DeclaredCode,
   DeclaredCodeKind,
   LastingCloudChange,
+  LastingGitOpsChange,
   getDeclaredCodeChangeRequest,
   getDeclaredCodeTarget,
+  getGitOpsDeclaredCodeChangeRequest,
   getLastingCloudChange,
+  getLastingGitOpsChange,
   isDeclaredCodePath,
+  isLastingGitOpsKubectlCommand,
   isPathNamedAfter,
   readDeclaredCode,
   readDeclaredCodeChangeTaskContext,
@@ -450,6 +463,7 @@ describe("isDeclaredCodePath", () => {
       [DeclaredCodeKind.Bicep]: "main.bicep",
       [DeclaredCodeKind.Pulumi]: "Pulumi.yaml",
       [DeclaredCodeKind.Crossplane]: "crossplane/x.yaml",
+      [DeclaredCodeKind.GitOps]: "charts/web/values.yaml",
     };
 
     for (const kind of DECLARED_CODE_KINDS) {
@@ -622,5 +636,168 @@ describe("readDeclaredCodeChangeTaskContext", () => {
     [{ ...CONTEXT, sequence: "2" }],
   ])("%j is none", (value: unknown) => {
     expect(readDeclaredCodeChangeTaskContext(value)).toBeNull();
+  });
+});
+
+describe("GitOps declared-code paths, parsing, and requests", () => {
+  test.each([
+    ['Argo CD Application "shop"', DeclaredCodeKind.GitOps, "shop"],
+    ['Flux Kustomization "apps"', DeclaredCodeKind.GitOps, "apps"],
+    ['Helm release "web"', DeclaredCodeKind.GitOps, "web"],
+    ["GitOps", DeclaredCodeKind.GitOps, null],
+  ])(
+    "readDeclaredCode recognizes %s",
+    (input: string, kind: DeclaredCodeKind, stackName: string | null) => {
+      expect(readDeclaredCode(input)).toEqual({
+        kind,
+        name: input,
+        stackName,
+      });
+    },
+  );
+
+  test.each([
+    ["charts/web/Chart.yaml", true],
+    ["charts/web/values.yaml", true],
+    ["apps/shop/values-prod.yaml", true],
+    ["overlays/prod/kustomization.yaml", true],
+    ["argocd/shop/deployment.yaml", true],
+    ["flux/clusters/prod/web-helmrelease.yaml", true],
+    ["k8s/shop/web.yaml", true],
+    ["manifests/payments/service.yml", true],
+    ["helmfile.yaml", true],
+    [".github/workflows/ci.yml", false],
+    ["docker-compose.yml", false],
+    ["docker-compose.prod.yaml", false],
+    ["openapi.yaml", false],
+    ["src/index.ts", false],
+    ["infra/main.tf", false],
+  ])(
+    "isDeclaredCodePath(%s, GitOps) === %s",
+    (file: string, expected: boolean) => {
+      expect(isDeclaredCodePath(file, DeclaredCodeKind.GitOps)).toBe(expected);
+    },
+  );
+
+  const ARGO: AiRemediationCommandGitOps = {
+    controller: GitOpsController.ArgoCD,
+    ownerKind: "Application",
+    ownerName: "shop",
+    evidence: "annotation argocd.argoproj.io/tracking-id",
+    objectKind: "deployment",
+    objectName: "web",
+    objectNamespace: "shop",
+    putsBack: true,
+    reconcilesOnItsOwn: true,
+    summary: 'Argo CD Application "shop" declares deployment/web ...',
+  };
+
+  const WATCH: AiRemediationRevertWatch = {
+    kind: "deployment",
+    name: "web",
+    namespace: "shop",
+    fields: [{ path: "spec.replicas", before: "2", after: "4" }],
+    capturedAt: "2026-12-07T10:00:00.000Z",
+    putBackAt: "2026-12-07T10:02:00.000Z",
+    putBackFields: ["spec.replicas"],
+  };
+
+  test("isLastingGitOpsKubectlCommand and getLastingGitOpsChange identify GitOps kubectl mutations", () => {
+    expect(
+      isLastingGitOpsKubectlCommand({
+        stepType: RunbookStepType.Kubectl,
+        gitOps: ARGO,
+      }),
+    ).toBe(true);
+    expect(
+      isLastingGitOpsKubectlCommand({
+        stepType: RunbookStepType.Kubectl,
+        revertWatch: WATCH,
+      }),
+    ).toBe(true);
+    expect(
+      isLastingGitOpsKubectlCommand({
+        stepType: RunbookStepType.Kubectl,
+        gitOps: { ...ARGO, putsBack: false },
+      }),
+    ).toBe(false);
+    expect(
+      isLastingGitOpsKubectlCommand({
+        stepType: RunbookStepType.ResourceCommand,
+        gitOps: ARGO,
+      }),
+    ).toBe(false);
+
+    const change: LastingGitOpsChange | null = getLastingGitOpsChange({
+      command: "kubectl scale deployment/web --replicas=4 -n shop",
+      gitOps: ARGO,
+      revertWatch: WATCH,
+    });
+
+    expect(change).toMatchObject({
+      objectKind: "deployment",
+      objectName: "web",
+      objectNamespace: "shop",
+      controller: GitOpsController.ArgoCD,
+      ownerName: "shop",
+      target: { resourceType: "deployment/web", attribute: "spec.replicas" },
+    });
+  });
+
+  test("getGitOpsDeclaredCodeChangeRequest includes diffs, candidate paths, and privacy redaction notice", () => {
+    const change: LastingGitOpsChange = getLastingGitOpsChange({
+      command: "kubectl scale deployment/web --replicas=4 -n shop",
+      gitOps: ARGO,
+      revertWatch: WATCH,
+    })!;
+
+    const privateRequest: string = getGitOpsDeclaredCodeChangeRequest({
+      change,
+      gitOps: ARGO,
+      revertWatch: WATCH,
+      triggerReason:
+        AiRemediationGitOpsLastingFixTriggerReason.ControllerPutBack,
+      hasLiveChangeRun: true,
+      matchedPaths: ["argocd/shop/deployment.yaml"],
+      isPrivateRecord: true,
+    });
+
+    expect(privateRequest).toContain("spec.replicas");
+    expect(privateRequest).toContain("reverted by controller");
+    expect(privateRequest).toContain("argocd/shop/deployment.yaml");
+    expect(privateRequest).toContain(
+      "do not include private incident or alert details",
+    );
+  });
+
+  test("AiRemediationGitOpsUtil.parseLastingFix parses valid links and drops malformed ones", () => {
+    expect(
+      AiRemediationGitOpsUtil.parseLastingFix({
+        status: AiRemediationGitOpsLastingFixStatus.Enqueued,
+        triggerReason:
+          AiRemediationGitOpsLastingFixTriggerReason.ControllerPutBack,
+        repositoryId: "77777777-7777-4777-8777-777777777777",
+        repositoryFullName: "acme/k8s-gitops",
+        taskId: "99999999-9999-4999-8999-999999999999",
+        matchedPaths: ["argocd/shop/deployment.yaml"],
+        triggeredAt: "2026-12-07T10:02:00.000Z",
+        redactedPrivateRecord: true,
+      }),
+    ).toEqual({
+      status: AiRemediationGitOpsLastingFixStatus.Enqueued,
+      triggerReason:
+        AiRemediationGitOpsLastingFixTriggerReason.ControllerPutBack,
+      repositoryId: "77777777-7777-4777-8777-777777777777",
+      repositoryFullName: "acme/k8s-gitops",
+      taskId: "99999999-9999-4999-8999-999999999999",
+      matchedPaths: ["argocd/shop/deployment.yaml"],
+      triggeredAt: "2026-12-07T10:02:00.000Z",
+      redactedPrivateRecord: true,
+    });
+
+    expect(AiRemediationGitOpsUtil.parseLastingFix(null)).toBeUndefined();
+    expect(
+      AiRemediationGitOpsUtil.parseLastingFix({ status: "bogus" }),
+    ).toBeUndefined();
   });
 });

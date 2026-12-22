@@ -95,7 +95,7 @@ const CREATED_A: string = "2026-03-02T10:00:00.000Z";
 const CREATED_B: string = "2026-09-14T08:30:00.000Z";
 
 let stored: Record<string, unknown> = {};
-let readDuplicatesMock: jest.SpyInstance<any, any>;
+let readDuplicatesMock: jest.Spied<typeof UniqueNamesApi.readDuplicates>;
 
 interface ItemCall {
   modelType: unknown;
@@ -222,12 +222,11 @@ beforeEach(() => {
     },
   );
 
-  readDuplicatesMock = getJestSpyOn(
-    UniqueNamesApi,
-    "readDuplicates",
-  ).mockImplementation(async (): Promise<DuplicateNamesAnswer> => {
-    return duplicates([]);
-  });
+  readDuplicatesMock = jest
+    .spyOn(UniqueNamesApi, "readDuplicates")
+    .mockImplementation(async (): Promise<DuplicateNamesAnswer> => {
+      return duplicates([]);
+    });
 });
 
 afterEach(() => {

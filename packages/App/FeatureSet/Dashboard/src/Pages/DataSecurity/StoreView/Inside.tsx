@@ -8,7 +8,10 @@ import {
   SensitivityPill,
 } from "../../../Components/DataSecurity/DataSecurityPills";
 import { STORE_SENSITIVITY_OPTIONS } from "../../../Components/DataSecurity/StoreFieldOptions";
-import { getDataTypeName } from "../../../Components/DataSecurity/StoreDataTypeList";
+import {
+  DataTypeNamer,
+  useDataTypeNamer,
+} from "../../../Components/DataSecurity/IssueDataTypes";
 import {
   FindingDecisions,
   useFindingDecisions,
@@ -160,6 +163,7 @@ const DataStoreInside: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const namer: DataTypeNamer = useDataTypeNamer();
   const { dataStoreId, dataStore } = useDataStoreViewContext();
   const isTelemetry: boolean = getDataStoreKindFacts(
     dataStore?.kind,
@@ -421,11 +425,12 @@ const DataStoreInside: FunctionComponent<
             title: "Data Type",
             type: FieldType.Element,
             getElement: (item: DataStoreFinding): ReactElement => {
-              const name: string =
-                item.dataTypeName ||
-                (item.dataTypeId ? getDataTypeName(item.dataTypeId) : "") ||
-                item.dataTypeId ||
-                "";
+              const name: string = item.dataTypeId
+                ? namer(item.dataTypeId, item.dataTypeName)
+                : item.dataTypeName
+                  ? translator.translateText(item.dataTypeName) ||
+                    item.dataTypeName
+                  : "";
 
               /*
                * The name and its category wrap at a space when the table is
@@ -436,7 +441,7 @@ const DataStoreInside: FunctionComponent<
               return (
                 <div className="min-w-0 space-y-1">
                   <div className="whitespace-normal text-sm font-medium text-gray-900">
-                    {translator.translateText(name) || <TableEmptyValue />}
+                    {name || <TableEmptyValue />}
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     {item.sensitivity ? (

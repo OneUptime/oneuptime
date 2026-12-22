@@ -24,11 +24,12 @@ flowchart TB
 | `table` | Таблицу не более чем из шести столбцов; одну запись — строкой на каждое поле | Чтения в терминале |
 | `json` | Ответ в том виде, в каком его прислал OneUptime, с отступом в два пробела | Скриптов, `jq` и файлов |
 | `wide` | Таблицу со столбцом для каждого поля | Сравнения многих полей сразу |
+| `yaml` | Ответ в формате YAML | Файлы конфигурации и читаемая автоматизация |
 
 `-o` и `--json` работают с каждой командой, в любом месте командной строки. Команда, которая выводит записи, выбирает формат так, как показывает схема. Команда, чей ответ — предложение, например `delete` или `acknowledge`, выводит предложение и в терминале, и в конвейере, если только `-o json` или `--json` не запрашивает JSON. Любое другое значение `-o` отклоняется до отправки запроса:
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## Таблица
@@ -148,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | `list`, который ничего не нашёл | `No results found.` | `[]` |
 | `get` или `create` | Строка на каждое поле | Запись |
 | `count` | Число | Число |
+| `count-by-group` | Строка на каждую группу, с её числом | `groups` и `hasMore` |
 | `update` | Пустая строка | `{}` |
 | `delete` | `Monitor <id> deleted successfully.` | `_id` записи и `"deleted": true` |
 | `acknowledge`, `resolve`, `start` или `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | `_id` записи, действие `action`, признак изменения `changed` и её `state` |

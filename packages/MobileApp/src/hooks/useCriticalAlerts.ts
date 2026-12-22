@@ -92,6 +92,8 @@ export function useCriticalAlerts(): CriticalAlertsState {
    */
   const turnOnWhenAllowedRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
+  // Mutex so rapid toggles or foreground auto-enable cannot race.
+  const isBusyRef: React.MutableRefObject<boolean> = useRef<boolean>(false);
   // The latest setEnabled, for the foreground listener set up before it.
   const setEnabledRef: React.MutableRefObject<
     ((enabled: boolean) => Promise<void>) | null
@@ -230,6 +232,10 @@ export function useCriticalAlerts(): CriticalAlertsState {
 
   const setEnabled: (enabled: boolean) => Promise<void> = useCallback(
     async (enabled: boolean): Promise<void> => {
+      if (isBusyRef.current) {
+        return;
+      }
+      isBusyRef.current = true;
       setIsBusy(true);
       setError("");
       turnOnWhenAllowedRef.current = false;
@@ -319,6 +325,7 @@ export function useCriticalAlerts(): CriticalAlertsState {
           // Already reported above.
         });
       } finally {
+        isBusyRef.current = false;
         if (isMountedRef.current) {
           setIsBusy(false);
         }

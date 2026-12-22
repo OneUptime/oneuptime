@@ -110,7 +110,7 @@ jest.mock("../../../UI/Utils/Translation", () => {
     "Select User",
     "Unknown User",
     "Only one user can be assigned to this role.",
-    "No incident roles defined. Go to Incidents → Settings → Incident Roles to create roles first.",
+    "No incident roles defined. Go to Incidents → Settings → Fields & Workflow to create roles first.",
     "Remove {{member}} from {{role}}",
     "Unknown Role",
     "Project not found",
@@ -374,7 +374,7 @@ describe("the incident roles picker", () => {
 
     expect(
       await screen.findByText(
-        "«No incident roles defined. Go to Incidents → Settings → Incident Roles to create roles first.»",
+        "«No incident roles defined. Go to Incidents → Settings → Fields & Workflow to create roles first.»",
       ),
     ).toBeInTheDocument();
   });
@@ -590,7 +590,7 @@ describe("a form that has the roles and the people already", () => {
 
     expect(
       screen.getByText(
-        "«No incident roles defined. Go to Incidents → Settings → Incident Roles to create roles first.»",
+        "«No incident roles defined. Go to Incidents → Settings → Fields & Workflow to create roles first.»",
       ),
     ).toBeInTheDocument();
     expect(getListMock).not.toHaveBeenCalled();

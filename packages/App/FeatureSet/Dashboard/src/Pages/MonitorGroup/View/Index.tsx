@@ -60,6 +60,7 @@ import MonitorGroupMonitorsCopy, {
 import NoMonitorsStatus from "../../../Components/MonitorGroup/NoMonitorsStatus";
 import MonitorGroupDisabledStatus from "../../../Components/MonitorGroup/MonitorGroupDisabledStatus";
 import MonitorGroupMonitoringCard from "../../../Components/MonitorGroup/MonitorGroupMonitoringCard";
+import MonitorGroupWhoIsToldCard from "../../../Components/MonitorGroup/MonitorGroupWhoIsToldCard";
 import UsedByCard from "../../../Components/UsedBy/UsedByCard";
 import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
 import { fetchMonitorGroupMonitoringSummary } from "../../../Components/MonitorGroup/MonitorGroupMonitoringAPI";
@@ -678,6 +679,12 @@ const MonitorGroupView: FunctionComponent<
             />
           )}
         </Card>
+      )}
+
+      {monitorCount !== 0 ? (
+        <MonitorGroupWhoIsToldCard monitorGroupId={modelId} />
+      ) : (
+        <></>
       )}
 
       {/*

@@ -68,13 +68,18 @@ describe("Dashboard custom domains (English docs)", () => {
       flow.match(/\d+[ -](?:minutes?|hours?)/g) || [];
 
     expect(timings.length).toBeGreaterThan(0);
+    /*
+     * A missing record is looked for every 15 minutes only in its first
+     * hour, and less often after (CustomDomainCheckScheduleDocs, #12687):
+     * no "15-minute check" stands for the sweeps any more.
+     */
     expect(
       new Set(
         timings.map((timing: string) => {
           return timing.replace("-", " ");
         }),
       ),
-    ).toEqual(new Set(["15 minutes", "15 minute"]));
+    ).toEqual(new Set(["15 minutes"]));
   });
 
   it("describes Add Custom Domain: one field, the domain verified in place, the certificate under More fields", () => {

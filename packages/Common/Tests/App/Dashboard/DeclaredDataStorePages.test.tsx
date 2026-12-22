@@ -118,7 +118,8 @@ import {
   DeclaredStoreRetentionBasis,
 } from "../../../Types/DataSecurity/DeclaredDataStore";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import { PROJECT_ID, goTo, renderMenu, titlesInMenu } from "./SideMenuHarness";
 

@@ -401,8 +401,7 @@ describe("Products menu sections", () => {
       "Essentials",
       "Observability",
       "Security",
-      "AI",
-      "Code",
+      "AI & Code",
       "Resources",
       "Infrastructure",
       "Cloud",
@@ -439,31 +438,22 @@ describe("Products menu sections", () => {
         "Traces",
         "Profiles",
         "Exceptions",
-        "AI / LLM",
+        "LLM Observability",
         "Data Observability",
         "Topology",
       ],
     });
   });
 
-  test("AI is what you ask and read; Code is the work AI does in your code", () => {
+  test("AI & Code holds AI Insights and Code together, while Ask AI stays in the header", () => {
     openProductsMenu();
 
     const sections: Array<MenuSection> = readMenuSections();
     expect(
       sections.find((section: MenuSection): boolean => {
-        return section.heading === "AI";
+        return section.heading === "AI & Code";
       }),
-    ).toEqual({ heading: "AI", items: ["Ask AI", "AI Insights"] });
-    /*
-     * One item, Code: the repositories first, each repository's tasks
-     * inside it - not Tasks plus Code Repositories.
-     */
-    expect(
-      sections.find((section: MenuSection): boolean => {
-        return section.heading === "Code";
-      }),
-    ).toEqual({ heading: "Code", items: ["Code"] });
+    ).toEqual({ heading: "AI & Code", items: ["AI Insights", "Code"] });
   });
 
   test("the Code item says what it does, and that GitHub is connected there", () => {
@@ -514,7 +504,7 @@ describe("Products menu sections", () => {
     });
   });
 
-  test("Infrastructure lists what you run yourself, most common first", () => {
+  test("Infrastructure groups its 13 platforms into 4 cohesive hubs", () => {
     openProductsMenu();
 
     const infrastructure: MenuSection = readMenuSections().find(
@@ -525,6 +515,8 @@ describe("Products menu sections", () => {
 
     expect(infrastructure.items).toEqual([
       "Hosts",
+      "Network",
+      "IoT",
       "Kubernetes",
       "Docker",
       "Docker Swarm",
@@ -535,8 +527,6 @@ describe("Products menu sections", () => {
       "XCP-ng",
       "Ceph",
       "Storage Arrays",
-      "Network",
-      "IoT",
     ]);
   });
 
@@ -587,10 +577,11 @@ describe("Products menu sections", () => {
      * joined Observability as the 46th, OpenStack (#5676) joined
      * Infrastructure as the 47th, and XCP-ng (#10995) as the 48th.
      */
-    expect(titles).toHaveLength(48);
-    expect(new Set(titles).size).toBe(48);
+    expect(titles).toHaveLength(47);
+    expect(new Set(titles).size).toBe(47);
     expect(titles).toContain("App Platforms");
     expect(titles).not.toContain("Code Repositories");
+    expect(titles).not.toContain("Ask AI");
     expect(titles).toContain("Forms");
   });
 });
@@ -611,8 +602,7 @@ describe("the Products menu opens on the essentials", () => {
     expect(foldedSectionNames()).toEqual([
       "Observability",
       "Security",
-      "AI",
-      "Code",
+      "AI & Code",
       "Resources",
       "Infrastructure",
       "Cloud",
@@ -654,8 +644,8 @@ describe("the Products menu opens on the essentials", () => {
       "3 products Cloud, App Platforms, Serverless",
     );
     expect(
-      within(productsMenu()).getByRole("button", { name: "Code" }),
-    ).toHaveAccessibleDescription("1 product Code");
+      within(productsMenu()).getByRole("button", { name: "AI & Code" }),
+    ).toHaveAccessibleDescription("2 products AI Insights, Code");
     expect(
       within(productsMenu()).getByRole("button", { name: "Security" }),
     ).toHaveAccessibleDescription("2 products Security Events, Data Security");
@@ -759,12 +749,12 @@ describe("Products menu descriptions say what each product is for", () => {
     expect(headings).toContain(
       lookupNested(DE, "navbar.categories.analyticsAutomation"),
     );
-    expect(headings).toContain(lookupNested(DE, "navbar.categories.code"));
+    expect(headings).toContain(lookupNested(DE, "navbar.categories.ai"));
     expect(headings).toContain(lookupNested(DE, "navbar.categories.cloud"));
     expect(headings).toContain(lookupNested(DE, "navbar.categories.security"));
     expect(headings).not.toContain("navbar.categories.cloud");
     expect(headings).not.toContain("navbar.categories.infrastructure");
-    expect(headings).not.toContain("navbar.categories.code");
+    expect(headings).not.toContain("navbar.categories.ai");
     expect(headings).not.toContain("navbar.categories.security");
   });
 });

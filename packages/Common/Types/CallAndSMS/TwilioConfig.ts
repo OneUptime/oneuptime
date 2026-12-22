@@ -1,3 +1,4 @@
+import ObjectID from "../ObjectID";
 import Phone from "../Phone";
 import { TwilioConfigUse } from "./TwilioConfigUse";
 
@@ -36,4 +37,11 @@ export default interface TwilioConfig {
    * voice in the Twilio Console.
    */
   callVoice?: string | undefined;
+  /*
+   * The project's Twilio config it is (ProjectCallSMSConfig's id), so the
+   * Notification service can write down how the SMS and calls sent through
+   * it went, on that config (#12937). None for the OneUptime server's own
+   * account.
+   */
+  projectCallSmsConfigId?: ObjectID | undefined;
 }

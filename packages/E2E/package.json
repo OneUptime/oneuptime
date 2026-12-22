@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/e2e",
-  "version": "18.1.0",
+  "version": "18.8.0",
   "description": "",
   "repository": {
     "type": "git",
@@ -127,6 +127,7 @@
     "test-owners-on-create-ui": "playwright test --config playwright.owners-on-create-ui.config.ts",
     "test-first-on-call-policy-ui": "playwright test --config playwright.first-on-call-policy-ui.config.ts",
     "test-on-call-guided-setup-ui": "playwright test --config playwright.on-call-guided-setup-ui.config.ts",
+    "test-on-call-person-colors-ui": "playwright test --config playwright.on-call-person-colors-ui.config.ts",
     "test-website-down-guided-setup-ui": "playwright test --config playwright.website-down-guided-setup-ui.config.ts",
     "test-status-page-telemetry-guided-setups-ui": "playwright test --config playwright.status-page-telemetry-guided-setups-ui.config.ts",
     "test-journeys-ui": "playwright test --config playwright.journeys-ui.config.ts",
@@ -159,11 +160,15 @@
   "author": "OneUptime <hello@oneuptime.com> (https://oneuptime.com/)",
   "license": "Apache-2.0",
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.0",
+    "@simplewebauthn/server": "^13.2.2",
+    "@types/js-yaml": "^4.0.9",
     "@types/node": "^26.1.1"
   },
   "dependencies": {
     "@playwright/test": "^1.63.0",
     "Common": "file:../Common",
+    "js-yaml": "^4.3.2",
     "lighthouse": "^13.5.0",
     "playwright": "^1.63.0",
     "typescript": "^5.9.2"

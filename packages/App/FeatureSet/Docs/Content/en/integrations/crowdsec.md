@@ -147,7 +147,7 @@ How a ban is made, and how it ends:
 
 - Each block is one ban decision, made as `cscli decisions add` makes one, under the scenario `oneuptime/blocklist`. CrowdSec keeps it as a manual decision, so it is never shared with CrowdSec's Central API unless you share manual decisions. OneUptime reads and removes only its own bans, never one a person or CrowdSec made.
 - A block with an end is a ban until exactly that end, and CrowdSec lifts it then by itself, whether or not OneUptime can reach it. A block until it is lifted is a ban of 7 days, renewed once 3 days or less are left, so a ban OneUptime no longer keeps ends within a week.
-- **Lift** removes the ban at the next pass, within a minute. A ban removed in CrowdSec, by `cscli decisions delete` or a flush, is made again at the next pass while the block lasts.
+- **Lift** removes the ban within a minute. A ban removed in CrowdSec, by `cscli decisions delete` or a flush, is made again within a few minutes while the block lasts.
 - An address or a range on one of CrowdSec's allowlists is never banned: the block shows it as not enforced there, naming the allowlist, and a ban already made is removed once an allowlist holds it.
 - Your project's own addresses, such as your **Trusted Proxies**, load balancers and edges, are never blocked anywhere, CrowdSec included. When CrowdSec bans one itself, OneUptime says so (see [When CrowdSec bans one of your own addresses](#when-crowdsec-bans-one-of-your-own-addresses)).
 - A domain, a URL or a file is not sent to CrowdSec.

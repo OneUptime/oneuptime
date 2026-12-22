@@ -14,7 +14,7 @@ A Website monitor checks that a web page answers. On every check a probe request
 
 ## How it works
 
-On each check, a probe requests the URL, follows any redirects, and records what came back: the status code, the response time, the headers and, when a criteria needs it, the body. A request that fails, times out, answers with a `4xx` or `5xx` status, or takes longer than 10 seconds is tried again, up to the number of retries you allow. OneUptime then runs the result through the monitor's criteria.
+On each check, a probe requests the URL, follows any redirects, and records what came back: the status code, the response time, the headers and, when a criteria needs it, the body. A request that fails, times out, answers with a `4xx` or `5xx` status, or takes longer than 10 seconds is tried again, up to the number of retries you allow, unless the monitor's criteria accept that answer as it is. OneUptime then runs the result through the monitor's criteria.
 
 ```mermaid title="One check of a website"
 flowchart TB
@@ -28,7 +28,7 @@ flowchart TB
     criteria -->|"2xx or 3xx"| up["Operational"]
 ```
 
-When none of the monitor's criteria reads the response body (a **Response Body** or **JavaScript Expression** filter), the probe sends a `HEAD` request instead of a `GET`, and repeats it as a `GET` if the server rejects `HEAD`. Your server's access logs can show either.
+When none of the monitor's criteria reads the response body (a **Response Body** or **JavaScript Expression** filter), the probe sends a `HEAD` request instead of a `GET`, and repeats it as a `GET` if the server rejects `HEAD`. Your server's access logs can show either. After a server answers `HEAD` with `405` or `501`, that monitor sends `GET` straight away for the next hour. A monitor whose criteria count only an error status as online, such as the `401` of a page behind a sign-in, always sends `GET`.
 
 The probe checks the site's certificate as a browser does, including whether its issuer has revoked it. A revoked certificate fails the check like an expired one: the monitor goes offline, and the failure cause says the certificate was revoked. **Allow self-signed certificates** turns these checks off for the monitor's own host name.
 
@@ -137,9 +137,9 @@ The client certificate is only presented while the request stays on the monitor 
 
 #### Retries and timeouts
 
-**Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. The probe waits one second between attempts, and every attempt gets the full **Request Timeout (seconds)**.
+**Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. The probe waits one second between attempts. A check fits in 90% of the monitoring interval: every attempt gets the full **Request Timeout (seconds)**, or what is left of that time when it is less, and a failed attempt is retried only when there is time left for another as long. A monitor checked every minute, with the 60-second default, gets one attempt of 54 seconds when nothing answers.
 
-These failures are retried: connection errors, timeouts, `4xx` and `5xx` responses, and responses slower than 10 seconds. These are not, because trying again cannot change them: an invalid or blocked URL, more than 10 redirects, and a response larger than 512 KiB.
+These failures are retried: connection errors, timeouts, `4xx` and `5xx` responses, and responses slower than 10 seconds. These are not, because trying again cannot change them: an invalid or blocked URL, more than 10 redirects, and a response larger than 512 KiB. Nor is a `4xx` or `5xx` status your criteria count as online, such as the `401` of a page behind a sign-in or the `404` of an address that must stay gone. A response slower than 10 seconds is retried only when a criteria reads the response time.
 
 ## Criteria
 

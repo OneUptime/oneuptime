@@ -104,7 +104,7 @@ Hver side beholder sagens sidehoved øverst: nummer, prioritet, status og titel,
 - **Påvirkning**, på **Oversigt**: hvad sagen sætter på spil: om OneUptime har set dens poster blive nået fra internettet, hvem der ejer dem, hvad der sidst blev ændret på dem, og data i fare - de datalagre med følsomme data, som sagen nævner, eller som dens brugere og roller kan nå (se [Datasikkerhedsintegrationer](/docs/data-security/integrations#security-operations)). Fold den ud for at se, hvad hver post kalder, og hvad der kalder den, de monitorer og statussider, der holder øje med den, og de maskiner, sagens adresser talte med.
 - **MITRE ATT&CK**, på **Oversigt**: de taktikker og teknikker, som sagens detektioner knyttes til, hver med et link til sin side på attack.mitre.org.
 - **Tidslinje**: alt, hvad der skete med sagen, med hvem der gjorde det.
-- **Forløb**: hvad der skete, i rækkefølge, på tværs af OneUptime: hver detektion og sikkerhedshændelserne bag den, hvor langt deres forespørgsler nåede, de undtagelser, de udløste, ændringerne på de poster, sagen nævner, de hændelser og alarmer, der opstod på dem, og hvad teamet gjorde. En scanners mange forsøg er én linje, og hver linje åbner det, den nævner, for eksempel forespørgslens trace eller undtagelsen.
+- **Forløb**: hvad der skete, i rækkefølge, på tværs af OneUptime: hver detektion og sikkerhedshændelserne bag den, hvor langt deres forespørgsler nåede, de undtagelser, de udløste, ændringerne på de poster, sagen nævner, de hændelser og advarsler, der opstod på dem, og hvad teamet gjorde. En scanners mange forsøg er én linje, og hver linje åbner det, den nævner, for eksempel forespørgslens trace eller undtagelsen.
 - **Detektioner**: det, der blev udløst og åbnede sagen eller blev føjet til den, hvor ofte, og den seneste matchende begivenhed.
 - **Entiteter**: de brugere, værter og adresser, sagen handler om, med deres aktivitet på tværs af alle dine sikkerhedsbegivenheder de seneste 7 dage. Hver af dem åbnes i **Korrelér**.
 - **Forbundne signaler**: de værter, klynger, tjenester og medlemmer, sagen nævner, som OneUptime kender dem, og hvad der skete på hver af dem omkring sagens detektioner: deres protokoller, spor og metrikker, hvad der er åbent på dem, og hvad der ændrede sig. Se [Forbundne signaler](/docs/telemetry/security-connected-signals).
@@ -225,7 +225,7 @@ Kortene vises for de af sagens læsere, der også må læse datalageret og dets 
 
 ## Sagsprioriteter og sagsstatusser
 
-Hvert projekt har sine egne sagsprioriteter og sagsstatusser, under **Produkter → Sikkerhedshændelser → Indstillinger → Sagsprioriteter** og **Sagsstatusser**. Omdøb dem, giv dem en anden farve, træk dem i en anden rækkefølge, og tilføj dine egne, f.eks. en status "Triage" eller en prioritet "Nødsituation" over **Kritisk**. Et nyt navn vises alle steder på én gang: i køen, på sagssiderne og oversigten, i notifikationer, i Slack, Microsoft Teams og Mattermost og i playbook-beskeder.
+Hvert projekt har sine egne sagsprioriteter og sagsstatusser, under **Produkter → Sikkerhedshændelser → Indstillinger → Sagsprioriteter** og **Sagsstatusser**. Omdøb dem, giv dem en anden farve, træk dem i en anden rækkefølge, og tilføj dine egne, f.eks. en status "Triage" eller en prioritet "Nødsituation" over **Kritisk**. Et nyt navn vises alle steder på én gang: i køen, på sagssiderne og oversigten, i notifikationer, i Slack, Microsoft Teams, Mattermost og Matrix og i playbook-beskeder.
 
 Nogle er indbyggede, fordi OneUptime læser, hvad de betyder. De kan omdøbes og få en anden farve, men ikke slettes eller arkiveres, og de beholder deres rækkefølge:
 
@@ -238,7 +238,7 @@ Nogle er indbyggede, fordi OneUptime læser, hvad de betyder. De kan omdøbes og
 | Prioriteterne Kritisk, High, Medium, Low og Til orientering | En detektion åbner sin sag med prioriteten for sin alvorlighed, og en sag, som nogen åbner, starter på Medium |
 
 - Hvor en status står, afgør, hvad en sag i den tæller som, som kolonnen **Tæller som** viser: fra den kvitterede status og ned som kvitteret, fra den inddæmmede status og ned som inddæmmet, fra den lukkede status og ned som lukket. En status, du tilføjer, kommer lige over den lukkede status, og når du flytter en sag til en status, der lukker den, bliver du først bedt om en konklusion.
-- En prioritets plads er dens hastegrad, den mest presserende først: **For sager af mindst**, valgene for notifikationer og reglerne for Slack, Microsoft Teams og Mattermost læser denne rækkefølge. En prioritet, du tilføjer, kommer sidst, og kolonnen **Detekteringens alvorlighed** viser, hvilke detektioner der åbner deres sager med hver indbygget prioritet.
+- En prioritets plads er dens hastegrad, den mest presserende først: **For sager af mindst**, valgene for notifikationer og reglerne for Slack, Microsoft Teams, Mattermost og Matrix læser denne rækkefølge. En prioritet, du tilføjer, kommer sidst, og kolonnen **Detekteringens alvorlighed** viser, hvilke detektioner der åbner deres sager med hver indbygget prioritet.
 
 For at holde op med at bruge en status eller prioritet, du selv har lavet, skal du bruge **Arkiver** i dens række. Ingen kan vælge den igen, og API'et, Terraform og MCP afviser den, men de sager, der har den, beholder den, og du kan stadig filtrere på den. Arkiverede værdier står i den foldede sektion **Arkiverede sagsstatusser** eller **Arkiverede sagsprioriteter** under tabellen, hvor **Fjern fra arkivet** henter en tilbage. **Slet** afvises, så længe sager har værdien, eller en playbook kører fra prioriteten.
 
@@ -319,9 +319,9 @@ Der sendes ingen WhatsApp-beskeder for sikkerhedssager. En push-notifikation åb
 
 Et trin, der venter på din godkendelse, når dig i Slack eller Microsoft Teams som en besked, du kan godkende fra, og dens e-mail siger, hvad trinnet vil gøre og hvorfor: se [Godkend fra Slack og Microsoft Teams](#godkend-fra-slack-og-microsoft-teams).
 
-### Slå op i Slack-, Microsoft Teams- og Mattermost-kanaler
+### Slå op i Slack-, Microsoft Teams-, Mattermost- og Matrix-kanaler
 
-For at slå op i en kanal tilføjer du en regel under **Produkter → Sikkerhedshændelser → Arbejdsområde → Slack** (eller **Microsoft Teams** eller **Mattermost**). Er ingen af dem forbundet, er sektionens eneste punkt **Forbind et arbejdsområde**. En regel angiver de kanaler, den slår op i (og i Microsoft Teams chattene), og, hvis du vil, de sager, den gælder for:
+For at slå op i en kanal tilføjer du en regel under **Produkter → Sikkerhedshændelser → Arbejdsområde → Slack** (eller **Microsoft Teams**, **Mattermost** eller **Matrix**). Er ingen af dem forbundet, er sektionens eneste punkt **Forbind et arbejdsområde**. En regel angiver de kanaler, den slår op i (og i Microsoft Teams chattene), og, hvis du vil, de sager, den gælder for:
 
 | Betingelse | Matcher på |
 | --- | --- |
@@ -380,6 +380,7 @@ En deaktiveret playbook kører hverken af sig selv eller manuelt.
 | Contain | End the user's Okta sessions | Logger den bruger, sagen handler om, ud af Okta og tilbagekalder deres tokens |
 | Contain | Contain the host in CrowdStrike | Isolerer den vært, sagen handler om, fra netværket med CrowdStrike Falcon |
 | Contain | Isolate the device in Microsoft Defender | Isolerer den vært, sagen handler om, med Microsoft Defender for Endpoint |
+| Contain | Quarantine the container in NeuVector | Sætter den container eller Kubernetes-pod, sagen handler om, i karantæne i NeuVector og blokerer al netværkstrafik |
 | Contain | Disable the user in Microsoft Entra ID | Deaktiverer i Microsoft Entra ID kontoen for den bruger, sagen handler om |
 | Contain | Sign the user out of Microsoft Entra ID | Logger den bruger, sagen handler om, ud af Microsoft Entra ID overalt og tilbagekalder brugerens opdateringstokens |
 | Contain | Suspend the user in Google Workspace | Suspenderer i Google Workspace den bruger, sagen handler om |
@@ -387,6 +388,7 @@ En deaktiveret playbook kører hverken af sig selv eller manuelt.
 | Contain | Unsuspend the user in Okta | Ophæver suspenderingen af den bruger, sagen handler om, i Okta |
 | Contain | Lift containment in CrowdStrike | Ophæver CrowdStrike Falcons netværksisolering af den vært, sagen handler om |
 | Contain | Release the device in Microsoft Defender | Frigiver den vært, sagen handler om, fra isoleringen i Microsoft Defender for Endpoint |
+| Contain | Release the container in NeuVector | Frigiver den container eller Kubernetes-pod, sagen handler om, fra karantæne i NeuVector |
 | Contain | Enable the user in Microsoft Entra ID | Aktiverer igen i Microsoft Entra ID kontoen for den bruger, sagen handler om |
 | Contain | Unsuspend the user in Google Workspace | Ophæver i Google Workspace suspenderingen af den bruger, sagen handler om |
 | Contain | Bloker offentlig adgang til datalagre | Blokerer offentlig adgang til hver bucket eller storage account, sagen handler om, gennem dens cloudforbindelse |
@@ -401,7 +403,7 @@ En deaktiveret playbook kører hverken af sig selv eller manuelt.
 
 En playbook har højst 25 trin. De kører i rækkefølge, hvert trin, når det foregående er færdigt. Hvert trin kan også:
 
-- **Kræver godkendelse**: stoppe kørslen før trinnet, indtil nogen godkender det på sagen. De ni trin, der lukker nogen ude, stopper altid kørslen, medmindre en Sikkerhedsadministrator slår det fra. **Run a runbook**, **Post a status page announcement** og de to datalagertrin starter med godkendelse slået til, fordi de kører kommandoer på jeres systemer, taler til jeres kunder eller ændrer en clouds indstillinger; den, der tilføjer trinnet, kan slå det fra.
+- **Kræver godkendelse**: stoppe kørslen før trinnet, indtil nogen godkender det på sagen. De ti trin, der lukker nogen ude, stopper altid kørslen, medmindre en Sikkerhedsadministrator slår det fra. **Run a runbook**, **Post a status page announcement** og de to datalagertrin starter med godkendelse slået til, fordi de kører kommandoer på jeres systemer, taler til jeres kunder eller ændrer en clouds indstillinger; den, der tilføjer trinnet, kan slå det fra.
 - **Kør dette trin**: **Altid**, eller kun efter resultater af tidligere trin, f.eks. at **Tjek entiteter mod trusselsinformation** finder en kendt ondsindet entitet; se [Forgren efter et trins resultat](#forgren-efter-et-trins-resultat).
 - **Fortsæt, hvis det mislykkes**: køre det næste trin, selv om dette mislykkes. Er den slået fra, stopper et mislykket trin kørslen. Den findes under **Flere felter** sammen med **Kør dette trin**.
 
@@ -445,6 +447,7 @@ Contain-trinnene handler gennem en forbindelse, der skal have mere end læseadga
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Et API-token, der må administrere brugere |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | En API-klient med skriveadgang til scopet Hosts |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | En app med tilladelsen Machine.Isolate |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | En controller-URL og en API-nøgle eller brugerkonto med tilladelse til at se og sætte workloads i karantæne |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | En app med programtilladelserne User.Read.All, User.EnableDisableAccount.All og User.RevokeSessions.All |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domæneomfattende delegering med scopes admin.directory.user og admin.directory.user.security, for en administrator, der administrerer brugeren |
 | Bloker offentlig adgang til datalagre, Tilbagekald deling af datalager | Datalagerets cloudforbindelse | **Datasikkerhedsrespons** slået til, og dens opsætningskommando kørt igen |
@@ -462,11 +465,11 @@ De to datalagertrin handler på de datalagre, sagen handler om, højst 10: dem f
 
 #### Beskyttede entiteter
 
-**Beskyttede entiteter**, under **Playbooks** i menuen, viser de brugere, værter, IP-adresser, domæner og filer, som ingen playbook inddæmmer, og som blokeringslisten aldrig blokerer, f.eks. nødadgangskonti, domænecontrollere, VPN-gateways, kontoradresser, dine domæner og dine builds. En værdi matcher uden forskel på store og små bogstaver, og `*` står for en vilkårlig række tegn: `svc-*` beskytter alle tjenestekonti. En adressepost er en adresse eller et interval, f.eks. `203.0.113.0/24`, som beskytter alle adresser i det. En domænepost, f.eks. `status.acme.com`, blokeres aldrig, og det gør et domæne over den heller ikke, da dets blokering også ville blokere den; skriv `*.` foran et domæne, f.eks. `*.acme.com`, for også at beskytte hvert navn under det. En filhash-post, MD5, SHA-1 eller SHA-256, beskytter den fil: Angiv hashene af den software, du leverer. Et trin melder en beskyttet bruger eller vært som beskyttet og lader den være i fred. Sikkerhedsadministratorer vedligeholder listen.
+**Beskyttede entiteter**, under **Playbooks** i menuen, viser de brugere, værter, containere, IP-adresser, domæner og filer, som ingen playbook inddæmmer, og som blokeringslisten aldrig blokerer, f.eks. nødadgangskonti, domænecontrollere, VPN-gateways, kontoradresser, dine domæner og dine builds. En værdi matcher uden forskel på store og små bogstaver, og `*` står for en vilkårlig række tegn: `svc-*` beskytter alle tjenestekonti. En adressepost er en adresse eller et interval, f.eks. `203.0.113.0/24`, som beskytter alle adresser i det. En domænepost, f.eks. `status.acme.com`, blokeres aldrig, og det gør et domæne over den heller ikke, da dets blokering også ville blokere den; skriv `*.` foran et domæne, f.eks. `*.acme.com`, for også at beskytte hvert navn under det. En filhash-post, MD5, SHA-1 eller SHA-256, beskytter den fil: Angiv hashene af den software, du leverer. Et trin melder en beskyttet bruger eller vært som beskyttet og lader den være i fred. Sikkerhedsadministratorer vedligeholder listen.
 
 #### Godkendelse
 
-De ni trin, der lukker nogen ude, venter på godkendelse. Kun en Sikkerhedsadministrator kan slå **Kræver godkendelse** fra for et af dem, og OneUptime registrerer, hvem der gjorde det. Godkendelsen viser under **Handl på** de brugere eller værter, trinnet ville handle på, alle markeret: fjern markeringen ved dem, det skal lade være i fred. Beskyttede brugere og værter tilbydes ikke. Den, der startede en kørsel, kan ikke godkende dens trin: det gør en anden, men vedkommende kan stadig afvise det.
+De ti trin, der lukker nogen ude, venter på godkendelse. Kun en Sikkerhedsadministrator kan slå **Kræver godkendelse** fra for et af dem, og OneUptime registrerer, hvem der gjorde det. Godkendelsen viser under **Handl på** de brugere eller værter, trinnet ville handle på, alle markeret: fjern markeringen ved dem, det skal lade være i fred. Beskyttede brugere og værter tilbydes ikke. Den, der startede en kørsel, kan ikke godkende dens trin: det gør en anden, men vedkommende kan stadig afvise det.
 
 #### Godkend fra Slack og Microsoft Teams
 
@@ -481,7 +484,7 @@ Mattermost får godkendelsen som tekst, uden knapper.
 
 #### Fortryd
 
-Fortryd-trinnene handler på de brugere eller værter, sagen handler om, ligesom de trin, de fortryder. Når kørslen er stoppet, har en inddæmmet bruger eller vært også sin egen knap på sit trin: **Ophæv suspendering**, **Ophæv inddæmning**, **Frigiv**, **Aktivér** eller **Ophæv**. Et logout kan ikke fortrydes. Alt, hvad der fortrydes, gemmes på sagens tidslinje og i projektets auditlog. I OneUptime On-Call-appen viser sagen, hvad dens playbooks har inddæmmet, og hver af dem kan fortrydes derfra.
+Fortryd-trinnene handler på de brugere eller værter, sagen handler om, ligesom de trin, de fortryder. Når kørslen er stoppet, har en inddæmmet bruger, vært eller container også sin egen knap på sit trin: **Ophæv suspendering**, **Ophæv inddæmning**, **Frigiv**, **Aktivér** eller **Ophæv**. Et logout kan ikke fortrydes. Alt, hvad der fortrydes, gemmes på sagens tidslinje og i projektets auditlog. I OneUptime On-Call-appen viser sagen, hvad dens playbooks har inddæmmet, og hver af dem kan fortrydes derfra.
 
 ### Blokeringsliste
 
@@ -543,7 +546,7 @@ Over dem viser et bånd, hvordan sikkerhed er sat op: dens kilder, detektioner, 
 
 - **Entitetsrisiko** rangerer brugere, værter og adresser efter deres risikoscore, de mest risikable først, og **Mest risikable entiteter** på oversigten viser toppen af den samme liste. Vælg en entitet for at se, hvorfor den er risikabel. Under listen slår **Slå en entitet op** enhver værdi op på tværs af 30 dages begivenheder, også et domæne eller en fil-hash, og åbner den i **Korrelér**.
 - **Regelbibliotek** har færdige detektionsregler til trusler mod identitet, endpoints, cloud, netværk, web og Kubernetes. Hver er en Sigma-regel, skrevet til de felter, som alle forbundne kilder normaliseres til. Dens række viser, hvad den finder, de MITRE ATT&CK-taktikker og -teknikker, den er mærket med, de hændelser, den læser, og om der er kommet nogen inden for de seneste 7 dage (**Modtages** eller **Modtages ikke**), samt dens alvorlighed. Afgræns listen efter kategori, efter de data, reglerne læser, og efter om du har tilføjet dem, eller søg i den efter navn, ATT&CK-teknik eller alvorlighed; sidens adresse husker filtrene. Vælg en regel for at se detaljerne: hvordan du begynder at sende de hændelser, den læser, hvordan den kører, og dens Sigma-regel. **Tilføj** opretter den som din egen detektionsregel, slået til, og den åbner sager i stedet for advarsler; du ændrer den under **Detektionsregler** som enhver anden. Reglerne markeret **Anbefalet** finder trusler i data, OneUptime allerede har, og én knap tilføjer dem, du ikke har endnu.
-- **ATT&CK-dækning** viser taktikkerne i MITRE ATT&CK, hver med hvor mange af dens teknikker dine aktiverede regler dækker, og hvor mange flere **Regelbibliotek** har regler til. Åbn en taktik for dens teknikker, eller skift til **Matrix** for hele matricen. Vælg en teknik for at se de regler fra biblioteket, der dækker den, og åbne **Regelbibliotek** på dem.
+- **ATT&CK-dækning** viser taktikkerne i MITRE ATT&CK, hver med hvor mange af dens teknikker dine aktiverede regler dækker, og hvor mange flere **Regelbibliotek** har regler til. Åbn en taktik for dens teknikker, eller skift til **ATT&CK-matrix** for hele matricen. Vælg en teknik for at se de regler fra biblioteket, der dækker den, og åbne **Regelbibliotek** på dem.
 
 ## Automatisér
 

@@ -71,13 +71,17 @@ export default function ForgotPasswordScreen(): React.JSX.Element {
   };
 
   const backToSignIn: () => void = (): void => {
-    navigation.navigate("Login");
+    if (typeof navigation.popTo === "function") {
+      navigation.popTo("Login");
+    } else {
+      navigation.navigate("Login");
+    }
   };
 
   return (
     <AuthLayout
       title={isSent ? "Check your email" : "Reset your password"}
-      eyebrow="ACCOUNT RECOVERY"
+      eyebrow="Account recovery"
       icon={isSent ? "mail-open-outline" : "key-outline"}
       iconTone={isSent ? "success" : "accent"}
       compact
@@ -112,6 +116,7 @@ export default function ForgotPasswordScreen(): React.JSX.Element {
             placeholder="you@example.com"
             autoCapitalize="none"
             autoCorrect={false}
+            autoComplete="email"
             keyboardType="email-address"
             textContentType="emailAddress"
             returnKeyType="go"

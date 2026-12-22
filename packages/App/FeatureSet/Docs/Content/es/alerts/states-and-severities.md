@@ -167,7 +167,7 @@ Escribirla requiere permiso para editar la alerta, aparte del permiso para cambi
 La página **Cronología de estados** de la alerta es el registro de cada estado en el que ha estado. Su tarjeta los dibuja como una cronología: una banda con cada estado tan largo como duró y, debajo, cada cambio, del más reciente al más antiguo. **Tabla**, en la cabecera de la tarjeta, los muestra en filas, con **Estado de la alerta**, **Comienza en**, **Termina en** y **Duración**.
 
 - **Ver causa** muestra la causa raíz registrada con ese cambio.
-- **Ver registros** muestra lo que OneUptime registró cuando la alerta cambió, como la comprobación del monitor que lo provocó.
+- **Ver registros** muestra lo que OneUptime registró cuando la alerta cambió, como la comprobación del monitor que lo provocó. Cuando el cambio tiene más de 90 días, solo muestra el resumen de esa comprobación, salvo que un servidor autoalojado conserve las comprobaciones completas más tiempo: consulte [Retención de datos](/docs/telemetry/data-retention).
 
 Las filas se pueden añadir y eliminar, pero no editar, y una alerta siempre conserva al menos una. Eliminar la última fila devuelve la alerta al estado de la fila anterior.
 

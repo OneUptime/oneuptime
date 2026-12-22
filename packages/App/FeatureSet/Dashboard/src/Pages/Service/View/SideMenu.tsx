@@ -152,6 +152,36 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         />
 
         {/*
+         * Monitors watching this service (#11677): link existing monitors or
+         * create a new monitor pre-linked to this service right from here.
+         */}
+        <SideMenuItem
+          link={{
+            title: "Monitors",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_MONITORS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.AltGlobe}
+        />
+
+        {/*
+         * Upstream callers and downstream dependencies (services, databases,
+         * queues) scoped to this service (#11677).
+         */}
+        <SideMenuItem
+          link={{
+            title: "Dependencies",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_DEPENDENCIES] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Share}
+        />
+
+        {/*
          * The SLOs that measure this service's requests (#8443), as a
          * monitor's menu lists the SLOs that measure the monitor.
          */}
@@ -178,13 +208,23 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
+            title: "Custom Fields",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVICE_VIEW_CUSTOM_FIELDS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.TableCells}
+        />
+        <SideMenuItem
+          link={{
             title: "Feed",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SERVICE_VIEW_FEED] as Route,
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
       </SideMenuSection>
 
@@ -227,7 +267,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
 
         <SideMenuItem

@@ -61,6 +61,10 @@ interface MockFlowSettings {
   panOnScroll?: boolean;
 }
 let mockFlowSettings: MockFlowSettings | null = null;
+let mockMiniMapProps: {
+  position?: string;
+  nodeColor?: (node: Node) => string;
+} | null = null;
 
 /*
  * The infrastructure map draws one level of the tree: cards for the
@@ -76,7 +80,10 @@ jest.mock("reactflow", () => {
       props: MockFlowSettings & {
         nodes: Array<Node>;
         edges: Array<Edge>;
+        children?: React.ReactNode;
         onNodeClick: (event: React.MouseEvent, node: Node) => void;
+        onNodeMouseEnter?: (event: React.MouseEvent, node: Node) => void;
+        onNodeMouseLeave?: (event: React.MouseEvent, node: Node) => void;
         onEdgeClick?: (event: React.MouseEvent, edge: Edge) => void;
         onEdgeMouseEnter?: (event: React.MouseEvent, edge: Edge) => void;
         onEdgeMouseLeave?: (event: React.MouseEvent, edge: Edge) => void;
@@ -91,8 +98,15 @@ jest.mock("reactflow", () => {
                 type="button"
                 key={node.id}
                 data-testid={`node-${node.id}`}
+                data-classname={node.className || ""}
                 onClick={(event: React.MouseEvent): void => {
                   props.onNodeClick(event, node);
+                }}
+                onMouseEnter={(event: React.MouseEvent): void => {
+                  props.onNodeMouseEnter?.(event, node);
+                }}
+                onMouseLeave={(event: React.MouseEvent): void => {
+                  props.onNodeMouseLeave?.(event, node);
                 }}
               >
                 {node.data.title}
@@ -105,6 +119,7 @@ jest.mock("reactflow", () => {
                 type="button"
                 key={edge.id}
                 data-testid={`edge-${edge.id}`}
+                data-opacity={String(edge.style?.opacity ?? 1)}
                 aria-label={edge.ariaLabel}
                 onClick={(event: React.MouseEvent): void => {
                   props.onEdgeClick?.(event, edge);
@@ -121,6 +136,7 @@ jest.mock("reactflow", () => {
             );
           })}
           <span data-testid="edge-count">{props.edges.length}</span>
+          {props.children}
         </div>
       );
     },
@@ -129,6 +145,21 @@ jest.mock("reactflow", () => {
     },
     Controls: (): null => {
       return null;
+    },
+    MiniMap: (props: {
+      position?: string;
+      nodeColor?: (node: Node) => string;
+      ariaLabel?: string;
+    }): React.ReactElement => {
+      mockMiniMapProps = props;
+      return (
+        <div
+          data-testid="reactflow-minimap"
+          data-position={props.position || ""}
+          data-has-node-color={String(Boolean(props.nodeColor))}
+          aria-label={props.ariaLabel || ""}
+        />
+      );
     },
     Handle: (): null => {
       return null;
@@ -197,6 +228,7 @@ function kubernetesModel(): InfrastructureTopologyModel {
 afterEach(() => {
   cleanup();
   mockFlowSettings = null;
+  mockMiniMapProps = null;
 });
 
 describe("layoutInfrastructureMap", () => {
@@ -1430,5 +1462,101 @@ describe("a map inside a page (#4117)", () => {
     );
     expect(settings().zoomOnScroll).toBe(false);
     expect(settings().preventScrolling).toBe(false);
+  });
+});
+
+describe("InfrastructureGraph MiniMap & blast-radius spotlighting", () => {
+  test("shows a collapsible MiniMap at bottom-right when node count >= 8 and hides it below 8", () => {
+    const smallModel: InfrastructureTopologyModel = kubernetesModel();
+    render(
+      <InfrastructureGraph
+        model={smallModel}
+        nodeIds={collectMapCards(smallModel, null)}
+        onOpenNode={() => {}}
+        now={NOW}
+      />,
+    );
+    expect(screen.queryByTestId("reactflow-minimap")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("infrastructure-map-minimap-toggle"),
+    ).not.toBeInTheDocument();
+
+    cleanup();
+
+    const hosts: Array<TopologyEntity> = Array.from(
+      { length: 8 },
+      (_v: unknown, idx: number): TopologyEntity => {
+        return entity(`host-${idx}`, EntityType.Host, `host-${idx}`);
+      },
+    );
+    const largeModel: InfrastructureTopologyModel =
+      buildInfrastructureTopologyModel(hosts, []);
+    render(
+      <InfrastructureGraph
+        model={largeModel}
+        nodeIds={hosts.map((h: TopologyEntity): string => {
+          return h.entityKey!;
+        })}
+        onOpenNode={() => {}}
+        now={NOW}
+      />,
+    );
+
+    const miniMap: HTMLElement = screen.getByTestId("reactflow-minimap");
+    expect(miniMap).toHaveAttribute("data-position", "bottom-right");
+    expect(mockMiniMapProps?.nodeColor).toBeDefined();
+
+    const toggle: HTMLElement = screen.getByTestId(
+      "infrastructure-map-minimap-toggle",
+    );
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId("reactflow-minimap")).not.toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("reactflow-minimap")).toBeInTheDocument();
+  });
+
+  test("hovering a node dims unrelated cards and edges while keeping adjacent ones bright", () => {
+    const model: InfrastructureTopologyModel = kubernetesModel();
+    render(
+      <InfrastructureGraph
+        model={model}
+        nodeIds={collectMapCards(model, null)}
+        onOpenNode={() => {}}
+        now={NOW}
+      />,
+    );
+
+    // Hover checkout: service:api -> checkout stays bright; service:worker, jobs, node-a dim.
+    fireEvent.mouseEnter(screen.getByTestId("node-checkout"));
+
+    expect(
+      screen.getByTestId("node-checkout").getAttribute("data-classname"),
+    ).not.toContain("opacity-35");
+    expect(
+      screen.getByTestId("node-service:api").getAttribute("data-classname"),
+    ).not.toContain("opacity-35");
+    expect(
+      screen.getByTestId("node-jobs").getAttribute("data-classname"),
+    ).toContain("opacity-35");
+    expect(
+      screen.getByTestId("node-service:worker").getAttribute("data-classname"),
+    ).toContain("opacity-35");
+    expect(
+      screen.getByTestId("edge-api->checkout").getAttribute("data-opacity"),
+    ).toBe("1");
+    expect(
+      screen.getByTestId("edge-worker->jobs").getAttribute("data-opacity"),
+    ).toBe("0.35");
+
+    // Leaving clears dimming
+    fireEvent.mouseLeave(screen.getByTestId("node-checkout"));
+    expect(
+      screen.getByTestId("node-jobs").getAttribute("data-classname"),
+    ).not.toContain("opacity-35");
+    expect(
+      screen.getByTestId("edge-worker->jobs").getAttribute("data-opacity"),
+    ).toBe("1");
   });
 });

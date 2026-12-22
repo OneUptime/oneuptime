@@ -56,8 +56,8 @@ import { getJestSpyOn } from "../../Spy";
  *   - an OpenStack budget opens on its OpenStack cloud's Spend page, from
  *     the cloud's id the server sends beside it;
  *   - a workspace notification summary opens on the Summary tab of its
- *     workspace's Incidents or Alerts page - Slack, Microsoft Teams or
- *     Mattermost - from its workspace and type;
+ *     workspace's Incidents or Alerts page - Slack, Microsoft Teams,
+ *     Mattermost or Matrix - from its workspace and type;
  *   - an AI agent has no page in the Dashboard, and says so, in every
  *     language, rather than linking nowhere.
  */
@@ -381,6 +381,27 @@ describe("a workspace notification summary opens on its workspace's Summary tab"
       workspaceType: WorkspaceType.Mattermost,
       summaryType: WorkspaceNotificationSummaryType.AlertEpisode,
       page: PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST,
+    },
+    // Matrix's pages have the same Summary tab, since #13453.
+    {
+      workspaceType: WorkspaceType.Matrix,
+      summaryType: WorkspaceNotificationSummaryType.Incident,
+      page: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
+    },
+    {
+      workspaceType: WorkspaceType.Matrix,
+      summaryType: WorkspaceNotificationSummaryType.IncidentEpisode,
+      page: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
+    },
+    {
+      workspaceType: WorkspaceType.Matrix,
+      summaryType: WorkspaceNotificationSummaryType.Alert,
+      page: PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
+    },
+    {
+      workspaceType: WorkspaceType.Matrix,
+      summaryType: WorkspaceNotificationSummaryType.AlertEpisode,
+      page: PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
     },
   ];
 

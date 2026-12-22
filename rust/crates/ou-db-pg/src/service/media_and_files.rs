@@ -1,0 +1,1146 @@
+//! Attached-file cleanup, ShownImages/PublishedImages tracking, and ProjectUsageChanged announcements.
+
+use super::*;
+use crate::access_changes::{AccessChange, AccessChangeAnnouncer};
+use crate::metadata::{find_column, join_table_columns};
+use crate::relation_id;
+use ou_schema_ir::PgTableDescriptor;
+use serde_json::Value;
+use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+impl PgService {
+    /// Best-effort post-create media (`ShownImages`, `PublishedImages`) and
+    /// `ProjectUsageChanged` announcement (`#14421` Finding 7, `#14486` Finding 8).
+    pub(super) async fn after_create_media_and_usage(
+        &self,
+        table: &PgTableDescriptor,
+        record_id: Uuid,
+        persisted: &PgRow,
+        tenant_id: Option<&str>,
+    ) {
+        if let Some(pool) = self.primary_pool() {
+            if let Some(pid) = resolve_row_project_uuid(table, persisted, tenant_id) {
+                record_shown_images_for_rows(pool, table, &[(record_id, pid)], persisted).await;
+                publish_images_after_create(pool, table, record_id, pid).await;
+            }
+            if let (Some(announcer), Some(pid_str)) = (&self.access_changes, tenant_id) {
+                if table_belongs_to_switchable_product(table.table_name) {
+                    if let Ok(pid) = Uuid::parse_str(pid_str.trim()) {
+                        let has_other = row_exists_besides_id(pool, table, pid, record_id).await;
+                        if !has_other {
+                            announcer
+                                .announce(AccessChange::ProjectUsageChanged {
+                                    project_id: pid.to_string(),
+                                })
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) async fn snapshot_published_images_before_update(
+        &self,
+        table: &PgTableDescriptor,
+        ids: &[Uuid],
+        written_scalars: &PgRow,
+    ) -> HashMap<Uuid, HashSet<String>> {
+        let Some(pool) = self.primary_pool() else {
+            return HashMap::new();
+        };
+        if ids.is_empty() || !update_affects_published_images(table.table_name, written_scalars) {
+            return HashMap::new();
+        }
+        read_currently_published_tokens_for_rows(pool, table.table_name, ids, true).await
+    }
+
+    pub(super) async fn after_update_media(
+        &self,
+        table: &PgTableDescriptor,
+        updated_ids: &[Uuid],
+        written_scalars: &PgRow,
+        before_published: HashMap<Uuid, HashSet<String>>,
+    ) {
+        let Some(pool) = self.primary_pool() else {
+            return;
+        };
+        if updated_ids.is_empty() {
+            return;
+        }
+        // 1. ShownImages: record tokens written into image columns of updated rows.
+        let image_cols = get_image_columns_for_table(table);
+        let written_image_cols: Vec<&str> = image_cols
+            .into_iter()
+            .filter(|col| written_scalars.get(*col).is_some_and(|v| !v.is_null()))
+            .collect();
+        if !written_image_cols.is_empty() {
+            let mut tokens: Vec<String> = Vec::new();
+            for col in &written_image_cols {
+                if let Some(val) = written_scalars.get(*col) {
+                    for tok in extract_image_tokens_from_value(val) {
+                        if !tokens.contains(&tok) {
+                            tokens.push(tok);
+                        }
+                    }
+                }
+            }
+            if !tokens.is_empty() {
+                if let Some(tc) = table.tenant_column {
+                    let row_projects =
+                        fetch_record_project_pairs(pool, table.table_name, tc, updated_ids).await;
+                    if !row_projects.is_empty() {
+                        exec_record_shown_images(pool, table.table_name, &row_projects, &tokens)
+                            .await;
+                    }
+                }
+            }
+        }
+
+        // 2. PublishedImages: publish newly shown tokens and unpublish dropped tokens.
+        if update_affects_published_images(table.table_name, written_scalars) {
+            let after_published =
+                read_currently_published_tokens_for_rows(pool, table.table_name, updated_ids, true)
+                    .await;
+            for (pid, tokens) in &after_published {
+                if !tokens.is_empty() {
+                    let tok_list: Vec<String> = tokens.iter().cloned().collect();
+                    set_files_public_by_tokens(pool, *pid, &tok_list, true).await;
+                }
+            }
+            for (pid, prev_tokens) in before_published {
+                let after_set = after_published.get(&pid);
+                let dropped: Vec<String> = prev_tokens
+                    .into_iter()
+                    .filter(|t| after_set.is_none_or(|a| !a.contains(t)))
+                    .collect();
+                if !dropped.is_empty() {
+                    unpublish_tokens_if_unused(pool, pid, &dropped).await;
+                }
+            }
+        }
+    }
+
+    pub(super) async fn snapshot_released_files_before_delete(
+        &self,
+        table: &PgTableDescriptor,
+        ids: &[Uuid],
+    ) -> HashMap<Uuid, HashSet<Uuid>> {
+        let Some(pool) = self.primary_pool() else {
+            return HashMap::new();
+        };
+        if ids.is_empty() {
+            return HashMap::new();
+        }
+        collect_released_files_for_deleted_rows(pool, table.table_name, ids).await
+    }
+
+    pub(super) async fn snapshot_published_images_before_delete(
+        &self,
+        table: &PgTableDescriptor,
+        ids: &[Uuid],
+    ) -> HashMap<Uuid, HashSet<String>> {
+        let Some(pool) = self.primary_pool() else {
+            return HashMap::new();
+        };
+        if ids.is_empty() || !delete_affects_published_images(table.table_name) {
+            return HashMap::new();
+        }
+        read_currently_published_tokens_for_rows(pool, table.table_name, ids, true).await
+    }
+
+    pub(super) async fn after_delete_media_and_files(
+        &self,
+        released_files: HashMap<Uuid, HashSet<Uuid>>,
+        before_delete_published: HashMap<Uuid, HashSet<String>>,
+    ) {
+        let Some(pool) = self.primary_pool() else {
+            return;
+        };
+        if !released_files.is_empty() {
+            delete_unheld_files(pool, &released_files).await;
+        }
+        for (pid, tokens) in before_delete_published {
+            if !tokens.is_empty() {
+                let tok_list: Vec<String> = tokens.into_iter().collect();
+                unpublish_tokens_if_unused(pool, pid, &tok_list).await;
+            }
+        }
+    }
+}
+
+// ============================================================================
+// AttachedFiles + CustomFieldFiles Delete Cleanup (`#14406` Finding 5),
+// ShownImages + PublishedImages (`#14421` Finding 7), and ProjectUsageChanged
+// (`#14486` Finding 8)
+// ============================================================================
+
+const IMAGE_ACCESS_TOKEN_SEGMENT: &str = "/file/image/access-token/";
+
+const CUSTOM_FIELD_RECORD_TABLES: &[&str] = &[
+    "Incident",
+    "IncidentTemplate",
+    "Alert",
+    "Monitor",
+    "MonitorTemplate",
+    "ScheduledMaintenance",
+    "ScheduledMaintenanceTemplate",
+    "StatusPage",
+    "OnCallDutyPolicy",
+    "Team",
+    "ProjectUserProfile",
+    "InventoryItem",
+    "SecurityCase",
+    "Service",
+];
+
+const MARKDOWN_IN_JSON_TABLES: &[(&str, &[&str])] = &[
+    ("Monitor", &["monitorSteps"]),
+    ("MonitorTemplate", &["monitorSteps"]),
+    ("SecurityPlaybook", &["steps"]),
+];
+
+struct AttachmentSourceSpec {
+    parent_table: &'static str,
+    join_table: &'static str,
+    join_column: &'static str,
+    through: Option<(&'static str, &'static str)>,
+}
+
+const ATTACHMENT_SOURCE_SPECS: &[AttachmentSourceSpec] = &[
+    AttachmentSourceSpec {
+        parent_table: "Incident",
+        join_table: "IncidentPostmortemAttachmentFile",
+        join_column: "incidentId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "StatusPageAnnouncement",
+        join_table: "StatusPageAnnouncementFile",
+        join_column: "statusPageAnnouncementId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "IncidentInternalNote",
+        join_table: "IncidentInternalNoteFile",
+        join_column: "incidentInternalNoteId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "Incident",
+        join_table: "IncidentInternalNoteFile",
+        join_column: "incidentInternalNoteId",
+        through: Some(("IncidentInternalNote", "incidentId")),
+    },
+    AttachmentSourceSpec {
+        parent_table: "IncidentPublicNote",
+        join_table: "IncidentPublicNoteFile",
+        join_column: "incidentPublicNoteId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "Incident",
+        join_table: "IncidentPublicNoteFile",
+        join_column: "incidentPublicNoteId",
+        through: Some(("IncidentPublicNote", "incidentId")),
+    },
+    AttachmentSourceSpec {
+        parent_table: "IncidentEpisodeInternalNote",
+        join_table: "IncidentEpisodeInternalNoteFile",
+        join_column: "incidentEpisodeInternalNoteId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "IncidentEpisode",
+        join_table: "IncidentEpisodeInternalNoteFile",
+        join_column: "incidentEpisodeInternalNoteId",
+        through: Some(("IncidentEpisodeInternalNote", "incidentEpisodeId")),
+    },
+    AttachmentSourceSpec {
+        parent_table: "IncidentEpisodePublicNote",
+        join_table: "IncidentEpisodePublicNoteFile",
+        join_column: "incidentEpisodePublicNoteId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "IncidentEpisode",
+        join_table: "IncidentEpisodePublicNoteFile",
+        join_column: "incidentEpisodePublicNoteId",
+        through: Some(("IncidentEpisodePublicNote", "incidentEpisodeId")),
+    },
+    AttachmentSourceSpec {
+        parent_table: "AlertInternalNote",
+        join_table: "AlertInternalNoteFile",
+        join_column: "alertInternalNoteId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "Alert",
+        join_table: "AlertInternalNoteFile",
+        join_column: "alertInternalNoteId",
+        through: Some(("AlertInternalNote", "alertId")),
+    },
+    AttachmentSourceSpec {
+        parent_table: "AlertEpisodeInternalNote",
+        join_table: "AlertEpisodeInternalNoteFile",
+        join_column: "alertEpisodeInternalNoteId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "AlertEpisode",
+        join_table: "AlertEpisodeInternalNoteFile",
+        join_column: "alertEpisodeInternalNoteId",
+        through: Some(("AlertEpisodeInternalNote", "alertEpisodeId")),
+    },
+    AttachmentSourceSpec {
+        parent_table: "ScheduledMaintenanceInternalNote",
+        join_table: "ScheduledMaintenanceInternalNoteFile",
+        join_column: "scheduledMaintenanceInternalNoteId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "ScheduledMaintenance",
+        join_table: "ScheduledMaintenanceInternalNoteFile",
+        join_column: "scheduledMaintenanceInternalNoteId",
+        through: Some(("ScheduledMaintenanceInternalNote", "scheduledMaintenanceId")),
+    },
+    AttachmentSourceSpec {
+        parent_table: "ScheduledMaintenancePublicNote",
+        join_table: "ScheduledMaintenancePublicNoteFile",
+        join_column: "scheduledMaintenancePublicNoteId",
+        through: None,
+    },
+    AttachmentSourceSpec {
+        parent_table: "ScheduledMaintenance",
+        join_table: "ScheduledMaintenancePublicNoteFile",
+        join_column: "scheduledMaintenancePublicNoteId",
+        through: Some(("ScheduledMaintenancePublicNote", "scheduledMaintenanceId")),
+    },
+];
+
+struct PublishedParentSpec {
+    table_name: &'static str,
+    foreign_key: &'static str,
+    shown_when: &'static [&'static str],
+    hidden_when: &'static [&'static str],
+}
+
+struct PublishedSurfaceSpec {
+    table_name: &'static str,
+    markdown_columns: &'static [&'static str],
+    shown_when: &'static [&'static str],
+    hidden_when: &'static [&'static str],
+    shown_under: Option<PublishedParentSpec>,
+    shown_from: Option<&'static str>,
+}
+
+const PUBLISHED_SURFACES: &[PublishedSurfaceSpec] = &[
+    PublishedSurfaceSpec {
+        table_name: "Incident",
+        markdown_columns: &["description"],
+        shown_when: &["isVisibleOnStatusPage"],
+        hidden_when: &["isPrivate"],
+        shown_under: None,
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "Incident",
+        markdown_columns: &["postmortemNote"],
+        shown_when: &["isVisibleOnStatusPage", "showPostmortemOnStatusPage"],
+        hidden_when: &["isPrivate"],
+        shown_under: None,
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "IncidentPublicNote",
+        markdown_columns: &["note"],
+        shown_when: &["isPublished"],
+        hidden_when: &[],
+        shown_under: Some(PublishedParentSpec {
+            table_name: "Incident",
+            foreign_key: "incidentId",
+            shown_when: &["isVisibleOnStatusPage"],
+            hidden_when: &["isPrivate"],
+        }),
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "IncidentEpisode",
+        markdown_columns: &["description"],
+        shown_when: &["isVisibleOnStatusPage"],
+        hidden_when: &["isPrivate"],
+        shown_under: None,
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "IncidentEpisodePublicNote",
+        markdown_columns: &["note"],
+        shown_when: &["isPublished"],
+        hidden_when: &[],
+        shown_under: Some(PublishedParentSpec {
+            table_name: "IncidentEpisode",
+            foreign_key: "incidentEpisodeId",
+            shown_when: &["isVisibleOnStatusPage"],
+            hidden_when: &["isPrivate"],
+        }),
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "ScheduledMaintenance",
+        markdown_columns: &["description"],
+        shown_when: &["isVisibleOnStatusPage"],
+        hidden_when: &[],
+        shown_under: None,
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "ScheduledMaintenancePublicNote",
+        markdown_columns: &["note"],
+        shown_when: &["isPublished"],
+        hidden_when: &[],
+        shown_under: Some(PublishedParentSpec {
+            table_name: "ScheduledMaintenance",
+            foreign_key: "scheduledMaintenanceId",
+            shown_when: &["isVisibleOnStatusPage"],
+            hidden_when: &[],
+        }),
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "StatusPageAnnouncement",
+        markdown_columns: &["description"],
+        shown_when: &[],
+        hidden_when: &[],
+        shown_under: None,
+        shown_from: Some("showAnnouncementAt"),
+    },
+    PublishedSurfaceSpec {
+        table_name: "StatusPage",
+        markdown_columns: &["overviewPageDescription"],
+        shown_when: &[],
+        hidden_when: &[],
+        shown_under: None,
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "StatusPageGroup",
+        markdown_columns: &["description"],
+        shown_when: &[],
+        hidden_when: &[],
+        shown_under: None,
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "StatusPageResource",
+        markdown_columns: &["displayDescription"],
+        shown_when: &[],
+        hidden_when: &[],
+        shown_under: None,
+        shown_from: None,
+    },
+    PublishedSurfaceSpec {
+        table_name: "Form",
+        markdown_columns: &["description", "successMessage"],
+        shown_when: &["isEnabled"],
+        hidden_when: &[],
+        shown_under: None,
+        shown_from: None,
+    },
+];
+
+/// Additional surface checked when deciding whether a token is still shown
+/// (`PublishedImages.KEPT_MARKDOWN`).
+const KEPT_PUBLISHED_SURFACES: &[PublishedSurfaceSpec] = &[PublishedSurfaceSpec {
+    table_name: "Incident",
+    markdown_columns: &["customFields"],
+    shown_when: &["isVisibleOnStatusPage"],
+    hidden_when: &["isPrivate"],
+    shown_under: None,
+    shown_from: None,
+}];
+
+/// Published child tables deleted via ON DELETE CASCADE when their parent is
+/// deleted (`PublishedImages.CASCADES`).
+const PUBLISHED_CASCADES: &[(&str, &str, &str)] = &[
+    ("Incident", "IncidentPublicNote", "incidentId"),
+    (
+        "IncidentEpisode",
+        "IncidentEpisodePublicNote",
+        "incidentEpisodeId",
+    ),
+    (
+        "ScheduledMaintenance",
+        "ScheduledMaintenancePublicNote",
+        "scheduledMaintenanceId",
+    ),
+    ("StatusPage", "StatusPageGroup", "statusPageId"),
+    (
+        "StatusPageGroup",
+        "StatusPageGroup",
+        "parentStatusPageGroupId",
+    ),
+    ("StatusPage", "StatusPageResource", "statusPageId"),
+    ("StatusPageGroup", "StatusPageResource", "statusPageGroupId"),
+];
+
+fn table_belongs_to_switchable_product(table_name: &str) -> bool {
+    crate::server_products::PRODUCT_RECORD_TABLES
+        .iter()
+        .any(|(product, tables)| product.is_switchable() && tables.contains(&table_name))
+}
+
+async fn row_exists_besides_id(
+    pool: &PgPool,
+    table: &PgTableDescriptor,
+    project_id: Uuid,
+    created_id: Uuid,
+) -> bool {
+    let Some(tc) = table.tenant_column else {
+        return true;
+    };
+    let deleted_clause = if find_column(table, "deletedAt").is_some() {
+        r#" AND "deletedAt" IS NULL"#
+    } else {
+        ""
+    };
+    let sql = format!(
+        r#"SELECT EXISTS (SELECT 1 FROM "{}" WHERE "{tc}" = $1 AND "_id" <> $2{deleted_clause})"#,
+        table.table_name
+    );
+    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(created_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(true)
+}
+
+fn resolve_row_project_uuid(
+    table: &PgTableDescriptor,
+    row: &PgRow,
+    tenant_id: Option<&str>,
+) -> Option<Uuid> {
+    if let Some(tc) = table.tenant_column {
+        if let Some(id_str) = row.get(tc).and_then(relation_id::read) {
+            if let Ok(u) = Uuid::parse_str(id_str.trim()) {
+                return Some(u);
+            }
+        }
+    }
+    tenant_id.and_then(|s| Uuid::parse_str(s.trim()).ok())
+}
+
+fn get_image_columns_for_table(table: &PgTableDescriptor) -> Vec<&'static str> {
+    if table.tenant_column.is_none() {
+        return Vec::new();
+    }
+    let mut cols: Vec<&'static str> = table
+        .columns()
+        .iter()
+        .filter(|c| c.column_type == Some("Markdown"))
+        .map(|c| c.name)
+        .collect();
+    if let Some((_, json_cols)) = MARKDOWN_IN_JSON_TABLES
+        .iter()
+        .find(|(name, _)| *name == table.table_name)
+    {
+        for col in *json_cols {
+            if find_column(table, col).is_some() && !cols.contains(col) {
+                cols.push(col);
+            }
+        }
+    }
+    if CUSTOM_FIELD_RECORD_TABLES.contains(&table.table_name)
+        && find_column(table, "customFields").is_some()
+        && !cols.contains(&"customFields")
+    {
+        cols.push("customFields");
+    }
+    cols
+}
+
+fn extract_image_tokens_from_str(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find(IMAGE_ACCESS_TOKEN_SEGMENT) {
+        let after = &rest[pos + IMAGE_ACCESS_TOKEN_SEGMENT.len()..];
+        let tok: String = after
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+            .collect();
+        if tok.len() >= 16 && !out.contains(&tok) {
+            out.push(tok);
+        }
+        rest = after;
+    }
+    out
+}
+
+fn extract_image_tokens_from_value(value: &Value) -> Vec<String> {
+    match value {
+        Value::String(s) => extract_image_tokens_from_str(s),
+        Value::Null | Value::Bool(_) | Value::Number(_) => Vec::new(),
+        other => serde_json::to_string(other)
+            .map(|s| extract_image_tokens_from_str(&s))
+            .unwrap_or_default(),
+    }
+}
+
+async fn exec_record_shown_images(
+    pool: &PgPool,
+    table_name: &str,
+    row_projects: &[(Uuid, Uuid)],
+    tokens: &[String],
+) {
+    if row_projects.is_empty() || tokens.is_empty() {
+        return;
+    }
+    let record_ids: Vec<Uuid> = row_projects.iter().map(|(r, _)| *r).collect();
+    let project_ids: Vec<Uuid> = row_projects.iter().map(|(_, p)| *p).collect();
+    let sql = r#"INSERT INTO "ShownImage" ("projectId", "fileId", "recordTableName", "recordId", "version")
+                 SELECT DISTINCT "record"."projectId", "file"."_id", $1::text, "record"."recordId", 1
+                 FROM unnest($2::uuid[], $3::uuid[]) AS "record"("recordId", "projectId")
+                 INNER JOIN "File" AS "file"
+                   ON "file"."projectId" = "record"."projectId"
+                  AND "file"."imageAccessToken" = ANY($4::text[])
+                  AND "file"."deletedAt" IS NULL
+                 ON CONFLICT ("fileId", "recordTableName", "recordId") DO NOTHING"#;
+    let _ = sqlx::query(sql)
+        .bind(table_name)
+        .bind(&record_ids)
+        .bind(&project_ids)
+        .bind(tokens)
+        .execute(pool)
+        .await;
+}
+
+async fn record_shown_images_for_rows(
+    pool: &PgPool,
+    table: &PgTableDescriptor,
+    row_projects: &[(Uuid, Uuid)],
+    written: &PgRow,
+) {
+    let image_cols = get_image_columns_for_table(table);
+    if image_cols.is_empty() || row_projects.is_empty() {
+        return;
+    }
+    let mut tokens: Vec<String> = Vec::new();
+    for col in image_cols {
+        if let Some(val) = written.get(col) {
+            if !val.is_null() {
+                for tok in extract_image_tokens_from_value(val) {
+                    if !tokens.contains(&tok) {
+                        tokens.push(tok);
+                    }
+                }
+            }
+        }
+    }
+    if !tokens.is_empty() {
+        exec_record_shown_images(pool, table.table_name, row_projects, &tokens).await;
+    }
+}
+
+async fn fetch_record_project_pairs(
+    pool: &PgPool,
+    table_name: &str,
+    tenant_column: &str,
+    ids: &[Uuid],
+) -> Vec<(Uuid, Uuid)> {
+    let sql = format!(
+        r#"SELECT "_id", "{tenant_column}" FROM "{table_name}" WHERE "_id" = ANY($1::uuid[]) AND "{tenant_column}" IS NOT NULL"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|row| {
+            let rid: Uuid = row.try_get("_id").ok()?;
+            let pid: Uuid = row.try_get(tenant_column).ok()?;
+            Some((rid, pid))
+        })
+        .collect()
+}
+
+fn update_affects_published_images(table_name: &str, written: &PgRow) -> bool {
+    for spec in PUBLISHED_SURFACES {
+        if spec.table_name == table_name
+            && (spec
+                .markdown_columns
+                .iter()
+                .any(|c| written.contains_key(*c))
+                || spec.shown_when.iter().any(|c| written.contains_key(*c))
+                || spec.hidden_when.iter().any(|c| written.contains_key(*c))
+                || spec.shown_from.is_some_and(|c| written.contains_key(c)))
+        {
+            return true;
+        }
+        if let Some(ref parent) = spec.shown_under {
+            if parent.table_name == table_name
+                && (parent.shown_when.iter().any(|c| written.contains_key(*c))
+                    || parent.hidden_when.iter().any(|c| written.contains_key(*c)))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn delete_affects_published_images(table_name: &str) -> bool {
+    PUBLISHED_SURFACES
+        .iter()
+        .any(|s| s.table_name == table_name)
+        || PUBLISHED_CASCADES
+            .iter()
+            .any(|(parent, _, _)| *parent == table_name)
+}
+
+fn surface_visibility_conditions(alias: &str, spec: &PublishedSurfaceSpec) -> Vec<String> {
+    let mut conds: Vec<String> = vec![format!(r#"{alias}."deletedAt" IS NULL"#)];
+    for sw in spec.shown_when {
+        conds.push(format!(r#"{alias}."{sw}" = true"#));
+    }
+    for hw in spec.hidden_when {
+        conds.push(format!(r#"COALESCE({alias}."{hw}", false) = false"#));
+    }
+    if let Some(from_col) = spec.shown_from {
+        conds.push(format!(
+            r#"({alias}."{from_col}" IS NULL OR {alias}."{from_col}" <= now())"#
+        ));
+    }
+    conds
+}
+
+fn parent_visibility_conditions(alias: &str, parent: &PublishedParentSpec) -> Vec<String> {
+    let mut conds: Vec<String> = vec![format!(r#"{alias}."deletedAt" IS NULL"#)];
+    for sw in parent.shown_when {
+        conds.push(format!(r#"{alias}."{sw}" = true"#));
+    }
+    for hw in parent.hidden_when {
+        conds.push(format!(r#"COALESCE({alias}."{hw}", false) = false"#));
+    }
+    conds
+}
+
+async fn read_tokens_from_surface_rows(
+    pool: &PgPool,
+    spec: &PublishedSurfaceSpec,
+    id_filter_column: &str,
+    ids: &[Uuid],
+    out: &mut HashMap<Uuid, HashSet<String>>,
+) {
+    if ids.is_empty() {
+        return;
+    }
+    let col_selects: Vec<String> = spec
+        .markdown_columns
+        .iter()
+        .map(|c| format!(r#"r."{c}"::text AS "{c}""#))
+        .collect();
+    let mut where_conds = surface_visibility_conditions("r", spec);
+    let join_clause = if let Some(ref parent) = spec.shown_under {
+        where_conds.extend(parent_visibility_conditions("p", parent));
+        format!(
+            r#"INNER JOIN "{}" p ON p."_id" = r."{}""#,
+            parent.table_name, parent.foreign_key
+        )
+    } else {
+        String::new()
+    };
+    where_conds.push(format!(r#"r."{id_filter_column}" = ANY($1::uuid[])"#));
+    let sql = format!(
+        r#"SELECT r."projectId", {} FROM "{}" r {join_clause} WHERE {}"#,
+        col_selects.join(", "),
+        spec.table_name,
+        where_conds.join(" AND ")
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    for row in rows {
+        let Ok(pid) = row.try_get::<Uuid, _>("projectId") else {
+            continue;
+        };
+        for col in spec.markdown_columns {
+            if let Ok(Some(text)) = row.try_get::<Option<String>, _>(*col) {
+                for tok in extract_image_tokens_from_str(&text) {
+                    out.entry(pid).or_default().insert(tok);
+                }
+            }
+        }
+    }
+}
+
+async fn read_currently_published_tokens_for_rows(
+    pool: &PgPool,
+    table_name: &str,
+    ids: &[Uuid],
+    include_cascaded_children: bool,
+) -> HashMap<Uuid, HashSet<String>> {
+    let mut out: HashMap<Uuid, HashSet<String>> = HashMap::new();
+    for spec in PUBLISHED_SURFACES {
+        if spec.table_name == table_name {
+            read_tokens_from_surface_rows(pool, spec, "_id", ids, &mut out).await;
+        }
+    }
+    if include_cascaded_children {
+        for &(parent_table, child_table, fk_col) in PUBLISHED_CASCADES {
+            if parent_table != table_name {
+                continue;
+            }
+            for spec in PUBLISHED_SURFACES {
+                if spec.table_name == child_table {
+                    read_tokens_from_surface_rows(pool, spec, fk_col, ids, &mut out).await;
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn set_files_public_by_tokens(
+    pool: &PgPool,
+    project_id: Uuid,
+    tokens: &[String],
+    is_public: bool,
+) {
+    if tokens.is_empty() {
+        return;
+    }
+    let _ = sqlx::query(
+        r#"UPDATE "File"
+           SET "isPublic" = $3, "updatedAt" = now()
+           WHERE "projectId" = $1
+             AND "imageAccessToken" = ANY($2::text[])
+             AND "isPublic" IS DISTINCT FROM $3
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(tokens)
+    .bind(is_public)
+    .execute(pool)
+    .await;
+}
+
+async fn publish_images_after_create(
+    pool: &PgPool,
+    table: &PgTableDescriptor,
+    record_id: Uuid,
+    project_id: Uuid,
+) {
+    if !PUBLISHED_SURFACES
+        .iter()
+        .any(|s| s.table_name == table.table_name)
+    {
+        return;
+    }
+    let shown =
+        read_currently_published_tokens_for_rows(pool, table.table_name, &[record_id], false).await;
+    if let Some(tokens) = shown.get(&project_id) {
+        if !tokens.is_empty() {
+            let tok_list: Vec<String> = tokens.iter().cloned().collect();
+            set_files_public_by_tokens(pool, project_id, &tok_list, true).await;
+        }
+    }
+}
+
+async fn unpublish_tokens_if_unused(pool: &PgPool, project_id: Uuid, candidates: &[String]) {
+    if candidates.is_empty() {
+        return;
+    }
+    let mut still_shown: HashSet<String> = HashSet::new();
+    let candidate_patterns: Vec<String> = candidates
+        .iter()
+        .map(|t| format!("%{IMAGE_ACCESS_TOKEN_SEGMENT}{t}%"))
+        .collect();
+
+    for spec in PUBLISHED_SURFACES
+        .iter()
+        .chain(KEPT_PUBLISHED_SURFACES.iter())
+    {
+        if still_shown.len() >= candidates.len() {
+            break;
+        }
+        let col_match_clauses: Vec<String> = spec
+            .markdown_columns
+            .iter()
+            .map(|c| format!(r#"(r."{c}" IS NOT NULL AND r."{c}"::text LIKE ANY($2::text[]))"#))
+            .collect();
+        let col_selects: Vec<String> = spec
+            .markdown_columns
+            .iter()
+            .map(|c| format!(r#"r."{c}"::text AS "{c}""#))
+            .collect();
+        let mut where_conds = surface_visibility_conditions("r", spec);
+        where_conds.push(r#"r."projectId" = $1"#.to_string());
+        where_conds.push(format!("({})", col_match_clauses.join(" OR ")));
+        let join_clause = if let Some(ref parent) = spec.shown_under {
+            where_conds.extend(parent_visibility_conditions("p", parent));
+            format!(
+                r#"INNER JOIN "{}" p ON p."_id" = r."{}""#,
+                parent.table_name, parent.foreign_key
+            )
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            r#"SELECT {} FROM "{}" r {join_clause} WHERE {}"#,
+            col_selects.join(", "),
+            spec.table_name,
+            where_conds.join(" AND ")
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(project_id)
+            .bind(&candidate_patterns)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+        for row in rows {
+            for col in spec.markdown_columns {
+                if let Ok(Some(text)) = row.try_get::<Option<String>, _>(*col) {
+                    for tok in extract_image_tokens_from_str(&text) {
+                        if candidates.contains(&tok) {
+                            still_shown.insert(tok);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let to_hide: Vec<String> = candidates
+        .iter()
+        .filter(|t| !still_shown.contains(*t))
+        .cloned()
+        .collect();
+    if !to_hide.is_empty() {
+        set_files_public_by_tokens(pool, project_id, &to_hide, false).await;
+    }
+}
+
+fn collect_uuids_in_json(value: &Value, out: &mut HashSet<Uuid>) {
+    match value {
+        Value::String(s) => {
+            if let Ok(u) = Uuid::parse_str(s.trim()) {
+                out.insert(u);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_uuids_in_json(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_uuids_in_json(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn collect_released_files_for_deleted_rows(
+    pool: &PgPool,
+    table_name: &str,
+    ids: &[Uuid],
+) -> HashMap<Uuid, HashSet<Uuid>> {
+    let mut released: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+
+    // 1. Attached files via direct or cascaded note join tables (`AttachedFiles.ts`).
+    for src in ATTACHMENT_SOURCE_SPECS {
+        if src.parent_table != table_name {
+            continue;
+        }
+        let sql = match src.through {
+            None => format!(
+                r#"SELECT DISTINCT j."fileId", f."projectId"
+                   FROM "{}" j
+                   INNER JOIN "File" f ON f."_id" = j."fileId"
+                   WHERE j."{}" = ANY($1::uuid[]) AND f."projectId" IS NOT NULL"#,
+                src.join_table, src.join_column
+            ),
+            Some((note_table, note_fk)) => format!(
+                r#"SELECT DISTINCT j."fileId", f."projectId"
+                   FROM "{}" j
+                   INNER JOIN "{note_table}" n ON n."_id" = j."{}"
+                   INNER JOIN "File" f ON f."_id" = j."fileId"
+                   WHERE n."{note_fk}" = ANY($1::uuid[]) AND f."projectId" IS NOT NULL"#,
+                src.join_table, src.join_column
+            ),
+        };
+        if let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(ids)
+            .fetch_all(pool)
+            .await
+        {
+            for row in rows {
+                if let (Ok(fid), Ok(pid)) = (
+                    row.try_get::<Uuid, _>("fileId"),
+                    row.try_get::<Uuid, _>("projectId"),
+                ) {
+                    released.entry(pid).or_default().insert(fid);
+                }
+            }
+        }
+    }
+
+    // 2. Custom-field files held in `customFields` (`CustomFieldFiles.ts`).
+    if CUSTOM_FIELD_RECORD_TABLES.contains(&table_name) {
+        let sql = format!(
+            r#"SELECT "projectId", "customFields" FROM "{table_name}"
+               WHERE "_id" = ANY($1::uuid[])
+                 AND "projectId" IS NOT NULL
+                 AND "customFields" IS NOT NULL"#
+        );
+        if let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(ids)
+            .fetch_all(pool)
+            .await
+        {
+            for row in rows {
+                let Ok(pid) = row.try_get::<Uuid, _>("projectId") else {
+                    continue;
+                };
+                let Ok(Some(cf)) = row.try_get::<Option<Value>, _>("customFields") else {
+                    continue;
+                };
+                let mut candidates = HashSet::new();
+                collect_uuids_in_json(&cf, &mut candidates);
+                if !candidates.is_empty() {
+                    let cand_vec: Vec<Uuid> = candidates.into_iter().collect();
+                    if let Ok(real_files) = sqlx::query_scalar::<_, Uuid>(
+                        r#"SELECT "_id" FROM "File" WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2"#,
+                    )
+                    .bind(&cand_vec)
+                    .bind(pid)
+                    .fetch_all(pool)
+                    .await
+                    {
+                        for fid in real_files {
+                            released.entry(pid).or_default().insert(fid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    released
+}
+
+fn collect_file_reference_columns() -> Vec<(&'static str, String)> {
+    let mut cols: Vec<(&'static str, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for table in ou_schema_ir::pg_tables() {
+        for rel in table.relations() {
+            if rel.target_table != "File" {
+                continue;
+            }
+            if rel.relation_type == "many-to-one" {
+                let fk = rel
+                    .join_column
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("{}Id", rel.property_name));
+                if find_column(table, &fk).is_some() {
+                    let key = format!("{}.{fk}", table.table_name);
+                    if seen.insert(key) {
+                        cols.push((table.table_name, fk));
+                    }
+                }
+            } else if rel.relation_type == "many-to-many" {
+                if let Some(jt) = rel.join_table {
+                    let (_, dst_col) = join_table_columns(table, rel);
+                    let key = format!("{jt}.{dst_col}");
+                    if seen.insert(key) {
+                        cols.push((jt, dst_col));
+                    }
+                }
+            }
+        }
+    }
+    cols
+}
+
+async fn delete_unheld_files(pool: &PgPool, released: &HashMap<Uuid, HashSet<Uuid>>) {
+    let ref_cols = collect_file_reference_columns();
+    for (&project_id, file_id_set) in released {
+        if file_id_set.is_empty() {
+            continue;
+        }
+        let file_ids: Vec<Uuid> = file_id_set.iter().copied().collect();
+        let file_id_strings: Vec<String> = file_ids
+            .iter()
+            .map(|u| u.to_string().to_ascii_lowercase())
+            .collect();
+        let mut held: HashSet<Uuid> = HashSet::new();
+
+        // Check customFields across all 14 custom-field tables in this project.
+        for &cf_table in CUSTOM_FIELD_RECORD_TABLES {
+            if held.len() >= file_ids.len() {
+                break;
+            }
+            let sql = format!(
+                r#"SELECT "candidate"
+                   FROM unnest($2::text[]) AS "candidate"
+                   WHERE EXISTS (
+                       SELECT 1 FROM "{cf_table}" AS "record"
+                       WHERE "record"."projectId" = $1
+                         AND "record"."customFields" IS NOT NULL
+                         AND "record"."customFields"::text LIKE '%' || "candidate" || '%'
+                   )"#
+            );
+            if let Ok(found) = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+                .bind(project_id)
+                .bind(&file_id_strings)
+                .fetch_all(pool)
+                .await
+            {
+                for id_str in found {
+                    if let Ok(u) = Uuid::parse_str(&id_str) {
+                        held.insert(u);
+                    }
+                }
+            }
+        }
+
+        // Check every table/join-table column referencing File.
+        for (ref_table, ref_col) in &ref_cols {
+            if held.len() >= file_ids.len() {
+                break;
+            }
+            let sql = format!(
+                r#"SELECT DISTINCT "{ref_col}" FROM "{ref_table}" WHERE "{ref_col}" = ANY($1::uuid[])"#
+            );
+            if let Ok(found) = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql))
+                .bind(&file_ids)
+                .fetch_all(pool)
+                .await
+            {
+                for u in found {
+                    held.insert(u);
+                }
+            }
+        }
+
+        let unheld: Vec<Uuid> = file_ids
+            .into_iter()
+            .filter(|id| !held.contains(id))
+            .collect();
+        if !unheld.is_empty() {
+            let _ = sqlx::query(
+                r#"DELETE FROM "File" WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2"#,
+            )
+            .bind(&unheld)
+            .bind(project_id)
+            .execute(pool)
+            .await;
+        }
+    }
+}

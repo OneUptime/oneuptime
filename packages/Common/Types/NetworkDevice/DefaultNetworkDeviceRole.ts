@@ -2,6 +2,10 @@ import {
   NetworkTopologyDeviceRole,
   NetworkTopologyNodeShape,
 } from "../Monitor/SnmpMonitor/NetworkTopology";
+import {
+  NetworkDeviceRoleIcon,
+  suggestNetworkDeviceRoleIcon,
+} from "./NetworkDeviceRoleIcon";
 
 /*
  * The device roles seeded into every project.
@@ -28,6 +32,12 @@ export interface DefaultNetworkDeviceRole {
   name: string;
   description: string;
   topologyShape: NetworkTopologyNodeShape;
+  /*
+   * The icon drawn inside the shape (#12555). Host has none on purpose: it is
+   * "anything plugged into a port that is not one of the roles above", and a
+   * picture would claim to know what that is.
+   */
+  topologyIcon: NetworkDeviceRoleIcon | null;
   isCoreLayer: boolean;
   isSnmpWalkable: boolean;
 }
@@ -53,6 +63,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       description:
         "Moves traffic between networks. Sits at the top of the topology with the other core devices.",
       topologyShape: "circle",
+      topologyIcon: "router",
       isCoreLayer: true,
       isSnmpWalkable: true,
     },
@@ -62,6 +73,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       description:
         "Access or distribution switching. Endpoints hang off it, and it hangs off a core device.",
       topologyShape: "rounded-square",
+      topologyIcon: "switch",
       isCoreLayer: false,
       isSnmpWalkable: true,
     },
@@ -71,6 +83,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       description:
         "Security appliance at a network boundary. Drawn at core level.",
       topologyShape: "diamond",
+      topologyIcon: "firewall",
       isCoreLayer: true,
       isSnmpWalkable: true,
     },
@@ -79,6 +92,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       name: "Wireless AP",
       description: "Wireless access point serving client devices.",
       topologyShape: "triangle",
+      topologyIcon: "wireless-access-point",
       isCoreLayer: false,
       isSnmpWalkable: true,
     },
@@ -88,6 +102,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       description:
         "Distributes traffic across a pool of servers. Drawn at core level.",
       topologyShape: "hexagon",
+      topologyIcon: "load-balancer",
       isCoreLayer: true,
       isSnmpWalkable: true,
     },
@@ -96,6 +111,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       name: "Server",
       description: "A general purpose server or compute node.",
       topologyShape: "tower",
+      topologyIcon: "server",
       isCoreLayer: false,
       isSnmpWalkable: true,
     },
@@ -104,6 +120,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       name: "Storage",
       description: "A NAS, SAN or other storage appliance.",
       topologyShape: "cylinder",
+      topologyIcon: "storage",
       isCoreLayer: false,
       isSnmpWalkable: true,
     },
@@ -112,6 +129,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       name: "Printer",
       description: "A network printer or multifunction device.",
       topologyShape: "rect",
+      topologyIcon: "printer",
       isCoreLayer: false,
       isSnmpWalkable: false,
     },
@@ -120,6 +138,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       name: "Camera",
       description: "An IP camera or other video endpoint.",
       topologyShape: "rect",
+      topologyIcon: "camera",
       isCoreLayer: false,
       isSnmpWalkable: false,
     },
@@ -128,6 +147,7 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       name: "IP phone",
       description: "A VoIP handset or conference phone.",
       topologyShape: "rect",
+      topologyIcon: "ip-phone",
       isCoreLayer: false,
       isSnmpWalkable: false,
     },
@@ -137,9 +157,40 @@ export const DEFAULT_NETWORK_DEVICE_ROLES: ReadonlyArray<DefaultNetworkDeviceRol
       description:
         "Anything plugged into an access port that is not one of the roles above.",
       topologyShape: "rect",
+      topologyIcon: null,
       isCoreLayer: false,
       isSnmpWalkable: false,
     },
   ];
+
+/**
+ * The icon a role with none starts with: the one its name suggests, or else
+ * the icon of the built-in role it was seeded as. Undefined when neither
+ * says, and the role is then drawn as its shape alone.
+ *
+ * The name goes first because it says what the role is now: a project that
+ * renamed "Host" to "Workstation" gets the desktop, not the built-in host's
+ * nothing. The key catches a rename the name cannot explain, so a "Wireless
+ * AP" renamed after its maker keeps the access point.
+ */
+export function startingIconForRole(role: {
+  key?: string | undefined;
+  name?: string | undefined;
+}): NetworkDeviceRoleIcon | undefined {
+  const suggested: NetworkDeviceRoleIcon | undefined =
+    suggestNetworkDeviceRoleIcon(role.name);
+  if (suggested) {
+    return suggested;
+  }
+
+  const key: string = (role.key || "").trim().toLowerCase();
+  const builtIn: DefaultNetworkDeviceRole | undefined =
+    DEFAULT_NETWORK_DEVICE_ROLES.find(
+      (defaultRole: DefaultNetworkDeviceRole): boolean => {
+        return defaultRole.key.toLowerCase() === key;
+      },
+    );
+  return builtIn?.topologyIcon || undefined;
+}
 
 export default DEFAULT_NETWORK_DEVICE_ROLES;

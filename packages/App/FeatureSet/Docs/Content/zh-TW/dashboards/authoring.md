@@ -37,7 +37,7 @@
 
 | 類別 | 範本 |
 | --- | --- |
-| 監控與 APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 監控與 APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件應變 | Incident Dashboard, Alert Dashboard |
 | 基礎設施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ### 設定顯示內容
 
-設定對話方塊會在設定上方顯示小工具的 **Live Preview** ，預覽會跟著你的每一次修改更新。選擇小工具讀取的內容（指標查詢、篩選器、文字）和外觀，然後點選 **完成** 。
+設定對話方塊會在設定上方顯示小工具的 **Live Preview** ，預覽會跟著你的每一次修改更新。選擇小工具讀取的內容（指標查詢、篩選器、文字）和外觀，然後點選 **套用** 以保留變更，或點選 **取消** 以放棄對該小工具的編輯。
 
 ### 擺到定位
 
@@ -108,7 +108,7 @@ flowchart TB
 
 事件、警示、監測器和資源的清單顯示的是目前狀態，與時間範圍無關。
 
-時間範圍旁邊的自動重新整理選單會每 5 秒、10 秒、30 秒、1 分鐘、5 分鐘或 15 分鐘重新讀取每個小工具，並顯示距離下一次重新整理的倒數計時。調查問題時請把它關閉，讓畫面保持靜止。儀表板會以其預設自動重新整理開啟：除非編輯者另行設定，否則為關閉。
+時間範圍旁邊的自動重新整理選單會每 5 秒、10 秒、30 秒、1 分鐘、5 分鐘或 15 分鐘重新讀取每個小工具，並顯示距離下一次重新整理的倒數計時。捲動到視野之外的小工具，會在你捲動回來時重新讀取。如果到下一次重新整理時，上一次重新整理的讀取還沒有全部傳回（例如伺服器較慢時），儀表板會跳過這次重新整理，而不是把所有內容再要求一次。調查問題時請把它關閉，讓畫面保持靜止。儀表板會以其預設自動重新整理開啟：除非編輯者另行設定，否則為關閉。
 
 只要儀表板有一個小工具，時間範圍選擇器、變數和自動重新整理就會出現。
 

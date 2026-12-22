@@ -19,6 +19,7 @@ export interface TelemetryTimeRangePickerProps {
    * table's card header, beside its search and its ⋯.
    */
   size?: TimeRangePickerSize | undefined;
+  dataTestIdPrefix?: string | undefined;
 }
 
 // Matches the Tailwind `w-72` on the rendered dropdown (18rem).
@@ -48,7 +49,9 @@ const TelemetryTimeRangePicker: FunctionComponent<
       <TimeRangePickerDropdown
         value={props.value}
         onChange={props.onChange}
-        dataTestIdPrefix={TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX}
+        dataTestIdPrefix={
+          props.dataTestIdPrefix || TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX
+        }
         dropdownWidthInPx={TIME_RANGE_DROPDOWN_WIDTH_IN_PX}
         size={props.size}
       />

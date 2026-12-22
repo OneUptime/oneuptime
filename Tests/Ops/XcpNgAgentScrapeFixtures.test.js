@@ -25,8 +25,7 @@ const { POOLS } = require("./Fixtures/XcpNg/XenOrchestraScrape");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = "Tests/Ops/xcp-ng-agent-scrape-behaviour.sh";
-const FIXTURES_DIR =
-  "packages/Common/Tests/Server/Utils/Telemetry/Fixtures/XcpNg";
+const FIXTURES_DIR = "Tests/Ops/Fixtures/XcpNg";
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
@@ -37,6 +36,31 @@ function composePin() {
   const image = compose.services["oneuptime-xcp-ng-agent"].image;
   return image.substring(image.lastIndexOf(":") + 1);
 }
+
+/*
+ * The version the agent reports (oneuptime.agent.version), as its config
+ * sets it: the collector docker-compose.yml pins, its last number raised
+ * each time the agent's files change on it. So it is the pin itself only
+ * until they first change: 0.166.0 on 0.166.0 since #10655 (0.165.1 on
+ * 0.165.0 before it, since #12456).
+ */
+function reportedVersion() {
+  const config = yaml.load(
+    read("agents/XcpNgAgent/otel-collector-config.yaml"),
+  );
+  const stamp = config.processors.resource.attributes.find((attribute) => {
+    return attribute.key === "oneuptime.agent.version";
+  });
+  return stamp.value;
+}
+
+test("the agent reports the collector it pins, its last number raised as its files change", () => {
+  const pin = composePin().split(".").map(Number);
+  const reported = reportedVersion().split(".").map(Number);
+  expect(reported).toHaveLength(3);
+  expect(reported.slice(0, 2)).toEqual(pin.slice(0, 2));
+  expect(reported[2]).toBeGreaterThanOrEqual(pin[2]);
+});
 
 function stringAttributes(list) {
   const out = {};
@@ -229,7 +253,7 @@ describe("the recorded export, against the recorded scrape", () => {
             "xen_orchestra.name",
           ].sort(),
         );
-        expect(attrs["oneuptime.agent.version"]).toBe(composePin());
+        expect(attrs["oneuptime.agent.version"]).toBe(reportedVersion());
         const pool = expected[attrs["xcp_ng.pool.id"]];
         expect(pool).toBeDefined();
         expect(attrs["xcp_ng.pool.name"] || null).toBe(pool.poolName);

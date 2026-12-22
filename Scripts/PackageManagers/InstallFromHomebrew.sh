@@ -6,7 +6,7 @@
 # then uninstalls it. Everything brew prints while it reads the cask is kept,
 # and anything it calls deprecated or disabled fails the check: brew prints
 # that warning in every command that reads the cask, and asks people to report
-# it to the tap (see homebrew_casks in agents/InfrastructureAgent/.goreleaser.yaml).
+# it to the tap (see Scripts/PackageManagers/PackageRustAgentRelease.sh).
 #
 # Usage: InstallFromHomebrew.sh <version>
 #

@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Oppføring | Ikke offentlig ennå: [kontakt oss](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Ikke offentlig ennå: [kontakt oss](https://oneuptime.com/enterprise/demo) |
+| Oppføring | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | Kjører på | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | Du installerer den med | Helm, fra registeret til oppføringen | Azure-portalen | Google Cloud-konsollen |
 | OneUptime rapporterer med | IAM-rollen til Kubernetes-tjenestekontoen sin | Den administrerte identiteten Azure gir installasjonen | Rapporteringshemmeligheten Google Cloud Marketplace oppretter for utrullingen |
@@ -102,7 +102,13 @@ OneUptime begynner med å migrere databasen sin, noe som tar noen minutter på e
 kubectl get service --namespace <namespace>
 ```
 
-Tjenesten der navnet slutter på `-nginx`, har en `EXTERNAL-IP`: opprett en DNS-post for domenenavnet ditt som peker på denne adressen. Åpne domenenavnet og registrer deg. Den første kontoen på en ny installasjon blir hovedadministratoren, som kan åpne Admin Dashboard på `/admin`.
+Tjenesten der navnet slutter på `-nginx`, har en `EXTERNAL-IP`: opprett en DNS-post for domenenavnet ditt som peker på denne adressen. Den første kontoen på en ny installasjon blir hovedadministratoren, som kan åpne Admin Dashboard på `/admin`. Bare registreringslenken som inneholder installasjonens oppsettstoken, kan opprette den. Dette skriver ut lenken, med navnet du ga installasjonen i stedet for `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Åpne den, og registrer deg.
 
 Innen en time viser utgavemerket Enterprise Edition, lisensiert gjennom markedsplassen din. Hovedadministratorer ser utgavemerket i toppfeltet i Admin Dashboard og i bunnteksten i Dashbordet.
 

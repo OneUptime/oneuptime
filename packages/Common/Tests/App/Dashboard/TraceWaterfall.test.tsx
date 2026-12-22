@@ -486,3 +486,142 @@ describe("virtualisation", () => {
     expect(screen.queryByText("work item 0")).not.toBeInTheDocument();
   });
 });
+
+describe("waterfall craft", () => {
+  test("renders vertical tree indentation guide rails per ancestor depth level", () => {
+    renderWaterfall();
+
+    expect(
+      within(row("root")).queryAllByTestId("trace-tree-guide-rail"),
+    ).toHaveLength(0);
+    expect(
+      within(row("auth")).getAllByTestId("trace-tree-guide-rail"),
+    ).toHaveLength(1);
+    expect(
+      within(row("reserve")).getAllByTestId("trace-tree-guide-rail"),
+    ).toHaveLength(1);
+    expect(
+      within(row("update")).getAllByTestId("trace-tree-guide-rail"),
+    ).toHaveLength(2);
+  });
+
+  test("renders synchronized vertical hover offset crosshair and clears on leave", () => {
+    renderWaterfall();
+
+    const waterfall: HTMLElement = screen.getByTestId("trace-waterfall");
+    const interactiveContainer: HTMLElement = waterfall.querySelector(
+      ".min-w-\\[720px\\]",
+    ) as HTMLElement;
+    expect(interactiveContainer).not.toBeNull();
+
+    jest.spyOn(interactiveContainer, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      right: 1000,
+      top: 0,
+      bottom: 400,
+      width: 1000,
+      height: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => {
+        return {};
+      },
+    });
+
+    /*
+     * Name column is 40% (0..400px); timeline is 400..1000px (width 600px).
+     * Halfway across the timeline (clientX = 700) on a 1000ms trace is +500 ms.
+     */
+    fireEvent.mouseMove(interactiveContainer, { clientX: 700 });
+
+    expect(screen.getByTestId("trace-waterfall-crosshair")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("trace-waterfall-crosshair-label"),
+    ).toHaveTextContent("+500 ms");
+
+    // Moving back over the name column hides the crosshair.
+    fireEvent.mouseMove(interactiveContainer, { clientX: 120 });
+    expect(
+      screen.queryByTestId("trace-waterfall-crosshair"),
+    ).not.toBeInTheDocument();
+
+    // Moving back to 25% of timeline (+250 ms), then leaving clears it.
+    fireEvent.mouseMove(interactiveContainer, { clientX: 550 });
+    expect(
+      screen.getByTestId("trace-waterfall-crosshair-label"),
+    ).toHaveTextContent("+250 ms");
+    fireEvent.mouseLeave(interactiveContainer);
+    expect(
+      screen.queryByTestId("trace-waterfall-crosshair"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("shows percent of trace on wide bars and on hovered narrow bars", () => {
+    renderWaterfall();
+
+    // Wide bars (>= 18%): root (100%), reserve (30%), update (20%) show % right away.
+    expect(
+      within(row("root")).getByTestId("trace-waterfall-bar-percent"),
+    ).toHaveTextContent("(100%)");
+    expect(
+      within(row("reserve")).getByTestId("trace-waterfall-bar-percent"),
+    ).toHaveTextContent("(30%)");
+    expect(
+      within(row("update")).getByTestId("trace-waterfall-bar-percent"),
+    ).toHaveTextContent("(20%)");
+
+    // Narrow bar (auth = 2%): hidden until hovered.
+    expect(
+      within(row("auth")).queryByTestId("trace-waterfall-bar-percent"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.mouseEnter(row("auth"));
+    expect(
+      within(row("auth")).getByTestId("trace-waterfall-bar-percent"),
+    ).toHaveTextContent("(2%)");
+
+    fireEvent.mouseLeave(row("auth"));
+    expect(
+      within(row("auth")).queryByTestId("trace-waterfall-bar-percent"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("draws red diamond markers on span bars with exception events", () => {
+    const treeWithExceptions: SpanTree = buildSpanTree([
+      span("root", "", 0, 1000, { name: "POST /checkout" }),
+      span("flag-span", "root", 100, 300, {
+        name: "POST /reserve",
+        isError: true,
+        hasException: true,
+      }),
+      span("timed-span", "root", 500, 400, {
+        name: "POST /charge",
+        isError: true,
+        hasException: true,
+        exceptionEventTimesUnixNano: [600 * MS, 800 * MS],
+      }),
+    ]);
+
+    renderWaterfall({ tree: treeWithExceptions });
+
+    expect(
+      within(row("root")).queryAllByTestId("trace-waterfall-exception-marker"),
+    ).toHaveLength(0);
+
+    const flagMarkers: Array<HTMLElement> = within(
+      row("flag-span"),
+    ).getAllByTestId("trace-waterfall-exception-marker");
+    expect(flagMarkers).toHaveLength(1);
+    expect(flagMarkers[0]!).toHaveAttribute(
+      "title",
+      "Exception event recorded on this span",
+    );
+
+    const timedMarkers: Array<HTMLElement> = within(
+      row("timed-span"),
+    ).getAllByTestId("trace-waterfall-exception-marker");
+    expect(timedMarkers).toHaveLength(2);
+    expect(timedMarkers[0]!.style.left).toBe("60%");
+    expect(timedMarkers[1]!.style.left).toBe("80%");
+  });
+});

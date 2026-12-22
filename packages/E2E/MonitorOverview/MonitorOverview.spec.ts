@@ -11,6 +11,7 @@ import path from "path";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import { sideMenuAtRest } from "../SuiteHelpers/SideMenuAtRest";
 
 /*
  * Renders the real monitor overview page (Pages/Monitor/View/Layout and
@@ -345,8 +346,10 @@ async function expectAbove(
   lower: Locator,
   message: string,
 ): Promise<void> {
-  const upperBox: Box = await documentBox(upper);
-  const lowerBox: Box = await documentBox(lower);
+  const [upperBox, lowerBox] = (await boxesInOneFrame([upper, lower])) as [
+    FrameBox,
+    FrameBox,
+  ];
   expect(upperBox.y + upperBox.height, message).toBeLessThanOrEqual(
     lowerBox.y + 1,
   );
@@ -367,13 +370,16 @@ async function expectHeaderActionsOnTheRight(
   options?: { onTitleLine?: boolean | undefined } | undefined,
 ): Promise<void> {
   const header: Locator = cardLocator.getByTestId("card-header").first();
-  const title: Box = await documentBox(
+  const description: Locator = header.getByTestId("card-description");
+  const hasDescription: boolean =
+    (await description.count()) > 0 && (await description.isVisible());
+  // The description too, when there is one: it is held to the title below.
+  const [title, actions, headerBox, descriptionBox] = (await boxesInOneFrame([
     header.getByTestId("card-details-heading"),
-  );
-  const actions: Box = await documentBox(
     header.getByTestId("card-header-actions"),
-  );
-  const headerBox: Box = await documentBox(header);
+    header,
+    ...(hasDescription ? [description] : []),
+  ])) as [FrameBox, FrameBox, FrameBox, FrameBox | undefined];
   const isOnTitleLine: boolean =
     actions.y < title.y + title.height && actions.y + actions.height > title.y;
 
@@ -404,10 +410,7 @@ async function expectHeaderActionsOnTheRight(
    * actions come before it (it runs under both, or beside them in the
    * default header); on a line of their own they follow it.
    */
-  const description: Locator = header.getByTestId("card-description");
-  if ((await description.count()) > 0 && (await description.isVisible())) {
-    const descriptionBox: Box = await documentBox(description);
-
+  if (descriptionBox) {
     if (isOnTitleLine) {
       expect(actions.y, `${label} is not under the description`).toBeLessThan(
         descriptionBox.y + 1,
@@ -820,12 +823,21 @@ test.describe("probe checks", () => {
     expect(await cardTitles(sideColumn(page))).toEqual([
       "Open incidents & alerts",
       "When this goes down",
-      "Used by",
-      "Recent status changes",
-      "Probes",
-      "Details",
-      "Linked Resources",
     ]);
+    await expect(
+      sideColumn(page).getByTestId("monitor-overview-status-checks-card"),
+    ).toContainText("Recent status changes");
+    await expect(
+      sideColumn(page).getByTestId("monitor-overview-status-checks-card"),
+    ).toContainText("Probes");
+    // Secondary reference cards live inside the folded Details & Connections section.
+    await sideColumn(page)
+      .getByTestId("monitor-overview-details-connections-card")
+      .getByRole("button")
+      .first()
+      .click();
+    await expect(card(sideColumn(page), "Details")).toBeVisible();
+    await expect(card(sideColumn(page), "Used by")).toBeVisible();
     /*
      * What the monitor watches beyond its own configuration (the cluster,
      * hosts, databases or services behind it), on its own card under
@@ -873,7 +885,13 @@ test.describe("probe checks", () => {
     await openReady(page);
     await expectSettled(page);
 
+    await sideColumn(page)
+      .getByTestId("monitor-overview-details-connections-card")
+      .getByRole("button")
+      .first()
+      .click();
     const details: Locator = card(sideColumn(page), "Details");
+    await expect(details).toBeVisible();
     const labels: Array<string> = (
       await details.locator("label").allInnerTexts()
     )
@@ -905,9 +923,11 @@ test.describe("probe checks", () => {
     );
 
     // After the ID on its line, or under it, whole, when the column is narrow.
-    const lineBox: Box = await documentBox(recordLine);
-    const idBox: Box = await documentBox(idLine);
-    const createdBox: Box = await documentBox(created);
+    const [lineBox, idBox, createdBox] = (await boxesInOneFrame([
+      recordLine,
+      idLine,
+      created,
+    ])) as [FrameBox, FrameBox, FrameBox];
     if (idBox.width + createdBox.width + 16 <= lineBox.width) {
       expect(
         Math.abs(
@@ -1689,11 +1709,18 @@ test.describe("other monitor families", () => {
     expect(await cardTitles(sideColumn(page))).toEqual([
       "Open incidents & alerts",
       "When this goes down",
-      "Used by",
-      "Recent status changes",
-      "Details",
-      "Linked Resources",
     ]);
+    await expect(
+      sideColumn(page).getByTestId("monitor-overview-status-checks-card"),
+    ).toContainText("Recent status changes");
+    await sideColumn(page)
+      .getByTestId("monitor-overview-details-connections-card")
+      .getByRole("button")
+      .first()
+      .click();
+    await expect(card(sideColumn(page), "Used by")).toBeVisible();
+    await expect(card(sideColumn(page), "Details")).toBeVisible();
+    await expect(card(sideColumn(page), "Linked Resources")).toBeVisible();
   });
 
   test("kubernetes whose evaluations stopped landing", async ({
@@ -2374,11 +2401,16 @@ test.describe("refresh and polling", () => {
     expect(Object.keys(probeRead?.select || {})).toContain("lastMonitoringLog");
     expect(await listRequestsFor(page, /^Probe$/)).toHaveLength(0);
 
-    // The newest five status rows.
+    /*
+     * The newest twenty status rows (MONITOR_OVERVIEW_STATUS_ROW_LIMIT): the
+     * Status Changes card draws the newest five, and counts the changes of
+     * the last 30 minutes among all twenty to say the monitor is flapping
+     * (#13515). Never the 90-day history, which the uptime summary holds.
+     */
     const timelineRead: RecordedModelRequest | undefined = (
       await listRequestsFor(page, /^MonitorStatusTimeline$/)
     )[0];
-    expect(timelineRead?.limit).toBe(5);
+    expect(timelineRead?.limit).toBe(20);
     expect(timelineRead?.sort).toEqual({ startsAt: "DESC" });
     expect(Object.keys(timelineRead?.query || {}).sort()).toEqual([
       "monitorId",
@@ -2526,6 +2558,24 @@ async function openManual(page: Page, query?: string): Promise<void> {
   await expectSettled(page);
 }
 
+/*
+ * Sets the window's size, then waits until the page has come to rest at it,
+ * as a person sees it once nothing moves. The side menu is w-64 from lg and
+ * w-56 below it, and since it learned to collapse (#13520) it eases from one
+ * width to the other over 200 ms, carrying the overview beside it along.
+ * Read the moment the window went from 1440px to 768px, two boxes read one
+ * after the other came from two moments of that: the hero's pulse 2 to 31
+ * pixels from its target in 49 runs of 100, a call to action 1 to 27 pixels
+ * from its headline in 29 of 30 (#13546).
+ */
+async function resizeAtRest(
+  page: Page,
+  size: { width: number; height: number },
+): Promise<void> {
+  await page.setViewportSize(size);
+  await sideMenuAtRest(page);
+}
+
 test.describe("the hero's actions", () => {
   test("Refresh is an icon button that says what it does, beside when the data was read", async ({
     page,
@@ -2546,12 +2596,22 @@ test.describe("the hero's actions", () => {
     ).toHaveText(/^Refreshed at 12:00( PM)?$/);
 
     await refresh.hover();
-    await expect(page.locator("[data-tippy-root]")).toContainText(
-      "Refresh now. This page also refreshes every minute.",
-    );
+    await expect(
+      page.locator("[data-tippy-root]:not(.layered-popover)"),
+    ).toContainText("Refresh now. This page also refreshes every minute.");
 
-    // A monitor that checks itself has no ⋯.
-    await expect(moreActionsButton(page)).toHaveCount(0);
+    // A live automated monitor's ⋯ offers quick operational actions (not Change status).
+    await expect(moreActionsButton(page)).toBeVisible();
+    await moreActionsButton(page).click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    expect(await menuItemTexts(page)).toEqual([
+      "Pause Monitoring",
+      "Declare Incident",
+      "Edit Criteria",
+    ]);
+    await expect(page.getByRole("menu")).not.toContainText("CHANGE STATUS TO");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
 
     // Refresh reads the page again, and runs no check.
     const readsBefore: number = (await overviewMonitorReads(page)).length;
@@ -2587,15 +2647,13 @@ test.describe("the hero's actions", () => {
        * A layout that is wrong at a width still fails, after the timeout.
        */
       await expect(async () => {
-        const heroBox: Box = await documentBox(hero(page));
-        const badge: Box = await documentBox(
+        const [heroBox, badge, refresh, more, title] = (await boxesInOneFrame([
+          hero(page),
           page.getByTestId("monitor-overview-badge"),
-        );
-        const refresh: Box = await documentBox(
           heroActions(page).getByRole("button", { name: "Refresh" }),
-        );
-        const more: Box = await documentBox(moreActionsButton(page));
-        const title: Box = await documentBox(headline(page));
+          moreActionsButton(page),
+          headline(page),
+        ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
         // At the right edge of the hero, the ⋯ last, Refresh before it.
         expect(
@@ -2645,12 +2703,10 @@ test.describe("the hero's actions", () => {
        * lines beside an empty column.
        */
       if (width === 1024) {
-        const layout: Box = await documentBox(
+        const [layout, state] = (await boxesInOneFrame([
           page.getByTestId("monitor-overview-layout"),
-        );
-        const state: Box = await documentBox(
           page.getByTestId("monitor-overview-state-cell"),
-        );
+        ])) as [FrameBox, FrameBox];
         expect(
           state.width / layout.width,
           "1024px: the text's share of the hero",
@@ -2677,11 +2733,11 @@ test.describe("the hero's actions", () => {
 
     const pulse: Locator = page.getByTestId("monitor-overview-pulse");
 
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const wideRefresh: Box = await documentBox(
+    await resizeAtRest(page, { width: 1440, height: 900 });
+    const [wideRefresh, widePulse] = (await boxesInOneFrame([
       heroActions(page).getByRole("button", { name: "Refresh" }),
-    );
-    const widePulse: Box = await documentBox(pulse);
+      pulse,
+    ])) as [FrameBox, FrameBox];
     expect(widePulse.y).toBeGreaterThanOrEqual(
       wideRefresh.y + wideRefresh.height,
     );
@@ -2691,11 +2747,11 @@ test.describe("the hero's actions", () => {
       ),
     ).toBeLessThanOrEqual(80);
 
-    await page.setViewportSize({ width: 768, height: 900 });
-    const target: Box = await documentBox(
+    await resizeAtRest(page, { width: 768, height: 900 });
+    const [target, narrowPulse] = (await boxesInOneFrame([
       page.getByTestId("monitor-overview-target"),
-    );
-    const narrowPulse: Box = await documentBox(pulse);
+      pulse,
+    ])) as [FrameBox, FrameBox];
     expect(narrowPulse.y).toBeGreaterThanOrEqual(target.y + target.height);
     expect(Math.abs(narrowPulse.x - target.x)).toBeLessThanOrEqual(2);
   });
@@ -2729,14 +2785,14 @@ test.describe("the hero's actions", () => {
       await openReady(page, { query: scenario.query });
 
       for (const width of [1440, 1024, 768, 390]) {
-        await page.setViewportSize({ width, height: 900 });
+        await resizeAtRest(page, { width, height: 900 });
 
-        const action: Box = await documentBox(
+        const [action, title] = (await boxesInOneFrame([
           page
             .getByTestId("monitor-overview-call-to-action")
             .getByRole(scenario.role, { name: scenario.name }),
-        );
-        const title: Box = await documentBox(headline(page));
+          headline(page),
+        ])) as [FrameBox, FrameBox];
 
         expect(
           Math.abs(action.x - title.x),
@@ -2899,7 +2955,9 @@ test.describe("the hero's actions", () => {
     await expect(offline).toHaveAttribute("aria-disabled", "true");
 
     await offline.hover();
-    await expect(page.locator("[data-tippy-root]")).toContainText(
+    await expect(
+      page.locator("[data-tippy-root]:not(.layered-popover)"),
+    ).toContainText(
       "You do not have permission to create this Monitor Status Event.",
     );
 
@@ -3149,16 +3207,18 @@ test.describe("monitoring logs", () => {
         1,
       );
 
-      const tableBox: Box = await documentBox(table);
       const rows: number = await logRows(page).count();
-      for (let row: number = 0; row < rows; row++) {
-        const button: Box = await documentBox(
-          logRows(page).nth(row).getByText("View Summary"),
-        );
+      const [tableBox, ...buttonBoxes] = await boxesInOneFrame([
+        table,
+        ...Array.from({ length: rows }, (_unused: unknown, row: number) => {
+          return logRows(page).nth(row).getByText("View Summary");
+        }),
+      ]);
+      for (const button of buttonBoxes) {
         expect(
           button.x + button.width,
           "View Summary on the card",
-        ).toBeLessThanOrEqual(tableBox.x + tableBox.width);
+        ).toBeLessThanOrEqual(tableBox!.x + tableBox!.width);
       }
       await screenshot(page, `monitor-logs-email-${width}`, {
         fullPage: false,
@@ -3252,10 +3312,12 @@ test.describe("responsive", () => {
     const todayLabel: Locator = strip.getByText("Today", { exact: true });
     await expect(startLabel, "first-day label inside the strip").toHaveCount(1);
     await expect(todayLabel, "today label inside the strip").toHaveCount(1);
-    const firstBar: Box = await documentBox(uptimeBars(page).first());
-    const lastBar: Box = await documentBox(uptimeBars(page).last());
-    const startBox: Box = await documentBox(startLabel);
-    const todayBox: Box = await documentBox(todayLabel);
+    const [firstBar, lastBar, startBox, todayBox] = (await boxesInOneFrame([
+      uptimeBars(page).first(),
+      uptimeBars(page).last(),
+      startLabel,
+      todayLabel,
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
     expect(Math.abs(startBox.x - firstBar.x)).toBeLessThanOrEqual(2);
     expect(
       Math.abs(todayBox.x + todayBox.width - (lastBar.x + lastBar.width)),
@@ -3269,15 +3331,19 @@ test.describe("responsive", () => {
     const facts: Locator = page
       .getByTestId("monitor-overview-facts")
       .locator(":scope > div");
-    const firstFact: Box = await documentBox(facts.nth(0));
-    const secondFact: Box = await documentBox(facts.nth(1));
+    const [firstFact, secondFact] = (await boxesInOneFrame([
+      facts.nth(0),
+      facts.nth(1),
+    ])) as [FrameBox, FrameBox];
     expect(secondFact.y).toBeGreaterThanOrEqual(firstFact.y + firstFact.height);
     expect(Math.abs(secondFact.x - firstFact.x)).toBeLessThanOrEqual(1);
 
     // So does the stat bar.
     const cells: Locator = statBar(page).locator(":scope > div");
-    const firstCell: Box = await documentBox(cells.nth(0));
-    const secondCell: Box = await documentBox(cells.nth(1));
+    const [firstCell, secondCell] = (await boxesInOneFrame([
+      cells.nth(0),
+      cells.nth(1),
+    ])) as [FrameBox, FrameBox];
     expect(secondCell.y).toBeGreaterThanOrEqual(firstCell.y + firstCell.height);
     await expectResponseTimePlotHeight(page);
 
@@ -3408,10 +3474,12 @@ test.describe("responsive", () => {
 
     // The stat bar is 2 x 2.
     const cells: Locator = statBar(page).locator(":scope > div");
-    const boxes: Array<Box> = [];
-    for (let index: number = 0; index < 4; index++) {
-      boxes.push(await documentBox(cells.nth(index)));
-    }
+    const boxes: Array<FrameBox> = await boxesInOneFrame([
+      cells.nth(0),
+      cells.nth(1),
+      cells.nth(2),
+      cells.nth(3),
+    ]);
     expect(Math.abs(boxes[0]!.y - boxes[1]!.y)).toBeLessThanOrEqual(1);
     expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);
     expect(boxes[2]!.y).toBeGreaterThanOrEqual(boxes[0]!.y + boxes[0]!.height);
@@ -3431,10 +3499,10 @@ test.describe("responsive", () => {
      */
     for (const heading of ["Response time", "Monitor Summary"]) {
       const withControls: Locator = card(page, heading);
-      const title: Box = await documentBox(
+      const [title, cardBox] = (await boxesInOneFrame([
         withControls.getByTestId("card-details-heading").first(),
-      );
-      const cardBox: Box = await documentBox(withControls);
+        withControls,
+      ])) as [FrameBox, FrameBox];
       expect(title.width, `${heading} title width`).toBeGreaterThan(
         cardBox.width * 0.8,
       );
@@ -3449,18 +3517,20 @@ test.describe("responsive", () => {
     await expectSettled(page);
 
     await expectNoSidewaysScroll(page, { tolerance: 1 });
-    const main: Box = await documentBox(mainColumn(page));
-    const side: Box = await documentBox(sideColumn(page));
+    const [main, side] = (await boxesInOneFrame([
+      mainColumn(page),
+      sideColumn(page),
+    ])) as [FrameBox, FrameBox];
     // Two thirds and one third, side by side.
     expect(side.x).toBeGreaterThanOrEqual(main.x + main.width);
     expect(Math.abs(side.y - main.y)).toBeLessThanOrEqual(1);
     expect(main.width / side.width).toBeGreaterThan(1.7);
     expect(main.width / side.width).toBeLessThan(2.3);
 
-    const history: Box = await documentBox(card(page, "Uptime history"));
-    const openWork: Box = await documentBox(
+    const [history, openWork] = (await boxesInOneFrame([
+      card(page, "Uptime history"),
       card(page, "Open incidents & alerts"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(openWork.x).toBeGreaterThanOrEqual(history.x + history.width);
     // Side-card titles are not squeezed.
     const title: Box = await documentBox(
@@ -3478,10 +3548,10 @@ test.describe("responsive", () => {
     await expectSettled(page);
 
     const summary: Locator = card(page, "Monitor Summary");
-    const title: Box = await documentBox(
+    const [title, cardBox] = (await boxesInOneFrame([
       summary.getByTestId("card-details-heading"),
-    );
-    const cardBox: Box = await documentBox(summary);
+      summary,
+    ])) as [FrameBox, FrameBox];
     /*
      * The picker and Test Monitor are too wide to share the title's line,
      * so they sit on their own line - at the card's right edge, after the
@@ -3518,6 +3588,19 @@ test.describe("responsive", () => {
         await page.setViewportSize({ width, height: 900 });
         await openReady(page, { type });
         await expectSettled(page);
+
+        /*
+         * Details & Connections starts folded on the monitor overview (#11673);
+         * open it so its inner Details and Linked Resources sections are checked
+         * alongside the top-level cards.
+         */
+        const detailsFold: Locator = page
+          .getByTestId("monitor-overview-details-connections-card")
+          .getByTestId("folded-section");
+        if ((await detailsFold.getAttribute("data-collapsed")) === "true") {
+          await detailsFold.getByTestId("folded-section-header").click();
+          await expect(detailsFold).toHaveAttribute("data-collapsed", "false");
+        }
 
         const cards: Locator = page
           .getByTestId("card")

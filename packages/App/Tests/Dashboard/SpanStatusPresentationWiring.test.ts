@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   SPAN_STATUS_PRESENTATIONS,
   SpanStatusPresentation,
@@ -479,34 +480,48 @@ describe("Traces explorer chart, legend and Status facet (TracesViewer)", () => 
   });
 });
 
-describe("the server contract the Traces chart depends on (TraceAggregationService)", () => {
-  const AGGREGATION: string = readSource(
-    "Common",
-    "Server",
-    "Services",
-    "TraceAggregationService.ts",
-  );
-  const MAPPER: string = blockAt(
-    AGGREGATION,
-    AGGREGATION.indexOf("private static mapStatusCodeToSeries("),
+describe("the Rust server contract the Traces chart depends on (ou-analytics-api)", () => {
+  const RUST_TELEMETRY_API: string = readRustModuleSource(
+    path.join(
+      PACKAGES_DIR,
+      "..",
+      "rust",
+      "crates",
+      "ou-analytics-api",
+      "src",
+      "telemetry_api",
+    ),
   );
 
-  test("1 is bucketed as ok, 2 as error, anything else as unset", () => {
-    expect(MAPPER).toBe(
-      'private static mapStatusCodeToSeries(code: number): string { if (code === 1) { return "ok"; } if (code === 2) { return "error"; } return "unset"; }',
+  const MAPPER: string =
+    RUST_TELEMETRY_API.split("fn map_trace_status_series(")[1]?.split(
+      "\n}\n",
+    )[0] || "";
+
+  test("trace histogram groups by statusCode, and every row goes through the status mapper, a missing status counting as unset", () => {
+    const tracesHistogramBlock: string =
+      RUST_TELEMETRY_API.split("async fn traces_histogram(")[1]?.split(
+        "async fn traces_health(",
+      )[0] || "";
+
+    // Each time bucket's count per status (5e47edf99da named it time).
+    expect(tracesHistogramBlock).toContain("AS time, statusCode AS series");
+    expect(tracesHistogramBlock).toContain("GROUP BY time, series");
+    expect(tracesHistogramBlock).toMatch(
+      /\.get\("series"\)\s*\.map\(map_trace_status_series\)\s*\.unwrap_or\("unset"\);/,
     );
   });
 
-  test("every histogram row goes through it, a missing status counting as Unset", () => {
-    expect(AGGREGATION).toContain(
-      'series: TraceAggregationService.mapStatusCodeToSeries( Number(row["statusCode"] || 0), ),',
+  test("1 is bucketed as ok, 2 as error, anything else as unset", () => {
+    expect(MAPPER).toMatch(
+      /Some\(1\) => "ok",\s*Some\(2\) => "error",\s*_ => "unset",/,
     );
   });
 
   test("the chart's series keys are exactly the server's bucket names", () => {
     const serverBuckets: Array<string> = captureAll(
       MAPPER,
-      /return "(\w+)";/g,
+      /[=]> "(\w+)"/g,
     ).sort();
     const viewerKeys: Array<string> = captureAll(
       blockAt(

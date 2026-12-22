@@ -143,7 +143,7 @@ OneUptime gives every evaluated SLO a status:
 | **Misconfigured** | The SLO cannot be measured: it has no monitors, its monitors no longer exist or have not recorded a status in its window yet, or its target is out of range. A request SLO is misconfigured without services, without a latency threshold, or before its services have served a request in its window. |
 | **Paused** | Every monitor it measures is archived or has active monitoring turned off, by hand, by a manual incident or by scheduled maintenance. It resumes by itself once one of them is monitored again. |
 
-A turned-off or archived SLO is not evaluated, so its status stays where it was; the SLO list shows a **Disabled** or **Archived** pill instead. SLO owners are notified when the status changes to **At Risk** or **Budget Exhausted**: see [Error Budgets](/docs/slo/error-budget). A rule can post status changes to Slack, Microsoft Teams or Mattermost too: see [Status changes](/docs/slo/error-budget-policy#status-changes).
+A turned-off or archived SLO is not evaluated, so its status stays where it was; the SLO list shows a **Disabled** or **Archived** pill instead. SLO owners are notified when the status changes to **At Risk** or **Budget Exhausted**: see [Error Budgets](/docs/slo/error-budget). A rule can post status changes to Slack, Microsoft Teams, Mattermost or Matrix too: see [Status changes](/docs/slo/error-budget-policy#status-changes).
 
 ## The SLO list
 
@@ -176,7 +176,7 @@ Open an SLO to see its pages in the side menu:
 | **Audit Logs** | Who changed the SLO, its rules and its owners, and when. |
 | **Delete SLO** | Deletes the SLO for good, and resolves the burn rate alerts and incidents it had open. |
 
-**Monitors** sits in the **Overview** section, under **Overview**; **Monitor Rules**, **Burn Rate Rules** and **Error Budget Policy** in a **Rules** section; and **Owners**, **Settings**, **Audit Logs** and **Delete SLO** in a **Management** section. **Rules** and **Management** start folded, as does a **Developer** section for managing the SLO from code: click a section's title to open it.
+**Monitors** sits in the **Overview** section, under **Overview**; **Monitor Rules**, **Burn Rate Rules** and **Error Budget Policy** in a **Rules** section; and **Owners**, **Settings**, **Audit Logs** and **Delete SLO** in an **Advanced** section. **Rules** and **Advanced** start folded, as does a **Developer** section for managing the SLO from code: click a section's title to open it.
 
 When something stops an SLO from measuring, a banner at the top of each of its pages says what is wrong and links to the page that fixes it: see [Troubleshooting](#troubleshooting).
 

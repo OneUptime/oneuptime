@@ -27,9 +27,11 @@ const selectProjectPlan: SelectProjectPlanFunction = async (data: {
   submitButton: Locator;
   preferredPlanName?: string | undefined;
 }): Promise<void> => {
-  const picker: Locator = data.page
-    .getByTestId("modal")
-    .getByTestId("plan-picker");
+  /*
+   * Works both on the inline /dashboard/welcome project creation card
+   * (welcome-create-project-form) and inside the Create New Project modal.
+   */
+  const picker: Locator = data.page.getByTestId("plan-picker").first();
 
   await expect(picker).toBeVisible({ timeout: 30000 });
 

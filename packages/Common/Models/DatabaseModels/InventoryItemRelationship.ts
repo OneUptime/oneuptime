@@ -3,8 +3,6 @@ import User from "./User";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,7 +15,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import EntityRelationshipType from "../../Types/Telemetry/EntityRelationshipType";
 import EntitySource from "../../Types/Telemetry/EntitySource";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import DatabaseBaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 
 const READ_PERMS: Array<Permission> = [
@@ -77,14 +74,22 @@ const UPDATE_PERMS: Array<Permission> = [
   tableDescription:
     "Directed relationships between telemetry entities (runs-on, member-of, hosted-on, part-of, instance-of), inferred from resource co-occurrence.",
 })
-@Entity({ name: "InventoryItemRelationship" })
-// Natural key + upsert conflict target for the throttled ingest reconciler.
-@Index(["projectId", "fromEntityKey", "toEntityKey", "relationshipType"], {
-  unique: true,
-})
-// "what is X related to" / "what relates to X".
-@Index(["projectId", "fromEntityKey"])
-@Index(["projectId", "toEntityKey"])
+/*
+ * Natural key + upsert conflict target for the throttled ingest reconciler,
+ * and "what is X related to": it leads with ("projectId", "fromEntityKey"),
+ * whose own index went (#12209).
+ */
+// "what relates to X".
+/*
+ * What the prune of what telemetry stopped reporting reads
+ * (InventoryItem:PruneStaleEntities): of every project's discovered
+ * relationships, the ones last seen before a cutoff 30 days old. It holds
+ * coarseLastSeenAt, lastSeenAt a day at a time, not lastSeenAt itself, so
+ * the entity registry's bump of lastSeenAt - every relationship telemetry
+ * still reports, every five minutes - changes no indexed column and can be
+ * a HOT update (InventoryLastSeen, #12217). Partial: the prune never takes
+ * a relationship a person drew.
+ */
 export default class InventoryItemRelationship extends DatabaseBaseModel {
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
   @TableColumn({
@@ -95,22 +100,9 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -118,11 +110,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -135,11 +122,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     description: "Stable identity key of the source entity of this edge.",
     example: "de68fe62220ce1d5",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public fromEntityKey?: string = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
@@ -150,11 +132,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     title: "To Entity Key",
     description: "Stable identity key of the target entity of this edge.",
     example: "8a238f41aaf2c179",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public toEntityKey?: string = undefined;
 
@@ -168,11 +145,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     description:
       "The inferred relationship (runs-on, member-of, hosted-on, part-of, instance-of).",
     example: "runs-on",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public relationshipType?: EntityRelationshipType = undefined;
 
@@ -193,13 +165,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
       "Whether this edge was derived from telemetry or drawn manually by a user. Determines whether stale-edge pruning applies.",
     example: "discovered",
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: EntitySource.Discovered,
-  })
   public source?: EntitySource = undefined;
 
   @ColumnAccessControl({
@@ -215,16 +180,15 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     example: "2025-12-10T08:15:00.000Z",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public firstSeenAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: CREATE_PERMS,
     read: READ_PERMS,
     update: UPDATE_PERMS,
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Seen At",
@@ -233,8 +197,35 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     example: "2025-12-12T16:20:00.000Z",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastSeenAt?: Date = undefined;
+
+  /*
+   * lastSeenAt, a day at a time: a bump moves it only when lastSeenAt is a
+   * day or more past it (EntityRegistry's reconcileByNaturalKey), so it is
+   * never later than lastSeenAt and never a day behind it. The prune of what
+   * telemetry stopped reporting finds its candidates by this column's index
+   * and checks lastSeenAt on the row (InventoryLastSeen). lastSeenAt itself
+   * is in no index, so a bump that leaves this alone changes no indexed
+   * column and can be a HOT update; this column changes about once a day a
+   * relationship. A bump writes it whatever the relationship's source, but
+   * only discovered relationships are in its index.
+   *
+   * The server's alone: nobody reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Coarse Last Seen At",
+    description:
+      "When this relationship was last seen, to within a day. Managed by the server, for removing what telemetry stopped reporting.",
+    hideColumnInDocumentation: true,
+  })
+  public coarseLastSeenAt?: Date = undefined;
 
   /*
    * Traffic metrics for `depends-on` edges, refreshed each run of the
@@ -248,6 +239,7 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     update: UPDATE_PERMS,
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     title: "Call Count",
@@ -256,7 +248,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     example: "1240",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.Number, nullable: true })
   public callCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -265,6 +256,7 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     update: UPDATE_PERMS,
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     title: "Error Count",
@@ -273,7 +265,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     example: "12",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.Number, nullable: true })
   public errorCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -290,7 +281,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     example: "38",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.Number, nullable: true })
   public avgDurationMs?: number = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
@@ -303,18 +293,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
@@ -324,11 +302,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

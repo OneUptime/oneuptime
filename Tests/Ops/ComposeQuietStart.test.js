@@ -9,15 +9,16 @@
  * exported. Compose warns, once per use, about every variable it reads that
  * is not set at all:
  *
- *   The "REDIS_IP_FAMILY" variable is not set. Defaulting to a blank string.
+ *   The "REDIS_TLS_CA" variable is not set. Defaulting to a blank string.
  *
  * The Valkey settings fall back to their old REDIS_* names
- * (`${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY}}`), and config.example.env ships
- * VALKEY_IP_FAMILY and VALKEY_TLS_CA empty, so Compose read the old names,
- * which a new config.env never sets: twenty lines of that warning, twice,
- * were the first thing a newcomer's `npm start` printed. The old name's own
- * `:-` (`${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}`) gives the same value
- * without the warning.
+ * (`${VALKEY_TLS_CA:-${REDIS_TLS_CA}}`), and config.example.env ships
+ * VALKEY_TLS_CA empty, so Compose read the old names, which a new config.env
+ * never sets: twenty lines of that warning, twice, were the first thing a
+ * newcomer's `npm start` printed. The old name's own `:-`
+ * (`${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}`) gives the same value without the
+ * warning. (VALKEY_IP_FAMILY, which did the same, is retired: nothing reads
+ * it, #14400.)
  *
  * These tests hold every nested fallback of every compose file to that form,
  * and, with docker's compose plugin on PATH (no daemon needed), render each
@@ -92,7 +93,6 @@ describe("nested fallbacks in the compose files", () => {
       "HOST",
       "PORT",
       "DB",
-      "IP_FAMILY",
       "TLS_CA",
       "TLS_SENTINEL_MODE",
     ]) {
@@ -106,7 +106,7 @@ describe("nested fallbacks in the compose files", () => {
   test("config.example.env leaves the settings that made Compose warn empty, and never sets an old name", () => {
     const settings = configExampleSettings();
 
-    expect(settings.get("VALKEY_IP_FAMILY")).toBe("");
+    expect(settings.has("VALKEY_IP_FAMILY")).toBe(false);
     expect(settings.get("VALKEY_TLS_CA")).toBe("");
     expect(
       [...settings.keys()].filter((key) => {
@@ -207,7 +207,6 @@ describeWithCompose("as Compose renders a new install's stacks", () => {
       );
 
       expect(result.stderr).toContain(NOT_SET_WARNING);
-      expect(result.stderr).toContain("REDIS_IP_FAMILY");
       expect(result.stderr).toContain("REDIS_TLS_CA");
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });

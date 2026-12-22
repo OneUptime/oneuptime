@@ -116,6 +116,8 @@ const categoryLabels: string = STORAGE_ARRAY_TEMPLATE_CATEGORIES.map(
   },
 ).join(" | ");
 const monitorStepSource: string = readSource("MonitorStep.tsx");
+// What MonitorStep draws the form through: it loads the form when drawn (#12633).
+const lazyStepFormsSource: string = readSource("LazyMonitorStepForms.tsx");
 
 /*
  * Every key of StorageArrayResourceFilters, restated as a total Record so
@@ -136,9 +138,15 @@ const RESOURCE_FILTER_LABELS: Record<
     [StorageSystem.NetAppOntap]: "`volume`",
     // A PowerMax volume by its device ID (#11004).
     [StorageSystem.DellPowerMax]: "`volume`",
+    // An HPE 3PAR / Primera / Alletra virtual volume (#11842).
+    [StorageSystem.Hpe3par]: "`volume`",
+    // An HPE Alletra 6000 / Nimble volume (#11856).
+    [StorageSystem.HpeNimble]: "`volume`",
   },
   hostName: {
     [StorageSystem.PureStorageFlashArray]: "`host`",
+    [StorageSystem.Hpe3par]: "`host`",
+    [StorageSystem.HpeNimble]: "`host`",
   },
   podName: {
     [StorageSystem.PureStorageFlashArray]: "`local_pod`",
@@ -151,6 +159,8 @@ const RESOURCE_FILTER_LABELS: Record<
     // A PowerMax director or port (#11004).
     [StorageSystem.DellPowerMax]: "`component`",
     [StorageSystem.DellPowerScale]: "`node`",
+    [StorageSystem.Hpe3par]: "`component`",
+    [StorageSystem.HpeNimble]: "`component`",
   },
   fileSystemName: {
     [StorageSystem.PureStorageFlashBlade]: "`name`",
@@ -715,8 +725,15 @@ describe("MonitorStep.tsx switches on MonitorType.StorageArray", () => {
     expect(monitorStepSource).toContain(
       "{props.monitorType === MonitorType.StorageArray && (",
     );
-    expect(monitorStepSource).toContain(
-      'import StorageArrayMonitorStepForm from "./StorageArrayMonitor/StorageArrayMonitorStepForm";',
+    /*
+     * Through what loads it the first time a storage array step is drawn
+     * (#12633), so the other types' pages do not download it.
+     */
+    expect(monitorStepSource).toMatch(
+      /import \{[^}]*\bStorageArrayMonitorStepForm,[^}]*\} from "\.\/LazyMonitorStepForms";/,
+    );
+    expect(lazyStepFormsSource).toContain(
+      'return import("./StorageArrayMonitor/StorageArrayMonitorStepForm");',
     );
     expect(monitorStepSource).toContain("<StorageArrayMonitorStepForm");
   });
@@ -775,11 +792,10 @@ describe("the criteria form treats storage array monitors as metric monitors", (
     );
     const body: string = criteriaFilterUtil.slice(start, start + 800);
 
-    // The metric-backed list, minus IoT Device; storage arrays are on it.
+    // The metric-backed list includes storage arrays.
     expect(body).toContain(
-      "MonitorTypeHelper.isMetricBackedMonitor(monitorType) &&",
+      "return MonitorTypeHelper.isMetricBackedMonitor(monitorType);",
     );
-    expect(body).toContain("monitorType !== MonitorType.IoTDevice");
     expect(
       MonitorTypeHelper.getMetricBackedMonitorTypes().includes(
         MonitorType.StorageArray,

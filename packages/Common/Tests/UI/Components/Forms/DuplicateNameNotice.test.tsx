@@ -34,7 +34,6 @@ import { UniqueNameCheckAnswer } from "../../../../Types/Database/RequiredUnique
 import ObjectID from "../../../../Types/ObjectID";
 import { readDashboardLocale } from "../../../Helpers/DashboardLocales";
 import { withoutIsolateMarks } from "../../../Helpers/IsolateMarks";
-import { getJestSpyOn } from "../../../Spy";
 
 /*
  * THE WARNING UNDER A NAME FIELD: ANOTHER RECORD OF THIS KIND IS ALREADY
@@ -123,7 +122,7 @@ function readText(element: HTMLElement): string {
     .trim();
 }
 
-let checkMock: jest.SpyInstance<any, any>;
+let checkMock: jest.Spied<typeof UniqueNamesApi.check>;
 
 async function settle(): Promise<void> {
   await act(async () => {
@@ -142,7 +141,7 @@ async function findNotice(): Promise<HTMLElement> {
 }
 
 beforeEach(() => {
-  checkMock = getJestSpyOn(UniqueNamesApi, "check").mockResolvedValue(answer());
+  checkMock = jest.spyOn(UniqueNamesApi, "check").mockResolvedValue(answer());
 });
 
 afterEach(() => {

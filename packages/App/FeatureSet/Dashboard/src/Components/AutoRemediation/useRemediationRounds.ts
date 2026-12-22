@@ -6,6 +6,7 @@ import AutoRemediationSuggestionStatus from "Common/Types/AutoRemediation/AutoRe
 import { REMEDIATION_ROUND_PATH } from "Common/Types/AutoRemediation/RemediationRound";
 import { JSONObject } from "Common/Types/JSON";
 import { APP_API_URL } from "Common/UI/Config";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import RetryAfter from "Common/Utils/RetryAfter";
@@ -254,12 +255,17 @@ export default function useRemediationRounds(data: {
   > = useRef<Array<AutoRemediationSuggestion>>(data.suggestions);
   suggestionsRef.current = data.suggestions;
 
-  useEffect(() => {
-    if (!hasLiveRound) {
-      return;
-    }
+  /*
+   * While a round is at work, the rounds at work are read again every 15
+   * seconds - paused while the tab is hidden, and read once on coming back
+   * (#12692). No tick starts while the last tick's reads are still on their
+   * way, and a tick while the step waits out a refusal reads nothing
+   * (readRound): the wait's end reads what was left unread.
+   */
+  useVisibilityAwareInterval(
+    async (): Promise<void> => {
+      const reads: Array<Promise<void>> = [];
 
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
       for (const suggestion of suggestionsRef.current) {
         if (
           suggestion.aiRunId &&
@@ -268,15 +274,14 @@ export default function useRemediationRounds(data: {
             round: roundsRef.current.get(suggestion.id?.toString() || ""),
           })
         ) {
-          void readRound(suggestion);
+          reads.push(readRound(suggestion));
         }
       }
-    }, REMEDIATION_ROUND_POLL_INTERVAL_MS);
 
-    return () => {
-      clearInterval(interval);
-    };
-  }, [hasLiveRound, readRound]);
+      await Promise.all(reads);
+    },
+    hasLiveRound ? REMEDIATION_ROUND_POLL_INTERVAL_MS : null,
+  );
 
   return { rounds, reloadRound: readRound };
 }

@@ -66,7 +66,7 @@ sudo 비밀번호를 물은 뒤 이미지를 빌드하고 컨테이너를 백그
 
 ### OneUptime 열기
 
-`http://localhost`를 열고 가입합니다. 첫 번째 계정이 마스터 관리자가 되며, `http://localhost/admin`에서 Admin Dashboard를 열 수 있습니다.
+App이 시작하면서 로그에 쓰는 가입 링크를 `Create the admin account at`으로 시작하는 줄에서 찾아 열고 가입하세요. `config.env`의 설정 토큰이 담긴 링크로만 첫 번째 계정을 만들 수 있습니다. 첫 번째 계정이 마스터 관리자가 되며, `http://localhost/admin`에서 Admin Dashboard를 열 수 있습니다.
 :::
 
 ## 코드 작업하기
@@ -110,6 +110,17 @@ cd packages/App
 npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
+
+### Rust 서버 빌드하기
+
+서버는 Rust로 작성되어 있습니다. 크레이트는 `rust/`에, Enterprise Edition의 크레이트는 `ee/Rust/`에 있습니다. 개발 스택은 체크아웃한 코드로 Linux 컨테이너(`rust/Dockerfile.app`)에서 서버를 빌드하며, macOS에서도 마찬가지입니다.
+
+컨테이너 밖에서 `cargo`로 빌드하려면 Linux를 사용하세요. Debian이나 Ubuntu에서는 `build-essential`, `pkg-config`, `libssl-dev`를 설치하고, rustup으로 Rust를 설치하세요. rustup은 `rust/rust-toolchain.toml`에서 버전을 가져옵니다. macOS에서는 Linux VM이나 Linux 컨테이너에서 `cargo`를 실행하세요. macOS에서 네이티브 `cargo build`는 아직 동작하지 않습니다([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
 
 ### 데이터베이스 마이그레이션
 

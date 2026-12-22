@@ -3,7 +3,7 @@ import { ReadingDirection } from "Common/Types/ReadingDirection";
 import LeaveGuard from "Common/UI/Utils/LeaveGuard";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement, useContext } from "react";
-import { Link } from "react-router-dom";
+import { Link, useInRouterContext } from "react-router-dom";
 import { AppLinkAsTextContext, getAppLinkTextClassName } from "./AppLinkAsText";
 
 export interface ComponentProps {
@@ -32,6 +32,7 @@ const ReactDomLink: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const isText: boolean = useContext(AppLinkAsTextContext);
+  const isInRouterContext: boolean = useInRouterContext();
 
   let children: ReactElement | Array<ReactElement>;
 
@@ -90,10 +91,29 @@ const ReactDomLink: FunctionComponent<ComponentProps> = (
     props.onNavigateComplete?.();
   };
 
+  const target: string = props.to?.toString() || "";
+  const linkClassName: string = `${cursorClassName} ${props.className || ""}`;
+
+  if (!isInRouterContext) {
+    return (
+      <a
+        href={target}
+        className={linkClassName}
+        onClick={onClick}
+        title={props.title}
+        data-testid={props.dataTestId}
+        aria-current={props.isCurrentPage ? "page" : undefined}
+        dir={props.dir}
+      >
+        {children}
+      </a>
+    );
+  }
+
   return (
     <Link
-      to={props.to?.toString() || ""}
-      className={`${cursorClassName} ${props.className || ""}`}
+      to={target}
+      className={linkClassName}
       onClick={onClick}
       title={props.title}
       data-testid={props.dataTestId}

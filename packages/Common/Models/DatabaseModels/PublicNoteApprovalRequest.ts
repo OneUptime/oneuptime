@@ -6,15 +6,12 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 // How an approver was asked about a step of a public note (PublicNoteApprovalRequest.kind).
 export enum PublicNoteApprovalRequestKind {
@@ -61,9 +58,6 @@ export enum PublicNoteApprovalRequestKind {
   delete: [],
   update: [],
 })
-@Entity({
-  name: "PublicNoteApprovalRequest",
-})
 @TableMetadata({
   tableName: "PublicNoteApprovalRequest",
   singularName: "Public Note Approval Request",
@@ -72,18 +66,6 @@ export enum PublicNoteApprovalRequestKind {
   tableDescription:
     "Internal record of who was asked to approve each step of a public note, and how, so that nobody is asked about the same step twice.",
 })
-@Index(
-  [
-    "noteId",
-    "submittedAt",
-    "stepId",
-    "kind",
-    "isFinal",
-    "isAskedAgain",
-    "userId",
-  ],
-  { unique: true },
-)
 export default class PublicNoteApprovalRequest extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -97,18 +79,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -116,18 +86,12 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -143,18 +107,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     title: "User",
     description: "The approver who was asked.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -162,17 +114,11 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "User ID",
     description: "ID of the approver who was asked.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -188,11 +134,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     description:
       "ID of the public note the approver was asked about, whatever its kind: an incident's, an episode's or a maintenance event's.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public noteId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -207,18 +148,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     title: "Incident Public Note",
     description: "The incident's public note the approver was asked about.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentPublicNote;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentPublicNoteId" })
   public incidentPublicNote?: IncidentPublicNote = undefined;
 
   @ColumnAccessControl({
@@ -226,18 +155,12 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Incident Public Note ID",
     description:
       "ID of the incident's public note the approver was asked about.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentPublicNoteId?: ObjectID = undefined;
 
@@ -253,18 +176,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     title: "Incident Episode Public Note",
     description: "The episode's public note the approver was asked about.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentEpisodePublicNote;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentEpisodePublicNoteId" })
   public incidentEpisodePublicNote?: IncidentEpisodePublicNote = undefined;
 
   @ColumnAccessControl({
@@ -272,18 +183,12 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Incident Episode Public Note ID",
     description:
       "ID of the episode's public note the approver was asked about.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentEpisodePublicNoteId?: ObjectID = undefined;
 
@@ -300,18 +205,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     description:
       "The maintenance event's public note the approver was asked about.",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenancePublicNote;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenancePublicNoteId" })
   public scheduledMaintenancePublicNote?: ScheduledMaintenancePublicNote =
     undefined;
 
@@ -320,18 +213,12 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Scheduled Maintenance Public Note ID",
     description:
       "ID of the maintenance event's public note the approver was asked about.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenancePublicNoteId?: ObjectID = undefined;
 
@@ -347,11 +234,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     description:
       "The round of approval the approver was asked about: when the note was sent for approval, as the round names it.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public submittedAt?: string = undefined;
 
   @ColumnAccessControl({
@@ -364,11 +246,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Step ID",
     description: "The approval step the approver was asked about.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public stepId?: string = undefined;
 
@@ -384,11 +261,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     title: "Kind",
     description:
       "How the approver was asked: Notifications (by their notification settings: email, push and the rest) or Chat (in Slack, Microsoft Teams or Mattermost, with Approve and Reject).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public kind?: PublicNoteApprovalRequestKind = undefined;
 
@@ -406,11 +278,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     description:
       "For a chat message: whether approving the step it asked about published the note. False for notifications.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isFinal?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -426,11 +293,6 @@ export default class PublicNoteApprovalRequest extends BaseModel {
     title: "Is Asked Again",
     description:
       "For notifications: whether the approver was asked about the last step once more, every step having approved the note already. False for chat messages.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isAskedAgain?: boolean = undefined;
 }

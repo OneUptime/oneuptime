@@ -20,7 +20,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *
  *   - nothing is read until the dialog opens, and then the most recent
  *     records are listed newest first, labelled with their number, while the
- *     dropdown still searches every record by title on the server;
+ *     dropdown searches every record on the server by title and by number,
+ *     newest first, and labels what it finds by number too (#13156);
  *   - submitting creates one IncidentAlert between the page's record and the
  *     chosen one, closes the dialog and refreshes the table;
  *   - a refusal keeps the dialog open with the reason in it (a duplicate in
@@ -128,6 +129,7 @@ import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/P
 import { LINK_OPTIONS_LIMIT } from "../../../../App/FeatureSet/Dashboard/src/Components/IncidentAlert/IncidentAlertLink";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
+import { DatabaseBaseModelType } from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentAlert from "../../../Models/DatabaseModels/IncidentAlert";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
@@ -201,6 +203,24 @@ const recentIncidents: RecentIncidentsFunction = (): Array<Incident> => {
   return [newest, older];
 };
 
+/*
+ * The lists each page reads as it opens, to draw its rows: an incident's page
+ * the alerts' states; an alert's page the incidents' states. The Severity and
+ * Monitor columns #13428 added are read on the linked alerts once the table
+ * has its rows, which the stubbed table never fetches. The dialog's options
+ * are read only once it opens.
+ */
+const LISTS_READ_ON_OPEN: Map<
+  React.FunctionComponent<PageComponentProps>,
+  Array<DatabaseBaseModelType>
+> = new Map<
+  React.FunctionComponent<PageComponentProps>,
+  Array<DatabaseBaseModelType>
+>([
+  [IncidentViewAlerts, [AlertState]],
+  [AlertViewIncidents, [IncidentState]],
+]);
+
 let failOptions: boolean = false;
 
 type AnswerListFunction = (request: any) => Promise<unknown>;
@@ -252,9 +272,21 @@ const openPage: OpenPageFunction = async (
     </MemoryRouter>,
   );
 
-  // The state list lands after the first render.
+  /*
+   * The page's lists land after the first render: each once, and nothing
+   * else read with them.
+   */
+  const lists: Array<DatabaseBaseModelType> = LISTS_READ_ON_OPEN.get(page)!;
+
   await waitFor(() => {
-    expect(getListMock).toHaveBeenCalledTimes(1);
+    const listed: Array<DatabaseBaseModelType> = getListMock.mock.calls.map(
+      (call: Array<any>): DatabaseBaseModelType => {
+        return call[0].modelType;
+      },
+    );
+
+    expect(listed).toHaveLength(lists.length);
+    expect(listed).toEqual(expect.arrayContaining(lists));
   });
   await waitFor(() => {
     expect(capturedTables.length).toBeGreaterThan(1);
@@ -363,7 +395,7 @@ describe("the link dialog on the Linked pages", () => {
       expect(dialogIsOpen()).toBe(false);
     });
 
-    test("lists recent alerts newest first, by number, and still searches by title", async () => {
+    test("lists recent alerts newest first, by number, and searches every alert by title and by number", async () => {
       await openPage(IncidentViewAlerts);
       await openDialog("Link Alert");
 
@@ -386,10 +418,25 @@ describe("the link dialog on the Linked pages", () => {
       expect(field["title"]).toBe("Alert");
       expect(field["placeholder"]).toBe("Select an alert");
       expect(field["required"]).toBe(true);
+      // A typed search reads newest first, and its finds read by number.
       expect(field["dropdownModal"]).toEqual({
         type: Alert,
         labelField: "title",
         valueField: "_id",
+        searchFields: ["title", "alertNumberWithPrefix"],
+        extraSelect: { alertNumber: true, alertNumberWithPrefix: true },
+        sort: { createdAt: SortOrder.Descending },
+        formatOption: expect.any(Function),
+      });
+      expect(
+        field["dropdownModal"].formatOption(
+          { label: "Checkout API is offline", value: ALERT_63_ID },
+          recentAlerts()[0],
+        ),
+      ).toEqual({
+        label: "ALT-63: Checkout API is offline",
+        value: ALERT_63_ID,
+        isUserContent: true,
       });
 
       const labels: Array<string> = Array.from(
@@ -588,7 +635,7 @@ describe("the link dialog on the Linked pages", () => {
   });
 
   describe("an alert's Link Incident", () => {
-    test("lists recent incidents newest first, by number", async () => {
+    test("lists recent incidents newest first, by number, and searches every incident by title and by number", async () => {
       await openPage(AlertViewIncidents);
 
       expect(optionRequests()).toHaveLength(0);
@@ -611,10 +658,25 @@ describe("the link dialog on the Linked pages", () => {
 
       expect(field["title"]).toBe("Incident");
       expect(field["placeholder"]).toBe("Select an incident");
+      // A typed search reads newest first, and its finds read by number.
       expect(field["dropdownModal"]).toEqual({
         type: Incident,
         labelField: "title",
         valueField: "_id",
+        searchFields: ["title", "incidentNumberWithPrefix"],
+        extraSelect: { incidentNumber: true, incidentNumberWithPrefix: true },
+        sort: { createdAt: SortOrder.Descending },
+        formatOption: expect.any(Function),
+      });
+      expect(
+        field["dropdownModal"].formatOption(
+          { label: "Checkout outage", value: INCIDENT_11_ID },
+          recentIncidents()[1],
+        ),
+      ).toEqual({
+        label: "#11: Checkout outage",
+        value: INCIDENT_11_ID,
+        isUserContent: true,
       });
       expect(field["dropdownOptions"]).toEqual([
         { label: "INC-12: Checkout outage", value: INCIDENT_12_ID },

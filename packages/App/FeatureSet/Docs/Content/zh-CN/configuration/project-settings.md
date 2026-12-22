@@ -32,15 +32,14 @@ flowchart LR
 
 | 部分 | 页面 | 详细阅读 |
 | --- | --- | --- |
-| **基础** | **项目**、**产品**、**标签** | [项目详情](#项目详情)、[名称唯一](#名称唯一)、[产品](#产品)、[标签](#标签) |
-| **工作区** | **Slack**、**Microsoft Teams**、**Mattermost**、**视频通话** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[视频通话](/docs/workspace-connections/video-calls) |
-| **遥测与 APM** | **摄取密钥**、**数据保留**、**用量** | [摄取密钥](/docs/telemetry/ingestion-keys)、[数据保留](/docs/telemetry/data-retention)、[遥测用量](/docs/telemetry/usage) |
+| **基础** | **项目**、**产品**、**标签**、**连接数据源**、**成员引导** | [项目详情](#项目详情)、[名称唯一](#名称唯一)、[产品](#产品)、[标签](#标签) |
+| **工作区** | **Slack**、**Microsoft Teams**、**Mattermost**、**Matrix**、**通知规则**、**视频通话** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[Matrix](/docs/workspace-connections/matrix)、[视频通话](/docs/workspace-connections/video-calls) |
+| **遥测与 APM** | **摄取密钥**、**数据保留**、**隐私与脱敏**、**用量** | [摄取密钥](/docs/telemetry/ingestion-keys)、[数据保留](/docs/telemetry/data-retention)、[丢弃过滤器与清理规则](/docs/telemetry/drop-filters-and-scrub-rules)、[遥测用量](/docs/telemetry/usage) |
 | **通知** | **通知渠道**、**通知日志**、**移动应用** | [通知](#通知) |
-| **人工智能** | **AI 功能**、**LLM 提供商**、**外部 MCP 服务器**、**AI 积分**、**AI 成效**、**AI 日志**、**MCP 服务器** | [LLM 提供商](/docs/ai/llm-provider)、[外部 MCP 服务器](/docs/ai/external-mcp-servers)、[MCP 服务器](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#成本控制) |
+| **人工智能** | **AI 功能**、**LLM 提供商**、**AI 积分**、**MCP 服务器**、**外部 MCP 服务器**、**AI 成效**、**AI 活动** | [LLM 提供商](/docs/ai/llm-provider)、[外部 MCP 服务器](/docs/ai/external-mcp-servers)、[MCP 服务器](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#成本控制) |
 | **高级** | **域名**、**API 密钥**、**从其他工具导入** | [自定义域名](/docs/status-pages/branding-and-domains#自定义域名)、[API 密钥](/docs/permissions/index#api-密钥)、[从 Opsgenie 迁移](/docs/moving-to-oneuptime/opsgenie)及其他迁移指南 |
-| **安全** | **SSO**、**SCIM** | [SSO](/docs/identity/sso)、[SCIM](/docs/identity/scim) |
 | **账单和发票** | **账单**、**发票** | [账单与用量](/docs/configuration/billing) |
-| **审计日志** | **审计日志**、**设置**、**导出** | [审计日志](/docs/configuration/audit-logs)、[审计日志导出](/docs/configuration/audit-log-export) |
+| **安全** | **SSO**、**SCIM**、**审计日志** | [SSO](/docs/identity/sso)、[SCIM](/docs/identity/scim)、[审计日志](/docs/configuration/audit-logs)、[审计日志导出](/docs/configuration/audit-log-export) |
 | **危险区域** | **删除项目** | [删除项目](#删除项目) |
 
 **账单和发票**和**AI 积分**仅存在于 OneUptime Cloud：自托管安装没有账单功能。
@@ -63,7 +62,7 @@ flowchart LR
 
 新项目中默认开启。此前已有的项目保持关闭，因为项目的 API 客户端和 Terraform 配置可能依赖重复的名称：准备好后再开启。
 
-开关下方，卡片按类型列出项目中已被多次使用的每个名称，并附上每条记录的链接和创建日期。OpenStack 预算会在其所属云的 **支出** 页面打开，工作区摘要会在其所属 Slack、Microsoft Teams 或 Mattermost 页面的 **摘要** 标签页打开。AI 代理在仪表板中没有页面，因此卡片只列出它们的名称、不附链接，并会说明这一点。开启开关不会拒绝任何已有的内容：这些记录会照常工作，直到有人重命名它们，只有新记录或重命名才需要使用自己的名称。以任意大小写用记录自身的名称再次保存，不算重命名。
+开关下方，卡片按类型列出项目中已被多次使用的每个名称，并附上每条记录的链接和创建日期。OpenStack 预算会在其所属云的 **支出** 页面打开，工作区摘要会在其所属 Slack、Microsoft Teams、Mattermost 或 Matrix 页面的 **摘要** 标签页打开。AI 代理在仪表板中没有页面，因此卡片只列出它们的名称、不附链接，并会说明这一点。开启开关不会拒绝任何已有的内容：这些记录会照常工作，直到有人重命名它们，只有新记录或重命名才需要使用自己的名称。以任意大小写用记录自身的名称再次保存，不算重命名。
 
 每种类型自己的列表也会标记这些记录，显示 **与另一个监视器同名**（或模板、密钥等）和每条记录的创建日期，并在列表上方说明有多少条。列表只标记你可以打开的记录。
 
@@ -119,7 +118,7 @@ flowchart LR
 
 **项目设置 → 通知**包含项目发送通知的方式：
 
-- **通知渠道**：**通知渠道**卡片为项目打开或关闭短信、电话、WhatsApp 和 Telegram。四者默认均为关闭。由项目所有者、**账单管理员** 或拥有 **Manage Billing** 的人打开它们。该页面的 **更多设置** 中还包含成员默认的呼叫方式，位于 **新成员的默认联系顺序** 和 **值班人员的电话** 下（参见[默认联系顺序](/docs/notifications/on-call-rules#默认联系顺序)）、值班电话是否区分语音信箱和人，位于 **值班电话的语音信箱** 下（参见[值班电话的语音信箱](/docs/self-hosted/twilio-integration#值班电话的语音信箱)）、项目自己的邮件服务器，位于**自定义 SMTP 配置**下（参见[SMTP](/docs/emails/smtp)），以及项目自己的 Twilio 账户（参见[Twilio 集成](/docs/self-hosted/twilio-integration)）。在 OneUptime Cloud 上，它还包含支付这些消息的余额：参见[预付余额](/docs/configuration/billing#预付余额)。
+- **通知渠道**：**通知渠道**卡片为项目打开或关闭短信、电话、WhatsApp 和 Telegram。四者默认均为关闭。由项目所有者、**账单管理员** 或拥有 **Manage Billing** 的人打开它们。该页面的 **更多设置** 中还包含成员默认的呼叫方式，位于 **新成员的默认联系顺序** 和 **值班人员的电话** 下（参见[默认联系顺序](/docs/notifications/on-call-rules#默认联系顺序)）、值班电话是否区分语音信箱和人，位于 **值班电话的语音信箱** 下（参见[值班电话的语音信箱](/docs/self-hosted/twilio-integration#值班电话的语音信箱)）、值班电话用什么代替标题，位于 **通话消息** 下（参见[电话会说什么](/docs/notifications/on-call-rules#电话会说什么)）、项目自己的邮件服务器，位于**自定义 SMTP 配置**下（参见[SMTP](/docs/emails/smtp)），以及项目自己的 Twilio 账户（参见[Twilio 集成](/docs/self-hosted/twilio-integration)）。在 OneUptime Cloud 上，它还包含支付这些消息的余额：参见[预付余额](/docs/configuration/billing#预付余额)。
 - **通知日志**：项目发送的每条通知，每个渠道一个选项卡：**电子邮件**、**SMS**、**WhatsApp**、**Telegram**、**Webhook**、**电话**、**推送**和**工作区**。 **Webhook** 选项卡只保留每个地址的协议和主机，其余部分是 Webhook 的密钥。各状态的含义见[通知日志](/docs/notifications/notification-logs)。
 - **移动应用**：获取 iOS 和 Android 应用的位置。参见[应用概览](/docs/mobile-desktop-apps/index)。
 

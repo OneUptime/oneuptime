@@ -225,7 +225,7 @@ Os cartões são exibidos para os leitores do caso que também podem ler o repos
 
 ## Prioridades e status dos casos
 
-Cada projeto tem suas próprias prioridades e status de caso, em **Produtos → Eventos de segurança → Configurações → Prioridades de casos** e **Status de casos**. Renomeie-os, mude a cor, arraste-os para outra ordem e adicione os seus, como um status "Triagem" ou uma prioridade "Emergência" acima de **Crítico**. Um nome novo aparece em todo lugar ao mesmo tempo: na fila, nas páginas dos casos e na visão geral, nas notificações, no Slack, no Microsoft Teams e no Mattermost, e nas mensagens dos playbooks.
+Cada projeto tem suas próprias prioridades e status de caso, em **Produtos → Eventos de segurança → Configurações → Prioridades de casos** e **Status de casos**. Renomeie-os, mude a cor, arraste-os para outra ordem e adicione os seus, como um status "Triagem" ou uma prioridade "Emergência" acima de **Crítico**. Um nome novo aparece em todo lugar ao mesmo tempo: na fila, nas páginas dos casos e na visão geral, nas notificações, no Slack, no Microsoft Teams, no Mattermost e no Matrix, e nas mensagens dos playbooks.
 
 Alguns são predefinidos, porque o OneUptime lê o que eles significam. Eles podem ser renomeados e mudar de cor, mas não excluídos nem arquivados, e mantêm sua ordem:
 
@@ -238,7 +238,7 @@ Alguns são predefinidos, porque o OneUptime lê o que eles significam. Eles pod
 | As prioridades Crítico, High, Medium, Low e Informativos | Uma detecção abre seu caso na prioridade da sua gravidade, e um caso que alguém abre começa em Medium |
 
 - A posição de um status decide como conta um caso que está nele, como mostra a coluna **Conta como**: do status reconhecido para baixo, reconhecido; do status contido para baixo, contido; do status fechado para baixo, fechado. Um status que você adiciona fica logo acima do status fechado, e mover um caso para um status que o fecha pede um veredito antes.
-- A posição de uma prioridade é a sua urgência, a mais urgente primeiro: **Para casos de pelo menos**, as escolhas de notificação e as regras do Slack, do Microsoft Teams e do Mattermost leem essa ordem. Uma prioridade que você adiciona vai para o fim, e a coluna **Gravidade da detecção** mostra quais detecções abrem seus casos em cada prioridade predefinida.
+- A posição de uma prioridade é a sua urgência, a mais urgente primeiro: **Para casos de pelo menos**, as escolhas de notificação e as regras do Slack, do Microsoft Teams, do Mattermost e do Matrix leem essa ordem. Uma prioridade que você adiciona vai para o fim, e a coluna **Gravidade da detecção** mostra quais detecções abrem seus casos em cada prioridade predefinida.
 
 Para parar de usar um status ou uma prioridade seus, use **Arquivar** na linha dele. Ninguém pode escolhê-lo de novo, e a API, o Terraform e o MCP o recusam, mas os casos que o têm o mantêm, e você ainda pode filtrar por ele. Os valores arquivados ficam listados na seção recolhida **Status de caso arquivados** ou **Prioridades de caso arquivadas** abaixo da tabela, onde **Desarquivar** traz um de volta. **Excluir** é recusado enquanto houver casos com o valor ou um playbook que parta da prioridade.
 
@@ -319,9 +319,9 @@ Mensagens de WhatsApp não são enviadas para casos de segurança. Uma notifica�
 
 Uma etapa que aguarda a sua aprovação chega até você no Slack ou no Microsoft Teams como uma mensagem a partir da qual você pode aprová-la, e o e-mail dela diz o que a etapa vai fazer e por quê: veja [Aprovar pelo Slack e pelo Microsoft Teams](#aprovar-pelo-slack-e-pelo-microsoft-teams).
 
-### Publique em canais do Slack, do Microsoft Teams e do Mattermost
+### Publique em canais do Slack, do Microsoft Teams, do Mattermost e do Matrix
 
-Para publicar em um canal, adicione uma regra em **Produtos → Eventos de segurança → Espaço de trabalho → Slack** (ou **Microsoft Teams** ou **Mattermost**). Se nenhum estiver conectado, a única entrada da seção é **Conectar um espaço de trabalho**. Uma regra indica os canais em que publicar (e, no Microsoft Teams, os chats) e, se você quiser, os casos a que ela se aplica:
+Para publicar em um canal, adicione uma regra em **Produtos → Eventos de segurança → Espaço de trabalho → Slack** (ou **Microsoft Teams**, **Mattermost** ou **Matrix**). Se nenhum estiver conectado, a única entrada da seção é **Conectar um espaço de trabalho**. Uma regra indica os canais em que publicar (e, no Microsoft Teams, os chats) e, se você quiser, os casos a que ela se aplica:
 
 | Condição | Corresponde a |
 | --- | --- |
@@ -380,6 +380,7 @@ Um playbook desabilitado não roda nem sozinho nem manualmente.
 | Contenção | End the user's Okta sessions | Desconecta do Okta o usuário de que o caso trata e revoga os tokens dele |
 | Contenção | Contain the host in CrowdStrike | Aplica a contenção de rede ao host de que o caso trata com o CrowdStrike Falcon |
 | Contenção | Isolate the device in Microsoft Defender | Isola o host de que o caso trata com o Microsoft Defender for Endpoint |
+| Contenção | Quarantine the container in NeuVector | Coloca em quarentena no NeuVector o contêiner ou pod Kubernetes de que o caso trata, bloqueando todo o tráfego de rede |
 | Contenção | Disable the user in Microsoft Entra ID | Desativa no Microsoft Entra ID a conta do usuário de que o caso trata |
 | Contenção | Sign the user out of Microsoft Entra ID | Desconecta do Microsoft Entra ID em todos os lugares o usuário de que o caso trata e revoga os tokens de atualização dele |
 | Contenção | Suspend the user in Google Workspace | Suspende no Google Workspace o usuário de que o caso trata |
@@ -387,6 +388,7 @@ Um playbook desabilitado não roda nem sozinho nem manualmente.
 | Contenção | Unsuspend the user in Okta | Cancela no Okta a suspensão do usuário de que o caso trata |
 | Contenção | Lift containment in CrowdStrike | Retira do host de que o caso trata a contenção de rede do CrowdStrike Falcon |
 | Contenção | Release the device in Microsoft Defender | Libera do isolamento no Microsoft Defender for Endpoint o host de que o caso trata |
+| Contenção | Release the container in NeuVector | Libera da quarentena no NeuVector o contêiner ou pod Kubernetes de que o caso trata |
 | Contenção | Enable the user in Microsoft Entra ID | Ativa de novo no Microsoft Entra ID a conta do usuário de que o caso trata |
 | Contenção | Unsuspend the user in Google Workspace | Reativa no Google Workspace o usuário de que o caso trata |
 | Contenção | Bloquear o acesso público a repositórios de dados | Bloqueia o acesso público a cada bucket ou conta de armazenamento de que o caso trata, pela conexão de nuvem dele |
@@ -401,7 +403,7 @@ Um playbook desabilitado não roda nem sozinho nem manualmente.
 
 Um playbook tem no máximo 25 etapas. Elas rodam em ordem, cada uma depois que a anterior termina. Cada etapa também pode:
 
-- **Requer aprovação**: parar a execução antes da etapa até que alguém a aprove no caso. As nove etapas que cortam o acesso de alguém sempre param a execução, a menos que um Administrador de segurança desative essa opção. **Run a runbook**, **Post a status page announcement** e as duas etapas de repositório de dados começam com a aprovação ativada, porque executam comandos nos seus sistemas, falam com os seus clientes ou mudam as configurações de uma nuvem; quem adiciona a etapa pode desativá-la.
+- **Requer aprovação**: parar a execução antes da etapa até que alguém a aprove no caso. As dez etapas que cortam o acesso de alguém sempre param a execução, a menos que um Administrador de segurança desative essa opção. **Run a runbook**, **Post a status page announcement** e as duas etapas de repositório de dados começam com a aprovação ativada, porque executam comandos nos seus sistemas, falam com os seus clientes ou mudam as configurações de uma nuvem; quem adiciona a etapa pode desativá-la.
 - **Executar esta etapa**: **Sempre**, ou só depois de resultados de etapas anteriores, como **Verificar as entidades na inteligência de ameaças** encontrar uma entidade sabidamente maliciosa; veja [Ramificar pelo resultado de uma etapa](#ramificar-pelo-resultado-de-uma-etapa).
 - **Continuar se falhar**: rodar a próxima etapa mesmo que esta falhe. Desativado, uma etapa com falha interrompe a execução. Fica em **Mais campos**, junto com **Executar esta etapa**.
 
@@ -445,6 +447,7 @@ As etapas de contenção agem por meio de uma conexão que precisa de mais do qu
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | Um token de API com permissão para gerenciar usuários |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Um cliente de API com o escopo Hosts de gravação |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Um app com a permissão Machine.Isolate |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | Uma URL do controlador e uma chave de API ou conta de usuário com permissão para visualizar e colocar workloads em quarentena |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | Um app com as permissões de aplicativo User.Read.All, User.EnableDisableAccount.All e User.RevokeSessions.All |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Delegação em todo o domínio com os escopos admin.directory.user e admin.directory.user.security, para um administrador que gerencia o usuário |
 | Bloquear o acesso público a repositórios de dados, Revogar o compartilhamento do repositório de dados | A conexão de nuvem do repositório | **Resposta de segurança de dados** ativada, e o comando de configuração dela executado de novo |
@@ -462,11 +465,11 @@ As duas etapas de repositório de dados agem nos repositórios de dados de que o
 
 #### Entidades protegidas
 
-**Entidades protegidas**, em **Playbooks** no menu, lista os usuários, hosts, endereços IP, domínios e arquivos aos quais nenhum playbook aplica contenção e que a lista de bloqueio nunca bloqueia, como contas de acesso de emergência, controladores de domínio, gateways de VPN, endereços de escritório, seus domínios e seus builds. Um valor corresponde sem diferenciar maiúsculas de minúsculas, e `*` representa qualquer sequência de caracteres: `svc-*` protege todas as contas de serviço. Uma entrada de endereço é um endereço ou um intervalo, como `203.0.113.0/24`, que protege todos os endereços dentro dele. Uma entrada de domínio, como `status.acme.com`, nunca é bloqueada, nem um domínio acima dela, cujo bloqueio a bloquearia também; escreva `*.` antes de um domínio, como `*.acme.com`, para proteger também cada nome abaixo dele. Uma entrada de hash de arquivo, MD5, SHA-1 ou SHA-256, protege esse arquivo: liste os hashes do software que você distribui. Uma etapa informa um usuário ou host protegido como protegido e o deixa intacto. Os Administradores de segurança mantêm a lista.
+**Entidades protegidas**, em **Playbooks** no menu, lista os usuários, hosts, contêineres, endereços IP, domínios e arquivos aos quais nenhum playbook aplica contenção e que a lista de bloqueio nunca bloqueia, como contas de acesso de emergência, controladores de domínio, gateways de VPN, endereços de escritório, seus domínios e seus builds. Um valor corresponde sem diferenciar maiúsculas de minúsculas, e `*` representa qualquer sequência de caracteres: `svc-*` protege todas as contas de serviço. Uma entrada de endereço é um endereço ou um intervalo, como `203.0.113.0/24`, que protege todos os endereços dentro dele. Uma entrada de domínio, como `status.acme.com`, nunca é bloqueada, nem um domínio acima dela, cujo bloqueio a bloquearia também; escreva `*.` antes de um domínio, como `*.acme.com`, para proteger também cada nome abaixo dele. Uma entrada de hash de arquivo, MD5, SHA-1 ou SHA-256, protege esse arquivo: liste os hashes do software que você distribui. Uma etapa informa um usuário ou host protegido como protegido e o deixa intacto. Os Administradores de segurança mantêm a lista.
 
 #### Aprovação
 
-As nove etapas que cortam o acesso de alguém aguardam aprovação. Só um Administrador de segurança pode desativar **Requer aprovação** em uma delas, e o OneUptime registra quem fez isso. A aprovação lista em **Agir sobre** os usuários ou hosts em que a etapa agiria, todos marcados: desmarque os que ela deve deixar intactos. Os protegidos não são oferecidos. Quem iniciou uma execução não pode aprovar as etapas dela: outra pessoa faz isso, mas quem a iniciou ainda pode rejeitá-las.
+As dez etapas que cortam o acesso de alguém aguardam aprovação. Só um Administrador de segurança pode desativar **Requer aprovação** em uma delas, e o OneUptime registra quem fez isso. A aprovação lista em **Agir sobre** os usuários ou hosts em que a etapa agiria, todos marcados: desmarque os que ela deve deixar intactos. Os protegidos não são oferecidos. Quem iniciou uma execução não pode aprovar as etapas dela: outra pessoa faz isso, mas quem a iniciou ainda pode rejeitá-las.
 
 #### Aprovar pelo Slack e pelo Microsoft Teams
 
@@ -481,7 +484,7 @@ O Mattermost recebe a aprovação como texto, sem botões.
 
 #### Desfazer
 
-As etapas de reversão agem nos usuários ou hosts de que o caso trata, como as etapas que elas revertem. Depois que a execução parar, um usuário ou host contido também tem um botão próprio na etapa dele: **Reativar**, **Suspender a contenção**, **Liberar**, **Ativar** ou **Revogar**. Uma desconexão não pode ser desfeita. Cada reversão fica guardada na linha do tempo do caso e no registro de auditoria do projeto. No app OneUptime On-Call, o caso lista o que os playbooks dele contiveram, e cada um pode ser desfeito por lá.
+As etapas de reversão agem nos usuários ou hosts de que o caso trata, como as etapas que elas revertem. Depois que a execução parar, um usuário, host ou contêiner contido também tem um botão próprio na etapa dele: **Reativar**, **Suspender a contenção**, **Liberar**, **Ativar** ou **Revogar**. Uma desconexão não pode ser desfeita. Cada reversão fica guardada na linha do tempo do caso e no registro de auditoria do projeto. No app OneUptime On-Call, o caso lista o que os playbooks dele contiveram, e cada um pode ser desfeito por lá.
 
 ### Lista de bloqueio
 
@@ -543,7 +546,7 @@ Acima, uma faixa mostra como a segurança está configurada: suas origens, detec
 
 - **Risco de entidades** classifica os usuários, hosts e endereços pela sua pontuação de risco, primeiro os de maior risco, e **Entidades de maior risco** na visão geral mostra o topo dessa mesma lista. Selecione uma entidade para ver por que ela é de risco. Abaixo da lista, **Pesquisar uma entidade** procura qualquer valor em 30 dias de eventos, também um domínio ou um hash de arquivo, e o abre em **Correlacionar**.
 - **Biblioteca de regras** tem regras de detecção prontas, para ameaças de identidade, endpoint, nuvem, rede, web e Kubernetes. Cada uma é uma regra Sigma escrita para os campos para os quais toda origem conectada é normalizada. A linha de cada uma diz o que ela encontra, as táticas e técnicas do MITRE ATT&CK a que está associada, os eventos que ela lê e se algum chegou nos últimos 7 dias (**Recebidos** ou **Não recebidos**), e a sua gravidade. Filtre a lista por categoria, pelos dados que as regras leem e por já tê-las adicionado ou não, ou pesquise nela por nome, técnica do ATT&CK ou gravidade; o endereço da página guarda os filtros. Selecione uma regra para ver os detalhes: como começar a enviar os eventos que ela lê, como ela é executada e a sua regra Sigma. **Adicionar** a cria como uma regra de detecção sua, ativada e abrindo casos em vez de alertas; altere-a em **Regras de detecção** como qualquer outra. As regras marcadas como **Recomendados** encontram ameaças em dados que o OneUptime já tem, e um botão adiciona as que você ainda não tem.
-- **Cobertura ATT&CK** lista as táticas do MITRE ATT&CK, cada uma com quantas das suas técnicas as suas regras habilitadas cobrem e para quantas mais a **Biblioteca de regras** tem regras. Abra uma tática para ver as técnicas dela, ou mude para **Matriz** para ver a matriz inteira. Selecione uma técnica para ver as regras da biblioteca que a cobrem e abrir a **Biblioteca de regras** nelas.
+- **Cobertura ATT&CK** lista as táticas do MITRE ATT&CK, cada uma com quantas das suas técnicas as suas regras habilitadas cobrem e para quantas mais a **Biblioteca de regras** tem regras. Abra uma tática para ver as técnicas dela, ou mude para **Matriz ATT&CK** para ver a matriz inteira. Selecione uma técnica para ver as regras da biblioteca que a cobrem e abrir a **Biblioteca de regras** nelas.
 
 ## Automatizar
 

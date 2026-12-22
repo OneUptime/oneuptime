@@ -9,14 +9,17 @@ import MonitorSteps from "../MonitorSteps";
 import MonitorCriteriaInstance from "../MonitorCriteriaInstance";
 import { CriteriaIncident } from "../CriteriaIncident";
 import { CriteriaAlert } from "../CriteriaAlert";
-import { DATABASE_SERVER_ID_SCOPE_ATTRIBUTE } from "../DatabaseAlertTemplates";
-import { DATA_STORE_ID_SCOPE_ATTRIBUTE } from "../DataObservabilityAlertTemplates";
-import { DATA_PIPELINE_ID_SCOPE_ATTRIBUTE } from "../DataPipelineAlertTemplates";
-import { KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE } from "../KubernetesEventAlertTemplates";
-import { PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE } from "../ProxmoxNotificationAlertTemplates";
-import { XCP_NG_POOL_ID_LOG_ATTRIBUTE } from "../XcpNgEventAlertTemplates";
-import { OPENSTACK_CLOUD_LOG_ATTRIBUTE } from "../../../Utils/OpenStack/OpenStackLogs";
-import { STORAGE_ARRAY_NAME_LOG_ATTRIBUTE } from "../StorageArrayLogAlertTemplates";
+// Each type's scope attribute, without that type's templates (#12734).
+import {
+  DATABASE_SERVER_ID_SCOPE_ATTRIBUTE,
+  DATA_PIPELINE_ID_SCOPE_ATTRIBUTE,
+  DATA_STORE_ID_SCOPE_ATTRIBUTE,
+  KUBERNETES_CLUSTER_NAME_LOG_ATTRIBUTE,
+  OPENSTACK_CLOUD_LOG_ATTRIBUTE,
+  PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE,
+  STORAGE_ARRAY_NAME_LOG_ATTRIBUTE,
+  XCP_NG_POOL_ID_LOG_ATTRIBUTE,
+} from "../AlertScopeAttributes";
 import { ManagedDeviceCheckInAttribute } from "../../DeviceManagement/ManagedDeviceCheckIn";
 
 // The query filters that name the one resource a metric step watches.
@@ -493,7 +496,11 @@ export default class MonitorRecommendationUtil {
       metricAliases: metricAliases.sort(),
       queryAttributes: queryAttributes.sort(),
       criteriaFilters: this.getCriteriaFilterKeys(monitorStep).sort(),
-      configValues: this.getConfigValues(configKind, config).sort(),
+      configValues: this.getConfigValues(
+        configKind,
+        config,
+        resourceIdentifier,
+      ).sort(),
     };
   }
 
@@ -663,6 +670,7 @@ export default class MonitorRecommendationUtil {
   private static getConfigValues(
     configKind: string,
     config: RecommendationMonitorStepConfig,
+    resourceIdentifier: string,
   ): Array<string> {
     const values: Array<string> = [];
 
@@ -686,6 +694,34 @@ export default class MonitorRecommendationUtil {
        */
       if (config.judgeLatestReading === true) {
         values.push("judgeLatestReading=true");
+      }
+
+      /*
+       * A fleet-scoped metric monitor has no single-resource identifier
+       * (`resourceIdentifier === ""`) and instead groups by the entity
+       * identity attribute (e.g. `resource.host.name`,
+       * `resource.k8s.cluster.name`, `oneuptime.database.server.id`).
+       * Recording the group-by keys here ONLY when `resourceIdentifier` is
+       * empty keeps every existing single-resource fingerprint unchanged while
+       * distinguishing fleet-grouped monitors from ungrouped ones (#11672).
+       */
+      if (!resourceIdentifier) {
+        const groupByKeys: Set<string> = new Set<string>();
+        for (const queryConfig of config.metricViewConfig.queryConfigs || []) {
+          for (const key of queryConfig.metricQueryData?.groupByAttributeKeys ||
+            []) {
+            const trimmed: string = key.trim();
+            if (trimmed) {
+              groupByKeys.add(trimmed);
+            }
+          }
+        }
+
+        if (groupByKeys.size > 0) {
+          values.push(
+            `fleetGroupBy=${Array.from(groupByKeys).sort().join(",")}`,
+          );
+        }
       }
     }
 

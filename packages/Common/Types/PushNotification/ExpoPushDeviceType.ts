@@ -14,6 +14,20 @@ export const EXPO_PUSH_DEVICE_TYPES: ReadonlyArray<PushDeviceType> = [
   PushDeviceType.Android,
 ];
 
+export const MOBILE_PUSH_DEVICE_TYPES: ReadonlyArray<PushDeviceType> = [
+  PushDeviceType.iOS,
+  PushDeviceType.Android,
+  PushDeviceType.UnifiedPush,
+];
+
 export function isExpoPushDeviceType(deviceType: unknown): boolean {
   return EXPO_PUSH_DEVICE_TYPES.includes(deviceType as PushDeviceType);
+}
+
+export function isUnifiedPushDeviceType(deviceType: unknown): boolean {
+  return deviceType === PushDeviceType.UnifiedPush;
+}
+
+export function isMobilePushDeviceType(deviceType: unknown): boolean {
+  return MOBILE_PUSH_DEVICE_TYPES.includes(deviceType as PushDeviceType);
 }

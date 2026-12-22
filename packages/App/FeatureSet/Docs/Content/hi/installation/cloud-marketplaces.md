@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| लिस्टिंग | अभी सार्वजनिक नहीं: [हमसे संपर्क करें](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | अभी सार्वजनिक नहीं: [हमसे संपर्क करें](https://oneuptime.com/enterprise/demo) |
+| लिस्टिंग | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | किस पर चलता है | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | आप इसे किससे इंस्टॉल करते हैं | Helm, लिस्टिंग की रजिस्ट्री से | Azure पोर्टल | Google Cloud कंसोल |
 | OneUptime किससे रिपोर्ट करता है | उसके Kubernetes सर्विस अकाउंट का IAM रोल | वह मैनेज्ड आइडेंटिटी जो Azure इंस्टॉलेशन को देता है | वह रिपोर्टिंग सीक्रेट जो Google Cloud Marketplace डिप्लॉयमेंट के लिए बनाता है |
@@ -102,7 +102,13 @@ OneUptime सबसे पहले अपने डेटाबेस को �
 kubectl get service --namespace <namespace>
 ```
 
-जिस सेवा का नाम `-nginx` पर ख़त्म होता है, उसका एक `EXTERNAL-IP` होता है: अपने डोमेन नाम के लिए एक DNS रिकॉर्ड बनाएँ जो उसकी ओर इशारा करे। डोमेन नाम खोलें और साइन अप करें। नए इंस्टॉलेशन का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर एडमिन डैशबोर्ड खोल सकता है।
+जिस सेवा का नाम `-nginx` पर ख़त्म होता है, उसका एक `EXTERNAL-IP` होता है: अपने डोमेन नाम के लिए एक DNS रिकॉर्ड बनाएँ जो उसकी ओर इशारा करे। नए इंस्टॉलेशन का पहला खाता उसका मास्टर एडमिन बनता है, जो `/admin` पर एडमिन डैशबोर्ड खोल सकता है। Only the sign-up link that holds the installation's setup token can create it. This prints the link, with the name you gave the installation in place of `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+इसे खोलें और साइन अप करें।
 
 घंटे भर के भीतर संस्करण लेबल Enterprise Edition दिखाने लगता है, जिसका लाइसेंस आपके मार्केटप्लेस से आता है। मास्टर एडमिन संस्करण लेबल को एडमिन डैशबोर्ड के हेडर में और Dashboard के फ़ुटर में देखते हैं।
 

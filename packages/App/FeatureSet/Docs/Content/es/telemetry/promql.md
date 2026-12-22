@@ -125,6 +125,8 @@ La API responde a las rutas de la API HTTP de Prometheus, con `GET` o `POST`, ba
 
 Los instantes se expresan en segundos Unix o en RFC 3339, las duraciones en segundos o como una duración del tipo `15s`, y las respuestas están en el formato de Prometheus. `/api/v1/status/buildinfo` responde como un servidor Prometheus 3; las reglas y las alertas están vacías, porque OneUptime alerta con [monitores](/docs/monitor/metrics-monitor).
 
+Las respuestas se guardan unos segundos. Una consulta cuyo instante es ahora, o cuyo rango termina ahora, se calcula como mucho una vez cada 15 segundos y la comparten todos los que la hacen y pueden leer los mismos servicios; un rango de más de una hora se calcula como mucho cada 30 segundos, uno de más de un día cada 45 y uno de una semana o más cada 60. Así, quienes ven un panel comparten una respuesta, y su punto más reciente puede tener esa cantidad de segundos. Una consulta de un instante o rango anterior responde exactamente por el instante que pide. Una consulta respondida con una respuesta guardada cuenta para las 12 000 solicitudes por minuto, pero no para las 1200.
+
 ## Qué cubre PromQL
 
 - **Selectores** con todos los comparadores (`=`, `!=`, `=~`, `!~`), rangos, `offset`, `@` (con `start()` y `end()`) y subconsultas.
@@ -147,7 +149,8 @@ Cada consulta está acotada, para que un panel con muchos gráficos no pueda sob
 | Tiempo que puede durar la evaluación | 30 segundos |
 | Hasta dónde mira hacia atrás un selector para encontrar la última muestra de una serie | 5 minutos |
 | El paso de una subconsulta, cuando la consulta lo omite | 1 minuto |
-| Consultas que un proyecto puede enviar cada minuto | 1200 |
+| Solicitudes que un proyecto puede enviar cada minuto | 12 000 |
+| Solicitudes por minuto que no se responden con una respuesta guardada | 1200 |
 
 ## Solución de problemas
 
@@ -164,7 +167,7 @@ La consulta pide más de lo que puede abarcar una lectura. Añade comparadores d
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Los paneles, Grafana y los scripts del proyecto enviaron juntos más de 1200 consultas a la API en este minuto. Los paneles vuelven a cargar en el minuto siguiente; actualiza los paneles con menos frecuencia para quedarte por debajo.
+Los paneles, Grafana y los scripts del proyecto enviaron juntos en este minuto más de 1200 solicitudes que no se respondieron con una respuesta guardada, o más de 12 000 en total. Los paneles vuelven a cargar en el minuto siguiente; actualiza los paneles con menos frecuencia para quedarte por debajo.
 :::
 
 ## Próximos pasos

@@ -12,13 +12,13 @@ La blocklist del tuo progetto può essere applicata nelle policy di sicurezza di
 
 ```mermaid title="Da un blocco a Cloud Armor"
 flowchart TB
-    Block["Un blocco nella blocklist"] --> Pass["Il passaggio di OneUptime,<br/>ogni minuto"]
+    Block["Un blocco nella blocklist"] --> Pass["Il passaggio di OneUptime,<br/>quando un blocco cambia"]
     Pass --> Rules["Le regole di OneUptime,<br/>o i suoi gruppi<br/>di indirizzi"]
     Rules --> Requests["Le richieste<br/>dall'indirizzo<br/>vengono rifiutate"]
     Pass -->|rilegge la policy| Enforced["Applicato su:<br/>Cloud Armor (prod-lb)"]
 ```
 
-OneUptime mantiene regole proprie in ogni policy di sicurezza che scegli, e vi inserisce gli indirizzi bloccati dalla blocklist. Ogni minuto modifica ciò che è cambiato, una regola alla volta, poi rilegge la policy. Nella pagina **Blocklist**, la colonna **Applicato su** di un blocco nomina Cloud Armor (prod-lb) solo quando la policy contiene il blocco; fino ad allora il blocco non è applicato.
+OneUptime mantiene regole proprie in ogni policy di sicurezza che scegli, e vi inserisce gli indirizzi bloccati dalla blocklist. Entro un minuto dalla creazione, dalla revoca o dalla modifica di un blocco, OneUptime modifica ciò che è cambiato, una regola alla volta, poi rilegge la policy. Rilegge inoltre la policy ogni pochi minuti, così un blocco che ne viene tolto in Google Cloud vi viene rimesso. Nella pagina **Blocklist**, la colonna **Applicato su** di un blocco nomina Cloud Armor (prod-lb) solo quando la policy contiene il blocco; fino ad allora il blocco non è applicato.
 
 ## Prima di iniziare
 

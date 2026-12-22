@@ -41,6 +41,7 @@ import Card from "../../../UI/Components/Card/Card";
 import CardMoreMenu from "../../../UI/Components/Card/CardMoreMenu";
 import MoreMenuItem from "../../../UI/Components/MoreMenu/MoreMenuItem";
 import Pill from "../../../UI/Components/Pill/Pill";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 import {
   getGlyphOfIcon,
   getGlyphOfMenuItem,
@@ -567,11 +568,15 @@ describe("in the agent card's header", () => {
   test("the ⋯ opens over the card with the actions, and the card stays put", () => {
     const header: HTMLElement = renderCard(makeActions(makeHandlers()));
 
-    fireEvent.click(
-      within(header).getByRole("button", { name: "AI agent actions" }),
-    );
+    const trigger: HTMLElement = within(header).getByRole("button", {
+      name: "AI agent actions",
+    });
+    fireEvent.click(trigger);
 
-    const menu: HTMLElement = within(header).getByRole("menu");
+    const menu: HTMLElement = screen.getByRole("menu");
+    expect(menu).toHaveAttribute("aria-labelledby", trigger.id);
+    expect(trigger).toHaveAttribute("aria-controls", menu.id);
+    expect(menu.closest(`.${LAYERED_POPOVER_CLASS_NAME}`)).not.toBeNull();
     expect(getItemTexts(menu)).toEqual(["Test connection", "Reset agent"]);
     expect(screen.getByText("Body")).toBeInTheDocument();
   });

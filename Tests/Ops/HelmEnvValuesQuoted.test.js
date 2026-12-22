@@ -68,7 +68,8 @@ const ONE_ACTION = /^\{\{-?\s*((?:(?!\}\}).)*?)\s*-?\}\}$/;
 const QUOTED = /\|\s*s?quote$/;
 // The action is the oneuptime chart's env value helper, given one argument.
 const ENV_VALUE_HELPER = /^include "oneuptime\.envValue" \S/;
-const HELPERS = "HelmChart/Public/oneuptime/templates/_helpers.tpl";
+const HELPERS =
+  "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl";
 // `{{- $pairs := list -}}`: a variable declared on the value line, the value
 // itself built over the lines that follow (the agent's ONEUPTIME_LABELS,
 // which quotes what it joins).
@@ -370,7 +371,7 @@ describe("every env value a chart template writes as one action is quoted", () =
   test("the scan reads the templates of both published charts", () => {
     expect(files).toEqual(
       expect.arrayContaining([
-        "HelmChart/Public/oneuptime/templates/_helpers.tpl",
+        "HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl",
         "HelmChart/Public/oneuptime/templates/probe.yaml",
         "HelmChart/Public/oneuptime/templates/global-runner.yaml",
         "HelmChart/Public/kubernetes-agent/templates/_helpers.tpl",
@@ -431,15 +432,21 @@ describe("every env value a chart template writes as one action is quoted", () =
 
     expect(values.sort()).toEqual(
       [
-        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
-        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
-        'HelmChart/Public/oneuptime/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}',
+        'HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}',
         'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
         'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
         'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',
+        'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}',
+        'HelmChart/Public/oneuptime/templates/global-runner.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}',
         'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
         'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
         'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}',
+        'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.tracesSampleRatio }}',
+        'HelmChart/Public/oneuptime/templates/probe.yaml: value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}',
       ].sort(),
     );
   });
@@ -563,6 +570,7 @@ const SETTINGS = {
     "NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK",
   "letsEncrypt.email": "LETS_ENCRYPT_NOTIFICATION_EMAIL",
   "letsEncrypt.accountKey": "LETS_ENCRYPT_ACCOUNT_KEY",
+  "sessionReplay.trustedGeoHeader": "SESSION_REPLAY_TRUSTED_GEO_HEADER",
   "probes.one.name": "PROBE_NAME",
   "probes.one.description": "PROBE_DESCRIPTION",
   "probes.one.key": "PROBE_KEY",
@@ -768,10 +776,15 @@ function misread(
 
     seen.add(entry.name);
 
-    if (entry.value !== expected[entry.name] || entry.valueFrom) {
+    // An entry that reads a Secret of the render, as the integrations'
+    // credentials read <release>-integrations (#12865), holds what the
+    // Secret holds; one that reads a Secret the render does not have, nothing.
+    const read = entry.valueFrom ? podValue(documents, entry) : entry.value;
+
+    if (read !== expected[entry.name]) {
       wrong.push(
         `${workload} ${entry.name}: ${JSON.stringify(
-          entry.valueFrom ? { valueFrom: entry.valueFrom } : entry.value,
+          entry.valueFrom ? { valueFrom: entry.valueFrom, read } : entry.value,
         )}`,
       );
     }
@@ -913,7 +926,7 @@ describe("the oneuptime chart hands every credential and free-text setting to it
           "ANALYTICS_KEY",
           "BILLING_PRIVATE_KEY",
           "LETS_ENCRYPT_ACCOUNT_KEY",
-          "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
+          "NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE",
         ]),
       );
     },
@@ -936,7 +949,9 @@ describe("the oneuptime chart hands every credential and free-text setting to it
 
       for (const [workload, entry] of envEntries(documents)) {
         if (entry.name === "OPENTELEMETRY_EXPORTER_OTLP_HEADERS") {
-          expect({ workload, value: entry.value }).toEqual({
+          // Read from <release>-integrations (#12865): what the pod reads is
+          // what the Secret holds.
+          expect({ workload, value: podValue(documents, entry) }).toEqual({
             workload,
             value: headers,
           });
@@ -997,6 +1012,67 @@ describe("the oneuptime chart hands every credential and free-text setting to it
             }),
           ),
         ),
+      ).toEqual([]);
+    },
+  );
+
+  /*
+   * openTelemetryExporter.tracesSampleRatio and ingestTracesSampleRatio
+   * (#12167): which of OneUptime's own traces are sent. Every workload that
+   * sends OneUptime's own telemetry reads them, so each gets them, once, as
+   * the strings the code reads - 0 included, which sends none; unset, none
+   * does, and the code keeps its defaults.
+   */
+  testWithHelm(
+    "the trace sample ratios reach every workload that sends OneUptime's own telemetry, 0 included, and none without them",
+    () => {
+      const holdersOf = (documents, name, expected) => {
+        const holders = [];
+
+        for (const [workload, entry] of envEntries(documents)) {
+          if (entry.name === name) {
+            expect({ workload, value: entry.value }).toEqual({
+              workload,
+              value: expected,
+            });
+            holders.push(workload);
+          }
+        }
+
+        return holders.sort();
+      };
+
+      const exporting = (ratios) => {
+        return render(
+          deepMerge(ALL_ON, {
+            openTelemetryExporter: {
+              endpoint: "https://oneuptime.example.com/otlp",
+              headers: "x-oneuptime-token=key",
+              ...ratios,
+            },
+          }),
+        );
+      };
+
+      const set = exporting({
+        tracesSampleRatio: 0.25,
+        ingestTracesSampleRatio: 0,
+      });
+
+      expect(
+        holdersOf(set, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", "0.25"),
+      ).toEqual(EXPORTER_WORKLOADS);
+      expect(
+        holdersOf(set, "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO", "0"),
+      ).toEqual(EXPORTER_WORKLOADS);
+
+      const unset = exporting({});
+
+      expect(
+        holdersOf(unset, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", null),
+      ).toEqual([]);
+      expect(
+        holdersOf(unset, "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO", null),
       ).toEqual([]);
     },
   );

@@ -25,7 +25,6 @@ import {
   getProfileInsightSeverity,
   getProfileInsightTitle,
   getProfileInsightWindows,
-  isProfileInsightScanTick,
 } from "../../../Utils/Profiles/ProfileInsight";
 import { ProfileCategory } from "../../../Utils/Profiles/ProfileTypes";
 import {
@@ -336,19 +335,15 @@ describe("getProfileInsightFingerprint", () => {
 });
 
 describe("when and what a look reads", () => {
-  test("profiles are read on the scanner's first look of each hour", () => {
-    expect(isProfileInsightScanTick(new Date("2026-10-24T08:00:03.000Z"))).toBe(
-      true,
-    );
-    expect(isProfileInsightScanTick(new Date("2026-10-24T08:14:59.000Z"))).toBe(
-      true,
-    );
-    expect(isProfileInsightScanTick(new Date("2026-10-24T08:15:00.000Z"))).toBe(
-      false,
-    );
-    expect(isProfileInsightScanTick(new Date("2026-10-24T08:45:00.000Z"))).toBe(
-      false,
-    );
+  test("a look late in the hour reads the hour before it, as one on the hour does", () => {
+    const late: Date = new Date("2026-10-24T08:47:30.000Z");
+    const windows: ReturnType<typeof getProfileInsightWindows> =
+      getProfileInsightWindows(late);
+
+    expect(windows.window.endTime.toISOString()).toBe(late.toISOString());
+    expect(
+      windows.window.endTime.getTime() - windows.window.startTime.getTime(),
+    ).toBe(PROFILE_INSIGHT_WINDOW_MINUTES * 60 * 1000);
   });
 
   test("the last hour, compared with the same hour the day before", () => {

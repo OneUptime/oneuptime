@@ -1,14 +1,14 @@
 import {
   ExternalMcpToolForStatus,
-  ExternalMcpToolMarkRefusal,
-  ExternalMcpToolMarkRefusalKind,
+  ExternalMcpToolMarkCaution,
+  ExternalMcpToolMarkCautionKind,
   ExternalMcpToolReadOnlyStatus,
   canExternalMcpToolBeMarked,
-  getExternalMcpToolMarkRefusal,
+  getExternalMcpToolMarkCaution,
   getExternalMcpToolReadOnlyStatus,
   isExternalMcpToolFingerprint,
   isExternalMcpToolReadOnly,
-  readExternalMcpToolMarkRefusal,
+  readExternalMcpToolMarkCaution,
   splitExternalMcpToolWords,
 } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
 import { JSONObject } from "../../../../Types/JSON";
@@ -22,38 +22,39 @@ import {
 import { describe, expect, test } from "@jest/globals";
 
 /*
- * ISSUE #11081: WHICH TOOLS A PROJECT ADMIN MAY MARK READ-ONLY, AND WHEN A
- * MARK HOLDS.
+ * ISSUES #11081, #11841: WHICH TOOLS A PROJECT ADMIN MAY MARK READ-ONLY,
+ * WHEN ONE CARRIES A CAUTION, AND WHEN A MARK HOLDS.
  *
  * A mark lets OneUptime AI call a tool with nobody asking, so safety comes
- * first: only a tool its server says nothing about, never one whose name or
- * arguments plainly change something, and only while the tool is as it was
- * when marked. The backstop is checked against kAgent's tool server as it
- * answers (Tests/Fixtures/KAgentTools): of the 80 tools kAgent keeps with
- * --read-only, it refuses only the two that do change something, and of
- * the 46 tools kAgent counts as writes, it lets through only two whose
- * names say nothing of it - those stay the admin's to judge.
+ * first: only a tool its server says nothing about, and only while the tool
+ * is as it was when marked. A tool whose name or arguments suggest it may
+ * change something carries a caution (so the Dashboard warns and asks for
+ * explicit confirmation), rather than a hard refusal - because tools such
+ * as kAgent's invoke_agent or a read-only run_query / query_db(sql) rely on
+ * server-side RBAC rather than their name. The caution heuristics are
+ * checked against kAgent's tool server as it answers
+ * (Tests/Fixtures/KAgentTools).
  */
 
 const FINGERPRINT_A: string = "a".repeat(64);
 const FINGERPRINT_B: string = "b".repeat(64);
 
-function refusalOf(
+function cautionOf(
   name: string,
   inputSchema?: JSONObject | undefined,
-): ExternalMcpToolMarkRefusal | null {
-  return getExternalMcpToolMarkRefusal({ name, inputSchema });
+): ExternalMcpToolMarkCaution | null {
+  return getExternalMcpToolMarkCaution({ name, inputSchema });
 }
 
 function withArguments(properties: JSONObject): JSONObject {
   return { type: "object", properties };
 }
 
-function refusedToolNames(tools: Array<JSONObject>): Array<string> {
+function cautionedToolNames(tools: Array<JSONObject>): Array<string> {
   return tools
     .filter((tool: JSONObject): boolean => {
       return (
-        getExternalMcpToolMarkRefusal({
+        getExternalMcpToolMarkCaution({
           name: String(tool["name"]),
           inputSchema: tool["inputSchema"] as JSONObject,
         }) !== null
@@ -86,7 +87,7 @@ describe("a tool's name, as words", () => {
   });
 });
 
-describe("a name that says the tool changes something can never be marked", () => {
+describe("a name that suggests the tool changes something carries a caution", () => {
   test.each([
     ["k8s_delete_resource", "delete"],
     ["k8s_apply_manifest", "apply"],
@@ -101,74 +102,76 @@ describe("a name that says the tool changes something can never be marked", () =
     ["create_or_update_file", "create"],
     ["mark_all_notifications_read", "mark"],
     ["call_aws", "call"],
+    ["invoke_agent", "invoke"],
+    ["run_query", "run"],
     ["restart_deployment", "restart"],
   ])("%s, by “%s”", (name: string, word: string) => {
-    expect(refusalOf(name)).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
+    expect(cautionOf(name)).toEqual({
+      kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
       word,
     });
   });
 
   test("a change verb joined to a read verb with or / and counts: get_or_create_branch, list_and_delete_old", () => {
-    expect(refusalOf("get_or_create_branch")?.word).toBe("create");
-    expect(refusalOf("list_and_delete_old")?.word).toBe("delete");
-    expect(refusalOf("get_or_list_or_delete")?.word).toBe("delete");
+    expect(cautionOf("get_or_create_branch")?.word).toBe("create");
+    expect(cautionOf("list_and_delete_old")?.word).toBe("delete");
+    expect(cautionOf("get_or_list_or_delete")?.word).toBe("delete");
   });
 
   test("a change word after a read verb is what it reads about, not what it does", () => {
-    expect(refusalOf("argo_verify_argo_rollouts_controller_install")).toBe(
+    expect(cautionOf("argo_verify_argo_rollouts_controller_install")).toBe(
       null,
     );
-    expect(refusalOf("list_deleted_items")).toBe(null);
-    expect(refusalOf("get_start_time")).toBe(null);
-    expect(refusalOf("cilium_status_and_version")).toBe(null);
+    expect(cautionOf("list_deleted_items")).toBe(null);
+    expect(cautionOf("get_start_time")).toBe(null);
+    expect(cautionOf("cilium_status_and_version")).toBe(null);
   });
 
   test("words that are as often nouns stay out: label names, a rollout's status, a rollouts list", () => {
-    expect(refusalOf("prometheus_label_names_tool")).toBe(null);
-    expect(refusalOf("rollout_status")).toBe(null);
-    expect(refusalOf("argo_rollouts_list")).toBe(null);
-    expect(refusalOf("list_prometheus_label_names")).toBe(null);
+    expect(cautionOf("prometheus_label_names_tool")).toBe(null);
+    expect(cautionOf("rollout_status")).toBe(null);
+    expect(cautionOf("argo_rollouts_list")).toBe(null);
+    expect(cautionOf("list_prometheus_label_names")).toBe(null);
   });
 
-  test("kAgent's k8s_rollout still never is: its free-text action can restart or undo", () => {
+  test("kAgent's k8s_rollout carries a caution: its free-text action can restart or undo", () => {
     expect(
-      refusalOf(
+      cautionOf(
         "k8s_rollout",
         getKAgentTool({ version: "0.3.2", name: "k8s_rollout" })[
           "inputSchema"
         ] as JSONObject,
       ),
     ).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
       word: "action",
     });
   });
 
   test("a name with no verb at all says nothing: its arguments decide", () => {
-    expect(refusalOf("cilium_fqdn_cache")).toBe(null);
-    expect(refusalOf("istio_proxy_config")).toBe(null);
+    expect(cautionOf("cilium_fqdn_cache")).toBe(null);
+    expect(cautionOf("istio_proxy_config")).toBe(null);
   });
 });
 
-describe("an argument that runs what it is given, or switches a change on, refuses the tool", () => {
+describe("an argument that runs what it is given, or switches a change on, cautions on the tool", () => {
   test.each(["command", "cmd", "commands", "script", "shell", "sql"])(
     "an argument named %s",
     (argument: string) => {
       expect(
-        refusalOf("inspect_node", withArguments({ [argument]: {} })),
+        cautionOf("inspect_node", withArguments({ [argument]: {} })),
       ).toEqual({
-        kind: ExternalMcpToolMarkRefusalKind.RunsWhatItIsGiven,
+        kind: ExternalMcpToolMarkCautionKind.RunsWhatItIsGiven,
         word: argument,
       });
     },
   );
 
   test("an argument whose name has such a word: cli_command, shellScript", () => {
-    expect(refusalOf("aws", withArguments({ cli_command: {} }))?.kind).toBe(
-      ExternalMcpToolMarkRefusalKind.RunsWhatItIsGiven,
+    expect(cautionOf("aws", withArguments({ cli_command: {} }))?.kind).toBe(
+      ExternalMcpToolMarkCautionKind.RunsWhatItIsGiven,
     );
-    expect(refusalOf("node", withArguments({ shellScript: {} }))?.word).toBe(
+    expect(cautionOf("node", withArguments({ shellScript: {} }))?.word).toBe(
       "shellScript",
     );
   });
@@ -177,9 +180,9 @@ describe("an argument that runs what it is given, or switches a change on, refus
     "a switch named %s",
     (argument: string) => {
       expect(
-        refusalOf("verify_plugin", withArguments({ [argument]: {} })),
+        cautionOf("verify_plugin", withArguments({ [argument]: {} })),
       ).toEqual({
-        kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+        kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
         word: argument,
       });
     },
@@ -189,14 +192,14 @@ describe("an argument that runs what it is given, or switches a change on, refus
     "a preview switch named %s: the tool changes something when it is false",
     (argument: string) => {
       expect(
-        refusalOf("helm_chart", withArguments({ [argument]: {} }))?.kind,
-      ).toBe(ExternalMcpToolMarkRefusalKind.ArgumentCanChange);
+        cautionOf("helm_chart", withArguments({ [argument]: {} }))?.kind,
+      ).toBe(ExternalMcpToolMarkCautionKind.ArgumentCanChange);
     },
   );
 
-  test("a read tool's own switches stay markable: all_namespaces, enable_k8s, list_read_only", () => {
+  test("a read tool's own switches stay without caution: all_namespaces, enable_k8s, list_read_only", () => {
     expect(
-      refusalOf(
+      cautionOf(
         "cilium_validate_cilium_network_policies",
         withArguments({
           enable_k8s: { type: "boolean" },
@@ -205,7 +208,7 @@ describe("an argument that runs what it is given, or switches a change on, refus
       ),
     ).toBe(null);
     expect(
-      refusalOf(
+      cautionOf(
         "k8s_get_resources",
         withArguments({ all_namespaces: {}, output: {} }),
       ),
@@ -214,33 +217,33 @@ describe("an argument that runs what it is given, or switches a change on, refus
 
   test("a query, a url or code is not a command: what the call does is still a read", () => {
     expect(
-      refusalOf("prometheus_query_tool", withArguments({ query: {} })),
+      cautionOf("prometheus_query_tool", withArguments({ query: {} })),
     ).toBe(null);
-    expect(refusalOf("get_page", withArguments({ url: {} }))).toBe(null);
-    expect(refusalOf("get_error", withArguments({ code: {} }))).toBe(null);
+    expect(cautionOf("get_page", withArguments({ url: {} }))).toBe(null);
+    expect(cautionOf("get_error", withArguments({ code: {} }))).toBe(null);
   });
 });
 
-describe("an argument that picks what the tool does refuses it, unless every choice reads", () => {
+describe("an argument that picks what the tool does cautions on it, unless every choice reads", () => {
   test("free text can pick anything", () => {
     expect(
-      refusalOf("kubernetes", withArguments({ action: { type: "string" } })),
+      cautionOf("kubernetes", withArguments({ action: { type: "string" } })),
     ).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
       word: "action",
     });
   });
 
   test("a choice that is a change verb", () => {
     expect(
-      refusalOf(
+      cautionOf(
         "kubernetes",
         withArguments({
           operation: { type: "string", enum: ["get", "list", "delete"] },
         }),
       ),
     ).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
       word: "delete",
       argument: "operation",
     });
@@ -248,12 +251,12 @@ describe("an argument that picks what the tool does refuses it, unless every cho
 
   test("an HTTP method that writes", () => {
     expect(
-      refusalOf(
+      cautionOf(
         "http_request",
         withArguments({ method: { type: "string", enum: ["GET", "POST"] } }),
       ),
     ).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
       word: "POST",
       argument: "method",
     });
@@ -261,7 +264,7 @@ describe("an argument that picks what the tool does refuses it, unless every cho
 
   test("choices listed with oneOf or anyOf of consts", () => {
     expect(
-      refusalOf(
+      cautionOf(
         "kubernetes",
         withArguments({
           verb: { oneOf: [{ const: "get" }, { const: "patch" }] },
@@ -269,7 +272,7 @@ describe("an argument that picks what the tool does refuses it, unless every cho
       )?.word,
     ).toBe("patch");
     expect(
-      refusalOf(
+      cautionOf(
         "kubernetes",
         withArguments({ op: { anyOf: [{ enum: ["get", "drain"] }] } }),
       )?.word,
@@ -278,22 +281,22 @@ describe("an argument that picks what the tool does refuses it, unless every cho
 
   test("a choice that is a name with a change verb: create_or_update", () => {
     expect(
-      refusalOf(
+      cautionOf(
         "records",
         withArguments({ action: { enum: ["get", "create_or_update"] } }),
       )?.word,
     ).toBe("create_or_update");
   });
 
-  test("choices that only read keep it markable", () => {
+  test("choices that only read keep it without caution", () => {
     expect(
-      refusalOf(
+      cautionOf(
         "http_get",
         withArguments({ method: { type: "string", enum: ["GET", "HEAD"] } }),
       ),
     ).toBe(null);
     expect(
-      refusalOf(
+      cautionOf(
         "rollout_info",
         withArguments({ action: { enum: ["history", "status"] } }),
       ),
@@ -302,7 +305,7 @@ describe("an argument that picks what the tool does refuses it, unless every cho
 
   test("an argument of another name with change words among its choices is a filter, not a pick", () => {
     expect(
-      refusalOf(
+      cautionOf(
         "list_events",
         withArguments({ type: { enum: ["create", "delete"] } }),
       ),
@@ -310,10 +313,10 @@ describe("an argument that picks what the tool does refuses it, unless every cho
   });
 
   test("a schema that is no object, or has no properties, says nothing of its arguments", () => {
-    expect(refusalOf("get_status", undefined)).toBe(null);
-    expect(refusalOf("get_status", { type: "object" })).toBe(null);
+    expect(cautionOf("get_status", undefined)).toBe(null);
+    expect(cautionOf("get_status", { type: "object" })).toBe(null);
     expect(
-      refusalOf("get_status", { type: "object", properties: [] as never }),
+      cautionOf("get_status", { type: "object", properties: [] as never }),
     ).toBe(null);
   });
 });
@@ -322,37 +325,37 @@ describe("kAgent's tool server, as recorded", () => {
   const VERSIONS: Array<KAgentToolsVersion> = ["0.3.2", "0.2.1"];
 
   test.each(VERSIONS)(
-    "kAgent %s: of the tools it keeps with --read-only, only the two that do change something are refused",
+    "kAgent %s: of the tools it keeps with --read-only, only the two that do change something carry a caution",
     (version: KAgentToolsVersion) => {
       const readOnly: Array<JSONObject> = readKAgentToolsRecording({
         version,
         isReadOnly: true,
       }).tools;
 
-      expect(refusedToolNames(readOnly)).toEqual([
+      expect(cautionedToolNames(readOnly)).toEqual([
         "cilium_fqdn_cache",
         "helm_repo_update",
       ]);
       expect(
-        refusalOf(
+        cautionOf(
           "cilium_fqdn_cache",
           getKAgentTool({ version, name: "cilium_fqdn_cache" })[
             "inputSchema"
           ] as JSONObject,
         ),
       ).toEqual({
-        kind: ExternalMcpToolMarkRefusalKind.RunsWhatItIsGiven,
+        kind: ExternalMcpToolMarkCautionKind.RunsWhatItIsGiven,
         word: "command",
       });
-      expect(refusalOf("helm_repo_update")).toEqual({
-        kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
+      expect(cautionOf("helm_repo_update")).toEqual({
+        kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
         word: "update",
       });
     },
   );
 
   test.each(VERSIONS)(
-    "kAgent %s: of the tools it counts as writes, only two whose names say nothing of it get through",
+    "kAgent %s: of the tools it counts as writes, only two whose names say nothing of it carry no caution",
     (version: KAgentToolsVersion) => {
       const writeNames: Set<string> = new Set<string>(
         getKAgentWriteToolNames(version),
@@ -362,7 +365,9 @@ describe("kAgent's tool server, as recorded", () => {
       }).tools.filter((tool: JSONObject): boolean => {
         return writeNames.has(String(tool["name"]));
       });
-      const refused: Set<string> = new Set<string>(refusedToolNames(writes));
+      const cautioned: Set<string> = new Set<string>(
+        cautionedToolNames(writes),
+      );
 
       expect(writes.length).toBe(46);
       expect(
@@ -371,13 +376,13 @@ describe("kAgent's tool server, as recorded", () => {
             return String(tool["name"]);
           })
           .filter((name: string): boolean => {
-            return !refused.has(name);
+            return !cautioned.has(name);
           }),
       ).toEqual(["k8s_check_service_connectivity", "k8s_label_resource"]);
     },
   );
 
-  test("the tools that matter to an investigation stay markable", () => {
+  test("the tools that matter to an investigation carry no caution", () => {
     for (const name of [
       "k8s_get_resources",
       "k8s_get_pod_logs",
@@ -395,8 +400,8 @@ describe("kAgent's tool server, as recorded", () => {
 
       expect({
         name,
-        refusal: refusalOf(name, tool["inputSchema"] as JSONObject),
-      }).toEqual({ name, refusal: null });
+        caution: cautionOf(name, tool["inputSchema"] as JSONObject),
+      }).toEqual({ name, caution: null });
     }
   });
 
@@ -407,12 +412,12 @@ describe("kAgent's tool server, as recorded", () => {
     });
 
     expect(
-      refusalOf(
+      cautionOf(
         "argo_verify_gateway_plugin",
         tool["inputSchema"] as JSONObject,
       ),
     ).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
       word: "should_install",
     });
   });
@@ -454,18 +459,29 @@ describe("whether a tool counts as read-only, and why", () => {
     ).toBe(ExternalMcpToolReadOnlyStatus.ServerMarksChange);
   });
 
-  test("a tool OneUptime never lets be marked is never read-only, even with a mark that matches", () => {
+  test("a tool with a caution (like invoke_agent) counts as read-only once an admin marks it, and lapses when changed (#11841)", () => {
+    const cautioned: ExternalMcpToolForStatus = tool({
+      markCaution: {
+        kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
+        word: "invoke",
+      },
+    });
+
+    expect(getExternalMcpToolReadOnlyStatus({ tool: cautioned })).toBe(
+      ExternalMcpToolReadOnlyStatus.NotMarked,
+    );
     expect(
       getExternalMcpToolReadOnlyStatus({
-        tool: tool({
-          markRefusal: {
-            kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
-            word: "delete",
-          },
-        }),
+        tool: cautioned,
         marks: [{ toolFingerprint: FINGERPRINT_A }],
       }),
-    ).toBe(ExternalMcpToolReadOnlyStatus.CannotBeMarked);
+    ).toBe(ExternalMcpToolReadOnlyStatus.MarkedReadOnly);
+    expect(
+      getExternalMcpToolReadOnlyStatus({
+        tool: { ...cautioned, fingerprint: FINGERPRINT_B },
+        marks: [{ toolFingerprint: FINGERPRINT_A }],
+      }),
+    ).toBe(ExternalMcpToolReadOnlyStatus.MarkLapsed);
   });
 
   test("with no mark, a tool its server says nothing about may change something", () => {
@@ -540,7 +556,7 @@ describe("whether a tool counts as read-only, and why", () => {
 });
 
 describe("whether a Project Admin may mark a tool now", () => {
-  test("a tool its server says nothing about, not marked or with a lapsed mark", () => {
+  test("a tool its server says nothing about, not marked or with a lapsed mark - even when cautioned (#11841)", () => {
     const tool: ExternalMcpToolForStatus = {
       readsOnly: false,
       fingerprint: FINGERPRINT_A,
@@ -553,9 +569,21 @@ describe("whether a Project Admin may mark a tool now", () => {
         marks: [{ toolFingerprint: FINGERPRINT_B }],
       }),
     ).toBe(true);
+    expect(
+      canExternalMcpToolBeMarked({
+        tool: {
+          readsOnly: false,
+          fingerprint: FINGERPRINT_A,
+          markCaution: {
+            kind: ExternalMcpToolMarkCautionKind.RunsWhatItIsGiven,
+            word: "sql",
+          },
+        },
+      }),
+    ).toBe(true);
   });
 
-  test("never one marked as it is, one the server marks either way, one refused, or one with no fingerprint", () => {
+  test("never one marked as it is, one the server marks either way, or one with no fingerprint", () => {
     expect(
       canExternalMcpToolBeMarked({
         tool: { readsOnly: false, fingerprint: FINGERPRINT_A },
@@ -576,18 +604,6 @@ describe("whether a Project Admin may mark a tool now", () => {
         },
       }),
     ).toBe(false);
-    expect(
-      canExternalMcpToolBeMarked({
-        tool: {
-          readsOnly: false,
-          fingerprint: FINGERPRINT_A,
-          markRefusal: {
-            kind: ExternalMcpToolMarkRefusalKind.RunsWhatItIsGiven,
-            word: "command",
-          },
-        },
-      }),
-    ).toBe(false);
     expect(canExternalMcpToolBeMarked({ tool: { readsOnly: false } })).toBe(
       false,
     );
@@ -604,30 +620,30 @@ describe("what is stored, read back defensively", () => {
     expect(isExternalMcpToolFingerprint(undefined)).toBe(false);
   });
 
-  test("a refusal keeps its kind, its word and its argument, each held to its length", () => {
+  test("a caution keeps its kind, its word and its argument, each held to its length", () => {
     expect(
-      readExternalMcpToolMarkRefusal({
-        kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      readExternalMcpToolMarkCaution({
+        kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
         word: ` ${"d".repeat(500)} `,
         argument: " action ",
       }),
     ).toEqual({
-      kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
+      kind: ExternalMcpToolMarkCautionKind.ArgumentCanChange,
       word: "d".repeat(128),
       argument: "action",
     });
   });
 
-  test("anything else is no refusal", () => {
-    expect(readExternalMcpToolMarkRefusal(undefined)).toBe(undefined);
-    expect(readExternalMcpToolMarkRefusal("delete")).toBe(undefined);
-    expect(readExternalMcpToolMarkRefusal([])).toBe(undefined);
+  test("anything else is no caution", () => {
+    expect(readExternalMcpToolMarkCaution(undefined)).toBe(undefined);
+    expect(readExternalMcpToolMarkCaution("delete")).toBe(undefined);
+    expect(readExternalMcpToolMarkCaution([])).toBe(undefined);
     expect(
-      readExternalMcpToolMarkRefusal({ kind: "Other", word: "delete" }),
+      readExternalMcpToolMarkCaution({ kind: "Other", word: "delete" }),
     ).toBe(undefined);
     expect(
-      readExternalMcpToolMarkRefusal({
-        kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
+      readExternalMcpToolMarkCaution({
+        kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
         word: "  ",
       }),
     ).toBe(undefined);

@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Everything is ready. Begin running and processing data.
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | URL вашего OneUptime, например `https://oneuptime.com` или ваш собственный экземпляр. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма из **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `OPENSTACK_CLOUD_NAME` | Да | Имя облака в OneUptime, которое ставится на каждую метрику как атрибут ресурса `openstack.cloud.name`. Держите его неизменным: после смены регистрируется новое облако. По умолчанию `openstack`. |
 | `OPENSTACK_AUTH_URL` | Встроенный экспортер | Ответ на вопрос скрипта установки: URL аутентификации Keystone. `/v3` добавляется, если его нет. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Да | Регионы в квадратных скобках, например `[RegionOne,RegionTwo]`, каждый — имя записи в `clouds.yaml`. По умолчанию `[RegionOne]`. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Без аргумента скрипт осматривает машину и спрашивает, если не может определить. Он спрашивает URL вашего OneUptime, ключ приёма, имя облака, которое должно быть именем, под которым облако известно в OneUptime, и регион, который обслуживает эта машина. Каждый ответ можно задать и переменной окружения, поэтому запуск по всему парку ничего не спрашивает: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` и `OPENSTACK_LOGS_PROFILE`. Повторный запуск — это обновление, и он сохраняет все ответы.
+Без аргумента скрипт осматривает машину и спрашивает, если не может определить. Он спрашивает URL вашего OneUptime, ключ приёма, имя облака, которое должно быть именем, под которым облако известно в OneUptime, и регион, который обслуживает эта машина. Каждый ответ можно задать и переменной окружения, поэтому запуск по всему парку ничего не спрашивает: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` и `OPENSTACK_LOGS_PROFILE`. Повторный запуск — это обновление, и он сохраняет все ответы.
 
 | Переменная | Для чего она |
 | --- | --- |
@@ -1547,7 +1547,7 @@ openstack volume list --name 'oneuptime-check-'
 
 ## ИИ-агент
 
-`docker-compose.yml` агента также запускает **ИИ-агент OpenStack**, `oneuptime-openstack-ai-agent` (образ `oneuptime/resource-ai-agent:release`). Пока ИИ OneUptime расследует инцидент или оповещение на этом облаке, он выполняет через него команды `openstack` только для чтения — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — и указывает, что запускал. В агенте нет бинарного файла `openstack` и нет оболочки: каждая команда превращается в один `GET` к службе, которая на неё отвечает, с собственными учётными данными агента. Агент регистрируется с тем же `OPENSTACK_CLOUD_NAME`, о котором сообщает коллектор, поэтому он обслуживает это облако.
+`docker-compose.yml` агента также запускает **ИИ-агент OpenStack**, `oneuptime-openstack-ai-agent` (образ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Пока ИИ OneUptime расследует инцидент или оповещение на этом облаке, он выполняет через него команды `openstack` только для чтения — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — и указывает, что запускал. В агенте нет бинарного файла `openstack` и нет оболочки: каждая команда превращается в один `GET` к службе, которая на неё отвечает, с собственными учётными данными агента. Агент регистрируется с тем же `OPENSTACK_CLOUD_NAME`, о котором сообщает коллектор, поэтому он обслуживает это облако.
 
 - **Расследования ИИ включены по умолчанию.** Когда агент подключится, ИИ OneUptime расследует с его помощью инциденты и оповещения на этом облаке, а **Обзор** облака показывает состояние агента. Чтобы остановить, задайте `ONEUPTIME_AI_INVESTIGATION=false` там, где работает агент. В **ИИ → ИИ-агент** есть состояние агента, **Проверить подключение**, **Сбросить агент** и инструкции по установке, в **ИИ → Аналитика** — что он сделал, а в **ИИ → Журналы** — команды, которые он выполнил.
 - **Он читает, пока вы не скажете иное.** Исправления выключены, пока вы не согласитесь дважды, и используют собственные учётные данные: см. [Исправления](#исправления). Пользователи, учётные данные и назначения ролей Keystone, консоли, то, что вывел гость, и секреты Barbican для него закрыты, и для чтения, и для изменения.
@@ -1741,17 +1741,17 @@ sudo userdel oneuptime-openstack
 
 | Образ | Откуда он берётся | Для чего |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Коллектор. Всегда, и профили [журналов](#журналы-служб) и [трассировок](#трассировка-запросов-через-плоскость-управления) запускают тот же |
+| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | Коллектор. Всегда, и профили [журналов](#журналы-служб) и [трассировок](#трассировка-запросов-через-плоскость-управления) запускают тот же |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | Встроенный экспортер и тот, что читает квоты проектов. Не нужен, если вы [запускаете собственный экспортер](#установите-и-запустите-агент) |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | [ИИ-агент](#ии-агент). Не нужен, если убрать его службу из `docker-compose.yml`. Тег `release` движется с каждым релизом OneUptime, поэтому копируйте его снова при обновлении |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [ИИ-агент](#ии-агент). Не нужен, если убрать его службу из `docker-compose.yml`. Тег соответствует вашему релизу OneUptime, поэтому при обновлении копируйте тег нового релиза |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Только [путь через базу данных](/docs/telemetry/openstack-very-large-clouds#путь-через-базу-данных) |
 
 Два образа, называющие digest, копируются по digest, поэтому зеркало, сохраняющее digest, содержит те же байты. На машине, которая достаёт и до интернета, и до вашего реестра, digest сохраняет `crane copy` (`skopeo copy --all --preserve-digests` тоже). Либо сохраните их в файл командой `docker save`, перенесите его и загрузите командой `docker load` на машине агента.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 Затем на машине агента запустите [скрипт установки](#установите-и-запустите-агент) как обычно, с вашего собственного OneUptime. Он пытается скачать образы, сообщает, когда не может, и запускается с теми, что есть на машине. С реестром измените каждый `image:` в `docker-compose.yml` на вашу копию и выполните `docker compose up -d`. `install.sh` заменяет `docker-compose.yml` при каждом запуске и сохраняет ваш изменённый файл как `docker-compose.yml.bak.<timestamp>`, поэтому после [обновления](#обновление-агента) внесите правку снова.

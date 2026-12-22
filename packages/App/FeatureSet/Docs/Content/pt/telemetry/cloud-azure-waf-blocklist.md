@@ -12,13 +12,13 @@ A lista de bloqueio do seu projeto pode ser aplicada nas políticas do Azure WAF
 
 ```mermaid title="De um bloqueio ao Azure WAF"
 flowchart TB
-    Block["Um bloqueio na lista<br/>de bloqueio"] --> Pass["A passagem do OneUptime,<br/>a cada minuto"]
+    Block["Um bloqueio na lista<br/>de bloqueio"] --> Pass["A passagem do OneUptime,<br/>quando um bloqueio muda"]
     Pass --> Rules["Regras personalizadas<br/>do OneUptime<br/>na política de WAF"]
     Rules --> Requests["As requisições do<br/>endereço são bloqueadas"]
     Pass -->|relê a política| Enforced["Aplicado por:<br/>Azure WAF (prod-waf)"]
 ```
 
-O OneUptime mantém regras personalizadas próprias em cada política de WAF que você escolher, e coloca nelas os endereços que a lista de bloqueio bloqueia. A cada minuto, ele grava a política uma vez com o que a lista de bloqueio contém e depois a relê. Na página **Lista de bloqueio**, a coluna **Aplicado por** de um bloqueio só nomeia Azure WAF (prod-waf) depois que a política contém o bloqueio e o Azure aplicou a alteração; até lá, o bloqueio não é aplicado.
+O OneUptime mantém regras personalizadas próprias em cada política de WAF que você escolher, e coloca nelas os endereços que a lista de bloqueio bloqueia. Em até um minuto após um bloqueio ser criado, revogado ou alterado, o OneUptime grava a política uma vez com o que a lista de bloqueio contém e depois a relê. Além disso, ele relê a política a cada poucos minutos, então um bloqueio retirado dela no Azure é colocado de volta. Na página **Lista de bloqueio**, a coluna **Aplicado por** de um bloqueio só nomeia Azure WAF (prod-waf) depois que a política contém o bloqueio e o Azure aplicou a alteração; até lá, o bloqueio não é aplicado.
 
 ## Antes de começar
 

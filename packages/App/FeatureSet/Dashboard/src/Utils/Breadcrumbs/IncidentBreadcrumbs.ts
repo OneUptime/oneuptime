@@ -37,6 +37,10 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
       ["Project", "Incidents", "Mattermost"],
     ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
+      ["Project", "Incidents", "Matrix"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_WORKSPACE_CONNECTIONS, [
       "Project",
       "Incidents",
@@ -142,7 +146,7 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Incidents",
       "View Incident",
-      "AI Logs",
+      "AI Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENT_VIEW_SLA, [
       "Project",
@@ -296,6 +300,20 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Data Retention",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_LIFECYCLE, [
+      "Project",
+      "Incidents",
+      "Settings",
+      "States & Severities",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES,
+      ["Project", "Incidents", "Settings", "Templates & Notes"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW,
+      ["Project", "Incidents", "Settings", "Fields & Workflow"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_STATE, [
       "Project",
       "Incidents",
@@ -379,6 +397,12 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP,
       ["Project", "Incidents", "Settings", "Episode Membership"],
     ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY, [
+      "Project",
+      "Incidents",
+      "Settings",
+      "On-Call Policy",
+    ]),
 
     /*
      * The trail names the side-menu section a page actually lives in —
@@ -396,7 +420,7 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Incidents",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_AI, [
       "Project",
@@ -406,6 +430,12 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
     ]),
 
     // Incident Rules
+    ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_ALL_RULES, [
+      "Project",
+      "Incidents",
+      "Rules",
+      "All Rules",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_GROUPING_RULES, [
       "Project",
       "Incidents",

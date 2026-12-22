@@ -8,6 +8,8 @@ import PhoneForOnCallCard from "../../Components/NotificationRule/PagingLadder/P
 import VoicemailDetectionCard from "../../Components/NotificationMethods/VoicemailDetectionCard";
 import ProjectCallVoiceCard from "../../Components/NotificationMethods/ProjectCallVoiceCard";
 import { getProjectCallVoiceFoldedItem } from "../../Components/NotificationMethods/ProjectCallVoiceWords";
+import CallMessageCard from "../../Components/NotificationMethods/CallMessageCard";
+import { getCallMessageFoldedItem } from "../../Components/NotificationMethods/CallMessageWords";
 import GlobalConfigUtil, {
   GlobalConfigVars,
 } from "Common/UI/Utils/GlobalConfig";
@@ -54,11 +56,14 @@ import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import Card from "Common/UI/Components/Card/Card";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { APP_API_URL, BILLING_ENABLED } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
-import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
 import Project from "Common/Models/DatabaseModels/Project";
 import React, {
   Fragment,
@@ -99,9 +104,11 @@ import React, {
  * call (Components/NotificationRule/PagingLadder/DefaultPagingLadderCard and
  * PhoneForOnCallCard) - first, as what an on-call admin comes for - and
  * whether its on-call calls tell a voicemail from a person answering
- * (#6594, VoicemailDetectionCard), on for every project. Each is a card of
- * its own module, so the card-in-card guard reads it as a whole card drawn
- * as a section of the fold (#9464).
+ * (#6594, VoicemailDetectionCard), on for every project, and what they say
+ * about the incident or alert after the keys (#12547, CallMessageCard):
+ * its title, until the project writes a call message of its own. Each is
+ * a card of its own module, so the card-in-card guard reads it as a whole
+ * card drawn as a section of the fold (#9464).
  */
 export const NOTIFICATION_SETTINGS_MORE_TEST_ID: string =
   "notification-settings-more";
@@ -125,6 +132,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
     useState<boolean>(false);
   // Saving Auto Recharge tries the card at once: ask again whether it failed.
   const [autoRechargeSaves, setAutoRechargeSaves] = useState<number>(0);
+  const [balanceRefresher, setBalanceRefresher] = useState<boolean>(false);
   // How many own mail servers and Twilio accounts there are, once listed.
   const [smtpConfigCount, setSmtpConfigCount] = useState<number>(0);
   const [twilioConfigCount, setTwilioConfigCount] = useState<number>(0);
@@ -139,8 +147,12 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * never on OneUptime Cloud. Not offered until the server says so.
    */
   const [canChooseCallVoice, setCanChooseCallVoice] = useState<boolean>(false);
+  // Server-level default providers (Email SMTP & SMS/Call) inherited by self-hosted projects.
+  const [serverVars, setServerVars] = useState<GlobalConfigVars | null>(null);
   // The voice the project chose, once read: none, the server's.
   const [projectCallVoice, setProjectCallVoice] = useState<string | null>(null);
+  // The project's own call message, once read: none, the title (#12547).
+  const [callMessage, setCallMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted: boolean = true;
@@ -148,6 +160,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
     GlobalConfigUtil.fetchVars()
       .then((vars: GlobalConfigVars) => {
         if (isMounted) {
+          setServerVars(vars);
           setCanChooseCallVoice(vars.canProjectsChooseCallVoice === true);
         }
       })
@@ -194,6 +207,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
       {BILLING_ENABLED ? (
         <CardModelDetail
           name="Current Balance"
+          refresher={balanceRefresher}
           cardProps={{
             title: "Current Balance",
             description: billingMarketplace
@@ -256,6 +270,48 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
        */}
       <ProjectNotificationChannelsCard />
 
+      {!BILLING_ENABLED && serverVars ? (
+        <div data-testid="inherited-server-notification-providers">
+          <Card
+            title="Server Notification Defaults"
+            description="This project inherits your server's default SMTP and Call/SMS providers. Add custom overrides under More settings only if this project needs its own."
+          >
+            <div className="divide-y divide-gray-100">
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                <span className="text-sm font-medium text-gray-900">
+                  {translator.translateText("Server Email (SMTP)")}
+                </span>
+                <Pill
+                  text={serverVars.canSendEmail ? "Active" : "Not configured"}
+                  tone={
+                    serverVars.canSendEmail ? PillTone.Success : PillTone.Paused
+                  }
+                  isDotHidden={true}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                <span className="text-sm font-medium text-gray-900">
+                  {translator.translateText("Server SMS & Calls")}
+                </span>
+                <Pill
+                  text={
+                    serverVars.canSendSmsOrCall ? "Active" : "Not configured"
+                  }
+                  tone={
+                    serverVars.canSendSmsOrCall
+                      ? PillTone.Success
+                      : PillTone.Paused
+                  }
+                  isDotHidden={true}
+                />
+              </div>
+            </div>
+          </Card>
+        </div>
+      ) : (
+        <></>
+      )}
+
       {BILLING_ENABLED ? (
         <AutoRechargeCard
           balance={ProjectBalanceType.SmsOrCall}
@@ -310,7 +366,13 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
               } else {
                 setIsRechargeBalanceLoading(false);
                 setShowRechargeBalanceModal(false);
-                Navigation.reload();
+                setBalanceRefresher((prev: boolean) => {
+                  return !prev;
+                });
+                setAutoRechargeSaves((prev: number) => {
+                  return prev + 1;
+                });
+                Toast.success(translator.translateText("Saved") || "Saved");
               }
             } catch (e) {
               setRechargeBalanceError(API.getFriendlyMessage(e));
@@ -366,6 +428,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
           ...(canChooseCallVoice
             ? [getProjectCallVoiceFoldedItem(projectCallVoice)]
             : []),
+          getCallMessageFoldedItem(callMessage),
           ...getOwnSendersFoldedItems({
             smtpConfigCount: smtpConfigCount,
             twilioConfigCount: twilioConfigCount,
@@ -401,6 +464,12 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
         ) : (
           <></>
         )}
+        <CallMessageCard
+          projectId={ProjectUtil.getCurrentProjectId()!}
+          onChange={(message: string | null) => {
+            setCallMessage(message);
+          }}
+        />
         <CustomSMTPTable
           onCountChange={(count: number) => {
             setSmtpConfigCount(count);

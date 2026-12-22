@@ -33,7 +33,7 @@ OneUptime är en observerbarhetsplattform med öppen källkod. Den kontrollerar 
 Du kan använda [OneUptime Cloud](https://oneuptime.com) eller köra OneUptime på dina egna servrar.
 
 <p align="center">
-  <img alt="OneUptime under en incident: tidslinjen, vem som har jour, statussidan och OneUptime AI:s utredning" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime under en incident: vad som behöver uppmärksamhet, orsaken som OneUptime AI hittade och pull-förfrågan med åtgärden som den öppnade" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## Vad den gör

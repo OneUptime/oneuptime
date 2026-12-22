@@ -18,6 +18,12 @@ import {
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import { PROJECT_ID, goTo, routeFor } from "./SideMenuHarness";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The playbook runs, as two pages under Playbooks in the side menu:
@@ -60,6 +66,7 @@ import {
   SecurityPlaybookRunView,
   SecurityPlaybookRunViewKey,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookRunViews";
+import { RUN_POLL_INTERVAL_IN_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityPlaybook/useSecurityPlaybookRuns";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -617,5 +624,141 @@ describe("a case's Playbooks", () => {
     expect(
       await screen.findByTestId(CASE_PLAYBOOK_RUNS_EMPTY_TEST_ID),
     ).toBeInTheDocument();
+  });
+});
+
+/*
+ * #12692: WHILE A RUN SHOWN IS STILL GOING THE RUNS ARE READ AGAIN, EVERY 4
+ * SECONDS, ONLY WHILE THE TAB IS SHOWN. The read ran on a setInterval of its
+ * own, on and on in a tab left hidden for as long as a run went - waiting
+ * for an approval, for hours if nobody gave it. It runs on
+ * useVisibilityAwareInterval now: nothing while the tab is hidden, once when
+ * it is shown again, and nothing more while a read outlasts the 4 seconds.
+ */
+describe("a case's Playbooks, with a run still going", () => {
+  const MINUTE: number = 60_000;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    // Each read comes exactly on its interval: no spread either way.
+    tickOnTheInterval();
+    listedRuns = [
+      runOnCase(
+        "25000000-0000-4000-8000-000000000031",
+        "Contain Host",
+        1,
+        SecurityPlaybookRunStatus.WaitingForApproval,
+      ),
+    ];
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    resetTabVisibility();
+  });
+
+  async function renderCaseRuns(): Promise<void> {
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <SecurityCasePlaybookRuns securityCaseId={new ObjectID(CASE_ID)} />
+        </MemoryRouter>,
+      );
+    });
+    await advance(0);
+    expect(screen.getByTestId("security-playbook-run-card")).toHaveTextContent(
+      "Contain Host",
+    );
+  }
+
+  function reads(): number {
+    return listRequests.length;
+  }
+
+  test("are read again every 4 seconds, and no more once every run shown has finished", async () => {
+    await renderCaseRuns();
+    const first: number = reads();
+
+    await advance(RUN_POLL_INTERVAL_IN_MS - 1_000);
+    expect(reads()).toBe(first);
+    await advance(1_000);
+    expect(reads()).toBe(first + 1);
+
+    // Approved and done: the next read says so, and the reads stop.
+    listedRuns = [finishedRun()];
+    await advance(RUN_POLL_INTERVAL_IN_MS);
+    expect(reads()).toBe(first + 2);
+
+    await advance(10 * MINUTE);
+    expect(reads()).toBe(first + 2);
+  });
+
+  test("hidden for an hour they are read not once; shown again, once at once, and again 4 seconds later", async () => {
+    await renderCaseRuns();
+    const first: number = reads();
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(reads()).toBe(first);
+
+    await setTabVisibility("visible");
+    expect(reads()).toBe(first + 1);
+    expect(listRequests[listRequests.length - 1]!.query).toEqual({
+      securityCaseId: new ObjectID(CASE_ID),
+    });
+
+    await advance(RUN_POLL_INTERVAL_IN_MS - 1_000);
+    expect(reads()).toBe(first + 1);
+    await advance(1_000);
+    expect(reads()).toBe(first + 2);
+  });
+
+  test("a read that outlasts the 4 seconds is left to land: no read starts on top of it", async () => {
+    await renderCaseRuns();
+    const first: number = reads();
+
+    // From now on a read answers only when the test says.
+    const answers: Array<() => void> = [];
+    jest.spyOn(ModelAPI, "getList").mockImplementation(((options: {
+      query: Record<string, unknown>;
+      sort: unknown;
+      limit?: number;
+    }): Promise<ListResult<BaseModel>> => {
+      listRequests.push({
+        query: options.query,
+        sort: options.sort,
+        limit: options.limit,
+      });
+
+      return new Promise((resolve: (value: ListResult<BaseModel>) => void) => {
+        answers.push((): void => {
+          resolve({
+            data: listedRuns,
+            count: listedRuns.length,
+            skip: 0,
+            limit: options.limit || 10,
+          } as ListResult<BaseModel>);
+        });
+      });
+    }) as never);
+
+    await advance(RUN_POLL_INTERVAL_IN_MS);
+    expect(reads()).toBe(first + 1);
+
+    // Twenty seconds go by while it runs: not a read among them.
+    await advance(5 * RUN_POLL_INTERVAL_IN_MS);
+    expect(reads()).toBe(first + 1);
+
+    await act(async () => {
+      answers.shift()!();
+    });
+    await advance(0);
+    expect(screen.getByTestId("security-playbook-run-card")).toHaveTextContent(
+      "Contain Host",
+    );
+
+    // The next 4 seconds read once more, not the five it skipped.
+    await advance(RUN_POLL_INTERVAL_IN_MS);
+    expect(reads()).toBe(first + 2);
   });
 });

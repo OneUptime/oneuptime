@@ -161,7 +161,7 @@ describe("CurrentlyActiveIndicator", () => {
               translation: { [CURRENTLY_ACTIVE_TEXT]: translation },
             },
           },
-          initImmediate: false,
+          initAsync: false,
           interpolation: { escapeValue: false },
           keySeparator: false,
           nsSeparator: false,
@@ -193,7 +193,7 @@ describe("CurrentlyActiveIndicator", () => {
       void instance.init({
         lng: "xx",
         resources: { xx: { translation: {} } },
-        initImmediate: false,
+        initAsync: false,
         keySeparator: false,
         nsSeparator: false,
       });

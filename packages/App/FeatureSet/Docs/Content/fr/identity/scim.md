@@ -100,7 +100,7 @@ Le SCIM de page de statut permet aux fournisseurs d'identité de provisionner et
 1. **Ouvrir les paramètres de la page de statut**
 
    - Ouvrez **Pages de statut** et sélectionnez votre page de statut
-   - Allez dans **Sécurité** > **SCIM**
+   - Accédez à **Avancé** > **Accès et sécurité** et ouvrez l'onglet **SCIM**
 
 2. **Configurer les paramètres SCIM**
 

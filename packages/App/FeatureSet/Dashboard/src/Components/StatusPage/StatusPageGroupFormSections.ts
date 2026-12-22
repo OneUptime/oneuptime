@@ -1,4 +1,7 @@
 import StatusPageGroup from "Common/Models/DatabaseModels/StatusPageGroup";
+import StatusPageGroupStatusAggregation, {
+  parseStatusPageGroupStatusAggregation,
+} from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
@@ -51,6 +54,58 @@ export const STATUS_PAGE_GROUP_VIEW_MODE_OPTIONS: Array<{
     ),
   },
 ];
+
+/*
+ * Status Aggregation's four answers, each with one plain line saying what the
+ * group shows when its resources disagree. Worst status - what groups have
+ * always done - comes first.
+ */
+export const STATUS_PAGE_GROUP_STATUS_AGGREGATION_OPTIONS: Array<{
+  value: StatusPageGroupStatusAggregation;
+  title: string;
+  description: string;
+}> = [
+  {
+    value: StatusPageGroupStatusAggregation.WorstStatus,
+    title: translationKey("Worst status"),
+    description: translationKey(
+      "Matches the worst status of any resource or sub-group inside.",
+    ),
+  },
+  {
+    value: StatusPageGroupStatusAggregation.PartialOutage,
+    title: translationKey("Partial outage"),
+    description: translationKey(
+      "Shows Degraded when some are offline, and Offline only when all are offline.",
+    ),
+  },
+  {
+    value: StatusPageGroupStatusAggregation.Threshold,
+    title: translationKey("Offline threshold"),
+    description: translationKey(
+      "Shows Offline once a percentage are offline, and Degraded below that.",
+    ),
+  },
+  {
+    value: StatusPageGroupStatusAggregation.BestStatus,
+    title: translationKey("Best status"),
+    description: translationKey(
+      "Matches the healthiest status, for redundant services with automatic failover.",
+    ),
+  },
+];
+
+type IsThresholdStatusAggregationFunction = (
+  statusAggregation: unknown,
+) => boolean;
+
+export const isThresholdStatusAggregation: IsThresholdStatusAggregationFunction =
+  (statusAggregation: unknown): boolean => {
+    return (
+      parseStatusPageGroupStatusAggregation(statusAggregation) ===
+      StatusPageGroupStatusAggregation.Threshold
+    );
+  };
 
 type IsGridViewModeFunction = (viewMode: unknown) => boolean;
 

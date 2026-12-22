@@ -8,10 +8,9 @@ import path from "path";
  *
  *   - the app cancels it on the database and closes its connection, so a
  *     write it reported as failed is never committed by the next request
- *     to borrow that connection (Common/Server/Infrastructure/Postgres/
- *     CancelOnTimeoutClient);
+ *     to borrow that connection (ou-db-pg CancelOnTimeoutPool);
  *   - a caller waits a little longer, for the database to confirm the
- *     cancel (CANCEL_ANSWER_WAIT_IN_MS);
+ *     cancel (CANCEL_ANSWER_WAIT);
  *   - the chart's PgBouncer gives up on a statement still in its queue
  *     before the app does (pgbouncer.queryWaitTimeoutSeconds), and anyone
  *     running their own pooler is told to do the same;

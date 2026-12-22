@@ -1,5 +1,10 @@
 import { useQuery, useQueries, UseQueryResult } from "@tanstack/react-query";
 import { useActiveProject } from "./useProject";
+import {
+  useProductsOffOnServer,
+  type ProductsOffOnServer,
+} from "./useProductsOffOnServer";
+import { AppProduct } from "../api/serverProducts";
 import { fetchIncidents } from "../api/incidents";
 import { fetchAlerts } from "../api/alerts";
 import { fetchIncidentEpisodes } from "../api/incidentEpisodes";
@@ -34,8 +39,15 @@ interface UseAllProjectCountsResult {
 
 export function useAllProjectCounts(): UseAllProjectCountsResult {
   const { projectList, isLoadingProjects } = useActiveProject();
+  const productsOff: ProductsOffOnServer = useProductsOffOnServer();
   const projectId: string | undefined = projectList[0]?._id;
   const enabled: boolean = Boolean(projectId) && !isLoadingProjects;
+  const incidentsEnabled: boolean =
+    enabled && !productsOff.isOff(AppProduct.Incidents);
+  const alertsEnabled: boolean =
+    enabled && !productsOff.isOff(AppProduct.Alerts);
+  const monitorsEnabled: boolean = !productsOff.isOff(AppProduct.Monitors);
+  const monitorProjects: ProjectItem[] = monitorsEnabled ? projectList : [];
 
   const incidentQuery: UseQueryResult<
     ListResponse<IncidentItem>,
@@ -49,7 +61,7 @@ export function useAllProjectCounts(): UseAllProjectCountsResult {
         unresolvedOnly: true,
       });
     },
-    enabled,
+    enabled: incidentsEnabled,
   });
 
   const alertQuery: UseQueryResult<ListResponse<AlertItem>, Error> = useQuery({
@@ -61,7 +73,7 @@ export function useAllProjectCounts(): UseAllProjectCountsResult {
         unresolvedOnly: true,
       });
     },
-    enabled,
+    enabled: alertsEnabled,
   });
 
   const incidentEpisodeQuery: UseQueryResult<
@@ -76,7 +88,7 @@ export function useAllProjectCounts(): UseAllProjectCountsResult {
         unresolvedOnly: true,
       });
     },
-    enabled,
+    enabled: incidentsEnabled,
   });
 
   const alertEpisodeQuery: UseQueryResult<
@@ -91,12 +103,12 @@ export function useAllProjectCounts(): UseAllProjectCountsResult {
         unresolvedOnly: true,
       });
     },
-    enabled,
+    enabled: alertsEnabled,
   });
 
   const monitorQueries: UseQueryResult<ListResponse<MonitorItem>, Error>[] =
     useQueries({
-      queries: projectList.map((project: ProjectItem) => {
+      queries: monitorProjects.map((project: ProjectItem) => {
         return {
           queryKey: ["monitors", "count", project._id],
           queryFn: () => {
@@ -110,7 +122,7 @@ export function useAllProjectCounts(): UseAllProjectCountsResult {
     ListResponse<MonitorItem>,
     Error
   >[] = useQueries({
-    queries: projectList.map((project: ProjectItem) => {
+    queries: monitorProjects.map((project: ProjectItem) => {
       return {
         queryKey: ["monitors", "disabled-count", project._id],
         queryFn: () => {
@@ -124,7 +136,7 @@ export function useAllProjectCounts(): UseAllProjectCountsResult {
     ListResponse<MonitorItem>,
     Error
   >[] = useQueries({
-    queries: projectList.map((project: ProjectItem) => {
+    queries: monitorProjects.map((project: ProjectItem) => {
       return {
         queryKey: ["monitors", "inoperational-count", project._id],
         queryFn: () => {
@@ -206,51 +218,57 @@ export function useAllProjectCounts(): UseAllProjectCountsResult {
    * all-clear.
    */
   const isError: boolean =
-    incidentQuery.isError ||
-    alertQuery.isError ||
-    incidentEpisodeQuery.isError ||
-    alertEpisodeQuery.isError ||
-    monitorQueries.some(
-      (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
-        return q.isError;
-      },
-    ) ||
-    disabledMonitorQueries.some(
-      (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
-        return q.isError;
-      },
-    ) ||
-    inoperationalMonitorQueries.some(
-      (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
-        return q.isError;
-      },
-    );
+    (incidentsEnabled &&
+      (incidentQuery.isError || incidentEpisodeQuery.isError)) ||
+    (alertsEnabled && (alertQuery.isError || alertEpisodeQuery.isError)) ||
+    (monitorsEnabled &&
+      (monitorQueries.some(
+        (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
+          return q.isError;
+        },
+      ) ||
+        disabledMonitorQueries.some(
+          (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
+            return q.isError;
+          },
+        ) ||
+        inoperationalMonitorQueries.some(
+          (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
+            return q.isError;
+          },
+        )));
 
   const refetch: () => Promise<void> = async (): Promise<void> => {
     if (!projectId) {
       return;
     }
-    await Promise.all([
-      incidentQuery.refetch(),
-      alertQuery.refetch(),
-      incidentEpisodeQuery.refetch(),
-      alertEpisodeQuery.refetch(),
-      ...monitorQueries.map(
-        (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
-          return q.refetch();
-        },
-      ),
-      ...disabledMonitorQueries.map(
-        (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
-          return q.refetch();
-        },
-      ),
-      ...inoperationalMonitorQueries.map(
-        (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
-          return q.refetch();
-        },
-      ),
-    ]);
+    const pending: Array<Promise<unknown>> = [];
+    if (incidentsEnabled) {
+      pending.push(incidentQuery.refetch(), incidentEpisodeQuery.refetch());
+    }
+    if (alertsEnabled) {
+      pending.push(alertQuery.refetch(), alertEpisodeQuery.refetch());
+    }
+    if (monitorsEnabled) {
+      pending.push(
+        ...monitorQueries.map(
+          (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
+            return q.refetch();
+          },
+        ),
+        ...disabledMonitorQueries.map(
+          (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
+            return q.refetch();
+          },
+        ),
+        ...inoperationalMonitorQueries.map(
+          (q: UseQueryResult<ListResponse<MonitorItem>, Error>) => {
+            return q.refetch();
+          },
+        ),
+      );
+    }
+    await Promise.all(pending);
   };
 
   return {

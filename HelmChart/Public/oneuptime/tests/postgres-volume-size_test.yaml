@@ -1,0 +1,167 @@
+# The size of PostgreSQL's volume, told to the app (#12766).
+#
+# OneUptime Health says how full PostgreSQL's volume is, and Health >
+# Capacity emails the master admins before it fills. PostgreSQL says what its
+# databases and WAL take, but not how big the disk under them is: the chart
+# knows, and tells every pod as POSTGRES_VOLUME_SIZE_BYTES, with the value that
+# sets it as POSTGRES_VOLUME_SIZE_SETTING, which OneUptime Health names in its
+# fix:
+#
+#   - the chart's own PostgreSQL: its claim's size, or the live claim's own
+#     capacity where that is bigger;
+#   - CloudNativePG: postgresOperator.cnpg.persistence.size;
+#   - an external PostgreSQL: externalPostgres.volumeSize, when it is set.
+#
+# Neither is set where the size is not known: OneUptime Health then says
+# nothing of PostgreSQL's disk.
+suite: the size of PostgreSQL's volume, told to the app
+templates:
+  - templates/app.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: tells the app the chart's own PostgreSQL volume, 25Gi by default, and the value that sets it
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+            value: "26843545600"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_SETTING
+            value: postgresql.primary.persistence.size
+
+  - it: tells the size the values ask for on a new install
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      postgresql.primary.persistence.size: 100Gi
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+            value: "107374182400"
+
+  - it: tells CloudNativePG's volume when OneUptime connects to it
+    documentSelector:
+      path: kind
+      value: Deployment
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.persistence.size: 50Gi
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+            value: "53687091200"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_SETTING
+            value: postgresOperator.cnpg.persistence.size
+
+  - it: tells an external PostgreSQL's disk when externalPostgres.volumeSize is set
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.volumeSize: 500Gi
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+            value: "536870912000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_SETTING
+            value: externalPostgres.volumeSize
+
+  - it: tells nothing for an external PostgreSQL whose disk is not set, rather than a guess
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_SETTING
+          any: true
+
+  - it: tells the live claim's capacity on an upgrade, when it was grown past the size the StatefulSet was made with
+    documentSelector:
+      path: kind
+      value: Deployment
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+          spec:
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 25Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-postgresql-0
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 40Gi
+          status:
+            capacity:
+              storage: 40Gi
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+            value: "42949672960"

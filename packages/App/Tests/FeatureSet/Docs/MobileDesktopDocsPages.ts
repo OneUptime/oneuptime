@@ -52,22 +52,29 @@ export const DESKTOP_PAGES: ReadonlyArray<string> = [WINDOWS, MACOS, LINUX];
  * segments too; Persian bolds each one and joins them with " > ".
  */
 export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
-  [APPS_OVERVIEW]: ["OneUptime On-Call"],
+  [APPS_OVERVIEW]: ["OneUptime On-Call", "Using self-hosted? Change server"],
   [ANDROID]: [
     "OneUptime On-Call",
+    // The sign-in screen a new install opens on, OneUptime Cloud's (1.8.0).
+    "Welcome back",
+    "Using self-hosted? Change server",
     "Connect your workspace",
     "Connect",
+    "Connected server",
     "Sign In",
     "Forgot password?",
     "Sign in with a passkey",
     "Sign in with SSO",
     "Continue",
+    // Shown when the server offers them (GET /identity/sign-in-methods).
+    "Continue with Google",
+    "Sign in with Microsoft",
     "SSO Required",
     "Authenticate with SSO",
     "Settings",
     "Critical On-Call Alerts",
     "Notifications",
-    "Alarm sound",
+    "Alarm Sound",
     "Biometric Unlock",
     "Appearance",
     // Get Ready for On-Call, the app's first steps (#7041, #9462).
@@ -78,19 +85,26 @@ export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   [IOS]: [
     "OneUptime On-Call",
+    // The sign-in screen a new install opens on, OneUptime Cloud's (1.8.0).
+    "Welcome back",
+    "Using self-hosted? Change server",
     "Connect your workspace",
     "Connect",
+    "Connected server",
     "Sign In",
     "Forgot password?",
     "Sign in with a passkey",
     "Sign in with SSO",
     "Continue",
+    // Shown when the server offers them (GET /identity/sign-in-methods).
+    "Continue with Google",
+    "Sign in with Microsoft",
     "SSO Required",
     "Authenticate with SSO",
     "Settings",
     "Critical On-Call Alerts",
     "Notifications",
-    "Alarm sound",
+    "Alarm Sound",
     "Biometric Unlock",
     "Appearance",
     // Get Ready for On-Call, the app's first steps (#7041, #9462).
@@ -100,6 +114,7 @@ export const APP_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Not Now",
   ],
   [FAQ]: [
+    "Using self-hosted? Change server",
     "Change Server",
     "Home",
     "Monitors",

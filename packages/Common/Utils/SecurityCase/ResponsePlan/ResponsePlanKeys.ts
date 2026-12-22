@@ -23,6 +23,7 @@ export const RESPONSE_STEP_KINDS: {
   blockIpEverywhere: string;
   hiddenAddress: string;
   claimedAddress: string;
+  hiddenUser: string;
   incident: string;
   markContained: string;
   playbook: string;
@@ -48,6 +49,8 @@ export const RESPONSE_STEP_KINDS: {
   blockIpEverywhere: "contain:block-ip-everywhere",
   hiddenAddress: "contain:hidden-address",
   claimedAddress: "contain:claimed-address",
+  // A case whose every event had its user hidden by a scrub rule: no account to suspend here.
+  hiddenUser: "contain:hidden-user",
   incident: "contain:incident",
   markContained: "contain:mark-contained",
   playbook: "playbook",

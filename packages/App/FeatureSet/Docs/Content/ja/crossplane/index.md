@@ -39,7 +39,7 @@ kubectl apply -f provider.yaml
 kubectl get providers.pkg.crossplane.io provider-oneuptime
 ```
 
-`INSTALLED` と `HEALTHY` の両方が `True` になれば、プロバイダーは動作しています。同じパッケージは Docker Hub でも `docker.io/oneuptime/provider-oneuptime` として公開されています。
+`INSTALLED` と `HEALTHY` の両方が `True` になれば、プロバイダーは動作しています。同じパッケージは Docker Hub でも `docker.io/oneuptime/provider-oneuptime` として、Upbound でも `xpkg.upbound.io/oneuptime/provider-oneuptime` として公開されています。[Upbound Marketplace](https://marketplace.upbound.io/providers/oneuptime/provider-oneuptime/) には、管理するすべての kind とともに掲載されています。
 
 ### バージョンを選ぶ
 

@@ -37,7 +37,7 @@ I modelli, in base alla categoria sotto cui li elenca il selettore:
 
 | Categoria | Modelli |
 | --- | --- |
-| Monitoraggio e APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoraggio e APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Risposta agli incidenti | Incident Dashboard, Alert Dashboard |
 | Infrastruttura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ Fai clic su di esso. Il widget si posiziona nel primo spazio libero della grigli
 
 ### Impostare cosa mostra
 
-La finestra delle impostazioni mostra una **Live Preview** del widget sopra le sue impostazioni, e l'anteprima segue ogni modifica che fai. Scegli che cosa legge il widget (una query di metriche, un filtro, un testo) e il suo aspetto, poi fai clic su **Fatto**.
+La finestra delle impostazioni mostra una **Live Preview** del widget sopra le sue impostazioni, e l'anteprima segue ogni modifica che fai. Scegli che cosa legge il widget (una query di metriche, un filtro, un testo) e il suo aspetto, poi fai clic su **Applica** per mantenere le modifiche o su **Annulla** per annullare le modifiche a quel widget.
 
 ### Metterlo al suo posto
 
@@ -108,7 +108,7 @@ In modalità di lettura, il selettore dell'intervallo di tempo nella barra degli
 
 Gli elenchi di incidenti, avvisi, monitor e risorse mostrano il loro stato attuale, qualunque sia l'intervallo di tempo.
 
-Accanto all'intervallo di tempo, il menu dell'aggiornamento automatico rilegge ogni widget ogni 5 secondi, 10 secondi, 30 secondi, 1 minuto, 5 minuti o 15 minuti, con un conto alla rovescia fino al prossimo aggiornamento. Lascialo disattivato mentre indaghi, così la vista resta ferma. La dashboard si apre con il suo aggiornamento automatico predefinito: disattivato, a meno che chi la modifica non ne imposti un altro.
+Accanto all'intervallo di tempo, il menu dell'aggiornamento automatico rilegge ogni widget ogni 5 secondi, 10 secondi, 30 secondi, 1 minuto, 5 minuti o 15 minuti, con un conto alla rovescia fino al prossimo aggiornamento. Un widget uscito dalla vista scorrendo la pagina viene riletto quando torni fino a lui. Se le letture dell'ultimo aggiornamento non sono ancora tornate tutte quando è il momento del successivo, come quando il server è lento, la dashboard salta quell'aggiornamento invece di richiedere tutto due volte. Lascialo disattivato mentre indaghi, così la vista resta ferma. La dashboard si apre con il suo aggiornamento automatico predefinito: disattivato, a meno che chi la modifica non ne imposti un altro.
 
 Il selettore dell'intervallo di tempo, le variabili e l'aggiornamento automatico compaiono non appena la dashboard ha un widget.
 

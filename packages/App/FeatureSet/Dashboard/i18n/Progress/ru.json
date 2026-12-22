@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 68903,
-    "untranslated": 8279
+    "keys": 70212,
+    "untranslated": 7345
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -151,6 +151,8 @@
     "SLI %",
     "SLO {{name}}",
     "SLOs",
+    "SNMPv2c (Community String)",
+    "SNMPv2c Community String",
     "SQL Server",
     "SSH",
     "SVM",

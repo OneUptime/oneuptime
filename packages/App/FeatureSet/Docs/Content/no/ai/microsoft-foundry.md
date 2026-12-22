@@ -295,7 +295,7 @@ Svaret, forkortet:
 ```
 :::
 
-OneUptimes egne forespørsler inneholder mer: instruksjonene, samtalen, verktøyene modellen kan kalle og en tokengrense. Fra svaret leser det teksten, verktøykallene, hvorfor modellen stoppet og tokenbruken, som **Prosjektinnstillinger** > **KI** > **AI-logger** viser for hver forespørsel. Leverandørens **Ekstra parametere** legges til i hver forespørsel.
+OneUptimes egne forespørsler inneholder mer: instruksjonene, samtalen, verktøyene modellen kan kalle og en tokengrense. Fra svaret leser det teksten, verktøykallene, hvorfor modellen stoppet og tokenbruken, som **Prosjektinnstillinger** > **KI** > **KI-aktivitet** viser for hver forespørsel. Leverandørens **Ekstra parametere** legges til i hver forespørsel.
 
 ## Microsoft Entra ID og ressurser uten nøkler
 

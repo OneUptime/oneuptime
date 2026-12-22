@@ -68,7 +68,7 @@ test.describe("the side menu", () => {
 
     const menu: ReturnType<Page["getByRole"]> = page.getByRole("navigation");
 
-    for (const title of ["Insights", "Logs", "AI agent"]) {
+    for (const title of ["Insights", "Activity", "AI agent"]) {
       await expect(
         menu.getByRole("link", { name: title, exact: true }).first(),
       ).toBeVisible();

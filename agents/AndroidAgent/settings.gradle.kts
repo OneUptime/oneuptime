@@ -1,15 +1,61 @@
 pluginManagement {
+    val useMavenCentralMirror: Boolean =
+        providers.gradleProperty("useMavenCentralMirror").map { it.toBoolean() }.getOrElse(false)
+
     repositories {
-        google()
-        mavenCentral()
-        gradlePluginPortal()
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        /*
+         * Default builds resolve directly from Maven Central and the Gradle
+         * Plugin Portal. CI release retries pass -PuseMavenCentralMirror=true
+         * so a transient Maven Central / Cloudflare failure can fall back to
+         * Google's GCS mirror of Maven Central (mavenCentral() stays last as a
+         * fallback for brand-new artifacts not yet synced to the mirror).
+         */
+        if (useMavenCentralMirror) {
+            maven {
+                name = "GoogleMavenCentralMirror"
+                setUrl("https://maven-central.storage-download.googleapis.com/maven2")
+                mavenContent {
+                    releasesOnly()
+                }
+            }
+            gradlePluginPortal()
+            mavenCentral()
+        } else {
+            mavenCentral()
+            gradlePluginPortal()
+        }
     }
 }
 
 dependencyResolutionManagement {
+    val useMavenCentralMirror: Boolean =
+        providers.gradleProperty("useMavenCentralMirror").map { it.toBoolean() }.getOrElse(false)
+
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        if (useMavenCentralMirror) {
+            maven {
+                name = "GoogleMavenCentralMirror"
+                setUrl("https://maven-central.storage-download.googleapis.com/maven2")
+                mavenContent {
+                    releasesOnly()
+                }
+            }
+        }
         mavenCentral()
     }
 }

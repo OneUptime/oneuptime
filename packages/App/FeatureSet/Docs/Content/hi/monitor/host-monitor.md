@@ -268,6 +268,7 @@ OneUptime में मशीनों के लिए दो मॉनिट�
 ## अगले चरण
 
 :::cards
+- [एजेंट के बिना होस्ट](/docs/telemetry/hosts-agentless): एजेंट के बिना प्रोब से Linux, Windows, SNMP या बेयर-मेटल BMC होस्ट की निगरानी करें।
 - [होस्ट OpenTelemetry कलेक्टर](/docs/telemetry/host-otel-collector): वह Collector इंस्टॉल और कॉन्फ़िगर करें जिसे यह मॉनिटर पढ़ता है।
 - [सर्वर / VM मॉनिटर](/docs/monitor/server-monitor): मशीनों के लिए वह मॉनिटर जिसे एजेंट डेटा भेजता है।
 - [मेट्रिक्स मॉनिटर](/docs/monitor/metrics-monitor): होस्ट और सेवाओं में किसी भी मेट्रिक पर अलर्ट दें।

@@ -82,10 +82,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import StorageSystem from "Common/Types/StorageArray/StorageSystem";
 import StorageArrayPlatformRegistry from "Common/Types/StorageArray/StorageArrayPlatformRegistry";
-import {
-  ACME_AGGREGATE_KIND,
-  ACME_PLATFORM,
-} from "Common/Tests/Helpers/StorageArray/AcmePlatform";
+import { ACME_AGGREGATE_KIND, ACME_PLATFORM } from "../../Helpers/AcmePlatform";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -1775,6 +1772,21 @@ async function handleApi(method, options) {
     url: parsed.pathname,
     body: serialize(body),
   });
+
+  // Batched exemplar availability check (#11778): storage array metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
 
   // The side menu's counts, from the inventory as the server counts it.
   if (method === "POST" && parsed.pathname.includes("/inventory-summary/")) {

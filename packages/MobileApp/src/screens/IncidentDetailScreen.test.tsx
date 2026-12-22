@@ -1,5 +1,5 @@
 import React from "react";
-import { Alert } from "react-native";
+import { Alert, Linking, Share } from "react-native";
 import {
   act,
   fireEvent,
@@ -39,6 +39,10 @@ import type {
   NoteItem,
   StateTimelineItem,
 } from "../api/types";
+import type {
+  IncidentPostmortem,
+  PostmortemActionItem,
+} from "../api/incidentPostmortem";
 
 /*
  * The twin of AlertDetailScreen, and the screen a paged responder lands on
@@ -85,6 +89,13 @@ const mockIncidentFeed: { current: IncidentFeedState } = {
 const mockIncidentNotes: { current: IncidentNotesState } = {
   current: {} as IncidentNotesState,
 };
+// The postmortem reads nothing unless a test gives it something.
+const mockPostmortem: {
+  current: { data: IncidentPostmortem | null | undefined };
+} = { current: { data: undefined } };
+const mockPostmortemActionItems: {
+  current: { data: Array<PostmortemActionItem> | null | undefined };
+} = { current: { data: undefined } };
 
 let mockSystemScheme: "light" | "dark" | null = "light";
 
@@ -126,10 +137,45 @@ jest.mock("../hooks/useIncidentDetail", () => {
   };
 });
 
+jest.mock("../hooks/useIncidentPostmortem", () => {
+  const refetch: () => Promise<undefined> = async () => {
+    return undefined;
+  };
+  return {
+    useIncidentPostmortem: () => {
+      return { ...mockPostmortem.current, refetch };
+    },
+    useIncidentPostmortemActionItems: () => {
+      return { ...mockPostmortemActionItems.current, refetch };
+    },
+  };
+});
+
 jest.mock("../hooks/useIncidentNotes", () => {
   return {
     useIncidentNotes: () => {
       return mockIncidentNotes.current;
+    },
+  };
+});
+
+jest.mock("../hooks/useIncidentPublicNotes", () => {
+  return {
+    useIncidentPublicNotes: () => {
+      return {
+        data: [],
+        isLoading: false,
+        isError: false,
+        refetch: jest.fn(async () => {
+          return undefined;
+        }),
+      };
+    },
+    useIncidentPublicNoteReach: () => {
+      return {
+        data: null,
+        isLoading: false,
+      };
     },
   };
 });
@@ -426,9 +472,8 @@ describe("An incident that loaded", () => {
       screen.getByText("Checkout returns 500 for every request."),
     ).toBeTruthy();
     expect(screen.getByText("Monitors")).toBeTruthy();
-    expect(
-      screen.getByText("api.example.com, checkout.example.com"),
-    ).toBeTruthy();
+    expect(screen.getByText("api.example.com")).toBeTruthy();
+    expect(screen.getByText("checkout.example.com")).toBeTruthy();
   });
 
   test("an incident declared by hand renders without a monitor row rather than throwing", async () => {
@@ -1102,6 +1147,90 @@ describe("Adding a note", () => {
       "Rolled back the payments deploy.",
     );
     expect(refetchNotes).not.toHaveBeenCalled();
+  });
+});
+
+describe("The postmortem", () => {
+  beforeEach(() => {
+    mockIncidentDetail.current = queryState<IncidentItem | null>({
+      data: makeLoadedIncident({ title: "Checkout outage" }),
+    });
+    mockIncidentStates.current = queryState<IncidentState[]>({
+      data: [TRIAGE_STATE, ACKNOWLEDGED_STATE, RESOLVED_STATE],
+    });
+    mockIncidentTimeline.current = queryState<StateTimelineItem[]>();
+    mockIncidentFeed.current = queryState<FeedItem[]>({ data: [] });
+    mockIncidentNotes.current = queryState<NoteItem[]>({ data: [] });
+  });
+
+  afterEach(() => {
+    mockPostmortem.current = { data: undefined };
+    mockPostmortemActionItems.current = { data: undefined };
+    jest.restoreAllMocks();
+  });
+
+  test("an incident without one has no postmortem section", async () => {
+    mockPostmortem.current = {
+      data: { note: "", status: null, postedAt: null, showOnStatusPage: false },
+    };
+    mockPostmortemActionItems.current = { data: [] };
+
+    await renderScreen(createTestQueryClient());
+
+    expect(screen.getByText("Checkout outage")).toBeTruthy();
+    expect(screen.queryByTestId("postmortem-section")).toBeNull();
+  });
+
+  test("a written one follows the remediation notes and opens on the web", async () => {
+    const openUrlSpy: jest.SpyInstance = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+    mockPostmortem.current = {
+      data: {
+        note: "The connection pool was exhausted.",
+        status: {
+          _id: "status-done",
+          name: "Completed",
+          isCompletedStatus: true,
+        },
+        postedAt: null,
+        showOnStatusPage: false,
+      },
+    };
+    mockPostmortemActionItems.current = {
+      data: [
+        {
+          _id: "item-1",
+          title: "Alert on pool saturation",
+          status: "Open",
+          ownerUser: null,
+          dueDate: null,
+          closedAt: null,
+        },
+      ],
+    };
+
+    await renderScreen(createTestQueryClient());
+
+    const headings: Array<string> = screen
+      .getAllByRole("header")
+      .map((heading: ReturnType<typeof screen.getByText>) => {
+        return String(heading.props.children);
+      });
+    expect(headings.indexOf("Postmortem")).toBe(
+      headings.indexOf("Remediation Notes") + 1,
+    );
+    expect(screen.getByText("The connection pool was exhausted.")).toBeTruthy();
+    expect(screen.getByText("Alert on pool saturation")).toBeTruthy();
+
+    await fireEvent.press(
+      screen.getByRole("button", { name: "Open in Browser" }),
+    );
+    await waitFor(() => {
+      expect(openUrlSpy).toHaveBeenCalledWith(
+        `https://oneuptime.com/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID}/postmortem`,
+      );
+    });
   });
 });
 
@@ -2279,5 +2408,109 @@ describe("Paged as an observer", () => {
     });
     expect(markSeenMock).not.toHaveBeenCalled();
     expect(changeIncidentStateMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Incident triage links: monitors, Open in Web, and Share", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("tapping an affected monitor opens MonitorDetail in the Monitors tab", async () => {
+    mockIncidentDetail.current = queryState<IncidentItem | null>({
+      data: makeLoadedIncident({
+        monitors: [
+          { _id: "mon-1", name: "api.example.com" },
+          { _id: "mon-2", name: "checkout.example.com" },
+        ],
+      }),
+    });
+    mockIncidentStates.current = queryState<IncidentState[]>({
+      data: [TRIAGE_STATE, ACKNOWLEDGED_STATE, RESOLVED_STATE],
+    });
+    mockIncidentTimeline.current = queryState<StateTimelineItem[]>({
+      data: [],
+    });
+    mockIncidentFeed.current = queryState<FeedItem[]>({ data: [] });
+    mockIncidentNotes.current = queryState<NoteItem[]>({ data: [] });
+
+    const parentNavigate: jest.Mock = jest.fn();
+    const customNav: React.ComponentProps<
+      typeof IncidentDetailScreen
+    >["navigation"] = {
+      getParent: () => {
+        return { navigate: parentNavigate };
+      },
+    } as unknown as React.ComponentProps<
+      typeof IncidentDetailScreen
+    >["navigation"];
+    const client: QueryClient = createTestQueryClient();
+
+    await render(
+      <IncidentDetailScreen
+        route={{
+          key: "IncidentDetail-monitors",
+          name: "IncidentDetail",
+          params: { incidentId: INCIDENT_ID, projectId: PROJECT_ID },
+        }}
+        navigation={customNav}
+      />,
+      { wrapper: createQueryWrapper(client) },
+    );
+
+    await fireEvent.press(screen.getByTestId("monitor-link-mon-2"));
+
+    expect(parentNavigate).toHaveBeenCalledWith("Monitors", {
+      screen: "MonitorDetail",
+      initial: false,
+      params: {
+        monitorId: "mon-2",
+        projectId: PROJECT_ID,
+      },
+    });
+  });
+
+  test("Open in Web and Share actions use the incident dashboard URL", async () => {
+    const openUrlSpy: jest.SpyInstance = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+    const shareSpy: jest.SpyInstance = jest
+      .spyOn(Share, "share")
+      .mockResolvedValue({ action: Share.sharedAction });
+
+    mockIncidentDetail.current = queryState<IncidentItem | null>({
+      data: makeLoadedIncident({
+        title: "Checkout outage",
+        incidentNumberWithPrefix: "INC-7",
+      }),
+    });
+    mockIncidentStates.current = queryState<IncidentState[]>({
+      data: [TRIAGE_STATE, ACKNOWLEDGED_STATE, RESOLVED_STATE],
+    });
+    mockIncidentTimeline.current = queryState<StateTimelineItem[]>({
+      data: [],
+    });
+    mockIncidentFeed.current = queryState<FeedItem[]>({ data: [] });
+    mockIncidentNotes.current = queryState<NoteItem[]>({ data: [] });
+
+    const client: QueryClient = createTestQueryClient();
+    await renderScreen(client);
+
+    await fireEvent.press(screen.getByTestId("incident-open-web-button"));
+    await waitFor(() => {
+      expect(openUrlSpy).toHaveBeenCalledWith(
+        `https://oneuptime.com/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID}`,
+      );
+    });
+
+    await fireEvent.press(screen.getByTestId("incident-share-button"));
+    await waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "INC-7: Checkout outage",
+          url: `https://oneuptime.com/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID}`,
+        }),
+      );
+    });
   });
 });

@@ -143,7 +143,7 @@ Two things to know before you read the numbers:
 
 ## The Usage tab
 
-Open **Products → AI / LLM** and go to **Usage**. It ranks **Employee**, **Team**, **Model**, **Provider** and **Application / Service** by spend, over the last 7 days unless you pick another range. Calls that name nobody are counted under **Unattributed**: a big **Unattributed** row tells you which tool still needs its identity set.
+Open **Products → LLM Observability** and go to **Usage**. It ranks **Employee**, **Team**, **Model**, **Provider** and **Application / Service** by spend, over the last 7 days unless you pick another range. Calls that name nobody are counted under **Unattributed**: a big **Unattributed** row tells you which tool still needs its identity set.
 
 ### Coding-assistant metrics are counted beside your apps' calls
 

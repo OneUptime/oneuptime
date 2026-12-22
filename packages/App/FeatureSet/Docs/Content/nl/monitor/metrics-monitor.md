@@ -195,6 +195,10 @@ Zonder Group By is dezelfde monitor één scalair: de query voegt alle hosts sam
 
 Elke waarschuwing per groep volgt haar eigen groep. Wanneer host A weer onder de drempel zakt, wordt diens waarschuwing vanzelf opgelost, en de waarschuwing van host B blijft open tot host B herstelt. Het herstel van de ene groep sluit nooit de waarschuwing van een andere.
 
+### Veel groepen tegelijk
+
+Een controle opent de waarschuwing van een criterium voor hoogstens 50 groepen, en het incident ervan voor hoogstens 50. Wanneer meer groepen tegelijk de drempel overschrijden, zoals wanneer een node met al zijn pods uitvalt, krijgen de eerste 50 hun eigen, en opent er voor de rest nog één waarschuwing (of incident): de titel zegt voor hoeveel groepen die staat, en de beschrijving noemt ze. Zolang die open is, openen die groepen niets van zichzelf, en die wordt opgelost zodra geen van hen de drempel nog overschrijdt. Een groep die later de drempel overschrijdt, krijgt zijn eigen, zoals elke groep.
+
 ### Elke reeks in het overzicht
 
 Het **Overzicht** van de monitor toont in **Reeksen** elke reeks die de laatste controle las: de labels van de reeks, zoals de waarschuwingen ze noemen, de laatste waarde, de criteria waaraan de reeks voldoet en het open incident of de open waarschuwing. Een reeks die de status van de monitor vasthoudt, toont **Houdt de status vast**. Een monitor met veel reeksen toont er 50, eerst de reeksen die de status vasthouden of aan een criterium voldoen, en zegt hoeveel het er zijn.

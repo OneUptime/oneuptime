@@ -18,6 +18,12 @@ import {
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * THE DATABASES LIST'S NEEDS ATTENTION: which databases need someone, the
@@ -200,6 +206,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.useRealTimers();
+  jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 describe("what the card asks for", () => {
@@ -361,6 +369,7 @@ describe("what the card says", () => {
 describe("when the card reads again", () => {
   test("when the list is refreshed, and every minute", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     serve({ verdicts: [UNHEALTHY_PG], stopped: [] });
     const rendered: ReturnType<typeof render> = await renderCard("a");
     expect(getListMock).toHaveBeenCalledTimes(2);
@@ -377,6 +386,68 @@ describe("when the card reads again", () => {
     await act(async () => {
       jest.advanceTimersByTime(DATABASE_FLEET_ATTENTION_REFRESH_MS);
     });
+    expect(getListMock).toHaveBeenCalledTimes(6);
+  });
+});
+
+/*
+ * #12441: the card's minute ran on a setInterval of its own, two reads a
+ * minute on and on in a tab left hidden - the Databases list is one people
+ * leave open. It now reads only while the tab is shown
+ * (useVisibilityAwareInterval).
+ */
+describe("while its tab is hidden", () => {
+  test("it reads nothing; shown again, it reads once at once, and again a minute later", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    serve({ verdicts: [UNHEALTHY_PG], stopped: [] });
+    await renderCard();
+    expect(getListMock).toHaveBeenCalledTimes(2);
+
+    await setTabVisibility("hidden");
+    await advance(60 * DATABASE_FLEET_ATTENTION_REFRESH_MS);
+    expect(getListMock).toHaveBeenCalledTimes(2);
+
+    await setTabVisibility("visible");
+    expect(getListMock).toHaveBeenCalledTimes(4);
+
+    await advance(DATABASE_FLEET_ATTENTION_REFRESH_MS - 1_000);
+    expect(getListMock).toHaveBeenCalledTimes(4);
+    await advance(1_000);
+    expect(getListMock).toHaveBeenCalledTimes(6);
+  });
+
+  test("a read that outlasts the minute is left to land: no read starts on top of it", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    serve({ verdicts: [], stopped: [] });
+    await renderCard();
+    expect(getListMock).toHaveBeenCalledTimes(2);
+
+    const held: Array<() => void> = [];
+    getListMock.mockImplementation(() => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        held.push(() => {
+          resolve({ data: [UNHEALTHY_PG], count: 1 });
+        });
+      });
+    });
+    await advance(DATABASE_FLEET_ATTENTION_REFRESH_MS);
+    expect(getListMock).toHaveBeenCalledTimes(4);
+
+    // Three minutes go by while it runs: not a read among them.
+    await advance(3 * DATABASE_FLEET_ATTENTION_REFRESH_MS);
+    expect(getListMock).toHaveBeenCalledTimes(4);
+
+    serve({ verdicts: [UNHEALTHY_PG], stopped: [] });
+    await act(async () => {
+      for (const release of held.splice(0)) {
+        release();
+      }
+    });
+
+    // The next minute reads once more, not the three it skipped.
+    await advance(DATABASE_FLEET_ATTENTION_REFRESH_MS);
     expect(getListMock).toHaveBeenCalledTimes(6);
   });
 });

@@ -31,7 +31,7 @@ flowchart TB
 
 - **Un point par minute et par série.** Les journaux sont regroupés en compartiments d'une minute selon leur horodatage. Chaque compartiment produit un point pour chaque combinaison distincte des valeurs des attributs de regroupement.
 - **Calculé 30 secondes après la fin de la minute.** Ce court délai permet aux journaux un peu en retard d'arriver encore dans leur minute. Un journal qui arrive plus tard n'est pas compté.
-- **Pas de trous, pas de double comptage.** Chaque règle retient la dernière minute qu'elle a écrite (affichée comme **Computed Until** dans la liste des règles). Après un redémarrage du worker ou une autre interruption, elle rattrape les minutes manquées, jusqu'à 60 minutes en arrière, et n'écrit jamais deux fois la même minute.
+- **Pas de trous, pas de double comptage.** Chaque règle retient la dernière minute qu'elle a écrite (affichée comme **Calculé jusqu'au** dans la liste des règles). Après un redémarrage du worker ou une autre interruption, elle rattrape les minutes manquées, jusqu'à 60 minutes en arrière, et n'écrit jamais deux fois la même minute.
 - **Un comptage sans regroupement n'a jamais de trous.** Une minute sans journal correspondant est écrite comme `0`. Toute autre règle n'écrit rien pour une minute sans rien à agréger : les graphiques et les moniteurs voient une absence de données plutôt qu'un zéro inventé.
 - **Écrit comme toute autre métrique dérivée.** Les points sont des points de données Gauge nommés d'après le **Nom de la métrique de sortie** de la règle, avec les attributs de regroupement et `oneuptime.derived.log_rule_id` (l'ID de la règle), et ils suivent la même rétention que les points des règles d'enregistrement de métriques et de traces : 15 jours.
 
@@ -54,7 +54,7 @@ Sous **Which Logs**, restreignez la règle avec des services de télémétrie, d
 
 ### Découper le résultat et enregistrer
 
-Ajoutez éventuellement des attributs **Regrouper par** et une **Unité**. Vérifiez la ligne en bas de l'éditeur, puis enregistrez. En quelques minutes, la liste des règles affiche une heure **Computed Until**.
+Ajoutez éventuellement des attributs **Regrouper par** et une **Unité**. Vérifiez la ligne en bas de l'éditeur, puis enregistrez. En quelques minutes, la liste des règles affiche une heure **Calculé jusqu'au**.
 :::
 
 | Champ | Rôle |
@@ -160,7 +160,7 @@ Via l'API, MCP ou Terraform, la **définition** de la même règle est :
 
 Recommencez avec `jitter` (`sdwan.gateway.jitter.ms`, unité `ms`) et `packet_loss` (`sdwan.gateway.packet_loss.percent`, unité `%`) pour les deux autres mesures SLA. Une règle **Count of logs** filtrée sur `gw_status` = `down` et regroupée par `gw_name` compte les signalements de passerelle hors service par passerelle.
 
-En quelques minutes, la liste des règles affiche une heure **Computed Until**, et `sdwan.gateway.latency.ms` apparaît dans l'explorateur de métriques : choisissez-la, regroupez par `gw_name`, et vous avez une courbe de latence par passerelle.
+En quelques minutes, la liste des règles affiche une heure **Calculé jusqu'au**, et `sdwan.gateway.latency.ms` apparaît dans l'explorateur de métriques : choisissez-la, regroupez par `gw_name`, et vous avez une courbe de latence par passerelle.
 
 ### Alerter quand la latence d'une passerelle reste élevée
 

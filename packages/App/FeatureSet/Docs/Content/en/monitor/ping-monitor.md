@@ -11,7 +11,7 @@ A Ping monitor checks that a host answers ping (ICMP echo requests), and measure
 
 ## How it works
 
-On each check, a probe sends five echo requests to the host. If at least one reply comes back, the host is online, and the probe records the average round-trip time as the response time, along with the packet loss, the jitter and the fastest and slowest replies. If no reply comes back, the probe tries again, up to the number of retries you allow. OneUptime then runs the result through the monitor's criteria.
+On each check, a probe sends five echo requests to the host, a fifth of a second apart. If at least one reply comes back, the host is online, and the probe records the average round-trip time as the response time, along with the packet loss, the jitter and the fastest and slowest replies. If no reply comes back, the probe tries again, up to the number of retries you allow. OneUptime then runs the result through the monitor's criteria.
 
 ```mermaid title="One check of a host"
 flowchart TB
@@ -68,7 +68,7 @@ Keep or change the **Probes** and the **Monitoring Interval** (it starts at **Ev
 | Field | Default | What to enter |
 | --- | --- | --- |
 | **Hostname or IP Address** | None | The host to ping, such as `example.com`, `192.168.1.1` or `2001:db8::1`. A host name is resolved on every check, so the monitor follows DNS changes. |
-| **Request Timeout (seconds)** (under **More fields**) | `60` | How long to wait for a reply on each attempt. The maximum is 60 seconds. |
+| **Request Timeout (seconds)** (under **More fields**) | `5` | How long to wait for a reply on each attempt, after its last echo request. The maximum is 60 seconds. |
 | **Retries on Failure** (under **More fields**) | Probe default, usually `3` | How many times to retry a failed attempt. The maximum is 3. |
 
 **Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. Every failure is retried, timeouts included, with a one-second pause between attempts. A successful check whose replies took longer than 10 seconds is checked again too.
@@ -139,6 +139,8 @@ To alert only when latency stays high, turn on **Evaluate this criteria over a p
 
 :::details The host is up, but the monitor says offline
 The host, or a firewall in front of it, does not answer ICMP echo requests from the probe. Many servers and cloud networks drop ping by default. Allow ICMP echo requests from the probes, or watch a service on the host with a [Port monitor](/docs/monitor/port-monitor) instead. **Network Path at Time of Failure**, on the failed check, shows how far the route got.
+
+If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
 :::
 
 :::details The check fails with "This probe could not resolve" the host
@@ -147,6 +149,8 @@ The probe's DNS server does not know the host name. Check the name, or enter the
 
 :::details Packet loss and jitter are empty
 The probe that ran the check cannot send pings, so it checked TCP port `80` instead, which measures neither. Run the monitor on a probe that is allowed to send ICMP.
+
+The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings. A global probe is run by whoever runs your OneUptime server, not by your project, so its result gives no reason: pick another probe under **Configuration → Probes & Interval**, such as a custom probe that can send pings.
 :::
 
 ## Next steps

@@ -3,6 +3,7 @@ package com.oneuptime.androidagent.logsession
 import com.oneuptime.androidagent.Clock
 import com.oneuptime.androidagent.config.LogcatLevel
 import com.oneuptime.androidagent.config.OtlpEndpoint
+import com.oneuptime.androidagent.transport.Backoff
 import com.oneuptime.androidagent.transport.JsonTransport
 import com.oneuptime.androidagent.transport.TransportResult
 import kotlinx.serialization.SerializationException
@@ -42,22 +43,44 @@ data class LogSessionDevice(
  * Server ingestion key, to `/telemetry/android-agent/v1/log-sessions` on the
  * same OneUptime the telemetry goes to. OneUptime finds the device's host by
  * its name (host.name) in the key's project.
+ *
+ * An exchange that fails - no answer, 429, a 5xx, a refused key - waits
+ * before the next, as an upload does (#12460): twice as long after each
+ * failure in a row ([Backoff]), and at least as long as a `Retry-After`
+ * OneUptime sent. A fleet asks again a few times an hour while OneUptime is
+ * down or shedding load, not every device once a minute.
  */
 class LogSessionClient(
     private val transport: JsonTransport,
     private val clock: Clock,
+    private val backoff: Backoff = Backoff(),
 ) {
     private var notSupportedUntilElapsed: Long? = null
+    private var consecutiveFailures: Int = 0
+    private var retryAtElapsed: Long? = null
 
-    /** Whether to skip this cycle's exchange: OneUptime said it has no log sessions, not long ago. */
+    /**
+     * Whether to skip this cycle's exchange: OneUptime said it has no log
+     * sessions, not long ago, or the last exchange failed and its wait is not
+     * over.
+     */
     @Synchronized
     fun isPaused(): Boolean {
-        val until: Long = notSupportedUntilElapsed ?: return false
-        if (clock.elapsedRealtimeMillis() >= until) {
+        val now: Long = clock.elapsedRealtimeMillis()
+        if (notSupportedUntilElapsed?.let { now >= it } == true) {
             notSupportedUntilElapsed = null
-            return false
         }
-        return true
+        if (retryAtElapsed?.let { now >= it } == true) {
+            retryAtElapsed = null
+        }
+        return notSupportedUntilElapsed != null || retryAtElapsed != null
+    }
+
+    /** Forgets the wait after a failure, as when the settings changed and the next exchange may work. */
+    @Synchronized
+    fun resetBackoff() {
+        consecutiveFailures = 0
+        retryAtElapsed = null
     }
 
     fun exchange(
@@ -69,18 +92,31 @@ class LogSessionClient(
         val url: String = urlFor(endpoint)
         val body: String = requestJson(device, reports).toString()
         return when (val result: TransportResult = transport.postJson(url, token, body)) {
-            is TransportResult.Unreachable -> LogSessionExchange.Failed(result.reason)
+            is TransportResult.Unreachable -> failed(result.reason, retryAfterMillis = null)
             is TransportResult.Answered ->
                 when {
-                    result.status in 200..299 -> LogSessionExchange.Answered(parseSessions(result.body))
+                    result.status in 200..299 -> {
+                        synchronized(this) {
+                            consecutiveFailures = 0
+                            retryAtElapsed = null
+                        }
+                        LogSessionExchange.Answered(parseSessions(result.body))
+                    }
                     // An OneUptime from before log sessions answers 404: ask again in an hour, not every minute.
                     result.status == 404 || result.status == 405 -> {
                         synchronized(this) { notSupportedUntilElapsed = clock.elapsedRealtimeMillis() + NOT_SUPPORTED_PAUSE_MILLIS }
                         LogSessionExchange.NotSupported
                     }
-                    else -> LogSessionExchange.Failed("HTTP ${result.status}")
+                    else -> failed("HTTP ${result.status}", result.retryAfterMillis)
                 }
         }
+    }
+
+    @Synchronized
+    private fun failed(reason: String, retryAfterMillis: Long?): LogSessionExchange {
+        consecutiveFailures += 1
+        retryAtElapsed = clock.elapsedRealtimeMillis() + backoff.delayMillis(consecutiveFailures, retryAfterMillis)
+        return LogSessionExchange.Failed(reason)
     }
 
     companion object {

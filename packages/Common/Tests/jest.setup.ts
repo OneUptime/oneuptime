@@ -1,12 +1,32 @@
 import "@testing-library/jest-dom";
 import { configure } from "@testing-library/react";
-import { jest } from "@jest/globals";
+import { afterEach, jest } from "@jest/globals";
 import { TextEncoder, TextDecoder } from "util";
 import { webcrypto, randomUUID } from "crypto";
 import {
   CENSUS_ENVIRONMENT_VARIABLE,
   refuseRealRequests,
 } from "./Helpers/RealNetworkRequests";
+
+/*
+ * THE HOST THE CLIENT BUILDS ITS URLS FROM, AS CI GIVES IT.
+ *
+ * Common/UI/Config builds the Dashboard client's API URL (APP_API_URL) and
+ * the other service URLs from HOST and HTTP_PROTOCOL once, as it loads.
+ * `npm test` exports the repository's config.env first, which CI writes
+ * (test-setup.sh) with config.example.env's HOST=localhost and
+ * HTTP_PROTOCOL=http. A suite run as `npx jest <file>` has the shell's env
+ * instead, with no HOST: APP_API_URL was "http:///api", which reads back as
+ * a host named "api", so the page sent PUT /incident-member/<id> where the
+ * server answers PUT /api/incident-member/<id>. Every suite that sends a
+ * page's requests to the server's own routes (DashboardRequestsOverHttp)
+ * failed then with a 404 that CI never had - the incident roles card's
+ * Reassign and the watchlist pages among them. Each is given what CI gives
+ * it, when the run gives nothing. A suite that needs another host sets it
+ * before the client loads, as before (Tests/UI/Utils/API/DashboardHost).
+ */
+process.env["HOST"] = process.env["HOST"] || "localhost";
+process.env["HTTP_PROTOCOL"] = process.env["HTTP_PROTOCOL"] || "http";
 
 // Polyfill TextEncoder/TextDecoder for jsdom
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -66,6 +86,24 @@ refuseRealRequests({
 });
 
 /*
+ * Strip query parameters written by <Tabs> (e.g. ?tab=...) after each test so
+ * clicking a tab in one jsdom test never leaks into the next test's initial tab.
+ */
+afterEach(() => {
+  const resetters: Set<() => void> | undefined = (
+    globalThis as typeof globalThis & {
+      __oneuptimeResetTabsUrlState?: Set<() => void>;
+    }
+  ).__oneuptimeResetTabsUrlState;
+
+  if (resetters) {
+    for (const reset of resetters) {
+      reset();
+    }
+  }
+});
+
+/*
  * THE RECOMMENDATION COVERAGE ROUTE IS ANSWERED IN EVERY SUITE (#11170).
  *
  * Every resource's side menu, a part's alerts card, a cloud account's
@@ -95,6 +133,38 @@ jest.mock(
     ) as { answerCoverageFromModelApi: unknown };
 
     client.default.findCoveringMonitors = standIn.answerCoverageFromModelApi;
+
+    return client;
+  },
+);
+
+/*
+ * THE HOST SERVICE MONITORS ROUTE IS ANSWERED IN EVERY SUITE (#12433).
+ *
+ * A host's Windows service page and its systemd unit page ask the server
+ * which monitors watch the service (POST /monitor/host-service-monitors).
+ * They read the project's Host and Metrics monitors through ModelAPI
+ * before, which every suite that draws one stands in for, so the request
+ * would fail each of them here.
+ *
+ * So the Dashboard's client answers every suite as the server would, from
+ * the monitors the suite's ModelAPI stands in for
+ * (Tests/App/Dashboard/HostServiceMonitorsAnswer), and sends nothing. The
+ * client's own suite tests the real request with jest.unmock. The module is
+ * loaded only by a suite that draws a service's page.
+ */
+jest.mock(
+  "../../App/FeatureSet/Dashboard/src/Components/Host/HostServiceMonitorsApi",
+  () => {
+    const client: { default: { findMonitors: unknown } } = jest.requireActual(
+      "../../App/FeatureSet/Dashboard/src/Components/Host/HostServiceMonitorsApi",
+    ) as { default: { findMonitors: unknown } };
+    const standIn: { answerHostServiceMonitorsFromModelApi: unknown } =
+      jest.requireActual("./App/Dashboard/HostServiceMonitorsAnswer") as {
+        answerHostServiceMonitorsFromModelApi: unknown;
+      };
+
+    client.default.findMonitors = standIn.answerHostServiceMonitorsFromModelApi;
 
     return client;
   },

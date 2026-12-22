@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   NAMING_APPLY_DEVICE_GONE_REASON,
   NAMING_APPLY_NAME_CHANGED_REASON,
@@ -37,7 +38,13 @@ const DASHBOARD_SOURCE: string = path.join(
 );
 
 function read(relativePath: string): string {
-  return fs.readFileSync(path.join(REPOSITORY_ROOT, relativePath), "utf8");
+  const fullPath: string = path.join(REPOSITORY_ROOT, relativePath);
+
+  if (relativePath.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 function readDashboard(relativePath: string): string {
@@ -67,9 +74,7 @@ function getDashboardRoutes(): Array<string> {
 }
 
 describe("the Dashboard's calls reach the server's routes", () => {
-  const api: string = read(
-    "packages/Common/Server/API/NetworkDeviceNamingAPI.ts",
-  );
+  const api: string = read("rust/crates/ou-domain-core/src/network_inventory");
 
   test("the Dashboard calls the preview, plan and apply routes", () => {
     expect(getDashboardRoutes()).toEqual([
@@ -81,22 +86,20 @@ describe("the Dashboard's calls reach the server's routes", () => {
   });
 
   test.each(getDashboardRoutes())("%s is served", (route: string) => {
-    expect(api).toContain(`router.post(\n  "${route}",`);
+    expect(api).toContain(`"${route}"`);
   });
 
-  test("the router is mounted by the API", () => {
-    const baseApi: string = read("packages/App/FeatureSet/BaseAPI/Index.ts");
+  test("the NetworkDeviceNamingRule table is registered in Rust PostgreSQL metadata and permissions", () => {
+    const pgMetadata: string = read("rust/crates/ou-db-pg/src/metadata.rs");
+    const pgPerms: string = read(
+      "rust/crates/ou-db-pg/src/table_permission.rs",
+    );
 
-    expect(baseApi).toContain(
-      'import NetworkDeviceNamingAPI from "Common/Server/API/NetworkDeviceNamingAPI";',
+    expect(pgMetadata).toContain('table_name: "NetworkDeviceNamingRule"');
+    expect(pgPerms).toContain(
+      "ir_table_permissions::NETWORK_DEVICE_NAMING_RULE",
     );
-    expect(baseApi).toMatch(
-      /app\.use\(`\/\$\{APP_NAME\.toLocaleLowerCase\(\)\}`,\s*NetworkDeviceNamingAPI\)/,
-    );
-    // And the rules' own CRUD API, for the rules page.
-    expect(baseApi).toMatch(
-      /new BaseAPI<NetworkDeviceNamingRule, NetworkDeviceNamingRuleServiceType>\(/,
-    );
+    expect(pgPerms).toContain("NETWORK_DEVICE_NAMING_RULE,");
   });
 });
 

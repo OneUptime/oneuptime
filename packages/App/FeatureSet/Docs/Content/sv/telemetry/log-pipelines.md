@@ -30,7 +30,7 @@ flowchart TB
 
 - **Pipelines körs i ordning**: listans ordning, som du ändrar genom att dra raderna. En pipeline rör bara de loggar som dess filter matchar, och alla pipelines vars filter matchar körs, inte bara den första.
 - **Processorer körs också i ordning**, och var och en ser vad den föregående gav, så en parser måste komma före en processor som läser fälten den plockar ut. En senare pipelines filter ser också vad tidigare pipelines har ändrat.
-- **Bearbetningen sker vid intag.** En ändring i en pipeline påverkar loggar som kommer in efteråt, inom ungefär en minut; redan lagrade loggar bearbetas inte om.
+- **Bearbetningen sker vid intag.** En ändring i en pipeline påverkar loggar som kommer in efteråt, inom några sekunder; redan lagrade loggar bearbetas inte om.
 - **En processor kastar eller tömmer aldrig en logg.** En rad som en parser inte kan läsa går igenom oförändrad. Använd **Loggar → Inställningar → Drop-filter** för att kasta loggar.
 - **Bara aktiverade pipelines och processorer körs.** Stäng av en på dess sida för att pausa den utan att förlora dess inställningar.
 
@@ -66,7 +66,7 @@ Klicka på **Lägg till processor** under **Processorer**, ange ett **Processorn
 
 ### Ordna dem
 
-Dra processorer för att ändra ordningen de körs i, och dra pipelines i listan **Pipelines** på samma sätt. Nya loggar bearbetas inom ungefär en minut.
+Dra processorer för att ändra ordningen de körs i, och dra pipelines i listan **Pipelines** på samma sätt. Nya loggar bearbetas inom några sekunder.
 :::
 
 ### Filtervillkor

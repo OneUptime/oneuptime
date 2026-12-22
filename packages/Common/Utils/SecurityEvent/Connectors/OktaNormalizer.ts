@@ -18,6 +18,7 @@ import {
   parseEventTime,
   readString,
   readValue,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 import { prettifyUdmEventType } from "../UdmNormalizer";
 
@@ -431,7 +432,7 @@ export default class OktaNormalizer {
       "Okta System Log event";
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time),
       eventUid,
       categoryUid,
       categoryName,

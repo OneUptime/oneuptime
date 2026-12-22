@@ -34,6 +34,7 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/DeveloperDocs/DeveloperDocsPages";
 import Link from "../../../Types/Link";
 import ObjectID from "../../../Types/ObjectID";
+import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import Navigation from "../../../UI/Utils/Navigation";
 import { WORKSPACE_MENU_ENTRY_TITLES } from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/WorkspaceSideMenuSection";
 import {
@@ -174,7 +175,9 @@ function breadcrumbsAt(key: string): Array<Link> | undefined {
 
 async function renderSideMenuFor(key: string): Promise<void> {
   if (layoutOf(key) === "view") {
-    await renderMenu(<SloViewSideMenu modelId={MODEL_ID} />);
+    await renderMenu(
+      <SloViewSideMenu modelId={MODEL_ID} sliType={SliType.MonitorUptime} />,
+    );
     return;
   }
 

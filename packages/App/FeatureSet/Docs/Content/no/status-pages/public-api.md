@@ -54,13 +54,13 @@ Der en sti nedenfor sier `{statusPageIdOrDomain}`, kan du sende ID-en til siden 
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Siden i korte trekk: den samlede statusen, statusen til hver ressurs og om pågående vedlikehold berører den, de aktive hendelsene, og det pågående og kommende vedlikeholdet. |
 | `/uptime/{statusPageId}` | `POST` | Oppetidsprosenter per ressurs og per gruppe, for et datointervall. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Hendelsene siden viser, med offentlige notater og tilstandsendringer. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Én hendelse. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Hendelsesepisodene siden viser. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Én episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Én hendelse. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Hendelsesepisodene siden viser. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Én episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Vedlikeholdshendelsene siden viser, med offentlige notater og tilstandsendringer. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Én vedlikeholdshendelse. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Én vedlikeholdshendelse. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Kunngjøringene siden viser. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Én kunngjøring. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Én kunngjøring. |
 
 Endepunktene følger sidens egne innstillinger, i kortet **Hva statussiden din viser** (se [Å velge hva som vises på siden](/docs/status-pages/index#å-velge-hva-som-vises-på-siden)):
 
@@ -70,13 +70,15 @@ Endepunktene følger sidens egne innstillinger, i kortet **Hva statussiden din v
 
 **Hvilke hendelser en side returnerer.** Hendelsesendepunktet returnerer hendelsene på sidens monitorer, minus dem som er begrenset til andre statussider, og minus alle hendelser som ikke er begrenset til denne siden hvis siden bare viser hendelser som er begrenset til den (se [Én statusside per målgruppe](/docs/status-pages/one-status-page-per-audience)). Hvilke sider en hendelse er begrenset til, er aldri en del av svaret.
 
-**Hvordan en side organiserer hendelsene sine.** Oversikten og listene over hendelser og episoder oppgir sidens visningsmodus i `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, eller `None` i oversikten for en side som verken viser hendelser eller episoder. Så lenge siden viser både hendelser og episoder, har hver episode i `episodes` og `activeEpisodes` også `incidents`: hendelsene i den som siden viser, nyeste først, hver med `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` og `monitors`. En hendelse som hentes etter ID, har da `partOfEpisodes`: hver episode den er en del av, med `_id` og `title`. Når siden grupperer etter episode, med **Vis hendelser gruppert etter episode** på, tegner siden en episode som ett kort og utelater hendelsene i den fra hendelseskortene, og en episode uten noen av hendelsene siden viser, utelates fra listene; `incidents` og `activeIncidents` inneholder fortsatt alle hendelser siden viser, så en leser som ignorerer episoder, ikke går glipp av noen. Overalt der en hendelse eller en episode oppgir `monitors`, er det bare sidens egne.
+**Hvordan en side organiserer hendelsene sine.** Oversikten og listene over hendelser og episoder oppgir sidens visningsmodus i `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, eller `None` i oversikten for en side som verken viser hendelser eller episoder. Så lenge siden viser både hendelser og episoder, har hver episode i `episodes` og `activeEpisodes` også `incidents`: hendelsene i den som siden viser, nyeste først, hver med `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` og `monitors`. En hendelse som hentes etter ID, har da `partOfEpisodes`: hver episode den er en del av, med `_id` og `title`. Når siden grupperer etter episode, med **Vis hendelser gruppert etter episode** på, tegner siden en episode som ett kort og utelater hendelsene i den fra hendelseskortene, og en episode uten noen av hendelsene siden viser, utelates fra listene; `incidents` og `activeIncidents` inneholder fortsatt alle hendelser siden viser, så en leser som ignorerer episoder, ikke går glipp av noen. Overalt der en hendelse eller en episode oppgir `monitors`, er det bare sidens egne. Når **Vis relaterte hendelser på episoder** er av, utelates `incidents` (ingen enkelthendelsestitler sendes på episoden); mens **Vis hendelser gruppert etter episode** er på, har hver episode i stedet `incidentIds` slik at lesere fortsatt kan folde disse hendelsene inn i episodekortet.
 
 ## Les oversikten
 
 Oversikten er én request for hele siden. Det er de samme dataene statussiden tegner, og de er høyst 15 sekunder gamle.
 
 Dagene i oppetidsstolpene er UTC-dager med mindre du oppgir en tidssone: legg til `?timezone=Asia/Shanghai` i en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` opp i dagene i den sonen, slik statussiden ber om for hver besøkende. En sone serveren ikke kjenner, er UTC, og begge sier i sin `timezone` hvilken sone de ble delt opp i.
+
+`monitorStatusTimelines` inneholder statusendringene for sidens monitorer i oppetidsstolpenes periode, de nyeste først, høyst 10 000: på en side der monitorene flakser, mesteparten av svaret. Statussiden tegner ingenting ut fra dem og ber om oversikten uten dem, og det kan du også: legg til `?monitorStatusTimelines=false` i en `GET`, eller send `{"monitorStatusTimelines": false}` som body i en `POST`. Stolpene og oppetidsprosentene leses fra `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` og `monitorGroupMergedDowntime`, som serveren måler ut fra hver statusendring.
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ Den samlede statusen er den verste nåværende statusen blant monitorene og moni
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Nåværende status for hver monitorgruppe på siden, og monitorene i den. |
 | `notMonitoredResourceIds` | ID-ene til ressursene siden viser som **Ikke overvåket**: en monitor med overvåking slått av, eller en monitorgruppe der alle monitorene har den slått av. Listen tar også med ressursene i `notMonitoredYetResourceIds`. De avgjør ingen status, og en slik gruppe har ingen oppføring i `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID-ene til ressursene siden viser som **Ikke overvåket ennå**: en monitor som ingenting har sjekket ennå, fortsatt med statusen i drift som hver monitor starter med, eller en monitorgruppe der ingen av monitorene er sjekket ennå. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det oppetidsstolpene tegnes ut fra, og sidens fargeregler for stolpene. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det oppetidsstolpene tegnes ut fra, og sidens fargeregler for stolpene. |
+| `monitorStatusTimelines` | Statusendringene for sidens monitorer i oppetidsstolpenes periode, de nyeste først, høyst 10 000. Utelates når du ber om oversikten uten dem. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De uløste hendelsene siden viser, deres offentlige notater og tilstandsendringer, og prosjektets hendelsestilstander. |
 | `timelineIncidents` | Hendelsene i tidsvinduet til oppetidsstolpene, løste hendelser medregnet, for verktøytipsene til stolpene. |
-| `timelineEpisodes` | På en side som viser episoder, men ikke hendelser, det som verktøytipsene til stolpene og dialogen for hver dag viser i stedet: hver episode bak en hendelse i tidsvinduet til oppetidsstolpene, med bare `declaredAt` og sidens `monitors` for hver av hendelsene i den som siden ville vise uavhengig av episoden. Tom på alle andre sider. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Det samme for hendelsesepisoder. Hver episode har `monitors`, de av sidens monitorer som de viste hendelsene i den er på, og, så lenge siden også viser hendelser, `incidents`. |
+| `timelineEpisodes` | På en side som viser episoder men ikke hendelser — eller en side som grupperer hendelser etter episode med **Vis relaterte hendelser på episoder** av — det som oppetidsstolpenes verktøytips og dagdialoger viser i stedet for de grupperte hendelsene: hver episode bak en hendelse i stolpenes vindu, med bare `declaredAt` og sidens `monitors` for hver av hendelsene siden ville vist alene. Tom på alle andre sider. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Det samme for hendelsesepisoder. Hver episode har `monitors`, sidens monitorer som de viste hendelsene gjelder, og mens siden også viser hendelser, `incidents` (eller `incidentIds` når gruppert med **Vis relaterte hendelser på episoder** av). |
 | `incidentListMode` | Hvordan siden organiserer hendelsene og episodene sine: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` eller `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | Vedlikeholdshendelsene som kommer eller pågår, deres offentlige notater og tilstandsendringer. |
 | `timelineScheduledMaintenanceEvents` | Vedlikeholdshendelsene i tidsvinduet til oppetidsstolpene som har startet, enten de pågår eller er over, for verktøytipsene til stolpene og dialogen for hver dag: de siden viser og som gjelder en av monitorene på siden, hver med bare sidens monitorer. |
@@ -343,7 +346,7 @@ Tid teller som nedetid når monitorstatusen er en av sidens statuser under **Tel
 
 ## Hendelser, episoder, vedlikehold og kunngjøringer
 
-Listeendepunktene svarer på `GET` i tillegg til `POST`; endepunktene for enkeltoppføringer og episodeendepunktene svarer på `POST`.
+Hvert av disse endepunktene, både listene og enkeltoppføringene, svarer på `GET` i tillegg til `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ Listeendepunktene svarer på `GET` i tillegg til `POST`; endepunktene for enkelt
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -413,7 +416,7 @@ En feil svarer med en statuskode og JSON-innhold som forteller hvorfor:
 
 - **RSS.** Hver statusside leverer `/rss`, en strøm av hendelsene og episodene, kunngjøringene og vedlikeholdshendelsene, hver datert slik siden daterer den, med hendelsene organisert slik siden organiserer dem. Se [Det innebygde merket og RSS-strømmen](/docs/status-pages/index#det-innebygde-merket-og-rss-strømmen).
 - **llms.txt.** Ved siden av `/rss` leverer hver statusside `/llms.txt`, som viser KI-agenter vei til RSS-strømmen og JSON-en for oversikten.
-- **MCP.** KI-agenter kan lese siden gjennom MCP-serveren til OneUptime på `https://oneuptime.com/mcp`, uten API-nøkkel, ved å oppgi ID-en eller domenet til siden som `statusPageIdOrDomain`. Den er slått på som standard; slå den av med **Aktiver MCP-server** under **Avansert → MCP** i sidemenyen til siden. Se [MCP-server](/docs/ai/mcp-server).
+- **MCP.** KI-agenter kan lese siden gjennom MCP-serveren til OneUptime på `https://oneuptime.com/mcp`, uten API-nøkkel, ved å oppgi ID-en eller domenet til siden som `statusPageIdOrDomain`. Den er slått på som standard; slå den av med **Aktiver MCP-server** under **Avansert → Deling og rapporter** (på fanen **MCP**) i sidemenyen til siden. Se [MCP-server](/docs/ai/mcp-server).
 - **REST-API-et.** For å opprette eller endre statussider, ressurser, abonnenter og kunngjøringer bruker du [OneUptime API-et](/docs/api-reference/api-reference) med en API-nøkkel.
 
 ## Neste steg

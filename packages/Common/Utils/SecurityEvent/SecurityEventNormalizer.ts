@@ -3,6 +3,7 @@ import lookupTable from "../LookupTable";
 import NormalizedSecurityEvent from "../../Types/SecurityEvent/NormalizedSecurityEvent";
 import SecurityEventFormat from "../../Types/SecurityEvent/SecurityEventFormat";
 import CrowdSecNormalizer from "./Connectors/CrowdSecNormalizer";
+import NeuVectorNormalizer from "./Connectors/NeuVectorNormalizer";
 import GenericNormalizer from "./GenericNormalizer";
 import GoogleSecOpsAlertNormalizer from "./GoogleSecOpsAlertNormalizer";
 import OcsfNormalizer from "./OcsfNormalizer";
@@ -23,6 +24,8 @@ const FORMAT_ALIASES: ReadonlyMap<string, SecurityEventFormat> = lookupTable({
   detection: SecurityEventFormat.GoogleSecOpsAlert,
   crowdsec: SecurityEventFormat.CrowdSec,
   "crowdsec-alert": SecurityEventFormat.CrowdSec,
+  neuvector: SecurityEventFormat.NeuVector,
+  "neuvector-webhook": SecurityEventFormat.NeuVector,
   generic: SecurityEventFormat.Generic,
 });
 
@@ -49,6 +52,11 @@ export default class SecurityEventNormalizer {
     // A scenario, the source it blames and its bucket's fields (#11158).
     if (CrowdSecNormalizer.isCrowdSecAlert(payload)) {
       return SecurityEventFormat.CrowdSec;
+    }
+
+    // NeuVector JSON webhook and syslog payloads (#11811).
+    if (NeuVectorNormalizer.isNeuVectorEvent(payload)) {
+      return SecurityEventFormat.NeuVector;
     }
 
     return SecurityEventFormat.Generic;
@@ -94,6 +102,10 @@ export default class SecurityEventNormalizer {
          */
         return CrowdSecNormalizer.isCrowdSecAlert(payload)
           ? CrowdSecNormalizer.normalize(payload)
+          : GenericNormalizer.normalize(payload);
+      case SecurityEventFormat.NeuVector:
+        return NeuVectorNormalizer.isNeuVectorEvent(payload)
+          ? NeuVectorNormalizer.normalize(payload)
           : GenericNormalizer.normalize(payload);
       case SecurityEventFormat.Generic:
         return GenericNormalizer.normalize(payload);

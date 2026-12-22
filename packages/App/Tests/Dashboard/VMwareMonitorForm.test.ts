@@ -88,6 +88,8 @@ const metricPickerSource: string = readSource(
   "VMwareMetricPicker.tsx",
 );
 const monitorStepSource: string = readSource("MonitorStep.tsx");
+// What MonitorStep draws the form through: it loads the form when drawn (#12633).
+const lazyStepFormsSource: string = readSource("LazyMonitorStepForms.tsx");
 
 /*
  * Every key of VMwareResourceFilters, restated as a total Record so adding a
@@ -479,8 +481,15 @@ describe("MonitorStep.tsx switches on MonitorType.VMware", () => {
     expect(monitorStepSource).toContain(
       "{props.monitorType === MonitorType.VMware && (",
     );
-    expect(monitorStepSource).toContain(
-      'import VMwareMonitorStepForm from "./VMwareMonitor/VMwareMonitorStepForm";',
+    /*
+     * Through what loads it the first time a VMware step is drawn (#12633),
+     * so the other types' pages do not download it.
+     */
+    expect(monitorStepSource).toMatch(
+      /import \{[^}]*\bVMwareMonitorStepForm,[^}]*\} from "\.\/LazyMonitorStepForms";/,
+    );
+    expect(lazyStepFormsSource).toContain(
+      'return import("./VMwareMonitor/VMwareMonitorStepForm");',
     );
     expect(monitorStepSource).toContain("<VMwareMonitorStepForm");
   });

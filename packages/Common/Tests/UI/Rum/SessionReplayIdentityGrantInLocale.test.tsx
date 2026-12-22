@@ -29,7 +29,8 @@ import ReplayCorrelationPanel, {
 import SessionReplayFilterModal from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/SessionReplayFilterModal";
 import { EMPTY_ADVANCED_FILTERS } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/SessionReplayListFilters";
 import SessionReplayMaskingMode from "../../../Types/Rum/SessionReplayMaskingMode";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
 /*

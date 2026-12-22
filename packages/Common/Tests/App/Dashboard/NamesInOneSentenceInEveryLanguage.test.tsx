@@ -292,7 +292,7 @@ const dashboardI18n: (language: string) => i18n = (language: string): i18n => {
     interpolation: { escapeValue: false },
     keySeparator: false,
     nsSeparator: false,
-    initImmediate: false,
+    initAsync: false,
   });
 
   return instance;
@@ -567,7 +567,7 @@ describe("the other frontends word theirs", () => {
         hi: { translation: readJson(`${STATUS_PAGE}/hi.json`) },
       },
       interpolation: { escapeValue: false },
-      initImmediate: false,
+      initAsync: false,
     });
 
     expect(
@@ -582,7 +582,7 @@ describe("the other frontends word theirs", () => {
         ja: { translation: readJson(`${STATUS_PAGE}/ja.json`) },
       },
       interpolation: { escapeValue: false },
-      initImmediate: false,
+      initAsync: false,
     });
 
     // The figure comes written with its percent sign (formatUptimePercentFigure).

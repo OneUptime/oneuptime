@@ -106,8 +106,6 @@ export interface ProductGuidedSetup {
  */
 export const PRODUCTS_WITHOUT_ONBOARDING: Record<string, string> = {
   [PageMap.HOME]: "The project's home page, not a product.",
-  [PageMap.AI_COPILOT]:
-    "Opens the Ask AI panel over the current page; it has no page of its own.",
   [PageMap.USERS]: "Project settings: who is in the project.",
   [PageMap.TEAMS]: "Project settings: the project's teams.",
   [PageMap.SETTINGS]: "Project settings.",

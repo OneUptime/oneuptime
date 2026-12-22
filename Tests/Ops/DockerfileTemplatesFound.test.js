@@ -167,7 +167,7 @@ describe("the Dockerfile.tpl files that are the repository's", () => {
       }),
     );
     expect(found).toEqual(
-      expect.arrayContaining(["packages/App/Dockerfile.tpl"]),
+      expect.arrayContaining(["packages/Home/Dockerfile.tpl"]),
     );
     expect(
       found.filter((template) => {

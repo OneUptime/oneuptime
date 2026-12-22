@@ -37,7 +37,7 @@ Les modèles, selon la catégorie sous laquelle le sélecteur les range :
 
 | Catégorie | Modèles |
 | --- | --- |
-| Surveillance et APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Surveillance et APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Réponse aux incidents | Incident Dashboard, Alert Dashboard |
 | Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ Cliquez dessus. Le widget se place au premier emplacement libre de la grille qui
 
 ### Définir ce qu'il affiche
 
-La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Terminé**.
+La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Appliquer** pour conserver vos modifications ou sur **Annuler** pour annuler les modifications de ce widget.
 
 ### Le mettre en place
 
@@ -108,7 +108,7 @@ En lecture, le sélecteur de plage temporelle de la barre d'outils fixe la fenê
 
 Les listes d'incidents, d'alertes, de moniteurs et de ressources montrent leur état actuel, quelle que soit la plage temporelle.
 
-À côté de la plage temporelle, le menu d'actualisation automatique relit chaque widget toutes les 5 secondes, 10 secondes, 30 secondes, 1 minute, 5 minutes ou 15 minutes, avec un compte à rebours jusqu'à la prochaine actualisation. Laissez-la désactivée pendant une enquête, pour que la vue reste immobile. Le tableau de bord s'ouvre avec son actualisation automatique par défaut : désactivée, sauf si quelqu'un en choisit une autre en le modifiant.
+À côté de la plage temporelle, le menu d'actualisation automatique relit chaque widget toutes les 5 secondes, 10 secondes, 30 secondes, 1 minute, 5 minutes ou 15 minutes, avec un compte à rebours jusqu'à la prochaine actualisation. Un widget sorti de la vue en faisant défiler la page est relu quand vous revenez jusqu'à lui. Si les lectures de la dernière actualisation ne sont pas toutes revenues à l'heure de la suivante, par exemple quand le serveur est lent, le tableau de bord saute cette actualisation au lieu de tout redemander. Laissez-la désactivée pendant une enquête, pour que la vue reste immobile. Le tableau de bord s'ouvre avec son actualisation automatique par défaut : désactivée, sauf si quelqu'un en choisit une autre en le modifiant.
 
 Le sélecteur de plage temporelle, les variables et l'actualisation automatique apparaissent dès que le tableau de bord a un widget.
 

@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Aprire le impostazioni del log di audit
 
-Vai a **Impostazioni del progetto → Log di audit → Impostazioni**. **Log di audit** è chiuso all'inizio nel menu laterale: fai clic per aprirlo.
+Vai su **Impostazioni del progetto → Sicurezza → Log di audit** e apri la scheda **Impostazioni**. **Sicurezza** è chiusa per impostazione predefinita nel menu laterale: fai clic per aprirla.
 
 ### Modificare le impostazioni
 
@@ -60,7 +60,7 @@ Una modifica di queste impostazioni vale entro un minuto.
 
 ## Leggere il log di audit
 
-**Impostazioni del progetto → Log di audit → Log di audit** elenca ogni voce del progetto, le più recenti per prime:
+**Impostazioni del progetto → Sicurezza → Log di audit** elenca ogni voce del progetto, dalla più recente:
 
 | Colonna | Che cosa mostra |
 | --- | --- |
@@ -70,7 +70,7 @@ Una modifica di queste impostazioni vale entro un minuto.
 | **Attore** | Chi ha fatto la modifica: una persona, una chiave API, un flusso di lavoro, oppure `System` per una modifica che OneUptime ha fatto da solo. La modifica di una persona fatta tramite un client MCP indica quale. La modifica di un flusso di lavoro dice come è stato eseguito e con i permessi di chi. |
 | **Modifiche** | Quanti campi sono cambiati, o sono stati acquisiti in una creazione o un'eliminazione. Per un accesso o una sessione, come è stato fatto l'accesso, perché non è riuscito o perché la sessione è finita. Fai clic per vedere ogni campo. |
 
-Filtra per **Tipo di risorsa**, **Nome della risorsa**, **Azione**, **Email utente**, **Flusso di lavoro eseguito come**, **Autorizzazioni del flusso di lavoro concesse da** o **Ora**. Una modifica elenca solo i campi cambiati, prima e dopo, e un salvataggio che non cambia nulla non aggiunge alcuna voce.
+Filtra per **Tipo di risorsa**, **Nome della risorsa**, **Azione**, **Email utente**, **User Type**, **Flusso di lavoro eseguito come**, **Autorizzazioni del flusso di lavoro concesse da** o **Ora**. Una modifica elenca solo i campi cambiati, prima e dopo, e un salvataggio che non cambia nulla non aggiunge alcuna voce.
 
 Un campo che rimanda a un'altra risorsa, come lo stato di un monitor, mostra il nome attuale di quella risorsa, con il suo ID sotto. Una risorsa che non puoi leggere mostra **Nome nascosto**, e una eliminata nel frattempo mostra **Eliminato**.
 
@@ -133,7 +133,7 @@ Accessi e sessioni vengono registrati che il progetto memorizzi o no gli eventi 
 
 ## Per quanto tempo restano le voci
 
-Ogni voce resta per la **Conservazione (giorni)** che il progetto aveva quando è stata registrata, poi viene eliminata. Una nuova conservazione vale per le nuove voci: quelle già registrate mantengono le loro date. Anche tramite l'API, una conservazione è un numero intero di giorni da 7 a 180: qualsiasi altro valore viene rifiutato.
+Ogni voce resta per la **Conservazione (giorni)** che il progetto aveva quando è stata registrata, poi viene eliminata. Smette di essere mostrata appena finisce la sua conservazione, e viene eliminata dal disco alla prima mezzanotte (ora del server ClickHouse) successiva. Una nuova conservazione vale per le nuove voci: quelle già registrate mantengono le loro date. Anche tramite l'API, una conservazione è un numero intero di giorni da 7 a 180: qualsiasi altro valore viene rifiutato.
 
 Per conservare le voci oltre 180 giorni, inviale man mano che vengono registrate al tuo storage o SIEM: vedi [Esportazione del log di audit](/docs/configuration/audit-log-export). Puoi anche leggerle tramite l'API con una chiave API che abbia **Read Audit Log** e salvarle dove ti servono. Vedi [Riferimento API OneUptime](/docs/api-reference/api-reference).
 
@@ -150,6 +150,8 @@ Il registro di audit è disattivato all'inizio e non registra nulla di prima del
 
 :::details Una modifica manca nel log di audit
 Controlla che la risorsa sia in [Che cosa viene registrato](#che-cosa-viene-registrato), e che la modifica sia stata fatta dopo l'attivazione del registro di audit. Una modifica che OneUptime ha fatto da solo viene registrata solo con **Memorizza eventi di sistema** attivo.
+
+In un'installazione self-hosted, una voce che ClickHouse non è riuscito a memorizzare viene conservata finché un amministratore principale non la riprova: la prima pagina di Integrità di OneUptime, nell'Admin Dashboard, dice quante ce ne sono e propone di riprovarle. Vedi [Quando non è stato possibile salvare le voci del log di audit](/docs/self-hosted/architecture#quando-non-è-stato-possibile-salvare-le-voci-del-log-di-audit).
 :::
 
 ## Passi successivi

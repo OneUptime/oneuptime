@@ -425,11 +425,35 @@ function getLlmProviderResponseTimeoutField(
   };
 }
 
+/*
+ * A smaller model of the same provider for OneUptime AI's short, bounded
+ * calls (#12383), under More fields: left empty, they use the Model Name.
+ * No model is named here: which is smaller depends on the provider, and the
+ * description says what the field is for.
+ */
+function getLlmProviderFastModelNameField(
+  advancedSection: FormFieldCollapsibleSection<LlmProvider>,
+): Field<LlmProvider> {
+  return {
+    field: {
+      fastModelName: true,
+    },
+    title: "Fast Model Name",
+    description: LlmProviderFormCopy.fastModelNameDescription,
+    stepId: "connection",
+    fieldType: FormFieldSchemaType.Text,
+    required: false,
+    disableSpellCheck: true,
+    collapsibleSection: advancedSection,
+    dataTestId: "llm-provider-fast-model-name",
+  };
+}
+
 /**
  * A project's LLM provider (Project Settings > AI > LLM Providers, and a
  * provider's own page): the provider, how to reach it and its name, then
  * under More fields its description, whether it is the project's default,
- * its extra parameters and how long it is given to answer.
+ * its extra parameters, how long it is given to answer and its fast model.
  */
 export const getProjectLlmProviderFormFields: () => Array<
   Field<LlmProvider>
@@ -458,6 +482,7 @@ export const getProjectLlmProviderFormFields: () => Array<
     },
     getLlmProviderAdditionalParamsField(advancedSection),
     getLlmProviderResponseTimeoutField(advancedSection),
+    getLlmProviderFastModelNameField(advancedSection),
   ];
 };
 
@@ -465,7 +490,8 @@ export const getProjectLlmProviderFormFields: () => Array<
  * A global LLM provider (the Admin Dashboard's Global LLM Providers): the
  * same, less the default switch - a global provider is every project's
  * fallback, never one's default - and, where projects are billed for AI
- * (includeCost), with its price per million tokens under More fields.
+ * (includeCost), with its price per million tokens, and its fast model's
+ * (#12611), under More fields.
  */
 export const getGlobalLlmProviderFormFields: (options: {
   includeCost: boolean;
@@ -480,6 +506,7 @@ export const getGlobalLlmProviderFormFields: (options: {
     getLlmProviderDescriptionField(advancedSection),
     getLlmProviderAdditionalParamsField(advancedSection),
     getLlmProviderResponseTimeoutField(advancedSection),
+    getLlmProviderFastModelNameField(advancedSection),
     ...(options.includeCost
       ? [
           {
@@ -500,6 +527,25 @@ export const getGlobalLlmProviderFormFields: (options: {
              */
             defaultValue: 0,
             placeholder: "0",
+          },
+          /*
+           * What a call on the Fast Model Name costs (#12611). Left empty,
+           * those calls cost the price above, as before.
+           */
+          {
+            field: {
+              fastModelCostPerMillionTokensInUSDCents: true,
+            },
+            title: "Fast Model Cost Per Million Tokens (USD Cents)",
+            description:
+              "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.",
+            stepId: "connection",
+            fieldType: FormFieldSchemaType.Number,
+            required: false,
+            collapsibleSection: advancedSection,
+            validation: {
+              minValue: 0,
+            },
           },
         ]
       : []),

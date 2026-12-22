@@ -80,6 +80,8 @@ prometheus.scrape "app" {
 
 remote write 1.0과 2.0을 모두 받으며, 모든 발신자가 보내는 대로 snappy로 압축된 형식입니다. 각 시리즈의 유형, 단위, 설명까지 담는 2.0을 보내려면 `protobuf_message: io.prometheus.write.v2.Request`(Prometheus 3) 또는 `protobuf_message = "io.prometheus.write.v2.Request"`(Alloy)를 설정합니다. Prometheus는 exemplar를 저장하도록 하면(`--enable-feature=exemplar-storage`) `send_exemplars: true`로 이를 보내며, Alloy는 기본으로 보냅니다.
 
+프로젝트가 앞서 보낸 메트릭을 OneUptime이 아직 저장하는 동안에는 그 프로젝트의 remote write 요청에 본문을 읽기 전에 `Retry-After`와 함께 `503`으로 응답하며, Prometheus는 이를 다시 보냅니다. 속도 한도를 넘는 요청에는 `Retry-After`와 함께 `429`로 응답하는데, `queue_config`에 `retry_on_http_429`를 설정하지 않으면 Prometheus는 이를 버립니다.
+
 ### 시리즈가 변환되는 방식
 
 - **이름과 레이블은 그대로 유지됩니다.** `http_requests_total{job="checkout", code="500"}`은 속성 `job`과 `code`가 있는 메트릭 `http_requests_total`이 되므로, Grafana에서 옮겨 온 쿼리도 이를 찾습니다.

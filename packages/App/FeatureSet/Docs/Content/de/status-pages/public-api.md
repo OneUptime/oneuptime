@@ -54,13 +54,13 @@ Wo ein Pfad unten `{statusPageIdOrDomain}` sagt, können Sie die ID der Seite od
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Die Seite in Kürze: ihr Gesamtstatus, der Status jeder Ressource und ob eine laufende Wartung sie betrifft, die aktiven Vorfälle und die laufende und anstehende Wartung. |
 | `/uptime/{statusPageId}` | `POST` | Verfügbarkeit in Prozent pro Ressource und pro Gruppe, für einen Zeitraum. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Die Vorfälle, die die Seite auflistet, mit ihren öffentlichen Notizen und Statuswechseln. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Ein Vorfall. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Die Vorfall-Episoden, die die Seite auflistet. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Eine Episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Ein Vorfall. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Die Vorfall-Episoden, die die Seite auflistet. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Eine Episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Die Wartungsereignisse, die die Seite auflistet, mit ihren öffentlichen Notizen und Statuswechseln. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Ein Wartungsereignis. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Ein Wartungsereignis. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Die Ankündigungen, die die Seite auflistet. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Eine Ankündigung. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Eine Ankündigung. |
 
 Die Endpunkte folgen den eigenen Einstellungen der Seite in der Karte **Was Ihre Statusseite zeigt** (siehe [Auswählen, was auf der Seite erscheint](/docs/status-pages/index#auswählen-was-auf-der-seite-erscheint)):
 
@@ -70,13 +70,15 @@ Die Endpunkte folgen den eigenen Einstellungen der Seite in der Karte **Was Ihre
 
 **Welche Vorfälle eine Seite liefert.** Der Vorfall-Endpunkt liefert die Vorfälle an den Monitoren der Seite, ohne die auf andere Statusseiten beschränkten, und ohne jeden nicht auf diese Seite beschränkten Vorfall, wenn die Seite nur auf sie beschränkte Vorfälle zeigt (siehe [Eine Statusseite pro Zielgruppe](/docs/status-pages/one-status-page-per-audience)). Auf welche Seiten ein Vorfall beschränkt ist, steht nie in der Antwort.
 
-**Wie eine Seite ihre Vorfälle anordnet.** Die Übersicht und die Vorfall- und Episodenlisten nennen den Modus der Seite in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` oder `None` in der Übersicht einer Seite, die weder Vorfälle noch Episoden zeigt. Solange die Seite sowohl Vorfälle als auch Episoden zeigt, hat jede Episode in `episodes` und `activeEpisodes` den Schlüssel `incidents`: diejenigen ihrer Vorfälle, die die Seite zeigt, die neuesten zuerst, jeder mit `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` und `monitors`. Ein über seine ID gelesener Vorfall hat dann `partOfEpisodes`: jede Episode, zu der er gehört, mit ihrer `_id` und ihrem `title`. Gruppiert die Seite nach Episode, weil **Vorfälle nach Episode gruppiert anzeigen** an ist, zeichnet sie eine Episode als eine Karte und lässt ihre Vorfälle bei den Vorfallkarten weg, und eine Episode, von deren Vorfällen die Seite keinen zeigt, fehlt in den Listen; `incidents` und `activeIncidents` enthalten trotzdem jeden Vorfall, den die Seite zeigt, und wer Episoden ignoriert, verpasst so keinen. Wo immer ein Vorfall oder eine Episode `monitors` nennt, sind es nur die Monitore der Seite.
+**Wie eine Seite ihre Vorfälle anordnet.** Die Übersicht und die Vorfall- und Episodenlisten nennen den Modus der Seite in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` oder `None` in der Übersicht einer Seite, die weder Vorfälle noch Episoden zeigt. Solange die Seite sowohl Vorfälle als auch Episoden zeigt, hat jede Episode in `episodes` und `activeEpisodes` den Schlüssel `incidents`: diejenigen ihrer Vorfälle, die die Seite zeigt, die neuesten zuerst, jeder mit `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` und `monitors`. Ein über seine ID gelesener Vorfall hat dann `partOfEpisodes`: jede Episode, zu der er gehört, mit ihrer `_id` und ihrem `title`. Gruppiert die Seite nach Episode, weil **Vorfälle nach Episode gruppiert anzeigen** an ist, zeichnet sie eine Episode als eine Karte und lässt ihre Vorfälle bei den Vorfallkarten weg, und eine Episode, von deren Vorfällen die Seite keinen zeigt, fehlt in den Listen; `incidents` und `activeIncidents` enthalten trotzdem jeden Vorfall, den die Seite zeigt, und wer Episoden ignoriert, verpasst so keinen. Wo immer ein Vorfall oder eine Episode `monitors` nennt, sind es nur die Monitore der Seite. Ist **Zugehörige Vorfälle bei Episoden anzeigen** aus, entfällt `incidents` (es werden keine einzelnen Vorfalltitel an der Episode gesendet); solange **Vorfälle nach Episode gruppiert anzeigen** an ist, trägt jede Episode stattdessen `incidentIds`, damit Leser diese Vorfälle weiterhin in die Episodenkarte einklappen können.
 
 ## Die Übersicht lesen
 
 Die Übersicht ist eine Anfrage für die ganze Seite. Es sind dieselben Daten, die die Statusseite zeichnet, und sie sind höchstens 15 Sekunden alt.
 
 Die Tage der Verfügbarkeitsbalken sind UTC-Tage, solange Sie keine Zeitzone angeben: Hängen Sie `?timezone=Asia/Shanghai` an ein `GET` an oder senden Sie `{"timezone": "Asia/Shanghai"}` als Body eines `POST`, dann werden `uptimeDailyAggregate` und `monitorGroupUptimeDailyAggregate` in die Tage dieser Zone geschnitten, so wie die Statusseite es für jeden Besucher anfragt. Eine Zone, die der Server nicht kennt, ist UTC, und beide sagen in ihrem `timezone`, in welcher Zone sie geschnitten wurden.
+
+`monitorStatusTimelines` enthält die Statuswechsel der Monitore der Seite im Zeitraum der Verfügbarkeitsbalken, die neuesten zuerst, höchstens 10.000: auf einer Seite, deren Monitore flattern, den größten Teil der Antwort. Die Statusseite zeichnet nichts daraus und fragt die Übersicht ohne sie an, und das können Sie auch: Hängen Sie `?monitorStatusTimelines=false` an ein `GET` an oder senden Sie `{"monitorStatusTimelines": false}` als Body eines `POST`. Die Balken und Verfügbarkeitsprozente werden aus `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` und `monitorGroupMergedDowntime` gelesen, die der Server aus jedem Statuswechsel misst.
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ Der Gesamtstatus ist der schlechteste aktuelle Status der Monitore und Monitorgr
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Den aktuellen Status jeder Monitorgruppe auf der Seite und die Monitore darin. |
 | `notMonitoredResourceIds` | Die IDs der Ressourcen, die die Seite als **Nicht überwacht** zeigt: ein Monitor mit ausgeschalteter Überwachung oder eine Monitorgruppe, deren Monitore sie alle ausgeschaltet haben. Die Liste enthält auch die Ressourcen in `notMonitoredYetResourceIds`. Sie entscheiden keinen Status, und eine solche Gruppe hat keinen Eintrag in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Die IDs der Ressourcen, die die Seite als **Noch nicht überwacht** zeigt: ein Monitor, den noch nichts geprüft hat und der noch im betriebsbereiten Status ist, in dem jeder Monitor beginnt, oder eine Monitorgruppe, von deren Monitoren noch keiner geprüft wurde. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Woraus die Verfügbarkeitsbalken gezeichnet werden, und die Balkenfarbregeln der Seite. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Woraus die Verfügbarkeitsbalken gezeichnet werden, und die Balkenfarbregeln der Seite. |
+| `monitorStatusTimelines` | Die Statuswechsel der Monitore der Seite im Zeitraum der Verfügbarkeitsbalken, die neuesten zuerst, höchstens 10.000. Fehlen, wenn Sie die Übersicht ohne sie anfragen. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Die nicht behobenen Vorfälle, die die Seite zeigt, ihre öffentlichen Notizen und Statuswechsel sowie die Vorfallstatus des Projekts. |
 | `timelineIncidents` | Die Vorfälle im Zeitfenster der Verfügbarkeitsbalken, behobene eingeschlossen, für die Tooltips der Balken. |
-| `timelineEpisodes` | Auf einer Seite, die Episoden, aber keine Vorfälle zeigt, das, was die Tooltips und Tagesdialoge der Verfügbarkeitsbalken stattdessen auflisten: jede Episode hinter einem Vorfall im Zeitfenster der Balken und von jedem ihrer Vorfälle, den die Seite einzeln zeigen würde, nur `declaredAt` und die `monitors` der Seite. Auf jeder anderen Seite leer. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Dasselbe für Vorfall-Episoden. Jede Episode hat `monitors`, die Monitore der Seite, die von ihren gezeigten Vorfällen betroffen sind, und, solange die Seite auch Vorfälle zeigt, `incidents`. |
+| `timelineEpisodes` | Auf einer Seite, die Episoden, aber keine Vorfälle zeigt — oder auf einer Seite, die Vorfälle nach Episode gruppiert, während **Zugehörige Vorfälle bei Episoden anzeigen** aus ist — das, was die Tooltips und Tagesdialoge der Verfügbarkeitsbalken statt der gruppierten Vorfälle auflisten: jede Episode hinter einem Vorfall im Zeitfenster der Balken und von jedem ihrer Vorfälle, den die Seite einzeln zeigen würde, nur `declaredAt` und die `monitors` der Seite. Auf jeder anderen Seite leer. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Dasselbe für Vorfall-Episoden. Jede Episode hat `monitors`, die Monitore der Seite, die von ihren gezeigten Vorfällen betroffen sind, und, solange die Seite auch Vorfälle zeigt, `incidents` (oder `incidentIds`, wenn gruppiert und **Zugehörige Vorfälle bei Episoden anzeigen** aus ist). |
 | `incidentListMode` | Wie die Seite ihre Vorfälle und Episoden anordnet: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` oder `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | Die Wartungsereignisse, die noch bevorstehen oder gerade laufen, ihre öffentlichen Notizen und Statuswechsel. |
 | `timelineScheduledMaintenanceEvents` | Die Wartungsereignisse im Zeitfenster der Verfügbarkeitsbalken, die schon begonnen haben, ob sie noch laufen oder vorbei sind, für die Tooltips und Tagesdialoge der Balken: nur solche, die die Seite zeigt und die einen ihrer Monitore betreffen, jedes nur mit den Monitoren der Seite. |
@@ -343,7 +346,7 @@ Zeit zählt als Ausfallzeit, wenn ihr Monitorstatus einer der Status unter **Zä
 
 ## Vorfälle, Episoden, Wartung und Ankündigungen
 
-Die Listen-Endpunkte beantworten `GET` ebenso wie `POST`; die Endpunkte für einzelne Einträge und die Episoden-Endpunkte beantworten `POST`.
+Jeder dieser Endpunkte, die Listen wie die einzelnen Einträge, beantwortet `GET` ebenso wie `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ Die Listen-Endpunkte beantworten `GET` ebenso wie `POST`; die Endpunkte für ein
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -413,7 +416,7 @@ Ein Fehler antwortet mit einem Statuscode und einem JSON-Inhalt, der den Grund n
 
 - **RSS.** Jede Statusseite stellt `/rss` bereit, einen Feed ihrer Vorfälle und Episoden, Ankündigungen und Wartungsereignisse, jeweils so datiert, wie die Seite sie datiert, und die Vorfälle so angeordnet, wie die Seite sie anordnet. Siehe [Das einbettbare Badge und der RSS-Feed](/docs/status-pages/index#das-einbettbare-badge-und-der-rss-feed).
 - **llms.txt.** Neben `/rss` stellt jede Statusseite `/llms.txt` bereit, das KI-Agenten auf den RSS-Feed und das Übersichts-JSON verweist.
-- **MCP.** KI-Agenten können die Seite über den MCP-Server von OneUptime unter `https://oneuptime.com/mcp` lesen, ohne API-Schlüssel, indem sie die ID oder Domain der Seite als `statusPageIdOrDomain` übergeben. Er ist standardmäßig eingeschaltet; schalten Sie ihn mit **MCP-Server aktivieren** unter **Erweitert → MCP** im Seitenmenü der Seite aus. Siehe [MCP-Server](/docs/ai/mcp-server).
+- **MCP.** KI-Agenten können die Seite über den MCP-Server von OneUptime unter `https://oneuptime.com/mcp` lesen, ohne API-Schlüssel, indem sie die ID oder Domain der Seite als `statusPageIdOrDomain` übergeben. Er ist standardmäßig eingeschaltet; schalten Sie ihn mit **MCP-Server aktivieren** unter **Erweitert → Freigabe & Berichte** (auf dem Tab **MCP**) im Seitenmenü der Seite aus. Siehe [MCP-Server](/docs/ai/mcp-server).
 - **Die REST-API.** Um Statusseiten, Ressourcen, Abonnenten und Ankündigungen zu erstellen oder zu ändern, verwenden Sie die [OneUptime-API](/docs/api-reference/api-reference) mit einem API-Schlüssel.
 
 ## Nächste Schritte

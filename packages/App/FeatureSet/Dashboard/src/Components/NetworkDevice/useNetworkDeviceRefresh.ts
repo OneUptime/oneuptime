@@ -12,6 +12,7 @@ import {
 } from "Common/Utils/NetworkDevice/NetworkDeviceRefresh";
 import API from "Common/UI/Utils/API/API";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import {
   MutableRefObject,
   useCallback,
@@ -153,23 +154,23 @@ const useNetworkDeviceRefresh: (data: {
   const isWaiting: boolean =
     standing?.progress === NetworkDeviceRefreshProgress.Waiting;
 
-  // Follow the device while it is read again.
-  useEffect(() => {
-    if (!isWaiting) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+  /*
+   * Follow the device while it is read again: every five seconds it is read
+   * once more, and the clock its standing is read at moves on, so an ask its
+   * readers have not answered in the time a read takes turns Late. Paused
+   * while the tab is hidden, once on coming back - Late by then, if that
+   * time has passed (#12692). Each ask starts it afresh: Refresh is disabled
+   * while one is followed.
+   */
+  useVisibilityAwareInterval(
+    (): void => {
       setTick((value: number): number => {
         return value + 1;
       });
       reloadRef.current();
-    }, REFRESH_FOLLOW_INTERVAL_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [isWaiting, answer?.requestedAt]);
+    },
+    isWaiting ? REFRESH_FOLLOW_INTERVAL_MS : null,
+  );
 
   // Read again: said once to the page, per ask.
   useEffect(() => {

@@ -1,0 +1,25 @@
+<%#
+  Arabic and Persian letters, which Inter does not have, in Vazirmatn (SIL
+  Open Font License 1.1): an @font-face of the same family, so every font
+  list that names Inter draws them, with an Arabic-script unicode-range, so
+  a browser downloads it only for a page that shows one of those letters.
+  CSS, for inside a page's <style>, after InterFontFaces.ejs: of two faces
+  that could draw a letter, the one declared last is tried first.
+
+  One file for every part of the product, served at /oneuptime-assets on
+  every host and named for its content (#12653), so a reader who goes from
+  a status page to the sign-in page to the Dashboard downloads it once, and
+  a new Vazirmatn reaches them at a new address. To change it, put the new
+  file in Common/Server/Static/Vendor/fonts/vazirmatn/, named for the first
+  ten hex digits of its SHA-256, and name it here:
+  Common/Tests/Server/Views/ArabicScriptFont.test.ts checks both.
+-%>
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2') format('woff2-variations');
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1, U+08E3-08FF, U+200C-200D, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+}

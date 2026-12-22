@@ -41,6 +41,7 @@ export const DATA_OBSERVABILITY_API_ROUTES: {
   watchedTables: string;
   storeWatch: (dataStoreId: string) => string;
   tableFreshness: string;
+  biConnections: string;
   biSync: (dataBiConnectionId: string) => string;
   biRefreshAlert: (dataBiConnectionId: string) => string;
   tableDashboards: string;
@@ -134,6 +135,8 @@ export const DATA_OBSERVABILITY_API_ROUTES: {
   checkApply: "/data-observability/checks/apply",
   // Whether a table is fresh, as one answer: what the MCP server's tool asks.
   tableFreshness: "/data-observability/tables/freshness",
+  // The project's connected BI & reverse ETL tools, for the Lineage Map picker.
+  biConnections: "/data-observability/bi-connections",
   // Reads a BI tool's dashboards now, and says how it went.
   biSync: (dataBiConnectionId: string): string => {
     return `/data-observability/bi-connections/${dataBiConnectionId}/sync`;
@@ -245,6 +248,13 @@ export interface DataObservabilitySpendSummary {
     jobCount: number;
   }>;
   topTables: Array<DataObservabilitySpendTable>;
+}
+
+export interface DataObservabilityBiConnectionSummary {
+  dataBiConnectionId: string;
+  name: string;
+  tool: string | null;
+  dashboardCount: number;
 }
 
 export interface DataObservabilityBiSyncResponse {
@@ -534,9 +544,9 @@ export interface DataObservabilityConnectStoreRequest {
   connectionString?: string | undefined;
   probeId?: string | undefined;
   probeConnectionVariable?: string | undefined;
-  // Or a database server whose Database Agent reads the database, and which of its databases (#11148).
+  // Or a database server whose Database Agent reads the database, and which of its databases (optional on MySQL/MariaDB, #11148, #11799).
   databaseServerId?: string | undefined;
-  databaseName?: string | undefined;
+  databaseName?: string | null | undefined;
 }
 
 /*
@@ -544,7 +554,8 @@ export interface DataObservabilityConnectStoreRequest {
  *
  * Never the connection string: only whether one is saved. A probe's
  * variable names where the probe holds it; a Database Agent's database
- * says which of its server's databases it reads.
+ * says which of its server's databases it reads, or null when it reads
+ * every accessible database on a MySQL/MariaDB server (#11799).
  */
 export interface DataObservabilityStoreConnection {
   collector: DataObservabilityCollector;
@@ -608,6 +619,22 @@ export interface DataObservabilityStoreSettings {
   canRemove: boolean;
   // Why the caller may not delete it, when they may not; null when they may.
   deleteRefusal: DataObservabilityStoreRefusal | null;
+  /*
+   * A Dataverse environment's tables watched beside its core business
+   * tables and its own custom tables (#12552); null for any other database.
+   */
+  dataverseTables: DataObservabilityDataverseTables | null;
+}
+
+// The tables named to watch in a Dataverse environment, logical names in the order given.
+export interface DataObservabilityDataverseTables {
+  // Named on the Settings page, and changed there.
+  watched: Array<string>;
+  /*
+   * Named in the connection string's "tables", watched too and changed
+   * with the connection. Empty when a probe holds the connection string.
+   */
+  namedInConnection: Array<string>;
 }
 
 // Why a database's settings refuse a change, worded by the page that draws it.
@@ -620,9 +647,15 @@ export enum DataObservabilityStoreRefusal {
   DataSecurityReliesOnIt = "DataSecurityReliesOnIt",
 }
 
-// A database's new name, or its new way in: either, or both.
+// A database's new name, its new way in, or the tables it watches: any of them.
 export interface DataObservabilityStoreUpdateRequest {
   name?: string | undefined;
+  /*
+   * A Dataverse environment's tables to watch beside the default ones, all
+   * of them - a list, or text with a name per line: none leaves only the
+   * default ones.
+   */
+  watchedTables?: Array<string> | string | undefined;
   connection?:
     | {
         collector: DataObservabilityCollector;
@@ -631,7 +664,7 @@ export interface DataObservabilityStoreUpdateRequest {
         probeId?: string | undefined;
         probeConnectionVariable?: string | undefined;
         databaseServerId?: string | undefined;
-        databaseName?: string | undefined;
+        databaseName?: string | null | undefined;
       }
     | undefined;
 }

@@ -219,6 +219,11 @@ export default class ViewTreeSerializer {
     this.nextNodeId = FIRST_VIEW_NODE_ID;
   }
 
+  /* Whether a capture is held for the next one to be diffed against. */
+  public hasPreviousCapture(): boolean {
+    return this.previous !== null;
+  }
+
   private build(input: NativeViewTreeNode): BuildResult {
     const records: Map<string, SerializedRecord> = new Map<
       string,

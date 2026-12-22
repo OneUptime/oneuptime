@@ -54,7 +54,7 @@ flowchart TB
 iPhone이나 iPad에서는 [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391)에서, Android에서는 [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall)에서 받으세요. Google Play가 없는 Android 휴대폰에는 대신 [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk)를 설치합니다. 같은 링크는 대시보드의 **프로젝트 설정 → 알림 → 모바일 앱**에도 있습니다.
 
 ### 사용 중인 OneUptime에 연결하기
-앱을 열고, OneUptime Cloud라면 `https://oneuptime.com`을 그대로 두고 아니면 사용 중인 OneUptime의 주소를 입력한 다음, 비밀번호, 패스키 또는 싱글 사인온으로 로그인합니다.
+앱을 열면 OneUptime Cloud(`https://oneuptime.com`)의 로그인 화면이 나옵니다. 자체 호스팅 OneUptime이라면 **Using self-hosted? Change server**를 탭하고 사용 중인 OneUptime의 주소를 입력합니다. 그런 다음 비밀번호, 패스키 또는 싱글 사인온으로 로그인하거나, 사용 중인 OneUptime이 제공한다면 Google 또는 Microsoft로 로그인합니다.
 
 ### 알림 허용하기
 휴대폰이 물으면 허용하세요. 앱이 각 프로젝트에 휴대폰을 등록하고, 온콜 호출이 도착하기 시작합니다.

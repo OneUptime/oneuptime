@@ -236,7 +236,7 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
         modelType={LlmLog}
         id={tableKey}
         userPreferencesKey={tableKey}
-        name="AI Logs"
+        name="AI Activity"
         isDeleteable={false}
         isEditable={false}
         isCreateable={false}
@@ -254,29 +254,29 @@ const LlmLogsTable: FunctionComponent<LlmLogsTableProps> = (
           modelName: true,
         }}
         cardProps={{
-          title: "AI Logs",
+          title: "AI Activity",
           description: props.singularName
             ? translator.translateTemplate(
-                "AI usage logs for this {{itemName}}.",
+                "OneUptime AI activity for this {{itemName}}.",
                 {
                   itemName: translatableTerm(props.singularName, {
                     inSentence: true,
                   }),
                 },
               )
-            : "AI usage logs for this project.",
+            : "OneUptime AI activity for this project.",
         }}
         noItemsMessage={
           props.singularName
             ? translator.translateTemplate(
-                "No AI logs for this {{itemName}}.",
+                "No AI activity yet for this {{itemName}}.",
                 {
                   itemName: translatableTerm(props.singularName, {
                     inSentence: true,
                   }),
                 },
               )
-            : "No AI logs."
+            : "No AI activity yet."
         }
         showRefreshButton={true}
         columns={defaultColumns}

@@ -31,7 +31,7 @@ Kortet **Vad varje inlämning skapar** innehåller det val du gjorde när du ska
 - **Larm** — varje inlämning skapar ett larm, så att dess ägare får veta det utan att en incident deklareras. Använd det för varningar och saker som bör kontrolleras.
 - **Schemalagt underhåll** — varje inlämning schemalägger en underhållshändelse. Använd det för ändrings- och underhållsbegäranden.
 
-**Larm** erbjuds bara till den som får skapa larm: se [Behörigheter](/docs/forms/index#behörigheter). Att välja ett annat ber dig bekräfta, eftersom formuläret ändras med det:
+Varje val erbjuds bara till den som får skapa den sortens post: se [Behörigheter](/docs/forms/index#behörigheter). Att välja ett annat ber dig bekräfta, eftersom formuläret ändras med det:
 
 - Titeln, beskrivningen och etiketterna förblir kopplade: alla typer av poster har dem. Mellan en incident och en underhållshändelse förblir även monitorerna kopplade. Ett larm har sina egna allvarlighetsgrader och en enda monitor, så en fråga om allvarlighetsgrad eller monitorer behåller inte sin koppling till eller från ett larm.
 - Varje annan kopplad fråga — en allvarlighetsgrad, ett val av monitor eller statussida, ett anpassat fält av den gamla typen — blir en av formulärets egna frågor, med samma formulering, vars svar visas i den privata anteckningen.

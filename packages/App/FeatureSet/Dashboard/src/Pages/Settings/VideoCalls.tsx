@@ -208,7 +208,7 @@ const VideoCallsPage: FunctionComponent<PageComponentProps> = (
         rightElement={
           <Link
             to={RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK] as Route,
+              RouteMap[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES] as Route,
             )}
             className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-700"
           >

@@ -1,11 +1,25 @@
+import Button, { ButtonSize, ButtonStyleType } from "../Button/Button";
 import WorkflowComponent from "./Component";
-import ComponentSettingsModal from "./ComponentSettingsModal";
-import ComponentsModal from "./ComponentsModal";
-import RunModal from "./RunModal";
 import {
+  WorkflowCanvasActions,
+  WorkflowCanvasActionsContext,
+} from "./WorkflowCanvasActions";
+import WorkflowEdge, {
+  WorkflowEdgeData,
+  WorkflowEdgePresentation,
+  getWorkflowEdgePresentation,
+} from "./WorkflowEdge";
+import ComponentSettingsModal, {
+  RunStepOptions,
+} from "./ComponentSettingsModal";
+import ComponentsModal from "./ComponentsModal";
+import RunModal, { WorkflowRunOptions } from "./RunModal";
+import {
+  WORKFLOW_NODE_WIDTH,
   WorkflowCanvasNode,
   WorkflowCanvasRect,
   WorkflowCanvasViewport,
+  autoLayoutWorkflowNodes,
   getNewWorkflowNodePosition,
   getViewportToRevealNode,
   getViewportToRevealTrigger,
@@ -17,8 +31,10 @@ import {
   lintWorkflowGraph,
 } from "./GraphLint";
 import {
+  WorkflowNodeExecutionOverlay,
   WorkflowNodeIssueSummary,
   WorkflowNodeRenderData,
+  buildNodeExecutionOverlays,
   buildNodeIssueSummaries,
   findStepNodeToOpen,
 } from "./GraphLintSummary";
@@ -56,6 +72,8 @@ import {
   hasOutPortsFromSettings,
 } from "../../../Types/Workflow/ComponentOutPorts";
 import { getNewPageStepArguments } from "../../../Types/Workflow/Components/OnCallPageNewStep";
+import { WorkflowStepTrace } from "../../../Types/Workflow/StepTrace";
+import { renameComponentReferencesInValue } from "../../../Types/Workflow/TemplateSyntax";
 import React, {
   FunctionComponent,
   useCallback,
@@ -70,16 +88,25 @@ import ReactFlow, {
   Connection,
   Controls,
   Edge,
+  EdgeTypes,
   MarkerType,
   MiniMap,
   Node,
+  NodeChange,
   NodeTypes,
   OnConnect,
+  OnConnectEnd,
+  OnConnectStart,
+  OnConnectStartParams,
+  OnNodesDelete,
+  Panel,
   ProOptions,
   ReactFlowInstance,
   ReactFlowState,
   Viewport,
+  XYPosition,
   addEdge,
+  applyNodeChanges,
   getConnectedEdges,
   updateEdge,
   useEdgesState,
@@ -118,6 +145,40 @@ export const getPlaceholderTriggerNode: GetPlaceholderTriggerNodeFunction =
 const nodeTypes: NodeTypes = {
   node: WorkflowComponent,
 };
+
+const edgeTypes: EdgeTypes = {
+  smoothstep: WorkflowEdge,
+  workflowEdge: WorkflowEdge,
+};
+
+const isPlaceholderNode: (node: Node) => boolean = (node: Node): boolean => {
+  return (node.data as NodeDataProp)?.nodeType === NodeType.PlaceholderNode;
+};
+
+const isTriggerOrPlaceholderNode: (node: Node) => boolean = (
+  node: Node,
+): boolean => {
+  const data: NodeDataProp | undefined = node.data as NodeDataProp | undefined;
+
+  return Boolean(
+    data &&
+      (data.nodeType === NodeType.PlaceholderNode ||
+        data.componentType === ComponentType.Trigger ||
+        data.metadata?.componentType === ComponentType.Trigger),
+  );
+};
+
+type PendingComponentInsert =
+  | {
+      kind: "splice";
+      edgeId: string;
+    }
+  | {
+      kind: "connect-from-port";
+      sourceNodeId: string;
+      sourceHandleId: string | null;
+      position: XYPosition;
+    };
 
 const edgeStyle: React.CSSProperties = {
   strokeWidth: "2px",
@@ -276,7 +337,10 @@ export interface ComponentProps {
   onComponentPickerModalUpdate: (isModalShown: boolean) => void;
   workflowId: ObjectID;
   onRunModalUpdate: (isModalShown: boolean) => void;
-  onRun: (trigger: NodeDataProp) => void;
+  onRun: (
+    trigger: NodeDataProp,
+    options?: WorkflowRunOptions | undefined,
+  ) => void;
   /*
    * Starts a new run with what an earlier run started with, which the Run
    * Workflow panel offers for its last run (RunAgain/RunAgainFromLastRun).
@@ -289,7 +353,14 @@ export interface ComponentProps {
    */
   runsAreTestRuns?: boolean | undefined;
   /** Run one component on its own. */
-  onRunStep?: ((component: NodeDataProp) => void) | undefined;
+  onRunStep?:
+    | ((component: NodeDataProp, options?: RunStepOptions | undefined) => void)
+    | undefined;
+  /**
+   * Optional run step trace to display as a canvas execution overlay (pass,
+   * simulated, failed, or skipped badges and step durations on each node).
+   */
+  executionOverlayTrace?: WorkflowStepTrace | null | undefined;
   /*
    * Why "Run just this step" is locked for this user - it takes permission
    * to edit the workflow (WorkflowRunGate) - or undefined when it is not.
@@ -416,6 +487,18 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const canvasRef: React.MutableRefObject<HTMLDivElement | null> =
     useRef<HTMLDivElement | null>(null);
   /*
+   * Pending insertion target when the component picker was opened from an
+   * edge's midpoint "+" splice button or by dragging from an output port onto
+   * empty canvas space.
+   */
+  const pendingInsertRef: React.MutableRefObject<PendingComponentInsert | null> =
+    useRef<PendingComponentInsert | null>(null);
+  const connectingFromRef: React.MutableRefObject<{
+    nodeId: string;
+    handleId: string | null;
+  } | null> = useRef<{ nodeId: string; handleId: string | null } | null>(null);
+  const didConnectRef: React.MutableRefObject<boolean> = useRef<boolean>(false);
+  /*
    * The react-flow id of a step that was just added and should take the
    * keyboard focus once the canvas has drawn it. See the effect further down.
    */
@@ -475,6 +558,7 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
 
     if (!props.showComponentsPickerModal) {
       if (wasRequested) {
+        pendingInsertRef.current = null;
         setShowComponentsModal(false);
         setShowTriggersModal(false);
       }
@@ -486,6 +570,9 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     if (isViewOnlyRef.current) {
       return;
     }
+
+    // Toolbar additions place steps via default layout, never an old splice/drop.
+    pendingInsertRef.current = null;
 
     if (getWorkflowAddButton(nodes).componentsType === ComponentType.Trigger) {
       setShowTriggersModal(true);
@@ -505,26 +592,27 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   type DeleteNodeFunction = (id: string) => void;
 
   const deleteNode: DeleteNodeFunction = (id: string): void => {
-    // remove the node.
+    if (isViewOnlyRef.current) {
+      return;
+    }
 
+    // remove the node (never delete a placeholder trigger node).
     const nodesToDelete: Array<Node> = [...nodes].filter((node: Node) => {
-      return node.data.id === id;
+      return !isPlaceholderNode(node) && node.data.id === id;
     });
+
+    if (nodesToDelete.length === 0) {
+      return;
+    }
+
     const edgeToDelete: Array<Edge> = getConnectedEdges(nodesToDelete, edges);
 
     setNodes((nds: Array<Node>) => {
       let nodeToUpdate: Array<Node> = nds.filter((node: Node) => {
-        return node.data.id !== id;
+        return isPlaceholderNode(node) || node.data.id !== id;
       });
 
-      if (
-        !nodeToUpdate.some((n: Node) => {
-          return (
-            (n.data as NodeDataProp).componentType === ComponentType.Trigger ||
-            (n.data as NodeDataProp).nodeType === NodeType.PlaceholderNode
-          );
-        })
-      ) {
+      if (!nodeToUpdate.some(isTriggerOrPlaceholderNode)) {
         nodeToUpdate = nodeToUpdate.concat(getPlaceholderTriggerNode());
       }
 
@@ -548,7 +636,54 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     });
   };
 
-  const [nodes, setNodes, onNodesChange] = useNodesState(props.initialNodes);
+  const [nodes, setNodes] = useNodesState(props.initialNodes);
+
+  /*
+   * Intercept ReactFlow node changes so keyboard Delete / Backspace can never
+   * remove the dashed trigger placeholder, and deleting the last real trigger
+   * always restores a clickable trigger placeholder automatically.
+   */
+  const handleNodesChange: (changes: Array<NodeChange>) => void = useCallback(
+    (changes: Array<NodeChange>): void => {
+      setNodes((currentNodes: Array<Node>): Array<Node> => {
+        const placeholderIds: Set<string> = new Set<string>(
+          currentNodes.filter(isPlaceholderNode).map((node: Node): string => {
+            return node.id;
+          }),
+        );
+
+        const filteredChanges: Array<NodeChange> = changes.filter(
+          (change: NodeChange): boolean => {
+            if (change.type === "remove") {
+              if (isViewOnlyRef.current || placeholderIds.has(change.id)) {
+                return false;
+              }
+            }
+
+            return true;
+          },
+        );
+
+        const hasRemoval: boolean = filteredChanges.some(
+          (change: NodeChange): boolean => {
+            return change.type === "remove";
+          },
+        );
+
+        let nextNodes: Array<Node> = applyNodeChanges(
+          filteredChanges,
+          currentNodes,
+        );
+
+        if (hasRemoval && !nextNodes.some(isTriggerOrPlaceholderNode)) {
+          nextNodes = nextNodes.concat(getPlaceholderTriggerNode());
+        }
+
+        return nextNodes;
+      });
+    },
+    [setNodes],
+  );
 
   const [edges, setEdges, onEdgesChange] = useEdgesState(
     props.initialEdges.map((edge: Edge) => {
@@ -561,6 +696,49 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
 
       return edge;
     }),
+  );
+
+  const handleNodesDelete: OnNodesDelete = useCallback(
+    (deletedNodes: Array<Node>): void => {
+      if (isViewOnlyRef.current) {
+        return;
+      }
+
+      const deletedIds: Set<string> = new Set<string>(
+        deletedNodes
+          .filter((node: Node): boolean => {
+            return !isPlaceholderNode(node);
+          })
+          .map((node: Node): string => {
+            return node.id;
+          }),
+      );
+
+      if (deletedIds.size === 0) {
+        return;
+      }
+
+      setNodes((currentNodes: Array<Node>): Array<Node> => {
+        const remaining: Array<Node> = currentNodes.filter(
+          (node: Node): boolean => {
+            return isPlaceholderNode(node) || !deletedIds.has(node.id);
+          },
+        );
+
+        if (remaining.some(isTriggerOrPlaceholderNode)) {
+          return remaining;
+        }
+
+        return remaining.concat(getPlaceholderTriggerNode());
+      });
+
+      setEdges((currentEdges: Array<Edge>): Array<Edge> => {
+        return currentEdges.filter((edge: Edge): boolean => {
+          return !deletedIds.has(edge.source) && !deletedIds.has(edge.target);
+        });
+      });
+    },
+    [setNodes, setEdges],
   );
 
   /*
@@ -724,14 +902,32 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       });
     }, [nodes, edges, selectedNodeData]);
 
+  const executionOverlaysByNodeId: Dictionary<WorkflowNodeExecutionOverlay> =
+    useMemo(() => {
+      return buildNodeExecutionOverlays({
+        trace: props.executionOverlayTrace,
+        nodes: nodes,
+      });
+    }, [props.executionOverlayTrace, nodes]);
+
   const nodesToRender: Array<Node> = useMemo(() => {
     return nodes.map((node: Node) => {
       const error: string = lintResult.errorsByNodeId[node.id] || "";
       const issueSummary: WorkflowNodeIssueSummary | undefined =
         issueSummariesByNodeId[node.id];
+      const executionOverlay: WorkflowNodeExecutionOverlay | undefined =
+        executionOverlaysByNodeId[node.id];
+      const shouldLockPlaceholderDelete: boolean =
+        isPlaceholderNode(node) && node.deletable !== false;
 
       // Same object when there is nothing to say, so react-flow can bail early.
-      if (!error && !issueSummary && !node.data.error) {
+      if (
+        !error &&
+        !issueSummary &&
+        !executionOverlay &&
+        !node.data.error &&
+        !shouldLockPlaceholderDelete
+      ) {
         return node;
       }
 
@@ -739,14 +935,58 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
         ...(node.data as NodeDataProp),
         error: error,
         issueSummary: issueSummary,
+        executionOverlay: executionOverlay,
       };
 
       return {
         ...node,
+        ...(shouldLockPlaceholderDelete ? { deletable: false } : {}),
         data: data,
       };
     });
-  }, [nodes, lintResult, issueSummariesByNodeId]);
+  }, [nodes, lintResult, issueSummariesByNodeId, executionOverlaysByNodeId]);
+
+  const nodesById: Map<string, Node> = useMemo(() => {
+    return new Map<string, Node>(
+      nodes.map((node: Node): [string, Node] => {
+        return [node.id, node];
+      }),
+    );
+  }, [nodes]);
+
+  const edgesToRender: Array<Edge<WorkflowEdgeData>> = useMemo(() => {
+    return edges.map((edge: Edge): Edge<WorkflowEdgeData> => {
+      const sourceNode: Node | undefined = nodesById.get(edge.source);
+      const presentation: WorkflowEdgePresentation =
+        getWorkflowEdgePresentation({
+          sourceNode,
+          sourceHandle: edge.sourceHandle,
+          selected: edge.selected,
+        });
+
+      return {
+        ...edge,
+        type: edge.type || "smoothstep",
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: presentation.stroke,
+          width: 20,
+          height: 20,
+        },
+        style: {
+          ...(edge.style || {}),
+          stroke: presentation.stroke,
+          strokeWidth: edge.selected ? "2.5px" : "2px",
+          ...(presentation.strokeDasharray
+            ? { strokeDasharray: presentation.strokeDasharray }
+            : {}),
+        },
+        data: {
+          presentation,
+        },
+      };
+    });
+  }, [edges, nodesById]);
 
   /*
    * A step that was just added takes the keyboard focus once the canvas has
@@ -827,6 +1067,7 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
 
   const onConnect: OnConnect = useCallback(
     (params: any) => {
+      didConnectRef.current = true;
       return setEdges((eds: Array<Edge>) => {
         return addEdge(
           {
@@ -843,6 +1084,120 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       });
     },
     [setEdges],
+  );
+
+  const onConnectStart: OnConnectStart = useCallback(
+    (
+      _event: React.MouseEvent | React.TouchEvent,
+      params: OnConnectStartParams,
+    ): void => {
+      didConnectRef.current = false;
+
+      if (
+        isViewOnlyRef.current ||
+        params.handleType !== "source" ||
+        !params.nodeId
+      ) {
+        connectingFromRef.current = null;
+        return;
+      }
+
+      connectingFromRef.current = {
+        nodeId: params.nodeId,
+        handleId: params.handleId || null,
+      };
+    },
+    [],
+  );
+
+  const onConnectEnd: OnConnectEnd = useCallback(
+    (event: MouseEvent | TouchEvent): void => {
+      const pendingSource: { nodeId: string; handleId: string | null } | null =
+        connectingFromRef.current;
+      connectingFromRef.current = null;
+
+      if (isViewOnlyRef.current || !pendingSource || didConnectRef.current) {
+        didConnectRef.current = false;
+        return;
+      }
+
+      const target: EventTarget | null = event.target;
+      const targetElement: HTMLElement | null =
+        target && typeof Element !== "undefined" && target instanceof Element
+          ? (target as HTMLElement)
+          : null;
+
+      const isPaneDrop: boolean = Boolean(
+        targetElement &&
+          (targetElement.classList.contains("react-flow__pane") ||
+            Boolean(targetElement.closest(".react-flow__pane"))) &&
+          !targetElement.closest(".react-flow__node") &&
+          !targetElement.closest(".react-flow__handle"),
+      );
+
+      if (!isPaneDrop) {
+        return;
+      }
+
+      const clientPosition: XYPosition | null =
+        "changedTouches" in event && event.changedTouches.length > 0
+          ? {
+              x: event.changedTouches[0]!.clientX,
+              y: event.changedTouches[0]!.clientY,
+            }
+          : "clientX" in event
+            ? { x: event.clientX, y: event.clientY }
+            : null;
+
+      if (!clientPosition) {
+        return;
+      }
+
+      const instance: ReactFlowInstance | null = flowInstance.current;
+      let flowPosition: XYPosition;
+
+      if (instance && typeof instance.screenToFlowPosition === "function") {
+        flowPosition = instance.screenToFlowPosition(clientPosition);
+      } else if (instance && typeof instance.project === "function") {
+        const rect: DOMRect | undefined =
+          canvasRef.current?.getBoundingClientRect();
+        flowPosition = instance.project({
+          x: clientPosition.x - (rect?.left || 0),
+          y: clientPosition.y - (rect?.top || 0),
+        });
+      } else {
+        flowPosition = clientPosition;
+      }
+
+      const snappedPosition: XYPosition = {
+        x: Math.round((flowPosition.x - WORKFLOW_NODE_WIDTH / 2) / 16) * 16,
+        y: Math.round(flowPosition.y / 16) * 16,
+      };
+
+      pendingInsertRef.current = {
+        kind: "connect-from-port",
+        sourceNodeId: pendingSource.nodeId,
+        sourceHandleId: pendingSource.handleId,
+        position: snappedPosition,
+      };
+      setShowComponentsModal(true);
+    },
+    [],
+  );
+
+  const onSpliceEdge: (edgeId: string) => void = useCallback(
+    (edgeId: string): void => {
+      if (isViewOnlyRef.current) {
+        return;
+      }
+
+      pendingInsertRef.current = {
+        kind: "splice",
+        edgeId,
+      };
+      setShowComponentsModal(true);
+    },
+    [],
   );
 
   const onEdgeUpdateStart: any = useCallback(() => {
@@ -984,6 +1339,10 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const addToGraph: AddToGraphFunction = (
     componentMetadata: ComponentMetadata,
   ) => {
+    const pendingInsert: PendingComponentInsert | null =
+      pendingInsertRef.current;
+    pendingInsertRef.current = null;
+
     const metaDataId: string = componentMetadata.id;
 
     let hasFoundExistingId: boolean = true;
@@ -1003,13 +1362,49 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       idCounter++;
     }
 
+    let position: XYPosition = getNewWorkflowNodePosition(
+      nodes,
+      componentMetadata.componentType,
+    );
+
+    if (
+      pendingInsert?.kind === "connect-from-port" &&
+      componentMetadata.componentType === ComponentType.Component
+    ) {
+      position = pendingInsert.position;
+    } else if (
+      pendingInsert?.kind === "splice" &&
+      componentMetadata.componentType === ComponentType.Component
+    ) {
+      const edgeToSplice: Edge | undefined = edges.find((edge: Edge) => {
+        return edge.id === pendingInsert.edgeId;
+      });
+
+      if (edgeToSplice) {
+        const sourceNode: Node | undefined = nodes.find((n: Node) => {
+          return n.id === edgeToSplice.source;
+        });
+        const targetNode: Node | undefined = nodes.find((n: Node) => {
+          return n.id === edgeToSplice.target;
+        });
+
+        if (sourceNode && targetNode) {
+          position = {
+            x:
+              Math.round((sourceNode.position.x + targetNode.position.x) / 32) *
+              16,
+            y:
+              Math.round((sourceNode.position.y + targetNode.position.y) / 32) *
+              16,
+          };
+        }
+      }
+    }
+
     const compToAdd: Node = {
       id: ObjectID.generate().toString(), // react-flow id
       type: "node",
-      position: getNewWorkflowNodePosition(
-        nodes,
-        componentMetadata.componentType,
-      ),
+      position,
       selected: true,
       data: {
         nodeType: NodeType.Node,
@@ -1075,6 +1470,81 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           })
           .concat({ ...compToAdd } as any);
       });
+
+      if (pendingInsert?.kind === "connect-from-port") {
+        const firstInPortId: string | null =
+          componentMetadata.inPorts?.[0]?.id || null;
+
+        setEdges((eds: Array<Edge>): Array<Edge> => {
+          return addEdge(
+            {
+              id: ObjectID.generate().toString(),
+              source: pendingInsert.sourceNodeId,
+              sourceHandle: pendingInsert.sourceHandleId,
+              target: compToAdd.id,
+              targetHandle: firstInPortId,
+              ...getEdgeDefaultProps(false),
+            },
+            eds,
+          );
+        });
+      } else if (pendingInsert?.kind === "splice") {
+        const firstInPortId: string | null =
+          componentMetadata.inPorts?.[0]?.id || null;
+        const newStepOutPorts: Array<Port> = getComponentOutPorts({
+          metadata: componentMetadata,
+          arguments: (compToAdd.data as NodeDataProp).arguments,
+        });
+        const primaryOutPort: Port | undefined =
+          newStepOutPorts.find((port: Port): boolean => {
+            return (
+              port.id === "out" || port.id === "success" || port.id === "yes"
+            );
+          }) ||
+          newStepOutPorts.find((port: Port): boolean => {
+            return port.id !== "error";
+          }) ||
+          newStepOutPorts[0];
+
+        setEdges((eds: Array<Edge>): Array<Edge> => {
+          const edgeToSplice: Edge | undefined = eds.find((edge: Edge) => {
+            return edge.id === pendingInsert.edgeId;
+          });
+
+          if (!edgeToSplice) {
+            return eds;
+          }
+
+          const incomingEdge: Edge = {
+            id: ObjectID.generate().toString(),
+            source: edgeToSplice.source,
+            sourceHandle: edgeToSplice.sourceHandle ?? null,
+            target: compToAdd.id,
+            targetHandle: firstInPortId,
+            ...getEdgeDefaultProps(false),
+          } as Edge;
+
+          const replacementEdges: Array<Edge> = [incomingEdge];
+
+          if (primaryOutPort) {
+            replacementEdges.push({
+              id: ObjectID.generate().toString(),
+              source: compToAdd.id,
+              sourceHandle: primaryOutPort.id,
+              target: edgeToSplice.target,
+              targetHandle: edgeToSplice.targetHandle ?? null,
+              ...getEdgeDefaultProps(false),
+            } as Edge);
+          }
+
+          return [
+            ...eds.filter((edge: Edge): boolean => {
+              return edge.id !== edgeToSplice.id;
+            }),
+            ...replacementEdges,
+          ];
+        });
+      }
     }
 
     /*
@@ -1087,6 +1557,97 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
      */
     revealNode(compToAdd);
     nodeIdToFocusRef.current = compToAdd.id;
+  };
+
+  type DuplicateNodeFunction = (componentId: string) => void;
+
+  /**
+   * Clones a non-trigger step with a fresh unique ID and offsets it neatly on
+   * the canvas so the builder can copy configured steps in one click or Cmd/Ctrl+D.
+   */
+  const duplicateNode: DuplicateNodeFunction = (componentId: string): void => {
+    if (isViewOnlyRef.current) {
+      return;
+    }
+
+    const sourceNode: Node | undefined = nodes.find((n: Node) => {
+      return (n.data as NodeDataProp)?.id === componentId;
+    });
+
+    if (
+      !sourceNode ||
+      (sourceNode.data as NodeDataProp).nodeType === NodeType.PlaceholderNode ||
+      (sourceNode.data as NodeDataProp).componentType === ComponentType.Trigger
+    ) {
+      return;
+    }
+
+    const sourceData: NodeDataProp = sourceNode.data as NodeDataProp;
+    const baseId: string = sourceData.metadataId || sourceData.id;
+    const existingIds: Set<string> = new Set<string>(
+      nodes.map((candidate: Node): string => {
+        return (candidate.data as NodeDataProp)?.id || "";
+      }),
+    );
+    let idCounter: number = 1;
+
+    while (existingIds.has(`${baseId}-${idCounter}`)) {
+      idCounter++;
+    }
+
+    const clonedArguments: JSONObject = sourceData.arguments
+      ? (JSON.parse(JSON.stringify(sourceData.arguments)) as JSONObject)
+      : {};
+
+    const duplicatedNode: Node = {
+      id: ObjectID.generate().toString(),
+      type: "node",
+      position: {
+        x: Math.round((sourceNode.position.x + 48) / 16) * 16,
+        y: Math.round((sourceNode.position.y + 48) / 16) * 16,
+      },
+      selected: true,
+      data: {
+        ...sourceData,
+        id: `${baseId}-${idCounter}`,
+        internalId: ObjectID.generate().toString(),
+        arguments: clonedArguments,
+        returnValues: {},
+        error: "",
+      } as NodeDataProp,
+    };
+
+    delete (duplicatedNode.data as WorkflowNodeRenderData).issueSummary;
+    delete (duplicatedNode.data as WorkflowNodeRenderData).executionOverlay;
+
+    setNodes((nds: Array<Node>): Array<Node> => {
+      return [
+        ...nds.map((n: Node): Node => {
+          return { ...n, selected: false };
+        }),
+        duplicatedNode,
+      ];
+    });
+
+    revealNode(duplicatedNode);
+    nodeIdToFocusRef.current = duplicatedNode.id;
+  };
+
+  const handleAutoTidyLayout: VoidFunction = (): void => {
+    if (isViewOnlyRef.current) {
+      return;
+    }
+
+    setNodes((nds: Array<Node>) => {
+      return autoLayoutWorkflowNodes(nds, edges);
+    });
+
+    setTimeout(() => {
+      flowInstance.current?.fitView({
+        maxZoom: 1,
+        duration: prefersReducedMotion() ? 0 : 200,
+      });
+    }, 30);
   };
 
   type OnCanvasKeyDownFunction = (
@@ -1133,6 +1694,29 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const onCanvasKeyDown: OnCanvasKeyDownFunction = (
     event: React.KeyboardEvent<HTMLDivElement>,
   ): void => {
+    // Cmd/Ctrl + D duplicates the selected non-trigger step.
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      event.key.toLowerCase() === "d" &&
+      !isViewOnlyRef.current &&
+      !isModalOpen
+    ) {
+      const selectedActionNode: Node | undefined = nodes.find((n: Node) => {
+        return (
+          Boolean(n.selected) &&
+          (n.data as NodeDataProp).nodeType !== NodeType.PlaceholderNode &&
+          (n.data as NodeDataProp).componentType !== ComponentType.Trigger
+        );
+      });
+
+      if (selectedActionNode) {
+        event.preventDefault();
+        duplicateNode((selectedActionNode.data as NodeDataProp).id);
+        return;
+      }
+    }
+
     if (event.key !== "Enter") {
       return;
     }
@@ -1176,6 +1760,46 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     refreshEdges();
     onNodeClick(node.data as NodeDataProp);
   };
+
+  const deleteNodeRef: React.MutableRefObject<DeleteNodeFunction> =
+    useRef<DeleteNodeFunction>(deleteNode);
+  deleteNodeRef.current = deleteNode;
+
+  const duplicateNodeRef: React.MutableRefObject<DuplicateNodeFunction> =
+    useRef<DuplicateNodeFunction>(duplicateNode);
+  duplicateNodeRef.current = duplicateNode;
+
+  const onRunStepRef: React.MutableRefObject<
+    | ((component: NodeDataProp, options?: RunStepOptions | undefined) => void)
+    | undefined
+  > = useRef<
+    | ((component: NodeDataProp, options?: RunStepOptions | undefined) => void)
+    | undefined
+  >(props.onRunStep);
+  onRunStepRef.current = props.onRunStep;
+
+  const hasOnRunStep: boolean = Boolean(props.onRunStep);
+
+  const canvasActions: WorkflowCanvasActions = useMemo(() => {
+    return {
+      onConfigureNode: (data: NodeDataProp): void => {
+        onNodeClick(data);
+      },
+      onDuplicateNode: (componentId: string): void => {
+        duplicateNodeRef.current(componentId);
+      },
+      onDeleteNode: (componentId: string): void => {
+        deleteNodeRef.current(componentId);
+      },
+      onRunStep: hasOnRunStep
+        ? (data: NodeDataProp): void => {
+            onRunStepRef.current?.(data);
+          }
+        : undefined,
+      runStepDisabledReason: props.runStepDisabledReason,
+      onSpliceEdge,
+    };
+  }, [onNodeClick, hasOnRunStep, props.runStepDisabledReason, onSpliceEdge]);
 
   return (
     <div
@@ -1260,96 +1884,117 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
         `}
       </style>
       <WorkflowViewOnlyContext.Provider value={isViewOnly}>
-        <ReactFlow
-          onInit={(instance: ReactFlowInstance) => {
-            flowInstance.current = instance;
-          }}
-          nodes={nodesToRender}
-          edges={edges}
-          fitView={true}
-          fitViewOptions={{ maxZoom: 1 }}
-          onEdgeClick={() => {
-            refreshEdges();
-          }}
-          onNodeClick={(_event: React.MouseEvent, node: Node) => {
-            refreshEdges();
+        <WorkflowCanvasActionsContext.Provider value={canvasActions}>
+          <ReactFlow
+            onInit={(instance: ReactFlowInstance) => {
+              flowInstance.current = instance;
+            }}
+            nodes={nodesToRender}
+            edges={edgesToRender}
+            fitView={true}
+            fitViewOptions={{ maxZoom: 1 }}
+            onEdgeClick={() => {
+              refreshEdges();
+            }}
+            onNodeClick={(_event: React.MouseEvent, node: Node) => {
+              refreshEdges();
+              /*
+               * Handle every node through the canvas, including newly added steps
+               * and replacement trigger placeholders, without persisting callbacks.
+               */
+              onNodeClick(node.data as NodeDataProp);
+            }}
+            onKeyDown={onCanvasKeyDown}
+            onKeyUp={onCanvasKeyUp}
+            proOptions={proOptions}
+            onNodesChange={handleNodesChange}
+            onNodesDelete={handleNodesDelete}
+            onEdgesChange={onEdgesChange}
+            onConnect={onConnect}
+            onConnectStart={onConnectStart}
+            onConnectEnd={onConnectEnd}
+            multiSelectionKeyCode={isModalOpen ? null : ["Meta", "Control"]}
             /*
-             * Handle every node through the canvas, including newly added steps
-             * and replacement trigger placeholders, without persisting callbacks.
+             * A view moves, connects and deletes nothing: a step can only be
+             * clicked, to read its settings.
              */
-            onNodeClick(node.data as NodeDataProp);
-          }}
-          onKeyDown={onCanvasKeyDown}
-          onKeyUp={onCanvasKeyUp}
-          proOptions={proOptions}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onConnect={onConnect}
-          multiSelectionKeyCode={null}
-          /*
-           * A view moves, connects and deletes nothing: a step can only be
-           * clicked, to read its settings.
-           */
-          nodesDraggable={!isViewOnly}
-          nodesConnectable={!isViewOnly}
-          edgesUpdatable={!isViewOnly}
-          // React Flow listens on document, even while a dialog has focus.
-          panActivationKeyCode={isModalOpen ? null : "Space"}
-          deleteKeyCode={isModalOpen || isViewOnly ? null : "Backspace"}
-          selectionKeyCode={isModalOpen ? null : "Shift"}
-          onEdgeUpdate={onEdgeUpdate}
-          nodeTypes={nodeTypes}
-          onEdgeUpdateStart={onEdgeUpdateStart}
-          onEdgeUpdateEnd={onEdgeUpdateEnd}
-          snapToGrid={true}
-          snapGrid={[16, 16]}
-          connectionLineStyle={{
-            stroke: "#6366f1",
-            strokeWidth: 2,
-            strokeDasharray: "5 5",
-          }}
-          defaultEdgeOptions={{
-            type: "smoothstep",
-            style: { ...edgeStyle },
-          }}
-        >
-          <MiniMap
-            nodeStrokeWidth={3}
-            nodeColor={(node: Node) => {
-              if (
-                node.data &&
-                node.data.metadata &&
-                node.data.metadata.componentType === ComponentType.Trigger
-              ) {
-                return "#f59e0b";
-              }
-              return "#6366f1";
+            nodesDraggable={!isViewOnly}
+            nodesConnectable={!isViewOnly}
+            edgesUpdatable={!isViewOnly}
+            // React Flow listens on document, even while a dialog has focus.
+            panActivationKeyCode={isModalOpen ? null : "Space"}
+            deleteKeyCode={
+              isModalOpen || isViewOnly ? null : ["Backspace", "Delete"]
+            }
+            selectionKeyCode={isModalOpen ? null : "Shift"}
+            onEdgeUpdate={onEdgeUpdate}
+            nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
+            onEdgeUpdateStart={onEdgeUpdateStart}
+            onEdgeUpdateEnd={onEdgeUpdateEnd}
+            snapToGrid={true}
+            snapGrid={[16, 16]}
+            connectionLineStyle={{
+              stroke: "#6366f1",
+              strokeWidth: 2,
+              strokeDasharray: "5 5",
             }}
-            maskColor="var(--ou-flow-mask, rgba(241, 245, 249, 0.7))"
-            style={{
-              backgroundColor: "var(--ou-surface-primary, #ffffff)",
+            defaultEdgeOptions={{
+              type: "smoothstep",
+              style: { ...edgeStyle },
             }}
-          />
-          {/*
-           * A view has nothing to unlock: the controls' lock would turn
-           * dragging and connecting back on (react-flow keeps it in its own
-           * store), so a view zooms and fits only.
-           */}
-          <Controls showInteractive={!isViewOnly} />
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={20}
-            size={1}
-            color="var(--ou-chart-grid, #cbd5e1)"
-          />
-          <RevealTriggerOnOpen canvasRef={canvasRef} />
-        </ReactFlow>
+          >
+            <MiniMap
+              nodeStrokeWidth={3}
+              nodeColor={(node: Node) => {
+                if (
+                  node.data &&
+                  node.data.metadata &&
+                  node.data.metadata.componentType === ComponentType.Trigger
+                ) {
+                  return "#f59e0b";
+                }
+                return "#6366f1";
+              }}
+              maskColor="var(--ou-flow-mask, rgba(241, 245, 249, 0.7))"
+              style={{
+                backgroundColor: "var(--ou-surface-primary, #ffffff)",
+              }}
+            />
+            {/*
+             * A view has nothing to unlock: the controls' lock would turn
+             * dragging and connecting back on (react-flow keeps it in its own
+             * store), so a view zooms and fits only.
+             */}
+            <Controls showInteractive={!isViewOnly} />
+            {!isViewOnly && nodes.length > 1 && (
+              <Panel position="top-right">
+                <Button
+                  title="Tidy Layout"
+                  icon={IconProp.Layout}
+                  buttonSize={ButtonSize.Small}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  dataTestId="workflow-tidy-layout-button"
+                  onClick={handleAutoTidyLayout}
+                />
+              </Panel>
+            )}
+            <Background
+              variant={BackgroundVariant.Dots}
+              gap={20}
+              size={1}
+              color="var(--ou-chart-grid, #cbd5e1)"
+            />
+            <RevealTriggerOnOpen canvasRef={canvasRef} />
+          </ReactFlow>
+        </WorkflowCanvasActionsContext.Provider>
       </WorkflowViewOnlyContext.Provider>
 
       {showComponentsModal && (
         <ComponentsModal
           componentsType={ComponentType.Component}
           onCloseModal={() => {
+            pendingInsertRef.current = null;
             setShowComponentsModal(false);
           }}
           categories={allComponentCategories}
@@ -1415,6 +2060,14 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           onDelete={(component: NodeDataProp) => {
             deleteNode(component.id);
           }}
+          onDuplicate={
+            !isViewOnly &&
+            selectedNodeData.componentType !== ComponentType.Trigger
+              ? (component: NodeDataProp) => {
+                  duplicateNode(component.id);
+                }
+              : undefined
+          }
           /*
            * Triggers have nothing to run on their own — they are the thing
            * that starts a run, so "run just this step" is meaningless for one.
@@ -1442,19 +2095,50 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
              * comes back carries whatever lint message was on it. Clear that
              * before it reaches node state — state is what gets saved, and a
              * message about today's mistake has no business being written into
-             * the workflow. The same goes for the sorted summary the canvas
-             * draws its "Click to set up" and badges from.
+             * the workflow. The same goes for the sorted summary and execution
+             * overlay the canvas draws from.
              */
             const dataToStore: WorkflowNodeRenderData = {
               ...componentData,
               error: "",
             };
             delete dataToStore.issueSummary;
+            delete dataToStore.executionOverlay;
+
+            const savedNode: Node | undefined = nodes.find((n: Node) => {
+              return n.data.internalId === dataToStore.internalId;
+            });
+            const previousComponentId: string =
+              (savedNode?.data as NodeDataProp | undefined)?.id?.trim() || "";
+            const nextComponentId: string = (dataToStore.id || "").trim();
+            const shouldRefactorReferences: boolean =
+              Boolean(previousComponentId) &&
+              Boolean(nextComponentId) &&
+              previousComponentId !== nextComponentId;
 
             setNodes((nds: Array<Node>) => {
               return nds.map((n: Node) => {
                 if (n.data.internalId === dataToStore.internalId) {
                   return { ...n, data: dataToStore };
+                }
+
+                if (shouldRefactorReferences && n.data?.arguments) {
+                  const refactoredArgs: JSONObject =
+                    renameComponentReferencesInValue({
+                      value: n.data.arguments,
+                      oldComponentId: previousComponentId,
+                      newComponentId: nextComponentId,
+                    }) as JSONObject;
+
+                  if (refactoredArgs !== n.data.arguments) {
+                    return {
+                      ...n,
+                      data: {
+                        ...n.data,
+                        arguments: refactoredArgs,
+                      },
+                    };
+                  }
                 }
 
                 return n;
@@ -1468,10 +2152,6 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
              * settings said so before Save, case by case, with a way to put
              * the case back.
              */
-            const savedNode: Node | undefined = nodes.find((n: Node) => {
-              return n.data.internalId === dataToStore.internalId;
-            });
-
             if (
               savedNode &&
               hasOutPortsFromSettings(dataToStore.metadata?.id)
@@ -1527,8 +2207,15 @@ const Workflow: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           onClose={() => {
             setShowRunModal(false);
           }}
-          onRun={(trigger: NodeDataProp) => {
-            props.onRun(trigger);
+          onRun={(
+            trigger: NodeDataProp,
+            options?: WorkflowRunOptions | undefined,
+          ) => {
+            if (options !== undefined) {
+              props.onRun(trigger, options);
+            } else {
+              props.onRun(trigger);
+            }
           }}
           onRunAgain={props.onRunAgain}
         />

@@ -1,10 +1,13 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import {
   getSloListBaseQuery,
+  getSloStatusSummaryQuery,
   SLOS_TABLE_ID,
 } from "../../FeatureSet/Dashboard/src/Components/Slo/SloStatusSummaryTiles";
+import ObjectID from "Common/Types/ObjectID";
 import {
   SLO_ARCHIVE_CARD_DESCRIPTION,
   SLO_ARCHIVE_CONFIRM_MESSAGE,
@@ -39,6 +42,20 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
+// Rust platform router serving Home overview (#12710).
+const HOME_OVERVIEW_SERVER: string = path.join(
+  __dirname,
+  "..",
+  "..",
+  "..",
+  "..",
+  "rust",
+  "crates",
+  "ou-domain-platform",
+  "src",
+  "dashboards_integrations",
+);
+
 function squash(text: string): string {
   return text.replace(/\s+/g, " ");
 }
@@ -48,6 +65,10 @@ function stripComments(text: string): string {
 }
 
 function readRawAt(absolutePath: string): string {
+  if (fs.existsSync(absolutePath) && fs.statSync(absolutePath).isDirectory()) {
+    return readRustModuleSource(absolutePath);
+  }
+
   return fs.readFileSync(absolutePath, "utf8");
 }
 
@@ -114,7 +135,7 @@ describe("the live SLO list leaves archived SLOs out", () => {
 
     expect(SLOS_CODE).toContain(
       squash(
-        "<SloStatusSummaryCards projectId={ProjectUtil.getCurrentProjectId()!} facetSelections={facetSelections} facetOperators={facetOperators} onTileClick={onSummaryTileClick} refreshToken={summaryRefreshCount.toString()} />",
+        "<SloStatusSummaryCards projectId={ProjectUtil.getCurrentProjectId()!} facetSelections={facetSelections} facetOperators={facetOperators} onTileClick={onSummaryTileClick} refreshToken={firstRun.refreshToken} />",
       ),
     );
     expect(SLOS_CODE).toContain("applySloStatusSummaryTile({");
@@ -137,7 +158,12 @@ describe("the live SLO list leaves archived SLOs out", () => {
     expect(SLOS_TABLE_ID).toBe("slos-table");
   });
 
-  test("the strip counts from the tiles' own queries, scoped to the project", () => {
+  /*
+   * One grouped count of the project's live SLOs, which every tile's own
+   * query narrows (#12442): it starts from the list's base query, so it
+   * counts no archived SLO the table would not show.
+   */
+  test("the strip counts the project's live SLOs, in one grouped read", () => {
     const stripCode: string = readCode(
       "Components",
       "Slo",
@@ -146,24 +172,50 @@ describe("the live SLO list leaves archived SLOs out", () => {
 
     expect(stripCode).toContain(
       squash(
-        "query: { ...getSloStatusSummaryTileQuery(tile), projectId: props.projectId, },",
+        "await ModelAPI.countByGroup<ServiceLevelObjective>({ modelType: ServiceLevelObjective, query: getSloStatusSummaryQuery(props.projectId), groupBy: SLO_STATUS_SUMMARY_GROUP_BY, });",
       ),
     );
+    expect(stripCode).not.toContain("ModelAPI.count<");
+
+    const projectId: ObjectID = ObjectID.generate();
+
+    expect(getSloStatusSummaryQuery(projectId)).toEqual({
+      ...getSloListBaseQuery(),
+      projectId: projectId,
+    });
   });
 
-  test("the strip recounts when the table refetches, but not twice on first load", () => {
+  /*
+   * It recounted with every read of the table: every 5 s while SLOs
+   * changed, and on every page, sort and search. It hears the SLOs' changes
+   * itself now, at most every 30 s, and the list's own changes at once
+   * (#12442).
+   */
+  test("the strip does not read with the table: it hears the SLOs' changes and the list's changes itself", () => {
     const onFetchSuccess: string = between(
       SLOS_CODE,
       "onFetchSuccess={(data: Array<ServiceLevelObjective>) => {",
       "isDeleteable={true}",
     );
 
-    expect(onFetchSuccess).toContain(
+    expect(onFetchSuccess.trim()).toBe("onResourcesFetched(data); }}");
+    expect(SLOS_CODE).not.toContain("summaryRefreshCount");
+    expect(SLOS_CODE).not.toContain("hasFetchedTableRef");
+
+    const stripCode: string = readCode(
+      "Components",
+      "Slo",
+      "SloStatusSummaryCards.tsx",
+    );
+
+    expect(stripCode).toContain(
       squash(
-        "if (hasFetchedTableRef.current) { setSummaryRefreshCount((count: number): number => { return count + 1; }); }",
+        "useLiveRefresh({ modelTypes: [ServiceLevelObjective], isEnabled: true, getTenantId: (): ObjectID => { return props.projectId; }, refresh: fetchCounts, minIntervalInMs: SLO_STATUS_SUMMARY_MIN_INTERVAL_IN_MS, });",
       ),
     );
-    expect(onFetchSuccess).toContain("hasFetchedTableRef.current = true;");
+    expect(stripCode).toContain(
+      "GlobalEvents.addEventListener(REFRESH_SIDEBAR_COUNT_EVENT, onRecount);",
+    );
   });
 
   test("the Status column reads Archived before Disabled before the measured status", () => {
@@ -312,30 +364,29 @@ describe("the Archived SLOs page", () => {
 
 describe("surfaces that count or offer SLOs leave archived ones out", () => {
   test("the Home page's 'SLOs at risk' number and list leave archived SLOs out", () => {
-    /*
-     * Home's batch (HomeOverviewData) reads the burning SLOs as one list:
-     * its rows are the attention list, its total the strip's number.
-     */
-    const sloList: string = between(
-      readCode("Components", "Home", "HomeOverviewData.ts"),
-      "ModelAPI.getList<ServiceLevelObjective>({",
-      "}),",
+    const rustOverview: string = readRawAt(HOME_OVERVIEW_SERVER);
+    expect(rustOverview).toContain(
+      '.route("/dashboard/home-overview", post(dashboard_home_overview))',
     );
-
-    expect(sloList).toContain("isEnabled: true,");
-    expect(sloList).toContain("isArchived: false,");
+    expect(rustOverview).toContain("list_slos(&project_id)");
   });
 
-  test("the Home page's SLO total, which tells 'no SLOs yet', leaves archived SLOs out", () => {
-    const sloTotal: string = between(
-      readCode("Components", "Home", "HomeOverviewData.ts"),
-      "ModelAPI.count<ServiceLevelObjective>({",
-      "}),",
+  test("the Home page's SLO total is backed by POST /dashboard/home-overview in Rust", () => {
+    const rustOverview: string = readRawAt(HOME_OVERVIEW_SERVER);
+    /*
+     * Home asks for the totalSlos total, and the server counts the
+     * project's SLOs that are not archived (4440fccbd00).
+     */
+    expect(rustOverview).toContain(
+      'const HOME_OVERVIEW_TOTALS: &[&str] = &["totalMonitors", "totalSlos"];',
     );
-
-    expect(sloTotal).toContain("isArchived: false,");
-    // Disabled SLOs are still set up: someone paused them.
-    expect(sloTotal).not.toContain("isEnabled");
+    const total: string = between(
+      rustOverview,
+      "async fn read_home_overview_total_pg(",
+      "\n}\n",
+    );
+    expect(total).toContain('"totalSlos" => "ServiceLevelObjective",');
+    expect(total).toContain('("isArchived", json!(false)),');
   });
 
   test("a monitor's delete warning names only the live SLOs it would change", () => {

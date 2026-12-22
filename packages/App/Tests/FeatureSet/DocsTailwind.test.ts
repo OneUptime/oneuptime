@@ -3,12 +3,12 @@ import {
   DocsTailwindSites,
   decodeMarkupEntities,
   getDocsTailwindSite,
-} from "../../Utils/DocsTailwind";
+} from "../../scripts/DocsTailwind";
 import {
   findTailwindStylesheet,
   getTailwindStylesheetFileName,
   isTailwindStylesheetAddress,
-} from "../../Utils/TailwindStylesheet";
+} from "../../scripts/TailwindStylesheet";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import os from "os";
@@ -144,6 +144,24 @@ describe.each(
     );
     expect(site.hrefPrefix).toBe(
       site.name === "docs" ? "/docs/tailwind/" : "/reference/tailwind/",
+    );
+  });
+});
+
+describe("the docs' build", () => {
+  /*
+   * The page scripts left the views for Static/js (#12600), and they add
+   * classes no view names: the drawer's overlay fades in with opacity-100,
+   * and the page under it stops scrolling with overflow-hidden.
+   */
+  it("reads the page scripts, which add classes no view names", () => {
+    const scripts: string = path.join(FEATURE_SETS, "Docs", "Static", "js");
+
+    expect(contentFiles(getDocsTailwindSite("docs"))).toContain(
+      path.join(scripts, "**", "*.js"),
+    );
+    expect(fs.readFileSync(path.join(scripts, "docs.js"), "utf8")).toContain(
+      "document.body.classList.add('overflow-hidden');",
     );
   });
 });

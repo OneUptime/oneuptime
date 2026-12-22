@@ -1,0 +1,75 @@
+# The operators' dependencies in Chart.yaml (#12912):
+#
+#   condition: postgresOperator.cnpg.enabled,highAvailability
+#   condition: clickhouseOperator.altinity.enabled,highAvailability
+#
+# Helm takes the first of those paths that holds a bool. values.yaml leaves
+# the operator values unset, so highAvailability alone installs both
+# operators, and an operator value, set, decides for its own (as
+# keda.install,keda.enabled does for KEDA). This pins the on side: the
+# subcharts' templates render. The off side cannot be written here, as
+# helm-unittest calls the templates of a dependency its condition leaves out
+# "not exists" (see keda-subchart_test.yaml); `helm template` on default
+# values renders no operator.
+suite: highAvailability installs the database operators
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # A new install on a cluster (the kubernetesProvider stands in for one): the
+  # chart renders the same objects for it under `helm template` only with the
+  # operator values set.
+  - it: installs CloudNativePG with highAvailability alone
+    kubernetesProvider: &cluster
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    templates:
+      - charts/cloudnative-pg/templates/deployment.yaml
+    set:
+      highAvailability: true
+      clickhouseOperator.altinity.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Deployment
+
+  - it: installs the Altinity operator with highAvailability alone
+    kubernetesProvider: *cluster
+    templates:
+      - charts/altinity-clickhouse-operator/templates/generated/Deployment-clickhouse-operator.yaml
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Deployment
+
+  - it: installs CloudNativePG with postgresOperator.cnpg.enabled, as before
+    templates:
+      - charts/cloudnative-pg/templates/deployment.yaml
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: installs the Altinity operator with clickhouseOperator.altinity.enabled, as before
+    templates:
+      - charts/altinity-clickhouse-operator/templates/generated/Deployment-clickhouse-operator.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1

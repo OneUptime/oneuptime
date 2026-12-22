@@ -78,6 +78,26 @@ read_setting() {
     printf '%s' "$value"
 }
 
+# A value ($1) as it goes in a link's query: every byte but A-Z, a-z, 0-9 and
+# ._~- written as %XX. The setup token npm start makes is hex, which it keeps.
+url_encode() {
+    local value="$1"
+    local encoded=""
+    local character
+    local index
+    local LC_ALL=C
+
+    for ((index = 0; index < ${#value}; index++)); do
+        character="${value:index:1}"
+        case "$character" in
+            [A-Za-z0-9._~-]) encoded+="$character" ;;
+            *) encoded+=$(printf '%%%02X' "'$character") ;;
+        esac
+    done
+
+    printf '%s' "$encoded"
+}
+
 # Where a setting ($1) publishes one of the ingress's ports on this server, as
 # Compose publishes it: a port alone ("8080"), or an address and a port
 # ("127.0.0.1:8080", "[::1]:8080", "::1:8080", "10.0.0.5:8080"). Like Compose,
@@ -120,7 +140,26 @@ read_published() {
 
 # Where ONEUPTIME_HTTP_PORT publishes the ingress's plain HTTP (7849):
 # INGRESS_ADDRESS and INGRESS_PORT, 80 when the setting names none.
+#
+# With INGRESS_PROXY_PROTOCOL=true the ingress takes there only connections
+# that open with the PROXY protocol, which a load balancer in front sends
+# (#12980), so the check asks it on 127.0.0.1:7848 instead, its port for this
+# server's own requests, which docker-compose.base.yml publishes on
+# 127.0.0.1 alone, as Scripts/Install/FollowIngressPort.js's ingressRequestOf
+# does. PROXY_PROTOCOL_ON is "true" then, and INGRESS_SETTING, the setting
+# that publishes where the check asks, INGRESS_PROXY_PROTOCOL.
 read_ingress() {
+    PROXY_PROTOCOL_ON=""
+    INGRESS_SETTING="ONEUPTIME_HTTP_PORT"
+
+    if [ "$(read_setting INGRESS_PROXY_PROTOCOL)" = "true" ]; then
+        PROXY_PROTOCOL_ON="true"
+        INGRESS_SETTING="INGRESS_PROXY_PROTOCOL"
+        INGRESS_ADDRESS="127.0.0.1"
+        INGRESS_PORT="7848"
+        return
+    fi
+
     read_published ONEUPTIME_HTTP_PORT 80
 
     INGRESS_ADDRESS="$PUBLISHED_ADDRESS"
@@ -178,6 +217,8 @@ WAITING_AT=""
 HTTPS_URL=""
 HTTPS_RESOLVE=""
 HTTPS_CHECKED_AT=""
+PROXY_PROTOCOL_ON=""
+INGRESS_SETTING="ONEUPTIME_HTTP_PORT"
 
 if [ -z "$HOST_TO_CHECK" ]; then
     read_ingress
@@ -193,6 +234,10 @@ if [ -z "$HOST_TO_CHECK" ]; then
         CURL_TARGET=(--resolve "$RESOLVE")
         CHECKED_AT=$(with_port "$INGRESS_ADDRESS" "$INGRESS_PORT")
         WAITING_AT="${CHECKED_AT}, where ONEUPTIME_HTTP_PORT publishes the ingress"
+
+        if [ "$PROXY_PROTOCOL_ON" = "true" ]; then
+            WAITING_AT="${CHECKED_AT}, the ingress's port for this server's own requests (INGRESS_PROXY_PROTOCOL=true)"
+        fi
     fi
 
     # With PROVISION_SSL=true, as the app and the ingress's run.sh read it,
@@ -209,7 +254,9 @@ if [ -z "$HOST_TO_CHECK" ]; then
     # front of it), and a port published on every address is reached at
     # 127.0.0.1, as --resolve takes an address alone. Without PROVISION_SSL,
     # 7850 serves only status pages' and dashboards' certificates for their
-    # own domains, and there is nothing of OneUptime's to ask for.
+    # own domains, and there is nothing of OneUptime's to ask for. With
+    # INGRESS_PROXY_PROTOCOL=true, 7850 takes only connections that open with
+    # the PROXY protocol, so curl opens with one (--haproxy-protocol).
     https_name=$(https_name_of "$(read_setting HOST)")
 
     if [ "$(read_setting PROVISION_SSL)" = "true" ] && [ -n "$https_name" ]; then
@@ -234,24 +281,24 @@ echo "⏳ Waiting for OneUptime to answer at ${WAITING_AT}. The first start take
 echo ""
 
 
-bash "$scriptDir/endpoint-status.sh" "App" "$HOST_TO_CHECK" "$RESOLVE" "$CHECKED_AT"
+bash "$scriptDir/endpoint-status.sh" "App" "$HOST_TO_CHECK" "$RESOLVE" "$CHECKED_AT" "$INGRESS_SETTING"
 
-bash "$scriptDir/endpoint-status.sh" "App (Status Check)" "$HOST_TO_CHECK/status" "$RESOLVE" "$CHECKED_AT"
+bash "$scriptDir/endpoint-status.sh" "App (Status Check)" "$HOST_TO_CHECK/status" "$RESOLVE" "$CHECKED_AT" "$INGRESS_SETTING"
 
-bash "$scriptDir/endpoint-status.sh" "App (Ready Check)" "$HOST_TO_CHECK/status/ready" "$RESOLVE" "$CHECKED_AT"
+bash "$scriptDir/endpoint-status.sh" "App (Ready Check)" "$HOST_TO_CHECK/status/ready" "$RESOLVE" "$CHECKED_AT" "$INGRESS_SETTING"
 
-bash "$scriptDir/endpoint-status.sh" "Dashboard" "$HOST_TO_CHECK/dashboard" "$RESOLVE" "$CHECKED_AT"
+bash "$scriptDir/endpoint-status.sh" "Dashboard" "$HOST_TO_CHECK/dashboard" "$RESOLVE" "$CHECKED_AT" "$INGRESS_SETTING"
 
-bash "$scriptDir/endpoint-status.sh" "Admin Dashboard" "$HOST_TO_CHECK/admin/env.js" "$RESOLVE" "$CHECKED_AT"
+bash "$scriptDir/endpoint-status.sh" "Admin Dashboard" "$HOST_TO_CHECK/admin/env.js" "$RESOLVE" "$CHECKED_AT" "$INGRESS_SETTING"
 
-bash "$scriptDir/endpoint-status.sh" "Public Dashboard" "$HOST_TO_CHECK/public-dashboard" "$RESOLVE" "$CHECKED_AT"
+bash "$scriptDir/endpoint-status.sh" "Public Dashboard" "$HOST_TO_CHECK/public-dashboard" "$RESOLVE" "$CHECKED_AT" "$INGRESS_SETTING"
 
-bash "$scriptDir/endpoint-status.sh" "Accounts" "$HOST_TO_CHECK/accounts" "$RESOLVE" "$CHECKED_AT"
+bash "$scriptDir/endpoint-status.sh" "Accounts" "$HOST_TO_CHECK/accounts" "$RESOLVE" "$CHECKED_AT" "$INGRESS_SETTING"
 
 # With the slash: when billing is enabled the bare /status-page is the
 # marketing site's address for /product/status-page, and only /status-page/...
 # reaches the status page app.
-bash "$scriptDir/endpoint-status.sh" "Status Page" "$HOST_TO_CHECK/status-page/" "$RESOLVE" "$CHECKED_AT"
+bash "$scriptDir/endpoint-status.sh" "Status Page" "$HOST_TO_CHECK/status-page/" "$RESOLVE" "$CHECKED_AT" "$INGRESS_SETTING"
 
 # HOST over HTTPS (see HTTPS_URL above). The ingress has answered over plain
 # HTTP by now, and its HTTPS listener is the same nginx's, started with it:
@@ -260,7 +307,7 @@ bash "$scriptDir/endpoint-status.sh" "Status Page" "$HOST_TO_CHECK/status-page/"
 # temporary self-signed one until Let's Encrypt issues HOST's, and the doctor
 # checks the certificate itself.
 if [ -n "$HTTPS_URL" ]; then
-    ENDPOINT_STATUS_RETRIES=4 bash "$scriptDir/endpoint-status.sh" "App (HTTPS)" "$HTTPS_URL" "$HTTPS_RESOLVE" "$HTTPS_CHECKED_AT" STATUS_PAGE_HTTPS_PORT
+    ENDPOINT_STATUS_RETRIES=4 ENDPOINT_STATUS_PROXY_PROTOCOL="$PROXY_PROTOCOL_ON" bash "$scriptDir/endpoint-status.sh" "App (HTTPS)" "$HTTPS_URL" "$HTTPS_RESOLVE" "$HTTPS_CHECKED_AT" STATUS_PAGE_HTTPS_PORT
 fi
 
 # Each check above stops at the first HTTP 200, which is a weaker claim than it
@@ -288,6 +335,7 @@ while [ "$consecutive_ok" -lt "$REQUIRED_CONSECUTIVE_OK" ]; do
     if [ "$attempts" -ge "$MAX_STABILITY_ATTEMPTS" ]; then
         echo "❌ Error: backend never stayed ready for ${REQUIRED_CONSECUTIVE_OK} checks in a row."
         echo "   It answered at least once, so this is a backend that is flapping rather than one that is down."
+        echo "   Run npm run doctor to see why, and how to fix it."
         exit 1
     fi
 
@@ -321,16 +369,30 @@ echo "🚀 OneUptime is up! 🚀"
 echo ""
 
 # Where people open it: HOST, over HTTP_PROTOCOL, as every link OneUptime
-# builds. The first account a new install's sign-up page creates is its admin.
+# builds. A new install's first account becomes its admin, and only a sign-up
+# link that holds the server's setup token (ONEUPTIME_SETUP_TOKEN, #12837)
+# creates it: this prints that link. Without a token of its own in config.env
+# (none, or config.example.env's placeholder, which the server never takes),
+# the server uses one it makes, and writes the link that holds it to the app's
+# log: this says where.
 OPEN_HOST=$(read_setting HOST)
 OPEN_PROTOCOL=$(read_setting HTTP_PROTOCOL)
+SETUP_TOKEN=$(read_setting ONEUPTIME_SETUP_TOKEN)
 
 if [ "$OPEN_PROTOCOL" != "https" ]; then
     OPEN_PROTOCOL="http"
 fi
 
+case "$SETUP_TOKEN" in
+    *please-change-this* | secret) SETUP_TOKEN="" ;;
+esac
+
 if [ -n "$OPEN_HOST" ]; then
-    echo "Open ${OPEN_PROTOCOL}://${OPEN_HOST} in your browser. On a new install, sign up at ${OPEN_PROTOCOL}://${OPEN_HOST}/accounts/register: the first account becomes the admin of this OneUptime."
+    if [ -n "$SETUP_TOKEN" ]; then
+        echo "Open ${OPEN_PROTOCOL}://${OPEN_HOST} in your browser. On a new install, create its admin account at ${OPEN_PROTOCOL}://${OPEN_HOST}/accounts/register?setup=$(url_encode "$SETUP_TOKEN") - only this link, which holds the server's setup token, can create the first account."
+    else
+        echo "Open ${OPEN_PROTOCOL}://${OPEN_HOST} in your browser. On a new install, create its admin account with the sign-up link the app wrote to its log: sh Scripts/Install/WithConfig.sh docker compose logs app | grep \"Create the admin account at\""
+    fi
     # The server's setup checklist: email, HTTPS, sign-ups and the rest (#6824).
     echo "Then finish setting up this server: ${OPEN_PROTOCOL}://${OPEN_HOST}/admin/setup"
 

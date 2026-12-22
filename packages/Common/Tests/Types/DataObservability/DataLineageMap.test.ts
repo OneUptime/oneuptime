@@ -38,6 +38,7 @@ import {
   getLineageMapSourceNodeId,
   getLineageMapUpstreamCards,
   hasFailedLineageMapPipeline,
+  interleaveBiDashboardsByTool,
   isFocusedDataLineageMapRequest,
   isLineageMapNodeInTrouble,
   readDataLineageMapRequest,
@@ -1150,5 +1151,73 @@ describe("BI dashboards in the room the flows leave", () => {
       "table:raw",
       "table:refunds",
     ]);
+  });
+
+  test("interleaves dashboards fairly across multiple BI tools so one large tool never starves others", () => {
+    const powerBi: Array<DataLineageMapDashboardRow> = [
+      biRow("p1", { tool: "Power BI", dataAssetIds: ["t1"] }),
+      biRow("p2", { tool: "Power BI", dataAssetIds: ["t2"] }),
+      biRow("p3", { tool: "Power BI", dataAssetIds: ["t3"] }),
+      biRow("p4", { tool: "Power BI", dataAssetIds: ["t4"] }),
+    ];
+    const metabase: Array<DataLineageMapDashboardRow> = [
+      biRow("m1", { tool: "Metabase", dataAssetIds: ["t5"] }),
+      biRow("m2", { tool: "Metabase", dataAssetIds: ["t6"] }),
+    ];
+    const looker: Array<DataLineageMapDashboardRow> = [
+      biRow("l1", { tool: "Looker", dataAssetIds: ["t7"] }),
+    ];
+
+    expect(
+      interleaveBiDashboardsByTool([...powerBi, ...metabase, ...looker]).map(
+        (row: DataLineageMapDashboardRow): string => {
+          return row.dataDashboardId;
+        },
+      ),
+    ).toEqual(["p1", "m1", "l1", "p2", "m2", "p3", "p4"]);
+
+    const balanced: DataLineageMapBiChoice = chooseDataLineageMapBiDashboards({
+      rows: [...powerBi, ...metabase, ...looker],
+      drawnDataAssetIds: new Set(),
+      drawnDashboardIds: new Set(),
+      nodeRoom: 100,
+      dashboardRoom: 3,
+    });
+
+    expect(getDataLineageMapBiDashboardIds(balanced)).toEqual([
+      "p1",
+      "m1",
+      "l1",
+    ]);
+    expect(balanced.isTruncated).toBe(true);
+
+    // Search-ranked mode preserves exact input order instead of interleaving.
+    const ranked: DataLineageMapBiChoice = chooseDataLineageMapBiDashboards({
+      rows: [...powerBi, ...metabase],
+      drawnDataAssetIds: new Set(),
+      drawnDashboardIds: new Set(),
+      nodeRoom: 100,
+      dashboardRoom: 3,
+      balanceByTool: false,
+    });
+
+    expect(getDataLineageMapBiDashboardIds(ranked)).toEqual(["p1", "p2", "p3"]);
+  });
+
+  test("dataBiConnectionId is validated, normalized, and treated as a focused request", () => {
+    const id: string = "11111111-2222-4333-8444-555555555555";
+
+    expect(
+      readDataLineageMapRequest({ dataBiConnectionId: id.toUpperCase() }),
+    ).toEqual({
+      dataBiConnectionId: id,
+    });
+    expect(readDataLineageMapRequest({ dataBiConnectionId: "" })).toEqual({});
+    expect(
+      readDataLineageMapRequest({ dataBiConnectionId: "not-a-uuid" }),
+    ).toBe("Name the BI tool by its ID.");
+    expect(isFocusedDataLineageMapRequest({ dataBiConnectionId: id })).toBe(
+      true,
+    );
   });
 });

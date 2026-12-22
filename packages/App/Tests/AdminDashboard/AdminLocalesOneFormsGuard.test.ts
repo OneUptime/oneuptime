@@ -267,7 +267,7 @@ describe("the Admin Dashboard's build marks the forms its lists name", () => {
 
     expect(config).toContain('require("Common/UI/esbuild-locales")');
     expect(config).toMatch(
-      /additionalPlugins: \[ createRuntimeLocalesPlugin\(\{ localesDirectory: path\.join\(__dirname, "src", "Locales"\), fallbackLanguage: "en", progressDirectory: path\.join\(__dirname, "i18n", "Progress"\), \}\), \]/,
+      /additionalPlugins: \[ createRuntimeLocalesPlugin\(\{ localesDirectory: path\.join\(__dirname, "src", "Locales"\), fallbackLanguage: "en", progressDirectory: path\.join\(__dirname, "i18n", "Progress"\), setsNoBreakSpaces: true, \}\), \]/,
     );
     // Whole files shipped every language in the entry chunk (#8146).
     expect(config).not.toContain("shipsWholeLocales");

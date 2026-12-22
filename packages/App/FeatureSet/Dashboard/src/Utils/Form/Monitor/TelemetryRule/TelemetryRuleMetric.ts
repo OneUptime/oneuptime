@@ -2,7 +2,10 @@ import MetricFormulaConfigData from "Common/Types/Metrics/MetricFormulaConfigDat
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import { MonitorStepMetricMonitorUtil } from "Common/Types/Monitor/MonitorStepMetricMonitor";
-import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorStepMetricViewConfigUtil from "Common/Types/Monitor/MonitorStepMetricViewConfigUtil";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "Common/Types/Monitor/MonitorType";
 import TelemetryAlertRuleUtil, {
   TelemetryAlertRule,
 } from "Common/Types/Monitor/TelemetryAlertRule";
@@ -11,8 +14,8 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { getRuleSentence } from "./TelemetryRuleText";
 
 /*
- * The metric a Metrics monitor's rule reads, by the names a person knows it
- * by, and the one sentence a telemetry rule is said in on a monitor's
+ * The metric a metric-backed monitor's rule reads, by the names a person knows
+ * it by, and the one sentence a telemetry rule is said in on a monitor's
  * step - shared by the rule's editor (TelemetryRuleEditor) and the
  * monitor's Criteria page (TelemetryRuleSummary). React-free, so
  * App/Tests read it.
@@ -21,6 +24,27 @@ import { getRuleSentence } from "./TelemetryRuleText";
 type MetricViewConfig = {
   queryConfigs: Array<MetricQueryConfigData>;
   formulaConfigs: Array<MetricFormulaConfigData>;
+};
+
+const getMetricViewConfigForStep: (
+  monitorStep: MonitorStep,
+) => MetricViewConfig = (monitorStep: MonitorStep): MetricViewConfig => {
+  if (monitorStep.data?.metricMonitor) {
+    return MonitorStepMetricMonitorUtil.getMetricViewConfig(
+      monitorStep.data.metricMonitor,
+    );
+  }
+
+  const infraViewConfig:
+    | ReturnType<typeof MonitorStepMetricViewConfigUtil.getMetricViewConfig>
+    | undefined = MonitorStepMetricViewConfigUtil.getMetricViewConfig(
+    monitorStep.data,
+  );
+
+  return {
+    queryConfigs: infraViewConfig?.queryConfigs || [],
+    formulaConfigs: infraViewConfig?.formulaConfigs || [],
+  };
 };
 
 /*
@@ -34,10 +58,9 @@ export const getMetricAliasName: (data: {
   monitorStep: MonitorStep;
   alias: string;
 }): string | undefined => {
-  const viewConfig: MetricViewConfig =
-    MonitorStepMetricMonitorUtil.getMetricViewConfig(
-      data.monitorStep.data?.metricMonitor,
-    );
+  const viewConfig: MetricViewConfig = getMetricViewConfigForStep(
+    data.monitorStep,
+  );
 
   const query: MetricQueryConfigData | undefined = viewConfig.queryConfigs.find(
     (candidate: MetricQueryConfigData) => {
@@ -83,10 +106,9 @@ export const getMetricAliasUnit: (data: {
   monitorStep: MonitorStep;
   alias: string | undefined;
 }): string | undefined => {
-  const viewConfig: MetricViewConfig =
-    MonitorStepMetricMonitorUtil.getMetricViewConfig(
-      data.monitorStep.data?.metricMonitor,
-    );
+  const viewConfig: MetricViewConfig = getMetricViewConfigForStep(
+    data.monitorStep,
+  );
 
   const aliasData:
     | MetricQueryConfigData["metricAliasData"]
@@ -189,7 +211,9 @@ export const getRuleSentenceForStep: (data: {
   rule: TelemetryAlertRule;
   translator: Translator;
 }): string => {
-  const isMetric: boolean = data.monitorType === MonitorType.Metrics;
+  const isMetric: boolean = MonitorTypeHelper.isMetricBackedMonitor(
+    data.monitorType,
+  );
   const alias: string | undefined = isMetric
     ? getRuleMetricAlias(data)
     : undefined;

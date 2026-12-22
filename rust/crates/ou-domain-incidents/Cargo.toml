@@ -1,0 +1,73 @@
+[package]
+name = "ou-domain-incidents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Runs a test over each pair of stores, in memory and over Node's PostgreSQL tables
+# (`ou_domain_incidents::testing`).
+testing = ["ou-db-pg/testing", "dep:ou-testkit"]
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+ou-ai = { version = "18.8.0", path = "../ou-ai" }
+ou-auth.workspace = true
+ou-base-api.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
+ou-http-kit.workspace = true
+ou-i18n.workspace = true
+ou-ical.workspace = true
+ou-markdown.workspace = true
+ou-monitor-text.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-runtime.workspace = true
+ou-schema-ir.workspace = true
+ou-testkit = { workspace = true, optional = true }
+ou-tz.workspace = true
+ou-wire.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
+parking_lot.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+http-body-util.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+# The route and engine tests run over the Postgres stores too, each in its own
+# database copied from the Node baseline (`ou_db_pg::testing`).
+ou-db-pg = { workspace = true, features = ["testing"] }
+# A monitor's status is changed through its hooks, which that crate has.
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
+ou-domain-incidents = { path = ".", features = ["testing"] }
+ou-jobs.workspace = true
+# A monitor's incidents and alerts are created as the server creates them: by its evaluator.
+ou-monitor.workspace = true
+ou-testkit.workspace = true
+tower.workspace = true

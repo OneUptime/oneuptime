@@ -309,13 +309,22 @@ describe("Execute On-Call Policy, on a record's feed", () => {
     );
   });
 
+  // The four feeds share one dialog (#13651): the switch is in it, once.
+  test("the Execute On-Call Policy dialog has the switch", () => {
+    expect(
+      readSource(
+        "Components/OnCallPolicy/ExecutePolicy/ExecuteOnCallPoliciesModal.tsx",
+      ),
+    ).toContain("getPageAsObserversField()");
+  });
+
   test.each([
     "Components/Incident/IncidentFeed.tsx",
     "Components/Alert/AlertFeed.tsx",
     "Components/IncidentEpisode/IncidentEpisodeFeed.tsx",
     "Components/AlertEpisode/AlertEpisodeFeed.tsx",
-  ])("%s's Execute On-Call Policy form has the switch", (feed: string) => {
-    expect(readSource(feed)).toContain("getPageAsObserversField()");
+  ])("%s's Execute On-Call Policy opens that dialog", (feed: string) => {
+    expect(readSource(feed)).toContain("<ExecuteOnCallPoliciesModal");
   });
 });
 

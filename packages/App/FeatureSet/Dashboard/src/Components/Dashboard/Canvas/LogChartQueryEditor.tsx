@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import Dictionary from "Common/Types/Dictionary";
+import QueryOperator from "Common/Types/BaseDatabase/QueryOperator";
 import { JSONObject } from "Common/Types/JSON";
 import {
   LogFilter,
@@ -22,6 +23,17 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import CollapsibleSection from "Common/UI/Components/CollapsibleSection/CollapsibleSection";
 import DictionaryForm from "Common/UI/Components/Dictionary/Dictionary";
 import { DictionaryEntryValue } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
+import Input from "Common/UI/Components/Input/Input";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  ParsedLogFilterExpression,
+  parseLogFilterExpression,
+} from "../Utils/TelemetryFilterExpression";
 
 export interface ComponentProps {
   component: DashboardBaseComponent;
@@ -29,7 +41,9 @@ export interface ComponentProps {
 }
 
 interface LogChartArguments {
-  attributeFilters?: Record<string, string | number | boolean> | undefined;
+  bodyContains?: string | undefined;
+  severityFilters?: Array<string> | undefined;
+  attributeFilters?: Record<string, DictionaryEntryValue> | undefined;
   attributeFilterQuery?: string | undefined;
 }
 
@@ -61,7 +75,8 @@ function toFilterDictionary(
     if (
       typeof value === "string" ||
       typeof value === "number" ||
-      typeof value === "boolean"
+      typeof value === "boolean" ||
+      value instanceof QueryOperator
     ) {
       legacyFilters[key] = value;
     }
@@ -73,8 +88,11 @@ function toFilterDictionary(
 const LogChartQueryEditor: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const args: LogChartArguments =
     (props.component.arguments as unknown as LogChartArguments) || {};
+  const [filterExpression, setFilterExpression] = useState<string>("");
+  const [filterFormVersion, setFilterFormVersion] = useState<number>(0);
 
   const [attributeKeys, setAttributeKeys] = useState<Array<string>>([]);
   const [attributeKeysLoading, setAttributeKeysLoading] =
@@ -234,39 +252,122 @@ const LogChartQueryEditor: FunctionComponent<ComponentProps> = (
     } as DashboardBaseComponent);
   };
 
+  const applyExplorerFilterExpression: () => void = (): void => {
+    const trimmed: string = filterExpression.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    const parsed: ParsedLogFilterExpression = parseLogFilterExpression(trimmed);
+    const nextArguments: JSONObject = {
+      ...((props.component.arguments as JSONObject) || {}),
+    };
+
+    if (parsed.bodyContains) {
+      nextArguments["bodyContains"] = parsed.bodyContains;
+    }
+
+    if (parsed.severityFilters && parsed.severityFilters.length > 0) {
+      nextArguments["severityFilters"] = parsed.severityFilters;
+    }
+
+    const mergedAttributes: Dictionary<DictionaryEntryValue> = {
+      ...toFilterDictionary(args),
+      ...parsed.attributeFilters,
+    };
+
+    if (Object.keys(mergedAttributes).length > 0) {
+      nextArguments["attributeFilters"] =
+        mergedAttributes as unknown as JSONObject;
+    }
+
+    delete nextArguments["attributeFilterQuery"];
+
+    props.onChange({
+      ...props.component,
+      arguments: nextArguments,
+    } as DashboardBaseComponent);
+
+    setFilterExpression("");
+    setFilterFormVersion((prev: number): number => {
+      return prev + 1;
+    });
+  };
+
   return (
     <CollapsibleSection
       title="Attribute Filters"
-      description="Only include logs where every selected attribute exactly matches its value. Leave empty to include all logs."
+      description="Filter logs with Logs Explorer syntax (body search, severity, wildcards) or structured attribute operators. Leave empty to include all logs."
       variant="bordered"
       defaultCollapsed={false}
     >
-      <DictionaryForm
-        key={`${props.component.componentId.toString()}-log-chart-attribute-filters`}
-        initialValue={toFilterDictionary(args)}
-        keys={attributeKeys}
-        isLoadingKeys={attributeKeysLoading}
-        valueSuggestions={valueSuggestions}
-        loadingValueKeys={loadingValueKeys}
-        addButtonSuffix="Filter"
-        keyPlaceholder="attribute (e.g. deployment.environment)"
-        valuePlaceholder="value"
-        onKeySelected={(attributeKey: string): void => {
-          void loadAttributeValues(attributeKey);
-        }}
-        onValueSearch={(attributeKey: string, searchText: string): void => {
-          const existingTimeout: ReturnType<typeof setTimeout> | undefined =
-            valueSearchTimeoutsRef.current[attributeKey];
-          if (existingTimeout) {
-            clearTimeout(existingTimeout);
-          }
+      <div className="space-y-4">
+        <div
+          className="rounded-md border border-gray-200 bg-gray-50/60 p-3"
+          data-testid="log-chart-filter-expression"
+        >
+          <label className="block text-xs font-medium text-gray-700">
+            {translator.translateText("Logs Explorer filter expression")}
+          </label>
+          <p className="mt-0.5 text-xs text-gray-500">
+            {translator.translateText(
+              'Paste or type a Logs Explorer query such as severity:error @service.name:api* "failed" and apply it to this chart.',
+            )}
+          </p>
+          <div className="mt-2 flex items-center gap-2">
+            <div className="flex-1">
+              <Input
+                value={filterExpression}
+                placeholder={translator.translateTemplate("e.g. {{example}}", {
+                  example: 'severity:error @service.name:api* "failed"',
+                })}
+                isPlaceholderTranslated={true}
+                dataTestId="log-chart-filter-expression-input"
+                onChange={(value: string): void => {
+                  setFilterExpression(value);
+                }}
+                onEnterPress={applyExplorerFilterExpression}
+              />
+            </div>
+            <Button
+              title="Apply Filter"
+              buttonStyle={ButtonStyleType.NORMAL}
+              buttonSize={ButtonSize.Small}
+              disabled={!filterExpression.trim()}
+              dataTestId="log-chart-filter-expression-apply"
+              onClick={applyExplorerFilterExpression}
+            />
+          </div>
+        </div>
 
-          valueSearchTimeoutsRef.current[attributeKey] = setTimeout(() => {
-            void loadAttributeValues(attributeKey, searchText);
-          }, 300);
-        }}
-        onChange={writeAttributeFilters}
-      />
+        <DictionaryForm
+          key={`${props.component.componentId.toString()}-log-chart-attribute-filters-${filterFormVersion}`}
+          initialValue={toFilterDictionary(args)}
+          keys={attributeKeys}
+          isLoadingKeys={attributeKeysLoading}
+          valueSuggestions={valueSuggestions}
+          loadingValueKeys={loadingValueKeys}
+          addButtonSuffix="Filter"
+          keyPlaceholder="attribute (e.g. deployment.environment)"
+          valuePlaceholder="value"
+          enableOperators={true}
+          onKeySelected={(attributeKey: string): void => {
+            void loadAttributeValues(attributeKey);
+          }}
+          onValueSearch={(attributeKey: string, searchText: string): void => {
+            const existingTimeout: ReturnType<typeof setTimeout> | undefined =
+              valueSearchTimeoutsRef.current[attributeKey];
+            if (existingTimeout) {
+              clearTimeout(existingTimeout);
+            }
+
+            valueSearchTimeoutsRef.current[attributeKey] = setTimeout(() => {
+              void loadAttributeValues(attributeKey, searchText);
+            }, 300);
+          }}
+          onChange={writeAttributeFilters}
+        />
+      </div>
     </CollapsibleSection>
   );
 };

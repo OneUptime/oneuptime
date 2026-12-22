@@ -55,7 +55,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 AGENT_DIR="${REPO_ROOT}/agents/XcpNgAgent"
-FIXTURES_DIR="${REPO_ROOT}/packages/Common/Tests/Server/Utils/Telemetry/Fixtures/XcpNg"
+FIXTURES_DIR="${REPO_ROOT}/Tests/Ops/Fixtures/XcpNg"
 HELPER="${REPO_ROOT}/Tests/Ops/Utils/XcpNgAgentScrapeBehaviour.js"
 # Warmed by the Ops workflow before the real-Docker tests run.
 NODE_IMAGE="public.ecr.aws/docker/library/node:26-alpine3.24"

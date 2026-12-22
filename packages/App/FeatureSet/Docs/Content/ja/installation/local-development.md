@@ -66,7 +66,7 @@ sudo パスワードを尋ねたあと、イメージをビルドしてコンテ
 
 ### OneUptime を開く
 
-`http://localhost` を開いてサインアップします。最初のアカウントがマスター管理者になり、`http://localhost/admin` で Admin Dashboard を開けます。
+App が起動時にログに書き出すサインアップリンク（`Create the admin account at` で始まる行にあります）を開いてサインアップします。最初のアカウントを作成できるのは、`config.env` のセットアップトークンを含むリンクだけです。最初のアカウントがマスター管理者になり、`http://localhost/admin` で Admin Dashboard を開けます。
 :::
 
 ## コードに取り組む
@@ -110,6 +110,17 @@ cd packages/App
 npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
+
+### Rust サーバーをビルドする
+
+サーバーは Rust で書かれています。クレートは `rust/` に、Enterprise Edition のクレートは `ee/Rust/` にあります。開発スタックは、チェックアウトしたコードから Linux コンテナー (`rust/Dockerfile.app`) の中でサーバーをビルドします。macOS でも同じです。
+
+コンテナーの外で `cargo` を使ってビルドするには、Linux を使ってください。Debian または Ubuntu では、`build-essential`、`pkg-config`、`libssl-dev` をインストールし、rustup で Rust をインストールします。rustup はバージョンを `rust/rust-toolchain.toml` から読み取ります。macOS では、Linux の VM または Linux コンテナーで `cargo` を実行してください。macOS でのネイティブな `cargo build` はまだ動作しません ([#14564](https://github.com/OneUptime/oneuptime/issues/14564))。
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
 
 ### データベースのマイグレーション
 

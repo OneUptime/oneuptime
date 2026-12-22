@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import "@testing-library/jest-dom";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
@@ -19,6 +25,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const getListMock: MockFunction = getJestMockFunction();
 const getItemMock: MockFunction = getJestMockFunction();
+const createMock: MockFunction = getJestMockFunction();
 const getCurrentProjectIdMock: MockFunction = getJestMockFunction();
 
 /*
@@ -35,6 +42,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       getItem: (...args: Array<any>) => {
         return getItemMock(...args);
+      },
+      create: (...args: Array<any>) => {
+        return createMock(...args);
       },
       updateById: () => {
         return Promise.resolve();
@@ -55,6 +65,7 @@ jest.mock("../../../UI/Utils/Project", () => {
 });
 
 import UserCustomFields from "../../../../App/FeatureSet/Dashboard/src/Components/CustomFields/UserCustomFields";
+import PermissionGate from "../../../UI/Utils/PermissionGate";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import ProjectUserProfile from "../../../Models/DatabaseModels/ProjectUserProfile";
 import TeamMemberCustomField from "../../../Models/DatabaseModels/TeamMemberCustomField";
@@ -143,8 +154,10 @@ const resolveProfileItemWith: ResolveProfileItemFunction = (
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   getListMock.mockReset();
   getItemMock.mockReset();
+  createMock.mockReset();
   getCurrentProjectIdMock.mockReset();
 });
 
@@ -388,5 +401,49 @@ describe("UserCustomFields - the dedicated page (no hideIfEmpty)", () => {
 
     expect(await screen.findByText("E-4711")).toBeInTheDocument();
     expect(screen.getByText("Custom Fields")).toBeInTheDocument();
+  });
+
+  test("allows Project Owners and Project Admins to edit existing custom field values", async () => {
+    jest.spyOn(PermissionGate, "holdsAnyOf").mockReturnValue(true);
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: true,
+    } as never);
+
+    getCurrentProjectIdMock.mockReturnValue(PROJECT_ID);
+    planLists({
+      schema: buildSchema(["Employee ID"]),
+      profiles: [buildProfile()],
+    });
+    resolveProfileItemWith({ "Employee ID": "E-4711" });
+
+    render(<UserCustomFields userId={USER_ID} />);
+
+    expect(await screen.findByText("E-4711")).toBeInTheDocument();
+    expect(screen.getByText("Edit Fields")).toBeInTheDocument();
+  });
+
+  test("lets Project Owners and Project Admins initialize a missing profile on the dedicated page", async () => {
+    jest.spyOn(PermissionGate, "holdsAnyOf").mockReturnValue(true);
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: true,
+    } as never);
+
+    getCurrentProjectIdMock.mockReturnValue(PROJECT_ID);
+    planLists({ schema: buildSchema(["Employee ID"]), profiles: [] });
+    createMock.mockResolvedValue({ data: { _id: PROFILE_ID.toString() } });
+    resolveProfileItemWith({});
+
+    render(<UserCustomFields userId={USER_ID} />);
+
+    const initButton: HTMLElement = await screen.findByText(
+      "Add Custom Field Values",
+    );
+    fireEvent.click(initButton);
+
+    await waitFor(() => {
+      expect(createMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(await screen.findByText("Custom Fields")).toBeInTheDocument();
   });
 });

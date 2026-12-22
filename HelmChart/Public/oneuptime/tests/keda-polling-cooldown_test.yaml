@@ -1,0 +1,185 @@
+# KEDA reads a ScaledObject's pollingInterval and cooldownPeriod only to take
+# a tier to and from zero replicas. Above zero the HPA asks KEDA for the
+# metric itself and behavior.scaleDown paces scaling down, so KEDA ignores
+# both, and its admission webhook printed two warnings per ScaledObject on
+# every upgrade:
+#
+#   PollingInterval is configured but is not relevant. ...
+#   CooldownPeriod is configured but is not relevant. ...
+#
+# This suite pins that the chart writes them only for a tier whose
+# minReplicas is 0, and that they still follow the values there.
+suite: keda pollingInterval and cooldownPeriod
+templates:
+  - templates/keda-scaledobjects.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: leaves both out of every tier's ScaledObject at the chart's defaults
+    set:
+      keda.enabled: true
+      probes.one.keda.enabled: true
+      app.enabled: true
+      app.keda.enabled: true
+      # worker.enabled drops the app's queue-size trigger, so the app tier
+      # needs a utilization trigger (and the matching request) to render.
+      app.keda.targetCPUUtilizationPercentage: 70
+      app.resources.requests.cpu: 100m
+      worker.enabled: true
+      worker.keda.enabled: true
+      telemetryWriter.enabled: true
+      telemetryWriter.keda.enabled: true
+      ingest.enabled: true
+      ingest.keda.enabled: true
+      ingest.resources.requests.cpu: 100m
+      globalRunner.keda.enabled: true
+    asserts:
+      # Every tier must really render, or the notExists below prove nothing.
+      - containsDocument:
+          apiVersion: keda.sh/v1alpha1
+          kind: ScaledObject
+          name: ou-probe-one-scaledobject
+          namespace: oneuptime
+          any: true
+      - containsDocument:
+          apiVersion: keda.sh/v1alpha1
+          kind: ScaledObject
+          name: ou-app-scaledobject
+          namespace: oneuptime
+          any: true
+      - containsDocument:
+          apiVersion: keda.sh/v1alpha1
+          kind: ScaledObject
+          name: ou-worker-scaledobject
+          namespace: oneuptime
+          any: true
+      - containsDocument:
+          apiVersion: keda.sh/v1alpha1
+          kind: ScaledObject
+          name: ou-telemetry-writer-scaledobject
+          namespace: oneuptime
+          any: true
+      - containsDocument:
+          apiVersion: keda.sh/v1alpha1
+          kind: ScaledObject
+          name: ou-ingest-scaledobject
+          namespace: oneuptime
+          any: true
+      - containsDocument:
+          apiVersion: keda.sh/v1alpha1
+          kind: ScaledObject
+          name: ou-global-runner-scaledobject
+          namespace: oneuptime
+          any: true
+      # No documentIndex: these hold for every rendered document.
+      - notExists:
+          path: spec.pollingInterval
+      - notExists:
+          path: spec.cooldownPeriod
+
+  - it: leaves both out of a tier that keeps replicas, even when they are set
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+      worker.keda.minReplicas: 3
+      worker.keda.pollingInterval: 10
+      worker.keda.cooldownPeriod: 60
+    documentSelector:
+      path: kind
+      value: ScaledObject
+    asserts:
+      - equal:
+          path: spec.minReplicaCount
+          value: 3
+      - notExists:
+          path: spec.pollingInterval
+      - notExists:
+          path: spec.cooldownPeriod
+
+  - it: writes both from probes.<name>.keda when a probe can scale to zero
+    set:
+      keda.enabled: true
+      probes.one.keda.enabled: true
+      probes.one.keda.minReplicas: 0
+      probes.one.keda.pollingInterval: 10
+      probes.one.keda.cooldownPeriod: 60
+    documentSelector:
+      path: metadata.name
+      value: ou-probe-one-scaledobject
+    asserts:
+      - equal:
+          path: spec.minReplicaCount
+          value: 0
+      - equal:
+          path: spec.pollingInterval
+          value: 10
+      - equal:
+          path: spec.cooldownPeriod
+          value: 60
+
+  - it: writes both from app.keda when the app can scale to zero
+    set:
+      keda.enabled: true
+      app.enabled: true
+      app.keda.enabled: true
+      app.keda.minReplicas: 0
+      app.keda.pollingInterval: 10
+      app.keda.cooldownPeriod: 60
+    documentSelector:
+      path: metadata.name
+      value: ou-app-scaledobject
+    asserts:
+      - equal:
+          path: spec.minReplicaCount
+          value: 0
+      - equal:
+          path: spec.pollingInterval
+          value: 10
+      - equal:
+          path: spec.cooldownPeriod
+          value: 60
+
+  - it: writes both from worker.keda when the worker can scale to zero
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+      worker.keda.minReplicas: 0
+      worker.keda.pollingInterval: 10
+      worker.keda.cooldownPeriod: 60
+    documentSelector:
+      path: metadata.name
+      value: ou-worker-scaledobject
+    asserts:
+      - equal:
+          path: spec.minReplicaCount
+          value: 0
+      - equal:
+          path: spec.pollingInterval
+          value: 10
+      - equal:
+          path: spec.cooldownPeriod
+          value: 60
+
+  - it: writes both from globalRunner.keda when the global Runner can scale to zero
+    set:
+      keda.enabled: true
+      globalRunner.keda.enabled: true
+      globalRunner.keda.minReplicas: 0
+      globalRunner.keda.pollingInterval: 10
+      globalRunner.keda.cooldownPeriod: 60
+    documentSelector:
+      path: metadata.name
+      value: ou-global-runner-scaledobject
+    asserts:
+      - equal:
+          path: spec.minReplicaCount
+          value: 0
+      - equal:
+          path: spec.pollingInterval
+          value: 10
+      - equal:
+          path: spec.cooldownPeriod
+          value: 60

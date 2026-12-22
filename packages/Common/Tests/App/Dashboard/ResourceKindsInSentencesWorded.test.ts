@@ -117,7 +117,8 @@ describe("an inventory item's empty state", () => {
    * said why the tab is empty in English, types included (#7950).
    */
   test("every Dashboard language words it", () => {
-    expect(UNLINKED_TYPE_LABELS.length).toBeGreaterThanOrEqual(40);
+    // 15 entity types now link to typed resources (#11916), leaving the remaining unlinked inventory types here.
+    expect(UNLINKED_TYPE_LABELS.length).toBeGreaterThanOrEqual(28);
     expect(SENTENCE_LANGUAGES).toEqual(
       expect.arrayContaining(["ja", "fa", "ar"]),
     );

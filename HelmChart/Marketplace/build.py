@@ -72,6 +72,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 HERE: Path = Path(__file__).resolve().parent
 REPOSITORY: Path = HERE.parent.parent
 PUBLIC_CHART: Path = REPOSITORY / "HelmChart" / "Public" / "oneuptime"
+# The public chart's partials (the _*.tpl its templates include) are a library subchart of their
+# own, unpacked in its charts/, which Helm leaves out of the Secret it keeps a release in
+# (#13471). An edition ships no subcharts, so copy_chart puts them in the edition's templates/,
+# where a chart released before the library kept them.
+PARTIALS_LIBRARY: str = "oneuptime-partials"
 AGENT_CHART: Path = REPOSITORY / "HelmChart" / "Public" / "kubernetes-agent"
 # The editions of the OneUptime chart.
 MARKETPLACES: Tuple[str, ...] = ("aws", "azure", "google-cloud")
@@ -129,6 +134,12 @@ EKS_ADDON_VALUES: Dict[str, Any] = {
     # so the cluster's Compliance page names the add-on's configuration value
     # that drops nodes/proxy rather than a Helm --set a buyer cannot run.
     "installedAs": "aws-eks-addon",
+    # The add-on ships with eBPF, the AI agent and cost monitoring enabled by
+    # default (matching aws-eks-addon/configuration-schema.json); a buyer who
+    # wants a lighter add-on turns them off via configuration values.
+    "ebpf.enabled": True,
+    "aiAgent.enabled": True,
+    "cost.enabled": "auto",
 }
 
 
@@ -447,8 +458,44 @@ def load_json(path: Path) -> Dict[str, Any]:
         return json.load(file)
 
 
+def chart_uses_browser_runner(chart: Path) -> bool:
+    """True when the chart runs the browser-runner sidecar (the Rust probe releases)."""
+    return (chart / "templates" / "_browser-runner.tpl").is_file()
+
+
+GOOGLE_CLOUD_BROWSER_RUNNER_SCHEMA_BLOCK: "re.Pattern[str]" = re.compile(
+    r"    browser-runner:\n"
+    r"      properties:\n"
+    r"        image\.overrides\.browser-runner:\n"
+    r"          type: FULL\n"
+)
+
+
+def render_google_cloud_schema(schema: str, include_browser_runner: bool) -> str:
+    """
+    Google's schema.yaml, omitting browser-runner when building a released chart
+    from before the browser-runner sidecar (18.7.x and earlier), whose release
+    publishes no browser-runner image.
+    """
+    if include_browser_runner:
+        return schema
+
+    rendered, removed = GOOGLE_CLOUD_BROWSER_RUNNER_SCHEMA_BLOCK.subn("", schema, count=1)
+
+    if removed != 1:
+        raise ValueError(
+            "google-cloud/schema.yaml has no browser-runner image block to omit. "
+            "Update GOOGLE_CLOUD_BROWSER_RUNNER_SCHEMA_BLOCK in build.py with schema.yaml."
+        )
+
+    return rendered
+
+
 def plan_images(
-    marketplace: str, version: str, edition: Dict[str, Any]
+    marketplace: str,
+    version: str,
+    edition: Dict[str, Any],
+    include_browser_runner: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Where each image goes in the marketplace's registry. OneUptime's images
@@ -462,6 +509,9 @@ def plan_images(
     plan: List[Dict[str, Any]] = []
 
     for key, image in images.items():
+        if not include_browser_runner and key == "browser-runner":
+            continue
+
         source: str = image["source"].replace("{version}", version)
         _, source_tag = split_reference(source)
         tag: str = version if image["oneuptime"] else source_tag
@@ -512,6 +562,21 @@ def copy_chart(destination: Path, version: str) -> None:
         ignore=shutil.ignore_patterns("charts", "Chart.lock", "tests"),
     )
 
+    # The partials, from the library subchart left out above (PARTIALS_LIBRARY): the files Helm
+    # reads of a library, whose names start with "_". A release from before has none there.
+    library: Path = PUBLIC_CHART / "charts" / PARTIALS_LIBRARY / "templates"
+    if library.is_dir():
+        for partial in sorted(library.iterdir()):
+            if not partial.is_file() or not partial.name.startswith("_"):
+                continue
+            target: Path = destination / "templates" / partial.name
+            if target.exists():
+                raise ValueError(
+                    f"{partial.relative_to(PUBLIC_CHART)}: the chart's own templates/ has a "
+                    f"{partial.name} too, and an edition holds both in its templates/."
+                )
+            shutil.copyfile(partial, target)
+
     chart_yaml: Path = destination / "Chart.yaml"
     text: str = chart_yaml.read_text(encoding="utf-8")
     text = remove_top_level_block(text, "dependencies")
@@ -523,6 +588,11 @@ def copy_chart(destination: Path, version: str) -> None:
 def common_values(editor: ValuesEditor, marketplace: str, version: str) -> None:
     editor.set(["image", "type"], "enterprise-edition")
     editor.set(["image", "tag"], version)
+    # The version the chart's notes compare their defaults with, stamped as
+    # the release workflow stamps the chart it publishes: copy_chart gives
+    # Chart.yaml this version, and a values.yaml that named another would
+    # warn every install that it kept an older chart's image.tag.
+    editor.set(["chartDefaultsVersion"], version)
     editor.set(["image", "pullPolicy"], "IfNotPresent")
     editor.set(["enterpriseMarketplace", "provider"], marketplace)
     # Upgrades come through the marketplace, a release a week: told of each GitHub release,
@@ -571,9 +641,11 @@ def reference_values(
 
 
 def build_aws(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str, Any]]:
-    plan: List[Dict[str, Any]] = plan_images("aws", version, edition)
     chart: Path = out / "oneuptime"
     copy_chart(chart, version)
+    plan: List[Dict[str, Any]] = plan_images(
+        "aws", version, edition, include_browser_runner=chart_uses_browser_runner(chart)
+    )
 
     if AWS_IMAGE_FORM not in (chart / "templates" / "_helpers.tpl").read_text(encoding="utf-8"):
         raise ValueError(
@@ -594,9 +666,11 @@ def build_aws(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str
 
 
 def build_azure(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str, Any]]:
-    plan: List[Dict[str, Any]] = plan_images("azure", version, edition)
     chart: Path = out / "oneuptime"
     copy_chart(chart, version)
+    plan: List[Dict[str, Any]] = plan_images(
+        "azure", version, edition, include_browser_runner=chart_uses_browser_runner(chart)
+    )
 
     values_path: Path = chart / "values.yaml"
     editor: ValuesEditor = ValuesEditor(values_path.read_text(encoding="utf-8"))
@@ -644,9 +718,12 @@ def build_azure(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[s
 def build_google_cloud(
     out: Path, version: str, edition: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    plan: List[Dict[str, Any]] = plan_images("google-cloud", version, edition)
     chart: Path = out / "chart" / "oneuptime"
     copy_chart(chart, version)
+    include_browser_runner: bool = chart_uses_browser_runner(chart)
+    plan: List[Dict[str, Any]] = plan_images(
+        "google-cloud", version, edition, include_browser_runner=include_browser_runner
+    )
 
     values_path: Path = chart / "values.yaml"
     editor: ValuesEditor = ValuesEditor(values_path.read_text(encoding="utf-8"))
@@ -658,6 +735,12 @@ def build_google_cloud(
     )
     # Google does not let a chart create service accounts; the deployer runs it.
     editor.set(["clickhouse", "serviceAccount", "create"], False)
+    # Nor RBAC. The scheduled doctor (templates/doctor-cron-job.yaml, #12820)
+    # runs as a service account of its own, with a Role and a RoleBinding that
+    # read the namespace, and doctor.schedule.enabled=false leaves all four
+    # out. OneUptime Health then lists nothing under "Seen from the cluster";
+    # the AWS and Microsoft editions keep the doctor.
+    editor.set(["doctor", "schedule", "enabled"], False)
     values_path.write_text(editor.text(), encoding="utf-8")
 
     schema_path: Path = chart / "values.schema.json"
@@ -680,7 +763,11 @@ def build_google_cloud(
     shutil.copyfile(google / "logo.png", chart / "logo.png")
     # Kept as deployer.Dockerfile: the repository ignores files named Dockerfile.
     shutil.copyfile(google / "deployer.Dockerfile", out / "Dockerfile")
-    shutil.copyfile(google / "schema.yaml", out / "schema.yaml")
+    schema_text: str = (google / "schema.yaml").read_text(encoding="utf-8")
+    (out / "schema.yaml").write_text(
+        render_google_cloud_schema(schema_text, include_browser_runner=include_browser_runner),
+        encoding="utf-8",
+    )
 
     for entry in plan:
         if "build" in entry:
@@ -708,28 +795,65 @@ def plan_addon_images(
     repositories, read from the agent chart's values.yaml: a third-party image
     at the version the chart pins, and OneUptime's own, which the chart runs at
     the moving `release` tag, at the release.
+
+    Each image is planned once, with every values path that runs it: the agent
+    chart runs one OneUptime image (oneuptime/agent) as its log tailer, cost
+    poller and AI agent. OneUptime's images keep their own names in the add-on's
+    repositories (oneuptime/agent at <registry>/agent), so the add-on carries
+    the very image its chart runs, which the chart checks by name: it refuses to
+    run the removed Node images (kubernetes-log-tailer, kubernetes-cost-agent,
+    kubernetes-ai-agent) as the agent. A release from before the agent (18.7.0
+    and earlier) runs a Node image under each path instead, and ships each, as
+    it always did, to the repository named after it.
     """
     images: Dict[str, Any] = load_json(EKS_ADDON_DIR / "images.json")["images"]
     plan: List[Dict[str, Any]] = []
 
     for key, image in images.items():
-        path: List[str] = image["values"].split(".")
-        repository: str = values.get_value(path + ["repository"])
-        tag: str = version if image["oneuptime"] else values.get_value(path + ["tag"])
+        by_source: Dict[str, Dict[str, Any]] = {}
 
-        if not repository or not tag or tag == "latest":
-            raise ValueError(
-                f"The agent chart's values.yaml gives {image['values']} no repository or no pinned tag."
-            )
+        for values_path in image["values"]:
+            path: List[str] = values_path.split(".")
+            repository: str = values.get_value(path + ["repository"])
+            tag: str = version if image["oneuptime"] else values.get_value(path + ["tag"])
 
-        plan.append(
-            {
+            if not repository or not tag or tag == "latest":
+                raise ValueError(
+                    f"The agent chart's values.yaml gives {values_path} no repository or no pinned tag."
+                )
+
+            source: str = f"{docker_reference(repository)}:{tag}"
+
+            if source in by_source:
+                by_source[source]["values"].append(values_path)
+                continue
+
+            name: str = repository.rsplit("/", 1)[-1] if image["oneuptime"] else image["name"]
+            by_source[source] = {
                 "key": key,
-                "values": image["values"],
-                "source": f"{docker_reference(repository)}:{tag}",
-                "target": f"{edition['registry']}/{image['name']}:{tag}",
+                "values": [values_path],
+                "source": source,
+                "target": f"{edition['registry']}/{name}:{tag}",
                 "extraTags": [],
             }
+
+        entries: List[Dict[str, Any]] = list(by_source.values())
+
+        # Paths that run different images (a release from before the agent): each its own,
+        # keyed by its repository's name.
+        if len(entries) > 1:
+            for entry in entries:
+                entry["key"] = split_reference(entry["target"])[0].rsplit("/", 1)[-1]
+
+        plan.extend(entries)
+
+    targets: List[str] = [entry["target"] for entry in plan]
+    twice: List[str] = sorted({target for target in targets if targets.count(target) > 1})
+
+    if twice:
+        raise ValueError(
+            f"Different images of the agent chart would go to {', '.join(twice)}: "
+            "aws-eks-addon/images.json must give each its own repository."
         )
 
     return plan
@@ -782,6 +906,82 @@ def remove_openshift_notes(chart: Path) -> None:
     notes.write_text(text, encoding="utf-8")
 
 
+# The agent chart's notes tell an upgrade that took the chart's defaults how to
+# keep the cAdvisor scrape and the nodes' OS metrics the defaults stopped
+# (.Release.IsUpgrade), with a `helm upgrade` command. Amazon EKS renders an
+# add-on with `helm template`, where nothing is an upgrade, shows no notes, and
+# refuses a chart that names any Release object but .Release.Name and
+# .Release.Namespace; a buyer changes an add-on through its configuration, not
+# `helm upgrade`. So the add-on's notes go without that block (its comment, the
+# `if` and everything up to its `end`), and the rest stays as the chart has it.
+UPGRADE_NOTES_START: "re.Pattern[str]" = re.compile(
+    r"(?:\{\{- /\*\n(?:(?!\*/).)*\*/\}\}\n)?"
+    r"\{\{- if and \.Release\.IsUpgrade [^\n]*\}\}\n",
+    re.DOTALL,
+)
+# A template action that opens a block an `end` closes, or that `end`: the
+# upgrade block holds blocks of its own, so its `end` is found by counting.
+TEMPLATE_BLOCK_ACTION: "re.Pattern[str]" = re.compile(
+    r"\{\{-?\s*(if|range|with|define|block|end)\b(?:(?!\}\}).)*\}\}"
+)
+
+
+def upgrade_notes_block(text: str) -> Optional[Tuple[int, int]]:
+    """Where the notes' upgrade-only block is: its comment through the newline after its `end`."""
+    start: Optional["re.Match[str]"] = UPGRADE_NOTES_START.search(text)
+    if start is None:
+        return None
+    depth: int = 1
+    for action in TEMPLATE_BLOCK_ACTION.finditer(text, start.end()):
+        depth += -1 if action.group(1) == "end" else 1
+        if depth == 0:
+            end: int = action.end()
+            if text.startswith("\n", end):
+                end += 1
+            return start.start(), end
+    return None
+
+
+def remove_upgrade_notes(chart: Path) -> None:
+    """The chart's notes without what they tell an upgrade, which Amazon EKS never renders an add-on as."""
+    notes: Path = chart / "templates" / "NOTES.txt"
+    text: str = notes.read_text(encoding="utf-8")
+    # A release's chart from before the block (the Marketplace Release workflow
+    # builds released charts too) tells an upgrade nothing.
+    if ".Release.IsUpgrade" not in text:
+        return
+    block: Optional[Tuple[int, int]] = upgrade_notes_block(text)
+    if block is None:
+        raise ValueError(
+            f"{notes}: no upgrade block to take out of the add-on's notes. "
+            "Update UPGRADE_NOTES_START in build.py with the chart."
+        )
+    notes.write_text(text[: block[0]] + text[block[1] :], encoding="utf-8")
+
+
+# The Release objects Amazon EKS fills in when it renders an add-on. The rest
+# (IsInstall, IsUpgrade, Revision, Service, ...) would say nothing true of an
+# add-on, and EKS refuses a chart that names one.
+EKS_RELEASE_OBJECT: "re.Pattern[str]" = re.compile(
+    r"\.Release\.(?!(?:Name|Namespace)\b)[A-Za-z]+"
+)
+
+
+def refuse_release_objects(chart: Path) -> None:
+    """Amazon EKS fills in .Release.Name and .Release.Namespace only: no template may name another Release object."""
+    for template in sorted((chart / "templates").rglob("*")):
+        if not template.is_file():
+            continue
+        named: Optional["re.Match[str]"] = EKS_RELEASE_OBJECT.search(
+            template.read_text(encoding="utf-8")
+        )
+        if named:
+            raise ValueError(
+                f"{template.relative_to(chart)} names {named.group(0)}, and an EKS add-on may "
+                "name no Release object but .Release.Name and .Release.Namespace."
+            )
+
+
 def refuse_api_version_reads(chart: Path) -> None:
     """Amazon EKS renders an add-on with no cluster to ask: no template may read an API version off one."""
     for template in sorted((chart / "templates").rglob("*")):
@@ -794,6 +994,53 @@ def refuse_api_version_reads(chart: Path) -> None:
             )
 
 
+# The agent chart's _ai-agent.tpl uses Helm's `lookup` to skip remediation
+# RoleBindings for namespaces that do not exist yet during a live `helm install`.
+# Amazon EKS renders an add-on offline and refuses any template that names
+# `lookup` (and the add-on does not expose remediation writes anyway).
+AI_AGENT_LOOKUP_AVAILABILITY_LINE: "re.Pattern[str]" = re.compile(
+    r'\{\{- \$clusterLookupAvailable := not \(empty \(lookup "v1" "Namespace" "" "default"\)\) -\}\}\n'
+)
+AI_AGENT_LOOKUP_BRANCH_BLOCK: "re.Pattern[str]" = re.compile(
+    r'\{\{- if and \$clusterLookupAvailable \(empty \(lookup "v1" "Namespace" "" \$namespace\)\) \}\}\n'
+    r"\{\{- \$missingWriteNamespaces = append \$missingWriteNamespaces \$namespace -\}\}\n"
+    r"\{\{- else \}\}\n"
+    r"(\{\{- \$writeNamespaces = append \$writeNamespaces \$namespace -\}\}\n)"
+    r"\{\{- end \}\}\n"
+)
+LOOKUP_WORD: "re.Pattern[str]" = re.compile(r"\blookup\b")
+
+
+def remove_cluster_lookups(chart: Path) -> None:
+    """Strip Helm `lookup` calls from _ai-agent.tpl: EKS add-ons render offline and forbid `lookup`."""
+    ai_agent_tpl: Path = chart / "templates" / "_ai-agent.tpl"
+    if not ai_agent_tpl.is_file():
+        return
+    text: str = ai_agent_tpl.read_text(encoding="utf-8")
+    if not LOOKUP_WORD.search(text):
+        return
+    text, removed_avail = AI_AGENT_LOOKUP_AVAILABILITY_LINE.subn("", text, count=1)
+    text, removed_branch = AI_AGENT_LOOKUP_BRANCH_BLOCK.subn(r"\1", text, count=1)
+    if removed_avail != 1 or removed_branch != 1:
+        raise ValueError(
+            f"{ai_agent_tpl}: could not strip the namespace lookup block for the EKS add-on. "
+            "Update AI_AGENT_LOOKUP_* patterns in build.py with the chart."
+        )
+    ai_agent_tpl.write_text(text, encoding="utf-8")
+
+
+def refuse_lookup_calls(chart: Path) -> None:
+    """Amazon EKS renders an add-on with no cluster to ask: no template may call `lookup`."""
+    for template in sorted((chart / "templates").rglob("*")):
+        if template.is_file() and LOOKUP_WORD.search(
+            template.read_text(encoding="utf-8")
+        ):
+            raise ValueError(
+                f"{template.relative_to(chart)} calls `lookup` against the cluster, "
+                "which an EKS add-on may not."
+            )
+
+
 def build_aws_eks_addon(
     out: Path, version: str, edition: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
@@ -801,6 +1048,10 @@ def build_aws_eks_addon(
     copy_agent_chart(chart, version)
     remove_openshift_notes(chart)
     refuse_api_version_reads(chart)
+    remove_cluster_lookups(chart)
+    refuse_lookup_calls(chart)
+    remove_upgrade_notes(chart)
+    refuse_release_objects(chart)
 
     values_path: Path = chart / "values.yaml"
     editor: ValuesEditor = ValuesEditor(values_path.read_text(encoding="utf-8"))
@@ -819,9 +1070,10 @@ def build_aws_eks_addon(
     # form AWS checks, and the one it rewrites for every other Region.
     for entry in plan:
         repository, tag = split_reference(entry["target"])
-        path: List[str] = entry["values"].split(".")
-        editor.set(path + ["repository"], repository)
-        editor.set(path + ["tag"], tag)
+        for image_values in entry["values"]:
+            path: List[str] = image_values.split(".")
+            editor.set(path + ["repository"], repository)
+            editor.set(path + ["tag"], tag)
 
     # Off, and with no image to run: the add-on ships no image it does not offer.
     for feature in ("profiling", "debug"):

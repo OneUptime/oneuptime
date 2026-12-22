@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
@@ -18,7 +19,6 @@ import MonitorOverview from "../../../../App/FeatureSet/StatusPage/src/Component
 import SubscribeSideMenu from "../../../../App/FeatureSet/StatusPage/src/Pages/Subscribe/SideMenu";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import Color from "../../../Types/Color";
-import { SIDE_MENU_ITEM_TITLE_TEST_ID } from "../../../UI/Components/SideMenu/SideMenuEntryState";
 import Navigation from "../../../UI/Utils/Navigation";
 
 /*
@@ -162,10 +162,10 @@ describe.each(["es", "nl", "fa"])("a status page in %s", (language: string) => {
     );
 
     expect(
-      screen
-        .getAllByTestId(SIDE_MENU_ITEM_TITLE_TEST_ID)
-        .map((title: HTMLElement): string => {
-          return (title.textContent || "").trim();
+      within(screen.getByTestId("subscribe-channel-nav"))
+        .getAllByRole("link")
+        .map((link: HTMLElement): string => {
+          return (link.textContent || "").trim();
         }),
     ).toEqual(
       MENU_KEYS.map((key: string): string => {

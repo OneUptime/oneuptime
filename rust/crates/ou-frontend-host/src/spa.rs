@@ -1,0 +1,1762 @@
+//! Static frontend SPA host for all 5 OneUptime SPAs (`/accounts`, `/dashboard`,
+//! `/admin`, `/status-page`, `/public-dashboard`), exact segment-boundary
+//! `RouteReservations`, neutral `ProductBranding` hook for `/manifest.json`,
+//! custom-domain fallback dispatch, root feed/discovery endpoints, and static-allowlist
+//! `/install/:name[/:file]` script host (`#13756`).
+
+use crate::feeds::{StatusPageMaintenanceFeedData, StatusPageRssFeedData};
+use crate::ingress::{
+    apply_static_asset_headers, content_type_for_path, is_primary_host, serve_precompressed_file,
+    static_asset_cache_key, EdgeRateLimiter,
+};
+use crate::public_pages::{
+    is_uuid, read_frontend_tailwind_classes, status_page_loads_tailwind_runtime,
+    StatusPageBootstrap,
+};
+use crate::tls::normalize_hostname;
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
+use ou_config::EnvSource;
+use ou_security::OnCallCalendarFeedRateLimit;
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+mod branding_and_resolver;
+mod feeds;
+mod install_scripts;
+
+pub use branding_and_resolver::{
+    apply_product_branding_to_manifest, replace_product_name_words, request_access_token,
+    CustomDomainKind, DefaultProductBrandingProvider, FrontendDomainResolver, ProductBranding,
+    ProductBrandingProvider, PublicDashboardDocumentMeta, RequestSession, SessionReadError,
+    StaticProductBrandingProvider, StatusPageDocumentMeta, DEFAULT_PRODUCT_NAME,
+    NOT_A_MASTER_ADMIN_MESSAGE,
+};
+pub use install_scripts::{
+    get_install_script_entry, get_install_script_file, install_not_found_text, served_version,
+    stamp_diagnose_script, InstallScriptEntry, InstallScriptHost, DIAGNOSE_SCRIPT_FILE,
+    INSTALL_NOT_FOUND_HEADLINE, INSTALL_SCRIPTS, INSTALL_SCRIPTS_ROUTE, INSTALL_SCRIPT_FILE,
+    TROUBLESHOOT_SCRIPT_FILE,
+};
+
+// ============================================================================
+// Exact Segment-Boundary RouteReservations (parity with RouteReservations.ts)
+// ============================================================================
+
+/// All ingest route prefixes reserved against SPA HTML fallbacks.
+pub const INGEST_ROUTE_PREFIXES_TO_SKIP: &[&str] = &[
+    "/telemetry",
+    "/otlp",
+    "/opentelemetry.proto.collector",
+    "/fluentd",
+    "/syslog",
+    "/session-replay",
+    "/source-maps",
+    "/dsyms",
+    "/vercel",
+    "/aws-firehose",
+    "/gcp-pubsub",
+    "/opamp",
+    "/android-agent",
+    "/kubernetes-cost",
+    "/security-events",
+    "/change-events",
+    "/openlineage",
+    "/dbt",
+    "/fivetran",
+    "/airbyte",
+    "/pyroscope",
+    "/prometheus",
+    "/loki",
+    "/services",
+    "/datadog",
+    "/sentry",
+    "/api/v2/logs",
+    "/metrics",
+    "/probe-ingest",
+    "/ingestor",
+    "/probe",
+    "/monitor",
+    "/server-monitor-ingest",
+    "/server-monitor",
+    "/incoming-request-ingest",
+    "/incoming-request",
+    "/heartbeat",
+    "/incoming-email",
+    "/worker",
+    "/runbook",
+];
+
+/// Route prefixes that the Dashboard SPA catch-all fallback MUST NOT answer.
+pub const DASHBOARD_FALLBACK_EXTRA_PREFIXES: &[&str] = &[
+    "/status-page",
+    "/status-page-api",
+    "/status-page-sso-api",
+    "/status-page-oidc-api",
+    "/status-page-identity-api",
+    "/public-dashboard",
+    "/public-dashboard-api",
+    "/api",
+    "/identity",
+    "/notification",
+    "/realtime",
+    "/workflow",
+    "/workers",
+    "/mcp",
+    "/analytics-api",
+    "/file",
+    "/docs",
+    "/reference",
+    "/install",
+    "/oneuptime-assets",
+    "/.well-known",
+    "/l",
+    "/manifest.json",
+    "/service-worker.js",
+    "/sw.js",
+    "/browserconfig.xml",
+    "/rss",
+    "/llms.txt",
+    "/maintenance.ics",
+];
+
+/// Route prefixes that the StatusPage custom-domain catch-all fallback MUST NOT answer.
+pub const STATUS_PAGE_DOMAIN_FALLBACK_EXTRA_PREFIXES: &[&str] = &[
+    "/status-page-api",
+    "/status-page-sso-api",
+    "/status-page-oidc-api",
+    "/status-page-identity-api",
+    "/public-dashboard-api",
+    "/install",
+    "/oneuptime-assets",
+    "/.well-known",
+    "/rss",
+    "/llms.txt",
+    "/maintenance.ics",
+];
+
+/// Static built folders under every SPA prefix where missing files MUST return `404 no-store`.
+pub const FRONTEND_STATIC_FOLDERS: &[&str] = &["dist", "assets"];
+
+/// Prefix match on exact path segment boundaries: `path == prefix || path.starts_with("{prefix}/")`.
+/// Ensures e.g. `/server-monitor` does NOT reserve `/server-monitor-ingest/...` and
+/// `/runbook` does NOT reserve `/runbooks`.
+pub fn is_route_reserved_against_spa_fallback(prefixes: &[&str], path: &str) -> bool {
+    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    prefixes.iter().any(|&prefix| {
+        clean == prefix
+            || (clean.starts_with(prefix) && clean.as_bytes().get(prefix.len()) == Some(&b'/'))
+    })
+}
+
+/// Returns `true` if `path` must NOT be answered by the Dashboard SPA fallback.
+pub fn should_skip_dashboard_fallback_route(path: &str) -> bool {
+    is_route_reserved_against_spa_fallback(DASHBOARD_FALLBACK_EXTRA_PREFIXES, path)
+        || is_route_reserved_against_spa_fallback(INGEST_ROUTE_PREFIXES_TO_SKIP, path)
+}
+
+/// Returns `true` if `path` must NOT be answered by the custom-domain StatusPage fallback.
+pub fn should_skip_status_page_domain_fallback_route(path: &str) -> bool {
+    is_route_reserved_against_spa_fallback(STATUS_PAGE_DOMAIN_FALLBACK_EXTRA_PREFIXES, path)
+        || is_route_reserved_against_spa_fallback(INGEST_ROUTE_PREFIXES_TO_SKIP, path)
+}
+
+/// Returns `true` if `path` points to a built static file (`/<app>/dist/*` or `/<app>/assets/*`).
+pub fn is_frontend_static_file_path(route_prefix: &str, path: &str) -> bool {
+    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    FRONTEND_STATIC_FOLDERS
+        .iter()
+        .any(|folder| clean.starts_with(&format!("{route_prefix}/{folder}/")))
+}
+
+// ============================================================================
+// StatusPage Fallback CSP (parity with StatusPageContentSecurityPolicy.ts)
+// ============================================================================
+
+/// Strict fallback Content-Security-Policy applied ONLY to documents served under `/status-page*`
+/// (shared origin with the authenticated app). Intentionally omitted on custom-domain `/`.
+pub const STATUS_PAGE_FALLBACK_CSP: &str =
+    "script-src 'self' 'unsafe-inline' https:; script-src-attr 'none'; object-src 'none'; base-uri 'none'";
+
+/// Returns `true` iff `path` is `/status-page`, `/status-page/`, or `/status-page/*`.
+pub fn is_status_page_fallback_document_path(path: &str) -> bool {
+    let clean = path.split('?').next().unwrap_or(path);
+    clean == "/status-page" || clean == "/status-page/" || clean.starts_with("/status-page/")
+}
+
+// ============================================================================
+// All 5 SPA Apps & Static Host Router
+// ============================================================================
+
+/// Identifier for each of the 5 frontend SPAs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpaApp {
+    /// `/accounts` (`primary_host_only = true`, `static_files_on_every_host = true`).
+    Accounts,
+    /// `/dashboard` (`primary_host_only = true`).
+    Dashboard,
+    /// `/admin` (`primary_host_only = true`, MasterAdmin gated).
+    Admin,
+    /// `/status-page` (primary + custom domain).
+    StatusPage,
+    /// `/public-dashboard` (primary + custom domain).
+    PublicDashboard,
+}
+
+impl SpaApp {
+    /// URL mount prefix for this SPA.
+    pub fn route_prefix(self) -> &'static str {
+        match self {
+            Self::Accounts => "/accounts",
+            Self::Dashboard => "/dashboard",
+            Self::Admin => "/admin",
+            Self::StatusPage => "/status-page",
+            Self::PublicDashboard => "/public-dashboard",
+        }
+    }
+
+    /// Its folder under `packages/App/FeatureSet`, where the image keeps its
+    /// `public/` files (`dist/`, `assets/`) as the Node image does.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Accounts => "Accounts",
+            Self::Dashboard => "Dashboard",
+            Self::Admin => "AdminDashboard",
+            Self::StatusPage => "StatusPage",
+            Self::PublicDashboard => "PublicDashboard",
+        }
+    }
+
+    /// Every SPA, in the order Node registers them.
+    pub const ALL: [Self; 5] = [
+        Self::Accounts,
+        Self::Dashboard,
+        Self::Admin,
+        Self::StatusPage,
+        Self::PublicDashboard,
+    ];
+
+    /// Whether HTML documents of this SPA are restricted to the primary host.
+    pub fn primary_host_only(self) -> bool {
+        matches!(self, Self::Accounts | Self::Dashboard | Self::Admin)
+    }
+
+    /// Whether built static files (`dist/`, `assets/`, `env.js`) stay accessible on every host
+    /// even when `primary_host_only` is true (required for `FormDomainPage`).
+    pub fn static_files_on_every_host(self) -> bool {
+        matches!(
+            self,
+            Self::Accounts | Self::StatusPage | Self::PublicDashboard
+        )
+    }
+}
+
+/// Configuration for the static SPA host.
+#[derive(Debug, Clone)]
+pub struct SpaHostConfig {
+    /// Normalized primary `HOST` (e.g. `"oneuptime.com"` or `"localhost"`).
+    pub primary_host: String,
+    /// Public HTTP scheme (`"http"` or `"https"`).
+    pub http_protocol: String,
+    /// Whether SaaS billing mode is active (`BILLING_ENABLED`).
+    pub billing_enabled: bool,
+    /// Public environment variables serialized into `env.js` and inlined into SPA HTML
+    /// ([`frontend_environment`]; by default, this process's).
+    pub public_env: BTreeMap<String, String>,
+    /// Root directories containing built `dist/` and `assets/` per SPA (by default, where the
+    /// image keeps them: [`image_app_public_dirs`]).
+    pub app_public_dirs: HashMap<SpaApp, PathBuf>,
+    /// Base `manifest.json` JSON document.
+    pub base_manifest: serde_json::Value,
+    /// Service worker script contents served at `/service-worker.js` and `/sw.js`.
+    pub service_worker_js: String,
+    /// `browserconfig.xml` content served at `/browserconfig.xml`.
+    pub browserconfig_xml: String,
+}
+
+impl Default for SpaHostConfig {
+    fn default() -> Self {
+        Self {
+            primary_host: "localhost".to_string(),
+            http_protocol: "https".to_string(),
+            billing_enabled: false,
+            public_env: frontend_environment(
+                &EnvSource::from_process_env().unwrap_or_default(),
+                &process_environment_names(),
+            ),
+            app_public_dirs: image_app_public_dirs(&image_files_root()),
+            base_manifest: serde_json::json!({
+                "id": "/dashboard",
+                "name": "OneUptime",
+                "short_name": "OneUptime",
+                "description": "OneUptime - Open-source observability and status page platform.",
+                "start_url": "/dashboard",
+                "display": "standalone",
+                "iarc_rating_id": "oneuptime-rating",
+                "scope_extensions": [{"origin": "https://*.oneuptime.com"}],
+                "screenshots": [{"src": "/dashboard/assets/img/screenshot.png"}],
+                "icons": [{"src": "/dashboard/assets/img/OneUptimePNG/1.png", "sizes": "192x192"}],
+                "shortcuts": [
+                    {
+                        "name": "OneUptime Incidents",
+                        "short_name": "Incidents",
+                        "description": "Open OneUptime incidents",
+                        "url": "/dashboard"
+                    }
+                ]
+            }),
+            service_worker_js: "self.addEventListener('fetch', () => {});\n".to_string(),
+            browserconfig_xml: r#"<?xml version="1.0" encoding="utf-8"?><browserconfig><msapplication><tile><TileColor>#000000</TileColor></tile></msapplication></browserconfig>"#.to_string(),
+        }
+    }
+}
+
+/// Shared runtime state for the SPA host.
+#[derive(Debug, Clone)]
+pub struct SpaHostState {
+    /// SPA configuration.
+    pub config: Arc<SpaHostConfig>,
+    /// Neutral branding hook.
+    pub branding: Arc<dyn ProductBrandingProvider>,
+    /// Custom-domain & public page resolver.
+    pub resolver: Arc<dyn FrontendDomainResolver>,
+    /// Rate limiter protecting RSS feeds.
+    pub rss_limiter: Arc<EdgeRateLimiter>,
+    /// What the maintenance calendars' requests are counted by, per page and address, with the
+    /// on-call calendars' limits.
+    pub calendar_limits: OnCallCalendarFeedRateLimit,
+}
+
+/// The maintenance calendar a request names, as it is counted
+/// (`StatusPageMaintenanceCalendarFeed.getRateLimitKey`): a short hash, so a host name never
+/// becomes a raw key.
+fn calendar_limit_key(id_or_host: &str) -> String {
+    let page = id_or_host.trim().to_lowercase();
+    if page.is_empty() {
+        return "none".to_string();
+    }
+    let digest = hex::encode(Sha256::digest(page.as_bytes()));
+    format!("s:{}", digest.get(..16).unwrap_or_default())
+}
+
+impl SpaHostState {
+    /// Renders the served `env.js` payload, its JSON plain as getFrontendEnvironmentScript
+    /// writes it: a script file of its own, no HTML around it.
+    pub fn render_env_js(&self) -> String {
+        frontend_environment_script(&self.public_env_json().to_string())
+    }
+
+    /// The same script written into a page's HTML (getInlineFrontendEnvironmentScript): its
+    /// JSON escaped for the `<script>` element it is in.
+    fn render_inline_env_js(&self) -> String {
+        frontend_environment_script(&inline_script_json(&self.public_env_json()))
+    }
+
+    /// The public environment as a JSON object.
+    fn public_env_json(&self) -> serde_json::Value {
+        serde_json::Value::Object(
+            self.config
+                .public_env
+                .iter()
+                .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
+                .collect(),
+        )
+    }
+
+    /// Node's `ensureMasterAdminPageAccess`: the admin dashboard's page is
+    /// refused to a session read as not a master admin's, and with the
+    /// error when the session cannot be read. With no session, or an
+    /// expired one, the page loads, and the app signs in or renews.
+    async fn admin_page_refusal(&self, headers: &HeaderMap) -> Option<Response> {
+        let (status, message) = match self.resolver.read_session(headers).await {
+            Ok(RequestSession::Signed {
+                is_master_admin: false,
+            }) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                NOT_A_MASTER_ADMIN_MESSAGE.to_string(),
+            ),
+            Ok(_) => return None,
+            Err(error) => (error.status, error.message),
+        };
+        let mut refusal_headers = HeaderMap::new();
+        Self::apply_private_spa_headers(&mut refusal_headers);
+        let body = serde_json::json!({ "message": message });
+        Some((status, refusal_headers, axum::Json(body)).into_response())
+    }
+
+    fn apply_private_spa_headers(headers: &mut HeaderMap) {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+        );
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        headers.insert(
+            HeaderName::from_static("x-xss-protection"),
+            HeaderValue::from_static("1; mode=block"),
+        );
+    }
+
+    /// A page of `app`'s: the environment, the Tailwind stylesheet its build compiled (Tailwind's
+    /// runtime where it compiled none or `force_tailwind_runtime` is set) and the entry script its
+    /// build named, as the app's `views/index.ejs` takes `tailwindStylesheetHref` and
+    /// `entryScriptSrc`.
+    fn render_spa_html(
+        &self,
+        app: SpaApp,
+        app_id: &str,
+        title: &str,
+        lang_dir: (&str, &str),
+        extra_head: &str,
+        extra_script: &str,
+    ) -> String {
+        self.render_spa_html_with_runtime(
+            app,
+            app_id,
+            title,
+            lang_dir,
+            extra_head,
+            extra_script,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_spa_html_with_runtime(
+        &self,
+        app: SpaApp,
+        app_id: &str,
+        title: &str,
+        (lang, dir): (&str, &str),
+        extra_head: &str,
+        extra_script: &str,
+        force_tailwind_runtime: bool,
+    ) -> String {
+        let env_js = self.render_inline_env_js();
+        let safe_title = escape_html(title);
+        let prefix = app.route_prefix();
+        let dist = self
+            .config
+            .app_public_dirs
+            .get(&app)
+            .map(|public| public.join("dist"));
+        let stylesheet = if force_tailwind_runtime {
+            None
+        } else {
+            dist.as_deref()
+                .and_then(|dist| tailwind_stylesheet_href(dist, prefix))
+        };
+        let styles = match stylesheet {
+            Some(href) => {
+                format!(r#"<link rel="stylesheet" href="{href}" data-oneuptime-tailwind>"#)
+            }
+            None => format!(
+                r#"<script src="{prefix}/assets/js/{TAILWIND_RUNTIME_FILE}"></script><script src="{prefix}/assets/js/tailwind-reading-direction.js"></script>"#
+            ),
+        };
+        let entry = escape_html(&entry_script_src(dist.as_deref(), prefix));
+        format!(
+            r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>{safe_title}</title>{extra_head}<script>{env_js}</script>{extra_script}{styles}</head><body><div id="root" data-app="{app_id}"></div><script type="module" src="{entry}"></script></body></html>"#
+        )
+    }
+
+    /// Serves a static file under `/<app>/dist/*` or `/<app>/assets/*`.
+    /// Missing files ALWAYS answer `404 text/plain` with `Cache-Control: no-store` (NEVER SPA HTML).
+    pub fn serve_spa_static_file(
+        &self,
+        app: SpaApp,
+        host: &str,
+        full_path: &str,
+        accept_encoding: Option<&str>,
+    ) -> Response {
+        let is_primary = is_primary_host(Some(host), &self.config.primary_host);
+        if app.primary_host_only() && !app.static_files_on_every_host() && !is_primary {
+            return missing_static_file_response();
+        }
+        let prefix = app.route_prefix();
+        let rel = full_path
+            .strip_prefix(prefix)
+            .unwrap_or(full_path)
+            .trim_start_matches('/');
+        let Some(root) = self.config.app_public_dirs.get(&app) else {
+            return missing_static_file_response();
+        };
+
+        let is_hashed_immutable = static_asset_cache_key(host, full_path).is_some();
+        let cache_control = if is_hashed_immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=0, must-revalidate"
+        };
+
+        // Try precompressed sibling first for compressible extensions
+        if let Some(mut resp) = serve_precompressed_file(root, rel, accept_encoding, cache_control)
+        {
+            if is_hashed_immutable {
+                apply_static_asset_headers(resp.status(), resp.headers_mut(), is_primary);
+            } else {
+                resp.headers_mut().insert(
+                    header::X_CONTENT_TYPE_OPTIONS,
+                    HeaderValue::from_static("nosniff"),
+                );
+            }
+            return resp;
+        }
+
+        // Serve non-compressible files (e.g. woff2/png) directly if safely inside root
+        let Some(path) = safe_join(root, rel) else {
+            return missing_static_file_response();
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return missing_static_file_response();
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(content_type_for_path(&path)),
+        );
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
+        if is_hashed_immutable {
+            apply_static_asset_headers(StatusCode::OK, &mut headers, is_primary);
+        } else {
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+        }
+        (StatusCode::OK, headers, Bytes::from(bytes)).into_response()
+    }
+
+    /// Handles a request for a specific SPA path or custom-domain fallback (GET semantics).
+    pub async fn handle_request(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        client_ip: IpAddr,
+    ) -> Response {
+        self.handle_request_with_method(&Method::GET, headers, uri, client_ip)
+            .await
+    }
+
+    /// Handles a request with its HTTP method (`GET` / `HEAD`), preserving headers and status
+    /// while stripping the response body on `HEAD`.
+    pub async fn handle_request_with_method(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        client_ip: IpAddr,
+    ) -> Response {
+        let response = self.dispatch_request(headers, uri, client_ip).await;
+        if method == Method::HEAD {
+            let (parts, _body) = response.into_parts();
+            return Response::from_parts(parts, Body::empty());
+        }
+        response
+    }
+
+    /// Handles status page RSS, maintenance calendar (`.ics`), and status page /
+    /// public dashboard `llms.txt` routes (`/rss`, `/maintenance.ics`, `/llms.txt`,
+    /// `/status-page/{id}/{rss,maintenance.ics,llms.txt}`,
+    /// `/public-dashboard/{id}/llms.txt`). Returns `None` for any non-feed path or
+    /// non-GET/HEAD method.
+    pub async fn handle_feed_request(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        client_ip: IpAddr,
+    ) -> Option<Response> {
+        if method != Method::GET && method != Method::HEAD {
+            return None;
+        }
+        let raw_host = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let is_primary = is_primary_host(Some(raw_host), &self.config.primary_host);
+        let response = self
+            .dispatch_feed_request(headers, uri, raw_host, is_primary, client_ip)
+            .await?;
+        if method == Method::HEAD {
+            let (parts, _body) = response.into_parts();
+            return Some(Response::from_parts(parts, Body::empty()));
+        }
+        Some(response)
+    }
+
+    async fn dispatch_feed_request(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        raw_host: &str,
+        is_primary: bool,
+        client_ip: IpAddr,
+    ) -> Option<Response> {
+        let path = uri.path();
+        match path {
+            // The page is the one the host names, as Node's page data reads it.
+            "/rss" => {
+                let hostname = crate::public_pages::request_hostname(raw_host);
+                return Some(
+                    self.handle_rss(headers, uri, raw_host, hostname, false, client_ip)
+                        .await,
+                );
+            }
+            "/maintenance.ics" => {
+                let hostname = crate::public_pages::request_hostname(raw_host);
+                return Some(
+                    self.handle_maintenance_ics(headers, uri, raw_host, hostname, false, client_ip)
+                        .await,
+                );
+            }
+            "/llms.txt" => {
+                return Some(
+                    self.handle_root_llms_txt(headers, raw_host, is_primary)
+                        .await,
+                );
+            }
+            _ => {}
+        }
+
+        // Subpath status-page / public-dashboard feeds & llms.txt
+        if let Some(rest) = path.strip_prefix("/status-page/") {
+            if let Some(id) = rest.strip_suffix("/rss") {
+                if !id.is_empty() && !id.contains('/') {
+                    return Some(
+                        self.handle_rss(headers, uri, raw_host, id, true, client_ip)
+                            .await,
+                    );
+                }
+            }
+            if let Some(id) = rest.strip_suffix("/maintenance.ics") {
+                if !id.is_empty() && !id.contains('/') {
+                    return Some(
+                        self.handle_maintenance_ics(headers, uri, raw_host, id, true, client_ip)
+                            .await,
+                    );
+                }
+            }
+            if let Some(id) = rest.strip_suffix("/llms.txt") {
+                if !id.is_empty() && !id.contains('/') {
+                    return Some(
+                        self.handle_status_page_llms_txt(headers, raw_host, id, true)
+                            .await,
+                    );
+                }
+            }
+        }
+        if let Some(rest) = path.strip_prefix("/public-dashboard/") {
+            if let Some(id) = rest.strip_suffix("/llms.txt") {
+                if !id.is_empty() && !id.contains('/') {
+                    return Some(
+                        self.handle_public_dashboard_llms_txt(headers, raw_host, id, true)
+                            .await,
+                    );
+                }
+            }
+        }
+        None
+    }
+
+    async fn dispatch_request(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        client_ip: IpAddr,
+    ) -> Response {
+        let path = uri.path();
+        // FormDomainPage & host dispatch strictly use raw `Host` header — NEVER `X-Forwarded-Host`!
+        let raw_host = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let is_primary = is_primary_host(Some(raw_host), &self.config.primary_host);
+        let accept_encoding = headers
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok());
+
+        // Root static/feed/discovery endpoints
+        match path {
+            "/manifest.json" => return self.handle_manifest().await,
+            "/service-worker.js" | "/sw.js" => return self.handle_service_worker(),
+            "/browserconfig.xml" => return self.handle_browserconfig(),
+            _ => {}
+        }
+
+        if let Some(feed_resp) = self
+            .dispatch_feed_request(headers, uri, raw_host, is_primary, client_ip)
+            .await
+        {
+            return feed_resp;
+        }
+
+        // Direct SPA prefix dispatch
+        for app in [
+            SpaApp::Accounts,
+            SpaApp::Dashboard,
+            SpaApp::Admin,
+            SpaApp::StatusPage,
+            SpaApp::PublicDashboard,
+        ] {
+            let prefix = app.route_prefix();
+            if path == format!("{prefix}/env.js") {
+                if app.primary_host_only() && !app.static_files_on_every_host() && !is_primary {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                return self.env_js_response();
+            }
+            if is_frontend_static_file_path(prefix, path) {
+                return self.serve_spa_static_file(app, raw_host, path, accept_encoding);
+            }
+            if path == prefix || path.starts_with(&format!("{prefix}/")) {
+                return self
+                    .handle_spa_document(app, headers, path, raw_host, is_primary)
+                    .await;
+            }
+        }
+
+        // Primary host `/` fallback to Dashboard when !billing_enabled
+        if is_primary {
+            if should_skip_dashboard_fallback_route(path) {
+                return (
+                    StatusCode::NOT_FOUND,
+                    [(header::CACHE_CONTROL, "no-store")],
+                    "Not Found",
+                )
+                    .into_response();
+            }
+            return self
+                .handle_spa_document(SpaApp::Dashboard, headers, path, raw_host, true)
+                .await;
+        }
+
+        // Custom-domain fallback dispatch:
+        // 1. Skip reserved prefixes
+        if should_skip_status_page_domain_fallback_route(path) {
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CACHE_CONTROL, "no-store")],
+                "Not Found",
+            )
+                .into_response();
+        }
+        // 2. Custom-domain missing /dist/* or /assets/* -> 404 text/plain no-store
+        if path.starts_with("/dist/") || path.starts_with("/assets/") {
+            return self.serve_spa_static_file(
+                SpaApp::StatusPage,
+                raw_host,
+                &format!("/status-page{path}"),
+                accept_encoding,
+            );
+        }
+        // 3. Dispatch order: DashboardDomain -> FormDomain (raw Host only!) -> StatusPage
+        // (Frontend/Index.ts). A form's page is served at a raw Host `getRequestHost` reads as
+        // a host - any other is the status page's - and each page is looked up by the host it
+        // is asked for at, as Node's page data reads it.
+        let hostname = crate::public_pages::request_hostname(raw_host);
+        let kind = self.resolver.resolve_custom_domain(raw_host).await;
+        let form_host = match kind {
+            Some(CustomDomainKind::FormDomain) => {
+                ou_http_kit::request_host::normalize_request_host(raw_host)
+            }
+            _ => None,
+        };
+        match (kind, form_host) {
+            (Some(CustomDomainKind::DashboardDomain { .. }), _) => {
+                self.render_public_dashboard_document(hostname, false).await
+            }
+            (_, Some(form_host)) => {
+                let client_ip = client_ip.to_string();
+                let title = self
+                    .resolver
+                    .form_name_on_custom_domain(&form_host, Some(&client_ip))
+                    .await
+                    .unwrap_or(form_host);
+                self.render_form_domain_document(&title)
+            }
+            _ => {
+                self.render_status_page_document(raw_host, hostname, path, false)
+                    .await
+            }
+        }
+    }
+
+    fn request_protocol(&self, headers: &HeaderMap) -> &str {
+        match headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+        {
+            Some(p) if p.eq_ignore_ascii_case("https") => "https",
+            Some(p) if p.eq_ignore_ascii_case("http") => "http",
+            _ => self.config.http_protocol.as_str(),
+        }
+    }
+
+    fn request_host_authority<'a>(&'a self, raw_host: &'a str) -> &'a str {
+        let trimmed = raw_host.trim();
+        if trimmed.is_empty() {
+            self.config.primary_host.as_str()
+        } else {
+            trimmed
+        }
+    }
+
+    async fn current_product_name(&self) -> String {
+        let branding = self.branding.current_branding().await;
+        branding
+            .as_ref()
+            .map_or(
+                DEFAULT_PRODUCT_NAME,
+                ProductBranding::effective_product_name,
+            )
+            .to_string()
+    }
+
+    /// `env.js` (`sendFrontendEnvironmentResponse`): JavaScript, kept by no browser or cache.
+    fn env_js_response(&self) -> Response {
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/javascript"),
+                (header::CACHE_CONTROL, FRONTEND_ENVIRONMENT_CACHE_CONTROL),
+                (header::PRAGMA, "no-cache"),
+                (header::EXPIRES, "0"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            self.render_env_js(),
+        )
+            .into_response()
+    }
+
+    async fn handle_spa_document(
+        &self,
+        app: SpaApp,
+        headers: &HeaderMap,
+        path: &str,
+        raw_host: &str,
+        is_primary: bool,
+    ) -> Response {
+        if app.primary_host_only() && !is_primary {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+
+        let branding = self.branding.current_branding().await;
+        let product_name = branding.as_ref().map_or(
+            DEFAULT_PRODUCT_NAME,
+            ProductBranding::effective_product_name,
+        );
+
+        match app {
+            SpaApp::Accounts => {
+                if !self.config.billing_enabled
+                    && path == "/accounts"
+                    && self.resolver.needs_first_account_setup().await
+                {
+                    return (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "/accounts/register")],
+                    )
+                        .into_response();
+                }
+                let html = self.render_spa_html(
+                    SpaApp::Accounts,
+                    "accounts",
+                    &format!("{product_name} Accounts"),
+                    ("en", "ltr"),
+                    "",
+                    "",
+                );
+                let mut resp_headers = HeaderMap::new();
+                resp_headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                Self::apply_private_spa_headers(&mut resp_headers);
+                (StatusCode::OK, resp_headers, html).into_response()
+            }
+            SpaApp::Dashboard => {
+                let html = self.render_spa_html(
+                    SpaApp::Dashboard,
+                    "dashboard",
+                    &format!("{product_name} Dashboard"),
+                    ("en", "ltr"),
+                    "",
+                    "",
+                );
+                let mut resp_headers = HeaderMap::new();
+                resp_headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                Self::apply_private_spa_headers(&mut resp_headers);
+                (StatusCode::OK, resp_headers, html).into_response()
+            }
+            SpaApp::Admin => {
+                if let Some(refusal) = self.admin_page_refusal(headers).await {
+                    return refusal;
+                }
+                let html = self.render_spa_html(
+                    SpaApp::Admin,
+                    "admin",
+                    &format!("{product_name} Admin"),
+                    ("en", "ltr"),
+                    "",
+                    "",
+                );
+                let mut resp_headers = HeaderMap::new();
+                resp_headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                Self::apply_private_spa_headers(&mut resp_headers);
+                (StatusCode::OK, resp_headers, html).into_response()
+            }
+            SpaApp::StatusPage => {
+                // A preview link names its page (`isStatusPagePreviewPath`); else the host does.
+                // Bare `/status-page` (without a trailing slash) names no page, just like `/status-page/`.
+                let (id_or_host, is_preview) = match path.strip_prefix("/status-page/") {
+                    Some(rest) => (rest.split('/').next().unwrap_or_default(), true),
+                    None if path == "/status-page" => ("", true),
+                    None => (crate::public_pages::request_hostname(raw_host), false),
+                };
+                self.render_status_page_document(raw_host, id_or_host, path, is_preview)
+                    .await
+            }
+            SpaApp::PublicDashboard => {
+                // Bare `/public-dashboard` (without a trailing slash) names no dashboard, just like `/public-dashboard/`.
+                let (id_or_host, is_preview) = match path.strip_prefix("/public-dashboard/") {
+                    Some(rest) => (rest.split('/').next().unwrap_or_default(), true),
+                    None if path == "/public-dashboard" => ("", true),
+                    None => (crate::public_pages::request_hostname(raw_host), false),
+                };
+                self.render_public_dashboard_document(id_or_host, is_preview)
+                    .await
+            }
+        }
+    }
+
+    async fn render_status_page_document(
+        &self,
+        raw_host: &str,
+        id_or_host: &str,
+        request_path: &str,
+        is_preview_path: bool,
+    ) -> Response {
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store, max-age=0"),
+        );
+        // Apply fallback StatusPage CSP ONLY on /status-page* (shared origin).
+        // Omitted on custom-domain `/` so isolated custom JS remains supported!
+        if is_status_page_fallback_document_path(request_path) {
+            resp_headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(STATUS_PAGE_FALLBACK_CSP),
+            );
+        }
+
+        let resolved = self
+            .resolver
+            .resolve_status_page(id_or_host, is_preview_path)
+            .await;
+
+        let dist_dir = self
+            .config
+            .app_public_dirs
+            .get(&SpaApp::StatusPage)
+            .map(|public| public.join("dist"));
+        let force_runtime = if dist_dir
+            .as_deref()
+            .and_then(|d| tailwind_stylesheet_href(d, SpaApp::StatusPage.route_prefix()))
+            .is_some()
+        {
+            let sheet_classes = dist_dir.as_deref().and_then(read_frontend_tailwind_classes);
+            status_page_loads_tailwind_runtime(
+                self.resolver.as_ref(),
+                (!raw_host.is_empty()).then_some(raw_host),
+                &self.config.primary_host,
+                is_preview_path,
+                resolved.as_ref(),
+                sheet_classes.as_ref(),
+            )
+            .await
+        } else {
+            false
+        };
+
+        // No page data - nothing names a page, or it could not be read - renders Node's
+        // defaults: a 200, kept out of search results only on a preview link.
+        let meta =
+            resolved.unwrap_or_else(|| StatusPageDocumentMeta {
+                allow_search_engine_indexing:
+                    crate::public_pages::is_search_engine_indexing_allowed(is_preview_path, None),
+                is_archived_or_missing: false,
+                ..StatusPageDocumentMeta::not_found()
+            });
+
+        if meta.is_archived_or_missing {
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+            let html = self.render_spa_html_with_runtime(
+                SpaApp::StatusPage,
+                "status-page",
+                "Status Page Not Found",
+                ("en", "ltr"),
+                "",
+                "",
+                force_runtime,
+            );
+            return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
+        }
+
+        // Node writes the header only to keep a page out of search results
+        // (`applyStatusPageRobotsHeader`).
+        if !meta.allow_search_engine_indexing || is_preview_path {
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+        }
+
+        let safe_bootstrap = meta
+            .bootstrap
+            .as_ref()
+            .map_or_else(|| "null".to_string(), StatusPageBootstrap::script_json);
+        let extra_head = format!(
+            r#"<meta name="oneuptime-theme" content="{}"><meta name="oneuptime-visual-theme" content="{}">"#,
+            escape_html(&meta.theme),
+            escape_html(&meta.visual_theme)
+        );
+        let extra_script =
+            format!(r#"<script>window.STATUS_PAGE_BOOTSTRAP = {safe_bootstrap};</script>"#);
+        let html = self.render_spa_html_with_runtime(
+            SpaApp::StatusPage,
+            "status-page",
+            &meta.title,
+            (&meta.lang, &meta.dir),
+            &extra_head,
+            &extra_script,
+            force_runtime,
+        );
+        (StatusCode::OK, resp_headers, html).into_response()
+    }
+
+    async fn render_public_dashboard_document(
+        &self,
+        id_or_host: &str,
+        is_preview: bool,
+    ) -> Response {
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store, max-age=0"),
+        );
+        // No dashboard data renders Node's defaults, a 200.
+        let meta = self
+            .resolver
+            .resolve_public_dashboard(id_or_host, is_preview)
+            .await
+            .unwrap_or_else(|| PublicDashboardDocumentMeta {
+                is_private_or_missing: false,
+                ..PublicDashboardDocumentMeta::not_found()
+            });
+        if meta.is_private_or_missing {
+            // No dashboard answers on this link: the app still loads and says so, as a 404 kept
+            // out of search results (applyPublicPageNotFound).
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+            let html = self.render_spa_html(
+                SpaApp::PublicDashboard,
+                "public-dashboard",
+                "Dashboard Not Found",
+                ("en", "ltr"),
+                "",
+                "",
+            );
+            return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
+        }
+        let extra_head = format!(
+            r#"<meta name="oneuptime-dashboard-theme" content="{}">"#,
+            escape_html(&meta.theme)
+        );
+        let html = self.render_spa_html(
+            SpaApp::PublicDashboard,
+            "public-dashboard",
+            &meta.title,
+            ("en", "ltr"),
+            &extra_head,
+            "",
+        );
+        (StatusCode::OK, resp_headers, html).into_response()
+    }
+
+    fn render_form_domain_document(&self, title: &str) -> Response {
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        Self::apply_private_spa_headers(&mut resp_headers);
+        let html = self.render_spa_html(
+            SpaApp::Accounts,
+            "accounts-form-domain",
+            title,
+            ("en", "ltr"),
+            "",
+            "",
+        );
+        (StatusCode::OK, resp_headers, html).into_response()
+    }
+}
+
+fn missing_static_file_response() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        "Not Found",
+    )
+        .into_response()
+}
+
+fn public_text_error_response(
+    status: StatusCode,
+    message: &'static str,
+    robots_directive: &'static str,
+) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static(robots_directive),
+    );
+    (status, headers, message).into_response()
+}
+
+enum MaintenanceEventQuery {
+    All,
+    Event(String),
+    Invalid,
+}
+
+fn parse_maintenance_event_query(uri: &Uri) -> MaintenanceEventQuery {
+    let Some(query) = uri.query() else {
+        return MaintenanceEventQuery::All;
+    };
+    let Some((_, raw_val)) =
+        url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "event")
+    else {
+        return MaintenanceEventQuery::All;
+    };
+    let trimmed = raw_val.trim();
+    if trimmed.is_empty() {
+        return MaintenanceEventQuery::All;
+    }
+    if is_uuid(trimmed) {
+        MaintenanceEventQuery::Event(trimmed.to_ascii_lowercase())
+    } else {
+        MaintenanceEventQuery::Invalid
+    }
+}
+
+/// `rel` under `root`, decoded as express.static decodes a file's address (`send`'s
+/// decodeURIComponent): `None` for one that does not decode, holds a NUL, or names a dotfile or
+/// nothing at all.
+fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = crate::ingress::decode_uri_component(rel)?;
+    if rel.contains('\0') {
+        return None;
+    }
+    let segments: Vec<&str> = rel.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() || segments.iter().any(|s| s.starts_with('.')) {
+        return None;
+    }
+    let mut joined = root.to_path_buf();
+    for seg in segments {
+        joined.push(seg);
+    }
+    joined.starts_with(root).then_some(joined)
+}
+
+// ============================================================================
+// The frontends' environment (Common/Server/Utils/FrontendEnvironment.ts)
+// ============================================================================
+
+/// What a page or `env.js` that carries the environment may be kept as
+/// (`FRONTEND_ENVIRONMENT_CACHE_CONTROL`).
+pub const FRONTEND_ENVIRONMENT_CACHE_CONTROL: &str = "private, no-store, no-cache, must-revalidate";
+
+/// Copied as they are (`FRONTEND_ENV_ALLOW_LIST`).
+pub const FRONTEND_ENV_ALLOW_LIST: &[&str] = &[
+    "NODE_ENV",
+    "HTTP_PROTOCOL",
+    "HOST",
+    "BILLING_ENABLED",
+    "BILLING_PUBLIC_KEY",
+    "IS_ENTERPRISE_EDITION",
+    "STRIPE_PUBLIC_KEY",
+    "VAPID_PUBLIC_KEY",
+    "VAPID_SUBJECT",
+    "VERSION",
+    "STATUS_PAGE_CNAME_RECORD",
+    "DASHBOARD_CNAME_RECORD",
+    "FORM_CNAME_RECORD",
+    "ANALYTICS_KEY",
+    "ANALYTICS_HOST",
+    "GIT_SHA",
+    "APP_VERSION",
+    "PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+    "PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY",
+    "DISABLE_TELEMETRY",
+    "SLACK_APP_CLIENT_ID",
+    "MICROSOFT_TEAMS_APP_CLIENT_ID",
+    "MICROSOFT_TEAMS_CLOUD",
+    "ZOOM_APP_CLIENT_ID",
+    "GOOGLE_MEET_APP_CLIENT_ID",
+    "MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_ID",
+    "GITHUB_APP_CLIENT_ID",
+    "GITHUB_APP_NAME",
+    "MICROSOFT_SIGN_IN_CLIENT_ID",
+    "GOOGLE_SIGN_IN_CLIENT_ID",
+    "CAPTCHA_ENABLED",
+    "CAPTCHA_SITE_KEY",
+    "INBOUND_EMAIL_DOMAIN",
+    "DISABLE_INSTANCE_CHECK_IN",
+    "GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY",
+];
+
+/// Never copied, whatever their names (`FRONTEND_ENV_DENY_LIST`).
+pub const FRONTEND_ENV_DENY_LIST: &[&str] = &[
+    "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+    "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+];
+
+/// Copied by the start of their names (`FRONTEND_ENV_ALLOW_PREFIXES`).
+pub const FRONTEND_ENV_ALLOW_PREFIXES: &[&str] = &["SUBSCRIPTION_PLAN_", "PUBLIC_"];
+
+/// Copied as `"true"` or `"false"` (`FRONTEND_SWITCHES`).
+pub const FRONTEND_SWITCHES: &[&str] = &[
+    "CAPTCHA_ENABLED",
+    "DISABLE_INSTANCE_CHECK_IN",
+    "DISABLE_TELEMETRY",
+    "GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY",
+];
+
+/// The browser-push public key's name, set only with its private key.
+pub const VAPID_PUBLIC_KEY_SETTING: &str = "VAPID_PUBLIC_KEY";
+
+/// Whether `name` is an OTLP exporter's headers variable, which carries a credential
+/// (`FRONTEND_OTLP_HEADERS_PATTERN`,
+/// `/^PUBLIC_(?:OTEL|OPENTELEMETRY)_EXPORTER_OTLP(?:_[A-Z0-9]+)*_HEADERS$/i`).
+pub fn is_otlp_headers_variable(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let Some(rest) = [
+        "PUBLIC_OTEL_EXPORTER_OTLP",
+        "PUBLIC_OPENTELEMETRY_EXPORTER_OTLP",
+    ]
+    .iter()
+    .find_map(|prefix| upper.strip_prefix(prefix)) else {
+        return false;
+    };
+    let Some(middle) = rest.strip_suffix("_HEADERS") else {
+        return false;
+    };
+    middle.is_empty()
+        || middle.strip_prefix('_').is_some_and(|words| {
+            words
+                .split('_')
+                .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric()))
+        })
+}
+
+/// Whether the frontends may read the variable `name` (`getFrontendEnvVars`).
+pub fn is_frontend_variable(name: &str) -> bool {
+    if FRONTEND_ENV_DENY_LIST.contains(&name) || is_otlp_headers_variable(name) {
+        return false;
+    }
+    FRONTEND_ENV_ALLOW_LIST.contains(&name)
+        || FRONTEND_ENV_ALLOW_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// The names in this process's environment, which an [`EnvSource`] cannot list.
+pub fn process_environment_names() -> Vec<String> {
+    std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The frontends' environment (`getFrontendEnvironmentVariables`) from `env`, whose names are
+/// `names`: the allowed variables, every `PUBLIC_*` and `SUBSCRIPTION_PLAN_*` but the OTLP
+/// headers, the switches as `"true"`/`"false"`, whether custom domains' certificates are free,
+/// the edition (the Rust server loads no Enterprise Edition), the browser-push public key when
+/// the environment sets the pair, and the install kind on a server without billing. A key kept
+/// in the database (`InstanceVapidKey`) is the caller's to add.
+pub fn frontend_environment(env: &EnvSource, names: &[String]) -> BTreeMap<String, String> {
+    let mut variables = BTreeMap::new();
+    for name in FRONTEND_ENV_ALLOW_LIST
+        .iter()
+        .map(|name| (*name).to_string())
+        .chain(names.iter().cloned())
+    {
+        if let Some(value) = env.get(&name).filter(|_| is_frontend_variable(&name)) {
+            variables.insert(name, value.to_string());
+        }
+    }
+    variables.insert(
+        "CUSTOM_DOMAIN_FREE_CERTIFICATES".to_string(),
+        issues_free_custom_domain_certificates(env).to_string(),
+    );
+    let mut warnings = Vec::new();
+    for name in FRONTEND_SWITCHES {
+        if variables.contains_key(*name) {
+            let on = env.parse_switch(name, false, false, &mut warnings);
+            variables.insert((*name).to_string(), on.to_string());
+        }
+    }
+    variables.insert("IS_ENTERPRISE_EDITION".to_string(), "false".to_string());
+    variables.insert(
+        "ENTERPRISE_EDITION_REQUESTED_BUT_NOT_LOADED".to_string(),
+        is_enterprise_edition_requested(env).to_string(),
+    );
+    variables.remove(VAPID_PUBLIC_KEY_SETTING);
+    let set = |name: &str| {
+        env.get(name)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    if let (Some(key), Some(_)) = (set(VAPID_PUBLIC_KEY_SETTING), set("VAPID_PRIVATE_KEY")) {
+        variables.insert(VAPID_PUBLIC_KEY_SETTING.to_string(), key.to_string());
+    }
+    if variables.get("BILLING_ENABLED").map(String::as_str) != Some("true") {
+        variables.insert(
+            "SERVER_INSTALL_KIND".to_string(),
+            server_install_kind(env).to_string(),
+        );
+    }
+    variables
+}
+
+/// `window.process.env` set to `environment_json`, in `toFrontendEnvironmentScript`'s words, as
+/// `env.js` and a page's inline script set it.
+pub fn frontend_environment_script(environment_json: &str) -> String {
+    format!(
+        "\nif(!window.process){{\n  window.process = {{}}\n}}\n\nif(!window.process.env){{\n  window.process.env = {{}}\n}}\nwindow.process.env = {environment_json};\n"
+    )
+}
+
+/// Whether this server orders custom domains' certificates itself
+/// (`issuesFreeCustomDomainCertificates`).
+pub fn issues_free_custom_domain_certificates(env: &EnvSource) -> bool {
+    env.get("LETS_ENCRYPT_ACCOUNT_KEY")
+        .is_some_and(|key| !key.trim().is_empty())
+        || env.get("PROVISION_SSL") == Some("true")
+        || env
+            .get("CUSTOM_DOMAIN_CERTIFICATES")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("letsencrypt"))
+}
+
+/// Whether the Enterprise Edition was asked for (`isEnterpriseEditionRequested`).
+pub fn is_enterprise_edition_requested(env: &EnvSource) -> bool {
+    env.get("IS_ENTERPRISE_EDITION") == Some("true")
+        && !env
+            .get("ONEUPTIME_EDITION")
+            .is_some_and(|edition| edition.trim().eq_ignore_ascii_case("community"))
+}
+
+/// How the server was installed (`getServerInstallKind`).
+pub fn server_install_kind(env: &EnvSource) -> &'static str {
+    let set = |name: &str| env.get(name).is_some_and(|value| !value.trim().is_empty());
+    let is_kubernetes = set("POD_NAME") || set("KUBERNETES_SERVICE_HOST");
+    let installed_with = env
+        .get("INSTALLED_WITH")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match (is_kubernetes, installed_with.as_str()) {
+        (true, "docker-compose" | "docker-compose-quickstart") => "unknown",
+        (true, _) => "kubernetes",
+        (false, "docker-compose") => "docker-compose",
+        (false, "docker-compose-quickstart") => "docker-compose-quickstart",
+        (false, _) => "unknown",
+    }
+}
+
+// ============================================================================
+// The pages' entry script and stylesheet (FrontendEntryScript.ts,
+// FrontendTailwindStylesheet.ts) and the image's layout
+// ============================================================================
+
+/// The entry script's name before builds were hashed (`UNHASHED_ENTRY_SCRIPT_FILE_NAME`).
+pub const UNHASHED_ENTRY_SCRIPT_FILE_NAME: &str = "Index.js";
+
+/// The build's manifest in `dist/`, naming the entry script (`BUILD_MANIFEST_FILE_NAME`).
+pub const BUILD_MANIFEST_FILE_NAME: &str = "build.json";
+
+/// The Tailwind runtime a page loads where its build compiled no stylesheet.
+pub const TAILWIND_RUNTIME_FILE: &str = "tailwind-3.4.5.js";
+
+/// Where the image keeps the App's files when `ONEUPTIME_FILES_ROOT` does not say (the Node
+/// image's `/usr/src`).
+pub const DEFAULT_IMAGE_FILES_ROOT: &str = "/usr/src";
+
+/// Whether `name` is an entry script's (`ENTRY_SCRIPT_FILE_PATTERN`,
+/// `/^Index(?:-[A-Z0-9]{8,})?\.js$/`).
+pub fn is_entry_script_file_name(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_suffix(".js")
+        .and_then(|stem| stem.strip_prefix("Index"))
+    else {
+        return false;
+    };
+    rest.is_empty()
+        || rest.strip_prefix('-').is_some_and(|hash| {
+            hash.len() >= 8
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
+}
+
+/// The entry script a page of the app at `prefix` loads (`createFrontendEntryScriptLocator`):
+/// the one its build's `dist/build.json` names, else `Index.js`.
+pub fn entry_script_src(dist: Option<&Path>, prefix: &str) -> String {
+    let named = dist
+        .and_then(|dist| std::fs::read_to_string(dist.join(BUILD_MANIFEST_FILE_NAME)).ok())
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|manifest| manifest.get("entry")?.as_str().map(str::to_string))
+        .filter(|entry| is_entry_script_file_name(entry));
+    format!(
+        "{prefix}/dist/{}",
+        named.as_deref().unwrap_or(UNHASHED_ENTRY_SCRIPT_FILE_NAME)
+    )
+}
+
+/// Whether `name` is a compiled Tailwind stylesheet's (`TAILWIND_STYLESHEET_FILE_PATTERN`,
+/// `/^tailwind-[0-9A-F]{12}\.css$/`).
+pub fn is_tailwind_stylesheet_file_name(name: &str) -> bool {
+    name.strip_prefix("tailwind-")
+        .and_then(|rest| rest.strip_suffix(".css"))
+        .is_some_and(|hash| {
+            hash.len() == 12
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+        })
+}
+
+/// The stylesheet a page of the app at `prefix` links (`findFrontendTailwindStylesheet`): the
+/// one its build compiled into `dist`; none where it compiled none, or more than one.
+pub fn tailwind_stylesheet_href(dist: &Path, prefix: &str) -> Option<String> {
+    let names: Vec<String> = std::fs::read_dir(dist)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| is_tailwind_stylesheet_file_name(name))
+        .collect();
+    match names.as_slice() {
+        [only] => Some(format!("{prefix}/dist/{only}")),
+        _ => None,
+    }
+}
+
+/// Where the image keeps the App's files: `ONEUPTIME_FILES_ROOT`, else `/usr/src`.
+pub fn image_files_root() -> PathBuf {
+    files_root_from(std::env::var("ONEUPTIME_FILES_ROOT").ok())
+}
+
+/// The files root a `ONEUPTIME_FILES_ROOT` value names: `/usr/src` when it is
+/// unset or blank.
+pub fn files_root_from(value: Option<String>) -> PathBuf {
+    PathBuf::from(
+        value
+            .filter(|root| !root.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_IMAGE_FILES_ROOT.to_string()),
+    )
+}
+
+/// Each SPA's `public/` directory under `root`, where the Node image keeps it
+/// (`<root>/app/FeatureSet/<folder>/public`).
+pub fn image_app_public_dirs(root: &Path) -> HashMap<SpaApp, PathBuf> {
+    SpaApp::ALL
+        .iter()
+        .map(|&app| {
+            (
+                app,
+                root.join("app")
+                    .join("FeatureSet")
+                    .join(app.folder())
+                    .join("public"),
+            )
+        })
+        .collect()
+}
+
+/// `value` as JSON that a page's HTML can carry inside a `<script>` element, as
+/// Common/Utils/InlineScriptJson.ts writes it: the HTML parser decides where the element ends, so
+/// each `<`, `>` and `&` - and the line and paragraph separators, which older engines do not take
+/// in a string literal - is its `\u` escape, the same character to JSON and to JavaScript.
+pub fn inline_script_json(value: &serde_json::Value) -> String {
+    let json = value.to_string();
+    let mut escaped = String::with_capacity(json.len());
+    for c in json.chars() {
+        if matches!(c, '<' | '>' | '&' | '\u{2028}' | '\u{2029}') {
+            escaped.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            escaped.push(c);
+        }
+    }
+    escaped
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Default in-memory domain resolver for standalone / test setups.
+#[derive(Debug, Default)]
+pub struct InMemoryFrontendResolver {
+    /// Custom domain map (`lowercase host -> CustomDomainKind`).
+    pub custom_domains: HashMap<String, CustomDomainKind>,
+    /// Status page records (`id or host -> StatusPageDocumentMeta`).
+    pub status_pages: HashMap<String, StatusPageDocumentMeta>,
+    /// Public dashboard records (`id or host -> PublicDashboardDocumentMeta`).
+    pub public_dashboards: HashMap<String, PublicDashboardDocumentMeta>,
+    /// Whether first-account setup redirect is active.
+    pub first_account_setup: bool,
+    /// Live sessions by access token; any other token is invalid.
+    pub sessions: HashMap<String, RequestSession>,
+    /// Why sessions cannot be read just now, if they cannot.
+    pub session_read_error: Option<SessionReadError>,
+    /// The names of the forms whose domains these are (`lowercase host -> name`), shown to
+    /// every visitor.
+    pub form_names: HashMap<String, String>,
+    /// The status pages whose own code is served on these hosts (`lowercase host -> id`).
+    pub customization_hosts: HashMap<String, String>,
+    /// Optional explicit RSS feed datasets (`id or host -> StatusPageRssFeedData`).
+    pub rss_feeds: HashMap<String, StatusPageRssFeedData>,
+    /// Optional explicit maintenance calendar datasets (`id or host -> StatusPageMaintenanceFeedData`).
+    pub maintenance_calendars: HashMap<String, StatusPageMaintenanceFeedData>,
+}
+
+#[async_trait]
+impl FrontendDomainResolver for InMemoryFrontendResolver {
+    async fn resolve_custom_domain(&self, raw_host: &str) -> Option<CustomDomainKind> {
+        let host = normalize_hostname(raw_host);
+        self.custom_domains.get(&host).cloned()
+    }
+
+    /// A page it knows, by its id or a host; none for an empty name; and for any other
+    /// name, that no page answers.
+    async fn resolve_status_page(
+        &self,
+        id_or_host: &str,
+        _is_preview_path: bool,
+    ) -> Option<StatusPageDocumentMeta> {
+        let key = normalize_hostname(id_or_host);
+        let known = self.status_pages.get(&key);
+        let known = known.or_else(|| self.status_pages.get(id_or_host)).cloned();
+        (!key.is_empty()).then(|| known.unwrap_or_else(StatusPageDocumentMeta::not_found))
+    }
+
+    /// A dashboard it knows, answered as [`Self::resolve_status_page`] answers a page.
+    async fn resolve_public_dashboard(
+        &self,
+        id_or_host: &str,
+        _is_preview_path: bool,
+    ) -> Option<PublicDashboardDocumentMeta> {
+        let key = normalize_hostname(id_or_host);
+        let known = self.public_dashboards.get(&key);
+        let known = known
+            .or_else(|| self.public_dashboards.get(id_or_host))
+            .cloned();
+        (!key.is_empty()).then(|| known.unwrap_or_else(PublicDashboardDocumentMeta::not_found))
+    }
+
+    async fn form_name_on_custom_domain(
+        &self,
+        hostname: &str,
+        _client_ip: Option<&str>,
+    ) -> Option<String> {
+        self.form_names.get(&normalize_hostname(hostname)).cloned()
+    }
+
+    async fn can_serve_status_page_customizations(
+        &self,
+        raw_host: &str,
+        status_page_id: &str,
+    ) -> bool {
+        self.customization_hosts
+            .get(&normalize_hostname(raw_host))
+            .is_some_and(|id| id.eq_ignore_ascii_case(status_page_id))
+    }
+
+    async fn needs_first_account_setup(&self) -> bool {
+        self.first_account_setup
+    }
+
+    async fn read_session(&self, headers: &HeaderMap) -> Result<RequestSession, SessionReadError> {
+        let Some(token) = request_access_token(headers) else {
+            return Ok(RequestSession::None);
+        };
+        if let Some(error) = &self.session_read_error {
+            return Err(error.clone());
+        }
+        Ok(self
+            .sessions
+            .get(token)
+            .copied()
+            .unwrap_or(RequestSession::Invalid))
+    }
+
+    async fn load_status_page_rss_data(
+        &self,
+        id_or_host: &str,
+        is_preview: bool,
+        _headers: &HeaderMap,
+        _client_ip: Option<IpAddr>,
+    ) -> Option<StatusPageRssFeedData> {
+        let key = normalize_hostname(id_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        let meta = self
+            .status_pages
+            .get(&key)
+            .or_else(|| self.status_pages.get(id_or_host));
+        if meta.is_some_and(|m| m.is_archived_or_missing) {
+            return None;
+        }
+        let direct = self
+            .rss_feeds
+            .get(&key)
+            .or_else(|| self.rss_feeds.get(id_or_host))
+            .or_else(|| {
+                meta.and_then(|m| {
+                    let norm_id = normalize_hostname(&m.id);
+                    self.rss_feeds
+                        .get(&norm_id)
+                        .or_else(|| self.rss_feeds.get(&m.id))
+                })
+            })
+            .cloned();
+        if let Some(mut data) = direct {
+            if is_preview {
+                data.is_search_engine_indexing_enabled = false;
+            }
+            if !data.can_read() {
+                data.incidents.clear();
+                data.episodes.clear();
+                data.announcements.clear();
+                data.scheduled_maintenances.clear();
+            }
+            return Some(data);
+        }
+        let meta = meta?;
+        Some(StatusPageRssFeedData {
+            status_page_id: if is_preview {
+                id_or_host.to_string()
+            } else {
+                meta.id.clone()
+            },
+            title: meta.title.clone(),
+            description: meta.description.clone(),
+            is_search_engine_indexing_enabled: !is_preview && meta.allow_search_engine_indexing,
+            is_open_to_everyone: meta.is_open_to_everyone,
+            ..StatusPageRssFeedData::default()
+        })
+    }
+
+    async fn load_status_page_maintenance_calendar_data(
+        &self,
+        id_or_host: &str,
+        is_preview: bool,
+        event_id: Option<&str>,
+        _headers: &HeaderMap,
+        _client_ip: Option<IpAddr>,
+    ) -> Option<StatusPageMaintenanceFeedData> {
+        let key = normalize_hostname(id_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        let meta = self
+            .status_pages
+            .get(&key)
+            .or_else(|| self.status_pages.get(id_or_host));
+        if meta.is_some_and(|m| m.is_archived_or_missing) {
+            return None;
+        }
+        let direct = self
+            .maintenance_calendars
+            .get(&key)
+            .or_else(|| self.maintenance_calendars.get(id_or_host))
+            .or_else(|| {
+                meta.and_then(|m| {
+                    let norm_id = normalize_hostname(&m.id);
+                    self.maintenance_calendars
+                        .get(&norm_id)
+                        .or_else(|| self.maintenance_calendars.get(&m.id))
+                })
+            })
+            .cloned();
+        if let Some(mut data) = direct {
+            if !data.can_read() || !data.shows_maintenance {
+                data.events.clear();
+            } else if let Some(eid) = event_id {
+                let wanted = eid.trim().to_ascii_lowercase();
+                data.events
+                    .retain(|ev| ev.id.trim().to_ascii_lowercase() == wanted);
+            }
+            return Some(data);
+        }
+        let meta = meta?;
+        Some(StatusPageMaintenanceFeedData {
+            status_page_id: if is_preview {
+                id_or_host.to_string()
+            } else {
+                meta.id.clone()
+            },
+            page_title: meta.title.clone(),
+            is_open_to_everyone: meta.is_open_to_everyone,
+            shows_maintenance: true,
+            ..StatusPageMaintenanceFeedData::default()
+        })
+    }
+}

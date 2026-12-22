@@ -217,6 +217,12 @@ export const TAP_SLOP_POINTS: number = 10;
 /* Touches followed at once for tap signals: more fingers than a hand has. */
 const MAX_TAP_CANDIDATES: number = 10;
 export const MOBILE_POLICY_REFRESH_INTERVAL_MS: number = 5 * 60_000;
+/*
+ * Subtract up to 60s of per-device jitter (4m-5m window) so mobile fleets
+ * spread policy refreshes instead of hitting /config in lockstep, while
+ * guaranteeing every active client still refreshes within the 5-minute SLA.
+ */
+export const MOBILE_POLICY_REFRESH_JITTER_MS: number = 60_000;
 type SessionRotationReason = "duration" | "idle" | "chunk-cap" | "identity";
 type PolicyRefreshReason = "consent" | "foreground" | "identity" | "periodic";
 type ChunkAppendOptions = NonNullable<
@@ -427,6 +433,13 @@ export default class MobileReplayRecorder {
   private foreground: boolean = true;
   private forceFullSnapshot: boolean = true;
   private lastFullSnapshotAtUnixMs: number = 0;
+  /*
+   * Whether the tree of the tick's last walk went into the recording. Only
+   * then may a tick ask the native module for the tree if it changed
+   * (#12459): an unchanged answer means "as you last saw it", which is
+   * only so when the recording did see it.
+   */
+  private lastWalkTakenIn: boolean = false;
   private sampled: boolean = false;
   private triggered: boolean = false;
   private uploadActive: boolean = false;
@@ -477,6 +490,8 @@ export default class MobileReplayRecorder {
   private appStateQueue: Promise<void> = Promise.resolve();
   private acceptingEvents: boolean = false;
   private lastPolicyRefreshAtUnixMs: number = 0;
+  private nextPolicyRefreshIntervalMs: number =
+    MOBILE_POLICY_REFRESH_INTERVAL_MS;
   private policyRefreshPromise: Promise<boolean> | null = null;
   private identityQueue: Promise<void> = Promise.resolve();
   private identityCancellationEpoch: number = 0;
@@ -746,6 +761,9 @@ export default class MobileReplayRecorder {
     }
     /* A cached policy is refreshed at the first chance, not in five minutes. */
     this.lastPolicyRefreshAtUnixMs = configFromCache ? 0 : this.now();
+    this.nextPolicyRefreshIntervalMs =
+      MOBILE_POLICY_REFRESH_INTERVAL_MS -
+      Math.floor(Math.random() * MOBILE_POLICY_REFRESH_JITTER_MS);
     this.policyStale = configFromCache;
 
     const sessionStore: ReplaySessionStore = new ReplaySessionStore(
@@ -1791,8 +1809,10 @@ export default class MobileReplayRecorder {
         return;
       }
       const capturedSessionId: string | undefined = this.identity?.sessionId;
-      const tree: NativeViewTreeNode =
-        await this.nativeViewTree.captureViewTree(this.rootTag);
+      const tree: NativeViewTreeNode | null = await this.captureTree(
+        this.rootTag,
+        this.isFullSnapshotDue(force, nowUnixMs),
+      );
       if (
         !this.running ||
         !this.acceptingEvents ||
@@ -1804,26 +1824,31 @@ export default class MobileReplayRecorder {
       ) {
         return;
       }
-      this.touchPrivacyMap = deriveTouchPrivacyMap(tree);
-      const shouldForce: boolean =
-        force ||
-        this.forceFullSnapshot ||
-        nowUnixMs - this.lastFullSnapshotAtUnixMs >=
-          SESSION_REPLAY_CHECKOUT_INTERVAL_MS;
-      if (shouldForce && !this.chunkBuffer.isEmpty()) {
-        await this.closeCurrent(false);
-      }
-      if (
-        !this.running ||
-        !this.acceptingEvents ||
-        !this.foreground ||
-        !this.isCurrentGeneration(generation) ||
-        this.identity?.sessionId !== capturedSessionId
-      ) {
+      if (tree !== null) {
+        this.touchPrivacyMap = deriveTouchPrivacyMap(tree);
+        const shouldForce: boolean = this.isFullSnapshotDue(force, nowUnixMs);
+        if (shouldForce && !this.chunkBuffer.isEmpty()) {
+          await this.closeCurrent(false);
+        }
+        if (
+          !this.running ||
+          !this.acceptingEvents ||
+          !this.foreground ||
+          !this.isCurrentGeneration(generation) ||
+          this.identity?.sessionId !== capturedSessionId
+        ) {
+          return;
+        }
+
+        this.appendCapture(tree, this.options, nowUnixMs, shouldForce);
+        this.lastWalkTakenIn = true;
+      } else if (this.isFullSnapshotDue(force, nowUnixMs)) {
+        /*
+         * Nothing redrew, but a snapshot was asked for while the screen was
+         * read: the next tick walks it in full for one.
+         */
         return;
       }
-
-      this.appendCapture(tree, this.options, nowUnixMs, shouldForce);
       if (this.chunkBuffer.shouldFlush()) {
         await this.closeCurrent(false);
       }
@@ -1853,6 +1878,47 @@ export default class MobileReplayRecorder {
         this.captureGeneration = null;
       }
     }
+  }
+
+  private isFullSnapshotDue(force: boolean, nowUnixMs: number): boolean {
+    return (
+      force ||
+      this.forceFullSnapshot ||
+      nowUnixMs - this.lastFullSnapshotAtUnixMs >=
+        SESSION_REPLAY_CHECKOUT_INTERVAL_MS
+    );
+  }
+
+  /*
+   * The screen as a tick reads it, or null when nothing on it has redrawn
+   * since the recording last took it in (#12459): a person reading a
+   * static screen costs no walk of the view tree, no copy of it across the
+   * bridge and no rebuild and diff in JavaScript, where it cost all three
+   * twice a second until the idle pause. A capture of an unchanged screen
+   * adds no mutation, so the recording is the same.
+   *
+   * A full snapshot is always read in full: the checkout is what puts the
+   * recording right if it ever missed a change, so it never takes the
+   * native module's word that nothing changed. Nor does a tick after a
+   * walk the recording did not take in, or once the serializer has let go
+   * of the capture it diffs against.
+   */
+  private async captureTree(
+    rootTag: number,
+    fullSnapshotDue: boolean,
+  ): Promise<NativeViewTreeNode | null> {
+    const adapter: NativeViewTreeAdapter = this.nativeViewTree;
+    const seenLastWalk: boolean =
+      this.lastWalkTakenIn && this.serializer.hasPreviousCapture();
+    this.lastWalkTakenIn = false;
+    if (!fullSnapshotDue && seenLastWalk && adapter.captureViewTreeIfChanged) {
+      const tree: NativeViewTreeNode | null =
+        await adapter.captureViewTreeIfChanged(rootTag);
+      /* Nothing walked: the recording still has the screen as it is. */
+      this.lastWalkTakenIn = tree === null;
+      return tree;
+    }
+    return await adapter.captureViewTree(rootTag);
   }
 
   private appendCapture(
@@ -3179,7 +3245,7 @@ export default class MobileReplayRecorder {
     if (
       !forceRefresh &&
       nowUnixMs - this.lastPolicyRefreshAtUnixMs <
-        MOBILE_POLICY_REFRESH_INTERVAL_MS
+        this.nextPolicyRefreshIntervalMs
     ) {
       return true;
     }
@@ -3238,6 +3304,9 @@ export default class MobileReplayRecorder {
       }
 
       this.lastPolicyRefreshAtUnixMs = nowUnixMs;
+      this.nextPolicyRefreshIntervalMs =
+        MOBILE_POLICY_REFRESH_INTERVAL_MS -
+        Math.floor(Math.random() * MOBILE_POLICY_REFRESH_JITTER_MS);
       if (
         !isRetryablePolicyFailure(freshConfig) &&
         this.mayPersistUnder(freshConfig)
@@ -3284,6 +3353,9 @@ export default class MobileReplayRecorder {
         return false;
       }
       this.lastPolicyRefreshAtUnixMs = nowUnixMs;
+      this.nextPolicyRefreshIntervalMs =
+        MOBILE_POLICY_REFRESH_INTERVAL_MS -
+        Math.floor(Math.random() * MOBILE_POLICY_REFRESH_JITTER_MS);
       if (reason !== "consent") {
         this.diagnostic("policy-refresh-failed-using-last-config", {
           reason,

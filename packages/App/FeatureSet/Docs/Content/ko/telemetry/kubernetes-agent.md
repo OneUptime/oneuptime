@@ -29,7 +29,7 @@ flowchart TB
 | 워크로드 | 종류 | 하는 일 | 실행 조건 |
 | --- | --- | --- | --- |
 | 클러스터 Collector | Deployment | Kubernetes API에서 가져온 클러스터 메트릭, Kubernetes 이벤트, Pod·노드·워크로드의 사양. | 항상 |
-| 노드 Collector | DaemonSet | `/var/log/pods`의 Pod 로그, kubelet 및 cAdvisor 메트릭, 노드의 OS 메트릭. | EKS Fargate를 제외한 모든 곳 |
+| 노드 Collector | DaemonSet | `/var/log/pods`의 Pod 로그, kubelet 메트릭, 그리고 켠 경우 cAdvisor 메트릭과 노드의 OS 메트릭. | EKS Fargate를 제외한 모든 곳 |
 | eBPF 계측 (OBI) | DaemonSet | 모든 Pod의 HTTP, gRPC, SQL, Redis 트레이스와 요청 메트릭, 그리고 서비스 맵. | 기본값 (GKE Autopilot과 EKS Fargate 제외) |
 | Kubernetes AI 에이전트 | Deployment | OneUptime AI가 인시던트나 경고를 조사하는 동안 사용하는 읽기 전용 `kubectl`. | 기본값 |
 | 로그 테일러 | Deployment | 노드 Collector가 읽을 수 없는 경우 Kubernetes API를 통한 Pod 로그. | `gke-autopilot`, `eks-fargate` 및 `openshift-restricted` 프리셋 |
@@ -64,7 +64,7 @@ helm repo update
 자체 관리형 클러스터, EKS on EC2, GKE Standard, AKS, minikube, kind, k3s:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -74,7 +74,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -85,7 +85,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -96,7 +96,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -107,7 +107,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 :::
 
-**AI 조사는 기본적으로 켜져 있습니다.** `aiAgent.enabled=true`는 Collector 옆에서 [Kubernetes AI 에이전트](#kubernetes-ai-에이전트)를 실행합니다. 이 클러스터에서 인시던트나 경고가 발생하면 OneUptime AI가 읽기 전용 `kubectl`(`get`, `describe`, `logs`, `events`, `top`)로 조사하며 아무것도 변경하지 않습니다. 수정은 허용할 때까지 꺼져 있습니다. AI 없이 설치하려면 대신 `--set aiAgent.enabled=false`를 사용하세요.
+**모든 명령이 AI 조사를 켭니다.** `aiAgent.enabled=true`는 Collector 옆에서 [Kubernetes AI 에이전트](#kubernetes-ai-에이전트)를 실행합니다. 이 클러스터에서 인시던트나 경고가 발생하면 OneUptime AI가 읽기 전용 `kubectl`(`get`, `describe`, `logs`, `events`, `top`)로 조사하며 아무것도 변경하지 않습니다. 수정은 허용할 때까지 꺼져 있습니다. 차트는 `aiAgent.enabled`가 설정되지 않으면 AI 에이전트를 꺼 둡니다. AI 없이 설치하려면 대신 `--set aiAgent.enabled=false`를 사용하세요.
 
 ### Pod가 실행 중인지 확인
 
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-노드 Collector는 계속 실행되어 `hostPath` 없이 kubelet과 cAdvisor 메트릭을 읽고, 로그 테일러 Deployment가 Kubernetes API를 통해 Pod 로그를 읽습니다:
+노드 Collector는 계속 실행되어 `hostPath` 없이 kubelet 메트릭을 읽고, 로그 테일러 Deployment가 Kubernetes API를 통해 Pod 로그를 읽습니다:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 
 | `preset` | 용도 | Pod 로그 | 노드 메트릭 |
 | --- | --- | --- | --- |
-| `standard` (기본값) | 자체 관리형 클러스터, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | 노드 Collector가 `hostPath`를 통해 `/var/log/pods`를 읽음 (오버헤드가 가장 적음) | Kubelet, cAdvisor, 노드의 OS 메트릭 |
-| `gke-autopilot` | **GKE Autopilot** | 로그 테일러가 Kubernetes API를 통해 읽음 (`hostPath` 없음, 호스트 접근 없음) | `hostPath` 없이 Kubelet과 cAdvisor |
+| `standard` (기본값) | 자체 관리형 클러스터, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | 노드 Collector가 `hostPath`를 통해 `/var/log/pods`를 읽음 (오버헤드가 가장 적음) | Kubelet 메트릭, 그리고 켠 경우 cAdvisor와 노드의 OS 메트릭 |
+| `gke-autopilot` | **GKE Autopilot** | 로그 테일러가 Kubernetes API를 통해 읽음 (`hostPath` 없음, 호스트 접근 없음) | `hostPath` 없이 Kubelet 메트릭, 그리고 켠 경우 cAdvisor |
 | `eks-fargate` | **EKS Fargate** | 로그 테일러가 Kubernetes API를 통해 읽음 (`hostPath` 없음, 호스트 접근 없음) | 없음: Fargate는 DaemonSet을 실행하지 않음 |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | 노드 Collector가 차트가 만들어 주는 보안 컨텍스트 제약 조건 아래에서 `hostPath`를 통해 `/var/log/pods`를 읽음 | Kubelet, cAdvisor, 노드의 OS 메트릭 |
-| `openshift-restricted` | **OpenShift**(관리자가 SCC를 추가하지 않는 경우) | 로그 테일러가 Kubernetes API를 통해 읽음 (`hostPath` 없음, 호스트 접근 없음) | `hostPath` 없이 Kubelet과 cAdvisor |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | 노드 Collector가 차트가 만들어 주는 보안 컨텍스트 제약 조건 아래에서 `hostPath`를 통해 `/var/log/pods`를 읽음 | Kubelet 메트릭, 그리고 켠 경우 cAdvisor와 노드의 OS 메트릭 |
+| `openshift-restricted` | **OpenShift**(관리자가 SCC를 추가하지 않는 경우) | 로그 테일러가 Kubernetes API를 통해 읽음 (`hostPath` 없음, 호스트 접근 없음) | `hostPath` 없이 Kubelet 메트릭, 그리고 켠 경우 cAdvisor |
 
 확실하지 않다면 `standard`로 시작하세요. `hostPath`를 언급하는 Pod Security 오류로 설치가 실패하면 `preset=gke-autopilot`(Fargate에서는 `eks-fargate`)으로 다시 설치하세요. GKE Autopilot과 EKS Fargate는 eBPF와 프로파일러에 필요한 privileged Pod도 거부하므로, 이 두 프리셋에서는 둘 다 제외됩니다. OpenShift에서는 `openshift`를 사용하고, 관리자가 SCC를 추가하지 않는 경우에는 `openshift-restricted`를 사용하세요([OpenShift](#openshift) 참조).
 
@@ -240,7 +240,7 @@ SCC를 만들려면 cluster-admin 권한이 필요합니다. 프리셋 없이도
 **관리자가 SCC를 추가하지 않는 경우** 대신 `--set preset=openshift-restricted`로 설치하세요. 그러면 차트는 SCC를 만들지 않고 모든 Pod가 `gke-autopilot`처럼 `restricted-v2`에서 실행됩니다. 클러스터는 계속 OpenShift로 표시됩니다. 대신 다음을 포기하게 됩니다.
 
 - 노드의 Pod 로그: 로그 테일러가 Kubernetes API를 통해 읽으며, 컨테이너마다 장기 연결을 하나씩 사용합니다.
-- 노드의 OS 메트릭. 노드, Pod, 컨테이너 메트릭은 유지됩니다. 노드 Collector가 kubelet과 cAdvisor를 네트워크로 읽습니다.
+- 노드의 OS 메트릭. 노드, Pod, 컨테이너 메트릭은 유지됩니다. 노드 Collector가 kubelet을 네트워크로 읽습니다.
 - eBPF 트레이스와 프로파일러. `ebpf.enabled`와 `profiling.enabled` 값과 관계없이 제외됩니다. 서비스를 트레이스하려면 OpenTelemetry SDK로 서비스에서 트레이스를 보내세요.
 - 감사 로그. 노드에서 읽기 때문입니다.
 
@@ -269,13 +269,13 @@ SCC를 만들려면 cluster-admin 권한이 필요합니다. 프리셋 없이도
 | Kubernetes 이벤트 | 모든 네임스페이스와 모든 종류의 객체에서 온 모든 이벤트(Warning과 Normal): [Kubernetes 이벤트](#kubernetes-이벤트) 참고 |
 | Pod 로그 | 모든 컨테이너의 stdout과 stderr (표준 클러스터에서는 `hostPath`를 통해, Autopilot과 Fargate에서는 Kubernetes API를 통해) |
 | OpenShift 객체 (OpenShift 프리셋) | ClusterOperator, ClusterVersion, Route, DeploymentConfig, Service: [OpenShift](#openshift) 참고 |
-| RBAC, 서비스 계정, NetworkPolicy | Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy (읽기 전용, `resourceSpecs.interval`마다). 클러스터 보안 강화의 점수를 매기는 데 쓰입니다: [클러스터 보안 강화](#클러스터-보안-강화) 참고. Secret은 절대 읽지 않습니다 |
-| 애플리케이션 트레이스 (eBPF, 기본적으로 켜짐) | 모든 Pod의 HTTP, gRPC, SQL, Redis 스팬 (SDK나 코드 변경 불필요) |
+| RBAC, 서비스 계정, NetworkPolicy | Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy (읽기 전용, 변경될 때마다 바로, 그리고 `resourceSpecs.watchResyncInterval`마다 전부). 클러스터 보안 강화의 점수를 매기는 데 쓰입니다: [클러스터 보안 강화](#클러스터-보안-강화) 참고. Secret은 절대 읽지 않습니다 |
+| 애플리케이션 트레이스 (eBPF, 기본적으로 꺼짐) | 모든 Pod의 HTTP, gRPC, SQL, Redis 스팬 (SDK나 코드 변경 불필요) |
 | HTTP RED 메트릭 (eBPF) | 서비스별 `http.server.request.duration`, 그리고 요청 및 응답 본문 크기 |
 | 서비스 그래프 (eBPF) | 호출자에서 피호출자로의 요청 속도, 지연 시간, 오류 엣지. 서비스 맵을 그립니다 |
 | 네트워크 흐름 메트릭 (eBPF) | Kubernetes 메타데이터가 붙은 Pod 간 TCP 및 UDP 바이트·패킷 카운터 |
 | TCP 통계 (eBPF) | 노드 수준의 왕복 시간, 연결 실패, 재전송 카운터 |
-| 워크로드 비용 (기본적으로 켜짐, GKE Autopilot과 EKS Fargate 제외) | 유휴 및 효율을 포함한 네임스페이스, 워크로드, Pod별 지출(경고를 설정할 수 있는 메트릭으로도 제공), 그리고 노드와 볼륨의 시간당 비용: [Kubernetes 비용 옵저버빌리티](/docs/telemetry/kubernetes-cost) 참조 |
+| 워크로드 비용 (기본적으로 꺼짐) | 유휴 및 효율을 포함한 네임스페이스, 워크로드, Pod별 지출(경고를 설정할 수 있는 메트릭으로도 제공), 그리고 노드와 볼륨의 시간당 비용: [Kubernetes 비용 옵저버빌리티](/docs/telemetry/kubernetes-cost) 참조 |
 
 ## Kubernetes 이벤트
 
@@ -344,7 +344,7 @@ NSA/CISA 가이드의 권장 사항 중 OneUptime이 읽는 어떤 데이터로�
 - 서비스 계정은 토큰을 마운트하지 않고 어떤 역할에도 바인딩되지 않으며, NetworkPolicy가 그 Pod를 네트워크에서 차단합니다. 각 검사의 번호와 결과는 컨테이너의 종료 메시지로 기록되며, 에이전트의 리소스 스냅샷이 이미 이를 보냅니다.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set compliance.nodeBenchmark.enabled=true
 ```
@@ -379,7 +379,7 @@ kube-bench는 클러스터의 Kubernetes 버전으로 판단한 플랫폼의 벤
 
 ### 이를 위해 에이전트가 읽는 것
 
-`resourceSpecs.compliance`(기본적으로 켜짐)는 Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy를 `resourceSpecs.interval`마다 읽으며, 이들에 대해 `get`, `list`, `watch`만 쓰고 그 이상은 쓰지 않습니다. Secret은 절대 읽지 않습니다. ServiceAccount는 토큰 Secret의 이름만 가리키며, OneUptime은 그 이름조차 버립니다. 이 값을 끄면(`--set resourceSpecs.compliance=false`) 벤치마크의 RBAC, 서비스 계정, NetworkPolicy 통제 항목은 *평가 안 됨*이 되며, 파드 보안 표준은 여전히 Pod를 바탕으로 점수를 매깁니다.
+`resourceSpecs.compliance`(기본적으로 켜짐)는 Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy를 읽으며, 이들에 대해 `get`, `list`, `watch`만 쓰고 그 이상은 쓰지 않습니다. 에이전트가 이들을 감시하므로 각 변경은 일어나는 즉시 OneUptime에 도착하고, `resourceSpecs.watchResyncInterval`마다 전부 다시 읽습니다. `resourceSpecs.watch=false`이면 대신 `resourceSpecs.interval`마다 읽습니다. Secret은 절대 읽지 않습니다. ServiceAccount는 토큰 Secret의 이름만 가리키며, OneUptime은 그 이름조차 버립니다. 이 값을 끄면(`--set resourceSpecs.compliance=false`) 벤치마크의 RBAC, 서비스 계정, NetworkPolicy 통제 항목은 *평가 안 됨*이 되며, 파드 보안 표준은 여전히 Pod를 바탕으로 점수를 매깁니다.
 
 ### 에이전트 자체의 권한
 
@@ -400,20 +400,20 @@ Helm의 `--set`을 받지 않는 Amazon EKS 추가 기능에서는 페이지가 
 
 ### 수집 키를 Secret에 보관
 
-`--set oneuptime.apiKey`는 키를 릴리스의 값에 남기며, Helm은 이 값을 리비전마다 저장합니다. 키를 값에 남기지 않으려면 에이전트의 네임스페이스에 있는 Secret에 `api-key` 항목으로 키를 넣고, 대신 그 Secret의 이름을 지정하세요:
+`--set oneuptime.ingestionKey` (또는 이전 `--set oneuptime.apiKey`)는 키를 릴리스의 값에 남기며, Helm은 이 값을 리비전마다 저장합니다. 키를 값에 남기지 않으려면 에이전트의 네임스페이스에 있는 Secret에 `api-key` 항목으로 키를 넣고, 대신 그 Secret의 이름을 지정하세요:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
   --namespace oneuptime-agent \
   --from-literal=api-key="YOUR_ONEUPTIME_API_KEY"
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set oneuptime.ingestionKey="" \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-그러면 모든 에이전트 워크로드가 그 Secret에서 키를 읽고, 차트는 자체 Secret을 만들지 않습니다. `oneuptime.apiKey`와 `oneuptime.existingSecretName` 중 하나만 설정하고 둘 다 설정하지는 마세요. 둘을 함께 설정하면 차트가 거부합니다. Secret은 External Secrets Operator처럼 Secret을 생성하는 도구라면 무엇으로든 만들 수 있습니다.
+그러면 모든 에이전트 워크로드가 그 Secret에서 키를 읽고, 차트는 자체 Secret을 만들지 않습니다. `oneuptime.ingestionKey` (또는 이전 `oneuptime.apiKey`)와 `oneuptime.existingSecretName` 중 하나만 설정하고 둘 다 설정하지는 마세요. 둘을 함께 설정하면 차트가 거부합니다. Secret은 External Secrets Operator처럼 Secret을 생성하는 도구라면 무엇으로든 만들 수 있습니다.
 
 ### 네임스페이스 필터링
 
@@ -431,7 +431,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 Pod 로그와 eBPF 검색을 일부 네임스페이스로 한정하려면:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -460,6 +460,22 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 > 노드 및 클러스터 수준 메트릭은 항상 유지됩니다. 네임스페이스는 노드가 아니라 Pod에 속하므로 노드 CPU, 노드 메모리, 파일 시스템 사용량 같은 시계열에는 일치시킬 대상이 없어 절대 버려지지 않습니다. `metrics` 범위 규칙은 문제가 생긴 노드를 숨기지 않고 Pod별 시계열을 줄입니다.
 
 Kubernetes 이벤트는 에이전트에서 네임스페이스로 필터링되지 않습니다. 시스템 네임스페이스의 이벤트를 포함해 모두 보냅니다. 일부를 버리려면 OneUptime의 **로그 → 설정 → 드롭 필터**를 사용하세요. 이벤트의 `k8s.namespace.name`과 일치시킬 수 있습니다.
+
+### Pod의 로그 건너뛰기
+
+자체 로그를 OTLP로 보내는 Pod는 같은 로그를 stdout에도 쓰므로, 에이전트는 모든 줄을 한 번 더 보내게 됩니다. 이때 그 줄에는 트레이스 ID가 없고, 심각도는 스트림에서 추정되며, 워크로드의 이름으로 보내집니다. 이런 워크로드의 Pod 템플릿에 어노테이션을 달면, 에이전트는 두 로그 모드 모두에서 그 stdout과 stderr를 건드리지 않습니다:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+노드 Collector는 Pod의 레코드를 노드를 떠나기 전에 버리고, 로그 테일러는 그 Pod에 대한 스트림을 열지 않습니다. 값 `"false"`만 인정됩니다. Pod의 eBPF 트레이스, 메트릭, 그리고 그 Pod에 관한 Kubernetes 이벤트는 영향을 받지 않습니다.
+
+OneUptime Helm 차트는 `openTelemetryExporter`가 로그를 보내는 동안 자체 Pod에 이 어노테이션을 답니다. 에이전트의 사본도 유지하려면 `openTelemetryExporter.skipAgentPodLogs`를 `false`로 설정하세요. 런타임의 크래시 메시지처럼 Pod 자체 로거가 보지 못하는 출력은 그 경우 `kubectl logs`에만 남으며, 에이전트는 여전히 재시작과 그 이유를 보고합니다.
 
 ### 로그 심각도로 필터링
 
@@ -574,7 +590,7 @@ logs:
 위의 필터는 텔레메트리의 한 범주(네임스페이스, 심각도, 메트릭 이름)를 제거합니다. 샘플링은 모든 범주를 유지하고 대신 모집단을 줄입니다. 유지할 트레이스 비율을 `sampling.traces.percentage`로 설정하세요:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -608,7 +624,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 Pod 로그가 필요 없다면:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -617,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-메트릭에는 영향이 없습니다. 노드 Collector는 kubelet, cAdvisor, 호스트 메트릭을 위해 계속 실행되며 Pod 로그 읽기만 멈춥니다. 로그 기반 경고만 멈추고 다른 것은 그대로입니다.
+메트릭에는 영향이 없습니다. 노드 Collector는 메트릭을 위해 계속 실행되며 Pod 로그 읽기만 멈춥니다. 로그 기반 경고만 멈추고 다른 것은 그대로입니다.
 
 ### 특정 로그 수집 모드 강제
 
@@ -627,16 +643,16 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 - `logs.mode=api`: Kubernetes API 로그 테일러 Deployment(모든 클러스터에서 작동).
 - `logs.mode=disabled`: Pod 로그 없음.
 
-모드는 Pod 로그를 어디서 가져올지만 결정합니다. 노드 메트릭은 어느 쪽이든 수집되므로 `api`와 `disabled`에서도 kubelet, cAdvisor, 호스트 메트릭은 유지됩니다. 예외는 플랫폼입니다. EKS Fargate는 DaemonSet을 전혀 예약할 수 없으므로 노드 Collector가 없고 노드, Pod, 컨테이너 메트릭도 없습니다. GKE Autopilot은 노드 Collector를 실행하지만 `hostPath`를 차단하므로, kubelet과 cAdvisor 메트릭은 수집하되 호스트의 `/proc`와 `/sys`를 읽는 `hostmetrics` 메트릭(디스크 I/O, inode, NIC 오류)은 수집하지 않습니다.
+모드는 Pod 로그를 어디서 가져올지만 결정합니다. 노드 메트릭은 어느 쪽이든 수집되므로 `api`와 `disabled`에서도 kubelet, cAdvisor, 호스트 메트릭은 유지됩니다. 예외는 플랫폼입니다. EKS Fargate는 DaemonSet을 전혀 예약할 수 없으므로 노드 Collector가 없고 노드, Pod, 컨테이너 메트릭도 없습니다. GKE Autopilot은 노드 Collector를 실행하지만 `hostPath`를 차단하므로, kubelet 메트릭은 수집하되 호스트의 `/proc`와 `/sys`를 읽는 `hostmetrics` 메트릭(디스크 I/O, inode, NIC 오류)은 수집하지 않습니다.
 
-Windows 노드 풀이 있는 클러스터에서는 모든 에이전트 이미지가 Linux 전용이므로 `daemonset` 모드는 Linux 노드만 다룹니다. Windows 노드의 Pod만을 위해 API 로그 테일러를 함께 실행하려면 `--set logs.windowsPods.enabled=true`를 추가하세요. Linux Pod는 노드 로컬 파일 추적을 유지하며, 둘이 같은 줄을 두 번 보내는 일은 없습니다. 이를 위해서는 차트만큼 새로운 `kubernetes-log-tailer` 이미지가 필요합니다. 오래된 이미지는 이 제한을 무시하고 Linux 로그를 두 번 보냅니다.
+Windows 노드 풀이 있는 클러스터에서는 모든 에이전트 이미지가 Linux 전용이므로 `daemonset` 모드는 Linux 노드만 다룹니다. Windows 노드의 Pod만을 위해 API 로그 테일러를 함께 실행하려면 `--set logs.windowsPods.enabled=true`를 추가하세요. Linux Pod는 노드 로컬 파일 추적을 유지하며, 둘이 같은 줄을 두 번 보내는 일은 없습니다. 테일러는 이 제한을 지키는 `oneuptime/agent` 이미지로 실행됩니다. 차트는 이 이미지가 대체한 `kubernetes-log-tailer` 이미지를 여전히 지정하는 값을 거부합니다.
 
 ### 컨트롤 플레인 모니터링 활성화
 
 클러스터의 **컨트롤 플레인** 페이지는 etcd, API 서버, 스케줄러, 컨트롤러 매니저를 차트로 보여 줍니다. `controlPlane.enabled`를 켜면 에이전트가 어떤 클러스터에서든 클러스터 안에서 응답하는 `https://kubernetes.default.svc:443/metrics`에서 자신의 서비스 계정 토큰으로 API 서버를 읽습니다:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -648,7 +664,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 etcd, 스케줄러, 컨트롤러 매니저는 컨트롤 플레인 노드에서 실행되고, 스크레이프는 호스트 네트워크가 없는 에이전트의 Pod에서 실행됩니다. 그곳의 `localhost`는 Pod 자체입니다. 그래서 `controlPlane.etcd.endpoints`, `controlPlane.scheduler.endpoints`, `controlPlane.controllerManager.endpoints`는 각 노드의 주소를 넣기 전까지 비어 있으며, 엔드포인트가 없는 구성 요소는 스크레이프되지 않습니다:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -680,7 +696,7 @@ oc create secret generic etcd-client-cert \
   --from-file=tls.crt=etcd-cert/tls.crt \
   --from-file=tls.key=etcd-cert/tls.key
 rm -r etcd-cert
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -696,7 +712,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 **컨트롤 플레인** 페이지의 **CoreDNS** 탭은 DNS 쿼리, 지연 시간, 캐시, 포워딩을 차트로 보여 줍니다. 이 수집은 기본적으로 꺼져 있습니다:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set coreDns.enabled=true
@@ -709,14 +725,14 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 클러스터의 **서비스 메시** 페이지는 Istio와 Linkerd를 차트로 보여 줍니다. 에이전트는 `serviceMesh.provider`가 지정하는 메시 하나(`istio` 또는 `linkerd`)를 스크레이프합니다:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set serviceMesh.enabled=true \
   --set serviceMesh.provider=istio
 ```
 
-Istio의 경우 모든 `istio-proxy` 사이드카의 Envoy 통계(포트 `15090`)를, Linkerd의 경우 모든 `linkerd-proxy`의 관리 포트를 읽습니다. 어느 메시의 컨트롤 플레인도 스크레이프되지 않습니다. istiod(**Pilot** 카드)와 Linkerd의 identity, destination, proxy-injector 구성 요소(**컨트롤 플레인** 카드)는 자체 관리 포트에서 메트릭을 제공하므로, 해당 카드는 차트 대신 그 사실을 알려 줍니다.
+Istio의 경우 모든 `istio-proxy` 사이드카의 Envoy 통계(포트 `15090`)를, Linkerd의 경우 모든 `linkerd-proxy`의 관리 포트를 읽습니다. 어느 메시의 컨트롤 플레인도 스크레이프되지 않습니다. istiod(**Pilot** 카드)와 Linkerd의 identity, destination, proxy-injector 구성 요소(**컨트롤 플레인** 카드)는 자체 관리 포트에서 메트릭을 제공하므로, 해당 카드는 차트 대신 그 사실을 알려 줍니다. 각 사이드카에서는 그 페이지가 차트로 그리는 메트릭과 백분위수용 요청 지연 시간 버킷만 30초마다 유지합니다. 사이드카 하나가 수백 개의 시리즈를 제공하고, 메시의 모든 파드에 사이드카가 있기 때문입니다. 더 유지하려면 그 이름을 `serviceMesh.istio.metricsAllowlist` 또는 `serviceMesh.linkerd.metricsAllowlist`에 추가하고, 모두 유지하려면 목록을 `[]`로 설정하세요.
 
 ### 에이전트가 수집하지 않는 메트릭
 
@@ -724,10 +740,10 @@ Istio의 경우 모든 `istio-proxy` 사이드카의 Envoy 통계(포트 `15090`
 
 ### 비용 옵저버빌리티 활성화
 
-비용 옵저버빌리티는 기본적으로 켜져 있습니다. 클러스터의 개요와 **비용** 페이지가 모든 네임스페이스, 워크로드, Pod의 비용을 유휴 용량 및 각 request의 사용 비율과 함께 보여 주며, 비용 메트릭은 차트로 그리고 경고를 설정할 수 있습니다. 모든 Pod에 그 request만큼 요금을 매기는 `gke-autopilot`과 `eks-fargate` 프리셋, 그리고 기본으로 켜지기 전에 설치한 에이전트에서는 꺼져 있습니다. 그런 곳에서는 다음과 같이 켜세요:
+비용 옵저버빌리티는 기본적으로 꺼져 있습니다. 켜면 클러스터의 개요와 **비용** 페이지가 모든 네임스페이스, 워크로드, Pod의 비용을 유휴 용량 및 각 request의 사용 비율과 함께 보여 주며, 비용 메트릭은 차트로 그리고 경고를 설정할 수 있습니다. `cost.enabled=auto`와 `profile=full`로도 켜지지만, 모든 Pod에 그 request만큼 요금을 매기는 `gke-autopilot`과 `eks-fargate` 프리셋에서는 예외입니다. 업그레이드 한 번으로 켜세요:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -740,7 +756,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 `oneuptime.label.`로 시작하는 리소스 속성은 모두 프로젝트 레이블이 되어 클러스터와 이 에이전트가 보고하는 서비스 및 호스트에 붙습니다. `oneuptime.label.<dimension>=<value>`는 레이블 `<dimension>:<value>`입니다. 설치할 때 `--set oneuptime.labels.<key>=<value>`로 레이블을 전달하세요:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -766,9 +782,9 @@ clusterName: prod
 
 레이블은 대소문자를 구분하지 않고 일치시키므로 직접 만든 기존 `Production` 레이블은 중복되지 않고 재사용되며, OneUptime에서 추가한 레이블은 에이전트가 절대 제거하지 않습니다.
 
-## eBPF를 통한 애플리케이션 트레이스와 HTTP 메트릭 (기본적으로 켜짐)
+## eBPF를 통한 애플리케이션 트레이스와 HTTP 메트릭 (기본적으로 꺼짐)
 
-차트는 모든 노드에서 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) DaemonSet을 실행합니다. 이것은 커널에 eBPF 프로그램을 로드하고, 지원되는 모든 런타임(Go, .NET, Java, Node.js, Python, Ruby, Rust)의 HTTP 및 HTTPS, gRPC, SQL, Redis 트래픽을 SDK나 사이드카 없이 캡처합니다. 트레이스와 요청 메트릭은 클러스터 내 Collector를 거쳐 OneUptime으로 전달됩니다.
+`ebpf.enabled=true`(또는 `profile=full`)이면 차트는 모든 노드에서 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) DaemonSet을 실행합니다. 이것은 커널에 eBPF 프로그램을 로드하고, 지원되는 모든 런타임(Go, .NET, Java, Node.js, Python, Ruby, Rust)의 HTTP 및 HTTPS, gRPC, SQL, Redis 트래픽을 SDK나 사이드카 없이 캡처합니다. 트레이스와 요청 메트릭은 클러스터 내 Collector를 거쳐 OneUptime으로 전달됩니다.
 
 BTF가 있는 Linux 커널 5.8 이상이 필요하며(Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 및 Stream 9+의 기본값), eBPF 프로그램을 로드하려면 필요하기 때문에 이 DaemonSet은 privileged로 실행됩니다.
 
@@ -797,22 +813,19 @@ PgBouncer, ProxySQL, mongos 같은 데이터베이스 프록시나 커넥션 풀
 
 앱이 이미 OpenTelemetry SDK로 트레이스를 내보내고 있으면 OBI가 이를 알아채고 그 앱의 eBPF 트레이스 전송을 멈추므로 두 번 추적되지 않습니다(`ebpf.excludeOtelInstrumentedServices=true`, OBI의 기본값). 그 SDK가 다른 프로젝트로 보고하고 이 프로젝트에서도 앱의 eBPF 트레이스를 원한다면 `false`로 설정하세요.
 
-### eBPF 자동 계측 비활성화
+### eBPF 자동 계측 활성화
 
-다음 경우에는 eBPF를 끄세요:
+eBPF는 기본적으로 꺼져 있습니다. 다음 경우를 제외하고 아래 업그레이드로 켜세요:
 
 - **GKE Autopilot** 또는 **EKS Fargate**에 설치하는 경우: 이 플랫폼은 privileged Pod를 거부하므로 `preset=gke-autopilot`과 `preset=eks-fargate`는 이미 eBPF를, 그리고 프로파일러도 함께 제외합니다. `preset=openshift-restricted`도 OpenShift에서 같은 일을 합니다.
 - 노드가 BTF 백포트 없이 5.8보다 오래된 커널을 실행하는 경우.
 - 이미 모든 앱에서 OpenTelemetry SDK로 트레이스를 보내고 eBPF 메트릭도 원하지 않는 경우. (트레이스만이라면 끌 필요가 없습니다. 위에서처럼 OBI는 자체적으로 트레이스를 내보내는 앱에 대해서는 eBPF 트레이스 전송을 멈춥니다.)
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
-  --create-namespace \
-  --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
-  --set clusterName="my-cluster" \
-  --set ebpf.enabled=false
+  --reset-then-reuse-values \
+  --set ebpf.enabled=true
 ```
 
 ### 개별 신호 패밀리 켜고 끄기
@@ -836,13 +849,13 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 이 클러스터에서 인시던트나 경고가 발생하면 OneUptime AI가 조사합니다. 차트의 **Kubernetes AI 에이전트**는 AI에게 터미널을 줍니다. 온콜 엔지니어처럼 읽기 전용 `kubectl`을 실행하고(실패하는 Pod를 describe하고, 이벤트를 읽고, 크래시하는 컨테이너의 로그를 tail하고, 노드 용량을 확인), 실행한 모든 명령을 인시던트 페이지에 인용합니다.
 
-에이전트는 **기본적으로 켜져** 있고 **읽기 전용**입니다. 작은 Deployment 하나(`kubernetes-agent-ai-agent`, Pod 레이블 `component=ai-agent`, 이미지 `oneuptime/kubernetes-ai-agent`)이며, 그 ServiceAccount는 읽기만 할 수 있습니다. Collector와 같은 `oneuptime.apiKey`와 `clusterName`으로 스스로 등록하므로 대시보드에서 설정할 것이 없습니다. 클러스터의 **AI 에이전트** 페이지(Kubernetes → 클러스터 → AI → 에이전트)에 1분 안에 연결됨으로 표시되며, 그 상태 옆 **⋯** 메뉴의 **연결 테스트**는 에이전트를 통해 `kubectl version`과 `kubectl auth can-i --list`를 실행합니다. AI가 에이전트로 한 모든 작업은 클러스터의 **AI 로그** 페이지(AI → 로그)에 있고, 클러스터에 대해 알아 둘 만한 것(계속 반복되는 문제와 그 이유, 그 대부분의 원인인 노드나 워크로드, AI가 고친 것)은 **AI 인사이트** 페이지(AI → Insights)에 있습니다. 에이전트에는 고정된 kubectl(v1.36.7)이 포함되어 있습니다. Runner가 아니며 Runbooks → Runners 아래에 나타나지 않습니다. OneUptime은 에이전트에 자격 증명을 넘기지 않고, 런북을 실행하지 않으며, AI 규칙의 명령 Runner로도 받아들이지 않습니다.
+에이전트는 **기본적으로 꺼져** 있고 **읽기 전용**입니다. 위의 모든 설치 명령이 에이전트를 켜며(`--set aiAgent.enabled=true`), `profile=full`로도 켜집니다. 작은 Deployment 하나(`kubernetes-agent-ai-agent`, Pod 레이블 `component=ai-agent`, 이미지 `oneuptime/agent`)이며, 그 ServiceAccount는 읽기만 할 수 있습니다. Collector와 같은 `oneuptime.ingestionKey` (또는 이전 `oneuptime.apiKey`)와 `clusterName`으로 스스로 등록하므로 대시보드에서 설정할 것이 없습니다. 클러스터의 **AI 에이전트** 페이지(Kubernetes → 클러스터 → AI → 에이전트)에 1분 안에 연결됨으로 표시되며, 그 상태 옆 **⋯** 메뉴의 **연결 테스트**는 에이전트를 통해 `kubectl version`과 `kubectl auth can-i --list`를 실행합니다. AI가 에이전트로 한 모든 작업은 클러스터의 **AI 로그** 페이지(AI → 로그)에 있고, 클러스터에 대해 알아 둘 만한 것(계속 반복되는 문제와 그 이유, 그 대부분의 원인인 노드나 워크로드, AI가 고친 것)은 **AI 인사이트** 페이지(AI → Insights)에 있습니다. 에이전트에는 고정된 kubectl(v1.37.4)이 포함되어 있습니다. Runner가 아니며 Runbooks → Runners 아래에 나타나지 않습니다. OneUptime은 에이전트에 자격 증명을 넘기지 않고, 런북을 실행하지 않으며, AI 규칙의 명령 Runner로도 받아들이지 않습니다.
 
 AI 에이전트가 생기기 전에 설치한 에이전트에서는 먼저 차트 인덱스를 새로 고친 다음 업그레이드하세요(자체 호스팅 OneUptime에서는 OneUptime을 먼저 업그레이드하세요. [에이전트 업그레이드](#에이전트-업그레이드) 참조):
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```
@@ -864,7 +877,7 @@ AI 에이전트는 두 값을 OneUptime에 보고하고, OneUptime은 이를 클
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -877,7 +890,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -903,17 +916,17 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 | 값 | 기본값 | 하는 일 |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | 읽기 전용 RBAC(클러스터 전체)로 Kubernetes AI 에이전트를 실행합니다. `false`는 에이전트를 제거합니다. |
+| `aiAgent.enabled` | `false` | 읽기 전용 RBAC(클러스터 전체)로 Kubernetes AI 에이전트를 실행합니다. `false`는 에이전트를 제거합니다. |
 | `aiAgent.investigation` | 설정 안 됨 (`true`) | OneUptime AI가 조사하는 동안 읽기 전용 `kubectl`을 실행할지 여부. 클러스터의 AI 에이전트 페이지에 읽기 전용으로 표시됩니다. |
 | `aiAgent.fixes` | 설정 안 됨 (`off`) | `off`, `ask-for-approval`, `automatic`, `bypass-approval`. `off`를 제외한 모든 수준이 아래의 쓰기 동사를 부여합니다. 클러스터의 AI 에이전트 페이지에 읽기 전용으로 표시됩니다. |
 | `aiAgent.remediation.enabled` | `false` | `aiAgent.fixes`로 대체되어 더 이상 사용되지 않으며, 그 값이 설정되지 않은 동안에만 읽힙니다. OneUptime AI의 수정이 사용하는 쓰기 동사도 부여합니다. Deployments, StatefulSets, DaemonSets, ReplicaSets(및 해당 scale 하위 리소스), Jobs, CronJobs, Pods, HPA에 대한 patch/update, Jobs와 HPA에 대한 create, Pods와 Jobs에만 한정된 delete입니다. Secrets, `exec`, `attach`, `port-forward`, CRD, RBAC 쓰기는 절대 부여하지 않으므로, 다른 종류에 대한 변경(Deployment 삭제, Service나 ConfigMap에 레이블 지정)은 승인되더라도 `Forbidden`으로 실패합니다. |
 | `aiAgent.remediation.namespaces` | `[]` | 쓰기 역할을 이 네임스페이스에만, 각각 RoleBinding 하나씩으로 바인딩합니다. 다른 곳에 대한 쓰기는 제안되거나 승인될 때, 그리고 AI 에이전트에서 거부됩니다. 각 네임스페이스는 이미 존재해야 하며, 그렇지 않으면 업그레이드가 실패합니다. 비어 있으면 클러스터 전체에 바인딩합니다. `--set-json 'aiAgent.remediation.namespaces=[]'`는 저장된 목록을 재설정합니다(`--reuse-values`에서는 `--set aiAgent.remediation.namespaces=null`로 저장된 목록이 재설정되지 않음). 에이전트 자체 네임스페이스는 나열할 수 없습니다. |
 | `aiAgent.remediation.nodeOperations` | `true` | `remediation.enabled`와 함께, cordon/uncordon/taint(노드에 대한 patch)와 drain(Pod 축출)도 클러스터 전체에 부여합니다. 수정이 노드에 미치지 않게 하려면 `false`로 설정하세요. 노드 RBAC가 없고, 노드 작업은 제안되거나 승인될 때 거부되며, AI 에이전트도 이를 거부합니다(`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`). |
-| `aiAgent.image.repository` | `oneuptime/kubernetes-ai-agent` | 에이전트 이미지. 노드가 Docker Hub에서 가져올 수 없으면 미러를 가리키게 하세요. |
-| `aiAgent.image.tag` | `release` | `release`는 OneUptime 릴리스마다 바뀝니다. 고정하려면 버전을 지정하세요. |
+| `aiAgent.image.repository` | `oneuptime/agent` | 에이전트 이미지. 노드가 Docker Hub에서 가져올 수 없으면 미러를 가리키게 하세요. |
+| `aiAgent.image.tag` | 차트의 `appVersion` (개발 빌드에서는 `release`) | 게시된 차트에서는 기본적으로 차트의 OneUptime 릴리스 버전을, 개발 빌드에서는 `release`를 사용합니다. 재정의하려면 버전을 지정하세요. |
 | `aiAgent.image.pullPolicy` | `release`에는 `Always`, 고정된 태그에는 `IfNotPresent` | 이 기본값을 쓰려면 비워 두세요. 그러면 노드에 캐시된 에이전트가 업그레이드 뒤에 남지 않습니다. |
 | `aiAgent.imagePullSecrets` | `[]` | 프라이빗 레지스트리나 미러용 풀 시크릿(`[{name: <secret>}]` 형식). |
-| `aiAgent.resources` | requests `50m` / `64Mi`, limits `500m` / `256Mi` | 에이전트는 명령 사이에 유휴 상태입니다. |
+| `aiAgent.resources` | requests `25m` / `32Mi`, limits `250m` / `128Mi` | 에이전트는 명령 사이에 유휴 상태입니다. |
 | `aiAgent.extraEnv` | `[]` | 에이전트 컨테이너에 추가할 `EnvVar` 객체 — 예를 들어 이그레스 프록시 뒤에서의 `HTTPS_PROXY` / `NO_PROXY`이며, 에이전트는 이를 따릅니다. 차트가 직접 설정하는 이름(`ONEUPTIME_KUBECTL_ALLOW_WRITES`, `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`, `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS`, `ONEUPTIME_KUBERNETES_CLUSTER_NAME` 등)은 차트의 값을 조용히 바꾸는 대신 렌더링을 실패시킵니다. |
 
 ### AI 에이전트가 연결되지 않는 경우
@@ -936,7 +949,7 @@ AI 에이전트 페이지에서 에이전트 상태 옆 **⋯** 메뉴의 **에�
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -946,7 +959,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -954,16 +967,18 @@ helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.ya
 
 업그레이드가 `namespaces "<name>" not found`로 실패하면 `aiAgent.remediation.namespaces`(또는 이전 `aiAccess.remediation.namespaces`)에 존재하지 않는(또는 더 이상 존재하지 않는) 네임스페이스가 있는 것입니다. 차트는 나열된 각 네임스페이스에 RoleBinding을 두지만 네임스페이스는 만들지 않습니다. 네임스페이스를 만들거나, 그 네임스페이스를 뺀 목록으로 업그레이드하거나(`--set "aiAgent.remediation.namespaces={web}"`), `--set-json 'aiAgent.remediation.namespaces=[]'`로 클러스터 전체 바인딩으로 되돌리세요. `--reuse-values`에서는 `--set aiAgent.remediation.namespaces=null`로 저장된 목록이 재설정되지 않으므로 같은 오류로 실패합니다.
 
+> **Kubernetes AI 에이전트, eBPF 자동 계측, 비용 모니터링은 이제 직접 켤 때만 실행됩니다.** 이전 차트는 세 가지를 모두 기본으로 실행했습니다(`aiAgent.enabled`와 `ebpf.enabled`는 `true`, `cost.enabled`는 `auto`). 위의 업그레이드는 설정하지 않은 모든 값에 새 차트의 기본값을 사용하므로, 에이전트가 예전 기본값으로 두었던 것은 각각 꺼집니다. AI 에이전트에 대해 예전 기본값에 의존하던 클러스터는 `aiAgent.enabled: true`를 설정해야 합니다. 그렇지 않으면 OneUptime AI가 클러스터에서 `kubectl`을 잃습니다. eBPF 트레이스에는 `ebpf.enabled: true`, 비용 모니터링에는 `cost.enabled: auto`를 같은 방식으로 설정하세요. 이 값들을 업그레이드에 추가하거나(`--set aiAgent.enabled=true`), 세 가지를 모두 켜는 `profile=full`을 설정하세요.
+
 > **CIS Benchmark의 RBAC 통제 항목에는 업그레이드된 에이전트가 필요합니다.** `resourceSpecs.compliance` 이전의 에이전트는 RBAC, 서비스 계정, NetworkPolicy를 보내지 않으므로, 클러스터의 **규정 준수** 페이지에는 벤치마크의 RBAC, 서비스 계정, NetworkPolicy 통제 항목이 *평가 안 됨*으로 표시되고 해결 방법이 안내됩니다. `resourceSpecs.compliance`를 켠 상태로(기본적으로 켜져 있습니다) 에이전트를 업그레이드하세요. Collector 0.125.0 이상이 필요합니다. 또한 업그레이드하면 `nodes/proxy`가 필요한 노드가 없는 곳에서는 더 이상 이를 부여하지 않습니다. [에이전트 자체의 권한](#에이전트-자체의-권한)을 참고하세요.
 
 > **eBPF 스팬 메트릭의 이름이 바뀌었습니다.** `ebpf.features.spanMetrics`는 이제 `traces_spanmetrics_calls_total`과 `traces_spanmetrics_latency` 대신 `traces.span.metrics.calls`와 `traces.span.metrics.duration`(초)을 보냅니다. 같은 시계열이며, OBI가 유지하는 이름입니다(이전 이름은 OBI에서 더 이상 사용되지 않음). 이전 이름을 사용하는 대시보드, 차트, 메트릭 모니터는 업그레이드 후 오류 없이 새 데이터를 받지 못합니다. 새 이름으로 옮기고, 이전 이름을 지정한 `filters.metrics` 항목도 업데이트하세요.
 
 ### Kubernetes AI 에이전트로 업그레이드
 
-이제 차트는 기본적으로 [Kubernetes AI 에이전트](#kubernetes-ai-에이전트)를 실행합니다. 이전 버전에서 `aiAccess.enabled=true`가 설치하던 클러스터 내 Runner(`component=ai-runner`)를 대체합니다. 업그레이드하기 전에:
+차트는 `aiAgent.enabled`가 true이거나 `profile=full`일 때 [Kubernetes AI 에이전트](#kubernetes-ai-에이전트)를 실행합니다. 업그레이드에 `--set aiAgent.enabled=true`를 추가하세요. 이전 버전에서 `aiAccess.enabled=true`가 설치하던 클러스터 내 Runner(`component=ai-runner`)를 대체합니다. 업그레이드하기 전에:
 
 - **자체 호스팅 OneUptime: OneUptime 서버를 먼저 업그레이드하세요.** AI 에이전트에는 이전 서버에 없는 API가 필요합니다. 이전 서버에 대해서는 "This OneUptime server does not have the Kubernetes AI agent API"를 기록하고 5분마다 다시 시도하는데, 업그레이드가 이미 이전 클러스터 내 Runner를 제거했으므로 서버를 업그레이드할 때까지 OneUptime AI는 kubectl에 접근할 수 없습니다. 아직 서버를 업그레이드할 수 없다면 서버와 맞는 차트 버전(`--version <your OneUptime version>`)을 설치하세요.
-- **업그레이드는 `docker.io/oneuptime/kubernetes-ai-agent`를 가져오는 Pod를 추가합니다.** 노드가 미러나 이미지 허용 목록을 통해 이미지를 가져오고, `--wait`나 `--atomic`, Terraform, Flux(둘 다 기본적으로 대기)로 업그레이드한다면, 먼저 이미지를 미러링하고 `aiAgent.image.repository`(프라이빗 레지스트리에는 `aiAgent.imagePullSecrets`도)를 설정하거나 `--set aiAgent.enabled=false`를 전달하세요. 그렇지 않으면 Pod가 준비되지 않아 업그레이드가 시간 초과되고, `--atomic`이 Collector를 포함한 릴리스 전체를 롤백합니다.
+- **업그레이드는 `docker.io/oneuptime/agent`를 가져오는 Pod를 추가합니다.** 노드가 미러나 이미지 허용 목록을 통해 이미지를 가져오고, `--wait`나 `--atomic`, Terraform, Flux(둘 다 기본적으로 대기)로 업그레이드한다면, 먼저 이미지를 미러링하고 `aiAgent.image.repository`(프라이빗 레지스트리에는 `aiAgent.imagePullSecrets`도)를 설정하거나 `--set aiAgent.enabled=false`를 전달하세요. 그렇지 않으면 Pod가 준비되지 않아 업그레이드가 시간 초과되고, `--atomic`이 Collector를 포함한 릴리스 전체를 롤백합니다.
 
 `aiAccess` 설정은 이어집니다:
 
@@ -1014,7 +1029,7 @@ kubectl delete namespace oneuptime-agent
 - 일부 네임스페이스의 로그만 필요한가요? `podLogs` include 규칙을 사용하세요. 일치는 발생원에서 이루어지므로 필터링된 네임스페이스는 읽히지 않으며, eBPF 텔레메트리는 영향을 받지 않습니다:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production"],"scopes":["podLogs"]}]'
 ```
@@ -1023,7 +1038,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - 경고와 오류만 중요한가요? `filters.logs.minSeverity`가 나머지를 에이전트에서 버립니다. 로그가 많은 클러스터에서는 애플리케이션이 쓰는 대부분이 INFO와 DEBUG이므로, 이것이 단일 조치로는 가장 큰 감소가 되는 경우가 많습니다(심각도를 읽는 방식은 [로그 심각도로 필터링](#로그-심각도로-필터링) 참조):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.logs.minSeverity=WARN
 ```
@@ -1031,7 +1046,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - OneUptime에서 Pod 로그가 전혀 필요 없나요? 끄세요:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.enabled=false
 ```
@@ -1045,7 +1060,7 @@ eBPF는 코드 변경 없이 트레이스, RED 메트릭, 서비스 맵, 네트�
 - 이미 OpenTelemetry SDK로 트레이스를 보내고 있거나 자동 트레이스가 필요 없나요? eBPF를 끄세요:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.enabled=false
 ```
@@ -1053,7 +1068,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - 트레이스는 유지하고 무거운 메트릭 패밀리를 버리세요. [신호 패밀리 표](#개별-신호-패밀리-켜고-끄기)에 각 `ebpf.features.*` 플래그가 나와 있습니다. 네트워크 메트릭과 스팬 메트릭이 가장 크며, 이를 꺼도 트레이스, HTTP RED 메트릭, 서비스 맵은 유지됩니다:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.features.networkMetrics=false \
   --set ebpf.features.tcpStats=false \
@@ -1064,7 +1079,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - 관심 있는 런타임만 계측하세요. 기본적으로 OBI는 인식하는 모든 프로세스에 연결됩니다(`ebpf.autoTargetExe: "*"`). 이를 좁히거나 바이너리를 건너뛰기 목록(차트 값의 `ebpf.excludeExePaths`)에 추가해 에이전트가 만드는 서비스와 트레이스를 줄이세요. `--set`은 쉼표로 분할하므로 두 패턴 사이의 쉼표는 이스케이프하세요:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set 'ebpf.autoTargetExe=*/python\,*/java'
 ```
@@ -1074,7 +1089,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 메트릭 양은 에이전트의 스크레이프 빈도에 비례합니다. 간격을 두 배로 늘리면 그 메트릭의 데이터 포인트가 대략 절반이 되며, 커버리지는 같고 해상도만 거칠어집니다. 30초 해상도가 필요 이상이라면 60초나 120초가 크고 안전한 감소입니다:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set collectionInterval=60s \
   --set hostMetrics.collectionInterval=60s \
@@ -1082,21 +1097,22 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval`(기본값 `30s`)은 노드, Pod, 컨테이너 메트릭(`kubeletstats`)과 클러스터 상태 메트릭(`k8s_cluster`)을 결정하며, 메트릭 양의 대부분을 차지합니다.
-- `hostMetrics.collectionInterval`과 `cadvisor.scrapeInterval`은 노드의 OS 메트릭과 스로틀링 및 OOM 카운터를 다룹니다.
-- `resourceSpecs.interval`(기본값 `300s`)은 전체 리소스 사양(레이블, 어노테이션, 상태)을 읽는 빈도를 정합니다. 사양 변경이 빨리 보일 필요가 없다면 늘리세요.
+- `hostMetrics.collectionInterval`과 `cadvisor.scrapeInterval`은 노드의 OS 메트릭과 스로틀링 및 OOM 카운터를 다룹니다(둘 다 기본적으로 꺼져 있습니다).
+- `resourceSpecs.interval`(기본값 `300s`)은 전체 리소스 사양(레이블, 어노테이션, 상태)을 읽는 빈도를 정합니다. 사양 변경이 빨리 보일 필요가 없다면 늘리세요. 마지막으로 읽은 뒤 바뀌지 않은 객체는 로그 레코드로 최대 한 시간에 한 번만 저장되므로, 간격을 늘리면 로그 저장량보다 에이전트의 작업과 송신 트래픽이 더 많이 줄어듭니다. OpenShift의 ClusterOperator와 ClusterVersion은 경고를 위해 읽을 때마다 저장됩니다.
+- `resourceSpecs.watch`(기본값 `true`)는 에이전트가 대신 Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy, PersistentVolume을 감시하게 합니다. 각 변경은 일어나는 즉시 전송되고, 삭제된 객체는 삭제 소식이 도착하는 즉시 클러스터 페이지에서 사라지며, 전부 `resourceSpecs.watchResyncInterval`(기본값 `1h`)마다 다시 읽습니다. 다른 종류는 `resourceSpecs.interval`에 그대로 남습니다. 5분 동안 Pending인 Pod처럼, 어떤 상황이 얼마나 오래 이어졌는지로 상태를 판단하기 때문입니다. 자체 호스팅 OneUptime에서는 에이전트보다 서버를 먼저 업그레이드하거나 `resourceSpecs.watch=false`로 설정하세요. 이전 서버는 두 번의 읽기 사이에 감시 대상 객체를 클러스터 페이지에서 빼 버립니다.
 - 선택적 스크레이퍼에는 자체 간격이 있습니다: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### 메트릭 카디널리티 제한
 
 고유 시계열 수인 카디널리티는 빈도만큼 중요합니다. 각 시계열이 따로 저장되고 과금되기 때문입니다.
 
-- cAdvisor는 의도적으로 허용 목록 방식입니다. cAdvisor 리시버(기본적으로 켜짐)는 수백 개의 메트릭을 내보낼 수 있지만, 차트는 `cadvisor.metricsAllowlist`에 있는 CPU 스로틀링 및 OOM kill 카운터만 직접 만드는 차트와 메트릭 모니터를 위해 전달합니다. 기본 제공 템플릿은 이를 읽지 않습니다. 목록을 짧게 유지하세요. 각 항목은 컨테이너별로 유지되므로 메트릭 하나를 더하면 클러스터의 컨테이너 수만큼 곱해집니다. kube-state-metrics는 기본적으로 꺼져 있으며, 켜면(`kubeStateMetrics.enabled=true`) 그 `kubeStateMetrics.metricsAllowlist`도 같은 방식으로 작동하고, 각 항목은 메트릭 이름 전체와 일치해야 합니다.
+- cAdvisor는 의도적으로 허용 목록 방식입니다. cAdvisor 리시버(기본적으로 꺼짐)는 수백 개의 메트릭을 내보낼 수 있지만, 차트는 `cadvisor.metricsAllowlist`에 있는 CPU 스로틀링 및 OOM kill 카운터만 직접 만드는 차트와 메트릭 모니터를 위해 전달합니다. 기본 제공 템플릿은 이를 읽지 않습니다. 목록을 짧게 유지하세요. 각 항목은 컨테이너별로 유지되므로 메트릭 하나를 더하면 클러스터의 컨테이너 수만큼 곱해집니다. kube-state-metrics는 기본적으로 꺼져 있으며, 켜면(`kubeStateMetrics.enabled=true`) 그 `kubeStateMetrics.metricsAllowlist`도 같은 방식으로 작동하고, 각 항목은 메트릭 이름 전체와 일치해야 합니다.
 - 볼륨 메트릭(`kubeletstats.volumeMetrics.enabled`, 기본적으로 켜짐)은 각 Pod에서 데이터를 담는 볼륨(클레임, emptyDir, hostPath)마다 시계열 5개를 내보내며, 영구 볼륨 클레임 페이지의 사용량, 여유 공간, 용량, 클러스터의 "확인 필요"에 표시되는 거의 가득 찬 클레임, PVC Almost Full 템플릿에 쓰입니다. 이 시계열의 대부분을 차지하던 Pod의 configMap, secret, downwardAPI, 서비스 계정 토큰 볼륨은 노드에서 버려집니다. 그래도 PVC가 수천 개인 상태 저장 워크로드(Kafka, 데이터베이스)에서는 여전히 많습니다. PVC 디스크 공간을 감시하지 않는다면 그곳에서 `--set kubeletstats.volumeMetrics.enabled=false`로 끄세요.
 - 포화도 메트릭(`kubeletstats.utilizationMetrics.enabled`, 기본적으로 켜짐)은 "request 또는 limit 대비 %"의 파생 패밀리 8개를 추가합니다. 추가 스크레이프는 들지 않지만, limit 대비 CPU 및 메모리 모니터를 사용하지 않는다면 `--set kubeletstats.utilizationMetrics.enabled=false`로 버리세요.
 - 리시버 허용 목록으로 표현할 수 없는 것은 모든 리시버에 적용되는 `filters.metrics.exclude`로 이름을 지정해 메트릭을 버리세요([이름으로 메트릭 포함 또는 제외](#이름으로-메트릭-포함-또는-제외) 참조):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.metrics.matchType=regexp \
   --set-json 'filters.metrics.exclude=["^container_network_"]'
@@ -1105,7 +1121,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `metrics` 범위의 exclude 규칙으로 네임스페이스 전체의 메트릭을 버리세요. Pod별·컨테이너별 시계열이 필터링되며, 네임스페이스가 없는 노드 및 클러스터 시계열은 항상 유지됩니다:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"exclude","namespaces":["noisy-*"],"scopes":["metrics"]}]'
 ```
@@ -1123,14 +1139,14 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 | `ebpf.features.networkInterZoneMetrics` | 네트워크 흐름 시계열이 두 배가 됨 |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | 더 많은 Prometheus 스크레이프 작업 |
 
-반면 비용 옵저버빌리티(`cost.enabled`)는 기본적으로 켜져 있습니다. 작은 Pod 세 개, 컨테이너마다 시간당 비용 행 하나, 그리고 노드, 볼륨, 로드 밸런서마다 가격 시계열 하나의 스크레이프가 추가됩니다. 사용하지 않는다면 `--set cost.enabled=false`로 끄세요.
+비용 옵저버빌리티(`cost.enabled`)도 기본적으로 꺼져 있습니다. 켜면 작은 Pod 세 개, 컨테이너마다 시간당 비용 행 하나, 그리고 노드, 볼륨, 로드 밸런서마다 가격 시계열 하나의 스크레이프가 추가됩니다. 필요할 때 `--set cost.enabled=auto`(또는 `--set profile=full`)로 켜세요.
 
 ### 트레이스를 버리는 대신 샘플링
 
 위의 모든 설정은 무언가를 포기하고 데이터양을 줄입니다. 감시를 멈추는 네임스페이스, 유지를 멈추는 심각도, 수집을 멈추는 메트릭 패밀리입니다. 샘플링은 예외이며, 바쁜 클러스터에서는 가장 작은 손실로 가장 크게 줄이는 경우가 많습니다:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -1183,7 +1199,7 @@ ebpf:
 ```
 
 ```bash
-helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f lean-values.yaml
 ```
@@ -1215,7 +1231,7 @@ GKE Autopilot과 EKS Fargate처럼 클러스터가 `hostPath`를 거부합니다
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot   # or eks-fargate
@@ -1238,7 +1254,7 @@ curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/
 4. `401`이 반환되면 릴리스의 키가 잘못되었거나 취소된 것입니다. **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**에서 유효한 키를 복사해 배포하세요:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set oneuptime.ingestionKey=<LIVE_KEY>
 ```

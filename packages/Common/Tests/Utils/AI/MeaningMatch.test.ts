@@ -1,13 +1,17 @@
 import MeaningMatch, {
+  DEFAULT_SEMANTIC_SCORE_WEIGHT,
+  EmbeddingSimilarityProvider,
   MAX_SEARCH_WORDS,
   MAX_SHARED_TERMS,
   MAX_TEXT_LENGTH,
   MEANING_CONCEPTS,
   MIN_MEANING_SIMILARITY,
+  MIN_SEMANTIC_ONLY_SIMILARITY,
   MeaningConcept,
   MeaningScore,
   MeaningSearchTerms,
   MeaningTerms,
+  SimilarityScorer,
 } from "../../../Utils/AI/MeaningMatch";
 import { describe, expect, test } from "@jest/globals";
 
@@ -345,5 +349,285 @@ describe("the terms a search looks for", () => {
     expect(MeaningMatch.getSearchTerms(text)).toEqual(
       MeaningMatch.getSearchTerms(text),
     );
+  });
+});
+
+describe("expanded SRE concept coverage (#13193)", () => {
+  test.each([
+    [
+      "database-lock",
+      "SQLSTATE 40P01 deadlock detected on orders table",
+      "Lock wait timeout exceeded due to row lock contention",
+    ],
+    [
+      "database-lock",
+      "PostgreSQL blocking queries holding exclusive lock",
+      "Migration could not obtain lock on accounts table",
+    ],
+    [
+      "certificate",
+      "cert-manager renewal failed on ingress-nginx",
+      "x509 certificate expired: unknown authority in trust store",
+    ],
+    [
+      "certificate",
+      "mTLS handshake failed: PKIX path validation error",
+      "Self-signed SSL cert rejected by client CA bundle",
+    ],
+    [
+      "dns",
+      "getaddrinfo ENOTFOUND payments.internal",
+      "CoreDNS returning SERVFAIL and EAI_AGAIN on kube-dns lookups",
+    ],
+    [
+      "dns",
+      "NXDOMAIN from upstream nameserver",
+      "nodename nor servname provided: host not found",
+    ],
+    [
+      "cache-stampede",
+      "Cache stampede hit the primary database after cache flush",
+      "Thundering herd and cold cache miss storm following eviction",
+    ],
+    [
+      "cache-stampede",
+      "Dogpiling after cache invalidation caused hit rate drop",
+      "Low cache hit ratio and cache thrashing on product catalog",
+    ],
+    [
+      "thread-starvation",
+      "Node.js event loop lag spiked over 5000ms (blocked event loop)",
+      "Worker pool exhausted due to thread starvation and UV_THREADPOOL saturation",
+    ],
+    [
+      "thread-starvation",
+      "Goroutine leak caused run queue backlog",
+      "Blocking the main thread triggered async starvation",
+    ],
+    [
+      "rate-limited",
+      "Stripe API returning 429s with Retry-After header",
+      "AWS ThrottlingException: token bucket burst limit exceeded",
+    ],
+    [
+      "queue-backlog",
+      "Kafka lag spiking on orders partition lag",
+      "Consumer group lag and unacked messages piling into DLQ",
+    ],
+    [
+      "queue-backlog",
+      "Poison pill caused consumer rebalance storm and backpressure",
+      "Queue overflow with message backlog growing rapidly",
+    ],
+  ])(
+    "concept %s matches paraphrases: %s <-> %s",
+    (conceptId: string, first: string, second: string) => {
+      const a: MeaningTerms = MeaningMatch.read(first);
+      const b: MeaningTerms = MeaningMatch.read(second);
+      const key: string = `#${conceptId}`;
+
+      expect(a.weights.has(key)).toBe(true);
+      expect(b.weights.has(key)).toBe(true);
+
+      const score: MeaningScore = MeaningMatch.compare(first, second);
+      expect(MeaningMatch.isMatch(score)).toBe(true);
+      expect(score.sharedConceptCount).toBeGreaterThanOrEqual(1);
+    },
+  );
+
+  test("CPU throttling maps to high-cpu rather than rate-limited", () => {
+    const read: MeaningTerms = MeaningMatch.read(
+      "Container experiencing severe CPU throttling under load",
+    );
+
+    expect(read.weights.has("#high-cpu")).toBe(true);
+    expect(read.weights.has("#rate-limited")).toBe(false);
+  });
+
+  test("database lock timeout captures database-lock rather than losing lock to timeout", () => {
+    const read: MeaningTerms = MeaningMatch.read(
+      "Orders service hit lock timeout on postgres",
+    );
+
+    expect(read.weights.has("#database-lock")).toBe(true);
+    expect(read.weights.has("#database")).toBe(true);
+  });
+});
+
+describe("pluggable embedding & similarity scorer (#13193)", () => {
+  test("cosineSimilarity handles valid, orthogonal, negative, zero, mismatched, and non-finite vectors", () => {
+    expect(MeaningMatch.cosineSimilarity([1, 0, 0], [1, 0, 0])).toBeCloseTo(
+      1,
+      5,
+    );
+    expect(MeaningMatch.cosineSimilarity([1, 0], [0, 1])).toBe(0);
+    // Opposite vectors clamp to 0.
+    expect(MeaningMatch.cosineSimilarity([1, 0], [-1, 0])).toBe(0);
+    expect(MeaningMatch.cosineSimilarity([3, 4], [6, 8])).toBeCloseTo(1, 5);
+    expect(MeaningMatch.cosineSimilarity([], [])).toBe(0);
+    expect(MeaningMatch.cosineSimilarity([1, 2], [1])).toBe(0);
+    expect(MeaningMatch.cosineSimilarity([0, 0], [1, 1])).toBe(0);
+    expect(MeaningMatch.cosineSimilarity([Number.NaN, 1], [1, 1])).toBe(0);
+    expect(
+      MeaningMatch.cosineSimilarity([Number.POSITIVE_INFINITY, 1], [1, 1]),
+    ).toBe(0);
+  });
+
+  test("rankWithScorer returns deterministic TF-IDF baseline when no scorer is provided", async () => {
+    const query: string = "Checkout returning 503 errors";
+    const docs: Array<string> = [
+      "Checkout service unavailable after deploy",
+      "Disk full on analytics node",
+    ];
+
+    const expected: Array<MeaningScore> = MeaningMatch.rank({
+      query: MeaningMatch.read(query),
+      documents: docs.map((doc: string): MeaningTerms => {
+        return MeaningMatch.read(doc);
+      }),
+    });
+    const actual: Array<MeaningScore> = await MeaningMatch.rankWithScorer({
+      query,
+      documents: docs,
+    });
+
+    expect(actual).toEqual(expected);
+    expect(actual[0]!.semanticSimilarity).toBeUndefined();
+    expect(actual[0]!.lexicalSimilarity).toBeUndefined();
+  });
+
+  test("blends custom SimilarityScorer scores and promotes strong semantic paraphrases", async () => {
+    const scorer: SimilarityScorer = {
+      score: async (): Promise<Array<number>> => {
+        return [0.92, 0.15];
+      },
+    };
+
+    // Zero lexical overlap between query and doc[0], strong semantic score.
+    const scores: Array<MeaningScore> = await MeaningMatch.rankWithScorer({
+      query: "shoppers unable to complete basket",
+      documents: [
+        "cart finalization failing at stripe webhook",
+        "nightly backup archive pruned",
+      ],
+      scorer,
+      options: { semanticWeight: DEFAULT_SEMANTIC_SCORE_WEIGHT },
+    });
+
+    expect(scores).toHaveLength(2);
+    expect(scores[0]!.lexicalSimilarity).toBe(0);
+    expect(scores[0]!.semanticSimilarity).toBeCloseTo(0.92, 5);
+    expect(scores[0]!.similarity).toBeCloseTo(0.46, 5);
+    expect(MeaningMatch.isMatch(scores[0]!)).toBe(true);
+
+    // Weak semantic score with zero lexical overlap does not match.
+    expect(scores[1]!.semanticSimilarity).toBeCloseTo(0.15, 5);
+    expect(MeaningMatch.isMatch(scores[1]!)).toBe(false);
+
+    // Custom minSemanticOnlySimilarity threshold is respected.
+    expect(
+      MeaningMatch.isMatch(scores[0]!, { minSemanticOnlySimilarity: 0.95 }),
+    ).toBe(false);
+    expect(MIN_SEMANTIC_ONLY_SIMILARITY).toBe(0.75);
+  });
+
+  test("supports EmbeddingSimilarityProvider directly and strips embedded screenshots before embedding", async () => {
+    const receivedInputs: Array<string> = [];
+    const provider: EmbeddingSimilarityProvider = {
+      embed: async (
+        texts: ReadonlyArray<string>,
+      ): Promise<Array<ReadonlyArray<number>>> => {
+        receivedInputs.push(...texts);
+        // Query vector [1, 0]; doc0 close [0.95, 0.31]; doc1 orthogonal [0, 1].
+        return [
+          [1, 0],
+          [0.95, 0.31],
+          [0, 1],
+        ];
+      },
+    };
+
+    const screenshot: string = `data:image/png;base64,${"iVBORw0KGgo".repeat(10_000)}`;
+    const scores: Array<MeaningScore> = await MeaningMatch.rankWithScorer({
+      query: `![shot](${screenshot}) basket finalization broken`,
+      documents: ["payment capture failing", "certificate renewed cleanly"],
+      scorer: provider,
+      options: { semanticWeight: 0.6 },
+    });
+
+    expect(receivedInputs).toHaveLength(3);
+    expect(receivedInputs[0]).not.toContain("iVBORw0KGgo");
+    expect(receivedInputs[0]).toContain("[image omitted: PNG");
+    expect(scores[0]!.semanticSimilarity).toBeGreaterThan(0.9);
+    expect(MeaningMatch.isMatch(scores[0]!)).toBe(true);
+    expect(scores[1]!.semanticSimilarity).toBe(0);
+    expect(MeaningMatch.isMatch(scores[1]!)).toBe(false);
+  });
+
+  test("falls back deterministically when scorer throws, returns wrong length, or yields non-finite values", async () => {
+    const query: string = "Checkout returning 503 errors";
+    const docs: Array<string> = [
+      "Checkout service unavailable",
+      "Disk full on db-1",
+    ];
+    const baseline: Array<MeaningScore> = MeaningMatch.rank({
+      query: MeaningMatch.read(query),
+      documents: docs.map((doc: string): MeaningTerms => {
+        return MeaningMatch.read(doc);
+      }),
+    });
+
+    const throwingScorer: SimilarityScorer = {
+      score: async (): Promise<Array<number>> => {
+        throw new Error("embedding service timeout");
+      },
+    };
+    expect(
+      await MeaningMatch.rankWithScorer({
+        query,
+        documents: docs,
+        scorer: throwingScorer,
+      }),
+    ).toEqual(baseline);
+
+    const badProvider: EmbeddingSimilarityProvider = {
+      embed: async (): Promise<Array<ReadonlyArray<number>>> => {
+        // Wrong number of vectors (should be 3).
+        return [[1, 0]];
+      },
+    };
+    expect(
+      await MeaningMatch.rankWithScorer({
+        query,
+        documents: docs,
+        scorer: badProvider,
+      }),
+    ).toEqual(baseline);
+
+    const partialNaNScorer: SimilarityScorer = {
+      score: async (): Promise<Array<number>> => {
+        return [Number.NaN, 1.8];
+      },
+    };
+    const partial: Array<MeaningScore> = await MeaningMatch.rankWithScorer({
+      query,
+      documents: docs,
+      scorer: partialNaNScorer,
+    });
+    // Doc 0 fell back to baseline; Doc 1 clamped 1.8 -> 1.0.
+    expect(partial[0]).toEqual(baseline[0]);
+    expect(partial[1]!.semanticSimilarity).toBe(1);
+    expect(partial[1]!.similarity).toBeCloseTo(
+      0.5 * baseline[1]!.similarity + 0.5,
+      5,
+    );
+
+    expect(
+      await MeaningMatch.rankWithScorer({
+        query,
+        documents: [],
+        scorer: throwingScorer,
+      }),
+    ).toEqual([]);
   });
 });

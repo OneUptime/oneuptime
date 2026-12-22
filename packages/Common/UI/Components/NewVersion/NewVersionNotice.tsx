@@ -121,7 +121,7 @@ const NewVersionNotice: FunctionComponent = (): ReactElement | null => {
        */
       className="fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-[25] print:hidden sm:inset-x-auto sm:bottom-6 sm:start-6 sm:w-[24rem]"
     >
-      <div className="flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-lg">
+      <div className="ou-animate-toast-in flex items-start gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-lg">
         <div
           className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-indigo-50 text-indigo-600"
           aria-hidden="true"

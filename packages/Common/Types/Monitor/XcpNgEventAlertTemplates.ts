@@ -13,7 +13,7 @@ import {
   XcpNgEventLogAttribute,
   XcpNgMessageState,
 } from "../XcpNg/XcpNgPoolEvents";
-import { XCP_NG_POOL_ID_ATTRIBUTE } from "../XcpNg/XcpNgTelemetry";
+import { XCP_NG_POOL_ID_LOG_ATTRIBUTE } from "./AlertScopeAttributes";
 
 /*
  * ALERTS ON WHAT XCP-NG SAYS ITSELF (#10997).
@@ -71,8 +71,8 @@ export const XCP_NG_XAPI_ALARM_TEMPLATE_ID: string = "xcp-ng-xapi-alarm";
 export const XCP_NG_BACKUP_JOB_FAILED_TEMPLATE_ID: string =
   "xcp-ng-backup-job-failed";
 
-// The resource attribute every record of a pool carries, as logs store it.
-export const XCP_NG_POOL_ID_LOG_ATTRIBUTE: string = `resource.${XCP_NG_POOL_ID_ATTRIBUTE}`;
+// Declared with the other scope attributes, so reading it loads no templates (#12734).
+export { XCP_NG_POOL_ID_LOG_ATTRIBUTE };
 
 /*
  * How far back each check looks: a message or a failed run opens its alert

@@ -543,7 +543,7 @@ describe("the dialog says what dropping loses, before it does", () => {
       within(undo).getByRole("link", { name: "metric pipeline rules" }),
     ).toHaveAttribute(
       "href",
-      routeFor(PageMap.METRICS_SETTINGS_PIPELINE_RULES),
+      `${routeFor(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES)}?tab=metrics`,
     );
 
     // No metric's name anywhere: they hold the data.
@@ -1061,7 +1061,7 @@ describe("the dialog says what dropping loses, before it does", () => {
       within(existing).getByRole("link", { name: "Drop emailed" }),
     ).toHaveAttribute(
       "href",
-      routeFor(PageMap.METRICS_SETTINGS_PIPELINE_RULES),
+      `${routeFor(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES)}?tab=metrics`,
     );
     expect(submitButton()).toBeDisabled();
   });
@@ -1177,7 +1177,7 @@ describe("an issue's Where It Was Found, on a metric's name", () => {
       within(notice).getByRole("link", { name: RULE_NAME }),
     ).toHaveAttribute(
       "href",
-      routeFor(PageMap.METRICS_SETTINGS_PIPELINE_RULES),
+      `${routeFor(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES)}?tab=metrics`,
     );
     expect(within(notice).getAllByRole("link")).toHaveLength(1);
     await waitFor(() => {
@@ -1357,7 +1357,7 @@ describe("In Your Telemetry", () => {
       within(notice).getByRole("link", { name: RULE_NAME }),
     ).toHaveAttribute(
       "href",
-      routeFor(PageMap.METRICS_SETTINGS_PIPELINE_RULES),
+      `${routeFor(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES)}?tab=metrics`,
     );
     expect(mockTableProps!.refreshToggle).toBe("1");
   });

@@ -66,7 +66,7 @@ npm run dev
 
 ### OneUptime खोलें
 
-`http://localhost` खोलें और साइन अप करें। पहला खाता मास्टर एडमिन बन जाता है, जो `http://localhost/admin` पर Admin Dashboard खोल सकता है।
+App शुरू होते समय अपने लॉग में जो साइन-अप लिंक लिखता है, उसे उस पंक्ति पर खोजें जो `Create the admin account at` से शुरू होती है, उसे खोलें और साइन अप करें। पहला खाता केवल वही लिंक बना सकता है जिसमें `config.env` का सेटअप टोकन हो। पहला खाता मास्टर एडमिन बन जाता है, जो `http://localhost/admin` पर Admin Dashboard खोल सकता है।
 :::
 
 ## कोड पर काम करें
@@ -110,6 +110,17 @@ cd packages/App
 npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
+
+### Rust सर्वर बनाएँ
+
+सर्वर Rust में लिखा गया है: इसके crates `rust/` में हैं, और Enterprise Edition के `ee/Rust/` में। डेवलपमेंट स्टैक इसे आपके चेकआउट से एक Linux कंटेनर (`rust/Dockerfile.app`) में बनाता है, macOS पर भी।
+
+कंटेनरों के बाहर `cargo` से इसे बनाने के लिए Linux का उपयोग करें। Debian या Ubuntu पर `build-essential`, `pkg-config` और `libssl-dev` इंस्टॉल करें, और rustup से Rust, जो संस्करण `rust/rust-toolchain.toml` से लेता है। macOS पर `cargo` को Linux VM या Linux कंटेनर में चलाएँ: macOS पर नेटिव `cargo build` अभी काम नहीं करता ([#14564](https://github.com/OneUptime/oneuptime/issues/14564))।
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
 
 ### डेटाबेस माइग्रेशन
 

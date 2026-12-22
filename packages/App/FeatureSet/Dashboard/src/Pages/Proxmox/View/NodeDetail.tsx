@@ -324,9 +324,6 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
     transformValue: (value: number): number => {
       return value * 100;
@@ -351,9 +348,6 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
     yAxisValueFormatter: formatBytesForChart,
   };
@@ -375,9 +369,6 @@ const ProxmoxClusterNodeDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     yAxisValueFormatter: formatBytesForChart,

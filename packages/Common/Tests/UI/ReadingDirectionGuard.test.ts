@@ -117,10 +117,6 @@ const KEPT_PHYSICAL_SIDES: Record<string, KeptPhysicalSides> = {
     reason:
       "The legend steps past the value axis, which the chart draws at the left in every language.",
   },
-  "packages/Common/UI/Components/EventHistoryList/EventHistoryDayList.tsx": {
-    count: 2,
-    reason: "The same on both sides (-10px each), so either way is one.",
-  },
   "packages/Common/UI/Components/Dropdown/Dropdown.tsx": {
     count: 2,
     reason: "The same on both sides (4px each), so either way is one.",
@@ -212,6 +208,8 @@ const TIME_CHARTS: Record<string, string> = {
     "An AI conversation replay's scrubber.",
   "packages/App/FeatureSet/Dashboard/src/Components/Slo/SloBudgetBar.tsx":
     "An SLO's error budget bar.",
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/FindingsTimeline.tsx":
+    "OneUptime Health's 30 days of findings, what changed on the server, its daily scores and their days.",
 };
 
 describe("time charts read left to right in every language", () => {

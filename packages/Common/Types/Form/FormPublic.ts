@@ -36,7 +36,9 @@ import {
   FORM_TEXT_ANSWER_MAX_LENGTH,
   FormField,
   FormFieldSource,
+  FormFieldVisibilityCondition,
   FormSubmitterField,
+  isFormFieldVisible,
   readFormFields,
 } from "./FormField";
 import {
@@ -215,6 +217,11 @@ export interface PublicFormField {
    * hides and no template asks is never told to the page.
    */
   isHidden?: boolean | undefined;
+  /*
+   * Optional conditional visibility rule referencing another question on this
+   * form. Evaluated live on the public form and enforced on submit.
+   */
+  visibleWhen?: FormFieldVisibilityCondition | undefined;
 }
 
 /*
@@ -727,6 +734,10 @@ export const buildPublicForm: BuildPublicFormFunction = (data: {
 
     if (helpText) {
       base.helpText = helpText;
+    }
+
+    if (field.visibleWhen) {
+      base.visibleWhen = { ...field.visibleWhen };
     }
 
     switch (field.source) {
@@ -1803,6 +1814,10 @@ export const validateFormSubmission: ValidateFormSubmissionFunction = (data: {
   const accepted: ValidatedFormAnswers = {};
 
   for (const field of data.fields || []) {
+    if (!isFormFieldVisible(field, answers)) {
+      continue;
+    }
+
     const answer: unknown = hasOwn(answers, field.id)
       ? answers[field.id]
       : undefined;

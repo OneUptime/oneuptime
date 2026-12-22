@@ -101,7 +101,7 @@ For more, switch the list from **Spans** to **Analytics**. Pick a time series, a
 
 ## Follow, save and share
 
-- Click **Paused** above the list to turn on live updates. The button then reads **Live**, and the list checks for new spans every 10 seconds. Click it again to pause.
+- Click **Live** above the list to turn on live updates. The list checks for new spans every 10 seconds, pauses automatically (reading **Paused**) while you inspect a span or scroll down, and turns off when you click the button again.
 - **Saved Views** keeps a search, its filters and the time range under a name, for everyone in the project. Saved views work as they do in the [Logs Explorer](/docs/telemetry/logs-explorer#save-a-view).
 - The **Logs** and **Metrics** buttons open those explorers for the same time window, with as much of your filtering as they can use. Point at a button to see anything it cannot carry over.
 
@@ -117,7 +117,7 @@ Scope it to some services with the dropdown beside the time picker.
 
 ## Find and fix slow and failing operations with AI
 
-Every hour OneUptime looks through each service's traces from the last hour for operations that are slow, that fail, or whose traces cannot say why, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one and opens a pull request to fix it. Nothing is ever merged: your team reviews each pull request.
+Every hour OneUptime looks through each service's traces from the last hour for operations that are slow, that fail, or whose traces cannot say why, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 An operation is a service's spans of one name, such as `GET /orders`. OneUptime reads a service once it sent at least 100 spans in the last hour, and files three kinds of finding:
 
@@ -131,13 +131,13 @@ OneUptime AI opens a failing operation's pull request on its own only once it fi
 
 ### Turn it on
 
-**Traces → AI → Settings** holds the switch **Find and fix slow and failing operations**, on for new projects. With **Enable AI** off, slow and failing operations are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
+**Traces → AI → Settings** holds two switches: **Find slow and failing operations**, on by default for every project (read-only; changes no code), and **Fix slow and failing operations with pull requests**, off until you turn it on. With **Enable AI** off, slow and failing operations are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
 OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 
-With no rule, OneUptime AI looks into every problem it finds in your traces right away, and opens a pull request for each one it can fix. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into every problem it finds in your traces right away, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |
@@ -150,7 +150,7 @@ Under **More fields** a rule picks the code repositories, the MCP servers and th
 ### See what it did
 
 - **Traces → AI → Insights** lists what OneUptime found, each finding with its evidence and **Open in Traces**, which opens the spans it is about, from the hour it was found in, in the **Viewer**. On a failing operation, **Create Monitor** sets up a Traces monitor on its failed spans.
-- **Traces → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
+- **Traces → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
 - In Code, the task says OneUptime started it, with a link to its finding, and the pull request says why it was opened.
 
 ## What happens to spans as they arrive

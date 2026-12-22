@@ -9,12 +9,26 @@ import NotificationSettingEventType from "Common/Types/NotificationSetting/Notif
 import User from "Common/UI/Utils/User";
 import UserNotificationSetting from "Common/Models/DatabaseModels/UserNotificationSetting";
 import React, {
-  Fragment,
   FunctionComponent,
   ReactElement,
+  useEffect,
   useId,
+  useMemo,
+  useRef,
   useState,
 } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
+import Navigation from "Common/UI/Utils/Navigation";
+import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
+import NotificationSettingsTab, {
+  DEFAULT_NOTIFICATION_SETTINGS_TAB,
+  NOTIFICATION_SETTINGS_TAB_NAMES,
+  NOTIFICATION_SETTINGS_TAB_QUERY_PARAM,
+  getHighlightedNotificationEventsForHash,
+  getNotificationSettingsTabByName,
+  getNotificationSettingsTabForEventType,
+  readNotificationSettingsTab,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -71,10 +85,14 @@ import {
   OfferedChannel,
 } from "../../Components/NotificationSettings/NotificationSettingsWords";
 import useNotificationSettingRows, {
+  NOTIFICATION_SETTING_CHANNEL_COLUMNS,
   NotificationSettingRows,
+  isChannelOn,
 } from "../../Components/NotificationSettings/useNotificationSettingRows";
+import ShiftReminderLeadChips from "../../Components/OnCallPolicy/CalendarFeed/ShiftReminderLeadChips";
 import ChannelsNotSetUp from "../../Components/NotificationSettings/ChannelsNotSetUp";
 import { NOTIFICATION_CHANNEL_WORDS } from "../../Components/NotificationSettings/NotificationChannelWords";
+import NotificationPresetsCard from "../../Components/NotificationSettings/NotificationPresetsCard";
 import NotificationTabSummary from "../../Components/NotificationSettings/NotificationTabSummary";
 import UserSettingsPageIntro, {
   USER_SETTINGS_PAGE_LINK_CLASS_NAME,
@@ -247,11 +265,16 @@ interface EventDef extends NotificationMatrixEvent {
    * Security Case setting (UserNotificationSetting.minimumSecurityCasePriorityId).
    */
   hasPriorityChoice?: boolean | undefined;
+  hasShiftReminderLeads?: boolean | undefined;
 }
 
 // The events whose row has a priority to choose.
 const PRIORITY_CHOICE_EVENT_TYPES: ReadonlyArray<NotificationSettingEventType> =
   [NotificationSettingEventType.SEND_SECURITY_CASE_OPENED_NOTIFICATION];
+
+// The events whose row shows inline shift-reminder lead-time chips (#11840).
+const SHIFT_REMINDER_LEAD_EVENT_TYPES: ReadonlyArray<NotificationSettingEventType> =
+  [NotificationSettingEventType.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS];
 
 /*
  * The New Security Case row's choices: one per priority of the project's
@@ -320,6 +343,11 @@ const EVENT_LIBRARY: Record<
   [NotificationSettingEventType.SEND_INCIDENT_NOTE_POSTED_OWNER_NOTIFICATION]: {
     label: "Incident note posted",
     description: "Someone posts a note on an incident you own.",
+  },
+  [NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION]: {
+    label: "Mentioned in a postmortem",
+    description:
+      "Someone mentions you in an incident's postmortem, or in a comment on it.",
   },
   [NotificationSettingEventType.SEND_INCIDENT_OWNER_ADDED_NOTIFICATION]: {
     label: "Added as incident owner",
@@ -476,6 +504,13 @@ const EVENT_LIBRARY: Record<
     description:
       "You are added as an owner of a Runner, which runs runbook steps and AI code fixes.",
   },
+  // Told once each time a Runner goes offline, and once when it is back (#12963).
+  [NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION]:
+    {
+      label: "Runner status changed",
+      description:
+        "A Runner you own goes offline, after five minutes without a heartbeat, and comes back. Sent once each time.",
+    },
   [NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_PORBE_STATUS_CHANGES]:
     {
       label: "Probe status changed for your monitor",
@@ -646,7 +681,8 @@ const EVENT_LIBRARY: Record<
   },
   [NotificationSettingEventType.SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER]: {
     label: "You are up next on-call",
-    description: "You are the next person scheduled on an on-call roster.",
+    description:
+      "Sent at a handoff when you become next in line, even days ahead.",
   },
   [NotificationSettingEventType.SEND_WHEN_USER_IS_NO_LONGER_ACTIVE_ON_ON_CALL_ROSTER]:
     {
@@ -665,7 +701,7 @@ const EVENT_LIBRARY: Record<
   [NotificationSettingEventType.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS]: {
     label: "Before my on-call shift starts",
     description:
-      "Reminders ahead of a shift, at the lead times you pick on the Calendar Feed page.",
+      "Reminders ahead of a shift, at the lead times you pick below.",
   },
   [NotificationSettingEventType.SEND_WHEN_USER_ON_CALL_SHIFT_IS_REASSIGNED]: {
     label: "My upcoming on-call shift is reassigned",
@@ -701,6 +737,7 @@ const buildSection: SectionFactory = (
         label: entry.label,
         description: entry.description,
         hasPriorityChoice: PRIORITY_CHOICE_EVENT_TYPES.includes(type),
+        hasShiftReminderLeads: SHIFT_REMINDER_LEAD_EVENT_TYPES.includes(type),
       };
     }),
   };
@@ -832,6 +869,7 @@ const incidents: Array<SectionDef> = [
       NotificationSettingEventType.SEND_INCIDENT_NOTE_POSTED_OWNER_NOTIFICATION,
       NotificationSettingEventType.SEND_INCIDENT_OWNER_ADDED_NOTIFICATION,
       NotificationSettingEventType.SEND_INCIDENT_MEMBER_ADDED_NOTIFICATION,
+      NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION,
     ],
   ),
   buildSection(
@@ -982,6 +1020,7 @@ const monitoring: Array<SectionDef> = [
       NotificationSettingEventType.SEND_WORKFLOW_OWNER_ADDED_NOTIFICATION,
       NotificationSettingEventType.SEND_RUNBOOK_OWNER_ADDED_NOTIFICATION,
       NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
+      NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION,
     ],
   ),
 ];
@@ -1097,6 +1136,22 @@ const security: Array<SectionDef> = [
 ];
 
 /*
+ * Every card of the page, grouped by tab slug, so tests can verify that
+ * Common's NOTIFICATION_SETTINGS_TAB_BY_EVENT_TYPE matches the rendered tabs.
+ */
+export const NOTIFICATION_SETTINGS_SECTIONS_BY_TAB: Readonly<
+  Record<NotificationSettingsTab, ReadonlyArray<NotificationMatrixSection>>
+> = {
+  [NotificationSettingsTab.Incidents]: incidents,
+  [NotificationSettingsTab.Alerts]: alerts,
+  [NotificationSettingsTab.Monitoring]: monitoring,
+  [NotificationSettingsTab.StatusPages]: statusPages,
+  [NotificationSettingsTab.ScheduledMaintenance]: scheduledMaintenance,
+  [NotificationSettingsTab.OnCall]: onCall,
+  [NotificationSettingsTab.Security]: security,
+};
+
+/*
  * Every card of the page, tab by tab, in its order: what its tests walk
  * through, so an event is checked the day it is listed here.
  */
@@ -1180,15 +1235,120 @@ const NotificationSettingsIntro: FunctionComponent = (): ReactElement => {
   );
 };
 
+interface NotificationSettingsBodyProps {
+  searchFromRouter?: string | undefined;
+  hashFromRouter?: string | undefined;
+}
+
+const clearLocationHash: () => void = (): void => {
+  if (
+    typeof window === "undefined" ||
+    !window.location.hash ||
+    typeof window.history?.replaceState !== "function"
+  ) {
+    return;
+  }
+
+  try {
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+  } catch {
+    // Ignore history errors in restricted environments.
+  }
+};
+
 /*
  * Everything the cards need before they can be drawn: the rows, which
  * workspaces the project has connected, the server's custom channels, and
  * what can reach the person. A card keeps its loader until all are in, so
  * no column appears or goes under the reader.
  */
-const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
+const NotificationSettingsBody: FunctionComponent<
+  NotificationSettingsBodyProps
+> = (props: NotificationSettingsBodyProps): ReactElement => {
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
   const userId: ObjectID | null = User.getUserId();
+
+  const rawTabParam: string | null =
+    props.searchFromRouter !== undefined
+      ? new URLSearchParams(props.searchFromRouter).get(
+          NOTIFICATION_SETTINGS_TAB_QUERY_PARAM,
+        )
+      : Navigation.getQueryStringByName(NOTIFICATION_SETTINGS_TAB_QUERY_PARAM);
+
+  const rawHash: string =
+    props.hashFromRouter !== undefined
+      ? props.hashFromRouter
+      : typeof window !== "undefined"
+        ? window.location.hash
+        : "";
+
+  const urlTab: NotificationSettingsTab =
+    readNotificationSettingsTab(rawTabParam) ||
+    DEFAULT_NOTIFICATION_SETTINGS_TAB;
+
+  const [externalTab, setExternalTab] = useState<
+    NotificationSettingsTab | undefined
+  >(undefined);
+  const [highlightedEvents, setHighlightedEvents] = useState<
+    Array<NotificationSettingEventType>
+  >((): Array<NotificationSettingEventType> => {
+    return getHighlightedNotificationEventsForHash(rawHash);
+  });
+
+  const lastSearchRef: React.MutableRefObject<string | undefined> = useRef<
+    string | undefined
+  >(props.searchFromRouter);
+  const lastHashRef: React.MutableRefObject<string | undefined> = useRef<
+    string | undefined
+  >(props.hashFromRouter);
+
+  useEffect(() => {
+    if (props.searchFromRouter !== lastSearchRef.current) {
+      lastSearchRef.current = props.searchFromRouter;
+      setExternalTab(urlTab);
+    }
+
+    if (props.hashFromRouter !== lastHashRef.current) {
+      lastHashRef.current = props.hashFromRouter;
+      setHighlightedEvents(getHighlightedNotificationEventsForHash(rawHash));
+    }
+  }, [props.searchFromRouter, props.hashFromRouter, urlTab, rawHash]);
+
+  // Keep active tab synced on browser Back / Forward when rendered outside router or via replaceState.
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+
+    const handlePopState: () => void = (): void => {
+      const nextTab: NotificationSettingsTab =
+        readNotificationSettingsTab(
+          Navigation.getQueryStringByName(
+            NOTIFICATION_SETTINGS_TAB_QUERY_PARAM,
+          ),
+        ) || DEFAULT_NOTIFICATION_SETTINGS_TAB;
+
+      setExternalTab(nextTab);
+      setHighlightedEvents(
+        getHighlightedNotificationEventsForHash(window.location.hash),
+      );
+    };
+
+    window.addEventListener("popstate", handlePopState);
+
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, []);
+
+  const highlightedEventSet: ReadonlySet<NotificationSettingEventType> =
+    useMemo((): ReadonlySet<NotificationSettingEventType> => {
+      return new Set<NotificationSettingEventType>(highlightedEvents);
+    }, [highlightedEvents]);
 
   const settings: NotificationSettingRows = useNotificationSettingRows({
     projectId: projectId,
@@ -1262,12 +1422,36 @@ const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
         channels={channels}
         rowsByEvent={settings.rowsByEvent}
         setChannel={settings.setChannel}
+        highlightedEventTypes={
+          highlightedEventSet.size > 0 ? highlightedEventSet : undefined
+        }
         renderEventDetail={(
           event: NotificationMatrixEvent,
           row: UserNotificationSetting | undefined,
           onSaving: <T>(save: Promise<T>) => Promise<T>,
         ): ReactElement | null => {
-          if (!(event as EventDef).hasPriorityChoice) {
+          const eventDef: EventDef = event as EventDef;
+
+          if (eventDef.hasShiftReminderLeads) {
+            const hasEnabledChannel: boolean =
+              NOTIFICATION_SETTING_CHANNEL_COLUMNS.some(
+                (channel: NotificationChannelKey): boolean => {
+                  return isChannelOn(row, channel);
+                },
+              );
+
+            return (
+              <ShiftReminderLeadChips
+                projectId={projectId}
+                userId={userId}
+                isCompact={true}
+                hasEnabledChannel={hasEnabledChannel}
+                onSaving={onSaving}
+              />
+            );
+          }
+
+          if (!eventDef.hasPriorityChoice) {
             return null;
           }
 
@@ -1315,42 +1499,72 @@ const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
   };
 
   return (
-    <Fragment>
-      <NotificationSettingsIntro />
+    <div className="space-y-5">
+      <div className="space-y-3">
+        <NotificationSettingsIntro />
+        {isReady && !settings.loadError ? (
+          <ChannelsNotSetUp channels={channels} />
+        ) : (
+          <></>
+        )}
+      </div>
       {isReady && !settings.loadError ? (
-        <ChannelsNotSetUp channels={channels} />
+        <NotificationPresetsCard
+          eventTypes={ALL_EVENT_TYPES}
+          rowsByEvent={settings.rowsByEvent}
+          applyBatch={settings.applyBatch}
+        />
       ) : (
         <></>
       )}
       <Tabs
         label="Notification Settings"
+        variant={TabsVariant.Underline}
+        initialTabName={NOTIFICATION_SETTINGS_TAB_NAMES[urlTab]}
+        selectedTabName={
+          externalTab ? NOTIFICATION_SETTINGS_TAB_NAMES[externalTab] : undefined
+        }
         tabs={[
           {
-            name: "Incidents",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.Incidents
+            ],
             children: renderSections(incidents),
           },
           {
-            name: "Alerts",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.Alerts
+            ],
             children: renderSections(alerts),
           },
           {
-            name: "Monitoring",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.Monitoring
+            ],
             children: renderSections(monitoring),
           },
           {
-            name: "Status Pages",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.StatusPages
+            ],
             children: renderSections(statusPages),
           },
           {
-            name: "Scheduled Maintenance",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.ScheduledMaintenance
+            ],
             children: renderSections(scheduledMaintenance),
           },
           {
-            name: "On-Call",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.OnCall
+            ],
             children: renderSections(onCall),
           },
           {
-            name: "Security",
+            name: NOTIFICATION_SETTINGS_TAB_NAMES[
+              NotificationSettingsTab.Security
+            ],
             children: renderSections(security),
           },
         ]}
@@ -1361,9 +1575,55 @@ const NotificationSettingsBody: FunctionComponent = (): ReactElement => {
          * instead, every area in sight, as the matrix below them does.
          */
         wrap={true}
-        onTabChange={() => {}}
+        onTabChange={(tab: Tab): void => {
+          const opened: NotificationSettingsTab | null =
+            getNotificationSettingsTabByName(tab.name);
+
+          if (!opened) {
+            return;
+          }
+
+          setExternalTab(opened);
+
+          /*
+           * Keep the active tab in `?tab=<slug>` so reloads and shared links
+           * return here; Incidents (the first tab) uses the bare address.
+           */
+          Navigation.setQueryString({
+            [NOTIFICATION_SETTINGS_TAB_QUERY_PARAM]:
+              opened === DEFAULT_NOTIFICATION_SETTINGS_TAB ? null : opened,
+          });
+
+          // Drop any event-row highlight once the user leaves the tab that owns it.
+          const hasHighlightedOnTab: boolean = highlightedEvents.some(
+            (eventType: NotificationSettingEventType): boolean => {
+              return (
+                getNotificationSettingsTabForEventType(eventType) === opened
+              );
+            },
+          );
+
+          if (highlightedEvents.length > 0 && !hasHighlightedOnTab) {
+            setHighlightedEvents([]);
+            clearLocationHash();
+          }
+        }}
       />
-    </Fragment>
+    </div>
+  );
+};
+
+const NotificationSettingsWithRouter: FunctionComponent<{
+  projectId: string;
+}> = (props: { projectId: string }): ReactElement => {
+  const location: { search: string; hash: string } = useLocation();
+
+  return (
+    <NotificationSettingsBody
+      key={props.projectId}
+      searchFromRouter={location.search}
+      hashFromRouter={location.hash}
+    />
   );
 };
 
@@ -1373,6 +1633,11 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * channel again rather than showing the previous project's.
    */
   const projectId: string = ProjectUtil.getCurrentProjectId()?.toString() || "";
+  const isInRouter: boolean = useInRouterContext();
+
+  if (isInRouter) {
+    return <NotificationSettingsWithRouter projectId={projectId} />;
+  }
 
   return <NotificationSettingsBody key={projectId} />;
 };

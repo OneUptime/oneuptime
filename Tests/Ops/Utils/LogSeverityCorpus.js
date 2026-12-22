@@ -23,8 +23,9 @@
  *   body      the record the chain reads: one line, or one line and the
  *             continuation lines (starting with whitespace) that the
  *             recombine operator joins to it.
- *   reader    the operator of the chain that must read it (the router's
- *             route), or "severity-unspecified" when nothing may.
+ *   reader    the operator of the chain that must read it (a route of the
+ *             router, or a reader that searches the whole line after it),
+ *             or "severity-unspecified" when nothing may.
  *   severity  what OneUptime must store it as.
  *   before    what OneUptime stored it as with the chain as it shipped in
  *             17.0.0 (issue #10972), so the suite can show what changed.
@@ -33,6 +34,22 @@
  */
 
 const ESC = "\u001b";
+
+/** A case of the corpus this suite carried before #10972, read by `reader`. */
+function carriedBefore10972(reader) {
+  return ([body, severity, before = severity]) => {
+    return {
+      name: `before #10972: ${JSON.stringify(body)}`,
+      source: "documented",
+      from: "the corpus of ContainerAgentLogSeverity.test.js before #10972",
+      stream: "stdout",
+      body,
+      reader,
+      severity,
+      before,
+    };
+  };
+}
 
 const CASES = [
   // ---------------------------------------------------------------------
@@ -55,7 +72,7 @@ const CASES = [
     from: "issue #10972",
     stream: "stderr",
     body: '{"@level":"info","@message":"core: updated","@timestamp":"2026-11-23T18:58:14.670Z"}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Information",
     before: "Error",
   },
@@ -140,7 +157,7 @@ const CASES = [
     from: "public.ecr.aws/hashicorp/vault:1.18 server -dev -log-format=json",
     stream: "stderr",
     body: '{"@level":"info","@message":"incrementing seal generation","@timestamp":"2026-11-26T04:00:50.676760Z","generation":1}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Information",
     before: "Error",
   },
@@ -150,7 +167,7 @@ const CASES = [
     from: "public.ecr.aws/hashicorp/vault:1.18 server -dev -log-format=json",
     stream: "stderr",
     body: '{"@level":"warn","@message":"no `api_addr` value specified in config or in VAULT_API_ADDR; falling back to detection if possible, but this value should be manually set","@timestamp":"2026-11-26T04:00:50.676797Z"}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Warning",
     before: "Error",
   },
@@ -195,7 +212,7 @@ const CASES = [
     from: "otel/opentelemetry-collector-contrib:0.165.0, service.telemetry.logs.encoding=json",
     stream: "stderr",
     body: '{"level":"warn","ts":"2026-11-26T04:01:54.931Z","caller":"internal/transaction.go:130","msg":"Failed to scrape Prometheus endpoint","otelcol.component.id":"prometheus","error":"Get \\"http://127.0.0.1:1/metrics\\": dial tcp 127.0.0.1:1: connect: connection refused"}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Warning",
     before: "Warning",
   },
@@ -495,7 +512,7 @@ const CASES = [
     from: "quay.io/prometheus/prometheus:v3.15.0",
     stream: "stderr",
     body: 'time=2026-11-26T04:02:14.233Z level=INFO source=main.go:1770 msg="updated GOGC" old=100 new=75',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Information",
     before: "Information",
   },
@@ -505,7 +522,7 @@ const CASES = [
     from: "quay.io/prometheus/prometheus:v3.15.0 --log.format=json",
     stream: "stderr",
     body: '{"time":"2026-11-26T04:02:14.510650694Z","level":"INFO","source":"main.go:1770","msg":"updated GOGC","old":100,"new":75}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Information",
     before: "Information",
   },
@@ -515,7 +532,7 @@ const CASES = [
     from: "log/slog TextHandler",
     stream: "stderr",
     body: 'time=2026-11-26T04:02:18.123Z level=WARN msg="disk is nearly full" free_gb=2',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Warning",
     before: "Warning",
   },
@@ -555,7 +572,7 @@ const CASES = [
     from: "prometheus 2.x",
     stream: "stderr",
     body: 'ts=2026-11-26T04:02:18.123Z caller=main.go:589 level=warn msg="Rule evaluation is slow"',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Warning",
     before: "Warning",
   },
@@ -565,7 +582,7 @@ const CASES = [
     from: "grafana/grafana",
     stream: "stdout",
     body: 'logger=settings t=2026-11-26T04:02:18.123456789Z level=info msg="Starting Grafana" version=11.3.0',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Information",
     before: "Information",
   },
@@ -575,7 +592,7 @@ const CASES = [
     from: "sirupsen/logrus TextFormatter (ArgoCD, Cilium, the Docker daemon)",
     stream: "stderr",
     body: 'time="2026-11-26T04:02:18Z" level=info msg="Starting server" port=8080',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Information",
     before: "Information",
   },
@@ -585,7 +602,7 @@ const CASES = [
     from: "sirupsen/logrus TextFormatter",
     stream: "stderr",
     body: 'time="2026-11-26T04:02:18Z" level=warning msg="retrying" attempt=2',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Warning",
     before: "Warning",
   },
@@ -625,7 +642,7 @@ const CASES = [
     from: "go.uber.org/zap JSON",
     stream: "stderr",
     body: '{"level":"dpanic","ts":1764129738.1,"msg":"unexpected state"}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Error",
     before: "Error",
   },
@@ -1120,7 +1137,7 @@ const CASES = [
     from: "elasticsearch:8",
     stream: "stdout",
     body: '{"@timestamp":"2026-11-26T04:02:18.123Z", "log.level": "WARN", "message":"high disk watermark [90%] exceeded", "ecs.version": "1.2.0"}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Warning",
     before: "Warning",
   },
@@ -1315,7 +1332,7 @@ const CASES = [
     from: "zap JSON with a nested level field",
     stream: "stdout",
     body: '{"level":"info","msg":"player joined","player":{"name":"x","level":20}}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Information",
     before: "Information",
   },
@@ -1325,7 +1342,7 @@ const CASES = [
     from: "winston's json format",
     stream: "stdout",
     body: '{"level":"error","message":"request failed","service":"api"}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Error",
     before: "Error",
   },
@@ -1421,7 +1438,7 @@ const CASES = [
     from: "Microsoft.Extensions.Logging JsonConsoleFormatter",
     stream: "stdout",
     body: '{"EventId":14,"LogLevel":"Information","Category":"Microsoft.Hosting.Lifetime","Message":"Now listening on: http://[::]:8080","State":{"Message":"Now listening on: http://[::]:8080"}}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Information",
     before: "Information",
   },
@@ -1431,7 +1448,7 @@ const CASES = [
     from: "Microsoft.Extensions.Logging JsonConsoleFormatter",
     stream: "stdout",
     body: '{"EventId":13,"LogLevel":"Error","Category":"Microsoft.AspNetCore.Server.Kestrel","Message":"Connection id \\"0HN8\\": An unhandled exception was thrown by the application."}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Error",
     before: "Error",
   },
@@ -1571,7 +1588,7 @@ const CASES = [
     from: "Monolog 3 JsonFormatter, whose level is a number and level_name a word",
     stream: "stderr",
     body: '{"message":"user logged in","context":{"id":7},"level":200,"level_name":"INFO","channel":"app","datetime":"2026-11-26T04:02:18.123456+00:00","extra":{}}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Information",
     before: "Error",
   },
@@ -1723,7 +1740,8 @@ const CASES = [
   // ---------------------------------------------------------------------
   // The corpus ContainerAgentLogSeverity.test.js carried before #10972,
   // kept whole: every level-field name, the bracket aliases, logfmt in each
-  // position, and a level that is the last thing on the line.
+  // position, and a level that is the last thing on the line. The general
+  // read reads these in the line's preamble...
   // ---------------------------------------------------------------------
   ...[
     [
@@ -1739,13 +1757,6 @@ const CASES = [
     ["[2026-08-31 07:25:04] app.ALERT: replica lag 900s", "Error", "Fatal"],
     ["[2026-08-31 07:25:04] app.EMERGENCY: site is down", "Fatal"],
     ["2026/08/31 07:25:04 [emerg] 1#1: bind() failed", "Fatal"],
-    ['{"level":"info","ts":1756628704.1,"msg":"started"}', "Information"],
-    ['{"level":"warn","ts":1756628704.1,"msg":"retrying"}', "Warning"],
-    ['{"level":"error","ts":1756628704.1,"msg":"conn refused"}', "Error"],
-    [
-      '{"time":"2026-08-31T07:25:04Z","level":"INFO","msg":"ready"}',
-      "Information",
-    ],
     ["[ERROR] something bad happened", "Error"],
     ["WARN: disk almost full", "Warning"],
     ["2026-08-31 07:25:04 INFO starting up", "Information"],
@@ -1756,15 +1767,6 @@ const CASES = [
     ["info: Microsoft.Hosting.Lifetime[14]", "Information"],
     ["level=info msg=ready", "Information"],
     ["level=error msg=boom", "Error"],
-    ['level="error" msg=boom', "Error"],
-    ['time="2026-08-31T07:25:04Z" level=error msg=x', "Error"],
-    ["ts=2026-08-31T07:25:04Z caller=main.go:42 level=warn msg=x", "Warning"],
-    ["component=proxy level=error msg=x", "Error"],
-    ['{"severity":"ERROR","message":"boom"}', "Error"],
-    ['{"severity_text":"WARN","message":"x"}', "Warning"],
-    ['{"log.level":"warn","message":"x"}', "Warning"],
-    ['{"log_level":"debug","message":"x"}', "Debug"],
-    ['{"levelname":"DEBUG","msg":"x"}', "Debug"],
     ["lvl=warn msg=x", "Warning"],
     ["2026-08-31 07:25:04 ERROR", "Error"],
     ["2026-08-31 07:25:04 ERROR\n", "Error"],
@@ -1776,18 +1778,27 @@ const CASES = [
     ["[TRACE] entering handler", "Trace"],
     ["[ERR] short alias", "Error"],
     ["[FATAL] cannot bind port", "Fatal"],
-  ].map(([body, severity, before = severity]) => {
-    return {
-      name: `before #10972: ${JSON.stringify(body)}`,
-      source: "documented",
-      from: "the corpus of ContainerAgentLogSeverity.test.js before #10972",
-      stream: "stdout",
-      body,
-      reader: "parse-severity-from-body",
-      severity,
-      before,
-    };
-  }),
+  ].map(carriedBefore10972("parse-severity-from-body")),
+  // ...and these as the value of a level field, where the preamble ends
+  // before the level: at a quote, or at a bare word and a space.
+  ...[
+    ['{"level":"info","ts":1756628704.1,"msg":"started"}', "Information"],
+    ['{"level":"warn","ts":1756628704.1,"msg":"retrying"}', "Warning"],
+    ['{"level":"error","ts":1756628704.1,"msg":"conn refused"}', "Error"],
+    [
+      '{"time":"2026-08-31T07:25:04Z","level":"INFO","msg":"ready"}',
+      "Information",
+    ],
+    ['level="error" msg=boom', "Error"],
+    ['time="2026-08-31T07:25:04Z" level=error msg=x', "Error"],
+    ["ts=2026-08-31T07:25:04Z caller=main.go:42 level=warn msg=x", "Warning"],
+    ["component=proxy level=error msg=x", "Error"],
+    ['{"severity":"ERROR","message":"boom"}', "Error"],
+    ['{"severity_text":"WARN","message":"x"}', "Warning"],
+    ['{"log.level":"warn","message":"x"}', "Warning"],
+    ['{"log_level":"debug","message":"x"}', "Debug"],
+    ['{"levelname":"DEBUG","msg":"x"}', "Debug"],
+  ].map(carriedBefore10972("parse-severity-field")),
   {
     // That corpus pinned these two as unread, for want of a letter mapping
     // and of a colour-code token. Both are read now.
@@ -1937,7 +1948,7 @@ const CASES = [
     from: "golang:1.26-alpine, zerolog v1.34.0",
     stream: "stderr",
     body: '{"level":"panic","goroutine":7,"time":"2026-11-27T20:50:20Z","message":"state machine is corrupt"}',
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Fatal",
     before: "Fatal",
   },
@@ -2372,7 +2383,7 @@ const CASES = [
     from: "golang:1.26-alpine, log/slog's TextHandler",
     stream: "stderr",
     body: "time=2026-11-27T20:50:19.860Z level=ERROR msg=checkpoint step=8",
-    reader: "parse-severity-from-body",
+    reader: "parse-severity-field",
     severity: "Error",
     before: "Error",
   },
@@ -2890,9 +2901,136 @@ const CASES = [
     from: "CloudNativePG 1.30.2 in kind, its instance's log (standard output, as its docs say)",
     stream: "stdout",
     body: '{"level":"info","ts":"2026-11-27T21:03:17.739519085Z","msg":"Starting CloudNativePG Instance Manager","logger":"instance-manager","logging_pod":"orders-db-1","version":"1.30.2","build":{"Version":"1.30.2","Commit":"30cca36d3","Date":"2026-11-17"},"skipNameValidation":false}',
+    reader: "parse-severity-field",
+    severity: "Information",
+    before: "Information",
+  },
+
+  // ---------------------------------------------------------------------
+  // Issue #14348: Docker Compose stderr corpus (Postgres DETAIL/HINT/CONTEXT,
+  // Redis */# on stderr, nginx access log on stderr, Alembic/Prisma
+  // migrations, curl healthcheck output, Spring Boot/Uvicorn/OTel startup).
+  // None of these benign stderr lines may be escalated to Error.
+  // ---------------------------------------------------------------------
+  {
+    name: "#14348 PostgreSQL DETAIL on stderr",
+    source: "documented",
+    from: "postgres:15 stderr diagnostic detail",
+    stream: "stderr",
+    body: "2026-11-26 03:59:26.552 UTC [77] DETAIL:  Key (email)=(alice@example.com) already exists.",
+    reader: "severity-unspecified",
+    severity: "Unspecified",
+    before: "Error",
+  },
+  {
+    name: "#14348 PostgreSQL HINT on stderr",
+    source: "documented",
+    from: "postgres:15 stderr diagnostic hint",
+    stream: "stderr",
+    body: '2026-11-26 03:59:26.552 UTC [77] HINT:  Future log output will appear in directory "log".',
+    reader: "severity-unspecified",
+    severity: "Unspecified",
+    before: "Error",
+  },
+  {
+    name: "#14348 PostgreSQL CONTEXT on stderr",
+    source: "documented",
+    from: "postgres:15 stderr diagnostic context",
+    stream: "stderr",
+    body: "2026-11-26 03:59:26.552 UTC [77] CONTEXT:  PL/pgSQL function sync_users() line 14 at SQL statement",
+    reader: "severity-unspecified",
+    severity: "Unspecified",
+    before: "Error",
+  },
+  {
+    name: "#14348 Redis * notice on stderr",
+    source: "documented",
+    from: "redis:7.4-alpine stderr notice",
+    stream: "stderr",
+    body: "1:M 26 Nov 2026 04:02:18.123 * Ready to accept connections tcp",
+    reader: "parse-redis-severity",
+    severity: "Information",
+    before: "Error",
+  },
+  {
+    name: "#14348 Redis # warning on stderr",
+    source: "documented",
+    from: "redis:7.4-alpine stderr startup banner notice",
+    stream: "stderr",
+    body: "1:C 26 Nov 2026 04:02:18.120 # oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo",
+    reader: "parse-redis-severity",
+    severity: "Warning",
+    before: "Error",
+  },
+  {
+    name: "#14348 nginx access log on stderr",
+    source: "documented",
+    from: "nginx:1.27-alpine access log routed to stderr",
+    stream: "stderr",
+    body: '172.18.0.1 - - [26/Nov/2026:04:02:18 +0000] "GET /healthz HTTP/1.1" 200 2 "-" "curl/8.5.0"',
+    reader: "severity-unspecified",
+    severity: "Unspecified",
+    before: "Error",
+  },
+  {
+    name: "#14348 Alembic migration INFO on stderr",
+    source: "documented",
+    from: "alembic upgrade head on stderr",
+    stream: "stderr",
+    body: "INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.",
     reader: "parse-severity-from-body",
     severity: "Information",
     before: "Information",
+  },
+  {
+    name: "#14348 Prisma migration status on stderr",
+    source: "documented",
+    from: "prisma migrate deploy on stderr",
+    stream: "stderr",
+    body: "Prisma schema loaded from prisma/schema.prisma",
+    reader: "severity-unspecified",
+    severity: "Unspecified",
+    before: "Error",
+  },
+  {
+    name: "#14348 curl healthcheck progress meter on stderr",
+    source: "documented",
+    from: "Docker Compose healthcheck running curl on stderr",
+    stream: "stderr",
+    body: "100    42  100    42    0     0   8400      0 --:--:-- --:--:-- --:--:--  8400",
+    reader: "severity-unspecified",
+    severity: "Unspecified",
+    before: "Error",
+  },
+  {
+    name: "#14348 Spring Boot startup INFO on stderr",
+    source: "documented",
+    from: "Spring Boot 3 startup on stderr",
+    stream: "stderr",
+    body: "2026-11-26T04:02:18.123Z  INFO 1 --- [           main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat started on port 8080 (http)",
+    reader: "parse-severity-from-body",
+    severity: "Information",
+    before: "Error",
+  },
+  {
+    name: "#14348 Uvicorn startup INFO on stderr",
+    source: "documented",
+    from: "uvicorn startup on stderr",
+    stream: "stderr",
+    body: "INFO:     Application startup complete.",
+    reader: "parse-severity-from-body",
+    severity: "Information",
+    before: "Information",
+  },
+  {
+    name: "#14348 OTel collector startup info on stderr",
+    source: "documented",
+    from: "otelcol-contrib startup on stderr",
+    stream: "stderr",
+    body: "2026-11-26T04:02:18.123Z\tinfo\tservice@v0.166.0/service.go:240\tEverything is ready. Begin running and processing data.",
+    reader: "parse-severity-from-body",
+    severity: "Information",
+    before: "Error",
   },
 ];
 

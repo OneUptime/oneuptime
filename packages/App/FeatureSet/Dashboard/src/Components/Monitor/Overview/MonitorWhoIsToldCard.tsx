@@ -15,6 +15,7 @@ import WhoIsToldApi, {
 } from "./WhoIsToldApi";
 import {
   ADMIN_DASHBOARD_FIX_WORDS,
+  EPISODE_WORDS,
   FALLBACK_CHANNELS_NOTE,
   LABEL_RULES_NOTE,
   OWNER_NOT_EMAILED_WORDS,
@@ -25,16 +26,24 @@ import {
   getBreakSentence,
   getChannelName,
   getDeclaresSentence,
+  getDependencyText,
+  getEpisodeOpensSentence,
   getFixLink,
+  getGroupingRuleSentence,
+  getLaterLevelHeading,
+  getMaintenanceWindowText,
   getOwnerMatchSentence,
   getOwnerNotEmailedFixLink,
   getOwnerNotEmailedSentences,
   getOwnersNotEmailed,
   getPagedOwnersSentence,
   getPrivateSentences,
+  getRepeatPolicyText,
   getStatusPageText,
   getWhoIsToldSeverityValue,
   getWhoIsToldSummary,
+  getWorkflowText,
+  getWorkspaceRuleText,
   OPENS_CHAIN_LINES,
 } from "./WhoIsToldWords";
 import Route from "Common/Types/API/Route";
@@ -48,14 +57,22 @@ import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
   WhoIsToldCriteria,
+  WhoIsToldDependency,
+  WhoIsToldEpisode,
+  WhoIsToldEscalationLevel,
   WhoIsToldEvent,
   WhoIsToldFix,
+  WhoIsToldGroupingRule,
+  WhoIsToldMaintenanceWindow,
   WhoIsToldOwnerMatch,
   WhoIsToldOwners,
   WhoIsToldPerson,
   WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldStatusPage,
+  WhoIsToldWorkflow,
+  WhoIsToldWorkspaceRule,
+  getWhoIsToldEpisodePolicies,
 } from "Common/Types/Monitor/WhoIsTold";
 import ObjectID from "Common/Types/ObjectID";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
@@ -359,6 +376,9 @@ const PolicyBlock: FunctionComponent<{ policy: WhoIsToldPolicy }> = (props: {
     { modelId: new ObjectID(policy.id) },
   );
   const notPaged: Array<string> = getNotPagedLines(translator, policy);
+  const repeatText: string | null = policy.repeatPolicy
+    ? getRepeatPolicyText(policy.repeatPolicy, translator)
+    : null;
 
   return (
     <div data-testid="who-is-told-policy">
@@ -377,6 +397,72 @@ const PolicyBlock: FunctionComponent<{ policy: WhoIsToldPolicy }> = (props: {
             return <NotPagedLine key={`not-paged-${index}`} line={line} />;
           })}
         </ul>
+      ) : (
+        <></>
+      )}
+      {policy.laterLevels && policy.laterLevels.length > 0 ? (
+        <div
+          className="mt-2 space-y-2 border-s-2 border-gray-100 ps-3"
+          data-testid="who-is-told-later-levels"
+        >
+          {policy.laterLevels.map(
+            (level: WhoIsToldEscalationLevel): ReactElement => {
+              const levelNotPaged: Array<string> = getNotPagedLines(
+                translator,
+                level,
+              );
+
+              return (
+                <div
+                  key={`level-${level.order}`}
+                  data-testid="who-is-told-later-level"
+                  data-level={level.order}
+                >
+                  <p className="text-xs font-medium text-gray-500">
+                    {getLaterLevelHeading(level, translator)}
+                  </p>
+                  {level.people.length > 0 || levelNotPaged.length > 0 ? (
+                    <ul className="mt-1 space-y-1">
+                      {level.people.map(
+                        (person: WhoIsToldPerson): ReactElement => {
+                          return (
+                            <PersonLine key={person.userId} person={person} />
+                          );
+                        },
+                      )}
+                      {levelNotPaged.map(
+                        (line: string, index: number): ReactElement => {
+                          return (
+                            <NotPagedLine
+                              key={`later-not-paged-${level.order}-${index}`}
+                              line={line}
+                            />
+                          );
+                        },
+                      )}
+                    </ul>
+                  ) : (
+                    <p className="mt-0.5 text-xs text-amber-700">
+                      {translator.translateText("Nobody is on call")}
+                    </p>
+                  )}
+                </div>
+              );
+            },
+          )}
+        </div>
+      ) : (
+        <></>
+      )}
+      {repeatText ? (
+        <p
+          className={`mt-1.5 text-xs ${
+            policy.repeatPolicy?.isBroken ? "text-amber-700" : "text-gray-500"
+          }`}
+          data-testid="who-is-told-repeat-policy"
+        >
+          {repeatText}
+        </p>
       ) : (
         <></>
       )}
@@ -429,6 +515,115 @@ const SentenceLines: FunctionComponent<{
         );
       })}
     </div>
+  );
+};
+
+/*
+ * WHOM THE EPISODE PAGES (#12124), under the grouping rule that opens it,
+ * as the incident an alert incident rule declares sits under the alert:
+ * the label rules whose labels change which episode on-call rules match
+ * it, the rules that match, and the policies it pages - the rule's own and
+ * theirs - with who each reaches right now. Shown only when it pages:
+ * a grouping rule that only groups adds nothing to whom the record tells.
+ */
+const EpisodeBlock: FunctionComponent<{ episode: WhoIsToldEpisode }> = (props: {
+  episode: WhoIsToldEpisode;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const episode: WhoIsToldEpisode = props.episode;
+  const hiddenRuleName: string =
+    translator.translateText("A rule you can't see") || "";
+
+  return (
+    <div
+      className="ms-3 border-s-2 border-gray-100 ps-3"
+      data-testid="who-is-told-episode"
+    >
+      {episode.labelRules && episode.labelRules.length > 0 ? (
+        <ChainRow
+          label={translator.translateText("Label Rules") || "Label Rules"}
+          testId="who-is-told-episode-label-rules"
+        >
+          <span dir="auto">
+            {namesText({
+              items: episode.labelRules,
+              hiddenName: hiddenRuleName,
+              translator: translator,
+            })}
+          </span>
+          <p className="mt-0.5 text-xs text-gray-500">
+            {translator.translateText(LABEL_RULES_NOTE)}
+          </p>
+        </ChainRow>
+      ) : (
+        <></>
+      )}
+      {episode.rules.length > 0 ? (
+        <ChainRow
+          label={translator.translateText("On-call rules") || "On-call rules"}
+          testId="who-is-told-episode-rules"
+        >
+          <span dir="auto">
+            {namesText({
+              items: episode.rules,
+              hiddenName: hiddenRuleName,
+              translator: translator,
+            })}
+          </span>
+        </ChainRow>
+      ) : (
+        <></>
+      )}
+      <ChainRow
+        label={translator.translateText("On-call policy") || "On-call policy"}
+        testId="who-is-told-episode-policies"
+      >
+        <div className="space-y-2">
+          {episode.policies.map((policy: WhoIsToldPolicy): ReactElement => {
+            return <PolicyBlock key={policy.id} policy={policy} />;
+          })}
+        </div>
+      </ChainRow>
+    </div>
+  );
+};
+
+/*
+ * The grouping rule that groups it (#7214), and - when the episode it
+ * opens pages - whom that pages, under it (#12124): how many matching
+ * records it waits for first, then the episode's own rows.
+ */
+const GroupingRuleRows: FunctionComponent<{
+  rule: WhoIsToldGroupingRule;
+}> = (props: { rule: WhoIsToldGroupingRule }): ReactElement => {
+  const translator: Translator = useTranslator();
+  const rule: WhoIsToldGroupingRule = props.rule;
+  const episode: WhoIsToldEpisode | undefined =
+    rule.episode && rule.episode.policies.length > 0 ? rule.episode : undefined;
+  const opensLine: string | null = episode
+    ? getEpisodeOpensSentence(rule, translator)
+    : null;
+
+  return (
+    <>
+      <ChainRow
+        label={translator.translateText("Grouping rule") || "Grouping rule"}
+        testId="who-is-told-grouping-rule"
+      >
+        <IsolatedLine as="p" text={getGroupingRuleSentence(rule, translator)} />
+        {opensLine ? (
+          <p
+            className="mt-0.5 text-xs text-gray-500"
+            data-testid="who-is-told-episode-opens"
+          >
+            {opensLine}
+          </p>
+        ) : (
+          <></>
+        )}
+      </ChainRow>
+      {episode ? <EpisodeBlock episode={episode} /> : <></>}
+    </>
   );
 };
 
@@ -621,12 +816,33 @@ const EventBlock: FunctionComponent<{
               return <PolicyBlock key={policy.id} policy={policy} />;
             })}
           </div>
+        ) : getWhoIsToldEpisodePolicies(event).length > 0 ? (
+          /*
+           * Nothing of its own pages it, but the episode it is grouped into
+           * does (#12124): said plainly, as no gap - the episode's rows
+           * under the grouping rule, next, say whom.
+           */
+          <span
+            className="text-gray-600"
+            data-testid="who-is-told-episode-pages-instead"
+          >
+            {translator.translateText(EPISODE_WORDS.noPolicyOfItsOwn)}
+          </span>
         ) : (
           <span className="text-amber-700">
             {translator.translateText("None: nobody is paged")}
           </span>
         )}
       </ChainRow>
+      {/*
+       * The grouping rule right after whom it pages: the episode it opens
+       * may page too (#12124).
+       */}
+      {event.groupingRule ? (
+        <GroupingRuleRows rule={event.groupingRule} />
+      ) : (
+        <></>
+      )}
       {event.statusPages.length > 0 ? (
         <ChainRow
           label={translator.translateText("Status pages") || ""}
@@ -654,6 +870,29 @@ const EventBlock: FunctionComponent<{
           <span className="text-gray-600">
             {translator.translateText(PRIVATE_WORDS.offStatusPages)}
           </span>
+        </ChainRow>
+      ) : (
+        <></>
+      )}
+      {event.workspaceRules && event.workspaceRules.length > 0 ? (
+        <ChainRow
+          label={translator.translateText("Chat channels") || "Chat channels"}
+          testId="who-is-told-workspace-rules"
+        >
+          <ul className="space-y-0.5">
+            {event.workspaceRules.map(
+              (rule: WhoIsToldWorkspaceRule): ReactElement => {
+                return (
+                  <li key={rule.id}>
+                    <IsolatedLine
+                      as="span"
+                      text={getWorkspaceRuleText(rule, translator)}
+                    />
+                  </li>
+                );
+              },
+            )}
+          </ul>
         </ChainRow>
       ) : (
         <></>
@@ -731,6 +970,32 @@ const Chain: FunctionComponent<{ result: WhoIsToldResult }> = (props: {
             ) : (
               <></>
             )}
+            {item.statusWorkspaceRules &&
+            item.statusWorkspaceRules.length > 0 ? (
+              <ChainRow
+                label={
+                  translator.translateText("Chat channels") || "Chat channels"
+                }
+                testId="who-is-told-status-workspace-rules"
+              >
+                <ul className="space-y-0.5">
+                  {item.statusWorkspaceRules.map(
+                    (rule: WhoIsToldWorkspaceRule): ReactElement => {
+                      return (
+                        <li key={rule.id}>
+                          <IsolatedLine
+                            as="span"
+                            text={getWorkspaceRuleText(rule, translator)}
+                          />
+                        </li>
+                      );
+                    },
+                  )}
+                </ul>
+              </ChainRow>
+            ) : (
+              <></>
+            )}
             {item.events.map(
               (event: WhoIsToldEvent, index: number): ReactElement => {
                 // The word is marked where the reader first meets it.
@@ -748,6 +1013,96 @@ const Chain: FunctionComponent<{ result: WhoIsToldResult }> = (props: {
           </li>
         );
       })}
+      {(props.result.workflows && props.result.workflows.length > 0) ||
+      (props.result.dependencies && props.result.dependencies.length > 0) ||
+      (props.result.maintenanceWindows &&
+        props.result.maintenanceWindows.length > 0) ? (
+        <li
+          className="rounded-lg border border-gray-200 px-3 py-2"
+          data-testid="who-is-told-monitor-context"
+        >
+          {props.result.workflows && props.result.workflows.length > 0 ? (
+            <ChainRow
+              label={translator.translateText("Workflows") || "Workflows"}
+              testId="who-is-told-workflows"
+            >
+              <ul className="space-y-0.5">
+                {props.result.workflows.map(
+                  (workflow: WhoIsToldWorkflow): ReactElement => {
+                    return (
+                      <li key={`${workflow.id}-${workflow.trigger}`}>
+                        <IsolatedLine
+                          as="span"
+                          text={getWorkflowText(workflow, translator)}
+                        />
+                      </li>
+                    );
+                  },
+                )}
+              </ul>
+            </ChainRow>
+          ) : (
+            <></>
+          )}
+          {props.result.dependencies && props.result.dependencies.length > 0 ? (
+            <ChainRow
+              label={translator.translateText("Dependencies") || "Dependencies"}
+              testId="who-is-told-dependencies"
+            >
+              <ul className="space-y-0.5">
+                {props.result.dependencies.map(
+                  (dep: WhoIsToldDependency): ReactElement => {
+                    return (
+                      <li
+                        key={dep.monitorId}
+                        className={
+                          dep.isCurrentlySuppressing ? "text-amber-700" : ""
+                        }
+                      >
+                        <IsolatedLine
+                          as="span"
+                          text={getDependencyText(dep, translator)}
+                        />
+                      </li>
+                    );
+                  },
+                )}
+              </ul>
+            </ChainRow>
+          ) : (
+            <></>
+          )}
+          {props.result.maintenanceWindows &&
+          props.result.maintenanceWindows.length > 0 ? (
+            <ChainRow
+              label={translator.translateText("Maintenance") || "Maintenance"}
+              testId="who-is-told-maintenance"
+            >
+              <ul className="space-y-0.5">
+                {props.result.maintenanceWindows.map(
+                  (window: WhoIsToldMaintenanceWindow): ReactElement => {
+                    return (
+                      <li
+                        key={window.id}
+                        className={window.isOngoing ? "text-amber-700" : ""}
+                      >
+                        <IsolatedLine
+                          as="span"
+                          text={getMaintenanceWindowText(window, translator)}
+                        />
+                      </li>
+                    );
+                  },
+                )}
+              </ul>
+            </ChainRow>
+          ) : (
+            <></>
+          )}
+        </li>
+      ) : (
+        <></>
+      )}
     </ol>
   );
 };
@@ -1103,6 +1458,23 @@ const MonitorWhoIsToldCard: FunctionComponent<ComponentProps> = (
     const summary: string = getWhoIsToldSummary(result, translator);
     const ownersNotEmailed: Array<WhoIsToldOwnerNotEmailed> =
       getOwnersNotEmailed(result);
+    const activeSuppressingDependencies: Array<WhoIsToldDependency> = (
+      result.dependencies || []
+    ).filter((dep: WhoIsToldDependency): boolean => {
+      return dep.isCurrentlySuppressing;
+    });
+    const ongoingMaintenanceWindows: Array<WhoIsToldMaintenanceWindow> = (
+      result.maintenanceWindows || []
+    ).filter((window: WhoIsToldMaintenanceWindow): boolean => {
+      return window.isOngoing;
+    });
+    const hasChainDetails: boolean =
+      result.criteria.length > 0 ||
+      Boolean(result.workflows && result.workflows.length > 0) ||
+      Boolean(result.dependencies && result.dependencies.length > 0) ||
+      Boolean(
+        result.maintenanceWindows && result.maintenanceWindows.length > 0,
+      );
 
     return (
       <div
@@ -1116,6 +1488,35 @@ const MonitorWhoIsToldCard: FunctionComponent<ComponentProps> = (
           >
             {summary}
           </p>
+        ) : (
+          <></>
+        )}
+
+        {activeSuppressingDependencies.length > 0 ||
+        ongoingMaintenanceWindows.length > 0 ? (
+          <div
+            className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 space-y-1"
+            data-testid="who-is-told-active-suppression"
+          >
+            {activeSuppressingDependencies.map(
+              (dep: WhoIsToldDependency): ReactElement => {
+                return (
+                  <p key={`sup-dep-${dep.monitorId}`}>
+                    {getDependencyText(dep, translator)}
+                  </p>
+                );
+              },
+            )}
+            {ongoingMaintenanceWindows.map(
+              (window: WhoIsToldMaintenanceWindow): ReactElement => {
+                return (
+                  <p key={`sup-maint-${window.id}`}>
+                    {getMaintenanceWindowText(window, translator)}
+                  </p>
+                );
+              },
+            )}
+          </div>
         ) : (
           <></>
         )}
@@ -1174,7 +1575,7 @@ const MonitorWhoIsToldCard: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
-        {result.criteria.length > 0 ? (
+        {hasChainDetails ? (
           <div className="mt-3 border-t border-gray-100 pt-3">
             <button
               type="button"

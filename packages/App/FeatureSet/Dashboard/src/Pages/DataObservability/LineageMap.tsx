@@ -42,7 +42,10 @@ import {
   MAX_DATA_LINEAGE_MAP_SEARCH_LENGTH,
   traceDataLineageMap,
 } from "Common/Types/DataObservability/DataLineageMap";
-import { DataObservabilityStoreSummary } from "Common/Types/DataObservability/DataObservabilityApiTypes";
+import {
+  DataObservabilityBiConnectionSummary,
+  DataObservabilityStoreSummary,
+} from "Common/Types/DataObservability/DataObservabilityApiTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import Button, {
   ButtonSize,
@@ -154,6 +157,9 @@ const PROJECT_SEARCH_NOTE: string = translationKey(
 );
 const NOTHING_IN_DATABASE: string = translationKey(
   "No flows of this database's tables have been seen yet.",
+);
+const NOTHING_IN_BI_TOOL: string = translationKey(
+  "No lineage for this BI tool has been seen yet.",
 );
 const NOTHING_IN_PROJECT_SEARCH: string = translationKey(
   "No table, pipeline, service, dashboard, dataset or data source whose name holds {{search}} has lineage yet.",
@@ -395,20 +401,25 @@ const DataObservabilityLineageMapPage: FunctionComponent<
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
   /*
-   * Where the map starts: the whole project, one database, or a search of
-   * the whole project - one at a time, so each says what it is.
+   * Where the map starts: the whole project, one database, one BI tool, or a
+   * search of the whole project - one at a time, so each says what it is.
    */
   const [dataStoreId, setDataStoreId] = useState<string | null>(null);
+  const [dataBiConnectionId, setDataBiConnectionId] = useState<string | null>(
+    null,
+  );
   const [projectSearch, setProjectSearch] = useState<string>("");
   const searchWholeProject: (words: string) => void = (words: string): void => {
     setDataStoreId(null);
+    setDataBiConnectionId(null);
     setProjectSearch(words);
   };
   const read: LineageRead<DataLineageMap> = useLineageRead<DataLineageMap>(
-    `lineage-map:${dataStoreId || ""}:${projectSearch}`,
+    `lineage-map:${dataStoreId || ""}:${dataBiConnectionId || ""}:${projectSearch}`,
     (): Promise<DataLineageMap> => {
       const request: DataLineageMapRequest = {
         ...(dataStoreId ? { dataStoreId } : {}),
+        ...(dataBiConnectionId ? { dataBiConnectionId } : {}),
         ...(projectSearch ? { search: projectSearch } : {}),
       };
 
@@ -416,11 +427,17 @@ const DataObservabilityLineageMapPage: FunctionComponent<
     },
     READ_FAILED,
   );
-  const isFocused: boolean = Boolean(dataStoreId || projectSearch);
+  const isFocused: boolean = Boolean(
+    dataStoreId || dataBiConnectionId || projectSearch,
+  );
   // The databases a map can start from: those holding a table the reader may read.
   const [stores, setStores] = useState<Array<DataObservabilityStoreSummary>>(
     [],
   );
+  // The connected BI and reverse ETL tools a map can start from.
+  const [biConnections, setBiConnections] = useState<
+    Array<DataObservabilityBiConnectionSummary>
+  >([]);
 
   useEffect(() => {
     let isCurrent: boolean = true;
@@ -434,6 +451,18 @@ const DataObservabilityLineageMapPage: FunctionComponent<
       .catch((): void => {
         // Without the list, the map is the whole project's: nothing to pick from.
       });
+
+    if (typeof DataObservabilityApi.getBiConnections === "function") {
+      DataObservabilityApi.getBiConnections()
+        .then((found: Array<DataObservabilityBiConnectionSummary>): void => {
+          if (isCurrent) {
+            setBiConnections(found);
+          }
+        })
+        .catch((): void => {
+          // Without the list, the map still shows every tool together.
+        });
+    }
 
     return () => {
       isCurrent = false;
@@ -453,6 +482,24 @@ const DataObservabilityLineageMapPage: FunctionComponent<
         return String(a.label).localeCompare(String(b.label));
       });
   }, [stores]);
+  const biToolOptions: Array<DropdownOption> = useMemo(() => {
+    return biConnections
+      .map(
+        (connection: DataObservabilityBiConnectionSummary): DropdownOption => {
+          return {
+            value: connection.dataBiConnectionId,
+            label: connection.name,
+            isUserContent: true,
+          };
+        },
+      )
+      .sort((a: DropdownOption, b: DropdownOption): number => {
+        return String(a.label).localeCompare(String(b.label));
+      });
+  }, [biConnections]);
+  const showBiToolPicker: boolean =
+    biToolOptions.length > 1 ||
+    (biToolOptions.length === 1 && storeOptions.length > 0);
   const [view, setView] = useState<LineageMapView>(
     isPhoneWidth() ? LineageMapView.List : LineageMapView.Map,
   );
@@ -571,7 +618,7 @@ const DataObservabilityLineageMapPage: FunctionComponent<
     body = (
       <div className="space-y-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center md:max-w-2xl">
+          <div className="flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center md:max-w-3xl">
             <div className="w-full sm:max-w-sm">
               <Input
                 isSearchOrFilter={true}
@@ -629,11 +676,38 @@ const DataObservabilityLineageMapPage: FunctionComponent<
                   ): void => {
                     select(null);
                     setProjectSearch("");
+                    setDataBiConnectionId(null);
                     setDataStoreId(
                       typeof value === "string" && value ? value : null,
                     );
                   }}
                   dataTestId="lineage-map-database-picker"
+                />
+              </div>
+            ) : (
+              <></>
+            )}
+            {showBiToolPicker ? (
+              <div className="w-full sm:w-56" data-testid="lineage-map-bi-tool">
+                <Dropdown
+                  options={biToolOptions}
+                  value={biToolOptions.find((option: DropdownOption) => {
+                    return option.value === dataBiConnectionId;
+                  })}
+                  placeholder={translationKey("All BI tools")}
+                  ariaLabel={translationKey("BI tool to map")}
+                  isClearable={true}
+                  onChange={(
+                    value: DropdownValue | Array<DropdownValue> | null,
+                  ): void => {
+                    select(null);
+                    setProjectSearch("");
+                    setDataStoreId(null);
+                    setDataBiConnectionId(
+                      typeof value === "string" && value ? value : null,
+                    );
+                  }}
+                  dataTestId="lineage-map-bi-tool-picker"
                 />
               </div>
             ) : (
@@ -771,7 +845,9 @@ const DataObservabilityLineageMapPage: FunctionComponent<
                   { search: projectSearch },
                   { setsValuesApart: true },
                 )
-              : translator.translateText(NOTHING_IN_DATABASE)}
+              : dataBiConnectionId
+                ? translator.translateText(NOTHING_IN_BI_TOOL)
+                : translator.translateText(NOTHING_IN_DATABASE)}
           </p>
         ) : visible.nodes.length === 0 ? (
           <p
@@ -829,7 +905,7 @@ Search for a table, service, pipeline or dashboard: the map keeps what matches a
 - **Services:** the database spans in your traces name the table and the statement, so a service is drawn writing the tables it inserts into or updates and reading the tables it selects from.
 - **Pipelines:** OpenLineage events, dbt artifacts, Fivetran and Airbyte syncs, and scheduled jobs in your traces say which tables each run read and wrote.
 - **Databases:** a view is built from the tables it is defined on, and the query history of Snowflake, BigQuery, Redshift, ClickHouse and Databricks shows queries that read one table and wrote another.
-- **BI tools:** each dashboard is drawn reading the tables it is built on, even when nothing else touches them. A Power BI report or dashboard built on no table OneUptime watches is drawn with the datasets it charts and the data sources they load from, such as a database you have not connected, a SharePoint list or an Excel file.
+- **BI tools:** each dashboard or reverse ETL sync is drawn reading the tables it is built on, even when nothing else touches them. Dashboards and syncs built on tables OneUptime does not watch yet are drawn with the datasets, explores, models and data sources their BI tool reports, such as an unconnected database, a SharePoint list or an Excel file.
 
 ## Reading the Map
 
@@ -837,7 +913,7 @@ Cards sit left to right as data flows. A card's top edge is red for a table that
 
 ## Large Projects
 
-One map draws up to 400 cards, the most recently seen flows first. When your project has more, the map says how many tables it left out. Pick a database to map the flows of its tables, the dashboards built on them, and the cards they join; or type a name and choose **Search Whole Project** to map the flows of every table, pipeline, service, dashboard, dataset and data source whose name holds it. **Show Whole Map** goes back. To walk further from one table, open its page's Lineage tab.
+One map draws up to 400 cards, the most recently seen flows first. When your project has more, the map says how many tables it left out. Pick a database to map the flows of its tables, pick a BI tool to map its dashboards and sources, or type a name and choose **Search Whole Project** to map the flows of every table, pipeline, service, dashboard, dataset and data source whose name holds it. **Show Whole Map** goes back. To walk further from one table, open its page's Lineage tab.
 
 You see the tables and pipelines your role lets you read: one you may not read is never drawn, named or counted.`,
             }}

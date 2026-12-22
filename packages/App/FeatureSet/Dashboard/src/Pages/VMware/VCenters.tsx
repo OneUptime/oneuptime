@@ -59,6 +59,8 @@ import {
   getVMwareConnectFormFields,
 } from "../../Components/VMware/VMwareConnectionFormFields";
 import { isProbeCollected } from "../../Components/VMware/VMwareProbeCollectionView";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 
 const VMwareVCenters: FunctionComponent<
   PageComponentProps
@@ -154,6 +156,14 @@ const VMwareVCenters: FunctionComponent<
 
   return (
     <Fragment>
+      {(firstRecordWatch.count ?? 0) > 0 ? (
+        <FleetBaselineAlertsBanner
+          resourceType={MonitorRecommendationResourceType.VMware}
+          refreshToken={firstRecordWatch.refreshToken}
+        />
+      ) : (
+        <></>
+      )}
       <ModelTable<VMwareVCenter>
         modelType={VMwareVCenter}
         // Archive in each row's ⋯ menu, as in Bulk Actions.

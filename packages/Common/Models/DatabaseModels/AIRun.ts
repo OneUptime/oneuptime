@@ -8,8 +8,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -18,7 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import AIRunType from "../../Types/AI/AIRunType";
 import AIRunStatus from "../../Types/AI/AIRunStatus";
@@ -49,9 +46,6 @@ import LlmType from "../../Types/LLM/LlmType";
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/ai-run"))
-@Entity({
-  name: "AIRun",
-})
 @TableMetadata({
   tableName: "AIRun",
   singularName: "AI Run",
@@ -81,9 +75,22 @@ import LlmType from "../../Types/LLM/LlmType";
  * that finished in the last half hour (IncidentFollowUpCheck). Partial, so a
  * project with none - and every other run - costs nothing.
  */
-@Index(["projectId", "completedAt"], {
-  where: '"ruleWaitMinutes" IS NOT NULL AND "deletedAt" IS NULL',
-})
+/*
+ * The GitHub runs still owed their answer, by when they finished:
+ * AIAgent:ReportGitHubRunOutcomes reads them every minute, the longest
+ * waiting first (#12369, GitHubRunReply.findRunsAwaitingReport, whose
+ * conditions hold this one word for word). Partial: a run leaves it when its
+ * thread is answered, so it holds the runs in flight and the few not yet
+ * answered. A new GitHub task type needs the index built again, by a new
+ * migration: AddGitHubRunsAwaitingReportIndexMigration.test.ts fails until
+ * then.
+ */
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
 export default class AIRun extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -103,19 +110,6 @@ export default class AIRun extends BaseModel {
     title: "Project",
     description: "Project this run belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -128,18 +122,12 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this run belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -153,7 +141,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -161,11 +148,6 @@ export default class AIRun extends BaseModel {
     title: "Run Type",
     description: "Type of AI run: Chat or Investigation.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public runType?: AIRunType = undefined;
 
@@ -188,11 +170,6 @@ export default class AIRun extends BaseModel {
       "For CodeFix runs: which task recipe this run executes (fix the exception, write a regression test, ...). Null means FixException — rows created before task recipes existed.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public codeFixTaskType?: CodeFixTaskType = undefined;
 
   /*
@@ -214,7 +191,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: false,
     required: false,
@@ -225,10 +201,6 @@ export default class AIRun extends BaseModel {
     example: 42,
     computed: true,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public taskNumber?: number = undefined;
 
@@ -242,7 +214,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -250,12 +221,6 @@ export default class AIRun extends BaseModel {
     title: "Status",
     description: "Current status of this run.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: AIRunStatus.Running,
   })
   public status?: AIRunStatus = undefined;
 
@@ -288,12 +253,6 @@ export default class AIRun extends BaseModel {
     isDefaultValueColumn: true,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: AIRunCodeFixRecommendation.NotRecommended,
-  })
   public codeFixRecommendation?: AIRunCodeFixRecommendation = undefined;
 
   @ColumnAccessControl({
@@ -314,19 +273,6 @@ export default class AIRun extends BaseModel {
     title: "User",
     description: "User who triggered this run.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -339,18 +285,12 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of the user who triggered this run.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -372,19 +312,6 @@ export default class AIRun extends BaseModel {
     title: "Conversation",
     description: "Conversation this run belongs to (for chat runs).",
   })
-  @ManyToOne(
-    () => {
-      return AIConversation;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "conversationId" })
   public conversation?: AIConversation = undefined;
 
   @ColumnAccessControl({
@@ -397,18 +324,12 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Conversation ID",
     description: "ID of the conversation this run belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public conversationId?: ObjectID = undefined;
 
@@ -422,7 +343,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -430,11 +350,6 @@ export default class AIRun extends BaseModel {
     title: "Triggered By Incident ID",
     description:
       "The incident that triggered this run (for autonomous investigations).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByIncidentId?: ObjectID = undefined;
 
@@ -448,7 +363,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -456,11 +370,6 @@ export default class AIRun extends BaseModel {
     title: "Triggered By Alert ID",
     description:
       "The alert that triggered this run (for autonomous investigations).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByAlertId?: ObjectID = undefined;
 
@@ -487,11 +396,6 @@ export default class AIRun extends BaseModel {
     title: "Follow-up For Alert ID",
     description:
       "For a follow-up check of an incident: the alert that opened on the incident's linked infrastructure after its first investigation and made OneUptime AI check it again.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public followUpForAlertId?: ObjectID = undefined;
 
@@ -521,10 +425,6 @@ export default class AIRun extends BaseModel {
     title: "Rule Wait (Minutes)",
     description:
       "For an investigation an investigation rule made wait: the minutes the rule waited to see whether the incident or alert would still be open. Empty when it started right away.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public ruleWaitMinutes?: number = undefined;
 
@@ -556,11 +456,6 @@ export default class AIRun extends BaseModel {
     description:
       "The LLM provider the rule that started this run picked for it. Empty when no rule picked one: the project's default provider, else the global one.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public llmProviderId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -573,7 +468,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -581,11 +475,6 @@ export default class AIRun extends BaseModel {
     title: "Triggered By Telemetry Exception ID",
     description:
       "The telemetry exception that triggered this run (for code-fix runs).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByTelemetryExceptionId?: ObjectID = undefined;
 
@@ -603,7 +492,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -611,11 +499,6 @@ export default class AIRun extends BaseModel {
     title: "Triggered By AI Insight ID",
     description:
       "The preventive AI insight that triggered this run (for insight triage and insight-created fix runs).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByAiInsightId?: ObjectID = undefined;
 
@@ -639,7 +522,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -647,11 +529,6 @@ export default class AIRun extends BaseModel {
     title: "Triggered By Security Case ID",
     description:
       "The security case this run is about: the case a triage run read, or the case a code fix was asked for from.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredBySecurityCaseId?: ObjectID = undefined;
 
@@ -672,7 +549,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -680,11 +556,6 @@ export default class AIRun extends BaseModel {
     title: "Triggered By Data Security Issue ID",
     description:
       "The Data Security issue this run is about: a fix asked for it, or work OneUptime AI started on it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByDataSecurityIssueId?: ObjectID = undefined;
 
@@ -703,7 +574,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -711,11 +581,6 @@ export default class AIRun extends BaseModel {
     title: "Triggered By Auto Remediation Suggestion ID",
     description:
       "The auto-remediation suggestion this planning run picks a runbook for.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByAutoRemediationSuggestionId?: ObjectID = undefined;
 
@@ -729,7 +594,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -737,11 +601,6 @@ export default class AIRun extends BaseModel {
     title: "Monitor ID",
     description:
       "The monitor behind the alert that triggered this run — the dedupe key for per-monitor investigation windows.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -755,7 +614,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -763,11 +621,6 @@ export default class AIRun extends BaseModel {
     title: "AI Agent ID",
     description:
       "The external AI agent that claimed this run (for code-fix runs executed by an agent container).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiAgentId?: ObjectID = undefined;
 
@@ -790,11 +643,6 @@ export default class AIRun extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
-  })
   public attemptCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -816,11 +664,6 @@ export default class AIRun extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
-  })
   public handedBackCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -838,10 +681,6 @@ export default class AIRun extends BaseModel {
     type: TableColumnType.Date,
     title: "Started At",
     description: "When the run started.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public startedAt?: Date = undefined;
 
@@ -861,10 +700,6 @@ export default class AIRun extends BaseModel {
     title: "Completed At",
     description: "When the run completed.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public completedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -878,15 +713,12 @@ export default class AIRun extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Heartbeat At",
     description:
       "Last time the run reported progress. Used to detect and fail stale runs.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastHeartbeatAt?: Date = undefined;
 
@@ -914,10 +746,6 @@ export default class AIRun extends BaseModel {
     description:
       "When a run that went back to the queue is due to be tried again.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public retryAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -939,11 +767,6 @@ export default class AIRun extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
-  })
   public autoRetryCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -957,15 +780,12 @@ export default class AIRun extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Next Attempt At",
     description:
       "When a code-fix run queued again by itself may be picked up: no worker takes it before then. Empty for a run that waits for nothing.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public nextAttemptAt?: Date = undefined;
 
@@ -986,11 +806,6 @@ export default class AIRun extends BaseModel {
     description:
       "What the attempt before failed with, for a code-fix run that was queued again by itself.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public retryReason?: string = undefined;
 
   @ColumnAccessControl({
@@ -1008,11 +823,6 @@ export default class AIRun extends BaseModel {
     type: TableColumnType.Number,
     title: "LLM Call Count",
     description: "Number of LLM calls made during this run.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public llmCallCount?: number = undefined;
 
@@ -1032,11 +842,6 @@ export default class AIRun extends BaseModel {
     title: "Tool Call Count",
     description: "Number of tool calls executed during this run.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public toolCallCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1055,11 +860,6 @@ export default class AIRun extends BaseModel {
     title: "Total Tokens",
     description: "Total LLM tokens used during this run.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public totalTokens?: number = undefined;
 
   @ColumnAccessControl({
@@ -1077,11 +877,6 @@ export default class AIRun extends BaseModel {
     type: TableColumnType.Number,
     title: "Total Cost (USD Cents)",
     description: "Total billed cost of this run in USD cents.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public totalCostInUSDCents?: number = undefined;
 
@@ -1113,11 +908,6 @@ export default class AIRun extends BaseModel {
     description:
       "The model that wrote this run's answer, as its LLM provider named it. Recorded when the run completes; empty for runs that completed before OneUptime recorded it.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public modelName?: string = undefined;
 
   // The type of the LLM provider whose model wrote the answer (LlmType).
@@ -1139,11 +929,6 @@ export default class AIRun extends BaseModel {
     description:
       "The type of the LLM provider whose model wrote this run's answer (OpenAI, Anthropic, Ollama...). Recorded when the run completes.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public llmProviderType?: LlmType = undefined;
 
   @ColumnAccessControl({
@@ -1162,10 +947,6 @@ export default class AIRun extends BaseModel {
     title: "Egress Manifest",
     description:
       "What data was sent to which LLM during this run: provider, model, and per-tool row/byte/redaction counts.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public egressManifest?: AIRunEgressManifest = undefined;
 
@@ -1187,10 +968,6 @@ export default class AIRun extends BaseModel {
     title: "Paused State",
     description:
       "Internal: the serialized turn state saved while waiting for tool approval.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public pausedState?: AIRunPausedState = undefined;
 
@@ -1215,10 +992,6 @@ export default class AIRun extends BaseModel {
     title: "Task Context",
     description:
       "Internal: immutable trigger-time context for code-fix recipes, including pinned investigation analyses and FixPerformance trace evidence.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public taskContext?: CodeFixTaskContext = undefined;
 
@@ -1249,19 +1022,6 @@ export default class AIRun extends BaseModel {
     title: "Code Repository",
     description: "The repository this code task works in.",
   })
-  @ManyToOne(
-    () => {
-      return CodeRepository;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "codeRepositoryId" })
   public codeRepository?: CodeRepository = undefined;
 
   @ColumnAccessControl({
@@ -1274,18 +1034,12 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Code Repository ID",
     description: "ID of the repository this code task works in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeRepositoryId?: ObjectID = undefined;
 
@@ -1305,7 +1059,6 @@ export default class AIRun extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1313,11 +1066,6 @@ export default class AIRun extends BaseModel {
     title: "Code Task ID",
     description:
       "For a reply in a code task's conversation: the task it continues (the id of the task's first run).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeTaskId?: ObjectID = undefined;
 
@@ -1352,10 +1100,6 @@ export default class AIRun extends BaseModel {
     description:
       "IDs of the incidents this code task carries without being a fix of one: added as context to its request or a reply, or the incident of the postmortem action item it was asked from.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public carriedIncidentIds?: Array<string> = undefined;
 
   // The alert counterpart of carriedIncidentIds.
@@ -1376,11 +1120,35 @@ export default class AIRun extends BaseModel {
     description:
       "IDs of the alerts this code task carries without being a fix of one: added as context to its request or a reply.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public carriedAlertIds?: Array<string> = undefined;
+
+  /*
+   * The alerts an alert's investigation covers: alerts of the same
+   * signal as its own - the same monitor, criteria and series (#12350) -
+   * of another series of its criteria, or of its alert episode (#12573),
+   * created while it was queued or running, which joined it instead of
+   * starting an investigation each (Server/Utils/AI/SRE/
+   * InvestigationCoverage). Its report is posted on each of their
+   * timelines, and each is handed to auto remediation when it settles.
+   * Ids, added one at a time by a conditional UPDATE that holds only while
+   * the run is Queued or Running (AIRunService.coverAlert): the run's
+   * terminal transitions are conditional UPDATEs of the same row, so
+   * whoever settles the run reads every alert that joined it. Written and
+   * read by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Covered Alert IDs",
+    description:
+      "Internal: the alerts that joined this alert investigation while it was queued or running, instead of starting one each.",
+  })
+  public coveredAlertIds?: Array<string> = undefined;
 
   /*
    * A request's title: the first line of what the person asked (CodeTask
@@ -1398,11 +1166,6 @@ export default class AIRun extends BaseModel {
     type: TableColumnType.LongText,
     title: "Title",
     description: "Internal: a request's title, from the first line of it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public title?: string = undefined;
 
@@ -1431,11 +1194,6 @@ export default class AIRun extends BaseModel {
     isDefaultValueColumn: true,
     example: false,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public needsUserInput?: boolean = undefined;
 
   /*
@@ -1456,10 +1214,6 @@ export default class AIRun extends BaseModel {
     description:
       "Internal: what a code task's turn ended with - the AI's reply, the files it changed and the pull request it pushed to.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public taskOutcome?: CodeTaskOutcome = undefined;
 
   /*
@@ -1479,10 +1233,6 @@ export default class AIRun extends BaseModel {
     description:
       "Internal: the diff of what a code task's turn committed, capped.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public codeChanges?: CodeTaskChanges = undefined;
 
   @ColumnAccessControl({
@@ -1500,11 +1250,6 @@ export default class AIRun extends BaseModel {
     type: TableColumnType.LongText,
     title: "Error Message",
     description: "Error message if the run failed.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public errorMessage?: string = undefined;
 
@@ -1534,11 +1279,6 @@ export default class AIRun extends BaseModel {
       "For investigation runs: a one or two sentence plain-text summary of the posted analysis, generated by AI.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public analysisTldr?: string = undefined;
 
   /*
@@ -1567,11 +1307,6 @@ export default class AIRun extends BaseModel {
       "For investigation runs: the one-click human verdict on the posted analysis (Confirmed or Rejected). Null until a user weighs in.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public humanVerdict?: AIRunHumanVerdict = undefined;
 
   @ColumnAccessControl({
@@ -1589,10 +1324,6 @@ export default class AIRun extends BaseModel {
     type: TableColumnType.Date,
     title: "Human Verdict At",
     description: "When the human verdict was recorded (or last changed).",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public humanVerdictAt?: Date = undefined;
 
@@ -1612,11 +1343,6 @@ export default class AIRun extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Human Verdict By User ID",
     description: "The user who recorded (or last changed) the human verdict.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public humanVerdictByUserId?: ObjectID = undefined;
 
@@ -1646,11 +1372,6 @@ export default class AIRun extends BaseModel {
       "For investigation runs: how the posted analysis compared to the incident's final recorded root cause (Match, Partial or Mismatch).",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public autoGrade?: AIRunAutoGrade = undefined;
 
   @ColumnAccessControl({
@@ -1669,10 +1390,6 @@ export default class AIRun extends BaseModel {
     title: "Auto Graded At",
     description: "When the automatic grade was recorded.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public autoGradeAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1681,18 +1398,6 @@ export default class AIRun extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Entity, modelType: User })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1705,11 +1410,6 @@ export default class AIRun extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

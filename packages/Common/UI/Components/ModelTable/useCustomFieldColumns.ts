@@ -75,7 +75,10 @@ const useCustomFieldColumns: UseCustomFieldColumnsFunction = <
   const [error, setError] = useState<string>("");
 
   const projectIdString: string = projectId?.toString() || "";
-  const modelName: string = customFieldsModelType?.name || "";
+  // By its table's name: a class's own name is what the bundler left of it (#12419).
+  const modelName: string = customFieldsModelType
+    ? new customFieldsModelType().tableName || ""
+    : "";
 
   useEffect(() => {
     if (!customFieldsModelType || !projectId) {

@@ -66,7 +66,7 @@ O comando pede a sua senha de sudo, depois constrói as imagens e inicia os cont
 
 ### Abrir o OneUptime
 
-Abra `http://localhost` e cadastre-se. A primeira conta se torna o administrador mestre, que pode abrir o Admin Dashboard em `http://localhost/admin`.
+Abra o link de cadastro que o App escreve no log dele ao iniciar, na linha que começa com `Create the admin account at`, e cadastre-se. Só um link que contém o token de configuração do `config.env` pode criar a primeira conta. A primeira conta se torna o administrador mestre, que pode abrir o Admin Dashboard em `http://localhost/admin`.
 :::
 
 ## Trabalhar no código
@@ -110,6 +110,17 @@ cd packages/App
 npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
+
+### Compilar o servidor Rust
+
+O servidor é escrito em Rust: os crates dele ficam em `rust/`, e os da Enterprise Edition em `ee/Rust/`. O stack de desenvolvimento o compila a partir da sua cópia do repositório em um contêiner Linux (`rust/Dockerfile.app`), inclusive no macOS.
+
+Para compilá-lo com `cargo` fora dos contêineres, use Linux. No Debian ou Ubuntu, instale `build-essential`, `pkg-config` e `libssl-dev`, e o Rust com o rustup, que pega a versão de `rust/rust-toolchain.toml`. No macOS, execute o `cargo` em uma VM Linux ou em um contêiner Linux: um `cargo build` nativo no macOS ainda não funciona ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
 
 ### Migrações de banco de dados
 

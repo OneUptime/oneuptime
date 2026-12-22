@@ -8,6 +8,7 @@ import {
 import {
   BackupRunKind,
   BackupRunStatus,
+  BackupRunTrigger,
 } from "../../../Types/Backup/BackupRunTypes";
 
 /*
@@ -31,6 +32,20 @@ function backup(
   kind: BackupRunKind = BackupRunKind.Backup,
 ): BackupRetentionCandidate {
   return { id, startedAt, status, kind };
+}
+
+function upgradeBackup(
+  id: string,
+  startedAt: Date,
+  status: BackupRunStatus = BackupRunStatus.Succeeded,
+): BackupRetentionCandidate {
+  return {
+    id,
+    startedAt,
+    status,
+    kind: BackupRunKind.Backup,
+    trigger: BackupRunTrigger.BeforeUpgrade,
+  };
 }
 
 function decide(
@@ -94,6 +109,60 @@ describe("selectBackupsToDelete", () => {
 
     expect(decision.deleteIds).toEqual(["oldest", "failed-later"]);
     expect(decision.keptNewestSucceededId).toBe("newest-good");
+  });
+
+  /*
+   * The backup an upgrade took before its migrations is what its rollback
+   * restores (#12908): the newest that succeeded stays, however old, until
+   * the next upgrade's succeeds.
+   */
+  test("keeps the newest backup taken before an upgrade until the next one succeeds", () => {
+    const decision: BackupRetentionDecision = decide(
+      [
+        backup("nightly", daysAgo(1)),
+        upgradeBackup("before-11.1", daysAgo(120)),
+        upgradeBackup("before-11.2", daysAgo(45)),
+        upgradeBackup(
+          "before-11.3-failed",
+          daysAgo(40),
+          BackupRunStatus.Failed,
+        ),
+        backup("old-nightly", daysAgo(44)),
+      ],
+      30,
+    );
+
+    expect(decision.deleteIds).toEqual([
+      "before-11.1",
+      "old-nightly",
+      "before-11.3-failed",
+    ]);
+    expect(decision.keptNewestSucceededId).toBeNull();
+    expect(decision.keptBeforeUpgradeId).toBe("before-11.2");
+  });
+
+  test("the one kept before an upgrade goes like any other once a later one succeeded", () => {
+    const decision: BackupRetentionDecision = decide(
+      [
+        upgradeBackup("before-11.2", daysAgo(45)),
+        upgradeBackup("before-11.3", daysAgo(2)),
+      ],
+      30,
+    );
+
+    expect(decision.deleteIds).toEqual(["before-11.2"]);
+    expect(decision.keptBeforeUpgradeId).toBeUndefined();
+  });
+
+  test("the newest backup, when it is the one taken before an upgrade, is kept once and named once", () => {
+    const decision: BackupRetentionDecision = decide(
+      [upgradeBackup("before-11.2", daysAgo(45))],
+      30,
+    );
+
+    expect(decision.deleteIds).toEqual([]);
+    expect(decision.keptNewestSucceededId).toBe("before-11.2");
+    expect(decision.keptBeforeUpgradeId).toBeUndefined();
   });
 
   test("a failed backup never counts as the newest that succeeded", () => {

@@ -99,12 +99,18 @@ const mockGetItem: MockFunction = getJestMockFunction();
 // A test that needs the project's records answers getList itself.
 const mockGetList: MockFunction = getJestMockFunction();
 
+// What a copy's own records are created with (a schedule's layers).
+const mockCreate: MockFunction = getJestMockFunction();
+
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
     default: {
       getItem: (...args: Array<unknown>): unknown => {
         return mockGetItem(...args);
+      },
+      create: (...args: Array<unknown>): unknown => {
+        return mockCreate(...args);
       },
       getList: async (...args: Array<unknown>): Promise<unknown> => {
         return (
@@ -144,6 +150,7 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
+import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import Route from "../../../Types/API/Route";
 import MonitorType from "../../../Types/Monitor/MonitorType";
@@ -212,7 +219,12 @@ const PAGES: Array<DuplicatePage> = [
     Page: OnCallDutyScheduleSettings,
     modelType: OnCallDutyPolicySchedule,
     viewPage: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW,
-    neverCopied: [],
+    // Its roster is the server's, worked out for the copy's own layers.
+    neverCopied: [
+      "currentUserIdOnRoster",
+      "rosterHandoffAt",
+      "rosterOffHoursUntil",
+    ],
   },
   {
     label: "workflow",
@@ -357,6 +369,106 @@ describe("the monitor's Duplicate", () => {
 
     expect(disable).toBeDefined();
     expect(disable?.defaultValue).toBe(true);
+  });
+});
+
+describe("the on-call schedule's Duplicate", () => {
+  const schedulePage: DuplicatePage = PAGES.find(
+    (page: DuplicatePage): boolean => {
+      return page.modelType === OnCallDutyPolicySchedule;
+    },
+  )!;
+
+  afterEach(() => {
+    mockGetList.mockReset();
+    mockCreate.mockReset();
+  });
+
+  /*
+   * An office-hours schedule's copy is an office-hours schedule (#12654):
+   * its layers' hours are told in the same time zone, and it covers only
+   * them - not around the clock, with every evening a gap.
+   */
+  test("copies when it is meant to have somebody on call: its time zone and its on-call hours", async () => {
+    const props: Record<string, unknown> = await renderPage(schedulePage);
+
+    expect(
+      Object.keys(props["fieldsToDuplicate"] as Record<string, unknown>).sort(),
+    ).toEqual(
+      [
+        "description",
+        "labels",
+        "projectId",
+        "timezone",
+        "coversOnlyActiveHours",
+      ].sort(),
+    );
+  });
+
+  test("each layer of the copy keeps its hours and its holidays", async () => {
+    const holidayCalendarId: ObjectID = new ObjectID(
+      "0198c8ec-2a1d-7f0c-9e75-38419416cccc",
+    );
+    const layerId: ObjectID = new ObjectID(
+      "0198c8ec-2a1d-7f0c-9e75-38419416dddd",
+    );
+
+    mockGetList.mockImplementation(
+      async (args: { modelType: unknown; select: Record<string, unknown> }) => {
+        if (args.modelType !== OnCallDutyPolicyScheduleLayer) {
+          return null;
+        }
+
+        // The holidays are read with the layer.
+        expect(args.select["holidayCalendarId"]).toBe(true);
+
+        const layer: OnCallDutyPolicyScheduleLayer =
+          new OnCallDutyPolicyScheduleLayer();
+        layer.id = layerId;
+        layer.name = "Office hours";
+        layer.order = 1;
+        layer.startsAt = new Date("2026-12-07T07:00:00.000Z");
+        layer.handOffTime = new Date("2026-12-07T07:00:00.000Z");
+        layer.holidayCalendarId = holidayCalendarId;
+
+        return { data: [layer], count: 1, skip: 0, limit: 10 };
+      },
+    );
+
+    mockCreate.mockImplementation(async (args: { model: BaseModel }) => {
+      const created: BaseModel = args.model;
+      created.id = new ObjectID("0198c8ec-2a1d-7f0c-9e75-38419416eeee");
+      return { data: created };
+    });
+
+    const props: Record<string, unknown> = await renderPage(schedulePage);
+
+    const copy: OnCallDutyPolicySchedule = new OnCallDutyPolicySchedule();
+    copy.id = COPY_ID;
+    copy.projectId = PROJECT_ID;
+
+    await (
+      props["onDuplicateSuccess"] as (
+        copy: OnCallDutyPolicySchedule,
+      ) => Promise<void>
+    )(copy);
+
+    const createdLayers: Array<OnCallDutyPolicyScheduleLayer> =
+      mockCreate.mock.calls
+        .map((call: Array<unknown>): BaseModel => {
+          return (call[0] as { model: BaseModel }).model;
+        })
+        .filter((model: BaseModel): boolean => {
+          return model instanceof OnCallDutyPolicyScheduleLayer;
+        }) as Array<OnCallDutyPolicyScheduleLayer>;
+
+    expect(createdLayers).toHaveLength(1);
+    expect(createdLayers[0]!.onCallDutyPolicyScheduleId?.toString()).toBe(
+      COPY_ID.toString(),
+    );
+    expect(createdLayers[0]!.holidayCalendarId?.toString()).toBe(
+      holidayCalendarId.toString(),
+    );
   });
 });
 

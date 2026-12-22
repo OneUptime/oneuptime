@@ -39,7 +39,7 @@ Les notifications Web Push continuent d'utiliser des clés VAPID et le protocole
 
 ## Configuration auto-hébergée
 
-Aucun identifiant Expo n'est nécessaire sur le serveur avec l'application mobile officielle et le relais par défaut. Pour une livraison directe par Expo, configurez `EXPO_ACCESS_TOKEN` avec des identifiants adaptés au projet Expo de votre application. Le Web Push nécessite `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` et `VAPID_SUBJECT`.
+Aucun identifiant Expo n'est nécessaire sur le serveur avec l'application mobile officielle et le relais par défaut. Pour une livraison directe par Expo, configurez `EXPO_ACCESS_TOKEN` avec des identifiants adaptés au projet Expo de votre application. Le Web Push nécessite une paire de clés VAPID, et OneUptime crée la sienne.
 
 | Variable | Valeur Helm | Par défaut | Rôle |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Aucun identifiant Expo n'est nécessaire sur le serveur avec l'application mobil
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Vide | Relaie les push mobiles d'autres serveurs OneUptime, avec le `EXPO_ACCESS_TOKEN` de ce serveur. Vide signifie désactivé, sauf si `BILLING_ENABLED` vaut `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Vide | La moitié publique de la paire de clés avec laquelle les navigateurs s'abonnent. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Vide | La moitié privée, qui signe chaque Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Une adresse de contact à laquelle les services push des navigateurs peuvent vous joindre. |
+| `VAPID_SUBJECT` | `vapid.subject` | Vide | Une adresse de contact à laquelle les services push des navigateurs peuvent vous joindre : une adresse `https://`, ou `mailto:` suivi d'une adresse e-mail. Vide signifie `https://` et votre `HOST`. |
 
-Générez une paire de clés VAPID une seule fois avec `npx web-push generate-vapid-keys`, et conservez-la : les navigateurs abonnés avec une paire de clés cessent de recevoir les push quand elle change.
+Tant que les deux clés sont vides, OneUptime crée la paire lui-même : `npm start` en écrit une dans `config.env`, et partout ailleurs, comme sur Kubernetes, OneUptime en crée une à son premier démarrage et la conserve dans sa base de données, avec la clé privée chiffrée. Pour utiliser votre propre paire, définissez les deux clés. Conservez la paire : les navigateurs abonnés avec une paire de clés cessent de recevoir les push quand elle change.
 
 :::tabs
 @tab Docker Compose
@@ -135,7 +135,7 @@ Tant que le push est désactivé :
 - Une alerte passant par une règle push n'est pas envoyée. Le journal d'astreinte de la personne indique `Push notification not sent: Push notifications are turned off on this server.`
 - La disponibilité d'astreinte compte les appareils push comme inutilisables, et le repli les ignore. Une personne dont la seule méthode vérifiée est un appareil push apparaît comme injoignable.
 
-Pour continuer à joindre les personnes sur leur téléphone, ajoutez un [canal personnalisé](/docs/self-hosted/custom-notification-channels) pour votre propre application ou passerelle. Chaque serveur OneUptime relit l'interrupteur dans les 10 secondes qui suivent un changement. Quand le push est réactivé, les appareils sont de nouveau enregistrés depuis l'application mobile à son prochain démarrage, ou depuis le navigateur.
+Pour continuer à joindre les personnes sur leur téléphone, ajoutez un [canal personnalisé](/docs/self-hosted/custom-notification-channels) pour votre propre application ou passerelle. Chaque serveur OneUptime relit l'interrupteur dans les 10 secondes qui suivent un changement. Quand le push est réactivé, les appareils sont de nouveau enregistrés depuis l'application mobile à son prochain démarrage, ou depuis le navigateur. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Alertes d'astreinte critiques (outrepasser le mode silencieux)
 
@@ -199,7 +199,7 @@ Pour vérifier que cela fonctionne, envoyez une notification de test à l'appare
 
 ### Choisir le son d'alarme
 
-Une alerte critique joue le son d'alerte critique propre au téléphone, sauf si la personne en choisit un autre. Dans l'application, **Settings > Notifications > Alarm sound**, affiché dès que Critical On-Call Alerts est activé, propose cinq alarmes plus fortes, faites pour réveiller : Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement puis devient de plus en plus fort. Chacune peut être écoutée avant d'être choisie. Le choix appartient à l'appareil et est enregistré dans `UserPush.criticalAlertSound`, et la notification de test le joue aussi.
+Une alerte critique joue le son d'alerte critique propre au téléphone, sauf si la personne en choisit un autre. Dans l'application, **Settings > Notifications > Alarm Sound**, affiché dès que Critical On-Call Alerts est activé, propose cinq alarmes plus fortes, faites pour réveiller : Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement puis devient de plus en plus fort. Chacune peut être écoutée avant d'être choisie. Le choix appartient à l'appareil et est enregistré dans `UserPush.criticalAlertSound`, et la notification de test le joue aussi.
 
 - **iOS** : l'alerte nomme le son, et iOS le joue depuis l'application malgré le mode silencieux, au volume choisi sur le même écran : 25 %, 50 %, 75 % ou 100 %, la valeur par défaut. Le volume est enregistré dans `UserPush.criticalAlertVolume`.
 - **Android** : chaque alarme a son propre canal de notification (`oncall_critical_klaxon`, `oncall_critical_siren`, etc.), car Android fixe le son d'un canal à sa création. Le serveur envoie l'alerte sur le canal de l'alarme choisie, et elle sonne au volume d'alarme du téléphone.
@@ -232,7 +232,7 @@ Une règle push peut renvoyer son alerte jusqu'à ce que quelqu'un la prenne en 
 - Vérifiez la règle d'astreinte de cette gravité sous **Paramètres utilisateur > Comment me joindre** : une règle push réglée sur « Standard » suit les réglages sonores du téléphone, quel que soit l'interrupteur de l'appareil
 - **iOS** : confirmez que la compilation porte l'entitlement d'alertes critiques d'Apple (voir ci-dessus), et que Critical Alerts est autorisé sous iOS Settings > Notifications > OneUptime On-Call
 - **Android** : confirmez que l'application a l'accès à Ne pas déranger sous Settings > Notifications > Do Not Disturb access
-- **Android** : si vous avez choisi un son d'alarme, le canal de notification propre à ce son doit lui aussi être autorisé à outrepasser Ne pas déranger ; l'écran Alarm sound de l'application indique quand ce n'est pas le cas
+- **Android** : si vous avez choisi un son d'alarme, le canal de notification propre à ce son doit lui aussi être autorisé à outrepasser Ne pas déranger ; l'écran Alarm Sound de l'application indique quand ce n'est pas le cas
 - L'écran de réglages indique lequel de ces éléments manque ; il relit l'état actuel auprès du système plutôt que de se fier à ce que l'application a demandé en dernier, et indique au serveur ce qu'il trouve
 
 ### Push marqués « non livrés »
@@ -242,7 +242,7 @@ Qu'Expo accepte un push ne signifie pas qu'il a atteint l'appareil : Apple ou Go
 - `DeviceNotRegistered` : l'application mobile a été supprimée de l'appareil, ou son jeton push n'est plus valide. Voir la section suivante.
 - `MessageRateExceeded` : trop de notifications ont été envoyées à l'appareil en peu de temps. Les push suivants vers lui sont envoyés normalement.
 - `MessageTooBig` : la notification dépassait la taille acceptée par les services push. OneUptime raccourcit les notifications pour qu'elles tiennent, cela ne devrait donc pas arriver ; signalez-le si c'est le cas.
-- `InvalidCredentials` ou `MismatchSenderId` : les identifiants push du projet Expo qui a envoyé le push ne sont pas valides. Avec `EXPO_ACCESS_TOKEN`, vérifiez les identifiants push de votre projet Expo ; avec le relais par défaut, contactez le support de OneUptime.
+- `InvalidCredentials` ou `MismatchSenderId` : les identifiants push du projet Expo qui a envoyé le push ne sont pas valides. Avec `EXPO_ACCESS_TOKEN`, vérifiez les identifiants push de votre projet Expo ; avec le relais par défaut, contactez le support de OneUptime. Tout push vers ce type de téléphone échoue alors : l'Admin Dashboard indique donc aussi que le push échoue.
 
 Quand Expo refuse un push d'emblée, le journal des push en donne la raison immédiatement. Via le relais push aussi : le relais transmet le code d'erreur d'Expo au lieu de répondre par une erreur serveur.
 
@@ -258,7 +258,20 @@ Si rien de tout cela n'aide, écrivez-nous à [hello@oneuptime.com](mailto:hello
 
 ### L'Admin Dashboard indique que le push échoue
 
-L'Admin Dashboard indique que le push échoue quand les notifications push du serveur ne partent plus : le relais push, Expo Push ou Web Push les a refusées, ou n'a pas pu être joint. Il indique depuis quand, et ce qui a été répondu. Un push refusé par un seul appareil, par exemple vers une app désinstallée, ne compte pas. Dès qu'un push repart, le push est indiqué comme fonctionnant. Envoyez une notification push de test pour le vérifier.
+L'Admin Dashboard indique que le push échoue quand les notifications push du serveur ne partent plus : le relais push, Expo Push ou Web Push les a refusées, ou n'a pas pu être joint. Il l'indique aussi quand un accusé de livraison dit qu'Apple ou Google a refusé les identifiants push, bien qu'Expo continue d'accepter les push. Il indique depuis quand, et ce qui a été répondu ou ce qu'il faut faire. Un push refusé par un seul appareil, par exemple vers une app désinstallée, ne compte pas. Dès qu'un push repart, le push est indiqué comme fonctionnant ; après des identifiants refusés, seulement quand un accusé dit qu'un push vers ce type de téléphone, iPhone ou Android, a été livré, environ 15 minutes après son envoi. Envoyez une notification push de test pour le vérifier.
+
+## Air-Gapped Push with UnifiedPush
+
+Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+
+For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+
+1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
+2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
+3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
+4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+
+For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Étapes suivantes
 

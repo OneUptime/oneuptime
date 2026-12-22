@@ -224,7 +224,7 @@ return {
 | Имя | Что это |
 | --- | --- |
 | `axios` | HTTP-клиент на промисах: вызывайте `axios(...)` или `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` и `create`. Размер запросов и ответов ограничен (по 10 МБ), перенаправления не выполняются, а прокси зонда не используется. |
-| `crypto` | `createHash` и `createHmac` (вызовите `update()` один раз, затем `digest()`), `randomBytes`, `randomInt` и `randomUUID`. Это не модуль `crypto` из Node.js: шифров и подписей нет. |
+| `crypto` | `createHash` и `createHmac` (вызывайте `update()` для каждой части, затем `digest()`), `randomBytes`, `randomInt` и `randomUUID`. Это не модуль `crypto` из Node.js: шифров и подписей нет. |
 | `http`, `https` | Только их класс `Agent`, чтобы передать его в `axios`, например `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. `request` и `get` нет. |
 | `console.log` | Выводит данные для отладки. Есть только `console.log`; `console.error` и остальных нет. |
 | `oneuptime.captureMetric` | Записывает пользовательскую метрику. См. [Пользовательские метрики](#пользовательские-метрики). |

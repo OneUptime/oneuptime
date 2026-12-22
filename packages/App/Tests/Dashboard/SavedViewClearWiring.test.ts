@@ -226,6 +226,11 @@ describe("an empty view state lands each explorer on its defaults", () => {
     expect(TRACES_CODE).toContain(
       "setSpanType(readTraceSpanTypeFromSavedView(state, defaultSpanType))",
     );
+    expect(TRACES_CODE).toContain(
+      "const nextSort: TraceSortState = readTraceSortFromSavedView(state)",
+    );
+    expect(TRACES_CODE).toContain("setSortField(nextSort.field)");
+    expect(TRACES_CODE).toContain("setSortOrder(nextSort.order)");
     expect(TRACES_CODE).toContain("setPage(1)");
     expect(TRACES_CODE).toContain(
       "setPageSize(state.pageSize || DEFAULT_PAGE_SIZE)",

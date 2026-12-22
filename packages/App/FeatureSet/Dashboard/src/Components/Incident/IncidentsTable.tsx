@@ -6,6 +6,7 @@ import {
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import { StateListType } from "Common/Utils/StateOrder";
 import AffectedResourcesCell from "../AffectedResources/AffectedResourcesCell";
+import { getPreferredAffectedResourceKeys } from "../AffectedResources/AffectedResourceNames";
 import ProjectUtil from "Common/UI/Utils/Project";
 import IncidentElement from "./Incident";
 import AppLink from "../AppLink/AppLink";
@@ -21,6 +22,7 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import {
   ModalTableBulkDefaultActions,
+  ModelTableRead,
   SaveFilterProps,
 } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -49,6 +51,7 @@ import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
 import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import IncidentStateUtil from "../../Utils/IncidentState";
 import IncidentTemplate from "Common/Models/DatabaseModels/IncidentTemplate";
 import OwnersCell from "../ResourceOwners/OwnersCell";
 import useResourceOwners, {
@@ -88,7 +91,12 @@ import {
   getCreateFromRecordQuery,
 } from "../CreateFromRecord/CreateFromRecord";
 import NoTemplatesYetModal from "../Template/NoTemplatesYetModal";
+import { getRouteWithComposerOpen } from "../EventNotes/EventNotesUtil";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import TableDate from "Common/UI/Components/Table/TableDate";
+import { getResolvedAtShown } from "../../Utils/EventDuration";
+import { ACTIVE_QUEUE_POLL_INTERVAL_IN_MS } from "Common/UI/Components/ModelTable/LiveRows";
+import { INCIDENTS_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
 export interface ComponentProps {
   query?: Query<Incident> | undefined;
@@ -108,6 +116,16 @@ export interface ComponentProps {
    * already picked (Components/CreateFromRecord).
    */
   createFrom?: CreateFromRecordAddress | undefined;
+  /*
+   * Active triage queue ("Active Incidents"): enables direct 1-click
+   * Acknowledge on unacknowledged rows and visibility-aware live refresh.
+   */
+  isActiveQueue?: boolean | undefined;
+  /*
+   * Buttons of the page's own, in the card's header before Create from
+   * Template and Declare Incident: Active Incidents' All Projects.
+   */
+  cardButtons?: Array<CardButtonSchema> | undefined;
 }
 
 const IncidentsTable: FunctionComponent<ComponentProps> = (
@@ -188,6 +206,21 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
   } = useEventStateActions<Incident>({
     kind: EventStateKind.Incident,
     states: incidentStates,
+    isInstantRowAcknowledge: props.isActiveQueue,
+    getAddNoteRoute: props.isActiveQueue
+      ? (incident: Incident): Route | null => {
+          if (!incident.id) {
+            return null;
+          }
+
+          return getRouteWithComposerOpen(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENT_VIEW_INTERNAL_NOTE] as Route,
+              { modelId: incident.id },
+            ),
+          );
+        }
+      : undefined,
   });
 
   // Change Severity: the incident's Edit form's severity, from the list.
@@ -396,7 +429,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
    * per-table id for the pages that embed this table without saved views.
    */
   const tableUrlStateKey: string =
-    props.saveFilterProps?.tableId || "incidents-table";
+    props.saveFilterProps?.tableId || INCIDENTS_LIST_URL_STATE_KEY;
 
   const {
     getOwnersForResource,
@@ -416,6 +449,9 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
     extraFacets: [...incidentExtraFacets, ...customFieldFacets],
     areFacetsLoading: areCustomFieldFacetsLoading,
   });
+
+  const preferredAffectedResourceKeys: Array<string> =
+    getPreferredAffectedResourceKeys(facetSaveState);
 
   /*
    * Assign to Me and Add Owner in each row's ⋯ menu, and Assign to Me in
@@ -439,34 +475,21 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
     },
   });
 
-  // Fetch incident states on mount
+  /*
+   * The project's incident states, as an incident's page draws them, through the
+   * cache (#12706): going from the list to an incident and back reads them once
+   * a minute, one entry shared with the incident's page. The Incident States
+   * settings page drops them when it changes one.
+   */
   useEffect(() => {
     const fetchIncidentStates: () => Promise<void> =
       async (): Promise<void> => {
         try {
-          const result: ListResult<IncidentState> =
-            await ModelAPI.getList<IncidentState>({
-              modelType: IncidentState,
-              query: {
-                projectId: ProjectUtil.getCurrentProjectId()!,
-              },
-              limit: 99,
-              skip: 0,
-              select: {
-                _id: true,
-                name: true,
-                color: true,
-                order: true,
-                isArchived: true,
-                isResolvedState: true,
-                isAcknowledgedState: true,
-                isCreatedState: true,
-              },
-              sort: {
-                order: SortOrder.Ascending,
-              },
-            });
-          setIncidentStates(result.data);
+          setIncidentStates(
+            await IncidentStateUtil.getIncidentStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
+          );
         } catch (err) {
           setErrorWhatFailed(
             translationKey("The incident states could not be loaded."),
@@ -596,16 +619,21 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery(props.query)}
-        onFetchSuccess={(data: Array<Incident>) => {
+        onFetchSuccess={(
+          data: Array<Incident>,
+          _totalCount: number,
+          read?: ModelTableRead,
+        ) => {
           setVisibleIncidents(data);
-          onResourcesFetched(data);
+          // The list's own reads keep recent owners of the same rows (#12431).
+          onResourcesFetched(data, { isBackground: read?.isBackground });
         }}
         isEditable={false}
         isCreateable={false}
         isViewable={true}
         cardProps={{
           title: props.title || "Incidents",
-          buttons: cardbuttons,
+          buttons: [...(props.cardButtons || []), ...cardbuttons],
           description:
             props.description ||
             "An incident is a problem that affects your users, like an outage or a slowdown. Declare one to page on-call, track the fix and update your status page.",
@@ -613,6 +641,9 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         createVerb="Declare"
         noItemsMessage={props.noItemsMessage}
         showRefreshButton={true}
+        livePollIntervalInMs={
+          props.isActiveQueue ? ACTIVE_QUEUE_POLL_INTERVAL_IN_MS : undefined
+        }
         searchableFields={["title", "description"]}
         showViewIdButton={true}
         viewPageRoute={RouteUtil.populateRouteParams(
@@ -651,6 +682,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         selectMoreFields={{
           incidentNumberWithPrefix: true,
           isPrivate: true,
+          linkedAlertCount: true,
           /*
            * The Resources Affected column lists several M2M relations under one
            * `field` block, but BaseModelTable only auto-selects the FIRST key
@@ -796,6 +828,31 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                       {translator.translateText("Private")}
                     </span>
                   )}
+                  {typeof item.linkedAlertCount === "number" &&
+                    item.linkedAlertCount > 0 &&
+                    item._id && (
+                      <AppLink
+                        to={RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route,
+                          {
+                            modelId: new ObjectID(item._id as string),
+                          },
+                        )}
+                        className="inline-flex items-center gap-1 ml-2 px-1.5 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 align-middle"
+                        title={translator.translateText(
+                          "View alerts linked to this incident",
+                        )}
+                      >
+                        <Icon icon={IconProp.Link} className="w-3 h-3" />
+                        <span>
+                          {item.linkedAlertCount === 1
+                            ? translator.translateText("1 Alert")
+                            : translator.translateTemplate("{{count}} Alerts", {
+                                count: item.linkedAlertCount,
+                              })}
+                        </span>
+                      </AppLink>
+                    )}
                 </span>
               );
             },
@@ -1010,6 +1067,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                   cloudResources={item.cloudResources || []}
                   services={item.services || []}
                   serviceLevelObjectives={item.serviceLevelObjectives || []}
+                  preferredResourceKeys={preferredAffectedResourceKeys}
                 />
               );
             },
@@ -1021,6 +1079,50 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
             title: "Declared",
             type: FieldType.DateTime,
             hideOnMobile: true,
+          },
+          {
+            /*
+             * When it was resolved (#13650): the start of its run of resolved
+             * states, read with its Duration's, so it costs no request of its
+             * own. Off until someone switches it on under Columns, so the
+             * list is as wide as it was; then under when it was declared
+             * where the list folds. Not a field of the incident, so not
+             * sorted by, and not exported: an export can hold every page's
+             * rows, and these times are read for this page's alone. A date,
+             * kept whole as Declared's is: never cut short in a column of
+             * its own, and on one line under Declared's - "Resolved" before
+             * it, or above it where the two do not fit on one.
+             */
+            id: "resolvedAt",
+            field: {
+              declaredAt: true,
+            },
+            title: "Resolved",
+            type: FieldType.DateTime,
+            isHiddenByDefault: true,
+            disableSort: true,
+            disableCsvExport: true,
+            hideBelowLargeScreen: true,
+            foldInto: "declaredAt",
+            showTitleWhenFolded: true,
+            getElement: (item: Incident): ReactElement => {
+              const incidentId: string = item.id?.toString() || "";
+              const resolvedAt: Date | undefined = getResolvedAtShown({
+                isResolved: isIncidentResolved(item),
+                isLoading: isLoadingIncidentDurations,
+                resolvedAt: incidentId
+                  ? resolvedAtByIncidentId[incidentId]
+                  : undefined,
+              });
+
+              return resolvedAt ? (
+                <span className="whitespace-nowrap">
+                  <TableDate value={resolvedAt} />
+                </span>
+              ) : (
+                <TableEmptyValue />
+              );
+            },
           },
           {
             field: {
@@ -1101,9 +1203,9 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         !isLoading && (
           <NoTemplatesYetModal
             title="No Incident Templates"
-            description="This project has no incident templates yet. Create them in Incidents → Settings → Incident Templates."
+            description="This project has no incident templates yet. Create them in Incidents → Settings → Templates & Notes."
             templatesRoute={RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES] as Route,
+              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES] as Route,
             )}
             onClose={() => {
               setShowIncidentTemplateModal(false);

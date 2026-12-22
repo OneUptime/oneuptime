@@ -1,0 +1,283 @@
+# Critical workers (#12914): from scale: medium up, pods of their own take
+# the queues that page the on-call and open incidents - on-call paging and
+# escalations, the probes' results, the telemetry monitors' evaluations and
+# new incidents' and alerts' follow-ups - and the app and worker pods leave
+# those queues to them (WORKER_QUEUES=-critical), so a flood of telemetry,
+# which the workers take, cannot slow paging. KEDA scales them on their own
+# backlog, never under two pods, and a PodDisruptionBudget keeps a node drain
+# from taking them all at once. Small installs, and installs with no profile,
+# run as before.
+suite: critical workers
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/critical-worker.yaml
+  - templates/app.yaml
+  - templates/worker.yaml
+  - templates/keda-scaledobjects.yaml
+tests:
+  - it: runs no critical worker without a scale profile
+    template: templates/critical-worker.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: runs no critical worker under scale small
+    set:
+      scale: small
+    template: templates/critical-worker.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: runs the critical workers from scale medium up, in the critical-worker role
+    set:
+      scale: medium
+    template: templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: metadata.name
+          value: ou-critical-worker
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: APP_ROLE
+            value: critical-worker
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WORKER_QUEUES
+            value: critical
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DISABLE_QUEUE_WORKERS
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RECEIVES_INGRESS_TRAFFIC
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 3002
+            protocol: TCP
+            name: http
+
+  - it: runs them under scale large as well
+    set:
+      scale: large
+    template: templates/critical-worker.yaml
+    asserts:
+      - containsDocument:
+          kind: Deployment
+          apiVersion: apps/v1
+          name: ou-critical-worker
+          any: true
+
+  - it: keeps them off under a profile when criticalWorker.enabled is false
+    set:
+      scale: medium
+      criticalWorker.enabled: false
+    template: templates/critical-worker.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: runs two of them without a profile when criticalWorker.enabled is true
+    set:
+      criticalWorker.enabled: true
+    template: templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+
+  - it: puts the app pods on every queue but the critical ones while the critical workers run
+    set:
+      scale: medium
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WORKER_QUEUES
+            value: -critical
+
+  - it: puts the worker pods on every queue but the critical ones while the critical workers run
+    set:
+      scale: medium
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WORKER_QUEUES
+            value: -critical
+
+  - it: leaves the app pods' queues alone without critical workers
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WORKER_QUEUES
+          any: true
+
+  - it: leaves the worker pods' queues alone without critical workers
+    set:
+      worker.enabled: true
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WORKER_QUEUES
+          any: true
+
+  - it: sets no PriorityClass unless given one
+    set:
+      scale: medium
+    template: templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.spec.priorityClassName
+
+  - it: schedules them with the PriorityClass given
+    set:
+      scale: medium
+      criticalWorker.priorityClassName: oneuptime-critical
+    template: templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: oneuptime-critical
+
+  - it: keeps a node drain from taking them all at once
+    set:
+      scale: medium
+    template: templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: PodDisruptionBudget
+    asserts:
+      - equal:
+          path: metadata.name
+          value: ou-critical-worker
+      - equal:
+          path: spec.selector.matchLabels.app
+          value: ou-critical-worker
+
+  - it: gives them an HPA of their own while KEDA is off
+    set:
+      scale: medium
+    template: templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: HorizontalPodAutoscaler
+    asserts:
+      - equal:
+          path: spec.scaleTargetRef.name
+          value: ou-critical-worker
+      - equal:
+          path: spec.minReplicas
+          value: 2
+
+  - it: scales them with KEDA on their own backlog, never under two pods
+    set:
+      scale: medium
+      keda.enabled: true
+      keda.install: false
+    template: templates/keda-scaledobjects.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-critical-worker-scaledobject
+    asserts:
+      - equal:
+          path: spec.scaleTargetRef.name
+          value: ou-critical-worker
+      - equal:
+          path: spec.triggers[0].metadata.url
+          value: http://ou-critical-worker:3002/metrics/queue-size
+      - equal:
+          path: spec.triggers[0].metadata.targetValue
+          value: "10"
+      - equal:
+          path: spec.minReplicaCount
+          value: 2
+      - equal:
+          path: spec.maxReplicaCount
+          value: 20
+
+  - it: leaves the replica count, and no HPA, to KEDA while it scales them
+    set:
+      scale: medium
+      keda.enabled: true
+      keda.install: false
+    template: templates/critical-worker.yaml
+    asserts:
+      - notExists:
+          path: spec.replicas
+        documentSelector:
+          path: kind
+          value: Deployment
+      - containsDocument:
+          kind: HorizontalPodAutoscaler
+          apiVersion: autoscaling/v2
+          any: true
+        not: true
+
+  - it: keeps them off KEDA when criticalWorker.keda.enabled is false
+    set:
+      scale: medium
+      keda.enabled: true
+      keda.install: false
+      criticalWorker.keda.enabled: false
+    template: templates/keda-scaledobjects.yaml
+    asserts:
+      - containsDocument:
+          kind: ScaledObject
+          apiVersion: keda.sh/v1alpha1
+          name: ou-critical-worker-scaledobject
+          any: true
+        not: true
+      - containsDocument:
+          kind: ScaledObject
+          apiVersion: keda.sh/v1alpha1
+          name: ou-worker-scaledobject
+          any: true
+
+  - it: refuses criticalWorker.keda.enabled while the global keda.enabled is off
+    set:
+      criticalWorker.enabled: true
+      criticalWorker.keda.enabled: true
+    template: templates/keda-scaledobjects.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: 'the global keda.enabled is false but these per-service KEDA flags are true: criticalWorker.keda.enabled. The global flag gates every ScaledObject in this chart, and (via the dependency condition in Chart.yaml) the bundled KEDA operator too, so no ScaledObject would be rendered — and on upgrade from a release that had it on, the operator would be uninstalled while the live ScaledObjects it was reconciling are left orphaned. Set keda.enabled=true to autoscale those services with KEDA, or set them back to false to leave those tiers on `autoscaling` instead — a plain HorizontalPodAutoscaler where you have enabled it, and a fixed replicaCount where you have not. On a cluster with no KEDA yet, keda.enabled=true is all it takes: the chart installs KEDA and applies these ScaledObjects in the same install — see HelmChart/Docs/Keda.md.'

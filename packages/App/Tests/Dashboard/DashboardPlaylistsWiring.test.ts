@@ -72,26 +72,26 @@ function indexOfOnce(code: string, text: string): number {
 }
 
 describe("the API", () => {
-  test("keeps playlists through their own service, registered beside the dashboards'", () => {
-    const api: string = readCode("App/FeatureSet/BaseAPI/Index.ts");
-
-    expect(api).toContain(
-      'import DashboardPlaylist from "Common/Models/DatabaseModels/DashboardPlaylist";',
-    );
-    expect(api).toContain(
-      "new BaseAPI<DashboardPlaylist, DashboardPlaylistServiceType>( DashboardPlaylist, DashboardPlaylistService, ).getRouter()",
-    );
-  });
-
-  test("the model and the service are in their indexes, once", () => {
+  test("keeps playlists in the model index, baseline schema, and Rust server product record tables", () => {
     indexOfOnce(
       readCode("Common/Models/DatabaseModels/Index.ts"),
       "DashboardPlaylist,",
     );
-    indexOfOnce(
-      readCode("Common/Server/Services/Index.ts"),
-      "DashboardPlaylistService,",
+    const repoRoot: string = path.join(PACKAGES, "..");
+    const schema: string = fs.readFileSync(
+      path.join(repoRoot, "rust/crates/ou-db-pg/baseline/schema.sql"),
+      "utf8",
     );
+    const recordTables: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust/crates/ou-db-pg/src/server_products/record_tables.rs",
+      ),
+      "utf8",
+    );
+
+    expect(schema).toContain('CREATE TABLE public."DashboardPlaylist"');
+    expect(recordTables).toContain('"DashboardPlaylist"');
   });
 });
 

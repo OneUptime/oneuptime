@@ -12,7 +12,6 @@ import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslateValue from "../../Utils/Translation";
 import useTranslator from "../../Utils/UseTranslator";
 import React, { ReactElement, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 
 /*
  * THE DIALOGS A ROW'S ACTIONS OPEN: an action's question, and an action's
@@ -46,14 +45,6 @@ export const getRowDialogTarget: () => HTMLElement | null =
       ? fullscreenElement
       : document.body;
   };
-
-const drawRowDialog: (dialog: ReactElement) => ReactElement = (
-  dialog: ReactElement,
-): ReactElement => {
-  const target: HTMLElement | null = getRowDialogTarget();
-
-  return target ? createPortal(dialog, target) : dialog;
-};
 
 /*
  * A dialog closed: once the page has settled, the focus goes back to what
@@ -149,28 +140,34 @@ const RowActionQuestionDialog: <T extends GenericObject>(
     );
   };
 
-  return drawRowDialog(
-    <div className="text-align-left" data-testid="row-actions-dialog">
-      <ConfirmModal
-        title={question.confirmation.title}
-        description={question.confirmation.description}
-        submitButtonText={question.confirmation.submitButtonText}
-        submitButtonType={question.confirmation.submitButtonType}
-        isLoading={isRunning}
-        error={error || undefined}
-        onClose={() => {
-          // An action already running finishes either way.
-          if (isRunningRef.current) {
-            return;
-          }
+  /*
+   * Modal itself portals into document.fullscreenElement || document.body (and
+   * follows fullscreenchange), so pass the row-actions-dialog wrapper into
+   * Modal's portal rather than wrapping ConfirmModal in a second outer portal
+   * that Modal would escape out of.
+   */
+  return (
+    <ConfirmModal
+      title={question.confirmation.title}
+      description={question.confirmation.description}
+      submitButtonText={question.confirmation.submitButtonText}
+      submitButtonType={question.confirmation.submitButtonType}
+      isLoading={isRunning}
+      error={error || undefined}
+      portalWrapperTestId="row-actions-dialog"
+      portalWrapperClassName="text-align-left"
+      onClose={() => {
+        // An action already running finishes either way.
+        if (isRunningRef.current) {
+          return;
+        }
 
-          closeAndGiveFocusBack(store, question);
-        }}
-        onSubmit={run}
-      >
-        {question.confirmation.details}
-      </ConfirmModal>
-    </div>,
+        closeAndGiveFocusBack(store, question);
+      }}
+      onSubmit={run}
+    >
+      {question.confirmation.details}
+    </ConfirmModal>
   );
 };
 
@@ -196,18 +193,18 @@ const RowActionErrorDialog: <T extends GenericObject>(
     ? translateString(props.error.actionTitle) || props.error.actionTitle
     : undefined;
 
-  return drawRowDialog(
-    <div className="text-align-left" data-testid="row-actions-dialog">
-      <ConfirmModal
-        title={`Error`}
-        description={props.error.message}
-        errorWhatFailed={getDialogWhatFailed(translator, actionTitle)}
-        submitButtonText={"Close"}
-        onSubmit={() => {
-          closeAndGiveFocusBack(props.store, props.error);
-        }}
-      />
-    </div>,
+  return (
+    <ConfirmModal
+      title={`Error`}
+      description={props.error.message}
+      errorWhatFailed={getDialogWhatFailed(translator, actionTitle)}
+      submitButtonText={"Close"}
+      portalWrapperTestId="row-actions-dialog"
+      portalWrapperClassName="text-align-left"
+      onSubmit={() => {
+        closeAndGiveFocusBack(props.store, props.error);
+      }}
+    />
   );
 };
 

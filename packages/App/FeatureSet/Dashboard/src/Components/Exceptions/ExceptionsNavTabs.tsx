@@ -115,6 +115,14 @@ const ExceptionsNavTabs: FunctionComponent<Props> = (
       ),
     },
     {
+      key: "settings",
+      label: "Settings",
+      icon: IconProp.Settings,
+      to: RouteUtil.populateRouteParams(
+        RouteMap[PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS] as Route,
+      ),
+    },
+    {
       key: "setup",
       label: "Setup Guide",
       icon: IconProp.Book,

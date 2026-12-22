@@ -184,7 +184,12 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | **Bereikbaarheidsregels** | De bereikbaarheidsregels die erbij passen. Bij een regel die vergelijkt wie de eigenaar van een waarschuwing is, staat welke eigenaar hem laat overeenkomen. |
 | **Bereikbaarheidsbeleid** | Elk beleid dat die regels uitvoeren: wie de eerste escalatieregel nu bereikt en waarmee, en wie hij niet bereikt, en waarom. |
 | **Statuspagina's** | De statuspagina's die het tonen, elk met de monitorgroep waarlangs ze de monitor toont. |
+| **Chatkanalen** | Overeenkomende meldingsregels voor Slack, Microsoft Teams, Mattermost en Matrix die berichten plaatsen bij statuswijzigingen, incidenten of meldingen. |
+| **Groeperingsregel** | De groeperingsregel voor waarschuwingen of incidenten die het in een episode groepeert, en wie die episode oproept: de bereikbaarheidsregels voor episodes die erbij passen, de labelregels voor episodes waarvan de labels ze laten overeenkomen, en elk beleid waarmee ze oproept, met wie dat beleid nu bereikt. Een regel die de episode pas opent zodra meerdere overeenkomende incidenten of waarschuwingen lopen, zegt hoeveel. |
 | **Incidentregel** | Bij een waarschuwing: de incidentregel voor waarschuwingen die er een incident van maakt, meteen of als de waarschuwing open blijft, en dat incident, beschreven zoals elk incident. |
+| **Workflows** | Ingeschakelde workflows die worden geactiveerd wanneer deze monitor zijn status bijwerkt of een openbaar incident of waarschuwing opent. |
+| **Afhankelijkheden** | Bovenliggende monitors waarvan deze monitor afhankelijk is, met vermelding wanneer er een momenteel waarschuwingen onderdrukt. |
+| **Onderhoud** | Lopende of aankomende geplande onderhoudsvensters die deze monitor omvatten. |
 
 ### Wat verhindert dat iemand bericht krijgt
 
@@ -195,12 +200,14 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | De monitor opent waarschuwingen, en alleen incidenten hebben bereikbaarheidsregels. | **Oproepen instellen** |
 | Een bereikbaarheidsbeleid heeft geen escalatieregels. | **Bereikbaarheidsbeleid openen** |
 | Een bereikbaarheidsbeleid bereikt nu niemand. | **Bereikbaarheidsbeleid openen** |
-| Iemand die een beleid oproept, is niet bereikbaar: hij heeft zich afgemeld, heeft geen geverifieerde methode, of heeft geen regel voor de ernst in een project zonder terugvaloptie. | **Gereedheid openen** |
+| Een bereikbaarheidsbeleid bereikt op dit moment niemand in een later escalatieniveau. | **Bereikbaarheidsbeleid openen** |
+| Een bereikbaarheidsbeleid heeft herhalen ingeschakeld met 0 herhalingen, waardoor het na één ronde stopt. | **Bereikbaarheidsbeleid openen** |
+| Iemand die een beleid oproept, is niet bereikbaar: hij heeft zich afgemeld, heeft geen geverifieerde methode, wordt alleen opgeroepen waar de laatste oproepen niet zijn afgeleverd, of heeft geen regel voor de ernst in een project zonder terugvaloptie. | **Gereedheid openen** |
 | Sms, oproepen, WhatsApp of Telegram staan uit in het project. | **Meldingskanalen openen** |
 | Het project heeft geen tegoed meer voor sms en oproepen (OneUptime Cloud). | **Facturering openen** |
 | De server kan nog geen e-mail, sms of oproepen versturen. | **Admin-dashboard openen**, voor de beheerders van de server |
 
-Een waarschuwing die een incidentregel voor waarschuwingen omzet in een incident dat iemand oproept, is geen onderbreking: dan wordt het beleid van het incident gecontroleerd.
+Een waarschuwing die een incidentregel voor waarschuwingen omzet in een incident dat iemand oproept, is geen onderbreking: dan wordt het beleid van het incident gecontroleerd. Evenmin een incident of waarschuwing waarvoor alleen de episode die de groeperingsregel opent iemand oproept: dan wordt het beleid van de episode gecontroleerd.
 
 Eigenaren die geen e-mail krijgen, staan na de onderbrekingen, elk met de reden en de plek waar ze zijn genoemd: iemand die geen lid is van het project, een team waarin niemand lid is (**Team openen**), of een team van een ander project, genoemd in de criteria (**Criteria openen**), bij het netwerkapparaat dat de monitor bewaakt (**Netwerkapparaat openen**) of door een eigenaarsregel (**Eigenaarsregels openen**). De e-mail gaat toch uit, naar de eigenaren die hij bereikt of naar de Projecteigenaren, dus het zijn geen onderbrekingen. De inrichtingsstatus noemt ze ook, als iets dat het oplossen waard is.
 

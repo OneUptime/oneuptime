@@ -43,6 +43,42 @@ export default class IncidentStateUtil {
   }
 
   /*
+   * The project's incident states as an incident's page draws them (#12443):
+   * its header's buttons and state menu, the state timeline, the response
+   * times and the metrics panel - name, colour, place, archived, and every
+   * flag. Through ModelListCache: opening one incident after another reads
+   * them once a minute, not once per incident. The Incident States settings
+   * page drops them when it changes one.
+   */
+  public static async getIncidentStatesToDraw(
+    projectId: ObjectID | null,
+  ): Promise<Array<IncidentState>> {
+    const incidentStates: ListResult<IncidentState> =
+      await ModelListCache.getList<IncidentState>({
+        modelType: IncidentState,
+        query: projectId ? { projectId: projectId } : {},
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        sort: {
+          order: SortOrder.Ascending,
+        },
+        select: {
+          _id: true,
+          name: true,
+          color: true,
+          order: true,
+          isCreatedState: true,
+          isAcknowledgedState: true,
+          isResolvedState: true,
+          isArchived: true,
+        },
+        projectId: projectId,
+      });
+
+    return incidentStates.data;
+  }
+
+  /*
    * The states an incident (or incident episode) is still open in: every
    * state above the project's resolved state. The resolved state and any
    * state placed after it - flagged or not - count as resolved.

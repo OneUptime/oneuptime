@@ -2,9 +2,12 @@
  * The server's side of Server setup, in the page (#7027): the facts the
  * setup checklist is worked out from - by the rules the server uses
  * (Common/Types/ServerSetup) - the server's one settings row, the choices
- * and the hide an admin makes, what a test send answers, and the email log
- * Settings > Emails lists (#6878), which keeps each test email. Only the
- * data boundary is replaced: ModelAPI, API and the signed-in master admin.
+ * and the hide an admin makes, what a test send answers, the email log
+ * Settings > Emails lists (#6878), which keeps each test email, and what
+ * else that page reads: whom outage notifications reach and where they go
+ * (#12787, #12788, #12789), and the emails counted in the last day
+ * (#12950). Only the data boundary is replaced: ModelAPI, API and the
+ * signed-in master admin.
  *
  * Steered by the query string:
  *   - scene=fresh      a server that has just started: nothing set up (the
@@ -45,6 +48,15 @@ import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import Port from "Common/Types/Port";
 import ServerSetupChecklistUtil from "Common/Types/ServerSetup/ServerSetupChecklist";
+import NotificationDeliveryLedgerUtil from "Common/Types/NotificationDelivery/NotificationDeliveryLedger";
+import ServerAlertDestinationsUtil, {
+  SERVER_ALERT_DESTINATIONS_ROUTE,
+} from "Common/Types/ServerSending/ServerAlertDestinations";
+import ServerAlertReachUtil from "Common/Types/ServerSending/ServerAlertReach";
+import { getServerAlertSettings } from "Common/Types/ServerSending/ServerAlerts";
+import ServerAlertsAnswerUtil, {
+  SERVER_ALERTS_ROUTE,
+} from "Common/Types/ServerSending/ServerAlertsAnswer";
 import { SERVER_SET_UP_PROBLEMS } from "Common/Types/ServerSending/ServerSetUpProblem";
 import { SERVER_TEST_PUSH_REASONS } from "Common/Types/ServerSetup/ServerTestSend";
 import API from "Common/UI/Utils/API/API";
@@ -213,10 +225,91 @@ function emailLogPage(url) {
   };
 }
 
+/*
+ * Where outage notifications go (#12787), as ServerAlertReachReader reads
+ * the settings row: nobody chose anything yet, so push is on, as on every
+ * self-hosted server, no number is texted, there is no Admin Notification
+ * Email, and no alert destination was added (#12789).
+ */
+function outageNotificationSettings() {
+  return getServerAlertSettings({
+    smsNumber: null,
+    isPushOn: null,
+    adminNotificationEmail: null,
+    isBillingEnabled: false,
+    destinations: ServerAlertDestinationsUtil.getReachOf(
+      ServerAlertDestinationsUtil.read(null),
+    ),
+  });
+}
+
+// Where the server's channels stand, as the reach and its rows read them.
+function sendingStatus() {
+  return {
+    channels: [facts.email, facts.sms, facts.call, facts.push],
+    globalProbes: null,
+  };
+}
+
+/*
+ * Whom outage notifications reach now (#12787): the server's one master
+ * admin, who has signed in to the OneUptime app on no device, so push
+ * reaches nobody, and nothing tells them when the server's email stops.
+ * The checklist's Outage notifications step reads it, as does the Outage
+ * Notifications card on Settings > Emails.
+ */
+function outageNotificationReach() {
+  return ServerAlertReachUtil.getReach({
+    settings: outageNotificationSettings(),
+    answer: sendingStatus(),
+    masterAdmins: 1,
+    masterAdminsWithDevices: 0,
+    devices: 0,
+  });
+}
+
 function checklist() {
   return JSON.parse(
     JSON.stringify(
-      ServerSetupChecklistUtil.getAnswer({ facts, readerUserId: ADMIN_ID }),
+      ServerSetupChecklistUtil.getAnswer({
+        facts: { ...facts, outageNotifications: outageNotificationReach() },
+        readerUserId: ADMIN_ID,
+      }),
+    ),
+  );
+}
+
+/*
+ * The Outage Notifications card's answer (GET /global-config/server-alerts):
+ * whom they reach, and that no subject has told anything yet, with where a
+ * message about each would go now (#12788).
+ */
+function serverAlerts() {
+  return JSON.parse(
+    JSON.stringify({
+      reach: outageNotificationReach(),
+      told: ServerAlertsAnswerUtil.getTold({
+        serverAlertState: null,
+        answer: sendingStatus(),
+        settings: outageNotificationSettings(),
+      }),
+    }),
+  );
+}
+
+/*
+ * How notifications went in the last day (GET /admin/health/delivery,
+ * #12948), as the server counts them: nothing counted yet, as each scene
+ * opens its page, so Settings > Emails says the server sent no email
+ * through its own settings in the last 24 hours (#12950).
+ */
+function delivery() {
+  return JSON.parse(
+    JSON.stringify(
+      NotificationDeliveryLedgerUtil.summarize(
+        { minutes: [], hours: [], projects: [] },
+        new Date(),
+      ),
     ),
   );
 }
@@ -340,6 +433,21 @@ function read(url) {
         ),
       ),
     );
+  }
+
+  // Settings > Emails' Outage Notifications card (#12787, #12788).
+  if (url.endsWith(SERVER_ALERTS_ROUTE)) {
+    return ok(serverAlerts());
+  }
+
+  // Its alert destinations (#12789): none added yet.
+  if (url.endsWith(SERVER_ALERT_DESTINATIONS_ROUTE)) {
+    return ok({ destinations: [] });
+  }
+
+  // Settings > Emails' bounce and complaint rates (#12950).
+  if (url.endsWith("/admin/health/delivery")) {
+    return ok(delivery());
   }
 
   return null;

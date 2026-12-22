@@ -90,7 +90,7 @@ Every messaging attribute in OpenTelemetry is still marked as in development, so
 - **The destination**: the first of `messaging.destination.template`, `messaging.destination.name`, `messaging.source.template`, `messaging.source.name`, `messaging.destination` and `message_bus.destination` that the span carries. A span with none of them falls back to its system's own keys: the SQS queue URL (`aws.sqs.queue.url`, `aws.queue_url`, or a queue URL in `messaging.url`, `server.address` or `net.peer.name`), the SNS topic ARN (`aws.sns.topic.arn`), and for RabbitMQ the routing key (`messaging.rabbitmq.destination.routing_key` or `messaging.rabbitmq.routing_key`), which is the queue's name when a message goes through the default exchange.
 - **The direction**: `messaging.operation.type` first, then the span kind — PRODUCER publishes, CONSUMER consumes — then the older `messaging.operation`, then `messaging.operation.name`, and for SQS and SNS the AWS SDK operation in `rpc.method` (`SendMessage`, `ReceiveMessage`, …). The kind outranks the older keys because some instrumentations filled them in wrongly: confluent-kafka for Python wrote `receive` on its producer spans.
 
-A queue is **created** from traces once its spans in the 15-minute window a run looks at number at least 3 (`MESSAGE_QUEUE_MIN_SPANS`), so a one-off script does not create one, and only while the project is under its [auto-create budget](#the-auto-create-budget). Spans that do not create a queue still count towards one that exists.
+A queue is **created** from traces once its spans in the 15-minute window a run looks at number at least 3, so a one-off script does not create one, and only while the project is under its [auto-create budget](#the-auto-create-budget). Spans that do not create a queue still count towards one that exists.
 
 Every messaging span is also tagged with its queue when it is ingested, so the queue's **Traces** tab shows every span that names it — including spans sent before the queue was created.
 
@@ -156,7 +156,7 @@ OneUptime errs on the side of no queue: a name that is made up per request or pe
 
 ### The auto-create budget
 
-Traces and broker metrics create queues on their own only while the project holds fewer than 500 live, non-archived discovered queues (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, see [Self-hosted tuning](#self-hosted-tuning)). Queues you create by hand never count and are never blocked; archived queues do not count, so [automatic archiving](#lifecycle-and-archiving) frees budget; and queues that already exist keep being matched and updated.
+Traces and broker metrics create queues on their own only while the project holds fewer than 500 live, non-archived discovered queues. Queues you create by hand never count and are never blocked; archived queues do not count, so [automatic archiving](#lifecycle-and-archiving) frees budget; and queues that already exist keep being matched and updated.
 
 ### Lifecycle and archiving
 
@@ -1047,8 +1047,6 @@ Self-hosted installations can tune discovery with these environment variables on
 
 | Variable | Default | What it controls |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | Spans a destination needs within the 15-minute window each 10-minute run looks at before traces create a queue for it |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | Live, non-archived discovered queues a project can have before traces and broker metrics stop creating new ones. Queues created by hand are exempt; `0` turns automatic creation off |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | Days unseen before an untouched discovered queue is archived (minimum 1) |
 
 ## Troubleshooting

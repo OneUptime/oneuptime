@@ -21,6 +21,11 @@ import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * Issue #5762, rendered through the Traffic page itself (NetworkTrafficView),
@@ -36,7 +41,9 @@ import { getJestSpyOn } from "../../Spy";
  *     appliance, and the way to link it - the likely appliances first, one
  *     another device is already listed but not offered - then which
  *     appliance it is, over its traffic, and Unlink. Whoever may not change
- *     a device's serial number is told why there is no button.
+ *     a device's serial number is told why there is no button. Linked, its
+ *     traffic still to come, the page reads again every half minute for ten
+ *     minutes by the clock - only while its tab is shown (#12692).
  *
  * The network and the range picker are replaced; the chart is
  * ChartZoomStandIn.
@@ -401,6 +408,7 @@ afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
   jest.useRealTimers();
+  resetTabVisibility();
 });
 
 describe("the side a page opens on (issue #5762)", () => {
@@ -918,6 +926,8 @@ describe("a router's Traffic page and its Meraki appliance", () => {
   let linked: boolean;
 
   beforeEach(() => {
+    // The half-minute re-reads come exactly on the half minute.
+    tickOnTheInterval();
     linked = false;
     answer(flowPostMock, () => {
       return noFlows();
@@ -1428,6 +1438,80 @@ describe("a router's Traffic page and its Meraki appliance", () => {
     await advance(LINKED_WAITING_REREAD_MS * 4);
 
     expect(usagePostMock.mock.calls.length).toBe(shown);
+  });
+
+  /*
+   * #12692: the half-minute re-reads ran on a setInterval of their own, in
+   * a tab left hidden too, and stopped by counting their ticks. They run
+   * through useVisibilityAwareInterval now, and the ten minutes are the
+   * clock's: time hidden counts, and is not read through.
+   */
+  describe("linked a moment ago, in a tab that is hidden", () => {
+    const MINUTE: number = 60 * 1000;
+
+    beforeEach(() => {
+      answer(usagePostMock, () => {
+        return {
+          isAvailable: false,
+          deviceAppliance: {
+            status: "linked",
+            serial: "Q2PN-LDS0-0012",
+            name: "LDS MX68",
+            isLinkedBySerialNumber: true,
+          },
+        };
+      });
+    });
+
+    test("hidden for an hour, nothing is read; shown again, once - the ten minutes are up - and no more", async () => {
+      await renderView(ROUTER);
+      expect(
+        screen.getByTestId("meraki-appliance-waiting"),
+      ).toBeInTheDocument();
+      const first: number = usagePostMock.mock.calls.length;
+
+      await setTabVisibility("hidden");
+      await advance(60 * MINUTE);
+      expect(usagePostMock.mock.calls.length).toBe(first);
+
+      await setTabVisibility("visible");
+      expect(usagePostMock.mock.calls.length).toBe(first + 1);
+
+      await advance(5 * MINUTE);
+      expect(usagePostMock.mock.calls.length).toBe(first + 1);
+    });
+
+    test("hidden for a while within the ten minutes: shown again, once at once, then each half minute until ten minutes from the link", async () => {
+      await renderView(ROUTER);
+      const first: number = usagePostMock.mock.calls.length;
+
+      await advance(LINKED_WAITING_REREAD_MS);
+      expect(usagePostMock.mock.calls.length).toBe(first + 1);
+
+      // Hidden from the half minute to three and a half minutes in.
+      await setTabVisibility("hidden");
+      await advance(3 * MINUTE);
+      expect(usagePostMock.mock.calls.length).toBe(first + 1);
+
+      await setTabVisibility("visible");
+      expect(usagePostMock.mock.calls.length).toBe(first + 2);
+
+      await advance(LINKED_WAITING_REREAD_MS - 1000);
+      expect(usagePostMock.mock.calls.length).toBe(first + 2);
+      await advance(1000);
+      expect(usagePostMock.mock.calls.length).toBe(first + 3);
+
+      /*
+       * Each half minute from four minutes in to ten - 13 reads, the one
+       * at four among them - and none after: 15 in all, where counting the
+       * half minutes it was shown would have read 20.
+       */
+      for (let tick: number = 0; tick < 20; tick++) {
+        await advance(LINKED_WAITING_REREAD_MS);
+      }
+
+      expect(usagePostMock.mock.calls.length).toBe(first + 15);
+    });
   });
 
   test("whoever may not change a device's serial number reads why there is no button", async () => {

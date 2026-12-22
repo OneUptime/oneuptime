@@ -1,7 +1,8 @@
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

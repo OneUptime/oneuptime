@@ -637,6 +637,27 @@ describe("How the action behind the row is drawn", () => {
     );
     expect(styleOf(foreground).backgroundColor).toBeUndefined();
   });
+
+  test("does not claim a horizontal drag when no swipe action exists in that direction", async () => {
+    await render(<SwipeableCard>{cardBody()}</SwipeableCard>);
+
+    const foreground: RenderedElement = findPannable(
+      screen.getByTestId("card-body"),
+    );
+    const moveCheck: ((event: unknown) => boolean) | undefined = (
+      foreground.props as {
+        onMoveShouldSetResponder?: (event: unknown) => boolean;
+      }
+    ).onMoveShouldSetResponder;
+
+    expect(typeof moveCheck).toBe("function");
+    expect(
+      moveCheck?.(touchAt(TOUCH_START_X - 30, TOUCH_START_X, 200, 100)),
+    ).toBe(false);
+    expect(
+      moveCheck?.(touchAt(TOUCH_START_X + 30, TOUCH_START_X, 200, 100)),
+    ).toBe(false);
+  });
 });
 
 describe("The action in dark mode", () => {

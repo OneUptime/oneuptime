@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import { View } from "react-native";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, View, type AppStateStatus } from "react-native";
 import * as LocalAuthentication from "expo-local-authentication";
 import { spacing } from "../theme";
 import AuthLayout, { AuthNotice } from "../components/AuthLayout";
@@ -33,39 +33,66 @@ export default function BiometricLockScreen({
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const pending: React.MutableRefObject<boolean> = useRef(false);
+  const hasAutoPrompted: React.MutableRefObject<boolean> = useRef(false);
 
-  const authenticate: () => Promise<void> = async (): Promise<void> => {
-    if (pending.current) {
-      return;
-    }
-    pending.current = true;
-    setIsAuthenticating(true);
-    setNotice(null);
-    try {
-      const result: LocalAuthentication.LocalAuthenticationResult =
-        await LocalAuthentication.authenticateAsync({
-          promptMessage: "Unlock OneUptime",
-          fallbackLabel: "Use passcode",
-          disableDeviceFallback: false,
-        });
-      if (result.success) {
-        onSuccess();
-      } else {
-        setNotice(
-          "Your app is still locked. Try again, or use your device passcode in the unlock prompt.",
-        );
+  const authenticate: () => Promise<void> =
+    useCallback(async (): Promise<void> => {
+      if (pending.current) {
+        return;
       }
-    } catch {
-      setNotice("The unlock prompt could not open. Tap Unlock to try again.");
-    } finally {
-      pending.current = false;
-      setIsAuthenticating(false);
-    }
-  };
+      pending.current = true;
+      setIsAuthenticating(true);
+      setNotice(null);
+      try {
+        const result: LocalAuthentication.LocalAuthenticationResult =
+          await LocalAuthentication.authenticateAsync({
+            promptMessage: "Unlock OneUptime",
+            fallbackLabel: "Use passcode",
+            disableDeviceFallback: false,
+          });
+        if (result.success) {
+          onSuccess();
+        } else {
+          setNotice(
+            "Your app is still locked. Try again, or use your device passcode in the unlock prompt.",
+          );
+        }
+      } catch {
+        setNotice("The unlock prompt could not open. Tap Unlock to try again.");
+      } finally {
+        pending.current = false;
+        setIsAuthenticating(false);
+      }
+    }, [onSuccess]);
 
-  useEffect(() => {
-    void authenticate();
-  }, []);
+  useEffect((): (() => void) | undefined => {
+    if (hasAutoPrompted.current) {
+      return undefined;
+    }
+
+    // Only defer auto-prompt when the app is genuinely backgrounded or inactive.
+    if (
+      AppState.currentState !== "background" &&
+      AppState.currentState !== "inactive"
+    ) {
+      hasAutoPrompted.current = true;
+      void authenticate();
+      return undefined;
+    }
+
+    const subscription: { remove: () => void } | undefined =
+      AppState.addEventListener("change", (nextState: AppStateStatus): void => {
+        if (nextState === "active" && !hasAutoPrompted.current) {
+          hasAutoPrompted.current = true;
+          subscription?.remove();
+          void authenticate();
+        }
+      });
+
+    return (): void => {
+      subscription?.remove();
+    };
+  }, [authenticate]);
 
   const usesFace: boolean = FACE_BIOMETRIC_PATTERN.test(biometricType);
 
@@ -75,7 +102,7 @@ export default function BiometricLockScreen({
       centered
       icon="lock-closed"
       title="Unlock your workspace"
-      eyebrow="WELCOME BACK"
+      eyebrow="Welcome back"
       compact
       description={`Use ${describeBiometric(biometricType)} to unlock`}
     >

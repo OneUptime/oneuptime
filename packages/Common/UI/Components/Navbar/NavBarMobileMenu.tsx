@@ -7,13 +7,17 @@ import IconProp from "../../../Types/Icon/IconProp";
 import { MAX_PINNED_PRODUCTS } from "../../../Types/Product/ProductPins";
 import {
   CategoryFolds,
+  categoryHasHubs,
   DEFAULT_HIDDEN_PRODUCTS_TITLE,
   getCategoryHeading,
+  getHubTitle,
   getItemTitle,
   getMenuItemsWithHidden,
   groupItemsByCategory,
+  groupItemsByHub,
   isMoreMenuItemActive,
   MenuCategory,
+  MenuHub,
   MenuWordLookup,
   useCategoryFolds,
 } from "./NavBarMenuCatalog";
@@ -116,10 +120,12 @@ const slug: (title: string) => string = (title: string): string => {
 const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const hiddenTitle: string =
+    props.hiddenTitle || DEFAULT_HIDDEN_PRODUCTS_TITLE;
   const menuItems: Array<MoreMenuItem> = getMenuItemsWithHidden({
     items: props.moreMenuItems,
     hiddenItems: props.hiddenItems,
-    hiddenTitle: props.hiddenTitle || DEFAULT_HIDDEN_PRODUCTS_TITLE,
+    hiddenTitle: hiddenTitle,
   });
   const folds: CategoryFolds = useCategoryFolds(
     menuItems,
@@ -267,11 +273,31 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
 
   /*
    * A product's quiet marks, as the desktop menu's card draws them (#6814):
-   * the plan that can use it, or "Not set up".
+   * the plan that can use it, or "Not set up". First, what needs someone
+   * in it (#12790): OneUptime Health's findings to fix or to watch.
    */
   const productMarks: (item: MoreMenuItem) => ReactNode = (
     item: MoreMenuItem,
   ): ReactNode => {
+    if (item.attention && item.attention.count > 0) {
+      return (
+        <span
+          data-testid="navbar-mobile-attention"
+          data-tone={item.attention.tone}
+          className={`ml-2 flex-shrink-0 rounded-full px-1.5 text-xs font-semibold leading-4 ring-1 ring-inset ${
+            item.attention.tone === "danger"
+              ? "bg-red-50 text-red-700 ring-red-200"
+              : "bg-amber-50 text-amber-800 ring-amber-200"
+          }`}
+        >
+          <span aria-hidden="true">
+            {translator.formatNumber(item.attention.count)}
+          </span>
+          <span className="sr-only">{item.attention.label}</span>
+        </span>
+      );
+    }
+
     if (item.neededPlan) {
       return (
         <span
@@ -410,13 +436,43 @@ const NavBarMobileMenu: FunctionComponent<ComponentProps> = (
                 {isOpen && (
                   /*
                    * A category's products are indented under its row, on a
-                   * guide line, so they do not read as more categories.
+                   * guide line, so they do not read as more categories. When
+                   * a non-hidden category carries hub metadata, group its
+                   * products under their hub headings.
                    */
                   <div
                     id={bodyId}
-                    className="ml-5 mt-1 space-y-1 border-l border-gray-100 pl-1"
+                    className="ml-5 mt-1 space-y-1 border-l border-gray-100 pl-1 ou-animate-panel-in"
                   >
-                    {category.items.map(productRow)}
+                    {category.title !== hiddenTitle &&
+                    categoryHasHubs(category.items) ? (
+                      <>
+                        {groupItemsByHub(category.items).map(
+                          (hubGroup: MenuHub): ReactElement => {
+                            return (
+                              <div
+                                key={hubGroup.hub.id}
+                                data-testid="navbar-mobile-hub-group"
+                                data-hub-id={hubGroup.hub.id}
+                                className="pt-1.5 first:pt-0"
+                              >
+                                <p className="px-3 pb-0.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                                  {getHubTitle(hubGroup.hub, lookUp)}
+                                </p>
+                                {hubGroup.items.map(productRow)}
+                              </div>
+                            );
+                          },
+                        )}
+                        {category.items
+                          .filter((item: MoreMenuItem): boolean => {
+                            return !item.hub;
+                          })
+                          .map(productRow)}
+                      </>
+                    ) : (
+                      category.items.map(productRow)
+                    )}
                   </div>
                 )}
               </div>

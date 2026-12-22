@@ -1,9 +1,10 @@
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 
 /*
  * A permission Session Replay's copy asks a reader to get, by the title the
  * roles screen gives it: "List Session Replays", "Watch Session Replays",
- * "Edit RUM Application" (Common/Types/Permission.ts).
+ * "Edit RUM Application" (Common/Types/PermissionHelper.ts).
  *
  * The copy names it through a {{permission}} placeholder rather than in its
  * own words. The roles screen draws a permission's title as written, in

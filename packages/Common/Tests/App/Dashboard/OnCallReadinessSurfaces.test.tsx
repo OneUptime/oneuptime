@@ -2046,13 +2046,15 @@ describe("On-call readiness page", () => {
     test("an unreported pair renders as not-reported, not as a gap", async () => {
       respondWith(summaryJson([PARTIAL_USER]));
 
-      const container: HTMLElement = await renderProjectPage();
+      await renderProjectPage();
 
       await screen.findByText("Jane Partial");
 
       openCoverage("Jane Partial");
 
-      expect(container.querySelector('[title="Not reported"]')).not.toBeNull();
+      expect(
+        screen.getByRole("dialog").querySelector('[title="Not reported"]'),
+      ).not.toBeNull();
     });
 
     test("the columns are the four severity rule types, in a fixed order", async () => {
@@ -3768,17 +3770,19 @@ describe("no unmasked identifier reaches the DOM", () => {
   test("the readiness page renders masked identifiers only", async () => {
     respondWith(summaryJson(ALL_THREE_USERS));
 
-    const container: HTMLElement = await renderProjectPage();
+    await renderProjectPage();
 
     await screen.findByText("Zed Unreachable");
 
     openCoverage("Jane Partial");
 
-    expect(container.textContent).toContain(MASKED_EMAIL);
-    expect(container.textContent).toContain(MASKED_PHONE);
-    expect(container.textContent).toContain(MASKED_TELEGRAM);
+    // Modal portals into document.body; assert both the dialog and full page.
+    const dialog: HTMLElement = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain(MASKED_EMAIL);
+    expect(dialog.textContent).toContain(MASKED_PHONE);
+    expect(dialog.textContent).toContain(MASKED_TELEGRAM);
 
-    assertNoRawIdentifiers(container);
+    assertNoRawIdentifiers(document.body);
   });
 
   /*
@@ -3788,14 +3792,14 @@ describe("no unmasked identifier reaches the DOM", () => {
   test("an unverified method is labelled, still masked", async () => {
     respondWith(summaryJson([PARTIAL_USER]));
 
-    const container: HTMLElement = await renderProjectPage();
+    await renderProjectPage();
 
     await screen.findByText("Jane Partial");
 
     openCoverage("Jane Partial");
 
     expect(screen.getByText("Unverified")).toBeInTheDocument();
-    assertNoRawIdentifiers(container);
+    assertNoRawIdentifiers(document.body);
   });
 
   /*
@@ -3832,7 +3836,7 @@ describe("no unmasked identifier reaches the DOM", () => {
     test("is labelled not receiving notifications, not unverified, and says how to bring it back", async () => {
       respondWith(summaryJson([PUSH_GONE_USER]));
 
-      const container: HTMLElement = await renderProjectPage();
+      await renderProjectPage();
 
       await screen.findByText("Pia Pushgone");
 
@@ -3851,7 +3855,7 @@ describe("no unmasked identifier reaches the DOM", () => {
           "A push device no longer receives notifications - register it again from the mobile app or browser it belongs to",
         ),
       ).toBeInTheDocument();
-      expect(container.textContent).not.toContain("ExponentPushToken");
+      expect(document.body.textContent).not.toContain("ExponentPushToken");
     });
 
     test("the channel meter's tooltip says the same", async () => {
@@ -4287,5 +4291,338 @@ describe("the readiness table, with less to read", () => {
     } finally {
       downloadSpy.mockRestore();
     }
+  });
+});
+
+/*
+ * A NUMBER AN ADMIN ADDED, PAGED BEFORE IT IS VERIFIED (#12627).
+ *
+ * A self-hosted server may page an SMS or call number an administrator
+ * added before its owner verifies it (#11265). Readiness counts it as
+ * reaching the responder, and How to Reach Me marks it Unverified, in the
+ * Info tone. The Channels meter still drew it as a hollow amber segment -
+ * a method nothing is sent to - and its tooltip called it "(unverified)".
+ * Now every readiness surface draws it as reaching the responder, marked
+ * Unverified as How to Reach Me marks it, with why it is paged all the
+ * same. A number the server does not page looks as it did.
+ */
+describe("a number an admin added, paged before it is verified", () => {
+  const ADMIN_PHONE_USER_ID: string = "88888888-8888-4888-8888-888888888888";
+
+  type AdminPhoneUserFunction = (isUsableUnverified: boolean) => JSONObject;
+
+  const adminPhoneUser: AdminPhoneUserFunction = (
+    isUsableUnverified: boolean,
+  ): JSONObject => {
+    return {
+      userId: ADMIN_PHONE_USER_ID,
+      userName: "Ari Adminphone",
+      userEmail: "ari.adminphone@example.com",
+      status: "PartiallyReady",
+      methods: [
+        VERIFIED_EMAIL_METHOD,
+        {
+          ...methodJson({
+            methodType: "SMS",
+            maskedIdentifier: MASKED_PHONE,
+            isVerified: false,
+            leakedRawValue: RAW_PHONE,
+          }),
+          isAddedByAdmin: true,
+          isUsableUnverified: isUsableUnverified,
+        },
+      ],
+      coverage: PARTIAL_COVERAGE,
+      reasons: ["No notification rule for alerts at Sev1."],
+      reachedVia: ["Direct"],
+      teams: [],
+    };
+  };
+
+  type SmsSegmentFunction = () => HTMLElement;
+
+  const smsSegment: SmsSegmentFunction = (): HTMLElement => {
+    const segment: HTMLElement | null = tableRowFor(
+      "Ari Adminphone",
+    ).querySelector('[data-channel="SMS"]');
+
+    if (!segment) {
+      throw new Error("no SMS segment in the Channels meter");
+    }
+
+    return segment;
+  };
+
+  type HoverMeterFunction = () => void;
+
+  // The header counts verified channels only, as each line's mark does.
+  const hoverMeter: HoverMeterFunction = (): void => {
+    fireEvent.mouseEnter(
+      within(tableRowFor("Ari Adminphone")).getByLabelText(
+        "1 of 7 notification channels verified",
+      ),
+    );
+  };
+
+  const PAGED_REASON: string =
+    "Allowed to receive on-call alerts before verification under your server's self-hosted policy.";
+
+  test("the Channels meter draws it as reaching the responder, not as a number nothing is sent to", async () => {
+    respondWith(summaryJson([adminPhoneUser(true)]));
+
+    await renderProjectPage();
+    await screen.findByText("Ari Adminphone");
+
+    expect(smsSegment().getAttribute("data-reach")).toBe("paged-unverified");
+    expect(smsSegment().className).toContain("bg-blue-500");
+    expect(smsSegment().className).not.toContain("ring-amber-400");
+
+    hoverMeter();
+
+    const line: HTMLElement = await screen.findByTestId(
+      "readiness-channel-paged-unverified",
+    );
+
+    // Its number, read left to right in every language, marked Unverified.
+    expect(line.textContent).toBe(`${MASKED_PHONE}Unverified`);
+    expect(line.querySelector("bdi")?.getAttribute("dir")).toBe("ltr");
+    expect(screen.getByText(PAGED_REASON)).toBeInTheDocument();
+    expect(screen.queryByText(`${MASKED_PHONE} (unverified)`)).toBeNull();
+  });
+
+  test("with the policy off - always, on OneUptime Cloud - the meter draws it as before", async () => {
+    respondWith(summaryJson([adminPhoneUser(false)]));
+
+    await renderProjectPage();
+    await screen.findByText("Ari Adminphone");
+
+    expect(smsSegment().getAttribute("data-reach")).toBe("unverified");
+    expect(smsSegment().className).toContain("ring-amber-400");
+
+    hoverMeter();
+
+    expect(
+      await screen.findByText(`${MASKED_PHONE} (unverified)`),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("readiness-channel-paged-unverified"),
+    ).toBeNull();
+    expect(screen.queryByText(PAGED_REASON)).toBeNull();
+  });
+
+  test("the coverage modal marks it Unverified as How to Reach Me does, with why it is paged", async () => {
+    respondWith(summaryJson([adminPhoneUser(true)]));
+
+    await renderProjectPage();
+    await screen.findByText("Ari Adminphone");
+
+    openCoverage("Ari Adminphone");
+
+    const mark: HTMLElement = await screen.findByTestId(
+      "readiness-method-paged-unverified",
+    );
+
+    expect(mark.closest("li")?.textContent).toContain(MASKED_PHONE);
+    expect(within(mark).getByText("Unverified")).toBeInTheDocument();
+    expect(within(mark).getByText(PAGED_REASON)).toBeInTheDocument();
+  });
+
+  test("with the policy off, the coverage modal's number is unverified, with no reason it is paged", async () => {
+    respondWith(summaryJson([adminPhoneUser(false)]));
+
+    await renderProjectPage();
+    await screen.findByText("Ari Adminphone");
+
+    openCoverage("Ari Adminphone");
+
+    expect(
+      (await screen.findByText(MASKED_PHONE)).closest("li")?.textContent,
+    ).toContain("Unverified");
+    expect(
+      screen.queryByTestId("readiness-method-paged-unverified"),
+    ).toBeNull();
+    expect(screen.queryByText(PAGED_REASON)).toBeNull();
+  });
+
+  test("the CSV says how many channels are verified, and how many more are paged before verification", async () => {
+    const downloads: Array<{ csv: string; filename: string }> = [];
+    const downloadSpy: SpyInstance = jest
+      .spyOn(TableColumnsToCsv, "downloadCsv")
+      .mockImplementation((data: { csv: string; filename: string }): void => {
+        downloads.push(data);
+      }) as unknown as SpyInstance;
+
+    try {
+      respondWith(summaryJson([adminPhoneUser(true), PARTIAL_USER]));
+
+      await renderProjectPage();
+      await screen.findByText("Ari Adminphone");
+
+      selectResponder("Ari Adminphone");
+      selectResponder("Jane Partial");
+      runBulkAction("Export CSV");
+
+      await waitFor(() => {
+        expect(downloads).toHaveLength(1);
+      });
+
+      const lines: Array<string> = downloads[0]!.csv.split("\n");
+
+      expect(
+        lines.find((line: string): boolean => {
+          return line.includes("Ari Adminphone");
+        }),
+      ).toContain("1 of 7 verified, 1 more paged before verification");
+      // Nothing paged before verification: as before.
+      const janeLine: string | undefined = lines.find(
+        (line: string): boolean => {
+          return line.includes("Jane Partial");
+        },
+      );
+      expect(janeLine).toContain("2 of 7 verified");
+      expect(janeLine).not.toContain("paged before verification");
+    } finally {
+      downloadSpy.mockRestore();
+    }
+  });
+
+  test("the policy's card lists it where the responder is reachable, marked Unverified", async () => {
+    respondWith(summaryJson([adminPhoneUser(true)]));
+
+    await renderPolicyCard();
+    await screen.findByText("Ari Adminphone");
+
+    const row: HTMLElement = cardRowFor("Ari Adminphone");
+
+    expect(
+      within(row)
+        .getAllByTestId("readiness-method-identifier")
+        .map((identifier: HTMLElement): string | null => {
+          return identifier.textContent;
+        }),
+    ).toEqual([MASKED_EMAIL, MASKED_PHONE]);
+
+    const mark: HTMLElement = within(row).getByTestId(
+      "readiness-method-paged-unverified",
+    );
+
+    expect(within(mark).getByText("Unverified")).toBeInTheDocument();
+    expect(within(mark).getByText(PAGED_REASON)).toBeInTheDocument();
+  });
+
+  test("with the policy off, the policy's card does not list it: no page reaches it", async () => {
+    respondWith(summaryJson([adminPhoneUser(false)]));
+
+    await renderPolicyCard();
+    await screen.findByText("Ari Adminphone");
+
+    const row: HTMLElement = cardRowFor("Ari Adminphone");
+
+    expect(
+      within(row)
+        .getAllByTestId("readiness-method-identifier")
+        .map((identifier: HTMLElement): string | null => {
+          return identifier.textContent;
+        }),
+    ).toEqual([MASKED_EMAIL]);
+    expect(
+      within(row).queryByTestId("readiness-method-paged-unverified"),
+    ).toBeNull();
+  });
+});
+
+describe("a method whose last pages were not delivered (#12946)", () => {
+  const NOT_DELIVERED_USER_ID: string = "99999999-9999-4999-8999-999999999999";
+
+  const NOT_DELIVERED_REASON: string = `The last 3 SMS to ${MASKED_PHONE} were not delivered (Twilio error 30003: The phone is off or out of reach).`;
+
+  // Her email still reaches her, and she has a rule for every severity.
+  const NOT_DELIVERED_USER: JSONObject = {
+    userId: NOT_DELIVERED_USER_ID,
+    userName: "Nora Notdelivered",
+    userEmail: "nora.notdelivered@example.com",
+    status: "PartiallyReady",
+    methods: [
+      VERIFIED_EMAIL_METHOD,
+      { ...VERIFIED_SMS_METHOD, isUndelivered: true },
+    ],
+    coverage: fullCoverage(true),
+    reasons: [NOT_DELIVERED_REASON],
+    reachedVia: ["Direct"],
+    teams: [],
+  };
+
+  test("the table's Status says Not delivered, and the coverage modal marks the number, with why", async () => {
+    respondWith(summaryJson([NOT_DELIVERED_USER]));
+
+    await renderProjectPage();
+    await screen.findByText("Nora Notdelivered");
+
+    expect(
+      within(tableRowFor("Nora Notdelivered")).getByText("Not delivered"),
+    ).toBeInTheDocument();
+
+    openCoverage("Nora Notdelivered");
+
+    const mark: HTMLElement = await screen.findByTestId(
+      "readiness-method-not-delivered",
+    );
+    const line: string = mark.closest("li")?.textContent || "";
+
+    expect(line).toContain(MASKED_PHONE);
+    expect(line).toContain("Not delivered");
+    expect(line).not.toContain("Verified");
+    expect(screen.getByText(NOT_DELIVERED_REASON)).toBeInTheDocument();
+    // Her email is verified, as before.
+    expect(
+      (await screen.findByText(MASKED_EMAIL)).closest("li")?.textContent,
+    ).toContain("Verified");
+  });
+
+  test("the policy's card does not list it among the methods that reach her, and her own row sends her to her methods", async () => {
+    localStorage.setItem("user_id", SIGNED_IN_USER_ID);
+
+    respondWith(
+      summaryJson([{ ...NOT_DELIVERED_USER, userId: SIGNED_IN_USER_ID }]),
+    );
+
+    await renderPolicyCard();
+    await screen.findByText("Nora Notdelivered");
+
+    const row: HTMLElement = cardRowFor("Nora Notdelivered");
+
+    expect(
+      within(row)
+        .getAllByTestId("readiness-method-identifier")
+        .map((identifier: HTMLElement): string | null => {
+          return identifier.textContent;
+        }),
+    ).toEqual([MASKED_EMAIL]);
+    expect(row.textContent).toContain(NOT_DELIVERED_REASON);
+    expect(
+      screen.getByRole("button", { name: "Check your methods" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add the missing rules" }),
+    ).toBeNull();
+  });
+
+  test("another person's mail draft says what became of their pages, and links their methods", async () => {
+    respondWith(summaryJson([NOT_DELIVERED_USER]));
+
+    await renderPolicyCard();
+    await screen.findByText("Nora Notdelivered");
+
+    const href: string = decodeURIComponent(
+      cardRowFor("Nora Notdelivered")
+        .querySelector('a[href^="mailto:"]')
+        ?.getAttribute("href") || "",
+    );
+
+    expect(href).toContain(
+      "the last pages sent to you on SMS were not delivered. Pages still reach you on email.",
+    );
+    expect(href).toContain("/user-settings/notification-methods");
+    expect(href).not.toContain("on-call-rules");
   });
 });

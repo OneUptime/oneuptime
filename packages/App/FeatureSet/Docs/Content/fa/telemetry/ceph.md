@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` یا نمونه خودمیزبان شما. اگر نمونه فقط HTTP دارد، از `http://` و پورتش استفاده کنید. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده**. |
 | `CEPH_CLUSTER_NAME` | خیر | نام خوشه در OneUptime، که به‌صورت ویژگی منبع `ceph.cluster.name` روی هر متریک مُهر زده می‌شود. ثابتش نگه دارید: تغییرش در آینده خوشه دومی ثبت می‌کند. پیش‌فرض آن `ceph` است. |
 | `CEPH_MGR_ENDPOINTS` | بله | همه دیمن‌های mgr به‌صورت فهرست `host:port` جداشده با ویرگول درون کروشه، برای نمونه `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. اسکریپت نصب کروشه‌ها را برایتان می‌افزاید. |
 | `CEPH_AGENT_CONTAINER_NAME` | خیر | نام کانتینر کالکتور. پیش‌فرض آن `oneuptime-ceph-agent` است. عامل خوشه دوم روی همان ماشین به نام‌های خودش نیاز دارد: [پایش چند خوشه](#پایش-چند-خوشه) را ببینید. اسکریپت نصب، اگر آن‌ها را تنظیم نکنید، کانتینرهای عامل تازه را به نام پوشه‌اش می‌نامد و وقتی اسکریپت را دوباره اجرا می‌کنید آن‌ها را نگه می‌دارد. |
@@ -263,7 +263,7 @@ docker compose down
 
 ## عامل هوش مصنوعی
 
-فایل `docker-compose.yml` عامل، **عامل هوش مصنوعی Ceph** را هم اجرا می‌کند، یعنی `oneuptime-ceph-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`). وقتی OneUptime AI یک حادثه یا هشدار را روی این خوشه بررسی می‌کند، از طریق آن فرمان‌های فقط‌خواندنی `ceph` را اجرا می‌کند — `ceph health detail`، `ceph osd tree`، `ceph pg dump_stuck`، `ceph crash ls` — و فقط اگر اجازه دهید، اصلاح‌هایی مانند علامت‌زدن دوباره یک OSD به‌عنوان in یا پاک کردن `noout` را اعمال می‌کند. این عامل مانند کالکتور، به‌عنوان خوشه‌ای با نام `CEPH_CLUSTER_NAME` ثبت می‌شود و در OneUptime در صفحه **هوش مصنوعی** > **عامل هوش مصنوعی** خوشه نمایان می‌شود.
+فایل `docker-compose.yml` عامل، **عامل هوش مصنوعی Ceph** را هم اجرا می‌کند، یعنی `oneuptime-ceph-ai-agent` (ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). وقتی OneUptime AI یک حادثه یا هشدار را روی این خوشه بررسی می‌کند، از طریق آن فرمان‌های فقط‌خواندنی `ceph` را اجرا می‌کند — `ceph health detail`، `ceph osd tree`، `ceph pg dump_stuck`، `ceph crash ls` — و فقط اگر اجازه دهید، اصلاح‌هایی مانند علامت‌زدن دوباره یک OSD به‌عنوان in یا پاک کردن `noout` را اعمال می‌کند. این عامل مانند کالکتور، به‌عنوان خوشه‌ای با نام `CEPH_CLUSTER_NAME` ثبت می‌شود و در OneUptime در صفحه **هوش مصنوعی** > **عامل هوش مصنوعی** خوشه نمایان می‌شود.
 
 - **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** همین که عامل وصل شود، OneUptime AI حادثه‌ها و هشدارهای این خوشه را با آن بررسی می‌کند و **نمای کلی** خوشه وضعیت عامل را نشان می‌دهد. برای توقف، `ONEUPTIME_AI_INVESTIGATION=false` را جایی که عامل اجرا می‌شود تنظیم کنید (**تغییر** زیر **کارهای مجاز هوش مصنوعی** در صفحه عامل هوش مصنوعی روشش را نشان می‌دهد)، یا عامل را کنار بگذارید.
 - **کلاینت Ceph ویژه خودش مرز قطعی است.** با نام `client.oneuptime-ai` وصل می‌شود، با `ceph.conf` حداقلی خوشه و کلیدحلقه همان کلاینت در پوشه `ceph/` کنار `docker-compose.yml` (که به‌صورت فقط‌خواندنی در `/etc/ceph` سوار می‌شود). با caps خواندن، هیچ چیزی که اجرا می‌کند نمی‌تواند خوشه را تغییر دهد. در نصب تازه، `install.sh` پیشنهاد ساختن کلاینت را می‌دهد؛ اجرای دوباره آن هرگز این کار را نمی‌کند. هرگز کلیدحلقه مدیر را در آن پوشه نگذارید.

@@ -212,7 +212,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 要让密码永远不以明文形式存储在监视器上：
 
 :::steps
-1. 前往**监视器 → 设置 → 密钥**，创建一个[监视器密钥](/docs/monitor/monitor-secrets)。
+1. 前往**监视器 → 设置 → 出站监控密钥**，创建一个[监视器密钥](/docs/monitor/monitor-secrets)。
 2. 为它命名（例如 `dbPassword`），并授予这个监视器访问权限。
 3. 在监视器的**密码**字段中输入 `{{monitorSecrets.dbPassword}}`。
 :::

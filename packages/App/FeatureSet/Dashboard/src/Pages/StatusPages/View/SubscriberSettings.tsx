@@ -13,6 +13,7 @@ import Includes from "Common/Types/BaseDatabase/Includes";
 import TwilioConfigUses, {
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
+import CallAndSmsProviderTypes from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import ProjectSmtpConfig from "Common/Models/DatabaseModels/ProjectSmtpConfig";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import React, {
@@ -411,6 +412,9 @@ const StatusPageSubscriberSettings: FunctionComponent<
                   usedFor: new Includes([
                     TwilioConfigUse.CallsAndSms,
                     TwilioConfigUse.SmsOnly,
+                  ]),
+                  providerType: new Includes([
+                    ...CallAndSmsProviderTypes.getSmsProviders(),
                   ]),
                 },
               },

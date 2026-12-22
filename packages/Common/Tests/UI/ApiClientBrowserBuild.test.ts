@@ -33,10 +33,6 @@ const COMMON_ROOT: string = path.resolve(__dirname, "..", "..");
  */
 
 const NOT_BUILT: ReadonlyArray<[string, string]> = [
-  [
-    "the server's half of the API client's routing",
-    "Utils/OutboundRequestRouting.ts",
-  ],
   ["the server's proxy agents", "Server/Utils/OutboundProxyAgents.ts"],
   ["the server's proxy rules", "Server/Utils/OutboundProxy.ts"],
   [
@@ -64,10 +60,9 @@ describe("a browser build of the API client", () => {
     expect(inputsUnder(built!.firstLoad, "Utils/API.ts").length).toBe(1);
   });
 
-  test("routes its requests with the browser's twin, which leaves each as it is", () => {
+  test("routes its requests with OutboundRequestRouting without any server proxy code", () => {
     expect(
-      inputsUnder(built!.firstLoad, "Utils/OutboundRequestRouting.browser.ts")
-        .length,
+      inputsUnder(built!.firstLoad, "Utils/OutboundRequestRouting.ts").length,
     ).toBe(1);
   });
 

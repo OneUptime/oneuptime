@@ -50,26 +50,59 @@ const RECOMMENDED: Array<string> = [
   "Metrics Dashboard",
 ];
 
-// Every template the picker lists, by its type, as the catalog orders them.
-const TEMPLATES: Array<{ type: string; name: string }> = [
-  { type: "Monitor", name: "Monitor Dashboard" },
-  { type: "Metrics", name: "Metrics Dashboard" },
-  { type: "Rum", name: "Real User Monitoring Dashboard" },
-  { type: "Slo", name: "SLO Dashboard" },
-  { type: "Incident", name: "Incident Dashboard" },
-  { type: "Alert", name: "Alert Dashboard" },
-  { type: "Kubernetes", name: "Kubernetes Dashboard" },
-  { type: "KubernetesCost", name: "Kubernetes Cost Dashboard" },
-  { type: "Host", name: "Hosts Dashboard" },
-  { type: "Proxmox", name: "Proxmox Dashboard" },
-  { type: "VMware", name: "VMware Dashboard" },
-  { type: "XcpNg", name: "XCP-ng Dashboard" },
-  { type: "OpenStack", name: "OpenStack Dashboard" },
-  { type: "Ceph", name: "Ceph Dashboard" },
-  { type: "StorageArray", name: "Storage Array Dashboard" },
-  { type: "DockerSwarm", name: "Docker Swarm Dashboard" },
-  { type: "Network", name: "Network Dashboard" },
+interface CatalogTemplate {
+  type: string;
+  name: string;
+}
+
+// The category select's categories, each with its own templates, as the catalog orders them.
+const CATEGORIES: Array<{ name: string; templates: Array<CatalogTemplate> }> = [
+  {
+    name: "Monitoring & APM",
+    templates: [
+      { type: "Monitor", name: "Monitor Dashboard" },
+      { type: "Metrics", name: "Metrics Dashboard" },
+      // OneUptime's own metrics, after Metrics' (#12833).
+      { type: "OneUptime", name: "OneUptime Dashboard" },
+      { type: "Logs", name: "Logs Overview Dashboard" },
+      { type: "Traces", name: "APM & Traces Dashboard" },
+      { type: "Exceptions", name: "Exceptions & Errors Dashboard" },
+      { type: "Rum", name: "Real User Monitoring Dashboard" },
+      { type: "Slo", name: "SLO Dashboard" },
+    ],
+  },
+  {
+    name: "Incident Response",
+    templates: [
+      { type: "Incident", name: "Incident Dashboard" },
+      { type: "Alert", name: "Alert Dashboard" },
+    ],
+  },
+  {
+    name: "Infrastructure",
+    templates: [
+      { type: "Kubernetes", name: "Kubernetes Dashboard" },
+      { type: "KubernetesCost", name: "Kubernetes Cost Dashboard" },
+      { type: "Host", name: "Hosts Dashboard" },
+      { type: "Proxmox", name: "Proxmox Dashboard" },
+      { type: "VMware", name: "VMware Dashboard" },
+      // XCP-ng's after VMware's (#11093).
+      { type: "XcpNg", name: "XCP-ng Dashboard" },
+      { type: "OpenStack", name: "OpenStack Dashboard" },
+      { type: "Ceph", name: "Ceph Dashboard" },
+      { type: "StorageArray", name: "Storage Array Dashboard" },
+      { type: "DockerSwarm", name: "Docker Swarm Dashboard" },
+      { type: "Network", name: "Network Dashboard" },
+    ],
+  },
 ];
+
+// Every template the picker lists, by its type, as the catalog orders them.
+const TEMPLATES: Array<CatalogTemplate> = CATEGORIES.flatMap(
+  (category: { templates: Array<CatalogTemplate> }): Array<CatalogTemplate> => {
+    return category.templates;
+  },
+);
 
 interface CreatedRecord {
   kind: "dashboard" | "workflow" | "variable";
@@ -300,11 +333,15 @@ test.describe("Create a dashboard", () => {
      * One line each: every row as tall as the others. The list draws a line
      * above every row but the first, so the first is a pixel shorter.
      */
-    const heights: Array<number> = [];
-
-    for (const name of RECOMMENDED) {
-      heights.push((await boxOf(templateRow(dialog, name))).height);
-    }
+    const heights: Array<number> = (
+      await boxesInOneFrame(
+        RECOMMENDED.map((name: string): Locator => {
+          return templateRow(dialog, name);
+        }),
+      )
+    ).map((drawn: FrameBox): number => {
+      return drawn.height;
+    });
 
     expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(
       1.5,
@@ -380,24 +417,22 @@ test.describe("Create a dashboard", () => {
     await templateRow(dialog, "Kubernetes Dashboard").click();
 
     const details: Locator = dialog.getByTestId("dashboard-template-details");
-    const labels: Array<Box> = [];
-
-    for (const label of await details.locator("dt").all()) {
-      labels.push(await boxOf(label));
-    }
-
-    const chips: Array<Box> = [];
-
-    for (const chip of await details
+    const labelLocators: Array<Locator> = await details.locator("dt").all();
+    const chipLocators: Array<Locator> = await details
       .getByTestId("dashboard-template-details-widget")
-      .all()) {
-      chips.push(await boxOf(chip));
-    }
-
-    const firstChip: Box = chips[0] as Box;
-    const variable: Box = await boxOf(
+      .all();
+    const drawn: Array<FrameBox> = await boxesInOneFrame([
+      ...labelLocators,
+      ...chipLocators,
       details.getByTestId("dashboard-template-details-variable").first(),
+    ]);
+    const labels: Array<Box> = drawn.slice(0, labelLocators.length);
+    const chips: Array<Box> = drawn.slice(
+      labelLocators.length,
+      labelLocators.length + chipLocators.length,
     );
+    const firstChip: Box = chips[0] as Box;
+    const variable: Box = drawn[drawn.length - 1] as Box;
 
     // The labels' column ends at its longest label, well short of 9rem.
     expect(labels).toHaveLength(2);
@@ -638,7 +673,7 @@ test.describe("Create a dashboard", () => {
     await expect(page.getByRole("dialog")).toHaveCount(1);
   });
 
-  test("the category select: each category its own templates, All templates all seventeen under three headings", async ({
+  test("the category select: each category its own templates, All templates all twenty-one under three headings", async ({
     page,
   }: {
     page: Page;
@@ -656,9 +691,23 @@ test.describe("Create a dashboard", () => {
       "All templates",
     ]);
 
-    // Infrastructure's eleven, XCP-ng's after VMware's (#11093).
-    await pickDropdownOption(page, select, "Infrastructure");
-    await expect(templateRows(dialog)).toHaveCount(11);
+    /*
+     * Each category its own templates, named, in the catalog's order:
+     * Monitoring & APM's eight, the OneUptime Dashboard after Metrics'
+     * (#12833); Incident Response's two; Infrastructure's eleven, XCP-ng's
+     * after VMware's (#11093).
+     */
+    for (const category of CATEGORIES) {
+      await pickDropdownOption(page, select, category.name);
+
+      const rows: Locator = templateRows(dialog);
+
+      await expect(rows).toHaveCount(category.templates.length);
+
+      for (const [index, template] of category.templates.entries()) {
+        await expect(rows.nth(index)).toHaveAccessibleName(template.name);
+      }
+    }
 
     await pickDropdownOption(page, select, "All templates");
     await expect(templateRows(dialog)).toHaveCount(TEMPLATES.length);
@@ -824,13 +873,15 @@ test.describe("Create a dashboard", () => {
     }
 
     // The widget chips wrap inside the row, never past it.
-    const row: Box = await boxOf(templateRow(dialog, "Kubernetes Dashboard"));
-
-    for (const chip of await dialog
+    const chipLocators: Array<Locator> = await dialog
       .getByTestId("dashboard-template-details-widget")
-      .all()) {
-      const chipBox: Box = await boxOf(chip);
+      .all();
+    const [row, ...chipBoxes] = (await boxesInOneFrame([
+      templateRow(dialog, "Kubernetes Dashboard"),
+      ...chipLocators,
+    ])) as [FrameBox, ...Array<FrameBox>];
 
+    for (const chipBox of chipBoxes) {
       expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(
         row.x + row.width + 1,
       );

@@ -212,7 +212,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 パスワードがモニターに平文で保存されないようにするには:
 
 :::steps
-1. **モニター → 設定 → シークレット** に移動し、[モニターシークレット](/docs/monitor/monitor-secrets)を作成します。
+1. **モニター → 設定 → 送信モニターシークレット** に移動し、[モニターシークレット](/docs/monitor/monitor-secrets)を作成します。
 2. 名前を付け（例: `dbPassword`）、このモニターにアクセスを許可します。
 3. モニターの **パスワード** フィールドに `{{monitorSecrets.dbPassword}}` と入力します。
 :::

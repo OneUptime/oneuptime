@@ -336,7 +336,7 @@ Die Seite eines Traces verlinkt außerdem auf den Profiler für den Dienst des T
 
 ## Langsamen Code mit KI finden und beheben
 
-Jede Stunde durchsucht OneUptime die Profile jedes Dienstes nach Ihrem eigenen Code, der einen großen oder wachsenden Anteil der Zeit des Dienstes beansprucht, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der den Code entlastet. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
+Jede Stunde durchsucht OneUptime die Profile jedes Dienstes nach Ihrem eigenen Code, der einen großen oder wachsenden Anteil der Zeit des Dienstes beansprucht, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der den Code entlastet, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
 Eine Funktion Ihres eigenen Codes wird angelegt, wenn ihr Dienst in der letzten Stunde mindestens 500 Samples gesendet hat, die Funktion mindestens 50 davon, und:
 
@@ -345,13 +345,13 @@ Eine Funktion Ihres eigenen Codes wird angelegt, wenn ihr Dienst in der letzten 
 
 ### Einschalten
 
-**Produkte → Profile → KI → Einstellungen** enthält den Schalter **Langsamen Code finden und beheben**, der für neue Projekte eingeschaltet ist. Ist **KI aktivieren** aus, wird langsamer Code weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
+**Produkte → Profile → KI → Einstellungen** enthält zwei Schalter: **Langsamen Code finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Langsamen Code mit Pull Requests beheben**, ausgeschaltet, bis Sie ihn einschalten. Ist **KI aktivieren** aus, wird langsamer Code weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
 OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
 ### KI-Regeln
 
-Ohne Regel untersucht OneUptime AI jeden gefundenen langsamen Code sofort und öffnet für jeden einen Pull Request. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
+Ohne Regel untersucht OneUptime AI jeden gefundenen langsamen Code sofort und öffnet jeweils einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
 
 | Schritt | Was er entscheidet |
 | --- | --- |
@@ -364,7 +364,7 @@ Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server
 ### Sehen, was es getan hat
 
 - **Produkte → Profile → KI → Einblicke** listet den gefundenen langsamen Code, jeden Befund mit seinen Belegen und **Unter Profile öffnen**.
-- **Produkte → Profile → KI → Protokolle** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand und dem, was jede Untersuchung gefunden hat. Ein Pull Request sagt, wie seine Aufgabe in Code jetzt steht: Eine Korrektur, die nach einem Fehlschlag mit Erneut versuchen noch einmal angefragt wurde, gilt nicht mehr als fehlgeschlagen und nennt den Pull Request, den sie geöffnet hat.
+- **Produkte → Profile → KI → Aktivität** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand und dem, was jede Untersuchung gefunden hat. Ein Pull Request sagt, wie seine Aufgabe in Code jetzt steht: Eine Korrektur, die nach einem Fehlschlag mit Erneut versuchen noch einmal angefragt wurde, gilt nicht mehr als fehlgeschlagen und nennt den Pull Request, den sie geöffnet hat.
 - In Code sagt die Aufgabe, dass OneUptime sie gestartet hat, mit einem Link zu ihrem Befund, und der Pull Request sagt, warum er geöffnet wurde.
 
 ## Datenaufbewahrung

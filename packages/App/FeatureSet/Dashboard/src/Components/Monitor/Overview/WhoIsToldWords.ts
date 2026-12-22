@@ -7,9 +7,13 @@ import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
   WhoIsToldDeclaration,
+  WhoIsToldDependency,
+  WhoIsToldEscalationLevel,
   WhoIsToldEvent,
   WhoIsToldFix,
+  WhoIsToldGroupingRule,
   WhoIsToldHeadline,
+  WhoIsToldMaintenanceWindow,
   WhoIsToldMonitorGroup,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerMatch,
@@ -21,14 +25,22 @@ import {
   WhoIsToldPerson,
   WhoIsToldPersonProblem,
   WhoIsToldPolicy,
+  WhoIsToldRepeatPolicy,
   WhoIsToldResult,
   WhoIsToldRule,
   WhoIsToldServerChannel,
   WhoIsToldStatusPage,
+  WhoIsToldWorkflow,
+  WhoIsToldWorkflowTrigger,
+  WhoIsToldWorkspaceRule,
   getReachablePeople,
+  getWhoIsToldEpisodePolicies,
   getWhoIsToldHeadline,
   getWhoIsToldPagingState,
 } from "Common/Types/Monitor/WhoIsTold";
+import WorkspaceType, {
+  getWorkspaceTypeDisplayName,
+} from "Common/Types/Workspace/WorkspaceType";
 import ObjectID from "Common/Types/ObjectID";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import { OnCallTestPageRecordKind } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
@@ -176,6 +188,53 @@ const PAGING_UNREACHABLE_SENTENCE: string = translationKey(
 
 const NOBODY_PAGED_SENTENCE: string = translationKey("Nobody is paged.");
 
+/*
+ * WHOM THE EPISODE OF WHAT OPENS PAGES (#12124). The episode a grouping
+ * rule opens runs on-call policies of its own - the rule's, and those of
+ * the episode on-call rules that match it - so an incident or an alert
+ * that pages nobody itself may still page through it. Said after its own
+ * paging, the grouping rule by name; one the reader can't see as such.
+ * A rule that waits for more matching records opens the episode only once
+ * that many are ongoing, and the card says so.
+ */
+export const EPISODE_WORDS: Readonly<{
+  pagesPeople: string;
+  pagesMany: PluralTemplate;
+  pagingHidden: string;
+  pagingUnreachable: string;
+  hiddenRule: string;
+  noPolicyOfItsOwn: string;
+  opensOnceAlerts: PluralTemplate;
+  opensOnceIncidents: PluralTemplate;
+}> = {
+  pagesPeople: translationKey(
+    "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.",
+  ),
+  pagesMany: {
+    one: "It's grouped into an episode by {{rule}}, which pages {{count}} person through {{policies}}.",
+    other:
+      "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.",
+  },
+  pagingHidden: translationKey(
+    "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.",
+  ),
+  pagingUnreachable: translationKey(
+    "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.",
+  ),
+  hiddenRule: translationKey("a grouping rule you can't see"),
+  // The chain's On-call policy row of a record its episode pages for.
+  noPolicyOfItsOwn: translationKey("None of its own: its episode pages"),
+  opensOnceAlerts: {
+    one: "The episode opens only once {{count}} matching alert is ongoing.",
+    other: "The episode opens only once {{count}} matching alerts are ongoing.",
+  },
+  opensOnceIncidents: {
+    one: "The episode opens only once {{count}} matching incident is ongoing.",
+    other:
+      "The episode opens only once {{count}} matching incidents are ongoing.",
+  },
+};
+
 const STATUS_ONLY_SENTENCE: string = translationKey(
   "OneUptime marks it {{status}}. It opens no incident or alert, so nobody is paged.",
 );
@@ -196,6 +255,10 @@ export const BREAK_SENTENCES: Readonly<{
   hiddenPolicyHasNoLevels: string;
   policyReachesNobody: string;
   hiddenPolicyReachesNobody: string;
+  policyLaterLevelReachesNobody: string;
+  hiddenPolicyLaterLevelReachesNobody: string;
+  policyBrokenRepeatLoop: string;
+  hiddenPolicyBrokenRepeatLoop: string;
   personProblems: Readonly<Record<WhoIsToldPersonProblem, string>>;
   channelOff: string;
   noBalance: string;
@@ -233,6 +296,18 @@ export const BREAK_SENTENCES: Readonly<{
   hiddenPolicyReachesNobody: translationKey(
     "An on-call policy reaches nobody right now: nobody is on call in its first escalation rule.",
   ),
+  policyLaterLevelReachesNobody: translationKey(
+    "On-call policy {{policy}} reaches nobody right now in escalation level {{level}}: nobody is on call there.",
+  ),
+  hiddenPolicyLaterLevelReachesNobody: translationKey(
+    "An on-call policy reaches nobody right now in escalation level {{level}}: nobody is on call there.",
+  ),
+  policyBrokenRepeatLoop: translationKey(
+    "On-call policy {{policy}} has repeat turned on with 0 repeats, so it stops after one pass.",
+  ),
+  hiddenPolicyBrokenRepeatLoop: translationKey(
+    "An on-call policy has repeat turned on with 0 repeats, so it stops after one pass.",
+  ),
   personProblems: {
     [WhoIsToldPersonProblem.OptedOut]: translationKey(
       "{{name}} opted out of pages of this severity.",
@@ -245,6 +320,10 @@ export const BREAK_SENTENCES: Readonly<{
     ),
     [WhoIsToldPersonProblem.ChannelsOff]: translationKey(
       "{{name}} is reached only by channels that are off in this project.",
+    ),
+    // As On-Call Readiness counts such a number or address: reaching nobody (#13085, #13086).
+    [WhoIsToldPersonProblem.PagesNotDelivered]: translationKey(
+      "{{name}} is paged only where their last pages were not delivered.",
     ),
   },
   channelOff: translationKey(
@@ -492,6 +571,29 @@ export function getBreakSentence(
           })
         : translator.translateTemplate(
             BREAK_SENTENCES.hiddenPolicyReachesNobody,
+          );
+    case WhoIsToldBreakKind.PolicyLaterLevelReachesNobody:
+      return brk.policyName
+        ? translator.translateTemplate(
+            BREAK_SENTENCES.policyLaterLevelReachesNobody,
+            {
+              policy: brk.policyName,
+              level: String(brk.levelOrder || 2),
+            },
+          )
+        : translator.translateTemplate(
+            BREAK_SENTENCES.hiddenPolicyLaterLevelReachesNobody,
+            {
+              level: String(brk.levelOrder || 2),
+            },
+          );
+    case WhoIsToldBreakKind.PolicyBrokenRepeatLoop:
+      return brk.policyName
+        ? translator.translateTemplate(BREAK_SENTENCES.policyBrokenRepeatLoop, {
+            policy: brk.policyName,
+          })
+        : translator.translateTemplate(
+            BREAK_SENTENCES.hiddenPolicyBrokenRepeatLoop,
           );
     case WhoIsToldBreakKind.PersonUnreachable:
       return translator.translateTemplate(
@@ -783,6 +885,131 @@ function getPagingSentence(
 }
 
 /*
+ * How many matching records the grouping rule waits for before it opens
+ * the episode (#12124): null when the first one opens it.
+ */
+export function getEpisodeOpensSentence(
+  rule: WhoIsToldGroupingRule,
+  translator: Translator,
+): string | null {
+  const count: number = rule.episode?.recordsToOpen || 0;
+
+  if (count <= 1) {
+    return null;
+  }
+
+  return translator.translatePlural(
+    rule.kind === OnCallTestPageRecordKind.Alert
+      ? EPISODE_WORDS.opensOnceAlerts
+      : EPISODE_WORDS.opensOnceIncidents,
+    count,
+  );
+}
+
+/*
+ * WHOM THE EPISODE OF WHAT OPENS PAGES (#12124), as getPagingSentence says
+ * whom it pages itself: the grouping rule by name, and the people its
+ * policies reach - then how many matching records it waits for. Empty when
+ * no grouping rule groups it, or its episode pages no policy.
+ */
+function getEpisodeSentences(
+  event: WhoIsToldEvent,
+  translator: Translator,
+): Array<string> {
+  const rule: WhoIsToldGroupingRule | undefined = event.groupingRule;
+  const policies: Array<WhoIsToldPolicy> = getWhoIsToldEpisodePolicies(event);
+
+  if (!rule || policies.length === 0) {
+    return [];
+  }
+
+  const ruleValue: TemplateValue = rule.name
+    ? rule.name
+    : composedValue((sentence: Translator): string => {
+        return (
+          sentence.translateText(EPISODE_WORDS.hiddenRule) ||
+          EPISODE_WORDS.hiddenRule
+        );
+      });
+
+  const state: WhoIsToldPagingState = getWhoIsToldPagingState({
+    policies: policies,
+  });
+
+  let paging: string;
+
+  if (state === WhoIsToldPagingState.Hidden) {
+    paging = translator.translateTemplate(
+      EPISODE_WORDS.pagingHidden,
+      { rule: ruleValue },
+      { setsValuesApart: true },
+    );
+  } else if (state === WhoIsToldPagingState.Unreachable) {
+    paging = translator.translateTemplate(
+      EPISODE_WORDS.pagingUnreachable,
+      { rule: ruleValue },
+      { setsValuesApart: true },
+    );
+  } else {
+    const people: Array<WhoIsToldPerson> = getReachablePeople(policies);
+    const names: Array<string> = policyNames(policies);
+    const policiesValue: TemplateValue = composedValue(
+      (sentence: Translator): string => {
+        return nameList(names, sentence);
+      },
+    );
+
+    paging =
+      people.length > WHO_IS_TOLD_MAX_NAMED_PEOPLE
+        ? translator.translatePlural(
+            EPISODE_WORDS.pagesMany,
+            people.length,
+            { rule: ruleValue, policies: policiesValue },
+            { setsValuesApart: true },
+          )
+        : translator.translateTemplate(
+            EPISODE_WORDS.pagesPeople,
+            {
+              rule: ruleValue,
+              people: composedValue((sentence: Translator): string => {
+                return nameList(
+                  people.map((person: WhoIsToldPerson): string => {
+                    return nameOr(person.name, sentence);
+                  }),
+                  sentence,
+                );
+              }),
+              policies: policiesValue,
+            },
+            { setsValuesApart: true },
+          );
+  }
+
+  const opens: string | null = getEpisodeOpensSentence(rule, translator);
+
+  return opens ? [paging, opens] : [paging];
+}
+
+/*
+ * Who what opens pages: itself, then through its episode (#12124). Its own
+ * "Nobody is paged." is left out when its episode pages, and when
+ * `saysNobody` is off.
+ */
+function getPagingSentences(
+  event: WhoIsToldEvent,
+  translator: Translator,
+  saysNobody: boolean,
+): Array<string> {
+  const episode: Array<string> = getEpisodeSentences(event, translator);
+  const pagesItself: boolean =
+    getWhoIsToldPagingState(event) !== WhoIsToldPagingState.Nobody;
+
+  return pagesItself || (saysNobody && episode.length === 0)
+    ? [getPagingSentence(event, translator), ...episode]
+    : episode;
+}
+
+/*
  * The sentence of the incident an alert incident rule declares from an
  * alert (#7216): the rule, how long the alert must stay open first, and
  * the incident's severity.
@@ -822,9 +1049,10 @@ export function getDeclaresSentence(
 
 /*
  * Who what opens tells, after what opens is said: its owners and who it
- * pages - or, for a private record the reader can't see, only that it is
- * private (#7213). An alert an incident rule turns into an incident says
- * that next, and who the incident pages (#7216); its own "Nobody is
+ * pages, itself and through the episode a grouping rule opens for it
+ * (#12124) - or, for a private record the reader can't see, only that it
+ * is private (#7213). An alert an incident rule turns into an incident
+ * says that next, and who the incident pages (#7216); its own "Nobody is
  * paged." is left out then, as nothing stops the incident's page.
  */
 function getToldSentences(
@@ -838,21 +1066,20 @@ function getToldSentences(
   const sentences: Array<string> = getOwnersSentences(event.owners, translator);
 
   if (!event.declares) {
-    return [...sentences, getPagingSentence(event, translator)];
+    return [...sentences, ...getPagingSentences(event, translator, true)];
   }
 
-  if (getWhoIsToldPagingState(event) !== WhoIsToldPagingState.Nobody) {
-    sentences.push(getPagingSentence(event, translator));
-  }
+  sentences.push(...getPagingSentences(event, translator, false));
 
   const incident: WhoIsToldEvent = event.declares.incident;
 
   sentences.push(getDeclaresSentence(event.declares, translator));
-  sentences.push(
-    incident.isHidden
-      ? translator.translateTemplate(PRIVATE_WORDS.hiddenSentence)
-      : getPagingSentence(incident, translator),
-  );
+
+  if (incident.isHidden) {
+    sentences.push(translator.translateTemplate(PRIVATE_WORDS.hiddenSentence));
+  } else {
+    sentences.push(...getPagingSentences(incident, translator, true));
+  }
 
   return sentences;
 }
@@ -1315,4 +1542,249 @@ export function getWhoIsToldSummary(
   translator: Translator,
 ): string {
   return joinSentences(getWhoIsToldSentences(result, translator));
+}
+
+// Level 2+ escalation heading inside a policy block.
+export function getLaterLevelHeading(
+  level: WhoIsToldEscalationLevel,
+  translator: Translator,
+): string {
+  if (
+    level.escalateAfterInMinutes !== undefined &&
+    level.escalateAfterInMinutes > 0
+  ) {
+    return translator.translatePlural(
+      {
+        one: "Level {{level}} (after {{count}} minute)",
+        other: "Level {{level}} (after {{count}} minutes)",
+      },
+      level.escalateAfterInMinutes,
+      { level: String(level.order) },
+    );
+  }
+
+  return translator.translateTemplate("Level {{level}}", {
+    level: String(level.order),
+  });
+}
+
+// Repeat policy summary line inside a policy block.
+export function getRepeatPolicyText(
+  repeatPolicy: WhoIsToldRepeatPolicy,
+  translator: Translator,
+): string | null {
+  if (!repeatPolicy.isEnabled) {
+    return null;
+  }
+
+  if (repeatPolicy.isBroken) {
+    return (
+      translator.translateText(
+        "Repeat is turned on with 0 repeats, so paging stops after one pass.",
+      ) || "Repeat is turned on with 0 repeats, so paging stops after one pass."
+    );
+  }
+
+  return translator.translatePlural(
+    {
+      one: "Repeats {{count}} time if nobody acknowledges.",
+      other: "Repeats {{count}} times if nobody acknowledges.",
+    },
+    repeatPolicy.repeatTimes,
+  );
+}
+
+// One Slack, Microsoft Teams or Mattermost notification rule destination.
+export function getWorkspaceRuleText(
+  rule: WhoIsToldWorkspaceRule,
+  translator: Translator,
+): string {
+  const workspaceName: string = rule.workspaceType
+    ? getWorkspaceTypeDisplayName(rule.workspaceType as WorkspaceType) ||
+      rule.workspaceType
+    : translator.translateText("Chat") || "Chat";
+
+  if (!rule.name && rule.channelNames.length === 0) {
+    return translator.translateTemplate(
+      "A {{workspace}} notification rule you can't see",
+      { workspace: workspaceName },
+      { setsValuesApart: true },
+    );
+  }
+
+  const formattedChannels: Array<string> = rule.channelNames.map(
+    (name: string): string => {
+      return name.startsWith("#") ? name : `#${name}`;
+    },
+  );
+
+  if (formattedChannels.length > 0 && rule.createsNewChannel) {
+    return translator.translateTemplate(
+      "{{workspace}}: {{channels}} and a new channel",
+      {
+        workspace: workspaceName,
+        channels: composedValue((sentence: Translator): string => {
+          return formatList(formattedChannels, sentence);
+        }),
+      },
+      { setsValuesApart: true },
+    );
+  }
+
+  if (formattedChannels.length > 0) {
+    return translator.translateTemplate(
+      "{{workspace}}: {{channels}}",
+      {
+        workspace: workspaceName,
+        channels: composedValue((sentence: Translator): string => {
+          return formatList(formattedChannels, sentence);
+        }),
+      },
+      { setsValuesApart: true },
+    );
+  }
+
+  if (rule.createsNewChannel) {
+    return translator.translateTemplate(
+      "{{workspace}}: creates a new channel",
+      { workspace: workspaceName },
+      { setsValuesApart: true },
+    );
+  }
+
+  return translator.translateTemplate(
+    "{{workspace}}: {{rule}}",
+    { workspace: workspaceName, rule: rule.name },
+    { setsValuesApart: true },
+  );
+}
+
+// Grouping rule sentence: whether it routes into an episode with its own on-call policies.
+export function getGroupingRuleSentence(
+  rule: WhoIsToldGroupingRule,
+  translator: Translator,
+): string {
+  const ruleName: string =
+    rule.name ||
+    translator.translateText("A rule you can't see") ||
+    "A rule you can't see";
+
+  if (rule.episodePolicies.length === 0) {
+    return translator.translateTemplate(
+      "Grouped into an episode by {{rule}}.",
+      { rule: ruleName },
+      { setsValuesApart: true },
+    );
+  }
+
+  const hiddenPolicy: string =
+    translator.translateText("an on-call policy you can't see") ||
+    "an on-call policy you can't see";
+
+  return translator.translateTemplate(
+    "Grouped into an episode by {{rule}}, which pages {{policies}}.",
+    {
+      rule: ruleName,
+      policies: composedValue((sentence: Translator): string => {
+        return nameList(
+          rule.episodePolicies.map((policy: WhoIsToldRule): string => {
+            return policy.name || hiddenPolicy;
+          }),
+          sentence,
+        );
+      }),
+    },
+    { setsValuesApart: true },
+  );
+}
+
+// One triggered workflow line.
+export function getWorkflowText(
+  workflow: WhoIsToldWorkflow,
+  translator: Translator,
+): string {
+  const name: string =
+    workflow.name ||
+    translator.translateText("A workflow you can't see") ||
+    "A workflow you can't see";
+
+  switch (workflow.trigger) {
+    case WhoIsToldWorkflowTrigger.IncidentCreated:
+      return translator.translateTemplate(
+        "{{workflow}} (on incident created)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
+    case WhoIsToldWorkflowTrigger.AlertCreated:
+      return translator.translateTemplate(
+        "{{workflow}} (on alert created)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
+    default:
+      return translator.translateTemplate(
+        "{{workflow}} (on monitor status change)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
+  }
+}
+
+// One upstream dependency line.
+export function getDependencyText(
+  dependency: WhoIsToldDependency,
+  translator: Translator,
+): string {
+  const name: string =
+    dependency.monitorName ||
+    translator.translateText("A monitor you can't see") ||
+    "A monitor you can't see";
+
+  if (dependency.isCurrentlySuppressing) {
+    return dependency.currentStatusName
+      ? translator.translateTemplate(
+          "{{monitor}} is {{status}} and currently suppressing alerts for this monitor.",
+          {
+            monitor: name,
+            status: getWhoIsToldStatusValue(dependency.currentStatusName),
+          },
+          { setsValuesApart: true },
+        )
+      : translator.translateTemplate(
+          "{{monitor}} is currently suppressing alerts for this monitor.",
+          { monitor: name },
+          { setsValuesApart: true },
+        );
+  }
+
+  return translator.translateTemplate(
+    "{{monitor}} (suppresses alerts when down)",
+    { monitor: name },
+    { setsValuesApart: true },
+  );
+}
+
+// One scheduled maintenance window line.
+export function getMaintenanceWindowText(
+  window: WhoIsToldMaintenanceWindow,
+  translator: Translator,
+): string {
+  const title: string =
+    window.title ||
+    translator.translateText("A maintenance event you can't see") ||
+    "A maintenance event you can't see";
+
+  if (window.isOngoing) {
+    return translator.translateTemplate(
+      "{{title}} (in progress, suppressing alerts)",
+      { title: title },
+      { setsValuesApart: true },
+    );
+  }
+
+  return translator.translateTemplate(
+    "{{title}} (upcoming)",
+    { title: title },
+    { setsValuesApart: true },
+  );
 }

@@ -159,12 +159,11 @@ Un valor por encima del máximo se reduce al máximo.
 
 Para Microsoft SQL Server, elija **Autenticación integrada de Windows** en **Autenticación** para abrir una conexión de confianza con la identidad del proceso de la sonda. El formulario oculta entonces **Nombre de usuario** y **Contraseña**, y ninguno de los dos se pasa al controlador. Como la sonda necesita una identidad en la que confíe su dominio, use una sonda autoalojada para este modo de autenticación.
 
-| La sonda se ejecuta en | Qué configurar |
-|---|---|
-| **Windows** | Ejecutar el servicio de la sonda con una cuenta de dominio que tenga un inicio de sesión de SQL Server de solo lectura. |
-| **Linux o macOS** | Configurar Kerberos para el dominio de SQL Server y dar al proceso de la sonda un ticket válido (por ejemplo, mediante un keytab). La imagen oficial de Linux de la sonda incluye Microsoft ODBC Driver 18, unixODBC y el cliente de Kerberos. Monte la configuración de Kerberos y la caché de tickets en el contenedor, hágalas legibles para el proceso de la sonda y defina `KRB5_CONFIG` o `KRB5CCNAME` cuando sus ubicaciones no sean las predeterminadas. |
+La sonda inicia sesión con Kerberos, que solo incluye la imagen oficial de la sonda (`oneuptime/probe`). Necesita:
 
-La sonda necesita un Microsoft ODBC Driver for SQL Server instalado en el host que la ejecuta. La imagen oficial de la sonda incluye **ODBC Driver 18**. Cuando ejecuta una sonda autoalojada o personalizada, esta detecta y usa automáticamente el `ODBC Driver N for SQL Server` más reciente registrado en el host (por ejemplo, Driver 17 si es el que está instalado): no hace falta tener exactamente Driver 18. Para fijar un controlador concreto, defina la variable de entorno `SQL_SERVER_ODBC_DRIVER` en la sonda con el nombre exacto del controlador (por ejemplo, `ODBC Driver 17 for SQL Server`).
+1. **Una cuenta** de su dominio para la sonda, con un inicio de sesión de SQL Server de solo lectura.
+2. **La configuración de Kerberos** del dominio de SQL Server. Móntela en el contenedor como `/etc/krb5.conf`, o defina `KRB5_CONFIG` con su ubicación. La sonda debe alcanzar un controlador de dominio en el puerto `88`.
+3. **Un keytab** de esa cuenta. Móntelo en el contenedor, hágalo legible para el proceso de la sonda, que se ejecuta como el usuario `65532`, y defina `KRB5_CLIENT_KTNAME` con su ruta. La sonda obtiene entonces sus tickets de Kerberos por sí misma y los renueva. Si mantiene usted una caché de tickets, defina en su lugar `KRB5CCNAME` con ella.
 
 SQL Server debe tener un nombre de entidad de servicio `MSSQLSvc` adecuado, los relojes de la sonda y del controlador de dominio deben estar sincronizados, y la sonda debe resolver y alcanzar SQL Server por el nombre de host que cubre esa entidad de servicio. Conceda a la identidad de confianza solo los permisos de base de datos que necesita la consulta de monitoreo.
 
@@ -211,7 +210,7 @@ WHERE status = 'CANCELLED'
 Para que la contraseña de la base de datos nunca se guarde como texto sin formato en el monitor, cree un [secreto de monitor](/docs/monitor/monitor-secrets) y haga referencia a él desde el campo Contraseña:
 
 :::steps
-1. Vaya a **Monitores → Ajustes → Secretos** y cree un secreto de monitor.
+1. Vaya a **Monitores → Ajustes → Secretos salientes de monitores** y cree un secreto de monitor.
 2. Póngale un nombre (por ejemplo, `dbPassword`) y dé acceso a este monitor.
 3. En el campo **Contraseña** del monitor, introduzca `{{monitorSecrets.dbPassword}}`.
 :::
@@ -274,7 +273,7 @@ El certificado de la base de datos es autofirmado, o la sonda no confía en él.
 :::
 
 :::details La autenticación integrada de Windows falla
-La sonda necesita un Microsoft ODBC Driver for SQL Server y una identidad en la que confíe su dominio. Use la imagen oficial de la sonda, o instale el controlador, y después revise la configuración en [Autenticación integrada de Windows](#autenticación-integrada-de-windows).
+La sonda necesita la imagen oficial de la sonda y una identidad en la que confíe su dominio. El error de la comprobación dice por qué Kerberos la rechazó, por ejemplo porque la sonda no tiene un ticket o porque el dominio no tiene ese nombre de entidad de servicio. Revise la configuración en [Autenticación integrada de Windows](#autenticación-integrada-de-windows).
 :::
 
 ## Próximos pasos

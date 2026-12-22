@@ -572,3 +572,106 @@ export const getMergeJsonDocumentation: UtilityDocumentationFunction = (
     links: [docsLink("JSON steps guide", WorkflowDocsPaths.json)],
   };
 };
+
+export const getTransformDataDocumentation: UtilityDocumentationFunction = (
+  context: ComponentDocumentationContext,
+): ComponentDocumentation => {
+  const sample: SampleValue | null = getSampleValue(context);
+
+  return {
+    summary:
+      "Formats dates, extracts or replaces text, splits or joins lists, or applies a fallback without JavaScript.",
+    steps: [
+      "Choose an **Operation** such as Default / Fallback, Format Date, Regex Extract, Find and Replace, Split Text, or Join List.",
+      "Pick the **Input Value** from an earlier step using { }.",
+      "Fill in the settings for your chosen operation, then connect **Success** to the next step and use **Result**.",
+    ],
+    examples: [
+      {
+        title: "Use a fallback when a field is empty",
+        fields: [
+          { name: "Operation", value: "Default / Fallback" },
+          {
+            name: "Input Value",
+            value: sample ? sample.reference : "",
+          },
+          { name: "Fallback Value", value: "Unassigned" },
+        ],
+        description: `\`${ownReference(context, "result")}\` holds ${sample ? sample.description : "the input value"} if present, or \`Unassigned\` if empty.`,
+      },
+    ],
+    notes: [],
+    learnMore: [],
+    links: [
+      docsLink("Component outputs guide", WorkflowDocsPaths.componentOutputs),
+    ],
+  };
+};
+
+export const getForEachDocumentation: UtilityDocumentationFunction = (
+  context: ComponentDocumentationContext,
+): ComponentDocumentation => {
+  return {
+    summary:
+      "Iterates over a list to format each item with a template, extract a field, or filter matching entries.",
+    steps: [
+      "Pass a list (or JSON array) into **Items List** from an earlier step.",
+      "Choose **Format Each Item**, **Extract Field**, or **Filter Items** under **Operation**.",
+      "Connect **Success** to use **Results List** or **Joined Text**, and **Empty** if no items remain.",
+    ],
+    examples: [
+      {
+        title: "Format a list of items as bullet points",
+        fields: [
+          {
+            name: "Items List",
+            value: '[{"name": "API"}, {"name": "Web"}]',
+          },
+          { name: "Operation", value: "Format Each Item" },
+          { name: "Item Template", value: "- {{name}}" },
+        ],
+        description: `\`${ownReference(context, "joined")}\` produces a bulleted list ready to drop into a Slack or email step.`,
+      },
+    ],
+    notes: [],
+    learnMore: [],
+    links: [docsLink("Looping over arrays", WorkflowDocsPaths.loops)],
+  };
+};
+
+export const getRunRunbookDocumentation: UtilityDocumentationFunction = (
+  context: ComponentDocumentationContext,
+): ComponentDocumentation => {
+  return {
+    summary:
+      "Starts a Runbook in the same project and passes optional JSON inputs or an Incident / Alert link.",
+    steps: [
+      "Pick a **Runbook** from this project.",
+      "Optionally pass **Runbook Inputs** as JSON (or switch to Key-Value Builder).",
+      "Connect **Out** to continue after the runbook is queued, and **Error** to handle refusals.",
+    ],
+    examples: [
+      {
+        title: "Start a diagnostic runbook with inputs",
+        fields: [
+          { name: "Runbook", value: "Restart Web Service" },
+          {
+            name: "Runbook Inputs",
+            value: '{"host": "web-01"}',
+          },
+        ],
+        description: `\`${ownReference(context, "runbookExecutionId")}\` holds the created execution ID.`,
+      },
+    ],
+    notes: [
+      {
+        type: ComponentDocumentationNoteType.Tip,
+        text: "Run Runbook queues the runbook and moves on immediately without waiting for its steps to finish.",
+      },
+    ],
+    learnMore: [],
+    links: [
+      docsLink("Execute Workflow guide", WorkflowDocsPaths.executeWorkflow),
+    ],
+  };
+};

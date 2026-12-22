@@ -229,6 +229,19 @@ export const CLAIMED_NOT_VERIFIED: string = translationKey(
 export const CLAIMED_ADDRESS_NOT_VERIFIED: string = translationKey(
   "Claimed by the request, not verified: {{address}}",
 );
+/*
+ * Where the plan would say to suspend the account, but a scrub rule hid the
+ * user from every event of the case (#10435): Redact and Mask leave no user,
+ * and a Hash rule's token Security Events could not name is no account to
+ * act on. Find the account where its sign-ins are still written, and the
+ * line under it says why the case names none, with Open Scrub Rules.
+ */
+export const STEP_FIND_HIDDEN_USER: string = translationKey(
+  "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.",
+);
+export const USER_HIDDEN_FROM_CASE: string = translationKey(
+  "A scrub rule hid the user from every event of this case.",
+);
 export const STEP_DECLARE_INCIDENT: string = translationKey(
   "Declare an incident if customers or production are affected.",
 );

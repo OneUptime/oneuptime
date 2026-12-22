@@ -24,6 +24,7 @@ Fai clic sulla tua foto in alto a destra nella dashboard.
 | Voce | Cosa fa |
 | --- | --- |
 | **Profilo utente** | Apre **Profilo utente**: il tuo nome, la tua e-mail, il fuso orario, la lingua, la foto e la sicurezza dell'accesso. |
+| **Le mie notifiche e reperibilità** | Apre **Impostazioni utente** per il progetto corrente: come OneUptime ti raggiunge e quando ti chiama in reperibilità. |
 | **Pannello amministratore** | Apre l'Admin Dashboard. La vedono solo gli amministratori principali di un'installazione self-hosted. |
 | **Tema** | Imposta il tema della dashboard: **Chiaro**, **Scuro** o **Sistema**, che è chiaro o scuro in base all'impostazione del tuo dispositivo. |
 | **Esci** | Ti disconnette, subito su ogni server OneUptime. Dove il tuo amministratore l'ha configurato, ti disconnette anche dal tuo provider di identità. |
@@ -59,13 +60,14 @@ Scegli **Immagine del profilo**, fai clic su **Update Profile Picture** e carica
 
 ## Accedere in sicurezza
 
-Espandi **Sicurezza** nel menu laterale di **Profilo utente**. Contiene tre pagine.
+Espandi **Sicurezza** nel menu laterale di **Profilo utente**. Contiene quattro pagine.
 
 | Pagina | A cosa serve |
 | --- | --- |
 | **Gestione password** | Impostare una nuova password. |
 | **Passkey** | Accedere senza password, con impronta digitale, volto, blocco schermo o una chiave di sicurezza. |
 | **Autenticazione a due fattori** | Chiedere un secondo passaggio dopo la password o un link inviato via e-mail: un codice da un'app, o una chiave di sicurezza. |
+| **Sessioni attive** | Controllare i browser e i dispositivi attualmente connessi al tuo account, revocare una singola sessione o disconnettere tutte le altre sessioni. |
 
 ### Cambiare la password
 

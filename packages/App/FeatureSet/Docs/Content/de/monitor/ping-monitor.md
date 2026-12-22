@@ -11,7 +11,7 @@ Ein Ping-Monitor prüft, ob ein Host auf Ping antwortet (ICMP-Echo-Anfragen), un
 
 ## So funktioniert es
 
-Bei jeder Prüfung sendet eine Sonde fünf Echo-Anfragen an den Host. Kommt mindestens eine Antwort zurück, ist der Host online, und die Sonde hält die durchschnittliche Umlaufzeit als Antwortzeit fest, dazu den Paketverlust, den Jitter und die schnellste und langsamste Antwort. Kommt keine Antwort zurück, versucht es die Sonde erneut, bis zur Zahl der Wiederholungen, die Sie zulassen. Danach prüft OneUptime das Ergebnis anhand der Kriterien des Monitors.
+Bei jeder Prüfung sendet eine Sonde fünf Echo-Anfragen im Abstand von einer Fünftelsekunde an den Host. Kommt mindestens eine Antwort zurück, ist der Host online, und die Sonde hält die durchschnittliche Umlaufzeit als Antwortzeit fest, dazu den Paketverlust, den Jitter und die schnellste und langsamste Antwort. Kommt keine Antwort zurück, versucht es die Sonde erneut, bis zur Zahl der Wiederholungen, die Sie zulassen. Danach prüft OneUptime das Ergebnis anhand der Kriterien des Monitors.
 
 ```mermaid title="Eine Prüfung eines Hosts"
 flowchart TB
@@ -68,7 +68,7 @@ Behalten oder ändern Sie die **Sonden** und das **Überwachungsintervall** (es 
 | Feld | Standard | Was eingetragen wird |
 | --- | --- | --- |
 | **Hostname oder IP-Adresse** | Keiner | Der Host, der angepingt wird, etwa `example.com`, `192.168.1.1` oder `2001:db8::1`. Ein Hostname wird bei jeder Prüfung aufgelöst, sodass der Monitor DNS-Änderungen folgt. |
-| **Anfrage-Zeitlimit (Sekunden)** (unter **Weitere Felder**) | `60` | Wie lange bei jedem Versuch auf eine Antwort gewartet wird. Das Maximum sind 60 Sekunden. |
+| **Anfrage-Zeitlimit (Sekunden)** (unter **Weitere Felder**) | `5` | Wie lange bei jedem Versuch nach der letzten Echo-Anfrage auf eine Antwort gewartet wird. Das Maximum sind 60 Sekunden. |
 | **Wiederholungen bei Fehlschlag** (unter **Weitere Felder**) | Standard der Sonde, meist `3` | Wie oft ein fehlgeschlagener Versuch wiederholt wird. Das Maximum ist 3. |
 
 **Wiederholungen bei Fehlschlag** zählt die Wiederholungen _nach_ dem ersten Versuch, also führt `0` die Prüfung einmal aus und `2` bis zu dreimal. Bleibt das Feld leer, gilt der Standard der Sonde: 3, sofern `PROBE_MONITOR_RETRY_LIMIT` der Sonde nichts anderes sagt. Jeder Fehler wird wiederholt, Zeitüberschreitungen eingeschlossen, mit einer Pause von einer Sekunde zwischen den Versuchen. Auch eine erfolgreiche Prüfung, deren Antworten länger als 10 Sekunden gedauert haben, wird erneut geprüft.
@@ -139,6 +139,8 @@ Um nur zu warnen, wenn die Latenz hoch bleibt, schalten Sie für den Antwortzeit
 
 :::details Der Host läuft, aber der Monitor meldet offline
 Der Host oder eine Firewall davor beantwortet keine ICMP-Echo-Anfragen der Sonde. Viele Server und Cloud-Netzwerke verwerfen Ping standardmäßig. Lassen Sie ICMP-Echo-Anfragen von den Sonden zu, oder beobachten Sie stattdessen einen Dienst auf dem Host mit einem [Port-Monitor](/docs/monitor/port-monitor). **Netzwerkpfad zum Zeitpunkt des Fehlers** zeigt bei der fehlgeschlagenen Prüfung, wie weit die Route gekommen ist.
+
+Zeigt das Ergebnis der Prüfung **Geprüft mit**, konnte die Sonde keine Pings senden und hat stattdessen TCP-Port `80` geprüft, sodass ein Host, der auf Pings antwortet, aber auf Port `80` nichts anbietet, etwa ein Router, als offline gilt. Führen Sie den Monitor auf einer Sonde aus, die Pings senden kann.
 :::
 
 :::details Die Prüfung schlägt fehl mit „This probe could not resolve“ für den Host
@@ -147,6 +149,8 @@ Der DNS-Server der Sonde kennt den Hostnamen nicht. Prüfen Sie den Namen, oder 
 
 :::details Paketverlust und Jitter sind leer
 Die Sonde, die die Prüfung ausgeführt hat, kann keine Pings senden und hat deshalb stattdessen den TCP-Port `80` geprüft, der beides nicht misst. Führen Sie den Monitor auf einer Sonde aus, die ICMP senden darf.
+
+Das Ergebnis der Prüfung sagt das unter **Geprüft mit**, mit dem Grund der Sonde. Um einer [benutzerdefinierten Sonde](/docs/probe/custom-probe) ihre Pings zurückzugeben, gewähren Sie ihrem Container `CAP_NET_RAW` oder setzen Sie `net.ipv4.ping_group_range` und starten Sie sie dann neu; wo ihr Netzwerk ICMP blockiert, erlauben Sie ausgehendes ICMP von ihr. Die Seite der Sonde zeigt unter **Selbstprüfungen**, ob sie Pings senden kann. Eine globale Sonde betreibt, wer Ihren OneUptime-Server betreibt, nicht Ihr Projekt, daher nennt ihr Ergebnis keinen Grund: Wählen Sie unter **Konfiguration → Sonden & Intervall** eine andere Sonde, etwa eine benutzerdefinierte Sonde, die Pings senden kann.
 :::
 
 ## Nächste Schritte

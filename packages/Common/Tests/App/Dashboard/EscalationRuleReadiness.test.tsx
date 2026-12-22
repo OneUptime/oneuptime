@@ -2843,7 +2843,7 @@ describe("no unmasked identifier reaches the DOM", () => {
       via: [],
     };
 
-    const { container } = render(
+    const { baseElement } = render(
       <RuleReadinessDetails
         ruleName="First Responders"
         report={{
@@ -2863,13 +2863,13 @@ describe("no unmasked identifier reaches the DOM", () => {
       />,
     );
 
-    expect(container.textContent).toContain("+1 ••• ••• 4821");
+    expect(baseElement.textContent).toContain("+1 ••• ••• 4821");
     /*
      * The masked identifier is the ONLY form of it on screen: the payload never
      * carries the full number, and nothing here reconstructs one.
      */
-    expect(container.textContent).not.toContain("+14821");
-    expect(container.textContent).toContain("SMS +1 ••• ••• 4821");
+    expect(baseElement.textContent).not.toContain("+14821");
+    expect(baseElement.textContent).toContain("SMS +1 ••• ••• 4821");
   });
 });
 

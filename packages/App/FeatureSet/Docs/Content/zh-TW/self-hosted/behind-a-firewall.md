@@ -21,6 +21,7 @@
 | 有人連結自己的 Telegram 帳戶 | Telegram | 可以；也可以輪詢 Telegram，什麼都不放行 |
 | 有人點擊 Slack 或 Microsoft Teams 訊息上的按鈕 | Slack 或 Microsoft | 否：兩者都不公布固定位址 |
 | WhatsApp 回報訊息已送達或已讀 | Meta | 否：Meta 不公布固定位址 |
+| 伺服器的郵件服務回報某封電子郵件已退信、被標記為垃圾郵件或已傳遞 | Amazon SNS、SendGrid、Mailgun、Postmark 或 Resend | 僅在郵件服務公布其傳送來源位址時可以 |
 
 自行託管的伺服器直接與這些供應商通訊，從不經過 OneUptime 自己的伺服器，因此不存在需要放行的 OneUptime 位址清單。
 
@@ -79,6 +80,10 @@
 
 警示和確認都不需要任何輸入存取。Meta 會把送達回條和已讀回條 POST 到 `/api/notification/whatsapp/webhook`；沒有這些回條，OneUptime 的 WhatsApp 記錄就無法顯示訊息在被 Meta 接受之後是已送達、已讀還是失敗了。Meta 會為每個請求簽署，並且不公布固定位址。
 
+### 電子郵件
+
+傳送電子郵件不需要任何輸入存取。若要讀取退信和垃圾郵件投訴，伺服器的郵件服務會把它們 POST 到 `POST /api/notification/email/events/<mail service>`，例如 `/api/notification/email/events/sendgrid`；沒有這些事件，郵件服務接受之後才退信的電子郵件在電子郵件日誌中會維持 **成功**。每個郵件服務都會為其事件簽署，OneUptime 會拒絕任何未以你儲存的內容簽署的事件：請參閱 [讀取退信與垃圾郵件投訴](/docs/emails/email-providers#讀取退信與垃圾郵件投訴)。
+
 ### Slack 和 Microsoft Teams
 
 它們訊息上的按鈕、選單和指令會從兩者都不公布的位址呼叫你的伺服器。這些路徑以及如何發布它們，請參閱 [Slack 整合](/docs/self-hosted/slack-integration) 和 [Microsoft Teams 整合](/docs/self-hosted/microsoft-teams-integration)。
@@ -86,6 +91,8 @@
 ## 後續步驟
 
 :::cards
+- [Telegram 整合](/docs/self-hosted/telegram-integration): 透過零設定輪詢或 Webhook 連接 Telegram 機器人。
+- [WhatsApp 整合](/docs/self-hosted/whatsapp-integration): 連接 Meta WhatsApp Business 並可選啟用送達狀態 Webhook。
 - [Twilio 整合](/docs/self-hosted/twilio-integration): 透過你自己的 Twilio 帳戶傳送簡訊和撥打電話。
 - [推播通知](/docs/self-hosted/push-notifications): 推播中繼，以及你的伺服器和手機需要連到的位址。
 - [應用程式概觀](/docs/mobile-desktop-apps/index): 將 OneUptime On-Call 應用程式連線到你的伺服器。

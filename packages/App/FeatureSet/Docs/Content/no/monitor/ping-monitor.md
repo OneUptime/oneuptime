@@ -11,7 +11,7 @@ En ping-monitor sjekker at en vert svarer på ping (ICMP-ekkoforespørsler), og 
 
 ## Slik fungerer det
 
-Ved hver sjekk sender en sonde fem ekkoforespørsler til verten. Kommer minst ett svar tilbake, er verten tilkoblet, og sonden registrerer gjennomsnittlig tur-retur-tid som svartid, sammen med pakketapet, jitteren og det raskeste og tregeste svaret. Kommer det ikke noe svar tilbake, prøver sonden igjen, opptil antallet nye forsøk du tillater. Deretter kjører OneUptime resultatet gjennom monitorens kriterier.
+Ved hver sjekk sender en sonde fem ekkoforespørsler til verten, med et femtedels sekund mellom hver. Kommer minst ett svar tilbake, er verten tilkoblet, og sonden registrerer gjennomsnittlig tur-retur-tid som svartid, sammen med pakketapet, jitteren og det raskeste og tregeste svaret. Kommer det ikke noe svar tilbake, prøver sonden igjen, opptil antallet nye forsøk du tillater. Deretter kjører OneUptime resultatet gjennom monitorens kriterier.
 
 ```mermaid title="Én sjekk av en vert"
 flowchart TB
@@ -68,7 +68,7 @@ Behold eller endre **Sonder** og **Overvåkingsintervall** (det starter på **Hv
 | Felt | Standard | Hva du angir |
 | --- | --- | --- |
 | **Vertsnavn eller IP-adresse** | Ingen | Verten som skal pinges, som `example.com`, `192.168.1.1` eller `2001:db8::1`. Et vertsnavn slås opp ved hver sjekk, så monitoren følger DNS-endringer. |
-| **Tidsavbrudd for forespørsel (sekunder)** (under **Flere felt**) | `60` | Hvor lenge det ventes på svar ved hvert forsøk. Maksimum er 60 sekunder. |
+| **Tidsavbrudd for forespørsel (sekunder)** (under **Flere felt**) | `5` | Hvor lenge det ventes på svar ved hvert forsøk etter den siste ekkoforespørselen. Maksimum er 60 sekunder. |
 | **Nye forsøk ved feil** (under **Flere felt**) | Sondens standard, som regel `3` | Hvor mange ganger et mislykket forsøk gjentas. Maksimum er 3. |
 
 **Nye forsøk ved feil** teller nye forsøk _etter_ det første forsøket, så `0` kjører sjekken én gang og `2` opptil tre ganger. Står feltet tomt, brukes sondens standard: 3, med mindre sondens `PROBE_MONITOR_RETRY_LIMIT` sier noe annet. Hver feil prøves på nytt, tidsavbrudd medregnet, med ett sekunds pause mellom forsøkene. En vellykket sjekk der svarene tok lenger enn 10 sekunder, sjekkes også på nytt.
@@ -139,6 +139,8 @@ For bare å varsle når forsinkelsen holder seg høy, slår du på **Evaluer dis
 
 :::details Verten er oppe, men monitoren sier offline
 Verten, eller en brannmur foran den, svarer ikke på ICMP-ekkoforespørsler fra sonden. Mange servere og skynettverk dropper ping som standard. Tillat ICMP-ekkoforespørsler fra sondene, eller overvåk heller en tjeneste på verten med en [port-monitor](/docs/monitor/port-monitor). **Nettverksbane på feiltidspunktet** på den mislykkede sjekken viser hvor langt ruten kom.
+
+Hvis resultatet av sjekken viser **Sjekket med**, kunne ikke sonden sende ping og sjekket TCP-port `80` i stedet, så en vert som svarer på ping, men ikke har noe på port `80`, for eksempel en ruter, vises som offline. Kjør monitoren på en sonde som kan sende ping.
 :::
 
 :::details Sjekken feiler med "This probe could not resolve" for verten
@@ -147,6 +149,8 @@ Sondens DNS-server kjenner ikke vertsnavnet. Sjekk navnet, eller angi heller IP-
 
 :::details Pakketap og jitter er tomme
 Sonden som kjørte sjekken, kan ikke sende ping, så den sjekket i stedet TCP-port `80`, som ikke måler noen av dem. Kjør monitoren på en sonde som får sende ICMP.
+
+Resultatet av sjekken sier det under **Sjekket med**, med sondens årsak. For å gi en [egendefinert sonde](/docs/probe/custom-probe) tilbake pingene sine gir du containeren dens `CAP_NET_RAW` eller setter `net.ipv4.ping_group_range`, og starter den deretter på nytt; der nettverket blokkerer ICMP, tillater du utgående ICMP fra den. Sondens side viser under **Selvsjekker** om den kan sende ping. En global sonde kjøres av den som drifter OneUptime-serveren din, ikke av prosjektet ditt, så resultatet gir ingen årsak: Velg en annen sonde under **Konfigurasjon → Sonder og intervall**, for eksempel en egendefinert sonde som kan sende ping.
 :::
 
 ## Neste steg

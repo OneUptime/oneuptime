@@ -108,6 +108,11 @@ export const cloneScheduleLayer: (
     copy.restrictionTimes = copiedRestrictions;
   }
 
+  // The holiday calendar the layer is off on, if any (#12639).
+  if (layer.holidayCalendarId) {
+    copy.holidayCalendarId = new ObjectID(layer.holidayCalendarId.toString());
+  }
+
   return copy;
 };
 
@@ -151,6 +156,17 @@ const serializeRotation: (value: Recurring | undefined) => string = (
   }
 };
 
+// The holiday calendar a layer is off on, as one id compares with another.
+const getHolidayCalendarKey: (
+  holidayCalendarId: ObjectID | string | null | undefined,
+) => string = (
+  holidayCalendarId: ObjectID | string | null | undefined,
+): string => {
+  return holidayCalendarId
+    ? holidayCalendarId.toString().trim().toLowerCase()
+    : "";
+};
+
 // Whether a draft layer's settings differ from its saved counterpart.
 export const hasLayerConfigChanged: (
   saved: OnCallDutyPolicyScheduleLayer,
@@ -185,6 +201,13 @@ export const hasLayerConfigChanged: (
   if (
     serializeRestrictionTimes(saved.restrictionTimes) !==
     serializeRestrictionTimes(draft.restrictionTimes)
+  ) {
+    return true;
+  }
+
+  if (
+    getHolidayCalendarKey(saved.holidayCalendarId) !==
+    getHolidayCalendarKey(draft.holidayCalendarId)
   ) {
     return true;
   }

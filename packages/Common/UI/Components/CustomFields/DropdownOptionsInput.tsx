@@ -39,15 +39,21 @@ import React, {
   useRef,
   useState,
 } from "react";
-import {
-  DragDropContext,
-  Draggable,
+/*
+ * Type-only: the editor loads the library itself as it is drawn
+ * (DragAndDropLoader, #12416), so a page with a custom field's form does not
+ * download it before it draws.
+ */
+import type {
   DraggableProvided,
   DraggableStateSnapshot,
-  Droppable,
   DroppableProvided,
   DropResult,
 } from "react-beautiful-dnd";
+import {
+  DragAndDropLibrary,
+  useDragAndDrop,
+} from "../DragAndDrop/DragAndDropLoader";
 import {
   translatableTerm,
   TranslatableTerm,
@@ -140,6 +146,11 @@ const DropdownOptionsInput: FunctionComponent<ComponentProps> = (
     return editableOption;
   };
 
+  /*
+   * The drag-and-drop library: null while it loads, when the options are
+   * drawn as they will look, grips included, and drag once it is there.
+   */
+  const dragAndDrop: DragAndDropLibrary | null = useDragAndDrop(true);
   const [options, setOptions] = useState<Array<EditableDropdownOption>>(() => {
     return originalOptions.length > 0
       ? originalOptions.map((option: CustomFieldDropdownOption) => {
@@ -430,15 +441,16 @@ const DropdownOptionsInput: FunctionComponent<ComponentProps> = (
   type RenderRowFunction = (
     option: EditableDropdownOption,
     index: number,
-    provided: DraggableProvided,
-    snapshot: DraggableStateSnapshot,
+    provided?: DraggableProvided | undefined,
+    snapshot?: DraggableStateSnapshot | undefined,
   ) => ReactElement;
 
+  // An option's row: wired up to drag once the library is there (provided).
   const renderRow: RenderRowFunction = (
     option: EditableDropdownOption,
     index: number,
-    provided: DraggableProvided,
-    snapshot: DraggableStateSnapshot,
+    provided?: DraggableProvided | undefined,
+    snapshot?: DraggableStateSnapshot | undefined,
   ): ReactElement => {
     const text: string = getDropdownOptionText(option);
     const isDuplicate: boolean = Boolean(text) && duplicates.has(text);
@@ -452,18 +464,18 @@ const DropdownOptionsInput: FunctionComponent<ComponentProps> = (
 
     return (
       <div
-        ref={provided.innerRef}
-        {...provided.draggableProps}
+        ref={provided?.innerRef}
+        {...provided?.draggableProps}
         data-testid={`dropdown-option-row-${index}`}
         className={`rounded-md ${
-          snapshot.isDragging
+          snapshot?.isDragging
             ? "bg-white px-2 py-1 shadow-lg ring-1 ring-gray-200"
             : ""
         }`}
       >
         <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[auto_minmax(0,1fr)_minmax(9rem,12rem)_auto]">
           <DragHandle
-            dragHandleProps={provided.dragHandleProps}
+            dragHandleProps={provided?.dragHandleProps}
             itemLabel={itemLabel}
           />
           <div className="min-w-0">
@@ -669,8 +681,30 @@ const DropdownOptionsInput: FunctionComponent<ComponentProps> = (
     );
   };
 
-  return (
-    <div>
+  type RenderOptionsFunction = () => ReactElement;
+
+  const renderOptions: RenderOptionsFunction = (): ReactElement => {
+    // Until the library is there: the same rows, not yet wired up to drag.
+    if (!dragAndDrop) {
+      return (
+        <div className="space-y-3">
+          {options.map((option: EditableDropdownOption, index: number) => {
+            return (
+              <React.Fragment key={option.id}>
+                {renderRow(option, index)}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      );
+    }
+
+    const DragDropContext: DragAndDropLibrary["DragDropContext"] =
+      dragAndDrop.DragDropContext;
+    const Droppable: DragAndDropLibrary["Droppable"] = dragAndDrop.Droppable;
+    const Draggable: DragAndDropLibrary["Draggable"] = dragAndDrop.Draggable;
+
+    return (
       <DragDropContext onDragEnd={onDragEnd}>
         <Droppable droppableId={droppableId}>
           {(droppableProvided: DroppableProvided) => {
@@ -704,6 +738,12 @@ const DropdownOptionsInput: FunctionComponent<ComponentProps> = (
           }}
         </Droppable>
       </DragDropContext>
+    );
+  };
+
+  return (
+    <div>
+      {renderOptions()}
       <div className="mt-3">
         <Button
           title="Add Option"

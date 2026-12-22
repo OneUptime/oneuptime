@@ -11,6 +11,8 @@ import KeyboardKey, {
   KeyboardKeyUtil,
 } from "Common/UI/Components/KeyboardShortcut/KeyboardKey";
 import MarkdownEditor from "Common/UI/Components/Markdown.tsx/MarkdownEditor";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import React, {
@@ -129,6 +131,12 @@ export interface ComponentProps {
    * waits for approval (PublicNoteApproval).
    */
   notice?: ReactElement | undefined;
+  /*
+   * Shown beside the audience badge when an earlier unsent draft was restored
+   * from sessionStorage, with an optional 1-click discard control.
+   */
+  isDraftRestored?: boolean | undefined;
+  onDiscardDraft?: (() => void) | undefined;
   dataTestId?: string | undefined;
 }
 
@@ -382,11 +390,34 @@ const NoteComposer: FunctionComponent<ComponentProps> = (
             : tx(props.copy.editNoteLabel)}
         </span>
         <AudienceBadge visibility={props.visibility} copy={props.copy} />
-        {props.mode === "edit" && (
-          <span className="text-xs font-medium text-gray-500">
-            {tx("Editing")}
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {props.mode === "create" && props.isDraftRestored && (
+            <span className="inline-flex items-center gap-2">
+              <Pill
+                text="Draft restored"
+                tone={PillTone.Info}
+                size={PillSize.Small}
+                isDotHidden={true}
+                dataTestId="note-draft-restored-pill"
+              />
+              {props.onDiscardDraft && (
+                <button
+                  type="button"
+                  data-testid="note-draft-discard-button"
+                  onClick={props.onDiscardDraft}
+                  className="text-xs font-medium text-gray-500 underline-offset-2 hover:text-gray-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                >
+                  {tx("Discard")}
+                </button>
+              )}
+            </span>
+          )}
+          {props.mode === "edit" && (
+            <span className="text-xs font-medium text-gray-500">
+              {tx("Editing")}
+            </span>
+          )}
+        </div>
       </div>
 
       <div className={isDialog ? "" : "px-4 pt-3"}>

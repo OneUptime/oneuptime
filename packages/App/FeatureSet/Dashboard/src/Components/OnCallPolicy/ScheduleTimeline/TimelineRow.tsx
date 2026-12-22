@@ -1,6 +1,13 @@
 import { ON_CALL_TAG_TEXT_CLASS_NAME } from "../OnCallLabelClasses";
-import { GapBlock, OverriddenSegment, ShiftBar } from "./TimelineBar";
-import { getColorForUserId } from "../OnCallScheduleLayer/LayerUserColors";
+import {
+  GapBlock,
+  OverriddenSegment,
+  ShiftBar,
+  TimelineGapFillRequest,
+  TimelineShiftOverrideRequest,
+} from "./TimelineBar";
+import PersonColors from "../OnCallScheduleLayer/LayerUserColors";
+import { usePersonColors } from "../OnCallScheduleLayer/PersonColorScope";
 import TimelineModel, {
   TimelineSchedule,
   TimelineShift,
@@ -65,12 +72,18 @@ export interface ComponentProps {
   highlightedUserId: string | null;
   onToggleHighlight: (userId: string) => void;
   use12HourFormat: boolean;
+  canCreateOverride?: boolean | undefined;
+  onOverrideShift?:
+    | ((request: TimelineShiftOverrideRequest) => void)
+    | undefined;
+  onFillGap?: ((request: TimelineGapFillRequest) => void) | undefined;
 }
 
 const TimelineRow: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const schedule: TimelineSchedule = props.schedule;
 
   /*
@@ -152,7 +165,7 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
             <span
               className="inline-block h-2 w-2 shrink-0 rounded-sm"
               style={{
-                backgroundColor: getColorForUserId(active.userId),
+                backgroundColor: colors.getColor(active.userId),
               }}
             />
             <span className="truncate font-medium text-gray-800">
@@ -161,6 +174,26 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
             <span className="max-sm:hidden shrink-0 text-gray-500 sm:inline">
               {translator.translateText("on call now")}
             </span>
+          </span>
+        );
+      }
+
+      /*
+       * Nobody is meant to be on call now: the schedule covers only its
+       * layers' active hours, and now is outside them (#12654). Said
+       * calmly - a page now waits for the hours to begin.
+       */
+      if (TimelineModel.isOffHoursNow(schedule, props.now)) {
+        return (
+          <span
+            className="flex items-center gap-1 text-gray-500"
+            data-testid="timeline-off-hours-now"
+            title={translator.translateText(
+              "Nobody is meant to be on call now. A page that finds nobody waits until the on-call hours begin.",
+            )}
+          >
+            <Icon icon={IconProp.Moon} className="h-3.5 w-3.5 shrink-0" />
+            {translator.translateText("Off hours")}
           </span>
         );
       }
@@ -253,8 +286,13 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
                 key={`gap-${block.positioned.item.start.getTime()}`}
                 positioned={block.positioned}
                 widthPx={toPixels(block.positioned.width)}
+                scheduleId={schedule.id}
+                scheduleName={schedule.name}
+                scheduleTimezone={schedule.timezone}
                 timezone={props.range.timezone}
                 use12HourFormat={props.use12HourFormat}
+                canCreateOverride={props.canCreateOverride}
+                onFillGap={props.onFillGap}
               />
             );
           }
@@ -266,12 +304,16 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
               <ShiftBar
                 positioned={bar}
                 widthPx={toPixels(bar.width)}
+                scheduleId={schedule.id}
                 scheduleName={schedule.name}
+                scheduleTimezone={schedule.timezone}
                 timezone={props.range.timezone}
                 use12HourFormat={props.use12HourFormat}
                 now={props.now}
                 highlightedUserId={props.highlightedUserId}
                 onToggleHighlight={props.onToggleHighlight}
+                canCreateOverride={props.canCreateOverride}
+                onOverrideShift={props.onOverrideShift}
               />
               {bar.item.override !== null && (
                 <OverriddenSegment

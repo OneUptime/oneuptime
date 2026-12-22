@@ -6,6 +6,7 @@ import CalendarEvent from "Common/Types/Calendar/CalendarEvent";
 import OneUptimeDate from "Common/Types/Date";
 import MaintenanceCalendar from "Common/Types/ScheduledMaintenance/MaintenanceCalendar";
 import { getNextFullHour } from "Common/Types/ScheduledMaintenance/MaintenanceWindow";
+import ScheduledMaintenancePublication from "Common/Types/ScheduledMaintenance/ScheduledMaintenancePublication";
 import StartAndEndTime from "Common/Types/Time/StartAndEndTime";
 
 /*
@@ -30,8 +31,27 @@ export const MAINTENANCE_CALENDAR_FALLBACK_COLOR: string = "#6b7280";
 export interface MaintenanceCalendarEvent extends CalendarEvent {
   // The event's id, for its page.
   maintenanceId: string;
-  // Its state's name, for the tooltip and the screen reader.
+  // Its state's id, name and colour, for the popover, quick actions and screen reader.
+  stateId: string;
   stateName: string;
+  stateColor: string;
+  // True UTC instants of the maintenance window (not shifted to browser wall clock).
+  startsAt: Date;
+  endsAt: Date;
+  // Visibility & publication settings for the Status Page reach badge.
+  isVisibleOnStatusPage?: boolean | undefined;
+  publishOnStatusPageAt?: Date | undefined;
+  // Names of linked status pages and affected monitors for the popover.
+  statusPageNames: Array<string>;
+  monitorNames: Array<string>;
+  // Subscriber notification defaults for quick state changes from the popover.
+  shouldStatusPageSubscribersBeNotifiedOnEventCreated?: boolean | undefined;
+  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing?:
+    | boolean
+    | undefined;
+  shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded?:
+    | boolean
+    | undefined;
 }
 
 /*
@@ -145,15 +165,51 @@ export const toCalendarEvents: (data: {
       startsAt: startsAt,
     });
 
+    const stateId: string =
+      event.currentScheduledMaintenanceState?.id?.toString() ||
+      event.currentScheduledMaintenanceState?._id?.toString() ||
+      "";
     const stateName: string =
       event.currentScheduledMaintenanceState?.name?.toString() || "";
+    const stateColor: string =
+      event.currentScheduledMaintenanceState?.color?.toString() ||
+      MAINTENANCE_CALENDAR_FALLBACK_COLOR;
+
+    const statusPageNames: Array<string> = (event.statusPages || [])
+      .map((statusPage: { name?: string | undefined }): string => {
+        return statusPage.name?.toString().trim() || "";
+      })
+      .filter(Boolean);
+
+    const monitorNames: Array<string> = (event.monitors || [])
+      .map((monitor: { name?: string | undefined }): string => {
+        return monitor.name?.toString().trim() || "";
+      })
+      .filter(Boolean);
+
+    const publishAt: Date | null =
+      ScheduledMaintenancePublication.getPublishAt(event);
 
     const window: string = data.describeWindow(startsAt, endsAt);
 
     calendarEvents.push({
       id: index,
       maintenanceId: maintenanceId,
+      stateId: stateId,
       stateName: stateName,
+      stateColor: stateColor,
+      startsAt: startsAt,
+      endsAt: endsAt,
+      isVisibleOnStatusPage: event.isVisibleOnStatusPage,
+      publishOnStatusPageAt: publishAt || undefined,
+      statusPageNames: statusPageNames,
+      monitorNames: monitorNames,
+      shouldStatusPageSubscribersBeNotifiedOnEventCreated:
+        event.shouldStatusPageSubscribersBeNotifiedOnEventCreated,
+      shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing:
+        event.shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing,
+      shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded:
+        event.shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded,
       title: title,
       start: OneUptimeDate.getBrowserLocalDateFromWallClockInTimezone(
         startsAt,
@@ -163,9 +219,7 @@ export const toCalendarEvents: (data: {
         endsAt,
         data.timezone,
       ),
-      color:
-        event.currentScheduledMaintenanceState?.color?.toString() ||
-        MAINTENANCE_CALENDAR_FALLBACK_COLOR,
+      color: stateColor,
       desc: [title, stateName ? `${stateName} · ${window}` : window].join("\n"),
     });
   });

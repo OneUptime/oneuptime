@@ -7,6 +7,7 @@ import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import AuditLogExportPlugins from "./AuditLogExport/Plugins";
 import BackupsPlugins from "./Backups/Plugins";
 import CustomChannelsPlugins from "./CustomChannels/Plugins";
+import HelpAndSupportPlugins from "./HelpAndSupport/Plugins";
 import LicensePlugins from "./License/Plugins";
 import SessionLengthPlugins from "./SessionLength/Plugins";
 import WhiteLabelPlugins from "./WhiteLabel/Plugins";
@@ -27,16 +28,21 @@ type SettingsArea = Pick<
   AdminDashboardEnterprisePlugins,
   | "SettingsPages"
   | "SettingsSideMenuItems"
+  | "SettingsAuthSideMenuItems"
   | "SettingsNotificationSideMenuItems"
+  | "SettingsServerSideMenuItems"
 >;
 
 type SettingsSideMenuItemsKey =
   | "SettingsSideMenuItems"
-  | "SettingsNotificationSideMenuItems";
+  | "SettingsAuthSideMenuItems"
+  | "SettingsNotificationSideMenuItems"
+  | "SettingsServerSideMenuItems";
 
 export const ENTERPRISE_SETTINGS_AREAS: ReadonlyArray<SettingsArea> = [
   LicensePlugins,
   SessionLengthPlugins,
+  HelpAndSupportPlugins,
   AuditLogExportPlugins,
   BackupsPlugins,
   CustomChannelsPlugins,
@@ -75,7 +81,17 @@ export const EnterpriseSettingsSideMenuItems: FunctionComponent =
     return renderSideMenuItems("SettingsSideMenuItems");
   };
 
+export const EnterpriseSettingsAuthSideMenuItems: FunctionComponent =
+  (): ReactElement => {
+    return renderSideMenuItems("SettingsAuthSideMenuItems");
+  };
+
 export const EnterpriseSettingsNotificationSideMenuItems: FunctionComponent =
   (): ReactElement => {
     return renderSideMenuItems("SettingsNotificationSideMenuItems");
+  };
+
+export const EnterpriseSettingsServerSideMenuItems: FunctionComponent =
+  (): ReactElement => {
+    return renderSideMenuItems("SettingsServerSideMenuItems");
   };

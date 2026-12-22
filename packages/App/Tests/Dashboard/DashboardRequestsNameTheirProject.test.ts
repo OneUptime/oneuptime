@@ -101,6 +101,11 @@ const PROJECT_FREE_ALLOWLIST: Array<ProjectFreeAllowlistEntry> = [
       "TOTP enrolment for the signed-in user's own login. This page is under Global/UserProfile precisely because it is not project scoped.",
   },
   {
+    file: "Pages/Global/UserProfile/ActiveSessions.tsx",
+    reason:
+      "Active sessions belong to the signed-in user's own account, not to a project. The Identity /sessions routes take the user from the session, and this page lives under Global/UserProfile precisely because it is not project scoped.",
+  },
+  {
     file: "Components/TwoFactorAuth/TwoFactorAuthSetupState.ts",
     reason:
       "Where the signed-in user stands on two-factor authentication (#9666): their own login's setting and second steps, taken from the session, the same in every project.",

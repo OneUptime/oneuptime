@@ -496,6 +496,7 @@ const ZOOM: [string, string] = windowOf(at("11:20"), at("11:40"));
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.clear();
   mockLastParam = "1";
   holdRates = false;
@@ -515,6 +516,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   jest.useRealTimers();
 });
 

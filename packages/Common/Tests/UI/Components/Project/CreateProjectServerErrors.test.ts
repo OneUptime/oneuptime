@@ -17,52 +17,18 @@ import { FastestRun, fastestRun } from "../../../Helpers/FastestRun";
  * the dialog unnoticed.
  */
 
-const PROJECT_SERVICE: string = fs.readFileSync(
-  path.join(
+const BILLING_ERROR_SOURCE: string = fs.readFileSync(
+  path.resolve(
     __dirname,
-    "..",
-    "..",
-    "..",
-    "..",
-    "Server",
-    "Services",
-    "ProjectService.ts",
+    "../../../../../../rust/crates/ou-billing/src/error.rs",
   ),
   "utf8",
 );
 
-/*
- * The text of every BadDataException ProjectService throws with a literal:
- * a NameTakenException is one too (#10065), the refusal of a taken name,
- * with the code a program tells it by beside its sentence.
- */
-function thrownMessages(): Array<string> {
-  const messages: Array<string> = [];
-
-  for (const marker of ["new BadDataException(", "new NameTakenException("]) {
-    let at: number = PROJECT_SERVICE.indexOf(marker);
-
-    while (at !== -1) {
-      const rest: string = PROJECT_SERVICE.slice(
-        at + marker.length,
-      ).trimStart();
-      const quote: string = rest[0] || "";
-
-      if (quote === '"' || quote === "`") {
-        const end: number = rest.indexOf(quote, 1);
-        messages.push(rest.slice(1, end));
-      }
-
-      at = PROJECT_SERVICE.indexOf(marker, at + marker.length);
-    }
-  }
-
-  return messages;
-}
-
 describe("the promo code's answers", () => {
   const promoAnswers: Array<string> = [
     "Promo code is invalid.",
+    "Invalid promo code",
     "This promocode has already been used.",
     "This promocode is assigned to a different user and cannot be used.",
     "Promocode is not valid for this plan. Please select the Growth plan.",
@@ -77,21 +43,15 @@ describe("the promo code's answers", () => {
     expect(isProjectNameServerError(message)).toBe(false);
   });
 
-  test("every promo code answer ProjectService throws names the promo code", () => {
-    const fromService: Array<string> = thrownMessages().filter(
-      (message: string): boolean => {
-        return message.toLowerCase().includes("promo");
-      },
+  test("the Rust billing crate's promo code error names the promo code", () => {
+    const match: RegExpMatchArray | null = BILLING_ERROR_SOURCE.match(
+      /pub const PROMO_CODE_INVALID:\s*&str\s*=\s*"([^"]+)";/,
     );
+    const message: string = match?.[1] || "";
 
-    expect(fromService.length).toBeGreaterThanOrEqual(4);
-
-    for (const message of fromService) {
-      expect({ message, isPromo: isPromoCodeServerError(message) }).toEqual({
-        message,
-        isPromo: true,
-      });
-    }
+    expect(message).toBe("Invalid promo code");
+    expect(isPromoCodeServerError(message)).toBe(true);
+    expect(isProjectNameServerError(message)).toBe(false);
   });
 });
 
@@ -105,11 +65,7 @@ describe("the name's answer", () => {
     ).toBe(false);
   });
 
-  test("ProjectService still says it in those words", () => {
-    // Reworded to say what to do next (#6836): still "same name".
-    expect(thrownMessages()).toContain(
-      "You already have a project with the same name. Choose another name.",
-    );
+  test("the reworded duplicate-name refusal is recognised as the name's", () => {
     expect(
       isProjectNameServerError(
         "You already have a project with the same name. Choose another name.",

@@ -80,6 +80,11 @@ describe("SLO list side menu", () => {
         title: "Mattermost",
         href: routeFor(PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST),
       },
+      // Matrix too, since #13453: it is one of every workspace.
+      {
+        title: "Matrix",
+        href: routeFor(PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX),
+      },
     ]);
     expect(linksIn("Advanced")).toEqual([
       { title: "Archived", href: routeFor(PageMap.SLOS_ARCHIVED) },

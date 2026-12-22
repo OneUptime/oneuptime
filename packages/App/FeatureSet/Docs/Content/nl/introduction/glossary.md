@@ -380,7 +380,7 @@ Ook wel: **AI SRE**. Zie [AI SRE](/docs/ai/ai-sre).
 
 Een chat over de gegevens van uw project. Hij bevraagt uw logs, traces, metrics, incidenten, monitoren en meer, en antwoordt met een bronvermelding bij elke bewering.
 
-Ook wel: **Chat**. Zie [AI vragen](/docs/ai/ask-ai).
+Ook wel: **Berichten**. Zie [AI vragen](/docs/ai/ask-ai).
 
 ### Code
 
@@ -418,7 +418,7 @@ Ook wel: **Collector**. Zie [Hosts](/docs/telemetry/hosts) en [OpenTelemetry-col
 
 Een klein proces dat u in uw eigen infrastructuur draait en dat de JavaScript-, Bash-, SSH- en kubectl-stappen van uw runbooks uitvoert. Het maakt een uitgaande verbinding met OneUptime, met een eigen Runner-ID en sleutel.
 
-Ook wel: **Runbook-agenten**. Zie [Runbook-agenten](/docs/runbooks/agents).
+Zie [Runners](/docs/runbooks/agents).
 
 ### Ingestiesleutel
 

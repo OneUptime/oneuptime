@@ -1,6 +1,6 @@
-import Includes from "Common/Types/BaseDatabase/Includes";
 import { getCloudProviderLabel } from "Common/Types/Cloud/CloudPlatform";
 import IconProp from "Common/Types/Icon/IconProp";
+import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { translationKey } from "Common/Types/Translator";
 import { buildEnumFacetQuery } from "../ResourceOwners/FacetColumnQuery";
@@ -46,11 +46,8 @@ export const CLOUD_ACCOUNT_FACET_OPERATORS: Array<FilterOperator> = [
   "is_not",
 ];
 
-/*
- * An id no environment has: a chip that leaves no environment lists no app,
- * rather than asking for none (an empty list of ids).
- */
-export const NO_ENVIRONMENT_ID: string = "00000000-0000-0000-0000-000000000000";
+// The app's relation to the environment it runs in: All Apps' chip filters through it.
+export const APPS_ENVIRONMENT_RELATION: string = "cloudResource";
 
 // What the chip reads of an environment.
 export interface CloudAccountEnvironment {
@@ -99,58 +96,38 @@ export function getCloudAccountFacetOptions(
 }
 
 /*
- * The environments in the accounts picked - or, for "is not", in every
- * other account - by id. An environment that names no account is in
- * neither, as All Environments' own chip answers it (the server's NOT IN
- * leaves out a column that holds nothing): the same chip set the same way
- * keeps the same environments on both lists.
+ * The filter on an environment's account, for the accounts picked - or, for
+ * "is not", for every other account, an environment that names none kept
+ * too, as every "is not" keeps an empty value (#10581). Both lists' chips
+ * write it: All Environments on the environment itself, All Apps on the
+ * environment each app runs in. So the same chip set the same way keeps
+ * the same environments on both lists. Undefined when the pick asks
+ * nothing.
  */
-export function getEnvironmentIdsForAccounts(data: {
-  environments: ReadonlyMap<string, CloudAccountEnvironment>;
-  accountIds: ReadonlyArray<string>;
-  operator: FilterOperator;
-}): Array<string> {
-  const accounts: Set<string> = new Set<string>(
-    data.accountIds.map((accountId: string): string => {
-      return accountId.trim();
-    }),
-  );
-  const ids: Array<string> = [];
-
-  for (const [id, environment] of Array.from(data.environments.entries())) {
-    const accountId: string = (environment.cloudAccountId || "").trim();
-
-    if (!accountId) {
-      continue;
-    }
-
-    const isInAccounts: boolean = accounts.has(accountId);
-
-    if (data.operator === "is_not" ? !isInAccounts : isInAccounts) {
-      ids.push(id);
-    }
-  }
-
-  return ids;
+export function getCloudAccountQueryValue(
+  values: Array<string>,
+  operator: FilterOperator,
+): unknown {
+  return buildEnumFacetQuery(values, operator, true);
 }
 
 /*
- * What All Apps asks for once the chip is set: the apps of those
- * environments. It stands in for the list's own "every environment listed
- * here", which it narrows: archived environments stay out either way.
+ * What All Apps' chip adds to the list's filter on the environment each app
+ * runs in: the environment's account. The list's own filter on it (App
+ * Platforms' environments, archived ones left out) stays: the chip only
+ * narrows it (mergeQueryValue, below).
  */
-export function getAppsCloudAccountQueryValue(data: {
-  environments: ReadonlyMap<string, CloudAccountEnvironment>;
-  accountIds: ReadonlyArray<string>;
-  operator: FilterOperator;
-}): Includes {
-  const ids: Array<string> = getEnvironmentIdsForAccounts(data);
+export function getAppsCloudAccountQueryValue(
+  values: Array<string>,
+  operator: FilterOperator,
+): JSONObject | undefined {
+  const accountQuery: unknown = getCloudAccountQueryValue(values, operator);
 
-  return new Includes(
-    (ids.length > 0 ? ids : [NO_ENVIRONMENT_ID]).map((id: string): ObjectID => {
-      return new ObjectID(id);
-    }),
-  );
+  if (accountQuery === undefined) {
+    return undefined;
+  }
+
+  return { cloudAccountId: accountQuery } as JSONObject;
 }
 
 // All Environments' chip: the accounts its environments are in, read once.
@@ -170,18 +147,26 @@ export function getEnvironmentsCloudAccountFacet(
       values: Array<string>,
       operator: FilterOperator,
     ): unknown => {
-      return buildEnumFacetQuery(values, operator, true);
+      return getCloudAccountQueryValue(values, operator);
     },
   };
 }
 
 /*
- * All Apps' chip: the accounts of the environments the list holds, which it
- * has read already, so it offers them at once; an app is filtered by its
- * environment.
+ * All Apps' chip: the accounts All Environments' chip offers, read once,
+ * and an app kept by its environment's account - asked through the
+ * environment the app runs in, which the database joins (#12685).
+ *
+ * It worked the accounts out from every environment the page had read
+ * first, the first 10,000, and asked for the ids of the environments in
+ * them: an IN list of up to 10,000 environment ids, sent again with every
+ * page, sort and count of the list, and an environment past the first
+ * 10,000 was never in it.
  */
 export function getAppsCloudAccountFacet(
-  environments: ReadonlyMap<string, CloudAccountEnvironment>,
+  fetchOptions: (
+    projectId: ObjectID,
+  ) => Promise<Array<FilterChipDropdownOption>>,
 ): ResourceFacet {
   return {
     key: CLOUD_ACCOUNT_FACET_KEY,
@@ -189,17 +174,25 @@ export function getAppsCloudAccountFacet(
     icon: IconProp.Cloud,
     isMultiSelect: true,
     supportedOperators: CLOUD_ACCOUNT_FACET_OPERATORS,
-    options: getCloudAccountFacetOptions(Array.from(environments.values())),
-    queryField: "cloudResourceId",
+    fetchOptions: fetchOptions,
+    queryField: APPS_ENVIRONMENT_RELATION,
+    /*
+     * "Is empty" (only a hand-edited address asks it) is about the
+     * environment's account, never whether the app has an environment.
+     */
+    handlesValuelessOperators: true,
     toQueryValue: (
       values: Array<string>,
       operator: FilterOperator,
     ): unknown => {
-      return getAppsCloudAccountQueryValue({
-        environments,
-        accountIds: values,
-        operator,
-      });
+      return getAppsCloudAccountQueryValue(values, operator);
+    },
+    // Added to the list's own filter on the environment, never in its place.
+    mergeQueryValue: (existing: unknown, incoming: unknown): unknown => {
+      return {
+        ...(existing as JSONObject),
+        ...(incoming as JSONObject),
+      };
     },
   };
 }

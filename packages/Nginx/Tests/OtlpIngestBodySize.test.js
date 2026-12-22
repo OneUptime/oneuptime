@@ -51,11 +51,18 @@ const {
   ingressListenEnvironment,
   primaryHttp2Environment,
   primaryServerNameEnvironment,
+  sslTlsEnvironment,
+  resolverValidEnvironment,
   readNginxConf,
   readTemplate,
   resolveLocation,
   stripComments,
+  withoutOtlpGrpcPort,
+  withoutProxyProtocol,
+  withoutTrustedEdgeOnly,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
+const { reservePorts } = require("./ReservePorts");
 /*
  * The shared escape. Its module imports nothing, so the Node.js these tests
  * run on (26, on the runner and in the image) reads its TypeScript as it is,
@@ -67,7 +74,21 @@ const { after, before, describe } = test;
 
 const template = readTemplate();
 const nginxConf = readNginxConf();
-const serverBlocks = getServerBlocks(template);
+
+/*
+ * The server of the OTLP over gRPC port (#12977), on 4317: gRPC alone,
+ * which OtlpGrpcPort.test.js holds to the primary's gRPC location, and
+ * checked on its own below. It forwards no OTLP over HTTP.
+ */
+function isOtlpGrpcPortServer(block) {
+  return /^\s*listen\s+\S*4317\b/m.test(block.body);
+}
+
+const otlpGrpcPortServerBlocks =
+  getServerBlocks(template).filter(isOtlpGrpcPortServer);
+const serverBlocks = getServerBlocks(template).filter((block) => {
+  return !isOtlpGrpcPortServer(block);
+});
 
 // The primary ingress ("localhost ingress", then HOST without its port); the
 // other two server blocks are the status-page servers.
@@ -93,7 +114,7 @@ const TYPICAL_MAX_OTLP_GZIP_RATIO = 15;
 
 const OTLP_HTTP_LOCATION = "/otlp";
 const TELEMETRY_LOCATION = "/telemetry";
-const OTLP_GRPC_LOCATION = "~ /opentelemetry.proto.collector*";
+const OTLP_GRPC_LOCATION = "^~ /opentelemetry.proto.collector.";
 const OTLP_LOCATIONS = [
   OTLP_HTTP_LOCATION,
   TELEMETRY_LOCATION,
@@ -129,10 +150,10 @@ const FORWARDING_HEADERS = [
 const REPOSITORY_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
 const TELEMETRY_SOURCE_DIRECTORY = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "App",
-  "FeatureSet",
-  "Telemetry",
+  "rust",
+  "crates",
+  "ou-telemetry",
+  "src",
 );
 
 // ---------------------------------------------------------------------------
@@ -291,10 +312,12 @@ function serverLabel(serverBlock) {
   return getDirectives(serverBlock.body, "listen")[0];
 }
 
-/** Whether a location hands the request to the App's HTTP port (in any branch). */
+/** Whether a location hands the request to the ingest or App HTTP port (in any branch). */
 function forwardsToApp(location) {
-  return getDirectives(location.body, "proxy_pass").includes(
-    "proxy_pass ${BACKEND_APP_TARGET};",
+  const passes = getDirectives(location.body, "proxy_pass");
+  return (
+    passes.includes("proxy_pass ${BACKEND_INGEST_TARGET};") ||
+    passes.includes("proxy_pass ${BACKEND_APP_TARGET};")
   );
 }
 
@@ -366,46 +389,47 @@ function readByteConstant(relativePath, pattern) {
 /** The byte cap the App's OTLP/HTTP middleware enforces on the wire. */
 function appOtlpHttpCapBytes() {
   return readByteConstant(
-    path.join("Middleware", "OtelRequestMiddleware.ts"),
-    /export const MAX_OTLP_REQUEST_BYTES:\s*number\s*=\s*([^;]+);/,
+    "decompress.rs",
+    /pub const MAX_OTLP_REQUEST_BYTES:\s*usize\s*=\s*([^;]+);/,
   );
 }
 
-/** grpc.max_receive_message_length the App's OTLP gRPC server is built with. */
+/** Maximum gRPC receive message size the App's OTLP gRPC server enforces. */
 function appGrpcMaxReceiveBytes() {
   return readByteConstant(
-    "GrpcServer.ts",
-    /new grpc\.Server\(\{\s*"grpc\.max_receive_message_length":\s*([^,}\n]+)/,
+    "otlp_grpc.rs",
+    /pub const MAX_GRPC_MESSAGE_BYTES:\s*usize\s*=\s*([^;]+);/,
   );
 }
 
-/** The worker's cap on one OTLP body AFTER gunzip. */
+/**
+ * The worker's cap on one OTLP body AFTER gunzip: ou-telemetry's decompress.rs
+ * enforces MAX_DECOMPRESSED_OTLP_BODY_BYTES (#12278).
+ */
 function appPostGunzipCapBytes() {
   return readByteConstant(
-    path.join("Utils", "OtelPayloadDecoder.ts"),
-    /export const MAX_DECOMPRESSED_OTLP_BODY_BYTES:\s*number\s*=\s*([^;]+);/,
+    "decompress.rs",
+    /pub const MAX_DECOMPRESSED_OTLP_BODY_BYTES:\s*usize\s*=\s*([^;]+);/,
   );
 }
 
-/** The port the App's OTLP gRPC server binds. */
+/** The port the App's OTLP gRPC server binds by default. */
 function appGrpcPort() {
-  const source = readTelemetrySource("GrpcServer.ts");
-  const match = /const GRPC_PORT:\s*number\s*=\s*(\d+);/.exec(source);
-
-  assert.ok(match, "GRPC_PORT not found in GrpcServer.ts");
-  assert.ok(
-    /bindAsync\(\s*`0\.0\.0\.0:\$\{GRPC_PORT\}`/.test(source),
-    "GrpcServer.ts no longer binds GRPC_PORT",
+  const source = readTelemetrySource("otlp_grpc.rs");
+  const match = /pub const DEFAULT_OTLP_GRPC_PORT:\s*u16\s*=\s*(\d+);/.exec(
+    source,
   );
+
+  assert.ok(match, "DEFAULT_OTLP_GRPC_PORT not found in otlp_grpc.rs");
 
   return match[1];
 }
 
 /** Every OTLP/HTTP POST route the App's OTLP router serves. */
 function appOtlpHttpRoutes() {
-  const source = readTelemetrySource(path.join("API", "OTelIngest.ts"));
+  const source = readTelemetrySource("otlp_http.rs");
 
-  return [...source.matchAll(/router\.post\(\s*"(\/otlp\/[^"]+)"/g)].map(
+  return [...source.matchAll(/\.route\(\s*"(\/otlp\/[^"]+)",\s*post\(/g)].map(
     (match) => {
       return match[1];
     },
@@ -414,39 +438,42 @@ function appOtlpHttpRoutes() {
 
 /** "/<package>.<Service>/Export" for every OTLP gRPC service the App serves. */
 function appGrpcExportPaths() {
-  const source = readTelemetrySource("GrpcServer.ts");
-  const pattern = /getServiceDefinition\(\s*\w+,((?:\s*"[^"]+",?)+)\s*\)/g;
+  const source = readTelemetrySource("otlp_grpc.rs");
+  const pattern =
+    /pub const GRPC_PATH_[A-Z_]+:\s*&str\s*=\s*"(\/opentelemetry\.proto\.[^"]+)"/g;
 
   return [...source.matchAll(pattern)].map((match) => {
-    const parts = [...match[1].matchAll(/"([^"]+)"/g)].map((part) => {
-      return part[1];
-    });
-
-    return `/${parts.join(".")}/Export`;
+    return match[1];
   });
 }
 
 /** The path prefixes the App mounts its OTLP router under. */
 function appOtlpRouterPrefixes() {
-  const source = readTelemetrySource("Index.ts");
+  const source = readTelemetrySource("otlp_http.rs");
+  const routerFn = source.indexOf("pub fn build_otlp_http_router");
 
   assert.ok(
-    /import OTelIngestAPI from "\.\/API\/OTelIngest";/.test(source),
-    "Index.ts no longer imports the OTLP router as OTelIngestAPI",
-  );
-  assert.ok(
-    /app\.use\(TELEMETRY_PREFIXES,\s*OTelIngestAPI\)/.test(source),
-    "Index.ts no longer mounts OTelIngestAPI under TELEMETRY_PREFIXES",
+    routerFn !== -1,
+    "build_otlp_http_router not found in otlp_http.rs",
   );
 
-  const match =
-    /const TELEMETRY_PREFIXES:\s*Array<string>\s*=\s*\[([^\]]*)\]/.exec(source);
+  const body = source.slice(routerFn, source.indexOf("\n}", routerFn));
+  const prefixes = [];
 
-  assert.ok(match, "TELEMETRY_PREFIXES not found in Index.ts");
+  if (/\.nest\(\s*"\/telemetry"\s*,\s*sub\s*\)/.test(body)) {
+    prefixes.push("/telemetry");
+  }
+  if (/\.merge\(\s*sub\.clone\(\)\s*\)/.test(body)) {
+    prefixes.push("/");
+  }
 
-  return [...match[1].matchAll(/"([^"]*)"/g)].map((prefix) => {
-    return prefix[1];
-  });
+  assert.equal(
+    prefixes.length,
+    2,
+    "build_otlp_http_router no longer mounts under both /telemetry and /",
+  );
+
+  return prefixes;
 }
 
 // ---------------------------------------------------------------------------
@@ -463,11 +490,13 @@ const hasOpenssl = isOnPath("openssl", ["version"]);
 
 /*
  * The config uses `http2 on;`, which nginx added in 1.25.1 and older builds
- * reject outright (Ubuntu runners carry 1.24), so a live run needs at least
- * this. The shipped image runs the nginx Nginx/Dockerfile.tpl's base stage
- * names, which Tests/Ops/NginxVersion.test.js holds to a fixed release.
+ * reject outright (Ubuntu runners carry 1.24), and with the upstream pools
+ * `sticky` (/realtime's, #12595), which open-source nginx has since 1.29.6,
+ * so a live run needs at least this. The shipped image runs the nginx
+ * Nginx/Dockerfile.tpl's base stage names, which
+ * Tests/Ops/NginxVersion.test.js holds to a fixed release.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 29, 6];
 
 function localNginxVersion() {
   const probe = spawnSync("nginx", ["-v"], { encoding: "utf8" });
@@ -553,9 +582,35 @@ function render(environment) {
 
   if (env.NGINX_UPSTREAM_KEEPALIVE !== "true") {
     source = source.replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/,
+      /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
       "",
     );
+  }
+
+  if (env.NGINX_STATUS_PAGE_PROXY_CACHE !== "true") {
+    source = source.replace(
+      /^[ \t]*# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/gm,
+      "",
+    );
+  }
+
+  if (env.NGINX_EDGE_RATE_LIMIT !== "true") {
+    source = source.replace(
+      /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
+      "",
+    );
+  }
+
+  if (env.NGINX_OTLP_GRPC !== "true") {
+    source = withoutOtlpGrpcPort(source);
+  }
+
+  if (env.NGINX_PROXY_PROTOCOL !== "true") {
+    source = withoutProxyProtocol(source);
+  }
+
+  if (env.NGINX_TRUSTED_EDGE_ONLY !== "true") {
+    source = withoutTrustedEdgeOnly(source);
   }
 
   const shellFormat = Object.keys(env)
@@ -604,7 +659,16 @@ function upstreamTargets() {
   return [branches[1], branches[2]].map((branch) => {
     return {
       BACKEND_APP_TARGET: exported(branch, "BACKEND_APP_TARGET"),
+      BACKEND_APP_REALTIME_TARGET: exported(
+        branch,
+        "BACKEND_APP_REALTIME_TARGET",
+      ),
       BACKEND_APP_GRPC_TARGET: exported(branch, "BACKEND_APP_GRPC_TARGET"),
+      BACKEND_INGEST_TARGET: exported(branch, "BACKEND_INGEST_TARGET"),
+      BACKEND_INGEST_GRPC_TARGET: exported(
+        branch,
+        "BACKEND_INGEST_GRPC_TARGET",
+      ),
     };
   });
 }
@@ -613,11 +677,11 @@ const [KEEPALIVE_TARGETS, PER_REQUEST_TARGETS] = upstreamTargets();
 
 const UPSTREAM_MODES = [
   {
-    name: "per-request resolver (docker-compose)",
+    name: "per-request resolver (NGINX_UPSTREAM_KEEPALIVE=false)",
     environment: { ...PER_REQUEST_TARGETS },
   },
   {
-    name: "upstream keepalive pools (Kubernetes)",
+    name: "upstream keepalive pools (Docker Compose and Kubernetes)",
     environment: {
       ...KEEPALIVE_TARGETS,
       NGINX_UPSTREAM_KEEPALIVE: "true",
@@ -634,7 +698,9 @@ const INGRESS_HOST = "oneuptime.example.com";
  * envsubst-on-templates.sh exports for the NGINX_LISTEN_ADDRESS it ends up
  * with, on a kernel with IPv6, and the primary server's name the one it
  * exports for HOST; an override names them to differ. NGINX_HTTP2 is what the
- * script exports for the setting (on unless an override says off).
+ * script exports for the setting (on unless an override says off), and
+ * NGINX_RESOLVER_VALID what it exports for that one (30s unless an override
+ * says otherwise).
  */
 function baseEnvironment(overrides = {}) {
   const environment = {};
@@ -645,15 +711,20 @@ function baseEnvironment(overrides = {}) {
 
   Object.assign(environment, {
     APP_PORT: "3002",
+    INGEST_PORT: "3002",
     HOME_PORT: "1444",
     HOST: INGRESS_HOST,
     BILLING_ENABLED: "false",
     NGINX_LISTEN_ADDRESS: "",
     NGINX_LISTEN_OPTIONS: "",
+    NGINX_UPSTREAM_SERVER_PARAMS: "",
     NGINX_RESOLVER: "127.0.0.11",
+    NGINX_RESOLVER_VALID: "30s",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
+    SERVER_APP_REALTIME_HOSTNAME: "app",
+    SERVER_INGEST_HOSTNAME: "app",
     SERVER_HOME_HOSTNAME: "home",
     ...PER_REQUEST_TARGETS,
   });
@@ -675,6 +746,11 @@ function baseEnvironment(overrides = {}) {
     ...primaryServerNameEnvironment(host),
     ...overrides,
     ...primaryHttp2Environment(overrides.NGINX_HTTP2),
+    ...sslTlsEnvironment({
+      protocols: overrides.NGINX_SSL_PROTOCOLS,
+      ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
+    }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
   };
 }
 
@@ -754,6 +830,25 @@ test("every server block defining an OTLP location sets client_max_body_size 4M 
     OTLP_LOCATIONS.length + 2 * OTLP_HTTP_SPECS.length,
     `expected ${OTLP_LOCATIONS.length + 2 * OTLP_HTTP_SPECS.length} OTLP locations, found ${checked}`,
   );
+});
+
+test("the OTLP over gRPC port's server takes the same batch over gRPC, and has no other OTLP location", () => {
+  assert.equal(otlpGrpcPortServerBlocks.length, 1, "one server on 4317");
+
+  const [serverBlock] = otlpGrpcPortServerBlocks;
+  const location = onlyLocation(serverBlock, OTLP_GRPC_LOCATION);
+
+  assert.deepEqual(getDirectives(location.body, "client_max_body_size"), [
+    OTLP_BATCH_LIMIT_DIRECTIVE,
+  ]);
+  assert.equal(
+    effectiveBodyLimit(serverBlock, location),
+    OTLP_BATCH_LIMIT_BYTES,
+  );
+
+  for (const spec of OTLP_HTTP_SPECS) {
+    assert.deepEqual(locationsWithSpec(serverBlock, spec), [], spec);
+  }
 });
 
 test("/otlp, /telemetry and OTLP/gRPC take the same batch", () => {
@@ -924,15 +1019,15 @@ test("the /otlp rationale still quotes the App's real caps", () => {
 // Static: still pointed at the App
 // ---------------------------------------------------------------------------
 
-test("/otlp and /telemetry still proxy, buffered, to the App's HTTP port", () => {
+test("/otlp and /telemetry still proxy, buffered, to the ingest HTTP port (which defaults to App)", () => {
   for (const spec of [OTLP_HTTP_LOCATION, TELEMETRY_LOCATION]) {
     const location = onlyLocation(primaryServerBlock, spec);
 
     assert.deepEqual(getDirectives(location.body, "set"), [
-      "set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};",
+      "set $backend_ingest http://${SERVER_INGEST_HOSTNAME}:${INGEST_PORT};",
     ]);
     assert.deepEqual(getDirectives(location.body, "proxy_pass"), [
-      "proxy_pass ${BACKEND_APP_TARGET};",
+      "proxy_pass ${BACKEND_INGEST_TARGET};",
     ]);
     assert.deepEqual(getDirectives(location.body, "return"), []);
 
@@ -951,23 +1046,33 @@ test("the OTLP/gRPC location still passes to the port the App's gRPC server bind
   const location = onlyLocation(primaryServerBlock, OTLP_GRPC_LOCATION);
 
   assert.deepEqual(getDirectives(location.body, "set"), [
-    `set $backend_app_grpc grpc://\${SERVER_APP_HOSTNAME}:${grpcPort};`,
+    `set $backend_ingest_grpc grpc://\${SERVER_INGEST_HOSTNAME}:${grpcPort};`,
   ]);
   assert.deepEqual(getDirectives(location.body, "grpc_pass"), [
-    "grpc_pass ${BACKEND_APP_GRPC_TARGET};",
+    "grpc_pass ${BACKEND_INGEST_GRPC_TARGET};",
   ]);
 
-  // ...and so do the Kubernetes-mode keepalive pools both targets can name.
+  // ...and so do the keepalive pools both targets can name.
   const source = stripComments(template);
-  const [grpcPool] = findBlocks(source, /^upstream\s+backend_app_grpc\s*\{/);
+  const [grpcPool] = findBlocks(source, /^upstream\s+backend_ingest_grpc\s*\{/);
+  const [ingestHttpPool] = findBlocks(
+    source,
+    /^upstream\s+backend_ingest\s*\{/,
+  );
   const [httpPool] = findBlocks(source, /^upstream\s+backend_app\s*\{/);
 
-  assert.ok(grpcPool && httpPool, "expected both upstream keepalive pools");
+  assert.ok(
+    grpcPool && ingestHttpPool && httpPool,
+    "expected app, ingest HTTP, and ingest gRPC upstream keepalive pools",
+  );
   assert.deepEqual(getDirectives(grpcPool.body, "server"), [
-    `server \${SERVER_APP_HOSTNAME}:${grpcPort};`,
+    `server \${SERVER_INGEST_HOSTNAME}:${grpcPort} \${NGINX_UPSTREAM_SERVER_PARAMS};`,
+  ]);
+  assert.deepEqual(getDirectives(ingestHttpPool.body, "server"), [
+    "server ${SERVER_INGEST_HOSTNAME}:${INGEST_PORT} ${NGINX_UPSTREAM_SERVER_PARAMS};",
   ]);
   assert.deepEqual(getDirectives(httpPool.body, "server"), [
-    "server ${SERVER_APP_HOSTNAME}:${APP_PORT};",
+    "server ${SERVER_APP_HOSTNAME}:${APP_PORT} ${NGINX_UPSTREAM_SERVER_PARAMS};",
   ]);
 });
 
@@ -976,7 +1081,14 @@ test(
   { skip: envsubstSkipReason },
   () => {
     for (const mode of UPSTREAM_MODES) {
-      const rendered = render(baseEnvironment(mode.environment));
+      // With the OTLP over gRPC port's server (#12977), checked below.
+      const rendered = render(
+        baseEnvironment({
+          ...mode.environment,
+          NGINX_OTLP_GRPC: "true",
+          NGINX_IPV6_LISTEN_OTLP_GRPC_DIRECTIVE: "",
+        }),
+      );
       const renderedServers = getServerBlocks(rendered);
       const renderedPrimary = renderedServers.find((block) => {
         return /server_name\s+localhost\s+ingress/.test(block.body);
@@ -998,7 +1110,7 @@ test(
       for (const spec of [OTLP_HTTP_LOCATION, TELEMETRY_LOCATION]) {
         assert.deepEqual(
           getDirectives(onlyLocation(renderedPrimary, spec).body, "proxy_pass"),
-          [`proxy_pass ${mode.environment.BACKEND_APP_TARGET};`],
+          [`proxy_pass ${mode.environment.BACKEND_INGEST_TARGET};`],
           `${mode.name}: ${spec}`,
         );
       }
@@ -1008,15 +1120,32 @@ test(
           onlyLocation(renderedPrimary, OTLP_GRPC_LOCATION).body,
           "grpc_pass",
         ),
-        [`grpc_pass ${mode.environment.BACKEND_APP_GRPC_TARGET};`],
+        [`grpc_pass ${mode.environment.BACKEND_INGEST_GRPC_TARGET};`],
         mode.name,
       );
 
       // The status-page servers' copies, which pass from inside an `if` in
-      // the plaintext one.
+      // the plaintext one. The OTLP over gRPC port's server passes gRPC alone.
       const renderedStatusPageServers = renderedServers.filter((block) => {
-        return block !== renderedPrimary;
+        return block !== renderedPrimary && !isOtlpGrpcPortServer(block);
       });
+
+      assert.equal(
+        renderedServers.filter(isOtlpGrpcPortServer).length,
+        1,
+        `${mode.name}: the OTLP over gRPC port`,
+      );
+
+      for (const serverBlock of renderedServers.filter(isOtlpGrpcPortServer)) {
+        assert.deepEqual(
+          getDirectives(
+            onlyLocation(serverBlock, OTLP_GRPC_LOCATION).body,
+            "grpc_pass",
+          ),
+          [`grpc_pass ${mode.environment.BACKEND_INGEST_GRPC_TARGET};`],
+          `${mode.name}: the OTLP over gRPC port`,
+        );
+      }
 
       assert.equal(renderedStatusPageServers.length, 2, mode.name);
 
@@ -1031,7 +1160,7 @@ test(
           );
           assert.deepEqual(
             getDirectives(location.body, "proxy_pass"),
-            [`proxy_pass ${mode.environment.BACKEND_APP_TARGET};`],
+            [`proxy_pass ${mode.environment.BACKEND_INGEST_TARGET};`],
             `${mode.name}: ${spec} in ${serverLabel(serverBlock)}`,
           );
         }
@@ -1039,7 +1168,12 @@ test(
 
       // The pools exist exactly when the targets name them.
       assert.equal(
-        rendered.includes("upstream backend_app_grpc {"),
+        rendered.includes("upstream backend_ingest {"),
+        mode.environment.NGINX_UPSTREAM_KEEPALIVE === "true",
+        mode.name,
+      );
+      assert.equal(
+        rendered.includes("upstream backend_ingest_grpc {"),
         mode.environment.NGINX_UPSTREAM_KEEPALIVE === "true",
         mode.name,
       );
@@ -1174,6 +1308,8 @@ test("the plaintext default server's OTLP locations keep its billing redirect", 
     /if\s*\(\$billing_enabled\s*=\s*true\)\s*\{\s*return 301 https:\/\/\$host\$request_uri;\s*\}/;
   const BILLING_OFF_PROXY =
     /if\s*\(\$billing_enabled\s*!=\s*true\)\s*\{\s*proxy_pass \$\{BACKEND_APP_TARGET\};\s*\}/;
+  const BILLING_OFF_INGEST_PROXY =
+    /if\s*\(\$billing_enabled\s*!=\s*true\)\s*\{\s*proxy_pass \$\{BACKEND_INGEST_TARGET\};\s*\}/;
 
   const defaultServer = plaintextIngressDefaultServer();
   const rootLocation = onlyLocation(defaultServer, "/");
@@ -1191,16 +1327,21 @@ test("the plaintext default server's OTLP locations keep its billing redirect", 
     const body = stripComments(location.body);
 
     assert.match(body, BILLING_REDIRECT, spec);
-    assert.match(body, BILLING_OFF_PROXY, spec);
+    assert.match(body, BILLING_OFF_INGEST_PROXY, spec);
 
     // Nothing else decides where the request goes...
-    for (const directive of ["return", "proxy_pass", "rewrite"]) {
+    for (const directive of ["return", "rewrite"]) {
       assert.deepEqual(
         getDirectives(location.body, directive),
         getDirectives(rootLocation.body, directive),
         `${spec}: ${directive}`,
       );
     }
+    assert.deepEqual(
+      getDirectives(location.body, "proxy_pass"),
+      ["proxy_pass ${BACKEND_INGEST_TARGET};"],
+      `${spec}: proxy_pass`,
+    );
 
     // ...and the App sees the same forwarding headers either way.
     for (const header of FORWARDING_HEADERS) {
@@ -1228,7 +1369,7 @@ test("the TLS default server's OTLP locations proxy unconditionally, like its lo
     const location = onlyLocation(tlsDefaultServer, spec);
 
     assert.deepEqual(getDirectives(location.body, "proxy_pass"), [
-      "proxy_pass ${BACKEND_APP_TARGET};",
+      "proxy_pass ${BACKEND_INGEST_TARGET};",
     ]);
     assert.deepEqual(getDirectives(location.body, "return"), [], spec);
     assert.deepEqual(getDirectives(location.body, "rewrite"), [], spec);
@@ -1346,15 +1487,6 @@ function listenOnLoopback(server) {
       resolve(server.address().port);
     });
   });
-}
-
-async function freePort() {
-  const probe = net.createServer();
-  const port = await listenOnLoopback(probe);
-  await new Promise((resolve) => {
-    probe.close(resolve);
-  });
-  return port;
 }
 
 function closeServer(server) {
@@ -1764,16 +1896,18 @@ async function startIngress({
   fs.mkdirSync(path.join(prefix, "conf.d"));
   fs.mkdirSync(path.join(prefix, "logs"));
 
-  const httpPort = await freePort();
-  const tlsPort = await freePort();
+  const [httpPort, tlsPort] = await reservePorts(2);
 
   const environment = baseEnvironment({
     ...upstreamMode.environment,
     APP_PORT: String(appPort),
+    INGEST_PORT: String(appPort),
     HOME_PORT: String(appPort),
     NGINX_LISTEN_ADDRESS: "127.0.0.1:",
     NGINX_RESOLVER: "127.0.0.1",
     SERVER_APP_HOSTNAME: "127.0.0.1",
+    SERVER_APP_REALTIME_HOSTNAME: "127.0.0.1",
+    SERVER_INGEST_HOSTNAME: "127.0.0.1",
     SERVER_HOME_HOSTNAME: "127.0.0.1",
     ...environmentOverrides,
   });
@@ -1830,6 +1964,8 @@ async function startIngress({
     "/var/log/nginx/",
     `${prefix}/logs/`,
   );
+  // And its caches the image's /var/cache/nginx, which another nginx may lack.
+  rendered = defaultConfInPrefix(rendered, prefix);
 
   const temporaryPaths = [
     "client_body_temp_path",
@@ -3121,7 +3257,7 @@ describe(
         tls: true,
         withoutBodyLimitIn: [
           {
-            location: "location ~ /opentelemetry.proto.collector*",
+            location: "location ^~ /opentelemetry.proto.collector.",
             server: RENDERED_SERVERS.primary,
           },
         ],

@@ -38,7 +38,7 @@
             </button>
         </div>
 
-        <%- include('./Partials/MobileNav.ejs', { nav: nav, category: null, link: null, t: t, lang: lang, supportedLanguages: typeof supportedLanguages !== 'undefined' ? supportedLanguages : null, currentPath: typeof currentPath !== 'undefined' ? currentPath : '' }) %>
+        <%- include('./Partials/MobileNav.ejs', { t: t, lang: lang, supportedLanguages: typeof supportedLanguages !== 'undefined' ? supportedLanguages : null, currentPath: typeof currentPath !== 'undefined' ? currentPath : '' }) %>
 
         <div class="relative z-0 mx-auto flex w-full max-w-8xl flex-auto justify-center sm:px-2 lg:px-8 xl:px-10">
             <!-- Desktop sidebar -->
@@ -50,7 +50,7 @@
             </div>
 
             <!-- Error content -->
-            <div id="docs-content" class="min-w-0 flex-auto px-5 py-16 sm:px-6 lg:ps-10 lg:pe-0 xl:ps-14 xl:pe-8">
+            <main id="docs-content" class="min-w-0 flex-auto px-5 py-16 sm:px-6 lg:ps-10 lg:pe-0 xl:ps-14 xl:pe-8">
                 <div class="mx-auto flex max-w-md flex-col items-center py-12 text-center">
                     <div class="docs-state__icon docs-state__icon--warning mb-6">
                         <svg class="h-8 w-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -81,12 +81,14 @@
                         </button>
                     </div>
                 </div>
-            </div>
+            </main>
         </div>
+
+        <%- include('./Partials/Footer.ejs', { t: t, lang: lang, helpLinks: typeof helpLinks !== 'undefined' ? helpLinks : null }) %>
     </div>
 
     <%- include('./Partials/SearchModal.ejs', { t: t, searchReport: typeof searchReport !== 'undefined' && searchReport }) %>
-    <%- include('./Partials/Scripts.ejs', { nav: nav, t: t, lang: lang }) %>
+    <%- include('./Partials/Scripts.ejs', { t: t, lang: lang }) %>
 </body>
 
 </html>

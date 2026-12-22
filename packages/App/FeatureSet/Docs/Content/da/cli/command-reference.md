@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>og hver ressource"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | API-nøglen til denne kommando | `ONEUPTIME_API_KEY`, derefter kontekstens nøgle |
 | `--url <url>` | Adressen på din OneUptime til denne kommando | `ONEUPTIME_URL`, derefter kontekstens URL |
 | `--context <name>` | Den gemte kontekst, der bruges til denne kommando | Den aktuelle kontekst |
-| `-o, --output <format>` | `json`, `table` eller `wide` | `table` i en terminal, `json` i en pipe |
+| `-o, --output <format>` | `json`, `table`, `wide` eller `yaml` | `table` i en terminal, `json` i en pipe |
 | `--json` | Det samme som `-o json` | |
+| `-q, --quiet` | Udskriver kun ressource-id'er, ét pr. linje | |
 | `--no-color` | Udskriver uden farver | Farver, medmindre `NO_COLOR` er sat |
 | `-V, --version` | Udskriver CLI'ens version | |
 | `-h, --help` | Viser hjælpen til en kommando | |
@@ -103,7 +104,7 @@ oneuptime context delete <name>
 
 ## Ressourcekommandoer
 
-`<resource>` er kommandoen til en slags post fra tabellen under [Ressourcer](#ressourcer), for eksempel `incident` eller `monitor`. En ressource har de operationer, som API'et tager for den, de fleste alle seks, og `oneuptime <resource> --help` viser dens egne. Se [Ressourceoperationer](/docs/cli/resource-operations) for eksempler.
+`<resource>` er kommandoen til en slags post fra tabellen under [Ressourcer](#ressourcer), for eksempel `incident` eller `monitor`. En ressource har de operationer, som API'et tager for den, de fleste alle syv, og `oneuptime <resource> --help` viser dens egne. Se [Ressourceoperationer](/docs/cli/resource-operations) for eksempler.
 
 ### `oneuptime <resource> list`
 
@@ -192,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Indstilling | Påkrævet | Hvad det er |
 | --- | --- | --- |
+| `--query <json>` | Nej | Et filter som JSON. Uden et filter hver post, nøglen må læse |
+
+### `oneuptime <resource> count-by-group`
+
+Tæller poster efter værdierne i et til tre felter og udskriver en række for hver værdi med dens antal, de største først, op til 1.000 rækker.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Indstilling | Påkrævet | Hvad det er |
+| --- | --- | --- |
+| `--group-by <fields>` | Ja | Et til tre felter adskilt af kommaer, for eksempel `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` viser de felter, en ressource grupperer efter |
 | `--query <json>` | Nej | Et filter som JSON. Uden et filter hver post, nøglen må læse |
 
 ### `oneuptime <resource> fields`
@@ -322,6 +336,7 @@ Hver operation er én anmodning til API'et med nøglen i headeren `APIKey`. `<pa
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | Ingen, eller `miscDataProps` med `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` og `groupBy` |
 
 En handling læser dit projekts tilstande og posten og opretter så en række i postens tilstandstidslinje, som knappen i dashboardet gør: `acknowledge` på en hændelse opretter en `incident-state-timeline`. `add-note` opretter en `incident-internal-note`, eller med `--public` en `incident-public-note`. Et e-mailflag viser først projektets teammedlemmer med den adresse. Når OneUptime afviser et felt, som nøglen ikke må læse, spørger en liste eller en læsning igen uden feltet.
 
@@ -370,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-Sender en iOS-apps dSYMs efter et build, fra CI eller en byggefase i Xcode, så stakrammerne i dens nedbrud og hængninger under **Undtagelser** navngives efter deres funktioner og grupperes efter dem fra den ene udgivelse til den næste. Den læser hver dSYM på din maskine: en `.dSYM`-pakke, en mappe med dem, såsom et arkivs `dSYMs`-mappe, en zip med dem, som App Store Connect leverer dem, eller en dSYM's DWARF-fil. Den sender kun hver binærfils UUID, arkitektur og funktionsnavne og skriver med en telemetri-indtagelsesnøgle, ikke en API-nøgle. En binærfil, hvis funktionssymboler er fjernet, udelades med en advarsel. Se [Upload dine dSYM'er](/docs/rum/mobile-setup#upload-dine-dsymer).
+Sender en iOS-apps dSYMs efter et build, fra CI eller en byggefase i Xcode, så stakrammerne i dens nedbrud og hængninger under **Undtagelser** navngives efter deres funktioner og grupperes efter dem fra den ene udgivelse til den næste. Den læser hver dSYM på din maskine: en `.dSYM`-pakke, en mappe med dem, såsom et arkivs `dSYMs`-mappe, en zip med dem, som App Store Connect leverer dem, eller en dSYM's DWARF-fil. Den sender kun hver binærfils UUID, arkitektur og funktionsnavne og skriver med en telemetri-indtagelsesnøgle, ikke en API-nøgle. En binærfil, hvis funktionssymboler er fjernet, udelades med en advarsel. Når OneUptime har travlt og beder den vente, venter den så længe, som den bliver bedt om, højst et minut, og sender dem igen; efter femte forsøg fejler den. Se [Upload dine dSYM'er](/docs/rum/mobile-setup#upload-dine-dsymer).
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -421,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Kontrollerer CLI-legitimationsoplysninger, servertilgængelighed, versionsmatch mellem CLI og server, godkendelse og `/api/admin/health/doctor` ved brug af en administratornøgle.
+Kontrollerer CLI-legitimationsoplysninger, servertilgængelighed, versionsmatch mellem CLI og server, godkendelse og, med en master-API-nøgle, hvad serverens egne tjek har fundet: de fund, OneUptime-tilstand viser i Admin Dashboard, fra `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+Tjekket `server-health` fejler, når serveren viser et fund, der skal rettes, f.eks. at PostgreSQL ikke svarer, og kommandoen afslutter så med kode 1. Det advarer, når et fund kun er værd at se på, eller når et af serverens tjek ikke kunne køre, og det består kun, når serveren intet fandt galt. Hvert fund skrives under tjekket med sin rettelse. Med enhver anden API-nøgle springes tjekket over.
+
+Med `--json` har tjekket `server-health` en liste `findings`, hvor hvert fund har serverens faste `id` (f.eks. `postgres` eller `setup-email`), `level` (`fix` eller `warn`), `title`, `sentence`, `fix` og `link` (siden i Admin Dashboard eller vejledningen, hvor det rettes), og en liste `unchecked` over de tjek, der ikke kunne køre, hver med `check`, `title` og `sentence`.
+
+Med `--compose` eller `--kubernetes` tjekker den selve en installation, uden API-nøgle. `--compose` kører tjekkene i `npm run doctor` i den mappe, OneUptime blev installeret i med Docker Compose, den angivne eller den aktuelle: den mappes egne tjek, altså altid dem fra den udgivelse, der er installeret dér. Den kører dem med den `node`, der ligger i din `PATH`, ligesom `npm run doctor` gør. `--kubernetes` tjekker den Helm-release, som `kubectl` når, på enhver computer med `kubectl`, Windows medregnet, uden bash, jq eller curl: hver pod, og hvorfor en ikke starter eller bliver ved med at genstarte, de noder, de kører på, en opgraderings migrate-Job, PersistentVolumeClaims, autoskalering, hvad chartet fandt i dine values, hvad OneUptime selv siger er galt, spurgt inde i app-podden, og om den adresse, folk åbner, når denne OneUptime fra din computer med et certifikat, som computeren stoler på. `--context` angiver kubectl-konteksten dér, ligesom `--kube-context` gør. `diagnose.sh` tjekker stadig databaserne inde fra deres pods, ressourceforbruget og ingressen og skriver supportpakken.
+
+Begge udskriver det, de fandt, det værste først, hvert fund med sin rettelse, under de id'er, `npm run doctor` og `diagnose.sh` giver dem, og det, OneUptime selv siger er galt, med de samme ord. Med `--json` udskriver begge kørslen som ét JSON-dokument med én form, den, som `Scripts/Install/DoctorReport.schema.json` beskriver, hvis `tool` er `npm-run-doctor` for `--compose` og `oneuptime-doctor` for `--kubernetes`. Med `-q` udskriver de intet, når alt er i orden, og ellers kun det, der kræver opmærksomhed. Begge afslutter med `0`, når intet skal rettes, og `1`, når noget skal. `--compose` afslutter kun med `2`, når doctor selv ikke kunne køre eller blive færdig, ligesom `npm run doctor` gør: en indstilling, den ikke tager imod, en mappe uden en installeret OneUptime, en supportpakke, den ikke kunne skrive, eller en fejl i den selv. Et af OneUptimes egne tjek, der ikke kunne køre, vises dér og ændrer ikke koden. `--kubernetes` afslutter med `2`, når intet skal rettes, men et tjek ikke kunne køre, eller ingen kunne, ligesom `diagnose.sh` gør: den fik en indstilling, den ikke tager imod, der er ingen `kubectl`, klyngen kan ikke nås, den kan ikke se, hvilket namespace OneUptime kører i, Kubernetes gav ikke en tilladelse, som et tjek kræver, `kubectl` kunne ikke læse det, et tjek har brug for, `--component` nævner en komponent, som OneUptime ikke kører, eller et af OneUptimes egne tjek kunne ikke køre.
+
+| Indstilling | Påkrævet | Hvad det er | Standard |
+| --- | --- | --- | --- |
+| `--compose [folder]` | Nej | Tjek den OneUptime, der er installeret med Docker Compose i denne mappe, med tjekkene i `npm run doctor` | Den aktuelle mappe |
+| `--kubernetes` | Nej | Tjek den OneUptime-Helm-release, som `kubectl` når | |
+| `-n, --namespace <namespace>` | Nej | Med `--kubernetes`: det namespace, OneUptime kører i | Namespacet for de pods, der er mærket `appname=oneuptime` |
+| `-r, --release <release>` | Nej | Med `--kubernetes`: Helm-releasen | Læses fra app-poddens labels |
+| `--kube-context <context>` | Nej | Med `--kubernetes`: den kubectl-kontekst, der skal bruges | Den aktuelle kontekst |
+| `--component <component>` | Nej | Med `--kubernetes`: læs kun loggene for denne komponent, f.eks. `app` eller `nginx` | Alle komponenter |
+| `--all` | Nej | Vis også de tjek, der bestod | |
+| `--logs` | Nej | Vis de fejl, hver komponent har logget | |
+| `--since <duration>` | Nej | Med `--logs`: hvor langt tilbage der skal læses, f.eks. `30m`, `6h` eller `2d` | `1h` |
+| `--reference <reference>` | Nej | Med `--compose`: vis de loglinjer, der nævner den reference, en fejlmeddelelse gav | |
+| `--fix` | Nej | Med `--compose`: tilbyd hver rettelse, den kan lave, og lav den, når du svarer ja | |
+| `--yes` | Nej | Med `--fix`: lav hver rettelse, den tilbyder, uden at spørge | |
+| `--bundle` | Nej | Med `--compose`: skriv også ét arkiv, der kan vedhæftes en supportanmodning. På Kubernetes skriver `diagnose.sh --bundle` det | |
 
 ### `oneuptime logs`
 
@@ -443,11 +484,11 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | Nej | Filtrer logtekster, der matcher denne tekst | |
 | `--limit <n>` | Nej | Maksimalt antal logposter pr. forespørgsel | `50` |
 | `-f, --follow` | Nej | Fortsæt med at hente nye logfiler indtil afbrydelse | |
-| `--interval <seconds>` | Nej | Forespørgselsinterval i sekunder, når `--follow` er aktiveret | `2` |
+| `--interval <seconds>` | Nej | Forespørgselsinterval i sekunder, når `--follow` er aktiveret. Efter hver forespørgsel uden nye logfiler fordobles ventetiden, op til 30 sekunder, og den går tilbage til dette interval, når der kommer nye logfiler | `2` |
 
 ### `oneuptime completion`
 
-Genererer et shell-fuldførelsesscript til `bash`, `zsh` eller `fish`.
+Genererer et shell-fuldførelsesscript til `bash`, `zsh`, `fish` eller `powershell`. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
 
 ```bash
 oneuptime completion <shell>
@@ -455,7 +496,16 @@ oneuptime completion <shell>
 
 | Argument | Påkrævet | Hvad det er |
 | --- | --- | --- |
-| `<shell>` | Ja | Målshell: `bash`, `zsh` eller `fish` |
+| `<shell>` | Ja | Målshell: `bash`, `zsh`, `fish` eller `powershell` |
+
+Load the script in your shell's startup file:
+
+| Shell | Line to add |
+| --- | --- |
+| bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
+| zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |
+| fish (`~/.config/fish/config.fish`) | `oneuptime completion fish \| source` |
+| PowerShell (`$PROFILE`) | `oneuptime completion powershell \| Out-String \| Invoke-Expression` |
 
 ### `oneuptime version`
 

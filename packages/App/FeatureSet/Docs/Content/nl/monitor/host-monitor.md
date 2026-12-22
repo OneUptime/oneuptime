@@ -220,7 +220,7 @@ Een monitor die u niet vanuit een sjabloon maakt, begint met twee criteria:
 | 2 | Controleer of _monitornaam_ online is | De eerste query heeft gegevens | Markeert de monitor als **Operationeel**. |
 
 > [!IMPORTANT]
-> Een waarde van `0` is ook data: een metric die vaak nul is, zoals herstarts of fouten, zet de monitor niet offline. Wilt u een melding bij een waarde, begin dan met een sjabloon of voeg een criterium met een drempel toe. Komt er helemaal geen data binnen en past geen enkel criterium, dan houdt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Tijd waarin OneUptime zelf geen data ontving, telt nooit als geen data: een controle waarvan het venster zulke tijd bevat, wacht in plaats daarvan, zoals [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
+> Een waarde van `0` is ook data: een metric die vaak nul is, zoals herstarts of fouten, zet de monitor niet offline. Wilt u een waarschuwing bij een waarde, begin dan met een sjabloon of voeg een criterium met een drempel toe. Komt er helemaal geen data binnen en past geen enkel criterium, dan houdt de monitor zijn status en blijven open incidenten open: stilte is geen herstel. Tijd waarin OneUptime zelf geen data ontving, telt nooit als geen data: een controle waarvan het venster zulke tijd bevat, wacht in plaats daarvan, zoals [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving) uitlegt.
 
 ## Hosts met meerdere schijven
 
@@ -268,6 +268,7 @@ De query heeft geen **Groeperen op**. Elke controle leest dan alleen de volste s
 ## Volgende stappen
 
 :::cards
+- [Hosts zonder agent](/docs/telemetry/hosts-agentless): Linux-, Windows-, SNMP- of bare-metal BMC-hosts bewaken vanaf een sonde zonder agent.
 - [OpenTelemetry-collector op de host](/docs/telemetry/host-otel-collector): De collector installeren en configureren die deze monitor leest.
 - [Server- / VM-monitor](/docs/monitor/server-monitor): De monitor voor machines waarnaar een agent pusht.
 - [Metrics-monitor](/docs/monitor/metrics-monitor): Waarschuwen op elke metriek, over hosts en services heen.

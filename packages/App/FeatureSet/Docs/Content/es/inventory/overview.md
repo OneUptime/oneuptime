@@ -62,6 +62,7 @@ Abre **Productos → Recursos → Inventario**. Su menú lateral tiene estas pá
 | --- | --- |
 | **Vista general** | Cuántos elementos tienes, qué son, cuántos se han quedado sin actividad y qué se añadió más recientemente. |
 | **Todos los elementos** | Todos los elementos. Busca por nombre, descripción o clave de identidad, filtra la lista por tipo, origen, estado, ubicación o campo personalizado, y añade un elemento a mano. |
+| **Flota** | Cada agente, colector, sonda personalizada, Runner y conexión en la nube, de seguridad o de datos en una sola vista, con estado de salud, versión y guía rápida de actualización o solución de problemas. |
 | **Dispositivos gestionados** | Tus conexiones con gestores de dispositivos (Esper, Microsoft Intune, Workspace ONE UEM y SOTI MobiControl), y todos los dispositivos que importan, con su estado, grupo, modelo y sistema operativo. |
 | **Topología** | Cómo se conectan los elementos: los servicios, a qué llaman y los hosts, pods y dispositivos en los que se ejecutan. |
 | **Sin actividad** | Los elementos de los que no se sabe nada desde hace más de un día: elementos descubiertos que no enviaron telemetría y dispositivos que dejaron de contactar con su gestor de dispositivos. |
@@ -70,7 +71,7 @@ Abre **Productos → Recursos → Inventario**. Su menú lateral tiene estas pá
 | **Ayuda → Documentación** | Una guía breve del inventario, con los tipos de elemento que reconoce. |
 | **Avanzado → Archivado** | Los elementos que archivaste. Desarchívalos desde aquí. |
 
-Abre un elemento y su propio menú lateral tiene su **Vista general** (su tipo, origen y estado, y cada atributo observado en él), sus **Conexiones** y sus **Campos personalizados**; sus **Registros**, **Trazas**, **Métricas**, **Perfiles** y **Excepciones**; y sus **Incidentes**, **Alertas** y **Mantenimiento programado**. En **Avanzado** están sus **Ajustes**, sus **Registros de auditoría** y **Eliminar elemento**. Las páginas de telemetría muestran lo que envió el propio elemento. Los incidentes, alertas y eventos de mantenimiento son los del servicio, host o clúster de Kubernetes que representa el elemento; en cualquier otro elemento, esas páginas indican qué recurso consultar en su lugar.
+Abre un elemento y su propio menú lateral tiene su **Vista general** (su tipo, origen y estado, y cada atributo observado en él), sus **Conexiones** y sus **Campos personalizados**; sus **Registros**, **Trazas**, **Métricas**, **Perfiles** y **Excepciones**; y sus **Incidentes**, **Alertas** y **Mantenimiento programado**. En **Avanzado** están sus **Ajustes**, sus **Registros de auditoría** y **Eliminar elemento**. Las páginas de telemetría muestran lo que envió el propio elemento. Los incidentes, alertas y eventos de mantenimiento son los del recurso vinculado que representa el elemento — un servicio, host, clúster de Kubernetes, Proxmox, Ceph o Docker Swarm, host de Docker o Podman, vCenter, pool de XCP-ng, nube OpenStack, cabina de almacenamiento, base de datos o recurso en la nube; en cualquier otro elemento, esas páginas indican qué recurso consultar en su lugar.
 
 ### Dónde está un elemento
 

@@ -49,9 +49,10 @@ stateDiagram-v2
 | **Running**                         | The workflow is in progress.                                                                                                                                                                                                                                          |
 | **Waiting**                         | The run is parked on a **Sleep** block and will resume on its own. It holds no worker while it waits.                                                                                                                                                                |
 | **Executed**                        | The run reached the end without failing. This is the success state: the pill reads **Executed**, not "Success".                                                                                                                                                      |
-| **Error**                           | A block stopped the run, or failed with nothing connected to its **Error** output. Also used when a queued run is never picked up, when a sleeping run's resume is lost, when a schedule expression can't be resolved, and when the workflow was turned off or archived while the run waited on a **Sleep** block. |
+| **Error**                           | A block stopped the run, or failed with nothing connected to its **Error** output. Also used when a queued run is never picked up, when a sleeping run's resume is lost, and when the workflow was turned off or archived while the run waited on a **Sleep** block. |
 | **Timeout**                         | The run took longer than allowed: 2 minutes by default. See [How long a run can take](/docs/workflows/configuration#how-long-a-run-can-take).                                                                                                                       |
-| **Execution Exceeded Current Plan** | The project has used up its workflow runs for the last 30 days, or the subscription is unpaid. The run is recorded but not executed. OneUptime Cloud only.                                                                                                           |
+| **Execution Exceeded Current Plan** | The project has used up its workflow runs for the last 30 days, or the subscription is unpaid. The run is recorded but not executed, and doesn't count towards those runs. OneUptime Cloud only.                                                                      |
+| **Not Scheduled**                   | The workflow was saved with a schedule that isn't a valid cron expression, or that names a variable that doesn't hold one. The new schedule wasn't set: the workflow keeps the one it had, if any. The row's log says what is wrong. It isn't a run, so it doesn't count towards your plan's workflow runs. |
 
 A block that takes its **Error** output — an API block answered with a 4xx, say — fails the run only when nothing is connected to **Error**. When blocks are connected there, they run, and the run can still end **Executed**. When nothing is, the rest of the run still runs, then it ends **Error**, and the last line of its **Full Log** names the block. Either way the step itself is drawn in red, so you can find it.
 
@@ -147,7 +148,7 @@ There's no "retry this run" button. Old runs are never re-run automatically, bec
 
 ## How long are runs kept?
 
-On OneUptime Cloud, runs are kept for **30 days** and then deleted — that's why both run lists describe themselves as covering the last 30 days. Self-hosted installations keep runs until you delete them; if a workflow runs very often and clutters your history, turn it off or delete it.
+On OneUptime Cloud, runs are kept for **30 days** and then deleted — that's why both run lists describe themselves as covering the last 30 days. A self-hosted installation keeps runs for 90 days, or as long as its admin sets for run logs in the Admin Dashboard, and a run still scheduled, running or waiting is kept however old it is. If a workflow runs very often and clutters your history, turn it off or delete it.
 
 Runs recorded before step tracing was added have no **Steps** content and show only their **Full Log**.
 

@@ -5,10 +5,8 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import Dictionary from "../../../Types/Dictionary";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

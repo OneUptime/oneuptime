@@ -458,16 +458,22 @@ function buildLargeServiceMap(api) {
   calls("service-checkout-api", "db-session-cache", 210000, 0, 1);
 }
 
-const DATASETS = {
-  selfHostedLegacy: buildSelfHostedLegacy,
-  selfHostedDiscovered: buildSelfHostedDiscovered,
-  aksNodeTraffic: buildAksNodeTraffic,
-  largeServiceMap: buildLargeServiceMap,
-};
+/*
+ * A Map, not an object: the name comes from the page's address, and a name
+ * every object has ("constructor", "toString") must find no dataset, as
+ * code scanning asks of a name a page is given
+ * (js/unvalidated-dynamic-method-call).
+ */
+const DATASETS = new Map([
+  ["selfHostedLegacy", buildSelfHostedLegacy],
+  ["selfHostedDiscovered", buildSelfHostedDiscovered],
+  ["aksNodeTraffic", buildAksNodeTraffic],
+  ["largeServiceMap", buildLargeServiceMap],
+]);
 
 export function loadDataset(name, api) {
-  const build = DATASETS[name];
-  if (!build) {
+  const build = DATASETS.get(name);
+  if (typeof build !== "function") {
     return false;
   }
   build(api);

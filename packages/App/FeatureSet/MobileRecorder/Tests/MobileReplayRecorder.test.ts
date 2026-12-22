@@ -5,10 +5,12 @@ import {
   IDLE_PAUSED_CUSTOM_EVENT_TAG,
   IDLE_RESUMED_CUSTOM_EVENT_TAG,
   MAX_SESSION_REPLAY_CHUNKS_PER_SESSION,
+  MOBILE_CAPTURE_INTERVAL_MS,
   MOBILE_RECORDER_KIND,
   ROUTE_CUSTOM_EVENT_TAG,
   RrwebEvent,
   RrwebEventType,
+  SESSION_REPLAY_CHECKOUT_INTERVAL_MS,
   SESSION_REPLAY_FLUSH_INTERVAL_MS,
   SESSION_REPLAY_IDLE_PAUSE_MS,
   SESSION_REPLAY_IDLE_ROLLOVER_MS,
@@ -34,6 +36,7 @@ import MobileReplayRecorder, {
   MobileReplayRecorderDependencies,
   MOBILE_POLICY_REFRESH_INTERVAL_MS,
 } from "../src/MobileReplayRecorder";
+import { NativeViewTreeNode } from "../src/NativeViewTree";
 import ReplayOutbox, { frameId } from "../src/Outbox";
 import {
   enabledConfig,
@@ -42,6 +45,7 @@ import {
   FakeKeyboard,
   FakeNativeViewTree,
   MemoryStorage,
+  RedrawingNativeViewTree,
   response,
   settle,
   startOptions,
@@ -3670,5 +3674,354 @@ describe("MobileReplayRecorder idle pause", () => {
         return post.envelope["sessionId"] === nextSessionId;
       }),
     );
+  });
+});
+
+/*
+ * Issue #12459: where the native module can tell that the screen has not
+ * redrawn since it last read it (Android), a tick does not walk the view
+ * tree again - and what goes up is what went up when every tick did.
+ */
+describe("MobileReplayRecorder on a screen that has not redrawn", () => {
+  /* harness() starts its clock here. */
+  const START_UNIX_MS: number = 100_000;
+
+  beforeEach((): void => {
+    jest.useFakeTimers();
+  });
+
+  afterEach((): void => {
+    jest.useRealTimers();
+  });
+
+  /* The clock first, then the tick due then: a capture interval at a time. */
+  const live: (
+    test: RecorderHarness,
+    milliseconds: number,
+  ) => Promise<void> = async (
+    test: RecorderHarness,
+    milliseconds: number,
+  ): Promise<void> => {
+    for (
+      let elapsed: number = 0;
+      elapsed < milliseconds;
+      elapsed += MOBILE_CAPTURE_INTERVAL_MS
+    ) {
+      test.advance(MOBILE_CAPTURE_INTERVAL_MS);
+      await jest.advanceTimersByTimeAsync(MOBILE_CAPTURE_INTERVAL_MS);
+    }
+  };
+
+  /* A title at titleX over a masked card, and whatever else is passed. */
+  const screen: (
+    titleX: number,
+    more?: Array<NativeViewTreeNode>,
+  ) => NativeViewTreeNode = (
+    titleX: number,
+    more: Array<NativeViewTreeNode> = [],
+  ): NativeViewTreeNode => {
+    return {
+      nativeId: 1,
+      kind: "view",
+      x: 0,
+      y: 0,
+      width: 390,
+      height: 844,
+      touchOriginX: 0,
+      touchOriginY: 0,
+      backgroundColor: "#ffffff",
+      children: [
+        {
+          nativeId: 2,
+          kind: "text",
+          x: titleX,
+          y: 24,
+          width: 120,
+          height: 24,
+          children: [],
+        },
+        {
+          nativeId: 3,
+          kind: "masked",
+          masked: true,
+          x: 16,
+          y: 200,
+          width: 358,
+          height: 120,
+          children: [],
+        },
+        ...more,
+      ],
+    };
+  };
+
+  const button: NativeViewTreeNode = {
+    nativeId: 4,
+    kind: "button",
+    x: 16,
+    y: 400,
+    width: 200,
+    height: 48,
+    backgroundColor: "#0055ff",
+    children: [],
+  };
+
+  /* A finger down and up again at one point. */
+  const tap: (test: RecorderHarness, x: number, y: number) => void = (
+    test: RecorderHarness,
+    x: number,
+    y: number,
+  ): void => {
+    for (const phase of ["start", "end"] as const) {
+      test.recorder.recordTouch({
+        phase,
+        x,
+        y,
+        timestamp: test.nowUnixMs(),
+        targetTag: 1,
+      });
+    }
+  };
+
+  /* The app shows something else, which its window draws to show. */
+  const show: (native: FakeNativeViewTree, tree: NativeViewTreeNode) => void = (
+    native: FakeNativeViewTree,
+    tree: NativeViewTreeNode,
+  ): void => {
+    if (native instanceof RedrawingNativeViewTree) {
+      native.change(tree);
+      return;
+    }
+    native.tree = tree;
+  };
+
+  /*
+   * Two and a half minutes of someone using the app: what they see
+   * changes, they touch it (once on the masked card) and read it, and
+   * move to another screen, through flushes and a checkout.
+   */
+  const useTheApp: (
+    native: FakeNativeViewTree,
+  ) => Promise<RecorderHarness> = async (
+    native: FakeNativeViewTree,
+  ): Promise<RecorderHarness> => {
+    native.tree = screen(16);
+    const test: RecorderHarness = harness({}, { nativeViewTree: native });
+    expect(await test.recorder.start(startOptions({ fetch: test.fetch }))).toBe(
+      true,
+    );
+    await live(test, 3_000);
+    show(native, screen(40));
+    await live(test, 2_000);
+    tap(test, 30, 250);
+    tap(test, 200, 600);
+    await live(test, 20_000);
+    show(native, screen(40, [button]));
+    await live(test, 45_000);
+    await test.recorder.setRoute("/settings");
+    show(native, screen(40));
+    await live(test, 80_000);
+    await test.recorder.stop();
+    return test;
+  };
+
+  /* A chunk as two runs can share it: their ids and send times differ. */
+  const comparable: (post: DecodedPost) => Record<string, unknown> = (
+    post: DecodedPost,
+  ): Record<string, unknown> => {
+    const fields: Record<string, unknown> = { ...post.envelope };
+    delete fields["sessionId"];
+    delete fields["tabId"];
+    delete fields["clientSendUnixMs"];
+    if (fields["meta"]) {
+      const meta: Record<string, unknown> = {
+        ...(fields["meta"] as Record<string, unknown>),
+      };
+      delete meta["visitorId"];
+      fields["meta"] = meta;
+    }
+    return fields;
+  };
+
+  const walksOverStaticMinutes: (
+    native: FakeNativeViewTree,
+    minutes: number,
+  ) => Promise<number> = async (
+    native: FakeNativeViewTree,
+    minutes: number,
+  ): Promise<number> => {
+    const test: RecorderHarness = harness({}, { nativeViewTree: native });
+    expect(await test.recorder.start(startOptions({ fetch: test.fetch }))).toBe(
+      true,
+    );
+    const walksAtStart: number = native.captures;
+    await live(test, minutes * 60_000);
+    const walks: number = native.captures - walksAtStart;
+    await test.recorder.stop();
+    return walks;
+  };
+
+  const fullSnapshotTimes: (test: RecorderHarness) => Array<number> = (
+    test: RecorderHarness,
+  ): Array<number> => {
+    return allEvents(test.posted)
+      .filter((event: RrwebEvent): boolean => {
+        return event.type === RrwebEventType.FullSnapshot;
+      })
+      .map((event: RrwebEvent): number => {
+        return event.timestamp;
+      });
+  };
+
+  test("a screen nothing changes is walked once a minute, for its checkout, instead of twice a second", async () => {
+    /* Four minutes: short of the five without input that pause capture. */
+    const walkedEveryTick: number = await walksOverStaticMinutes(
+      new FakeNativeViewTree(),
+      4,
+    );
+    const walkedOnRedraw: number = await walksOverStaticMinutes(
+      new RedrawingNativeViewTree(),
+      4,
+    );
+
+    expect(walkedEveryTick).toBe(480);
+    /* The first tick's, which starts the watch, then a checkout a minute. */
+    expect(walkedOnRedraw).toBe(5);
+  });
+
+  test("records the same events, in the same chunks, as when every tick walks the screen", async () => {
+    const everyTick: FakeNativeViewTree = new FakeNativeViewTree();
+    const onRedraw: RedrawingNativeViewTree = new RedrawingNativeViewTree();
+    const walkedEveryTick: RecorderHarness = await useTheApp(everyTick);
+    const walkedOnRedraw: RecorderHarness = await useTheApp(onRedraw);
+
+    const events: Array<RrwebEvent> = allEvents(walkedOnRedraw.posted);
+    expect(events).toEqual(allEvents(walkedEveryTick.posted));
+    expect(walkedOnRedraw.posted.map(comparable)).toEqual(
+      walkedEveryTick.posted.map(comparable),
+    );
+    /* All of it is there: the changes, the touches, the new screen. */
+    const described: Array<string> = events.map(describeEvent);
+    expect(
+      described.filter((kind: string): boolean => {
+        return kind === "incremental";
+      }).length,
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      eventsTagged(walkedOnRedraw.posted, TOUCH_CUSTOM_EVENT_TAG).map(
+        (event: RrwebEvent): unknown => {
+          return customPayload(event);
+        },
+      ),
+    ).toEqual([{ phase: "start", x: 200, y: 600 }]);
+    expect(described).toContain(ROUTE_CUSTOM_EVENT_TAG);
+    expect(fullSnapshotTimes(walkedOnRedraw)).toEqual([
+      START_UNIX_MS,
+      START_UNIX_MS + SESSION_REPLAY_CHECKOUT_INTERVAL_MS,
+      START_UNIX_MS + 70_000,
+      START_UNIX_MS + 70_000 + SESSION_REPLAY_CHECKOUT_INTERVAL_MS,
+    ]);
+
+    /* With a fraction of the walks. */
+    expect(everyTick.captures).toBeGreaterThan(290);
+    expect(onRedraw.captures).toBeLessThan(15);
+    expect(onRedraw.unchangedAnswers).toBeGreaterThan(280);
+  });
+
+  test("a change is recorded at the tick after it, as when every tick walks", async () => {
+    const native: RedrawingNativeViewTree = new RedrawingNativeViewTree();
+    native.tree = screen(16);
+    const test: RecorderHarness = harness({}, { nativeViewTree: native });
+    await test.recorder.start(startOptions({ fetch: test.fetch }));
+    await live(test, 10_000);
+    const walksBefore: number = native.captures;
+
+    show(native, screen(40));
+    await live(test, MOBILE_CAPTURE_INTERVAL_MS);
+    expect(native.captures).toBe(walksBefore + 1);
+    await live(test, 5_000);
+    expect(native.captures).toBe(walksBefore + 1);
+    await test.recorder.stop();
+
+    const moved: Array<RrwebEvent> = allEvents(test.posted).filter(
+      (event: RrwebEvent): boolean => {
+        return JSON.stringify(event).includes("left:40px");
+      },
+    );
+    expect(moved).toHaveLength(1);
+    expect(moved[0]).toMatchObject({
+      type: RrwebEventType.IncrementalSnapshot,
+      timestamp: START_UNIX_MS + 10_000 + MOBILE_CAPTURE_INTERVAL_MS,
+    });
+  });
+
+  test("a checkout, and the snapshot a new screen asks for, read the screen in full though nothing redrew", async () => {
+    const native: RedrawingNativeViewTree = new RedrawingNativeViewTree();
+    const test: RecorderHarness = harness({}, { nativeViewTree: native });
+    await test.recorder.start(startOptions({ fetch: test.fetch }));
+    await live(test, 5_000);
+    const unchangedAnswers: number = native.unchangedAnswers;
+    const fullWalks: jest.SpyInstance = jest.spyOn(native, "captureViewTree");
+
+    await test.recorder.setRoute("/settings");
+    expect(fullWalks).toHaveBeenCalledTimes(1);
+    await live(test, SESSION_REPLAY_CHECKOUT_INTERVAL_MS);
+    expect(fullWalks).toHaveBeenCalledTimes(2);
+    expect(native.unchangedAnswers).toBeGreaterThan(unchangedAnswers + 100);
+    await test.recorder.stop();
+
+    expect(fullSnapshotTimes(test)).toEqual([
+      START_UNIX_MS,
+      START_UNIX_MS + 5_000,
+      START_UNIX_MS + 5_000 + SESSION_REPLAY_CHECKOUT_INTERVAL_MS,
+    ]);
+  });
+
+  test("a change the native module missed is in the recording by the next checkout, a minute at most", async () => {
+    const native: RedrawingNativeViewTree = new RedrawingNativeViewTree();
+    native.tree = screen(16);
+    const test: RecorderHarness = harness({}, { nativeViewTree: native });
+    await test.recorder.start(startOptions({ fetch: test.fetch }));
+    await live(test, 5_000);
+
+    /* Changed, and never drawn: what a missed draw would look like. */
+    native.tree = screen(40);
+    await live(test, SESSION_REPLAY_CHECKOUT_INTERVAL_MS);
+    await test.recorder.stop();
+
+    const showing: RrwebEvent | undefined = allEvents(test.posted).find(
+      (event: RrwebEvent): boolean => {
+        return JSON.stringify(event).includes("left:40px");
+      },
+    );
+    expect(showing).toMatchObject({
+      type: RrwebEventType.FullSnapshot,
+      timestamp: START_UNIX_MS + SESSION_REPLAY_CHECKOUT_INTERVAL_MS,
+    });
+  });
+
+  test("a touch on a masked view of a screen that has not redrawn is as private as on one just walked", async () => {
+    const recordTouches: (
+      native: FakeNativeViewTree,
+    ) => Promise<Array<RrwebEvent>> = async (
+      native: FakeNativeViewTree,
+    ): Promise<Array<RrwebEvent>> => {
+      native.tree = screen(16);
+      const test: RecorderHarness = harness({}, { nativeViewTree: native });
+      await test.recorder.start(startOptions({ fetch: test.fetch }));
+      await live(test, 10_000);
+      tap(test, 30, 250);
+      tap(test, 200, 600);
+      await live(test, 1_000);
+      await test.recorder.stop();
+      return eventsTagged(test.posted, TOUCH_CUSTOM_EVENT_TAG);
+    };
+    const native: RedrawingNativeViewTree = new RedrawingNativeViewTree();
+
+    const onRedraw: Array<RrwebEvent> = await recordTouches(native);
+    expect(native.unchangedAnswers).toBeGreaterThan(15);
+    expect(onRedraw).toEqual(await recordTouches(new FakeNativeViewTree()));
+    expect(JSON.stringify(onRedraw)).not.toContain('"x":30');
+    expect(JSON.stringify(onRedraw)).toContain('"x":200');
   });
 });

@@ -410,24 +410,36 @@ tests:
               role: system_r
               type: spc_t
               level: s0
+            seccompProfile:
+              type: RuntimeDefault
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
 
-  - it: leaves the node collector's identity and security context as they were on the standard preset
+  - it: keeps the node collector on the main service account without root or spc_t on the standard preset
     template: templates/daemonset.yaml
     asserts:
       - equal:
           path: spec.template.spec.serviceAccountName
           value: oneuptime-agent-kubernetes-agent
-      - notExists:
+      - equal:
           path: spec.template.spec.securityContext
-      - notExists:
+          value:
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
           path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
 
   - it: runs the eBPF instrumentation as the eBPF service account
     template: templates/daemonset-ebpf.yaml
@@ -467,8 +479,20 @@ tests:
       - equal:
           path: spec.template.spec.serviceAccountName
           value: oneuptime-agent-kubernetes-agent
-      - notExists:
+      - equal:
           path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
 
   # --- User and group IDs ---------------------------------------------------------
   - it: lets OpenShift assign the AI agent's user and group IDs
@@ -548,9 +572,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
         template: templates/ai-agent.yaml
@@ -573,9 +597,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
         template: templates/deployment-logs-api.yaml
@@ -583,9 +607,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
         template: templates/deployment-cost-agent.yaml
@@ -767,7 +791,7 @@ tests:
           pattern: '(?m)^  transform/openshift-route-tls:\n    error_mode: ignore\n    log_statements:\n      - context: log\n        statements:\n          - set\(body\["spec"\]\["tls"\]\["key"\], "REDACTED"\) where IsMap\(body\) and body\["kind"\] == "Route" and body\["spec"\]\["tls"\]\["key"\] != nil$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        - k8s_attributes$'
+          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes$'
 
   - it: pulls none of them, and replaces nothing, on the standard preset
     template: templates/configmap-deployment.yaml

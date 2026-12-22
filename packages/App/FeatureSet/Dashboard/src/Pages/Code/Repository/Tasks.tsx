@@ -42,13 +42,11 @@ import React, {
  * what to ask. Sending opens the new task's conversation.
  */
 /*
- * A repository's page, one column: its request box and its task list start
- * and end together. The list takes this width - a row has room for its
- * state, its pull request, how long it took and why it failed - and the box
- * above it takes the same: in Code's narrower column over a wider list,
- * the two started at different places on a wide screen.
+ * A repository's page, full width beside its side menu: its request box and
+ * its task list start and end together, flush with the page header and
+ * matching its sibling tabs (Settings, Audit Logs, Production Reviews).
  */
-export const CODE_TASKS_WIDE_CLASS_NAME: string = "mx-auto w-full max-w-5xl";
+export const CODE_TASKS_WIDE_CLASS_NAME: string = "w-full";
 
 const CodeRepositoryTasks: FunctionComponent<
   PageComponentProps
@@ -175,23 +173,25 @@ const CodeRepositoryTasks: FunctionComponent<
 
       {showTaskList ? (
         <section data-testid="code-tasks" aria-labelledby="code-tasks-heading">
-          <h2
-            id="code-tasks-heading"
-            className="flex items-baseline gap-2 px-1 text-sm font-semibold text-gray-900"
-          >
-            {translator.translateText("Tasks")}
-            {taskCount ? (
-              <span
-                data-testid="code-tasks-count"
-                className="text-sm font-normal text-gray-500"
+          <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3.5 sm:px-5">
+              <h2
+                id="code-tasks-heading"
+                className="flex items-center gap-2 text-sm font-semibold text-gray-900"
               >
-                {translator.formatNumber(taskCount)}
-              </span>
-            ) : (
-              <></>
-            )}
-          </h2>
-          <div className="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+                {translator.translateText("Tasks")}
+                {taskCount ? (
+                  <span
+                    data-testid="code-tasks-count"
+                    className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium tabular-nums text-gray-600"
+                  >
+                    {translator.formatNumber(taskCount)}
+                  </span>
+                ) : (
+                  <></>
+                )}
+              </h2>
+            </div>
             <CodeTaskList
               scope={{ repositoryId: new ObjectID(repositoryId).toString() }}
               repositoryHost={{

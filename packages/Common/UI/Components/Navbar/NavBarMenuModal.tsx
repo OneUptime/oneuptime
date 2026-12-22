@@ -1,4 +1,5 @@
 import Icon from "../Icon/Icon";
+import MatchedText from "../CommandPalette/MatchedText";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import { translationKey, Translator } from "../../Utils/TranslateTemplate";
 import { MAX_PINNED_PRODUCTS } from "../../../Types/Product/ProductPins";
@@ -12,22 +13,27 @@ import Navigation from "../../Utils/Navigation";
 import useTranslateValue from "../../Utils/Translation";
 import IconProp from "../../../Types/Icon/IconProp";
 import URL from "../../../Types/API/URL";
-import type { MoreMenuItem } from "./NavBar";
+import type { MoreMenuHub, MoreMenuItem } from "./NavBar";
 import NavBarCategoryToggle, {
   CATEGORY_LIST_COLUMNS,
   NavBarCategoryToggleLayout,
 } from "./NavBarCategoryToggle";
 import {
   CategoryFolds,
+  categoryHasHubs,
   DEFAULT_HIDDEN_PRODUCTS_TITLE,
-  doesItemMatchSearch,
   getCategoryHeading,
+  getHubDescription,
+  getHubTitle,
   getItemDescription,
   getItemTitle,
   getMenuItemsWithHidden,
   groupItemsByCategory,
+  groupItemsByHub,
   isMoreMenuItemActive,
   MenuCategory,
+  MenuHub,
+  searchMenuItems,
   useCategoryFolds,
 } from "./NavBarMenuCatalog";
 import {
@@ -151,6 +157,14 @@ export interface ComponentProps {
     | ((query: string, closeMenu: () => void) => ReactElement)
     | undefined;
   /*
+   * Optional action drawn continuously in a footer bar whenever a search query
+   * is non-empty (both when products match and when none do), e.g. to bridge
+   * from the Products menu to the full Cmd/Ctrl+K command palette (#11991).
+   */
+  searchFooterAction?:
+    | ((query: string, closeMenu: () => void) => ReactElement)
+    | undefined;
+  /*
    * Defaults to visible for direct/legacy consumers. Dashboard hides it when
    * its command palette owns Cmd/Ctrl+K instead of this products menu.
    */
@@ -209,6 +223,11 @@ interface CategoryEntry {
 
 type MenuEntry = ItemEntry | CategoryEntry;
 
+interface MenuHubEntries {
+  hub: MoreMenuHub;
+  entries: Array<ItemEntry>;
+}
+
 interface MenuGroup {
   key: string;
   // The row of the products the project hides (#6814).
@@ -224,6 +243,10 @@ interface MenuGroup {
   items: Array<MoreMenuItem>;
   // The product cards on screen.
   shownEntries: Array<ItemEntry>;
+  // Cohesive hub cards for idle categories whose products carry hub metadata.
+  shownHubs: Array<MenuHubEntries>;
+  // Any unhubbed entries rendered after shownHubs when a category mixes both.
+  unhubbedEntries: Array<ItemEntry>;
 }
 
 interface RawGroup {
@@ -265,6 +288,11 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   const [activeKey, setActiveKey] = useState<string | undefined>(undefined);
   // Drives the open transition (fade + scale-in) on the first paint.
   const [isShown, setIsShown] = useState<boolean>(false);
+  // Subtle inline confirmation shown after pinning or unpinning a product.
+  const [pinFeedback, setPinFeedback] = useState<string>("");
+  const pinFeedbackTimerRef: React.MutableRefObject<ReturnType<
+    typeof setTimeout
+  > | null> = useRef<ReturnType<typeof setTimeout> | null>(null);
   /*
    * The products opened from this menu before, the most recent first, read
    * once when the menu opens (NavBarRecentProducts.ts).
@@ -274,6 +302,8 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   });
   const inputRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
+  const listboxRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
   const cellRefs: React.MutableRefObject<Array<HTMLDivElement | null>> = useRef<
     Array<HTMLDivElement | null>
   >([]);
@@ -341,17 +371,16 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   const isSearching: boolean = query.trim().length > 0;
 
   /*
-   * A product is found by its words as drawn, in the reader's language, and
-   * by its English and its keywords, so familiar acronyms still find it
-   * (NavBarMenuCatalog's doesItemMatchSearch).
+   * A product is found and ranked by its words as drawn, in the reader's
+   * language, and by its English, keywords and hub title — title matches
+   * before keywords, hubs and descriptions — so typing a product's name
+   * always surfaces it first (NavBarMenuCatalog's searchMenuItems).
    */
   const filteredItems: MoreMenuItem[] = useMemo(() => {
     if (!query.trim()) {
       return menuItems;
     }
-    return menuItems.filter((item: MoreMenuItem) => {
-      return doesItemMatchSearch(item, query, tx);
-    });
+    return searchMenuItems(menuItems, query, tx);
   }, [menuItems, query, language]);
 
   /*
@@ -371,7 +400,12 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   const showsRecentRow: boolean =
     hasRecentRow && !isSearching && recentItems.length > 0;
 
-  // Group filtered items by category, preserving first-seen order.
+  /*
+   * Group filtered items by category, preserving first-seen order: while
+   * idle, that is the catalog's order; while searching, the highest-ranked
+   * match decides both which category surfaces first and item order within
+   * each category (matching CommandPalette).
+   */
   const categoryGroups: Array<MenuCategory> = useMemo(() => {
     return groupItemsByCategory(filteredItems);
   }, [filteredItems]);
@@ -417,25 +451,68 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         entries.push(toggle);
       }
 
+      const isHiddenRow: boolean =
+        hasHiddenRow && !group.isRecent && group.title === hiddenTitle;
       const shownEntries: Array<ItemEntry> = [];
+      const shownHubs: Array<MenuHubEntries> = [];
+      const unhubbedEntries: Array<ItemEntry> = [];
 
       if (isOpen) {
-        group.items.forEach((item: MoreMenuItem) => {
-          const entry: ItemEntry = {
-            kind: "item",
-            key: `${group.isRecent ? "recent" : `item:${group.title}`}:${item.route.toString()}`,
-            flatIndex: entries.length,
-            item,
-          };
-          entries.push(entry);
-          shownEntries.push(entry);
-        });
+        const useHubs: boolean =
+          !isSearching &&
+          !group.isRecent &&
+          !isHiddenRow &&
+          categoryHasHubs(group.items);
+
+        if (useHubs) {
+          const groupedHubs: Array<MenuHub> = groupItemsByHub(group.items);
+          for (const grouped of groupedHubs) {
+            const hubEntries: Array<ItemEntry> = [];
+            for (const item of grouped.items) {
+              const entry: ItemEntry = {
+                kind: "item",
+                key: `item:${group.title}:${item.route.toString()}`,
+                flatIndex: entries.length,
+                item,
+              };
+              entries.push(entry);
+              shownEntries.push(entry);
+              hubEntries.push(entry);
+            }
+            shownHubs.push({ hub: grouped.hub, entries: hubEntries });
+          }
+
+          for (const item of group.items) {
+            if (item.hub) {
+              continue;
+            }
+            const entry: ItemEntry = {
+              kind: "item",
+              key: `item:${group.title}:${item.route.toString()}`,
+              flatIndex: entries.length,
+              item,
+            };
+            entries.push(entry);
+            shownEntries.push(entry);
+            unhubbedEntries.push(entry);
+          }
+        } else {
+          group.items.forEach((item: MoreMenuItem) => {
+            const entry: ItemEntry = {
+              kind: "item",
+              key: `${group.isRecent ? "recent" : `item:${group.title}`}:${item.route.toString()}`,
+              flatIndex: entries.length,
+              item,
+            };
+            entries.push(entry);
+            shownEntries.push(entry);
+          });
+        }
       }
 
       return {
         key: group.isRecent ? "recent" : `category:${group.title}`,
-        isHiddenRow:
-          hasHiddenRow && !group.isRecent && group.title === hiddenTitle,
+        isHiddenRow,
         index,
         title: group.title,
         isRecent: group.isRecent,
@@ -443,6 +520,8 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         isOpen,
         items: group.items,
         shownEntries,
+        shownHubs,
+        unhubbedEntries,
       };
     },
   );
@@ -511,10 +590,31 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
 
   const activeEntry: MenuEntry | undefined = entries[activeIndex];
 
-  // Play the open animation and focus the search box on mount.
+  // Play the open transition after the first paint, with a hidden-tab fallback.
   useEffect(() => {
-    setIsShown(true);
+    const open: () => void = (): void => {
+      setIsShown(true);
+    };
+
+    const frame: number = requestAnimationFrame(open);
+    const fallbackTimer: ReturnType<typeof setTimeout> = setTimeout(open, 80);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(fallbackTimer);
+    };
+  }, []);
+
+  useEffect(() => {
     inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pinFeedbackTimerRef.current) {
+        clearTimeout(pinFeedbackTimerRef.current);
+      }
+    };
   }, []);
 
   // Keep the active cell scrolled into view as the selection moves.
@@ -540,8 +640,11 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
 
   const updateQuery: (value: string) => void = (value: string): void => {
     setQuery(value);
-    // A new query puts the cursor back on its first result.
+    // A new query puts the cursor back on its first result at the top.
     setActiveKey(undefined);
+    if (listboxRef.current) {
+      listboxRef.current.scrollTop = 0;
+    }
   };
 
   // Record a selection, in a menu with a Recent row, and close the modal.
@@ -564,41 +667,6 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     }
     folds.toggle(entry.category);
     setActiveKey(entry.key);
-  };
-
-  // Wrap the portions of text that match the query in a highlight.
-  const highlightMatch: (text: string) => ReactNode = (
-    text: string,
-  ): ReactNode => {
-    const needle: string = query.trim().toLowerCase();
-    if (!needle) {
-      return text;
-    }
-    const haystack: string = text.toLowerCase();
-    const parts: ReactNode[] = [];
-    let cursor: number = 0;
-    let matchAt: number = haystack.indexOf(needle, cursor);
-    let key: number = 0;
-    while (matchAt !== -1) {
-      if (matchAt > cursor) {
-        parts.push(text.slice(cursor, matchAt));
-      }
-      parts.push(
-        <mark
-          key={`m-${key}`}
-          className="rounded-sm bg-yellow-100 px-0.5 text-inherit"
-        >
-          {text.slice(matchAt, matchAt + needle.length)}
-        </mark>,
-      );
-      key++;
-      cursor = matchAt + needle.length;
-      matchAt = haystack.indexOf(needle, cursor);
-    }
-    if (cursor < text.length) {
-      parts.push(text.slice(cursor));
-    }
-    return parts;
   };
 
   const moveTo: (index: number) => void = (index: number): void => {
@@ -716,9 +784,13 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     }
   };
 
-  // A product's card.
-  const renderProduct: (entry: ItemEntry) => ReactElement = (
+  // A product's card (compact inside a hub card, full-size otherwise).
+  const renderProduct: (
     entry: ItemEntry,
+    isCompact?: boolean,
+  ) => ReactElement = (
+    entry: ItemEntry,
+    isCompact: boolean = false,
   ): ReactElement => {
     const item: MoreMenuItem = entry.item;
     // Its words in the reader's language, looked up once (#8075).
@@ -762,33 +834,63 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
           onClick={() => {
             selectItem(item);
           }}
-          className={`group flex h-full items-start gap-3 rounded-xl border p-3 text-left transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
-            canPin ? "pe-9" : ""
-          } ${
+          className={`group flex h-full items-start rounded-xl border text-left transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            isCompact ? "gap-2.5 p-2" : "gap-3 p-3"
+          } ${canPin ? "pe-9" : ""} ${
             isActive
               ? "border-indigo-300 bg-indigo-50 shadow-sm"
               : isCurrent
                 ? "border-indigo-100 bg-indigo-50/40"
-                : "border-transparent"
+                : isCompact
+                  ? "border-transparent bg-white/80 hover:border-gray-200 hover:bg-white"
+                  : "border-transparent"
           }`}
         >
           <div
-            className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg ${colors.bg} ring-1 ${colors.ring}`}
+            className={`flex flex-shrink-0 items-center justify-center rounded-lg ${colors.bg} ring-1 ${colors.ring} ${
+              isCompact ? "h-8 w-8" : "h-10 w-10"
+            }`}
           >
             <Icon
               icon={item.icon}
-              className={`h-5 w-5 transition-transform duration-150 group-hover:scale-110 ${colors.text}`}
+              className={`transition-transform duration-150 group-hover:scale-110 ${colors.text} ${
+                isCompact ? "h-4 w-4" : "h-5 w-5"
+              }`}
             />
           </div>
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-sm font-medium text-gray-900">
-              <span className="truncate">{highlightMatch(title)}</span>
+              <span className="truncate">
+                <MatchedText text={title} search={query} />
+              </span>
               {isCurrent && (
                 <span
                   aria-hidden="true"
                   className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-indigo-500"
                 />
               )}
+              {item.attention && item.attention.count > 0 ? (
+                /*
+                 * What needs someone in it (#12790): OneUptime Health's
+                 * findings to fix, in red, or to watch, in amber - the
+                 * count drawn, what it counts said.
+                 */
+                <span
+                  data-testid="navbar-menu-attention"
+                  data-tone={item.attention.tone}
+                  title={item.attention.label}
+                  className={`flex-shrink-0 rounded-full px-1.5 text-xs font-semibold leading-4 ring-1 ring-inset ${
+                    item.attention.tone === "danger"
+                      ? "bg-red-50 text-red-700 ring-red-200"
+                      : "bg-amber-50 text-amber-800 ring-amber-200"
+                  }`}
+                >
+                  <span aria-hidden="true">
+                    {translator.formatNumber(item.attention.count)}
+                  </span>
+                  <span className="sr-only">{item.attention.label}</span>
+                </span>
+              ) : null}
               {item.neededPlan ? (
                 /*
                  * Said before the click (#6814): a product the project's
@@ -811,8 +913,12 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                 </span>
               ) : null}
             </p>
-            <p className="mt-0.5 text-xs leading-relaxed text-gray-500 line-clamp-3">
-              {highlightMatch(description)}
+            <p
+              className={`mt-0.5 text-xs leading-relaxed text-gray-500 ${
+                isCompact ? "line-clamp-2" : "line-clamp-3"
+              }`}
+            >
+              <MatchedText text={description} search={query} />
             </p>
           </div>
         </Link>
@@ -863,6 +969,18 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
               onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
                 event.stopPropagation();
                 props.onTogglePin?.(item);
+                const feedback: string = translator.translateTemplate(
+                  isPinned ? "Unpinned {{product}}" : "Pinned {{product}}",
+                  { product: title },
+                );
+                setPinFeedback(feedback);
+                if (pinFeedbackTimerRef.current) {
+                  clearTimeout(pinFeedbackTimerRef.current);
+                }
+                pinFeedbackTimerRef.current = setTimeout(() => {
+                  setPinFeedback("");
+                  pinFeedbackTimerRef.current = null;
+                }, 2500);
               }}
               className={`block rounded-md p-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                 isPinned ? "text-indigo-600" : "text-gray-400"
@@ -964,27 +1082,117 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
             </h3>
           </div>
         )}
-        {group.shownEntries.length > 0 && (
-          <div
-            id={bodyId}
-            className={`grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
-              toggle ? "col-span-full px-2 pb-2" : ""
-            }`}
-          >
-            {group.shownEntries.map(renderProduct)}
-            {group.isHiddenRow && !isSearching && props.hiddenFooter && (
-              <div
-                data-testid="navbar-menu-hidden-footer"
-                className="col-span-full px-1 pb-1 text-xs text-gray-500"
-              >
-                {props.hiddenFooter(props.onClose)}
-              </div>
-            )}
-          </div>
-        )}
+        {group.shownEntries.length > 0 &&
+          (group.shownHubs.length > 0 ? (
+            <div
+              id={bodyId}
+              className={`grid grid-cols-1 gap-3 ${
+                group.shownHubs.length > 1 ? "sm:grid-cols-2" : ""
+              } ${toggle ? "col-span-full px-3 pb-3 pt-1 ou-animate-panel-in" : ""}`}
+            >
+              {group.shownHubs.map((hubGroup: MenuHubEntries): ReactElement => {
+                const hubTitle: string = getHubTitle(hubGroup.hub, tx);
+                const hubDescription: string | undefined = getHubDescription(
+                  hubGroup.hub,
+                  tx,
+                );
+                const hubColors: IconColorClasses =
+                  ICON_COLOR_CLASSES[hubGroup.hub.iconColor || "blue"] ||
+                  ICON_COLOR_CLASSES["blue"]!;
+                const isSingleHub: boolean = group.shownHubs.length === 1;
+
+                return (
+                  <div
+                    key={hubGroup.hub.id}
+                    data-testid="navbar-menu-hub-card"
+                    data-hub-id={hubGroup.hub.id}
+                    className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3"
+                  >
+                    <div className="mb-2 flex items-start gap-2.5 px-1">
+                      {hubGroup.hub.icon && (
+                        <div
+                          className={`mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md ${hubColors.bg} ring-1 ${hubColors.ring}`}
+                        >
+                          <Icon
+                            icon={hubGroup.hub.icon}
+                            className={`h-3.5 w-3.5 ${hubColors.text}`}
+                          />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-gray-900">
+                          {hubTitle}
+                        </p>
+                        {hubDescription && (
+                          <p className="text-xs text-gray-500">
+                            {hubDescription}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div
+                      className={
+                        isSingleHub
+                          ? "grid grid-cols-1 gap-1.5 sm:grid-cols-3"
+                          : "grid grid-cols-1 gap-1"
+                      }
+                    >
+                      {hubGroup.entries.map((entry: ItemEntry) => {
+                        return renderProduct(entry, true);
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              {group.unhubbedEntries.length > 0 && (
+                <div className="col-span-full grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {group.unhubbedEntries.map((entry: ItemEntry) => {
+                    return renderProduct(entry, false);
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              id={bodyId}
+              className={`grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
+                toggle ? "col-span-full px-2 pb-2 ou-animate-panel-in" : ""
+              }`}
+            >
+              {group.shownEntries.map((entry: ItemEntry) => {
+                return renderProduct(entry, false);
+              })}
+              {group.isHiddenRow && !isSearching && props.hiddenFooter && (
+                <div
+                  data-testid="navbar-menu-hidden-footer"
+                  className="col-span-full px-1 pb-1 text-xs text-gray-500"
+                >
+                  {props.hiddenFooter(props.onClose)}
+                </div>
+              )}
+            </div>
+          ))}
       </div>
     );
   };
+
+  const foldableCategories: Array<string> = groups
+    .filter((group: MenuGroup): boolean => {
+      return Boolean(group.toggle);
+    })
+    .map((group: MenuGroup): string => {
+      return group.title;
+    });
+  const canShowExpandCollapseToggle: boolean =
+    !isSearching && folds.isEnabled && foldableCategories.length > 1;
+  const areAllCategoriesOpen: boolean =
+    canShowExpandCollapseToggle &&
+    foldableCategories.every((category: string): boolean => {
+      return folds.isOpen(category);
+    });
+  const canShowPinStatus: boolean = Boolean(props.onTogglePin);
+  const showToolbarStrip: boolean =
+    canShowPinStatus || canShowExpandCollapseToggle;
 
   return (
     <div
@@ -1001,7 +1209,8 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     >
       {/* Backdrop */}
       <div
-        className={`fixed inset-0 bg-gray-900/50 backdrop-blur-sm transition-opacity duration-200 ${
+        data-testid="navbar-menu-backdrop"
+        className={`fixed inset-0 bg-gray-900/50 backdrop-blur-sm transition-opacity duration-150 ease-out motion-reduce:transition-none ${
           isShown ? "opacity-100" : "opacity-0"
         }`}
       />
@@ -1012,11 +1221,17 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
         onClick={props.onClose}
       >
         <div className="flex min-h-full items-start justify-center p-4 sm:p-6">
+          {/*
+           * Once settled the panel carries no transform at all — a lingering
+           * scale or translate would make it a containing block for
+           * position:fixed descendants (the Modal invariant).
+           */}
           <div
-            className={`relative mt-[6vh] flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-gray-900/5 transition-all duration-200 ease-out ${
+            data-testid="navbar-menu-panel"
+            className={`relative mt-[6vh] flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-gray-900/5 transition duration-150 ease-out motion-reduce:transition-none ${
               isShown
-                ? "translate-y-0 scale-100 opacity-100"
-                : "translate-y-2 scale-[0.98] opacity-0"
+                ? "opacity-100"
+                : "translate-y-1.5 scale-[0.985] opacity-0"
             }`}
             style={{ maxHeight: "80vh" }}
             onClick={(event: React.MouseEvent<HTMLDivElement>) => {
@@ -1078,8 +1293,72 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
               ) : null}
             </div>
 
+            {/* Pinned-count status, inline pin feedback, and Expand/Collapse all */}
+            {showToolbarStrip && (
+              <div
+                data-testid="navbar-menu-toolbar"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 bg-gray-50/60 px-5 py-2"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                  {canShowPinStatus && (
+                    <span
+                      data-testid="navbar-menu-pin-count"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium tabular-nums text-gray-600"
+                    >
+                      <Icon
+                        icon={IconProp.Pin}
+                        className="h-3.5 w-3.5 flex-none text-gray-400"
+                      />
+                      <span>
+                        {translator.translateTemplate(
+                          "{{pinned}}/{{max}} pinned",
+                          {
+                            pinned: translator.formatNumber(pinnedKeys.length),
+                            max: translator.formatNumber(MAX_PINNED_PRODUCTS),
+                          },
+                        )}
+                      </span>
+                    </span>
+                  )}
+                  {pinFeedback && (
+                    <span
+                      data-testid="navbar-menu-pin-feedback"
+                      role="status"
+                      aria-live="polite"
+                      className="ou-animate-fade-in text-xs font-medium text-emerald-700"
+                    >
+                      {pinFeedback}
+                    </span>
+                  )}
+                </div>
+                {canShowExpandCollapseToggle && (
+                  <button
+                    type="button"
+                    data-testid="navbar-menu-toggle-all"
+                    onMouseDown={(
+                      event: React.MouseEvent<HTMLButtonElement>,
+                    ) => {
+                      event.preventDefault();
+                    }}
+                    onClick={() => {
+                      folds.setAllOpen(
+                        foldableCategories,
+                        !areAllCategoriesOpen,
+                      );
+                    }}
+                    className="ms-auto inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    {areAllCategoriesOpen
+                      ? tx("Collapse all")
+                      : tx("Expand all")}
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Body */}
             <div
+              ref={listboxRef}
               id="navbar-menu-listbox"
               role="listbox"
               aria-label={tx("Products")}
@@ -1133,6 +1412,16 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
                 })
               )}
             </div>
+
+            {/* Persistent Cmd+K search bridge while typing */}
+            {isSearching && props.searchFooterAction && (
+              <div
+                data-testid="navbar-menu-search-footer"
+                className="border-t border-gray-100 bg-gray-50/80 px-5 py-2.5"
+              >
+                {props.searchFooterAction(query.trim(), props.onClose)}
+              </div>
+            )}
 
             {/* Footer */}
             {props.footer && (

@@ -633,14 +633,15 @@ const signInWithPassword: (page: Page) => Promise<void> = async (
   await page.getByTestId("Sign in").click();
 };
 
-// The second step with an authenticator app's code, once signed in with a password.
+/*
+ * The second step with an authenticator app's code, once signed in with a
+ * password. OtpCodeInput auto-submits as soon as the sixth digit is entered.
+ */
 const enterAuthenticatorCode: (page: Page) => Promise<void> = async (
   page: Page,
 ): Promise<void> => {
   await signInWithPassword(page);
-  await page.getByText("Phone").click();
   await page.getByTestId("code").fill("123456");
-  await page.getByTestId("Sign in").click();
 };
 
 /*
@@ -719,7 +720,6 @@ const PAGES: Array<PageVisit> = [
     ready: visible("email"),
     steps: async (page: Page): Promise<void> => {
       await signInWithPassword(page);
-      await page.getByText("Phone").click();
       await expect(page.getByTestId("code")).toBeVisible();
     },
   },

@@ -9,7 +9,7 @@ import { getToneColors, type StatusTone } from "./StatusPill";
 interface BannerProps {
   tone?: StatusTone;
   title?: string;
-  message: string;
+  message?: string;
   icon?: keyof typeof Ionicons.glyphMap;
   actionLabel?: string;
   onAction?: () => void;
@@ -86,14 +86,16 @@ export default function Banner({
             {title}
           </AppText>
         ) : null}
-        <AppText
-          variant="subhead"
-          tone={title ? "secondary" : undefined}
-          color={title ? undefined : colors.text}
-          accessibilityRole={isAlert && !onPress ? "alert" : undefined}
-        >
-          {message}
-        </AppText>
+        {message ? (
+          <AppText
+            variant="subhead"
+            tone={title ? "secondary" : undefined}
+            color={title ? undefined : colors.text}
+            accessibilityRole={isAlert && !onPress ? "alert" : undefined}
+          >
+            {message}
+          </AppText>
+        ) : null}
         {!onPress ? actionButton : null}
       </View>
       {onPress ? (

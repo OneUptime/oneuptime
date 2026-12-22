@@ -27,7 +27,6 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import ResourceConnectionGuideCard from "../../../Components/ResourceConnection/ResourceConnectionGuideCard";
 import { getDockerHostConnectionGuide } from "../../../Components/ResourceConnection/ResourceConnectionGuides";
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import ResourceAiAgentStatusSummaryCard from "../../../Components/ResourceAiAgent/ResourceAiAgentStatusSummaryCard";
 import { getResourceAiAgentDescriptor } from "../../../Components/ResourceAiAgent/ResourceAiAgentDescriptors";
@@ -68,11 +67,8 @@ import YAxis, {
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
-import {
-  AutoRefreshInterval,
-  getAutoRefreshIntervalInMs,
-} from "Common/Types/Dashboard/DashboardViewConfig";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
+import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
 import {
   RESOURCE_HERO_CONTROLS_CLASS_NAME,
   RESOURCE_HERO_CONTROLS_TEST_ID,
@@ -123,7 +119,9 @@ import useContainerHostReadings, {
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -131,6 +129,17 @@ import React, {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { formatRelativeTime } from "../../../Components/Home/HomeRelativeTime";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 interface TopContainerRow {
   name: string;
@@ -241,21 +250,6 @@ const DockerHostOverview: FunctionComponent<
    * Last Seen and Agent Version along with the rest of the page.
    */
   const [detailsRefresher, setDetailsRefresher] = useState<boolean>(false);
-  const [autoRefreshInterval, setAutoRefreshInterval] =
-    useState<AutoRefreshInterval>(() => {
-      if (typeof window === "undefined") {
-        return AutoRefreshInterval.THIRTY_SECONDS;
-      }
-      const stored: string | null =
-        window.localStorage?.getItem(REFRESH_STORAGE_KEY) ?? null;
-      if (
-        stored &&
-        (Object.values(AutoRefreshInterval) as Array<string>).includes(stored)
-      ) {
-        return stored as AutoRefreshInterval;
-      }
-      return AutoRefreshInterval.THIRTY_SECONDS;
-    });
 
   /*
    * A chart zoom, its reset, the picker and the Refresh button each start a
@@ -376,17 +370,15 @@ const DockerHostOverview: FunctionComponent<
         "container.cpu.utilization",
         AggregationType.Avg,
       );
-      cpuPerContainerAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the container each value is kept per (#12507).
+      cpuPerContainerAgg.groupByAttributeKeys = [CONTAINER_NAME_ATTR];
 
       const memPerContainerAgg: AggregateBy<Metric> = buildAggregateBy(
         "container.memory.percent",
         AggregationType.Avg,
       );
-      memPerContainerAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the container each value is kept per (#12507).
+      memPerContainerAgg.groupByAttributeKeys = [CONTAINER_NAME_ATTR];
 
       /*
        * `container.network.io.usage.{rx,tx}_bytes` are cumulative
@@ -401,17 +393,23 @@ const DockerHostOverview: FunctionComponent<
         "container.network.io.usage.rx_bytes",
         AggregationType.Max,
       );
-      netRxAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the container and interface each counter's rate is taken per (#12507).
+      netRxAgg.groupByAttributeKeys = [
+        CONTAINER_NAME_ATTR,
+        "interface",
+        "network.interface",
+      ];
 
       const netTxAgg: AggregateBy<Metric> = buildAggregateBy(
         "container.network.io.usage.tx_bytes",
         AggregationType.Max,
       );
-      netTxAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by the container and interface each counter's rate is taken per (#12507).
+      netTxAgg.groupByAttributeKeys = [
+        CONTAINER_NAME_ATTR,
+        "interface",
+        "network.interface",
+      ];
 
       /*
        * `container.pids.count` is the number of processes inside each
@@ -422,9 +420,8 @@ const DockerHostOverview: FunctionComponent<
         "container.pids.count",
         AggregationType.Avg,
       );
-      pidsAgg.groupBy = {
-        attributes: true,
-      };
+      // Grouped by a row a container, summed per bucket (#12507).
+      pidsAgg.groupByAttributeKeys = [CONTAINER_NAME_ATTR];
 
       /*
        * Heartbeat uses the synthetic per-host beat. For Docker, the
@@ -940,12 +937,15 @@ const DockerHostOverview: FunctionComponent<
     });
   }, [timeRange]);
 
-  useEffect(() => {
-    const ms: number | null = getAutoRefreshIntervalInMs(autoRefreshInterval);
-    if (ms === null) {
-      return undefined;
-    }
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+  /*
+   * Pauses while the tab is hidden and catches up once when it is shown
+   * again; the reader's interval is kept under REFRESH_STORAGE_KEY. The
+   * details card re-reads Last Seen and Agent Version on every tick, while
+   * the stats fetch runs or not.
+   */
+  const { autoRefreshInterval, setAutoRefreshInterval } = useAutoRefresh({
+    storageKey: REFRESH_STORAGE_KEY,
+    onRefresh: (): void => {
       // Let a fetch that is still running land (see fetchInFlightRef).
       if (!fetchInFlightRef.current) {
         fetchStatsRef.current().catch((err: Error) => {
@@ -955,20 +955,8 @@ const DockerHostOverview: FunctionComponent<
       setDetailsRefresher((prev: boolean) => {
         return !prev;
       });
-    }, ms);
-    return () => {
-      clearInterval(timer);
-    };
-  }, [autoRefreshInterval]);
-
-  const onAutoRefreshIntervalChange: (interval: AutoRefreshInterval) => void = (
-    interval: AutoRefreshInterval,
-  ): void => {
-    setAutoRefreshInterval(interval);
-    if (typeof window !== "undefined") {
-      window.localStorage?.setItem(REFRESH_STORAGE_KEY, interval);
-    }
-  };
+    },
+  });
 
   const onManualRefresh: () => void = (): void => {
     fetchStatsRef.current().catch((err: Error) => {
@@ -983,7 +971,7 @@ const DockerHostOverview: FunctionComponent<
     return (
       <AutoRefreshControl
         autoRefreshInterval={autoRefreshInterval}
-        onAutoRefreshIntervalChange={onAutoRefreshIntervalChange}
+        onAutoRefreshIntervalChange={setAutoRefreshInterval}
         onManualRefresh={onManualRefresh}
         isRefreshing={isRefreshing}
         lastRefreshedAt={lastRefreshedAt}
@@ -1798,11 +1786,13 @@ const DockerHostOverview: FunctionComponent<
        * What Security Events found about it this week, for whoever
        * may read it (Components/SecurityConnections).
        */}
-      <ResourceSecurityCard
-        kind={SecurityConnectionKind.DockerHost}
-        modelId={modelId}
-        refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
-      />
+      <Suspense fallback={<></>}>
+        <ResourceSecurityCard
+          kind={SecurityConnectionKind.DockerHost}
+          modelId={modelId}
+          refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
+        />
+      </Suspense>
       {renderCharts()}
       {renderTopContainers()}
       {/*

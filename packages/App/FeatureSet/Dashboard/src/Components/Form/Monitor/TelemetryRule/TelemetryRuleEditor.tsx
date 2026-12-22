@@ -23,7 +23,9 @@ import { MonitorStepExceptionMonitorUtil } from "Common/Types/Monitor/MonitorSte
 import { MonitorStepLogMonitorUtil } from "Common/Types/Monitor/MonitorStepLogMonitor";
 import { MonitorStepMetricMonitorUtil } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import { MonitorStepTraceMonitorUtil } from "Common/Types/Monitor/MonitorStepTraceMonitor";
-import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "Common/Types/Monitor/MonitorType";
 import TelemetryAlertRuleUtil, {
   TelemetryAlertRule,
   TelemetryAlertRuleAction,
@@ -185,6 +187,49 @@ const EXCEPTION_MEASURE_CHOICES: Array<{ value: CheckOn; label: string }> = [
   },
 ];
 
+const PROFILE_MEASURE_CHOICES: Array<{ value: CheckOn; label: string }> = [
+  {
+    value: CheckOn.ProfileCount,
+    label: TelemetryRuleCopy.profileMeasureCount,
+  },
+  {
+    value: CheckOn.ProfileFunctionShare,
+    label: TelemetryRuleCopy.profileMeasureFunctionShare,
+  },
+];
+
+const LLM_MEASURE_CHOICES: Array<{ value: CheckOn; label: string }> = [
+  {
+    value: CheckOn.LlmBadAnswerPercent,
+    label: TelemetryRuleCopy.llmMeasureBadPercent,
+  },
+  {
+    value: CheckOn.LlmBadAnswerCount,
+    label: TelemetryRuleCopy.llmMeasureBadCount,
+  },
+  {
+    value: CheckOn.LlmAnswerCount,
+    label: TelemetryRuleCopy.llmMeasureTotalCount,
+  },
+];
+
+const getMeasureChoicesForMonitorType: (
+  monitorType: MonitorType,
+) => Array<{ value: CheckOn; label: string }> = (
+  monitorType: MonitorType,
+): Array<{ value: CheckOn; label: string }> => {
+  switch (monitorType) {
+    case MonitorType.Exceptions:
+      return EXCEPTION_MEASURE_CHOICES;
+    case MonitorType.Profiles:
+      return PROFILE_MEASURE_CHOICES;
+    case MonitorType.Llm:
+      return LLM_MEASURE_CHOICES;
+    default:
+      return [];
+  }
+};
+
 const ROLLING_TIME_OPTIONS: Array<DropdownOption> =
   METRIC_RULE_WINDOW_OPTIONS.map(
     (option: { value: RollingTime; label: string }): DropdownOption => {
@@ -326,7 +371,8 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
   });
 
   const rule: TelemetryAlertRule | null = read.rule;
-  const isMetric: boolean = monitorType === MonitorType.Metrics;
+  const isMetric: boolean =
+    MonitorTypeHelper.isMetricBackedMonitor(monitorType);
 
   const conditionLabelId: string = useId();
   const valueInputId: string = useId();
@@ -424,7 +470,10 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
         monitorType,
         monitorStep,
       }),
-      rollingTime: TelemetryAlertRuleUtil.getRollingTime(monitorStep),
+      rollingTime: TelemetryAlertRuleUtil.getRollingTime(
+        monitorStep,
+        monitorType,
+      ),
       onChange: windowChange,
       description: isMetric
         ? TelemetryRuleCopy.metricWindowFieldDescription
@@ -589,6 +638,9 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
   }
 
   const isAnomaly: boolean = TelemetryAlertRuleUtil.isAnomaly(rule.filterType);
+  const isPresence: boolean = TelemetryAlertRuleUtil.isPresence(
+    rule.filterType,
+  );
   const isForecast: boolean = TelemetryAlertRuleUtil.isForecast(
     rule.filterType,
   );
@@ -598,14 +650,14 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
       monitorType,
       measure: rule.measure,
       current: rule.filterType,
-      isPromQL: MonitorStepMetricMonitorUtil.isPromQL(
-        monitorStep.data?.metricMonitor,
-      ),
+      isPromQL:
+        monitorType === MonitorType.Metrics &&
+        MonitorStepMetricMonitorUtil.isPromQL(monitorStep.data?.metricMonitor),
     }),
   );
 
   const metricAliases: Array<string> = isMetric
-    ? TelemetryAlertRuleUtil.getMetricAliases(monitorStep)
+    ? TelemetryAlertRuleUtil.getMetricAliases(monitorStep, monitorType)
     : [];
   const effectiveAlias: string | undefined = isMetric
     ? getRuleMetricAlias({ monitorStep, rule })
@@ -619,6 +671,7 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
 
   const valueError: string | undefined =
     !isAnomaly &&
+    !isPresence &&
     rule.threshold === undefined &&
     (isValueTouched || props.showErrors)
       ? translator.translateText(TelemetryRuleCopy.valueRequired)
@@ -692,9 +745,9 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
       <></>
     );
 
-  // A forecast reads every value of the window into one trend.
+  // A forecast reads every value into one trend; presence checks whether any data arrived.
   const aggregationField: ReactElement =
-    isMetric && !isForecast ? (
+    isMetric && !isForecast && !isPresence ? (
       <div data-testid="telemetry-rule-aggregation">
         <FieldLabelElement
           id={aggregationLabelId}
@@ -743,15 +796,16 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
       });
 
   /*
-   * What an Exceptions rule alerts on: how many exceptions, new ones,
-   * ones that came back, or a rise over the usual count
-   * (ExceptionMonitorEvaluation). Other monitor types have one measure.
+   * What a multi-measure rule alerts on (Exceptions, Profiles, AI / LLM).
+   * Other monitor types have one measure.
    */
   const measure: CheckOn | null = TelemetryAlertRuleUtil.getRuleMeasure({
     monitorType,
     rule,
   });
-  const measureOptions: Array<DropdownOption> = EXCEPTION_MEASURE_CHOICES.map(
+  const availableMeasureChoices: Array<{ value: CheckOn; label: string }> =
+    getMeasureChoicesForMonitorType(monitorType);
+  const measureOptions: Array<DropdownOption> = availableMeasureChoices.map(
     (choice: { value: CheckOn; label: string }): DropdownOption => {
       return {
         value: choice.value,
@@ -760,7 +814,7 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
     },
   );
   const measureField: ReactElement =
-    monitorType === MonitorType.Exceptions ? (
+    availableMeasureChoices.length > 1 ? (
       <div className="mb-4 sm:max-w-xs" data-testid="telemetry-rule-measure">
         <FieldLabelElement
           id={measureLabelId}
@@ -775,8 +829,21 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
           })}
           options={measureOptions}
           onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
-            if (value && isExceptionMeasure(value)) {
-              changeCondition(getMeasureChange({ rule, measure: value }));
+            if (
+              value &&
+              ((monitorType === MonitorType.Exceptions &&
+                isExceptionMeasure(value)) ||
+                TelemetryAlertRuleUtil.getMeasureOptions(monitorType).includes(
+                  value as CheckOn,
+                ))
+            ) {
+              changeCondition(
+                getMeasureChange({
+                  monitorType,
+                  rule,
+                  measure: value as CheckOn,
+                }),
+              );
             }
           }}
         />
@@ -822,7 +889,9 @@ const TelemetryRuleEditor: FunctionComponent<ComponentProps> = (
     </div>
   );
 
-  const valueField: ReactElement = isAnomaly ? (
+  const valueField: ReactElement = isPresence ? (
+    <></>
+  ) : isAnomaly ? (
     <div data-testid="telemetry-rule-sensitivity">
       <FieldLabelElement
         id={sensitivityLabelId}

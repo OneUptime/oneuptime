@@ -88,18 +88,17 @@ Daarna, ongeveer in volgorde van nut:
 
 ## Waar alles staat
 
-Zodra u een statuspagina hebt geopend, is haar eigen linkermenu in acht secties ingedeeld. Gebruik het als kaart voor de rest van dit deel van de documentatie.
+Zodra u een statuspagina hebt geopend, is haar eigen linkermenu in zeven secties ingedeeld. Gebruik het als kaart voor de rest van dit deel van de documentatie.
 
 | Sectie | Wat erin staat |
 | --- | --- |
 | **Overzicht** | **Overzicht**, **Aankondigingen**, **Eigenaren**. |
 | **Middelen** | Eén scherm **Middelen** (de groepen links, de monitoren van de geselecteerde groep rechts). |
-| **Regels** | **Monitorregels**: regels die elke overeenkomende monitor aan de pagina toevoegen, nu en later. |
+| **Regels** | **Monitorregels**: regels die elke overeenkomende monitor aan de pagina toevoegen, nu en later. **Monitorgroepregels**: hetzelfde voor monitorgroepen, elk als één rij toegevoegd, waar het project monitorgroepen heeft ingeschakeld. |
 | **Abonnees** | **Abonnees** (één pagina, met een tabblad voor elk kanaal: E-mail, SMS, Slack, Microsoft Teams en Webhook), **Abonneeinstellingen**, **Meldingslogboeken**: wat er naar abonnees is verzonden. |
-| **Huisstijl** | **Huisstijl** (logo, titel, favicon, links, voettekst, kleuren en talen, op één pagina), **Aangepaste domeinen**, **HTML, CSS & JavaScript**. |
-| **Beveiliging** | **Toegang** (wie de pagina mag zien), **Privégebruikers**, **Single Sign-On** (een tabblad voor SAML en een voor OIDC), **SCIM**. |
+| **Huisstijl** | **Weergave** (logo, titel, favicon, links, voettekst, kleuren, talen en aangepaste HTML, CSS en JavaScript met live voorbeeld), **Aangepaste domeinen**. |
 | **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenten**: de pagina als code. |
-| **Geavanceerd** | **MCP**, **Ingesloten status**, **Rapporten**, **Aangepaste velden**, **Instellingen**, **Auditlogboeken**, **Statuspagina verwijderen**. |
+| **Geavanceerd** | **Toegang & beveiliging** (wie de pagina mag zien, privégebruikers, Single Sign-On voor SAML en OIDC, en SCIM), **Delen & rapporten** (e-mailrapporten, ingesloten statusbadge en MCP), **Aangepaste velden**, **Instellingen**, **Auditlogboeken**, **Statuspagina verwijderen**. |
 
 Alleen **Overzicht** en **Middelen**, wat de pagina toont, beginnen open. Alle andere secties beginnen ingeklapt, net als de weinig gebruikte secties van elk menu in OneUptime: klik op de titel van een sectie om haar pagina's te tonen. Een sectie gaat vanzelf open wanneer u op een van haar pagina's bent, zoals **Instellingen** of **Abonnees**.
 
@@ -120,6 +119,7 @@ De openbare pagina is een eigen applicatie, met een kleine set routes:
 - `/incidents` en `/incidents/:id`: de lijst met incidenten en één incident.
 - `/announcements` en `/announcements/:id`.
 - `/scheduled-events` en `/scheduled-events/:id`.
+- `/requests` — het tabblad **Verzoeken**, waar bezoekers de formulieren invullen die de pagina koppelt en hun verzonden verzoeken opvolgen. Het verschijnt alleen als de pagina een formulier koppelt.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` en `/unsubscribe/:token`: de links in de berichten die abonnees krijgen.
 - `/rss`: de feed.
@@ -154,6 +154,7 @@ Wat bezoekers zien, stelt u in op één kaart: **Wat uw statuspagina toont**, on
 - **Alleen incidenten tonen die tot deze pagina zijn beperkt** (`onlyShowScopedIncidents`): ook in de incidentenrij, standaard uit. Zet het aan en de pagina toont, en meldt aan haar abonnees, alleen de incidenten die met **Beperken tot deze statuspagina's** tot haar zijn beperkt. Incidenten die tot geen enkele pagina zijn beperkt, ook die welke een monitor, Slack, Microsoft Teams, de API of AI zelf opent, komen er nooit op totdat iemand de pagina eraan toevoegt. Het bepaalt ook welke incidenten hun episoden op de pagina brengen, daarom blijft het beschikbaar wanneer **Incidenten weergeven** uit staat. Voor pagina's die monitoren delen maar verschillende doelgroepen bedienen, zie [Eén statuspagina per doelgroep](/docs/status-pages/one-status-page-per-audience).
 - **Episoden weergeven** (`showEpisodesOnStatusPage`): standaard aan, met **De laatste … dagen weergeven** (`showEpisodeHistoryInDays`, standaard 14) en **Episodelabels weergeven** (`showEpisodeLabelsOnStatusPage`, standaard uit). Episoden zijn een eigen model met eigen endpoints, geen weergave van incidenten.
 - **Incidenten gegroepeerd per episode weergeven** (`groupIncidentsByEpisode`): onder **Episoden weergeven**, standaard aan voor een nieuwe statuspagina, en beschikbaar zolang de pagina zowel incidenten als episoden toont. Elke episode verschijnt dan als één kaart: wat er is gebeurd, de resources die haar incidenten raken, met hun naam op de pagina, en haar incidenten, eronder ingeklapt tot een bezoeker ze uitklapt, elk met zijn status en een link naar zijn eigen pagina. Die incidenten krijgen geen eigen kaart; een incident dat in geen enkele episode zit die de pagina toont, houdt zijn kaart. De kaart vermeldt alleen de incidenten die de pagina los van de episode zou tonen, nooit een incident dat verborgen is op statuspagina's, privé is, tot andere pagina's is beperkt of bij een monitor hoort die niet op de pagina staat, en een episode zonder zulke incidenten wordt niet vermeld. Staat de schakelaar uit, dan heeft elk incident en elke episode een eigen kaart, zodat een incident in een episode twee keer verschijnt. Of de schakelaar nu aan of uit staat, de pagina van een episode toont die incidenten, en de pagina van een incident vermeldt van welke episode het deel uitmaakt. Op een pagina die is gemaakt voordat deze instelling bestond, staat ze uit, en die pagina blijft tonen wat ze altijd toonde, tot u de instelling aanzet.
+- **Gerelateerde incidenten bij episodes weergeven** (`showRelatedIncidentsOnEpisodes`) — onder **Episodes weergeven**, standaard aan en beschikbaar zolang de pagina zowel incidenten als episodes toont. Aan toont elke episode zijn afzonderlijke incidenten onder **Gerelateerde incidenten** op zijn kaart, zijn eigen pagina en in de RSS-feed. Zet dit uit om bij een episode alleen de getroffen resources (met hun namen op de statuspagina) te tonen zonder de afzonderlijke incidenten te vermelden; wanneer **Incidenten gegroepeerd per episode weergeven** ook aan staat, tonen de dagdetails van de uptimegeschiedenis ook de episode in plaats van de gegroepeerde incidenten.
 - **Aankondigingen weergeven** (`showAnnouncementsOnStatusPage`): standaard aan, met **De laatste … dagen weergeven** (`showAnnouncementHistoryInDays`, standaard 14).
 - **Onderhoudsgebeurtenissen tonen** (`showScheduledMaintenanceEventsOnStatusPage`): standaard aan, met **De laatste … dagen weergeven** (`showScheduledEventHistoryInDays`, standaard 14) en **Labels van onderhoudsgebeurtenissen tonen** (`showScheduledEventLabelsOnStatusPage`, standaard uit).
 - **Uptimegeschiedenis**: alles over de uptime van de pagina, in één rij:

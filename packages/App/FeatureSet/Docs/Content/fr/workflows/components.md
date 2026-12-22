@@ -63,6 +63,8 @@ Faites une requête HTTP vers n'importe quelle URL. Il y a un bloc par méthode 
 | **En-têtes de la requête** | Les en-têtes à envoyer, comme une clé d'API. Sous **Plus de champs**. Leurs valeurs sont masquées dans le journal de l'exécution.    |
 | **Autoriser les certificats auto-signés** | Sous **Plus de champs**, désactivé par défaut. Activé, le bloc accepte tout certificat que le serveur présente, donc un certificat auto-signé fonctionne, mais il ne vérifie alors ni le nom d'hôte ni les dates de validité, et toute personne sur le chemin réseau pourrait lire la requête, en-têtes compris, et modifier la réponse. |
 | **Certificat de l'AC** | Sous **Plus de champs**, tant que **Autoriser les certificats auto-signés** est désactivé. Le certificat, au format PEM, de l'AC qui a signé le certificat du serveur, ou celui du serveur lui-même s'il est auto-signé. Le bloc ne fait alors confiance qu'à ce certificat, et vérifie toujours le nom d'hôte et les dates de validité. |
+| **Nouvelles tentatives** | Sous **Plus de champs**, facultatif. Nombre de nouvelles tentatives si la requête échoue avec une erreur transitoire (0 à 5). Par défaut : 0. |
+| **Délai avant nouvelle tentative (ms)** | Sous **Plus de champs**, facultatif. Délai initial en millisecondes avant la première nouvelle tentative (double à chaque tentative). Par défaut : 1000. |
 
 | Sortie      | Quand                                                                                          |
 | ----------- | ---------------------------------------------------------------------------------------------- |
@@ -92,12 +94,15 @@ Générez une réponse textuelle à partir d'un prompt et d'un contexte JSON fac
 | **Contexte**               | Du JSON facultatif que vous envoyez délibérément. Il est ajouté après un marqueur explicite de fin de message et traité comme des données non fiables.            |
 | **Température**           | Sous **Plus de champs**. La variation, de `0` à `1` ; la valeur par défaut est `0.2`, pour une automatisation prévisible. Les modèles Claude actuels, Opus 4.7 et ultérieurs ainsi que tous les modèles Claude 5, choisissent leur propre échantillonnage : OneUptime retire **Température** de leurs requêtes, qui n'a donc aucun effet sur eux. |
 | **Nombre maximal de jetons en sortie** | Sous **Plus de champs**. De `1` à `4096` ; la valeur par défaut est `1024`.                                                                                      |
+| **Utiliser les outils d'observabilité** | Sous **Plus de champs**. Désactivé par défaut. Lorsqu'il est activé, le modèle peut exécuter des requêtes bornées en lecture seule sur les journaux, métriques, traces, exceptions, incidents, SLO et modifications récentes de ce projet. |
+| **Nombre maximal d'étapes** | Sous **Plus de champs** lorsque **Utiliser les outils d'observabilité** est activé. De `1` à `15` ; la valeur par défaut est `5`. |
+| **Schéma JSON de sortie** | Sous **Plus de champs**. Schéma JSON facultatif. Lorsqu'il est défini, la réponse est analysée et validée selon le schéma, puis renvoyée dans **Sortie structurée**. |
 
 System Instructions, Prompt et le Context sérialisé sont limités ensemble à 50 000 caractères. Une image incorporée en base64, comme la capture d'écran d'un moniteur synthétique dans la description d'un incident, est remplacée par une courte note comme `[image omitted: PNG, 340 KB]` avant la mesure, car le modèle lit du texte, pas des images. Le journal de l'exécution indique ce qui a été omis. La requête au fournisseur dure au plus 60 secondes et n'est tentée qu'une fois. Au plus trois requêtes d'IA de flux de travail peuvent s'exécuter en même temps par projet.
 
-Il renvoie **Réponse** (le texte généré), **Fournisseur** et **Modèle** (ce qui a répondu), **Jetons au total** et **Jetons de complétion** (l'utilisation déclarée par le fournisseur), **ID du journal LLM** (l'entrée de l'appel dans les journaux IA) et **Erreur**.
+Il renvoie **Réponse** (le texte généré), **Sortie structurée** (JSON validé lorsque **Schéma JSON de sortie** est défini), **Fournisseur** et **Modèle** (ce qui a répondu), **Jetons au total** et **Jetons de complétion** (l'utilisation déclarée par le fournisseur), **Appels d'outils** et **Étapes utilisées** (utilisation des outils en lecture seule et tours du modèle), **ID du journal LLM** (l'entrée de l'appel dans les journaux IA) et **Erreur**.
 
-Reliez **Succès** aux blocs qui utilisent la réponse, et **Erreur** à une solution de repli : les échecs de validation, d'accès, de fournisseur, de budget, de facturation et de délai le prennent tous. Le bloc n'envoie aucun outil : le modèle ne peut donc pas interroger OneUptime, appeler des API ni modifier des données de lui-même.
+Reliez **Succès** aux blocs qui utilisent la réponse, et **Erreur** à une solution de repli : les échecs de validation, d'accès, de fournisseur, de budget, de facturation et de délai le prennent tous. Par défaut, le bloc n'envoie aucun outil ; lorsque **Utiliser les outils d'observabilité** est activé, seules les requêtes OneUptime en lecture seule sont disponibles, si bien que le modèle ne peut jamais modifier des données ni appeler d'API externes de lui-même.
 
 > [!WARNING]
 > La sortie du modèle est du texte non fiable. Relisez-la avant qu'elle n'atteigne des clients, et ne laissez jamais du texte libre généré par l'IA décider seul d'une action destructrice. Voir [Composants IA](/docs/workflows/configuration#composants-ia) pour ce qui est envoyé au fournisseur, ce qui est journalisé et ce que cela coûte.
@@ -108,8 +113,11 @@ Publiez un message dans un canal Slack via un webhook entrant.
 
 | Paramètre                      | Ce qu'il fait                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Canal Slack connecté** | Facultatif. Un canal de votre espace de travail Slack connecté, ou un nom ou identifiant de canal. Laissez vide pour utiliser une URL de webhook entrant Slack ci-dessous. |
 | **URL du webhook entrant Slack** | Le webhook du canal dans lequel publier. Il doit commencer par `https://hooks.slack.com/services/`. Le guide de Slack pour [en créer un](https://api.slack.com/messaging/webhooks) prend quelques minutes.      |
 | **Texte du message**               | Le texte à envoyer. Il est envoyé exactement comme vous le tapez : utilisez donc la mise en forme propre à Slack, `*bold*`, `_italic_`, `~strikethrough~` et `<https://example.com|a link>`. Un texte plus long qu'une section Slack (3 000 caractères) part en plusieurs sections ; au-delà de dix sections, il est coupé et se termine par "… (truncated — see OneUptime for the full text)". |
+| **Nouvelles tentatives** | Sous **Plus de champs**, facultatif. Nombre de nouvelles tentatives si la requête échoue avec une erreur transitoire (0 à 5). Par défaut : 0. |
+| **Délai avant nouvelle tentative (ms)** | Sous **Plus de champs**, facultatif. Délai initial en millisecondes avant la première nouvelle tentative (double à chaque tentative). Par défaut : 1000. |
 
 **Succès** se produit quand Slack a accepté le message et **Erreur** quand il l'a refusé, avec la raison donnée par Slack dans **Erreur**. Ces blocs publient via le webhook indiqué dans leurs paramètres, et non via la connexion Slack de votre projet.
 
@@ -119,8 +127,12 @@ Publiez un message dans un canal Microsoft Teams. Le bloc s'appelle **Envoyer un
 
 | Paramètre                      | Ce qu'il fait                                                                                                                                                                                                                                   |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Équipe Teams connectée** | Facultatif. Une équipe de votre espace de travail Microsoft Teams connecté, ou un identifiant d'équipe, utilisé avec un canal Teams connecté. |
+| **Canal Teams connecté** | Facultatif. Un canal de votre espace de travail Microsoft Teams connecté, ou un nom ou identifiant de canal. Laissez vide pour utiliser une URL de webhook entrant Teams ci-dessous. |
 | **URL du webhook entrant Teams** | Le webhook du canal dans lequel publier, une URL `https` sur `office.com`, `office365.com`, `logic.azure.com` ou `environment.api.powerplatform.com`. Le guide de Microsoft montre comment [en créer un avec les Workflows de Teams](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Texte du message**               | Le texte à envoyer. Un message plus grand que ce qu'accepte un webhook entrant (environ 12 000 caractères, mesurés tels qu'envoyés) est coupé et se termine par "… (truncated — see OneUptime for the full text)".                              |
+| **Nouvelles tentatives** | Sous **Plus de champs**, facultatif. Nombre de nouvelles tentatives si la requête échoue avec une erreur transitoire (0 à 5). Par défaut : 0. |
+| **Délai avant nouvelle tentative (ms)** | Sous **Plus de champs**, facultatif. Délai initial en millisecondes avant la première nouvelle tentative (double à chaque tentative). Par défaut : 1000. |
 
 ## Discord
 
@@ -130,6 +142,8 @@ Publiez un message dans un canal Discord via un webhook entrant.
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **URL du webhook entrant Discord** | Le webhook du canal, une URL `https` sur `discord.com` ou `discordapp.com`.                                                                         |
 | **Texte du message**                 | Le texte à envoyer. Un message de plus de 2 000 caractères, la limite de Discord, est coupé et se termine par "… (truncated — see OneUptime for the full text)". |
+| **Nouvelles tentatives** | Sous **Plus de champs**, facultatif. Nombre de nouvelles tentatives si la requête échoue avec une erreur transitoire (0 à 5). Par défaut : 0. |
+| **Délai avant nouvelle tentative (ms)** | Sous **Plus de champs**, facultatif. Délai initial en millisecondes avant la première nouvelle tentative (double à chaque tentative). Par défaut : 1000. |
 
 ## Telegram
 
@@ -159,7 +173,7 @@ Sous **Plus de champs** :
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Pseudo**                             | Le nom sous lequel le message est envoyé. Par défaut `OneUptime`. Si le pseudonyme est pris, le bloc l'essaie avec un tiret bas ou un chiffre ajouté, puis avec l'un d'eux à la place de ses derniers caractères, pour un serveur qui n'accepte pas de pseudonyme plus long. |
 | **Port**                                 | Le port du serveur. Par défaut `6697`, ou `6667` avec **Désactiver TLS** activé.                                                                                                                                      |
-| **Désactiver TLS**                          | Le bloc se connecte en TLS et vérifie le certificat du serveur. N'activez ce paramètre que pour un serveur qui ne propose pas TLS ; tout mot de passe est alors envoyé en clair. Pour faire confiance à un certificat émis par votre propre autorité de certification, une installation auto-hébergée définit plutôt `NODE_EXTRA_CA_CERTS`. |
+| **Désactiver TLS**                          | Le bloc se connecte en TLS et vérifie le certificat du serveur. N'activez ce paramètre que pour un serveur qui ne propose pas TLS ; tout mot de passe est alors envoyé en clair. Pour faire confiance à un certificat émis par votre propre autorité de certification, une installation auto-hébergée définit plutôt `TRUSTED_CA_CERTIFICATES_FILE` sous Docker Compose, ou `ssl.trustedCaBundle` sous Kubernetes. L'un comme l'autre définit `NODE_EXTRA_CA_CERTS` pour OneUptime. |
 | **Clé du canal**                          | La clé d'un canal qui en a une (mode `+k`).                                                                                                                                                                        |
 | **Envoyer sans rejoindre**                 | Publie sans rejoindre le canal, pour que le canal ne voie pas le bloc arriver et repartir. Ne fonctionne que là où le canal accepte des messages de l'extérieur (pas de mode `+n`).                                 |
 | **Mot de passe du serveur**                      | Un mot de passe que le serveur ou votre bouncer demande à la connexion.                                                                                                                                           |

@@ -32,7 +32,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$REPO_ROOT/Scripts/PackageManagers/GitHubDeployKey.sh"
 
 BUILD="$SCRIPT_DIR/BuildCodingAgentPlugin.js"
-OWN_FIELDS="$REPO_ROOT/packages/App/FeatureSet/MCP/CodingAgentPlugin/plugin.json"
+OWN_FIELDS="$SCRIPT_DIR/CodingAgentPlugin/plugin.json"
 
 fail() {
 	echo "PublishCodingAgentPlugin: $*" >&2
@@ -108,7 +108,7 @@ node "$BUILD" --version "$VERSION" "$PLUGIN" >/dev/null
 git -C "$PLUGIN" add --all
 git -C "$PLUGIN" -c user.name="Continuous Integration" -c user.email="hello@oneuptime.com" \
 	-c commit.gpgsign=false commit --quiet -m "OneUptime plugin $VERSION" \
-	-m "Built by OneUptime/oneuptime's release $VERSION, from packages/App/FeatureSet/MCP/CodingAgentPlugin. Change the plugin there: this repository is replaced at each release that changes it."
+	-m "Built by OneUptime/oneuptime's release $VERSION, from Scripts/MCP/CodingAgentPlugin. Change the plugin there: this repository is replaced at each release that changes it."
 git -C "$PLUGIN" push --quiet origin "HEAD:refs/heads/$BRANCH"
 
 echo "Published the plugin $VERSION to $REPOSITORY."

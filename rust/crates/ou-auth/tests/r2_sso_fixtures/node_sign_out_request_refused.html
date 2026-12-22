@@ -1,0 +1,319 @@
+<html>
+
+<head>
+    <meta charset="utf-8" />
+
+<meta name="theme-color" content="#f9fafb" />
+<style>
+  html.dark,
+  html.dark body {
+    background-color: #0f172a;
+    color: #f8fafc;
+  }
+
+  /*
+   * What a page draws for one theme only - a logo made for dark backgrounds
+   * beside the one made for light (Partials/ProductLogo.ejs) - before any
+   * other stylesheet arrives.
+   */
+  html.dark [data-theme-only="light"],
+  html:not(.dark) [data-theme-only="dark"] {
+    display: none !important;
+  }
+</style>
+<script>
+  (function (themeWindow, alwaysLightPathPrefixes, followsChanges) {
+    var storageKey = "oneuptime-dashboard-theme";
+    var darkQuery = "(prefers-color-scheme: dark)";
+
+    var readPreference = function () {
+      try {
+        var kept = themeWindow.localStorage.getItem(storageKey);
+
+        if (kept === "light" || kept === "dark" || kept === "system") {
+          return kept;
+        }
+      } catch (_storageError) {
+        // Storage can be blocked: nothing was picked, so the device decides.
+      }
+
+      return "system";
+    };
+
+    var doesDevicePreferDark = function () {
+      try {
+        return Boolean(
+          themeWindow.matchMedia && themeWindow.matchMedia(darkQuery).matches,
+        );
+      } catch (_mediaError) {
+        return false;
+      }
+    };
+
+    var isAlwaysLight = function () {
+      var path = themeWindow.location.pathname || "";
+
+      for (var index = 0; index < alwaysLightPathPrefixes.length; index++) {
+        if (path.indexOf(alwaysLightPathPrefixes[index]) === 0) {
+          return true;
+        }
+      }
+
+      return false;
+    };
+
+    var draw = function () {
+      var preference = readPreference();
+      var theme = preference === "dark" ? "dark" : "light";
+
+      if (preference === "system") {
+        theme = doesDevicePreferDark() ? "dark" : "light";
+      }
+
+      if (isAlwaysLight()) {
+        theme = "light";
+      }
+
+      var root = themeWindow.document.documentElement;
+      root.classList.toggle("dark", theme === "dark");
+      root.setAttribute("data-theme", theme);
+      root.style.colorScheme = theme;
+
+      var themeColor = themeWindow.document.querySelector(
+        'meta[name="theme-color"]:not([media])',
+      );
+
+      if (themeColor) {
+        themeColor.setAttribute(
+          "content",
+          theme === "dark" ? "#0f172a" : "#f9fafb",
+        );
+      }
+    };
+
+    draw();
+
+    if (!followsChanges) {
+      return;
+    }
+
+    try {
+      var query = themeWindow.matchMedia && themeWindow.matchMedia(darkQuery);
+
+      if (query && typeof query.addEventListener === "function") {
+        query.addEventListener("change", draw);
+      } else if (query && typeof query.addListener === "function") {
+        query.addListener(draw);
+      }
+    } catch (_listenError) {
+      // A browser that cannot say keeps the theme the page opened in.
+    }
+
+    themeWindow.addEventListener("storage", function (event) {
+      if (event.key === storageKey || event.key === null) {
+        draw();
+      }
+    });
+  })(
+    window,
+    [],
+    true
+  );
+</script>
+<link rel="preload" href="/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+    /*
+     * Inter, as the sign-in pages this is reached from and the server's
+     * other pages on the way in (Common/Server/Views/Partials/Head.ejs) draw
+     * their words: served from this install, never a font CDN.
+     */
+    /* Inter, symbols (84 KB). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/inter/inter-symbols.48dbe85a87.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/inter/inter-symbols.48dbe85a87.woff2') format('woff2-variations');
+  unicode-range: U+02CD, U+02D8-02D9, U+02DB, U+0302, U+0306-0307, U+030A, U+030C, U+030F, U+0313, U+0315, U+031B, U+0326-0328, U+032C, U+0337-0338, U+0342-0343, U+0346-036F, U+0E3F, U+1DC0-1DF5, U+1DFC-1DFF, U+2070-2071, U+2074-208E, U+2090-209C, U+20DB-20DE, U+20E8, U+20F0, U+2100-2101, U+2103, U+2105-2106, U+2109, U+2117, U+211E-2121, U+2126, U+212A-212B, U+212E, U+2132, U+213B, U+214D, U+2150-217F, U+2183-2186, U+2189, U+2194-2199, U+21A9-21AA, U+21B0-21B1, U+21B3-21B4, U+21BA-21BB, U+21D0, U+21D2, U+21D4, U+21DE-21DF, U+21E4, U+21EA, U+2202, U+2205-2206, U+220F, U+2211, U+221A, U+221E, U+222B, U+2236, U+2248, U+2295-2298, U+2304-2305, U+2327, U+2380, U+2387, U+238B, U+23CE-23CF, U+2423, U+2460-2468, U+24B6-24CF, U+24EA, U+25A0-25A2, U+25AA, U+25B2-25B3, U+25B6-25B7, U+25BA-25BD, U+25C0-25C1, U+25C4-25C7, U+25CA-25CB, U+25CF, U+25E6, U+25EF, U+2600, U+2605-2606, U+263C, U+2661, U+2665, U+266A-266B, U+26A0, U+2717, U+2756, U+2764, U+2780-2788, U+27EF, U+27F5-27FA, U+2913, U+2A38, U+2B06, U+2B12-2B13, U+2B1C, U+2B24, U+2E18, U+A92E, U+1F12F-1F149, U+1F16A-1F16B, U+1F850, U+1F852;
+}
+/* Inter, cyrillic-ext (41 KB). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/inter/inter-cyrillic-ext.7ef2c8dfb3.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/inter/inter-cyrillic-ext.7ef2c8dfb3.woff2') format('woff2-variations');
+  unicode-range: U+0460-0479, U+0480-049D, U+04A0-04FF, U+052F, U+20B4, U+2DFF, U+A69F;
+}
+/* Inter, cyrillic (29 KB). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/inter/inter-cyrillic.6ba21e985f.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/inter/inter-cyrillic.6ba21e985f.woff2') format('woff2-variations');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+/* Inter, greek-ext (17 KB). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/inter/inter-greek-ext.89271178a9.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/inter/inter-greek-ext.89271178a9.woff2') format('woff2-variations');
+  unicode-range: U+1F00-1F15, U+1F18-1F1D, U+1F20-1F45, U+1F48-1F4D, U+1F50-1F57, U+1F59, U+1F5B, U+1F5D, U+1F5F-1F7D, U+1F80-1FB4, U+1FB6-1FC4, U+1FC6-1FD3, U+1FD6-1FDB, U+1FDD-1FEF, U+1FF2-1FF4, U+1FF6-1FFE;
+}
+/* Inter, greek (29 KB). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/inter/inter-greek.9f8beeff07.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/inter/inter-greek.9f8beeff07.woff2') format('woff2-variations');
+  unicode-range: U+0374-0376, U+037A-037F, U+0384-038A, U+038C, U+038E-03A1, U+03A3-03D7, U+03DC-03DD, U+03F0-03F6, U+03F9-03FA, U+03FC-03FF;
+}
+/* Inter, vietnamese (17 KB). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/inter/inter-vietnamese.fdce316cdd.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/inter/inter-vietnamese.fdce316cdd.woff2') format('woff2-variations');
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+1EA0-1EF9, U+20AB;
+}
+/* Inter, latin-ext (138 KB). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/inter/inter-latin-ext.0da9ae11db.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/inter/inter-latin-ext.0da9ae11db.woff2') format('woff2-variations');
+  unicode-range: U+0100-0148, U+014A-01C3, U+01C5-0254, U+0256-027B, U+027E-0284, U+0286-0290, U+0292-02A4, U+02A6-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+1D00, U+1D0D, U+1D1B, U+1D43, U+1D47-1D49, U+1D4D, U+1D4F-1D50, U+1D52, U+1D56-1D58, U+1D5B, U+1D62-1D65, U+1D9C, U+1DA0, U+1DBB, U+1DBF, U+1E00-1E9B, U+1E9D-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20AF, U+20B1-20B5, U+20B8-20BA, U+20BC-20C0, U+2113, U+2C7C, U+2C7F, U+A7FF;
+}
+/* Inter, latin (106 KB). */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2') format('woff2-variations');
+  unicode-range: U+0000, U+0020-007E, U+00A0-00AC, U+00AE-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+03BC, U+03C3, U+2000-200B, U+2010-2027, U+202F-2055, U+2057, U+205F, U+20AC, U+2122, U+2190-2193, U+21B5, U+21E5, U+21E7, U+2212, U+2260, U+2264-2265, U+2303, U+2318, U+2325-2326, U+232B, U+2713, U+FEFF;
+}
+    @font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2') format('woff2') tech('variations'),
+       url('/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2') format('woff2-variations');
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1, U+08E3-08FF, U+200C-200D, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
+}
+
+    * {
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+</style>
+<link rel="preload" href="/oneuptime-assets/tailwind/tailwind-3.4.5.js" as="script">
+<script src="/oneuptime-assets/tailwind/tailwind-3.4.5.js"></script>
+<script>
+    tailwind.config = { darkMode: "class" };
+</script>
+
+
+
+
+<style>
+    .async-hide {
+        opacity: 0 !important
+    }
+</style>
+
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+
+<link rel="shortcut icon" href="/img/favicons/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/img/favicons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/img/favicons/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/img/favicons/favicon-16x16.png">
+<link rel="mask-icon" href="/img/favicons/safari-pinned-tab.svg" color="#32335b">
+<meta name="msapplication-TileColor" content="#32335b">
+<link rel="apple-touch-icon-precomposed" href="/img/ou-wb.svg">
+<link rel="icon" href="/img/ou-wb.svg">
+<link rel="image_src" type="image/png" href="/img/hou-wb.svg">
+
+<link rel="manifest" href="/manifest.json">
+
+<meta property="og:title" content="OneUptime - One Complete Observability platform.">
+<meta property="og:url" content="https://oneuptime.com">
+<meta property="og:type" content="website" />
+<meta property="og:description"
+    content="OneUptime monitors websites, API's, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime. ">
+<meta property="og:image" content="https://oneuptime.com/img/hou-wb.svg">
+
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="/img/ou-wb.svg">
+<meta name="twitter:site" content="@OneUptimeHQ">
+<meta name="twitter:title" content="OneUptime - One Complete Observability platform.">
+<meta name="twitter:description"
+    content="OneUptime monitors websites, API's, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime.">
+
+
+
+<script type="application/ld+json">
+    {
+    "@context": "http://schema.org",
+    "@type": "Corporation",
+    "name": "OneUptime",
+    "url": "https://www.oneuptime.com",
+    "logo": "https://oneuptime.com/img/ou-bb.svg",
+    "sameAs": [
+        "https://www.facebook.com/oneuptimeinc",
+        "https://x.com/oneuptimehq",
+        "https://www.linkedin.com/company/oneuptime",
+        "https://njump.me/npub1kggtaw83q0mctlwvh854xdu3wjmen8tmq9cx9l030x2ylay6wk8qy2f2e6"
+    ],
+    "description": "OneUptime monitors websites, API's, and servers and alerts your team if something goes wrong. It also keeps your customers updated about any downtime."
+}
+</script>
+
+    <title> Sign-out request refused. </title>
+</head>
+
+<body class="bg-gray-100 dark:bg-slate-900">
+
+    <div class="h-full">
+
+        <main class="mx-auto max-w-7xl pb-10 lg:py-12 lg:px-8">
+            
+            <div class="sm:mx-auto sm:w-full sm:max-w-md flex justify-center mt-10 mb-10">
+                
+
+
+<img class="mx-auto h-12 w-auto" data-theme-only="light" src="/oneuptime-assets/brand/oneuptime-logo.svg" alt="OneUptime" />
+<img class="mx-auto h-12 w-auto" data-theme-only="dark" src="/oneuptime-assets/brand/oneuptime-logo-dark.svg" alt="OneUptime" />
+
+            </div>
+
+
+                        <section class="sm:mx-auto sm:w-full sm:max-w-lg px-4" aria-labelledby="sso-message-title" data-testid="sso-message">
+                <div class="shadow sm:overflow-hidden sm:rounded-md">
+                    <div class="bg-white dark:bg-slate-800 py-6 px-4 sm:p-6">
+                        <h2 id="sso-message-title" class="text-lg font-medium leading-6 text-gray-900 dark:text-slate-50">Sign-out request refused.</h2>
+                                                                        <p class="mt-2 text-sm text-gray-600 dark:text-slate-300">OneUptime could not check this sign-out request from your identity provider, so it did not act on it. To sign out of OneUptime, open OneUptime and sign out there.</p>
+                                            </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+</body>
+
+</html>

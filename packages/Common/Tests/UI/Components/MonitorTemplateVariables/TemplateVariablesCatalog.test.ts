@@ -4,6 +4,11 @@ import TemplateVariablesCatalog, {
 } from "../../../../UI/Components/MonitorTemplateVariables/TemplateVariablesCatalog";
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import {
+  ExceptionTemplateItem,
+  MAX_TEMPLATE_EXCEPTION_MESSAGE_LENGTH,
+  MAX_TEMPLATE_EXCEPTIONS,
+} from "../../../../Types/Monitor/ExceptionMonitor/ExceptionTemplateVariables";
+import {
   TemplateVariable as EditorTemplateVariable,
   TemplateVariableGroup as EditorTemplateVariableGroup,
   TemplateVariableGroups,
@@ -69,7 +74,6 @@ const IDENTITY_ONLY_TYPES: Array<MonitorType> = [
   MonitorType.SQLQuery,
   MonitorType.Logs,
   MonitorType.Traces,
-  MonitorType.Exceptions,
   MonitorType.Profiles,
 ];
 
@@ -332,6 +336,21 @@ const PER_TYPE_EXPECTATIONS: Array<PerTypeExpectation> = [
       "port",
       "isTimeout",
       "failureCause",
+    ],
+  },
+  {
+    monitorType: MonitorType.Exceptions,
+    title: "Exceptions",
+    keys: [
+      "exceptionCount",
+      "exceptions",
+      "exceptions[0].type",
+      "exceptions[0].message",
+      "exceptions[0].serviceName",
+      "exceptions[0].environment",
+      "exceptions[0].occurrenceCount",
+      "exceptions[0].url",
+      "exceptions[0].stackTrace",
     ],
   },
 ];
@@ -1051,5 +1070,117 @@ describe("TemplateVariablesCatalog.getVariables - Incoming Email", () => {
         "emailReceivedAt",
       ]),
     );
+  });
+});
+
+/*
+ * Exceptions monitors (#12517): what ExceptionMonitorTemplateExceptions
+ * gives an incident's or alert's templates, offered where people look for
+ * variables.
+ */
+describe("TemplateVariablesCatalog.getVariables - Exceptions", () => {
+  // One exception as the templates get it: every field, so none is missed.
+  const ITEM: ExceptionTemplateItem = {
+    type: "TypeError",
+    message: "Cannot read properties of undefined (reading 'id')",
+    stackTrace: "TypeError: ...",
+    serviceName: "checkout-api",
+    environment: "production",
+    occurrenceCount: 17,
+    url: "https://oneuptime.example.com/dashboard/p/exceptions/e",
+  };
+
+  function exceptionsGroup(): TemplateVariableGroup {
+    return findGroup(
+      TemplateVariablesCatalog.getVariables({
+        monitorType: MonitorType.Exceptions,
+      }),
+      "Exceptions",
+    )!;
+  }
+
+  it("offers every field of an exception, by the first one's position, and names each in the list's own entry", () => {
+    const keys: Array<string> = keysOf(exceptionsGroup());
+    const fields: Array<string> = keys
+      .filter((key: string): boolean => {
+        return key.startsWith("exceptions[0].");
+      })
+      .map((key: string): string => {
+        return key.slice("exceptions[0].".length);
+      });
+
+    expect([...fields].sort()).toEqual(Object.keys(ITEM).sort());
+
+    const list: TemplateVariable = exceptionsGroup().variables.find(
+      (variable: TemplateVariable): boolean => {
+        return variable.key === "exceptions";
+      },
+    )!;
+
+    for (const field of Object.keys(ITEM)) {
+      expect(list.description).toContain(field);
+    }
+  });
+
+  it("says how many it lists, and how to place one or every one", () => {
+    const description: string = exceptionsGroup().description || "";
+
+    expect(description).toContain(`at most ${MAX_TEMPLATE_EXCEPTIONS}`);
+    expect(description).toContain("{{exceptions[0].message}}");
+    expect(description).toContain("{{#each exceptions}}");
+  });
+
+  it("gives the message's bound as it is", () => {
+    const message: TemplateVariable = exceptionsGroup().variables.find(
+      (variable: TemplateVariable): boolean => {
+        return variable.key === "exceptions[0].message";
+      },
+    )!;
+
+    expect(message.description).toContain(
+      MAX_TEMPLATE_EXCEPTION_MESSAGE_LENGTH.toLocaleString("en-US"),
+    );
+  });
+
+  it("offers the editor every exception variable", () => {
+    const names: Array<string> =
+      TemplateVariablesCatalog.getTemplateVariableGroups({
+        monitorType: MonitorType.Exceptions,
+      }).flatMap((group: EditorTemplateVariableGroup): Array<string> => {
+        return group.variables.map(
+          (editorVariable: EditorTemplateVariable): string => {
+            return editorVariable.name;
+          },
+        );
+      });
+
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "monitorName",
+        "exceptionCount",
+        "exceptions",
+        "exceptions[0].type",
+        "exceptions[0].message",
+        "exceptions[0].url",
+      ]),
+    );
+  });
+
+  it("is offered to no other monitor type", () => {
+    for (const monitorType of Object.values(
+      MonitorType,
+    ) as Array<MonitorType>) {
+      if (monitorType === MonitorType.Exceptions) {
+        continue;
+      }
+
+      expect(
+        TemplateVariablesCatalog.getVariables({ monitorType }).flatMap(
+          (group: TemplateVariableGroup): Array<string> => {
+            return keysOf(group);
+          },
+        ),
+      ).not.toContain("exceptions");
+    }
   });
 });

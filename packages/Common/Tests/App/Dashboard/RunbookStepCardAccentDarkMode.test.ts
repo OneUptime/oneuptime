@@ -53,8 +53,8 @@ const borderLeftValues: () => Array<string> = (): Array<string> => {
 
 describe("a step card's coloured edge", () => {
   test("every step type has one", () => {
-    // Manual, JavaScript, HTTP, Bash, SSH, kubectl, AI, and the two OneUptime AI composes.
-    expect(borderLeftValues()).toHaveLength(9);
+    // Manual, JavaScript, HTTP, Bash, SSH, kubectl, AI, and the three OneUptime AI/system step types.
+    expect(borderLeftValues()).toHaveLength(10);
   });
 
   test("each is important, so the dark theme's gray-200 repaint cannot turn it grey", () => {

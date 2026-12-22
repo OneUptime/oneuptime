@@ -1,0 +1,236 @@
+[
+ {
+  "name": "example.com",
+  "monitorType": "Website",
+  "monitoringInterval": "*/5 * * * *",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "70c5430f-9e6c-4fb8-994c-4808bc886d75",
+       "monitorDestination": {
+        "_type": "URL",
+        "value": "https://example.com/"
+       },
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "645052b8-15a3-4450-9f60-cf292b3adae1",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "Any",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "False"
+             },
+             {
+              "checkOn": "Response Status Code",
+              "filterType": "Greater Than Or Equal To",
+              "value": 400
+             },
+             {
+              "checkOn": "Response Status Code",
+              "filterType": "Less Than",
+              "value": 200
+             }
+            ],
+            "incidents": [
+             {
+              "title": "example.com is offline",
+              "description": "example.com is not responding, or is responding with an error status code.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "d0c7f347-8cc5-4322-be9c-b0bec0f4f102",
+              "onCallPolicyIds": []
+             }
+            ],
+            "alerts": [
+             {
+              "title": "example.com is offline",
+              "description": "example.com is not responding, or is responding with an error status code.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "54da9725-4b6b-4d74-b29b-66d0476d5d64",
+              "onCallPolicyIds": []
+             }
+            ],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "Check if example.com is offline",
+            "description": "This criteria checks if the example.com is offline or responds with an error status code"
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "a177a7a6-a66b-48f7-97f6-17e9e5dfe79b",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "True"
+             },
+             {
+              "checkOn": "Response Status Code",
+              "filterType": "Greater Than Or Equal To",
+              "value": 200
+             },
+             {
+              "checkOn": "Response Status Code",
+              "filterType": "Less Than",
+              "value": 400
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Check if example.com is online",
+            "description": "This criteria checks if the example.com is online and responds with a 2xx or 3xx status code"
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET"
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  }
+ },
+ {
+  "name": "api.example.com/health",
+  "monitorType": "API",
+  "monitoringInterval": "*/5 * * * *",
+  "monitorSteps": {
+   "_type": "MonitorSteps",
+   "value": {
+    "monitorStepsInstanceArray": [
+     {
+      "_type": "MonitorStep",
+      "value": {
+       "id": "d4a6f706-d07b-4899-89af-7d2ed1477e76",
+       "monitorDestination": {
+        "_type": "URL",
+        "value": "https://api.example.com/health/"
+       },
+       "monitorCriteria": {
+        "_type": "MonitorCriteria",
+        "value": {
+         "monitorCriteriaInstanceArray": [
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "3f0a846b-a0c3-42e1-a1f5-be2b156a24df",
+            "monitorStatusId": "22222222-2222-2222-2222-222222222222",
+            "filterCondition": "Any",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "False"
+             },
+             {
+              "checkOn": "Response Status Code",
+              "filterType": "Greater Than Or Equal To",
+              "value": 400
+             },
+             {
+              "checkOn": "Response Status Code",
+              "filterType": "Less Than",
+              "value": 200
+             }
+            ],
+            "incidents": [
+             {
+              "title": "api.example.com/health is offline",
+              "description": "api.example.com/health is not responding, or is responding with an error status code.",
+              "incidentSeverityId": {
+               "_type": "ObjectID",
+               "value": "33333333-3333-3333-3333-333333333333"
+              },
+              "autoResolveIncident": true,
+              "id": "31480ed4-587d-4c81-b5de-94fcdc1f3716",
+              "onCallPolicyIds": []
+             }
+            ],
+            "alerts": [
+             {
+              "title": "api.example.com/health is offline",
+              "description": "api.example.com/health is not responding, or is responding with an error status code.",
+              "alertSeverityId": {
+               "_type": "ObjectID",
+               "value": "44444444-4444-4444-4444-444444444444"
+              },
+              "autoResolveAlert": true,
+              "id": "eadf81fd-53ac-403d-b76a-8535a961ff2c",
+              "onCallPolicyIds": []
+             }
+            ],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": true,
+            "name": "Check if api.example.com/health is offline",
+            "description": "This criteria checks if the api.example.com/health is offline or responds with an error status code"
+           }
+          },
+          {
+           "_type": "MonitorCriteriaInstance",
+           "value": {
+            "id": "940e038d-354d-4575-8c25-83b40cdf5e1c",
+            "monitorStatusId": "11111111-1111-1111-1111-111111111111",
+            "filterCondition": "All",
+            "filters": [
+             {
+              "checkOn": "Is Online",
+              "filterType": "True"
+             },
+             {
+              "checkOn": "Response Status Code",
+              "filterType": "Greater Than Or Equal To",
+              "value": 200
+             },
+             {
+              "checkOn": "Response Status Code",
+              "filterType": "Less Than",
+              "value": 400
+             }
+            ],
+            "incidents": [],
+            "alerts": [],
+            "createAlerts": false,
+            "changeMonitorStatus": true,
+            "createIncidents": false,
+            "name": "Check if api.example.com/health is online",
+            "description": "This criteria checks if the api.example.com/health is online and responds with a 2xx or 3xx status code"
+           }
+          }
+         ]
+        }
+       },
+       "requestType": "GET"
+      }
+     }
+    ],
+    "defaultMonitorStatusId": "11111111-1111-1111-1111-111111111111"
+   }
+  }
+ }
+]

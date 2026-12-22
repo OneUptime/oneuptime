@@ -19,7 +19,9 @@ import path from "path";
  * still in flight, failed) and through the table's own search and filters.
  */
 
-const PORT: string = "4214";
+// The fixture server's port (playwright.incoming-call-policies.config.ts).
+const PORT: string =
+  process.env["INCOMING_CALL_POLICIES_FIXTURE_PORT"] || "4214";
 
 const ROUTE: string =
   "/dashboard/10000000-0000-4000-8000-000000000001/on-call-duty/incoming-call-policies";

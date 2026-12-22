@@ -365,6 +365,12 @@ export interface CloudCostReportContent {
   section: CloudCostReportSection;
   // The accounts left out, billed in another currency.
   otherCurrencies: Array<{ name: string; currency: string }>;
+  /*
+   * The accounts billed in another currency that are in the figures, in US
+   * dollars as their cloud converted their costs (#12585). Absent or empty
+   * for none.
+   */
+  convertedCurrencies?: Array<{ name: string; currency: string }> | undefined;
   // Costs on exactly these days (and this view or account), for the button.
   costsUrl: string;
   // The figures as a CSV, and the file's name.

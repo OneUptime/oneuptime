@@ -1,5 +1,5 @@
 import { ComponentType, NodeType } from "../../../Types/Workflow/Component";
-import { Node, XYPosition } from "reactflow";
+import { Edge, Node, XYPosition } from "reactflow";
 
 /** A step card's width on the canvas: 16rem, set in Component.tsx. */
 export const WORKFLOW_NODE_WIDTH: number = 256;
@@ -348,3 +348,207 @@ export const getViewportToRevealTrigger: GetViewportToRevealTriggerFunction =
       overlays: params.overlays,
     });
   };
+
+const AUTO_LAYOUT_HORIZONTAL_GAP: number = 80;
+const AUTO_LAYOUT_VERTICAL_GAP: number = 80;
+const AUTO_LAYOUT_GRID_SNAP: number = 16;
+
+type SnapToGridFunction = (value: number) => number;
+
+const snapToGrid: SnapToGridFunction = (value: number): number => {
+  return Math.round(value / AUTO_LAYOUT_GRID_SNAP) * AUTO_LAYOUT_GRID_SNAP;
+};
+
+export type AutoLayoutWorkflowNodesFunction = (
+  nodes: Array<Node>,
+  edges: Array<Edge>,
+) => Array<Node>;
+
+/**
+ * Arranges workflow nodes cleanly from top (trigger) to bottom in topological
+ * layers, centering sibling branches horizontally and snapping positions to
+ * the 16px canvas grid. Disconnected steps are placed neatly below the main
+ * flow so nothing overlaps or disappears.
+ */
+export const autoLayoutWorkflowNodes: AutoLayoutWorkflowNodesFunction = (
+  nodes: Array<Node>,
+  edges: Array<Edge>,
+): Array<Node> => {
+  if (nodes.length === 0) {
+    return nodes;
+  }
+
+  const nodeById: Map<string, Node> = new Map<string, Node>();
+
+  for (const node of nodes) {
+    nodeById.set(node.id, node);
+  }
+
+  const childrenBySource: Map<string, Array<string>> = new Map<
+    string,
+    Array<string>
+  >();
+  const incomingCount: Map<string, number> = new Map<string, number>();
+
+  for (const node of nodes) {
+    childrenBySource.set(node.id, []);
+    incomingCount.set(node.id, 0);
+  }
+
+  for (const edge of edges) {
+    if (!nodeById.has(edge.source) || !nodeById.has(edge.target)) {
+      continue;
+    }
+
+    if (edge.source === edge.target) {
+      continue;
+    }
+
+    const list: Array<string> = childrenBySource.get(edge.source) || [];
+
+    if (!list.includes(edge.target)) {
+      list.push(edge.target);
+      childrenBySource.set(edge.source, list);
+      incomingCount.set(edge.target, (incomingCount.get(edge.target) || 0) + 1);
+    }
+  }
+
+  const triggers: Array<Node> = nodes.filter((node: Node): boolean => {
+    return (
+      node.data?.componentType === ComponentType.Trigger ||
+      node.data?.nodeType === NodeType.PlaceholderNode
+    );
+  });
+
+  const roots: Array<string> =
+    triggers.length > 0
+      ? triggers.map((n: Node): string => {
+          return n.id;
+        })
+      : nodes
+          .filter((n: Node): boolean => {
+            return (incomingCount.get(n.id) || 0) === 0;
+          })
+          .map((n: Node): string => {
+            return n.id;
+          });
+
+  if (roots.length === 0 && nodes[0]) {
+    roots.push(nodes[0].id);
+  }
+
+  // Assign each reachable node to its layer (longest-path BFS bounded for cycles).
+  const layerByNodeId: Map<string, number> = new Map<string, number>();
+  const queue: Array<string> = [];
+
+  for (const rootId of roots) {
+    layerByNodeId.set(rootId, 0);
+    queue.push(rootId);
+  }
+
+  let visits: number = 0;
+  const maxVisits: number = Math.max(nodes.length * nodes.length, 100);
+
+  while (queue.length > 0 && visits < maxVisits) {
+    visits++;
+    const currentId: string = queue.shift() as string;
+    const currentLayer: number = layerByNodeId.get(currentId) || 0;
+
+    for (const childId of childrenBySource.get(currentId) || []) {
+      const nextLayer: number = currentLayer + 1;
+      const existingLayer: number | undefined = layerByNodeId.get(childId);
+
+      if (existingLayer === undefined || nextLayer > existingLayer) {
+        layerByNodeId.set(childId, nextLayer);
+        queue.push(childId);
+      }
+    }
+  }
+
+  // Place disconnected nodes neatly on a layer below all connected layers.
+  let maxLayer: number = -1;
+
+  for (const layer of layerByNodeId.values()) {
+    if (layer > maxLayer) {
+      maxLayer = layer;
+    }
+  }
+
+  const disconnectedLayer: number = maxLayer + 1;
+
+  for (const node of nodes) {
+    if (!layerByNodeId.has(node.id)) {
+      layerByNodeId.set(node.id, disconnectedLayer);
+    }
+  }
+
+  // Group nodes by layer, preserving existing horizontal order within each layer.
+  const layers: Map<number, Array<Node>> = new Map<number, Array<Node>>();
+
+  for (const node of nodes) {
+    const layer: number = layerByNodeId.get(node.id) || 0;
+    const list: Array<Node> = layers.get(layer) || [];
+    list.push(node);
+    layers.set(layer, list);
+  }
+
+  const sortedLayerIndices: Array<number> = Array.from(layers.keys()).sort(
+    (a: number, b: number) => {
+      return a - b;
+    },
+  );
+
+  const positions: Map<string, XYPosition> = new Map<string, XYPosition>();
+  const centerX: number = 256;
+  let currentY: number = 96;
+
+  for (const layerIndex of sortedLayerIndices) {
+    const layerNodes: Array<Node> = (layers.get(layerIndex) || []).sort(
+      (a: Node, b: Node) => {
+        return a.position.x - b.position.x;
+      },
+    );
+
+    const totalWidth: number = layerNodes.reduce(
+      (sum: number, node: Node, idx: number): number => {
+        const width: number = node.width || WORKFLOW_NODE_WIDTH;
+        return sum + width + (idx > 0 ? AUTO_LAYOUT_HORIZONTAL_GAP : 0);
+      },
+      0,
+    );
+
+    let cursorX: number = centerX - totalWidth / 2;
+    let tallestInLayer: number = DEFAULT_NODE_HEIGHT;
+
+    for (const node of layerNodes) {
+      const width: number = node.width || WORKFLOW_NODE_WIDTH;
+      const height: number = node.height || DEFAULT_NODE_HEIGHT;
+
+      if (height > tallestInLayer) {
+        tallestInLayer = height;
+      }
+
+      positions.set(node.id, {
+        x: snapToGrid(cursorX),
+        y: snapToGrid(currentY),
+      });
+
+      cursorX += width + AUTO_LAYOUT_HORIZONTAL_GAP;
+    }
+
+    currentY += tallestInLayer + AUTO_LAYOUT_VERTICAL_GAP;
+  }
+
+  return nodes.map((node: Node): Node => {
+    const nextPosition: XYPosition | undefined = positions.get(node.id);
+
+    if (!nextPosition) {
+      return node;
+    }
+
+    return {
+      ...node,
+      position: nextPosition,
+    };
+  });
+};

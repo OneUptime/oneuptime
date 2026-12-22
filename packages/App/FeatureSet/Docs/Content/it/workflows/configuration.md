@@ -141,7 +141,7 @@ Cosa viene registrato:
 
 - Il log dell'esecuzione nasconde le **Istruzioni di sistema**, il **Prompt**, il **Contesto** e la **Risposta** del blocco. I blocchi successivi possono comunque usarli durante l'esecuzione, e un blocco in cui ne inserisci uno lo registra secondo le proprie regole, quindi inserirlo è una scelta di mostrarlo.
 - Il provider, il modello, il numero di token, il **ID del log LLM** e un messaggio di errore sicuro restano visibili, per l'operatività e la fatturazione. L'errore grezzo di un provider resta fuori da ogni log, perché un provider può ripetervi la richiesta.
-- Ogni chiamata compare in **Impostazioni del progetto → IA → Log IA** con provider, modello, stato, token, costo e fatturazione, senza il prompt, la risposta o l'errore grezzo.
+- Ogni chiamata compare in **Impostazioni del progetto → IA → Attività IA** con provider, modello, stato, token, costo e fatturazione, senza il prompt, la risposta o l'errore grezzo.
 
 Di cosa ha bisogno il blocco, e quanto costa:
 
@@ -242,7 +242,7 @@ Su OneUptime Cloud i flussi di lavoro richiedono il piano Growth o superiore, e 
 | Scale      | 2.000                             |
 | Enterprise | Nessun limite pratico             |
 
-La finestra scorre: ogni esecuzione registrata dal progetto, a mano o da un trigger, conta per 30 giorni. Sui piani Growth e Scale, la pagina **Flussi di lavoro** mostra una scheda **Esecuzioni del flusso di lavoro** con quante ne ha usate il progetto. Una volta raggiunto il limite, le nuove esecuzioni vengono registrate con lo stato **Esecuzione oltre il piano attuale** e non vengono eseguite, e lo stesso accade finché l'abbonamento non è pagato. Le installazioni self-hosted senza fatturazione non hanno limiti. Su un piano che non esegue flussi di lavoro, il **Costruttore** e la pagina **Flussi di lavoro** lo dicono, con un link per passare a un piano superiore.
+La finestra scorre: ogni esecuzione registrata dal progetto, a mano o da un trigger, conta per 30 giorni. Sui piani Growth e Scale, la pagina **Flussi di lavoro** mostra una scheda **Esecuzioni del flusso di lavoro** con quante ne ha usate il progetto. Una volta raggiunto il limite, le nuove esecuzioni vengono registrate con lo stato **Esecuzione oltre il piano attuale** e non vengono eseguite, e lo stesso accade finché l'abbonamento non è pagato. Un flusso di lavoro pianificato mantiene la sua pianificazione: ogni esecuzione in scadenza viene registrata allo stesso modo, e torna a essere eseguito non appena il progetto rientra nel suo limite o l'abbonamento è pagato. Le installazioni self-hosted senza fatturazione non hanno limiti. Su un piano che non esegue flussi di lavoro, il **Costruttore** e la pagina **Flussi di lavoro** lo dicono, con un link per passare a un piano superiore.
 
 ## Quanto può durare un'esecuzione
 

@@ -1,6 +1,7 @@
 import CodeApi from "../Code/CodeApi";
 import { CodeTaskSummaryJSON } from "Common/Types/AI/CodeTask";
 import CodeTaskStageUtil from "Common/Types/AI/CodeTaskStage";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import { useCallback, useEffect, useState } from "react";
 
@@ -89,21 +90,19 @@ const useInsightFixTasks: (
     },
   );
 
-  useEffect(() => {
-    if (!isAnyMoving) {
-      return;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      reload().catch(() => {
+  /*
+   * While any of the tasks is still moving, they are read again every 15
+   * seconds - paused while the tab is hidden, and read once on coming back
+   * (#12692). A read still on its way is left to land.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return reload().catch(() => {
         // handled inside reload
       });
-    }, INSIGHT_FIX_TASK_POLL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
-  }, [isAnyMoving, reload]);
+    },
+    isAnyMoving ? INSIGHT_FIX_TASK_POLL_MS : null,
+  );
 
   return { tasks, isLoaded, error, reload };
 };

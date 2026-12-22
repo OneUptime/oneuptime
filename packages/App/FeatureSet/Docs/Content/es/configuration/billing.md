@@ -82,8 +82,7 @@ En la tarjeta **Métodos de pago**, haga clic en **Añadir método de pago**.
 Introduzca los datos de pago y haga clic en **Guardar método de pago**. El método que añade pasa a ser el predeterminado, y añadir uno activa el pago por uso. No cambia su plan.
 :::
 
-- **Establecer como predeterminado** convierte otro método de la lista en aquel al que se cargan las facturas.
-- **Volver a sincronizar el pago automático**, en el método predeterminado, corrige una renovación que todavía carga una tarjeta antigua.
+- **Establecer como predeterminado** hace que otro método de la lista sea aquel al que se cargan las facturas y las renovaciones de suscripción.
 - El proyecto conserva al menos un método de pago: añada otro antes de eliminar el último.
 
 ## Dirección de facturación y correo de facturas

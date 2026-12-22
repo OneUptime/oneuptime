@@ -1,11 +1,19 @@
 import {
+  ExtractedInventoryRecord,
   INVENTORIED_RESOURCE_TYPES,
+  KUBECTL_LAST_APPLIED_ANNOTATION,
+  KUBERNETES_ANNOTATION_MAX_STORED_LENGTH,
   ParsedKubernetesContainerRow,
   extractContainersFromPod,
   extractInventoryResource,
+  getStoredKubernetesAnnotations,
   kindFromResourceType,
 } from "../../../Types/Kubernetes/KubernetesInventoryExtractor";
 import { KubernetesPodObject } from "../../../Types/Kubernetes/KubernetesObjectParser";
+import {
+  PlainValue,
+  toOtlpAnyValue,
+} from "../../Helpers/KubernetesEventRecords";
 import { describe, expect, test } from "@jest/globals";
 
 const lastSeenAt: Date = new Date("2026-07-31T12:00:00.000Z");
@@ -282,5 +290,139 @@ describe("extractInventoryResource", () => {
         lastSeenAt,
       }),
     ).toBeNull();
+  });
+});
+
+/*
+ * What an inventory row keeps of an object's annotations (#12344). Every
+ * snapshot of every object stores them, and the agent sends every object
+ * every five minutes. kubectl's last-applied-configuration is the whole
+ * manifest again, as JSON, on every object `kubectl apply` wrote, beside
+ * the spec the row keeps already: not stored, nor is any other value long
+ * enough to be another copy of a document.
+ */
+describe("the annotations an inventory row keeps", () => {
+  const manifest: string = JSON.stringify({
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: { name: "checkout", namespace: "payments" },
+    spec: {
+      replicas: 3,
+      template: { spec: { containers: [{ name: "checkout" }] } },
+    },
+  });
+
+  function deployment(annotations: Record<string, string>): PlainValue {
+    return {
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: {
+        name: "checkout",
+        namespace: "payments",
+        uid: "deploy-uid-1",
+        creationTimestamp: "2026-12-01T08:00:00Z",
+        labels: { app: "checkout" },
+        annotations: annotations,
+      },
+      spec: {
+        replicas: 3,
+        strategy: { type: "RollingUpdate" },
+        selector: { matchLabels: { app: "checkout" } },
+      },
+      status: { replicas: 3, readyReplicas: 3, availableReplicas: 3 },
+    };
+  }
+
+  function extracted(object: PlainValue): ExtractedInventoryRecord {
+    const record: ExtractedInventoryRecord | null = extractInventoryResource({
+      resourceType: "deployments",
+      logBody: JSON.stringify(toOtlpAnyValue(object)),
+      lastSeenAt,
+    });
+    expect(record).not.toBeNull();
+    return record!;
+  }
+
+  test("a Deployment applied with kubectl keeps its annotations, but not kubectl's copy of its manifest", () => {
+    const record: ExtractedInventoryRecord = extracted(
+      deployment({
+        "deployment.kubernetes.io/revision": "7",
+        "meta.helm.sh/release-name": "checkout",
+        [KUBECTL_LAST_APPLIED_ANNOTATION]: manifest,
+      }),
+    );
+
+    expect(record.resource.annotations).toEqual({
+      "deployment.kubernetes.io/revision": "7",
+      "meta.helm.sh/release-name": "checkout",
+    });
+    expect(JSON.stringify(record.resource)).not.toContain(
+      "last-applied-configuration",
+    );
+    // What the row declares is untouched.
+    expect(record.resource.labels).toEqual({ app: "checkout" });
+    expect(record.resource.spec).not.toBeNull();
+  });
+
+  test("an object whose only annotation was kubectl's copy keeps none", () => {
+    expect(
+      extracted(deployment({ [KUBECTL_LAST_APPLIED_ANNOTATION]: manifest }))
+        .resource.annotations,
+    ).toBeNull();
+  });
+
+  test("a value longer than the limit is not kept; one at the limit is", () => {
+    expect(
+      getStoredKubernetesAnnotations({
+        "kopf.zalando.org/last-handled-configuration": "x".repeat(
+          KUBERNETES_ANNOTATION_MAX_STORED_LENGTH + 1,
+        ),
+        "checksum/config": "4f1c0e",
+        "example.com/at-the-limit": "y".repeat(
+          KUBERNETES_ANNOTATION_MAX_STORED_LENGTH,
+        ),
+      }),
+    ).toEqual({
+      "checksum/config": "4f1c0e",
+      "example.com/at-the-limit": "y".repeat(
+        KUBERNETES_ANNOTATION_MAX_STORED_LENGTH,
+      ),
+    });
+  });
+
+  test("none, or an empty set, is stored as none", () => {
+    expect(getStoredKubernetesAnnotations(null)).toBeNull();
+    expect(getStoredKubernetesAnnotations(undefined)).toBeNull();
+    expect(getStoredKubernetesAnnotations({})).toBeNull();
+  });
+
+  test("a pod's AppArmor annotation, which its security reads, is kept", () => {
+    const record: ExtractedInventoryRecord | null = extractInventoryResource({
+      resourceType: "pods",
+      logBody: JSON.stringify(
+        toOtlpAnyValue({
+          apiVersion: "v1",
+          kind: "Pod",
+          metadata: {
+            name: "checkout-0",
+            namespace: "payments",
+            uid: "pod-uid-1",
+            annotations: {
+              "container.apparmor.security.beta.kubernetes.io/checkout":
+                "runtime/default",
+              [KUBECTL_LAST_APPLIED_ANNOTATION]: manifest,
+            },
+          },
+          spec: { containers: [{ name: "checkout", image: "checkout:1" }] },
+          status: { phase: "Running" },
+        }),
+      ),
+      lastSeenAt,
+    });
+
+    expect(record?.resource.annotations).toEqual({
+      "container.apparmor.security.beta.kubernetes.io/checkout":
+        "runtime/default",
+    });
   });
 });

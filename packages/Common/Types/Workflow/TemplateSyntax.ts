@@ -15,6 +15,7 @@
  */
 
 import JSON5 from "json5";
+import { JSONObject, JSONValue } from "../JSON";
 import {
   TemplatePlaceholder,
   findTemplatePlaceholders,
@@ -581,3 +582,162 @@ export const parseReferencePath: ParseReferencePathFunction = (
     returnValueId: returnValueId,
   };
 };
+
+/* ------------------------------------------------------------------------ */
+/* Component ID rename refactoring                                           */
+/* ------------------------------------------------------------------------ */
+
+export type RenameComponentReferencesInStringFunction = (data: {
+  text: string;
+  oldComponentId: string;
+  newComponentId: string;
+}) => string;
+
+/**
+ * Rewrite every {{local.components.<oldId>.*}} and {{#each local.components.<oldId>.*}}
+ * expression inside `text` so it points to `newComponentId`.
+ *
+ * Matches the component-id segment strictly (never partial prefixes such as
+ * replacing "api-1" inside "api-10") and preserves surrounding whitespace inside
+ * braces.
+ */
+export const renameComponentReferencesInString: RenameComponentReferencesInStringFunction =
+  (data: {
+    text: string;
+    oldComponentId: string;
+    newComponentId: string;
+  }): string => {
+    const oldId: string = data.oldComponentId.trim();
+    const newId: string = data.newComponentId.trim();
+
+    if (
+      !data.text ||
+      typeof data.text !== "string" ||
+      !oldId ||
+      !newId ||
+      oldId === newId ||
+      !data.text.includes("{{") ||
+      !data.text.includes(oldId)
+    ) {
+      return data.text;
+    }
+
+    const prefix: string = `local.components.${oldId}`;
+
+    return replaceTemplatePlaceholders(
+      data.text,
+      (placeholder: TemplatePlaceholder): string => {
+        const innerRaw: string = placeholder.inner;
+        const leadingSpace: string = innerRaw.slice(
+          0,
+          innerRaw.length - innerRaw.trimStart().length,
+        );
+        const trailingSpace: string = innerRaw.slice(innerRaw.trimEnd().length);
+        const trimmed: string = innerRaw.trim();
+
+        const isEach: boolean = trimmed.startsWith("#each ");
+        const eachPrefix: string = isEach ? "#each " : "";
+        const body: string = isEach ? trimmed.slice(6).trimStart() : trimmed;
+        const eachExtraSpace: string = isEach
+          ? trimmed.slice(6, trimmed.length - body.length)
+          : "";
+
+        if (!body.startsWith(prefix)) {
+          return placeholder.text;
+        }
+
+        const nextChar: string | undefined = body[prefix.length];
+
+        if (nextChar !== undefined && nextChar !== "." && nextChar !== "[") {
+          return placeholder.text;
+        }
+
+        const updatedBody: string = `local.components.${newId}${body.slice(
+          prefix.length,
+        )}`;
+
+        return `{{${leadingSpace}${eachPrefix}${eachExtraSpace}${updatedBody}${trailingSpace}}}`;
+      },
+    );
+  };
+
+export type RenameComponentReferencesInValueFunction = (data: {
+  value: JSONValue;
+  oldComponentId: string;
+  newComponentId: string;
+}) => JSONValue;
+
+/**
+ * Recursively rewrite references to `oldComponentId` across strings, arrays,
+ * and plain objects (e.g. a step's `arguments` dictionary).
+ */
+export const renameComponentReferencesInValue: RenameComponentReferencesInValueFunction =
+  (data: {
+    value: JSONValue;
+    oldComponentId: string;
+    newComponentId: string;
+  }): JSONValue => {
+    const oldId: string = data.oldComponentId.trim();
+    const newId: string = data.newComponentId.trim();
+
+    if (!oldId || !newId || oldId === newId) {
+      return data.value;
+    }
+
+    if (typeof data.value === "string") {
+      return renameComponentReferencesInString({
+        text: data.value,
+        oldComponentId: oldId,
+        newComponentId: newId,
+      });
+    }
+
+    if (Array.isArray(data.value)) {
+      let changed: boolean = false;
+      const mapped: Array<JSONValue> = data.value.map((item: JSONValue) => {
+        const next: JSONValue = renameComponentReferencesInValue({
+          value: item,
+          oldComponentId: oldId,
+          newComponentId: newId,
+        });
+
+        if (next !== item) {
+          changed = true;
+        }
+
+        return next;
+      });
+
+      return changed ? mapped : data.value;
+    }
+
+    if (data.value && typeof data.value === "object") {
+      const obj: JSONObject = data.value as JSONObject;
+      let changed: boolean = false;
+      const nextObj: JSONObject = {};
+
+      for (const key of Object.keys(obj)) {
+        const nextKey: string = renameComponentReferencesInString({
+          text: key,
+          oldComponentId: oldId,
+          newComponentId: newId,
+        });
+        const currentVal: JSONValue = obj[key] as JSONValue;
+        const nextVal: JSONValue = renameComponentReferencesInValue({
+          value: currentVal,
+          oldComponentId: oldId,
+          newComponentId: newId,
+        });
+
+        if (nextKey !== key || nextVal !== currentVal) {
+          changed = true;
+        }
+
+        nextObj[nextKey] = nextVal;
+      }
+
+      return changed ? nextObj : data.value;
+    }
+
+    return data.value;
+  };

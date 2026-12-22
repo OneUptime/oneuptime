@@ -1,0 +1,1374 @@
+//! Unit and live-PostgreSQL integration tests for #14032 (`StatusPageSubscriberService`):
+//! - Multi-channel validation (Email, SMS, Slack, Teams, SSRF-guarded Webhook)
+//! - Allowed domains, private-user restrictions, language normalization, Free plan limits
+//! - Duplicate contact checks (`holdsItsContact`) & stale replacement
+//! - Confirmation links + 24h expiry + welcome emails + management links
+//! - Lowercase `/^[0-9a-f]{64}$/` constant-time token matching
+//! - Read-only `GET /unsubscribe` & atomic single-statement idempotent `POST /unsubscribe`
+//! - Audit, workflow (`on-create`/`on-update`), realtime, and team unsubscribe notifications
+use crate::common;
+use crate::common::{send, send_json, TestResult};
+use axum::http::{Method, StatusCode};
+use chrono::{Duration, Utc};
+use ou_db_pg::{
+    AuditEmitter, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
+    RecordingWorkflowEmitter, WorkflowTriggerEmitter,
+};
+use ou_domain_core::message_limits::{MessageKind, MessageLimitConfig, MessageLimits};
+use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::state::*;
+use ou_domain_platform::status_page_subscribers::{
+    unsubscribe_token_matches, SubscriberMessageLimits, ALREADY_SUBSCRIBED_MESSAGE,
+    CONFIRMATION_LINK_EXPIRED_MESSAGE, EMAIL_ONLY_PRIVATE_USERS_MESSAGE, NOT_OWN_EMAIL_MESSAGE,
+    NOT_SIGNED_IN_READER_MESSAGE, ONE_CONTACT_PER_SIGN_UP_MESSAGE,
+    UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
+};
+use ou_security::{
+    ClientIpResolver, DistinctRefusal, InMemoryRateLimitStore, ManualClock, RateLimitStore,
+    RateLimitStoreError,
+};
+use parking_lot::Mutex;
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[derive(Debug, Default)]
+struct RecordingRealtimeEmitter {
+    events: Mutex<Vec<RealtimeEvent>>,
+}
+
+impl RecordingRealtimeEmitter {
+    fn events(&self) -> Vec<RealtimeEvent> {
+        self.events.lock().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl RealtimeEventEmitter for RecordingRealtimeEmitter {
+    async fn emit_realtime(&self, event: RealtimeEvent) {
+        self.events.lock().push(event);
+    }
+}
+
+#[test]
+fn unsubscribe_token_matches_enforces_lowercase_64_hex_in_constant_time() {
+    let tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let upper = tok.to_ascii_uppercase();
+    assert!(unsubscribe_token_matches(Some(tok), tok));
+    assert!(unsubscribe_token_matches(Some(tok), &upper));
+    assert!(unsubscribe_token_matches(
+        Some(tok),
+        &format!("  {upper}  ")
+    ));
+    assert!(!unsubscribe_token_matches(Some(tok), "short"));
+    assert!(!unsubscribe_token_matches(Some(tok), &"g".repeat(64)));
+    assert!(!unsubscribe_token_matches(None, tok));
+    assert!(!unsubscribe_token_matches(
+        Some("not-hex-stored"),
+        "not-hex-stored"
+    ));
+}
+
+#[tokio::test]
+async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memory() -> TestResult {
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let workflow = Arc::new(RecordingWorkflowEmitter::default());
+    let realtime = Arc::new(RecordingRealtimeEmitter::default());
+
+    let (platform, store) = common::platform_parts();
+    let state = Arc::new(
+        platform
+            .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>)
+            .with_audit_emitter(Arc::clone(&audit) as Arc<dyn AuditEmitter>)
+            .with_workflow_emitter(Arc::clone(&workflow) as Arc<dyn WorkflowTriggerEmitter>)
+            .with_realtime_emitter(Arc::clone(&realtime) as Arc<dyn RealtimeEventEmitter>),
+    );
+    let router = common::router(Arc::clone(&state));
+
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Acme Cloud".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        page_title: "Acme Cloud".to_string(),
+        status_page_url: "https://status.acme.test".to_string(),
+        enable_email_subscribers: true,
+        enable_sms_subscribers: true,
+        enable_slack_subscribers: true,
+        enable_microsoft_teams_subscribers: true,
+        enable_webhook_subscribers: true,
+        allowed_subscriber_email_domains: vec!["acme.test".to_string()],
+        ..StatusPageSubscriberPolicy::default()
+    });
+
+    // 1. Multiple contacts in one sign-up refused.
+    let multi = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({
+            "subscriberEmail": "a@acme.test",
+            "subscriberPhone": "+14155551234",
+        }),
+    )
+    .await?;
+    assert_eq!(multi.status, StatusCode::BAD_REQUEST);
+    assert_eq!(multi.json()?["message"], ONE_CONTACT_PER_SIGN_UP_MESSAGE);
+
+    // 2. Unsupported language refused.
+    let bad_lang = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({
+            "subscriberEmail": "a@acme.test",
+            "language": "xx-NOPE",
+        }),
+    )
+    .await?;
+    assert_eq!(bad_lang.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_lang.json()?["message"],
+        UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE
+    );
+
+    // 3. Disallowed email domain refused.
+    let bad_domain = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({ "subscriberEmail": "a@outsider.example" }),
+    )
+    .await?;
+    assert_eq!(bad_domain.status, StatusCode::BAD_REQUEST);
+
+    // 4. SSRF private webhook refused on visitor sign-up; invalid Slack/Teams refused.
+    for bad_body in [
+        json!({ "subscriberWebhook": "http://127.0.0.1:8080/internal" }),
+        json!({ "slackIncomingWebhookUrl": "https://evil.example/services/a/b/c" }),
+        json!({ "microsoftTeamsIncomingWebhookUrl": "https://evil.example/webhook" }),
+    ] {
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/subscribe/{page_id}"),
+            &[],
+            &bad_body,
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "body={bad_body}");
+    }
+
+    // 5. Valid email subscribe -> unconfirmed, sends Confirmation email, emits audit/workflow/realtime!
+    let email_sub = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({ "subscriberEmail": "alice@acme.test", "language": "de-AT" }),
+    )
+    .await?;
+    assert_eq!(email_sub.status, StatusCode::OK);
+    assert_eq!(email_sub.json()?["isSubscriptionConfirmed"], false);
+    let alice_id = email_sub.json()?["subscriberId"]
+        .as_str()
+        .ok_or("alice id")?
+        .to_string();
+
+    let stored_alice = store
+        .get_subscriber_full(&alice_id)
+        .await?
+        .ok_or("stored alice")?;
+    assert_eq!(stored_alice.language.as_deref(), Some("de"));
+    let confirm_code = stored_alice
+        .subscription_confirmation_token
+        .clone()
+        .ok_or("confirm code")?;
+    assert_eq!(notifier.messages().len(), 1);
+    assert_eq!(
+        notifier.messages()[0].kind,
+        SubscriberNotificationKind::Confirmation
+    );
+    assert!(notifier.messages()[0].action_url.contains(&confirm_code));
+    assert_eq!(audit.events().len(), 1);
+    assert_eq!(workflow.events().len(), 1);
+    assert_eq!(workflow.events()[0].trigger, "on-create");
+    assert_eq!(realtime.events().len(), 1);
+    assert_eq!(realtime.events()[0].event_type, "create");
+
+    // 6. Duplicate active email refused!
+    let dup = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({ "subscriberEmail": "ALICE@acme.test" }),
+    )
+    .await?;
+    assert_eq!(dup.status, StatusCode::BAD_REQUEST);
+    assert_eq!(dup.json()?["message"], ALREADY_SUBSCRIBED_MESSAGE);
+
+    // 7. Confirmation with bad token refused (404); valid uppercase token confirms + sends welcome ONCE!
+    let bad_confirm = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/confirm-subscription/{alice_id}?verification-token=bad"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(bad_confirm.status, StatusCode::NOT_FOUND);
+
+    let ok_confirm = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/status-page/confirm-subscription/{alice_id}?verification-token={}",
+            confirm_code.to_ascii_uppercase()
+        ),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(ok_confirm.status, StatusCode::OK);
+    assert_eq!(notifier.messages().len(), 2);
+    assert_eq!(
+        notifier.messages()[1].kind,
+        SubscriberNotificationKind::Subscribed
+    );
+
+    // 8. Slack subscriber starts immediately confirmed & sends welcome message!
+    let slack_sub = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({
+            "slackIncomingWebhookUrl": "https://hooks.slack.com/services/T000/B000/XXXX",
+            "slackWorkspaceName": "Acme Engineering",
+        }),
+    )
+    .await?;
+    assert_eq!(slack_sub.status, StatusCode::OK);
+    assert_eq!(slack_sub.json()?["isSubscriptionConfirmed"], true);
+    assert_eq!(notifier.messages().len(), 3);
+    assert_eq!(notifier.messages()[2].channel, "slack");
+    assert_eq!(
+        notifier.messages()[2].kind,
+        SubscriberNotificationKind::Subscribed
+    );
+
+    // 9. Manage subscription: sends link email for active Alice, nothing for unknown address, same 200!
+    let manage_alice = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/manage-subscription/{page_id}"),
+        &[],
+        &json!({ "subscriberEmail": "alice@acme.test" }),
+    )
+    .await?;
+    assert_eq!(manage_alice.status, StatusCode::OK);
+    assert_eq!(notifier.messages().len(), 4);
+    assert_eq!(
+        notifier.messages()[3].kind,
+        SubscriberNotificationKind::ManageSubscriptionLink
+    );
+    assert!(notifier.messages()[3]
+        .action_url
+        .contains(&stored_alice.record.unsubscribe_token));
+
+    let manage_unknown = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/manage-subscription/{page_id}"),
+        &[],
+        &json!({ "subscriberEmail": "nobody@acme.test" }),
+    )
+    .await?;
+    assert_eq!(manage_unknown.status, StatusCode::OK);
+    assert_eq!(notifier.messages().len(), 4);
+
+    // 10. A page that takes only its private users subscribes the reader who is signed in to
+    //     it, with the address they sign in with, and tells nobody else who its readers are.
+    let priv_page_id = Uuid::new_v4().to_string();
+    store.seed_status_page(StatusPageRecord {
+        id: priv_page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Private Page".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: priv_page_id.clone(),
+        project_id: project_id.clone(),
+        page_title: "Private Page".to_string(),
+        status_page_url: format!("/status-page/{priv_page_id}"),
+        limit_subscribers_to_private_users: true,
+        ..StatusPageSubscriberPolicy::default()
+    });
+    let (session_id, reader_id) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    store.seed_status_page_private_session(&priv_page_id, &session_id, &reader_id, "vip@acme.test");
+    let now = state.config.now().timestamp();
+    let session = ou_crypto::sign_hs256_jwt(
+        &json!({
+            "userId": reader_id,
+            "statusPageId": priv_page_id,
+            "sessionId": session_id,
+            "purpose": "status-page-session",
+            "iat": now,
+            "exp": now + 900,
+        }),
+        &state.config.token_signing_key,
+    )?;
+    let session_cookie = format!("user-token-{priv_page_id}={session}");
+    let as_reader = [("cookie", session_cookie.as_str())];
+
+    let priv_sms = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{priv_page_id}"),
+        &[],
+        &json!({ "subscriberPhone": "+14155551234" }),
+    )
+    .await?;
+    assert_eq!(priv_sms.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        priv_sms.json()?["message"],
+        EMAIL_ONLY_PRIVATE_USERS_MESSAGE
+    );
+
+    for (headers, address, refused) in [
+        (
+            &[][..],
+            "outsider@acme.test",
+            Some(NOT_SIGNED_IN_READER_MESSAGE),
+        ),
+        // The same words for an address that is a private user's.
+        (&[][..], "vip@acme.test", Some(NOT_SIGNED_IN_READER_MESSAGE)),
+        (
+            &as_reader[..],
+            "somebody-else@acme.test",
+            Some(NOT_OWN_EMAIL_MESSAGE),
+        ),
+        (&as_reader[..], "VIP@acme.test", None),
+    ] {
+        let answer = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/subscribe/{priv_page_id}"),
+            headers,
+            &json!({ "subscriberEmail": address }),
+        )
+        .await?;
+        match refused {
+            Some(message) => {
+                assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{address}");
+                assert_eq!(answer.json()?["message"], message, "{address}");
+            }
+            None => assert_eq!(answer.status, StatusCode::OK, "{}", answer.text()?),
+        }
+    }
+
+    // 11. Expired unconfirmed confirmation link (>24h) refused with 400!
+    let expired_id = Uuid::new_v4().to_string();
+    let expired_code = "b".repeat(64);
+    store.seed_subscriber_full(StatusPageSubscriberFull {
+        record: StatusPageSubscriberRecord {
+            id: expired_id.clone(),
+            status_page_id: page_id.clone(),
+            project_id: project_id.clone(),
+            subscriber_email: Some("expired@acme.test".to_string()),
+            unsubscribe_token: "c".repeat(64),
+            is_confirmed: false,
+            is_unsubscribed: false,
+            subscribed_resource_ids: Vec::new(),
+        },
+        subscription_confirmation_token: Some(expired_code.clone()),
+        created_at: Some(Utc::now() - Duration::hours(25)),
+        ..StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+            id: expired_id.clone(),
+            status_page_id: page_id.clone(),
+            project_id: project_id.clone(),
+            subscriber_email: Some("expired@acme.test".to_string()),
+            unsubscribe_token: "c".repeat(64),
+            is_confirmed: false,
+            is_unsubscribed: false,
+            subscribed_resource_ids: Vec::new(),
+        })
+    });
+    let exp_resp = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/status-page/confirm-subscription/{expired_id}?verification-token={expired_code}"
+        ),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(exp_resp.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        exp_resp.json()?["message"],
+        CONFIRMATION_LINK_EXPIRED_MESSAGE
+    );
+
+    // And because that unconfirmed link expired, re-subscribing the same email succeeds & replaces it!
+    let resub = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({ "subscriberEmail": "expired@acme.test" }),
+    )
+    .await?;
+    assert_eq!(resub.status, StatusCode::OK);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let workflow = Arc::new(RecordingWorkflowEmitter::default());
+    let realtime = Arc::new(RecordingRealtimeEmitter::default());
+
+    let config = PlatformConfig::default();
+    let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = Arc::new(
+        PlatformDomainState::with_components(
+            config,
+            Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+            Arc::new(InMemoryHealthProbe::default()),
+        )
+        .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>)
+        .with_audit_emitter(Arc::clone(&audit) as Arc<dyn AuditEmitter>)
+        .with_workflow_emitter(Arc::clone(&workflow) as Arc<dyn WorkflowTriggerEmitter>)
+        .with_realtime_emitter(Arc::clone(&realtime) as Arc<dyn RealtimeEventEmitter>),
+    );
+    let router = common::router(Arc::clone(&state));
+
+    // Seed Project, Owner User, Team, TeamMember, StatusPage, StatusPageOwnerUser.
+    let project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let page_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'owner@acme.test', $2, true, NOW(), NOW())"#,
+    )
+    .bind(owner_id)
+    .bind(format!("owner-{}", owner_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'SRE', $3, NOW(), NOW())"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("sre-{}", team_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (
+             "_id", "version", "projectId", "name", "slug", "pageTitle",
+             "isPublicStatusPage", "enableEmailSubscribers", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Acme Status', $3, 'Acme Status', true, true, NOW(), NOW())"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("status-{}", page_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPageOwnerUser" ("_id", "version", "projectId", "statusPageId", "userId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(page_id)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+
+    // Seed a team-added subscriber in PostgreSQL via upsert_subscriber_full.
+    let sub_id = Uuid::new_v4().to_string();
+    let token = "d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3";
+    pg_store
+        .upsert_subscriber_full(StatusPageSubscriberFull {
+            record: StatusPageSubscriberRecord {
+                id: sub_id.clone(),
+                status_page_id: page_id.to_string(),
+                project_id: project_id.to_string(),
+                subscriber_email: Some("customer@client.test".to_string()),
+                unsubscribe_token: token.to_string(),
+                is_confirmed: true,
+                is_unsubscribed: false,
+                subscribed_resource_ids: Vec::new(),
+            },
+            is_added_by_team: true,
+            created_by_user_id: Some(owner_id.to_string()),
+            ..StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+                id: sub_id.clone(),
+                status_page_id: page_id.to_string(),
+                project_id: project_id.to_string(),
+                subscriber_email: Some("customer@client.test".to_string()),
+                unsubscribe_token: token.to_string(),
+                is_confirmed: true,
+                is_unsubscribed: false,
+                subscribed_resource_ids: Vec::new(),
+            })
+        })
+        .await?;
+
+    // 1. GET /unsubscribe with UPPERCASE token is READ-ONLY and returns Subscribed + details!
+    let get_resp = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/status-page/unsubscribe/{page_id}/{sub_id}/{}",
+            token.to_ascii_uppercase()
+        ),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(get_resp.status, StatusCode::OK);
+    assert!(get_resp
+        .header("cache-control")
+        .unwrap_or("")
+        .contains("no-store"));
+    let get_json = get_resp.json()?;
+    assert_eq!(get_json["state"], "Subscribed");
+    assert_eq!(get_json["channel"], "Email");
+    assert_eq!(get_json["contact"], "customer@client.test");
+    assert_eq!(get_json["wasAddedByTeam"], true);
+
+    // Confirm GET did NOT mutate PostgreSQL!
+    let still_active = pg_store
+        .get_subscriber_full(&sub_id)
+        .await?
+        .ok_or("sub missing")?;
+    assert!(!still_active.record.is_unsubscribed);
+    assert!(audit.events().is_empty());
+
+    // 2. Concurrent POST /unsubscribe -> atomic single-statement idempotency:
+    //    BOTH answer 200 Unsubscribed, but hooks & team notice fire EXACTLY ONCE!
+    let uri = format!(
+        "/api/status-page/unsubscribe/{page_id}/{sub_id}/{}",
+        token.to_ascii_uppercase()
+    );
+    let (r1, r2) = tokio::join!(
+        send(&router, Method::POST, &uri, &[], None),
+        send(&router, Method::POST, &uri, &[], None),
+    );
+    let r1 = r1?;
+    let r2 = r2?;
+    assert_eq!(r1.status, StatusCode::OK);
+    assert_eq!(r2.status, StatusCode::OK);
+    assert_eq!(r1.json()?["state"], "Unsubscribed");
+    assert_eq!(r2.json()?["state"], "Unsubscribed");
+
+    // Verify DB state + single firing of audit, workflow, realtime, and team notice!
+    let after = pg_store
+        .get_subscriber_full(&sub_id)
+        .await?
+        .ok_or("sub missing after")?;
+    assert!(after.record.is_unsubscribed);
+    assert!(after.unsubscribed_at.is_some());
+
+    assert_eq!(audit.events().len(), 1);
+    assert_eq!(audit.events()[0].operation, "Update");
+    assert_eq!(workflow.events().len(), 1);
+    assert_eq!(workflow.events()[0].trigger, "on-update");
+    assert_eq!(realtime.events().len(), 1);
+    assert_eq!(realtime.events()[0].event_type, "update");
+
+    let notices = notifier.team_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].channel, "Email");
+    assert_eq!(notices[0].contact, "customer@client.test");
+    assert_eq!(
+        notices[0].recipients,
+        vec![NoticeRecipient {
+            user_id: owner_id.to_string(),
+            email: "owner@acme.test".to_string(),
+        }]
+    );
+    assert_eq!(notices[0].status_page_name, "Acme Status");
+    // The owner who added it has no name: they are named by their email address.
+    assert_eq!(notices[0].added_by_name.as_deref(), Some("owner@acme.test"));
+    assert!(
+        notices[0].subscriber_list_url.ends_with(&format!(
+            "/dashboard/{project_id}/status-pages/{page_id}/subscribers"
+        )),
+        "{}",
+        notices[0].subscriber_list_url
+    );
+
+    // 3. Subsequent GET now reports state == "Unsubscribed".
+    let get_after = send(&router, Method::GET, &uri, &[], None).await?;
+    assert_eq!(get_after.status, StatusCode::OK);
+    assert_eq!(get_after.json()?["state"], "Unsubscribed");
+
+    // 4. Subscribed again and unsubscribed again within 24 hours: the team is not told twice
+    //    (`isFirstUnsubscribeNoticeInWindow`).
+    sqlx::query(
+        r#"UPDATE "StatusPageSubscriber" SET "isUnsubscribed" = false, "unsubscribedAt" = NULL
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&sub_id)?)
+    .execute(&pool)
+    .await?;
+    let again = send(&router, Method::POST, &uri, &[], None).await?;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json()?["state"], "Unsubscribed");
+    assert_eq!(audit.events().len(), 2);
+    assert_eq!(notifier.team_notices().len(), 1);
+
+    pool.close().await;
+    drop(db);
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscriber_envelopes_languages_urls_and_empty_update_refusal() -> TestResult {
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let (platform, store) = common::platform_parts();
+    let state = Arc::new(
+        platform.with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>),
+    );
+    let router = common::router(Arc::clone(&state));
+
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    let res_id = Uuid::new_v4().to_string();
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Nordic Cloud".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_status_page_content(
+        &page_id,
+        StatusPageContent {
+            resources: vec![json!({ "_id": res_id, "displayName": "API" })],
+            ..StatusPageContent::default()
+        },
+    );
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        page_title: "Nordic Cloud".to_string(),
+        status_page_url: String::new(),
+        enable_email_subscribers: true,
+        show_subscriber_page_on_status_page: true,
+        ..StatusPageSubscriberPolicy::default()
+    });
+
+    // 1. `{ "data": { ... } }` envelope + OneUptime typed Email + Node 18-language code ("da").
+    let sub_resp = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({
+            "data": {
+                "subscriberEmail": { "_type": "Email", "value": "signe@nordic.test" },
+                "language": "da",
+                "statusPageResources": [{ "_id": res_id }]
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(sub_resp.status, StatusCode::OK, "{}", sub_resp.text()?);
+    let sub_id = sub_resp.json()?["subscriberId"]
+        .as_str()
+        .ok_or("subscriberId")?
+        .to_string();
+
+    // Confirmation link must be a full absolute URL (never bare `/status-page/...`).
+    let msgs = notifier.messages();
+    assert_eq!(msgs.len(), 1);
+    assert!(
+        msgs[0].action_url.starts_with("https://")
+            && msgs[0].action_url.contains(&format!(
+                "/status-page/{page_id}/confirm-subscription/{sub_id}"
+            )),
+        "unexpected action_url: {}",
+        msgs[0].action_url
+    );
+    assert_eq!(msgs[0].language.as_deref(), Some("da"));
+
+    // Non-Node language codes (e.g. "pl", "tr", "vi") are rejected, while "zh-TW" and "nb" -> "no" succeed.
+    let bad_lang = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({ "data": { "subscriberEmail": "pl@nordic.test", "language": "pl" } }),
+    )
+    .await?;
+    assert_eq!(bad_lang.status, StatusCode::BAD_REQUEST);
+
+    // 2. get-subscription returns `statusPageResources`, `isSubscriptionConfirmed`, and `no-store`.
+    let stored = store
+        .get_subscriber_full(&sub_id)
+        .await?
+        .ok_or("missing sub")?;
+    let token = stored.record.unsubscribe_token.clone();
+    let get_sub = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/get-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(get_sub.status, StatusCode::OK);
+    assert!(get_sub
+        .header("cache-control")
+        .unwrap_or("")
+        .contains("no-store"));
+    let get_body = get_sub.json()?;
+    assert_eq!(get_body["statusPageResources"][0]["_id"], res_id);
+    assert_eq!(get_body["isSubscriptionConfirmed"], false);
+
+    // 3. update-subscription with `{ "data": { ... } }` envelope applies changes,
+    //    while an empty/unrecognized payload is refused with 400 (never silent no-op).
+    let empty_upd = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        &json!({ "data": { "unknownField": true } }),
+    )
+    .await?;
+    assert_eq!(empty_upd.status, StatusCode::BAD_REQUEST);
+
+    let ok_upd = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        &json!({
+            "data": {
+                "isSubscribedToAllResources": false,
+                "statusPageResources": [{ "_id": res_id }],
+                "language": "nb-NO"
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(ok_upd.status, StatusCode::OK, "{}", ok_upd.text()?);
+    let updated = store
+        .get_subscriber_full(&sub_id)
+        .await?
+        .ok_or("missing updated sub")?;
+    assert_eq!(updated.language.as_deref(), Some("no"));
+
+    // 4. `showSubscriberPageOnStatusPage = false` refuses subscribe & manage-subscription.
+    let disabled_page = Uuid::new_v4().to_string();
+    store.seed_status_page(StatusPageRecord {
+        id: disabled_page.clone(),
+        project_id: project_id.clone(),
+        name: "Closed Subs".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: disabled_page.clone(),
+        project_id: project_id.clone(),
+        page_title: "Closed Subs".to_string(),
+        show_subscriber_page_on_status_page: false,
+        ..StatusPageSubscriberPolicy::default()
+    });
+    let closed_resp = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{disabled_page}"),
+        &[],
+        &json!({ "data": { "subscriberEmail": "a@nordic.test" } }),
+    )
+    .await?;
+    assert_eq!(closed_resp.status, StatusCode::BAD_REQUEST);
+
+    // 5. Private status page `/resources/:page/:sub/:token` works with subscriber token alone
+    //    WITHOUT a private status page session cookie (#14445 Finding 5)!
+    let priv_page = Uuid::new_v4().to_string();
+    let priv_sub_id = Uuid::new_v4().to_string();
+    let priv_token = "b".repeat(64);
+    store.seed_status_page(StatusPageRecord {
+        id: priv_page.clone(),
+        project_id: project_id.clone(),
+        name: "Private Subs Page".to_string(),
+        is_public: false,
+        ..StatusPageRecord::default()
+    });
+    store.seed_status_page_content(
+        &priv_page,
+        StatusPageContent {
+            resources: vec![json!({ "_id": res_id, "displayName": "Private API" })],
+            ..StatusPageContent::default()
+        },
+    );
+    store
+        .upsert_subscriber_full(StatusPageSubscriberFull::from_record(
+            StatusPageSubscriberRecord {
+                id: priv_sub_id.clone(),
+                status_page_id: priv_page.clone(),
+                project_id,
+                subscriber_email: Some("member@nordic.test".to_string()),
+                unsubscribe_token: priv_token.clone(),
+                is_confirmed: true,
+                is_unsubscribed: false,
+                subscribed_resource_ids: vec![res_id.clone()],
+            },
+        ))
+        .await?;
+    let priv_res_resp = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/resources/{priv_page}/{priv_sub_id}/{priv_token}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(priv_res_resp.status, StatusCode::OK);
+    assert!(priv_res_resp
+        .header("cache-control")
+        .unwrap_or("")
+        .contains("no-store"));
+    let priv_res_body = priv_res_resp.json()?;
+    assert_eq!(priv_res_body["count"], 1);
+    assert_eq!(priv_res_body["data"][0]["_id"], res_id);
+
+    Ok(())
+}
+
+/// What a page sends to a contact that a visitor names is counted, per client and per contact
+/// (`PublicMessageRateLimit`): a sign-up's confirmation, and a subscription's manage link,
+/// asked for with any address - the same answer whether or not it is subscribed.
+#[tokio::test]
+async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let (mut platform, store) = common::platform_parts();
+    platform.config.subscriber_message_limits = SubscriberMessageLimits {
+        sign_ups: (4, 2),
+        manage_links: (3, 2),
+        ..SubscriberMessageLimits::default()
+    };
+    let platform =
+        platform.with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>);
+    let router = common::router(Arc::new(platform));
+    let mut pages = Vec::new();
+    for _ in 0..5 {
+        let page_id = Uuid::new_v4().to_string();
+        store.seed_status_page(StatusPageRecord {
+            id: page_id.clone(),
+            project_id: page_id.clone(),
+            name: "Acme Cloud".to_string(),
+            is_public: true,
+            ..StatusPageRecord::default()
+        });
+        store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+            status_page_id: page_id.clone(),
+            project_id: page_id.clone(),
+            page_title: "Acme Cloud".to_string(),
+            enable_email_subscribers: true,
+            show_subscriber_page_on_status_page: true,
+            ..StatusPageSubscriberPolicy::default()
+        });
+        pages.push(page_id);
+    }
+    let ask = |route: &str, page: &str, from: &str, contact: serde_json::Value| {
+        let path = format!("/api/status-page/{route}/{page}");
+        let from = from.to_string();
+        let router = router.clone();
+        async move {
+            let headers = [("x-forwarded-for", from.as_str())];
+            let answer = send_json(&router, Method::POST, &path, &headers, &contact).await?;
+            let body = answer.json()?;
+            TestResult::Ok((answer.status, body["message"].clone()))
+        }
+    };
+    let email = |address: &str| json!({ "subscriberEmail": address });
+    let sign_up_contact =
+        "Too many sign-ups for this email address in the last hour. Please try again later.";
+    let sign_up_client =
+        "Too many sign-ups from your network. Please wait a few minutes and try again.";
+    let manage_contact = "Too many links asked for this email address in the last hour. Please use the latest one, or try again later.";
+
+    // One address signs up twice; a third time it is refused, from anywhere (including Gmail dot/+tag variants).
+    for page in &pages[0..2] {
+        let (status, _) = ask("subscribe", page, "203.0.113.7", email("ada@example.com")).await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, message) = ask(
+        "subscribe",
+        &pages[2],
+        "198.51.100.9",
+        email("ada+tag@example.com"),
+    )
+    .await?;
+    assert_eq!(
+        (status, message.as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some(sign_up_contact))
+    );
+    assert_eq!(notifier.messages().len(), 2);
+
+    // One client signs up four contacts; a fifth is refused.
+    for (page, address) in pages[0..2]
+        .iter()
+        .zip(["bea@example.com", "cy@example.com"])
+    {
+        let (status, _) = ask("subscribe", page, "203.0.113.7", email(address)).await?;
+        assert_eq!(status, StatusCode::OK, "{address}");
+    }
+    let (status, message) = ask(
+        "subscribe",
+        &pages[3],
+        "203.0.113.7",
+        email("di@example.com"),
+    )
+    .await?;
+    assert_eq!(
+        (status, message.as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some(sign_up_client))
+    );
+    assert_eq!(notifier.messages().len(), 4);
+
+    // A manage link is counted whether or not the address is subscribed, and says the same.
+    for address in ["ada@example.com", "nobody@example.com"] {
+        let from = format!("192.0.2.{}", address.len());
+        for _ in 0..2 {
+            let (status, _) = ask("manage-subscription", &pages[0], &from, email(address)).await?;
+            assert_eq!(status, StatusCode::OK, "{address}");
+        }
+        let (status, message) =
+            ask("manage-subscription", &pages[0], &from, email(address)).await?;
+        assert_eq!(
+            (status, message.as_str()),
+            (StatusCode::TOO_MANY_REQUESTS, Some(manage_contact)),
+            "{address}"
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct DownRateLimitStore;
+
+#[async_trait::async_trait]
+impl RateLimitStore for DownRateLimitStore {
+    fn now_ms(&self) -> u64 {
+        1_700_000_000_000
+    }
+    async fn get_count(&self, _key: &str) -> Result<u64, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+    async fn increment_by(
+        &self,
+        _key: &str,
+        _by: u64,
+        _ttl: u64,
+    ) -> Result<u64, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+    async fn decrement_by(
+        &self,
+        _key: &str,
+        _by: u64,
+        _ttl: u64,
+    ) -> Result<u64, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+    async fn check_and_add_distinct(
+        &self,
+        _key: &str,
+        _member: Option<&str>,
+        _ip: Option<&str>,
+        _limit: u64,
+        _ttl: u64,
+        _window_secs: u64,
+    ) -> Result<DistinctRefusal, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+    async fn claim_once(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl: u64,
+    ) -> Result<bool, RateLimitStoreError> {
+        Err(RateLimitStoreError::Unavailable("down".to_string()))
+    }
+}
+
+/// Text messages share a tighter per-IP budget across sign-ups and manage links under Node's
+/// `pubmsg:rl:` keys, IPv6 `/64` clients are grouped together, SMS fails closed (503) when the
+/// store is unavailable, and form follow-up "add person" enforces `FormFollowUpInvite` with
+/// contact give-back when adding fails (`#14689`).
+#[tokio::test]
+async fn text_message_per_ip_ipv6_fail_closed_and_form_follow_up_limits() -> TestResult {
+    const NOW_MS: u64 = 1_700_000_000_000;
+    const QUARTER_WINDOW: u64 = NOW_MS / (900 * 1000);
+    let clock = Arc::new(ManualClock::new(NOW_MS));
+    let rl_store = Arc::new(InMemoryRateLimitStore::with_clock(clock));
+    let (mut platform, store) = common::platform_parts();
+    platform.config.subscriber_message_limits = SubscriberMessageLimits {
+        client_window_secs: 900,
+        contact_window_secs: 3600,
+        text_messages_per_ip: 2,
+        sign_ups: (10, 10),
+        manage_links: (10, 10),
+    };
+    platform.rate_limit_store = rl_store.clone();
+    platform.message_limits = Arc::new(MessageLimits::new(
+        rl_store.clone(),
+        MessageLimitConfig {
+            client_window_seconds: 900,
+            address_window_seconds: 3600,
+            limits: HashMap::from([(MessageKind::FormFollowUpInvite, (3, 2))]),
+            ..MessageLimitConfig::default()
+        },
+        ClientIpResolver::default(),
+    ));
+    let router = common::router(Arc::new(platform));
+
+    let page_id = Uuid::new_v4().to_string();
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: page_id.clone(),
+        name: "SMS Status".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: page_id.clone(),
+        page_title: "SMS Status".to_string(),
+        enable_email_subscribers: true,
+        enable_sms_subscribers: true,
+        show_subscriber_page_on_status_page: true,
+        ..StatusPageSubscriberPolicy::default()
+    });
+
+    // 1. Shared per-IP text-message budget across sign-ups and manage links (limit = 2).
+    let sub_path = format!("/api/status-page/subscribe/{page_id}");
+    let manage_path = format!("/api/status-page/manage-subscription/{page_id}");
+    let r1 = send_json(
+        &router,
+        Method::POST,
+        &sub_path,
+        &[("x-forwarded-for", "198.51.100.10")],
+        &json!({ "subscriberPhone": "+14155550101" }),
+    )
+    .await?;
+    assert_eq!(r1.status, StatusCode::OK);
+    let r2 = send_json(
+        &router,
+        Method::POST,
+        &manage_path,
+        &[("x-forwarded-for", "198.51.100.10")],
+        &json!({ "subscriberPhone": "+14155550102" }),
+    )
+    .await?;
+    assert_eq!(r2.status, StatusCode::OK);
+
+    // Verify Node's exact Redis/Valkey key format for text messages and manage links.
+    let text_key = format!("pubmsg:rl:text:c:198.51.100.10:{QUARTER_WINDOW}");
+    assert_eq!(rl_store.get_count(&text_key).await?, 2);
+    let manage_client_key =
+        format!("pubmsg:rl:status-page-manage-link:c:198.51.100.10:{QUARTER_WINDOW}");
+    assert_eq!(rl_store.get_count(&manage_client_key).await?, 1);
+
+    // Third text message from the same IP is refused with Node's exact text-message words.
+    let r3 = send_json(
+        &router,
+        Method::POST,
+        &sub_path,
+        &[("x-forwarded-for", "198.51.100.10")],
+        &json!({ "subscriberPhone": "+14155550103" }),
+    )
+    .await?;
+    assert_eq!(r3.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(r3.header("retry-after").is_some());
+    assert_eq!(
+        r3.json()?["message"],
+        "Too many sign-ups by text message from your network. Please wait a few minutes and try again."
+    );
+    let r4 = send_json(
+        &router,
+        Method::POST,
+        &manage_path,
+        &[("x-forwarded-for", "198.51.100.10")],
+        &json!({ "subscriberPhone": "+14155550104" }),
+    )
+    .await?;
+    assert_eq!(r4.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        r4.json()?["message"],
+        "Too many links asked for by text message from your network. Please wait a few minutes and try again."
+    );
+
+    // 2. IPv6 /64 grouping: 10 distinct addresses in 2001:db8::/64 get 2 text messages each (20 total);
+    //    rotating to an 11th address in the same /64 is refused.
+    for host in 1..=20u16 {
+        let addr = format!("2001:db8::{host:x}");
+        let phone = format!("+14155551{:03}", host);
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &manage_path,
+            &[("x-forwarded-for", addr.as_str())],
+            &json!({ "subscriberPhone": phone }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "host={host}");
+    }
+    let ipv6_refused = send_json(
+        &router,
+        Method::POST,
+        &manage_path,
+        &[("x-forwarded-for", "2001:db8::15")],
+        &json!({ "subscriberPhone": "+14155551999" }),
+    )
+    .await?;
+    assert_eq!(ipv6_refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        ipv6_refused.json()?["message"],
+        "Too many links asked for by text message from your network. Please wait a few minutes and try again."
+    );
+
+    // 3. When the rate-limit store is unreachable, SMS fails closed (503) while email fails open.
+    let (mut down_platform, down_store) = common::platform_parts();
+    down_platform.rate_limit_store = Arc::new(DownRateLimitStore);
+    down_store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: page_id.clone(),
+        name: "SMS Status".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    down_store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: page_id.clone(),
+        page_title: "SMS Status".to_string(),
+        enable_email_subscribers: true,
+        enable_sms_subscribers: true,
+        show_subscriber_page_on_status_page: true,
+        ..StatusPageSubscriberPolicy::default()
+    });
+    let down_router = common::router(Arc::new(down_platform));
+    let sms_down = send_json(
+        &down_router,
+        Method::POST,
+        &sub_path,
+        &[("x-forwarded-for", "198.51.100.55")],
+        &json!({ "subscriberPhone": "+14155550199" }),
+    )
+    .await?;
+    assert_eq!(sms_down.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        sms_down.json()?["message"],
+        "Sign-ups by text message cannot be accepted right now. Please try again in a few minutes."
+    );
+    let sms_manage_down = send_json(
+        &down_router,
+        Method::POST,
+        &manage_path,
+        &[("x-forwarded-for", "198.51.100.55")],
+        &json!({ "subscriberPhone": "+14155550199" }),
+    )
+    .await?;
+    assert_eq!(sms_manage_down.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        sms_manage_down.json()?["message"],
+        "Links cannot be sent by text message right now. Please try again in a few minutes."
+    );
+    let email_down = send_json(
+        &down_router,
+        Method::POST,
+        &sub_path,
+        &[("x-forwarded-for", "198.51.100.55")],
+        &json!({ "subscriberEmail": "failopen@example.com" }),
+    )
+    .await?;
+    assert_eq!(email_down.status, StatusCode::OK);
+
+    // 4. Form follow-up "add person" enforces FormFollowUpInvite per-contact (2) & per-IP (3)
+    //    limits and gives the target email's contact count back when adding fails.
+    let project_id = Uuid::new_v4().to_string();
+    let form_id = Uuid::new_v4().to_string();
+    let share_key = "followup-rl-key";
+    store.seed_form(FormRecord {
+        id: form_id.clone(),
+        project_id: project_id.clone(),
+        title: "Support Form".to_string(),
+        share_key: share_key.to_string(),
+        is_enabled: true,
+        require_sign_in: false,
+        ..FormRecord::default()
+    });
+    store.seed_form_security_settings(
+        &form_id,
+        FormSecuritySettings {
+            enable_follow_ups: true,
+            ..FormSecuritySettings::default()
+        },
+    );
+    let mut sub_creds = Vec::new();
+    for i in 0..4 {
+        let record_id = Uuid::new_v4().to_string();
+        let owner_follower_id = Uuid::new_v4().to_string();
+        let owner_token = format!("{:064x}", i + 1);
+        let mut followers = BTreeMap::new();
+        followers.insert(owner_follower_id.clone(), format!("owner{i}@example.com"));
+        store
+            .upsert_follow_up(FormFollowUpRecord {
+                record_id: record_id.clone(),
+                record_type: "incident".to_string(),
+                form_id: form_id.clone(),
+                project_id: project_id.clone(),
+                submitter_email: format!("owner{i}@example.com"),
+                answers: json!({}),
+                followers,
+                stopped_emails: Default::default(),
+                replies: Vec::new(),
+            })
+            .await?;
+        store
+            .set_follow_up_follower_token(&owner_follower_id, &owner_token)
+            .await?;
+        sub_creds.push(format!("{owner_follower_id}-{owner_token}"));
+    }
+
+    let people_path = format!("/api/form/public/{share_key}/follow-up/people");
+    let form_origin = "https://oneuptime.com";
+    // Failed add (bad credential) must give back the target contact's allowance.
+    let bad_tok = send_json(
+        &router,
+        Method::POST,
+        &people_path,
+        &[("origin", form_origin), ("x-forwarded-for", "192.0.2.70")],
+        &json!({
+            "access": { "credential": format!("{}-{}", Uuid::new_v4(), "0".repeat(64)) },
+            "email": "guest@example.com",
+        }),
+    )
+    .await?;
+    assert_eq!(bad_tok.status, StatusCode::NOT_FOUND);
+
+    // Now two valid adds of guest@example.com succeed (limit = 2 per contact), proving give-back worked!
+    for (idx, ip) in [(0usize, "192.0.2.71"), (1usize, "192.0.2.72")] {
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &people_path,
+            &[("origin", form_origin), ("x-forwarded-for", ip)],
+            &json!({
+                "access": { "credential": sub_creds[idx] },
+                "email": "guest@example.com",
+            }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "idx={idx}");
+    }
+    // Third add of guest@example.com from a different IP hits per-contact limit.
+    let contact_refused = send_json(
+        &router,
+        Method::POST,
+        &people_path,
+        &[("origin", form_origin), ("x-forwarded-for", "192.0.2.73")],
+        &json!({
+            "access": { "credential": sub_creds[2] },
+            "email": "guest+alias@example.com",
+        }),
+    )
+    .await?;
+    assert_eq!(contact_refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(contact_refused.header("retry-after").is_some());
+    assert_eq!(
+        contact_refused.json()?["message"],
+        "Too many requests added this email address in the last hour. Please try again later."
+    );
+
+    // One client IP adding 3 different people succeeds; 4th hits per-IP limit (3).
+    for (idx, addr) in [
+        (0usize, "p1@example.com"),
+        (1usize, "p2@example.com"),
+        (2usize, "p3@example.com"),
+    ] {
+        let resp = send_json(
+            &router,
+            Method::POST,
+            &people_path,
+            &[("origin", form_origin), ("x-forwarded-for", "192.0.2.80")],
+            &json!({
+                "access": { "credential": sub_creds[idx] },
+                "email": addr,
+            }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "addr={addr}");
+    }
+    let ip_refused = send_json(
+        &router,
+        Method::POST,
+        &people_path,
+        &[("origin", form_origin), ("x-forwarded-for", "192.0.2.80")],
+        &json!({
+            "access": { "credential": sub_creds[3] },
+            "email": "p4@example.com",
+        }),
+    )
+    .await?;
+    assert_eq!(ip_refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(ip_refused.header("retry-after").is_some());
+    assert_eq!(
+        ip_refused.json()?["message"],
+        "Too many people added from your network. Please wait a few minutes and try again."
+    );
+    Ok(())
+}

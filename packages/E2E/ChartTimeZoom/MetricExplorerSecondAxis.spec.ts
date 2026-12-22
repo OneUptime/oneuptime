@@ -77,6 +77,7 @@ interface CurveReading {
 
 interface ChartReading {
   axes: Array<AxisReading>;
+  cardLeft: number;
   plotLeft: number;
   plotRight: number;
   plotTop: number;
@@ -221,6 +222,7 @@ async function readChart(card: Locator): Promise<ChartReading> {
     const plotBox: DOMRect | undefined = plot?.getBoundingClientRect();
 
     return {
+      cardLeft: element.getBoundingClientRect().left,
       // Each axis where its ticks are written, and what they say.
       axes: Array.from(
         element.querySelectorAll(".recharts-yAxis-tick-labels"),
@@ -434,12 +436,7 @@ test.describe("metrics explorer: a value axis over a narrow range reads apart (#
        * Its axis is as wide as its widest tick: every tick inside the card,
        * left of the plot, on a phone too.
        */
-      const cardLeft: number = await card.evaluate(
-        (element: Element): number => {
-          return element.getBoundingClientRect().left;
-        },
-      );
-      expect(axis!.left).toBeGreaterThanOrEqual(cardLeft);
+      expect(axis!.left).toBeGreaterThanOrEqual(chart.cardLeft);
       expect(axis!.right).toBeLessThanOrEqual(chart.plotLeft + 1);
       await expectCardFits(card);
 

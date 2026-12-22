@@ -1,0 +1,504 @@
+//! Per-execution host runtime state: console logs, metrics, memory accounting,
+//! instruction fuel metering, wall-clock deadline, and timer lifecycle management.
+
+use crate::crypto_host::TotpProvider;
+use crate::error::SandboxError;
+use crate::http_bridge::{HttpBridge, HttpBudgetTracker, PinnedHttpBridge};
+use crate::js::DEADLINE_GRACE_MS;
+use ou_http_kit::SsrfPolicy;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Maximum console log messages captured per execution (`1,000`).
+pub const MAX_LOG_MESSAGES: usize = 1_000;
+/// Maximum cumulative UTF-8 bytes of console logs the host keeps per execution
+/// (`1,000,000`, `VMRunner`'s `MAX_LOG_BYTES`).
+pub const MAX_LOG_BYTES: usize = 1_000_000;
+/// Maximum cumulative characters (UTF-16 code units, as JavaScript counts
+/// them) of console logs per execution (`500,000`): `VMRunner`'s `console.log`
+/// counts these inside the isolate, before the host's byte cap.
+pub const MAX_LOG_CHARACTERS: usize = 500_000;
+/// Characters (UTF-16 code units) one console message is cut to (`250,000`).
+pub const MAX_LOG_MESSAGE_CHARACTERS: usize = 250_000;
+/// Maximum custom metrics captured via `oneuptime.captureMetric` per execution (`100`).
+pub const MAX_CAPTURED_METRICS: usize = 100;
+/// Maximum metric name length.
+pub const MAX_METRIC_NAME_LEN: usize = 200;
+/// Maximum concurrent timers (`setTimeout` + `sleep`) per execution (`100`).
+pub const MAX_CONCURRENT_TIMERS: usize = 100;
+
+/// Metric recorded by sandboxed scripts via `oneuptime.captureMetric`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapturedMetric {
+    /// Metric name (truncated to `MAX_METRIC_NAME_LEN`).
+    pub name: String,
+    /// Finite numeric value.
+    pub value: f64,
+    /// Optional structured attributes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<Map<String, Value>>,
+}
+
+/// Bounded console log accumulator with `VMRunner`'s two stages: the
+/// script's `console.log` (`1,000` messages, `500,000` characters) and the
+/// host's log callback (`1,000` messages, `1,000,000` UTF-8 bytes). A message
+/// the second stage drops still counts towards the first, as in `VMRunner`.
+#[derive(Debug)]
+pub struct LogBuffer {
+    max_messages: usize,
+    max_bytes: usize,
+    bytes_used: usize,
+    script_messages: usize,
+    script_characters: usize,
+    messages: Vec<String>,
+}
+
+impl Default for LogBuffer {
+    fn default() -> Self {
+        Self::new(MAX_LOG_MESSAGES, MAX_LOG_BYTES)
+    }
+}
+
+impl LogBuffer {
+    /// Constructs a log buffer with explicit message and byte ceilings.
+    pub fn new(max_messages: usize, max_bytes: usize) -> Self {
+        Self {
+            max_messages,
+            max_bytes,
+            bytes_used: 0,
+            script_messages: 0,
+            script_characters: 0,
+            messages: Vec::new(),
+        }
+    }
+
+    /// Appends a formatted console message if both stages' budgets permit.
+    /// Returns `true` if stored, `false` if silently dropped at a cap.
+    pub fn push(&mut self, message: String) -> bool {
+        // The script's `console.log`.
+        if self.script_messages >= self.max_messages || self.script_characters >= MAX_LOG_CHARACTERS
+        {
+            return false;
+        }
+        let characters = message.encode_utf16().count();
+        if self.script_characters.saturating_add(characters) > MAX_LOG_CHARACTERS {
+            return false;
+        }
+        self.script_messages += 1;
+        self.script_characters += characters;
+        // The host's log callback. Its count cap equals the script's, which
+        // has already counted this message, so only its byte cap can bite.
+        let len = message.len();
+        if self.bytes_used.saturating_add(len) > self.max_bytes {
+            return false;
+        }
+        self.bytes_used = self.bytes_used.saturating_add(len);
+        self.messages.push(message);
+        true
+    }
+
+    /// Returns a snapshot of captured messages.
+    pub fn messages(&self) -> Vec<String> {
+        self.messages.clone()
+    }
+
+    /// Total UTF-8 bytes currently retained.
+    pub fn bytes_used(&self) -> usize {
+        self.bytes_used
+    }
+}
+
+/// Per-execution memory budget tracker enforcing ADR-004 linear heap ceilings.
+#[derive(Debug)]
+pub struct MemoryTracker {
+    limit_bytes: usize,
+    current_bytes: AtomicUsize,
+    peak_bytes: AtomicUsize,
+    // What a step needed past the limit, once one did (0 before).
+    overrun_bytes: AtomicUsize,
+}
+
+impl MemoryTracker {
+    /// Constructs a tracker bounded at `limit_bytes`.
+    pub fn new(limit_bytes: usize) -> Self {
+        Self {
+            limit_bytes,
+            current_bytes: AtomicUsize::new(0),
+            peak_bytes: AtomicUsize::new(0),
+            overrun_bytes: AtomicUsize::new(0),
+        }
+    }
+
+    /// Notes that a step needed `bytes` more than the script holds, past the
+    /// limit, where it could not fail itself: the run is out of memory from
+    /// then on, whatever it lets go of, as a run whose isolate ran out is.
+    pub fn exceed(&self, bytes: usize) {
+        let attempted = self
+            .current_bytes()
+            .saturating_add(bytes)
+            .max(self.limit_bytes.saturating_add(1));
+        self.overrun_bytes.fetch_max(attempted, Ordering::SeqCst);
+    }
+
+    /// The error of a run a step took past its limit ([`Self::exceed`]).
+    fn overrun(&self) -> Result<(), SandboxError> {
+        match self.overrun_bytes.load(Ordering::SeqCst) {
+            0 => Ok(()),
+            attempted_bytes => Err(SandboxError::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+                attempted_bytes,
+            }),
+        }
+    }
+
+    /// Accounts for an allocation of `bytes`, returning `MemoryLimitExceeded` if it would
+    /// exceed `limit_bytes`.
+    pub fn allocate(&self, bytes: usize) -> Result<(), SandboxError> {
+        self.overrun()?;
+        let next = self
+            .current_bytes
+            .fetch_add(bytes, Ordering::SeqCst)
+            .saturating_add(bytes);
+        if next > self.limit_bytes {
+            self.current_bytes.fetch_sub(bytes, Ordering::SeqCst);
+            return Err(SandboxError::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+                attempted_bytes: next,
+            });
+        }
+        self.peak_bytes.fetch_max(next, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Accounts for `bytes` the script now holds, even past the limit: the
+    /// script's next step fails then (see `HostRuntime::check_budget`).
+    pub fn record(&self, bytes: usize) {
+        let next = self
+            .current_bytes
+            .fetch_add(bytes, Ordering::SeqCst)
+            .saturating_add(bytes);
+        self.peak_bytes.fetch_max(next, Ordering::SeqCst);
+    }
+
+    /// Accounts for `bytes` the script no longer holds.
+    pub fn release(&self, bytes: usize) {
+        let _ = self
+            .current_bytes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                Some(current.saturating_sub(bytes))
+            });
+    }
+
+    /// Bytes the script holds now.
+    pub fn current_bytes(&self) -> usize {
+        self.current_bytes.load(Ordering::SeqCst)
+    }
+
+    /// Fails with `MemoryLimitExceeded` if the script holds more than the limit.
+    pub fn check(&self) -> Result<(), SandboxError> {
+        self.ensure_room(0)
+    }
+
+    /// Fails with `MemoryLimitExceeded` unless `bytes` more fit in the limit:
+    /// checked before a host operation builds a result of that size.
+    pub fn ensure_room(&self, bytes: usize) -> Result<(), SandboxError> {
+        self.overrun()?;
+        let next = self.current_bytes().saturating_add(bytes);
+        if next > self.limit_bytes {
+            return Err(SandboxError::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+                attempted_bytes: next,
+            });
+        }
+        Ok(())
+    }
+
+    /// Bytes the script may still take before it reaches the limit.
+    pub fn room(&self) -> usize {
+        if self.overrun_bytes.load(Ordering::SeqCst) > 0 {
+            return 0;
+        }
+        self.limit_bytes.saturating_sub(self.current_bytes())
+    }
+
+    /// The error for a host operation whose result would need `bytes` more
+    /// than the script holds.
+    pub fn out_of_room(&self, bytes: usize) -> SandboxError {
+        SandboxError::MemoryLimitExceeded {
+            limit_bytes: self.limit_bytes,
+            attempted_bytes: self.current_bytes().saturating_add(bytes),
+        }
+    }
+
+    /// Peak accounted bytes observed during execution.
+    pub fn peak_bytes(&self) -> usize {
+        self.peak_bytes.load(Ordering::SeqCst)
+    }
+
+    /// Configured memory limit in bytes.
+    pub fn limit_bytes(&self) -> usize {
+        self.limit_bytes
+    }
+}
+
+/// Per-execution instruction/step fuel meter.
+#[derive(Debug)]
+pub struct FuelTracker {
+    limit: u64,
+    consumed: AtomicU64,
+}
+
+impl FuelTracker {
+    /// Constructs a fuel meter with `limit` steps.
+    pub fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            consumed: AtomicU64::new(0),
+        }
+    }
+
+    /// Consumes `cost` fuel units, returning `FuelExhausted` when the budget runs out.
+    pub fn consume(&self, cost: u64) -> Result<(), SandboxError> {
+        let next = self
+            .consumed
+            .fetch_add(cost, Ordering::SeqCst)
+            .saturating_add(cost);
+        if next > self.limit {
+            return Err(SandboxError::FuelExhausted { limit: self.limit });
+        }
+        Ok(())
+    }
+
+    /// Total fuel units consumed so far.
+    pub fn consumed(&self) -> u64 {
+        self.consumed.load(Ordering::SeqCst).min(self.limit)
+    }
+}
+
+/// Tracked timer entry registered via `setTimeout` or `sleep`.
+#[derive(Debug)]
+pub struct ActiveTimer {
+    /// Target fire instant.
+    pub fire_at: Instant,
+    /// Optional cancellation flag (`true` once cleared or aborted).
+    pub cancelled: bool,
+}
+
+/// Tracks concurrent timers up to `MAX_CONCURRENT_TIMERS` and cancels all on deadline.
+#[derive(Debug)]
+pub struct TimerManager {
+    max_timers: usize,
+    next_id: AtomicU64,
+    active: Mutex<BTreeMap<u64, ActiveTimer>>,
+}
+
+impl Default for TimerManager {
+    fn default() -> Self {
+        Self::new(MAX_CONCURRENT_TIMERS)
+    }
+}
+
+impl TimerManager {
+    /// Creates a timer manager capped at `max_timers` concurrent entries.
+    pub fn new(max_timers: usize) -> Self {
+        Self {
+            max_timers,
+            next_id: AtomicU64::new(1),
+            active: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Registers a timer firing after `delay`, failing as VMRunner does when
+    /// `max_timers` are already active: the script's own timers, never the
+    /// run's deadline, which VMRunner once counted among them (#13960).
+    pub fn register(&self, delay: Duration) -> Result<u64, SandboxError> {
+        let mut map = self.active.lock();
+        if map.len() >= self.max_timers {
+            return Err(SandboxError::RuntimeError(format!(
+                "Exceeded maximum concurrent timers ({}) in script execution.",
+                self.max_timers
+            )));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        map.insert(
+            id,
+            ActiveTimer {
+                fire_at: Instant::now() + delay,
+                cancelled: false,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Marks timer `id` cancelled and removes it from the active set.
+    pub fn clear(&self, id: u64) -> bool {
+        self.active.lock().remove(&id).is_some()
+    }
+
+    /// Checks whether timer `id` is still active and uncancelled.
+    pub fn is_active(&self, id: u64) -> bool {
+        self.active
+            .lock()
+            .get(&id)
+            .is_some_and(|timer| !timer.cancelled)
+    }
+
+    /// Completes/removes timer `id` after it fires.
+    pub fn finish(&self, id: u64) {
+        self.active.lock().remove(&id);
+    }
+
+    /// Cancels and clears all pending timers (invoked on timeout, error, or completion).
+    pub fn cancel_all(&self) -> usize {
+        let mut map = self.active.lock();
+        let count = map.len();
+        map.clear();
+        count
+    }
+
+    /// Current active timer count.
+    pub fn active_count(&self) -> usize {
+        self.active.lock().len()
+    }
+}
+
+/// Complete host capability bundle attached to a single sandbox run.
+#[derive(Debug)]
+pub struct HostRuntime {
+    /// Effective timeout in milliseconds.
+    pub timeout_ms: u64,
+    /// Wall-clock start instant.
+    pub started_at: Instant,
+    /// When the script's time is up if it has not yet waited on the host
+    /// (a sleep, a request): `VMRunner`'s isolate counts its timeout only
+    /// until the script first does.
+    pub busy_deadline: Instant,
+    /// When the run is over whatever it is doing, `DEADLINE_GRACE_MS` past
+    /// its timeout: `VMRunner`'s overall timer.
+    pub deadline: Instant,
+    /// Whether the script has waited on the host.
+    waited: AtomicBool,
+    /// Console log buffer (`1,000` messages / `1 MiB` bytes).
+    pub logs: Mutex<LogBuffer>,
+    /// Captured metrics (`100` cap).
+    pub metrics: Mutex<Vec<CapturedMetric>>,
+    /// Memory accounting tracker.
+    pub memory: Arc<MemoryTracker>,
+    /// Instruction fuel tracker.
+    pub fuel: Arc<FuelTracker>,
+    /// HTTP budget tracker (`10 MiB` req/resp, `256 KiB` cfg, `16 KiB` URL, `100` concurrent).
+    pub http_budget: Arc<HttpBudgetTracker>,
+    /// SSRF-guarded HTTP transport implementation.
+    pub http_bridge: Arc<dyn HttpBridge>,
+    /// RFC 6238 TOTP provider.
+    /// The monitor's one-time code (TOTP) secrets, behind
+    /// `oneuptime.getTotpCode(name)`; `None` outside a monitor's script.
+    pub totp_provider: Option<Arc<dyn TotpProvider>>,
+    /// Concurrent timer tracker (`100` cap).
+    pub timers: Arc<TimerManager>,
+}
+
+impl HostRuntime {
+    /// Constructs a fresh `HostRuntime` for one sandbox invocation.
+    pub fn new(
+        timeout_ms: u64,
+        fuel_limit: u64,
+        memory_limit_bytes: usize,
+        http_policy: SsrfPolicy,
+        http_bridge: Option<Arc<dyn HttpBridge>>,
+        totp_provider: Option<Arc<dyn TotpProvider>>,
+    ) -> Self {
+        let started_at = Instant::now();
+        let busy_deadline = started_at + Duration::from_millis(timeout_ms.max(1));
+        let deadline = busy_deadline + Duration::from_millis(DEADLINE_GRACE_MS);
+        Self {
+            timeout_ms,
+            started_at,
+            busy_deadline,
+            deadline,
+            waited: AtomicBool::new(false),
+            logs: Mutex::new(LogBuffer::default()),
+            metrics: Mutex::new(Vec::new()),
+            memory: Arc::new(MemoryTracker::new(memory_limit_bytes)),
+            fuel: Arc::new(FuelTracker::new(fuel_limit)),
+            http_budget: Arc::new(HttpBudgetTracker::default()),
+            http_bridge: http_bridge
+                .unwrap_or_else(|| Arc::new(PinnedHttpBridge::new(http_policy))),
+            totp_provider,
+            timers: Arc::new(TimerManager::default()),
+        }
+    }
+
+    /// Checks the deadlines and the memory the script holds, and consumes
+    /// `cost` fuel units.
+    pub fn check_budget(&self, cost: u64) -> Result<(), SandboxError> {
+        let now = Instant::now();
+        if now >= self.deadline {
+            self.timers.cancel_all();
+            return Err(self.overall_timeout());
+        }
+        if now >= self.busy_deadline && !self.waited.load(Ordering::Relaxed) {
+            self.timers.cancel_all();
+            return Err(SandboxError::Timeout {
+                timeout_ms: self.timeout_ms,
+            });
+        }
+        self.memory.check()?;
+        self.fuel.consume(cost)
+    }
+
+    /// Notes that the script waits on the host, from when on only the
+    /// overall deadline bounds it.
+    pub fn begin_wait(&self) {
+        self.waited.store(true, Ordering::Relaxed);
+    }
+
+    /// The run past its overall deadline.
+    pub fn overall_timeout(&self) -> SandboxError {
+        SandboxError::OverallTimeout {
+            timeout_ms: self.timeout_ms,
+        }
+    }
+
+    /// Remaining wall-clock duration until the overall deadline
+    /// (`Duration::ZERO` if expired).
+    pub fn remaining_duration(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// Records a console message under the `1,000` message and `1 MiB` caps.
+    pub fn record_log(&self, message: String) {
+        self.logs.lock().push(message);
+    }
+
+    /// Records a metric under the `100` metric cap.
+    pub fn record_metric(
+        &self,
+        name: &str,
+        value: f64,
+        attributes: Option<Map<String, Value>>,
+    ) -> bool {
+        // VMRunner's shim only refuses NaN and keeps ±Infinity, but JSON,
+        // which carries metrics on from here, has no infinities: they would
+        // arrive as null. They are dropped here instead.
+        if !value.is_finite() {
+            return false;
+        }
+        let mut metrics = self.metrics.lock();
+        if metrics.len() >= MAX_CAPTURED_METRICS {
+            return false;
+        }
+        let truncated_name: String = name.chars().take(MAX_METRIC_NAME_LEN).collect();
+        metrics.push(CapturedMetric {
+            name: truncated_name,
+            value,
+            attributes,
+        });
+        true
+    }
+}

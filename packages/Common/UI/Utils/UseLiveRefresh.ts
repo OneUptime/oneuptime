@@ -13,6 +13,7 @@ import {
   LIVE_ROWS_MIN_INTERVAL_IN_MS,
   getLiveRowEventTypes,
 } from "../Components/ModelTable/LiveRows";
+import { getRecordIdText } from "../Components/ObjectID/RecordIdText";
 import { MutableRefObject, useEffect, useMemo, useRef } from "react";
 
 /*
@@ -42,11 +43,23 @@ import { MutableRefObject, useEffect, useMemo, useRef } from "react";
  *
  * A side menu's count (UseLiveCount) and Home's overview (UseHomeOverview)
  * read again this way. A kind the server announces nothing for is not heard.
+ *
+ * A part that shows one record hears that record alone (modelId, #12435):
+ * its own room, where the server announces every change of it and of no
+ * other. An incident's Who Was Told reads again when the incident changes,
+ * not when any incident of the project does - which, in an incident storm,
+ * is every few seconds.
  */
 
 export interface UseLiveRefreshOptions {
   // The kinds of record whose changes are heard. None, nothing is heard.
   modelTypes: ReadonlyArray<{ new (): BaseModel }>;
+  /*
+   * The one record whose changes are heard - created, changed or deleted -
+   * and no other of its kind. Absent, every record of the kinds in the
+   * project is heard.
+   */
+  modelId?: ObjectID | undefined;
   // False hears nothing: there is nothing to read again yet.
   isEnabled: boolean;
   /*
@@ -58,8 +71,30 @@ export interface UseLiveRefreshOptions {
   getTenantId: () => ObjectID | null | undefined;
   // Reads again, keeping what is on show while it does.
   refresh: () => Promise<void>;
-  // For tests: how close together two reads may come.
+  /*
+   * Whether a change is one to read again for, asked as it arrives - before
+   * it waits for a hidden tab or the interval. A change it turns away reads
+   * nothing. Unset, every change heard is read for.
+   */
+  isRelevant?: ((change: LiveRefreshChange) => boolean) | undefined;
+  /*
+   * How close together two reads may come: LIVE_ROWS_MIN_INTERVAL_IN_MS,
+   * unless the part asks for a calmer pace, as Home's summary does (#12439).
+   */
   minIntervalInMs?: number | undefined;
+}
+
+// A change the server announced, as isRelevant is told it.
+export interface LiveRefreshChange {
+  // The kind of record.
+  modelType: { new (): BaseModel };
+  /*
+   * Created, changed or deleted. Null for one record's own room (modelId),
+   * which hears every change of the record without saying which.
+   */
+  eventType: ModelEventType | null;
+  // The record, as its id reads: lower case, "" when the event named none.
+  modelId: string;
 }
 
 interface AnnouncedTable {
@@ -115,6 +150,14 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
   >(options.refresh);
   refreshRef.current = options.refresh;
 
+  // And which changes are read for, as the caller weighs them then.
+  const isRelevantRef: MutableRefObject<
+    ((change: LiveRefreshChange) => boolean) | undefined
+  > = useRef<((change: LiveRefreshChange) => boolean) | undefined>(
+    options.isRelevant,
+  );
+  isRelevantRef.current = options.isRelevant;
+
   // The app's live connection, once it has opened one.
   const realtime: typeof Realtime | null = options.isEnabled
     ? getOpenLiveConnection()
@@ -122,12 +165,14 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
 
   /*
    * The kinds by name: a caller that builds its list again on every render
-   * hears the same, and nothing is worked out again.
+   * hears the same, and nothing is worked out again. A kind's name is its
+   * table's, which the server knows it by; a class's own name is what the
+   * bundler left of it (#12419).
    */
   const kinds: string = realtime
     ? options.modelTypes
         .map((modelType: { new (): BaseModel }): string => {
-          return modelType.name;
+          return new modelType().tableName || "";
         })
         .join(",")
     : "";
@@ -140,10 +185,12 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
   const tenantId: string =
     announced.length > 0 ? options.getTenantId()?.toString() || "" : "";
 
+  const recordId: string = options.modelId?.toString() || "";
+
   // What the subscriptions are for: they start over only when this changes.
   const subscriptionKey: string =
     announced.length > 0 && tenantId
-      ? `${tenantId}|${announced
+      ? `${tenantId}|${recordId}|${announced
           .map((table: AnnouncedTable): string => {
             return `${table.tableName}:${table.eventTypes.join(",")}`;
           })
@@ -183,6 +230,24 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
       refresh.request();
     };
 
+    // A change heard: read for it, unless the caller turns it away.
+    const onHeard: (change: LiveRefreshChange) => void = (
+      change: LiveRefreshChange,
+    ): void => {
+      if (isStopped) {
+        return;
+      }
+
+      const isRelevant: ((change: LiveRefreshChange) => boolean) | undefined =
+        isRelevantRef.current;
+
+      if (isRelevant && !isRelevant(change)) {
+        return;
+      }
+
+      onChange();
+    };
+
     const onVisibilityChange: () => void = (): void => {
       if (isPending && !isPageHidden()) {
         onChange();
@@ -196,6 +261,34 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
     const stopListening: Array<() => void> = [];
 
     for (const table of announced) {
+      if (recordId) {
+        /*
+         * The record's own room hears every change of it, whatever kind is
+         * asked for: one subscription for the table, asked as a change.
+         */
+        stopListening.push(
+          realtime.listenToModelEvent<BaseModel>(
+            {
+              modelType: table.modelType,
+              eventType: table.eventTypes.includes(ModelEventType.Update)
+                ? ModelEventType.Update
+                : table.eventTypes[0]!,
+              tenantId: new ObjectID(tenantId),
+              modelId: new ObjectID(recordId),
+            },
+            (modelId: unknown): void => {
+              onHeard({
+                modelType: table.modelType,
+                eventType: null,
+                modelId: getRecordIdText(modelId).toLowerCase(),
+              });
+            },
+          ),
+        );
+
+        continue;
+      }
+
       for (const eventType of table.eventTypes) {
         stopListening.push(
           realtime.listenToModelEvent<BaseModel>(
@@ -204,8 +297,12 @@ const useLiveRefresh: (options: UseLiveRefreshOptions) => void = (
               eventType: eventType,
               tenantId: new ObjectID(tenantId),
             },
-            (): void => {
-              onChange();
+            (modelId: unknown): void => {
+              onHeard({
+                modelType: table.modelType,
+                eventType: eventType,
+                modelId: getRecordIdText(modelId).toLowerCase(),
+              });
             },
           ),
         );

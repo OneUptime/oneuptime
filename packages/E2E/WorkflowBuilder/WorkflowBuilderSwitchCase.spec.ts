@@ -707,10 +707,11 @@ test.describe("Workflow builder: Switch / Case", () => {
         return element.scrollWidth > element.clientWidth;
       }),
     ).toBe(true);
-    const nameBox: Box = await boxOf(name);
-    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(
-      (await boxOf(outputNames(card).nth(1))).x,
-    );
+    const [nameBox, secondNameBox] = (await boxesInOneFrame([
+      name,
+      outputNames(card).nth(1),
+    ])) as [FrameBox, FrameBox];
+    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(secondNameBox.x);
 
     await name.hover();
     await expect(
@@ -730,16 +731,23 @@ test.describe("Workflow builder: Switch / Case", () => {
     await dialog.getByRole("button", { name: "Add case" }).click();
     await page.keyboard.type("a value long enough to need the whole width");
 
-    const panel: Box = await boxOf(dialog);
+    const indices: Array<number> = [0, 1, 2];
+    const [panel, ...caseBoxes] = (await boxesInOneFrame([
+      dialog,
+      ...indices.map((index: number): Locator => {
+        return dialog.getByTestId(`switch-case-${index}`);
+      }),
+      ...indices.map((index: number): Locator => {
+        return dialog.getByRole("button", { name: `Remove case ${index + 1}` });
+      }),
+    ])) as [FrameBox, ...Array<FrameBox>];
 
-    for (let index: number = 0; index < 3; index++) {
-      const row: Box = await boxOf(dialog.getByTestId(`switch-case-${index}`));
+    for (let index: number = 0; index < indices.length; index++) {
+      const row: Box = caseBoxes[index] as Box;
       expect(row.x).toBeGreaterThanOrEqual(panel.x);
       expect(row.x + row.width).toBeLessThanOrEqual(panel.x + panel.width);
 
-      const remove: Box = await boxOf(
-        dialog.getByRole("button", { name: `Remove case ${index + 1}` }),
-      );
+      const remove: Box = caseBoxes[indices.length + index] as Box;
       expect(remove.x + remove.width).toBeLessThanOrEqual(row.x + row.width);
     }
 

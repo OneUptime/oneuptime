@@ -45,10 +45,11 @@ podman run -d \
   --name oneuptime-podman-agent \
   --user 0:0 \
   --restart unless-stopped \
+  --memory 640m \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -v /var/lib/containers/storage:/var/lib/containers/storage:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/podman-agent:release
 ```
@@ -63,10 +64,10 @@ podman run -d \
   --read-only --tmpfs /tmp \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman \
   -e PODMAN_HOST_NAME="my-podman-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 @tab Podman Compose
 Guarda esto como `docker-compose.yml` en una carpeta del host. El segundo servicio es el [agente de IA](#agente-de-ia): omítelo para ejecutar el colector sin investigaciones con IA.
@@ -77,13 +78,14 @@ services:
     image: oneuptime/podman-agent:release
     container_name: oneuptime-podman-agent
     user: "0:0"
+    mem_limit: 640m
     restart: unless-stopped
     volumes:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
     logging:
       driver: json-file
@@ -91,7 +93,7 @@ services:
         max-size: "10m"
         max-file: "3"
   oneuptime-podman-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
     container_name: oneuptime-podman-ai-agent
     user: "0:0"
     restart: unless-stopped
@@ -102,7 +104,7 @@ services:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
 ```
@@ -137,7 +139,7 @@ Abre **Productos → Infraestructura → Podman → Todos los hosts**. El host a
 | Variable | Obligatoria | Descripción |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sí | Tu URL de OneUptime, como `https://oneuptime.com` o tu instancia autoalojada. Usa `http://` y su puerto si la instancia solo admite HTTP. |
-| `ONEUPTIME_SERVICE_TOKEN` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
+| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
 | `PODMAN_HOST_NAME` | No | El nombre del host en OneUptime. Su valor predeterminado es `podman-host`, así que da a cada host el suyo. |
 | `DOCKER_API_VERSION` | No | La versión de la API de Docker que el agente habla con el socket de Podman. Vacía por defecto: el agente la negocia con el socket. Establécela solo para fijar una versión (consulta [Solución de problemas](#solución-de-problemas)). |
 | `ONEUPTIME_LOG_OPERATOR_1` a `ONEUPTIME_LOG_OPERATOR_5` | No | Operators del colector propios, cada uno en JSON, para un formato de log que el agente no lee. Consulta [Leer un formato de log propio](#leer-un-formato-de-log-propio). |
@@ -221,7 +223,7 @@ El colector no arranca con un operator que no puede construir, así que comprué
 ```bash
 podman run --rm \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e PODMAN_HOST_NAME="my-podman-host" \
   -e ONEUPTIME_LOG_OPERATOR_1 \
   oneuptime/podman-agent:release validate --config=/etc/otelcol-contrib/config.yaml
@@ -237,7 +239,7 @@ Cuando el agente es más antiguo que tu OneUptime, aparece una señal de adverte
 @tab Podman CLI
 ```bash
 podman pull oneuptime/podman-agent:release
-podman pull oneuptime/resource-ai-agent:release
+podman pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 podman stop oneuptime-podman-agent oneuptime-podman-ai-agent
 podman rm oneuptime-podman-agent oneuptime-podman-ai-agent
 ```
@@ -245,6 +247,7 @@ podman rm oneuptime-podman-agent oneuptime-podman-ai-agent
 Luego vuelve a ejecutar los dos comandos `podman run` de [Inicia el agente](#inicia-el-agente).
 @tab Podman Compose
 ```bash
+sed -i.bak 's|oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*|oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}|g' docker-compose.yml && rm -f docker-compose.yml.bak
 podman compose pull
 podman compose up -d
 ```
@@ -270,12 +273,12 @@ El host se queda en OneUptime con los datos que envió. Si ya no lo necesitas, e
 
 ## Agente de IA
 
-Los comandos y el archivo de Compose de arriba, el [`install.sh`](https://oneuptime.com/install/podman-agent) del agente de Podman y su [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml) ejecutan todos el **Agente de IA de Podman**: un segundo contenedor, `oneuptime-podman-ai-agent` (imagen `oneuptime/resource-ai-agent:release`), que ejecuta los comandos de solo lectura que pide OneUptime AI mientras investiga un incidente o una alerta en este host — a través de la API compatible con Docker de Podman, con la CLI `docker`: `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web` — y, solo si lo permites, aplica correcciones como reiniciar un contenedor concreto. Lee los mismos `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` y `PODMAN_HOST_NAME` que el colector, así que atiende exactamente a este host, y aparece en la página **Agente de IA** del host en OneUptime.
+Los comandos y el archivo de Compose de arriba, el [`install.sh`](https://oneuptime.com/install/podman-agent) del agente de Podman y su [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml) ejecutan todos el **Agente de IA de Podman**: un segundo contenedor, `oneuptime-podman-ai-agent` (imagen `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`), que ejecuta los comandos de solo lectura que pide OneUptime AI mientras investiga un incidente o una alerta en este host — a través de la API compatible con Docker de Podman, con la CLI `docker`: `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web` — y, solo si lo permites, aplica correcciones como reiniciar un contenedor concreto. Lee los mismos `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` y `PODMAN_HOST_NAME` que el colector, así que atiende exactamente a este host, y aparece en la página **Agente de IA** del host en OneUptime.
 
 - **Las investigaciones con IA están activadas por defecto.** En cuanto el agente se conecta, OneUptime AI investiga con él los incidentes y alertas de este host, y la **Vista general** del host muestra el estado del agente. Para detenerlo, establece `ONEUPTIME_AI_INVESTIGATION=false` donde se ejecuta el agente (**Cambiar** en **Lo que puede hacer la IA**, en la página del agente de IA, muestra cómo), u omite el agente.
 - Es de solo lectura salvo que lo inicies con `ONEUPTIME_AI_ALLOW_WRITES=true`; `ONEUPTIME_AI_WRITE_TARGETS` (por ejemplo `web-*,api-*`) limita qué contenedores puede tocar una corrección. Inícialo también con `ONEUPTIME_AI_FIXES` para indicar cómo se ejecutan las correcciones — `ask-for-approval` (una persona aprueba cada una), `automatic` o `bypass-approval` — y la página del agente de IA lo muestra en solo lectura ([Lo que puede hacer la IA, según el agente](/docs/ai/infrastructure-ai-agents#lo-que-la-ia-puede-hacer-definido-por-el-agente)).
 - Necesita el mismo socket que el colector y se ejecuta como root con él montado, porque el socket pertenece a root — y, con Podman con root, quien puede usar el socket es root en este host, con `:ro` o sin él. El límite es la política de comandos del agente: nunca ejecuta `exec`, `run`, `rm` ni `prune`, y nunca se cambia a sí mismo, al colector ni nada de `ONEUPTIME_AI_PROTECTED_TARGETS` (globs de nombres de contenedores).
-- `install.sh --no-ai-agent` lo omite; `podman rm -f oneuptime-podman-ai-agent` lo quita. Actualízalo como el colector: `podman pull oneuptime/resource-ai-agent:release`, quítalo y vuelve a iniciarlo.
+- `install.sh --no-ai-agent` lo omite; `podman rm -f oneuptime-podman-ai-agent` lo quita. Actualízalo como el colector: `podman pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`, quítalo y vuelve a iniciarlo.
 
 Qué puede ejecutar, cómo funcionan las correcciones y cómo solucionar sus problemas: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#hosts-de-docker-y-podman).
 
@@ -308,7 +311,7 @@ El agente debe ejecutarse como root para leer `/run/podman/podman.sock`. Comprue
 :::details El host aparece como desconectado
 1. Comprueba que el agente se está ejecutando: `podman ps --filter name=oneuptime-podman-agent`
 2. Busca errores en sus logs: `podman logs oneuptime-podman-agent 2>&1 | grep -i error`
-3. Comprueba `ONEUPTIME_URL` y `ONEUPTIME_SERVICE_TOKEN`: la clave debe ser una clave de ingesta válida que no se haya desactivado.
+3. Comprueba `ONEUPTIME_URL` y `ONEUPTIME_INGESTION_KEY`: la clave debe ser una clave de ingesta válida que no se haya desactivado.
 4. Comprueba que el host puede llegar a tu URL de OneUptime por la red.
 :::
 

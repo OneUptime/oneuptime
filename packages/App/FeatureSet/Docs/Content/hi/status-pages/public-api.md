@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ संक्षेप में: उसकी समग्र स्थिति, हर संसाधन की स्थिति और क्या कोई जारी रखरखाव उसे प्रभावित करता है, सक्रिय घटनाएँ, और जारी और आने वाला रखरखाव। |
 | `/uptime/{statusPageId}` | `POST` | किसी तारीख-सीमा के लिए हर संसाधन और हर समूह का अपटाइम प्रतिशत। |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घटनाएं, उनके सार्वजनिक नोट और स्थिति बदलावों के साथ। |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | एक घटना। |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | पृष्ठ पर सूचीबद्ध घटना एपिसोड। |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | एक एपिसोड। |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | एक घटना। |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घटना एपिसोड। |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | एक एपिसोड। |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध रखरखाव इवेंट, उनके सार्वजनिक नोट और स्थिति बदलावों के साथ। |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | एक रखरखाव इवेंट। |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | एक रखरखाव इवेंट। |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घोषणाएं। |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | एक घोषणा। |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | एक घोषणा। |
 
 एंडपॉइंट पृष्ठ की अपनी सेटिंग्स का पालन करते हैं, जो **आपका स्थिति पृष्ठ क्या दिखाता है** कार्ड में हैं (देखें [पेज पर क्या दिखेगा, यह चुनना](/docs/status-pages/index#पेज-पर-क्या-दिखेगा-यह-चुनना)):
 
@@ -70,13 +70,15 @@ flowchart TB
 
 **पृष्ठ कौन-सी घटनाएं लौटाता है।** घटनाओं का एंडपॉइंट पृष्ठ के मॉनिटरों की घटनाएं लौटाता है, उनमें से वे घटाकर जो दूसरे स्थिति पृष्ठों तक सीमित हैं, और अगर पृष्ठ सिर्फ़ अपने तक सीमित घटनाएं दिखाता है, तो वे सभी घटनाएं भी घटाकर जो इस पृष्ठ तक सीमित नहीं हैं (देखें [हर ऑडियंस के लिए एक स्थिति पृष्ठ](/docs/status-pages/one-status-page-per-audience))। कोई घटना किन पृष्ठों तक सीमित है, यह जवाब में कभी शामिल नहीं होता।
 
-**पृष्ठ अपनी घटनाओं को कैसे रखता है।** अवलोकन और घटना व एपिसोड की सूचियाँ पृष्ठ का मोड `incidentListMode` में बताती हैं: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, या उस पृष्ठ के अवलोकन पर `None` जो दोनों में से कुछ नहीं दिखाता। जब पृष्ठ घटनाएँ और एपिसोड दोनों दिखाता है, तो `episodes` और `activeEpisodes` में हर एपिसोड के साथ `incidents` होता है: उसकी वे घटनाएँ जो पृष्ठ दिखाता है, सबसे नई पहले, हर एक अपने `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` और `monitors` के साथ। तब अपनी ID से पढ़ी गई घटना के साथ `partOfEpisodes` होता है: हर वह एपिसोड जिसका वह हिस्सा है, अपने `_id` और `title` के साथ। एपिसोड के अनुसार समूहित होने पर, यानी **घटनाएं एपिसोड के अनुसार समूहित करके दिखाएं** चालू होने पर, पृष्ठ एपिसोड को एक कार्ड के रूप में बनाता है और उसकी घटनाओं को घटना कार्डों से बाहर रखता है, और जिस एपिसोड में ऐसी कोई घटना नहीं है उसे सूचियों से बाहर रखा जाता है; `incidents` और `activeIncidents` में फिर भी पृष्ठ पर दिखने वाली हर घटना रहती है, इसलिए एपिसोड को अनदेखा करने वाला पाठक कोई घटना नहीं चूकता। जहाँ भी कोई घटना या एपिसोड अपने `monitors` बताता है, वे केवल पृष्ठ के अपने मॉनिटर होते हैं।
+**पृष्ठ अपनी घटनाओं को कैसे रखता है।** अवलोकन और घटना व एपिसोड की सूचियाँ पृष्ठ का मोड `incidentListMode` में बताती हैं: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, या उस पृष्ठ के अवलोकन पर `None` जो दोनों में से कुछ नहीं दिखाता। जब पृष्ठ घटनाएँ और एपिसोड दोनों दिखाता है, तो `episodes` और `activeEpisodes` में हर एपिसोड के साथ `incidents` होता है: उसकी वे घटनाएँ जो पृष्ठ दिखाता है, सबसे नई पहले, हर एक अपने `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` और `monitors` के साथ। तब अपनी ID से पढ़ी गई घटना के साथ `partOfEpisodes` होता है: हर वह एपिसोड जिसका वह हिस्सा है, अपने `_id` और `title` के साथ। एपिसोड के अनुसार समूहित होने पर, यानी **घटनाएं एपिसोड के अनुसार समूहित करके दिखाएं** चालू होने पर, पृष्ठ एपिसोड को एक कार्ड के रूप में बनाता है और उसकी घटनाओं को घटना कार्डों से बाहर रखता है, और जिस एपिसोड में ऐसी कोई घटना नहीं है उसे सूचियों से बाहर रखा जाता है; `incidents` और `activeIncidents` में फिर भी पृष्ठ पर दिखने वाली हर घटना रहती है, इसलिए एपिसोड को अनदेखा करने वाला पाठक कोई घटना नहीं चूकता। जहाँ भी कोई घटना या एपिसोड अपने `monitors` बताता है, वे केवल पृष्ठ के अपने मॉनिटर होते हैं। जब **एपिसोड पर संबंधित घटनाएं दिखाएं** बंद होता है, तो `incidents` को छोड़ दिया जाता है (एपिसोड पर व्यक्तिगत घटनाओं के शीर्षक नहीं भेजे जाते); जब **घटनाएं एपिसोड के अनुसार समूहित करके दिखाएं** चालू हो, तो प्रत्येक एपिसोड इसके बजाय `incidentIds` रखता है ताकि पाठक उन घटनाओं को एपिसोड कार्ड में समूहित रख सकें।
 
 ## अवलोकन पढ़ें
 
 अवलोकन पूरे पृष्ठ के लिए एक रिक्वेस्ट है। यह वही डेटा है जिसे स्थिति पृष्ठ बनाता है, और यह ज़्यादा से ज़्यादा 15 सेकंड पुराना होता है।
 
 अपटाइम बार के दिन UTC दिन होते हैं, जब तक आप कोई टाइम ज़ोन न बताएँ: किसी `GET` में `?timezone=Asia/Shanghai` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"timezone": "Asia/Shanghai"}` भेजें, तो `uptimeDailyAggregate` और `monitorGroupUptimeDailyAggregate` उस ज़ोन के दिनों में बाँटे जाते हैं, जैसे स्थिति पृष्ठ हर आगंतुक के लिए माँगता है। जिस ज़ोन को सर्वर नहीं जानता वह UTC माना जाता है, और दोनों अपने `timezone` में बताते हैं कि उन्हें किस ज़ोन में बाँटा गया।
+
+`monitorStatusTimelines` में अपटाइम बार की अवधि के दौरान पृष्ठ के मॉनिटरों के स्थिति बदलाव होते हैं, सबसे नए पहले, ज़्यादा से ज़्यादा 10,000: जिस पृष्ठ के मॉनिटरों की स्थिति बार-बार बदलती है, उस पर यह जवाब का अधिकांश हिस्सा होता है। स्थिति पृष्ठ इनसे कुछ नहीं बनाता और इनके बिना अवलोकन माँगता है, और आप भी ऐसा कर सकते हैं: किसी `GET` में `?monitorStatusTimelines=false` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"monitorStatusTimelines": false}` भेजें। बार और अपटाइम प्रतिशत `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` और `monitorGroupMergedDowntime` से पढ़े जाते हैं, जिन्हें सर्वर हर स्थिति बदलाव से मापता है।
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | पृष्ठ पर हर मॉनिटर समूह की मौजूदा स्थिति, और उसमें शामिल मॉनिटर। |
 | `notMonitoredResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी निगरानी बंद है, या ऐसा मॉनिटर समूह जिसके सभी मॉनिटरों की निगरानी बंद है। इसमें `notMonitoredYetResourceIds` के संसाधन भी शामिल हैं। ये कोई स्थिति तय नहीं करते, और ऐसे समूह की `monitorGroupCurrentStatuses` में कोई प्रविष्टि नहीं होती। |
 | `notMonitoredYetResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **अभी तक निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी अभी तक कोई जांच नहीं हुई और जो अब भी उसी चालू स्थिति में है जिसमें हर मॉनिटर शुरू होता है, या ऐसा मॉनिटर समूह जिसके किसी भी मॉनिटर की अभी तक जांच नहीं हुई। |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। |
+| `monitorStatusTimelines` | अपटाइम बार की अवधि के दौरान पृष्ठ के मॉनिटरों के स्थिति बदलाव, सबसे नए पहले, ज़्यादा से ज़्यादा 10,000। इनके बिना अवलोकन माँगने पर ये नहीं आते। |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | पृष्ठ पर दिखने वाली अनसुलझी घटनाएं, उनके सार्वजनिक नोट और स्थिति बदलाव, और प्रोजेक्ट की घटना स्थितियां। |
 | `timelineIncidents` | अपटाइम बार की अवधि की घटनाएं, सुलझी हुई भी, बार के टूलटिप के लिए। |
-| `timelineEpisodes` | ऐसे पृष्ठ पर जो एपिसोड दिखाता है पर घटनाएँ नहीं, वह जो अपटाइम बार के टूलटिप और हर दिन के डायलॉग इसके बजाय दिखाते हैं: बार की अवधि में हर घटना के पीछे का एपिसोड, उसकी हर उस घटना के केवल `declaredAt` और पृष्ठ के `monitors` के साथ जिसे पृष्ठ अपने-आप में दिखाता। बाकी हर पृष्ठ पर खाली। |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | घटना एपिसोड के लिए यही सब। हर एपिसोड के साथ `monitors` होते हैं, पृष्ठ के वे मॉनिटर जिन पर उसकी दिखने वाली घटनाएँ हैं, और जब पृष्ठ घटनाएँ भी दिखाता है, तो `incidents` भी। |
+| `timelineEpisodes` | ऐसे पेज पर जो एपिसोड दिखाता है लेकिन घटनाएं नहीं — या ऐसे पेज पर जो **एपिसोड पर संबंधित घटनाएं दिखाएं** बंद रखकर घटनाओं को एपिसोड के अनुसार समूहित करता है — अपटाइम बार के टूलटिप और दैनिक संवाद उन समूहित घटनाओं के स्थान पर जो सूची दिखाते हैं: बार की अवधि में किसी घटना के पीछे का हर एपिसोड, उसकी प्रत्येक दर्शित घटना के केवल `declaredAt` और पेज के `monitors` के साथ। अन्य सभी पेजों पर खाली। |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | घटना एपिसोड के लिए वही जानकारी। प्रत्येक एपिसोड में `monitors` होते हैं (पेज के वे मॉनिटर जिन पर उसकी दर्शित घटनाएं हैं), और जब पेज घटनाएं भी दिखाता है, तो `incidents` (या **एपिसोड पर संबंधित घटनाएं दिखाएं** बंद रखकर समूहित करने पर `incidentIds`)। |
 | `incidentListMode` | पृष्ठ अपनी घटनाओं और एपिसोड को कैसे रखता है: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` या `None`। |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | रखरखाव इवेंट जो अभी आने वाले हैं या चल रहे हैं, उनके सार्वजनिक नोट और स्थिति बदलाव। |
 | `timelineScheduledMaintenanceEvents` | अपटाइम बार की अवधि के वे रखरखाव इवेंट जो शुरू हो चुके हैं, जारी या समाप्त, बार के टूलटिप और हर दिन के डायलॉग के लिए: पृष्ठ पर दिखने वाले इवेंट जिनमें पृष्ठ का कोई मॉनिटर शामिल है, हर एक के साथ केवल पृष्ठ के मॉनिटर। |
@@ -343,7 +346,7 @@ for group in uptime["groupUptimes"]:
 
 ## घटनाएं, एपिसोड, रखरखाव और घोषणाएं
 
-सूची वाले एंडपॉइंट `POST` के साथ-साथ `GET` का भी जवाब देते हैं; एक आइटम वाले एंडपॉइंट और एपिसोड वाले एंडपॉइंट `POST` का जवाब देते हैं।
+इनमें से हर एंडपॉइंट, सूची वाले और एक आइटम वाले दोनों, `POST` के साथ-साथ `GET` का भी जवाब देता है।
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -413,7 +416,7 @@ for incident in incidents:
 
 - **RSS।** हर स्थिति पृष्ठ `/rss` देता है, जो उसकी घटनाओं और एपिसोड, घोषणाओं और रखरखाव इवेंट का फ़ीड है, हर आइटम पर वही तारीख़ होती है जो पृष्ठ पर है, और उसकी घटनाएँ वैसे ही रखी जाती हैं जैसे पृष्ठ उन्हें रखता है। देखें [embed होने वाला badge और RSS feed](/docs/status-pages/index#एम्बेड-करने-योग्य-बैज-और-rss-फ़ीड)।
 - **llms.txt।** `/rss` के साथ ही हर स्थिति पृष्ठ `/llms.txt` भी देता है, जो AI एजेंटों को RSS फ़ीड और अवलोकन JSON का पता बताता है।
-- **MCP।** AI एजेंट OneUptime के MCP सर्वर `https://oneuptime.com/mcp` के ज़रिए बिना API कुंजी के पृष्ठ पढ़ सकते हैं, पृष्ठ की ID या डोमेन को `statusPageIdOrDomain` के रूप में देकर। यह डिफ़ॉल्ट रूप से चालू रहता है; इसे पृष्ठ के साइड मेन्यू में **उन्नत → MCP** के तहत **MCP सर्वर सक्षम करें** से बंद करें। देखें [MCP सर्वर](/docs/ai/mcp-server)।
+- **MCP।** AI एजेंट OneUptime के MCP सर्वर `https://oneuptime.com/mcp` के ज़रिए बिना API कुंजी के पृष्ठ पढ़ सकते हैं, पृष्ठ की ID या डोमेन को `statusPageIdOrDomain` के रूप में देकर। यह डिफ़ॉल्ट रूप से चालू रहता है; इसे पृष्ठ के साइड मेन्यू में **उन्नत → साझाकरण और रिपोर्ट** (**MCP** टैब पर) के तहत **MCP सर्वर सक्षम करें** से बंद करें। देखें [MCP सर्वर](/docs/ai/mcp-server)।
 - **REST API।** स्थिति पृष्ठ, संसाधन, सब्सक्राइबर और घोषणाएं बनाने या बदलने के लिए, API कुंजी के साथ [OneUptime API](/docs/api-reference/api-reference) इस्तेमाल करें।
 
 ## अगले कदम

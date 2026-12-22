@@ -102,6 +102,7 @@ const CephClusterLogs: FunctionComponent<
        * label: "Cluster" (as on the Metrics tab) instead of the raw OTel key.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`ceph-cluster-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.CephCluster,

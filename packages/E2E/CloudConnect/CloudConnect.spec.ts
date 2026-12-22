@@ -141,6 +141,69 @@ function submit(page: Page): Locator {
   return dialog(page).getByTestId("modal-footer-submit-button");
 }
 
+interface ConnectedWords {
+  title: string;
+  metrics: string;
+  logs: string;
+}
+
+/*
+ * What a new connection collects, as connecting ends on it since #12615:
+ * its metrics, read from then on, and its logs, one more step in its cloud,
+ * which the cloud bills.
+ */
+const CONNECTED: Record<"aws" | "azure" | "gcp", ConnectedWords> = {
+  aws: {
+    title: "Amazon Web Services is connected",
+    metrics: "Every 10 minutes",
+    logs: "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.",
+  },
+  azure: {
+    title: "Microsoft Azure is connected",
+    metrics: "Every 5 minutes",
+    logs: "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.",
+  },
+  gcp: {
+    title: "Google Cloud is connected",
+    metrics: "Every 5 minutes",
+    logs: "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.",
+  },
+};
+
+/*
+ * Connect closes the form on what the new connection collects, with Set up
+ * logs beside Not now; Not now leaves the logs for later, and closes it.
+ */
+async function leaveLogsForLater(
+  page: Page,
+  cloud: keyof typeof CONNECTED,
+): Promise<void> {
+  const words: ConnectedWords = CONNECTED[cloud];
+  const collects: Locator = dialog(page).getByTestId("cloud-connected");
+
+  await expect(
+    dialog(page).getByRole("heading", { name: words.title }),
+  ).toBeVisible();
+  await expect(
+    collects.getByTestId("cloud-connected-metrics-value"),
+  ).toHaveText(words.metrics);
+  await expect(collects.getByTestId("cloud-connected-metrics")).toContainText(
+    "The first read starts within a minute",
+  );
+  await expect(collects.getByTestId("cloud-connected-logs-value")).toHaveText(
+    "Not collected",
+  );
+  await expect(collects.getByTestId("cloud-connected-logs")).toContainText(
+    words.logs,
+  );
+  await expect(submit(page)).toContainText("Set up logs");
+
+  const notNow: Locator = dialog(page).getByTestId("modal-footer-close-button");
+  await expect(notNow).toContainText("Not now");
+  await notNow.click();
+  await expect(dialog(page)).toHaveCount(0);
+}
+
 /*
  * The whole page, or - with a dialog open - what the screen shows, since a
  * dialog stays put while the page under it scrolls.
@@ -302,10 +365,7 @@ test.describe("connecting Azure", () => {
     });
 
     await submit(page).click();
-    await expect(dialog(page)).toHaveCount(0);
-    await expect(page.getByTestId("cloud-connect-saved")).toContainText(
-      "Connected. The first read starts within a minute",
-    );
+    await leaveLogsForLater(page, "azure");
 
     state = await fixture(page);
     expect(state.creates).toHaveLength(1);
@@ -388,7 +448,7 @@ test.describe("one paste, whatever the cloud", () => {
     await shoot(page, "gcp-test-pass");
 
     await submit(page).click();
-    await expect(dialog(page)).toHaveCount(0);
+    await leaveLogsForLater(page, "gcp");
 
     const state: FixtureState = await fixture(page);
     expect(state.tests[0]!.body["provider"]).toBe("gcp");
@@ -580,7 +640,7 @@ test.describe("connecting AWS", () => {
     });
 
     await submit(page).click();
-    await expect(dialog(page)).toHaveCount(0);
+    await leaveLogsForLater(page, "aws");
 
     state = await fixture(page);
     expect(state.creates[0]!.config).toMatchObject({
@@ -750,7 +810,7 @@ test.describe("Data Security's settings, under the command", () => {
     });
 
     await submit(page).click();
-    await expect(dialog(page)).toHaveCount(0);
+    await leaveLogsForLater(page, "aws");
 
     state = await fixture(page);
     expect(state.creates[0]!.config).toMatchObject({
@@ -998,21 +1058,31 @@ test.describe("the connected accounts", () => {
       await page.setViewportSize({ width, height: 900 });
       await open(page, "state=connected");
 
-      const tiles: Array<{ x: number; width: number }> = await page
+      const { tiles, list } = await page
         .getByTestId("cloud-connection-tiles")
-        .locator("li")
-        .evaluateAll((items: Array<Element>) => {
-          return items.map((item: Element) => {
-            const box: DOMRect = item.getBoundingClientRect();
-            return { x: Math.round(box.x), width: Math.round(box.width) };
-          });
-        });
-      const list: { x: number; width: number } = await page
-        .getByTestId("cloud-connection-tiles")
-        .evaluate((element: Element) => {
-          const box: DOMRect = element.getBoundingClientRect();
-          return { x: Math.round(box.x), width: Math.round(box.width) };
-        });
+        .evaluate(
+          (
+            element: Element,
+          ): {
+            tiles: Array<{ x: number; width: number }>;
+            list: { x: number; width: number };
+          } => {
+            const listRect: DOMRect = element.getBoundingClientRect();
+            const items: Array<Element> = Array.from(
+              element.querySelectorAll("li"),
+            );
+            return {
+              list: {
+                x: Math.round(listRect.x),
+                width: Math.round(listRect.width),
+              },
+              tiles: items.map((item: Element) => {
+                const box: DOMRect = item.getBoundingClientRect();
+                return { x: Math.round(box.x), width: Math.round(box.width) };
+              }),
+            };
+          },
+        );
 
       expect(tiles).toHaveLength(3);
       for (const tile of tiles) {
@@ -1793,20 +1863,27 @@ test.describe("an account's pages", () => {
     await expect(countRow(types, "EC2 Instance")).toContainText("24");
     await expect(countRow(regions, "us-east-1")).toContainText("31");
 
-    const tiles: Array<Box> = [];
-    for (const title of [
-      "Resources",
-      "Regions",
-      "Spend this month",
-      "Changes",
-    ]) {
-      tiles.push(await boxOf(tile(page, title)));
-    }
-
-    const [typesBox, regionsBox] = (await boxesOf([
+    const [
+      resourcesTile,
+      regionsTile,
+      spendTile,
+      changesTile,
+      typesBox,
+      regionsBox,
+    ] = (await boxesOf([
+      tile(page, "Resources"),
+      tile(page, "Regions"),
+      tile(page, "Spend this month"),
+      tile(page, "Changes"),
       cardTitled(page, "Resources by Type"),
       cardTitled(page, "Resources by Region"),
-    ])) as [Box, Box];
+    ])) as [Box, Box, Box, Box, Box, Box];
+    const tiles: Array<Box> = [
+      resourcesTile,
+      regionsTile,
+      spendTile,
+      changesTile,
+    ];
 
     if (isDesktop()) {
       // One row of four at 1280.
@@ -2484,7 +2561,7 @@ test.describe("OneUptime AI on a cloud account", () => {
         sideMenu(page).getByRole("link", { name: "AI agent", exact: true }),
       ).toHaveAttribute("href", AI_AGENT_PATH);
       await expect(
-        sideMenu(page).getByRole("link", { name: "Logs", exact: true }),
+        sideMenu(page).getByRole("link", { name: "Activity", exact: true }),
       ).toHaveAttribute("href", AI_LOGS_PATH);
     }
 
@@ -2844,7 +2921,7 @@ test.describe("OneUptime AI on a cloud account", () => {
       );
 
       const heading: Locator = page.getByTestId("ai-logs-page-heading");
-      await expect(heading).toContainText(wordIn(locale, "AI Logs"));
+      await expect(heading).toContainText(wordIn(locale, "AI Activity"));
       // The subtitle is the language's sentence, the account named in it.
       for (const part of wordIn(
         locale,
@@ -4068,10 +4145,9 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       `/dashboard/${PROJECT_ID}/incidents/${FIXED_INCIDENT}`,
     );
     await expect(approvalOf(page, 1)).toHaveText("Approved by Maya Chen");
-    await expect(fix.getByRole("link", { name: "AI Logs" })).toHaveAttribute(
-      "href",
-      `${AI_LOGS_PATH}#fix-${AI_FIX}`,
-    );
+    await expect(
+      fix.getByRole("link", { name: "AI Activity" }),
+    ).toHaveAttribute("href", `${AI_LOGS_PATH}#fix-${AI_FIX}`);
     await expect(
       rollback.getByRole("link", {
         name: "Rollback of the fix for incident #18",
@@ -4081,7 +4157,7 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       `/dashboard/${PROJECT_ID}/incidents/${FIXED_INCIDENT}`,
     );
     await expect(
-      rollback.getByRole("link", { name: "AI Logs" }),
+      rollback.getByRole("link", { name: "AI Activity" }),
     ).toHaveAttribute("href", `${AI_LOGS_PATH}#fix-${AI_FIX}`);
     // The rollback arm ran it on its own: nobody approved the rollback.
     await expect(approvalOf(page, 0)).toHaveCount(0);
@@ -4120,10 +4196,10 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       await expect(actors.nth(1)).not.toContainText("oneuptime-ai-scal");
       // So the line does not say it again, and its two links share one row.
       await expect(fix.getByTestId("cloud-change-ai-mark")).toHaveCount(0);
-      await expect(fix).toHaveText("Fix for incident #18AI Logs");
+      await expect(fix).toHaveText("Fix for incident #18AI Activity");
       const [subject, logs] = await boxesInOneFrame([
         fix.getByRole("link", { name: "Fix for incident #18" }),
-        fix.getByRole("link", { name: "AI Logs" }),
+        fix.getByRole("link", { name: "AI Activity" }),
       ]);
       expect(Math.abs(subject!.y - logs!.y)).toBeLessThan(4);
       expect(logs!.x).toBeGreaterThan(subject!.x + subject!.width);
@@ -4164,7 +4240,7 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
     await openAccounts(page, AI_CHANGES_PATH);
 
     const [, fix] = await waitForAiLines(page);
-    await fix.getByRole("link", { name: "AI Logs" }).click();
+    await fix.getByRole("link", { name: "AI Activity" }).click();
 
     await expect(page).toHaveURL(new RegExp(`/ai/logs#fix-${AI_FIX}$`));
     const linked: Locator = page.locator(
@@ -4209,7 +4285,7 @@ test.describe("OneUptime AI's changes, on an account's Changes", () => {
       const subject: string = wordIn(locale, "Fix for incident {{number}}", {
         number: numberIn(locale, "#18"),
       });
-      const logs: string = wordIn(locale, "AI Logs");
+      const logs: string = wordIn(locale, "AI Activity");
 
       expect(subject).not.toContain("Fix for incident");
       await expect(fix.getByRole("link", { name: subject })).toBeVisible();
@@ -5763,9 +5839,15 @@ const ORDERS_DB_ARN: string = "arn:aws:rds:eu-west-1:123456789012:db:orders-db";
 const NIGHTLY_EXPORT_ARN: string =
   "arn:aws:lambda:us-east-1:123456789012:function:nightly-export";
 const STORED_RESOURCE_ID: string = "resource.cloud.resource_id";
-// What an empty list says before the account streams, and once it does.
+/*
+ * What an empty list says before the account streams - beside Set up logs,
+ * which says the way there since #12615 - and once it does.
+ */
 const NO_STREAMED_LOGS: string =
-  "Logs appear here once this resource's AWS account streams its log group: in Cloud > Connect, choose Stream metrics and logs in the account's row.";
+  "Logs appear here once this resource's AWS account streams its log group.";
+// The AWS connection that reads nightly-export, and so streams its logs.
+const NIGHTLY_EXPORT_CONNECTION: string =
+  "20000000-0000-4000-8000-000000000001";
 const NO_LOGS_IN_RANGE: string =
   "Nothing arrived from this resource's log group in this time range. Choose a longer range, or check that its account streams this log group: in Cloud > Connect, open Stream metrics and logs in the account's row.";
 
@@ -5814,7 +5896,7 @@ async function chooseRange(page: Page, label: string): Promise<void> {
   await page.getByTestId("log-time-range-picker-button").click();
   await page
     .getByTestId("log-time-range-picker-dropdown")
-    .getByRole("button", { name: label, exact: true })
+    .getByRole("radio", { name: label, exact: true })
     .click();
 }
 
@@ -6126,9 +6208,16 @@ test.describe("a cloud resource's streamed Logs", () => {
   }) => {
     await openLogs(page, NIGHTLY_EXPORT, "state=connected");
 
-    const empty: Locator = page.getByTestId("logs-table-empty");
+    // Set up logs opens its connection's streaming on its logs (#12615).
+    const empty: Locator = page.getByTestId("cloud-resource-logs-set-up");
     await expect(empty).toContainText(NO_STREAMED_LOGS);
     await expect(empty).not.toContainText(NO_LOGS_IN_RANGE);
+    await expect(
+      empty.getByTestId("cloud-resource-logs-set-up-action"),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID}/cloud/connect?logs=${NIGHTLY_EXPORT_CONNECTION}`,
+    );
     expect((await logsState(page)).unhandled).toEqual([]);
   });
 
@@ -6145,7 +6234,9 @@ test.describe("a cloud resource's streamed Logs", () => {
 
       const first: Locator = logRows(page).first();
       await expect(first).toBeVisible();
-      await expect(first).toContainText("Nov");
+      await expect(first).toContainText(
+        /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}, \d{2}:\d{2}\b/,
+      );
       await expect(sideMenu(page)).toBeVisible();
       await expectNoSidewaysScroll(page, { tolerance: 1 });
       await shoot(page, `resource-logs-${width}`);

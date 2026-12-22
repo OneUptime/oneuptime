@@ -1,0 +1,63 @@
+# The interfaces and disks the node collector's hostmetrics leaves out
+# (#12453), when hostMetrics is on.
+#
+# A node gives each pod an interface of its own, renamed with every new pod:
+# 8 data points a scrape each, and traffic the node's own interfaces count
+# again. The list used to name Docker's, Calico's, flannel's and the bridge
+# CNI's only, so on EKS (the AWS VPC CNI's eni*), AKS (Azure CNI's azv*), GKE
+# (gke*, and Cilium's lxc* on Dataplane V2) and OpenShift (OVN-Kubernetes,
+# whose pod veths are 15 hex digits) every pod's interface was still read.
+# Loop devices (a snap package each), RAM disks and zram are no disks.
+#
+# The lists are OneUptime's host collector's own
+# (HOST_COLLECTOR_EXCLUDED_INTERFACES and HOST_COLLECTOR_EXCLUDED_DISK_DEVICES
+# in packages/Common/Utils/HostCollector/HostCollectorDefaultConfig.ts), whose
+# test holds this chart's template to them; Tests/Ops/validate-collector-configs.sh
+# runs the rendered config through collectors 0.165.0 and 0.96.0.
+suite: the node collector's hostmetrics leaves out virtual interfaces and loop devices
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.ingestionKey: ing-key-123
+  hostMetrics.enabled: true
+templates:
+  - templates/configmap-daemonset.yaml
+tests:
+  - it: leaves loopback, the pods' interfaces and the bridges, tunnels and overlays out of the network scraper
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      network:\n        exclude:\n          interfaces:\n            - "\^\(lo\[0-9\]\*\|cbr0\|\[0-9a-f\]\{15\}\)\$"\n            - "\^\(veth\|docker\|br-\|podman\|cni\|cali\|tunl\|vxlan\|flannel\|eni\|azv\|gke\|lxc\|cilium_\|genev_sys\|ovs-\|ovn-\|kube-ipvs\|kube-bridge\|weave\|virbr\|vnet\|tap\)"\n          match_type: regexp$'
+
+  - it: leaves loop devices, RAM disks and zram out of the disk scraper
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      disk:\n        exclude:\n          devices: \["\^\(loop\|ram\|zram\)\[0-9\]\+\$"\]\n          match_type: regexp$'
+
+  - it: leaves them out on a release still on 14.0.10's collector, 0.96.0, too
+    release:
+      upgrade: true
+    values:
+      - values/reuse-values-14.0.10.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  hostmetrics:\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^          interfaces:\n            - "\^\(lo\[0-9\]\*\|cbr0\|\[0-9a-f\]\{15\}\)\$"\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^          devices: \["\^\(loop\|ram\|zram\)\[0-9\]\+\$"\]$'
+
+  - it: reads no interface or disk list when hostMetrics is off, its default
+    set:
+      hostMetrics.enabled: false
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'interfaces:|devices:'

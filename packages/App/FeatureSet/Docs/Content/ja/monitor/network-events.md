@@ -122,6 +122,8 @@ syslog レシーバーはデフォルトで有効です。設定はプローブ�
 | `PROBE_SYSLOG_RECEIVER_PORT` | UDP と TCP のポート | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | すべてのデバイスを合わせた、1 分あたりの転送メッセージ数 | `600` |
 
+セルフホストの OneUptime が Docker Compose で実行するプローブ `probe-1` では、最初の二つを `config.env` で `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` と `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` として設定してから、`npm start` を実行します。このプローブはサーバー自身のネットワークを使い、514 のような 1024 未満のポートを使う権限はありません。
+
 上限を超えても、プローブはネットワークイベントとして読み取れたメッセージを、さらに同じ数まで転送します。日常的な行が大量に届いても、リンクダウンを知らせる 1 行が埋もれないようにするためです。この機能より古いプローブは、`PROBE_SYSLOG_RECEIVER_ENABLED=true` を付けて起動したときだけ、UDP でのみ待ち受けます。プローブを更新してください。
 
 ### Cisco IOS、IOS XE、NX-OS

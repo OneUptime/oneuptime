@@ -13,7 +13,7 @@ Under **Dataobserverbarhet > Databaser** velger du **Koble til en database**, og
 
 - **OneUptime kobler til**: lim inn en tilkoblingsstreng. Den lagres kryptert, brukes bare av OneUptimes workers og vises aldri igjen.
 - **En sonde i mitt nettverk kobler til**: velg en av sondene dine, og oppgi navnet på miljøvariabelen på sonden som inneholder tilkoblingsstrengen, for eksempel `ORDERS_DB_URL`. Tilkoblingsstrengen forlater aldri nettverket ditt. Se [Egendefinerte sonder](/docs/probe/custom-probe).
-- **Min Database Agent kobler til**: velg databaseserveren som [Database Agent](/docs/telemetry/databases) allerede kjører ved siden av, og oppgi databasen på den som skal leses. Agenten leser den med brukere fra sitt eget miljø, så ingen bruker lagres i OneUptime. Se [Gjennom en Database Agent](#gjennom-en-database-agent).
+- **Min Database Agent kobler til**: velg databaseserveren som [Database Agent](/docs/telemetry/databases) allerede kjører ved siden av, og oppgi databasen på den som skal leses (eller la databasenavnet stå tomt på MySQL og MariaDB for å overvåke alle databaser brukeren kan lese). Agenten leser den med brukere fra sitt eget miljø, så ingen bruker lagres i OneUptime. Se [Gjennom en Database Agent](#gjennom-en-database-agent).
 
 En database som allerede er koblet til for Datasikkerhet, overvåkes også, uten at du trenger å koble til noe, og det samme gjelder hvert BigQuery-datasett [skytilkoblingen](/docs/telemetry/cloud-accounts) din har funnet.
 
@@ -25,7 +25,7 @@ En database som allerede er koblet til for Datasikkerhet, overvåkes også, uten
 
 En Database Agent når allerede databaseserveren sin og sender målingene derfra. Den kan også lese serverens PostgreSQL-, MySQL- og MariaDB-databaser for Dataobserverbarhet når eieren slår det på: legg til `ONEUPTIME_DATA_OBSERVABILITY=true` i agentens `.env`, og kjør `docker compose up -d`. Inntil da vises agenten med **Dataobserverbarhet slått av**, og en database som er koblet til gjennom den, sier hva du skal gjøre.
 
-OneUptime forteller agenten hvilken database den skal lese og hvilke sjekker som skal kjøres, hver med sin type og tabellen og kolonnene den leser. Den sender aldri en setning eller en bruker. Agenten bygger hver setning selv, ut fra de samme faste formene som OneUptimes egne collectorer bruker, og kjører hver i en skrivebeskyttet transaksjon med en grense på 30 sekunder. Den kjører en sjekk bare når hver tabell og kolonne sjekken nevner, finnes i katalogen den nettopp har lest, binder hver verdi sjekken sammenligner med, og sender tilbake ett tall per sjekk, aldri en rad. Sjekker av typen **Egendefinert SQL** og **Rader som feiler** kjører bare der agentens eier setter `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; andre steder sier de fra om det, og alle andre sjekker kjører.
+OneUptime forteller agenten hvilken database den skal lese (eller alle tilgjengelige ikke-systemdatabaser på en MySQL- eller MariaDB-server når ingen database er oppgitt) og hvilke sjekker som skal kjøres, hver med sin type og tabellen og kolonnene den leser. Den sender aldri en setning eller en bruker. Agenten bygger hver setning selv, ut fra de samme faste formene som OneUptimes egne collectorer bruker, og kjører hver i en skrivebeskyttet transaksjon med en grense på 30 sekunder. Den kjører en sjekk bare når hver tabell og kolonne sjekken nevner, finnes i katalogen den nettopp har lest, binder hver verdi sjekken sammenligner med, og sender tilbake ett tall per sjekk, aldri en rad. Sjekker av typen **Egendefinert SQL** og **Rader som feiler** kjører bare der agentens eier setter `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; andre steder sier de fra om det, og alle andre sjekker kjører.
 
 Agenten leser katalogen med `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`, eller med collectorens bruker, og kjører sjekker med `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`, eller med katalogens bruker: gi hver av dem bare det fanene nedenfor viser for den. Agentens README viser alle variablene.
 
@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-Tilkoblingsstrengen: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime leser `pg_class`, `pg_stat_user_tables` og `pg_attribute`: en tabell er endret når tellerne for innsettinger, oppdateringer eller slettinger har flyttet seg, og lest når skanntellerne har gjort det.
+Krever PostgreSQL 10 eller nyere. Tilkoblingsstrengen: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime leser `pg_class`, `pg_stat_user_tables` og `pg_attribute`: en tabell er endret når tellerne for innsettinger, oppdateringer eller slettinger har flyttet seg, og lest når skanntellerne har gjort det.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` lar OneUptime se skrivinger og lesinger mellom innsamlingene; uten den viser `information_schema.TABLES` likevel når hver tabell sist ble endret.
+Krever MySQL 5.7 eller nyere, eller MariaDB 10.1 eller nyere. `performance_schema` lar OneUptime se skrivinger og lesinger mellom innsamlingene; uten den viser `information_schema.TABLES` likevel når hver tabell sist ble endret. Oppgi en database for å overvåke bare den, eller utelat den (og gi tilgang på `*.*` i stedet for `orders.*`) for å overvåke alle databaser brukeren kan lese, unntatt serverens egne.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle leses over sin egen protokoll uten en Oracle-klient å installere: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. Brukeren ser tabellene den kan lese: gi `READ` på hver tabell som skal overvåkes, slik at den kan spørre mot dem og aldri låse eller endre dem. `SELECT_CATALOG_ROLE` lar OneUptime lese hver tabells størrelse, og `ALL_TAB_MODIFICATIONS` gir hver tabells inserts, updates og deletes siden siste statistikk, og når den sist endret seg.
+Krever Oracle Database 12.1 eller nyere. Oracle leses over sin egen protokoll uten en Oracle-klient å installere: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. Brukeren ser tabellene den kan lese: gi `READ` på hver tabell som skal overvåkes, slik at den kan spørre mot dem og aldri låse eller endre dem. `SELECT_CATALOG_ROLE` lar OneUptime lese hver tabells størrelse, og `ALL_TAB_MODIFICATIONS` gir hver tabells inserts, updates og deletes siden siste statistikk, og når den sist endret seg.
 @tab Amazon Athena
 Én Glue-database er én database. Tabellene og visningene, kolonnene og statistikken deres og hver Iceberg-tabells siste commit kommer fra Glue Data Catalogs API, som ikke leser data og ikke koster noe. Sjekker kjøres som Athena-spørringer i workgroupen du oppgir. Koble til med nøklene til en IAM-bruker eller -rolle som kan kalle `glue:GetDatabase` og `glue:GetTables` og for sjekker kjøre Athena-spørringer i workgroupen med lesetilgang til tabellenes data:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB leses med sin egen driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` eller `mongodb://` med vertene til et replica set. En database i stien er den eneste som overvåkes; uten en overvåkes hver database brukeren kan lese, og `{ role: "read", db: "orders" }` i stedet for `readAnyDatabase` begrenser den til én. Dokumentene, størrelsen og skrivingene til hver samling kommer fra `$collStats`, og når den sist fikk et dokument, fra dens nyeste `_id`. Feltene kommer fra validatorens JSON-skjema, ellers fra navnene og typene til feltene i de 100 nyeste dokumentene, regnet ut i databasen slik at ingen verdi forlater den. Dokumenter leses på en sekundær der det finnes en, og en egendefinert kontroll er en aggregeringspipeline som JSON.
+Krever MongoDB 4.4 eller nyere. MongoDB leses med sin egen driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` eller `mongodb://` med vertene til et replica set. En database i stien er den eneste som overvåkes; uten en overvåkes hver database brukeren kan lese, og `{ role: "read", db: "orders" }` i stedet for `readAnyDatabase` begrenser den til én. Dokumentene, størrelsen og skrivingene til hver samling kommer fra `$collStats`, og når den sist fikk et dokument, fra dens nyeste `_id`. Feltene kommer fra validatorens JSON-skjema, ellers fra navnene og typene til feltene i de 100 nyeste dokumentene, regnet ut i databasen slik at ingen verdi forlater den. Dokumenter leses på en sekundær der det finnes en, og en egendefinert kontroll er en aggregeringspipeline som JSON.
 @tab Microsoft Dataverse
 OneUptime logger på miljøet som en app. Registrer en i Microsoft Entra ID, og gi den en klienthemmelighet. Legg den deretter til i miljøet som programbruker: åpne miljøet i Power Platform admin center, og deretter **Settings** > **Users + permissions** > **Application users** > **New app user**. Gi den en sikkerhetsrolle som kan lese tabellene du overvåker.
 

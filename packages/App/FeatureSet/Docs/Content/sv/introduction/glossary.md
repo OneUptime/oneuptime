@@ -380,7 +380,7 @@ Kallas även: **AI SRE**. Se [AI SRE](/docs/ai/ai-sre).
 
 En chatt om ditt projekts data. Den frågar dina loggar, spår, mätvärden, incidenter, monitorer och mer, och svarar med en källhänvisning för varje påstående.
 
-Kallas även: **Chatt**. Se [Fråga AI](/docs/ai/ask-ai).
+Kallas även: **Meddelanden**. Se [Fråga AI](/docs/ai/ask-ai).
 
 ### Kod
 
@@ -418,7 +418,7 @@ Kallas även: **Insamlare**. Se [Värdar](/docs/telemetry/hosts) och [OpenTeleme
 
 En liten process som du kör i din egen infrastruktur och som kör JavaScript-, Bash-, SSH- och kubectl-stegen i dina runbooks. Den ansluter utåt till OneUptime med sitt eget Runner-ID och sin egen nyckel.
 
-Kallas även: **Runbook-agenter**. Se [Runbook-agenter](/docs/runbooks/agents).
+Se [Runners](/docs/runbooks/agents).
 
 ### Intagningsnyckel
 

@@ -554,7 +554,7 @@ describe("Your logs", () => {
     expect(theSwitch()).toHaveAttribute("aria-checked", "false");
   });
 
-  test("whoever may not turn it on finds the switch locked, and pressing it saves nothing", async () => {
+  test("whoever may not turn it on finds the switch locked, sees why, and pressing it saves nothing", async () => {
     jest.spyOn(PermissionGate, "check").mockReturnValue({
       isAllowed: false,
       disabledReason: "You need Security Admin to change this.",
@@ -564,10 +564,36 @@ describe("Your logs", () => {
     });
 
     expect(theSwitch()).toHaveAttribute("aria-disabled", "true");
+    expect(
+      await screen.findByTestId("security-logs-source-disabled-reason"),
+    ).toHaveTextContent("You need Security Admin to change this.");
 
     await flip();
 
     expect(ModelAPI.create).not.toHaveBeenCalled();
+  });
+
+  test("shows Watching, Off and Failed status pills beside the switch title", async () => {
+    await renderCard();
+    expect(screen.getByTestId("security-logs-source-pill")).toHaveTextContent(
+      "Off",
+    );
+
+    cleanup();
+    stored = [source({ isEnabled: true })];
+    await renderCard();
+    expect(screen.getByTestId("security-logs-source-pill")).toHaveTextContent(
+      "Watching",
+    );
+
+    cleanup();
+    stored = [
+      source({ isEnabled: true, lastError: "ClickHouse did not answer." }),
+    ];
+    await renderCard();
+    expect(screen.getByTestId("security-logs-source-pill")).toHaveTextContent(
+      "Failed",
+    );
   });
 });
 

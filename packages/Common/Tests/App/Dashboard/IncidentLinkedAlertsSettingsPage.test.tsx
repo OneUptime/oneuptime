@@ -20,6 +20,7 @@ import React from "react";
 import { MemoryRouter } from "react-router-dom";
 import IncidentLinkedAlertsSettings, {
   LINKED_ALERTS_ACKNOWLEDGE_SWITCH_TEST_ID,
+  LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID,
   LINKED_ALERTS_FIELDS,
   LINKED_ALERTS_RESOLVE_SWITCH_TEST_ID,
   LINKED_ALERTS_SWITCHES_TEST_ID,
@@ -81,16 +82,19 @@ const PAGE_PATH: string = `/dashboard/${PROJECT_ID}/incidents/settings/linked-al
 
 const CARD_TITLE: string = "Linked Alerts";
 const CARD_DESCRIPTION: string =
-  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.";
+  "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.";
 
 const ACKNOWLEDGE_SWITCH: string =
   "Acknowledge Linked Alerts When Incident Is Acknowledged";
 const RESOLVE_SWITCH: string =
   "Resolve Linked Alerts When Incident Is Resolved";
+const AUTO_RESOLVE_INCIDENT_SWITCH: string =
+  "Resolve Incident When All Linked Alerts Are Resolved";
 
 const SWITCH_COLUMNS: Array<string> = [
   "acknowledgeLinkedAlertsWhenIncidentAcknowledged",
   "resolveLinkedAlertsWhenIncidentResolved",
+  "resolveIncidentWhenAllLinkedAlertsResolved",
 ];
 
 const BASE_PERMISSIONS: Array<Permission> = [
@@ -169,10 +173,19 @@ async function resolveSwitch(): Promise<HTMLElement> {
   );
 }
 
-// Where the two switches are, once the project is read.
+async function autoResolveIncidentSwitch(): Promise<HTMLElement> {
+  return await screen.findByTestId(
+    LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID,
+    {},
+    { timeout: WAIT_TIMEOUT },
+  );
+}
+
+// Where the switches are, once the project is read.
 async function expectSwitches(
   acknowledge: boolean,
   resolve: boolean,
+  autoResolveIncident: boolean = false,
 ): Promise<void> {
   expect(await acknowledgeSwitch()).toHaveAttribute(
     "aria-checked",
@@ -181,6 +194,10 @@ async function expectSwitches(
   expect(await resolveSwitch()).toHaveAttribute(
     "aria-checked",
     String(resolve),
+  );
+  expect(await autoResolveIncidentSwitch()).toHaveAttribute(
+    "aria-checked",
+    String(autoResolveIncident),
   );
 }
 
@@ -203,11 +220,12 @@ beforeEach(() => {
   window.sessionStorage.clear();
   grant([...BASE_PERMISSIONS, Permission.ProjectOwner]);
 
-  // A new project: both switches on, as the column defaults now make them.
+  // A new project: forward switches on, reverse auto-resolve opt-in off.
   project = Object.assign(new Project(), {
     _id: PROJECT_ID,
     acknowledgeLinkedAlertsWhenIncidentAcknowledged: true,
     resolveLinkedAlertsWhenIncidentResolved: true,
+    resolveIncidentWhenAllLinkedAlertsResolved: false,
     incidentNumberPrefix: "INC-",
   });
 
@@ -301,15 +319,23 @@ describe("Incidents → Settings → Linked Alerts", () => {
     expect(screen.getAllByTestId("card")).toHaveLength(1);
   });
 
-  test("says both are on for new projects, never that they are off by default", async () => {
+  test("says forward switches are on for new projects and reverse auto-resolve is off by default", async () => {
     openPage();
 
     const linkedAlertsCard: HTMLElement = await card();
 
+    // Three switches: the card names the two on for new projects (#13441).
     expect(linkedAlertsCard.textContent || "").toContain(
-      "Both are on for new projects.",
+      "The first two are on for new projects.",
     );
-    expect(linkedAlertsCard.textContent || "").not.toMatch(/off by default/i);
+    expect(linkedAlertsCard.textContent || "").not.toContain("Both are on");
+    expect(
+      await screen.findByTestId(
+        `${LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID}-row`,
+        {},
+        { timeout: WAIT_TIMEOUT },
+      ),
+    ).toHaveTextContent(/Off by default/i);
   });
 
   test("a new project shows both switches on", async () => {
@@ -333,13 +359,13 @@ describe("Incidents → Settings → Linked Alerts", () => {
     await expectSwitches(true, false);
   });
 
-  test("holds nothing but the two switches - the number prefixes stay where they were", async () => {
+  test("holds nothing but the three switches - the number prefixes stay where they were", async () => {
     openPage();
-    await expectSwitches(true, true);
+    await expectSwitches(true, true, false);
 
     const linkedAlertsCard: HTMLElement = await card();
 
-    expect(within(linkedAlertsCard).getAllByRole("switch")).toHaveLength(2);
+    expect(within(linkedAlertsCard).getAllByRole("switch")).toHaveLength(3);
     expect(screen.getByRole("switch", { name: ACKNOWLEDGE_SWITCH })).toBe(
       await acknowledgeSwitch(),
     );
@@ -347,10 +373,13 @@ describe("Incidents → Settings → Linked Alerts", () => {
       await resolveSwitch(),
     );
     expect(
+      screen.getByRole("switch", { name: AUTO_RESOLVE_INCIDENT_SWITCH }),
+    ).toBe(await autoResolveIncidentSwitch());
+    expect(
       within(screen.getByTestId(LINKED_ALERTS_SWITCHES_TEST_ID)).getAllByRole(
         "switch",
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     expect(linkedAlertsCard.textContent || "").not.toMatch(/Number Prefix/);
     expect(linkedAlertsCard.textContent || "").not.toMatch(/Next Number/);
   });
@@ -399,6 +428,25 @@ describe("Incidents → Settings → Linked Alerts", () => {
     expect(
       screen.getByTestId(`${LINKED_ALERTS_RESOLVE_SWITCH_TEST_ID}-row`),
     ).toHaveTextContent(/unless an alert is linked to another open incident\./);
+    expect(
+      screen.getByTestId(
+        `${LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID}-row`,
+      ),
+    ).toHaveTextContent(/once all its linked alerts are resolved\./);
+  });
+
+  test("a Project Owner can opt into resolving an incident when all linked alerts are resolved", async () => {
+    openPage();
+
+    const autoResolve: HTMLElement = await autoResolveIncidentSwitch();
+    expect(autoResolve).toHaveAttribute("aria-checked", "false");
+
+    await press(autoResolve);
+
+    expect(updates()).toEqual([
+      { resolveIncidentWhenAllLinkedAlertsResolved: true },
+    ]);
+    expect(autoResolve).toHaveAttribute("aria-checked", "true");
   });
 
   test("a Project Owner turns the acknowledge switch off, and exactly that column is saved", async () => {

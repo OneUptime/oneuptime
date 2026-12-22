@@ -69,7 +69,7 @@ export interface ComponentProps {
  * target; a mouse keeps the compact row.
  */
 export const TAB_BASE_CLASS_NAME: string =
-  "text-sm font-medium cursor-pointer inline-flex items-center whitespace-nowrap flex-shrink-0 transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 [@media(pointer:coarse)]:min-h-11";
+  "text-sm font-medium cursor-pointer inline-flex items-center whitespace-nowrap flex-shrink-0 transition-colors duration-150 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 [@media(pointer:coarse)]:min-h-11";
 
 const PILL_CLASS_NAME: string = "rounded-md px-3 py-2";
 const PILL_SELECTED_CLASS_NAME: string = "bg-gray-100 text-gray-700";

@@ -1,6 +1,7 @@
 import BadDataException from "./Exception/BadDataException";
 import { JSONObject, JSONValue, ObjectType } from "./JSON";
 import Typeof from "./Typeof";
+import { refusedValue } from "../Utils/RefusedValue";
 
 export default class PositiveNumber {
   private _positiveNumber: number = 0;
@@ -13,9 +14,16 @@ export default class PositiveNumber {
 
   public constructor(positiveNumber: number | string) {
     if (typeof positiveNumber === Typeof.String) {
-      positiveNumber = Number.parseInt(positiveNumber.toString().trim(), 10);
+      const text: string = positiveNumber.toString().trim();
+
+      positiveNumber = Number.parseInt(text, 10);
+
+      /*
+       * The text it was given, not the NaN it was read as: "Invalid number:
+       * NaN" named neither the value nor where it came from (#12961).
+       */
       if (isNaN(positiveNumber)) {
-        throw new BadDataException(`Invalid number: ${positiveNumber}`);
+        throw new BadDataException(`Invalid number: "${refusedValue(text)}".`);
       }
     }
 

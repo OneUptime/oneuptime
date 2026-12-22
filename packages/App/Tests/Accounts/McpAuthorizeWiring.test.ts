@@ -52,6 +52,7 @@ import McpOAuthPendingAuthorization, {
  */
 
 const REPO_PACKAGES: string = nodePath.join(__dirname, "..", "..", "..");
+const REPO_ROOT: string = nodePath.resolve(REPO_PACKAGES, "..");
 
 const ACCOUNTS_SRC: string = nodePath.join(
   REPO_PACKAGES,
@@ -72,6 +73,14 @@ type ReadCodeFunction = (...segments: Array<string>) => string;
 const readCode: ReadCodeFunction = (...segments: Array<string>): string => {
   return fs
     .readFileSync(nodePath.join(REPO_PACKAGES, ...segments), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1")
+    .replace(/\s+/g, " ");
+};
+
+const readRepoCode: ReadCodeFunction = (...segments: Array<string>): string => {
+  return fs
+    .readFileSync(nodePath.join(REPO_ROOT, ...segments), "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/(^|[^:])\/\/[^\n]*/g, "$1")
     .replace(/\s+/g, " ");
@@ -100,26 +109,26 @@ const apiPathsSource: string = readCode(
   "Utils",
   "ApiPaths.ts",
 );
-const oauthRoutesSource: string = readCode(
-  "App",
-  "FeatureSet",
-  "MCP",
-  "OAuth",
-  "OAuthRoutes.ts",
+const oauthRoutesSource: string = readRepoCode(
+  "rust",
+  "crates",
+  "ou-mcp",
+  "src",
+  "server.rs",
 );
-const consentEndpointSource: string = readCode(
-  "App",
-  "FeatureSet",
-  "MCP",
-  "OAuth",
-  "ConsentEndpoint.ts",
+const consentEndpointSource: string = readRepoCode(
+  "rust",
+  "crates",
+  "ou-mcp",
+  "src",
+  "consent.rs",
 );
-const serverConfigSource: string = readCode(
-  "Common",
-  "Server",
-  "Utils",
-  "Mcp",
-  "McpOAuthConfig.ts",
+const serverConfigSource: string = readRepoCode(
+  "rust",
+  "crates",
+  "ou-mcp",
+  "src",
+  "oauth.rs",
 );
 const pendingAuthorizationSource: string = readCode(
   "Common",
@@ -248,7 +257,7 @@ describe("the consent screen's route", () => {
      * half of that URL is written once on the server and once in the router.
      */
     expect(serverConfigSource).toMatch(
-      /getConsentPageUrl\(\): string \{ return `\$\{McpOAuthConfig\.getOrigin\(\)\}\/accounts\/mcp-authorize`; \}/,
+      /pub fn consent_page_url\(&self\) -> String \{ format!\("\{\}:\/\/\{\}\/accounts\/mcp-authorize", self\.protocol, self\.host\) \}/,
     );
   });
 
@@ -272,19 +281,19 @@ describe("the consent screen's route", () => {
     expect(pageSource).toContain('Navigation.getQueryStringByName("error")');
 
     // And the server writes the same two names onto the consent page URL.
-    const authorizationRequestSource: string = readCode(
-      "App",
-      "FeatureSet",
-      "MCP",
-      "OAuth",
-      "AuthorizationRequest.ts",
+    const authorizationRequestSource: string = readRepoCode(
+      "rust",
+      "crates",
+      "ou-mcp",
+      "src",
+      "authorization.rs",
     );
 
     expect(authorizationRequestSource).toContain(
-      'url.searchParams.set("request", ticket)',
+      '&[("request", Some(&ticket))]',
     );
     expect(authorizationRequestSource).toContain(
-      'url.searchParams.set("error", code)',
+      '&[("error", Some(code.as_str()))]',
     );
   });
 });
@@ -349,17 +358,10 @@ describe("the request survives a sign-in", () => {
 
 describe("the consent screen's API calls", () => {
   test("the server mounts the consent endpoints under /mcp/oauth/consent", () => {
-    expect(oauthRoutesSource).toContain(
-      'export const MCP_OAUTH_PATH: string = "/mcp/oauth";',
-    );
-    expect(oauthRoutesSource).toContain(
-      "export const MCP_OAUTH_CONSENT_PATH: string = `${MCP_OAUTH_PATH}/consent`;",
-    );
-
     for (const action of ["details", "approve", "deny"]) {
       expect(oauthRoutesSource).toMatch(
         new RegExp(
-          `app\\.post\\( ?\`\\$\\{MCP_OAUTH_CONSENT_PATH\\}/${action}\`, \\.\\.\\.consent, ConsentEndpoint\\.${action},? ?\\)`,
+          `\\.route\\(\\s*"/mcp/oauth/consent/${action}",\\s*post\\(oauth_consent_${action}_post\\),?\\s*\\)`,
         ),
       );
     }
@@ -427,8 +429,8 @@ describe("the consent screen's API calls", () => {
     );
 
     for (const field of ["request", "projectId", "access"]) {
-      expect(consentEndpointSource).toContain(
-        `(req.body as JSONObject)?.["${field}"]`,
+      expect(consentEndpointSource).toMatch(
+        new RegExp(`body\\s*\\.get\\("${field}"\\)`),
       );
     }
   });
@@ -446,9 +448,8 @@ describe("the consent screen's API calls", () => {
     expect(pageUtilSource).toContain(
       'export type McpConsentAccess = "read" | "write";',
     );
-    expect(consentEndpointSource).toMatch(
-      /export enum ConsentAccessLevel \{ ReadOnly = "read", ReadAndWrite = "write", \}/,
-    );
+    expect(consentEndpointSource).toContain('Some("write")');
+    expect(consentEndpointSource).toContain('Some("read")');
   });
 
   test("the page navigates with the address the server answered, and only after checking it", () => {

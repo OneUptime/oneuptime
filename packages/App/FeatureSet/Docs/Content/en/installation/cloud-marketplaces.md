@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Listing | Not public yet: [contact us](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Not public yet: [contact us](https://oneuptime.com/enterprise/demo) |
+| Listing | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | Runs on | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | You install it with | Helm, from the listing's registry | The Azure portal | The Google Cloud console |
 | OneUptime reports with | The IAM role of its Kubernetes service account | The managed identity Azure gives the installation | The reporting secret Google Cloud Marketplace creates for the deployment |
@@ -102,7 +102,13 @@ OneUptime starts by migrating its database, which takes a few minutes on a new i
 kubectl get service --namespace <namespace>
 ```
 
-The service whose name ends in `-nginx` has an `EXTERNAL-IP`: create a DNS record for your domain name that points at it. Open the domain name and sign up. The first account on a new installation becomes its master admin, who can open the Admin Dashboard at `/admin`.
+The service whose name ends in `-nginx` has an `EXTERNAL-IP`: create a DNS record for your domain name that points at it. The first account on a new installation becomes its master admin, who can open the Admin Dashboard at `/admin`. Only the sign-up link that holds the installation's setup token can create it. This prints the link, with the name you gave the installation in place of `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Open it and sign up.
 
 Within the hour, the edition label shows the Enterprise Edition, licensed through your marketplace. Master admins see the edition label in the Admin Dashboard header and in the footer of the Dashboard.
 

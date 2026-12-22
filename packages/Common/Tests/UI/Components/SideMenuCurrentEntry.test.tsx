@@ -34,8 +34,14 @@ import {
 } from "../../../UI/Components/SideMenu/SideMenuEntryState";
 import SideMenuItem from "../../../UI/Components/SideMenu/SideMenuItem";
 import SideMenuSection from "../../../UI/Components/SideMenu/SideMenuSection";
+import CountModelSideMenuItem from "../../../UI/Components/SideMenu/CountModelSideMenuItem";
 import Navigation from "../../../UI/Utils/Navigation";
-import { SIDE_MENU_FOLDS_STORAGE_KEY } from "../../../UI/Components/SideMenu/SideMenuSectionState";
+import {
+  entriesInMenuChildren,
+  SIDE_MENU_FOLDS_STORAGE_KEY,
+} from "../../../UI/Components/SideMenu/SideMenuSectionState";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 
 /*
  * The side menu's entry for the page you are on is lit: a tinted row with
@@ -414,6 +420,155 @@ describe("a side menu entry tells a screen reader it is current", () => {
     fireEvent.click(screen.getByTestId("mobile-sidemenu-toggle"));
 
     expect(currentAnchors()).toEqual([{ title: "Roles", current: "true" }]);
+  });
+
+  test("a JSX SideMenuItem with activeRoutes lights the entry, opens a folded section, and names the phone button", async () => {
+    const jsxMenu: ReactElement = (
+      <SideMenu>
+        <SideMenuSection title="Basic">
+          <SideMenuItem
+            link={{
+              title: "Authentication",
+              to: new Route("/admin/settings/authentication"),
+            }}
+            activeRoutes={[
+              new Route("/admin/settings"),
+              new Route("/admin/settings/host"),
+            ]}
+          />
+        </SideMenuSection>
+        <SideMenuSection title="Rules" defaultCollapsed={true}>
+          <SideMenuItem
+            link={{
+              title: "Owner Rules",
+              to: new Route("/alerts/settings/owner-rules"),
+            }}
+            activeRoutes={[
+              new Route("/alerts/settings/owner-rules/episodes/:id"),
+            ]}
+          />
+        </SideMenuSection>
+      </SideMenu>
+    );
+
+    // entriesInMenuChildren preserves activeRoutes for JSX children
+    expect(
+      entriesInMenuChildren(
+        <SideMenuSection title="Rules" defaultCollapsed={true}>
+          <SideMenuItem
+            link={{
+              title: "Owner Rules",
+              to: new Route("/alerts/settings/owner-rules"),
+            }}
+            activeRoutes={[
+              new Route("/alerts/settings/owner-rules/episodes/:id"),
+            ]}
+          />
+        </SideMenuSection>,
+      )[0]?.activeRoutes?.map((route: Link["to"]): string => {
+        return route.toString();
+      }),
+    ).toEqual(["/alerts/settings/owner-rules/episodes/:id"]);
+
+    await renderAt("/admin/settings/host", jsxMenu);
+    expect(litTitles()).toEqual(["Authentication"]);
+    expect(currentAnchors()).toEqual([
+      { title: "Authentication", current: "true" },
+    ]);
+    cleanup();
+
+    await renderAt(
+      "/alerts/settings/owner-rules/episodes/11111111-1111-4111-8111-111111111111",
+      jsxMenu,
+    );
+    expect(litTitles()).toEqual(["Owner Rules"]);
+    expect(currentAnchors()).toEqual([
+      { title: "Owner Rules", current: "true" },
+    ]);
+    expect(screen.getByRole("button", { name: "Rules" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    cleanup();
+
+    setViewportWidth(PHONE_WIDTH);
+    await renderAt(
+      "/alerts/settings/owner-rules/episodes/11111111-1111-4111-8111-111111111111",
+      jsxMenu,
+    );
+    expect(screen.getByTestId("mobile-sidemenu-toggle")).toHaveTextContent(
+      "Rules / Owner Rules",
+    );
+  });
+
+  test("CountModelSideMenuItem forwards activeRoutes for sections, direct items, and JSX usage", async () => {
+    class DummyModel extends BaseModel {}
+    const countSpy: SpyInstance<typeof ModelAPI.count> = jest
+      .spyOn(ModelAPI, "count")
+      .mockResolvedValue(3);
+
+    try {
+      await renderAt(
+        "/dashboard/p1/items/legacy",
+        <SideMenu
+          sections={[
+            {
+              title: "Rules",
+              defaultCollapsed: true,
+              items: [
+                {
+                  link: {
+                    title: "Tracked Items",
+                    to: new Route("/dashboard/p1/items"),
+                  },
+                  activeRoutes: [new Route("/dashboard/p1/items/legacy")],
+                  modelType: DummyModel,
+                  countQuery: {},
+                },
+              ],
+            },
+          ]}
+        />,
+      );
+
+      expect(litTitles()).toEqual(["Tracked Items"]);
+      expect(currentAnchors()).toEqual([
+        { title: "Tracked Items", current: "true" },
+      ]);
+      expect(screen.getByRole("button", { name: "Rules" })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      cleanup();
+
+      await renderAt(
+        "/dashboard/p1/items/legacy",
+        <SideMenu>
+          <SideMenuSection title="Rules" defaultCollapsed={true}>
+            <CountModelSideMenuItem
+              link={{
+                title: "Tracked Items",
+                to: new Route("/dashboard/p1/items"),
+              }}
+              activeRoutes={[new Route("/dashboard/p1/items/legacy")]}
+              modelType={DummyModel}
+              countQuery={{}}
+            />
+          </SideMenuSection>
+        </SideMenu>,
+      );
+
+      expect(litTitles()).toEqual(["Tracked Items"]);
+      expect(currentAnchors()).toEqual([
+        { title: "Tracked Items", current: "true" },
+      ]);
+      expect(screen.getByRole("button", { name: "Rules" })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+    } finally {
+      countSpy.mockRestore();
+    }
   });
 });
 

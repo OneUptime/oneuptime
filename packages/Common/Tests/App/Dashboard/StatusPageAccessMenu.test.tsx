@@ -39,7 +39,6 @@ import Link from "../../../Types/Link";
 import ObjectID from "../../../Types/ObjectID";
 import {
   DESKTOP_WIDTH,
-  MenuLink,
   PROJECT_ID,
   activeLinkTitles,
   goTo,
@@ -71,13 +70,6 @@ function viewRoute(pageMapKey: string): string {
   }).toString();
 }
 
-const SECURITY_SECTION: Array<{ title: string; page: string }> = [
-  { title: "Access", page: PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS },
-  { title: "Private Users", page: PageMap.STATUS_PAGE_VIEW_PRIVATE_USERS },
-  { title: "Single Sign-On", page: PageMap.STATUS_PAGE_VIEW_SSO },
-  { title: "SCIM", page: PageMap.STATUS_PAGE_VIEW_SCIM },
-];
-
 async function renderMenuAt(page: string): Promise<void> {
   goTo(viewRoute(page));
   await renderMenu(<StatusPageSideMenu modelId={new ObjectID(MODEL_ID)} />);
@@ -92,21 +84,18 @@ afterEach(() => {
   cleanup();
 });
 
-describe("a status page's Security section", () => {
-  test("opens on Access, then the sign-in it uses", async () => {
+describe("a status page's Access & Security entry", () => {
+  test("leads Advanced at the old Authentication Settings address", async () => {
     await renderMenuAt(PageMap.STATUS_PAGE_VIEW);
 
-    expect(linksIn("Security")).toEqual(
-      SECURITY_SECTION.map(
-        (entry: { title: string; page: string }): MenuLink => {
-          return { title: entry.title, href: viewRoute(entry.page) };
-        },
-      ),
-    );
-    expect(iconCountIn("Security")).toBe(SECURITY_SECTION.length);
+    expect(linksIn("Advanced")[0]).toEqual({
+      title: "Access & Security",
+      href: viewRoute(PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS),
+    });
+    expect(iconCountIn("Advanced")).toBe(linksIn("Advanced").length);
   });
 
-  test("Access is the old Authentication Settings page, at the same address", async () => {
+  test("Access & Security keeps the old Authentication Settings address", async () => {
     await renderMenuAt(PageMap.STATUS_PAGE_VIEW);
 
     expect(viewRoute(PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS)).toBe(
@@ -115,12 +104,12 @@ describe("a status page's Security section", () => {
     expect(titlesInMenu()).not.toContain("Authentication Settings");
   });
 
-  test("lists single sign-on once, by the name of what it is, at the SSO page's address", async () => {
+  test("consolidates Private Users, Single Sign-On and SCIM into Access & Security tabs", async () => {
     await renderMenuAt(PageMap.STATUS_PAGE_VIEW);
 
     const titles: Array<string> = titlesInMenu();
 
-    expect(titles).toContain("Single Sign-On");
+    expect(titles).toContain("Access & Security");
     expect(titles).not.toContain("SSO");
     expect(titles).not.toContain("OIDC");
     expect(viewRoute(PageMap.STATUS_PAGE_VIEW_SSO)).toBe(
@@ -129,23 +118,16 @@ describe("a status page's Security section", () => {
     expect(Object.keys(PageMap)).not.toContain("STATUS_PAGE_VIEW_OIDC");
   });
 
-  test("opens by itself on Single Sign-On, with it marked", async () => {
-    await renderMenuAt(PageMap.STATUS_PAGE_VIEW_SSO);
-
-    expect(isExpanded("Security")).toBe(true);
-    expect(activeLinkTitles()).toEqual(["Single Sign-On"]);
-  });
-
-  test("opens by itself on Access, with Access marked", async () => {
+  test("opens Advanced by itself on Access & Security, with Access & Security marked", async () => {
     await renderMenuAt(PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS);
 
-    expect(isExpanded("Security")).toBe(true);
-    expect(activeLinkTitles()).toEqual(["Access"]);
+    expect(isExpanded("Advanced")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Access & Security"]);
   });
 });
 
-describe("the Single Sign-On page's breadcrumbs", () => {
-  test("name it as the menu does", () => {
+describe("the Single Sign-On route's breadcrumbs", () => {
+  test("name it Access & Security", () => {
     const links: Array<Link> | undefined = getStatusPagesBreadcrumbs(
       (RouteMap[PageMap.STATUS_PAGE_VIEW_SSO] as Route).toString(),
     );
@@ -158,13 +140,13 @@ describe("the Single Sign-On page's breadcrumbs", () => {
       "Project",
       "Status Pages",
       "View Status Page",
-      "Single Sign-On",
+      "Access & Security",
     ]);
   });
 });
 
-describe("the Access page's breadcrumbs", () => {
-  test("name it Access", () => {
+describe("the Access & Security page's breadcrumbs", () => {
+  test("name it Access & Security", () => {
     const links: Array<Link> | undefined = getStatusPagesBreadcrumbs(
       (
         RouteMap[PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS] as Route
@@ -175,6 +157,11 @@ describe("the Access page's breadcrumbs", () => {
       (links || []).map((link: Link): string => {
         return link.title;
       }),
-    ).toEqual(["Project", "Status Pages", "View Status Page", "Access"]);
+    ).toEqual([
+      "Project",
+      "Status Pages",
+      "View Status Page",
+      "Access & Security",
+    ]);
   });
 });

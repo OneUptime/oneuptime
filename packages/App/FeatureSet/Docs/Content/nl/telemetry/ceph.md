@@ -77,7 +77,7 @@ Maak er een `.env`-bestand naast:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Het installatiescript schrijft deze naar `/opt/oneuptime-ceph-agent/.env`; een D
 | Variabele | Vereist | Beschrijving |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Je OneUptime-URL, zoals `https://oneuptime.com` of je zelf-gehoste instantie. Gebruik `http://` en de poort als de instantie alleen HTTP spreekt. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
 | `CEPH_CLUSTER_NAME` | Nee | De naam van het cluster in OneUptime, op elke metric gestempeld als het resource-attribuut `ceph.cluster.name`. Houd hem stabiel: een latere wijziging registreert een tweede cluster. Standaard `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Ja | Elke mgr-daemon als een door komma's gescheiden `host:port`-lijst tussen vierkante haken, zoals `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. Het installatiescript zet de haken er voor je omheen. |
 | `CEPH_AGENT_CONTAINER_NAME` | Nee | De containernaam van de collector. Standaard `oneuptime-ceph-agent`. De agent van een tweede cluster op dezelfde machine heeft eigen namen nodig: zie [Meerdere clusters bewaken](#meerdere-clusters-bewaken). Het installatiescript noemt de containers van een nieuwe agent naar zijn map, tenzij je ze instelt, en behoudt ze wanneer je het script opnieuw uitvoert. |
@@ -161,7 +161,7 @@ Het **Overzicht** van het cluster noemt zijn gezondheid, **Gezond**, **Verminder
 - **Monitors.** Een monitor buiten het quorum is kritiek.
 - **Pools.** Een pool boven 85% van zijn beschrijfbare ruimte, stored ÷ (stored + max avail), moet bekeken worden, en boven 95% is hij kritiek. Gedegradeerde of onderbezette placement groups moeten bekeken worden; inactieve, waarvan de I/O blijft hangen, zijn kritiek.
 
-De lijsten **OSD's**, **Pools** en **Daemons** tonen de staat van elk onderdeel volgens dezelfde regels, met de reden eronder. De eigen pagina van een OSD en van een pool zegt wat er aandacht nodig heeft, wat erop open staat en welke waarschuwingen van het cluster hem bewaken, met één stap om de rest aan te zetten. Een manager, metadataserver of object gateway die Ceph niet meer vermeldt, toont **Rapporteert niet meer**, in grijs: Ceph meldt een controle voor een die uitvalt, zoals `RECENT_CRASH` of `MDS_ALL_DOWN`, die de regel van het cluster toont. Zolang de agent niet verbonden is, toont de gezondheid **Gezondheid onbekend**: de laatste melding van het cluster klopt niet meer.
+De lijsten **OSD's**, **Pools** en **Daemons** tonen de staat van elk onderdeel volgens dezelfde regels, met de reden eronder. De eigen pagina van een OSD en van een pool zegt wat er aandacht nodig heeft, wat erop open staat en welke waarschuwingen van het cluster hem bewaken, met één stap om de rest aan te zetten. Een manager, metadataserver of object gateway die Ceph niet meer vermeldt, toont **Rapporteert niet meer**, in grijs: Ceph meldt een controle voor een die uitvalt, zoals `RECENT_CRASH` of `MDS_ALL_DOWN`, die de regel van het cluster toont. Zolang de agent niet verbonden is, toont de gezondheid **Gezondheid onbekend**: het laatste rapport van het cluster klopt niet meer.
 
 De OSD-drempels zijn de standaardwaarden van Ceph. Een cluster dat anders is ingesteld, meldt zijn eigen controles `OSD_NEARFULL`, `OSD_BACKFILLFULL` en `OSD_FULL` bij zijn eigen grenzen, die de regel van het cluster toont.
 
@@ -263,7 +263,7 @@ Heb je de Ceph-client van de AI-agent aangemaakt, verwijder hem dan op een behee
 
 ## AI-agent
 
-De `docker-compose.yml` van de agent draait ook de **Ceph-AI-agent**, `oneuptime-ceph-ai-agent` (image `oneuptime/resource-ai-agent:release`). Terwijl OneUptime AI een incident of waarschuwing op dit cluster onderzoekt, voert het daarmee alleen-lezen `ceph`-commando's uit — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — en past het, alleen als je dat toestaat, fixes toe zoals een OSD weer op in zetten of `noout` wissen. Hij registreert zich, net als de collector, als het cluster met de naam `CEPH_CLUSTER_NAME` en verschijnt in OneUptime op de pagina **AI → AI-agent** van het cluster.
+De `docker-compose.yml` van de agent draait ook de **Ceph-AI-agent**, `oneuptime-ceph-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Terwijl OneUptime AI een incident of waarschuwing op dit cluster onderzoekt, voert het daarmee alleen-lezen `ceph`-commando's uit — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — en past het, alleen als je dat toestaat, fixes toe zoals een OSD weer op in zetten of `noout` wissen. Hij registreert zich, net als de collector, als het cluster met de naam `CEPH_CLUSTER_NAME` en verschijnt in OneUptime op de pagina **AI → AI-agent** van het cluster.
 
 - **AI-onderzoeken staan standaard aan.** Zodra de agent verbinding maakt, onderzoekt OneUptime AI er incidenten en waarschuwingen op dit cluster mee, en het **Overzicht** van het cluster toont de status van de agent. Om te stoppen, stel je `ONEUPTIME_AI_INVESTIGATION=false` in waar de agent draait (**Wijzigen** onder **Wat AI mag doen** op de pagina van de AI-agent laat zien hoe), of laat je de agent weg.
 - **Zijn eigen Ceph-client is de harde grens.** Hij verbindt als `client.oneuptime-ai`, met de minimale `ceph.conf` van het cluster en de keyring van die client in een map `ceph/` naast `docker-compose.yml` (alleen-lezen gekoppeld op `/etc/ceph`). Met leescaps kan niets wat hij uitvoert het cluster wijzigen. Bij een nieuwe installatie biedt `install.sh` aan de client aan te maken; opnieuw uitvoeren doet dat nooit. Zet nooit de admin-keyring in die map.

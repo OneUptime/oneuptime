@@ -73,34 +73,65 @@ function uniqueName(
   return toTerraformTypeSnakeCase(model.tableName).replace(UNDERSCORES, "-");
 }
 
+/*
+ * A resource whose operations are worked out when they are first read. A
+ * record's grouped count reads its fields' access rules
+ * (CliCommands.getCliDatabaseOperationsOf), which for every model took more
+ * than the rest of the CLI's start: a run reads one resource's operations,
+ * the one it dispatches to.
+ */
+function withOperationsReadOnce(
+  resource: Omit<CliResource, "operations">,
+  read: () => Array<CliOperation>,
+): CliResource {
+  let operations: Array<CliOperation> | null = null;
+
+  return Object.defineProperty(resource, "operations", {
+    enumerable: true,
+    get: (): Array<CliOperation> => {
+      if (!operations) {
+        operations = read();
+      }
+
+      return operations;
+    },
+  }) as CliResource;
+}
+
 function databaseResource(
   modelType: DatabaseBaseModelType,
   taken: Set<string>,
 ): CliResource | null {
   const model: DatabaseBaseModel = new modelType();
-  const operations: Array<CliOperation> = getCliDatabaseOperationsOf(model);
 
-  if (operations.length === 0) {
+  // A resource at all: it has an operation besides a grouped count.
+  if (
+    getCliDatabaseOperationsOf(model, { withCountByGroup: false }).length === 0
+  ) {
     return null;
   }
 
   const tableName: string = model.tableName || modelType.name;
   const singularName: string = model.singularName || tableName;
 
-  return {
-    // The command keeps the name the API keeps; its help says the new one.
-    name: uniqueName(
-      { tableName, singularName, apiSingularName: model.apiSingularName },
-      taken,
-    ),
-    singularName,
-    pluralName: model.pluralName || `${singularName}s`,
-    tableName,
-    apiPath: toApiPath(model.crudApiPath?.toString() || ""),
-    modelType: "database",
-    operations,
-    actions: getCliActions(tableName),
-  };
+  return withOperationsReadOnce(
+    {
+      // The command keeps the name the API keeps; its help says the new one.
+      name: uniqueName(
+        { tableName, singularName, apiSingularName: model.apiSingularName },
+        taken,
+      ),
+      singularName,
+      pluralName: model.pluralName || `${singularName}s`,
+      tableName,
+      apiPath: toApiPath(model.crudApiPath?.toString() || ""),
+      modelType: "database",
+      actions: getCliActions(tableName),
+    },
+    (): Array<CliOperation> => {
+      return getCliDatabaseOperationsOf(model);
+    },
+  );
 }
 
 function analyticsResource(

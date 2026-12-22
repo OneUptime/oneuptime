@@ -73,6 +73,12 @@ import {
   SORT_SETTING_SECTION_NAME,
   getWidgetSortSettingColumns,
 } from "./WidgetSortOptions";
+import {
+  WidgetQueryMode,
+  getWidgetQueryMode,
+  supportsWidgetQueryModeSwitch,
+  switchWidgetQueryMode,
+} from "../Utils/WidgetQueryMode";
 
 // Each added metric query's header: "Query 2", and its Remove.
 export const METRIC_QUERY_ROW_HEADER_TEST_ID: string =
@@ -130,6 +136,10 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
       "metricFormulaConfigs"
     ] as unknown as Array<MetricFormulaConfigData>) || [],
   );
+  // Preserve query settings across in-place Visual <-> PromQL mode toggles.
+  const stashedModeArgsRef: React.MutableRefObject<
+    Record<string, Record<string, unknown>>
+  > = useRef<Record<string, Record<string, unknown>>>({});
 
   /*
    * Per-metric attribute caches. The dashboard widget editor needs the same
@@ -321,6 +331,33 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
    * instead of any metric/telemetry query UI.
    */
   const isDataSourceWidget: boolean = isDataSourceComponentType(componentType);
+  const queryMode: WidgetQueryMode | null = getWidgetQueryMode(componentType);
+  const canSwitchQueryMode: boolean =
+    supportsWidgetQueryModeSwitch(componentType);
+
+  const handleQueryModeSwitch: (targetMode: WidgetQueryMode) => void = (
+    targetMode: WidgetQueryMode,
+  ): void => {
+    if (!queryMode || queryMode === targetMode) {
+      return;
+    }
+
+    const componentIdStr: string = component.componentId.toString();
+    const stashKeyToRestore: string = `${componentIdStr}:${targetMode}`;
+    const stashKeyToSave: string = `${componentIdStr}:${queryMode}`;
+
+    const switched: {
+      component: DashboardBaseComponent;
+      previousArguments: Record<string, unknown>;
+    } = switchWidgetQueryMode({
+      component,
+      targetMode,
+      stashedArguments: stashedModeArgsRef.current[stashKeyToRestore],
+    });
+
+    stashedModeArgsRef.current[stashKeyToSave] = switched.previousArguments;
+    commitComponent(switched.component);
+  };
   const componentArguments: Array<ComponentArgument<DashboardBaseComponent>> =
     DashboardComponentsUtil.getComponentSettingsArguments(componentType);
 
@@ -1444,6 +1481,62 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
 
   return (
     <div className="mb-3 mt-1">
+      {canSwitchQueryMode && queryMode && (
+        <div
+          className="mb-3 rounded-lg border border-gray-200 bg-gray-50/70 p-3"
+          data-testid="widget-query-mode-switcher"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-gray-800">
+                {translator.translateText("Query Mode")}
+              </p>
+              <p className="text-xs text-gray-500">
+                {translator.translateText(
+                  "Switch between the visual metric builder and PromQL or an external data source in place.",
+                )}
+              </p>
+            </div>
+            <div
+              role="group"
+              aria-label={translator.translateText("Query Mode")}
+              className="inline-flex rounded-lg border border-gray-200 bg-white p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={queryMode === WidgetQueryMode.Visual}
+                data-testid="widget-query-mode-visual"
+                onClick={() => {
+                  handleQueryModeSwitch(WidgetQueryMode.Visual);
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  queryMode === WidgetQueryMode.Visual
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+                }`}
+              >
+                {translator.translateText("Visual Builder")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={queryMode === WidgetQueryMode.PromQLExternal}
+                data-testid="widget-query-mode-promql"
+                onClick={() => {
+                  handleQueryModeSwitch(WidgetQueryMode.PromQLExternal);
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  queryMode === WidgetQueryMode.PromQLExternal
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+                }`}
+              >
+                {translator.translateText("PromQL / External")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {componentArguments && componentArguments.length === 0 && (
         <ErrorMessage message={"This component does not take any arguments."} />
       )}
@@ -1459,6 +1552,9 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
         <DataSourceQueryEditor
           component={component}
           onChange={commitComponent}
+          variables={variables}
+          metricTypes={props.metrics.metricTypes}
+          telemetryAttributes={props.metrics.telemetryAttributes}
         />
       )}
 

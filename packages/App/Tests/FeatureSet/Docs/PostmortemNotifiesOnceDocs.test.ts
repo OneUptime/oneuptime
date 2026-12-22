@@ -1,13 +1,15 @@
 import Incident from "Common/Models/DatabaseModels/Incident";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import Permission from "Common/Types/Permission";
 import IncidentPostmortemPublication, {
   PostmortemNotificationAction,
 } from "Common/Types/StatusPage/IncidentPostmortemPublication";
 import { drawnActionLabel } from "./DocsDashboardLabels";
+import { INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS } from "../../../FeatureSet/Dashboard/src/Components/Postmortem/IncidentPostmortemForm";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The docs against when subscribers hear about a postmortem.
@@ -23,6 +25,7 @@ import path from "path";
  */
 
 const PACKAGES_ROOT: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES_ROOT, "..");
 const CONTENT_DIR: string = path.join(
   PACKAGES_ROOT,
   "App/FeatureSet/Docs/Content",
@@ -34,6 +37,16 @@ function readDoc(language: string, page: string): string {
 
 function readSource(relativePath: string): string {
   return fs.readFileSync(path.join(PACKAGES_ROOT, relativePath), "utf8");
+}
+
+function readRepoSource(relativePath: string): string {
+  const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+  if (relativePath.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 // The text under a heading, up to the next heading of the same or a higher level.
@@ -187,13 +200,21 @@ describe("the subscriber docs on the postmortem", () => {
       "is not written into a postmortem already switched on with **Publish on Status Page**",
     );
 
-    const runner: string = readSource(
-      "Common/Server/Utils/AI/SRE/IncidentPostmortemRunner.ts",
+    const incidentsApi: string = readRepoSource(
+      "rust/crates/ou-domain-incidents/src/incidents_api",
+    );
+    const postmortemDrafts: string = readRepoSource(
+      "rust/crates/ou-domain-incidents/src/postmortem_drafts.rs",
     );
 
-    expect(runner).toContain("showPostmortemOnStatusPage: true,");
-    expect(runner).toContain(
-      "if (incident.showPostmortemOnStatusPage === true) {",
+    expect(incidentsApi).toContain(
+      '"/incident/generate-postmortem-from-ai/{incidentId}"',
+    );
+    expect(incidentsApi).toContain(
+      "async fn generate_incident_postmortem_from_ai(",
+    );
+    expect(postmortemDrafts).toContain(
+      'AND i."showPostmortemOnStatusPage" = FALSE',
     );
   });
 
@@ -218,6 +239,80 @@ describe("the subscriber docs on the postmortem", () => {
     }
   });
 
+  /*
+   * The postmortem is written on its page now, and saved as it is typed
+   * (#12070): what a person saves again is its publishing. Edit Publishing,
+   * on the Publishing card, sends every field of its form with each save,
+   * Publish on Status Page among them, and the server publishes nothing for
+   * a postmortem the status page shows already.
+   */
+  test("say the Edit Publishing form sends Publish on Status Page with every save, which tells nobody again", () => {
+    expect(english).toContain(
+      "**Saving it again tells nobody.** The **Edit Publishing** form sends **Publish on Status Page** with every save, and an API client, Terraform or a workflow may write the whole incident back; what was already published is not news.",
+    );
+
+    const page: string = readSource(
+      "App/FeatureSet/Dashboard/src/Pages/Incidents/View/Postmortem.tsx",
+    );
+    const modelForm: string = readSource(
+      "Common/UI/Components/Forms/ModelForm.tsx",
+    );
+
+    // The dialog is Edit Publishing, and its form is the publishing form...
+    expect(page).toContain(
+      'export const EDIT_PUBLISHING: string = translationKey("Edit Publishing");',
+    );
+    expect(page).toContain("editModalTitle={EDIT_PUBLISHING}");
+    expect(page).toContain(
+      "formFields={INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS}",
+    );
+
+    // ...which has Publish on Status Page, and not what the postmortem says...
+    const columns: Array<string> =
+      INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS.map(
+        (
+          field: (typeof INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS)[number],
+        ): string => {
+          expect(field.field).toBeDefined();
+          return Object.keys(field.field || {})[0] as string;
+        },
+      );
+
+    expect(
+      INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS.find(
+        (
+          field: (typeof INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS)[number],
+        ): boolean => {
+          return field.title === "Publish on Status Page";
+        },
+      )?.field,
+    ).toEqual({ showPostmortemOnStatusPage: true });
+    expect(columns).not.toContain("postmortemNote");
+
+    // ...and a save sends every field of its form.
+    expect(modelForm).toContain("for (const key in getSelectFields()) {");
+    expect(modelForm).toContain("(valuesToSend as any)[key] = values[key];");
+
+    // Saved again over a published postmortem, it publishes nothing.
+    const saved: Record<string, unknown> = {
+      postmortemAttachments: [],
+      showPostmortemOnStatusPage: true,
+      notifySubscribersOnPostmortemPublished: true,
+      postmortemPostedAt: new Date(),
+    };
+
+    expect(Object.keys(saved).sort()).toEqual([...columns].sort());
+    expect(
+      IncidentPostmortemPublication.isPublishedByUpdate({
+        stored: {
+          showPostmortemOnStatusPage: true,
+          postmortemNote: "## What happened",
+        },
+        written: saved,
+      }),
+    ).toBe(false);
+  });
+
   test("quote the labels the product shows", () => {
     const sources: string = [
       "App/FeatureSet/Dashboard/src/Components/Postmortem/IncidentPostmortemForm.ts",
@@ -226,10 +321,12 @@ describe("the subscriber docs on the postmortem", () => {
       .map(readSource)
       .join("\n");
 
+    expect(english).not.toContain("**Edit Postmortem Note**");
+
     for (const label of [
       "Publish on Status Page",
       "Notify Subscribers",
-      "Edit Postmortem Note",
+      "Edit Publishing",
     ]) {
       expect(english).toContain(`**${label}**`);
       expect(sources).toContain(`"${label}"`);
@@ -237,9 +334,12 @@ describe("the subscriber docs on the postmortem", () => {
 
     // The feed item's own words.
     expect(english).toContain("**Postmortem Note updated**");
-    expect(readSource("Common/Server/Services/IncidentService.ts")).toContain(
-      "Postmortem Note updated for",
+    const postmortem: string = readRepoSource(
+      "rust/crates/ou-domain-incidents/src/postmortem.rs",
     );
+
+    expect(postmortem).toContain("Postmortem Note updated for");
+    expect(postmortem).toContain('event_type: "PostmortemNote"');
   });
 
   /*
@@ -406,11 +506,15 @@ describe("the subscriber docs on the postmortem", () => {
       ),
     );
 
+    expect(persian).not.toContain(
+      `**${drawnActionLabel("fa", "Edit Postmortem Note")}**`,
+    );
+
     // The labels as the Persian Dashboard draws them (StatusPageDocsTranslations).
     for (const label of [
       "Publish on Status Page",
       "Notify Subscribers",
-      "Edit Postmortem Note",
+      "Edit Publishing",
       "Retry",
       "Visible on Status Page",
       "Private Incident",

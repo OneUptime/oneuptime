@@ -1,0 +1,627 @@
+{
+  "provider": "MicrosoftGraph",
+  "cases": [
+    {
+      "name": "plain",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Incident #42 resolved",
+        "html": "<p>Hi Jane,</p><p>The incident is resolved.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Incident #42 resolved\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Hi Jane,</p><p>The incident is resolved.</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Équipe d'astreinte",
+        "to": "jane@acme.test",
+        "subject": "Störung behoben ✅ – Zahlungen",
+        "html": "<h1>Grüße</h1><p>Die Störung ist behoben. 🎉</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/alerts%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Störung behoben ✅ – Zahlungen\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<h1>Grüße</h1><p>Die Störung ist behoben. 🎉</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"alerts@oneuptime.test\",\"name\":\"Équipe d'astreinte\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "mostly_non_latin",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён",
+        "html": "<p>Инцидент решён.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/alerts%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Инцидент решён\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Инцидент решён.</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"ivan@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"alerts@oneuptime.test\",\"name\":\"Служба поддержки\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "cc_and_reply_to",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "support@oneuptime.test",
+        "cc": [
+          "Jane@Acme.test",
+          "support@oneuptime.test",
+          "ops@acme.test",
+          "jane@acme.test"
+        ],
+        "replyTo": "Jane@Acme.test",
+        "subject": "Feedback (Something's broken): The SLO page shows no budget",
+        "html": "<p>The SLO page shows no budget.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Feedback (Something's broken): The SLO page shows no budget\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>The SLO page shows no budget.</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"support@oneuptime.test\"}}],\"ccRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}},{\"emailAddress\":{\"address\":\"ops@acme.test\"}}],\"replyTo\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "quoted_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Acme, \"Ops\" <Team>",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\"",
+        "html": "<p>Hello</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Say \\\"hello\\\"\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Hello</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"Acme, \\\"Ops\\\" <Team>\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "long_lines",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "A subject long enough that nodemailer has to fold its header line across more than one line of the message",
+        "html": "<p>The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"A subject long enough that nodemailer has to fold its header line across more than one line of the message\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; </p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "inline_image",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Latency graph",
+        "html": "<p>Graph</p><img src=\"cid:image-1@oneuptime\" alt=\"Latency\">",
+        "inlineImages": [
+          {
+            "contentId": "image-1@oneuptime",
+            "fileName": "image-1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Latency graph\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Graph</p><img src=\\\"cid:image-1@oneuptime\\\" alt=\\\"Latency\\\">\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"}},\"attachments\":[{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"image-1.png\",\"contentType\":\"image/png\",\"contentBytes\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"contentId\":\"image-1@oneuptime\",\"isInline\":true}]},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime Reports",
+        "to": "finance@acme.test",
+        "subject": "Cloud cost report",
+        "html": "<p>Your report is attached.</p>",
+        "attachments": [
+          {
+            "fileName": "cost report (Dec).csv",
+            "mimeType": "text/csv",
+            "contentBase64": "c2VydmljZSxjb3N0CmFwaSwxMi41MAo="
+          },
+          {
+            "fileName": "Übersicht-2026.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/reports%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Cloud cost report\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Your report is attached.</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"finance@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"reports@oneuptime.test\",\"name\":\"OneUptime Reports\"}},\"attachments\":[{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"cost report (Dec).csv\",\"contentType\":\"text/csv\",\"contentBytes\":\"c2VydmljZSxjb3N0CmFwaSwxMi41MAo=\",\"isInline\":false},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"Übersicht-2026.csv\",\"contentType\":\"text/csv\",\"contentBytes\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"isInline\":false}]},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "image_and_files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Report with chart",
+        "html": "<p>Chart</p><img src=\"cid:chart@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "chart@oneuptime",
+            "fileName": "chart.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [
+          {
+            "fileName": "data.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "YSxiCjEsMgo="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/reports%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Report with chart\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Chart</p><img src=\\\"cid:chart@oneuptime\\\">\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"finance@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"reports@oneuptime.test\",\"name\":\"OneUptime\"}},\"attachments\":[{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"chart.png\",\"contentType\":\"image/png\",\"contentBytes\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"contentId\":\"chart@oneuptime\",\"isInline\":true},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"data.csv\",\"contentType\":\"text/csv\",\"contentBytes\":\"YSxiCjEsMgo=\",\"isInline\":false}]},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "no_words",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Image only",
+        "html": "<img src=\"cid:only@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "only@oneuptime",
+            "fileName": "only.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Image only\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<img src=\\\"cid:only@oneuptime\\\">\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"}},\"attachments\":[{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"only.png\",\"contentType\":\"image/png\",\"contentBytes\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"contentId\":\"only@oneuptime\",\"isInline\":true}]},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "multiline_subject_and_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "One\r\nUptime",
+        "to": "jane@acme.test",
+        "subject": "Line one\nline two",
+        "html": "<p>x</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Line one\\nline two\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>x</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"One\\r\\nUptime\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "empty_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "",
+        "to": "jane@acme.test",
+        "subject": "",
+        "html": "<p>No subject</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>No subject</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "specials_in_names",
+      "input": {
+        "fromEmail": "ops@oneuptime.test",
+        "fromName": "Acme, Inc. \"Ops\" \\ Team",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\" to the (new) dashboard: a=b; c<d>",
+        "html": "<p>Quotes</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/ops%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Say \\\"hello\\\" to the (new) dashboard: a=b; c<d>\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Quotes</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"ops@oneuptime.test\",\"name\":\"Acme, Inc. \\\"Ops\\\" \\\\ Team\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "long_ascii_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime Notifications for the Production Environment of Acme",
+        "to": "jane@acme.test",
+        "subject": "Monitor checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is degraded",
+        "html": "<p>Long subject</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Monitor checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is degraded\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Long subject</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime Notifications for the Production Environment of Acme\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "controls",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Ops\tTeam",
+        "to": "jane@acme.test",
+        "subject": "Alert\u0001 now\tplease",
+        "html": "<p>Controls</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Alert\\u0001 now\\tplease\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Controls</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"Ops\\tTeam\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "quoted_and_literal_addresses",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "\"jane@doe\"@acme.test",
+        "cc": [
+          "ops@[127.0.0.1]",
+          "OPS@[127.0.0.1]",
+          "\"x\\\"y\"@acme.test"
+        ],
+        "replyTo": "\"help@desk\"@acme.test",
+        "subject": "Addresses",
+        "html": "<p>Addresses</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Addresses\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Addresses</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"\\\"jane@doe\\\"@acme.test\"}}],\"ccRecipients\":[{\"emailAddress\":{\"address\":\"ops@[127.0.0.1]\"}},{\"emailAddress\":{\"address\":\"\\\"x\\\\\\\"y\\\"@acme.test\"}}],\"replyTo\":[{\"emailAddress\":{\"address\":\"\\\"help@desk\\\"@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "long_unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки клиентов и мониторинга инцидентов компании",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён: платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз 🎉🎉🎉 ✅",
+        "html": "<p>Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/alerts%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Инцидент решён: платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз 🎉🎉🎉 ✅\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. </p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"ivan@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"alerts@oneuptime.test\",\"name\":\"Служба поддержки клиентов и мониторинга инцидентов компании\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "emoji",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "🚨🚨 On-call 🚨🚨",
+        "to": "jane@acme.test",
+        "subject": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+        "html": "<p>🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/alerts%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"alerts@oneuptime.test\",\"name\":\"🚨🚨 On-call 🚨🚨\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "html_edges",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Edges",
+        "html": "<p>.leading dot</p>\n.\n<p>trailing space </p>\r\n<p>lone\rcr</p>\t<p>a=b c=d café</p>\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</p>\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Edges\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>.leading dot</p>\\n.\\n<p>trailing space </p>\\r\\n<p>lone\\rcr</p>\\t<p>a=b c=d café</p>\\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</p>\\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz </p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"}}},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "file_names",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Files",
+        "html": "<p>Files</p>",
+        "attachments": [
+          {
+            "fileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "MQ=="
+          },
+          {
+            "fileName": "Bericht für die Geschäftsführung über den Monat Dezember 2026.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "Mg=="
+          },
+          {
+            "fileName": "say \"hi\".txt",
+            "mimeType": "text/plain",
+            "contentBase64": "aGkK"
+          },
+          {
+            "fileName": "semi;colon.json",
+            "mimeType": "application/json; charset=utf-8",
+            "contentBase64": "e30="
+          },
+          {
+            "fileName": "-dash.png",
+            "mimeType": "IMAGE/PNG",
+            "contentBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "fileName": "'quoted'",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "cQ=="
+          },
+          {
+            "fileName": "Отчёт.txt",
+            "mimeType": "text/plain",
+            "contentBase64": "0L7RgtGH0ZHRgg=="
+          },
+          {
+            "fileName": "big.bin",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Files\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>Files</p>\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"finance@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"}},\"attachments\":[{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf\",\"contentType\":\"application/pdf\",\"contentBytes\":\"MQ==\",\"isInline\":false},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"Bericht für die Geschäftsführung über den Monat Dezember 2026.pdf\",\"contentType\":\"application/pdf\",\"contentBytes\":\"Mg==\",\"isInline\":false},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"say \\\"hi\\\".txt\",\"contentType\":\"text/plain\",\"contentBytes\":\"aGkK\",\"isInline\":false},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"semi;colon.json\",\"contentType\":\"application/json; charset=utf-8\",\"contentBytes\":\"e30=\",\"isInline\":false},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"-dash.png\",\"contentType\":\"IMAGE/PNG\",\"contentBytes\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"isInline\":false},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"'quoted'\",\"contentType\":\"application/octet-stream\",\"contentBytes\":\"cQ==\",\"isInline\":false},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"Отчёт.txt\",\"contentType\":\"text/plain\",\"contentBytes\":\"0L7RgtGH0ZHRgg==\",\"isInline\":false},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"big.bin\",\"contentType\":\"application/octet-stream\",\"contentBytes\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"isInline\":false}]},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    },
+    {
+      "name": "many_images",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Images",
+        "html": "<p>One</p><img src=\"cid:img+1@oneuptime\"><p>Two</p><img src=\"cid:chart.2@oneuptime\"><img src=\"cid:three@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "img+1@oneuptime",
+            "fileName": "image 1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "chart.2@oneuptime",
+            "fileName": "Diagramm ü.gif",
+            "mimeType": "image/gif",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "three@oneuptime",
+            "fileName": "three.jpeg",
+            "mimeType": "image/jpeg",
+            "base64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://graph.microsoft.com/v1.0/users/notifications%40oneuptime.test/sendMail",
+          "headers": {
+            "authorization": "Bearer fixture-graph-token",
+            "content-type": "application/json",
+            "accept": "*/*",
+            "user-agent": "node"
+          },
+          "body": "{\"message\":{\"subject\":\"Images\",\"body\":{\"contentType\":\"HTML\",\"content\":\"<p>One</p><img src=\\\"cid:img+1@oneuptime\\\"><p>Two</p><img src=\\\"cid:chart.2@oneuptime\\\"><img src=\\\"cid:three@oneuptime\\\">\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"jane@acme.test\"}}],\"from\":{\"emailAddress\":{\"address\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"}},\"attachments\":[{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"image 1.png\",\"contentType\":\"image/png\",\"contentBytes\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"contentId\":\"img+1@oneuptime\",\"isInline\":true},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"Diagramm ü.gif\",\"contentType\":\"image/gif\",\"contentBytes\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"contentId\":\"chart.2@oneuptime\",\"isInline\":true},{\"@odata.type\":\"#microsoft.graph.fileAttachment\",\"name\":\"three.jpeg\",\"contentType\":\"image/jpeg\",\"contentBytes\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"contentId\":\"three@oneuptime\",\"isInline\":true}]},\"saveToSentItems\":false}"
+        }
+      ],
+      "messageId": null
+    }
+  ]
+}

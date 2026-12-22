@@ -573,11 +573,24 @@ describe("Monitor type picker", () => {
     });
 
     /*
-     * Server and Profiles are monitor types the picker no longer offers. A
-     * template that still names one opens on the catalog, as before.
+     * Server is no longer offered by the picker. Opening the picker with
+     * Server (or another retired value) opens on the catalog so the user can
+     * choose an active type.
      */
-    test("a type the picker no longer offers opens the catalog", () => {
+    test("Server is no longer offered and opens on the catalog", () => {
       renderPicker(MonitorType.Server);
+
+      expect(
+        screen.queryByTestId("card-select-summary"),
+      ).not.toBeInTheDocument();
+      expect(shownTypes()).toEqual(COMMON_TYPES);
+
+      pressMore();
+      expect(shownTypes()).not.toContain(MonitorType.Server);
+    });
+
+    test("a retired type the picker no longer offers opens the catalog", () => {
+      renderPicker("RetiredType" as MonitorType);
 
       expect(
         screen.queryByTestId("card-select-summary"),

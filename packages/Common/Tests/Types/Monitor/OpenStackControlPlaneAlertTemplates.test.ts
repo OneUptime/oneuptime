@@ -259,6 +259,17 @@ describe("what a cloud stands on: the rules every template keeps", () => {
     },
   );
 
+  test("openstack-galera-cluster-size-dropped recovers on <= 0 missing nodes (including expanded clusters)", () => {
+    const template: OpenStackAlertTemplate = getOpenStackAlertTemplateById(
+      "openstack-galera-cluster-size-dropped",
+    )!;
+    const [, recovery] = criteriaOf(template);
+    const filter: CriteriaFilter = filtersOf(recovery)[0]!;
+
+    expect(filter.filterType).toBe(FilterType.LessThanOrEqualTo);
+    expect(filter.value).toBe(0);
+  });
+
   test.each(CASES)(
     "%s has a one-line summary with no metric names",
     (_id: string, template: OpenStackAlertTemplate) => {

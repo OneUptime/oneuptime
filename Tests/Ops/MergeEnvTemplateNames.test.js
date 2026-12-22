@@ -98,6 +98,11 @@ function runMerge(config) {
       SCRIPT_PATH,
       path.join(directory, "Scripts", "Install", "MergeEnvTemplate.js"),
     );
+    // What it writes config.env with (#13029).
+    fs.copyFileSync(
+      path.join(path.dirname(SCRIPT_PATH), "WriteConfig.js"),
+      path.join(directory, "Scripts", "Install", "WriteConfig.js"),
+    );
     fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
     fs.writeFileSync(path.join(directory, "config.env"), config);
     execFileSync(process.execPath, ["./Scripts/Install/MergeEnvTemplate.js"], {

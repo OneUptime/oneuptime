@@ -1,0 +1,334 @@
+<%#
+  An XCP-ng pool's overview page in the Dashboard: pool-prod with Needs
+  attention surfacing a halted host, a nearly full NFS storage repository and
+  a stopped VM, three golden metric tiles, per-host metrics, High Availability
+  status, and backup runs. Uses neutral in-house iconography.
+-%>
+<%
+  const specChips = [
+    { label: '4/5 hosts running', tone: 'bg-white text-gray-700 ring-gray-200', chevron: false },
+    { label: '1 halted', tone: 'bg-red-50 text-red-700 ring-red-200', chevron: true },
+    { label: '37/39 VMs running', tone: 'bg-white text-gray-700 ring-gray-200', chevron: false },
+    { label: '1 stopped', tone: 'bg-amber-50 text-amber-700 ring-amber-200', chevron: true },
+    { label: '4 storage repositories', tone: 'bg-white text-gray-700 ring-gray-200', chevron: false },
+  ];
+
+  const attentionItems = [
+    {
+      kind: 'Host',
+      name: 'xcp-host-03',
+      reason: 'Host Halted · Halted since 09:12',
+      badge: 'Critical',
+      iconTone: 'text-red-500',
+      badgeTone: 'bg-red-50 text-red-700 ring-red-200',
+    },
+    {
+      kind: 'Storage Repository',
+      name: 'sr-nfs-vms',
+      reason: 'Storage Repository Near Full · 92% used',
+      badge: 'Needs a look',
+      iconTone: 'text-amber-500',
+      badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+    },
+    {
+      kind: 'VM',
+      name: 'billing-db-2',
+      reason: 'VM Stopped · Halted · ran 3 hours ago',
+      badge: 'Needs a look',
+      iconTone: 'text-amber-500',
+      badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+    },
+  ];
+
+  const goldenTiles = [
+    {
+      title: 'Hosts',
+      value: '4/5',
+      sublabel: 'running · 1 halted',
+      percent: 80,
+      bar: 'bg-red-500',
+      iconBg: 'bg-violet-50 text-violet-600 ring-violet-200',
+      icon: 'M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3',
+    },
+    {
+      title: 'VMs',
+      value: '37/39',
+      sublabel: 'running',
+      percent: 95,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-blue-50 text-blue-600 ring-blue-200',
+      icon: 'M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25',
+    },
+    {
+      title: 'Storage',
+      value: '81%',
+      sublabel: '12.9 of 16.0 TiB',
+      percent: 81,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-amber-50 text-amber-600 ring-amber-200',
+      icon: 'M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375',
+    },
+  ];
+
+  const hosts = [
+    {
+      name: 'xcp-host-03',
+      tag: 'Halted',
+      tagTone: 'bg-red-50 text-red-700 ring-red-200',
+      dot: 'bg-red-500',
+      meta: '0 VMs · halted 09:12',
+      cpu: '—',
+      cpuPct: 0,
+      cpuBar: 'bg-gray-300',
+      mem: '—',
+      memPct: 0,
+      memBar: 'bg-gray-300',
+      rowTint: 'bg-red-50/30',
+    },
+    {
+      name: 'xcp-host-01',
+      tag: 'Pool master',
+      tagTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      dot: 'bg-emerald-500',
+      meta: '12 VMs running',
+      cpu: '46%',
+      cpuPct: 46,
+      cpuBar: 'bg-violet-500',
+      mem: '72%',
+      memPct: 72,
+      memBar: 'bg-amber-500',
+      rowTint: '',
+    },
+    {
+      name: 'xcp-host-02',
+      tag: 'Running',
+      tagTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      dot: 'bg-emerald-500',
+      meta: '14 VMs running',
+      cpu: '58%',
+      cpuPct: 58,
+      cpuBar: 'bg-violet-500',
+      mem: '68%',
+      memPct: 68,
+      memBar: 'bg-violet-500',
+      rowTint: '',
+    },
+    {
+      name: 'xcp-host-05',
+      tag: 'Disabled',
+      tagTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      dot: 'bg-amber-500',
+      meta: '2 VMs · maintenance',
+      cpu: '11%',
+      cpuPct: 11,
+      cpuBar: 'bg-emerald-500',
+      mem: '24%',
+      memPct: 24,
+      memBar: 'bg-emerald-500',
+      rowTint: '',
+    },
+  ];
+
+  const chevron = 'M8.25 4.5l7.5 7.5-7.5 7.5';
+-%>
+<div role="img" aria-label="OneUptime XCP-ng pool overview for pool-prod: Connected and Degraded, read from Xen Orchestra xo-prod by the XCP-ng Agent, with 4 of 5 hosts running and 1 halted, 37 of 39 VMs running and 1 stopped, and 4 storage repositories. Needs attention lists Host Halted on xcp-host-03, Storage Repository Near Full on sr-nfs-vms at 92% used, and VM Stopped on billing-db-2. Three golden tiles show Hosts 4/5, VMs 37/39 and Storage 81%, alongside the Hosts list, High Availability (On, survives a host failure, 1 of 1 tolerated, pool master xcp-host-01) and Backups (36 OK, 1 failed, 0 overdue).">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[11.5px] text-gray-500">
+        <span>Project</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span>XCP-ng</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span class="font-medium text-gray-700">pool-prod</span>
+      </div>
+
+      <!-- Resource Hero -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="bg-gradient-to-br from-violet-50 via-white to-white px-4 py-3.5">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 items-start gap-3">
+              <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-violet-50 text-violet-600 ring-1 ring-inset ring-violet-200">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor">
+                  <rect x="3" y="4" width="18" height="6" rx="1.5" />
+                  <rect x="3" y="14" width="18" height="6" rx="1.5" />
+                  <path stroke-linecap="round" d="M7 7h.01M7 17h.01M11 7h6M11 17h6" />
+                </svg>
+              </span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[15px] font-semibold text-gray-950">pool-prod</span>
+                  <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected
+                  </span>
+                  <span class="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Degraded
+                    <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+                  </span>
+                </div>
+                <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500">
+                  <span>Last seen 11 seconds ago</span>
+                  <span class="text-gray-300">·</span>
+                  <span>Read from Xen Orchestra <span class="font-mono text-gray-600">xo-prod</span> by the XCP-ng Agent</span>
+                </p>
+              </div>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+                Auto-refresh: 30s
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 border-t border-gray-100 bg-gray-50/60 px-4 py-2">
+          <% specChips.forEach(function (chip) { -%>
+          <span class="inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[10.5px] font-medium ring-1 ring-inset <%= chip.tone %>">
+            <%= chip.label %>
+            <% if (chip.chevron) { -%>
+            <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            <% } -%>
+          </span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 px-4 py-2">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Needs attention</p>
+            <p class="text-[10.5px] text-gray-500">What is broken or needs a look, the most urgent first.</p>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 ring-1 ring-inset ring-red-200">1 critical</span>
+            <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">2 to look at</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100 border-t border-gray-100">
+          <% attentionItems.forEach(function (item) { -%>
+          <div class="flex items-center justify-between gap-3 px-4 py-1.5">
+            <div class="flex min-w-0 items-center gap-2">
+              <svg class="h-3.5 w-3.5 flex-none <%= item.iconTone %>" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" /></svg>
+              <span class="flex-none rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium text-gray-600"><%= item.kind %></span>
+              <span class="flex-none font-mono text-[11px] font-semibold text-gray-900"><%= item.name %></span>
+              <span class="truncate text-[11px] text-gray-600">— <%= item.reason %></span>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= item.badgeTone %>"><%= item.badge %></span>
+              <svg class="h-3 w-3 text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 3 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-3 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white p-3">
+          <div class="flex items-center justify-between gap-1">
+            <span class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.title %></span>
+            <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md ring-1 ring-inset <%= tile.iconBg %>">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tile.icon %>" /></svg>
+            </span>
+          </div>
+          <p class="mt-1.5 text-[18px] font-semibold leading-none tabular-nums text-gray-950"><%= tile.value %></p>
+          <p class="mt-1 truncate text-[10px] text-gray-500"><%= tile.sublabel %></p>
+          <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.bar %>" style="width: <%= tile.percent %>%;"></div>
+          </div>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Bottom 2-column row -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Left: Hosts -->
+        <div class="col-span-7 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Hosts</p>
+              <p class="text-[10px] text-gray-400">Power state, placed VMs &amp; host utilization</p>
+            </div>
+            <span class="text-[10px] text-gray-400">4 of 5 shown</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% hosts.forEach(function (host) { -%>
+            <div class="flex items-center justify-between gap-3 px-4 py-2 <%= host.rowTint %>">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="font-mono text-[11px] font-semibold text-gray-900"><%= host.name %></span>
+                  <span class="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-medium ring-1 ring-inset <%= host.tagTone %>">
+                    <span class="h-1 w-1 rounded-full <%= host.dot %>"></span><%= host.tag %>
+                  </span>
+                </div>
+                <p class="mt-0.5 text-[10px] text-gray-400"><%= host.meta %></p>
+              </div>
+              <div class="grid w-[12rem] flex-none grid-cols-2 gap-3">
+                <div>
+                  <div class="flex justify-between text-[9px]"><span class="text-gray-400">CPU</span><span class="font-mono text-gray-700"><%= host.cpu %></span></div>
+                  <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-gray-100"><div class="h-full rounded-full <%= host.cpuBar %>" style="width: <%= host.cpuPct %>%;"></div></div>
+                </div>
+                <div>
+                  <div class="flex justify-between text-[9px]"><span class="text-gray-400">Memory</span><span class="font-mono text-gray-700"><%= host.mem %></span></div>
+                  <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-gray-100"><div class="h-full rounded-full <%= host.memBar %>" style="width: <%= host.memPct %>%;"></div></div>
+                </div>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Right: High Availability + Backups -->
+        <div class="col-span-5 flex flex-col gap-3">
+          <div class="rounded-xl border border-gray-200 bg-white px-4 py-3">
+            <div class="flex items-center justify-between">
+              <p class="text-[12px] font-semibold text-gray-950">High Availability</p>
+              <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[9.5px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>On
+              </span>
+            </div>
+            <div class="mt-2 space-y-1.5 text-[10.5px]">
+              <div class="flex items-center justify-between">
+                <span class="text-gray-500">Survives a host failure</span>
+                <span class="font-semibold text-emerald-700">Yes</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-gray-500">Host failures tolerated</span>
+                <span class="font-mono font-semibold tabular-nums text-gray-900">1 of 1</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-gray-500">Pool master</span>
+                <span class="font-mono font-medium text-gray-800">xcp-host-01</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-gray-200 bg-white px-4 py-3">
+            <div class="flex items-center justify-between">
+              <p class="text-[12px] font-semibold text-gray-950">Backups</p>
+              <span class="text-[10px] text-gray-400">XO backup jobs</span>
+            </div>
+            <div class="mt-2 grid grid-cols-3 gap-2">
+              <div class="rounded-lg bg-emerald-50/70 px-2.5 py-2 ring-1 ring-inset ring-emerald-200/80">
+                <p class="text-[9.5px] text-emerald-700">Last OK</p>
+                <p class="mt-0.5 text-[15px] font-semibold tabular-nums text-emerald-900">36</p>
+              </div>
+              <div class="rounded-lg bg-red-50 px-2.5 py-2 ring-1 ring-inset ring-red-200">
+                <p class="text-[9.5px] text-red-700">Failed</p>
+                <p class="mt-0.5 text-[15px] font-semibold tabular-nums text-red-900">1</p>
+              </div>
+              <div class="rounded-lg bg-gray-50 px-2.5 py-2 ring-1 ring-inset ring-gray-200">
+                <p class="text-[9.5px] text-gray-500">Overdue</p>
+                <p class="mt-0.5 text-[15px] font-semibold tabular-nums text-gray-900">0</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

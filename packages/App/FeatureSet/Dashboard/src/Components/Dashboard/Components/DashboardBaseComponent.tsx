@@ -5,62 +5,13 @@ import React, {
   useState,
 } from "react";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
-import DashboardChartComponent from "./DashboardChartComponent";
-import DashboardValueComponent from "./DashboardValueComponent";
-import DashboardTextComponent from "./DashboardTextComponent";
-import DashboardClockComponent from "./DashboardClockComponent";
-import DashboardTableComponent from "./DashboardTableComponent";
 import { DashboardWidgetIdContext } from "./DashboardWidgetColumns";
 import { DashboardWidgetPreviewProvider } from "./DashboardWidgetPreview";
-import DashboardGaugeComponent from "./DashboardGaugeComponent";
-import DashboardDataSourceChartComponent from "./DashboardDataSourceChartComponent";
-import DashboardDataSourceValueComponent from "./DashboardDataSourceValueComponent";
-import DashboardDataSourceGaugeComponent from "./DashboardDataSourceGaugeComponent";
-import DashboardDataSourceTableComponent from "./DashboardDataSourceTableComponent";
-import DashboardSloComponent from "./DashboardSloComponent";
-import DashboardSloListComponent from "./DashboardSloListComponent";
-import DashboardLogStreamComponent from "./DashboardLogStreamComponent";
 import {
   lazyDashboardWidget,
+  LazyDashboardWidgetComponent,
   LazyDashboardWidgetShape,
 } from "./LazyDashboardWidget";
-import DashboardTraceListComponent from "./DashboardTraceListComponent";
-import DashboardIncidentListComponent from "./DashboardIncidentListComponent";
-import DashboardAlertListComponent from "./DashboardAlertListComponent";
-import DashboardMonitorListComponent from "./DashboardMonitorListComponent";
-import DashboardKubernetesPodListComponent from "./DashboardKubernetesPodListComponent";
-import DashboardKubernetesNodeListComponent from "./DashboardKubernetesNodeListComponent";
-import DashboardKubernetesNamespaceListComponent from "./DashboardKubernetesNamespaceListComponent";
-import DashboardKubernetesDeploymentListComponent from "./DashboardKubernetesDeploymentListComponent";
-import DashboardKubernetesStatefulSetListComponent from "./DashboardKubernetesStatefulSetListComponent";
-import DashboardKubernetesDaemonSetListComponent from "./DashboardKubernetesDaemonSetListComponent";
-import DashboardKubernetesJobListComponent from "./DashboardKubernetesJobListComponent";
-import DashboardKubernetesCronJobListComponent from "./DashboardKubernetesCronJobListComponent";
-import DashboardDockerHostListComponent from "./DashboardDockerHostListComponent";
-import DashboardDockerContainerListComponent from "./DashboardDockerContainerListComponent";
-import DashboardDockerImageListComponent from "./DashboardDockerImageListComponent";
-import DashboardDockerNetworkListComponent from "./DashboardDockerNetworkListComponent";
-import DashboardDockerVolumeListComponent from "./DashboardDockerVolumeListComponent";
-import DashboardPodmanHostListComponent from "./DashboardPodmanHostListComponent";
-import DashboardPodmanContainerListComponent from "./DashboardPodmanContainerListComponent";
-import DashboardPodmanImageListComponent from "./DashboardPodmanImageListComponent";
-import DashboardPodmanNetworkListComponent from "./DashboardPodmanNetworkListComponent";
-import DashboardPodmanVolumeListComponent from "./DashboardPodmanVolumeListComponent";
-import DashboardHostListComponent from "./DashboardHostListComponent";
-import DashboardProxmoxNodeListComponent from "./DashboardProxmoxNodeListComponent";
-import DashboardProxmoxGuestListComponent from "./DashboardProxmoxGuestListComponent";
-import DashboardVMwareHostListComponent from "./DashboardVMwareHostListComponent";
-import DashboardVMwareVirtualMachineListComponent from "./DashboardVMwareVirtualMachineListComponent";
-import DashboardXcpNgHostListComponent from "./DashboardXcpNgHostListComponent";
-import DashboardXcpNgVmListComponent from "./DashboardXcpNgVmListComponent";
-import DashboardDockerSwarmNodeListComponent from "./DashboardDockerSwarmNodeListComponent";
-import DashboardDockerSwarmServiceListComponent from "./DashboardDockerSwarmServiceListComponent";
-import DashboardCephOsdListComponent from "./DashboardCephOsdListComponent";
-import DashboardCephPoolListComponent from "./DashboardCephPoolListComponent";
-import DashboardStorageArrayVolumeListComponent from "./DashboardStorageArrayVolumeListComponent";
-import DashboardStorageArrayHardwareListComponent from "./DashboardStorageArrayHardwareListComponent";
-import DashboardNetworkMapComponent from "./DashboardNetworkMapComponent";
-import DashboardHtmlComponent from "./DashboardHtmlComponent";
 import DashboardWidgetFallback, {
   COMPACT_WIDGET_FALLBACK_HEIGHT_IN_PX,
   DashboardWidgetProblem,
@@ -79,6 +30,7 @@ import MetricType from "Common/Models/DatabaseModels/MetricType";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import IconProp from "Common/Types/Icon/IconProp";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { getWidgetTypeBadgeText } from "../Toolbar/WidgetCatalog";
@@ -88,6 +40,8 @@ import {
   ResizeDirection,
   getResizeCursor,
 } from "Common/UI/Utils/UseDashboardGridDnd";
+import useIsOnScreen from "Common/UI/Hooks/useIsOnScreen";
+import useWidgetRefreshTick from "../Utils/UseWidgetRefreshTick";
 
 export interface DashboardBaseComponentProps {
   componentId: ObjectID;
@@ -186,17 +140,117 @@ export interface ComponentProps extends DashboardBaseComponentProps {
    * someone who may edit the dashboard.
    */
   onEditWidgetClick?: (() => void) | undefined;
+  /*
+   * Quick actions right in the edit drag bar beside Settings: Duplicate
+   * places a copy in the next free grid slot, and Delete removes the widget
+   * immediately (undoable via Cmd/Ctrl+Z without a blocking confirm dialog).
+   */
+  onDuplicateWidgetClick?: (() => void) | undefined;
+  onDeleteWidgetClick?: (() => void) | undefined;
 }
 
 /*
- * The widgets a public dashboard cannot draw - logs, traces, security
- * events, product analytics and cloud costs
- * (PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES) - each a file of its own, loaded
- * the first time a board draws one (LazyDashboardWidget): there, each only
- * says under its title that it is not available, and a public dashboard's
- * visitor no longer downloads them, and the models they read, before the
- * board draws.
+ * Every dashboard widget is loaded in its own split chunk the first time a
+ * board draws that widget type (LazyDashboardWidget), so authenticated and
+ * public dashboards download only the widget bundles actually present in
+ * `dashboardViewConfig` instead of shipping all 50+ widget implementations
+ * upfront.
  */
+const DashboardChartComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardChartComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardValueComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardValueComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardTextComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardTextComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardClockComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardClockComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardTableComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardTableComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardGaugeComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardGaugeComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardDataSourceChartComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDataSourceChartComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Chart,
+  });
+
+const DashboardDataSourceValueComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDataSourceValueComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Chart,
+  });
+
+const DashboardDataSourceGaugeComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDataSourceGaugeComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Chart,
+  });
+
+const DashboardDataSourceTableComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDataSourceTableComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardSloComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardSloComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardSloListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardSloListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardLogStreamComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardLogStreamComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
 const DashboardLogChartComponent: ComponentType<any> = lazyDashboardWidget({
   loadWidget: async (): Promise<ComponentType<any>> => {
     return (await import("./DashboardLogChartComponent")).default;
@@ -245,6 +299,13 @@ const DashboardCloudCostComponent: ComponentType<any> = lazyDashboardWidget({
   shape: LazyDashboardWidgetShape.Chart,
 });
 
+const DashboardTraceListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardTraceListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
 const DashboardTraceChartComponent: ComponentType<any> = lazyDashboardWidget({
   loadWidget: async (): Promise<ComponentType<any>> => {
     return (await import("./DashboardTraceChartComponent")).default;
@@ -257,6 +318,295 @@ const DashboardTraceTableComponent: ComponentType<any> = lazyDashboardWidget({
     return (await import("./DashboardTraceTableComponent")).default;
   },
   shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardIncidentListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardIncidentListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardAlertListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardAlertListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardMonitorListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardMonitorListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardKubernetesPodListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesPodListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesNodeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesNodeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesNamespaceListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesNamespaceListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesDeploymentListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesDeploymentListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesStatefulSetListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesStatefulSetListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesDaemonSetListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesDaemonSetListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesJobListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesJobListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardKubernetesCronJobListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardKubernetesCronJobListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerHostListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerHostListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerContainerListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerContainerListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerImageListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerImageListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerNetworkListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerNetworkListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerVolumeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerVolumeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanHostListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanHostListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanContainerListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanContainerListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanImageListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanImageListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanNetworkListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanNetworkListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardPodmanVolumeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardPodmanVolumeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardHostListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardHostListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardProxmoxNodeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardProxmoxNodeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardProxmoxGuestListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardProxmoxGuestListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardVMwareHostListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardVMwareHostListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardVMwareVirtualMachineListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardVMwareVirtualMachineListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardXcpNgHostListComponent: ComponentType<any> = lazyDashboardWidget(
+  {
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardXcpNgHostListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  },
+);
+
+const DashboardXcpNgVmListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardXcpNgVmListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardDockerSwarmNodeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerSwarmNodeListComponent")).default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardDockerSwarmServiceListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardDockerSwarmServiceListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardCephOsdListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardCephOsdListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardCephPoolListComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardCephPoolListComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Table,
+});
+
+const DashboardStorageArrayVolumeListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardStorageArrayVolumeListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardStorageArrayHardwareListComponent: ComponentType<any> =
+  lazyDashboardWidget({
+    loadWidget: async (): Promise<ComponentType<any>> => {
+      return (await import("./DashboardStorageArrayHardwareListComponent"))
+        .default;
+    },
+    shape: LazyDashboardWidgetShape.Table,
+  });
+
+const DashboardNetworkMapComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardNetworkMapComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
+});
+
+const DashboardHtmlComponent: ComponentType<any> = lazyDashboardWidget({
+  loadWidget: async (): Promise<ComponentType<any>> => {
+    return (await import("./DashboardHtmlComponent")).default;
+  },
+  shape: LazyDashboardWidgetShape.Chart,
 });
 
 /**
@@ -347,6 +697,31 @@ const WIDGET_BY_TYPE: Partial<
   [DashboardComponentType.Html]: DashboardHtmlComponent,
 };
 
+/**
+ * Preload the split chunk(s) for specific widget types (or all registered
+ * widgets when omitted). Useful for warming chunks of a loaded dashboard
+ * config or preparing synchronous widget tests.
+ */
+export async function preloadDashboardWidgets(
+  types?: ReadonlyArray<DashboardComponentType>,
+): Promise<void> {
+  const targetTypes: ReadonlyArray<DashboardComponentType> =
+    types ?? (Object.keys(WIDGET_BY_TYPE) as Array<DashboardComponentType>);
+  const uniqueTypes: Array<DashboardComponentType> = Array.from(
+    new Set(targetTypes),
+  );
+
+  await Promise.all(
+    uniqueTypes.map(async (type: DashboardComponentType): Promise<void> => {
+      const widget: LazyDashboardWidgetComponent<any> | undefined =
+        WIDGET_BY_TYPE[type] as LazyDashboardWidgetComponent<any> | undefined;
+      if (widget?.preload) {
+        await widget.preload();
+      }
+    }),
+  );
+}
+
 export const WIDGET_TYPE_BADGE_TEST_ID: string = "dashboard-widget-type";
 
 // The type badge's box while the board is edited: 32px down, under the drag bar, 6px in from the line's end.
@@ -355,16 +730,28 @@ export const WIDGET_TYPE_BADGE_BOX_CLASS_NAME: string =
 
 export const WIDGET_EDIT_BUTTON_TEST_ID: string = "dashboard-widget-edit";
 
+export const WIDGET_DUPLICATE_BUTTON_TEST_ID: string =
+  "dashboard-widget-duplicate";
+
+export const WIDGET_DELETE_BUTTON_TEST_ID: string = "dashboard-widget-delete";
+
 export const WIDGET_DRAG_BAR_TEST_ID: string = "dashboard-widget-drag-bar";
 
 /*
  * While the board is edited, a widget's settings open from this button as
  * well as from a click on the widget: Tab reaches it and Enter opens them
- * (#9222). It sits in the drag bar's end, over the drag surface, and shows
- * quietly in edit mode (rising to full contrast on hover, selection, or focus).
+ * (#9222). It sits in the drag bar's end alongside Duplicate and Delete, over
+ * the drag surface, and shows quietly in edit mode (rising to full contrast on
+ * hover, selection, or focus).
  */
 export const WIDGET_EDIT_BUTTON_CLASS_NAME: string =
-  "absolute right-1 top-0.5 z-30 flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-gray-900 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-indigo-500";
+  "flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-gray-900 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-indigo-500";
+
+const WIDGET_DUPLICATE_BUTTON_CLASS_NAME: string =
+  "flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-indigo-600 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-indigo-500";
+
+const WIDGET_DELETE_BUTTON_CLASS_NAME: string =
+  "flex h-6 w-6 items-center justify-center rounded-md bg-white/90 text-gray-500 shadow-sm ring-1 ring-gray-200 transition-opacity hover:text-red-600 focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-red-500";
 
 /*
  * Label for a widget's edit-mode drag bar. Compact 1-row value tiles drop
@@ -461,7 +848,26 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
   });
 
   const [isHovered, setIsHovered] = useState<boolean>(false);
+  const [isQuickActionsFocused, setIsQuickActionsFocused] =
+    useState<boolean>(false);
   const translator: Translator = useTranslator();
+
+  /*
+   * The board's refreshes reach the widget only while its box is on screen
+   * (UseWidgetRefreshTick, #12438): off screen it keeps what it has drawn,
+   * and back on screen it reads once if it missed a refresh. A playlist's
+   * turn reads every widget on each refresh, as before: the board it draws
+   * out of sight ahead of its turn is then up to date when the turn comes,
+   * instead of reading every widget at once as it comes on screen.
+   */
+  const [boxElement, setBoxElement] = useState<HTMLDivElement | null>(null);
+  const isOnScreen: boolean = useIsOnScreen(boxElement, {
+    isEnabled: !props.isPlayback,
+  });
+  const widgetRefreshTick: number | undefined = useWidgetRefreshTick({
+    refreshTick: props.refreshTick,
+    isOnScreen: isOnScreen,
+  });
 
   /*
    * Gone from the config under it: the settings preview of a widget that
@@ -500,10 +906,15 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
     borderClass = "border-dashed border-indigo-200";
   }
 
+  const widgetMotionClass: string = isActive
+    ? "ou-dashboard-widget-active"
+    : "ou-dashboard-widget";
+
   const className: string = isBorderlessHeading
-    ? "relative w-full h-full overflow-hidden"
+    ? `relative w-full h-full overflow-hidden ${widgetMotionClass}`
     : [
         "relative rounded-xl bg-white border overflow-hidden w-full h-full",
+        widgetMotionClass,
         borderClass,
         extraClass,
       ].join(" ");
@@ -551,10 +962,18 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       props.dashboardComponentHeightInPx,
     );
 
+    const hasQuickActions: boolean = Boolean(
+      props.onDuplicateWidgetClick || props.onDeleteWidgetClick,
+    );
+    const showQuickActions: boolean =
+      hasQuickActions && (showHandles || isQuickActionsFocused);
+
     return (
       <div
         data-testid={WIDGET_DRAG_BAR_TEST_ID}
-        className={`absolute top-0 left-0 right-0 z-20 flex items-center gap-1.5 px-2 pr-8 pointer-events-none border-b transition-colors ${
+        className={`absolute top-0 left-0 right-0 z-20 flex items-center gap-1.5 px-2 ${
+          showQuickActions ? "pr-24" : "pr-8"
+        } pointer-events-none border-b transition-colors ${
           showHandles
             ? "bg-indigo-50 border-indigo-200"
             : "bg-gray-50 border-gray-200"
@@ -598,27 +1017,94 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
 
     const editWidget: string =
       translator.translateText("Edit widget") || "Edit widget";
+    const duplicateWidget: string =
+      translator.translateText("Duplicate widget") || "Duplicate widget";
+    const deleteWidget: string =
+      translator.translateText("Delete widget") || "Delete widget";
+    const showQuickActions: boolean = showHandles || isQuickActionsFocused;
+
+    const stopDragPropagation: (
+      event: React.PointerEvent | React.MouseEvent,
+    ) => void = (event: React.PointerEvent | React.MouseEvent): void => {
+      // A press on an action button is not the start of a drag.
+      event.stopPropagation();
+    };
 
     return (
-      <button
-        type="button"
-        data-testid={WIDGET_EDIT_BUTTON_TEST_ID}
-        aria-label={editWidget}
-        title={editWidget}
-        className={`${WIDGET_EDIT_BUTTON_CLASS_NAME} ${
-          showHandles ? "opacity-100" : "opacity-75 hover:opacity-100"
-        }`}
-        onPointerDown={(event: React.PointerEvent) => {
-          // A press on the button is not the start of a drag.
-          event.stopPropagation();
+      <div
+        className="absolute right-1 top-0.5 z-30 flex items-center gap-1"
+        onFocus={() => {
+          setIsQuickActionsFocused(true);
         }}
-        onClick={(event: React.MouseEvent) => {
-          event.stopPropagation();
-          props.onClick();
+        onBlur={(event: React.FocusEvent<HTMLDivElement>) => {
+          if (
+            !event.currentTarget.contains(event.relatedTarget as Node | null)
+          ) {
+            setIsQuickActionsFocused(false);
+          }
         }}
       >
-        <Icon icon={IconProp.Settings} className="h-3.5 w-3.5" />
-      </button>
+        {props.onDuplicateWidgetClick && (
+          <Tooltip text="Duplicate widget">
+            <button
+              type="button"
+              data-testid={WIDGET_DUPLICATE_BUTTON_TEST_ID}
+              aria-label={duplicateWidget}
+              className={`${WIDGET_DUPLICATE_BUTTON_CLASS_NAME} ${
+                showQuickActions ? "opacity-100" : "opacity-0"
+              }`}
+              onPointerDown={stopDragPropagation}
+              onMouseDown={stopDragPropagation}
+              onClick={(event: React.MouseEvent) => {
+                event.stopPropagation();
+                props.onDuplicateWidgetClick?.();
+              }}
+            >
+              <Icon icon={IconProp.Copy} className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
+
+        {props.onDeleteWidgetClick && (
+          <Tooltip text="Delete widget">
+            <button
+              type="button"
+              data-testid={WIDGET_DELETE_BUTTON_TEST_ID}
+              aria-label={deleteWidget}
+              className={`${WIDGET_DELETE_BUTTON_CLASS_NAME} ${
+                showQuickActions ? "opacity-100" : "opacity-0"
+              }`}
+              onPointerDown={stopDragPropagation}
+              onMouseDown={stopDragPropagation}
+              onClick={(event: React.MouseEvent) => {
+                event.stopPropagation();
+                props.onDeleteWidgetClick?.();
+              }}
+            >
+              <Icon icon={IconProp.Trash} className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
+
+        <Tooltip text="Edit widget">
+          <button
+            type="button"
+            data-testid={WIDGET_EDIT_BUTTON_TEST_ID}
+            aria-label={editWidget}
+            className={`${WIDGET_EDIT_BUTTON_CLASS_NAME} ${
+              showHandles ? "opacity-100" : "opacity-75 hover:opacity-100"
+            }`}
+            onPointerDown={stopDragPropagation}
+            onMouseDown={stopDragPropagation}
+            onClick={(event: React.MouseEvent) => {
+              event.stopPropagation();
+              props.onClick();
+            }}
+          >
+            <Icon icon={IconProp.Settings} className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+      </div>
     );
   };
 
@@ -795,8 +1281,8 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
    * Each widget is drawn inside its own boundary, so one that throws shows
    * DashboardWidgetFallback in its own place and the rest of the board
    * stays (issue #4571). The boundary starts over when the widget's config
-   * changes (an edit), and on a refresh or a new time range, so a failure
-   * that came from one answer clears with the next.
+   * changes (an edit), and on a refresh that reaches the widget or a new
+   * time range, so a failure that came from one answer clears with the next.
    */
   const getWidgetContent: GetReactElementFunction = (): ReactElement => {
     if (!Widget) {
@@ -815,7 +1301,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       <ContainedErrorBoundary
         resetKeys={[
           component,
-          props.refreshTick,
+          widgetRefreshTick,
           props.dashboardStartAndEndDate,
         ]}
         isCompact={isCompactFallback}
@@ -843,6 +1329,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
           <DashboardWidgetPreviewProvider isPreview={Boolean(props.isPreview)}>
             <Widget
               {...props}
+              refreshTick={widgetRefreshTick}
               isEditMode={props.isEditMode}
               isSelected={props.isSelected}
               component={component}
@@ -855,13 +1342,11 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
 
   return (
     <div
+      ref={setBoxElement}
       className={className}
       style={{
         boxShadow: cardShadow,
-        transform: isMoving ? "scale(1.02)" : "scale(1)",
-        transition: isActive
-          ? "transform 0.15s ease"
-          : "transform 0.15s ease, box-shadow 0.2s ease, border-color 0.2s ease",
+        transform: isMoving ? "scale(1.015)" : undefined,
       }}
       onMouseEnter={() => {
         setIsHovered(true);

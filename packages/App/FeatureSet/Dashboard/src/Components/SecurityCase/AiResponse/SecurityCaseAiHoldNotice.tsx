@@ -9,6 +9,7 @@ import { SecurityCaseAiHoldOutcome } from "Common/Types/SecurityCase/SecurityCas
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, {
@@ -129,21 +130,22 @@ const SecurityCaseAiHoldNotice: FunctionComponent<ComponentProps> = (
     void readHold();
   }, [readHold]);
 
-  useEffect(() => {
-    if (!holdUntil) {
-      return;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      if (!isPaging) {
-        void readHold();
+  /*
+   * While the case is held, the hold is read again every 15 seconds -
+   * paused while the tab is hidden, and read once on coming back (#12692).
+   * A read still on its way is left to land, and while Page now is on its
+   * way the read waits: Page now reads the hold itself.
+   */
+  useVisibilityAwareInterval(
+    async (): Promise<void> => {
+      if (isPaging) {
+        return;
       }
-    }, SECURITY_CASE_AI_HOLD_NOTICE_REFRESH_MS);
 
-    return () => {
-      clearInterval(interval);
-    };
-  }, [holdUntil?.getTime(), readHold, isPaging]);
+      await readHold();
+    },
+    holdUntil ? SECURITY_CASE_AI_HOLD_NOTICE_REFRESH_MS : null,
+  );
 
   const pageNow: () => Promise<void> = async (): Promise<void> => {
     // Whatever was being read when Page now was pressed is old news now.

@@ -66,7 +66,7 @@ Aldri forsinket og aldri talt med:
 | Kontosikkerhet | Tilbakestilling av passord, bekreftelse av e-post, passord endret, reservekode for tofaktor brukt eller generert på nytt |
 | Administrative meldinger om kontoen din | En administrator har endret varslingsmetodene eller vaktreglene dine |
 | Fakturering og saldo | Fakturaer, forfalt abonnement, «vi kunne ikke varsle noen fordi kortet ble avvist» |
-| Instansens helse | Advarsler om Postgres, Valkey og ClickHouse til instansens administratorer |
+| Instansens tilstand | Advarsler om Postgres, Valkey og ClickHouse til instansens administratorer |
 | Abonnenter på statussider | Hver e-post statussiden din sender til dine egne abonnenter |
 | SLA-brudd | En hendelse du eier som overskrider SLA-fristen for respons eller løsning |
 
@@ -104,7 +104,7 @@ Bryteren er **bare din og gjelder ett prosjekt**. Å slå den av endrer ikke hva
 Hva den **ikke** berører:
 
 - **Hvilke varslinger du får.** Det er innstillingen per hendelsestype og per kanal under **Brukerinnstillinger → Varslingsinnstillinger**, én side bortenfor. Oppsummeringen og denne bryteren endrer bare hvor mange e-poster varslingene pakkes i.
-- **Vaktvarsling og vakt-e-post**, **e-post om kontosikkerhet**, **fakturerings-e-post**, advarsler om instansens helse og e-post til statusside-abonnenter. Ingenting av dette oppsummeres noen gang, så det endrer ingenting for dem å slå av oppsummeringen — se [Det som aldri oppsummeres](#det-som-aldri-oppsummeres).
+- **Vaktvarsling og vakt-e-post**, **e-post om kontosikkerhet**, **fakturerings-e-post**, advarsler om instansens tilstand og e-post til statusside-abonnenter. Ingenting av dette oppsummeres noen gang, så det endrer ingenting for dem å slå av oppsummeringen — se [Det som aldri oppsummeres](#det-som-aldri-oppsummeres).
 - **Alle andre kanaler.** SMS, telefonsamtaler, push, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost og webhooks er allerede umiddelbare.
 
 ## Skru enda mer ned

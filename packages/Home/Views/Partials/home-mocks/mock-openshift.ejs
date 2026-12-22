@@ -1,0 +1,203 @@
+<%#
+  The Kubernetes product's cluster list with an OpenShift cluster beside EKS,
+  AKS and GKE clusters, and the OpenShift cluster health card underneath for
+  ocp-prod showing its version, update status and ClusterOperator conditions.
+  Draws no Red Hat or OpenShift logo; uses the Kubernetes mark only.
+-%>
+<%
+  const clusters = [
+    {
+      name: 'ocp-prod',
+      clusterId: 'ocp-us-east-prod',
+      platform: 'OpenShift',
+      platformTone: 'bg-sky-50 text-sky-700 ring-sky-200',
+      lastSeen: '8s ago',
+      selected: true,
+    },
+    {
+      name: 'eks-web',
+      clusterId: 'eks-us-east-1',
+      platform: 'EKS',
+      platformTone: 'bg-gray-50 text-gray-600 ring-gray-200',
+      lastSeen: '11s ago',
+      selected: false,
+    },
+    {
+      name: 'aks-data',
+      clusterId: 'aks-eu-west',
+      platform: 'AKS',
+      platformTone: 'bg-gray-50 text-gray-600 ring-gray-200',
+      lastSeen: '14s ago',
+      selected: false,
+    },
+    {
+      name: 'gke-apps',
+      clusterId: 'gke-ap-south',
+      platform: 'GKE',
+      platformTone: 'bg-gray-50 text-gray-600 ring-gray-200',
+      lastSeen: '9s ago',
+      selected: false,
+    },
+  ];
+
+  const operators = [
+    {
+      name: 'ingress',
+      status: 'Degraded',
+      statusTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      dot: 'bg-amber-500',
+      conditions: 'Available True · Progressing False · Degraded True',
+      version: '4.16.12',
+      message: 'IngressDegraded: Canary route check failed on router-default-5c9b',
+    },
+    {
+      name: 'authentication',
+      status: 'Available',
+      statusTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      dot: 'bg-emerald-500',
+      conditions: 'Available True · Progressing False · Degraded False',
+      version: '4.16.12',
+      message: '',
+    },
+    {
+      name: 'kube-apiserver',
+      status: 'Available',
+      statusTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      dot: 'bg-emerald-500',
+      conditions: 'Available True · Progressing False · Degraded False',
+      version: '4.16.12',
+      message: '',
+    },
+  ];
+
+  const chevron = 'M8.25 4.5l7.5 7.5-7.5 7.5';
+-%>
+<div role="img" aria-label="The Kubernetes product's cluster list showing OpenShift beside EKS, AKS and GKE, and the OpenShift health card for ocp-prod: version 4.16.12 on channel stable-4.16, cluster update available with no update running, 32 of 33 cluster operators healthy, with ingress degraded on router-default-5c9b and authentication and kube-apiserver available.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[11.5px] text-gray-500">
+        <span>Project</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span>Kubernetes</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span class="font-medium text-gray-700">Clusters</span>
+      </div>
+
+      <!-- Kubernetes Clusters table card -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-3">
+          <div class="flex items-center gap-2">
+            <% if (typeof kubernetesIcon !== 'undefined' && kubernetesIcon) { -%>
+            <%- kubernetesIcon -%>
+            <% } else { -%>
+            <svg class="h-4 w-4 text-cyan-600" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" /></svg>
+            <% } -%>
+            <div>
+              <p class="text-[13px] font-semibold text-gray-950">Kubernetes Clusters</p>
+              <p class="text-[10.5px] text-gray-500">Every cluster sending telemetry to this project.</p>
+            </div>
+          </div>
+          <span class="inline-flex flex-none items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[10.5px] font-medium text-white">
+            <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+            Add Kubernetes Cluster
+          </span>
+        </div>
+
+        <!-- Column headers -->
+        <div class="grid grid-cols-[1.1fr_1.4fr_0.9fr_0.9fr_0.65fr] gap-3 border-b border-gray-100 bg-gray-50/70 px-4 py-2 text-[9.5px] font-semibold uppercase tracking-wider text-gray-400">
+          <span>Name</span>
+          <span>Cluster Name</span>
+          <span>Platform</span>
+          <span>Status</span>
+          <span class="text-right">Last Seen</span>
+        </div>
+
+        <!-- Cluster rows -->
+        <div class="divide-y divide-gray-100">
+          <% clusters.forEach(function (cluster) { -%>
+          <div class="grid grid-cols-[1.1fr_1.4fr_0.9fr_0.9fr_0.65fr] items-center gap-3 px-4 py-2.5 text-[11.5px] <%= cluster.selected ? 'bg-sky-50/50' : '' %>">
+            <div class="flex min-w-0 items-center gap-1.5">
+              <% if (cluster.selected) { -%>
+              <span class="h-4 w-0.5 flex-none rounded-full bg-sky-600"></span>
+              <% } -%>
+              <span class="truncate font-semibold text-gray-900"><%= cluster.name %></span>
+            </div>
+            <span class="truncate font-mono text-[11px] text-gray-600"><%= cluster.clusterId %></span>
+            <div>
+              <span class="inline-flex rounded-md px-2 py-0.5 text-[10.5px] font-medium ring-1 ring-inset <%= cluster.platformTone %>"><%= cluster.platform %></span>
+            </div>
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+              Connected
+            </span>
+            <span class="text-right font-mono text-[10.5px] tabular-nums text-gray-500"><%= cluster.lastSeen %></span>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- OpenShift cluster health card (for selected ocp-prod) -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-start justify-between gap-3 border-b border-gray-100 px-4 py-3">
+          <div>
+            <p class="text-[13px] font-semibold text-gray-950">OpenShift</p>
+            <p class="mt-0.5 text-[10.5px] text-gray-500">The version this cluster runs, and what its cluster operators report.</p>
+          </div>
+          <span class="inline-flex flex-none items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[10.5px] font-medium text-sky-700">ocp-prod</span>
+        </div>
+
+        <!-- 3-column summary strip -->
+        <div class="grid grid-cols-3 divide-x divide-gray-100 border-b border-gray-100 bg-gray-50/60">
+          <div class="px-4 py-2.5">
+            <p class="text-[9.5px] font-medium uppercase tracking-wider text-gray-400">Version</p>
+            <p class="mt-1 font-mono text-[14px] font-semibold tabular-nums text-gray-950">4.16.12</p>
+            <p class="mt-0.5 font-mono text-[10px] text-gray-500">stable-4.16</p>
+          </div>
+          <div class="px-4 py-2.5">
+            <p class="text-[9.5px] font-medium uppercase tracking-wider text-gray-400">Cluster update</p>
+            <div class="mt-1">
+              <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Available</span>
+            </div>
+            <p class="mt-1 text-[10px] text-gray-500">No update running</p>
+          </div>
+          <div class="px-4 py-2.5">
+            <div class="flex items-center justify-between">
+              <p class="text-[9.5px] font-medium uppercase tracking-wider text-gray-400">Operators</p>
+              <span class="text-[10px] font-medium text-amber-700">1 degraded</span>
+            </div>
+            <p class="mt-1 text-[13px] font-semibold tabular-nums text-gray-950">32 of 33 healthy</p>
+            <div class="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-gray-200">
+              <span class="h-full bg-emerald-500" style="width: 97%;"></span>
+              <span class="h-full bg-amber-500" style="width: 3%;"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- ClusterOperator rows -->
+        <div class="divide-y divide-gray-100">
+          <% operators.forEach(function (op) { -%>
+          <div class="px-4 py-2.5 <%= op.message ? 'bg-amber-50/35' : '' %>">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="h-1.5 w-1.5 flex-none rounded-full <%= op.dot %>"></span>
+                <span class="font-mono text-[11.5px] font-semibold text-gray-900"><%= op.name %></span>
+                <span class="inline-flex rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= op.statusTone %>"><%= op.status %></span>
+              </div>
+              <div class="flex flex-none items-center gap-3 text-[10.5px]">
+                <span class="text-gray-500"><%= op.conditions %></span>
+                <span class="font-mono text-gray-400"><%= op.version %></span>
+              </div>
+            </div>
+            <% if (op.message) { -%>
+            <p class="mt-1 pl-3.5 font-mono text-[10px] text-amber-800"><%= op.message %></p>
+            <% } -%>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

@@ -54,8 +54,6 @@ const REPOSITORY_ROOT: string = path.resolve(
 
 const DASHBOARD: string = "packages/App/FeatureSet/Dashboard/src";
 
-const SERVICES: string = "packages/Common/Server/Services";
-
 const IDENTITY_HELPER: string = "getIdentityFormField";
 
 const DISPLAY_NAME_HELPER: string = "getDisplayNameFormField";
@@ -230,27 +228,6 @@ const readCode: ReadCodeFunction = (file: string): string => {
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/\/\/.*$/gm, " ")
     .replace(/\s+/g, " ");
-};
-
-type MethodBodyFunction = (code: string, method: string) => string;
-
-// The body of one method, from its name to the next override.
-const methodBody: MethodBodyFunction = (
-  code: string,
-  method: string,
-): string => {
-  const start: number = code.indexOf(`protected override async ${method}(`);
-
-  if (start < 0) {
-    return "";
-  }
-
-  const next: number = code.indexOf(
-    "protected override async ",
-    start + method.length,
-  );
-
-  return next < 0 ? code.slice(start) : code.slice(start, next);
 };
 
 describe("the create forms of resources that telemetry discovers", () => {
@@ -466,54 +443,4 @@ describe("every Dashboard form of a discovered resource", () => {
 
     expect(openNames).toEqual([]);
   });
-});
-
-describe("the services of discovered resources", () => {
-  const serviceFiles: Array<string> = fs
-    .readdirSync(path.join(REPOSITORY_ROOT, SERVICES))
-    .filter((file: string): boolean => {
-      return file.endsWith(".ts");
-    });
-
-  /*
-   * A resource ingest finds by an identifier of its own (not by its name, as
-   * Ceph, Proxmox, VMware, Docker Swarm and IoT are) is created with
-   * findOrCreateBy...Identifier.
-   */
-  const FINDS_BY_IDENTIFIER: RegExp =
-    /public async findOrCreateBy\w*Identifier\(/;
-
-  const discoveringServices: Array<string> = serviceFiles
-    .filter((file: string): boolean => {
-      return FINDS_BY_IDENTIFIER.test(
-        fs.readFileSync(path.join(REPOSITORY_ROOT, SERVICES, file), "utf8"),
-      );
-    })
-    .sort();
-
-  test("are the ones whose create forms are pinned above", () => {
-    expect(discoveringServices).toEqual(
-      DISCOVERED_RESOURCES.map((resource: DiscoveredResource): string => {
-        return resource.service;
-      }).sort(),
-    );
-  });
-
-  test.each(
-    DISCOVERED_RESOURCES.map((resource: DiscoveredResource): string => {
-      return resource.service;
-    }),
-  )(
-    "%s names a resource created without a name, and refuses a clash in plain words",
-    (service: string) => {
-      const code: string = readCode(`${SERVICES}/${service}`);
-
-      expect(methodBody(code, "onBeforeCreate")).toContain(
-        "DiscoveredResourceCreate.fillName(",
-      );
-      expect(methodBody(code, "onBeforeCreateUniqueCheck")).toContain(
-        "DiscoveredResourceCreate.refuseClash(",
-      );
-    },
-  );
 });

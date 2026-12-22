@@ -30,7 +30,9 @@ import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import IconProp from "Common/Types/Icon/IconProp";
 import EmailProviderSettingsCard from "./EmailProviderSettingsCard";
+import EmailEventsCard from "./EmailEventsCard";
 import ServerAlertsCard from "./ServerAlertsCard";
+import ServerAlertDestinationsCard from "./ServerAlertDestinationsCard";
 import ServerEmailLogCard from "./ServerEmailLogCard";
 import ServerEmailEnvironmentCard, {
   ServerEmailEnvironmentLoadingCard,
@@ -50,6 +52,7 @@ import {
   UseServerSetupChecklistResult,
 } from "Common/UI/Utils/ServerSetupChecklist";
 import ServerSendingStatusLoader from "Common/UI/Utils/ServerSending";
+import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import GlobalConfig, {
   EmailServerType,
@@ -192,29 +195,35 @@ const Settings: FunctionComponent = (): ReactElement => {
 
   const fetchItem: PromiseVoidFunction = async (): Promise<void> => {
     setIsLoading(true);
+    setError("");
 
-    const globalConfig: GlobalConfig | null =
-      await ModelAPI.getItem<GlobalConfig>({
-        modelType: GlobalConfig,
-        id: ObjectID.getZeroObjectID(),
-        select: {
-          _id: true,
-          emailServerType: true,
-        },
-      });
+    try {
+      const globalConfig: GlobalConfig | null =
+        await ModelAPI.getItem<GlobalConfig>({
+          modelType: GlobalConfig,
+          id: ObjectID.getZeroObjectID(),
+          select: {
+            _id: true,
+            emailServerType: true,
+          },
+        });
 
-    if (globalConfig) {
-      setemailServerType(
-        globalConfig.emailServerType || EmailServerType.CustomSMTP,
-      );
+      if (globalConfig) {
+        setemailServerType(
+          globalConfig.emailServerType || EmailServerType.CustomSMTP,
+        );
+      }
+    } catch (err) {
+      setError(API.getFriendlyMessage(err));
+    } finally {
+      setIsLoading(false);
     }
-
-    setIsLoading(false);
   };
 
   useEffect(() => {
     fetchItem().catch((err: Error) => {
-      setError(err.message);
+      setError(API.getFriendlyMessage(err));
+      setIsLoading(false);
     });
   }, []);
 
@@ -223,7 +232,14 @@ const Settings: FunctionComponent = (): ReactElement => {
   }
 
   if (error) {
-    return <ErrorMessage message={error} />;
+    return (
+      <ErrorMessage
+        message={error}
+        onRefreshClick={() => {
+          void fetchItem();
+        }}
+      />
+    );
   }
 
   // An Email Server Type in the reader's words: a provider's name is its own in every language.
@@ -672,6 +688,13 @@ const Settings: FunctionComponent = (): ReactElement => {
       )}
 
       {/*
+       * Whether the emails that went out arrived: the mail service's
+       * bounces and spam complaints, and where it posts them (#12950).
+       * Saved on this page whoever set the settings above.
+       */}
+      <EmailEventsCard />
+
+      {/*
        * Where OneUptime writes about the server itself: for later, once
        * email works, so after everything that makes it work (#7460).
        */}
@@ -718,11 +741,17 @@ const Settings: FunctionComponent = (): ReactElement => {
       />
 
       {/*
-       * Where master admins are told when the server's email or its global
-       * probes stop working, and work again (#6879): beside the Admin
-       * Notification Email, which is told about the probes.
+       * Where master admins are told when something on the server stops
+       * working, and works again (#6879, #12804): beside the Admin
+       * Notification Email, which is told about everything but email.
        */}
       <ServerAlertsCard />
+
+      {/*
+       * Where the same notifications go beside the master admins (#12789):
+       * a webhook, Slack, Teams, PagerDuty, Opsgenie or a OneUptime project.
+       */}
+      <ServerAlertDestinationsCard />
 
       {/*
        * What the server sent, and what it failed to send, through these

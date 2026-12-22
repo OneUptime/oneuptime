@@ -17,16 +17,17 @@ import {
   getSecurityEventConnectorDefinition,
 } from "../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import {
-  ProcessFields,
   buildObservables,
   buildProcessFields,
   contentHashEventUid,
   flattenPayload,
   joinPath,
   parseEventTime,
+  ProcessFields,
   readString,
   readStringArray,
   readValue,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 
 /*
@@ -546,7 +547,7 @@ export default class MicrosoftDefenderXdrNormalizer {
     const status: string = readString(payload, "status").toLowerCase();
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time),
       eventUid: readString(payload, "id") || contentHashEventUid(payload),
       categoryUid,
       categoryName,

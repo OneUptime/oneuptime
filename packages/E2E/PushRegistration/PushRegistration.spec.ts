@@ -1315,7 +1315,7 @@ test.describe("critical alerts in the device list", () => {
     await expect(
       dialog(page).locator("[data-testid='critical-alert-steps-once-on'] p"),
     ).toHaveText([
-      "Once it's on, choose the alarm sound for on-call pages under Settings > Notifications > Alarm sound.",
+      "Once it's on, choose the alarm sound for on-call pages under Settings > Notifications > Alarm Sound.",
       "To hear it, silence the phone and send it a Test Notification from this list.",
     ]);
     await expect(

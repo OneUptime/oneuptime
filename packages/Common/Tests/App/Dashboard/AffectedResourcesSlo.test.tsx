@@ -277,7 +277,7 @@ describe("AffectedResourcesCell with SLOs", () => {
     expect(screen.getByRole("link").querySelector("svg")).not.toBeNull();
   });
 
-  test("SLOs are listed after the other resources", () => {
+  test("SLOs are listed after services, inside the overflow popover when more than one resource is attached", async () => {
     render(
       <AffectedResourcesCell
         services={[
@@ -287,19 +287,28 @@ describe("AffectedResourcesCell with SLOs", () => {
       />,
     );
 
-    const links: Array<HTMLElement> = screen.getAllByRole("link");
+    const primaryLinks: Array<HTMLElement> = screen.getAllByRole("link");
 
-    expect(links).toHaveLength(2);
-    expect(links[0]).toHaveTextContent("checkout-api");
-    expect(links[1]).toHaveAttribute("href", sloHref(CHECKOUT_SLO_ID));
+    expect(primaryLinks).toHaveLength(1);
+    expect(primaryLinks[0]).toHaveTextContent("checkout-api");
+
+    fireEvent.click(screen.getByRole("button", { name: "1 more resource" }));
+
+    await screen.findByTestId("affected-resources-popover");
+
+    const allLinks: Array<HTMLElement> = screen.getAllByRole("link");
+
+    expect(allLinks).toHaveLength(2);
+    expect(allLinks[1]).toHaveAttribute("href", sloHref(CHECKOUT_SLO_ID));
+    expect(screen.getByText("SLO")).toBeInTheDocument();
   });
 
   /*
-   * Five resources: the first three, and the other two behind "2 more
-   * resources". Four are all shown - a list never folds a single item
-   * (TableColumnListComponent).
+   * Concrete affected resources (including SLOs) come ahead of monitors: the
+   * first SLO sits on the single primary line, and the remaining SLO and
+   * monitors wait inside the compact +N popover.
    */
-  test("past the first three resources an SLO waits behind the 'more resources' button", () => {
+  test("SLOs appear ahead of monitors, with remaining resources in the +N popover", async () => {
     render(
       <AffectedResourcesCell
         monitors={[
@@ -311,14 +320,21 @@ describe("AffectedResourcesCell with SLOs", () => {
       />,
     );
 
+    expect(screen.getByText("Checkout availability")).toBeInTheDocument();
     expect(screen.queryByText("Search latency p95")).toBeNull();
 
-    fireEvent.click(screen.getByText("2 more resources"));
+    const moreButton: HTMLElement = screen.getByRole("button", {
+      name: "4 more resources",
+    });
+    expect(moreButton).toHaveTextContent("+4");
 
-    expect(screen.getByText("Search latency p95")).toBeInTheDocument();
+    fireEvent.click(moreButton);
+
+    expect(await screen.findByText("Search latency p95")).toBeInTheDocument();
+    expect(screen.getByText("checkout-web")).toBeInTheDocument();
   });
 
-  test("four resources are all shown, the SLO among them", () => {
+  test("four resources stay on one line with a +3 badge that reveals the rest", async () => {
     render(
       <AffectedResourcesCell
         monitors={[
@@ -329,8 +345,17 @@ describe("AffectedResourcesCell with SLOs", () => {
       />,
     );
 
-    expect(screen.getByText("Search latency p95")).toBeInTheDocument();
-    expect(screen.queryByText(/more resources/)).toBeNull();
+    expect(screen.getByText("Checkout availability")).toBeInTheDocument();
+    expect(screen.queryByText("Search latency p95")).toBeNull();
+
+    const moreButton: HTMLElement = screen.getByRole("button", {
+      name: "3 more resources",
+    });
+    expect(moreButton).toHaveTextContent("+3");
+
+    fireEvent.click(moreButton);
+
+    expect(await screen.findByText("Search latency p95")).toBeInTheDocument();
   });
 
   test("an SLO without an id is named without a link", () => {

@@ -54,7 +54,7 @@ test("the primary server sends Splunk HEC's root paths to the App, sized like /t
 
     assert.ok(location, `${uri} matches no location`);
     assert.equal(location.spec, "/services/collector", uri);
-    assert.match(location.body, /proxy_pass \$\{BACKEND_APP_TARGET\};/);
+    assert.match(location.body, /proxy_pass \$\{BACKEND_INGEST_TARGET\};/);
     assert.doesNotMatch(location.body, /backend_home/);
     assert.deepEqual(getDirectives(location.body, "client_max_body_size"), [
       "client_max_body_size 4M;",

@@ -215,4 +215,23 @@ describe("useOverrideTeamPeople", () => {
     expect(peopleSpy()).toHaveBeenCalledTimes(2);
     expect(namesSpy()).toHaveBeenCalledTimes(2);
   });
+
+  test("degrades safely when cached membersByTeam was deserialized as a plain object", async () => {
+    peopleSpy().mockResolvedValue({
+      users: PAYMENTS_PEOPLE.users,
+      membersByTeam: {} as unknown as Map<string, Set<string>>,
+    } as never);
+
+    const { result } = await renderTeamPeople({
+      projectId: "project-1",
+      teamIds: ["team-payments"],
+    });
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    expect(result.current.membersByTeam).toBeNull();
+    expect(result.current.users).toEqual(PAYMENTS_PEOPLE.users);
+  });
 });

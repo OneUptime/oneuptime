@@ -4,6 +4,7 @@ import SessionEndReturn, {
   MAX_AGE_IN_SECONDS,
   MAX_PAGE_LENGTH,
   SESSION_END_RETURN_COOKIE_NAME,
+  SIGNED_OUT_MAX_AGE_IN_SECONDS,
 } from "../../../UI/Utils/SessionEndReturn";
 import Cookie from "../../../UI/Utils/Cookie";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
@@ -327,5 +328,120 @@ describe("getSignInRoute: the sign-in page says why, when the server said why", 
     expect(
       SessionEndReturn.getSignInRoute(new Route(SIGN_IN_PAGE), null).toString(),
     ).toBe(SIGN_IN_PAGE);
+  });
+});
+
+describe("signed-out deep-link return: opening a Dashboard link before signing in", () => {
+  test.each([
+    [INCIDENT_PAGE],
+    [`/dashboard/${PROJECT_ID}/monitors?filter=down`],
+    ["/dashboard/active-incidents"],
+    ["/admin"],
+    ["/admin/settings/session-length"],
+  ])("%s is remembered for a signed-out browser", (page: string) => {
+    expect(SessionEndReturn.isReturnableSignedOutPage(page)).toBe(true);
+  });
+
+  test.each([
+    ["/dashboard"],
+    ["/dashboard/"],
+    ["/dashboard?from=email"],
+    ["/dashboard/welcome"],
+    ["/dashboard/welcome/"],
+    ["/dashboard/logout"],
+    ["/admin/logout"],
+    [SIGN_IN_PAGE],
+    ["//evil.example.com/dashboard/123"],
+    ["https://evil.example.com/dashboard/123"],
+  ])("%s is not remembered for a signed-out browser", (page: string) => {
+    expect(SessionEndReturn.isReturnableSignedOutPage(page)).toBe(false);
+  });
+
+  test("remembers the deep link while signed out and returns it once after any user signs in", () => {
+    goTo(INCIDENT_PAGE);
+
+    expect(SessionEndReturn.rememberSignedOutCurrentPage()).toBe(true);
+    expect(JSON.parse(cookieSeenFrom(DASHBOARD_HOME) || "null")).toEqual({
+      signedOut: true,
+      page: INCIDENT_PAGE,
+    });
+
+    // Requires a signed-in user to consume.
+    expect(SessionEndReturn.consumeRoute(USER_ID)?.toString()).toBe(
+      INCIDENT_PAGE,
+    );
+    // Used once: reading it removes it.
+    expect(SessionEndReturn.consumeRoute(USER_ID)).toBeNull();
+    expect(cookieSeenFrom(DASHBOARD_HOME)).toBeUndefined();
+  });
+
+  test("does not return a signed-out deep link when nobody is signed in, and removes the cookie", () => {
+    expect(SessionEndReturn.rememberSignedOutPage(INCIDENT_PAGE)).toBe(true);
+
+    expect(SessionEndReturn.consumeRoute(null)).toBeNull();
+    expect(cookieSeenFrom(DASHBOARD_HOME)).toBeUndefined();
+  });
+
+  test("uses the shorter signed-out max-age at /dashboard with SameSite=Lax", () => {
+    const writes: Array<string> = [];
+    const descriptor: PropertyDescriptor = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "cookie",
+    ) as PropertyDescriptor;
+
+    Object.defineProperty(document, "cookie", {
+      configurable: true,
+      get: (): string => {
+        return descriptor.get!.call(document) as string;
+      },
+      set: (value: string): void => {
+        writes.push(value);
+        descriptor.set!.call(document, value);
+      },
+    });
+
+    try {
+      expect(SessionEndReturn.rememberSignedOutPage(INCIDENT_PAGE)).toBe(true);
+    } finally {
+      delete (document as unknown as { cookie?: string }).cookie;
+    }
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatch(
+      new RegExp(`;\\s*Max-Age=${SIGNED_OUT_MAX_AGE_IN_SECONDS}`, "i"),
+    );
+    expect(writes[0]).toMatch(/;\s*Path=\/dashboard(;|$)/i);
+    expect(writes[0]).toMatch(/;\s*SameSite=Lax/i);
+  });
+
+  test("does not overwrite an existing user-bound session-end cookie", () => {
+    expect(
+      SessionEndReturn.remember({ userId: USER_ID, page: INCIDENT_PAGE }),
+    ).toBe(true);
+
+    goTo(`/dashboard/${PROJECT_ID}/monitors`);
+    expect(SessionEndReturn.rememberSignedOutCurrentPage()).toBe(false);
+
+    // Another user signing in still cannot hijack User A's session-end page.
+    expect(SessionEndReturn.consumeRoute(OTHER_USER_ID)).toBeNull();
+  });
+
+  test("rejects tampered signed-out cookies that point to non-returnable paths or mix userId", () => {
+    plant(JSON.stringify({ signedOut: true, page: "/dashboard" }));
+    expect(SessionEndReturn.consumeRoute(USER_ID)).toBeNull();
+
+    plant(
+      JSON.stringify({ signedOut: true, page: "//evil.example.com/dashboard" }),
+    );
+    expect(SessionEndReturn.consumeRoute(USER_ID)).toBeNull();
+
+    plant(
+      JSON.stringify({
+        signedOut: true,
+        userId: USER_ID,
+        page: INCIDENT_PAGE,
+      }),
+    );
+    expect(SessionEndReturn.consumeRoute(OTHER_USER_ID)).toBeNull();
   });
 });

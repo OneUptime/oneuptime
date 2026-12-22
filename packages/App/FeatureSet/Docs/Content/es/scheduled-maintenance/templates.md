@@ -35,7 +35,7 @@ Ve a **Mantenimiento programado → Ajustes → Plantillas de mantenimiento**. *
 
 ### Nombrar la plantilla
 
-En **Información de la plantilla**, dale un **Nombre de la plantilla** y una **Descripción de la plantilla**, para que tu equipo sepa cuándo usarla. Ambos son obligatorios.
+En **Información de la plantilla**, dale un **Nombre de la plantilla** y, opcionalmente, una **Descripción de la plantilla**, para que tu equipo sepa cuándo usarla.
 
 ### Describir el evento
 
@@ -50,7 +50,7 @@ En **Recursos afectados**, elige los **Monitores**, el **Cambiar el estado del m
 En **Recurrente**, deja **Evento recurrente** desactivado para una plantilla que usas a mano, o actívalo, elige cada cuánto se repite y su **Zona horaria**, y fija las horas del primer evento en **Primer evento**. Haz clic en **Siguiente** para revisar y luego crea la plantilla.
 :::
 
-Una plantilla pide **Cambiar el estado del monitor a** aunque no nombre ningún monitor: el estado también se aplica a los monitores que añades al programar un evento a partir de ella. En **Otros recursos afectados**, una plantilla admite hosts, clústeres de Kubernetes, hosts de Docker, hosts de Podman y servicios.
+Una plantilla pide **Cambiar el estado del monitor a** aunque no nombre ningún monitor: el estado también se aplica a los monitores que añades al programar un evento a partir de ella. En **Otros recursos afectados**, una plantilla admite los mismos recursos que un evento de mantenimiento: hosts, clústeres, bases de datos, recursos en la nube, sitios de red, servicios y más.
 
 ## Qué rellena una plantilla
 
@@ -142,7 +142,7 @@ Abre la plantilla y revisa su **Zona horaria**: sus eventos mantienen la hora de
 :::
 
 :::details A un evento creado con una plantilla le falta un recurso que elegí
-En **Otros recursos afectados**, una plantilla admite hosts, clústeres de Kubernetes, hosts de Docker, hosts de Podman y servicios. Añade otros tipos de recursos al propio evento, con **Editar** en su tarjeta **Recursos afectados**.
+En **Otros recursos afectados**, una plantilla admite los mismos tipos de recursos que un evento de mantenimiento. También puedes ajustarlos en el propio evento con **Editar** en su tarjeta **Recursos afectados**.
 :::
 
 ## Próximos pasos

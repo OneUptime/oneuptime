@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| 리스팅 | 아직 공개되지 않음 ([문의하기](https://oneuptime.com/enterprise/demo)) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | 아직 공개되지 않음 ([문의하기](https://oneuptime.com/enterprise/demo)) |
+| 리스팅 | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | 실행 환경 | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | 설치 방법 | 리스팅의 레지스트리에서 Helm으로 | Azure portal | Google Cloud 콘솔 |
 | OneUptime이 보고에 쓰는 것 | Kubernetes 서비스 계정의 IAM 역할 | Azure가 설치에 부여하는 관리 ID | Google Cloud Marketplace가 배포용으로 만드는 보고용 시크릿 |
@@ -102,7 +102,13 @@ OneUptime은 시작하면서 먼저 데이터베이스를 마이그레이션하�
 kubectl get service --namespace <namespace>
 ```
 
-이름이 `-nginx`로 끝나는 서비스에 `EXTERNAL-IP`가 있습니다. 도메인 이름에 대해 이 주소를 가리키는 DNS 레코드를 만드세요. 도메인 이름을 열고 가입합니다. 새 설치의 첫 계정은 마스터 관리자가 되며, `/admin`에서 관리자 대시보드를 열 수 있습니다.
+이름이 `-nginx`로 끝나는 서비스에 `EXTERNAL-IP`가 있습니다. 도메인 이름에 대해 이 주소를 가리키는 DNS 레코드를 만드세요. 새 설치의 첫 계정은 마스터 관리자가 되며, `/admin`에서 관리자 대시보드를 열 수 있습니다. 이 계정은 설치의 설정 토큰이 들어 있는 가입 링크로만 만들 수 있습니다. 다음 명령은 `<name>` 자리에 설치에 붙인 이름을 넣어 링크를 출력합니다:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+링크를 열고 가입하세요.
 
 1시간 안에 에디션 라벨에 마켓플레이스를 통해 라이선스를 받은 Enterprise Edition이 표시됩니다. 마스터 관리자는 관리자 대시보드 헤더와 Dashboard 바닥글에서 에디션 라벨을 봅니다.
 

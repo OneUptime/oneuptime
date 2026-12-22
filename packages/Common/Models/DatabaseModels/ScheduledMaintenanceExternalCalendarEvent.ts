@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -14,7 +12,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One event of a calendar from outside the project, as OneUptime last read
@@ -52,9 +49,6 @@ const readPermissions: Array<Permission> = [
   update: [],
 })
 @CrudApiEndpoint(new Route("/scheduled-maintenance-external-calendar-event"))
-@Entity({
-  name: "ScheduledMaintenanceExternalCalendarEvent",
-})
 @TableMetadata({
   tableName: "ScheduledMaintenanceExternalCalendarEvent",
   singularName: "Scheduled Maintenance External Calendar Event",
@@ -63,7 +57,6 @@ const readPermissions: Array<Permission> = [
   tableDescription:
     "The events of a calendar from outside the project, as OneUptime last read it, for the scheduled maintenance calendar to draw. Read-only.",
 })
-@Index(["scheduledMaintenanceExternalCalendarId", "startsAt"])
 export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -77,18 +70,6 @@ export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -96,7 +77,6 @@ export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -104,11 +84,6 @@ export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -124,18 +99,6 @@ export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel
     title: "External Calendar",
     description: "The calendar this event was read from",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenanceExternalCalendar;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceExternalCalendarId" })
   public scheduledMaintenanceExternalCalendar?: ScheduledMaintenanceExternalCalendar =
     undefined;
 
@@ -151,11 +114,6 @@ export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel
     title: "External Calendar ID",
     description: "ID of the calendar this event was read from",
     example: "6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceExternalCalendarId?: ObjectID = undefined;
 
@@ -173,11 +131,6 @@ export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel
       "The event's title (its SUMMARY). Empty for an event with none, or one its calendar marks private.",
     example: "Christmas Day",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public title?: string = undefined;
 
   @ColumnAccessControl({
@@ -193,10 +146,6 @@ export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel
     description:
       "When the event starts. For an all-day event, midnight UTC of its first day.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public startsAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -211,10 +160,6 @@ export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel
     title: "Ends At",
     description:
       "When the event ends. For an all-day event, midnight UTC of the day after its last day.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public endsAt?: Date = undefined;
 
@@ -233,11 +178,6 @@ export default class ScheduledMaintenanceExternalCalendarEvent extends BaseModel
     description:
       "True for an event of whole days, such as a public holiday: it falls on the same dates in every time zone.",
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isAllDay?: boolean = undefined;
 }

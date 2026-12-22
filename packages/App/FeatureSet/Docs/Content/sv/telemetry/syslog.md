@@ -74,7 +74,7 @@ Skicka en JSON-nyttolast med en array `messages`. Både RFC 5424 och RFC 3164 (B
 | Ett JSON-objekt med ett enda `message` | `Content-Type: application/json`. Ett värde med flera rader läses som flera meddelanden. |
 | Meddelanden avgränsade med radbrytningar | Komprimerade med gzip och skickade med `Content-Encoding: gzip`. |
 
-Ren text som inte är komprimerad med gzip läses inte, och requesten avvisas med `400`. Innehåll som är komprimerat med gzip läses alltid som meddelanden avgränsade med radbrytningar, så komprimera inte JSON-innehåll. Håll varje request under 1 MB: OneUptimes ingress höjer inte nginx standardgräns för requestinnehåll för den här endpointen.
+Ren text som inte är komprimerad med gzip läses inte, och requesten avvisas med `400`. Innehåll som är komprimerat med gzip läses alltid som meddelanden avgränsade med radbrytningar, så komprimera inte JSON-innehåll. Håll varje request under 50 MB, det mesta OneUptime tar emot på den här endpointen.
 
 ## Skicka ett testmeddelande
 

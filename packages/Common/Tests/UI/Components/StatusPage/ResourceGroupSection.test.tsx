@@ -240,7 +240,9 @@ describe("ResourceGroupSection", () => {
 
       expect(container).toHaveClass("bg-white");
       expect(container).toHaveClass("rounded-xl");
-      expect(container).toHaveClass("shadow");
+      expect(container).toHaveClass("border");
+      expect(container).toHaveClass("border-gray-200");
+      expect(container).toHaveClass("shadow-sm");
     });
 
     test("carries its depth for anything reading the DOM", () => {

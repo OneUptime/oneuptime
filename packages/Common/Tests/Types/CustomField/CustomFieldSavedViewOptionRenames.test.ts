@@ -185,6 +185,7 @@ describe("the saved views each resource's custom fields appear in", () => {
         "OnCallDutyPolicyCustomField",
         "ScheduledMaintenanceCustomField",
         "SecurityCaseCustomField",
+        "ServiceCustomField",
         "StatusPageCustomField",
         "TeamCustomField",
         "TeamMemberCustomField",

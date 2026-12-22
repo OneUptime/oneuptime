@@ -23,9 +23,11 @@ export const COMPATIBLE_INGEST_URL_PREFIX: string = "/telemetry";
 /*
  * The most values a compatible endpoint's JSON body may parse into - every
  * object, array, string (a key too), number, true, false and null -
- * counted before it is parsed. These bodies are parsed on the App's request
- * thread, and "[]," is three bytes but an array of forty on the heap: 32 MiB
- * of empty arrays would take half a gigabyte and seconds of that thread.
+ * counted before it is parsed. These bodies are parsed in the App's
+ * translation threads (CompatibleTranslationPool, or on its request thread
+ * when it runs none), and "[]," is three bytes but an array of forty on the
+ * heap: 32 MiB of empty arrays would take half a gigabyte and seconds of
+ * that thread.
  * Every client's own batches are far below it: a 5 MB Datadog log payload,
  * or a 2 MiB batch from the OpenTelemetry Collector's Splunk HEC exporter,
  * is a few hundred thousand. A Datadog tracer's MessagePack body (where one

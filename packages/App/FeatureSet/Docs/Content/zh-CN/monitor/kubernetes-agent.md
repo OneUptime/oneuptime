@@ -3,7 +3,7 @@
 OneUptime Kubernetes 代理是一个 Helm Chart，它采集集群的指标、事件和 Pod 日志、通过 eBPF 捕获的应用追踪，以及每个节点的操作系统指标，并发送到 OneUptime。只需一次 `helm install` 即可部署，无需修改应用代码。[Kubernetes 监视器](/docs/monitor/kubernetes-monitor) 根据它发送的数据发出警报。
 
 > [!NOTE]
-> 本页与 [Kubernetes 代理](/docs/telemetry/kubernetes-agent) 安装的是同一个 OneUptime Kubernetes Agent Helm Chart。如需按平台预设快速分步执行 Helm 安装，请使用本页；如需完整的权威参考（所有选项、Amazon EKS 插件、OpenShift 和 Kubernetes AI 代理），请打开 [Kubernetes 代理](/docs/telemetry/kubernetes-agent)。
+> 本页与 Kubernetes 代理 安装的是同一个 OneUptime Kubernetes Agent Helm Chart。如需按平台预设快速分步执行 Helm 安装，请使用本页；如需完整的权威参考（所有选项、Amazon EKS 插件、OpenShift 和 Kubernetes AI 代理），请打开 [Kubernetes 代理](/docs/telemetry/kubernetes-agent)。
 
 :::cards
 - [安装代理](#安装代理): 使用 Helm 的四个步骤。
@@ -32,9 +32,9 @@ flowchart LR
 | 工作负载 | 类型 | 作用 | 默认开启 |
 | --- | --- | --- | --- |
 | 集群采集器 | Deployment | 从 Kubernetes API 采集集群指标、Kubernetes 事件，以及 Pod、节点和工作负载的完整规格。 | 是 |
-| 节点采集器 | DaemonSet | 来自 `/var/log/pods` 的 Pod 日志、kubelet 和 cAdvisor 指标，以及节点的操作系统指标。 | 是 |
-| eBPF 插桩(OBI) | DaemonSet | 来自每个 Pod 的 HTTP、gRPC、SQL 和 Redis 追踪与请求指标，以及服务地图。 | 是 |
-| Kubernetes AI 代理 | Deployment | 让 OneUptime AI 在调查此集群上的事件或警报时运行只读的 `kubectl`。 | 是 |
+| 节点采集器 | DaemonSet | 来自 `/var/log/pods` 的 Pod 日志、kubelet 指标，以及开启后的 cAdvisor 指标和节点的操作系统指标。 | 是 |
+| eBPF 插桩(OBI) | DaemonSet | 来自每个 Pod 的 HTTP、gRPC、SQL 和 Redis 追踪与请求指标，以及服务地图。 | 否 |
+| Kubernetes AI 代理 | Deployment | 让 OneUptime AI 在调查此集群上的事件或警报时运行只读的 `kubectl`。 | 否 |
 | 成本引擎和轮询器 | Deployments | 每个命名空间和工作负载的成本：OpenCost、它所需的小型 Prometheus，以及发送它们计算结果的成本代理。 | 是，但 `gke-autopilot` 和 `eks-fargate` 预设除外 |
 | 日志跟随器 | Deployment | 在节点采集器无法读取的地方，通过 Kubernetes API 获取 Pod 日志。 | 在 `gke-autopilot`、`eks-fargate` 和 `openshift-restricted` 预设中 |
 | eBPF 性能分析器 | DaemonSet | 每个进程的持续 CPU 火焰图。 | 否 |
@@ -64,7 +64,7 @@ helm repo update
 把 URL 替换为你的 OneUptime URL，并把两个占位符替换为你的摄取密钥和集群的名称：
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -93,11 +93,11 @@ kubectl get pods -n oneuptime-agent
 
 | 预设 | 适用于 | Pod 日志 | 每个节点上 |
 | --- | --- | --- | --- |
-| `standard`(默认) | 自管理、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | 节点采集器读取 `/var/log/pods` | kubelet、cAdvisor 和操作系统指标 |
-| `gke-autopilot` | **GKE Autopilot** | 日志跟随器通过 Kubernetes API 读取 | kubelet 和 cAdvisor 指标，不使用 `hostPath` |
+| `standard`(默认) | 自管理、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | 节点采集器读取 `/var/log/pods` | kubelet 指标，开启后还有 cAdvisor 和操作系统指标 |
+| `gke-autopilot` | **GKE Autopilot** | 日志跟随器通过 Kubernetes API 读取 | kubelet 指标，开启后还有 cAdvisor 指标，不使用 `hostPath` |
 | `eks-fargate` | **EKS Fargate** | 日志跟随器通过 Kubernetes API 读取 | 无：Fargate 不运行 DaemonSet |
-| `openshift` | **OpenShift**：OpenShift Container Platform、ROSA、ARO、OKD | 节点采集器读取 `/var/log/pods` | kubelet、cAdvisor 和操作系统指标 |
-| `openshift-restricted` | **OpenShift**（管理员不愿添加 SCC 时） | 日志跟随器通过 Kubernetes API 读取 | kubelet 和 cAdvisor 指标，不使用 `hostPath` |
+| `openshift` | **OpenShift**：OpenShift Container Platform、ROSA、ARO、OKD | 节点采集器读取 `/var/log/pods` | kubelet 指标，开启后还有 cAdvisor 和操作系统指标 |
+| `openshift-restricted` | **OpenShift**（管理员不愿添加 SCC 时） | 日志跟随器通过 Kubernetes API 读取 | kubelet 指标，开启后还有 cAdvisor 指标，不使用 `hostPath` |
 
 如果不确定，请不设置 `preset`，以使用 `standard`。如果安装因提到 `hostPath` 的 Pod Security 错误而失败，请用 `gke-autopilot` 重新安装，在 EKS Fargate 上则用 `eks-fargate`。
 
@@ -108,7 +108,7 @@ GKE Autopilot 和 EKS Fargate 也会拒绝 eBPF 插桩和性能分析所需的�
 :::tabs
 @tab Standard
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -116,7 +116,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -125,7 +125,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -134,7 +134,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
   --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
@@ -150,7 +150,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 你在安装时传入的标签会附加到集群上，以及此代理报告的服务和主机上。`--set oneuptime.labels.<key>=<value>` 会成为名为 `<key>:<value>` 的项目标签：
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
@@ -175,7 +175,7 @@ clusterName: prod
 ```
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f values.yaml
 ```
@@ -201,27 +201,27 @@ Windows 节点上从不运行代理 Pod。关于这些节点及其 Pod 的集群
 要同时采集 Windows 节点上 Pod 的日志，请开启混合模式：
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.windowsPods.enabled=true
 ```
 
 日志跟随器随后会与节点采集器并行运行，只处理 Windows 节点上的 Pod。Linux Pod 继续使用开销更低的文件跟随，二者按节点的操作系统划分 Pod，因此不会有日志行被发送两次。
 
-- **跟随器镜像的版本。** 仅针对 Windows 的划分内置在 `kubernetes-log-tailer` 镜像中。旧镜像会忽略它并跟随 *每个* Pod，把每个 Linux Pod 的日志发送两次。不要把 `logs.api.image.tag` 固定到比 Chart 发布版本更旧的版本；如果某个节点可能缓存了旧的 `release` 镜像，请在升级时添加 `--set logs.api.image.pullPolicy=Always`。
+- **跟随器镜像的版本。** 仅针对 Windows 的划分内置在日志跟随器中，它从 `oneuptime/agent` 镜像运行。Chart 会拒绝仍然指定已被取代的 `kubernetes-log-tailer` 镜像的值：请把 `logs.api.image.repository` 设为 `oneuptime/agent` 或你对它的镜像仓库。不要把 `logs.api.image.tag` 固定到比 Chart 发布版本更旧的版本；如果某个节点可能缓存了旧的 `release` 镜像，请在升级时添加 `--set logs.api.image.pullPolicy=Always`。
 - **按严重性过滤。** 设置了 `filters.logs.minSeverity` 时，没有可识别严重性的行在节点采集器的路径上会被丢弃，但在日志跟随器的路径上会被保留——请参阅 [按日志严重性过滤](/docs/telemetry/kubernetes-agent#按日志严重性过滤)。因此，Windows Pod 发送的无级别行可能比 Linux Pod 多。
 
 ## 使用 eBPF 的应用追踪
 
-Chart 会在每个节点上运行 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)。OBI 把 eBPF 程序加载到 Linux 内核中并观察每个 Pod 的网络流量，因此无需对应用做任何改动(没有 SDK，也没有 sidecar)就能重建 HTTP 和 HTTPS、gRPC 以及 SQL 和 Redis 调用。它把这些作为追踪和请求指标发送到 OneUptime。
+设置 `--set ebpf.enabled=true`（或 `--set profile=full`）后，Chart 会在每个节点上运行 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)。OBI 把 eBPF 程序加载到 Linux 内核中并观察每个 Pod 的网络流量，因此无需对应用做任何改动(没有 SDK，也没有 sidecar)就能重建 HTTP 和 HTTPS、gRPC 以及 SQL 和 Redis 调用。它把这些作为追踪和请求指标发送到 OneUptime。
 
 一两分钟内，你的服务会出现在 **产品 → 追踪** 下和服务地图上，`k8s.cluster.name` 设置为集群的名称，因此可以按集群过滤。
 
-### 何时关闭 eBPF
+### 开启 eBPF
 
-eBPF 默认开启。在以下情况下，请用 `--set ebpf.enabled=false` 关闭它：
+eBPF 默认关闭。除以下情况外，请用 `--set ebpf.enabled=true` 开启它：
 
-- 集群是 **GKE Autopilot** 或 **EKS Fargate**。它们的预设会替你关闭：这两个平台会拒绝特权 Pod，而 OBI 必须拥有特权才能加载其程序。
+- 集群是 **GKE Autopilot** 或 **EKS Fargate**。无论 `ebpf.enabled` 如何设置，它们的预设都会让 eBPF 保持关闭：这两个平台会拒绝特权 Pod，而 OBI 必须拥有特权才能加载其程序。
 - 节点运行的内核早于 **Linux 5.8** 且没有 BTF。Debian 11、Ubuntu 20.10、Fedora 34、RHEL 9 及更高版本都没有问题。
 - 你的应用已经通过 OpenTelemetry SDK 发送追踪，而你不想要重复的数据。
 
@@ -259,7 +259,7 @@ OBI 还会让追踪跨越一次调用延续下去：当 Pod A 通过 HTTP 或 gR
 - **其他任何日志行** 都会原样采集，不带关联，除非你同时设置 `ebpf.logEnricher.plainText=true`。此时 OBI 会在该行末尾追加 ` trace_id=… span_id=…`，节点采集器会把这些 ID 移到日志记录上并从该行中去除，因此 OneUptime 显示的就是你的应用写下的原样。容器日志文件中的该行(即 `kubectl logs` 打印的内容)仍保留附加内容。
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.logToTraceCorrelation=true
 ```
@@ -318,7 +318,7 @@ ebpf:
 
 | 选项 | 默认值 | 作用 |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | 运行 eBPF DaemonSet。`false` 则不部署它。 |
+| `ebpf.enabled` | `false` | 运行 eBPF DaemonSet。`false` 则不部署它。 |
 | `ebpf.image.tag` | `v0.14.0` | OBI 镜像。OBI 还处于 1.0 之前：请固定你测试过的版本，更换前再测试一次。 |
 | `ebpf.autoTargetExe` | `*` | 要插桩的可执行文件的通配模式，以逗号分隔。缩小范围(例如 `*/python,*/java`)可以插桩更少的运行时。 |
 | `ebpf.excludeExePaths` | Shell、集群基础组件、服务网格 sidecar、CNI 代理、浏览器、ClickHouse、采集器和 OBI 自身 | 要跳过的可执行文件的通配模式，以逗号分隔。范围过宽的模式也会跳过你自己的二进制文件。 |
@@ -356,23 +356,23 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 | 选项 | 默认值 | 添加的内容 |
 | --- | --- | --- |
-| `hostMetrics.enabled` | 开启 | 每个节点来自 `/proc` 和 `/sys` 的操作系统指标：磁盘 I/O 队列、文件系统 inode、网络接口错误、分页和平均负载。在节点采集器中运行，不需要额外的 Pod。 |
+| `hostMetrics.enabled` | 关闭 | 每个节点来自 `/proc` 和 `/sys` 的操作系统指标：磁盘 I/O 队列、文件系统 inode、网络接口错误、分页和平均负载。在节点采集器中运行，不需要额外的 Pod。OneUptime 的页面和监视器模板都不读取它们，而且节点采集器要挂载节点的根文件系统才能读取它们：需要用于自己的图表和监视器时再开启。 |
 | `kubeletstats.utilizationMetrics.enabled` | 开启 | 容器和 Pod 的 CPU 与内存占其 request 和 limit 的百分比，Pod CPU Saturating Container Limit 和 Pod Memory Saturating Container Limit 模板读取这些数据。没有 limit（或 request）的容器没有这些序列，Pod 只有在其每个容器都设置了时才有。 |
 | `kubeletstats.volumeMetrics.enabled` | 开启 | 每个 PVC 的可用空间和总空间(`k8s.volume.available`、`k8s.volume.capacity`)，按其声明命名：持久卷声明页面上的已用、可用和容量，以及 PVC Almost Full 模板读取的数据。使用率达到 80% 的声明会列在集群的“需要关注”中。仅针对存放数据的卷（声明、emptyDir、hostPath），每个卷、每个 Pod 几个序列：Pod 的 configMap、secret、downwardAPI 和服务账号令牌卷会在节点上被丢弃。 |
-| `cadvisor.enabled` | 开启 | 来自每个 kubelet 的 `/metrics/cadvisor` 的 CPU 节流和 OOM 终止：`container_cpu_cfs_throttled_seconds_total`、`container_cpu_cfs_periods_total` 和 `container_oom_events_total`，没有其他内容。 |
+| `cadvisor.enabled` | 关闭 | 来自每个 kubelet 的 `/metrics/cadvisor` 的 CPU 节流和 OOM 终止：`container_cpu_cfs_throttled_seconds_total`、`container_cpu_cfs_periods_total` 和 `container_oom_events_total`，没有其他内容。OneUptime 的页面和监视器模板都不读取它们，而且每次抓取都会让 kubelet 生成其所有容器的 cAdvisor 指标：需要用于自己的图表和监视器时再开启。 |
 | `kubeStateMetrics.enabled` | 关闭 | 来自 kube-state-metrics 的 Pod 阶段(Pending、Terminating)、无法调度的 Pod、容器等待原因(CrashLoopBackOff、ImagePullBackOff)和资源配额使用情况。`kubeStateMetrics.mode: bundled`(默认)会为你运行一个小型 kube-state-metrics；`external` 则读取你已在运行的实例，位于 `kubeStateMetrics.endpoint`。 |
 | `auditLogs.enabled` | 关闭 | Kubernetes 审计日志 `/var/log/kubernetes/audit.log`：对 API 的每个请求，由谁发出、针对什么。仅限自管理集群：托管集群(EKS、GKE、AKS、DOKS)会把它发送给云服务商。 |
 | `csi.enabled` | 关闭 | 来自带有 `app=csi-driver` 或 `app.kubernetes.io/component=csi-driver` 标签的 Pod 的 CSI 存储驱动指标：卷挂接和分离时间、预配失败、IOPS。 |
 | `coreDns.enabled` | 关闭 | `:9153/metrics` 上的 CoreDNS 指标：查询速率、延迟、缓存命中和错误。 |
 | `controlPlane.enabled` | 关闭 | API 服务器（在其集群内地址上），以及 etcd、调度器和控制器管理器（在你列出的端点上）（[启用控制平面监控](/docs/telemetry/kubernetes-agent#启用控制平面监控)）。仅限自管理集群：托管集群不暴露这些组件。 |
-| `cost.enabled` | `auto` | 每个命名空间和工作负载的成本，含空闲容量和效率，也以可设置警报的指标形式提供：除 `gke-autopilot` 和 `eks-fargate` 预设外均开启；设为 `false` 即可关闭。请参阅 [Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost)。 |
+| `cost.enabled` | `false` | 每个命名空间和工作负载的成本，含空闲容量和效率，也以可设置警报的指标形式提供：除 `gke-autopilot` 和 `eks-fargate` 预设外均开启；设为 `false` 即可关闭。请参阅 [Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost)。 |
 
 ## 常用选项
 
 | 选项 | 默认值 | 作用 |
 | --- | --- | --- |
 | `oneuptime.url` | (必填) | 你的 OneUptime URL。 |
-| `oneuptime.apiKey` | (必填) | 摄取密钥，来自 **项目设置 → 遥测与 APM → 摄取密钥**。作为 `x-oneuptime-token` 标头发送；项目 API 密钥不起作用。 |
+| `oneuptime.ingestionKey` | (必填) | 摄取密钥，来自 **项目设置 → 遥测与 APM → 摄取密钥**。作为 `x-oneuptime-token` 标头发送；项目 API 密钥不起作用。 旧别名：`oneuptime.apiKey`。 |
 | `clusterName` | (必填) | 集群的名称，在项目中唯一。每条记录都把它作为 `k8s.cluster.name` 携带。 |
 | `preset` | (空：`standard`) | `standard`、`gke-autopilot`、`eks-fargate`、`openshift` 或 `openshift-restricted`。请参阅 [选择预设](#选择预设)。 |
 | `oneuptime.labels` | `{}` | 此代理发送的每条记录的标签。请参阅 [为集群添加标签](#为集群添加标签)。 |
@@ -385,18 +385,18 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `logs.windowsPods.enabled` | `false` | 同时跟随 Windows 节点上的 Pod。请参阅 [混合操作系统集群](#混合操作系统集群windows-节点池)。 |
 | `logs.api.replicas` | `1` | 在 `api` 模式下日志跟随器的副本数。 |
 | `logs.extraOperators` | `[]` | 你自己的 Collector operators，用于代理读取不了的日志格式，在 `daemonset` 模式下生效。请参阅 [读取自定义日志格式](/docs/telemetry/kubernetes-agent#读取自定义日志格式)。 |
-| `ebpf.enabled` | `true` | eBPF 追踪和请求指标。请参阅 [使用 eBPF 的应用追踪](#使用-ebpf-的应用追踪)。 |
+| `ebpf.enabled` | `false` | eBPF 追踪和请求指标。请参阅 [使用 eBPF 的应用追踪](#使用-ebpf-的应用追踪)。 |
 | `profiling.enabled` | `false` | CPU 火焰图。请参阅 [持续 CPU 性能分析](#持续-cpu-性能分析)。 |
 | `kubeStateMetrics.enabled` | `false` | 来自 kube-state-metrics 的集群状态。 |
-| `aiAgent.enabled` | `true` | Kubernetes AI 代理。它可以做什么，请参阅 [Kubernetes AI 代理](/docs/telemetry/kubernetes-agent#kubernetes-ai-代理)。 |
+| `aiAgent.enabled` | `false` | Kubernetes AI 代理。它可以做什么，请参阅 [Kubernetes AI 代理](/docs/telemetry/kubernetes-agent#kubernetes-ai-代理)。 |
 
-Chart 的 [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) 列出并解释了每个选项，[Kubernetes 代理](/docs/telemetry/kubernetes-agent) 介绍了过滤、采样以及如何控制数据量。
+Chart 的 [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/kubernetes-agent/values.yaml) 列出并解释了每个选项，[Kubernetes 代理](/docs/telemetry/kubernetes-agent) 介绍了过滤、采样以及如何控制数据量。
 
 ## 升级
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -406,7 +406,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -442,7 +442,7 @@ curl -fsSL https://oneuptime.com/install/kubernetes-agent/troubleshoot.sh \
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot
@@ -490,7 +490,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 把命名空间分配到多个发布中，每个发布都用自己的命名空间规则安装：
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent \
+helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --set preset=gke-autopilot \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
   ...

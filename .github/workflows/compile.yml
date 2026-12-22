@@ -123,8 +123,12 @@ jobs:
   # App and the other top-level packages. None of them resolves anything from
   # another's node_modules, and none of them is a FeatureSet: App's tsc sees
   # no FeatureSet's dependencies here, as it saw none in a job of its own.
+  # Nginx has nothing to compile now that its certificate sidecar is Rust
+  # (rust/bins/oneuptime-ingress), nor the SIP Voice Gateway now that it is
+  # (rust/bins/oneuptime-sip-voice-gateway): their names stay in the check's
+  # name, which a branch's required checks may name.
   compile-services:
-    name: compile-services (App, Runner, Probe, Nginx, Test Server, CLI, E2E, Infrastructure Agent)
+    name: compile-services (App, BrowserRunner, Nginx, Test Server, E2E, SipVoiceGateway)
     runs-on: ubuntu-latest
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
@@ -139,7 +143,6 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: '**/package-lock.json'
-      - uses: actions/setup-go@v5
       - name: Install Common dependencies
         uses: ./.github/actions/npm-install
         with:
@@ -155,43 +158,7 @@ jobs:
         with:
           timeout_minutes: 30
           max_attempts: 3
-          command: cd packages/App && npm run compile && npm run dep-check
-      - name: Install Runner dependencies
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/Runner
-      - name: Compile Runner
-        if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 30
-          max_attempts: 3
-          command: cd packages/Runner && npm run compile && npm run dep-check
-      - name: Install Probe dependencies
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/Probe
-      - name: Compile Probe
-        if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 30
-          max_attempts: 3
-          command: cd packages/Probe && npm run compile && npm run dep-check
-      - name: Install Nginx dependencies
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/Nginx
-      - name: Compile Nginx
-        if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 30
-          max_attempts: 3
-          command: cd packages/Nginx && npm run compile && npm run dep-check
+          command: cd packages/App && npm run compile
       - name: Install Test Server dependencies
         if: ${{ !cancelled() }}
         uses: ./.github/actions/npm-install
@@ -204,18 +171,22 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           command: cd packages/TestServer && npm run compile && npm run dep-check
-      - name: Install CLI dependencies
+      # @oneuptime/sdk: every generated model, the client written around them,
+      # and the package npm would publish (npm run build). It links no
+      # Common: it resolves from its own node_modules alone, as test.sdk.yaml
+      # also compiles it.
+      - name: Install SDK dependencies
         if: ${{ !cancelled() }}
         uses: ./.github/actions/npm-install
         with:
-          working-directory: packages/CLI
-      - name: Compile CLI
+          working-directory: packages/SDK
+      - name: Compile SDK
         if: ${{ !cancelled() }}
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 30
           max_attempts: 3
-          command: cd packages/CLI && npm run compile && npm run dep-check
+          command: cd packages/SDK && npm run compile && npm run build && npm run dep-check
       - name: Install E2E dependencies
         if: ${{ !cancelled() }}
         uses: ./.github/actions/npm-install
@@ -242,13 +213,18 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: packages/E2E
         run: npm run test-sharding
-      - name: Compile Infrastructure Agent
+      - name: Install BrowserRunner dependencies
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/BrowserRunner
+      - name: Compile BrowserRunner
         if: ${{ !cancelled() }}
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 30
           max_attempts: 3
-          command: cd agents/InfrastructureAgent && go build .
+          command: cd packages/BrowserRunner && npm run compile && npm run dep-check
 
   # The FeatureSet frontends, with Common installed and App not: see the
   # header. They are siblings, so one's node_modules is not on another's
@@ -337,14 +313,15 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           command: cd packages/App/FeatureSet/Accounts && npm run compile && npm run dep-check
-      # What a visitor downloads before a public page can draw - the sign-in
-      # and sign-up pages, a status page and a public dashboard - held to a
-      # ceiling per page (packages/Common/Scripts/first-load-budgets.js,
-      # issue #5608), and one copy of each package a frontend's code imports
-      # in each of the five frontends' bundles (issue #9335). It builds the
-      # five for production, a few seconds each, and needs every one
-      # installed above.
-      - name: Check the public pages' first-load budgets and the frontends' single copies
+      # What a visitor downloads before a page can draw - the sign-in and
+      # sign-up pages, a status page, a public dashboard (issue #5608), and
+      # a project's home and monitors in the Dashboard and any page of the
+      # Admin Dashboard (issue #12415) - held to a ceiling per page
+      # (packages/Common/Scripts/first-load-budgets.js), and one copy of each
+      # package a frontend's code imports in each of the five frontends'
+      # bundles (issue #9335). It builds the five for production, a few
+      # seconds each, and needs every one installed above.
+      - name: Check the pages' first-load budgets and the frontends' single copies
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: node packages/Common/Scripts/first-load-budgets.js
@@ -449,3 +426,17 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           command: cd ee && npm run compile && npm run dep-check
+      # The Enterprise Edition's first loads (#13475): the Dashboard and the
+      # Admin Dashboard built as the Enterprise image builds them, with ee/'s
+      # UI, each page held to its enterpriseCeiling, and one copy of each
+      # package their code imports
+      # (packages/Common/Scripts/first-load-budgets.js). compile-frontends
+      # removes ee/ and holds every page as the Community Edition; asked for
+      # the Enterprise Edition, the script builds these two alone, both
+      # installed above.
+      - name: Check the Enterprise frontends' first-load budgets
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        env:
+          ONEUPTIME_EDITION: enterprise
+        run: node packages/Common/Scripts/first-load-budgets.js

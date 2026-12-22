@@ -49,8 +49,11 @@ goes through the same steps in order, from installing the chart to a test page.
 ### Keep your keys and passwords
 
 The chart makes OneUptime's keys and the database passwords on the first
-`helm install`, and keeps them on every `helm upgrade`. Set them yourself, so
-that nothing can replace them, and keep a copy outside the cluster.
+`helm install`, and keeps them on every `helm upgrade`. `helm uninstall`
+leaves them in their Secrets, beside the databases' volumes, so installing
+again under the same name reuses them (see
+[Uninstalling](installation.md#uninstalling)). Set them yourself, so that
+nothing can replace them, and keep a copy outside the cluster.
 
 - [ ] **Set the keys and passwords in your values:**
 
@@ -98,45 +101,61 @@ that nothing can replace them, and keep a copy outside the cluster.
   | `admin-password` | `clickhouse.auth.password` |
   | `valkey-password` | `valkey.auth.password` |
 
-- [ ] **Deploy with Argo CD, Flux, or anything else built on `helm template`?**
-  Then the step above is required: `helm template` makes new random values on
-  every sync. Set `globalRunner.key` too. See
-  [Probe and Runner identity keys](configuration.md#probe-and-runner-identity-keys).
+- [ ] **Deploy with Argo CD?** Set `gitops: argocd`. Argo CD renders the chart
+  with `helm template`, which cannot read the keys back from the cluster, so
+  without it every render makes new ones. With it, a hook Job makes the keys
+  and passwords in the cluster and never changes one, the migrate Job runs
+  on each sync, and growing a database's disk, changing its storage class and
+  the database-layout check work as they do with `helm upgrade`. With another
+  tool built on `helm template`, set
+  `secrets.generateInCluster: true` if it runs Helm hooks, or take the step
+  above, `globalRunner.key` included. Flux installs through Helm and keeps the
+  keys as `helm upgrade` does. See
+  [Argo CD and `helm template`](configuration.md#argo-cd-and-helm-template).
 - [ ] **Keep your values in Git?** Keep the keys in Secrets you manage instead
   of in the file: `externalSecrets`, `probes.<name>.existingSecret`,
-  `globalRunner.existingSecret`, `clickhouse.auth.existingSecret`,
-  `valkey.auth.existingSecret`, and for web push `vapid.existingSecret.name`.
-  See [Application secrets](configuration.md#application-secrets) and
-  [Web push notifications](configuration.md#web-push-notifications).
+  `globalRunner.existingSecret`, `postgresql.auth.existingSecret`,
+  `clickhouse.auth.existingSecret`, `valkey.auth.existingSecret`,
+  `letsEncrypt.existingSecret`, and for web push `vapid.existingSecret.name`.
+  The integrations' credentials and the other secrets you set take an
+  `existingSecret` too, block by block.
+  See [Application secrets](configuration.md#application-secrets),
+  [Web push notifications](configuration.md#web-push-notifications) and
+  [Integration credentials](configuration.md#integration-credentials).
 
 ### Pin versions
 
 So that an upgrade happens only when you choose it:
 
-- [ ] **Pin the OneUptime version.** The default tag, `release`, follows every
-  release: any pod that restarts can come back on a newer version. Pick the
-  newest version on the
-  [releases page](https://github.com/OneUptime/oneuptime/releases):
+- [ ] **Run the OneUptime version you chose.** The published chart sets
+  `image.tag` to the version it was released with, so `helm upgrade` is what
+  moves OneUptime to a new version and `helm rollback` takes it back. If you
+  set `image.tag` yourself, set a version, not `release`: that tag follows
+  every release, so any pod that restarts can come back on a newer version
+  than the others, before `helm upgrade` has run its migrations. The install
+  notes point out a tag that follows releases.
 
   ```yaml
   image:
     tag: <version>
   ```
 
-- [ ] **Pin PostgreSQL to the major version it runs now.** Its default tag is
-  `latest`, and a new major version of PostgreSQL cannot start on the old
-  one's data. Find the version with
-  `kubectl exec my-oneuptime-postgresql-0 -- postgres --version`, then pin it:
+  With `helm upgrade --reuse-values`, the previous chart's `image.tag` comes
+  along and OneUptime stays on the old version: upgrade with
+  `--reset-then-reuse-values` (Helm 3.14+) or pass `--set image.tag=<version>`.
+  The upgrade's notes warn when that happened, name the `image.tag` left
+  behind and print the command that fixes it.
 
-  ```yaml
-  postgresql:
-    image:
-      tag: "<major version>" # such as "17"
-  ```
-
-  With the CloudNativePG operator, pin `postgresOperator.cnpg.imageName`
-  instead. ClickHouse and Valkey need nothing: the chart pins their versions
-  itself (`clickhouse.image.tag`, `valkey.image.tag`).
+- [ ] **Verify your pinned database versions.** The chart pins PostgreSQL
+  (`postgresql.image.tag`), ClickHouse (`clickhouse.image.tag`), and Valkey
+  (`valkey.image.tag`) to explicit versions so a restart never performs an
+  unplanned major database upgrade. If you run a different PostgreSQL major
+  version on an existing volume, find it with
+  `kubectl exec my-oneuptime-postgresql-0 -- postgres --version` and pin
+  `postgresql.image.tag` to match. With the CloudNativePG operator, pin
+  `postgresOperator.cnpg.imageName` instead. ClickHouse and Valkey need nothing:
+  the chart pins their versions itself (`clickhouse.image.tag`,
+  `valkey.image.tag`).
 
 ### Back up your data
 
@@ -147,13 +166,67 @@ So that an upgrade happens only when you choose it:
   operator's [volume snapshot backups](databases.md#operator-managed-high-availability).
   Keep your keys (above) with the backups: what OneUptime encrypted cannot be
   read with a different `encryptionSecret`.
+- [ ] **Rehearse a restore**, into a database or a cluster of its own, and
+  time it. [Disaster Recovery](https://oneuptime.com/docs/installation/disaster-recovery#rehearse-a-restore)
+  says how, how much each way of backing up can lose, and what losing each
+  volume costs.
+
+- [ ] **Have your backups tell OneUptime when they run.** OneUptime cannot see
+  your snapshots unless they tell it, and until they do, the Backups item of
+  the Admin Dashboard's **Server Setup** page cannot say whether they run.
+  With `postgresOperator.cnpg.backup.enabled`, the chart tells it about
+  CloudNativePG's backups itself, every hour; set
+  `postgresOperator.cnpg.backup.reportToOneUptime.enabled: false` to stop it.
+  Any other backup runs this each time it finishes, with `failed` in place of
+  `succeeded` when it failed. It runs in the app pod, which holds the cluster
+  key:
+
+  ```console
+  kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
+  ```
+
+  See
+  [Tell OneUptime about your backups](https://oneuptime.com/docs/installation/kubernetes#tell-oneuptime-about-your-backups)
+  for a Velero hook and a backup script that run it.
+
+### Watch OneUptime from outside
+
+OneUptime tells its master admins about itself from inside: when the cluster,
+PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone.
+
+- [ ] **Send a heartbeat to someone outside.** On OneUptime Cloud or another
+  OneUptime, create an
+  [Incoming Request monitor](https://oneuptime.com/docs/monitor/incoming-request-monitor#mark-as-offline-if-no-heartbeat-in-10-minutes-a-dead-mans-switch)
+  that goes offline when no request comes in, and give the chart its
+  heartbeat URL. OneUptime calls it every minute while PostgreSQL, ClickHouse
+  and Valkey answer and a server takes its background jobs:
+
+  ```yaml
+  selfMonitoring:
+    heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  ```
+
+- [ ] **Point an HTTP monitor at `https://<host>/status/health`.** It answers
+  `200` while nothing on the Admin Dashboard's **OneUptime Health** page needs
+  fixing, and `503` while something does. `/status/database`,
+  `/status/global-cache` and `/status/analytics-database` answer `200` while
+  PostgreSQL, Valkey and ClickHouse do. See
+  [Watch OneUptime from outside](https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside).
+
+- [ ] **Send OneUptime's own metrics outside it, and alert on them.** Point
+  `openTelemetryExporter.endpoint` at another OneUptime or a collector of
+  yours, or have your Prometheus scrape them with
+  `metrics.serviceMonitor.enabled` and `metrics.prometheusRule.enabled`. A job
+  that keeps failing, a queue that keeps growing or a process too busy to
+  answer shows there before people notice. See
+  [Monitor OneUptime](https://oneuptime.com/docs/self-hosted/monitor-oneuptime).
 
 ### Stay current
 
 - [ ] **Update OneUptime at least once a week.** We release updates every day.
   Read the [release notes](https://github.com/OneUptime/oneuptime/releases) and
-  the [upgrade notes](upgrade-notes.md), set `image.tag` to the new version,
-  then:
+  the [upgrade notes](upgrade-notes.md) (and, if you set `image.tag`
+  yourself, set it to the new version), then:
 
   ```console
   helm repo update
@@ -169,14 +242,28 @@ So that an upgrade happens only when you choose it:
   ```
 
   New pods that restart every 15 minutes mean the Job has not finished: read
-  its logs with `kubectl logs -l app.kubernetes.io/component=migrate`. See
+  its logs with `kubectl logs -l app.kubernetes.io/component=migrate`. They
+  say each migration as it starts and is done, and every 30 seconds while
+  one runs longer, whether it waits for a lock and which session holds it,
+  whatever `logLevel` says. See
   [New pods and pending schema migrations](../../../Docs/Postgres.md#new-pods-and-pending-schema-migrations).
+
+  The chart's diagnostic script, `./diagnose.sh`, checks this for you: a
+  migrate Job that failed is critical, with its log's last lines and how to
+  run it again, and so is a rollout whose new pods have not been ready for
+  five minutes while the old ones serve, with the images of both. See
+  [Troubleshooting](troubleshooting.md).
 
 ## 2. Stay up through failures
 
 The chart runs one copy of each service and each database. Draining a node or
 upgrading the cluster stops a service until its pod starts again elsewhere, and
-a database that fails stops OneUptime until the database is back.
+a database that fails stops OneUptime until the database is back. To run
+two or more replicas of each stateless service, with Pod Disruption Budgets,
+PgBouncer, and resource sizing, in one flag, set `scale: medium` (or `large` /
+`petabyte` for high-throughput clusters); any setting below still overrides it
+individually. The databases stay single pods under every profile until
+`highAvailability` is on (below).
 
 - [ ] **Run two or more copies of `nginx` and `app`** (and `worker`, if you
   turned it on), **and turn on Pod Disruption Budgets**, so a node drain or a
@@ -207,7 +294,16 @@ a database that fails stops OneUptime until the database is back.
 
 - [ ] **Run PostgreSQL and ClickHouse with replicas and automatic failover**,
   under the operators the chart bundles, instead of the single built-in
-  databases:
+  databases. On a new install, one setting does it: a primary and two
+  standbys on CloudNativePG, and two ClickHouse replicas with a three-node
+  Keeper on the Altinity operator
+  ([High availability](databases.md#high-availability)):
+
+  ```yaml
+  highAvailability: true
+  ```
+
+  Or turn each operator on yourself:
 
   ```yaml
   postgresOperator:
@@ -224,11 +320,35 @@ a database that fails stops OneUptime until the database is back.
   Read [Operator-managed PostgreSQL](databases.md#operator-managed-high-availability)
   and [Operator-managed ClickHouse](databases.md#operator-managed-high-availability-1)
   before you turn them on. An operator starts a new, empty database, so an
-  install that already has data moves it first with the runbooks
-  ([PostgreSQL](../../../Docs/MigratePostgresStandaloneToOperator.md),
-  [ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)), and
-  the first install of CloudNativePG needs
-  [its CRDs in place first](../../../Docs/Postgres.md#first-install-with-the-operator-enabled-crds-must-exist-first).
+  install that already has data moves it with `migrateFrom: standalone`, in two
+  upgrades ([PostgreSQL](../../../Docs/MigratePostgresStandaloneToOperator.md),
+  [ClickHouse](../../../Docs/MigrateClickhouseStandaloneToOperator.md)); the
+  chart refuses the switch without it rather than start empty, and
+  `highAvailability` switches nothing on such an install: its notes print the
+  upgrade that starts each move. The cache Valkey stays a single pod either
+  way: for one that fails over, see the last item of this part. Under a `scale`
+  profile, an operator left at its stock size gets the profile's: from
+  `medium` up, a primary and two standbys, and two ClickHouse replicas, with
+  the shards planned for a new installation (two for `large`, four for
+  `petabyte`), since a shard's data does not move later. The first install of
+  CloudNativePG on a cluster takes
+  [one pass](../../../Docs/Postgres.md#first-install-with-the-operator-enabled-one-pass).
+
+- [ ] **For a cache that fails over, use a replicated Valkey of your own.**
+  The chart runs the cache Valkey as one pod with every setting,
+  `highAvailability` included, and OneUptime waits for it while it restarts.
+  Point OneUptime at a Valkey or Redis with Sentinel instead
+  ([External Valkey](databases.md#external-1)):
+
+  ```yaml
+  valkey:
+    enabled: false
+  externalValkey:
+    sentinel:
+      enabled: true
+      nodes: ["sentinel-0:26379", "sentinel-1:26379", "sentinel-2:26379"]
+      masterName: mymaster
+  ```
 
 ## 3. Scale up
 
@@ -239,6 +359,7 @@ Skip this part until your install shows one of these signs:
 | Sign-ins and dashboards slow down while telemetry or other background work is busy | [Run background jobs in their own pods](#run-background-jobs-in-their-own-pods) |
 | The app logs `Probe scheduling is at its limit`, or queue jobs fail with `timeout exceeded when trying to connect` | [Run background jobs in their own pods](#run-background-jobs-in-their-own-pods), then [size the Postgres connections](#size-the-postgres-connections) |
 | PostgreSQL refuses connections with `sorry, too many clients already` | [Size the Postgres connections](#size-the-postgres-connections) |
+| Pages, and the probes' results, arrive late while telemetry is busy | [Run paging in pods of its own](#run-paging-in-pods-of-its-own) |
 | You want pods to scale with the work waiting for them | [Autoscale with KEDA](#autoscale-with-keda) |
 | ClickHouse refuses queries with `TOO_MANY_SIMULTANEOUS_QUERIES` | [Keep ClickHouse inserts in budget](#keep-clickhouse-inserts-in-budget) |
 | You run tens of thousands of monitors, probes log `busy handing out monitors`, or monitors are checked later than their interval | [Running many monitors](#running-many-monitors) |
@@ -260,13 +381,37 @@ more, and give the `app` pods a CPU target
 (`app.keda.targetCPUUtilizationPercentage`, with `app.resources.requests.cpu`):
 they no longer scale on the queue.
 
+### Run paging in pods of its own
+
+The workers take every queue, so a flood of telemetry makes on-call paging,
+the probes' results and new incidents' follow-ups wait behind it. Give those
+pods of their own (the `medium`, `large` and `petabyte` profiles do):
+
+```yaml
+criticalWorker:
+  enabled: true
+```
+
+The `app` and `worker` pods then leave those queues to the critical workers,
+which run two pods at least, and KEDA scales them on their own backlog. To
+keep them scheduled ahead of other pods when the nodes run short, name a
+PriorityClass of your cluster in `criticalWorker.priorityClassName`. See
+[Critical worker tier](configuration.md#critical-worker-tier).
+
 ### Size the Postgres connections
 
-Every `app`, `worker`, `nginx` and telemetry writer pod opens up to 50
-connections to PostgreSQL (`deployment.databaseMaxOpenConnections`). Add that
-up over every pod, at the most each autoscaler allows, and keep the total below
-PostgreSQL's `max_connections`: 500 for the chart's own PostgreSQL, which ten
-pods already reach. When it does not fit:
+Every `app`, `worker`, critical worker, `nginx` and telemetry writer pod opens
+up to 50 connections to PostgreSQL (`deployment.databaseMaxOpenConnections`).
+Added up over every pod, at the most each autoscaler allows, the total has to
+stay below PostgreSQL's `max_connections`: 500 for the chart's own PostgreSQL,
+which ten pods already reach.
+
+**The chart does this sum for you.** After every install and upgrade it adds up
+each service's most pods times its pool and compares the total with what
+PostgreSQL (or PgBouncer) accepts, and when it does not fit it prints a warning
+that names what it counted and the setting to change. For a PostgreSQL of your
+own, give the chart its limit so it can check, with
+`externalPostgres.maxConnections`. When it does not fit:
 
 - **Put PgBouncer in front of PostgreSQL.** Do this once you autoscale workers,
   or with a managed PostgreSQL that limits connections, so many pods starting
@@ -283,6 +428,14 @@ pods already reach. When it does not fit:
   `-pooler`, Supabase Supavisor) instead.
 - **Or raise `max_connections`**: see
   [Increasing max_connections](../../../Docs/Postgres.md#increasing-max_connections-for-postgres).
+
+OneUptime Health, Health > Capacity and the master admins' alerts count the
+connections the same way: every connection to PostgreSQL, other roles' too,
+such as a managed service's monitoring and replication
+(`pg_stat_database.numbackends`), against `max_connections` less the slots
+PostgreSQL keeps for superusers (`superuser_reserved_connections`, and
+`reserved_connections` from PostgreSQL 16). OneUptime is refused
+`too many clients` once only those slots are left.
 
 If the app logs `Probe scheduling is at its limit`, or queue jobs fail with
 `timeout exceeded when trying to connect`, the database is slower than the
@@ -313,8 +466,8 @@ Decide where KEDA comes from before the first install that turns it on:
 
 - **Your cluster already runs KEDA:** also set `keda.install: false`. A second
   KEDA collides with the one your platform team runs.
-- **It does not:** the chart installs KEDA, but the first install needs one
-  extra pass to put KEDA's CRDs in place first.
+- **It does not:** the chart installs KEDA, in the same install that turns it
+  on: no extra pass.
 
 Both, step by step:
 [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md).
@@ -327,6 +480,11 @@ Every pod that ingests telemetry (the `worker` pods, or the `app` pods while
 Keep that under about 60% of ClickHouse's `max_concurrent_queries`, so reads
 and merges still get a turn. The chart's own ClickHouse allows 10000. A
 ClickHouse of your own that allows 100 fits about 15 such pods.
+
+The chart checks this one too, after every install and upgrade, and warns when
+the inserts at full scale-out would not fit. For a ClickHouse of your own, give
+it the limit with `externalClickhouse.maxConcurrentQueries` (ClickHouse's own
+default is 100).
 
 To grow past that, lower `telemetryFanInMaxConcurrentInserts` as you add pods,
 or turn on the telemetry writer tier: a fixed-size deployment that makes the

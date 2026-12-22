@@ -3,6 +3,7 @@ import {
   FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
   FIRST_PROBE_VERSION_WITH_TOTP_CODES,
 } from "./ProbeCapability";
+import ProbeImage from "./ProbeImage";
 
 /*
  * THE RELEASE A PROBE RUNS, AS THE PROBE SAYS IT (OneUptime issue #9759).
@@ -24,15 +25,24 @@ import {
  * A request that says neither (a probe checking its key as it starts)
  * leaves what is kept as it is.
  *
- * What is read from that, for the pages that show a custom probe's release:
+ * What is read from that, for the pages that show a probe's release:
  *
  *   - whether a probe has a feature that needs a release
  *     (getFeatureSupport): one-time codes, for the probe's page and the
- *     monitor forms that pick probes (getOneTimeCodes, #9759), and what a
- *     probe misses until it is updated (getMissedFeatures, #9815);
- *   - whether a custom probe runs an older release than the OneUptime it
- *     reports to (getReleaseStatus, #9815): the Custom Probes list and the
- *     probe's page say so, with how to update it.
+ *     monitor forms that pick probes (getOneTimeCodes, #9759, #13123), and
+ *     what a probe misses until it is updated (getMissedFeatures, #9815);
+ *   - whether a probe runs an older release than the OneUptime it reports
+ *     to (getReleaseStatus, #9815, #13123): the Custom Probes list and the
+ *     probe's page say so, with how to update it; and whether it runs a
+ *     newer one (#12960), which its page says too.
+ *
+ * A global probe is judged by the release it reports, just like a custom
+ * probe (#13123): OneUptime updates only the probes it bundles and only
+ * when their rollout succeeds, so a global probe added under Settings >
+ * Global Probes or left behind by a failed rollout can run an older
+ * release. When a global probe reports no release, its status is Unknown
+ * (never TooOld or Outdated), so it is never falsely flagged before it
+ * reports one.
  *
  * The server decides what it hands a probe from what each request declares
  * instead (ProbeCapability.TotpCodes), which needs nothing kept.
@@ -67,21 +77,22 @@ export interface ProbeVersionReport {
 
 // Whether a probe makes one-time codes, as far as OneUptime can tell.
 export enum ProbeOneTimeCodes {
-  // It does: a release from FIRST_PROBE_VERSION_WITH_TOTP_CODES on, or a global probe.
+  // It does: a release from FIRST_PROBE_VERSION_WITH_TOTP_CODES on.
   Made = "Made",
-  // It does not: it runs an older release, or says no release at all.
+  // It does not: it runs an older release, or is a custom probe that connected and says none.
   TooOld = "TooOld",
   /*
-   * Nothing says: it never connected, it runs a build that is no release,
-   * or a test or pre-release build of an older release.
+   * Nothing says: it never connected, is a global probe that says no
+   * release, runs a build that is no release, or runs a test or
+   * pre-release build of an older release.
    */
   Unknown = "Unknown",
 }
 
 /*
- * What a custom probe does only from some release on: what it misses until
- * it is updated. Add one when a probe feature needs a release a probe may
- * not run yet, with that release in PROBE_FEATURE_FIRST_RELEASES; the
+ * What a probe does only from some release on: what it misses until it is
+ * updated. Add one when a probe feature needs a release a probe may not
+ * run yet, with that release in PROBE_FEATURE_FIRST_RELEASES; the
  * Dashboard says, in the reader's words, what a probe without it cannot do
  * (Components/Probe/ProbeVersion).
  */
@@ -105,27 +116,33 @@ export const PROBE_FEATURE_FIRST_RELEASES: Readonly<
 
 // Whether a probe has a feature, as far as OneUptime can tell.
 export enum ProbeFeatureSupport {
-  // Its release, or a later one, or a global probe.
+  // Its release, or a later one.
   Supported = "Supported",
-  // An older release, or none said at all by a probe that has connected.
+  // An older release, or none said at all by a custom probe that has connected.
   TooOld = "TooOld",
   /*
-   * Nothing says: it never connected, it runs a build that is no release,
-   * or a test or pre-release build of an older release.
+   * Nothing says: it never connected, is a global probe that says no
+   * release, runs a build that is no release, or runs a test or
+   * pre-release build of an older release.
    */
   Unknown = "Unknown",
 }
 
-// Whether a custom probe runs an older release than the OneUptime it reports to.
+// Whether a probe runs an older release than the OneUptime it reports to.
 export enum ProbeReleaseStatus {
   // Older: an update is due.
   Outdated = "Outdated",
-  // The same release, or a later one.
+  // The same release.
   UpToDate = "UpToDate",
   /*
-   * Nothing is said: a global probe, a probe that never connected or runs a
-   * build that is no release, or a OneUptime that runs a test or pre-release
-   * build, or knows no release of its own.
+   * A later release (#12960): a probe started from the newest image,
+   * reporting to a self-hosted OneUptime that has not upgraded to it yet.
+   */
+  Ahead = "Ahead",
+  /*
+   * Nothing is said: a global probe that says no release, a probe that
+   * never connected or runs a build that is no release, or a OneUptime
+   * that runs a test or pre-release build, or knows no release of its own.
    */
   Unknown = "Unknown",
 }
@@ -147,7 +164,8 @@ export interface ProbeReleaseComparison {
   status: ProbeReleaseStatus;
   /*
    * The release this OneUptime runs, written canonically: set only when the
-   * probe is older, as the release to update it to.
+   * probe is older, as the release to update it to, or newer, as the
+   * release to run it at.
    */
   serverRelease: string | null;
 }
@@ -223,19 +241,19 @@ export default class ProbeReportedVersionUtil {
    * Whether this probe makes one-time codes - its getFeatureSupport for
    * ProbeFeature.OneTimeCodes:
    *
-   *   - a global probe does: OneUptime's own probes are always current, and
-   *     nobody but OneUptime can update them, so none is ever flagged;
-   *   - a probe that says its release does from
+   *   - a probe (custom or global) that says its release does from
    *     FIRST_PROBE_VERSION_WITH_TOTP_CODES on, its pre-releases included
    *     (17.1.0-rc.1 is built from the code 17.1.0 ships), and does not
-   *     before it;
+   *     before it (#13123);
    *   - a test or pre-release build of an older release cannot be told:
    *     main's test builds said 17.0.0-test and made codes (#9778);
    *   - a probe that says a build that is no release ("unknown") cannot be
    *     told: only a probe built from that code says anything, so it is not
    *     flagged;
-   *   - a probe that has connected and says no release at all is older than
-   *     the first release that says one, the first that makes codes;
+   *   - a custom probe that has connected and says no release at all is
+   *     older than the first release that says one, the first that makes
+   *     codes; a global probe that says no release cannot be told (Unknown,
+   *     not TooOld);
    *   - a probe that never connected cannot be told.
    */
   public static getOneTimeCodes(
@@ -259,18 +277,16 @@ export default class ProbeReportedVersionUtil {
    * Whether this probe has a feature that needs a release, by the rules
    * getOneTimeCodes lists: its release or a later one has it, an older
    * release has not, and a test or pre-release build of an older release
-   * cannot be told. A probe that has connected and says no release lacks
-   * every feature from FIRST_PROBE_VERSION_THAT_SAYS_ITS_RELEASE on; an
-   * older feature it may or may not have.
+   * cannot be told. A custom probe that has connected and says no release
+   * lacks every feature from FIRST_PROBE_VERSION_THAT_SAYS_ITS_RELEASE on;
+   * an older feature it may or may not have. A global probe is judged by
+   * the release it reports too (#13123), and is Unknown (never TooOld)
+   * when it reports none.
    */
   public static getFeatureSupport(
     probe: ProbeOneTimeCodesRead,
     feature: ProbeFeature,
   ): ProbeFeatureSupport {
-    if (probe.isGlobalProbe) {
-      return ProbeFeatureSupport.Supported;
-    }
-
     const firstRelease: string = PROBE_FEATURE_FIRST_RELEASES[feature];
     const reported: string = this.getReported(probe);
 
@@ -294,7 +310,7 @@ export default class ProbeReportedVersionUtil {
         : ProbeFeatureSupport.TooOld;
     }
 
-    if (!probe.lastAlive) {
+    if (probe.isGlobalProbe || !probe.lastAlive) {
       return ProbeFeatureSupport.Unknown;
     }
 
@@ -308,8 +324,8 @@ export default class ProbeReportedVersionUtil {
 
   /*
    * What this probe cannot do until it is updated, in ProbeFeature's
-   * order: every feature it is too old for. Nothing for a global probe, nor
-   * for one whose release cannot be told.
+   * order: every feature it is too old for. Nothing for a probe whose
+   * release cannot be told, including a global probe that reports none.
    */
   public static getMissedFeatures(
     probe: ProbeOneTimeCodesRead,
@@ -324,24 +340,26 @@ export default class ProbeReportedVersionUtil {
   }
 
   /*
-   * Whether a custom probe runs an older release than the OneUptime it
-   * reports to (#9815), compared by the release alone:
+   * Whether a probe runs an older release than the OneUptime it reports to
+   * (#9815, #13123), compared by the release alone:
    *
-   *   - a global probe is never flagged: OneUptime updates its own probes;
-   *   - nor is any probe while this OneUptime runs a test or pre-release
-   *     build, or knows no release of its own (a development build): a
-   *     probe updated to the newest release might never reach it, and the
-   *     sign would never go away;
-   *   - a probe that says a release is older when that release is lower -
-   *     a test or pre-release build of the server's own release is level;
-   *   - a probe that has connected and says no release is older than the
-   *     first release that says one, so older than any OneUptime from it
-   *     on;
+   *   - nothing is flagged while this OneUptime runs a test or pre-release
+   *     build, or knows no release of its own (a development build, which
+   *     says no version or 1.0.0): a probe updated to the newest release
+   *     might never reach it, and the sign would never go away;
+   *   - a probe (custom or global) that says a release is older when that
+   *     release is lower - a test or pre-release build of the server's own
+   *     release is level;
+   *   - a custom probe that has connected and says no release is older than
+   *     the first release that says one, so older than any OneUptime from
+   *     it on; a global probe that says no release cannot be told (Unknown);
    *   - a probe that never connected, or runs a build that is no release
    *     ("unknown"), cannot be told.
    *
-   * A probe ahead of the OneUptime it reports to - a self-hosted server
-   * older than the image the probe was started from - is up to date.
+   * A probe on a later release than the OneUptime it reports to - a
+   * self-hosted server older than the image the probe was started from - is
+   * Ahead (#12960): its page says so, with the release to run it at. It is
+   * never Outdated, so nobody is told it is behind.
    */
   public static getReleaseStatus(
     probe: ProbeReleaseRead,
@@ -351,13 +369,14 @@ export default class ProbeReportedVersionUtil {
       serverRelease: null,
     };
 
-    if (probe.isGlobalProbe) {
-      return unknown;
-    }
-
     const server: ParsedVersion | null = VersionUtil.parse(probe.serverVersion);
 
-    if (!server || server.prerelease) {
+    // A development build's 1.0.0 is no release either (#12960, ProbeImage).
+    if (
+      !server ||
+      server.prerelease ||
+      !ProbeImage.isRelease(probe.serverVersion)
+    ) {
       return unknown;
     }
 
@@ -368,6 +387,7 @@ export default class ProbeReportedVersionUtil {
     if (reported) {
       comparison = VersionUtil.compareReleases(reported, serverRelease);
     } else if (
+      !probe.isGlobalProbe &&
       probe.lastAlive &&
       (VersionUtil.compareReleases(
         FIRST_PROBE_VERSION_THAT_SAYS_ITS_RELEASE,
@@ -381,8 +401,12 @@ export default class ProbeReportedVersionUtil {
       return unknown;
     }
 
-    return comparison < 0
-      ? { status: ProbeReleaseStatus.Outdated, serverRelease: serverRelease }
+    if (comparison < 0) {
+      return { status: ProbeReleaseStatus.Outdated, serverRelease };
+    }
+
+    return comparison > 0
+      ? { status: ProbeReleaseStatus.Ahead, serverRelease }
       : { status: ProbeReleaseStatus.UpToDate, serverRelease: null };
   }
 
@@ -393,10 +417,11 @@ export default class ProbeReportedVersionUtil {
   /*
    * How many major releases a custom probe is behind the OneUptime it
    * reports to (#9977), or null when it is not a major release behind or
-   * that cannot be told. By getReleaseStatus' rules - never a global probe,
-   * nothing while this OneUptime runs a test or pre-release build or knows
-   * no release of its own - and only for a probe getReleaseStatus calls
-   * Outdated, so the two never disagree:
+   * that cannot be told. Applies to custom probes only (global probes belong
+   * to no project and are tracked by OneUptime Health's global-probe-release
+   * finding instead), never while this OneUptime runs a test or pre-release
+   * build or knows no release of its own, and only for a probe
+   * getReleaseStatus calls Outdated, so the two never disagree:
    *
    *   - a probe that says a release is behind by the majors between them:
    *     16.4.0 is two behind 18.0.0, and 18.0.0 none behind 18.3.0 - an
@@ -409,6 +434,10 @@ export default class ProbeReportedVersionUtil {
   public static getMajorReleaseLag(
     probe: ProbeReleaseRead,
   ): ProbeMajorReleaseLag | null {
+    if (probe.isGlobalProbe) {
+      return null;
+    }
+
     const comparison: ProbeReleaseComparison = this.getReleaseStatus(probe);
 
     if (

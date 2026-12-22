@@ -5,7 +5,7 @@ Importieren Sie das [Okta System Log](https://developer.okta.com/docs/reference/
 :::cards
 - [Die Verbindung einrichten](#die-verbindung-einrichten): Ein API-Token und das Formular der Verbindung.
 - [Was importiert wird](#was-importiert-wird): Welche Ereignisse, und wie aus jedem ein Sicherheitsereignis wird.
-- [So funktioniert das Abfragen](#so-funktioniert-das-abfragen): Das Zeitfenster jeder Abfrage, und warum es sich um 15 Minuten überlappt.
+- [So funktioniert das Abfragen](#so-funktioniert-das-abfragen): Das Zeitfenster jeder Abfrage, und warum es sich um 5 Minuten überlappt.
 - [Fehlerbehebung](#fehlerbehebung): Was jeder Fehler bedeutet und was zu ändern ist.
 :::
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **Die Veröffentlichungszeit ist der Cursor.** Ein Ereignis des System Log ist die Aktivität selbst, deshalb ist `published` sowohl der Zeitpunkt, zu dem es geschah, als auch das, was das Abfragen liest.
 - **Die erste Abfrage blickt 24 Stunden zurück**, sodass eine neue Verbindung ihre jüngsten Ereignisse sofort zeigt.
-- **Jede spätere Abfrage beginnt 15 Minuten vor dem gespeicherten Cursor.** Okta warnt, dass eine Anfrage mit einer Endzeit verzögerte Ereignisse auslassen kann, was es selten nennt. Die Überlappung liest sie bei der nächsten Abfrage. Eines, das um mehr als 15 Minuten verzögert ist, kann hinter den Cursor fallen: Importieren Sie seinen Zeitraum, um es zurückzuholen.
+- **Jede spätere Abfrage beginnt 5 Minuten vor dem gespeicherten Cursor.** Okta warnt, dass eine Anfrage mit einer Endzeit verzögerte Ereignisse auslassen kann, was es selten nennt. Die Überlappung liest sie bei der nächsten Abfrage. Eines, das um mehr als 5 Minuten verzögert ist, kann hinter den Cursor fallen: Importieren Sie seinen Zeitraum, um es zurückzuholen.
 - **Eine Abfrage liest höchstens 24 Stunden über den Cursor hinaus.** Eine Verbindung, deren Cursor zurückliegt, holt in einer Reihe von 24-Stunden-Fenstern auf, und ihre **Integrität** zeigt **Holt auf**.
 - **Duplikate werden nach `uuid` verworfen**, innerhalb des Projekts, sodass die Überlappung, ein wiederholtes Zeitfenster und ein Import nie ein Ereignis doppelt speichern.
 
@@ -129,9 +129,9 @@ Eine Abfrage liest höchstens 10.000 Ereignisse, in höchstens 20 Anfragen. Enth
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Ereignisse werden die ältesten zuerst gelesen, deshalb setzt OneUptime den Cursor auf die Veröffentlichungszeit des letzten gelesenen Ereignisses, und die nächste Abfrage beginnt genau dort, ohne die 15 Minuten Überlappung, mit derselben Fensterlänge. Eine ausgelastete Organisation holt 10.000 Ereignisse pro Abfrage auf, statt dieselben noch einmal zu lesen. Die Überlappung kehrt zurück, sobald der Cursor 15 Minuten über diesen Punkt hinaus gerückt ist.
+Ereignisse werden die ältesten zuerst gelesen, deshalb setzt OneUptime den Cursor auf die Veröffentlichungszeit des letzten gelesenen Ereignisses, und die nächste Abfrage beginnt genau dort, ohne die 5 Minuten Überlappung, mit derselben Fensterlänge. Eine ausgelastete Organisation holt 10.000 Ereignisse pro Abfrage auf, statt dieselben noch einmal zu lesen. Die Überlappung kehrt zurück, sobald der Cursor 5 Minuten über diesen Punkt hinaus gerückt ist.
 
-Kommt ein Lauf gar nicht über den gespeicherten Cursor hinaus, etwa weil schon die 15 Minuten der Überlappung mehr als 10.000 Ereignisse enthalten, verkürzt OneUptime stattdessen das Zeitfenster:
+Kommt ein Lauf gar nicht über den gespeicherten Cursor hinaus, etwa weil schon die 5 Minuten der Überlappung mehr als 10.000 Ereignisse enthalten, verkürzt OneUptime stattdessen das Zeitfenster:
 
 1. **Verkleinern.** Die nächste Abfrage liest ein halb so langes Zeitfenster ab demselben Startpunkt und halbiert weiter, bis ein Zeitfenster vollständig gelesen wird, bis hinunter zu einer Minute. Die Warnung des Laufs sagt das: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Wieder wachsen.** Nachdem ein Zeitfenster vollständig gelesen wurde, ist das nächste wieder doppelt so lang, bis zu 24 Stunden.

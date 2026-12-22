@@ -1,0 +1,481 @@
+[
+  {
+    "name": "with-monitor",
+    "stored": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000005",
+              "monitorDestination": {
+                "_type": "URL",
+                "value": "https://example.com/health"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": [
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "00000000-0000-4000-8000-000000000006",
+                        "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                        "filterCondition": "Any",
+                        "filters": [
+                          {
+                            "checkOn": "Is Online",
+                            "filterType": "False"
+                          },
+                          {
+                            "checkOn": "Response Status Code",
+                            "filterType": "Greater Than Or Equal To",
+                            "value": 400
+                          },
+                          {
+                            "checkOn": "Response Status Code",
+                            "filterType": "Less Than",
+                            "value": 200
+                          }
+                        ],
+                        "incidents": [
+                          {
+                            "title": "Website monitor is offline",
+                            "description": "Website monitor is not responding, or is responding with an error status code.",
+                            "incidentSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "00000000-0000-4000-8000-000000000003"
+                            },
+                            "autoResolveIncident": true,
+                            "id": "00000000-0000-4000-8000-000000000007",
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "alerts": [
+                          {
+                            "title": "Website monitor is offline",
+                            "description": "Website monitor is not responding, or is responding with an error status code.",
+                            "alertSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "00000000-0000-4000-8000-000000000004"
+                            },
+                            "autoResolveAlert": true,
+                            "id": "00000000-0000-4000-8000-000000000008",
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "createAlerts": false,
+                        "changeMonitorStatus": true,
+                        "createIncidents": true,
+                        "name": "Check if Website monitor is offline",
+                        "description": "This criteria checks if the Website monitor is offline or responds with an error status code"
+                      }
+                    },
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "00000000-0000-4000-8000-000000000009",
+                        "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                        "filterCondition": "All",
+                        "filters": [
+                          {
+                            "checkOn": "Is Online",
+                            "filterType": "True"
+                          },
+                          {
+                            "checkOn": "Response Status Code",
+                            "filterType": "Greater Than Or Equal To",
+                            "value": 200
+                          },
+                          {
+                            "checkOn": "Response Status Code",
+                            "filterType": "Less Than",
+                            "value": 400
+                          }
+                        ],
+                        "incidents": [],
+                        "alerts": [],
+                        "createAlerts": false,
+                        "changeMonitorStatus": true,
+                        "createIncidents": false,
+                        "name": "Check if Website monitor is online",
+                        "description": "This criteria checks if the Website monitor is online and responds with a 2xx or 3xx status code"
+                      }
+                    }
+                  ]
+                }
+              },
+              "requestType": "GET"
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "answer": {
+      "_id": "8c0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Website",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000005",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/health"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000006",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 400
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 200
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "Website monitor is offline",
+                              "description": "Website monitor is not responding, or is responding with an error status code.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000007",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "Website monitor is offline",
+                              "description": "Website monitor is not responding, or is responding with an error status code.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000008",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "isEnabled": true,
+                          "name": "Check if Website monitor is offline",
+                          "description": "This criteria checks if the Website monitor is offline or responds with an error status code"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000009",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 200
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 400
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "isEnabled": true,
+                          "name": "Check if Website monitor is online",
+                          "description": "This criteria checks if the Website monitor is online and responds with a 2xx or 3xx status code"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitorId": {
+        "_type": "ObjectID",
+        "value": "7b0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      }
+    }
+  },
+  {
+    "name": "without-monitor",
+    "stored": {
+      "_type": "MonitorSteps",
+      "value": {
+        "monitorStepsInstanceArray": [
+          {
+            "_type": "MonitorStep",
+            "value": {
+              "id": "00000000-0000-4000-8000-000000000005",
+              "monitorDestination": {
+                "_type": "URL",
+                "value": "https://example.com/health"
+              },
+              "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                  "monitorCriteriaInstanceArray": [
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "00000000-0000-4000-8000-000000000006",
+                        "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                        "filterCondition": "Any",
+                        "filters": [
+                          {
+                            "checkOn": "Is Online",
+                            "filterType": "False"
+                          },
+                          {
+                            "checkOn": "Response Status Code",
+                            "filterType": "Greater Than Or Equal To",
+                            "value": 400
+                          },
+                          {
+                            "checkOn": "Response Status Code",
+                            "filterType": "Less Than",
+                            "value": 200
+                          }
+                        ],
+                        "incidents": [
+                          {
+                            "title": "Website monitor is offline",
+                            "description": "Website monitor is not responding, or is responding with an error status code.",
+                            "incidentSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "00000000-0000-4000-8000-000000000003"
+                            },
+                            "autoResolveIncident": true,
+                            "id": "00000000-0000-4000-8000-000000000007",
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "alerts": [
+                          {
+                            "title": "Website monitor is offline",
+                            "description": "Website monitor is not responding, or is responding with an error status code.",
+                            "alertSeverityId": {
+                              "_type": "ObjectID",
+                              "value": "00000000-0000-4000-8000-000000000004"
+                            },
+                            "autoResolveAlert": true,
+                            "id": "00000000-0000-4000-8000-000000000008",
+                            "onCallPolicyIds": []
+                          }
+                        ],
+                        "createAlerts": false,
+                        "changeMonitorStatus": true,
+                        "createIncidents": true,
+                        "name": "Check if Website monitor is offline",
+                        "description": "This criteria checks if the Website monitor is offline or responds with an error status code"
+                      }
+                    },
+                    {
+                      "_type": "MonitorCriteriaInstance",
+                      "value": {
+                        "id": "00000000-0000-4000-8000-000000000009",
+                        "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                        "filterCondition": "All",
+                        "filters": [
+                          {
+                            "checkOn": "Is Online",
+                            "filterType": "True"
+                          },
+                          {
+                            "checkOn": "Response Status Code",
+                            "filterType": "Greater Than Or Equal To",
+                            "value": 200
+                          },
+                          {
+                            "checkOn": "Response Status Code",
+                            "filterType": "Less Than",
+                            "value": 400
+                          }
+                        ],
+                        "incidents": [],
+                        "alerts": [],
+                        "createAlerts": false,
+                        "changeMonitorStatus": true,
+                        "createIncidents": false,
+                        "name": "Check if Website monitor is online",
+                        "description": "This criteria checks if the Website monitor is online and responds with a 2xx or 3xx status code"
+                      }
+                    }
+                  ]
+                }
+              },
+              "requestType": "GET"
+            }
+          }
+        ],
+        "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "answer": {
+      "_id": "8c0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+      "projectId": {
+        "_type": "ObjectID",
+        "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+      },
+      "monitorType": "Website",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "00000000-0000-4000-8000-000000000005",
+                "monitorDestination": {
+                  "_type": "URL",
+                  "value": "https://example.com/health"
+                },
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000006",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000002",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "False"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 400
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 200
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "Website monitor is offline",
+                              "description": "Website monitor is not responding, or is responding with an error status code.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000003"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "00000000-0000-4000-8000-000000000007",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "Website monitor is offline",
+                              "description": "Website monitor is not responding, or is responding with an error status code.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "00000000-0000-4000-8000-000000000004"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "00000000-0000-4000-8000-000000000008",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "isEnabled": true,
+                          "name": "Check if Website monitor is offline",
+                          "description": "This criteria checks if the Website monitor is offline or responds with an error status code"
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "00000000-0000-4000-8000-000000000009",
+                          "monitorStatusId": "00000000-0000-4000-8000-000000000001",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Is Online",
+                              "filterType": "True"
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Greater Than Or Equal To",
+                              "value": 200
+                            },
+                            {
+                              "checkOn": "Response Status Code",
+                              "filterType": "Less Than",
+                              "value": 400
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "isEnabled": true,
+                          "name": "Check if Website monitor is online",
+                          "description": "This criteria checks if the Website monitor is online and responds with a 2xx or 3xx status code"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET"
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "monitorId": null
+    }
+  }
+]

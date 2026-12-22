@@ -5,7 +5,7 @@ Importér [Okta System Log](https://developer.okta.com/docs/reference/system-log
 :::cards
 - [Opsæt forbindelsen](#opsæt-forbindelsen): Et API-token og forbindelsens formular.
 - [Hvad der importeres](#hvad-der-importeres): Hvilke begivenheder, og hvordan hver bliver en sikkerhedsbegivenhed.
-- [Sådan fungerer polling](#sådan-fungerer-polling): Det vindue, hver poll læser, og hvorfor det overlapper det forrige med 15 minutter.
+- [Sådan fungerer polling](#sådan-fungerer-polling): Det vindue, hver poll læser, og hvorfor det overlapper det forrige med 5 minutter.
 - [Fejlfinding](#fejlfinding): Hvad hver fejl betyder, og hvad du skal ændre.
 :::
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **Udgivelsestidspunktet er markøren.** En System Log-begivenhed er selve aktiviteten, så `published` er både, hvornår den skete, og det, pollingen læser.
 - **Den første poll ser 24 timer tilbage**, så en ny forbindelse straks viser sine nylige begivenheder.
-- **Hver senere poll starter 15 minutter før den gemte markør.** Okta advarer om, at en anmodning med et sluttidspunkt kan udelade forsinkede begivenheder, hvilket Okta kalder sjældent. Overlappet læser dem ved den næste poll. En begivenhed, der er forsinket mere end 15 minutter, kan havne bag markøren: importér dens tidsinterval for at hente den.
+- **Hver senere poll starter 5 minutter før den gemte markør.** Okta advarer om, at en anmodning med et sluttidspunkt kan udelade forsinkede begivenheder, hvilket Okta kalder sjældent. Overlappet læser dem ved den næste poll. En begivenhed, der er forsinket mere end 5 minutter, kan havne bag markøren: importér dens tidsinterval for at hente den.
 - **En poll læser højst 24 timer forbi markøren.** En forbindelse, hvis markør er kommet bagud, indhenter i en række vinduer på 24 timer, og dens **Sundhed** viser **Indhenter**.
 - **Dubletter fjernes efter `uuid`** i projektet, så overlappet, et gentaget vindue og en import aldrig gemmer en begivenhed to gange.
 
@@ -129,9 +129,9 @@ En poll læser højst 10.000 begivenheder i højst 20 anmodninger. Når et vindu
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Begivenheder læses de ældste først, så OneUptime flytter markøren til udgivelsestidspunktet for den sidst læste begivenhed, og den næste poll starter der, uden overlappet på 15 minutter, med samme vindueslængde. En travl organisation indhenter 10.000 begivenheder pr. poll i stedet for at læse de samme igen. Overlappet vender tilbage, når markøren er rykket 15 minutter forbi det punkt.
+Begivenheder læses de ældste først, så OneUptime flytter markøren til udgivelsestidspunktet for den sidst læste begivenhed, og den næste poll starter der, uden overlappet på 5 minutter, med samme vindueslængde. En travl organisation indhenter 10.000 begivenheder pr. poll i stedet for at læse de samme igen. Overlappet vender tilbage, når markøren er rykket 5 minutter forbi det punkt.
 
-Når en kørsel slet ikke kan komme forbi den gemte markør, for eksempel fordi overlappets 15 minutter alene indeholder mere end 10.000 begivenheder, gør OneUptime i stedet vinduet kortere:
+Når en kørsel slet ikke kan komme forbi den gemte markør, for eksempel fordi overlappets 5 minutter alene indeholder mere end 10.000 begivenheder, gør OneUptime i stedet vinduet kortere:
 
 1. **Indsnævr.** Den næste poll læser et vindue, der er halvt så langt, fra det samme startpunkt, og bliver ved med at halvere, indtil et vindue læses helt, ned til ét minut. Kørslens advarsel siger det: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Voks igen.** Når et vindue er læst helt, er det næste igen dobbelt så langt, op til 24 timer.

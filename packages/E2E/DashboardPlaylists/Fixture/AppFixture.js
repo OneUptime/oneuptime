@@ -579,7 +579,27 @@ AnalyticsModelAPI.aggregate = async (options) => {
 };
 
 API.post = async (options) => {
-  unexpected(`API.post ${String(options && options.url)}`);
+  const url = String(options && options.url);
+
+  // Batched exemplar availability check (#11778).
+  if (url.indexOf("/telemetry/metrics/has-exemplars") >= 0) {
+    const names = Array.isArray(options?.data?.metricNames)
+      ? options.data.metricNames
+      : [];
+    return new HTTPResponse(
+      200,
+      {
+        hasExemplars: Object.fromEntries(
+          names.map((name) => {
+            return [name, false];
+          }),
+        ),
+      },
+      {},
+    );
+  }
+
+  unexpected(`API.post ${url}`);
   return new HTTPResponse(200, {}, {});
 };
 

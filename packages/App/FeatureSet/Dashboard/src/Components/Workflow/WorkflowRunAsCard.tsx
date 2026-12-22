@@ -1,10 +1,15 @@
 import {
+  ApiKeyRoleCoverage,
+  getWorkflowRunAsOwnedScopeWarning,
+} from "../CustomRole/CustomRoleCopy";
+import {
   CustomRoleSummary,
   loadCustomRoleGrants,
   loadCustomRoles,
 } from "../CustomRole/CustomRoleOptions";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
+import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
@@ -340,7 +345,36 @@ const WorkflowRunAsCard: FunctionComponent<ComponentProps> = (
     );
   };
 
+  const coverageOf: (roleId: string | null) => ApiKeyRoleCoverage | null = (
+    roleId: string | null,
+  ): ApiKeyRoleCoverage | null => {
+    if (!roleId) {
+      return null;
+    }
+
+    const grants: Array<TeamPermissionGrant> = grantsOf(roleId);
+
+    if (grants.length === 0) {
+      return null;
+    }
+
+    const ownedCount: number = grants.filter(
+      (grant: TeamPermissionGrant): boolean => {
+        return grant.scope === PermissionScope.Owned;
+      },
+    ).length;
+
+    return {
+      permissionCount: grants.length,
+      ownedCount: ownedCount,
+    };
+  };
+
   const currentRoleName: string | null = roleNameOf(loaded?.roleId || null);
+  const currentOwnedWarning: string | null =
+    loaded?.runAs === WorkflowRunAs.CustomRole
+      ? getWorkflowRunAsOwnedScopeWarning(translator, coverageOf(loaded.roleId))
+      : null;
   const isRaised: boolean = Boolean(
     loaded && loaded.runAs !== WorkflowRunAs.Default,
   );
@@ -501,6 +535,15 @@ const WorkflowRunAsCard: FunctionComponent<ComponentProps> = (
     values: FormValues<JSONObject>,
   ): ReactElement | undefined => {
     const picked: unknown = (values as JSONObject)[RUN_AS_KEY];
+    const pickedRoleId: string | null =
+      String((values as JSONObject)[ROLE_KEY] || "").toLowerCase() || null;
+    const pickedOwnedWarning: string | null =
+      picked === WorkflowRunAs.CustomRole
+        ? getWorkflowRunAsOwnedScopeWarning(
+            translator,
+            coverageOf(pickedRoleId),
+          )
+        : null;
     const hidden: Array<string> = [
       ...(canGiveOwner ? [] : [WorkflowRunAsCardCopy.ownerOnly]),
       ...(roles.length > 0 && givableRoles.length === 0
@@ -516,6 +559,15 @@ const WorkflowRunAsCard: FunctionComponent<ComponentProps> = (
             // Alert says its title in the reader's language.
             title={WorkflowRunAsCardCopy.ownerWarning}
             dataTestId="workflow-run-as-owner-warning"
+          />
+        ) : (
+          <></>
+        )}
+        {pickedOwnedWarning ? (
+          <Alert
+            type={AlertType.WARNING}
+            title={<span>{pickedOwnedWarning}</span>}
+            dataTestId="workflow-run-as-choice-owned-scope-warning"
           />
         ) : (
           <></>
@@ -693,6 +745,15 @@ const WorkflowRunAsCard: FunctionComponent<ComponentProps> = (
                 </p>
               );
             })}
+            {currentOwnedWarning ? (
+              <Alert
+                type={AlertType.WARNING}
+                title={<span>{currentOwnedWarning}</span>}
+                dataTestId="workflow-run-as-owned-scope-warning"
+              />
+            ) : (
+              <></>
+            )}
           </div>
         ) : (
           <></>

@@ -144,10 +144,15 @@ import {
   expectRefreshSettled,
   expectRefreshSpinning,
   refreshButton,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
 } from "./SlowLoadHarness";
 import {
   chartWindows,
   customRangeLabel,
+  Deferred,
+  deferred,
   doubleClick,
   dragAcross,
   flush,
@@ -259,6 +264,7 @@ async function mountPainted(): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  tickOnTheInterval();
   window.localStorage.clear();
   getItemMock.mockReset();
   getListMock.mockReset();
@@ -302,6 +308,88 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.useRealTimers();
+  resetTabVisibility();
+});
+
+// Every read the overview has made: the vCenter, its inventory, the analytics.
+function readsSoFar(): number {
+  return (
+    getItemMock.mock.calls.length +
+    getListMock.mock.calls.length +
+    aggregateMock.mock.calls.length
+  );
+}
+
+/*
+ * The overview shares useAutoRefresh (#12426): a tab left hidden asks for
+ * nothing, and catches up with one round the moment it is shown again. The
+ * inventory is a tick's promise: a tick that comes while it still runs
+ * waits for it rather than reading again.
+ */
+describe("VMware vCenter overview in a hidden tab, and a slow inventory", () => {
+  test("hidden for ten minutes it reads nothing; shown again, one round at once: the golden metrics and the inventory", async () => {
+    await mountPainted();
+    const reads: number = readsSoFar();
+
+    await advance(10_000);
+    await setTabVisibility("hidden");
+    await advance(10 * 60_000);
+    expect(readsSoFar()).toBe(reads);
+    expect(backlog.calls()).toHaveLength(0);
+
+    const inventoryLoads: number = getListMock.mock.calls.length;
+    await setTabVisibility("visible");
+
+    expect(backlog.calls()).toHaveLength(GOLDEN_FETCHES);
+    expect(backlog.calls().every(endsAt(at("12:10:10")))).toBe(true);
+    expect(getListMock.mock.calls.length).toBeGreaterThan(inventoryLoads);
+
+    await backlog.release(endsAt(at("12:10:10")));
+    expect(chartWindows()).toEqual(
+      same(windowOf(at("11:40:10"), at("12:10:10")), CHARTS),
+    );
+    expectRefreshSettled();
+  });
+
+  test("an inventory read that outlasts the interval is left to land: the tick that comes while it runs reads nothing, the one after it has landed reads again", async () => {
+    await mountPainted();
+    // From here the golden metrics answer at once; only the inventory is slow.
+    slow = false;
+    const answerAtOnce: (request: unknown) => Promise<unknown> =
+      getListMock.getMockImplementation() as (
+        request: unknown,
+      ) => Promise<unknown>;
+    const heldInventory: Array<() => Promise<void>> = [];
+    getListMock.mockImplementation((request: unknown): Promise<unknown> => {
+      const read: Deferred<unknown> = deferred<unknown>();
+      heldInventory.push(async (): Promise<void> => {
+        read.resolve(await answerAtOnce(request));
+        await flush();
+      });
+      return read.promise;
+    });
+
+    // 12:00:30: the tick reads the whole round; the inventory is slow.
+    await advance(AUTO_REFRESH_MS);
+    const inventoryReads: number = heldInventory.length;
+    expect(inventoryReads).toBeGreaterThan(0);
+    const golden: number = aggregateMock.mock.calls.length;
+
+    // 12:01:00: those reads are still running, so this tick reads nothing.
+    await advance(AUTO_REFRESH_MS);
+    expect(heldInventory).toHaveLength(inventoryReads);
+    expect(aggregateMock.mock.calls.length).toBe(golden);
+
+    // They land, and 12:01:30's tick reads the whole round again.
+    getListMock.mockImplementation(answerAtOnce);
+    for (const release of heldInventory) {
+      await release();
+    }
+    const listReads: number = getListMock.mock.calls.length;
+    await advance(AUTO_REFRESH_MS);
+    expect(getListMock.mock.calls.length).toBe(listReads + inventoryReads);
+    expect(aggregateMock.mock.calls.length).toBe(golden + GOLDEN_FETCHES);
+  });
 });
 
 describe("VMware vCenter overview: golden loads that outlast the auto-refresh", () => {

@@ -106,6 +106,11 @@ import ObjectID from "../../../Types/ObjectID";
 import TelemetryIngestionKeyType from "../../../Types/Telemetry/TelemetryIngestionKeyType";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 const LOCALES_DIR: string = path.resolve(
   __dirname,
@@ -241,6 +246,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   jest.useFakeTimers();
+  // The step's looks come exactly on their interval.
+  tickOnTheInterval();
   store = new Map<string, Array<Row>>();
   reads = [];
   failingReads = 0;
@@ -308,6 +315,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 async function settle(): Promise<void> {
@@ -324,6 +332,66 @@ async function advance(ms: number): Promise<void> {
     jest.advanceTimersByTime(ms);
   });
   await settle();
+}
+
+interface HeldReads {
+  // How many reads were held so far.
+  asked: () => number;
+  // Lets every read held so far answer, as the project has it now.
+  answerAll: () => Promise<void>;
+}
+
+/*
+ * From now on the reads `isHeld` picks wait until the test lets them
+ * answer; every other read answers at once, as before.
+ */
+function holdReads(
+  isHeld: (data: {
+    modelType: { new (): BaseModel };
+    query?: Record<string, unknown>;
+  }) => boolean,
+): HeldReads {
+  const getList: ReturnType<typeof jest.spyOn> = jest.spyOn(
+    ModelAPI,
+    "getList",
+  );
+  const answerNow: (data: unknown) => Promise<unknown> =
+    getList.getMockImplementation() as unknown as (
+      data: unknown,
+    ) => Promise<unknown>;
+  const waiting: Array<() => void> = [];
+  let asked: number = 0;
+
+  getList.mockImplementation(((data: {
+    modelType: { new (): BaseModel };
+    query?: Record<string, unknown>;
+  }): Promise<unknown> => {
+    if (!isHeld(data)) {
+      return answerNow(data);
+    }
+
+    asked++;
+
+    return new Promise((resolve: (value: unknown) => void) => {
+      waiting.push(() => {
+        resolve(answerNow(data));
+      });
+    });
+  }) as never);
+
+  return {
+    asked: (): number => {
+      return asked;
+    },
+    answerAll: async (): Promise<void> => {
+      await act(async () => {
+        for (const answer of waiting.splice(0)) {
+          answer();
+        }
+      });
+      await settle();
+    },
+  };
 }
 
 async function show(element: ReactElement): Promise<void> {
@@ -870,6 +938,47 @@ describe("the Add guide's last step", () => {
 
     expect(reads.length).toBe(checksThen);
   });
+
+  // #12692: never a look on top of one still running.
+  test("a look that outlasts five seconds is left to land: no look starts on top of it", async () => {
+    await show(<AddResourceGuide onboarding={KUBERNETES_CLUSTER_ONBOARDING} />);
+    // The name's lookup is done: from here on a read of the clusters is the step's look.
+    await advance(RESOURCE_NAME_LOOKUP_DELAY_MS);
+
+    const looks: HeldReads = holdReads(
+      (data: { modelType: { new (): BaseModel } }): boolean => {
+        return data.modelType === KubernetesCluster;
+      },
+    );
+
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+    expect(looks.asked()).toBe(1);
+
+    // Half a minute goes by while it runs: not a look among them.
+    await advance(6 * RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+    expect(looks.asked()).toBe(1);
+
+    // It answers: nothing yet.
+    await looks.answerAll();
+    expect(
+      screen.getByTestId("resource-connection-waiting"),
+    ).toBeInTheDocument();
+
+    // The cluster arrives: the next look, on the next tick - not the six it skipped - sees it.
+    arrive({
+      modelType: KubernetesCluster,
+      id: 6,
+      name: "my-cluster",
+      nameField: "clusterIdentifier",
+    });
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+    expect(looks.asked()).toBe(2);
+    await looks.answerAll();
+
+    expect(screen.getByTestId("connected-resource-name")).toHaveTextContent(
+      "my-cluster",
+    );
+  });
 });
 
 describe("a resource that names itself", () => {
@@ -1287,6 +1396,70 @@ describe("a telemetry guide's last step, for data that names no service", () => 
     return screen.getByTestId("telemetry-documentation-first-data");
   }
 
+  /*
+   * #12692: the key and the services are looked at every five seconds only
+   * while the tab is shown - none while it is hidden, one each on coming
+   * back - and never a look on top of one still running.
+   */
+  test("hidden for an hour neither the key nor the services are looked at; shown again, each once at once, and again five seconds later", async () => {
+    await openLogsGuideForFluentBit();
+    const keys: number = keyChecks();
+    const services: number = serviceChecks();
+
+    await setTabVisibility("hidden");
+    await advance(60 * 60 * 1000);
+    expect(keyChecks()).toBe(keys);
+    expect(serviceChecks()).toBe(services);
+
+    await setTabVisibility("visible");
+    await settle();
+    expect(keyChecks()).toBe(keys + 1);
+    expect(serviceChecks()).toBe(services + 1);
+
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS - 1);
+    expect(keyChecks()).toBe(keys + 1);
+    expect(serviceChecks()).toBe(services + 1);
+    await advance(1);
+    expect(keyChecks()).toBe(keys + 2);
+    expect(serviceChecks()).toBe(services + 2);
+  });
+
+  test("a look at the key that outlasts five seconds is left to land: no look starts on top of it", async () => {
+    const step: HTMLElement = await openLogsGuideForFluentBit();
+
+    const looks: HeldReads = holdReads(
+      (data: {
+        modelType: { new (): BaseModel };
+        query?: Record<string, unknown>;
+      }): boolean => {
+        return (
+          data.modelType === TelemetryIngestionKey &&
+          data.query?.["_id"] !== undefined
+        );
+      },
+    );
+
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+    expect(looks.asked()).toBe(1);
+
+    // Half a minute goes by while it runs: not a look among them.
+    await advance(6 * RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+    expect(looks.asked()).toBe(1);
+
+    // It answers: nothing sent yet.
+    await looks.answerAll();
+
+    // FluentBit's first batch: the next look, on the next tick - not the six it skipped - sees it.
+    sendWithKey(PRODUCTION_KEY_ID);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+    expect(looks.asked()).toBe(2);
+    await looks.answerAll();
+
+    expect(
+      within(step).getByTestId("resource-connection-data-arrived"),
+    ).toBeInTheDocument();
+  });
+
   test("the Logs Setup Guide: FluentBit's first logs finish it, though they name no service, with a link to the explorer", async () => {
     const step: HTMLElement = await openLogsGuideForFluentBit();
 
@@ -1384,7 +1557,11 @@ describe("a telemetry guide's last step, for data that names no service", () => 
 
     const keyChecksThen: number = keyChecks();
     const serviceChecksThen: number = serviceChecks();
-    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 3);
+
+    // A look at a time, each answered before the next is due (#12692).
+    for (let look: number = 0; look < 3; look++) {
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+    }
 
     expect(keyChecks()).toBe(keyChecksThen);
     expect(serviceChecks()).toBe(serviceChecksThen + 3);

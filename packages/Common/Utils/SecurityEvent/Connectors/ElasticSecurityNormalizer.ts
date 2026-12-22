@@ -20,6 +20,7 @@ import {
   contentHashEventUid,
   flattenPayload,
   parseEventTime,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 
 /*
@@ -406,7 +407,7 @@ export default class ElasticSecurityNormalizer {
     }
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time),
       /*
        * The search hit's _id is the alert's stable identifier (it equals
        * kibana.alert.uuid for detection alerts); a bare document falls

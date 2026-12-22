@@ -192,13 +192,7 @@ export const HOW_IT_WORKS_CATEGORY_SUMMARIES: ReadonlyArray<HowItWorksCategorySu
     {
       categoryKey: "navbar.categories.ai",
       summary: translationKey(
-        "Ask questions about your systems, and get findings before you ask.",
-      ),
-    },
-    {
-      categoryKey: "navbar.categories.code",
-      summary: translationKey(
-        "Connect your repositories, and let AI change your code and open pull requests.",
+        "Get proactive AI findings, connect your repositories, and let AI change your code and open pull requests.",
       ),
     },
     {

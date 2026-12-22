@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident、monitor<br/>等每種資源"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | 此命令使用的 API 金鑰 | `ONEUPTIME_API_KEY`，然後是情境的金鑰 |
 | `--url <url>` | 此命令使用的 OneUptime 位址 | `ONEUPTIME_URL`，然後是情境的 URL |
 | `--context <name>` | 此命令使用的已儲存情境 | 目前情境 |
-| `-o, --output <format>` | `json`、`table` 或 `wide` | 終端機中為 `table`，管道中為 `json` |
+| `-o, --output <format>` | `json`、`table`、`wide` 或 `yaml` | 終端機中為 `table`，管道中為 `json` |
 | `--json` | 等同於 `-o json` | |
+| `-q, --quiet` | 僅輸出資源 ID，每行一個 | |
 | `--no-color` | 不帶顏色地印出 | 帶顏色，除非設定了 `NO_COLOR` |
 | `-V, --version` | 印出 CLI 的版本 | |
 | `-h, --help` | 顯示命令的說明 | |
@@ -103,7 +104,7 @@ oneuptime context delete <name>
 
 ## 資源命令
 
-`<resource>` 是某種記錄的命令，來自 [資源](#資源) 表格，例如 `incident` 或 `monitor`。資源帶有 API 為它接受的操作，大多數是全部六種，`oneuptime <resource> --help` 會列出它自己的操作。範例請參閱 [資源操作](/docs/cli/resource-operations)。
+`<resource>` 是某種記錄的命令，來自 [資源](#資源) 表格，例如 `incident` 或 `monitor`。資源帶有 API 為它接受的操作，大多數是全部七種，`oneuptime <resource> --help` 會列出它自己的操作。範例請參閱 [資源操作](/docs/cli/resource-operations)。
 
 ### `oneuptime <resource> list`
 
@@ -192,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | 選項 | 必要 | 說明 |
 | --- | --- | --- |
+| `--query <json>` | 否 | JSON 形式的篩選。不給出時為金鑰可讀取的所有記錄 |
+
+### `oneuptime <resource> count-by-group`
+
+依一到三個欄位的值統計記錄，每個值印出一列及其數量，數量最多的在前，最多 1,000 列。
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| 選項 | 必要 | 說明 |
+| --- | --- | --- |
+| `--group-by <fields>` | 是 | 一到三個欄位，以逗號分隔，例如 `currentIncidentStateId`。`oneuptime <resource> count-by-group --help` 會列出資源可以分組的欄位 |
 | `--query <json>` | 否 | JSON 形式的篩選。不給出時為金鑰可讀取的所有記錄 |
 
 ### `oneuptime <resource> fields`
@@ -322,6 +336,7 @@ CLI 與 OneUptime 一同發布，因此 `oneuptime resources` 列出的是你所
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | 無，或在提供 `--workflows-run-as` 時為 `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` 和 `groupBy` |
 
 動作會讀取專案的各個狀態和該記錄，然後像儀表板按鈕那樣在記錄的狀態時間軸上建立一列：對事件執行 `acknowledge` 會建立一個 `incident-state-timeline`。`add-note` 建立一個 `incident-internal-note`，加上 `--public` 時則建立一個 `incident-public-note`。電子郵件旗標會先列出專案中使用該地址的團隊成員。當 OneUptime 拒絕金鑰無法讀取的欄位時，列出或讀取會去掉該欄位重新請求。
 
@@ -370,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-在一次建置之後，從 CI 或 Xcode 建置階段傳送 iOS 應用程式的 dSYM，讓 **例外** 中它的當機和卡頓的框架以其函式命名，並在不同版本之間按函式分組。它在你的電腦上讀取每個 dSYM：一個 `.dSYM` 套件、包含它們的資料夾（例如封存的 `dSYMs` 資料夾）、App Store Connect 提供的包含它們的 zip，或 dSYM 的 DWARF 檔案。它只傳送每個二進位檔的 UUID、架構和函式名稱，並使用遙測擷取金鑰寫入，而不是 API 金鑰。函式已被移除的二進位檔會被略過，並發出警告。請參閱 [上傳 dSYM](/docs/rum/mobile-setup#上傳-dsym)。
+在一次建置之後，從 CI 或 Xcode 建置階段傳送 iOS 應用程式的 dSYM，讓 **例外** 中它的當機和卡頓的框架以其函式命名，並在不同版本之間按函式分組。它在你的電腦上讀取每個 dSYM：一個 `.dSYM` 套件、包含它們的資料夾（例如封存的 `dSYMs` 資料夾）、App Store Connect 提供的包含它們的 zip，或 dSYM 的 DWARF 檔案。它只傳送每個二進位檔的 UUID、架構和函式名稱，並使用遙測擷取金鑰寫入，而不是 API 金鑰。函式已被移除的二進位檔會被略過，並發出警告。當 OneUptime 忙碌並要求它等待時，它會依要求等待（最長 1 分鐘）後重新傳送；第 5 次嘗試仍被拒絕時，它會失敗。請參閱 [上傳 dSYM](/docs/rum/mobile-setup#上傳-dsym)。
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -421,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-檢查 CLI 憑證、伺服器可達性、CLI 與伺服器版本一致性、驗證狀態，以及使用管理員金鑰時檢查 `/api/admin/health/doctor`。
+檢查 CLI 憑證、伺服器可達性、CLI 與伺服器版本一致性、驗證狀態；使用主 API 金鑰時，還會檢查伺服器自身的檢查所發現的問題：也就是 Admin Dashboard 中 OneUptime 健康狀態所列出的問題，來自 `/api/admin/health/doctor`。
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+當伺服器列出需要修正的問題（例如 PostgreSQL 沒有回應）時，`server-health` 檢查會失敗，命令隨後以代碼 1 結束。當某個問題只值得查看，或伺服器的某項檢查無法執行時，它會發出警告；只有在伺服器沒有發現任何問題時，它才會通過。每個問題都會連同修正方式列在該檢查之下。使用任何其他 API 金鑰時，會略過此檢查。
+
+使用 `--json` 時，`server-health` 檢查會有一份 `findings` 清單，每一項都有伺服器的固定 `id`（例如 `postgres` 或 `setup-email`）、`level`（`fix` 或 `warn`）、`title`、`sentence`、`fix` 和 `link`（修正它的 Admin Dashboard 頁面或指南），以及一份 `unchecked` 清單，列出無法執行的檢查，每一項都有 `check`、`title` 和 `sentence`。
+
+使用 `--compose` 或 `--kubernetes` 時，它會直接檢查安裝本身，不需要 API 金鑰。`--compose` 會在以 Docker Compose 安裝 OneUptime 的資料夾（指定的資料夾或目前的資料夾）中執行 `npm run doctor` 的檢查：也就是該資料夾自己的檢查，因此一律是安裝在那裡的版本的檢查。它會使用你 `PATH` 中的 `node` 執行這些檢查，與 `npm run doctor` 相同。`--kubernetes` 會在任何裝有 `kubectl` 的電腦上（包括 Windows，不需要 bash、jq 或 curl）檢查 `kubectl` 能連到的 Helm 發行：每個 Pod 以及某個 Pod 無法啟動或不斷重新啟動的原因、它們執行所在的節點、升級的 migrate Job、PersistentVolumeClaim、自動調整規模、chart 在你的 values 中發現的內容、在 app Pod 內詢問 OneUptime 認為自身出了什麼問題，以及從你的電腦能否以它信任的憑證，透過大家開啟的位址連到這個 OneUptime。`--context` 在那裡指定 kubectl 情境，作用與 `--kube-context` 相同。`diagnose.sh` 仍會從資料庫的 Pod 內部檢查資料庫，並檢查資源使用量和 ingress，以及寫出支援套件。
+
+兩者都會先列出最嚴重的發現，每項發現都附有修正方法，使用 `npm run doctor` 和 `diagnose.sh` 給它們的 ID，並以相同的說法列出 OneUptime 認為自身出了什麼問題。使用 `--json` 時，兩者都會把這次執行輸出為一份格式固定的 JSON 文件，也就是 `Scripts/Install/DoctorReport.schema.json` 所描述的格式，其中的 `tool` 在 `--compose` 時為 `npm-run-doctor`，在 `--kubernetes` 時為 `oneuptime-doctor`。使用 `-q` 時，一切正常就不會輸出任何內容，否則只輸出需要注意的事項。沒有需要修正的問題時，兩者都以 `0` 結束；有需要修正的問題時以 `1` 結束。`--compose` 就像 `npm run doctor` 一樣，只在 doctor 本身無法執行或無法完成時以 `2` 結束：它不接受的選項、沒有安裝任何 OneUptime 的資料夾、無法寫出的支援套件，或它本身的錯誤。OneUptime 自身無法執行的檢查會列在那裡，但不會改變結束代碼。`--kubernetes` 就像 `diagnose.sh` 一樣，在沒有需要修正的問題、但某項檢查無法執行或所有檢查都無法執行時以 `2` 結束：收到了它不接受的選項、沒有 `kubectl`、無法連到叢集、無法判斷 OneUptime 執行所在的命名空間、Kubernetes 沒有給予某項檢查所需的權限、`kubectl` 無法讀取某項檢查所需的內容、`--component` 指定了 OneUptime 沒有執行的元件，或 OneUptime 自身的某項檢查無法執行。
+
+| 選項 | 必要 | 說明 | 預設值 |
+| --- | --- | --- | --- |
+| `--compose [folder]` | 否 | 以 `npm run doctor` 的檢查，檢查在此資料夾中以 Docker Compose 安裝的 OneUptime | 目前的資料夾 |
+| `--kubernetes` | 否 | 檢查 `kubectl` 能連到的 OneUptime Helm 發行 | |
+| `-n, --namespace <namespace>` | 否 | 搭配 `--kubernetes`：OneUptime 執行所在的命名空間 | 帶有 `appname=oneuptime` 標籤的 Pod 所在的命名空間 |
+| `-r, --release <release>` | 否 | 搭配 `--kubernetes`：Helm 發行 | 從 app Pod 的標籤讀取 |
+| `--kube-context <context>` | 否 | 搭配 `--kubernetes`：要使用的 kubectl 情境 | 目前的情境 |
+| `--component <component>` | 否 | 搭配 `--kubernetes`：只讀取此元件的日誌，例如 `app` 或 `nginx` | 每個元件 |
+| `--all` | 否 | 也列出通過的檢查 | |
+| `--logs` | 否 | 顯示每個元件記錄的錯誤 | |
+| `--since <duration>` | 否 | 搭配 `--logs`：要往回讀取多久，例如 `30m`、`6h` 或 `2d` | `1h` |
+| `--reference <reference>` | 否 | 搭配 `--compose`：顯示提及錯誤訊息所給參考編號的日誌行 | |
+| `--fix` | 否 | 搭配 `--compose`：提供它能進行的每項修正，並在你回答是時進行 | |
+| `--yes` | 否 | 搭配 `--fix`：不經詢問就進行它提供的每項修正 | |
+| `--bundle` | 否 | 搭配 `--compose`：另外寫出一個可附加到支援請求的封存檔。在 Kubernetes 上，由 `diagnose.sh --bundle` 寫出 | |
 
 ### `oneuptime logs`
 
@@ -443,11 +484,11 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | 否 | 篩選符合此文字的日誌內容 | |
 | `--limit <n>` | 否 | 每次查詢傳回的最大日誌筆數 | `50` |
 | `-f, --follow` | 否 | 持續輪詢新日誌直到中斷 | |
-| `--interval <seconds>` | 否 | 啟用 `--follow` 時的輪詢間隔（秒） | `2` |
+| `--interval <seconds>` | 否 | 啟用 `--follow` 時的輪詢間隔（秒）。每次輪詢沒有新日誌時，等待時間加倍，最長 30 秒；有新日誌到達時恢復為此間隔 | `2` |
 
 ### `oneuptime completion`
 
-產生適用於 `bash`、`zsh` 或 `fish` 的 Shell 補全指令碼。
+產生適用於 `bash`、`zsh`、`fish` 或 `powershell` 的 Shell 補全指令碼。 The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
 
 ```bash
 oneuptime completion <shell>
@@ -455,7 +496,16 @@ oneuptime completion <shell>
 
 | 引數 | 必要 | 說明 |
 | --- | --- | --- |
-| `<shell>` | 是 | 目標 Shell：`bash`、`zsh` 或 `fish` |
+| `<shell>` | 是 | 目標 Shell：`bash`、`zsh`、`fish` 或 `powershell` |
+
+Load the script in your shell's startup file:
+
+| Shell | Line to add |
+| --- | --- |
+| bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
+| zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |
+| fish (`~/.config/fish/config.fish`) | `oneuptime completion fish \| source` |
+| PowerShell (`$PROFILE`) | `oneuptime completion powershell \| Out-String \| Invoke-Expression` |
 
 ### `oneuptime version`
 

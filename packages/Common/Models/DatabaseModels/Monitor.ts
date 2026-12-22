@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Host from "./Host";
 import KubernetesCluster from "./KubernetesCluster";
 import DockerHost from "./DockerHost";
@@ -29,8 +28,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -48,21 +45,11 @@ import IncomingEmailMonitorRequest from "../../Types/Monitor/IncomingEmailMonito
 import IncomingMonitorRequest from "../../Types/Monitor/IncomingMonitor/IncomingMonitorRequest";
 import { IncomingRequestSecretProblem } from "../../Types/Monitor/IncomingMonitor/IncomingRequestSecret";
 import MonitorSteps from "../../Types/Monitor/MonitorSteps";
-import MonitorStepsColumnTransformer from "../../Types/Monitor/MonitorStepsColumnTransformer";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import ServerMonitorResponse from "../../Types/Monitor/ServerMonitor/ServerMonitorResponse";
 import HashedString from "../../Types/HashedString";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
 
 @OperationalResource()
@@ -125,15 +112,6 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 })
 @CrudApiEndpoint(new Route("/monitor"))
 @SlugifyColumn("name", "slug")
-@Index(
-  "IDX_monitor_auto_provisioned_device_template_unique",
-  ["autoProvisionedNetworkDeviceId", "monitorTemplateId"],
-  {
-    unique: true,
-    where:
-      '"deletedAt" IS NULL AND "autoProvisionedNetworkDeviceId" IS NOT NULL AND "monitorTemplateId" IS NOT NULL',
-  },
-)
 /*
  * INDEXES. Heartbeats, telemetry sweeps, server reports and status changes
  * rewrite rows here all the time, and an update can only be HOT (no index
@@ -152,7 +130,6 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * hands it the first page without sorting the whole project. It also serves
  * every other read by project, and the project's foreign key.
  */
-@Index(["projectId", "isArchived", "createdAt"])
 /*
  * The monitors made for a network device: the device's pages, the alert
  * policy engine, and the device delete - its count of them and its foreign
@@ -161,9 +138,6 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * imply. (A device poll and trap find their monitors through
  * MonitorNetworkDevice.)
  */
-@Index(["autoProvisionedNetworkDeviceId"], {
-  where: '"autoProvisionedNetworkDeviceId" IS NOT NULL',
-})
 /*
  * The monitors a person tied to a network device (networkDeviceId, issue
  * #9545): the device's pages, the duplicate check an import runs for each
@@ -171,32 +145,16 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * and would otherwise read the whole table to find them. Partial, so it
  * holds - and costs a write for - only the monitors that are tied.
  */
-@Index("IDX_monitor_network_device", ["networkDeviceId"], {
-  where: '"networkDeviceId" IS NOT NULL',
-})
 /*
  * A type's monitors in id order: the heartbeat and server sweeps
  * (Workers/Utils/MonitorSweep) page through one type by id, and the
  * telemetry sweep reads its types.
  */
-@Index(["monitorType", "_id"])
 /*
  * The Monitors menu's Probes Disconnected, No Probe Enabled and Disabled
  * counts (Pages/Monitor/SideMenu.tsx), counted again on every change to a
  * monitor, and their pages: each holds only the monitors it counts.
  */
-@Index(["projectId"], {
-  where:
-    '"isAllProbesDisconnectedFromThisMonitor" = true AND "isArchived" = false AND "deletedAt" IS NULL',
-})
-@Index(["projectId"], {
-  where:
-    '"isNoProbeEnabledOnThisMonitor" = true AND "isArchived" = false AND "deletedAt" IS NULL',
-})
-@Index(["projectId"], {
-  where:
-    '"disableActiveMonitoring" = true AND "isArchived" = false AND "deletedAt" IS NULL',
-})
 /*
  * The monitors a probe may check now: not archived, not paused by anyone,
  * a manual incident or a maintenance event, not deleted - the monitor's
@@ -208,10 +166,6 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * count's cap. It names no column a frequent write moves; only a pause,
  * resume, archive or delete writes its entry.
  */
-@Index(["_id"], {
-  where:
-    '"isArchived" = false AND "disableActiveMonitoring" = false AND "disableActiveMonitoringBecauseOfManualIncident" = false AND "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false AND "deletedAt" IS NULL',
-})
 /*
  * Serves the lookup of a name the project requires to be one of its kind
  * (RequiredUniqueNames, #10761): the project and the name as it reads, an
@@ -219,14 +173,12 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_MONITOR_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "Monitor",
-})
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
 @TableMetadata({
   tableName: "Monitor",
   singularName: "Monitor",
@@ -284,18 +236,6 @@ export default class Monitor extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -327,11 +267,6 @@ export default class Monitor extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -362,7 +297,6 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
   @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
@@ -371,11 +305,6 @@ export default class Monitor extends BaseModel {
     description: "Any friendly name for this monitor",
     canReadOnRelationQuery: true,
     example: "Production API Server",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -415,10 +344,6 @@ export default class Monitor extends BaseModel {
     example:
       "Monitors the health and availability of our main production API server",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -443,12 +368,6 @@ export default class Monitor extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     example: "production-api-server",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -481,18 +400,6 @@ export default class Monitor extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -521,11 +428,6 @@ export default class Monitor extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -585,11 +487,6 @@ export default class Monitor extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -618,10 +515,6 @@ export default class Monitor extends BaseModel {
     description:
       "When this monitor was archived. Empty while it is not archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -646,18 +539,6 @@ export default class Monitor extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -679,11 +560,6 @@ export default class Monitor extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -722,23 +598,6 @@ export default class Monitor extends BaseModel {
     title: "Labels",
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 
@@ -779,23 +638,6 @@ export default class Monitor extends BaseModel {
       "Parent monitors this monitor depends on. When a parent is offline (or in one of the configured suppression statuses), alerts and incidents from this monitor are suppressed at creation time — the monitor keeps evaluating and its status timeline still updates.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorDependency",
-    inverseJoinColumn: {
-      name: "dependsOnMonitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-  })
   public dependsOnMonitors?: Array<Monitor> = undefined;
 
   @ColumnAccessControl({
@@ -833,23 +675,6 @@ export default class Monitor extends BaseModel {
     title: "Suppress Alerts When Parent Monitor Status Is",
     description:
       "Parent monitor statuses that suppress this monitor's alerts and incidents. When empty, statuses flagged as offline suppress (the default). Only used when Depends On Monitors is set.",
-  })
-  @ManyToMany(
-    () => {
-      return MonitorStatus;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorDependencySuppressionStatus",
-    inverseJoinColumn: {
-      name: "monitorStatusId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
   })
   public suppressAlertsWhenParentMonitorStatuses?: Array<MonitorStatus> =
     undefined;
@@ -902,23 +727,6 @@ export default class Monitor extends BaseModel {
     description:
       "Hosts this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
   })
-  @ManyToMany(
-    () => {
-      return Host;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorHost",
-    inverseJoinColumn: {
-      name: "hostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-  })
   public hosts?: Array<Host> = undefined;
 
   @ColumnAccessControl({
@@ -956,23 +764,6 @@ export default class Monitor extends BaseModel {
     title: "Kubernetes Clusters",
     description:
       "Kubernetes clusters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
-  })
-  @ManyToMany(
-    () => {
-      return KubernetesCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorKubernetesCluster",
-    inverseJoinColumn: {
-      name: "kubernetesClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
   })
   public kubernetesClusters?: Array<KubernetesCluster> = undefined;
 
@@ -1012,23 +803,6 @@ export default class Monitor extends BaseModel {
     description:
       "Docker hosts this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
   })
-  @ManyToMany(
-    () => {
-      return DockerHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorDockerHost",
-    inverseJoinColumn: {
-      name: "dockerHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-  })
   public dockerHosts?: Array<DockerHost> = undefined;
 
   @ColumnAccessControl({
@@ -1066,23 +840,6 @@ export default class Monitor extends BaseModel {
     title: "Podman Hosts",
     description:
       "Podman hosts this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
-  })
-  @ManyToMany(
-    () => {
-      return PodmanHost;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorPodmanHost",
-    inverseJoinColumn: {
-      name: "podmanHostId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
   })
   public podmanHosts?: Array<PodmanHost> = undefined;
 
@@ -1122,23 +879,6 @@ export default class Monitor extends BaseModel {
     description:
       "Proxmox clusters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
   })
-  @ManyToMany(
-    () => {
-      return ProxmoxCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorProxmoxCluster",
-    inverseJoinColumn: {
-      name: "proxmoxClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-  })
   public proxmoxClusters?: Array<ProxmoxCluster> = undefined;
 
   @ColumnAccessControl({
@@ -1176,23 +916,6 @@ export default class Monitor extends BaseModel {
     title: "XCP-ng Pools",
     description:
       "XCP-ng pools this monitor watches. Incidents and alerts it creates are linked to them.",
-  })
-  @ManyToMany(
-    () => {
-      return XcpNgPool;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorXcpNgPool",
-    inverseJoinColumn: {
-      name: "xcpNgPoolId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
   })
   public xcpNgPools?: Array<XcpNgPool> = undefined;
 
@@ -1232,23 +955,6 @@ export default class Monitor extends BaseModel {
     description:
       "OpenStack clouds this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
   })
-  @ManyToMany(
-    () => {
-      return OpenStackCloud;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorOpenStackCloud",
-    inverseJoinColumn: {
-      name: "openStackCloudId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-  })
   public openStackClouds?: Array<OpenStackCloud> = undefined;
 
   @ColumnAccessControl({
@@ -1286,23 +992,6 @@ export default class Monitor extends BaseModel {
     title: "vCenters",
     description:
       "VMware vCenters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
-  })
-  @ManyToMany(
-    () => {
-      return VMwareVCenter;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorVMwareVCenter",
-    inverseJoinColumn: {
-      name: "vmwareVCenterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
   })
   public vmwareVCenters?: Array<VMwareVCenter> = undefined;
 
@@ -1342,23 +1031,6 @@ export default class Monitor extends BaseModel {
     description:
       "Ceph clusters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
   })
-  @ManyToMany(
-    () => {
-      return CephCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorCephCluster",
-    inverseJoinColumn: {
-      name: "cephClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-  })
   public cephClusters?: Array<CephCluster> = undefined;
 
   @ColumnAccessControl({
@@ -1396,23 +1068,6 @@ export default class Monitor extends BaseModel {
     title: "Storage Arrays",
     description:
       "Storage arrays this monitor watches. Incidents and alerts it creates are linked to them.",
-  })
-  @ManyToMany(
-    () => {
-      return StorageArray;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorStorageArray",
-    inverseJoinColumn: {
-      name: "storageArrayId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
   })
   public storageArrays?: Array<StorageArray> = undefined;
 
@@ -1452,23 +1107,6 @@ export default class Monitor extends BaseModel {
     description:
       "Cloud resources this monitor watches. Incidents and alerts it creates are linked to them.",
   })
-  @ManyToMany(
-    () => {
-      return CloudResource;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorCloudResource",
-    inverseJoinColumn: {
-      name: "cloudResourceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-  })
   public cloudResources?: Array<CloudResource> = undefined;
 
   @ColumnAccessControl({
@@ -1506,23 +1144,6 @@ export default class Monitor extends BaseModel {
     title: "Docker Swarm Clusters",
     description:
       "Docker Swarm clusters this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
-  })
-  @ManyToMany(
-    () => {
-      return DockerSwarmCluster;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorDockerSwarmCluster",
-    inverseJoinColumn: {
-      name: "dockerSwarmClusterId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
   })
   public dockerSwarmClusters?: Array<DockerSwarmCluster> = undefined;
 
@@ -1562,23 +1183,6 @@ export default class Monitor extends BaseModel {
     description:
       "IoT fleets this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
   })
-  @ManyToMany(
-    () => {
-      return IoTFleet;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorIoTFleet",
-    inverseJoinColumn: {
-      name: "iotFleetId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-  })
   public iotFleets?: Array<IoTFleet> = undefined;
 
   @ColumnAccessControl({
@@ -1616,23 +1220,6 @@ export default class Monitor extends BaseModel {
     title: "Databases",
     description:
       "Databases this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
-  })
-  @ManyToMany(
-    () => {
-      return DatabaseServer;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorDatabaseServer",
-    inverseJoinColumn: {
-      name: "databaseServerId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
   })
   public databaseServers?: Array<DatabaseServer> = undefined;
 
@@ -1672,23 +1259,6 @@ export default class Monitor extends BaseModel {
     description:
       "Services this monitor watches. Incidents and alerts it creates are linked to them, so OneUptime AI can investigate and fix them there.",
   })
-  @ManyToMany(
-    () => {
-      return Service;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorService",
-    inverseJoinColumn: {
-      name: "serviceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-  })
   public services?: Array<Service> = undefined;
 
   @ColumnAccessControl({
@@ -1720,18 +1290,6 @@ export default class Monitor extends BaseModel {
     description:
       "The template this monitor is linked to. The template's sync buttons copy its configuration onto the monitors linked to it.",
   })
-  @ManyToOne(
-    () => {
-      return MonitorTemplate;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorTemplateId" })
   public monitorTemplate?: MonitorTemplate = undefined;
 
   @ColumnAccessControl({
@@ -1762,7 +1320,6 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1770,11 +1327,6 @@ export default class Monitor extends BaseModel {
     title: "Monitor Template ID",
     description:
       "ID of the Monitor Template this monitor is linked to. Null for a monitor linked to no template.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorTemplateId?: ObjectID = undefined;
 
@@ -1832,11 +1384,6 @@ export default class Monitor extends BaseModel {
       "ID of the Monitor Template this monitor was created from, kept when it is linked to another template or unlinked. Imports, auto import rules and alert policies never make that template's monitor again for the device this monitor checks. Empty for a monitor made from no template, and for one made before this was recorded that is still linked to its template.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdFromMonitorTemplateId?: ObjectID = undefined;
 
   /*
@@ -1885,11 +1432,6 @@ export default class Monitor extends BaseModel {
       "ID of the Network Alert Policy that made this monitor and let it go when a person moved it to another template or unlinked it. The policy never makes another monitor for the device this monitor checks. Empty for a monitor no policy let go.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public releasedFromNetworkAlertPolicyId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1917,27 +1459,6 @@ export default class Monitor extends BaseModel {
     description:
       "Network Device that caused this monitor to be provisioned automatically",
   })
-  @ManyToOne(
-    () => {
-      return NetworkDevice;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Service deletion removes automatic monitors through MonitorService.
-       * RESTRICT is the final race backstop: a monitor inserted after that
-       * preflight makes the device delete fail instead of being silently
-       * cascade-deleted without authorization or lifecycle hooks.
-       */
-      onDelete: "RESTRICT",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({
-    name: "autoProvisionedNetworkDeviceId",
-    foreignKeyConstraintName: "FK_monitor_auto_provisioned_network_device",
-  })
   public autoProvisionedNetworkDevice?: NetworkDevice = undefined;
 
   @ColumnAccessControl({
@@ -1961,11 +1482,6 @@ export default class Monitor extends BaseModel {
     title: "Auto-Provisioned Network Device ID",
     description:
       "ID of the Network Device that caused this monitor to be provisioned automatically",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public autoProvisionedNetworkDeviceId?: ObjectID = undefined;
 
@@ -2025,22 +1541,6 @@ export default class Monitor extends BaseModel {
     description:
       "The network device this monitor checks. It is listed on the device's pages, and imports and auto import rules count it so the device never gets a second monitor of the same kind.",
   })
-  @ManyToOne(
-    () => {
-      return NetworkDevice;
-    },
-    {
-      eager: false,
-      nullable: true,
-      // A person made the monitor: the device going unties it, nothing more.
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({
-    name: "networkDeviceId",
-    foreignKeyConstraintName: "FK_monitor_network_device",
-  })
   public networkDevice?: NetworkDevice = undefined;
 
   @ColumnAccessControl({
@@ -2078,11 +1578,6 @@ export default class Monitor extends BaseModel {
     title: "Network Device ID",
     description:
       "ID of the network device this monitor checks, when a person made it for that device. Null for a monitor that checks no device, and for one an import made (see Auto-Provisioned Network Device ID).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public networkDeviceId?: ObjectID = undefined;
 
@@ -2122,11 +1617,6 @@ export default class Monitor extends BaseModel {
     example: "Automatic",
     allowedValues: Object.values(NetworkDeviceTieSource),
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public networkDeviceTieSource?: NetworkDeviceTieSource | null = undefined;
 
   @ColumnAccessControl({
@@ -2154,24 +1644,6 @@ export default class Monitor extends BaseModel {
     description:
       "The Network Alert Policy that provisioned this monitor, when one did. A policy owns the monitors it creates: it removes them when a device leaves the policy's scope or the policy is deleted, and it never touches monitors it did not create. System-managed.",
   })
-  @ManyToOne(
-    () => {
-      return NetworkAlertPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting a policy deletes its monitors through the engine, with
-       * lifecycle hooks. SET NULL is only the backstop for a monitor the
-       * engine could not reach: it becomes an ordinary auto-provisioned
-       * monitor rather than a dangling reference.
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "networkAlertPolicyId" })
   public networkAlertPolicy?: NetworkAlertPolicy = undefined;
 
   @ColumnAccessControl({
@@ -2188,7 +1660,6 @@ export default class Monitor extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -2196,11 +1667,6 @@ export default class Monitor extends BaseModel {
     title: "Network Alert Policy ID",
     description:
       "ID of the Network Alert Policy that provisioned this monitor, when one did",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public networkAlertPolicyId?: ObjectID = undefined;
 
@@ -2232,11 +1698,6 @@ export default class Monitor extends BaseModel {
     description: "What is the type of this monitor? Website? API? etc.",
     example: "API",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public monitorType?: MonitorType = undefined;
 
@@ -2275,17 +1736,6 @@ export default class Monitor extends BaseModel {
     title: "Current Monitor Status",
     description: "Whats the current status of this monitor?",
   })
-  @ManyToOne(
-    () => {
-      return MonitorStatus;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "currentMonitorStatusId" })
   public currentMonitorStatus?: MonitorStatus = undefined;
 
   @ColumnAccessControl({
@@ -2316,7 +1766,6 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -2332,11 +1781,6 @@ export default class Monitor extends BaseModel {
      * the monitor only (#9985).
      */
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public currentMonitorStatusId?: ObjectID = undefined;
 
@@ -2394,13 +1838,80 @@ export default class Monitor extends BaseModel {
      * before.
      */
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    // A browser build declares it without the monitor types (issue #8821).
-    transformer: MonitorStepsColumnTransformer,
-  })
   public monitorSteps?: MonitorSteps = undefined;
+
+  /*
+   * THE STEPS A PROBE IS HANDED, KEPT READY (OneUptime issue #12302).
+   *
+   * A probe is handed each monitor it claims with its steps as a probe
+   * checks them: the criteria taken out (the server judges every result
+   * from Postgres; a probe never reads them) and the flags a probe reads in
+   * their place worked out from them first - `useHeadRequest` for a
+   * Website, `checkDnssec` for DNS, and the retry hints for a Website or an
+   * API (`healthyErrorStatusCodes`, `retrySlowResponses`, #12305)
+   * (ClaimedMonitor.stripCriteriaForProbe).
+   * The claim used to read every claimed monitor's whole steps for that, on
+   * every check: the criteria with their incident and alert templates,
+   * usually TOASTed, five to eight times what the probe is handed - read
+   * into classes only to be thrown away.
+   *
+   * These are those steps (ClaimedMonitor.deriveProbeMonitorSteps), and the
+   * claim reads them in their place (MonitorProbeService
+   * .attachMonitorStepsToClaimedRows). Only the claim writes them, from the
+   * steps it read, when it finds them missing or made by an older release,
+   * and only onto the version of the row it read them from. Postgres empties
+   * them on every insert and whenever a write changes the monitor's steps or
+   * type - through the service, hook-free, a data migration's, or a
+   * server's still running the previous release (the triggers of migration
+   * AddProbeMonitorSteps) - so they are never made from older steps than the
+   * monitor holds.
+   *
+   * Written as JSON, not through the steps' own transformer: that writes a
+   * step without what only travels to a probe (MonitorStep.toDatabaseJSON),
+   * the two flags among them.
+   *
+   * Nobody else reads or writes them: no role, no relation, no API document.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Probe Monitor Steps",
+    description:
+      "The monitor's steps as a probe is handed them: without their criteria, with the flags a probe reads in their place. Kept by OneUptime from Monitor Steps and emptied whenever those change. Never exposed via the API.",
+    canReadOnRelationQuery: false,
+    hideColumnInDocumentation: true,
+    serverOwned: ServerOwned.Always,
+  })
+  public probeMonitorSteps?: JSONObject = undefined;
+
+  /*
+   * Which way of making Probe Monitor Steps made them
+   * (PROBE_MONITOR_STEPS_VERSION): a release that hands a probe something
+   * more, or less, counts up, and reads none made the older way - it makes
+   * them again, and a server still on the older release never writes over
+   * the newer ones.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: false,
+    title: "Probe Monitor Steps Version",
+    description:
+      "Which version of OneUptime's probe steps Probe Monitor Steps were made by. Kept by OneUptime. Never exposed via the API.",
+    canReadOnRelationQuery: false,
+    hideColumnInDocumentation: true,
+    serverOwned: ServerOwned.Always,
+  })
+  public probeMonitorStepsVersion?: number = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -2437,11 +1948,6 @@ export default class Monitor extends BaseModel {
     description:
       'How often would you like OneUptime to monitor this resource? A 5-field cron expression, not a label: "*/5 * * * *" is every five minutes.',
     example: "*/5 * * * *",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public monitoringInterval?: string = undefined;
 
@@ -2480,10 +1986,6 @@ export default class Monitor extends BaseModel {
     title: "Custom Fields",
     description: "Custom Fields on this resource.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public customFields?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -2500,7 +2002,6 @@ export default class Monitor extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -2510,11 +2011,6 @@ export default class Monitor extends BaseModel {
     title: "Are Owners Notified Of Resource Creation?",
     description: "Are owners notified of when this resource is created?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotifiedOfResourceCreation?: boolean = undefined;
 
@@ -2566,11 +2062,6 @@ export default class Monitor extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public disableActiveMonitoring?: boolean = undefined;
 
   /*
@@ -2620,11 +2111,6 @@ export default class Monitor extends BaseModel {
     defaultValue: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public keepResponseContent?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2649,6 +2135,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2657,10 +2144,6 @@ export default class Monitor extends BaseModel {
     description:
       "This field is for Incoming Request monitor only. When was the last time we checked the heartbeat?",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public incomingRequestMonitorHeartbeatCheckedAt?: Date = undefined;
 
@@ -2686,6 +2169,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2694,10 +2178,6 @@ export default class Monitor extends BaseModel {
       "This field is for Telemetry Monitor only. When is the next time we should monitor?",
     // Every evaluation of the monitor moves it (#9985).
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public telemetryMonitorNextMonitorAt?: Date = undefined;
 
@@ -2723,6 +2203,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2731,10 +2212,6 @@ export default class Monitor extends BaseModel {
       "This field is for Telemetry Monitor only. When was the last time we monitored?",
     // Every evaluation of the monitor moves it (#9985).
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public telemetryMonitorLastMonitorAt?: Date = undefined;
 
@@ -2792,10 +2269,6 @@ export default class Monitor extends BaseModel {
     description:
       "When a check result, heartbeat, email, agent report or evaluation first reached this monitor. Empty while nothing has measured it yet: its status is then only the one every monitor is created in. A manual monitor, whose status a person sets, holds the time it was created.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstMeasuredAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -2813,6 +2286,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: true,
     isDefaultValueColumn: true,
@@ -2825,11 +2299,6 @@ export default class Monitor extends BaseModel {
     title: "Disable Monitoring because of Ongoing Maintenance Event",
     description: "Disable Monitoring because of Ongoing Maintenance Event",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public disableActiveMonitoringBecauseOfScheduledMaintenanceEvent?: boolean =
     undefined;
@@ -2849,6 +2318,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: true,
     isDefaultValueColumn: true,
@@ -2862,11 +2332,6 @@ export default class Monitor extends BaseModel {
     description:
       "True while an open incident declared by hand pauses this monitor's checks: one that lists it and pauses monitoring, on a monitor that does not keep monitoring during incidents. Set by OneUptime; it cannot be written.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public disableActiveMonitoringBecauseOfManualIncident?: boolean = undefined;
 
@@ -2922,11 +2387,6 @@ export default class Monitor extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public keepMonitoringDuringIncidents?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2951,6 +2411,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2958,10 +2419,6 @@ export default class Monitor extends BaseModel {
     description:
       "This field is for Server Monitor only. When was the last time we received a request?",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public serverMonitorRequestReceivedAt?: Date = undefined;
 
@@ -2996,7 +2453,12 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -3009,11 +2471,6 @@ export default class Monitor extends BaseModel {
     title: "Server Monitor Secret Key",
     description:
       "This field is for Server Monitor only. Secret Key to authenticate the request.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serverMonitorSecretKey?: ObjectID = undefined;
 
@@ -3030,7 +2487,6 @@ export default class Monitor extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.HashedString,
     computed: true,
@@ -3038,12 +2494,6 @@ export default class Monitor extends BaseModel {
     title: "Server Monitor Secret Key Hash",
     description:
       "The lookup hash of serverMonitorSecretKey, which a request that presents the key finds this record by. OneUptime writes it with every write of the key; nobody reads or writes it through the API.",
-  })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
   })
   public serverMonitorSecretKeyHash?: HashedString = undefined;
 
@@ -3078,7 +2528,12 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -3091,11 +2546,6 @@ export default class Monitor extends BaseModel {
     title: "Incoming Request Secret Key",
     description:
       "This field is for Incoming Request Monitor only. Secret Key to authenticate the request.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incomingRequestSecretKey?: ObjectID = undefined;
 
@@ -3112,7 +2562,6 @@ export default class Monitor extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.HashedString,
     computed: true,
@@ -3120,12 +2569,6 @@ export default class Monitor extends BaseModel {
     title: "Incoming Request Secret Key Hash",
     description:
       "The lookup hash of incomingRequestSecretKey, which a request that presents the key finds this record by. OneUptime writes it with every write of the key; nobody reads or writes it through the API.",
-  })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
   })
   public incomingRequestSecretKeyHash?: HashedString = undefined;
 
@@ -3159,15 +2602,12 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Incoming Monitor Request",
     description:
       "The latest request this monitor received, as its logs keep it: secrets masked, and no headers or body when it keeps no request content.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public incomingMonitorRequest?: IncomingMonitorRequest = undefined;
 
@@ -3196,10 +2636,6 @@ export default class Monitor extends BaseModel {
     description:
       "The latest request as it came, for the heartbeat check to judge again. Only the server reads it.",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public incomingMonitorRequestAsReceived?: IncomingMonitorRequest = undefined;
 
@@ -3233,16 +2669,13 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Request With Secret At",
     description:
       "About when this Incoming Request monitor last received a request that sent one of its project's incoming request secrets, to the nearest five minutes. Empty until one does.",
     example: "2026-11-15T09:30:00Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public incomingRequestWithSecretAt?: Date = undefined;
 
@@ -3261,16 +2694,13 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Request Without Secret At",
     description:
       "About when this Incoming Request monitor last received a request without a valid incoming request secret, to the nearest five minutes - refused if its project requires one. Recorded only while the project has a secret.",
     example: "2026-11-15T09:30:00Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public incomingRequestWithoutSecretAt?: Date = undefined;
 
@@ -3289,6 +2719,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     required: false,
     title: "Last Request Without Secret Reason",
@@ -3296,11 +2727,6 @@ export default class Monitor extends BaseModel {
       "Why the request in Last Request Without Secret At had no valid secret: it sent none, or one that is not one of the project's.",
     allowedValues: Object.values(IncomingRequestSecretProblem),
     example: IncomingRequestSecretProblem.NoSecret,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public incomingRequestWithoutSecretReason?: IncomingRequestSecretProblem =
     undefined;
@@ -3338,7 +2764,12 @@ export default class Monitor extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -3351,11 +2782,6 @@ export default class Monitor extends BaseModel {
     title: "Incoming Email Secret Key",
     description:
       "This field is for Incoming Email Monitor only. Secret Key used to generate unique email address.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incomingEmailSecretKey?: ObjectID = undefined;
 
@@ -3372,7 +2798,6 @@ export default class Monitor extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.HashedString,
     computed: true,
@@ -3380,12 +2805,6 @@ export default class Monitor extends BaseModel {
     title: "Incoming Email Secret Key Hash",
     description:
       "The lookup hash of incomingEmailSecretKey, which a request that presents the key finds this record by. OneUptime writes it with every write of the key; nobody reads or writes it through the API.",
-  })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
   })
   public incomingEmailSecretKeyHash?: HashedString = undefined;
 
@@ -3429,12 +2848,6 @@ export default class Monitor extends BaseModel {
       "This field is for Incoming Email Monitor only. A custom name for this monitor's inbound email address: the part before the @, on the server's inbound email domain. While set, it replaces the generated monitor-{secret key} address. Must be unique across all monitors. Set to null to go back to the generated address.",
     example: "nightly-backups",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: true,
-  })
   public incomingEmailCustomLocalPart?: string = undefined;
 
   @ColumnAccessControl({
@@ -3452,16 +2865,13 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
     title: "Incoming Email Monitor Last Email Received At",
     description:
       "This field is for Incoming Email Monitor only. When was the last email received?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public incomingEmailMonitorLastEmailReceivedAt?: Date = undefined;
 
@@ -3480,15 +2890,12 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Incoming Email Monitor Request",
     description:
       "This field is for Incoming Email Monitor only. Last email data received.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public incomingEmailMonitorRequest?: IncomingEmailMonitorRequest = undefined;
 
@@ -3507,6 +2914,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -3514,10 +2922,6 @@ export default class Monitor extends BaseModel {
       "When was the last time we checked the heartbeat for incoming email?",
     description:
       "This field is for Incoming Email monitor only. When was the last time we checked the heartbeat?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public incomingEmailMonitorHeartbeatCheckedAt?: Date = undefined;
 
@@ -3543,15 +2947,12 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Server Monitor Response",
     description: "Server Monitor Response for Server Monitor",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public serverMonitorResponse?: ServerMonitorResponse = undefined;
 
@@ -3570,17 +2971,13 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: false,
     title: "All Probes Disconnected From This Monitor",
     description:
       "All Probes Disconnected From This Monitor. Is this monitor not being monitored?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public isAllProbesDisconnectedFromThisMonitor?: boolean = undefined;
 
@@ -3599,17 +2996,13 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: false,
     title: "No Probe Enabled On This Monitor",
     description:
       "No Probe Enabled On This Monitor. Is this monitor not being monitored?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public isNoProbeEnabledOnThisMonitor?: boolean = undefined;
 
@@ -3648,10 +3041,6 @@ export default class Monitor extends BaseModel {
     description:
       "Minimum number of probes that must agree on a status before the monitor status changes. If null, all enabled and connected probes must agree.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public minimumProbeAgreement?: number = undefined;
 
   @ColumnAccessControl({
@@ -3665,10 +3054,6 @@ export default class Monitor extends BaseModel {
     type: TableColumnType.JSON,
     title: "Post Updates To Workspace Channel Name",
     description: "Post Updates To Workspace Channel Name",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public postUpdatesToWorkspaceChannels?: Array<NotificationRuleWorkspaceChannel> =
     undefined;

@@ -2,19 +2,21 @@ import React, { useEffect } from "react";
 import { View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { ThemeProvider, useTheme } from "./theme";
 import { AuthProvider } from "./hooks/useAuth";
 import { ProjectProvider } from "./hooks/useProject";
-import { queryClient } from "./api/queryClient";
+import { queryCachePersistOptions, queryClient } from "./api/queryClient";
 import RootNavigator from "./navigation/RootNavigator";
 import OfflineBanner from "./components/OfflineBanner";
+import { ToastProvider } from "./components/Toast";
 import { WindowLayoutProvider } from "./layout/WindowLayoutProvider";
 import { ProjectSwitcherHost } from "./components/ProjectSwitcher";
 import {
   recordUserActivity,
   startUserActivityTracking,
 } from "./auth/userActivity";
+import { startQueryManagers } from "./api/queryManagers";
 
 /*
  * A touch anywhere in the app is its person using it (auth/userActivity),
@@ -62,6 +64,14 @@ export default function App(): React.JSX.Element {
     return startUserActivityTracking();
   }, []);
 
+  /*
+   * And react-query hears it too: whether the app is on the screen, and
+   * whether the phone has a network (api/queryManagers).
+   */
+  useEffect((): (() => void) => {
+    return startQueryManagers();
+  }, []);
+
   return (
     <SafeAreaProvider>
       {/*
@@ -69,15 +79,20 @@ export default function App(): React.JSX.Element {
        * unfold or a split-screen resize re-lays the app out in place.
        */}
       <WindowLayoutProvider>
-        <QueryClientProvider client={queryClient}>
+        <PersistQueryClientProvider
+          client={queryClient}
+          persistOptions={queryCachePersistOptions}
+        >
           <ThemeProvider>
-            <AuthProvider>
-              <ProjectProvider>
-                <AppContent />
-              </ProjectProvider>
-            </AuthProvider>
+            <ToastProvider>
+              <AuthProvider>
+                <ProjectProvider>
+                  <AppContent />
+                </ProjectProvider>
+              </AuthProvider>
+            </ToastProvider>
           </ThemeProvider>
-        </QueryClientProvider>
+        </PersistQueryClientProvider>
       </WindowLayoutProvider>
     </SafeAreaProvider>
   );

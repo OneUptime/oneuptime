@@ -51,6 +51,10 @@ const SAMPLES: Record<string, Uint8Array> = {
   [MimeType.tiff]: bytes([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00]),
   [MimeType.avif]: bytes([0x00, 0x00, 0x00, 0x1c], "ftypavif", [0, 0, 0, 0]),
   [MimeType.heic]: bytes([0x00, 0x00, 0x00, 0x18], "ftypheic", [0, 0, 0, 0]),
+  [MimeType.mp4]: bytes([0x00, 0x00, 0x00, 0x18], "ftypisom", [0, 0, 0, 0]),
+  [MimeType.webm]: bytes([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]),
+  [MimeType.mov]: bytes([0x00, 0x00, 0x00, 0x14], "ftypqt  ", [0, 0, 0, 0]),
+  [MimeType.ogv]: bytes("OggS", [0x00, 0x02, 0x00, 0x00]),
   [MimeType.pdf]: bytes("%PDF-1.7\n%", [0xe2, 0xe3, 0xcf, 0xd3], "\n1 0 obj"),
   [MimeType.rtf]: bytes("{\\rtf1\\ansi Hello}"),
   [MimeType.doc]: bytes([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0]),
@@ -146,6 +150,17 @@ describe("the same bytes under another kind's type fail", () => {
   test("an AVIF is not a HEIC, and a HEIC is not an AVIF", () => {
     expect(check(MimeType.heic, SAMPLES[MimeType.avif]!)).toBe(false);
     expect(check(MimeType.avif, SAMPLES[MimeType.heic]!)).toBe(false);
+    expect(check(MimeType.mp4, SAMPLES[MimeType.avif]!)).toBe(false);
+    expect(check(MimeType.mp4, SAMPLES[MimeType.heic]!)).toBe(false);
+  });
+
+  test("classic QuickTime .mov atoms without ftyp pass as mov", () => {
+    expect(check(MimeType.mov, bytes([0x00, 0x00, 0x00, 0x08], "moov"))).toBe(
+      true,
+    );
+    expect(check(MimeType.mov, bytes([0x00, 0x00, 0x00, 0x08], "mdat"))).toBe(
+      true,
+    );
   });
 });
 

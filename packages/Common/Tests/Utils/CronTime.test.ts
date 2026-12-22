@@ -17,7 +17,8 @@ describe("CronTime", () => {
   });
 
   test("should return every hour", () => {
-    expect(EVERY_HOUR).toEqual("1 * * * *");
+    // Minute 0: the workers give each hourly job a minute of its own.
+    expect(EVERY_HOUR).toEqual("0 * * * *");
   });
 
   test("should return every five minute", () => {

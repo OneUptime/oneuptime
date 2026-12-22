@@ -307,6 +307,28 @@ describe("where a person stands", () => {
     ).toBe(WhoWasToldStatus.Sending);
   });
 
+  /*
+   * REGRESSION (#13776): a page's step lists a channel once its provider
+   * takes the notification (OnCallPageChannel.getOnCallPageChannelsOut), so
+   * a page whose notifications are still with their senders lists none:
+   * its person is being sent to, not told - and a page that then fails
+   * never read as told.
+   */
+  test("sending while their page's step lists no channel yet and a notification is on its way", () => {
+    expect(
+      getWhoWasToldPersonStatus({
+        pages: [{ status: OnCallTestPageStepStatus.Paged, channels: [] }],
+        notifications: [sending, sending],
+      }),
+    ).toBe(WhoWasToldStatus.Sending);
+    expect(
+      getWhoWasToldPersonStatus({
+        pages: [{ status: OnCallTestPageStepStatus.Paged, channels: [] }],
+        notifications: [sending, failed],
+      }),
+    ).toBe(WhoWasToldStatus.Sending);
+  });
+
   test("failed when nothing went out and something failed", () => {
     expect(
       getWhoWasToldPersonStatus({ pages: [], notifications: [failed, failed] }),

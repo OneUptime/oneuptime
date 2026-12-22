@@ -296,6 +296,105 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 3b. Sovereign air-gapped feature overlay: SIP Voice Gateway, ClamAV with
+#     private mirror, ClickHouse S3/Ceph cold tiering, internal CA bundle,
+#     and declarative GitOps offline Enterprise license.
+# ---------------------------------------------------------------------------
+cat >"${WORK_DIR}/sovereign-air-gapped.yaml" <<'YAML'
+worker:
+  enabled: true
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: pbx.internal.local
+clamav:
+  enabled: true
+  privateMirror: https://clamav-mirror.internal.gov
+clickhouse:
+  tieredStorage:
+    enabled: true
+    type: s3
+    diskName: cold_object_storage
+    policyName: hot_to_cold
+    moveFactor: "0.2"
+    cache:
+      enabled: true
+      path: /var/lib/clickhouse/disks/cold_cache/
+      maxSize: 10Gi
+    s3:
+      endpoint: https://ceph-rgw.internal.local/clickhouse/
+      useEnvironmentCredentials: false
+      existingSecret:
+        name: clickhouse-s3-creds
+ssl:
+  trustedCaBundle:
+    existingConfigMap: internal-root-ca
+    key: ca.crt
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: offline-license-secret
+YAML
+
+render "${WORK_DIR}/sovereign.yaml" -f "${WORK_DIR}/sovereign-air-gapped.yaml" -f "$AIR_GAPPED_VALUES"
+split_workloads "${WORK_DIR}/sovereign.yaml" "${WORK_DIR}/sovereign.d"
+check_pull_secrets "sovereign air-gapped stack" "${WORK_DIR}/sovereign.d"
+check_registry "sovereign air-gapped stack" "${WORK_DIR}/sovereign.d"
+
+assert_present "sovereign stack includes sip-voice-gateway image from ${REGISTRY}" \
+    "$(images_of "${WORK_DIR}/sovereign.d/Deployment@oneuptime-sip-voice-gateway")" \
+    "${REGISTRY}/oneuptime/sip-voice-gateway:"
+assert_present "sovereign stack includes clamav image from ${REGISTRY}" \
+    "$(images_of "${WORK_DIR}/sovereign.d/Deployment@oneuptime-clamav")" \
+    "${REGISTRY}/clamav/clamav:"
+
+# Internal CA bundle mounted across App, Worker, Probe, ClickHouse, SipVoiceGateway, and ClamAV.
+for workload in \
+    "Deployment@oneuptime-app" \
+    "Deployment@oneuptime-worker" \
+    "Deployment@oneuptime-sip-voice-gateway" \
+    "Deployment@oneuptime-clamav"; do
+    assert_present "sovereign ${workload} mounts internal trusted CA bundle" \
+        "$(cat "${WORK_DIR}/sovereign.d/${workload}")" \
+        "oneuptime-trusted-ca-certificates"
+done
+sovereign_clickhouse="$(find "${WORK_DIR}/sovereign.d" -name 'StatefulSet@*clickhouse*' | head -n 1)"
+assert_present "sovereign ClickHouse StatefulSet mounts internal trusted CA bundle" \
+    "$(cat "$sovereign_clickhouse")" \
+    "oneuptime-trusted-ca-certificates"
+sovereign_probe="$(find "${WORK_DIR}/sovereign.d" -name 'Deployment@*probe*' | head -n 1)"
+assert_present "sovereign probe mounts internal trusted CA bundle" \
+    "$(cat "$sovereign_probe")" \
+    "oneuptime-trusted-ca-certificates"
+
+# ClamAV private mirror renders freshclam.conf without database.clamav.net and wires CA env vars.
+clamav_cm="$(documents_of_kind "${WORK_DIR}/sovereign.yaml" ConfigMap)"
+assert_present "sovereign ClamAV ConfigMap points to privateMirror" \
+    "$clamav_cm" "PrivateMirror https://clamav-mirror.internal.gov"
+assert_absent "sovereign ClamAV ConfigMap never references database.clamav.net" \
+    "$clamav_cm" "database.clamav.net"
+assert_eq "sovereign ClamAV sets CURL_CA_BUNDLE" \
+    "/etc/oneuptime/trusted-ca/ca-certificates.pem" \
+    "$(env_value_of "${WORK_DIR}/sovereign.d/Deployment@oneuptime-clamav" CURL_CA_BUNDLE)"
+assert_eq "sovereign ClamAV sets SSL_CERT_FILE" \
+    "/etc/oneuptime/trusted-ca/ca-certificates.pem" \
+    "$(env_value_of "${WORK_DIR}/sovereign.d/Deployment@oneuptime-clamav" SSL_CERT_FILE)"
+
+# ClickHouse tiered storage + trusted-ca XML configured cleanly.
+assert_present "sovereign ClickHouse ConfigMaps include cold_object_storage and hot_to_cold" \
+    "$clamav_cm" "cold_object_storage"
+assert_present "sovereign ClickHouse ConfigMaps include trusted-ca.xml openSSL config" \
+    "$clamav_cm" "ca-certificates.pem"
+
+# Declarative GitOps offline Enterprise license mounted on runtime pods.
+assert_eq "sovereign app sets ENTERPRISE_LICENSE_TOKEN_FILE" \
+    "/etc/oneuptime/license/token" \
+    "$(env_value_of "${WORK_DIR}/sovereign.d/Deployment@oneuptime-app" ENTERPRISE_LICENSE_TOKEN_FILE)"
+assert_eq "sovereign worker sets ENTERPRISE_LICENSE_TOKEN_FILE" \
+    "/etc/oneuptime/license/token" \
+    "$(env_value_of "${WORK_DIR}/sovereign.d/Deployment@oneuptime-worker" ENTERPRISE_LICENSE_TOKEN_FILE)"
+
+# ---------------------------------------------------------------------------
 # 4. Without imagePullSecrets nothing is written: no empty key in any pod,
 #    so an install that never set it upgrades with no change.
 # ---------------------------------------------------------------------------
@@ -339,15 +438,25 @@ agent_images() {
 }
 
 render_agent "${WORK_DIR}/agent-stock.yaml"
-assert_eq "a stock agent chart renders six images, none from the registry" "0" \
+assert_eq "a stock lightweight agent chart renders its image from outside the registry" "0" \
     "$(agent_images "${WORK_DIR}/agent-stock.yaml" | grep -c "^${REGISTRY}/" || true)"
-assert_eq "a stock agent chart runs the six images the values name" "6" \
+assert_eq "a stock lightweight agent chart runs the collector image" "1" \
     "$(agent_images "${WORK_DIR}/agent-stock.yaml" | wc -l | tr -d ' ')"
 
+render_agent "${WORK_DIR}/agent-stock-full.yaml" --set profile=full
+assert_eq "a full-profile agent chart renders five images, none from the registry" "0" \
+    "$(agent_images "${WORK_DIR}/agent-stock-full.yaml" | grep -c "^${REGISTRY}/" || true)"
+assert_eq "a full-profile agent chart runs the five images the values name" "5" \
+    "$(agent_images "${WORK_DIR}/agent-stock-full.yaml" | wc -l | tr -d ' ')"
+
 render_agent "${WORK_DIR}/agent-air-gapped.yaml" -f "$AGENT_VALUES"
-assert_eq "every image of the agent comes from ${REGISTRY}" "" \
+assert_eq "every image of the lightweight agent comes from ${REGISTRY}" "" \
     "$(agent_images "${WORK_DIR}/agent-air-gapped.yaml" | grep -v "^${REGISTRY}/" || true)"
-assert_eq "the values move all six images" "6" \
-    "$(agent_images "${WORK_DIR}/agent-air-gapped.yaml" | wc -l | tr -d ' ')"
+
+render_agent "${WORK_DIR}/agent-air-gapped-full.yaml" --set profile=full -f "$AGENT_VALUES"
+assert_eq "every image of the agent comes from ${REGISTRY}" "" \
+    "$(agent_images "${WORK_DIR}/agent-air-gapped-full.yaml" | grep -v "^${REGISTRY}/" || true)"
+assert_eq "the values move all five images" "5" \
+    "$(agent_images "${WORK_DIR}/agent-air-gapped-full.yaml" | wc -l | tr -d ' ')"
 
 harness_report

@@ -36,7 +36,7 @@ flowchart TB
 3. The Runner asks OneUptime for work every 5 seconds, and reports that it is alive every 60 seconds.
 4. When you write a JavaScript, Bash, SSH or kubectl step, you pick the Runner from a dropdown under the step's **More fields**. The step is bound to that Runner. A step that picks none runs on the project's default Runner, if you set one, and a JavaScript step otherwise on **Global Runner**.
 5. When the step runs, the Worker queues a job with `targetAgentId` set to that Runner. Only that Runner can claim it.
-6. The Runner runs the job locally — `bash -c <script>` for Bash and kubectl, an `isolated-vm` sandbox for JavaScript, an SSH connection that runs the script with bash on the machine — captures the result, hides the step's secrets in it, and posts it back. The Worker resumes the runbook with the result.
+6. The Runner runs the job locally — `bash -c <script>` for Bash and kubectl, the Runner's own JavaScript sandbox for JavaScript, an SSH connection that runs the script with bash on the machine — captures the result, hides the step's secrets in it, and posts it back. The Worker resumes the runbook with the result.
 
 The Runner only needs **outbound HTTPS** to your OneUptime instance. It does not accept any inbound connections.
 
@@ -66,7 +66,7 @@ Global Runners are the Runners OneUptime runs for every project. A JavaScript st
 
 A global Runner runs the steps of many projects, so each step is kept apart from every other:
 
-- Each step runs in an `isolated-vm` sandbox of its own, made for that step and thrown away after it: no files, no processes, no environment variables, and nothing kept from one step to the next. The sandbox itself runs in a process started for that one step, as a user of its own: the process holds none of the Runner's key, settings or files, and it ends with the step. The step's process also has no network of its own — it can open no socket — so code that got out of the sandbox reaches nothing by itself, not your cluster, your Docker Compose network, the Kubernetes API or a cloud metadata endpoint; the Runner makes the step's HTTP requests for it, through the same check. This holds on Docker Compose and in Kubernetes, including OpenShift's restricted security context, with no extra capability.
+- Each step runs in a JavaScript sandbox of its own, made for that step and thrown away after it: no files, no processes, no environment variables, and nothing kept from one step to the next. The sandbox itself runs in a process started for that one step, as a user of its own: the process holds none of the Runner's key, settings or files, and it ends with the step. The step's process also has no network of its own — it can open no socket — so code that got out of the sandbox reaches nothing by itself, not your cluster, your Docker Compose network, the Kubernetes API or a cloud metadata endpoint; the Runner makes the step's HTTP requests for it, through the same check. This holds on Docker Compose and in Kubernetes, including OpenShift's restricted security context, with no extra capability.
 - Its HTTP requests reach public internet addresses only, never a private, loopback or link-local address or a cloud metadata endpoint, so a global Runner never reaches your network.
 - It gets a secret variable only when the variable's **Global Runners can use it** switch is on, and only for a step of the variable's own project.
 - A project runs at most three steps on global Runners at once, so no project keeps them to itself.
@@ -86,6 +86,20 @@ On OneUptime Cloud, OneUptime runs them. A self-hosted install runs one of its o
 A master admin can add more, to run steps and code fixes from other hosts: in the Admin Dashboard, open **Settings**, then **Global Runners**, create one, and run the command its **Show ID and Key** gives on a host that can reach the internet. Keep that container's defaults: one started with `no-new-privileges`, or without the `SETUID` and `SETGID` capabilities, cannot run each step as a user of its own, so its steps run as the Runner's own user, each still in a process of its own, and its log says so.
 
 To turn the bundled one off, set `GLOBAL_RUNNER_REPLICAS=0` in Docker Compose's `config.env`, or `globalRunner.enabled` to `false` in the Helm chart. With no global Runner at all, **Runbooks → Runners** lists your own Runners only, and every JavaScript step and every code repository picks one of them.
+
+### When a global Runner stops heartbeating
+
+A global Runner has no owners to tell, so OneUptime tells the master admins when one stops heartbeating:
+
+- **OneUptime Health**, in the Admin Dashboard, names each global Runner that has not heartbeated for 5 minutes, and since when. While no other global Runner heartbeats, it is something to fix, since runbook steps that use global Runners wait and then fail. It is gone as soon as the Runner heartbeats again.
+- The **Outage Notifications** say when a global Runner goes offline, and once more when none is, as they do when email or the global probes stop. See [Be told when email or the probes stop](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop).
+- The checklist at `/admin/setup` says whether a global Runner heartbeats, while there is one.
+
+A global Runner that never heartbeated is not said to be offline, since nobody has started it yet, and the minutes OneUptime itself was down are not counted. While Runbooks and Code are both switched off on the server, nothing is said of global Runners.
+
+To bring one back, start its container again on its host, and read its log for the reason. For the install's own, check the `global-runner` service in Docker Compose, or the `globalRunner` deployment in the Helm chart. Delete a global Runner you added that is gone for good on the **Global Runners** page.
+
+The **Global Runners** page also says each one's release under its status, and when it is older than the server's: pull its image again and restart it.
 
 ## Before you begin
 
@@ -125,7 +139,17 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
+```
+
+Every OneUptime serves the install script for its own release: the command below downloads it from `https://oneuptime.com`, so on a self-hosted OneUptime replace it with your URL. The install script is saved as `install.sh` first, so you can read it before you run it.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Verify the agent is connected
@@ -137,7 +161,7 @@ Go back to **Runbooks → Runners**. Within a minute of the container starting, 
 When an agent runs an older version than your OneUptime, a warning sign appears beside its **Runner Version** on its page. Select it to see how to upgrade: pull the new image and remove the container, then run the install command from step 2 again. An agent the Kubernetes agent chart installed is upgraded with the chart instead.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -157,7 +181,7 @@ Open the step's **More fields**: its **Runner** dropdown lists every Runner in t
 Click **Save Steps**. When a run reaches the step, the Worker queues a job for that Runner's ID, and only that Runner can claim it. A step on **Global Runner** waits for whichever global Runner is free.
 :::
 
-Bash is executed with `bash -c`. JavaScript runs in an `isolated-vm` sandbox on the Runner, with no filesystem or process access; it can call public HTTP APIs with `axios`, but not addresses on a private network. An SSH or kubectl step signs in with a secret [runbook variable](/docs/runbooks/variables), which must list the step's Runner under **Your Runners that can use it**.
+Bash is executed with `bash -c`. JavaScript runs in the Runner's own JavaScript sandbox, with no filesystem or process access; it can call public HTTP APIs with `axios`, but not addresses on a private network. An SSH or kubectl step signs in with a secret [runbook variable](/docs/runbooks/variables), which must list the step's Runner under **Your Runners that can use it**.
 
 Need more than one Runner? Create them, then point each step at the one that fits. For redundancy, run a second Runner and split your steps between them, or keep a backup runbook whose steps target the other Runner.
 
@@ -233,6 +257,8 @@ The one thing this cannot tell you is how far a script got before the Worker van
 ### No agent online
 
 If the selected Runner is offline when the step runs, the job waits as `Pending` until the claim timeout elapses, and then the step fails with "No runbook agent picked up this step before the wait window expired." The **Runners** page is where you confirm coverage before running a runbook in anger. A step on a global Runner fails with "No global Runner picked up this step before the wait window expired." instead.
+
+So you hear of it before a runbook does, a Runner's owners, on its page, are told once when it goes offline, after 5 minutes without a heartbeat, and once when it is back. A Runner with no owners tells the Project Owners. Each person chooses how they hear of it with **Runner status changed**, under **User Settings → Notification Settings**: it starts on by email.
 
 ### Output cap
 

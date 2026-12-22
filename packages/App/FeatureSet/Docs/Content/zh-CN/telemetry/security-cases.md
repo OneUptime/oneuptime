@@ -225,7 +225,7 @@ OneUptime 的发现旁边的 **判断依据** 会展开其余内容：它还看�
 
 ## 案例优先级和状态
 
-每个项目都有自己的案例优先级和状态，位于 **产品 → 安全事件 → 设置 → 案例优先级** 和 **案例状态**。可以重命名、改颜色、拖动调整顺序，也可以添加自己的，例如一个“Triage”状态，或一个高于 **严重** 的“Emergency”优先级。新名称会立即出现在所有地方：队列、案例页面和概览、通知、Slack、Microsoft Teams 和 Mattermost，以及剧本消息中。
+每个项目都有自己的案例优先级和状态，位于 **产品 → 安全事件 → 设置 → 案例优先级** 和 **案例状态**。可以重命名、改颜色、拖动调整顺序，也可以添加自己的，例如一个“Triage”状态，或一个高于 **严重** 的“Emergency”优先级。新名称会立即出现在所有地方：队列、案例页面和概览、通知、Slack、Microsoft Teams、Mattermost 和 Matrix，以及剧本消息中。
 
 其中一些是内置的，因为 OneUptime 会读取它们的含义。它们可以重命名和改颜色，但不能删除或归档，并且保持各自的顺序：
 
@@ -238,7 +238,7 @@ OneUptime 的发现旁边的 **判断依据** 会展开其余内容：它还看�
 | 严重、High、Medium、Low 和信息优先级 | 检测会以其严重程度对应的优先级打开案例，有人手动打开的案例从 Medium 开始 |
 
 - 状态的位置决定了其中的案例被视为什么，**视为** 列会显示出来：从已确认状态往下视为已确认，从已遏制状态往下视为已遏制，从已关闭状态往下视为已关闭。你添加的状态会放在已关闭状态的正上方；把案例移到会关闭它的状态时，会先要求给出结论。
-- 优先级的排名就是它的紧急程度，最紧急的在最前：**适用案例的最低优先级**、通知选项以及 Slack、Microsoft Teams 和 Mattermost 规则都按这个顺序读取。你添加的优先级会放在最后，**检测严重程度** 列显示哪些检测会以哪个内置优先级打开案例。
+- 优先级的排名就是它的紧急程度，最紧急的在最前：**适用案例的最低优先级**、通知选项以及 Slack、Microsoft Teams、Mattermost 和 Matrix 规则都按这个顺序读取。你添加的优先级会放在最后，**检测严重程度** 列显示哪些检测会以哪个内置优先级打开案例。
 
 要停用你自己的某个状态或优先级，请在它所在行使用 **归档**。之后没有人能再选择它，API、Terraform 和 MCP 也会拒绝它，但已经使用它的案例会保留它，你也仍然可以按它筛选。已归档的值列在表格下方折叠的 **已归档的案例状态** 或 **已归档的案例优先级** 部分，在那里用 **取消归档** 即可恢复。只要还有案例使用该值，或有剧本从该优先级起运行，**删除** 就会被拒绝。
 
@@ -319,9 +319,9 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 
 等待你审批的步骤会以一条可直接审批的消息送到 Slack 或 Microsoft Teams，它的电子邮件会说明该步骤将做什么以及原因：请参阅 [在 Slack 和 Microsoft Teams 中审批](#在-slack-和-microsoft-teams-中审批)。
 
-### 发布到 Slack、Microsoft Teams 和 Mattermost 频道
+### 发布到 Slack、Microsoft Teams、Mattermost 和 Matrix 频道
 
-要发布到频道，请在 **产品 → 安全事件 → 工作区 → Slack**（或 **Microsoft Teams**、**Mattermost**）下添加一条规则。三者都未连接时，该区域只有一项：**连接工作区**。规则会指定要发布到的频道（在 Microsoft Teams 中还包括聊天），并且可以按需指定它针对哪些案例：
+要发布到频道，请在 **产品 → 安全事件 → 工作区 → Slack**（或 **Microsoft Teams**、**Mattermost**、**Matrix**）下添加一条规则。四者都未连接时，该区域只有一项：**连接工作区**。规则会指定要发布到的频道（在 Microsoft Teams 中还包括聊天），并且可以按需指定它针对哪些案例：
 
 | 条件 | 匹配内容 |
 | --- | --- |
@@ -380,6 +380,7 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 | 遏制 | End the user's Okta sessions | 让案例涉及的用户退出 Okta 登录，并吊销其令牌 |
 | 遏制 | Contain the host in CrowdStrike | 通过 CrowdStrike Falcon 对案例涉及的主机进行网络遏制 |
 | 遏制 | Isolate the device in Microsoft Defender | 通过 Microsoft Defender for Endpoint 隔离案例涉及的主机 |
+| 遏制 | Quarantine the container in NeuVector | 在 NeuVector 中隔离案例涉及的容器或 Kubernetes Pod，阻止所有网络流量 |
 | 遏制 | Disable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中禁用案例涉及的用户的账户 |
 | 遏制 | Sign the user out of Microsoft Entra ID | 将案例涉及的用户从所有位置注销 Microsoft Entra ID，并吊销其刷新令牌 |
 | 遏制 | Suspend the user in Google Workspace | 在 Google Workspace 中暂停案例涉及的用户 |
@@ -387,6 +388,7 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 | 遏制 | Unsuspend the user in Okta | 在 Okta 中取消暂停案例涉及的用户 |
 | 遏制 | Lift containment in CrowdStrike | 解除 CrowdStrike Falcon 对案例涉及的主机施加的网络遏制 |
 | 遏制 | Release the device in Microsoft Defender | 在 Microsoft Defender for Endpoint 中将案例涉及的主机解除隔离 |
+| 遏制 | Release the container in NeuVector | 在 NeuVector 中解除案例涉及的容器或 Kubernetes Pod 的隔离 |
 | 遏制 | Enable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中重新启用案例涉及的用户的账户 |
 | 遏制 | Unsuspend the user in Google Workspace | 在 Google Workspace 中解除暂停案例涉及的用户 |
 | 遏制 | 阻止对数据存储的公开访问 | 通过其云连接，阻止对案例涉及的每个存储桶或存储账户的公开访问 |
@@ -401,7 +403,7 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 
 一个剧本最多有 25 个步骤。它们按顺序运行，每个步骤在前一个完成后才开始。每个步骤还可以设置：
 
-- **需要批准**：在运行到该步骤之前暂停，直到有人在案例上批准它。切断某人访问的九个步骤始终如此，除非安全管理员将其关闭。**Run a runbook**、**Post a status page announcement** 和两个数据存储步骤默认开启批准，因为它们会在你的系统上执行命令、面向你的客户发布内容或更改云的设置；添加该步骤的人可以将其关闭。
+- **需要批准**：在运行到该步骤之前暂停，直到有人在案例上批准它。切断某人访问的十个步骤始终如此，除非安全管理员将其关闭。**Run a runbook**、**Post a status page announcement** 和两个数据存储步骤默认开启批准，因为它们会在你的系统上执行命令、面向你的客户发布内容或更改云的设置；添加该步骤的人可以将其关闭。
 - **运行此步骤**：**始终** 运行，或仅在前面的步骤得出结果后运行，例如 **用威胁情报检查实体** 发现已知恶意实体时；参见 [按步骤的结果分支](#按步骤的结果分支)。
 - **失败时继续**：即使该步骤失败，也继续运行下一个步骤。关闭此项时，失败的步骤会停止本次运行。它和 **运行此步骤** 一起位于 **更多字段** 中。
 
@@ -445,6 +447,7 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 | Suspend the user in Okta、End the user's Okta sessions、Unsuspend the user in Okta | Okta System Log | 一个有权管理用户的 API 令牌 |
 | Contain the host in CrowdStrike、Lift containment in CrowdStrike | CrowdStrike Falcon | 一个具有 Hosts 写入范围的 API 客户端 |
 | Isolate the device in Microsoft Defender、Release the device in Microsoft Defender | Microsoft Defender XDR | 一个具有 Machine.Isolate 权限的应用 |
+| Quarantine the container in NeuVector、Release the container in NeuVector | NeuVector | 控制器 URL 以及具有查看和隔离工作负载权限的 API 密钥或用户账号 |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | 具有 User.Read.All、User.EnableDisableAccount.All 和 User.RevokeSessions.All 应用程序权限的应用 |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | 具有 admin.directory.user 和 admin.directory.user.security 范围的全网域授权，以管理该用户的管理员身份执行 |
 | 阻止对数据存储的公开访问、撤销数据存储共享 | 数据存储的云连接 | 已开启 **数据安全响应**，并重新运行其设置命令 |
@@ -462,11 +465,11 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 
 #### 受保护的实体
 
-菜单中 **剧本** 下的 **受保护的实体** 列出任何剧本都不会遏制、封禁列表也永远不会封禁的用户、主机、IP 地址、域名和文件，例如紧急访问账户、域控制器、VPN 网关、办公室地址、你的域名和你的构建。值的匹配不区分大小写，`*` 代表任意字符序列：`svc-*` 会保护所有服务账户。地址条目是一个地址或范围，例如 `203.0.113.0/24`，它会保护其中的每个地址。域名条目（例如 `status.acme.com`）永远不会被封禁，其上级域名也不会，因为封禁上级域名也会封禁它；在域名前写上 `*.`（例如 `*.acme.com`），即可同时保护其下的每个名称。文件哈希条目（MD5、SHA-1 或 SHA-256）会保护该文件：请列出你发布的软件的哈希。步骤会把受保护的用户或主机报告为受保护，并且不会触及它。这个列表由安全管理员维护。
+菜单中 **剧本** 下的 **受保护的实体** 列出任何剧本都不会遏制、封禁列表也永远不会封禁的用户、主机、容器、IP 地址、域名和文件，例如紧急访问账户、域控制器、VPN 网关、办公室地址、你的域名和你的构建。值的匹配不区分大小写，`*` 代表任意字符序列：`svc-*` 会保护所有服务账户。地址条目是一个地址或范围，例如 `203.0.113.0/24`，它会保护其中的每个地址。域名条目（例如 `status.acme.com`）永远不会被封禁，其上级域名也不会，因为封禁上级域名也会封禁它；在域名前写上 `*.`（例如 `*.acme.com`），即可同时保护其下的每个名称。文件哈希条目（MD5、SHA-1 或 SHA-256）会保护该文件：请列出你发布的软件的哈希。步骤会把受保护的用户或主机报告为受保护，并且不会触及它。这个列表由安全管理员维护。
 
 #### 审批
 
-切断某人访问的九个步骤会等待审批。只有安全管理员可以为其中某个步骤关闭 **需要批准**，OneUptime 会记录是谁关闭的。审批时会在 **作用对象** 下列出该步骤将要作用的用户或主机，每一个都已勾选：取消勾选该步骤不应触及的那些。受保护的用户或主机不会列为可选项。发起运行的人不能批准它的步骤：要由其他人批准，不过发起人仍然可以拒绝该步骤。
+切断某人访问的十个步骤会等待审批。只有安全管理员可以为其中某个步骤关闭 **需要批准**，OneUptime 会记录是谁关闭的。审批时会在 **作用对象** 下列出该步骤将要作用的用户或主机，每一个都已勾选：取消勾选该步骤不应触及的那些。受保护的用户或主机不会列为可选项。发起运行的人不能批准它的步骤：要由其他人批准，不过发起人仍然可以拒绝该步骤。
 
 #### 在 Slack 和 Microsoft Teams 中审批
 
@@ -481,7 +484,7 @@ Mattermost 收到的审批是不带按钮的文本。
 
 #### 撤销
 
-撤销类步骤和它们所撤销的步骤一样，作用于案例涉及的用户或主机。运行停止后，被遏制的用户或主机在其步骤上还会有一个专属按钮：**解除暂停**、**解除遏制**、**释放**、**启用** 或 **解除**。注销无法撤销。每次撤销都会记录在案例的时间线上和项目的审计日志中。在 OneUptime On-Call 应用中，案例会列出其剧本遏制的对象，每个都可以在那里撤销。
+撤销类步骤和它们所撤销的步骤一样，作用于案例涉及的用户或主机。运行停止后，被遏制的用户、主机或容器在其步骤上还会有一个专属按钮：**解除暂停**、**解除遏制**、**释放**、**启用** 或 **解除**。注销无法撤销。每次撤销都会记录在案例的时间线上和项目的审计日志中。在 OneUptime On-Call 应用中，案例会列出其剧本遏制的对象，每个都可以在那里撤销。
 
 ### 封禁列表
 
@@ -543,7 +546,7 @@ Mattermost 收到的审批是不带按钮的文本。
 
 - **实体风险** 按风险分数对用户、主机和地址排名，风险最高的在前；概览中的 **风险最高的实体** 显示的是同一列表的前几位。选择一个实体即可查看它为何有风险。列表下方的 **查找实体** 可在 30 天的事件中查找任意值，包括域名或文件哈希，并在 **关联分析** 中打开它。
 - **规则库** 提供现成的检测规则，覆盖身份、端点、云、网络、Web 和 Kubernetes 威胁。每条规则都是针对所有已连接来源规范化后的字段编写的 Sigma 规则。列表中一条规则占一行，显示它能发现什么、它标记的 MITRE ATT&CK 战术和技术、它读取的事件以及过去 7 天内是否收到过这类事件（**正在接收** 或 **未接收**），还有它的严重性。可以按类别、规则读取的数据以及是否已添加来筛选列表，也可以按名称、ATT&CK 技术或严重性搜索；页面地址会保留这些筛选条件。选择一条规则即可查看详情：如何开始发送它读取的事件、它如何运行，以及它的 Sigma 规则。**添加** 会把它创建为你自己的检测规则，处于启用状态，并且打开的是案例而不是警报；之后可以像其他规则一样在 **检测规则** 下修改它。标记为 **推荐** 的规则会在 OneUptime 已有的数据中发现威胁，一个按钮即可添加您还没有的那些规则。
-- **ATT&CK 覆盖范围** 列出 MITRE ATT&CK 的各个战术，并为每个战术显示已启用规则覆盖了其中多少个技术，以及 **规则库** 中的规则还能多覆盖多少个技术。打开一个战术即可查看它的技术，或切换到 **矩阵** 查看整个矩阵。选择一个技术即可查看覆盖它的规则库规则，并打开显示这些规则的 **规则库**。
+- **ATT&CK 覆盖范围** 列出 MITRE ATT&CK 的各个战术，并为每个战术显示已启用规则覆盖了其中多少个技术，以及 **规则库** 中的规则还能多覆盖多少个技术。打开一个战术即可查看它的技术，或切换到 **ATT&CK 矩阵** 查看整个矩阵。选择一个技术即可查看覆盖它的规则库规则，并打开显示这些规则的 **规则库**。
 
 ## 自动化
 

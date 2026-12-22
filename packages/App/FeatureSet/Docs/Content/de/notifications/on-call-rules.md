@@ -48,18 +48,20 @@ Drücken Sie eine Taste, die der Anruf nicht angeboten hat, etwa 3, # oder *, sa
 
 Der Anruf nennt Ihr Projekt. Ein Anruf, der zu keinem Projekt gehört, etwa ein Verifizierungscode, nennt OneUptime oder den Namen, unter dem Ihre selbst gehostete Installation läuft. Ein Titel mit mehr als etwa 100 Zeichen wird nach einem ganzen Wort gekürzt, und OneUptime bewahrt den vollständigen Titel. Die Buchstaben einer Nummer wie `INC-42` werden einzeln gesprochen, damit die Stimme sie nie als Wort liest.
 
+Ein Projektinhaber oder Projektadministrator kann festlegen, was Anrufe anstelle des Titels sagen, in **Nachricht für Anrufe**, eingeklappt unter **Weitere Einstellungen** auf **Projekteinstellungen → Benachrichtigungen → Benachrichtigungskanäle**. Eine Nachricht kann `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` und `{{description}}` des Vorfalls oder der Warnung sagen: Mit `{{severity}} on {{resourcesAffected}}. {{title}}.` sagt der Anruf oben nach den Tasten und noch einmal mit ihnen „Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe.“ Alles andere, was der Anruf sagt, von wem er kommt bis zu den Tasten und der Verabschiedung, bleibt das von OneUptime, in der Sprache des Anrufs; die Nachricht wird gesprochen, wie Sie sie schreiben. Ein Satz, der etwas nennt, das der Vorfall oder die Warnung nicht hat, etwa eine Beschreibung, wird übersprungen, und bleibt nichts zu sagen, sagt der Anruf den Titel. Ein Anruf sagt bis zu 150 Zeichen der Nachricht und bis zu 100 eines einzelnen Werts, gekürzt nach einem ganzen Wort, und lässt Webadressen weg. Die Karte zeigt beim Schreiben den Anruf für einen Beispielvorfall. Über die API ist die Nachricht das Feld `callMessageTemplate` des Projekts.
+
 Ein Anruf ist in der Sprache, in der Sie OneUptime nutzen, wenn das Twilio-Konto, über das er läuft, mit einer der Stimmen von OneUptime spricht: alles, was er sagt, die Antworten auf Ihre Tasten eingeschlossen, mit einer Stimme Ihrer Sprache, einer Frauenstimme, wenn die Stimme des Kontos eine Frauenstimme ist, und einer Männerstimme, wenn sie eine Männerstimme ist. Die Tasten bleiben dieselben: 1 zum Bestätigen, 2 zum Eskalieren. Ein Anruf über ein Konto, das seine Standardstimme behält, ist auf Englisch, ebenso ein Anruf an jemanden, der OneUptime auf Persisch nutzt, das keine Stimme spricht: siehe [Die Stimme, mit der Anrufe sprechen](/docs/self-hosted/twilio-integration#die-stimme-mit-der-anrufe-sprechen).
 
 Auch der Anruf, der Ihre Telefonnummer verifiziert, ist in Ihrer Sprache: Er sagt seinen Code dreimal, Ziffer für Ziffer, mit einer Pause zwischen den Ziffern. Das gilt auch für die SMS mit Ihrem Verifizierungscode: Der Code steht an ihrem Ende in einfachen Ziffern, und sie passt in jeder Sprache in eine einzige SMS. Ein Anruf über das eigene [SMS- und Anruf-Gateway](/docs/self-hosted/sms-and-call-gateway) Ihrer Installation erhält seine Worte in Ihrer Sprache, und das Gateway wählt die Stimme.
 
 ## Ein Ablauf für alles
 
-**Benutzereinstellungen → Wie ich erreichbar bin** öffnet sich mit Ihrem Ablauf: nummerierten Schritten, die jede Warnung der Reihe nach versucht, für Vorfälle, Warnungen und Episoden jedes Schweregrads. Jeder Schritt ist ein Zeitpunkt, etwa sofort oder nach 5 Minuten, mit den verifizierten Methoden, die dann zusammen hinausgehen. Ein späterer Schritt geht nur hinaus, wenn bis dahin noch niemand die Warnung bestätigt hat.
+**Benutzereinstellungen → Wie ich erreichbar bin** öffnet sich mit Ihrem Ablauf: nummerierten Schritten, die jede Warnung der Reihe nach versucht, für Vorfälle, Warnungen und Episoden jedes Schweregrads. Jeder Schritt ist ein Zeitpunkt, etwa sofort oder nach 5 Minuten, mit den Methoden, die dann zusammen hinausgehen. Ein späterer Schritt geht nur hinaus, wenn bis dahin noch niemand die Warnung bestätigt hat.
 
 :::steps
 ### Eine Möglichkeit hinzufügen, Sie zu erreichen
 
-Klicken Sie bei einem Schritt auf **Hinzufügen**, um eine Ihrer verifizierten Methoden zum Zeitpunkt dieses Schritts zu senden, oder auf **Schritt hinzufügen**, um nach dem letzten Schritt einen neuen zu beginnen. Eine Nummer oder Adresse, die noch auf ihren Code wartet, steht unter **Noch nicht verifiziert**, mit **Verifizieren**. Ohne die Seite zu verlassen, schickt **Telefon hinzufügen** unter den Schritten Ihrer Nummer einen Code, und sobald sie verifiziert ist, alarmiert die Nummer Sie per SMS und per Telefonanruf; **Diesen Browser verwenden** und **App herunterladen** fügen Push auf dieselbe Weise hinzu.
+Klicken Sie bei einem Schritt auf **Hinzufügen**, um eine Ihrer verifizierten Methoden zum Zeitpunkt dieses Schritts zu senden, oder auf **Schritt hinzufügen**, um nach dem letzten Schritt einen neuen zu beginnen. Eine Nummer oder Adresse, die noch auf ihren Code wartet, steht unter **Noch nicht verifiziert**, mit **Verifizieren**. Eine Nummer für SMS oder Anrufe, die ein Administrator für Sie hinzugefügt hat, kann schon vor Ihrer Verifizierung auf einem Schritt stehen, markiert als **Nicht verifiziert**, wenn Ihr Server das erlaubt: siehe [Regeln eines Teammitglieds](#regeln-eines-teammitglieds). Ohne die Seite zu verlassen, schickt **Telefon hinzufügen** unter den Schritten Ihrer Nummer einen Code, und sobald sie verifiziert ist, alarmiert die Nummer Sie per SMS und per Telefonanruf; **Diesen Browser verwenden** und **App herunterladen** fügen Push auf dieselbe Weise hinzu.
 
 ### Festlegen, wann sie verwendet wird
 
@@ -115,9 +117,9 @@ Mit einem Standardablauf erhält eine Methode, die Sie verifizieren, eine Regel 
 
 Um ihn Mitgliedern zu geben, die bereits Regeln haben, verwendet ein Administrator **Standardablauf anwenden** auf der Seite Einsatzbereitschaft: siehe [Den Standardablauf anwenden](/docs/on-call/readiness#den-standardablauf-anwenden). Jedes von ihnen erhält eine E-Mail.
 
-Um ihm selbst zu folgen, klicken Sie auf **Mit dem Standardablauf beginnen**, neben **Für einige Schweregrade anders**. Ihre Schritte werden die des Standardablaufs, mit Ihren eigenen verifizierten Methoden: Ein Weg, den Sie nicht verifiziert haben, wird ausgelassen und genannt, und an seiner Stelle behalten Sie Ihre eigenen Schritte. Nichts ändert sich, bevor Sie auf **Änderungen speichern** klicken.
+Um ihm selbst zu folgen, klicken Sie auf **Mit dem Standardablauf beginnen**, neben **Für einige Schweregrade anders**. Ihre Schritte werden die des Standardablaufs, mit Ihren eigenen verifizierten Methoden oder einer Nummer, die als **Nicht verifiziert** markiert ist, wenn Ihr Server das erlaubt: Ein Weg, der Sie noch nicht erreichen kann, wird ausgelassen und genannt, und an seiner Stelle behalten Sie Ihre eigenen Schritte. Nichts ändert sich, bevor Sie auf **Änderungen speichern** klicken.
 
-**Telefon für Personen im Bereitschaftsdienst**, daneben, verlangt von allen im Bereitschaftsdienst eine verifizierte Nummer für SMS, Telefonanrufe oder WhatsApp. Solange Sie keine haben, sagt diese Seite es über **Telefon hinzufügen**, und Einsatzbereitschaft und Einrichtungsstatus nennen Sie. Niemand wird ausgesperrt.
+**Telefon für Personen im Bereitschaftsdienst**, daneben, verlangt von allen im Bereitschaftsdienst eine verifizierte Nummer für SMS, Telefonanrufe oder WhatsApp oder eine Nummer für SMS oder Anrufe, die als **Nicht verifiziert** markiert ist, wenn Ihr Server das erlaubt. Solange Sie keine haben, sagt diese Seite es über **Telefon hinzufügen**, und Einsatzbereitschaft und Einrichtungsstatus nennen Sie. Niemand wird ausgesperrt.
 
 ## Eine Regel hinzufügen
 
@@ -128,7 +130,7 @@ Gehen Sie zu **Benutzereinstellungen → Wie ich erreichbar bin**, öffnen Sie d
 
 ### Die Methode wählen
 
-Klicken Sie auf **Benachrichtigungsregel hinzufügen**. Wählen Sie unter **Benachrichtigungsmethode** eine Ihrer verifizierten Methoden; eine Methode, die Sie nicht verifiziert haben, wird nicht angeboten.
+Klicken Sie auf **Benachrichtigungsregel hinzufügen**. Wählen Sie unter **Benachrichtigungsmethode** eine Ihrer verifizierten Methoden; eine Methode, die Sie nicht verifiziert haben, wird nicht angeboten, außer einer Nummer für SMS oder Anrufe, die ein Administrator hinzugefügt hat, wenn Ihr Server das erlaubt: Unter ihrem Namen steht **Vom Administrator hinzugefügt · Aktiv (Nicht verifiziert)**.
 
 ### Den Klang eines Push wählen
 
@@ -175,6 +177,8 @@ Ein Projektinhaber oder jemand mit **Manage Billing** kann über die API `disabl
 ## Regeln eines Teammitglieds
 
 Projektinhaber und Projektadministratoren können dieselbe Seite für jeden im Projekt ansehen und ändern: Unter **Benutzer** öffnen sie die Person und dann **Wie ich erreichbar bin** im Abschnitt **Bereitschaft**. **Einsatzbereitschaft** daneben zeigt, ob jeder Schweregrad die Person erreicht. Wenn jemand anderes Ihre Regeln hinzufügt, ändert oder löscht, erhalten Sie darüber eine E-Mail, und jede Änderung steht im Audit-Log des Projekts.
+
+Daneben, unter **Benachrichtigungsmethoden**, können sie auch eine Nummer für SMS oder Anrufe für die Person hinzufügen. Nur ihr Inhaber kann sie verifizieren, aber der Admin eines selbst gehosteten Servers kann erlauben, dass ein Alarm sie schon vorher erreicht: siehe [Telefonnummern der Teammitglieder verifizieren](/docs/self-hosted/twilio-integration#5-telefonnummern-der-teammitglieder-verifizieren). Die Nummer kann dann ohne Warten auf einem Schritt stehen, markiert als **Nicht verifiziert**, wo sie gewählt wird und in ihrem Schritt, und sobald ihr Inhaber sie verifiziert, verschwindet die Markierung, und die Schritte, die sie nennen, bleiben, wie sie sind. Ist diese Einstellung aus, wie immer in OneUptime Cloud, erreicht ein Alarm eine Nummer erst, wenn sie verifiziert ist, und ein Schritt, der noch eine nicht verifizierte Nummer nennt, ist ebenfalls als **Nicht verifiziert** markiert, mit dem Grund, warum er nicht gesendet wird.
 
 ## Fehlerbehebung
 

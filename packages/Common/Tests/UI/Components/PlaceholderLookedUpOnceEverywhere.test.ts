@@ -320,6 +320,11 @@ describe("the controls that look up a nav title, a menu's words, an aria label o
       "NavBarMobileMenu",
       "recentLabel",
     ],
+    [
+      "Common/UI/Components/Navbar/NavBarOfItems.tsx",
+      "NavBarOfItems",
+      "ariaLabel",
+    ],
     ["Common/UI/Components/Link/Link.tsx", "Link", "title"],
     ["Common/UI/Components/Button/Button.tsx", "Button", "ariaLabel"],
     ["Common/UI/Components/Dropdown/Dropdown.tsx", "Dropdown", "ariaLabel"],
@@ -409,6 +414,7 @@ describe("every nav title, menu word, aria label and empty value's words written
       ["<NavBar moreMenuFooter>", true, true],
       ["<NavBar moreMenuSearchPlaceholder>", true, true],
       ["<NavBar moreMenuNoResultsText>", true, true],
+      ["<Button title>", true, true],
       ["<NavBar moreMenuKeyboardHint>", true, true],
       ["<NavBar moreMenuRecentLabel>", true, true],
     ]);
@@ -419,7 +425,11 @@ describe("every nav title, menu word, aria label and empty value's words written
         .length,
     ).toBeGreaterThanOrEqual(10);
 
-    // A status page's own words for its pages.
+    /*
+     * A status page's own words for its pages: one responsive tab strip since
+     * #11854 replaced the three separate desktop and mobile nav renders, with
+     * its landmark aria-label said translated too.
+     */
     expect(
       sitesIn("App/FeatureSet/StatusPage/src/Components/NavBar/NavBar.tsx")
         .filter((site: PlaceholderSite): boolean => {
@@ -428,7 +438,16 @@ describe("every nav title, menu word, aria label and empty value's words written
         .map((site: PlaceholderSite): boolean => {
           return site.isSaidTranslated;
         }),
-    ).toEqual([true, true, true]);
+    ).toEqual([true]);
+    expect(
+      sitesIn("App/FeatureSet/StatusPage/src/Components/NavBar/NavBar.tsx")
+        .filter((site: PlaceholderSite): boolean => {
+          return site.handedTo === "<NavBarOfItems ariaLabel>";
+        })
+        .map((site: PlaceholderSite) => {
+          return [site.isLookedUp, site.isSaidTranslated];
+        }),
+    ).toEqual([[true, true]]);
   });
 
   test("is found: the aria labels, the links' titles and the detail cards' words for an empty value", () => {
@@ -455,7 +474,11 @@ describe("every nav title, menu word, aria label and empty value's words written
       }).length,
     ).toBeGreaterThanOrEqual(14);
 
-    // The Admin Dashboard's detail cards: t("common.none") and its kind.
+    /*
+     * The Admin Dashboard's detail cards: t("common.none") and its kind.
+     * Reduced by 3 when Settings > Telegram replaced CardModelDetail with Quick Connect (#13016),
+     * and by 4 when Settings > WhatsApp replaced CardModelDetail with Quick Connect (#13015).
+     */
     expect(
       checkout.sites.filter((site: PlaceholderSite): boolean => {
         return (
@@ -465,7 +488,7 @@ describe("every nav title, menu word, aria label and empty value's words written
           site.isSaidTranslated
         );
       }).length,
-    ).toBeGreaterThanOrEqual(26);
+    ).toBeGreaterThanOrEqual(19);
     /*
      * Every placeholder the subscription page draws is looked up once and
      * said translated - however many it has: it gained a second, for a
@@ -1403,7 +1426,7 @@ describe("every page heading, side menu title, tooltip and metric card title wri
     expect(states(keyed)).toEqual(allLookedUpAndSaid(keyed));
   });
 
-  test("finds the Admin Dashboard's and the status page's keyed side menus, every title said to be translated", () => {
+  test("finds the Admin Dashboard's keyed side menus, every title said to be translated", () => {
     const keyed: Array<PlaceholderSite> = [
       ...handedIn(ADMIN, [MENU_LINK_TITLE]),
       ...handedIn(ADMIN, ["<SideMenuSection title>"]),
@@ -1429,8 +1452,12 @@ describe("every page heading, side menu title, tooltip and metric card title wri
     expect(states(keyed)).toEqual(allLookedUpAndSaid(keyed));
 
     /*
-     * Settings' menu: its 15 entries (Push Notifications too, #9134, and
-     * Help and Support, #10887). The Subscribe menu: its five.
+     * Settings' menu: its 16 entries (Push Notifications too, #9134,
+     * Monitor This OneUptime, #12833, and Configuration, #12880; Help and
+     * Support moved to the Enterprise Edition in #13153). StatusPage's
+     * Subscribe menu no longer uses SideMenuItem since #11859 replaced it with
+     * a responsive channel nav of UILink items drawing <span>{item.title}</span>
+     * directly.
      */
     expect(
       sitesIn(
@@ -1438,20 +1465,8 @@ describe("every page heading, side menu title, tooltip and metric card title wri
       ).filter((site: PlaceholderSite): boolean => {
         return site.handedTo === MENU_LINK_TITLE && site.isSaidTranslated;
       }).length,
-    ).toBe(15);
-    expect(
-      sitesIn("App/FeatureSet/StatusPage/src/Pages/Subscribe/SideMenu.tsx").map(
-        (site: PlaceholderSite) => {
-          return [site.handedTo, site.isLookedUp, site.isSaidTranslated];
-        },
-      ),
-    ).toEqual([
-      [MENU_LINK_TITLE, true, true],
-      [MENU_LINK_TITLE, true, true],
-      [MENU_LINK_TITLE, true, true],
-      [MENU_LINK_TITLE, true, true],
-      [MENU_LINK_TITLE, true, true],
-    ]);
+    ).toBe(16);
+    expect(handedIn(STATUS_PAGE, [MENU_LINK_TITLE])).toEqual([]);
   });
 
   test("finds every tooltip's text: a hundred, the 26 worded where they are written said translated, Button's own among them", () => {
@@ -2035,7 +2050,6 @@ describe("the components that hand a tooltip on, and their callers (#8423)", () 
   test("holds the pages that word a colour's tooltip, every one said to be translated", () => {
     for (const file of [
       "App/FeatureSet/Dashboard/src/Components/Service/ServiceElement.tsx",
-      "App/FeatureSet/Dashboard/src/Components/TelemetryService/TelemetryServiceElement.tsx",
     ]) {
       expect(statesIn(file, "<ColorSquareCube tooltip>")).toEqual([
         [true, true],
@@ -2065,7 +2079,7 @@ describe("the components that hand a tooltip on, and their callers (#8423)", () 
     ).toEqual([[true, true]]);
     expect(
       statesIn(
-        "App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityTelemetrySourcesCard.tsx",
+        "App/FeatureSet/Dashboard/src/Components/AISettings/SecurityCaseAiRespondFirstCard.tsx",
         "<Toggle tooltip>",
       ),
     ).toEqual([[true, true]]);

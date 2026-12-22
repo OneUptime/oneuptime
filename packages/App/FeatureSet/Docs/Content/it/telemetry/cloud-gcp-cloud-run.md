@@ -45,7 +45,7 @@ La chiave dell'ambiente è `gcp_cloud_run|my-project|us-central1`.
 
 ## Scegliere come la telemetria esce dal servizio
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Collector sidecar |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------- |
 | Container in più | Nessuno | `otel-collector` nel servizio |
 | Ideale per | Un servizio, e i job Cloud Run | Più servizi in un progetto, oppure un SDK che non può eseguire un rilevatore |
@@ -75,7 +75,7 @@ gcloud secrets add-iam-policy-binding oneuptime-otlp-headers \
 ```
 
 Cloud Run inserisce il valore di un segreto così com'è nella variabile, e `OTEL_EXPORTER_OTLP_HEADERS` ha bisogno della coppia `name=value` completa, quindi questo segreto contiene l'intestazione completa.
-@tab Sidecar collector
+@tab Collector sidecar
 ```bash
 printf '%s' "YOUR_TELEMETRY_INGESTION_TOKEN" | gcloud secrets create oneuptime-ingestion-token \
   --data-file=- \
@@ -127,7 +127,7 @@ gcloud run services update checkout-api --region us-central1 \
 ```
 
 Il prefisso `^@^` fa sì che `gcloud` divida l'elenco di quell'opzione su `@` invece che su `,`. Senza, `gcloud` divide `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,gcp` a ogni virgola e fallisce con `Bad syntax for dict arg [host]`.
-@tab Sidecar collector
+@tab Collector sidecar
 1. **Google Cloud console → Cloud Run → click the service → Edit & deploy new revision**.
 2. Nella scheda **Containers**, apri il tuo container e vai a **Variables & Secrets**. Aggiungi le variabili dell'applicazione qui sotto.
 3. Fai clic su **+ Add container**. Imposta l'URL dell'immagine del container su `otel/opentelemetry-collector-contrib:latest`, e in **Container command and arguments** aggiungi l'argomento `--config=env:OTEL_COLLECTOR_CONFIG`.

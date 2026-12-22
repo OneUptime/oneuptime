@@ -220,7 +220,7 @@ In **Dominio** (segnaposto `status.example.com`), digitate l'indirizzo completo 
 
 #### Tenere il certificato gratuito o caricare il vostro
 
-**Altri campi** è chiuso, e la sua intestazione dice quale certificato userà il dominio: «Emettiamo un certificato SSL gratuito per questo dominio e lo rinnoviamo automaticamente.» Apritelo solo per usare un certificato vostro: attivate **Carica certificato personalizzato**, poi incollate il **Certificato** e la **Chiave privata del certificato** in formato PEM. Entrambi diventano allora obbligatori. La chiave viene salvata cifrata e non viene più mostrata. Un certificato e una chiave che non vanno insieme vengono rifiutati, con il motivo sotto il campo sbagliato.
+**Altri campi** è chiuso, e la sua intestazione dice quale certificato userà il dominio: «Emettiamo un certificato SSL gratuito per questo dominio e lo rinnoviamo automaticamente.» Apritelo solo per usare un certificato vostro: attivate **Carica certificato personalizzato**, poi incollate il **Certificato** e la **Chiave privata del certificato** in formato PEM. Entrambi diventano allora obbligatori. La chiave viene salvata cifrata e non viene più mostrata. Un certificato e una chiave che non vanno insieme vengono rifiutati, con il motivo sotto il campo sbagliato. Lo stesso vale per un certificato scaduto o non ancora valido, e per uno i cui nomi non coprono il dominio: un certificato wildcard copre i nomi di un livello sotto il proprio.
 
 #### Continuare
 
@@ -255,14 +255,14 @@ OneUptime segue l'intera catena di CNAME, quindi conta anche un record che punta
 
 Una volta trovato il record CNAME, la finestra di dialogo dice «Il tuo record CNAME è verificato.» e cosa succede poi al certificato. Il certificato gratuito viene ordinato in quel momento. Se le richieste all'indirizzo continuano a non raggiungere OneUptime, per esempio perché un proxy davanti a un server self-hosted non inoltra l'indirizzo, la finestra di dialogo lo dice: il certificato non può essere emesso finché non lo raggiungono.
 
-OneUptime controlla il record CNAME di ogni dominio non verificato ogni 15 minuti e verifica il vostro non appena è attivo, che torniate o no. Finché un dominio non è verificato e il suo certificato non è pronto, la sua riga ha un'azione **Configurazione DNS** che apre la stessa finestra di dialogo. Su un dominio verificato il cui ordine di certificato continua a fallire, o il cui certificato è scaduto, **Verifica ora** lì ordina di nuovo e mostra perché l'ultimo ordine è fallito. Ordina al massimo una volta per dominio ogni 15 minuti; nel frattempo, OneUptime continua a riprovare da solo.
+OneUptime controlla il record CNAME di ogni dominio non verificato e verifica il vostro non appena è attivo, che torniate o no: ogni 15 minuti per la prima ora dopo l'aggiunta del dominio, ogni ora per il primo giorno, ogni giorno per i primi 30 giorni e poi ogni settimana. Se modificate il dominio, o se **Verifica ora** non trova alcun record, si ricomincia da capo. Finché un dominio non è verificato e il suo certificato non è pronto, la sua riga ha un'azione **Configurazione DNS** che apre la stessa finestra di dialogo. Su un dominio verificato il cui ordine di certificato continua a fallire, o il cui certificato è scaduto, **Verifica ora** lì ordina di nuovo e mostra perché l'ultimo ordine è fallito. Ordina al massimo una volta per dominio ogni 15 minuti; nel frattempo, OneUptime continua a riprovare da solo.
 
 ### Certificati SSL
 
 Ogni dominio personalizzato riceve un certificato gratuito da Let's Encrypt, emesso e rinnovato automaticamente. Non c'è nulla da cliccare:
 
 - **Verifica ora** ordina il certificato nel momento in cui il record viene trovato. La finestra di dialogo dice poi che il certificato è di solito attivo entro 15 minuti.
-- Quando il controllo ogni 15 minuti verifica un dominio, ordina il certificato del dominio nello stesso controllo.
+- Quando un controllo programmato verifica un dominio, ordina il certificato del dominio nello stesso controllo.
 - Il rinnovo è automatico, ben prima della scadenza del certificato. Se il vostro DNS non risponde per un momento mentre un certificato viene rinnovato, il certificato continua a essere servito e viene rinnovato in un tentativo successivo. Un controllo DNS fallito non rimuove mai un certificato ancora valido.
 
 Un nuovo certificato viene servito entro 15 minuti dalla sua emissione, perché è la frequenza con cui i certificati vengono scritti sui server che rispondono per il vostro dominio. La colonna Stato dice _di solito_ entro 15 minuti: quando molti domini sono in attesa insieme, vengono elaborati pochi alla volta.
@@ -273,7 +273,9 @@ Se un ordine fallisce, la colonna Stato lo dice, con il motivo nella riga sotto,
 
 Se avete caricato un certificato vostro in **Altri campi**, OneUptime serve quello, entro 15 minuti dal salvataggio. Caricate il suo sostituto prima che scada modificando il dominio.
 
-Un'installazione self-hosted senza una chiave dell'account Let's Encrypt, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` nel chart Helm), non emette certificati gratuiti. Lì un dominio è attivo non appena il suo record CNAME è verificato, e la sua colonna Stato lo dice: servite il suo HTTPS dal vostro proxy o load balancer, oppure caricate un certificato in **Altri campi**.
+Quando un dominio sta per smettere di aprirsi in HTTPS per una causa che solo il vostro progetto può risolvere, i Proprietari del progetto ricevono un'email che indica il dominio, il motivo, la data in cui smette di funzionare e la sua pagina **Domini personalizzati**, e lo Stato della configurazione del progetto lo dice in cima. Succede con un certificato gratuito che non si rinnova da un giorno quando mancano meno di tre settimane alla scadenza, con un record CNAME che non punta più a OneUptime mentre il certificato è ancora servito, o con un certificato che avete caricato e che scade entro 30 giorni, e di nuovo entro 7. Ciascuna causa viene comunicata una volta, in al massimo un'email al giorno. Un server self-hosted non invia nessuna di queste email con `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` nel chart Helm).
+
+Un'installazione self-hosted emette certificati gratuiti quando ha una chiave dell'account Let's Encrypt. Con `PROVISION_SSL=true` (`ssl.provision` nel chart Helm), OneUptime ne crea una e la conserva. Dietro un vostro proxy, `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` nel chart Helm) fa lo stesso: i domini personalizzati devono allora raggiungere il server stesso sulle porte 80 e 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` nel chart Helm) imposta invece una chiave vostra. Senza nessuno di questi, non emette certificati gratuiti. Lì un dominio è attivo non appena il suo record CNAME è verificato, e la sua colonna Stato lo dice: servite il suo HTTPS dal vostro proxy o load balancer, oppure caricate un certificato in **Altri campi**.
 
 ### Riemettere un certificato
 
@@ -290,17 +292,19 @@ Lo stesso pulsante, con lo stesso limite di 24 ore, si trova sui domini personal
 
 ### Leggere la colonna Stato del dominio
 
-La colonna **Stato** dice a che punto è ogni dominio sulla strada verso HTTPS, in uno di otto stati. Quando un ordine è fallito, il motivo è nella riga sotto.
+La colonna **Stato** dice a che punto è ogni dominio sulla strada verso HTTPS, in uno di dieci stati. Quando un ordine è fallito, il motivo è nella riga sotto.
 
 | Cosa dice la colonna Stato | Cosa significa |
 | --------------------------- | ------------- |
-| In attesa del DNS: aggiungi il record CNAME. | Il record CNAME non è ancora stato trovato. Aprite **Configurazione DNS** per vedere il record, aggiungetelo presso il vostro provider DNS, poi fate clic su **Verifica ora** o attendete il controllo ogni 15 minuti. |
+| In attesa del DNS: aggiungi il record CNAME. | Il record CNAME non è ancora stato trovato. Aprite **Configurazione DNS** per vedere il record, aggiungetelo presso il vostro provider DNS, poi fate clic su **Verifica ora** o attendete il prossimo controllo programmato. |
 | Emissione di un certificato gratuito, di solito entro 15 minuti. | Il record è verificato, e il certificato viene ordinato o scritto. Non c'è niente da fare. |
 | Non è ancora stato possibile emettere un certificato gratuito. Continuiamo a provare. | Il record è verificato, ma l'ordine del suo certificato è fallito, per il motivo indicato nella riga sotto. Risolvete la causa, poi aprite **Configurazione DNS** e fate clic su **Verifica ora** per ordinare di nuovo subito. |
 | Certificato scaduto. Continuiamo a provare a rinnovarlo. | Il certificato del dominio è scaduto perché i suoi rinnovi sono falliti. Aprite **Configurazione DNS** e fate clic su **Verifica ora** per rinnovarlo subito e vedere perché. |
 | Certificato emesso, si rinnova automaticamente. | Fatto. Il dominio serve il suo certificato in HTTPS, e OneUptime lo rinnova. |
 | Certificato emesso, ma il rinnovo non è riuscito. Continuiamo a provare. | Il dominio serve ancora un certificato valido, ma il suo ultimo rinnovo è fallito, per il motivo indicato nella riga sotto. OneUptime riprova ben prima della scadenza del certificato. |
 | Usa il tuo certificato caricato. | Il record è verificato, e il dominio viene servito con il certificato che avete caricato. |
+| Il certificato caricato scade a breve. Caricane uno rinnovato. | Il certificato che avete caricato scade entro 30 giorni, nella data indicata nella riga sotto. Modificate il dominio e incollate il suo certificato rinnovato prima di allora. Lo dice anche lo Stato della configurazione del progetto. |
+| Il certificato caricato è scaduto. Caricane uno rinnovato. | Il certificato che avete caricato è scaduto nella data indicata nella riga sotto, quindi i browser rifiutano il dominio. Modificate il dominio e incollate il suo certificato rinnovato. |
 | Verificato. Usa l'HTTPS del tuo proxy. | Su un'installazione self-hosted senza chiave dell'account Let's Encrypt, il record è verificato e il dominio è attivo. Il suo HTTPS spetta al vostro proxy, a meno che non carichiate un certificato. |
 
 :::details Un dominio resta su «In attesa del DNS» molto dopo l'aggiunta del record
@@ -308,7 +312,7 @@ Aprite **Configurazione DNS** e fate clic su **Verifica ora**: sotto il record, 
 :::
 
 :::details La colonna Stato dice che non è stato possibile emettere un certificato gratuito
-Cercate sul vostro dominio un record CAA che escluda `letsencrypt.org` e, in un'installazione self-hosted, controllate che il vostro server risponda sulla porta 80. Risolvete la causa, poi fate clic su **Verifica ora** in **Configurazione DNS** per ordinare di nuovo.
+La colonna Stato riporta il motivo dato da Let's Encrypt e cosa fare: spesso un record CAA sul vostro dominio che esclude `letsencrypt.org` o, in un'installazione self-hosted, un server che non risponde sulla porta 80. Risolvete la causa, poi fate clic su **Verifica ora** in **Configurazione DNS** per ordinare di nuovo.
 :::
 
 ### Chi può verificare e riemettere

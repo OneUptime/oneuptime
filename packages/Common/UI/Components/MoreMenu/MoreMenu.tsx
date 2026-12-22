@@ -17,6 +17,7 @@ import Icon from "../Icon/Icon";
 import Button, { ComponentProps as ButtonProps } from "../Button/Button";
 import { getMoreMenuBareTriggerClassName } from "./MoreMenuTriggerStyle";
 import DROPDOWN_MENU_Z_INDEX from "../Dropdown/DropdownMenuZIndex";
+import LayeredPopover from "../Tooltip/LayeredPopover";
 import useTranslateValue from "../../Utils/Translation";
 
 export interface ComponentProps {
@@ -29,6 +30,7 @@ export interface ComponentProps {
    */
   triggerClassName?: string | undefined;
   menuIcon?: IconProp | undefined;
+  showChevron?: boolean | undefined;
   text?: string | undefined;
   /*
    * The trigger's accessible name, separately from `text`. The default trigger
@@ -204,12 +206,50 @@ const MoreMenu: React.ForwardRefExoticComponent<
     );
     const isButtonTrigger: boolean =
       isNativeButtonTrigger || isSharedButtonTrigger;
-    const { ref, isComponentVisible, setIsComponentVisible } =
-      useComponentOutsideClick(Boolean(props.isInitiallyOpen));
+    const {
+      ref: outsideClickRef,
+      isComponentVisible,
+      setIsComponentVisible,
+    } = useComponentOutsideClick(Boolean(props.isInitiallyOpen));
+    const menuElementRef: React.MutableRefObject<HTMLDivElement | null> =
+      useRef<HTMLDivElement | null>(null);
+    const triggerAnchorRef: React.MutableRefObject<HTMLElement | null> =
+      useRef<HTMLElement | null>(null);
     const [focusedIndex, setFocusedIndex] = useState<number>(-1);
     const isMenuPortaled: boolean = Boolean(props.isMenuPortaled);
     const [portaledMenuPosition, setPortaledMenuPosition] =
       useState<PortaledMenuPosition | null>(null);
+
+    const setMenuRef: (node: HTMLDivElement | null) => void = useCallback(
+      (node: HTMLDivElement | null): void => {
+        menuElementRef.current = node;
+        /*
+         * When rendered via LayeredPopover (!isMenuPortaled), LayeredPopover
+         * owns outside-click dismissal (and ignores clicks on the trigger so
+         * toggling works cleanly). Keep outsideClickRef active only for the
+         * fixed-portal mode.
+         */
+        outsideClickRef.current = isMenuPortaled ? node : null;
+      },
+      [isMenuPortaled, outsideClickRef],
+    );
+
+    const syncTriggerAnchorRef: (node: HTMLDivElement | null) => void =
+      useCallback(
+        (node: HTMLDivElement | null): void => {
+          if (!node) {
+            triggerAnchorRef.current = null;
+            return;
+          }
+
+          const byId: HTMLElement | null = node.querySelector<HTMLElement>(
+            `[id="${buttonId}"]`,
+          );
+          triggerAnchorRef.current =
+            byId || (node.firstElementChild as HTMLElement | null) || node;
+        },
+        [buttonId],
+      );
 
     /*
      * Menu sections and dividers are valid top-level children, so the list of
@@ -219,8 +259,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
      */
     const getMenuItems: () => Array<HTMLElement> =
       useCallback((): Array<HTMLElement> => {
-        const menuElement: HTMLElement | null =
-          ref.current as HTMLElement | null;
+        const menuElement: HTMLElement | null = menuElementRef.current;
 
         if (!menuElement) {
           return [];
@@ -256,7 +295,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
             item.getAttribute("data-focusable-when-disabled") === "true"
           );
         });
-      }, [ref]);
+      }, []);
 
     useImperativeHandle(componentRef, () => {
       return {
@@ -357,7 +396,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
         return;
       }
 
-      const menuElement: HTMLElement | null = ref.current as HTMLElement | null;
+      const menuElement: HTMLElement | null = menuElementRef.current;
       const triggerRect: DOMRect = trigger.getBoundingClientRect();
       const menuWidth: number =
         menuElement?.offsetWidth ||
@@ -452,7 +491,6 @@ const MoreMenu: React.ForwardRefExoticComponent<
       props.isOpeningUpwards,
       props.isMenuLeftAligned,
       props.isMenuWide,
-      ref,
     ]);
 
     /*
@@ -491,7 +529,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
        * updatePortaledMenuPosition), or its items changing. Place it again
        * whenever it does.
        */
-      const menuElement: HTMLElement | null = ref.current as HTMLElement | null;
+      const menuElement: HTMLElement | null = menuElementRef.current;
       const resizeObserver: ResizeObserver | null =
         menuElement && typeof ResizeObserver !== "undefined"
           ? new ResizeObserver(schedulePositionUpdate)
@@ -509,7 +547,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
           window.cancelAnimationFrame(animationFrame);
         }
       };
-    }, [isMenuPortaled, isComponentVisible, ref, updatePortaledMenuPosition]);
+    }, [isMenuPortaled, isComponentVisible, updatePortaledMenuPosition]);
 
     /*
      * A portalled menu is not inside the Modal it was opened from, so a press
@@ -530,8 +568,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
           return;
         }
 
-        const menuElement: HTMLElement | null =
-          ref.current as HTMLElement | null;
+        const menuElement: HTMLElement | null = menuElementRef.current;
 
         if (
           menuElement?.contains(target) ||
@@ -548,7 +585,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
       return () => {
         document.removeEventListener("mousedown", handlePointerDown, true);
       };
-    }, [buttonId, isMenuPortaled, isComponentVisible, ref]);
+    }, [buttonId, isMenuPortaled, isComponentVisible]);
 
     /*
      * A portalled menu is `visibility: hidden` until it has been measured, and
@@ -632,14 +669,11 @@ const MoreMenu: React.ForwardRefExoticComponent<
           setIsComponentVisible(false);
 
           /*
-           * A portalled menu sits at the end of the body, so the browser's own
-           * Tab would carry focus from it to whatever follows the body - out
-           * of the table, and out of any dialog it is in. Hand focus back to
-           * the trigger first and let the same Tab move on from there.
+           * Both the tooltip layer (LayeredPopover) and fixed-portal mode draw
+           * the menu at the end of the body, so hand focus back to the trigger
+           * first and let the browser's Tab move on from there.
            */
-          if (isMenuPortaled) {
-            focusTrigger();
-          }
+          focusTrigger();
           return;
         }
 
@@ -720,7 +754,6 @@ const MoreMenu: React.ForwardRefExoticComponent<
         focusTrigger,
         getMenuItems,
         isComponentVisible,
-        isMenuPortaled,
         setIsComponentVisible,
       ],
     );
@@ -873,33 +906,24 @@ const MoreMenu: React.ForwardRefExoticComponent<
 
     const menu: ReactElement = (
       <div
-        ref={ref}
+        ref={setMenuRef}
         id={menuId}
+        data-ou-own-entrance="true"
         /*
          * Once settled the menu carries no transform class at all: a
          * lingering scale would make it the containing block for any
-         * position:fixed descendant (the Modal invariant).
+         * position:fixed descendant (the Modal invariant). Placed by
+         * LayeredPopover on the shared tooltip layer by default, or by the
+         * fixed-portal geometry below when isMenuPortaled is set.
          */
-        className={`${
-          /*
-           * The portalled menu takes its place and layer from the inline
-           * style below instead.
-           */
-          isMenuPortaled
-            ? "w-56 rounded-lg"
-            : `absolute ${
-                props.isMenuLeftAligned ? "left-0" : "right-0"
-              } z-50 w-56 rounded-lg`
-        } bg-white text-start shadow-xl ring-1 ring-gray-200 focus:outline-none py-1 transition duration-150 ease-out motion-reduce:transition-none ${
+        className={`w-56 max-w-[calc(100vw-1rem)] rounded-lg bg-white text-start shadow-xl ring-1 ring-gray-200 focus:outline-none py-1 transition duration-150 ease-out motion-reduce:transition-none ${
           isMenuAbove
-            ? `${isMenuPortaled ? "" : "bottom-full mb-2 "}${
-                isMenuGrowingFromLeft
-                  ? "origin-bottom-left"
-                  : "origin-bottom-right"
-              }`
-            : `${isMenuPortaled ? "" : "mt-2 "}${
-                isMenuGrowingFromLeft ? "origin-top-left" : "origin-top-right"
-              }`
+            ? isMenuGrowingFromLeft
+              ? "origin-bottom-left"
+              : "origin-bottom-right"
+            : isMenuGrowingFromLeft
+              ? "origin-top-left"
+              : "origin-top-right"
         } ${hasMenuEntered ? "opacity-100" : "opacity-0 scale-95"}`}
         style={
           isMenuPortaled
@@ -935,6 +959,7 @@ const MoreMenu: React.ForwardRefExoticComponent<
 
     return (
       <div
+        ref={syncTriggerAnchorRef}
         className="relative inline-block text-left"
         onKeyDown={handleKeyDown}
       >
@@ -969,6 +994,14 @@ const MoreMenu: React.ForwardRefExoticComponent<
               className="h-5 w-5 flex-shrink-0"
             />
             {text ? <span>{text}</span> : <></>}
+            {props.showChevron ? (
+              <Icon
+                icon={IconProp.ChevronDown}
+                className="h-3.5 w-3.5 flex-shrink-0"
+              />
+            ) : (
+              <></>
+            )}
           </button>
         )}
 
@@ -1035,7 +1068,19 @@ const MoreMenu: React.ForwardRefExoticComponent<
             </div>
           )}
 
-        {isComponentVisible && !isMenuPortaled && menu}
+        {isComponentVisible && !isMenuPortaled && (
+          <LayeredPopover
+            anchorRef={triggerAnchorRef}
+            align={props.isMenuLeftAligned ? "start" : "end"}
+            side={props.isOpeningUpwards ? "top" : "bottom"}
+            gap={PORTALED_MENU_GAP_PX}
+            onClose={() => {
+              setIsComponentVisible(false);
+            }}
+          >
+            {menu}
+          </LayeredPopover>
+        )}
         {isComponentVisible &&
           isMenuPortaled &&
           menuPortalTarget &&

@@ -33,6 +33,7 @@ tests:
   - it: keeps server exporter settings under server-only environment names
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -46,19 +47,33 @@ tests:
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
             value: https://server-collector.internal:4318
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: authorization=Bearer server-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: authorization=Bearer server-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
+        template: templates/app.yaml
       - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY
+        template: templates/app.yaml
 
   # A Basic Authorization value ends in base64 padding, and many tokens end
   # in '='. The server reads each header up to its FIRST '=' as the name, so
@@ -67,6 +82,7 @@ tests:
   - it: hands a header value that holds '=' to the app whole
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -81,11 +97,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: Authorization=Basic dXNlcjpwYXNzd29yZA==;x-scope=tenant=eu
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: Authorization=Basic dXNlcjpwYXNzd29yZA==;x-scope=tenant=eu
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: hands a header value that holds '=' to the worker whole
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -100,7 +128,18 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: Authorization=Basic dXNlcjpwYXNzd29yZA==;x-scope=tenant=eu
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: Authorization=Basic dXNlcjpwYXNzd29yZA==;x-scope=tenant=eu
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: keeps public browser settings under browser-only environment names
     templates:
@@ -135,6 +174,7 @@ tests:
   - it: renders both channels independently when both are configured
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -150,16 +190,29 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: x-oneuptime-token=server-key
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: x-oneuptime-token=server-key
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY
             value: browser-key
+        template: templates/app.yaml
 
   - it: does not synthesize a public Browser key from a configured server key
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -173,11 +226,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: x-oneuptime-token=server-only-key
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: x-oneuptime-token=server-only-key
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_BROWSER_INGESTION_KEY
+        template: templates/app.yaml
 
   # ---------------------------------------------------------------------------
   # The headers are often a credential, and many credentials hold characters
@@ -231,6 +296,7 @@ tests:
   - it: "hands the app a header list holding ': ' (a colon and a space) whole"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -243,11 +309,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-tenant=region: eu-west"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-tenant=region: eu-west"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the app a header list holding ' #' (a space and a hash) whole"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -260,11 +338,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-api-key=abc123 #def456"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-api-key=abc123 #def456"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the app a header list holding a leading '*' whole"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -277,11 +367,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "*x-wildcard=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "*x-wildcard=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the app a header list holding a leading '&' whole"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -294,11 +396,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "&x-anchor=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "&x-anchor=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the app a header list holding a leading '!' whole"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -311,11 +425,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "!x-tag=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "!x-tag=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the app a header list holding a double quote whole"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -328,11 +454,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-quote=\"double quoted\""
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-quote=\"double quoted\""
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the app a header list holding a single quote whole"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -345,11 +483,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-quote='single quoted'"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-quote='single quoted'"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the app a header list holding braces, a comma and a colon (a JSON-ish value) whole"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -362,11 +512,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-tenant={\"region\": \"eu\", \"tier\": 1}"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-tenant={\"region\": \"eu\", \"tier\": 1}"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the app a header list holding a backslash whole"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -379,7 +541,18 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-path=C:\\temp\\new"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-path=C:\\temp\\new"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the app an endpoint with an IPv6 host, a query and a fragment whole"
     templates:
@@ -402,6 +575,7 @@ tests:
   - it: "hands the worker a header list holding ': ' (a colon and a space) whole"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -416,11 +590,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-tenant=region: eu-west"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-tenant=region: eu-west"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the worker a header list holding ' #' (a space and a hash) whole"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -435,11 +621,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-api-key=abc123 #def456"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-api-key=abc123 #def456"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the worker a header list holding a leading '*' whole"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -454,11 +652,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "*x-wildcard=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "*x-wildcard=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the worker a header list holding a leading '&' whole"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -473,11 +683,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "&x-anchor=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "&x-anchor=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the worker a header list holding a leading '!' whole"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -492,11 +714,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "!x-tag=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "!x-tag=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the worker a header list holding a double quote whole"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -511,11 +745,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-quote=\"double quoted\""
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-quote=\"double quoted\""
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the worker a header list holding a single quote whole"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -530,11 +776,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-quote='single quoted'"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-quote='single quoted'"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the worker a header list holding braces, a comma and a colon (a JSON-ish value) whole"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -549,11 +807,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-tenant={\"region\": \"eu\", \"tier\": 1}"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-tenant={\"region\": \"eu\", \"tier\": 1}"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the worker a header list holding a backslash whole"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -568,7 +838,18 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-path=C:\\temp\\new"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-path=C:\\temp\\new"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the worker an endpoint with an IPv6 host, a query and a fragment whole"
     templates:
@@ -593,6 +874,7 @@ tests:
   - it: "hands the probe a header list holding ': ' (a colon and a space) whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -605,11 +887,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-tenant=region: eu-west"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-tenant=region: eu-west"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe a header list holding ' #' (a space and a hash) whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -622,11 +916,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-api-key=abc123 #def456"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-api-key=abc123 #def456"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe a header list holding a leading '*' whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -639,11 +945,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "*x-wildcard=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "*x-wildcard=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe a header list holding a leading '&' whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -656,11 +974,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "&x-anchor=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "&x-anchor=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe a header list holding a leading '!' whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -673,11 +1003,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "!x-tag=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "!x-tag=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe a header list holding a double quote whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -690,11 +1032,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-quote=\"double quoted\""
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-quote=\"double quoted\""
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe a header list holding a single quote whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -707,11 +1061,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-quote='single quoted'"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-quote='single quoted'"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe a header list holding braces, a comma and a colon (a JSON-ish value) whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -724,11 +1090,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-tenant={\"region\": \"eu\", \"tier\": 1}"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-tenant={\"region\": \"eu\", \"tier\": 1}"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe a header list holding a backslash whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -741,11 +1119,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-path=C:\\temp\\new"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-path=C:\\temp\\new"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe a header list holding '=' and ';' (a Basic value and a second header) whole"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -758,7 +1148,18 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "Authorization=Basic dXNlcjpwYXNzd29yZA==;x-scope=tenant=eu"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "Authorization=Basic dXNlcjpwYXNzd29yZA==;x-scope=tenant=eu"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the probe an endpoint with an IPv6 host, a query and a fragment whole"
     templates:
@@ -781,6 +1182,7 @@ tests:
   - it: "hands the global runner a header list holding ': ' (a colon and a space) whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -793,11 +1195,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-tenant=region: eu-west"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-tenant=region: eu-west"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner a header list holding ' #' (a space and a hash) whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -810,11 +1224,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-api-key=abc123 #def456"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-api-key=abc123 #def456"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner a header list holding a leading '*' whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -827,11 +1253,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "*x-wildcard=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "*x-wildcard=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner a header list holding a leading '&' whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -844,11 +1282,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "&x-anchor=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "&x-anchor=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner a header list holding a leading '!' whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -861,11 +1311,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "!x-tag=1"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "!x-tag=1"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner a header list holding a double quote whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -878,11 +1340,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-quote=\"double quoted\""
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-quote=\"double quoted\""
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner a header list holding a single quote whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -895,11 +1369,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-quote='single quoted'"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-quote='single quoted'"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner a header list holding braces, a comma and a colon (a JSON-ish value) whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -912,11 +1398,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-tenant={\"region\": \"eu\", \"tier\": 1}"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-tenant={\"region\": \"eu\", \"tier\": 1}"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner a header list holding a backslash whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -929,11 +1427,23 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-path=C:\\temp\\new"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-path=C:\\temp\\new"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner a header list holding '=' and ';' (a Basic value and a second header) whole"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -946,7 +1456,18 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "Authorization=Basic dXNlcjpwYXNzd29yZA==;x-scope=tenant=eu"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "Authorization=Basic dXNlcjpwYXNzd29yZA==;x-scope=tenant=eu"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: "hands the global runner an endpoint with an IPv6 host, a query and a fragment whole"
     templates:
@@ -974,6 +1495,7 @@ tests:
   - it: "hands the app a header list read from a file without the whitespace around it"
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -986,16 +1508,29 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-oneuptime-token=key-from-a-file"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/app.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-oneuptime-token=key-from-a-file"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
             value: https://collector.example.com/otlp
+        template: templates/app.yaml
 
   - it: "hands the worker a header list read from a file without the whitespace around it"
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -1010,16 +1545,29 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-oneuptime-token=key-from-a-file"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-oneuptime-token=key-from-a-file"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
             value: https://collector.example.com/otlp
+        template: templates/worker.yaml
 
   - it: "hands the probe a header list read from a file without the whitespace around it"
     templates:
       - templates/probe.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -1032,16 +1580,29 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-oneuptime-token=key-from-a-file"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/probe.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-oneuptime-token=key-from-a-file"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
             value: https://collector.example.com/otlp
+        template: templates/probe.yaml
 
   - it: "hands the global runner a header list read from a file without the whitespace around it"
     templates:
       - templates/global-runner.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -1054,9 +1615,21 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-            value: "x-oneuptime-token=key-from-a-file"
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+        template: templates/global-runner.yaml
+      - equal:
+          path: stringData.OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+          value: "x-oneuptime-token=key-from-a-file"
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
             value: https://collector.example.com/otlp
+        template: templates/global-runner.yaml

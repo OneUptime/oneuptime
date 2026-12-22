@@ -49,6 +49,23 @@ while IFS= read -r -d '' package_json; do
     fi
 
     cd "$ROOT_DIR"
-done < <(find . -name package.json -not -path '*/node_modules/*' -print0)
+done < <(
+    # The projects npm-audit-check.sh audits, and only those: not installed
+    # dependencies, other worktrees (.claude/worktrees/<name>) or build output
+    # inside the checkout. find starts at the checkout, as `.`, so -path, which
+    # matches the whole path find prints, sees only directories inside it,
+    # never the path the checkout itself is at.
+    find . \
+        -name package.json \
+        -not -path '*/node_modules/*' \
+        -not -path '*/.git/*' \
+        -not -path '*/.claude/*' \
+        -not -path '*/.codex/*' \
+        -not -path '*/build/*' \
+        -not -path '*/dist/*' \
+        -not -path '*/coverage/*' \
+        -not -path '*/.cache/*' \
+        -print0
+)
 
 exit $EXIT_CODE

@@ -4,6 +4,12 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import Host from "Common/Models/DatabaseModels/Host";
+import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
+import {
+  getProbeStatusLabel,
+  getProbeStatusPillTone,
+} from "../../Components/HostCollector/HostProbeCollectionCard";
+import Pill from "Common/UI/Components/Pill/Pill";
 import HostOwnerTeam from "Common/Models/DatabaseModels/HostOwnerTeam";
 import HostOwnerUser from "Common/Models/DatabaseModels/HostOwnerUser";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
@@ -42,6 +48,8 @@ import {
 } from "../../Components/Infrastructure/FirstRecordWatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import AddHostModal from "../../Components/HostCollector/AddHostModal";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import HOST_SHOWCASE from "../../Components/Host/HostShowcase";
 import HostCollectorStatePill from "../../Components/HostCollector/HostCollectorStatePill";
@@ -356,9 +364,15 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * with failed units or a config that did not start (HostHealth).
        */}
       {(firstRecordWatch.count ?? 0) > 0 ? (
-        <HostFleetAttentionCard
-          refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
-        />
+        <Fragment>
+          <HostFleetAttentionCard
+            refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+          />
+          <FleetBaselineAlertsBanner
+            resourceType={MonitorRecommendationResourceType.Host}
+            refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+          />
+        </Fragment>
       ) : (
         <></>
       )}
@@ -419,6 +433,10 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
           collectorConfig: {
             name: true,
           },
+          collectionMethod: true,
+          collectionProtocol: true,
+          collectionStatus: true,
+          collectionErrorCode: true,
           // What the host last reported, for Status, CPU, Memory and Disk.
           latestCpuPercent: true,
           latestMemoryPercent: true,
@@ -686,6 +704,28 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
              */
             hideBelowLargeScreen: true,
             getElement: (item: Host): ReactElement => {
+              if (item.collectionMethod === HostCollectionMethod.Probe) {
+                return (
+                  <div className="flex min-w-0 flex-col items-start gap-1">
+                    <span data-testid="host-probe-status-pill">
+                      <Pill
+                        text={getProbeStatusLabel(item.collectionStatus)}
+                        tone={getProbeStatusPillTone(item.collectionStatus)}
+                      />
+                    </span>
+                    <div
+                      className={HOSTS_COLLECTOR_CONFIG_LABEL_CLASS_NAME}
+                      data-testid="host-probe-protocol-label"
+                    >
+                      {item.collectionProtocol
+                        ? translator.translateTemplate("Probe · {{protocol}}", {
+                            protocol: item.collectionProtocol,
+                          })
+                        : translator.translateText("Probe · Agentless")}
+                    </div>
+                  </div>
+                );
+              }
               // A collector installed by hand: nothing OneUptime manages.
               if (!isHostCollectorManaged(item)) {
                 return <TableEmptyValue screenReaderText="Installed by hand" />;
@@ -790,6 +830,12 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
           onHostConnected={() => {
             // The showcase gives way, and the table reads the new host.
             firstRecordWatch.onRecordCreated();
+            setConnectedCount((count: number): number => {
+              return count + 1;
+            });
+          }}
+          onHostReporting={() => {
+            // Its first data is in: the table reads its health and readings.
             setConnectedCount((count: number): number => {
               return count + 1;
             });

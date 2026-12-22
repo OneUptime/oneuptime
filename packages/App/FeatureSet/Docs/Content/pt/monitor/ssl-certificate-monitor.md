@@ -82,6 +82,7 @@ Os critérios decidem quando o certificado conta como bom, degradado ou quebrado
 | **Certificado expirado** | **Verdadeiro**, **Falso** | A data de vencimento do certificado já passou. |
 | **Certificado revogado** | **Verdadeiro**, **Falso** | O emissor do certificado o revogou. **Falso** quando o emissor diz que ele não está revogado, e quando isso não pôde ser verificado. |
 | **Certificado autoassinado** | **Verdadeiro**, **Falso** | O certificado, ou um da cadeia dele, é autoassinado. |
+| **Oferece suporte à troca de chaves pós-quântica** | **Verdadeiro**, **Falso** | O ponto de extremidade negocia um grupo híbrido pós-quântico de troca de chaves TLS 1.3 (`X25519MLKEM768`, `SecP256r1MLKEM768` ou `SecP384r1MLKEM1024`). Sem correspondência quando a verificação não pôde ser executada. |
 | **Dias até a expiração** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | Os dias até o certificado vencer. |
 | **Horas até a expiração** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | As horas até o certificado vencer. |
 

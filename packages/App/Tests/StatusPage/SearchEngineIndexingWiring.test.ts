@@ -24,6 +24,7 @@ import fs from "fs";
 import path from "path";
 
 const FEATURE_SET: string = path.join(__dirname, "..", "..", "FeatureSet");
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
 function readCode(...relativeParts: Array<string>): string {
   const raw: string = fs.readFileSync(
@@ -37,66 +38,47 @@ function readCode(...relativeParts: Array<string>): string {
     .replace(/\s+/g, " ");
 }
 
-const INDEX_RENDERERS: Array<[string, string]> = [
-  ["standalone status-page container", readCode("StatusPage", "Serve.ts")],
-  ["combined App container", readCode("Frontend", "Index.ts")],
-];
+function readRustSpa(): string {
+  return fs
+    .readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-frontend-host",
+        "src",
+        "spa.rs",
+      ),
+      "utf8",
+    )
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ")
+    .replace(/\s+/g, " ");
+}
 
-describe.each(INDEX_RENDERERS)(
-  "the index page renderer in the %s",
-  (_name: string, code: string) => {
-    test("hands the flag to the template", () => {
-      /*
-       * index.ejs reads a variable of exactly this name and emits nothing when
-       * it is absent. A renderer that drops it produces an indexable page for
-       * an owner who asked for the opposite.
-       */
-      expect(code).toContain("isSearchEngineIndexingEnabled:");
-      expect(code).toContain("statusPageData.isSearchEngineIndexingEnabled");
-    });
+const spaCode: string = readRustSpa();
 
-    test("also sets the response header", () => {
-      expect(code).toContain(
-        'import applyStatusPageRobotsHeader from "Common/Server/Utils/StatusPageSearchEngineIndexing"',
-      );
-      expect(code).toContain("applyStatusPageRobotsHeader(");
-    });
+describe("the index page renderer in the Rust frontend host", () => {
+  test("computes search engine indexing from the preview path and status page metadata", () => {
+    expect(spaCode).toContain(
+      "is_search_engine_indexing_enabled: !is_preview && meta.allow_search_engine_indexing",
+    );
+  });
 
-    test("keeps a preview URL out of search results when the page could not be looked up", () => {
-      /*
-       * getStatusPageData returns null when the lookup throws or the URL names
-       * no page, and the renderer then serves a placeholder. The path decides
-       * for that placeholder: a preview URL is never indexable, so a failed
-       * lookup must not hand one back to search engines.
-       */
-      expect(code).toContain(
-        "isSearchEngineIndexingAllowed({ path: req.path, indexingFlag: undefined",
-      );
-      expect(code).toContain(
-        "applyStatusPageRobotsHeader(res, isSearchEngineIndexingEnabled)",
-      );
-      expect(code).toContain(
-        "isSearchEngineIndexingEnabled: isSearchEngineIndexingEnabled",
-      );
-    });
+  test("sets the X-Robots-Tag response header when indexing is disabled or on a preview path", () => {
+    expect(spaCode).toContain(
+      "if !meta.allow_search_engine_indexing || is_preview_path {",
+    );
+    expect(spaCode).toContain('HeaderName::from_static("x-robots-tag")');
+    expect(spaCode).toContain('HeaderValue::from_static("noindex, nofollow")');
+  });
 
-    test("tells a preview URL from a custom domain the way the indexing rule does", () => {
-      expect(code).toContain("isStatusPagePreviewPath(req.path)");
-      expect(code).not.toContain('req.path.includes("/status-page/")');
-    });
-
-    test("keeps the response object it needs to set that header", () => {
-      /*
-       * Both renderers used to name the response parameter _res, unused. A
-       * refactor that puts the underscore back would leave
-       * applyStatusPageRobotsHeader with nothing to write to - and TypeScript
-       * would catch that, but only if the call is still there, which is what
-       * the test above is for. This pins the other half.
-       */
-      expect(code).not.toContain("_res: ExpressResponse");
-    });
-  },
-);
+  test("keeps a preview URL out of search results when the page could not be looked up", () => {
+    expect(spaCode).toContain(
+      "allow_search_engine_indexing: crate::public_pages::is_search_engine_indexing_allowed(is_preview_path, None)",
+    );
+  });
+});
 
 describe("the dashboard", () => {
   const brandingPage: string = readCode(

@@ -1,0 +1,38 @@
+# Where a pod hands the telemetry its write-ahead log still holds as it stops
+# while ClickHouse is away (TELEMETRY_WAL_HANDOFF_URL, #14872): the Service of
+# its own Deployment, whose other pods keep it in their logs. A Deployment's
+# pods keep no disk, so without it those rows went with the pod.
+suite: telemetry WAL handoff
+release:
+  name: oneuptime
+  namespace: monitoring
+tests:
+  - it: the app pods hand theirs to the app Service
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WAL_HANDOFF_URL
+            value: http://oneuptime-app.monitoring.svc.cluster.local:3002
+
+  - it: the ingest pods hand theirs to the ingest Service, on its port
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+      ingest.ports.http: 3410
+      global.clusterDomain: cluster.example
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WAL_HANDOFF_URL
+            value: http://oneuptime-ingest.monitoring.svc.cluster.example:3410

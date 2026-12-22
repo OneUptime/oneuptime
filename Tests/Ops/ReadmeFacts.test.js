@@ -16,8 +16,8 @@
  *    repository root, so it lands in the same place from Docs/translations/,
  *    and every path names a file or directory that is there;
  *  - the top reads well in both of GitHub's themes and at any width: the
- *    logo has a dark-mode version, and the language switcher never splits a
- *    name or starts a line with its dot;
+ *    logo and the product screenshot have dark-mode versions, and the
+ *    language switcher never splits a name or starts a line with its dot;
  *  - each README says what OneUptime is in the docs' own Getting Started
  *    paragraph, in its language, and the chart's README in the same words;
  *  - the sentences beside the Docker Compose commands say what the commands
@@ -41,6 +41,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 const yaml = require("js-yaml");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -83,6 +84,18 @@ const LIGHT_LOGO = "packages/App/FeatureSet/Docs/Static/images/logo-light.svg";
 const DARK_LOGO = "packages/App/FeatureSet/Docs/Static/images/logo-dark.svg";
 const LOGO_LINE = `  <a href="https://oneuptime.com"><picture><source media="(prefers-color-scheme: dark)" srcset="/${DARK_LOGO}"><img alt="OneUptime" width="42%" src="/${LIGHT_LOGO}"></picture></a>`;
 const SVG_FILL = /fill="#([0-9a-fA-F]{6})"/g;
+
+/*
+ * The product under the intro: the home page's hero window
+ * (packages/Home/Views/Partials/home-mocks/mock-hero.ejs) on the home page's
+ * stage, once on GitHub's white page and once on its dark one, so neither
+ * theme shows it as a box of the other's colour. Its alt text is translated.
+ */
+const LIGHT_SCREENSHOT = "packages/Home/Static/img/readme/hero.png";
+const DARK_SCREENSHOT = "packages/Home/Static/img/readme/hero-dark.png";
+const SCREENSHOT_LINE = `  <picture><source media="(prefers-color-scheme: dark)" srcset="/${DARK_SCREENSHOT}"><img alt="" width="100%" src="/${LIGHT_SCREENSHOT}"></picture>`;
+const GITHUB_LIGHT_PAGE = "#ffffff";
+const GITHUB_DARK_PAGE = "#0d1117";
 
 // The language switcher: <a href="...">name</a>&nbsp;· on each line.
 const SWITCHER_OPEN = '<p align="center">';
@@ -404,6 +417,43 @@ function fillsOf(svg) {
 }
 
 /*
+ * An 8-bit RGB or RGBA PNG's size and the colour of its top-left pixel: the
+ * page a screenshot is drawn on. Every row filter predicts that pixel from
+ * nothing, so its bytes follow the first row's filter byte as they are.
+ */
+function pngOf(relativePath) {
+  const data = fs.readFileSync(path.join(REPO_ROOT, relativePath));
+  const compressed = [];
+  let header = null;
+
+  for (let offset = 8; offset < data.length; ) {
+    const length = data.readUInt32BE(offset);
+    const type = data.toString("latin1", offset + 4, offset + 8);
+    const body = data.subarray(offset + 8, offset + 8 + length);
+
+    if (type === "IHDR") {
+      header = body;
+    }
+
+    if (type === "IDAT") {
+      compressed.push(body);
+    }
+
+    offset += length + 12;
+  }
+
+  const pixels = zlib.inflateSync(Buffer.concat(compressed));
+
+  return {
+    width: header.readUInt32BE(0),
+    height: header.readUInt32BE(4),
+    bitDepth: header[8],
+    colourType: header[9],
+    page: `#${pixels.subarray(1, 4).toString("hex")}`,
+  };
+}
+
+/*
  * In a right-to-left line, a neutral character (! / : and the like) that
  * ends an English phrase takes the line's direction and is drawn on the
  * phrase's other side: "**OneUptime is up!** را" shows as "!OneUptime is up"
@@ -690,8 +740,8 @@ describe("installing with Docker Compose", () => {
         INSTALLER,
       );
       // The website serves the script the command fetches, which asks for HOST.
-      expect(read("packages/Home/Routes.ts")).toContain(
-        'app.get("/install.sh", (_req: ExpressRequest, res: ExpressResponse) => {',
+      expect(read("rust/crates/ou-home/src/server.rs")).toContain(
+        '.get("/install.sh", get(handle_install_sh))',
       );
       expect(read("packages/Home/Scripts/Install.sh")).toContain(
         "Which address will people use to open OneUptime?",
@@ -713,10 +763,10 @@ describe("installing with Docker Compose", () => {
   test("npm start ends with the status check, which says OneUptime is up only once the backend holds ready", () => {
     const statusCheck = read("Tests/Scripts/status-check.sh");
 
-    // Then only the doctor's quiet run, which says what needs attention (#6826).
+    // Then only the doctor's quiet run, which says what needs attention (#6826); its full run when the check fails (#12806).
     expect(
       packageJson.scripts.start.endsWith(
-        "&& npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
+        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
       ),
     ).toBe(true);
     expect(packageJson.scripts["status-check"]).toContain(
@@ -738,12 +788,23 @@ describe("installing with Docker Compose", () => {
     },
   );
 
-  test("the first account to sign up becomes the instance's admin", () => {
-    expect(read("packages/Common/Server/Services/UserService.ts")).toContain(
-      "data.user.isMasterAdmin = await this.isInstanceAwaitingFirstUser();",
+  /*
+   * #12837: the first account becomes the instance's admin, and only a
+   * sign-up that holds the server's setup token creates it. npm start prints
+   * the link that holds it once OneUptime is up (Tests/Scripts/status-check.sh).
+   */
+  test("only the sign-up link npm start prints creates the first account, the instance's admin", () => {
+    const authRouter = read("rust/crates/ou-auth/src/router/account.rs");
+    const statusCheck = read("Tests/Scripts/status-check.sh");
+
+    expect(authRouter).toContain("first_admin::setup_token_matches(");
+    expect(authRouter).toContain("is_creating_first_admin");
+    expect(statusCheck).toContain("/accounts/register?setup=$(url_encode");
+    expect(statusCheck.indexOf("/accounts/register?setup=")).toBeGreaterThan(
+      statusCheck.indexOf("OneUptime is up!"),
     );
     expect(ENGLISH.text).toContain(
-      "open `http://localhost`, or your server's address, and sign up. The first account becomes the instance's admin.",
+      "it prints the sign-up link that creates the instance's admin account, on `http://localhost` or your server's address: open it and sign up. Only that link, which holds your server's setup token, can create the first account.",
     );
   });
 
@@ -1129,6 +1190,34 @@ describe("the top of the README", () => {
     },
   );
 
+  test.each(byLanguage)(
+    "%s shows the product on GitHub's own page, light or dark, and says in words what it shows",
+    (_language, readme) => {
+      const line = readme.text.split("\n").find((text) => {
+        return text.replace(ALT_TEXT, 'alt=""') === SCREENSHOT_LINE;
+      });
+
+      expect(line).toBeDefined();
+      expect(line.match(ALT_TEXT)[0]).toContain("OneUptime AI");
+    },
+  );
+
+  test("the dark screenshot is the light one's size, drawn on GitHub's dark page instead of its white one", () => {
+    const light = pngOf(LIGHT_SCREENSHOT);
+    const dark = pngOf(DARK_SCREENSHOT);
+
+    for (const screenshot of [light, dark]) {
+      expect(screenshot.bitDepth).toBe(8);
+      expect([2, 6]).toContain(screenshot.colourType);
+    }
+    expect({ width: dark.width, height: dark.height }).toEqual({
+      width: light.width,
+      height: light.height,
+    });
+    expect(light.page).toBe(GITHUB_LIGHT_PAGE);
+    expect(dark.page).toBe(GITHUB_DARK_PAGE);
+  });
+
   test("the dark logo is the light one drawn in a light colour, the pair the docs' header shows", () => {
     const light = read(LIGHT_LOGO);
     const dark = read(DARK_LOGO);
@@ -1142,8 +1231,18 @@ describe("the top of the README", () => {
     );
     expect(Math.min(...fillsOf(light).map(luminanceOf))).toBeLessThan(0.2);
     expect(Math.max(...fillsOf(dark).map(luminanceOf))).toBeGreaterThan(0.8);
-    expect(header).toContain('src="/docs/static/images/logo-light.svg"');
-    expect(header).toContain('src="/docs/static/images/logo-dark.svg"');
+    /*
+     * The header links its files by their content (#12398,
+     * Docs/Utils/DocsStaticAssets.ts), or by their plain address under
+     * /docs/static where a page is rendered without it.
+     */
+    expect(header).toContain("return '/docs/static' + assetPath;");
+    expect(header).toContain(
+      "src=\"<%= docsStatic('/images/logo-light.svg') %>\"",
+    );
+    expect(header).toContain(
+      "src=\"<%= docsStatic('/images/logo-dark.svg') %>\"",
+    );
   });
 
   test.each(byLanguage)(
@@ -1287,9 +1386,7 @@ describe("Persian keeps English punctuation in place", () => {
  * beside the docs page in its own language.
  */
 describe("the MCP server", () => {
-  const registryEntry = JSON.parse(
-    read("packages/App/FeatureSet/MCP/server.json"),
-  );
+  const registryEntry = JSON.parse(read("Scripts/MCP/server.json"));
   const address = registryEntry.remotes[0].url;
 
   test.each(byLanguage)(

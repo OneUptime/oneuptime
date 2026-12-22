@@ -380,7 +380,7 @@ Otros nombres: **AI SRE**. Consulta [AI SRE](/docs/ai/ai-sre).
 
 Un chat sobre los datos de tu proyecto. Consulta tus registros, trazas, métricas, incidentes, monitores y más, y responde con una cita para cada afirmación.
 
-Otros nombres: **Chat**. Consulta [Preguntar a la IA](/docs/ai/ask-ai).
+Otros nombres: **Mensajería**. Consulta [Preguntar a la IA](/docs/ai/ask-ai).
 
 ### Código
 
@@ -402,7 +402,7 @@ El servicio `oneuptime-infrastructure-agent` que hay detrás de un monitor de se
 
 Consulta [Monitor de servidor / VM](/docs/monitor/server-monitor).
 
-### Agente de Kubernetes
+### Agente Kubernetes
 
 Un chart de Helm que recoge las métricas, los eventos y los registros de pods de un clúster y, con eBPF, sus trazas, y los envía con una clave de ingesta.
 
@@ -418,7 +418,7 @@ Otros nombres: **Recolector**. Consulta [Hosts](/docs/telemetry/hosts) y [Colect
 
 Un pequeño proceso que ejecutas en tu propia infraestructura y que ejecuta los pasos de JavaScript, Bash, SSH y kubectl de tus runbooks. Se conecta hacia OneUptime con su propio Runner ID y su propia clave.
 
-Otros nombres: **Agentes de runbook**. Consulta [Agentes de runbook](/docs/runbooks/agents).
+Consulta [Runners](/docs/runbooks/agents).
 
 ### Clave de ingesta
 

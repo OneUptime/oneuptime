@@ -1,4 +1,7 @@
 import Alert from "Common/Models/DatabaseModels/Alert";
+import BaseModel, {
+  DatabaseBaseModelType,
+} from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentAlert from "Common/Models/DatabaseModels/IncidentAlert";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -30,11 +33,14 @@ const formatNumberedLabel: FormatNumberedLabelFunction = (
   number: string,
   title: string,
 ): string => {
-  if (!number) {
-    return title;
+  const trimmedNumber: string = number.trim();
+  const trimmedTitle: string = title.trim();
+
+  if (!trimmedNumber) {
+    return trimmedTitle;
   }
 
-  return title ? `${number}: ${title}` : number;
+  return trimmedTitle ? `${trimmedNumber}: ${trimmedTitle}` : trimmedNumber;
 };
 
 type GetIncidentOptionLabelFunction = (incident: Incident) => string;
@@ -63,6 +69,60 @@ export const getAlertOptionLabel: GetAlertOptionLabelFunction = (
       (typeof alert.alertNumber === "number" ? `#${alert.alertNumber}` : ""),
     alert.title || "",
   );
+};
+
+/*
+ * Server-searched incident/alert option config for EntityDropdown: keeps the
+ * record number prefix ("INC-42: ...", "ALT-63: ..."), searches by both title
+ * and number, sorts newest first, and never falls back to a raw UUID when a
+ * title is empty.
+ */
+export interface IncidentAlertLinkDropdownConfig {
+  searchFields: Array<string>;
+  extraSelect: Record<string, true>;
+  sort: { [columnName: string]: SortOrder };
+  formatOption: (option: DropdownOption, record: BaseModel) => DropdownOption;
+}
+
+export const getIncidentAlertLinkDropdownConfig: (
+  modelType: DatabaseBaseModelType,
+) => IncidentAlertLinkDropdownConfig = (
+  modelType: DatabaseBaseModelType,
+): IncidentAlertLinkDropdownConfig => {
+  const isIncident: boolean = modelType === Incident;
+
+  return {
+    searchFields: [
+      "title",
+      isIncident ? "incidentNumberWithPrefix" : "alertNumberWithPrefix",
+    ],
+    extraSelect: isIncident
+      ? {
+          incidentNumber: true,
+          incidentNumberWithPrefix: true,
+        }
+      : {
+          alertNumber: true,
+          alertNumberWithPrefix: true,
+        },
+    sort: {
+      createdAt: SortOrder.Descending,
+    },
+    formatOption: (
+      option: DropdownOption,
+      record: BaseModel,
+    ): DropdownOption => {
+      const label: string = isIncident
+        ? getIncidentOptionLabel(record as Incident)
+        : getAlertOptionLabel(record as Alert);
+
+      return {
+        ...option,
+        label: label || "Untitled",
+        isUserContent: Boolean(label),
+      };
+    },
+  };
 };
 
 type FetchLinkOptionsFunction = () => Promise<Array<DropdownOption>>;

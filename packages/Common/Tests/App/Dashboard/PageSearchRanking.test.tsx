@@ -243,9 +243,7 @@ describe("a name many pages share gives way to a distinctive one", () => {
     const listed: Array<string> = rows("settings");
 
     expect(listed.slice(0, 2)).toEqual(["Project Settings", "User Settings"]);
-    expect(
-      listed.indexOf("Settings — Project Settings › Audit Logs"),
-    ).toBeGreaterThan(1);
+    expect(listed.indexOf("Settings — Incidents › AI")).toBeGreaterThan(1);
   });
 
   test("'monitors' opens the Monitors product, where Security Events monitors are listed too", () => {
@@ -321,11 +319,11 @@ describe("the breadcrumb tells pages apart and narrows a search", () => {
     expect(rows("incident settings")).toContain("Settings — Incidents › AI");
   });
 
-  test("the AI section's Insights and Logs are found by the product and the page", () => {
+  test("the AI section's Insights and Activity are found by the product and the page", () => {
     expect(rows("incident ai insights")[0]).toBe("Insights — Incidents › AI");
     expect(rows("alert ai insights")[0]).toBe("Insights — Alerts › AI");
-    expect(rows("incident ai logs")[0]).toBe("Logs — Incidents › AI");
-    expect(rows("alert ai logs")[0]).toBe("Logs — Alerts › AI");
+    expect(rows("incident ai logs")[0]).toBe("Activity — Incidents › AI");
+    expect(rows("alert ai logs")[0]).toBe("Activity — Alerts › AI");
     expect(rows("recurring problems")).toEqual(
       expect.arrayContaining([
         "Insights — Incidents › AI",
@@ -405,9 +403,25 @@ describe("search forgives the way people type", () => {
     ).toEqual([]);
   });
 
-  test("nothing is listed for words nothing holds", () => {
-    expect(rows("zzzz nothing here")).toEqual([]);
-    expect(screen.getByTestId("command-palette-empty")).toBeInTheDocument();
+  test("nothing is listed for words nothing holds", async () => {
+    const previousFetch: unknown = (globalThis as unknown as { fetch: unknown })
+      .fetch;
+    (globalThis as unknown as { fetch: unknown }).fetch =
+      (): Promise<unknown> => {
+        return Promise.reject(new Error("offline"));
+      };
+
+    try {
+      expect(rows("zzzz nothing here")).toEqual([]);
+      expect(
+        screen.getByTestId("command-palette-searching-empty"),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByTestId("command-palette-empty"),
+      ).toBeInTheDocument();
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = previousFetch;
+    }
   });
 });
 

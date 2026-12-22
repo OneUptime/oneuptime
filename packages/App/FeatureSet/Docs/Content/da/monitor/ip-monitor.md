@@ -11,7 +11,7 @@ En IP-monitor tjekker, at en IPv4- eller IPv6-adresse svarer på ping (ICMP-ekko
 
 ## Sådan virker det
 
-En IP-monitor kører det samme tjek som en [ping-monitor](/docs/monitor/ping-monitor). Ved hvert tjek sender en sonde fem ekkoanmodninger til adressen. Kommer der mindst ét svar tilbage, er adressen online, og sonden registrerer den gennemsnitlige rundturstid som svartid sammen med pakketabet, jitteren og det hurtigste og langsomste svar. Kommer der intet svar tilbage, prøver sonden igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
+En IP-monitor kører det samme tjek som en [ping-monitor](/docs/monitor/ping-monitor). Ved hvert tjek sender en sonde fem ekkoanmodninger til adressen med et femtedels sekunds mellemrum. Kommer der mindst ét svar tilbage, er adressen online, og sonden registrerer den gennemsnitlige rundturstid som svartid sammen med pakketabet, jitteren og det hurtigste og langsomste svar. Kommer der intet svar tilbage, prøver sonden igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
 
 ```mermaid title="Ét tjek af en IP-adresse"
 flowchart TB
@@ -75,7 +75,7 @@ Behold eller ret **Sonder** og **Overvågningsinterval** (det starter på **Hver
 | Felt | Standard | Hvad du angiver |
 | --- | --- | --- |
 | **IP-adresse** | Ingen | En IPv4-adresse, som `192.168.1.1`, eller en IPv6-adresse, som `2001:db8::1`. Kantede parenteser om en IPv6-adresse fjernes. |
-| **Anmodningstimeout (sekunder)** (under **Flere felter**) | `60` | Hvor længe der ventes på et svar ved hvert forsøg. Maksimum er 60 sekunder. |
+| **Anmodningstimeout (sekunder)** (under **Flere felter**) | `5` | Hvor længe der ventes på et svar ved hvert forsøg efter dets sidste ekkoanmodning. Maksimum er 60 sekunder. |
 | **Genforsøg ved fejl** (under **Flere felter**) | Sondens standard, som regel `3` | Hvor mange gange et mislykket forsøg gentages. Maksimum er 3. |
 
 **Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Hver fejl forsøges igen, timeouts medregnet, med en pause på et sekund mellem forsøgene. Et vellykket tjek, hvis svar tog længere end 10 sekunder, tjekkes også igen.

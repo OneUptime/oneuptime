@@ -148,7 +148,7 @@ Jede Plattformseite enthält diese Schritte mit den eigenen Befehlen und Konsole
 ### Die Cloud-Attribute auf Ihre Telemetrie bringen
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-Collector
 Ein zweiter Container im Task, in der Instanz oder im Replikat. Die Anwendung exportiert an `localhost:4318`, und der `resourcedetection`-Prozessor des Collectors setzt `cloud.*` auf alles, was durchläuft. Der Collector hält das Token, und auf ECS liefert er außerdem CPU und Arbeitsspeicher pro Task:
 
 ```yaml title="collector.yaml"
@@ -164,7 +164,7 @@ Das SDK der Anwendung exportiert direkt an OneUptime. Schalten Sie im SDK den Re
 ### OTLP an OneUptime exportieren
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-Collector
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:

@@ -80,6 +80,10 @@ export const PUBLISH_NOW_PLACE_TEST_ID: string =
  * with the button centred in it: whatever the button's own height (30px
  * from md up, 34px below), its label is level with "Not on status pages
  * yet", reaching into the band's padding above and below.
+ *
+ * Those classes are put together (atContainerWidth), so the stylesheet is
+ * built with each (Common/UI/esbuild-tailwind.js):
+ * tailwind-runtime-classes: [@container(min-width:36rem)]:{flex-row,items-start,justify-between,gap-4,h-5,shrink-0,items-center}
  */
 export const PUBLISHING_NOTICE_ROW_CLASS_NAME: string = `flex flex-col gap-3 ${atContainerWidth(
   EVENT_HEADER_PHONE_WIDTH_REM,

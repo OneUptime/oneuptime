@@ -1,0 +1,7 @@
+{{- /*
+platform.preset (#12859) refuses, while rendering, what it cannot run under
+Pod Security restricted, OpenShift's restricted-v2 SCC or GKE Autopilot, and
+says what to set instead (oneuptime.platformPreset.validate,
+templates/_security-context.tpl). Renders nothing.
+*/ -}}
+{{- include "oneuptime.platformPreset.validate" . -}}

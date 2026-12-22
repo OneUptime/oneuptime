@@ -43,6 +43,42 @@ export default class AlertStateUtil {
   }
 
   /*
+   * The project's alert states as an alert's page draws them (#12443): its
+   * header's buttons and state menu, the state timeline, the response times
+   * and the metrics panel - name, colour, place, archived, and every flag.
+   * Through ModelListCache: opening one alert after another reads them once
+   * a minute, not once per alert. The Alert States settings page drops them
+   * when it changes one.
+   */
+  public static async getAlertStatesToDraw(
+    projectId: ObjectID | null,
+  ): Promise<Array<AlertState>> {
+    const alertStates: ListResult<AlertState> =
+      await ModelListCache.getList<AlertState>({
+        modelType: AlertState,
+        query: projectId ? { projectId: projectId } : {},
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        sort: {
+          order: SortOrder.Ascending,
+        },
+        select: {
+          _id: true,
+          name: true,
+          color: true,
+          order: true,
+          isCreatedState: true,
+          isAcknowledgedState: true,
+          isResolvedState: true,
+          isArchived: true,
+        },
+        projectId: projectId,
+      });
+
+    return alertStates.data;
+  }
+
+  /*
    * The states an alert (or alert episode) is still open in: every state
    * above the project's resolved state. The resolved state and any state
    * placed after it - flagged or not - count as resolved.

@@ -189,6 +189,7 @@ describe("the test form guards the action it exposes", () => {
      */
     expect(source).toContain("useEffect");
     expect(source).toContain("stopPolling");
-    expect(source).toContain(squash("clearInterval(pollIntervalRef.current)"));
+    expect(source).toContain(squash("clearTimeout(pollTimeoutRef.current)"));
+    expect(source).toContain(squash("clearInterval(elapsedTimerRef.current)"));
   });
 });

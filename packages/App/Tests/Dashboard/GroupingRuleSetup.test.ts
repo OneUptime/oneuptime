@@ -32,6 +32,9 @@ import {
   MINIMUM_COUNT_FIELD_NAMES,
   MinimumCountFieldNames,
   getEffectiveMinimumCount,
+  getFlappingDisplay,
+  getFlappingFoldedValue,
+  getFlappingValidationError,
   getMinimumCountDisplay,
   getMinimumCountFoldedValue,
   getMinimumCountValidationError,
@@ -106,22 +109,25 @@ const marked: GroupingRuleTranslateFunction = (
   return `«${english(text, values)}»`;
 };
 
-// Every combination of the six group-by switches, for one kind.
+// Every combination of the group-by switches, for one kind.
 function everySwitchCombination(
   kind: GroupingRuleKind,
 ): Array<Record<string, boolean>> {
   const names: GroupByFieldNames = GROUP_BY_FIELD_NAMES[kind];
   const fields: Array<string> = [
     names.monitor,
+    names.affectedResource,
     names.severity,
     names.title,
     names.labels,
     names.monitorLabels,
     names.connectedServices,
+    ...(kind === GroupingRuleKind.Alert ? ["groupBySeriesFingerprint"] : []),
   ];
+  const total: number = 1 << fields.length;
   const combinations: Array<Record<string, boolean>> = [];
 
-  for (let mask: number = 0; mask < 64; mask++) {
+  for (let mask: number = 0; mask < total; mask++) {
     const values: Record<string, boolean> = {};
 
     fields.forEach((field: string, index: number): void => {
@@ -142,6 +148,7 @@ describe("the group-by switches each model has", () => {
   test("incidents and alerts name their title and label switches after what they group", () => {
     expect(GROUP_BY_FIELD_NAMES[GroupingRuleKind.Incident]).toEqual({
       monitor: "groupByMonitor",
+      affectedResource: "groupByAffectedResource",
       severity: "groupBySeverity",
       title: "groupByIncidentTitle",
       labels: "groupByIncidentLabels",
@@ -150,6 +157,7 @@ describe("the group-by switches each model has", () => {
     });
     expect(GROUP_BY_FIELD_NAMES[GroupingRuleKind.Alert]).toEqual({
       monitor: "groupByMonitor",
+      affectedResource: "groupByAffectedResource",
       severity: "groupBySeverity",
       title: "groupByAlertTitle",
       labels: "groupByAlertLabels",
@@ -161,7 +169,7 @@ describe("the group-by switches each model has", () => {
 
 describe("getGroupingMode", () => {
   test.each(KINDS)(
-    "%s: reads every one of the 64 switch combinations",
+    "%s: reads every one of the 128 switch combinations",
     (kind: GroupingRuleKind) => {
       const names: GroupByFieldNames = GROUP_BY_FIELD_NAMES[kind];
 
@@ -173,6 +181,8 @@ describe("getGroupingMode", () => {
           expected = GroupingMode.Everything;
         } else if (on === 1 && values[names.monitor]) {
           expected = GroupingMode.Monitor;
+        } else if (on === 1 && values[names.affectedResource]) {
+          expected = GroupingMode.AffectedResource;
         } else if (on === 1 && values[names.severity]) {
           expected = GroupingMode.Severity;
         } else if (on === 1 && values[names.title]) {
@@ -235,48 +245,74 @@ describe("getGroupByValuesForMode", () => {
     "%s: sets exactly one switch per named answer",
     (kind: GroupingRuleKind) => {
       const names: GroupByFieldNames = GROUP_BY_FIELD_NAMES[kind];
+      const alertExtra: Record<string, boolean> =
+        kind === GroupingRuleKind.Alert
+          ? { groupBySeriesFingerprint: false }
+          : {};
 
       expect(getGroupByValuesForMode(GroupingMode.Monitor, kind)).toEqual({
         [names.monitor]: true,
+        [names.affectedResource]: false,
         [names.severity]: false,
         [names.title]: false,
         [names.labels]: false,
         [names.monitorLabels]: false,
         [names.connectedServices]: false,
+        ...alertExtra,
+      });
+      expect(
+        getGroupByValuesForMode(GroupingMode.AffectedResource, kind),
+      ).toEqual({
+        [names.monitor]: false,
+        [names.affectedResource]: true,
+        [names.severity]: false,
+        [names.title]: false,
+        [names.labels]: false,
+        [names.monitorLabels]: false,
+        [names.connectedServices]: false,
+        ...alertExtra,
       });
       expect(getGroupByValuesForMode(GroupingMode.Severity, kind)).toEqual({
         [names.monitor]: false,
+        [names.affectedResource]: false,
         [names.severity]: true,
         [names.title]: false,
         [names.labels]: false,
         [names.monitorLabels]: false,
         [names.connectedServices]: false,
+        ...alertExtra,
       });
       expect(getGroupByValuesForMode(GroupingMode.Title, kind)).toEqual({
         [names.monitor]: false,
+        [names.affectedResource]: false,
         [names.severity]: false,
         [names.title]: true,
         [names.labels]: false,
         [names.monitorLabels]: false,
         [names.connectedServices]: false,
+        ...alertExtra,
       });
       expect(getGroupByValuesForMode(GroupingMode.Everything, kind)).toEqual({
         [names.monitor]: false,
+        [names.affectedResource]: false,
         [names.severity]: false,
         [names.title]: false,
         [names.labels]: false,
         [names.monitorLabels]: false,
         [names.connectedServices]: false,
+        ...alertExtra,
       });
       expect(
         getGroupByValuesForMode(GroupingMode.ConnectedServices, kind),
       ).toEqual({
         [names.monitor]: false,
+        [names.affectedResource]: false,
         [names.severity]: false,
         [names.title]: false,
         [names.labels]: false,
         [names.monitorLabels]: false,
         [names.connectedServices]: true,
+        ...alertExtra,
       });
     },
   );
@@ -292,6 +328,7 @@ describe("getGroupByValuesForMode", () => {
     (kind: GroupingRuleKind) => {
       for (const mode of [
         GroupingMode.Monitor,
+        GroupingMode.AffectedResource,
         GroupingMode.Severity,
         GroupingMode.Title,
         GroupingMode.Everything,
@@ -399,17 +436,19 @@ describe("getSelectedGroupingMode", () => {
 });
 
 describe("the ready-made rules", () => {
-  test("there are five, one per named answer, in the order the page offers them", () => {
+  test("there are seven, in the order the page offers them", () => {
     expect(
       GROUPING_RULE_TEMPLATES.map((template: GroupingRuleTemplate) => {
         return [template.id, template.mode];
       }),
     ).toEqual([
       ["same-monitor", GroupingMode.Monitor],
+      ["same-affected-resource", GroupingMode.AffectedResource],
       ["happen-together", GroupingMode.Everything],
       ["connected-services", GroupingMode.ConnectedServices],
       ["same-severity", GroupingMode.Severity],
       ["same-title", GroupingMode.Title],
+      ["flapping-protection", GroupingMode.Monitor],
     ]);
   });
 
@@ -426,8 +465,8 @@ describe("the ready-made rules", () => {
         },
       );
 
-      expect(new Set(names).size).toBe(5);
-      expect(new Set(descriptions).size).toBe(5);
+      expect(new Set(names).size).toBe(7);
+      expect(new Set(descriptions).size).toBe(7);
     }
   });
 
@@ -445,10 +484,12 @@ describe("the ready-made rules", () => {
 
   test.each([
     ["same-monitor", 30, "30 minutes"],
+    ["same-affected-resource", 30, "30 minutes"],
     ["happen-together", 10, "10 minutes"],
     ["connected-services", 30, "30 minutes"],
     ["same-severity", 30, "30 minutes"],
     ["same-title", 60, "an hour"],
+    ["flapping-protection", 30, "30 minutes"],
   ])(
     "%s groups within %i minutes, and its description says so",
     (id: string, minutes: number, words: string) => {
@@ -466,7 +507,7 @@ describe("the ready-made rules", () => {
   );
 
   test.each(KINDS)(
-    "%s: adding a template saves an enabled rule with its answer and time window",
+    "%s: adding a template saves an enabled rule with its answer, time window, and template extras",
     (kind: GroupingRuleKind) => {
       for (const template of GROUPING_RULE_TEMPLATES) {
         expect(
@@ -477,6 +518,7 @@ describe("the ready-made rules", () => {
           ...getGroupByValuesForMode(template.mode, kind),
           enableTimeWindow: true,
           timeWindowMinutes: template.timeWindowMinutes,
+          ...(template.extraValues?.[kind] || {}),
         });
       }
     },
@@ -496,6 +538,9 @@ describe("the ready-made rules", () => {
     expect(getGroupingRuleTemplate(GroupingMode.Monitor)?.id).toBe(
       "same-monitor",
     );
+    expect(getGroupingRuleTemplate(GroupingMode.AffectedResource)?.id).toBe(
+      "same-affected-resource",
+    );
     expect(getGroupingRuleTemplate(GroupingMode.Everything)?.id).toBe(
       "happen-together",
     );
@@ -511,6 +556,7 @@ describe("the ready-made rules", () => {
 
   test("each answer starts with its template's time window", () => {
     expect(getDefaultTimeWindowMinutes(GroupingMode.Monitor)).toBe(30);
+    expect(getDefaultTimeWindowMinutes(GroupingMode.AffectedResource)).toBe(30);
     expect(getDefaultTimeWindowMinutes(GroupingMode.Everything)).toBe(10);
     expect(getDefaultTimeWindowMinutes(GroupingMode.Severity)).toBe(30);
     expect(getDefaultTimeWindowMinutes(GroupingMode.Title)).toBe(60);
@@ -522,13 +568,14 @@ describe("the ready-made rules", () => {
 });
 
 describe("the cards of the Group-by question", () => {
-  test("offer the five answers and Custom, the recommended one first", () => {
+  test("offer the six answers and Custom, the recommended one first", () => {
     expect(
       GROUPING_MODE_OPTIONS.map((option: GroupingModeOption) => {
         return option.mode;
       }),
     ).toEqual([
       GroupingMode.Monitor,
+      GroupingMode.AffectedResource,
       GroupingMode.Everything,
       GroupingMode.ConnectedServices,
       GroupingMode.Severity,
@@ -551,9 +598,13 @@ describe("the cards of the Group-by question", () => {
 
 describe("the suggested name", () => {
   test.each(KINDS)(
-    "%s: is the template's name, in the reader's language",
+    "%s: is the primary template's name for each mode, in the reader's language",
     (kind: GroupingRuleKind) => {
       for (const template of GROUPING_RULE_TEMPLATES) {
+        if (getGroupingRuleTemplate(template.mode)?.id !== template.id) {
+          continue;
+        }
+
         expect(
           getSuggestedRuleName({
             mode: template.mode,
@@ -1130,6 +1181,12 @@ describe("getGroupingRuleSummary", () => {
         details: [],
       },
       {
+        grouping: "One episode per affected resource",
+        timing:
+          "New incidents join while they arrive within 30 minutes of the last one",
+        details: [],
+      },
+      {
         grouping: "All matching incidents share one episode",
         timing:
           "New incidents join while they arrive within 10 minutes of the last one",
@@ -1153,7 +1210,43 @@ describe("getGroupingRuleSummary", () => {
           "New incidents join while they arrive within 1 hour of the last one",
         details: [],
       },
+      {
+        grouping: "One episode per monitor",
+        timing:
+          "New incidents join while they arrive within 30 minutes of the last one",
+        details: [
+          "Reopens episodes resolved in the last 30 minutes",
+          "Waits 10 minutes before resolving",
+        ],
+      },
     ]);
+  });
+
+  test("summarizes alert flapping detection, notification suppression, and alert series grouping", () => {
+    expect(
+      summarize(
+        {
+          groupByMonitor: true,
+          groupBySeriesFingerprint: true,
+          enableTimeWindow: true,
+          timeWindowMinutes: 30,
+          enableFlappingDetection: true,
+          flappingAlertCountThreshold: 3,
+          flappingWindowMinutes: 15,
+          flappingCooldownMinutes: 20,
+          suppressAlertNotifications: true,
+        },
+        GroupingRuleKind.Alert,
+      ),
+    ).toEqual({
+      grouping: "One episode per combination of: Monitor, Alert Series",
+      timing:
+        "New alerts join while they arrive within 30 minutes of the last one",
+      details: [
+        "Detects flapping (3 alerts in 15 minutes, 20 minutes cooldown)",
+        "Suppresses individual alert notifications",
+      ],
+    });
   });
 
   test("speaks about alerts on the alert page", () => {
@@ -1328,6 +1421,7 @@ describe("getGroupingRuleSummarySelect", () => {
 
       for (const column of [
         names.monitor,
+        names.affectedResource,
         names.severity,
         names.title,
         names.labels,
@@ -1470,19 +1564,19 @@ describe("getMinutesSettingFoldedValue", () => {
     },
   );
 
-  test("a blank rule and every template's rule have no lifecycle setting on", () => {
+  test("a blank rule and non-flapping templates have no lifecycle setting on", () => {
     for (const kind of KINDS) {
       const rules: Array<GroupingRuleValues> = [
         getNewGroupingRuleValues({ kind, translate: english }),
-        ...GROUPING_RULE_TEMPLATES.map(
-          (template: GroupingRuleTemplate): GroupingRuleValues => {
-            return getTemplateRuleValues({
-              template,
-              kind,
-              translate: english,
-            });
-          },
-        ),
+        ...GROUPING_RULE_TEMPLATES.filter((t: GroupingRuleTemplate) => {
+          return t.id !== "flapping-protection";
+        }).map((template: GroupingRuleTemplate): GroupingRuleValues => {
+          return getTemplateRuleValues({
+            template,
+            kind,
+            translate: english,
+          });
+        }),
       ];
 
       for (const rule of rules) {
@@ -1495,6 +1589,62 @@ describe("getMinutesSettingFoldedValue", () => {
         }
       }
     }
+  });
+
+  test("flapping display, validation, and folded summary agree", () => {
+    expect(
+      getFlappingDisplay({
+        enabled: true,
+        alertCountThreshold: undefined,
+        windowMinutes: undefined,
+        cooldownMinutes: undefined,
+      }),
+    ).toEqual({
+      enabled: true,
+      alertCountThreshold: 3,
+      windowMinutes: 15,
+      cooldownMinutes: 15,
+    });
+
+    expect(
+      getFlappingValidationError({
+        enabled: true,
+        alertCountThreshold: 1,
+        windowMinutes: 15,
+        cooldownMinutes: 15,
+        translate: english,
+      }),
+    ).toContain("between 2 and 100");
+
+    expect(
+      getFlappingValidationError({
+        enabled: true,
+        alertCountThreshold: 3,
+        windowMinutes: 0,
+        cooldownMinutes: 15,
+        translate: english,
+      }),
+    ).toContain("between 1 and 10080");
+
+    expect(
+      getFlappingFoldedValue({
+        enabled: true,
+        alertCountThreshold: 4,
+        windowMinutes: 15,
+        cooldownMinutes: 30,
+        translate: english,
+      }),
+    ).toBe("4 alerts / 15 minutes, 30 minutes cooldown");
+
+    expect(
+      getFlappingFoldedValue({
+        enabled: false,
+        alertCountThreshold: 4,
+        windowMinutes: 15,
+        cooldownMinutes: 30,
+        translate: english,
+      }),
+    ).toBeNull();
   });
 });
 

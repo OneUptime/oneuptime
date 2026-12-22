@@ -99,7 +99,7 @@ Se você quiser acessar campos dentro do corpo (`{{requestBody.status}}` em um t
 | `application/cloudevents+json`, ou outro tipo `+json` | O JSON analisado: o Azure Event Grid entrega CloudEvents assim. |
 | Qualquer outro, ou nenhum | Um corpo vazio (`{}`), então nenhuma referência a `requestBody` é resolvida, e um modelo a imprime literalmente. |
 
-Corpos de até 50 MB são aceitos; um maior é recusado com um `413`. Não comprima o corpo com `Content-Encoding: gzip`: ele não é armazenado como JSON, e os caminhos dentro dele não serão resolvidos.
+Corpos de até 50 MB são aceitos; um maior é recusado com um `413`. Corpos comprimidos com `Content-Encoding: gzip` são descomprimidos (até 50 MB) e lidos de acordo com seu tipo de conteúdo, assim como corpos não comprimidos.
 
 ### Enviar um heartbeat
 
@@ -200,7 +200,7 @@ Os Proprietários do projeto e os Administradores do projeto gerenciam os segred
 :::steps
 ### Crie um segredo
 
-Vá em **Monitores → Configurações → Segredos de requisição recebida** e crie um segredo. Dê um nome a ele e o OneUptime gera o valor; copie-o da lista.
+Vá em **Monitores → Configurações → Segredos de webhook de entrada** e crie um segredo. Dê um nome a ele e o OneUptime gera o valor; copie-o da lista.
 
 ### Envie-o de cada remetente
 
@@ -431,7 +431,7 @@ Para um monitor para o qual outros sistemas enviam seus alertas, um incidente so
 
 ## Publicar no Slack sem acionar ninguém
 
-Um ambiente de staging, ou um produto cujos problemas podem esperar, pode querer que uma requisição seja publicada em um canal de chat sem acionar ninguém. Um alerta que não nomeia nenhuma política de plantão faz isso: ele é publicado no Slack, Microsoft Teams ou Mattermost pelas regras de espaço de trabalho do projeto e não inicia nenhuma escalação.
+Um ambiente de staging, ou um produto cujos problemas podem esperar, pode querer que uma requisição seja publicada em um canal de chat sem acionar ninguém. Um alerta que não nomeia nenhuma política de plantão faz isso: ele é publicado no Slack, Microsoft Teams, Mattermost ou Matrix pelas regras de espaço de trabalho do projeto e não inicia nenhuma escalação.
 
 :::steps
 1. Abra o critério e, em **Ações**, ative **Quando os filtros corresponderem, criar um alerta.** Deixe suas **Políticas de plantão** vazias.

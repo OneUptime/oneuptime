@@ -2,7 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import yaml from "js-yaml";
-import markdownSlugify from "../../../Server/Types/MarkdownSlugify";
+import markdownSlugify from "../../../Utils/MarkdownSlugify";
 import {
   KUBERNETES_AGENT_HELM_RELEASE,
   KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG,
@@ -63,9 +63,10 @@ import { ResourceCommandTier } from "../../../Types/ResourceAiAgent/ResourceAiAc
  * are on by default — true since every resource's isAiInvestigationEnabled
  * column defaults to true, as a cluster's "Investigate with kubectl" does:
  *
- *   - the Kubernetes guide spells the chart's default out in the install
- *     command (--set aiAgent.enabled=true), says what it does, and names
- *     the value that turns it off;
+ *   - the Kubernetes guide's install command turns the Kubernetes AI agent
+ *     on (--set aiAgent.enabled=true), which the chart leaves off without it
+ *     (#12576), says what it does, and names the value that installs
+ *     without it;
  *   - the Ceph, Proxmox, VMware and Docker Swarm guides say it where they
  *     verify the install, next to the AI agent container they list;
  *   - the database guide says it for the engines the AI agent has
@@ -160,10 +161,11 @@ describe("the Kubernetes guide", () => {
   });
 
   /*
-   * The flag restates the chart's default: an install with it is the same
-   * install as one without it, and the schema takes the value.
+   * The chart's lightweight default leaves aiAgent.enabled false unless the
+   * user opts in (the Dashboard guide explicitly passes --set
+   * aiAgent.enabled=true), and the schema accepts boolean values.
    */
-  test("restates the chart's default, which the schema accepts", () => {
+  test("matches the chart's lightweight default and boolean schema", () => {
     const chart: string = path.join(
       REPO_ROOT,
       "HelmChart/Public/kubernetes-agent",
@@ -179,7 +181,7 @@ describe("the Kubernetes guide", () => {
       fs.readFileSync(path.join(chart, "values.schema.json"), "utf8"),
     );
 
-    expect(values.aiAgent.enabled).toBe(true);
+    expect(values.aiAgent.enabled).toBe(false);
     expect(schema.properties.aiAgent.properties.enabled.type).toBe("boolean");
   });
 
@@ -225,8 +227,9 @@ describe("the Kubernetes guide", () => {
 
     test("the install step says what the flag does", () => {
       expect(install).toContain(
-        `\`${KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG}\` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.`,
+        `\`${KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG}\` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.`,
       );
+      expect(install).not.toContain("as the chart does by default");
     });
 
     test("the verify step names the value that turns it off", () => {

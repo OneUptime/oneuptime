@@ -45,16 +45,31 @@ export const fetchFeedbackList: (data: {
   kind: ProductFeedbackKind | null;
   skip: number;
   limit: number;
+  topic?: string | null | undefined;
+  onlyWithDetails?: boolean | undefined;
+  onlyNeedsAttention?: boolean | undefined;
+  search?: string | null | undefined;
 }) => Promise<ProductFeedbackListPage> = async (data: {
   kind: ProductFeedbackKind | null;
   skip: number;
   limit: number;
+  topic?: string | null | undefined;
+  onlyWithDetails?: boolean | undefined;
+  onlyNeedsAttention?: boolean | undefined;
+  search?: string | null | undefined;
 }): Promise<ProductFeedbackListPage> => {
+  const topic: string = (data.topic || "").trim();
+  const search: string = (data.search || "").trim();
+
   return (await getJson(
     URL.fromString(APP_API_URL.toString())
       .addRoute(PRODUCT_FEEDBACK_ADMIN_LIST_ROUTE)
       .addQueryParams({
         ...(data.kind ? { kind: data.kind } : {}),
+        ...(topic ? { topic } : {}),
+        ...(data.onlyWithDetails ? { withDetails: "true" } : {}),
+        ...(data.onlyNeedsAttention ? { needsAttention: "true" } : {}),
+        ...(search ? { search } : {}),
         skip: String(data.skip),
         limit: String(data.limit),
       }),

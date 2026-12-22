@@ -22,6 +22,11 @@ import { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The first run of every infrastructure list - Hosts, Kubernetes, Docker,
@@ -376,6 +381,8 @@ function rowOf(modelType: { new (): BaseModel }): BaseModel {
 }
 
 beforeEach(() => {
+  // The watch's checks come exactly on their interval.
+  tickOnTheInterval();
   currentCase = null;
   projectCount = 0;
   listedRows = [];
@@ -463,6 +470,10 @@ beforeEach(() => {
       },
     );
   jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null as never);
+  // Cloud Environments' Cloud Account chip counts its accounts in one grouped read (#12685).
+  jest
+    .spyOn(ModelAPI, "countByGroup")
+    .mockResolvedValue({ groups: [], hasMore: false });
   jest.spyOn(API, "get").mockResolvedValue({ data: {} } as never);
   jest.spyOn(API, "post").mockResolvedValue({ data: {} } as never);
 });
@@ -471,6 +482,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 async function settle(): Promise<void> {
@@ -1133,5 +1145,52 @@ describe("useFirstRecordWatch", () => {
 
     expect(first).not.toHaveBeenCalled();
     expect(latest).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * #12692: an empty list is checked only while its tab is shown - none
+   * while it is hidden, one on coming back - and never on top of a check
+   * still running.
+   */
+  test("hidden for an hour an empty list checks nothing; shown again, once at once, and again ten seconds later", async () => {
+    watch();
+    await answer(0, 0);
+
+    await setTabVisibility("hidden");
+    await advance(60 * 60 * 1000);
+    expect(asked).toHaveLength(1);
+
+    await setTabVisibility("visible");
+    expect(asked).toHaveLength(2);
+    await answer(1, 0);
+
+    await advance(FIRST_RECORD_POLL_INTERVAL_MS - 1);
+    expect(asked).toHaveLength(2);
+    await advance(1);
+    expect(asked).toHaveLength(3);
+  });
+
+  test("a check that outlasts the interval is left to land: no check starts on top of it", async () => {
+    const onFirstRecord: MockFunction = getJestMockFunction();
+    const { result } = watch({ onFirstRecord });
+    await answer(0, 0);
+
+    await advance(FIRST_RECORD_POLL_INTERVAL_MS);
+    expect(asked).toHaveLength(2);
+
+    // A minute goes by while it runs: not a check among them.
+    await advance(6 * FIRST_RECORD_POLL_INTERVAL_MS);
+    expect(asked).toHaveLength(2);
+
+    await answer(1, 0);
+
+    // The next check comes on the next tick, not the six it skipped.
+    await advance(FIRST_RECORD_POLL_INTERVAL_MS);
+    expect(asked).toHaveLength(3);
+
+    // And what it finds lands as any check's does.
+    await answer(2, 1);
+    expect(result.current.count).toBe(1);
+    expect(onFirstRecord).toHaveBeenCalledTimes(1);
   });
 });

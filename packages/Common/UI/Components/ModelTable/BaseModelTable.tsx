@@ -135,7 +135,11 @@ import { getRecordDisplayName } from "../../Utils/ModelDisplayName";
 import Icon from "../Icon/Icon";
 import Filter from "../ModelFilter/Filter";
 import { DropdownOption, DropdownOptionLabel } from "../Dropdown/Dropdown";
-import Pill from "../Pill/Pill";
+import Pill, { PillSize } from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
+import LayeredPopover, {
+  LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME,
+} from "../Tooltip/LayeredPopover";
 import Table from "../Table/Table";
 import {
   RowClickEventLike,
@@ -230,6 +234,7 @@ import {
   isLiveRowsHeld,
 } from "./LiveRows";
 import useLiveRows from "./UseLiveRows";
+import useVisibilityAwareInterval from "../../Hooks/useVisibilityAwareInterval";
 import useTwinMarks, { TwinMarks, markTwinsInColumn } from "./TwinMarks";
 import {
   TWIN_RENAME_ACTION,
@@ -292,6 +297,12 @@ import {
   getTableViewFacetSelections,
   getTableViewSearchState,
 } from "../../../Types/TableView/TableViewState";
+import {
+  DEFAULT_TABLE_VIEW_ITEMS_ON_PAGE,
+  TableViewShownState,
+  TableViewSort,
+  getTableViewSort,
+} from "../../../Types/TableView/TableViewChanges";
 import UserPreferences, {
   UserPreferenceType,
 } from "../../../Utils/UserPreferences";
@@ -608,15 +619,30 @@ export interface DeleteConfirmationAlternative {
   onClick: () => Promise<void>;
 }
 
+// What onFetchSuccess is told of the read that brought its rows.
+export interface ModelTableRead {
+  // The list keeping itself current, not a read the reader made.
+  isBackground: boolean;
+}
+
 export interface BaseTableProps<
   TBaseModel extends BaseModel | AnalyticsBaseModel,
 > {
   modelType: { new (): TBaseModel };
   id: string;
   onFetchInit?: undefined | ((pageNumber: number, itemsOnPage: number) => void);
+  /*
+   * The rows a read brought, and whether it was a read nobody asked for -
+   * the list keeping itself current (useLiveRows, livePollIntervalInMs) -
+   * rather than one the reader made, by paging, searching or Refresh.
+   */
   onFetchSuccess?:
     | undefined
-    | ((data: Array<TBaseModel>, totalCount: number) => void);
+    | ((
+        data: Array<TBaseModel>,
+        totalCount: number,
+        read?: ModelTableRead | undefined,
+      ) => void);
   cardProps?: CardComponentProps | undefined;
   /**
    * Optional content rendered inside the card body, above the table rows.
@@ -794,6 +820,16 @@ export interface BaseTableProps<
    * Unset: the open project's (LiveRows.getLiveRowTenantIds).
    */
   liveProjectIds?: Array<ObjectID> | undefined;
+  /*
+   * Visibility-aware periodic background refresh for active war-room queues
+   * (e.g. Active Incidents / Active Alerts): pauses while the tab is hidden or
+   * the reader is interacting with rows/modals, refreshes silently when visible,
+   * and shows a quiet pulsing "Live" pill beside the card title. A safety net
+   * under the live rows (useLiveRows), which read again as the records
+   * change: each tab's reads drift apart a little (useVisibilityAwareInterval),
+   * and one waits for the last to answer.
+   */
+  livePollIntervalInMs?: number | undefined;
   fetchRequestOptions?: RequestOptions | undefined;
   deleteRequestOptions?: RequestOptions | undefined;
   onItemDeleted?: ((item: TBaseModel) => void) | undefined;
@@ -2373,6 +2409,21 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     return TableFilterUrlState.claimKey(urlStateKey);
   }, [urlStateKey]);
 
+  /*
+   * The saved view the address names (#12703) - Back from a row, a reload,
+   * a link - until the table's saved views are read and it is found among
+   * them, or is not. Kept on the address meanwhile, so a view still being
+   * looked for is not dropped from it. Only a table with saved views reads
+   * one.
+   */
+  const [pendingTableViewId, setPendingTableViewId] = useState<
+    string | undefined
+  >(() => {
+    return props.saveFilterProps?.tableId
+      ? initialUrlState.view.savedViewId
+      : undefined;
+  });
+
   const [onBeforeFetchData, setOnBeforeFetchData] = useState<
     TBaseModel | undefined
   >(undefined);
@@ -2443,9 +2494,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const labelFilterConfig: LabelFilterConfig | null = useMemo(() => {
     const filter: Filter<TBaseModel> | undefined = props.filters.find(
       (f: Filter<TBaseModel>) => {
+        // By its table's name: a class's own name is what the bundler left of it (#12419).
         return (
           f.filterEntityType &&
-          (f.filterEntityType as any).name === "Label" &&
+          new f.filterEntityType().tableName === "Label" &&
           f.field &&
           f.filterDropdownField
         );
@@ -2496,6 +2548,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   );
   const searchInputRef: React.RefObject<HTMLInputElement> =
     React.useRef<HTMLInputElement>(null!);
+  const searchBoxRef: React.RefObject<HTMLDivElement> =
+    React.useRef<HTMLDivElement>(null);
+  const labelSuggestionsId: string = React.useId();
 
   interface SearchLabelOption {
     id: string;
@@ -2644,6 +2699,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         searchInputRef.current?.focus();
       });
     },
+    searchInputRef,
   );
 
   /*
@@ -2956,6 +3012,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   };
 
   const [sortBy, setSortBy] = useState<keyof TBaseModel | null>(() => {
+    // Taken off on the address (a saved view that keeps none): kept off.
+    if (initialUrlState.view.sortBy === null) {
+      return null;
+    }
+
     return getSortOfReader(
       (initialUrlState.view.sortBy as keyof TBaseModel | undefined) ||
         props.sortBy ||
@@ -4123,7 +4184,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
          * The count the list shows: a live read of a capped list counts
          * only to its page's end, and keeps the cap it showed (ListCount).
          */
-        props.onFetchSuccess(listResult.data, listCount.total);
+        props.onFetchSuccess(listResult.data, listCount.total, {
+          isBackground: isBackground,
+        });
       }
     } catch (err) {
       if (isBackground) {
@@ -4309,6 +4372,47 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     return selectFields;
   };
 
+  /*
+   * What this table shows once a saved view is put on it, by the same
+   * rules picking the view follows (#12703): the columns it draws for the
+   * layout the view keeps - the project's default columns for none, and
+   * not a column it no longer has; a sort the reader may not order the
+   * list by given way to the list's own (#11437); no search labels where
+   * the table has none to search by. The view's button compares this with
+   * the table to tell whether the table still shows the view.
+   */
+  const resolveViewState: (
+    state: TableViewShownState,
+  ) => TableViewShownState = (
+    state: TableViewShownState,
+  ): TableViewShownState => {
+    const viewSortBy: keyof TBaseModel | null = (state.sortBy || null) as
+      | keyof TBaseModel
+      | null;
+    const sortOfReader: keyof TBaseModel | null = getSortOfReader(viewSortBy);
+    const isSortGivenWay: boolean =
+      Boolean(viewSortBy) && sortOfReader !== viewSortBy;
+
+    return {
+      ...state,
+      searchLabelIds: labelFilterConfig ? state.searchLabelIds : [],
+      sortBy: (sortOfReader as string | null) || null,
+      sortOrder: isSortGivenWay
+        ? props.sortOrder || SortOrder.Ascending
+        : state.sortOrder,
+      columns: isColumnCustomizationEnabled
+        ? columnPreferenceToJSON(
+            sanitizeColumnPreference({
+              preference:
+                columnPreferenceFromJSON(state.columns || null) ||
+                projectDefaultPreference,
+              knownColumnIds: allColumnIds,
+            }),
+          )
+        : null,
+    };
+  };
+
   const getSaveFilterDropdown: GetReactElementFunction = (): ReactElement => {
     if (!props.saveFilterProps) {
       return <></>;
@@ -4331,29 +4435,36 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           currentColumns={
             columnPreferenceToJSON(effectiveColumnPreference) || undefined
           }
+          resolveViewState={resolveViewState}
+          initialViewId={pendingTableViewId}
+          onViewRestored={(restoredView: TableView | null) => {
+            setPendingTableViewId(undefined);
+
+            /*
+             * The view the address names, named again - not applied: the
+             * table already shows what the address carries.
+             */
+            if (restoredView) {
+              setTableView(restoredView);
+            }
+          }}
           onViewChange={async (tableView: TableView | null) => {
             setTableView(tableView);
+            setPendingTableViewId(undefined);
 
             if (tableView) {
-              const sortBy: string | undefined = Object.keys(
-                tableView.sort || {},
-              )[0];
-              let sortOrder: SortOrder = SortOrder.Descending;
-
-              if (sortBy && tableView.sort) {
-                sortOrder =
-                  ((tableView.sort as any)[sortBy as any] as any) ||
-                  SortOrder.Descending;
-              }
+              const viewSort: TableViewSort = getTableViewSort(tableView.sort);
 
               // then set query, sort, search, labels and items on the page
               setQuery(tableView.query || {});
               setFilterData(tableView.query || {});
               // a saved view pins its own page size, so it belongs on the URL
               isItemsOnPageExplicitRef.current = true;
-              setItemsOnPage(tableView.itemsOnPage || 10);
-              setSortBy((sortBy as keyof TBaseModel) || null);
-              setSortOrder(sortOrder);
+              setItemsOnPage(
+                tableView.itemsOnPage || DEFAULT_TABLE_VIEW_ITEMS_ON_PAGE,
+              );
+              setSortBy((viewSort.sortBy as keyof TBaseModel) || null);
+              setSortOrder(viewSort.sortOrder);
               setCurrentPageNumber(1);
 
               const savedSearch: TableViewSearchState =
@@ -4377,10 +4488,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                 void hydrateSearchLabelIds(viewLabelIds);
               }
 
-              if (classicTableFilters.length === 0) {
-                await getFilterDropdownItems();
-              }
-
+              /*
+               * The chips and the columns go on with the rest, before the
+               * wait below: the view is on the table all at once, and its
+               * button never reads a half-applied view as changes.
+               */
               if (props.onFacetStateRestored) {
                 props.onFacetStateRestored(
                   getTableViewFacetSelections(tableView),
@@ -4400,6 +4512,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                   ),
                 );
               }
+
+              if (classicTableFilters.length === 0) {
+                await getFilterDropdownItems();
+              }
             } else {
               setQuery({});
               /*
@@ -4416,7 +4532,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
               props.onFilterApplied?.(false);
               setSortBy(null);
               setSortOrder(SortOrder.Descending);
-              setItemsOnPage(10);
+              setItemsOnPage(DEFAULT_TABLE_VIEW_ITEMS_ON_PAGE);
               setCurrentPageNumber(1);
 
               if (props.onFacetStateRestored) {
@@ -4607,6 +4723,36 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         : document.getElementById(`${props.id}-body`);
     },
   });
+
+  /*
+   * The safety net's look (livePollIntervalInMs): none while hidden, a
+   * catch-up when the tab is shown again after a whole interval, none while
+   * the reader is at work on the rows, and none while the last is out.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> | void => {
+      const isHeld: boolean = isLiveRowsHeld({
+        isLoading: isLoading,
+        hasSelection: bulkSelectedItems.length > 0,
+        isReordering: isReordering,
+        isDialogOrMenuOpen: isDialogOrMenuOpen(),
+        hasTextSelection: hasTextSelection(),
+      });
+
+      if (isHeld) {
+        return;
+      }
+
+      return fetchItems({ isBackground: true }).catch(() => {
+        // Background poll failures leave currently rendered rows intact.
+      });
+    },
+    props.isLive !== false &&
+      props.livePollIntervalInMs &&
+      props.livePollIntervalInMs > 0
+      ? props.livePollIntervalInMs
+      : null,
+  );
 
   type ShouldDisableSortFunction = (
     column: ModelTableColumn<TBaseModel>,
@@ -5503,12 +5649,13 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         {
           search: debouncedSearchText,
           labels: selectedLabelIds,
-          sortBy: sortBy as string | undefined,
+          sortBy: sortBy as string | null,
           sortOrder: sortOrder,
           page: currentPageNumber,
           itemsOnPage: isItemsOnPageExplicitRef.current
             ? itemsOnPage
             : undefined,
+          savedViewId: tableView?.id?.toString() || pendingTableViewId,
         },
         {
           sortBy: props.sortBy as string | undefined,
@@ -5525,6 +5672,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     sortOrder,
     currentPageNumber,
     itemsOnPage,
+    tableView,
+    pendingTableViewId,
   ]);
 
   type GetDeleteBulkActionFunction = () => BulkActionButtonSchema<TBaseModel>;
@@ -5841,6 +5990,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * The empty state's way out of a search or filter that hides every row:
    * the search box and its label chips are emptied at once (not after the
    * search debounce), and the filters go the way the filter form clears them.
+   *
+   * A saved view in use stays picked, as it does when the filters are
+   * cleared anywhere else - Clear all over the chips, Clear Filters - and
+   * its button says the table has unsaved changes (#12703). This used to
+   * drop the view, but only when the Filter dialog's filters were on: the
+   * same clear left it picked for a search or the chips.
    */
   const clearSearchAndFilters: ClearSearchAndFiltersFunction = (data: {
     isFilterOn: boolean;
@@ -5852,7 +6007,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
     if (data.isFilterOn) {
       onFilterChanged({});
-      setTableView(null);
       props.onFilterApplied?.(false);
     }
   };
@@ -6272,18 +6426,34 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         onBulkSelectedItemAdded={(item: TBaseModel) => {
           // The user has moved on from the failed select-all.
           setBulkSelectionError("");
-          setBulkSelectedItems([...bulkSelectedItems, item]);
+          setBulkSelectedItems((current: Array<TBaseModel>) => {
+            const itemId: string | undefined =
+              item[matchBulkSelectedItemByField]?.toString();
+
+            if (
+              itemId !== undefined &&
+              current.some((existing: TBaseModel): boolean => {
+                return (
+                  existing[matchBulkSelectedItemByField]?.toString() === itemId
+                );
+              })
+            ) {
+              return current;
+            }
+
+            return [...current, item];
+          });
         }}
         onBulkSelectedItemRemoved={(item: TBaseModel) => {
           setBulkSelectionError("");
-          setBulkSelectedItems(
-            bulkSelectedItems.filter((i: TBaseModel) => {
+          setBulkSelectedItems((current: Array<TBaseModel>) => {
+            return current.filter((i: TBaseModel) => {
               return (
                 i[matchBulkSelectedItemByField]?.toString() !==
                 item[matchBulkSelectedItemByField]?.toString()
               );
-            }),
-          );
+            });
+          });
         }}
         sortBy={sortBy}
         sortOrder={sortOrder}
@@ -6540,12 +6710,30 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     const glossaryTerm: GlossaryTerm | undefined =
       props.cardProps?.titleGlossaryTerm;
 
+    const showLivePollPill: boolean = Boolean(
+      props.livePollIntervalInMs &&
+        props.livePollIntervalInMs > 0 &&
+        props.isLive !== false,
+    );
+
     return (
-      <span>
-        {glossaryTerm && typeof renderedTitle === "string" ? (
-          <DefinedTerm term={glossaryTerm}>{renderedTitle}</DefinedTerm>
-        ) : (
-          renderedTitle
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <span>
+          {glossaryTerm && typeof renderedTitle === "string" ? (
+            <DefinedTerm term={glossaryTerm}>{renderedTitle}</DefinedTerm>
+          ) : (
+            renderedTitle
+          )}
+        </span>
+        {showLivePollPill && (
+          <Pill
+            text="Live"
+            tone={PillTone.Success}
+            size={PillSize.Small}
+            isPulsing={true}
+            tooltip="Automatically refreshes while this tab is active."
+            dataTestId="table-live-pill"
+          />
         )}
         {showPlan && (
           <span
@@ -6727,6 +6915,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
            * over it takes its height.
            */}
           <div
+            ref={searchBoxRef}
+            aria-owns={showLabelDropdown ? labelSuggestionsId : undefined}
             className={`flex w-full items-center gap-2 rounded-md border bg-white px-3 ${TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME} transition-all duration-200 ${borderClass}`}
             onClick={() => {
               searchInputRef.current?.focus();
@@ -6999,111 +7189,126 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
           {/* Label suggestion dropdown */}
           {showLabelDropdown && (
-            <div
-              className="absolute left-0 right-0 top-full z-20 mt-1.5 origin-top overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg ring-1 ring-black/5 transition-all duration-150 animate-in fade-in slide-in-from-top-1"
-              onMouseDown={(e: React.MouseEvent<HTMLDivElement>) => {
-                // Prevent input blur on dropdown clicks.
-                e.preventDefault();
-              }}
+            <LayeredPopover
+              anchorRef={searchBoxRef}
+              isFieldPopup={true}
+              gap={6}
             >
-              <div className="flex items-center justify-between border-b border-gray-100 px-3 py-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
-                  {tx(isLabelsLoading ? "Loading labels…" : "Filter by label")}
-                </span>
-                <span className="text-[10px] text-gray-400">
-                  <TranslatedSentence
-                    template="{{arrowKeys}} to navigate"
-                    slots={{
-                      arrowKeys: (
-                        <>
-                          <kbd className="font-mono">↑</kbd>
-                          <kbd className="ml-0.5 font-mono">↓</kbd>
-                        </>
-                      ),
-                    }}
-                  />
-                  <span className="mx-1.5">
-                    <InlineSeparator markOnly />
+              <div
+                id={labelSuggestionsId}
+                className={`${LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME} max-w-[calc(100vw-1rem)] origin-top overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg ring-1 ring-black/5 ou-animate-menu-in`}
+                onMouseDown={(e: React.MouseEvent<HTMLDivElement>) => {
+                  // Prevent input blur on dropdown clicks.
+                  e.preventDefault();
+                }}
+              >
+                <div className="flex items-center justify-between border-b border-gray-100 px-3 py-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                    {tx(
+                      isLabelsLoading ? "Loading labels…" : "Filter by label",
+                    )}
                   </span>
-                  <TranslatedSentence
-                    template="{{enterKey}} to select"
-                    slots={{
-                      enterKey: <kbd className="font-mono">↵</kbd>,
-                    }}
-                  />
-                </span>
-              </div>
-              <div className="max-h-64 overflow-y-auto py-1">
-                {!isLabelsLoading && dropdownLabels.length === 0 && (
-                  <div
-                    className="px-3 py-3 text-sm text-gray-500"
-                    data-testid="table-label-suggestions-empty"
-                  >
-                    {availableLabels.length === 0 && lowerPrefix.length === 0
-                      ? tx("No labels available for this resource.")
-                      : translator.translateTemplate(
-                          'No labels matching "{{prefix}}"',
-                          { prefix: mention.prefix },
-                        )}
-                  </div>
-                )}
-                {dropdownLabels.map((label: SearchLabelOption, idx: number) => {
-                  const isActive: boolean = idx === labelDropdownIndex;
-                  const sharedNameMark: SharedNameMark | undefined =
-                    searchLabelMarks.get(getSharedNameOptionKey(label.id));
-                  return (
-                    <button
-                      key={label.id}
-                      type="button"
-                      onMouseEnter={() => {
-                        setLabelDropdownIndex(idx);
+                  <span className="text-[10px] text-gray-400">
+                    <TranslatedSentence
+                      template="{{arrowKeys}} to navigate"
+                      slots={{
+                        arrowKeys: (
+                          <>
+                            <kbd className="font-mono">↑</kbd>
+                            <kbd className="ml-0.5 font-mono">↓</kbd>
+                          </>
+                        ),
                       }}
-                      onMouseDown={(e: React.MouseEvent<HTMLButtonElement>) => {
-                        e.preventDefault();
+                    />
+                    <span className="mx-1.5">
+                      <InlineSeparator markOnly />
+                    </span>
+                    <TranslatedSentence
+                      template="{{enterKey}} to select"
+                      slots={{
+                        enterKey: <kbd className="font-mono">↵</kbd>,
                       }}
-                      onClick={() => {
-                        addLabel(label);
-                        searchInputRef.current?.focus();
-                      }}
-                      className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors ${
-                        isActive
-                          ? "bg-gray-100 text-gray-900"
-                          : "text-gray-700 hover:bg-gray-50"
-                      }`}
+                    />
+                  </span>
+                </div>
+                <div className="max-h-64 overflow-y-auto py-1">
+                  {!isLabelsLoading && dropdownLabels.length === 0 && (
+                    <div
+                      className="px-3 py-3 text-sm text-gray-500"
+                      data-testid="table-label-suggestions-empty"
                     >
-                      <span
-                        className="h-2.5 w-2.5 flex-none rounded-full ring-1 ring-inset ring-black/5"
-                        style={{ backgroundColor: label.color }}
-                        aria-hidden="true"
-                      />
-                      {sharedNameMark ? (
-                        /*
-                         * One of labels that share a name: the pill its
-                         * list draws, and what sets it apart (#10314).
-                         */
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span className="truncate">{label.name}</span>
-                            <SharedNamePill mark={sharedNameMark} />
-                          </span>
-                          <SharedNameDetail
-                            mark={sharedNameMark}
-                            className="block truncate text-xs text-gray-500"
+                      {availableLabels.length === 0 && lowerPrefix.length === 0
+                        ? tx("No labels available for this resource.")
+                        : translator.translateTemplate(
+                            'No labels matching "{{prefix}}"',
+                            { prefix: mention.prefix },
+                          )}
+                    </div>
+                  )}
+                  {dropdownLabels.map(
+                    (label: SearchLabelOption, idx: number) => {
+                      const isActive: boolean = idx === labelDropdownIndex;
+                      const sharedNameMark: SharedNameMark | undefined =
+                        searchLabelMarks.get(getSharedNameOptionKey(label.id));
+                      return (
+                        <button
+                          key={label.id}
+                          type="button"
+                          onMouseEnter={() => {
+                            setLabelDropdownIndex(idx);
+                          }}
+                          onMouseDown={(
+                            e: React.MouseEvent<HTMLButtonElement>,
+                          ) => {
+                            e.preventDefault();
+                          }}
+                          onClick={() => {
+                            addLabel(label);
+                            searchInputRef.current?.focus();
+                          }}
+                          className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors ${
+                            isActive
+                              ? "bg-gray-100 text-gray-900"
+                              : "text-gray-700 hover:bg-gray-50"
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 flex-none rounded-full ring-1 ring-inset ring-black/5"
+                            style={{ backgroundColor: label.color }}
+                            aria-hidden="true"
                           />
-                        </span>
-                      ) : (
-                        <span className="flex-1 truncate">{label.name}</span>
-                      )}
-                      {isActive && (
-                        <span className="text-xs font-medium uppercase tracking-wide text-gray-500">
-                          ↵
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+                          {sharedNameMark ? (
+                            /*
+                             * One of labels that share a name: the pill its
+                             * list draws, and what sets it apart (#10314).
+                             */
+                            <span className="flex min-w-0 flex-1 flex-col">
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span className="truncate">{label.name}</span>
+                                <SharedNamePill mark={sharedNameMark} />
+                              </span>
+                              <SharedNameDetail
+                                mark={sharedNameMark}
+                                className="block truncate text-xs text-gray-500"
+                              />
+                            </span>
+                          ) : (
+                            <span className="flex-1 truncate">
+                              {label.name}
+                            </span>
+                          )}
+                          {isActive && (
+                            <span className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                              ↵
+                            </span>
+                          )}
+                        </button>
+                      );
+                    },
+                  )}
+                </div>
               </div>
-            </div>
+            </LayeredPopover>
           )}
         </div>
       </div>

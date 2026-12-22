@@ -218,7 +218,7 @@ const SEARCH_SHORTCUT: Array<KeyboardShortcutKey> = [KeyboardKey.Mod, "K"];
  * tab, and neither is colored: the headline is where Home shows urgency.
  */
 export const ACTION_BUTTON_CLASS_NAME: string =
-  "inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 shadow-sm transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+  "inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors duration-150 ease-out ou-pressable hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
 
 export interface ComponentProps {
   projectId: string;
@@ -347,7 +347,7 @@ const HomeCommandBar: FunctionComponent<ComponentProps> = (
         onClick={openSearch}
         data-testid="home-search"
         aria-keyshortcuts={KeyboardKeyUtil.getAriaKeyShortcuts(SEARCH_SHORTCUT)}
-        className="group flex min-w-0 flex-1 items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-left shadow-sm transition hover:border-indigo-300 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        className="group flex min-w-0 flex-1 items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-left shadow-sm transition-[border-color,box-shadow] duration-150 ease-out motion-reduce:transition-none hover:border-indigo-300 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
       >
         <Icon
           icon={IconProp.Search}
@@ -364,22 +364,47 @@ const HomeCommandBar: FunctionComponent<ComponentProps> = (
           className="max-sm:hidden sm:inline-flex"
         />
       </button>
-      {hasActions ? (
-        <div
-          data-testid="home-quick-actions"
-          className="flex flex-none flex-wrap items-center gap-2"
+      <div
+        data-testid="home-command-bar-actions"
+        className="flex flex-none flex-wrap items-center gap-2"
+      >
+        <AppLink
+          to={RouteUtil.populateRouteParams(
+            RouteMap[PageMap.HOME_CONNECT] as Route,
+          )}
+          onNavigateComplete={() => {
+            UiAnalytics.capture("dashboard/home/quick-action", {
+              projectId: props.projectId,
+              action: "connect-data-sources",
+            });
+          }}
+          className={ACTION_BUTTON_CLASS_NAME}
+          dataTestId="home-connect-button"
         >
-          {actions.declareIncident
-            ? renderActionLink(
-                actions.declareIncident,
-                ACTION_BUTTON_CLASS_NAME,
-              )
-            : null}
-          {renderCreate()}
-        </div>
-      ) : (
-        <></>
-      )}
+          <span className="inline-flex items-center gap-1.5">
+            <Icon icon={IconProp.Link} className="h-4 w-4 flex-none" />
+            <span className="whitespace-nowrap">
+              {translator.translateText("Connect")}
+            </span>
+          </span>
+        </AppLink>
+        {hasActions ? (
+          <div
+            data-testid="home-quick-actions"
+            className="flex flex-none flex-wrap items-center gap-2"
+          >
+            {actions.declareIncident
+              ? renderActionLink(
+                  actions.declareIncident,
+                  ACTION_BUTTON_CLASS_NAME,
+                )
+              : null}
+            {renderCreate()}
+          </div>
+        ) : (
+          <></>
+        )}
+      </div>
     </div>
   );
 };

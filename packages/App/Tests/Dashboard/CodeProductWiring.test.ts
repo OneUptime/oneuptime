@@ -97,20 +97,20 @@ describe("the Products menu catalog", () => {
     return catalog.slice(start, catalog.indexOf("},", titleIndex) + 1);
   }
 
-  test("reads the Code heading from its own key, with an English default", () => {
-    expect(dense(raw)).toContain('t("navbar.categories.code","Code")');
+  test("reads the AI & Code heading from its own key, with an English default", () => {
+    expect(dense(raw)).toContain('t("navbar.categories.ai","AI&Code")');
   });
 
-  test("Code is the Code section's one item, and opens Code's first page", () => {
+  test("Code sits inside AI & Code and opens Code's first page", () => {
     const code: string = entryAt("codeTitle");
 
     expect(code).toContain('t("navbar.items.codeTitle", "Code")');
-    expect(code).toContain("category: codeCategory");
+    expect(code).toContain("category: aiCategory");
     expect(dense(code)).toContain(
       "route:RouteUtil.populateRouteParams(RouteMap[PageMap.CODE]asRoute)",
     );
     expect(code).toContain("activeRoute: RouteMap[PageMap.CODE]");
-    expect(catalog.split("category: codeCategory")).toHaveLength(2);
+    expect(catalog.split("category: aiCategory")).toHaveLength(3);
   });
 
   test("every page of Code lives under /code, so the item needs no other route to stay lit", () => {
@@ -160,15 +160,17 @@ describe("the Products menu catalog", () => {
     expect(catalog).not.toContain("CODE_REPOSITORY]");
   });
 
-  test("the Code section sits between AI and Resources", () => {
-    const lastAi: number = catalog.lastIndexOf("category: aiCategory");
-    const code: number = catalog.indexOf("category: codeCategory");
+  test("AI & Code sits between Security and Resources", () => {
+    const lastSecurity: number = catalog.lastIndexOf(
+      "category: securityCategory",
+    );
+    const code: number = catalog.lastIndexOf("category: aiCategory");
     const firstResources: number = catalog.indexOf(
       "category: resourcesCategory",
     );
 
-    expect(lastAi).toBeGreaterThan(-1);
-    expect(code).toBeGreaterThan(lastAi);
+    expect(lastSecurity).toBeGreaterThan(-1);
+    expect(code).toBeGreaterThan(lastSecurity);
     expect(firstResources).toBeGreaterThan(code);
   });
 
@@ -186,15 +188,14 @@ describe("the Products menu catalog", () => {
 
 describe("the locale files", () => {
   test.each(localeFiles)(
-    "%s names the Code section right after AI",
+    "%s names the merged AI & Code section and drops the standalone code category",
     (file: string) => {
       const categories: Locale =
         locales[file.replace(/\.json$/, "")]!["navbar"]["categories"];
-      const keys: Array<string> = Object.keys(categories);
 
-      expect(typeof categories["code"]).toBe("string");
-      expect((categories["code"] as string).trim().length).toBeGreaterThan(0);
-      expect(keys.indexOf("code")).toBe(keys.indexOf("ai") + 1);
+      expect(typeof categories["ai"]).toBe("string");
+      expect((categories["ai"] as string).trim().length).toBeGreaterThan(0);
+      expect(categories).not.toHaveProperty("code");
     },
   );
 
@@ -212,13 +213,12 @@ describe("the locale files", () => {
   );
 
   test.each(localeFiles)(
-    "%s names Code the same in the Products menu, its section and its page",
+    "%s names Code the same in the Products menu and its page",
     (file: string) => {
       const locale: Locale = locales[file.replace(/\.json$/, "")]!;
 
       // The page title and the side menu are looked up as the flat key.
       expect(locale["navbar"]["items"]["codeTitle"]).toBe(locale["Code"]);
-      expect(locale["navbar"]["categories"]["code"]).toBe(locale["Code"]);
     },
   );
 
@@ -452,47 +452,6 @@ describe("Code opens on the request box; the repositories are a page of their ow
 });
 
 describe("copy that tells people where repositories are connected", () => {
-  test.each([
-    "TelemetryImprovementTaskTrigger.ts",
-    "FixPerformanceTaskTrigger.ts",
-    "FixFromIncidentTaskTrigger.ts",
-  ])("%s points at Code", (file: string) => {
-    const source: string = fs.readFileSync(
-      path.join(COMMON_ROOT, "Server", "Utils", "AI", "SRE", file),
-      "utf8",
-    );
-
-    expect(source).toContain("Connect one in Code.");
-    expect(source).toContain("Track its progress in Code.");
-    expect(source).not.toContain("Code Repositories");
-    expect(source).not.toContain("AI > Tasks");
-  });
-
-  /*
-   * The switch is under More settings on the repository's Settings page
-   * ("GitHub commands and runner should be inside of more settings as
-   * well"), so the reply on GitHub names the fold too.
-   */
-  test("a switched-off GitHub command says where to switch it back on", () => {
-    const source: string = fs.readFileSync(
-      path.join(
-        COMMON_ROOT,
-        "Server",
-        "Utils",
-        "CodeRepository",
-        "GitHub",
-        "GitHubCommandAuthorizer.ts",
-      ),
-      "utf8",
-    );
-
-    expect(source).toContain(
-      "turn them back on in OneUptime under Code → this repository → Settings → More settings.",
-    );
-    expect(source).not.toContain("this repository → Settings.");
-    expect(source).not.toContain("Code Repositories →");
-  });
-
   test("the self-hosted GitHub guide walks through Code", () => {
     const guide: string = fs.readFileSync(
       path.join(DOCS_EN, "self-hosted", "github-integration.md"),
@@ -578,65 +537,33 @@ describe("a repository's Production Reviews", () => {
     );
   });
 
-  test("the Workers review the pull requests that are due, every minute", () => {
-    const workers: string = fs.readFileSync(
-      path.join(APP_ROOT, "FeatureSet", "Workers", "Index.ts"),
+  test("the Rust workers catalog schedules Production Review runs and PR polling", () => {
+    const repoRoot: string = path.join(APP_ROOT, "..", "..");
+    const catalog: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "catalog_data.rs",
+      ),
       "utf8",
     );
-    const job: string = dense(
-      fs.readFileSync(
-        path.join(
-          APP_ROOT,
-          "FeatureSet",
-          "Workers",
-          "Jobs",
-          "AIAgent",
-          "ReviewPullRequestsInProduction.ts",
-        ),
-        "utf8",
+    const taskType: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-code-host",
+        "src",
+        "task_type.rs",
       ),
-    );
-
-    expect(workers).toContain(
-      'import "./Jobs/AIAgent/ReviewPullRequestsInProduction";',
-    );
-    expect(job).toContain('"AIAgent:ReviewPullRequestsInProduction"');
-    expect(job).toContain("schedule:EVERY_MINUTE");
-    expect(job).toContain("ProductionReviewRunner.runDueReviews()");
-  });
-
-  /*
-   * GitLab, Forgejo and Gitea send OneUptime no webhooks: every minute the
-   * Workers read each of their repositories with Production Review on for
-   * the pull requests that changed, and ask for the reviews - which the job
-   * above runs. A tick never holds the next one back.
-   */
-  test("the Workers find GitLab's, Forgejo's and Gitea's pull requests to review, every minute", () => {
-    const workers: string = fs.readFileSync(
-      path.join(APP_ROOT, "FeatureSet", "Workers", "Index.ts"),
       "utf8",
     );
-    const job: string = dense(
-      fs.readFileSync(
-        path.join(
-          APP_ROOT,
-          "FeatureSet",
-          "Workers",
-          "Jobs",
-          "AIAgent",
-          "FindPullRequestsToReviewInProduction.ts",
-        ),
-        "utf8",
-      ),
-    );
 
-    expect(workers).toContain(
-      'import "./Jobs/AIAgent/FindPullRequestsToReviewInProduction";',
-    );
-    expect(job).toContain('"AIAgent:FindPullRequestsToReviewInProduction"');
-    expect(job).toContain("schedule:EVERY_MINUTE");
-    expect(job).toContain("runOnStartup:false");
-    expect(job).toContain("timeoutInMS:POLL_TICK_BUDGET_MS+2*60*1000");
-    expect(job).toContain("ProductionReviewPoller.pollAll()");
+    expect(catalog).toContain('"AIAgent:ReviewPullRequestsInProduction"');
+    expect(catalog).toContain('"AIAgent:FindPullRequestsToReviewInProduction"');
+    expect(taskType).toContain("GitHubPullRequestProductionReview");
   });
 });

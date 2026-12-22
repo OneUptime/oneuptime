@@ -199,6 +199,8 @@ export function getCloudAiAgentOrganizationSetupOptions(data: {
   choices: CloudAiAgentSetupChoices;
   oneuptimeUrl: string;
   keys: CloudOrganizationKeys;
+  // The release this OneUptime runs (APP_VERSION): the agent's image (#13276).
+  serverVersion?: unknown;
 }): CloudAiAgentOrganizationSetupOptions {
   // One account's options, for the choices every account shares.
   const shared: CloudAiAgentSetupOptions = getCloudAiAgentSetupOptions({
@@ -208,11 +210,13 @@ export function getCloudAiAgentOrganizationSetupOptions(data: {
     agentKey: "",
     cloudAccountId: "",
     accountId: "",
+    serverVersion: data.serverVersion,
   });
 
   return {
     oneuptimeUrl: shared.oneuptimeUrl,
     fixesMode: shared.fixesMode,
+    imageTag: shared.imageTag,
     ...(shared.enabledOperations
       ? { enabledOperations: shared.enabledOperations }
       : {}),

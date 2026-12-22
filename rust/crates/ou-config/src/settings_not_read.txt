@@ -1,0 +1,86 @@
+# Every setting OneUptime knows that nothing reads, made by npm run generate-settings
+# from Scripts/Settings/Config/NoLongerRead.ts and the code: never edit it.
+# NAME, the last release that shipped it (empty while one still does), why it
+# does nothing, then each value a release ships for it: a tab between each.
+AIRTABLE_API_KEY	18.7.0	Nothing in OneUptime uses Airtable.
+AIRTABLE_BASE_ID	18.7.0	Nothing in OneUptime uses Airtable.
+APP_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
+AUDIT_LOG_WRITE_IN_QUEUE	18.7.0	OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch.	true
+AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set.	1024
+AVERAGE_LOG_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters log usage from ClickHouse's own size of each log, so there is no average to set.	1024
+AVERAGE_METRIC_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters metric usage from ClickHouse's own size of each data point, so there is no average to set.	1024
+AVERAGE_PROFILE_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set.	1024
+AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set.	512
+AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters security event usage from ClickHouse's own size of each event, so there is no average to set.
+AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES	18.7.0	OneUptime meters session replay usage from each recording's size, so there is no average to set.
+AVERAGE_SPAN_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters span usage from ClickHouse's own size of each span, so there is no average to set.	1024
+CALL_PROVIDER	18.7.0	OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or else from the Call and SMS settings in the Admin Dashboard.
+CLICKHOUSE_COMPRESSION_RESPONSE	18.7.0	OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off.
+CLICKHOUSE_INSERT_JSON_COMPACT	18.7.0	OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch.
+CRITICAL_WORKER_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
+DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	18.7.0	A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.
+DISABLE_TELEMETRY_FOR_TEST_SERVER	18.7.0	The test server sends no telemetry of its own, so there is nothing to turn off.	true	false
+ENABLE_PROFILING_FOR_TEST_SERVER	18.7.0	The test server has no profiler, so there is nothing to turn on.	false
+ERROR_STACK_TRACE_LIMIT	18.7.0	OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.
+EXIT_ON_UNCAUGHT_EXCEPTION	18.7.0	OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again.
+EXIT_ON_UNHANDLED_REJECTION	18.7.0	OneUptime's server is written in Rust, not run by Node.js, so it has no unhandled promise rejections to exit on.
+FLUENT_LOGS_CONCURRENCY	18.4.0	Nothing in OneUptime read it.
+GLOBAL_PROBE_1_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
+GLOBAL_PROBE_2_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
+GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	18.7.0	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.	268435456
+GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	18.7.0	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.	1610612736
+GLOBAL_RUNNER_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
+INBOUND_EMAIL_PROVIDER	18.7.0	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
+INGRESS_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
+MQTT_BATCH_MAX_PENDING_MIB	18.7.0	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
+MQTT_BATCH_MAX_WAIT_MS	18.7.0	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
+NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS	18.7.0	OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size.
+PUBSUB_BATCH_MAX_PENDING_MIB	18.7.0	OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch.
+RECORD_CREATED_FOLLOW_UP_IN_QUEUE	18.7.0	OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch.	true
+REDIS_IP_FAMILY	18.7.0	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
+REDIS_QUEUE_DB	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_HOST	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_PASSWORD	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_PORT	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINELS	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINEL_NAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINEL_PASSWORD	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINEL_USERNAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_USERNAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+SESSION_REPLAY_INLINE_STAGING_MAX_BYTES	18.7.0	OneUptime stores each session replay chunk while it answers the request, so no replay body is staged.	65536
+SESSION_REPLAY_WORKER_CONCURRENCY	18.7.0	OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size.	20
+SMTP_MAX_TRANSPORTER_POOLS	18.7.0	OneUptime opens an SMTP session for each email and keeps none open between them, so there are no connection pools to cap.
+SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB	18.7.0	OneUptime runs one run of each subscriber notification job at a time, so there are no overlapping runs to bound.
+TELEMETRY_BODY_STORE_COMPRESS	18.7.0	OneUptime decodes telemetry while it answers the request, so no request body is staged in Valkey.
+TELEMETRY_BODY_TTL_SECONDS	18.7.0	OneUptime decodes telemetry while it answers the request, so no request body is staged in Valkey.
+TELEMETRY_COMPATIBLE_INGEST_THREADS	18.7.0	OneUptime translates requests to its compatible endpoints on all of its runtime's threads, so there is no pool of threads to size.
+TELEMETRY_ERROR_CLASS_ENABLED	18.7.0	OneUptime logs its own errors without the Node server's classes of fault, so there is nothing to switch off.
+TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
+TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS	18.7.0	OneUptime writes each batch's exception counts to PostgreSQL as it goes, so there is no buffer to flush.
+TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING	18.7.0	OneUptime writes each batch's exception counts to PostgreSQL as it goes, so there is no buffer to flush.
+TELEMETRY_FANIN_HOLD_MAX_MS	18.7.0	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no time limit to hold it for.
+TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS	18.7.0	OneUptime has no separate held phase: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS paces every retry.
+TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY	18.7.0	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
+TELEMETRY_FANIN_MAX_PENDING_ROWS	18.7.0	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
+TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS	18.7.0	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.	6
+TELEMETRY_LOG_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
+TELEMETRY_METRIC_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
+TELEMETRY_PROFILE_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
+TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
+TELEMETRY_TRACE_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
+TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN	18.7.0	OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead.
+TELEMETRY_USAGE_TRACKER_FLUSH_MS	18.7.0	OneUptime does not count usage as telemetry arrives yet, so there is nothing to flush (#14517).
+TELEMETRY_WRITER_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
+VALKEY_IP_FAMILY	18.7.0	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
+VALKEY_QUEUE_DB	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_HOST	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	8Gi
+VALKEY_QUEUE_PASSWORD	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_PASSWORD_FILE	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_PORT	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINELS	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	false	[]
+VALKEY_QUEUE_SENTINEL_NAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_PASSWORD	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_PASSWORD_FILE	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_USERNAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_USERNAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+WORKER_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.

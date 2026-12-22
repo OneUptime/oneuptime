@@ -24,7 +24,7 @@ flowchart TB
 
 - В кластере работает агент Kubernetes от OneUptime. См. [Агент Kubernetes (установка через Helm)](/docs/monitor/kubernetes-agent); кластер появляется в разделе **Kubernetes** через несколько минут после установки.
 - Для шаблонов плоскости управления (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): сбор метрик плоскости управления агентом, `controlPlane.enabled`, который сразу читает API-сервер; для etcd и планировщика нужно ещё указать их конечные точки (см. [Включение мониторинга плоскости управления](/docs/telemetry/kubernetes-agent#включение-мониторинга-плоскости-управления)). Управляемые кластеры (EKS, GKE, AKS) не открывают эти конечные точки, поэтому там такие мониторы никогда не получают данных.
-- Для шаблонов затрат (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): мониторинг затрат агентом, включённый по умолчанию, кроме пресетов `gke-autopilot` и `eks-fargate` (см. [Наблюдаемость затрат Kubernetes](/docs/telemetry/kubernetes-cost)).
+- Для шаблонов затрат (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): мониторинг затрат агентом, который выключен, пока вы не включите его с помощью `--set cost.enabled=true` (см. [Наблюдаемость затрат Kubernetes](/docs/telemetry/kubernetes-cost)).
 
 ## Создание монитора Kubernetes
 

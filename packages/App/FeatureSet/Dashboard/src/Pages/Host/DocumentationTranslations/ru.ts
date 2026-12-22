@@ -154,8 +154,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Конфигурация уже заносит IP-адреса, MAC-адреса, архитектуру, идентификатор машины, описание и версию ОС в элемент машины в разделе **Инвентарь** — именно его читает экспорт в CMDB. Серийный номер, производитель, модель и версия прошивки (BIOS / UEFI) — другое дело: **ни один детектор ресурсов не может их получить.** Они берутся из прошивки машины через WMI.",
   "Run this from an elevated PowerShell prompt on the machine — it queries WMI and prints the exact YAML for *this* machine:":
     "Выполните это в командной строке PowerShell с повышенными правами на самой машине — скрипт опрашивает WMI и выводит точный YAML для *этой* машины:",
-  "It prints one processor entry, already indented. Add it inside the `processors:` block your `config.yaml` already has — alongside `resourcedetection:`, `resource:` and `batch:`, not as a second `processors:` key — then name it in the metrics pipeline:":
-    "Он выводит одну запись процессора, уже с отступами. Добавьте её внутрь блока `processors:`, который уже есть в вашем `config.yaml`, — рядом с `resourcedetection:`, `resource:` и `batch:`, а не вторым ключом `processors:`, — затем укажите её в конвейере метрик:",
+  "It prints one processor entry, already indented. Add it inside the `processors:` block your `config.yaml` already has — alongside `memory_limiter:`, `resourcedetection:`, `resourcedetection/cloud:`, `resource:` and `batch:`, not as a second `processors:` key — then name it in the metrics pipeline:":
+    "Он выводит одну запись процессора, уже с отступами. Добавьте её внутрь блока `processors:`, который уже есть в вашем `config.yaml`, — рядом с `memory_limiter:`, `resourcedetection:`, `resourcedetection/cloud:`, `resource:` и `batch:`, а не вторым ключом `processors:`, — затем укажите её в конвейере метрик:",
   "Use `Get-CimInstance`, not the deprecated `Get-WmiObject` — it is absent from PowerShell 7 and later. Values are emitted in single quotes with any embedded quote doubled, so a serial or model containing punctuation stays valid YAML. A field the firmware leaves empty prints as `''`; drop that attribute rather than shipping a blank one.":
     "Используйте `Get-CimInstance`, а не устаревший `Get-WmiObject` — его нет в PowerShell 7 и новее. Значения выводятся в одинарных кавычках с удвоенными внутренними кавычками, поэтому серийный номер или модель со знаками препинания остаются корректным YAML. Поле, которое прошивка оставляет пустым, выводится как `''`; уберите этот атрибут, а не отправляйте пустой.",
   "Within a few minutes the machine's **Inventory** item shows `host.serial_number`, `device.manufacturer`, `device.model.name` and `device.firmware.version` under **Details**, alongside the IP and MAC addresses and machine id the detector already supplies. Run this again after a motherboard swap or a BIOS update — the values are stamped, not detected, so they do not update themselves.":
@@ -182,13 +182,13 @@ const TRANSLATION: SetupGuideTranslation = {
     "Не тот кластер? Переключитесь командой `kubectl config use-context <context-name>`.",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "Замените `my-cluster` именем этого кластера, например `prod-us-east-1`. Под этим именем кластер отображается в OneUptime, поэтому не меняйте его: новое имя регистрирует новый кластер.",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "`--set aiAgent.enabled=true` включает **расследования ИИ**, как и делает chart по умолчанию: ИИ OneUptime расследует инциденты и оповещения этого кластера с помощью kubectl только для чтения через ИИ-агент Kubernetes.",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "`--set aiAgent.enabled=true` включает **расследования ИИ**: ИИ OneUptime расследует инциденты и оповещения этого кластера с помощью kubectl только для чтения через ИИ-агент Kubernetes, который chart без этого параметра оставляет выключенным.",
   "You should see:": "Вы должны увидеть:",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "Коллектор и ИИ-агент Kubernetes, а также по одному поду `-logs` и `-ebpf` на каждом узле. Когда они перейдут в `Running`, кластер автоматически появится в разделе **Kubernetes**, обычно через минуту-две.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**ИИ-агент Kubernetes (включён по умолчанию, только чтение).** Под `kubernetes-agent-ai-agent` позволяет ИИ OneUptime расследовать инциденты и оповещения этого кластера с помощью kubectl только для чтения (`get`, `describe`, `logs`, `events`, `top`) с тем же ключом приёма, и он ничего не может изменить, пока вы позже не дадите ему права на запись. Откройте кластер и перейдите в **ИИ → Агент**, чтобы его увидеть. Не нужен? Устанавливайте с `--set aiAgent.enabled=false` вместо `--set aiAgent.enabled=true`.",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "Коллектор и ИИ-агент Kubernetes, а также по одному поду `-logs` на каждом узле. Когда они перейдут в `Running`, кластер автоматически появится в разделе **Kubernetes**, обычно через минуту-две.",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**ИИ-агент Kubernetes (только чтение).** Под `kubernetes-agent-ai-agent` позволяет ИИ OneUptime расследовать инциденты и оповещения этого кластера с помощью kubectl только для чтения (`get`, `describe`, `logs`, `events`, `top`) с тем же ключом приёма, и он ничего не может изменить, пока вы позже не дадите ему права на запись. Откройте кластер и перейдите в **ИИ → Агент**, чтобы его увидеть. Не нужен? Устанавливайте с `--set aiAgent.enabled=false` вместо `--set aiAgent.enabled=true`.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "Правила для пространств имён определяют, что агент собирает из каждого пространства имён. Чтобы собирать журналы подов и данные eBPF только из `default`, `production` и `staging`:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**Отправлять только важные строки.** Отбрасывайте строки журналов подов ниже заданной важности до того, как они покинут кластер:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     'Принимает `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` и `FATAL`: `WARN` оставляет предупреждения, ошибки и фатальные строки. Важность читается из самой строки журнала (`[ERROR]`, `level=warn`, `"level":"info"`). События Kubernetes этим никогда не отбрасываются.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**Отключить журналы подов.** Метрики это не затрагивает: коллектор узлов продолжает работать для метрик kubelet и cAdvisor и лишь перестаёт читать журналы подов:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**Отключить журналы подов.** Метрики это не затрагивает: коллектор узлов продолжает работать для метрик kubelet и лишь перестаёт читать журналы подов:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**Изменить способ чтения журналов.** Preset выбирает его за вас; явный `logs.mode` всегда имеет приоритет:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
@@ -225,24 +225,22 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** отдаёт свои метрики по обычному HTTP на `--listen-metrics-urls` kubeadm (порт 2381, привязанный к `127.0.0.1`, пока вы не добавите адрес узла), как показано выше. Или опрашивайте его клиентский порт HTTPS, 2379, с клиентским сертификатом, который он запрашивает: поместите `ca.crt`, `tls.crt` и `tls.key` в Secret в `oneuptime-agent` и укажите его в `controlPlane.etcd.clientCertSecret`.",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "Только для самостоятельно управляемых кластеров: управляемые сервисы (EKS, GKE, AKS) не открывают метрики своей плоскости управления.",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "Мониторинг затрат включён по умолчанию: агент включает открытый движок OpenCost (и небольшой Prometheus, который ему нужен), рассчитывает стоимость ваших узлов и томов по публичным прайс-листам вашего облачного провайдера, без учётных данных, и отправляет, сколько стоит каждое пространство имён и каждая рабочая нагрузка. Первые данные появляются в обзоре кластера и на его странице «Затраты» после первого полного часа.",
-  "On an agent installed before it was on by default, upgrade it:":
-    "Если агент был установлен до того, как мониторинг затрат стал включаться по умолчанию, обновите его:",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **Отключение:** добавьте `--set cost.enabled=false` в ту же команду обновления.",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "Мониторинг затрат по умолчанию выключен. Включите его одним обновлением:",
+  "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
+    "Уже одно это и есть полная установка: chart включает открытый движок OpenCost (и небольшой Prometheus, который ему нужен) и рассчитывает стоимость ваших узлов и томов по публичным прайс-листам вашего облачного провайдера, без учётных данных. Он добавляет три небольших пода; первые данные появляются после первого полного часа.",
   "- **Already running Kubecost or OpenCost?** The agent finds it and reads it instead of the bundled engine, and the cluster's overview says so: add `--set cost.engine.url=auto` to stop bundling a second one.":
     "- **Уже используете Kubecost или OpenCost?** Агент находит его и читает вместо встроенного движка, а обзор кластера сообщает об этом: добавьте `--set cost.engine.url=auto`, чтобы не устанавливать второй движок.",
   "- **On-prem or bare metal?** Set a rate card with `--set cost.opencost.customPricing.enabled=true` (USD per resource-hour — see the chart's `values.yaml`).":
     "- **Свои серверы или bare metal?** Задайте тарифы с помощью `--set cost.opencost.customPricing.enabled=true` (USD за час ресурса; см. `values.yaml` chart).",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "Полное руководство: [Наблюдаемость затрат Kubernetes](/docs/telemetry/kubernetes-cost).",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "Агент запускает [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) на каждом узле. Она перехватывает трафик HTTP/HTTPS, gRPC и SQL/Redis от сервисов на Go, .NET, Java, Node.js, Python, Ruby и Rust, без SDK и без sidecar, и отправляет трассировки, метрики запросов (RED) и данные графа сервисов через коллектор.",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "Когда eBPF включён, агент запускает [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) на каждом узле. Она перехватывает трафик HTTP/HTTPS, gRPC и SQL/Redis от сервисов на Go, .NET, Java, Node.js, Python, Ruby и Rust, без SDK и без sidecar, и отправляет трассировки, метрики запросов (RED) и данные графа сервисов через коллектор.",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**Требования:** ядро Linux **5.8+** с BTF (по умолчанию в Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). Поды eBPF работают в **привилегированном** режиме, который нужен им для загрузки программ eBPF.",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "**Отключите её**, если на узлах старое ядро, если привилегированные поды запрещены или если ваши сервисы уже отправляют трассировки через SDK OpenTelemetry и вам не нужны дубликаты:",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "**Включите её**, кроме случаев, когда на узлах старое ядро, привилегированные поды запрещены или ваши сервисы уже отправляют трассировки через SDK OpenTelemetry и вам не нужны дубликаты:",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**Выбрать сигналы.** Каждое семейство включается или отключается через `--set ebpf.features.<name>=false` (или `=true`):",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -282,14 +280,14 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **События Kubernetes** | Предупреждения, ошибки и события планирования |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **Журналы подов** | stdout/stderr каждого контейнера, прочитанные на каждом узле |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **Трассировки приложений** *(eBPF)* | Span-ы HTTP, gRPC и SQL/Redis от каждого пода, без SDK и изменений кода |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **Метрики запросов и граф сервисов** *(eBPF)* | Частота запросов, ошибки и задержка по сервисам, а также рёбра вызывающий → вызываемый для карты сервисов |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **Сетевые потоки** *(eBPF)* | Счётчики байтов и пакетов TCP/UDP между подами |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **Затраты рабочих нагрузок** *(включены по умолчанию)* | Расходы по пространствам имён, рабочим нагрузкам и подам, с простаивающей мощностью и эффективностью, а также в виде метрик для оповещений |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **Трассировки приложений** *(по выбору, `ebpf.enabled=true`)* | Span-ы HTTP, gRPC и SQL/Redis от каждого пода, без SDK и изменений кода |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **Метрики запросов и граф сервисов** *(по выбору, `ebpf.enabled=true`)* | Частота запросов, ошибки и задержка по сервисам, а также рёбра вызывающий → вызываемый для карты сервисов |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **Сетевые потоки** *(по выбору, `ebpf.enabled=true`)* | Счётчики байтов и пакетов TCP/UDP между подами |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **Затраты рабочих нагрузок** *(по выбору, `cost.enabled=true`)* | Расходы по пространствам имён, рабочим нагрузкам и подам, с простаивающей мощностью и эффективностью, а также в виде метрик для оповещений |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "Ваш кластер блокирует тома `hostPath` или привилегированные поды. Это нормально для **GKE Autopilot** и **EKS Fargate**: выберите эту платформу вверху этого руководства и выполните её шаги. В **OpenShift**, напротив, установка проходит, но поды узлов агента так и не запускаются: выберите **Red Hat OpenShift**.",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":

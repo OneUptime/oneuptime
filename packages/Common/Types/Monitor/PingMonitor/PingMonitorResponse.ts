@@ -24,4 +24,11 @@ export default interface PingMonitorResponse {
    * monitor's verdict is its response's isOnline; it leaves this unset.
    */
   isReachable?: boolean | undefined;
+  /*
+   * Why the ping failed, when it did: carried on a network device's poll
+   * beside an SNMP walk (where the poll's own failureCause belongs to the
+   * walk or stays empty when the walk succeeds), so ICMP criteria
+   * observations and the monitor summary still say why the ping failed.
+   */
+  failureCause?: string | undefined;
 }

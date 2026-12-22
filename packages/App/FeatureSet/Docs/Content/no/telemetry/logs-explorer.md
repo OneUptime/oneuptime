@@ -137,7 +137,7 @@ Velg en av de største feilene for å se hva som skjedde rundt den: når den opp
 
 ## Finn og rett feillogger, manglende og støyende logger med KI
 
-Hver time går OneUptime gjennom loggene fra siste time til hver tjeneste etter feil den logger igjen og igjen, feilende forespørsler den ikke logger, og linjer som oversvømmer loggene, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom loggene fra siste time til hver tjeneste etter feil den logger igjen og igjen, feilende forespørsler den ikke logger, og linjer som oversvømmer loggene, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 OneUptime registrerer tre typer funn:
 
@@ -153,13 +153,13 @@ OneUptime AI åpner bare selv pull-forespørselen for en feillogg når den finne
 
 ### Slå det på
 
-**Logger → KI → Innstillinger** har bryteren **Finn og rett feillogger, manglende og støyende logger**, som er på for nye prosjekter. Når **Aktiver AI** er av, blir feillogger, manglende og støyende logger fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
+**Logger → KI → Innstillinger** har to brytere: **Finn feillogger, manglende og støyende logger**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Rett feillogger, manglende og støyende logger med pull-forespørsler**, av til du slår den på. Når **Aktiver AI** er av, blir feillogger, manglende og støyende logger fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
 OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), for all telemetrien den retter samlet, én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI hvert problem den finner i loggene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI hvert problem i loggene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |

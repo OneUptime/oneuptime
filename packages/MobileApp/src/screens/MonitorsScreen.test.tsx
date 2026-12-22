@@ -1935,15 +1935,16 @@ describe("Monitors in light and dark appearance", () => {
     });
   });
 
-  test("the selected filter chip uses an inverse label on its fill", async () => {
+  test("the selected filter chip is a soft accent capsule with an accent label", async () => {
     await renderInTheme("dark");
 
     const chip: RenderedElement = screen.getByRole("button", {
       name: "All monitors",
     });
-    expect(chip).toHaveStyle({ backgroundColor: darkColors.actionPrimary });
+    const capsule: RenderedElement = chip.children[0] as RenderedElement;
+    expect(capsule).toHaveStyle({ backgroundColor: darkColors.cardAccent });
     expect(flatStyle(within(chip).getByText("All")).color).toBe(
-      darkColors.textInverse,
+      darkColors.actionPrimary,
     );
   });
 
@@ -1957,5 +1958,45 @@ describe("Monitors in light and dark appearance", () => {
     expect(screen.getByTestId("monitor-section-operational-count")).toHaveStyle(
       { backgroundColor: lightColors.statusSuccessBg },
     );
+  });
+});
+
+describe("Interactive fleet health tiles, sort & pagination (#11954)", () => {
+  test("tapping a HealthTile toggles that health filter on and off while keeping fleet totals", async () => {
+    mockMonitors.current = stateWith({ items: mixedFleet() });
+    await render(<MonitorsScreen />);
+
+    const issuesTile: RenderedElement = screen.getByTestId(
+      "monitor-summary-Has issues",
+    );
+    await fireEvent.press(issuesTile);
+
+    expect(screen.getByRole("button", { name: "Has issues" })).toBeSelected();
+    // Fleet summary preserves overall totals even while filtered.
+    expect(screen.getByLabelText("Healthy: 1")).toBeTruthy();
+    expect(screen.getByLabelText("Has issues: 2")).toBeTruthy();
+
+    // Tapping the active tile again clears back to All.
+    await fireEvent.press(screen.getByTestId("monitor-summary-Has issues"));
+    expect(screen.getByRole("button", { name: "All monitors" })).toBeSelected();
+  });
+
+  test("cycles sort between Issues first and Name A–Z and shows Load more when server has more", async () => {
+    mockMonitors.current = {
+      ...stateWith({ items: mixedFleet() }),
+      totalCount: 120,
+      hasMore: true,
+      isFetching: false,
+    };
+    await render(<MonitorsScreen />);
+
+    expect(screen.getByTestId("list-load-more")).toBeTruthy();
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Issues first");
+    await fireEvent.press(screen.getByTestId("list-sort-button"));
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Name A–Z");
   });
 });

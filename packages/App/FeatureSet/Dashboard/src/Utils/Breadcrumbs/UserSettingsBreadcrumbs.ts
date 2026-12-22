@@ -20,6 +20,11 @@ export function getUserSettingsBreadcrumbs(
       "User Settings",
       "Setup Checklist",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.USER_SETTINGS_ONBOARDING, [
+      "Project",
+      "User Settings",
+      "Guided Onboarding",
+    ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
       ["Project", "User Settings", "Notification Methods"],
@@ -46,6 +51,11 @@ export function getUserSettingsBreadcrumbs(
       PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION,
       ["Project", "User Settings", "Mattermost"],
     ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.USER_SETTINGS_MATRIX_INTEGRATION, [
+      "Project",
+      "User Settings",
+      "Matrix",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.USER_SETTINGS_ON_CALL_LOGS, [
       "Project",
       "User Settings",

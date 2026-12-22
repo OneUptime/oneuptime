@@ -118,7 +118,7 @@ function dashboardIn(
       },
     },
     interpolation: { escapeValue: false },
-    initImmediate: false,
+    initAsync: false,
   });
 
   return instance;

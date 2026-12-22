@@ -95,9 +95,9 @@ const STATUSES: Record<string, StatusDefinition> = {
   },
 };
 
-let mockRespondToPost: () => HTTPResponse<JSONObject> =
+let mockRespondToRead: () => HTTPResponse<JSONObject> =
   (): HTTPResponse<JSONObject> => {
-    throw new Error("mockRespondToPost was not set by the test");
+    throw new Error("mockRespondToRead was not set by the test");
   };
 
 jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/User", () => {
@@ -118,8 +118,8 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: () => {
-        return Promise.resolve(mockRespondToPost());
+      get: () => {
+        return Promise.resolve(mockRespondToRead());
       },
       getDefaultHeaders: () => {
         return {};
@@ -418,7 +418,7 @@ function overviewPayload(data: {
 }
 
 function serve(payload: JSONObject): void {
-  mockRespondToPost = (): HTTPResponse<JSONObject> => {
+  mockRespondToRead = (): HTTPResponse<JSONObject> => {
     return new HTTPResponse<JSONObject>(200, payload, {});
   };
 }

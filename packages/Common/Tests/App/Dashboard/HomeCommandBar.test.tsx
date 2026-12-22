@@ -247,6 +247,18 @@ describe("the actions", () => {
     );
     expect(ACTION_BUTTON_CLASS_NAME).not.toMatch(/\b(red|rose|orange)-/);
 
+    // Connect and quick actions share a flex-wrap actions row so Connect never stretches full width on narrow viewports (#11991).
+    const actionsRow: HTMLElement = screen.getByTestId(
+      "home-command-bar-actions",
+    );
+    expect(actionsRow.className).toContain("flex-wrap");
+    expect(actionsRow).toContainElement(
+      screen.getByTestId("home-connect-button"),
+    );
+    expect(actionsRow).toContainElement(
+      screen.getByTestId("home-quick-actions"),
+    );
+
     // The Dashboard's normal button (Button's NORMAL style).
     const classes: Array<string> = ACTION_BUTTON_CLASS_NAME.split(" ");
     for (const normal of [

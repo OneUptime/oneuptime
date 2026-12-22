@@ -2,6 +2,7 @@ import Metric from "Common/Models/AnalyticsModels/Metric";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
+import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -196,9 +197,14 @@ export default class KubernetesCpuUtils {
           endTimestamp: options.endDate,
           limit: LIMIT_PER_PROJECT,
           skip: 0,
-          groupBy: {
-            attributes: true,
-          },
+          /*
+           * One row a node: its largest sample in the window, the maximum
+           * the loop below took of its series' per-minute rows before,
+           * each of which carried the series' whole attribute map
+           * (#12428).
+           */
+          aggregationInterval: AggregationInterval.Total,
+          groupByAttributeKeys: [NODE_NAME_ATTRIBUTE],
         },
       });
 

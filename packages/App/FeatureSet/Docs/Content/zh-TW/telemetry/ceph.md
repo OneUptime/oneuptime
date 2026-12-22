@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | 變數 | 必要 | 說明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自行託管執行個體。如果執行個體只支援 HTTP，請使用 `http://` 及其連接埠。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
 | `CEPH_CLUSTER_NAME` | 否 | 叢集在 OneUptime 中的名稱，會作為 `ceph.cluster.name` 資源屬性加到每個指標上。請保持不變：之後變更它會註冊另一個叢集。預設為 `ceph`。 |
 | `CEPH_MGR_ENDPOINTS` | 是 | 每個 mgr 常駐程式，寫成放在方括號中、以逗號分隔的 `host:port` 清單，例如 `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`。安裝指令碼會為你加上方括號。 |
 | `CEPH_AGENT_CONTAINER_NAME` | 否 | Collector 的容器名稱。預設為 `oneuptime-ceph-agent`。同一台機器上第二個叢集的代理程式需要自己的容器名稱：請參閱 [監控多個叢集](#監控多個叢集)。除非你自行設定，否則安裝指令碼會依新代理程式的資料夾為其容器命名，並在你再次執行指令碼時保留這些名稱。 |
@@ -263,7 +263,7 @@ docker compose down
 
 ## AI 代理程式
 
-代理程式的 `docker-compose.yml` 也會執行 **Ceph AI 代理程式**，也就是 `oneuptime-ceph-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`）。當 OneUptime AI 調查此叢集上的事件或警示時，會透過它執行唯讀的 `ceph` 命令——`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`——並且只在你允許時套用修正，例如將 OSD 重新標記為 in 或清除 `noout`。它和 Collector 一樣，註冊為名為 `CEPH_CLUSTER_NAME` 的叢集，並顯示在 OneUptime 中該叢集的 **人工智慧 → AI 代理程式** 頁面上。
+代理程式的 `docker-compose.yml` 也會執行 **Ceph AI 代理程式**，也就是 `oneuptime-ceph-ai-agent`（映像檔 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`）。當 OneUptime AI 調查此叢集上的事件或警示時，會透過它執行唯讀的 `ceph` 命令——`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`——並且只在你允許時套用修正，例如將 OSD 重新標記為 in 或清除 `noout`。它和 Collector 一樣，註冊為名為 `CEPH_CLUSTER_NAME` 的叢集，並顯示在 OneUptime 中該叢集的 **人工智慧 → AI 代理程式** 頁面上。
 
 - **AI 調查預設為開啟。** 代理程式連線後，OneUptime AI 會用它來調查該叢集上的事件和警示，叢集的 **概覽** 會顯示代理程式的狀態。若要停止，請在代理程式執行的位置設定 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理程式頁面上 **AI 可以執行的操作** 下的 **變更** 會顯示方法），或不安裝代理程式。
 - **它自己的 Ceph 用戶端就是硬性界限。** 它以 `client.oneuptime-ai` 身分連線，使用叢集的最小 `ceph.conf` 和該用戶端的金鑰圈，兩者放在 `docker-compose.yml` 旁邊的 `ceph/` 資料夾中（以唯讀方式掛載到 `/etc/ceph`）。只有讀取 caps 時，它執行的任何命令都無法變更叢集。全新安裝時，`install.sh` 會提議建立該用戶端；再次執行時絕不會建立。切勿將 admin 金鑰圈放進該資料夾。

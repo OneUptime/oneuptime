@@ -477,7 +477,7 @@ describe("Profiler → AI → Logs", () => {
 
     expect(
       await screen.findByText(
-        "Could not load the AI logs: The logs could not be read.",
+        "Could not load the AI activity: The logs could not be read.",
         { exact: false },
         { timeout: WAIT_TIMEOUT },
       ),

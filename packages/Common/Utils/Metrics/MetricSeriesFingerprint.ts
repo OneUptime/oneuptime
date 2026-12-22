@@ -49,6 +49,26 @@ export default class MetricSeriesFingerprint {
    */
   public static readonly WholeMonitorFingerprint: string = "__all__";
 
+  /*
+   * How the fingerprint of an incident or alert that stands for many series
+   * starts (MonitorSeriesRollup, #12327), an id of its own after it. No
+   * series' fingerprint starts so - computeFingerprint's are sixteen
+   * hexadecimal digits, the whole monitor's is WholeMonitorFingerprint, and
+   * an email's starts "email:" - so such a record is never taken for one
+   * series' record, nor for the whole monitor's, and is about no one series.
+   */
+  public static readonly RollupFingerprintPrefix: string = "series-rollup:";
+
+  // Whether a record's fingerprint is that of a record standing for many series.
+  public static isRollupFingerprint(
+    fingerprint: string | null | undefined,
+  ): boolean {
+    return (
+      typeof fingerprint === "string" &&
+      fingerprint.startsWith(MetricSeriesFingerprint.RollupFingerprintPrefix)
+    );
+  }
+
   /**
    * Compute a deterministic 16-char hex fingerprint from a label map.
    * Keys are sorted so `{a,b}` and `{b,a}` hash identically. Null and

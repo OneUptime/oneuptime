@@ -76,7 +76,7 @@ const PROJECT_ID: ObjectID = new ObjectID(
   "7c000000-0000-4000-8000-000000000001",
 );
 const NOW: Date = new Date("2026-11-20T12:00:00.000Z");
-const SUBSCRIPTION: string = "d6252cc9-f01c-428b-924d-9896199f9a13";
+const SUBSCRIPTION: string = "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57";
 const PROJECT: string = "shop-prod";
 const ACCOUNT: string = "123456789012";
 

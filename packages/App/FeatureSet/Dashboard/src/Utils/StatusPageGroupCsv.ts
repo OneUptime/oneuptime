@@ -1,4 +1,8 @@
 import { VoidFunction } from "Common/Types/FunctionTypes";
+import StatusPageGroupStatusAggregation, {
+  MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+  MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+} from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import {
@@ -58,6 +62,8 @@ export interface ParsedStatusPageGroupRow {
   rowAxisValues: string;
   columnAxisLabel: string;
   columnAxisValues: string;
+  statusAggregation: StatusPageGroupStatusAggregation | undefined;
+  offlineThresholdPercent: number | undefined;
 }
 
 export interface StatusPageGroupCsvError {
@@ -84,6 +90,8 @@ export const STATUS_PAGE_GROUP_CSV_COLUMNS: Array<string> = [
   "rowAxisValues",
   "columnAxisLabel",
   "columnAxisValues",
+  "statusAggregation",
+  "offlineThresholdPercent",
 ];
 
 const REQUIRED_COLUMNS: Array<string> = ["name"];
@@ -100,9 +108,9 @@ const REQUIRED_COLUMNS: Array<string> = ["name"];
  */
 export const STATUS_PAGE_GROUP_CSV_EXAMPLE: string = [
   STATUS_PAGE_GROUP_CSV_COLUMNS.join(","),
-  "Core Services,,The services everything else runs on,true,true,true,ONE_DECIMAL,List,,,,",
-  "API,Core Services,,true,true,false,,List,,,,",
-  '"Regional Availability",,,true,true,false,,Grid,Service,"Auth, API, Database",Region,"US-East, EU-West"',
+  "Core Services,,The services everything else runs on,true,true,true,ONE_DECIMAL,List,,,,,,",
+  "API,Core Services,,true,true,false,,List,,,,,Partial Outage,",
+  '"Regional Availability",,,true,true,false,,Grid,Service,"Auth, API, Database",Region,"US-East, EU-West",,',
 ].join("\n");
 
 // The grid layout columns, which only mean anything when viewMode is Grid.
@@ -564,6 +572,67 @@ export function parseStatusPageGroupCsv(
       }
     }
 
+    const statusAggregation: EnumParseResult<StatusPageGroupStatusAggregation> =
+      parseEnumCell<StatusPageGroupStatusAggregation>({
+        raw: cellAt(record, headerIndex, "statusAggregation"),
+        column: "statusAggregation",
+        enumObject: StatusPageGroupStatusAggregation as unknown as Record<
+          string,
+          StatusPageGroupStatusAggregation
+        >,
+      });
+    if (statusAggregation.error) {
+      rowErrors.push(statusAggregation.error);
+    }
+
+    const rawOfflineThreshold: string = cellAt(
+      record,
+      headerIndex,
+      "offlineThresholdPercent",
+    ).trim();
+    let offlineThresholdPercent: number | undefined = undefined;
+
+    if (rawOfflineThreshold !== "") {
+      const wholeNumberPattern: RegExp = /^\d+$/;
+      const parsedThreshold: number = Number(rawOfflineThreshold);
+      const isWholePercent: boolean =
+        wholeNumberPattern.test(rawOfflineThreshold) &&
+        Number.isInteger(parsedThreshold) &&
+        parsedThreshold >= MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT &&
+        parsedThreshold <= MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT;
+
+      if (!isWholePercent) {
+        rowErrors.push(
+          translateCsvError(
+            'offlineThresholdPercent "{{value}}" must be a whole number between {{min}} and {{max}}.',
+            {
+              value: rawOfflineThreshold,
+              min: getGlobalTranslator().formatNumber(
+                MIN_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+              ),
+              max: getGlobalTranslator().formatNumber(
+                MAX_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+              ),
+            },
+          ),
+        );
+      } else if (
+        !statusAggregation.error &&
+        statusAggregation.value !== StatusPageGroupStatusAggregation.Threshold
+      ) {
+        rowErrors.push(
+          translateCsvError(
+            "offlineThresholdPercent only applies when statusAggregation is {{threshold}}.",
+            {
+              threshold: StatusPageGroupStatusAggregation.Threshold,
+            },
+          ),
+        );
+      } else {
+        offlineThresholdPercent = parsedThreshold;
+      }
+    }
+
     if (name !== "") {
       const firstLine: number | undefined = firstLineByName.get(name);
       if (firstLine !== undefined) {
@@ -611,6 +680,8 @@ export function parseStatusPageGroupCsv(
       rowAxisValues: rowAxisValues,
       columnAxisLabel: columnAxisLabel,
       columnAxisValues: columnAxisValues,
+      statusAggregation: statusAggregation.value,
+      offlineThresholdPercent: offlineThresholdPercent,
     });
   }
 

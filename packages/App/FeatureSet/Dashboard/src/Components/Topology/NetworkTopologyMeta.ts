@@ -8,6 +8,7 @@ import {
   NetworkTopologyNodeDiagnostics,
   NetworkTopologyNodePlacementDiagnostics,
   NetworkTopologyNodeStatus,
+  getKnownSpeedInMbps,
 } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
 import { isMonitorNotCheckedReason } from "Common/Types/Monitor/MonitorNotCheckedReason";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
@@ -18,8 +19,10 @@ import {
   getMacSearchHex,
   macMatchesSearchHex,
 } from "Common/Utils/NetworkDevice/DiscoveredDeviceIdentity";
+import { NetworkDeviceRoleIcon } from "Common/Types/NetworkDevice/NetworkDeviceRoleIcon";
 import {
   TopologyNodeShape,
+  iconForNode,
   isUnclassifiedNode,
   roleDisplayLabelForNode,
   roleKeyOfNode,
@@ -310,6 +313,69 @@ export function formatUtilization(value: number | undefined): string {
 }
 
 /*
+ * The units a port's speed is written in, smallest first. The row holds
+ * ifSpeed's bits per second over a million, unrounded, so bps is the floor:
+ * an agent's 1 bps reads "1 bps", never "0 kbps". Tbps is the ceiling, for a
+ * 1.6 Tbps port or port channel.
+ */
+const LINK_SPEED_UNITS: ReadonlyArray<{ unit: string; mbps: number }> = [
+  { unit: "bps", mbps: 0.000001 },
+  { unit: "kbps", mbps: 0.001 },
+  { unit: "Mbps", mbps: 1 },
+  { unit: "Gbps", mbps: 1000 },
+  { unit: "Tbps", mbps: 1000000 },
+];
+
+// One decimal at most, and none on a whole figure: 2.5, 10, 155.5.
+function roundToTenths(figure: number): number {
+  return Math.round(figure * 10) / 10;
+}
+
+/**
+ * A port's negotiated speed as it is spoken of: "10 Mbps", "100 Mbps",
+ * "1 Gbps", "2.5 Gbps", "400 Gbps"; "1.2 Gbps" for 1200 and "155 Mbps" for
+ * 155. Unlike a rate (formatMbps' "1.00 Gbps") a speed keeps no trailing
+ * zeros. A figure that rounds up to a thousand moves to the next unit
+ * (999.96 Mbps is "1 Gbps"), and below 1 Mbps it is kbps, so a 64 kbps
+ * serial line is not "0.1 Mbps". Undefined when the speed is unknown -
+ * absent, 0, negative or not a number - so a caller writes nothing at all.
+ */
+export function formatLinkSpeed(
+  mbps: number | null | undefined,
+): string | undefined {
+  const known: number | undefined = getKnownSpeedInMbps(mbps);
+  if (known === undefined) {
+    return undefined;
+  }
+
+  // Up a unit while the figure, rounded, is a thousand or more of this one.
+  let unitIndex: number = 0;
+  let figure: number = roundToTenths(known / LINK_SPEED_UNITS[0]!.mbps);
+  while (unitIndex < LINK_SPEED_UNITS.length - 1 && figure >= 1000) {
+    unitIndex++;
+    figure = roundToTenths(known / LINK_SPEED_UNITS[unitIndex]!.mbps);
+  }
+
+  return `${figure}\u00A0${LINK_SPEED_UNITS[unitIndex]!.unit}`;
+}
+
+/**
+ * The speed a link runs at, as seen from one of its ends: that end's own,
+ * or - when it reports none - the far end's. A cable runs at the one speed
+ * its two ends negotiated, so an access point nothing polls still shows the
+ * speed its switch port reports. Undefined when neither end knows.
+ */
+export function linkSpeedInMbps(
+  endpoint: NetworkTopologyEdgeEndpoint | undefined,
+  farEndpoint: NetworkTopologyEdgeEndpoint | undefined,
+): number | undefined {
+  return (
+    getKnownSpeedInMbps(endpoint?.speedInMbps) ??
+    getKnownSpeedInMbps(farEndpoint?.speedInMbps)
+  );
+}
+
+/*
  * Node status colours, alongside the link colours above and following the
  * same rule: red and green carry meaning that must not change between
  * light and dark, so they stay literal hex. "Unknown" carries no meaning
@@ -376,6 +442,12 @@ export function monitorNotCheckedForNode(
  */
 export const ENDPOINT_NODE_FILL: string = "#a78bfa";
 export const ENDPOINT_NODE_STROKE: string = "#7c3aed";
+/*
+ * A role's icon on an endpoint (#12555). White on the violet fill reads at
+ * under 3:1, short of what a shape a reader must make out needs; the
+ * darkest violet reads at over 5:1 on it, on either canvas.
+ */
+export const ENDPOINT_NODE_ICON_COLOR: string = "#2e1065";
 
 /** The key to reading the graph, as data rather than as prose. */
 export interface TopologyLegendEntry {
@@ -389,6 +461,12 @@ export interface TopologyLegendEntry {
   color: string;
   /** Set only on "shape" swatches: which silhouette to draw. */
   shape?: TopologyNodeShape | undefined;
+  /*
+   * Set only on "shape" swatches whose role has an icon (#12555): the icon
+   * drawn inside the silhouette, as on the map. Two roles that share a shape
+   * - a printer and a kiosk - are told apart by it here too.
+   */
+  icon?: NetworkDeviceRoleIcon | undefined;
   /*
    * A label with a value in it, as the sentence the map looks up in the
    * reader's language; `label` is the same sentence filled in English (the
@@ -508,13 +586,18 @@ export function buildTopologyLegend(
   const entryForNode: (node: NetworkTopologyNode) => TopologyLegendEntry = (
     node: NetworkTopologyNode,
   ): TopologyLegendEntry => {
-    return {
+    const entry: TopologyLegendEntry = {
       group: "Type",
       label: roleDisplayLabelForNode(node),
       swatch: "shape",
       color: LEGEND_SHAPE_COLOR,
       shape: shapeForNode(node),
     };
+    const icon: NetworkDeviceRoleIcon | undefined = iconForNode(node);
+    if (icon) {
+      entry.icon = icon;
+    }
+    return entry;
   };
 
   const typeEntries: Array<TopologyLegendEntry> = [];
@@ -655,10 +738,15 @@ export function linkSourceLabelsForEdge(
   return labels;
 }
 
-/** One-line summary of an edge end for tooltips: "Gi0/1 · 84% · ↓12 ↑3 Mbps". */
+/**
+ * One-line summary of an edge end, for a device drawer's list of links:
+ * "Gi0/1 · 1 Gbps · 84% · ↓12 Mbps ↑3.0 Mbps". The speed follows the port's
+ * name, and is the far end's when this end reports none (linkSpeedInMbps).
+ */
 export function describeEndpoint(
   endpoint: NetworkTopologyEdgeEndpoint | undefined,
   portLabel: string | undefined,
+  farEndpoint?: NetworkTopologyEdgeEndpoint | undefined,
 ): string {
   const name: string =
     endpoint?.interfaceName ||
@@ -667,6 +755,12 @@ export function describeEndpoint(
       ? `if${endpoint.interfaceIndex}`
       : "?");
   const parts: Array<string> = [name];
+  const speed: string | undefined = formatLinkSpeed(
+    linkSpeedInMbps(endpoint, farEndpoint),
+  );
+  if (speed) {
+    parts.push(speed);
+  }
   if (endpoint?.isOperationallyUp === false) {
     parts.push("down");
   }

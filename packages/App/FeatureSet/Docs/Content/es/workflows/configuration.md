@@ -141,7 +141,7 @@ Lo que se registra:
 
 - El registro de la ejecución oculta las **Instrucciones del sistema**, el **Indicación**, el **Contexto** y la **Respuesta** del bloque. Los bloques posteriores pueden seguir usándolos durante la ejecución, y un bloque en el que insertes uno lo registra según sus propias reglas, así que insertarlo es una decisión de mostrarlo.
 - El proveedor, el modelo, el número de tokens, el **ID del registro de LLM** y un mensaje de error seguro siguen visibles, para la operación y la facturación. El error en bruto de un proveedor se mantiene fuera de todos los registros, porque un proveedor puede repetir en él la solicitud.
-- Cada llamada aparece en **Ajustes del proyecto → IA → Registros de IA** con su proveedor, modelo, estado, tokens, coste y facturación, sin el prompt, la respuesta ni el error en bruto.
+- Cada llamada aparece en **Ajustes del proyecto → IA → Actividad de IA** con su proveedor, modelo, estado, tokens, coste y facturación, sin el prompt, la respuesta ni el error en bruto.
 
 Lo que necesita el bloque, y lo que cuesta:
 
@@ -242,7 +242,7 @@ En OneUptime Cloud, los flujos de trabajo necesitan el plan Growth o superior, y
 | Scale      | 2.000                              |
 | Enterprise | Sin límite práctico                |
 
-La ventana es móvil: cada ejecución que registra el proyecto, a mano o desde un disparador, cuenta durante 30 días. En los planes Growth y Scale, la página **Flujos de trabajo** muestra una tarjeta **Ejecuciones del flujo de trabajo** con cuántas ha usado el proyecto. Una vez alcanzado el límite, las ejecuciones nuevas se registran con el estado **La ejecución supera el plan actual** y no se ejecutan, y lo mismo ocurre mientras la suscripción está impagada. Las instalaciones autoalojadas sin facturación no tienen límite. En un plan que no ejecuta flujos de trabajo, el **Constructor** y la página **Flujos de trabajo** lo dicen, con un enlace para mejorar el plan.
+La ventana es móvil: cada ejecución que registra el proyecto, a mano o desde un disparador, cuenta durante 30 días. En los planes Growth y Scale, la página **Flujos de trabajo** muestra una tarjeta **Ejecuciones del flujo de trabajo** con cuántas ha usado el proyecto. Una vez alcanzado el límite, las ejecuciones nuevas se registran con el estado **La ejecución supera el plan actual** y no se ejecutan, y lo mismo ocurre mientras la suscripción está impagada. Un flujo de trabajo programado conserva su programación: cada ejecución que vence se registra del mismo modo, y vuelve a ejecutarse en cuanto el proyecto vuelve a estar por debajo de su límite o la suscripción está pagada. Las instalaciones autoalojadas sin facturación no tienen límite. En un plan que no ejecuta flujos de trabajo, el **Constructor** y la página **Flujos de trabajo** lo dicen, con un enlace para mejorar el plan.
 
 ## Cuánto puede durar una ejecución
 

@@ -9,6 +9,7 @@ import {
 } from "@jest/globals";
 import "@testing-library/jest-dom";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -31,11 +32,19 @@ import {
 import { TransientAIFailureKind } from "../../../Types/AI/TransientAIFailure";
 import PullRequestState from "../../../Types/CodeRepository/PullRequestState";
 import { CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME } from "../../../UI/Utils/LineDirection";
-import CodeTaskList from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeTaskList";
+import CodeTaskList, {
+  CODE_TASK_LIST_POLL_MS,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeTaskList";
 import englishLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import persianLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * A repository's tasks, and Code's list of every task: filters that say
@@ -1097,5 +1106,120 @@ describe("trying tasks again on Code's own page, across repositories", () => {
     expect(screen.getByTestId("code-task-list-bulk")).toHaveTextContent(
       "2 selected",
     );
+  });
+});
+
+/*
+ * #12692: WHILE A TASK IS IN PROGRESS THE LIST READS ITSELF AGAIN, EVERY 8
+ * SECONDS, ONLY WHILE ITS TAB IS SHOWN. It ran on a setInterval of its own,
+ * on and on in a tab left hidden for as long as a task worked. It runs on
+ * useVisibilityAwareInterval now: nothing while the tab is hidden, once when
+ * it is shown again, and nothing more while a read outlasts the 8 seconds.
+ */
+describe("a list with a task in progress", () => {
+  const MINUTE: number = 60_000;
+  const WORKING: CodeTaskSummaryJSON = task({
+    state: CodeTaskState.Working,
+    completedAt: undefined,
+  });
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    // Each read comes exactly on its interval: no spread either way.
+    tickOnTheInterval();
+    listTasksMock.mockResolvedValue(answer([WORKING]) as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    resetTabVisibility();
+  });
+
+  function reads(): number {
+    return listTasksMock.mock.calls.length;
+  }
+
+  async function drawWorkingList(): Promise<void> {
+    await act(async () => {
+      drawList();
+    });
+    await advance(0);
+    expect(screen.getAllByTestId("code-task-row")).toHaveLength(1);
+  }
+
+  test("reads itself again every 8 seconds, and no more once no task is in progress", async () => {
+    await drawWorkingList();
+    expect(reads()).toBe(1);
+
+    await advance(CODE_TASK_LIST_POLL_MS - 1_000);
+    expect(reads()).toBe(1);
+    await advance(1_000);
+    expect(reads()).toBe(2);
+
+    // The task is done: the next read says so, and the reads stop.
+    listTasksMock.mockResolvedValue(answer([task()]) as never);
+    await advance(CODE_TASK_LIST_POLL_MS);
+    expect(reads()).toBe(3);
+
+    await advance(10 * MINUTE);
+    expect(reads()).toBe(3);
+  });
+
+  test("hidden for an hour it reads nothing; shown again, once at once, and again 8 seconds later", async () => {
+    await drawWorkingList();
+    expect(reads()).toBe(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * MINUTE);
+    expect(reads()).toBe(1);
+
+    await setTabVisibility("visible");
+    expect(reads()).toBe(2);
+    // As many tasks as it shows, with the filter and search it shows them by.
+    expect(lastListCall()).toEqual({
+      scope: { repositoryId: REPOSITORY_ID },
+      skip: 0,
+      limit: 20,
+      filter: CodeTaskListFilter.All,
+      search: "",
+      withCounts: true,
+    });
+
+    await advance(CODE_TASK_LIST_POLL_MS - 1_000);
+    expect(reads()).toBe(2);
+    await advance(1_000);
+    expect(reads()).toBe(3);
+  });
+
+  test("a read that outlasts the 8 seconds is left to land: no read starts on top of it", async () => {
+    await drawWorkingList();
+    expect(reads()).toBe(1);
+
+    // From now on a read answers only when the test says.
+    const answers: Array<() => void> = [];
+    listTasksMock.mockImplementation(() => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push((): void => {
+          resolve(answer([WORKING]));
+        });
+      });
+    });
+
+    await advance(CODE_TASK_LIST_POLL_MS);
+    expect(reads()).toBe(2);
+
+    // A minute goes by while it runs: not a read among them.
+    await advance(MINUTE);
+    expect(reads()).toBe(2);
+
+    await act(async () => {
+      answers.shift()!();
+    });
+    await advance(0);
+    expect(screen.getAllByTestId("code-task-row")).toHaveLength(1);
+
+    // The next 8 seconds read once more, not the seven it skipped.
+    await advance(CODE_TASK_LIST_POLL_MS);
+    expect(reads()).toBe(3);
   });
 });

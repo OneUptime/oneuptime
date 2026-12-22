@@ -143,7 +143,7 @@ OneUptime gir hvert evaluerte SLO en status:
 | **Feilkonfigurert** | SLO-et kan ikke måles: det har ingen monitorer, monitorene finnes ikke lenger eller har ennå ikke registrert noen status i vinduet, eller målet er utenfor gyldig område. Et forespørsels-SLO er feilkonfigurert uten tjenester, uten latensgrense eller før tjenestene har besvart en forespørsel i vinduet. |
 | **Pauset** | Alle monitorene det måler, er arkivert eller har aktiv overvåking slått av, for hånd, av en manuell hendelse eller av planlagt vedlikehold. Det fortsetter av seg selv så snart en av dem overvåkes igjen. |
 
-Et deaktivert eller arkivert SLO evalueres ikke, så statusen blir stående som den var; SLO-listen viser i stedet et merke **Deaktivert** eller **Arkivert**. Eierne av et SLO får beskjed når statusen endres til **I faresonen** eller **Budsjett oppbrukt**: se [Feilbudsjetter](/docs/slo/error-budget). En regel kan også publisere statusendringer i Slack, Microsoft Teams eller Mattermost: se [Statusendringer](/docs/slo/error-budget-policy#statusendringer).
+Et deaktivert eller arkivert SLO evalueres ikke, så statusen blir stående som den var; SLO-listen viser i stedet et merke **Deaktivert** eller **Arkivert**. Eierne av et SLO får beskjed når statusen endres til **I faresonen** eller **Budsjett oppbrukt**: se [Feilbudsjetter](/docs/slo/error-budget). En regel kan også publisere statusendringer i Slack, Microsoft Teams, Mattermost eller Matrix: se [Statusendringer](/docs/slo/error-budget-policy#statusendringer).
 
 ## SLO-listen
 
@@ -176,7 +176,7 @@ Siden **SLOs** viser hvert SLO som ikke er arkivert, med status, SLI, gjenværen
 | **Revisjonslogger** | Hvem som har endret SLO-et, reglene og eierne, og når. |
 | **Slett SLO** | Sletter SLO-et for godt og løser forbruksratevarslene og -hendelsene det hadde åpne. |
 
-**Monitorer** ligger i seksjonen **Oversikt**, under **Oversikt**; **Monitorregler**, **Forbruksrateregler** og **Feilbudsjettpolicy** i en seksjon **Regler**; og **Eiere**, **Innstillinger**, **Revisjonslogger** og **Slett SLO** i en seksjon **Administrasjon**. **Regler** og **Administrasjon** starter slått sammen, akkurat som en seksjon **Utvikler** for å styre SLO-et fra kode: klikk på tittelen til en seksjon for å åpne den.
+**Monitorer** ligger i seksjonen **Oversikt**, under **Oversikt**; **Monitorregler**, **Forbruksrateregler** og **Feilbudsjettpolicy** i en seksjon **Regler**; og **Eiere**, **Innstillinger**, **Revisjonslogger** og **Slett SLO** i en seksjon **Avansert**. **Regler** og **Avansert** starter slått sammen, akkurat som en seksjon **Utvikler** for å styre SLO-et fra kode: klikk på tittelen til en seksjon for å åpne den.
 
 Når noe hindrer et SLO i å måle, forteller et banner øverst på hver av sidene hva som er galt, og lenker til siden som løser det: se [Feilsøking](#feilsøking).
 

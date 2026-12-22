@@ -144,6 +144,7 @@ GitHub App の **Permissions & events** の設定で、次のイベントをサ�
 
 | イベント | 必要な理由 |
 | --- | --- |
+| **Check suite** | 修正の pull request の CI が終わりしだい、その CI 結果を読み取ること。GitHub はこのイベントを **Checks** 権限を持つアプリにだけ提供します |
 | **Issue comment** | Issue とプルリクエストでの `@mention` コマンド |
 | **Issues** | Issue のアプリへの割り当てと、トリガーラベル |
 | **Pull request** | アプリへのレビュー依頼、およびプルリクエストの作成時と変更時の本番レビュー |

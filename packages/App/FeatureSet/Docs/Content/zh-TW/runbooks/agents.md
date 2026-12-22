@@ -36,7 +36,7 @@ flowchart TB
 3. Runner 每 5 秒向 OneUptime 要求一次工作，每 60 秒回報一次自己仍在運作。
 4. 撰寫 JavaScript、Bash、SSH 或 kubectl 步驟時，您從步驟 **更多欄位** 中的下拉式清單選擇 Runner。步驟會繫結到該 Runner。 未選擇 Runner 的步驟會在您設定的專案預設 Runner 上執行；如果沒有設定，JavaScript 步驟會在 **全域 Runner** 上執行。
 5. 步驟執行時，Worker 會把一項 `targetAgentId` 設為該 Runner 的工作放入佇列。只有該 Runner 能認領它。
-6. Runner 在本機執行該工作（Bash 和 kubectl 使用 `bash -c <script>`，JavaScript 使用 `isolated-vm` 沙箱，SSH 使用在機器上以 bash 執行指令碼的 SSH 連線），記錄結果，隱藏其中步驟的機密，然後回傳。Worker 用該結果繼續執行 Runbook。
+6. Runner 在本機執行該工作（Bash 和 kubectl 使用 `bash -c <script>`，JavaScript 使用 Runner 自己的 JavaScript 沙箱，SSH 使用在機器上以 bash 執行指令碼的 SSH 連線），記錄結果，隱藏其中步驟的機密，然後回傳。Worker 用該結果繼續執行 Runbook。
 
 Runner 只需要連到您 OneUptime 執行個體的 **對外 HTTPS** 。它不接受任何連入連線。
 
@@ -66,7 +66,7 @@ Runner 只保存自己的 ID 和金鑰。其餘一切都隨它認領的工作一
 
 全域 Runner 會執行許多專案的步驟，因此每個步驟都與其他所有步驟彼此隔離：
 
-- 每個步驟都在自己的 `isolated-vm` 沙箱中執行，這個沙箱為該步驟建立，並在步驟結束後丟棄：沒有檔案、沒有處理程序、沒有環境變數，也不會從一個步驟保留任何東西到下一個步驟。沙箱本身在只為該步驟啟動的獨立處理程序中執行，並以獨立的使用者身分執行：該處理程序不持有 Runner 的金鑰、設定或檔案，並隨步驟一同結束。 此外，步驟的行程沒有自己的網路——它無法開啟任何通訊端——所以即使程式碼逃出了沙箱，它自己也觸達不到任何東西，既不是你的叢集，也不是你的 Docker Compose 網路、Kubernetes API 或雲端中繼資料端點；由 Runner 經過同樣的檢查代它發出步驟的 HTTP 請求。這在 Docker Compose 和 Kubernetes 上都成立，包括 OpenShift 的受限安全情境，而且無需任何額外的 capability。
+- 每個步驟都在自己的 JavaScript 沙箱中執行，這個沙箱為該步驟建立，並在步驟結束後丟棄：沒有檔案、沒有處理程序、沒有環境變數，也不會從一個步驟保留任何東西到下一個步驟。沙箱本身在只為該步驟啟動的獨立處理程序中執行，並以獨立的使用者身分執行：該處理程序不持有 Runner 的金鑰、設定或檔案，並隨步驟一同結束。 此外，步驟的行程沒有自己的網路——它無法開啟任何通訊端——所以即使程式碼逃出了沙箱，它自己也觸達不到任何東西，既不是你的叢集，也不是你的 Docker Compose 網路、Kubernetes API 或雲端中繼資料端點；由 Runner 經過同樣的檢查代它發出步驟的 HTTP 請求。這在 Docker Compose 和 Kubernetes 上都成立，包括 OpenShift 的受限安全情境，而且無需任何額外的 capability。
 - 它的 HTTP 請求只能到達公用網際網路位址，絕不會到達私人、回送或鏈路本機位址或雲端中繼資料端點，因此全域 Runner 永遠無法存取您的網路。
 - 只有當機密變數的 **全域 Runner 可以使用** 開關開啟時，它才會收到該變數，而且只用於該變數所屬專案的步驟。
 - 一個專案在全域 Runner 上同時最多執行三個步驟，因此沒有專案能獨占它們。
@@ -86,6 +86,20 @@ Runner 只保存自己的 ID 和金鑰。其餘一切都隨它認領的工作一
 主管理員可以新增更多全域 Runner，以便從其他主機執行步驟與程式碼修復：在 Admin Dashboard 中依序開啟 **設定** 、 **全域 Runner** ，建立一個，然後在可以存取網際網路的主機上執行其 **顯示 ID 和金鑰** 提供的命令。請保留該容器的預設設定：以 `no-new-privileges` 啟動，或移除了 `SETUID` 和 `SETGID` 能力的容器，無法讓每個步驟以獨立的使用者身分執行，因此其步驟會以 Runner 自己的使用者身分執行（每個步驟仍在獨立的處理程序中），其記錄也會說明這一點。
 
 若要關閉內建的全域 Runner，請在 Docker Compose 的 `config.env` 中設定 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中將 `globalRunner.enabled` 設為 `false`。完全沒有全域 Runner 時， **運行手冊 → Runner** 只會列出您自己的 Runner，每個 JavaScript 步驟與每個程式碼儲存庫都要選擇其中一個。
+
+### 全域 Runner 停止傳送心跳時
+
+全域 Runner 沒有可通知的擁有者，因此當它停止傳送心跳時，OneUptime 會通知主管理員：
+
+- Admin Dashboard 中的 **OneUptime 健康狀態** 會列出每個已 5 分鐘未傳送心跳的全域 Runner，以及從何時開始。當沒有其他全域 Runner 在傳送心跳時，這是需要修正的問題，因為使用全域 Runner 的運行手冊步驟會先等待，然後失敗。該 Runner 一恢復傳送心跳，這一項就會消失。
+- **故障通知** 會在全域 Runner 離線時通知，並在不再有任何全域 Runner 離線時再通知一次，就像電子郵件或全域探測器停止時一樣。請參閱 [在電子郵件或探測器停止時收到通知](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知)。
+- `/admin/setup` 的檢查清單會在有全域 Runner 時，顯示是否有全域 Runner 在傳送心跳。
+
+從未傳送過心跳的全域 Runner 不會被說成離線，因為還沒有人啟動它；OneUptime 本身停機的那幾分鐘也不計入。當伺服器上的運行手冊和程式碼都已關閉時，不會顯示任何關於全域 Runner 的訊息。
+
+若要讓它恢復，請在其主機上再次啟動它的容器，並閱讀其日誌以了解原因。對於安裝內建的全域 Runner，請檢查 Docker Compose 中的 `global-runner` 服務，或 Helm chart 中的 `globalRunner` deployment。您新增、但已永久不再使用的全域 Runner，請在 **全域 Runner** 頁面上刪除。
+
+**全域 Runner** 頁面也會在每個 Runner 的狀態下方顯示其發行版本，以及它是否比伺服器的發行版本舊：若是如此，請重新提取其映像並重新啟動它。
 
 ## 開始之前
 
@@ -125,7 +139,17 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
+```
+
+每個 OneUptime 都提供其自身發行版本的安裝指令碼：下面的命令從 `https://oneuptime.com` 下載它，因此在自行架設的 OneUptime 上請把這個位址換成你的 URL。安裝指令碼會先儲存為 `install.sh`，讓你可以在執行前先閱讀它。
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. 確認代理程式已連線
@@ -137,7 +161,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 當代理程式執行的版本比您的 OneUptime 舊時，其頁面上的 **Runner 版本** 旁會出現警告標記。選擇它即可查看升級方式：拉取新的映像檔，移除容器，然後重新執行第 2 步的安裝指令。由 Kubernetes 代理程式的 Chart 安裝的代理程式，則改用該 Chart 升級。
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -157,7 +181,7 @@ docker rm -f oneuptime-runner
 點選 **儲存步驟** 。執行到達該步驟時，Worker 會為該 Runner 的 ID 放入一項工作，只有該 Runner 能認領它。 選擇 **全域 Runner** 的步驟會等待任何一個空閒的全域 Runner。
 :::
 
-Bash 以 `bash -c` 執行。JavaScript 在 Runner 上的 `isolated-vm` 沙箱中執行，無法存取檔案系統或處理程序；它可以用 `axios` 呼叫公開的 HTTP API，但無法呼叫私人網路上的位址。SSH 和 kubectl 步驟使用機密 [Runbook 變數](/docs/runbooks/variables) 登入，該變數必須在 **可以使用它的 Runner** 中列出步驟的 Runner。
+Bash 以 `bash -c` 執行。JavaScript 在 Runner 自己的 JavaScript 沙箱中執行，無法存取檔案系統或處理程序；它可以用 `axios` 呼叫公開的 HTTP API，但無法呼叫私人網路上的位址。SSH 和 kubectl 步驟使用機密 [Runbook 變數](/docs/runbooks/variables) 登入，該變數必須在 **可以使用它的 Runner** 中列出步驟的 Runner。
 
 需要多個 Runner？分別建立，並為每個步驟指定合適的 Runner。若要備援，可以再執行一個 Runner 並把步驟分配給兩者，或者準備一個步驟指向另一個 Runner 的備用 Runbook。
 
@@ -233,6 +257,8 @@ Runner 認領工作時會取得一個短租約（預設 30 秒）。步驟執行
 ### 沒有在線的代理程式
 
 如果步驟執行時所選的 Runner 離線，工作會以 `Pending` 等待到 claim timeout 結束，然後步驟失敗，訊息為「No runbook agent picked up this step before the wait window expired.」在正式執行 Runbook 之前，可以在 **Runner** 頁面上檢查涵蓋範圍。 全域 Runner 上的步驟則會失敗，訊息為「No global Runner picked up this step before the wait window expired.」
+
+為了讓您比運行手冊更早得知，Runner 的擁有者（列在其頁面上）會在 Runner 離線時（5 分鐘沒有心跳後）收到一次通知，並在它恢復時再收到一次。沒有擁有者的 Runner 會通知專案擁有者。每個人可以在 **使用者設定 → 通知設定** 下，用 **Runner 狀態已變更** 選擇如何得知此事：它預設以電子郵件開啟。
 
 ### 輸出上限
 

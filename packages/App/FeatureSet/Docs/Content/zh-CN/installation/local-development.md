@@ -66,7 +66,7 @@ npm run dev
 
 ### 打开 OneUptime
 
-打开 `http://localhost` 并注册。第一个账户会成为主管理员，可以在 `http://localhost/admin` 打开 Admin Dashboard。
+打开 App 启动时写入其日志的注册链接（位于以 `Create the admin account at` 开头的那一行），然后注册。只有包含 `config.env` 中设置令牌的链接才能创建第一个账户。第一个账户会成为主管理员，可以在 `http://localhost/admin` 打开 Admin Dashboard。
 :::
 
 ## 修改代码
@@ -110,6 +110,17 @@ cd packages/App
 npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
+
+### 构建 Rust 服务器
+
+服务器用 Rust 编写：它的 crate 位于 `rust/`，Enterprise Edition 的 crate 位于 `ee/Rust/`。开发环境会在 Linux 容器（`rust/Dockerfile.app`）中用您检出的代码构建它，在 macOS 上也是如此。
+
+要在容器之外用 `cargo` 构建它，请使用 Linux。在 Debian 或 Ubuntu 上，安装 `build-essential`、`pkg-config` 和 `libssl-dev`，并用 rustup 安装 Rust，rustup 会从 `rust/rust-toolchain.toml` 读取版本。在 macOS 上，请在 Linux 虚拟机或 Linux 容器中运行 `cargo`：在 macOS 上原生运行 `cargo build` 目前还不行（[#14564](https://github.com/OneUptime/oneuptime/issues/14564)）。
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
 
 ### 数据库迁移
 

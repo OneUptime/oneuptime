@@ -743,8 +743,10 @@ XO_OPENMETRICS_SECRET XO_NAME XO_TLS_FINGERPRINT XO_CA_FILE XO_TLS_SERVER_NAME \
 COMPOSE_PROFILES XCP_NG_POOL_ID ONEUPTIME_AI_AGENT_RESOURCE_NAME \
 ONEUPTIME_AI_XO_READ_TOKEN ONEUPTIME_AI_XO_WRITE_TOKEN \
 ONEUPTIME_AI_INVESTIGATION ONEUPTIME_AI_FIXES ONEUPTIME_AI_ALLOW_WRITES \
-ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS LOG_LEVEL \
+ONEUPTIME_AI_WRITE_TARGETS ONEUPTIME_AI_PROTECTED_TARGETS ONEUPTIME_AI_AGENT_IMAGE_TAG LOG_LEVEL \
 XCP_NG_AGENT_CONTAINER_NAME XCP_NG_AI_AGENT_CONTAINER_NAME"
+
+EXPLICIT_AI_AGENT_IMAGE_TAG="${ONEUPTIME_AI_AGENT_IMAGE_TAG:-}"
 
 # The Compose profile that starts the XCP-ng AI agent (docker-compose.yml).
 AI_AGENT_PROFILE="xcp-ng-ai-agent"
@@ -1341,6 +1343,39 @@ if [ "$TRUST_MODE" != "keep" ] && [ "$TRUST_PEM" != "$CA_PEM" ]; then
     mv -f "$CA_PEM.new" "$CA_PEM"
 fi
 
+is_oneuptime_release_version() {
+    case "$1" in
+        "" | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    case "$1" in
+        *.*.*.*) return 1 ;;
+        *.*.*) [ "$1" != "1.0.0" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_oneuptime_release_version() {
+    local url="${1%/}" answer version
+    if [ -z "$url" ] || ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    answer="$(curl -fsS --max-time 20 "${url}/api/version" 2>/dev/null || true)"
+    version="$(printf '%s' "$answer" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    version="${version#v}"
+    if is_oneuptime_release_version "$version"; then
+        printf '%s' "$version"
+        return 0
+    fi
+    return 1
+}
+
+if [ -z "$EXPLICIT_AI_AGENT_IMAGE_TAG" ]; then
+    RESOLVED_AI_AGENT_IMAGE_TAG="$(resolve_oneuptime_release_version "$ONEUPTIME_URL" || true)"
+    if [ -n "$RESOLVED_AI_AGENT_IMAGE_TAG" ]; then
+        ONEUPTIME_AI_AGENT_IMAGE_TAG="$RESOLVED_AI_AGENT_IMAGE_TAG"
+    fi
+fi
+
 # Create .env file. It holds the OpenMetrics secret, so it is created
 # owner-read-only before anything is written to it. Every user-supplied
 # value is quoted for Compose (see compose_env_quote), the container name
@@ -1370,6 +1405,7 @@ ONEUPTIME_AI_FIXES=$(compose_env_quote "$ONEUPTIME_AI_FIXES")
 ONEUPTIME_AI_ALLOW_WRITES=$(compose_env_quote "$ONEUPTIME_AI_ALLOW_WRITES")
 ONEUPTIME_AI_WRITE_TARGETS=$(compose_env_quote "$ONEUPTIME_AI_WRITE_TARGETS")
 ONEUPTIME_AI_PROTECTED_TARGETS=$(compose_env_quote "$ONEUPTIME_AI_PROTECTED_TARGETS")
+ONEUPTIME_AI_AGENT_IMAGE_TAG=$(compose_env_quote "$ONEUPTIME_AI_AGENT_IMAGE_TAG")
 LOG_LEVEL=$(compose_env_quote "$LOG_LEVEL")
 XCP_NG_AGENT_CONTAINER_NAME=$(compose_env_quote "$XCP_NG_AGENT_CONTAINER_NAME")
 XCP_NG_AI_AGENT_CONTAINER_NAME=$(compose_env_quote "$XCP_NG_AI_AGENT_CONTAINER_NAME")

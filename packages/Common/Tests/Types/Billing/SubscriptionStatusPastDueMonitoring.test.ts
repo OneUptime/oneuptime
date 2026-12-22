@@ -21,8 +21,9 @@ import { describe, expect, test } from "@jest/globals";
 const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
 const COMMON_ROOT: string = path.join(REPO_ROOT, "Common");
 
+const REPOSITORY_ROOT: string = path.resolve(REPO_ROOT, "..");
+
 const SCAN_ROOTS: Array<string> = [
-  path.join(COMMON_ROOT, "Server"),
   path.join(COMMON_ROOT, "Types"),
   path.join(COMMON_ROOT, "Utils"),
   path.join(COMMON_ROOT, "Models"),
@@ -120,18 +121,18 @@ function collectSourceFiles(directory: string, into: Array<string>): void {
 }
 
 describe("the active subscription definition stays single-sourced", () => {
-  test("the scan actually finds the files that used to carry copies", () => {
-    const files: Array<string> = [];
-    collectSourceFiles(path.join(COMMON_ROOT, "Server"), files);
+  test("the Rust subscription standing helper treats active, trialing and past_due as active", () => {
+    const standingSource: string = fs.readFileSync(
+      path.join(
+        REPOSITORY_ROOT,
+        "rust/crates/ou-base-api/src/pg_auth/standing.rs",
+      ),
+      "utf8",
+    );
 
-    expect(files).toContain(
-      path.join(COMMON_ROOT, "Server", "Services", "MonitorProbeService.ts"),
-    );
-    expect(files).toContain(
-      path.join(COMMON_ROOT, "Server", "Services", "NetworkDeviceService.ts"),
-    );
-    expect(files).toContain(
-      path.join(COMMON_ROOT, "Server", "Services", "ProjectService.ts"),
+    expect(standingSource).toContain("fn is_subscription_active(");
+    expect(standingSource).toContain(
+      'matches!(status, "active" | "trialing" | "past_due")',
     );
   });
 

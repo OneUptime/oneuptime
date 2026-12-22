@@ -1,4 +1,5 @@
 import { JSONObject } from "../../Types/JSON";
+import { SecurityCaseMatchesJson } from "../../Types/SecurityCase/SecurityCaseMatches";
 import { SECURITY_REQUEST_ATTRIBUTES } from "../../Types/SecurityEvent/SecurityEventRequestOutcome";
 import {
   ScrubPlaceholderKind,
@@ -582,4 +583,60 @@ export function readHiddenEventUser(
     value,
     signal: signal === "log" || signal === "trace" ? signal : null,
   };
+}
+
+/*
+ * THE USER A SCRUB RULE HID FROM A CASE.
+ *
+ * The user who acted in every event a case's detections matched, when a
+ * scrub rule hid it from every one of them: the first that says which kind
+ * of record it was read from, else the first. Null when there is no event
+ * to read, or one of them names its user - a case with an account to
+ * suspend names it - or says nothing of one: a case about events that
+ * never had a user is not about a hidden one.
+ *
+ * Redact and Mask leave no user, and a Hash rule's token the user vault
+ * could not name is no account anybody can act on (SecurityEntity's
+ * getEntityAsActionable), so such a case has no user to suspend (#10435).
+ * Read here, beside the events' own, so a case's Response Plan - built in
+ * Common for the server and the browser (#10340) - says why wherever it is
+ * built, as it does for an address a rule hid (getCaseHiddenClientAddress).
+ */
+export function getCaseHiddenUser(
+  matches: SecurityCaseMatchesJson | null,
+): HiddenEventUser | null {
+  if (!matches) {
+    return null;
+  }
+
+  let found: HiddenEventUser | null = null;
+
+  for (const detection of matches.detections) {
+    for (const event of detection.events) {
+      const user: string = readEventUserOfRole(
+        event,
+        ScrubbedUserRole.Principal,
+      );
+
+      // The event names its user: the vault named it, or no rule touched it.
+      if (user && !getScrubPlaceholderKind(user)) {
+        return null;
+      }
+
+      const hidden: HiddenEventUser | null = readHiddenEventUser(
+        event,
+        ScrubbedUserRole.Principal,
+      );
+
+      if (!hidden) {
+        return null;
+      }
+
+      if (!found || (!found.signal && hidden.signal)) {
+        found = hidden;
+      }
+    }
+  }
+
+  return found;
 }

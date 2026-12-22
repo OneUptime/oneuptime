@@ -36,6 +36,12 @@ import MonitorTemplateChangesNotice, {
   MONITOR_TEMPLATE_CHANGES_REFRESH_MS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangesNotice";
 import { readDashboardLocale } from "../../Helpers/DashboardLocales";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * THE PROJECT'S TEMPLATE CHANGES, ON THE MONITORS LIST (issue #11454).
@@ -48,6 +54,8 @@ import { readDashboardLocale } from "../../Helpers/DashboardLocales";
  * monitors left out, or failed - on one line with how far it got, and Show
  * progress opens its dialog, with Stop and Retry. The alert policies' and
  * the auto import rules' pages show their own the same way (#11452, #11451).
+ * A running change's line is read again only while the tab is shown
+ * (#12692).
  */
 
 jest.mock(
@@ -244,6 +252,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.useRealTimers();
+  // The pinned spread of the read's ticks (tickOnTheInterval).
+  jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 // What the page reads: the isolates a sentence sets its values apart with taken out.
@@ -529,6 +540,7 @@ describe("Show progress opens the change's own dialog", () => {
 describe("while a change runs, its line keeps up", () => {
   test("read again every few seconds, and the line says how far it got now", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     getChanges.mockResolvedValue([RUNNING_LINK]);
 
     await show();
@@ -552,6 +564,7 @@ describe("while a change runs, its line keeps up", () => {
 
   test("not while its dialog is open - the dialog follows the change itself - nor once nothing runs", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     getChanges.mockResolvedValue([RUNNING_LINK]);
 
     await show();
@@ -581,6 +594,7 @@ describe("while a change runs, its line keeps up", () => {
 
   test("a change seen running that has finished tells the page once, so its list is read again", async () => {
     jest.useFakeTimers();
+    tickOnTheInterval();
     const onChanged: Mock<() => void> = jest.fn();
     getChanges.mockResolvedValue([RUNNING_LINK]);
 
@@ -622,6 +636,67 @@ describe("while a change runs, its line keeps up", () => {
 
     expect(getChanges).toHaveBeenCalledTimes(2);
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * #12692: the line was read every five seconds on a setInterval of its
+   * own, on and on in a tab left hidden.
+   */
+  test("only while the tab is shown: hidden for an hour nothing is read; shown again, once at once, and again five seconds later", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    getChanges.mockResolvedValue([RUNNING_LINK]);
+
+    await show();
+    expect(getChanges).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * 60 * 1000);
+    expect(getChanges).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("visible");
+    expect(getChanges).toHaveBeenCalledTimes(2);
+
+    await advance(MONITOR_TEMPLATE_CHANGES_REFRESH_MS - 1000);
+    expect(getChanges).toHaveBeenCalledTimes(2);
+    await advance(1000);
+    expect(getChanges).toHaveBeenCalledTimes(3);
+    expect(drawn()[0]!.action).toBe("Show progress");
+  });
+
+  test("a read that outlasts the five seconds is left to land: none starts on top of it", async () => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+    getChanges.mockResolvedValue([RUNNING_LINK]);
+
+    await show();
+
+    let answer: () => void = (): void => {};
+
+    getChanges.mockImplementation(() => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        answer = (): void => {
+          resolve([RUNNING_LINK]);
+        };
+      });
+    });
+
+    await advance(MONITOR_TEMPLATE_CHANGES_REFRESH_MS);
+    expect(getChanges).toHaveBeenCalledTimes(2);
+
+    // A minute goes by while it runs: not a read among it.
+    await advance(60 * 1000);
+    expect(getChanges).toHaveBeenCalledTimes(2);
+
+    getChanges.mockResolvedValue([RUNNING_LINK]);
+    await act(async () => {
+      answer();
+    });
+    await flush();
+
+    // The next five seconds read once more, not the twelve it skipped.
+    await advance(MONITOR_TEMPLATE_CHANGES_REFRESH_MS);
+    expect(getChanges).toHaveBeenCalledTimes(3);
   });
 
   test("a change the page just started is read at once (refreshToggle)", async () => {

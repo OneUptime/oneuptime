@@ -182,8 +182,8 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | `not-enabled-for-application` | この RUM アプリケーションでセッションリプレイがオフになっている、識別子が何にも一致しない、またはプロジェクトがリプレイを使えません。 `disabledDetail` がどれかを示します。 `application-not-enabled` (このアプリケーションのスイッチ)、 `project-not-allowed` ( **リアルユーザーモニタリング → 設定 → セッションリプレイ** にあるプロジェクト全体のスイッチ)、 `application-unknown` (この `appIdentifier` を持つアプリケーションがない。アプリケーションの **リプレイポリシー** ページでつづりを確認してください)、または `project-killed` (このデプロイメントでのオペレーターのキルスイッチ) です。 |
 | `budget-exhausted` | プロジェクトの日次のバイト予算、またはアプリケーションの月間予算をすでに使い切っているため、拒否されるだけのチャンクをアップロードする代わりに、録画しないようレコーダーに指示しています。 `disabledDetail` は `project-daily-budget-exhausted` または `app-monthly-budget-exhausted` で、 `budgetResetsAt` で解除される時刻がわかります。 **リプレイポリシー** ページで予算を引き上げるか、リセットを待ってください。 |
 | `recorder-not-built` | **デプロイメントにレコーダーのアーティファクトがありません。** 顧客側では何も直せません。 `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json` を生成するビルドが実行されなかったか、その出力が実行中のイメージに入りませんでした。OneUptime アプリを再ビルドして再デプロイしてください。リプレイが一度も動いたことのないセルフホスト環境では、これが典型的な答えです。 |
-| `disabled-by-default` | このデプロイメントでは `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` です。 `true` に設定してください。セルフホストの場合は、リプレイが最も重いテーブルなので、先に `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` を設定してください。 |
-| `ingest-disabled` | このデプロイメントでは `SESSION_REPLAY_INGEST_ENABLED=false` です。 |
+| `disabled-by-default` | セルフホストのサーバーの出荷時の設定どおり、このデプロイメントではセッションリプレイがオフになっています（ `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` ）。Docker Compose では `config.env` で `true` に設定するか、Helm の値で `sessionReplay.enabledByDefault: true` を設定してください。ただし、リプレイは最も重いテーブルなので、先に `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` を設定してください。 [セルフホストに関する注意](/docs/telemetry/session-replay#セルフホストに関する注意) を参照してください。 |
+| `ingest-disabled` | このデプロイメントでは `SESSION_REPLAY_INGEST_ENABLED=false` です（Helm の値では `sessionReplay.ingestEnabled: false` ）。 |
 | `policy-unavailable` | サーバーがポリシーを決定できませんでした。通常は Redis か Postgres が原因です。意図的にフェイルクローズします。OneUptime アプリのログを確認してください。 |
 | `not-reported` | サーバーがこのフィールドより古いバージョンです。代わりに、ダッシュボードの **リプレイポリシー** ページにある **インストールをテスト** パネルを使ってください。 |
 
@@ -192,7 +192,7 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | コード | 意味 |
 | --- | --- |
 | `artifact-requested` | 最新のレコーダーバンドルを挿入しています。 `url` が正確な URL です。 |
-| `artifact-load-failed` | 読み込まれませんでした。可能性の高い順に、OneUptime のオリジンを許可していない CSP の `script-src`、SRI の不一致 (バンドルを書き換えるプロキシ)、またはこのデプロイメントがレコーダーをビルドしていないための 404 です。 |
+| `artifact-load-failed` | 読み込まれませんでした。可能性の高い順に、OneUptime のオリジンを許可していない CSP の `script-src`、SRI の不一致 (バンドルを書き換えるプロキシ)、またはこのデプロイメントがレコーダーをビルドしていないための 404 です。 OneUptime のアップグレード直後は、ブラウザーが保持していたポリシーが指定する、アップグレード前のビルドの場合もあります。その場合ローダーはポリシーをもう一度取得し、そのポリシーが指定するビルドを読み込むため、もう一つの `artifact-requested` が続きます。 |
 | `artifact-url-invalid` | ポリシーが小文字の `latest` を正確に指定しなかったため、URL が組み立てられませんでした。改ざんされた、またはプロキシに変更された設定の応答です。 |
 | `artifact-api-missing` | バンドルは読み込まれましたが、 `window.OneUptimeReplay` を公開しませんでした。ページ上の別のスクリプトが上書きしています。 |
 | `bootstrap` | レコーダーのアーティファクトが起動しています。 |
@@ -272,7 +272,7 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | `401` | 取り込みキーが間違っている、取り消し済み、期限切れ、または別のプロジェクトのものです。 |
 | `403` | ページのオリジンが、取り込みキーまたはアプリケーションの許可リストにありません。終端的で、レコーダーは再試行しません。ボディが HTML ページか空の 403 は OneUptime からのものではなく、Web アプリケーションファイアウォールがリクエストを拒否しています。 [OneUptime の前にあるファイアウォールがチャンクを拒否する](#oneuptime-の前にあるファイアウォールがチャンクを拒否する) を参照してください。 |
 | `413` | ボディがリクエストあたりの上限を超えていました。レコーダーはチャンクをこの上限より十分小さく分割するので、圧縮されたボディを展開したプロキシがあるということです。そのチャンクは破棄され、セッションは続きます。 |
-| `422` | `snapshot-too-large`: フレームが上限を超えるペイロードを申告しました。収まらない、分割できないページ全体のスナップショットです。チャンク単位で、終端的ではありません。セッションはそのスナップショットがないことを示す忠実度の通知とともに残り、再生は次のスナップショットから続きます。DOM を軽くするか、そのページ読み込みに空白ができることを想定してください。 |
+| `422` | `snapshot-too-large`: フレームが上限を超えるペイロードを申告しました。収まらない、分割できないページ全体のスナップショットです。チャンク単位で、終端的ではありません。セッションはそのスナップショットがないことを示す忠実度の通知とともに残り、再生は次のスナップショットから続きます。DOM を軽くするか、そのページ読み込みに空白ができることを想定してください。`chunk-offset-out-of-bounds` もチャンク単位です。チャンクが、セッションの開始から 3 日 4 時間より後に始まる、または終わると申告しており、どのセッションもそこまで続きません。たいていは、ページを開いている間にデバイスの時計が飛んだものです。同じリクエストにほかのチャンクも含まれていた場合は、代わりに `202` が返ります。それらは保存され、このチャンクは **ヘルス** ページで、理由が `chunk-offset-out-of-bounds` の破棄されたチャンクとして現れます。 |
 | `429` | レート制限されています。 `Retry-After` が待ち時間を示し、アップロードは一時停止して自動的に再開します。 |
 | `503` | チャンクストアに到達できませんでした。レコーダーは再試行します。 |
 

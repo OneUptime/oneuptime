@@ -100,7 +100,7 @@ Met SCIM voor statuspagina's richten identiteitsproviders de privégebruikers va
 1. **Naar de instellingen van de statuspagina gaan**
 
    - Open **Statuspagina's** en selecteer uw statuspagina
-   - Ga naar **Beveiliging** > **SCIM**
+   - Ga naar **Geavanceerd** > **Toegang & beveiliging** en open het tabblad **SCIM**
 
 2. **De SCIM-instellingen configureren**
 

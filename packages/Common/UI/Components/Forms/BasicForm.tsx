@@ -9,6 +9,12 @@ import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import UnsavedChanges from "../../Utils/NewVersion/UnsavedChanges";
 import {
+  getSubmitShortcutAriaKeyShortcuts,
+  getSubmitShortcutHint,
+  isDestructiveButtonStyle,
+  isSubmitShortcutEvent,
+} from "../../Utils/SubmitShortcut";
+import {
   bringFieldInErrorIntoView,
   focusInvalidControl,
 } from "../../Utils/BringIntoView";
@@ -26,6 +32,7 @@ import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import ErrorExplanation, {
   isUnexplainedErrorMessage,
 } from "../ErrorMessage/ErrorExplanation";
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
 import CollapsibleFormSection from "./CollapsibleFormSection";
 import FormField from "./Fields/FormField";
 import { loadFormFieldControls } from "./Fields/FormFieldControls";
@@ -41,9 +48,6 @@ import { isFormSectionConfigured } from "./Utils/AdvancedFormSection";
 import { getFoldedFormFieldItems } from "./Utils/FoldedFormFields";
 import FormAnalyticsName from "./Utils/FormAnalyticsName";
 import {
-  BACK_BUTTON_STYLE,
-  BACK_BUTTON_TEXT,
-  FORM_BACK_BUTTON_TEST_ID,
   FORM_NEXT_BUTTON_TEST_ID,
   NEXT_BUTTON_STYLE,
   NEXT_BUTTON_TEXT,
@@ -134,10 +138,6 @@ export interface BasicFormHandle {
    */
   goToNextStep: () => void;
   /*
-   * Moves back to the previous visible step without validating or submitting.
-   */
-  goToPreviousStep: () => void;
-  /*
    * The form's action: validates every step and submits. A field that fails
    * sends the user to the first step it is on, with its error showing. On a
    * form without steps it validates the form and submits.
@@ -180,27 +180,16 @@ export interface BaseComponentProps<T> {
   onFormStepChange?: undefined | ((stepId: string) => void);
   /*
    * Whether the step on screen is the last one. A host that draws its own
-   * buttons (hideSubmitButton) offers the form's action on the last step for
-   * create wizards (or on every step when editing an existing record), and a
-   * plain Next on every other step (Utils/SteppedFormFooter.ts).
+   * buttons (hideSubmitButton) offers the form's action on the last step only,
+   * and a plain Next on every other step (Utils/SteppedFormFooter.ts).
    */
   onIsLastFormStep?: undefined | ((isLastFormStep: boolean) => void);
-  /*
-   * Whether the step on screen is the first one. Steps 2+ offer a plain Back
-   * button to return to the previous step.
-   */
-  onIsFirstFormStep?: undefined | ((isFirstFormStep: boolean) => void);
   /*
    * Reported when the reader modifies a field value (true) or after a save
    * completes cleanly (false). Modal hosts use this to confirm before
    * discarding unsaved edits.
    */
   onDirtyChange?: undefined | ((isDirty: boolean) => void);
-  /*
-   * Whether this stepped form is editing an existing record (FormType.Update):
-   * exposes the primary Save action on every step alongside Next.
-   */
-  isEditingExistingRecord?: boolean | undefined;
   onFormValidationErrorChanged?: ((hasError: boolean) => void) | undefined;
   showSubmitButtonOnlyIfSomethingChanged?: boolean | undefined;
   summary?: FormSummaryConfig | undefined;
@@ -296,6 +285,22 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
       isDirtyRef.current = nextDirty;
       onDirtyChangeRef.current?.(nextDirty);
     };
+
+    /*
+     * When the form unmounts while its host modal stays open (for example when
+     * BasicFormModal swaps the form out for a loading skeleton or ModelFormModal
+     * replaces it with a load error), its unsaved edits are gone; clear dirty
+     * state so the host modal does not prompt to discard changes from an
+     * unmounted form.
+     */
+    useEffect(() => {
+      return () => {
+        if (isDirtyRef.current) {
+          isDirtyRef.current = false;
+          onDirtyChangeRef.current?.(false);
+        }
+      };
+    }, []);
 
     const noteReaderActed: () => void = (): void => {
       hasReaderActed.current = true;
@@ -394,11 +399,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
           currentFormStepId
         : visibleFormSteps.length === 1);
 
-    const isOnFirstFormStep: boolean =
-      visibleFormSteps.length === 0 ||
-      !currentFormStepId ||
-      (visibleFormSteps[0] as FormStep<T>).id === currentFormStepId;
-
     useEffect(() => {
       if (props.values) {
         refCurrentValue.current = props.values || {};
@@ -433,14 +433,10 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         props.onIsLastFormStep(isOnLastFormStep);
       }
 
-      if (props.onIsFirstFormStep) {
-        props.onIsFirstFormStep(isOnFirstFormStep);
-      }
-
       if (props.onFormStepChange && currentFormStepId) {
         props.onFormStepChange(currentFormStepId);
       }
-    }, [currentFormStepId, formSteps, isOnLastFormStep, isOnFirstFormStep]);
+    }, [currentFormStepId, formSteps, isOnLastFormStep]);
 
     const [currentValue, setCurrentValue] = useState<FormValues<T>>(
       props.initialValues || {},
@@ -491,14 +487,56 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
     const [formFields, setFormFields] = useState<Fields<T>>([]);
 
     /*
+     * The records picks named, with their names, by field (#12413). A record
+     * a dropdown's search found is past the first page the form read, and the
+     * summary step and a folded section name a pick from its field's options:
+     * so each is added to them, now and whenever the fields are worked out
+     * again.
+     */
+    const pickedDropdownOptions: React.MutableRefObject<
+      Dictionary<Array<DropdownOption>>
+    > = useRef<Dictionary<Array<DropdownOption>>>({});
+
+    const addPickedDropdownOptions: (
+      fieldName: string,
+      options: Array<DropdownOption>,
+    ) => void = (fieldName: string, options: Array<DropdownOption>): void => {
+      pickedDropdownOptions.current[fieldName] = DropdownUtil.withMoreOptions(
+        pickedDropdownOptions.current[fieldName],
+        options,
+      ) as Array<DropdownOption>;
+
+      setFormFields((fields: Fields<T>): Fields<T> => {
+        let isChanged: boolean = false;
+
+        const withPicks: Fields<T> = fields.map((field: Field<T>): Field<T> => {
+          if (getFieldName(field) !== fieldName) {
+            return field;
+          }
+
+          const dropdownOptions: Array<DropdownOption | DropdownOptionGroup> =
+            DropdownUtil.withMoreOptions(field.dropdownOptions, options);
+
+          if (dropdownOptions === field.dropdownOptions) {
+            return field;
+          }
+
+          isChanged = true;
+
+          return { ...field, dropdownOptions: dropdownOptions };
+        });
+
+        return isChanged ? withPicks : fields;
+      });
+    };
+
+    /*
      * Next on every step but the last; the form's action - its one primary
      * button - on the last step only (Utils/SteppedFormFooter.ts).
      */
     const footer: SteppedFormFooter = getSteppedFormFooter({
       hasSteps: visibleFormSteps.length > 0,
       isOnLastStep: isOnLastFormStep,
-      isOnFirstStep: isOnFirstFormStep,
-      isEditingExistingRecord: props.isEditingExistingRecord,
     });
 
     const actionText: string = props.submitButtonText || "Submit";
@@ -507,9 +545,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
 
     const nextButtonText: string =
       translateString(NEXT_BUTTON_TEXT) ?? NEXT_BUTTON_TEXT;
-
-    const backButtonText: string =
-      translateString(BACK_BUTTON_TEXT) ?? BACK_BUTTON_TEXT;
 
     const setFieldTouched: (fieldName: string, value: boolean) => void = (
       fieldName: string,
@@ -550,7 +585,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         setFieldValue,
         submitForm,
         goToNextStep,
-        goToPreviousStep,
         submitAllSteps,
       };
     }, [
@@ -615,6 +649,19 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
           } catch (err) {
             setFormError(API.getFriendlyMessage(err));
           }
+        }
+      }
+
+      // The records picked past the list the form read stay named (#12413).
+      for (const item of fields) {
+        const picked: Array<DropdownOption> | undefined =
+          pickedDropdownOptions.current[getFieldName(item)];
+
+        if (picked && item.dropdownModal) {
+          item.dropdownOptions = DropdownUtil.withMoreOptions(
+            item.dropdownOptions,
+            picked,
+          );
         }
       }
 
@@ -1156,7 +1203,14 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         refCurrentValue.current,
       );
 
-      isSubmitting.current = true;
+      /*
+       * Only a submit locks out initial-value seeding: clicking Next walks
+       * to another step and must not stop defaults on later steps from
+       * filling in if Next is pressed before the initial effect has run.
+       */
+      if (data.submitOnLastStep) {
+        isSubmitting.current = true;
+      }
 
       if (Object.keys(validationErrors).length > 0) {
         // errors on form, do not submit.
@@ -1198,22 +1252,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
 
     const goToNextStep: () => void = (): void => {
       validateStepAndWalkOn({ submitOnLastStep: false });
-    };
-
-    const goToPreviousStep: () => void = (): void => {
-      const steps: Array<FormStep<T>> | undefined = getVisibleFormSteps();
-
-      if (!steps || steps.length === 0 || currentFormStepId === null) {
-        return;
-      }
-
-      const currentStepIndex: number = steps.findIndex((step: FormStep<T>) => {
-        return step.id === currentFormStepId;
-      });
-
-      if (currentStepIndex > 0) {
-        setCurrentFormStepId((steps[currentStepIndex - 1] as FormStep<T>).id);
-      }
     };
 
     const submitAllSteps: () => void = (): void => {
@@ -1512,24 +1550,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
       showSubmitButton = true;
     }
 
-    const backButtonElement: ReactElement | null =
-      showSubmitButton && footer.showBackButton ? (
-        <div className="mt-3">
-          <Button
-            title={backButtonText}
-            isTitleTranslated={true}
-            dataTestId={FORM_BACK_BUTTON_TEST_ID}
-            id={`${props.id}-back-button`}
-            type={ButtonTypes.Button}
-            onClick={() => {
-              goToPreviousStep();
-            }}
-            disabled={isLoading || isDropdownOptionsLoading || false}
-            buttonStyle={BACK_BUTTON_STYLE}
-          />
-        </div>
-      ) : null;
-
     /*
      * Next, on every step but the last, where the form's action will be.
      * Plain, like Cancel: Next commits nothing, so it never wears the
@@ -1571,20 +1591,58 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
       currentFormStepId && formSteps && formSteps.length > 1,
     );
 
+    const effectiveSubmitButtonStyle: ButtonStyleType =
+      props.submitButtonStyleType ?? ButtonStyleType.PRIMARY;
+    const isSubmitButtonBusy: boolean = Boolean(
+      isLoading || isDropdownOptionsLoading,
+    );
+    const isDestructiveSubmit: boolean = isDestructiveButtonStyle(
+      effectiveSubmitButtonStyle,
+    );
+    const showSubmitShortcutHint: boolean =
+      effectiveSubmitButtonStyle === ButtonStyleType.PRIMARY &&
+      !isSubmitButtonBusy &&
+      !isDestructiveSubmit;
+
+    /*
+     * Universal Cmd/Ctrl+Enter submission for forms that own their own footer
+     * buttons. When hideSubmitButton is true, the hosting Modal or SideOver
+     * owns the submit shortcut and its safety guards.
+     */
+    const handleFormKeyDown: (
+      event: React.KeyboardEvent<HTMLDivElement>,
+    ) => void = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+      if (!showSubmitButton || !isSubmitShortcutEvent(event)) {
+        return;
+      }
+
+      if (isSubmitButtonBusy || isDestructiveSubmit) {
+        return;
+      }
+
+      if (!footer.showActionButton && !footer.showNextButton) {
+        return;
+      }
+
+      event.preventDefault();
+      submitForm();
+    };
+
     return (
       <div
-        className="row"
+        className="row min-w-0 max-w-full"
         id={props.id}
         ref={formRootRef}
         data-unsaved-changes-scope="form"
         onPointerDownCapture={noteReaderActed}
         onKeyDownCapture={noteReaderActed}
+        onKeyDown={handleFormKeyDown}
         onClickCapture={noteReaderActed}
         onInputCapture={noteReaderActed}
         onChangeCapture={noteReaderActed}
       >
-        <div className="col-lg-1">
-          <div>
+        <div className="col-lg-1 min-w-0 max-w-full">
+          <div className="min-w-0 max-w-full">
             {props.title && (
               <h1 className="text-lg text-gray-700 mt-5">
                 {translateString(props.title) ?? props.title}
@@ -1602,14 +1660,80 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
               </div>
             )}
 
-            <div className="flex">
+            <div
+              className={
+                showsStepList
+                  ? "flex min-w-0 max-w-full flex-col lg:flex-row"
+                  : "flex min-w-0 max-w-full"
+              }
+            >
               {showsStepList && formSteps && currentFormStepId && (
-                <div
-                  style={{ flex: "0 1 auto" }}
-                  className="mr-10 max-lg:hidden lg:block"
-                >
-                  {/* Form Steps */}
+                <div className="mb-5 flex-none max-lg:min-w-0 max-lg:max-w-full lg:mb-0 lg:mr-10">
+                  {activeStep && (
+                    <div className="lg:hidden" data-testid="form-compact-steps">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p
+                          className="flex flex-wrap items-baseline gap-x-2 text-xs font-medium text-gray-500 lg:hidden"
+                          role="status"
+                        >
+                          {/*
+                           * Counted in the reader's digits, as every other count
+                           * on the page: "مرحله ۱ از ۲" in Persian, Latin digits
+                           * in Arabic and every other language (#7933). A plain
+                           * number went into the sentence as String() wrote it.
+                           */}
+                          {translator.translateTemplate(
+                            "Step {{current}} of {{total}}",
+                            {
+                              current: translator.formatNumber(
+                                activeStepIndex + 1,
+                              ),
+                              total: translator.formatNumber(formSteps.length),
+                            },
+                          )}
+                          {/*
+                           * The active step's title is already visible in the
+                           * pill strip right below; keep it screen-reader-only
+                           * here, separated as a second fact by
+                           * InlineSeparator, so the live status region
+                           * announces step transitions without duplicating the
+                           * title visibly on phones, creating a second exact
+                           * text match, or joining English punctuation onto a
+                           * translated phrase.
+                           */}
+                          <span className="sr-only">
+                            <InlineSeparator />
+                            {activeStep.isTitleProductName
+                              ? activeStep.title
+                              : translateString(activeStep.title) ??
+                                activeStep.title}
+                          </span>
+                        </p>
+                      </div>
 
+                      <div
+                        className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-200"
+                        aria-hidden="true"
+                        data-testid="form-compact-steps-progress"
+                      >
+                        <div
+                          className="h-full rounded-full bg-indigo-600 transition-all duration-200 ease-out motion-reduce:transition-none"
+                          style={{
+                            width: `${Math.round(
+                              ((activeStepIndex + 1) / formSteps.length) * 100,
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/*
+                   * Single responsive step list in the DOM: vertical sidebar
+                   * from lg up, compact horizontal pill strip below lg.
+                   * Keeping one list avoids duplicating step titles and
+                   * [aria-current="step"] across desktop and mobile DOM trees.
+                   */}
                   <Steps
                     currentFormStepId={currentFormStepId}
                     steps={formSteps}
@@ -1622,39 +1746,9 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                 </div>
               )}
               <div
-                className={`${showsStepList ? "w-auto pt-6" : "w-full pt-1"}`}
+                className={`${showsStepList ? "min-w-0 w-auto lg:pt-6" : "min-w-0 w-full pt-1"}`}
                 style={{ flex: "1 1 auto" }}
               >
-                {showsStepList && activeStep && (
-                  <div className="mb-5 flex items-center justify-between gap-3 lg:hidden">
-                    <p
-                      className="ml-auto text-right text-sm text-gray-500 lg:hidden"
-                      role="status"
-                    >
-                      {/*
-                       * Counted in the reader's digits, as every other count
-                       * on the page: "مرحله ۱ از ۲" in Persian, Latin digits
-                       * in Arabic and every other language (#7933). A plain
-                       * number went into the sentence as String() wrote it.
-                       */}
-                      {translator.translateTemplate(
-                        "Step {{current}} of {{total}}",
-                        {
-                          current: translator.formatNumber(activeStepIndex + 1),
-                          total: translator.formatNumber(
-                            formSteps?.length || 0,
-                          ),
-                        },
-                      )}
-                      <span className="block font-medium text-gray-900">
-                        {activeStep.isTitleProductName
-                          ? activeStep.title
-                          : translateString(activeStep.title) ??
-                            activeStep.title}
-                      </span>
-                    </p>
-                  </div>
-                )}
                 {props.error && !serverErrorFieldName && (
                   <div className="mb-3">
                     <Alert
@@ -1673,7 +1767,10 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                   </div>
                 )}
 
-                <div>
+                <div
+                  key={currentFormStepId ?? "single"}
+                  className={showsStepList ? "ou-animate-panel-in" : undefined}
+                >
                   {(() => {
                     const currentStep: FormStep<T> | undefined =
                       formSteps?.find((step: FormStep<T>) => {
@@ -1681,6 +1778,11 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                       });
                     const activeColumns: number =
                       currentStep?.columns || props.showAsColumns || 1;
+                    /*
+                     * Put together from the form's column count, so the
+                     * stylesheet is built with each (Common/UI/esbuild-tailwind.js):
+                     * tailwind-runtime-classes: md:col-span-{1..12} md:grid-cols-{1..12}
+                     */
                     const fullRowSpan: string = `md:col-span-${activeColumns}`;
                     const visibleFields: Fields<T> = formFields.filter(
                       (field: Field<T>): boolean => {
@@ -1782,6 +1884,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                               submitForm={submitForm}
                               disableAutofocus={props.disableAutofocus || false}
                               modelAPI={props.modelAPI}
+                              onDropdownOptionsPicked={addPickedDropdownOptions}
                               setFormValues={(values: FormValues<T>) => {
                                 refCurrentValue.current = values;
                                 setCurrentValue(refCurrentValue.current);
@@ -1938,7 +2041,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                  * its own (#9128).
                  */}
                 <div className="flex w-full justify-end gap-3">
-                  {backButtonElement}
                   {nextButtonElement}
                   {showSubmitButton && footer.showActionButton && (
                     <div
@@ -1959,10 +2061,19 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                         isLoading={
                           isLoading || isDropdownOptionsLoading || false
                         }
-                        buttonStyle={
-                          props.submitButtonStyleType || ButtonStyleType.PRIMARY
-                        }
+                        buttonStyle={effectiveSubmitButtonStyle}
                         style={primaryButtonStyle}
+                        shortcutHint={
+                          showSubmitShortcutHint
+                            ? getSubmitShortcutHint()
+                            : undefined
+                        }
+                        isShortcutHintVisualOnly={showSubmitShortcutHint}
+                        ariaKeyShortcuts={
+                          showSubmitShortcutHint
+                            ? getSubmitShortcutAriaKeyShortcuts()
+                            : undefined
+                        }
                       />
                     </div>
                   )}

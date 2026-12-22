@@ -203,7 +203,19 @@ describe("LogTimeRangePicker", () => {
       ),
     });
 
-    expect(dropdown.querySelectorAll("input").length).toBe(0);
+    expect(
+      dropdown.querySelectorAll(
+        'input[type="datetime-local"], input[type="date"], input[type="time"]',
+      ).length,
+    ).toBe(0);
+    const inputs: NodeListOf<HTMLInputElement> =
+      dropdown.querySelectorAll("input");
+    expect(inputs.length).toBe(1);
+    expect(inputs[0]).toHaveAttribute(
+      "data-testid",
+      "log-time-range-picker-quick-input",
+    );
+    expect(inputs[0]).toHaveAttribute("type", "text");
   });
 
   test("opens the custom range modal from the dropdown", () => {

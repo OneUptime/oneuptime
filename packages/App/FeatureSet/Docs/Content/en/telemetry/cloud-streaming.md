@@ -168,7 +168,7 @@ OneUptime answers every delivery the way Firehose expects:
 | `402` | The project cannot be billed for telemetry | Sends it again for up to an hour |
 | `403` | The connection is turned off, or the project cannot take telemetry | Sends it again for up to an hour |
 | `413` | The request is larger than 4 MiB, or decompresses to more than 32 MiB | Keeps it in the bucket |
-| `429` | The connection's streams sent more than 600 deliveries in a minute | Sends it again later |
+| `429` | The connection's streams sent more than 600 deliveries in a minute, or OneUptime is still storing telemetry sent earlier | Sends it again later |
 
 ## Troubleshooting
 

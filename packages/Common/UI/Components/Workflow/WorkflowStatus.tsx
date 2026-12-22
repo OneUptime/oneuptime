@@ -33,6 +33,7 @@ const WORKFLOW_STATUS_COLORS: Record<WorkflowStatus, Color> = {
   [WorkflowStatus.Error]: Red,
   [WorkflowStatus.Timeout]: Red,
   [WorkflowStatus.WorkflowCountExceeded]: Red,
+  [WorkflowStatus.NotScheduled]: Red,
 };
 
 /*

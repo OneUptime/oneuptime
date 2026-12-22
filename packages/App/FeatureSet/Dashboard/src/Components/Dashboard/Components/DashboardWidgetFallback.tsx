@@ -119,7 +119,7 @@ const DashboardWidgetFallback: FunctionComponent<ComponentProps> = (
             data-testid="dashboard-widget-fallback-icon"
           >
             <div className="h-5 w-5 text-amber-500">
-              <Icon icon={IconProp.Alert} />
+              <Icon icon={IconProp.Alert} className="h-5 w-5" />
             </div>
           </div>
         )}

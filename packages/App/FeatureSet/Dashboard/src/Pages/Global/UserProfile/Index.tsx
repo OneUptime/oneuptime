@@ -1,13 +1,39 @@
 import PageComponentProps from "../../PageComponentProps";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
+import IconProp from "Common/Types/Icon/IconProp";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
+import Card from "Common/UI/Components/Card/Card";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import ModelSwitchCard from "Common/UI/Components/ModelSwitch/ModelSwitchCard";
+import Navigation from "Common/UI/Utils/Navigation";
+import ProjectUtil from "Common/UI/Utils/Project";
 import ProductFeedback, {
   useProductFeedbackSettings,
 } from "Common/UI/Utils/ProductFeedback";
 import { ProductFeedbackSettings } from "Common/Types/ProductFeedback/ProductFeedback";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import Icon from "Common/UI/Components/Icon/Icon";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { THEME_CHOICES } from "Common/UI/Components/Header/IconDropdown/ThemeChoiceRow";
+import {
+  VIEW_SWITCH_ACTIVE_CLASS_NAME,
+  VIEW_SWITCH_CLASS_NAME,
+  VIEW_SWITCH_IDLE_CLASS_NAME,
+} from "Common/UI/Components/ViewSwitch/ViewSwitch";
+import {
+  THEME_PREFERENCES,
+  ThemePreference,
+} from "Common/Types/Theme/ThemePreference";
+import ThemeUtil, { useThemePreference } from "Common/UI/Utils/Theme";
 import TimezoneUtil from "Common/UI/Utils/Timezone";
 import UserUtil from "Common/UI/Utils/User";
 import User from "Common/Models/DatabaseModels/User";
@@ -113,6 +139,7 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const feedbackSettings: ProductFeedbackSettings | null =
     useProductFeedbackSettings();
   const signInManagement: SignInManagementState = useSignInManagement();
+  const themePreference: ThemePreference = useThemePreference();
   // Read Basic Info again once a change of email address is cancelled or sent again.
   const [basicInfoRefresher, setBasicInfoRefresher] = useState<boolean>(false);
 
@@ -171,6 +198,18 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
             placeholder: "Jeff Smith",
             required: true,
             title: "Full Name",
+          },
+          {
+            field: {
+              companyPhoneNumber: true,
+            },
+            fieldType: FormFieldSchemaType.Phone,
+            placeholder: "+14155550100",
+            readsLeftToRight: true,
+            description:
+              "Contact phone number shown on your profile. On-call SMS and Call numbers are managed under Notification Methods.",
+            required: false,
+            title: "Phone Number",
           },
           {
             field: {
@@ -247,6 +286,43 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       });
                     }}
                   />
+                );
+              },
+            },
+            {
+              field: {
+                companyPhoneNumber: true,
+              },
+              title: "Phone Number",
+              fieldType: FieldType.Element,
+              getElement: (user: User) => {
+                if (!user.companyPhoneNumber) {
+                  return (
+                    <p
+                      className="text-gray-500"
+                      data-testid="user-profile-phone-not-set"
+                    >
+                      {translator.translateText("No phone number added")}
+                    </p>
+                  );
+                }
+
+                return (
+                  <div
+                    className="flex flex-wrap items-center gap-2"
+                    data-testid="user-profile-phone"
+                  >
+                    <PhoneNumberText
+                      phoneNumber={user.companyPhoneNumber.toString()}
+                    />
+                    {user.isCompanyPhoneNumberAddedByAdmin ? (
+                      <Pill
+                        text="Added by admin"
+                        tone={PillTone.Info}
+                        tooltip="This phone number was entered on your profile by an administrator."
+                      />
+                    ) : null}
+                  </div>
                 );
               },
             },
@@ -330,10 +406,122 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
           selectMoreFields: {
             newUnverifiedTemporaryEmail: true,
             newUnverifiedTemporaryEmailExpires: true,
+            isCompanyPhoneNumberAddedByAdmin: true,
           },
           modelId: UserUtil.getUserId(),
         }}
       />
+      {/*
+       * Appearance (Theme): Light, Dark or System segmented control alongside
+       * Timezone, Time Format and Language (#12003).
+       */}
+      <div data-testid="user-profile-appearance-card">
+        <Card
+          title="Appearance"
+          description="Choose how OneUptime looks on this browser. System follows your device's light or dark setting."
+        >
+          <div
+            role="radiogroup"
+            aria-label={translator.translateText("Appearance")}
+            data-testid="user-profile-appearance-control"
+            data-theme-preference={themePreference}
+            className={`${VIEW_SWITCH_CLASS_NAME} flex-wrap`}
+          >
+            {THEME_PREFERENCES.map((choice: ThemePreference): ReactElement => {
+              const isInUse: boolean = choice === themePreference;
+              const label: string =
+                translator.translateText(THEME_CHOICES[choice].label) ||
+                THEME_CHOICES[choice].label;
+
+              return (
+                <button
+                  key={choice}
+                  type="button"
+                  role="radio"
+                  aria-checked={isInUse}
+                  data-testid={`user-profile-appearance-${choice}`}
+                  className={`inline-flex items-center gap-2 rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    isInUse
+                      ? VIEW_SWITCH_ACTIVE_CLASS_NAME
+                      : VIEW_SWITCH_IDLE_CLASS_NAME
+                  }`}
+                  onClick={() => {
+                    if (!isInUse) {
+                      ThemeUtil.setPreference(choice);
+                    }
+                  }}
+                >
+                  <Icon
+                    icon={THEME_CHOICES[choice].icon}
+                    className={`h-4 w-4 ${isInUse ? "text-indigo-600" : ""}`}
+                  />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+      </div>
+      {/*
+       * Project-scoped notification & on-call settings sit under User Settings;
+       * cross-link them here so nobody hunts through Account vs Project menus.
+       */}
+      {ProjectUtil.getCurrentProjectId() ? (
+        <div data-testid="user-profile-project-notifications-card">
+          <Card
+            title="My Notifications & On-Call"
+            description="Notification methods, on-call paging rules, and event alerts are configured per project."
+          >
+            <div className="flex flex-wrap gap-2">
+              <Button
+                title="Notification Methods"
+                icon={IconProp.Bell}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                onClick={() => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[
+                        PageMap.USER_SETTINGS_NOTIFICATION_METHODS
+                      ] as Route,
+                    ),
+                  );
+                }}
+              />
+              <Button
+                title="How to Reach Me"
+                icon={IconProp.BellRinging}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                onClick={() => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.USER_SETTINGS_ON_CALL_RULES] as Route,
+                    ),
+                  );
+                }}
+              />
+              <Button
+                title="Notification Settings"
+                icon={IconProp.Settings}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                onClick={() => {
+                  Navigation.navigate(
+                    RouteUtil.populateRouteParams(
+                      RouteMap[
+                        PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS
+                      ] as Route,
+                    ),
+                  );
+                }}
+              />
+            </div>
+          </Card>
+        </div>
+      ) : (
+        <></>
+      )}
       {/*
        * Who manages the person's sign-in, when their organization does
        * (#9688): their side menu has no Security section, and this says why.

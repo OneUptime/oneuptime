@@ -1,0 +1,3286 @@
+{
+ "products": [
+  {
+   "key": "monitors",
+   "title": "Monitors",
+   "isSwitchable": true
+  },
+  {
+   "key": "incidents",
+   "title": "Incidents",
+   "isSwitchable": true
+  },
+  {
+   "key": "alerts",
+   "title": "Alerts",
+   "isSwitchable": true
+  },
+  {
+   "key": "on-call",
+   "title": "On-Call",
+   "isSwitchable": true
+  },
+  {
+   "key": "status-pages",
+   "title": "Status Pages",
+   "isSwitchable": true
+  },
+  {
+   "key": "scheduled-maintenance",
+   "title": "Scheduled Maintenance",
+   "isSwitchable": true
+  },
+  {
+   "key": "slos",
+   "title": "SLOs",
+   "isSwitchable": true
+  },
+  {
+   "key": "logs",
+   "title": "Logs",
+   "isSwitchable": true
+  },
+  {
+   "key": "metrics",
+   "title": "Metrics",
+   "isSwitchable": true
+  },
+  {
+   "key": "traces",
+   "title": "Traces",
+   "isSwitchable": true
+  },
+  {
+   "key": "profiles",
+   "title": "Profiles",
+   "isSwitchable": true
+  },
+  {
+   "key": "exceptions",
+   "title": "Exceptions",
+   "isSwitchable": true
+  },
+  {
+   "key": "llm",
+   "title": "LLM Observability",
+   "isSwitchable": true
+  },
+  {
+   "key": "data-observability",
+   "title": "Data Observability",
+   "isSwitchable": true
+  },
+  {
+   "key": "topology",
+   "title": "Topology",
+   "isSwitchable": true
+  },
+  {
+   "key": "security-events",
+   "title": "Security Events",
+   "isSwitchable": true
+  },
+  {
+   "key": "data-security",
+   "title": "Data Security",
+   "isSwitchable": true
+  },
+  {
+   "key": "ai-chat",
+   "title": "Ask AI",
+   "isSwitchable": true
+  },
+  {
+   "key": "ai-insights",
+   "title": "AI Insights",
+   "isSwitchable": true
+  },
+  {
+   "key": "code",
+   "title": "Code",
+   "isSwitchable": true
+  },
+  {
+   "key": "inventory",
+   "title": "Inventory",
+   "isSwitchable": true
+  },
+  {
+   "key": "services",
+   "title": "Services",
+   "isSwitchable": true
+  },
+  {
+   "key": "databases",
+   "title": "Databases",
+   "isSwitchable": true
+  },
+  {
+   "key": "queues",
+   "title": "Queues",
+   "isSwitchable": true
+  },
+  {
+   "key": "rum",
+   "title": "Real User Monitoring",
+   "isSwitchable": true
+  },
+  {
+   "key": "hosts",
+   "title": "Hosts",
+   "isSwitchable": true
+  },
+  {
+   "key": "kubernetes",
+   "title": "Kubernetes",
+   "isSwitchable": true
+  },
+  {
+   "key": "docker",
+   "title": "Docker",
+   "isSwitchable": true
+  },
+  {
+   "key": "docker-swarm",
+   "title": "Docker Swarm",
+   "isSwitchable": true
+  },
+  {
+   "key": "podman",
+   "title": "Podman",
+   "isSwitchable": true
+  },
+  {
+   "key": "proxmox",
+   "title": "Proxmox",
+   "isSwitchable": true
+  },
+  {
+   "key": "openstack",
+   "title": "OpenStack",
+   "isSwitchable": true
+  },
+  {
+   "key": "vmware",
+   "title": "VMware",
+   "isSwitchable": true
+  },
+  {
+   "key": "xcp-ng",
+   "title": "XCP-ng",
+   "isSwitchable": true
+  },
+  {
+   "key": "ceph",
+   "title": "Ceph",
+   "isSwitchable": true
+  },
+  {
+   "key": "storage-arrays",
+   "title": "Storage Arrays",
+   "isSwitchable": true
+  },
+  {
+   "key": "network",
+   "title": "Network",
+   "isSwitchable": true
+  },
+  {
+   "key": "iot",
+   "title": "IoT",
+   "isSwitchable": true
+  },
+  {
+   "key": "cloud",
+   "title": "Cloud",
+   "isSwitchable": true
+  },
+  {
+   "key": "app-platforms",
+   "title": "App Platforms",
+   "isSwitchable": true
+  },
+  {
+   "key": "serverless",
+   "title": "Serverless",
+   "isSwitchable": true
+  },
+  {
+   "key": "dashboards",
+   "title": "Dashboards",
+   "isSwitchable": true
+  },
+  {
+   "key": "workflows",
+   "title": "Workflows",
+   "isSwitchable": true
+  },
+  {
+   "key": "runbooks",
+   "title": "Runbooks",
+   "isSwitchable": true
+  },
+  {
+   "key": "forms",
+   "title": "Forms",
+   "isSwitchable": true
+  },
+  {
+   "key": "users",
+   "title": "Users",
+   "isSwitchable": false
+  },
+  {
+   "key": "teams",
+   "title": "Teams",
+   "isSwitchable": false
+  },
+  {
+   "key": "project-settings",
+   "title": "Project Settings",
+   "isSwitchable": false
+  }
+ ],
+ "tables": {
+  "Monitor": [
+   "monitors"
+  ],
+  "MonitorCustomField": [
+   "monitors"
+  ],
+  "MonitorFeed": [
+   "monitors"
+  ],
+  "MonitorGroup": [
+   "monitors"
+  ],
+  "MonitorGroupOwnerTeam": [
+   "monitors"
+  ],
+  "MonitorGroupOwnerUser": [
+   "monitors"
+  ],
+  "MonitorGroupResource": [
+   "monitors"
+  ],
+  "MonitorLabelRule": [
+   "monitors"
+  ],
+  "MonitorNetworkDevice": [
+   "monitors"
+  ],
+  "MonitorOwnerRule": [
+   "monitors"
+  ],
+  "MonitorOwnerTeam": [
+   "monitors"
+  ],
+  "MonitorOwnerUser": [
+   "monitors"
+  ],
+  "MonitorProbe": [
+   "monitors"
+  ],
+  "MonitorSecret": [
+   "monitors"
+  ],
+  "MonitorStatus": [
+   "monitors"
+  ],
+  "MonitorStatusTimeline": [
+   "monitors"
+  ],
+  "MonitorTemplate": [
+   "monitors"
+  ],
+  "MonitorTemplateChange": [
+   "monitors"
+  ],
+  "MonitorTest": [
+   "monitors"
+  ],
+  "IncomingRequestSecret": [
+   "monitors"
+  ],
+  "MonitorLogV4": [
+   "monitors"
+  ],
+  "Incident": [
+   "incidents"
+  ],
+  "IncidentAlert": [
+   "incidents"
+  ],
+  "IncidentCustomField": [
+   "incidents"
+  ],
+  "IncidentEpisode": [
+   "incidents"
+  ],
+  "IncidentEpisodeFeed": [
+   "incidents"
+  ],
+  "IncidentEpisodeInternalNote": [
+   "incidents"
+  ],
+  "IncidentEpisodeLabelRule": [
+   "incidents"
+  ],
+  "IncidentEpisodeMember": [
+   "incidents"
+  ],
+  "IncidentEpisodeOnCallRule": [
+   "incidents"
+  ],
+  "IncidentEpisodeOnCallRuleOwningTeam": [
+   "incidents"
+  ],
+  "IncidentEpisodeOwnerRule": [
+   "incidents"
+  ],
+  "IncidentEpisodeOwnerTeam": [
+   "incidents"
+  ],
+  "IncidentEpisodeOwnerUser": [
+   "incidents"
+  ],
+  "IncidentEpisodePrivacyRule": [
+   "incidents"
+  ],
+  "IncidentEpisodePublicNote": [
+   "incidents"
+  ],
+  "IncidentEpisodeRoleMember": [
+   "incidents"
+  ],
+  "IncidentEpisodeStateTimeline": [
+   "incidents"
+  ],
+  "IncidentFeed": [
+   "incidents"
+  ],
+  "IncidentGroupingRule": [
+   "incidents"
+  ],
+  "IncidentInternalNote": [
+   "incidents"
+  ],
+  "IncidentLabelRule": [
+   "incidents"
+  ],
+  "IncidentMeasurement": [
+   "incidents"
+  ],
+  "IncidentMeasurementValue": [
+   "incidents"
+  ],
+  "IncidentMember": [
+   "incidents"
+  ],
+  "IncidentNoteTemplate": [
+   "incidents"
+  ],
+  "IncidentOnCallRule": [
+   "incidents"
+  ],
+  "IncidentOnCallRuleOwningTeam": [
+   "incidents"
+  ],
+  "IncidentOwnerRule": [
+   "incidents"
+  ],
+  "IncidentOwnerRuleOwningTeam": [
+   "incidents"
+  ],
+  "IncidentOwnerTeam": [
+   "incidents"
+  ],
+  "IncidentOwnerUser": [
+   "incidents"
+  ],
+  "IncidentPostmortemActionItem": [
+   "incidents"
+  ],
+  "IncidentPostmortemComment": [
+   "incidents"
+  ],
+  "IncidentPostmortemDocument": [
+   "incidents"
+  ],
+  "IncidentPostmortemDocumentEdit": [
+   "incidents"
+  ],
+  "IncidentPostmortemVersion": [
+   "incidents"
+  ],
+  "IncidentPostmortemStatus": [
+   "incidents"
+  ],
+  "IncidentPostmortemTemplate": [
+   "incidents"
+  ],
+  "IncidentPrivacyRule": [
+   "incidents"
+  ],
+  "IncidentPublicNote": [
+   "incidents"
+  ],
+  "IncidentReminderRule": [
+   "incidents"
+  ],
+  "IncidentRole": [
+   "incidents"
+  ],
+  "IncidentSeverity": [
+   "incidents"
+  ],
+  "IncidentSla": [
+   "incidents"
+  ],
+  "IncidentSlaRule": [
+   "incidents"
+  ],
+  "IncidentState": [
+   "incidents"
+  ],
+  "IncidentStateTimeline": [
+   "incidents"
+  ],
+  "IncidentTemplate": [
+   "incidents"
+  ],
+  "IncidentTemplateOwnerTeam": [
+   "incidents"
+  ],
+  "IncidentTemplateOwnerUser": [
+   "incidents"
+  ],
+  "IncidentVideoCall": [
+   "incidents"
+  ],
+  "AIPostmortemRule": [
+   "incidents"
+  ],
+  "PublicNoteApprovalStep": [
+   "incidents",
+   "scheduled-maintenance"
+  ],
+  "Alert": [
+   "alerts"
+  ],
+  "AlertCustomField": [
+   "alerts"
+  ],
+  "AlertEpisode": [
+   "alerts"
+  ],
+  "AlertEpisodeFeed": [
+   "alerts"
+  ],
+  "AlertEpisodeInternalNote": [
+   "alerts"
+  ],
+  "AlertEpisodeLabelRule": [
+   "alerts"
+  ],
+  "AlertEpisodeMember": [
+   "alerts"
+  ],
+  "AlertEpisodeOnCallRule": [
+   "alerts"
+  ],
+  "AlertEpisodeOnCallRuleOwningTeam": [
+   "alerts"
+  ],
+  "AlertEpisodeOwnerRule": [
+   "alerts"
+  ],
+  "AlertEpisodeOwnerTeam": [
+   "alerts"
+  ],
+  "AlertEpisodeOwnerUser": [
+   "alerts"
+  ],
+  "AlertEpisodePrivacyRule": [
+   "alerts"
+  ],
+  "AlertEpisodeStateTimeline": [
+   "alerts"
+  ],
+  "AlertFeed": [
+   "alerts"
+  ],
+  "AlertGroupingRule": [
+   "alerts"
+  ],
+  "AlertIncidentRule": [
+   "alerts"
+  ],
+  "AlertInternalNote": [
+   "alerts"
+  ],
+  "AlertLabelRule": [
+   "alerts"
+  ],
+  "AlertMeasurement": [
+   "alerts"
+  ],
+  "AlertMeasurementValue": [
+   "alerts"
+  ],
+  "AlertNoteTemplate": [
+   "alerts"
+  ],
+  "AlertOnCallRule": [
+   "alerts"
+  ],
+  "AlertOnCallRuleOwningTeam": [
+   "alerts"
+  ],
+  "AlertOwnerRule": [
+   "alerts"
+  ],
+  "AlertOwnerTeam": [
+   "alerts"
+  ],
+  "AlertOwnerUser": [
+   "alerts"
+  ],
+  "AlertPrivacyRule": [
+   "alerts"
+  ],
+  "AlertReminderRule": [
+   "alerts"
+  ],
+  "AlertSeverity": [
+   "alerts"
+  ],
+  "AlertState": [
+   "alerts"
+  ],
+  "AlertStateTimeline": [
+   "alerts"
+  ],
+  "AlertVideoCall": [
+   "alerts"
+  ],
+  "HolidayCalendar": [
+   "on-call"
+  ],
+  "Holiday": [
+   "on-call"
+  ],
+  "OnCallDutyPolicy": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyCustomField": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyEscalationRule": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyEscalationRuleSchedule": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyEscalationRuleTeam": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyEscalationRuleUser": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyExecutionLog": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyExecutionLogTimeline": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyFeed": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyLabelRule": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyOwnerRule": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyOwnerTeam": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyOwnerUser": [
+   "on-call"
+  ],
+  "OnCallDutyPolicySchedule": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyScheduleCalendarFeed": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyScheduleLabelRule": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyScheduleLayer": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyScheduleLayerUser": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyScheduleOwnerRule": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyScheduleOwnerTeam": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyScheduleOwnerUser": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyTimeLog": [
+   "on-call"
+  ],
+  "OnCallDutyPolicyUserOverride": [
+   "on-call"
+  ],
+  "IncomingCallLog": [
+   "on-call"
+  ],
+  "IncomingCallLogItem": [
+   "on-call"
+  ],
+  "IncomingCallPolicy": [
+   "on-call"
+  ],
+  "IncomingCallPolicyEscalationRule": [
+   "on-call"
+  ],
+  "IncomingCallPolicyLabelRule": [
+   "on-call"
+  ],
+  "IncomingCallPolicyOwnerRule": [
+   "on-call"
+  ],
+  "IncomingCallPolicyOwnerTeam": [
+   "on-call"
+  ],
+  "IncomingCallPolicyOwnerUser": [
+   "on-call"
+  ],
+  "IncomingCallPolicyPhoneNumber": [
+   "on-call"
+  ],
+  "ProjectOnCallCalendarFeed": [
+   "on-call"
+  ],
+  "UserOnCallCalendarFeed": [
+   "on-call"
+  ],
+  "UserOnCallLog": [
+   "on-call"
+  ],
+  "UserOnCallLogTimeline": [
+   "on-call"
+  ],
+  "UserOnCallShiftReminder": [
+   "on-call"
+  ],
+  "UserOnCallShiftReminderLog": [
+   "on-call"
+  ],
+  "WorkspaceUserGroup": [
+   "on-call"
+  ],
+  "StatusPage": [
+   "status-pages"
+  ],
+  "StatusPageAnnouncement": [
+   "status-pages"
+  ],
+  "StatusPageAnnouncementTemplate": [
+   "status-pages"
+  ],
+  "StatusPageCustomField": [
+   "status-pages"
+  ],
+  "StatusPageDomain": [
+   "status-pages"
+  ],
+  "StatusPageFooterLink": [
+   "status-pages"
+  ],
+  "StatusPageGroup": [
+   "status-pages"
+  ],
+  "StatusPageHeaderLink": [
+   "status-pages"
+  ],
+  "StatusPageHistoryChartBarColorRule": [
+   "status-pages"
+  ],
+  "StatusPageLabelRule": [
+   "status-pages"
+  ],
+  "StatusPageMonitorGroupRule": [
+   "status-pages"
+  ],
+  "StatusPageMonitorRule": [
+   "status-pages"
+  ],
+  "StatusPageOIDC": [
+   "status-pages"
+  ],
+  "StatusPageOwnerRule": [
+   "status-pages"
+  ],
+  "StatusPageOwnerTeam": [
+   "status-pages"
+  ],
+  "StatusPageOwnerUser": [
+   "status-pages"
+  ],
+  "StatusPagePrivateUser": [
+   "status-pages"
+  ],
+  "StatusPagePrivateUserSession": [
+   "status-pages"
+  ],
+  "StatusPageResource": [
+   "status-pages"
+  ],
+  "StatusPageSCIM": [
+   "status-pages"
+  ],
+  "StatusPageSCIMLog": [
+   "status-pages"
+  ],
+  "StatusPageSSO": [
+   "status-pages"
+  ],
+  "StatusPageSubscriber": [
+   "status-pages"
+  ],
+  "StatusPageSubscriberNotificationTemplate": [
+   "status-pages"
+  ],
+  "StatusPageSubscriberNotificationTemplateStatusPage": [
+   "status-pages"
+  ],
+  "ScheduledMaintenance": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceCalendarFeed": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceCustomField": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceExternalCalendar": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceExternalCalendarEvent": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceFeed": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceInternalNote": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceLabelRule": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceMeasurement": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceMeasurementValue": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceNoteTemplate": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceOwnerRule": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceOwnerTeam": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceOwnerUser": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenancePublicNote": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceReminderRule": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceState": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceStateTimeline": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceTemplate": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceTemplateOwnerTeam": [
+   "scheduled-maintenance"
+  ],
+  "ScheduledMaintenanceTemplateOwnerUser": [
+   "scheduled-maintenance"
+  ],
+  "ServiceLevelObjective": [
+   "slos"
+  ],
+  "ServiceLevelObjectiveBurnRateRule": [
+   "slos"
+  ],
+  "ServiceLevelObjectiveErrorBudgetPolicyTier": [
+   "slos"
+  ],
+  "ServiceLevelObjectiveFeed": [
+   "slos"
+  ],
+  "ServiceLevelObjectiveLabelRule": [
+   "slos"
+  ],
+  "ServiceLevelObjectiveMonitorRule": [
+   "slos"
+  ],
+  "ServiceLevelObjectiveOwnerRule": [
+   "slos"
+  ],
+  "ServiceLevelObjectiveOwnerTeam": [
+   "slos"
+  ],
+  "ServiceLevelObjectiveOwnerUser": [
+   "slos"
+  ],
+  "SloHistory": [
+   "slos"
+  ],
+  "LogDropFilter": [
+   "logs"
+  ],
+  "LogPipeline": [
+   "logs"
+  ],
+  "LogPipelineProcessor": [
+   "logs"
+  ],
+  "LogRecordingRule": [
+   "logs"
+  ],
+  "LogSavedView": [
+   "logs"
+  ],
+  "LogScrubRule": [
+   "logs"
+  ],
+  "LogItemV3": [
+   "logs"
+  ],
+  "LogCountBaseline": [
+   "logs"
+  ],
+  "MetricPipelineRule": [
+   "metrics"
+  ],
+  "MetricRecordingRule": [
+   "metrics"
+  ],
+  "MetricSavedView": [
+   "metrics"
+  ],
+  "MetricType": [
+   "metrics"
+  ],
+  "MetricItemV3": [
+   "metrics"
+  ],
+  "MetricBaselineHourly": [
+   "metrics"
+  ],
+  "MetricItemAggMV1m": [
+   "metrics"
+  ],
+  "MetricItemAggMV1mByContainer": [
+   "metrics"
+  ],
+  "MetricItemAggMV1mByHostV2": [
+   "metrics"
+  ],
+  "MetricItemAggMV1mByK8sCluster": [
+   "metrics"
+  ],
+  "MetricItemAggMV1mByService": [
+   "metrics"
+  ],
+  "MutableMetricItem": [
+   "metrics"
+  ],
+  "TraceDropFilter": [
+   "traces"
+  ],
+  "TracePipeline": [
+   "traces"
+  ],
+  "TracePipelineProcessor": [
+   "traces"
+  ],
+  "TraceRecordingRule": [
+   "traces"
+  ],
+  "TraceSavedView": [
+   "traces"
+  ],
+  "TraceScrubRule": [
+   "traces"
+  ],
+  "SpanItemV3": [
+   "traces"
+  ],
+  "SpanCountBaseline": [
+   "traces"
+  ],
+  "ProfileItemV3": [
+   "profiles"
+  ],
+  "ProfileSampleItemV3": [
+   "profiles"
+  ],
+  "ExceptionSavedView": [
+   "exceptions"
+  ],
+  "TelemetryException": [
+   "exceptions"
+  ],
+  "TelemetryExceptionActivity": [
+   "exceptions"
+  ],
+  "ExceptionItemV3": [
+   "exceptions"
+  ],
+  "LlmCostBudget": [
+   "llm"
+  ],
+  "LlmModelPrice": [
+   "llm"
+  ],
+  "LlmObservabilityConnection": [
+   "llm"
+  ],
+  "DataAlert": [
+   "data-observability"
+  ],
+  "DataAsset": [
+   "data-observability"
+  ],
+  "DataAssetFeed": [
+   "data-observability"
+  ],
+  "DataAssetLabelRule": [
+   "data-observability"
+  ],
+  "DataAssetLineage": [
+   "data-observability"
+  ],
+  "DataAssetOwnerRule": [
+   "data-observability"
+  ],
+  "DataAssetOwnerTeam": [
+   "data-observability"
+  ],
+  "DataAssetOwnerUser": [
+   "data-observability"
+  ],
+  "DataAssetUsage": [
+   "data-observability"
+  ],
+  "DataBiConnection": [
+   "data-observability"
+  ],
+  "DataCheck": [
+   "data-observability"
+  ],
+  "DataDashboard": [
+   "data-observability"
+  ],
+  "DataIssueReport": [
+   "data-observability"
+  ],
+  "DataObservabilitySetting": [
+   "data-observability"
+  ],
+  "DataPipeline": [
+   "data-observability"
+  ],
+  "DataPipelineOwnerRule": [
+   "data-observability"
+  ],
+  "DataPipelineOwnerTeam": [
+   "data-observability"
+  ],
+  "DataPipelineOwnerUser": [
+   "data-observability"
+  ],
+  "DataPipelineRun": [
+   "data-observability"
+  ],
+  "DataProduct": [
+   "data-observability"
+  ],
+  "DataReconciliation": [
+   "data-observability"
+  ],
+  "DataWarehouseJob": [
+   "data-observability"
+  ],
+  "DataStore": [
+   "data-observability",
+   "data-security"
+  ],
+  "DataStoreFeed": [
+   "data-observability",
+   "data-security"
+  ],
+  "DataStoreLabelRule": [
+   "data-observability",
+   "data-security"
+  ],
+  "DataStoreOwnerRule": [
+   "data-observability",
+   "data-security"
+  ],
+  "DataStoreOwnerTeam": [
+   "data-observability",
+   "data-security"
+  ],
+  "DataStoreOwnerUser": [
+   "data-observability",
+   "data-security"
+  ],
+  "DetectionRule": [
+   "security-events"
+  ],
+  "DetectionRuleException": [
+   "security-events"
+  ],
+  "SecurityAutomaticResponseAction": [
+   "security-events"
+  ],
+  "SecurityAutomaticResponsePolicy": [
+   "security-events"
+  ],
+  "SecurityBlock": [
+   "security-events"
+  ],
+  "SecurityBlockCloudWaf": [
+   "security-events"
+  ],
+  "SecurityBlockDestinationConfirmation": [
+   "security-events"
+  ],
+  "SecurityBlockEnforcement": [
+   "security-events"
+  ],
+  "SecurityBlocklistFeed": [
+   "security-events"
+  ],
+  "SecurityBlocklistFeedFetch": [
+   "security-events"
+  ],
+  "SecurityCase": [
+   "security-events"
+  ],
+  "SecurityCaseAiAction": [
+   "security-events"
+  ],
+  "SecurityCaseCustomField": [
+   "security-events"
+  ],
+  "SecurityCaseEvidence": [
+   "security-events"
+  ],
+  "SecurityCaseFeed": [
+   "security-events"
+  ],
+  "SecurityCaseNote": [
+   "security-events"
+  ],
+  "SecurityCaseNoteTemplate": [
+   "security-events"
+  ],
+  "SecurityCasePriority": [
+   "security-events"
+  ],
+  "SecurityCasePullRequest": [
+   "security-events"
+  ],
+  "SecurityCaseStatus": [
+   "security-events"
+  ],
+  "SecurityCaseStepCheck": [
+   "security-events"
+  ],
+  "SecurityCaseTask": [
+   "security-events"
+  ],
+  "SecurityDetection": [
+   "security-events"
+  ],
+  "SecurityEntityCriticality": [
+   "security-events"
+  ],
+  "SecurityEntityRisk": [
+   "security-events"
+  ],
+  "SecurityEventConnection": [
+   "security-events"
+  ],
+  "SecurityEventConnectionRun": [
+   "security-events"
+  ],
+  "SecurityEventDestination": [
+   "security-events"
+  ],
+  "SecurityHunt": [
+   "security-events"
+  ],
+  "SecurityHuntRun": [
+   "security-events"
+  ],
+  "SecurityLogSource": [
+   "security-events"
+  ],
+  "SecurityPlaybook": [
+   "security-events"
+  ],
+  "SecurityPlaybookRun": [
+   "security-events"
+  ],
+  "SecurityProtectedEntity": [
+   "security-events"
+  ],
+  "SecurityTelemetrySource": [
+   "security-events"
+  ],
+  "SecurityUserErasureRequest": [
+   "security-events"
+  ],
+  "SecurityWatchlist": [
+   "security-events"
+  ],
+  "SecurityWatchlistItem": [
+   "security-events"
+  ],
+  "ThreatIntelFeed": [
+   "security-events"
+  ],
+  "SecurityEventItemV1": [
+   "security-events"
+  ],
+  "SecurityEventLateArrivalV1": [
+   "security-events"
+  ],
+  "ThreatIntelIndicatorItemV1": [
+   "security-events"
+  ],
+  "DataSecurityCheckSetting": [
+   "data-security"
+  ],
+  "DataSecurityComplianceSetting": [
+   "data-security",
+   "kubernetes"
+  ],
+  "DataSecurityCustomDataType": [
+   "data-security"
+  ],
+  "DataSecurityFlow": [
+   "data-security"
+  ],
+  "DataSecurityIdentity": [
+   "data-security"
+  ],
+  "DataSecurityIssue": [
+   "data-security"
+  ],
+  "DataSecurityIssueFeed": [
+   "data-security"
+  ],
+  "DataSecurityIssuePullRequest": [
+   "data-security"
+  ],
+  "DataSecurityIssueGroup": [
+   "data-security"
+  ],
+  "DataSecurityAiProposal": [
+   "data-security"
+  ],
+  "DataSecurityAiDecision": [
+   "data-security"
+  ],
+  "DataSecurityResidencyRule": [
+   "data-security"
+  ],
+  "DataSecurityScan": [
+   "data-security"
+  ],
+  "DataSecuritySetting": [
+   "data-security"
+  ],
+  "DataStoreAccess": [
+   "data-security"
+  ],
+  "DataStoreFinding": [
+   "data-security"
+  ],
+  "AIConversation": [
+   "ai-chat"
+  ],
+  "AIConversationMessage": [
+   "ai-chat"
+  ],
+  "AIInsight": [
+   "ai-insights"
+  ],
+  "CodeRepository": [
+   "code"
+  ],
+  "CodeRepositoryConnection": [
+   "code"
+  ],
+  "CodeRepositoryMintedToken": [
+   "code"
+  ],
+  "AIAgentTaskPullRequest": [
+   "code"
+  ],
+  "Runner": [
+   "code",
+   "runbooks"
+  ],
+  "RunnerOwnerTeam": [
+   "code",
+   "runbooks"
+  ],
+  "RunnerOwnerUser": [
+   "code",
+   "runbooks"
+  ],
+  "DeviceManagementConnection": [
+   "inventory"
+  ],
+  "InventoryItem": [
+   "inventory"
+  ],
+  "InventoryItemCustomField": [
+   "inventory"
+  ],
+  "InventoryItemRelationship": [
+   "inventory"
+  ],
+  "ManagedDevice": [
+   "inventory"
+  ],
+  "ManagedDeviceApp": [
+   "inventory"
+  ],
+  "Service": [
+   "services"
+  ],
+  "ServiceAINote": [
+   "services"
+  ],
+  "ServiceCustomField": [
+   "services"
+  ],
+  "ServiceFeed": [
+   "services"
+  ],
+  "ServiceLabelRule": [
+   "services"
+  ],
+  "ServiceOwnerRule": [
+   "services"
+  ],
+  "ServiceOwnerTeam": [
+   "services"
+  ],
+  "ServiceOwnerUser": [
+   "services"
+  ],
+  "TelemetrySourceMap": [
+   "services"
+  ],
+  "TelemetrySourceMapContent": [
+   "services"
+  ],
+  "DatabaseServer": [
+   "databases"
+  ],
+  "DatabaseServerEndpoint": [
+   "databases"
+  ],
+  "DatabaseServerFeed": [
+   "databases"
+  ],
+  "DatabaseServerLabelRule": [
+   "databases"
+  ],
+  "DatabaseServerOwnerRule": [
+   "databases"
+  ],
+  "DatabaseServerOwnerTeam": [
+   "databases"
+  ],
+  "DatabaseServerOwnerUser": [
+   "databases"
+  ],
+  "MessageQueue": [
+   "queues"
+  ],
+  "MessageQueueLabelRule": [
+   "queues"
+  ],
+  "MessageQueueOwnerRule": [
+   "queues"
+  ],
+  "MessageQueueOwnerTeam": [
+   "queues"
+  ],
+  "MessageQueueOwnerUser": [
+   "queues"
+  ],
+  "RumApplication": [
+   "rum"
+  ],
+  "RumApplicationClient": [
+   "rum"
+  ],
+  "RumApplicationLabelRule": [
+   "rum"
+  ],
+  "RumApplicationOwnerRule": [
+   "rum"
+  ],
+  "RumApplicationOwnerTeam": [
+   "rum"
+  ],
+  "RumApplicationOwnerUser": [
+   "rum"
+  ],
+  "RumProductAnalyticsSavedView": [
+   "rum"
+  ],
+  "RumSessionErasureRequest": [
+   "rum"
+  ],
+  "RumSessionPin": [
+   "rum"
+  ],
+  "RumSessionReplayView": [
+   "rum"
+  ],
+  "TelemetryDsym": [
+   "rum"
+  ],
+  "RumSessionV1": [
+   "rum"
+  ],
+  "RumSessionChunkV1": [
+   "rum"
+  ],
+  "RumProductAnalyticsEventV1": [
+   "rum"
+  ],
+  "RumProductAnalyticsSessionV1": [
+   "rum"
+  ],
+  "RumProductAnalyticsUserV1": [
+   "rum"
+  ],
+  "Host": [
+   "hosts"
+  ],
+  "HostCollectorConfig": [
+   "hosts"
+  ],
+  "HostCollectorConfigVersion": [
+   "hosts"
+  ],
+  "HostConnectionTest": [
+   "hosts"
+  ],
+  "HostCredentialProfile": [
+   "hosts"
+  ],
+  "HostFeed": [
+   "hosts"
+  ],
+  "HostLabelRule": [
+   "hosts"
+  ],
+  "HostLogSession": [
+   "hosts"
+  ],
+  "HostOwnerRule": [
+   "hosts"
+  ],
+  "HostOwnerTeam": [
+   "hosts"
+  ],
+  "HostOwnerUser": [
+   "hosts"
+  ],
+  "KubernetesCluster": [
+   "kubernetes"
+  ],
+  "KubernetesClusterFeed": [
+   "kubernetes"
+  ],
+  "KubernetesClusterLabelRule": [
+   "kubernetes"
+  ],
+  "KubernetesClusterOwnerRule": [
+   "kubernetes"
+  ],
+  "KubernetesClusterOwnerTeam": [
+   "kubernetes"
+  ],
+  "KubernetesClusterOwnerUser": [
+   "kubernetes"
+  ],
+  "KubernetesContainer": [
+   "kubernetes"
+  ],
+  "KubernetesResource": [
+   "kubernetes"
+  ],
+  "KubernetesAiAgent": [
+   "kubernetes"
+  ],
+  "KubernetesCostAllocationV1": [
+   "kubernetes"
+  ],
+  "DockerHost": [
+   "docker"
+  ],
+  "DockerHostFeed": [
+   "docker"
+  ],
+  "DockerHostLabelRule": [
+   "docker"
+  ],
+  "DockerHostOwnerRule": [
+   "docker"
+  ],
+  "DockerHostOwnerTeam": [
+   "docker"
+  ],
+  "DockerHostOwnerUser": [
+   "docker"
+  ],
+  "DockerResource": [
+   "docker"
+  ],
+  "DockerSwarmCluster": [
+   "docker-swarm"
+  ],
+  "DockerSwarmClusterFeed": [
+   "docker-swarm"
+  ],
+  "DockerSwarmClusterLabelRule": [
+   "docker-swarm"
+  ],
+  "DockerSwarmClusterOwnerRule": [
+   "docker-swarm"
+  ],
+  "DockerSwarmClusterOwnerTeam": [
+   "docker-swarm"
+  ],
+  "DockerSwarmClusterOwnerUser": [
+   "docker-swarm"
+  ],
+  "DockerSwarmResource": [
+   "docker-swarm"
+  ],
+  "PodmanHost": [
+   "podman"
+  ],
+  "PodmanHostFeed": [
+   "podman"
+  ],
+  "PodmanHostLabelRule": [
+   "podman"
+  ],
+  "PodmanHostOwnerRule": [
+   "podman"
+  ],
+  "PodmanHostOwnerTeam": [
+   "podman"
+  ],
+  "PodmanHostOwnerUser": [
+   "podman"
+  ],
+  "PodmanResource": [
+   "podman"
+  ],
+  "ProxmoxCluster": [
+   "proxmox"
+  ],
+  "ProxmoxClusterFeed": [
+   "proxmox"
+  ],
+  "ProxmoxClusterLabelRule": [
+   "proxmox"
+  ],
+  "ProxmoxClusterOwnerRule": [
+   "proxmox"
+  ],
+  "ProxmoxClusterOwnerTeam": [
+   "proxmox"
+  ],
+  "ProxmoxClusterOwnerUser": [
+   "proxmox"
+  ],
+  "ProxmoxResource": [
+   "proxmox"
+  ],
+  "OpenStackBudget": [
+   "openstack"
+  ],
+  "OpenStackCloud": [
+   "openstack"
+  ],
+  "OpenStackCloudCheck": [
+   "openstack"
+  ],
+  "OpenStackCloudConnectionTest": [
+   "openstack"
+  ],
+  "OpenStackCloudFeed": [
+   "openstack"
+  ],
+  "OpenStackCloudLabelRule": [
+   "openstack"
+  ],
+  "OpenStackCloudOwnerRule": [
+   "openstack"
+  ],
+  "OpenStackCloudOwnerTeam": [
+   "openstack"
+  ],
+  "OpenStackCloudOwnerUser": [
+   "openstack"
+  ],
+  "OpenStackProjectNotice": [
+   "openstack"
+  ],
+  "OpenStackProjectNoticeDelivery": [
+   "openstack"
+  ],
+  "OpenStackProjectUsage": [
+   "openstack"
+  ],
+  "OpenStackResource": [
+   "openstack"
+  ],
+  "VMwareHealthRuleOverride": [
+   "vmware"
+  ],
+  "VMwareHealthSetting": [
+   "vmware"
+  ],
+  "VMwareResource": [
+   "vmware"
+  ],
+  "VMwareVCenter": [
+   "vmware"
+  ],
+  "VMwareVCenterConnectionTest": [
+   "vmware"
+  ],
+  "VMwareVCenterFeed": [
+   "vmware"
+  ],
+  "VMwareVCenterLabelRule": [
+   "vmware"
+  ],
+  "VMwareVCenterOwnerRule": [
+   "vmware"
+  ],
+  "VMwareVCenterOwnerTeam": [
+   "vmware"
+  ],
+  "VMwareVCenterOwnerUser": [
+   "vmware"
+  ],
+  "CephCluster": [
+   "ceph"
+  ],
+  "CephClusterFeed": [
+   "ceph"
+  ],
+  "CephClusterLabelRule": [
+   "ceph"
+  ],
+  "CephClusterOwnerRule": [
+   "ceph"
+  ],
+  "CephClusterOwnerTeam": [
+   "ceph"
+  ],
+  "CephClusterOwnerUser": [
+   "ceph"
+  ],
+  "CephResource": [
+   "ceph"
+  ],
+  "StorageArray": [
+   "storage-arrays"
+  ],
+  "StorageArrayConnection": [
+   "storage-arrays"
+  ],
+  "StorageArrayConnectionTest": [
+   "storage-arrays"
+  ],
+  "StorageArrayFeed": [
+   "storage-arrays"
+  ],
+  "StorageArrayLabelRule": [
+   "storage-arrays"
+  ],
+  "StorageArrayOwnerRule": [
+   "storage-arrays"
+  ],
+  "StorageArrayOwnerTeam": [
+   "storage-arrays"
+  ],
+  "StorageArrayOwnerUser": [
+   "storage-arrays"
+  ],
+  "StorageArrayResource": [
+   "storage-arrays"
+  ],
+  "XcpNgConnection": [
+   "xcp-ng"
+  ],
+  "XcpNgConnectionTest": [
+   "xcp-ng"
+  ],
+  "XcpNgPool": [
+   "xcp-ng"
+  ],
+  "XcpNgPoolFeed": [
+   "xcp-ng"
+  ],
+  "XcpNgPoolLabelRule": [
+   "xcp-ng"
+  ],
+  "XcpNgPoolOwnerRule": [
+   "xcp-ng"
+  ],
+  "XcpNgPoolOwnerTeam": [
+   "xcp-ng"
+  ],
+  "XcpNgPoolOwnerUser": [
+   "xcp-ng"
+  ],
+  "XcpNgResource": [
+   "xcp-ng"
+  ],
+  "NetworkAddressName": [
+   "network"
+  ],
+  "NetworkAlertPolicy": [
+   "network"
+  ],
+  "NetworkControllerConnection": [
+   "network"
+  ],
+  "NetworkDevice": [
+   "network"
+  ],
+  "NetworkDeviceAutoImportRule": [
+   "network"
+  ],
+  "NetworkDeviceDiagnostic": [
+   "network"
+  ],
+  "NetworkDeviceDiscoveryImport": [
+   "network"
+  ],
+  "NetworkDeviceDiscoveryScan": [
+   "network"
+  ],
+  "NetworkDeviceLabelRule": [
+   "network"
+  ],
+  "NetworkDeviceLink": [
+   "network"
+  ],
+  "NetworkDeviceLinkRule": [
+   "network"
+  ],
+  "NetworkDeviceNamingRule": [
+   "network"
+  ],
+  "NetworkDeviceOidTemplate": [
+   "network"
+  ],
+  "NetworkDeviceOwnerRule": [
+   "network"
+  ],
+  "NetworkDeviceOwnerTeam": [
+   "network"
+  ],
+  "NetworkDeviceOwnerUser": [
+   "network"
+  ],
+  "NetworkDeviceRole": [
+   "network"
+  ],
+  "NetworkEndpoint": [
+   "network"
+  ],
+  "NetworkInterface": [
+   "network"
+  ],
+  "NetworkSite": [
+   "network"
+  ],
+  "NetworkSiteAssignmentRule": [
+   "network"
+  ],
+  "NetworkSiteLink": [
+   "network"
+  ],
+  "NetworkSiteOwnerTeam": [
+   "network"
+  ],
+  "NetworkSiteOwnerUser": [
+   "network"
+  ],
+  "NetworkSiteStatusTimeline": [
+   "network"
+  ],
+  "NetworkSiteType": [
+   "network"
+  ],
+  "NetworkSnmpCredentialProfile": [
+   "network"
+  ],
+  "NetworkTopologySuppression": [
+   "network"
+  ],
+  "PacketCapture": [
+   "network"
+  ],
+  "NetworkFlowV1": [
+   "network"
+  ],
+  "NetworkTrafficUsageV1": [
+   "network"
+  ],
+  "IoTDevice": [
+   "iot"
+  ],
+  "IoTDeviceCredential": [
+   "iot"
+  ],
+  "IoTFleet": [
+   "iot"
+  ],
+  "IoTFleetLabelRule": [
+   "iot"
+  ],
+  "IoTFleetOwnerRule": [
+   "iot"
+  ],
+  "IoTFleetOwnerTeam": [
+   "iot"
+  ],
+  "IoTFleetOwnerUser": [
+   "iot"
+  ],
+  "CloudAccount": [
+   "cloud"
+  ],
+  "CloudAccountFeed": [
+   "cloud"
+  ],
+  "CloudBudget": [
+   "cloud"
+  ],
+  "CloudRequiredTag": [
+   "cloud"
+  ],
+  "CloudTagCoverageDay": [
+   "cloud"
+  ],
+  "CloudTagFinding": [
+   "cloud"
+  ],
+  "CloudTagSetting": [
+   "cloud"
+  ],
+  "CloudConnection": [
+   "cloud"
+  ],
+  "CloudCostView": [
+   "cloud"
+  ],
+  "CloudCostGroup": [
+   "cloud"
+  ],
+  "CloudCostLineItem": [
+   "cloud"
+  ],
+  "CloudCommitment": [
+   "cloud"
+  ],
+  "CloudCostSetting": [
+   "cloud"
+  ],
+  "CloudCostReport": [
+   "cloud"
+  ],
+  "CloudCostRecommendation": [
+   "cloud"
+  ],
+  "CloudOffHoursSchedule": [
+   "cloud"
+  ],
+  "CloudSavingsAction": [
+   "cloud"
+  ],
+  "CloudCostV1": [
+   "cloud"
+  ],
+  "CloudResource": [
+   "cloud",
+   "app-platforms"
+  ],
+  "CloudResourceFeed": [
+   "cloud",
+   "app-platforms"
+  ],
+  "CloudResourceInstance": [
+   "cloud",
+   "app-platforms"
+  ],
+  "CloudResourceLabelRule": [
+   "cloud",
+   "app-platforms"
+  ],
+  "CloudResourceOwnerRule": [
+   "cloud",
+   "app-platforms"
+  ],
+  "CloudResourceOwnerTeam": [
+   "cloud",
+   "app-platforms"
+  ],
+  "CloudResourceOwnerUser": [
+   "cloud",
+   "app-platforms"
+  ],
+  "CloudApp": [
+   "app-platforms"
+  ],
+  "CloudAppRevision": [
+   "app-platforms"
+  ],
+  "ServerlessFunction": [
+   "serverless"
+  ],
+  "ServerlessFunctionInstance": [
+   "serverless"
+  ],
+  "ServerlessFunctionLabelRule": [
+   "serverless"
+  ],
+  "ServerlessFunctionOwnerRule": [
+   "serverless"
+  ],
+  "ServerlessFunctionOwnerTeam": [
+   "serverless"
+  ],
+  "ServerlessFunctionOwnerUser": [
+   "serverless"
+  ],
+  "Dashboard": [
+   "dashboards"
+  ],
+  "DashboardDomain": [
+   "dashboards"
+  ],
+  "DashboardLabelRule": [
+   "dashboards"
+  ],
+  "DashboardOIDC": [
+   "dashboards"
+  ],
+  "DashboardOwnerRule": [
+   "dashboards"
+  ],
+  "DashboardOwnerTeam": [
+   "dashboards"
+  ],
+  "DashboardOwnerUser": [
+   "dashboards"
+  ],
+  "DashboardPlaylist": [
+   "dashboards"
+  ],
+  "DashboardPrivateUser": [
+   "dashboards"
+  ],
+  "DashboardPrivateUserSession": [
+   "dashboards"
+  ],
+  "DashboardSSO": [
+   "dashboards"
+  ],
+  "DataSource": [
+   "dashboards"
+  ],
+  "Workflow": [
+   "workflows"
+  ],
+  "WorkflowLabelRule": [
+   "workflows"
+  ],
+  "WorkflowLog": [
+   "workflows"
+  ],
+  "WorkflowOwnerRule": [
+   "workflows"
+  ],
+  "WorkflowOwnerTeam": [
+   "workflows"
+  ],
+  "WorkflowOwnerUser": [
+   "workflows"
+  ],
+  "WorkflowVariable": [
+   "workflows"
+  ],
+  "WorkflowVersion": [
+   "workflows"
+  ],
+  "Runbook": [
+   "runbooks"
+  ],
+  "RunbookExecution": [
+   "runbooks"
+  ],
+  "RunbookLabelRule": [
+   "runbooks"
+  ],
+  "RunbookOwnerRule": [
+   "runbooks"
+  ],
+  "RunbookOwnerTeam": [
+   "runbooks"
+  ],
+  "RunbookOwnerUser": [
+   "runbooks"
+  ],
+  "RunbookRule": [
+   "runbooks"
+  ],
+  "RunbookVariable": [
+   "runbooks"
+  ],
+  "Form": [
+   "forms"
+  ],
+  "FormDomain": [
+   "forms"
+  ],
+  "FormOIDC": [
+   "forms"
+  ],
+  "FormPrivateUser": [
+   "forms"
+  ],
+  "FormPrivateUserSession": [
+   "forms"
+  ],
+  "FormSSO": [
+   "forms"
+  ],
+  "FormSubmission": [
+   "forms"
+  ],
+  "FormSubmissionFollower": [
+   "forms"
+  ],
+  "FormSubmissionMessage": [
+   "forms"
+  ]
+ },
+ "startingValues": [
+  {
+   "value": "",
+   "answer": {
+    "off": [],
+    "preset": "everything",
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "   ",
+   "answer": {
+    "off": [],
+    "preset": "everything",
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "everything",
+   "answer": {
+    "off": [],
+    "preset": "everything",
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "Everything",
+   "answer": {
+    "off": [],
+    "preset": "everything",
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "monitoring-and-status-pages",
+   "answer": {
+    "off": [
+     "alerts",
+     "slos",
+     "logs",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "workflows",
+     "runbooks",
+     "forms"
+    ],
+    "preset": "monitoring-and-status-pages",
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "incident-response",
+   "answer": {
+    "off": [
+     "logs",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "forms"
+    ],
+    "preset": "incident-response",
+    "unknownNames": []
+   }
+  },
+  {
+   "value": " Incident-Response ",
+   "answer": {
+    "off": [
+     "logs",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "forms"
+    ],
+    "preset": "incident-response",
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "monitors, incidents, status-pages",
+   "answer": {
+    "off": [
+     "alerts",
+     "on-call",
+     "scheduled-maintenance",
+     "slos",
+     "logs",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "workflows",
+     "runbooks",
+     "forms"
+    ],
+    "preset": null,
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "monitors incidents,,status-pages",
+   "answer": {
+    "off": [
+     "alerts",
+     "on-call",
+     "scheduled-maintenance",
+     "slos",
+     "logs",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "workflows",
+     "runbooks",
+     "forms"
+    ],
+    "preset": null,
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "monitors,monitors,typo,typo,logs",
+   "answer": {
+    "off": [
+     "incidents",
+     "alerts",
+     "on-call",
+     "status-pages",
+     "scheduled-maintenance",
+     "slos",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "workflows",
+     "runbooks",
+     "forms"
+    ],
+    "preset": null,
+    "unknownNames": [
+     "typo"
+    ]
+   }
+  },
+  {
+   "value": "users,teams,project-settings",
+   "answer": {
+    "off": [],
+    "preset": "everything",
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "nothing-known",
+   "answer": {
+    "off": [],
+    "preset": "everything",
+    "unknownNames": [
+     "nothing-known"
+    ]
+   }
+  },
+  {
+   "value": "users, nothing-known",
+   "answer": {
+    "off": [],
+    "preset": "everything",
+    "unknownNames": [
+     "nothing-known"
+    ]
+   }
+  },
+  {
+   "value": "monitors,incidents,on-call,status-pages,scheduled-maintenance",
+   "answer": {
+    "off": [
+     "alerts",
+     "slos",
+     "logs",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "workflows",
+     "runbooks",
+     "forms"
+    ],
+    "preset": "monitoring-and-status-pages",
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "incident-response,monitors",
+   "answer": {
+    "off": [
+     "incidents",
+     "alerts",
+     "on-call",
+     "status-pages",
+     "scheduled-maintenance",
+     "slos",
+     "logs",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "workflows",
+     "runbooks",
+     "forms"
+    ],
+    "preset": null,
+    "unknownNames": [
+     "incident-response"
+    ]
+   }
+  },
+  {
+   "value": "logs",
+   "answer": {
+    "off": [
+     "monitors",
+     "incidents",
+     "alerts",
+     "on-call",
+     "status-pages",
+     "scheduled-maintenance",
+     "slos",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "workflows",
+     "runbooks",
+     "forms"
+    ],
+    "preset": null,
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "\ufeffmonitors\u00a0incidents\u3000status-pages",
+   "answer": {
+    "off": [
+     "alerts",
+     "on-call",
+     "scheduled-maintenance",
+     "slos",
+     "logs",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "workflows",
+     "runbooks",
+     "forms"
+    ],
+    "preset": null,
+    "unknownNames": []
+   }
+  },
+  {
+   "value": "monitors\u0085",
+   "answer": {
+    "off": [],
+    "preset": "everything",
+    "unknownNames": [
+     "monitors\u0085"
+    ]
+   }
+  },
+  {
+   "value": "MONITORS,Incidents",
+   "answer": {
+    "off": [
+     "alerts",
+     "on-call",
+     "status-pages",
+     "scheduled-maintenance",
+     "slos",
+     "logs",
+     "metrics",
+     "traces",
+     "profiles",
+     "exceptions",
+     "llm",
+     "data-observability",
+     "topology",
+     "security-events",
+     "data-security",
+     "ai-chat",
+     "ai-insights",
+     "code",
+     "inventory",
+     "services",
+     "databases",
+     "queues",
+     "rum",
+     "hosts",
+     "kubernetes",
+     "docker",
+     "docker-swarm",
+     "podman",
+     "proxmox",
+     "openstack",
+     "vmware",
+     "xcp-ng",
+     "ceph",
+     "storage-arrays",
+     "network",
+     "iot",
+     "cloud",
+     "app-platforms",
+     "serverless",
+     "dashboards",
+     "workflows",
+     "runbooks",
+     "forms"
+    ],
+    "preset": null,
+    "unknownNames": []
+   }
+  }
+ ],
+ "settings": [
+  {
+   "value": null,
+   "answer": null
+  },
+  {
+   "value": "text",
+   "answer": null
+  },
+  {
+   "value": [],
+   "answer": null
+  },
+  {
+   "value": {},
+   "answer": null
+  },
+  {
+   "value": {
+    "off": "monitors"
+   },
+   "answer": null
+  },
+  {
+   "value": {
+    "off": []
+   },
+   "answer": {
+    "off": [],
+    "changedAt": null,
+    "changedByUserId": null
+   }
+  },
+  {
+   "value": {
+    "off": [
+     "logs",
+     "monitors",
+     "users",
+     "unknown",
+     "logs",
+     3
+    ]
+   },
+   "answer": {
+    "off": [
+     "monitors",
+     "logs"
+    ],
+    "changedAt": null,
+    "changedByUserId": null
+   }
+  },
+  {
+   "value": {
+    "off": [
+     "monitors"
+    ],
+    "changedAt": "2026-01-02T03:04:05.000Z",
+    "changedByUserId": "u1"
+   },
+   "answer": {
+    "off": [
+     "monitors"
+    ],
+    "changedAt": "2026-01-02T03:04:05.000Z",
+    "changedByUserId": "u1"
+   }
+  },
+  {
+   "value": {
+    "off": [
+     "monitors"
+    ],
+    "changedAt": 5,
+    "changedByUserId": false
+   },
+   "answer": {
+    "off": [
+     "monitors"
+    ],
+    "changedAt": null,
+    "changedByUserId": null
+   }
+  }
+ ],
+ "offCases": [
+  {
+   "settings": null,
+   "startingValue": [],
+   "isTelemetryIngestionStopped": false,
+   "answer": {}
+  },
+  {
+   "settings": null,
+   "startingValue": [
+    "logs",
+    "monitors"
+   ],
+   "isTelemetryIngestionStopped": false,
+   "answer": {
+    "monitors": "switched-off",
+    "logs": "switched-off"
+   }
+  },
+  {
+   "settings": null,
+   "startingValue": [
+    "logs",
+    "users"
+   ],
+   "isTelemetryIngestionStopped": true,
+   "answer": {
+    "logs": "telemetry-ingestion-stopped",
+    "metrics": "telemetry-ingestion-stopped",
+    "traces": "telemetry-ingestion-stopped",
+    "profiles": "telemetry-ingestion-stopped",
+    "exceptions": "telemetry-ingestion-stopped"
+   }
+  },
+  {
+   "settings": {
+    "off": [
+     "incidents"
+    ],
+    "changedAt": null,
+    "changedByUserId": null
+   },
+   "startingValue": [
+    "logs"
+   ],
+   "isTelemetryIngestionStopped": false,
+   "answer": {
+    "incidents": "switched-off"
+   }
+  },
+  {
+   "settings": {
+    "off": [],
+    "changedAt": null,
+    "changedByUserId": null
+   },
+   "startingValue": [
+    "logs"
+   ],
+   "isTelemetryIngestionStopped": true,
+   "answer": {
+    "logs": "telemetry-ingestion-stopped",
+    "metrics": "telemetry-ingestion-stopped",
+    "traces": "telemetry-ingestion-stopped",
+    "profiles": "telemetry-ingestion-stopped",
+    "exceptions": "telemetry-ingestion-stopped"
+   }
+  }
+ ],
+ "messages": [
+  {
+   "product": "monitors",
+   "reason": "switched-off",
+   "message": "Monitors is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "monitors",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Monitors is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "incidents",
+   "reason": "switched-off",
+   "message": "Incidents is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "incidents",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Incidents is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "alerts",
+   "reason": "switched-off",
+   "message": "Alerts is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "alerts",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Alerts is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "on-call",
+   "reason": "switched-off",
+   "message": "On-Call is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "on-call",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "On-Call is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "status-pages",
+   "reason": "switched-off",
+   "message": "Status Pages is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "status-pages",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Status Pages is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "scheduled-maintenance",
+   "reason": "switched-off",
+   "message": "Scheduled Maintenance is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "scheduled-maintenance",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Scheduled Maintenance is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "slos",
+   "reason": "switched-off",
+   "message": "SLOs is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "slos",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "SLOs is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "logs",
+   "reason": "switched-off",
+   "message": "Logs is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "logs",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Logs is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "metrics",
+   "reason": "switched-off",
+   "message": "Metrics is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "metrics",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Metrics is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "traces",
+   "reason": "switched-off",
+   "message": "Traces is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "traces",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Traces is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "profiles",
+   "reason": "switched-off",
+   "message": "Profiles is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "profiles",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Profiles is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "exceptions",
+   "reason": "switched-off",
+   "message": "Exceptions is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "exceptions",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Exceptions is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "llm",
+   "reason": "switched-off",
+   "message": "LLM Observability is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "llm",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "LLM Observability is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "data-observability",
+   "reason": "switched-off",
+   "message": "Data Observability is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "data-observability",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Data Observability is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "topology",
+   "reason": "switched-off",
+   "message": "Topology is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "topology",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Topology is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "security-events",
+   "reason": "switched-off",
+   "message": "Security Events is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "security-events",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Security Events is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "data-security",
+   "reason": "switched-off",
+   "message": "Data Security is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "data-security",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Data Security is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "ai-chat",
+   "reason": "switched-off",
+   "message": "Ask AI is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "ai-chat",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Ask AI is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "ai-insights",
+   "reason": "switched-off",
+   "message": "AI Insights is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "ai-insights",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "AI Insights is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "code",
+   "reason": "switched-off",
+   "message": "Code is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "code",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Code is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "inventory",
+   "reason": "switched-off",
+   "message": "Inventory is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "inventory",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Inventory is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "services",
+   "reason": "switched-off",
+   "message": "Services is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "services",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Services is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "databases",
+   "reason": "switched-off",
+   "message": "Databases is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "databases",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Databases is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "queues",
+   "reason": "switched-off",
+   "message": "Queues is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "queues",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Queues is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "rum",
+   "reason": "switched-off",
+   "message": "Real User Monitoring is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "rum",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Real User Monitoring is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "hosts",
+   "reason": "switched-off",
+   "message": "Hosts is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "hosts",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Hosts is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "kubernetes",
+   "reason": "switched-off",
+   "message": "Kubernetes is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "kubernetes",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Kubernetes is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "docker",
+   "reason": "switched-off",
+   "message": "Docker is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "docker",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Docker is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "docker-swarm",
+   "reason": "switched-off",
+   "message": "Docker Swarm is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "docker-swarm",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Docker Swarm is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "podman",
+   "reason": "switched-off",
+   "message": "Podman is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "podman",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Podman is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "proxmox",
+   "reason": "switched-off",
+   "message": "Proxmox is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "proxmox",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Proxmox is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "openstack",
+   "reason": "switched-off",
+   "message": "OpenStack is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "openstack",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "OpenStack is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "vmware",
+   "reason": "switched-off",
+   "message": "VMware is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "vmware",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "VMware is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "xcp-ng",
+   "reason": "switched-off",
+   "message": "XCP-ng is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "xcp-ng",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "XCP-ng is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "ceph",
+   "reason": "switched-off",
+   "message": "Ceph is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "ceph",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Ceph is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "storage-arrays",
+   "reason": "switched-off",
+   "message": "Storage Arrays is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "storage-arrays",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Storage Arrays is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "network",
+   "reason": "switched-off",
+   "message": "Network is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "network",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Network is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "iot",
+   "reason": "switched-off",
+   "message": "IoT is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "iot",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "IoT is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "cloud",
+   "reason": "switched-off",
+   "message": "Cloud is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "cloud",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Cloud is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "app-platforms",
+   "reason": "switched-off",
+   "message": "App Platforms is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "app-platforms",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "App Platforms is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "serverless",
+   "reason": "switched-off",
+   "message": "Serverless is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "serverless",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Serverless is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "dashboards",
+   "reason": "switched-off",
+   "message": "Dashboards is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "dashboards",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Dashboards is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "workflows",
+   "reason": "switched-off",
+   "message": "Workflows is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "workflows",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Workflows is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "runbooks",
+   "reason": "switched-off",
+   "message": "Runbooks is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "runbooks",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Runbooks is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "forms",
+   "reason": "switched-off",
+   "message": "Forms is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "forms",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Forms is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "users",
+   "reason": "switched-off",
+   "message": "Users is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "users",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Users is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "teams",
+   "reason": "switched-off",
+   "message": "Teams is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "teams",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Teams is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  },
+  {
+   "product": "project-settings",
+   "reason": "switched-off",
+   "message": "Project Settings is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+  },
+  {
+   "product": "project-settings",
+   "reason": "telemetry-ingestion-stopped",
+   "message": "Project Settings is off because telemetry ingestion is stopped on this server. A server admin can start it again by setting DISABLE_TELEMETRY_INGESTION to false and restarting OneUptime. Nothing was deleted."
+  }
+ ]
+}

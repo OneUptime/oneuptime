@@ -55,7 +55,7 @@ En politik, som flere regler tilføjer, kører én gang. En alvorlighed kører a
 
 **Grundlæggende** er åben; de andre sektioner starter foldet sammen, indtil du klikker på dem.
 
-- **Oversigt** viser **Detaljer om vagtpolitik** og derefter **Politikken i overblik**: hvor mange niveauer og modtagere politikken har, hvor lang tid der går til dens sidste niveau, og hvor ofte den gentages. **Modtagernes parathed** siger, om alle, den kan tilkalde, kan nås nu, og **Vagtpolitikkens feed** viser, hvad der er ændret: personer, teams og vagtplaner, der er tilføjet eller fjernet, tilsidesættelser og overdragelser samt en vagtregel, der tilkalder den på andre tidspunkter, siden en opgradering af OneUptime flyttede reglens arbejdstid over på de dage, den nævner. Dens regler for Slack, Microsoft Teams og Mattermost slår dem op i dine kanaler, et vagtskifte i én linje: se [Vagtbeskeder](/docs/workspace-connections/slack#vagtbeskeder).
+- **Oversigt** viser **Detaljer om vagtpolitik** og derefter **Politikken i overblik**: hvor mange niveauer og modtagere politikken har, hvor lang tid der går til dens sidste niveau, og hvor ofte den gentages. **Modtagernes parathed** siger, om alle, den kan tilkalde, kan nås nu, og **Vagtpolitikkens feed** viser, hvad der er ændret: personer, teams og vagtplaner, der er tilføjet eller fjernet, tilsidesættelser og overdragelser samt en vagtregel, der tilkalder den på andre tidspunkter, siden en opgradering af OneUptime flyttede reglens arbejdstid over på de dage, den nævner. Dens regler for Slack, Microsoft Teams, Mattermost og Matrix slår dem op i dine kanaler, et vagtskifte i én linje: se [Vagtbeskeder](/docs/workspace-connections/slack#vagtbeskeder).
 - **Ejere** er de personer og teams, der er ansvarlige for politikken. Når et tilkald fra den ikke finder en regel for nogen eller ikke kan leveres, får de en e-mail; en politik uden ejere sender i stedet en e-mail til Projektejere.
 - **Notifikationslogs** viser hver besked, politikken har sendt, med en fane pr. kanal.
 - **Brugertilsidesættelser** dækker kun for folk i denne politik. Se [Brugertilsidesættelser](/docs/on-call/user-overrides).
@@ -147,7 +147,7 @@ flowchart TB
 
 | Status | Hvad den betyder |
 | --- | --- |
-| **Venter** | En vagtregel sat til **Kun i arbejdstiden** lader kørslen vente, til arbejdstiden begynder: den siger, hvornår tilkaldelsen starter, og tilkalder ingen indtil da. Den slutter uden at tilkalde, hvis hændelsen eller advarslen bliver bekræftet eller løst først. Den begynder at tilkalde straks, hvis hændelsen eller advarslen ændrer sig og nu matcher en vagtregel, der tilkalder med det samme. |
+| **Venter** | En vagtregel sat til **Kun i arbejdstiden** lader kørslen vente, til arbejdstiden begynder: den siger, hvornår tilkaldelsen starter, og tilkalder ingen indtil da. Den slutter uden at tilkalde, hvis hændelsen eller advarslen bliver bekræftet eller løst først. Den begynder at tilkalde straks, hvis hændelsen eller advarslen ændrer sig og nu matcher en vagtregel, der tilkalder med det samme. En kørsel, der er gået gennem alle eskaleringsregler uden at nå nogen, mens en vagtplan, den tilkalder via, var uden for vagttid, venter også, til vagtplanens [vagttider](/docs/on-call/schedules#vagttider) begynder, og tilkalder så igen fra den første regel. |
 | **Planlagt**, **Startet** | Kørslen sættes op. En, der stadig står her efter 5 minutter, blev ikke færdig med at starte: den går videre til **Udføres** og tilkalder derfra, hvor starten stoppede. Et direkte tilkald eller et testtilkald, der stadig står her, stoppes som **Fejl**. |
 | **Udføres** | Kørslen tilkalder. OneUptime fører den et skridt videre hvert minut. Et skridt, der fejler et øjeblik, for eksempel fordi databasen ikke kunne nås, prøves igen et minut senere, så 2 og 4 minutter senere, og derefter hvert 5. minut. |
 | **Udførelse fuldført** | Nogen kvitterede, hændelsen eller advarslen blev løst, alle regler og gentagelser blev brugt, eller politikken blev arkiveret. |
@@ -160,7 +160,7 @@ Du finder udførelseslogs tre steder:
 - under **Vagt → Avanceret → Udførelseslogs**, for alle politikker, hvor direkte tilkald fra arbejdsgange og chat står som **Direkte tilkald**;
 - på en hændelses eller en advarsels side **Vagtudførelser**.
 
-Hver række viser, hvad der startede kørslen, hvornår, dens **Status** og hvem der kvitterede. **Vis tidslinje** åbner dens **Tidslinje for udførelsen**: hver eskaleringsregel, hvem den tilkaldte, via hvilken vagtplan, og hvordan hvert tilkald endte. **Notificeret via** viser, hvordan hvert tilkald nåede frem til personen: telefonopkald, SMS, e-mail, push-notifikation og så videre. En vagtplan, hvor ingen har vagt, viser **Ingen havde vagt** i stedet for en person. Et niveau, der ikke tilkaldte nogen, siger hvorfor, med **Gik videre med det samme** nedenunder: politikken ventede ikke på det. En person, som en anden politik eller et direkte tilkald allerede tilkaldte, viser **Allerede kaldt**: se [Når flere politikker tilkalder](#når-flere-politikker-tilkalder). I OneUptime Cloud kræver udførelseslogs abonnementet **Growth**.
+Hver række viser, hvad der startede kørslen, hvornår, dens **Status** og hvem der kvitterede. **Vis tidslinje** åbner dens **Tidslinje for udførelsen**: hver eskaleringsregel, hvem den tilkaldte, via hvilken vagtplan, og hvordan hvert tilkald endte. **Notificeret via** viser, hvordan hvert tilkald nåede frem til personen: telefonopkald, SMS, e-mail, push-notifikation og så videre. En vagtplan, hvor ingen har vagt, viser **Ingen havde vagt** i stedet for en person. Et niveau, der ikke tilkaldte nogen, siger hvorfor, med **Gik videre med det samme** nedenunder: politikken ventede ikke på det. Det samme gør et niveau, hvor ingen af tilkaldene blev leveret, og som viser **Intet tilkald på dette niveau blev leveret**. En person, som en anden politik eller et direkte tilkald allerede tilkaldte, viser **Allerede kaldt**: se [Når flere politikker tilkalder](#når-flere-politikker-tilkalder). I OneUptime Cloud kræver udførelseslogs abonnementet **Growth**.
 
 ## Arkiver eller slet en politik
 
@@ -209,6 +209,8 @@ OneUptime fører kørende politikker et skridt videre én gang i minuttet, så e
 
 :::details Det næste niveau blev tilkaldt med det samme uden at vente
 Niveauet før havde ingen at tilkalde: ingen modtagere, ingen med vagt i dets vagtplaner eller ingen, der kunne nås. Et niveau, der ikke tilkalder nogen, har ingen ventetid, så næste niveau tilkaldes, så snart politikken når det. **Vis tidslinje** viser, hvorfor det niveau ikke tilkaldte nogen.
+
+Eller hvert tilkald, niveauet før sendte, blev meldt ikke leveret, f.eks. en SMS, operatøren ikke kunne levere, og dets personer havde ikke mere at sende: ingen kunne se tilkaldet for at bekræfte det. Hændelsens eller advarslens feed siger det efter en linje for hvert tilkald, der fejlede, og **Hvem fik besked** på hændelsen eller advarslen siger, hvorfor hvert af dem fejlede. Se [Sådan tilkalder niveauerne folk](/docs/on-call/escalation-rules#sådan-tilkalder-niveauerne-folk).
 :::
 
 :::details En hændelse viser en politik, der ikke tilkaldte nogen

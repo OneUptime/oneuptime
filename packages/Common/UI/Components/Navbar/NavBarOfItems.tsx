@@ -10,6 +10,8 @@ import React, { FunctionComponent, ReactElement } from "react";
 export interface ComponentProps {
   rightElement?: NavItem | undefined;
   className?: string | undefined;
+  ariaLabel?: string | undefined;
+  isAriaLabelTranslated?: boolean | undefined;
   children: ReactElement | Array<ReactElement>;
 }
 
@@ -27,7 +29,11 @@ const NavBarOfItems: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const { translateString } = useTranslateValue();
   // The bar's landmark name, as NavBar names its own (#7963).
-  const mainMenuName: string = translateString("Main menu") || "Main menu";
+  const mainMenuName: string = props.ariaLabel
+    ? props.isAriaLabelTranslated
+      ? props.ariaLabel
+      : translateString(props.ariaLabel) || props.ariaLabel
+    : translateString("Main menu") || "Main menu";
   const className: string =
     props.className || "flex text-center lg:space-x-8 lg:py-2 bg-white ";
 

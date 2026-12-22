@@ -4,15 +4,19 @@ import {
   NO_CLOUD_ACCOUNT_NOTE,
   OWN_PROBE_TRAFFIC_SET_ASIDE,
   OwnProbeTrafficWindow,
+  SECURITY_TELEMETRY_SOURCES_CARD_DESCRIPTION,
   SECURITY_TELEMETRY_SOURCES_CARD_ID,
   SECURITY_TELEMETRY_SOURCE_ROWS,
   SEE_OWN_PROBE_TRAFFIC_LINK_TEXT,
+  SecurityTelemetrySourceBadge,
   SecurityTelemetrySourceRow,
   SecurityTelemetrySourceStatus,
   SecurityTelemetrySourceStatusKind,
+  TURN_ALL_ON_BUTTON_TEXT,
   buildOwnProbeTrafficQuery,
   countsOwnProbeTraffic,
   getOwnProbeTrafficWindow,
+  getSecurityTelemetrySourceBadge,
   getSecurityTelemetrySourceStatus,
   getSecurityTelemetrySourceWaitingLine,
   isSecurityTelemetrySourceAvailable,
@@ -23,20 +27,25 @@ import AppLink from "../AppLink/AppLink";
 import RefusedTelemetryLines from "./RefusedTelemetry/RefusedTelemetryLines";
 import { readSourceRefusedTelemetry } from "./RefusedTelemetry/RefusedTelemetryModel";
 import PageMap from "../../Utils/PageMap";
-import { getRecentRefusedTelemetry } from "Common/Utils/SecurityEvent/RefusedTelemetry";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import SecurityTelemetrySource from "Common/Models/DatabaseModels/SecurityTelemetrySource";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
+import IconProp from "Common/Types/Icon/IconProp";
 import { SecurityTelemetrySourceKind } from "Common/Types/SecurityEvent/SecurityTelemetrySource";
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import ErrorSentence, {
+  ErrorInSentence,
+} from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import {
   formatFeedTimeAgo,
   getFeedClock,
 } from "Common/UI/Components/Feed/FeedTime";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import { IS_ENTERPRISE_EDITION } from "Common/UI/Config";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -49,52 +58,52 @@ import PermissionGate, {
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getRecentRefusedTelemetry } from "Common/Utils/SecurityEvent/RefusedTelemetry";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
   useState,
 } from "react";
-import ErrorSentence, {
-  ErrorInSentence,
-} from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * "Your OneUptime data": the telemetry beyond logs that OneUptime already
  * holds for the project - traces, network flows, its own audit log, session
  * replays, and the audit logs of the cloud accounts connected under Cloud -
- * each one switch that makes it a security source. A minute after one is
- * on, what arrives of that kind is read for what an attack leaves in it
- * (Server/Utils/SecurityEvent/TelemetryScan; cloud audit logs with each
- * cloud account's own read, Server/Utils/SecurityEvent/CloudAudit) -
- * nothing to install, nothing to send twice. Cloud audit logs say so where
- * no cloud account is connected yet, with the way to connect one.
+ * each one switch that makes it a security source. New projects start with
+ * every available source on (SecuritySourceDefaultValues); existing projects
+ * where sources are still off can turn them all on in one click from the
+ * card header.
  *
- * Each switch saves when it is flipped. A kind has no record until the
- * first time it is turned on, so the first flip creates it; whoever may not
- * change it sees the switch locked and why. Sits under "Your logs" on the
- * Connections page, and reads the same way.
+ * Each row frames the source icon on the left, aligns the title, status
+ * pill, description and every helper/status note in one column in the
+ * middle, and aligns the save feedback and switch to the right edge so
+ * status notes and "Saved" never float under the switch.
  *
  * Network flows says it tells OneUptime's own probes apart, and, while on,
  * how many of their sweeps and scans it set aside over the last day, with
  * the way to see them (#10429).
  */
+const LOCKED_REASON_ID: string = `${SECURITY_TELEMETRY_SOURCES_CARD_ID}-disabled-reason`;
+
 const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [sources, setSources] = useState<Array<SecurityTelemetrySource>>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [savingKind, setSavingKind] =
-    useState<SecurityTelemetrySourceKind | null>(null);
-  const [savedKind, setSavedKind] =
-    useState<SecurityTelemetrySourceKind | null>(null);
+  const [savingKinds, setSavingKinds] = useState<
+    Array<SecurityTelemetrySourceKind>
+  >([]);
+  const [savedKinds, setSavedKinds] = useState<
+    Array<SecurityTelemetrySourceKind>
+  >([]);
+  const [isTurningAllOn, setIsTurningAllOn] = useState<boolean>(false);
   /*
-   * Where a switch is drawn while it saves, and back where it was when the
-   * server says no - never a position nobody saved.
+   * Where switches are drawn while they save, and back where they were when
+   * the server says no - never a position nobody saved.
    */
-  const [pending, setPending] = useState<{
-    kind: SecurityTelemetrySourceKind;
-    value: boolean;
-  } | null>(null);
+  const [pending, setPending] = useState<
+    Partial<Record<SecurityTelemetrySourceKind, boolean>>
+  >({});
   const [error, setError] = useState<string>("");
   /*
    * How many cloud accounts the project has connected under Cloud, for cloud
@@ -185,6 +194,17 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
     });
   };
 
+  const gateFor: (
+    source: SecurityTelemetrySource | undefined,
+  ) => PermissionGateResult = (
+    source: SecurityTelemetrySource | undefined,
+  ): PermissionGateResult => {
+    return PermissionGate.check(
+      new SecurityTelemetrySource(),
+      source?.id ? ModelAction.Update : ModelAction.Create,
+    );
+  };
+
   // Whether a source that sets OneUptime's own traffic aside is on.
   const isSettingOwnTrafficAside: boolean = SECURITY_TELEMETRY_SOURCE_ROWS.some(
     (row: SecurityTelemetrySourceRow): boolean => {
@@ -231,7 +251,7 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
     };
   }, [isSettingOwnTrafficAside]);
 
-  const flip: (
+  const saveSource: (
     kind: SecurityTelemetrySourceKind,
     value: boolean,
   ) => Promise<void> = async (
@@ -240,38 +260,121 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
   ): Promise<void> => {
     const source: SecurityTelemetrySource | undefined = sourceOf(kind);
 
-    setPending({ kind, value });
-    setSavingKind(kind);
-    setSavedKind(null);
+    if (source?.id) {
+      await ModelAPI.updateById<SecurityTelemetrySource>({
+        modelType: SecurityTelemetrySource,
+        id: source.id,
+        data: { isEnabled: value },
+      });
+    } else {
+      const created: SecurityTelemetrySource = new SecurityTelemetrySource();
+      created.projectId = ProjectUtil.getCurrentProjectId()!;
+      created.kind = kind;
+      created.isEnabled = value;
+
+      await ModelAPI.create<SecurityTelemetrySource>({
+        model: created,
+        modelType: SecurityTelemetrySource,
+      });
+    }
+  };
+
+  const flip: (
+    kind: SecurityTelemetrySourceKind,
+    value: boolean,
+  ) => Promise<void> = async (
+    kind: SecurityTelemetrySourceKind,
+    value: boolean,
+  ): Promise<void> => {
+    setPending({ [kind]: value });
+    setSavingKinds([kind]);
+    setSavedKinds([]);
     setError("");
 
     try {
-      if (source?.id) {
-        await ModelAPI.updateById<SecurityTelemetrySource>({
-          modelType: SecurityTelemetrySource,
-          id: source.id,
-          data: { isEnabled: value },
-        });
-      } else {
-        const created: SecurityTelemetrySource = new SecurityTelemetrySource();
-        created.projectId = ProjectUtil.getCurrentProjectId()!;
-        created.kind = kind;
-        created.isEnabled = value;
-
-        await ModelAPI.create<SecurityTelemetrySource>({
-          model: created,
-          modelType: SecurityTelemetrySource,
-        });
-      }
-
+      await saveSource(kind, value);
       setSources(await read());
-      setSavedKind(kind);
+      setSavedKinds([kind]);
     } catch (err) {
       setError(API.getFriendlyMessage(err));
     }
 
-    setPending(null);
-    setSavingKind(null);
+    setPending({});
+    setSavingKinds([]);
+  };
+
+  const offEditableRows: Array<SecurityTelemetrySourceRow> =
+    SECURITY_TELEMETRY_SOURCE_ROWS.filter(
+      (row: SecurityTelemetrySourceRow): boolean => {
+        const source: SecurityTelemetrySource | undefined = sourceOf(row.kind);
+        const isOn: boolean = source?.isEnabled === true;
+        const isAvailable: boolean = isSecurityTelemetrySourceAvailable({
+          row,
+          isEnterpriseEdition: IS_ENTERPRISE_EDITION,
+          isOn,
+        });
+
+        return isAvailable && !isOn && gateFor(source).isAllowed;
+      },
+    );
+
+  const turnAllOn: () => Promise<void> = async (): Promise<void> => {
+    const targets: Array<SecurityTelemetrySourceKind> = offEditableRows.map(
+      (row: SecurityTelemetrySourceRow): SecurityTelemetrySourceKind => {
+        return row.kind;
+      },
+    );
+
+    if (targets.length === 0) {
+      return;
+    }
+
+    const nextPending: Partial<Record<SecurityTelemetrySourceKind, boolean>> =
+      {};
+
+    for (const kind of targets) {
+      nextPending[kind] = true;
+    }
+
+    setIsTurningAllOn(true);
+    setPending(nextPending);
+    setSavingKinds(targets);
+    setSavedKinds([]);
+    setError("");
+
+    const succeeded: Array<SecurityTelemetrySourceKind> = [];
+    let firstError: unknown = null;
+
+    for (const kind of targets) {
+      try {
+        await saveSource(kind, true);
+        succeeded.push(kind);
+      } catch (err) {
+        if (!firstError) {
+          firstError = err;
+        }
+      }
+    }
+
+    try {
+      setSources(await read());
+    } catch (err) {
+      if (!firstError) {
+        firstError = err;
+      }
+    }
+
+    if (firstError) {
+      setError(API.getFriendlyMessage(firstError));
+    }
+
+    if (succeeded.length > 0) {
+      setSavedKinds(succeeded);
+    }
+
+    setPending({});
+    setSavingKinds([]);
+    setIsTurningAllOn(false);
   };
 
   const timeAgo: (date: Date | null) => string = (
@@ -324,10 +427,44 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
     }
   };
 
+  const isBusy: boolean = savingKinds.length > 0 || isTurningAllOn;
+
+  // One top-level lock notice when the reader cannot change sources.
+  const lockedReason: string | undefined = isLoading
+    ? undefined
+    : SECURITY_TELEMETRY_SOURCE_ROWS.map(
+        (row: SecurityTelemetrySourceRow): string | undefined => {
+          const gate: PermissionGateResult = gateFor(sourceOf(row.kind));
+          return gate.isAllowed ? undefined : gate.disabledReason;
+        },
+      ).find((reason: string | undefined): boolean => {
+        return Boolean(reason);
+      });
+
+  const showTurnAllOnButton: boolean = !isLoading && offEditableRows.length > 0;
+
   return (
     <Card
       title="Your OneUptime data"
-      description="Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch."
+      description={SECURITY_TELEMETRY_SOURCES_CARD_DESCRIPTION}
+      buttons={
+        showTurnAllOnButton
+          ? [
+              <Button
+                key="turn-all-on"
+                title={TURN_ALL_ON_BUTTON_TEXT}
+                icon={IconProp.Check}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                isLoading={isTurningAllOn}
+                disabled={isBusy}
+                dataTestId="security-telemetry-sources-turn-all-on"
+                onClick={() => {
+                  void turnAllOn();
+                }}
+              />,
+            ]
+          : undefined
+      }
     >
       <div
         id={SECURITY_TELEMETRY_SOURCES_CARD_ID}
@@ -345,7 +482,23 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
           <></>
         )}
 
-        <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200">
+        {lockedReason ? (
+          <div
+            id={LOCKED_REASON_ID}
+            data-testid={LOCKED_REASON_ID}
+            className="flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs leading-5 text-gray-600"
+          >
+            <Icon
+              icon={IconProp.Lock}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-500"
+            />
+            <span className="min-w-0">{lockedReason}</span>
+          </div>
+        ) : (
+          <></>
+        )}
+
+        <ul className="divide-y divide-gray-100 overflow-hidden rounded-lg border border-gray-200 bg-white">
           {SECURITY_TELEMETRY_SOURCE_ROWS.map(
             (row: SecurityTelemetrySourceRow): ReactElement => {
               const source: SecurityTelemetrySource | undefined = sourceOf(
@@ -353,16 +506,17 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
               );
               const isOn: boolean = source?.isEnabled === true;
               const isSwitchOn: boolean =
-                pending?.kind === row.kind ? pending.value : isOn;
-              const gate: PermissionGateResult = PermissionGate.check(
-                new SecurityTelemetrySource(),
-                source?.id ? ModelAction.Update : ModelAction.Create,
-              );
+                pending[row.kind] !== undefined
+                  ? Boolean(pending[row.kind])
+                  : isOn;
+              const gate: PermissionGateResult = gateFor(source);
               const isAvailable: boolean = isSecurityTelemetrySourceAvailable({
                 row,
                 isEnterpriseEdition: IS_ENTERPRISE_EDITION,
                 isOn,
               });
+              const isRowDisabled: boolean =
+                isLoading || isBusy || !gate.isAllowed || !isAvailable;
               const status: SecurityTelemetrySourceStatus =
                 getSecurityTelemetrySourceStatus({
                   isOn,
@@ -375,53 +529,127 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
                 row,
                 cloudConnectionCount,
               });
+              const badge: SecurityTelemetrySourceBadge =
+                getSecurityTelemetrySourceBadge({
+                  isAvailable,
+                  statusKind: status.kind,
+                  isMissingCloudAccount,
+                });
               const line: string = statusLine(
                 row,
                 status,
                 isMissingCloudAccount,
               );
+              const isRowSaving: boolean = savingKinds.includes(row.kind);
+              const isRowSaved: boolean = savedKinds.includes(row.kind);
+              const toggleId: string = `${SECURITY_TELEMETRY_SOURCES_CARD_ID}-switch-${row.kind}`;
+              const labelId: string = `${SECURITY_TELEMETRY_SOURCES_CARD_ID}-label-${row.kind}`;
+              const descriptionId: string = `${SECURITY_TELEMETRY_SOURCES_CARD_ID}-description-${row.kind}`;
+              const enterpriseNoteId: string = `${SECURITY_TELEMETRY_SOURCES_CARD_ID}-enterprise-${row.kind}`;
+              const describedByIds: Array<string> = [descriptionId];
+
+              if (!isAvailable) {
+                describedByIds.push(enterpriseNoteId);
+              }
+
+              if (!gate.isAllowed && lockedReason) {
+                describedByIds.push(LOCKED_REASON_ID);
+              }
 
               return (
                 <li
                   key={row.kind}
                   data-testid={`security-telemetry-source-${row.kind}`}
-                  className="flex items-start gap-3 px-4 py-3"
+                  className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-2 px-3 py-4 transition-colors duration-150 ease-out hover:bg-gray-50 sm:gap-x-3.5 sm:gap-y-1.5 sm:px-4"
                 >
-                  <div className="mt-0.5 flex-shrink-0 text-gray-400">
-                    <Icon icon={row.icon} className="h-5 w-5" />
+                  <div
+                    aria-hidden="true"
+                    className={
+                      isSwitchOn && isAvailable
+                        ? "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-200 sm:row-span-2"
+                        : "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-50 text-gray-500 ring-1 ring-inset ring-gray-200 sm:row-span-2"
+                    }
+                  >
+                    <Icon icon={row.icon} className="h-4 w-4" />
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1.5">
+
+                  <div className="min-w-0 self-center sm:self-start">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <label
+                        id={labelId}
+                        htmlFor={toggleId}
+                        className={
+                          isRowDisabled
+                            ? "text-sm font-semibold text-gray-900"
+                            : "cursor-pointer text-sm font-semibold text-gray-900"
+                        }
+                      >
+                        {translator.translateText(row.title)}
+                      </label>
+                      {!isLoading ? (
+                        <Pill
+                          text={badge.text}
+                          tone={badge.tone}
+                          dataTestId={`security-telemetry-source-pill-${row.kind}`}
+                        />
+                      ) : (
+                        <></>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-0.5 flex shrink-0 flex-col-reverse items-end gap-1 sm:row-span-2 sm:flex-row sm:items-center sm:gap-2.5">
+                    {isRowSaving || isRowSaved ? (
+                      <span
+                        role="status"
+                        data-testid={`security-telemetry-source-saving-${row.kind}`}
+                        className={
+                          isRowSaving
+                            ? "text-xs text-gray-500"
+                            : "inline-flex items-center gap-1 text-xs font-medium text-emerald-700"
+                        }
+                      >
+                        {isRowSaving ? (
+                          translator.translateText("Saving…")
+                        ) : (
+                          <>
+                            <Icon
+                              icon={IconProp.Check}
+                              className="h-3.5 w-3.5 shrink-0"
+                            />
+                            <span>{translator.translateText("Saved")}</span>
+                          </>
+                        )}
+                      </span>
+                    ) : (
+                      <></>
+                    )}
                     <Toggle
-                      title={row.title}
-                      description={row.description}
+                      id={toggleId}
+                      ariaLabelledby={labelId}
+                      ariaDescribedby={describedByIds.join(" ")}
                       value={isSwitchOn}
-                      disabled={
-                        isLoading ||
-                        savingKind !== null ||
-                        !gate.isAllowed ||
-                        !isAvailable
-                      }
-                      /*
-                       * In the reader's words, both of them: the permission
-                       * check words its reason, and the note is looked up
-                       * here, as the line under the switch looks it up.
-                       */
-                      tooltip={
-                        !gate.isAllowed
-                          ? gate.disabledReason
-                          : !isAvailable
-                            ? translator.translateText(NEEDS_ENTERPRISE_NOTE)
-                            : undefined
-                      }
-                      isTooltipTranslated={true}
+                      disabled={isRowDisabled}
                       dataTestId={`security-telemetry-source-toggle-${row.kind}`}
                       onChange={(value: boolean) => {
                         void flip(row.kind, value);
                       }}
                     />
+                  </div>
+
+                  <div className="col-span-3 min-w-0 space-y-1.5 sm:col-span-1 sm:col-start-2">
+                    <p
+                      id={descriptionId}
+                      className="text-sm leading-5 text-gray-600"
+                    >
+                      {translator.translateText(row.description)}
+                    </p>
 
                     {!isAvailable ? (
-                      <p className="text-xs text-gray-500">
+                      <p
+                        id={enterpriseNoteId}
+                        className="text-xs leading-5 text-gray-500"
+                      >
                         {translator.translateText(NEEDS_ENTERPRISE_NOTE)}
                       </p>
                     ) : (
@@ -430,7 +658,7 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
 
                     {row.ownTrafficNote ? (
                       <p
-                        className="text-xs text-gray-500"
+                        className="text-xs leading-5 text-gray-500"
                         data-testid={`security-telemetry-source-own-traffic-note-${row.kind}`}
                       >
                         {translator.translateText(row.ownTrafficNote)}
@@ -443,7 +671,7 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
                     ownProbeTraffic &&
                     ownProbeTraffic.count > 0 ? (
                       <p
-                        className="text-xs text-gray-500"
+                        className="text-xs leading-5 text-gray-500"
                         data-testid={`security-telemetry-source-own-probe-traffic-${row.kind}`}
                       >
                         {translator.translatePlural(
@@ -467,7 +695,7 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
 
                     {isMissingCloudAccount ? (
                       <p
-                        className="text-xs text-gray-500"
+                        className="text-xs leading-5 text-gray-500"
                         data-testid={`security-telemetry-source-cloud-note-${row.kind}`}
                       >
                         {translator.translateText(NO_CLOUD_ACCOUNT_NOTE)}{" "}
@@ -488,19 +716,9 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
                       <></>
                     )}
 
-                    {savingKind === row.kind || savedKind === row.kind ? (
-                      <p role="status" className="text-xs text-gray-500">
-                        {savingKind === row.kind
-                          ? translator.translateText("Saving…")
-                          : translator.translateText("Saved")}
-                      </p>
-                    ) : (
-                      <></>
-                    )}
-
                     {line ? (
                       <p
-                        className="text-xs text-gray-500"
+                        className="text-xs leading-5 text-gray-500"
                         data-testid={`security-telemetry-source-status-${row.kind}`}
                       >
                         {line}

@@ -36,6 +36,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const getLineageMapMock: MockFunction = getJestMockFunction();
 const getStoresMock: MockFunction = getJestMockFunction();
+const getBiConnectionsMock: MockFunction = getJestMockFunction();
 
 let mockFlowProps: ReactFlowProps | null = null;
 
@@ -50,6 +51,9 @@ jest.mock(
         },
         getStores: (...args: Array<any>) => {
           return getStoresMock(...args);
+        },
+        getBiConnections: (...args: Array<any>) => {
+          return getBiConnectionsMock(...args);
         },
       },
     };
@@ -367,8 +371,10 @@ function isDimmed(id: string): boolean {
 beforeEach(() => {
   getLineageMapMock.mockReset();
   getStoresMock.mockReset();
-  // No database to pick from unless a test says so.
+  getBiConnectionsMock.mockReset();
+  // No database or BI tool to pick from unless a test says so.
   getStoresMock.mockResolvedValue([]);
+  getBiConnectionsMock.mockResolvedValue([]);
   mockFlowProps = null;
   setPhoneWidth(false);
 });
@@ -1117,5 +1123,230 @@ describe("while the next map is read", () => {
 
     expect(await screen.findByTestId("mock-react-flow")).toBeInTheDocument();
     expect(screen.queryByTestId("chart-skeleton")).toBeNull();
+  });
+});
+
+function biConnection(
+  dataBiConnectionId: string,
+  name: string,
+  tool: string,
+): Record<string, unknown> {
+  return {
+    dataBiConnectionId,
+    name,
+    tool,
+    dashboardCount: 12,
+  };
+}
+
+const POWER_BI_CONN: string = "77777777-7777-4777-8777-000000000001";
+const METABASE_CONN: string = "77777777-7777-4777-8777-000000000002";
+
+function biToolPicker(): HTMLElement {
+  return screen.getByRole("combobox", {
+    name: "BI tool to map",
+    hidden: true,
+  });
+}
+
+function pickBiTool(name: string): void {
+  fireEvent.keyDown(biToolPicker(), {
+    key: "ArrowDown",
+    code: "ArrowDown",
+  });
+
+  const option: HTMLElement = screen.getByRole("option", { name });
+
+  fireEvent.mouseDown(option);
+  fireEvent.click(option);
+}
+
+describe("the map of one BI tool and unwatched source details", () => {
+  test("two BI tools or more: shows picker, selecting reads its map, clearing returns to whole project", async () => {
+    getBiConnectionsMock.mockResolvedValue([
+      biConnection(POWER_BI_CONN, "Exec Power BI", "Power BI"),
+      biConnection(METABASE_CONN, "Product Metabase", "Metabase"),
+    ]);
+    getLineageMapMock.mockResolvedValue(aMap());
+    await renderPage();
+
+    await screen.findByTestId("lineage-map-bi-tool");
+    expect(screen.getByTestId("lineage-map-bi-tool")).toHaveTextContent(
+      "All BI tools",
+    );
+
+    pickBiTool("Product Metabase");
+    await waitFor(() => {
+      expect(lastRequest()).toEqual({ dataBiConnectionId: METABASE_CONN });
+    });
+
+    const clear: HTMLElement | null = screen
+      .getByTestId("lineage-map-bi-tool")
+      .querySelector<HTMLElement>(".ou-select__clear-indicator");
+
+    expect(clear).not.toBeNull();
+    fireEvent.mouseDown(clear as HTMLElement, { button: 0 });
+    await waitFor(() => {
+      expect(lastRequest()).toEqual({});
+    });
+  });
+
+  test("one BI tool alone with no databases hides the picker; with a database it offers the choice", async () => {
+    getBiConnectionsMock.mockResolvedValue([
+      biConnection(METABASE_CONN, "Product Metabase", "Metabase"),
+    ]);
+    getLineageMapMock.mockResolvedValue(aMap());
+    await renderPage();
+
+    await waitFor(() => {
+      expect(getBiConnectionsMock).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("lineage-map-bi-tool")).toBeNull();
+
+    cleanup();
+    getStoresMock.mockResolvedValue([store(ORDERS_DB, "orders-db")]);
+    getBiConnectionsMock.mockResolvedValue([
+      biConnection(METABASE_CONN, "Product Metabase", "Metabase"),
+    ]);
+    await renderPage();
+
+    expect(
+      await screen.findByTestId("lineage-map-bi-tool"),
+    ).toBeInTheDocument();
+  });
+
+  test("a BI tool with no lineage yet says so while keeping the picker", async () => {
+    getBiConnectionsMock.mockResolvedValue([
+      biConnection(POWER_BI_CONN, "Exec Power BI", "Power BI"),
+      biConnection(METABASE_CONN, "Product Metabase", "Metabase"),
+    ]);
+    getLineageMapMock.mockResolvedValueOnce(aMap());
+    getLineageMapMock.mockResolvedValueOnce({
+      nodes: [],
+      edges: [],
+      isTruncated: false,
+    });
+    await renderPage();
+    await screen.findByTestId("lineage-map-bi-tool");
+
+    pickBiTool("Product Metabase");
+
+    expect(
+      await screen.findByTestId("lineage-map-focus-empty"),
+    ).toHaveTextContent("No lineage for this BI tool has been seen yet.");
+    expect(screen.getByTestId("lineage-map-bi-tool")).toBeInTheDocument();
+  });
+
+  test("picking a database clears the BI tool picker and vice versa", async () => {
+    getStoresMock.mockResolvedValue([
+      store(ORDERS_DB, "orders-db"),
+      store(FINANCE_DB, "finance-db"),
+    ]);
+    getBiConnectionsMock.mockResolvedValue([
+      biConnection(POWER_BI_CONN, "Exec Power BI", "Power BI"),
+      biConnection(METABASE_CONN, "Product Metabase", "Metabase"),
+    ]);
+    getLineageMapMock.mockResolvedValue(aMap());
+    await renderPage();
+    await screen.findByTestId("lineage-map-database");
+    await screen.findByTestId("lineage-map-bi-tool");
+
+    pickBiTool("Product Metabase");
+    await waitFor(() => {
+      expect(lastRequest()).toEqual({ dataBiConnectionId: METABASE_CONN });
+    });
+
+    pickDatabase("orders-db");
+    await waitFor(() => {
+      expect(lastRequest()).toEqual({ dataStoreId: ORDERS_DB });
+    });
+    expect(screen.getByTestId("lineage-map-bi-tool")).toHaveTextContent(
+      "All BI tools",
+    );
+  });
+
+  test("dataset card shows tool and workspace, and unwatched source details explain where lineage stops", async () => {
+    const dbSourceId: string = "source:sql server|sql01|facilities|";
+    const sharepointSourceId: string =
+      "source:sharepoint|||https://acme.sharepoint.com/list";
+
+    getLineageMapMock.mockResolvedValue({
+      nodes: [
+        {
+          id: dbSourceId,
+          kind: DataLineageMapNodeKind.Source,
+          name: "sql01 / Facilities",
+          sourceType: "SQL Server",
+          isDatabaseSource: true,
+        },
+        {
+          id: sharepointSourceId,
+          kind: DataLineageMapNodeKind.Source,
+          name: "https://acme.sharepoint.com/list",
+          sourceType: "SharePoint",
+          isDatabaseSource: false,
+        },
+        {
+          id: "dataset:looker:commerce/orders",
+          kind: DataLineageMapNodeKind.Dataset,
+          name: "orders",
+          tool: "Looker",
+          workspace: "commerce",
+        },
+        {
+          id: `dashboard:${BOARD}`,
+          kind: DataLineageMapNodeKind.Dashboard,
+          name: "Executive Overview",
+          tool: "Looker",
+          url: null,
+        },
+      ],
+      edges: [
+        arrow(
+          DataLineageMapEdgeKind.Feeds,
+          dbSourceId,
+          "dataset:looker:commerce/orders",
+          { seenIn: [DataLineageMapEvidence.BiTool] },
+        ),
+        arrow(
+          DataLineageMapEdgeKind.Feeds,
+          sharepointSourceId,
+          "dataset:looker:commerce/orders",
+          { seenIn: [DataLineageMapEvidence.BiTool] },
+        ),
+        arrow(
+          DataLineageMapEdgeKind.Reads,
+          "dataset:looker:commerce/orders",
+          `dashboard:${BOARD}`,
+          { seenIn: [DataLineageMapEvidence.BiTool] },
+        ),
+      ],
+      isTruncated: false,
+    });
+    await renderPage();
+
+    expect(card("dataset:looker:commerce/orders")).toHaveTextContent(
+      "Looker · commerce",
+    );
+
+    fireEvent.click(card(dbSourceId));
+    expect(screen.getByTestId("lineage-map-details")).toHaveTextContent(
+      "Not watched",
+    );
+    expect(
+      screen.getByTestId("lineage-map-details-upstream"),
+    ).toHaveTextContent(
+      "This database is not watched by OneUptime yet, so its tables and upstream lineage are not shown.",
+    );
+
+    fireEvent.click(card(sharepointSourceId));
+    expect(screen.getByTestId("lineage-map-details")).toHaveTextContent(
+      "Not watched",
+    );
+    expect(
+      screen.getByTestId("lineage-map-details-upstream"),
+    ).toHaveTextContent(
+      "External data source outside watched databases, so upstream lineage stops here.",
+    );
   });
 });

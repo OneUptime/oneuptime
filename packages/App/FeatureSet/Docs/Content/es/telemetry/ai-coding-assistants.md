@@ -143,7 +143,7 @@ Dos cosas que debes saber antes de leer las cifras:
 
 ## La pestaña Uso
 
-Abre **Productos → IA / LLM** y ve a **Uso**. Ordena **Empleado**, **Equipo**, **Modelo**, **Proveedor** y **Aplicación / Servicio** por gasto, en los últimos 7 días si no eliges otro periodo. Las llamadas que no nombran a nadie se cuentan en **Sin atribuir**: una fila grande de **Sin atribuir** te dice qué herramienta aún necesita su identidad.
+Abre **Productos → Observabilidad de LLM** y ve a **Uso**. Ordena **Empleado**, **Equipo**, **Modelo**, **Proveedor** y **Aplicación / Servicio** por gasto, en los últimos 7 días si no eliges otro periodo. Las llamadas que no nombran a nadie se cuentan en **Sin atribuir**: una fila grande de **Sin atribuir** te dice qué herramienta aún necesita su identidad.
 
 ### Las métricas de los asistentes de programación se cuentan junto a las llamadas de tus aplicaciones
 

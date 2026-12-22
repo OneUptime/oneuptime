@@ -1,0 +1,138 @@
+//! The background jobs this server does less of than Node did, each with
+//! the GitHub issue that tracks its port (#14403). For jobs it is what
+//! `ou_app::not_served::NOT_SERVED` is for routes; `ou_app::not_ported`
+//! keeps the same register for routes and for Node's model hooks.
+//!
+//! # The register
+//!
+//! [`NOT_PORTED_JOBS`] has one entry per job, sorted by the job's name:
+//!
+//! - `job`: the job's name, as Node's `RunCron` and `JobDictionary` know it
+//!   (`<Folder>:<Job>`), and as the catalog lists it.
+//! - `gap`:
+//!   - [`Gap::NotRun`]: the Rust code does not do the job's work: it does
+//!     nothing, stamps a date, a "told" flag, a status or a count, or does
+//!     something Node did not, which would do harm. The catalog
+//!     neither schedules nor takes the job
+//!     ([`crate::catalog::DomainExecutorRegistry::runs`]), so no run of it is
+//!     ever recorded as a success, and a run someone queues fails, saying so.
+//!     The start-up log and `/api/runtime-info` (`unportedJobs`) name it.
+//!   - [`Gap::Partial`]: it does real work, but less than Node did. It runs;
+//!     the start-up log and `/api/runtime-info` (`partlyPortedJobs`) say what
+//!     it leaves out.
+//! - `issue`: the issue on github.com/OneUptime/oneuptime that tracks the
+//!   port.
+//! - `missing`: what Node did that this server does not, in one sentence.
+//!
+//! # Changing it
+//!
+//! - Port a job: remove its entry in the same change (or make a `NotRun`
+//!   entry `Partial`, saying what is still missing), and give the job a test
+//!   that makes its input the way production does and checks the effect (a
+//!   row made, a message or request sent), not a date it stamped.
+//! - Find a job that does less than Node did: add it here, in name order,
+//!   with the issue that tracks it (file one when there is none). Prefer
+//!   `NotRun` to a run that reports a success for work it did not do.
+//!
+//! The tests in `tests/not_ported.rs` keep the register in order: every
+//! entry names a catalog job once, in name order, with an issue and a
+//! sentence.
+
+use serde::Serialize;
+
+/// How much of a job's work this server does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Gap {
+    /// None of it: the job is neither scheduled nor run.
+    NotRun,
+    /// A part of it: the job runs, and does less than Node's did.
+    Partial,
+}
+
+/// A job this server does less of than Node did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotPortedJob {
+    /// The job's name (`<Folder>:<Job>`).
+    pub job: &'static str,
+    /// How much of its work this server does.
+    pub gap: Gap,
+    /// The GitHub issue that tracks its port.
+    pub issue: u32,
+    /// What Node did that this server does not.
+    pub missing: &'static str,
+}
+
+impl NotPortedJob {
+    /// The issue's address.
+    pub fn issue_url(&self) -> String {
+        issue_url(self.issue)
+    }
+}
+
+/// The address of issue `number` of OneUptime's repository.
+pub fn issue_url(number: u32) -> String {
+    format!("https://github.com/OneUptime/oneuptime/issues/{number}")
+}
+
+/// `job`, whose work this server does not do: never scheduled, never run.
+pub const fn not_run(job: &'static str, issue: u32, missing: &'static str) -> NotPortedJob {
+    NotPortedJob {
+        job,
+        gap: Gap::NotRun,
+        issue,
+        missing,
+    }
+}
+
+/// `job`, which runs and does a part of its work.
+pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> NotPortedJob {
+    NotPortedJob {
+        job,
+        gap: Gap::Partial,
+        issue,
+        missing,
+    }
+}
+
+/// The jobs this server does less of than Node did, sorted by name.
+pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[];
+
+/// `job`'s entry in [`NOT_PORTED_JOBS`], if it has one.
+pub fn not_ported_job(job: &str) -> Option<&'static NotPortedJob> {
+    NOT_PORTED_JOBS
+        .binary_search_by(|entry| entry.job.cmp(job))
+        .ok()
+        .and_then(|index| NOT_PORTED_JOBS.get(index))
+}
+
+/// Whether `job`'s work is not done here at all ([`Gap::NotRun`]).
+pub fn is_not_run(job: &str) -> bool {
+    not_ported_job(job).is_some_and(|entry| entry.gap == Gap::NotRun)
+}
+
+/// The register's entries of `gap`, in name order.
+pub fn jobs_of(gap: Gap) -> impl Iterator<Item = &'static NotPortedJob> {
+    NOT_PORTED_JOBS.iter().filter(move |entry| entry.gap == gap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{issue_url, not_run, partial, Gap};
+
+    #[test]
+    fn an_entry_says_its_gap_and_its_issue() {
+        let entry = not_run("A:B", 1, "Node did it.");
+        assert_eq!(entry.gap, Gap::NotRun);
+        assert_eq!(
+            entry.issue_url(),
+            "https://github.com/OneUptime/oneuptime/issues/1"
+        );
+        assert_eq!(partial("A:B", 2, "Some.").gap, Gap::Partial);
+        assert_eq!(
+            issue_url(14403),
+            "https://github.com/OneUptime/oneuptime/issues/14403"
+        );
+    }
+}

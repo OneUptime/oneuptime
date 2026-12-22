@@ -158,13 +158,16 @@
  *              Monitor.keepResponseContent. ?content=off: the monitor keeps
  *              no response content - an Incoming Request monitor's overview
  *              then gets its latest request with no headers or body.
- *   ?criteria= logs | several: a Logs monitor, "Checkout logs", whose
- *              Criteria page (/monitors/<TELEMETRY_MONITOR_ID>/criteria) is
- *              the production one rather than the stub every other monitor
- *              has: "logs" holds the rule Too many errors makes (Error and
- *              Fatal logs, more than 10 in 5 minutes, an alert), "several"
- *              two rules (more than 10 an alert, more than 100 an
- *              incident), which the page shows in full.
+ *   ?criteria= logs | several | owners: a Logs monitor, "Checkout logs",
+ *              whose Criteria page (/monitors/<TELEMETRY_MONITOR_ID>/criteria)
+ *              is the production one rather than the stub every other
+ *              monitor has: "logs" holds the rule Too many errors makes
+ *              (Error and Fatal logs, more than 10 in 5 minutes, an alert),
+ *              "several" two rules (more than 10 an alert, more than 100 an
+ *              incident), which the page shows in full. "owners" is
+ *              "several" naming people (#13790): the incident is owned by
+ *              Sam Rivera, Jordan Patel and Checkout SRE, its Incident
+ *              Commander is Sam, and the alert is Maya's.
  *
  * A telemetry monitor's rule preview (POST /telemetry/<signal>/monitor-
  * preview) is answered with a steady count per window and one spike two
@@ -245,6 +248,7 @@ import MonitorFeed, {
 import MonitorOwnerTeam from "Common/Models/DatabaseModels/MonitorOwnerTeam";
 import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
 import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
+import MonitorSecret from "Common/Models/DatabaseModels/MonitorSecret";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTimeline";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
@@ -385,7 +389,9 @@ const componentsMode =
 const languageMode = ["de", "fa"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
-const criteriaMode = ["logs", "several"].includes(params.get("criteria"))
+const criteriaMode = ["logs", "several", "owners"].includes(
+  params.get("criteria"),
+)
   ? params.get("criteria")
   : null;
 // ?settings=1: the subject monitor's Settings page is the production one.
@@ -1113,6 +1119,7 @@ for (const modelType of [
 // Settings > Monitor Templates: no template yet, and no saved view of its table.
 table(MonitorTemplate);
 table(TableView);
+table(MonitorSecret);
 
 // The id the fixture answers Create Monitor's create with (a stub page).
 const CREATED_MONITOR_ID = ID.monitor(100);
@@ -2447,6 +2454,20 @@ for (const typeKey of TYPE_KEYS) {
 const TELEMETRY_MONITOR_ID = ID.monitor(200);
 const TELEMETRY_MONITOR_NAME = "Checkout logs";
 
+/*
+ * ?criteria=owners: the role the incident's criteria give Sam Rivera, and
+ * the incident's owners and the alert's (#13790) - people the reader, who
+ * is not the server's master admin, may not read from the User model.
+ */
+const incidentCommander =
+  criteriaMode === "owners"
+    ? insert(IncidentRole, {
+        name: "Incident Commander",
+        color: new Color("#dc2626"),
+        canAssignMultipleUsers: false,
+      })
+    : null;
+
 function telemetryRuleSteps(mode) {
   const steps = MonitorSteps.getDefaultMonitorSteps({
     monitorType: MonitorType.Logs,
@@ -2471,7 +2492,7 @@ function telemetryRuleSteps(mode) {
     translator: createTranslator(undefined, "en"),
   });
 
-  if (mode === "several") {
+  if (mode === "several" || mode === "owners") {
     const instances =
       step.data.monitorCriteria.data.monitorCriteriaInstanceArray;
     const second = MonitorCriteriaInstance.clone(instances[0]);
@@ -2493,10 +2514,26 @@ function telemetryRuleSteps(mode) {
           incidentSeverityId: incidentSeverities.sev1.id,
           autoResolveIncident: true,
           onCallPolicyIds: [],
+          ...(mode === "owners"
+            ? {
+                ownerUserIds: [people.sam.id, people.jordan.id],
+                ownerTeamIds: [team.id],
+                incidentMemberRoles: [
+                  { roleId: incidentCommander.id, userId: people.sam.id },
+                ],
+              }
+            : {}),
         },
       ],
       alerts: [],
     };
+
+    // "owners": the alert the first rule raises is Maya's.
+    if (mode === "owners") {
+      for (const alert of instances[0].data.alerts || []) {
+        alert.ownerUserIds = [people.maya.id];
+      }
+    }
     step.data.monitorCriteria.data.monitorCriteriaInstanceArray = [
       second,
       ...instances,
@@ -2976,7 +3013,7 @@ ModelAPI.getList = async (options) => {
   });
   const records = sortRecords(
     (known?.records || []).filter((record) => {
-      return matches(record, options.query);
+      return matches(record, readableQuery(options.modelType, options.query));
     }),
     options.sort,
   );
@@ -2989,6 +3026,34 @@ ModelAPI.getList = async (options) => {
     limit,
   };
 };
+
+/*
+ * The User model, as the server answers it (TenantPermission): a person
+ * reads their own account and nobody else's. A read that names anyone else
+ * - or names people by a list of ids, as a page naming the people a record
+ * holds would - is refused whole; one that names nobody is kept to the
+ * reader's own row. The server's master admin (?admin=1) reads every
+ * account. A page names a project's people through its memberships
+ * (TeamMember), which every member may read (#13790).
+ */
+function readableQuery(modelType, query) {
+  if (tableName(modelType) !== tableName(User) || isServerMasterAdmin) {
+    return query;
+  }
+  const asked = query?._id;
+  const ownId = String(people.maya.id);
+  if (
+    asked !== undefined &&
+    ((typeof asked === "object" && !(asked instanceof ObjectID)) ||
+      String(asked) !== ownId)
+  ) {
+    throw fail(
+      422,
+      "You do not have permission to access another user's User.",
+    );
+  }
+  return { ...(query || {}), _id: ownId };
+}
 
 ModelAPI.count = async (options) => {
   const modelName = tableName(options.modelType);
@@ -3919,6 +3984,21 @@ async function handleApi(method, options) {
     headers: serialize(options.headers) || {},
   });
   const parsed = new window.URL(url);
+
+  // Batched exemplar availability check (#11778): monitor metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
 
   /*
    * GET /global-config/vars, which anybody may read, as the server answers

@@ -31,7 +31,7 @@ const ExceptionsAISideMenu: FunctionComponent = (): ReactElement => {
         },
         {
           link: {
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.EXCEPTIONS_AI_LOGS] as Route,
             ),

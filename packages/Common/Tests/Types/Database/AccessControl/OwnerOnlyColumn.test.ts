@@ -11,7 +11,6 @@ import OwnerOnlyColumn, {
   isOwnerOnlyColumn,
 } from "../../../../Types/Database/AccessControl/OwnerOnlyColumn";
 import { describe, expect, test } from "@jest/globals";
-import "reflect-metadata";
 
 class WebhookLike {
   public name: string | undefined = undefined;

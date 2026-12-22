@@ -13,6 +13,19 @@ import ModelAPI, {
   RequestOptions as ModelAPIRequestOptions,
 } from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
+
+/*
+ * The Discovery page's live updates: the scans on the page that run, or
+ * whose next run is due, read again every ten seconds - and since #12692
+ * through useVisibilityAwareInterval: nothing while the tab is hidden (as
+ * the browser says it, document.visibilityState, with its event), once on
+ * coming back, and never a read on top of one still running.
+ */
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -54,10 +67,17 @@ async function tick(
   });
 }
 
-function setHidden(hidden: boolean): void {
-  Object.defineProperty(document, "hidden", {
+/*
+ * The tab hidden or shown, as the browser says it, without the
+ * visibilitychange event a change sends: a page opened in a background
+ * tab, or a change no listener heard.
+ */
+function setVisibilityQuietly(state: "visible" | "hidden"): void {
+  Object.defineProperty(document, "visibilityState", {
     configurable: true,
-    value: hidden,
+    get: (): DocumentVisibilityState => {
+      return state;
+    },
   });
 }
 
@@ -82,7 +102,8 @@ function stallUntilRequestTimeout(): void {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   jest.setSystemTime(new Date("2026-09-09T12:00:00Z"));
-  setHidden(false);
+  // Every ten seconds exactly: the hook's spread of up to 10% pinned.
+  tickOnTheInterval();
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
   jest
     .spyOn(API, "getFriendlyMessage")
@@ -98,6 +119,7 @@ afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
   jest.useRealTimers();
+  resetTabVisibility();
 });
 
 describe("Discovery scan live updates", () => {
@@ -308,37 +330,50 @@ describe("Discovery scan live updates", () => {
     act(() => {
       result.current.onRowsLoaded([scan()]);
     });
-    act(() => {
-      setHidden(true);
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    await setTabVisibility("hidden");
     expect(result.current.isPaused).toBe(true);
     await tick(60000);
     expect(getListSpy).not.toHaveBeenCalled();
-    await act(async () => {
-      setHidden(false);
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    await setTabVisibility("visible");
     expect(getListSpy).toHaveBeenCalledTimes(1);
     expect(result.current.isPaused).toBe(false);
+  });
+
+  test("hidden for an hour it reads nothing, and nothing ticks; shown again, once at once, and again ten seconds later (#12692)", async () => {
+    const { result } = renderHook(useDiscoveryScanLiveUpdates);
+    act(() => {
+      result.current.onRowsLoaded([scan()]);
+    });
+    await tick();
+    expect(getListSpy).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("hidden");
+    // No timer is left to wake the hidden tab every ten seconds.
+    expect(jest.getTimerCount()).toBe(0);
+    await tick(60 * 60 * 1000);
+    expect(getListSpy).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("visible");
+    expect(getListSpy).toHaveBeenCalledTimes(2);
+
+    await tick(DISCOVERY_REFRESH_INTERVAL_MS - 1000);
+    expect(getListSpy).toHaveBeenCalledTimes(2);
+    await tick(1000);
+    expect(getListSpy).toHaveBeenCalledTimes(3);
   });
 
   test("visibility stays in sync when active scans disappear while hidden and later reload", async () => {
     const { result } = renderHook(useDiscoveryScanLiveUpdates);
     act(() => {
       result.current.onRowsLoaded([scan()]);
-      setHidden(true);
-      document.dispatchEvent(new Event("visibilitychange"));
     });
+    await setTabVisibility("hidden");
     expect(result.current.isPaused).toBe(true);
     act(() => {
       result.current.onRowsLoaded([scan({ status: "Completed" })]);
     });
     expect(result.current.activeCount).toBe(0);
-    await act(async () => {
-      setHidden(false);
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    await setTabVisibility("visible");
     expect(result.current.isPaused).toBe(false);
     expect(getListSpy).not.toHaveBeenCalled();
     act(() => {
@@ -350,11 +385,11 @@ describe("Discovery scan live updates", () => {
   });
 
   test("loading rows synchronizes the current visibility even if no event was observed", async () => {
-    setHidden(true);
+    setVisibilityQuietly("hidden");
     const { result } = renderHook(useDiscoveryScanLiveUpdates);
     expect(result.current.isPaused).toBe(true);
     act(() => {
-      setHidden(false);
+      setVisibilityQuietly("visible");
       result.current.onRowsLoaded([scan()]);
     });
     expect(result.current.isPaused).toBe(false);
@@ -363,7 +398,8 @@ describe("Discovery scan live updates", () => {
   });
 
   test("a recurring run that becomes due while hidden refreshes when the tab becomes visible", async () => {
-    setHidden(true);
+    // Opened in a background tab.
+    setVisibilityQuietly("hidden");
     const { result } = renderHook(useDiscoveryScanLiveUpdates);
     const original: NetworkDeviceDiscoveryScan = scan({
       status: "Completed",
@@ -375,10 +411,7 @@ describe("Discovery scan live updates", () => {
     });
     await tick(60000);
     expect(getListSpy).not.toHaveBeenCalled();
-    await act(async () => {
-      setHidden(false);
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    await setTabVisibility("visible");
     expect(result.current.isPaused).toBe(false);
     expect(getListSpy).toHaveBeenCalledTimes(1);
     expect(result.current.getScan(original).status).toBe("In Progress");

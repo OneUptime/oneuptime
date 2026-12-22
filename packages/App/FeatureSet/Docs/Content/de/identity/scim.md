@@ -100,7 +100,7 @@ Mit Statusseiten-SCIM stellen Identitätsanbieter private Benutzer von Statussei
 1. **Die Einstellungen der Statusseite öffnen**
 
    - Öffnen Sie **Statusseiten** und wählen Sie Ihre Statusseite
-   - Gehen Sie zu **Sicherheit** > **SCIM**
+   - Gehen Sie zu **Erweitert** > **Zugriff & Sicherheit** und öffnen Sie den Tab **SCIM**
 
 2. **SCIM-Einstellungen festlegen**
 

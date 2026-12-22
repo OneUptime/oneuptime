@@ -13,7 +13,7 @@
 
 - **OneUptime が接続**: 接続文字列を貼り付けます。接続文字列は暗号化して保存され、OneUptime のワーカーだけが使い、二度と表示されません。
 - **自社ネットワーク内のプローブが接続**: プローブを 1 つ選び、そのプローブ上で接続文字列を保持している環境変数の名前を指定します ( `ORDERS_DB_URL` など)。接続文字列がネットワークの外に出ることはありません。 [カスタムプローブ](/docs/probe/custom-probe) を参照してください。
-- **自社のデータベースエージェントが接続**: [Database Agent](/docs/telemetry/databases) がすでに横で動いているデータベースサーバーを選び、そのサーバー上で読み取るデータベースの名前を指定します。エージェントは自身の環境のログインでデータベースを読み取るため、OneUptime にログインは保存されません。 [Database Agent 経由](#database-agent-経由) を参照してください。
+- **自社のデータベースエージェントが接続**: [Database Agent](/docs/telemetry/databases) がすでに横で動いているデータベースサーバーを選び、そのサーバー上で読み取るデータベースの名前を指定します（MySQL と MariaDB では、データベース名を空のままにすると、そのログインが読み取れるすべてのデータベースを監視します）。エージェントは自身の環境のログインでデータベースを読み取るため、OneUptime にログインは保存されません。 [Database Agent 経由](#database-agent-経由) を参照してください。
 
 データセキュリティ用にすでに接続されているデータベースも、接続作業なしで監視されます。 [クラウド接続](/docs/telemetry/cloud-accounts) が見つけたすべての BigQuery データセットも同様です。
 
@@ -25,7 +25,7 @@
 
 Database Agent はすでにデータベースサーバーに到達し、そのメトリクスを送信しています。所有者が有効にすれば、そのサーバーの PostgreSQL、MySQL、MariaDB のデータベースをデータオブザーバビリティ用に読み取ることもできます: エージェントの `.env` に `ONEUPTIME_DATA_OBSERVABILITY=true` を追加し、 `docker compose up -d` を実行してください。それまでは、エージェントは **データオブザーバビリティがオフ** と表示され、エージェント経由で接続したデータベースには必要な対処が表示されます。
 
-OneUptime はエージェントに、読み取るデータベースと実行時期が来たチェックを、それぞれの種類と、読み取るテーブルと列とともに伝えます。ステートメントやログインを送ることはありません。エージェントは、OneUptime 自身のコレクターが使うのと同じ固定の形から、すべてのステートメントを自分で組み立て、それぞれを 30 秒の制限付きの読み取り専用トランザクションで実行します。チェックが参照するすべてのテーブルと列が直前に読み取ったカタログにある場合にだけそのチェックを実行し、チェックが比較に使うすべての値をバインドし、チェックごとに数値を 1 つだけ返します。行を返すことはありません。 **カスタム SQL** と **失敗した行** のチェックは、エージェントの所有者が `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` を設定した場所でだけ実行されます。それ以外の場所ではその旨が表示され、他のチェックはすべて実行されます。
+OneUptime はエージェントに、読み取るデータベース（MySQL または MariaDB サーバーでデータベースが指定されていない場合は、アクセス可能なすべての非システムデータベース）と実行時期が来たチェックを、それぞれの種類と、読み取るテーブルと列とともに伝えます。ステートメントやログインを送ることはありません。エージェントは、OneUptime 自身のコレクターが使うのと同じ固定の形から、すべてのステートメントを自分で組み立て、それぞれを 30 秒の制限付きの読み取り専用トランザクションで実行します。チェックが参照するすべてのテーブルと列が直前に読み取ったカタログにある場合にだけそのチェックを実行し、チェックが比較に使うすべての値をバインドし、チェックごとに数値を 1 つだけ返します。行を返すことはありません。 **カスタム SQL** と **失敗した行** のチェックは、エージェントの所有者が `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` を設定した場所でだけ実行されます。それ以外の場所ではその旨が表示され、他のチェックはすべて実行されます。
 
 エージェントは `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` (またはコレクターのログイン) でカタログを読み取り、 `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` (またはカタログのログイン) でチェックを実行します。それぞれには、下のタブに記載されている権限だけを付与してください。エージェントの README にすべての変数が記載されています。
 
@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-接続文字列は `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` です。OneUptime は `pg_class`、`pg_stat_user_tables`、`pg_attribute` を読み取ります: 挿入、更新、削除のカウンターが動いたときにテーブルが変更されたとみなし、スキャンのカウンターが動いたときに読み取られたとみなします。
+PostgreSQL 10 以降が必要です。接続文字列は `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` です。OneUptime は `pg_class`、`pg_stat_user_tables`、`pg_attribute` を読み取ります: 挿入、更新、削除のカウンターが動いたときにテーブルが変更されたとみなし、スキャンのカウンターが動いたときに読み取られたとみなします。
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` があれば、OneUptime は収集と収集の間の書き込みと読み取りを把握できます。ない場合でも、 `information_schema.TABLES` から各テーブルが最後に変更された日時はわかります。
+MySQL 5.7 以降または MariaDB 10.1 以降が必要です。`performance_schema` があれば、OneUptime は収集と収集の間の書き込みと読み取りを把握できます。ない場合でも、 `information_schema.TABLES` から各テーブルが最後に変更された日時はわかります。データベースを指定するとそのデータベースだけを監視し、省略して `orders.*` の代わりに `*.*` に権限を付与すると、サーバー固有のデータベースを除く、ログインが読み取れるすべてのデータベースを監視します。
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle は Oracle クライアントをインストールせずに独自のプロトコルで読み取ります: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`。ログインは読み取り可能なテーブルだけを参照できます。監視する各テーブルに `READ` を付与してください。クエリはできますが、ロックや変更はできません。`SELECT_CATALOG_ROLE` で OneUptime は各テーブルのサイズを読み取り、`ALL_TAB_MODIFICATIONS` は各テーブルの最後の統計以降の挿入、更新、削除と、最後に変更された時刻を示します。
+Oracle Database 12.1 以降が必要です。Oracle は Oracle クライアントをインストールせずに独自のプロトコルで読み取ります: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`。ログインは読み取り可能なテーブルだけを参照できます。監視する各テーブルに `READ` を付与してください。クエリはできますが、ロックや変更はできません。`SELECT_CATALOG_ROLE` で OneUptime は各テーブルのサイズを読み取り、`ALL_TAB_MODIFICATIONS` は各テーブルの最後の統計以降の挿入、更新、削除と、最後に変更された時刻を示します。
 @tab Amazon Athena
 1 つの Glue データベースが 1 つのデータベースです。テーブルとビュー、その列と統計、各 Iceberg テーブルの最後のコミットは Glue Data Catalog の API から読み取り、データは読まず、費用もかかりません。チェックは指定したワークグループで Athena クエリとして実行されます。`glue:GetDatabase` と `glue:GetTables` を呼び出せ、チェックのためにテーブルのデータへの読み取りアクセスを持ってワークグループで Athena クエリを実行できる IAM ユーザーまたはロールのキーで接続します:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB は独自のドライバーで読み取ります: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`、またはレプリカセットのホストを指定した `mongodb://`。パスにデータベースがあれば、監視するのはそのデータベースだけです。ない場合はログインが読み取れるすべてのデータベースを監視し、`readAnyDatabase` の代わりに `{ role: "read", db: "orders" }` を付与するとひとつに限定できます。各コレクションのドキュメント、サイズ、書き込みは `$collStats` から、最後にドキュメントを受け取った時刻は最新の `_id` から取得します。フィールドはバリデーターの JSON スキーマから、ない場合は最新の 100 件のドキュメントのフィールド名と型から取得します。これらはデータベース内で算出されるため、値が外に出ることはありません。ドキュメントはセカンダリがあればセカンダリで読み取り、カスタムチェックは JSON 形式の集計パイプラインです。
+MongoDB 4.4 以降が必要です。MongoDB は独自のドライバーで読み取ります: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`、またはレプリカセットのホストを指定した `mongodb://`。パスにデータベースがあれば、監視するのはそのデータベースだけです。ない場合はログインが読み取れるすべてのデータベースを監視し、`readAnyDatabase` の代わりに `{ role: "read", db: "orders" }` を付与するとひとつに限定できます。各コレクションのドキュメント、サイズ、書き込みは `$collStats` から、最後にドキュメントを受け取った時刻は最新の `_id` から取得します。フィールドはバリデーターの JSON スキーマから、ない場合は最新の 100 件のドキュメントのフィールド名と型から取得します。これらはデータベース内で算出されるため、値が外に出ることはありません。ドキュメントはセカンダリがあればセカンダリで読み取り、カスタムチェックは JSON 形式の集計パイプラインです。
 @tab Microsoft Dataverse
 OneUptime はアプリとして環境にサインインします。Microsoft Entra ID でアプリを登録し、クライアントシークレットを作成します。次に、そのアプリをアプリケーションユーザーとして環境に追加します: Power Platform admin center で環境を開き、**Settings** > **Users + permissions** > **Application users** > **New app user** を選びます。監視するテーブルを読み取れるセキュリティロールを割り当ててください。
 

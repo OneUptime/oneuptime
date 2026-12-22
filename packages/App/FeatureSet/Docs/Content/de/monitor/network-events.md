@@ -122,6 +122,8 @@ Der Syslog-Empfänger ist standardmäßig eingeschaltet. Seine Einstellungen sin
 | `PROBE_SYSLOG_RECEIVER_PORT` | Der Port, für UDP und TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | Weitergeleitete Nachrichten pro Minute, über alle Geräte hinweg | `600` |
 
+Auf `probe-1`, der Sonde, die ein selbst gehostetes OneUptime mit Docker Compose betreibt, setzen Sie die ersten beiden in `config.env` als `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` und `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` und führen dann `npm start` aus. Sie nutzt das eigene Netzwerk des Servers und hat keine Rechte für einen Port unter 1024, etwa 514.
+
 Über dem Limit leitet die Sonde weiterhin die Nachrichten weiter, die sie als Netzwerkereignisse liest, noch einmal so viele, damit eine Flut von Routinezeilen nicht die eine verdrängt, die einen Verbindungsausfall meldet. Eine Sonde, die älter ist als diese Funktion, lauscht nur, wenn sie mit `PROBE_SYSLOG_RECEIVER_ENABLED=true` gestartet wird, und nur über UDP: Aktualisieren Sie sie.
 
 ### Cisco IOS, IOS XE und NX-OS

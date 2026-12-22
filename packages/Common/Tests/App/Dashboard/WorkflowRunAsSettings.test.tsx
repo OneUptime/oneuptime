@@ -74,6 +74,7 @@ jest.mock("react-i18next", () => {
 const WORKFLOW_ID: string = "c1c1c1c1-0000-4000-8000-000000000001";
 const ROLE_ID: string = "c1c1c1c1-0000-4000-8000-0000000000c1";
 const OTHER_ROLE_ID: string = "c1c1c1c1-0000-4000-8000-0000000000c2";
+const OWNED_ROLE_ID: string = "c1c1c1c1-0000-4000-8000-0000000000c3";
 const PATH: string = `/dashboard/${PROJECT_ID}/workflows/${WORKFLOW_ID}/settings`;
 
 const PAGE_PROPS: PageComponentProps = {
@@ -123,12 +124,13 @@ function grant(permissions: Array<Permission>): void {
   } as unknown as ReturnType<typeof PermissionUtil.getProjectPermissions>);
 }
 
-// Two custom roles: one holding Incident Member, one holding Project Admin.
+// Custom roles: Incident Responder (All), Almost Admin (All), Owned Only (Owned).
 function rolesAndPermissions(modelType: unknown): Array<BaseModel> {
   if (modelType === CustomRole) {
     return [
       [ROLE_ID, "Incident Responder"],
       [OTHER_ROLE_ID, "Almost Admin"],
+      [OWNED_ROLE_ID, "Owned Only"],
     ].map(([id, name]: Array<string>): BaseModel => {
       const role: CustomRole = new CustomRole();
       role._id = id!;
@@ -140,13 +142,14 @@ function rolesAndPermissions(modelType: unknown): Array<BaseModel> {
 
   if (modelType === CustomRolePermission) {
     return [
-      [ROLE_ID, Permission.IncidentMember],
-      [OTHER_ROLE_ID, Permission.ProjectAdmin],
-    ].map(([roleId, permission]: Array<string>): BaseModel => {
+      [ROLE_ID, Permission.IncidentMember, PermissionScope.All],
+      [OTHER_ROLE_ID, Permission.ProjectAdmin, PermissionScope.All],
+      [OWNED_ROLE_ID, Permission.IncidentMember, PermissionScope.Owned],
+    ].map(([roleId, permission, scope]: Array<string>): BaseModel => {
       const row: CustomRolePermission = new CustomRolePermission();
       row.customRoleId = new ObjectID(roleId!);
       row.permission = permission as Permission;
-      row.scope = PermissionScope.All;
+      row.scope = scope as PermissionScope;
       row.labels = [];
       return row;
     });
@@ -570,5 +573,27 @@ describe("the card, of a workflow an API key gave its Run As", () => {
       );
     });
     expect(card).toHaveTextContent("Incident Responder");
+    expect(
+      screen.queryByTestId("workflow-run-as-owned-scope-warning"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("warns when running as a custom role whose permissions are scoped to Only resources they own (#14380)", async () => {
+    stored = {
+      runAs: WorkflowRunAs.CustomRole,
+      roleId: OWNED_ROLE_ID,
+      givenBy: "Jane Doe",
+    };
+
+    await openPage(`#${WORKFLOW_RUN_AS_PLACE}`);
+
+    const warning: HTMLElement = await screen.findByTestId(
+      "workflow-run-as-owned-scope-warning",
+    );
+
+    expect(warning).toHaveTextContent(
+      "None of this role's permissions apply to a workflow",
+    );
+    expect(warning).toHaveTextContent("Only resources they own");
   });
 });

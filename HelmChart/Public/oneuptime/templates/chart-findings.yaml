@@ -1,0 +1,35 @@
+{{- /*
+  What the chart found wrong with its values as it rendered (#12860), the
+  warnings NOTES.txt prints (oneuptime.chartFindings, _chart-findings.tpl),
+  where the app and diagnose.sh can read them after helm's output has
+  scrolled away, and under Argo CD, which never shows NOTES.txt:
+
+    findings.json  {"version": 1, "findings": [...]}: the app pod mounts it
+                   (oneuptime.chartFindings.volume) and lists each finding on
+                   Admin > OneUptime Health and in POST /api/admin/health/doctor.
+    findings.txt   one line a finding, SEVERITY|ID|WHAT IS WRONG|FIX, for
+                   HelmChart/Public/diagnose.sh, which reads it with kubectl
+                   alone.
+
+  Rendered on every install, with an empty list when there is nothing to say,
+  so the app can tell "nothing" from "not read". Nothing in it depends on when
+  it is rendered: the same values and cluster give the same ConfigMap.
+*/}}
+{{- $findings := (include "oneuptime.chartFindings" . | fromJson).findings | default list }}
+{{- $lines := list }}
+{{- range $findings }}
+{{- $lines = append $lines (printf "%s|%s|%s|%s" .severity .id (include "oneuptime.chartFindings.field" .words) (include "oneuptime.chartFindings.field" .fix)) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-chart-findings" .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: chart-findings
+    appname: oneuptime
+data:
+  findings.json: {{ dict "version" 1 "findings" $findings | toJson | quote }}
+  findings.txt: {{ join "\n" $lines | quote }}

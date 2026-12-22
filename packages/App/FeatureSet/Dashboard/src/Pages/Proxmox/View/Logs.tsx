@@ -107,6 +107,7 @@ const ProxmoxClusterLogs: FunctionComponent<
        * label: "Cluster" (as on the Metrics tab) instead of the raw OTel key.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`proxmox-cluster-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.ProxmoxCluster,

@@ -96,6 +96,14 @@ const PAIRS: Array<InterfaceSchemaPair> = [
         "the TOTP secrets the server hands a probe with the step, for its one-time codes; never set by users and never stored (MonitorStep.toDatabaseJSON)",
       secretValuesToHide:
         "the values of the Text secrets the server filled into the step, which it hands a probe to hide in its log (#10875); never set by users and never stored (MonitorStep.toDatabaseJSON)",
+      useHeadRequest:
+        "precomputed by the server before stripping monitorCriteria for Website probes (#11745); never set by users and never stored (MonitorStep.toDatabaseJSON)",
+      checkDnssec:
+        "precomputed by the server before stripping monitorCriteria for DNS probes (#11745); never set by users and never stored (MonitorStep.toDatabaseJSON)",
+      healthyErrorStatusCodes:
+        "precomputed by the server before stripping monitorCriteria for Website and API probes: the error statuses the criteria take as healthy, which a probe does not retry (#12305); never set by users and never stored (MonitorStep.toDatabaseJSON)",
+      retrySlowResponses:
+        "precomputed by the server before stripping monitorCriteria for Website and API probes: whether a probe retries a response slower than ten seconds (#12305); never set by users and never stored (MonitorStep.toDatabaseJSON)",
     },
   },
   {

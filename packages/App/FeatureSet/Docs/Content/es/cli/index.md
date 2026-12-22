@@ -27,6 +27,7 @@ Cada recurso de la API de OneUptime es un comando, 450 y más, desde `incident` 
 ## Antes de empezar
 
 - **Node.js y npm**, en una versión LTS actual, para instalar la CLI.
+- **Un equipo para el que esté compilada la CLI**: Linux en x64 o arm64, sea cual sea la distribución (Alpine, Debian 12 y Ubuntu 22.04 incluidas), macOS en Intel o Apple silicon, o Windows en x64 o arm64.
 - **Una clave de API de su proyecto.** Cree una en **Ajustes del proyecto → Avanzado → Claves de API** con **Crear Clave de API**: consulte [Crear una clave de API](/docs/api-reference/api-reference#crear-una-clave-de-api).
 - **En OneUptime Cloud, el plan Growth o superior.** Las claves de API de un proyecto solo funcionan con él: consulte [Claves de API y SCIM por debajo de su plan](/docs/api-reference/api-reference#claves-de-api-y-scim-por-debajo-de-su-plan).
 
@@ -45,6 +46,8 @@ O instale usted mismo el paquete `@oneuptime/cli` desde npm. Añade el comando `
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+Durante la instalación, el paquete descarga la CLI compilada para su equipo desde la versión de OneUptime en GitHub y la comprueba con la suma de verificación que contiene el paquete. Detrás de un proxy, pasa por el proxy que indica `HTTPS_PROXY` o el ajuste `https-proxy` de npm, y llega directamente a los hosts que enumera `NO_PROXY`. Sin acceso a GitHub, defina `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` con un espejo que tenga los archivos `oneuptime-cli-*` de la versión, o `ONEUPTIME_CLI_BINARY_PATH` con una CLI que haya compilado usted.
 
 La CLI se publica junto con OneUptime y tiene el mismo número de versión. En un OneUptime autoalojado, instale la CLI de la versión de su OneUptime, para que sus comandos coincidan con los registros que tiene su servidor:
 
@@ -74,7 +77,7 @@ Responde `Logged in successfully. Context "default" is now active.` En un OneUpt
 oneuptime whoami --check
 ```
 
-`login` guarda la clave sin consultarla con OneUptime. `--check` sí la consulta: muestra el proyecto de la clave, la versión de su OneUptime y la de la CLI, y qué instalar cuando las dos difieren. Si OneUptime rechaza la clave, consulte [Solución de problemas](/docs/cli/authentication#solución-de-problemas).
+`login` comprueba la clave con OneUptime antes de guardarla. `--check` también la consulta: muestra el proyecto de la clave, la versión de su OneUptime y la de la CLI, y qué instalar cuando las dos difieren. Si OneUptime rechaza la clave, consulte [Solución de problemas](/docs/cli/authentication#solución-de-problemas).
 
 ### Listar sus incidentes
 
@@ -100,14 +103,14 @@ La lista muestra cada tipo de registro con el que puede trabajar, y su comando, 
 | `oneuptime login [api-key] [instance-url]` | Verifica y guarda una clave de API y una dirección como contexto | [Autenticación](/docs/cli/authentication#iniciar-sesión) |
 | `oneuptime context list`, `use`, `current`, `delete` | Lista, cambia, muestra y elimina contextos guardados | [Autenticación](/docs/cli/authentication#contextos) |
 | `oneuptime whoami` | Muestra la URL y la clave de API que usará el siguiente comando, y con `--check` si OneUptime acepta la clave | [Autenticación](/docs/cli/authentication#comprobar-qué-usará-la-cli) |
-| `oneuptime doctor` | Comprueba credenciales, conectividad del servidor, coincidencia de versión de la CLI y estado de administración | [Referencia de comandos](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Comprueba credenciales, conectividad del servidor y coincidencia de versión de la CLI y, con una clave de API maestra, enumera lo que encontraron las comprobaciones del propio servidor | [Referencia de comandos](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Consulta o sigue registros de aplicación filtrados por servicio, gravedad o tiempo | [Referencia de comandos](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Imprime un script de autocompletado de shell para `bash`, `zsh` o `fish` | [Referencia de comandos](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Imprime un script de autocompletado de shell para `bash`, `zsh`, `fish` o `powershell` | [Referencia de comandos](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registra un despliegue, u otro cambio, para los gráficos y OneUptime AI | [Despliegues y cambios](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Hace que las comprobaciones de datos del proyecto coincidan con un archivo de tu repositorio | [Referencia de comandos](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Envía los artefactos de un proyecto de dbt después de una compilación a Observabilidad de datos | [Referencia de comandos](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | Envía los dSYM de una aplicación de iOS después de una compilación, para que sus fallos y bloqueos se lean por función | [Configuración para móviles](/docs/rum/mobile-setup#subir-tus-dsym) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Trabaja con un tipo de registro | [Operaciones de recursos](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | Trabaja con un tipo de registro | [Operaciones de recursos](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Lista los campos de un recurso y las opciones que los definen | [Operaciones de recursos](/docs/cli/resource-operations#ver-los-campos-de-un-recurso) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Hace lo que hacen los botones del panel en incidentes, alertas y mantenimientos programados | [Operaciones de recursos](/docs/cli/resource-operations#reconocer-resolver-y-añadir-notas) |
 | `oneuptime <resource> breakdown`, `export` | Desglosa el gasto en la nube de un período, o lo exporta como archivo FOCUS 1.2, para `cloud-cost` | [Informes y exportaciones](/docs/telemetry/cloud-costs#informes-y-exportaciones) |
@@ -124,8 +127,9 @@ Estas opciones funcionan con cada comando, antes o después de él:
 | `--api-key <key>` | La clave de API para este comando, en lugar de la guardada |
 | `--url <url>` | La dirección de su OneUptime para este comando |
 | `--context <name>` | Un contexto guardado para este comando, en lugar del actual |
-| `-o, --output <format>` | `table`, `json` o `wide`: consulte [Formatos de salida](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` o `wide`, `yaml`: consulte [Formatos de salida](/docs/cli/output-formats) |
 | `--json` | Lo mismo que `-o json` |
+| `-q, --quiet` | Imprime solo los ID de recursos, uno por línea |
 | `--no-color` | Imprime sin colores |
 | `-V, --version` | Imprime la versión de la CLI |
 | `-h, --help` | Muestra la ayuda del comando |

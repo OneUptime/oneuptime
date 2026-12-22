@@ -34,7 +34,7 @@ jest.mock("react-i18next", () => {
 });
 
 import AdminEnterprisePlugins from "../../../AdminDashboard/Index";
-import { EnterpriseSettingsSideMenuItems } from "../../../AdminDashboard/EnterpriseSettings";
+import { EnterpriseSettingsAuthSideMenuItems } from "../../../AdminDashboard/EnterpriseSettings";
 import SessionLengthPlugins from "../../../AdminDashboard/SessionLength/Plugins";
 import SessionLengthSideMenuItem from "../../../AdminDashboard/SessionLength/SessionLengthSideMenuItem";
 import {
@@ -140,11 +140,11 @@ describe("Settings > Session Length in the Enterprise Admin Dashboard", () => {
     );
   });
 
-  test("is part of the plugin the Enterprise image builds, with its side menu entry", () => {
+  test("is part of the plugin the Enterprise image builds, with its side menu entry beside Auth/SSO", () => {
     expect(AdminEnterprisePlugins.SettingsPages).toEqual(
       expect.arrayContaining([...(SessionLengthPlugins.SettingsPages || [])]),
     );
-    expect(SessionLengthPlugins.SettingsSideMenuItems).toBe(
+    expect(SessionLengthPlugins.SettingsAuthSideMenuItems).toBe(
       SessionLengthSideMenuItem,
     );
   });
@@ -198,10 +198,10 @@ describe("Settings > Session Length in the Enterprise Admin Dashboard", () => {
     );
   });
 
-  test("the Enterprise settings entries draw it whatever the license says", () => {
+  test("the Enterprise auth settings entries draw it whatever the license says", () => {
     jest.spyOn(Navigation, "isOnThisPage").mockReturnValue(false);
 
-    render(<EnterpriseSettingsSideMenuItems />);
+    render(<EnterpriseSettingsAuthSideMenuItems />);
 
     expect(screen.getByText("Session Length")).toBeInTheDocument();
   });

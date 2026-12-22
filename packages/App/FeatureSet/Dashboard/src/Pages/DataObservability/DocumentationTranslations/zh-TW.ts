@@ -32,7 +32,7 @@ PostgreSQL 或 SQL Server 的唯讀複本不會推動寫入計數器，因此 On
 
 - **由 OneUptime 連線**：貼上連線字串。它會加密儲存，而且不會再次顯示。
 - **由我網路中的探測器連線**：選擇此專案的一個探測器，並指定探測器上保存連線字串的環境變數名稱（例如 \`ORDERS_DB_URL\`）。連線字串永遠不會離開你的網路。請先將探測器更新到最新版本。
-- **由我的 Database Agent 連線**：選擇旁邊執行著 Database Agent 的資料庫伺服器，並指定該伺服器上要讀取的資料庫名稱。代理程式會使用自己的登入帳戶讀取它，因此 OneUptime 中不會儲存任何登入帳戶。只要代理程式的擁有者在其執行環境中設定 \`ONEUPTIME_DATA_OBSERVABILITY=true\`，它就會讀取 PostgreSQL、MySQL 和 MariaDB。
+- **由我的 Database Agent 連線**：選擇旁邊執行著 Database Agent 的資料庫伺服器，並指定該伺服器上要讀取的資料庫名稱（在 MySQL 和 MariaDB 上將資料庫名稱留空，即可監看其登入帳戶可讀取的所有資料庫）。代理程式會使用自己的登入帳戶讀取它，因此 OneUptime 中不會儲存任何登入帳戶。只要代理程式的擁有者在其執行環境中設定 \`ONEUPTIME_DATA_OBSERVABILITY=true\`，它就會讀取 PostgreSQL、MySQL 和 MariaDB。
 
 已經為資料安全連線的資料庫也會被監看。
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL 和 MariaDB（\`performance_schema\` 讓 OneUptime 能看到兩次收集之間的寫入）：
+MySQL 和 MariaDB（省略資料庫名稱並授予 \`*.*\` 上的權限，即可監看登入帳戶可讀取的所有資料庫；\`performance_schema\` 讓 OneUptime 能看到兩次收集之間的寫入）：
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -167,7 +167,7 @@ Microsoft Dataverse：一個環境就是一個資料庫，其資料表位於 \`d
 { "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "...", "clientId": "...", "clientSecret": "..." }
 \`\`\`
 
-每五分鐘，Web API 會提供每個資料表的定義、來自 Dataverse 每天產生一次的快照中的資料列數（因此最多落後一天），以及它最新的 \`modifiedon\`，也就是它的上次變更時間。它的欄位每小時讀取一次。每次讀取都計入應用程式的 Dataverse 要求限制，被要求放慢速度的收集會把剩下的部分留給下一次。一個環境本身就有數百個資料表，因此只監看核心業務資料表（帳戶、連絡人、潛在客戶、商機、報價、訂單、發票、產品、案例、電子郵件、電話、約會、工作和附註）以及你自己的自訂資料表。Microsoft 應用程式的資料表（\`msdyn_\`、\`adx_\` 以及其他 \`ms\` 前置詞）會被排除：需要監看其他資料表時，請像 \`"tables": ["msdyn_workorder"]\` 這樣指定。
+每五分鐘，Web API 會提供每個資料表的定義、來自 Dataverse 每天產生一次的快照中的資料列數（因此最多落後一天），以及它最新的 \`modifiedon\`，也就是它的上次變更時間。它的欄位每小時讀取一次。每次讀取都計入應用程式的 Dataverse 要求限制，被要求放慢速度的收集會把剩下的部分留給下一次。一個環境本身就有數百個資料表，因此只監看核心業務資料表（帳戶、連絡人、潛在客戶、商機、報價、訂單、發票、產品、案例、電子郵件、電話、約會、工作和附註）以及你自己的自訂資料表。Microsoft 應用程式的資料表（\`msdyn_\`、\`adx_\` 以及其他 \`ms\` 前置詞）會被排除，Microsoft 自己的解決方案不帶發行者前置詞新增的資料表（例如 \`aiinsightcard\`）也會被排除。需要監看其他資料表時，請在資料庫的 **設定** 中依邏輯名稱（例如 \`msdyn_workorder\`）指定，或在連線中像 \`"tables": ["msdyn_workorder"]\` 這樣指定。不再監看的資料表會連同其檢查和歷程記錄一起被遺忘，絕不會被回報為已刪除。
 
 資料檢查以唯讀 SQL 的形式在環境的 TDS 端點上執行，連接埠為 1433 或 5558。除非系統管理員將其關閉，否則它是開啟的；如果為它開啟了使用者層級存取控制，應用程式的角色需要 **Allow user to access TDS endpoint** 權限。它的 SQL 不支援規則運算式、不支援 \`WITH\`，也不支援取樣。
 

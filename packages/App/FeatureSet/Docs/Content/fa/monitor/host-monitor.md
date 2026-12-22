@@ -268,6 +268,7 @@ High CPU Utilization وقتی پیشنهاد می‌شود که دستگاه م�
 ## گام‌های بعدی
 
 :::cards
+- [میزبان‌ها بدون عامل](/docs/telemetry/hosts-agentless): میزبان‌های Linux، Windows، SNMP یا BMC سرور فیزیکی را بدون عامل از طریق یک پراب پایش کنید.
 - [کالکتور OpenTelemetry روی میزبان](/docs/telemetry/host-otel-collector): Collectorی را که این مانیتور می‌خواند نصب و پیکربندی کنید.
 - [مانیتور سرور / ماشین مجازی](/docs/monitor/server-monitor): مانیتور ماشین‌هایی که عامل داده را به آن می‌فرستد.
 - [مانیتور متریک‌ها](/docs/monitor/metrics-monitor): بر پایه هر متریکی، در سراسر میزبان‌ها و سرویس‌ها هشدار دهید.

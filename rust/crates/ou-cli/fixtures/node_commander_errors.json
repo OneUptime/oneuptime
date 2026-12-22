@@ -1,0 +1,747 @@
+[
+  {
+    "args": [
+      "incidnt"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'incidnt'\n(Did you mean incident?)"
+  },
+  {
+    "args": [
+      "xyzzy"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'xyzzy'"
+  },
+  {
+    "args": [
+      "--foo"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--foo'"
+  },
+  {
+    "args": [
+      "--foo",
+      "version"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--foo'"
+  },
+  {
+    "args": [
+      "version",
+      "--foo"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--foo'"
+  },
+  {
+    "args": [
+      "--vrsion"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--vrsion'\n(Did you mean --version?)"
+  },
+  {
+    "args": [
+      "--api-kye",
+      "x",
+      "whoami"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--api-kye'\n(Did you mean --api-key?)"
+  },
+  {
+    "args": [
+      "incident",
+      "lst"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'lst'\n(Did you mean list?)"
+  },
+  {
+    "args": [
+      "incident",
+      "get"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'id'"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--query"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--query <json>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--lmit",
+      "3"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--lmit'\n(Did you mean --limit?)"
+  },
+  {
+    "args": [
+      "incident",
+      "count-by-group"
+    ],
+    "exitCode": 1,
+    "stderr": "error: required option '--group-by <fields>' not specified"
+  },
+  {
+    "args": [
+      "incident",
+      "acknowledge"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'id'"
+  },
+  {
+    "args": [
+      "incident",
+      "add-note",
+      "x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: required option '--note <markdown>' not specified"
+  },
+  {
+    "args": [
+      "incident",
+      "create",
+      "--titl",
+      "x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--titl'\n(Did you mean --title?)"
+  },
+  {
+    "args": [
+      "incident",
+      "delete"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'id'"
+  },
+  {
+    "args": [
+      "incident",
+      "acknowledge",
+      "-18"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '-18'"
+  },
+  {
+    "args": [
+      "incident",
+      "get",
+      "x",
+      "--fields"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--fields <names>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--limit"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--limit <n>' argument missing"
+  },
+  {
+    "args": [
+      "login",
+      "--context-name"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--context-name <name>' argument missing"
+  },
+  {
+    "args": [
+      "context",
+      "use"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'name'"
+  },
+  {
+    "args": [
+      "context",
+      "nope"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'nope'"
+  },
+  {
+    "args": [
+      "dbt",
+      "uplod"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'uplod'\n(Did you mean upload?)"
+  },
+  {
+    "args": [
+      "completion"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'shell'"
+  },
+  {
+    "args": [
+      "whoami",
+      "--chek"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--chek'\n(Did you mean --check?)"
+  },
+  {
+    "args": [
+      "incident",
+      "get",
+      "--foo"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--foo'"
+  },
+  {
+    "args": [
+      "incident",
+      "get",
+      "-x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '-x'"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "-z"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '-z'"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--json=1"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--json=1'\n(Did you mean --json?)"
+  },
+  {
+    "args": [
+      "incident",
+      "fields",
+      "--foo"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--foo'"
+  },
+  {
+    "args": [
+      "incident",
+      "get",
+      "--fields",
+      "title"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'id'"
+  },
+  {
+    "args": [
+      "dsym",
+      "upload"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'paths'"
+  },
+  {
+    "args": [
+      "logs",
+      "--limit"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--limit <n>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "create",
+      "--data"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--data <json>' argument missing"
+  },
+  {
+    "args": [
+      "incident-state",
+      "lst"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'lst'\n(Did you mean list?)"
+  },
+  {
+    "args": [
+      "alert",
+      "acknowlege",
+      "x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'acknowlege'\n(Did you mean acknowledge?)"
+  },
+  {
+    "args": [
+      "--",
+      "--json"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command '--json'\n(Did you mean --rsion?)"
+  },
+  {
+    "args": [
+      "--",
+      "--vrsion"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command '--vrsion'\n(Did you mean --rsion?)"
+  },
+  {
+    "args": [
+      "incident",
+      "--",
+      "--x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command '--x'"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--all",
+      "--limit",
+      "5"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--all' cannot be used with option '--limit <n>'"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--skip",
+      "2",
+      "--all"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--all' cannot be used with option '--skip <n>'"
+  },
+  {
+    "args": [
+      "cloud-cost",
+      "breakdown",
+      "--by",
+      "x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--by <dimension>' argument 'x' is invalid. Allowed choices are service, region, account, resource, environment, app, tag, group."
+  },
+  {
+    "args": [
+      "cloud-cost",
+      "export",
+      "--period",
+      "yesterday"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--period <period>' argument 'yesterday' is invalid. Allowed choices are this-month, last-month, last-week, last-30-days."
+  },
+  {
+    "args": [
+      "cloud-cost",
+      "breakdown",
+      "--bogus"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--bogus'"
+  },
+  {
+    "args": [
+      "cloud-cost",
+      "nope"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'nope'"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--limit",
+      "x"
+    ],
+    "exitCode": 1,
+    "stderr": "Error: --limit takes a whole number, such as 10, and \"x\" is not one."
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--skip",
+      "-1"
+    ],
+    "exitCode": 1,
+    "stderr": "Error: --skip takes a whole number, such as 10, and \"-1\" is not one."
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--limit",
+      "1.5"
+    ],
+    "exitCode": 1,
+    "stderr": "Error: --limit takes a whole number, such as 10, and \"1.5\" is not one."
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--limit="
+    ],
+    "exitCode": 1,
+    "stderr": "Error: --limit takes a whole number, such as 10, and \"\" is not one."
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--limit",
+      "0x10"
+    ],
+    "exitCode": 1,
+    "stderr": "Error: --limit takes a whole number, such as 10, and \"0x10\" is not one."
+  },
+  {
+    "args": [
+      "incident",
+      "add-note",
+      "i1",
+      "--note",
+      "   "
+    ],
+    "exitCode": 1,
+    "stderr": "Error: --note needs the note's text."
+  },
+  {
+    "args": [
+      "incident",
+      "delete",
+      "-yz"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '-z'"
+  },
+  {
+    "args": [
+      "incident",
+      "--bogus"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--bogus'"
+  },
+  {
+    "args": [
+      "context",
+      "--x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--x'"
+  },
+  {
+    "args": [
+      "dbt",
+      "--target-path",
+      "x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--target-path'"
+  },
+  {
+    "args": [
+      "deploy",
+      "--attribute"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--attribute <key=value...>' argument missing"
+  },
+  {
+    "args": [
+      "doctor",
+      "--compose",
+      "--kubernetes",
+      "--bogus"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--bogus'\n(Did you mean --logs?)"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--sort"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--sort <json>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--skip"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--skip <n>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--fields"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--fields <names>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--bogus"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--bogus'"
+  },
+  {
+    "args": [
+      "span",
+      "list",
+      "--all"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--all'"
+  },
+  {
+    "args": [
+      "incident",
+      "get",
+      "--fields"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--fields <names>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "create",
+      "--file"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--file <path>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "update",
+      "--title",
+      "Disk full"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'id'"
+  },
+  {
+    "args": [
+      "incident",
+      "delete",
+      "i1",
+      "--bogus"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--bogus'"
+  },
+  {
+    "args": [
+      "incident",
+      "delete",
+      "--force"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'id'"
+  },
+  {
+    "args": [
+      "incident",
+      "count",
+      "--query"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--query <json>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "count",
+      "--bogus"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--bogus'"
+  },
+  {
+    "args": [
+      "incident",
+      "count-by-group",
+      "--query"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--query <json>' argument missing"
+  },
+  {
+    "args": [
+      "incident",
+      "count-by-group",
+      "--bogus"
+    ],
+    "exitCode": 1,
+    "stderr": "error: required option '--group-by <fields>' not specified"
+  },
+  {
+    "args": [
+      "monitor",
+      "acknowledge",
+      "m1"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'acknowledge'"
+  },
+  {
+    "args": [
+      "incident",
+      "start",
+      "i1"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown command 'start'"
+  },
+  {
+    "args": [
+      "incident",
+      "add-note",
+      "i1",
+      "--bogus"
+    ],
+    "exitCode": 1,
+    "stderr": "error: required option '--note <markdown>' not specified"
+  },
+  {
+    "args": [
+      "alert",
+      "add-note",
+      "a1",
+      "--note",
+      "Paged",
+      "--public"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--public'"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--query",
+      "{"
+    ],
+    "exitCode": 1,
+    "stderr": "Error: Invalid JSON: {\nIn Bash and zsh, wrap JSON in single quotes. Or put it in a file and use --file."
+  },
+  {
+    "args": [
+      "dsym",
+      "upload",
+      "--app"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '--app <name>' argument missing"
+  },
+  {
+    "args": [
+      "data-checks",
+      "apply"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'file'"
+  },
+  {
+    "args": [
+      "context",
+      "use",
+      "--json"
+    ],
+    "exitCode": 1,
+    "stderr": "error: missing required argument 'name'"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "--limit",
+      "5",
+      "--bogus",
+      "--",
+      "--x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '--bogus'"
+  },
+  {
+    "args": [
+      "incident",
+      "list",
+      "-x"
+    ],
+    "exitCode": 1,
+    "stderr": "error: unknown option '-x'"
+  },
+  {
+    "args": [
+      "incident",
+      "acknowledge",
+      "--",
+      "-18"
+    ],
+    "exitCode": 1,
+    "stderr": "Error: \"-18\" is not a valid ID. Pass a UUID (like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11) or friendly ID (like INC-18): `oneuptime incident list` shows them."
+  },
+  {
+    "args": [
+      "-o",
+      "xml",
+      "incident",
+      "list"
+    ],
+    "exitCode": 1,
+    "stderr": "error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml."
+  }
+]

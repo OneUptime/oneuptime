@@ -435,7 +435,7 @@ const GuidedSetupResourcePanel: FunctionComponent<ComponentProps> = (
     <aside
       data-testid={GUIDED_SETUP_PANEL_TEST_IDS.panel}
       aria-label={translator.translateText(GUIDED_SETUP_PANEL_COPY.title) || ""}
-      className="lg:sticky lg:top-6 lg:self-start"
+      className="lg:sticky lg:top-[calc(var(--app-header-height,0px)+1.5rem)] lg:self-start"
     >
       <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
         <div className="border-b border-gray-200 bg-white px-5 py-4">

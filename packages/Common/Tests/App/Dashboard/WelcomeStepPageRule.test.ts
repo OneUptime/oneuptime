@@ -190,10 +190,10 @@ describe("every step leads where its declarations say", () => {
 
 describe("the guided setups the docs name", () => {
   /*
-   * The four steps the docs table says open a guided setup, and the two of
+   * The five steps the docs table says open a guided setup, and the two of
    * them that send someone who may not create the record to a list.
    */
-  test("four steps open a guided setup, and two only for who may create its record", () => {
+  test("five steps open a guided setup, and two only for who may create its record", () => {
     const rows: Array<[WelcomeStep, PageMap | null, PageMap | null]> =
       WELCOME_STEPS.filter((entry: WelcomeStepEntry): boolean => {
         return Boolean(entry.guidedSetupPage);
@@ -212,6 +212,11 @@ describe("the guided setups the docs name", () => {
 
     expect(rows).toEqual([
       [WelcomeStep.Monitor, PageMap.MONITOR_GUIDED_SETUP, PageMap.MONITORS],
+      [
+        WelcomeStep.Infrastructure,
+        PageMap.INFRASTRUCTURE_GUIDED_SETUP,
+        PageMap.INFRASTRUCTURE_GUIDED_SETUP,
+      ],
       [
         WelcomeStep.Telemetry,
         PageMap.SERVICES_GUIDED_SETUP,

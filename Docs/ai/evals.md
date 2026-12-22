@@ -8,10 +8,16 @@ whether investigations and Ask AI's answers got better or worse. Run them before
 | `npm run ai-benchmark`                 | Does the investigation find a fault we planted, and cite the evidence for it?                   | A model key. No database, no project.        |
 | `npm run ai-eval -- --replay`          | On real incidents and alerts, does the changed AI find the root cause people wrote?             | A database with recordings, and a model key. |
 | `npm run ai-eval`                      | How did past runs score, from what was recorded? (No model is called.)                          | A database.                                  |
-| `npm run benchmark` in packages/Runner | Does the Code agent fix customer-shaped tasks, and how many rounds, tools, tokens and minutes?  | A model key. No database, no project.        |
+| `npm run ai-code-agent-benchmark`      | Does the Code agent fix customer-shaped tasks, and how many rounds, tools, tokens and minutes?  | A model key. No database, no project.        |
 | `npm run ask-ai-eval`                  | Does Ask AI propose the right setup plan, and answer a how-do-I from the right docs page?       | A model key. No database, no project.        |
 | `npm run ai-data-security-eval`        | Does each of Data Security's AI features answer its fixed cases right, from what it is sent?    | A model key. No database, no project.        |
+| `npm run ai-fast-model-eval`           | Can a smaller model take over the one-word calls: the confidence classification and the grade?  | A model key. No database, no project.        |
 | **Project Settings → AI → AI Results** | What came of the AI's work in production: pages avoided, fixes verified, root causes confirmed. | Nothing: it is a page in the product.        |
+
+Every tool above runs the Rust `oneuptime-ai-eval` binary (`rust/crates/ou-ai-eval`, subcommands `benchmark`,
+`investigation`, `code-agent`, `ask-ai`, `data-security`, and `fast-model`) directly against the Rust server's
+production prompts, tools, and parsers. You can also invoke it directly via
+`cargo run --manifest-path rust/Cargo.toml --bin oneuptime-ai-eval -- <subcommand> [options]`.
 
 Every command here reads its model key from the environment only: `AI_EVAL_LLM_API_KEY` for the model under test and
 `AI_EVAL_JUDGE_API_KEY` for a judge. They refuse `--api-key` and the like, which would stay in the shell's history
@@ -20,18 +26,26 @@ the database.
 
 ## What is recorded
 
-Every incident and alert investigation keeps a recording (`AIRunRecording`) once it completes: the context it started
-from, and every tool call it made with the text the tool returned. The text is what the model was shown, so it was
-already redacted and cut to size by the toolbox. A recording is:
+An incident or alert investigation keeps a recording (`AIRunRecording`) once it completes, when the server's sample
+takes it: the context it started from, and every tool call it made with the text the tool returned. The text is what
+the model was shown, so it was already redacted and cut to size by the toolbox. A recording is:
 
+- **off until the server's operator turns it on**: `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`, a whole number from 0
+  to 100, is the percent of completed incident and alert investigations that keep one, each picked by its run's id.
+  Unset or 0, as it ships, no investigation keeps one: a recording is up to a megabyte of telemetry text that nothing
+  in the product reads. Set it where the investigations run: in `config.env` with Docker Compose, or in `extraEnv` of
+  the Helm chart. A replay can use only the investigations that complete after that;
+- **compressed**: kept as Brotli (`compressedRecording`), about half of what the same recording took as jsonb, which
+  Postgres compresses on its own. Recordings written before are jsonb (`recording`), and the replay reads both;
 - **readable only by the server**: the table has no API and no page, and no user can read or write a row;
 - **kept for 30 days** (`INVESTIGATION_RECORDING_RETENTION_IN_DAYS`), and deleted with its run or its project;
 - **capped**: 300 tool calls, 100,000 characters of one result, 1,000,000 characters of results in all
-  (`Types/AI/InvestigationRecording.ts`). A call past the caps is kept without its text, and a replay counts it as
-  _not recorded_ rather than inventing an answer;
+  (`rust/crates/ou-ai/src/investigation_recording.rs`). A call past the caps is kept without its text, and a replay counts
+  it as _not recorded_ rather than inventing an answer;
 - **marked when it was read for its readers**: `readForItsReaders` in its inputs says the run's tools read only what
-  everyone who may see the incident or alert may read. Recordings made before runs read for their readers lack it:
-  they hold what the whole project held, so nothing shown to a record's readers may be replayed from them.
+  everyone who may see the incident or alert may read. Recordings made before runs read for their readers, or in a
+  project where a team, custom role or API key narrows reads by owner or label, lack it: they may hold more than every
+  reader of the record may see, so nothing shown to a record's readers may be replayed from them.
 
 Recording is best effort: a recording that cannot be saved never fails the investigation.
 
@@ -75,12 +89,12 @@ run is one investigation (up to 40 model calls), plus one judge call.
 
 ### In CI
 
-The AI Benchmark workflow (`.github/workflows/ai-benchmark.yml`) runs the benchmark with `claude-opus-5-5`:
+When configured, an AI Benchmark workflow runs `npm run ai-benchmark` with `claude-opus-5-5`:
 
-- on a pull request that changes the investigation itself: its persona and prompt (`AIInvestigationEngine.ts`), the
-  loop (`Chat/`), how the toolbox offers tools and writes their results (`Toolbox/Index.ts`, `Serializer.ts`,
-  `ToolTypes.ts`), how an answer is read, the LLM client, the benchmark, or the workflow. A change to one tool's own
-  file does not run it: some thirty pull requests a week make one, mostly to a tool an investigation never calls;
+- on a pull request that changes the investigation itself: its persona and prompt (`rust/crates/ou-ai/src/investigation_engine.rs`),
+  the loop (`rust/crates/ou-ai/src/agentic.rs`), how the toolbox offers tools and writes their results
+  (`rust/crates/ou-ai/src/toolbox.rs`, `redaction.rs`, `tool_frame.rs`), how an answer is read, the LLM client, or the
+  benchmark (`rust/crates/ou-ai-eval/`);
 - nightly on main;
 - by hand (**Run workflow**), with how many runs a scenario gets and which scenarios run.
 
@@ -92,17 +106,13 @@ no merge. Raise the threshold to a little below the pass count the runs settle a
 
 ### Adding a scenario
 
-1. Write `packages/Common/Server/Utils/AI/Eval/Benchmark/Scenarios/<Name>.ts`. Copy an existing one: they show the
-   context's format, the tool rows, and how `whenArguments` picks the answer to a call. An alert's scenario says
-   `subjectKind: BenchmarkSubjectKind.Alert` and opens with `# Alert`; a scenario whose evidence names no cause says
-   `kind: BenchmarkExpectationKind.Inconclusive` and holds `[INCONCLUSIVE_WORDS]` as its words.
-2. Add it to `BenchmarkScenarios.ts`, and its key evidence to the reviewed list in `BenchmarkOracle.test.ts`.
-3. Run the benchmark's tests (`packages/Common/Tests/Server/Utils/AI/Eval/Benchmark`). They hold every scenario to
-   the rules: real tool and argument names, no response hidden behind an earlier one, at least two pieces of key
-   evidence, services and changes that exist in the scenario, a context that reads as the product writes it (the
-   incident's or alert's summary, past cases, the impact section from the SLOs `query_slos` answers with, the recent
-   changes from their numbers), tool answers with the notes the real tool writes, and words a right answer passes with
-   and a wrong one does not.
+1. Add the scenario to `rust/crates/ou-ai-eval/data/benchmark_scenarios.json`. Copy an existing one: they show the
+   context's format, the tool rows, and how `whenArguments` picks the answer to a call. An alert's scenario sets
+   `"subjectKind": "Alert"` and opens with `# Alert`; a scenario whose evidence names no cause sets
+   `"expect": { "kind": "Inconclusive", ... }`.
+2. Run the benchmark's tests (`cargo nextest run --manifest-path rust/Cargo.toml -p ou-ai-eval`). They verify every
+   scenario loads cleanly, uses valid tool definitions, builds real investigation prompts, and scores both passing and
+   failing answers deterministically.
 
 Make a scenario hard in the ways real incidents are: a SUSPECT deploy that is not the cause, the cause only in a log
 line or a trace, the change that matters listed but not flagged, a past incident that looks the same and is not.
@@ -115,10 +125,11 @@ AI_EVAL_LLM_API_KEY=... npm run ai-eval -- --replay --llm-type=Anthropic --model
 ```
 
 The replay takes the most recent recorded investigations (20 by default, `--limit=<n>`, one project with
-`--project=<id>`), and skips those whose incident or alert has no root cause written yet: there is nothing to grade
-against. A root cause that is still what OneUptime wrote when it opened the record, such as the criteria a monitor
-matched (`**Created because the following criteria was met**`), counts as none: graded against it, a right analysis
-reads as a miss. Responders write one as they resolve an incident or alert (**Add the root cause** in the Resolve
+`--project=<id>`; none until the server records some, see [What is recorded](#what-is-recorded)), and skips those
+whose incident or alert has no root cause written yet: there is nothing to grade against. A root cause that is still
+what OneUptime wrote when it opened the record, such as the criteria a monitor matched
+(`**Created because the following criteria was met**`), counts as none: graded against it, a right analysis reads as
+a miss. Responders write one as they resolve an incident or alert (**Add the root cause** in the Resolve
 dialog), or on its **Root Cause** page. For each of the others, it builds today's prompt around the recorded context,
 runs the model you name, and answers each tool call from the recording: never from live data, which has moved on by
 then. A call the original run never made is answered _not recorded_; the report counts those, since the more a case
@@ -151,13 +162,13 @@ their grade.
 ## The Code agent benchmark: customer-shaped tasks with checks
 
 ```
-cd packages/Runner
-npm run benchmark -- --list
-AI_EVAL_LLM_API_KEY=... npm run benchmark -- --llm-type=Anthropic --model=claude-opus-5-5
+npm run ai-code-agent-benchmark -- --list
+AI_EVAL_LLM_API_KEY=... npm run ai-code-agent-benchmark -- --llm-type=Anthropic --model=claude-opus-5-5
 ```
 
-The benchmark runs the real in-house Code agent (`InHouseCodeAgent`) - its prompt, its tools, its loop and its
-limits - with the model you name, on tasks shaped like the work customers hand Code, each in a repository of its own:
+The benchmark runs the real in-house Code agent (`ou_runbook::code_agent::InHouseCodeAgent`) — its prompt, its tools,
+its loop and its limits — with the model you name, on tasks shaped like the work customers hand Code, each in a
+repository of its own:
 
 | Task                                               | What it is                                                                                                           |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -190,40 +201,41 @@ Options: `--task=<id>[,<id>]`, `--time-limit=<minutes>` (each task's, 30 by defa
 and `--require-key`. Without `AI_EVAL_LLM_API_KEY` it skips and exits 0, unless `--require-key` asks it to fail; a model
 you run yourself (`--llm-type=Ollama` or `OpenAICompatible`, with `--base-url`) needs no key.
 
-The **Code Agent Benchmark** workflow (`.github/workflows/code-agent-benchmark.yml`) runs it by hand and weekly, and puts
-the table in the run's summary. It runs only once a maintainer adds the model's key as the
-`CODE_AGENT_BENCHMARK_LLM_API_KEY` secret; the weekly run's model can be set in the `CODE_AGENT_BENCHMARK_LLM_TYPE` and
-`CODE_AGENT_BENCHMARK_MODEL` variables. Without the secret, every run skips at its first step.
+When configured in CI, a **Code Agent Benchmark** workflow runs `npm run ai-code-agent-benchmark` by hand and weekly,
+putting the table in the run's summary. It runs only when the model's key is set in `AI_EVAL_LLM_API_KEY` (for example
+from a repository secret); without the key, every run skips cleanly and exits 0.
 
 ### Adding a task
 
-1. Add it to `packages/Runner/Benchmark/CodeAgentBenchmarkTasks.ts`: its repository's files, the prompt as Code or an
-   exception's **Fix with AI** would put it, a check, and `solve`, the fix a person would make.
-2. Run its tests (`packages/Runner/Tests/Benchmark`). They hold every task's check to failing on the repository as the
-   task finds it and passing once `solve` made the fix.
+1. Add it to `rust/crates/ou-ai-eval/src/code_agent.rs`: its repository's files, the prompt as Code or an
+   exception's **Fix with AI** would put it, a hidden check, and `solve`, the fix a person would make.
+2. Run its tests (`cargo nextest run --manifest-path rust/Cargo.toml -p ou-ai-eval code_agent`). They hold every
+   task's check to failing on the repository as the task finds it and passing once `solve` made the fix.
 
 ## Ask AI: setup requests and how-do-I questions
 
-`npm run ask-ai-eval` asks a real model what people ask Ask AI, through Ask AI's own chat turn (`ChatAgentRunner`, in
-**Ask to act**): today's prompt, tools and limits. It grades each answer against two lists:
+`npm run ask-ai-eval` asks a real model what people ask Ask AI, through Ask AI's own chat loop
+(`ou_ai::agentic::run_agentic_loop`, in **Ask to act**): today's prompt, tools and limits. It grades each answer
+against two lists in `rust/crates/ou-ai-eval/data/ask_ai_cases.json`:
 
-- **Setup requests** (`packages/Common/Tests/Server/Utils/AI/AskAiSetupRequests.ts`, #7246). Each request is asked in
-  the project it names: one that pages nobody yet, one that pages people already, one with a monitor of example.com,
-  or one on the Free plan with its status page (`AskAiEvalProject`). It passes when the plan the model proposed in one
+- **Setup requests** (30 cases, #7246). Each request is asked in the project it names: one that pages nobody yet,
+  one that pages people already, one with a monitor of example.com, or one on the Free plan with its status page
+  (`AskAiEvalProject` in `rust/crates/ou-ai-eval/src/ask_ai.rs`). It passes when the plan the model proposed in one
   answer, for one approval card, is the request's. The plan must use the same setup tools, with the arguments the list
   names present and not contradicted (other arguments the schema takes are allowed). It fails if the model proposes
   anything for a request no setup action answers, proposes `set_up_paging` in a project that pages people already,
   asks a question in place of a plan, or asks for a phone number.
-- **How-do-I questions** (`packages/App/Tests/FeatureSet/Docs/AskAiHowDoIQuestions.ts`, #7066): the English ones,
-  the German and Persian ones, three the docs do not cover, and ten asked on a page (#7062, #7065), each with the
-  context that page sends: a status page, a monitor, an on-call policy, Home, a settings page, On-Call, Status Pages
-  and Create Monitor. A question passes when the answer cites the docs page that answers it (or another the list
-  names) and, when it is done on a Dashboard page, ends with that page's **Go to** button. Asked on a record, the
-  button must open that record's own page, such as this status page's **Custom Domains**. A question the docs do not
-  cover passes when the answer says "The docs do not cover this."
+- **How-do-I questions** (69 cases, #7066): 42 English questions, 7 German and Persian questions, 3 questions the
+  docs do not cover, and 17 asked on a page (#7062, #7065), each with the context that page sends: a status page, a
+  monitor, an on-call policy, Home, a settings page, On-Call, Status Pages and Create Monitor. A question passes when
+  the answer cites the docs page that answers it (or another the list names) and, when it is done on a Dashboard page,
+  ends with that page's **Go to** button. Asked on a record, the button must open that record's own page, such as this
+  status page's **Custom Domains**. A question the docs do not cover passes when the answer says "The docs do not cover
+  this."
 
 Nothing reads a database and no action runs: the setup actions' checks before the card read the project from the
-eval, the docs tools read the docs in this repository, and a plan stops at its card (`AskAiEvalTurn`).
+eval, the docs tools read the docs in this repository via `ou_frontend_host::docs::ai_reader::DocsAiReader`, and a
+plan stops at its card (`run_ask_ai_turn`).
 
 ```bash
 export AI_EVAL_LLM_API_KEY=...
@@ -238,22 +250,22 @@ npm run ask-ai-eval -- --case=setup-1,how-do-i-12 --llm-type=Anthropic --model=c
 and grade goes to `ask-ai-eval-results.json`, and the report says what each case proposed or cited and why it failed.
 Without `AI_EVAL_LLM_API_KEY`, for a provider that needs one, it says so and exits 0, having called nothing.
 
-The Ask AI Eval workflow (`.github/workflows/ask-ai-eval.yml`) runs it by hand only (**Run workflow**), with the same
-repository secret as the AI Benchmark. Its job summary is the Markdown report, ready to post on an issue. A request
-the model keeps failing becomes a prompt fix (`SETUP_SECTION` in `Chat/ObservabilityChatPrompt.ts`) or a new entry.
+A request the model keeps failing becomes a prompt fix (`rust/crates/ou-ai/src/ask_ai/`) or a new case.
 
 ### Adding a case
 
-Add the request or the question to its list. A setup request asked in a new kind of project needs that project in
-`AskAiEvalProject`. `AskAiEvalTurn.test.ts` asks every setup request of a model that proposes the expected plan,
-offline, and fails if a check before the card reads anything the eval does not answer.
+Add the request or the question to `rust/crates/ou-ai-eval/data/ask_ai_cases.json`. A setup request asked in a new
+kind of project needs that project in `AskAiEvalProject` (`rust/crates/ou-ai-eval/src/ask_ai.rs`). Run
+`cargo nextest run --manifest-path rust/Cargo.toml -p ou-ai-eval ask_ai` to verify every case parses and grades
+cleanly offline.
 
 ## Data Security: every AI feature on fixed cases
 
-`npm run ai-data-security-eval` runs every OneUptime AI feature of Data Security (#10365) on made-up cases
-(`packages/Common/Server/Utils/AI/Eval/DataSecurity/DataSecurityEvalCases.ts`), with the model you name. Each case's
-input is built by the feature's own builder, `DataSecurityAiInput`, so a change to a prompt is measured as it ships.
-Each answer is scored by words a check reads, never by a judge:
+`npm run ai-data-security-eval` runs all 21 OneUptime AI features of Data Security (#10365) on 101 made-up cases
+(`rust/crates/ou-ai-eval/data/data_security_cases.json`), with the model you name. Each case's input is built by the
+feature's own production builder in `rust/crates/ou-domain-platform/src/data_security/`, so a change to a prompt is
+measured as it ships. Each answer is parsed, held to its facts, and verified by production's own parsers and verifiers,
+never by a judge:
 
 | Feature               | A case passes when                                                                                                                                                                                                                         |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -270,49 +282,81 @@ AI_EVAL_LLM_API_KEY=... npm run ai-data-security-eval -- --llm-type=Anthropic --
 ```
 
 A feature's score is the share of its cases that pass; with `--repeat`, a case passes when more than half its runs
-pass. `--enforce-thresholds` exits 1 when a feature scores under its threshold (`DATA_SECURITY_EVAL_THRESHOLDS` in
-`DataSecurityEval.ts`). Options: `--feature=<id>[,<id>]` (`ExplainIssue`, `FixIssue`, `SuggestFieldTypes`, `AskAi`,
-`FixTelemetryLeaks` and the others in `DataSecurityAiFeatures.ts`),
+pass. `--enforce-thresholds` exits 1 when a feature scores under its threshold (`DataSecurityAiFeature::threshold` in
+`rust/crates/ou-ai-eval/src/data_security.rs`). Options: `--feature=<id>[,<id>]` (`ExplainIssue`, `AnalyzeIssue`,
+`FixIssue`, `SuggestFieldTypes`, `JudgeFindings`, `AskAi`, `ProposeStoreOwners`, `NameIssueGroup`, `FixIssueGroup`,
+`WriteScrubRules`, `ReviewPullRequests`, `DraftRecord`, `DraftRecordOnRequest`, `DraftImpactAssessment`,
+`DraftAuditEvidence`, `DraftDataTypes`, `DescribeDataType`, `DraftRuleFromSentence`, `FixTelemetryLeaks`,
+`DraftExposureAssessment`, `DraftExposureAssessmentOnRequest`),
 `--case=<id>[,<id>]`, `--changed-files=<path>` (only the features the files listed in it change), `--repeat=<k>` and
 `--report-markdown=<path>`. Every answer and score goes to `./ai-data-security-eval-results.json`.
 
-The **Data Security AI Eval** workflow (`.github/workflows/data-security-ai-eval.yml`) runs it with `claude-opus-5-5`:
-
-- on a pull request that changes a Data Security AI feature's prompt, the builder, the eval or the workflow, and then
-  only the features the pull request changes;
-- nightly on main, and by hand (**Run workflow**), with which features or cases and how many runs a case gets;
-- on the release branch before a release (`RELEASING.md`), where every feature must meet its threshold.
-
-It reads the model's key from the repository secret `AI_EVAL_LLM_API_KEY`, as the AI Benchmark does, and without it
-says so and passes, having run nothing. The scores go to the job's summary and every answer to the
-`data-security-ai-eval-results` artifact.
-
 ### Adding a case, or a feature
 
-A new AI feature of Data Security is listed in `Types/DataSecurity/DataSecurityAiFeatures.ts` first. Its cases go in
-`DataSecurityEvalCases.ts`, its input is built in `buildEvalCall` with the feature's builder, its answer scored in
-`scoreAnswer`, and its threshold set in `DATA_SECURITY_EVAL_THRESHOLDS`. The eval's tests
-(`packages/Common/Tests/Server/Utils/AI/Eval/DataSecurity`) fail until every feature has two cases, each a right
-answer passes and a wrong one fails, and each fix's checks fail on the code as the case finds it and pass on the fix
-a person would make.
+Add its cases to `rust/crates/ou-ai-eval/data/data_security_cases.json`, wire its prompt builder in `build_eval_call`
+and its verifier in `score_answer`, and set its threshold in `DataSecurityAiFeature::threshold`
+(`rust/crates/ou-ai-eval/src/data_security.rs`). Run
+`cargo nextest run --manifest-path rust/Cargo.toml -p ou-ai-eval data_security` to verify every case builds a valid
+prompt and scores cleanly offline.
 
-Cases are made up. Never copy a customer's store, field or code into one. When people approve or dismiss OneUptime
-AI's proposals (#10364), the verdict is kept as a label with OneUptime's catalog values only
-(`DataSecurityEvalLabels`): the feature, the check, the built-in data types, the kinds of store and location. Read the
-labels for the kinds of proposals people dismiss most, and write cases of that shape.
+Cases are made up. Never copy a customer's store, field or code into one.
+
+## The fast model: the one-word calls on fixed cases
+
+An LLM provider's **Fast Model Name** runs the calls that answer in a word or a line (#12383), at a smaller model's
+price. Two of them decide what OneUptime does next: the confidence classification after an investigation
+(`AIConfidenceSignal`), which says whether the analysis found a cause and whether a code change would fix it, and the
+grade against the root cause people wrote (`ou_ai::investigation_grading`), which **AI Results** counts.
+`npm run ai-fast-model-eval` says whether a model can take them over: it asks the provider's model and the fast model
+each of 18 made-up cases (`rust/crates/ou-ai-eval/data/fast_model_cases.json`), in production's own
+words, and counts the answers each gets right and how often the two agree.
+
+```
+npm run ai-fast-model-eval -- --list
+npm run ai-fast-model-eval -- --fast-model=claude-haiku-4-5
+AI_EVAL_LLM_API_KEY=... npm run ai-fast-model-eval -- --llm-type=Anthropic --model=claude-opus-5-5 --fast-model=claude-haiku-4-5
+```
+
+With no `--llm-type`, it runs the server's own global provider as `config.env` sets it (`GLOBAL_LLM_PROVIDER_TYPE`,
+`GLOBAL_LLM_PROVIDER_MODEL_NAME`, `GLOBAL_LLM_PROVIDER_BASE_URL` and `GLOBAL_LLM_PROVIDER_API_KEY`), with the fast
+model `--fast-model` names or, failing it, `GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME`: run it before you set that. Without
+the key the provider needs, it says so and exits 0, having called nothing; Ollama and OpenAI-compatible servers need
+none.
+
+The fast model passes when it answers at least 80% of each call's cases right (`FAST_MODEL_EVAL_THRESHOLD` in
+`rust/crates/ou-ai-eval/src/fast_model.rs`); the command exits 1 when it does not. A case the provider's model gets
+wrong too is more likely the case's fault, or the prompt's, than the fast model's. Every answer goes to
+`./ai-fast-model-eval-results.json`.
+
+The fast model's other calls: Data Security's group names, store owners and field types are measured by
+`npm run ai-data-security-eval -- --feature=NameIssueGroup,ProposeStoreOwners,SuggestFieldTypes` with `--model=` the
+fast model. The postmortem template pick and Ask AI's conversation titles have no eval.
+
+### Adding a case
+
+A case is a made-up investigation note, in the sections an investigation writes, with the answer its call should give
+under the call's own definitions. Write cases whose answer a person would not argue about, add it to
+`rust/crates/ou-ai-eval/data/fast_model_cases.json`, and run
+`cargo nextest run --manifest-path rust/Cargo.toml -p ou-ai-eval fast_model`.
 
 ## Where the code is
 
-- `packages/Common/Server/Utils/AI/Eval/`: the recorder (`InvestigationRecorder`), the replay
-  (`ReplayInvestigation`, `RecordedToolAnswers`, `ReplayCorpus`, `ReplayRunner`), the judge (`EvalJudge`), the
-  model a run is pinned to (`PinnedModel`), the command line (`EvalCommandLine`), and the benchmark (`Benchmark/`).
-- `Scripts/AI/RunInvestigationEval.ts` and `Scripts/AI/RunInvestigationBenchmark.ts`: the two commands.
-- `packages/Common/Server/Utils/AI/Eval/AskAi/` and `packages/App/scripts/ask-ai-eval.ts`: the Ask AI eval, its
-  projects (`AskAiEvalProject`), the turn it asks (`AskAiEvalTurn`), its grades (`AskAiEvalGrades`) and its report
-  (`AskAiEvalReport`).
-- `packages/Runner/Benchmark/` and `packages/Runner/Scripts/RunCodeAgentBenchmark.ts`: the Code agent benchmark, its
-  tasks (`CodeAgentBenchmarkTasks`), the server it stands in for (`CodeAgentBenchmarkServer`) and its command line.
-- `packages/Common/Server/Utils/AI/Eval/DataSecurity/` and `Scripts/AI/RunDataSecurityEval.ts`: the Data Security
-  eval, its cases (`DataSecurityEvalCases`), its scoring (`DataSecurityEval`), its command line, its report and its
-  labels.
-- `packages/Common/Server/Utils/AI/Outcomes/` and `POST /ai-activity/outcomes`: what the AI Results page counts.
+- `rust/crates/ou-ai/src/investigation_recording.rs`: the recorder (`AIRunRecording`, Brotli `compressedRecording` and
+  legacy jsonb `recording`).
+- `rust/crates/ou-ai-eval/src/main.rs` and `lib.rs`: the `oneuptime-ai-eval` binary dispatching all six subcommands
+  (seven tools, including `investigation` score + `--replay`).
+- `rust/crates/ou-ai-eval/src/cli.rs` and `model.rs`: shared CLI argument parsing (`EvalUsageError`, refusing API keys
+  on the command line), pinned direct model caller (`PinnedModelBackend`), and production-worded judge (`EvalJudge`).
+- `rust/crates/ou-ai-eval/src/benchmark.rs` and `data/benchmark_scenarios.json`: planted-fault investigation benchmark
+  (12 scenarios).
+- `rust/crates/ou-ai-eval/src/score.rs` and `replay.rs`: read-only corpus export & G3 scoring (`npm run ai-eval`) and
+  recorded investigation replay (`npm run ai-eval -- --replay`).
+- `rust/crates/ou-ai-eval/src/code_agent.rs` and `data/telemetry_leak_eval_set.json`: Code agent benchmark (6
+  customer-shaped tasks driving `ou_runbook::code_agent::InHouseCodeAgent`).
+- `rust/crates/ou-ai-eval/src/ask_ai.rs` and `data/ask_ai_cases.json`: Ask AI eval (99 setup & how-do-I cases using
+  `ou_frontend_host::docs::ai_reader::DocsAiReader`).
+- `rust/crates/ou-ai-eval/src/data_security.rs` and `data/data_security_cases.json`: Data Security AI eval (all 21
+  features, 101 cases calling `ou-domain-platform`'s production builders and verifiers).
+- `rust/crates/ou-ai-eval/src/fast_model.rs` and `data/fast_model_cases.json`: fast model eval (18 confidence
+  classification and grading cases).
+- `rust/crates/ou-ai/src/outcomes.rs` and `POST /ai-activity/outcomes`: what the AI Results page counts.

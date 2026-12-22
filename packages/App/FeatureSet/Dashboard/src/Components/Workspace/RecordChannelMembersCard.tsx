@@ -228,6 +228,7 @@ const ChannelSection: FunctionComponent<ChannelSectionProps> = (
     channel.workspaceType === WorkspaceType.MicrosoftTeams;
   const isMattermost: boolean =
     channel.workspaceType === WorkspaceType.Mattermost;
+  const isMatrix: boolean = channel.workspaceType === WorkspaceType.Matrix;
   const productText: ChannelProductText = getChannelProductText(
     channel.workspaceType,
   );
@@ -426,9 +427,11 @@ const ChannelSection: FunctionComponent<ChannelSectionProps> = (
   // User Settings > Workspace, where somebody connects their own account.
   const connectRoute: Route = RouteUtil.populateRouteParams(
     RouteMap[
-      isMattermost
-        ? PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION
-        : PageMap.USER_SETTINGS_SLACK_INTEGRATION
+      isMatrix
+        ? PageMap.USER_SETTINGS_MATRIX_INTEGRATION
+        : isMattermost
+          ? PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION
+          : PageMap.USER_SETTINGS_SLACK_INTEGRATION
     ] as Route,
   ).addQueryParams({
     [CONNECT_ACCOUNT_QUERY_PARAM]: CONNECT_ACCOUNT_QUERY_VALUE,
@@ -437,11 +440,13 @@ const ChannelSection: FunctionComponent<ChannelSectionProps> = (
   // Project Settings > Workspace, where the project is connected again.
   const connectProjectRoute: Route = RouteUtil.populateRouteParams(
     RouteMap[
-      isMattermost
-        ? PageMap.SETTINGS_MATTERMOST_INTEGRATION
-        : isTeams
-          ? PageMap.SETTINGS_MICROSOFT_TEAMS_INTEGRATION
-          : PageMap.SETTINGS_SLACK_INTEGRATION
+      isMatrix
+        ? PageMap.SETTINGS_MATRIX_INTEGRATION
+        : isMattermost
+          ? PageMap.SETTINGS_MATTERMOST_INTEGRATION
+          : isTeams
+            ? PageMap.SETTINGS_MICROSOFT_TEAMS_INTEGRATION
+            : PageMap.SETTINGS_SLACK_INTEGRATION
     ] as Route,
   );
 

@@ -141,7 +141,7 @@ describe("Admin Dashboard > Settings > Global LLM Providers", () => {
     ]);
   });
 
-  test("folds the description, Additional Parameters, the response timeout and the cost per million tokens at the end of Connection", () => {
+  test("folds the description, Additional Parameters, the response timeout, the fast model and both costs per million tokens at the end of Connection", () => {
     expect(
       keysOf(
         form.fields.filter((field: FormFieldFacts): boolean => {
@@ -163,13 +163,17 @@ describe("Admin Dashboard > Settings > Global LLM Providers", () => {
       "description",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
       "costPerMillionTokensInUSDCents",
+      "fastModelCostPerMillionTokensInUSDCents",
     ]);
     expect(keysOf(foldedFields(form))).toEqual([
       "description",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
       "costPerMillionTokensInUSDCents",
+      "fastModelCostPerMillionTokensInUSDCents",
     ]);
     expectOneAdvancedSection(form);
   });
@@ -241,7 +245,7 @@ describe("Admin Dashboard > Settings > Call & SMS", () => {
 describe("Admin Dashboard > Settings > WhatsApp", () => {
   const form: FormFacts = formIn(
     `${ADMIN_DASHBOARD}/Pages/Settings/WhatsApp/Index.tsx`,
-    "CardModelDetail: Meta WhatsApp Settings",
+    "BasicForm: Meta WhatsApp Settings",
   );
 
   test("is one page: the two values a message is sent with, the rest folded", () => {
@@ -301,7 +305,12 @@ describe("Admin Dashboard > Project > Users > Invite User", () => {
     );
 
     expect(dashboardInvite.hasSteps).toBe(false);
-    expect(keysOf(dashboardInvite.fields)).toEqual(["email", "name", "team"]);
+    expect(keysOf(dashboardInvite.fields)).toEqual([
+      "email",
+      "name",
+      "team",
+      "phone",
+    ]);
   });
 });
 

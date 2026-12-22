@@ -146,7 +146,7 @@ describe("a step written to the database", () => {
       stepJSON({ secretValuesToHide: [TOKEN, PASSWORD] }),
     );
 
-    const stored: JSONObject = MonitorStep.getDatabaseTransformer().to(step);
+    const stored: JSONObject = MonitorStep.toDatabase(step) as JSONObject;
 
     expect(valueOf(stored)).not.toHaveProperty("secretValuesToHide");
     expect(JSON.stringify(stored)).not.toContain(JSON.stringify([TOKEN]));
@@ -188,15 +188,15 @@ describe("a step written to the database", () => {
     ).toEqual([TOKEN, PASSWORD]);
 
     // ...and saving them anyway writes none.
-    const stored: JSONObject = MonitorSteps.getDatabaseTransformer().to(steps);
+    const stored: JSONObject = MonitorSteps.toDatabase(steps) as JSONObject;
     const storedStep: JSONObject = (
       valueOf(stored)["monitorStepsInstanceArray"] as JSONArray
     )[0] as JSONObject;
 
     expect(valueOf(storedStep)).not.toHaveProperty("secretValuesToHide");
 
-    const readBack: MonitorSteps = MonitorSteps.getDatabaseTransformer().from(
-      JSON.parse(JSON.stringify(stored)),
+    const readBack: MonitorSteps = MonitorSteps.fromDatabase(
+      JSON.parse(JSON.stringify(stored)) as JSONObject,
     ) as MonitorSteps;
 
     expect(

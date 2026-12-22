@@ -15,7 +15,7 @@ Cursor esporta la telemetria del suo team dai server di Cursor stessi. Un ammini
 | | Chiave API di amministrazione | OpenTelemetry Export |
 | --- | --- | --- |
 | Piano Cursor | Teams o Enterprise | Enterprise |
-| Configurazione | In OneUptime, in **Prodotti → IA / LLM → Collega** | Nella dashboard di Cursor, in **Team Settings → OpenTelemetry Export** |
+| Configurazione | In OneUptime, in **Prodotti → Osservabilità LLM → Collega** | Nella dashboard di Cursor, in **Team Settings → OpenTelemetry Export** |
 | Cosa arriva | Token, richieste e quanto Cursor ha addebitato, per ora, persona e modello, e quanti membri usano Cursor | Token, costo stimato e chiamate a strumenti, e un evento di log per richiesta |
 | Da quando | Gli ultimi 30 giorni, poi ogni ora | Man mano che avviene, dal giorno in cui lo attivi |
 | Compare in **Utilizzo**, in | **Account provider** | **Le tue chiamate IA** |
@@ -78,7 +78,7 @@ Cursor parla OTLP su HTTP solo con protobuf binario (niente gRPC, niente JSON), 
 | Tracce | No |
 | Qualsiasi cosa precedente all'attivazione della destinazione | No |
 
-Quindi in OneUptime Cursor compare nella scheda **Utilizzo** di **Prodotti → IA / LLM**, da `cursor.token.usage` e `cursor.cost.usage`, ma mai in **Chiamate** o **Conversazioni**, che sono costruite dalle tracce. Il dettaglio per richiesta è l'evento `cursor.api.request` nell'esploratore dei **Log**.
+Quindi in OneUptime Cursor compare nella scheda **Utilizzo** di **Prodotti → Osservabilità LLM**, da `cursor.token.usage` e `cursor.cost.usage`, ma mai in **Chiamate** o **Conversazioni**, che sono costruite dalle tracce. Il dettaglio per richiesta è l'evento `cursor.api.request` nell'esploratore dei **Log**.
 
 ### Famiglie
 

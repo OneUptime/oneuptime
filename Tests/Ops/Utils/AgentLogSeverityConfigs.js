@@ -49,9 +49,11 @@ const KUBERNETES_SOURCE = "the Kubernetes agent's DaemonSet";
 
 const TAILER_PATH = path.join(
   REPO_ROOT,
-  "agents",
-  "KubernetesLogTailer",
-  "OTLPBatcher.ts",
+  "rust",
+  "crates",
+  "ou-agent",
+  "src",
+  "severity.rs",
 );
 
 function agentConfigPath(agent) {
@@ -135,44 +137,44 @@ function readChainConfigs() {
 }
 
 /**
- * The API-mode tailer's `severityTextToNumber`, as {TEXT: number}. Read as
- * text: the tailer is its own package, built on its own, and its module reads
- * the environment when it loads. The literal is one `KEY: number,` per line
- * (a key that is not an identifier quoted), with comments between.
+ * The Rust agent's `SEVERITY_TABLE` (shared by the Kubernetes API-mode log
+ * tailer and container agents in `rust/crates/ou-agent/src/severity.rs`),
+ * returned as {TEXT: number}.
  */
 function readTailerSeverityNumbers() {
   const source = fs.readFileSync(TAILER_PATH, "utf8");
-  const opening =
-    "export const severityTextToNumber: Record<string, number> = {";
-  const start = source.indexOf(opening);
+  const opening = "static SEVERITY_TABLE: LazyLock<HashMap<&'static str, u8>>";
+  const tableStart = source.indexOf(opening);
 
-  if (start === -1) {
+  if (tableStart === -1) {
     throw new Error(`${TAILER_PATH}: no ${opening}`);
   }
 
-  const end = source.indexOf("\n};", start);
+  const hashMapStart = source.indexOf("HashMap::from([", tableStart);
+  const start = hashMapStart + "HashMap::from([".length;
+  const end = source.indexOf("\n    ])", start);
   const numbers = {};
 
-  for (const rawLine of source.slice(start + opening.length, end).split("\n")) {
+  for (const rawLine of source.slice(start, end).split("\n")) {
     const line = rawLine.trim();
 
     if (line === "" || line.startsWith("//")) {
       continue;
     }
 
-    const entry = /^(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*)): (\d+),$/.exec(line);
+    const entry = /^\("([^"]+)",\s*(\d+)\),$/.exec(line);
 
     if (!entry) {
       throw new Error(`${TAILER_PATH}: unparsed severity number line: ${line}`);
     }
 
-    const key = entry[1] === undefined ? entry[2] : entry[1];
+    const key = entry[1];
 
     if (Object.prototype.hasOwnProperty.call(numbers, key)) {
       throw new Error(`${TAILER_PATH}: ${key} is numbered twice`);
     }
 
-    numbers[key] = Number(entry[3]);
+    numbers[key] = Number(entry[2]);
   }
 
   return numbers;

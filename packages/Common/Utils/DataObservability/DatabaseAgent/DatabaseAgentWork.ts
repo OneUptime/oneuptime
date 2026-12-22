@@ -43,9 +43,17 @@ export const DATABASE_AGENT_RESULT_ROUTE: string = "/data-observability/result";
 
 /*
  * The version of this conversation an agent speaks, reported in its posture:
- * a server hands work only to an agent that speaks it.
+ *   1 - reads one named database on its server (PostgreSQL, MySQL/MariaDB);
+ *   2 - also reads every accessible non-system database on a MySQL/MariaDB
+ *       server when databaseName is null (#11799).
+ *
+ * A server hands named-database work to any agent speaking at least
+ * DATABASE_AGENT_MIN_WORK_VERSION so agents deployed before v2 keep working
+ * without an upgrade; server-wide MySQL work requires v2.
  */
-export const DATABASE_AGENT_WORK_VERSION: number = 1;
+export const DATABASE_AGENT_MIN_WORK_VERSION: number = 1;
+export const DATABASE_AGENT_SERVER_WIDE_WORK_VERSION: number = 2;
+export const DATABASE_AGENT_WORK_VERSION: number = 2;
 
 // The engines a Database Agent reads for Data Observability, by its drivers.
 export type DatabaseAgentEngine = "postgresql" | "mysql";
@@ -54,6 +62,19 @@ export const DATABASE_AGENT_ENGINES: ReadonlyArray<DatabaseAgentEngine> = [
   "postgresql",
   "mysql",
 ];
+
+/*
+ * Whether an engine reads every accessible non-system database on its server
+ * over one connection without naming a database: MySQL and MariaDB treat each
+ * database as a schema (TABLE_SCHEMA), so DATABASE() IS NULL reads them all in
+ * one catalog pass. PostgreSQL isolates each database behind its own catalog
+ * and connection, so a database must always be named there.
+ */
+export function doesDatabaseAgentEngineSupportServerWide(
+  engine: DatabaseAgentEngine,
+): boolean {
+  return engine === "mysql";
+}
 
 export function isDatabaseAgentEngine(
   value: unknown,
@@ -195,8 +216,8 @@ export interface DatabaseAgentFreshnessRead {
 export interface DatabaseAgentWork {
   dataStoreId: string;
   engine: DatabaseAgentEngine;
-  // The database on the agent's server to read.
-  databaseName: string;
+  // The database on the agent's server to read, or null for every accessible database (MySQL/MariaDB only).
+  databaseName: string | null;
   maxTables: number;
   maxColumns: number;
   // "schema", "schema.table" or "table": the store's exclusions, never read.
@@ -383,14 +404,31 @@ export function readDatabaseAgentWork(
   const item: Record<string, unknown> = value as Record<string, unknown>;
   const dataStoreId: unknown = item["dataStoreId"];
   const engine: unknown = item["engine"];
-  const databaseName: unknown = item["databaseName"];
+  const rawDatabaseName: unknown = item["databaseName"];
 
   if (
     typeof dataStoreId !== "string" ||
     !UUID.test(dataStoreId) ||
-    !isDatabaseAgentEngine(engine) ||
-    !isDatabaseAgentDatabaseName(databaseName)
+    !isDatabaseAgentEngine(engine)
   ) {
+    return null;
+  }
+
+  let databaseName: string | null;
+
+  if (
+    rawDatabaseName === null ||
+    rawDatabaseName === undefined ||
+    rawDatabaseName === ""
+  ) {
+    if (!doesDatabaseAgentEngineSupportServerWide(engine)) {
+      return null;
+    }
+
+    databaseName = null;
+  } else if (isDatabaseAgentDatabaseName(rawDatabaseName)) {
+    databaseName = rawDatabaseName;
+  } else {
     return null;
   }
 

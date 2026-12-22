@@ -91,7 +91,7 @@ Keep the selected **Probes**, or pick others. A monitor with no probes is never 
 
 ### Choose how often to check
 
-Pick a **Monitoring Interval**, from **Every Minute** to **Every Week**. Synthetic Monitor, Custom JavaScript Code and SSL Certificate monitors are offered intervals of 5 minutes or longer.
+Pick a **Monitoring Interval**, from **Every Minute** to **Every Week**. Synthetic Monitor, Custom JavaScript Code and SSL Certificate monitors are offered intervals of 5 minutes or longer. A probe gives each check 90% of the interval: a failed attempt is retried only when there is time left for another as long, and an attempt of a Website, API, Ping, IP, Port or SSL Certificate check gets only the time left when its timeout is longer. A probe never checks a monitor twice at once: when a check runs past the interval, the next starts as soon as it ends.
 
 ### Create the monitor
 

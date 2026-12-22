@@ -99,7 +99,7 @@ Se volete raggiungere campi all'interno del corpo (`{{requestBody.status}}` in u
 | `application/cloudevents+json`, o un altro tipo `+json` | Il JSON analizzato: è così che Azure Event Grid consegna i CloudEvents. |
 | Qualsiasi altro, o nessuno | Un corpo vuoto (`{}`), quindi nessun riferimento a `requestBody` si risolve, e un modello lo lascia così com'è. |
 
-Sono accettati corpi fino a 50 MB; uno più grande viene rifiutato con un `413`. Non comprimete il corpo con `Content-Encoding: gzip`: non verrebbe salvato come JSON, e i percorsi al suo interno non si risolverebbero.
+Sono accettati corpi fino a 50 MB; uno più grande viene rifiutato con un `413`. I corpi compressi con `Content-Encoding: gzip` vengono decompressi (fino a 50 MB) e letti in base al loro tipo di contenuto, esattamente come i corpi non compressi.
 
 ### Inviare un heartbeat
 
@@ -200,7 +200,7 @@ I Proprietari del progetto e gli Amministratori del progetto gestiscono i segret
 :::steps
 ### Create un segreto
 
-Andate in **Monitor → Impostazioni → Segreti per richieste in arrivo** e create un segreto. Dategli un nome e OneUptime genera il valore; copiatelo dall'elenco.
+Andate in **Monitor → Impostazioni → Segreti webhook in arrivo** e create un segreto. Dategli un nome e OneUptime genera il valore; copiatelo dall'elenco.
 
 ### Inviatelo da ogni mittente
 
@@ -431,7 +431,7 @@ Per un monitor a cui altri sistemi inviano i loro avvisi, un incidente su un avv
 
 ## Pubblicare su Slack senza chiamare nessuno
 
-Un ambiente di staging, o un prodotto i cui problemi possono aspettare, può voler pubblicare una richiesta in un canale di chat senza chiamare nessuno. Lo fa un avviso che non nomina alcuna policy di reperibilità: viene pubblicato su Slack, Microsoft Teams o Mattermost tramite le regole dell'area di lavoro del progetto, e non avvia alcuna escalation.
+Un ambiente di staging, o un prodotto i cui problemi possono aspettare, può voler pubblicare una richiesta in un canale di chat senza chiamare nessuno. Lo fa un avviso che non nomina alcuna policy di reperibilità: viene pubblicato su Slack, Microsoft Teams, Mattermost o Matrix tramite le regole dell'area di lavoro del progetto, e non avvia alcuna escalation.
 
 :::steps
 1. Aprite il criterio e, in **Azioni**, attivate **Quando i filtri corrispondono, crea un avviso.** Lasciate vuote le sue **Policy di reperibilità**.

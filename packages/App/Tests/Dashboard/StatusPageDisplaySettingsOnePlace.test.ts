@@ -172,14 +172,13 @@ const LIST_SWITCH_COLUMNS: Array<string> = [
 
 describe("the card's settings", () => {
   /*
-   * Seventeen, Show Incidents Grouped by Episode the latest (#10767): the
-   * Powered by OneUptime switch has a card of its own under this one,
-   * because hiding the line is an Enterprise feature
-   * (StatusPagePoweredBySettings).
+   * Eighteen, Show Related Incidents on Episodes the latest: the Powered by
+   * OneUptime switch has a card of its own under this one, because hiding the
+   * line is an Enterprise feature (StatusPagePoweredBySettings).
    */
-  test("are seventeen columns of the status page, each once", () => {
-    expect(DISPLAY_SETTING_COLUMNS).toHaveLength(17);
-    expect(new Set(DISPLAY_SETTING_COLUMNS).size).toBe(17);
+  test("are eighteen columns of the status page, each once", () => {
+    expect(DISPLAY_SETTING_COLUMNS).toHaveLength(18);
+    expect(new Set(DISPLAY_SETTING_COLUMNS).size).toBe(18);
     expect(DISPLAY_SETTING_COLUMNS as ReadonlyArray<string>).not.toContain(
       "hidePoweredByOneUptimeBranding",
     );
@@ -221,6 +220,7 @@ describe("the card's settings", () => {
       showEpisodeHistoryInDays: 14,
       // On for a new page; a page made before it existed has it off.
       groupIncidentsByEpisode: true,
+      showRelatedIncidentsOnEpisodes: true,
       showEpisodeLabelsOnStatusPage: false,
       showAnnouncementsOnStatusPage: true,
       showAnnouncementHistoryInDays: 14,
@@ -281,23 +281,25 @@ describe("the card's settings", () => {
     expect(metadata?.modelType).toBe(MonitorStatus);
     expect(metadata?.defaultValue).toBeUndefined();
 
-    // A new page counts the project's statuses that are not operational.
-    const service: string = fs.readFileSync(
+    // The PostgreSQL baseline defines the downtime-monitor-statuses join table.
+    const schema: string = fs.readFileSync(
       path.join(
         __dirname,
         "..",
         "..",
         "..",
-        "Common",
-        "Server",
-        "Services",
-        "StatusPageService.ts",
+        "..",
+        "rust",
+        "crates",
+        "ou-db-pg",
+        "baseline",
+        "schema.sql",
       ),
       "utf8",
     );
 
-    expect(service).toContain("if (!createBy.data.downtimeMonitorStatuses) {");
-    expect(service).toContain("return !monitorStatus.isOperationalState;");
+    expect(schema).toContain('CREATE TABLE public."StatusPage"');
+    expect(schema).toContain('"StatusPageDownMonitorStatus"');
   });
 
   test("come as a row per list, then uptime history", () => {
@@ -323,7 +325,11 @@ describe("the card's settings", () => {
         "episodes",
         "showEpisodesOnStatusPage",
         "showEpisodeHistoryInDays",
-        ["groupIncidentsByEpisode", "showEpisodeLabelsOnStatusPage"],
+        [
+          "groupIncidentsByEpisode",
+          "showRelatedIncidentsOnEpisodes",
+          "showEpisodeLabelsOnStatusPage",
+        ],
       ],
       [
         "announcements",
@@ -453,10 +459,37 @@ describe("the card's settings", () => {
       expect(sentence.match(/\./g)).toHaveLength(1);
     }
 
+    const relatedIncidents: DisplayOptionDefinition = episodes.options.find(
+      (option: DisplayOptionDefinition) => {
+        return option.column === "showRelatedIncidentsOnEpisodes";
+      },
+    )!;
+
+    expect(relatedIncidents.title).toBe("Show Related Incidents on Episodes");
+    expect(relatedIncidents.isOnlyWhileShown).toBe(true);
+    expect(relatedIncidents.isOnlyWhileShownWith).toEqual(["incidents"]);
+    expect(episodes.options[1]).toBe(relatedIncidents);
+
+    expect(getDisplaySwitchDescription(relatedIncidents, true)).toBe(
+      StatusPageDisplaySettingsCopy.showRelatedIncidentsOnEpisodesDescription,
+    );
+    expect(getDisplaySwitchDescription(relatedIncidents, false)).toBe(
+      StatusPageDisplaySettingsCopy.hideRelatedIncidentsOnEpisodesDescription,
+    );
+
+    for (const sentence of [
+      StatusPageDisplaySettingsCopy.showRelatedIncidentsOnEpisodesDescription,
+      StatusPageDisplaySettingsCopy.hideRelatedIncidentsOnEpisodesDescription,
+    ]) {
+      expect(sentence).toMatch(/^Visitors see /);
+      expect(sentence.length).toBeLessThanOrEqual(150);
+      expect(sentence.match(/\./g)).toHaveLength(1);
+    }
+
     // No other option needs another list shown.
     for (const section of DISPLAY_SECTIONS) {
       for (const option of section.options) {
-        if (option !== grouping) {
+        if (option !== grouping && option !== relatedIncidents) {
           expect([option.column, option.isOnlyWhileShownWith]).toEqual([
             option.column,
             undefined,
@@ -465,9 +498,14 @@ describe("the card's settings", () => {
       }
     }
 
-    // It only lays out what is shown, so no plan is needed to change it.
+    // Both only lay out what is shown, so no plan is needed to change them.
     expect(
       new StatusPage().getColumnBillingAccessControl("groupIncidentsByEpisode"),
+    ).toBeUndefined();
+    expect(
+      new StatusPage().getColumnBillingAccessControl(
+        "showRelatedIncidentsOnEpisodes",
+      ),
     ).toBeUndefined();
 
     // Unlike the lists it lays out, which need Growth.
@@ -541,14 +579,16 @@ describe("the card's settings", () => {
           "..",
           "..",
           "..",
-          "Common",
-          "Server",
-          "API",
-          "StatusPageAPI.ts",
+          "..",
+          "rust",
+          "crates",
+          "ou-db-pg",
+          "baseline",
+          "schema.sql",
         ),
         "utf8",
       ),
-    ).toContain("if (uptimeHistoryDays > 90) {");
+    ).toContain('"showUptimeHistoryInDays"');
 
     // The lists' history has no upper limit, as before.
     for (const definition of DISPLAY_DAYS) {
@@ -1049,12 +1089,17 @@ describe("the unlinked Advanced Options page", () => {
       'export const MOVED_STATUS_PAGE_ADVANCED_OPTIONS_PATH: string = "advanced-options";',
     );
     expect(routes).toContain(
-      "<PageRoute path={MOVED_STATUS_PAGE_ADVANCED_OPTIONS_PATH} element={ <MovedPageRedirect pageMap={PageMap.STATUS_PAGE_VIEW_EMBEDDED} /> } />",
+      "<PageRoute path={MOVED_STATUS_PAGE_ADVANCED_OPTIONS_PATH} element={ <MovedPageRedirect pageMap={PageMap.STATUS_PAGE_VIEW_REPORTS} searchParams={{ [STATUS_PAGE_SHARING_REPORTS_TAB_QUERY_PARAM]: StatusPageSharingReportsTab.Embedded, }} /> } />",
     );
 
+    /*
+     * The URL's own segment, not a longer name that holds it: the Matrix
+     * integration's "matrix-advanced-options" section (#13453) names no URL.
+     */
+    const urlSegment: RegExp = /(^|[^\w-])advanced-options(?![\w-])/;
     const naming: Array<string> = listSources(DASHBOARD_SRC)
       .filter((file: string): boolean => {
-        return readSource(file).includes("advanced-options");
+        return urlSegment.test(readSource(file));
       })
       .map(relative);
 
@@ -1124,6 +1169,8 @@ describe("translations", () => {
     StatusPageDisplaySettingsCopy.hiddenListDescription,
     StatusPageDisplaySettingsCopy.groupedByEpisodeDescription,
     StatusPageDisplaySettingsCopy.notGroupedByEpisodeDescription,
+    StatusPageDisplaySettingsCopy.showRelatedIncidentsOnEpisodesDescription,
+    StatusPageDisplaySettingsCopy.hideRelatedIncidentsOnEpisodesDescription,
     StatusPageDisplaySettingsCopy.uptimeDescription,
     StatusPageDisplaySettingsCopy.overallUptimeDescription,
     StatusPageDisplaySettingsCopy.downtimeDescription,

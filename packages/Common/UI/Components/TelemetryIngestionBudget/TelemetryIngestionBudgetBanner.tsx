@@ -7,6 +7,7 @@ import {
   TelemetryIngestionBudgetSignalStatus,
   TelemetryIngestionBudgetState,
   TelemetryIngestionBudgetStatus,
+  TelemetryIngestionBudgetTotalStatus,
 } from "../../../Types/Telemetry/TelemetryIngestionBudget";
 import { PluralTemplate, Translator } from "../../../Types/Translator";
 import { translationKey } from "../../Utils/TranslateTemplate";
@@ -38,6 +39,12 @@ import React, {
  * page to fail.
  */
 
+export const TOTAL_BUDGET_USED_UP: string = translationKey(
+  "All telemetry: today's total ingestion budget of {{budget}} is used up, so new data across all signals is refused until the budget resets at {{resetsAt}}.",
+);
+export const TOTAL_BUDGET_PAST_WARNING: string = translationKey(
+  "All telemetry: {{percent}}% of today's total ingestion budget of {{budget}} is used. Once it is used up, new data across all signals is refused until the budget resets at {{resetsAt}}.",
+);
 export const BUDGET_USED_UP: string = translationKey(
   "{{signal}}: today's ingestion budget of {{budget}} is used up, so new data is refused until the budget resets at {{resetsAt}}.",
 );
@@ -97,16 +104,21 @@ export const getTelemetryIngestionBudgetBannerNotice: (data: {
   translator: Translator;
   // When the banner is drawn: a queue refusal is told while it is recent.
   now?: Date | undefined;
+  // Omit the project-wide total notice when another banner on the same page shows it.
+  hideProjectTotal?: boolean | undefined;
 }) => TelemetryIngestionBudgetBannerNotice | null = (data: {
   status: TelemetryIngestionBudgetStatus;
   signal: TelemetryIngestionBudgetSignal;
   translator: Translator;
   now?: Date | undefined;
+  hideProjectTotal?: boolean | undefined;
 }): TelemetryIngestionBudgetBannerNotice | null => {
   const project: TelemetryIngestionBudgetSignalStatus | undefined = findSignal(
     data.status.project,
     data.signal,
   );
+  const projectTotal: TelemetryIngestionBudgetTotalStatus | null | undefined =
+    data.hideProjectTotal ? null : data.status.projectTotal;
   const signalTitle: string = getTelemetryUsageSignalTitle(
     data.signal,
     data.translator,
@@ -115,6 +127,28 @@ export const getTelemetryIngestionBudgetBannerNotice: (data: {
     date: data.status.resetsAt,
     timezone: data.status.timezone,
   });
+  const totalBudget: string | null =
+    projectTotal && projectTotal.dailyBudgetBytes !== null
+      ? formatTelemetryIngestionBudgetBytes(
+          projectTotal.dailyBudgetBytes,
+          data.translator,
+        )
+      : null;
+
+  if (
+    projectTotal &&
+    totalBudget !== null &&
+    projectTotal.state === TelemetryIngestionBudgetState.Exhausted
+  ) {
+    return {
+      type: AlertType.DANGER,
+      text: data.translator.translateTemplate(TOTAL_BUDGET_USED_UP, {
+        budget: totalBudget,
+        resetsAt: resetsAt,
+      }),
+    };
+  }
+
   const budget: string | null =
     project && project.dailyBudgetBytes !== null
       ? formatTelemetryIngestionBudgetBytes(
@@ -150,6 +184,23 @@ export const getTelemetryIngestionBudgetBannerNotice: (data: {
       type: AlertType.WARNING,
       text: queueNotice,
       linkText: SEE_WHAT_WAS_REFUSED,
+    };
+  }
+
+  if (
+    projectTotal &&
+    totalBudget !== null &&
+    projectTotal.state === TelemetryIngestionBudgetState.Warning
+  ) {
+    return {
+      type: AlertType.WARNING,
+      text: data.translator.translateTemplate(TOTAL_BUDGET_PAST_WARNING, {
+        percent: data.translator.formatNumber(
+          Math.floor(projectTotal.percentUsed || 0),
+        ),
+        budget: totalBudget,
+        resetsAt: resetsAt,
+      }),
     };
   }
 
@@ -223,6 +274,8 @@ export interface ComponentProps {
   fetchStatus: () => Promise<TelemetryIngestionBudgetStatus>;
   // Where the budgets are shown in full, for the "See budgets" link.
   budgetsRoute?: Route | undefined;
+  // Suppress the project-wide total notice when another banner on the same page shows it.
+  hideProjectTotal?: boolean | undefined;
 }
 
 /*
@@ -271,6 +324,7 @@ export const UnguardedTelemetryIngestionBudgetBanner: FunctionComponent<
       status: status,
       signal: props.signal,
       translator: translator,
+      hideProjectTotal: props.hideProjectTotal,
     });
 
   if (!notice) {

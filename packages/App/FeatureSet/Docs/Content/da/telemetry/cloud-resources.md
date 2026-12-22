@@ -626,7 +626,6 @@ Selvhostede installationer kan ændre dette med miljøvariabler på appen:
 | Variabel | Standard | Betydning |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | Dage uden metrik, før en ressource arkiveres (mindst 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | Levende ressourcer, et projekt må have, før opdagelsen holder op med at oprette flere (`0` slår opdagelsen fra) |
 
 ## Alarmer på en ressource
 

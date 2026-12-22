@@ -26,6 +26,8 @@ enum AIChatPageContextType {
   Resource = "Resource",
   Trace = "Trace",
   Exception = "Exception",
+  // One AI insight's detail page.
+  AIInsight = "AIInsight",
   // One security case's page.
   SecurityCase = "SecurityCase",
   // One data store's pages, and one data security issue's (Data Security).
@@ -65,6 +67,7 @@ enum AIChatPageContextType {
   Form = "Form",
 
   // Area pages — no id; the user is browsing a list or an explorer.
+  AIInsightsList = "AIInsightsList",
   IncidentsList = "IncidentsList",
   AlertsList = "AlertsList",
   MonitorsList = "MonitorsList",
@@ -161,6 +164,7 @@ const ENTITY_TYPES: Array<AIChatPageContextType> = [
   AIChatPageContextType.Resource,
   AIChatPageContextType.Trace,
   AIChatPageContextType.Exception,
+  AIChatPageContextType.AIInsight,
   AIChatPageContextType.SecurityCase,
   AIChatPageContextType.DataStore,
   AIChatPageContextType.DataSecurityIssue,

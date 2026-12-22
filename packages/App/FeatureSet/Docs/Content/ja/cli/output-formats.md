@@ -24,11 +24,12 @@ flowchart TB
 | `table` | 最大六列の表。レコード一件はフィールドごとに一行 | ターミナルで読む |
 | `json` | OneUptime が送ったままの応答を、二つの空白でインデント | スクリプト、`jq`、ファイル |
 | `wide` | フィールドごとに列を持つ表 | 多くのフィールドを一度に見比べる |
+| `yaml` | YAML 形式の応答 | 設定ファイルと読みやすい自動化 |
 
 `-o` と `--json` はすべてのコマンドで、コマンドラインのどこに書いても使えます。レコードを出力するコマンドは、図のとおりに形式を選びます。`delete` や `acknowledge` のように応答が文になるコマンドは、`-o json` または `--json` で JSON を求めない限り、ターミナルでもパイプでも文を出力します。`-o` にそれ以外の値を指定すると、リクエストを送る前に拒否されます。
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## 表
@@ -148,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | 何も見つからない `list` | `No results found.` | `[]` |
 | `get` または `create` | フィールドごとに一行 | レコード |
 | `count` | 数値 | 数値 |
+| `count-by-group` | グループごとに一行(件数つき) | `groups` と `hasMore` |
 | `update` | 空の行 | `{}` |
 | `delete` | `Monitor <id> deleted successfully.` | レコードの `_id` と `"deleted": true` |
 | `acknowledge`、`resolve`、`start`、`end` | `Incident <id> acknowledged: it is in Acknowledged now.` | レコードの `_id`、`action`、変わったかどうかの `changed`、`state` |

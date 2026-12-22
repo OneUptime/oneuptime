@@ -54,7 +54,7 @@ import {
   getCloudStreamStatusOf,
   useCloudStreamWatch,
 } from "./CloudStreamParts";
-import { CloudStreamWhat } from "./CloudStreamSetup";
+import { CloudStreamWhat, getCloudStreamStartWhat } from "./CloudStreamSetup";
 import {
   CloudStreamStatusWords,
   getCloudStreamSourceWords,
@@ -64,7 +64,9 @@ import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence
 
 /*
  * Stream metrics and logs, for an Azure connection - laid out as AWS's
- * is: the one question on top - what to stream - then numbered steps:
+ * is: the one question on top - what to stream, starting on what the
+ * stream brings, or on logs when Set up logs opened it - then numbered
+ * steps:
  *
  *   1. turn reading on: OneUptime reads the event hubs the command makes
  *      every minute, as the connection's app - and waits for them until
@@ -96,6 +98,12 @@ import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence
 
 export interface ComponentProps {
   connection: CloudConnection;
+  /*
+   * Opened to set logs up (Set up logs): the question starts on logs, with
+   * the metrics the stream may carry already (getCloudStreamStartWhat).
+   * Otherwise it starts on what the stream brings, else metrics.
+   */
+  forLogs?: boolean | undefined;
   onClose: () => void;
   // Reading was turned on: the list reads its connections again.
   onChanged: () => void;
@@ -136,6 +144,11 @@ const CloudStreamAzureDialog: FunctionComponent<ComponentProps> = (
           : null,
         config: props.connection.config,
         lastPullResult: props.connection.lastPullResult,
+      }),
+      getCloudStreamStartWhat({
+        streamKeyCreatedAt: current.streamKeyCreatedAt,
+        streamSummary: current.streamSummary,
+        forLogs: props.forLogs,
       }),
     );
   });

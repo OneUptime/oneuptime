@@ -31,6 +31,7 @@ flowchart TB
 - Um monitor de servidor / VM no seu projeto.
 - Permissão para editar monitores. A chave secreta, e os comandos de configuração que a contêm, só são mostrados a quem pode editar monitores.
 - Acesso root (Linux, macOS) ou de administrador (Windows) no servidor. O agente se instala como serviço do sistema.
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - HTTPS de saída do servidor para a sua URL do OneUptime, diretamente ou por meio de um proxy HTTP.
 
 ## Conectar o agente
@@ -152,6 +153,12 @@ Execute `sudo oneuptime-infrastructure-agent status` (sem `sudo` no Windows): el
 
 ## Referência do agente
 
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
+
 ### Comandos
 
 | Comando | O que faz |
@@ -205,7 +212,7 @@ Cada relatório traz o nome do host do servidor e:
 | Carga | Médias de carga de 1, 5 e 15 minutos |
 | Rede | Para cada interface: bytes e pacotes enviados e recebidos, erros e descartes de entrada e saída; além das conexões estabelecidas e em escuta |
 | Host | Sistema operacional, plataforma e versão, versão e arquitetura do kernel, tempo de atividade, hora de inicialização, virtualização e número de processos |
-| Processos | Cada processo em execução: nome, PID, comando, CPU em %, memória, status, threads, usuário e hora de início; um processo cuja linha de comando não pode ser lida, como um processo protegido do Windows, sem o comando |
+| Processos | Até 100 processos, os que mais usam CPU e depois memória, e qualquer outro processo que os filtros de processo do monitor nomeiam: nome, PID, comando, CPU em %, memória, status, threads, usuário e hora de início; um processo cuja linha de comando não pode ser lida, como um processo protegido do Windows, sem o comando |
 
 Os valores que o sistema operacional não fornece são omitidos, e um critério sobre um valor que o relatório não tem não é atendido: um valor ausente não é 0. A aba **Métricas** do monitor mostra gráficos de disponibilidade, CPU, memória, uso e E/S de disco, médias de carga, swap, tráfego e erros de rede, conexões, tempo de atividade e número de processos.
 
@@ -229,6 +236,8 @@ Os critérios decidem quando o monitor está online, degradado ou offline, e qua
 | PID do processo do servidor | Se um processo com este PID está em execução | Está em execução, Não está em execução |
 
 **Caminho do disco** aceita um ponto de montagem ou um dispositivo, como `/`, `/mnt/data`, `C:\` ou `/dev/sda1`; quando fica vazio, vale `/`. Informe `*` para verificar cada disco que o agente informa: cada disco que ultrapassa o limite recebe seu próprio alerta, então um segundo disco enchendo não fica escondido atrás do alerta aberto do primeiro. Maiúsculas e minúsculas e uma `/` ou `\` no final não importam, e um dispositivo representa o disco montado a partir dele. Um caminho que não indica nenhum disco informado pelo agente não corresponde. Quando o agente não consegue ler os processos do servidor, o relatório não tem lista de processos e nenhum filtro de processo corresponde, seja ele para um processo em execução ou não.
+
+Um filtro de processo verifica todos os processos do servidor, não só os 100 que um relatório lista. Ao iniciar, e depois a cada 5 minutos, o agente pergunta ao OneUptime pelos nomes, linhas de comando e PIDs que os filtros de processo do monitor nomeiam, e cada relatório acrescenta um processo para cada um deles que encontrar entre os demais. Um filtro adicionado ou alterado desde a última vez que o agente perguntou verifica só os processos que o relatório lista até o agente perguntar de novo: um processo entre eles está em execução, e não se sabe se um processo fora deles está em execução ou não, então nenhuma das duas condições é atendida. Um agente da versão 18.3.0 ou anterior não pergunta, e um processo fora dos 100 que ele lista conta como não estando em execução: atualize-o para que todos os processos sejam verificados.
 
 ### Avaliar durante um período de tempo
 

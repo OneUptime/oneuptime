@@ -22,6 +22,7 @@ import {
   getAgentContainerNameRows,
   getSeveralAgentsTopic,
 } from "../../../Components/SetupGuide/AgentContainerNames";
+import { getResourceAiAgentImageTagEnvAssignment } from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The in-app install guide for the OneUptime Ceph agent (agents/CephAgent):
@@ -165,10 +166,10 @@ processors:
         value: "\${env:CEPH_CLUSTER_NAME}"
         action: upsert
       # Shown as the agent version on the cluster's page, with a sign when
-      # a newer one is out. Keep it in step with the collector image
-      # docker-compose.yml pins.
+      # a newer one is out. The collector image docker-compose.yml pins, its
+      # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.165.0"
+        value: "0.166.1"
         action: upsert
       # Optionally also stamp the cluster fsid (\`ceph fsid\`). Uncomment
       # and set CEPH_CLUSTER_FSID in the .env file:
@@ -191,15 +192,26 @@ processors:
     timeout: 10s
     send_batch_size: 1024
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
 
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -226,6 +238,8 @@ export interface CephSetupGuideOptions {
    * Omitted on the product pages, where the guide suggests a name instead.
    */
   clusterName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION).
+  serverVersion?: unknown;
 }
 
 interface GuideContext {
@@ -235,6 +249,7 @@ interface GuideContext {
   method: CephInstallMethod;
   clusterName: string;
   isClusterNameKnown: boolean;
+  serverVersion?: unknown;
 }
 
 /*
@@ -405,6 +420,19 @@ function getDockerComposeStep(context: GuideContext): SetupGuideStep {
     "List **every** mgr daemon in `CEPH_MGR_ENDPOINTS`, comma-separated and wrapped in square brackets — without the brackets the collector reads the whole list as one invalid target.",
   ];
 
+  const aiAgentImageTag: string | null =
+    getResourceAiAgentImageTagEnvAssignment(context.serverVersion);
+  const envLines: Array<string> = [
+    `ONEUPTIME_URL=${context.oneuptimeUrl}`,
+    `ONEUPTIME_INGESTION_KEY=${context.apiKey}`,
+    `CEPH_CLUSTER_NAME=${shellQuote(context.clusterName)}`,
+    `CEPH_MGR_ENDPOINTS=${CEPH_EXAMPLE_MGR_ENDPOINTS}`,
+  ];
+
+  if (aiAgentImageTag) {
+    envLines.push(aiAgentImageTag);
+  }
+
   return {
     title: "Install the agent",
     description:
@@ -419,13 +447,7 @@ ${getCephAgentDownloadCommand(context.oneuptimeUrl)}`,
 
 Create a \`.env\` file next to them:
 
-${codeBlock(
-  "bash",
-  `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_INGESTION_KEY=${context.apiKey}
-CEPH_CLUSTER_NAME=${shellQuote(context.clusterName)}
-CEPH_MGR_ENDPOINTS=${CEPH_EXAMPLE_MGR_ENDPOINTS}`,
-)}
+${codeBlock("bash", envLines.join("\n"))}
 
 ${notes
   .map((note: string): string => {
@@ -741,6 +763,7 @@ export function getCephSetupGuide(
     method: options.method,
     clusterName: knownClusterName || CEPH_EXAMPLE_CLUSTER_NAME,
     isClusterNameKnown: Boolean(knownClusterName),
+    serverVersion: options.serverVersion,
   };
 
   return {

@@ -4,7 +4,6 @@ import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import { DropdownOption, DropdownValue } from "../Dropdown/Dropdown";
 import joinAriaIds from "../../Utils/AriaIds";
-import Text from "../../../Types/Text";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -49,7 +48,7 @@ const Radio: FunctionComponent<ComponentProps> = (
     setValue(props.value);
   }, [props.value]);
 
-  const groupName: string = Text.generateRandomText();
+  const groupName: string = `radio-group-${uniqueId}`;
 
   return (
     <div

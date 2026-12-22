@@ -19,6 +19,7 @@ import {
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import SecurityCaseApi from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi";
+import SecuritySetupApi from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecuritySetupApi";
 import { LibraryStatusFilter } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/RuleLibraryUtil";
 import { BUTTON_DISABLED_CLASS_NAME as RULE_LIBRARY_ADD_UNAVAILABLE_CLASS_NAME } from "../../../UI/Components/Button/Button";
 import RuleLibraryPage, {
@@ -1332,8 +1333,9 @@ describe("adding from the library", () => {
   test("Add Recommended Rules adds each rule itself and never turns back on one the team turned off", async () => {
     ruleRecords = [record(RECOMMENDED[0]!, { isEnabled: false })];
     const created: Array<DetectionRule> = recordCreates();
+    // The Overview's one click, which turns back on what it finds off (#12636: SecuritySetupApi's).
     const turnOn: ReturnType<typeof jest.spyOn> = jest.spyOn(
-      SecurityCaseApi,
+      SecuritySetupApi,
       "turnOnRecommended",
     );
     const update: ReturnType<typeof jest.spyOn> = jest.spyOn(

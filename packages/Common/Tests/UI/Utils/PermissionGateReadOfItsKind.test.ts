@@ -58,10 +58,8 @@ import Probe from "../../../Models/DatabaseModels/Probe";
 import ResourceAiAgent from "../../../Models/DatabaseModels/ResourceAiAgent";
 import RunnerJob from "../../../Models/DatabaseModels/RunnerJob";
 import Team from "../../../Models/DatabaseModels/Team";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 
 const ROLE_TITLES: Array<string> =
   PermissionHelper.getRolePermissionProps().map(

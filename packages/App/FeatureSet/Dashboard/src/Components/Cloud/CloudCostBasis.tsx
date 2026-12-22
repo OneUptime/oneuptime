@@ -27,6 +27,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import { COSTS_CONVERTED_NOTE } from "./CloudCostWords";
 import { CloudAccountRow, isCloudCostBasisPending } from "./UseCloudAccounts";
 
 /*
@@ -193,13 +194,19 @@ export interface CloudCostBasisSwitchProps {
   onChange: (basis: CloudCostBasis) => void;
   // The accounts the page is over: what its notes are about.
   accounts: Array<CloudAccountRow>;
+  /*
+   * The figures count an account billed in another currency, in US dollars
+   * as its cloud converted it (#12585): a note says so.
+   */
+  hasConvertedCosts?: boolean | undefined;
 }
 
 /*
  * The switch: Billed, Amortized, Net - and what the one picked counts, in
  * a line beside it. A page over an Azure subscription on Net says why its
  * net is its amortized cost; one whose accounts were last read before the
- * bases says when they arrive.
+ * bases says when they arrive; one whose figures in US dollars count an
+ * account billed in another currency says they are its cloud's conversion.
  */
 const CloudCostBasisSwitch: FunctionComponent<CloudCostBasisSwitchProps> = (
   props: CloudCostBasisSwitchProps,
@@ -221,6 +228,10 @@ const CloudCostBasisSwitch: FunctionComponent<CloudCostBasisSwitchProps> = (
 
   if (props.basis === CloudCostBasis.Net && hasAzure) {
     notes.push({ key: "azure", text: COST_BASIS_AZURE_NET_NOTE });
+  }
+
+  if (props.hasConvertedCosts) {
+    notes.push({ key: "converted", text: COSTS_CONVERTED_NOTE });
   }
 
   return (

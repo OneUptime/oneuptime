@@ -1,0 +1,225 @@
+//! `DataObservabilitySetting` and `DataSecuritySetting`: a project's settings are refused, in
+//! Node's words, outside their ranges; failing-row capture turned off deletes the rows the
+//! project's checks kept, and content scanning turned on makes its probe-scanned stores due at
+//! once and tells their probes.
+
+use crate::support::{
+    admin, new_id, oneuptime, refusal, Harness, TestResult, OTHER_PROJECT, PROJECT,
+};
+use chrono::{DateTime, Duration, Utc};
+use ou_cache::CacheBackend;
+use serde_json::{json, Value};
+
+fn moment(row: &ou_db_pg::PgRow, column: &str) -> Option<DateTime<Utc>> {
+    row.get(column)
+        .and_then(Value::as_str)
+        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// A store of `project`, a table of it, and a check of the table keeping failing rows, deleted
+/// when `deleted`; the check's id.
+async fn check_keeping_rows(h: &Harness, project: &str, deleted: bool) -> TestResult<String> {
+    let (store, asset, check) = (new_id(), new_id(), new_id());
+    h.exec(
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind") VALUES ($1::uuid, 1, $2::uuid, 'Warehouse', $1, 'PostgreSQL')"#,
+        &[&store, project],
+    )
+    .await?;
+    h.exec(
+        r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "name") VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'public.orders', 'orders')"#,
+        &[&asset, project, &store],
+    )
+    .await?;
+    h.exec(
+        r#"INSERT INTO "DataCheck" ("_id", "version", "projectId", "dataAssetId", "name", "checkType", "failingRowsSample", "updatedAt", "deletedAt")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'No null ids', 'NotNull', '[{"id": null}]'::jsonb, '2026-01-05T10:00:00Z', CASE WHEN $4 = 'deleted' THEN NOW() END)"#,
+        &[&check, project, &asset, if deleted { "deleted" } else { "live" }],
+    )
+    .await?;
+    Ok(check)
+}
+
+#[tokio::test]
+async fn turning_failing_row_capture_off_deletes_what_the_projects_checks_kept() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    const TABLE: &str = "DataObservabilitySetting";
+    assert_eq!(
+        refusal(
+            h.create(
+                TABLE,
+                json!({"projectId": PROJECT, "maxGigabytesScannedPerCheck": 0}),
+                &oneuptime(),
+            )
+            .await
+        ),
+        "The most a check may read is a whole number of GB from 1 to 10000."
+    );
+    assert_eq!(h.count(TABLE).await?, 0);
+    let setting = h
+        .create(TABLE, json!({"projectId": PROJECT}), &oneuptime())
+        .await?;
+    let kept = check_keeping_rows(&h, PROJECT, false).await?;
+    let deleted = check_keeping_rows(&h, PROJECT, true).await?;
+    let other = check_keeping_rows(&h, OTHER_PROJECT, false).await?;
+    assert_eq!(
+        refusal(
+            h.update(
+                TABLE,
+                &setting,
+                json!({"maxGigabytesScannedPerCheck": 2.5}),
+                &admin()
+            )
+            .await
+        ),
+        "The most a check may read is a whole number of GB from 1 to 10000."
+    );
+    // Another change keeps the rows.
+    h.update(
+        TABLE,
+        &setting,
+        json!({"maxGigabytesScannedPerCheck": 50}),
+        &admin(),
+    )
+    .await?;
+    assert!(h.row("DataCheck", &kept).await?["failingRowsSample"].is_array());
+    h.update(TABLE, &setting, json!({"keepFailingRows": false}), &admin())
+        .await?;
+    let row = h.row(TABLE, &setting).await?;
+    assert_eq!(row["keepFailingRows"], json!(false));
+    assert_eq!(row["maxGigabytesScannedPerCheck"], json!(50));
+    // The project's checks kept nothing - written as a run writes, its updatedAt as it was -
+    // and a deleted check and another project's check keep theirs.
+    let cleared = h.row("DataCheck", &kept).await?;
+    assert_eq!(cleared["failingRowsSample"], Value::Null);
+    assert_eq!(
+        moment(&cleared, "updatedAt"),
+        DateTime::parse_from_rfc3339("2026-01-05T10:00:00Z")
+            .ok()
+            .map(|at| at.with_timezone(&Utc))
+    );
+    assert!(h.row("DataCheck", &deleted).await?["failingRowsSample"].is_array());
+    assert!(h.row("DataCheck", &other).await?["failingRowsSample"].is_array());
+    Ok(())
+}
+
+/// A probe, by id.
+async fn probe(h: &Harness) -> TestResult<String> {
+    let id = new_id();
+    h.exec(
+        r#"INSERT INTO "Probe" ("_id", "version", "key", "name", "slug", "probeVersion") VALUES ($1::uuid, 1, $1, $1, $1, '18.8.0')"#,
+        &[&id],
+    )
+    .await?;
+    Ok(id)
+}
+
+/// A store of `project`, its content scanned by `probe` and next due at `due`, deleted when
+/// `deleted`; its id.
+async fn store(
+    h: &Harness,
+    project: &str,
+    probe: Option<&str>,
+    due: DateTime<Utc>,
+    deleted: bool,
+) -> TestResult<String> {
+    let id = new_id();
+    let due = due.to_rfc3339();
+    h.exec(
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "scanProbeId", "nextContentScanAt", "deletedAt")
+           VALUES ($1::uuid, 1, $2::uuid, 'Orders', $1, 'PostgreSQL', NULLIF($3, '')::uuid, $4::timestamptz, CASE WHEN $5 = 'deleted' THEN NOW() END)"#,
+        &[&id, project, probe.unwrap_or(""), &due, if deleted { "deleted" } else { "live" }],
+    )
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn turning_content_scanning_on_makes_the_projects_probe_stores_due_now() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    const TABLE: &str = "DataSecuritySetting";
+    for (data, expected) in [
+        (
+            json!({"projectId": PROJECT, "maxObjectsPerScan": 5}),
+            "Objects per scan must be a whole number from 10 to 50000.",
+        ),
+        (
+            json!({"projectId": PROJECT, "contentScanIntervalInHours": 0.5}),
+            "Scan every (hours) must be a whole number from 1 to 720.",
+        ),
+    ] {
+        assert_eq!(refusal(h.create(TABLE, data, &oneuptime()).await), expected);
+    }
+    assert_eq!(h.count(TABLE).await?, 0);
+    let setting = h
+        .create(
+            TABLE,
+            json!({"projectId": PROJECT, "isContentScanEnabled": false}),
+            &oneuptime(),
+        )
+        .await?;
+    let (ours, theirs) = (probe(&h).await?, probe(&h).await?);
+    let later = Utc::now() + Duration::hours(10);
+    let sooner = Utc::now() - Duration::hours(1);
+    let due_later = store(&h, PROJECT, Some(&ours), later, false).await?;
+    let due_sooner = store(&h, PROJECT, Some(&ours), sooner, false).await?;
+    let unprobed = store(&h, PROJECT, None, later, false).await?;
+    let elsewhere = store(&h, OTHER_PROJECT, Some(&theirs), later, false).await?;
+    let gone = store(&h, PROJECT, Some(&theirs), later, true).await?;
+    assert_eq!(
+        refusal(
+            h.update(TABLE, &setting, json!({"maxBytesPerScan": 1024}), &admin())
+                .await
+        ),
+        "Bytes per scan must be a whole number from 65536 to 1073741824."
+    );
+    // Another change makes nothing due.
+    h.update(TABLE, &setting, json!({"maxObjectsPerScan": 100}), &admin())
+        .await?;
+    let near = |at: Option<DateTime<Utc>>, expected: DateTime<Utc>| {
+        at.is_some_and(|at| (at - expected).num_seconds().abs() <= 5)
+    };
+    assert!(near(
+        moment(&h.row("DataStore", &due_later).await?, "nextContentScanAt"),
+        later
+    ));
+    let started = Utc::now();
+    h.update(
+        TABLE,
+        &setting,
+        json!({"isContentScanEnabled": true}),
+        &admin(),
+    )
+    .await?;
+    assert!(near(
+        moment(&h.row("DataStore", &due_later).await?, "nextContentScanAt"),
+        started
+    ));
+    assert!(near(
+        moment(&h.row("DataStore", &due_sooner).await?, "nextContentScanAt"),
+        sooner
+    ));
+    for untouched in [&unprobed, &elsewhere, &gone] {
+        assert!(near(
+            moment(&h.row("DataStore", untouched).await?, "nextContentScanAt"),
+            later
+        ));
+    }
+    // The probe the project's stores are on is told it has Data Security work; no other is.
+    let hint = h
+        .cache
+        .get(&format!("probe-pending-work:{ours}"))
+        .await?
+        .ok_or("no hint for the probe")?;
+    let hint: Value = serde_json::from_str(&hint)?;
+    assert_eq!(hint["flags"]["dataSecurity"], json!(true));
+    assert_eq!(
+        h.cache.get(&format!("probe-pending-work:{theirs}")).await?,
+        None
+    );
+    Ok(())
+}

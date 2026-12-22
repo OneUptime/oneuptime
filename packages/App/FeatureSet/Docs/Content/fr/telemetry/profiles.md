@@ -336,7 +336,7 @@ La page d'une trace renvoie aussi vers le Profiler sur le service de la trace, p
 
 ## Trouver et corriger le code lent avec l'IA
 
-Chaque heure, OneUptime parcourt les profils de chaque service à la recherche de votre propre code qui prend une part importante ou croissante du temps du service, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request qui allège le code. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
+Chaque heure, OneUptime parcourt les profils de chaque service à la recherche de votre propre code qui prend une part importante ou croissante du temps du service, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request qui allège le code lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
 Une fonction de votre propre code est enregistrée quand son service a envoyé au moins 500 échantillons au cours de la dernière heure, la fonction au moins 50 d'entre eux, et :
 
@@ -345,13 +345,13 @@ Une fonction de votre propre code est enregistrée quand son service a envoyé a
 
 ### L'activer
 
-**Produits → Profils → IA → Paramètres** contient l'interrupteur **Trouver et corriger le code lent**, activé pour les nouveaux projets. Avec **Activer l'IA** désactivé, le code lent est toujours trouvé, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
+**Produits → Profils → IA → Paramètres** contient deux interrupteurs : **Trouver le code lent**, activé par défaut pour chaque projet (en lecture seule ; ne modifie aucun code), et **Corriger le code lent avec des pull requests**, désactivé jusqu'à ce que vous l'activiez. Avec **Activer l'IA** désactivé, le code lent est toujours trouvé, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
 
 OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), une par constat, et jamais plus que la limite de pull requests IA ouvertes d'un dépôt.
 
 ### Règles IA
 
-Sans règle, OneUptime AI examine immédiatement tout le code lent qu'il trouve et ouvre une pull request pour chacun. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
+Sans règle, OneUptime AI examine immédiatement tout code lent qu'il trouve et ouvre une pull request pour chacun tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
 
 | Étape | Ce qu'elle décide |
 | --- | --- |
@@ -364,7 +364,7 @@ Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs M
 ### Voir ce qu'il a fait
 
 - **Produits → Profils → IA → Analyses** liste le code lent trouvé, chaque constat avec ses preuves et **Ouvrir dans Profils**.
-- **Produits → Profils → IA → Journaux** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune et ce que chaque investigation a trouvé. Une pull request dit où en est sa tâche dans Code : un correctif redemandé avec Réessayer après un échec n'apparaît plus comme en échec, avec la pull request qu'il a ouverte.
+- **Produits → Profils → IA → Activité** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune et ce que chaque investigation a trouvé. Une pull request dit où en est sa tâche dans Code : un correctif redemandé avec Réessayer après un échec n'apparaît plus comme en échec, avec la pull request qu'il a ouverte.
 - Dans Code, la tâche indique qu'OneUptime l'a lancée, avec un lien vers son constat, et la pull request explique pourquoi elle a été ouverte.
 
 ## Rétention des données

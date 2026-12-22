@@ -3,10 +3,13 @@ import {
   CLOUD_COST_BASIS_COLUMNS,
   CLOUD_COST_BASIS_DESCRIPTIONS,
   CLOUD_COST_BASIS_LABELS,
+  CLOUD_COST_BASIS_USD_COLUMNS,
   CLOUD_COST_DEFAULT_BASIS,
   CloudCostBasis,
   getCloudCostBasisColumn,
+  getCloudCostColumn,
   isCloudCostBasis,
+  isCloudCostUsd,
   readCloudCostBases,
   resolveCloudCostBasis,
 } from "../../../Types/Cloud/CloudCostBasis";
@@ -154,5 +157,68 @@ describe("the cost table's columns", () => {
       "day",
       "service",
     ]);
+  });
+});
+
+describe("costs in US dollars (#12585)", () => {
+  test("in dollars, each basis reads its dollars' column - every cost's, billed in them or converted by its cloud", () => {
+    expect(
+      CLOUD_COST_BASES.map((basis: CloudCostBasis) => {
+        return getCloudCostColumn({ basis, currency: "USD" });
+      }),
+    ).toEqual(["costInUsd", "amortizedCostInUsd", "netCostInUsd"]);
+    expect(CLOUD_COST_BASIS_USD_COLUMNS[CloudCostBasis.Net]).toBe(
+      "netCostInUsd",
+    );
+    // A currency in any case is the same one; anything not a basis is billed.
+    expect(getCloudCostColumn({ basis: "nonsense", currency: " usd " })).toBe(
+      "costInUsd",
+    );
+  });
+
+  test("in any other currency, each basis reads its own column, as before", () => {
+    expect(
+      CLOUD_COST_BASES.map((basis: CloudCostBasis) => {
+        return getCloudCostColumn({ basis, currency: "EUR" });
+      }),
+    ).toEqual(["cost", "amortizedCost", "netCost"]);
+  });
+
+  test("dollars are USD, whatever the case or spaces", () => {
+    expect(isCloudCostUsd("USD")).toBe(true);
+    expect(isCloudCostUsd(" usd")).toBe(true);
+    expect(isCloudCostUsd("EUR")).toBe(false);
+    expect(isCloudCostUsd("")).toBe(false);
+    expect(isCloudCostUsd(undefined)).toBe(false);
+    expect(isCloudCostUsd(null)).toBe(false);
+  });
+
+  test("the dollars' columns: a row billed in dollars reads its own figure; any other, nothing until read again", () => {
+    const model: CloudCost = new CloudCost();
+
+    expect(model.getTableColumn("costInUsd")!.defaultExpression).toBe(
+      "if(upper(currency) = 'USD', cost, 0)",
+    );
+    expect(model.getTableColumn("amortizedCostInUsd")!.defaultExpression).toBe(
+      "if(upper(currency) = 'USD', amortizedCost, 0)",
+    );
+    expect(model.getTableColumn("netCostInUsd")!.defaultExpression).toBe(
+      "if(upper(currency) = 'USD', netCost, 0)",
+    );
+
+    // After the columns they read, so a table they are added to computes them.
+    const keys: Array<string> = model.tableColumns.map(
+      (column: AnalyticsTableColumn) => {
+        return column.key;
+      },
+    );
+
+    expect(keys.indexOf("costInUsd")).toBeGreaterThan(keys.indexOf("currency"));
+    expect(keys.indexOf("amortizedCostInUsd")).toBeGreaterThan(
+      keys.indexOf("amortizedCost"),
+    );
+    expect(keys.indexOf("netCostInUsd")).toBeGreaterThan(
+      keys.indexOf("netCost"),
+    );
   });
 });

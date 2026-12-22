@@ -1,6 +1,5 @@
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserCustomFields from "../../../Components/CustomFields/UserCustomFields";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import PageComponentProps from "../../PageComponentProps";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -22,10 +21,23 @@ import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useState,
 } from "react";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 const UserViewIndex: FunctionComponent<
   PageComponentProps
@@ -163,10 +175,12 @@ const UserViewIndex: FunctionComponent<
        * findings naming their email - for whoever may read it
        * (Components/SecurityConnections).
        */}
-      <ResourceSecurityCard
-        kind={SecurityConnectionKind.User}
-        modelId={userId}
-      />
+      <Suspense fallback={<></>}>
+        <ResourceSecurityCard
+          kind={SecurityConnectionKind.User}
+          modelId={userId}
+        />
+      </Suspense>
     </Fragment>
   );
 };

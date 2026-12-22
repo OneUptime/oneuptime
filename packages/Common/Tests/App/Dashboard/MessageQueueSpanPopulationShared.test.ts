@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * ONE DEFINITION OF A QUEUE'S PUBLISHES AND CONSUMES.
@@ -22,9 +23,20 @@ import * as OverviewQueries from "../../../../App/FeatureSet/Dashboard/src/Compo
 import * as Shared from "../../../Types/MessageQueue/MessageQueueSpanPopulation";
 
 const REPO_PACKAGES: string = path.join(__dirname, "..", "..", "..", "..");
+const REPO_ROOT: string = path.join(REPO_PACKAGES, "..");
 
 function source(...segments: Array<string>): string {
   return fs.readFileSync(path.join(REPO_PACKAGES, ...segments), "utf8");
+}
+
+function repoSource(...segments: Array<string>): string {
+  const fullPath: string = path.join(REPO_ROOT, ...segments);
+
+  if (segments[0] === "rust") {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 describe("the Overview and the topology read one definition", () => {
@@ -84,31 +96,48 @@ describe("the Overview and the topology read one definition", () => {
     );
   });
 
-  test("the topology's read compiles the shared filters and combines with the cards' rules", () => {
-    const read: string = source(
-      "Common",
-      "Server",
-      "Utils",
-      "Telemetry",
-      "MessageQueueTopology.ts",
+  test("the Rust topology route gates on SpanItemV3 read permission and shares the canonical span definitions", () => {
+    const routeMount: string = repoSource(
+      "rust",
+      "crates",
+      "ou-domain-platform",
+      "src",
+      "dashboards_integrations",
     );
-    expect(read).toContain(
-      'from "../../../Types/MessageQueue/MessageQueueSpanPopulation";',
+    const topology: string = repoSource(
+      "rust",
+      "crates",
+      "ou-domain-platform",
+      "src",
+      "message_queue_topology.rs",
     );
-    expect(read).toContain(
-      "getMessageQueueSpanPopulationFilter(population, system)",
+    expect(routeMount).toContain('"/telemetry/message-queues/topology"');
+    expect(routeMount).toContain(
+      "post(crate::message_queue_topology::post_message_queue_topology)",
     );
-    expect(read).toContain(
-      "isMessageQueueSpanPopulationRead(population, system)",
-    );
-    expect(read).toContain("combineMessageQueueProducerServices({");
-    expect(read).toContain("combineMessageQueueConsumerServices({");
-    // No filter of its own: every condition is compiled by the query builder.
-    expect(read).not.toMatch(/SPAN_KIND_(PRODUCER|CONSUMER|CLIENT)/);
-    expect(read).not.toContain("messaging.batch.message_count");
+    expect(topology).toContain("pub static MESSAGE_QUEUE_TOPOLOGY_AUTH");
+    expect(topology).toContain('Model::Analytics("SpanItemV3")');
+
+    // Keep the Rust ClickHouse SQL aligned with Common's canonical span constants.
+    for (const token of [
+      Shared.MESSAGE_QUEUE_PUBLISH_SPAN_KIND,
+      Shared.MESSAGE_QUEUE_CLIENT_SPAN_KIND,
+      Shared.MESSAGE_QUEUE_CONSUME_SPAN_KIND,
+      Shared.MESSAGE_QUEUE_OPERATION_TYPE_ATTRIBUTE,
+      Shared.MESSAGE_QUEUE_LEGACY_OPERATION_ATTRIBUTE,
+      Shared.MESSAGE_QUEUE_RPC_METHOD_ATTRIBUTE,
+      Shared.MESSAGE_QUEUE_BATCH_MESSAGE_COUNT_ATTRIBUTE,
+      Shared.MESSAGE_QUEUE_RECEIVE_OPERATION,
+      ...Shared.MESSAGE_QUEUE_SEND_OPERATIONS,
+      ...Shared.MESSAGE_QUEUE_AWS_SEND_RPC_METHODS,
+      ...Shared.MESSAGE_QUEUE_AWS_RPC_SYSTEMS,
+      ...Shared.MESSAGE_QUEUE_POLLED_RECEIVE_SYSTEMS,
+    ]) {
+      expect(topology).toContain(token);
+    }
   });
 
-  test("both scale a p95 to milliseconds with the one factor, never by dividing", () => {
+  test("the Overview and Rust topology route never divide to scale p95 to milliseconds", () => {
     const overview: string = source(
       "App",
       "FeatureSet",
@@ -118,12 +147,12 @@ describe("the Overview and the topology read one definition", () => {
       "MessageQueue",
       "MessageQueueTelemetryQueries.ts",
     );
-    const read: string = source(
-      "Common",
-      "Server",
-      "Utils",
-      "Telemetry",
-      "MessageQueueTopology.ts",
+    const topology: string = repoSource(
+      "rust",
+      "crates",
+      "ou-domain-platform",
+      "src",
+      "message_queue_topology.rs",
     );
     // The cards' p95s, the processing chart's and the tile's.
     for (const use of [
@@ -133,13 +162,14 @@ describe("the Overview and the topology read one definition", () => {
     ]) {
       expect(overview).toMatch(use);
     }
-    expect(read).toContain(
-      "number * MESSAGE_QUEUE_MILLISECONDS_PER_NANOSECOND",
-    );
+    expect(topology).toContain("raw * MS_PER_NS");
+    const msPerNsConst: RegExp =
+      /pub const MS_PER_NS: f64 = 1\.0_f64 \/ 1_000_000\.0_f64;/;
+    const topologyBody: string = topology.replace(msPerNsConst, "");
     const divides: RegExp = /\/\s*(1_000_000|1000000|1e6|NANOSECONDS)/;
     for (const [name, text] of [
       ["the Overview", overview],
-      ["the topology", read],
+      ["the Rust topology route", topologyBody],
     ] as Array<[string, string]>) {
       expect({
         name,

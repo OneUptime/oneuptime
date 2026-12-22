@@ -10,7 +10,8 @@ import {
 } from "./LayersDraft";
 import { formatShiftInstant } from "./LayerSummary";
 import { LayerUserAway, getLayerUserAway } from "./LayerUserAway";
-import { getUserAvatarStyle, getUserInitials } from "./LayerUserColors";
+import PersonColors, { getUserInitials } from "./LayerUserColors";
+import { usePersonColors } from "./PersonColorScope";
 import OneUptimeDate from "Common/Types/Date";
 import { UserOverrideRecord } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
@@ -221,6 +222,7 @@ const LayerUser: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const users: Array<OnCallDutyPolicyScheduleLayerUser> = props.users;
   const marksChanges: boolean = props.marksUnsavedChanges !== false;
   const removedUsers: Array<OnCallDutyPolicyScheduleLayerUser> = marksChanges
@@ -466,7 +468,7 @@ const LayerUser: FunctionComponent<ComponentProps> = (
 
         <span
           className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold shadow-sm ring-2 ring-white"
-          style={getUserAvatarStyle(userId)}
+          style={colors.getAvatarStyle(userId)}
         >
           {getUserInitials(name, email)}
         </span>
@@ -669,7 +671,7 @@ const LayerUser: FunctionComponent<ComponentProps> = (
                     <span
                       aria-hidden="true"
                       className="inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-[10px] font-semibold opacity-60"
-                      style={getUserAvatarStyle(userId)}
+                      style={colors.getAvatarStyle(userId)}
                     >
                       {getUserInitials(name, email)}
                     </span>

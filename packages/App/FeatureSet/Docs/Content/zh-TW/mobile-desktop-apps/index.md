@@ -54,7 +54,7 @@ flowchart TB
 在 iPhone 或 iPad 上從 [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) 取得，在 Android 上從 [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall) 取得。沒有 Google Play 的 Android 手機，請改為安裝 [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk)。儀表板的 **專案設定 → 通知 → 行動應用程式** 中也有同樣的連結。
 
 ### 連線到你的 OneUptime
-開啟應用程式，使用 OneUptime Cloud 時保留 `https://oneuptime.com`，否則輸入你自己的 OneUptime 網址，然後用密碼、通行密鑰或單一登入登入。
+開啟應用程式：它會開啟 OneUptime Cloud（`https://oneuptime.com`）的登入畫面。使用自架的 OneUptime 時，輕觸 **Using self-hosted? Change server**，然後輸入你自己的 OneUptime 網址。之後用密碼、通行密鑰或單一登入登入；如果你的 OneUptime 提供 Google 或 Microsoft 登入，也可以用它們登入。
 
 ### 允許通知
 手機詢問時允許通知。應用程式會在你的每個專案中註冊這部手機，待命呼叫就會開始送達。

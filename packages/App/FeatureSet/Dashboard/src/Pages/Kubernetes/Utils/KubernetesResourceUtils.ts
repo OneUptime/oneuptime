@@ -1,22 +1,17 @@
-import Metric from "Common/Models/AnalyticsModels/Metric";
 import { formatReaderFigure } from "Common/Types/DateLanguage";
 import {
   getGlobalTranslator,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import { formatCompactDuration } from "../../../Utils/Milliseconds";
-import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
-import ProjectUtil from "Common/UI/Utils/Project";
 import OneUptimeDate from "Common/Types/Date";
-import InBetween from "Common/Types/BaseDatabase/InBetween";
-import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
-import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import Dictionary from "Common/Types/Dictionary";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import KubernetesResourceModel from "Common/Models/DatabaseModels/KubernetesResource";
 import ObjectID from "Common/Types/ObjectID";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import URL from "Common/Types/API/URL";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
@@ -130,196 +125,108 @@ export interface KubernetesResource {
     | undefined;
 }
 
-export interface FetchResourceListOptions {
-  clusterIdentifier: string;
-  metricName: string;
-  resourceNameAttribute: string;
-  namespaceAttribute?: string;
-  additionalAttributes?: Array<string>;
-  filterAttributes?: Dictionary<string>;
-  hoursBack?: number;
+export interface KubernetesTopPods {
+  // The pods using the most CPU, as a share of their node's allocatable CPU.
+  byCpu: Array<KubernetesResource>;
+  // The pods using the most memory, in bytes.
+  byMemory: Array<KubernetesResource>;
 }
 
 export default class KubernetesResourceUtils {
-  public static async fetchResourceList(
-    options: FetchResourceListOptions,
-  ): Promise<Array<KubernetesResource>> {
-    const {
-      clusterIdentifier,
-      metricName,
-      resourceNameAttribute,
-      namespaceAttribute = "resource.k8s.namespace.name",
-      additionalAttributes = [],
-      filterAttributes = {},
-      hoursBack = 24,
-    } = options;
-
-    const endDate: Date = OneUptimeDate.getCurrentDate();
-    const startDate: Date = OneUptimeDate.addRemoveHours(endDate, -hoursBack);
-
-    const cpuResult: AggregatedResult = await AnalyticsModelAPI.aggregate({
-      modelType: Metric,
-      aggregateBy: {
-        query: {
-          projectId: ProjectUtil.getCurrentProjectId()!,
-          time: new InBetween(startDate, endDate),
-          name: metricName,
-          attributes: {
-            "resource.k8s.cluster.name": clusterIdentifier,
-            ...filterAttributes,
-          } as Dictionary<string | number | boolean>,
-        },
-        aggregationType: MetricsAggregationType.Avg,
-        aggregateColumnName: "value",
-        aggregationTimestampColumnName: "time",
-        startTimestamp: startDate,
-        endTimestamp: endDate,
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        groupBy: {
-          attributes: true,
-        },
-      },
-    });
-
-    const resourceMap: Map<string, KubernetesResource> = new Map();
-
-    for (const dataPoint of cpuResult.data) {
-      const attributes: Record<string, unknown> =
-        (dataPoint["attributes"] as Record<string, unknown>) || {};
-
-      const resourceName: string =
-        (attributes[resourceNameAttribute] as string) || "";
-
-      if (!resourceName) {
-        continue;
-      }
-
-      const namespace: string =
-        (attributes[namespaceAttribute] as string) || "";
-
-      const key: string = `${namespace}/${resourceName}`;
-
-      if (!resourceMap.has(key)) {
-        const additionalAttrs: Record<string, string> = {};
-
-        for (const attr of additionalAttributes) {
-          additionalAttrs[attr] = (attributes[attr] as string) || "";
-        }
-
-        resourceMap.set(key, {
-          name: resourceName,
-          namespace: namespace,
-          cpuUtilization: dataPoint.value ?? null,
-          memoryUsageBytes: null,
-          memoryLimitBytes: null,
-          status: "",
-          age: "",
-          additionalAttributes: additionalAttrs,
-        });
-      }
-    }
-
-    return Array.from(resourceMap.values()).sort(
-      (a: KubernetesResource, b: KubernetesResource) => {
-        const nsCompare: number = a.namespace.localeCompare(b.namespace);
-        if (nsCompare !== 0) {
-          return nsCompare;
-        }
-        return a.name.localeCompare(b.name);
-      },
+  /*
+   * The cluster overview's Top pods (#12428): the `count` pods using the
+   * most CPU and the `count` using the most memory, read off the pods'
+   * snapshot rows as the Pods list reads them (fetchInventoryResources):
+   * latestCpuPercent, already a share of the pod's node allocatable CPU,
+   * latestMemoryBytes and latestMemoryPercent, fresh within
+   * METRIC_STALE_MS. Two reads of `count` rows, ordered and cut on the
+   * server.
+   *
+   * Before, the overview read every pod's per-minute CPU and memory for an
+   * hour from the metrics, each row with its series' whole attribute map,
+   * up to 10,000 rows a read (5 to 15 MB on a cluster of a few hundred
+   * pods), on load and every 30 seconds, to show ten rows.
+   */
+  public static async fetchTopPods(options: {
+    kubernetesClusterId: ObjectID;
+    count: number;
+  }): Promise<KubernetesTopPods> {
+    const freshSince: Date = OneUptimeDate.addRemoveSeconds(
+      OneUptimeDate.getCurrentDate(),
+      -KubernetesResourceUtils.METRIC_STALE_MS / 1000,
     );
+
+    const readTop: (
+      column: "latestCpuPercent" | "latestMemoryBytes",
+    ) => Promise<Array<KubernetesResource>> = async (
+      column: "latestCpuPercent" | "latestMemoryBytes",
+    ): Promise<Array<KubernetesResource>> => {
+      const result: ListResult<KubernetesResourceModel> =
+        await ModelAPI.getList<KubernetesResourceModel>({
+          modelType: KubernetesResourceModel,
+          query: {
+            kubernetesClusterId: options.kubernetesClusterId,
+            kind: "Pod",
+            metricsUpdatedAt: new GreaterThanOrEqual<Date>(freshSince),
+            [column]: new NotNull(),
+          },
+          select: {
+            name: true,
+            namespaceKey: true,
+            latestCpuPercent: true,
+            latestMemoryBytes: true,
+            latestMemoryPercent: true,
+          },
+          skip: 0,
+          limit: options.count,
+          sort: {
+            [column]: SortOrder.Descending,
+          },
+        });
+
+      return result.data.map(
+        (row: KubernetesResourceModel): KubernetesResource => {
+          return {
+            name: row.name || "",
+            namespace: row.namespaceKey || "",
+            cpuUtilization: KubernetesResourceUtils.toNumberOrNull(
+              row.latestCpuPercent,
+            ),
+            memoryUsageBytes: KubernetesResourceUtils.toNumberOrNull(
+              row.latestMemoryBytes,
+            ),
+            memoryLimitBytes: null,
+            memoryUtilization: KubernetesResourceUtils.toNumberOrNull(
+              row.latestMemoryPercent,
+            ),
+            status: "",
+            age: "",
+            additionalAttributes: {},
+          };
+        },
+      );
+    };
+
+    const [byCpu, byMemory]: [
+      Array<KubernetesResource>,
+      Array<KubernetesResource>,
+    ] = await Promise.all([
+      readTop("latestCpuPercent"),
+      readTop("latestMemoryBytes"),
+    ]);
+
+    return { byCpu, byMemory };
   }
 
-  public static async fetchResourceListWithMemory(
-    options: FetchResourceListOptions & { memoryMetricName: string },
-  ): Promise<Array<KubernetesResource>> {
-    /*
-     * Normalize hoursBack here so both the CPU query (inside
-     * fetchResourceList) and the memory query below scan the same
-     * window. The previous default mismatch (24h for CPU, 1h for
-     * memory) meant the two queries joined on fundamentally different
-     * time ranges.
-     */
-    const hoursBack: number = options.hoursBack || 1;
-    const endDate: Date = OneUptimeDate.getCurrentDate();
-    const startDate: Date = OneUptimeDate.addRemoveHours(endDate, -hoursBack);
-
-    /*
-     * Fire CPU and memory aggregations in parallel. They're
-     * independent ClickHouse queries; the old code awaited CPU before
-     * starting memory, which doubled the round-trip cost.
-     */
-    const resourcesPromise: Promise<Array<KubernetesResource>> =
-      KubernetesResourceUtils.fetchResourceList({ ...options, hoursBack });
-
-    const memoryPromise: Promise<AggregatedResult | null> =
-      (async (): Promise<AggregatedResult | null> => {
-        try {
-          return await AnalyticsModelAPI.aggregate({
-            modelType: Metric,
-            aggregateBy: {
-              query: {
-                projectId: ProjectUtil.getCurrentProjectId()!,
-                time: new InBetween(startDate, endDate),
-                name: options.memoryMetricName,
-                attributes: {
-                  "resource.k8s.cluster.name": options.clusterIdentifier,
-                  ...(options.filterAttributes || {}),
-                } as Dictionary<string | number | boolean>,
-              },
-              aggregationType: MetricsAggregationType.Avg,
-              aggregateColumnName: "value",
-              aggregationTimestampColumnName: "time",
-              startTimestamp: startDate,
-              endTimestamp: endDate,
-              limit: LIMIT_PER_PROJECT,
-              skip: 0,
-              groupBy: {
-                attributes: true,
-              },
-            },
-          });
-        } catch {
-          // Memory data is optional, don't fail if not available
-          return null;
-        }
-      })();
-
-    const [resources, memoryResult]: [
-      Array<KubernetesResource>,
-      AggregatedResult | null,
-    ] = await Promise.all([resourcesPromise, memoryPromise]);
-
-    if (memoryResult) {
-      const memoryMap: Map<string, number> = new Map();
-
-      for (const dataPoint of memoryResult.data) {
-        const attributes: Record<string, unknown> =
-          (dataPoint["attributes"] as Record<string, unknown>) || {};
-        const resourceName: string =
-          (attributes[options.resourceNameAttribute] as string) || "";
-        const namespace: string =
-          (attributes[
-            options.namespaceAttribute || "resource.k8s.namespace.name"
-          ] as string) || "";
-        const key: string = `${namespace}/${resourceName}`;
-
-        if (resourceName && !memoryMap.has(key)) {
-          memoryMap.set(key, dataPoint.value ?? 0);
-        }
-      }
-
-      for (const resource of resources) {
-        const key: string = `${resource.namespace}/${resource.name}`;
-        const memValue: number | undefined = memoryMap.get(key);
-        if (memValue !== undefined) {
-          resource.memoryUsageBytes = memValue;
-        }
-      }
+  // A snapshot number: decimal and bigint columns come back as text.
+  private static toNumberOrNull(value: unknown): number | null {
+    if (value === null || value === undefined || value === "") {
+      return null;
     }
 
-    return resources;
+    const parsed: number = Number(value);
+
+    return Number.isFinite(parsed) ? parsed : null;
   }
 
   /*
@@ -875,8 +782,7 @@ export default class KubernetesResourceUtils {
    * Apply pre-aggregated CPU/memory values onto the list resources:
    * a workload's by its namespace and name, a namespace's by its name
    * (and a workload's by its name alone from a server that sent no
-   * namespace). Used by Namespace/Deployment/etc. list views in place of
-   * the ClickHouse `enrichWithMetrics` path.
+   * namespace). Used by Namespace/Deployment/etc. list views.
    */
   public static applyAggregateMetrics(options: {
     resources: Array<KubernetesResource>;
@@ -892,115 +798,6 @@ export default class KubernetesResourceUtils {
       resource.cpuUtilization = agg.cpuPercent;
       resource.memoryUsageBytes = agg.memoryBytes;
       resource.memoryUtilization = agg.memoryPercent;
-    }
-  }
-
-  /**
-   * Enrich a list of resources with CPU+memory values from ClickHouse
-   * metrics. Rows without a recent metric stay at cpuUtilization=null
-   * and memoryUsageBytes=null (rendered as "0%" / "N/A").
-   *
-   * resourceKey decides how a metric datapoint attaches to a row:
-   *   - byName    : only match on resource.name
-   *   - byNsAndName: match on `${namespace}/${name}` (default)
-   */
-  public static async enrichWithMetrics(options: {
-    resources: Array<KubernetesResource>;
-    clusterIdentifier: string;
-    cpuMetricName: string;
-    memoryMetricName: string;
-    resourceNameAttribute: string;
-    namespaceAttribute?: string;
-    hoursBack?: number;
-    resourceKey?: "byName" | "byNsAndName";
-  }): Promise<void> {
-    const {
-      resources,
-      clusterIdentifier,
-      cpuMetricName,
-      memoryMetricName,
-      resourceNameAttribute,
-      namespaceAttribute = "resource.k8s.namespace.name",
-      hoursBack = 1,
-      resourceKey = "byNsAndName",
-    } = options;
-
-    if (resources.length === 0) {
-      return;
-    }
-
-    const endDate: Date = OneUptimeDate.getCurrentDate();
-    const startDate: Date = OneUptimeDate.addRemoveHours(endDate, -hoursBack);
-
-    const makeKey: (ns: string, name: string) => string = (
-      ns: string,
-      name: string,
-    ): string => {
-      return resourceKey === "byName" ? name : `${ns}/${name}`;
-    };
-
-    const fetchMap: (
-      metricName: string,
-    ) => Promise<Map<string, number>> = async (
-      metricName: string,
-    ): Promise<Map<string, number>> => {
-      const map: Map<string, number> = new Map();
-      try {
-        const result: AggregatedResult = await AnalyticsModelAPI.aggregate({
-          modelType: Metric,
-          aggregateBy: {
-            query: {
-              projectId: ProjectUtil.getCurrentProjectId()!,
-              time: new InBetween(startDate, endDate),
-              name: metricName,
-              attributes: {
-                "resource.k8s.cluster.name": clusterIdentifier,
-              } as Dictionary<string | number | boolean>,
-            },
-            aggregationType: MetricsAggregationType.Avg,
-            aggregateColumnName: "value",
-            aggregationTimestampColumnName: "time",
-            startTimestamp: startDate,
-            endTimestamp: endDate,
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            groupBy: {
-              attributes: true,
-            },
-          },
-        });
-        for (const dp of result.data) {
-          const attrs: Record<string, unknown> =
-            (dp["attributes"] as Record<string, unknown>) || {};
-          const name: string = (attrs[resourceNameAttribute] as string) || "";
-          if (!name) {
-            continue;
-          }
-          const ns: string = (attrs[namespaceAttribute] as string) || "";
-          const key: string = makeKey(ns, name);
-          if (!map.has(key)) {
-            map.set(key, dp.value ?? 0);
-          }
-        }
-      } catch {
-        // Metrics are supplementary; leave the map empty on failure.
-      }
-      return map;
-    };
-
-    const [cpuMap, memMap]: [Map<string, number>, Map<string, number>] =
-      await Promise.all([fetchMap(cpuMetricName), fetchMap(memoryMetricName)]);
-
-    for (const resource of resources) {
-      const key: string = makeKey(resource.namespace, resource.name);
-      const cpu: number | undefined = cpuMap.get(key);
-      if (cpu !== undefined) {
-        resource.cpuUtilization = cpu;
-      }
-      const mem: number | undefined = memMap.get(key);
-      if (mem !== undefined) {
-        resource.memoryUsageBytes = mem;
-      }
     }
   }
 }

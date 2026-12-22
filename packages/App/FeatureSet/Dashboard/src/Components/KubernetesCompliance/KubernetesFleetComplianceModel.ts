@@ -97,6 +97,8 @@ export interface KubernetesFleetCluster {
   lastSeenAt?: Date | string | null | undefined;
   complianceSummary?: unknown;
   complianceSummaryRefreshedAt?: Date | string | null | undefined;
+  // When it is to be scored again (#12345): due long, its scores are late.
+  complianceSummaryDueAt?: Date | string | null | undefined;
 }
 
 export function getFailingControlKey(
@@ -149,6 +151,7 @@ export function toFleetComplianceRow(
     summary,
     freshness: getKubernetesComplianceSummaryFreshness({
       refreshedAt: summary ? summary.refreshedAt : null,
+      dueAt: cluster.complianceSummaryDueAt,
       isConnected: cluster.isConnected,
       now,
     }),

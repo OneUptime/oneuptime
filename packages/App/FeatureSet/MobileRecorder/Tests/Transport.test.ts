@@ -1,5 +1,6 @@
 import { gunzipSync, strFromU8 } from "fflate";
 import {
+  MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST,
   SESSION_REPLAY_CONTENT_TYPE,
   SESSION_REPLAY_LEGACY_CONTENT_TYPE,
   SESSION_REPLAY_MOBILE_APP_IDENTIFIER_HEADER,
@@ -15,6 +16,7 @@ import ReplayOutbox, { frameId, PersistedReplayFrame } from "../src/Outbox";
 import ReplayTransport, {
   CHUNK_POST_TIMEOUT_MS,
   EncodedReplayFrame,
+  addRetryJitter,
   encodeReplayFrame,
   ReplayTransportOptions,
 } from "../src/Transport";
@@ -318,11 +320,16 @@ describe("mobile replay transport", () => {
     expect(await outbox.list()).toEqual([]);
   });
 
-  test("an accepted 204 throttle removes only that frame and waits before the next", async () => {
+  test("an accepted 204 throttle removes only that batch and waits before the next", async () => {
     jest.useFakeTimers();
     const outbox: ReplayOutbox = new ReplayOutbox(new MemoryStorage(), "app");
-    await seed(outbox, 0);
-    await seed(outbox, 1);
+    for (
+      let i: number = 0;
+      i <= MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST;
+      i += 1
+    ) {
+      await seed(outbox, i);
+    }
     const fetch: jest.MockedFunction<ReplayFetch> = jest.fn(
       async (_url: string) => {
         return response(
@@ -347,16 +354,21 @@ describe("mobile replay transport", () => {
       (await outbox.list()).map((item: PersistedReplayFrame) => {
         return item.envelope.chunkIndex;
       }),
-    ).toEqual([1]);
+    ).toEqual([MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST]);
     transport.destroy();
     jest.useRealTimers();
   });
 
-  test("retry-after zero drains remaining frames after the current drain settles", async () => {
+  test("retry-after zero drains remaining batches after the current drain settles", async () => {
     jest.useFakeTimers();
     const outbox: ReplayOutbox = new ReplayOutbox(new MemoryStorage(), "app");
-    await seed(outbox, 0);
-    await seed(outbox, 1);
+    for (
+      let i: number = 0;
+      i <= MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST;
+      i += 1
+    ) {
+      await seed(outbox, i);
+    }
     const fetch: jest.MockedFunction<ReplayFetch> = jest.fn(
       async (_url: string) => {
         return response(
@@ -388,7 +400,8 @@ describe("mobile replay transport", () => {
    * Issue #8928: Number() read "1.5" as a second and a half and "  " as 0 -
    * the rest drained at once, and a server that kept answering so was asked
    * in a loop - and read a date as nothing. Retry-After is read as RFC 9110
-   * writes it now (src/RetryAfter.ts, Common's copied).
+   * writes it now (src/RetryAfter.ts, Common's copied), plus bounded positive
+   * jitter so fleets do not retry in lockstep.
    */
   test.each([
     ["1.5", 15_000],
@@ -401,12 +414,17 @@ describe("mobile replay transport", () => {
     ["Mon Nov 16 10:00:20 2026", 20_000],
     ["Mon, 16 Nov 2026 11:00:00 GMT", 300_000],
   ])(
-    "a throttle's Retry-After of %j waits %d ms before the next frame",
+    "a throttle's Retry-After of %j waits at least %d ms (+ bounded jitter) before the next batch",
     async (retryAfter: string, waitMs: number) => {
       jest.useFakeTimers({ now: Date.UTC(2026, 10, 16, 10, 0, 0) });
       const outbox: ReplayOutbox = new ReplayOutbox(new MemoryStorage(), "app");
-      await seed(outbox, 0);
-      await seed(outbox, 1);
+      for (
+        let i: number = 0;
+        i <= MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST;
+        i += 1
+      ) {
+        await seed(outbox, i);
+      }
       const fetch: jest.MockedFunction<ReplayFetch> = jest.fn(
         async (_url: string) => {
           return response(
@@ -431,12 +449,44 @@ describe("mobile replay transport", () => {
       await jest.advanceTimersByTimeAsync(waitMs - 1);
       expect(fetch).toHaveBeenCalledTimes(1);
 
-      await jest.advanceTimersByTimeAsync(1);
+      const maxJitterMs: number = Math.min(Math.round(waitMs * 0.25), 15_000);
+      await jest.advanceTimersByTimeAsync(maxJitterMs + 1);
       expect(fetch).toHaveBeenCalledTimes(2);
       transport.destroy();
       jest.useRealTimers();
     },
   );
+
+  test("packs up to MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST (8) frames per POST during drain", async () => {
+    const outbox: ReplayOutbox = new ReplayOutbox(new MemoryStorage(), "app");
+    for (let i: number = 0; i < 10; i += 1) {
+      await seed(outbox, i);
+    }
+
+    const fetch: jest.MockedFunction<ReplayFetch> = jest.fn(
+      async (_url: string) => {
+        return response(202, { directive: "continue", configEpoch: 1 });
+      },
+    );
+    const transport: ReplayTransport = new ReplayTransport({
+      startOptions: validateStartOptions(startOptions({ fetch }))!,
+      outbox,
+      onDirective: jest.fn(),
+      onDiagnostic: jest.fn(),
+    });
+    await transport.restore();
+
+    /* 10 queued frames -> 2 POSTs: 8 frames + 2 frames. */
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(await outbox.list()).toEqual([]);
+
+    const spy: jest.SpyInstance = jest
+      .spyOn(Math, "random")
+      .mockReturnValue(0.5);
+    expect(addRetryJitter(20_000)).toBe(22_500);
+    spy.mockRestore();
+    transport.destroy();
+  });
 
   test.each([401, 403, 404])(
     "terminal HTTP %s clears sensitive persisted backlog",

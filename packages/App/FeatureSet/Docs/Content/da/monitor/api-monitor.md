@@ -14,7 +14,7 @@ En API-monitor kalder et HTTP-endpoint efter en tidsplan, med den metode, de hea
 
 ## Sådan virker det
 
-Ved hvert tjek sender en sonde anmodningen, følger omdirigeringer og registrerer statuskoden, svartiden, headerne og brødteksten. En anmodning, der fejler, får timeout, svarer med en status `4xx` eller `5xx` eller tager længere end 10 sekunder, forsøges igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
+Ved hvert tjek sender en sonde anmodningen, følger omdirigeringer og registrerer statuskoden, svartiden, headerne og brødteksten. En anmodning, der fejler, får timeout, svarer med en status `4xx` eller `5xx` eller tager længere end 10 sekunder, forsøges igen, op til det antal genforsøg, du tillader. Det sker ikke, når monitorens kriterier accepterer svaret, som det er. Derefter kører OneUptime resultatet gennem monitorens kriterier.
 
 ```mermaid title="Ét tjek af en API"
 sequenceDiagram
@@ -98,7 +98,7 @@ Brug `{{random}}` på samme måde: `https://api.example.com/health?nocache={{ran
 
 ### API-anmodningstype
 
-Den HTTP-metode, der sendes. **GET** er standard; de andre er **POST**, **PUT**, **PATCH**, **DELETE** og **HEAD**. Får en anmodning **HEAD** et svar med status `4xx` eller `5xx`, gentager sonden den som `GET`.
+Den HTTP-metode, der sendes. **GET** er standard; de andre er **POST**, **PUT**, **PATCH**, **DELETE** og **HEAD**. Får en anmodning **HEAD** et svar med status `4xx` eller `5xx`, gentager sonden den som `GET`. Når en server har svaret `HEAD` med `405` eller `501`, sender den monitor `GET` med det samme den næste time.
 
 ### Flere felter
 
@@ -150,9 +150,9 @@ Klientcertifikatet præsenteres kun, så længe anmodningen bliver på URL'ens o
 
 #### Genforsøg og timeouts
 
-**Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Sonden venter et sekund mellem forsøgene, og hvert forsøg får hele **Anmodningstimeout (sekunder)**.
+**Genforsøg ved fejl** tæller genforsøg _efter_ det første forsøg, så `0` kører tjekket én gang og `2` op til tre gange. Står feltet tomt, bruges sondens standard: 3, medmindre sondens `PROBE_MONITOR_RETRY_LIMIT` siger andet. Sonden venter et sekund mellem forsøgene. Et tjek skal passe ind i 90 % af overvågningsintervallet: hvert forsøg får hele **Anmodningstimeout (sekunder)**, eller den tid, der er tilbage, når den er kortere, og et mislykket forsøg prøves kun igen, når der er tid tilbage til et lige så langt. En monitor, der tjekkes hvert minut med standardværdien på 60 sekunder, får ét forsøg på 54 sekunder, når intet svarer.
 
-Disse fejl forsøges igen: forbindelsesfejl, timeouts, svar `4xx` og `5xx` og svar, der er langsommere end 10 sekunder. Disse gør ikke, fordi et nyt forsøg ikke kan ændre dem: en ugyldig eller blokeret URL, mere end 10 omdirigeringer og et svar større end 512 KiB.
+Disse fejl forsøges igen: forbindelsesfejl, timeouts, svar `4xx` og `5xx` og svar, der er langsommere end 10 sekunder. Disse gør ikke, fordi et nyt forsøg ikke kan ændre dem: en ugyldig eller blokeret URL, mere end 10 omdirigeringer og et svar større end 512 KiB. Det gør en status `4xx` eller `5xx` heller ikke, når dine kriterier tæller den som online, som `401` fra en side bag et login eller `404` fra en adresse, der skal forblive væk. Et svar, der er langsommere end 10 sekunder, forsøges kun igen, når et kriterium læser svartiden.
 
 ## Overvågningskriterier
 

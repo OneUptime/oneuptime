@@ -31,7 +31,7 @@ O cartão **O que cada envio cria** guarda a escolha que você fez quando criou 
 - **Alerta** — cada envio cria um alerta, então os proprietários dele são avisados sem declarar um incidente. Use-o para avisos e coisas a verificar.
 - **Manutenção programada** — cada envio programa um evento de manutenção. Use-o para solicitações de mudança e de manutenção.
 
-**Alerta** só é oferecido a quem pode criar alertas: consulte [Permissões](/docs/forms/index#permissões). Escolher outra opção pede a sua confirmação, porque o formulário muda com ela:
+Cada opção só é oferecida a quem pode criar esse tipo de registro: consulte [Permissões](/docs/forms/index#permissões). Escolher outra opção pede a sua confirmação, porque o formulário muda com ela:
 
 - O título, a descrição e os rótulos continuam vinculados: todo tipo de registro os tem. Entre um incidente e um evento de manutenção, os monitores também continuam vinculados. Um alerta tem as suas próprias gravidades e um único monitor, então uma pergunta de gravidade ou de monitores não mantém o vínculo ao mudar para um alerta ou a partir de um alerta.
 - Qualquer outra pergunta vinculada — uma gravidade, uma escolha de monitor ou de página de status, um campo personalizado do tipo anterior — se torna uma pergunta própria do formulário, com o mesmo texto, cuja resposta é listada na nota privada.

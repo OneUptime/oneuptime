@@ -31,6 +31,7 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import AiResourceType from "../../../Types/ResourceAiAgent/AiResourceType";
 import API from "../../../UI/Utils/API/API";
+import { APIRequestOptions } from "../../../Utils/API";
 import { getErrorInSentenceText } from "../../../UI/Utils/ErrorInSentence";
 import { SERVER_DOWN_MESSAGE } from "../../../Types/Exception/UnexplainedError";
 import { createTranslator } from "../../../Types/Translator";
@@ -93,8 +94,8 @@ function keyOf(cloudAccountId: string, digit: string): string {
 
 type KeyAnswer = () => Promise<HTTPResponse<JSONObject> | HTTPErrorResponse>;
 
-let postSpy: jest.SpyInstance<any, any>;
-let listSpy: jest.SpyInstance<any, any>;
+let postSpy: jest.Spied<typeof API.post>;
+let listSpy: jest.Spied<typeof ModelAPI.getList>;
 let keyAnswers: Array<KeyAnswer> = [];
 
 function answerKey(key: string): KeyAnswer {
@@ -123,45 +124,49 @@ beforeEach(() => {
     new ObjectID(PROJECT_ID),
   );
   keyAnswers = [answerKey(keyOf(CLOUD_ACCOUNT_ID, "a"))];
-  listSpy = getJestSpyOn(ModelAPI, "getList").mockResolvedValue({
+  listSpy = jest.spyOn(ModelAPI, "getList").mockResolvedValue({
     data: [],
     count: 0,
     skip: 0,
     limit: 10,
   });
-  postSpy = getJestSpyOn(API, "post").mockImplementation(
-    async (request: unknown): Promise<unknown> => {
-      const url: string = String((request as JSONObject)["url"]);
+  postSpy = jest
+    .spyOn(API, "post")
+    .mockImplementation(
+      async (
+        request: APIRequestOptions,
+      ): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+        const url: string = request.url.toString();
 
-      if (url.endsWith(KEY_ROUTE)) {
-        const next: KeyAnswer | undefined =
-          keyAnswers.length > 1 ? keyAnswers.shift() : keyAnswers[0];
+        if (url.endsWith(KEY_ROUTE)) {
+          const next: KeyAnswer | undefined =
+            keyAnswers.length > 1 ? keyAnswers.shift() : keyAnswers[0];
 
-        return next ? await next() : new HTTPResponse(200, {}, {});
-      }
+          return next ? await next() : new HTTPResponse(200, {}, {});
+        }
 
-      if (url.endsWith(STATUS_ROUTE)) {
-        return new HTTPResponse<JSONObject>(
-          200,
-          {
-            resourceType: AiResourceType.AwsAccount,
-            resourceId: CLOUD_ACCOUNT_ID,
-            resourceName: "prod",
-            isAiInvestigationEnabled: true,
-            aiRemediationMode: "Disabled",
-            aiCommandAllowlist: [],
-            agent: null,
-            gaps: [],
-            isInvestigationReady: true,
-            isRemediationReady: false,
-          },
-          {},
-        );
-      }
+        if (url.endsWith(STATUS_ROUTE)) {
+          return new HTTPResponse<JSONObject>(
+            200,
+            {
+              resourceType: AiResourceType.AwsAccount,
+              resourceId: CLOUD_ACCOUNT_ID,
+              resourceName: "prod",
+              isAiInvestigationEnabled: true,
+              aiRemediationMode: "Disabled",
+              aiCommandAllowlist: [],
+              agent: null,
+              gaps: [],
+              isInvestigationReady: true,
+              isRemediationReady: false,
+            },
+            {},
+          );
+        }
 
-      return new HTTPResponse(200, {}, {});
-    },
-  );
+        return new HTTPResponse(200, {}, {});
+      },
+    );
 });
 
 afterEach(() => {

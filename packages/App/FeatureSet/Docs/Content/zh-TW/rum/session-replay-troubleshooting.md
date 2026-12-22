@@ -182,8 +182,8 @@ OneUptimeReplay.captureSession("installation test");
 | `not-enabled-for-application` | 這個 RUM 應用程式關閉了工作階段重播、識別碼與任何應用程式都不相符，或者專案不允許使用重播。 `disabledDetail` 會說明是哪一種： `application-not-enabled` （該應用程式的開關）、 `project-not-allowed` （位於 **真實使用者監測 → 設定 → 工作階段重播** 下的專案層級開關）、 `application-unknown` （沒有應用程式使用這個 `appIdentifier` — 請在應用程式的 **重播政策** 頁面上核對拼字），或 `project-killed` （此部署上維運人員的緊急開關）。 |
 | `budget-exhausted` | 專案的每日位元組預算或應用程式的每月預算已經用完，因此錄製器被告知不要錄製，而不是上傳會被拒絕的區塊。 `disabledDetail` 為 `project-daily-budget-exhausted` 或 `app-monthly-budget-exhausted` ， `budgetResetsAt` 會說明何時解除。請在 **重播政策** 頁面上提高預算，或等待重設。 |
 | `recorder-not-built` | **該部署沒有錄製器成品。** 用戶端無法修正這個問題。產生 `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json` 的建置沒有執行，或者其輸出從未進入正在執行的映像。請重新建置並重新部署 OneUptime 應用程式。對於重播從未正常運作過的自行託管安裝，這就是典型的答案。 |
-| `disabled-by-default` | 此部署上設定了 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` 。請將其設為 `true` — 如果是自行託管，請先設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` ，因為重播是你最重的資料表。 |
-| `ingest-disabled` | 此部署上設定了 `SESSION_REPLAY_INGEST_ENABLED=false` 。 |
+| `disabled-by-default` | 此部署關閉了工作階段重播，自行託管的伺服器出廠時即是如此（`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`）。在 Docker Compose 上，請在 `config.env` 中將其設為 `true`，或在 Helm 值中設定 `sessionReplay.enabledByDefault: true` — 並先設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`，因為重播是你最重的資料表。請參閱 [自行託管說明](/docs/telemetry/session-replay#自行託管說明)。 |
+| `ingest-disabled` | 此部署上設定了 `SESSION_REPLAY_INGEST_ENABLED=false` （Helm 值中為 `sessionReplay.ingestEnabled: false`）。 |
 | `policy-unavailable` | 伺服器無法決定策略 — 通常是 Redis 或 Postgres 的問題。這是刻意的失敗即關閉。請檢查 OneUptime 應用程式的日誌。 |
 | `not-reported` | 伺服器比這個欄位舊。請改用儀表板中 **重播政策** 頁面上的 **測試你的安裝** 面板。 |
 
@@ -192,7 +192,7 @@ OneUptimeReplay.captureSession("installation test");
 | 代碼 | 意義 |
 | --- | --- |
 | `artifact-requested` | 正在注入最新的錄製器套件。 `url` 是確切的位址。 |
-| `artifact-load-failed` | 它沒有載入。依可能性排序：CSP 中的 `script-src` 不允許你的 OneUptime 來源、SRI 不符（有 Proxy 改寫了套件），或者因為此部署沒有建置錄製器而傳回 404。 |
+| `artifact-load-failed` | 它沒有載入。依可能性排序：CSP 中的 `script-src` 不允許你的 OneUptime 來源、SRI 不符（有 Proxy 改寫了套件），或者因為此部署沒有建置錄製器而傳回 404。 OneUptime 升級後不久，也可能是瀏覽器保留的策略所指定的升級前建置版本：此時載入器會再取得一次策略並載入其指定的建置版本，因此隨後會再出現一筆 `artifact-requested` 。 |
 | `artifact-url-invalid` | 策略沒有準確寫出小寫的 `latest` ，因此沒有組出 URL。這是遭竄改或被 Proxy 修改過的設定回應。 |
 | `artifact-api-missing` | 套件已載入，但沒有發佈 `window.OneUptimeReplay` — 頁面上的另一個指令碼覆寫了它。 |
 | `bootstrap` | 錄製器成品正在啟動。 |
@@ -272,7 +272,7 @@ OneUptimeReplay.captureSession("installation test");
 | `401` | 擷取金鑰錯誤、已撤銷、已到期或屬於另一個專案。 |
 | `403` | 頁面的來源不在擷取金鑰或應用程式的允許清單中。這是終止性的 — 錄製器不會重試。本文是 HTML 頁面或為空的 403 並非來自 OneUptime：是 Web 應用程式防火牆拒絕了請求 — 請參閱 [OneUptime 前面的防火牆拒絕了區塊](#oneuptime-前面的防火牆拒絕了區塊) 。 |
 | `413` | 本文超過了單一請求的上限。錄製器拆分出的區塊遠小於這個上限，所以是某個 Proxy 解壓縮了壓縮過的本文。該區塊被捨棄；工作階段繼續。 |
-| `422` | `snapshot-too-large` ：某個框架宣告的承載超過了上限 — 一個放不下、無法拆分的整頁快照。這只針對單一區塊，而不是終止性的：工作階段會保留下來，並帶有一則說明缺少該快照的保真度通知，重播從下一個快照繼續。請精簡 DOM，或預期那次頁面載入會出現空缺。 |
+| `422` | `snapshot-too-large` ：某個框架宣告的承載超過了上限 — 一個放不下、無法拆分的整頁快照。這只針對單一區塊，而不是終止性的：工作階段會保留下來，並帶有一則說明缺少該快照的保真度通知，重播從下一個快照繼續。請精簡 DOM，或預期那次頁面載入會出現空缺。`chunk-offset-out-of-bounds` 同樣只針對單一區塊：該區塊聲稱它在工作階段開始 3 天 4 小時之後才開始或結束，比任何工作階段的持續時間都長 — 通常是頁面開啟期間裝置時鐘發生了跳動。如果同一個請求還帶有其他區塊，則改為回傳 `202`：那些區塊會被儲存，而這個區塊會在 **健康狀況** 頁面上顯示為原因是 `chunk-offset-out-of-bounds` 的捨棄區塊。 |
 | `429` | 遭到節流。 `Retry-After` 說明要等多久；上傳會暫停並自行恢復。 |
 | `503` | 無法連線到區塊儲存區。錄製器會重試。 |
 

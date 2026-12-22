@@ -161,7 +161,7 @@ export default class NetworkAlertPolicyBootstrapUtil {
     policy.projectId = new ObjectID(data.projectId.toString());
     policy.name = RECOMMENDED_POLICY_NAME;
     policy.description =
-      "Every probe-polled device in the project gets a Network Device monitor cloned from the recommended alert pack: an incident when it stops answering ping and SNMP or an interface goes down, and an alert when its SNMP walk fails, an interface saturates or logs errors, or a transceiver disappears, passes its alarm threshold or loses received power. A device with no SNMP credentials is pinged rather than walked, so only the reachability item can fire on it until credentials are set. Narrow the scope to sites, roles or labels to cover fewer devices.";
+      "Clones the recommended alert pack onto every probe-polled device: incidents when ping and SNMP fail or an interface goes down, and alerts when SNMP fails, an interface saturates or logs errors, or a transceiver disappears, passes its alarm threshold or loses received power. Devices without SNMP credentials are pinged rather than walked, so only the reachability item can fire until credentials are set. Narrow the scope to sites, roles or labels to cover fewer devices.";
     policy.isEnabled = true;
     policy.monitorTemplateId = new ObjectID(data.monitorTemplateId.toString());
     policy.scope = NetworkAlertPolicyScopeUtil.normalize({});
@@ -201,7 +201,7 @@ export default class NetworkAlertPolicyBootstrapUtil {
    * the tag that makes the template findable.
    */
   public static buildRecommendedTemplateDescription(): string {
-    return `The Recommended Alert Pack for network devices: an incident when a device stops answering ping and SNMP or an interface goes down, an alert when the SNMP walk fails, an interface runs above 80% utilization or logs errors, or a transceiver is no longer detected, passes its alarm threshold or receives ${TRANSCEIVER_RX_DROP_ALERT_DB} dB less light than on its best recent day. Created by the "Create the recommended policy" action under Network > Settings > Alert Policies; edit the criteria here and every monitor the policy provisions follows. Keep the marker below so the action can find this template again.\n\n${RECOMMENDED_TEMPLATE_MARKER}`;
+    return `Recommended Alert Pack for network devices: incidents when ping and SNMP fail or an interface goes down; alerts when SNMP fails, an interface exceeds 80% utilization or logs errors, or a transceiver is no longer detected, passes its alarm threshold or receives ${TRANSCEIVER_RX_DROP_ALERT_DB} dB less light than on its best recent day. Edit the criteria here and synced monitors follow. Keep the marker below.\n\n${RECOMMENDED_TEMPLATE_MARKER}`;
   }
 
   /*

@@ -24,7 +24,7 @@ flowchart TB
 
 - The OneUptime Kubernetes agent running in the cluster. See [Install the Kubernetes Agent](/docs/monitor/kubernetes-agent); the cluster appears under **Kubernetes** a few minutes after the install.
 - For the control-plane templates (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): the agent's control-plane scrape, `controlPlane.enabled`, which reads the API server out of the box; etcd and the scheduler also need their endpoints listed (see [Enable control plane monitoring](/docs/telemetry/kubernetes-agent#enable-control-plane-monitoring)). Managed clusters (EKS, GKE, AKS) do not expose these endpoints, so those monitors never receive data there.
-- For the cost templates (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): the agent's cost monitoring, on by default except with the `gke-autopilot` and `eks-fargate` presets (see [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost)).
+- For the cost templates (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): the agent's cost monitoring, which is off until you turn it on with `--set cost.enabled=true` (see [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost)).
 
 ## Create a Kubernetes monitor
 
@@ -137,7 +137,7 @@ The **What to alert on** list holds these templates, grouped by category. Each o
 | Template | Category | Fires when | Severity |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Availability | No data arrives from the cluster's agent for 10 minutes | Critical |
-| CrashLoopBackOff Detection | Workload | A container restarted within 15 minutes and was ready for less than half of them | Critical |
+| CrashLoopBackOff Detection | Workload | A container restarted more than once within 15 minutes and was ready for less than half of them | Critical |
 | Pod Stuck in Pending | Scheduling | Some pod is in the Pending phase in every sample of a 15-minute window | Warning |
 | Node Not Ready | Node | A node reports NotReady, or stops reporting its status (Unknown) | Critical |
 | Node Under Pressure | Node | A node reports MemoryPressure, DiskPressure or PIDPressure for 10 minutes | Warning |
@@ -206,7 +206,7 @@ Clusters register themselves from the agent's data, under the `clusterName` the 
 :::
 
 :::details CrashLoopBackOff Detection did not fire for a restart
-The template fires when a container restarts within 15 minutes while it was ready for less than half of them, so a container that restarted once and came straight back does not page. It reads `k8s.container.restarts.increase`, which an older agent does not send: [upgrade the agent](/docs/monitor/kubernetes-agent#upgrading). A monitor made from the template before then reads how much `k8s.container.restarts` grew between two samples in the same minute, and misses the restarts between two minutes' samples: delete it and create the template again. If `filters.metrics.include` lists the metrics the agent sends, add `k8s.container.restarts.increase` to it. A monitor scoped to a workload also needs the workload names on `k8s.container.restarts.increase`, which an older agent sends it without: [upgrade the agent](/docs/monitor/kubernetes-agent#upgrading).
+The template fires when a container restarts more than once within 15 minutes while it was ready for less than half of them, so a single one-off restart (or a container that restarted and came straight back) does not page. It reads `k8s.container.restarts.increase`, which an older agent does not send: [upgrade the agent](/docs/monitor/kubernetes-agent#upgrading). A monitor made from the template before then reads how much `k8s.container.restarts` grew between two samples in the same minute, and misses the restarts between two minutes' samples: delete it and create the template again. If `filters.metrics.include` lists the metrics the agent sends, add `k8s.container.restarts.increase` to it. A monitor scoped to a workload also needs the workload names on `k8s.container.restarts.increase`, which an older agent sends it without: [upgrade the agent](/docs/monitor/kubernetes-agent#upgrading).
 :::
 
 :::details Job Failures did not fire for a failed Job

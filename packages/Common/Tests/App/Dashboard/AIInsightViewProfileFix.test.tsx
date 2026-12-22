@@ -36,8 +36,12 @@ const INSIGHT_ID: string = "5092fafa-1111-4111-8111-111111111111";
 const SERVICE_ID: string = "5092fafa-2222-4222-8222-222222222222";
 const TASK_ID: string = "5092fafa-3333-4333-8333-333333333333";
 
-const postMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const postMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 // The page reads its insight's id from the route; the rest is the router's own.
 jest.mock("react-router-dom", () => {

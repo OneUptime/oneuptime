@@ -125,6 +125,8 @@ Die API beantwortet die Routen der Prometheus-HTTP-API, mit `GET` oder `POST`, u
 
 Zeitpunkte sind Unix-Sekunden oder RFC 3339, Zeitspannen sind Sekunden oder eine Dauer wie `15s`, und die Antworten haben das Format von Prometheus. `/api/v1/status/buildinfo` antwortet wie ein Prometheus-3-Server; Regeln und Warnungen sind leer, weil OneUptime mit [Monitoren](/docs/monitor/metrics-monitor) warnt.
 
+Antworten werden einige Sekunden lang aufbewahrt. Eine Abfrage, deren Zeitpunkt jetzt ist oder deren Bereich jetzt endet, wird höchstens alle 15 Sekunden einmal ausgewertet und mit allen geteilt, die sie stellen und dieselben Dienste lesen dürfen; ein Bereich von mehr als einer Stunde wird höchstens alle 30 Sekunden ausgewertet, einer von mehr als einem Tag alle 45 und einer von einer Woche oder mehr alle 60. So teilen sich die Betrachter eines Dashboards eine Antwort, und deren neuester Punkt kann so viele Sekunden alt sein. Eine Abfrage eines früheren Zeitpunkts oder Bereichs antwortet für genau den Zeitpunkt, nach dem sie fragt. Eine Abfrage, die mit einer aufbewahrten Antwort beantwortet wird, zählt zu den 12.000 Anfragen pro Minute, nicht aber zu den 1.200.
+
 ## Was PromQL abdeckt
 
 - **Selektoren** mit jedem Matcher (`=`, `!=`, `=~`, `!~`), Bereiche, `offset`, `@` (mit `start()` und `end()`) und Unterabfragen.
@@ -147,7 +149,8 @@ Jede Abfrage ist begrenzt, damit ein Dashboard mit vielen Panels OneUptime nicht
 | Zeit, die die Auswertung dauern darf | 30 Sekunden |
 | Wie weit ein Selektor nach dem letzten Sample einer Reihe zurückschaut | 5 Minuten |
 | Die Schrittweite einer Unterabfrage, wenn die Abfrage sie weglässt | 1 Minute |
-| Abfragen, die ein Projekt pro Minute senden darf | 1.200 |
+| Anfragen, die ein Projekt pro Minute senden darf | 12.000 |
+| Anfragen pro Minute, die nicht mit einer aufbewahrten Antwort beantwortet werden | 1.200 |
 
 ## Fehlerbehebung
 
@@ -164,7 +167,7 @@ Die Abfrage verlangt mehr, als ein Lesevorgang fassen darf. Fügen Sie Label-Mat
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Die Dashboards, Grafana und Skripte des Projekts haben in dieser Minute zusammen mehr als 1.200 Abfragen an die API gesendet. Die Panels laden in der nächsten Minute wieder; aktualisieren Sie Dashboards seltener, um darunter zu bleiben.
+Die Dashboards, Grafana und Skripte des Projekts haben in dieser Minute zusammen mehr als 1.200 Anfragen gesendet, die nicht mit einer aufbewahrten Antwort beantwortet wurden, oder mehr als 12.000 insgesamt. Die Panels laden in der nächsten Minute wieder; aktualisieren Sie Dashboards seltener, um darunter zu bleiben.
 :::
 
 ## Nächste Schritte

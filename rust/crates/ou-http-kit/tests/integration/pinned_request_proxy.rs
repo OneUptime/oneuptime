@@ -1,0 +1,229 @@
+//! Where a pinned request goes when the environment names a proxy (#13957).
+//!
+//! Node's pinned agents (`DataSourceEgressGuard.createPinnedAgents`) go through
+//! the outbound proxy the operator configured, where the proxy looks the name up;
+//! VMHttpBridge's agents and `PinnedAgentOptions.direct` never do, so only the
+//! addresses the checks approved are dialled. `send_pinned_request` is the first,
+//! `send_pinned_request_direct` the second.
+//!
+//! reqwest reads `HTTP_PROXY` and its kin when a client is built. A test may not
+//! set this process's environment (that is `unsafe`, which the workspace forbids),
+//! so each test runs itself again as a child process with every proxy variable
+//! naming a fake proxy, and counts what reached the proxy and what reached the
+//! target.
+
+use std::future::IntoFuture;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::routing::get;
+use axum::Router;
+use http::{HeaderMap, Method, StatusCode};
+use ou_http_kit::{
+    send_pinned_request, send_pinned_request_direct, AllowlistEntry, CertificateCheck,
+    PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+/// Set in the child: the target's port.
+const CHILD_TARGET_PORT: &str = "OU_HTTP_KIT_PINNED_PROXY_CHILD_TARGET_PORT";
+const PROXY_VARIABLES: [&str; 6] = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
+#[tokio::test]
+async fn a_direct_pinned_request_never_goes_through_the_proxy_the_environment_names() -> TestResult
+{
+    if let Some(port) = child_target_port()? {
+        let answer = send_pinned_request_direct(
+            &policy(),
+            &retry(),
+            Method::GET,
+            &format!("http://pinned.test:{port}/"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await?;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(&answer.body[..], b"reached");
+        return Ok(());
+    }
+    let reached = in_a_child_with_a_proxy(
+        "a_direct_pinned_request_never_goes_through_the_proxy_the_environment_names",
+    )
+    .await?;
+    assert_eq!(reached.proxy, 0, "the proxy was asked");
+    assert_eq!(reached.target, 1, "the target was not reached once");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pinned_request_goes_through_the_proxy_the_environment_names_as_nodes_pinned_agents_do(
+) -> TestResult {
+    if let Some(port) = child_target_port()? {
+        let answer = send_pinned_request(
+            &policy(),
+            &retry(),
+            Method::GET,
+            &format!("http://pinned.test:{port}/"),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            HeaderMap::new(),
+            None,
+        )
+        .await?;
+        // The fake proxy's answer.
+        assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
+        return Ok(());
+    }
+    let reached = in_a_child_with_a_proxy(
+        "a_pinned_request_goes_through_the_proxy_the_environment_names_as_nodes_pinned_agents_do",
+    )
+    .await?;
+    assert!(reached.proxy >= 1, "the proxy was not asked");
+    assert_eq!(reached.target, 0, "the target was dialled past the proxy");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pinned_request_finds_the_proxy_the_environment_names_by_its_host_name() -> TestResult {
+    if let Some(port) = child_target_port()? {
+        let request = PinnedRequest {
+            method: Method::GET,
+            url: &format!("http://pinned.test:{port}/"),
+            resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            headers: HeaderMap::new(),
+            body: None,
+            certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions::default(),
+        };
+        let answer = request.send(&policy(), &retry()).await?;
+        assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
+        return Ok(());
+    }
+    let reached = in_a_child_with_a_proxy_at(
+        "a_pinned_request_finds_the_proxy_the_environment_names_by_its_host_name",
+        "localhost",
+    )
+    .await?;
+    assert!(reached.proxy >= 1, "the proxy was not asked");
+    assert_eq!(reached.target, 0, "the target was dialled past the proxy");
+    Ok(())
+}
+
+fn child_target_port() -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    match std::env::var_os(CHILD_TARGET_PORT) {
+        None => Ok(None),
+        Some(port) => Ok(Some(
+            port.into_string().map_err(|_| "the port is not text")?,
+        )),
+    }
+}
+
+fn policy() -> SsrfPolicy {
+    SsrfPolicy {
+        allowlist: vec![AllowlistEntry::ExactHost("pinned.test".to_string())],
+        ..SsrfPolicy::default()
+    }
+}
+
+fn retry() -> RetryConfig {
+    RetryConfig {
+        max_attempts: 1,
+        request_timeout: Duration::from_secs(10),
+        ..RetryConfig::default()
+    }
+}
+
+/// What each server was reached by.
+struct Reached {
+    proxy: usize,
+    target: usize,
+}
+
+/// Runs `test` again in a child process whose proxy variables all name a fake
+/// proxy, with a target it may reach, and counts who was reached.
+async fn in_a_child_with_a_proxy(
+    test: &str,
+) -> Result<Reached, Box<dyn std::error::Error + Send + Sync>> {
+    in_a_child_with_a_proxy_at(test, "127.0.0.1").await
+}
+
+/// The same, the proxy named by `proxy_host`.
+async fn in_a_child_with_a_proxy_at(
+    test: &str,
+    proxy_host: &str,
+) -> Result<Reached, Box<dyn std::error::Error + Send + Sync>> {
+    let target_hits = Arc::new(AtomicUsize::new(0));
+    let hits = Arc::clone(&target_hits);
+    let app = Router::new().route(
+        "/",
+        get(move || {
+            let hits = Arc::clone(&hits);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                "reached"
+            }
+        }),
+    );
+    let target = TcpListener::bind("127.0.0.1:0").await?;
+    let target_port = target.local_addr()?.port();
+    let target_task = tokio::spawn(axum::serve(target, app).into_future());
+
+    // A proxy that counts who connects and refuses them all.
+    let proxy = TcpListener::bind("127.0.0.1:0").await?;
+    let proxy_url = format!("http://{proxy_host}:{}", proxy.local_addr()?.port());
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let connections = Arc::clone(&proxy_hits);
+    let proxy_task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = proxy.accept().await {
+            connections.fetch_add(1, Ordering::SeqCst);
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+
+    let full_test = format!("pinned_request_proxy::{test}");
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child
+        .args([full_test.as_str(), "--exact", "--nocapture"])
+        .env(CHILD_TARGET_PORT, target_port.to_string())
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy");
+    for variable in PROXY_VARIABLES {
+        child.env(variable, &proxy_url);
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::task::spawn_blocking(move || child.output()),
+    )
+    .await???;
+    target_task.abort();
+    proxy_task.abort();
+
+    assert!(
+        output.status.success(),
+        "the child failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(Reached {
+        proxy: proxy_hits.load(Ordering::SeqCst),
+        target: target_hits.load(Ordering::SeqCst),
+    })
+}

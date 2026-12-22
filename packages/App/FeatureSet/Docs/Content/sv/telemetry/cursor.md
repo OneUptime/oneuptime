@@ -15,7 +15,7 @@ Cursor exporterar sitt teams telemetri från Cursors egna servrar. En teamadmini
 | | Administratörs-API-nyckel | OpenTelemetry Export |
 | --- | --- | --- |
 | Cursor-plan | Teams eller Enterprise | Enterprise |
-| Konfiguration | I OneUptime, under **Produkter → AI / LLM → Anslut** | I Cursors dashboard, under **Team Settings → OpenTelemetry Export** |
+| Konfiguration | I OneUptime, under **Produkter → LLM-observerbarhet → Anslut** | I Cursors dashboard, under **Team Settings → OpenTelemetry Export** |
 | Vad som kommer in | Tokens, förfrågningar och vad Cursor tog betalt, per timme, person och modell, och hur många medlemmar som använder Cursor | Tokens, uppskattad kostnad och verktygsanrop, och en logghändelse per förfrågan |
 | Från när | De senaste 30 dagarna, sedan varje timme | Medan det sker, från dagen du aktiverar den |
 | Visas i **Användning** under | **Leverantörskonton** | **Dina AI-anrop** |
@@ -78,7 +78,7 @@ Cursor talar bara OTLP över HTTP med binär protobuf (ingen gRPC, ingen JSON), 
 | Traces | Nej |
 | Något från innan du aktiverade destinationen | Nej |
 
-I OneUptime visas Cursor alltså på fliken **Användning** under **Produkter → AI / LLM**, från `cursor.token.usage` och `cursor.cost.usage`, men aldrig under **Anrop** eller **Konversationer**, som byggs från traces. Detaljerna per begäran är händelsen `cursor.api.request` i utforskaren för **Loggar**.
+I OneUptime visas Cursor alltså på fliken **Användning** under **Produkter → LLM-observerbarhet**, från `cursor.token.usage` och `cursor.cost.usage`, men aldrig under **Anrop** eller **Konversationer**, som byggs från traces. Detaljerna per begäran är händelsen `cursor.api.request` i utforskaren för **Loggar**.
 
 ### Familjer
 

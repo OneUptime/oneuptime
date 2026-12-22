@@ -6,10 +6,8 @@ import CloudAccountFeed, {
 } from "../../../Models/DatabaseModels/CloudAccountFeed";
 import CloudResourceFeed from "../../../Models/DatabaseModels/CloudResourceFeed";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import ProductKey from "../../../Types/Product/ProductKey";
 import { getProductLevelOfPermission } from "../../../Types/Product/ProductLevels";
 import { describe, expect, test } from "@jest/globals";

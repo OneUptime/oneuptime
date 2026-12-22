@@ -11,52 +11,19 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import * as React from "react";
 
 /*
- * ModelAPI is the only thing between the strip and the network. Stubbed
- * inline because jest.mock is hoisted above the imports — a helper module
- * would not be initialised when the factory runs. Names carry the "mock"
- * prefix jest requires of anything a hoisted factory closes over.
+ * The strip asks the server for its numbers in one request (POST
+ * /cloud-resource/app-platforms-summary, #12437), sent with the headers
+ * every read of the Dashboard sends. The headers are ModelAPI's, stubbed
+ * inline because jest.mock is hoisted above the imports; the request is
+ * answered at the network's edge (API.fetch) from a fleet each test
+ * describes, as the server would answer it.
  */
-interface CountRequest {
-  modelType: { name: string };
-  query: Record<string, unknown>;
-}
-
-interface ListRequest {
-  modelType: { name: string };
-  query: Record<string, unknown>;
-  select: Record<string, unknown>;
-}
-
-const mockCountCalls: Array<CountRequest> = [];
-const mockListCalls: Array<ListRequest> = [];
-
-let mockCountResponse: (
-  request: CountRequest,
-) => Promise<number> = (): Promise<number> => {
-  return Promise.resolve(0);
-};
-
-// The ids of the unarchived environments the strip lists.
-let mockEnvironmentIds: Array<string> = [];
-
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
     default: {
-      count: (request: CountRequest): Promise<number> => {
-        mockCountCalls.push(request);
-        return mockCountResponse(request);
-      },
-      getList: (
-        request: ListRequest,
-      ): Promise<{ data: Array<{ _id: string }>; count: number }> => {
-        mockListCalls.push(request);
-        return Promise.resolve({
-          data: mockEnvironmentIds.map((id: string): { _id: string } => {
-            return { _id: id };
-          }),
-          count: mockEnvironmentIds.length,
-        });
+      getCommonHeaders: (): Record<string, string> => {
+        return { tenantid: "project-12437" };
       },
     },
   };
@@ -67,11 +34,15 @@ import germanLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/de.js
 import persianLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
-import GreaterThan from "../../../Types/BaseDatabase/GreaterThan";
-import Includes from "../../../Types/BaseDatabase/Includes";
-import IsNull from "../../../Types/BaseDatabase/IsNull";
-import NotNull from "../../../Types/BaseDatabase/NotNull";
-import ObjectID from "../../../Types/ObjectID";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPMethod from "../../../Types/API/HTTPMethod";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import {
+  appPlatformsSummaryToJSON,
+  summarizeAppPlatformsEnvironments,
+} from "../../../Types/Cloud/AppPlatformsSummary";
+import { JSONObject } from "../../../Types/JSON";
+import API from "../../../UI/Utils/API/API";
 
 const LATIN_DIGIT: RegExp = /[0-9]/;
 
@@ -87,78 +58,90 @@ interface FleetCounts {
   deploys?: number | undefined;
 }
 
-/*
- * Answers each count request from what it asks for, so the test describes
- * a fleet rather than a call order. The environments it lists are `total`
- * fresh ids.
- */
-function fleet(
-  counts: FleetCounts,
-): (request: CountRequest) => Promise<number> {
-  mockEnvironmentIds = Array.from({ length: counts.total }, (): string => {
-    return ObjectID.generate().toString();
-  });
+// What the strip sent: the method, the path, the body and the headers.
+interface SentRequest {
+  method: unknown;
+  path: string;
+  data: unknown;
+  headers: unknown;
+}
 
-  return (request: CountRequest): Promise<number> => {
-    if (request.modelType.name === "CloudAppRevision") {
-      return Promise.resolve(counts.deploys || 0);
-    }
-    if (request.modelType.name === "CloudApp") {
-      return Promise.resolve(
-        request.query["lastSeenAt"]
-          ? counts.runningApps || 0
-          : counts.apps || 0,
-      );
-    }
-    if (request.modelType.name === "CloudResourceInstance") {
-      return Promise.resolve(counts.liveInstances);
-    }
-    if (request.query["otelCollectorStatus"] === "connected") {
-      return Promise.resolve(counts.connected);
-    }
-    if (request.query["lastSeenAt"] instanceof IsNull) {
-      return Promise.resolve(counts.waiting || 0);
-    }
-    if (typeof request.query["cloudProvider"] === "string") {
-      return Promise.resolve(
-        counts.byProvider[request.query["cloudProvider"] as string] || 0,
-      );
-    }
-    return Promise.resolve(counts.total);
+const sent: Array<SentRequest> = [];
+
+type Answer = () => Promise<HTTPResponse<JSONObject> | HTTPErrorResponse>;
+
+// How the request is answered; a fleet by default.
+let answer: Answer;
+
+/*
+ * The server's answer for a fleet: its environments split by whether they
+ * report as the server splits them (summarizeAppPlatformsEnvironments), so
+ * a test describes a fleet rather than an answer.
+ */
+function fleet(counts: FleetCounts): Answer {
+  return async (): Promise<HTTPResponse<JSONObject>> => {
+    return new HTTPResponse<JSONObject>(
+      200,
+      appPlatformsSummaryToJSON({
+        liveWindowMinutes: 15,
+        deploysWindowHours: 24,
+        ...summarizeAppPlatformsEnvironments({
+          total: counts.total,
+          connected: counts.connected,
+          waiting: counts.waiting || 0,
+          byProvider: { aws: 0, gcp: 0, azure: 0, ...counts.byProvider },
+        }),
+        liveInstances: counts.liveInstances,
+        apps: counts.apps || 0,
+        runningApps: counts.runningApps || 0,
+        deploys: counts.deploys || 0,
+      }),
+      {},
+    );
   };
 }
 
-function countsOf(modelName: string): Array<CountRequest> {
-  return mockCountCalls.filter((request: CountRequest): boolean => {
-    return request.modelType.name === modelName;
+// Let the answered request settle before asserting on what is not drawn.
+async function settle(): Promise<void> {
+  await new Promise((resolve: (value: unknown) => void): void => {
+    setTimeout(resolve, 0);
   });
 }
 
-// Minutes between a GreaterThan lower bound on a date and now.
-function minutesAgo(bound: unknown): number {
-  expect(bound).toBeInstanceOf(GreaterThan);
-  const since: Date = (bound as GreaterThan<Date>).value;
-  return (Date.now() - since.getTime()) / 60000;
-}
-
 beforeEach(() => {
-  mockCountCalls.length = 0;
-  mockListCalls.length = 0;
-  mockCountResponse = fleet({
+  sent.length = 0;
+  answer = fleet({
     total: 0,
     connected: 0,
     byProvider: {},
     liveInstances: 0,
   });
+
+  jest.spyOn(API, "fetch").mockImplementation((async (options: {
+    method: unknown;
+    url: unknown;
+    data?: unknown;
+    headers?: unknown;
+  }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+    sent.push({
+      method: options.method,
+      path: String(options.url).replace(/^[a-z]+:\/\/[^/]+/, ""),
+      data: options.data,
+      headers: options.headers,
+    });
+
+    return await answer();
+  }) as never);
 });
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
 });
 
 describe("CloudFleetSummary", () => {
   test("renders one tile per summary entry from the counts it fetched", async () => {
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 5,
       connected: 5,
       byProvider: { aws: 4, gcp: 1 },
@@ -227,7 +210,7 @@ describe("CloudFleetSummary", () => {
   });
 
   test("names the disconnected environments first, over the providers", async () => {
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 5,
       connected: 3,
       byProvider: { aws: 4, gcp: 1 },
@@ -255,7 +238,7 @@ describe("CloudFleetSummary", () => {
    * environment, stays no link.
    */
   test("the disconnected line opens All Environments on those, and only it", async () => {
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 5,
       connected: 3,
       byProvider: { aws: 5 },
@@ -292,7 +275,7 @@ describe("CloudFleetSummary", () => {
   });
 
   test("with none gone quiet, no line opens anything", async () => {
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 4,
       connected: 3,
       waiting: 1,
@@ -325,7 +308,7 @@ describe("CloudFleetSummary", () => {
    * that showed one disconnected and one waiting (#5511's UI review).
    */
   test("counts an environment that never reported as waiting, not disconnected", async () => {
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 6,
       connected: 4,
       waiting: 1,
@@ -344,19 +327,10 @@ describe("CloudFleetSummary", () => {
     // The quiet one comes first; the waiting one is not called disconnected.
     expect(screen.getByText("1 environment disconnected")).toBeInTheDocument();
     expect(screen.queryByText(/waiting/)).not.toBeInTheDocument();
-
-    // The ones never heard from: environments with no lastSeenAt.
-    const waitingCount: CountRequest = countsOf("CloudResource").find(
-      (request: CountRequest): boolean => {
-        return request.query["lastSeenAt"] instanceof IsNull;
-      },
-    )!;
-    expect(waitingCount.query["isArchived"]).toBe(false);
-    expect(waitingCount.query["cloudResourceKind"]).toBe("environment");
   });
 
   test("says how many wait for their first data when none went quiet", async () => {
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 3,
       connected: 1,
       waiting: 2,
@@ -379,7 +353,7 @@ describe("CloudFleetSummary", () => {
 
   test("never counts more waiting environments than are not connected", async () => {
     // A connected row whose lastSeenAt is not written yet is not waiting.
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 2,
       connected: 2,
       waiting: 1,
@@ -399,8 +373,15 @@ describe("CloudFleetSummary", () => {
     expect(screen.queryByText(/disconnected/)).not.toBeInTheDocument();
   });
 
-  test("counts the environments unarchived, and their apps, running apps and deploys only", async () => {
-    mockCountResponse = fleet({
+  /*
+   * It asked eleven: four counts of the environments, one a cloud, one of
+   * the instances, and the ids of every environment, the first 10,000,
+   * posted back three times as an IN list to count their apps (#12437).
+   * The server counts them all now, each as the reader may read it
+   * (AppPlatformsSummaryReader, whose reads its own test holds).
+   */
+  test("asks the server once, in the strip's windows, with the Dashboard's headers", async () => {
+    answer = fleet({
       total: 2,
       connected: 2,
       byProvider: { azure: 2 },
@@ -416,132 +397,89 @@ describe("CloudFleetSummary", () => {
       expect(screen.getByTestId("cloud-fleet-summary")).toBeInTheDocument();
     });
 
-    // total, connected, never reported, and one per provider (aws, gcp, azure).
-    const environmentCounts: Array<CountRequest> = countsOf("CloudResource");
-    expect(environmentCounts).toHaveLength(6);
-    for (const request of environmentCounts) {
-      expect(request.query["isArchived"]).toBe(false);
-      expect(request.query["cloudResourceKind"]).toBe("environment");
-    }
-    expect(
-      environmentCounts
-        .map((request: CountRequest): unknown => {
-          return request.query["cloudProvider"];
-        })
-        .filter(Boolean)
-        .sort(),
-    ).toEqual(["aws", "azure", "gcp"]);
-
-    // The environments' ids are read once, unarchived, ids only.
-    expect(mockListCalls).toHaveLength(1);
-    expect(mockListCalls[0]!.modelType.name).toBe("CloudResource");
-    expect(mockListCalls[0]!.query).toEqual({
-      isArchived: false,
-      cloudResourceKind: "environment",
-    });
-    expect(mockListCalls[0]!.select).toEqual({ _id: true });
-
-    /*
-     * The live-instance count has to be a lower bound on lastSeenAt; a
-     * plain equality or no filter would count every row ever written.
-     */
-    const instanceCounts: Array<CountRequest> = countsOf(
-      "CloudResourceInstance",
-    );
-    expect(instanceCounts).toHaveLength(1);
-    expect(minutesAgo(instanceCounts[0]!.query["lastSeenAt"])).toBeGreaterThan(
-      14,
-    );
-    expect(minutesAgo(instanceCounts[0]!.query["lastSeenAt"])).toBeLessThan(16);
-
-    /*
-     * Every app count is of the listed environments' apps, so an archived
-     * environment's apps are left out, as All Apps leaves them out.
-     */
-    const appCounts: Array<CountRequest> = [
-      ...countsOf("CloudApp"),
-      ...countsOf("CloudAppRevision"),
-    ];
-    expect(appCounts).toHaveLength(3);
-    for (const request of appCounts) {
-      const scope: unknown = request.query["cloudResourceId"];
-      expect(scope).toBeInstanceOf(Includes);
-      expect(
-        (scope as Includes).values.map((id: unknown): string => {
-          return String(id);
-        }),
-      ).toEqual(mockEnvironmentIds);
-    }
-
-    const runningCount: CountRequest = countsOf("CloudApp").find(
-      (request: CountRequest): boolean => {
-        return Boolean(request.query["lastSeenAt"]);
+    expect(sent).toEqual([
+      {
+        method: HTTPMethod.POST,
+        path: "/api/cloud-resource/app-platforms-summary",
+        data: { liveWindowMinutes: 15, deploysWindowHours: 24 },
+        headers: { tenantid: "project-12437" },
       },
-    )!;
-    expect(minutesAgo(runningCount.query["lastSeenAt"])).toBeGreaterThan(14);
-    expect(minutesAgo(runningCount.query["lastSeenAt"])).toBeLessThan(16);
-
-    // A deploy replaced a revision, in the last day.
-    const deployCount: CountRequest = countsOf("CloudAppRevision")[0]!;
-    expect(deployCount.query["previousRevision"]).toBeInstanceOf(NotNull);
-    expect(minutesAgo(deployCount.query["firstSeenAt"])).toBeGreaterThan(
-      24 * 60 - 1,
-    );
-    expect(minutesAgo(deployCount.query["firstSeenAt"])).toBeLessThan(
-      24 * 60 + 1,
-    );
-
-    expect(mockCountCalls.length).toBeLessThanOrEqual(10);
+    ]);
     expect(screen.getByText("2 not reporting")).toBeInTheDocument();
+    expect(screen.getByText("2 Azure")).toBeInTheDocument();
   });
 
-  test("renders nothing while there are no environments to summarise, and counts no apps", async () => {
-    mockCountResponse = fleet({
-      total: 0,
-      connected: 0,
-      byProvider: {},
-      liveInstances: 0,
-    });
-
+  test("renders nothing while there are no environments to summarise", async () => {
     const { container } = render(<CloudFleetSummary />);
 
     await waitFor(() => {
-      expect(mockCountCalls.length).toBeGreaterThan(0);
+      expect(sent).toHaveLength(1);
     });
-
-    // Let the resolved promises settle before asserting on the absence.
-    await new Promise((resolve: (value: unknown) => void): void => {
-      setTimeout(resolve, 0);
-    });
-
-    expect(screen.queryByTestId("cloud-fleet-summary")).not.toBeInTheDocument();
-    expect(container).toBeEmptyDOMElement();
-    // No environment, so no Includes of nothing is ever sent.
-    expect(countsOf("CloudApp")).toHaveLength(0);
-    expect(countsOf("CloudAppRevision")).toHaveLength(0);
-  });
-
-  test("renders nothing, and does not throw, when a count fails", async () => {
-    mockCountResponse = (): Promise<number> => {
-      return Promise.reject(new Error("network down"));
-    };
-
-    const { container } = render(<CloudFleetSummary />);
-
-    await waitFor(() => {
-      expect(mockCountCalls.length).toBeGreaterThan(0);
-    });
-
-    await new Promise((resolve: (value: unknown) => void): void => {
-      setTimeout(resolve, 0);
-    });
+    await settle();
 
     expect(screen.queryByTestId("cloud-fleet-summary")).not.toBeInTheDocument();
     expect(container).toBeEmptyDOMElement();
   });
+
+  test.each([
+    [
+      "the server refuses",
+      async (): Promise<HTTPErrorResponse> => {
+        return new HTTPErrorResponse(500, { message: "Server down." }, {});
+      },
+    ],
+    [
+      "the network is down",
+      async (): Promise<never> => {
+        throw new Error("network down");
+      },
+    ],
+    [
+      "the answer holds no summary",
+      async (): Promise<HTTPResponse<JSONObject>> => {
+        return new HTTPResponse<JSONObject>(200, { count: 3 }, {});
+      },
+    ],
+    [
+      "a count in the answer is not one",
+      async (): Promise<HTTPResponse<JSONObject>> => {
+        const whole: HTTPResponse<JSONObject> | HTTPErrorResponse = await fleet(
+          {
+            total: 3,
+            connected: 3,
+            byProvider: { aws: 3 },
+            liveInstances: 1,
+          },
+        )();
+
+        return new HTTPResponse<JSONObject>(
+          200,
+          { ...(whole.data as JSONObject), environments: -3 },
+          {},
+        );
+      },
+    ],
+  ])(
+    "renders nothing, and does not throw, when %s",
+    async (_: string, failure: Answer) => {
+      answer = failure;
+
+      const { container } = render(<CloudFleetSummary />);
+
+      await waitFor(() => {
+        expect(sent).toHaveLength(1);
+      });
+      await settle();
+
+      expect(
+        screen.queryByTestId("cloud-fleet-summary"),
+      ).not.toBeInTheDocument();
+      expect(container).toBeEmptyDOMElement();
+    },
+  );
 
   test("refetches when the refresh token changes", async () => {
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 1,
       connected: 1,
       byProvider: { aws: 1 },
@@ -554,9 +492,9 @@ describe("CloudFleetSummary", () => {
       expect(screen.getByTestId("cloud-fleet-summary")).toBeInTheDocument();
     });
 
-    const callsAfterFirstLoad: number = mockCountCalls.length;
+    expect(sent).toHaveLength(1);
 
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 2,
       connected: 2,
       byProvider: { aws: 2 },
@@ -569,7 +507,8 @@ describe("CloudFleetSummary", () => {
       expect(screen.getByText("2 AWS")).toBeInTheDocument();
     });
 
-    expect(mockCountCalls.length).toBeGreaterThan(callsAfterFirstLoad);
+    // One request a refresh, as on the first load.
+    expect(sent).toHaveLength(2);
   });
 });
 
@@ -591,7 +530,7 @@ describe("CloudFleetSummary in the reader's language", () => {
       interpolation: { escapeValue: false },
     });
 
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 6,
       connected: 4,
       byProvider: { aws: 2, gcp: 2, azure: 2 },
@@ -650,7 +589,7 @@ describe("CloudFleetSummary in the reader's language", () => {
       interpolation: { escapeValue: false },
     });
 
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 2,
       connected: 2,
       byProvider: { aws: 2 },
@@ -670,7 +609,7 @@ describe("CloudFleetSummary in the reader's language", () => {
 
     unmount();
 
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 2,
       connected: 2,
       byProvider: { aws: 2 },
@@ -704,7 +643,7 @@ describe("CloudFleetSummary in the reader's language", () => {
     });
     await i18next.changeLanguage("fa");
 
-    mockCountResponse = fleet({
+    answer = fleet({
       total: 6,
       connected: 6,
       byProvider: { aws: 2, gcp: 2, azure: 2 },

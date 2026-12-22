@@ -604,17 +604,10 @@ describe("Criteria filter defaults", () => {
       },
     );
 
-    /*
-     * IoT Device is routed to MetricMonitorCriteria alongside the metric-only
-     * types but is not itself metric-only - the form still draws the full
-     * criteria UI for it rather than pinning the check and hiding the
-     * dropdown. Narrowing the list is what makes that UI honest, and the
-     * derived default lands on the metric value regardless.
-     */
-    test("IoT Device is not metric-only, yet still defaults to the metric value", () => {
+    test("IoT Device is metric-only and defaults to the metric value", () => {
       expect(
         CriteriaFilterUtil.isMetricOnlyMonitorType(MonitorType.IoTDevice),
-      ).toBe(false);
+      ).toBe(true);
       expect(
         CriteriaFilterUtil.getDefaultCheckOnByMonitorType(
           MonitorType.IoTDevice,
@@ -623,11 +616,10 @@ describe("Criteria filter defaults", () => {
     });
 
     /*
-     * The metric-only types are the metric-backed ones (MonitorTypeHelper's
-     * one list) minus IoT Device, so a type added to that list is metric-only
-     * too unless it is left out here on purpose, as IoT Device is.
+     * The metric-only types match MonitorTypeHelper.getMetricBackedMonitorTypes()
+     * (all 13 metric-backed types, including IoT Device).
      */
-    test("the metric-only types are every metric-backed type but IoT Device", () => {
+    test("the metric-only types are every metric-backed type", () => {
       const metricOnly: Array<MonitorType> = (
         Object.values(MonitorType) as Array<MonitorType>
       ).filter((monitorType: MonitorType): boolean => {
@@ -635,13 +627,9 @@ describe("Criteria filter defaults", () => {
       });
 
       expect([...metricOnly].sort()).toEqual(
-        MonitorTypeHelper.getMetricBackedMonitorTypes()
-          .filter((monitorType: MonitorType): boolean => {
-            return monitorType !== MonitorType.IoTDevice;
-          })
-          .sort(),
+        [...MonitorTypeHelper.getMetricBackedMonitorTypes()].sort(),
       );
-      expect(metricOnly.length).toBe(12);
+      expect(metricOnly.length).toBe(13);
     });
 
     test.each([

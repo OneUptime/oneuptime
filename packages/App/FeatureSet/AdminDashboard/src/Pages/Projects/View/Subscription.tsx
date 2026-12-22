@@ -5,12 +5,24 @@ import {
 import AdminModelAPI from "../../../Utils/ModelAPI";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import ExtendTrialOpenInvoicesSection, {
+  OpenInvoicesLoadState,
+} from "./ExtendTrialOpenInvoicesSection";
 import SideMenuComponent from "./SideMenu";
 import Route from "Common/Types/API/Route";
 import Link from "Common/Types/Link";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import {
+  AdminProjectInvoice,
+  readAdminProjectInvoice,
+} from "Common/Types/Billing/AdminProjectInvoice";
+import {
+  ExtendTrialFailedInvoice,
+  ExtendTrialResult,
+  readExtendTrialResult,
+} from "Common/Types/Billing/ExtendTrialResult";
 import SubscriptionStatus from "Common/Types/Billing/SubscriptionStatus";
 import SubscriptionPlan from "Common/Types/Billing/SubscriptionPlan";
 import {
@@ -21,19 +33,22 @@ import ProjectBalanceType from "Common/Types/Billing/ProjectBalanceType";
 import BalanceAdjustmentType from "Common/Types/Billing/BalanceAdjustmentType";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
-import { JSONObject } from "Common/Types/JSON";
+import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import ActiveMonitorLimitUtil from "Common/Types/Monitor/ActiveMonitorLimit";
 import ObjectID from "Common/Types/ObjectID";
 import { Amber600 } from "Common/Types/BrandColors";
+import { InvoiceStatus } from "Common/Models/DatabaseModels/BillingInvoice";
 import Project from "Common/Models/DatabaseModels/Project";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import PlanPicker from "Common/UI/Components/Billing/PlanPicker/PlanPicker";
 import PlaceholderText from "Common/UI/Components/Detail/PlaceholderText";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import Fields from "Common/UI/Components/Forms/Types/Fields";
 import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import UILink from "Common/UI/Components/Link/Link";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import ModelPage from "Common/UI/Components/Page/ModelPage";
@@ -45,6 +60,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import React, {
   FunctionComponent,
   ReactElement,
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -107,11 +123,14 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
   const [showExtendTrialModal, setShowExtendTrialModal] =
     useState<boolean>(false);
   const [isExtending, setIsExtending] = useState<boolean>(false);
+  const [openInvoicesState, setOpenInvoicesState] =
+    useState<OpenInvoicesLoadState>({ status: "idle" });
   const [showAdjustBalanceModal, setShowAdjustBalanceModal] =
     useState<boolean>(false);
   const [isAdjustingBalance, setIsAdjustingBalance] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [success, setSuccess] = useState<string>("");
+  const [warning, setWarning] = useState<string>("");
   const [refresher, setRefresher] = useState<boolean>(false);
 
   /*
@@ -147,6 +166,7 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
     setIsChangingPlan(true);
     setError("");
     setSuccess("");
+    setWarning("");
 
     try {
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
@@ -233,14 +253,86 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
     .addRoute(projectCrudRoute!)
     .addRoute(`/${modelId.toString()}/extend-trial`);
 
-  type ExtendTrialFunction = (trialEndsAt: Date) => Promise<void>;
+  const adminInvoicesApiUrl: URL = URL.fromString(APP_API_URL.toString())
+    .addRoute(projectCrudRoute!)
+    .addRoute(`/${modelId.toString()}/admin-invoices`);
+
+  const projectInvoicesRoute: Route = useMemo(() => {
+    return RouteUtil.populateRouteParams(
+      RouteMap[PageMap.PROJECT_INVOICES] as Route,
+      { modelId: modelId },
+    );
+  }, [modelId]);
+
+  /*
+   * Load open invoices only when staff open the Extend Trial dialog (#11861),
+   * so normal visits to the Subscription page make no extra call to the
+   * payment provider.
+   */
+  useEffect(() => {
+    if (!BILLING_ENABLED || !showExtendTrialModal) {
+      setOpenInvoicesState({ status: "idle" });
+      return;
+    }
+
+    let isCurrent: boolean = true;
+
+    const loadOpenInvoices: () => Promise<void> = async (): Promise<void> => {
+      setOpenInvoicesState({ status: "loading" });
+
+      try {
+        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+          await API.get<JSONObject>({
+            url: adminInvoicesApiUrl,
+          });
+
+        if (response instanceof HTTPErrorResponse || response.isFailure()) {
+          throw response;
+        }
+
+        const openInvoices: Array<AdminProjectInvoice> = (
+          (response.data["invoices"] as JSONArray | undefined) || []
+        )
+          .map((invoice: JSONValue): AdminProjectInvoice | null => {
+            return readAdminProjectInvoice(invoice);
+          })
+          .filter((invoice: AdminProjectInvoice | null): boolean => {
+            return invoice !== null && invoice.status === InvoiceStatus.Open;
+          }) as Array<AdminProjectInvoice>;
+
+        if (isCurrent) {
+          setOpenInvoicesState({
+            status: "loaded",
+            invoices: openInvoices,
+          });
+        }
+      } catch {
+        if (isCurrent) {
+          setOpenInvoicesState({ status: "error" });
+        }
+      }
+    };
+
+    void loadOpenInvoices();
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [showExtendTrialModal, modelIdString]);
+
+  type ExtendTrialFunction = (
+    trialEndsAt: Date,
+    voidOpenInvoices: boolean,
+  ) => Promise<void>;
 
   const extendTrial: ExtendTrialFunction = async (
     trialEndsAt: Date,
+    voidOpenInvoices: boolean,
   ): Promise<void> => {
     setIsExtending(true);
     setError("");
     setSuccess("");
+    setWarning("");
 
     try {
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
@@ -249,6 +341,7 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
           data: {
             data: {
               trialEndsAt: OneUptimeDate.toString(trialEndsAt),
+              voidOpenInvoices: voidOpenInvoices,
             },
           },
         });
@@ -261,11 +354,74 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
         throw new Error(t("pages.projectSubscription.extendFailure"));
       }
 
-      setSuccess(
-        t("pages.projectSubscription.extendSuccess", {
-          date: OneUptimeDate.getDateAsLocalFormattedString(trialEndsAt),
-        }),
-      );
+      const formattedDate: string =
+        OneUptimeDate.getDateAsLocalFormattedString(trialEndsAt);
+      const result: ExtendTrialResult = readExtendTrialResult(response.data);
+
+      if (!voidOpenInvoices) {
+        setSuccess(
+          t("pages.projectSubscription.extendSuccess", {
+            date: formattedDate,
+          }),
+        );
+      } else if (result.voidOpenInvoicesError) {
+        setWarning(
+          t("pages.projectSubscription.extendWarningVoidError", {
+            date: formattedDate,
+          }),
+        );
+      } else if (result.failedToVoidInvoices.length > 0) {
+        const failedNames: string = result.failedToVoidInvoices
+          .map((failure: ExtendTrialFailedInvoice): string => {
+            return failure.invoiceNumber || failure.invoiceId;
+          })
+          .join(", ");
+
+        if (result.voidedInvoiceIds.length > 0) {
+          setWarning(
+            t("pages.projectSubscription.extendWarningPartialVoid", {
+              date: formattedDate,
+              voidedCount: formatCount(result.voidedInvoiceIds.length),
+              failedCount: formatCount(result.failedToVoidInvoices.length),
+              invoices: failedNames,
+            }),
+          );
+        } else if (result.failedToVoidInvoices.length === 1) {
+          setWarning(
+            t("pages.projectSubscription.extendWarningVoidFailedOne", {
+              date: formattedDate,
+              invoices: failedNames,
+            }),
+          );
+        } else {
+          setWarning(
+            t("pages.projectSubscription.extendWarningVoidFailedOther", {
+              date: formattedDate,
+              failedCount: formatCount(result.failedToVoidInvoices.length),
+              invoices: failedNames,
+            }),
+          );
+        }
+      } else if (result.voidedInvoiceIds.length === 1) {
+        setSuccess(
+          t("pages.projectSubscription.extendSuccessWithVoidedOne", {
+            date: formattedDate,
+          }),
+        );
+      } else if (result.voidedInvoiceIds.length > 1) {
+        setSuccess(
+          t("pages.projectSubscription.extendSuccessWithVoidedOther", {
+            date: formattedDate,
+            count: formatCount(result.voidedInvoiceIds.length),
+          }),
+        );
+      } else {
+        setSuccess(
+          t("pages.projectSubscription.extendSuccessNoOpenInvoicesLeft", {
+            date: formattedDate,
+          }),
+        );
+      }
 
       setShowExtendTrialModal(false);
 
@@ -330,8 +486,66 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
       return;
     }
 
-    await extendTrial(trialEndsAt);
+    const shouldVoidOpenInvoices: boolean =
+      openInvoicesState.status === "loaded" &&
+      openInvoicesState.invoices.length > 0 &&
+      Boolean(values["voidOpenInvoices"]);
+
+    await extendTrial(trialEndsAt, shouldVoidOpenInvoices);
   };
+
+  const extendTrialFields: Fields<JSONObject> = useMemo(() => {
+    const fields: Fields<JSONObject> = [
+      {
+        field: {
+          trialEndsAt: true,
+        },
+        title: t("pages.projectSubscription.newTrialEndDate"),
+        description: t("pages.projectSubscription.newTrialEndDateDescription"),
+        required: true,
+        fieldType: FormFieldSchemaType.Date,
+      },
+    ];
+
+    const showOpenInvoicesSection: boolean =
+      openInvoicesState.status === "loading" ||
+      openInvoicesState.status === "error" ||
+      (openInvoicesState.status === "loaded" &&
+        openInvoicesState.invoices.length > 0);
+
+    if (showOpenInvoicesSection) {
+      fields.push({
+        field: {
+          voidOpenInvoices: true,
+        },
+        title: t("pages.projectInvoices.title"),
+        fieldType: FormFieldSchemaType.CustomComponent,
+        customElementDrawsOwnLabel: true,
+        required: false,
+        getCustomElement: (
+          values: FormValues<JSONObject>,
+          props: CustomElementProps,
+        ): ReactElement => {
+          return (
+            <ExtendTrialOpenInvoicesSection
+              state={openInvoicesState}
+              invoicesRoute={projectInvoicesRoute}
+              voidOpenInvoices={Boolean(values["voidOpenInvoices"])}
+              onVoidOpenInvoicesChange={(checked: boolean) => {
+                props.onChange?.(checked);
+              }}
+              onNavigateToInvoices={() => {
+                setShowExtendTrialModal(false);
+              }}
+              formatCount={formatCount}
+            />
+          );
+        },
+      });
+    }
+
+    return fields;
+  }, [openInvoicesState, projectInvoicesRoute, t, i18n.language]);
 
   const adjustBalanceApiUrl: URL = URL.fromString(APP_API_URL.toString())
     .addRoute(projectCrudRoute!)
@@ -379,6 +593,7 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
     setIsAdjustingBalance(true);
     setError("");
     setSuccess("");
+    setWarning("");
 
     try {
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
@@ -591,18 +806,62 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
           <></>
         )}
 
+        {warning ? (
+          <Alert
+            type={AlertType.WARNING}
+            title={
+              <div className="space-y-1">
+                <p>{warning}</p>
+                <div>
+                  <UILink
+                    to={projectInvoicesRoute}
+                    className="font-medium text-amber-900 underline hover:no-underline"
+                    dataTestId="extend-trial-warning-invoices-link"
+                  >
+                    {t("pages.projectSubscription.viewInvoicesLink")}
+                  </UILink>
+                </div>
+              </div>
+            }
+            className="mb-5"
+            dataTestId="extend-trial-warning"
+          />
+        ) : (
+          <></>
+        )}
+
         {/*
          * Extending the trial of a project that has moved on to paying also
          * waives the usage it has accrued in the current billing period: the
          * payment provider clears it rather than invoicing it when the trial
          * moves (StripeBillingProvider.extendTrial). That is revenue handed
-         * back, so say so before the admin opens the form. A project still
-         * trialing has no paid usage to waive.
+         * back, so say so before the admin opens the form. Invoices already
+         * raised before the extension are not waived automatically (#11861),
+         * so link straight to Invoices as well. A project still trialing has
+         * no paid usage to waive.
          */}
         {project && !isCurrentlyTrialing ? (
           <Alert
             type={AlertType.INFO}
-            title={t("pages.projectSubscription.notTrialingUsageWaived")}
+            title={
+              <div className="space-y-1">
+                <p>{t("pages.projectSubscription.notTrialingUsageWaived")}</p>
+                <p className="flex flex-wrap items-center gap-x-1.5">
+                  <span>
+                    {t(
+                      "pages.projectSubscription.notTrialingInvoicesNotWaived",
+                    )}
+                  </span>
+                  <UILink
+                    to={projectInvoicesRoute}
+                    className="font-medium underline hover:no-underline"
+                    dataTestId="not-trialing-invoices-link"
+                  >
+                    {t("pages.projectSubscription.viewInvoicesLink")}
+                  </UILink>
+                </p>
+              </div>
+            }
             className="mb-5"
           />
         ) : (
@@ -623,6 +882,7 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
                 onClick: () => {
                   setError("");
                   setSuccess("");
+                  setWarning("");
                   setShowChangePlanModal(true);
                 },
               },
@@ -632,6 +892,7 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
                 onClick: () => {
                   setError("");
                   setSuccess("");
+                  setWarning("");
                   setShowExtendTrialModal(true);
                 },
               },
@@ -983,6 +1244,7 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
                 onClick: () => {
                   setError("");
                   setSuccess("");
+                  setWarning("");
                   setShowAdjustBalanceModal(true);
                 },
               },
@@ -1214,13 +1476,16 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
            * the trial date it opened with - otherwise a project that finishes
            * loading while the modal is already up would keep the empty field
            * it started with.
+           *
+           * isSubmitting, not isLoading: a refused extension keeps the date
+           * and open-invoices choice the admin picked on screen, with why.
            */
           <BasicFormModal
             key={project?.trialEndsAt?.toString() || "no-trial"}
             title={t("pages.projectSubscription.extendTitle")}
             isTitleTranslated={true}
             description={t("pages.projectSubscription.extendDescription")}
-            isLoading={isExtending}
+            isSubmitting={isExtending}
             submitButtonText={t("pages.projectSubscription.extendSubmitButton")}
             onClose={() => {
               setShowExtendTrialModal(false);
@@ -1243,20 +1508,9 @@ const ProjectSubscription: FunctionComponent = (): ReactElement => {
                  * here would add a second timezone conversion on top.
                  */
                 trialEndsAt: project?.trialEndsAt || "",
+                voidOpenInvoices: false,
               },
-              fields: [
-                {
-                  field: {
-                    trialEndsAt: true,
-                  },
-                  title: t("pages.projectSubscription.newTrialEndDate"),
-                  description: t(
-                    "pages.projectSubscription.newTrialEndDateDescription",
-                  ),
-                  required: true,
-                  fieldType: FormFieldSchemaType.Date,
-                },
-              ],
+              fields: extendTrialFields,
             }}
           />
         ) : (

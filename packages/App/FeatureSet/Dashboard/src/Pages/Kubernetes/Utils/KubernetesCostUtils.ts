@@ -14,7 +14,7 @@ import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
 import AggregateBy from "Common/Types/BaseDatabase/AggregateBy";
-import GroupBy from "Common/Server/Types/Database/GroupBy";
+import GroupBy from "Common/Types/BaseDatabase/GroupBy";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import GenericObject from "Common/Types/GenericObject";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";

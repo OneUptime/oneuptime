@@ -1,9 +1,8 @@
 import IconProp from "../../../../Types/Icon/IconProp";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
-} from "../../../../Types/Permission";
+import Permission, { PermissionGroup } from "../../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../../Types/PermissionDescriptions";
 import { getHandDrawnButtonStateClassName } from "../../Button/ButtonStates";
 import Icon from "../../Icon/Icon";
 import GrantablePermission from "../../../Utils/GrantablePermission";
@@ -81,17 +80,17 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
   const shouldEnforceGrantCeiling: boolean =
     props.enforceGrantCeiling ?? PermissionGate.hasPermissionSnapshot();
 
-  const allPermissions: Array<PermissionProps> = useMemo(() => {
-    return PermissionHelper.getTenantPermissionProps().filter(
-      (item: PermissionProps): boolean => {
+  const allPermissions: Array<DescribedPermissionProps> = useMemo(() => {
+    return PermissionDescriptions.getTenantPermissionProps().filter(
+      (item: DescribedPermissionProps): boolean => {
         return !excludePermissions?.includes(item.permission);
       },
     );
   }, [excludePermissions]);
 
-  const permissionPropsByEnum: Map<Permission, PermissionProps> =
+  const permissionPropsByEnum: Map<Permission, DescribedPermissionProps> =
     useMemo(() => {
-      const map: Map<Permission, PermissionProps> = new Map();
+      const map: Map<Permission, DescribedPermissionProps> = new Map();
 
       for (const perm of allPermissions) {
         map.set(perm.permission, perm);
@@ -102,9 +101,12 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
 
   const groupedPermissions: Map<
     PermissionGroup,
-    Array<PermissionProps>
+    Array<DescribedPermissionProps>
   > = useMemo(() => {
-    const map: Map<PermissionGroup, Array<PermissionProps>> = new Map();
+    const map: Map<
+      PermissionGroup,
+      Array<DescribedPermissionProps>
+    > = new Map();
 
     for (const perm of allPermissions) {
       if (!map.has(perm.group)) {
@@ -124,8 +126,8 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
   // Auto-select the group for the initial value
   useEffect(() => {
     if (props.initialValue && !activeGroup) {
-      const match: PermissionProps | undefined = allPermissions.find(
-        (p: PermissionProps) => {
+      const match: DescribedPermissionProps | undefined = allPermissions.find(
+        (p: DescribedPermissionProps) => {
           return p.permission === props.initialValue;
         },
       );
@@ -182,12 +184,12 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
     return translator.translateText(text) || text;
   };
 
-  const filteredPermissions: Array<PermissionProps> = useMemo(() => {
+  const filteredPermissions: Array<DescribedPermissionProps> = useMemo(() => {
     if (!isSearching) {
       return [];
     }
 
-    return allPermissions.filter((p: PermissionProps) => {
+    return allPermissions.filter((p: DescribedPermissionProps) => {
       const translatedTitle: string =
         translator.translateText(p.title) || p.title;
       const translatedDescription: string =
@@ -220,10 +222,10 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
     return counts;
   }, [filteredPermissions, isSearching]);
 
-  const visiblePermissions: Array<PermissionProps> = useMemo(() => {
+  const visiblePermissions: Array<DescribedPermissionProps> = useMemo(() => {
     if (isSearching) {
       if (activeGroup) {
-        return filteredPermissions.filter((p: PermissionProps) => {
+        return filteredPermissions.filter((p: DescribedPermissionProps) => {
           return p.group === activeGroup;
         });
       }
@@ -256,10 +258,10 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
     return GrantablePermission.canCurrentUserGrant(permission);
   };
 
-  type HandlePermissionClickFunction = (perm: PermissionProps) => void;
+  type HandlePermissionClickFunction = (perm: DescribedPermissionProps) => void;
 
   const handlePermissionClick: HandlePermissionClickFunction = (
-    perm: PermissionProps,
+    perm: DescribedPermissionProps,
   ): void => {
     if (!isPermissionGrantable(perm.permission)) {
       return;
@@ -363,7 +365,9 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
                   key={permission}
                   type="button"
                   className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                  aria-label={`${translateOrKeep("Remove")} ${title}`}
+                  aria-label={translator.translateTemplate("Remove {{name}}", {
+                    name: title,
+                  })}
                   data-testid={`permission-picker-selected-${permission}`}
                   onClick={() => {
                     handleRemoveMultiPermission(permission);
@@ -461,7 +465,7 @@ const PermissionPicker: FunctionComponent<ComponentProps> = (
               </div>
             )}
 
-            {visiblePermissions.map((perm: PermissionProps) => {
+            {visiblePermissions.map((perm: DescribedPermissionProps) => {
               const isSelected: boolean = isMultiSelect
                 ? selectedList.includes(perm.permission)
                 : selectedPermission === perm.permission;

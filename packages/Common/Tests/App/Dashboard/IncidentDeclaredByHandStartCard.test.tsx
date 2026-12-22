@@ -23,6 +23,9 @@ import IncidentDeclaredByHandStartCard from "../../../../App/FeatureSet/Dashboar
 import {
   DECLARED_BY_HAND_START_SWITCH_TEST_ID,
   INCIDENT_DECLARED_BY_HAND_START_SETTING_COPY,
+  OPEN_ON_CALL_POLICY_SETTINGS_LINK,
+  OVERRIDDEN_BY_REQUIRE_ON_CALL_POLICY_NOTE,
+  OVERRIDDEN_BY_REQUIRE_ON_CALL_POLICY_NOTE_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Incident/IncidentDeclaredByHandStartCopy";
 import {
   getProjectColumnsPermissionMessage,
@@ -248,8 +251,27 @@ describe("Incidents → Settings → Incident State: Incidents Declared by Hand"
     expect(call.modelType).toBe(Project);
     expect(call.select).toHaveProperty(COLUMN);
     for (const column of Object.keys(call.select || {})) {
-      expect(["_id", COLUMN]).toContain(column);
+      expect([
+        "_id",
+        COLUMN,
+        "requireOnCallPolicyWhenDeclaringIncident",
+      ]).toContain(column);
     }
+  });
+
+  test("shows a calm notice linking to On-Call Policy settings when both switches are on", async () => {
+    (project as unknown as Record<string, unknown>)[COLUMN] = true;
+    project.requireOnCallPolicyWhenDeclaringIncident = true;
+    openCard();
+
+    expect(await theSwitch()).toHaveAttribute("aria-checked", "true");
+    const notice: HTMLElement = await screen.findByTestId(
+      OVERRIDDEN_BY_REQUIRE_ON_CALL_POLICY_NOTE_TEST_ID,
+      {},
+      { timeout: WAIT_TIMEOUT },
+    );
+    expect(notice).toHaveTextContent(OVERRIDDEN_BY_REQUIRE_ON_CALL_POLICY_NOTE);
+    expect(notice).toHaveTextContent(OPEN_ON_CALL_POLICY_SETTINGS_LINK);
   });
 
   test("a Project Owner turns it on: exactly its column is saved, at once, with no dialog", async () => {

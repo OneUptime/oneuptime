@@ -108,6 +108,7 @@ import {
   getCliActionExample,
   getCliCommandOf,
   getCliConnectCommands,
+  getCliCountByGroupExample,
   getCliCountExample,
   getCliCreateExample,
   getCliDeleteExample,
@@ -2193,6 +2194,11 @@ function cliCommandsSection(
       case CliOperation.Count:
         lines.push(`- Count ${plural}: \`oneuptime ${command} count\``);
         break;
+      case CliOperation.CountByGroup:
+        lines.push(
+          `- Count ${plural} by a field: \`oneuptime ${command} count-by-group --group-by <field>\``,
+        );
+        break;
     }
   }
 
@@ -2600,6 +2606,14 @@ function getCliCollectionGuide(
     }
 
     topics.push(cliPagingTopic(context));
+
+    // And how many have each value of a field, where the API counts by group (#12709).
+    const countByGroup: CliExample | null = operations.includes(
+      CliOperation.CountByGroup,
+    )
+      ? getCliCountByGroupExample({ modelType, query: context.listQuery })
+      : null;
+
     topics.push({
       title: translateTemplate("Count your {{plural}}", {
         plural: sentenceTerms(context).plural,
@@ -2611,6 +2625,10 @@ function getCliCollectionGuide(
           "bash",
           getCliCountExample({ modelType, query: context.listQuery }).command,
         ),
+        countByGroup
+          ? "Or how many have each value of a field, one row a value, the largest first:"
+          : "",
+        countByGroup ? codeBlock("bash", countByGroup.command) : "",
       ]),
     });
   }

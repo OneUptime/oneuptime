@@ -193,6 +193,9 @@ const NAMES: ReadonlyArray<string> = [
   "Tag checkout",
   "Lasting alerts",
   "Checkout",
+  // The episode a grouping rule opens, and its rules (#12124).
+  "Checkout outages",
+  "Page for checkout episodes",
 ];
 
 const LOCALES: string = path.join(
@@ -914,6 +917,130 @@ const ANSWERS: ReadonlyArray<Answer> = [
               rule: { id: "hidden-alert-incident-rule", name: "" },
               waitInMinutes: 0,
               incident: event(),
+            },
+          }),
+        ],
+      },
+    ]),
+  },
+  /*
+   * #12124: what opens pages nobody itself, and is paged through the
+   * episode a grouping rule opens for it - with its label rules, a wait for
+   * more records, a rule and policies the reader can't see, nobody who can
+   * be paged, and more people than it names.
+   */
+  {
+    name: "an alert paged through the episode its grouping rule opens, once three are ongoing",
+    result: result([
+      {
+        id: "slow",
+        name: "Slow",
+        events: [
+          event({
+            kind: OnCallTestPageRecordKind.Alert,
+            title: "Checkout API is slow",
+            severityName: "Minor",
+            rules: [],
+            policies: [],
+            statusPages: [],
+            groupingRule: {
+              id: "checkout-outages",
+              name: "Checkout outages",
+              kind: OnCallTestPageRecordKind.Alert,
+              episodePolicies: [{ id: PRIMARY_ID, name: "Primary" }],
+              episode: {
+                rules: [
+                  {
+                    id: "page-for-checkout-episodes",
+                    name: "Page for checkout episodes",
+                  },
+                  { id: "hidden-episode-rule", name: "" },
+                ],
+                policies: [policy()],
+                labelRules: [
+                  { id: "tag-checkout", name: "Tag checkout" },
+                  { id: "hidden-episode-label-rule", name: "" },
+                ],
+                recordsToOpen: 3,
+              },
+            },
+          }),
+        ],
+      },
+    ]),
+  },
+  {
+    name: "incidents paged through the episodes of grouping rules: one the reader can't see, nobody who can be paged, and many people",
+    result: result([
+      {
+        id: "offline",
+        name: "Offline",
+        statusName: "Offline",
+        events: [
+          event({
+            rules: [],
+            policies: [],
+            statusPages: [],
+            groupingRule: {
+              id: "hidden-grouping-rule",
+              name: "",
+              kind: OnCallTestPageRecordKind.Incident,
+              episodePolicies: [{ id: HIDDEN_POLICY_ID, name: "" }],
+              episode: {
+                rules: [],
+                policies: [HIDDEN_POLICY],
+                recordsToOpen: 2,
+              },
+            },
+          }),
+          event({
+            rules: [],
+            policies: [],
+            statusPages: [],
+            groupingRule: {
+              id: "checkout-outages",
+              name: "Checkout outages",
+              kind: OnCallTestPageRecordKind.Incident,
+              episodePolicies: [],
+              episode: {
+                rules: [
+                  {
+                    id: "page-for-checkout-episodes",
+                    name: "Page for checkout episodes",
+                  },
+                ],
+                policies: [
+                  policy({
+                    people: [
+                      person({
+                        isReachable: false,
+                        problem: WhoIsToldPersonProblem.NoVerifiedMethod,
+                        channels: [],
+                      }),
+                    ],
+                  }),
+                ],
+              },
+            },
+          }),
+          event({
+            rules: [],
+            policies: [],
+            statusPages: [],
+            groupingRule: {
+              id: "checkout-outages",
+              name: "Checkout outages",
+              kind: OnCallTestPageRecordKind.Incident,
+              episodePolicies: [],
+              episode: {
+                rules: [
+                  {
+                    id: "page-for-checkout-episodes",
+                    name: "Page for checkout episodes",
+                  },
+                ],
+                policies: [policy({ people: MANY_PEOPLE })],
+              },
             },
           }),
         ],

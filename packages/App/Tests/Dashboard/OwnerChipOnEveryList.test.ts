@@ -106,8 +106,6 @@ const NO_OWNER_CHIP: Record<string, string> = {
     "The pools one Xen Orchestra connection reads; the XCP-ng Pools list filters them by owner.",
   "Pages/Rum/Settings/SessionReplay.tsx#rum-application-session-replay-roster-table":
     "Each application's session replay settings, not a list to find applications in.",
-  "Components/TelemetryService/TelemetryServiceTable.tsx#services-table":
-    "Rendered by no page.",
 };
 
 // Kinds with owners whose records no project list shows.
@@ -405,6 +403,12 @@ interface Scanned {
   hookCalls: Array<{ file: string; wiring: OwnerWiring }>;
   // Every useBulkOwnerActions call and OwnersCard element.
   ownerWidgets: Array<{ file: string; what: string; wiring: OwnerWiring }>;
+  // Every chip labelled Owner (<FilterChipDropdown label="Owner">), by file.
+  ownerChips: Array<{
+    file: string;
+    element: ts.JsxSelfClosingElement | ts.JsxOpeningElement;
+    sourceFile: ts.SourceFile;
+  }>;
 }
 
 function readOptions(
@@ -465,7 +469,12 @@ function typeArgumentModel(
 }
 
 function scan(): Scanned {
-  const scanned: Scanned = { tables: [], hookCalls: [], ownerWidgets: [] };
+  const scanned: Scanned = {
+    tables: [],
+    hookCalls: [],
+    ownerWidgets: [],
+    ownerChips: [],
+  };
 
   for (const fullPath of listSourceFiles(DASHBOARD_SRC)) {
     const file: string = path
@@ -475,6 +484,14 @@ function scan(): Scanned {
     const sourceFile: ts.SourceFile = parse(fullPath);
 
     visit(sourceFile, (node: ts.Node): void => {
+      if (
+        (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
+        node.tagName.getText() === "FilterChipDropdown" &&
+        attributeText(attributeNamed(node.attributes, "label")) === "Owner"
+      ) {
+        scanned.ownerChips.push({ file, element: node, sourceFile });
+      }
+
       if (
         (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
         node.tagName.getText() === "ModelTable"
@@ -626,29 +643,61 @@ function attributeOf(table: ListTable, name: string): string {
 }
 
 /*
- * An attribute's value, or - for one written as a constant of the page
- * (`emptyState={devicesEmptyState}`) - what the constant is made of.
+ * An attribute's value, together with the initializer of any local variable
+ * referenced inside it (for example `emptyState={devicesEmptyState}`,
+ * `topContent={firstRun.getTopContent(tableTopContent)}`, or
+ * `query={tableQuery}`).
  */
 function attributeSourceOf(table: ListTable, name: string): string {
-  const text: string = attributeOf(table, name);
+  const attribute: ts.JsxAttribute | undefined = attributeNamed(
+    table.element.attributes,
+    name,
+  );
+  const text: string = attributeText(attribute);
 
-  if (!IDENTIFIER.test(text)) {
+  if (
+    !attribute?.initializer ||
+    !ts.isJsxExpression(attribute.initializer) ||
+    !attribute.initializer.expression
+  ) {
     return text;
   }
 
-  let definition: string = text;
+  const referencedNames: Set<string> = new Set<string>();
+  visit(attribute.initializer.expression, (node: ts.Node): void => {
+    if (!ts.isIdentifier(node)) {
+      return;
+    }
+
+    if (
+      (ts.isPropertyAccessExpression(node.parent) &&
+        node.parent.name === node) ||
+      (ts.isPropertyAssignment(node.parent) && node.parent.name === node)
+    ) {
+      return;
+    }
+
+    referencedNames.add(node.text);
+  });
+
+  if (referencedNames.size === 0) {
+    return text;
+  }
+
+  const parts: Array<string> = [text];
 
   visit(table.sourceFile, (node: ts.Node): void => {
     if (
       ts.isVariableDeclaration(node) &&
-      node.name.getText() === text &&
+      ts.isIdentifier(node.name) &&
+      referencedNames.has(node.name.text) &&
       node.initializer
     ) {
-      definition = node.initializer.getText();
+      parts.push(node.initializer.getText());
     }
   });
 
-  return definition;
+  return parts.join("\n");
 }
 
 // The column objects of a table's `columns={[...]}`.
@@ -818,9 +867,11 @@ describe("every list of a kind with owners has the Owner chip", () => {
     });
 
     // The chips over the table, their empty state and the query.
-    expect(attributeOf(table, "topContent")).toContain("filterBar");
+    expect(attributeSourceOf(table, "topContent")).toContain("filterBar");
     expect(attributeSourceOf(table, "emptyState")).toContain("facetEmptyState");
-    expect(attributeOf(table, "query")).toContain("mergeFiltersIntoQuery(");
+    expect(attributeSourceOf(table, "query")).toContain(
+      "mergeFiltersIntoQuery(",
+    );
 
     // A list with saved views saves and restores the chips with them.
     if (attributeNamed(table.element.attributes, "saveFilterProps")) {
@@ -924,5 +975,113 @@ describe("every owner widget names the record by the owner tables' own key", () 
     expect(isKeyOfKind("ServiceOwnerUser", "primaryEntityId", "Service")).toBe(
       false,
     );
+  });
+});
+
+/*
+ * "Add 'Me' and 'My Teams' quick options to the shared Owner filter across
+ * all modules" (#12702). Every list above draws its Owner chip through
+ * useResourceOwners, and the hook draws one Owner chip: so Me and My teams
+ * reach every list of a kind with owners - incidents, alerts, monitors,
+ * on-call, maintenance, status pages, SLOs, services and the rest - through
+ * that one chip. A page that drew an Owner chip of its own would offer
+ * neither: there is none, and this fails on the first.
+ */
+describe("every Owner chip offers Me and My teams", () => {
+  const HOOK_FILE: string = "Components/ResourceOwners/useResourceOwners.tsx";
+
+  // The source a `const name = ...` of the hook's file is set to.
+  const initializerOf: (name: string) => string = (name: string): string => {
+    const chip: { sourceFile: ts.SourceFile } = SCANNED.ownerChips[0]!;
+    let text: string = "";
+
+    visit(chip.sourceFile, (node: ts.Node): void => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === name &&
+        node.initializer
+      ) {
+        text = node.initializer.getText();
+      }
+    });
+
+    expect({ name, found: text.length > 0 }).toEqual({ name, found: true });
+    return text;
+  };
+
+  const dense: (text: string) => string = (text: string): string => {
+    return text.replace(/\s+/g, "");
+  };
+
+  test("there is one Owner chip, the hook's, and every list with owners draws it", () => {
+    expect(
+      SCANNED.ownerChips.map((chip: { file: string }): string => {
+        return chip.file;
+      }),
+    ).toEqual([HOOK_FILE]);
+
+    // Each of the 60 or so lists draws the hook's chip (checked one by one above).
+    expect(CHIP_TABLES.length).toBeGreaterThanOrEqual(60);
+    for (const table of CHIP_TABLES) {
+      expect({
+        table: table.key,
+        showsOwnerChip: Boolean(hookOf(table)?.showsOwnerChip),
+      }).toEqual({ table: table.key, showsOwnerChip: true });
+    }
+  });
+
+  test("the chip lists Me and My teams first, and names them at once when a link or a view brings them back", () => {
+    const chip: {
+      element: ts.JsxSelfClosingElement | ts.JsxOpeningElement;
+    } = SCANNED.ownerChips[0]!;
+    const attribute: (name: string) => string = (name: string): string => {
+      return attributeText(attributeNamed(chip.element.attributes, name));
+    };
+
+    expect({
+      loadOptions: attribute("loadOptions"),
+      resolveOptions: attribute("resolveOptions"),
+      knownOptions: attribute("knownOptions"),
+      isMultiSelect: attribute("isMultiSelect"),
+    }).toEqual({
+      loadOptions: "loadOwners",
+      resolveOptions: "resolveOwners",
+      knownOptions: "ownerChipKnownOptions",
+      isMultiSelect: "true",
+    });
+
+    // Above the people and teams the picker finds, whatever is searched.
+    const loadOwners: string = dense(initializerOf("loadOwners"));
+
+    expect(loadOwners).toContain(
+      "getOwnerQuickPickOptions({searchText:searchTerm,",
+    );
+    expect(loadOwners).toContain("return[...quickPicks,...found");
+
+    // Known without a read: never shown by their keys while people are read.
+    expect(dense(initializerOf("ownerChipKnownOptions"))).toContain(
+      "getOwnerChipKnownOptions(ownerChipViewer)",
+    );
+  });
+
+  test("what is picked reaches the list's query as the server reads it, Me and My teams as words", () => {
+    const hook: string = dense(
+      fs.readFileSync(path.join(DASHBOARD_SRC, HOOK_FILE), "utf8"),
+    );
+    const ownerQuery: string = dense(
+      fs.readFileSync(
+        path.join(
+          DASHBOARD_SRC,
+          "Components/ResourceOwners/OwnerFacetQuery.ts",
+        ),
+        "utf8",
+      ),
+    );
+
+    expect(hook).toContain(
+      "merged=mergeOwnerFacetIntoQuery({query:merged,operator:ownerOperator,ownerKeys:selectedOwnerKeys,",
+    );
+    expect(ownerQuery).toContain("me:picked.me,myTeams:picked.myTeams,");
   });
 });

@@ -20,7 +20,7 @@ En iPhones y iPads con iOS o iPadOS 16.4 o posterior, y en teléfonos y tabletas
 :::
 
 :::details ¿Funciona con un OneUptime autoalojado?
-Sí. Escriba la dirección `https://` de su OneUptime cuando se inicie la aplicación, o toque **Change Server** en la pantalla de inicio de sesión. De forma predeterminada, su servidor envía los avisos a los teléfonos a través del relé push de OneUptime, así que no necesita cuenta de Apple, Google ni Expo: consulte [Notificaciones push](/docs/self-hosted/push-notifications).
+Sí. En la pantalla de inicio de sesión, toque **Using self-hosted? Change server** y escriba la dirección `https://` de su OneUptime. De forma predeterminada, su servidor envía los avisos a los teléfonos a través del relé push de OneUptime, así que no necesita cuenta de Apple, Google ni Expo: consulte [Notificaciones push](/docs/self-hosted/push-notifications).
 :::
 
 :::details ¿Puedo usarla con varios proyectos?

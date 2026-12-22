@@ -929,16 +929,18 @@ describe("param-set closure", () => {
     );
   });
 
-  test("the presentation list is page, pageSize and view — and only those", () => {
+  test("the presentation list is page, pageSize, sortBy, sortOrder and view — and only those", () => {
     /*
      * Pinned as a whole set rather than by membership: the argument for
      * dropping a param is "it says nothing about which rows to aggregate",
-     * and that argument holds for exactly these three. A fourth arriving
-     * here is a predicate being dropped.
+     * and that argument holds for exactly these presentation params. A new
+     * predicate arriving here would be a filter being dropped.
      */
     expect([...Scope.TELEMETRY_TAB_PRESENTATION_PARAM_NAMES].sort()).toEqual([
       "page",
       "pageSize",
+      "sortBy",
+      "sortOrder",
       "view",
     ]);
   });

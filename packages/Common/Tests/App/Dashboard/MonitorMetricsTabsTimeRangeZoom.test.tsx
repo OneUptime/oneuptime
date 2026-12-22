@@ -356,6 +356,7 @@ async function click(label: string): Promise<void> {
 }
 
 beforeEach(() => {
+  window.history.replaceState(null, "", "/");
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
   jest.setSystemTime(NOW);
   getItemMock.mockReset();

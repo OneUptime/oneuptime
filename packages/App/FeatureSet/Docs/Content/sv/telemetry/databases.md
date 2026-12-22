@@ -178,7 +178,7 @@ OneUptime läser poddmetadata, etiketter, avbildningar, deklarerade portar och v
 
 Var 5:e minut klassificeras containrarna på varje ansluten Docker- eller Podman-värd efter avbildning på samma sätt och grupperas och filtreras sedan efter sina namn och sina Compose-, Swarm- och Testcontainers-etiketter, aldrig efter kommandot som de kör (se nedan). Containrar i en Compose-tjänst (enligt Compose-etiketterna för projekt och tjänst) eller en Swarm-tjänst är en databas med flera medlemmar, och dess arbetsbelastning är den tjänsten (`Compose service/<project>-<service>`, `Swarm service/<service>`). Alla andra containrar är en egen databas under sitt exakta namn (`Container/<name>`), så `redis-6379` och `redis-6380` förblir två. Testcontainers, engångskörningar med `docker compose run`, containrar som kubelet kör på en Docker-nod (Kubernetes-upptäckten hittar dem som poddar) och containrar som körs i mindre än 10 minuter blir aldrig databaser. En containers ålder är dess drifttid, så en som redan har körts så länge blir en databas vid den första körningen efter att agenten har installerats. **Instanser** räknar de containrar som körs, och varje containers sida länkar tillbaka till dess databas (**Open database**). En värd som har registrerats två gånger under samma namn läses en gång, via den registrering som setts senast.
 
-Agenten skickar de etiketterna med varje containers mätvärden när dess `otel-collector-config.yaml` kopierar dem (`container_labels_to_metric_labels`). En äldre Docker- eller Podman-agent gör inte det: uppdatera den, annars är varje container en egen databas, även Testcontainers-körningar och engångskörningar.
+Agenten skickar de etiketterna med varje containers mätvärden när dess `otel-collector-config.yaml` kopierar dem (`container_labels_to_resource_attributes`). En äldre Docker- eller Podman-agent gör inte det: uppdatera den, annars är varje container en egen databas, även Testcontainers-körningar och engångskörningar.
 
 Till skillnad från i Kubernetes läses en containers kommandorad aldrig (agenterna skickar den inte, eftersom den kan innehålla hemligheter), så en långlivad klient- eller felsökningscontainer från en databasavbildning (`sleep infinity`, en `psql`- eller `redis-cli`-loop) blir en databas när den har körts i 10 minuter. Arkivera den för att avfärda den: en databas som en person har arkiverat förblir arkiverad. Låter du den vara blir den [automatiskt arkiverad](#livscykel-arkivering-och-lagring) 7 dagar efter att containern stoppas.
 
@@ -330,7 +330,7 @@ Skapa en `.env`-fil bredvid dem (`chmod 600 .env`; den innehåller ett lösenord
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ Efter den första insamlingen visas databasen under **Databaser**, eller, om One
 | Variabel | Obligatorisk | Beskrivning |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | URL:en till din OneUptime-instans (till exempel `https://oneuptime.com` eller din självhostade värd) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar** |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Intagningsnyckeln från **Projektinställningar → Telemetri och APM → Intagningsnycklar** |
 | `DATABASE_SYSTEM` | Ja | Motorn, märkt som `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` eller `memcached`. `install.sh` godtar de vanliga stavningarna och laddar ned den matchande konfigurationen |
 | `DATABASE_ENDPOINT` | Ja | `host:port` som agenten ansluter till. Använd `host.docker.internal:<port>` när agenten körs på databasmaskinen (se [Felsökning](#felsökning) om det avvisas). För Elasticsearch / OpenSearch en URL: `http://host:9200`, eller `https://` för TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | Värden i `DATABASE_ENDPOINT` för sig; SQL Server-receivern tar värd och port var för sig. `install.sh` skriver den |
@@ -431,7 +431,7 @@ Agenten rapporterar versionen av sina filer som sin **Agentversion**: den collec
 
 ## AI-agent
 
-Database Agents `docker-compose.yml` kör också **Databas-AI-agenten**, tjänsten `oneuptime-database-ai-agent` (avbildningen `oneuptime/resource-ai-agent:release`). Medan OneUptime AI undersöker en incident eller ett larm för den här databasen ber den agenten om diagnostik (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) och tillämpar, bara om du tillåter det, en åtgärd: att avbryta en pågående fråga eller avsluta en session. `db` är inte SQL: varje kommando är en operation från en fast katalog som agenten kör genom motorns egen drivrutin, i en skrivskyddad session med en tidsgräns för varje sats. OneUptime AI skriver aldrig SQL, ett Redis-kommando eller MongoDB-skalkod, och frågetext kommer tillbaka med varje literal ersatt av `?`.
+Database Agents `docker-compose.yml` kör också **Databas-AI-agenten**, tjänsten `oneuptime-database-ai-agent` (avbildningen `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Medan OneUptime AI undersöker en incident eller ett larm för den här databasen ber den agenten om diagnostik (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) och tillämpar, bara om du tillåter det, en åtgärd: att avbryta en pågående fråga eller avsluta en session. `db` är inte SQL: varje kommando är en operation från en fast katalog som agenten kör genom motorns egen drivrutin, i en skrivskyddad session med en tidsgräns för varje sats. OneUptime AI skriver aldrig SQL, ett Redis-kommando eller MongoDB-skalkod, och frågetext kommer tillbaka med varje literal ersatt av `?`.
 
 - **AI-undersökningar är påslagna som standard.** Så snart agenten ansluter undersöker OneUptime AI incidenter och larm för den här databasen med den, och databasens **Översikt** visar agentens status. För att stoppa det anger du `ONEUPTIME_AI_INVESTIGATION=false` där agenten körs (**Ändra** under **Vad AI får göra** på AI-agentens sida visar hur), eller låter bli att installera agenten.
 - Den stöder PostgreSQL, MySQL (och MariaDB och Percona Server), Redis (och Valkey, KeyDB och Dragonfly) och MongoDB. För SQL Server, Oracle, Elasticsearch / OpenSearch och Memcached kör den ingenting och säger det på databasens sida **AI → AI-agent**.
@@ -483,7 +483,7 @@ Lägg konfigurationen för din motor i en ConfigMap och hemligheterna i en Secre
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -507,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.166.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -711,7 +711,6 @@ Självhostade installationer kan justera upptäckten med de här miljövariabler
 
 | Variabel | Standard | Vad den styr |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Frågor som en slutpunkt behöver inom det 15-minutersfönster som varje 10-minuterskörning tittar på innan spår skapar en databas för den (anslutningsspan som `pg.connect` räknas inte) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Aktiva, icke-arkiverade upptäckta databaser som ett projekt kan ha innan spår, Kubernetes, Docker, Podman och collectorer slutar skapa nya. Bara databaser som skapats för hand är undantagna; `0` stänger av automatiskt skapande |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dagar utan observation innan en orörd upptäckt databas arkiveras (minst 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minuter av tystnad från collectorn innan Engine metrics visar Frånkopplad (minst 10): minst så länge efter de senaste data, och upp till ungefär 12 minuter till (se [Livscykel](#livscykel-arkivering-och-lagring)) |

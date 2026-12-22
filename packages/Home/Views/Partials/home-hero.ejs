@@ -37,6 +37,23 @@
       display: none;
     }
   }
+  /* Calm radar ring on the incident banner's disc, matching Dashboard's ProjectHealthCard.tsx. */
+  @keyframes ou-status-ring {
+    0% {
+      opacity: 0.38;
+      transform: scale(1);
+    }
+    75%,
+    100% {
+      opacity: 0;
+      transform: scale(1.45);
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .ou-status-ring {
+      animation: ou-status-ring 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+    }
+  }
 </style>
 <section class="relative isolate overflow-hidden border-b border-gray-200/70 bg-white" id="hero-section" aria-labelledby="hero-title">
   <%#

@@ -1,0 +1,110 @@
+# helm install and helm upgrade do not print breaking changes in NOTES.txt.
+# Regression tests for keeping breaking-change listings out of Helm terminal
+# output, even when upgrading across releases listed in
+# files/breaking-changes.json.
+suite: helm deploy does not print breaking changes in notes
+templates:
+  - templates/NOTES.txt
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: does not print breaking changes when upgrading across releases that list them
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:17.3.0
+    set:
+      image.tag: "18.1.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "BREAKING CHANGES"
+      - notMatchRegexRaw:
+          pattern: "Require incident and scheduled maintenance create permissions"
+      - notMatchRegexRaw:
+          pattern: "OpenID Connect sign-in refuses an email address"
+
+  - it: does not print breaking changes when upgrading an enterprise image to a floating tag
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: istio-proxy
+                    image: docker.io/istio/proxyv2:1.20.0
+                  - name: ou-app
+                    image: registry.example.com:5000/oneuptime/app:enterprise-18.0.0
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "BREAKING CHANGES"
+      - notMatchRegexRaw:
+          pattern: "Require incident and scheduled maintenance create permissions"
+
+  - it: does not print breaking changes on a new install
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "deployments"
+          namespaced: true
+      objects:
+        - kind: Deployment
+          apiVersion: apps/v1
+          metadata:
+            name: ou-app
+            namespace: oneuptime
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: ou-app
+                    image: docker.io/oneuptime/app:17.3.0
+    set:
+      image.tag: "18.1.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "BREAKING CHANGES"
+
+  - it: does not print breaking changes where lookup finds nothing (helm template, Argo CD)
+    release:
+      upgrade: true
+    set:
+      image.tag: "18.1.0"
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "BREAKING CHANGES"

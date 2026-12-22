@@ -13,6 +13,7 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { translationKey } from "Common/Types/Translator";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
@@ -26,6 +27,8 @@ import Alert from "Common/Models/DatabaseModels/Alert";
 import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import ProjectUtil from "Common/UI/Utils/Project";
+import AlertStateUtil from "../../../Utils/AlertState";
 import AlertStateTimeline from "Common/Models/DatabaseModels/AlertStateTimeline";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -42,6 +45,7 @@ import TelemetryType from "Common/Types/Telemetry/TelemetryType";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import MonitorElement from "../../../Components/Monitor/Monitor";
 import AffectedResourcesDisplay from "../../../Components/AffectedResources/AffectedResourcesDisplay";
+import { hasConcreteAffectedResources } from "../../../Components/AffectedResources/AffectedResourceNames";
 import AffectedResourcesPicker, {
   isAffectedResourcesPayload,
 } from "../../../Components/AffectedResources/AffectedResourcesPicker";
@@ -81,6 +85,7 @@ import AlertFeedElement from "../../../Components/Alert/AlertFeed";
 import InvestigationPanel, {
   InvestigationConversationSlot,
 } from "../../../Components/AI/InvestigationPanel";
+import InvestigationHeaderReader from "../../../Components/AI/InvestigationHeaderReader";
 import InvestigationConversation from "../../../Components/AI/InvestigationConversation/InvestigationConversation";
 import EventStatTile from "../../../Components/EventView/EventStatTile";
 import EventStatBar from "../../../Components/EventView/EventStatBar";
@@ -112,8 +117,21 @@ import {
   WorkspaceChannelRecordType,
 } from "Common/Types/Workspace/WorkspaceChannelLink";
 import EntityRunbooks from "../../../Components/Runbook/EntityRunbooks";
+import MountWhenTabOpened from "Common/UI/Components/Tabs/MountWhenTabOpened";
 import { AFFECTED_RESOURCES_PLACE_ID } from "../../../Components/AutoRemediation/RemediationDecisionLines";
+import { REVEAL_PAGE_PLACE_EVENT } from "../../../Components/AutoRemediation/RemediationDecisionList";
+import { scrollToAIInvestigationPanel } from "../../../Components/AI/AIInvestigationStatus";
+import {
+  bringPageAnchorIntoView,
+  markPageAnchorLanded,
+} from "Common/UI/Utils/PageAnchor";
 import AlertAffectedResources from "./AffectedResources";
+import Tabs from "Common/UI/Components/Tabs/Tabs";
+import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
+import useHeroPostUpdate, {
+  HeroPostUpdateControls,
+} from "../../../Components/EventNotes/useHeroPostUpdate";
+import { getAlertPrivateNoteKind } from "../../../Components/EventNotes/NoteKinds/AlertNoteKinds";
 import DataAlertLineage from "../../../Components/DataObservability/DataAlertLineage";
 import MonitorSummarySnapshotCard from "../../../Components/Monitor/MonitorSummarySnapshotCard";
 import {
@@ -305,7 +323,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     useState<InBetween<Date> | null>(null);
 
   const [severity, setSeverity] = useState<
-    { name: string; color: Color } | undefined
+    { id?: string | undefined; name: string; color: Color } | undefined
   >(undefined);
   const [isPrivate, setIsPrivate] = useState<boolean>(false);
   const [eventNumber, setEventNumber] = useState<string | undefined>(undefined);
@@ -497,7 +515,28 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     });
   }, []);
 
-  const refreshFeedAfterAnalysisAvailable: () => void = refreshFeed;
+  /*
+   * The AI report is out, so is its RootCause entry: the feed reads again,
+   * once per run - the header's reader sees the report first, and the AI
+   * card sees it again once its tab is opened (#12512).
+   */
+  const feedRefreshedForRunsRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set<string>());
+  const refreshFeedAfterAnalysisAvailable: (runId: string) => void =
+    useCallback(
+      (runId: string): void => {
+        const runKey: string = `${modelIdString}:${runId}`;
+
+        if (feedRefreshedForRunsRef.current.has(runKey)) {
+          return;
+        }
+
+        feedRefreshedForRunsRef.current.add(runKey);
+        refreshFeed();
+      },
+      [modelIdString, refreshFeed],
+    );
 
   /*
    * The alert's video calls: the card in the right column, and the Join
@@ -533,6 +572,82 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       refreshFeed();
     },
   });
+
+  /*
+   * Hero "Add Note" action (#11674): opens the shared private note composer
+   * from the top header in 1 click without scrolling down to the feed.
+   */
+  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+    actionId: "alert-post-update-btn",
+    actionLabel: translationKey("Add Note"),
+    privateNoteKind: getAlertPrivateNoteKind({
+      alertId: modelId,
+    }),
+    onPosted: refreshFeed,
+  });
+
+  // Programmatic overview tab jumps (e.g. from AI header notice or Remediation links).
+  const [requestedOverviewTab, setRequestedOverviewTab] = useState<
+    string | undefined
+  >(undefined);
+  const activeOverviewTabRef: React.MutableRefObject<string> = useRef<string>(
+    "Overview & Timeline",
+  );
+  const pendingTabActionRef: React.MutableRefObject<{
+    tabName: string;
+    run: () => void;
+  } | null> = useRef<{ tabName: string; run: () => void } | null>(null);
+
+  const switchOverviewTabAndRun: (tabName: string, run: () => void) => void =
+    useCallback((tabName: string, run: () => void): void => {
+      if (activeOverviewTabRef.current === tabName) {
+        run();
+        return;
+      }
+
+      pendingTabActionRef.current = { tabName, run };
+      setRequestedOverviewTab(tabName);
+    }, []);
+
+  const handleViewAIInvestigation: () => void = useCallback((): void => {
+    switchOverviewTabAndRun("Telemetry & AI", () => {
+      scrollToAIInvestigationPanel();
+    });
+  }, [switchOverviewTabAndRun]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+
+    const handleRevealPlace: (event: Event) => void = (event: Event): void => {
+      const placeId: string | undefined = (
+        event as CustomEvent<{ placeId?: string }>
+      ).detail?.placeId;
+
+      if (placeId === AFFECTED_RESOURCES_PLACE_ID) {
+        const from: Element | null = document.activeElement;
+        switchOverviewTabAndRun("Overview & Timeline", () => {
+          const element: HTMLElement | null = document.getElementById(
+            AFFECTED_RESOURCES_PLACE_ID,
+          );
+
+          if (!element) {
+            return;
+          }
+
+          bringPageAnchorIntoView(element);
+          markPageAnchorLanded(element, { takesFocusFrom: from });
+        });
+      }
+    };
+
+    window.addEventListener(REVEAL_PAGE_PLACE_EVENT, handleRevealPlace);
+
+    return () => {
+      window.removeEventListener(REVEAL_PAGE_PLACE_EVENT, handleRevealPlace);
+    };
+  }, [switchOverviewTabAndRun]);
   const joinVideoCallAction: EventPanelAction | null = getJoinVideoCallAction(
     videoCalls.calls,
   );
@@ -555,7 +670,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       // Independent reads: fetch them together instead of one after another.
       const [alertTimelines, alertStates, alert]: [
         ListResult<AlertStateTimeline>,
-        ListResult<AlertState>,
+        Array<AlertState> | null,
         Alert | null,
       ] = await Promise.all([
         ModelAPI.getList<AlertStateTimeline>({
@@ -579,22 +694,16 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             startsAt: SortOrder.Ascending,
           },
         }),
-        ModelAPI.getList<AlertState>({
-          modelType: AlertState,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            isAcknowledgedState: true,
-            isResolvedState: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }),
+        /*
+         * The project's states: on a first load, through the cache, and
+         * handed to the header too (#12443). Nothing this page does changes
+         * them, so a refresh after an action keeps the ones it holds.
+         */
+        options.isBackgroundRefresh
+          ? Promise.resolve(null)
+          : AlertStateUtil.getAlertStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
         ModelAPI.getItem<Alert>({
           id: modelId,
           modelType: Alert,
@@ -622,6 +731,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             alertNumber: true,
             alertNumberWithPrefix: true,
             alertSeverity: {
+              _id: true,
               name: true,
               color: true,
             },
@@ -684,6 +794,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
       if (alert?.alertSeverity) {
         setSeverity({
+          id: alert.alertSeverity.id?.toString(),
           name: alert.alertSeverity.name || "Unknown",
           color: alert.alertSeverity.color || Black,
         });
@@ -717,7 +828,9 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       );
 
       setTelemetryQuery(telemetryQuery);
-      setAlertStates(alertStates.data as AlertState[]);
+      if (alertStates) {
+        setAlertStates(alertStates);
+      }
       setAlertStateTimeline(alertTimelines.data as AlertStateTimeline[]);
       setError("");
       setRefreshError("");
@@ -741,9 +854,13 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * background: the cards stay mounted, so an open disclosure, the selected
    * telemetry tab, the AI panel's polling and the scroll position all survive
    * an acknowledge or an edit.
+   *
+   * It returns the refresh, for whoever waits for it: the header, after its
+   * own state action, holds its buttons until the timeline it is handed has
+   * been read again (#12443). It never fails: a failure is the refresh error.
    */
-  const refreshData: () => void = (): void => {
-    fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
+  const refreshData: () => Promise<void> = (): Promise<void> => {
+    return fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
       setRefreshError(BaseAPI.getFriendlyMessage(err));
     });
   };
@@ -1040,6 +1157,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           facts={headerFacts}
           secondaryActions={[
             ...passOn.actions,
+            ...heroPostUpdate.actions,
             ...(joinVideoCallAction ? [joinVideoCallAction] : []),
             ...getOpenInChatActions(channelLinks),
           ]}
@@ -1047,15 +1165,30 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           aiInvestigationSummary={currentAIInvestigationSummary}
           aiInvestigationVerdict={currentAIInvestigationVerdict}
           refreshToken={headerRefreshToken}
-          onActionComplete={() => {
-            refreshData();
+          onPostUpdate={
+            heroPostUpdate.canPostUpdate
+              ? heroPostUpdate.openComposer
+              : undefined
+          }
+          onViewAIInvestigation={handleViewAIInvestigation}
+          // What this page read, so the header reads neither again (#12443).
+          states={alertStates}
+          stateTimeline={alertStateTimeline}
+          onActionComplete={(): Promise<void> => {
+            const refreshed: Promise<void> = refreshData();
+            setDetailsRefresher((current: boolean): boolean => {
+              return !current;
+            });
             // The state change is a new feed entry.
             refreshFeed();
             // Acknowledging it ends the reader's own page, if they had one.
             passOn.refresh();
+            // The header waits for the timeline it is handed to be read again.
+            return refreshed;
           }}
         />
         {passOn.dialog}
+        {heroPostUpdate.dialog}
       </div>
 
       <EventStatBar
@@ -1137,847 +1270,946 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         />
       </EventStatBar>
 
-      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
-        <div className="min-w-0 xl:col-span-2">
-          {/*
-           * Lead with what happened - the alert's description and, once
-           * somebody knows it, its root cause - then the AI investigation,
-           * or why it did not start, before the supporting telemetry.
-           */}
-          <EventWhatHappenedCard<Alert>
-            modelType={Alert}
-            modelId={modelId}
-            description={alertDescription}
-            rootCause={alertRootCause}
-            evaluationDetails={alertEvaluationDetails}
-            onSaved={() => {
-              refreshData();
-              // An edited root cause is a new feed entry.
-              refreshFeed();
-            }}
-          />
+      <Tabs
+        label="Alert sections"
+        variant={TabsVariant.Underline}
+        keepPanelsMounted={true}
+        selectedTabName={requestedOverviewTab}
+        onTabChange={(tab: Tab) => {
+          activeOverviewTabRef.current = tab.name;
+          setRequestedOverviewTab(undefined);
 
-          <InvestigationPanel
-            subjectType="alert"
-            subjectId={modelId}
-            onStatusChange={onAIInvestigationStatusChange}
-            onReportSummaryChange={onAIInvestigationReportSummaryChange}
-            onVerdictChange={onAIInvestigationVerdictChange}
-            onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
-            // Nothing is tried again on a resolved alert.
-            isRecordResolved={standing === EventStanding.Resolved}
-            renderConversation={(slot: InvestigationConversationSlot) => {
-              return (
-                <InvestigationConversation
+          const pending: { tabName: string; run: () => void } | null =
+            pendingTabActionRef.current;
+
+          if (pending && pending.tabName === tab.name) {
+            pendingTabActionRef.current = null;
+            pending.run();
+          }
+        }}
+        tabs={[
+          {
+            name: "Overview & Timeline",
+            children: (
+              <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
+                <div className="min-w-0 xl:col-span-2">
+                  {/*
+                   * Lead with what happened - the alert's description and, once
+                   * somebody knows it, its root cause - followed directly by
+                   * the live timeline feed so responders at 3am never scroll
+                   * past telemetry and secondary cards.
+                   */}
+                  <EventWhatHappenedCard<Alert>
+                    modelType={Alert}
+                    modelId={modelId}
+                    description={alertDescription}
+                    rootCause={alertRootCause}
+                    evaluationDetails={alertEvaluationDetails}
+                    onSaved={() => {
+                      refreshData();
+                      // An edited root cause is a new feed entry.
+                      refreshFeed();
+                    }}
+                  />
+
+                  <AlertFeedElement
+                    alertId={modelId}
+                    refreshToken={feedRefreshToken}
+                    // Execute On-Call Policy follows where the alert stands.
+                    standing={standing}
+                  />
+                </div>
+
+                <div className="min-w-0 xl:col-span-1">
+                  {/*
+                   * One unified Affected Resources card: its monitor, services,
+                   * infrastructure, SLOs, plus triggered series labels and
+                   * copyable debug commands when a grouped metric monitor
+                   * raised it.
+                   */}
+                  <CardModelDetail<Alert>
+                    name="Affected Resources"
+                    cardProps={{
+                      title: "Affected Resources",
+                      description:
+                        "Monitors, services, infrastructure and SLOs this alert affects.",
+                      headerLayout: "stacked",
+                      // Where the Remediation card's "Go to Affected Resources" lands.
+                      id: AFFECTED_RESOURCES_PLACE_ID,
+                    }}
+                    createEditModalWidth={ModalWidth.Medium}
+                    isEditable={true}
+                    editButtonText="Edit"
+                    onSaveSuccess={() => {
+                      /*
+                       * The save can have set, moved or cleared a manual alert's
+                       * monitor. This card reads its row again by itself, but the
+                       * details card's Monitor row (which also feeds the header's
+                       * Monitor fact) and the page's own row, which decides how the
+                       * Monitor field is offered, are read elsewhere, so both read
+                       * again; and the change is a new feed entry.
+                       */
+                      setDetailsRefresher((current: boolean): boolean => {
+                        return !current;
+                      });
+                      refreshData();
+                      refreshFeed();
+                    }}
+                    formFields={[
+                      {
+                        /*
+                         * Alert.monitor is a single relation, so it gets a dropdown of
+                         * its own rather than a place in the picker below, as on the
+                         * Create page. ModelForm loads it as an id and saves it back
+                         * as a relation; clearing the dropdown saves null, which
+                         * removes the monitor.
+                         */
+                        field: { monitor: true },
+                        title: "Monitor",
+                        description: isCreatedAutomatically
+                          ? "This alert was raised by this monitor, which resolves it automatically when the monitor recovers, so it can't be moved to another monitor or removed."
+                          : "Select the monitor affected by this alert.",
+                        fieldType: FormFieldSchemaType.Dropdown,
+                        dropdownModal: {
+                          type: Monitor,
+                          labelField: "name",
+                          valueField: "_id",
+                        },
+                        required: false,
+                        // The Create page's wording, which every locale translates.
+                        placeholder: "Select Monitor",
+                        disabled: isCreatedAutomatically,
+                        /*
+                         * Hidden, not locked, on an automatic alert with no monitor.
+                         * ModelForm still loads the field and submits the null it
+                         * holds, which the server reads as no change.
+                         */
+                        showIf: (): boolean => {
+                          return !isCreatedAutomatically || hasMonitor;
+                        },
+                      },
+                      {
+                        /*
+                         * The picker edits the ManyToMany affected resources. It is
+                         * anchored on `hosts`; its payload is split back into each
+                         * relation by the onChange below.
+                         */
+                        field: { hosts: true },
+                        title: "Other Affected Resources",
+                        description:
+                          "Search and attach the hosts, network devices, clusters, databases, cloud resources or services this alert affects.",
+                        fieldType: FormFieldSchemaType.CustomComponent,
+                        required: false,
+                        getCustomElement: (
+                          values: FormValues<Alert>,
+                          elementProps: CustomElementProps,
+                        ) => {
+                          return (
+                            <AffectedResourcesPicker
+                              hosts={values.hosts as Array<Host>}
+                              networkDevices={
+                                values.networkDevices as Array<NetworkDevice>
+                              }
+                              kubernetesClusters={
+                                values.kubernetesClusters as Array<KubernetesCluster>
+                              }
+                              dockerHosts={
+                                values.dockerHosts as Array<DockerHost>
+                              }
+                              podmanHosts={
+                                values.podmanHosts as Array<PodmanHost>
+                              }
+                              proxmoxClusters={
+                                values.proxmoxClusters as Array<ProxmoxCluster>
+                              }
+                              openStackClouds={
+                                values.openStackClouds as Array<OpenStackCloud>
+                              }
+                              vmwareVCenters={
+                                values.vmwareVCenters as Array<VMwareVCenter>
+                              }
+                              xcpNgPools={values.xcpNgPools as Array<XcpNgPool>}
+                              cephClusters={
+                                values.cephClusters as Array<CephCluster>
+                              }
+                              storageArrays={
+                                values.storageArrays as Array<StorageArray>
+                              }
+                              dockerSwarmClusters={
+                                values.dockerSwarmClusters as Array<DockerSwarmCluster>
+                              }
+                              iotFleets={values.iotFleets as Array<IoTFleet>}
+                              databaseServers={
+                                values.databaseServers as Array<DatabaseServer>
+                              }
+                              cloudResources={
+                                values.cloudResources as Array<CloudResource>
+                              }
+                              services={values.services as Array<Service>}
+                              resourceTypes={[
+                                "Host",
+                                "NetworkDevice",
+                                "KubernetesCluster",
+                                "DockerHost",
+                                "PodmanHost",
+                                "ProxmoxCluster",
+                                "OpenStackCloud",
+                                "VMwareVCenter",
+                                "XcpNgPool",
+                                "CephCluster",
+                                "StorageArray",
+                                "DockerSwarmCluster",
+                                "IoTFleet",
+                                "DatabaseServer",
+                                "CloudResource",
+                                "Service",
+                              ]}
+                              monitorFieldTitle="Monitor"
+                              ariaLabelledby={elementProps.ariaLabelledby}
+                              onChange={(payload: unknown) => {
+                                elementProps.onChange?.(payload);
+                              }}
+                            />
+                          );
+                        },
+                        onChange: (
+                          value: unknown,
+                          currentValues: FormValues<Alert>,
+                          setNewFormValues: (values: FormValues<Alert>) => void,
+                        ) => {
+                          if (isAffectedResourcesPayload(value)) {
+                            const payload: typeof value = value;
+                            queueMicrotask(() => {
+                              setNewFormValues({
+                                ...currentValues,
+                                hosts: payload.hosts,
+                                networkDevices: payload.networkDevices,
+                                kubernetesClusters: payload.kubernetesClusters,
+                                dockerHosts: payload.dockerHosts,
+                                podmanHosts: payload.podmanHosts,
+                                proxmoxClusters: payload.proxmoxClusters,
+                                openStackClouds: payload.openStackClouds,
+                                vmwareVCenters: payload.vmwareVCenters,
+                                xcpNgPools: payload.xcpNgPools,
+                                cephClusters: payload.cephClusters,
+                                storageArrays: payload.storageArrays,
+                                dockerSwarmClusters:
+                                  payload.dockerSwarmClusters,
+                                iotFleets: payload.iotFleets,
+                                databaseServers: payload.databaseServers,
+                                cloudResources: payload.cloudResources,
+                                services: payload.services,
+                              } as FormValues<Alert>);
+                            });
+                          }
+                        },
+                      },
+                      /*
+                       * Hidden registrations so ModelForm.getSelectFields includes
+                       * kubernetesClusters/dockerHosts/services.
+                       */
+                      {
+                        field: { networkDevices: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { kubernetesClusters: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { dockerHosts: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { podmanHosts: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { proxmoxClusters: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { openStackClouds: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { vmwareVCenters: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { xcpNgPools: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { cephClusters: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { storageArrays: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { dockerSwarmClusters: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { iotFleets: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { databaseServers: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { cloudResources: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                      {
+                        field: { services: true },
+                        title: "",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: false,
+                        showIf: () => {
+                          return false;
+                        },
+                      },
+                    ]}
+                    modelDetailProps={{
+                      showDetailsInNumberOfColumns: 1,
+                      style: DetailStyle.Compact,
+                      modelType: Alert,
+                      id: "model-detail-alert-affected-resources",
+                      fields: [
+                        {
+                          field: {
+                            /*
+                             * Edited with the Monitor dropdown above. The alert's
+                             * "created" feed item names its monitor under Resources
+                             * Affected; left out here, a monitor's alert read "No
+                             * resources affected" right beside that feed item.
+                             */
+                            monitor: {
+                              name: true,
+                              _id: true,
+                            },
+                            hosts: {
+                              name: true,
+                              _id: true,
+                            },
+                            networkDevices: {
+                              name: true,
+                              _id: true,
+                            },
+                            kubernetesClusters: {
+                              name: true,
+                              _id: true,
+                            },
+                            dockerHosts: {
+                              name: true,
+                              _id: true,
+                            },
+                            podmanHosts: {
+                              name: true,
+                              _id: true,
+                            },
+                            proxmoxClusters: {
+                              name: true,
+                              _id: true,
+                            },
+                            openStackClouds: {
+                              name: true,
+                              _id: true,
+                            },
+                            vmwareVCenters: {
+                              name: true,
+                              _id: true,
+                            },
+                            xcpNgPools: {
+                              name: true,
+                              _id: true,
+                            },
+                            cephClusters: {
+                              name: true,
+                              _id: true,
+                            },
+                            storageArrays: {
+                              name: true,
+                              _id: true,
+                            },
+                            dockerSwarmClusters: {
+                              name: true,
+                              _id: true,
+                            },
+                            iotFleets: {
+                              name: true,
+                              _id: true,
+                            },
+                            databaseServers: {
+                              name: true,
+                              _id: true,
+                            },
+                            cloudResources: {
+                              name: true,
+                              _id: true,
+                              // Opens an environment in App Platforms, a resource in Cloud.
+                              cloudResourceKind: true,
+                            },
+                            services: {
+                              name: true,
+                              _id: true,
+                              serviceColor: true,
+                            },
+                            /*
+                             * Shown, never edited: the picker above does not offer
+                             * SLOs and no hidden registration loads them into the
+                             * form, so saving other resources leaves the link a burn
+                             * rate rule wrote untouched.
+                             */
+                            serviceLevelObjectives: {
+                              name: true,
+                              _id: true,
+                            },
+                          },
+                          title: "",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Alert): ReactElement => {
+                            return (
+                              <AffectedResourcesDisplay
+                                monitors={
+                                  !hasConcreteAffectedResources(item) &&
+                                  item.monitor
+                                    ? [item.monitor]
+                                    : []
+                                }
+                                hosts={item.hosts || []}
+                                networkDevices={item.networkDevices || []}
+                                kubernetesClusters={
+                                  item.kubernetesClusters || []
+                                }
+                                dockerHosts={item.dockerHosts || []}
+                                podmanHosts={item.podmanHosts || []}
+                                proxmoxClusters={item.proxmoxClusters || []}
+                                openStackClouds={item.openStackClouds || []}
+                                vmwareVCenters={item.vmwareVCenters || []}
+                                xcpNgPools={item.xcpNgPools || []}
+                                cephClusters={item.cephClusters || []}
+                                storageArrays={item.storageArrays || []}
+                                dockerSwarmClusters={
+                                  item.dockerSwarmClusters || []
+                                }
+                                iotFleets={item.iotFleets || []}
+                                databaseServers={item.databaseServers || []}
+                                cloudResources={item.cloudResources || []}
+                                services={item.services || []}
+                                serviceLevelObjectives={
+                                  item.serviceLevelObjectives || []
+                                }
+                                columns={1}
+                              />
+                            );
+                          },
+                        },
+                      ],
+                      modelId: modelId,
+                    }}
+                  >
+                    <AlertAffectedResources
+                      alertId={modelId}
+                      seriesLabels={seriesLabels}
+                      hideCard={true}
+                    />
+                  </CardModelDetail>
+
+                  <EventVideoCallsCard
+                    kind={VideoCallEventKind.Alert}
+                    eventId={modelId}
+                    calls={videoCalls.calls}
+                    hasLoaded={videoCalls.hasLoaded}
+                    error={videoCalls.error}
+                    onRetry={videoCalls.refresh}
+                    onChanged={() => {
+                      videoCalls.refresh();
+                      // A started call is a new feed entry.
+                      refreshFeed();
+                    }}
+                  />
+
+                  {/* Who is in the alert's own channel, beside its call. */}
+                  <RecordChannelMembersCard
+                    recordType={WorkspaceChannelRecordType.Alert}
+                    recordId={modelId}
+                    links={channelLinks}
+                    // Somebody added is a new feed entry.
+                    onChanged={refreshFeed}
+                  />
+
+                  {/*
+                   * A form submission's follow-up, when a form created this record:
+                   * a reply is a new private note in the feed.
+                   */}
+                  <FormFollowUpRecordCard
+                    recordType={FormTargetType.Alert}
+                    recordId={modelId}
+                    onChanged={refreshFeed}
+                  />
+
+                  {/*
+                   * Who was told about the alert, by what, and what failed, as it
+                   * happened (#7075): read again while it is open, and when the page
+                   * does something that tells people.
+                   */}
+                  <WhoWasToldCard
+                    recordKind={OnCallTestPageRecordKind.Alert}
+                    recordId={modelId}
+                    isLive={standing !== EventStanding.Resolved}
+                    // An alert starts when it is created (#12435).
+                    recordCreatedAt={alertStartedAt}
+                    refreshToken={feedRefreshToken}
+                  />
+
+                  {/* Alert View  */}
+                  <CardModelDetail<Alert>
+                    name="Alert Details"
+                    cardProps={{
+                      title: "Alert Details",
+                      description: "Key facts about this alert.",
+                      headerLayout: "stacked",
+                    }}
+                    refresher={detailsRefresher}
+                    isEditable={true}
+                    editButtonText="Edit"
+                    onSaveSuccess={() => {
+                      // refresh page-level state (title/severity/visibility pills) shown in the header above.
+                      refreshData();
+                      refreshFeed();
+                    }}
+                    formFields={[
+                      {
+                        field: {
+                          title: true,
+                        },
+                        title: "Alert Title",
+                        fieldType: FormFieldSchemaType.Text,
+                        required: true,
+                        placeholder: "Alert Title",
+                        validation: {
+                          minLength: 2,
+                        },
+                      },
+
+                      {
+                        field: {
+                          alertSeverity: true,
+                        },
+                        title: "Alert Severity",
+                        description: "What type of alert is this?",
+                        fieldType: FormFieldSchemaType.Dropdown,
+                        dropdownModal: {
+                          type: AlertSeverity,
+                          labelField: "name",
+                          valueField: "_id",
+                          sort: {
+                            order: SortOrder.Ascending,
+                          },
+                        },
+                        required: true,
+                        placeholder: "Alert Severity",
+                      },
+                      getLabelsFormField<Alert>({
+                        collapsibleSection: advancedSection,
+                      }),
+                      {
+                        field: {
+                          isPrivate: true,
+                        },
+                        title: "Private Alert",
+                        description:
+                          "Only the alert's owners, Project Admins and Project Owners can see it.",
+                        fieldType: FormFieldSchemaType.Toggle,
+                        required: false,
+                        collapsibleSection: advancedSection,
+                      },
+                    ]}
+                    modelDetailProps={{
+                      selectMoreFields: {
+                        alertNumberWithPrefix: true,
+                        isPrivate: true,
+                        // Read without the episode itself when it is private and not yours.
+                        alertEpisodeId: true,
+                      },
+                      onItemLoaded: (item: Alert): void => {
+                        // The header's "Monitor" and "Episode" facts, from the row this card already reads.
+                        setAlertMonitorState({
+                          subjectId: modelIdString,
+                          value: item.monitor || undefined,
+                        });
+                        setAlertEpisodeState({
+                          subjectId: modelIdString,
+                          value: item.alertEpisode || undefined,
+                        });
+                      },
+                      showDetailsInNumberOfColumns: 1,
+                      style: DetailStyle.Compact,
+                      modelType: Alert,
+                      id: "model-detail-alerts",
+                      /*
+                       * Who or what raised it is the stat bar's Created tile, under
+                       * when; the card's ID line keeps the record's Created, as
+                       * every details card's does.
+                       */
+                      fields: [
+                        {
+                          field: {
+                            createdAt: true,
+                          },
+                          title: "Created At",
+                          fieldType: FieldType.DateTime,
+                        },
+                        {
+                          /*
+                           * Alert.monitor is a single relation, edited with its own
+                           * dropdown on the Affected Resources card, so it gets its
+                           * own row here too.
+                           */
+                          field: {
+                            monitor: {
+                              name: true,
+                              _id: true,
+                            },
+                          },
+                          title: "Monitor",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Alert): ReactElement => {
+                            if (!item.monitor) {
+                              return (
+                                <span className="text-gray-500">
+                                  {translator.translateText("No monitor")}
+                                </span>
+                              );
+                            }
+
+                            return <MonitorElement monitor={item.monitor} />;
+                          },
+                        },
+                        {
+                          field: {
+                            alertEpisode: {
+                              title: true,
+                              _id: true,
+                            },
+                          },
+                          title: "Episode",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Alert): ReactElement => {
+                            if (item.alertEpisode) {
+                              return (
+                                <AlertEpisodeElement
+                                  alertEpisode={item.alertEpisode}
+                                />
+                              );
+                            }
+
+                            /*
+                             * In an episode the server read back without it: a
+                             * private one, which only its owners, Project Owners
+                             * and Project Admins see (#9102).
+                             */
+                            if (item.alertEpisodeId) {
+                              return (
+                                <span className="text-gray-500">
+                                  {translator.translateText(
+                                    "In a private episode",
+                                  )}
+                                </span>
+                              );
+                            }
+
+                            return (
+                              <span className="text-gray-500">
+                                {translator.translateText(
+                                  "Not part of an episode",
+                                )}
+                              </span>
+                            );
+                          },
+                        },
+                        {
+                          field: {
+                            onCallDutyPolicies: {
+                              name: true,
+                              _id: true,
+                            },
+                          },
+                          title: "On-Call Policies",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Alert): ReactElement => {
+                            return (
+                              <OnCallDutyPoliciesView
+                                onCallPolicies={item.onCallDutyPolicies || []}
+                              />
+                            );
+                          },
+                        },
+                        {
+                          field: {
+                            labels: {
+                              name: true,
+                              color: true,
+                            },
+                          },
+                          title: "Labels",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Alert): ReactElement => {
+                            return (
+                              <LabelsElement labels={item["labels"] || []} />
+                            );
+                          },
+                        },
+                        {
+                          field: {
+                            alertNumber: true,
+                            alertNumberWithPrefix: true,
+                          },
+                          title: "Alert Number",
+                          fieldType: FieldType.Element,
+                          getElement: (item: Alert): ReactElement => {
+                            if (!item.alertNumber) {
+                              return <EmptyValue />;
+                            }
+
+                            return (
+                              <span className="font-semibold text-gray-900">
+                                {item.alertNumberWithPrefix ||
+                                  `#${item.alertNumber}`}
+                              </span>
+                            );
+                          },
+                        },
+                        {
+                          field: {
+                            _id: true,
+                          },
+                          title: "Alert ID",
+                          fieldType: FieldType.ObjectID,
+                        },
+                      ],
+                      modelId: modelId,
+                    }}
+                  />
+
+                  {/*
+                   * The project's own measurements worked out for this alert, under
+                   * its other facts. Drawn only when the project shows some on alert
+                   * pages.
+                   */}
+                  <EventMeasurementsCard
+                    source={ALERT_EVENT_MEASUREMENTS}
+                    eventId={modelId}
+                    isEventOver={Boolean(durationEndDate)}
+                    refreshKey={getEventMeasurementRefreshKey({
+                      timeline: alertStateTimeline,
+                    })}
+                    headerLayout="stacked"
+                  />
+
+                  <OverviewCustomFields
+                    modelId={modelId}
+                    modelType={Alert}
+                    customFieldType={AlertCustomField}
+                    resourceName="Alert"
+                    headerLayout="stacked"
+                  />
+                </div>
+              </div>
+            ),
+          },
+          {
+            name: "Telemetry & AI",
+            children: (
+              <div className="space-y-6">
+                {/*
+                 * The header's AI status, report summary and verdict, read
+                 * on their own - and nothing else of the investigation -
+                 * until this tab is opened, when the AI card below reads
+                 * them with the rest (#12512). It draws nothing.
+                 */}
+                <InvestigationHeaderReader
                   subjectType="alert"
                   subjectId={modelId}
-                  investigationStage={slot.investigationStage}
-                  fold={slot.fold}
-                  standing={standing}
-                  mayChangeState={mayChangeState}
+                  onStatusChange={onAIInvestigationStatusChange}
+                  onReportSummaryChange={onAIInvestigationReportSummaryChange}
+                  onVerdictChange={onAIInvestigationVerdictChange}
+                  onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
+                  isRecordResolved={standing === EventStanding.Resolved}
                 />
-              );
-            }}
-          />
 
-          {isMetricSnapshot && telemetryQuery ? (
-            /*
-             * A metrics monitor's alert: the metrics it watched, to
-             * investigate right here - any time range, the ones around the
-             * alert first, any other metric - with its moments marked on
-             * the charts, and the other tabs on the same time range.
-             */
-            <EventMetricInvestigationPanel
-              telemetryQuery={telemetryQuery}
-              evaluationWindow={telemetrySnapshotWindow}
-              seriesSummary={seriesSummary}
-              seriesLabels={seriesLabels}
-              subject={EventMetricSubject.Alert}
-              eventId={modelIdString}
-              startedAt={responseTimes.startedAt}
-              endedAt={durationEndDate}
-              impactStartedAt={alertImpactStartedAt}
-              stateTimeline={timelineDates}
-              states={alertStates}
-              stateList={StateListType.AlertState}
-            />
-          ) : (
-            <></>
-          )}
+                {/*
+                 * What only a reader of this tab needs reads what it shows
+                 * when the tab is first opened, not with the page: the AI
+                 * investigation, whose events, report and evidence are its
+                 * card's alone (#12512), the monitor's telemetry, which is
+                 * ClickHouse reads, its summary and the data lineage
+                 * (#12429).
+                 */}
+                <MountWhenTabOpened>
+                  <InvestigationPanel
+                    subjectType="alert"
+                    subjectId={modelId}
+                    onStatusChange={onAIInvestigationStatusChange}
+                    onReportSummaryChange={onAIInvestigationReportSummaryChange}
+                    onVerdictChange={onAIInvestigationVerdictChange}
+                    onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
+                    // Nothing is tried again on a resolved alert.
+                    isRecordResolved={standing === EventStanding.Resolved}
+                    renderConversation={(
+                      slot: InvestigationConversationSlot,
+                    ) => {
+                      return (
+                        <InvestigationConversation
+                          subjectType="alert"
+                          subjectId={modelId}
+                          investigationStage={slot.investigationStage}
+                          fold={slot.fold}
+                          standing={standing}
+                          mayChangeState={mayChangeState}
+                        />
+                      );
+                    }}
+                  />
 
-          {telemetryQuery && !isMetricSnapshot && (
-            /*
-             * A logs, traces or exceptions monitor's alert: what its query
-             * finds, over the window the monitor evaluated or any range
-             * around the alert the reader picks, with the other signals on
-             * tabs that follow the same range.
-             */
-            <TelemetrySnapshotPanel
-              telemetryQuery={telemetryQuery}
-              snapshotWindow={telemetrySnapshotWindow}
-              seriesSummary={seriesSummary}
-              eventNoun="alert"
-              subject={EventMetricSubject.Alert}
-              startedAt={responseTimes.startedAt}
-              endedAt={durationEndDate}
-            />
-          )}
-
-          <MonitorSummarySnapshotCard alertId={modelId} />
-
-          <AlertAffectedResources
-            alertId={modelId}
-            seriesLabels={seriesLabels}
-          />
-
-          <DataAlertLineage alertId={modelId} />
-
-          <EntityRunbooks alertId={modelId} hideIfEmpty={true} />
-
-          <AlertFeedElement
-            alertId={modelId}
-            refreshToken={feedRefreshToken}
-            // Execute On-Call Policy follows where the alert stands.
-            standing={standing}
-          />
-        </div>
-
-        <div className="min-w-0 xl:col-span-1">
-          {/*
-           * What the alert affects, first in the column beside what
-           * happened: its monitor, services and infrastructure.
-           */}
-          <CardModelDetail<Alert>
-            name="Affected Resources"
-            cardProps={{
-              title: "Affected Resources",
-              description:
-                "Monitors, services, infrastructure and SLOs this alert affects.",
-              headerLayout: "stacked",
-              // Where the Remediation card's "Go to Affected Resources" lands.
-              id: AFFECTED_RESOURCES_PLACE_ID,
-            }}
-            createEditModalWidth={ModalWidth.Medium}
-            isEditable={true}
-            editButtonText="Edit"
-            onSaveSuccess={() => {
-              /*
-               * The save can have set, moved or cleared a manual alert's
-               * monitor. This card reads its row again by itself, but the
-               * details card's Monitor row (which also feeds the header's
-               * Monitor fact) and the page's own row, which decides how the
-               * Monitor field is offered, are read elsewhere, so both read
-               * again; and the change is a new feed entry.
-               */
-              setDetailsRefresher((current: boolean): boolean => {
-                return !current;
-              });
-              refreshData();
-              refreshFeed();
-            }}
-            formFields={[
-              {
-                /*
-                 * Alert.monitor is a single relation, so it gets a dropdown of
-                 * its own rather than a place in the picker below, as on the
-                 * Create page. ModelForm loads it as an id and saves it back
-                 * as a relation; clearing the dropdown saves null, which
-                 * removes the monitor.
-                 */
-                field: { monitor: true },
-                title: "Monitor",
-                description: isCreatedAutomatically
-                  ? "This alert was raised by this monitor, which resolves it automatically when the monitor recovers, so it can't be moved to another monitor or removed."
-                  : "Select the monitor affected by this alert.",
-                fieldType: FormFieldSchemaType.Dropdown,
-                dropdownModal: {
-                  type: Monitor,
-                  labelField: "name",
-                  valueField: "_id",
-                },
-                required: false,
-                // The Create page's wording, which every locale translates.
-                placeholder: "Select Monitor",
-                disabled: isCreatedAutomatically,
-                /*
-                 * Hidden, not locked, on an automatic alert with no monitor.
-                 * ModelForm still loads the field and submits the null it
-                 * holds, which the server reads as no change.
-                 */
-                showIf: (): boolean => {
-                  return !isCreatedAutomatically || hasMonitor;
-                },
-              },
-              {
-                /*
-                 * The picker edits the ManyToMany affected resources. It is
-                 * anchored on `hosts`; its payload is split back into each
-                 * relation by the onChange below.
-                 */
-                field: { hosts: true },
-                title: "Other Affected Resources",
-                description:
-                  "Search and attach the hosts, network devices, clusters, databases, cloud resources or services this alert affects.",
-                fieldType: FormFieldSchemaType.CustomComponent,
-                required: false,
-                getCustomElement: (
-                  values: FormValues<Alert>,
-                  elementProps: CustomElementProps,
-                ) => {
-                  return (
-                    <AffectedResourcesPicker
-                      hosts={values.hosts as Array<Host>}
-                      networkDevices={
-                        values.networkDevices as Array<NetworkDevice>
-                      }
-                      kubernetesClusters={
-                        values.kubernetesClusters as Array<KubernetesCluster>
-                      }
-                      dockerHosts={values.dockerHosts as Array<DockerHost>}
-                      podmanHosts={values.podmanHosts as Array<PodmanHost>}
-                      proxmoxClusters={
-                        values.proxmoxClusters as Array<ProxmoxCluster>
-                      }
-                      openStackClouds={
-                        values.openStackClouds as Array<OpenStackCloud>
-                      }
-                      vmwareVCenters={
-                        values.vmwareVCenters as Array<VMwareVCenter>
-                      }
-                      xcpNgPools={values.xcpNgPools as Array<XcpNgPool>}
-                      cephClusters={values.cephClusters as Array<CephCluster>}
-                      storageArrays={
-                        values.storageArrays as Array<StorageArray>
-                      }
-                      dockerSwarmClusters={
-                        values.dockerSwarmClusters as Array<DockerSwarmCluster>
-                      }
-                      iotFleets={values.iotFleets as Array<IoTFleet>}
-                      databaseServers={
-                        values.databaseServers as Array<DatabaseServer>
-                      }
-                      cloudResources={
-                        values.cloudResources as Array<CloudResource>
-                      }
-                      services={values.services as Array<Service>}
-                      resourceTypes={[
-                        "Host",
-                        "NetworkDevice",
-                        "KubernetesCluster",
-                        "DockerHost",
-                        "PodmanHost",
-                        "ProxmoxCluster",
-                        "OpenStackCloud",
-                        "VMwareVCenter",
-                        "XcpNgPool",
-                        "CephCluster",
-                        "StorageArray",
-                        "DockerSwarmCluster",
-                        "IoTFleet",
-                        "DatabaseServer",
-                        "CloudResource",
-                        "Service",
-                      ]}
-                      monitorFieldTitle="Monitor"
-                      ariaLabelledby={elementProps.ariaLabelledby}
-                      onChange={(payload: unknown) => {
-                        elementProps.onChange?.(payload);
-                      }}
+                  {isMetricSnapshot && telemetryQuery ? (
+                    /*
+                     * A metrics monitor's alert: the metrics it watched, to
+                     * investigate right here - any time range, the ones around the
+                     * alert first, any other metric - with its moments marked on
+                     * the charts, and the other tabs on the same time range.
+                     */
+                    <EventMetricInvestigationPanel
+                      telemetryQuery={telemetryQuery}
+                      evaluationWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      seriesLabels={seriesLabels}
+                      subject={EventMetricSubject.Alert}
+                      eventId={modelIdString}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                      impactStartedAt={alertImpactStartedAt}
+                      stateTimeline={timelineDates}
+                      states={alertStates}
+                      stateList={StateListType.AlertState}
                     />
-                  );
-                },
-                onChange: (
-                  value: unknown,
-                  currentValues: FormValues<Alert>,
-                  setNewFormValues: (values: FormValues<Alert>) => void,
-                ) => {
-                  if (isAffectedResourcesPayload(value)) {
-                    const payload: typeof value = value;
-                    queueMicrotask(() => {
-                      setNewFormValues({
-                        ...currentValues,
-                        hosts: payload.hosts,
-                        networkDevices: payload.networkDevices,
-                        kubernetesClusters: payload.kubernetesClusters,
-                        dockerHosts: payload.dockerHosts,
-                        podmanHosts: payload.podmanHosts,
-                        proxmoxClusters: payload.proxmoxClusters,
-                        openStackClouds: payload.openStackClouds,
-                        vmwareVCenters: payload.vmwareVCenters,
-                        xcpNgPools: payload.xcpNgPools,
-                        cephClusters: payload.cephClusters,
-                        storageArrays: payload.storageArrays,
-                        dockerSwarmClusters: payload.dockerSwarmClusters,
-                        iotFleets: payload.iotFleets,
-                        databaseServers: payload.databaseServers,
-                        cloudResources: payload.cloudResources,
-                        services: payload.services,
-                      } as FormValues<Alert>);
-                    });
-                  }
-                },
-              },
-              /*
-               * Hidden registrations so ModelForm.getSelectFields includes
-               * kubernetesClusters/dockerHosts/services.
-               */
-              {
-                field: { networkDevices: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { kubernetesClusters: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { dockerHosts: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { podmanHosts: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { proxmoxClusters: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { openStackClouds: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { vmwareVCenters: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { xcpNgPools: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { cephClusters: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { storageArrays: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { dockerSwarmClusters: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { iotFleets: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { databaseServers: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { cloudResources: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-              {
-                field: { services: true },
-                title: "",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                showIf: () => {
-                  return false;
-                },
-              },
-            ]}
-            modelDetailProps={{
-              showDetailsInNumberOfColumns: 1,
-              style: DetailStyle.Compact,
-              modelType: Alert,
-              id: "model-detail-alert-affected-resources",
-              fields: [
-                {
-                  field: {
+                  ) : (
+                    <></>
+                  )}
+
+                  {telemetryQuery && !isMetricSnapshot && (
                     /*
-                     * Edited with the Monitor dropdown above. The alert's
-                     * "created" feed item names its monitor under Resources
-                     * Affected; left out here, a monitor's alert read "No
-                     * resources affected" right beside that feed item.
+                     * A logs, traces or exceptions monitor's alert: what its query
+                     * finds, over the window the monitor evaluated or any range
+                     * around the alert the reader picks, with the other signals on
+                     * tabs that follow the same range.
                      */
-                    monitor: {
-                      name: true,
-                      _id: true,
-                    },
-                    hosts: {
-                      name: true,
-                      _id: true,
-                    },
-                    networkDevices: {
-                      name: true,
-                      _id: true,
-                    },
-                    kubernetesClusters: {
-                      name: true,
-                      _id: true,
-                    },
-                    dockerHosts: {
-                      name: true,
-                      _id: true,
-                    },
-                    podmanHosts: {
-                      name: true,
-                      _id: true,
-                    },
-                    proxmoxClusters: {
-                      name: true,
-                      _id: true,
-                    },
-                    openStackClouds: {
-                      name: true,
-                      _id: true,
-                    },
-                    vmwareVCenters: {
-                      name: true,
-                      _id: true,
-                    },
-                    xcpNgPools: {
-                      name: true,
-                      _id: true,
-                    },
-                    cephClusters: {
-                      name: true,
-                      _id: true,
-                    },
-                    storageArrays: {
-                      name: true,
-                      _id: true,
-                    },
-                    dockerSwarmClusters: {
-                      name: true,
-                      _id: true,
-                    },
-                    iotFleets: {
-                      name: true,
-                      _id: true,
-                    },
-                    databaseServers: {
-                      name: true,
-                      _id: true,
-                    },
-                    cloudResources: {
-                      name: true,
-                      _id: true,
-                      // Opens an environment in App Platforms, a resource in Cloud.
-                      cloudResourceKind: true,
-                    },
-                    services: {
-                      name: true,
-                      _id: true,
-                      serviceColor: true,
-                    },
-                    /*
-                     * Shown, never edited: the picker above does not offer
-                     * SLOs and no hidden registration loads them into the
-                     * form, so saving other resources leaves the link a burn
-                     * rate rule wrote untouched.
-                     */
-                    serviceLevelObjectives: {
-                      name: true,
-                      _id: true,
-                    },
-                  },
-                  title: "",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Alert): ReactElement => {
-                    return (
-                      <AffectedResourcesDisplay
-                        monitors={item.monitor ? [item.monitor] : []}
-                        hosts={item.hosts || []}
-                        networkDevices={item.networkDevices || []}
-                        kubernetesClusters={item.kubernetesClusters || []}
-                        dockerHosts={item.dockerHosts || []}
-                        podmanHosts={item.podmanHosts || []}
-                        proxmoxClusters={item.proxmoxClusters || []}
-                        openStackClouds={item.openStackClouds || []}
-                        vmwareVCenters={item.vmwareVCenters || []}
-                        xcpNgPools={item.xcpNgPools || []}
-                        cephClusters={item.cephClusters || []}
-                        storageArrays={item.storageArrays || []}
-                        dockerSwarmClusters={item.dockerSwarmClusters || []}
-                        iotFleets={item.iotFleets || []}
-                        databaseServers={item.databaseServers || []}
-                        cloudResources={item.cloudResources || []}
-                        services={item.services || []}
-                        serviceLevelObjectives={
-                          item.serviceLevelObjectives || []
-                        }
-                        columns={1}
-                      />
-                    );
-                  },
-                },
-              ],
-              modelId: modelId,
-            }}
-          />
+                    <TelemetrySnapshotPanel
+                      telemetryQuery={telemetryQuery}
+                      snapshotWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      eventNoun="alert"
+                      subject={EventMetricSubject.Alert}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                    />
+                  )}
 
-          <EventVideoCallsCard
-            kind={VideoCallEventKind.Alert}
-            eventId={modelId}
-            calls={videoCalls.calls}
-            hasLoaded={videoCalls.hasLoaded}
-            error={videoCalls.error}
-            onRetry={videoCalls.refresh}
-            onChanged={() => {
-              videoCalls.refresh();
-              // A started call is a new feed entry.
-              refreshFeed();
-            }}
-          />
+                  <MonitorSummarySnapshotCard alertId={modelId} />
 
-          {/* Who is in the alert's own channel, beside its call. */}
-          <RecordChannelMembersCard
-            recordType={WorkspaceChannelRecordType.Alert}
-            recordId={modelId}
-            links={channelLinks}
-            // Somebody added is a new feed entry.
-            onChanged={refreshFeed}
-          />
-
-          {/*
-           * A form submission's follow-up, when a form created this record:
-           * a reply is a new private note in the feed.
-           */}
-          <FormFollowUpRecordCard
-            recordType={FormTargetType.Alert}
-            recordId={modelId}
-            onChanged={refreshFeed}
-          />
-
-          {/*
-           * Who was told about the alert, by what, and what failed, as it
-           * happened (#7075): read again while it is open, and when the page
-           * does something that tells people.
-           */}
-          <WhoWasToldCard
-            recordKind={OnCallTestPageRecordKind.Alert}
-            recordId={modelId}
-            isLive={standing !== EventStanding.Resolved}
-            refreshToken={feedRefreshToken}
-          />
-
-          {/* Alert View  */}
-          <CardModelDetail<Alert>
-            name="Alert Details"
-            cardProps={{
-              title: "Alert Details",
-              description: "Key facts about this alert.",
-              headerLayout: "stacked",
-            }}
-            refresher={detailsRefresher}
-            isEditable={true}
-            editButtonText="Edit"
-            onSaveSuccess={() => {
-              // refresh page-level state (title/severity/visibility pills) shown in the header above.
-              refreshData();
-              refreshFeed();
-            }}
-            formFields={[
-              {
-                field: {
-                  title: true,
-                },
-                title: "Alert Title",
-                fieldType: FormFieldSchemaType.Text,
-                required: true,
-                placeholder: "Alert Title",
-                validation: {
-                  minLength: 2,
-                },
-              },
-
-              {
-                field: {
-                  alertSeverity: true,
-                },
-                title: "Alert Severity",
-                description: "What type of alert is this?",
-                fieldType: FormFieldSchemaType.Dropdown,
-                dropdownModal: {
-                  type: AlertSeverity,
-                  labelField: "name",
-                  valueField: "_id",
-                  sort: {
-                    order: SortOrder.Ascending,
-                  },
-                },
-                required: true,
-                placeholder: "Alert Severity",
-              },
-              getLabelsFormField<Alert>({
-                collapsibleSection: advancedSection,
-              }),
-              {
-                field: {
-                  isPrivate: true,
-                },
-                title: "Private Alert",
-                description:
-                  "Only the alert's owners, Project Admins and Project Owners can see it.",
-                fieldType: FormFieldSchemaType.Toggle,
-                required: false,
-                collapsibleSection: advancedSection,
-              },
-            ]}
-            modelDetailProps={{
-              selectMoreFields: {
-                alertNumberWithPrefix: true,
-                isPrivate: true,
-                // Read without the episode itself when it is private and not yours.
-                alertEpisodeId: true,
-              },
-              onItemLoaded: (item: Alert): void => {
-                // The header's "Monitor" and "Episode" facts, from the row this card already reads.
-                setAlertMonitorState({
-                  subjectId: modelIdString,
-                  value: item.monitor || undefined,
-                });
-                setAlertEpisodeState({
-                  subjectId: modelIdString,
-                  value: item.alertEpisode || undefined,
-                });
-              },
-              showDetailsInNumberOfColumns: 1,
-              style: DetailStyle.Compact,
-              modelType: Alert,
-              id: "model-detail-alerts",
-              /*
-               * Who or what raised it is the stat bar's Created tile, under
-               * when; the card's ID line keeps the record's Created, as
-               * every details card's does.
-               */
-              fields: [
-                {
-                  field: {
-                    createdAt: true,
-                  },
-                  title: "Created At",
-                  fieldType: FieldType.DateTime,
-                },
-                {
-                  /*
-                   * Alert.monitor is a single relation, edited with its own
-                   * dropdown on the Affected Resources card, so it gets its
-                   * own row here too.
-                   */
-                  field: {
-                    monitor: {
-                      name: true,
-                      _id: true,
-                    },
-                  },
-                  title: "Monitor",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Alert): ReactElement => {
-                    if (!item.monitor) {
-                      return (
-                        <span className="text-gray-500">
-                          {translator.translateText("No monitor")}
-                        </span>
-                      );
-                    }
-
-                    return <MonitorElement monitor={item.monitor} />;
-                  },
-                },
-                {
-                  field: {
-                    alertEpisode: {
-                      title: true,
-                      _id: true,
-                    },
-                  },
-                  title: "Episode",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Alert): ReactElement => {
-                    if (item.alertEpisode) {
-                      return (
-                        <AlertEpisodeElement alertEpisode={item.alertEpisode} />
-                      );
-                    }
-
-                    /*
-                     * In an episode the server read back without it: a
-                     * private one, which only its owners, Project Owners
-                     * and Project Admins see (#9102).
-                     */
-                    if (item.alertEpisodeId) {
-                      return (
-                        <span className="text-gray-500">
-                          {translator.translateText("In a private episode")}
-                        </span>
-                      );
-                    }
-
-                    return (
-                      <span className="text-gray-500">
-                        {translator.translateText("Not part of an episode")}
-                      </span>
-                    );
-                  },
-                },
-                {
-                  field: {
-                    onCallDutyPolicies: {
-                      name: true,
-                      _id: true,
-                    },
-                  },
-                  title: "On-Call Policies",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Alert): ReactElement => {
-                    return (
-                      <OnCallDutyPoliciesView
-                        onCallPolicies={item.onCallDutyPolicies || []}
-                      />
-                    );
-                  },
-                },
-                {
-                  field: {
-                    labels: {
-                      name: true,
-                      color: true,
-                    },
-                  },
-                  title: "Labels",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Alert): ReactElement => {
-                    return <LabelsElement labels={item["labels"] || []} />;
-                  },
-                },
-                {
-                  field: {
-                    alertNumber: true,
-                    alertNumberWithPrefix: true,
-                  },
-                  title: "Alert Number",
-                  fieldType: FieldType.Element,
-                  getElement: (item: Alert): ReactElement => {
-                    if (!item.alertNumber) {
-                      return <EmptyValue />;
-                    }
-
-                    return (
-                      <span className="font-semibold text-gray-900">
-                        {item.alertNumberWithPrefix || `#${item.alertNumber}`}
-                      </span>
-                    );
-                  },
-                },
-                {
-                  field: {
-                    _id: true,
-                  },
-                  title: "Alert ID",
-                  fieldType: FieldType.ObjectID,
-                },
-              ],
-              modelId: modelId,
-            }}
-          />
-
-          {/*
-           * The project's own measurements worked out for this alert, under
-           * its other facts. Drawn only when the project shows some on alert
-           * pages.
-           */}
-          <EventMeasurementsCard
-            source={ALERT_EVENT_MEASUREMENTS}
-            eventId={modelId}
-            isEventOver={Boolean(durationEndDate)}
-            refreshKey={getEventMeasurementRefreshKey({
-              timeline: alertStateTimeline,
-            })}
-            headerLayout="stacked"
-          />
-
-          <OverviewCustomFields
-            modelId={modelId}
-            modelType={Alert}
-            customFieldType={AlertCustomField}
-            resourceName="Alert"
-            headerLayout="stacked"
-          />
-        </div>
-      </div>
+                  <DataAlertLineage alertId={modelId} />
+                </MountWhenTabOpened>
+              </div>
+            ),
+          },
+          {
+            name: "Runbooks",
+            children: (
+              <div className="space-y-6">
+                {/* The runbooks list reads when the tab is first opened (#12429). */}
+                <MountWhenTabOpened>
+                  <EntityRunbooks alertId={modelId} hideIfEmpty={false} />
+                </MountWhenTabOpened>
+              </div>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 };

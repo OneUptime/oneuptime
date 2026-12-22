@@ -1,7 +1,8 @@
 {
   /*
    * The project every file in this directory belongs to, unless a nearer
-   * tsconfig.json claims it (Dashboard, FeatureSet): exactly
+   * tsconfig.json claims it (Dashboard, FeatureSet, Telemetry, Workers):
+   * exactly
    * ../tsconfig.tests.rest.json, a part of the type-check `npm run compile`
    * runs. Its "include" and "exclude" are inherited and resolve against
    * packages/App, where they are written.

@@ -1,0 +1,14 @@
+{% set _contributors = ((contributors) if (((((contributors is defined and contributors is not none)) and (contributors)))) else ([])) %}{% set _avatarSize = ((avatarSize) if (((((avatarSize is defined and avatarSize is not none)) and (avatarSize)))) else ("h-8 w-8")) %}{% set _maxAvatars = ((maxAvatars) if (((((maxAvatars is defined and maxAvatars is not none)) and (maxAvatars)))) else (4)) %}{% set _date = ((date) if (((date is defined and date is not none))) else (none)) %}{% set _textClass = ((textClass) if (((((textClass is defined and textClass is not none)) and (textClass)))) else ("text-gray-500")) %}{% set _shown = js_slice(_contributors, 0, _maxAvatars) %}{% set _byline = "" %}{% if ((_contributors | length) == 1) %}{% set _byline = ("By " ~ display_name(_contributors[0])) %}{% elif ((_contributors | length) == 2) %}{% set _byline = ((("By " ~ display_name(_contributors[0])) ~ " & ") ~ display_name(_contributors[1])) %}{% elif ((_contributors | length) > 2) %}{% set _byline = (((("By " ~ display_name(_contributors[0])) ~ " & ") ~ (((_contributors | length) - 1))) ~ " others") %}{% endif %}
+{% if ((_contributors | length) > 0) %}
+<div class="flex items-center gap-3">
+  <div class="flex -space-x-2 shrink-0">
+    {% for c in (_shown or []) %}
+      <img loading="lazy" decoding="async" src="{{ c.profileImageUrl | safe }}" alt="{{ c.name | safe }}" title="{{ c.name | safe }}" class="{{ _avatarSize | safe }} rounded-full ring-2 ring-white shadow-sm bg-gray-100 object-cover">
+    {% endfor %}
+  </div>
+  <div class="text-[11px] leading-4 {{ _textClass | safe }}">
+    <span class="font-medium">{{ _byline | safe }}</span>
+    {% if _date %}<br/><span class="text-gray-400">{{ _date | safe }}</span>{% endif %}
+  </div>
+</div>
+{% endif %}

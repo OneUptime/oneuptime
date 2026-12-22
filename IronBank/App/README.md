@@ -7,7 +7,7 @@ scheduling, logs, metrics and traces in one place.
 This image is the OneUptime App, the server behind OneUptime's dashboard, API,
 background workers and telemetry ingestion. It is the Enterprise Edition, which
 every OneUptime release publishes on Docker Hub as `oneuptime/app:enterprise-<version>`,
-on Iron Bank's Node.js 26 image. Beyond core monitoring, it adds SCIM
+on Iron Bank's Debian 12 image. Beyond core monitoring, it adds SCIM
 provisioning, audit logs, team compliance rules, database backups and instance
 health dashboards.
 
@@ -26,14 +26,29 @@ back on without a restart.
 
 ## How it is built
 
-The Dockerfile copies `/usr/src` (the App, its shared code, `ee/` and its built
-web frontends) out of the release's image, which `hardening_manifest.yaml` pins
-by digest, onto Iron Bank's Node.js 26 image. Both images are Node.js 26 on
-Alpine 3.24. It then adds `bash`, `curl` and the PostgreSQL clients that backups
-use from Alpine's repositories, and sets the release's environment, user and
-start command. The source is
+The Dockerfile copies these out of the release's image, which
+`hardening_manifest.yaml` pins by digest:
+- the App, `/usr/local/bin/oneuptime`, one Rust binary: the Enterprise
+  Edition's server;
+- its health check, `/usr/local/bin/oneuptime-healthcheck`;
+- `pg_dump` and `pg_restore` for PostgreSQL 16, 17 and 18, which database
+  backups run, in `/usr/lib/postgresql`, with the release's `libpq.so.5`
+  (Debian 12's is PostgreSQL 15's);
+- `/usr/src`: the web frontends' built files and pages, the docs and the API
+  reference, and what the App serves at `/install` (the agents and the install
+  scripts).
+
+These go onto Iron Bank's Debian 12 image: the release's image is distroless
+Debian 12, so the binaries run unchanged. The Dockerfile then installs
+`ca-certificates`, and the libraries the PostgreSQL tools link:
+`libgssapi-krb5-2`, `libldap-2.5-0`, `liblz4-1` and `libzstd1`.
+
+It sets the release's environment, entrypoint (`/usr/local/bin/oneuptime`) and
+health check. The source is
 [IronBank/App](https://github.com/OneUptime/oneuptime/tree/main/IronBank/App)
 in OneUptime's repository.
+
+The container runs as user and group 65532 (`nonroot`), as the release's does.
 
 ## Running it
 
@@ -52,7 +67,7 @@ helm install my-oneuptime oneuptime/oneuptime \
 | | |
 | --- | --- |
 | Port | 3002 (HTTP) |
-| User | `node` (UID 1000) |
+| User | `nonroot` (65532) |
 | Health | `GET /status/live` and `GET /status/ready` |
 | Configuration | Environment variables: see OneUptime's [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) |
 

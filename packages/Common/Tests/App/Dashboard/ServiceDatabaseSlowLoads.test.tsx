@@ -675,6 +675,7 @@ async function mountPainted(overview: OverviewCase): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.clear();
   getItemMock.mockReset();
   getListMock.mockReset();
@@ -741,6 +742,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   jest.useRealTimers();
 });
 

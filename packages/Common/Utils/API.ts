@@ -85,6 +85,16 @@ export interface RequestOptions {
    */
   retryOnlyOnRetryableErrors?: boolean | undefined;
   /*
+   * The caller's own rule for which failures may be retried, for a request
+   * it must not send twice: a failure is retried only when this answers
+   * true for it - and, with retryOnlyOnRetryableErrors too, only when
+   * isRetryableError does as well. It can only narrow the retries, never add
+   * one. It is handed what the attempt threw: an AxiosError for a request
+   * that got no answer or an error answer. A rule that throws answers no.
+   * (A request to the Notification service: NotificationServiceRetry.)
+   */
+  retryOnlyWhen?: ((error: unknown) => boolean) | undefined;
+  /*
    * Wall-clock budget for the whole call, every attempt and backoff
    * included. No attempt is started that the budget cannot pay for, so N
    * retries of a request that times out can no longer take N x timeout and
@@ -93,6 +103,15 @@ export interface RequestOptions {
    */
   totalTimeoutInMs?: number | undefined;
   timeout?: number | undefined;
+  /*
+   * Bound the whole wall-clock duration of each individual attempt — from
+   * send through reading the entire response body — to `timeout` by aborting
+   * the in-flight request via an AbortController. Axios's `timeout` is a
+   * wall-clock timer only until response headers arrive and becomes an idle
+   * socket timeout afterwards, so a server that sends headers and trickles a
+   * byte at a time can otherwise hold a request open indefinitely (#8970).
+   */
+  abortAttemptOnTimeout?: boolean | undefined;
   doNotFollowRedirects?: boolean | undefined;
   /*
    * For a request that carries a key OneUptime's own components present -
@@ -225,6 +244,14 @@ export default class API {
   public static readonly DEFAULT_MAX_BACKOFF_IN_MS: number = 60 * 1000;
 
   /*
+   * Small margin above `timeout` for the per-attempt AbortController timer
+   * (`abortAttemptOnTimeout`): lets axios's own connect/header timeout fire
+   * retryable ECONNABORTED first when no headers arrive at all, while cutting
+   * off a server that sends headers and trickles its body right after `timeout`.
+   */
+  private static readonly ATTEMPT_ABORT_GRACE_IN_MS: number = 50;
+
+  /*
    * 4xx responses are the server saying the request itself is wrong, and
    * resending it byte-for-byte gets the same answer — except for these three,
    * which say "not now" rather than "not ever".
@@ -346,8 +373,15 @@ export default class API {
     return error;
   }
 
+  /*
+   * The headers of an answer that worked, as its client reads them: the
+   * Dashboard's keeps the permission snapshots they say changed. Handed the
+   * headers its request went out with too, for what an answer is about:
+   * the project its tenantid named.
+   */
   protected static async onResponseSuccessHeaders(
     headers: Dictionary<string>,
+    _requestHeaders?: Dictionary<string> | undefined,
   ): Promise<Dictionary<string>> {
     return Promise.resolve(headers);
   }
@@ -745,8 +779,56 @@ export default class API {
       for (let attempt: number = 0; attempt <= maxRetries; attempt++) {
         attempts++;
 
+        let attemptAbortTimer: ReturnType<typeof setTimeout> | null = null;
+        let onCallerAbort: (() => void) | null = null;
+        let attemptOptions: AxiosRequestConfig = axiosOptions;
+        let attemptSignal: AbortSignal | undefined = options?.signal;
+
+        if (
+          options?.abortAttemptOnTimeout &&
+          options.timeout !== undefined &&
+          options.timeout > 0
+        ) {
+          const controller: AbortController = new AbortController();
+          attemptSignal = controller.signal;
+
+          if (options.signal) {
+            if (options.signal.aborted) {
+              controller.abort();
+            } else {
+              onCallerAbort = (): void => {
+                controller.abort();
+              };
+              options.signal.addEventListener("abort", onCallerAbort, {
+                once: true,
+              });
+            }
+          }
+
+          attemptOptions = {
+            ...axiosOptions,
+            signal: controller.signal,
+          };
+
+          attemptAbortTimer = setTimeout(() => {
+            controller.abort();
+          }, options.timeout + API.ATTEMPT_ABORT_GRACE_IN_MS);
+        }
+
+        const clearAttemptDeadline: () => void = (): void => {
+          if (attemptAbortTimer) {
+            clearTimeout(attemptAbortTimer);
+            attemptAbortTimer = null;
+          }
+
+          if (options?.signal && onCallerAbort) {
+            options.signal.removeEventListener("abort", onCallerAbort);
+            onCallerAbort = null;
+          }
+        };
+
         try {
-          const axiosResult: AxiosResponse = await axios(axiosOptions);
+          const axiosResult: AxiosResponse = await axios(attemptOptions);
 
           if (options?.responseBodyBudget) {
             axiosResult.data = await API.readBudgetedResponseBody(
@@ -755,31 +837,37 @@ export default class API {
               options.limitRedirectResponseBody || false,
               method === HTTPMethod.HEAD,
               options.maximumResponseBytes,
-              options.signal,
+              attemptSignal,
             );
           }
 
+          clearAttemptDeadline();
           result = axiosResult;
 
           break;
         } catch (e) {
           if (e instanceof BadDataException) {
+            clearAttemptDeadline();
             throw e;
           }
 
-          if (
-            options?.responseBodyBudget &&
-            axios.isAxiosError(e) &&
-            e.response
-          ) {
-            e.response.data = await API.readBudgetedResponseBody(
-              e.response,
-              options.responseBodyBudget,
-              options.limitRedirectResponseBody || false,
-              method === HTTPMethod.HEAD,
-              options.maximumResponseBytes,
-              options.signal,
-            );
+          try {
+            if (
+              options?.responseBodyBudget &&
+              axios.isAxiosError(e) &&
+              e.response
+            ) {
+              e.response.data = await API.readBudgetedResponseBody(
+                e.response,
+                options.responseBodyBudget,
+                options.limitRedirectResponseBody || false,
+                method === HTTPMethod.HEAD,
+                options.maximumResponseBytes,
+                attemptSignal,
+              );
+            }
+          } finally {
+            clearAttemptDeadline();
           }
 
           if (attempt >= maxRetries) {
@@ -792,6 +880,17 @@ export default class API {
            * ladder of backoffs that cannot change the answer.
            */
           if (options?.retryOnlyOnRetryableErrors && !API.isRetryableError(e)) {
+            throw e;
+          }
+
+          /*
+           * A request its caller must not send twice is sent again only for
+           * a failure the caller's rule says is safe: nothing else is.
+           */
+          if (
+            options?.retryOnlyWhen &&
+            !API.isRetriedByRule(options.retryOnlyWhen, e)
+          ) {
             throw e;
           }
 
@@ -825,7 +924,10 @@ export default class API {
         throw new APIException("No response received from server.");
       }
 
-      const response: HTTPResponse<T> = await this.readAnswer<T>(result);
+      const response: HTTPResponse<T> = await this.readAnswer<T>(
+        result,
+        finalHeaders,
+      );
 
       this.notifyRequestComplete(options, {
         method: method,
@@ -1137,6 +1239,22 @@ export default class API {
     return API.RETRYABLE_CLIENT_ERROR_STATUS_CODES.has(statusCode);
   }
 
+  /*
+   * Whether a caller's retryOnlyWhen rule lets this failure be retried. Only
+   * a plain yes does: a rule that throws, or answers anything but true, is a
+   * no, so a broken rule can never send a request twice.
+   */
+  private static isRetriedByRule(
+    rule: (error: unknown) => boolean,
+    error: unknown,
+  ): boolean {
+    try {
+      return rule(error) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * How long to wait before the attempt that follows `attempt` (0-based).
    */
@@ -1208,8 +1326,9 @@ export default class API {
 
   /*
    * The answer to a request that worked, read: its headers
-   * (onResponseSuccessHeaders, where the UI keeps the permissions they
-   * carry) and its body (HTTPResponse). Whatever throws while it is read is
+   * (onResponseSuccessHeaders, where the UI keeps the permission snapshots
+   * they say changed - handed the request's own headers too) and its body
+   * (HTTPResponse). Whatever throws while it is read is
    * an UnreadableAnswerException (#8413), with the answer's status and
    * whatever reference its body names - never a plain APIException with a
    * copy of the words thrown, which the browser drew as they came: "Array
@@ -1224,10 +1343,14 @@ export default class API {
       | Array<BaseModel>
       | AnalyticsBaseModel
       | Array<AnalyticsBaseModel>,
-  >(result: AxiosResponse): Promise<HTTPResponse<T>> {
+  >(
+    result: AxiosResponse,
+    requestHeaders: Dictionary<string>,
+  ): Promise<HTTPResponse<T>> {
     try {
       result.headers = await this.onResponseSuccessHeaders(
         result.headers as Dictionary<string>,
+        requestHeaders,
       );
 
       return new HTTPResponse<T>(

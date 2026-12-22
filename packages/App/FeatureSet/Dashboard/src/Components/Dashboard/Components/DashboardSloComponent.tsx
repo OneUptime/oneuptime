@@ -253,7 +253,7 @@ const getPlaceholder: GetPlaceholderFunction = (data: {
         className={`w-10 h-10 rounded-full flex items-center justify-center ${data.iconBackgroundClassName}`}
       >
         <div className={`h-5 w-5 ${data.iconClassName}`}>
-          <Icon icon={data.icon} />
+          <Icon icon={data.icon} className="h-5 w-5" />
         </div>
       </div>
       {data.titleElement ? (

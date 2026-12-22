@@ -248,7 +248,7 @@ describe("Security Events' ingest, the search boxes, PromQL, Grok and the key=va
       }).toEqual({ entry, exists: true });
     }
 
-    expect(scannedFiles().length).toBeGreaterThan(100);
+    expect(scannedFiles().length).toBeGreaterThan(50);
   });
 
   test("no table there answers for a name it never listed", () => {

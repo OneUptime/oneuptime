@@ -18,6 +18,7 @@ import {
 import "./SloMetricQueryFieldElements";
 import SloStatusPill from "../../Components/Slo/SloStatusPill";
 import SloDeploymentsCell from "../../Components/Slo/SloDeploymentsCell";
+import SloBudgetRemainingCell from "../../Components/Slo/SloBudgetRemainingCell";
 import SloStatusSummaryCards from "../../Components/Slo/SloStatusSummaryCards";
 import {
   applySloStatusSummaryTile,
@@ -49,7 +50,6 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { Gray500, Slate500 } from "Common/Types/BrandColors";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
-import { getSloBudgetTier, SloBudgetTier } from "Common/Utils/Slo/SloHealth";
 import {
   formatSloBurnRate,
   formatSloPercent,
@@ -64,14 +64,7 @@ import LabelsElement from "Common/UI/Components/Label/Labels";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
-import React, {
-  Fragment,
-  FunctionComponent,
-  MutableRefObject,
-  ReactElement,
-  useRef,
-  useState,
-} from "react";
+import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import {
   getGlobalTranslator,
   translatePlural,
@@ -149,19 +142,6 @@ const formatPercent: FormatPercentFunction = (
     formatSloPercent(value, SLI_DECIMALS, getGlobalTranslator()) ??
     EMPTY_VALUE_MARK
   );
-};
-
-/*
- * Tailwind classes per budget tier. The tier itself comes from the shared,
- * unit-tested helper so the colour always agrees with the SLO's own at-risk
- * threshold — the previous hardcoded `remaining <= 20` rendered an SLO with a
- * 50% threshold green while the worker had already moved it to At Risk.
- */
-const BUDGET_TIER_TEXT_CLASS: Record<SloBudgetTier, string> = {
-  [SloBudgetTier.Healthy]: "text-emerald-700",
-  [SloBudgetTier.AtRisk]: "text-amber-700",
-  [SloBudgetTier.Exhausted]: "text-red-700",
-  [SloBudgetTier.Unknown]: "text-gray-400",
 };
 
 export type GetSloTableColumnsFunction = () => Columns<ServiceLevelObjective>;
@@ -316,25 +296,7 @@ export const getSloTableColumns: GetSloTableColumnsFunction =
         title: "Budget Remaining",
         type: FieldType.Element,
         getElement: (item: ServiceLevelObjective): ReactElement => {
-          const remaining: number | undefined | null =
-            item.errorBudgetRemainingPercentage;
-
-          if (remaining === undefined || remaining === null) {
-            return <TableEmptyValue />;
-          }
-
-          const tier: SloBudgetTier = getSloBudgetTier({
-            errorBudgetRemainingPercentage: remaining,
-            atRiskThresholdPercentage: item.atRiskThresholdPercentage,
-          });
-
-          return (
-            <span
-              className={`text-sm font-medium ${BUDGET_TIER_TEXT_CLASS[tier]}`}
-            >
-              {getValueOrQuietDash(formatPercent(remaining))}
-            </span>
-          );
+          return <SloBudgetRemainingCell slo={item} />;
         },
       },
       {
@@ -483,6 +445,10 @@ export const SLO_TABLE_SELECT_MORE_FIELDS: Select<ServiceLevelObjective> = {
   isEnabled: true,
   isArchived: true,
   atRiskThresholdPercentage: true,
+  errorBudgetRemainingSeconds: true,
+  errorBudgetTotalSeconds: true,
+  errorBudgetRemainingEvents: true,
+  errorBudgetTotalEvents: true,
   // What It Measures: a request SLO's services, in place of monitors.
   sliType: true,
   services: {
@@ -570,9 +536,6 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
     });
   };
 
-  const [summaryRefreshCount, setSummaryRefreshCount] = useState<number>(0);
-  const hasFetchedTableRef: MutableRefObject<boolean> = useRef<boolean>(false);
-
   return (
     <Fragment>
       <SloStatusSummaryCards
@@ -580,7 +543,13 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
         facetSelections={facetSelections}
         facetOperators={facetOperators}
         onTileClick={onSummaryTileClick}
-        refreshToken={summaryRefreshCount.toString()}
+        /*
+         * Read again when the page's list starts over for its first SLO. As
+         * SLOs change it reads again on its own, at most every 30 s, and a
+         * change made from the list reads it at once: not with the table's
+         * reads below (#12442).
+         */
+        refreshToken={firstRun.refreshToken}
       />
       <ModelTable<ServiceLevelObjective>
         modelType={ServiceLevelObjective}
@@ -600,21 +569,6 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
         emptyState={firstRun.getEmptyState(facetEmptyState)}
         onFetchSuccess={(data: Array<ServiceLevelObjective>) => {
           onResourcesFetched(data);
-
-          /*
-           * The strip's counts move when statuses or the set of live SLOs do
-           * - a bulk archive, the Refresh button picking up the worker's
-           * latest evaluation - and each of those ends in a table refetch.
-           * So every refetch after the first load (which the strip's own
-           * mount already counted) asks it to recount.
-           */
-          if (hasFetchedTableRef.current) {
-            setSummaryRefreshCount((count: number): number => {
-              return count + 1;
-            });
-          }
-
-          hasFetchedTableRef.current = true;
         }}
         isDeleteable={true}
         getDeleteConfirmation={usedBy.getDeleteConfirmation}

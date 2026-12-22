@@ -187,9 +187,32 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 نتیجهٔ هر تلاش در گزارش آنکال فرد ثبت می‌شود، با نام کانال و وضعیتی که سرویس شما پاسخ داد، و هرگز با URL. فراخوانی که تحویل نشود، سیاست آنکال را متوقف نمی‌کند: اگر کسی تأیید نکند، طبق معمول تشدید می‌شود. اگر سرویس شما تنها راه رسیدن به افراد است، یک قاعدهٔ ایمیل یا پیامک را پایین‌تر در قواعدتان نگه دارید.
 
+### وقتی یک کانال دیگر نمی‌رساند
+
+در صفحهٔ **کانال‌های سفارشی**، **وضعیت** هر کانال می‌گوید فراخوان‌هایش چگونه می‌روند. **ناموفق** می‌گوید از کی دیگر نمی‌رسند، و چرا: وضعیتی که سرویس شما پاسخ داد، مانند HTTP 503، یا اینکه به‌موقع پاسخ نداد، اتصال را رد کرد، نام میزبانی دارد که پیدا نمی‌شود، یا یک گواهی TLS دارد که OneUptime آن را رد می‌کند. **کار می‌کند** می‌گوید آخرین بار کی فراخوانی رسید، و **آزموده‌نشده** که هنوز هیچ فراخوان یا آزمایشی از آن نگذشته است. هرگز نشانی URL را نمی‌گوید.
+
+تا وقتی کانالی که روشن است ناموفق است، سلامت OneUptime در داشبورد مدیریت آن را فهرست می‌کند، به‌عنوان چیزی که باید رفع شود اگر همه را فرامی‌خواند. مدیران ارشد با [اعلان‌های قطعی](/docs/emails/email-providers#باخبر-شدن-وقتی-ایمیل-یا-پرابها-از-کار-میافتند) خود باخبر می‌شوند، و یک بار دیگر وقتی کانال‌ها دوباره می‌رسانند.
+
+فراخوان یا **ارسال آزمایشی** بعدی که برسد آن را پاک می‌کند. ذخیرهٔ URL یا راز امضای دیگری کانال را دوباره **آزموده‌نشده** می‌کند.
+
 ## درخواست‌های آزمایشی
 
 دکمهٔ **ارسال آزمایشی** در صفحهٔ Admin Dashboard یا در روش‌های اعلان یک فرد، درخواستی می‌فرستد که در آن `event` برابر `test` است، فردی که دکمه را زد در `user` می‌آید، و `notificationId`، `record` و `actions` برابر `null` هستند. از آن برای آزمودن سرویس خود پیش از رسیدن یک فراخوان واقعی استفاده کنید.
+
+## MQTT Broker Transport
+
+In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+
+1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
+2. On the **MQTT Broker** step, configure:
+   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
+   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
+   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
+3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+
+OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+
+For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
 
 ## بدون پروانه
 

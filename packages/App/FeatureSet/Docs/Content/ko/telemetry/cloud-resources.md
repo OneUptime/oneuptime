@@ -626,7 +626,6 @@ stateDiagram-v2
 | 변수 | 기본값 | 의미 |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | 리소스가 보관되기까지 메트릭이 없는 일수(최소 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | 발견 과정이 더 만들기를 멈추기 전까지 프로젝트가 가질 수 있는 활성 리소스 수(`0`이면 발견을 끔) |
 
 ## 리소스 경고
 

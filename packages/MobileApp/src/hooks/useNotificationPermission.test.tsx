@@ -230,4 +230,26 @@ describe("Allow Notifications", () => {
     expect(result.current.isAsking).toBe(false);
     expect(requestPushRegistration).not.toHaveBeenCalled();
   });
+
+  test("returning from OS Settings after granting notifications immediately registers for push", async () => {
+    osAnswer = { status: "denied", canAskAgain: false };
+
+    const { result } = await renderPermission();
+
+    await waitFor(() => {
+      expect(result.current.state).toBe(NotificationPermissionState.Denied);
+    });
+    expect(requestPushRegistration).not.toHaveBeenCalled();
+
+    osAnswer = { status: "granted", canAskAgain: true };
+
+    await act(async () => {
+      appStateListener?.("active");
+    });
+
+    await waitFor(() => {
+      expect(result.current.state).toBe(NotificationPermissionState.Granted);
+    });
+    expect(requestPushRegistration).toHaveBeenCalledTimes(1);
+  });
 });

@@ -83,6 +83,7 @@ import {
 import { DeleteConfirmation } from "Common/UI/Components/ModelTable/BaseModelTable";
 import CloudflareBlockingModal from "./CloudflareBlocking/CloudflareBlockingModal";
 import CrowdSecSendAlertsModal from "./CrowdSec/CrowdSecSendAlertsModal";
+import NeuVectorSendAlertsModal from "./NeuVector/NeuVectorSendAlertsModal";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import {
   BLOCKING_ATTENTION_DETAIL,
@@ -134,7 +135,7 @@ A connection brings in what one security product finds, such as a SIEM, an EDR o
 
 - Each poll imports the product's new records as OCSF security events attributed to it. Records are read by the time the **source created them**, so a detection about yesterday that the source created this morning is still picked up.
 - The first poll looks back 24 hours. Bring in older records with a historical import from **Diagnostics**.
-- A CrowdSec connection is never polled: its **Send alerts** gives the notification that sends CrowdSec's alerts to it, and says when the first one arrives.
+- Pushed connections (such as CrowdSec and NeuVector) are never polled: their **Send alerts** dialog gives the webhook or notification setup and says when the first alert arrives.
 - Each provider's setup guide lists the roles, scopes and console locations for every value the form asks for.
 
 ## Testing and Health
@@ -983,16 +984,27 @@ const SecurityEventConnectionsTable: FunctionComponent = (): ReactElement => {
         />
       )}
 
-      {sendAlertsItem && (
-        <CrowdSecSendAlertsModal
-          key={sendAlertsItem.id?.toString()}
-          connection={sendAlertsItem}
-          onClose={(): void => {
-            setSendAlertsItem(null);
-            refresh();
-          }}
-        />
-      )}
+      {sendAlertsItem &&
+        (sendAlertsItem.provider ===
+        SecurityEventConnectorProvider.NeuVector ? (
+          <NeuVectorSendAlertsModal
+            key={sendAlertsItem.id?.toString()}
+            connection={sendAlertsItem}
+            onClose={(): void => {
+              setSendAlertsItem(null);
+              refresh();
+            }}
+          />
+        ) : (
+          <CrowdSecSendAlertsModal
+            key={sendAlertsItem.id?.toString()}
+            connection={sendAlertsItem}
+            onClose={(): void => {
+              setSendAlertsItem(null);
+              refresh();
+            }}
+          />
+        ))}
 
       {blockingItem && (
         <CloudflareBlockingModal

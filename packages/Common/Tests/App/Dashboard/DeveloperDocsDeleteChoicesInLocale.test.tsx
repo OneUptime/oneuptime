@@ -71,8 +71,12 @@ jest.mock("react-router-dom", () => {
   };
 });
 
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const getListMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const getListMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {

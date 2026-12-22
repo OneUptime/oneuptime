@@ -105,6 +105,7 @@ const DETAIL_KEYS: ReadonlySet<string> = new Set<string>([
   "appIdentifier",
   "functionIdentifier",
   "resourceIdentifier",
+  "telemetryServiceName",
   "cloudPlatform",
   "cloudAccountId",
   "cloudRegion",
@@ -763,7 +764,14 @@ export const DISCOVERED_RESOURCES: Array<DiscoveredResource> = [
     "DOCKER_SWARM_CLUSTER_VIEW_SETTINGS",
   ),
   matchedOnName("IoTFleet", "IoT", null, "IOT_FLEET_VIEW_SETTINGS"),
-  matchedOnName("Service", "Service", "Index.tsx", "SERVICE_VIEW_SETTINGS"),
+  identified(
+    "Service",
+    "Service",
+    "Index.tsx",
+    "SERVICE_VIEW_SETTINGS",
+    ["telemetryServiceName"],
+    ["telemetryServiceName"],
+  ),
 ];
 
 /*

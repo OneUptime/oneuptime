@@ -14,7 +14,7 @@ import {
   getMonitoringIntervalOptions,
 } from "../../../FeatureSet/Dashboard/src/Utils/MonitorIntervalDropdownOptions";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";

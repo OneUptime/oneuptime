@@ -3,7 +3,6 @@ import UUID from "../Utils/UUID";
 import DatabaseProperty from "./Database/DatabaseProperty";
 import BadDataException from "./Exception/BadDataException";
 import { JSONObject, ObjectType } from "./JSON";
-import { FindOperator } from "typeorm";
 import { refusedValue } from "../Utils/RefusedValue";
 
 // UUID validation regex - matches standard UUID format
@@ -55,8 +54,12 @@ export default class ObjectID extends DatabaseProperty {
   /**
    * Time-ordered id (RFC 9562 UUIDv7: 48-bit unix-ms prefix + random).
    * Use for analytics-row `_id`s — time-ordered ids cluster ClickHouse
-   * inserts and compress dramatically better than random v4 UUIDs.
-   * Postgres entity ids keep using `generate()` (random v4).
+   * inserts and compress dramatically better than random v4 UUIDs. New
+   * rows of Postgres tables marked @TimeOrderedIds (feeds, timelines,
+   * logs) take them too, so each insert lands next to the last one in the
+   * primary key's index (Types/Database/TimeOrderedIds). Every other
+   * Postgres id stays random: `generate()`, or the column's
+   * uuid_generate_v4() default.
    */
   public static generateTimeOrdered(): ObjectID {
     return new this(UUID.generateTimeOrdered());
@@ -75,9 +78,7 @@ export default class ObjectID extends DatabaseProperty {
     });
   }
 
-  protected static override toDatabase(
-    value: ObjectID | FindOperator<ObjectID>,
-  ): string | null {
+  protected static override toDatabase(value: ObjectID): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new ObjectID(value);

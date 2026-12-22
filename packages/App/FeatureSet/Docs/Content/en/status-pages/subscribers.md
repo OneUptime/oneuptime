@@ -85,7 +85,6 @@ Each signup sends its contact a message at once, a confirmation email, an SMS, a
 | What is limited | Limit |
 | --- | --- |
 | Signups from one network | 60 in 15 minutes |
-| Signups and management links by SMS from one network, together | 10 in 15 minutes |
 | Management links asked for from one network | 30 in 15 minutes |
 | Signups of one email address, phone number, Slack or Microsoft Teams channel, or webhook, on all status pages together | 10 in an hour |
 | Management links for one email address or phone number on all status pages together, or for one Slack or Microsoft Teams workspace name on one status page | 5 in an hour |
@@ -98,7 +97,7 @@ Each limit per network also counts the addresses of one IPv6 /64 together, at te
 
 **What your team sends counts too.** Nothing limits how fast your team adds subscribers, on the dashboard, in bulk, through the API or by a workflow. But the message an added subscriber is sent, the email asking it to confirm or the message saying it is subscribed, counts toward that contact's 10 signups in an hour, and past them that add is refused with `429`. A subscriber added without a message is never counted: **Subscribe them now** for an email address, or **Send a welcome message** turned off for the other channels. If the rate limiter cannot be reached, your team's adds go on uncounted.
 
-Asking for a password reset link on the status page's sign-in page is limited the same way, and counted whether or not the address is a private user of the page: 5 reset emails to one address in an hour, on all status pages together, and 30 from one network in 15 minutes. Asking for a sign-in link on the sign-in page is limited too, and counted whether or not the address is a private user of the page: 10 emails to one address in an hour, on all status pages together, and 30 from one network in 15 minutes. An invitation, to a private status page or to a project, is counted per address in the project that sends it: 10 from one project to one address in an hour, both kinds together, and 50 to one address from all projects together.
+Asking for a password reset link on the status page's sign-in page is limited the same way, and counted whether or not the address is a private user of the page: 5 reset emails to one address in an hour, on all status pages together, and 30 from one network in 15 minutes. Asking for a sign-in link on the sign-in page is limited too, and counted whether or not the address is a private user of the page: 10 emails to one address in an hour, on all status pages together, and 30 from one network in 15 minutes.
 
 On a self-hosted installation, these environment variables of the OneUptime app change the limits:
 
@@ -107,7 +106,6 @@ On a self-hosted installation, these environment variables of the OneUptime app 
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | The window of the limits per network, in seconds. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | The window of the limits per contact, in seconds. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Signups from one address per window. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Signups and management links by SMS from one address per window, together. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Management links asked for from one address per window. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Signups of one contact per window. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Management links for one contact per window. |
@@ -115,10 +113,8 @@ On a self-hosted installation, these environment variables of the OneUptime app 
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | Private user password reset emails to one address per window. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Private user sign-in links asked for from one address per window. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | Private user sign-in link emails to one address per window. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitations from one project to one address per window, to its private status pages and teams together. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitations to one address per window, from all projects together. |
 
-Neither `config.env` nor the Helm chart's values pass them on: add them to the environment of the `app` container yourself, with `app.extraEnv`, or the chart-wide `extraEnv`, in the Helm chart, or in a `docker-compose.override.yml` for Docker Compose. `TRUSTED_PROXY_HOPS` decides which address the limits per network count.
+On Docker Compose, set them in `config.env` and run `npm start` again. The Helm chart's values do not pass them on: add them to the environment of the `app` container yourself, with `app.extraEnv`, or the chart-wide `extraEnv`. `TRUSTED_PROXY_HOPS` decides which address the limits per network count.
 
 ## Letting subscribers choose resources and event types
 
@@ -218,7 +214,7 @@ Only the title has to be typed: everything else has a default, so **Next** walks
 
 **States of your own.** An event is in progress in **Ongoing** and in every state of your own placed between **Ongoing** and **Ended** - a "Verifying" step, say. A state of your own placed before **Ongoing** has not started yet, and one placed after **Ended** - "Reviewing" - is over. Everything that asks whether an event is in progress asks this one rule. Such an event is listed as ongoing on its status pages - on the overview, on the event's own page and in the RSS feed - and in the **Ongoing** lists under **Scheduled Maintenance** and **Home**, their menu badges and the **Ongoing maintenance** tile on **Home**, and the Microsoft Teams app lists it as ongoing maintenance. Its monitors stay in maintenance, the network sites and telemetry series it covers stay silenced, and SLO burn-rate alerts on its monitors are held back. At its **Ends At** it is ended the way an ongoing event is, and its subscribers are told if **When the event ends** is on. Moving it from **Ongoing** or "Verifying" straight into a state of your own placed after **Ended** ends it the way **Ended** does: its monitors go back to operational, and the event's header shows how long it took. Moving it on from **Ongoing** to "Verifying", or from **Ended** to "Reviewing", starts or ends nothing again. A state's place is its place in the list on the **Maintenance State** page, under **Scheduled Maintenance → Settings**.
 
-**Waiting to start, over and complete.** The same place says the rest. An event waits for its **Starts At** in **Scheduled** and in every state of your own placed between **Scheduled** and **Ongoing** - a "Confirmed" step, say. At its start time it starts from there the way it starts from **Scheduled**: it moves into **Ongoing**, its monitors change to its **Change Monitor Status to**, its owners are told and its subscribers too if **When the event starts** is on. Until then it is listed among the events to come - on its status pages' overview, scheduled events page and RSS feed, and when someone asks the Microsoft Teams app for scheduled maintenance - and the reminders before the event still go out to its subscribers. Its feed and its status page's timeline show such a state with the clock they show for **Scheduled**. A state of your own placed before **Scheduled** - a "Draft" or an approval step - has not started either, but waits for a person: nothing starts an event there at its time, and it is not listed as coming up. An event is over in **Ended**, in **Completed** and in every state of your own placed after **Ended**, and the event's **Overview** treats it as over everywhere - its header, its **Measurements** card and the timeline it shows. It is complete in **Completed** and in every state of your own placed after it - "Archived": that is what stops its owners' reminders (**Remind until event is Completed**), what Slack and Microsoft Teams refuse **Mark as Complete** for, and what its feed and its status page's timeline mark as done. In **Ended**, or in "Reviewing" between **Ended** and **Completed**, it is over but not complete yet.
+**Waiting to start, over and complete.** The same place says the rest. An event waits for its **Starts At** in **Scheduled** and in every state of your own placed between **Scheduled** and **Ongoing** - a "Confirmed" step, say. At its start time it starts from there the way it starts from **Scheduled**: it moves into **Ongoing**, its monitors change to its **Change Monitor Status to**, its owners are told and its subscribers too if **When the event starts** is on. Until then it is listed among the events to come - on its status pages' overview, scheduled events page and RSS feed, and when someone asks the Microsoft Teams app for scheduled maintenance - and the reminders before the event still go out to its subscribers. Its feed and its status page's timeline show such a state with the clock they show for **Scheduled**. A state of your own placed before **Scheduled** - a "Draft" or an approval step - has not started either, but waits for a person: nothing starts an event there at its time, and it is not listed as coming up. An event is over in **Ended**, in **Completed** and in every state of your own placed after **Ended**, and the event's **Overview** treats it as over everywhere - its header, its **Measurements** card and the timeline it shows. It is complete in **Completed** and in every state of your own placed after it - "Archived": that is what stops its owners' reminders (**While it is in progress**), what Slack and Microsoft Teams refuse **Mark as Complete** for, and what its feed and its status page's timeline mark as done. In **Ended**, or in "Reviewing" between **Ended** and **Completed**, it is over but not complete yet.
 
 **Network sites follow every change of state.** The network sites an event covers stop counting its planned outage against the sites above them while it is in progress. Each change of the event's state works their status out again at once, in both directions - also when it moves back, as it does when the entry of the state it is in is deleted from its **State Timeline**: moved back from "Verifying" to **Scheduled**, it stops silencing them right away rather than at the next sweep, which still runs every five minutes as a safety net.
 
@@ -249,7 +245,7 @@ An incident's messages — created, state changed, public note and postmortem �
 
 Subscribers hear about an incident's postmortem once, when it is published: the first time the status page shows it. The status page shows a postmortem when **Publish on Status Page** is on and the postmortem has a note; its attachments are shown with the note, never without it. So switching publishing on over a written note publishes it, and so does writing the note of a postmortem that is switched on. **Notify Subscribers**, on the same form, decides whether they are told at all. After that:
 
-- **Saving it again tells nobody.** The **Edit Postmortem Note** form sends the whole postmortem with every save, and an API client, Terraform or a workflow may write the whole incident back; what was already published is not news.
+- **Saving it again tells nobody.** The **Edit Publishing** form sends **Publish on Status Page** with every save, and an API client, Terraform or a workflow may write the whole incident back; what was already published is not news.
 - **Editing a published postmortem tells nobody either.** The status page shows the new note at once, and the incident feed records it once, as **Postmortem Note updated**, but subscribers were told already. Whitespace around the note does not count as a change.
 - **Taking it off the status page tells nobody, and publishing it again tells them again**: they saw it go. Emptying the note of a published postmortem takes it off the status page too.
 - **A postmortem switched on with no note shows nothing**, so nobody is told until its note is written.
@@ -360,7 +356,7 @@ Every subscriber notification has a status of its own, next to what it is about.
 | **Notifications Being Sent** | **Notifying subscribers**      | The job is working through the subscribers.                                                                       |
 | **Notifications Sent**       | **Subscribers notified**       | It went out. See below for what that means.                                                                       |
 | **Failed**                   | **Notification failed**        | Not every subscriber was sent it, or the send stopped. The message says what was sent and what **Retry** does.    |
-| **Notifications skipped.**   | **Subscribers not notified**   | Nothing was meant to be sent, for example because the incident is hidden from status pages. The message says why. |
+| **Notifications skipped.**   | **Subscribers not notified**   | Nothing was sent — for example because the incident is hidden from status pages, no status page lists it, or no subscriber matched. The message says why. |
 
 ### How a send is counted
 
@@ -371,7 +367,7 @@ The notifications of incidents and incident episodes — created, state changed,
 - **Every subscriber is reached.** A status page's subscribers are read 10,000 at a time until the last one, with 20 messages in flight at once. A notification stops starting new messages 20 minutes after it started: the status pages and subscribers it did not reach by then are listed as not sent, and it is marked **Failed**.
 - **The counts are recorded per status page.** The status message lists, for each status page, how many messages were sent and failed on each channel, for example `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` The **Subscriber Notification Sent** entry in the incident's feed lists the same counts with the subject each page's email went out with. **Notification Logs** on each status page shows every message.
 
-Scheduled maintenance and announcement notifications are not counted this way yet. Their messages are handed to the senders without waiting for an answer, so **Notifications Sent** means they were handed over, and one send reaches at most 10,000 subscribers of each status page.
+Scheduled maintenance and announcement notifications are not counted this way yet. Their messages are handed to the senders in paginated batches without waiting for an answer, so **Notifications Sent** means they were handed over.
 
 ### Sends that were interrupted
 
@@ -466,6 +462,8 @@ Four more sections, under **More settings** at the bottom of **Subscriber Settin
 - **Email Footer** — the line at the end of every email to the page's subscribers. **Edit Footer** asks for the **Footer**: **The default footer**, a line that says they get the email because they subscribed, or **Your own text**, the **Footer Text** you write (`enableCustomSubscriberEmailNotificationFooterText` and `subscriberEmailNotificationFooterText`). Your own text left empty sends the default footer.
 - **Custom SMTP** — **Custom SMTP Config** sends subscriber email through your own mail server instead of the default.
 - **Twilio Config** — **Twilio Config** is the Twilio account used for SMS subscribers.
+
+When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **Status** column of its table, under **More settings** in **Project Settings > Notifications > Notification Channels**, then says **Failing** and since when, with what the mail server or Twilio said under **Details**; **Setup Health** lists it under **Pages Will Not Arrive**; and the Project Owners get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
 
 Custom SMTP is worth doing early if you have email subscribers: mail that comes from your own domain is far less likely to be filtered, and far more likely to be trusted by the customer reading it at 2am.
 

@@ -1,6 +1,8 @@
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import DashboardViewConfig from "Common/Types/Dashboard/DashboardViewConfig";
 import IconProp from "Common/Types/Icon/IconProp";
+import { JSONValue } from "Common/Types/JSON";
+import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
 import React, {
   FunctionComponent,
@@ -115,6 +117,22 @@ export interface ComponentProps {
   };
 }
 
+function cloneComponentSnapshot(
+  widget: DashboardBaseComponent,
+): DashboardBaseComponent {
+  const serialized: string = JSON.stringify(
+    JSONFunctions.serializeValue(widget as unknown as JSONValue),
+  );
+  const cloned: DashboardBaseComponent = JSONFunctions.deserializeValue(
+    JSON.parse(serialized) as JSONValue,
+  ) as unknown as DashboardBaseComponent;
+
+  return {
+    ...cloned,
+    componentId: new ObjectID(widget.componentId.toString()),
+  };
+}
+
 const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -124,6 +142,22 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
   ).find((component: DashboardBaseComponent) => {
     return component.componentId.toString() === props.componentId.toString();
   });
+
+  /*
+   * Snapshot the widget when this settings modal opens (or switches to
+   * another widget) so Cancel truly discards edits made in this session
+   * while live preview updates continue to render immediately as you edit.
+   */
+  const initialSnapshotRef: React.MutableRefObject<DashboardBaseComponent | null> =
+    useRef<DashboardBaseComponent | null>(null);
+  const snapshotComponentIdRef: React.MutableRefObject<string> =
+    useRef<string>("");
+
+  const currentComponentIdStr: string = props.componentId.toString();
+  if (component && snapshotComponentIdRef.current !== currentComponentIdStr) {
+    snapshotComponentIdRef.current = currentComponentIdStr;
+    initialSnapshotRef.current = cloneComponentSnapshot(component);
+  }
 
   const [showDeleteConfirmation, setShowDeleteConfirmation] =
     useState<boolean>(false);
@@ -340,11 +374,23 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
        * have been out of sight instead.
        */
       isInitialFocusOnDialog={true}
+      onSubmit={
+        isKnownType
+          ? () => {
+              props.onComponentUpdate(component);
+              props.onClose();
+            }
+          : undefined
+      }
+      submitButtonText={isKnownType ? "Apply" : undefined}
+      submitButtonStyleType={isKnownType ? ButtonStyleType.PRIMARY : undefined}
       onClose={() => {
-        props.onComponentUpdate(component);
+        if (isKnownType && initialSnapshotRef.current) {
+          props.onComponentUpdate(initialSnapshotRef.current);
+        }
         props.onClose();
       }}
-      closeButtonText="Done"
+      closeButtonText={isKnownType ? "Cancel" : "Close"}
       leftFooterElement={
         <div className="flex items-center gap-2">
           {isKnownType ? (

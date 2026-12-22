@@ -136,11 +136,14 @@ const InsightFilterBar: FunctionComponent<ComponentProps> = (
 
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white p-2 shadow-sm sm:flex-row sm:flex-wrap sm:items-center">
-      <div className="relative min-w-0 flex-1 sm:min-w-[14rem]">
+      <div className="group relative min-w-0 flex-1 sm:min-w-[14rem]">
         <label htmlFor="ai-insight-search" className="sr-only">
           {translator.translateText("Search insights")}
         </label>
-        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+        >
           <Icon icon={IconProp.Search} className="h-4 w-4" />
         </span>
         <Input
@@ -150,7 +153,9 @@ const InsightFilterBar: FunctionComponent<ComponentProps> = (
           value={props.searchText}
           onChange={props.onSearchTextChange}
           outerDivClassName="relative w-full"
-          className="block w-full rounded-lg border border-transparent bg-transparent py-2 pl-9 pr-9 text-sm text-gray-900 placeholder-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+          className={`block w-full rounded-lg border border-transparent bg-transparent py-2 ps-9 text-sm text-gray-900 placeholder-gray-400 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+            props.searchText ? "pe-9" : "pe-3"
+          }`}
         />
         {props.searchText ? (
           <button
@@ -159,7 +164,7 @@ const InsightFilterBar: FunctionComponent<ComponentProps> = (
             onClick={() => {
               props.onSearchTextChange("");
             }}
-            className="absolute right-2 top-1/2 inline-flex -translate-y-1/2 items-center justify-center rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
+            className="absolute inset-y-0 end-2 my-auto inline-flex h-6 w-6 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             <Icon icon={IconProp.Close} className="h-4 w-4" />
           </button>

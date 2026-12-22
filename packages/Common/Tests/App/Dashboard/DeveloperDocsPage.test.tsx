@@ -75,8 +75,12 @@ const USER_ID: string = "0aa1b2c3-d4e5-4f60-8a7b-9c0d1e2f3a4b";
 
 let routeId: string = WORKFLOW_ID;
 
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const getListMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const getListMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("react-router-dom", () => {
   return {
@@ -313,7 +317,7 @@ function renderPage(data: {
   );
 }
 
-function lastSelect(mock: jest.Mock<any, any>): JSONObject {
+function lastSelect(mock: jest.Mock<(...args: any) => any>): JSONObject {
   const call: Array<unknown> | undefined = mock.mock.calls[
     mock.mock.calls.length - 1
   ] as Array<unknown> | undefined;
@@ -1250,9 +1254,16 @@ describe("a table two products show", () => {
 
     expect(routes.length).toBeGreaterThan(0);
     for (const route of routes) {
-      const page: React.ReactElement = (
+      const element: React.ReactElement = (
         route.props as { element: React.ReactElement }
       ).element;
+
+      // The page loads when it is opened, under a boundary of its own (#12616).
+      expect(element.type).toBe(React.Suspense);
+
+      const page: React.ReactElement = (
+        element.props as { children: React.ReactElement }
+      ).children;
       const pageProps: {
         listQuery: JSONObject;
         resource: DeveloperDocsResource;
@@ -1335,11 +1346,14 @@ describe("AI Assistants", () => {
     });
   });
 
-  test("for a workflow, which the MCP server does not cover, it says so", async () => {
-    getItemMock.mockResolvedValue(workflow());
+  test("for a custom role, which the MCP server does not cover, it says so", async () => {
+    const role: CustomRole = new CustomRole();
+    role._id = WORKFLOW_ID;
+    role.name = "Incident Responder";
+    getItemMock.mockResolvedValue(role);
 
     renderPage({
-      modelType: Workflow,
+      modelType: CustomRole,
       scope: DeveloperDocsScope.View,
       page: DeveloperDocsPageType.AiAssistants,
     });
@@ -1347,7 +1361,7 @@ describe("AI Assistants", () => {
     expect(
       await screen.findByTestId("developer-docs-notice"),
     ).toHaveTextContent(
-      "OneUptime's MCP server does not have tools for workflows yet.",
+      "OneUptime's MCP server does not have tools for custom roles yet.",
     );
   });
 });

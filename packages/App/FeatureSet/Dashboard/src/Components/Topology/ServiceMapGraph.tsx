@@ -20,6 +20,7 @@ import ReactFlow, {
   Edge,
   FitViewOptions,
   MarkerType,
+  MiniMap,
   Node,
   NodeChange,
   NodeProps,
@@ -162,6 +163,9 @@ export const OUT_OF_VIEW_NOTICE_INSET_PX: number = 16;
  * view opens as a table and the map is one search or focus away.
  */
 export const MAX_NODES_FOR_DEFAULT_MAP: number = 60;
+/* Show the collapsible overview minimap once the map holds this many nodes. */
+export const MIN_NODES_FOR_MINIMAP: number = 8;
+const MINIMAP_MASK_COLOR: string = "var(--ou-flow-mask,rgba(241,245,249,0.7))";
 
 export interface ComponentProps {
   /** Every service, plus everything a service calls. */
@@ -506,6 +510,8 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
     getTranslatedDropdownOption("latency", t("Average latency")),
   ];
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [showMiniMap, setShowMiniMap] = useState<boolean>(true);
   /*
    * What the drawer is open on: usually a node of the map, but the drawer
    * can also open on something the map does not draw — an inactive service
@@ -809,6 +815,34 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
   }, [visibility, model, view]);
 
   /*
+   * Hover blast-radius spotlighting: hovering a node keeps that node, its
+   * direct upstream callers, downstream dependencies, and connecting edges
+   * bright while gently dimming unrelated nodes and edges.
+   */
+  const effectiveHoveredNodeId: string | null =
+    hoveredNodeId && view === "map" && layout.positions.has(hoveredNodeId)
+      ? hoveredNodeId
+      : null;
+
+  const hoveredAdjacentNodeIds: Set<string> | null = useMemo(() => {
+    if (!effectiveHoveredNodeId) {
+      return null;
+    }
+    const adjacent: Set<string> = new Set<string>([effectiveHoveredNodeId]);
+    for (const edge of model.edges) {
+      if (!layout.positions.has(edge.from) || !layout.positions.has(edge.to)) {
+        continue;
+      }
+      if (edge.from === effectiveHoveredNodeId) {
+        adjacent.add(edge.to);
+      } else if (edge.to === effectiveHoveredNodeId) {
+        adjacent.add(edge.from);
+      }
+    }
+    return adjacent;
+  }, [effectiveHoveredNodeId, model.edges, layout.positions]);
+
+  /*
    * Nodes and edges are built apart: hovering or selecting a connection
    * changes edges only. Each new nodes array costs React Flow a pass over
    * every card, and rebuilding all of them per edge the pointer crossed is
@@ -828,10 +862,16 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
       }
       const size: { width: number; height: number } | undefined =
         measuredSizes.current.get(key);
+      const isBlastRadiusDimmed: boolean = Boolean(
+        hoveredAdjacentNodeIds && !hoveredAdjacentNodeIds.has(key),
+      );
       builtNodes.push({
         id: key,
         type: "serviceMapNode",
         position,
+        className: isBlastRadiusDimmed
+          ? "opacity-35 transition-opacity duration-150"
+          : "transition-opacity duration-150",
         ...(size ? { width: size.width, height: size.height } : {}),
         data: {
           entry,
@@ -853,6 +893,7 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
     model,
     visibility,
     selectedKey,
+    hoveredAdjacentNodeIds,
     props.metricsWindowSeconds,
     view,
   ]);
@@ -884,6 +925,19 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
                 translator,
               )
             : undefined;
+        const isConnectedToHoveredNode: boolean =
+          effectiveHoveredNodeId !== null &&
+          (edge.from === effectiveHoveredNodeId ||
+            edge.to === effectiveHoveredNodeId);
+        const edgeOpacity: number =
+          effectiveHoveredNodeId !== null
+            ? isConnectedToHoveredNode
+              ? 1
+              : 0.35
+            : visibility.contextKeys.has(edge.from) &&
+                visibility.contextKeys.has(edge.to)
+              ? 0.35
+              : 1;
         return {
           id: edge.id,
           source: edge.from,
@@ -916,12 +970,12 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
             stroke: color,
             strokeWidth:
               edgeWidthForCalls(edge.calls) +
-              (selectedEdgeId === edge.id ? 1.5 : 0),
-            opacity:
-              visibility.contextKeys.has(edge.from) &&
-              visibility.contextKeys.has(edge.to)
-                ? 0.35
-                : 1,
+              (selectedEdgeId === edge.id
+                ? 1.5
+                : isConnectedToHoveredNode
+                  ? 0.5
+                  : 0),
+            opacity: edgeOpacity,
           },
         };
       });
@@ -932,6 +986,7 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
     visibility,
     connectionMetric,
     hoveredEdgeId,
+    effectiveHoveredNodeId,
     selectedEdgeId,
     props.metricsWindowSeconds,
     view,
@@ -1566,6 +1621,25 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
                 >
                   {t("Ctrl + scroll or pinch to zoom")}
                 </span>
+                {nodes.length >= MIN_NODES_FOR_MINIMAP && (
+                  <button
+                    type="button"
+                    data-testid="service-map-minimap-toggle"
+                    aria-pressed={showMiniMap}
+                    className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
+                      showMiniMap
+                        ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                        : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                    }`}
+                    onClick={() => {
+                      setShowMiniMap((current: boolean): boolean => {
+                        return !current;
+                      });
+                    }}
+                  >
+                    {t(showMiniMap ? "Hide minimap" : "Show minimap")}
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="service-map-fit"
@@ -1635,6 +1709,12 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
                 onNodeClick={(_event: React.MouseEvent, node: Node) => {
                   selectNode(node.id);
                 }}
+                onNodeMouseEnter={(_event: React.MouseEvent, node: Node) => {
+                  setHoveredNodeId(node.id);
+                }}
+                onNodeMouseLeave={() => {
+                  setHoveredNodeId(null);
+                }}
                 onEdgeClick={(_event: React.MouseEvent, edge: Edge) => {
                   setSelectedTarget(null);
                   setSelectedEdgeId(edge.id);
@@ -1659,6 +1739,26 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
                     autoFrame.current = true;
                   }}
                 />
+                {nodes.length >= MIN_NODES_FOR_MINIMAP && showMiniMap && (
+                  <MiniMap
+                    position="bottom-right"
+                    pannable={true}
+                    zoomable={true}
+                    nodeStrokeWidth={3}
+                    nodeColor={(node: Node<ServiceNodeData>): string => {
+                      return node.data?.entry
+                        ? statusColorForEntry(node.data.entry)
+                        : STATUS_COLORS.isolated;
+                    }}
+                    maskColor={MINIMAP_MASK_COLOR}
+                    ariaLabel={t("Service map minimap")}
+                    style={{
+                      backgroundColor: "var(--ou-surface-primary, #ffffff)",
+                      border: "1px solid var(--ou-border-default, #e5e7eb)",
+                      borderRadius: 8,
+                    }}
+                  />
+                )}
                 <Background
                   variant={BackgroundVariant.Dots}
                   gap={22}
@@ -1822,6 +1922,42 @@ const ServiceMapGraph: FunctionComponent<ComponentProps> = (
             warnsWhenAny: boolean;
           }): ReactElement => {
             const warn: boolean = stat.warnsWhenAny && stat.value > 0;
+            if (stat.warnsWhenAny) {
+              return (
+                <button
+                  key={stat.label}
+                  type="button"
+                  aria-pressed={attentionOnly}
+                  data-testid="service-map-attention-kpi"
+                  className={`min-w-0 w-full rounded-xl border px-5 py-4 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    attentionOnly
+                      ? "border-amber-300 bg-amber-50/70 ring-1 ring-amber-300"
+                      : "border-gray-200 bg-white hover:border-amber-300 hover:bg-amber-50/30"
+                  }`}
+                  onClick={() => {
+                    setAttentionOnly(!attentionOnly);
+                  }}
+                >
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-gray-500">
+                      {t(stat.label)}
+                    </span>
+                    <Icon
+                      icon={stat.icon}
+                      className={`h-4 w-4 ${warn || attentionOnly ? "text-amber-500" : "text-indigo-400"}`}
+                    />
+                  </span>
+                  <span
+                    className={`mt-2 block text-3xl font-semibold tracking-tight ${warn ? "text-amber-600" : "text-gray-900"}`}
+                  >
+                    {translator.formatNumber(stat.value)}
+                  </span>
+                  <span className="mt-1 block truncate text-xs text-gray-500">
+                    {stat.detail}
+                  </span>
+                </button>
+              );
+            }
             return (
               <div
                 key={stat.label}

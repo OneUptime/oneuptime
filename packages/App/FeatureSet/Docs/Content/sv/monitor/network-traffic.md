@@ -58,6 +58,8 @@ Insamlaren är aktiverad som standard. Dess inställningar är miljövariabler p
 | PROBE_SFLOW_RECEIVER_PORT           | sFlow-porten; `0` slutar lyssna på den                              | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | Godkända datagram per minut, över alla enheter och portar           | 6000    |
 
+På `probe-1`, sonden som en självhostad OneUptime kör med Docker Compose, sätter du de fyra första i `config.env` som `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` och `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` och kör sedan `npm start`.
+
 De 6 000 datagrammen per minut delas av alla enheter som exporterar till sonden. Med hundratals enheter höjer du `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` eller fördelar enheterna på flera sonder: datagram över gränsen kastas, och sondens logg säger hur många (se [Felsökning](#felsökning)). En Meraki-miljö behöver ingen export alls: se [Cisco Meraki utan NetFlow](#cisco-meraki-utan-netflow).
 
 ### Cisco IOS XE (Flexible NetFlow)

@@ -1,0 +1,35 @@
+# The setup token an earlier release stored is kept on upgrade (#12837): the
+# link the notes printed, and any the app wrote to its log, keep working
+# until the admin account exists.
+suite: the first admin account's setup token, on upgrade
+release:
+  name: ou
+  namespace: oneuptime
+  upgrade: true
+kubernetesProvider:
+  scheme:
+    "v1/Secret":
+      gvr:
+        version: "v1"
+        resource: "secrets"
+      namespaced: true
+  objects:
+    - kind: Secret
+      apiVersion: v1
+      metadata:
+        name: ou-secrets
+        namespace: oneuptime
+      data:
+        # "stored-setup-token"
+        setup-token: c3RvcmVkLXNldHVwLXRva2Vu
+tests:
+  - it: an upgrade keeps the setup token the Secret holds
+    templates:
+      - templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-secrets
+    asserts:
+      - equal:
+          path: stringData.setup-token
+          value: stored-setup-token

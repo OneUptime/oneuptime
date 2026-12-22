@@ -102,16 +102,17 @@ import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence
 export { getTaskBaseBranch };
 
 /*
- * The page on a wide screen: the conversation at the width a person reads
- * at, and the task's Details beside it, as an issue tracker lays out an
- * issue. Narrower, the conversation alone, its facts in the header.
+ * The page on a wide screen: full page width flush with the breadcrumbs, with
+ * the conversation taking the primary column and the task's Details beside it,
+ * as an issue tracker lays out an issue. Narrower, the conversation alone,
+ * its facts in the header.
  */
 export const CODE_TASK_PAGE_CLASS_NAME: string =
-  "mx-auto w-full max-w-3xl xl:grid xl:max-w-none xl:grid-cols-[minmax(0,48rem)_18rem] xl:items-start xl:justify-center xl:gap-10";
+  "w-full xl:grid xl:grid-cols-[minmax(0,1fr)_21rem] xl:items-start xl:gap-6 2xl:grid-cols-[minmax(0,1fr)_24rem] 2xl:gap-8";
 
 // The header's line of facts, which Details says on a wide screen instead.
 export const CODE_TASK_HEADER_FACTS_CLASS_NAME: string =
-  "mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-gray-500 xl:hidden";
+  "mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-100 pt-3.5 text-sm text-gray-500 xl:hidden";
 
 /*
  * The box that stays at the bottom of the window as the conversation
@@ -942,7 +943,7 @@ const CodeTaskConversation: FunctionComponent<
       <div data-testid="code-task-main" className="min-w-0">
         <header
           data-testid="code-task-header"
-          className="border-b border-gray-200 pb-5"
+          className="rounded-2xl border border-gray-200 bg-white px-5 py-5 shadow-sm sm:px-6"
         >
           <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
             <div className="min-w-0 flex-1 basis-80">
@@ -969,14 +970,14 @@ const CodeTaskConversation: FunctionComponent<
                   <></>
                 )}
                 {data.task.taskNumber ? (
-                  <span className="text-sm text-gray-500">
+                  <span className="rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs font-medium text-gray-600">
                     #{data.task.taskNumber}
                   </span>
                 ) : (
                   <></>
                 )}
                 {data.task.recipe !== CodeFixTaskType.CodeRequest ? (
-                  <span className="rounded-md bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-600">
+                  <span className="rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
                     {translator.translateText(getRecipeLabel(data.task.recipe))}
                   </span>
                 ) : (
@@ -985,7 +986,7 @@ const CodeTaskConversation: FunctionComponent<
               </div>
               <h1
                 data-testid="code-task-title"
-                className="mt-2 break-words text-xl font-semibold leading-7 text-gray-900"
+                className="mt-2.5 break-words text-xl font-semibold leading-7 tracking-tight text-gray-900 sm:text-2xl sm:leading-8"
               >
                 {/* Words someone wrote, read the way they are written. */}
                 <IsolatedText text={title} />
@@ -1145,7 +1146,7 @@ const CodeTaskConversation: FunctionComponent<
           aria-live="polite"
           aria-relevant="additions"
           aria-label={translator.translateText("Conversation")}
-          className="mt-6 space-y-6"
+          className="mt-5 space-y-4"
         >
           {renderConversation()}
         </ol>
@@ -1157,7 +1158,7 @@ const CodeTaskConversation: FunctionComponent<
         <div
           ref={footerRef}
           data-testid="code-task-footer"
-          className="sticky bottom-0 z-10 mt-8 pb-4"
+          className="sticky bottom-0 z-10 mt-6 pb-4"
           style={STICKY_FOOTER_STYLE}
         >
           <div

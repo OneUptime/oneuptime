@@ -195,6 +195,10 @@ Sem Group By, o mesmo monitor é um único escalar: a consulta junta todos os ho
 
 Cada alerta por grupo acompanha o seu próprio grupo. Quando o host A volta para baixo do limite, seu alerta se resolve sozinho, e o alerta do host B continua aberto até que o host B se recupere. A recuperação de um grupo nunca fecha o alerta de outro.
 
+### Muitos grupos de uma vez
+
+Uma verificação abre o alerta de um critério para no máximo 50 grupos, e o seu incidente para no máximo 50. Quando mais grupos passam do limite ao mesmo tempo, como quando um nó cai com todos os seus pods, os 50 primeiros recebem o seu, e mais um alerta (ou incidente) é aberto para o restante: o título diz por quantos grupos ele responde, e a descrição os nomeia. Enquanto ele está aberto, esses grupos não abrem nada próprio, e ele se resolve quando nenhum deles passa mais do limite. Um grupo que passa do limite depois recebe o seu, como qualquer grupo.
+
 ### Cada série na visão geral
 
 A **Visão geral** do monitor lista em **Séries** cada série que sua última verificação leu: os rótulos da série, como os alertas dela os nomeiam, seu valor mais recente, os critérios que atende e seu incidente ou alerta aberto. Uma série que mantém o status do monitor mostra **Mantém o status**. Um monitor com muitas séries lista 50 delas, primeiro as que mantêm o status ou atendem a um critério, e diz quantas são.

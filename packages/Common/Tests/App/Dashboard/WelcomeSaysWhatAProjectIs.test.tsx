@@ -163,6 +163,7 @@ beforeEach(() => {
   projectCreationDisabled = false;
   PermissionUtil.setGlobalPermissions({
     globalPermissions: [Permission.User],
+    projectIds: [],
     _type: "UserGlobalAccessPermission",
   });
 });
@@ -171,6 +172,7 @@ afterEach(() => {
   cleanup();
   PermissionUtil.setGlobalPermissions({
     globalPermissions: [],
+    projectIds: [],
     _type: "UserGlobalAccessPermission",
   });
   showProjectModalMock.mockReset();

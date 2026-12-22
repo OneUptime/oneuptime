@@ -6,16 +6,24 @@
       "Scegline uno o più, e la Home prepara i tuoi primi passaggi attorno a essi. Puoi cambiarlo in seguito.",
       "Sapere quando il mio sito web o la mia API non funziona",
       "OneUptime lo controlla 24 ore su 24 e ti avvisa appena non funziona.",
+      "Circa 8 minuti",
       "Avvisare la persona giusta quando qualcosa si guasta",
       "Chi è di reperibilità viene chiamato, e la chiamata va oltre se nessuno risponde.",
+      "Circa 9 minuti",
       "Informare i clienti con una pagina di stato",
       "Una pagina pubblica mostra ai tuoi clienti cosa funziona, cosa è fuori servizio e cosa è in programma.",
+      "Circa 6 minuti",
       "Vedere log, metriche e trace",
       "La tua app li invia con OpenTelemetry, e qui li cerchi e ricevi avvisi su di essi.",
+      "Circa 10 minuti",
       "Tenere d'occhio server, Kubernetes o cloud",
       "Vedi lo stato di ogni server, cluster e account cloud in un unico posto.",
+      "Circa 5 minuti",
       "Arrivo da un altro strumento",
       "Porta qui turni, policy di escalation e monitor dallo strumento che usi oggi.",
+      "Circa 15 minuti",
+      "Concentra il menu su questi obiettivi",
+      "Tutti gli altri prodotti restano a portata di clic in «Altri prodotti» e Cerca.",
       "2 passaggi da configurare",
       "·",
       "Circa 8 minuti",
@@ -37,11 +45,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Do solo un'occhiata",
       "button: Continua"
     ],
     "width": 950,
-    "height": 821
+    "height": 1001
   },
   "home-goal-paging": {
     "text": [
@@ -50,16 +59,24 @@
       "Scegline uno o più, e la Home prepara i tuoi primi passaggi attorno a essi. Puoi cambiarlo in seguito.",
       "Sapere quando il mio sito web o la mia API non funziona",
       "OneUptime lo controlla 24 ore su 24 e ti avvisa appena non funziona.",
+      "Circa 8 minuti",
       "Avvisare la persona giusta quando qualcosa si guasta",
       "Chi è di reperibilità viene chiamato, e la chiamata va oltre se nessuno risponde.",
+      "Circa 9 minuti",
       "Informare i clienti con una pagina di stato",
       "Una pagina pubblica mostra ai tuoi clienti cosa funziona, cosa è fuori servizio e cosa è in programma.",
+      "Circa 6 minuti",
       "Vedere log, metriche e trace",
       "La tua app li invia con OpenTelemetry, e qui li cerchi e ricevi avvisi su di essi.",
+      "Circa 10 minuti",
       "Tenere d'occhio server, Kubernetes o cloud",
       "Vedi lo stato di ogni server, cluster e account cloud in un unico posto.",
+      "Circa 5 minuti",
       "Arrivo da un altro strumento",
       "Porta qui turni, policy di escalation e monitor dallo strumento che usi oggi.",
+      "Circa 15 minuti",
+      "Concentra il menu su questi obiettivi",
+      "Tutti gli altri prodotti restano a portata di clic in «Altri prodotti» e Cerca.",
       "3 passaggi da configurare",
       "·",
       "Circa 9 minuti",
@@ -81,11 +98,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Do solo un'occhiata",
       "button: Continua"
     ],
     "width": 950,
-    "height": 821
+    "height": 1001
   },
   "home-goal-status-page": {
     "text": [
@@ -94,16 +112,24 @@
       "Scegline uno o più, e la Home prepara i tuoi primi passaggi attorno a essi. Puoi cambiarlo in seguito.",
       "Sapere quando il mio sito web o la mia API non funziona",
       "OneUptime lo controlla 24 ore su 24 e ti avvisa appena non funziona.",
+      "Circa 8 minuti",
       "Avvisare la persona giusta quando qualcosa si guasta",
       "Chi è di reperibilità viene chiamato, e la chiamata va oltre se nessuno risponde.",
+      "Circa 9 minuti",
       "Informare i clienti con una pagina di stato",
       "Una pagina pubblica mostra ai tuoi clienti cosa funziona, cosa è fuori servizio e cosa è in programma.",
+      "Circa 6 minuti",
       "Vedere log, metriche e trace",
       "La tua app li invia con OpenTelemetry, e qui li cerchi e ricevi avvisi su di essi.",
+      "Circa 10 minuti",
       "Tenere d'occhio server, Kubernetes o cloud",
       "Vedi lo stato di ogni server, cluster e account cloud in un unico posto.",
+      "Circa 5 minuti",
       "Arrivo da un altro strumento",
       "Porta qui turni, policy di escalation e monitor dallo strumento che usi oggi.",
+      "Circa 15 minuti",
+      "Concentra il menu su questi obiettivi",
+      "Tutti gli altri prodotti restano a portata di clic in «Altri prodotti» e Cerca.",
       "2 passaggi da configurare",
       "·",
       "Circa 6 minuti",
@@ -125,11 +151,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Do solo un'occhiata",
       "button: Continua"
     ],
     "width": 950,
-    "height": 821
+    "height": 1001
   },
   "home-goals-three": {
     "text": [
@@ -138,16 +165,24 @@
       "Scegline uno o più, e la Home prepara i tuoi primi passaggi attorno a essi. Puoi cambiarlo in seguito.",
       "Sapere quando il mio sito web o la mia API non funziona",
       "OneUptime lo controlla 24 ore su 24 e ti avvisa appena non funziona.",
+      "Circa 8 minuti",
       "Avvisare la persona giusta quando qualcosa si guasta",
       "Chi è di reperibilità viene chiamato, e la chiamata va oltre se nessuno risponde.",
+      "Circa 9 minuti",
       "Informare i clienti con una pagina di stato",
       "Una pagina pubblica mostra ai tuoi clienti cosa funziona, cosa è fuori servizio e cosa è in programma.",
+      "Circa 6 minuti",
       "Vedere log, metriche e trace",
       "La tua app li invia con OpenTelemetry, e qui li cerchi e ricevi avvisi su di essi.",
+      "Circa 10 minuti",
       "Tenere d'occhio server, Kubernetes o cloud",
       "Vedi lo stato di ogni server, cluster e account cloud in un unico posto.",
+      "Circa 5 minuti",
       "Arrivo da un altro strumento",
       "Porta qui turni, policy di escalation e monitor dallo strumento che usi oggi.",
+      "Circa 15 minuti",
+      "Concentra il menu su questi obiettivi",
+      "Tutti gli altri prodotti restano a portata di clic in «Altri prodotti» e Cerca.",
       "4 passaggi da configurare",
       "·",
       "Circa 12 minuti",
@@ -169,11 +204,12 @@
       "field checkbox: ",
       "field checkbox: ",
       "field checkbox: ",
+      "switch: ",
       "button: Do solo un'occhiata",
       "button: Continua"
     ],
     "width": 950,
-    "height": 821
+    "height": 1001
   },
   "website-down-address": {
     "text": [
@@ -195,8 +231,8 @@
       "button: Inizia il controllo",
       "link: Altri tipi di monitor"
     ],
-    "width": 768,
-    "height": 298
+    "width": 784,
+    "height": 335
   },
   "website-down-who": {
     "text": [
@@ -217,8 +253,8 @@
       "button: policy di reperibilità",
       "button: Salva e continua"
     ],
-    "width": 768,
-    "height": 302
+    "width": 784,
+    "height": 339
   },
   "website-down-test": {
     "text": [
@@ -238,6 +274,8 @@
   "website-down-summary": {
     "text": [
       "acme-commerce.example è configurato",
+      "Configurazione completata",
+      "Tutto ciò che hai configurato qui sotto è attivo e pronto all'uso.",
       "Controllato",
       "Ogni 5 minuti, da 2 posizioni.",
       "In caso di interruzione",
@@ -250,18 +288,21 @@
       "Mostralo su una pagina di stato",
       "Ricevere chiamate via SMS o telefono",
       "Apri il monitor",
-      "Controlla un altro indirizzo"
+      "Controlla un altro indirizzo",
+      "Torna alla configurazione"
     ],
     "outline": [
       "heading: acme-commerce.example è configurato",
+      "button: Nascondi",
       "heading: Prossimi passi",
       "link: Mostralo su una pagina di stato",
       "link: Ricevere chiamate via SMS o telefono",
       "link: Apri il monitor",
-      "button: Controlla un altro indirizzo"
+      "button: Controlla un altro indirizzo",
+      "link: Torna alla configurazione"
     ],
-    "width": 768,
-    "height": 531
+    "width": 784,
+    "height": 674
   },
   "paging-reach-you": {
     "text": [
@@ -347,8 +388,8 @@
       "button: Invita via email",
       "button: Salva e continua"
     ],
-    "width": 768,
-    "height": 342
+    "width": 784,
+    "height": 379
   },
   "paging-no-answer": {
     "text": [
@@ -399,6 +440,8 @@
   "paging-summary": {
     "text": [
       "Le chiamate sono configurate",
+      "Configurazione completata",
+      "Tutto ciò che hai configurato qui sotto è attivo e pronto all'uso.",
       "Chi viene chiamato",
       "Ogni nuovo incidente o avviso esegue «Policy di reperibilità predefinita», che chiama Ada Lovelace (e-mail, SMS e chiamata telefonica subito).",
       "Se nessuno risponde",
@@ -411,20 +454,23 @@
       "Chiama solo in orario lavorativo per gli incidenti meno urgenti",
       "Vedi chi può essere chiamato",
       "Apri la policy di reperibilità",
-      "Configura un'altra policy"
+      "Configura un'altra policy",
+      "Torna alla configurazione"
     ],
     "outline": [
       "heading: Le chiamate sono configurate",
+      "button: Nascondi",
       "heading: Prossimi passi",
       "link: Alternatevi con un calendario di reperibilità",
       "link: Collega Slack o Microsoft Teams",
       "link: Chiama solo in orario lavorativo per gli incidenti meno urgenti",
       "link: Vedi chi può essere chiamato",
       "link: Apri la policy di reperibilità",
-      "button: Configura un'altra policy"
+      "button: Configura un'altra policy",
+      "link: Torna alla configurazione"
     ],
-    "width": 768,
-    "height": 482
+    "width": 784,
+    "height": 639
   },
   "status-page-pick": {
     "text": [
@@ -479,6 +525,8 @@
   "status-page-summary": {
     "text": [
       "«Stato di Acme Commerce» è online",
+      "Configurazione completata",
+      "Tutto ciò che hai configurato qui sotto è attivo e pronto all'uso.",
       "Indirizzo",
       "https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-000000000020",
       "Mostra",
@@ -497,10 +545,12 @@
       "Pianifica una manutenzione",
       "Aggiungi lo stato al tuo sito web",
       "Apri le impostazioni di questa pagina di stato",
-      "Configura un'altra pagina di stato"
+      "Configura un'altra pagina di stato",
+      "Torna alla configurazione"
     ],
     "outline": [
       "heading: «Stato di Acme Commerce» è online",
+      "button: Nascondi",
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "heading: Personalizzala (facoltativo)",
       "link: Il tuo dominio",
@@ -512,10 +562,11 @@
       "link: Pianifica una manutenzione",
       "link: Aggiungi lo stato al tuo sito web",
       "link: Apri le impostazioni di questa pagina di stato",
-      "button: Configura un'altra pagina di stato"
+      "button: Configura un'altra pagina di stato",
+      "link: Torna alla configurazione"
     ],
-    "width": 768,
-    "height": 682
+    "width": 784,
+    "height": 832
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -576,6 +627,7 @@
       "Cerca…",
       "/",
       "/",
+      "Filtro",
       "Crea chiave di acquisizione",
       "Queste chiavi vengono utilizzate per acquisire dati di telemetria come Log, Tracce e Metriche per il tuo progetto.",
       "Seleziona tutti gli elementi",
@@ -620,6 +672,7 @@
       "button: Chiavi di acquisizione",
       "button: Apri ricerca",
       "field text: Cerca: chiavi di acquisizione per nome, descrizione…",
+      "button: Filtro",
       "button: Crea chiave di acquisizione",
       "button: Altre opzioni",
       "field checkbox: Seleziona tutti gli elementi",
@@ -706,6 +759,7 @@
       "SEV-2",
       "Checkout API p95 latency above 2s",
       "Risolvi",
+      "Pubblica aggiornamento",
       "Created",
       "Riconosciuto",
       "Risolto",
@@ -726,8 +780,10 @@
       "Orders DB connection pool"
     ],
     "outline": [
+      "button: Modifica gravità: SEV-2",
       "heading: Checkout API p95 latency above 2s",
       "button: Risolvi",
+      "button: Pubblica aggiornamento",
       "button: Riassegna Comandante dell'incidente da Maya Chen",
       "button: Aggiungi Aggiungi proprietari",
       "link: Checkout API p95 latency",

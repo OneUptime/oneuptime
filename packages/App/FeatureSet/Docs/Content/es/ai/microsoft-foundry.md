@@ -295,7 +295,7 @@ La respuesta, abreviada:
 ```
 :::
 
-Las solicitudes de OneUptime llevan más: sus instrucciones, la conversación, las herramientas que el modelo puede llamar y un límite de tokens. De la respuesta lee el texto, las llamadas a herramientas, por qué se detuvo el modelo y el uso de tokens, que **Ajustes del proyecto** > **IA** > **Registros de IA** muestra para cada solicitud. Los **Parámetros adicionales** del proveedor se añaden a cada solicitud.
+Las solicitudes de OneUptime llevan más: sus instrucciones, la conversación, las herramientas que el modelo puede llamar y un límite de tokens. De la respuesta lee el texto, las llamadas a herramientas, por qué se detuvo el modelo y el uso de tokens, que **Ajustes del proyecto** > **IA** > **Actividad de IA** muestra para cada solicitud. Los **Parámetros adicionales** del proveedor se añaden a cada solicitud.
 
 ## Microsoft Entra ID y recursos sin clave
 

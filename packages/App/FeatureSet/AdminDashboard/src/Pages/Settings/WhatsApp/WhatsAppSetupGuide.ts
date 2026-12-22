@@ -1,62 +1,25 @@
 import { APP_API_URL } from "Common/UI/Config";
-import WhatsAppTemplateMessages, {
-  WhatsAppTemplateId,
-  WhatsAppTemplateIds,
-  WhatsAppTemplateLanguage,
-} from "Common/Types/WhatsApp/WhatsAppTemplates";
 import {
-  TemplatePlaceholder,
-  findTemplatePlaceholders,
-} from "Common/Utils/TemplatePlaceholders";
+  WhatsAppTemplateCatalogEntry,
+  getWhatsAppTemplateCatalog,
+} from "Common/Types/WhatsApp/WhatsAppConfigValidation";
+import { translationKey } from "Common/Types/Translator";
 import {
   getGlobalTranslator,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 
 /*
- * The setup guide on Admin Dashboard > Settings > WhatsApp, as Markdown, in
- * the reader's language (#8677): each sentence is a key, its markdown kept.
- * What Meta must be given as written stays so - the templates' names,
- * languages, variables and bodies, the callback address, Meta's own labels.
+ * The setup guide opened from Admin Dashboard > Settings > WhatsApp (via the
+ * "Setup Guide" button in the Meta WhatsApp card header), in the reader's
+ * language (#8677): each sentence is a key, its markdown kept. What Meta must
+ * be given as written stays so - the templates' names, languages, variables
+ * and bodies, the callback address, and Meta's own console labels.
  */
 
-type ToFriendlyName = (value: string) => string;
-
-const toFriendlyName: ToFriendlyName = (value: string): string => {
-  return value
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/_/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-};
-
-type ExtractTemplateVariables = (template: string) => Array<string>;
-
-const extractTemplateVariables: ExtractTemplateVariables = (
-  template: string,
-): Array<string> => {
-  const placeholders: Array<TemplatePlaceholder> =
-    findTemplatePlaceholders(template);
-
-  if (placeholders.length === 0) {
-    return [];
-  }
-
-  const uniqueVariables: Set<string> = new Set<string>();
-
-  for (const placeholder of placeholders) {
-    // What stands between the braces: the text without its "{{" and "}}".
-    const variable: string = placeholder.inner.trim();
-
-    if (variable) {
-      uniqueVariables.add(variable);
-    }
-  }
-
-  return Array.from(uniqueVariables).sort((a: string, b: string) => {
-    return a.localeCompare(b);
-  });
-};
+export const WHATSAPP_PROJECT_SWITCH_STEP: string = translationKey(
+  "In each project that should use WhatsApp, a Project Owner, a **Billing Admin** or someone with **Manage Billing** turns **WhatsApp** on in **Project Settings → Notifications → Notification Channels**. It starts off in every project, and until it is on nobody in the project can add a WhatsApp number.",
+);
 
 export const buildWhatsAppSetupMarkdown: (translator?: Translator) => string = (
   translator: Translator = getGlobalTranslator(),
@@ -65,9 +28,8 @@ export const buildWhatsAppSetupMarkdown: (translator?: Translator) => string = (
     return translator.translateText(text) || text;
   };
 
-  const templateKeys: Array<keyof typeof WhatsAppTemplateIds> = Object.keys(
-    WhatsAppTemplateIds,
-  ) as Array<keyof typeof WhatsAppTemplateIds>;
+  const catalog: ReadonlyArray<WhatsAppTemplateCatalogEntry> =
+    getWhatsAppTemplateCatalog();
 
   const appApiBaseUrl: string = APP_API_URL.toString().replace(/\/$/, "");
   const primaryWebhookUrl: string = `${appApiBaseUrl}/notification/whatsapp/webhook`;
@@ -81,9 +43,6 @@ export const buildWhatsAppSetupMarkdown: (translator?: Translator) => string = (
     t("A WhatsApp Business phone number approved for API messaging."),
     t(
       "Admin access to OneUptime with permission to edit global notification settings.",
-    ),
-    t(
-      "A webhook verify token string that you'll configure identically in Meta and OneUptime.",
     ),
   ];
 
@@ -101,20 +60,18 @@ export const buildWhatsAppSetupMarkdown: (translator?: Translator) => string = (
       "Generate a token for this system user and this will be your long-lived access token. Make sure to select the **whatsapp_business_management** and **whatsapp_business_messaging** permissions when generating the token.",
     ),
     t(
-      "Paste the access token and phone number ID into the **Meta WhatsApp Settings** card above, then save. The Business Account ID, App ID and App Secret from the next steps go under **More fields** in the same form.",
+      "Paste the **Access Token** and numeric **Phone Number ID** on this page and click **Connect WhatsApp**. OneUptime verifies the credentials with Meta before saving. For an offline server, use **Save credentials without verifying** instead.",
     ),
     t(
-      "For the **Business Account ID**, go to **Business Settings → Business Info** (or **Business Settings → WhatsApp Accounts → Settings**) and copy the **WhatsApp Business Account ID** value.",
+      "Create each template listed below in the Meta WhatsApp Manager (start with `oneuptime_test_notification` and `oneuptime_verification_code`). Make sure the template name, language, and variables match exactly, and wait for Meta to approve them.",
     ),
     t(
-      "To locate the **App ID** and **App Secret**, open [Meta for Developers](https://developers.facebook.com/apps/), select your WhatsApp app, then navigate to **Settings → Basic**. The App ID is shown at the top; click **Show** next to **App Secret** to reveal and copy it.",
+      "Optional: to check live template approval status from OneUptime, expand **More settings** on this page, add your **Business Account ID** from **Business Settings → Business Info** (or **Business Settings → WhatsApp Accounts → Settings**), and click **Check Approval Status**.",
     ),
     t(
-      "Create each template listed below in the Meta WhatsApp Manager. Make sure the template name, language, and variables match exactly. You can however change the content to your preference. Please make sure it's approved by Meta.",
+      "Send a test notification under **Send Test Message** to confirm that WhatsApp delivery succeeds.",
     ),
-    t(
-      "Send a test notification from OneUptime to confirm that WhatsApp delivery succeeds.",
-    ),
+    t(WHATSAPP_PROJECT_SWITCH_STEP),
   ];
 
   const prerequisitesMarkdown: string = prerequisitesList
@@ -129,57 +86,45 @@ export const buildWhatsAppSetupMarkdown: (translator?: Translator) => string = (
     })
     .join("\n");
 
-  const tableRows: string = templateKeys
-    .map((enumKey: keyof typeof WhatsAppTemplateIds) => {
-      const templateId: WhatsAppTemplateId = WhatsAppTemplateIds[enumKey];
-      const friendlyName: string = toFriendlyName(enumKey.toString());
-      const templateMessage: string = WhatsAppTemplateMessages[templateId];
-      const language: string = WhatsAppTemplateLanguage[templateId] || "en";
-      const variables: Array<string> =
-        extractTemplateVariables(templateMessage);
+  const tableRows: string = catalog
+    .map((entry: WhatsAppTemplateCatalogEntry) => {
       const variableList: string =
-        variables.length > 0
-          ? variables
+        entry.variables.length > 0
+          ? entry.variables
               .map((variable: string) => {
                 return `\`${variable}\``;
               })
               .join(", ")
           : t("_None_");
 
-      return `| ${friendlyName} | \`${templateId}\` | ${language} | ${variableList} |`;
+      return `| ${entry.friendlyName} | \`${entry.templateId}\` | ${entry.language} | ${variableList} |`;
     })
     .join("\n");
 
-  const templateBodies: string = templateKeys
-    .map((enumKey: keyof typeof WhatsAppTemplateIds) => {
-      const templateId: WhatsAppTemplateId = WhatsAppTemplateIds[enumKey];
-      const friendlyName: string = toFriendlyName(enumKey.toString());
-      const templateMessage: string = WhatsAppTemplateMessages[templateId];
-      const language: string = WhatsAppTemplateLanguage[templateId] || "en";
-      const variables: Array<string> =
-        extractTemplateVariables(templateMessage);
+  const templateBodies: string = catalog
+    .map((entry: WhatsAppTemplateCatalogEntry) => {
       const variableMarkdown: string =
-        variables.length > 0
-          ? variables
+        entry.variables.length > 0
+          ? entry.variables
               .map((variable: string) => {
                 return `- \`${variable}\``;
               })
               .join("\n")
           : t("_None_");
-      const variablesHeading: string = variables.length
+      const variablesHeading: string = entry.variables.length
         ? translator.translateTemplate("**Variables ({{count}})**", {
-            count: translator.formatNumber(variables.length),
+            count: translator.formatNumber(entry.variables.length),
           })
         : t("**Variables**");
 
       return [
-        `#### ${friendlyName}`,
+        `#### ${entry.friendlyName}`,
         "",
         translator.translateTemplate("**Template Name:** {{template}}", {
-          template: `\`${templateId}\``,
+          template: `\`${entry.templateId}\``,
         }),
         translator.translateTemplate("**Language:** {{language}}", {
-          language,
+          language: entry.language,
         }),
         "",
         variablesHeading,
@@ -187,7 +132,7 @@ export const buildWhatsAppSetupMarkdown: (translator?: Translator) => string = (
         "",
         t("**Body**"),
         "```plaintext",
-        templateMessage,
+        entry.body,
         "```",
         "",
         "---",
@@ -206,28 +151,28 @@ export const buildWhatsAppSetupMarkdown: (translator?: Translator) => string = (
   const webhookSection: string = [
     t("### Configure Meta Webhook Subscription"),
     t(
-      "1. In the OneUptime Admin Dashboard, open **Settings → WhatsApp → Meta WhatsApp Settings**, expand **More fields** and enter a strong value in **Webhook Verify Token**. Save the form so the encrypted token is stored in Global Config.",
+      "Delivery status webhooks are optional: alerts and verification codes work without them, and webhooks add Delivered, Read, and Failed updates to your logs.",
     ),
     t(
-      "2. Keep that verify token handy-Meta does not generate one for you. You'll paste the exact same value when configuring the callback.",
+      "1. Expand **More settings** on this page and click **Generate Verify Token** so OneUptime creates and saves a strong **Webhook Verify Token** for you (or set one under **More fields** in **Edit Credentials**).",
+    ),
+    t(
+      "2. To locate your **App Secret**, open [Meta for Developers](https://developers.facebook.com/apps/), select your WhatsApp app, navigate to **Settings → Basic**, click **Show** next to **App Secret**, and save it in **Edit Webhook Settings** (or under **More fields** in **Edit Credentials**). Meta signs every webhook call with it, and OneUptime refuses calls whose signature it cannot check.",
     ),
     t(
       "3. In [Meta for Developers](https://developers.facebook.com/apps/), select your WhatsApp app and navigate to **WhatsApp → Configuration → Webhooks**.",
     ),
     [
       t(
-        "4. Click **Configure**, then supply one of the following callback URLs when Meta asks for your endpoint:",
+        "4. Click **Configure**, then supply this callback URL when Meta asks for your endpoint:",
       ),
       `   - \`${primaryWebhookUrl}\``,
     ].join("\n"),
     t(
-      "5. Paste the verify token from step 1 into Meta's **Verify Token** field and submit. Meta will call the callback URL and expect that value to match before it approves the subscription.",
+      "5. Paste the **Webhook Verify Token** from step 1 into Meta's **Verify Token** field and submit. Meta will call the callback URL and expect that value to match before it approves the subscription.",
     ),
     t(
       "6. After verification succeeds, subscribe to the **messages** field (and any other WhatsApp webhook categories you need) so delivery status updates are forwarded to OneUptime.",
-    ),
-    t(
-      "7. Save the **App Secret** under **More fields** as well: Meta signs every webhook call with it, and OneUptime refuses calls whose signature it cannot check.",
     ),
   ]
     .filter(Boolean)

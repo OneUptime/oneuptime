@@ -1,0 +1,69 @@
+[package]
+name = "ou-telemetry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native OTLP HTTP/gRPC ingest server, bounded local-disk WAL ClickHouse writer, telemetry pipelines, scrubbing, LLM pricing, entity correlation, and exception fingerprinting"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+fancy-regex.workspace = true
+flate2.workspace = true
+fred.workspace = true
+futures.workspace = true
+hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+ou-admin.workspace = true
+ou-billing.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-data-classifier.workspace = true
+ou-databases.workspace = true
+ou-message-queues.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-kubernetes.workspace = true
+ou-markdown.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-network-events.workspace = true
+ou-runtime.workspace = true
+ou-security.workspace = true
+ou-tz.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+regex-automata.workspace = true
+ruzstd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+# The Postgres-backed tests use the baseline fixtures, which only the feature builds.
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-jobs.workspace = true
+ou-testkit.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
+tempfile.workspace = true
+tower.workspace = true
+# What the code logs, read back by the tests that say what it logs.
+tracing-subscriber.workspace = true

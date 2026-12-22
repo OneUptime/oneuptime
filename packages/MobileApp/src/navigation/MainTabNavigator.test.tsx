@@ -523,7 +523,18 @@ describe("The tab bar this platform gets", () => {
     expect(tabBarStyle.left).toBe(0);
     expect(tabBarStyle.right).toBe(0);
     expect(tabBarStyle.borderTopWidth).toBe(1);
+    expect(tabBarStyle.borderTopColor).toBe(lightColors.borderSubtle);
     expect(tabBarStyle.borderRadius).toBeUndefined();
+  });
+
+  test("the bar is set off by its hairline alone, with no shadow above it", async () => {
+    const navigationRef: NavigationContainerRefWithCurrent<MainTabParamList> =
+      await renderTabs();
+
+    const tabBarStyle: ViewStyle = currentTabBarStyle(navigationRef);
+
+    expect(tabBarStyle.boxShadow).toBeUndefined();
+    expect(tabBarStyle.elevation).toBe(0);
   });
 });
 
@@ -655,7 +666,7 @@ describe("The tab bar's colours", () => {
   ];
 
   test.each(PALETTES)(
-    "in %s mode each tab's focused icon is filled on a soft accent pill, its resting icon bare",
+    "in %s mode each tab's focused icon is filled in the accent colour and its resting icon is an outline, neither on a pill",
     async (scheme: "light" | "dark", colors: ColorTokens) => {
       /*
        * React Navigation draws every tab icon twice - the focused rendering
@@ -669,8 +680,13 @@ describe("The tab bar's colours", () => {
         const focused: ReturnType<typeof screen.getByText> = screen.getByText(
           glyphFor(filled),
         );
+        /*
+         * The bottom bar marks the open tab the way the system's own tab
+         * bars do: a filled glyph in the accent colour. A pill behind it
+         * belongs to the rail (NavigationRail.test.tsx).
+         */
         expect(focused.parent).toHaveStyle({
-          backgroundColor: colors.cardAccent,
+          backgroundColor: "transparent",
         });
         expect(StyleSheet.flatten(focused.props.style as TextStyle).color).toBe(
           colors.actionPrimary,
@@ -687,7 +703,7 @@ describe("The tab bar's colours", () => {
     },
   );
 
-  test("only the selected tab shows its accent pill, and it moves with the selection", async () => {
+  test("only the selected tab shows its filled icon, and it moves with the selection", async () => {
     await renderTabs();
 
     /* The crossfade layer is the icon's grandparent. */

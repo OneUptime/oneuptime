@@ -1,10 +1,32 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const STORAGE_KEY: string = "oneuptime_server_url";
-const DEFAULT_SERVER_URL: string = "https://oneuptime.com";
+export const DEFAULT_SERVER_URL: string = "https://oneuptime.com";
+
+type ServerUrlListener = (url: string) => void;
+const listeners: Set<ServerUrlListener> = new Set<ServerUrlListener>();
+
+function notifyListeners(url: string): void {
+  listeners.forEach((listener: ServerUrlListener): void => {
+    listener(url);
+  });
+}
+
+export function subscribeServerUrlChange(
+  listener: ServerUrlListener,
+): () => void {
+  listeners.add(listener);
+  return (): void => {
+    listeners.delete(listener);
+  };
+}
 
 function normalizeUrl(url: string): string {
   return url.replace(/\/+$/, "");
+}
+
+export function isDefaultCloudServerUrl(url: string): boolean {
+  return normalizeUrl(url).toLowerCase() === DEFAULT_SERVER_URL;
 }
 
 export async function getServerUrl(): Promise<string> {
@@ -13,7 +35,9 @@ export async function getServerUrl(): Promise<string> {
 }
 
 export async function setServerUrl(url: string): Promise<void> {
-  await AsyncStorage.setItem(STORAGE_KEY, normalizeUrl(url));
+  const normalized: string = normalizeUrl(url);
+  await AsyncStorage.setItem(STORAGE_KEY, normalized);
+  notifyListeners(normalized || DEFAULT_SERVER_URL);
 }
 
 export async function hasServerUrl(): Promise<boolean> {
@@ -23,4 +47,5 @@ export async function hasServerUrl(): Promise<boolean> {
 
 export async function clearServerUrl(): Promise<void> {
   await AsyncStorage.removeItem(STORAGE_KEY);
+  notifyListeners(DEFAULT_SERVER_URL);
 }

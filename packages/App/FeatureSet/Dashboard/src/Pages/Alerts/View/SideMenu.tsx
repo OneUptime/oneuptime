@@ -160,7 +160,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
 
         <SideMenuItem
           link={{
-            title: "AI Logs",
+            title: "AI Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.ALERT_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },

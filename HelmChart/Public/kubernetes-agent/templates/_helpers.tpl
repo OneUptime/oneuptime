@@ -190,10 +190,11 @@ through the Kubernetes API (kubernetes-agent.logMode). The node collector
 still runs, for the kubelet's metrics.
 
 restricted-v2 would fill in what a pod leaves unset, and refuses what it gets
-wrong. So here every pod states it: the pods that state nothing on any other
-preset (the two collectors, and the debug sidecar) take
-kubernetes-agent.nonRootPodSecurityContext and
-kubernetes-agent.restrictedContainerSecurityContext.
+wrong. So here every pod states it: the two collectors state their security
+context on every preset (with no hostPath mounts on openshift-restricted, the
+node collector runs non-root as well), and the debug sidecar takes
+kubernetes-agent.restrictedContainerSecurityContext when debug.securityContext
+is empty.
 Usage: {{- if eq (include "kubernetes-agent.openshiftRestricted" .) "true" }}
 */}}
 {{- define "kubernetes-agent.openshiftRestricted" -}}
@@ -217,6 +218,41 @@ allowPrivilegeEscalation: false
 capabilities:
   drop:
     - ALL
+{{- end -}}
+
+{{/*
+A collector container's default securityContext: no privilege escalation,
+read-only root filesystem, and every Linux capability dropped. The
+otel/opentelemetry-collector-contrib image is FROM scratch and neither
+collector writes to the container filesystem.
+Usage:
+  {{- $default := include "kubernetes-agent.collectorContainerSecurityContext" . | fromYaml }}
+*/}}
+{{- define "kubernetes-agent.collectorContainerSecurityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop:
+    - ALL
+{{- end -}}
+
+{{/*
+Merge a user-supplied securityContext override onto a hardened default map.
+User keys win on conflict (including false and 0); setting a key to null
+omits it from the rendered YAML. Neither input map is mutated.
+Usage:
+  securityContext:
+    {{- include "kubernetes-agent.mergeSecurityContext" (dict "default" $default "override" $override) | nindent 8 }}
+*/}}
+{{- define "kubernetes-agent.mergeSecurityContext" -}}
+{{- $merged := mergeOverwrite (deepCopy (.default | default dict)) (deepCopy (.override | default dict)) -}}
+{{- $out := dict -}}
+{{- range $k, $v := $merged -}}
+{{- if not (kindIs "invalid" $v) -}}
+{{- $_ := set $out $k $v -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $out -}}
 {{- end -}}
 
 {{/*
@@ -408,6 +444,124 @@ true
 {{- else -}}
 false
 {{- end -}}
+{{- end -}}
+
+{{/*
+Whether the cluster collector watches the resource specs whose verdicts read
+nothing of elapsed time - the compliance kinds and PersistentVolumes -
+instead of pulling them every resourceSpecs.interval (#12449). A change then
+reaches OneUptime as it happens, a deleted object's DELETED record takes its
+row out of the inventory at once, and each of those objects is pulled again
+every resourceSpecs.watchResyncInterval, for OneUptime to keep the rows of
+the ones that did not change: each of their records says that interval
+(transform/k8s-object-refresh), and OneUptime's stale sweep waits three of
+them for such a row instead of three pulls.
+
+Every other kind stays on the pull: pods, workloads, Jobs, CronJobs,
+namespaces, claims and nodes are judged by how long ago they were seen (a pod
+pending for five minutes), an HPA's status changes on most of its
+controller's 15-second syncs, and OpenShift's alerts count the operators' and
+version's snapshots.
+
+On unless resourceSpecs.watch is false: a release upgraded with --reuse-values
+keeps the values of the chart it came from, which have no such key, and
+watches them too. An older OneUptime server keeps a row only while it is
+pulled every interval, which is why the docs say to upgrade the server first.
+Usage: {{- if eq (include "kubernetes-agent.watchSpecs" .) "true" }}
+*/}}
+{{- define "kubernetes-agent.watchSpecs" -}}
+{{- $specs := .Values.resourceSpecs | default dict -}}
+{{- if and $specs.enabled (or (not (hasKey $specs "watch")) $specs.watch) -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end -}}
+
+{{/*
+How often the watched resource specs are pulled again
+(resourceSpecs.watchResyncInterval, an hour when unset, as after
+--reuse-values). Hours, minutes and seconds, the way both the collector and
+OneUptime read it: 1h, 90m, 1h30m, 3600s, and a day at most, the longest
+refresh interval OneUptime keeps (KUBERNETES_OBJECT_REFRESH_INTERVAL_MAX_MINUTES).
+Anything else fails the render: OneUptime could not read it, and would sweep
+the watched rows between two resyncs, or would keep a day in place of it.
+Usage: {{ include "kubernetes-agent.watchResyncInterval" . }}
+*/}}
+{{- define "kubernetes-agent.watchResyncInterval" -}}
+{{- $specs := .Values.resourceSpecs | default dict -}}
+{{- $interval := toString ($specs.watchResyncInterval | default "1h") -}}
+{{- $maxSeconds := 86400 -}}
+{{- $seconds := 0 -}}
+{{- if regexMatch "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$" $interval -}}
+{{- range $part := regexFindAll "[0-9]+[hms]" $interval -1 -}}
+{{- $count := atoi (trimSuffix "h" (trimSuffix "m" (trimSuffix "s" $part))) -}}
+{{- if hasSuffix "h" $part -}}
+{{- $seconds = add $seconds (mul $count 3600) -}}
+{{- else if hasSuffix "m" $part -}}
+{{- $seconds = add $seconds (mul $count 60) -}}
+{{- else -}}
+{{- $seconds = add $seconds $count -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if le $seconds 0 -}}
+{{- fail (printf "resourceSpecs.watchResyncInterval is %q: give it in hours, minutes and seconds, such as 1h, 90m or 3600s" $interval) -}}
+{{- end -}}
+{{- if gt $seconds $maxSeconds -}}
+{{- fail (printf "resourceSpecs.watchResyncInterval is %q: give 24h or less, the longest refresh interval OneUptime reads" $interval) -}}
+{{- end -}}
+{{- $interval -}}
+{{- end -}}
+
+{{/*
+The k8sobjects receiver entries for one kind of resource spec. Pulled every
+resourceSpecs.interval, or, for a kind that may be watched while
+kubernetes-agent.watchSpecs is on, watched and pulled again every
+resourceSpecs.watchResyncInterval: the pull starts at once, so a collector
+that starts sends every object, where the watch sends only what changes from
+then on. A watch that stops (collector 0.96.0, which a --reuse-values upgrade
+can keep, does not retry one that could not start) leaves the pull, so
+OneUptime still keeps every row and sees each change within the interval.
+Usage: {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "roles" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+*/}}
+{{- define "kubernetes-agent.specObjects" -}}
+{{- $root := .root -}}
+{{- if and .watchable (eq (include "kubernetes-agent.watchSpecs" $root) "true") -}}
+- name: {{ .name }}
+  mode: watch
+{{- with .group }}
+  group: {{ . }}
+{{- end }}
+- name: {{ .name }}
+  mode: pull
+  interval: {{ include "kubernetes-agent.watchResyncInterval" $root }}
+{{- with .group }}
+  group: {{ . }}
+{{- end }}
+{{- else -}}
+- name: {{ .name }}
+  mode: pull
+  interval: {{ $root.Values.resourceSpecs.interval }}
+{{- with .group }}
+  group: {{ . }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The resources the cluster collector watches while kubernetes-agent.watchSpecs
+is on, by the k8s.resource.name the k8sobjects receiver puts on each of their
+records: the compliance kinds and PersistentVolumes. OneUptime keeps a refresh
+interval for these kinds alone (KUBERNETES_WATCHABLE_KINDS).
+Usage: {{ include "kubernetes-agent.watchedSpecResources" . | fromJsonArray }}
+*/}}
+{{- define "kubernetes-agent.watchedSpecResources" -}}
+{{- $resources := list "persistentvolumes" -}}
+{{- if eq (include "kubernetes-agent.complianceObjectsEnabled" .) "true" -}}
+{{- $resources = concat $resources (list "roles" "rolebindings" "clusterroles" "clusterrolebindings" "serviceaccounts" "networkpolicies") -}}
+{{- end -}}
+{{- $resources | toJson -}}
 {{- end -}}
 
 {{/*
@@ -848,7 +1002,7 @@ ebpf.dropUnlinkedDatabaseCalls.
     emits; db.system is the older one, kept so an OBI that still emits it is
     covered too.
   - The calls condition adds parent_span_id == SpanID(0x0000000000000000),
-    "no parent" in a form both the pinned collector (0.165.0) and 0.96.0,
+    "no parent" in a form both the pinned collector (0.166.0) and 0.96.0,
     which a --reuse-values upgrade keeps, understand; IsRootSpan() is newer
     than 0.96.0.
 */}}
@@ -1015,7 +1169,7 @@ no parent that is none of the calls other features read from spans.
 
   - telemetry.distro.name and the "no parent" form as for the database
     condition above (parent_span_id == SpanID(0x0000000000000000) is what
-    both the pinned collector, 0.165.0, and 0.96.0 understand).
+    both the pinned collector, 0.166.0, and 0.96.0 understand).
   - kind == SPAN_KIND_CLIENT only: PRODUCER and CONSUMER spans are messaging
     and always kept, as are SERVER spans (a request is a trace's root) and
     INTERNAL ones.
@@ -1185,7 +1339,7 @@ Usage (the include is nindent-ed under the `memory_limiter:` key):
 */}}
 {{- define "kubernetes-agent.memoryLimiter" -}}
 {{- $hard := include "kubernetes-agent.memLimitMib" . | int -}}
-check_interval: 5s
+check_interval: 1s
 limit_mib: {{ $hard }}
 spike_limit_mib: {{ mulf $hard 0.2 | floor | int }}
 {{- end }}
@@ -1493,6 +1647,19 @@ false
 {{- end -}}
 
 {{/*
+How often the node collector's file log receivers (pod logs and the audit log)
+look for new lines: logs.pollInterval, 1s by default (#12455). Each look opens
+and fingerprints every file the receiver matches, and the collector's own
+default is 200ms: on a node with ~100 pods, 1,250-2,000 files opened a second.
+The default is also 1s for a release whose values predate logs.pollInterval
+(helm upgrade --reuse-values).
+Usage: poll_interval: {{ include "kubernetes-agent.logPollInterval" . }}
+*/}}
+{{- define "kubernetes-agent.logPollInterval" -}}
+{{- (.Values.logs).pollInterval | default "1s" -}}
+{{- end -}}
+
+{{/*
 logs.extraOperators (issue #11225): collector operators of your own, for a
 log format the agent does not read, which run in the DaemonSet collector's pod
 log receiver after a line is put back together and its pod and stream are
@@ -1543,7 +1710,7 @@ the types to values.schema.json.
 {{- end -}}
 
 {{- define "kubernetes-agent.agentLogOperatorIds" -}}
-{{- list "get-format" "parser-docker" "parser-cri" "parser-containerd" "extract-metadata-from-filepath" "drop-obi-nul-placeholder" "ebpf-trace-route" "parse-ebpf-trace-json" "lift-obi-trace-context" "cleanup-obi-attrs" "parse-ebpf-trace-text" "lift-obi-text-trace-context" "restore-obi-text-body" "cleanup-obi-text-attrs" "recombine-multiline" "openstack-route" "openstack-recombine" "openstack-cloud-name" "move-stream" "severity-router" "parse-klog-severity" "add-exception-severity" "add-warning-severity" "parse-numeric-severity" "parse-mongodb-severity" "parse-cnpg-severity" "parse-clef-severity" "add-clef-information" "parse-redis-severity" "parse-nest-severity" "parse-logrus-severity" "parse-mysql-severity" "parse-jul-severity" "parse-sidekiq-severity" "parse-php-severity" "parse-gitea-severity" "parse-severity-from-body" "parse-slog-severity" "add-fallback-severity" "severity-parser" "remove-severity-attr" "severity-unspecified" | toJson -}}
+{{- list "get-format" "parser-docker" "parser-cri" "parser-containerd" "extract-metadata-from-filepath" "drop-obi-nul-placeholder" "ebpf-trace-route" "parse-ebpf-trace-json" "lift-obi-trace-context" "cleanup-obi-attrs" "parse-ebpf-trace-text" "lift-obi-text-trace-context" "restore-obi-text-body" "cleanup-obi-text-attrs" "recombine-multiline" "openstack-route" "openstack-recombine" "openstack-cloud-name" "move-stream" "severity-router" "parse-klog-severity" "add-exception-severity" "add-warning-severity" "parse-numeric-severity" "parse-mongodb-severity" "parse-cnpg-severity" "parse-clef-severity" "add-clef-information" "parse-redis-severity" "parse-nest-severity" "parse-logrus-severity" "parse-mysql-severity" "parse-jul-severity" "parse-sidekiq-severity" "parse-php-severity" "parse-gitea-severity" "parse-severity-from-body" "severity-preamble-read" "parse-severity-field" "severity-field-read" "parse-slog-severity" "severity-slog-read" "add-fallback-severity" "remove-unread-severity" "severity-parser" "remove-severity-attr" "severity-unspecified" | toJson -}}
 {{- end -}}
 
 {{/*
@@ -1886,7 +2053,7 @@ delete every node metric. The guard also decides the tie-break for
 records we cannot classify: they are KEPT, never dropped.
 
 Metric name matching is written for the pinned otel-collector-contrib
-(.Values.image.tag, 0.165.0) and for 0.96.0, which a --reuse-values upgrade
+(.Values.image.tag, 0.166.0) and for 0.96.0, which a --reuse-values upgrade
 keeps: `IsMatch`, the `metric` / `datapoint` OTTL contexts and paths with no
 context prefix (`name`, not `metric.name`) exist in both. Keep it that way.
 */}}
@@ -2195,7 +2362,7 @@ true
 false
 {{- end -}}
 {{- else -}}
-{{- fail (printf "cost.enabled is %q. Set it to true, false or auto (the default: on, except on the gke-autopilot and eks-fargate presets)." (toString $enabled)) -}}
+{{- fail (printf "cost.enabled is %q. Set it to true, false (the default) or auto (on, except on the gke-autopilot and eks-fargate presets)." (toString $enabled)) -}}
 {{- end -}}
 {{- end -}}
 

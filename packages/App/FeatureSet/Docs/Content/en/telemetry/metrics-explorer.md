@@ -119,7 +119,7 @@ The **Insights** tab counts the metrics in a time range: **Active metrics**, **R
 
 ## Improve metrics and add missing ones with AI
 
-Every hour OneUptime looks through the metrics your services sent in the last hour for ones that record too many values, histograms whose buckets do not fit, and busy services that send no metrics for their requests. It files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one and opens a pull request to fix it. Nothing is ever merged: your team reviews each pull request.
+Every hour OneUptime looks through the metrics your services sent in the last hour for ones that record too many values, histograms whose buckets do not fit, and busy services that send no metrics for their requests. It files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 OneUptime reads closely the 10 metrics your services sent the most data points for in the hour, each with at least 1,000 of them, and files four kinds of finding:
 
@@ -134,13 +134,13 @@ A finding never stores an attribute's values: only the attribute's name, how man
 
 ### Turn it on
 
-**Metrics → AI → Settings** holds the switch **Improve metrics and add missing ones**, on for new projects. With **Enable AI** off, problems in your metrics are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
+**Metrics → AI → Settings** holds two switches: **Find metric problems and missing metrics**, on by default for every project (read-only; changes no code), and **Improve metrics and add missing ones with pull requests**, off until you turn it on. With **Enable AI** off, problems in your metrics are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
 OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 
-With no rule, OneUptime AI looks into every problem it finds in your metrics right away, and opens a pull request for each one it can fix. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into every problem it finds in your metrics right away, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |
@@ -153,7 +153,7 @@ Under **More fields** a rule picks the code repositories, the MCP servers and th
 ### See what it did
 
 - **Metrics → AI → Insights** lists what OneUptime found, each finding with its evidence and **Open in Metrics**, which opens its metric for its service, from the hour it was found in. A service with no metrics, or none for its requests, offers **Open in Traces** instead: the spans its metrics would measure.
-- **Metrics → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
+- **Metrics → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
 - In Code, the task says OneUptime started it, with a link to its finding, and the pull request says why it was opened.
 
 ### Record request metrics without changing code

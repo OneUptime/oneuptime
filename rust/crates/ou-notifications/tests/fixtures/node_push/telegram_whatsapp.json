@@ -1,0 +1,380 @@
+{
+  "telegram": [
+    {
+      "name": "plain",
+      "message": {
+        "to": "42",
+        "body": "Incident #42 is down"
+      },
+      "request": {
+        "url": "https://api.telegram.org/bot123456:fixture-bot-token/sendMessage",
+        "data": {
+          "chat_id": "42",
+          "text": "Incident #42 is down"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    },
+    {
+      "name": "html_without_previews",
+      "message": {
+        "to": "42",
+        "body": "<b>Incident</b> <a href=\"https://oneuptime.test/i/42\">#42</a>",
+        "parseMode": "HTML",
+        "disableWebPagePreview": true
+      },
+      "request": {
+        "url": "https://api.telegram.org/bot123456:fixture-bot-token/sendMessage",
+        "data": {
+          "chat_id": "42",
+          "text": "<b>Incident</b> <a href=\"https://oneuptime.test/i/42\">#42</a>",
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    },
+    {
+      "name": "previews_asked_for",
+      "message": {
+        "to": "-1001",
+        "body": "See https://oneuptime.test",
+        "disableWebPagePreview": false
+      },
+      "request": {
+        "url": "https://api.telegram.org/bot123456:fixture-bot-token/sendMessage",
+        "data": {
+          "chat_id": "-1001",
+          "text": "See https://oneuptime.test",
+          "disable_web_page_preview": false
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    },
+    {
+      "name": "markdown",
+      "message": {
+        "to": "42",
+        "body": "*bold* _it_",
+        "parseMode": "MarkdownV2"
+      },
+      "request": {
+        "url": "https://api.telegram.org/bot123456:fixture-bot-token/sendMessage",
+        "data": {
+          "chat_id": "42",
+          "text": "*bold* _it_",
+          "parse_mode": "MarkdownV2"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    }
+  ],
+  "whatsapp": [
+    {
+      "name": "verification_code",
+      "message": {
+        "to": "+15550001111",
+        "templateKey": "oneuptime_verification_code",
+        "templateVariables": {
+          "1": "123456"
+        }
+      },
+      "request": {
+        "url": "https://graph.facebook.com/v23.0/1098765/messages",
+        "data": {
+          "messaging_product": "whatsapp",
+          "recipient_type": "individual",
+          "to": "+15550001111",
+          "type": "template",
+          "template": {
+            "name": "oneuptime_verification_code",
+            "language": {
+              "code": "en"
+            },
+            "components": [
+              {
+                "type": "body",
+                "parameters": [
+                  {
+                    "type": "text",
+                    "parameter_name": "1",
+                    "text": "123456"
+                  }
+                ]
+              },
+              {
+                "type": "button",
+                "sub_type": "url",
+                "index": 0,
+                "parameters": [
+                  {
+                    "type": "text",
+                    "text": "123456"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "headers": {
+          "Authorization": "Bearer fixture-access-token",
+          "Content-Type": "application/json"
+        }
+      },
+      "variableOrder": [
+        "1"
+      ]
+    },
+    {
+      "name": "verification_code_named_otp",
+      "message": {
+        "to": "+15550001111",
+        "templateKey": "oneuptime_verification_code",
+        "templateVariables": {
+          "otp": "654321"
+        }
+      },
+      "request": {
+        "url": "https://graph.facebook.com/v23.0/1098765/messages",
+        "data": {
+          "messaging_product": "whatsapp",
+          "recipient_type": "individual",
+          "to": "+15550001111",
+          "type": "template",
+          "template": {
+            "name": "oneuptime_verification_code",
+            "language": {
+              "code": "en"
+            },
+            "components": [
+              {
+                "type": "body",
+                "parameters": [
+                  {
+                    "type": "text",
+                    "parameter_name": "otp",
+                    "text": "654321"
+                  }
+                ]
+              },
+              {
+                "type": "button",
+                "sub_type": "url",
+                "index": 0,
+                "parameters": [
+                  {
+                    "type": "text",
+                    "text": "654321"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "headers": {
+          "Authorization": "Bearer fixture-access-token",
+          "Content-Type": "application/json"
+        }
+      },
+      "variableOrder": [
+        "otp"
+      ]
+    },
+    {
+      "name": "verification_code_without_a_code",
+      "message": {
+        "to": "+15550001111",
+        "templateKey": "oneuptime_verification_code",
+        "templateVariables": {
+          "other": "x"
+        }
+      },
+      "request": {
+        "url": "https://graph.facebook.com/v23.0/1098765/messages",
+        "data": {
+          "messaging_product": "whatsapp",
+          "recipient_type": "individual",
+          "to": "+15550001111",
+          "type": "template",
+          "template": {
+            "name": "oneuptime_verification_code",
+            "language": {
+              "code": "en"
+            },
+            "components": [
+              {
+                "type": "body",
+                "parameters": [
+                  {
+                    "type": "text",
+                    "parameter_name": "other",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "headers": {
+          "Authorization": "Bearer fixture-access-token",
+          "Content-Type": "application/json"
+        }
+      },
+      "variableOrder": [
+        "other"
+      ]
+    },
+    {
+      "name": "verification_code_empty_code",
+      "message": {
+        "to": "+15550001111",
+        "templateKey": "oneuptime_verification_code",
+        "templateVariables": {
+          "1": ""
+        }
+      },
+      "request": {
+        "url": "https://graph.facebook.com/v23.0/1098765/messages",
+        "data": {
+          "messaging_product": "whatsapp",
+          "recipient_type": "individual",
+          "to": "+15550001111",
+          "type": "template",
+          "template": {
+            "name": "oneuptime_verification_code",
+            "language": {
+              "code": "en"
+            },
+            "components": [
+              {
+                "type": "body",
+                "parameters": [
+                  {
+                    "type": "text",
+                    "parameter_name": "1",
+                    "text": ""
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "headers": {
+          "Authorization": "Bearer fixture-access-token",
+          "Content-Type": "application/json"
+        }
+      },
+      "variableOrder": [
+        "1"
+      ]
+    },
+    {
+      "name": "incident_created",
+      "message": {
+        "to": "+15550001111",
+        "templateKey": "oneuptime_incident_created",
+        "templateLanguageCode": "en_US",
+        "templateVariables": {
+          "1": "one",
+          "2": "two",
+          "incident_title": "API down",
+          "project_name": "Acme",
+          "incident_link": "https://oneuptime.test/i/1"
+        }
+      },
+      "request": {
+        "url": "https://graph.facebook.com/v23.0/1098765/messages",
+        "data": {
+          "messaging_product": "whatsapp",
+          "recipient_type": "individual",
+          "to": "+15550001111",
+          "type": "template",
+          "template": {
+            "name": "oneuptime_incident_created",
+            "language": {
+              "code": "en_US"
+            },
+            "components": [
+              {
+                "type": "body",
+                "parameters": [
+                  {
+                    "type": "text",
+                    "parameter_name": "1",
+                    "text": "one"
+                  },
+                  {
+                    "type": "text",
+                    "parameter_name": "2",
+                    "text": "two"
+                  },
+                  {
+                    "type": "text",
+                    "parameter_name": "incident_title",
+                    "text": "API down"
+                  },
+                  {
+                    "type": "text",
+                    "parameter_name": "project_name",
+                    "text": "Acme"
+                  },
+                  {
+                    "type": "text",
+                    "parameter_name": "incident_link",
+                    "text": "https://oneuptime.test/i/1"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "headers": {
+          "Authorization": "Bearer fixture-access-token",
+          "Content-Type": "application/json"
+        }
+      },
+      "variableOrder": [
+        "1",
+        "2",
+        "incident_title",
+        "project_name",
+        "incident_link"
+      ]
+    },
+    {
+      "name": "no_variables",
+      "message": {
+        "to": "+15550001111",
+        "templateKey": "oneuptime_incident_created"
+      },
+      "request": {
+        "url": "https://graph.facebook.com/v23.0/1098765/messages",
+        "data": {
+          "messaging_product": "whatsapp",
+          "recipient_type": "individual",
+          "to": "+15550001111",
+          "type": "template",
+          "template": {
+            "name": "oneuptime_incident_created",
+            "language": {
+              "code": "en"
+            }
+          }
+        },
+        "headers": {
+          "Authorization": "Bearer fixture-access-token",
+          "Content-Type": "application/json"
+        }
+      },
+      "variableOrder": []
+    }
+  ]
+}

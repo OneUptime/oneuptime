@@ -61,6 +61,7 @@ import RecordChanges, {
   RecordChangeKind,
 } from "../../../UI/Utils/ModelAPI/RecordChanges";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 /*
  * THE PRODUCTS MENU CATCHES UP AT ONCE (#8204).
@@ -748,6 +749,8 @@ describe("1. end to end: the setup guide's last step and the products menu", () 
   }
 
   beforeEach(async () => {
+    // The step's looks come exactly on their interval (#12692).
+    tickOnTheInterval();
     services = [];
     clusters = [];
     key = { _id: KEY_ID, name: "Production", lastUsedAt: null };

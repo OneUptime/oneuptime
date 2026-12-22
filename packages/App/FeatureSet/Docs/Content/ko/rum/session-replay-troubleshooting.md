@@ -182,8 +182,8 @@ OneUptimeReplay.captureSession("installation test");
 | `not-enabled-for-application` | 이 RUM 애플리케이션에서 세션 리플레이가 꺼져 있거나, 식별자가 어느 것과도 일치하지 않거나, 프로젝트가 리플레이를 사용할 수 없습니다. `disabledDetail`이 어느 쪽인지 알려 줍니다. `application-not-enabled`(이 애플리케이션의 스위치), `project-not-allowed`(**실제 사용자 모니터링 → 설정 → 세션 리플레이**에 있는 프로젝트 전체 스위치), `application-unknown`(이 `appIdentifier`를 가진 애플리케이션이 없음. 애플리케이션의 **리플레이 정책** 페이지에서 철자를 확인하세요), 또는 `project-killed`(이 배포에서 운영자의 킬 스위치)입니다. |
 | `budget-exhausted` | 프로젝트의 일일 바이트 예산이나 애플리케이션의 월간 예산을 이미 다 써서, 거부될 청크를 업로드하는 대신 녹화하지 말라고 레코더에 지시합니다. `disabledDetail`은 `project-daily-budget-exhausted` 또는 `app-monthly-budget-exhausted`이며, `budgetResetsAt`이 언제 풀리는지 알려 줍니다. **리플레이 정책** 페이지에서 예산을 올리거나 초기화를 기다리세요. |
 | `recorder-not-built` | **배포에 레코더 아티팩트가 없습니다.** 고객 측에서는 아무것도 고칠 수 없습니다. `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json`을 만드는 빌드가 실행되지 않았거나, 그 결과가 실행 중인 이미지에 들어가지 않았습니다. OneUptime 앱을 다시 빌드하고 다시 배포하세요. 리플레이가 한 번도 작동한 적 없는 자체 호스팅 설치에서 전형적인 답입니다. |
-| `disabled-by-default` | 이 배포에서 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false`입니다. `true`로 설정하세요. 자체 호스팅이라면 리플레이가 가장 무거운 테이블이므로 먼저 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`를 설정하세요. |
-| `ingest-disabled` | 이 배포에서 `SESSION_REPLAY_INGEST_ENABLED=false`입니다. |
+| `disabled-by-default` | 자체 호스팅 서버의 기본값대로 이 배포에서는 세션 리플레이가 꺼져 있습니다(`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`). Docker Compose에서는 `config.env`에서 `true`로 설정하고, Helm에서는 values에서 `sessionReplay.enabledByDefault: true`를 설정하세요. 리플레이는 가장 무거운 테이블이므로 그 전에 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`를 먼저 설정하세요. [자체 호스팅 참고 사항](/docs/telemetry/session-replay#자체-호스팅-참고-사항)을 참고하세요. |
+| `ingest-disabled` | 이 배포에서 `SESSION_REPLAY_INGEST_ENABLED=false`입니다(Helm values에서는 `sessionReplay.ingestEnabled: false`). |
 | `policy-unavailable` | 서버가 정책을 결정할 수 없었습니다. 보통 Redis나 Postgres 때문입니다. 의도적으로 닫힌 쪽으로 실패합니다. OneUptime 앱의 로그를 확인하세요. |
 | `not-reported` | 서버가 이 필드보다 오래되었습니다. 대신 대시보드의 **리플레이 정책** 페이지에 있는 **설치 테스트** 패널을 사용하세요. |
 
@@ -192,7 +192,7 @@ OneUptimeReplay.captureSession("installation test");
 | 코드 | 의미 |
 | --- | --- |
 | `artifact-requested` | 최신 레코더 번들을 주입하고 있습니다. `url`이 정확한 주소입니다. |
-| `artifact-load-failed` | 로드되지 않았습니다. 가능성이 높은 순서로, OneUptime 출처를 허용하지 않는 CSP의 `script-src`, SRI 불일치(번들을 고쳐 쓰는 프록시), 또는 이 배포가 레코더를 빌드하지 않아서 생긴 404입니다. |
+| `artifact-load-failed` | 로드되지 않았습니다. 가능성이 높은 순서로, OneUptime 출처를 허용하지 않는 CSP의 `script-src`, SRI 불일치(번들을 고쳐 쓰는 프록시), 또는 이 배포가 레코더를 빌드하지 않아서 생긴 404입니다. OneUptime을 업그레이드한 직후에는 브라우저가 보관한 정책이 지정한 업그레이드 이전 빌드일 수도 있습니다. 이때 로더는 정책을 한 번 더 가져와 그 정책이 지정한 빌드를 로드하므로, `artifact-requested`가 한 번 더 이어집니다. |
 | `artifact-url-invalid` | 정책이 소문자 `latest`를 정확히 지정하지 않아 URL을 만들지 않았습니다. 변조되었거나 프록시가 바꾼 구성 응답입니다. |
 | `artifact-api-missing` | 번들은 로드되었지만 `window.OneUptimeReplay`를 공개하지 않았습니다. 페이지의 다른 스크립트가 덮어썼습니다. |
 | `bootstrap` | 레코더 아티팩트가 시작되고 있습니다. |
@@ -272,7 +272,7 @@ OneUptimeReplay.captureSession("installation test");
 | `401` | 수집 키가 잘못되었거나, 취소되었거나, 만료되었거나, 다른 프로젝트의 것입니다. |
 | `403` | 페이지의 출처가 수집 키나 애플리케이션의 허용 목록에 없습니다. 최종적이며, 레코더는 재시도하지 않습니다. 본문이 HTML 페이지이거나 비어 있는 403은 OneUptime에서 온 것이 아닙니다. 웹 애플리케이션 방화벽이 요청을 거부한 것입니다. [OneUptime 앞의 방화벽이 청크를 거부함](#oneuptime-앞의-방화벽이-청크를-거부함)을 참고하세요. |
 | `413` | 본문이 요청당 한도를 넘었습니다. 레코더는 청크를 이 한도보다 훨씬 작게 나누므로, 압축된 본문을 풀어 버린 프록시가 있다는 뜻입니다. 그 청크는 버려지고 세션은 계속됩니다. |
-| `422` | `snapshot-too-large`: 프레임이 한도를 넘는 페이로드를 선언했습니다. 들어가지 않는, 나눌 수 없는 전체 페이지 스냅샷입니다. 청크 단위이며 최종적이지 않습니다. 세션은 그 스냅샷이 없다는 충실도 알림과 함께 유지되고, 재생은 다음 스냅샷부터 이어집니다. DOM을 가볍게 하거나, 그 페이지 로드에 공백이 생길 것을 예상하세요. |
+| `422` | `snapshot-too-large`: 프레임이 한도를 넘는 페이로드를 선언했습니다. 들어가지 않는, 나눌 수 없는 전체 페이지 스냅샷입니다. 청크 단위이며 최종적이지 않습니다. 세션은 그 스냅샷이 없다는 충실도 알림과 함께 유지되고, 재생은 다음 스냅샷부터 이어집니다. DOM을 가볍게 하거나, 그 페이지 로드에 공백이 생길 것을 예상하세요. `chunk-offset-out-of-bounds`도 청크 단위입니다. 청크가 세션이 시작된 지 3일 4시간이 넘은 뒤에 시작하거나 끝난다고 말하는데, 어떤 세션도 그렇게 오래 이어지지 않습니다. 보통 페이지가 열려 있는 동안 기기 시계가 건너뛴 경우입니다. 같은 요청에 다른 청크도 있었다면 대신 `202`로 응답합니다. 그 청크들은 저장되고, 이 청크는 **상태** 페이지에 이유가 `chunk-offset-out-of-bounds`인 버려진 청크로 나타납니다. |
 | `429` | 속도 제한에 걸렸습니다. `Retry-After`가 얼마나 기다릴지 알려 주며, 업로드는 일시 중지되었다가 스스로 다시 시작됩니다. |
 | `503` | 청크 저장소에 연결할 수 없었습니다. 레코더가 재시도합니다. |
 

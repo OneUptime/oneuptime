@@ -13,8 +13,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PLUGIN_DIRECTORY="$REPO_ROOT/packages/App/FeatureSet/MCP/ChatGPTPlugin"
-SKILLS_DIRECTORY="$REPO_ROOT/packages/App/FeatureSet/MCP/CodingAgentPlugin"
+PLUGIN_DIRECTORY="$REPO_ROOT/Scripts/MCP/ChatGPTPlugin"
+SKILLS_DIRECTORY="$REPO_ROOT/Scripts/MCP/CodingAgentPlugin"
 
 output="${1:-$REPO_ROOT/build/chatgpt-plugin/oneuptime-chatgpt-plugin.zip}"
 

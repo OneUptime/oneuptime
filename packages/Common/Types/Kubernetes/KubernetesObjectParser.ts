@@ -315,6 +315,12 @@ export interface KubernetesObjectMetadata {
   name: string;
   namespace: string;
   uid: string;
+  /*
+   * Which version of the object this is: the API server changes it on
+   * every change, spec or status, and on nothing else. Opaque - compare it
+   * only for equality. Empty when the record did not carry one.
+   */
+  resourceVersion?: string | undefined;
   creationTimestamp: string;
   labels: Record<string, string>;
   annotations: Record<string, string>;
@@ -844,6 +850,7 @@ export function parseMetadata(kvList: JSONObject): KubernetesObjectMetadata {
     name: getKvStringValue(kvList, "name"),
     namespace: getKvStringValue(kvList, "namespace"),
     uid: getKvStringValue(kvList, "uid"),
+    resourceVersion: getKvStringValue(kvList, "resourceVersion"),
     creationTimestamp: getKvStringValue(kvList, "creationTimestamp"),
     labels:
       labelsKvList && typeof labelsKvList !== "string"
@@ -2624,6 +2631,27 @@ export function parseVPAObject(
   }
 }
 
+/*
+ * The watch event a k8sobjects record in watch mode carries: the object was
+ * created, changed or deleted.
+ */
+export enum KubernetesWatchEventType {
+  Added = "ADDED",
+  Modified = "MODIFIED",
+  Deleted = "DELETED",
+}
+
+/*
+ * A k8sobjects record: the object, and the watch event that sent it. In
+ * watch mode the receiver's body is {type: ADDED | MODIFIED | DELETED,
+ * object}; in pull mode it is the object alone, sent by no event
+ * (watchEventType null).
+ */
+export interface KubernetesObjectLogRecord {
+  object: JSONObject;
+  watchEventType: string | null;
+}
+
 /**
  * Extract the K8s object from a raw OTLP log body string.
  * For k8sobjects pull mode, the body is:
@@ -2633,6 +2661,16 @@ export function parseVPAObject(
 export function extractObjectFromLogBody(
   bodyString: string,
 ): JSONObject | null {
+  return extractObjectRecordFromLogBody(bodyString)?.object || null;
+}
+
+/*
+ * The object of a k8sobjects record, and the watch event that sent it, from
+ * the raw OTLP log body string (extractObjectFromLogBody's shapes).
+ */
+export function extractObjectRecordFromLogBody(
+  bodyString: string,
+): KubernetesObjectLogRecord | null {
   try {
     const bodyObj: JSONObject = JSON.parse(bodyString) as JSONObject;
     // Handle both camelCase (JSON encoding) and snake_case (protobuf via protobufjs)
@@ -2648,7 +2686,10 @@ export function extractObjectFromLogBody(
       "object",
     );
     if (objectVal && typeof objectVal !== "string") {
-      return objectVal;
+      return {
+        object: objectVal,
+        watchEventType: getKvStringValue(topKvList, "type") || null,
+      };
     }
 
     /*
@@ -2657,7 +2698,7 @@ export function extractObjectFromLogBody(
      */
     const kind: string | JSONObject | null = getKvValue(topKvList, "kind");
     if (kind) {
-      return topKvList;
+      return { object: topKvList, watchEventType: null };
     }
 
     // Also check "metadata" as a fallback for objects without "kind"
@@ -2666,7 +2707,7 @@ export function extractObjectFromLogBody(
       "metadata",
     );
     if (metadata && typeof metadata !== "string") {
-      return topKvList;
+      return { object: topKvList, watchEventType: null };
     }
 
     return null;

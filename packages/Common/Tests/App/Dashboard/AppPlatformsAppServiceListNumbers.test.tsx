@@ -150,7 +150,7 @@ import {
 const MINUTE_MS: number = 60 * 1000;
 const APP_PLATFORMS: string = `/dashboard/${PROJECT_ID}/app-platforms`;
 const ENVIRONMENT_ID: string = "7d000000-0000-4000-8000-000000000001";
-const SUBSCRIPTION: string = "d6252cc9-f01c-428b-924d-9896199f9a13";
+const SUBSCRIPTION: string = "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57";
 
 const CHECKOUT_SITE: string = "7d000000-0000-4000-8000-000000000101";
 const QUIET_SITE: string = "7d000000-0000-4000-8000-000000000102";
@@ -219,6 +219,8 @@ function toApp(fixture: AppFixture): CloudApp {
     _id: appId(fixture.index),
     name: fixture.name,
     cloudResourceId: ENVIRONMENT_ID,
+    // Its environment, as All Apps reads it through the relation (#12685).
+    cloudResource: ENVIRONMENT,
     cloudPlatform: "azure_app_service",
     telemetryAttributes: { "service.name": fixture.name },
     lastSeenAt: minutesAgo(1),
@@ -298,6 +300,17 @@ beforeEach(() => {
   goTo(APP_PLATFORMS);
 
   jest.spyOn(ModelAPI, "getCommonHeaders").mockReturnValue({});
+
+  // All Apps' Cloud Account chip: the accounts, counted once.
+  jest.spyOn(ModelAPI, "countByGroup").mockResolvedValue({
+    groups: [
+      {
+        values: { cloudProvider: "azure", cloudAccountId: SUBSCRIPTION },
+        count: 1,
+      },
+    ],
+    hasMore: false,
+  } as never);
 
   jest.spyOn(ModelAPI, "getList").mockImplementation(((options: {
     modelType: { new (): BaseModel };
@@ -420,10 +433,7 @@ async function renderAllApps(): Promise<void> {
   await act(async () => {
     render(
       <MemoryRouter>
-        <CloudAppsTable
-          id="app-platforms-apps-table"
-          environments={new Map([[ENVIRONMENT_ID, ENVIRONMENT]])}
-        />
+        <CloudAppsTable id="app-platforms-apps-table" />
       </MemoryRouter>,
     );
   });
@@ -714,6 +724,12 @@ describe("All Apps", () => {
         platformCloudResourceId: true,
         providerResourceId: true,
         tracesLastReceivedAt: true,
+        // Its environment's scope, through the relation (#12685).
+        cloudResource: {
+          cloudPlatform: true,
+          cloudAccountId: true,
+          cloudRegion: true,
+        },
       }),
     );
   });

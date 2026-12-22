@@ -107,7 +107,7 @@ Para testar sem abrir um incidente, clique em **Executar fluxo de trabalho** e e
 - **Respeite o limite de 15 linhas.** Cada linha de **Texto da mensagem** é uma mensagem IRC própria, uma linha longa é dividida para caber e linhas em branco são ignoradas. Uma mensagem é enviada como no máximo 15 linhas IRC: uma mais longa é cortada, e a última linha avisa isso. As quatro primeiras linhas saem de uma vez e o resto uma por segundo, o ritmo dos clientes IRC, então 15 linhas levam cerca de 11 segundos.
 - **Junte rajadas em uma só mensagem.** Cada execução é uma conexão própria, e as redes IRC limitam com que frequência um mesmo endereço pode se conectar. Uma rajada de execuções pode ser recusada com um motivo como `Reconnecting too fast`, e segue por **Erro** como qualquer outra recusa. Para um workflow que pode disparar muitas vezes por minuto, junte o que ele tem a dizer em uma só mensagem ou envie por um servidor próprio.
 - **Formate com os códigos do IRC.** O IRC não tem Markdown, então o texto é enviado como foi digitado. Os códigos de formatação do IRC, como negrito e cores, funcionam.
-- **Um servidor sem TLS.** Ative **Desativar TLS** apenas para um servidor que não oferece TLS: a etapa então se conecta na porta `6667`, e qualquer senha é enviada sem criptografia. Para confiar no certificado de um servidor emitido pela sua própria autoridade certificadora, uma instalação auto-hospedada define `NODE_EXTRA_CA_CERTS` em vez disso.
+- **Um servidor sem TLS.** Ative **Desativar TLS** apenas para um servidor que não oferece TLS: a etapa então se conecta na porta `6667`, e qualquer senha é enviada sem criptografia. Para confiar no certificado de um servidor emitido pela sua própria autoridade certificadora, uma instalação auto-hospedada define `TRUSTED_CA_CERTIFICATES_FILE` no Docker Compose, ou `ssl.trustedCaBundle` no Kubernetes, em vez disso. Qualquer um dos dois define `NODE_EXTRA_CA_CERTS` para o OneUptime.
 - **Outro apelido.** As mensagens vêm de `OneUptime`, a menos que você defina **Apelido**. Se o apelido estiver em uso, a etapa acrescenta um sublinhado ou um número.
 
 ## Solução de problemas
@@ -131,7 +131,7 @@ O servidor recusou a mensagem, pelo motivo que a mensagem de erro informa. Com *
 :::
 
 :::details "The TLS certificate of the IRC server … is not trusted"
-O certificado do servidor não é um em que o OneUptime confie. Uma instalação auto-hospedada pode confiar na própria autoridade certificadora com `NODE_EXTRA_CA_CERTS`. Ative **Desativar TLS** apenas para um servidor que não oferece TLS.
+O certificado do servidor não é um em que o OneUptime confie. Uma instalação auto-hospedada pode confiar na própria autoridade certificadora com `TRUSTED_CA_CERTIFICATES_FILE` no Docker Compose, ou `ssl.trustedCaBundle` no Kubernetes. Qualquer um dos dois define `NODE_EXTRA_CA_CERTS` para o OneUptime. Ative **Desativar TLS** apenas para um servidor que não oferece TLS.
 :::
 
 ## Próximos passos

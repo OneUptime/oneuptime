@@ -14,6 +14,7 @@ import GlobalProbeStatusElement, {
   getGlobalProbeBehindBy,
   getGlobalProbeStatus,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/Probe/GlobalProbeStatus";
+import { toProbe } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Fleet";
 import Probe from "../../../Models/DatabaseModels/Probe";
 import {
   BEHIND_AFTER_MS,
@@ -217,26 +218,78 @@ describe("a global probe's status", () => {
   });
 });
 
-describe("OneUptime Health > Global Probes and Settings > Global Probes", () => {
-  const pages: Array<string> = [
-    "Pages/Health/Probes.tsx",
-    "Pages/Settings/Probes/Index.tsx",
-  ];
+/*
+ * Settings > Global Probes draws the shared status in its table of the
+ * probes; OneUptime Health > Global Probes, in the fleet's (#13563), from
+ * what each row of it holds.
+ */
+describe("Settings > Global Probes, and the fleet on OneUptime Health > Global Probes", () => {
+  test("Settings > Global Probes draws the shared status and reads what it needs to say Behind", () => {
+    const source: string = fs.readFileSync(
+      path.join(ADMIN, "Pages/Settings/Probes/Index.tsx"),
+      "utf8",
+    );
 
-  test.each(pages)(
-    "%s draws the shared status and reads what it needs to say Behind",
-    (page: string) => {
-      const source: string = fs.readFileSync(path.join(ADMIN, page), "utf8");
+    expect(source).toContain("<GlobalProbeStatusElement probe={item} />");
+    expect(source).toMatch(/selectMoreFields=\{\{[^}]*checksLateSince: true/);
+    expect(source).toMatch(/selectMoreFields=\{\{[^}]*checksLastLateAt: true/);
+    // Connected is no longer worked out on the page itself.
+    expect(source).not.toContain("getNumberOfMinutesBetweenDates");
+  });
 
-      expect(source).toContain("<GlobalProbeStatusElement probe={item} />");
-      expect(source).toMatch(/selectMoreFields=\{\{[^}]*checksLateSince: true/);
-      expect(source).toMatch(
-        /selectMoreFields=\{\{[^}]*checksLastLateAt: true/,
-      );
-      // Connected is no longer worked out on the page itself.
-      expect(source).not.toContain("getNumberOfMinutesBetweenDates");
-    },
-  );
+  test("the fleet draws the shared status from its row, which holds every time the status is read from", () => {
+    const source: string = fs.readFileSync(
+      path.join(ADMIN, "Pages/Health/Fleet.tsx"),
+      "utf8",
+    );
+
+    expect(source).toContain(
+      "<GlobalProbeStatusElement probe={toProbe(probe)} />",
+    );
+    expect(source).not.toContain("getNumberOfMinutesBetweenDates");
+
+    // Behind on its monitors and on its devices, each with how far.
+    const times: Record<string, Date> = {
+      lastAlive: new Date(NOW.getTime() - 30 * 1000),
+      checksLateSince: new Date(NOW.getTime() - 20 * MINUTE),
+      checksLastLateAt: new Date(NOW.getTime() - 30 * 1000),
+      checksLastLateDueAt: new Date(NOW.getTime() - 15 * MINUTE),
+      devicePollsLateSince: new Date(NOW.getTime() - 4 * MINUTE),
+      devicePollsLastLateAt: new Date(NOW.getTime() - 20 * 1000),
+      devicePollsLastLateDueAt: new Date(NOW.getTime() - 3 * MINUTE),
+    };
+    const drawn: Probe = toProbe({
+      id: "aaaaaaaa-0000-4000-8000-0000000000aa",
+      name: "Frankfurt",
+      lastAlive: times["lastAlive"]!.toISOString(),
+      checksLateSince: times["checksLateSince"]!.toISOString(),
+      checksLastLateAt: times["checksLastLateAt"]!.toISOString(),
+      checksLastLateDueAt: times["checksLastLateDueAt"]!.toISOString(),
+      devicePollsLateSince: times["devicePollsLateSince"]!.toISOString(),
+      devicePollsLastLateAt: times["devicePollsLastLateAt"]!.toISOString(),
+      devicePollsLastLateDueAt:
+        times["devicePollsLastLateDueAt"]!.toISOString(),
+      version: null,
+      replicaCount: 0,
+      unhealthyReplicaCount: 0,
+      load: null,
+      autoscaler: null,
+      maxReplicas: null,
+    });
+
+    for (const [field, time] of Object.entries(times)) {
+      const value: unknown = (drawn as unknown as Record<string, unknown>)[
+        field
+      ];
+
+      expect([field, value instanceof Date ? value.getTime() : value]).toEqual([
+        field,
+        time.getTime(),
+      ]);
+    }
+
+    expect(getGlobalProbeStatus(drawn, NOW)).toBe(GlobalProbeStatus.Behind);
+  });
 });
 
 /*
@@ -260,7 +313,7 @@ describe("a global probe behind on its network devices", () => {
     expect(getGlobalProbeStatus(once, NOW)).toBe(GlobalProbeStatus.Connected);
   });
 
-  test.each(["Pages/Health/Probes.tsx", "Pages/Settings/Probes/Index.tsx"])(
+  test.each(["Pages/Settings/Probes/Index.tsx"])(
     "%s reads what says it is behind on its devices",
     (page: string) => {
       const source: string = fs.readFileSync(path.join(ADMIN, page), "utf8");
@@ -274,7 +327,7 @@ describe("a global probe behind on its network devices", () => {
     },
   );
 
-  test.each(["Pages/Health/Probes.tsx", "Pages/Settings/Probes/Index.tsx"])(
+  test.each(["Pages/Settings/Probes/Index.tsx"])(
     "%s reads when the longest-waiting check and device poll were due: how far behind",
     (page: string) => {
       const source: string = fs.readFileSync(path.join(ADMIN, page), "utf8");
@@ -532,9 +585,15 @@ describe("in every language the Admin Dashboard speaks", () => {
         }
       }
 
-      // The settings are named as they are written, in every language.
+      /*
+       * The settings are named as they are written, in every language: each
+       * Docker Compose probe's own, with the name that tells them apart.
+       */
       const fix: string = String(locale[behindWords.fix]);
       expect(fix).toContain("GLOBAL_PROBE_1_MONITORING_WORKERS");
+      expect(fix).toContain("GLOBAL_PROBE_2_MONITORING_WORKERS");
+      expect(fix).toContain("GLOBAL_PROBE_1_NAME");
+      expect(fix).toContain("GLOBAL_PROBE_2_NAME");
       expect(fix).toContain("config.env");
       expect(fix).toContain("monitoringWorkers");
 
@@ -542,6 +601,11 @@ describe("in every language the Admin Dashboard speaks", () => {
       expect(devicesFix).toContain(
         "GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY",
       );
+      expect(devicesFix).toContain(
+        "GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY",
+      );
+      expect(devicesFix).toContain("GLOBAL_PROBE_1_NAME");
+      expect(devicesFix).toContain("GLOBAL_PROBE_2_NAME");
       expect(devicesFix).toContain("config.env");
       expect(devicesFix).toContain("networkDevicePollConcurrency");
     },

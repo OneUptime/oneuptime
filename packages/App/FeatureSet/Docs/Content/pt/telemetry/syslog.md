@@ -74,7 +74,7 @@ Envie uma carga JSON com um array `messages`. Os formatos RFC 5424 e RFC 3164 (B
 | Um objeto JSON com uma única `message` | `Content-Type: application/json`. Um valor com várias linhas é lido como várias mensagens. |
 | Mensagens separadas por quebras de linha | Comprimidas com gzip e enviadas com `Content-Encoding: gzip`. |
 
-Um corpo em texto simples que não esteja comprimido com gzip não é lido, e a requisição é recusada com `400`. Um corpo comprimido com gzip é sempre lido como mensagens separadas por quebras de linha, então não comprima um corpo JSON. Mantenha cada requisição abaixo de 1 MB: o ingress do OneUptime não aumenta o limite padrão do nginx para o corpo da requisição neste endpoint.
+Um corpo em texto simples que não esteja comprimido com gzip não é lido, e a requisição é recusada com `400`. Um corpo comprimido com gzip é sempre lido como mensagens separadas por quebras de linha, então não comprima um corpo JSON. Mantenha cada requisição abaixo de 50 MB, o máximo que o OneUptime aceita neste endpoint.
 
 ## Enviar uma mensagem de teste
 

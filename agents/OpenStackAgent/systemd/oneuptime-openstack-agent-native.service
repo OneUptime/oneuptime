@@ -46,10 +46,21 @@ EnvironmentFile=/opt/oneuptime-openstack-agent/.env
 # collector OneUptime suggests for this machine among them. Whichever starts
 # second fails ("bind: address already in use") and restarts forever, so this
 # one serves them on 127.0.0.1:8891 instead (the VMware agent's takes 8890).
-ExecStart=/opt/oneuptime-openstack-agent/otelcol-contrib --config=/opt/oneuptime-openstack-agent/otel-collector-config.yaml "--set=service::telemetry::metrics::readers=[{pull: {exporter: {prometheus: {host: 127.0.0.1, port: 8891}}}}]"
+# GOMEMLIMIT, the Go runtime's soft memory limit, is the memory limiter's, as
+# docker-compose.yml sets it: OPENSTACK_AGENT_MEMORY_LIMIT_MIB, which .env may
+# raise. Environment= cannot build it from that setting, so env sets it on the
+# command line, where systemd fills the setting in (#12617).
+ExecStart=/usr/bin/env GOMEMLIMIT=${OPENSTACK_AGENT_MEMORY_LIMIT_MIB}MiB /opt/oneuptime-openstack-agent/otelcol-contrib --config=/opt/oneuptime-openstack-agent/otel-collector-config.yaml "--set=service::telemetry::metrics::readers=[{pull: {exporter: {prometheus: {host: 127.0.0.1, port: 8891}}}}]"
 Restart=always
 RestartSec=10
 TimeoutStopSec=30
+# No MemoryMax, as the logs and traces collectors have: the memory limiter
+# follows OPENSTACK_AGENT_MEMORY_LIMIT_MIB, which a very large cloud raises, and
+# a fixed limit would stop its collector. Instead, should the collector ever
+# outgrow the machine, the kernel stops it before anything else, so monitoring
+# is never what takes a controller's services down; systemd starts it again
+# (#12617).
+OOMScoreAdjust=1000
 # The collector only talks to the exporter and to OneUptime, so it runs as a
 # throwaway unprivileged user that can write nowhere and holds no capabilities.
 # It never sees the OpenStack credential: only the exporter does.

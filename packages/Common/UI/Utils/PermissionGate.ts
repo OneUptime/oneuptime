@@ -7,11 +7,11 @@ import HeldPermissionsUtil, {
 } from "../../Types/HeldPermissions";
 import ObjectID from "../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import { isProductLevelPermission } from "../../Types/Product/ProductLevels";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import Select from "../../Types/BaseDatabase/Select";
@@ -379,9 +379,10 @@ export interface PermissionGateOptions extends HeldPermissionsOptions {
 }
 
 /*
- * PermissionHelper.getAllPermissionProps() rebuilds a ~2000 entry array literal
- * on every call, and a gate runs once per action button per render of every
- * table. Build the lookup once per page load instead.
+ * The permissions' rows by permission, written out once per page load: a
+ * gate runs once per action button per render of every table, and
+ * PermissionHelper.getAllPermissionPropsAsDictionary() writes a new
+ * dictionary of its ~1,850 rows on each call.
  */
 let permissionPropsCache: Dictionary<PermissionProps> | null = null;
 
@@ -501,6 +502,17 @@ export default class PermissionGate {
     return (
       User.isMasterAdmin() || this.isLoaded(this.getHeldPermissions(options))
     );
+  }
+
+  /*
+   * How many projects the server last said the signed-in user belongs to:
+   * the projects of the global snapshot, 0 before it lands. It decides no
+   * permission - what they may do in each project is still asked of check
+   * and holdsAnyOf - it only tells whether a view across projects shows
+   * more than the project open (Active Incidents' All Projects, #12665).
+   */
+  public static countProjectsTheUserBelongsTo(): number {
+    return PermissionUtil.getGlobalPermissions()?.projectIds?.length || 0;
   }
 
   /*

@@ -35,7 +35,7 @@ Gehen Sie zu **Geplante Wartung → Einstellungen → Wartungsvorlagen**. **Eins
 
 ### Die Vorlage benennen
 
-Geben Sie ihr unter **Vorlageninformationen** einen **Vorlagenname** und eine **Vorlagenbeschreibung**, damit Ihr Team weiß, wann es sie nutzen soll. Beides ist erforderlich.
+Geben Sie ihr unter **Vorlageninformationen** einen **Vorlagenname** und optional eine **Vorlagenbeschreibung**, damit Ihr Team weiß, wann es sie nutzen soll.
 
 ### Das Ereignis beschreiben
 
@@ -50,7 +50,7 @@ Wählen Sie unter **Betroffene Ressourcen** die **Monitore**, das **Monitor-Stat
 Lassen Sie unter **Wiederkehrend** den Schalter **Wiederkehrendes Ereignis** für eine Vorlage aus, die Sie von Hand nutzen, oder schalten Sie ihn ein, wählen Sie, wie oft sie wiederkehrt, und ihre **Zeitzone**, und legen Sie die Zeiten des ersten Ereignisses unter **Erstes Ereignis** fest. Klicken Sie auf **Weiter**, um die Überprüfung zu prüfen, und erstellen Sie dann die Vorlage.
 :::
 
-Eine Vorlage fragt nach **Monitor-Status ändern in**, auch wenn sie keine Monitore nennt: Der Status gilt auch für die Monitore, die Sie hinzufügen, wenn Sie ein Ereignis daraus planen. Unter **Andere betroffene Ressourcen** nimmt eine Vorlage Hosts, Kubernetes-Cluster, Docker-Hosts, Podman-Hosts und Dienste an.
+Eine Vorlage fragt nach **Monitor-Status ändern in**, auch wenn sie keine Monitore nennt: Der Status gilt auch für die Monitore, die Sie hinzufügen, wenn Sie ein Ereignis daraus planen. Unter **Andere betroffene Ressourcen** nimmt eine Vorlage dieselben Ressourcen an wie ein Wartungsereignis: Hosts, Cluster, Datenbanken, Cloud-Ressourcen, Netzwerkstandorte, Dienste und mehr.
 
 ## Was eine Vorlage ausfüllt
 
@@ -142,7 +142,7 @@ Prüfen Sie, ob **Wiederkehrendes Ereignis** noch eingeschaltet ist, und sehen S
 :::
 
 :::details Einem Ereignis aus einer Vorlage fehlt eine Ressource, die ich gewählt habe
-Eine Vorlage nimmt unter **Andere betroffene Ressourcen** Hosts, Kubernetes-Cluster, Docker-Hosts, Podman-Hosts und Dienste an. Fügen Sie andere Arten von Ressourcen dem Ereignis selbst hinzu, mit **Bearbeiten** auf seiner Karte **Betroffene Ressourcen**.
+Unter **Andere betroffene Ressourcen** nimmt eine Vorlage dieselben Ressourcentypen an wie ein Wartungsereignis. Sie können sie auch am Ereignis selbst mit **Bearbeiten** auf seiner Karte **Betroffene Ressourcen** anpassen.
 :::
 
 ## Nächste Schritte

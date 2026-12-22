@@ -7,6 +7,7 @@ import {
   DEFAULT_DOCKER_INSTALL_METHOD,
   DOCKER_AGENT_CONTAINER_NAME,
   DOCKER_AGENT_IMAGE,
+  DOCKER_AGENT_MEMORY_LIMIT,
   DOCKER_AI_AGENT_CONTAINER_NAME,
   DOCKER_AI_AGENT_IMAGE,
   DOCKER_DEFAULT_API_VERSION,
@@ -775,13 +776,15 @@ describe("the guide matches agents/DockerAgent", () => {
   test("the images and container names are the agent's", () => {
     expect(repoCollector["image"]).toBe(DOCKER_AGENT_IMAGE);
     expect(repoCollector["container_name"]).toBe(DOCKER_AGENT_CONTAINER_NAME);
-    expect(repoAiAgent["image"]).toBe(DOCKER_AI_AGENT_IMAGE);
+    expect(repoAiAgent["image"]).toBe(
+      "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+    );
     expect(repoAiAgent["container_name"]).toBe(DOCKER_AI_AGENT_CONTAINER_NAME);
     expect(installScript).toContain(
       `IMAGE="\${ONEUPTIME_DOCKER_AGENT_IMAGE:-${DOCKER_AGENT_IMAGE}}"`,
     );
     expect(installScript).toContain(
-      `AI_IMAGE="\${ONEUPTIME_AI_AGENT_IMAGE:-${DOCKER_AI_AGENT_IMAGE}}"`,
+      'AI_IMAGE="${ONEUPTIME_AI_AGENT_IMAGE:-oneuptime/resource-ai-agent:${AI_IMAGE_TAG:-release}}"',
     );
     expect(installRun.name).toBe(DOCKER_AGENT_CONTAINER_NAME);
   });
@@ -800,6 +803,18 @@ describe("the guide matches agents/DockerAgent", () => {
     );
     expect(runCommandFor(cliMarkdown, DOCKER_AGENT_CONTAINER_NAME)).toContain(
       "--user 0:0",
+    );
+  });
+
+  /*
+   * The collector's container memory limit, the same however it is started
+   * (#12618): the compose file's mem_limit, and install.sh's --memory.
+   */
+  test("the docker run command limits the collector's memory as the compose file and installer do", () => {
+    expect(repoCollector["mem_limit"]).toBe(DOCKER_AGENT_MEMORY_LIMIT);
+    expect(installScript).toContain(`--memory ${DOCKER_AGENT_MEMORY_LIMIT} \\`);
+    expect(runCommandFor(cliMarkdown, DOCKER_AGENT_CONTAINER_NAME)).toContain(
+      `--memory ${DOCKER_AGENT_MEMORY_LIMIT} \\`,
     );
   });
 
@@ -825,6 +840,7 @@ describe("the guide matches agents/DockerAgent", () => {
       "image",
       "container_name",
       "user",
+      "mem_limit",
       "restart",
       "volumes",
       "logging",
@@ -922,6 +938,13 @@ describe("the guide matches agents/DockerAgent", () => {
       if (key === "environment") {
         continue;
       }
+      if (key === "image") {
+        expect(service[key]).toBe(DOCKER_AI_AGENT_IMAGE);
+        expect(repoAiAgent[key]).toBe(
+          "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+        );
+        continue;
+      }
       expect({ key: key, value: service[key] }).toEqual({
         key: key,
         value: repoAiAgent[key],
@@ -999,4 +1022,42 @@ describe("the guide matches agents/DockerAgent", () => {
       fs.readFileSync(path.join(DOCS_DIR, "telemetry/docker-host.md"), "utf8"),
     ).toContain("Everything is ready. Begin running and processing data.");
   });
+});
+
+/*
+ * The AI agent registers with this OneUptime's API and re-checks every
+ * command against its copy of this OneUptime's policy, so the guide starts
+ * and upgrades the agent of the release this OneUptime runs, never the
+ * newest, which can be newer (#13276).
+ */
+describe.each(METHODS)(
+  "the %s guide, drawn for OneUptime 18.3.0",
+  (method: DockerInstallMethod) => {
+    const markdown: string = getSetupGuideMarkdown(
+      getDockerSetupGuide({
+        oneuptimeUrl: URL,
+        apiKey: KEY,
+        method,
+        serverVersion: "18.3.0",
+      }),
+    );
+
+    test("starts and upgrades the AI agent of that release", () => {
+      expect(markdown).toContain("oneuptime/resource-ai-agent:18.3.0");
+      expect(markdown).not.toContain("resource-ai-agent:release");
+    });
+  },
+);
+
+test("a guide drawn for a build that runs no release starts the newest", () => {
+  expect(
+    getSetupGuideMarkdown(
+      getDockerSetupGuide({
+        oneuptimeUrl: URL,
+        apiKey: KEY,
+        method: "docker-compose",
+        serverVersion: "1.0.0",
+      }),
+    ),
+  ).toContain(`image: ${DOCKER_AI_AGENT_IMAGE}`);
 });

@@ -35,7 +35,7 @@ Gå till **Schemalagt underhåll → Inställningar → Underhållsmallar**. **I
 
 ### Namnge mallen
 
-Under **Mallinformation** ger du den ett **Mallnamn** och en **Mallbeskrivning**, så att ditt team vet när den ska användas. Båda är obligatoriska.
+Under **Mallinformation** ger du den ett **Mallnamn** och valfritt en **Mallbeskrivning**, så att ditt team vet när den ska användas.
 
 ### Beskriv händelsen
 
@@ -50,7 +50,7 @@ Under **Berörda resurser** väljer du **Monitorer**, **Ändra övervakningsstat
 Under **Återkommande** låter du **Återkommande händelse** vara avstängd för en mall som du använder manuellt, eller slår på den, väljer hur ofta den återkommer och dess **Tidszon** och anger den första händelsens tider under **Första händelsen**. Klicka på **Nästa** för att gå igenom granskningen och skapa sedan mallen.
 :::
 
-En mall frågar efter **Ändra övervakningsstatus till** även när den inte nämner några monitorer: statusen gäller också de monitorer du lägger till när du schemalägger en händelse från den. Under **Andra påverkade resurser** tar en mall värdar, Kubernetes-kluster, Docker-värdar, Podman-värdar och tjänster.
+En mall frågar efter **Ändra övervakningsstatus till** även när den inte nämner några monitorer: statusen gäller också de monitorer du lägger till när du schemalägger en händelse från den. Under **Andra påverkade resurser** tar en mall samma resurser som en underhållshändelse: värdar, kluster, databaser, molnresurser, nätverksplatser, tjänster med mera.
 
 ## Vad en mall fyller i
 
@@ -142,7 +142,7 @@ Kontrollera att **Återkommande händelse** fortfarande är på, och titta på t
 :::
 
 :::details En händelse från en mall saknar en resurs som jag valde
-En mall tar värdar, Kubernetes-kluster, Docker-värdar, Podman-värdar och tjänster under **Andra påverkade resurser**. Lägg till andra slags resurser på själva händelsen, med **Redigera** på dess kort **Berörda resurser**.
+Under **Andra påverkade resurser** tar en mall samma resurstyper som en underhållshändelse. Du kan också justera dem på själva händelsen med **Redigera** på dess kort **Berörda resurser**.
 :::
 
 ## Nästa steg

@@ -11,7 +11,7 @@ Un monitor sintetico pilota la vostra applicazione web in un browser vero, a int
 
 ## Come funziona
 
-A ogni controllo, una sonda esegue il vostro script una volta per ogni browser e ogni dimensione dello schermo che avete scelto, uno dopo l'altro. Ogni esecuzione avvia un browser nuovo, senza cookie né archiviazione delle esecuzioni precedenti; lo script pilota la propria pagina, fa screenshot e restituisce un risultato o genera un errore. La sonda riporta ogni esecuzione, e OneUptime valuta su di esse i vostri criteri.
+A ogni controllo, una sonda esegue il vostro script una volta per ogni browser e ogni dimensione dello schermo che avete scelto, uno dopo l'altro. Ogni esecuzione apre un contesto del browser nuovo, senza cookie né archiviazione delle esecuzioni precedenti; lo script pilota la propria pagina, fa screenshot e restituisce un risultato o genera un errore. La sonda riporta ogni esecuzione, e OneUptime valuta su di esse i vostri criteri.
 
 ```mermaid title="Un controllo di un monitor sintetico"
 sequenceDiagram
@@ -40,7 +40,7 @@ I browser sono Chromium e Firefox.
 
 ## Prima di iniziare
 
-- Una **sonda** in grado di raggiungere la vostra app web. Usate una [sonda personalizzata](/docs/probe/custom-probe) per un'app all'interno della vostra rete. L'immagine Docker della sonda include Chromium e Firefox; una sonda eseguita fuori da Docker deve averli installati.
+- Una **sonda** in grado di raggiungere la vostra app web. Usate una [sonda personalizzata](/docs/probe/custom-probe) per un'app all'interno della vostra rete, con la sua impostazione di rete privata attivata: il browser di un monitor sintetico e le sue richieste HTTP raggiungono indirizzi privati solo su una sonda il cui operatore li ha consentiti, e mai indirizzi di loopback, link-local o di metadati cloud. L'immagine Docker della sonda include Chromium e Firefox; una sonda eseguita fuori da Docker deve averli installati.
 - Ogni password o token di cui il percorso ha bisogno, salvato come [segreto del monitor](/docs/monitor/monitor-secrets).
 
 ## Creare un monitor sintetico
@@ -158,6 +158,8 @@ Un'esecuzione conserva fino a 20 screenshot, ciascuno fino a 10 MB e 50 MB in to
 
 Quando un'esecuzione esaurisce il tempo, la sonda acquisisce anche uno screenshot di ogni pagina che lo script ha ancora aperta, così potete vedere dove si è fermato. Lo screenshot della prima pagina si chiama `timed-out-page`, e quelli delle altre `timed-out-page-2`, `timed-out-page-3` e così via, nell'ordine in cui le pagine sono state aperte. Il riepilogo del monitor li mostra come «Pagina quando lo script è andato in timeout» e «Pagina 2 quando lo script è andato in timeout», e la descrizione di un incidente o di un avviso può mostrarli come qualsiasi altro screenshot. Contano nei limiti sopra, dopo gli screenshot dello script stesso.
 
+Un controllo conserva al massimo 8 MiB di screenshot fra tutte le sue esecuzioni, perché il suo risultato arrivi a OneUptime: ogni esecuzione riceve una quota uguale di ciò che le esecuzioni precedenti hanno lasciato e conserva i suoi screenshot più recenti che vi rientrano. Un'esecuzione che ne lascia fuori alcuni li nomina nel proprio log.
+
 Gli screenshot di un controllo restano nei log del monitor stesso, non nei log di un incidente o di un avviso né nei cambi di stato di un monitor: questi conservano il resto del controllo, e ogni esecuzione i cui screenshot sono stati omessi lo indica (`areScreenshotsOmitted`). Gli screenshot già salvati lì vengono cancellati dopo l'aggiornamento da un job che gira ogni ora, un po' alla volta, finché non ne resta nessuno.
 
 > [!NOTE]
@@ -267,7 +269,7 @@ Nei modelli di incidente e di avviso, ogni esecuzione si trova in `{{syntheticRe
 | `https` | L'equivalente HTTPS della facciata `http` solo lato client. |
 | `Buffer`, `setTimeout`, `setInterval` | E le loro funzioni `clear`. |
 
-Lo script viene eseguito in un worker del browser, non in Node.js, e non può aprire connessioni di rete proprie: `fetch`, `XMLHttpRequest` e `WebSocket` sono bloccati. Usate `axios` per le richieste HTTP.
+Lo script viene eseguito in un worker del browser, non in Node.js, e non può aprire connessioni di rete proprie: `fetch`, `XMLHttpRequest` e `WebSocket` sono bloccati. Usate `axios` per le richieste HTTP. Tutto ciò che il browser carica e ogni richiesta HTTP dello script passano per la sonda, che li sottopone alla sua politica sulla rete privata, la stessa a cui sono sottoposti i monitor API e Sito web. Una navigazione che rifiuta fallisce con il motivo come errore dello script, e il rifiuto viene nominato nel log dell'esecuzione.
 
 ## Limiti
 
@@ -276,10 +278,13 @@ Lo script viene eseguito in un worker del browser, non in Node.js, e non può ap
 | Timeout dello script | 60 secondi. I worker andati in timeout e tutti i discendenti del browser vengono terminati. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Memoria per l'intero albero di processi di un'esecuzione | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Archiviazione scrivibile del browser | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Screenshot che un controllo conserva, su tutti i suoi browser e le sue dimensioni dello schermo | 8 MiB, al massimo 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Esecuzioni contemporanee su una sonda | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Pagine per esecuzione | 8 | — |
 
 Superare il limite di memoria o di archiviazione termina quell'esecuzione e ne rimuove il profilo temporaneo. Le impostazioni della sonda valgono per le sonde self-hosted; il chart Helm imposta gli stessi valori per ogni sonda (per esempio `syntheticMonitorScriptTimeoutInMs`).
+
+Su una sonda con un limite di memoria, come quello di un container, la sonda adatta a quel limite la memoria di un'esecuzione e le esecuzioni contemporanee, ciascuna quando la sua impostazione è vuota: tiene 384 MiB per sé, un'esecuzione può usare il resto fino a 1,5 GiB, e ne girano insieme quante ne entrano, fino a 4. Una sonda con un limite di 2 GiB fa un'esecuzione alla volta, e una con 7 GiB ne fa quattro. All'avvio la sonda registra nel log cosa ha scelto, e avvisa quando un'esecuzione riceve meno di 1 GiB, perché un browser di solito usa da 600 a 900 MiB, o quando i valori impostati richiedono più memoria di quanta il limite ne lasci.
 
 I browser sono inclusi nell'immagine Docker della sonda, quindi una sonda self-hosted riceve browser più recenti quando ne aggiornate l'immagine.
 

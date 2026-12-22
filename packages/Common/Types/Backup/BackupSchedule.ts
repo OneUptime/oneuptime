@@ -212,3 +212,59 @@ export function getBackupIntervalInMs(frequency: BackupFrequency): number {
 
   return frequency === BackupFrequency.Weekly ? 7 * DAY_IN_MS : DAY_IN_MS;
 }
+
+/*
+ * How long after a scheduled backup that a restart cut short it runs again
+ * (#12911): time for the restart to finish, and well inside the hour.
+ */
+export const BACKUP_RETRY_DELAY_IN_MS: number = 10 * MINUTE_IN_MS;
+
+/*
+ * When the schedule runs its next backup: its own next time, or the retry of
+ * one a restart cut short when that comes first. Null when neither is set.
+ */
+export function getNextScheduledBackupAt(setting: {
+  nextBackupAt?: Date | string | null | undefined;
+  retryBackupAt?: Date | string | null | undefined;
+}): Date | null {
+  const times: Array<Date> = [setting.nextBackupAt, setting.retryBackupAt]
+    .filter((value: Date | string | null | undefined): boolean => {
+      return Boolean(value) && !Number.isNaN(new Date(value!).getTime());
+    })
+    .map((value: Date | string | null | undefined): Date => {
+      return new Date(value!);
+    });
+
+  if (times.length === 0) {
+    return null;
+  }
+
+  return new Date(
+    Math.min(
+      ...times.map((time: Date): number => {
+        return time.getTime();
+      }),
+    ),
+  );
+}
+
+/*
+ * When the weekly restore drill runs next (#12907): at the schedule's time,
+ * on its day of the week, strictly after `after` - when a backup runs too,
+ * so the drill follows that backup and restores it. Every hour and every 6
+ * or 12 hours, the time is when the backups start from; daily and weekly,
+ * when they run.
+ */
+export function getNextRestoreDrillAt(
+  schedule: BackupSchedule,
+  after: Date,
+): Date {
+  return getNextBackupAt(
+    {
+      frequency: BackupFrequency.Weekly,
+      timeOfDay: schedule.timeOfDay,
+      dayOfWeek: schedule.dayOfWeek,
+    },
+    after,
+  );
+}

@@ -118,7 +118,7 @@ Les modèles lisent les 5 dernières minutes sauf indication contraire dans le t
 | Cluster Health Error | Critique | `ceph_health_status`, Max, dernière minute | 2 ou plus : `HEALTH_ERR` | Sous 1,8 : `HEALTH_WARN` ou mieux |
 | Cluster Health Warning | Avertissement | `ceph_health_status`, Max | 1 ou plus : `HEALTH_WARN` ou pire | Sous 0,9 : `HEALTH_OK` |
 | Monitor Quorum Degraded | Critique | `ceph_mon_quorum_status`, Min par `ceph_daemon`, dernière minute | Un moniteur passe sous 1, hors du quorum. Un incident par moniteur | Revient à 1 |
-| Slow Operations | Avertissement | `ceph_healthcheck_slow_ops`, Max | Au-dessus de 0 : le check `SLOW_OPS` du cluster est actif | À 0 |
+| Slow Operations | Avertissement | `ceph_healthcheck_slow_ops`, Max | Au-dessus de 0 : le check `SLOW_OPS` du cluster est actif | At 0 or the check clears |
 | Daemon Slow Operations | Avertissement | `ceph_daemon_health_metrics` pour `type = SLOW_OPS`, Max par `ceph_daemon` | Au-dessus de 0. Un incident par OSD ou moniteur | La série disparaît |
 | Daemon Crash | Critique | `ceph_health_detail` pour `name = RECENT_CRASH`, Max | Le check est actif : des plantages de démons non archivés existent. Le mgr n'a pas de métrique `ceph_crash_*`, c'est donc le seul signal de plantage | Les plantages sont archivés |
 | Monitor Clock Skew | Avertissement | `ceph_health_detail` pour `name = MON_CLOCK_SKEW`, Max | Le check est actif : les horloges des moniteurs dérivent au-delà de l'écart autorisé (0,05 s par défaut) | Le check disparaît |

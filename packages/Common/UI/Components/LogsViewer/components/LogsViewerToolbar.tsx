@@ -8,6 +8,8 @@ import SavedViewsDropdown from "./SavedViewsDropdown";
 import KeyboardShortcutsHelp from "./KeyboardShortcutsHelp";
 import Icon from "../../Icon/Icon";
 import IconProp from "../../../../Types/Icon/IconProp";
+import MoreMenu from "../../MoreMenu/MoreMenu";
+import MoreMenuItem from "../../MoreMenu/MoreMenuItem";
 import Tooltip from "../../Tooltip/Tooltip";
 import {
   LiveLogsOptions,
@@ -71,6 +73,10 @@ export interface LogsViewerToolbarProps {
   onShowDocumentation?: (() => void) | undefined;
   // "Create monitor": a monitor watching what the view shows.
   onCreateMonitor?: (() => void) | undefined;
+  // "Add to dashboard": pins a LogChart widget for the active filters.
+  onAddToDashboard?: (() => void) | undefined;
+  // "Declare incident": opens Declare Incident with this view's scope.
+  onDeclareIncident?: (() => void) | undefined;
   signalPivotActions?: Array<LogsSignalPivotAction> | undefined;
   /*
    * The phone-only "Filters" toggle for the facet sidebar. Below md the
@@ -350,6 +356,43 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
               </span>
             </button>
           </Tooltip>
+        )}
+
+        {(props.onAddToDashboard || props.onDeclareIncident) && (
+          <MoreMenu
+            ariaLabel="More actions"
+            dataTestId="logs-more-actions"
+            elementToBeShownInsteadOfButton={
+              <Icon
+                icon={IconProp.EllipsisHorizontal}
+                className="h-3.5 w-3.5"
+              />
+            }
+            triggerClassName="inline-flex items-center justify-center rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+          >
+            {props.onAddToDashboard ? (
+              <MoreMenuItem
+                text="Add to dashboard"
+                icon={IconProp.ChartPie}
+                tooltip="Add this telemetry view as a widget on a dashboard."
+                dataTestId="logs-add-to-dashboard"
+                onClick={props.onAddToDashboard}
+              />
+            ) : (
+              <></>
+            )}
+            {props.onDeclareIncident ? (
+              <MoreMenuItem
+                text="Declare incident"
+                icon={IconProp.Alert}
+                tooltip="Declare an incident with this view's context pre-filled."
+                dataTestId="logs-declare-incident"
+                onClick={props.onDeclareIncident}
+              />
+            ) : (
+              <></>
+            )}
+          </MoreMenu>
         )}
 
         {props.onShowDocumentation && (

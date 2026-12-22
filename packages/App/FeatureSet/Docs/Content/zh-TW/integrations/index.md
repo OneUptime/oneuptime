@@ -63,6 +63,7 @@ flowchart TB
 | [Google Workspace](/docs/integrations/google-workspace) | 傳入 | 把 Google Workspace 登入、管理員變更和 Google 自身的偵測匯入安全性事件。 |
 | [Cloudflare](/docs/integrations/cloudflare) | 傳入 | 把 Cloudflare 防火牆封鎖、質詢和記錄的請求匯入安全性事件，與到達你的應用程式的請求並列。 |
 | [CrowdSec](/docs/integrations/crowdsec) | 傳入 | 把 CrowdSec 警示匯入安全性事件，並在 CrowdSec 中封鎖你封鎖的位址。 |
+| [NeuVector](/docs/integrations/neuvector) | 傳入 | 把 NeuVector 容器執行階段警示與 CVE 掃描報告匯入安全性事件，並透過劇本隔離受感染的容器。 |
 
 ### 工單與 IT 服務管理
 

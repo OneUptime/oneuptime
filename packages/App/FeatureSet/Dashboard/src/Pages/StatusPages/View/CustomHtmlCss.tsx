@@ -32,15 +32,19 @@ import React, {
  */
 export const CUSTOM_CODE_DOMAINS_READ_LIMIT: number = 100;
 
+export interface StatusPageCustomCodeProps extends PageComponentProps {
+  onCodeSaved?: (() => void) | undefined;
+}
+
 /*
- * Status Pages -> a page -> Branding -> HTML, CSS & JavaScript: the code
- * that goes past what the Branding page offers. See
- * StatusPageCustomCodeCopy for what each card says, and why the page opens
+ * Status Pages -> a page -> Branding -> Appearance (HTML, CSS & JavaScript tab):
+ * the code that goes past what Visual Branding offers. See
+ * StatusPageCustomCodeCopy for what each card says, and why the tab opens
  * on where the code runs.
  */
-const StatusPageCustomCode: FunctionComponent<
-  PageComponentProps
-> = (): ReactElement => {
+const StatusPageCustomCode: FunctionComponent<StatusPageCustomCodeProps> = (
+  props: StatusPageCustomCodeProps,
+): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
   const statusPageId: string = modelId.toString();
 
@@ -154,6 +158,7 @@ const StatusPageCustomCode: FunctionComponent<
           description: StatusPageCustomCodeCopy.headerDescription,
         }}
         isEditable={true}
+        onSaveSuccess={props.onCodeSaved}
         editButtonText={StatusPageCustomCodeCopy.headerEdit}
         editModalTitle={StatusPageCustomCodeCopy.headerEdit}
         formFields={[
@@ -193,6 +198,7 @@ const StatusPageCustomCode: FunctionComponent<
           description: StatusPageCustomCodeCopy.footerDescription,
         }}
         isEditable={true}
+        onSaveSuccess={props.onCodeSaved}
         editButtonText={StatusPageCustomCodeCopy.footerEdit}
         editModalTitle={StatusPageCustomCodeCopy.footerEdit}
         formFields={[
@@ -232,6 +238,7 @@ const StatusPageCustomCode: FunctionComponent<
           description: StatusPageCustomCodeCopy.cssDescription,
         }}
         isEditable={true}
+        onSaveSuccess={props.onCodeSaved}
         editButtonText={StatusPageCustomCodeCopy.cssEdit}
         editModalTitle={StatusPageCustomCodeCopy.cssEdit}
         formFields={[
@@ -270,6 +277,7 @@ const StatusPageCustomCode: FunctionComponent<
           description: StatusPageCustomCodeCopy.javaScriptDescription,
         }}
         isEditable={true}
+        onSaveSuccess={props.onCodeSaved}
         editButtonText={StatusPageCustomCodeCopy.javaScriptEdit}
         editModalTitle={StatusPageCustomCodeCopy.javaScriptEdit}
         formFields={[

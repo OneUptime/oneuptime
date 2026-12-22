@@ -1,0 +1,727 @@
+//! The background jobs: started on Node's queues and schedules, stopped as
+//! the server begins to shut down, and not started on a database that does
+//! not answer; and the queue size KEDA scales them on.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_app::datastores::{blob_store_is_explicitly_configured, Datastores};
+use ou_app::edition::decide;
+use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
+use ou_app::workers::{self, requeue_waiting_workflows_on_boot, ServerProductsGate};
+use ou_cache::CacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_frontend_host::spa::ProductBranding;
+use ou_jobs::EnqueueJob;
+use ou_runtime::StartupGate;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::owner_dispatch::OwnerProductGate;
+use ou_workers::queues::QueueName;
+use ou_workers::run_history::RECORDS_SINCE_KEY;
+use ou_workers::{
+    BrandingSource, DriverSettings, PgQueueBackend, WorkerConfig, WorkerError, WorkerQueueBackend,
+    WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
+};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::support::{
+    compose, composition, get, image, logged, mounted, Services, TestResult, LIMIT,
+};
+
+#[tokio::test]
+async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    // A setting that is no switch is said in the log, and read as Node
+    // reads it: on.
+    let composition =
+        composition(&services, &[("CACHE_GENERATIONS_PUBSUB_ENABLED", "maybe")]).await?;
+    let valkey = composition
+        .datastores
+        .cache
+        .clone()
+        .ok_or("the test's Valkey")?;
+    workers::ensure_queue(&composition.datastores.postgres).await?;
+    // Made already: nothing to do.
+    workers::ensure_queue(&composition.datastores.postgres).await?;
+    let jobs = workers::start(&composition).await?;
+    let info = jobs.runtime.runtime_info();
+    assert!(
+        info["queuesWorked"]
+            .as_array()
+            .is_some_and(|queues| !queues.is_empty()),
+        "{info}"
+    );
+    // No core job is unported but those the not-ported register says are not run, each
+    // named with its issue.
+    let unported: std::collections::BTreeSet<String> = jobs
+        .runtime
+        .unported_jobs()
+        .iter()
+        .map(|job| job.job_name.to_string())
+        .collect();
+    assert_eq!(unported, crate::not_ported::not_run_core_jobs(), "{info}");
+    assert!(
+        jobs.runtime
+            .unported_jobs()
+            .iter()
+            .all(|job| job.issue.is_some() && job.missing.is_some()),
+        "{info}"
+    );
+    // The on-call policy runs' jobs, the packet capture sweeps, every kind's connection test
+    // expiry, the discovered devices' age-out, the telemetry retention sweeps, the monitor
+    // heartbeat sweep, the answers to GitHub threads and the revocation of the tokens code
+    // fixes pushed with run here.
+    let check_heartbeat = ou_monitor::incoming_jobs::CHECK_HEARTBEAT;
+    let mut ported = vec![
+        ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS,
+        ou_domain_core::infra_jobs::packet_capture::FAIL_STALE_CAPTURES,
+        ou_domain_core::infra_jobs::packet_capture::DELETE_EXPIRED_CAPTURES,
+        ou_domain_core::infra_jobs::discovered_device_age_out::AGE_OUT_DISCOVERED_DEVICES,
+        ou_telemetry_jobs::telemetry_usage::jobs::DELETE_OLD_TELEMETRY_USAGE,
+        check_heartbeat,
+        "TelemetryMonitor:MonitorTelemetryMonitor",
+        ou_ai::code_fix::github_run_outcome_sweep::JOB_NAME,
+        ou_ai::code_fix::runner_token::REVOKE_MINTED_TOKENS_JOB_NAME,
+    ];
+    ported.extend(
+        ou_domain_core::infra_jobs::connection_tests::KINDS
+            .iter()
+            .map(|kind| kind.job_name),
+    );
+    for ported in ported {
+        assert!(
+            !jobs
+                .runtime
+                .unported_jobs()
+                .iter()
+                .any(|job| job.job_name == ported),
+            "{ported}: {info}"
+        );
+    }
+    // So do the custom domains' fifteen certificate jobs (#14509).
+    for ported in ou_domain_core::custom_domain_certificates::jobs::job_names() {
+        assert!(
+            !jobs
+                .runtime
+                .unported_jobs()
+                .iter()
+                .any(|job| job.job_name == ported),
+            "{ported}: {info}"
+        );
+    }
+    // MonitorIngest, TelemetryMonitorEvaluation, Workflow, Runbook, and all 5
+    // background consumer queues are worked via also_work and registered.
+    for queue_name in [
+        "MonitorIngest",
+        "TelemetryMonitorEvaluation",
+        "Workflow",
+        "Runbook",
+        "MarketingEvent",
+        "AuditLogWrite",
+        "RecordCreatedFollowUp",
+        "AIInvestigation",
+        "Telemetry",
+    ] {
+        assert!(
+            info["queuesWorked"]
+                .as_array()
+                .is_some_and(|queues| queues.iter().any(|q| q == queue_name)),
+            "expected {queue_name} in queuesWorked: {info}"
+        );
+    }
+    for handler_name in [
+        ou_monitor::ingest_jobs::jobs::PROBE_INGEST,
+        ou_monitor::ingest_jobs::jobs::INCOMING_REQUEST_INGEST,
+        ou_monitor::telemetry_monitor::extra_ingest_jobs::SERVER_MONITOR_INGEST,
+        ou_monitor::telemetry_monitor::extra_ingest_jobs::INCOMING_EMAIL_INGEST,
+        ou_monitor::telemetry_monitor::TELEMETRY_MONITOR_EVALUATION_JOB,
+        ou_monitor::telemetry_monitor::EVALUATE_TELEMETRY_MONITOR_JOB,
+        ou_workflow::WORKFLOW_RUN_JOB_NAME,
+        ou_runbook::RUNBOOK_EXECUTION_JOB_NAME,
+    ] {
+        assert!(
+            jobs.runtime.dictionary().has(handler_name),
+            "{handler_name} handler must be registered"
+        );
+    }
+    // The ServerAlerts:Standby BasicCron timer, outside the queue subsystem, is
+    // scheduled exactly when the not-ported register lets it run.
+    assert_eq!(
+        jobs.runtime
+            .basic_cron()
+            .job_names()
+            .iter()
+            .any(|name| name == ou_workers::cron::SERVER_ALERTS_STANDBY_JOB_NAME),
+        !ou_workers::not_ported::is_not_run(ou_workers::cron::SERVER_ALERTS_STANDBY_JOB_NAME),
+        "{:?}",
+        jobs.runtime.basic_cron().job_names()
+    );
+    assert!(!jobs.driver.is_finished());
+
+    // Enqueue a scheduled run of `IncomingRequestMonitor:CheckHeartbeat` and
+    // confirm the driver executes it and `ValkeyRunRecorder` writes run history.
+    let queue = PgQueueBackend::new(composition.datastores.postgres.clone());
+    queue
+        .enqueue(&EnqueueJob::new(
+            QueueName::WorkerCritical.as_str(),
+            json!({
+                "jobName": check_heartbeat,
+                "isScheduledRun": true,
+                "data": {},
+            }),
+        ))
+        .await?;
+    let deadline = tokio::time::Instant::now() + LIMIT;
+    loop {
+        let backlog = queue.backlog_size(QueueName::WorkerCritical).await?;
+        let since = valkey.get(RECORDS_SINCE_KEY).await?;
+        if backlog == 0 && since.is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {check_heartbeat} to run and record in Valkey (backlog={backlog}, since={since:?})"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    composition.gate.begin_shutdown();
+    let report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    assert!(!report.queues.is_empty(), "{report:?}");
+    assert!(report.jobs_taken >= 1, "{report:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_background_jobs_do_not_start_on_a_database_that_does_not_answer() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    // Without the caches' announcements, as a setting can turn them off.
+    let off = [("CACHE_GENERATIONS_PUBSUB_ENABLED", "false")];
+    let composition = composition(&services, &off).await?;
+    workers::ensure_queue(&composition.datastores.postgres).await?;
+    composition.datastores.postgres.close().await;
+    let Err(unmade) = workers::ensure_queue(&composition.datastores.postgres).await else {
+        return Err("the job queue's tables were made on a closed pool".into());
+    };
+    assert!(
+        unmade.starts_with("the job queue's tables cannot be made: "),
+        "{unmade}"
+    );
+    match workers::start(&composition).await {
+        Ok(jobs) => Err(format!("started: {jobs:?}").into()),
+        Err(error) => {
+            assert!(
+                error.starts_with("the background jobs cannot start: "),
+                "{error}"
+            );
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_driver_whose_runtime_did_not_boot_stops_at_once_and_says_why() -> TestResult {
+    logged();
+    let env = EnvSource::from_pairs(Vec::<(String, String)>::new());
+    let runtime = Arc::new(WorkerRuntime::in_memory(WorkerConfig::from_env(&env)));
+    let driver = workers::drive(runtime, DriverSettings::default(), std::future::pending());
+    let outcome = tokio::time::timeout(LIMIT, driver).await??;
+    assert!(
+        matches!(outcome, Err(WorkerError::BootGateClosed)),
+        "{outcome:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_jobs_see_the_server_begin_to_shut_down() -> TestResult {
+    let gate = StartupGate::new("OneUptime", "the routes");
+    gate.open();
+    let watching = tokio::spawn(workers::shutting_down(gate.clone()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!watching.is_finished());
+    gate.begin_shutdown();
+    tokio::time::timeout(LIMIT, watching).await??;
+    Ok(())
+}
+
+/// Where the background jobs do not run, the root queue size is still theirs:
+/// it leaves out the queues that insert into ClickHouse while ClickHouse
+/// pushes back, which Node's key in Valkey says, so KEDA adds no workers to
+/// store telemetry a refusing ClickHouse would not take.
+#[tokio::test]
+async fn the_queue_size_leaves_out_the_clickhouse_inserts_while_clickhouse_pushes_back(
+) -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[("APP_ROLE", "ingest"), ("WORKER_QUEUES", "Telemetry")]);
+    let files = image()?;
+    let server = compose(&env, files.path(), Vec::new()).await?;
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let Some(valkey) = datastores.cache.clone() else {
+        return Err("the test Valkey did not answer".into());
+    };
+    // The boot mounts the routes once Node's job queue table is there.
+    mounted(&server).await?;
+    let empty = get(&server.router, "/metrics/queue-size", &[]).await?;
+    assert_eq!(empty.json()?, json!({"queueSize": 0}));
+    PgQueueBackend::new(datastores.postgres.clone())
+        .enqueue(&EnqueueJob::new("Telemetry", json!({"batch": 1})))
+        .await?;
+    let size = get(&server.router, "/metrics/queue-size", &[]).await?;
+    assert_eq!(size.json()?, json!({"queueSize": 1}));
+
+    // A writer whose insert ClickHouse refused marks it for two minutes.
+    valkey
+        .set(
+            TELEMETRY_INSERT_BACKPRESSURE_KEY,
+            "1765584000000".to_string(),
+            Duration::from_secs(30),
+        )
+        .await?;
+    let pushing_back = get(&server.router, "/metrics/queue-size", &[]).await;
+    valkey.delete(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
+    assert_eq!(pushing_back?.json()?, json!({"queueSize": 0}));
+    let size = get(&server.router, "/metrics/queue-size", &[]).await?;
+    assert_eq!(size.json()?, json!({"queueSize": 1}));
+    Ok(())
+}
+
+/// An Enterprise module whose branding names the product, or names nothing.
+#[derive(Debug)]
+struct Branded(Option<&'static str>);
+
+#[async_trait]
+impl EnterpriseModule for Branded {
+    fn name(&self) -> &str {
+        "branded"
+    }
+
+    fn version(&self) -> &str {
+        "0.0.1"
+    }
+
+    async fn product_branding(&self) -> Option<ProductBranding> {
+        Some(ProductBranding {
+            product_name: self.0.map(str::to_string),
+            ..ProductBranding::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_jobs_get_the_servers_stores_name_environment_and_billing() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let billing = [
+        ("BILLING_ENABLED", "true"),
+        ("ALLOW_BILLING_WITHOUT_ENTERPRISE", "true"),
+    ];
+    let mut composition = composition(&services, &billing).await?;
+    let valkey = composition
+        .datastores
+        .cache
+        .clone()
+        .ok_or("the test's Valkey")?;
+
+    let deps = workers::executor_deps(&composition, false);
+    assert!(deps.clickhouse.is_some());
+    assert!(deps
+        .valkey
+        .as_ref()
+        .is_some_and(|v| Arc::ptr_eq(v, &valkey)));
+    assert!(deps.pubsub.is_none());
+    assert!(deps.billing_enabled);
+    assert_eq!(deps.env.get("BILLING_ENABLED"), Some("true"));
+    // The Community Edition: OneUptime's own name.
+    assert_eq!(deps.branding.product_name().await, None);
+    let announcing = workers::executor_deps(&composition, true);
+    assert!(announcing.pubsub.is_some());
+
+    // An Enterprise server's jobs write the name its module gives.
+    let module: Arc<dyn EnterpriseModule> = Arc::new(Branded(Some("Acme Status")));
+    composition.edition = decide(&composition.env, Some(module))?;
+    let deps = workers::executor_deps(&composition, false);
+    assert_eq!(
+        deps.branding.product_name().await.as_deref(),
+        Some("Acme Status")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn workers_start_with_all_351_core_jobs_and_5_queue_consumers_without_valkey() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let mut comp = composition(&services, &[]).await?;
+    // Simulate single-node zero-Valkey mode.
+    comp.datastores.cache = None;
+    workers::ensure_queue(&comp.datastores.postgres).await?;
+    let jobs = workers::start(&comp).await?;
+    let info = jobs.runtime.runtime_info();
+    let unported: std::collections::BTreeSet<String> = jobs
+        .runtime
+        .unported_jobs()
+        .iter()
+        .map(|job| job.job_name.to_string())
+        .collect();
+    assert_eq!(
+        unported,
+        crate::not_ported::not_run_core_jobs(),
+        "no core job is unported in single-node mode but those not ported: {info}"
+    );
+    for queue_name in [
+        "MarketingEvent",
+        "AuditLogWrite",
+        "RecordCreatedFollowUp",
+        "AIInvestigation",
+        "Telemetry",
+        "MonitorIngest",
+        "TelemetryMonitorEvaluation",
+        "Workflow",
+        "Runbook",
+    ] {
+        assert!(
+            info["queuesWorked"]
+                .as_array()
+                .is_some_and(|queues| queues.iter().any(|q| q == queue_name)),
+            "expected {queue_name} in single-node queuesWorked: {info}"
+        );
+    }
+    // Single-node zero-Valkey mode records and reads scheduled job run history in PostgreSQL.
+    let source = workers::scheduled_job_records(&jobs.runtime, &comp.datastores)
+        .ok_or("expected PostgreSQL-backed scheduled_job_records in single-node mode")?;
+    let read = source
+        .read(Utc::now())
+        .await
+        .map_err(|unread| format!("expected readable PG scheduled jobs: {unread:?}"))?;
+    assert!(
+        !read.jobs.is_empty(),
+        "single-node scheduled job history should list registered scheduled jobs"
+    );
+    comp.gate.begin_shutdown();
+    let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    Ok(())
+}
+
+/// `core_domain::state` wires `AppDatabase::rehash_on_use()` onto `PgCoreStore` so
+/// credentials verified during `ENCRYPTION_SECRET` rotation are cleared from
+/// `EncryptionSecretPendingRehash` (#14410 F8).
+#[tokio::test]
+async fn core_domain_wires_rehash_on_use_during_encryption_secret_rotation() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let comp = composition(
+        &services,
+        &[
+            ("ENCRYPTION_SECRET", "rotated-current-secret"),
+            ("ENCRYPTION_SECRET_PREVIOUS", "rotated-previous-secret"),
+        ],
+    )
+    .await?;
+    let pool = &comp.datastores.postgres;
+    let user_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "EncryptionSecretPendingRehash"
+           ("version", "credentialTable", "credentialColumn", "credentialId")
+           VALUES (1, 'User', 'password', $1)"#,
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    let signing_key = ou_app::keys::token_signing_key(pool, &comp.env).await?;
+    let resolver = ou_app::auth::resolver(
+        ou_app::auth::auth_settings(&comp.env, &comp.env_names, &comp.edition),
+        pool.clone(),
+        comp.datastores.cache.clone(),
+        &signing_key,
+        None,
+    )
+    .await?;
+    let state = ou_app::core_domain::state(
+        &comp.config,
+        &comp.env,
+        &comp.datastores,
+        &comp.database,
+        &comp.edition,
+        resolver,
+        comp.datastores.app_cache(),
+    );
+    state
+        .store
+        .mark_password_presented(&user_id.to_string())
+        .await;
+
+    let remaining: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "EncryptionSecretPendingRehash" WHERE "credentialId" = $1"#,
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        remaining, 0,
+        "core_domain's PgCoreStore must clear EncryptionSecretPendingRehash via RehashOnUse"
+    );
+    Ok(())
+}
+
+/// `AIInsight:ScanForInsights` runs `ou-ai`'s scan in the server's workers (#14466 finding 6):
+/// a project's new exception becomes an insight for a person to act on.
+#[tokio::test]
+async fn the_server_s_ai_insight_scan_files_a_new_exception() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let mut comp = composition(&services, &[]).await?;
+    // Single-node: where the scan stopped is kept in the server's own memory.
+    comp.datastores.cache = None;
+    let pool = comp.datastores.postgres.clone();
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableExceptionInsights")
+           VALUES ($1, 1, 'Insights', $2, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("insights-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'checkout', $3)"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .bind(format!("checkout-{service_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
+               "message", "exceptionType", "fingerprint", "occuranceCount", "firstSeenAt",
+               "lastSeenAt")
+           VALUES ($1, 1, $2, $3, 'cart is empty', 'TypeError', 'fp-app', 4,
+                   NOW() - INTERVAL '1 hour', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(service_id)
+    .execute(&pool)
+    .await?;
+
+    workers::ensure_queue(&pool).await?;
+    let jobs = workers::start(&comp).await?;
+    let job = workers::AI_INSIGHT_SCAN_JOB_NAME;
+    let handler = jobs
+        .runtime
+        .dictionary()
+        .get_handler(job)
+        .ok_or("the scan is registered")?;
+    handler
+        .run(WorkerJobContext::new(
+            job,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::none(),
+        ))
+        .await?;
+
+    let (insight_type, status, title): (String, String, String) = sqlx::query_as(
+        r#"SELECT "insightType", "status", "title" FROM "AIInsight" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(insight_type, "NewException");
+    assert_eq!(status, "ActionRequired");
+    assert_eq!(title, "New exception: TypeError: cart is empty in checkout");
+    comp.gate.begin_shutdown();
+    let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    Ok(())
+}
+
+/// The reads of the projects' AI connections run in the server's workers with `ou-ai`'s
+/// connectors (#14466 finding 3): the schedule queues a due connection's read, and the read of
+/// a Cursor team saved without its key fails in the connector's words, never claiming it read.
+#[tokio::test]
+async fn the_server_s_workers_read_ai_connections() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let comp = composition(&services, &[]).await?;
+    let pool = comp.datastores.postgres.clone();
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'AI', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("ai-connections-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let connection_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets)
+           VALUES (1, $1, 'Cursor', 'cursor', '{}') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    workers::ensure_queue(&pool).await?;
+    let jobs = workers::start(&comp).await?;
+    let run = |job: &'static str, payload: serde_json::Value| {
+        let handler = jobs.runtime.dictionary().get_handler(job);
+        async move {
+            handler
+                .ok_or("the job is registered")?
+                .run(WorkerJobContext::new(
+                    job,
+                    QueueName::Worker,
+                    payload,
+                    JobDeadline::none(),
+                ))
+                .await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        }
+    };
+    run("LlmObservability:PullDueConnections", json!({})).await?;
+    let queued: Vec<serde_json::Value> =
+        sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs" WHERE "idempotency_key" = $1"#)
+            .bind(format!("llm-connection-pull-{connection_id}"))
+            .fetch_all(&pool)
+            .await?;
+    // The server's own schedule may have queued it as well; it is the same read either way.
+    let read = json!({
+        "jobName": "LlmObservability:PullConnection",
+        "data": { "connectionId": connection_id.to_string() }
+    });
+    assert!(queued.contains(&read), "{queued:?}");
+    run(
+        "LlmObservability:PullConnection",
+        json!({ "data": { "connectionId": connection_id.to_string() } }),
+    )
+    .await?;
+    let (last_error, last_successful_pull_at): (Option<String>, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as(
+            r#"SELECT "lastError", "lastSuccessfulPullAt" FROM "LlmObservabilityConnection"
+                WHERE "_id" = $1"#,
+        )
+        .bind(connection_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(last_error.as_deref(), Some("Admin API key is required."));
+    assert_eq!(last_successful_pull_at, None);
+    comp.gate.begin_shutdown();
+    let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_module_that_names_nothing_leaves_oneuptime_s_own_name() -> TestResult {
+    let unnamed: Arc<dyn EnterpriseModule> = Arc::new(Branded(None));
+    assert_eq!(EnterpriseBranding(unnamed).product_name().await, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_owner_job_is_held_back_while_every_product_of_its_table_is_switched_off() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::query(
+        "UPDATE \"GlobalConfig\" SET \"serverProducts\" = '{\"off\": [\"openstack\", \"data-observability\"]}' WHERE _id = '00000000-0000-0000-0000-000000000000'",
+    )
+    .execute(&pool)
+    .await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let gate = ServerProductsGate(ServerProducts::new(service, "", false));
+    assert_eq!(gate.is_table_off("OpenStackCloudOwnerUser").await, Ok(true));
+    assert_eq!(gate.is_table_off("IoTFleetOwnerUser").await, Ok(false));
+    // A data store's owners are told while Data Security is on.
+    assert_eq!(gate.is_table_off("DataStoreOwnerUser").await, Ok(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn waiting_workflows_are_requeued_idempotently_on_boot_and_blob_durability_is_checked(
+) -> TestResult {
+    let empty_env = EnvSource::from_pairs(Vec::<(String, String)>::new());
+    assert!(!blob_store_is_explicitly_configured(&empty_env));
+    let local_env = EnvSource::from_pairs([("BLOB_STORE_LOCAL_DIR", "/var/lib/oneuptime/blobs")]);
+    assert!(blob_store_is_explicitly_configured(&local_env));
+    let s3_env = EnvSource::from_pairs([("BLOB_STORE_BACKEND", "s3")]);
+    assert!(blob_store_is_explicitly_configured(&s3_env));
+
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    workers::ensure_queue(&pool).await?;
+    let queue = PgQueueBackend::new(pool.clone());
+
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Boot Resume', $1) RETURNING _id"#,
+    )
+    .bind(format!("boot-resume-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let workflow_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Workflow" (version, "projectId", name, slug, "isEnabled")
+           VALUES (1, $1, 'Sleeping WF', $2, TRUE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(format!("sleep-wf-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let log_id = Uuid::new_v4();
+    let resume_at = Utc::now() + ChronoDuration::minutes(5);
+    sqlx::query(
+        r#"INSERT INTO "WorkflowLog" (
+               "_id", version, "projectId", "workflowId", "workflowStatus", "logs", "resumeAt", "resumeData"
+           ) VALUES ($1, 1, $2, $3, 'Waiting', '', $4, '{"step":"sleep"}'::jsonb)"#,
+    )
+    .bind(log_id)
+    .bind(project_id)
+    .bind(workflow_id)
+    .bind(resume_at)
+    .execute(&pool)
+    .await?;
+
+    // First boot scan enqueues the orphaned Waiting workflow once.
+    let first = requeue_waiting_workflows_on_boot(&pool, &queue).await?;
+    assert_eq!(first, 1);
+
+    // Second boot scan sees the pending job and does not duplicate it.
+    let second = requeue_waiting_workflows_on_boot(&pool, &queue).await?;
+    assert_eq!(second, 0);
+
+    let queued_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM ou_jobs
+           WHERE queue = 'Workflow'
+             AND status = 'queued'
+             AND payload->'data'->>'workflowLogId' = $1"#,
+    )
+    .bind(log_id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(queued_count, 1);
+    Ok(())
+}

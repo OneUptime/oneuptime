@@ -123,10 +123,19 @@ export interface WorkflowStepTraceEntry {
   argumentTemplates?: JSONObject | undefined;
   /** What the runner noticed about this step that did not stop it. */
   warnings?: Array<WorkflowStepTraceWarning> | undefined;
+  /**
+   * True when this step was simulated during a Dry-Run / Simulate execution
+   * rather than performing its external side effect.
+   */
+  isDryRunSimulated?: boolean | undefined;
 }
 
 export interface WorkflowStepTrace {
   steps: Array<WorkflowStepTraceEntry>;
+  /**
+   * True when the whole run was executed in Dry-Run / Simulate mode.
+   */
+  isDryRun?: boolean | undefined;
   /**
    * Set when steps were dropped to keep the row bounded. The dashboard says so
    * rather than quietly showing a partial run as if it were complete.
@@ -462,6 +471,10 @@ export const parseTrace: ParseTraceFunction = (
 
   if (typeof resumesAt === "string" && !isNaN(Date.parse(resumesAt))) {
     trace.resumesAt = resumesAt;
+  }
+
+  if (traceObject["isDryRun"] === true) {
+    trace.isDryRun = true;
   }
 
   return trace;

@@ -43,6 +43,23 @@ export const SET_HOW_TO_REACH_ME_TOOL_NAME: string = "set_how_to_reach_me";
  */
 export const SET_UP_SERVICE_MONITOR_TOOL_NAME: string =
   "set_up_service_monitor";
+/*
+ * Additional monitor types beyond Website/API and service recommendations
+ * (#11669): SSL Certificate, Port, Ping, Metric, and Log monitors.
+ */
+export const SET_UP_MONITOR_TOOL_NAME: string = "set_up_monitor";
+/*
+ * A basic Service Level Objective (SLO) over monitors or telemetry services
+ * (#11669), always approved on a card before creation.
+ */
+export const SET_UP_SLO_TOOL_NAME: string = "set_up_slo";
+/*
+ * One-click fixes for actionable Setup Health findings (#11669): turning on
+ * project SMS/Call/WhatsApp/Telegram notifications or creating an incident /
+ * alert on-call rule for an existing on-call policy, always approved first.
+ */
+export const APPLY_SETUP_HEALTH_FIX_TOOL_NAME: string =
+  "apply_setup_health_fix";
 
 /*
  * The read beside them: who is told when a monitor goes down, from #6810's
@@ -60,9 +77,12 @@ export const AI_SETUP_ACTION_PARTS: Readonly<Record<string, string>> = {
   [INVITE_PEOPLE_TOOL_NAME]: "invitation",
   [SET_UP_PAGING_TOOL_NAME]: "paging",
   [ADD_TO_ON_CALL_POLICY_TOOL_NAME]: "on_call_policy_people",
+  [APPLY_SETUP_HEALTH_FIX_TOOL_NAME]: "setup_health_fix",
   [SET_HOW_TO_REACH_ME_TOOL_NAME]: "how_to_reach_me",
   [SET_UP_WEBSITE_MONITORING_TOOL_NAME]: "website_monitor",
+  [SET_UP_MONITOR_TOOL_NAME]: "monitor",
   [SET_UP_SERVICE_MONITOR_TOOL_NAME]: "service_monitor",
+  [SET_UP_SLO_TOOL_NAME]: "slo",
   [PUBLISH_STATUS_PAGE_TOOL_NAME]: "status_page",
   [ADD_MONITORS_TO_STATUS_PAGE_TOOL_NAME]: "status_page_monitors",
 };
@@ -73,18 +93,22 @@ export const AI_SETUP_ACTION_TOOL_NAMES: ReadonlyArray<string> = Object.keys(
 
 /*
  * THE SETUP ACTIONS RUN OUTSIDE ASK AI'S CHAT (#7241, #10041): what the
- * MCP server offers as tools of its own - a website monitor, a service's
- * recommended monitors, paging, people added to a policy, invitations,
- * the person's own How to Reach Me, a status page with monitors, monitors
- * put on a status page - and the read beside them, each one call. The API
- * runs them (SETUP_ACTION_RUN_ROUTE, Server/API/SetupActionAPI) through
- * the same tools as Ask AI: the same prepare, the same checks before
- * anything is made, the same writes as the person, so the two cannot
- * drift. Every setup action of Ask AI's is one of them.
+ * MCP server offers as tools of its own - a website monitor, SSL/Port/Ping/
+ * Metric/Log monitors, a service's recommended monitors, an SLO, Setup Health
+ * fixes, paging, people added to a policy, invitations, the person's own How
+ * to Reach Me, a status page with monitors, monitors put on a status page -
+ * and the read beside them, each one call. The API runs them
+ * (SETUP_ACTION_RUN_ROUTE, Server/API/SetupActionAPI) through the same tools
+ * as Ask AI: the same prepare, the same checks before anything is made, the
+ * same writes as the person, so the two cannot drift. Every setup action of
+ * Ask AI's is one of them.
  */
 export const SETUP_ACTIONS_RUN_OUTSIDE_CHAT: ReadonlyArray<string> = [
   SET_UP_WEBSITE_MONITORING_TOOL_NAME,
+  SET_UP_MONITOR_TOOL_NAME,
   SET_UP_SERVICE_MONITOR_TOOL_NAME,
+  SET_UP_SLO_TOOL_NAME,
+  APPLY_SETUP_HEALTH_FIX_TOOL_NAME,
   SET_UP_PAGING_TOOL_NAME,
   ADD_TO_ON_CALL_POLICY_TOOL_NAME,
   INVITE_PEOPLE_TOOL_NAME,

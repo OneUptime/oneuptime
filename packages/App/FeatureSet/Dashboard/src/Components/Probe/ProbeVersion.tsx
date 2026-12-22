@@ -10,6 +10,7 @@ import ProbeReportedVersionUtil, {
   ProbeReleaseRead,
   ProbeReleaseStatus,
 } from "Common/Types/Probe/ProbeReportedVersion";
+import ProbeImage from "Common/Types/Probe/ProbeImage";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
@@ -48,6 +49,9 @@ export const PROBE_VERSION_TEST_ID: string = "probe-version";
 export const PROBE_UPDATE_TEST_ID: string = "probe-update";
 export const PROBE_OLDER_THAN_SERVER_TEST_ID: string =
   "probe-older-than-server";
+export const PROBE_HOW_TO_UPDATE_TEST_ID: string = "probe-how-to-update";
+export const PROBE_NEWER_THAN_SERVER_TEST_ID: string =
+  "probe-newer-than-server";
 export const PROBE_TOO_OLD_FOR_ONE_TIME_CODES_TEST_ID: string =
   "probe-too-old-for-one-time-codes";
 export const PROBE_TOO_OLD_FOR_ANY_REQUEST_BODY_TEST_ID: string =
@@ -65,28 +69,31 @@ export const PROBE_MISSED_FEATURE_TEST_IDS: Readonly<
 
 /*
  * The release a probe says it runs (OneUptime issue #9759), and - for a
- * custom probe that needs an update - why, with how to update it one click
- * away (#9815).
+ * probe that needs an update - why, with how to update it one click away
+ * (#9815, #13123).
  *
  *   - It says a release: the release.
- *   - It has connected and says none: it is older than the first release
- *     that says one, FIRST_PROBE_VERSION_THAT_SAYS_ITS_RELEASE.
+ *   - A custom probe that has connected and says none: it is older than
+ *     the first release that says one,
+ *     FIRST_PROBE_VERSION_THAT_SAYS_ITS_RELEASE.
  *   - It says a build that is no release ("unknown"): that, as written.
- *   - It never connected: the quiet dash.
+ *   - It never connected, or is a global probe that says no release: the
+ *     quiet dash.
  *
  * On the probe's page, under that, when the probe needs an update: that it
  * is older than the OneUptime it reports to, by that OneUptime's release
- * (ProbeReportedVersionUtil.getReleaseStatus), what it cannot do until it
- * is updated - a monitor that uses a one-time code secret, or an API
- * monitor whose body is an array, a single value or text, fails its check
- * on it (getMissedFeatures) - and the docs that say how to update it. A
- * probe that is up to date, or whose release cannot be told, gets no line:
- * nothing is said that is not known.
+ * (ProbeReportedVersionUtil.getReleaseStatus), the image of that release to
+ * start it from and the install script's update.sh (#12960), what it cannot
+ * do until it is updated - a monitor that uses a one-time code secret, or
+ * an API monitor whose body is an array, a single value or text, fails its
+ * check on it (getMissedFeatures) - and the docs that say how to update it.
+ * A probe on a later release than this OneUptime says so, with the image
+ * of OneUptime's release (#12960). A probe that is up to date, or whose
+ * release cannot be told (including a global probe that reports none),
+ * gets no line: nothing is said that is not known.
  *
  * In Custom Probes, the release and, for a probe older than this
  * OneUptime, "Update available: 17.2.0", linked to the same docs.
- *
- * Global probes are never flagged: OneUptime updates them.
  */
 const ProbeVersionElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -116,6 +123,9 @@ const ProbeVersionElement: FunctionComponent<ComponentProps> = (
     release.status === ProbeReleaseStatus.Outdated
       ? release.serverRelease
       : null;
+  // The release of a OneUptime older than the probe, which it runs ahead of.
+  const olderServerRelease: string | null =
+    release.status === ProbeReleaseStatus.Ahead ? release.serverRelease : null;
   const missedFeatures: Array<ProbeFeature> =
     ProbeReportedVersionUtil.getMissedFeatures(read);
 
@@ -179,7 +189,7 @@ const ProbeVersionElement: FunctionComponent<ComponentProps> = (
   return (
     <div className="space-y-1" data-testid={PROBE_VERSION_TEST_ID}>
       {version}
-      {serverRelease || missedFeatures.length > 0 ? (
+      {serverRelease || olderServerRelease || missedFeatures.length > 0 ? (
         <div
           className="flex items-start gap-2 text-sm text-gray-700"
           data-testid={PROBE_UPDATE_TEST_ID}
@@ -190,10 +200,33 @@ const ProbeVersionElement: FunctionComponent<ComponentProps> = (
           />
           <div className="min-w-0 space-y-1">
             {serverRelease ? (
-              <p data-testid={PROBE_OLDER_THAN_SERVER_TEST_ID}>
+              <>
+                <p data-testid={PROBE_OLDER_THAN_SERVER_TEST_ID}>
+                  {translator.translateTemplate(
+                    PROBE_UPDATE_COPY.olderThanServer,
+                    { version: serverRelease },
+                  )}
+                </p>
+                <p data-testid={PROBE_HOW_TO_UPDATE_TEST_ID}>
+                  {translator.translateTemplate(PROBE_UPDATE_COPY.howToUpdate, {
+                    image: ProbeImage.getImage(serverRelease),
+                  })}
+                </p>
+              </>
+            ) : (
+              <></>
+            )}
+            {olderServerRelease && reportedVersion ? (
+              <p data-testid={PROBE_NEWER_THAN_SERVER_TEST_ID}>
                 {translator.translateTemplate(
-                  PROBE_UPDATE_COPY.olderThanServer,
-                  { version: serverRelease },
+                  PROBE_UPDATE_COPY.newerThanServer,
+                  {
+                    probeVersion:
+                      ProbeReportedVersionUtil.getRelease(reportedVersion) ||
+                      reportedVersion,
+                    serverVersion: olderServerRelease,
+                    image: ProbeImage.getImage(olderServerRelease),
+                  },
                 )}
               </p>
             ) : (

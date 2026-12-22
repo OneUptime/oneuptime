@@ -5,8 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,7 +15,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE FETCH OF A BLOCKLIST FEED (#10345): when a firewall read it, from
@@ -65,9 +62,6 @@ const serverColumnAccess: {
   update: [],
 })
 @CrudApiEndpoint(new Route("/security-blocklist-feed-fetch"))
-@Entity({
-  name: "SecurityBlocklistFeedFetch",
-})
 @TableMetadata({
   tableName: "SecurityBlocklistFeedFetch",
   singularName: "Blocklist Feed Fetch",
@@ -76,10 +70,10 @@ const serverColumnAccess: {
   tableDescription:
     "Each time a firewall fetched a blocklist feed: when, from where, with what, and whether the list had changed. Kept 30 days.",
 })
-// A feed's fetches, the latest first: its page, and how often its firewall reads it.
-@Index(["securityBlocklistFeedId", "fetchedAt"])
-// The fetches past the 30 days the log keeps.
-@Index(["fetchedAt"])
+/*
+ * A feed's fetches, the latest first: its page, and how often its firewall reads it.
+ * The fetches past the 30 days the log keeps.
+ */
 export default class SecurityBlocklistFeedFetch extends BaseModel {
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({
@@ -89,22 +83,9 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
     title: "Project",
     description: "Relation to the project this fetch belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -112,11 +93,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this fetch belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -128,18 +104,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
     title: "Blocklist Feed",
     description: "The feed that was fetched.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityBlocklistFeed;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityBlocklistFeedId" })
   public securityBlocklistFeed?: SecurityBlocklistFeed = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -150,11 +114,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Blocklist Feed ID",
     description: "ID of the feed that was fetched.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityBlocklistFeedId?: ObjectID = undefined;
 
@@ -167,10 +126,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
     title: "Fetched At",
     description: "When the feed was fetched.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public fetchedAt?: Date = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -180,11 +135,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
     title: "Source Address",
     description: "The address the feed was fetched from.",
     example: "203.0.113.7",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public sourceIp?: string = undefined;
 
@@ -197,11 +147,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
       "What the feed was fetched with: the firewall or tool that read it.",
     example: "PAN-OS",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public userAgent?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -212,11 +157,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
     description:
       "What was fetched: the plain list (blocklist.txt, with ?comments=1 when it carried comments), its MD5, the nftables script or the nginx include.",
     example: "blocklist.txt",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public file?: string = undefined;
 
@@ -229,11 +169,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
       "How the firewall sent the secret: as a password (Basic), a bearer token (Bearer) or in the URL (Path).",
     example: "Basic",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public authMethod?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -244,11 +179,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
     description:
       "Whether the firewall sent the secret a rotation replaced, which stops working a day after the rotation.",
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
   })
   public usedPreviousSecret?: boolean = undefined;
 
@@ -261,10 +191,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
       "What the feed answered: 200 with the list, or 304 when the firewall already held it (If-None-Match).",
     example: 200,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public statusCode?: number = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -276,11 +202,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
       "Whether the list was different from the one the fetch before was answered with.",
     defaultValue: false,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isChanged?: boolean = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -290,10 +211,6 @@ export default class SecurityBlocklistFeedFetch extends BaseModel {
     title: "Entry Count",
     description: "How many addresses and ranges the list held.",
     example: 12,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public entryCount?: number = undefined;
 }

@@ -646,7 +646,7 @@ describe("when no new rule is made", () => {
       ALREADY_SCRUBBED.replace("{{name}}", "Scrub emails"),
     );
     expect(hrefOf(within(existing).getByText("Scrub emails"))).toBe(
-      routeFor(PageMap.LOGS_SETTINGS_SCRUB_RULES),
+      `${routeFor(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES)}?tab=logs`,
     );
     expect(
       screen.queryByTestId("data-security-scrub-it-scope"),

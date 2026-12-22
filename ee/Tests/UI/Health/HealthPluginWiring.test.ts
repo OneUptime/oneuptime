@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 
 /*
@@ -23,21 +24,13 @@ import { escapeRegExp } from "Common/Utils/RegExpEscape";
 const EE_DIR: string = path.resolve(__dirname, "..", "..", "..");
 const HEALTH_DIR: string = path.join(EE_DIR, "AdminDashboard", "Health");
 const REPOSITORY_ROOT: string = path.resolve(EE_DIR, "..");
-const CORE_HEALTH_API: string = path.join(
-  REPOSITORY_ROOT,
-  "packages/App/API/AdminHealth.ts",
-);
 const CORE_PLUGIN_CONTRACT: string = path.join(
   REPOSITORY_ROOT,
   "packages/App/FeatureSet/AdminDashboard/src/Enterprise/EnterprisePlugins.ts",
 );
-const EE_HEALTH_DASHBOARDS_API: string = path.join(
+const EE_RUST_PG_GOVERNANCE_API: string = path.join(
   EE_DIR,
-  "Server/AdminHealth/HealthDashboards.ts",
-);
-const EE_QUERY_CONSOLE_API: string = path.join(
-  EE_DIR,
-  "Server/AdminHealth/QueryConsole.ts",
+  "Rust/ou-ee/src/pg_governance.rs",
 );
 
 const stripComments: (source: string) => string = (source: string): string => {
@@ -71,7 +64,6 @@ const PLUGIN_ENTRIES: Array<{ key: string; module: string }> = [
   { key: "HealthQueues", module: "./Queues" },
   { key: "HealthPostgres", module: "./Postgres" },
   { key: "HealthRedis", module: "./Redis" },
-  { key: "HealthLogs", module: "./DiagnosticLogs" },
   { key: "HealthTelemetry", module: "./Telemetry" },
   { key: "HealthQueryConsole", module: "./QueryConsole" },
   { key: "HealthClickhouseCluster", module: "./ClickhouseCluster" },
@@ -111,6 +103,23 @@ describe("the Health plugin object", () => {
 
     expect(contractSource).not.toContain("HealthInstanceLogs");
     expect(contractSource).toContain("HealthOverview?:");
+  });
+
+  /*
+   * The diagnostic logs are core's on every edition (#12830): the support
+   * bundle every edition downloads carries the same lines, so neither the
+   * plugin nor the contract has them.
+   */
+  test("does not provide the diagnostic logs, and the contract has no key for them", () => {
+    const contractSource: string = stripComments(
+      fs.readFileSync(CORE_PLUGIN_CONTRACT, "utf8"),
+    );
+
+    expect(pluginsSource).not.toMatch(/HealthLogs:/);
+    expect(contractSource).not.toContain("HealthLogs");
+    expect(fs.existsSync(path.join(HEALTH_DIR, "DiagnosticLogs.tsx"))).toBe(
+      false,
+    );
   });
 
   test("is assembled into the Admin Dashboard plugin", () => {
@@ -171,23 +180,8 @@ describe("the Health screens render content only", () => {
 });
 
 describe("every health API path a screen calls is served", () => {
-  const coreApi: string = stripComments(
-    fs.readFileSync(CORE_HEALTH_API, "utf8"),
-  );
-  const dashboardsApi: string = stripComments(
-    fs.readFileSync(EE_HEALTH_DASHBOARDS_API, "utf8"),
-  );
-  const consoleApi: string = stripComments(
-    fs.readFileSync(EE_QUERY_CONSOLE_API, "utf8"),
-  );
-
-  // The list of paths core answers with a 402 when ee does not serve them.
-  const fallbackListAt: number = coreApi.indexOf(
-    "export const HEALTH_DASHBOARD_PATHS",
-  );
-  const coreFallbacks: string = coreApi.slice(
-    fallbackListAt,
-    coreApi.indexOf("];", fallbackListAt),
+  const pgGovernanceApi: string = stripComments(
+    readRustModuleSource(EE_RUST_PG_GOVERNANCE_API),
   );
 
   const calledPaths: Array<{ file: string; apiPath: string }> = [];
@@ -206,29 +200,21 @@ describe("every health API path a screen calls is served", () => {
     "$file calls $apiPath",
     (called: { file: string; apiPath: string }) => {
       if (called.apiPath === "/query/") {
-        // `/admin/health/query/${engine}`: served by the enterprise console.
-        expect(consoleApi).toContain("`/query/${engine}`");
-        expect(coreApi).toContain('"/query/postgres"');
+        // `/admin/health/query/${engine}`: served by the enterprise Rust governance router.
+        expect(pgGovernanceApi).toContain('"/query/{engine}"');
         return;
       }
 
       // `/admin/health/queues/${queueName}/failed-jobs`.
       const routePath: string =
         called.apiPath === "/queues/"
-          ? "/queues/:queueName/failed-jobs"
+          ? "/queues/{queue_name}/failed-jobs"
           : called.apiPath;
 
-      // Served by the enterprise dashboards...
-      expect(dashboardsApi).toContain(`"${routePath}"`);
-      // ...with a 402 fallback in core for when they are not loaded.
-      expect(coreFallbacks).toContain(`"${routePath}"`);
+      // Served by the PostgreSQL Rust enterprise governance router.
+      expect(pgGovernanceApi).toContain(`"${routePath}"`);
     },
   );
-
-  test("core's fallback list was found (the pins above read it)", () => {
-    expect(fallbackListAt).toBeGreaterThan(-1);
-    expect(coreFallbacks).toContain('"/overview"');
-  });
 });
 
 describe("Telemetry", () => {
@@ -258,18 +244,15 @@ describe("Telemetry", () => {
 describe("the live overview", () => {
   const overviewSource: string = readHealthSource("Overview.tsx");
 
-  test("offers the enterprise screens as shortcuts", () => {
-    expect(overviewSource).toContain("route(PageMap.HEALTH_TELEMETRY)");
-    expect(overviewSource).toContain("route(PageMap.HEALTH_QUERY)");
-    expect(overviewSource).toContain("route(PageMap.HEALTH_LOGS)");
-  });
-
   /*
-   * Core's landing page lists the tools that work on every edition right under
-   * this overview; repeating them here would show each link twice.
+   * The side menu is the way to every Health page: a grid of shortcuts here
+   * repeated it (#12795). The tiles link only their own datastore's page.
    */
-  test("leaves the every-edition tools to core's landing page", () => {
+  test("links no page the side menu lists, enterprise or every-edition", () => {
     for (const page of [
+      "HEALTH_TELEMETRY",
+      "HEALTH_QUERY",
+      "HEALTH_LOGS",
       "HEALTH_MIGRATIONS",
       "HEALTH_SUPPORT_BUNDLE",
       "HEALTH_PROBES",

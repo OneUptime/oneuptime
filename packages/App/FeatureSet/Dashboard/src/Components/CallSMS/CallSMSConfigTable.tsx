@@ -51,10 +51,22 @@ import TwilioConfigUseCopy, {
 import TwilioConfigUses, {
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "Common/Types/CallAndSMS/CallAndSmsProviderType";
+import {
+  getProviderSummaryText,
+  isProviderTitleProductName,
+} from "Common/UI/Components/CallAndSMS/CallAndSmsProviderFormFields";
+import ProjectProviderConfigModal from "./ProjectProviderConfigModal";
 import { getPhoneNumberListError } from "Common/UI/Utils/PhoneNumberListError";
 import { PHONE_NUMBER_LIST_EXAMPLE } from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
 import TwilioConfigPhoneNumbers from "./TwilioConfigPhoneNumbers";
 import TwilioConfigVoiceCopy from "./TwilioConfigVoiceCopy";
+import ProjectSenderStatus, {
+  getProjectSenderStatus,
+  ProjectSenderKind,
+} from "../NotificationMethods/ProjectSenderStatus";
 import {
   CALL_VOICE_DEFAULT_LABEL,
   getCallVoiceOptions,
@@ -310,6 +322,10 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
 
   const [showSMSTestModal, setShowSMSTestModal] = useState<boolean>(false);
 
+  const [showProviderModal, setShowProviderModal] = useState<boolean>(false);
+  const [editingProviderConfig, setEditingProviderConfig] =
+    useState<ProjectCallSMSConfig | null>(null);
+
   const [error, setError] = useState<string>("");
 
   // Locked, saying why, for someone who may not send a test (TestSendLock).
@@ -400,7 +416,12 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             tooltip: testSendLock.tooltip,
             // A config used for calls only sends no SMS: nothing to test.
             isVisible: (item: ProjectCallSMSConfig): boolean => {
-              return TwilioConfigUses.sendsSms(item.usedFor);
+              return (
+                TwilioConfigUses.sendsSms(item.usedFor) &&
+                CallAndSmsProviderTypes.supportsSms(
+                  CallAndSmsProviderTypes.toProviderType(item.providerType),
+                )
+              );
             },
             onClick: async (
               item: ProjectCallSMSConfig,
@@ -426,7 +447,12 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             tooltip: testSendLock.tooltip,
             // A config used for SMS only makes no calls: nothing to test.
             isVisible: (item: ProjectCallSMSConfig): boolean => {
-              return TwilioConfigUses.makesCalls(item.usedFor);
+              return (
+                TwilioConfigUses.makesCalls(item.usedFor) &&
+                CallAndSmsProviderTypes.supportsCall(
+                  CallAndSmsProviderTypes.toProviderType(item.providerType),
+                )
+              );
             },
             onClick: async (
               item: ProjectCallSMSConfig,
@@ -442,6 +468,26 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
                 onCompleteAction();
                 onError(err as Error);
               }
+            },
+          },
+          {
+            title: "Configure Provider",
+            buttonStyleType: ButtonStyleType.OUTLINE,
+            icon: IconProp.Settings,
+            placement: ActionButtonPlacement.MoreMenu,
+            isVisible: (item: ProjectCallSMSConfig): boolean => {
+              return (
+                CallAndSmsProviderTypes.toProviderType(item.providerType) !==
+                CallAndSmsProviderType.Twilio
+              );
+            },
+            onClick: async (
+              item: ProjectCallSMSConfig,
+              onCompleteAction: VoidFunction,
+            ) => {
+              setEditingProviderConfig(item);
+              setShowProviderModal(true);
+              onCompleteAction();
             },
           },
           /*
@@ -503,6 +549,17 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
         cardProps={{
           title: "Twilio Config",
           description: getTwilioConfigCardDescription(defaultState),
+          buttons: [
+            {
+              title: "Add Other Provider",
+              buttonStyle: ButtonStyleType.OUTLINE,
+              icon: IconProp.Add,
+              onClick: () => {
+                setEditingProviderConfig(null);
+                setShowProviderModal(true);
+              },
+            },
+          ],
         }}
         formSteps={[
           {
@@ -526,6 +583,8 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
            * Default column says and the row's ⋯ menu offers to change.
            */
           usedFor: true,
+          providerType: true,
+          providerConfig: true,
           twilioSmsPhoneNumbers: true,
           twilioSecondaryPhoneNumbers: true,
           isProjectDefaultForSms: true,
@@ -924,6 +983,27 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
           },
           {
             field: {
+              providerType: true,
+            },
+            title: "Provider",
+            type: FieldType.Text,
+            getElement: (item: ProjectCallSMSConfig): ReactElement => {
+              const type: CallAndSmsProviderType =
+                CallAndSmsProviderTypes.toProviderType(item.providerType);
+              const label: string =
+                CallAndSmsProviderTypes.getCapabilities(type).label;
+              const text: string = isProviderTitleProductName(type)
+                ? label
+                : translator.translateText(label) || label;
+
+              return <span data-testid="call-sms-config-provider">{text}</span>;
+            },
+            getExportValue: (item: ProjectCallSMSConfig): string => {
+              return CallAndSmsProviderTypes.toProviderType(item.providerType);
+            },
+          },
+          {
+            field: {
               usedFor: true,
             },
             title: "Used For",
@@ -951,6 +1031,22 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             title: "Phone Numbers",
             type: FieldType.Phone,
             getElement: (item: ProjectCallSMSConfig): ReactElement => {
+              const type: CallAndSmsProviderType =
+                CallAndSmsProviderTypes.toProviderType(item.providerType);
+
+              if (type !== CallAndSmsProviderType.Twilio) {
+                const summary: string = getProviderSummaryText(
+                  type,
+                  item.providerConfig as JSONObject | undefined,
+                );
+
+                return summary ? (
+                  <span data-testid="provider-config-endpoint">{summary}</span>
+                ) : (
+                  <TableEmptyValue />
+                );
+              }
+
               return <TwilioConfigPhoneNumbers config={item} />;
             },
             // Every number it sends from, not only the ones the row shows.
@@ -982,6 +1078,34 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             // As the row says it.
             getExportValue: (item: ProjectCallSMSConfig): string => {
               return getProjectDefaultPillText(item) || "";
+            },
+          },
+          {
+            /*
+             * How the SMS and calls sent through it went (#12937): failing
+             * since when, with Twilio's own words folded under Details. Its
+             * column is read by the project's owners and admins only, so
+             * for anyone else the table leaves it out.
+             */
+            field: {
+              sendingHealth: true,
+            },
+            title: "Status",
+            type: FieldType.Element,
+            getElement: (item: ProjectCallSMSConfig): ReactElement => {
+              return (
+                <ProjectSenderStatus
+                  kind={ProjectSenderKind.Twilio}
+                  sendingHealth={item.sendingHealth}
+                  usedFor={item.usedFor}
+                />
+              );
+            },
+            getExportValue: (item: ProjectCallSMSConfig): string => {
+              return getProjectSenderStatus({
+                kind: ProjectSenderKind.Twilio,
+                sendingHealth: item.sendingHealth,
+              }).state;
             },
           },
           {
@@ -1167,6 +1291,25 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
               setError(API.getFriendlyMessage(err));
               setIsCallSMSTestLoading(false);
             }
+          }}
+        />
+      ) : (
+        <></>
+      )}
+      {showProviderModal ? (
+        <ProjectProviderConfigModal
+          existingConfig={editingProviderConfig}
+          isDefaultOnCreate={isDefaultSwitchOnWhenCreating(defaultState)}
+          onClose={() => {
+            setShowProviderModal(false);
+            setEditingProviderConfig(null);
+          }}
+          onSaved={() => {
+            setShowProviderModal(false);
+            setEditingProviderConfig(null);
+            setRefreshToggle((value: string): string => {
+              return String(Number(value) + 1);
+            });
           }}
         />
       ) : (

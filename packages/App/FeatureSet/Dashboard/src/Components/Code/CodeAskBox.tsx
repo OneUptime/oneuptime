@@ -53,14 +53,17 @@ export interface ComponentProps {
   isLarge?: boolean | undefined;
   // What connects GitHub from the box, where a repository is not connected.
   connectGitHub?: CodeConnectGitHubFix | undefined;
+  // Optional prefilled prompt (e.g. handed off from Ask AI on an incident/trace).
+  initialPrompt?: string | undefined;
   dataTestId?: string | undefined;
 }
 
 /*
- * The column Code's pages read at - the request box and the tasks under
- * it - as wide as a conversation, centred in the page.
+ * Code's content container: fills the full width beside the side menu (or the
+ * full page width when there is no side menu), flush with the navigation bar
+ * and breadcrumbs just like every other Dashboard product page.
  */
-export const CODE_COLUMN_CLASS_NAME: string = "mx-auto w-full max-w-3xl";
+export const CODE_COLUMN_CLASS_NAME: string = "w-full";
 
 // Where the repository last picked on Code's first page is kept, per project.
 export const getRememberedRepositoryKey: (projectId: string) => string = (
@@ -190,7 +193,28 @@ const CodeAskBox: FunctionComponent<ComponentProps> = (
   const [unreadId, setUnreadId] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<
     { text: string; token: number } | undefined
-  >(undefined);
+  >(() => {
+    return props.initialPrompt
+      ? { text: props.initialPrompt, token: 1 }
+      : undefined;
+  });
+
+  useEffect(() => {
+    if (!props.initialPrompt) {
+      return;
+    }
+
+    setPrefill((previous: { text: string; token: number } | undefined) => {
+      if (previous?.text === props.initialPrompt) {
+        return previous;
+      }
+
+      return {
+        text: props.initialPrompt as string,
+        token: (previous?.token || 0) + 1,
+      };
+    });
+  }, [props.initialPrompt]);
 
   // What each repository picked answered, so picking it again asks nothing.
   const accessByRepository: React.MutableRefObject<
@@ -412,7 +436,7 @@ const CodeAskBox: FunctionComponent<ComponentProps> = (
           <p className="px-1 text-xs font-medium text-gray-500">
             {translator.translateTemplate("Try asking")}
           </p>
-          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
             {CODE_TASK_EXAMPLE_REQUESTS.map((example: string) => {
               return (
                 <button
@@ -425,7 +449,7 @@ const CodeAskBox: FunctionComponent<ComponentProps> = (
                       token: Date.now(),
                     });
                   }}
-                  className="flex items-start gap-2.5 rounded-xl border border-gray-200 bg-white px-3.5 py-3 text-left text-sm text-gray-700 transition-colors hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  className="flex items-start gap-2.5 rounded-xl border border-gray-200 bg-white px-4 py-3 text-left text-sm text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <Icon
                     icon={IconProp.Sparkles}

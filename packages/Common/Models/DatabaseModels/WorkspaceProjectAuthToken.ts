@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -13,7 +11,6 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import Permission from "../../Types/Permission";
 
@@ -233,10 +230,34 @@ export interface MattermostMiscData extends MiscData {
   removedTeams?: Array<MattermostConnectionTeam> | undefined;
 }
 
+export type MatrixRoomVisibility = "private" | "public";
+
+/*
+ * A project's Matrix connection: the homeserver it talks to, the bot user it
+ * posts as, default visibility for auto-created war rooms, an optional web
+ * client base URL (for example Element, Tchap, or BwMessenger), and whether
+ * an Appservice HS token is configured for inbound commands. The bot's access
+ * token and Appservice HS token are NOT part of this - they live only in the
+ * server-only encrypted `authToken` column. miscData is readable by every
+ * project Viewer, so it never holds credentials.
+ */
+export interface MatrixMiscData extends MiscData {
+  // The homeserver's base URL, with no trailing slash: https://matrix.internal.gov
+  homeserverUrl: string;
+  // The bot's full Matrix user ID: @oneuptime:internal.gov
+  botUserId: string;
+  botDisplayName?: string | undefined;
+  defaultRoomVisibility?: MatrixRoomVisibility | undefined;
+  // Optional web client base URL (e.g., https://element.internal.gov) for room deep links.
+  webClientUrl?: string | undefined;
+  appserviceConfigured?: boolean | undefined;
+}
+
 export type WorkspaceMiscData =
   | SlackMiscData
   | MicrosoftTeamsMiscData
-  | MattermostMiscData;
+  | MattermostMiscData
+  | MatrixMiscData;
 
 /*
  * Keys that older releases wrote into miscData and that must never be served
@@ -277,9 +298,6 @@ export const LegacyServerOnlyMiscDataKeys: ReadonlyArray<string> = [
   ],
 })
 @CrudApiEndpoint(new Route("/workspace-project-auth-token"))
-@Entity({
-  name: "WorkspaceProjectAuthToken",
-})
 @TableMetadata({
   tableName: "WorkspaceProjectAuthToken",
   singularName: "Workspace Project Auth Token",
@@ -309,18 +327,6 @@ class WorkspaceProjectAuthToken extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -337,18 +343,12 @@ class WorkspaceProjectAuthToken extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -382,11 +382,6 @@ class WorkspaceProjectAuthToken extends BaseModel {
     unique: false,
     type: TableColumnType.VeryLongText,
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    unique: false,
-    nullable: false,
-  })
   public authToken?: string = undefined;
 
   /*
@@ -405,11 +400,6 @@ class WorkspaceProjectAuthToken extends BaseModel {
     description: "When the auth token expires, if it expires.",
     required: false,
     type: TableColumnType.Date,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public authTokenExpiresAt?: Date = undefined;
 
@@ -436,12 +426,6 @@ class WorkspaceProjectAuthToken extends BaseModel {
     allowedValues: Object.values(WorkspaceType),
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: false,
-  })
   public workspaceType?: WorkspaceType = undefined;
 
   @ColumnAccessControl({
@@ -465,12 +449,6 @@ class WorkspaceProjectAuthToken extends BaseModel {
     unique: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: false,
   })
   public workspaceProjectId?: string = undefined;
 
@@ -506,12 +484,57 @@ class WorkspaceProjectAuthToken extends BaseModel {
     type: TableColumnType.JSON,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.JSON,
-    unique: false,
-    nullable: false,
-  })
   public miscData?: MiscData = undefined;
+
+  /*
+   * Since when the workspace has refused every post OneUptime makes with
+   * this connection (#12939): Slack answered token_revoked, the app was
+   * uninstalled, Microsoft Teams answered 401. Written by OneUptime as it
+   * posts, or at once when Slack says the app was uninstalled; the next
+   * post that goes out, or connecting again, clears it. Read by everyone
+   * who reads the connection: the project's Slack and Microsoft Teams
+   * pages say "Not working since".
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.Date,
+    title: "Broken Since",
+    description:
+      "Since when the workspace has refused every post OneUptime makes with this connection, for example because the app was uninstalled or its token revoked. Empty while the connection works. Written by OneUptime; connecting again clears it.",
+  })
+  public brokenSince?: Date = undefined;
+
+  // What the workspace said when it refused, in its own words: "token_revoked".
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Broken Reason",
+    description:
+      "What the workspace answered when it refused OneUptime's posts, in its own words, for example token_revoked. Empty while the connection works.",
+  })
+  public brokenReason?: string = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -539,18 +562,6 @@ class WorkspaceProjectAuthToken extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -576,11 +587,6 @@ class WorkspaceProjectAuthToken extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

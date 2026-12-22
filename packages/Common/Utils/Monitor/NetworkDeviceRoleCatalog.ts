@@ -3,17 +3,22 @@ import {
   NetworkTopologyNode,
   NetworkTopologyNodeShape,
 } from "../../Types/Monitor/SnmpMonitor/NetworkTopology";
+import {
+  NetworkDeviceRoleIcon,
+  parseNetworkDeviceRoleIcon,
+} from "../../Types/NetworkDevice/NetworkDeviceRoleIcon";
 
 /*
  * The project's configured device roles, reduced to what the topology needs.
  *
  * WHY THIS EXISTS. Roles are rows now (NetworkDeviceRole), which means the
- * label a role is drawn with, the silhouette it uses, whether it sits at the
- * core and whether it is worth walking with SNMP are all per-project answers.
- * None of them can be compiled into the client any more.
+ * label a role is drawn with, the silhouette it uses, the icon inside it,
+ * whether it sits at the core and whether it is worth walking with SNMP are
+ * all per-project answers. None of them can be compiled into the client any
+ * more.
  *
  * The client is NOT given the table to look things up in, though. The topology
- * builder stamps the four answers onto each node as it builds it, so every
+ * builder stamps those answers onto each node as it builds it, so every
  * consumer downstream - the shape module, three layouts, the legend, the
  * detail panel, the accessible label - keeps its current pure signature and
  * needs no catalogue threaded through it. This module is the one place that
@@ -29,6 +34,7 @@ export interface TopologyDeviceRoleInput {
   key: string;
   name: string;
   topologyShape?: string | undefined;
+  topologyIcon?: string | null | undefined;
   isCoreLayer?: boolean | undefined;
   isSnmpWalkable?: boolean | undefined;
 }
@@ -39,6 +45,7 @@ export interface TopologyNodeRoleStamp {
   roleKey?: string | undefined;
   roleLabel?: string | undefined;
   roleShape?: NetworkTopologyNodeShape | undefined;
+  roleIcon?: NetworkDeviceRoleIcon | undefined;
   isCoreLayerRole?: boolean | undefined;
   isSnmpWalkableRole?: boolean | undefined;
 }
@@ -155,6 +162,19 @@ export const stampForRoleKey: StampForRoleKeyFunction = (
     stamp.roleShape = role.topologyShape as NetworkTopologyNodeShape;
   }
 
+  /*
+   * Checked like the shape: the service only stores icons it knows, but a row
+   * written another way, or an icon a later version removed, must not reach a
+   * renderer with no drawing for it. No icon is a fine answer - the node is
+   * then drawn as its shape alone, as every node was before icons.
+   */
+  const icon: NetworkDeviceRoleIcon | undefined = parseNetworkDeviceRoleIcon(
+    role.topologyIcon,
+  );
+  if (icon) {
+    stamp.roleIcon = icon;
+  }
+
   if (role.isCoreLayer !== undefined) {
     stamp.isCoreLayerRole = Boolean(role.isCoreLayer);
   }
@@ -222,6 +242,9 @@ export const applyRoleStamp: ApplyRoleStampFunction = (
   }
   if (stamp.roleShape !== undefined) {
     node.roleShape = stamp.roleShape;
+  }
+  if (stamp.roleIcon !== undefined) {
+    node.roleIcon = stamp.roleIcon;
   }
   if (stamp.isCoreLayerRole !== undefined) {
     node.isCoreLayerRole = stamp.isCoreLayerRole;

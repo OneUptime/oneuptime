@@ -195,7 +195,7 @@ const DockerHostSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.DOCKER_HOST_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },
@@ -234,7 +234,7 @@ const DockerHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Terminal}
+          icon={IconProp.Logs}
         />
         {/*
          * The security events about this host, beside the logs they are
@@ -263,7 +263,7 @@ const DockerHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
         <SideMenuItem
           link={{
@@ -398,7 +398,7 @@ const DockerHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
         <SideMenuItem
           link={{

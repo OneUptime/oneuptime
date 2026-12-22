@@ -49,10 +49,18 @@ const {
   ingressListenEnvironment,
   primaryHttp2Environment,
   primaryServerNameEnvironment,
+  sslTlsEnvironment,
+  resolverValidEnvironment,
   readNginxConf,
   readTemplate,
   stripComments,
+  withoutOtlpGrpcPort,
+  withoutProxyProtocol,
+  withoutTrustedEdgeOnly,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
+const { reservePorts } = require("./ReservePorts");
+const { scriptPath } = require("./StubNginx");
 
 const { after, before, describe } = test;
 
@@ -159,7 +167,7 @@ const opensslSkipReason = isOnPath("openssl", ["version"])
  * A real nginx has to be the shipped image's or newer: the `http2` directive
  * came in nginx 1.25.1, and older builds refuse it.
  */
-const MINIMUM_NGINX_VERSION = [1, 25, 1];
+const MINIMUM_NGINX_VERSION = [1, 27, 4];
 
 const nginxSkipReason = (() => {
   if (scriptSkipReason) {
@@ -259,7 +267,7 @@ function runScript(templateText, environment) {
     const result = spawnSync("sh", [SCRIPT_PATH], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: scriptPath(),
         NGINX_ENVSUBST_TEMPLATE_DIR: templateDirectory,
         NGINX_ENVSUBST_OUTPUT_DIR: outputDirectory,
         ...environment,
@@ -334,16 +342,24 @@ function differingLines(before, after) {
 /**
  * The template rendered with envsubst from the script's exports as
  * NginxConfigParser models them: the PROVISION_SSL listens on 7849 and 7850
- * with `certificate` and `key`, the primary's names for HOST, and the
- * setting. With PROVISION_SSL the script itself writes the primary's
- * certificate under /etc/nginx/certs, which only the image allows; the image
- * test below runs the script, and holds the two to the same render.
+ * with `certificate` and `key`, the primary's names for HOST, the resolver's
+ * `valid=`, and the setting. With PROVISION_SSL the script itself writes the
+ * primary's certificate under /etc/nginx/certs, which only the image allows;
+ * the image test below runs the script, and holds the two to the same render.
  */
 function renderModelled(setting, { certificate, key, overrides = {} }) {
+  const containerEnv = containerEnvironment(overrides);
   const environment = {
-    ...containerEnvironment(overrides),
+    ...containerEnv,
+    NGINX_RESOLVER_VALID: overrides.NGINX_RESOLVER_VALID || "30s",
+    SERVER_INGEST_HOSTNAME:
+      overrides.SERVER_INGEST_HOSTNAME || containerEnv.SERVER_APP_HOSTNAME,
+    INGEST_PORT: overrides.INGEST_PORT || containerEnv.APP_PORT,
     BACKEND_APP_TARGET: "$backend_app",
+    BACKEND_APP_REALTIME_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
+    BACKEND_INGEST_TARGET: "$backend_ingest",
+    BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
     ...ingressListenEnvironment({
       listenAddress:
         overrides.NGINX_LISTEN_ADDRESS === undefined
@@ -354,14 +370,29 @@ function renderModelled(setting, { certificate, key, overrides = {} }) {
     }),
     ...primaryServerNameEnvironment(overrides.HOST || HOST),
     ...primaryHttp2Environment(setting),
+    ...sslTlsEnvironment({
+      protocols: overrides.NGINX_SSL_PROTOCOLS,
+      ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
+    }),
+    ...resolverValidEnvironment(overrides.NGINX_RESOLVER_VALID),
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: `    ssl_certificate ${certificate};`,
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: `    ssl_certificate_key ${key};`,
   };
   // The script's own removals, for the settings left unset here.
-  const source = template
+  const source = withoutTrustedEdgeOnly(
+    withoutProxyProtocol(withoutOtlpGrpcPort(template)),
+  )
     .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
     .replace(
-      /# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/,
+      /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,
+      "",
+    )
+    .replace(
+      /^[ \t]*# BEGIN status-page-proxy-cache[\s\S]*?# END status-page-proxy-cache\n/gm,
+      "",
+    )
+    .replace(
+      /^[ \t]*# BEGIN edge-rate-limit[\s\S]*?# END edge-rate-limit\n/gm,
       "",
     );
   const result = spawnSync(
@@ -464,8 +495,8 @@ function nginxTest(defaultConf) {
     fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
     fs.writeFileSync(
       path.join(prefix, "conf.d", "default.conf"),
-      // The template's own access_log lines name the image's log folder too.
-      defaultConf.replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`),
+      // The template's own access_log and cache lines name the image's folders too.
+      defaultConfInPrefix(defaultConf, prefix),
     );
 
     const result = spawnSync(
@@ -497,27 +528,49 @@ const NGINX_COMPLAINT = /\[(warn|error|crit|alert|emerg)\]/;
 // The template
 // ---------------------------------------------------------------------------
 
-test("the primary server's one http2 directive reads NGINX_HTTP2", () => {
+test("both HTTPS servers' http2 directives read NGINX_HTTP2, and the OTLP over gRPC port's", () => {
   assert.deepEqual(
     getDirectives(primaryServerBlockOf(template).body, "http2"),
     [PRIMARY_HTTP2_DIRECTIVE],
   );
 
+  const httpsCustomDomain = getServerBlocks(template).find((block) => {
+    return /listen\s+\$\{NGINX_LISTEN_ADDRESS\}7850\s+ssl\s+default_server/.test(
+      block.body,
+    );
+  });
+  assert.ok(httpsCustomDomain, "expected the HTTPS custom-domain server block");
+  assert.deepEqual(getDirectives(httpsCustomDomain.body, "http2"), [
+    PRIMARY_HTTP2_DIRECTIVE,
+  ]);
+
+  // gRPC without TLS, on a port of its own (#12977): HTTP/2 off stops it too.
+  const otlpGrpcPort = getServerBlocks(template).find((block) => {
+    return /listen\s+\$\{NGINX_LISTEN_ADDRESS\}4317\s+default_server/.test(
+      block.body,
+    );
+  });
+  assert.ok(otlpGrpcPort, "expected the OTLP over gRPC port's server block");
+  assert.deepEqual(getDirectives(otlpGrpcPort.body, "http2"), [
+    PRIMARY_HTTP2_DIRECTIVE,
+  ]);
+
   // ...and the template reads the setting nowhere else.
-  assert.equal(stripComments(template).split(PLACEHOLDER).length - 1, 1);
+  assert.equal(stripComments(template).split(PLACEHOLDER).length - 1, 3);
 });
 
-test("no other server, listen or http{} setting turns HTTP/2 on", () => {
-  const primary = primaryServerBlockOf(template);
-  const others = getServerBlocks(template).filter((block) => {
-    return block.startIndex !== primary.startIndex;
+test("plaintext server, listen directives, and http{} never turn HTTP/2 on", () => {
+  const plaintextCustomDomain = getServerBlocks(template).find((block) => {
+    return /listen\s+\$\{NGINX_LISTEN_ADDRESS\}7849\s+default_server/.test(
+      block.body,
+    );
   });
 
-  assert.equal(others.length, 2, "expected the two status-page servers");
-
-  for (const block of others) {
-    assert.deepEqual(getDirectives(block.body, "http2"), []);
-  }
+  assert.ok(
+    plaintextCustomDomain,
+    "expected the plaintext custom-domain server block",
+  );
+  assert.deepEqual(getDirectives(plaintextCustomDomain.body, "http2"), []);
 
   // The pre-1.25.1 spelling, `listen ... http2`, in the template or in the
   // listens the script writes into it.
@@ -642,15 +695,18 @@ test(
   "turned off, the config differs from the default in the primary's http2 directive alone, in both upstream modes",
   { skip: scriptSkipReason },
   () => {
-    // Per-request upstreams (Docker Compose), and the keepalive pools the
-    // Helm chart turns on.
+    // Per-request upstreams (NGINX_UPSTREAM_KEEPALIVE=false), and the
+    // keepalive pools Docker Compose and the Helm chart turn on.
     for (const upstream of [{}, { NGINX_UPSTREAM_KEEPALIVE: "true" }]) {
       const on = runScript(template, withSetting(undefined, upstream));
       const off = runScript(template, withSetting("off", upstream));
 
       assert.deepEqual(
         differingLines(on.rendered, off.rendered),
-        [["    http2  on;", "    http2  off;"]],
+        [
+          ["    http2  on;", "    http2  off;"],
+          ["    http2  on;", "    http2  off;"],
+        ],
         JSON.stringify(upstream),
       );
       assert.deepEqual(
@@ -670,10 +726,27 @@ test("run.sh and the certificate sidecar render through the script, which reads 
     path.join(NGINX_DIRECTORY, "run.sh"),
     "utf8",
   );
-  const sidecar = fs.readFileSync(
-    path.join(NGINX_DIRECTORY, "Utils", "NginxConfigurator.ts"),
-    "utf8",
+  // The certificate sidecar, oneuptime-ingress: each of its sources.
+  const sidecarDirectory = path.join(
+    NGINX_DIRECTORY,
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-ingress",
+    "src",
   );
+  const sidecar = fs
+    .readdirSync(sidecarDirectory)
+    .filter((name) => {
+      return name.endsWith(".rs");
+    })
+    .map((name) => {
+      return [
+        `rust/crates/ou-ingress/src/${name}`,
+        fs.readFileSync(path.join(sidecarDirectory, name), "utf8"),
+      ];
+    });
   const dockerfile = fs.readFileSync(
     path.join(NGINX_DIRECTORY, "Dockerfile.tpl"),
     "utf8",
@@ -687,15 +760,14 @@ test("run.sh and the certificate sidecar render through the script, which reads 
   );
   assert.match(runScriptSource, /^\/etc\/nginx\/envsubst-on-templates\.sh$/m);
   assert.ok(
-    sidecar.includes('"/etc/nginx/envsubst-on-templates.sh"'),
+    sidecar.some(([, source]) => {
+      return source.includes('"/etc/nginx/envsubst-on-templates.sh"');
+    }),
     "the sidecar no longer re-renders through the script",
   );
 
   // Neither sets the setting or drops it from the environment.
-  for (const [file, source] of [
-    ["run.sh", runScriptSource],
-    ["Utils/NginxConfigurator.ts", sidecar],
-  ]) {
+  for (const [file, source] of [["run.sh", runScriptSource], ...sidecar]) {
     assert.ok(!source.includes(SETTING), `${file} names ${SETTING}`);
   }
 });
@@ -780,6 +852,7 @@ test(
 
       assert.deepEqual(differingLines(on.rendered, off.rendered), [
         ["    http2  on;", "    http2  off;"],
+        ["    http2  on;", "    http2  off;"],
       ]);
       assert.deepEqual(http2LogLines(on.log), []);
       assert.deepEqual(http2LogLines(off.log), [
@@ -819,21 +892,6 @@ test(
 // ---------------------------------------------------------------------------
 // A real nginx: what it negotiates
 // ---------------------------------------------------------------------------
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-
-      probe.close(() => {
-        resolve(port);
-      });
-    });
-  });
-}
 
 function wait(milliseconds) {
   return new Promise((resolve) => {
@@ -914,28 +972,29 @@ async function startIngress(setting) {
     STATUS_PAGE_DOMAIN,
     { readableByWorkers: true },
   );
-  const httpPort = await freePort();
-  const tlsPort = await freePort();
+  const [httpPort, tlsPort] = await reservePorts(2);
 
-  const rendered = renderModelled(setting, {
-    certificate: primary.certificate,
-    key: primary.key,
-    overrides: {
-      APP_PORT: String(app.port),
-      HOME_PORT: String(app.port),
-      NGINX_LISTEN_ADDRESS: "127.0.0.1:",
-      NGINX_RESOLVER: "127.0.0.1",
-      SERVER_APP_HOSTNAME: "127.0.0.1",
-      SERVER_HOME_HOSTNAME: "127.0.0.1",
-    },
-  })
-    .replace(/\b127\.0\.0\.1:7849\b/g, `127.0.0.1:${httpPort}`)
-    .replace(/\b127\.0\.0\.1:7850\b/g, `127.0.0.1:${tlsPort}`)
-    .replace(
-      /\/etc\/nginx\/certs\/StatusPageCerts\//g,
-      `${statusPageCertificates}/`,
-    )
-    .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`);
+  const rendered = defaultConfInPrefix(
+    renderModelled(setting, {
+      certificate: primary.certificate,
+      key: primary.key,
+      overrides: {
+        APP_PORT: String(app.port),
+        HOME_PORT: String(app.port),
+        NGINX_LISTEN_ADDRESS: "127.0.0.1:",
+        NGINX_RESOLVER: "127.0.0.1",
+        SERVER_APP_HOSTNAME: "127.0.0.1",
+        SERVER_HOME_HOSTNAME: "127.0.0.1",
+      },
+    })
+      .replace(/\b127\.0\.0\.1:7849\b/g, `127.0.0.1:${httpPort}`)
+      .replace(/\b127\.0\.0\.1:7850\b/g, `127.0.0.1:${tlsPort}`)
+      .replace(
+        /\/etc\/nginx\/certs\/StatusPageCerts\//g,
+        `${statusPageCertificates}/`,
+      ),
+    prefix,
+  );
 
   fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
   fs.writeFileSync(path.join(prefix, "conf.d", "default.conf"), rendered);
@@ -1193,14 +1252,14 @@ for (const { setting, browser, grpcClient } of NEGOTIATED) {
         }
       });
 
-      test("a status page's own domain gets HTTP/1.1, with its own certificate", async () => {
+      test(`a status page's own domain gets ${browser}, with its own certificate`, async () => {
         const result = await connectOverTls(ingress, {
           servername: STATUS_PAGE_DOMAIN,
           protocols: ["h2", "http/1.1"],
         });
 
         assert.equal(result.error, undefined, String(result.error));
-        assert.equal(result.protocol, "http/1.1");
+        assert.equal(result.protocol, browser);
         assert.equal(result.certificateName, STATUS_PAGE_DOMAIN);
       });
 

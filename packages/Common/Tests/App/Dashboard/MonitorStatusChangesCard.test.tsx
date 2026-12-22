@@ -3,6 +3,7 @@
 import "@testing-library/jest-dom";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -10,8 +11,11 @@ import {
   test,
 } from "@jest/globals";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { createInstance, i18n } from "i18next";
 import React from "react";
+import { I18nextProvider } from "react-i18next";
 import { MemoryRouter } from "react-router-dom";
+import { MONITOR_OVERVIEW_STATUS_ROW_LIMIT } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorOverviewSelect";
 import MonitorStatusChangesCard from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Overview/MonitorStatusChangesCard";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap, {
@@ -29,6 +33,12 @@ import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusT
 import Route from "../../../Types/API/Route";
 import Color from "../../../Types/Color";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  DASHBOARD_LANGUAGES,
+  isWordedInDashboardLocale,
+  placeholdersOf,
+  readDashboardLocale,
+} from "../../Helpers/DashboardLocales";
 
 /*
  * The last few status changes, in the side column. The newest open row is
@@ -131,6 +141,25 @@ const loaded: (
     subjectId: SUBJECT,
   });
 };
+
+// The Dashboard's German, as a reader who chose it reads the card.
+let german: i18n;
+
+beforeAll(async () => {
+  german = createInstance();
+
+  await german.init({
+    lng: "de",
+    fallbackLng: "en",
+    resources: {
+      en: { translation: readDashboardLocale("en") },
+      de: { translation: readDashboardLocale("de") },
+    },
+    interpolation: { escapeValue: false },
+    keySeparator: false,
+    nsSeparator: false,
+  });
+});
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -374,5 +403,229 @@ describe("MonitorStatusChangesCard", () => {
     expect(screen.getByTestId("card-description")).toHaveTextContent(
       "The last five times this monitor changed status.",
     );
+  });
+
+  test("shows a flapping notice and link to grouping rules when status oscillates rapidly, while keeping at most five visible rows (#13248)", () => {
+    const minutesAgo: (minutes: number) => Date = (minutes: number): Date => {
+      return new Date(NOW.getTime() - minutes * 60 * 1000);
+    };
+
+    const flappingRows: Array<MonitorStatusTimeline> = [
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000001",
+        name: "Operational",
+        color: "#10B981",
+        startsAt: minutesAgo(2),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000002",
+        name: "Offline",
+        color: "#EF4444",
+        startsAt: minutesAgo(5),
+        endsAt: minutesAgo(2),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000003",
+        name: "Operational",
+        color: "#10B981",
+        startsAt: minutesAgo(9),
+        endsAt: minutesAgo(5),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000004",
+        name: "Offline",
+        color: "#EF4444",
+        startsAt: minutesAgo(14),
+        endsAt: minutesAgo(9),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000005",
+        name: "Operational",
+        color: "#10B981",
+        startsAt: minutesAgo(18),
+        endsAt: minutesAgo(14),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000006",
+        name: "Offline",
+        color: "#EF4444",
+        startsAt: minutesAgo(22),
+        endsAt: minutesAgo(18),
+      }),
+      row({
+        id: "bbbbbbbb-0000-4000-8000-000000000007",
+        name: "Operational",
+        color: "#10B981",
+        startsAt: hoursAgo(2),
+        endsAt: minutesAgo(22),
+      }),
+    ];
+
+    renderCard(loaded(flappingRows));
+
+    const notice: HTMLElement = screen.getByTestId("monitor-flapping-notice");
+    expect(notice).toHaveTextContent("Flapping");
+    expect(notice).toHaveTextContent("6 status changes in the last 30 minutes");
+
+    const link: HTMLElement = within(notice).getByRole("link", {
+      name: "Configure flapping protection",
+    });
+    expect(link).toHaveAttribute(
+      "href",
+      RouteUtil.populateRouteParams(
+        RouteMap[PageMap.ALERTS_SETTINGS_GROUPING_RULES] as Route,
+      ).toString(),
+    );
+
+    // Still caps the displayed timeline list at 5 rows
+    expect(screen.getAllByTestId("monitor-status-change-row")).toHaveLength(5);
+  });
+
+  test("does not show a flapping notice when status history is stable", () => {
+    renderCard(loaded(ROWS));
+    expect(screen.queryByTestId("monitor-flapping-notice")).toBeNull();
+  });
+
+  /*
+   * The overview reads the newest MONITOR_OVERVIEW_STATUS_ROW_LIMIT (20)
+   * rows, and counting n changes takes n + 1 rows: a monitor that changed
+   * status 50 times in 30 minutes was said to have changed 19 times
+   * (#13529). The notice says what it can tell instead.
+   */
+  describe("a monitor flapping faster than the rows read can count (#13529)", () => {
+    const OR_MORE: string =
+      "{{count}} or more status changes in the last {{minutes}} minutes";
+
+    const minutesAgo: (minutes: number) => Date = (minutes: number): Date => {
+      return new Date(NOW.getTime() - minutes * 60 * 1000);
+    };
+
+    // `count` rows, newest first: Offline and back every `everyMinutes`.
+    const flappingRows: (data: {
+      count: number;
+      everyMinutes: number;
+    }) => Array<MonitorStatusTimeline> = (data: {
+      count: number;
+      everyMinutes: number;
+    }): Array<MonitorStatusTimeline> => {
+      const rows: Array<MonitorStatusTimeline> = [];
+
+      for (let index: number = 0; index < data.count; index++) {
+        const isOffline: boolean = index % 2 === 0;
+
+        rows.push(
+          row({
+            id: `cccccccc-0000-4000-8000-${(index + 1).toString().padStart(12, "0")}`,
+            name: isOffline ? "Offline" : "Operational",
+            color: isOffline ? "#EF4444" : "#10B981",
+            startsAt: minutesAgo(1 + index * data.everyMinutes),
+            ...(index > 0
+              ? { endsAt: minutesAgo(1 + (index - 1) * data.everyMinutes) }
+              : {}),
+          }),
+        );
+      }
+
+      return rows;
+    };
+
+    test("rows that fill the read from inside the window say how many changes they saw at least: 19 or more, never 19", () => {
+      // The newest 20 of a status that changed every minute for an hour.
+      renderCard(
+        loaded(
+          flappingRows({
+            count: MONITOR_OVERVIEW_STATUS_ROW_LIMIT,
+            everyMinutes: 1,
+          }),
+        ),
+      );
+
+      const notice: HTMLElement = screen.getByTestId("monitor-flapping-notice");
+      expect(notice).toHaveTextContent(
+        `${MONITOR_OVERVIEW_STATUS_ROW_LIMIT - 1} or more status changes in the last 30 minutes`,
+      );
+      expect(notice).not.toHaveTextContent(
+        `${MONITOR_OVERVIEW_STATUS_ROW_LIMIT - 1} status changes`,
+      );
+      expect(
+        within(notice).getByRole("link", {
+          name: "Configure flapping protection",
+        }),
+      ).toBeInTheDocument();
+      expect(screen.getAllByTestId("monitor-status-change-row")).toHaveLength(
+        5,
+      );
+    });
+
+    test("rows that fill the read and reach back past the window count its changes exactly", () => {
+      // Every 2 minutes: the status 31 minutes ago was read.
+      renderCard(
+        loaded(
+          flappingRows({
+            count: MONITOR_OVERVIEW_STATUS_ROW_LIMIT,
+            everyMinutes: 2,
+          }),
+        ),
+      );
+
+      const notice: HTMLElement = screen.getByTestId("monitor-flapping-notice");
+      expect(notice).toHaveTextContent(
+        "15 status changes in the last 30 minutes",
+      );
+      expect(notice).not.toHaveTextContent("or more");
+    });
+
+    test("fewer rows than the read asks for are the whole history: the count is exact", () => {
+      renderCard(
+        loaded(
+          flappingRows({
+            count: MONITOR_OVERVIEW_STATUS_ROW_LIMIT - 1,
+            everyMinutes: 1,
+          }),
+        ),
+      );
+
+      const notice: HTMLElement = screen.getByTestId("monitor-flapping-notice");
+      expect(notice).toHaveTextContent(
+        `${MONITOR_OVERVIEW_STATUS_ROW_LIMIT - 2} status changes in the last 30 minutes`,
+      );
+      expect(notice).not.toHaveTextContent("or more");
+    });
+
+    test('"or more" is worded in every language the Dashboard ships, and reads so in German', () => {
+      for (const language of DASHBOARD_LANGUAGES) {
+        const wording: string = readDashboardLocale(language)[OR_MORE] || "";
+
+        expect({
+          language,
+          worded: isWordedInDashboardLocale(OR_MORE, language),
+          placeholders: placeholdersOf(wording),
+        }).toEqual({
+          language,
+          worded: true,
+          placeholders: ["{{count}}", "{{minutes}}"],
+        });
+      }
+
+      render(
+        <I18nextProvider i18n={german}>
+          <MemoryRouter>
+            <MonitorStatusChangesCard
+              monitorId={MONITOR_ID}
+              statusRows={loaded(
+                flappingRows({
+                  count: MONITOR_OVERVIEW_STATUS_ROW_LIMIT,
+                  everyMinutes: 1,
+                }),
+              )}
+            />
+          </MemoryRouter>
+        </I18nextProvider>,
+      );
+
+      expect(screen.getByTestId("monitor-flapping-notice")).toHaveTextContent(
+        `${MONITOR_OVERVIEW_STATUS_ROW_LIMIT - 1} oder mehr Statusänderungen in den letzten 30 Minuten`,
+      );
+    });
   });
 });

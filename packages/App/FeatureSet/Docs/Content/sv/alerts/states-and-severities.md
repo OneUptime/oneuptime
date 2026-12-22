@@ -167,7 +167,7 @@ Att ange den kräver behörighet att redigera larmet, utöver behörigheten att 
 Larmets sida **Tillståndstidslinje** är en förteckning över varje tillstånd det har varit i. Dess kort ritar dem som en tidslinje: ett band med varje tillstånd så långt som det varade, och under det varje ändring med den senaste först. **Tabell** i kortets rubrik listar dem i stället som rader, med **Larmstatus**, **Börjar den**, **Slutar den** och **Varaktighet**.
 
 - **Visa orsak** visar rotorsaken som registrerades med den ändringen.
-- **Visa loggar** visar vad OneUptime registrerade när larmet ändrades, till exempel monitorkontrollen som orsakade det.
+- **Visa loggar** visar vad OneUptime registrerade när larmet ändrades, till exempel monitorkontrollen som orsakade det. När ändringen är mer än 90 dagar gammal visas bara sammanfattningen av den kontrollen, om inte en server i egen drift behåller kontroller i sin helhet längre: se [Datalagring](/docs/telemetry/data-retention).
 
 Rader kan läggas till och tas bort, men inte redigeras, och ett larm behåller alltid minst en. Tar du bort den senaste raden sätts larmet tillbaka i tillståndet från raden före den.
 

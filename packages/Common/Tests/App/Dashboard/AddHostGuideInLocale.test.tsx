@@ -25,6 +25,7 @@ import { MemoryRouter } from "react-router-dom";
 import AddHostGuide, {
   ADD_HOST_AI_AGENT_TOGGLE_DESCRIPTION,
   ADD_HOST_AI_AGENT_TOGGLE_TITLE,
+  ADD_HOST_ANDROID_WAIT_STEP_DESCRIPTION,
   ADD_HOST_WAIT_STEP_DESCRIPTION,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/HostCollector/AddHostGuide";
 import {
@@ -97,6 +98,7 @@ const DRAWN_KEYS: Array<string> = [
   "Ubuntu, Debian, RHEL, Rocky, Amazon Linux and other systemd hosts.",
   "Windows 10, Windows Server 2019 and later.",
   "Apple silicon and Intel Macs.",
+  "Android kiosks, POS terminals and handhelds deployed through a device manager.",
   "Kubernetes nodes are monitored by the Kubernetes agent instead.",
   "Set up the Kubernetes agent",
   ADD_HOST_AI_AGENT_TOGGLE_TITLE,
@@ -288,13 +290,43 @@ describe("what Add Host leaves out", () => {
   test("Kubernetes as a system: one line says the Kubernetes agent monitors a cluster's nodes, and where to set it up", async () => {
     await renderIn("en");
 
-    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    expect(screen.getAllByRole("radio")).toHaveLength(4);
     expect(screen.queryByRole("radio", { name: /Kubernetes/ })).toBeNull();
+    expect(screen.getByRole("radio", { name: /Android/ })).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Set up the Kubernetes agent" }),
     ).toHaveAttribute(
       "href",
       `/dashboard/${PROJECT_ID.toString()}/kubernetes/documentation`,
+    );
+  });
+
+  test("picking Android shows the APK download, Esper Managed Configuration JSON, and Managed Devices link", async () => {
+    const key: TelemetryIngestionKey = new TelemetryIngestionKey();
+    key.id = new ObjectID("20000000-0000-4000-8000-000000000001");
+    key.name = "Hosts key";
+    key.secretKey = new ObjectID("a1b2c3d4-0000-4000-8000-00000000f00d");
+    key.keyType = TelemetryIngestionKeyType.Server;
+    keys = [key];
+
+    const container: HTMLElement = await renderIn("en");
+    fireEvent.click(screen.getByRole("radio", { name: /Android/ }));
+
+    await waitFor(() => {
+      expect(container.textContent).toContain("oneuptime-android-agent.apk");
+    });
+    expect(container.textContent).toContain("${esper.deviceName}");
+    expect(container.textContent).toContain(
+      "a1b2c3d4-0000-4000-8000-00000000f00d",
+    );
+    expect(container.textContent).toContain(
+      ADD_HOST_ANDROID_WAIT_STEP_DESCRIPTION,
+    );
+    expect(
+      screen.getByRole("link", { name: "Connect your device manager" }),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID.toString()}/inventory/managed-devices`,
     );
   });
 

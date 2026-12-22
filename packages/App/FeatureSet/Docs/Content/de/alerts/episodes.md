@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **Die Bedingungen der Regel** entscheiden, für welche Warnungen sie gilt. Eine Regel ohne Bedingungen gilt für jede neue Warnung.
-- **Der Gruppierungsschlüssel** entscheidet, welche Warnungen sich eine Episode teilen: die mit demselben Monitor, demselben Schweregrad, demselben Titel, die bei Diensten, die sich auf der Dienstkarte gegenseitig aufrufen, oder der Mischung, nach der die Regel gruppiert. Eine Regel, die nach nichts gruppiert, legt jede Warnung, auf die sie zutrifft, in eine einzige Episode.
+- **Der Gruppierungsschlüssel** entscheidet, welche Warnungen sich eine Episode teilen: die mit demselben Monitor, derselben betroffenen Ressource, demselben Schweregrad, demselben Titel, die bei Diensten, die sich auf der Dienstkarte gegenseitig aufrufen, oder der Mischung, nach der die Regel gruppiert. Eine Regel, die nach nichts gruppiert, legt jede Warnung, auf die sie zutrifft, in eine einzige Episode.
 - **Das Zeitfenster** entscheidet, wie lange eine Episode Warnungen aufnimmt. Ist es eingeschaltet, tritt eine Warnung nur bei, wenn sie innerhalb des Fensters nach der letzten Warnung der Episode eintrifft. Ist es ausgeschaltet, treten passende Warnungen bei, bis die Episode behoben ist.
 - **Auf weitere Warnungen warten** entscheidet, wann eine neue Episode geöffnet wird. Ist es ausgeschaltet, womit eine neue Regel beginnt, öffnet die erste passende Warnung eine. Ist es eingeschaltet, wartet eine Warnung für sich, bis die von Ihnen eingestellte Anzahl passender Warnungen ihrer Gruppe läuft, und dann öffnet sich eine Episode mit ihnen allen. Siehe [Eine Episode nur für mehrere Warnungen öffnen](#eine-episode-nur-für-mehrere-warnungen-öffnen).
 
@@ -41,22 +41,24 @@ Gehen Sie zu **Warnungen → Regeln → Gruppierungsregeln**. Der Bereich **Rege
 
 ### Mit einer Vorlage beginnen
 
-Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste fünf fertige Regeln; sobald Sie Regeln haben, öffnet **Aus Vorlage erstellen** auf der Karte sie. **Regel hinzufügen** speichert eine mit einem Klick, aktiviert, am Ende der Liste und für jede neue Warnung geltend. Bearbeiten Sie sie danach wie jede andere Regel.
+Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste sieben fertige Regeln; sobald Sie Regeln haben, öffnet **Aus Vorlage erstellen** auf der Karte sie. **Regel hinzufügen** speichert eine mit einem Klick, aktiviert, am Ende der Liste und für jede neue Warnung geltend. Bearbeiten Sie sie danach wie jede andere Regel.
 
 | Vorlage                                         | Gruppiert                                                                    | Zeitfenster |
 | ----------------------------------------------- | ---------------------------------------------------------------------------- | ----------- |
 | **Warnungen desselben Monitors gruppieren**     | Eine Episode pro Monitor                                                     | 30 Minuten  |
+| **Warnungen für dieselbe betroffene Ressource gruppieren** | Eine Episode pro betroffene Ressource, auch über Monitore hinweg | 30 Minuten  |
 | **Gleichzeitige Warnungen gruppieren**          | Eine gemeinsame Episode, egal welcher Monitor                                | 10 Minuten  |
 | **Warnungen verbundener Dienste gruppieren** | Eine Episode für Dienste, die sich auf der Dienstkarte gegenseitig aufrufen | 30 Minuten  |
 | **Warnungen nach Schweregrad gruppieren**       | Eine Episode pro Schweregrad                                                 | 30 Minuten  |
 | **Wiederholungen derselben Warnung gruppieren** | Eine Episode pro Warnungstitel, Zahlen und Groß-/Kleinschreibung ignoriert   | 1 Stunde    |
+| **Flappende Warnungen zusammenführen** | Eine Episode pro Monitor mit Flapping-Erkennung, Abklingzeit und Unterdrückung einzelner Warnungen | 30 Minuten |
 
 ### Eine eigene erstellen
 
 :::steps
 #### Festlegen, wie gruppiert wird
 
-Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie Regeln haben, auf der Karte auf **Gruppierungsregel für Warnungen erstellen**. Im Schritt **Gruppierung** stellt **Warnungen gruppieren nach** eine Frage: **Monitor**, **Alles zusammen**, **Verbundene Dienste**, **Schweregrad**, **Titel** oder **Benutzerdefiniert**. Der **Name** folgt Ihrer Antwort, bis Sie einen eigenen eingeben.
+Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie Regeln haben, auf der Karte auf **Gruppierungsregel für Warnungen erstellen**. Im Schritt **Gruppierung** stellt **Warnungen gruppieren nach** eine Frage: **Monitor**, **Betroffene Ressource**, **Alles zusammen**, **Verbundene Dienste**, **Schweregrad**, **Titel** oder **Benutzerdefiniert**. Der **Name** folgt Ihrer Antwort, bis Sie einen eigenen eingeben.
 
 #### Das Zeitfenster festlegen
 
@@ -64,7 +66,7 @@ Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie R
 
 #### Felder kombinieren, für Benutzerdefiniert
 
-**Benutzerdefiniert** fügt einen Schritt **Gruppieren nach** mit sechs Schaltern hinzu: **Gruppieren nach Überwachung**, **Gruppieren nach Warnungsschweregrad**, **Gruppieren nach Warnungstitel**, **Gruppieren nach Warnungsbeschriftungen**, **Gruppieren nach Überwachungsbeschriftungen** und **Gruppieren nach verbundenen Diensten**. Beschriftungen gruppieren nach ihrer genauen Zusammenstellung.
+**Benutzerdefiniert** fügt einen Schritt **Gruppieren nach** mit acht Schaltern hinzu: **Gruppieren nach Überwachung**, **Gruppieren nach Warnungsschweregrad**, **Gruppieren nach Warnungstitel**, **Gruppieren nach Warnungsbeschriftungen**, **Gruppieren nach Überwachungsbeschriftungen**, **Gruppieren nach verbundenen Diensten**, **Nach betroffener Ressource gruppieren** und **Nach Warnungsserie gruppieren**. Beschriftungen gruppieren nach ihrer genauen Zusammenstellung.
 
 #### Eingrenzen
 
@@ -75,8 +77,8 @@ Alles Weitere, was eine Regel kann, ist unter **Weitere Felder** am Ende des Sch
 
 | Gruppe                                | Einstellungen                                                                                              |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Bereitschaft & Eigentümerschaft**   | **Bereitschaftsrichtlinien**, die laufen, wenn die Regel eine Episode öffnet, und **Episoden-Eigentümer**. |
-| **Episodenlebenszyklus**              | **Auf weitere Warnungen warten**, ein Schalter mit einer Anzahl, dann **Kürzlich behobene Episoden wieder öffnen**, **Vor dem Beheben einer Episode warten** und **Ruhige Episoden beheben**, jeweils ein Schalter mit seinen Minuten. |
+| **Bereitschaft & Eigentümerschaft**   | **Bereitschaftsrichtlinien**, die laufen, wenn die Regel eine Episode öffnet, und **Episoden-Eigentümer**, **Bei Episode statt jeder einzelnen Warnung benachrichtigen**. |
+| **Episodenlebenszyklus**              | **Auf weitere Warnungen warten**, ein Schalter mit einer Anzahl, dann **Kürzlich behobene Episoden wieder öffnen**, **Vor dem Beheben einer Episode warten** und **Ruhige Episoden beheben**, **Flapping erkennen und dämpfen**, jeweils ein Schalter mit seinen Minuten. |
 | **Details**                           | Die **Beschreibung** der Regel, die **Episodentitelvorlage**, die **Episodenbeschreibungsvorlage** und **Episoden-Beschriftungen**. |
 
 Regeln werden von oben nach unten geprüft, und der erste Treffer gewinnt: Ziehen Sie eine Regel, um ihren Platz zu ändern. Setzen Sie spezifische Regeln über allgemeine. Die Spalte **Gruppierung** der Liste sagt in einem Satz, was jede Regel tut, etwa „Eine Episode pro Monitor“.
@@ -115,16 +117,18 @@ Ohne Vorlage wird eine Episode nach dem Monitor ihrer ersten Warnung benannt ode
 | `{{monitorName}}`      | Dem Namen des Monitors der ersten Warnung.                                                    |
 | `{{alertCount}}`       | Der Anzahl der Warnungen in der Episode, neu geschrieben, wenn Warnungen beitreten oder gehen. |
 
-Eine Variable, für die die erste Warnung keinen Wert hat, oder eine, die nicht in dieser Liste steht, wird weggelassen. Ist die erste Warnung privat, lauten `{{alertTitle}}` und `{{alertDescription}}` „Private alert“, weil die Episode nicht privat ist.
+Eine Variable, für die die erste Warnung keinen Wert hat, oder eine, die nicht in dieser Liste steht, wird weggelassen. Ist die erste Warnung privat, lauten `{{alertTitle}}` und `{{alertDescription}}` „Private alert“, weil die Episode nicht privat ist. Eine Beschreibung bleibt vollständig erhalten, egal wie lang sie ist, und ein Titel mit mehr als 500 Zeichen wird passend gekürzt und endet auf „…“. Passt eine Regel zu einer Warnung, kann aber keine Episode für sie öffnen, zeigt der Feed der Warnung **Episode nicht geöffnet** mit dem Grund, und Sie können die Warnung aus der Warnungsliste einer Episode hinzufügen.
 
 ## So verhält sich eine Episode
 
 Eine Episode durchläuft Ihre Warnungsstatus, dieselbe Liste wie Warnungen, und hat eigene Eigentümer, Notizen, eine eigene Grundursache und eigene Behebungs-Notizen.
 
 - **Ihr Schweregrad steigt mit ihren Warnungen.** Sie beginnt mit dem Schweregrad ihrer ersten Warnung und übernimmt den jeder schwereren Warnung, die ihr beitritt, wobei „schwerer“ heißt: weiter oben unter **Warnungen → Einstellungen → Warnungsschweregrad**.
-- **Ihr Status bewegt ihre Warnungen.** Bestätigen oder beheben Sie eine Episode oder setzen Sie sie in einen eigenen Status, dann wechselt jede Warnung in ihr mit, außer einer, die schon in diesem Status oder danach ist.
-- **Sie behebt sich selbst**, sobald jede Warnung in ihr behoben ist. **Vor dem Beheben einer Episode warten** hält sie zuvor so viele Minuten offen, falls eine Warnung zurückkommt.
+- **Ihr Status bewegt ihre Warnungen.** Bestätigen oder beheben Sie eine Episode oder setzen Sie sie in einen eigenen Status, dann wechselt jede Warnung in ihr mit, außer einer, die schon in diesem Status oder danach ist. Jeder dieser Wechsel steht in der Zeitachse und im Feed der Warnung selbst. In Slack und Microsoft Teams sagt der Statuswechsel der Episode selbst, wie viele ihrer Warnungen mitgewechselt sind: eine Nachricht, nicht eine pro Warnung. Eine Warnung mit einem eigenen Kanal erfährt dort auch von ihrem Wechsel, wie wenn sie allein wechselt. Ein Kanal, in den Ihre Warnungsregeln posten und der nichts von der Episode erfährt, erfährt einmal von den Warnungen, die sie bewegt hat, in einer Nachricht, die sie nennt.
+- **Sie behebt sich selbst**, sobald jede Warnung in ihr behoben ist. **Vor dem Beheben einer Episode warten** hält sie zuvor so viele Minuten offen, falls eine Warnung zurückkommt. Sie bestätigt sich außerdem selbst, sobald jede Warnung in ihr bestätigt oder behoben ist, wodurch ihre Bereitschaftsrichtlinien stoppen.
 - **Sie kann sich wieder öffnen.** Ist **Kürzlich behobene Episoden wieder öffnen** eingeschaltet, öffnet eine passende Warnung, die innerhalb der Minuten nach dem Beheben der Episode eintrifft, sie wieder, statt eine neue zu öffnen. Das ist der einzige Schritt zurück nach oben in der Statusliste, und er öffnet die Warnungen der Episode nicht wieder.
+- **Hinzukommende Warnungen werden gemeinsam gemeldet.** Die Warnungen, die eine Gruppierungsregel der Episode in den 10 Sekunden nach dem Hinzukommen einer Warnung hinzufügt, werden in einem Eintrag in ihrem Feed genannt, der auf den Zeitpunkt datiert ist, zu dem die erste von ihnen hinzukam, und dieser Eintrag wird einmal in den Slack- oder Microsoft-Teams-Kanal der Episode gepostet. Ein Sturm von tausend Warnungen ist eine Nachricht, nicht tausend. Warnungen, die Sie selbst, über die API oder einen Workflow hinzufügen, werden gepostet, sobald Sie sie hinzufügen.
+- **Ihre Alarmierungen kommen zuerst.** Die Regeln und Alarmierungen einer neuen Episode laufen sofort, auf dem Server, der sie geöffnet hat. Ihre Slack- und Microsoft-Teams-Kanäle und ihre Nachricht **Episode erstellt** laufen danach in einem Hintergrundjob, und jeder Worker führt eine feste Anzahl dieser Jobs gleichzeitig aus (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, standardmäßig 20): In einem Sturm von Warnungen warten sie in der Warteschlange, bis sie an der Reihe sind, Alarmierungen warten dort nie. Eine Episode, die behoben ist, bevor ihr Job läuft, bekommt keinen eigenen Kanal; ihre Nachricht **Episode erstellt** geht trotzdem an die Kanäle, die Ihre Regeln nennen. Stoppt dieser Server mittendrin (ein Deployment oder ein Absturz), übernimmt der Job etwa eine Minute später. Er führt jeden Schritt aus, der nicht fertig wurde, und eine Richtlinie, die bereits alarmiert hat, alarmiert nicht noch einmal.
 
 > [!WARNING]
 > **Ruhige Episoden beheben** behebt eine Episode, wenn ihr für die eingestellten Minuten keine neue Warnung beigetreten ist, und behebt auch jede Warnung, die in ihr noch offen ist. Nutzen Sie es für Rauschen, bei dem Sie sicher sind, dass es keine Antwort braucht.
@@ -180,7 +184,7 @@ Eine Episode, die Sie erstellen, hat keine Gruppierungsregel, deshalb zeigt die 
 | Bereich im Seitenmenü | Seiten                                                                         |
 | --------------------- | ------------------------------------------------------------------------------ |
 | **Übersicht** | **Übersicht**, **Zustands-Zeitachse**, **Mitglieder-Warnungen**, **Eigentümer** |
-| **Untersuchung** | **Beschreibung**, **Grundursache**, **Behebungs-Notizen**, **Private Notizen** |
+| **Untersuchung** | **Beschreibung**, **Grundursache**, **Behebung**, **Private Notizen** |
 | **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI**, **KI-Assistenten** |
 | **Erweitert** | **Audit-Protokolle**, **Episode löschen** |
 

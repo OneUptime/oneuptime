@@ -21,6 +21,7 @@
 | 누군가 자신의 Telegram 계정을 연결함 | Telegram | 예. 또는 Telegram을 폴링하면 아무것도 허용하지 않아도 됩니다 |
 | 누군가 Slack 또는 Microsoft Teams 메시지의 버튼을 클릭함 | Slack 또는 Microsoft | 아니요. 둘 다 고정 주소를 공개하지 않습니다 |
 | WhatsApp이 메시지가 전달되었거나 읽혔다고 알림 | Meta | 아니요. Meta는 고정 주소를 공개하지 않습니다 |
+| 서버의 메일 서비스가 이메일이 반송되었거나, 스팸으로 표시되었거나, 전달되었다고 알림 | Amazon SNS, SendGrid, Mailgun, Postmark 또는 Resend | 메일 서비스가 이벤트를 보내는 주소를 공개할 때만 가능합니다 |
 
 자체 호스팅 서버는 OneUptime이 운영하는 서버를 거치지 않고 이 공급자들과 직접 통신하므로, 허용해야 할 OneUptime 주소 목록은 없습니다.
 
@@ -79,6 +80,10 @@
 
 알림과 확인에는 인바운드 연결이 전혀 필요 없습니다. Meta는 전달 및 읽음 상태를 `/api/notification/whatsapp/webhook`으로 보냅니다. 이것이 없으면 OneUptime의 WhatsApp 로그는 Meta가 메시지를 수락한 뒤 그 메시지가 전달되었는지, 읽혔는지, 실패했는지 보여 줄 수 없습니다. Meta는 모든 요청에 서명하며 고정 주소는 공개하지 않습니다.
 
+### 이메일
+
+이메일을 보내는 데는 인바운드 연결이 필요 없습니다. 반송과 스팸 신고를 읽으려면 서버의 메일 서비스가 이를 `/api/notification/email/events/sendgrid`처럼 `POST /api/notification/email/events/<mail service>`로 보냅니다. 이것이 없으면 메일 서비스가 받은 뒤에 반송된 이메일이 이메일 로그에 **성공**으로 남습니다. 각 메일 서비스는 이벤트에 서명하며, OneUptime은 저장한 값으로 서명되지 않은 이벤트를 모두 거부합니다. [반송과 스팸 신고 읽기](/docs/emails/email-providers#반송과-스팸-신고-읽기)를 참고하세요.
+
 ### Slack 및 Microsoft Teams
 
 이들 메시지의 버튼, 메뉴, 명령은 두 서비스 모두 공개하지 않는 주소에서 서버로 요청을 보냅니다. 경로와 그 공개 방법은 [Slack 통합](/docs/self-hosted/slack-integration)과 [Microsoft Teams 통합](/docs/self-hosted/microsoft-teams-integration)을 참고하세요.
@@ -86,6 +91,8 @@
 ## 다음 단계
 
 :::cards
+- [Telegram 통합](/docs/self-hosted/telegram-integration): 별도 설정 없는 폴링이나 웹훅으로 Telegram 봇을 연결합니다.
+- [WhatsApp 통합](/docs/self-hosted/whatsapp-integration): 선택적 전송 웹훅과 함께 Meta WhatsApp Business를 연결합니다.
 - [Twilio 통합](/docs/self-hosted/twilio-integration): 자체 Twilio 계정으로 SMS와 통화를 보냅니다.
 - [푸시 알림](/docs/self-hosted/push-notifications): 푸시 릴레이, 그리고 서버와 휴대폰이 연결하는 곳.
 - [앱 개요](/docs/mobile-desktop-apps/index): OneUptime On-Call 앱을 서버에 연결합니다.

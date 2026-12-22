@@ -27,6 +27,24 @@
  *                                 at the number the one table of level
  *                                 words names for the text it carries
  *
+ * and of its --throughput run (issue #12463), which measures how fast the
+ * node collector reads pod log lines at the DaemonSet's CPU limit:
+ *
+ *   throughput-fixtures <dir> <repeats>
+ *                                 the corpus, <repeats> times over, in a few
+ *                                 pod log files; prints how many records
+ *   throughput-config <rendered> <dir>
+ *                                 the chart's node collector's filelog
+ *                                 receiver, read from the beginning, into a
+ *                                 debug exporter that logs every batch:
+ *                                 chain.yaml as it ships, no-chain.yaml with
+ *                                 every line sent past the readers; and the
+ *                                 DaemonSet's CPU limit, as docker's --cpus
+ *   throughput-rate <chain|no-chain> <collector.log> <CPU microseconds>
+ *                                 one run's records, lines a second and CPU
+ *                                 a line, as a JSON line
+ *   throughput-summary <runs>     the median of each config's runs
+ *
  * Layouts: "pods" is a Kubernetes node's /var/log/pods (CRI lines, as
  * containerd writes them), "docker" Docker's json-file logs, "podman"
  * Podman's k8s-file logs.
@@ -180,37 +198,49 @@ function fileLogReceiver(collector) {
   return { name, receiver: collector.receivers[name] };
 }
 
+/**
+ * The chart's node collector in a render: its config, and the container of
+ * the DaemonSet that mounts it.
+ */
+function nodeCollector(source) {
+  const docs = yaml.loadAll(fs.readFileSync(source, "utf8")).filter(Boolean);
+  const configMap = docs.find((doc) => {
+    return doc.kind === "ConfigMap" && /-daemonset$/.test(doc.metadata.name);
+  });
+  // The node collector: the DaemonSet that mounts that ConfigMap.
+  const daemonSet = docs.find((doc) => {
+    return (
+      doc.kind === "DaemonSet" &&
+      configMap &&
+      (doc.spec.template.spec.volumes || []).some((volume) => {
+        return (
+          volume.configMap && volume.configMap.name === configMap.metadata.name
+        );
+      })
+    );
+  });
+
+  if (!configMap || !daemonSet) {
+    throw new Error(
+      "the node collector's DaemonSet or its ConfigMap is not in the render",
+    );
+  }
+
+  return {
+    collector: yaml.load(configMap.data["otel-collector-config.yaml"]),
+    container: daemonSet.spec.template.spec.containers[0],
+  };
+}
+
 function config(target, source, dir, withFilter) {
   let collector;
   let image = null;
 
   if (target === "kubernetes") {
-    const docs = yaml.loadAll(fs.readFileSync(source, "utf8")).filter(Boolean);
-    const configMap = docs.find((doc) => {
-      return doc.kind === "ConfigMap" && /-daemonset$/.test(doc.metadata.name);
-    });
-    // The node collector: the DaemonSet that mounts that ConfigMap.
-    const daemonSet = docs.find((doc) => {
-      return (
-        doc.kind === "DaemonSet" &&
-        configMap &&
-        (doc.spec.template.spec.volumes || []).some((volume) => {
-          return (
-            volume.configMap &&
-            volume.configMap.name === configMap.metadata.name
-          );
-        })
-      );
-    });
+    const node = nodeCollector(source);
 
-    if (!configMap || !daemonSet) {
-      throw new Error(
-        "the node collector's DaemonSet or its ConfigMap is not in the render",
-      );
-    }
-
-    collector = yaml.load(configMap.data["otel-collector-config.yaml"]);
-    image = daemonSet.spec.template.spec.containers[0].image;
+    collector = node.collector;
+    image = node.container.image;
   } else {
     collector = yaml.load(fs.readFileSync(source, "utf8"));
   }
@@ -252,6 +282,244 @@ function config(target, source, dir, withFilter) {
   if (image) {
     writeFile(path.join(dir, "image"), image);
   }
+}
+
+/** The pod log files --throughput spreads the corpus over. */
+const THROUGHPUT_FILES = 8;
+
+/** A distinct, increasing CRI time for each line of the --throughput run. */
+function throughputTime(line) {
+  const second = new Date(
+    Date.UTC(2026, 10, 26, 4, 2, 18) + Math.floor(line / 1e6) * 1000,
+  )
+    .toISOString()
+    .slice(0, 19);
+
+  return `${second}.${String((line % 1e6) * 1000).padStart(9, "0")}Z`;
+}
+
+/**
+ * Every record of the corpus, `repeats` times over, in THROUGHPUT_FILES pod
+ * log files of a node's /var/log/pods, as containerd writes them, each line
+ * of a record on its own CRI line. Returns how many records the collector
+ * must send.
+ */
+function throughputFixtures(dir, repeats) {
+  const records = allRecords();
+  const files = Array.from({ length: THROUGHPUT_FILES }, (_unused, index) => {
+    const uid = `00000000-0000-0000-0000-${index.toString(16).padStart(12, "0")}`;
+
+    return path.join(dir, `throughput_load-${index}_${uid}`, "app", "0.log");
+  });
+  const chunks = files.map(() => {
+    return [];
+  });
+  let line = 0;
+
+  for (let repeat = 0; repeat < repeats; repeat++) {
+    records.forEach((record, index) => {
+      const chunk = chunks[(repeat * records.length + index) % files.length];
+
+      for (const text of record.body.split("\n")) {
+        chunk.push(`${throughputTime(line)} ${record.stream} F ${text}\n`);
+        line++;
+      }
+    });
+  }
+
+  files.forEach((file, index) => {
+    writeFile(file, chunks[index].join(""));
+  });
+
+  return repeats * records.length;
+}
+
+/** A Kubernetes CPU quantity ("200m", "1", "1.5") as docker's --cpus. */
+function dockerCpus(quantity) {
+  const text = String(quantity);
+  const cpus = text.endsWith("m")
+    ? Number(text.slice(0, -1)) / 1000
+    : Number(text);
+
+  if (!(cpus > 0)) {
+    throw new Error(
+      `the node collector's CPU limit is not a quantity: ${text}`,
+    );
+  }
+
+  return cpus;
+}
+
+/**
+ * The two collectors of the --throughput run: the chart's node collector's
+ * filelog receiver as it ships, read from the beginning, into a debug
+ * exporter that logs how many records each batch holds; and the same with
+ * every line sent from the severity router straight to the stdout fallback,
+ * past every reader of the chain, so the two differ by what the readers
+ * cost. With the DaemonSet's image and its CPU limit.
+ */
+function throughputConfig(source, dir) {
+  const { collector, container } = nodeCollector(source);
+  const { name, receiver } = fileLogReceiver(collector);
+
+  if (
+    !receiver.operators.some((operator) => {
+      return operator.id === "severity-router";
+    })
+  ) {
+    throw new Error("the node collector reads no level: no severity-router");
+  }
+
+  const run = (operators) => {
+    return {
+      receivers: {
+        [name]: { ...receiver, start_at: "beginning", operators },
+      },
+      exporters: {
+        debug: {
+          verbosity: "basic",
+          sampling_initial: 1000000,
+          sampling_thereafter: 1,
+        },
+      },
+      service: {
+        // Every batch's line: the run counts the records off them.
+        telemetry: {
+          logs: {
+            sampling: { enabled: false, initial: 1000000, thereafter: 1 },
+          },
+        },
+        pipelines: { logs: { receivers: [name], exporters: ["debug"] } },
+      },
+    };
+  };
+  const pastTheReaders = receiver.operators.map((operator) => {
+    return operator.id === "severity-router"
+      ? {
+          ...operator,
+          routes: [{ output: "add-fallback-severity", expr: "true" }],
+        }
+      : operator;
+  });
+
+  writeFile(
+    path.join(dir, "chain.yaml"),
+    yaml.dump(run(receiver.operators), { lineWidth: -1 }),
+  );
+  writeFile(
+    path.join(dir, "no-chain.yaml"),
+    yaml.dump(run(pastTheReaders), { lineWidth: -1 }),
+  );
+  writeFile(path.join(dir, "image"), container.image);
+  writeFile(
+    path.join(dir, "cpus"),
+    String(dockerCpus(((container.resources || {}).limits || {}).cpu)),
+  );
+}
+
+/**
+ * One --throughput run of a config, off the collector's log: the records the
+ * debug exporter counted, the lines a second from its first batch to its
+ * last (the first batch's records were read before that clock starts), and
+ * the CPU the collector used for each record.
+ */
+function throughputRate(config, log, cpuMicros) {
+  const batches = fs
+    .readFileSync(log, "utf8")
+    .split("\n")
+    .map((line) => {
+      const count = /"log records": (\d+)/.exec(line);
+
+      return count
+        ? {
+            at: Date.parse(line.slice(0, line.indexOf("\t"))),
+            records: Number(count[1]),
+          }
+        : null;
+    })
+    .filter(Boolean);
+  const records = batches.reduce((sum, batch) => {
+    return sum + batch.records;
+  }, 0);
+
+  if (
+    batches.length < 2 ||
+    batches.some((batch) => {
+      return Number.isNaN(batch.at);
+    })
+  ) {
+    throw new Error(`${log}: too few timed batches to rate`);
+  }
+
+  const seconds = (batches[batches.length - 1].at - batches[0].at) / 1000;
+  const cpu = Number(cpuMicros);
+
+  return {
+    config,
+    records,
+    perSecond: Math.round((records - batches[0].records) / seconds),
+    cpuMicrosPerRecord: cpu > 0 ? Number((cpu / records).toFixed(1)) : null,
+  };
+}
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => {
+    return a - b;
+  });
+  const middle = Math.floor(sorted.length / 2);
+
+  return sorted.length % 2
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/**
+ * The median of each config's runs, from the runs file (one JSON line a run,
+ * with its config), and what the readers cost a line: the CPU a line with
+ * them less the CPU a line without.
+ */
+function throughputSummary(runsFile) {
+  const runs = fs
+    .readFileSync(runsFile, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      return JSON.parse(line);
+    });
+  const of = (config) => {
+    const mine = runs.filter((run) => {
+      return run.config === config;
+    });
+    const cpu = mine
+      .map((run) => {
+        return run.cpuMicrosPerRecord;
+      })
+      .filter((value) => {
+        return value !== null;
+      });
+
+    return {
+      perSecond: median(
+        mine.map((run) => {
+          return run.perSecond;
+        }),
+      ),
+      cpuMicrosPerRecord: cpu.length === mine.length ? median(cpu) : null,
+    };
+  };
+  const chain = of("chain");
+  const noChain = of("no-chain");
+
+  return {
+    chain,
+    noChain,
+    readersCpuMicrosPerRecord:
+      chain.cpuMicrosPerRecord !== null && noChain.cpuMicrosPerRecord !== null
+        ? Number(
+            (chain.cpuMicrosPerRecord - noChain.cpuMicrosPerRecord).toFixed(1),
+          )
+        : null,
+  };
 }
 
 function severityOf(record) {
@@ -476,6 +744,49 @@ function main(argv) {
       : 1;
   }
 
+  if (command === "throughput-fixtures") {
+    console.log(throughputFixtures(positional[0], Number(positional[1])));
+    return 0;
+  }
+
+  if (command === "throughput-config") {
+    throughputConfig(positional[0], positional[1]);
+    return 0;
+  }
+
+  if (command === "throughput-rate") {
+    console.log(
+      JSON.stringify(
+        throughputRate(positional[0], positional[1], positional[2]),
+      ),
+    );
+    return 0;
+  }
+
+  if (command === "throughput-summary") {
+    const { chain, noChain, readersCpuMicrosPerRecord } = throughputSummary(
+      positional[0],
+    );
+    const cpu = (run) => {
+      return run.cpuMicrosPerRecord === null
+        ? "CPU not read"
+        : `${run.cpuMicrosPerRecord} µs of CPU a line`;
+    };
+
+    console.log(
+      `    with the chain:   ${chain.perSecond} lines/s, ${cpu(chain)}`,
+    );
+    console.log(
+      `    past its readers: ${noChain.perSecond} lines/s, ${cpu(noChain)}`,
+    );
+    if (readersCpuMicrosPerRecord !== null) {
+      console.log(
+        `    the readers cost ${readersCpuMicrosPerRecord} µs of CPU a line`,
+      );
+    }
+    return 0;
+  }
+
   throw new Error(`unknown command ${command}`);
 }
 
@@ -484,11 +795,17 @@ if (require.main === module) {
 }
 
 module.exports = {
+  THROUGHPUT_FILES,
   allRecords,
   check,
   config,
+  dockerCpus,
   exported,
   fixtures,
   keptBy,
   severityOf,
+  throughputConfig,
+  throughputFixtures,
+  throughputRate,
+  throughputSummary,
 };

@@ -195,6 +195,7 @@ import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import { MONITOR_LIST_TELEMETRY_PATH } from "Common/Types/Monitor/MonitorListTelemetry";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
@@ -214,6 +215,7 @@ import PermissionUtil from "Common/UI/Utils/Permission";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const USER_ID = "80000000-0000-4000-8000-000000000001";
@@ -225,8 +227,10 @@ const isLong = dataKind === "long";
 const isEmpty = dataKind === "empty";
 const isNumberedLabels = dataKind === "labels";
 /*
- * ?services=1: the first alert is linked to a service too, listed after its
- * monitor and the cluster, beside its colour (the UI review of #6740).
+ * ?services=1: the first alert is linked to a service as well as the cluster
+ * (exercising AffectedResourcesCell's +N popover), and the second to that
+ * service alone (exercising a service's colour mark aligned down the column
+ * beside the others' icons, #6740 / #13644).
  */
 const isWithService = params.get("services") === "1";
 const extraRows = Math.max(0, Number(params.get("rows") || 0));
@@ -738,28 +742,46 @@ const HIGH_ALERT = alertSeverity(1, "High", "#dc2626");
 const LOW_ALERT = alertSeverity(2, "Low", "#ca8a04");
 
 /*
- * The monitors the screenshot's alerts were raised on, each watching the
- * oneuptime-test cluster. Listed among the project's monitors on this page
- * only, so the Monitor chip offers them and the Monitors page keeps its
- * rows. With data=long the first is named as an imported Prometheus rule
- * is: one word with nowhere to break.
+ * A standalone endpoint monitor with no linked infrastructure or service:
+ * an alert raised on it falls back to naming the monitor in Affected
+ * Resources (#13644). With data=long it is named as an imported rule is:
+ * one word with nowhere to break.
+ */
+const STANDALONE_ALERT_MONITOR = monitor(
+  15,
+  isLong
+    ? "public-gateway - CheckoutApiLatencyThresholdBreachedAcrossAllEdgeRegionsInEuWest1"
+    : "public-gateway - Checkout API Latency Elevated",
+  "A standalone API monitor with no linked infrastructure",
+  MonitorType.API,
+  DEGRADED,
+);
+
+/*
+ * The monitors the screenshot's alerts were raised on, four watching the
+ * oneuptime-test cluster plus one standalone API monitor. Listed among the
+ * project's monitors on this page only, so the Monitor chip offers them and
+ * the Monitors page keeps its rows.
  */
 const ALERT_MONITORS = [
-  isLong
-    ? "oneuptime-test - KubeNodeMemoryUtilizationHighOnGeneralPurposePoolNodesInEuWest1"
-    : "oneuptime-test - High Node Memory Utilization",
-  "oneuptime-test - Pod CPU Saturating Containers",
-  "oneuptime-test - Pod Stuck in Pending",
-  "oneuptime-test - HPA Saturated at Max Replicas",
-].map((name, index) => {
-  return monitor(
-    11 + index,
-    name,
-    "A Kubernetes metric of the oneuptime-test cluster",
-    MonitorType.Kubernetes,
-    DEGRADED,
-  );
-});
+  ...[
+    isLong
+      ? "oneuptime-test - KubeNodeMemoryUtilizationHighOnGeneralPurposePoolNodesInEuWest1"
+      : "oneuptime-test - High Node Memory Utilization",
+    "oneuptime-test - Pod CPU Saturating Containers",
+    "oneuptime-test - Pod Stuck in Pending",
+    "oneuptime-test - HPA Saturated at Max Replicas",
+  ].map((name, index) => {
+    return monitor(
+      11 + index,
+      name,
+      "A Kubernetes metric of the oneuptime-test cluster",
+      MonitorType.Kubernetes,
+      DEGRADED,
+    );
+  }),
+  STANDALONE_ALERT_MONITOR,
+];
 
 function alertRecord(index, data) {
   const record = withProject(new Alert());
@@ -796,10 +818,13 @@ function alertRecord(index, data) {
 }
 
 /*
- * The rows of the maintainer's screenshot: each alert raised on a monitor
- * of the oneuptime-test cluster, and linked to the cluster too. Then an
- * alert created by hand about a database, with no monitor, and one linked
- * to nothing.
+ * The rows of the maintainer's screenshot: four alerts raised on monitors of
+ * the oneuptime-test cluster and linked to the cluster too (with ?services=1
+ * the first is linked to a service as well, exercising the +N popover, and
+ * the second to that service alone, so its colour aligns down the column
+ * beside the others' icons). Then an alert created by hand about a database,
+ * one linked to nothing, and one raised on a standalone API monitor with no
+ * linked resources (exercising the monitor fallback, #13644).
  */
 const ALERTS = isEmpty
   ? []
@@ -818,7 +843,8 @@ const ALERTS = isEmpty
         state: ALERT_CREATED,
         severity: HIGH_ALERT,
         monitor: ALERT_MONITORS[1],
-        kubernetesClusters: [TEST_CLUSTER],
+        kubernetesClusters: isWithService ? [] : [TEST_CLUSTER],
+        services: isWithService ? [CHECKOUT_SERVICE] : [],
         createdAt: "2026-10-16T04:55:00.000Z",
       }),
       alertRecord(8, {
@@ -849,6 +875,13 @@ const ALERTS = isEmpty
         state: ALERT_ACKNOWLEDGED,
         severity: LOW_ALERT,
         createdAt: "2026-10-15T09:30:00.000Z",
+      }),
+      alertRecord(4, {
+        title: "Checkout API latency above 1500ms",
+        state: ALERT_CREATED,
+        severity: HIGH_ALERT,
+        monitor: STANDALONE_ALERT_MONITOR,
+        createdAt: "2026-10-15T08:15:00.000Z",
       }),
     ];
 
@@ -1288,6 +1321,7 @@ const EMPTY_TABLES = [
   "AlertNoteTemplate",
   "AlertCustomField",
   "MonitorCustomField",
+  "MonitorProbe",
   "StatusPageCustomField",
   "TeamMember",
   "TeamPermission",
@@ -1604,6 +1638,36 @@ ModelAPI.count = async (options) => {
   return ModelAPI.getCount(options);
 };
 
+/*
+ * A strip of tiles over a list reads its numbers in one grouped count
+ * (#12436): the Monitors list's, its monitors by status and by whether
+ * monitoring is off, where it asked one count a tile. Answered from the
+ * records a count reads, as the server groups them.
+ */
+ModelAPI.countByGroup = async (options) => {
+  const tableName = new options.modelType().tableName;
+  window.__fixture.countRequests.push({
+    tableName,
+    query: serialize(options.query),
+    groupBy: [...options.groupBy],
+  });
+
+  if (failsFor(tableName)) {
+    throw new Error(`Could not reach the server to count ${tableName}.`);
+  }
+
+  if (!RECORDS[tableName] && !EMPTY_TABLES.includes(tableName)) {
+    window.__fixture.unmodelled.push(`countByGroup ${tableName}`);
+  }
+
+  return countByGroupOf({
+    records: (RECORDS[tableName] || []).filter((record) => {
+      return matchesQuery(record, options.query);
+    }),
+    groupBy: options.groupBy,
+  });
+};
+
 ModelAPI.getItem = async (options) => {
   const tableName = new options.modelType().tableName;
   const id = idOf(options.id);
@@ -1899,6 +1963,11 @@ API.get = async (options) => {
     return { data: twins };
   }
 
+  // Project-level active monitor template changes banner (#11454): none running.
+  if (address.endsWith("/monitor-template-change/project/active")) {
+    return { data: { changes: [] } };
+  }
+
   window.__fixture.unmodelled.push(`API.get ${address}`);
   return { data: { data: [], count: 0 } };
 };
@@ -1925,6 +1994,17 @@ API.post = async (options) => {
    */
   if (address.endsWith(DATA_OBSERVABILITY_API_ROUTES.attentionCount)) {
     return { data: { count: 0 } };
+  }
+
+  /*
+   * The Monitors list's Last checked and Response time (#12427): the page's
+   * monitor ids, sent to POST /monitor/list-telemetry, which the server
+   * answers with an entry for each monitor that has a probe row. These
+   * monitors have none (MonitorProbe is empty), so the answer holds no
+   * entry and the cells show dashes.
+   */
+  if (address.endsWith(`/monitor${MONITOR_LIST_TELEMETRY_PATH}`)) {
+    return { data: { monitors: [] } };
   }
 
   window.__fixture.unmodelled.push(

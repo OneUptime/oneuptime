@@ -1,5 +1,6 @@
 import {
   Download,
+  ElementHandle,
   expect,
   Locator,
   Page,
@@ -484,25 +485,45 @@ test.describe("Ask AI beside the page", () => {
       await load(page);
       await openAskAi(page);
 
-      const panel: Box = await boxOf(askAi(page));
-      const furthest: number = await page
+      const panelHandle: ElementHandle<Element> = (await askAi(
+        page,
+      ).elementHandle()) as ElementHandle<Element>;
+      const rootHandle: ElementHandle<Element> = (await page
         .getByTestId("fixture-page")
-        .evaluate((root: Element): number => {
-          let end: number = 0;
+        .elementHandle()) as ElementHandle<Element>;
+      let measured: { panelX: number; furthest: number };
+      try {
+        measured = await page.evaluate(
+          ([panelElement, root]: [Element, Element]): {
+            panelX: number;
+            furthest: number;
+          } => {
+            let end: number = 0;
 
-          for (const element of Array.from(root.querySelectorAll("*"))) {
-            const rect: DOMRect = element.getBoundingClientRect();
+            for (const element of Array.from(root.querySelectorAll("*"))) {
+              const rect: DOMRect = element.getBoundingClientRect();
 
-            if (rect.width > 0) {
-              end = Math.max(end, rect.right);
+              if (rect.width > 0) {
+                end = Math.max(end, rect.right);
+              }
             }
-          }
 
-          return end;
-        });
+            return {
+              panelX: panelElement.getBoundingClientRect().x,
+              furthest: end,
+            };
+          },
+          [panelHandle, rootHandle] as [
+            ElementHandle<Element>,
+            ElementHandle<Element>,
+          ],
+        );
+      } finally {
+        await Promise.all([panelHandle.dispose(), rootHandle.dispose()]);
+      }
 
-      expect(furthest).toBeGreaterThan(0);
-      expect(furthest).toBeLessThanOrEqual(panel.x);
+      expect(measured.furthest).toBeGreaterThan(0);
+      expect(measured.furthest).toBeLessThanOrEqual(measured.panelX);
       await expectNothingScrollsSideways(page);
       await screenshot(page, `beside-the-page-${width}`);
     });
@@ -1008,6 +1029,13 @@ test.describe("the start", () => {
       "What would you like to know?",
     );
     await expect(page.getByTestId("ai-chat-context")).toHaveText(INCIDENT_CHIP);
+    // On an incident, the Code handoff pill sits beside the context pill (#11669).
+    await expect(
+      askAi(page).getByRole("link", {
+        name: "Ask Code to open a PR for this",
+        exact: true,
+      }),
+    ).toBeVisible();
     // What the pill says is not said again under the question.
     await expect(askAi(page).getByText(HOME_SENTENCE)).toHaveCount(0);
 
@@ -1028,10 +1056,13 @@ test.describe("the start", () => {
     expect(suggestions.y + suggestions.height).toBeLessThanOrEqual(box.y);
     expect(800 - (box.y + box.height)).toBeLessThanOrEqual(16);
 
-    // Quiet: the start is a handful of words, not eight cards and two paragraphs.
+    /*
+     * Quiet: the start is a handful of words (including the 7-word Code handoff
+     * chip beside the incident context pill), not eight cards and two paragraphs.
+     */
     const quiet: Quiet = await quietness(page);
-    expect(quiet.words).toBeLessThanOrEqual(30);
-    expect(quiet.elements).toBeLessThanOrEqual(110);
+    expect(quiet.words).toBeLessThanOrEqual(38);
+    expect(quiet.elements).toBeLessThanOrEqual(115);
   });
 
   test("the start sits in the middle of the room over the composer", async ({
@@ -1704,11 +1735,13 @@ test.describe("what an answer carries fits where it is drawn", () => {
     );
     expect(fit.table).toBeLessThanOrEqual(fit.room);
 
-    const card: Box = await boxOf(table);
-    for (const heading of await table.locator("th").all()) {
-      const box: Box = await boxOf(heading);
-      expect(box.x).toBeGreaterThanOrEqual(card.x - 0.5);
-      expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width + 0.5);
+    const headings: Array<Locator> = await table.locator("th").all();
+    const [card, ...headingBoxes] = await boxesInOneFrame([table, ...headings]);
+    for (const box of headingBoxes) {
+      expect(box.x).toBeGreaterThanOrEqual(card!.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(
+        card!.x + card!.width + 0.5,
+      );
     }
 
     const cells: Locator = table.getByTestId("ai-chat-table-cell");
@@ -1911,13 +1944,12 @@ test.describe("what an answer carries fits where it is drawn", () => {
       await expect(askAi(page)).toBeVisible();
       await settle(page);
 
-      const tiles: Array<Box> = [];
-      for (const tile of await page
-        .getByTestId("ai-chat-stat-cards")
-        .locator(":scope > div")
-        .all()) {
-        tiles.push(await boxOf(tile));
-      }
+      const tiles: Array<FrameBox> = await boxesInOneFrame(
+        await page
+          .getByTestId("ai-chat-stat-cards")
+          .locator(":scope > div")
+          .all(),
+      );
 
       expect(tiles).toHaveLength(4);
       const rows: Set<number> = new Set(

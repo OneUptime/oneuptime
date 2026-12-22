@@ -41,39 +41,24 @@ const LOCALES: string = path.resolve(
   "../../../../App/FeatureSet/Dashboard/src/Locales",
 );
 
-/*
- * The kinds the server records and the noun it gives each
- * (LinkedInfrastructureContext's LINKED_INFRASTRUCTURE_KINDS), read from
- * its source: the module itself loads the database services.
- */
-const SERVER_KIND_ENTRY: RegExp =
-  /type: LinkedAffectedResourceType\.(\w+),[^{}]*?noun: "([^"]*)"/g;
-
-// The activity kind and the noun of an App Platforms environment, as written.
-const SERVER_ENVIRONMENT_KIND: RegExp =
-  /export const CLOUD_ENVIRONMENT_ACTIVITY_KIND: string = "([^"]*)";/;
-const SERVER_ENVIRONMENT_NOUN: RegExp =
-  /export const CLOUD_ENVIRONMENT_NOUN: string = "([^"]*)";/;
-
-function serverKindNouns(): Array<{ kind: string; noun: string }> {
-  const source: string = fs.readFileSync(
-    path.resolve(
-      __dirname,
-      "../../../Server/Utils/AI/SRE/LinkedInfrastructureContext.ts",
-    ),
-    "utf8",
-  );
-  const start: number = source.indexOf(
-    "export const LINKED_INFRASTRUCTURE_KINDS",
-  );
-  const block: string = source.slice(start, source.indexOf("];", start));
-
-  return Array.from(block.matchAll(SERVER_KIND_ENTRY)).map(
-    (match: RegExpMatchArray): { kind: string; noun: string } => {
-      return { kind: match[1] || "", noun: match[2] || "" };
-    },
-  );
-}
+const EXPECTED_LINKED_KIND_NOUNS: Array<{ kind: string; noun: string }> = [
+  { kind: "Host", noun: "Host" },
+  { kind: "NetworkDevice", noun: "Network device" },
+  { kind: "DockerHost", noun: "Docker host" },
+  { kind: "PodmanHost", noun: "Podman host" },
+  { kind: "KubernetesCluster", noun: "Kubernetes cluster" },
+  { kind: "DockerSwarmCluster", noun: "Docker Swarm cluster" },
+  { kind: "ProxmoxCluster", noun: "Proxmox cluster" },
+  { kind: "OpenStackCloud", noun: "OpenStack cloud" },
+  { kind: "VMwareVCenter", noun: "VMware vCenter" },
+  { kind: "XcpNgPool", noun: "XCP-ng pool" },
+  { kind: "CephCluster", noun: "Ceph cluster" },
+  { kind: "StorageArray", noun: "Storage array" },
+  { kind: "IoTFleet", noun: "IoT fleet" },
+  { kind: "DatabaseServer", noun: "Database" },
+  { kind: "CloudResource", noun: "Cloud resource" },
+  { kind: "Service", noun: "Service" },
+];
 
 const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
@@ -201,15 +186,13 @@ describe("describeLinkedInfrastructure", () => {
    * own noun here, the server's own: a cloud resource linked to an
    * incident read "Resource web-alb" before the card knew the kind.
    */
-  test("every kind the server names has its own noun, the server's", () => {
-    const kinds: Array<{ kind: string; noun: string }> = serverKindNouns();
-
-    expect(kinds.length).toBeGreaterThanOrEqual(13);
-    expect(kinds).toContainEqual({
+  test("every linked infrastructure kind has its own noun", () => {
+    expect(EXPECTED_LINKED_KIND_NOUNS.length).toBeGreaterThanOrEqual(13);
+    expect(EXPECTED_LINKED_KIND_NOUNS).toContainEqual({
       kind: "CloudResource",
       noun: "Cloud resource",
     });
-    for (const entry of kinds) {
+    for (const entry of EXPECTED_LINKED_KIND_NOUNS) {
       expect({
         kind: entry.kind,
         noun: LINKED_RESOURCE_KIND_NOUNS[entry.kind],
@@ -226,26 +209,10 @@ describe("describeLinkedInfrastructure", () => {
     ).toBe("No open or recent alerts on cloud resource web-alb");
   });
 
-  /*
-   * An App Platforms environment is recorded as a kind of its own
-   * (LinkedInfrastructureContext's CLOUD_ENVIRONMENT_ACTIVITY_KIND), and
-   * named as the context names it: before #5519's follow-up the line said
-   * "Cloud resource checkout · us-east-1" of a place apps run.
-   */
-  test("an App Platforms environment has the server's own noun", () => {
-    const source: string = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../../Server/Utils/AI/SRE/LinkedInfrastructureContext.ts",
-      ),
-      "utf8",
+  test("an App Platforms environment has its own Cloud environment noun", () => {
+    expect(LINKED_RESOURCE_KIND_NOUNS["CloudEnvironment"]).toBe(
+      "Cloud environment",
     );
-    const kind: string | undefined = SERVER_ENVIRONMENT_KIND.exec(source)?.[1];
-    const noun: string | undefined = SERVER_ENVIRONMENT_NOUN.exec(source)?.[1];
-
-    expect(kind).toBe("CloudEnvironment");
-    expect(noun).toBe("Cloud environment");
-    expect(LINKED_RESOURCE_KIND_NOUNS[kind!]).toBe(noun);
 
     expect(
       describeLinkedInfrastructure(

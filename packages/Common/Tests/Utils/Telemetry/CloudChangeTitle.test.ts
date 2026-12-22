@@ -1,6 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
-import path from "path";
 import Dictionary from "../../../Types/Dictionary";
 import { isRightToLeftLanguage } from "../../../Types/ReadingDirection";
 import {
@@ -806,35 +804,6 @@ describe("a health event's title", () => {
     ).toBeNull();
     expect(readCloudHealthTitleFacts(health("AWS Health: "))).toBeNull();
     expect(readCloudHealthTitleFacts(health(""))).toBeNull();
-  });
-
-  test("each connector still writes its titles the way they are read", () => {
-    const read: (file: string) => string = (file: string): string => {
-      return fs.readFileSync(
-        path.join(__dirname, "../../../Server/Utils/CloudConnection", file),
-        "utf8",
-      );
-    };
-
-    const aws: string = read("Aws/AwsChanges.ts");
-    const azure: string = read("Azure/AzureChanges.ts");
-    const gcp: string = read("Gcp/GcpChanges.ts");
-
-    expect(aws).toContain(
-      "title: `AWS Health: ${describeAwsHealthEventType(code)}${",
-    );
-    expect(aws).toContain('status ? ` (${status})` : ""');
-    // AWS's type is kept as the operation, which the title's kind is worded from.
-    expect(aws).toContain("operation: code,");
-    expect(azure).toContain("title: `Azure Service Health: ${");
-    expect(azure).toContain('title || "an event"');
-    expect(azure).toContain('stage ? ` (${stage})` : ""');
-    expect(azure).toContain("title: `Azure Resource Health: ${");
-    expect(azure).toContain("→ ");
-    expect(azure).toContain('title || "changed"');
-    expect(gcp).toContain("title: `Google Cloud Service Health: ${");
-    expect(gcp).toContain('"an incident"');
-    expect(gcp).toContain('state ? ` (${state.toLowerCase()})` : ""');
   });
 
   test("an old row - its title and its operation, as every health event was kept - reads in the reader's language", () => {

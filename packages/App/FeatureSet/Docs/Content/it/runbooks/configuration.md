@@ -31,7 +31,7 @@ flowchart TB
 | Tipo di passaggio | Viene eseguito su | Come |
 | --- | --- | --- |
 | Manual | Una persona | L'esecuzione attende finché qualcuno non completa o salta il passaggio. |
-| JavaScript | Un Runner | In una sandbox `isolated-vm`. |
+| JavaScript | Un Runner | Nella sandbox JavaScript propria del Runner. |
 | HTTP request | Il Worker di OneUptime | Una chiamata HTTP in uscita. |
 | Bash | Un Runner | `bash -c <script>`. |
 | SSH | Un Runner | Una connessione SSH che esegue lo script con bash sulla macchina, con accesso tramite una [variabile](/docs/runbooks/variables) segreta. |
@@ -46,7 +46,7 @@ Il modello di invio:
 
 1. Chi scrive il passaggio del runbook sceglie un Runner dal menu a tendina mentre lo scrive.
 2. Quando il passaggio viene eseguito, il Worker inserisce una riga in `RunnerJob` con `targetAgentId` impostato sull'ID di quel Runner, o su quello del Runner predefinito del progetto per un passaggio che non ne ha scelto nessuno, e stato `Pending`. Un passaggio JavaScript che non ne ha scelto nessuno, in un progetto senza Runner predefinito che usa i Runner globali, riceve invece `runsOnGlobalRunner`.
-3. Quel Runner specifico (e solo lui) prende in carico il lavoro in modo atomico, lo esegue in locale — Bash e kubectl tramite `bash -c <script>`, JavaScript in una sandbox `isolated-vm`, SSH tramite una connessione alla macchina, ciascuno con le variabili che nomina già inserite — e restituisce il risultato. Qualsiasi Runner globale può prendere in carico un lavoro con `runsOnGlobalRunner`.
+3. Quel Runner specifico (e solo lui) prende in carico il lavoro in modo atomico, lo esegue in locale — Bash e kubectl tramite `bash -c <script>`, JavaScript nella sua sandbox JavaScript, SSH tramite una connessione alla macchina, ciascuno con le variabili che nomina già inserite — e restituisce il risultato. Qualsiasi Runner globale può prendere in carico un lavoro con `runsOnGlobalRunner`.
 4. Il Worker riprende il runbook con il risultato.
 
 Non esiste più il flag d'ambiente `RUNBOOK_BASH_ENABLED`. Il funzionamento di questi passaggi in un'installazione dipende solo dal fatto che il progetto abbia un Runner connesso con **Esegue i runbook** attivo. Un passaggio JavaScript funziona anche su un Runner globale.
@@ -87,13 +87,15 @@ Per come si combinano ruoli e autorizzazioni granulari, vedi [Utenti, team e aut
 
 ## Coda e worker
 
-Le esecuzioni dei runbook girano sulla coda BullMQ `Runbook`. Ogni processo Worker esegue fino a 25 esecuzioni alla volta; il numero è fissato nel codice, non da una variabile d'ambiente.
+Le esecuzioni dei runbook girano sulla coda BullMQ `Runbook`. Ogni processo Worker esegue fino a 25 esecuzioni contemporaneamente per impostazione predefinita; imposta `RUNBOOK_CONCURRENCY` per aumentare o diminuire il limite.
 
 Quando un passaggio manuale viene spuntato tramite l'API, l'esecuzione viene rimessa in coda per proseguire dal passaggio successivo. Attende come `Scheduled` finché un Worker non la riprende, e un'esecuzione in coda non fallisce mai per l'attesa.
 
+Il job di un'esecuzione in coda può andare perso prima che un Worker lo prenda: Valkey si è riavviato senza conservare i suoi dati, oppure il job è fallito prima che l'esecuzione fosse segnata come Running. Ogni cinque minuti, OneUptime cerca il job di ogni esecuzione che attende da cinque minuti o più. Quando il job non c'è più, l'esecuzione viene rimessa in coda, così parte entro dieci minuti, e la sua pagina dice quando. Un'esecuzione il cui job va di nuovo perso dopo essere stata rimessa in coda tre volte, o che a quel punto aveva già atteso un giorno, viene fatta fallire con il motivo, così non blocca più la pianificazione del suo runbook. Un'esecuzione il cui job è ancora in coda viene lasciata stare, per quanto a lungo attenda.
+
 ## Note di protezione
 
-- **JavaScript, Bash, SSH e kubectl** vengono eseguiti su un host Runner che controlli tu, non sul Worker di OneUptime. JavaScript gira in un isolate `isolated-vm` separato con 128 MB di memoria e senza accesso al file system o ai processi del Runner; può fare richieste HTTP con `axios`, ma le richieste verso reti private e indirizzi di loopback e link-local vengono rifiutate. Bash viene eseguito tramite `bash -c`, con il timeout applicato sul Runner. Un passaggio JavaScript che non ne sceglie nessuno viene eseguito sul Runner predefinito del progetto oppure, se non ce n'è uno, su un Runner globale.
+- **JavaScript, Bash, SSH e kubectl** vengono eseguiti su un host Runner che controlli tu, non sul Worker di OneUptime. JavaScript gira nella sandbox JavaScript propria del Runner, un interprete separato con 128 MB di memoria e senza accesso al file system o ai processi del Runner; può fare richieste HTTP con `axios`, ma le richieste verso reti private e indirizzi di loopback e link-local vengono rifiutate. Bash viene eseguito tramite `bash -c`, con il timeout applicato sul Runner. Un passaggio JavaScript che non ne sceglie nessuno viene eseguito sul Runner predefinito del progetto oppure, se non ce n'è uno, su un Runner globale.
 - **I passaggi SSH** accedono solo quando la macchina presenta una delle chiavi host che il passaggio indica. Un passaggio che non ne indica nessuna accetta qualsiasi chiave, e il suo output indica quella che la macchina ha presentato, da indicare nel passaggio.
 - **I passaggi HTTP** usano una convalida dello stato permissiva, così una risposta 4xx o 5xx viene registrata come passaggio non riuscito invece di sollevare un'eccezione, e l'output acquisito riflette ciò che il servizio remoto ha davvero restituito. I reindirizzamenti non vengono seguiti. Il Worker non chiama mai indirizzi di loopback o link-local, come un endpoint di metadati cloud; su OneUptime Cloud rifiuta anche gli indirizzi di rete privata, e un OneUptime self-hosted li rifiuta con `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
 - **I passaggi IA** non vedono mai le note private degli incidenti né i messaggi di Slack e Microsoft Teams, e l'output dei passaggi precedenti viene analizzato alla ricerca di segreti, che vengono oscurati prima di raggiungere il modello. Le immagini incorporate e i dati codificati lunghi vengono esclusi dal prompt. Vedi [AI](/docs/runbooks/authoring#ai).

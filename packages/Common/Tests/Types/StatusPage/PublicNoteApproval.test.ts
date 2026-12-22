@@ -656,6 +656,73 @@ describe("getPeopleToAsk: who a step asks", () => {
   });
 });
 
+describe("getActiveApproverIds and getEligibleApproverIds: active readiness", () => {
+  test("counts only accepted direct users and accepted team members, deduplicated case-insensitively", () => {
+    expect(
+      PublicNoteApproval.getActiveApproverIds({
+        step: step("s", 1, {
+          userIds: [ALICE, BOB.toUpperCase(), CAROL],
+          teamIds: [SUPPORT_TEAM, LEGAL_TEAM],
+        }),
+        // CAROL is not in acceptedUserIds (pending invitee or departed member).
+        acceptedUserIds: new Set<string>([
+          ALICE.toLowerCase(),
+          BOB.toLowerCase(),
+        ]),
+        teamMembers: {
+          [SUPPORT_TEAM]: [BOB, DAVE],
+          [LEGAL_TEAM]: [],
+        },
+      }),
+    ).toEqual([ALICE, BOB.toUpperCase(), DAVE]);
+  });
+
+  test("an empty team, pending invitees or prototype keys yield no active approvers", () => {
+    expect(
+      PublicNoteApproval.getActiveApproverIds({
+        step: step("s", 1, {
+          userIds: [ALICE],
+          teamIds: [SUPPORT_TEAM, "constructor", "__proto__"],
+        }),
+        acceptedUserIds: new Set<string>(),
+        teamMembers: { [SUPPORT_TEAM]: [] },
+      }),
+    ).toEqual([]);
+  });
+
+  test("getEligibleApproverIds excludes the note sender and earlier-step approvers", () => {
+    // Single temporary fallback approver who sent the note themselves: 1 active, 0 eligible.
+    expect(
+      PublicNoteApproval.getEligibleApproverIds({
+        step: step("s", 1, { userIds: [ALICE] }),
+        acceptedUserIds: new Set<string>([ALICE.toLowerCase()]),
+        teamMembers: {},
+        round: roundSentBy(ALICE),
+      }),
+    ).toEqual([]);
+
+    // Earlier-step approver on a 2-step flow is also ineligible to approve again.
+    expect(
+      PublicNoteApproval.getEligibleApproverIds({
+        step: step("s2", 2, { userIds: [BOB], teamIds: [LEGAL_TEAM] }),
+        acceptedUserIds: new Set<string>([BOB.toLowerCase()]),
+        teamMembers: { [LEGAL_TEAM]: [ALICE, CAROL] },
+        round: roundSentBy(ALICE, [{ stepId: "s1", userId: BOB }]),
+      }),
+    ).toEqual([CAROL]);
+
+    // A note written by an API key or workflow (no sender) allows any active approver.
+    expect(
+      PublicNoteApproval.getEligibleApproverIds({
+        step: step("s", 1, { userIds: [ALICE] }),
+        acceptedUserIds: new Set<string>([ALICE.toLowerCase()]),
+        teamMembers: {},
+        round: roundSentBy(undefined),
+      }),
+    ).toEqual([ALICE]);
+  });
+});
+
 describe("rounds: written, decided and read back", () => {
   test("a new round says who sent it and when, and nothing it does not ask for", () => {
     expect(

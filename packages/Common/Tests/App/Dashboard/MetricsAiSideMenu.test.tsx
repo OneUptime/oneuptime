@@ -44,13 +44,13 @@ describe("Metrics AI side menu", () => {
     cleanup();
   });
 
-  test("one AI section: Insights, Logs and Settings, under Metrics", async () => {
+  test("one AI section: Insights, Activity and Settings, under Metrics", async () => {
     await renderMetricsAiMenu();
 
     expect(sectionTitlesInOrder()).toEqual(["AI"]);
     expect(linksIn("AI")).toEqual([
       { title: "Insights", href: routeFor(PageMap.METRICS_AI_INSIGHTS) },
-      { title: "Logs", href: routeFor(PageMap.METRICS_AI_LOGS) },
+      { title: "Activity", href: routeFor(PageMap.METRICS_AI_LOGS) },
       { title: "Settings", href: routeFor(PageMap.METRICS_AI_SETTINGS) },
     ]);
   });
@@ -72,7 +72,7 @@ describe("Metrics AI side menu", () => {
 
   test.each([
     [PageMap.METRICS_AI_INSIGHTS, "Insights"],
-    [PageMap.METRICS_AI_LOGS, "Logs"],
+    [PageMap.METRICS_AI_LOGS, "Activity"],
     [PageMap.METRICS_AI_SETTINGS, "Settings"],
   ])("open on %s, with its page lit", async (page: PageMap, title: string) => {
     goTo(routeFor(page));

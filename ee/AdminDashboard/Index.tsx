@@ -1,7 +1,9 @@
 import EnterpriseLicensesPlugins from "./EnterpriseLicenses/Plugins";
 import {
   ENTERPRISE_SETTINGS_PAGES,
+  EnterpriseSettingsAuthSideMenuItems,
   EnterpriseSettingsNotificationSideMenuItems,
+  EnterpriseSettingsServerSideMenuItems,
   EnterpriseSettingsSideMenuItems,
 } from "./EnterpriseSettings";
 import HealthPlugins from "./Health/Plugins";
@@ -39,7 +41,9 @@ export default {
   ...LicensePlugins,
   SettingsPages: ENTERPRISE_SETTINGS_PAGES,
   SettingsSideMenuItems: EnterpriseSettingsSideMenuItems,
+  SettingsAuthSideMenuItems: EnterpriseSettingsAuthSideMenuItems,
   SettingsNotificationSideMenuItems:
     EnterpriseSettingsNotificationSideMenuItems,
+  SettingsServerSideMenuItems: EnterpriseSettingsServerSideMenuItems,
   buildMarker: ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_SENTINEL,
 } satisfies AdminDashboardEnterprisePlugins;

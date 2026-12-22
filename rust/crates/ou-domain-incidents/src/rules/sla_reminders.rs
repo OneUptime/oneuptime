@@ -1,0 +1,962 @@
+//! Incident SLA rules and unresolved reminder rules.
+
+use super::*;
+
+// ============================================================================
+// 4. Incident SLA Rules & State Transitions
+// ============================================================================
+
+struct LoadedSlaRule {
+    id: Uuid,
+    name: String,
+    order: i32,
+    response_time_in_minutes: Option<i64>,
+    resolution_time_in_minutes: Option<i64>,
+    at_risk_threshold_in_percentage: Option<i32>,
+    internal_note_reminder_interval_in_minutes: Option<i64>,
+    public_note_reminder_interval_in_minutes: Option<i64>,
+    filter: LegacyRuleFilter,
+}
+
+async fn find_matching_sla_rule(
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> Result<Option<LoadedSlaRule>, DomainError> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "name", "order", "responseTimeInMinutes", "resolutionTimeInMinutes",
+                  "atRiskThresholdInPercentage", "internalNoteReminderIntervalInMinutes",
+                  "publicNoteReminderIntervalInMinutes", "criteria",
+                  "incidentTitlePattern", "incidentDescriptionPattern"
+           FROM "IncidentSlaRule"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isEnabled" = TRUE
+           ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("IncidentSlaRule", e))?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+
+    let Some(subject) =
+        load_rule_subject(pool, RuleRecordKind::Incident, project_id, incident_id).await?
+    else {
+        return Ok(None);
+    };
+
+    let mut rule_ids = Vec::with_capacity(rows.len());
+    for row in &rows {
+        rule_ids.push(
+            row.try_get::<Uuid, _>("_id")
+                .map_err(|e| pg_failed("IncidentSlaRule._id", e))?,
+        );
+    }
+
+    let sevs = load_rule_join_sets(
+        pool,
+        "IncidentSlaRuleIncidentSeverity",
+        "incidentSlaRuleId",
+        "incidentSeverityId",
+        &rule_ids,
+    )
+    .await?;
+    let labels = load_rule_join_sets(
+        pool,
+        "IncidentSlaRuleIncidentLabel",
+        "incidentSlaRuleId",
+        "labelId",
+        &rule_ids,
+    )
+    .await?;
+    let mons = load_rule_join_sets(
+        pool,
+        "IncidentSlaRuleMonitor",
+        "incidentSlaRuleId",
+        "monitorId",
+        &rule_ids,
+    )
+    .await?;
+    let mon_labels = load_rule_join_sets(
+        pool,
+        "IncidentSlaRuleMonitorLabel",
+        "incidentSlaRuleId",
+        "labelId",
+        &rule_ids,
+    )
+    .await?;
+
+    for row in rows {
+        let id: Uuid = row
+            .try_get("_id")
+            .map_err(|e| pg_failed("IncidentSlaRule.id", e))?;
+        let filter = LegacyRuleFilter {
+            criteria: row.try_get("criteria").ok().flatten(),
+            severity_ids: sevs.get(&id).cloned().unwrap_or_default(),
+            label_ids: labels.get(&id).cloned().unwrap_or_default(),
+            monitor_ids: mons.get(&id).cloned().unwrap_or_default(),
+            monitor_label_ids: mon_labels.get(&id).cloned().unwrap_or_default(),
+            title_pattern: row
+                .try_get::<Option<String>, _>("incidentTitlePattern")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty()),
+            description_pattern: row
+                .try_get::<Option<String>, _>("incidentDescriptionPattern")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty()),
+            ..LegacyRuleFilter::default()
+        };
+        if matches_rule(pool, &filter, &subject).await? {
+            return Ok(Some(LoadedSlaRule {
+                id,
+                name: row.try_get("name").unwrap_or_default(),
+                order: row.try_get("order").unwrap_or(1),
+                response_time_in_minutes: row
+                    .try_get::<Option<i32>, _>("responseTimeInMinutes")
+                    .ok()
+                    .flatten()
+                    .map(i64::from),
+                resolution_time_in_minutes: row
+                    .try_get::<Option<i32>, _>("resolutionTimeInMinutes")
+                    .ok()
+                    .flatten()
+                    .map(i64::from),
+                at_risk_threshold_in_percentage: row
+                    .try_get::<Option<i32>, _>("atRiskThresholdInPercentage")
+                    .ok()
+                    .flatten(),
+                internal_note_reminder_interval_in_minutes: row
+                    .try_get::<Option<i32>, _>("internalNoteReminderIntervalInMinutes")
+                    .ok()
+                    .flatten()
+                    .map(i64::from),
+                public_note_reminder_interval_in_minutes: row
+                    .try_get::<Option<i32>, _>("publicNoteReminderIntervalInMinutes")
+                    .ok()
+                    .flatten()
+                    .map(i64::from),
+                filter,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Starts the first matching `IncidentSlaRule` on a newly created incident (idempotent).
+pub async fn start_sla_for_incident(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> Result<Option<Uuid>, DomainError> {
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "IncidentSla"
+           WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(incident_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| pg_failed("IncidentSla.existing", e))?;
+    if existing.is_some() {
+        return Ok(existing);
+    }
+
+    let Some(rule) = find_matching_sla_rule(pool, project_id, incident_id).await? else {
+        return Ok(None);
+    };
+
+    let inc_times: Option<(Option<DateTime<Utc>>, DateTime<Utc>)> = sqlx::query_as(
+        r#"SELECT "declaredAt", "createdAt"
+           FROM "Incident"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| pg_failed("Incident.sla_times", e))?;
+    let Some((declared_at, created_at)) = inc_times else {
+        return Ok(None);
+    };
+
+    let states = load_state_definitions(pool, "IncidentState", project_id).await?;
+    let tl_rows_raw: Vec<(Uuid, Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT "_id", "incidentStateId", "startsAt"
+           FROM "IncidentStateTimeline"
+           WHERE "incidentId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "startsAt" ASC NULLS LAST, "createdAt" ASC"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("IncidentStateTimeline.sla", e))?;
+
+    let tl_rows: Vec<StateTimelineRow> = tl_rows_raw
+        .into_iter()
+        .filter_map(|(id, st_id, starts_at)| {
+            let st_str = st_id.to_string();
+            let is_created = states
+                .iter()
+                .any(|s| s.id.eq_ignore_ascii_case(&st_str) && s.is_created_state);
+            Some(StateTimelineRow {
+                id: id.to_string(),
+                project_id: project_id.to_string(),
+                record_kind: StateTimelineRecordKind::Incident,
+                record_id: incident_id.to_string(),
+                state_id: st_str,
+                state_name: String::new(),
+                is_created_state: is_created,
+                is_resolved_state: false,
+                starts_at: starts_at?,
+                ends_at: None,
+                deleted_at: None,
+            })
+        })
+        .collect();
+
+    let now = Utc::now();
+    let start = IncidentSlaEngine::compute_start(
+        declared_at,
+        created_at,
+        rule.response_time_in_minutes,
+        rule.resolution_time_in_minutes,
+        IncidentSlaEngine::get_responded_at(&tl_rows),
+        IncidentSlaEngine::get_resolved_at(&tl_rows, &states),
+        now,
+    );
+
+    let Some(sla_table) = ou_db_pg::metadata::find_table("IncidentSla") else {
+        return Err(DomainError::Internal(
+            "IncidentSla table not found in metadata.".to_string(),
+        ));
+    };
+
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(project_id.to_string()));
+    data.insert("incidentId".to_string(), json!(incident_id.to_string()));
+    data.insert("incidentSlaRuleId".to_string(), json!(rule.id.to_string()));
+    data.insert(
+        "slaStartedAt".to_string(),
+        json!(start.sla_started_at.to_rfc3339()),
+    );
+    if let Some(d) = start.response_deadline {
+        data.insert("responseDeadline".to_string(), json!(d.to_rfc3339()));
+    }
+    if let Some(d) = start.resolution_deadline {
+        data.insert("resolutionDeadline".to_string(), json!(d.to_rfc3339()));
+    }
+    if let Some(d) = start.responded_at {
+        data.insert("respondedAt".to_string(), json!(d.to_rfc3339()));
+    }
+    if let Some(d) = start.resolved_at {
+        data.insert("resolvedAt".to_string(), json!(d.to_rfc3339()));
+    }
+    data.insert(
+        "status".to_string(),
+        serde_json::to_value(start.status).unwrap_or_else(|_| json!("On Track")),
+    );
+
+    let created = service
+        .create(sla_table, data, &InteractionProps::root(), Vec::new())
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+    let created_id = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    Ok(created_id)
+}
+
+/// Updates open `IncidentSla` records when an incident changes state:
+/// - sets `respondedAt` on the first transition out of the created state;
+/// - sets `resolvedAt` and final `status` (`Met` / `Response Breached` / `Resolution Breached`)
+///   when entering a resolved state (judged by state `order`).
+pub async fn on_incident_state_changed_sla(
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+    new_state_id: Uuid,
+    starts_at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let states = load_state_definitions(pool, "IncidentState", project_id).await?;
+    let new_state_str = new_state_id.to_string();
+    let is_created = states
+        .iter()
+        .any(|s| s.id.eq_ignore_ascii_case(&new_state_str) && s.is_created_state);
+    let is_resolved = is_resolved_among(&states, &new_state_str);
+    if is_created && !is_resolved {
+        return Ok(());
+    }
+
+    let sla_rows = sqlx::query(
+        r#"SELECT "_id", "incidentSlaRuleId", "slaStartedAt",
+                  "responseDeadline", "resolutionDeadline",
+                  "respondedAt", "resolvedAt", "status"
+           FROM "IncidentSla"
+           WHERE "projectId" = $1
+             AND "incidentId" = $2
+             AND "deletedAt" IS NULL
+             AND "resolvedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(incident_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("IncidentSla.open_for_state_change", e))?;
+
+    for row in sla_rows {
+        let sla_id: Uuid = row
+            .try_get("_id")
+            .map_err(|e| pg_failed("IncidentSla._id", e))?;
+        let rule_id: Uuid = row
+            .try_get("incidentSlaRuleId")
+            .map_err(|e| pg_failed("IncidentSla.rule_id", e))?;
+        let sla_started_at: DateTime<Utc> = row
+            .try_get::<Option<DateTime<Utc>>, _>("slaStartedAt")
+            .ok()
+            .flatten()
+            .unwrap_or(starts_at);
+        let response_deadline: Option<DateTime<Utc>> =
+            row.try_get("responseDeadline").ok().flatten();
+        let resolution_deadline: Option<DateTime<Utc>> =
+            row.try_get("resolutionDeadline").ok().flatten();
+        let responded_at: Option<DateTime<Utc>> = row.try_get("respondedAt").ok().flatten();
+        let status_str: String = row
+            .try_get::<Option<String>, _>("status")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "On Track".to_string());
+        let status: IncidentSlaStatus =
+            serde_json::from_value(Value::String(status_str)).unwrap_or(IncidentSlaStatus::OnTrack);
+
+        let mut rec = IncidentSlaRecord {
+            id: sla_id.to_string(),
+            project_id: project_id.to_string(),
+            incident_id: incident_id.to_string(),
+            incident_sla_rule_id: rule_id.to_string(),
+            sla_started_at,
+            response_deadline,
+            resolution_deadline,
+            responded_at,
+            resolved_at: None,
+            status,
+            last_internal_note_reminder_sent_at: None,
+            last_public_note_reminder_sent_at: None,
+            deleted_at: None,
+        };
+
+        let mut changed = false;
+        if !is_created && IncidentSlaEngine::mark_responded(&mut rec, starts_at) {
+            changed = true;
+        }
+        if is_resolved {
+            IncidentSlaEngine::mark_resolved(&mut rec, starts_at);
+            changed = true;
+        }
+        if !changed {
+            continue;
+        }
+        let next_status = serde_json::to_value(rec.status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "On Track".to_string());
+        sqlx::query(
+            r#"UPDATE "IncidentSla"
+               SET "respondedAt" = $2,
+                   "resolvedAt" = $3,
+                   "status" = $4,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(sla_id)
+        .bind(rec.responded_at)
+        .bind(rec.resolved_at)
+        .bind(&next_status)
+        .execute(pool)
+        .await
+        .map_err(|e| pg_failed("IncidentSla.update_state", e))?;
+    }
+    Ok(())
+}
+
+/// Recalculates open SLA deadlines when an incident's severity, labels, or monitors change
+/// (or creates an SLA if none existed and a rule now matches).
+pub async fn recalculate_sla_for_incident(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> Result<(), DomainError> {
+    let open_slas = sqlx::query(
+        r#"SELECT "_id", "incidentSlaRuleId", "slaStartedAt",
+                  "responseDeadline", "resolutionDeadline", "respondedAt", "status"
+           FROM "IncidentSla"
+           WHERE "projectId" = $1
+             AND "incidentId" = $2
+             AND "deletedAt" IS NULL
+             AND "resolvedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(incident_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("IncidentSla.recalc_load", e))?;
+
+    if open_slas.is_empty() {
+        let _ = start_sla_for_incident(pool, service, project_id, incident_id).await?;
+        return Ok(());
+    }
+
+    let Some(matched) = find_matching_sla_rule(pool, project_id, incident_id).await? else {
+        return Ok(());
+    };
+    let rule_rec = IncidentSlaRuleRecord {
+        id: matched.id.to_string(),
+        project_id: project_id.to_string(),
+        name: matched.name,
+        order: matched.order,
+        is_enabled: true,
+        incident_severity_ids: matched
+            .filter
+            .severity_ids
+            .iter()
+            .map(Uuid::to_string)
+            .collect(),
+        monitor_ids: matched
+            .filter
+            .monitor_ids
+            .iter()
+            .map(Uuid::to_string)
+            .collect(),
+        label_ids: matched
+            .filter
+            .label_ids
+            .iter()
+            .map(Uuid::to_string)
+            .collect(),
+        response_time_in_minutes: matched.response_time_in_minutes,
+        resolution_time_in_minutes: matched.resolution_time_in_minutes,
+        at_risk_threshold_in_percentage: matched.at_risk_threshold_in_percentage,
+        internal_note_reminder_interval_in_minutes: matched
+            .internal_note_reminder_interval_in_minutes,
+        public_note_reminder_interval_in_minutes: matched.public_note_reminder_interval_in_minutes,
+    };
+
+    for row in open_slas {
+        let sla_id: Uuid = row
+            .try_get("_id")
+            .map_err(|e| pg_failed("IncidentSla.recalc._id", e))?;
+        let current_rule_id: Uuid = row
+            .try_get("incidentSlaRuleId")
+            .map_err(|e| pg_failed("IncidentSla.recalc.rule_id", e))?;
+        let sla_started_at: DateTime<Utc> = row
+            .try_get::<Option<DateTime<Utc>>, _>("slaStartedAt")
+            .ok()
+            .flatten()
+            .unwrap_or_else(Utc::now);
+        let mut sla = IncidentSlaRecord {
+            id: sla_id.to_string(),
+            project_id: project_id.to_string(),
+            incident_id: incident_id.to_string(),
+            incident_sla_rule_id: current_rule_id.to_string(),
+            sla_started_at,
+            response_deadline: row.try_get("responseDeadline").ok().flatten(),
+            resolution_deadline: row.try_get("resolutionDeadline").ok().flatten(),
+            responded_at: row.try_get("respondedAt").ok().flatten(),
+            resolved_at: None,
+            status: IncidentSlaStatus::OnTrack,
+            last_internal_note_reminder_sent_at: None,
+            last_public_note_reminder_sent_at: None,
+            deleted_at: None,
+        };
+        if IncidentSlaEngine::recalculate_deadlines(&mut sla, &rule_rec) {
+            sqlx::query(
+                r#"UPDATE "IncidentSla"
+                   SET "incidentSlaRuleId" = $2,
+                       "responseDeadline" = $3,
+                       "resolutionDeadline" = $4,
+                       "updatedAt" = NOW(),
+                       "version" = "version" + 1
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(sla_id)
+            .bind(matched.id)
+            .bind(sla.response_deadline)
+            .bind(sla.resolution_deadline)
+            .execute(pool)
+            .await
+            .map_err(|e| pg_failed("IncidentSla.recalc_update", e))?;
+        }
+    }
+    Ok(())
+}
+
+// ============================================================================
+// 6. Unresolved Reminder Rules (`*ReminderRuleService`)
+// ============================================================================
+
+/// Which record family a reminder rule governs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReminderRecordKind {
+    Incident,
+    Alert,
+    ScheduledMaintenance,
+}
+
+/// First matching enabled reminder rule for a record.
+#[derive(Debug, Clone)]
+pub struct MatchedReminderRule {
+    pub id: Uuid,
+    pub interval_minutes: i64,
+    pub stop_on_state: String,
+    pub remind_while_scheduled: bool,
+    pub reminder_target: String,
+    pub reminder_message: Option<String>,
+}
+
+/// State metadata for order-based stop-state evaluation.
+#[derive(Debug, Clone)]
+pub struct OrderedStateRow {
+    pub id: Uuid,
+    pub order: i32,
+    pub is_created: bool,
+    pub is_acknowledged: bool,
+    pub is_resolved: bool,
+    pub is_scheduled: bool,
+    pub is_ongoing: bool,
+    pub is_ended: bool,
+}
+
+/// Loads all non-deleted states for `state_table` in ascending `(order, createdAt)` order.
+pub async fn load_state_definitions(
+    pool: &PgPool,
+    state_table: &str,
+    project_id: Uuid,
+) -> Result<Vec<StateDefinition>, DomainError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "name", "order",
+                  COALESCE("isCreatedState", FALSE) AS "isCreatedState",
+                  COALESCE("isAcknowledgedState", FALSE) AS "isAcknowledgedState",
+                  COALESCE("isResolvedState", FALSE) AS "isResolvedState"
+           FROM "{state_table}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC"#
+    )))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed(state_table, e))?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row.try_get("_id").map_err(|e| pg_failed("state._id", e))?;
+        let order: Option<i32> = row
+            .try_get::<Option<i16>, _>("order")
+            .ok()
+            .flatten()
+            .map(i32::from)
+            .or_else(|| row.try_get::<Option<i32>, _>("order").ok().flatten());
+        out.push(StateDefinition {
+            id: id.to_string(),
+            project_id: project_id.to_string(),
+            name: row.try_get("name").unwrap_or_default(),
+            order,
+            is_created_state: row.try_get("isCreatedState").unwrap_or(false),
+            is_acknowledged_state: row.try_get("isAcknowledgedState").unwrap_or(false),
+            is_resolved_state: row.try_get("isResolvedState").unwrap_or(false),
+        });
+    }
+    Ok(out)
+}
+
+/// Loads scheduled maintenance states in ascending `(order, createdAt)` order.
+pub async fn load_maintenance_states(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<OrderedStateRow>, DomainError> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "order",
+                  COALESCE("isScheduledState", FALSE) AS "isScheduledState",
+                  COALESCE("isOngoingState", FALSE) AS "isOngoingState",
+                  COALESCE("isEndedState", FALSE) AS "isEndedState",
+                  COALESCE("isResolvedState", FALSE) AS "isResolvedState"
+           FROM "ScheduledMaintenanceState"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("ScheduledMaintenanceState", e))?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row
+            .try_get("_id")
+            .map_err(|e| pg_failed("maint_state._id", e))?;
+        let order: i32 = row
+            .try_get::<i16, _>("order")
+            .map(i32::from)
+            .or_else(|_| row.try_get::<i32, _>("order"))
+            .unwrap_or(0);
+        out.push(OrderedStateRow {
+            id,
+            order,
+            is_created: false,
+            is_acknowledged: false,
+            is_resolved: row.try_get("isResolvedState").unwrap_or(false),
+            is_scheduled: row.try_get("isScheduledState").unwrap_or(false),
+            is_ongoing: row.try_get("isOngoingState").unwrap_or(false),
+            is_ended: row.try_get("isEndedState").unwrap_or(false),
+        });
+    }
+    Ok(out)
+}
+
+/// Returns whether `current_state_id` has reached or passed `stop_on_state` by state `order`.
+pub async fn has_reached_reminder_stop_state(
+    pool: &PgPool,
+    kind: ReminderRecordKind,
+    project_id: Uuid,
+    current_state_id: Uuid,
+    stop_on_state: &str,
+) -> Result<bool, DomainError> {
+    let stop_lower = stop_on_state.trim().to_ascii_lowercase();
+    match kind {
+        ReminderRecordKind::Incident | ReminderRecordKind::Alert => {
+            let state_table = match kind {
+                ReminderRecordKind::Incident => "IncidentState",
+                ReminderRecordKind::Alert => "AlertState",
+                _ => "IncidentState",
+            };
+            let states = load_state_definitions(pool, state_table, project_id).await?;
+            let id_str = current_state_id.to_string();
+            if stop_lower == "acknowledged" {
+                Ok(is_acknowledged_among(&states, &id_str) || is_resolved_among(&states, &id_str))
+            } else {
+                Ok(is_resolved_among(&states, &id_str))
+            }
+        }
+        ReminderRecordKind::ScheduledMaintenance => {
+            let states = load_maintenance_states(pool, project_id).await?;
+            let Some(current) = states.iter().find(|s| s.id == current_state_id) else {
+                return Ok(false);
+            };
+            let threshold_order = match stop_lower.as_str() {
+                "ongoing" => states.iter().find(|s| s.is_ongoing).map(|s| s.order),
+                "ended" => states.iter().find(|s| s.is_ended).map(|s| s.order),
+                _ => states
+                    .iter()
+                    .find(|s| s.is_resolved)
+                    .or_else(|| states.iter().find(|s| s.is_ended))
+                    .map(|s| s.order),
+            };
+            Ok(match threshold_order {
+                Some(ord) => current.order >= ord,
+                None => current.is_resolved || current.is_ended,
+            })
+        }
+    }
+}
+
+/// Finds the first matching enabled reminder rule (`order ASC, createdAt ASC`) for `record_id`.
+pub async fn find_matching_reminder_rule(
+    pool: &PgPool,
+    kind: ReminderRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+) -> Result<Option<MatchedReminderRule>, DomainError> {
+    let (rule_table, rule_fk, sev_join, label_join, extra_cols, subject_kind) = match kind {
+        ReminderRecordKind::Incident => (
+            "IncidentReminderRule",
+            "incidentReminderRuleId",
+            Some(("IncidentReminderRuleIncidentSeverity", "incidentSeverityId")),
+            "IncidentReminderRuleLabel",
+            r#"FALSE AS "remindWhileScheduled",
+               COALESCE("reminderTarget", 'OwnersAndWorkspaceChannels') AS "reminderTarget",
+               "reminderMessage""#,
+            RuleRecordKind::Incident,
+        ),
+        ReminderRecordKind::Alert => (
+            "AlertReminderRule",
+            "alertReminderRuleId",
+            Some(("AlertReminderRuleAlertSeverity", "alertSeverityId")),
+            "AlertReminderRuleLabel",
+            r#"FALSE AS "remindWhileScheduled",
+               'OwnersAndWorkspaceChannels'::text AS "reminderTarget",
+               NULL::text AS "reminderMessage""#,
+            RuleRecordKind::Alert,
+        ),
+        ReminderRecordKind::ScheduledMaintenance => (
+            "ScheduledMaintenanceReminderRule",
+            "scheduledMaintenanceReminderRuleId",
+            None,
+            "ScheduledMaintenanceReminderRuleLabel",
+            r#"COALESCE("remindWhileScheduled", FALSE) AS "remindWhileScheduled",
+               'OwnersAndWorkspaceChannels'::text AS "reminderTarget",
+               NULL::text AS "reminderMessage""#,
+            RuleRecordKind::ScheduledMaintenance,
+        ),
+    };
+
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "reminderIntervalInMinutes", "stopRemindersOnState",
+                  "criteria", {extra_cols}
+           FROM "{rule_table}"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND COALESCE("isEnabled", TRUE) = TRUE
+           ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC"#
+    )))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed(rule_table, e))?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+
+    let Some(subject) = load_rule_subject(pool, subject_kind, project_id, record_id).await? else {
+        return Ok(None);
+    };
+
+    let mut rule_ids = Vec::with_capacity(rows.len());
+    for row in &rows {
+        rule_ids.push(
+            row.try_get::<Uuid, _>("_id")
+                .map_err(|e| pg_failed("reminder_rule._id", e))?,
+        );
+    }
+    let sevs = match sev_join {
+        Some((tbl, col)) => load_rule_join_sets(pool, tbl, rule_fk, col, &rule_ids).await?,
+        None => HashMap::new(),
+    };
+    let labels = load_rule_join_sets(pool, label_join, rule_fk, "labelId", &rule_ids).await?;
+
+    for row in rows {
+        let id: Uuid = row
+            .try_get("_id")
+            .map_err(|e| pg_failed("reminder_rule.id", e))?;
+        let interval: i32 = row.try_get("reminderIntervalInMinutes").unwrap_or(0);
+        if interval <= 0 {
+            continue;
+        }
+        let filter = LegacyRuleFilter {
+            criteria: row.try_get("criteria").ok().flatten(),
+            severity_ids: sevs.get(&id).cloned().unwrap_or_default(),
+            label_ids: labels.get(&id).cloned().unwrap_or_default(),
+            ..LegacyRuleFilter::default()
+        };
+        if matches_rule(pool, &filter, &subject).await? {
+            return Ok(Some(MatchedReminderRule {
+                id,
+                interval_minutes: i64::from(interval),
+                stop_on_state: row
+                    .try_get::<Option<String>, _>("stopRemindersOnState")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "Resolved".to_string()),
+                remind_while_scheduled: row.try_get("remindWhileScheduled").unwrap_or(false),
+                reminder_target: row
+                    .try_get::<Option<String>, _>("reminderTarget")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "OwnersAndWorkspaceChannels".to_string()),
+                reminder_message: row
+                    .try_get::<Option<String>, _>("reminderMessage")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty()),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Computes and persists `nextReminderNotificationAt` for `record_id` from its project's
+/// matching reminder rule and current state.
+pub async fn refresh_reminder_schedule(
+    pool: &PgPool,
+    kind: ReminderRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, DomainError> {
+    let (table_name, state_col, has_starts_at) = match kind {
+        ReminderRecordKind::Incident => ("Incident", "currentIncidentStateId", false),
+        ReminderRecordKind::Alert => ("Alert", "currentAlertStateId", false),
+        ReminderRecordKind::ScheduledMaintenance => (
+            "ScheduledMaintenance",
+            "currentScheduledMaintenanceStateId",
+            true,
+        ),
+    };
+    let starts_expr = if has_starts_at {
+        r#""startsAt""#
+    } else {
+        r#"NULL::timestamptz AS "startsAt""#
+    };
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COALESCE("enableReminders", TRUE) AS "enableReminders",
+                  "{state_col}" AS "stateId",
+                  {starts_expr}
+           FROM "{table_name}"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(record_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| pg_failed(table_name, e))?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let enable_reminders: bool = row.try_get("enableReminders").unwrap_or(true);
+    let state_id: Uuid = row
+        .try_get("stateId")
+        .map_err(|e| pg_failed("refresh_reminder_schedule.stateId", e))?;
+    let starts_at: Option<DateTime<Utc>> = row.try_get("startsAt").ok().flatten();
+
+    let next_at = if !enable_reminders {
+        None
+    } else if let Some(rule) =
+        find_matching_reminder_rule(pool, kind, project_id, record_id).await?
+    {
+        let stopped =
+            has_reached_reminder_stop_state(pool, kind, project_id, state_id, &rule.stop_on_state)
+                .await?;
+        if stopped {
+            None
+        } else {
+            let reference = if kind == ReminderRecordKind::ScheduledMaintenance
+                && !rule.remind_while_scheduled
+            {
+                match starts_at {
+                    Some(sa) if sa > now => sa,
+                    _ => now,
+                }
+            } else {
+                now
+            };
+            Some(reference + Duration::minutes(rule.interval_minutes))
+        }
+    } else {
+        None
+    };
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{table_name}"
+           SET "nextReminderNotificationAt" = $2,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+    )))
+    .bind(record_id)
+    .bind(next_at)
+    .execute(pool)
+    .await
+    .map_err(|e| pg_failed("refresh_reminder_schedule.update", e))?;
+
+    Ok(next_at)
+}
+
+/// Refreshes `nextReminderNotificationAt` on all currently open records in `project_id`
+/// whenever a reminder rule is created, updated, or deleted.
+pub async fn refresh_open_records_for_reminder_rule(
+    pool: &PgPool,
+    kind: ReminderRecordKind,
+    project_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<usize, DomainError> {
+    let record_ids: Vec<Uuid> = match kind {
+        ReminderRecordKind::Incident | ReminderRecordKind::Alert => {
+            let (table_name, state_col, state_table) = match kind {
+                ReminderRecordKind::Incident => {
+                    ("Incident", "currentIncidentStateId", "IncidentState")
+                }
+                ReminderRecordKind::Alert => ("Alert", "currentAlertStateId", "AlertState"),
+                _ => ("Incident", "currentIncidentStateId", "IncidentState"),
+            };
+            let states = load_state_definitions(pool, state_table, project_id).await?;
+            let open_state_ids: Vec<Uuid> = states
+                .iter()
+                .filter(|s| !is_resolved_among(&states, &s.id))
+                .filter_map(|s| Uuid::parse_str(&s.id).ok())
+                .collect();
+            if open_state_ids.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    r#"SELECT "_id"
+                       FROM "{table_name}"
+                       WHERE "projectId" = $1
+                         AND "deletedAt" IS NULL
+                         AND "{state_col}" = ANY($2)
+                       ORDER BY "createdAt" DESC
+                       LIMIT 1000"#
+                )))
+                .bind(project_id)
+                .bind(&open_state_ids)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| pg_failed("refresh_open_records", e))?
+            }
+        }
+        ReminderRecordKind::ScheduledMaintenance => {
+            let states = load_maintenance_states(pool, project_id).await?;
+            let resolved_ord = states.iter().find(|s| s.is_resolved).map(|s| s.order);
+            let open_state_ids: Vec<Uuid> = states
+                .iter()
+                .filter(|s| match resolved_ord {
+                    Some(ord) => s.order < ord,
+                    None => !s.is_resolved,
+                })
+                .map(|s| s.id)
+                .collect();
+            if open_state_ids.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query_scalar(
+                    r#"SELECT "_id"
+                       FROM "ScheduledMaintenance"
+                       WHERE "projectId" = $1
+                         AND "deletedAt" IS NULL
+                         AND "currentScheduledMaintenanceStateId" = ANY($2)
+                       ORDER BY "createdAt" DESC
+                       LIMIT 1000"#,
+                )
+                .bind(project_id)
+                .bind(&open_state_ids)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| pg_failed("refresh_open_maint_records", e))?
+            }
+        }
+    };
+
+    let mut refreshed = 0usize;
+    for rec_id in record_ids {
+        if let Err(err) = refresh_reminder_schedule(pool, kind, project_id, rec_id, now).await {
+            tracing::error!(
+                project_id = %project_id,
+                record_id = %rec_id,
+                error = %err,
+                "Failed refreshing reminder schedule for open record"
+            );
+        } else {
+            refreshed += 1;
+        }
+    }
+    Ok(refreshed)
+}

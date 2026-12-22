@@ -209,9 +209,13 @@ describe("State markers preserve server colours while text stays readable", () =
 
     await render(<AlertCard alert={alert} onPress={noop} />);
 
+    // Severity renders with WCAG-verified semantic tokens instead of raw bright yellow.
     expect(styleOf(screen.getByText("Warning")).color).toBe(
-      lightColors.textSecondary,
+      lightColors.severityWarning,
     );
+    expect(
+      styleOf(screen.getByTestId("response-severity-badge")).backgroundColor,
+    ).toBe(lightColors.severityWarningBg);
   });
 
   test("a colour object with no channels in it comes out neutral, never black", async () => {
@@ -507,7 +511,10 @@ describe("In dark mode", () => {
       color: darkColors.textPrimary,
     });
     expect(screen.getByText("Critical")).toHaveStyle({
-      color: darkColors.textSecondary,
+      color: darkColors.severityCritical,
+    });
+    expect(screen.getByTestId("response-severity-badge")).toHaveStyle({
+      backgroundColor: darkColors.severityCriticalBg,
     });
     expect(screen.getByText("#12 · Alert")).toHaveStyle({
       color: darkColors.textSecondary,

@@ -4,7 +4,7 @@ import SqlServerPlatformUtil, {
   SQL_SERVER_MONITORING_GRANT,
   SqlServerEngineEdition,
 } from "Common/Types/Monitor/DatabaseMonitor/SqlServerPlatform";
-import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";

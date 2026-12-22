@@ -103,6 +103,18 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
   };
 });
 
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Recommendations/FleetBaselineAlertsBanner",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return null;
+      },
+    };
+  },
+);
+
 /*
  * The hook is replaced rather than run: the real one fetches owners, labels
  * and every chip's options on mount. Its named exports stay real, because

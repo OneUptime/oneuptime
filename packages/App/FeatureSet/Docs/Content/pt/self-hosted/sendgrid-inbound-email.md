@@ -101,14 +101,12 @@ Defina as variáveis de e-mail recebido, com o mesmo segredo da Destination URL:
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
-INBOUND_EMAIL_PROVIDER=SendGrid
 INBOUND_EMAIL_DOMAIN=inbound.yourdomain.com
 INBOUND_EMAIL_WEBHOOK_SECRET=replace-with-a-strong-random-secret
 ```
 @tab Kubernetes
 ```yaml title="values.yaml"
 inboundEmail:
-  provider: "SendGrid"
   domain: "inbound.yourdomain.com"
   webhookSecret: "replace-with-a-strong-random-secret"
 ```
@@ -133,7 +131,6 @@ Envie um e-mail para o endereço do monitor, com um assunto que corresponda aos 
 
 | Variável | Valor do Helm | Descrição | Obrigatória | Padrão |
 | --- | --- | --- | --- | --- |
-| `INBOUND_EMAIL_PROVIDER` | `inboundEmail.provider` | O provedor de e-mail recebido. O SendGrid é o único. | Não | `SendGrid` |
 | `INBOUND_EMAIL_DOMAIN` | `inboundEmail.domain` | O subdomínio configurado para e-mails recebidos. O recebimento de e-mail fica desligado até que ele seja definido. | Sim | Vazio |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | `inboundEmail.webhookSecret` | Segredo ao qual o último segmento da URL do webhook deve corresponder: `/incoming-email/sendgrid/YOUR_SECRET`. Todo e-mail é recusado enquanto ele estiver vazio ou for um marcador. | Sim | Vazio |
 

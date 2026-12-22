@@ -71,7 +71,8 @@ const PRIVATE_IPV4 = /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/;
  * leaves in PostgreSQL's log. Not "any FATAL": a connection that lands while the
  * server starts is told "the database system is starting up", at the same level.
  */
-const MISSING_ROLE_OR_DATABASE = /FATAL:\s+(?:role|database) ".*" does not exist/;
+const MISSING_ROLE_OR_DATABASE =
+  /FATAL:\s+(?:role|database) ".*" does not exist/;
 // A few of Docker's checks, ten seconds apart, once PostgreSQL is healthy.
 const HEALTH_CHECKS_TO_WATCH = 3;
 
@@ -501,9 +502,11 @@ describeRuntime("PostgreSQL's health check, as Docker runs it", () => {
         checks.map((check) => {
           return check.ExitCode;
         }),
-      ).toEqual(checks.map(() => {
-        return 0;
-      }));
+      ).toEqual(
+        checks.map(() => {
+          return 0;
+        }),
+      );
       expect(mustDocker(["logs", container]).output).not.toMatch(
         MISSING_ROLE_OR_DATABASE,
       );
@@ -648,6 +651,71 @@ describeRuntime(
       expect(later.warned).toEqual([
         GenerateDatabasePassword.MESSAGES["warn-created"],
       ]);
+    });
+  },
+);
+
+/*
+ * #12850: on a new install whose server cannot reach the PostgreSQL image's
+ * registry, the first step still gives both settings their values, from
+ * Docker's answer that the volume does not exist. The image here is one no
+ * registry has: running it would fail, and the step would stop instead.
+ */
+describeRuntime(
+  "npm start's first step with no PostgreSQL volume and no registry",
+  () => {
+    const project = projectName("no-registry");
+    let directory;
+    let configFile;
+
+    beforeAll(() => {
+      directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-ops-pg-"));
+      const unreachableImage = path.join(directory, "unreachable-image.yml");
+      fs.writeFileSync(
+        unreachableImage,
+        "services:\n  postgres:\n    image: oneuptime-ops.invalid/postgres-never-pulled:15\n",
+      );
+      configFile = configEnvWith(directory, [
+        `COMPOSE_PROJECT_NAME=${project}`,
+        `COMPOSE_FILE=${path.join(REPO_ROOT, "docker-compose.yml")}${path.delimiter}${unreachableImage}`,
+      ]);
+    });
+
+    afterAll(() => {
+      removeProject(directory, configFile, project);
+    });
+
+    test("gives DATABASE_PASSWORD and ENCRYPTION_SECRET random values without pulling or running the image, and creates nothing", () => {
+      const warned = [];
+      const decision = GenerateDatabasePassword.run({
+        cwd: directory,
+        env: process.env,
+        log: () => {},
+        warn: (message) => {
+          warned.push(message);
+        },
+      });
+      const settings = GenerateDatabasePassword.readSettings(
+        fs.readFileSync(configFile, "utf8"),
+      );
+
+      expect({ decision, warned }).toEqual({
+        decision: "generate",
+        warned: [],
+      });
+      expect(settings.get("DATABASE_PASSWORD")).toMatch(RANDOM_PASSWORD);
+      expect(settings.get("ENCRYPTION_SECRET")).toMatch(RANDOM_PASSWORD);
+      expect(
+        docker(["volume", "ls", "-q", "--filter", `name=${project}`]).stdout,
+      ).toBe("");
+      expect(
+        docker([
+          "ps",
+          "-aq",
+          "--filter",
+          `label=com.docker.compose.project=${project}`,
+        ]).stdout,
+      ).toBe("");
     });
   },
 );

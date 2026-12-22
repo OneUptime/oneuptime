@@ -4,15 +4,12 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * "This project SCIM connection has provisioned this account, and this is the
@@ -43,14 +40,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Index(
-  "IDX_ProjectSCIMUser_projectScimId_userId",
-  ["projectScimId", "userId"],
-  {
-    unique: true,
-    where: '"deletedAt" IS NULL',
-  },
-)
 @TableMetadata({
   tableName: "ProjectSCIMUser",
   singularName: "SCIM User",
@@ -58,9 +47,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.User,
   tableDescription:
     "A user a project's SCIM connection provisioned: whether the identity provider has them active, and what it sent for them.",
-})
-@Entity({
-  name: "ProjectSCIMUser",
 })
 export default class ProjectSCIMUser extends BaseModel {
   @ColumnAccessControl({
@@ -75,18 +61,6 @@ export default class ProjectSCIMUser extends BaseModel {
     title: "Project",
     description: "The project the connection belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -94,17 +68,11 @@ export default class ProjectSCIMUser extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Project ID",
     description: "ID of the project the connection belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -120,18 +88,6 @@ export default class ProjectSCIMUser extends BaseModel {
     title: "SCIM Connection",
     description: "The connection that provisioned the user.",
   })
-  @ManyToOne(
-    () => {
-      return ProjectSCIM;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectScimId" })
   public projectScim?: ProjectSCIM = undefined;
 
   @ColumnAccessControl({
@@ -139,17 +95,11 @@ export default class ProjectSCIMUser extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "SCIM Connection ID",
     description: "ID of the connection that provisioned the user.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectScimId?: ObjectID = undefined;
 
@@ -165,18 +115,6 @@ export default class ProjectSCIMUser extends BaseModel {
     title: "User",
     description: "The OneUptime account the SCIM user is.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -184,17 +122,11 @@ export default class ProjectSCIMUser extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "User ID",
     description: "ID of the OneUptime account the SCIM user is.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -210,11 +142,6 @@ export default class ProjectSCIMUser extends BaseModel {
     description:
       "Whether the identity provider has the user active (SCIM's active attribute).",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isActive?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -228,11 +155,6 @@ export default class ProjectSCIMUser extends BaseModel {
     title: "User Name",
     description:
       "The userName the identity provider sent, as it sent it. Usually the account's email address.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public userName?: string = undefined;
 
@@ -248,11 +170,6 @@ export default class ProjectSCIMUser extends BaseModel {
     description:
       "The identity provider's own id for the user (SCIM's externalId), as it sent it.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public externalId?: string = undefined;
 
   @ColumnAccessControl({
@@ -266,10 +183,6 @@ export default class ProjectSCIMUser extends BaseModel {
     title: "SCIM Attributes",
     description:
       "The rest of what the identity provider last sent for the user: displayName, name and emails.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public scimAttributes?: JSONObject = undefined;
 }

@@ -130,8 +130,16 @@ export type SerializedMetricAttributeValue =
   | string
   | number
   | boolean
-  | Includes
-  | QueryOperator<string>;
+  | SerializedMetricAttributeFilter
+  | Array<SerializedMetricAttributeFilter>;
+
+/*
+ * An operator filter inside the param. Several on one key, every one of which
+ * applies, travel as an array of them (`@k:a* @k:*b`, #12631): a metrics list
+ * matches its names on such a filter, and the chart a row opens, its Copy
+ * Link and its saved views keep it.
+ */
+export type SerializedMetricAttributeFilter = Includes | QueryOperator<string>;
 
 const MAX_SERVICES_PARAM_ENTRIES: number = 20;
 
@@ -710,46 +718,92 @@ export default class MetricExplorerUrl {
       }
 
       /*
-       * Operator filters. Live view state holds INSTANCES; a parsed URL holds
-       * the plain {_type, value} JSON shape. Both normalize to a fresh
-       * instance, so the filter means the same thing on both sides of a Copy
-       * Link — and the downstream consumers (the query layer, the operator
-       * detector, the monitor evaluator's deep-link builder) all speak
-       * operator instances already.
-       *
-       * An empty membership list is the one shape that is dropped: it means
-       * "All", and carrying it would only add a no-op predicate.
+       * Several filters on one key, every one of which applies (#12631):
+       * each is kept as a lone filter is, and the list goes on whole. One
+       * left with a single filter is that filter; one that holds anything
+       * that is not a filter (a hand-edited link) is dropped whole, as such
+       * a value is - never cut down to a broader filter than it was.
        */
-      /*
-       * Membership keeps its own branch because it also CLEANS: blank and
-       * non-scalar entries are dropped, and a list left empty by that means
-       * "All" and carries no predicate at all.
-       */
-      const membershipValues: Array<string> | null =
-        MetricExplorerUrl.getIncludesShapeValues(attributeValue);
+      if (Array.isArray(attributeValue)) {
+        const filters: Array<SerializedMetricAttributeFilter> =
+          MetricExplorerUrl.sanitizeFilterList(attributeValue);
 
-      if (membershipValues !== null) {
-        if (membershipValues.length > 0) {
-          attributes[key] = new Includes(membershipValues);
+        if (filters.length === 1) {
+          attributes[key] = filters[0]!;
+        } else if (filters.length > 1) {
+          attributes[key] = filters;
         }
 
         continue;
       }
 
-      if (attributeValue instanceof QueryOperator) {
-        attributes[key] = attributeValue as QueryOperator<string>;
-        continue;
-      }
+      const filter: SerializedMetricAttributeFilter | null | undefined =
+        MetricExplorerUrl.sanitizeFilter(attributeValue);
 
-      const rebuilt: QueryOperator<string> | null =
-        MetricExplorerUrl.rebuildOperator(attributeValue);
-
-      if (rebuilt) {
-        attributes[key] = rebuilt;
+      if (filter) {
+        attributes[key] = filter;
       }
     }
 
     return attributes;
+  }
+
+  /*
+   * Operator filters. Live view state holds INSTANCES; a parsed URL holds
+   * the plain {_type, value} JSON shape. Both normalize to a fresh
+   * instance, so the filter means the same thing on both sides of a Copy
+   * Link — and the downstream consumers (the query layer, the operator
+   * detector, the monitor evaluator's deep-link builder) all speak
+   * operator instances already.
+   *
+   * Membership keeps its own branch because it also CLEANS: blank and
+   * non-scalar entries are dropped, and a list left empty by that means
+   * "All" and carries no predicate at all: null. Undefined for a value that
+   * is no filter at all.
+   */
+  private static sanitizeFilter(
+    value: unknown,
+  ): SerializedMetricAttributeFilter | null | undefined {
+    const membershipValues: Array<string> | null =
+      MetricExplorerUrl.getIncludesShapeValues(value);
+
+    if (membershipValues !== null) {
+      return membershipValues.length > 0
+        ? new Includes(membershipValues)
+        : null;
+    }
+
+    if (value instanceof QueryOperator) {
+      return value as QueryOperator<string>;
+    }
+
+    return MetricExplorerUrl.rebuildOperator(value) || undefined;
+  }
+
+  /*
+   * A same-key AND's filters, each as sanitizeFilter keeps it: a membership
+   * with no members left adds no condition and drops out, and anything that
+   * is not a filter drops the whole list ([]).
+   */
+  private static sanitizeFilterList(
+    values: Array<unknown>,
+  ): Array<SerializedMetricAttributeFilter> {
+    const filters: Array<SerializedMetricAttributeFilter> = [];
+
+    for (const value of values) {
+      const filter: SerializedMetricAttributeFilter | null | undefined =
+        MetricExplorerUrl.sanitizeFilter(value);
+
+      if (filter === undefined) {
+        return [];
+      }
+
+      if (filter !== null) {
+        filters.push(filter);
+      }
+    }
+
+    return filters;
   }
 
   /*

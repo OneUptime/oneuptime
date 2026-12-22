@@ -4,16 +4,71 @@ import {
   isSupportedDocsLanguage,
   localizeDocsUrl,
 } from "./I18n";
-import { stripInlineMarkdown } from "./SearchIndex";
 import { isEnglishCopy } from "./Translations";
+import { removeHtmlMarkup } from "Common/Types/HtmlMarkup";
 import {
   FENCE,
   getMarkdownHeadingShape,
   readMarkdownHeadings,
-} from "Common/Server/Types/MarkdownHeadings";
-import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
-import LocalFile from "Common/Server/Utils/LocalFile";
+} from "Common/Utils/MarkdownHeadings";
+import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import OneUptimeDate from "Common/Types/Date";
+import fs from "fs";
+
+const INLINE_CODE: RegExp = /`+([^`]*)`+/g;
+const CODE_MARK: string = "\uE000";
+const CODE_PLACEHOLDER: RegExp = /\uE000(\d+)\uE000/g;
+const LESS_THAN_RUN: RegExp = /<+/g;
+const STARTS_MARKUP: RegExp = /[A-Za-z/!?]/;
+const TEXT_LESS_THAN_MARK: string = "\uE001";
+
+const markTextLessThans: (text: string) => string = (text: string): string => {
+  return text.replace(
+    LESS_THAN_RUN,
+    (run: string, offset: number, whole: string): string => {
+      const next: string = whole.charAt(offset + run.length);
+
+      return next === CODE_MARK || STARTS_MARKUP.test(next)
+        ? run
+        : TEXT_LESS_THAN_MARK.repeat(run.length);
+    },
+  );
+};
+
+const stripInlineMarkdown: (text: string) => string = (
+  text: string,
+): string => {
+  const code: Array<string> = [];
+  const withoutCode: string = text
+    .split(CODE_MARK)
+    .join("")
+    .split(TEXT_LESS_THAN_MARK)
+    .join("")
+    .replace(INLINE_CODE, (_whole: string, inner: string): string => {
+      code.push(inner);
+      return `${CODE_MARK}${code.length - 1}${CODE_MARK}`;
+    });
+
+  const withoutMarkup: string = removeHtmlMarkup(
+    markTextLessThans(
+      withoutCode
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[([^\]]*)\]\[[^\]]*\]/g, "$1")
+        .replace(/(\*\*|__)(.*?)\1/g, "$2")
+        .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?=[^\w*]|$)/g, "$1$2"),
+    ),
+  );
+
+  return withoutMarkup
+    .split(TEXT_LESS_THAN_MARK)
+    .join("<")
+    .replace(/\s+/g, " ")
+    .replace(CODE_PLACEHOLDER, (_whole: string, position: string): string => {
+      return code[Number(position)] ?? "";
+    })
+    .trim();
+};
 
 /*
  * THE GLOSSARY, AS DATA.
@@ -237,7 +292,7 @@ const readCopy: (lang: string) => Promise<string | null> = async (
 ): Promise<string | null> => {
   const file: string = `${ContentPath}/${lang}/${GLOSSARY_PAGE}.md`;
 
-  return (await LocalFile.doesFileExist(file)) ? LocalFile.read(file) : null;
+  return fs.existsSync(file) ? fs.promises.readFile(file, "utf8") : null;
 };
 
 export default class DocsGlossaryData {

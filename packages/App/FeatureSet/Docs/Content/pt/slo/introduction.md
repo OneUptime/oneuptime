@@ -143,7 +143,7 @@ O OneUptime dá um status a cada SLO avaliado:
 | **Mal configurado** | O SLO não pode ser medido: não tem monitores, seus monitores não existem mais ou ainda não registraram nenhum status na janela, ou sua meta está fora do intervalo. Um SLO de requisições fica mal configurado sem serviços, sem um limite de latência ou antes de os serviços dele atenderem uma requisição na janela. |
 | **Pausado** | Todos os monitores que ele mede estão arquivados ou com o monitoramento ativo desligado, à mão, por um incidente manual ou por uma manutenção programada. Ele retoma sozinho assim que algum deles volta a ser monitorado. |
 
-Um SLO desligado ou arquivado não é avaliado, então seu status fica como estava; a lista de SLOs mostra no lugar um selo **Desabilitado** ou **Arquivado**. Os proprietários de um SLO são notificados quando o status muda para **Em risco** ou **Orçamento esgotado**: veja [Orçamentos de erros](/docs/slo/error-budget). Uma regra também pode publicar as mudanças de status no Slack, no Microsoft Teams ou no Mattermost: veja [Mudanças de status](/docs/slo/error-budget-policy#mudanças-de-status).
+Um SLO desligado ou arquivado não é avaliado, então seu status fica como estava; a lista de SLOs mostra no lugar um selo **Desabilitado** ou **Arquivado**. Os proprietários de um SLO são notificados quando o status muda para **Em risco** ou **Orçamento esgotado**: veja [Orçamentos de erros](/docs/slo/error-budget). Uma regra também pode publicar as mudanças de status no Slack, no Microsoft Teams, no Mattermost ou no Matrix: veja [Mudanças de status](/docs/slo/error-budget-policy#mudanças-de-status).
 
 ## A lista de SLOs
 
@@ -176,7 +176,7 @@ Abra um SLO para ver suas páginas no menu lateral:
 | **Registros de auditoria** | Quem mudou o SLO, suas regras e seus proprietários, e quando. |
 | **Excluir SLO** | Exclui o SLO para sempre e resolve os alertas e incidentes de taxa de consumo que ele tinha abertos. |
 
-**Monitores** fica na seção **Visão geral**, abaixo de **Visão geral**; **Regras de monitor**, **Regras de taxa de consumo** e **Política de orçamento de erros** em uma seção **Regras**; e **Proprietários**, **Configurações**, **Registros de auditoria** e **Excluir SLO** em uma seção **Gerenciamento**. **Regras** e **Gerenciamento** começam recolhidas, assim como uma seção **Desenvolvedores** para gerenciar o SLO a partir de código: clique no título de uma seção para abri-la.
+**Monitores** fica na seção **Visão geral**, abaixo de **Visão geral**; **Regras de monitor**, **Regras de taxa de consumo** e **Política de orçamento de erros** em uma seção **Regras**; e **Proprietários**, **Configurações**, **Registros de auditoria** e **Excluir SLO** em uma seção **Avançado**. **Regras** e **Avançado** começam recolhidas, assim como uma seção **Desenvolvedores** para gerenciar o SLO a partir de código: clique no título de uma seção para abri-la.
 
 Quando algo impede um SLO de medir, um banner no topo de cada uma das suas páginas diz o que está errado e leva à página que resolve: veja [Solução de problemas](#solução-de-problemas).
 

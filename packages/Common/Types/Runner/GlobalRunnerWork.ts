@@ -13,14 +13,15 @@ import {
  * takes steps from every project that uses global Runners, so it runs only
  * what can be kept apart project by project on a shared host:
  *
- *   - JavaScript steps. Each runs in an isolated-vm sandbox of its own,
- *     created for that one step and thrown away after it: no filesystem, no
- *     processes, no environment (so never the Runner's own key), nothing kept
- *     from one step to the next. The sandbox itself runs in a process started
- *     for that step alone, as a user of its own, with none of the Runner's
- *     environment or files (packages/Runner Utils/JavaScriptSandbox), so
- *     even code that got out of the isolate is kept from the Runner's key
- *     and a code fix's token and workspace. Its HTTP goes through the
+ *   - JavaScript steps. Each runs in a JavaScript sandbox of its own (the
+ *     Runner's own interpreter, rust/crates/ou-sandbox), created for that one
+ *     step and thrown away after it: no filesystem, no processes, no
+ *     environment (so never the Runner's own key), nothing kept from one step
+ *     to the next. The sandbox itself runs in a process started for that step
+ *     alone, as a user of its own, with none of the Runner's environment or
+ *     files (rust/crates/ou-runbook/src/js_step_process.rs), so even code
+ *     that got out of the interpreter is kept from the Runner's key and a
+ *     code fix's token and workspace. Its HTTP goes through the
  *     sandbox's SSRF guard on the strict policy: public internet addresses
  *     only, never a private, loopback or link-local address or a cloud
  *     metadata endpoint - so never a project's network, nor the network the

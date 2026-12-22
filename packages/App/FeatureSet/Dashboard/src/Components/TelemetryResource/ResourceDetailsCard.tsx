@@ -79,6 +79,12 @@ export interface ResourceIdentityField {
   description?: string | undefined;
   placeholder?: string | undefined;
   /*
+   * Whether the identity value is required in the Edit form (default true).
+   * False for resources that can exist without telemetry (such as a Service
+   * added by hand before it sends OpenTelemetry).
+   */
+  required?: boolean | undefined;
+  /*
    * How the stored value reads, when it is a code rather than words: a
    * cloud account's cloud is kept as "aws" and reads "AWS". Left out, the
    * value is shown as stored.
@@ -180,7 +186,7 @@ const ResourceDetailsCard: <TBaseModel extends BaseModel>(
             ? { description: identity.description }
             : {}),
           fieldType: FormFieldSchemaType.Text,
-          required: true,
+          required: identity.required ?? true,
           ...(identity.placeholder
             ? { placeholder: identity.placeholder }
             : {}),

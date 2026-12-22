@@ -114,6 +114,11 @@ function rows(menu: Locator): Locator {
   return menu.getByRole("listbox").getByRole("option");
 }
 
+// The visible name inside each project option (excluding the aria-hidden monogram badge).
+function rowNames(menu: Locator): Locator {
+  return rows(menu).locator('[dir="auto"]');
+}
+
 // How wide a name's words are drawn, whatever marks are in them.
 async function nameWidth(name: Locator): Promise<number> {
   return name.evaluate((element: Element): number => {
@@ -211,10 +216,10 @@ test.describe("at a desktop's width", () => {
 
     await search.fill("kube");
 
-    await expect(rows(menu)).toHaveText([
-      "OneUptime Kubernetes",
+    await expect(rowNames(menu)).toHaveText(["OneUptime Kubernetes"]);
+    await expect(menu.getByTestId("project-picker-create-button")).toHaveText(
       "Create New Project",
-    ]);
+    );
 
     const mark: Locator = rows(menu).first().locator("mark");
     await expect(mark).toHaveText("Kube");
@@ -249,24 +254,31 @@ test.describe("at a desktop's width", () => {
     const { menu, search }: OpenList = await openList(page, 1280);
 
     await search.fill("test");
-    await expect(rows(menu)).toHaveText([
+    await expect(rowNames(menu)).toHaveText([
       "Test Project\\",
       "Test Project\\",
       "Project test",
-      "Create New Project",
     ]);
+    await expect(menu.getByTestId("project-picker-create-button")).toHaveText(
+      "Create New Project",
+    );
 
     await search.fill("acme");
-    await expect(rows(menu)).toHaveText([
+    await expect(rowNames(menu)).toHaveText([
       PROJECT_NAME,
       "Sample: Acme Shop",
-      "Create New Project",
     ]);
+    await expect(menu.getByTestId("project-picker-create-button")).toHaveText(
+      "Create New Project",
+    );
     await expect(rows(menu).nth(1).locator("mark")).toHaveText("Acme");
 
     // Cleared, every project is listed again, in the list's order, unmarked.
     await search.fill("");
-    await expect(rows(menu)).toHaveCount(8);
+    await expect(rows(menu)).toHaveCount(7);
+    await expect(
+      menu.getByTestId("project-picker-create-button"),
+    ).toBeVisible();
     await expect(menu.locator("mark")).toHaveCount(0);
   });
 
@@ -329,11 +341,9 @@ test.describe("at a desktop's width", () => {
         row!.x + row!.width + 0.5,
       );
 
-      // A dot, seen on the list's ground: WCAG's 3:1 for a mark that means something.
+      // A checkmark, seen on the list's ground: WCAG's 3:1 for a mark that means something.
       expect(dot!.width).toBeGreaterThanOrEqual(5.5);
-      expect(
-        await textContrast(mark, { paintedByItsGround: true }),
-      ).toBeGreaterThanOrEqual(3);
+      expect(await textContrast(mark)).toBeGreaterThanOrEqual(3);
 
       // The keyboard starts on it, not on the first row, and moves on from it.
       const ids: Array<string | null> = await rows(menu).evaluateAll(

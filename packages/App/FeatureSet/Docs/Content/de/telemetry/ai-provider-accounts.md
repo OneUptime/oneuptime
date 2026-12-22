@@ -49,7 +49,7 @@ Klicken Sie unter **Testen** auf **Verbindung testen**. OneUptime liest die Nutz
 Klicken Sie auf **Verbinden**. Das erste Lesen beginnt innerhalb einer Minute und holt die letzten 30 Tage.
 :::
 
-Verbundene Konten stehen unter den Kacheln, mit **Status** und **Zuletzt gelesen**. **Jetzt lesen** liest sofort, **Testen** prüft die gespeicherten Einstellungen erneut, **Ausschalten** beendet das Lesen und behält, was gelesen wurde, und **Bearbeiten** ändert die Einstellungen: Ein leer gelassenes Geheimnis behält das gespeicherte. **Fehler anzeigen** zeigt, warum ein Lesen fehlschlug, ohne jedes Geheimnis. Der Status eines funktionierenden Kontos nennt den letzten Tag mit Nutzung oder, wenn seine Lesevorgänge keine fanden, den ersten gelesenen Tag; eine Azure-Verbindung, die keine Ressource findet, sagt das.
+Verbundene Konten stehen unter den Kacheln, mit **Status** und **Zuletzt gelesen**. **Jetzt lesen** liest sofort, **Testen** prüft die gespeicherten Einstellungen erneut, **Ausschalten** beendet das Lesen und behält, was gelesen wurde, und **Bearbeiten** ändert die Einstellungen: Ein leer gelassenes Geheimnis behält das gespeicherte. **Fehler anzeigen** zeigt, warum ein Lesen fehlschlug, ohne jedes Geheimnis. Der Status eines funktionierenden Kontos nennt den letzten Tag mit Nutzung oder, wenn seine Lesevorgänge keine fanden, den ersten gelesenen Tag. Eine Azure-Verbindung, deren App keine Azure OpenAI- oder Foundry-Ressource lesen kann, steht auf **Funktioniert nicht** und nennt die Rolle, die sie braucht. Eine Änderung der Einstellungen oder Zugangsdaten eines Kontos beginnt seine Lesevorgänge von vorn, 30 Tage zurück.
 
 ## Was jeder Anbieter liefert
 
@@ -162,6 +162,8 @@ Im Enterprise-Tarif kann Cursor seine Nutzung auch laufend senden, mit seinem Op
 
 Öffnen Sie **Nutzung** und wählen Sie **Anbieterkonten**. Dort stehen die Kosten, Tokens und Anfragen, die Ihre Konten für den Zeitraum gemeldet haben, gereiht nach **Modell**, **Person**, **Anbieter**, **Projekt oder Ressource**, **API-Schlüssel** oder **Verbindung**. Der Zeitraum beginnt um Mitternacht UTC seines ersten Tages, weil Anbieter ganze Tage melden.
 
+Ein Konto, dessen letztes Lesen fehlschlug, wird über den Zahlen genannt, weil darin fehlen kann, was es seitdem genutzt hat. **Verbinden öffnen** zeigt, warum, und was zu tun ist.
+
 **Anbieterkonten** und **Deine KI-Aufrufe** werden nie addiert. Ein Aufruf, den Ihre App mit einem Schlüssel eines verbundenen Kontos macht, steckt in beiden, also würde er beim Addieren doppelt gezählt.
 
 ## Budgets und Warnungen
@@ -183,6 +185,7 @@ Jeder Punkt trägt den Zeitstempel des Beginns seines UTC-Tages. Er trägt `oneu
 | Lesen | Wann |
 | --- | --- |
 | Das erste | Innerhalb einer Minute nach dem Verbinden, 30 Tage zurück |
+| Nach einer Änderung der Einstellungen oder Zugangsdaten | Innerhalb einer Minute, 30 Tage zurück |
 | Die nächsten | Alle 15 Minuten |
 | Nachdem ein Schlüssel oder eine Berechtigung abgelehnt wurde | 60 Minuten später |
 | Nach jedem anderen Fehler | 15 Minuten später |
@@ -205,6 +208,10 @@ Prüfen Sie, dass Sie alles kopiert haben, dass er nicht widerrufen wurde und da
 
 :::details Die Zugangsdaten funktionieren, dürfen aber nicht lesen, was die Verbindung braucht
 Geben Sie ihnen die Rolle, die diese Seite für den Anbieter nennt: Monitoring Reader auf dem Azure-Abonnement, die beiden CloudWatch-Aktionen in AWS, Monitoring Viewer auf dem Google-Cloud-Projekt.
+:::
+
+:::details Azure hat die App-Registrierung angenommen, aber sie darf die Azure OpenAI- oder Foundry-Ressourcen des Abonnements nicht lesen
+Die App sieht im Abonnement keine Azure OpenAI- oder Foundry-Ressource: Ihre Rolle wurde woanders vergeben, oder **Abonnement-ID** nennt ein anderes Abonnement. Geben Sie ihr die Rolle Monitoring Reader auf dem Abonnement oder auf den Ressourcengruppen, die sie enthalten, und klicken Sie dann auf **Jetzt lesen**: Das Lesen holt die verpassten Tage nach.
 :::
 
 :::details Cursor hat den Schlüssel angenommen, darf aber die Nutzung des Teams nicht lesen

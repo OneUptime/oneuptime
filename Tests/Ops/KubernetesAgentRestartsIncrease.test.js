@@ -588,13 +588,15 @@ describe("agent-restarts-increase-behaviour.sh: what it feeds the collector and 
       behaviour.CONNECTOR,
     ]);
     // The template's list, but the processors only some values turn on:
-    // filter/telemetry (filters.metrics or a namespace filter) and
-    // resource_detection/openshift (the OpenShift presets). The script's
-    // render has the eBPF filter (eBPF is on by default).
+    // filter/telemetry (filters.metrics or a namespace filter),
+    // resource_detection/openshift (the OpenShift presets), and
+    // filter/ebpf-node-inspector (ebpf.enabled=true, off by default).
     expect(
       pipeline.processors.filter((name) => {
         return (
-          name !== "filter/telemetry" && name !== "resource_detection/openshift"
+          name !== "filter/telemetry" &&
+          name !== "resource_detection/openshift" &&
+          name !== "filter/ebpf-node-inspector"
         );
       }),
     ).toEqual(behaviour.METRICS_PIPELINE_PROCESSORS);

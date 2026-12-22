@@ -170,6 +170,14 @@ import Field from "Common/UI/Components/Forms/Types/Field";
 import ModelForm, { FormType } from "Common/UI/Components/Forms/ModelForm";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
+import {
+  SHOWN_ONCE_SECRET_COPY,
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
+  SHOWN_ONCE_SNIPPET_ENV_TEST_ID,
+  SHOWN_ONCE_SNIPPET_HEADER_TEST_ID,
+  SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID,
+} from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -725,6 +733,40 @@ const expectTokenShownOnceThenUrls: (data: {
     expect(shownOnce).not.toHaveTextContent(url);
   }
 
+  // SCIM bearer token quick-copy snippets show Authorization: Bearer, never ApiKey (#12123).
+  fireEvent.click(
+    within(shownOnce).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+  );
+  const snippets: HTMLElement = within(shownOnce).getByTestId(
+    SHOWN_ONCE_SNIPPETS_TEST_ID,
+  );
+  expect(
+    within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_HEADER_TEST_ID),
+  ).toHaveTextContent(`Authorization: Bearer ${BEARER_TOKEN}`);
+  expect(
+    within(snippets).queryByTestId(SHOWN_ONCE_SNIPPET_ENV_TEST_ID),
+  ).not.toBeInTheDocument();
+  expect(snippets.textContent).not.toContain("ApiKey");
+  expect(snippets.textContent).not.toContain("ONEUPTIME_API_KEY");
+
+  // Clicking Done before copying warns and keeps the token visible until confirmed.
+  await act(async () => {
+    fireEvent.click(
+      within(shownOnce).getByTestId("modal-footer-submit-button"),
+    );
+  });
+
+  expect(
+    within(shownOnce).getByTestId(SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID),
+  ).toBeInTheDocument();
+  expect(
+    within(shownOnce).getByTestId(SCIM_BEARER_TOKEN_SHOWN_ONCE_VALUE_TEST_ID),
+  ).toHaveTextContent(BEARER_TOKEN);
+  expect(
+    within(shownOnce).getByTestId("modal-footer-submit-button"),
+  ).toHaveTextContent(SHOWN_ONCE_SECRET_COPY.doneAnyway);
+
+  // Confirming "Done anyway" closes the shown-once dialog and opens the URLs.
   await act(async () => {
     fireEvent.click(
       within(shownOnce).getByTestId("modal-footer-submit-button"),

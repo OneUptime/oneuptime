@@ -1,0 +1,85 @@
+[package]
+name = "ou-domain-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# In-memory store and provider test doubles excluded from production binaries.
+testkit = []
+
+[dependencies]
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+fred.workspace = true
+flate2.workspace = true
+futures.workspace = true
+hex.workspace = true
+http.workspace = true
+ou-admin.workspace = true
+ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
+ou-auth.workspace = true
+ou-base-api.workspace = true
+ou-billing.workspace = true
+ou-cache.workspace = true
+# What a live read of a cloud account prints is masked as an agent's output is
+# (cloud_live_reads).
+ou-command-redaction.workspace = true
+ou-code-host.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-http-kit.workspace = true
+ou-i18n.workspace = true
+ou-jobs.workspace = true
+ou-kubernetes.workspace = true
+ou-openstack.workspace = true
+# The cloud catalog a live read of a cloud account is read with (cloud_live_reads).
+ou-resource-policy.workspace = true
+ou-markdown.workspace = true
+ou-runtime.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-schema-ir.workspace = true
+ou-security.workspace = true
+ou-telemetry.workspace = true
+ou-tz.workspace = true
+ou-wire.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
+parking_lot.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+regex-automata.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
+http-body-util.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-domain-core = { path = ".", features = ["testkit"] }
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
+ou-testkit.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true
+tracing-subscriber.workspace = true

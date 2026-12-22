@@ -15,7 +15,7 @@ import {
 import {
   LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
   RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
-} from "Common/Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
+} from "Common/Types/AI/ResourceAccessToolNames";
 import {
   CALL_MCP_TOOL_TOOL_NAME,
   CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
@@ -516,6 +516,14 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
     },
   ],
   [
+    "query_feature_flag_impact",
+    {
+      description: "Checked feature flag impact",
+      icon: IconProp.Flag,
+      category: "Traces",
+    },
+  ],
+  [
     "query_metrics",
     {
       description: "Queried a metric",
@@ -980,6 +988,30 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
       description: "Created a recommended monitor",
       icon: IconProp.Heartbeat,
       category: "Monitors",
+    },
+  ],
+  [
+    "set_up_monitor",
+    {
+      description: "Set up a monitor",
+      icon: IconProp.Heartbeat,
+      category: "Monitors",
+    },
+  ],
+  [
+    "set_up_slo",
+    {
+      description: "Created an SLO",
+      icon: IconProp.ArrowTrendingUp,
+      category: "SLOs",
+    },
+  ],
+  [
+    "apply_setup_health_fix",
+    {
+      description: "Applied a Setup Health fix",
+      icon: IconProp.Wrench,
+      category: "Setup Health",
     },
   ],
   [

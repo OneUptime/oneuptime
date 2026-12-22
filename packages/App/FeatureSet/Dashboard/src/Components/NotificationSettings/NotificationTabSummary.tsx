@@ -45,12 +45,19 @@ const NotificationTabSummary: FunctionComponent<ComponentProps> = (
       data-reaching={facts.reaching}
       data-total={facts.total}
     >
-      <Icon
-        icon={facts.reaching > 0 ? IconProp.Bell : IconProp.BellSlash}
-        className={`h-4 w-4 flex-shrink-0 ${
-          facts.reaching > 0 ? "text-indigo-500" : "text-gray-400"
+      <span
+        aria-hidden="true"
+        className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md ${
+          facts.reaching > 0
+            ? "bg-indigo-50 text-indigo-600"
+            : "bg-gray-100 text-gray-500"
         }`}
-      />
+      >
+        <Icon
+          icon={facts.reaching > 0 ? IconProp.Bell : IconProp.BellSlash}
+          className="h-3.5 w-3.5"
+        />
+      </span>
       <span>{describeTabSummary(facts, translator)}</span>
     </div>
   );

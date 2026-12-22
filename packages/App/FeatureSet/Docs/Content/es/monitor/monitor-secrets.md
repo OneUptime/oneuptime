@@ -33,7 +33,7 @@ La sonda que ejecuta la comprobación recibe el valor, así que un monitor que u
 ### Añadir un secreto
 
 :::steps
-1. Vaya a **Monitores → Ajustes → Secretos** y haga clic en **Crear Secreto de monitor**.
+1. Vaya a **Monitores → Ajustes → Secretos salientes de monitores** y haga clic en **Crear Secreto de monitor**.
 2. Introduzca un **Nombre** y el **Valor del secreto**. El nombre es lo que usted referencia, por ejemplo `ApiKey`. Solo puede contener letras, números, guiones (`-`) y guiones bajos (`_`), y dos secretos de un mismo proyecto no pueden compartirlo. Para la clave de configuración de dos factores de un sitio, elija primero **Código de un solo uso (TOTP)** (consulte [Iniciar sesión con un código de un solo uso](#iniciar-sesión-con-un-código-de-un-solo-uso)).
 3. En el paso **Acceso**, elija qué monitores pueden usarlo (consulte la sección siguiente) y haga clic en **Crear Secreto de monitor**.
 :::
@@ -101,7 +101,7 @@ Cuando prueba un monitor antes de guardarlo, solo se rellenan los secretos dispo
 Algunos sitios piden un código de una aplicación de autenticación al iniciar sesión. Un secreto **Código de un solo uso (TOTP)** guarda la clave de configuración de ese sitio, para que un monitor pueda iniciar sesión igual que usted: dondequiera que el monitor use el secreto, la sonda genera el código actual con su propio reloj, en el momento en que la comprobación lo necesita. La clave de configuración se guarda cifrada y no se vuelve a mostrar, como cualquier valor de secreto, y nunca se escribe en el monitor.
 
 1. Active el inicio de sesión de dos factores en la cuenta con la que inicia sesión el monitor. Donde el sitio muestre un código QR, pida en su lugar introducir la clave a mano, y copie la clave de configuración o el enlace `otpauth://`.
-2. Vaya a **Monitores → Ajustes → Secretos**, haga clic en **Crear Secreto de monitor**, elija **Código de un solo uso (TOTP)** y pegue la clave o el enlace en **Clave de configuración**.
+2. Vaya a **Monitores → Ajustes → Secretos salientes de monitores**, haga clic en **Crear Secreto de monitor**, elija **Código de un solo uso (TOTP)** y pegue la clave o el enlace en **Clave de configuración**.
 3. Compruebe que el **Código actual** que aparece debajo coincide con el código que muestra ahora su aplicación de autenticación y, después, elija qué monitores pueden usar el secreto en el paso **Acceso**, como con cualquier secreto.
 
 | Lo que pega | Los códigos que genera el monitor |

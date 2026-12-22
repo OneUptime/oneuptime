@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **제목은 일반 텍스트입니다.** 어디에 표시되든 템플릿이 렌더링한 그대로 읽힙니다.
+- **제목은 일반 텍스트입니다.** 어디에 표시되든 템플릿이 렌더링한 그대로 읽힙니다. 500자보다 긴 제목은 500자로 잘리고 `...` 로 끝납니다.
 - **설명과 해결 노트는 Markdown입니다.** 직접 작성한 Markdown은 렌더링되고, 모니터링 대상 시스템이 보낸 모든 값은 텍스트로 들어가므로, 그 안의 어떤 것도 링크, 이미지, 멘션을 추가할 수 없습니다. [설명과 해결 노트의 값](#설명과-해결-노트의-값)을 참고하세요.
 - **그룹화된 모니터는 각 인시던트를 자신의 시리즈로 채웁니다.** 호스트, 파드, 기기마다 인시던트를 하나씩 여는 모니터는 각 템플릿을 그 시리즈의 값으로 채우고, 템플릿에 시리즈 이름이 아직 없으면 제목에 시리즈 이름을 덧붙입니다.
 
@@ -465,9 +465,29 @@ Metrics, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMw
 
 그룹화되면 각 **그룹화 기준** 속성의 값과 `seriesLabels` 도 있습니다. [그룹화된 모니터의 값](#그룹화된-모니터의-값)을 참고하세요. IoT 디바이스 모니터 템플릿은 디바이스별로 그룹화하므로, 템플릿으로 만든 모니터에는 `{{device.id}}` 도 있습니다.
 
+### 예외 모니터
+
+[예외 모니터](/docs/monitor/exceptions-monitor)의 인시던트나 경고는 그것이 다루는 예외를 이름으로 밝힐 수 있습니다. `exceptions` 에는 최대 5개가 들어가며, 모니터의 기간 안에서 발생 횟수가 많은 것부터 나열됩니다. 인시던트나 경고를 연 기준이 새 예외나 재발한 예외를 확인하면 그 예외들이 나열되고, 그렇지 않으면 모니터가 센 예외가 나열됩니다. `{{exceptions[0].message}}` 처럼 위치로 하나를 읽거나, `{{#each exceptions}}` 로 모두 읽으세요.
+
+| 변수 | 담긴 내용 | 유형 |
+| --- | --- | --- |
+| `exceptionCount` | 모니터가 기간 안에서 센 예외 수. | `number` |
+| `exceptions` | 인시던트나 경고가 다루는 예외. 최대 5개이며 발생 횟수가 많은 것부터. | `Array<Object>` |
+| `exceptions[].type` | 예외의 유형(예: `TypeError`). | `string` |
+| `exceptions[].message` | 예외의 메시지. 최대 1,000자. | `string` |
+| `exceptions[].stackTrace` | 예외의 스택 추적. 최대 2,000자이며, 더 길면 처음과 마지막 줄. | `string` |
+| `exceptions[].serviceName` | 예외를 보고한 서비스. | `string` |
+| `exceptions[].environment` | 기간 안에서 가장 최근 발생의 환경(예: `production`). 보고된 경우에만. | `string` |
+| `exceptions[].occurrenceCount` | 기간 안에서 예외가 발생한 횟수. | `number` |
+| `exceptions[].url` | OneUptime의 예외 페이지 링크. | `string` |
+
+제목에서는 `url` 을 제외한 이 값들이 각각 최대 150자의 한 줄로 잘립니다. 설명과 해결 노트에는 전체 값이 들어갑니다. 스택 추적은 그곳에 코드 블록으로 넣고, `{{exceptions[0].stackTrace}}` 위에 백틱 세 개로 된 줄을, 아래에도 같은 줄을 두면 그 줄이 그대로 유지됩니다.
+
+예외는 인시던트나 경고가 생성될 때, 그 제목, 설명, 해결 노트 중 하나가 `exceptions` 를 사용할 때만 읽힙니다. 메시지와 스택 추적은 [스크럽 규칙](/docs/telemetry/drop-filters-and-scrub-rules)이 적용된 뒤 저장된 그대로입니다. 나열할 예외가 없으면 `exceptions` 를 반복해도 아무것도 쓰지 않고, `{{exceptions[0].message}}` 같은 자리표시자는 작성한 그대로 남습니다.
+
 ### 기타 모니터 유형
 
-Logs, Traces, Exceptions, 보안 이벤트, AI / LLM, SQL 쿼리 모니터에는 고유한 변수가 없습니다. [모든 모니터의 변수](#모든-모니터의-변수)를 사용하고, 그룹화된 Logs 모니터에서는 [그룹 값](#그룹화된-모니터의-값)을 사용하세요.
+Logs, Traces, 보안 이벤트, AI / LLM, SQL 쿼리 모니터에는 고유한 변수가 없습니다. [모든 모니터의 변수](#모든-모니터의-변수)를 사용하고, 그룹화된 Logs 모니터에서는 [그룹 값](#그룹화된-모니터의-값)을 사용하세요.
 
 ## 예시
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### 서비스의 예외
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 

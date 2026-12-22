@@ -14,15 +14,51 @@
  * the expected answer is given back for it. The matcher's own answer, held
  * to Prometheus', is checked either way.
  *
+ * Both the probe and the question are compiled from a source V8 has not seen
+ * in this process. V8 keeps a compiled RegExp by its source and flags and
+ * hands the same one back, so a source compiled before the bug set in kept
+ * answering right after it had: the probe said V8 reads modifier groups
+ * while a pattern compiled afresh read them wrong, and ((?i)a|b)c failed in
+ * the suites now and then, by the order jest ran them in.
+ *
  * Not a test file itself (jest only collects *.test.ts).
  */
 
 // A modifier group, (?i:, (?-i:, (?i-s:, but not (?: alone.
 const MODIFIER_GROUP: RegExp = /\(\?(?:[ims]+(?:-[ims]+)?|-[ims]+):/;
 
+let freshSources: number = 0;
+
+/*
+ * The source, written so that V8 has not compiled it before in this process.
+ * (?:N){0} matches only the empty string and captures nothing, so the answer
+ * is the source's own. The time keeps it apart from the sources the test
+ * files before this one made, which run in the same process with a counter
+ * of their own.
+ */
+export const freshSource: (source: string) => string = (
+  source: string,
+): string => {
+  freshSources += 1;
+
+  return `${source}(?:${process.hrtime.bigint()}_${freshSources}){0}`;
+};
+
+// The source as V8 compiles it now, never a copy compiled before.
+const freshRegExp: (source: string, flags?: string) => RegExp = (
+  source: string,
+  flags?: string,
+): RegExp => {
+  return new RegExp(freshSource(source), flags);
+};
+
 // Whether V8, in this process, reads a modifier group's flag in each alternative.
 export const v8ReadsModifierGroups: () => boolean = (): boolean => {
-  return new RegExp("(?i:a|b)").test("B") && new RegExp("x(?i:a|b)").test("xB");
+  return (
+    freshRegExp("(?i:a|b)").test("B") &&
+    freshRegExp("x(?i:a|b)").test("xB") &&
+    freshRegExp("((?i:a|b))c").test("Bc")
+  );
 };
 
 // Whether V8 cannot be asked about this source in this process.
@@ -49,7 +85,7 @@ export const v8Tests: (data: {
     return data.expected;
   }
 
-  return new RegExp(data.source, data.flags).test(data.text);
+  return freshRegExp(data.source, data.flags).test(data.text);
 };
 
 /*
@@ -71,5 +107,5 @@ export const v8Captures: (data: {
     return data.expected;
   }
 
-  return new RegExp(data.source, data.flags).exec(data.text)?.slice(1);
+  return freshRegExp(data.source, data.flags).exec(data.text)?.slice(1);
 };

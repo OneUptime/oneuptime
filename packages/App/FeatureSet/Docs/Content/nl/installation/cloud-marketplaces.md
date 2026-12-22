@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Vermelding | Nog niet openbaar: [neem contact op](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Nog niet openbaar: [neem contact op](https://oneuptime.com/enterprise/demo) |
+| Vermelding | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | Draait op | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | U installeert het met | Helm, vanuit het register van de vermelding | De Azure-portal | De Google Cloud-console |
 | OneUptime rapporteert met | De IAM-rol van zijn Kubernetes-serviceaccount | De beheerde identiteit die Azure de installatie geeft | Het rapportagegeheim dat Google Cloud Marketplace voor de implementatie aanmaakt |
@@ -102,7 +102,13 @@ OneUptime begint met het migreren van zijn database, wat bij een nieuwe installa
 kubectl get service --namespace <namespace>
 ```
 
-De service waarvan de naam eindigt op `-nginx` heeft een `EXTERNAL-IP`: maak voor uw domeinnaam een DNS-record aan dat daarnaar wijst. Open de domeinnaam en registreer u. Het eerste account van een nieuwe installatie wordt de hoofdbeheerder ervan, die het Admin-dashboard op `/admin` kan openen.
+De service waarvan de naam eindigt op `-nginx` heeft een `EXTERNAL-IP`: maak voor uw domeinnaam een DNS-record aan dat daarnaar wijst. Het eerste account van een nieuwe installatie wordt de hoofdbeheerder ervan, die het Admin-dashboard op `/admin` kan openen. Alleen de registratielink met het installatietoken van de installatie kan het aanmaken. Dit toont de link, met de naam die u de installatie gaf in plaats van `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Open de link en maak een account aan.
 
 Binnen het uur toont het editielabel de Enterprise Edition, gelicentieerd via uw marketplace. Hoofdbeheerders zien het editielabel in de kop van het Admin-dashboard en in de voettekst van het Dashboard.
 

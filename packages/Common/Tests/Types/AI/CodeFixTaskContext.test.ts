@@ -5,10 +5,13 @@
  */
 
 import CodeFixTaskContext, {
+  CodeHostCommandTaskContext,
   CodeHostPullRequestTaskContext,
   GitHubTaskContext,
   InvestigationCodeFixTaskSnapshot,
   ProductionReviewTaskContext,
+  getCodeHostCommandConversationNumber,
+  getCodeHostCommandTaskContext,
   getCodeHostPullRequestTaskContext,
   getGitHubConversationNumber,
   getGitHubTaskContext,
@@ -479,5 +482,75 @@ describe("getReviewedPullRequest: the pull request a review is of, on any host",
         productionReview: review,
       }),
     ).toBe(review);
+  });
+});
+
+describe("getCodeHostCommandTaskContext", () => {
+  const validCommand: CodeHostCommandTaskContext = {
+    codeRepositoryId: "repo-row-id",
+    provider: CodeRepositoryType.GitLab,
+    organizationName: "acme/platform",
+    repositoryName: "checkout-api",
+    commandType: GitHubCommandType.Revise,
+    instruction: "revise this",
+    pullRequestNumber: 17,
+  };
+
+  test("returns a valid GitLab or Forgejo command context and its conversation number", () => {
+    expect(
+      getCodeHostCommandTaskContext({ codeHostCommand: validCommand }),
+    ).toEqual(validCommand);
+    expect(getCodeHostCommandConversationNumber(validCommand)).toBe(17);
+
+    const issueCommand: CodeHostCommandTaskContext = {
+      ...validCommand,
+      provider: CodeRepositoryType.Forgejo,
+      commandType: GitHubCommandType.Implement,
+      pullRequestNumber: undefined,
+      issueNumber: 9,
+    };
+
+    expect(
+      getCodeHostCommandTaskContext({ codeHostCommand: issueCommand }),
+    ).toEqual(issueCommand);
+    expect(getCodeHostCommandConversationNumber(issueCommand)).toBe(9);
+  });
+
+  test("rejects GitHub provider, missing required fields, or both/neither issue and PR numbers", () => {
+    expect(
+      getCodeHostCommandTaskContext({
+        codeHostCommand: {
+          ...validCommand,
+          provider: CodeRepositoryType.GitHub,
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      getCodeHostCommandTaskContext({
+        codeHostCommand: {
+          ...validCommand,
+          issueNumber: 5,
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      getCodeHostCommandTaskContext({
+        codeHostCommand: {
+          ...validCommand,
+          pullRequestNumber: undefined,
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      getCodeHostCommandTaskContext({
+        codeHostCommand: {
+          ...validCommand,
+          codeRepositoryId: "   ",
+        },
+      }),
+    ).toBeNull();
   });
 });

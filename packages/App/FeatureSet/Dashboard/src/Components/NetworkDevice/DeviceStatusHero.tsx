@@ -1,6 +1,7 @@
 import DeviceStatusUtil, {
   BOUND_MONITOR_PENDING_TOOLTIP,
   DEVICE_BOUND_MONITOR_SELECT,
+  DEVICE_PROBE_WAIT_SELECT,
   DEVICE_STATUS_SELECT,
   MONITOR_ARCHIVED_QUALIFIER,
   DeviceReachabilityResult,
@@ -14,7 +15,7 @@ import DeviceStatusUtil, {
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
   getBoundMonitorNotCheckedQualifier,
-  getStaleTooltip,
+  getStaleQualifierTooltip,
   hasNoSnmpInventory,
   isSnmpFailing,
   isUnboundMonitorBackedDevice,
@@ -293,6 +294,11 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
           monitorId: true,
           // For the "Monitoring off" and "Monitor archived" qualifiers.
           ...DEVICE_BOUND_MONITOR_SELECT,
+          /*
+           * The probe's name for the Polled By tile, and whether it is
+           * behind on its device polls, for the Stale pill (#12619).
+           */
+          ...DEVICE_PROBE_WAIT_SELECT,
           lastRebootedAt: true,
           hostname: true,
           vendor: true,
@@ -303,9 +309,6 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
           site: {
             name: true,
             _id: true,
-          },
-          probe: {
-            name: true,
           },
         },
       });
@@ -649,7 +652,8 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
                 text="Stale"
                 color={Yellow500}
                 size={PillSize.Normal}
-                tooltip={getStaleTooltip(
+                tooltip={getStaleQualifierTooltip(
+                  device,
                   reachabilityResult.staleWindowInMinutes,
                 )}
               />

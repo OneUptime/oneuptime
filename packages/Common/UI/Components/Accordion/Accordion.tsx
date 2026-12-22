@@ -87,7 +87,7 @@ const Accordion: FunctionComponent<ComponentProps> = (
         <div
           className={`flex justify-between ${
             props.description ? "items-start" : "items-center"
-          } gap-3 cursor-pointer group/accordion-header rounded-lg -mx-2 px-2 py-2 transition-colors ${
+          } gap-3 cursor-pointer group/accordion-header rounded-lg -mx-2 px-2 py-2 transition-colors duration-150 ease-out ${
             isOpen ? "" : "hover:bg-gray-50/80"
           }`}
           role="button"
@@ -109,7 +109,7 @@ const Accordion: FunctionComponent<ComponentProps> = (
               <div
                 className={`flex-shrink-0 ${
                   props.description ? "mt-0.5" : ""
-                } flex items-center justify-center w-6 h-6 rounded-md transition-all duration-200 ${
+                } flex items-center justify-center w-6 h-6 rounded-md transition-colors duration-150 ease-out ${
                   isOpen
                     ? "bg-gray-900/5 text-gray-700"
                     : "text-gray-400 group-hover/accordion-header:bg-gray-900/5 group-hover/accordion-header:text-gray-700"
@@ -117,7 +117,7 @@ const Accordion: FunctionComponent<ComponentProps> = (
                 aria-hidden="true"
               >
                 <Icon
-                  className={`h-3.5 w-3.5 transition-transform duration-200 ease-out ${
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ease-out motion-reduce:transition-none ${
                     isOpen ? "rotate-90" : ""
                   }`}
                   icon={IconProp.ChevronRight}
@@ -152,7 +152,7 @@ const Accordion: FunctionComponent<ComponentProps> = (
         {isOpen && (
           <div
             id={accordionId}
-            className={`space-y-5 ${props.title ? "mt-4" : ""}`}
+            className={`space-y-5 ou-animate-panel-in ${props.title ? "mt-4" : ""}`}
           >
             {props.children}
           </div>

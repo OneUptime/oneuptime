@@ -590,3 +590,89 @@ export const formatDictionaryValueForDisplay: (value: unknown) => string = (
     ? option.label
     : `${option.label} ${detected.rawValue}`;
 };
+
+/*
+ * SEVERAL FILTERS ON ONE KEY, EVERY ONE OF WHICH APPLIES (#12631).
+ *
+ * The metrics search bar ANDs two filters typed on one key (`@k:a* @k:*b`)
+ * into an array of operators, and the analytics compiler reads each element
+ * as its own condition (StatementGenerator). A metrics list matches its
+ * names on such a filter, so the chart a row opens, the chart's link and its
+ * form carry the array on as it is.
+ */
+export type DictionaryEntryValues = Array<DictionaryEntryValue>;
+
+/*
+ * A stored filter value as it is applied: undefined for a value that filters
+ * nothing - none at all, a blank value for an operator that takes one (a
+ * form's row still being filled in), a membership with no members ("All") -
+ * and the value as it is otherwise.
+ *
+ * A same-key AND keeps those of its filters that apply: none leaves nothing,
+ * one is that filter alone, and among several a plain value joins as an
+ * equality, since the compiler reads an array only when every element is an
+ * operator. An array inside one means nothing and is left out.
+ */
+export const getAppliedDictionaryFilterValue: (
+  value: unknown,
+) => DictionaryEntryValue | DictionaryEntryValues | undefined = (
+  value: unknown,
+): DictionaryEntryValue | DictionaryEntryValues | undefined => {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+
+  if (Array.isArray(value)) {
+    const applied: Array<DictionaryEntryValue> = [];
+
+    for (const element of value) {
+      if (Array.isArray(element)) {
+        continue;
+      }
+
+      const kept: DictionaryEntryValue | DictionaryEntryValues | undefined =
+        getAppliedDictionaryFilterValue(element);
+
+      if (kept !== undefined) {
+        applied.push(kept as DictionaryEntryValue);
+      }
+    }
+
+    if (applied.length === 0) {
+      return undefined;
+    }
+
+    if (applied.length === 1) {
+      return applied[0]!;
+    }
+
+    return applied.map(
+      (element: DictionaryEntryValue): DictionaryEntryValue => {
+        return typeof element === "string" ||
+          typeof element === "number" ||
+          typeof element === "boolean"
+          ? new EqualTo<string>(String(element))
+          : element;
+      },
+    );
+  }
+
+  const detected: RawValueAndOperator = detectOperatorFromValue(value);
+  const option: DictionaryFilterOperatorOption = getOperatorOption(
+    detected.operator,
+  );
+
+  if (option.hidesValueInput) {
+    return value as DictionaryEntryValue;
+  }
+
+  if (option.expectsMultiValue) {
+    return (detected.rawValues ?? []).length > 0
+      ? (value as DictionaryEntryValue)
+      : undefined;
+  }
+
+  return detected.rawValue.trim() === ""
+    ? undefined
+    : (value as DictionaryEntryValue);
+};

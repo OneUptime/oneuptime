@@ -416,6 +416,7 @@ export const LlmProviderFormCopy: {
   readonly defaultDescription: string;
   readonly additionalParametersDescription: string;
   readonly responseTimeoutDescription: string;
+  readonly fastModelNameDescription: string;
 } = {
   providerStepTitle: translationKey("Provider"),
   connectionStepTitle: translationKey("Connection"),
@@ -451,5 +452,14 @@ export const LlmProviderFormCopy: {
    */
   responseTimeoutDescription: translationKey(
     "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.",
+  ),
+  /*
+   * Under Fast Model Name (#12383): the calls it takes are the short,
+   * bounded ones (AILogRequest.useFastModel), and empty sends them to the
+   * Model Name, as before. One line under the field (ShortDescriptionsGuard):
+   * the docs list the calls (ai/llm-provider).
+   */
+  fastModelNameDescription: translationKey(
+    "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as titling a conversation. Leave empty to use the Model Name.",
   ),
 };

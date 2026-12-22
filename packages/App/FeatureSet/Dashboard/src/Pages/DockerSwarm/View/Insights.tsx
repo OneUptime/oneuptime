@@ -30,6 +30,10 @@ import { DOCKER_SWARM_INSIGHTS_CHART_DESCRIPTIONS } from "../../../Components/Me
 import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  CONTAINER_NAME_SERIES_KEYS,
+  getSeriesNamedBy,
+} from "../../../Utils/MetricSeriesKeys";
 
 /*
  * Curated MetricView presets sharing one time-range state — explicitly
@@ -84,10 +88,15 @@ function buildQuery(
         aggegationType: spec.aggregation,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
+      /*
+       * One line per container, as each chart says, named for it, and
+       * MetricView's top 10 of them by default (#12723). Grouped by each
+       * series' whole map with no getSeries, the chart drew every
+       * container as one zig-zag line.
+       */
+      groupByAttributeKeys: CONTAINER_NAME_SERIES_KEYS,
     },
+    getSeries: getSeriesNamedBy(CONTAINER_NAME_SERIES_KEYS, spec.legend),
     yAxisValueFormatter: spec.yAxisFormatter,
   };
 }

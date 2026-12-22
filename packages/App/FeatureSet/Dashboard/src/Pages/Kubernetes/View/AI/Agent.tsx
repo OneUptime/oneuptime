@@ -153,7 +153,7 @@ import {
 } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import Project from "Common/Models/DatabaseModels/Project";
-import { APP_API_URL } from "Common/UI/Config";
+import { APP_API_URL, AppVersion } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, {
@@ -202,6 +202,7 @@ import React, {
 } from "react";
 import { Navigate, useParams } from "react-router-dom";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import {
   composedValue,
   translationKey,
@@ -811,17 +812,16 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
     });
   }, [fetchStatus, refresher]);
 
-  // The agent heartbeats every 30 seconds; keep the page honest.
-  useEffect(() => {
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      fetchStatus().catch(() => {
-        // handled inside fetchStatus
-      });
-    }, AI_AGENT_STATUS_POLL_INTERVAL_MS);
-    return () => {
-      clearInterval(interval);
-    };
-  }, [fetchStatus]);
+  /*
+   * The agent heartbeats every 30 seconds; keep the page honest while the
+   * tab is shown (#12441): no read while it is hidden, one on coming back,
+   * and none while the last one is still running.
+   */
+  useVisibilityAwareInterval((): Promise<void> => {
+    return fetchStatus().catch(() => {
+      // handled inside fetchStatus
+    });
+  }, AI_AGENT_STATUS_POLL_INTERVAL_MS);
 
   const refresh: () => void = (): void => {
     setRefresher((value: boolean) => {
@@ -1011,13 +1011,16 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
    * The write-access upgrades set what is in effect, so granting write
    * access never changes investigation or the fixes mode on the way.
    */
-  const helmCommands: AiAgentHelmCommands = getAiAgentHelmCommands({
-    investigation: currentChoice.investigation,
-    fixes:
-      currentChoice.fixes === KubernetesAiRemediationMode.Disabled
-        ? KubernetesAiRemediationMode.RequireApproval
-        : currentChoice.fixes,
-  });
+  const helmCommands: AiAgentHelmCommands = getAiAgentHelmCommands(
+    {
+      investigation: currentChoice.investigation,
+      fixes:
+        currentChoice.fixes === KubernetesAiRemediationMode.Disabled
+          ? KubernetesAiRemediationMode.RequireApproval
+          : currentChoice.fixes,
+    },
+    AppVersion,
+  );
   const meta: AiAgentMeta = getAiAgentMeta(status);
   const isAgentVersionShown: boolean =
     meta.showsAgentVersion && Boolean(aiAgent?.agentVersion);
@@ -1858,7 +1861,11 @@ const KubernetesClusterAiAgent: FunctionComponent<PageComponentProps> = (
           getInstructions={(
             choice: AgentAiSettingsChoice,
           ): AgentAiSettingsInstructions => {
-            return getKubernetesAiSettingsInstructions({ choice, status });
+            return getKubernetesAiSettingsInstructions({
+              choice,
+              status,
+              serverVersion: AppVersion,
+            });
           }}
           onClose={() => {
             setAgentSettingsDialog(null);

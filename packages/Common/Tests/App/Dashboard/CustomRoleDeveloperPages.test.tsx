@@ -48,8 +48,12 @@ const ROLE_ID: string = "5a0e0000-0000-4000-8000-0000000000aa";
 const TEAM_ID: string = "10000001-0000-4000-8000-000000000001";
 const USER_ID: string = "0aa1b2c3-d4e5-4f60-8a7b-9c0d1e2f3a4b";
 
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
-const getListMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
+const getListMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("react-i18next", () => {
   return {

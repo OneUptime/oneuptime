@@ -15,6 +15,7 @@ import { FunctionComponent, ReactElement } from "react";
 import Link from "../../Types/Link";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
+import SliType from "../../Types/ServiceLevelObjective/SliType";
 import SideMenuItem from "../../UI/Components/SideMenu/SideMenuItem";
 import { isTitleCollapsedByDefault } from "../../UI/Components/SideMenu/SideMenuSectionState";
 import {
@@ -256,6 +257,7 @@ const MODEL_ID: ObjectID = new ObjectID("0193c0de-4444-4aaa-8bbb-0000000000e1");
 const MENU_PROPS: Record<string, unknown> = {
   modelId: MODEL_ID,
   monitorType: MonitorType.Website,
+  sliType: SliType.MonitorUptime,
 };
 
 // Where a menu is first drawn to read its links: inside a project.

@@ -30,7 +30,7 @@ flowchart TB
 
 - **Le pipeline vengono eseguite in ordine**: quello dell'elenco, che cambiate trascinando le righe. Una pipeline tocca solo i log a cui corrisponde il suo filtro, e viene eseguita ogni pipeline il cui filtro corrisponde, non solo la prima.
 - **Anche i processori vengono eseguiti in ordine**, e ciascuno vede ciò che ha prodotto il precedente, quindi un parser deve venire prima di un processore che legge i campi che estrae. Anche il filtro di una pipeline successiva vede ciò che le pipeline precedenti hanno cambiato.
-- **L'elaborazione avviene all'acquisizione.** La modifica di una pipeline riguarda i log che arrivano dopo, entro circa un minuto; i log già memorizzati non vengono rielaborati.
+- **L'elaborazione avviene all'acquisizione.** La modifica di una pipeline riguarda i log che arrivano dopo, entro pochi secondi; i log già memorizzati non vengono rielaborati.
 - **Un processore non scarta né svuota mai un log.** Una riga che un parser non riesce a leggere passa invariata. Per scartare log, usate **Log → Impostazioni → Filtri di scarto**.
 - **Vengono eseguiti solo pipeline e processori abilitati.** Disattivatene uno nella sua pagina per metterlo in pausa senza perderne la configurazione.
 
@@ -66,7 +66,7 @@ In **Processori**, fate clic su **Aggiungi processore**, inserite un **Nome del 
 
 ### Metterli in ordine
 
-Trascinate i processori per cambiare l'ordine in cui vengono eseguiti, e trascinate allo stesso modo le pipeline nell'elenco **Pipeline**. I nuovi log vengono elaborati entro circa un minuto.
+Trascinate i processori per cambiare l'ordine in cui vengono eseguiti, e trascinate allo stesso modo le pipeline nell'elenco **Pipeline**. I nuovi log vengono elaborati entro pochi secondi.
 :::
 
 ### Condizioni di filtro

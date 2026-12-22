@@ -7,7 +7,7 @@ Benachrichtigungsprotokolle listen jede Nachricht auf, die OneUptime für Ihr Pr
 - [SMS](#sms): Wird gesendet, dann Gesendet, dann Zugestellt, wie der Netzbetreiber es meldet.
 - [Anrufe](#anrufe): Wird angerufen, dann wie der Anruf endete.
 - [WhatsApp und Telegram](#whatsapp-und-telegram): Was jede App meldet, nachdem sie eine Nachricht angenommen hat.
-- [E-Mail, Push, Webhooks und Arbeitsbereiche](#e-mail-push-webhooks-und-arbeitsbereiche): Erfolg, oder Fehler und warum.
+- [E-Mail, Push, Webhooks und Arbeitsbereiche](#e-mail-push-webhooks-und-arbeitsbereiche): Erfolg oder Fehler und warum, und ob eine E-Mail unzustellbar war.
 - [Wenn eine SMS auf Gesendet bleibt](#wenn-eine-sms-auf-gesendet-bleibt): Netzbetreiber, die sich nie zurückmelden, und Meldungen, die nie ankommen.
 :::
 
@@ -23,7 +23,7 @@ Jeder Status ist eine Pille, deren Farbe zeigt, wo die Nachricht ist:
 | Gelb | Sie hat das Telefon erreicht und niemand hat abgenommen, etwa **Verpasster Anruf**, oder sie ging mit einer Warnung hinaus. |
 | Rot | Sie hat die Person nicht erreicht, etwa **Nicht zugestellt**, **Fehlgeschlagen**, **Fehler** oder **Guthaben zu niedrig**. |
 
-Zeigen Sie auf einen Status, tippen Sie ihn an oder gehen Sie mit der Tabulatortaste zu ihm, und er sagt, was er bedeutet und was als Nächstes kommt. **Statusmeldung anzeigen** im Menü der Zeile zeigt, was der Anbieter gesagt hat, etwa die ID der Nachricht oder warum sie fehlschlug. Der Filter **Status** jedes Tabs listet jeden Status auf, den der Tab zeigen kann, in der Reihenfolge, in der eine Nachricht sie durchläuft.
+Zeigen Sie auf einen Status, tippen Sie ihn an oder gehen Sie mit der Tabulatortaste zu ihm, und er sagt, was er bedeutet und was als Nächstes kommt. **Statusmeldung anzeigen** im Menü der Zeile zeigt, was der Anbieter gesagt hat, etwa die ID der Nachricht oder warum sie fehlschlug. Der Filter **Status** jedes Tabs listet jeden Status auf, den der Tab zeigen kann, in der Reihenfolge, in der eine Nachricht sie durchläuft. Die Tabs für SMS, Anrufe, WhatsApp, Telegram und Webhooks können außerdem eine Spalte **Versuche** zeigen: wie viele Versuche die Übergabe der Nachricht gebraucht hat. Ein Versuch, der den Anbieter nie erreicht hat, weil sein Name nicht aufgelöst wurde oder er die Verbindung abgelehnt hat, wird ein oder zwei Sekunden später wiederholt. Ein Versuch, der ihn erreicht haben könnte, wird nie wiederholt, damit keine Nachricht zweimal gesendet wird.
 
 Die Karte **Wer benachrichtigt wurde** in der Übersicht eines Vorfalls oder einer Warnung, das Ergebnis einer Test-Alarmierung und Ihre **Bereitschaftsprotokolle** zeigen den Status jeder Nachricht auf dieselbe Weise, in denselben Farben: Ein Anruf, bei dem es noch klingelt, zeigt auch dort **Wird angerufen**, nie **Gesendet**, eine SMS, die ihr Netzbetreiber zugestellt hat, zeigt **Zugestellt**, und eine WhatsApp-Nachricht, die geöffnet wurde, zeigt **Gelesen**. Unter einer Nachricht, die fehlschlug oder nicht angenommen wurde, sagen die Karte „Wer benachrichtigt wurde“ und das Ergebnis einer Test-Alarmierung in Ihrer Sprache, warum: was ihr Fehlercode bedeutet und was zu tun ist, mit dem Code als Link zur Seite von Twilio, oder wie der Anruf endete.
 
@@ -99,7 +99,11 @@ Telegram meldet nichts mehr, nachdem es eine Nachricht angenommen hat, daher ist
 
 ## E-Mail, Push, Webhooks und Arbeitsbereiche
 
-Diese Tabs zeigen **Erfolg** oder **Fehler**. **Erfolg** ist der letzte Status: Der Mailserver hat die E-Mail angenommen, der Push-Dienst die Benachrichtigung, die Adresse des Webhooks hat geantwortet, dass sie die Anfrage angenommen hat, oder der Arbeitsbereich hat getan, worum er gebeten wurde. OneUptime verfolgt eine E-Mail nicht weiter, nachdem der Mailserver sie angenommen hat, und eine Push-Benachrichtigung wechselt zu **Fehler**, wenn der Push-Dienst später meldet, dass sie nicht zugestellt wurde. **Statusmeldung anzeigen** nennt den Grund, warum eine Nachricht **Fehler** ist, so wie **Grund** auf dem Tab **Arbeitsbereich**.
+Diese Tabs zeigen **Erfolg** oder **Fehler**, und eine E-Mail kann mehr sagen, wie unten beschrieben. **Erfolg** bedeutet, dass der Mailserver die E-Mail angenommen hat, der Push-Dienst die Benachrichtigung angenommen hat, die Adresse des Webhooks geantwortet hat, dass sie die Anfrage angenommen hat, oder der Arbeitsbereich getan hat, worum er gebeten wurde; eine Push-Benachrichtigung wechselt zu **Fehler**, wenn der Push-Dienst später meldet, dass sie nicht zugestellt wurde.
+
+Wo der Server die Unzustellbarkeitsmeldungen und Spam-Beschwerden seines Maildienstes liest (siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#unzustellbarkeitsmeldungen-und-spam-beschwerden-lesen)), geht eine über die eigenen Einstellungen des Servers gesendete E-Mail über **Erfolg** hinaus: zu **Zugestellt**, sobald der Mailserver des Empfängers sie annimmt, zu **Unzustellbar**, wenn dieser Server sie endgültig abgelehnt hat, oder zu **Als Spam markiert**, wenn der Empfänger sie so markiert hat. Anderswo, und für eine über den eigenen Mailserver Ihres Projekts gesendete E-Mail, ist **Erfolg** ihr letzter Status.
+
+**Statusmeldung anzeigen** sagt, warum eine Nachricht **Fehler** oder **Unzustellbar** ist, wie es **Grund** auf dem Tab **Arbeitsbereich** tut.
 
 ## Wenn eine SMS auf Gesendet bleibt
 

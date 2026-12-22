@@ -187,9 +187,32 @@ Eine Anfrage gilt als zugestellt, wenn Ihr Dienst innerhalb von 10 Sekunden mit 
 
 Das Ergebnis jedes Versuchs steht im Bereitschaftsprotokoll der Person, mit dem Namen des Kanals und dem Status, mit dem Ihr Dienst geantwortet hat, nie mit der URL. Ein nicht zugestellter Alarm hält die Bereitschaftsrichtlinie nicht an: Bestätigt niemand, eskaliert sie wie gewohnt. Behalten Sie weiter hinten in Ihren Regeln eine E-Mail- oder SMS-Regel, wenn Ihr Dienst der einzige Weg ist, Personen zu erreichen.
 
+### Wenn ein Kanal nicht mehr zustellt
+
+Auf der Seite **Benutzerdefinierte Kanäle** sagt der **Status** jedes Kanals, wie seine Alarmierungen ankommen. **Fehlerhaft** sagt, seit wann sie nicht mehr durchkommen, und warum: der Status, mit dem Ihr Dienst geantwortet hat, etwa HTTP 503, oder dass er nicht rechtzeitig geantwortet hat, die Verbindung abgelehnt hat, einen Hostnamen hat, der nicht gefunden wird, oder ein TLS-Zertifikat, das OneUptime ablehnt. **Funktioniert** sagt, wann zuletzt eine Alarmierung durchkam, und **Ungetestet**, dass noch keine Alarmierung und kein Test über ihn gegangen ist. Die URL nennt er nie.
+
+Solange ein eingeschalteter Kanal fehlschlägt, führt ihn OneUptime-Zustand im Admin-Dashboard auf, als etwas zu Behebendes, wenn er alle alarmiert. Master-Admins erfahren es über ihre [Ausfallbenachrichtigungen](/docs/emails/email-providers#erfahren-wenn-e-mail-oder-die-sonden-ausfallen), und noch einmal, sobald die Kanäle wieder zustellen.
+
+Die nächste Alarmierung, die durchkommt, hebt das auf, ebenso ein **Test senden**, der durchkommt. Wenn Sie eine andere URL oder ein anderes Signaturgeheimnis speichern, ist der Kanal wieder **Ungetestet**.
+
 ## Testanfragen
 
 **Test senden** auf der Seite im Admin Dashboard oder in den Benachrichtigungsmethoden einer Person sendet eine Anfrage mit `event` auf `test`, der Person, die die Schaltfläche gedrückt hat, als `user` und `notificationId`, `record` und `actions` auf `null`. Damit probieren Sie Ihren Dienst aus, bevor ein echter Alarm ankommt.
+
+## MQTT Broker Transport
+
+In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+
+1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
+2. On the **MQTT Broker** step, configure:
+   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
+   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
+   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
+3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+
+OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+
+For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
 
 ## Ohne Lizenz
 

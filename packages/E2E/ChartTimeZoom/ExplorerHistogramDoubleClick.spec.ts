@@ -443,7 +443,7 @@ async function totalCountWindows(
 ): Promise<Array<string>> {
   return (await totalCounts(page, subject, mark)).map(
     (request: RecordedRequest): string => {
-      return `${recordedKey(request.window)}${request.exact ? "" : " (not exact)"}`;
+      return recordedKey(request.window);
     },
   );
 }

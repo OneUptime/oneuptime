@@ -288,7 +288,7 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
@@ -365,7 +365,7 @@ Docker 없이 설치했다면 `systemctl status oneuptime-openstack-agent oneupt
 | 변수 | 필수 | 설명 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 예 | `https://oneuptime.com` 또는 셀프 호스팅 인스턴스 등 OneUptime URL. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키** 의 수집 키. |
+| `ONEUPTIME_INGESTION_KEY` | 예 | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키** 의 수집 키. |
 | `OPENSTACK_CLOUD_NAME` | 예 | OneUptime에서 사용할 클라우드 이름으로, 모든 메트릭에 `openstack.cloud.name` 리소스 속성으로 붙습니다. 고정해 두세요. 바꾸면 새 클라우드가 등록됩니다. 기본값은 `openstack`입니다. |
 | `OPENSTACK_AUTH_URL` | 번들 exporter | 설치 스크립트 질문의 답으로, Keystone 인증 URL. 없으면 `/v3`이 추가됩니다. |
 | `OPENSTACK_EXPORTER_CLOUDS` | 예 | 대괄호 안의 리전(예: `[RegionOne,RegionTwo]`)이며, 각각 `clouds.yaml` 항목의 이름입니다. 기본값은 `[RegionOne]`입니다. |
@@ -1028,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-인자 없이 실행하면 스크립트가 머신을 살펴보고, 알 수 없으면 묻습니다. OneUptime URL, 수집 키, 클라우드 이름(OneUptime에서 클라우드가 가진 이름과 같아야 함), 이 머신이 담당하는 리전을 묻습니다. 모든 답은 환경 변수로도 지정할 수 있어서 여러 머신에 일괄 실행할 때는 아무것도 묻지 않습니다: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME`, `OPENSTACK_LOGS_PROFILE`. 다시 실행하면 업그레이드이며 모든 답을 유지합니다.
+인자 없이 실행하면 스크립트가 머신을 살펴보고, 알 수 없으면 묻습니다. OneUptime URL, 수집 키, 클라우드 이름(OneUptime에서 클라우드가 가진 이름과 같아야 함), 이 머신이 담당하는 리전을 묻습니다. 모든 답은 환경 변수로도 지정할 수 있어서 여러 머신에 일괄 실행할 때는 아무것도 묻지 않습니다: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME`, `OPENSTACK_LOGS_PROFILE`. 다시 실행하면 업그레이드이며 모든 답을 유지합니다.
 
 | 변수 | 용도 |
 | --- | --- |
@@ -1547,7 +1547,7 @@ openstack volume list --name 'oneuptime-check-'
 
 ## AI 에이전트
 
-에이전트의 `docker-compose.yml`은 **OpenStack AI 에이전트**인 `oneuptime-openstack-ai-agent`(이미지 `oneuptime/resource-ai-agent:release`)도 실행합니다. OneUptime AI가 이 클라우드의 인시던트나 경고를 조사하는 동안 이를 통해 읽기 전용 `openstack` 명령을 실행하고 (`openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list`) 실행한 명령을 인용합니다. 에이전트에는 `openstack` 바이너리도 셸도 없습니다. 각 명령은 해당 명령에 응답하는 서비스에 대한 `GET` 하나로 바뀌어 에이전트 자체 자격 증명으로 전송됩니다. 에이전트는 collector가 보고하는 것과 같은 `OPENSTACK_CLOUD_NAME`으로 등록되므로 이 클라우드를 담당합니다.
+에이전트의 `docker-compose.yml`은 **OpenStack AI 에이전트**인 `oneuptime-openstack-ai-agent`(이미지 `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)도 실행합니다. OneUptime AI가 이 클라우드의 인시던트나 경고를 조사하는 동안 이를 통해 읽기 전용 `openstack` 명령을 실행하고 (`openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list`) 실행한 명령을 인용합니다. 에이전트에는 `openstack` 바이너리도 셸도 없습니다. 각 명령은 해당 명령에 응답하는 서비스에 대한 `GET` 하나로 바뀌어 에이전트 자체 자격 증명으로 전송됩니다. 에이전트는 collector가 보고하는 것과 같은 `OPENSTACK_CLOUD_NAME`으로 등록되므로 이 클라우드를 담당합니다.
 
 - **AI 조사는 기본적으로 켜져 있습니다.** 에이전트가 연결되면 OneUptime AI가 이를 사용해 이 클라우드의 인시던트와 경고를 조사하며, 클라우드의 **개요**에 에이전트의 상태가 표시됩니다. 중지하려면 에이전트가 실행되는 곳에서 `ONEUPTIME_AI_INVESTIGATION=false`를 설정하세요. **AI → AI 에이전트**에 에이전트의 상태, **연결 테스트**, **에이전트 재설정**, 설치 안내가 있고, **AI → 인사이트**에 수행한 작업, **AI → 로그**에 실행한 명령이 있습니다.
 - **별도 지정이 없는 한 읽기만 합니다.** 수정은 두 번 선택해야 켜지며 전용 자격 증명을 사용합니다. [수정](#수정)을 참고하세요. Keystone의 사용자, 자격 증명, 역할 할당, 콘솔, 게스트가 출력한 내용, Barbican의 시크릿은 읽기든 변경이든 접근할 수 없습니다.
@@ -1741,17 +1741,17 @@ sudo userdel oneuptime-openstack
 
 | 이미지 | 출처 | 용도 |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | collector. 항상 필요하며, [logs](#서비스-로그)와 [traces](#컨트롤-플레인-요청-추적) 프로필도 같은 것을 실행함 |
+| `otel/opentelemetry-collector-contrib:0.166.0` | Docker Hub | collector. 항상 필요하며, [logs](#서비스-로그)와 [traces](#컨트롤-플레인-요청-추적) 프로필도 같은 것을 실행함 |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | 번들 exporter이자 프로젝트 할당량을 읽는 exporter. [자체 exporter를 실행](#에이전트-설치-및-시작)하면 필요 없음 |
-| `oneuptime/resource-ai-agent:release` | Docker Hub | [AI 에이전트](#ai-에이전트). `docker-compose.yml`에서 해당 서비스를 제거하면 필요 없음. `release` 태그는 OneUptime 릴리스마다 바뀌므로 업그레이드할 때 다시 복사하세요 |
+| `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` | Docker Hub | [AI 에이전트](#ai-에이전트). `docker-compose.yml`에서 해당 서비스를 제거하면 필요 없음. 태그는 실행 중인 OneUptime 릴리스와 일치하므로 업그레이드할 때 새 릴리스의 태그를 복사하세요 |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | [데이터베이스 경로](/docs/telemetry/openstack-very-large-clouds#데이터베이스-경로)에서만 |
 
 다이제스트가 지정된 두 이미지는 다이제스트로 복사되므로, 다이제스트를 유지하는 미러는 같은 바이트를 보유합니다. 인터넷과 사용자의 레지스트리에 모두 접근할 수 있는 머신에서 `crane copy`가 이를 유지합니다(`skopeo copy --all --preserve-digests`도 마찬가지). 또는 `docker save`로 파일에 저장해 옮긴 다음 에이전트 머신에서 `docker load`하세요.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
+crane copy otel/opentelemetry-collector-contrib:0.166.0 registry.example.com/otel/opentelemetry-collector-contrib:0.166.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
-crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
+crane copy oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}} registry.example.com/oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 그런 다음 에이전트 머신에서 사용자의 OneUptime으로부터 [설치 스크립트](#에이전트-설치-및-시작)를 평소처럼 실행하세요. 이미지를 pull하려고 시도하고, 불가능하면 그렇게 알리며, 머신에 있는 이미지로 시작합니다. 레지스트리를 쓸 때는 `docker-compose.yml`의 각 `image:`를 사용자의 복사본으로 바꾸고 `docker compose up -d`를 실행하세요. `install.sh`는 실행할 때마다 `docker-compose.yml`을 교체하고 수정한 파일은 `docker-compose.yml.bak.<timestamp>`로 보관하므로, [업그레이드](#에이전트-업그레이드) 후에는 수정을 다시 적용하세요.

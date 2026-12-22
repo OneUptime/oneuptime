@@ -2,6 +2,7 @@ import { JSONObject } from "Common/Types/JSON";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import OneUptimeDate from "Common/Types/Date";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import QueryOperator from "Common/Types/BaseDatabase/QueryOperator";
 import DashboardTraceChartComponent from "Common/Types/Dashboard/DashboardComponents/DashboardTraceChartComponent";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
@@ -260,14 +261,23 @@ export function computeBucketSizeInMinutes(
 }
 
 /*
- * Normalize the saved attribute filters into a flat key=value record the
- * trace analytics endpoint expects. Accepts both the structured record the
- * editor now writes and the legacy "key=value; key2=value2" string.
+ * Normalize the saved attribute filters into a record the trace analytics
+ * endpoint expects. Accepts structured records (scalars and QueryOperator
+ * instances such as Search, Wildcard, NotEqual, GreaterThan, Includes) as
+ * well as the legacy "key=value; key2=value2" string.
  */
 export function parseAttributeFilters(
   raw: string | Record<string, unknown> | undefined,
-): Record<string, string> {
-  const filters: Record<string, string> = {};
+): Record<
+  string,
+  string | QueryOperator<string | number | Record<string, unknown>> | JSONObject
+> {
+  const filters: Record<
+    string,
+    | string
+    | QueryOperator<string | number | Record<string, unknown>>
+    | JSONObject
+  > = {};
   if (!raw) {
     return filters;
   }
@@ -293,9 +303,25 @@ export function parseAttributeFilters(
     if (!key || rawValue === undefined || rawValue === null) {
       continue;
     }
+
+    if (rawValue instanceof QueryOperator) {
+      filters[key] = rawValue;
+      continue;
+    }
+
+    if (
+      typeof rawValue === "object" &&
+      !Array.isArray(rawValue) &&
+      typeof (rawValue as { _type?: unknown })._type === "string"
+    ) {
+      filters[key] = rawValue as JSONObject;
+      continue;
+    }
+
     /*
-     * Equality filters serialize to scalars; an object (operator-wrapped
-     * value) is unwrapped defensively so a value still reaches the query.
+     * Equality filters serialize to scalars; a plain wrapper object without
+     * an operator `_type` is unwrapped defensively so a value still reaches
+     * the query.
      */
     const scalar: unknown =
       typeof rawValue === "object"
@@ -313,11 +339,14 @@ export function parseAttributeFilters(
 }
 
 /*
- * The exact-attribute predicate map the trace analytics endpoint expects.
- * A single value is `attributes[key] = v`; a list is `attributes[key] IN (...)`
- * — see TraceAggregationService.appendCommonFilters.
+ * The attribute predicate map the trace analytics endpoint expects:
+ * scalars (`attributes[key] = v`), lists (`IN (...)`), and QueryOperator JSON
+ * (`{_type, value}`) — all handled natively by TraceAggregationService.
  */
-export type TraceAttributeFilters = Record<string, string | Array<string>>;
+export type TraceAttributeFilters = Record<
+  string,
+  string | Array<string> | JSONObject
+>;
 
 /*
  * Layer the dashboard's TelemetryAttribute variable selections on top of the
@@ -347,6 +376,19 @@ export function resolveTraceAttributeFilters(data: {
       if (values.length > 0) {
         filters[key] = values;
       }
+      continue;
+    }
+    if (value instanceof QueryOperator) {
+      filters[key] = value.toJSON();
+      continue;
+    }
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      typeof (value as { _type?: unknown })._type === "string"
+    ) {
+      filters[key] = value as JSONObject;
       continue;
     }
     if (value === undefined || value === null) {

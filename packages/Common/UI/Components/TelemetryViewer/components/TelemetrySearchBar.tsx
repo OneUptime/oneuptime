@@ -17,7 +17,10 @@ import { TelemetryLoadError } from "../../../Utils/Telemetry/TelemetryLoadError"
 import AttributeKeySentence, {
   LOADING_ATTRIBUTE_VALUES_SENTENCE,
 } from "./AttributeKeySentence";
-import TelemetrySearchSuggestions from "./TelemetrySearchSuggestions";
+import TelemetrySearchSuggestions, {
+  MAX_VISIBLE_SUGGESTIONS,
+} from "./TelemetrySearchSuggestions";
+import { filterAndScoreSuggestions } from "./TelemetrySearchScoring";
 import TelemetrySearchHelp from "./TelemetrySearchHelp";
 import { SearchHelpRow } from "../types";
 import { readOwnValue } from "../../../../Utils/LookupTable";
@@ -48,6 +51,16 @@ export interface TelemetrySearchBarProps {
    * the search as-is rather than clearing the token.
    */
   onFieldValueSelect?:
+    | ((fieldKey: string, value: string) => boolean | void)
+    | undefined;
+  /*
+   * Called when the user picks or submits a negated field:value term (e.g.
+   * `-status:ok`, `-@http.method:GET`). Return `false` to keep the negated
+   * token in the raw search string instead of consuming it as a chip. When
+   * omitted, negated tokens stay in the search bar rather than flipping into
+   * include filters.
+   */
+  onFieldValueExclude?:
     | ((fieldKey: string, value: string) => boolean | void)
     | undefined;
   // User-facing alias → backing field key (e.g. "service" -> "serviceId").
@@ -163,15 +176,16 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
           props.valueSuggestions || {},
           fieldAliasMap,
         )
-      : activeSuggestions.filter((s: string): boolean => {
-          if (!normalizedWord && !hasAtPrefix) {
-            return false;
-          }
-          if (hasAtPrefix && normalizedWord.length === 0) {
-            return true;
-          }
-          return s.toLowerCase().startsWith(normalizedWord.toLowerCase());
-        });
+      : !normalizedWord && !hasAtPrefix
+        ? []
+        : hasAtPrefix && normalizedWord.length === 0
+          ? activeSuggestions
+          : filterAndScoreSuggestions(activeSuggestions, normalizedWord);
+
+    const visibleSuggestionCount: number = Math.min(
+      filteredSuggestions.length,
+      MAX_VISIBLE_SUGGESTIONS,
+    );
 
     /*
      * Show a loader inside the dropdown while the parent is fetching:
@@ -233,9 +247,107 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
       setIsRetrySelected(false);
     }, [currentWord]);
 
+    const applySuggestion: (suggestion: string) => void = useCallback(
+      (suggestion: string): void => {
+        const negPrefix: string = isNegatedWord ? "-" : "";
+        const atPrefix: string = hasAtPrefix ? "@" : "";
+
+        if (isValueMode) {
+          const parts: Array<string> = props.value.split(/\s+/);
+          parts.pop();
+
+          if (isNegatedWord) {
+            let consumed: boolean | void = false;
+            if (props.onFieldValueExclude) {
+              consumed = props.onFieldValueExclude(fieldPrefix, suggestion);
+            }
+
+            if (consumed === false) {
+              /*
+               * Keep the negated token intact in the input so the raw query
+               * parser applies the exclusion (and never silently flips it
+               * into an include filter).
+               */
+              const completedToken: string = `${negPrefix}${atPrefix}${fieldPrefix}:${suggestion}`;
+              props.onChange(
+                parts.length > 0
+                  ? `${parts.join(" ")} ${completedToken}`
+                  : completedToken,
+              );
+              setShowSuggestions(false);
+              setShowHelp(false);
+              inputRef.current?.focus();
+              return;
+            }
+
+            const remaining: string = parts.join(" ");
+            props.onChange(remaining ? remaining + " " : "");
+            setShowSuggestions(false);
+            setShowHelp(false);
+            inputRef.current?.focus();
+            return;
+          }
+
+          let consumed: boolean | void = undefined;
+          if (props.onFieldValueSelect) {
+            consumed = props.onFieldValueSelect(fieldPrefix, suggestion);
+          }
+
+          if (consumed === false) {
+            /*
+             * Not consumed as a chip — the parent filters this field via
+             * the raw search string, so complete the token in place
+             * instead of clearing it.
+             */
+            const completedToken: string = `${atPrefix}${fieldPrefix}:${suggestion}`;
+            props.onChange(
+              parts.length > 0
+                ? `${parts.join(" ")} ${completedToken}`
+                : completedToken,
+            );
+            setShowSuggestions(false);
+            setShowHelp(false);
+            inputRef.current?.focus();
+            return;
+          }
+
+          const remaining: string = parts.join(" ");
+          props.onChange(remaining ? remaining + " " : "");
+          setShowSuggestions(false);
+          setShowHelp(false);
+          inputRef.current?.focus();
+          return;
+        }
+
+        const parts: Array<string> = props.value.split(/\s+/);
+
+        if (parts.length > 0) {
+          /*
+           * Preserve any leading `-` negation and `@` attribute trigger so
+           * picking a suggestion for `-@http` completes to `-@http.method:`.
+           */
+          parts[parts.length - 1] = `${negPrefix}${atPrefix}${suggestion}:`;
+        }
+
+        props.onChange(parts.join(" "));
+        setShowSuggestions(false);
+        setShowHelp(false);
+        inputRef.current?.focus();
+      },
+      [props, isValueMode, isNegatedWord, fieldPrefix, hasAtPrefix],
+    );
+
     const handleKeyDown: (e: KeyboardEvent<HTMLInputElement>) => void =
       useCallback(
         (e: KeyboardEvent<HTMLInputElement>): void => {
+          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            props.onSubmit();
+            setShowSuggestions(false);
+            setShowHelp(false);
+            return;
+          }
+
           if (e.key === "Enter") {
             if (shouldShowSuggestions && retrySelected) {
               setIsRetrySelected(false);
@@ -248,19 +360,20 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
               shouldShowSuggestions &&
               !isLoadingForCurrentMode &&
               selectedSuggestionIndex >= 0 &&
-              selectedSuggestionIndex < filteredSuggestions.length
+              selectedSuggestionIndex < visibleSuggestionCount
             ) {
               applySuggestion(filteredSuggestions[selectedSuggestionIndex]!);
               e.preventDefault();
               return;
             }
 
-            if (
-              isValueMode &&
-              !isNegatedWord &&
-              partialValue.length > 0 &&
-              props.onFieldValueSelect
-            ) {
+            const valueHandler:
+              | ((fieldKey: string, value: string) => boolean | void)
+              | undefined = isNegatedWord
+              ? props.onFieldValueExclude
+              : props.onFieldValueSelect;
+
+            if (isValueMode && partialValue.length > 0 && valueHandler) {
               /*
                * Prefer a match from the suggestion list (so casing matches
                * what's actually in the data); otherwise accept the typed
@@ -285,7 +398,7 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
                   ? filteredSuggestions[0]!
                   : partialValue);
 
-              const consumed: boolean | void = props.onFieldValueSelect(
+              const consumed: boolean | void = valueHandler(
                 fieldPrefix,
                 resolvedMatch,
               );
@@ -335,8 +448,11 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
               setIsRetrySelected(true);
               return;
             }
+            if (visibleSuggestionCount === 0) {
+              return;
+            }
             setSelectedSuggestionIndex((prev: number): number => {
-              return Math.min(prev + 1, filteredSuggestions.length - 1);
+              return Math.min(prev + 1, visibleSuggestionCount - 1);
             });
             return;
           }
@@ -347,6 +463,9 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
               setIsRetrySelected(false);
               return;
             }
+            if (visibleSuggestionCount === 0) {
+              return;
+            }
             setSelectedSuggestionIndex((prev: number): number => {
               return Math.max(prev - 1, 0);
             });
@@ -355,7 +474,9 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
         [
           shouldShowSuggestions,
           selectedSuggestionIndex,
+          visibleSuggestionCount,
           filteredSuggestions,
+          applySuggestion,
           isValueMode,
           isNegatedWord,
           fieldPrefix,
@@ -367,63 +488,6 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
           retrySelected,
         ],
       );
-
-    const applySuggestion: (suggestion: string) => void = useCallback(
-      (suggestion: string): void => {
-        if (isValueMode) {
-          let consumed: boolean | void = undefined;
-          if (props.onFieldValueSelect) {
-            consumed = props.onFieldValueSelect(fieldPrefix, suggestion);
-          }
-
-          const parts: Array<string> = props.value.split(/\s+/);
-          parts.pop();
-
-          if (consumed === false) {
-            /*
-             * Not consumed as a chip — the parent filters this field via
-             * the raw search string, so complete the token in place
-             * instead of clearing it.
-             */
-            const completedToken: string = `${hasAtPrefix ? "@" : ""}${fieldPrefix}:${suggestion}`;
-            props.onChange(
-              parts.length > 0
-                ? `${parts.join(" ")} ${completedToken}`
-                : completedToken,
-            );
-            setShowSuggestions(false);
-            setShowHelp(false);
-            inputRef.current?.focus();
-            return;
-          }
-
-          const remaining: string = parts.join(" ");
-          props.onChange(remaining ? remaining + " " : "");
-          setShowSuggestions(false);
-          setShowHelp(false);
-          inputRef.current?.focus();
-          return;
-        }
-
-        const parts: Array<string> = props.value.split(/\s+/);
-
-        if (parts.length > 0) {
-          /*
-           * Attribute suggestions are stored without `@`; add it back
-           * when filling the bar so the parser recognizes it as an attribute.
-           */
-          parts[parts.length - 1] = hasAtPrefix
-            ? "@" + suggestion + ":"
-            : suggestion + ":";
-        }
-
-        props.onChange(parts.join(" "));
-        setShowSuggestions(false);
-        setShowHelp(false);
-        inputRef.current?.focus();
-      },
-      [props, isValueMode, fieldPrefix, hasAtPrefix],
-    );
 
     const handleExampleClick: (example: string) => void = useCallback(
       (example: string): void => {
@@ -549,6 +613,15 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
               <Icon icon={IconProp.Spinner} className="h-4 w-4 animate-spin" />
             </div>
           )}
+          {!isFocused && props.value.length === 0 && !props.isLoading && (
+            <kbd
+              aria-hidden="true"
+              className="pointer-events-none max-sm:hidden flex-none rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[11px] leading-none text-gray-500 sm:inline-flex"
+              title={translator.translateText("Press / to search")}
+            >
+              /
+            </kbd>
+          )}
           {props.value.length > 0 && (
             <button
               type="button"
@@ -575,6 +648,8 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
             onSelect={applySuggestion}
             fieldContext={isValueMode ? fieldPrefix : undefined}
             isAttributeMode={hasAtPrefix}
+            query={isValueMode ? partialValue : normalizedWord}
+            isNegated={isNegatedWord}
             isLoading={isLoadingForCurrentMode}
             loadingMessage={loadingMessage}
             emptyMessage={emptyMessage}
@@ -600,7 +675,7 @@ const TelemetrySearchBar: React.ForwardRefExoticComponent<
 );
 
 function extractCurrentWord(value: string): string {
-  const parts: Array<string> = value.split(/\s+/);
+  const parts: Array<string> = (value || "").split(/\s+/);
   return parts[parts.length - 1] || "";
 }
 
@@ -647,10 +722,7 @@ function getValueSuggestions(
     return values;
   }
 
-  const lowerPartial: string = partialValue.toLowerCase();
-  return values.filter((v: string): boolean => {
-    return v.toLowerCase().startsWith(lowerPartial);
-  });
+  return filterAndScoreSuggestions(values, partialValue);
 }
 
 TelemetrySearchBar.displayName = "TelemetrySearchBar";

@@ -43,15 +43,15 @@ Abra **Configurações do usuário**, à direita da barra abaixo da barra superi
 
 | Seção | Páginas |
 | --- | --- |
-| **Primeiros passos** | **Lista de configuração**: o que falta configurar, na ordem que importa |
+| **Primeiros passos** | **Integração guiada**: um passo a passo de como o OneUptime alcança você; **Lista de configuração**: o que falta configurar, na ordem que importa |
 | **Alertas e notificações** | **Métodos de notificação**, **Como me contatar**, **Configurações de notificação** e **Preferências de e-mail**, que define quantos e-mails as suas novidades somam |
 | **Acionamentos e chamadas** | **Registros de plantão**: cada vez que você foi acionado neste projeto, e o que foi enviado; **Números de telefone recebidos**: o número em que uma política de chamadas recebidas liga para você |
 | **Perfil e calendário** | **Feed de calendário**: os seus turnos no seu app de calendário, e lembretes antes de começarem; **Campos personalizados**: dados que o seu projeto pede aos membros |
-| **Espaço de trabalho** | **Slack**, **Microsoft Teams** e **Mattermost**: a sua própria conta, em cada espaço de trabalho que o projeto conectou |
+| **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrix**: a sua própria conta, em cada espaço de trabalho que o projeto conectou |
 
-**Primeiros passos** e **Alertas e notificações** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma das páginas dela. **Espaço de trabalho** só aparece quando o projeto conectou o Slack, o Microsoft Teams ou o Mattermost.
+**Primeiros passos** e **Alertas e notificações** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma das páginas dela. **Espaço de trabalho** só aparece quando o projeto conectou o Slack, o Microsoft Teams, o Mattermost ou o Matrix.
 
-Proprietários do projeto e Administradores do projeto também podem ver a sua configuração: em **Usuários**, eles abrem a sua linha e a seção **Plantão** dela, com **Prontidão**, **Métodos de notificação** e **Como me contatar**. Eles podem adicionar um método para você ali, mas o código vai para o próprio método, então só você pode verificá-lo.
+Proprietários do projeto e Administradores do projeto também podem ver a sua configuração: em **Usuários**, eles abrem a sua linha e a seção **Plantão** dela, com **Prontidão**, **Métodos de notificação** e **Como me contatar**. Eles podem adicionar um método para você ali, mas o código vai para o próprio método, então só você pode verificá-lo. Em um servidor auto-hospedado cujo administrador permita, nenhum código é enviado a um número de SMS ou de chamada telefônica que eles adicionem, e esse número pode acionar você antes de você verificá-lo, marcado **Não verificado** em Como me contatar: veja [As regras de um colega](/docs/notifications/on-call-rules#as-regras-de-um-colega).
 
 ## Com o que você começa
 
@@ -69,7 +69,7 @@ Cada método que você verificar depois recebe as mesmas regras: uma regra para 
 
 | Seção | O que ela verifica |
 | --- | --- |
-| **So we can reach you** | Você tem um método, cada método adicionado está verificado, e pelo menos um deles está em um canal que o projeto ativou |
+| **So we can reach you** | Você tem um método, cada método adicionado está verificado, pelo menos um deles está em um canal que o projeto ativou, e nenhum é um número ou endereço de e-mail cujos últimos acionamentos não foram entregues |
 | **How you want to be paged** | Cada gravidade tem uma regra, em cada uma das quatro abas de **Como me contatar** |
 | **Staying informed** | Você fica sabendo quando um turno começa, e cada canal que você ativou em **Configurações de notificação** tem um método verificado por trás |
 | **Nice to have** | Um número para chamadas recebidas, as suas contas do Slack e do Microsoft Teams, um link de calendário e os seus campos de perfil |
@@ -82,18 +82,18 @@ Cada método que você verificar depois recebe as mesmas regras: uma regra para 
 | --- | --- |
 | **Tudo pronto** | Os acionamentos chegam até você, e não falta nada |
 | **Algumas coisas ainda precisam ser configuradas** | Uma gravidade não tem regra, ou um passo ainda não foi feito |
-| **Ainda não há como entrar em contato com você** | Nenhum dos seus métodos pode ser usado: nenhum está verificado, ou cada um verificado está em um canal que este projeto desativou |
+| **Ainda não há como entrar em contato com você** | Nenhum dos seus métodos pode ser usado: nenhum está verificado, ou cada um verificado está em um canal que este projeto desativou ou é um número ou endereço de e-mail cujos últimos acionamentos não foram entregues |
 | **Você está configurado e não está de plantão agora** | Tudo está pronto para o dia em que uma política nomear você |
 
 Enquanto restar um passo, as **Configurações do usuário** abrem nesta lista, e em **Métodos de notificação** quando não restar nada essencial. Um link para qualquer outra página das **Configurações do usuário** continua abrindo essa página.
 
-Quando você está em uma política de plantão e a sua configuração não está concluída, o sino no topo de cada página mostra **Conclua a configuração das suas notificações**, e por quê: nada consegue chegar até você, uma gravidade não tem regra, ou o seu projeto pede um método de telefone que você não verificou. Ele abre esta lista, ou **Como me contatar** para o telefone. **Ocultar por uma semana** esconde o aviso neste navegador, e ele some sozinho assim que a sua configuração estiver concluída.
+Quando você está em uma política de plantão e a sua configuração não está concluída, o sino no topo de cada página mostra **Conclua a configuração das suas notificações**, e por quê: os seus últimos acionamentos não foram entregues, nada consegue chegar até você, uma gravidade não tem regra, ou o seu projeto pede um método de telefone que você não verificou. Ele abre esta lista, ou **Como me contatar** para o telefone. **Ocultar por uma semana** esconde o aviso neste navegador, e ele some sozinho assim que a sua configuração estiver concluída.
 
 ## Quando nenhuma regra corresponde
 
 Um acionamento pode chegar até você para um tipo e uma gravidade para os quais você não tem regra: por exemplo, uma gravidade adicionada depois que você entrou. O OneUptime aciona você mesmo assim, pelo que você verificou:
 
-1. Cada método gratuito que você tem: dispositivos push, endereços de e-mail, Slack, Microsoft Teams e Mattermost.
+1. Cada método gratuito que você tem: dispositivos push, endereços de e-mail, Slack, Microsoft Teams e Mattermost. Slack e Microsoft Teams só são usados enquanto a conexão do projeto com eles funcionar.
 2. Se você não tem nenhum desses, um método pago, nesta ordem: SMS, uma chamada telefônica, WhatsApp, Telegram. É o primeiro que você verificou, em um canal que o projeto ativou.
 3. Se você também não tem nenhum desses, um webhook.
 

@@ -25,6 +25,7 @@ import {
   REPOSITORY_ROOT,
   describeFieldErrorColorFinding,
   findFieldErrorColorFindings,
+  isOnADarkGround,
   isTextColourClass,
   listFrontendFiles,
   readSources,
@@ -400,7 +401,11 @@ describe("the frontends", () => {
   test("colour no field's error but FieldError's, and draw no error line in a red lighter than red-600", () => {
     const findings: Array<string> = findFieldErrorColorFindings(
       readSources(coreFiles),
-    ).map(describeFieldErrorColorFinding);
+    )
+      .filter((finding: FieldErrorColorFinding): boolean => {
+        return !isOnADarkGround(finding);
+      })
+      .map(describeFieldErrorColorFinding);
 
     if (findings.length > 0) {
       throw new Error(
@@ -411,13 +416,34 @@ describe("the frontends", () => {
     expect(findings).toEqual([]);
   });
 
-  test("the lines left on a dark ground are all in ee/, whose twin holds them", () => {
-    expect(
-      ERROR_LINES_ON_A_DARK_GROUND.map(
-        (entry: ErrorLineOnADarkGround): string => {
-          return entry.file.split("/")[0] || "";
+  /*
+   * The diagnostics log panel, ground bg-gray-900 in both themes, moved
+   * from ee/ to core with the diagnostic logs (#12830): a line left there
+   * is still drawn, and still light, as ee's twin holds its own.
+   */
+  test("every core line left on a dark ground is still drawn there, and still light", () => {
+    const coreFindings: Array<FieldErrorColorFinding> =
+      findFieldErrorColorFindings(readSources(coreFiles));
+    const coreEntries: Array<ErrorLineOnADarkGround> =
+      ERROR_LINES_ON_A_DARK_GROUND.filter(
+        (entry: ErrorLineOnADarkGround): boolean => {
+          return !entry.file.startsWith("ee/");
         },
-      ),
-    ).toEqual(["ee"]);
+      );
+
+    expect(coreEntries.length).toBeGreaterThan(0);
+
+    for (const entry of coreEntries) {
+      expect([
+        entry.file,
+        coreFindings.some((finding: FieldErrorColorFinding): boolean => {
+          return (
+            finding.kind === FieldErrorColorFindingKind.LightErrorLine &&
+            finding.file === entry.file &&
+            finding.value === entry.value
+          );
+        }),
+      ]).toEqual([entry.file, true]);
+    }
   });
 });

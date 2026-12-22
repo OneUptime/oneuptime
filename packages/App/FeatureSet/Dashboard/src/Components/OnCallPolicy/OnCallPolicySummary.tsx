@@ -1,10 +1,26 @@
 import { ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME } from "./OnCallLabelClasses";
+import {
+  getSummaryRuleId,
+  normalizeSummaryId,
+  OrderedSummaryResponder,
+  orderSummaryResponders,
+  sortEscalationRulesInOrder,
+  SummaryResponderEntry,
+} from "./OnCallPolicySummaryOrder";
+import PersonColors, {
+  getUserInitials,
+} from "./OnCallScheduleLayer/LayerUserColors";
+import { usePersonColors } from "./OnCallScheduleLayer/PersonColorScope";
+import AppLink from "../AppLink/AppLink";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
+import Includes from "Common/Types/BaseDatabase/Includes";
+import OneUptimeDate from "Common/Types/Date";
+import ScheduleOnCallHours from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -13,13 +29,16 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
-import Pill from "Common/UI/Components/Pill/Pill";
+import Image from "Common/UI/Components/Image/Image";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
+import UserUtil from "Common/UI/Utils/User";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -28,15 +47,58 @@ import OnCallDutyPolicyEscalationRule from "Common/Models/DatabaseModels/OnCallD
 import OnCallDutyPolicyEscalationRuleSchedule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicyEscalationRuleTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
 import OnCallDutyPolicyEscalationRuleUser from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
+import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
+import User from "Common/Models/DatabaseModels/User";
 import AcknowledgementTimeoutPolicySentence from "./AcknowledgementTimeout/AcknowledgementTimeoutPolicySentence";
 import { getAcknowledgementTimeoutMinutes } from "./AcknowledgementTimeout/AcknowledgementTimeout";
-import React, { FunctionComponent, ReactElement, useState } from "react";
+import React, {
+  Fragment,
+  FunctionComponent,
+  ReactElement,
+  useState,
+} from "react";
 import useAsyncEffect from "use-async-effect";
-import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 export interface ComponentProps {
   onCallDutyPolicyId: ObjectID;
   projectId: ObjectID;
+}
+
+interface OnCallRosterPerson {
+  id: string;
+  name: string;
+  email: string;
+  profilePictureId?: string | undefined;
+}
+
+interface EscalationChainSchedule {
+  id: string;
+  name: string;
+  isCovered: boolean;
+  /*
+   * Nobody on call because the schedule is in its off hours (#12654): when
+   * its on-call hours begin. Null when somebody is on call and when nobody
+   * is inside its hours - a gap.
+   */
+  offHoursUntil: Date | null;
+  currentUser: OnCallRosterPerson | null;
+}
+
+interface EscalationChainResponder {
+  id: string;
+  name: string;
+}
+
+interface EscalationChainStep {
+  ruleId: string;
+  stepNumber: number;
+  name: string;
+  escalateAfterInMinutes: number;
+  cumulativeMinutesBeforeStep: number;
+  hasResponders: boolean;
+  schedules: Array<EscalationChainSchedule>;
+  teams: Array<EscalationChainResponder>;
+  users: Array<EscalationChainResponder>;
 }
 
 interface PolicyOverview {
@@ -50,16 +112,59 @@ interface PolicyOverview {
    * it does not. The narrative ends by saying so.
    */
   acknowledgementTimeoutInMinutes: number | null;
-  scheduleNames: Array<string>;
-  teamNames: Array<string>;
-  userNames: Array<string>;
+  schedules: Array<OrderedSummaryResponder>;
+  teams: Array<OrderedSummaryResponder>;
+  users: Array<OrderedSummaryResponder>;
+  steps: Array<EscalationChainStep>;
   levelsWithNoResponders: number;
   /*
    * Levels whose only responders are schedules with nobody on call right now.
    * These pass the "has responders" check but would still notify no one.
+   * A schedule in its off hours is not one of them (#12654): a page that
+   * finds nobody in it waits until its on-call hours begin.
    */
   levelsUncoveredBySchedule: number;
 }
+
+const compareNamesNaturally: (left: string, right: string) => number = (
+  left: string,
+  right: string,
+): number => {
+  return (
+    left.localeCompare(right, undefined, {
+      numeric: true,
+      sensitivity: "base",
+    }) || left.localeCompare(right)
+  );
+};
+
+const toRosterPerson: (
+  user: User | undefined | null,
+  fallbackLabel: string,
+) => OnCallRosterPerson | null = (
+  user: User | undefined | null,
+  fallbackLabel: string,
+): OnCallRosterPerson | null => {
+  if (!user) {
+    return null;
+  }
+
+  const id: string = normalizeSummaryId(user.id || user._id);
+  const name: string = user.name?.toString().trim() || "";
+  const email: string = user.email?.toString().trim() || "";
+  const displayName: string = name || email;
+
+  if (!id && !displayName) {
+    return null;
+  }
+
+  return {
+    id: id || displayName,
+    name: displayName || fallbackLabel,
+    email,
+    profilePictureId: user.profilePictureId?.toString() || undefined,
+  };
+};
 
 // Compact human duration, e.g. "5 min", "1 hr", "1 hr 30 min".
 const formatDuration: (minutes: number, translator: Translator) => string = (
@@ -92,6 +197,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
   const [overview, setOverview] = useState<PolicyOverview | null>(null);
@@ -143,6 +249,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
           skip: 0,
           select: {
             _id: true,
+            name: true,
             escalateAfterInMinutes: true,
             order: true,
           },
@@ -185,6 +292,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
               name: true,
               // See levelsUncoveredBySchedule below.
               currentUserIdOnRoster: true,
+              rosterOffHoursUntil: true,
             },
           },
           sort: {},
@@ -201,16 +309,110 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
       ]);
 
       const orderedRules: Array<OnCallDutyPolicyEscalationRule> =
-        rulesResult.data;
+        sortEscalationRulesInOrder(rulesResult.data);
 
       /*
-       * Distinct responders per type, plus the set of rules that have at least
-       * one responder (to flag levels that would notify no one).
+       * Live on-call person for each schedule referenced by this policy.
+       * Loaded in a single batched query on OnCallDutyPolicySchedule because
+       * deep relation selects (schedule -> currentUserOnRoster) through the
+       * escalation-rule join table are refused by QueryPermission.
        */
-      const scheduleNamesById: Record<string, string> = {};
-      const teamNamesById: Record<string, string> = {};
-      const userNamesById: Record<string, string> = {};
+      const uniqueScheduleIds: Array<string> = Array.from(
+        new Set(
+          scheduleJoins.data
+            .map((join: OnCallDutyPolicyEscalationRuleSchedule): string => {
+              return (
+                join.onCallDutyPolicySchedule?.id?.toString() ||
+                join.onCallDutyPolicySchedule?._id?.toString() ||
+                ""
+              );
+            })
+            .filter(Boolean),
+        ),
+      );
+
+      const scheduleRosterById: Map<
+        string,
+        {
+          currentUserIdOnRoster: string | null;
+          rosterOffHoursUntil: Date | null;
+          currentUser: OnCallRosterPerson | null;
+        }
+      > = new Map();
+
+      if (uniqueScheduleIds.length > 0) {
+        const rosterResult: ListResult<OnCallDutyPolicySchedule> | null =
+          await ModelAPI.getList<OnCallDutyPolicySchedule>({
+            modelType: OnCallDutyPolicySchedule,
+            query: {
+              projectId: props.projectId,
+              _id: new Includes(uniqueScheduleIds),
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: {
+              _id: true,
+              currentUserIdOnRoster: true,
+              rosterOffHoursUntil: true,
+              currentUserOnRoster: {
+                _id: true,
+                name: true,
+                email: true,
+                profilePictureId: true,
+              },
+            },
+            sort: {},
+          }).catch(() => {
+            return null;
+          });
+
+        const fallbackUserLabel: string =
+          translator.translateText("User") || "User";
+
+        for (const schedule of rosterResult?.data || []) {
+          const normalizedScheduleId: string = normalizeSummaryId(
+            schedule.id || schedule._id,
+          );
+          if (!normalizedScheduleId) {
+            continue;
+          }
+          const currentUserId: string = normalizeSummaryId(
+            schedule.currentUserIdOnRoster,
+          );
+          scheduleRosterById.set(normalizedScheduleId, {
+            currentUserIdOnRoster: currentUserId || null,
+            rosterOffHoursUntil: schedule.rosterOffHoursUntil || null,
+            currentUser: toRosterPerson(
+              schedule.currentUserOnRoster,
+              fallbackUserLabel,
+            ),
+          });
+        }
+      }
+
+      /*
+       * Collect responders per type with their escalation rule ID so they can
+       * be deduplicated and ordered by their earliest escalation level, plus
+       * track the set of rules that have at least one responder (to flag
+       * levels that would notify no one) and per-step details for the visual
+       * escalation chain.
+       */
+      const scheduleEntries: Array<SummaryResponderEntry> = [];
+      const teamEntries: Array<SummaryResponderEntry> = [];
+      const userEntries: Array<SummaryResponderEntry> = [];
       const rulesWithResponders: Set<string> = new Set<string>();
+      const schedulesByRuleId: Map<
+        string,
+        Map<string, EscalationChainSchedule>
+      > = new Map();
+      const teamsByRuleId: Map<
+        string,
+        Map<string, EscalationChainResponder>
+      > = new Map();
+      const usersByRuleId: Map<
+        string,
+        Map<string, EscalationChainResponder>
+      > = new Map();
 
       /*
        * Rules whose ONLY responders are schedules that currently have nobody on
@@ -223,32 +425,116 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
        */
       const rulesWithCoveredResponders: Set<string> = new Set<string>();
       const rulesTargetingSchedules: Set<string> = new Set<string>();
+      const fallbackUserLabel: string =
+        translator.translateText("User") || "User";
+      const now: Date = OneUptimeDate.getCurrentDate();
 
       for (const join of scheduleJoins.data) {
-        const id: string = join.onCallDutyPolicySchedule?.id?.toString() || "";
+        const rawScheduleId: string =
+          join.onCallDutyPolicySchedule?.id?.toString() ||
+          join.onCallDutyPolicySchedule?._id?.toString() ||
+          "";
+        const id: string = normalizeSummaryId(rawScheduleId);
+        const ruleId: string = normalizeSummaryId(
+          join.onCallDutyPolicyEscalationRuleId,
+        );
+        const rosterInfo:
+          | {
+              currentUserIdOnRoster: string | null;
+              rosterOffHoursUntil: Date | null;
+              currentUser: OnCallRosterPerson | null;
+            }
+          | undefined = id ? scheduleRosterById.get(id) : undefined;
+        const currentUser: OnCallRosterPerson | null =
+          rosterInfo?.currentUser ||
+          toRosterPerson(
+            join.onCallDutyPolicySchedule?.currentUserOnRoster,
+            fallbackUserLabel,
+          );
+        const isCovered: boolean = Boolean(
+          rosterInfo?.currentUserIdOnRoster ||
+            currentUser ||
+            join.onCallDutyPolicySchedule?.currentUserIdOnRoster,
+        );
+        /*
+         * Off hours (#12654): nobody is meant to be on call, and a page
+         * that finds nobody waits until the hours begin - so the level
+         * still reaches somebody, later.
+         */
+        const offHoursUntil: Date | null = isCovered
+          ? null
+          : ScheduleOnCallHours.getRosterOffHoursUntil(
+              rosterInfo
+                ? rosterInfo.rosterOffHoursUntil
+                : join.onCallDutyPolicySchedule?.rosterOffHoursUntil,
+              now,
+            );
+        const scheduleName: string =
+          join.onCallDutyPolicySchedule?.name?.toString() ||
+          translator.translateTemplate("On-call schedule");
+
         if (id) {
-          scheduleNamesById[id] =
-            join.onCallDutyPolicySchedule?.name?.toString() ||
-            translator.translateTemplate("On-call schedule");
+          scheduleEntries.push({
+            id,
+            name: scheduleName,
+            ruleId,
+          });
+          if (ruleId) {
+            let map: Map<string, EscalationChainSchedule> | undefined =
+              schedulesByRuleId.get(ruleId);
+            if (!map) {
+              map = new Map<string, EscalationChainSchedule>();
+              schedulesByRuleId.set(ruleId, map);
+            }
+            if (!map.has(id)) {
+              map.set(id, {
+                id: rawScheduleId,
+                name: scheduleName,
+                isCovered,
+                offHoursUntil,
+                currentUser,
+              });
+            }
+          }
         }
-        const ruleId: string =
-          join.onCallDutyPolicyEscalationRuleId?.toString() || "";
         if (ruleId) {
           rulesWithResponders.add(ruleId);
           rulesTargetingSchedules.add(ruleId);
-          if (join.onCallDutyPolicySchedule?.currentUserIdOnRoster) {
+          if (isCovered || offHoursUntil) {
             rulesWithCoveredResponders.add(ruleId);
           }
         }
       }
       for (const join of teamJoins.data) {
-        const id: string = join.team?.id?.toString() || "";
+        const rawTeamId: string =
+          join.team?.id?.toString() || join.team?._id?.toString() || "";
+        const id: string = normalizeSummaryId(rawTeamId);
+        const ruleId: string = normalizeSummaryId(
+          join.onCallDutyPolicyEscalationRuleId,
+        );
+        const teamName: string =
+          join.team?.name?.toString() || translator.translateTemplate("Team");
         if (id) {
-          teamNamesById[id] =
-            join.team?.name?.toString() || translator.translateTemplate("Team");
+          teamEntries.push({
+            id,
+            name: teamName,
+            ruleId,
+          });
+          if (ruleId) {
+            let map: Map<string, EscalationChainResponder> | undefined =
+              teamsByRuleId.get(ruleId);
+            if (!map) {
+              map = new Map<string, EscalationChainResponder>();
+              teamsByRuleId.set(ruleId, map);
+            }
+            if (!map.has(id)) {
+              map.set(id, {
+                id: rawTeamId,
+                name: teamName,
+              });
+            }
+          }
         }
-        const ruleId: string =
-          join.onCallDutyPolicyEscalationRuleId?.toString() || "";
         if (ruleId) {
           rulesWithResponders.add(ruleId);
           // A team responder is reachable regardless of any schedule's coverage.
@@ -256,15 +542,37 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         }
       }
       for (const join of userJoins.data) {
-        const id: string = join.user?.id?.toString() || "";
+        const rawUserId: string =
+          join.user?.id?.toString() || join.user?._id?.toString() || "";
+        const id: string = normalizeSummaryId(rawUserId);
+        const ruleId: string = normalizeSummaryId(
+          join.onCallDutyPolicyEscalationRuleId,
+        );
+        const userName: string =
+          join.user?.name?.toString() ||
+          join.user?.email?.toString() ||
+          translator.translateTemplate("User");
         if (id) {
-          userNamesById[id] =
-            join.user?.name?.toString() ||
-            join.user?.email?.toString() ||
-            translator.translateTemplate("User");
+          userEntries.push({
+            id,
+            name: userName,
+            ruleId,
+          });
+          if (ruleId) {
+            let map: Map<string, EscalationChainResponder> | undefined =
+              usersByRuleId.get(ruleId);
+            if (!map) {
+              map = new Map<string, EscalationChainResponder>();
+              usersByRuleId.set(ruleId, map);
+            }
+            if (!map.has(id)) {
+              map.set(id, {
+                id: rawUserId,
+                name: userName,
+              });
+            }
+          }
         }
-        const ruleId: string =
-          join.onCallDutyPolicyEscalationRuleId?.toString() || "";
         if (ruleId) {
           rulesWithResponders.add(ruleId);
           // A directly-assigned user is reachable regardless of schedule coverage.
@@ -274,7 +582,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
 
       const levelsWithNoResponders: number = orderedRules.filter(
         (rule: OnCallDutyPolicyEscalationRule) => {
-          return !rulesWithResponders.has(rule.id?.toString() || "");
+          return !rulesWithResponders.has(getSummaryRuleId(rule));
         },
       ).length;
 
@@ -285,15 +593,55 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
        * and a run passes it at once, its wait never waited (OnCallEmptyLevel).
        */
       let timeToFinalLevelMinutes: number = 0;
-      for (let i: number = 0; i < orderedRules.length - 1; i++) {
-        if (!rulesWithResponders.has(orderedRules[i]!.id?.toString() || "")) {
-          continue;
-        }
+      const steps: Array<EscalationChainStep> = [];
+      let cumulativeMinutes: number = 0;
 
-        timeToFinalLevelMinutes += Math.max(
-          0,
-          orderedRules[i]!.escalateAfterInMinutes || 0,
-        );
+      for (let i: number = 0; i < orderedRules.length; i++) {
+        const rule: OnCallDutyPolicyEscalationRule = orderedRules[i]!;
+        const ruleId: string = getSummaryRuleId(rule);
+        const stepSchedules: Array<EscalationChainSchedule> = Array.from(
+          schedulesByRuleId.get(ruleId)?.values() || [],
+        ).sort((a: EscalationChainSchedule, b: EscalationChainSchedule) => {
+          return (
+            compareNamesNaturally(a.name, b.name) ||
+            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+          );
+        });
+        const stepTeams: Array<EscalationChainResponder> = Array.from(
+          teamsByRuleId.get(ruleId)?.values() || [],
+        ).sort((a: EscalationChainResponder, b: EscalationChainResponder) => {
+          return (
+            compareNamesNaturally(a.name, b.name) ||
+            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+          );
+        });
+        const stepUsers: Array<EscalationChainResponder> = Array.from(
+          usersByRuleId.get(ruleId)?.values() || [],
+        ).sort((a: EscalationChainResponder, b: EscalationChainResponder) => {
+          return (
+            compareNamesNaturally(a.name, b.name) ||
+            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+          );
+        });
+        const stepHasResponders: boolean = rulesWithResponders.has(ruleId);
+        const stepWait: number = Math.max(0, rule.escalateAfterInMinutes || 0);
+
+        steps.push({
+          ruleId: ruleId || `step-${i + 1}`,
+          stepNumber: i + 1,
+          name: rule.name?.toString().trim() || "",
+          escalateAfterInMinutes: stepWait,
+          cumulativeMinutesBeforeStep: cumulativeMinutes,
+          hasResponders: stepHasResponders,
+          schedules: stepSchedules,
+          teams: stepTeams,
+          users: stepUsers,
+        });
+
+        if (i < orderedRules.length - 1 && stepHasResponders) {
+          timeToFinalLevelMinutes += stepWait;
+          cumulativeMinutes += stepWait;
+        }
       }
 
       /*
@@ -302,7 +650,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
        */
       const levelsUncoveredBySchedule: number = orderedRules.filter(
         (rule: OnCallDutyPolicyEscalationRule) => {
-          const ruleId: string = rule.id?.toString() || "";
+          const ruleId: string = getSummaryRuleId(rule);
           return (
             rulesTargetingSchedules.has(ruleId) &&
             !rulesWithCoveredResponders.has(ruleId)
@@ -319,9 +667,19 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
           acknowledgementTimeoutInMinutes:
             policy?.acknowledgementTimeoutInMinutes,
         }),
-        scheduleNames: Object.values(scheduleNamesById),
-        teamNames: Object.values(teamNamesById),
-        userNames: Object.values(userNamesById),
+        schedules: orderSummaryResponders({
+          orderedRules,
+          entries: scheduleEntries,
+        }),
+        teams: orderSummaryResponders({
+          orderedRules,
+          entries: teamEntries,
+        }),
+        users: orderSummaryResponders({
+          orderedRules,
+          entries: userEntries,
+        }),
+        steps,
         levelsWithNoResponders,
         levelsUncoveredBySchedule,
       });
@@ -334,7 +692,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
 
   useAsyncEffect(async () => {
     await loadData();
-  }, []);
+  }, [props.onCallDutyPolicyId.toString(), props.projectId.toString()]);
 
   /*
    * A single quiet metric cell in the supporting stat strip. valueClassName lets
@@ -372,47 +730,243 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
     );
   };
 
-  // One responder category (schedules / teams / users) with its chips.
-  const getResponderGroup: (params: {
-    icon: IconProp;
-    iconColor: string;
-    label: string;
-    names: Array<string>;
-  }) => ReactElement = (params: {
-    icon: IconProp;
-    iconColor: string;
-    label: string;
-    names: Array<string>;
-  }): ReactElement => {
-    return (
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-4">
-        <span
-          className={`${ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME} shrink-0 sm:w-40 sm:pt-0.5`}
-        >
-          <Icon
-            icon={params.icon}
-            className={`h-3.5 w-3.5 ${params.iconColor}`}
+  const getRosterAvatar: (person: OnCallRosterPerson) => ReactElement = (
+    person: OnCallRosterPerson,
+  ): ReactElement => {
+    if (person.profilePictureId) {
+      try {
+        return (
+          <Image
+            className="h-4 w-4 flex-shrink-0 rounded-full object-cover"
+            imageUrl={UserUtil.getProfilePictureRoute(
+              new ObjectID(person.id),
+            ).toString()}
+            alt={person.name}
           />
-          {translator.translateText(params.label)}
-          <span className="text-gray-300">
-            <InlineSeparator markOnly />
-          </span>
-          <span className="tabular-nums text-gray-500">
-            {params.names.length}
-          </span>
-        </span>
-        <div className="flex flex-1 flex-wrap gap-1.5">
-          {params.names.map((name: string, i: number) => {
-            return (
-              <Pill
-                key={`${params.label}-${i}`}
-                text={name}
-                isUserContent={true}
-                tone={PillTone.Neutral}
-                isDotHidden={true}
-              />
-            );
-          })}
+        );
+      } catch {
+        // Fall through to initials badge when id is not a valid ObjectID.
+      }
+    }
+
+    return (
+      <span
+        className="inline-flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full text-[9px] font-semibold"
+        style={colors.getAvatarStyle(person.id)}
+        aria-hidden="true"
+      >
+        {getUserInitials(person.name, person.email)}
+      </span>
+    );
+  };
+
+  const getScheduleRoute: (scheduleId: string) => Route = (
+    scheduleId: string,
+  ): Route => {
+    return RouteUtil.populateRouteParams(
+      RouteMap[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW] as Route,
+      { modelId: new ObjectID(scheduleId) },
+    );
+  };
+
+  const getTeamRoute: (teamId: string) => Route = (teamId: string): Route => {
+    return RouteUtil.populateRouteParams(RouteMap[PageMap.TEAM_VIEW] as Route, {
+      modelId: new ObjectID(teamId),
+    });
+  };
+
+  const getEscalationStepCard: (step: EscalationChainStep) => ReactElement = (
+    step: EscalationChainStep,
+  ): ReactElement => {
+    const stepTimingText: string = !step.hasResponders
+      ? translator.translateText("Skipped at once") || "Skipped at once"
+      : step.cumulativeMinutesBeforeStep === 0
+        ? translator.translateText("Immediate") || "Immediate"
+        : translator.translateTemplate("After {{duration}}", {
+            duration: formatDuration(
+              step.cumulativeMinutesBeforeStep,
+              translator,
+            ),
+          });
+
+    return (
+      <div
+        data-testid="policy-summary-escalation-step"
+        data-step-number={step.stepNumber}
+        className={`min-w-[13rem] max-w-full rounded-xl border bg-white px-3.5 py-3 shadow-sm ${
+          step.hasResponders ? "border-gray-200" : "border-amber-200"
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Pill
+            text={translator.translateTemplate("Step {{number}}", {
+              number: translator.formatNumber(step.stepNumber),
+            })}
+            isUserContent={true}
+            tone={step.hasResponders ? PillTone.Info : PillTone.Warning}
+            isDotHidden={true}
+            size={PillSize.Small}
+            dataTestId="policy-summary-step-badge"
+          />
+          <Pill
+            text={stepTimingText}
+            isUserContent={true}
+            tone={
+              !step.hasResponders
+                ? PillTone.Warning
+                : step.cumulativeMinutesBeforeStep === 0
+                  ? PillTone.Success
+                  : PillTone.Neutral
+            }
+            isDotHidden={true}
+            size={PillSize.Small}
+            dataTestId="policy-summary-step-timing"
+          />
+          {step.name && (
+            <span className="truncate text-xs font-medium text-gray-700">
+              {step.name}
+            </span>
+          )}
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          {!step.hasResponders ? (
+            <Pill
+              text="No responders"
+              tone={PillTone.Warning}
+              icon={IconProp.Alert}
+              size={PillSize.Small}
+              dataTestId="policy-summary-step-empty"
+            />
+          ) : (
+            <>
+              {step.schedules.map((schedule: EscalationChainSchedule) => {
+                let scheduleRoute: Route | undefined = undefined;
+                try {
+                  scheduleRoute = getScheduleRoute(schedule.id);
+                } catch {
+                  scheduleRoute = undefined;
+                }
+
+                const scheduleContent: ReactElement = (
+                  <>
+                    <Pill
+                      text={schedule.name}
+                      isUserContent={true}
+                      icon={IconProp.Calendar}
+                      tone={
+                        schedule.isCovered
+                          ? PillTone.Info
+                          : schedule.offHoursUntil
+                            ? PillTone.Neutral
+                            : PillTone.Warning
+                      }
+                      dataTestId="policy-summary-schedule-pill"
+                    />
+                    {schedule.currentUser ? (
+                      <span
+                        className="inline-flex min-w-0 items-center gap-1 text-xs text-gray-600"
+                        data-testid="policy-summary-schedule-on-call"
+                      >
+                        {getRosterAvatar(schedule.currentUser)}
+                        <span className="truncate">
+                          {translator.translateTemplate(
+                            "{{name}} on call now",
+                            {
+                              name: schedule.currentUser.name,
+                            },
+                          )}
+                        </span>
+                      </span>
+                    ) : schedule.offHoursUntil ? (
+                      <Pill
+                        text="Off hours"
+                        tone={PillTone.Neutral}
+                        icon={IconProp.Moon}
+                        size={PillSize.Small}
+                        dataTestId="policy-summary-schedule-off-hours"
+                      />
+                    ) : !schedule.isCovered ? (
+                      <Pill
+                        text="No one on call"
+                        tone={PillTone.Warning}
+                        icon={IconProp.Alert}
+                        size={PillSize.Small}
+                        dataTestId="policy-summary-schedule-uncovered"
+                      />
+                    ) : (
+                      <></>
+                    )}
+                  </>
+                );
+
+                return scheduleRoute ? (
+                  <AppLink
+                    key={`step-${step.ruleId}-schedule-${schedule.id}`}
+                    to={scheduleRoute}
+                    dataTestId="policy-summary-schedule-link"
+                    className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2 py-1 text-xs transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                  >
+                    {scheduleContent}
+                  </AppLink>
+                ) : (
+                  <div
+                    key={`step-${step.ruleId}-schedule-${schedule.id}`}
+                    className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2 py-1 text-xs"
+                  >
+                    {scheduleContent}
+                  </div>
+                );
+              })}
+
+              {step.teams.map((team: EscalationChainResponder) => {
+                let teamRoute: Route | undefined = undefined;
+                try {
+                  teamRoute = getTeamRoute(team.id);
+                } catch {
+                  teamRoute = undefined;
+                }
+
+                const teamPill: ReactElement = (
+                  <Pill
+                    text={team.name}
+                    isUserContent={true}
+                    icon={IconProp.Team}
+                    tone={PillTone.Neutral}
+                    dataTestId="policy-summary-team-pill"
+                  />
+                );
+
+                return teamRoute ? (
+                  <AppLink
+                    key={`step-${step.ruleId}-team-${team.id}`}
+                    to={teamRoute}
+                    dataTestId="policy-summary-team-link"
+                    className="inline-flex max-w-full items-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                  >
+                    {teamPill}
+                  </AppLink>
+                ) : (
+                  <Fragment key={`step-${step.ruleId}-team-${team.id}`}>
+                    {teamPill}
+                  </Fragment>
+                );
+              })}
+
+              {step.users.map((user: EscalationChainResponder) => {
+                return (
+                  <Pill
+                    key={`step-${step.ruleId}-user-${user.id}`}
+                    text={user.name}
+                    isUserContent={true}
+                    icon={IconProp.User}
+                    tone={PillTone.Neutral}
+                    dataTestId="policy-summary-user-pill"
+                  />
+                );
+              })}
+            </>
+          )}
         </div>
       </div>
     );
@@ -454,9 +1008,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
     }
 
     const totalResponders: number =
-      overview.scheduleNames.length +
-      overview.teamNames.length +
-      overview.userNames.length;
+      overview.schedules.length + overview.teams.length + overview.users.length;
     const hasResponders: boolean = totalResponders > 0;
     const repeatsEnabled: boolean =
       overview.repeatEnabled && overview.repeatCount > 0;
@@ -629,7 +1181,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
           })}
         </div>
 
-        {/* Responders — a refined, well-grouped list with integrated coverage note. */}
+        {/* Escalation chain flow — visual step-by-step path with live schedule roster. */}
         {hasResponders ? (
           <div className="rounded-xl border border-gray-200 bg-gray-50/60 p-4">
             <div className="mb-3.5 flex items-center justify-between">
@@ -642,28 +1194,76 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
                 })}
               </span>
             </div>
-            <div className="space-y-3.5">
-              {overview.scheduleNames.length > 0 &&
-                getResponderGroup({
-                  icon: IconProp.Calendar,
-                  iconColor: "text-indigo-500",
-                  label: "On-call",
-                  names: overview.scheduleNames,
-                })}
-              {overview.teamNames.length > 0 &&
-                getResponderGroup({
-                  icon: IconProp.Team,
-                  iconColor: "text-violet-500",
-                  label: "Teams",
-                  names: overview.teamNames,
-                })}
-              {overview.userNames.length > 0 &&
-                getResponderGroup({
-                  icon: IconProp.User,
-                  iconColor: "text-gray-500",
-                  label: "Users",
-                  names: overview.userNames,
-                })}
+            <div
+              className="flex flex-wrap items-center gap-2.5"
+              data-testid="policy-summary-escalation-chain"
+            >
+              {overview.steps.map(
+                (step: EscalationChainStep, index: number): ReactElement => {
+                  const isLastStep: boolean =
+                    index === overview.steps.length - 1;
+                  const waitConnectorText: string = !step.hasResponders
+                    ? translator.translateText("Skipped") || "Skipped"
+                    : step.escalateAfterInMinutes > 0
+                      ? translator.translateTemplate("Wait {{duration}}", {
+                          duration: formatDuration(
+                            step.escalateAfterInMinutes,
+                            translator,
+                          ),
+                        })
+                      : translator.translateText("Immediate") || "Immediate";
+
+                  return (
+                    <Fragment key={`chain-step-${step.ruleId}`}>
+                      {getEscalationStepCard(step)}
+                      {!isLastStep && (
+                        <div
+                          className="flex items-center gap-1.5"
+                          data-testid="policy-summary-escalation-connector"
+                        >
+                          <DirectionArrow
+                            isDecorative={true}
+                            className="text-sm font-medium text-gray-500"
+                          />
+                          <Pill
+                            text={waitConnectorText}
+                            isUserContent={true}
+                            icon={IconProp.Clock}
+                            tone={PillTone.Neutral}
+                            size={PillSize.Small}
+                            dataTestId="policy-summary-escalation-wait"
+                          />
+                          <DirectionArrow
+                            isDecorative={true}
+                            className="text-sm font-medium text-gray-500"
+                          />
+                        </div>
+                      )}
+                    </Fragment>
+                  );
+                },
+              )}
+              {repeatsEnabled && (
+                <div
+                  className="flex items-center gap-1.5"
+                  data-testid="policy-summary-escalation-repeat"
+                >
+                  <DirectionArrow
+                    isDecorative={true}
+                    className="text-sm font-medium text-gray-500"
+                  />
+                  <Pill
+                    text={translator.translateTemplate("Repeat {{count}}×", {
+                      count: translator.formatNumber(overview.repeatCount),
+                    })}
+                    isUserContent={true}
+                    icon={IconProp.Reload}
+                    tone={PillTone.Info}
+                    size={PillSize.Small}
+                    dataTestId="policy-summary-repeat-pill"
+                  />
+                </div>
+              )}
             </div>
             {overview.levelsWithNoResponders > 0 ? (
               <div

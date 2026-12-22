@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 68903,
-    "untranslated": 4742
+    "keys": 70212,
+    "untranslated": 4156
   },
   "sameAsEnglish": [
     " incidents",
@@ -400,6 +400,7 @@
     "Mobile",
     "Mobile (iOS / Android)",
     "Mode",
+    "Modem",
     "Monaco",
     "MongoDB",
     "MonitorGroup",
@@ -530,7 +531,6 @@
     "Redis",
     "RegionOne",
     "Relation",
-    "Restrictions",
     "Rhode Island",
     "Rotations",
     "Route",

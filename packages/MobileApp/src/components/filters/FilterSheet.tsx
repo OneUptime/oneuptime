@@ -120,6 +120,16 @@ export default function FilterSheet({
     }
   }, [visible]);
 
+  useEffect((): void => {
+    if (!visible || !focusFacet) {
+      return;
+    }
+    const top: number | undefined = sectionTops.current[focusFacet];
+    if (typeof top === "number" && top > 0) {
+      scrollRef.current?.scrollTo({ y: top - spacing.sm, animated: false });
+    }
+  }, [visible, focusFacet]);
+
   const facets: Array<FilterFacet> = getFilterFacets(list);
   const draftCount: number = countActiveFacets(draft, list);
 
@@ -167,6 +177,7 @@ export default function FilterSheet({
             ...getSheetCorners(placement, radius.xl),
             backgroundColor: theme.colors.backgroundSecondary,
             borderWidth: theme.dark ? 1 : 0,
+            borderBottomWidth: placement.anchor === "top" && theme.dark ? 1 : 0,
             borderColor: theme.colors.borderSubtle,
             ...elevation("overlay", theme.dark),
           }}
@@ -275,6 +286,7 @@ export default function FilterSheet({
                     draft={draft}
                     options={options}
                     canFilterByMe={canFilterByMe}
+                    visible={visible}
                     onChange={setDraft}
                   />
                 </View>
@@ -325,6 +337,7 @@ interface FacetSectionProps {
   draft: RecordFilters;
   options: FilterSheetOptions;
   canFilterByMe: boolean;
+  visible: boolean;
   onChange: (next: RecordFilters) => void;
 }
 
@@ -336,6 +349,7 @@ function FacetSection({
   draft,
   options,
   canFilterByMe,
+  visible,
   onChange,
 }: FacetSectionProps): React.JSX.Element {
   const { theme } = useTheme();
@@ -399,6 +413,7 @@ function FacetSection({
           draft={draft}
           options={options}
           canFilterByMe={canFilterByMe}
+          visible={visible}
           onChange={onChange}
         />
       ) : (
@@ -407,6 +422,7 @@ function FacetSection({
           title={title}
           optionList={getFacetOptions(options, facet)}
           selected={getFacetValues(draft, facet)}
+          visible={visible}
           onToggle={(id: string): void => {
             onChange(setFacetValues(draft, facet, id));
           }}
@@ -573,16 +589,23 @@ function ValueChips({
   title,
   optionList,
   selected,
+  visible: sheetVisible,
   onToggle,
 }: {
   facet: FilterFacet;
   title: string;
   optionList: FilterOptionList;
   selected: Array<string>;
+  visible: boolean;
   onToggle: (id: string) => void;
 }): React.JSX.Element {
   const { theme } = useTheme();
   const [search, setSearch] = useState<string>("");
+  useEffect((): void => {
+    if (!sheetVisible) {
+      setSearch("");
+    }
+  }, [sheetVisible]);
   const visible: VisibleOptions = useMemo((): VisibleOptions => {
     return getVisibleOptions(optionList.options, selected, search);
   }, [optionList.options, selected, search]);
@@ -631,7 +654,7 @@ function ValueChips({
           style={{ ...typography.footnote, color: theme.colors.textTertiary }}
         >
           {search.trim()
-            ? `${visible.hiddenCount} more ${visible.hiddenCount === 1 ? "match" : "match"}. Keep typing to narrow it down.`
+            ? `${visible.hiddenCount} more ${visible.hiddenCount === 1 ? "match" : "matches"}. Keep typing to narrow it down.`
             : `${visible.hiddenCount} more. Search to find one.`}
         </Text>
       ) : null}
@@ -655,35 +678,56 @@ function OwnerValues({
   draft,
   options,
   canFilterByMe,
+  visible: sheetVisible,
   onChange,
 }: {
   draft: RecordFilters;
   options: FilterSheetOptions;
   canFilterByMe: boolean;
+  visible: boolean;
   onChange: (next: RecordFilters) => void;
 }): React.JSX.Element {
   const { theme } = useTheme();
   const [search, setSearch] = useState<string>("");
+  useEffect((): void => {
+    if (!sheetVisible) {
+      setSearch("");
+    }
+  }, [sheetVisible]);
+  const total: number =
+    options.teams.options.length + options.people.options.length;
+  const searchable: boolean =
+    options.teams.options.length > 8 ||
+    options.people.options.length > 12 ||
+    total > 12;
   const teams: VisibleOptions = useMemo((): VisibleOptions => {
     return getVisibleOptions(
       options.teams.options,
       draft.ownerTeamIds,
       search,
       8,
+      searchable,
     );
-  }, [options.teams.options, draft.ownerTeamIds, search]);
+  }, [options.teams.options, draft.ownerTeamIds, search, searchable]);
   const people: VisibleOptions = useMemo((): VisibleOptions => {
     return getVisibleOptions(
       options.people.options,
       draft.ownerUserIds,
       search,
       12,
+      searchable,
     );
-  }, [options.people.options, draft.ownerUserIds, search]);
-  const total: number =
-    options.teams.options.length + options.people.options.length;
-  const searchable: boolean = total > 12;
+  }, [options.people.options, draft.ownerUserIds, search, searchable]);
   const loading: boolean = options.teams.isLoading || options.people.isLoading;
+  const combinedErrorRetry: (() => void) | undefined =
+    options.teams.isError && options.people.isError
+      ? (): void => {
+          options.teams.onRetry?.();
+          options.people.onRetry?.();
+        }
+      : options.teams.isError
+        ? options.teams.onRetry
+        : options.people.onRetry;
 
   return (
     <View style={{ gap: spacing.md }}>
@@ -718,7 +762,10 @@ function OwnerValues({
       ) : null}
       {!loading && (options.teams.isError || options.people.isError) ? (
         <OptionsStatus
-          optionList={options.teams.isError ? options.teams : options.people}
+          optionList={{
+            ...(options.teams.isError ? options.teams : options.people),
+            onRetry: combinedErrorRetry,
+          }}
           title="People and teams"
         />
       ) : null}
@@ -785,10 +832,7 @@ function OwnerGroup({
     <View style={{ gap: spacing.xs + 2 }}>
       <Text
         style={{
-          ...typography.caption,
-          fontWeight: "700",
-          textTransform: "uppercase",
-          letterSpacing: 0.4,
+          ...typography.overline,
           color: theme.colors.textSecondary,
         }}
       >

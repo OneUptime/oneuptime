@@ -124,6 +124,8 @@ jobs:
 
       - name: Additional Disk Cleanup
         if: steps.disk.outputs.cleaned == 'true'
+        env:
+          PROVIDER_ARTIFACT: ${{ inputs.provider_artifact }}
         run: |
           echo "=== Initial disk space ==="
           df -h
@@ -152,10 +154,13 @@ jobs:
           # Remove Julia
           sudo rm -rf /usr/local/julia* || true
 
-          # Remove Rust (cargo/rustup)
-          sudo rm -rf /usr/share/rust || true
-          sudo rm -rf /home/runner/.rustup || true
-          sudo rm -rf /home/runner/.cargo || true
+          # Remove Rust (cargo/rustup) only when reusing a pre-generated provider
+          # artifact; generating from source invokes `cargo run --bin oneuptime`.
+          if [ -n "${PROVIDER_ARTIFACT:-}" ]; then
+            sudo rm -rf /usr/share/rust || true
+            sudo rm -rf /home/runner/.rustup || true
+            sudo rm -rf /home/runner/.cargo || true
+          fi
 
           # Remove unnecessary hostedtoolcache items
           sudo rm -rf /opt/hostedtoolcache/Python || true
@@ -370,8 +375,26 @@ jobs:
         with:
           working-directory: Scripts
 
+      - name: Install Rust build dependencies
+        if: ${{ inputs.provider_artifact == '' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+
+      - name: Install Rust toolchain
+        if: ${{ inputs.provider_artifact == '' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        if: ${{ inputs.provider_artifact == '' }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
       - name: Generate Terraform provider
         if: ${{ inputs.provider_artifact == '' }}
+        env:
+          CARGO_INCREMENTAL: "0"
         run: npm run generate-terraform-provider
 
       - name: Vet and unit test generated provider
@@ -380,6 +403,15 @@ jobs:
           go mod tidy
           go vet ./...
           go test -trimpath ./...
+
+      # release.yml strips the compiled provider binary before uploading the
+      # shared artifact, so when inputs.provider_artifact is used and
+      # "Generate Terraform provider" was skipped, compile the binary here
+      # before validate-docs-examples.sh runs against it.
+      - name: Build pre-generated Terraform provider
+        if: ${{ inputs.provider_artifact != '' }}
+        working-directory: Terraform/terraform-provider-oneuptime
+        run: go build -o terraform-provider-oneuptime
 
       # Every "Example Usage" block on the provider's registry pages, validated
       # against the provider just built, by both engines. An example with a
@@ -434,7 +466,30 @@ jobs:
           set -euo pipefail
           npm run config-to-dev
           npm run prerun
-          bash ./Scripts/GHA/warm_base_images.sh ./packages/App/Dockerfile ./packages/Nginx/Dockerfile
+          bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.app ./packages/Nginx/Dockerfile
+
+      # The ingress's HTTPS goes on this runner's loopback address, port 8443,
+      # not on port 443 of every address, where docker-compose.base.yml
+      # publishes it by default. Nothing here uses it: every request is plain
+      # HTTP on port 80, and with PROVISION_SSL off status-check asks nothing
+      # over HTTPS. And on some runner hosts something holds port 443: on
+      # 2026-12-09 (run 48254436840) all three bring-up attempts below failed
+      # on "failed to bind host port 0.0.0.0:443/tcp: address already in use",
+      # before any test ran (#13514). It goes in config.env, not in the step's
+      # env: `npm run dev` hands Compose config.env's values over the
+      # environment's (Scripts/Install/WithConfig.sh), and the prerun it runs
+      # again keeps a value config.env already has.
+      # Tests/Ops/IngressPortsInCi.test.js holds every job that starts the
+      # stack to it.
+      - name: Publish the ingress's HTTPS on 127.0.0.1:8443
+        run: node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+
+      # What listens on ports 80 and 443, where the ingress goes by default,
+      # and on 8443, before the stack starts: when a port the ingress needs is
+      # taken, the log names the process that holds it (#13514). It never
+      # fails the job.
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
 
       # Infra bring-up is the only step that legitimately flakes (image pulls,
       # slow service boot), so it is the only step that gets retried. The test
@@ -457,7 +512,7 @@ jobs:
       # on (/, /dashboard, /admin/env.js, /public-dashboard, /accounts,
       # /status-page, /status, /status/ready) are served by `app` through nginx,
       # so the readiness gate below still means exactly what it did before.
-      # (`/` proxies to `home` only when BILLING_ENABLED=true; config.env
+      # (`/` proxies to `home` only when BILLING_ENABLED=true; Docker Compose
       # defaults it to false, which is what this job runs with.)
       #
       # The two commands are chained with && and not written on two lines.
@@ -486,12 +541,14 @@ jobs:
       # and before the API starts, and the stack settles at 3 GiB (9 GiB with
       # them). Tests/Ops/DevFrontendWatchers.test.js and the harness self-test
       # hold the bring-up to it.
+      # timeout_minutes is 50 because a cold rust/Dockerfile.app release build
+      # on a 4-core runner takes ~35-45m; 30m killed attempt 1 mid-compile.
       - name: Start OneUptime services
         uses: nick-fields/retry@v3
         env:
           ONEUPTIME_DEV_WATCH_FRONTENDS: "false"
         with:
-          timeout_minutes: 30
+          timeout_minutes: 50
           max_attempts: 3
           retry_wait_seconds: 60
           command: npm run dev --services="app ingress" && npm run status-check

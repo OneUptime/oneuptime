@@ -1,12 +1,16 @@
 import {
+  McpCompensatingToolBinding,
+  parseMcpCompensatingToolBinding,
+} from "../../AutoRemediation/CompensatingAction";
+import {
   MAX_EXTERNAL_MCP_SERVER_TOOLS,
   MAX_EXTERNAL_MCP_TOOL_DESCRIPTION_CHARS,
   MAX_EXTERNAL_MCP_TOOL_NAME_CHARS,
 } from "./ExternalMcpServerLimits";
 import {
-  ExternalMcpToolMarkRefusal,
+  ExternalMcpToolMarkCaution,
   isExternalMcpToolFingerprint,
-  readExternalMcpToolMarkRefusal,
+  readExternalMcpToolMarkCaution,
 } from "./ExternalMcpToolReadOnlyMark";
 
 /*
@@ -53,10 +57,16 @@ export interface ExternalMcpServerTool {
    * tool stored before marks existed has none until it is read again.
    */
   fingerprint?: string | undefined;
-  // Why OneUptime never lets it be marked read-only, if it does not.
-  markRefusal?: ExternalMcpToolMarkRefusal | undefined;
+  // Why OneUptime warns a Project Admin before marking it read-only, if it does.
+  markCaution?: ExternalMcpToolMarkCaution | undefined;
   // The names of the arguments it takes, for whoever decides whether to mark it.
   argumentNames?: Array<string> | undefined;
+  /*
+   * Optional compensating undo tool declaration for write tools: maps this
+   * write tool's inputs and result fields via safe deterministic dot-paths to
+   * an undo tool call executed in reverse order on failed verification.
+   */
+  compensatingAction?: McpCompensatingToolBinding | undefined;
 }
 
 // The argument names as stored: strings, each held to its length, at most so many.
@@ -142,11 +152,15 @@ export function readExternalMcpServerTool(
     tool.fingerprint = raw["fingerprint"];
   }
 
-  const markRefusal: ExternalMcpToolMarkRefusal | undefined =
-    readExternalMcpToolMarkRefusal(raw["markRefusal"]);
+  /*
+   * Earlier builds stored this under `markRefusal`; read both so stored
+   * servers keep their cautions immediately after upgrade.
+   */
+  const markCaution: ExternalMcpToolMarkCaution | undefined =
+    readExternalMcpToolMarkCaution(raw["markCaution"] ?? raw["markRefusal"]);
 
-  if (markRefusal) {
-    tool.markRefusal = markRefusal;
+  if (markCaution) {
+    tool.markCaution = markCaution;
   }
 
   const argumentNames: Array<string> | undefined = readArgumentNames(
@@ -155,6 +169,13 @@ export function readExternalMcpServerTool(
 
   if (argumentNames) {
     tool.argumentNames = argumentNames;
+  }
+
+  const compensatingAction: McpCompensatingToolBinding | null =
+    parseMcpCompensatingToolBinding(raw["compensatingAction"], tool.name);
+
+  if (compensatingAction) {
+    tool.compensatingAction = compensatingAction;
   }
 
   return tool;

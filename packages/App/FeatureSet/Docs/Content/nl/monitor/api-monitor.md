@@ -14,7 +14,7 @@ Een API-monitor roept volgens een schema een HTTP-endpoint aan, met de methode, 
 
 ## Hoe het werkt
 
-Bij elke controle stuurt een sonde de aanvraag, volgt omleidingen en legt de statuscode, de reactietijd, de headers en de body vast. Een aanvraag die mislukt, een time-out bereikt, antwoordt met een status `4xx` of `5xx`, of langer duurt dan 10 seconden, wordt opnieuw geprobeerd, tot het aantal nieuwe pogingen dat u toestaat. Daarna haalt OneUptime het resultaat door de criteria van de monitor.
+Bij elke controle stuurt een sonde de aanvraag, volgt omleidingen en legt de statuscode, de reactietijd, de headers en de body vast. Een aanvraag die mislukt, een time-out bereikt, antwoordt met een status `4xx` of `5xx`, of langer duurt dan 10 seconden, wordt opnieuw geprobeerd, tot het aantal nieuwe pogingen dat u toestaat. Dat gebeurt niet als de criteria van de monitor dat antwoord accepteren zoals het is. Daarna haalt OneUptime het resultaat door de criteria van de monitor.
 
 ```mermaid title="Eén controle van een API"
 sequenceDiagram
@@ -98,7 +98,7 @@ Gebruik `{{random}}` op dezelfde manier: `https://api.example.com/health?nocache
 
 ### API-verzoektype
 
-De HTTP-methode die wordt verzonden. **GET** is de standaard; de andere zijn **POST**, **PUT**, **PATCH**, **DELETE** en **HEAD**. Wordt een aanvraag **HEAD** beantwoord met een status `4xx` of `5xx`, dan herhaalt de sonde die als `GET`.
+De HTTP-methode die wordt verzonden. **GET** is de standaard; de andere zijn **POST**, **PUT**, **PATCH**, **DELETE** en **HEAD**. Wordt een aanvraag **HEAD** beantwoord met een status `4xx` of `5xx`, dan herhaalt de sonde die als `GET`. Heeft een server `HEAD` beantwoord met `405` of `501`, dan stuurt die monitor het volgende uur meteen `GET`.
 
 ### Meer velden
 
@@ -150,9 +150,9 @@ Het clientcertificaat wordt alleen aangeboden zolang de aanvraag op de oorsprong
 
 #### Nieuwe pogingen en time-outs
 
-**Nieuwe pogingen bij mislukking** telt de nieuwe pogingen _na_ de eerste poging, dus `0` voert de controle één keer uit en `2` tot drie keer. Leeg gelaten gebruikt het de standaard van de sonde: 3, tenzij `PROBE_MONITOR_RETRY_LIMIT` van de sonde iets anders zegt. De sonde wacht één seconde tussen pogingen, en elke poging krijgt de volledige **Aanvraagtime-out (seconden)**.
+**Nieuwe pogingen bij mislukking** telt de nieuwe pogingen _na_ de eerste poging, dus `0` voert de controle één keer uit en `2` tot drie keer. Leeg gelaten gebruikt het de standaard van de sonde: 3, tenzij `PROBE_MONITOR_RETRY_LIMIT` van de sonde iets anders zegt. De sonde wacht één seconde tussen pogingen. Een controle moet passen in 90% van het bewakingsinterval: elke poging krijgt de volledige **Aanvraagtime-out (seconden)**, of de resterende tijd als die korter is, en een mislukte poging wordt alleen herhaald als er nog tijd is voor een even lange. Een monitor die elke minuut wordt gecontroleerd, krijgt met de standaard van 60 seconden één poging van 54 seconden als er niets antwoordt.
 
-Deze fouten worden opnieuw geprobeerd: verbindingsfouten, time-outs, antwoorden `4xx` en `5xx`, en antwoorden die trager zijn dan 10 seconden. Deze niet, omdat opnieuw proberen er niets aan verandert: een ongeldige of geblokkeerde URL, meer dan 10 omleidingen en een antwoord groter dan 512 KiB.
+Deze fouten worden opnieuw geprobeerd: verbindingsfouten, time-outs, antwoorden `4xx` en `5xx`, en antwoorden die trager zijn dan 10 seconden. Deze niet, omdat opnieuw proberen er niets aan verandert: een ongeldige of geblokkeerde URL, meer dan 10 omleidingen en een antwoord groter dan 512 KiB. Ook een status `4xx` of `5xx` die uw criteria als online tellen niet, zoals de `401` van een pagina achter een aanmelding of de `404` van een adres dat weg moet blijven. Een antwoord dat trager is dan 10 seconden wordt alleen opnieuw geprobeerd als een criterium de reactietijd leest.
 
 ## Bewakingscriteria
 

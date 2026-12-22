@@ -35,7 +35,7 @@ const SERVER_VERSION: string = "14.0.14";
 const OUTDATED_NAME: string = `Agent 1.9.0 is outdated. A newer agent is available: ${SERVER_VERSION}. Show how to upgrade.`;
 
 /*
- * The otelcol-contrib release the host guide pins (0.165.0 since #9902), and
+ * The otelcol-contrib release the host guide pins (0.166.0 since #10655), and
  * a release after it: its minor one up. Read from Common's pin, which the
  * host installers carry and the Dashboard's HOST_COLLECTOR_VERSION matches:
  * this package's image holds Common, not the Dashboard's source, so a spec

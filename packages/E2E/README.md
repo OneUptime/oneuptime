@@ -260,9 +260,10 @@ npm run test-pencil-button-ui
 ```
 
 The fixture renders the production components with the shared theme and bundled
-Tailwind. Desktop and mobile checks cover the pencil's proportions, label
-alignment, button sizes, and keyboard activation. Screenshots and failure traces
-are written to `output/playwright/pencil-button/test-results/` at the repository root.
+Tailwind on `127.0.0.1:4208` (`PENCIL_BUTTON_FIXTURE_PORT` moves it). Desktop
+and mobile checks cover the pencil's proportions, label alignment, button sizes,
+and keyboard activation. Screenshots and failure traces are written to
+`output/playwright/pencil-button/test-results/` at the repository root.
 
 ## Color picker UI regression tests
 
@@ -330,17 +331,27 @@ See `SecurityPage/README.md`. Screenshots of each are written to
 `SuiteHelpers/` holds what more than one focused suite needs:
 
 - `Frames.ts`: `boxesInOneFrame(locators)` reads several elements' boxes in
-  one frame. Each `boundingBox()` is a frame of its own, so two read one after
+  one frame, and `wordBoxesInOneFrame(targets)` reads elements beside words
+  inside them (`wordsOf(locator)` for all visible text, `wordsOf(locator, text)`
+  for a substring, `firstLineOf(locator)` for the first visible character).
+  Each `boundingBox()` is a frame of its own, so two read one after
   the other while something moves - a side panel sliding in, a dialog growing
   in, More fields scrolling its fields into view, a menu opening - come from
   two moments, and a gap or an alignment between them can be off by a hundred
   pixels. Compare boxes read with it. An element that is not displayed fails
-  the read, naming it, where `boundingBox()` would answer null. Two boxes read
-  one after the other with `boundingBox()`, or with a spec's own `boxOf` that
-  returns one, fail `Tests/Ops/E2EBoxesInOneFrame`, in statements in a row, in
-  one statement or in a `Promise.all`: read them with this instead. A `boxOf`
-  that waits first (for the page to be at rest, say) gets a `boxesOf` beside
-  it that waits once and then calls this.
+  the read, naming it, where `boundingBox()` would answer null. Two boxes or
+  edges compared across separate reads - with `boundingBox()`, with an
+  `evaluate`/`evaluateAll` returning a rect, a box, a compound layout holding
+  boxes or an edge number/array, or with a spec's own helper returning one -
+  fail `Tests/Ops/E2EBoxesInOneFrame`, whether in consecutive statements,
+  across synchronous statements or `if` branches, in one statement, in a
+  `Promise.all`, or across loop iterations: read them with this instead. A
+  `boxOf` that waits first (for the page to be at rest, say) gets a `boxesOf`
+  beside it that waits once and then calls this. Its boxes are where the window
+  shows them, as `boundingBox()` reads them: the scroll a `documentBox` adds
+  cancels out between two boxes of one frame, so add it yourself only to
+  compare a box with a place in the document (read `<html>` in the same frame:
+  its box sits at minus the scroll).
 - `PageFit.ts`: `expectNoSidewaysScroll(page)` holds a page to its window's
   width, reading it until it fits for as long as an expect waits: a table
   fits its columns to its card a frame after it paints (and on a phone turns
@@ -376,6 +387,17 @@ See `SecurityPage/README.md`. Screenshots of each are written to
   the page shows through instead. `readDrawnPopup(popup)` reads the same in one
   frame, with the side Popper put it on; `contrastOf` and `luminanceOf` read a
   dark popup's colours.
+- `Axe.ts`: `axeViolations(page, { include, exclude, rules })` runs axe's
+  rules (`@axe-core/playwright`, a devDependency of this package) on the
+  part of a page the selectors in `include` find, and returns each rule
+  broken with the elements it is broken on. `expectNoAxeViolations` fails
+  naming them. Left out, `rules` is `SHARED_UI_AXE_RULES`: the bugs the
+  shared UI's accessibility fixes were for (`aria-required-children`,
+  `landmark-unique`, `nested-interactive`, `aria-roles`,
+  `aria-allowed-role`, `button-name`, `link-name`, #10297). The shared UI
+  and navigation search suites run them light and dark, at 1280 and 390,
+  with menus and dialogs open; `npm run test-suite-helpers-ui` holds the
+  helper to finding each rule on a page that breaks it.
 - `Edition.ts`: `readFixtureEdition(request)` asks a fixture which edition it
   bundled (`/edition.json`), and `skipUnlessEnterprise(edition, reason)` skips
   an Enterprise spec where `ee/` is not checked out - or fails it where

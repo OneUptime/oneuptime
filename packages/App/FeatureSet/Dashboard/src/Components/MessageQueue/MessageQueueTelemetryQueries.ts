@@ -1302,6 +1302,11 @@ export async function fetchMessageQueueCatalogMetricSeries(
         window: window,
         query: query,
         aggregationType: plan.aggregationType,
+        /*
+         * Each series' whole map on purpose (#12507): a counter's rate is taken
+         * per series, and nothing says which keys tell this metric's series
+         * apart, so every distinct series is read on its own.
+         */
         groupBy: { attributes: true },
         widen: true,
       });
@@ -2487,6 +2492,11 @@ export async function fetchMessageQueueMetricChartSeries(
           query: query,
           // The latest cumulative value of each series in the interval.
           aggregationType: AggregationType.Max,
+          /*
+           * Each series' whole map on purpose (#12507): a counter's rate is taken
+           * per series, and nothing says which keys tell this metric's series
+           * apart, so every distinct series is read on its own.
+           */
           groupBy: { attributes: true },
         }),
       );

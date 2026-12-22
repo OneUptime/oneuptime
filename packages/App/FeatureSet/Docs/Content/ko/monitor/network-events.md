@@ -122,6 +122,8 @@ syslog 수신기는 기본적으로 켜져 있습니다. 설정은 프로브의 
 | `PROBE_SYSLOG_RECEIVER_PORT` | UDP와 TCP에 쓰는 포트 | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | 모든 디바이스를 합쳐 분당 전달하는 메시지 수 | `600` |
 
+자체 호스팅 OneUptime이 Docker Compose로 실행하는 프로브인 `probe-1`에서는 처음 두 설정을 `config.env`에 `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`와 `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT`로 설정한 다음 `npm start`를 실행하세요. 이 프로브는 서버 자체의 네트워크를 사용하며 514처럼 1024 미만인 포트에 대한 권한이 없습니다.
+
 한도를 넘어도 프로브는 네트워크 이벤트로 읽히는 메시지를 같은 수만큼 더 전달합니다. 일상적인 줄이 쏟아져도 링크가 끊겼다는 한 줄이 밀려나지 않게 하기 위해서입니다. 이 기능보다 오래된 프로브는 `PROBE_SYSLOG_RECEIVER_ENABLED=true`로 시작했을 때만, 그리고 UDP로만 수신합니다. 프로브를 업데이트하세요.
 
 ### Cisco IOS, IOS XE 및 NX-OS

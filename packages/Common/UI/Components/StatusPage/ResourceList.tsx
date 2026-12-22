@@ -11,15 +11,22 @@ import { RESOURCE_BARE_NAME_CLASS_NAME } from "./ResourceNameClassNames";
 import React, { FunctionComponent, ReactElement } from "react";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
-import {
-  DragDropContext,
-  Draggable,
+/*
+ * Type-only: a list whose rows can be reordered loads the library itself
+ * (DragAndDropLoader, #12416), so the status page pages that show it do not
+ * download it before they draw.
+ */
+import type {
   DraggableProvided,
+  DraggableProvidedDragHandleProps,
   DraggableStateSnapshot,
   DropResult,
-  Droppable,
   DroppableProvided,
 } from "react-beautiful-dnd";
+import {
+  DragAndDropLibrary,
+  useDragAndDrop,
+} from "../DragAndDrop/DragAndDropLoader";
 
 export interface ComponentProps {
   statusPageResources: Array<StatusPageResource>;
@@ -168,6 +175,14 @@ const ResourceList: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  /*
+   * The drag-and-drop library, loaded for a list whose rows can be
+   * reordered: null while it loads, when the rows are drawn as they will
+   * look, grips included, and drag once it is there.
+   */
+  const dragAndDrop: DragAndDropLibrary | null = useDragAndDrop(
+    props.isReorderable,
+  );
   const visibleResources: Array<StatusPageResource> =
     props.statusPageResources.slice(0, props.visibleCount);
 
@@ -440,15 +455,19 @@ const ResourceList: FunctionComponent<ComponentProps> = (
   };
 
   type RenderDragHandleFunction = (
-    provided: DraggableProvided | null,
+    dragHandleProps: DraggableProvidedDragHandleProps | null | undefined,
     statusPageResource: StatusPageResource,
   ) => ReactElement;
 
+  /*
+   * A reorderable row's grip, drawn as it will look before the library is
+   * there to wire it up (dragHandleProps).
+   */
   const renderDragHandle: RenderDragHandleFunction = (
-    provided: DraggableProvided | null,
+    dragHandleProps: DraggableProvidedDragHandleProps | null | undefined,
     statusPageResource: StatusPageResource,
   ): ReactElement => {
-    if (!props.isReorderable || !provided) {
+    if (!props.isReorderable) {
       /*
        * The column stays so that a filtered list does not shift sideways the
        * moment a filter is typed.
@@ -460,7 +479,7 @@ const ResourceList: FunctionComponent<ComponentProps> = (
 
     return (
       <span
-        {...provided.dragHandleProps}
+        {...(dragHandleProps || {})}
         className={`${GRIP_COLUMN_CLASS_NAME} flex h-6 cursor-grab items-center justify-center rounded text-gray-300 transition-colors hover:bg-gray-200 hover:text-gray-600 group-hover:text-gray-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 active:cursor-grabbing`}
         data-testid="status-page-resource-row-drag-handle"
         aria-label={translator.translateTemplate("Reorder {{name}}", {
@@ -628,7 +647,8 @@ const ResourceList: FunctionComponent<ComponentProps> = (
   type RenderRowsFunction = () => ReactElement;
 
   const renderRows: RenderRowsFunction = (): ReactElement => {
-    if (!props.isReorderable) {
+    // Until the library is there, a reorderable list's rows wait for it here.
+    if (!props.isReorderable || !dragAndDrop) {
       return (
         <div
           className="divide-y divide-gray-100"
@@ -664,6 +684,11 @@ const ResourceList: FunctionComponent<ComponentProps> = (
         </div>
       );
     }
+
+    const DragDropContext: DragAndDropLibrary["DragDropContext"] =
+      dragAndDrop.DragDropContext;
+    const Droppable: DragAndDropLibrary["Droppable"] = dragAndDrop.Droppable;
+    const Draggable: DragAndDropLibrary["Draggable"] = dragAndDrop.Draggable;
 
     return (
       <DragDropContext
@@ -721,7 +746,7 @@ const ResourceList: FunctionComponent<ComponentProps> = (
                                 statusPageResource,
                                 index,
                                 renderDragHandle(
-                                  draggableProvided,
+                                  draggableProvided.dragHandleProps,
                                   statusPageResource,
                                 ),
                               )}

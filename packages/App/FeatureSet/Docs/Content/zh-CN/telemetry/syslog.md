@@ -74,7 +74,7 @@ POST https://oneuptime.com/syslog/v1/logs
 | 包含一个 `message` 的 JSON 对象 | `Content-Type: application/json`。多行的值会被读取为多条消息。 |
 | 以换行分隔的消息 | 用 gzip 压缩，并以 `Content-Encoding: gzip` 发送。 |
 
-没有用 gzip 压缩的纯文本正文不会被读取，请求会以 `400` 被拒绝。用 gzip 压缩的正文总是被读取为以换行分隔的消息，所以不要压缩 JSON 正文。请让每个请求小于 1 MB：OneUptime 的入口没有为这个端点提高 nginx 默认的请求正文大小限制。
+没有用 gzip 压缩的纯文本正文不会被读取，请求会以 `400` 被拒绝。用 gzip 压缩的正文总是被读取为以换行分隔的消息，所以不要压缩 JSON 正文。请让每个请求小于 50 MB，这是 OneUptime 在这个端点上接受的上限。
 
 ## 发送测试消息
 

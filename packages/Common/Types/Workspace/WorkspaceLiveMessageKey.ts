@@ -42,6 +42,25 @@ export enum WorkspaceLiveMessageKind {
    * (WorkspaceSecurityPlaybookApprovalMessages).
    */
   SecurityPlaybookApproval = "SecurityPlaybookApproval",
+  /*
+   * A record's initial announcement card (incident, alert, episode or
+   * scheduled maintenance) posted when the record is created: edited in place
+   * as the record's state moves (acknowledged, resolved, ongoing, completed)
+   * so the primary action button and state context always reflect reality
+   * (WorkspaceRecordAnnouncementCard).
+   */
+  RecordAnnouncement = "RecordAnnouncement",
+  /*
+   * The topic of a channel OneUptime created for a record - Slack's channel
+   * topic, Mattermost's channel header, a Matrix room's topic - which says
+   * the record's severity, state, Incident Commander and title, and is
+   * changed as they change (WorkspaceChannelTopic, #13788). A row of this
+   * kind is a channel's topic, not a message: its message id is empty, and
+   * messageData.topic is the topic OneUptime last gave the channel. A topic
+   * that says anything else was set by somebody in the channel, and is left
+   * as they set it.
+   */
+  ChannelTopic = "ChannelTopic",
 }
 
 // How an on-call policy run's message told the run's ending, the first time.
@@ -92,6 +111,49 @@ export interface WorkspaceLiveMessageData {
   directMessageUserId?: string | undefined;
   workspaceProjectId?: string | undefined;
   serviceUrl?: string | undefined;
+  /*
+   * A record announcement whose original card was deleted: the top-level
+   * fallback post that subsequent threaded replies hang off so they stay in
+   * one thread without overwriting the announcement card's own messageId or
+   * leadBlocks.
+   */
+  threadRootMessageId?: string | undefined;
+  /*
+   * A live message posted as a reply inside a channel thread (such as a
+   * threaded on-call policy run): the parent thread root's message ID,
+   * needed when Microsoft Teams edits or reposts it.
+   */
+  parentMessageId?: string | undefined;
+  /*
+   * A record's channel topic (WorkspaceLiveMessageKind.ChannelTopic): the
+   * topic OneUptime last gave the channel, as the workspace was sent it.
+   */
+  topic?: string | undefined;
+  /*
+   * A record's Created card (RecordAnnouncement): what it showed of who is
+   * on the record and what it came from as it was first posted - its
+   * owners, roles, linked alerts (WorkspaceCreatedCardFacts). A message
+   * held back until the card was out is not posted when the card showed
+   * everything it says. Never changed by an edit of the card. Absent from
+   * a card posted before cards showed them.
+   */
+  createdCardFacts?: Array<string> | undefined;
+  /*
+   * A record's Created card: the state its last edit showed
+   * (WorkspaceRecordAnnouncementCard), so an edit for a change of its
+   * owners or roles shows the same state, buttons and all.
+   */
+  cardState?: WorkspaceLiveMessageCardState | undefined;
+}
+
+// The state a record's Created card shows, as its last edit was told it.
+export interface WorkspaceLiveMessageCardState {
+  stateName?: string | undefined;
+  stateEmoji?: string | undefined;
+  isAcknowledged?: boolean | undefined;
+  isResolved?: boolean | undefined;
+  isOngoing?: boolean | undefined;
+  isEnded?: boolean | undefined;
 }
 
 // Where in a workspace a live message sits.
@@ -106,6 +168,15 @@ export enum WorkspaceLiveMessageDestinationType {
 export enum WorkspaceLiveMessagePageRecordType {
   Incident = "incident",
   Alert = "alert",
+}
+
+// The kinds of record whose created announcement card updates in place.
+export enum WorkspaceLiveMessageAnnouncementRecordType {
+  Incident = "incident",
+  Alert = "alert",
+  IncidentEpisode = "incident-episode",
+  AlertEpisode = "alert-episode",
+  ScheduledMaintenance = "scheduled-maintenance",
 }
 
 export default class WorkspaceLiveMessageKey {
@@ -142,5 +213,76 @@ export default class WorkspaceLiveMessageKey {
     stepIndex: number,
   ): string {
     return `${WorkspaceLiveMessageKind.SecurityPlaybookApproval}:${runId.toString().toLowerCase()}:${stepIndex}`;
+  }
+
+  /*
+   * The initial announcement cards posted when a record is created: one key
+   * per record so subsequent state changes update every channel copy in place.
+   */
+  public static forRecordAnnouncement(
+    recordType: WorkspaceLiveMessageAnnouncementRecordType,
+    recordId: ObjectID,
+  ): string {
+    return `${WorkspaceLiveMessageKind.RecordAnnouncement}:${recordType}:${recordId.toString().toLowerCase()}`;
+  }
+
+  /*
+   * The topics of a record's own channels: one key per record, a row per
+   * channel (WorkspaceChannelTopic).
+   */
+  public static forChannelTopic(
+    recordType: WorkspaceLiveMessageAnnouncementRecordType,
+    recordId: ObjectID,
+  ): string {
+    return `${WorkspaceLiveMessageKind.ChannelTopic}:${recordType}:${recordId.toString().toLowerCase()}`;
+  }
+
+  /*
+   * Parses a RecordAnnouncement messageKey back into its record type and ID,
+   * or null when the key is not a valid record announcement key.
+   */
+  public static parseRecordAnnouncement(messageKey: string | undefined): {
+    recordType: WorkspaceLiveMessageAnnouncementRecordType;
+    recordId: ObjectID;
+  } | null {
+    if (!messageKey) {
+      return null;
+    }
+
+    const prefix: string = `${WorkspaceLiveMessageKind.RecordAnnouncement}:`;
+
+    if (!messageKey.startsWith(prefix)) {
+      return null;
+    }
+
+    const rest: string = messageKey.slice(prefix.length);
+    const separatorIndex: number = rest.indexOf(":");
+
+    if (separatorIndex <= 0) {
+      return null;
+    }
+
+    const rawRecordType: string = rest.slice(0, separatorIndex);
+    const rawRecordId: string = rest.slice(separatorIndex + 1).trim();
+
+    if (
+      !rawRecordId ||
+      !(
+        Object.values(
+          WorkspaceLiveMessageAnnouncementRecordType,
+        ) as Array<string>
+      ).includes(rawRecordType)
+    ) {
+      return null;
+    }
+
+    try {
+      return {
+        recordType: rawRecordType as WorkspaceLiveMessageAnnouncementRecordType,
+        recordId: new ObjectID(rawRecordId),
+      };
+    } catch {
+      return null;
+    }
   }
 }

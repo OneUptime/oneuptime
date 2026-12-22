@@ -243,24 +243,16 @@ describe("what is sent out, and what is stored", () => {
     expect(LEGACY_RESTRICTION_TYPE_KEY in value).toBe(false);
   });
 
-  test("the database transformer stores the stored form, and reads either", () => {
-    const transformer: {
-      to: (value: unknown) => unknown;
-      from: (value: unknown) => unknown;
-    } = RestrictionTimes.getDatabaseTransformer() as unknown as {
-      to: (value: unknown) => unknown;
-      from: (value: unknown) => unknown;
-    };
-
+  test("toDatabase stores the stored form, and fromDatabase reads either", () => {
     const restrictionTimes: RestrictionTimes = new RestrictionTimes();
     restrictionTimes.addDefaultWeeklyRestriction();
 
-    expect(transformer.to(restrictionTimes)).toEqual(
+    expect(RestrictionTimes.toDatabase(restrictionTimes)).toEqual(
       restrictionTimes.toDatabaseJSON(),
     );
 
     for (const key of [RESTRICTION_TYPE_KEY, LEGACY_RESTRICTION_TYPE_KEY]) {
-      const read: RestrictionTimes = transformer.from(
+      const read: RestrictionTimes = RestrictionTimes.fromDatabase(
         restriction({ [key]: "Daily", dayRestrictionTimes: NIGHTS }),
       ) as RestrictionTimes;
 

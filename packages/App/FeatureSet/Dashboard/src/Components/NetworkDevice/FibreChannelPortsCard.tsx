@@ -151,9 +151,8 @@ const FibreChannelPortsCard: FunctionComponent<ComponentProps> = (
               // The worst moment of a bucket is what a port's trouble looks like.
               aggegationType: AggregationType.Max,
             },
-            groupBy: {
-              attributes: true,
-            },
+            // The port each line is named by (seriesOfPort, #12507).
+            groupByAttributeKeys: ["interfaceName"],
           },
           getSeries: (data: AggregateModel): ChartSeries => {
             return seriesOfPort(data, counterTitle);

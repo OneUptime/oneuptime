@@ -1,4 +1,5 @@
 import TabElement, { Tab, TabsVariant } from "./Tab";
+import { TabPanelOpenedContext } from "./MountWhenTabOpened";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import React, {
@@ -18,8 +19,64 @@ export const DEFAULT_TABS_URL_PARAM_KEY: string = "tab";
  */
 const claimedTabUrlParams: Set<string> = new Set<string>();
 
+/*
+ * Tracks URL query keys that <Tabs> itself wrote via history.replaceState so
+ * test runners can strip only tab-owned params between tests without clobbering
+ * pathnames or unrelated query params.
+ */
+const writtenTabUrlParams: Set<string> = new Set<string>();
+
 export function resetClaimedTabUrlParams(): void {
   claimedTabUrlParams.clear();
+}
+
+export function resetTabUrlStateForTests(): void {
+  claimedTabUrlParams.clear();
+
+  if (
+    writtenTabUrlParams.size > 0 &&
+    typeof window !== "undefined" &&
+    typeof window.history?.replaceState === "function"
+  ) {
+    try {
+      const url: URL = new URL(window.location.href);
+      let changed: boolean = false;
+
+      for (const paramKey of writtenTabUrlParams) {
+        if (url.searchParams.has(paramKey)) {
+          url.searchParams.delete(paramKey);
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${url.pathname}${url.search}${url.hash}`,
+        );
+      }
+    } catch {
+      // Ignore history errors in restricted environments.
+    }
+  }
+
+  writtenTabUrlParams.clear();
+}
+
+type GlobalWithTabsUrlReset = typeof globalThis & {
+  __oneuptimeResetTabsUrlState?: Set<() => void>;
+};
+
+if (typeof globalThis !== "undefined") {
+  const globalWithReset: GlobalWithTabsUrlReset =
+    globalThis as GlobalWithTabsUrlReset;
+
+  if (!globalWithReset.__oneuptimeResetTabsUrlState) {
+    globalWithReset.__oneuptimeResetTabsUrlState = new Set<() => void>();
+  }
+
+  globalWithReset.__oneuptimeResetTabsUrlState.add(resetTabUrlStateForTests);
 }
 
 export function toTabUrlSlug(name: string): string {
@@ -67,6 +124,12 @@ function writeTabParamToUrl(paramKey: string, slug: string | null): void {
 
     if (nextAddress !== currentAddress) {
       window.history.replaceState(window.history.state, "", nextAddress);
+
+      if (slug) {
+        writtenTabUrlParams.add(paramKey);
+      } else {
+        writtenTabUrlParams.delete(paramKey);
+      }
     }
   } catch {
     // Ignore history errors in restricted environments.
@@ -141,6 +204,19 @@ export interface ComponentProps {
   wrap?: boolean | undefined;
   // Pills (the default) or an underlined row (TabsVariant).
   variant?: TabsVariant | undefined;
+  /*
+   * Keep inactive tab panels mounted (with the HTML `hidden` attribute)
+   * instead of unmounting them on switch. Useful when switching tabs must
+   * preserve background polling, live header status callbacks, or chart zoom
+   * state without re-fetching. A part of a panel that only the reader needs
+   * waits for its tab to be opened inside MountWhenTabOpened.
+   */
+  keepPanelsMounted?: boolean | undefined;
+  /*
+   * Programmatically move the active tab (for example, when a header notice
+   * jumps the reader to the Telemetry & AI tab).
+   */
+  selectedTabName?: string | undefined;
 }
 
 /*
@@ -168,14 +244,17 @@ const Tabs: FunctionComponent<ComponentProps> = (
           ? DEFAULT_TABS_URL_PARAM_KEY
           : null;
 
-  const hasEvaluatedUrlClaim: React.MutableRefObject<boolean> =
-    useRef<boolean>(false);
   const ownedUrlParamKeyRef: React.MutableRefObject<string | null> = useRef<
     string | null
   >(null);
 
-  if (!hasEvaluatedUrlClaim.current) {
-    hasEvaluatedUrlClaim.current = true;
+  /*
+   * Claim the URL param in an effect (never during render) so SPA route
+   * transitions from one tabbed page to another release the outgoing page's
+   * claim before the incoming page evaluates ownership, while two
+   * simultaneously mounted tab strips still avoid colliding.
+   */
+  useEffect(() => {
     if (
       requestedUrlParamKey &&
       !claimedTabUrlParams.has(requestedUrlParamKey)
@@ -183,21 +262,16 @@ const Tabs: FunctionComponent<ComponentProps> = (
       claimedTabUrlParams.add(requestedUrlParamKey);
       ownedUrlParamKeyRef.current = requestedUrlParamKey;
     }
-  }
-
-  useEffect(() => {
-    const key: string | null = ownedUrlParamKeyRef.current;
-
-    if (key) {
-      claimedTabUrlParams.add(key);
-    }
 
     return () => {
+      const key: string | null = ownedUrlParamKeyRef.current;
+
       if (key) {
         claimedTabUrlParams.delete(key);
+        ownedUrlParamKeyRef.current = null;
       }
     };
-  }, []);
+  }, [requestedUrlParamKey]);
 
   const baseId: string = useId();
 
@@ -208,6 +282,10 @@ const Tabs: FunctionComponent<ComponentProps> = (
   };
 
   const tabPanelId: string = `${baseId}tabpanel`;
+
+  const getTabPanelId: (index: number) => string = (index: number): string => {
+    return props.keepPanelsMounted ? `${baseId}tabpanel-${index}` : tabPanelId;
+  };
 
   /*
    * When the active tab changes as a result of keyboard arrow navigation we move
@@ -222,6 +300,18 @@ const Tabs: FunctionComponent<ComponentProps> = (
     return t.name === currentTabName;
   });
 
+  /*
+   * The tabs shown so far, for the MountWhenTabOpened parts of a kept-mounted
+   * panel. Set while rendering, so a part mounts in the commit that first
+   * shows its tab: onTabChange, which runs an action waiting for the tab,
+   * comes after it.
+   */
+  const [openedTabNames, setOpenedTabNames] = useState<Array<string>>([]);
+
+  if (currentTabName !== null && !openedTabNames.includes(currentTabName)) {
+    setOpenedTabNames([...openedTabNames, currentTabName]);
+  }
+
   useEffect(() => {
     if (moveFocusToActiveTab.current && currentIndex >= 0) {
       document.getElementById(getTabId(currentIndex))?.focus();
@@ -229,9 +319,21 @@ const Tabs: FunctionComponent<ComponentProps> = (
     }
   }, [currentTabName]);
 
+  /*
+   * Only play the subtle panel entrance when switching between tabs, not on
+   * first mount (where the page itself handles arrival and a URL-driven modal
+   * inside a tab should never sit beneath an animating ancestor).
+   */
+  const hasSwitchedTabRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   type SelectTabFunction = (name: string) => void;
 
   const selectTab: SelectTabFunction = (name: string): void => {
+    if (name !== currentTabName) {
+      hasSwitchedTabRef.current = true;
+    }
+
     setCurrentTabName(name);
 
     const urlKey: string | null = ownedUrlParamKeyRef.current;
@@ -323,6 +425,7 @@ const Tabs: FunctionComponent<ComponentProps> = (
         readTabParamFromUrl(urlKey),
       );
 
+      hasSwitchedTabRef.current = true;
       setCurrentTabName(matched ? matched.name : currentTabs[0]!.name);
     };
 
@@ -331,7 +434,7 @@ const Tabs: FunctionComponent<ComponentProps> = (
     return () => {
       window.removeEventListener("popstate", handlePopState);
     };
-  }, []);
+  }, [requestedUrlParamKey]);
 
   // Initialize current tab only once, or when the tab list names change
   useEffect(() => {
@@ -371,6 +474,21 @@ const Tabs: FunctionComponent<ComponentProps> = (
       })
       .join(","),
   ]);
+
+  // Sync programmatic tab selection when provided by the parent.
+  useEffect(() => {
+    if (!props.selectedTabName) {
+      return;
+    }
+
+    const exists: boolean = props.tabs.some((t: Tab): boolean => {
+      return t.name === props.selectedTabName;
+    });
+
+    if (exists && props.selectedTabName !== currentTabName) {
+      selectTab(props.selectedTabName);
+    }
+  }, [props.selectedTabName]);
 
   // Find the current tab object by name
   const currentTab: Tab | undefined = props.tabs[currentIndex];
@@ -421,15 +539,42 @@ const Tabs: FunctionComponent<ComponentProps> = (
                 selectTab(tab.name);
               }}
               isSelected={index === currentIndex}
-              tabPanelId={tabPanelId}
+              tabPanelId={getTabPanelId(index)}
               isInWrappingRow={props.wrap}
               variant={props.variant}
             />
           );
         })}
       </div>
-      {currentTab ? (
+      {props.keepPanelsMounted ? (
+        props.tabs.map((tab: Tab, index: number) => {
+          const isSelected: boolean = index === currentIndex;
+
+          return (
+            <div
+              key={tab.name}
+              id={getTabPanelId(index)}
+              role="tabpanel"
+              hidden={!isSelected}
+              tabIndex={isSelected ? 0 : undefined}
+              aria-labelledby={getTabId(index)}
+              className={
+                isSelected
+                  ? `${tabPanelClassName} ${hasSwitchedTabRef.current ? "ou-animate-panel-in " : ""}rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`
+                  : "hidden"
+              }
+            >
+              <TabPanelOpenedContext.Provider
+                value={isSelected || openedTabNames.includes(tab.name)}
+              >
+                {tab.children}
+              </TabPanelOpenedContext.Provider>
+            </div>
+          );
+        })
+      ) : currentTab ? (
         <div
+          key={currentTab.name}
           id={tabPanelId}
           role="tabpanel"
           /*
@@ -438,7 +583,7 @@ const Tabs: FunctionComponent<ComponentProps> = (
            */
           tabIndex={0}
           aria-labelledby={getTabId(currentIndex)}
-          className={`${tabPanelClassName} rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`}
+          className={`${tabPanelClassName} ${hasSwitchedTabRef.current ? "ou-animate-panel-in " : ""}rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`}
         >
           {currentTab.children}
         </div>

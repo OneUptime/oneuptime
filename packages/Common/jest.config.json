@@ -1,15 +1,15 @@
 {
   "preset": "ts-jest",
-  "testPathIgnorePatterns": ["/node_modules/", "/dist/"],
+  "testPathIgnorePatterns": [
+    "/node_modules/",
+    "/dist/"
+  ],
   "verbose": true,
-  "globals": {
-    "ts-jest": {
-      "tsconfig": "tsconfig.json",
-      "babelConfig": false,
-      "isolatedModules": true
-    }
-  },
-  "modulePathIgnorePatterns": ["<rootDir>/build/dist/", "<rootDir>/build/npm/"],
+  "workerIdleMemoryLimit": "2GiB",
+  "modulePathIgnorePatterns": [
+    "<rootDir>/build/dist/",
+    "<rootDir>/build/npm/"
+  ],
   "moduleNameMapper": {
     "\\.(svg|png|jpg|jpeg|gif|webp)$": "<rootDir>/Tests/__mocks__/styleMock.js",
     "Common/(.*)": "<rootDir>/$1",
@@ -19,8 +19,8 @@
     "^undici$": "<rootDir>/Tests/__mocks__/undici.js",
     "^locter$": "<rootDir>/Tests/__mocks__/locter.js",
     "^yaml$": "<rootDir>/Tests/__mocks__/yaml.js",
+    "^parse5$": "<rootDir>/Tests/Utils/Parse5CjsBridge.js",
     "^otpauth$": "<rootDir>/node_modules/otpauth/dist/otpauth.node.cjs",
-    "^bson$": "<rootDir>/node_modules/bson/lib/bson.cjs",
     "^@simplewebauthn/server$": "<rootDir>/Tests/__mocks__/simplewebauthn.js",
     "^botbuilder$": "<rootDir>/Tests/__mocks__/botbuilder.js",
     "^botbuilder-core$": "<rootDir>/Tests/__mocks__/botbuilder.js",
@@ -48,24 +48,38 @@
     "^@oneuptime/ee-dashboard$": "<rootDir>/../App/FeatureSet/Dashboard/src/Enterprise/CommunityPlugins.ts",
     "^@oneuptime/ee-admin-dashboard$": "<rootDir>/../App/FeatureSet/AdminDashboard/src/Enterprise/CommunityPlugins.ts"
   },
-  "moduleFileExtensions": ["ts", "tsx", "js", "json"],
+  "moduleFileExtensions": [
+    "ts",
+    "tsx",
+    "js",
+    "json"
+  ],
   "transform": {
-    ".(ts|tsx)": "ts-jest"
+    ".(ts|tsx)": [
+      "ts-jest",
+      {
+        "tsconfig": {
+          "isolatedModules": true
+        },
+        "babelConfig": false
+      }
+    ]
   },
-  "transformIgnorePatterns": ["/node_modules/(?!(uuid|locter|yaml|@azure)/)"],
+  "transformIgnorePatterns": [
+    "/node_modules/(?!(uuid|locter|yaml|@azure)/)"
+  ],
   "testEnvironment": "<rootDir>/Tests/Utils/TimezoneEnvironment.js",
-  "setupFilesAfterEnv": ["<rootDir>/Tests/jest.setup.ts"],
+  "setupFilesAfterEnv": [
+    "<rootDir>/Tests/jest.setup.ts"
+  ],
   "collectCoverage": false,
   "testTimeout": 60000,
-  "coverageReporters": ["text", "lcov"],
+  "coverageReporters": [
+    "text",
+    "lcov"
+  ],
   "testRegex": "./Tests/(.*)\\.test\\.(ts|tsx)$",
-  "collectCoverageFrom": ["./**/*.{ts,tsx}"],
-  "coverageThreshold": {
-    "global": {
-      "lines": 0,
-      "functions": 0,
-      "branches": 0,
-      "statements": 0
-    }
-  }
+  "collectCoverageFrom": [
+    "./**/*.{ts,tsx}"
+  ]
 }

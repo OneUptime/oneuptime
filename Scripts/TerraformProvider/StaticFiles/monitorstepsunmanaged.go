@@ -79,6 +79,8 @@ var monitorStepsNeverKept = map[string]bool{
 	// Filled in for a probe and never stored (MonitorStep.toDatabaseJSON).
 	"totpSecrets":        true,
 	"secretValuesToHide": true,
+	"useHeadRequest":     true,
+	"checkDnssec":        true,
 }
 
 /*

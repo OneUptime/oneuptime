@@ -35,7 +35,7 @@ Allez dans **Maintenance planifiée → Paramètres → Modèles de maintenance*
 
 ### Nommer le modèle
 
-Dans **Informations du modèle**, donnez-lui un **Nom du modèle** et une **Description du modèle**, pour que votre équipe sache quand l'utiliser. Les deux sont obligatoires.
+Dans **Informations du modèle**, donnez-lui un **Nom du modèle** et, si vous le souhaitez, une **Description du modèle**, pour que votre équipe sache quand l'utiliser.
 
 ### Décrire l'événement
 
@@ -50,7 +50,7 @@ Dans **Ressources affectées**, choisissez les **Moniteurs**, le **Changer le st
 Dans **Récurrent**, laissez **Événement récurrent** désactivé pour un modèle que vous utilisez à la main, ou activez-le, choisissez sa fréquence et son **Fuseau horaire**, et fixez les heures du premier événement dans **Premier événement**. Cliquez sur **Suivant** pour relire la vérification, puis créez le modèle.
 :::
 
-Un modèle demande **Changer le statut du moniteur en** même quand il ne nomme aucun moniteur : le statut s'applique aussi aux moniteurs que vous ajoutez quand vous planifiez un événement à partir de lui. Sous **Autres ressources affectées**, un modèle accepte des hôtes, des clusters Kubernetes, des hôtes Docker, des hôtes Podman et des services.
+Un modèle demande **Changer le statut du moniteur en** même quand il ne nomme aucun moniteur : le statut s'applique aussi aux moniteurs que vous ajoutez quand vous planifiez un événement à partir de lui. Sous **Autres ressources affectées**, un modèle accepte les mêmes ressources qu'un événement de maintenance : hôtes, clusters, bases de données, ressources cloud, sites réseau, services et plus encore.
 
 ## Ce qu'un modèle remplit
 
@@ -142,7 +142,7 @@ Ouvrez le modèle et vérifiez son **Fuseau horaire** : ses événements gardent
 :::
 
 :::details Il manque à un événement issu d'un modèle une ressource que j'avais choisie
-Sous **Autres ressources affectées**, un modèle accepte des hôtes, des clusters Kubernetes, des hôtes Docker, des hôtes Podman et des services. Ajoutez les autres types de ressources à l'événement lui-même, avec **Modifier** sur sa carte **Ressources affectées**.
+Sous **Autres ressources affectées**, un modèle accepte les mêmes types de ressources qu'un événement de maintenance. Vous pouvez aussi les ajuster sur l'événement lui-même avec **Modifier** sur sa carte **Ressources affectées**.
 :::
 
 ## Prochaines étapes

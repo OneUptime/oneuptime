@@ -47,7 +47,18 @@ import path from "path";
  */
 
 const PROBE_CONFIG: string = fs.readFileSync(
-  path.join(__dirname, "..", "..", "..", "Probe", "Config.ts"),
+  path.join(
+    __dirname,
+    "..",
+    "..",
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-probe",
+    "src",
+    "config.rs",
+  ),
   "utf8",
 );
 
@@ -73,7 +84,9 @@ describe("the probe's port", () => {
   test("is 5140, the probe's own default, so the guide and the probe agree", () => {
     expect(SYSLOG_PORT).toBe(5140);
     expect(SYSLOG_PORT).toBe(DEFAULT_SYSLOG_RECEIVER_PORT);
-    expect(PROBE_CONFIG).toContain("DEFAULT_SYSLOG_RECEIVER_PORT");
+    expect(PROBE_CONFIG).toContain(
+      'env.parse_port("PROBE_SYSLOG_RECEIVER_PORT", 5140,',
+    );
   });
 });
 

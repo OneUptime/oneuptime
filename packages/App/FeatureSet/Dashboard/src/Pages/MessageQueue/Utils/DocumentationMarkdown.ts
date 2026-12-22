@@ -100,14 +100,12 @@ import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 /*
  * Spans a destination needs inside one discovery window before traces
  * create a queue for it (DEFAULT_MESSAGE_QUEUE_MIN_SPANS in
- * Common/Server/Utils/Telemetry/MessageQueueDiscovery, which a self-hosted
- * install changes with MESSAGE_QUEUE_MIN_SPANS). That module is server code
- * the dashboard bundle cannot import, so the number is repeated here and
- * MessageQueueSetupGuide.test holds it equal to the server's.
+ * Common/Server/Utils/Telemetry/MessageQueueDiscovery). That module is
+ * server code the dashboard bundle cannot import, so the number is repeated
+ * here and MessageQueueSetupGuide.test holds it equal to the server's.
+ * MESSAGE_QUEUE_MIN_SPANS no longer changes it (#14400).
  */
 export const MESSAGE_QUEUE_GUIDE_MIN_SPANS: number = 3;
-export const MESSAGE_QUEUE_MIN_SPANS_ENV_NAME: string =
-  "MESSAGE_QUEUE_MIN_SPANS";
 
 export const MESSAGE_QUEUE_DOCS_PATH: string = "/docs/telemetry/queues";
 
@@ -1540,7 +1538,7 @@ function verificationStep(context: GuideContext): SetupGuideStep {
 
   if (!context.queue) {
     lines.push(
-      `Send a few messages through your queues. Every ${MESSAGE_QUEUE_DISCOVERY_INTERVAL_MINUTES}${NO_BREAK_SPACE}minutes OneUptime reads the last ${MESSAGE_QUEUE_DISCOVERY_WINDOW_MINUTES}${NO_BREAK_SPACE}minutes of spans and lists, under **Queues**, each destination at least ${MESSAGE_QUEUE_GUIDE_MIN_SPANS} of them name (spans of any kind but SERVER). On a self-hosted OneUptime, \`${MESSAGE_QUEUE_MIN_SPANS_ENV_NAME}\` sets that number.`,
+      `Send a few messages through your queues. Every ${MESSAGE_QUEUE_DISCOVERY_INTERVAL_MINUTES}${NO_BREAK_SPACE}minutes OneUptime reads the last ${MESSAGE_QUEUE_DISCOVERY_WINDOW_MINUTES}${NO_BREAK_SPACE}minutes of spans and lists, under **Queues**, each destination at least ${MESSAGE_QUEUE_GUIDE_MIN_SPANS} of them name (spans of any kind but SERVER).`,
       "",
     );
     const creates: Array<string> = [];

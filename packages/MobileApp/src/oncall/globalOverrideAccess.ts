@@ -201,7 +201,8 @@ export function readId(value: unknown): string {
 
 /*
  * The rows a `project-permissions` header carries for `projectId`, or null
- * when it carries none that can be read - or names another project.
+ * when it carries none that can be read - or names another project. A
+ * server before #13705 sends the snapshot in that header.
  */
 export function readProjectPermissionRows(
   header: unknown,
@@ -219,7 +220,20 @@ export function readProjectPermissionRows(
     return null;
   }
 
-  if (!parsed || typeof parsed !== "object") {
+  return readProjectPermissionSnapshotRows(parsed, projectId);
+}
+
+/*
+ * The rows a snapshot of the person's permissions in `projectId` holds, as
+ * the header above carries it or GET /api/permission-snapshot answers it -
+ * read, not as text - or null when it holds none that can be read, or
+ * names another project.
+ */
+export function readProjectPermissionSnapshotRows(
+  parsed: unknown,
+  projectId: string,
+): Array<ProjectPermissionRow> | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return null;
   }
 

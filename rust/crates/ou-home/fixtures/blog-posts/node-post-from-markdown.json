@@ -1,0 +1,41 @@
+{
+ "about": "Node's answers: BlogPost.getPostFromMarkdown on each README text, [text, the post's Markdown].",
+ "cases": [
+  [
+   "# Title\n\nAuthor: [devneelpatel](https://www.github.com/devneelpatel)\n\nTags: PWA, Web\n\nDescription: Why PWAs.\n\nThe body.\n\n## A section\n\nMore.\n",
+   "The body.\n\n## A section\n\nMore."
+  ],
+  [
+   "  \nNo header lines at all.\n  ",
+   "  \nNo header lines at all.\n  "
+  ],
+  [
+   "Body first\n# Title later\nAuthor: x\n",
+   "Body first"
+  ],
+  [
+   "## Only a section\n\nText\n",
+   "Text"
+  ],
+  [
+   "#\nAuthor:\nDescription:\nTags:\n\n\n  body  \n\n",
+   "body"
+  ],
+  [
+   "# Title\r\nAuthor: [a](b)\r\n\r\nBody\r\n",
+   "Body"
+  ],
+  [
+   "Tags: one\nTags: two\nDescription: d1\nDescription: d2\n# T1\n# T2\nAuthor: a1\nAuthor: a2\n",
+   "Tags: two\nDescription: d2\n# T2\nAuthor: a2"
+  ],
+  [
+   " Author: indented\n# Title\n body \n",
+   "Author: indented\n body"
+  ],
+  [
+   "",
+   ""
+  ]
+ ]
+}

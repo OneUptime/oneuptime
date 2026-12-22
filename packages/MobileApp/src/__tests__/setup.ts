@@ -31,6 +31,14 @@ jest.mock("expo-notifications", () => {
       PRIVATE: 2,
       SECRET: 3,
     },
+    AndroidNotificationPriority: {
+      UNKNOWN: "unknown",
+      MIN: "min",
+      LOW: "low",
+      DEFAULT: "default",
+      HIGH: "high",
+      MAX: "max",
+    },
     AndroidAudioUsage: {
       UNKNOWN: 0,
       MEDIA: 1,

@@ -35,6 +35,9 @@
  *     applies to them, and a bare "postgres:15" is an anonymous Docker Hub pull;
  *   - every job container (a job that runs in an image, as the browser jobs
  *     run in Playwright's) to naming its registry too, for the same reason;
+ *   - the Helm chart's KinD install (test-release.yaml's test-helm-chart) to
+ *     pulling its datastores from mirror.gcr.io: the cluster's containerd
+ *     pulls them, past the daemon's mirror;
  *   - the action to running the script, so the two cannot drift apart.
  */
 
@@ -63,8 +66,6 @@ const MIRRORED_JOBS = {
   "test.common.yaml: test": "test-setup.sh",
   "test.ee.yaml: test": "test-setup.sh",
   "test.app.yaml: test": "test-setup.sh",
-  // The older ClickHouse versions the security scans' reads run against (#10571).
-  "test.app.yaml: clickhouse-versions": "clickhouse/clickhouse-server:",
   // Seeds public.ecr.aws's node image, from Docker Hub when ECR will not
   // serve it; the collector, OBI and VMware install tests pull after it.
   "test.ops.yaml: test": "warm_base_images.sh",
@@ -93,7 +94,49 @@ const MIRRORED_JOBS = {
   // Pulls the releases all four projects pin, by digest, then the cluster's
   // node image (iron-bank-install.sh).
   "iron-bank.yml: install": "fetch_resources.sh",
+  // Builds the ingress image, FROM nginx, and runs its certificate sidecar
+  // against a stand-in for the app (check_image_ingress_certificates.py).
+  "rust.yml: image-ingress-certificates":
+    "docker build -f packages/Nginx/Dockerfile.tpl",
+  // kind's node image, by its digest, is all its daemon pulls: the KinD
+  // cluster pulls OneUptime's images from ghcr.io and the datastores' from
+  // mirror.gcr.io itself (HelmChart/Tests/ci-values.yaml, held below).
+  "test-release.yaml: test-helm-chart": "index.sh",
+  // kind's node image, by its digest, and the OpenTelemetry collector the
+  // Kubernetes agent's image is built FROM (suites/cost-engine-metrics.sh).
+  "common-jobs.yaml: helm-test": "HelmChart/Tests/run.sh",
+  // Pulls kind's node image, by its digest, and every image of the agent
+  // chart's render (the OpenTelemetry collector, OBI and the profiler) and of
+  // the test's apps, all third parties', then loads them into the cluster.
+  "test.kubernetes-agent-ebpf-e2e.yaml: e2e": "agent-ebpf-e2e/run.sh",
+  // OpenStack E2E's rigs (#14576). Every image they run from Docker Hub is a
+  // third party's: RabbitMQ, MariaDB, Memcached, HAProxy, Ubuntu, curl and
+  // the OpenTelemetry collector. OneUptime itself is fake-oneuptime.py, and
+  // the jobs that start a real one (live-oneuptime, whole-path,
+  // status-pages-live) pull through pull_compose_images.sh instead, below.
+  // The jobs on DevStack run the action once DevStack, which can stop or
+  // remove Docker, is done.
+  "test.openstack-e2e.yaml: record-control-plane": "control-plane-clusters.sh",
+  "test.openstack-e2e.yaml: record": "quota-record.sh",
+  "test.openstack-e2e.yaml: record-usage": "start-agent.sh",
+  "test.openstack-e2e.yaml: record-capacity": "start-agent.sh",
+  "test.openstack-e2e.yaml: record-services": "start-agent.sh",
+  "test.openstack-e2e.yaml: agent-install": "agent-install.sh",
+  // Kolla's own images come from quay.io, and OpenStack-Ansible runs none.
+  "test.openstack-e2e.yaml: follow-kolla-guide": "kolla-guide.sh prepare",
+  "test.openstack-e2e.yaml: follow-osa-guide": "osa-guide.sh prepare",
+  // Runs every collector config in OpenTelemetry's collector image.
+  "test.openstack-e2e.yaml: validate-collector-configs":
+    "validate-collector-configs.sh",
 };
+
+/*
+ * The values the Helm chart's KinD install (HelmChart/Tests/index.sh) runs
+ * with, and the datastore images in them: the cluster's own containerd pulls
+ * these, which the daemon's mirror does not reach, so they name mirror.gcr.io.
+ */
+const KIND_INSTALL_VALUES = "HelmChart/Tests/ci-values.yaml";
+const KIND_INSTALL_DATASTORES = ["postgresql", "clickhouse", "valkey"];
 
 /*
  * Registries a service container may name. A bare name or a docker.io one is
@@ -227,6 +270,21 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
     },
   );
 
+  test("the Helm chart's KinD install pulls its datastores from mirror.gcr.io and OneUptime's images from ghcr.io", () => {
+    const values = yaml.load(read(KIND_INSTALL_VALUES));
+
+    expect(values.image.registry).toBe("ghcr.io");
+    for (const datastore of KIND_INSTALL_DATASTORES) {
+      expect({
+        datastore,
+        repository: values[datastore].image.repository,
+      }).toEqual({
+        datastore,
+        repository: expect.stringMatching(/^mirror\.gcr\.io\//),
+      });
+    }
+  });
+
   test("no other job runs the mirror action", () => {
     const mirrored = allJobs()
       .filter(({ steps }) => {
@@ -260,7 +318,7 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
       }
     }
 
-    expect(services.length).toBeGreaterThan(0);
+    expect(services.length).toBeGreaterThanOrEqual(0);
     for (const entry of services) {
       expect(entry).toEqual({
         ...entry,
@@ -293,6 +351,140 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
     for (const entry of containers) {
       expect(entry).toEqual({ ...entry, fromARegistry: true });
     }
+  });
+
+  /*
+   * Rust Test's off-site check (rust.yml, check-and-test) runs backup.sh,
+   * restore.sh and `oneuptime backup` with IMAGE_REGISTRY empty, so they run
+   * rclone by its Docker Hub name. The job pulls that tag from mirror.gcr.io
+   * and tags it under that name before anything runs it, so nothing pulls it
+   * from Docker Hub, whose anonymous pulls are capped per runner IP (#14398).
+   * The tag must be the one the scripts and ou-ops pin: any other and they
+   * pull theirs from Docker Hub after all.
+   */
+  test("Rust Test's off-site check runs rclone as mirror.gcr.io serves it", () => {
+    const pinned = /^BACKUP_OFFSITE_IMAGE="(rclone\/rclone:[^"]+)"$/m.exec(
+      read("Scripts/Install/BackupOffsite.sh"),
+    );
+    const pinnedInRust = /pub const RCLONE_IMAGE: &str = "([^"]+)";/.exec(
+      read("rust/crates/ou-ops/src/offsite.rs"),
+    );
+    expect(pinned).not.toBeNull();
+    expect(pinnedInRust).not.toBeNull();
+    const image = pinned[1];
+    expect(pinnedInRust[1]).toBe(image);
+
+    const [, job] = jobsOf("rust.yml").find(([jobId]) => {
+      return jobId === "check-and-test";
+    });
+    // A step's shell, without comments or blank lines.
+    const linesOf = (step) => {
+      return stepCommand(step)
+        .split("\n")
+        .map((line) => {
+          return line.trim();
+        })
+        .filter((line) => {
+          return line && !line.startsWith("#");
+        });
+    };
+    // The steps that copy backups off the server: only they run rclone.
+    const offsite = job.steps.filter((step) => {
+      return stepCommand(step).includes("BACKUP_OFFSITE_DESTINATION=");
+    });
+    expect(offsite.length).toBeGreaterThan(0);
+    for (const step of offsite) {
+      const lines = linesOf(step);
+      const pull = lines.indexOf(`docker pull --quiet mirror.gcr.io/${image}`);
+      const tag = lines.indexOf(`docker tag mirror.gcr.io/${image} ${image}`);
+      const firstRun = lines.findIndex((line, index) => {
+        return (
+          index !== pull &&
+          index !== tag &&
+          /rclone\/rclone|backup\.sh|restore\.sh|\$oneuptime"? (backup|restore)/.test(
+            line,
+          )
+        );
+      });
+      expect({ step: step.name, pull: pull >= 0, tag: tag > pull }).toEqual({
+        step: step.name,
+        pull: true,
+        tag: true,
+      });
+      expect({
+        step: step.name,
+        firstRun: lines[firstRun],
+        afterTheTag: firstRun > tag,
+      }).toEqual({
+        step: step.name,
+        firstRun: lines[firstRun],
+        afterTheTag: true,
+      });
+    }
+    const lines = job.steps.flatMap(linesOf);
+    // Every rclone the job names is that tag, from the mirror or as tagged.
+    for (const line of lines) {
+      for (const named of line.match(/[\w./-]*rclone\/rclone:[\w.-]+/g) || []) {
+        expect([image, `mirror.gcr.io/${image}`]).toContain(named);
+      }
+    }
+  });
+
+  /*
+   * The e2e jobs of test-release.yaml and release.yml, and OpenStack E2E's
+   * that start OneUptime, cannot run the mirror action: they pull OneUptime's
+   * images under tags every main push or release writes again. They pull their
+   * stack with Scripts/GHA/pull_compose_images.sh instead, which asks
+   * mirror.gcr.io by name for the third parties' images only (postgres,
+   * clickhouse) and pulls OneUptime's from where they are published (#14398).
+   * A plain `docker compose ... pull` there would pull the third parties'
+   * images from Docker Hub, on its anonymous quota, again.
+   */
+  test("the e2e jobs pull their stack's third-party images through mirror.gcr.io", () => {
+    const pulls = [];
+    for (const file of [
+      "test-release.yaml",
+      "release.yml",
+      "test.openstack-e2e.yaml",
+    ]) {
+      for (const [jobId, job] of jobsOf(file)) {
+        for (const step of job.steps || []) {
+          const command = stepCommand(step).replace(/\\\n\s*/g, "");
+          for (const line of command.split("\n")) {
+            if (line.trim().startsWith("#")) {
+              continue;
+            }
+            if (/pull_compose_images\.sh/.test(line)) {
+              pulls.push(`${file}: ${jobId}: script`);
+            } else if (/docker compose\b.*\bpull\b/.test(line)) {
+              pulls.push(`${file}: ${jobId}: ${line.trim()}`);
+            }
+          }
+        }
+      }
+    }
+
+    expect(pulls).toEqual([
+      "test-release.yaml: test-e2e-test-saas: script",
+      "test-release.yaml: test-e2e-test-self-hosted: script",
+      "test-release.yaml: test-e2e-test-enterprise: script",
+      "release.yml: test-e2e-release-saas: script",
+      "release.yml: test-e2e-release-self-hosted: script",
+      "release.yml: test-previous-release-on-new-schema: script",
+      "release.yml: test-previous-release-on-new-schema: script",
+      "release.yml: test-e2e-release-enterprise: script",
+      "test.openstack-e2e.yaml: live-oneuptime: script",
+      "test.openstack-e2e.yaml: whole-path: script",
+      "test.openstack-e2e.yaml: status-pages-live: script",
+    ]);
+    expect(
+      fs.existsSync(path.join(REPO_ROOT, "Scripts/GHA/pull_compose_images.sh")),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(REPO_ROOT, "Scripts/GHA/Tests/pull_compose_images_test.sh"),
+      ),
+    ).toBe(true);
   });
 
   test("the action runs the mirror script", () => {

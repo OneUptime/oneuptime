@@ -155,7 +155,7 @@ const openSideMenuAdvanced: OpenSideMenuAdvancedFunction = async (
  * next to the overview itself, open: they had a Configuration section of
  * their own, for that one entry (#9216).
  */
-const SLO_VIEW_FOLDED_SECTIONS: Array<string> = ["Rules", "Management"];
+const SLO_VIEW_FOLDED_SECTIONS: Array<string> = ["Rules", "Advanced"];
 
 type ProjectUrlFunction = (data: { projectId: string; path: string }) => string;
 

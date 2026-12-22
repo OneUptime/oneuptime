@@ -15,7 +15,7 @@
 
 - **メジャーバージョンは 1 つずつアップグレードします**（例: 6 → 7 → 8）。メジャーバージョンを飛ばさないでください。
 - **マイナーリリースとパッチリリースは自由に飛ばせます**（例: 8.1 → 8.4）。ただし、そのリリースノートに従ってください。
-- **アップグレードの前には毎回バックアップを取り**、それを復元できることを確認してください。
+- **アップグレードの前には毎回バックアップを取り**、[それを復元できることを確認してください](/docs/installation/disaster-recovery#復元のリハーサル)。
 
 ```mermaid title="メジャーバージョンを 1 つずつ"
 flowchart TB
@@ -47,22 +47,23 @@ PostgreSQL をバックアップし、ClickHouse のテレメトリが必要な�
 
 ノートは [下の表](#バージョンごとのノートを見つける) にあります。アップグレードの前に、ノートで求められている作業を行ってください。Helm の値の名前変更など、一部の手順は先に行う必要があります。
 
+マイナーリリースにも破壊的な変更が含まれます: 実行中のリリースと移行先のリリースの間にあるものを OneUptime がどこに一覧表示するかは、[リリース間の破壊的な変更](#リリース間の破壊的な変更) を参照してください。
+
 ### アップグレードを実行する
 
 :::tabs
 @tab Docker Compose
 ```bash
 git checkout release
-git pull
 npm run update
 ```
-`npm run update` は、既存の設定を変更せずに新しい設定を `config.env` に追加し、新しいイメージを取得して OneUptime を再起動します。
+`npm run update` は、既存の設定を変更せずに新しい設定を `config.env` に追加します。追加する設定はそれぞれ、それを説明する `config.example.env` のコメントの下に置かれ、その名前が表示されます。新しいイメージを取得して OneUptime を再起動します。実行中のバージョンを確認した後で、このフォルダーのファイルも更新します。更新がメジャーバージョンを飛ばすことになる場合は、何かを変更する前に止まり、各メジャーバージョンを順に適用するコマンドを表示します。取得に失敗したときは、Docker のエラーの下にそのことを示します: 実行していたリリースはそのまま動き続け、このフォルダーのファイルと `config.env` はすでに新しいリリースのものです。Docker がイメージを取得できるようになったら、`npm run update` をもう一度実行してください。
 @tab Kubernetes
 ```bash
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-リリース名と値ファイルは自分のものを使ってください。チャートは、新しい Pod がトラフィックを処理する前に、専用の Job でデータベースのマイグレーションを実行します。
+リリース名と値ファイルは自分のものを使ってください。チャートは、新しい Pod がトラフィックを処理する前に、専用の Job でデータベースのマイグレーションを実行します。`helm upgrade` はメジャーバージョンを飛ばすアップグレードを拒否し、マイグレーションの Job も同様に拒否します。各メジャーバージョンの最新のチャートを `--version` で順に適用してください。それでも飛ばす場合は、確認済みのバックアップを用意したうえで、そのアップグレードに限り `migrate.allowMajorSkip: true` を設定してください。
 :::
 
 ### 新しいバージョンを確認する
@@ -74,7 +75,52 @@ kubectl get pods -n <namespace>
 ```
 
 その後、最初の手順と同じようにバージョンをもう一度確認します。まだ目標のバージョンに達していない場合は、[データをバックアップする](#データをバックアップする) に戻って次のメジャーバージョンに進みます。
+
+後で古いバージョンが再び動いた場合 (ロールバックや、`config.env` に残った古い `APP_TAG` など)、**管理者ダッシュボード → OneUptime のヘルス** に、新しいバージョンがデータベースを移行したことが表示されます。古いバージョンが知らない移行の数と、新しいバージョンが記録していれば、どのバージョンがいつから動いていたかが分かります。リリースノートでそのロールバックが安全とされていれば、何もする必要はありません。そうでなければ、新しいバージョンをもう一度動かすか、アップグレード前に取ったバックアップを復元してください。
 :::
+
+### マイグレーションをもう一度実行する
+
+新しいバージョンは、マイグレーションでデータベースを最新の状態にします。マイグレーションが失敗したり終わらなかったりすると、 **管理者ダッシュボード → OneUptime のヘルス** にエラーとともにそう表示されます。エラーが示すものを直してから、マイグレーションをもう一度実行します:
+
+:::tabs
+@tab Docker Compose
+アプリは起動時にマイグレーションを実行します。ログを読んでから、OneUptime を再起動します:
+```bash
+npm run logs -- app
+npm stop
+npm start
+```
+@tab Kubernetes
+チャートの Job がマイグレーションを `helm upgrade` ごとに一度実行するため、Pod を再起動してもマイグレーションはもう一度実行されません。Job のログを読み、Job を削除してから、リリースが使っている値とチャートのバージョンで、リリースをもう一度アップグレードします:
+```bash
+kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
+kubectl delete job -n <namespace> -l app=<release>-migrate
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
+```
+`helm list -n <namespace>` には、リリースとそのチャートが、バージョン `18.4.0` なら `oneuptime-18.4.0` のように表示されます。Argo CD では、Job を削除して同期します。`migrate.enabled: false` の場合は Pod が起動時にマイグレーションを実行するため、代わりに Pod を再起動します。
+:::
+
+### 1 つのコマンドでアップグレードする
+
+Docker Compose では、`npm run upgrade` がアップグレード全体をステップごとに実行し、最初に失敗したステップで止まって、何をそのままにしたかを表示します:
+
+1. **何かを変更する前にチェックします**: 実行中のバージョンと移行先のバージョン、メジャーバージョンの飛ばし、新しいイメージを置くディスクの空き容量、両バージョン間の破壊的な変更 (ターミナルでは、続けるかどうかを尋ねます)、そして `npm run doctor` です。`npm run doctor` が直すべきとするものは、どれもその名前を示してアップグレードを止めます。見つかったものを残したままアップグレードするには、`ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade` を実行します。新しいバージョンが適用するデータベースマイグレーションの数も表示します。
+2. **PostgreSQL をバックアップします**: Enterprise Edition のバックアップを設定している場合は、 [アップグレードの前に取るバックアップ](#アップグレードの前に取るバックアップ) のとおり、実行中のアプリがバックアップを取ります。そうでなければ `npm run backup` が実行されます。`ONEUPTIME_SKIP_BACKUP=true` でバックアップを省けます。
+3. **このフォルダーを新しいバージョンに移します**。`npm run update` と同じように行い、新しいイメージを取得するか、`ONEUPTIME_UPDATE_BUNDLE` が指定するリリースバンドルからイメージを読み込みます。
+4. **新しいバージョンのマイグレーションを適用します**。専用のコンテナーで実行し、その間も実行中のバージョンが、ステータスページも含めて応答し続けます。
+5. **新しいバージョンを起動します。** 最初にアプリが再起動しますが、実行するマイグレーションはもう残っていません。アプリが応答するまで、ingress はキャッシュからステータスページを返します。その後、`npm start` が起動したものをチェックします。
+6. **もう一度 `npm run doctor` を実行します**。アップグレード以降に現れたものと消えたもの、そして直すべきものが新しいバージョンとともに現れた場合は、戻す方法 (`npm run rollback`) を表示します。
+
+```bash
+npm run upgrade
+```
+
+`npm run update` と、`docker compose pull` に続く `npm start` も、引き続き使えます。その場合はアプリが起動時にマイグレーションを適用し、それが終わるまでステータスページは応答しません。
+
+### アップグレードのレポート
+
+どの方法で実行したかにかかわらず、各アップグレードは、新しいバージョンが起動した 15 分後に **管理者ダッシュボード → OneUptime のヘルス → ヘルスログ** にレポートを残します。レポートには、移行元と移行先のバージョンと、かかった時間 (アップグレード前に取ったバックアップ、またはマイグレーションの開始から、新しいバージョンの起動まで) が示されます。新しいバージョンが適用したデータベースマイグレーションと、アップグレード以降に現れたり消えたりした OneUptime のヘルスの検出事項も一覧表示されます。マスター管理者にはメールでも届きます。古いバージョンに戻したときもレポートが残ります。
 
 ### バージョンごとのノートを見つける
 
@@ -91,6 +137,204 @@ kubectl get pods -n <namespace>
 | [9 → 10](#oneuptime-9-10-へのアップグレード) | 何もありません。 |
 | [8 → 9](#oneuptime-8-9-へのアップグレード) | Helm では、値から `oneuptimeIngress` の上書きを削除します。 |
 | [7 → 8](#oneuptime-7-8-へのアップグレード) | Helm では、Postgres、Redis、ClickHouse の新しい値の構造に移行します。先にバックアップを取ってください。 |
+
+### リリース間の破壊的な変更
+
+破壊的な変更は、メジャーバージョンだけでなく、マイナーリリースにも含まれることがあります。各リリースのノートは Breaking changes の下にそれらを挙げ、それぞれの見出しが何をすべきかを示します。アップグレードする前に、実行中のリリースと移行先のリリースの間にあるものを読んでください。OneUptime は、新しいリリースから順にそれらを一覧表示します:
+
+| 場所 | タイミング | 読み取る元 |
+| --- | --- | --- |
+| `npm run update` | 何かをバックアップする前、イメージを取得する前、このフォルダーのファイルを移動する前。ターミナルでは続行するかどうかを尋ね、`n` と答えると何も変更せずに止まります。ターミナルに誰もいない場合は続行します。 | 更新先のリリースに含まれる一覧 |
+| 管理者ダッシュボードのエディションラベルと OneUptime のヘルス | 新しいリリースが出ている間 | 毎日の [アップデートの確認](/docs/self-hosted/update-checks) が読み取る、GitHub 上の各リリースのノート |
+
+`npm run update` は GitHub への経路を必要としません。Helm でアップグレードする場合や、この一覧を表示しないリリースから更新する場合は、間にある各リリースのノートを [GitHub](https://github.com/OneUptime/oneuptime/releases) で読んでください。
+
+### 既定値が変わった設定
+
+`config.env` は `config.example.env` のコピーとして始まるため、インストールしたリリースの既定値を保持しています。後のリリースが意図的に既定値を変えると、`npm run update` は自分で設定した値をそのまま残し、古い既定値のままの設定についてはこの表のとおりにします。新しい既定値を設定するか、新しい既定値が OneUptime の動作を変える場合は、そう伝えて設定をそのままにします。どちらの場合も、設定、その古い値と新しい値、理由を表示します。変更した設定の上には、そう書いたコメントを書き込み、その設定を変更するのは一度だけです。どのリリースも出荷したことのない値は決して変更しません。`npm run doctor` は、古い既定値のままのすべての設定を一覧表示します。
+
+| 設定 | 古い既定値 | 新しい既定値 | 理由 | `npm run update` の動作 |
+| --- | --- | --- | --- | --- |
+| `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | `false`（18.0.0 まで） | `true` | ClickHouse は、テレメトリ、監査ログのエントリ、メトリクスを保存してから受信を確認するため、拒否された書き込みは失われずに再試行されます。 | 新しい既定値を設定する |
+| `LOG_LEVEL` | `ERROR`（18.4.0 まで） | `INFO` | 保存できなかったテレメトリなど、OneUptime の警告もログに記録されます。 | 新しい既定値を設定する |
+| `VAPID_SUBJECT` | `mailto:support@oneuptime.com`（18.4.0 まで） | 空 | 空の場合、ブラウザーの通知を配信するプッシュサービスには、連絡先としてサーバー自身のアドレス（`https://` と `HOST`）が渡されます。 | 新しい既定値を設定する |
+| `DATABASE_BACKUP_PASSWORD`、`DATABASE_RESTORE_PASSWORD` | `${DATABASE_PASSWORD}`（18.0.0 まで） | 空 | 空の場合、`backup.sh` と `restore.sh` は `DATABASE_PASSWORD` を使います。 | 新しい既定値を設定する |
+| `SESSION_REPLAY_ENABLED_BY_DEFAULT` | `true`（18.0.0 まで） | `false` | セッションリプレイは、オンにするまですべてのプロジェクトでオフになるため、録画が先に ClickHouse のディスクをいっぱいにすることはありません。 | そう伝えて、そのままにする |
+| `DATABASE_BACKUP_DIRECTORY`、`DATABASE_RESTORE_DIRECTORY` | `/Backups`（18.0.0 まで） | `./Backups` | `./Backups` は `config.env` の隣にある `Backups` フォルダーで、サーバーのルートに `/Backups` フォルダーが存在しない限り、`/Backups` も同じ場所を指します。 | そう伝えて、そのままにする |
+| `DATABASE_RESTORE_FILENAME` | `db-31.backup`（18.4.0 まで） | 空 | 空の場合、`npm run restore` は最新のバックアップを復元し、確認する前にその作成日時を表示します。 | 新しい既定値を設定する |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` と `1610612736`（18.4.0 まで） | 空 | `probe-1` は合成チェックをメモリの上限に合わせます。両方が空の間、メモリが 16 GB 未満のサーバーでは `npm start` がこの上限を与えます。 | そう伝えて、そのままにする |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`（18.4.0 まで） | 空 | `probe-2` は合成チェックを与えられたメモリの上限に合わせ、上限がなければこれまでどおり動きます。 | 新しい既定値を設定する |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`（18.4.0 まで） | `true` | TLS では、OneUptime は `DATABASE_SSL_CA` の CA か公開 CA が `DATABASE_HOST` に対して署名した証明書だけを受け入れます。 | 新しい既定値を設定する。ただし `config.env` が PostgreSQL への TLS を有効にしている場合は、そう伝えて、そのままにする |
+| `VALKEY_HOST` | `valkey`, up to 18.8.0 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it (`ONEUPTIME_TIERS_ON_OTHER_HOSTS`): then says so, and leaves it |
+
+スタンドアロン・クイックスタートには `npm run update` がありません: [そのアップデート](/docs/installation/docker-compose#クイックスタートをアップデートする) はファイルをもう一度ダウンロードし、それによって `.env` が指定していないすべての設定に新しい既定値が入りますが、事前には何も伝えません。そのため、`.env` で TLS 経由の自分の PostgreSQL に向けているクイックスタートが 18.4.0 より後のリリースを動かすと、OneUptime はデータベースの証明書を確認し、確認に通らなければ接続しません。アップデートの前に、公開 CA が署名したものでなければ、証明書に署名した CA を `.env` の `DATABASE_SSL_CA` に入れてください。または、そこで `DATABASE_SSL_REJECT_UNAUTHORIZED=false` を設定すると、これまでどおり確認せずに接続します。
+
+古い既定値を残すには、`config.env` の `ONEUPTIME_KEEP_OLD_DEFAULTS` にその設定を指定します。二つ以上ならカンマで区切って `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL` のように書き、すべてを残すなら `true` を設定します。そうすると `npm run update` はそれらの設定をそのままにし、`npm run doctor` もそれらを一覧表示しなくなります。一回の更新に限ってすべてを残すには、`ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update` を実行します。
+
+`TELEMETRY_WAIT_FOR_ASYNC_INSERT` を `false` にして OneUptime を実行している間は、残したかどうかにかかわらず、OneUptime のヘルスが警告します。Kubernetes では、値ファイルが省略したものにはチャートの既定値が適用されますが、18.1.0 より前のチャートからコピーした値ファイルには `telemetryWaitForAsyncInsert: false` が含まれています。これを `true` にするか削除してから、`helm upgrade` を実行してください。
+
+### データストアのバージョン
+
+OneUptime は、自分のものを指定しない限り、独自の PostgreSQL、ClickHouse、Valkey を実行します。リリースがそのどれかを別のバージョンに移すときは、そのリリースノートの冒頭に、古いバージョンと新しいバージョンとともにそう書かれています。イメージは `postgres`（CloudNativePG では `ghcr.io/cloudnative-pg/postgresql`）、`clickhouse/clickhouse-server`、そして 13.0.0 で `redis` に代わった `valkey/valkey` です。次のリリースがそれらを移しました:
+
+| リリース | データストア | インストール | 移行前 | 移行後 |
+| --- | --- | --- | --- | --- |
+| 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
+| 18.1.0 | PostgreSQL | Helm と CloudNativePG | `latest` | `17` |
+| 17.1.0 | ClickHouse | Docker Compose と Helm | `26.7` | `26.7.38.18` |
+| 13.0.0 | Valkey | Docker Compose | `redis:7.0.12` | `valkey/valkey:9.1-alpine` |
+| 13.0.0 | Valkey | Helm | `redis:alpine` | `valkey/valkey:9.1-alpine` |
+| 11.6.1 | ClickHouse | Docker Compose | `25.7` | `26.7` |
+| 11.6.1 | ClickHouse | Helm | `latest` | `26.7` |
+| 11.0.2 | Redis | Helm | `redis:latest` | `redis:alpine` |
+| 8.0.5438 | ClickHouse | Docker Compose | `23.7` | `25.7` |
+| 8.0.5124 | PostgreSQL、ClickHouse、Redis | Helm | Bitnami のチャート | `latest` |
+| 7.0.738 | PostgreSQL | Docker Compose | `latest` | `15` |
+| 7.0.452 | ClickHouse | Docker Compose | `23.2` | `23.7` |
+| 7.0.452 | Redis | Docker Compose | `redis:7.0.3` | `redis:7.0.12` |
+
+Helm では、Altinity オペレーターの ClickHouse はチャート自身の ClickHouse と一緒に移ります。それを導入した 10.5.36 から 11.6.1 までは `latest` で動いていました。CloudNativePG も 10.5.36 で `latest` として導入されました。
+
+移行が、アップグレードと戻すことにとって意味すること:
+
+- PostgreSQL は、古いか新しいかを問わず、別のメジャーバージョンが作ったデータでは起動しません。メジャーバージョンを移すにはダンプと復元が必要で、どのリリースもそれを代わりに行わないため、そのような移行をまたいで戻すには、移行前のバックアップが必要です。Docker Compose は 7.0.738 から 15 を実行しています。
+- ClickHouse は古い ClickHouse が書いたものを読めますが、古い ClickHouse は新しいものが書いたものを読めないことがあります。新しいバージョンへの移行をまたいで戻る場合（11.6.1 からそれより前のリリースへ戻る場合など）、アップグレード前の ClickHouse のバックアップが必要になることがあります。`26.7.38.18` から `26.7` に戻る場合は、同じバージョンの中にとどまります。
+- Valkey が保持するのはレコードではなくキューとキャッシュされた値で、エンジンが変わると、 [OneUptime 12 → 13 へのアップグレード](#oneuptime-12-13-へのアップグレード) のとおり空の状態で起動します。古いエンジンに戻って失うのは、保持していたジョブだけです。
+
+`npm run rollback` と `helm rollback` は、データストアのイメージもほかと一緒に戻すため、表の行をまたいで戻ると、新しいイメージが残したデータで古いイメージが起動します。
+
+#### 18.1.0 より前の Helm の PostgreSQL
+
+18.1.0 まで、チャートは `postgres:latest`（CloudNativePG では `ghcr.io/cloudnative-pg/postgresql:latest`）を実行していたため、インストールのデータは、インストールを始めたときに最新だった PostgreSQL の形式になっています。8.0.5124 以降で始めたインストールでは 17 以降です。18.1.0 は 15 を（CloudNativePG では 17 を）指定し、PostgreSQL は新しいメジャーバージョンが作ったデータでは起動しません。`latest` を実行していたインストールを 18.1.0 以降にアップグレードする前に、そのデータのメジャーバージョンを確認してください:
+
+```bash
+kubectl exec -n <namespace> my-oneuptime-postgresql-0 -c postgresql -- cat /var/lib/postgresql/data/data/PG_VERSION
+```
+
+`15` でない場合は、次のように、そのバージョンを値ファイルで指定し続けてください:
+
+```yaml
+postgresql:
+  image:
+    tag: "17"
+```
+
+先にアップグレードした場合、PostgreSQL の Pod は PostgreSQL が起動する前に `Init:Error` で止まり、`kubectl logs -n <namespace> my-oneuptime-postgresql-0 -c check-data-version` に設定すべきタグが示されます。そのタグを設定して、もう一度 `helm upgrade` を実行してください。データは何も変わりません。
+
+CloudNativePG では、クラスターのプライマリの `psql` で `SHOW server_version;` を実行するとバージョンがわかり、`ghcr.io/cloudnative-pg/postgresql:18` のように `postgresOperator.cnpg.imageName` でそれを指定し続けられます。`helm upgrade` はそれより古いバージョンを拒否し、維持すべきイメージを示して、何も変更しません。
+
+#### 自分のデータストア
+
+OneUptime が自身のものの代わりに接続する外部の PostgreSQL、ClickHouse、Valkey（Helm では `externalPostgres`、`externalClickhouse`、`externalValkey`）は、OneUptime と一緒には移りません。表の最新の行が示すバージョンを実行してください。PostgreSQL 15 以降、ClickHouse `26.7.38.18` 以降の 26.7、Valkey 9.1、または [独自のキャッシュを運用している場合](#独自のキャッシュを運用している場合) で説明している Redis やマネージドキャッシュです。アップグレードが同梱のデータストアを移すときは、アップグレードの前に自分のものを移してください。
+
+#### サポートされるバージョン
+
+OneUptime のヘルスは、各データストアが実行していると伝えるバージョンを、OneUptime が動作するバージョンと比較します。OneUptime 自身のデータストアにも、独自のデータストアにも同じように行います:
+
+| データストア | OneUptime が動作する最も古いバージョン | テスト済みの最も新しいバージョン | 新規インストールで実行するバージョン |
+| --- | --- | --- | --- |
+| PostgreSQL | 15 | 17 | 17 |
+| ClickHouse | 26.7 | 26.7 | 26.7 |
+| Valkey | 7.2 | 9.1 | 9.1 |
+
+- 最も古いバージョンより古いバージョンは、直すべきものです: OneUptime のヘルスは、そのバージョンと、OneUptime が動作する最も古いバージョンを示します。
+- バージョンのサポート終了日 (そのプロジェクトが修正を止める日) の六か月前から、OneUptime のヘルスはその日と移行先のバージョンを示して警告し、その日を過ぎても警告します。[PostgreSQL のバージョニングポリシー](https://www.postgresql.org/support/versioning/) のとおり、PostgreSQL 15 のサポート終了日は 2027 年 11 月 11 日、16 は 2028 年 11 月 9 日、17 は 2029 年 11 月 8 日です。
+- テスト済みの最も新しいバージョンより新しいバージョンは、知っておく価値はありますが、直すべきものではありません: 知られている限り、OneUptime はそのバージョンで動作します。
+
+Valkey の代わりに Redis やマネージドのキャッシュを使っている場合、Valkey のバージョンは返されず、OneUptime のヘルスはそれについて何も示しません。
+
+PostgreSQL を新しいメジャーバージョンに移すには、ダンプとリストアが必要です:
+
+- Docker Compose では、[PostgreSQL を新しいメジャーバージョンに移す](/docs/installation/docker-compose#postgresql-を新しいメジャーバージョンに移す) のとおり、`npm run upgrade-postgres` が OneUptime 自身の PostgreSQL を 15 から 17 に移し、古いデータを残します。新規インストールは最初から 17 を実行します: `npm start` は、PostgreSQL が初めて起動する前に `config.env` に `POSTGRES_VERSION=17` を設定します。
+- Kubernetes では、データのあるインストールのチャートの PostgreSQL は 15 のままです。PostgreSQL 17 はそのデータでは起動しないためです。`postgresOperator.cnpg.migrateFrom: standalone` で 17 を実行する CloudNativePG に移すと、ダンプとリストアでコピーされるため、メジャーバージョンをまたいでも移せます。[チャートのガイド](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) を参照してください。新規インストールでは、最初に起動する前に `postgresql.image.tag: "17"` を設定できます。
+- 独自の PostgreSQL は、そのプロバイダーの説明どおりに移します。先にバックアップを取ってください。
+
+### リリースチャネル
+
+OneUptime は頻繁にリリースし、マイナーリリースにも破壊的な変更が含まれることがあります。インストールが従うチャネルを選んでください:
+
+| チャネル | 実行するもの | Docker Compose | Kubernetes |
+| --- | --- | --- | --- |
+| `release` | すべてのリリースを、出たらすぐに。既定です。 | `APP_TAG=release` または `enterprise-release` | 最新のチャート |
+| `stable` | 公開から一週間が経過し、修正リリースが出ていない最新のリリース。更新は少なく、どれも実績があります。 | `APP_TAG=stable` または `enterprise-stable` | 最新の stable リリースのチャートと `updateCheck.channel: stable` |
+
+stable チャネルは一日に一回、公開から 7 日が経過し、同じメジャーバージョンとマイナーバージョンの修正リリースが出ていない最新のリリースに移ります。メジャーバージョンを飛ばすことはなく、新しいメジャーバージョンに移るのは、そのバージョンで必要な作業をこのページのノートが示してからです。そのとき、そのリリースの [GitHub](https://github.com/OneUptime/oneuptime/releases) 上のノートは "Stable channel" で始まり、`stable` ブランチと、イメージの `stable` タグと `enterprise-stable` タグがそのリリースを指します。`release` は最新のリリースのままで、`APP_TAG=18.3.0` のように固定したバージョンはそのままです。
+
+- Docker Compose では、`config.env` で `APP_TAG=stable` を設定してから `npm run update` を実行します。このフォルダーを `stable` ブランチに移し、`APP_TAG=release` で `release` に従うのと同じように、以後はそのブランチに従います。実行中のリリースが最新の stable リリースより新しい場合は、何も変更する前に止まります: stable チャネルが実行中のリリースを追い越すまで、`APP_TAG` を実行中のリリースに設定してください。
+- Kubernetes では、`helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml` で最新の stable リリースのチャート (バージョンはリリースと同じです) にアップグレードし、値ファイルで `updateCheck.channel: stable` を設定します。
+
+stable チャネルでは、[アップデートの確認](/docs/self-hosted/update-checks) は stable リリースだけを提示し、エディションラベルとフッターのバッジは、インストールが stable チャネルに従っていることを示します。
+
+### ロールバック
+
+アップグレード前に実行していたリリースに戻ると、OneUptime のコードは戻りますが、データは戻りません。データベースのマイグレーションが逆方向に実行されることはありません。古いリリースは、新しいリリースが残したままのデータベース、つまり新しいスキーマとアップグレード以降に書き込まれたすべてのものの上で動きます。スキーマのマイグレーションは、一つ前のメジャーバージョンのリリースがそれが作るスキーマで動き続けられるように書かれており、`npm run rollback` は、何かを変更する前に、戻る先のリリース以降のマイグレーションを読みます。古いリリースが新しいデータベースで動けない場合は、代わりにアップグレード前に取ったバックアップを復元してください。そのバックアップ以降に書き込まれたものは失われます。いくつかのメジャーバージョンのノートには、それをまたいで戻るのにほかに何が必要かが書かれており、 [メジャーバージョンをまたいで戻す](#メジャーバージョンをまたいで戻す) に一覧があります。戻すと、PostgreSQL、ClickHouse、Valkey も古いリリースのイメージに戻ります。そのうちどの移行が同じデータのまま戻れるかは、 [データストアのバージョン](#データストアのバージョン) を参照してください。
+
+| インストール | 実行するもの | 残るもの | 代わりに復元するとき |
+| --- | --- | --- | --- |
+| Docker Compose | `npm run rollback` | データベース（新しいスキーマと、アップグレード以降に書き込まれたもの）。値を含む `config.env` と、ClickHouse のテレメトリ。 | `npm run rollback` が止まって古いリリースが作ったバックアップを示したとき、またはメジャーバージョンのノートにそう書かれているとき: `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
+| Helm を使う Kubernetes | `helm rollback my-oneuptime` | 新しいリリースのマイグレーションの Job が残したままのデータベースと、すべての永続ボリューム。 | メジャーバージョンのノートにそう書かれているとき: アップグレード前に取ったボリュームスナップショットまたは PostgreSQL のバックアップを復元します。 |
+| Helm と CloudNativePG を使う Kubernetes | `helm rollback my-oneuptime` | CloudNativePG のクラスターとそのデータ。チャートがその `Cluster` を削除することはありません。 | メジャーバージョンのノートにそう書かれているとき: CloudNativePG はボリュームスナップショットを、そこから始まる新しいクラスターとして復元します（`bootstrap.recovery`）。 |
+
+#### Docker Compose で戻す
+
+```bash
+npm run rollback
+```
+
+`npm run rollback` は、`npm start` と `npm run update` が記録した、このリリースの前に実行していたリリースに戻ります。別のリリースに戻るには、`ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback` のようにリリースを指定します。リリースのタグをチェックアウトし、`config.env` の `APP_TAG` をそのリリース（Enterprise Edition では `enterprise-` の接頭辞付き）に設定してから、リリースのイメージを取得し、リリース自身の compose ファイルで起動します。何かを変更する前に、そのリリース以降のスキーマのマイグレーションを読みます。そのどれかがリリースの使うものを削除または変更している場合は、何も変更せず、そのリリースが作った最新のバックアップを示します。`npm run update` と同じように、何かを変更する前に取得に必要なものを確認します。`ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` はこれらの確認を省きます。古いリリースのイメージを取得できないときは、Docker のエラーの下にそのことを示します: 実行していたリリースはそのまま動き続け、このフォルダーのファイルと `config.env` はすでに古いリリースのものです。Docker が取得できるようになったら、`npm run rollback` をもう一度実行してください。古いリリースに `npm run rollback` がない場合は `npm start` を実行します。
+
+古いリリースが作ったバックアップで戻るには、バックアップを指定します:
+
+```bash
+ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
+```
+
+バックアップの名前の末尾は、それを作ったリリースです。`npm run restore` は、復元する前にそのリリースを表示します。`npm run rollback` は、`restore.sh --rollback` でバックアップをデータベースの代わりに置き（置き換えるデータベースは先に保存され、バックアップのスキーマはそのまま保たれます）、その後、バックアップを作ったリリースをその上で起動します。バックアップ以降に書き込まれたものは失われます。そのときそのリリースのイメージを取得できなければ、`npm run rollback` が示すとおり、OneUptime はバックアップの上で停止したままになります: Docker が取得できるようになったら、`npm start` がその上でリリースを起動します。
+
+`npm run rollback` が戻れるのは 14.0.94 までです。それより古いリリースに戻るには、そのタグをチェックアウトし、`APP_TAG` をそれに設定して、`npm run pull` と `npm start` を実行します。
+
+`APP_TAG` は戻ったリリースのままになるため、`npm run update` は OneUptime をそこにとどめ、`ONEUPTIME_UPDATE_TO=<version> npm run update` で別のリリースに移せます。最新のリリースに再び追従するには、`APP_TAG` を `release`（Enterprise Edition では `enterprise-release`）に戻して更新します:
+
+```bash
+git checkout release
+node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release
+npm run update
+```
+
+#### Kubernetes で戻す
+
+```bash
+helm rollback my-oneuptime
+```
+
+`helm rollback` は、チャート、値、イメージを一つ前のリビジョンに戻します。`helm history my-oneuptime` でリビジョンを一覧表示でき、`helm rollback my-oneuptime <revision>` でそのどれかに戻れます。公開されているチャートのように `image.tag` がバージョンを指定している間は、イメージも戻ります。`release` はすべてのリリースに追従するため、Pod が最新のものをもう一度取得してしまいます。データベースは新しいリリースのマイグレーションの Job が残したままで、古いリリースの Pod がその上で動きます。
+
+CloudNativePG では、`helm.sh/resource-policy: keep` によって、チャートの `Cluster` とそのボリュームは `helm rollback` や `helm uninstall` の後もそのまま残ります。CloudNativePG はボリュームスナップショットを、そこから始まる新しいクラスターとして復元します（`bootstrap.recovery`）。チャートの [PostgreSQL のノート](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) を参照してください。
+
+#### アップグレードの前に取るバックアップ
+
+Enterprise Edition の [バックアップ](/docs/installation/backups) を設定し、スケジュールされたバックアップがオンになっている場合、実行するデータベースマイグレーションがあるアップグレードは、先に PostgreSQL をバックアップし、そのバックアップが成功するまでマイグレーションを一つも実行しません。バックアップは実行中のリリースが取るため、その間も OneUptime は応答し続けます。 **設定 → バックアップ** には **アップグレードの前** として一覧表示されます。古いリリースが新しいデータベースの上で動かないときに復元するのが、このバックアップです: ほかのバックアップと同じように復元し、バックアップ以降に書き込まれたものは失われます。どれほど古くても、次のアップグレードのバックアップが成功するまで残ります。
+
+実行するマイグレーションがないアップグレードでは、バックアップは取られません。バックアップが失敗した、キャンセルされた、または `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` で決まる時間 (60 分) 以内に終わらなかった場合は、マイグレーションは一つも実行されず、アップグレードはバックアップのエラーとともに止まります。データを別の方法でバックアップしたうえで、一度だけバックアップなしでアップグレードするには、そのアップグレードに限り `SKIP_PRE_UPGRADE_BACKUP=true` を設定します。
+
+:::tabs
+@tab Docker Compose
+`npm run update` は、何かを変更する前に、実行中のアプリが応答している間にバックアップを取らせ、30 秒ごとに進み具合を表示します。新しいリリースは起動時にそのバックアップを見つけ、すぐにマイグレーションを行います。`docker compose pull` と `npm start` の場合のようにそれがないと、新しいリリースの起動時にバックアップを取るリリースが動いていません: 新しいリリースはバックアップを三分間待ってから、バックアップなしでマイグレーションを行い、そのことをログに記録します。
+@tab Kubernetes
+マイグレーションの Job は、実行中のリリースの Pod が取るバックアップを待ちます。`migrate.hook: true` の場合、Job は pre-upgrade フックになるため、`helm upgrade` もバックアップを待ちます: その時間を見込んだ `--timeout` を指定してください。Job の `activeDeadlineSeconds` を設定している場合は、`migrate.preUpgradeBackup.timeoutMinutes` (60) の分だけ延長されます。`migrate.preUpgradeBackup.skip: true` を設定すると、一度だけバックアップなしでアップグレードします。
+:::
+
+#### メジャーバージョンをまたいで戻す
+
+次のメジャーバージョンのノートには、上記に加えて、それをまたいで戻すのに必要なことが書かれています:
+
+| 戻す範囲 | 必要なこと |
+| --- | --- |
+| 16 から 15 へ | アップグレードから一日以内に戻すこと。それを過ぎると、15 は 16 が暗号化したキーと認証情報を読めません。 [16 で必要な作業](#16-で必要な作業) を参照してください。 |
+| 14 から 13 へ | [13 へのロールバック](#13-へのロールバック) を参照してください。Kubernetes エージェントのチャートは `helm rollback` で戻り、アップグレードから一週間以内であれば、クラスター内の Runner も一緒に戻ります。 [Kubernetes エージェントのチャート: Kubernetes AI エージェント](#kubernetes-エージェントのチャート-kubernetes-ai-エージェント) を参照してください。 |
+| 13 から 12 へ | 13 にとどまると確信できるまで、古いキャッシュの Secret と `REDIS_*` の設定を残しておくこと。 [12 へのロールバック](#12-へのロールバック) を参照してください。 |
+| 12 から 11 へ | アップグレード前に取ったバックアップを復元すること。 [OneUptime 11 → 12 へのアップグレード](#oneuptime-11-12-へのアップグレード) を参照してください。 |
+| 11 から 10 へ | 古い ClickHouse のテーブルの名前を変更していた場合は、先に元に戻すこと。 [アップグレードの前に古いテーブルの名前を変更する](#アップグレードの前に古いテーブルの名前を変更する) を参照してください。 |
 
 ## Community Edition と Enterprise Edition のイメージ
 
@@ -139,9 +383,15 @@ OneUptime 18 は XCP-ng を監視します。Xen Orchestra の隣で動くエー
 
 ### 18 のその他の変更
 
-これらの変更はアップグレード後の OneUptime の動作を変えます。合成モニターがプライベートアドレスをチェックしている場合、OpenID Connect でサインインする人やレコードに画像を貼り付ける人がいる場合、または API キー、Terraform、ワークフローが Runbook、コードリポジトリ、Runner、プロジェクトのシークレットに書き込んでいる場合は読んでください。
+これらの変更はアップグレード後の OneUptime の動作を変えます。セルフホストのサーバーで通知ログや実行ログを 30 日や 90 日より長く、またはインシデントやアラートの元になったチェックの全体を 90 日より長く保持する必要がある場合、合成モニターがプライベートアドレスをチェックしている場合、OpenID Connect でサインインする人やレコードに画像を貼り付ける人がいる場合、API キー、Terraform、ワークフローが Runbook、コードリポジトリ、Runner、プロジェクトのシークレットに書き込んでいる場合、またはマスター管理者が ClickHouse のディスクの通知をオフにしていた場合は読んでください。
 
 :::details 18 のその他の変更を読む
+- **When upgrading from a Node release to the Rust worker runtime, cut the worker tier over in one step and drain BullMQ first.** Legacy Node workers scheduled repeatable jobs and queued background work in BullMQ (Valkey), while Rust workers schedule and execute jobs in PostgreSQL (`ou_jobs` and `ou_cron_leases`). Running Node workers and Rust workers at the same time executes due scheduled jobs twice (including emails, pages, and notifications), and jobs left queued in BullMQ when Node workers stop are not picked up by Rust workers. On Docker Compose, let the existing Node workers finish draining active BullMQ jobs before stopping them, then start the new Rust image. On Kubernetes with Helm, let the existing Node workers finish draining BullMQ in Valkey before scaling them to `0` or rolling out the Rust worker image with `deployment.worker.strategy.type: Recreate`. Rust workers also inspect Valkey at startup and log a warning if leftover BullMQ jobs remain.
+- **From the release after 18.7.0, the Kubernetes agent runs its log tailer, cost agent and AI agent from the `oneuptime/agent` image.** The `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent` images are no longer built: 18.7.0 is their last version. If your nodes pull through a mirror or an image allowlist, add `oneuptime/agent` to it before you upgrade the chart. An upgrade that would still run one of the old images, as `helm upgrade --reuse-values` does with the values of the chart you installed, stops before it changes anything, with a message that names its setting: `logs.api.image.repository`, `cost.agent.image.repository` or `aiAgent.image.repository`. Upgrade with `--reset-then-reuse-values` instead, and where you set one of those to a mirror of an old image, set it to your mirror of `oneuptime/agent`.
+- **From the release after 18.7.0, the infrastructure agent is no longer published for Arch Linux, Termux, or prebuilt OpenBSD packages.** It is published for Linux (`.tar.gz`, `.deb`, `.rpm`, and Alpine `.apk`), FreeBSD (x86-64 `.tar.gz`), macOS, and Windows, in the ways the [Server / VM Monitor](/docs/monitor/server-monitor) page installs it, and auto-selects systemd, OpenRC (Alpine/Gentoo/Artix), SysV init, FreeBSD `rc.d`, or OpenBSD `rc.d`/`rcctl` (when built from source). On Arch Linux, run the agent's `stop` and `uninstall`, remove its package with `sudo pacman -R oneuptime-infrastructure-agent`, then install it with the install script and run `configure` and `start` again. On Termux, keep the agent of 18.7.0, which goes on reporting but gets no further fixes.
+- **18.4.0 の次のリリースからは、ClickHouse のディスクがいっぱいになりつつあるとき、既存のものも含むすべてのセルフホストのサーバーで、マスター管理者に通知されます。** その通知、つまり OneUptime のヘルスの ClickHouse ページにある **容量が多いときに通知** は、マスター管理者がオンにしない限りオフでした。現在は既定でオンになり、 **アップグレードはオフだったところでもオンにします**。OneUptime には、管理者がオフにしたサーバーと、管理者がそのページを一度も開いていないサーバーを区別できないためです。マスター管理者には、ClickHouse のディスクがページのしきい値（変更しない限り 80%）に達したときにメールが届き、90% でもう一通届きます。また 90% では、 **管理者ダッシュボード → 設定 → 通知 → メール** で選んだチャネルを通じて、プッシュと SMS で停止の通知が届きます。ClickHouse のディスクは、 **管理者ダッシュボード → OneUptime のヘルス → 容量** に、ほかの上限とともに、直近 30 日間の推移といっぱいになる時期を添えて一覧表示されます。ディスクの使用率にかかわらず、14 日以内にいっぱいになると予測されたときにもメールが届き、3 日以内になると二通目が届きます。通知を受け取らないままにするには、アップグレードの後で **容量が多いときに通知** をもう一度オフにしてください。メールと停止の通知はオフになり、ディスクは引き続き容量のページに表示されます。自動の整理は、オンにしない限りオフのままです。新しいサーバーは、これらを設定した状態で始められます。 [ClickHouse のディスク](/docs/self-hosted/clickhouse-disk) を参照してください。
+- **セルフホストのサーバーは、管理者がより長く保持しない限り、通知ログを 30 日後に、実行ログを 90 日後に削除します。** 18 より前は、セルフホストのサーバーはプロジェクトが送信したものと実行したもののログをすべて無期限に保持しており、そのたびに PostgreSQL が大きくなっていました。通知ログとは、メール、SMS、通話、プッシュ通知、Webhook、WhatsApp・Telegram・ワークスペースのメッセージで、実行ログとは、ワークフローの実行、オンコールポリシーの実行とそれが送信した呼び出し、データパイプラインの実行、AI ログです。今後は毎日の削除処理が 30 日より古い通知ログと 90 日より古い実行ログを削除し、大量にたまった分はその後の数日にわたって削除します。まだ進行中のワークフローの実行やオンコールポリシーの実行は、どれだけ古くても保持されます。より長く、または無期限に保持するには、アップグレード直後に **管理者ダッシュボード > 設定 > データ保持** でより長い期間または「無期限」を選んでください。OneUptime Cloud はこれまでどおり独自の期間を保持します。[データ保持](/docs/telemetry/data-retention) を参照してください。
+- **インシデント、アラート、モニターのステータス変更は、セルフホストのサーバーの管理者がより長く保持しない限り、元になったチェックの全体を 90 日間、その後はその概要を保持します。** 18 より前は、それぞれがチェックの全体をレスポンス本文も含めてレコードが保持される限り保持しており、ウェブサイトモニターのチェックごとに PostgreSQL の数十キロバイトを使っていました。今後は毎時のジョブが、90 日より古いチェックを概要 (ステータスコード、応答時間、一致した条件) に縮小します。ほとんどの API チェックのように最初から小さいチェックはそのまま残り、大量にたまった分は最初の数日にわたって処理されます。その後 **ログを表示** には概要と、その理由を説明するメモが表示されます。**原因を表示** はこれまでどおりです。チェックの全体をより長く、または無期限に保持するには、アップグレード直後に **管理者ダッシュボード > 設定 > データ保持** でより長い期間または「無期限」を選んでください。PostgreSQL は縮小されたチェックが空けた領域を再利用しますが、ディスクには返しません。返すには、pg_repack、または実行中に各テーブルをロックする `VACUUM FULL` を `MonitorStatusTimeline`、`IncidentStateTimeline`、`AlertStateTimeline`、`Incident`、`Alert` に対して実行してください。OneUptime Cloud はチェックの全体を 90 日間保持します。[データ保持](/docs/telemetry/data-retention) を参照してください。
 - **合成モニターのブラウザーがプライベートアドレスに到達するのは、それを許可するプローブ上だけになり、ループバック、リンクローカル、クラウドメタデータのアドレスには決して到達しません。** 18 より前は、合成モニターのブラウザーはプローブが到達できるアドレスならどれでも読み込んでおり、クラウドの VM の認証情報を渡すクラウドメタデータのエンドポイントもその中に含まれていました。現在は、ブラウザーが読み込むすべてのものとスクリプトのすべての HTTP リクエストがプローブを経由し、プローブはそれらに API と Website のモニターと同じプライベートネットワークポリシーを適用します。プライベートアドレスは `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` が `true` のプローブでだけ許可され、ループバック、リンクローカル、クラウドメタデータのアドレスはどこでも許可されません。プローブが拒否したナビゲーションは、その理由をスクリプトのエラーとして失敗し、実行のログにはその拒否が記録されます。[プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。
 - **何かを実行するステップを持つ Runbook を作成するには、Runbook のステップを変更する権限が必要になりました。** Runbook の JavaScript、Bash、SSH、kubectl のステップはプロジェクトの Runner で実行され、HTTP request ステップは指定したシークレットの Runbook 変数とともに送信され、AI ステップはプロジェクトの LLM プロバイダーに問い合わせます。そのようなステップの保存にはすでに `ProjectOwner`、`ProjectAdmin`、`RunbookAdmin`、`EditRunbook` のいずれかが必要でしたが、今後はそのようなステップを持つ Runbook の作成にもこれらのいずれかが必要です。それ以外の人の作成は拒否され、何も書き込まれません。Manual ステップだけの Runbook や、ステップのない Runbook は、これまでどおり作成されます。そのようなステップを持つ Runbook を作成する API キーや Terraform の構成には、今後これらの権限のいずれかが必要です。
 - **OpenID Connect のサインインは、ID プロバイダーが確認していないと言うメールアドレスを拒否します。** `email_verified` を `false`、または true でも false でもない値として送るグローバルまたはプロジェクトの OpenID Connect プロバイダーでは、Web でもモバイルアプリでも、そのアドレスで誰もサインインできません。誰かがプロバイダーの自分のアカウントに、別の人のアドレス（マスター管理者のものを含む）を設定しているかもしれないからです。`true` を送るか、Microsoft Entra ID のように `email_verified` をまったく送らないプロバイダーでは、これまでどおりサインインできます。authentik 2025.10 以降は既定の `email` スコープマッピングで全員に `false` を送り、Keycloak もアドレスを確認していない人にはそう送ります。[ID プロバイダーが確認していないメールアドレス](/docs/identity/sso#id-プロバイダーが確認していないメールアドレス) のとおりに変更してください。パスワードを持つマスター管理者は、その間もパスワードでサインインできます。
@@ -229,7 +479,7 @@ OneUptime 15 は、保存するシークレットを、データベースのダ�
 
 ## OneUptime 13 → 14 へのアップグレード
 
-OneUptime 14 はアプリケーションを 2 つのエディションに分け、どちらを実行するかは取得するイメージで決まります。 **Community Edition**（Apache-2.0、タグ `release` と `<version>`）には SAML SSO、OpenID Connect、グローバル SSO、「Require SSO to sign in」が含まれます。リポジトリの `ee/` ディレクトリを含まないため、SCIM プロビジョニング、チームのコンプライアンス設定、監査ログ、管理者ダッシュボードの **Health** ダッシュボード、管理者ダッシュボードの **Query Console** は、このイメージにはまったく含まれません。 **Enterprise Edition**（タグ `enterprise-release` と `enterprise-<version>`）にはそれらが含まれ、実行中に Enterprise ライセンスを確認します。OneUptime 13 ではこの確認は一度も行われていませんでした。シングルサインオンはこのライセンスに依存しません。
+OneUptime 14 はアプリケーションを 2 つのエディションに分け、どちらを実行するかは取得するイメージで決まります。 **Community Edition**（Apache-2.0、タグ `release` と `<version>`）には SAML SSO、OpenID Connect、グローバル SSO、「Require SSO to sign in」が含まれます。リポジトリの `ee/` ディレクトリを含まないため、SCIM プロビジョニング、チームのコンプライアンス設定、監査ログ、管理者ダッシュボードの **ヘルス** ダッシュボード、管理者ダッシュボードの **クエリコンソール** は、このイメージにはまったく含まれません。 **Enterprise Edition**（タグ `enterprise-release` と `enterprise-<version>`）にはそれらが含まれ、実行中に Enterprise ライセンスを確認します。OneUptime 13 ではこの確認は一度も行われていませんでした。シングルサインオンはこのライセンスに依存しません。
 
 上の [Community Edition と Enterprise Edition のイメージ](#community-edition-と-enterprise-edition-のイメージ) がこの変更のリファレンスです。各エディションの内容、デプロイの種類ごとに設定する内容、ライセンスの働きを説明しています。このセクションはアップグレードそのものです。13 からアップグレードしてください。まだ 12 の場合は、先に 12 → 13 を行ってください。
 
@@ -237,7 +487,7 @@ OneUptime 14 はアプリケーションを 2 つのエディションに分け�
 
 ### 必要な作業
 
-1. **このインストールで実行するエディションを決めます。** SCIM プロビジョニング、チームのコンプライアンス設定、監査ログを使っている場合、または管理者ダッシュボードの **Health** ダッシュボードが必要な場合は Enterprise Edition です。それ以外は決めることはありません。Community Edition はすでにお使いのもので、SAML SSO と OpenID Connect を含みます。
+1. **このインストールで実行するエディションを決めます。** SCIM プロビジョニング、チームのコンプライアンス設定、監査ログを使っている場合、または管理者ダッシュボードの **ヘルス** ダッシュボードが必要な場合は Enterprise Edition です。それ以外は決めることはありません。Community Edition はすでにお使いのもので、SAML SSO と OpenID Connect を含みます。
 2. **Helm では、値ファイルでエディションを設定します:** `image.type: enterprise-edition`（既定値は `community-edition`）。`image.tag` には触れないでください。チャートが自動で `enterprise-` という接頭辞を付けるため、`image.tag: release` は `oneuptime/app:enterprise-release` を取得します。この値は新しいものではありません。すでに `enterprise-edition` を使っている場合は、変更する必要はありません。すでに取得しているタグに `ee/` が含まれるようになりました。
 3. **Docker Compose では、`config.env` で `APP_TAG=enterprise-release` を設定します**（バージョンを固定するには `enterprise-<version>`）。`APP_TAG=release` は Community のイメージです。13 のインストールを止める要因はこれだけです。13 では、Compose での Enterprise のインストールは `APP_TAG=release` と `IS_ENTERPRISE_EDITION=true` の組み合わせでしたが、この組み合わせは、SCIM プロビジョニングと監査ログの記録を黙って止めた Community Edition として起動する代わりに、 **起動を拒否する** ようになりました。`IS_ENTERPRISE_EDITION=true` である限り、`npm run update` が代わりに `APP_TAG` を書き換え（`release` は `enterprise-release` に、固定した `13.0.8` は `enterprise-13.0.8` になります）、変更内容を表示します。代わりにイメージを手動で取得する場合は、先に自分で `APP_TAG` を設定してください。
 4. **Enterprise Edition では、ライセンスを有効化します。** ライセンスのないインストールは、Enterprise Edition の初回起動から数えて 14 日間の試用期間を得ます。アップグレードの場合、これは OneUptime を最初にインストールした日ではなく、アップグレードした日です。マスター管理者が管理者ダッシュボードの 設定 > ライセンス から有効化します。ネットワークから隔離されたインストールは、代わりに署名付きトークンで有効化します。[ライセンス](/docs/self-hosted/enterprise#ライセンス) を参照してください。
@@ -388,7 +638,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 - **同梱の Runner は自分の鍵で登録し、`ONEUPTIME_SECRET` を持たなくなりました。** Docker Compose（その `runner` サービス）と Helm チャート（`runner.enabled`）が起動する Runner は、アプリにも渡される自身の `ONEUPTIME_RUNNER_KEY` で登録するようになったため、そのコンテナは、OneUptime の各サービスが互いを呼び出すための鍵である `ONEUPTIME_SECRET` を持たなくなりました。`npm run update` と `helm upgrade` がこれを設定します。コンテナを別の方法で起動する場合は、Runner の `ONEUPTIME_RUNNER_KEY` をアプリに渡し、Runner で `ONEUPTIME_RUNNER_SHARED` を `true` に設定し、その環境から `ONEUPTIME_SECRET` を取り除いてください。以前のリリースの Runner や、まだ `ONEUPTIME_SECRET` を渡されている Runner は、引き続きそれで登録し、アプリはその Runner を更新すべきことをログに出力します。
 - **グローバル Runner が OneUptime AI のコード修正を担当し、共有 Runner はなくなりました。** 同梱のグローバル Runner と、マスター管理者が追加したすべてのグローバル Runner は、 **グローバル Runner** で作業するすべてのコードリポジトリで作業するようになりました。これは、グローバル Runner を使うプロジェクトで、Code の Runner 設定でそれを選んでいるリポジトリ、またはデフォルト Runner のないプロジェクトで Runner を選んでいないリポジトリです。グローバル Runner をオフにしたプロジェクトと、独自の Runner を選んでいるリポジトリには変更はありません。グローバル Runner では、修正がリポジトリ自身のセットアップ、ビルド、テストのコマンドを実行することはなく、コードエージェントにはコマンドを実行するツールがありません。修正は書かれ、検証がスキップされたことを示してレビュー用に作成されます。これは以前の共有 Runner と同じです。独自の Runner は引き続き修正をビルドしてテストします。[独自の Runner を実行する](/docs/ai/ai-agent#独自の-runner-を実行する)を参照してください。グローバル Runner は、HTTPS でインターネット上の Git サーバーにだけアクセスします。ただしセルフホストの OneUptime では、サーバー自身がアクセスできるプライベートな Git サーバーにアクセスできます。Bash、SSH、kubectl のステップ、OneUptime AI のコマンド、認証情報が必要なステップは、これまでどおり一切実行しません。グローバル Runner は、引き受けた修正のためだけに動作します。その修正の詳細とリポジトリのトークンを受け取るのは、その修正に取り組んでいる間だけです。どの Runner でも、GitHub リポジトリの修正に渡されるトークンは、GitHub App がアクセスできるすべてのリポジトリではなく、その 1 つのリポジトリにだけアクセスするようになり、修正が終わると Runner がそのトークンを取り消します。上記の注記で同梱の Runner と呼んでいる、別個の共有 Runner はなくなりました。Docker Compose には `runner` サービスがなくなり、`ONEUPTIME_RUNNER_KEY`、`ONEUPTIME_RUNNER_PORT`、`ONEUPTIME_RUNNER_ONEUPTIME_URL` も使わなくなりました。`npm run update` が古いコンテナを削除し(Compose を手動で実行している場合は `docker compose up -d --remove-orphans` が削除します)、これら 3 行は `config.env` から削除してかまいません。Helm チャートには `runner` デプロイメントがなくなり、`runner.*` の値は無視されます。古い values ファイルが引き続き動くように、スキーマはこれらの値を引き続き受け付けます。values から `runner:` を削除し、`runner.keda` を、同じフィールドを持つ `globalRunner.keda` に移してください。`ONEUPTIME_RUNNER_SHARED` を `true` にして共有 Runner として起動された Runner は、共有 Runner がなくなったことをログに出力して停止するようになりました。デプロイメントから削除してください。`GLOBAL_RUNNER_REPLICAS=0` または `globalRunner.enabled: false` を設定している場合、それによって **グローバル Runner** で作業するリポジトリの AI コード修正も止まるようになりました。グローバル Runner をオンに戻すか、それらのリポジトリに Code で独自の Runner を選んでください。管理者ダッシュボードの **設定 → AI** にあったグローバル AI エージェントのページは削除されました。グローバル Runner を管理するには、 **設定** 、 **グローバル Runner** の順に開きます。そのページのグローバル AI エージェントの ID とキーで起動した Runner は、作業を受け取らなくなり、そのことをログに出力します。代わりにグローバル Runner の ID とキーで起動してください。プロジェクトが 12.0 より前に作成した AI エージェントは、これまでどおり動作します。[グローバル Runner](/docs/runbooks/agents#グローバル-runner) を参照してください。
 - **プローブと Runner の間違った鍵は数えられます。** 1 つのアドレスが 15 分間に送れるのは、1 つのプローブ、Runner、または AI エージェントに対する異なる間違った鍵 10 個と、`REGISTER_PROBE_KEY` の異なる間違った値 10 個までです。それを超えると、そのプローブ、Runner、エージェントへのリクエストや登録には、15 分が終わるまで、正しい鍵であっても `429` が返されます。リセット前の鍵をまだ送り続けるプローブや Runner は、何度呼び出しても間違った鍵を 1 つ送るだけなので、そのために拒否されることはありません。プライベートネットワークのアドレス、つまり同梱のプローブと Runner が呼び出す場所から送られた鍵は一切数えられないため、その隣から送られたものによってそれらが拒否されることはありません。
-- **すべてのインストールが自身のグローバル Runner を動かします。** Docker Compose の新しい `global-runner` サービスと、Helm チャートの `globalRunner` デプロイメントが、自社の Runner を選ばないすべてのプロジェクトの JavaScript のステップを、それぞれインターネットにしかアクセスできないサンドボックスで実行します。これは専用のキー `GLOBAL_RUNNER_KEY` を持ち（`npm start` と `npm run update` がランダムな値を設定し、チャートが生成します）、サーバーのそれ以外のものは何も持ちません。Runner を選んだステップはその Runner を使い続け、既存の Runbook のシークレットは、その **グローバル Runner がこのシークレットを使用できる** スイッチをオンにして初めてグローバル Runner に渡されます。オフにするには、`config.env` で `GLOBAL_RUNNER_REPLICAS=0` を設定するか、チャートで `globalRunner.enabled` を `false` にします。[グローバル Runner](/docs/runbooks/agents#グローバル-runner) を参照してください。
+- **すべてのインストールが自身のグローバル Runner を動かします。** Docker Compose の新しい `global-runner` サービスと、Helm チャートの `globalRunner` デプロイメントが、自社の Runner を選ばないすべてのプロジェクトの JavaScript のステップを、それぞれインターネットにしかアクセスできないサンドボックスで実行します。これは専用のキー `GLOBAL_RUNNER_KEY` を持ち（`npm start` と `npm run update` がランダムな値を設定し、チャートが生成します）、サーバーのそれ以外のものは何も持ちません。Runner を選んだステップはその Runner を使い続け、既存の Runbook のシークレットは、その **グローバル Runner が使用できる** スイッチをオンにして初めてグローバル Runner に渡されます。オフにするには、`config.env` で `GLOBAL_RUNNER_REPLICAS=0` を設定するか、チャートで `globalRunner.enabled` を `false` にします。[グローバル Runner](/docs/runbooks/agents#グローバル-runner) を参照してください。
 - **Runbook のシークレットと、Runbook のステップが使っていた認証情報は Runbook の変数になりました。** Runbook には、ワークフローと同じように変数があります。すべての Runbook が使えるグローバル変数は **Runbook → 設定 → グローバル変数** に、Runbook 自身の変数はその **設定 → 変数** にあります。変数は通常の値かシークレットで、シークレットは暗号化され、読み戻せず、ステップの出力では隠されます。Runbook のシークレットはそれぞれ、同じ名前のシークレットのグローバル変数になり、値、Runner、グローバル Runner のスイッチ (名前は **グローバル Runner が使用できる** になりました) もそのまま引き継ぎ、`{{runbookSecrets.NAME}}` でも引き続き読めます。SSH ステップは bash スクリプトを実行し、シークレット変数でサインインするようになりました。Kubernetes ステップは kubectl ステップになり、kubeconfig の変数を使って kubectl コマンドのスクリプトを実行します。保存されていたステップはすべてこの形に移され、認証情報が持っていた内容はシークレットのグローバル変数にコピーされ、これまでと同じことを行います。認証情報は、OneUptime AI 自身のコマンドのために **Runbook → Runner** の **AI Access** ページに残り、移された Kubernetes ステップは認証情報とアクションを保持していたため、このリリースより古い Runner でもこれまでどおり実行されていましたが、その後 [Runbook の認証情報は削除されました](#runbook-の認証情報は削除されました)。新しい kubectl ステップと、スクリプトまたは kubeconfig を変更した移行済みのステップには、このリリースの Runner が必要です。古い Runner ではそのようなステップが失敗し、その旨が表示されるので、Runner を更新してください。[Runbook の変数](/docs/runbooks/variables) を参照してください。
 - **より多くの構成で、訪問者が自分のアドレスを保てるようになりました。** OneUptime は、サインインの制限、そのほかのアドレスごとの制限、IP 許可リストのために、訪問者が接続してくるアドレスで訪問者を数えます。ingress は IPv4 に加えて IPv6 でも待ち受けるようになり、Docker Compose のネットワークの IPv6 は `docker-compose.override.yml` でオンにできます (Docker Engine 27 以降)。これで IPv6 で来た訪問者は、Docker が転送に使うアドレスではなく自分のアドレスを保ちます。同じサーバー上の独自のリバースプロキシが入口なら、ingress を `127.0.0.1` だけで公開し (`ONEUPTIME_HTTP_PORT=127.0.0.1:8080`)、訪問者がプロキシを通してしか OneUptime に届かないようにしてください。`npm start` は、ingress がまだすべてのアドレスで公開されている間、そのことを知らせます。Helm では、`nginx.service.externalTrafficPolicy: Local` が、アドレスを引き渡すロードバランサーを通っても各訪問者のアドレスを保ちます。これが未設定の間は、`helm install` と `helm upgrade` がそのことを知らせます。**管理者ダッシュボード → OneUptime のヘルス** は、複数の人が同じプライベートネットワークアドレスからサインインしているときに知らせます。これらのどれかを設定するまで、ネットワークと Service はそのままです。どんな値でも nginx に拒否されていた `NGINX_LISTEN_OPTIONS` が使えるようになりました。[訪問者のアドレス](/docs/installation/docker-compose#訪問者のアドレス)を参照してください。
 - **コードリポジトリが Runner を選ぶようになり、Runner から AI コード修正のスイッチがなくなりました。** コードのリポジトリの設定で、AI がそこで作業する Runner を選びます。何も選んでいないリポジトリは、プロジェクトがグローバル Runner を使用している間はグローバル Runner で作業します。アップグレードでは各プロジェクトの選択が引き継がれます。そのリポジトリは、**Runs AI Code Fixes** をオンにしていた Runner (最も最近に応答があったもの) を選び、スイッチは削除されます。Runner がコードの作業を取得するのは、それを選んでいるリポジトリの分だけになり、そのトークンを受け取るのもその Runner だけです。どのリポジトリにも選ばれていない Runner は何も取得しません。[リポジトリの Runner を選ぶ](/docs/ai/ai-agent#リポジトリの-runner-を選ぶ) を参照してください。
@@ -459,17 +709,17 @@ WHERE command LIKE '%idx_attribute_values%';
 
 ### Kubernetes エージェントのチャート: Kubernetes AI エージェント
 
-`kubernetes-agent` チャートは、既定で **Kubernetes AI エージェント** を実行するようになりました。これは 1 つの小さな読み取り専用の Pod（`component=ai-agent`、イメージ `oneuptime/kubernetes-ai-agent`）で、OneUptime AI がそのクラスターのインシデントやアラートを調査する間に `kubectl` を実行できるようにします。`aiAccess.enabled=true` でインストールされていたクラスター内の Runner を置き換えます。OneUptime 12 で廃止された AI Agent とは関係ありません（[スタンドアロンの AI Agent を実行していた場合](#スタンドアロンの-ai-agent-を実行していた場合)）。
+`kubernetes-agent` チャートは、既定で **Kubernetes AI エージェント** を実行するようになりました。これは 1 つの小さな読み取り専用の Pod（`component=ai-agent`、イメージ `oneuptime/agent`）で、OneUptime AI がそのクラスターのインシデントやアラートを調査する間に `kubectl` を実行できるようにします。`aiAccess.enabled=true` でインストールされていたクラスター内の Runner を置き換えます。OneUptime 12 で廃止された AI Agent とは関係ありません（[スタンドアロンの AI Agent を実行していた場合](#スタンドアロンの-ai-agent-を実行していた場合)）。
 
 - **チャートより先に OneUptime サーバーをアップグレードしてください。** AI エージェントには、古いサーバーにはない API が必要です。古いサーバーに対しては "This OneUptime server does not have the Kubernetes AI agent API" とログに記録して 5 分ごとに再試行しますが、チャートのアップグレードによって、古いクラスター内の Runner はすでに削除されています。サーバーをアップグレードできるまでは、サーバーに合ったバージョンのチャートをインストールしてください（`--version <your OneUptime version>`）。
-- **アップグレードが待機する場合は、イメージをミラーするか、エージェントを無効にしてください。** チャートのアップグレードは、`docker.io/oneuptime/kubernetes-ai-agent` を取得する Pod を追加します。ノードがミラーやイメージの許可リストを通じてイメージを取得し、`--wait` や `--atomic`、Terraform、Flux でアップグレードしている場合は、イメージをミラーして `aiAgent.image.repository`（プライベートレジストリの場合は `aiAgent.imagePullSecrets` も）を設定するか、`--set aiAgent.enabled=false` を渡してください。そうしないと Pod が準備完了にならず、アップグレードはタイムアウトし、`--atomic` はリリース全体をロールバックします。
+- **アップグレードが待機する場合は、イメージをミラーするか、エージェントを無効にしてください。** チャートのアップグレードは、`docker.io/oneuptime/agent` を取得する Pod を追加します。ノードがミラーやイメージの許可リストを通じてイメージを取得し、`--wait` や `--atomic`、Terraform、Flux でアップグレードしている場合は、イメージをミラーして `aiAgent.image.repository`（プライベートレジストリの場合は `aiAgent.imagePullSecrets` も）を設定するか、`--set aiAgent.enabled=false` を渡してください。そうしないと Pod が準備完了にならず、アップグレードはタイムアウトし、`--atomic` はリリース全体をロールバックします。
 - **`aiAccess` の設定は引き継がれます。** 書き込みアクセス、名前空間の一覧、ノード操作のスイッチ、`aiAccess.extraEnv` は、対応する `aiAgent.*` の値を設定するまで適用され続け、その値は常に優先されます。`aiAccess.enabled=false` は AI エージェントをオフにしません（オフにするのは `--set aiAgent.enabled=false` です）。`aiAccess.image` と `aiAccess.resources` は引き継がれません。
 - **クラスターの AI 設定は保持され**、サーバーのアップグレードによって 2 つの変更が加えられます。誰かが Runner（クラスター内の Runner でもそれ以外でも）のバインドを解除するか削除していたクラスターは、kubectl アクセスがオフの状態で始まり、 **Enable AI Command Execution** を一度もオンにしなかったプロジェクトのクラスターでの **自動** または **承認をバイパス** は、 **承認を求める** になります。
 - **チャートをダウングレードするには `helm rollback` を使い**、`helm upgrade --version <older version>` は使わないでください。古いチャートのスキーマは、リリースに保存された `aiAgent` の値を拒否します。アップグレードから 1 週間以内なら、ロールバックでクラスター内の Runner が戻り、AI エージェントが停止すると自動的に再接続します。それ以降は OneUptime が古い Runner を削除している可能性があり、ロールバックした Runner は、API か Terraform でクラスターに再びバインドする（クラスターの **AI アクセスの Runner**。プロジェクト所有者、プロジェクト管理者、 **Edit AI Rule** がこれを行えます）か、チャートを再びアップグレードするまで使われません。
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```
@@ -617,7 +867,7 @@ API クライアントと Terraform の構成: AI ルールは `/api/auto-remedi
 ### 13 へのロールバック
 
 - 両エディションと両リリースは同じデータを読み取り、スキーマの変更は 13 が無視する NULL を許容する列 1 つだけなので、イメージをロールバックしてもデータベースの作業は必要ありません。
-- **Docker Compose:** `APP_TAG` を実行していた 13 のタグ（`13.0.8` または `enterprise-13.0.8`）に戻し、`npm run update` を実行します。13 では `IS_ENTERPRISE_EDITION=true` がエンタープライズ機能をオンにするため、使っていた場合は元に戻してください。
+- **Docker Compose:** 実行していた 13 のリリースをチェックアウトし（`git checkout 13.0.8`）、`APP_TAG` をそのリリースに設定して（`13.0.8` または `enterprise-13.0.8`）、`npm run pull` と `npm start` を実行します。`npm run rollback` が戻れるのは 14.0.94 までです。13 では `IS_ENTERPRISE_EDITION=true` がエンタープライズ機能をオンにするため、使っていた場合は元に戻してください。
 - **Helm:** `helm rollback my-oneuptime`、または `image.tag` を `13.0.8` に固定します。
 - 14 を実行してもエンタープライズの設定には手が触れられないため、ロールバックすると元のままの設定が見つかります。
 
@@ -651,7 +901,7 @@ OneUptime 13 は、組み込みのキャッシュとキューのエンジンを 
 
 名前が変わった 10 個の設定は、`VALKEY_HOST`、`VALKEY_PORT`、`VALKEY_DB`、`VALKEY_USERNAME`、`VALKEY_PASSWORD`、`VALKEY_IP_FAMILY`、`VALKEY_TLS_CA`、`VALKEY_TLS_CERT`、`VALKEY_TLS_KEY`、`VALKEY_TLS_SENTINEL_MODE` です。両方の名前で設定がある場合、アプリは `VALKEY_*` のほうを優先します。Helm チャートはこの衝突を逆に解決します。古い `redis:` キーが新しい既定値より優先されるため、手を加えていない値ファイルはこれまでとまったく同じように動作します。
 
-**キャッシュは 1 回再起動します**。コンテナーが置き換わるため、どちらのデプロイ方法でも同じです。キャッシュはディスクに何も保持しない（`appendonly no`、`save ""`）ため、空の状態で戻ります。キャッシュされた値は消え、待機中、遅延中、バックオフ中だった BullMQ のジョブは失われます。繰り返しジョブと cron ジョブは、再接続時に自動的に再登録されます。転送中のテレメトリやワークフローの再試行が重要な場合は、落ち着いたタイミングでアップグレードしてください。
+**キャッシュは 1 回再起動します**。コンテナーが置き換わるため、どちらのデプロイ方法でも同じです。キャッシュは空の状態で戻り、古いキャッシュが保持していたものは何も引き継がれません。キャッシュされた値は消え、待機中、遅延中、バックオフ中だった BullMQ のジョブは失われます。繰り返しジョブと cron ジョブは、再接続時に自動的に再登録されます。転送中のテレメトリやワークフローの再試行が重要な場合は、落ち着いたタイミングでアップグレードしてください。
 
 ### Docker Compose でのアップグレード
 
@@ -754,7 +1004,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<agent-id> \
   -e ONEUPTIME_RUNNER_KEY=<agent-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 （または、 **Runbook → Runner** で Runner を開き、 **セットアップ手順を表示** で入力済みのコマンドを取得します。）

@@ -5,7 +5,7 @@ Import [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/)'s
 :::cards
 - [Set up the connection](#set-up-the-connection): An app registration, its permissions, and the connection's form.
 - [What is imported](#what-is-imported): Which records, and how each becomes a security event.
-- [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 30 minutes.
+- [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 10 minutes.
 - [Troubleshooting](#troubleshooting): What each error means, and what to change.
 :::
 
@@ -105,7 +105,7 @@ The same sign-ins, directory changes and risk detections can reach OneUptime as 
 
 - **Records are read by when Entra ID recorded them**, `activityDateTime` for a change, `createdDateTime` for a sign-in and `detectedDateTime` for a risk detection.
 - **The first poll looks back 24 hours**, so a new connection shows its recent records at once.
-- **Every later poll starts 30 minutes before the saved cursor.** Microsoft documents both logs arriving minutes late, so the overlap reads a late record on the next poll, and duplicates are dropped by record ID within the project.
+- **Every later poll starts 10 minutes before the saved cursor.** Microsoft documents both logs arriving minutes late, so the overlap reads a late record on the next poll, and duplicates are dropped by record ID within the project. Once an hour, one poll also reads the 3 hours before the cursor again, and its **Read late records** check says what it found, so a record Microsoft makes readable up to 2 hours late is read within about an hour.
 - **A poll reads at most 24 hours past the cursor.** A connection whose cursor fell behind catches up in a row of 24 hour windows.
 - **A tenant without Microsoft Entra ID P1 or P2** imports its directory changes, and each run's **Read sign-ins** check warns that sign-ins were not read.
 - **A failed run changes nothing.** After a network error, or an error status from Graph, the cursor and the window length stay as they were, and the next poll reads the same window again. The one exception is a request that timed out: the cursor stays, but the next window is half as long, since a window too heavy to answer in time would time out on every try.

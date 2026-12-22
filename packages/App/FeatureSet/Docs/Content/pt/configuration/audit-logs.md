@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Abrir as configurações do registro de auditoria
 
-Acesse **Configurações do projeto → Registros de auditoria → Configurações**. **Registros de auditoria** começa recolhido no menu lateral: clique nele para abri-lo.
+Vá para **Configurações do projeto → Segurança → Registros de auditoria** e abra a aba **Configurações**. **Segurança** começa recolhida no menu lateral: clique nela para abrir.
 
 ### Editar as configurações
 
@@ -60,7 +60,7 @@ Uma mudança nessas configurações vale em até um minuto.
 
 ## Ler o registro de auditoria
 
-**Configurações do projeto → Registros de auditoria → Registros de auditoria** lista cada entrada do projeto, as mais recentes primeiro:
+**Configurações do projeto → Segurança → Registros de auditoria** lista cada entrada do projeto, das mais recentes para as mais antigas:
 
 | Coluna | O que mostra |
 | --- | --- |
@@ -70,7 +70,7 @@ Uma mudança nessas configurações vale em até um minuto.
 | **Ator** | Quem fez a mudança: uma pessoa, uma chave de API, um workflow ou `System` para uma mudança que o OneUptime fez por conta própria. A mudança de uma pessoa feita por um cliente MCP indica qual. A mudança de um workflow diz como ele foi executado e com as permissões de quem. |
 | **Alterações** | Quantos campos mudaram, ou foram capturados em uma criação ou exclusão. Para um login ou uma sessão, como foi feito o login, por que ele falhou ou por que ela terminou. Clique para ver cada campo. |
 
-Filtre por **Tipo de recurso**, **Nome do recurso**, **Ação**, **E-mail do Usuário**, **Fluxo de trabalho executado como**, **Permissões do fluxo de trabalho dadas por** ou **Hora**. Uma alteração lista só os campos que mudaram, antes e depois, e um salvamento que não muda nada não adiciona entrada.
+Filtre por **Tipo de recurso**, **Nome do recurso**, **Ação**, **E-mail do Usuário**, **User Type**, **Fluxo de trabalho executado como**, **Permissões do fluxo de trabalho dadas por** ou **Hora**. Uma alteração lista só os campos que mudaram, antes e depois, e um salvamento que não muda nada não adiciona entrada.
 
 Um campo que aponta para outro recurso, como o status de um monitor, mostra o nome atual desse recurso, com o ID abaixo. Um recurso que você não pode ler mostra **Nome oculto**, e um excluído desde então mostra **Eliminado**.
 
@@ -133,7 +133,7 @@ Os logins e as sessões são registrados quer o projeto armazene eventos do sist
 
 ## Por quanto tempo as entradas ficam
 
-Cada entrada fica pela **Retenção (dias)** que o projeto tinha quando ela foi registrada, e depois é excluída. Uma nova retenção vale para as novas entradas: as já registradas mantêm as datas delas. Também pela API, uma retenção é um número inteiro de dias de 7 a 180: qualquer outro valor é recusado.
+Cada entrada fica pela **Retenção (dias)** que o projeto tinha quando ela foi registrada, e depois é excluída. Ela deixa de aparecer assim que a retenção termina, e é excluída do disco na primeira meia-noite (horário do servidor do ClickHouse) depois disso. Uma nova retenção vale para as novas entradas: as já registradas mantêm as datas delas. Também pela API, uma retenção é um número inteiro de dias de 7 a 180: qualquer outro valor é recusado.
 
 Para manter entradas por mais de 180 dias, envie-as para o seu próprio armazenamento ou SIEM à medida que são registradas: veja [Exportação do registro de auditoria](/docs/configuration/audit-log-export). Você também pode lê-las pela API com uma chave de API que tenha **Read Audit Log** e guardá-las onde precisar. Veja [Referência da API OneUptime](/docs/api-reference/api-reference).
 
@@ -150,6 +150,8 @@ O registro de auditoria começa desativado e não registra nada de antes de ser 
 
 :::details Falta uma mudança no registro de auditoria
 Confira se o recurso está em [O que é registrado](#o-que-é-registrado), e se a mudança foi feita depois que o registro de auditoria foi ativado. Uma mudança que o OneUptime fez por conta própria só é registrada com **Armazenar Eventos do Sistema** ativado.
+
+Quando você auto-hospeda, uma entrada que o ClickHouse não conseguiu armazenar é guardada até que um administrador mestre tente de novo: a primeira página da Integridade do OneUptime, no Admin Dashboard, diz quantas há e oferece tentar de novo. Veja [Quando as entradas do registro de auditoria não puderam ser armazenadas](/docs/self-hosted/architecture#quando-as-entradas-do-registro-de-auditoria-não-puderam-ser-armazenadas).
 :::
 
 ## Próximos passos

@@ -184,7 +184,12 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | **Regras de plantão** | As regras de plantão que correspondem a ele. Para uma regra que compara quem é o proprietário de um alerta, diz qual proprietário faz com que ela corresponda. |
 | **Política de plantão** | Cada política que essas regras acionam: quem sua primeira regra de escalonamento alcança agora e por qual meio, e quem ela não alcança, e por quê. |
 | **Páginas de status** | As páginas de status que o mostram, cada uma com o grupo de monitores pelo qual mostra o monitor. |
+| **Canais de mensagens** | Regras de notificação correspondentes do Slack, Microsoft Teams, Mattermost e Matrix que publicam em mudanças de status, incidentes ou alertas. |
+| **Regra de agrupamento** | A regra de agrupamento de alertas ou incidentes que o agrupa em um episódio, e quem esse episódio aciona: as regras de plantão de episódio que correspondem a ele, as regras de rótulos de episódio cujos rótulos fazem com que correspondam, e cada política pela qual ele aciona, com quem ela alcança agora. Uma regra que só abre o episódio quando houver vários incidentes ou alertas correspondentes em andamento diz quantos. |
 | **Regra de incidente** | Para um alerta: a regra de incidente de alertas que declara um incidente a partir dele, imediatamente ou depois que o alerta fica aberto, e esse incidente, descrito como qualquer incidente. |
+| **Fluxos de trabalho** | Fluxos de trabalho habilitados acionados quando este monitor atualiza o status ou abre um incidente ou alerta público. |
+| **Dependências** | Monitores anteriores dos quais este monitor depende, indicando quando um está suprimindo alertas no momento. |
+| **Manutenção** | Janelas de manutenção programada em andamento ou próximas que cobrem este monitor. |
 
 ### O que impede alguém de ser avisado
 
@@ -195,12 +200,14 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | O monitor abre alertas, e só os incidentes têm regras de plantão. | **Configurar acionamentos** |
 | Uma política de plantão não tem regras de escalonamento. | **Abrir política de plantão** |
 | Uma política de plantão não alcança ninguém agora. | **Abrir política de plantão** |
-| Alguém que uma política aciona não pode ser alcançado: cancelou a inscrição, não tem método verificado, ou não tem regra para a gravidade em um projeto sem alternativa. | **Abrir prontidão** |
+| Uma política de plantão não alcança ninguém agora em um nível de escalonamento posterior. | **Abrir política de plantão** |
+| Uma política de plantão tem a repetição ativada com 0 repetições, portanto para após uma passagem. | **Abrir política de plantão** |
+| Alguém que uma política aciona não pode ser alcançado: cancelou a inscrição, não tem método verificado, só recebe acionamentos onde os últimos acionamentos não foram entregues, ou não tem regra para a gravidade em um projeto sem alternativa. | **Abrir prontidão** |
 | SMS, chamadas, WhatsApp ou Telegram estão desativados no projeto. | **Abrir canais de notificação** |
 | O projeto não tem mais saldo para SMS e chamadas (OneUptime Cloud). | **Abrir faturamento** |
 | O servidor ainda não consegue enviar e-mails nem SMS, nem fazer chamadas. | **Abrir o Painel do administrador**, para os administradores do servidor |
 
-Um alerta que uma regra de incidente de alertas transforma em um incidente que aciona alguém não é uma interrupção: as políticas do incidente é que são verificadas.
+Um alerta que uma regra de incidente de alertas transforma em um incidente que aciona alguém não é uma interrupção: as políticas do incidente é que são verificadas. Nem um incidente ou alerta para o qual só o episódio aberto pela sua regra de agrupamento aciona alguém: as políticas do episódio é que são verificadas.
 
 Os proprietários que não recebem e-mail são listados depois das interrupções, cada um com o motivo e o lugar onde foi indicado: alguém que não é membro do projeto, uma equipe sem ninguém que seja (**Abrir equipe**), ou uma equipe de outro projeto, indicada nos critérios (**Abrir critérios**), no dispositivo de rede que o monitor observa (**Abrir dispositivo de rede**) ou por uma regra de proprietário (**Abrir regras de proprietário**). O e-mail sai mesmo assim, para os proprietários que ele alcança ou para os Proprietários do projeto, então eles não são interrupções. A saúde da configuração também os lista, como algo que vale corrigir.
 

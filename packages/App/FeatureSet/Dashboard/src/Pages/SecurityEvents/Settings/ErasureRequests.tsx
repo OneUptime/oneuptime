@@ -50,11 +50,11 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import Toast from "Common/UI/Utils/Toast";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   FunctionComponent,
   ReactElement,
   useCallback,
-  useEffect,
   useRef,
   useState,
 } from "react";
@@ -126,21 +126,18 @@ const SecurityErasureRequestsPage: FunctionComponent<
       }
     }, []);
 
-  useEffect((): (() => void) | void => {
-    if (!isAnyOpen) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval((): void => {
-      if (document.visibilityState !== "hidden") {
-        void loadProgress({ mayReadListAgain: true });
-      }
-    }, ERASURE_PROGRESS_REFRESH_IN_MS);
-
-    return (): void => {
-      clearInterval(timer);
-    };
-  }, [isAnyOpen, loadProgress]);
+  /*
+   * The lines are read again every ERASURE_PROGRESS_REFRESH_IN_MS while a
+   * request is open, paused while the tab is hidden (#12692): none while it
+   * is hidden, one on coming back, and none while the last read is still
+   * running.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return loadProgress({ mayReadListAgain: true });
+    },
+    isAnyOpen ? ERASURE_PROGRESS_REFRESH_IN_MS : null,
+  );
 
   return (
     <ModelTable<SecurityUserErasureRequest>

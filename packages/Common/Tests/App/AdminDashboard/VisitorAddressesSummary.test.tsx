@@ -7,14 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import fs from "fs";
@@ -23,14 +16,16 @@ import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
- * The Health page's card for visitors who share an address.
+ * What the shared visitor address's finding says, on What needs attention
+ * (VisitorAddressesInFinding). The landing page's card that said it a second
+ * time is gone (#13558).
  *
  * OneUptime counts a visitor by their address. When several people signed in
  * from one private network address in the last 30 days
  * (GET /admin/health/visitor-addresses), it counts them as one visitor, and
- * only the operator can change what hands it that address. The card:
+ * only the operator can change what hands it that address. The finding:
  *
- *   - shows nothing at all while there is nothing to say: nothing checked,
+ *   - says its own fix while there is nothing more to say: nothing checked,
  *     nothing shared, an error, an answer that is not one;
  *   - lists the shared addresses, how many people each, and how many more
  *     there are;
@@ -39,7 +34,11 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     of the operator's own TRUSTED_PROXY_HOPS=2, never without making the
  *     proxy the only way in first (OneUptime's ports on 127.0.0.1 when the
  *     proxy is on the same server); nginx.service.externalTrafficPolicy:
- *     Local with the Helm chart - and opens the guides that say how;
+ *     Local with the Helm chart, and externalTrafficPolicy: Local on the
+ *     ingress controller's own Service behind one (#12792); and behind a
+ *     load balancer that ends the connection itself, the PROXY protocol,
+ *     INGRESS_PROXY_PROTOCOL=true or nginx.proxyProtocol.enabled: true
+ *     (#12980) - and opens the guides that say how;
  *   - reads in every language the Admin Dashboard speaks, with the settings
  *     exactly as written.
  *
@@ -62,18 +61,18 @@ jest.mock("../../../UI/Utils/API/API", () => {
   };
 });
 
-import VisitorAddressesSummary, {
+import {
   summarizeVisitorAddresses,
   VISITOR_ADDRESSES_API_ROUTE,
   VISITOR_ADDRESSES_COMPOSE_GUIDE,
   VISITOR_ADDRESSES_COPY,
   VISITOR_ADDRESSES_KUBERNETES_GUIDE,
+  VisitorAddressesInFinding,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/VisitorAddressesSummary";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import { JSONObject } from "../../../Types/JSON";
-import { SHARED_VISITOR_ADDRESS_WINDOW_DAYS } from "../../../Server/Utils/InstanceHealth/SharedVisitorAddresses";
 import { withNoBreakSpacesInLocale } from "../../../Types/NoBreakSpaces";
 import { isRightToLeftLanguage } from "../../../Types/ReadingDirection";
 import { isolated, withoutIsolateMarks } from "../../Helpers/IsolateMarks";
@@ -162,18 +161,23 @@ const SHARED: JSONObject = {
   ],
 };
 
+// The finding's own fix, which it says until the addresses are read.
+const OWN_FIX: string = "Set what hands OneUptime each visitor's address.";
+
 async function renderIn(locale: string): Promise<HTMLElement | null> {
   const instance: i18n = await instanceFor(locale);
 
   render(
     <I18nextProvider i18n={instance}>
-      <VisitorAddressesSummary />
+      <VisitorAddressesInFinding>
+        <p data-testid="finding-own-fix">{OWN_FIX}</p>
+      </VisitorAddressesInFinding>
     </I18nextProvider>,
   );
 
   await flush();
 
-  return screen.queryByTestId("visitor-addresses");
+  return screen.queryByTestId("visitor-addresses-in-finding");
 }
 
 beforeEach(() => {
@@ -241,7 +245,7 @@ describe("summarizeVisitorAddresses", () => {
   });
 });
 
-describe("the card", () => {
+describe("the finding's advice", () => {
   test("asks the visitor addresses route", async () => {
     mockGet.mockResolvedValue(answer(SHARED));
 
@@ -261,25 +265,30 @@ describe("the card", () => {
     ["nothing was checked", { ...SHARED, checked: false, addresses: [] }],
     ["nobody shares an address", { ...SHARED, addresses: [], addressCount: 0 }],
     ["the answer is not one", { message: "Unexpected" }],
-  ])("shows nothing when %s", async (_label: string, data: JSONObject) => {
-    mockGet.mockResolvedValue(answer(data));
+  ])(
+    "says only its own fix when %s",
+    async (_label: string, data: JSONObject) => {
+      mockGet.mockResolvedValue(answer(data));
 
-    expect(await renderIn("en")).toBeNull();
-    expect(screen.queryByText(VISITOR_ADDRESSES_COPY.title)).toBeNull();
-  });
+      expect(await renderIn("en")).toBeNull();
+      expect(screen.getByTestId("finding-own-fix")).toHaveTextContent(OWN_FIX);
+    },
+  );
 
-  test("shows nothing when the route answers with an error", async () => {
+  test("says only its own fix when the route answers with an error", async () => {
     mockGet.mockResolvedValue(
       new HTTPErrorResponse(422, { message: "Only master admins" }, {}),
     );
 
     expect(await renderIn("en")).toBeNull();
+    expect(screen.getByTestId("finding-own-fix")).toBeInTheDocument();
   });
 
-  test("shows nothing when the request fails", async () => {
+  test("says only its own fix when the request fails", async () => {
     mockGet.mockRejectedValue(new Error("Network Error"));
 
     expect(await renderIn("en")).toBeNull();
+    expect(screen.getByTestId("finding-own-fix")).toBeInTheDocument();
   });
 
   test("lists each shared address with how many people, and how many more there are", async () => {
@@ -288,10 +297,8 @@ describe("the card", () => {
     const card: HTMLElement | null = await renderIn("en");
 
     expect(card).not.toBeNull();
-    expect(screen.getByText(VISITOR_ADDRESSES_COPY.title)).toBeInTheDocument();
-    expect(
-      screen.getByText(VISITOR_ADDRESSES_COPY.description),
-    ).toBeInTheDocument();
+    // Its addresses say more than its own fix, which steps aside.
+    expect(screen.queryByTestId("finding-own-fix")).toBeNull();
 
     const list: HTMLElement = screen.getByTestId("visitor-addresses-list");
     const rows: Array<string> = within(list)
@@ -323,6 +330,9 @@ describe("the card", () => {
       "TRUSTED_PROXY_HOPS=2",
       "127.0.0.1",
       "nginx.service.externalTrafficPolicy: Local",
+      "externalTrafficPolicy: Local",
+      "INGRESS_PROXY_PROTOCOL=true",
+      "nginx.proxyProtocol.enabled: true",
     ]);
     expect(card.textContent).toContain(
       "Docker Compose: when people come over IPv6, turn IPv6 on for OneUptime's network in docker-compose.override.yml.",
@@ -333,32 +343,32 @@ describe("the card", () => {
     expect(card.textContent).toContain(
       "Kubernetes: set nginx.service.externalTrafficPolicy: Local in the Helm chart's values.",
     );
+    // Not the gateway's Service, which the chart makes internal behind one.
+    expect(card.textContent).toContain(
+      "Kubernetes behind your own ingress controller: set externalTrafficPolicy: Local on the controller's own Service instead.",
+    );
+    // A load balancer that ends the connection: the PROXY protocol (#12980).
+    expect(card.textContent).toContain(
+      "Behind a load balancer that ends the connection itself (DigitalOcean, Hetzner, Linode, an AWS Classic Load Balancer): have it send the PROXY protocol, and set INGRESS_PROXY_PROTOCOL=true on Docker Compose or nginx.proxyProtocol.enabled: true in the Helm chart's values.",
+    );
     expect(card.textContent).toContain(VISITOR_ADDRESSES_COPY.nothingToChange);
   });
 
-  test("opens the Docker Compose and Kubernetes guides", async () => {
+  test("opens the Docker Compose and Kubernetes guides, each in a new tab", async () => {
     mockGet.mockResolvedValue(answer(SHARED));
-
-    const opened: Array<Array<unknown>> = [];
-    jest
-      .spyOn(window, "open")
-      .mockImplementation((...args: Array<unknown>): null => {
-        opened.push(args);
-        return null;
-      });
 
     await renderIn("en");
 
-    fireEvent.click(
-      screen.getByRole("button", { name: VISITOR_ADDRESSES_COPY.composeGuide }),
-    );
-    fireEvent.click(
-      screen.getByRole("button", {
+    const guides: Array<[string | null, string | null]> = [
+      screen.getByRole("link", { name: VISITOR_ADDRESSES_COPY.composeGuide }),
+      screen.getByRole("link", {
         name: VISITOR_ADDRESSES_COPY.kubernetesGuide,
       }),
-    );
+    ].map((link: HTMLElement): [string | null, string | null] => {
+      return [link.getAttribute("href"), link.getAttribute("target")];
+    });
 
-    expect(opened).toEqual([
+    expect(guides).toEqual([
       [VISITOR_ADDRESSES_COMPOSE_GUIDE, "_blank"],
       [VISITOR_ADDRESSES_KUBERNETES_GUIDE, "_blank"],
     ]);
@@ -369,23 +379,16 @@ describe("the card", () => {
       "https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#visitor-addresses",
     );
   });
-
-  test("its description names the window the server looks back", () => {
-    expect(SHARED_VISITOR_ADDRESS_WINDOW_DAYS).toBe(30);
-    expect(VISITOR_ADDRESSES_COPY.description).toContain(
-      `in the last ${SHARED_VISITOR_ADDRESS_WINDOW_DAYS} days`,
-    );
-  });
 });
 
-// Every sentence the card looks up, by its English key.
+// Every sentence the advice looks up, by its English key.
 const SENTENCES: Array<string> = [
-  VISITOR_ADDRESSES_COPY.title,
-  VISITOR_ADDRESSES_COPY.description,
   VISITOR_ADDRESSES_COPY.cause,
   VISITOR_ADDRESSES_COPY.composeIpv6,
   VISITOR_ADDRESSES_COPY.composeProxy,
   VISITOR_ADDRESSES_COPY.kubernetes,
+  VISITOR_ADDRESSES_COPY.kubernetesIngress,
+  VISITOR_ADDRESSES_COPY.loadBalancer,
   VISITOR_ADDRESSES_COPY.nothingToChange,
   VISITOR_ADDRESSES_COPY.composeGuide,
   VISITOR_ADDRESSES_COPY.kubernetesGuide,
@@ -398,7 +401,7 @@ const PLURAL_KEYS: Array<string> = [
   `${VISITOR_ADDRESSES_COPY.more.other}_one`,
 ];
 
-describe("the card in every language", () => {
+describe("the advice in every language", () => {
   test("English has every key, as written", () => {
     const english: Locale = readLocale("en");
 
@@ -447,7 +450,7 @@ describe("the card in every language", () => {
     async (locale: string) => {
       mockGet.mockResolvedValue(answer(SHARED));
 
-      // As the card draws them: French's marks kept with their words.
+      // As the advice draws them: French's marks kept with their words.
       const entries: Locale = withNoBreakSpacesInLocale({
         locale: readLocale(locale),
         language: locale,
@@ -468,9 +471,12 @@ describe("the card in every language", () => {
       }).toEqual({ locale, isSetApart: isRightToLeftLanguage(locale) });
 
       expect(
-        screen.getByText(
-          String(entries[VISITOR_ADDRESSES_COPY.title]).replace(/\s+/g, " "),
-        ),
+        screen.getByRole("link", {
+          name: String(entries[VISITOR_ADDRESSES_COPY.composeGuide]).replace(
+            /\s+/g,
+            " ",
+          ),
+        }),
       ).toBeInTheDocument();
       expect(text).toContain(String(entries[VISITOR_ADDRESSES_COPY.cause]));
       expect(text).toContain(
@@ -493,6 +499,17 @@ describe("the card in every language", () => {
           "nginx.service.externalTrafficPolicy: Local",
         ),
       );
+      expect(text).toContain(
+        String(entries[VISITOR_ADDRESSES_COPY.kubernetesIngress]).replace(
+          "{{setting}}",
+          "externalTrafficPolicy: Local",
+        ),
+      );
+      expect(text).toContain(
+        String(entries[VISITOR_ADDRESSES_COPY.loadBalancer])
+          .replace("{{compose}}", "INGRESS_PROXY_PROTOCOL=true")
+          .replace("{{helm}}", "nginx.proxyProtocol.enabled: true"),
+      );
       // No English sentence left behind.
       expect(text).not.toContain(VISITOR_ADDRESSES_COPY.cause);
       expect(text).not.toContain(VISITOR_ADDRESSES_COPY.nothingToChange);
@@ -503,12 +520,12 @@ describe("the card in every language", () => {
 /*
  * TRUSTED_PROXY_HOPS=2 has OneUptime read each visitor's address from what
  * the operator's proxy writes, which is the visitor's own only while that
- * proxy is the one way in. In no language does the card name the setting
+ * proxy is the one way in. In no language does the advice name the setting
  * without the step that makes the proxy the only way in: the same item
  * shows 127.0.0.1, where OneUptime's ports go when the proxy runs on the
  * same server, and in English that step comes first.
  */
-describe("the card never names TRUSTED_PROXY_HOPS=2 on its own", () => {
+describe("the advice never names TRUSTED_PROXY_HOPS=2 on its own", () => {
   test("in English, the proxy is made the only way in before the setting is changed", () => {
     const sentence: string = VISITOR_ADDRESSES_COPY.composeProxy;
 

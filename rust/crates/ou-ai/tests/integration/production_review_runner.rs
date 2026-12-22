@@ -1,0 +1,686 @@
+//! A production review done end to end over live PostgreSQL and a GitLab of the test's own
+//! (Node's `ProductionReviewRunner.test.ts`): a merge request asked for in Code is read, reviewed
+//! against what production knows of its repository, said in one note on it, and kept on its task;
+//! one OneUptime started on its own with nothing to say posts nothing; a closed one, or one whose
+//! repository turned reviews off, is not reviewed and says why.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_ai::change_impact::{ChangeWindowStats, NewExceptionType};
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_fix::telemetry_scope::{RepositoryServices, RepositoryServicesGap};
+use ou_ai::code_task::readiness::ResolvableRepository;
+use ou_ai::production_review::findings::FindingsReads;
+use ou_ai::production_review::host::ProductionReviewHosts;
+use ou_ai::production_review::queue::{
+    ProductionReviewQueue, ProductionReviewRequest, ReviewedHost,
+};
+use ou_ai::production_review::report::ProductionReviewDataImpactJson;
+use ou_ai::production_review::report::ProductionReviewTrigger;
+use ou_ai::production_review::repository_profile::{
+    CodeLocation, ProfiledFunction, RepositoryProfile, RepositoryReads, ServiceOperation,
+    ServiceTraffic,
+};
+use ou_ai::production_review::runner::{
+    DataReads, LeakFile, LeakReviewInput, LeakReviewResult, ProductionReviewRunner,
+    SensitiveDataInput,
+};
+use ou_ai::production_review::scope::{ProductionReviewScope, RumApplicationFacts, ScopeReads};
+use ou_ai::production_review::sensitive_report::{
+    ProductionReviewLeakJson, ProductionReviewSensitiveDataJson,
+};
+use ou_ai::recent_changes::{ChangeTelemetry, RecordedChange};
+use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_cache::redis_semaphore::Semaphore;
+use ou_code_host::hosts::http::{
+    CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
+    CodeHostTransport,
+};
+use ou_code_host::hosts::types::CodeHostChangedFile;
+use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A GitLab of the test's own: each answer to the first request whose method and address hold
+/// its key; anything else a 404. What was asked is kept, with its body.
+#[derive(Debug, Default)]
+struct GitLab {
+    answers: Vec<(CodeHostHttpMethod, String, u16, String)>,
+    asked: Mutex<Vec<(CodeHostHttpMethod, String, Option<Value>)>>,
+}
+
+impl GitLab {
+    fn new(answers: Vec<(CodeHostHttpMethod, &str, u16, Value)>) -> Arc<Self> {
+        Arc::new(Self {
+            answers: answers
+                .into_iter()
+                .map(|(method, key, status, body)| {
+                    (method, key.to_string(), status, body.to_string())
+                })
+                .collect(),
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// How many requests of `method` were sent to an address whose path ends with `path`.
+    fn asked_at(&self, method: CodeHostHttpMethod, path: &str) -> usize {
+        self.asked
+            .lock()
+            .map(|asked| {
+                asked
+                    .iter()
+                    .filter(|(asked, url, _)| {
+                        *asked == method
+                            && url.split('?').next().unwrap_or_default().ends_with(path)
+                    })
+                    .count()
+            })
+            .unwrap_or_default()
+    }
+
+    fn bodies(&self, method: CodeHostHttpMethod, key: &str) -> Vec<Value> {
+        self.asked
+            .lock()
+            .map(|asked| {
+                asked
+                    .iter()
+                    .filter(|(asked, url, _)| *asked == method && url.contains(key))
+                    .map(|(_, _, body)| body.clone().unwrap_or(Value::Null))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[async_trait]
+impl CodeHostTransport for GitLab {
+    async fn send(
+        &self,
+        request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        if let Ok(mut asked) = self.asked.lock() {
+            asked.push((
+                request.method,
+                request.url.clone(),
+                request
+                    .body
+                    .as_deref()
+                    .and_then(|body| serde_json::from_str(body).ok()),
+            ));
+        }
+        let (status, body) = self
+            .answers
+            .iter()
+            .find(|(method, key, _, _)| {
+                *method == request.method && request.url.contains(key.as_str())
+            })
+            .map_or((404, "{}".to_string()), |(_, _, status, body)| {
+                (*status, body.clone())
+            });
+        Ok(CodeHostHttpResponse::new(status, body, BTreeMap::new()))
+    }
+}
+
+/// No service runs the repository's code: production has nothing to say of it.
+#[derive(Debug)]
+struct NoServices;
+
+#[async_trait]
+impl ScopeReads for NoServices {
+    async fn repository_services(
+        &self,
+        _project_id: Uuid,
+        _code_repository_id: Uuid,
+    ) -> Result<RepositoryServices, DbError> {
+        Ok(RepositoryServices {
+            repository: None,
+            services: Vec::new(),
+            gap: Some(RepositoryServicesGap::NoServiceMapped),
+        })
+    }
+
+    async fn resolvable_repositories(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Vec<ResolvableRepository>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn rum_applications(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Vec<RumApplicationFacts>, DbError> {
+        Ok(Vec::new())
+    }
+}
+
+/// Production's telemetry, never read here: no service runs the code.
+#[derive(Debug)]
+struct NoTelemetry;
+
+#[async_trait]
+impl ChangeTelemetry for NoTelemetry {
+    async fn window_stats(
+        &self,
+        _project_id: Uuid,
+        _service_id: Uuid,
+        _from: DateTime<Utc>,
+        _to: DateTime<Utc>,
+    ) -> Result<ChangeWindowStats, String> {
+        Err("not read".to_string())
+    }
+
+    async fn new_exception_types(
+        &self,
+        _project_id: Uuid,
+        _service_id: Uuid,
+        _version: &str,
+        _from: DateTime<Utc>,
+        _to: DateTime<Utc>,
+    ) -> Result<Vec<NewExceptionType>, String> {
+        Err("not read".to_string())
+    }
+}
+
+#[async_trait]
+impl RepositoryReads for NoTelemetry {
+    async fn traffic(
+        &self,
+        _: Uuid,
+        _: &[Uuid],
+        _: DateTime<Utc>,
+        _: DateTime<Utc>,
+    ) -> Result<Vec<ServiceTraffic>, String> {
+        Err("not read".to_string())
+    }
+
+    async fn operations(
+        &self,
+        _: Uuid,
+        _: &[Uuid],
+        _: DateTime<Utc>,
+        _: DateTime<Utc>,
+    ) -> Result<Vec<ServiceOperation>, String> {
+        Err("not read".to_string())
+    }
+
+    async fn code_locations(
+        &self,
+        _: Uuid,
+        _: &[Uuid],
+        _: DateTime<Utc>,
+        _: DateTime<Utc>,
+    ) -> Result<Vec<CodeLocation>, String> {
+        Err("not read".to_string())
+    }
+
+    async fn functions(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: DateTime<Utc>,
+        _: DateTime<Utc>,
+    ) -> Result<Vec<ProfiledFunction>, String> {
+        Err("not read".to_string())
+    }
+
+    async fn changes(
+        &self,
+        _: Uuid,
+        _: &[Uuid],
+        _: DateTime<Utc>,
+        _: DateTime<Utc>,
+    ) -> Result<Vec<RecordedChange>, String> {
+        Err("not read".to_string())
+    }
+}
+
+/// OneUptime AI, never asked here: production says nothing.
+#[derive(Debug)]
+struct NoModel;
+
+#[async_trait]
+impl ProjectLlm for NoModel {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, _request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        Err(DbError::BadData(
+            "The model is not asked in this test.".to_string(),
+        ))
+    }
+}
+
+/// Data Security of the test's own: one point on the change, worded again by OneUptime AI.
+#[derive(Debug, Default)]
+struct OnePoint {
+    leak_reads: Mutex<usize>,
+    asked_private: Mutex<Vec<bool>>,
+}
+
+#[async_trait]
+impl DataReads for OnePoint {
+    async fn data_impact(
+        &self,
+        _project_id: Uuid,
+        _files: &[CodeHostChangedFile],
+        _service_ids: &[Uuid],
+        _now: DateTime<Utc>,
+    ) -> Result<Vec<ProductionReviewDataImpactJson>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn sensitive_data(
+        &self,
+        input: SensitiveDataInput<'_>,
+    ) -> Result<ProductionReviewSensitiveDataJson, String> {
+        let is_private = input.privacy.is_private().await;
+        if let Ok(mut asked) = self.asked_private.lock() {
+            asked.push(is_private);
+        }
+        Ok(ProductionReviewSensitiveDataJson {
+            points: vec![ProductionReviewLeakJson {
+                key: "telemetry:src/a.ts:email".to_string(),
+                kind: "TelemetryWrite".to_string(),
+                check_id: "SD-TELEMETRY-001".to_string(),
+                path: "src/a.ts".to_string(),
+                line: 1,
+                subject: "email".to_string(),
+                sensitivity: "Confidential".to_string(),
+                severity: "High".to_string(),
+                text: "The rules' words.".to_string(),
+                fix: "Mask it.".to_string(),
+                ..ProductionReviewLeakJson::default()
+            }],
+            ..ProductionReviewSensitiveDataJson::default()
+        })
+    }
+
+    fn leak_input_hash(
+        &self,
+        pull_request_title: &str,
+        points: &[ProductionReviewLeakJson],
+        files: &[LeakFile],
+    ) -> String {
+        format!("{pull_request_title}:{}:{}", points.len(), files.len())
+    }
+
+    async fn leak_review(&self, input: LeakReviewInput<'_>) -> LeakReviewResult {
+        if let Ok(mut reads) = self.leak_reads.lock() {
+            *reads += 1;
+        }
+        let mut section = input.section.clone();
+        for point in &mut section.points {
+            point.text = "OneUptime AI's words.".to_string();
+            point.is_ai_worded = true;
+        }
+        section.is_ai_read = true;
+        LeakReviewResult {
+            section,
+            note: None,
+        }
+    }
+}
+
+struct Harness {
+    _db: ou_testkit::TestPgDatabase,
+    pool: PgPool,
+    service: Arc<PgService>,
+    project_id: Uuid,
+    repository_id: Uuid,
+    queue: ProductionReviewQueue,
+}
+
+async fn harness(is_review_enabled: bool) -> Result<Option<Harness>, Box<dyn std::error::Error>> {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(None);
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Runner Co', $2)"#)
+        .bind(project_id)
+        .bind(format!("runner-{project_id}"))
+        .execute(&pool)
+        .await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let connection_id = Uuid::new_v4();
+    let connection: Map<String, Value> = json!({
+        "_id": connection_id.to_string(),
+        "projectId": project_id.to_string(),
+        "provider": "GitLab",
+        "hostUrl": "https://gitlab.example.com",
+        "accountLogin": "oneuptime-bot",
+        "credentials": json!({ "token": "connection-token-0001", "username": "oneuptime-bot" }).to_string(),
+        "isReachableFromServer": true,
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    service
+        .create(
+            ou_db_pg::metadata::find_table("CodeRepositoryConnection").ok_or("no table")?,
+            connection,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let repository_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+             "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName",
+             "codeRepositoryConnectionId", "isProductionReviewEnabled")
+           VALUES ($1, 1, $2, 'shop', $3, 'GitLab', 'acme', 'shop', 'main', $4, $5)"#,
+    )
+    .bind(repository_id)
+    .bind(project_id)
+    .bind(format!("shop-{repository_id}"))
+    .bind(connection_id)
+    .bind(is_review_enabled)
+    .execute(&pool)
+    .await?;
+    Ok(Some(Harness {
+        _db: db,
+        queue: ProductionReviewQueue::new(pool.clone(), Semaphore::in_process()),
+        pool,
+        service,
+        project_id,
+        repository_id,
+    }))
+}
+
+impl Harness {
+    fn runner_reading(&self, gitlab: Arc<GitLab>, data: Arc<OnePoint>) -> ProductionReviewRunner {
+        self.runner(gitlab).with_data_reads(data)
+    }
+
+    fn runner(&self, gitlab: Arc<GitLab>) -> ProductionReviewRunner {
+        let hosts = ProductionReviewHosts::new(Arc::clone(&self.service))
+            .with_code_hosts(CodeHosts::new(Arc::clone(&self.service), gitlab));
+        ProductionReviewRunner::new(
+            self.pool.clone(),
+            self.queue.clone(),
+            hosts,
+            Arc::new(ProductionReviewScope::new(Arc::new(NoServices))),
+            Arc::new(RepositoryProfile::new(Arc::new(NoTelemetry), None)),
+            Arc::new(FindingsReads::new(self.pool.clone(), None)),
+            Arc::new(NoModel),
+            "https://oneuptime.example.com/dashboard",
+            "OneUptime",
+        )
+    }
+
+    async fn ask(
+        &self,
+        trigger: ProductionReviewTrigger,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let run = self
+            .queue
+            .request(&ProductionReviewRequest {
+                project_id: self.project_id,
+                code_repository_id: self.repository_id,
+                pull_request_number: 12,
+                pull_request_title: "Mask the email".to_string(),
+                head_sha: "c".repeat(40),
+                is_from_fork: false,
+                trigger,
+                is_author_trusted: true,
+                requested_by_login: None,
+                requested_by_user_id: None,
+                is_immediate: true,
+                host: ReviewedHost::CodeHost {
+                    provider: ou_code_host::kind::CodeRepositoryType::GitLab,
+                    pull_request_url: None,
+                },
+            })
+            .await?;
+        Ok(run.id)
+    }
+
+    async fn run_row(
+        &self,
+        id: Uuid,
+    ) -> Result<(String, String, Value, Value), Box<dyn std::error::Error>> {
+        let row = sqlx::query(
+            r#"SELECT "status", "errorMessage", "taskContext", "taskOutcome" FROM "AIRun" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((
+            row.try_get::<String, _>("status")?,
+            row.try_get::<Option<String>, _>("errorMessage")?
+                .unwrap_or_default(),
+            row.try_get::<Option<Value>, _>("taskContext")?
+                .unwrap_or(Value::Null),
+            row.try_get::<Option<Value>, _>("taskOutcome")?
+                .unwrap_or(Value::Null),
+        ))
+    }
+}
+
+fn open_merge_request() -> Value {
+    json!({
+        "iid": 12, "title": "Mask the email", "state": "opened",
+        "web_url": "https://gitlab.example.com/acme/shop/-/merge_requests/12",
+        "author": { "username": "ada", "id": 7 }, "sha": "c".repeat(40),
+        "source_branch": "fix-email", "target_branch": "main",
+        "source_project_id": 3, "target_project_id": 3, "changes_count": "1"
+    })
+}
+
+fn gitlab_with(merge_request: Value) -> Arc<GitLab> {
+    GitLab::new(vec![
+        (
+            CodeHostHttpMethod::Get,
+            "/merge_requests/12/diffs",
+            200,
+            json!([{ "old_path": "src/a.ts", "new_path": "src/a.ts", "diff": "@@ -1 +1 @@\n-a\n+b\n" }]),
+        ),
+        (
+            CodeHostHttpMethod::Get,
+            "/merge_requests/12",
+            200,
+            merge_request,
+        ),
+        (
+            CodeHostHttpMethod::Post,
+            "/merge_requests/12/notes",
+            201,
+            json!({ "id": 900 }),
+        ),
+        (
+            CodeHostHttpMethod::Get,
+            "/projects/acme%2Fshop",
+            200,
+            json!({ "visibility": "private" }),
+        ),
+    ])
+}
+
+#[tokio::test]
+async fn a_merge_request_asked_for_in_code_is_reviewed_said_in_one_note_and_kept_on_its_task(
+) -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let gitlab = gitlab_with(open_merge_request());
+    let runner = h.runner(Arc::clone(&gitlab));
+    let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    assert_eq!(runner.run_due_reviews().await?, 1);
+
+    let (status, error, context, outcome) = h.run_row(task).await?;
+    assert_eq!((status.as_str(), error.as_str()), ("Completed", ""));
+    let report = &outcome["productionReview"];
+    assert_eq!(report["pullRequest"]["number"], json!(12));
+    assert_eq!(
+        report["pullRequest"]["url"],
+        json!("https://gitlab.example.com/acme/shop/-/merge_requests/12")
+    );
+    assert_eq!(report["trigger"], json!("OneUptime"));
+    assert_eq!(report["noServicesReason"], json!("NoServiceMapped"));
+    assert_eq!(report["posting"], json!("Review"));
+    assert_eq!(report["isPublicRepository"], json!(false));
+    // What this server does not read yet is said unread, never found empty.
+    assert_eq!(report["unreadSections"], json!(["Data", "SensitiveData"]));
+    assert_eq!(
+        outcome["summary"],
+        json!("Nothing in production runs through this merge request's changes.")
+    );
+    // One note on the merge request, the review in its words, kept for the next review.
+    let notes = gitlab.bodies(CodeHostHttpMethod::Post, "/merge_requests/12/notes");
+    assert_eq!(notes.len(), 1);
+    let body = notes[0]["body"].as_str().unwrap_or_default();
+    assert!(
+        body.starts_with("<!-- oneuptime-production-review -->"),
+        "{body}"
+    );
+    assert!(body.contains("Production has nothing to say about this merge request yet: no service OneUptime monitors is known to run this repository's code."), "{body}");
+    assert!(
+        body.contains("Updated when the merge request changes."),
+        "{body}"
+    );
+    assert_eq!(context["productionReview"]["commentId"], json!(900));
+    assert_eq!(
+        context["productionReview"]["commentPosting"],
+        json!("Review")
+    );
+    assert_eq!(
+        context["productionReview"]["reviewedHeadSha"],
+        json!("c".repeat(40))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_oneuptime_started_with_nothing_to_say_posts_nothing() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let gitlab = gitlab_with(open_merge_request());
+    let runner = h.runner(Arc::clone(&gitlab));
+    let task = h.ask(ProductionReviewTrigger::PullRequestChanged).await?;
+    assert_eq!(runner.run_due_reviews().await?, 1);
+    let (status, _, _, outcome) = h.run_row(task).await?;
+    assert_eq!(status, "Completed");
+    assert_eq!(outcome["productionReview"]["posting"], json!("None"));
+    assert!(gitlab.bodies(CodeHostHttpMethod::Post, "/notes").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_closed_merge_request_or_a_repository_that_turned_reviews_off_is_not_reviewed(
+) -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let mut closed = open_merge_request();
+    closed["state"] = json!("closed");
+    let gitlab = gitlab_with(closed);
+    let runner = h.runner(Arc::clone(&gitlab));
+    let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    runner.run_due_reviews().await?;
+    let (status, error, _, _) = h.run_row(task).await?;
+    assert_eq!(
+        (status.as_str(), error.as_str()),
+        (
+            "Completed",
+            "The merge request is closed, so it was not reviewed."
+        )
+    );
+    assert!(gitlab.bodies(CodeHostHttpMethod::Post, "/notes").is_empty());
+
+    let Some(off) = harness(false).await? else {
+        return Ok(());
+    };
+    let gitlab = gitlab_with(open_merge_request());
+    let runner = off.runner(Arc::clone(&gitlab));
+    let task = off.ask(ProductionReviewTrigger::PullRequestChanged).await?;
+    runner.run_due_reviews().await?;
+    let (_, error, _, _) = off.run_row(task).await?;
+    assert_eq!(
+        error,
+        "Production review was turned off for this repository before this review started."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_be_read_is_tried_again_then_the_review_ends_saying_what_starts_a_new_one(
+) -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    // GitLab answers nothing it is asked: every read fails.
+    let gitlab = GitLab::new(vec![(
+        CodeHostHttpMethod::Get,
+        "/merge_requests/12",
+        503,
+        json!({}),
+    )]);
+    let runner = h.runner(Arc::clone(&gitlab));
+    let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    runner.run_due_reviews().await?;
+    let (status, _, context, _) = h.run_row(task).await?;
+    assert_eq!(status, "Queued");
+    assert_eq!(context["productionReview"]["failedAttempts"], json!(1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_sensitive_data_section_is_read_by_oneuptime_ai_once_for_the_same_points_and_diff(
+) -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let gitlab = gitlab_with(open_merge_request());
+    let data = Arc::new(OnePoint::default());
+    let runner = h.runner_reading(Arc::clone(&gitlab), Arc::clone(&data));
+    let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    assert_eq!(runner.run_due_reviews().await?, 1);
+    let (status, _, context, outcome) = h.run_row(task).await?;
+    assert_eq!(status, "Completed");
+    let section = &outcome["productionReview"]["sensitiveData"];
+    assert_eq!(section["isAiRead"], json!(true));
+    assert_eq!(section["points"][0]["text"], json!("OneUptime AI's words."));
+    // Read: nothing of the two sections is said unread.
+    assert_eq!(outcome["productionReview"]["unreadSections"], json!([]));
+    assert_eq!(
+        context["productionReview"]["sensitiveDataAiInputHash"],
+        json!("Mask the email:1:1")
+    );
+    assert_eq!(context["productionReview"]["aiReadsToday"], json!(1));
+    // The host was asked whether the repository is private, once.
+    assert_eq!(*data.asked_private.lock().map_err(|_| "poisoned")?, [true]);
+    assert_eq!(
+        gitlab.asked_at(CodeHostHttpMethod::Get, "/projects/acme%2Fshop"),
+        1
+    );
+
+    // Asked again with the same points and diff: the last read is kept, none is made.
+    h.ask(ProductionReviewTrigger::OneUptime).await?;
+    assert_eq!(runner.run_due_reviews().await?, 1);
+    let (_, _, context, outcome) = h.run_row(task).await?;
+    assert_eq!(*data.leak_reads.lock().map_err(|_| "poisoned")?, 1);
+    assert_eq!(
+        outcome["productionReview"]["sensitiveData"]["points"][0]["text"],
+        json!("OneUptime AI's words.")
+    );
+    assert_eq!(context["productionReview"]["aiReadsToday"], json!(1));
+    // The note on the merge request was edited in place.
+    assert_eq!(
+        gitlab
+            .bodies(CodeHostHttpMethod::Put, "/merge_requests/12/notes/900")
+            .len(),
+        1
+    );
+    Ok(())
+}

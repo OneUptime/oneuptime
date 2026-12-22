@@ -530,7 +530,9 @@ const Page: FunctionComponent<ComponentProps> = (
             </PageTrailEndContext.Provider>
 
             {!props.isLoading && (
-              <div className="space-y-6 flex-1 min-w-0">{children}</div>
+              <div className="space-y-6 flex-1 min-w-0 ou-animate-fade-in">
+                {children}
+              </div>
             )}
             {props.isLoading && (
               <div className="flex-1 min-w-0">

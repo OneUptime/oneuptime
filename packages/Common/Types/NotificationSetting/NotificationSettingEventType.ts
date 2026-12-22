@@ -112,6 +112,13 @@ enum NotificationSettingEventType {
    * RunnerOwners, on ResourceOwnersAdded).
    */
   SEND_RUNNER_OWNER_ADDED_NOTIFICATION = "Send notification when I am added as an owner of a runner",
+  /*
+   * A runner the person owns - or one of the project's, when it has no
+   * owners - goes offline, and comes back (#12963; Workers
+   * Runner:UpdateLiveStatus): told once for each time it is away, and once
+   * that it is back, as a probe's owners are.
+   */
+  SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION = "Send runner status changed notification when I am the owner of the runner",
   // On-call policies and schedules (#9700).
   SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION = "Send notification when I am added as an owner of an on-call policy",
   SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION = "Send notification when I am added as an owner of an on-call schedule",
@@ -129,6 +136,14 @@ enum NotificationSettingEventType {
    * SEND_*_OWNER_ADDED_NOTIFICATION are.
    */
   SEND_EXCEPTION_ASSIGNED_NOTIFICATION = "Send notification when an exception is assigned to me or to a team I am on",
+
+  /*
+   * Postmortems (PostmortemMentionNotifications, #12074). Someone mentions
+   * the person in an incident's postmortem, or in a comment on it: told
+   * once per mention, by the Workers, only when they can read the incident
+   * - never about mentioning themselves.
+   */
+  SEND_POSTMORTEM_MENTION_NOTIFICATION = "Send notification when someone mentions me in a postmortem",
 
   /*
    * Security Cases (SecurityCaseNotifications). Sent only to people who can

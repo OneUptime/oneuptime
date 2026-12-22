@@ -330,7 +330,7 @@ describe("Status Page Overview outage ordering", () => {
     const incidentId: string = "55555555-5555-4555-8555-555555555555";
     const maintId: string = "66666666-6666-4666-8666-666666666666";
 
-    apiPostMock.mockImplementation(
+    apiGetMock.mockImplementation(
       async (options: { url: { toString: () => string } }) => {
         const urlString: string = options.url.toString();
 
@@ -651,7 +651,7 @@ describe("Status Page Incidents List search, resource filter, and pagination", (
       },
     );
 
-    apiPostMock.mockImplementation(
+    apiGetMock.mockImplementation(
       async (options: { url: { toString: () => string } }) => {
         const urlString: string = options.url.toString();
 

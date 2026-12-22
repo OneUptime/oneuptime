@@ -1,0 +1,87 @@
+[package]
+name = "ou-notifications"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Test doubles (`InMemoryWhatsAppStatusStore`, `NotificationRouterState::default`) excluded from production binaries.
+testkit = []
+
+[dependencies]
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+http.workspace = true
+hyper.workspace = true
+md-5.workspace = true
+ou-auth.workspace = true
+ou-base-api.workspace = true
+# The payment provider Auto Recharge charges a project's SMS and call balance through.
+ou-billing.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
+ou-http-kit.workspace = true
+ou-i18n.workspace = true
+ou-markdown.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-security.workspace = true
+ou-setup.workspace = true
+ou-tz.workspace = true
+ou-wire.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+regex-automata.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+# Node's words for a TWILIO_CA_BUNDLE file that cannot be read: an errno,
+# which only Unix has.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+hmac.workspace = true
+http-body-util.workspace = true
+log.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-notifications = { path = ".", features = ["testkit"] }
+# The PostgreSQL tests use the fixtures, which only the feature builds.
+ou-db-pg = { workspace = true, features = ["testing"] }
+# A CA made at run time, and tests run again in a child process.
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-jobs.workspace = true
+# What the senders record in OneUptime's own metrics, read back.
+ou-runtime.workspace = true
+ou-schema-ir.workspace = true
+# The SIP voice gateway the image runs: the app's client is tested against it.
+ou-sip-gateway.workspace = true
+ou-testkit.workspace = true
+rcgen.workspace = true
+sha1.workspace = true
+tempfile.workspace = true
+tower.workspace = true
+webpki-roots.workspace = true

@@ -1,0 +1,2939 @@
+//! Comprehensive PostgreSQL, ClickHouse, Valkey & HTTP tests for `pg_governance`:
+//! `PgAuditLogRecorder` (`AuditEmitter` + `AuditLog:EndSessionsThatRanOut`),
+//! branding, help & support, team compliance, session-length preview, audit log export,
+//! custom notification channels, and live AdminHealth cluster/query console.
+
+#[path = "support/clickhouse.rs"]
+mod clickhouse;
+#[path = "support/identity.rs"]
+mod identity;
+
+use std::sync::Arc;
+
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use axum::routing::post;
+use axum::Router;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt;
+use identity::{tenant, Header, Identities};
+use ou_auth::session_length::{SessionLengthRule, SessionLengths};
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::session_audit::{
+    SessionAuditAction, SessionAuditEvent, SessionOwner, SignInFailureAuditEvent,
+    SignInFailureReason,
+};
+use ou_db_pg::{find_table, AuditEmitter, AuditEvent, AuditUpdate, SignInSettingsClearedAudit};
+use ou_ee::governance::{
+    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
+    build_pg_custom_channel_router, build_pg_help_and_support_router,
+    build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
+    format_pg_active_query, format_pg_blocked_session, format_pg_vacuum_progress,
+    map_pg_statements_result, PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore,
+    ACTIVITY_QUERY_TEXT_LENGTH, AUDIT_LOG_CH_TABLE,
+};
+use ou_ee::license::{
+    compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
+    LicenseInputs, LicenseProvider, LicenseTokenClaims, TrustedLicenseKeyRing,
+    LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
+};
+use ou_ee::pg_governance::{
+    build_redacted_audit_changes, resolve_audit_resource_metadata, AuditLogExportRunOptions,
+};
+use ou_http_kit::{
+    encode_cluster_key_header_value, AllowlistEntry, SsrfPolicy, CLUSTER_KEY_HEADER,
+};
+use serde_json::{json, Map, Value};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PNG_1X1_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+fn make_license_provider(
+    valid: bool,
+    white_label: bool,
+) -> Result<Arc<LicenseProvider>, Box<dyn std::error::Error>> {
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
+        .map_err(|_| "pkcs8 failed")?;
+    let kp = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8.as_ref()).map_err(|_| "kp failed")?;
+    let mut spki = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    spki.extend_from_slice(kp.public_key().as_ref());
+    let pub_pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        BASE64_STD.encode(&spki)
+    );
+    let raw_pub: [u8; 32] = kp.public_key().as_ref().try_into()?;
+    let kid = compute_ed25519_jwk_thumbprint(&raw_pub);
+    let mut ring = TrustedLicenseKeyRing::empty();
+    ring.insert_verified_pem(&kid, &pub_pem)?;
+
+    let now = Utc::now();
+    let inputs = if valid {
+        let (_, tok) = issue_license_token(
+            &kp,
+            LicenseTokenClaims {
+                iss: LICENSE_TOKEN_ISSUER.to_string(),
+                aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+                sub: "gov-lic".to_string(),
+                license_key: "gov-key".to_string(),
+                company_name: "GovCo".to_string(),
+                user_limit: None,
+                is_evaluation: false,
+                features: vec!["*".to_string()],
+                exp: (now + ChronoDuration::days(30)).timestamp(),
+                iat: Some(now.timestamp()),
+                instance_id: None,
+                environment: None,
+                can_be_white_labelled: Some(white_label),
+            },
+        )?;
+        LicenseInputs {
+            db_token: Some(tok),
+            ..LicenseInputs::default()
+        }
+    } else {
+        LicenseInputs {
+            enterprise_edition_first_seen_at: Some(now - ChronoDuration::days(60)),
+            ..LicenseInputs::default()
+        }
+    };
+    Ok(Arc::new(LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(inputs)),
+        ring,
+    )))
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[Header],
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    let req = match body {
+        Some(v) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&v)?))?,
+        None => builder.body(Body::empty())?,
+    };
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, val))
+}
+
+async fn closed_pool() -> PgPool {
+    let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());
+    pool.close().await;
+    pool
+}
+
+/// A run of the audit log exports, as the job runs them on a licensed installation.
+fn audit_export_options(semaphore: &Semaphore) -> AuditLogExportRunOptions<'_> {
+    AuditLogExportRunOptions {
+        is_exporting_active: true,
+        is_billing_enabled: false,
+        semaphore,
+        run_budget: std::time::Duration::from_secs(120),
+        retry_delay: std::time::Duration::from_millis(50),
+        lock_timeout: std::time::Duration::from_secs(60),
+        dashboard_url: "https://oneuptime.test",
+        host: "",
+    }
+}
+
+#[tokio::test]
+async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResult {
+    let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project"
+           (_id, version, name, slug, "planName", "enableAuditLogs",
+            "auditLogsRetentionInDays", "storeSystemEventsInAuditLogs")
+           VALUES ($1, 1, 'AuditProj', 'audit-proj', 'Enterprise', true, 30, true)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, name, email, slug)
+           VALUES ($1, 1, 'Alice', 'alice@audit.test', 'alice-audit')"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+
+    let valid_lic = make_license_provider(true, true)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), valid_lic.clone(), false);
+    assert!(format!("{recorder:?}").contains("PgAuditLogRecorder"));
+
+    // Emit via AuditEmitter trait!
+    recorder
+        .emit_audit(AuditEvent {
+            table_name: "Monitor".to_string(),
+            operation: "create".to_string(),
+            record_id: Uuid::new_v4().to_string(),
+            tenant_id: Some(project_id.to_string()),
+            user_id: Some(user_id.to_string()),
+            actor_type: "User".to_string(),
+            actor_id: Some(user_id.to_string()),
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+        })
+        .await;
+
+    // Second emit hits project_cache, then TTL expiry refreshes it, plus delete/download ops,
+    // unknown project, disabled project, and unknown user_id.
+    recorder.set_billing_enabled(true);
+    let now = Utc::now();
+    let recorded = recorder
+        .record_event(
+            &AuditEvent {
+                table_name: "Monitor".to_string(),
+                operation: "update".to_string(),
+                record_id: Uuid::new_v4().to_string(),
+                tenant_id: Some(project_id.to_string()),
+                user_id: Some(Uuid::new_v4().to_string()),
+                actor_type: "System".to_string(),
+                actor_id: None,
+                api_key_name: None,
+                mcp_client_name: None,
+                workflow_name: None,
+            },
+            now,
+        )
+        .await?;
+    assert!(recorded);
+    // Past cache TTL refreshes from PG (also covers delete & download actions).
+    for op in ["delete", "download"] {
+        assert!(
+            recorder
+                .record_event(
+                    &AuditEvent {
+                        table_name: "Monitor".to_string(),
+                        operation: op.to_string(),
+                        record_id: Uuid::new_v4().to_string(),
+                        tenant_id: Some(project_id.to_string()),
+                        user_id: None,
+                        actor_type: "User".to_string(),
+                        actor_id: None,
+                        api_key_name: None,
+                        mcp_client_name: None,
+                        workflow_name: None,
+                    },
+                    now + ChronoDuration::seconds(600),
+                )
+                .await?
+        );
+    }
+    recorder.invalidate_project_settings(project_id);
+
+    // Unknown project returns false; disabled project returns false.
+    let disabled_project_id = Uuid::new_v4();
+    let deleted_project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project"
+           (_id, version, name, slug, "planName", "enableAuditLogs", "deletedAt")
+           VALUES ($1, 1, 'NoAudit', 'no-audit', 'Enterprise', false, NULL),
+                  ($2, 1, 'DelAudit', 'del-audit', 'Enterprise', true, NOW())"#,
+    )
+    .bind(disabled_project_id)
+    .bind(deleted_project_id)
+    .execute(&pool)
+    .await?;
+    for (tid, label) in [
+        (Uuid::new_v4(), "unknown"),
+        (disabled_project_id, "disabled"),
+    ] {
+        assert!(
+            !recorder
+                .record_event(
+                    &AuditEvent {
+                        table_name: label.to_string(),
+                        operation: "create".to_string(),
+                        record_id: Uuid::new_v4().to_string(),
+                        tenant_id: Some(tid.to_string()),
+                        user_id: None,
+                        actor_type: "User".to_string(),
+                        actor_id: None,
+                        api_key_name: None,
+                        mcp_client_name: None,
+                        workflow_name: None,
+                    },
+                    now,
+                )
+                .await?
+        );
+    }
+
+    // Event without tenant_id is skipped cleanly.
+    assert!(
+        !recorder
+            .record_event(
+                &AuditEvent {
+                    table_name: "GlobalConfig".to_string(),
+                    operation: "update".to_string(),
+                    record_id: Uuid::nil().to_string(),
+                    tenant_id: None,
+                    user_id: None,
+                    actor_type: "System".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                now,
+            )
+            .await?
+    );
+
+    // Verify ClickHouse AuditLogV2 received rows!
+    let ch_rows: Vec<Value> = ch
+        .query_json_rows(&format!(
+            "SELECT resourceType, action, userEmail FROM {AUDIT_LOG_CH_TABLE} WHERE projectId = '{project_id}'"
+        ))
+        .await?;
+    assert_eq!(ch_rows.len(), 4);
+
+    // An Update a write made for a person round the database's hooks - a merge of exceptions -
+    // records only the columns it names, one only OneUptime writes among them
+    // (`AuditLogRecorder.recordUpdate` with `includeColumns`).
+    let exception_id = Uuid::new_v4().to_string();
+    let survivor_id = Uuid::new_v4().to_string();
+    let merged_into =
+        |id: Value| Map::from_iter([("mergedIntoTelemetryExceptionId".to_string(), id)]);
+    let merge = AuditUpdate {
+        event: AuditEvent {
+            table_name: "TelemetryException".to_string(),
+            operation: "update".to_string(),
+            record_id: exception_id.clone(),
+            tenant_id: Some(project_id.to_string()),
+            user_id: Some(user_id.to_string()),
+            actor_type: "User".to_string(),
+            actor_id: Some(user_id.to_string()),
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+        },
+        before: merged_into(Value::Null),
+        after: merged_into(json!(survivor_id)),
+        include_columns: vec!["mergedIntoTelemetryExceptionId".to_string()],
+    };
+    assert!(recorder.record_update_event(&merge, now).await?);
+    // Through the trait, as the merge routes record it: the unmerge's entry.
+    recorder
+        .record_update(AuditUpdate {
+            before: merged_into(json!(survivor_id)),
+            after: merged_into(Value::Null),
+            ..merge.clone()
+        })
+        .await;
+    // Nothing changed: no entry.
+    let unchanged = AuditUpdate {
+        after: merge.before.clone(),
+        ..merge.clone()
+    };
+    assert!(!recorder.record_update_event(&unchanged, now).await?);
+    // A column only OneUptime writes is left out unless the write names it.
+    let counted = AuditUpdate {
+        before: Map::from_iter([("occuranceCount".to_string(), json!(1))]),
+        after: Map::from_iter([("occuranceCount".to_string(), json!(2))]),
+        include_columns: Vec::new(),
+        ..merge.clone()
+    };
+    assert!(!recorder.record_update_event(&counted, now).await?);
+    assert!(
+        recorder
+            .record_update_event(
+                &AuditUpdate {
+                    include_columns: vec!["occuranceCount".to_string()],
+                    ..counted
+                },
+                now,
+            )
+            .await?
+    );
+    let merge_rows: Vec<Value> = ch
+        .query_json_rows(&format!(
+            "SELECT action, userId, changes FROM {AUDIT_LOG_CH_TABLE} WHERE projectId = '{project_id}' AND resourceId = '{exception_id}' ORDER BY createdAt, changes"
+        ))
+        .await?;
+    assert_eq!(merge_rows.len(), 3, "{merge_rows:?}");
+    let changes_of = |row: &Value| -> Value {
+        serde_json::from_str(row["changes"].as_str().unwrap_or("[]")).unwrap_or(Value::Null)
+    };
+    let all_changes: Vec<Value> = merge_rows.iter().map(changes_of).collect();
+    assert!(merge_rows
+        .iter()
+        .all(|row| row["action"] == "Update" && row["userId"] == json!(user_id.to_string())));
+    for expected in [
+        json!([{"field": "mergedIntoTelemetryExceptionId", "oldValue": null, "newValue": survivor_id}]),
+        json!([{"field": "mergedIntoTelemetryExceptionId", "oldValue": survivor_id, "newValue": null}]),
+        json!([{"field": "occuranceCount", "oldValue": 1, "newValue": 2}]),
+    ] {
+        assert!(
+            all_changes.contains(&expected),
+            "{expected} in {all_changes:?}"
+        );
+    }
+
+    // Link user to both the disabled project and soft-deleted project to cover ineligible & missing project skips.
+    for extra_pid in [disabled_project_id, deleted_project_id] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (_id, version, "projectId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(extra_pid)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Test AuditLog:EndSessionsThatRanOut:
+    // - refresh-expired within 24h -> revoked
+    // - max-length-expired within 24h -> revoked
+    // - idle-expired WITH reportsActivityWhileInUse=true (> idle + 30m) -> revoked
+    // - idle within 30m sweep margin (15m idle, 25m ago) -> KEPT (#14489 #10)
+    // - idle-expired WITHOUT reportsActivityWhileInUse (mobile app!) -> KEPT
+    // - refresh-expired > 24h ago (pre-upgrade old session!) -> KEPT
+    // - active session -> KEPT
+    let s_refresh = Uuid::new_v4();
+    let s_length = Uuid::new_v4();
+    let s_idle = Uuid::new_v4();
+    let s_within_margin = Uuid::new_v4();
+    let s_mobile_idle = Uuid::new_v4();
+    let s_old_expired = Uuid::new_v4();
+    let s_active = Uuid::new_v4();
+    for (sid, created, refresh_exp, last_active, info) in [
+        (
+            s_refresh,
+            now - ChronoDuration::minutes(5),
+            now - ChronoDuration::minutes(1),
+            Some(now),
+            None,
+        ),
+        (
+            s_length,
+            now - ChronoDuration::minutes(120),
+            now + ChronoDuration::hours(2),
+            Some(now),
+            None,
+        ),
+        (
+            s_idle,
+            now - ChronoDuration::minutes(55),
+            now + ChronoDuration::hours(2),
+            Some(now - ChronoDuration::minutes(50)),
+            Some(json!({"reportsActivityWhileInUse": true})),
+        ),
+        (
+            s_within_margin,
+            now - ChronoDuration::minutes(30),
+            now + ChronoDuration::hours(2),
+            Some(now - ChronoDuration::minutes(25)),
+            Some(json!({"reportsActivityWhileInUse": true})),
+        ),
+        (
+            s_mobile_idle,
+            now - ChronoDuration::minutes(55),
+            now + ChronoDuration::hours(2),
+            Some(now - ChronoDuration::minutes(50)),
+            None,
+        ),
+        (
+            s_old_expired,
+            now - ChronoDuration::days(5),
+            now - ChronoDuration::days(3),
+            Some(now - ChronoDuration::days(4)),
+            None,
+        ),
+        (
+            s_active,
+            now - ChronoDuration::minutes(5),
+            now + ChronoDuration::hours(2),
+            Some(now - ChronoDuration::minutes(1)),
+            Some(json!({"reportsActivityWhileInUse": true})),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "UserSession"
+               (_id, version, "createdAt", "userId", "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "deviceName", "additionalInfo")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Chrome', $7)"#,
+        )
+        .bind(sid)
+        .bind(created)
+        .bind(user_id)
+        .bind(format!("rt-{sid}"))
+        .bind(refresh_exp)
+        .bind(last_active)
+        .bind(info)
+        .execute(&pool)
+        .await?;
+    }
+
+    let lengths = Some(SessionLengths {
+        standard: SessionLengthRule {
+            length_in_minutes: Some(60),
+            idle_timeout_in_minutes: Some(15),
+        },
+        sso: SessionLengthRule {
+            length_in_minutes: None,
+            idle_timeout_in_minutes: None,
+        },
+    });
+    let ended = recorder.end_sessions_that_ran_out(lengths, now).await?;
+    assert_eq!(ended, 3);
+    // Repeat immediately -> 0 sessions remain expired.
+    assert_eq!(recorder.end_sessions_that_ran_out(lengths, now).await?, 0);
+
+    // Expired session for a user belonging to NO projects -> ended = 1, ndjson_lines empty (covers L382).
+    let solo_user = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, name, email, slug)
+           VALUES ($1, 1, 'Solo', 'solo@audit.test', 'solo-audit')"#,
+    )
+    .bind(solo_user)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSession"
+           (_id, version, "createdAt", "userId", "refreshToken", "refreshTokenExpiresAt")
+           VALUES ($1, 1, $2, $3, 'rt-solo', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(now - ChronoDuration::minutes(10))
+    .bind(solo_user)
+    .bind(now - ChronoDuration::minutes(1))
+    .execute(&pool)
+    .await?;
+    assert_eq!(recorder.end_sessions_that_ran_out(lengths, now).await?, 1);
+
+    // Closed pool exercises gov_err_str and AuditEmitter warn logging.
+    let closed_rec =
+        PgAuditLogRecorder::new(closed_pool().await, ch.clone(), valid_lic.clone(), false);
+    let err_ev = AuditEvent {
+        table_name: "Monitor".to_string(),
+        operation: "create".to_string(),
+        record_id: Uuid::new_v4().to_string(),
+        tenant_id: Some(project_id.to_string()),
+        user_id: None,
+        actor_type: "User".to_string(),
+        actor_id: None,
+        api_key_name: None,
+        mcp_client_name: None,
+        workflow_name: None,
+    };
+    assert!(closed_rec.record_event(&err_ev, now).await.is_err());
+    closed_rec.emit_audit(err_ev.clone()).await;
+    // An update it cannot record is logged, and the write it records goes on.
+    closed_rec
+        .record_update(AuditUpdate {
+            event: err_ev,
+            before: Map::from_iter([("mergedIntoTelemetryExceptionId".to_string(), Value::Null)]),
+            after: Map::from_iter([(
+                "mergedIntoTelemetryExceptionId".to_string(),
+                json!(Uuid::new_v4().to_string()),
+            )]),
+            include_columns: Vec::new(),
+        })
+        .await;
+
+    // Unlicensed self-hosted recorder skips recording and session ending.
+    let unlic_rec = PgAuditLogRecorder::new(
+        pool.clone(),
+        ch.clone(),
+        make_license_provider(false, false)?,
+        false,
+    );
+    assert_eq!(unlic_rec.end_sessions_that_ran_out(lengths, now).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_governance_store_and_its_routers() -> TestResult {
+    let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let store = Arc::new(PgGovernanceStore::new(
+        pool.clone(),
+        ch.clone(),
+        Some(cache),
+    ));
+    assert!(format!("{store:?}").contains("PgGovernanceStore"));
+
+    let ids = Identities::new();
+    let project_id = Uuid::new_v4();
+    let other_project_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let team_no_rules = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let compliant_user_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug)
+           VALUES ($1, 1, 'GovP1', 'gov-p1'), ($2, 1, 'GovP2', 'gov-p2')"#,
+    )
+    .bind(project_id)
+    .bind(other_project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, name, email, slug)
+           VALUES ($1, 1, 'Bob', 'bob@gov.test', 'bob-gov'),
+                  ($2, 1, 'Carol', 'carol@gov.test', 'carol-gov')"#,
+    )
+    .bind(user_id)
+    .bind(compliant_user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Oncall', 'oncall'),
+                  ($3, 1, $2, 'NoRules', 'no-rules')"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(team_no_rules)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "teamId", "projectId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true),
+                  ($5, 1, $2, $3, $6, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(team_id)
+    .bind(project_id)
+    .bind(user_id)
+    .bind(Uuid::new_v4())
+    .bind(compliant_user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" (_id, version, "projectId", "userId", email, "isVerified", "verificationCode")
+           VALUES ($1, 1, $2, $3, 'carol@gov.test', true, '123456')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(compliant_user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamComplianceSetting" (_id, version, "projectId", "teamId", enabled, "ruleType")
+           VALUES ($1, 1, $2, $3, true, 'HasNotificationEmailMethod')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    let p1 = ids.known_project(&project_id.to_string());
+    let p2 = ids.known_project(&other_project_id.to_string());
+    let p_bad = ids.known_project("not-a-uuid");
+    let admin = ids.master_admin()?;
+    let user = ids.user()?;
+    let member1 = ids.member(p1, &["ProjectOwner", "ReadTeam", "ManageAuditLogExports"])?;
+    let member2 = ids.member(p2, &["ProjectOwner", "ReadTeam"])?;
+    let member_bad = ids.member(
+        p_bad,
+        &["ProjectOwner", "ReadTeam", "ManageAuditLogExports"],
+    )?;
+    let api_key = ids.project_api_key(p1, &["ProjectOwner"])?;
+
+    let license = make_license_provider(true, true)?;
+    let cluster_secret = "gov-cluster-secret-key";
+    let state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: license.clone(),
+        internal_service_secret: cluster_secret.to_string(),
+        store: store.clone(),
+    });
+    assert!(!format!("{state:?}").contains(cluster_secret));
+
+    // ---- 1. WhiteLabel Router ----
+    let wl = build_pg_white_label_router(state.clone(), ids.auth());
+    let data_url = format!("data:image/png;base64,{PNG_1X1_B64}");
+    assert_eq!(
+        send(&wl, "GET", "/branding/logo", &[], None).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&wl, "PUT", "/branding/settings", &[user], Some(json!({})))
+            .await?
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Invalid JSON body -> 400.
+    let bad_json_req = Request::builder()
+        .method("PUT")
+        .uri("/branding/settings")
+        .header(admin.0, admin.1)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(b"not-json".to_vec()))?;
+    assert_eq!(
+        wl.clone().oneshot(bad_json_req).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &wl,
+            "PUT",
+            "/branding/settings",
+            &[admin],
+            Some(json!({"logo":"not-valid"}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Partial settings (only productName) -> 200, keeps images null.
+    assert_eq!(
+        send(
+            &wl,
+            "PUT",
+            "/branding/settings",
+            &[admin],
+            Some(json!({"productName":"PartialOps"}))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (st, put_body) = send(
+        &wl,
+        "PUT",
+        "/branding/settings",
+        &[admin],
+        Some(json!({
+            "productName": "AcmeOps",
+            "websiteUrl": "https://acmeops.example.com",
+            "logo": data_url,
+            "darkLogo": data_url,
+            "favicon": data_url
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(put_body["logo"]["type"], "image/png");
+    let (st, s) = send(&wl, "GET", "/branding/settings", &[admin], None).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(s["productName"], "AcmeOps");
+    assert_eq!(s["websiteUrl"], "https://acmeops.example.com");
+    assert_eq!(s["logo"]["type"], "image/png");
+    assert!(s["logo"]["url"]
+        .as_str()
+        .is_some_and(|u| u.starts_with("/api/branding/logo?v=")));
+    assert_eq!(s["darkLogo"]["type"], "image/png");
+    assert_eq!(s["favicon"]["type"], "image/png");
+    // Partial update of productName alone MUST NOT erase stored images or websiteUrl!
+    let (st, partial) = send(
+        &wl,
+        "PUT",
+        "/branding/settings",
+        &[admin],
+        Some(json!({"productName": "AcmeOps2"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(partial["productName"], "AcmeOps2");
+    assert_eq!(partial["websiteUrl"], "https://acmeops.example.com");
+    assert_eq!(partial["logo"]["type"], "image/png");
+    assert_eq!(partial["darkLogo"]["type"], "image/png");
+    assert_eq!(partial["favicon"]["type"], "image/png");
+    assert_eq!(
+        send(&wl, "GET", "/branding/logo", &[], None).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&wl, "GET", "/branding/dark-logo", &[], None).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&wl, "GET", "/branding/favicon", &[], None).await?.0,
+        StatusCode::OK
+    );
+
+    // Corrupt stored brandingLogo -> GET /branding/logo stealth-404s.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "brandingLogo" = 'corrupt-not-data-url'
+           WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        send(&wl, "GET", "/branding/logo", &[], None).await?.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Stealth 404 when white-label is not entitled!
+    let unentitled_wl = build_pg_white_label_router(
+        Arc::new(PgGovernanceApiState {
+            is_billing_enabled: false,
+            license: make_license_provider(true, false)?,
+            internal_service_secret: String::new(),
+            store: store.clone(),
+        }),
+        ids.auth(),
+    );
+    assert_eq!(
+        send(&unentitled_wl, "GET", "/branding/settings", &[admin], None)
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &unentitled_wl,
+            "PUT",
+            "/branding/settings",
+            &[admin],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&unentitled_wl, "GET", "/branding/logo", &[], None)
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // ---- 2. AuditLogExport Router + Real Destination Delivery & Failure Honesty ----
+    let audit_hook_router = Router::new()
+        .route("/audit-ok", post(|| async { StatusCode::OK }))
+        .route("/audit-fail", post(|| async { StatusCode::BAD_GATEWAY }));
+    let audit_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let audit_addr = audit_listener.local_addr()?;
+    let audit_srv = tokio::spawn(async move {
+        let _ = axum::serve(audit_listener, audit_hook_router).await;
+    });
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: [AllowlistEntry::parse(&audit_addr.ip().to_string())]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ..SsrfPolicy::default()
+    });
+    let audit_ok_url = format!("http://{audit_addr}/audit-ok");
+    let audit_fail_url = format!("http://{audit_addr}/audit-fail");
+
+    // Insert a settled ClickHouse AuditLogV2 row so run_pending_audit_exports delivers real rows,
+    // plus a failing export whose cursor MUST NOT advance (#14481 Finding 1).
+    let settled_time = Utc::now() - ChronoDuration::minutes(10);
+    let ch_line = format!(
+        "{}\n",
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id.to_string(),
+            "resourceType": "Monitor",
+            "action": "Create",
+            "userType": "User",
+            "changes": "[]",
+            "createdAt": settled_time.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+            "retentionDate": (Utc::now() + ChronoDuration::days(30)).format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+        })
+    );
+    ch.insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, ch_line.as_bytes())
+        .await?;
+    let export_ok_id = Uuid::new_v4();
+    let export_inst_id = Uuid::new_v4();
+    let export_fail_id = Uuid::new_v4();
+    // Each exports from two hours ago (its Export From); without one, from when it was made.
+    sqlx::query(
+        r#"INSERT INTO "AuditLogExport" (_id, version, "projectId", name, "destinationType", config, "isEnabled", "startsAt")
+           VALUES ($1, 1, $2, 'SIEM Export', 'webhook', $3, true, $5),
+                  ($4, 1, NULL, 'Instance Export', 'webhook', $3, true, $5),
+                  ($6, 1, $2, 'Failing Export', 'webhook', $7, true, $5)"#,
+    )
+    .bind(export_ok_id)
+    .bind(project_id)
+    .bind(json!({"url": audit_ok_url}))
+    .bind(export_inst_id)
+    .bind(Utc::now() - ChronoDuration::hours(2))
+    .bind(export_fail_id)
+    .bind(json!({"url": audit_fail_url}))
+    .execute(&pool)
+    .await?;
+    let semaphore = Semaphore::in_process();
+    let run = store
+        .run_pending_audit_exports(audit_export_options(&semaphore), Utc::now())
+        .await?;
+    assert_eq!(
+        (run.exports, run.batches, run.destination_failures),
+        (3, 2, 1)
+    );
+    assert!(run.delivered >= 2);
+    let (fail_cursor, fail_cnt, fail_err): (Option<chrono::DateTime<Utc>>, i32, Option<String>) =
+        sqlx::query_as(
+            r#"SELECT "cursorCreatedAt", "consecutiveFailureCount", "lastError"
+               FROM "AuditLogExport" WHERE _id = $1"#,
+        )
+        .bind(export_fail_id)
+        .fetch_one(&pool)
+        .await?;
+    assert!(fail_cursor.is_none());
+    assert_eq!(fail_cnt, 1);
+    assert!(fail_err.is_some());
+
+    let ae = build_pg_audit_export_router(state.clone(), ids.auth());
+    // Empty body fails honestly (400) instead of faking {"ok": true}!
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[member1, tenant(p1)],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[member1, tenant(p1)],
+            Some(json!({"destinationType": "webhook", "config": {"url": audit_ok_url}}))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // entries-lost-at requires a valid exportId, respects project/instance scope, returns null
+    // for healthy or disabled exports, and returns RFC 3339 UTC retentionDate strictly for
+    // unsent rows on failing enabled exports (#16151).
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[member1, tenant(p1)],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[member_bad, tenant(p_bad)],
+            Some(json!({"exportId": export_ok_id.to_string()}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Cross-project or instance export requested on project route -> 422.
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[member1, tenant(p1)],
+            Some(json!({"exportId": export_inst_id.to_string()}))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Healthy project export -> entriesLostAt: null + ISO-8601 entriesLostReadAt.
+    let (ok_lost_st, ok_lost_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/entries-lost-at",
+        &[member1, tenant(p1)],
+        Some(json!({"exportId": export_ok_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(ok_lost_st, StatusCode::OK);
+    assert!(ok_lost_body["entriesLostAt"].is_null());
+    assert!(ok_lost_body["entriesLostReadAt"]
+        .as_str()
+        .is_some_and(|s| s.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(s).is_ok()));
+
+    // Failing enabled project export with an already-sent earlier row (shorter retention) and
+    // an unsent later row (longer retention): entriesLostAt MUST reflect ONLY the unsent row!
+    let sent_time = Utc::now() - ChronoDuration::minutes(20);
+    let sent_id = Uuid::new_v4();
+    let sent_retention = Utc::now() + ChronoDuration::days(5);
+    let sent_line = format!(
+        "{}\n",
+        json!({
+            "_id": sent_id.to_string(),
+            "projectId": project_id.to_string(),
+            "resourceType": "Monitor",
+            "action": "Create",
+            "userType": "User",
+            "changes": "[]",
+            "createdAt": sent_time.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+            "retentionDate": sent_retention.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+        })
+    );
+    ch.insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, sent_line.as_bytes())
+        .await?;
+    // Advance export_fail_id's cursor past sent_time/sent_id so only settled_time (+30d) is unsent.
+    sqlx::query(
+        r#"UPDATE "AuditLogExport" SET "cursorCreatedAt" = $2, "cursorEntryId" = $3 WHERE _id = $1"#,
+    )
+    .bind(export_fail_id)
+    .bind(sent_time)
+    .bind(sent_id)
+    .execute(&pool)
+    .await?;
+    let (fail_lost_st, fail_lost_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/entries-lost-at",
+        &[member1, tenant(p1)],
+        Some(json!({"exportId": export_fail_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(fail_lost_st, StatusCode::OK);
+    let lost_str = fail_lost_body["entriesLostAt"]
+        .as_str()
+        .ok_or("expected ISO-8601 entriesLostAt for failing export")?;
+    assert!(
+        lost_str.ends_with('Z'),
+        "expected UTC RFC3339 Z: {lost_str}"
+    );
+    let lost_dt = chrono::DateTime::parse_from_rfc3339(lost_str)?.with_timezone(&Utc);
+    assert!(
+        lost_dt > sent_retention + ChronoDuration::days(10),
+        "entriesLostAt must ignore already-sent earlier retention row: got {lost_dt}"
+    );
+    assert!(fail_lost_body["entriesLostReadAt"]
+        .as_str()
+        .is_some_and(|s| s.ends_with('Z')));
+
+    // Unreachable ClickHouse on failing export returns 500 (never misleadingly answers null).
+    let bad_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let bad_ch_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: state.license.clone(),
+        internal_service_secret: cluster_secret.to_string(),
+        store: Arc::new(PgGovernanceStore::new(pool.clone(), bad_ch, None)),
+    });
+    assert_eq!(
+        send(
+            &build_pg_audit_export_router(bad_ch_state, ids.auth()),
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[member1, tenant(p1)],
+            Some(json!({"exportId": export_fail_id.to_string()})),
+        )
+        .await?
+        .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/test",
+            &[admin],
+            Some(json!({"exportId": export_inst_id.to_string()}))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Instance entries-lost-at rejects missing exportId (400) and project exports (400),
+    // and succeeds for a real instance export.
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/entries-lost-at",
+            &[admin],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/entries-lost-at",
+            &[admin],
+            Some(json!({"exportId": export_ok_id.to_string()}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (inst_lost_st, inst_lost_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/instance/entries-lost-at",
+        &[admin],
+        Some(json!({"exportId": export_inst_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(inst_lost_st, StatusCode::OK);
+    assert!(inst_lost_body["entriesLostAt"].is_null());
+    assert!(inst_lost_body["entriesLostReadAt"]
+        .as_str()
+        .is_some_and(|s| s.ends_with('Z')));
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/test",
+            &[user],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    store.set_webhook_ssrf_policy(SsrfPolicy::default());
+    audit_srv.abort();
+
+    // ---- 3. TeamCompliance Router (cross-tenant isolation!) ----
+    let tc = build_pg_team_compliance_router(state.clone(), ids.auth());
+    let (st, comp) = send(
+        &tc,
+        "GET",
+        &format!("/team/compliance-status/{team_id}"),
+        &[member1, tenant(p1)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(comp["teamId"], team_id.to_string());
+    assert_eq!(comp["complianceSettings"].as_array().map(Vec::len), Some(1));
+    assert_eq!(comp["complianceSettings"][0]["compliantCount"], 1);
+    assert_eq!(comp["complianceSettings"][0]["nonCompliantCount"], 1);
+    let statuses = comp["userComplianceStatuses"]
+        .as_array()
+        .ok_or("expected userComplianceStatuses array")?;
+    assert_eq!(statuses.len(), 2);
+    assert_eq!(
+        statuses
+            .iter()
+            .find(|u| u["userId"] == user_id.to_string())
+            .and_then(|u| u["isCompliant"].as_bool()),
+        Some(false)
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .find(|u| u["userId"] == compliant_user_id.to_string())
+            .and_then(|u| u["isCompliant"].as_bool()),
+        Some(true)
+    );
+    assert_eq!(comp["invitedMemberCount"], 0);
+    let (st, comp_nr) = send(
+        &tc,
+        "GET",
+        &format!("/team/compliance-status/{team_no_rules}"),
+        &[member1, tenant(p1)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        comp_nr["complianceSettings"].as_array().map(Vec::len),
+        Some(0)
+    );
+    assert_eq!(
+        comp_nr["userComplianceStatuses"].as_array().map(Vec::len),
+        Some(0)
+    );
+    // Cross-tenant access refused with 422, bad caller project UUID with 422, invalid team UUID with 400!
+    assert_eq!(
+        send(
+            &tc,
+            "GET",
+            &format!("/team/compliance-status/{team_id}"),
+            &[member2, tenant(p2)],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &tc,
+            "GET",
+            &format!("/team/compliance-status/{team_id}"),
+            &[member_bad, tenant(p_bad)],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &tc,
+            "GET",
+            "/team/compliance-status/not-uuid",
+            &[member1, tenant(p1)],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // ---- 4. SessionLength Preview Router ----
+    // Insert an old UserSession for user_id so preview_session_length hits includes_you = true!
+    sqlx::query(
+        r#"INSERT INTO "UserSession"
+           (_id, version, "createdAt", "userId", "refreshToken", "refreshTokenExpiresAt")
+           VALUES ($1, 1, $2, $3, 'rt-prev-1', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Utc::now() - ChronoDuration::hours(3))
+    .bind(user_id)
+    .bind(Utc::now() + ChronoDuration::hours(3))
+    .execute(&pool)
+    .await?;
+    let (signed_out, includes_you) = store
+        .preview_session_length(60, &user_id.to_string(), Utc::now())
+        .await?;
+    assert_eq!(signed_out, 1);
+    assert!(includes_you);
+
+    let sl = build_pg_session_length_router(state.clone(), ids.auth());
+    assert_eq!(
+        send(
+            &sl,
+            "POST",
+            "/session-length/preview",
+            &[user],
+            Some(json!({"sessionLengthInMinutes": 60}))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (st, prev) = send(
+        &sl,
+        "POST",
+        "/session-length/preview",
+        &[admin],
+        Some(json!({"sessionLengthInMinutes": 60})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(prev["peopleSignedOut"].is_number());
+
+    // ---- 5. HelpAndSupport Router ----
+    let hs = build_pg_help_and_support_router(state.clone(), ids.auth());
+    // Before setting helpAndSupport, both endpoints return `{}` when NULL in DB.
+    assert_eq!(
+        send(
+            &hs,
+            "GET",
+            "/global-config/help-and-support/links",
+            &[user],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &hs,
+            "GET",
+            "/global-config/help-and-support",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &hs,
+            "GET",
+            "/global-config/help-and-support/links",
+            &[api_key],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &hs,
+            "POST",
+            "/global-config/help-and-support",
+            &[admin],
+            Some(json!({
+                "item": "helpLink",
+                "choice": "link",
+                "value": "https://support.acme.test"
+            }))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (st, got) = send(
+        &hs,
+        "GET",
+        "/global-config/help-and-support",
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(got["settings"]["helpLink"]["choice"], "link");
+    assert_eq!(
+        got["settings"]["helpLink"]["value"],
+        "https://support.acme.test"
+    );
+    assert_eq!(got["isOneUptimeCloud"], false);
+    assert!(got["canSendEmail"].is_boolean());
+    let (st, links) = send(
+        &hs,
+        "GET",
+        "/global-config/help-and-support/links",
+        &[user],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(links["helpLink"]["choice"], "link");
+    assert_eq!(links["helpLink"]["value"], "https://support.acme.test");
+
+    // ---- 6. CustomNotificationChannel Router + SSRF-Pinned Dispatch + Fan-Out Job ----
+    let mock_hook = Router::new()
+        .route("/hook", post(|| async { StatusCode::OK }))
+        .route(
+            "/redirect",
+            post(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, "http://169.254.169.254/latest/meta-data/")],
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let hook_addr = listener.local_addr()?;
+    let hook_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_hook).await;
+    });
+
+    let ch_http = Uuid::new_v4();
+    let ch_localhost = Uuid::new_v4();
+    let ch_redirect = Uuid::new_v4();
+    let ch_metadata = Uuid::new_v4();
+    let ch_ipv6_loopback = Uuid::new_v4();
+    let ch_file_scheme = Uuid::new_v4();
+    let ch_invalid_url = Uuid::new_v4();
+    let ch_dns_fail = Uuid::new_v4();
+    let ch_unreachable = Uuid::new_v4();
+    let ch_disabled = Uuid::new_v4();
+    let ch_mqtt = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel"
+           (_id, version, name, "webhookUrl", secret, "isEnabled", "pageEveryoneByDefault")
+           VALUES ($1, 1, 'PagerHook', $2, 'sec1', true, true),
+                  ($3, 1, 'LocalhostHook', $4, 'sec_lh', true, false),
+                  ($5, 1, 'RedirectHook', $6, 'sec_redir', true, false),
+                  ($7, 1, 'MetadataHook', 'http://169.254.169.254/latest/meta-data/', 'sec_meta', true, false),
+                  ($8, 1, 'Ipv6LoopbackHook', 'http://[::1]:8080/hook', 'sec_v6', true, false),
+                  ($9, 1, 'FileHook', 'file:///etc/passwd', 'sec_file', true, false),
+                  ($10, 1, 'InvalidHook', 'not a valid url', 'sec_inv', true, false),
+                  ($11, 1, 'DnsFailHook', 'http://nonexistent-host.invalid/hook', 'sec_dns', true, false),
+                  ($12, 1, 'BadHook', 'http://127.0.0.1:1/unreachable', 'sec_bad', true, false),
+                  ($13, 1, 'DisabledHook', NULL, 'sec2', false, false),
+                  ($14, 1, 'MqttChan', NULL, 'sec3', true, false)"#,
+    )
+    .bind(ch_http)
+    .bind(format!("http://{hook_addr}/hook"))
+    .bind(ch_localhost)
+    // Kept encrypted at rest, as the API stores it (with the store's secret while its
+    // environment sets none); the others are as a release before stored them.
+    .bind(ou_crypto::encrypt(
+        &format!("http://localhost:{}/hook", hook_addr.port()),
+        "secret",
+    ))
+    .bind(ch_redirect)
+    .bind(format!("http://{hook_addr}/redirect"))
+    .bind(ch_metadata)
+    .bind(ch_ipv6_loopback)
+    .bind(ch_file_scheme)
+    .bind(ch_invalid_url)
+    .bind(ch_dns_fail)
+    .bind(ch_unreachable)
+    .bind(ch_disabled)
+    .bind(ch_mqtt)
+    .execute(&pool)
+    .await?;
+
+    // Seed an existing UserNotificationRule for compliant_user_id + ch_http so fan-out exercises exists.is_some()!
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationRule"
+           (_id, version, "projectId", "ruleType", "userId", "customNotificationChannelId", "notifyAfterMinutes")
+           VALUES ($1, 1, $2, 'WhenUserIsOnCall', $3, $4, 0)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(compliant_user_id)
+    .bind(ch_http)
+    .execute(&pool)
+    .await?;
+
+    let cc = build_pg_custom_channel_router(state.clone(), ids.auth());
+    let ck_val = encode_cluster_key_header_value(cluster_secret)?;
+    let ck_hdr: Header = (CLUSTER_KEY_HEADER, Box::leak(ck_val.into_boxed_str()));
+    assert_eq!(
+        send(
+            &cc,
+            "POST",
+            "/notification/custom-channel/send",
+            &[],
+            Some(
+                json!({"customNotificationChannelId": ch_http.to_string(), "eventType":"Incident"})
+            )
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    // Empty internal_service_secret -> 401.
+    let no_sec_cc = build_pg_custom_channel_router(
+        Arc::new(PgGovernanceApiState {
+            is_billing_enabled: false,
+            license: license.clone(),
+            internal_service_secret: String::new(),
+            store: store.clone(),
+        }),
+        ids.auth(),
+    );
+    assert_eq!(
+        send(
+            &no_sec_cc,
+            "POST",
+            "/notification/custom-channel/send",
+            &[ck_hdr],
+            Some(
+                json!({"customNotificationChannelId": ch_http.to_string(), "eventType":"Incident"})
+            )
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    // Default SsrfPolicy blocks loopback, cloud metadata, file://, invalid URL, and DNS failures!
+    for blocked_id in [
+        ch_http,
+        ch_metadata,
+        ch_ipv6_loopback,
+        ch_file_scheme,
+        ch_invalid_url,
+        ch_dns_fail,
+    ] {
+        let (st_blk, blk_res) = send(
+            &cc,
+            "POST",
+            "/notification/custom-channel/send",
+            &[ck_hdr],
+            Some(json!({"customNotificationChannelId": blocked_id.to_string(), "eventType":"Incident"})),
+        )
+        .await?;
+        assert_eq!(st_blk, StatusCode::OK);
+        assert_eq!(blk_res["ok"], false, "expected SSRF block for {blocked_id}");
+    }
+    // With explicit test allowlist for the local mock listener: IP, DNS-pinned localhost, non-followed 302 redirect, and unreachable port.
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: [
+            AllowlistEntry::parse(&hook_addr.ip().to_string()),
+            AllowlistEntry::parse("localhost"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        ..SsrfPolicy::default()
+    });
+    let (st, res) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({"customNotificationChannelId": ch_http.to_string(), "eventType":"Incident", "payload": {"id": 1}})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res["ok"], true);
+    let (st_lh, lh_res) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({"customNotificationChannelId": ch_localhost.to_string(), "eventType":"Incident"})),
+    )
+    .await?;
+    assert_eq!(st_lh, StatusCode::OK);
+    assert_eq!(lh_res["ok"], true);
+    // Redirect to metadata IP is NOT followed (redirect::Policy::none() returns 302 with ok=false).
+    let (st_redir, redir_res) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(
+            json!({"customNotificationChannelId": ch_redirect.to_string(), "eventType":"Incident"}),
+        ),
+    )
+    .await?;
+    assert_eq!(st_redir, StatusCode::OK);
+    assert_eq!(redir_res["ok"], false);
+    assert_eq!(redir_res["statusCode"], 302);
+    let (st, bad_res) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[ck_hdr],
+        Some(json!({"customNotificationChannelId": ch_unreachable.to_string(), "eventType":"Incident"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bad_res["ok"], false);
+    store.set_webhook_ssrf_policy(SsrfPolicy::default());
+    assert_eq!(
+        send(
+            &cc,
+            "POST",
+            "/notification/custom-channel/send",
+            &[ck_hdr],
+            Some(
+                json!({"customNotificationChannelId": ch_disabled.to_string(), "eventType":"Test"})
+            )
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &cc,
+            "POST",
+            "/notification/custom-channel/send",
+            &[ck_hdr],
+            Some(json!({"customNotificationChannelId": ch_mqtt.to_string(), "eventType":"Test"}))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&cc, "POST", "/notification/custom-channel/send", &[ck_hdr], Some(json!({"customNotificationChannelId": Uuid::new_v4().to_string(), "eventType":"Test"}))).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &cc,
+            "POST",
+            "/notification/custom-channel/send",
+            &[ck_hdr],
+            Some(json!({"customNotificationChannelId": "not-uuid", "eventType":"Test"}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &cc,
+            "POST",
+            "/notification/custom-channel/send",
+            &[ck_hdr],
+            Some(json!({"customNotificationChannelId": ch_http.to_string(), "eventType":""}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        ou_ee::custom_channel_rules::add_custom_channels_to_everyones_rules(&pool, Utc::now())
+            .await?
+            .finished,
+        1
+    );
+    hook_srv.abort();
+
+    // ---- 8. Live AdminHealth Router (PG + ClickHouse + Valkey + Read-Only Query Console) ----
+    // The job queue's own tables (created via PgJobQueue::ensure_schema, never hand-rolled DDL)
+    // populated via the real PgJobQueue::enqueue path and read by /queues & /queues/Worker/failed-jobs.
+    let job_queue = ou_jobs::PgJobQueue::new(pool.clone());
+    job_queue.ensure_schema().await?;
+    let enqueued_id = job_queue
+        .enqueue(&ou_jobs::EnqueueJob::new(
+            "Worker",
+            json!({"jobName": "AdminHealthSeedJob"}),
+        ))
+        .await?;
+    assert!(enqueued_id.is_some());
+
+    let ah = build_pg_admin_health_router(state.clone(), ids.auth());
+    assert_eq!(
+        send(&ah, "GET", "/overview", &[user], None).await?.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (queues_status, queues_body) = send(&ah, "GET", "/queues", &[admin], None).await?;
+    assert_eq!(queues_status, StatusCode::OK);
+    let worker_queue = queues_body["queues"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["name"] == "Worker"))
+        .ok_or("Worker queue missing from /queues")?;
+    assert_eq!(worker_queue["waiting"], 1);
+    for path in [
+        "/overview",
+        "/queues",
+        "/redis",
+        "/queues/Worker/failed-jobs",
+        "/clickhouse-cluster",
+        "/clickhouse-telemetry-ingestion",
+        "/clickhouse-telemetry-ingestion-by-project",
+        "/postgres-cluster",
+        "/postgres-activity",
+    ] {
+        assert_eq!(
+            send(&ah, "GET", path, &[admin], None).await?.0,
+            StatusCode::OK
+        );
+    }
+    // /postgres-activity is JWT-only (refuses static master API key and non-admins) and requires InstanceHealth.
+    assert_eq!(
+        send(
+            &ah,
+            "GET",
+            "/postgres-activity",
+            &[ids.master_api_key()],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&ah, "GET", "/postgres-activity", &[user], None)
+            .await?
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Exercise live activeQueries + blockedSessions on real PostgreSQL!
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS _test_pg_activity_lock (id INT PRIMARY KEY, val INT)"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO _test_pg_activity_lock (id, val) VALUES (1, 1) ON CONFLICT (id) DO NOTHING"#,
+    )
+    .execute(&pool)
+    .await?;
+    let mut blocker_tx = pool.begin().await?;
+    sqlx::query("SELECT val FROM _test_pg_activity_lock WHERE id = 1 FOR UPDATE")
+        .fetch_one(&mut *blocker_tx)
+        .await?;
+    let pool_for_blocked = pool.clone();
+    let blocked_task = tokio::spawn(async move {
+        let _ = sqlx::query("UPDATE _test_pg_activity_lock SET val = 2 WHERE id = 1")
+            .execute(&pool_for_blocked)
+            .await;
+    });
+    // Wait briefly until PostgreSQL records the blocked UPDATE in pg_stat_activity.
+    let mut observed_activity = json!({});
+    for _ in 0..30 {
+        let (act_status, act_body) = send(&ah, "GET", "/postgres-activity", &[admin], None).await?;
+        assert_eq!(act_status, StatusCode::OK);
+        assert_eq!(act_body["connected"], true);
+        if act_body["blockedSessions"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            observed_activity = act_body;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    blocker_tx.rollback().await?;
+    let _ = blocked_task.await;
+    sqlx::query("DROP TABLE IF EXISTS _test_pg_activity_lock")
+        .execute(&pool)
+        .await?;
+    assert_eq!(observed_activity["connected"], true);
+    assert!(observed_activity["activeQueries"]
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty()));
+    let blocked_rows = observed_activity["blockedSessions"]
+        .as_array()
+        .ok_or("blockedSessions missing")?;
+    assert!(!blocked_rows.is_empty());
+    assert!(blocked_rows[0]["blockedPid"].is_i64());
+    assert!(blocked_rows[0]["blockingPid"].is_i64());
+    assert!(blocked_rows[0]["blockedQuery"]
+        .as_str()
+        .is_some_and(|q| q.contains("_test_pg_activity_lock")));
+    assert!(observed_activity["statementsAvailable"].is_boolean());
+    assert!(observed_activity["topStatements"].is_array());
+    assert!(observed_activity["vacuumProgress"].is_array());
+
+    // Unit-verify all row formatters and pg_stat_statements available/unavailable mapping.
+    assert_eq!(ACTIVITY_QUERY_TEXT_LENGTH, 500);
+    let formatted_active = format_pg_active_query((
+        10,
+        Some("app".to_string()),
+        Some(String::new()),
+        Some("10.0.0.1".to_string()),
+        Some("active".to_string()),
+        None,
+        None,
+        Some(5),
+        Some(6),
+        Some("SELECT pg_sleep(10)".to_string()),
+    ));
+    assert_eq!(formatted_active["pid"], 10);
+    assert!(formatted_active["applicationName"].is_null());
+    assert_eq!(formatted_active["query"], "SELECT pg_sleep(10)");
+    let formatted_blocked = format_pg_blocked_session((
+        11,
+        Some("app".to_string()),
+        Some(30),
+        Some("UPDATE a SET b = 1".to_string()),
+        12,
+        None,
+        Some("idle in transaction".to_string()),
+        None,
+    ));
+    assert_eq!(formatted_blocked["blockedPid"], 11);
+    assert_eq!(formatted_blocked["blockingPid"], 12);
+    assert!(formatted_blocked["blockingUser"].is_null());
+    let (avail_ok, top_ok) = map_pg_statements_result(Ok(vec![(
+        Some("SELECT * FROM x WHERE id = $1".to_string()),
+        10,
+        Some(150),
+        Some(15.5),
+        Some(40),
+        10,
+        Some(99.5),
+    )]));
+    assert!(avail_ok);
+    assert_eq!(top_ok.len(), 1);
+    assert_eq!(top_ok[0]["totalMilliseconds"], 150);
+    assert_eq!(top_ok[0]["meanMilliseconds"], 15.5);
+    assert_eq!(top_ok[0]["cacheHitRatio"], 99.5);
+    let (avail_err, top_err) = map_pg_statements_result(Err(sqlx::Error::RowNotFound));
+    assert!(!avail_err);
+    assert!(top_err.is_empty());
+    let formatted_vac = format_pg_vacuum_progress((
+        13,
+        Some("Log".to_string()),
+        Some("scanning heap".to_string()),
+        Some(100),
+        Some(50),
+        Some(50.0),
+    ));
+    assert_eq!(formatted_vac["pid"], 13);
+    assert_eq!(formatted_vac["tableName"], "Log");
+    assert_eq!(formatted_vac["percentScanned"], 50.0);
+    // Read-only query console: verify real PG READ ONLY transaction + 30s timeout and CH readonly=2 + max_execution_time=30!
+    let (st_ro, ro_res) = send(
+        &ah,
+        "POST",
+        "/query/postgres",
+        &[admin],
+        Some(json!({"query": "SELECT current_setting('transaction_read_only') AS ro, current_setting('statement_timeout') AS st"})),
+    )
+    .await?;
+    assert_eq!(st_ro, StatusCode::OK);
+    assert_eq!(ro_res["success"], true);
+    assert_eq!(ro_res["rows"][0]["ro"], "on");
+    assert_eq!(ro_res["rows"][0]["st"], "30s");
+
+    let (st, qres) = send(
+        &ah,
+        "POST",
+        "/query/postgres",
+        &[admin],
+        Some(json!({"query": "SELECT 1::bigint AS big, 2::int AS small, true AS flag, NULL::text AS empty, 'hi'::text AS txt"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(qres["rows"].as_array().is_some_and(|r| !r.is_empty()));
+    // A statement that fails answers 200 { success: false } with why, as Node's console does.
+    let (st_missing, missing) = send(
+        &ah,
+        "POST",
+        "/query/postgres",
+        &[admin],
+        Some(json!({"query": "SELECT * FROM nonexistent_table_xyz"})),
+    )
+    .await?;
+    assert_eq!(st_missing, StatusCode::OK);
+    assert_eq!(missing["success"], false);
+    assert!(missing["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("nonexistent_table_xyz")));
+    let (st_ch, ch_res) = send(
+        &ah,
+        "POST",
+        "/query/clickhouse",
+        &[admin],
+        Some(json!({"query": "SELECT getSetting('readonly') AS ro, getSetting('max_execution_time') AS t"})),
+    )
+    .await?;
+    assert_eq!(st_ch, StatusCode::OK);
+    assert_eq!(ch_res["rows"][0]["ro"].to_string().trim_matches('"'), "2");
+    assert_eq!(ch_res["rows"][0]["t"].to_string().trim_matches('"'), "30");
+    let (st_ch_missing, ch_missing) = send(
+        &ah,
+        "POST",
+        "/query/clickhouse",
+        &[admin],
+        Some(json!({"query": "SELECT * FROM nonexistent_ch_table_xyz"})),
+    )
+    .await?;
+    assert_eq!(st_ch_missing, StatusCode::OK);
+    assert_eq!(ch_missing["success"], false);
+    // Read-only mode refuses writes, more than one statement and the
+    // functions that act on the server outside the transaction.
+    for forbidden_sql in [
+        r#"DELETE FROM "User""#,
+        r#"EXPLAIN ANALYZE DELETE FROM "User""#,
+        "SELECT pg_terminate_backend(1)",
+        "SELECT setval('s', 1)",
+        r#"SELECT 1; DROP TABLE "User""#,
+    ] {
+        let (status, refused) = send(
+            &ah,
+            "POST",
+            "/query/postgres",
+            &[admin],
+            Some(json!({"query": forbidden_sql})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "should answer: {forbidden_sql}");
+        assert_eq!(refused["success"], false, "should block: {forbidden_sql}");
+    }
+    // A plan that runs nothing but a read is allowed, as it is in Node.
+    let (_, explained) = send(
+        &ah,
+        "POST",
+        "/query/postgres",
+        &[admin],
+        Some(json!({"query": "EXPLAIN (ANALYZE) SELECT 1"})),
+    )
+    .await?;
+    assert_eq!(explained["success"], true);
+    assert_eq!(
+        send(
+            &ah,
+            "POST",
+            "/query/mysql",
+            &[admin],
+            Some(json!({"query": "SELECT 1"}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Billing mode refuses read-only query console with 402.
+    let billing_ah = build_pg_admin_health_router(
+        Arc::new(PgGovernanceApiState {
+            is_billing_enabled: true,
+            license: license.clone(),
+            internal_service_secret: cluster_secret.to_string(),
+            store: store.clone(),
+        }),
+        ids.auth(),
+    );
+    assert_eq!(
+        send(
+            &billing_ah,
+            "POST",
+            "/query/postgres",
+            &[admin],
+            Some(json!({"query": "SELECT 1"}))
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+
+    // Unlicensed state covers every feature-gate refusal across governance routers!
+    let unlic_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: make_license_provider(false, false)?,
+        internal_service_secret: cluster_secret.to_string(),
+        store: store.clone(),
+    });
+    assert_eq!(
+        send(
+            &build_pg_audit_export_router(unlic_state.clone(), ids.auth()),
+            "POST",
+            "/audit-log-export/test",
+            &[member1, tenant(p1)],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(
+            &build_pg_audit_export_router(unlic_state.clone(), ids.auth()),
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[member1, tenant(p1)],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(
+            &build_pg_audit_export_router(unlic_state.clone(), ids.auth()),
+            "POST",
+            "/audit-log-export/instance/test",
+            &[admin],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(
+            &build_pg_audit_export_router(unlic_state.clone(), ids.auth()),
+            "POST",
+            "/audit-log-export/instance/entries-lost-at",
+            &[admin],
+            Some(json!({"exportId": export_inst_id.to_string()}))
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(
+            &build_pg_session_length_router(unlic_state.clone(), ids.auth()),
+            "POST",
+            "/session-length/preview",
+            &[admin],
+            Some(json!({"sessionLengthInMinutes": 60}))
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(
+            &build_pg_help_and_support_router(unlic_state.clone(), ids.auth()),
+            "GET",
+            "/global-config/help-and-support/links",
+            &[user],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &build_pg_help_and_support_router(unlic_state.clone(), ids.auth()),
+            "POST",
+            "/global-config/help-and-support",
+            &[admin],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(
+            &build_pg_admin_health_router(unlic_state.clone(), ids.auth()),
+            "GET",
+            "/overview",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+
+    // Closed-pool DB errors & degraded overview & cache=None redis snapshot.
+    let closed_store = Arc::new(PgGovernanceStore::new(closed_pool().await, ch, None));
+    let closed_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license,
+        internal_service_secret: cluster_secret.to_string(),
+        store: closed_store,
+    });
+    assert_eq!(
+        send(
+            &build_pg_white_label_router(closed_state.clone(), ids.auth()),
+            "GET",
+            "/branding/settings",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        send(
+            &build_pg_white_label_router(closed_state.clone(), ids.auth()),
+            "GET",
+            "/branding/logo",
+            &[],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let closed_ah = build_pg_admin_health_router(closed_state, ids.auth());
+    assert_eq!(
+        send(&closed_ah, "GET", "/overview", &[admin], None)
+            .await?
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&closed_ah, "GET", "/redis", &[admin], None).await?.0,
+        StatusCode::OK
+    );
+    let (closed_cluster_status, closed_cluster) =
+        send(&closed_ah, "GET", "/postgres-cluster", &[admin], None).await?;
+    assert_eq!(closed_cluster_status, StatusCode::OK);
+    assert_eq!(closed_cluster["connected"], false);
+    let (closed_act_status, closed_act_body) =
+        send(&closed_ah, "GET", "/postgres-activity", &[admin], None).await?;
+    assert_eq!(closed_act_status, StatusCode::OK);
+    assert_eq!(
+        closed_act_body,
+        json!({
+            "connected": false,
+            "activeQueries": [],
+            "blockedSessions": [],
+            "statementsAvailable": false,
+            "topStatements": [],
+            "vacuumProgress": [],
+        })
+    );
+    // Unlicensed /postgres-activity returns 402 Payment Required (#14478 Finding 5).
+    assert_eq!(
+        send(
+            &build_pg_admin_health_router(unlic_state.clone(), ids.auth()),
+            "GET",
+            "/postgres-activity",
+            &[admin],
+            None,
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+
+    // Self-hosted Admin Health MUST fail closed (402) when the license snapshot is Missing
+    // (no token and no first_seen_at), matching Node's canConfigureFeature (#16102).
+    let missing_license = Arc::new(LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs::default())),
+        TrustedLicenseKeyRing::empty(),
+    ));
+    let missing_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: missing_license,
+        internal_service_secret: cluster_secret.to_string(),
+        store: store.clone(),
+    });
+    let missing_ah = build_pg_admin_health_router(missing_state, ids.auth());
+    assert_eq!(
+        send(&missing_ah, "GET", "/overview", &[admin], None)
+            .await?
+            .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(&missing_ah, "GET", "/postgres-activity", &[admin], None)
+            .await?
+            .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+
+    // OneUptime Cloud (IS_BILLING_ENABLED=true) has no offline self-hosted Ed25519 license
+    // token: governance, backup, and Admin Health gates MUST honor billing mode (#16102).
+    let cloud_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: true,
+        license: make_license_provider(false, false)?,
+        internal_service_secret: cluster_secret.to_string(),
+        store: store.clone(),
+    });
+    assert_eq!(
+        send(
+            &build_pg_admin_health_router(cloud_state.clone(), ids.auth()),
+            "GET",
+            "/overview",
+            &[admin],
+            None,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &build_pg_audit_export_router(cloud_state.clone(), ids.auth()),
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[member1, tenant(p1)],
+            Some(json!({"exportId": export_ok_id.to_string()})),
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &build_pg_session_length_router(cloud_state.clone(), ids.auth()),
+            "POST",
+            "/session-length/preview",
+            &[admin],
+            Some(json!({"sessionLengthInMinutes": 60})),
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (backup_st, backup_body) = send(
+        &build_pg_backup_router(cloud_state, ids.auth()),
+        "GET",
+        "/backup/overview",
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(backup_st, StatusCode::OK);
+    assert_eq!(backup_body["isActive"], json!(true));
+    assert_eq!(backup_body["isAvailable"], json!(true));
+
+    // Empty GlobalConfig fallback in load_branding().
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    assert!(store.load_branding().await?.product_name.is_none());
+    Ok(())
+}
+
+async fn send_raw(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[Header],
+    body: Vec<u8>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    let req = builder.body(Body::from(body))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, val))
+}
+
+/// People's saved sign-in settings, cleared (Node's `recordSignInSettingsCleared`, #9762): an
+/// Update of each person by whoever cleared it, in every project they are a member of that
+/// records audit logs - and in no other, nor for a clear that removed nothing.
+#[tokio::test]
+async fn sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let project = |name: &'static str, records: bool| {
+        let pool = pool.clone();
+        async move {
+            let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query(
+                r#"INSERT INTO "Project" (_id, version, name, slug, "enableAuditLogs", "auditLogsRetentionInDays")
+                   VALUES ($1, 1, $2, $2, $3, 30)"#,
+            )
+            .bind(project)
+            .bind(name)
+            .bind(records)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "Team" (_id, version, "projectId", name, slug)
+                   VALUES ($1, 1, $2, 'Members', $3)"#,
+            )
+            .bind(team)
+            .bind(project)
+            .bind(format!("team-{name}"))
+            .execute(&pool)
+            .await?;
+            Ok::<(Uuid, Uuid), sqlx::Error>((project, team))
+        }
+    };
+    let alpha = project("alpha", true).await?;
+    let beta = project("beta", true).await?;
+    let quiet = project("quiet", false).await?;
+    let person = |name: Option<&'static str>, email: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "User" (_id, version, name, email, slug) VALUES ($1, 1, $2, $3, $3)"#,
+            )
+            .bind(id)
+            .bind(name)
+            .bind(email)
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(id)
+        }
+    };
+    let admin = person(Some("Ada Admin"), "ada@acme.test").await?;
+    let olive = person(Some("Olive Operator"), "olive@acme.test").await?;
+    let nameless = person(None, "nameless@acme.test").await?;
+    let outsider = person(Some("Otto"), "otto@acme.test").await?;
+    for ((project, team), user, has_joined) in [
+        (alpha, olive, true),
+        (beta, olive, true),
+        (quiet, olive, true),
+        (alpha, nameless, true),
+        // Invited, and not a member yet.
+        (beta, nameless, false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(team)
+        .bind(user)
+        .bind(has_joined)
+        .execute(&pool)
+        .await?;
+    }
+    let removed = json!([
+        { "field": "password", "oldValue": "[REDACTED]", "newValue": null },
+        { "field": "backupCodes", "oldValue": 8, "newValue": 0 },
+    ]);
+    let cleared = |user_id: Uuid, changes: &Value| SignInSettingsClearedAudit {
+        user_id,
+        cleared_by_user_id: admin,
+        changes: changes.as_array().cloned().unwrap_or_default(),
+    };
+    let events = [
+        cleared(olive, &removed),
+        cleared(nameless, &removed),
+        cleared(outsider, &removed),
+        cleared(olive, &json!([])),
+    ];
+
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, false);
+    let emitter: &dyn AuditEmitter = &recorder;
+    emitter.record_sign_in_settings_cleared(&events).await;
+
+    let rows: Vec<Value> = ch
+        .query_json_rows(
+            "SELECT toString(projectId) AS projectId, resourceType, toString(resourceId) AS resourceId, \
+             resourceName, rootResourceType, toString(rootResourceId) AS rootResourceId, action, \
+             toString(userId) AS userId, userName, userEmail, userType, changes \
+             FROM AuditLogV2 ORDER BY resourceName, projectId",
+        )
+        .await?;
+    let mut recorded: Vec<(String, String)> = Vec::new();
+    for row in &rows {
+        recorded.push((
+            row["resourceName"].as_str().unwrap_or_default().to_string(),
+            row["projectId"].as_str().unwrap_or_default().to_string(),
+        ));
+        assert_eq!(
+            (
+                &row["resourceType"],
+                &row["rootResourceType"],
+                &row["action"]
+            ),
+            (&json!("User"), &json!("User"), &json!("Update"))
+        );
+        assert_eq!(row["resourceId"], row["rootResourceId"]);
+        assert_eq!(row["userId"], admin.to_string());
+        assert_eq!(row["userName"], "Ada Admin");
+        assert_eq!(row["userEmail"], "ada@acme.test");
+        let changes: Value = match &row["changes"] {
+            Value::String(text) => serde_json::from_str(text)?,
+            other => other.clone(),
+        };
+        assert_eq!(changes, removed);
+    }
+    let mut olives = [alpha.0.to_string(), beta.0.to_string()];
+    olives.sort();
+    assert_eq!(
+        recorded,
+        [
+            ("Olive Operator".to_string(), olives[0].clone()),
+            ("Olive Operator".to_string(), olives[1].clone()),
+            ("nameless@acme.test".to_string(), alpha.0.to_string()),
+        ]
+    );
+
+    // Clears that leave nobody to record - somebody in no project that records audit logs, and
+    // a clear that removed nothing - write no entry.
+    let nobody = [cleared(outsider, &removed), cleared(olive, &json!([]))];
+    assert_eq!(
+        recorder
+            .record_people_s_sign_in_settings_cleared(&nobody, Utc::now())
+            .await?,
+        0
+    );
+    let after: Vec<Value> = ch
+        .query_json_rows("SELECT toString(resourceId) AS resourceId FROM AuditLogV2")
+        .await?;
+    assert_eq!(after.len(), rows.len());
+
+    // A database that cannot be read costs the clear nothing: it is logged.
+    pool.close().await;
+    emitter.record_sign_in_settings_cleared(&events).await;
+    Ok(())
+}
+
+/// Failed sign-ins to an existing account (Node's `recordSignInFailures`, #6788): a Sign-In
+/// Attempt entry in every project its person is a member of that records audit logs, by the
+/// attempt's id, its actor the account - and in no other project.
+#[tokio::test]
+async fn failed_sign_ins_are_recorded_in_each_of_the_persons_projects() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let mut projects = Vec::new();
+    for (name, records) in [("alpha", true), ("beta", true), ("quiet", false)] {
+        let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug, "enableAuditLogs", "auditLogsRetentionInDays")
+               VALUES ($1, 1, $2, $2, $3, 30)"#,
+        )
+        .bind(project)
+        .bind(name)
+        .bind(records)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" (_id, version, "projectId", name, slug)
+               VALUES ($1, 1, $2, 'Members', $3)"#,
+        )
+        .bind(team)
+        .bind(project)
+        .bind(format!("team-{name}"))
+        .execute(&pool)
+        .await?;
+        projects.push((project, team));
+    }
+    let (olive, outsider) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, name, email) in [
+        (olive, "Olive Operator", "olive@acme.test"),
+        (outsider, "Otto", "otto@acme.test"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" (_id, version, name, email, slug) VALUES ($1, 1, $2, $3, $3)"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(email)
+        .execute(&pool)
+        .await?;
+    }
+    for (project, team) in &projects {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(team)
+        .bind(olive)
+        .execute(&pool)
+        .await?;
+    }
+    let (alpha, beta) = (projects[0].0, projects[1].0);
+    let attempt = Uuid::new_v4();
+    let first_failed_at = Utc::now() - ChronoDuration::minutes(5);
+    let failed = |user_id: Uuid| SignInFailureAuditEvent {
+        user_id,
+        attempt_id: attempt,
+        reason: SignInFailureReason::SingleSignOnRefused,
+        sign_in_method: Some("SAML single sign-on".to_string()),
+        sso_provider: Some("Okta".to_string()),
+        sso_project_id: Some(alpha),
+        device: None,
+        ip_address: Some("203.0.113.9".to_string()),
+        location: None,
+        failed_attempts: 3,
+        first_failed_at: Some(first_failed_at),
+    };
+
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, false);
+    let emitter: &dyn AuditEmitter = &recorder;
+    emitter
+        .record_sign_in_failures(vec![failed(olive), failed(outsider)])
+        .await;
+
+    let rows: Vec<Value> = ch
+        .query_json_rows(
+            "SELECT toString(projectId) AS projectId, resourceType, toString(resourceId) AS resourceId, \
+             resourceName, rootResourceType, toString(rootResourceId) AS rootResourceId, action, \
+             toString(userId) AS userId, userName, userEmail, userType, changes \
+             FROM AuditLogV2 ORDER BY projectId",
+        )
+        .await?;
+    let mut expected = vec![alpha.to_string(), beta.to_string()];
+    expected.sort();
+    let recorded: Vec<String> = rows
+        .iter()
+        .map(|row| row["projectId"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(recorded, expected);
+    for row in &rows {
+        assert_eq!(row["resourceType"], "Sign-In Attempt");
+        assert_eq!(row["resourceId"], attempt.to_string());
+        assert_eq!(row["resourceName"], "Unknown device");
+        assert_eq!(row["rootResourceType"], "User");
+        assert_eq!(row["rootResourceId"], olive.to_string());
+        assert_eq!(row["action"], "SignInFailed");
+        assert_eq!(row["userId"], olive.to_string());
+        assert_eq!(row["userName"], "Olive Operator");
+        assert_eq!(row["userEmail"], "olive@acme.test");
+        assert_eq!(row["userType"], "User");
+        let changes: Value = match &row["changes"] {
+            Value::String(text) => serde_json::from_str(text)?,
+            other => other.clone(),
+        };
+        let fields: Vec<&str> = changes
+            .as_array()
+            .map(|changes| {
+                changes
+                    .iter()
+                    .filter_map(|change| change["field"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The project's own provider is named in its own entry alone.
+        let named = row["projectId"] == alpha.to_string();
+        let mut want = vec!["reason", "failedAttempts", "signInMethod"];
+        if named {
+            want.push("ssoProvider");
+        }
+        want.extend(["ipAddress", "firstFailedAt"]);
+        assert_eq!(fields, want);
+    }
+
+    // Somebody in no project that records audit logs: no entry.
+    assert_eq!(
+        recorder
+            .record_people_s_sign_in_failures(&[failed(outsider)], Utc::now())
+            .await?,
+        0
+    );
+    // A database that cannot be read costs the sign-in nothing: it is logged.
+    pool.close().await;
+    emitter.record_sign_in_failures(vec![failed(olive)]).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+
+    // 1. Pure helper edge paths: custom resource name column, and reported column redaction.
+    let mut ex_row = Map::new();
+    ex_row.insert("message".to_string(), json!("NullPointerException"));
+    let (_, res_name, _, _) = resolve_audit_resource_metadata(
+        find_table("TelemetryException"),
+        "TelemetryException",
+        "ex-1",
+        Some(&ex_row),
+    );
+    assert_eq!(res_name.as_deref(), Some("NullPointerException"));
+
+    let mut host_before = Map::new();
+    host_before.insert("cpuCores".to_string(), json!(4));
+    let mut host_after = Map::new();
+    host_after.insert("cpuCores".to_string(), json!(8));
+    let changes = build_redacted_audit_changes(
+        "Update",
+        find_table("Host"),
+        Some(&host_before),
+        Some(&host_after),
+    );
+    assert_eq!(changes.len(), 0);
+
+    // 2. Seed two projects (one audit-enabled, one audit-disabled) + a user belonging to the disabled project.
+    let pid = Uuid::new_v4();
+    let disabled_pid = Uuid::new_v4();
+    let mon_id = Uuid::new_v4();
+    let uid = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "enableAuditLogs")
+           VALUES ($1, 1, 'AudProj', 'aud-proj', true),
+                  ($2, 1, 'DisProj', 'dis-proj', false)"#,
+    )
+    .bind(pid)
+    .bind(disabled_pid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isMasterAdmin")
+           VALUES ($1, 1, 'dis-member@acme.test', 'dis-member', false)"#,
+    )
+    .bind(uid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug, "isPermissionsEditable", "isTeamDeleteable", "shouldHaveAtLeastOneMember", "isTeamEditable")
+           VALUES ($1, 1, $2, 'T', 'team-dis-proj', true, true, true, true)"#,
+    )
+    .bind(team_id)
+    .bind(disabled_pid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(disabled_pid)
+    .bind(team_id)
+    .bind(uid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+           VALUES ($1, 1, $2, 'Same', 'same-label', '#ff0000')"#,
+    )
+    .bind(mon_id)
+    .bind(pid)
+    .execute(&pool)
+    .await?;
+
+    // 3. PgAuditLogRecorder edge paths:
+    //    - a session's event with no project that records audit logs -> 0, before any row is
+    //      built (the empty write is sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects')
+    //    - exempt table (881), excluded op (885), empty update changes (916)
+    //    - dead ClickHouse -> durable PgJobQueue AuditLogWrite fallback (845-856)
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license.clone(), false);
+    assert_eq!(
+        recorder
+            .record_session_event(
+                &SessionAuditEvent::new(
+                    SessionAuditAction::SignIn,
+                    Uuid::new_v4(),
+                    SessionOwner::User { user_id: uid },
+                ),
+                now,
+            )
+            .await?,
+        0
+    );
+
+    assert!(
+        !recorder
+            .record_event(
+                &AuditEvent {
+                    table_name: "EmailLog".to_string(),
+                    operation: "create".to_string(),
+                    record_id: Uuid::new_v4().to_string(),
+                    tenant_id: Some(pid.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                now,
+            )
+            .await?
+    );
+    assert!(
+        !recorder
+            .record_event(
+                &AuditEvent {
+                    table_name: "InventoryItem".to_string(),
+                    operation: "create".to_string(),
+                    record_id: Uuid::new_v4().to_string(),
+                    tenant_id: Some(pid.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                now,
+            )
+            .await?
+    );
+    let label_json: Value =
+        sqlx::query_scalar(r#"SELECT to_jsonb(l) FROM "Label" l WHERE _id = $1"#)
+            .bind(mon_id)
+            .fetch_one(&pool)
+            .await?;
+    let same_before = label_json.as_object().cloned().unwrap_or_default();
+    assert!(
+        !recorder
+            .record_event_with_before(
+                &AuditEvent {
+                    table_name: "Label".to_string(),
+                    operation: "update".to_string(),
+                    record_id: mon_id.to_string(),
+                    tenant_id: Some(pid.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                Some(&same_before),
+                now,
+            )
+            .await?
+    );
+
+    // Seed ClickHouse with 1 settled-but-recent audit row (60s old: > settle window, < 5m object flush window).
+    assert!(
+        recorder
+            .record_event(
+                &AuditEvent {
+                    table_name: "Label".to_string(),
+                    operation: "create".to_string(),
+                    record_id: mon_id.to_string(),
+                    tenant_id: Some(pid.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                now - ChronoDuration::seconds(60),
+            )
+            .await?
+    );
+
+    // Dead ClickHouse fallback into durable PgJobQueue AuditLogWrite (845-856):
+    // first BEFORE ou_jobs table exists -> hits fallback enqueue Err (853-855),
+    // then AFTER ensure_schema() -> hits durable enqueue Ok (845-856)!
+    let dead_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let fallback_recorder =
+        PgAuditLogRecorder::new(pool.clone(), dead_ch.clone(), license.clone(), false);
+    let ev_fallback = AuditEvent {
+        table_name: "Label".to_string(),
+        operation: "create".to_string(),
+        record_id: mon_id.to_string(),
+        tenant_id: Some(pid.to_string()),
+        user_id: None,
+        actor_type: "User".to_string(),
+        actor_id: None,
+        api_key_name: None,
+        mcp_client_name: None,
+        workflow_name: None,
+    };
+    assert!(fallback_recorder
+        .record_event(&ev_fallback, now)
+        .await
+        .is_err());
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    assert!(fallback_recorder.record_event(&ev_fallback, now).await?);
+
+    // 4. Local mock webhook & S3 server for /audit-log-export/test overrides and S3 flush test.
+    let hook_app = Router::new()
+        .route("/hook", post(|| async { StatusCode::OK }))
+        .route(
+            "/s3/{bucket}/{*key}",
+            axum::routing::put(|| async { StatusCode::OK }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let hook_addr = listener.local_addr()?;
+    let hook_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, hook_app).await;
+    });
+
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let store = Arc::new(PgGovernanceStore::new(
+        pool.clone(),
+        ch.clone(),
+        Some(cache.clone()),
+    ));
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: [AllowlistEntry::parse(&hook_addr.ip().to_string())]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ..SsrfPolicy::default()
+    });
+
+    // Seed AuditLogExport rows covering:
+    //  a) undecryptable secrets (1902-1904)
+    //  b) keyset cursor (lastExportedCreatedAt + lastExportedAuditLogId) with 0 newer rows (1917-1919, 1947-1956)
+    //  c) startAt in future -> 0 rows (1924, 1947-1956)
+    //  d) s3 object storage destination with fresh (< 5m) row -> waits for flush window (1961-1968)
+    let exp_bad_sec = Uuid::new_v4();
+    let exp_cursor = Uuid::new_v4();
+    let exp_future = Uuid::new_v4();
+    let exp_s3_wait = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AuditLogExport"
+           (_id, version, "projectId", name, "destinationType", config, secrets, "isEnabled",
+            "schemaVersion", "cursorCreatedAt", "cursorEntryId", "startsAt")
+           VALUES
+           ($1, 1, NULL, 'BadSec', 'webhook', $5, 'not-valid-json', true, 3, NULL, NULL, NULL),
+           ($2, 1, NULL, 'CursorExp', 'webhook', $5, '{}', true, 3, $6, $7, NULL),
+           ($3, 1, NULL, 'FutureStart', 'webhook', $5, '{}', true, 3, NULL, NULL, $8),
+           ($4, 1, NULL, 'S3Wait', 's3-compatible', $10, '{"secretAccessKey":"b"}', true, 3, NULL, NULL, $9)"#,
+    )
+    .bind(exp_bad_sec)
+    .bind(exp_cursor)
+    .bind(exp_future)
+    .bind(exp_s3_wait)
+    .bind(json!({ "url": format!("http://{hook_addr}/hook") }))
+    .bind(now + ChronoDuration::minutes(5))
+    .bind(Uuid::nil())
+    .bind(now + ChronoDuration::minutes(5))
+    .bind(now - ChronoDuration::minutes(5))
+    .bind(json!({
+        "bucket": "b",
+        "region": "us-east-1",
+        "endpoint": format!("http://{hook_addr}/s3"),
+        "accessKeyId": "a",
+    }))
+    .execute(&pool)
+    .await?;
+
+    let semaphore = Semaphore::in_process();
+    let _ = store
+        .run_pending_audit_exports(audit_export_options(&semaphore), now)
+        .await?;
+    // Past the five-minute wait, the S3 export sends what it has.
+    let _ = store
+        .run_pending_audit_exports(
+            audit_export_options(&semaphore),
+            now + ChronoDuration::minutes(10),
+        )
+        .await?;
+
+    // An audit log that cannot be read fails the run, saying so.
+    let dead_store = PgGovernanceStore::new(pool.clone(), dead_ch, Some(cache));
+    let dead_run = dead_store
+        .run_pending_audit_exports(audit_export_options(&semaphore), now)
+        .await?;
+    assert!(dead_run.failed > 0);
+
+    // 5. /audit-log-export/test and /audit-log-export/instance/test edge branches.
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let proj_str = ids.known_project(&pid.to_string());
+    let proj_owner = ids.member(proj_str, &["ProjectOwner"])?;
+    let bad_proj_str = ids.known_project("not-a-uuid");
+    let bad_proj_member = ids.member(bad_proj_str, &["ProjectOwner"])?;
+
+    let api_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license,
+        internal_service_secret: "sec".to_string(),
+        store: store.clone(),
+    });
+    let ae = build_pg_audit_export_router(api_state, ids.auth());
+
+    // Empty body (3431) & invalid JSON (3434).
+    assert_eq!(
+        send_raw(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/test",
+            &[admin],
+            Vec::new()
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_raw(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/test",
+            &[admin],
+            b"{invalid".to_vec()
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Nonexistent exportId (3452-3455).
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/test",
+            &[admin],
+            Some(json!({ "exportId": Uuid::new_v4().to_string() }))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Stored secrets that cannot be decrypted are said.
+    let (st_bad, bad_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/instance/test",
+        &[admin],
+        Some(json!({ "exportId": exp_bad_sec.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+    assert!(
+        bad_body
+            .to_string()
+            .contains("Failed to decrypt stored secrets"),
+        "{bad_body}"
+    );
+    // Project-scoped test pointing at an instance-scoped export -> 422 (3458-3461).
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[proj_owner, tenant(proj_str)],
+            Some(json!({ "exportId": exp_cursor.to_string() }))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Valid exportId with config patch & schemaVersion override (3467-3468, 3477).
+    let (st_ok, ok_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/instance/test",
+        &[admin],
+        Some(json!({
+            "exportId": exp_cursor.to_string(),
+            "config": { "url": format!("http://{hook_addr}/hook") },
+            "schemaVersion": 2,
+        })),
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(ok_body["ok"], json!(true));
+    // Inline destinationType with schemaVersion override + unreachable target -> 400 ok=false (3495, 3525-3534).
+    let (st_fail, fail_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/instance/test",
+        &[admin],
+        Some(json!({
+            "destinationType": "webhook",
+            "config": { "url": "http://127.0.0.1:1/unreachable" },
+            "schemaVersion": 2,
+        })),
+    )
+    .await?;
+    assert_eq!(st_fail, StatusCode::BAD_REQUEST);
+    assert_eq!(fail_body["ok"], json!(false));
+    // Invalid non-UUID project header on /audit-log-export/test -> 400 (3553).
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[bad_proj_member, tenant(bad_proj_str)],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    hook_handle.abort();
+    Ok(())
+}

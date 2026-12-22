@@ -54,7 +54,7 @@ flowchart TB
 آن را روی iPhone یا iPad از [App Store](https://apps.apple.com/us/app/oneuptime-on-call/id6759615391) بگیرید، یا روی Android از [Google Play](https://play.google.com/store/apps/details?id=com.oneuptime.oncall). روی گوشی Android بدون Google Play، به‌جای آن [APK](https://github.com/OneUptime/oneuptime/releases/latest/download/oneuptime-on-call-android-app.apk) را نصب کنید. همین پیوندها در داشبورد زیر **تنظیمات پروژه** > **اعلان‌ها** > **اپلیکیشن‌های موبایل** هم هستند.
 
 ### آن را به OneUptime خودتان وصل کنید
-اپلیکیشن را باز کنید، برای OneUptime Cloud نشانی `https://oneuptime.com` را نگه دارید یا نشانی OneUptime خودتان را وارد کنید، و با رمز عبور، کلید عبور یا ورود یکپارچه وارد شوید.
+اپلیکیشن را باز کنید: در صفحهٔ ورود OneUptime Cloud با نشانی `https://oneuptime.com` باز می‌شود. در یک OneUptime خودمیزبان، روی **Using self-hosted? Change server** ضربه بزنید و نشانی OneUptime خودتان را وارد کنید. سپس با رمز عبور، کلید عبور یا ورود یکپارچه وارد شوید، یا با Google یا Microsoft، وقتی OneUptime شما آن‌ها را ارائه می‌دهد.
 
 ### اجازهٔ اعلان بدهید
 وقتی گوشی پرسید، اجازه بدهید. اپلیکیشن گوشی را در هر یک از پروژه‌هایتان ثبت می‌کند، و فراخوان‌های آنکال روی آن می‌رسند.

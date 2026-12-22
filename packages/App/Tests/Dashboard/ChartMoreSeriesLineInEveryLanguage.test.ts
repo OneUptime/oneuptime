@@ -48,9 +48,7 @@ import { MORE_SERIES_TEMPLATE as METRIC_CHART_MORE_SERIES } from "../../FeatureS
 const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../..");
 
 const CHART_FILES: ReadonlyArray<string> = [
-  "packages/Common/UI/Components/Charts/ChartLibrary/AreaChart/AreaChart.tsx",
-  "packages/Common/UI/Components/Charts/ChartLibrary/BarChart/BarChart.tsx",
-  "packages/Common/UI/Components/Charts/ChartLibrary/LineChart/LineChart.tsx",
+  "packages/Common/UI/Components/Charts/ChartLibrary/Utils/ChartTooltip.tsx",
 ];
 
 const PREFILL_FILE: string =

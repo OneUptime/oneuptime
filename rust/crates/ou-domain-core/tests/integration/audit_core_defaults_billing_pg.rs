@@ -1,0 +1,4392 @@
+//! Live PostgreSQL integration tests for `#16207` (`CORE-P2-1`):
+//! - `project_defaults/async_guards.rs`: all 9 async project/policy validation guards
+//! - `project_defaults/leave_project.rs`: leave-project cleanup + `smallint` `"order"` regression
+//! - `billing_projects.rs`: recharge, marketplace/fallback change-plan, extend-trial invoice voiding,
+//!   adjust-balance (Add/Deduct/Set on SmsOrCall & AI), admin-invoices, admin-void-invoice, delete-project
+//! - `projects/companion.rs`, `projects/names_impact.rs`, `projects/team_members.rs`
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::routing::post;
+use axum::{Json as AxumJson, Router};
+use bytes::Bytes;
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_billing::{
+    BillingError, BillingProvider, BillingSubscription, ChangePlanOutcome, ChangePlanRequest,
+    ExtendTrialRequest, Invoice, InvoiceCharge, InvoicePaymentResult, MarketplaceBalanceRecharge,
+    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
+    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
+};
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
+use ou_crypto::encrypt as encrypt_secret_value;
+use ou_db_ch::testing::fresh_clickhouse;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::service::{
+    CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
+    FindExecRequest, InsertExecRequest, LockListExecRequest, LockedList, PgExecutor,
+    UpdateExecRequest,
+};
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{
+    AccessChangeRelay, DbError, DeleteBy, InteractionProps, PermissionRefreshRelay, PgHookRegistry,
+    PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
+use ou_domain_core::billing_projects::{
+    billing_error_to_domain, format_usd_amount_text, recharge_if_balance_is_low,
+    recharge_sms_or_call_balance, PlanChanged, ProjectBillingHooks,
+    SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+};
+use ou_domain_core::custom_domain_certificates::orders::{
+    CertificateAuthority, CertificateOrderError, CertificateOrderFailureCause,
+    CertificateOrderOutcome, CertificateOrderReason, CertificateOrders, CnameCheck, FirstOrder,
+    OnDemandClaim, OrderCert, OrderFailure, OrderLimit, OrderShare, RecordAsOrdered,
+};
+use ou_domain_core::github::{
+    compute_code_host_hmac_sha256, handle_auth_callback, handle_code_host_webhook,
+    handle_connect_existing_url, handle_github_webhook, handle_install_url,
+    handle_installation_choices, handle_interactive_webhook_event, CodeHostWebhookProvider,
+    CodeWebhookHandler, GitHubWebhookHandlingResult, VerifiedCodeHostDelivery,
+};
+use ou_domain_core::hooks::{
+    register_model_hooks_with_billing, ProjectBillingConfig, TeamHooks, TeamOwnerBuiltInGuardHooks,
+};
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::project_defaults::{
+    apply_call_voice_rules, apply_creator_checks_and_contact,
+    assert_incoming_request_secret_can_turn_on, assert_kept_postmortem_statuses_are_the_projects,
+    assert_project_telemetry_retention_within_limit, assert_public_note_approval_can_turn_on,
+    assert_require_on_call_policy_can_turn_on, check_numbers_start_above_highest,
+    check_security_case_ai_hold_priority, count_incoming_request_secrets,
+    end_on_call_time_logs_for_team, leave_project,
+};
+use ou_domain_core::{
+    build_router, CoreDomainConfig, CoreDomainState, DomainError, GitHubAppConfig, GitHubClient,
+    GitHubInstallationRepository, GitHubUserInstallation, InMemoryCoreStore, ProjectRecord,
+    TeamMemberRecord, UserRecord,
+};
+use ou_notifications::operator_slack::OperatorSlackWebhooks;
+use ou_notifications::slack::SlackClient;
+use ou_testkit::or_skip;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const JWT_SECRET: &str = "audit-core-defaults-billing-jwt-secret";
+const ENC_SECRET: &str = "audit-core-defaults-billing-enc-secret";
+
+fn make_service(pool: &PgPool) -> PgService {
+    PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    )
+}
+
+fn make_update_by(project_id: Uuid, data: PgRow) -> UpdateBy {
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(project_id.to_string()));
+    UpdateBy::new(query, data, InteractionProps::root())
+}
+
+async fn insert_user(pool: &PgPool, email: &str, name: &str, is_master: bool) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin", "isBlocked", "companyName", "companyPhoneNumber")
+           VALUES ($1, 1, $2, $3, $4, $5, false, 'Acme Corp', '+15550001111')"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(email)
+    .bind(format!("u-{}", id.simple()))
+    .bind(is_master)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn insert_project(pool: &PgPool, name: &str) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "planName")
+           VALUES ($1, 1, $2, $3, 'Growth')"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(format!("p-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn req_json(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: &str,
+    tenant_id: Option<&str>,
+    body: Option<Value>,
+) -> TestResult<(StatusCode, Value)> {
+    let full_uri = if uri.starts_with("/api") {
+        uri.to_string()
+    } else {
+        format!("/api{uri}")
+    };
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(full_uri)
+        .header("authorization", format!("Bearer {token}"));
+    if let Some(tid) = tenant_id {
+        builder = builder.header(HEADER_PROJECT_ID, tid);
+    }
+    let req = match body {
+        Some(v) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&v)?))?,
+        None => builder.body(Body::empty())?,
+    };
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let parsed = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, parsed))
+}
+
+#[derive(Debug, Default)]
+struct MockBillingState {
+    has_payment_methods: bool,
+    charge_fail: Option<String>,
+    invoices: Vec<Invoice>,
+    get_invoices_fail: Option<String>,
+    void_fail_ids: HashSet<String>,
+    get_invoice_override: Option<Result<Invoice, BillingError>>,
+    fallback_change_plan: bool,
+    extend_trial_fallback: bool,
+    cancelled_subs: Vec<String>,
+    marketplace_recharges: Vec<f64>,
+    charges: Vec<f64>,
+}
+
+#[derive(Debug, Default)]
+struct MockBilling {
+    inner: Mutex<MockBillingState>,
+}
+
+impl MockBilling {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(MockBillingState {
+                has_payment_methods: true,
+                ..MockBillingState::default()
+            }),
+        })
+    }
+}
+
+#[async_trait]
+impl BillingProvider for MockBilling {
+    async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
+        Ok("cus_mock".to_string())
+    }
+    async fn subscribe_to_plan(
+        &self,
+        _: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(true)
+    }
+    async fn cancel_subscription(&self, sub_id: &str) -> Result<(), BillingError> {
+        self.inner.lock().cancelled_subs.push(sub_id.to_string());
+        Ok(())
+    }
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn pay_invoice(&self, id: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Ok(InvoicePaymentResult {
+            invoice_id: id.to_string(),
+            status: "paid".to_string(),
+        })
+    }
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Ok(0)
+    }
+    async fn change_plan(
+        &self,
+        sub_id: &str,
+        _: &[SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        Ok(BillingSubscription {
+            id: sub_id.to_string(),
+            customer_id: "cus_mock".to_string(),
+            status: "active".to_string(),
+            items: Vec::new(),
+            trial_end: Some((Utc::now() + ChronoDuration::days(10)).timestamp()),
+            collection_method: None,
+        })
+    }
+    async fn change_plan_full(
+        &self,
+        req: ChangePlanRequest<'_>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        if self.inner.lock().fallback_change_plan {
+            return Err(BillingError::NotEnabled);
+        }
+        Ok(ChangePlanOutcome {
+            subscription_id: req.subscription_id.to_string(),
+            metered_subscription_id: req.metered_subscription_id.unwrap_or_default().to_string(),
+            trial_ends_at: req.end_trial_at,
+            subscription_ids_pending_cancellation: Vec::new(),
+        })
+    }
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn extend_trial(&self, _: &str, days: u32, now_unix: i64) -> Result<i64, BillingError> {
+        Ok(now_unix + i64::from(days) * 86_400)
+    }
+    async fn extend_trial_to_date(&self, _: ExtendTrialRequest<'_>) -> Result<(), BillingError> {
+        if self.inner.lock().extend_trial_fallback {
+            return Err(BillingError::NotEnabled);
+        }
+        Ok(())
+    }
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Ok(Vec::new())
+    }
+    async fn get_subscription(&self, id: &str) -> Result<BillingSubscription, BillingError> {
+        Ok(BillingSubscription {
+            id: id.to_string(),
+            customer_id: "cus_mock".to_string(),
+            status: "active".to_string(),
+            items: Vec::new(),
+            trial_end: None,
+            collection_method: None,
+        })
+    }
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Ok(SubscriptionStatus::Active)
+    }
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Ok(SubscriptionStatusPage {
+            subscriptions: Vec::new(),
+            has_more: false,
+        })
+    }
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Ok(Vec::new())
+    }
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(self.inner.lock().has_payment_methods)
+    }
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Ok(Vec::new())
+    }
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Ok("seti_mock".to_string())
+    }
+    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
+        let st = self.inner.lock();
+        if let Some(ref msg) = st.get_invoices_fail {
+            return Err(BillingError::StripeApi {
+                status: 500,
+                message: msg.clone(),
+            });
+        }
+        Ok(st.invoices.clone())
+    }
+    async fn get_invoice(&self, _: &str, invoice_id: &str) -> Result<Invoice, BillingError> {
+        let st = self.inner.lock();
+        if let Some(ref ov) = st.get_invoice_override {
+            return ov.clone();
+        }
+        st.invoices
+            .iter()
+            .find(|i| i.id == invoice_id)
+            .cloned()
+            .ok_or_else(|| BillingError::StripeApi {
+                status: 404,
+                message: "No such invoice".to_string(),
+            })
+    }
+    async fn void_invoice(&self, invoice_id: &str) -> Result<(), BillingError> {
+        let st = self.inner.lock();
+        if st.void_fail_ids.contains(invoice_id) {
+            return Err(BillingError::StripeApi {
+                status: 400,
+                message: "cannot void".to_string(),
+            });
+        }
+        Ok(())
+    }
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        charge: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        let mut st = self.inner.lock();
+        if let Some(ref msg) = st.charge_fail {
+            return Err(BillingError::BadData(msg.clone()));
+        }
+        st.charges.push(charge.amount_in_usd);
+        Ok(())
+    }
+    async fn record_marketplace_balance_recharge(
+        &self,
+        recharge: MarketplaceBalanceRecharge<'_>,
+    ) -> Result<String, BillingError> {
+        self.inner
+            .lock()
+            .marketplace_recharges
+            .push(recharge.amount_in_usd);
+        Ok("mkt_recharge_1".to_string())
+    }
+}
+
+#[derive(Debug, Default)]
+struct RecordingBillingHooks {
+    plan_changes: Mutex<Vec<PlanChanged>>,
+    marketplace_changes: Mutex<Vec<(Uuid, String, String)>>,
+}
+
+#[async_trait]
+impl ProjectBillingHooks for RecordingBillingHooks {
+    async fn after_plan_change(&self, changed: &PlanChanged) {
+        self.plan_changes.lock().push(changed.clone());
+    }
+    async fn after_marketplace_plan_change(
+        &self,
+        project_id: Uuid,
+        marketplace: &str,
+        plan_id: &str,
+    ) {
+        self.marketplace_changes.lock().push((
+            project_id,
+            marketplace.to_string(),
+            plan_id.to_string(),
+        ));
+    }
+}
+
+// ============================================================================
+// 1. project_defaults/async_guards.rs — all 9 guards on live PostgreSQL
+// ============================================================================
+
+#[tokio::test]
+async fn async_guards_cover_call_voice_creator_approval_oncall_secrets_retention_and_priorities(
+) -> TestResult {
+    let (_db, pool_owned) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool_owned;
+    let svc = make_service(pool);
+    let project_table = find_table("Project").ok_or("Project table missing")?;
+    let user_id = insert_user(pool, "creator@acme.test", "Creator One", false).await?;
+    let project_id = insert_project(pool, "Alpha").await?;
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Owners', 'owners')"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    // GlobalConfig row with letProjectsChooseCallVoice=false, disableUserProjectCreation=true, maxTelemetryRetentionInDays=30
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "letProjectsChooseCallVoice" = false,
+               "disableUserProjectCreation" = true,
+               "maxTelemetryRetentionInDays" = 30"#,
+    )
+    .execute(pool)
+    .await?;
+
+    // 1. apply_call_voice_rules
+    let user_props = InteractionProps {
+        user_id: Some(user_id.to_string()),
+        ..InteractionProps::default()
+    };
+    let mut row = PgRow::new();
+    row.insert("callVoice".to_string(), Value::Null);
+    apply_call_voice_rules(&svc, &mut row, &user_props, false).await?;
+    row.insert("callVoice".to_string(), json!(42));
+    assert!(apply_call_voice_rules(&svc, &mut row, &user_props, false)
+        .await
+        .is_err());
+    row.insert("callVoice".to_string(), json!("  "));
+    apply_call_voice_rules(&svc, &mut row, &user_props, false).await?;
+    assert_eq!(row.get("callVoice"), Some(&Value::Null));
+    row.insert("callVoice".to_string(), json!("InvalidVoice"));
+    assert!(apply_call_voice_rules(&svc, &mut row, &user_props, false)
+        .await
+        .is_err());
+    row.insert("callVoice".to_string(), json!("Polly.Joanna-Neural"));
+    assert!(apply_call_voice_rules(&svc, &mut row, &user_props, true)
+        .await
+        .is_err());
+    assert!(apply_call_voice_rules(&svc, &mut row, &user_props, false)
+        .await
+        .is_err());
+    apply_call_voice_rules(&svc, &mut row, &InteractionProps::root(), true).await?;
+    assert_eq!(row.get("callVoice"), Some(&json!("Polly.Joanna-Neural")));
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "letProjectsChooseCallVoice" = true"#)
+        .execute(pool)
+        .await?;
+    apply_call_voice_rules(&svc, &mut row, &user_props, false).await?;
+
+    // 2. apply_creator_checks_and_contact
+    let mut empty_name = PgRow::new();
+    assert!(
+        apply_creator_checks_and_contact(&svc, project_table, &mut empty_name, &user_props)
+            .await
+            .is_err()
+    );
+    let mut anon_row = PgRow::new();
+    anon_row.insert("name".to_string(), json!("NewProj"));
+    assert!(apply_creator_checks_and_contact(
+        &svc,
+        project_table,
+        &mut anon_row,
+        &InteractionProps::default()
+    )
+    .await
+    .is_err());
+    let missing_user_props = InteractionProps {
+        user_id: Some(Uuid::new_v4().to_string()),
+        ..InteractionProps::default()
+    };
+    assert!(apply_creator_checks_and_contact(
+        &svc,
+        project_table,
+        &mut anon_row,
+        &missing_user_props
+    )
+    .await
+    .is_err());
+    // Restricted by disableUserProjectCreation=true for non-master user
+    let mut restricted = PgRow::new();
+    restricted.insert("name".to_string(), json!("Restricted"));
+    assert!(
+        apply_creator_checks_and_contact(&svc, project_table, &mut restricted, &user_props)
+            .await
+            .is_err()
+    );
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "disableUserProjectCreation" = false"#)
+        .execute(pool)
+        .await?;
+    // Duplicate name for creator refused
+    let mut dup_row = PgRow::new();
+    dup_row.insert("name".to_string(), json!("  alpha "));
+    assert!(
+        apply_creator_checks_and_contact(&svc, project_table, &mut dup_row, &user_props)
+            .await
+            .is_err()
+    );
+    // Fresh name succeeds and copies contact fields
+    let mut ok_row = PgRow::new();
+    ok_row.insert("name".to_string(), json!("Beta"));
+    apply_creator_checks_and_contact(&svc, project_table, &mut ok_row, &user_props).await?;
+    assert_eq!(ok_row.get("createdOwnerName"), Some(&json!("Creator One")));
+    assert_eq!(
+        ok_row.get("createdOwnerEmail"),
+        Some(&json!("creator@acme.test"))
+    );
+
+    // 3. assert_public_note_approval_can_turn_on
+    let mut upd_inc = make_update_by(
+        project_id,
+        PgRow::from_iter([
+            (
+                "requireApprovalForIncidentPublicNotes".to_string(),
+                json!(true),
+            ),
+            (
+                "requireApprovalForScheduledMaintenancePublicNotes".to_string(),
+                json!(true),
+            ),
+        ]),
+    );
+    assert!(
+        assert_public_note_approval_can_turn_on(&svc, project_table, &mut upd_inc)
+            .await
+            .is_err()
+    );
+    let step_inc = Uuid::new_v4();
+    let step_mnt = Uuid::new_v4();
+    for (sid, ev) in [(step_inc, "Incident"), (step_mnt, "ScheduledMaintenance")] {
+        sqlx::query(
+            r#"INSERT INTO "PublicNoteApprovalStep" ("_id", "version", "projectId", "eventType", "order")
+               VALUES ($1, 1, $2, $3, 1)"#,
+        )
+        .bind(sid)
+        .bind(project_id)
+        .bind(ev)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "PublicNoteApprovalStepUser" ("publicNoteApprovalStepId", "userId") VALUES ($1, $2)"#,
+        )
+        .bind(sid)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    }
+    let mut upd_inc_ok = make_update_by(
+        project_id,
+        PgRow::from_iter([
+            (
+                "requireApprovalForIncidentPublicNotes".to_string(),
+                json!(true),
+            ),
+            (
+                "requireApprovalForScheduledMaintenancePublicNotes".to_string(),
+                json!(true),
+            ),
+        ]),
+    );
+    assert_public_note_approval_can_turn_on(&svc, project_table, &mut upd_inc_ok).await?;
+
+    // 4. assert_require_on_call_policy_can_turn_on
+    let mut upd_oc = make_update_by(
+        project_id,
+        PgRow::from_iter([(
+            "requireOnCallPolicyWhenDeclaringIncident".to_string(),
+            json!(true),
+        )]),
+    );
+    assert!(
+        assert_require_on_call_policy_can_turn_on(&svc, project_table, &mut upd_oc)
+            .await
+            .is_err()
+    );
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug", "isArchived")
+           VALUES ($1, 1, $2, 'Primary', 'primary', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let mut upd_oc_ok = make_update_by(
+        project_id,
+        PgRow::from_iter([(
+            "requireOnCallPolicyWhenDeclaringIncident".to_string(),
+            json!(true),
+        )]),
+    );
+    assert_require_on_call_policy_can_turn_on(&svc, project_table, &mut upd_oc_ok).await?;
+
+    // 5. count_incoming_request_secrets & assert_incoming_request_secret_can_turn_on
+    assert_eq!(
+        count_incoming_request_secrets(&svc, "not-a-uuid", &HashSet::new()).await?,
+        (0, 0)
+    );
+    let mut upd_sec = make_update_by(
+        project_id,
+        PgRow::from_iter([("requireIncomingRequestSecret".to_string(), json!(true))]),
+    );
+    assert!(
+        assert_incoming_request_secret_can_turn_on(&svc, project_table, &mut upd_sec)
+            .await
+            .is_err()
+    );
+    // Secret covering Specific Monitors with 0 monitors -> total=1, covering=0 -> refused!
+    let sec_uncov = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncomingRequestSecret" ("_id", "version", "projectId", "name", "secretValue", "monitorAccess")
+           VALUES ($1, 1, $2, 'EmptyScope', 'hash1', 'Specific Monitors')"#,
+    )
+    .bind(sec_uncov)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let mut upd_sec2 = make_update_by(
+        project_id,
+        PgRow::from_iter([("requireIncomingRequestSecret".to_string(), json!(true))]),
+    );
+    assert!(
+        assert_incoming_request_secret_can_turn_on(&svc, project_table, &mut upd_sec2)
+            .await
+            .is_err()
+    );
+    // Secret covering All Monitors -> succeeds (and excluded_ids skips it)
+    let sec_all = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncomingRequestSecret" ("_id", "version", "projectId", "name", "secretValue", "monitorAccess")
+           VALUES ($1, 1, $2, 'AllScope', 'hash2', 'All Monitors')"#,
+    )
+    .bind(sec_all)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    assert_eq!(
+        count_incoming_request_secrets(
+            &svc,
+            &project_id.to_string(),
+            &HashSet::from([sec_all.to_string().to_ascii_lowercase()])
+        )
+        .await?,
+        (1, 0)
+    );
+    let mut upd_sec3 = make_update_by(
+        project_id,
+        PgRow::from_iter([("requireIncomingRequestSecret".to_string(), json!(true))]),
+    );
+    assert_incoming_request_secret_can_turn_on(&svc, project_table, &mut upd_sec3).await?;
+
+    // 6. assert_kept_postmortem_statuses_are_the_projects
+    let pm_status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentPostmortemStatus" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Completed', 'completed', '#00ff00', 1)"#,
+    )
+    .bind(pm_status_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let mut upd_pm_bad = make_update_by(
+        project_id,
+        PgRow::from_iter([(
+            "keepIncidentsInPostmortemStatusIds".to_string(),
+            json!([Uuid::new_v4().to_string()]),
+        )]),
+    );
+    assert!(
+        assert_kept_postmortem_statuses_are_the_projects(&svc, project_table, &mut upd_pm_bad)
+            .await
+            .is_err()
+    );
+    let mut upd_pm_ok = make_update_by(
+        project_id,
+        PgRow::from_iter([(
+            "keepIncidentsInPostmortemStatusIds".to_string(),
+            json!([pm_status_id.to_string()]),
+        )]),
+    );
+    assert_kept_postmortem_statuses_are_the_projects(&svc, project_table, &mut upd_pm_ok).await?;
+
+    // 7. check_numbers_start_above_highest
+    sqlx::query(r#"UPDATE "Project" SET "incidentCounter" = 42 WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+    let mut upd_num_bad = make_update_by(
+        project_id,
+        PgRow::from_iter([("incidentNumbersStartAt".to_string(), json!(42))]),
+    );
+    assert!(
+        check_numbers_start_above_highest(&svc, project_table, &mut upd_num_bad)
+            .await
+            .is_err()
+    );
+    let mut upd_num_ok = make_update_by(
+        project_id,
+        PgRow::from_iter([("incidentNumbersStartAt".to_string(), json!(43))]),
+    );
+    check_numbers_start_above_highest(&svc, project_table, &mut upd_num_ok).await?;
+
+    // 8. check_security_case_ai_hold_priority
+    let live_prio = Uuid::new_v4();
+    let arch_prio = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived")
+           VALUES ($1, 1, $3, 'High', 'high', '#ff0000', 1, false), ($2, 1, $3, 'Old', 'old', '#888888', 2, true)"#,
+    )
+    .bind(live_prio)
+    .bind(arch_prio)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let mut upd_prio_invalid = make_update_by(
+        project_id,
+        PgRow::from_iter([(
+            "securityCaseAiHoldBelowPriorityId".to_string(),
+            json!("not-a-uuid"),
+        )]),
+    );
+    assert!(
+        check_security_case_ai_hold_priority(&svc, project_table, &mut upd_prio_invalid)
+            .await
+            .is_err()
+    );
+    let mut upd_prio_missing = make_update_by(
+        project_id,
+        PgRow::from_iter([(
+            "securityCaseAiHoldBelowPriorityId".to_string(),
+            json!(Uuid::new_v4().to_string()),
+        )]),
+    );
+    assert!(
+        check_security_case_ai_hold_priority(&svc, project_table, &mut upd_prio_missing)
+            .await
+            .is_err()
+    );
+    let mut upd_prio_arch = make_update_by(
+        project_id,
+        PgRow::from_iter([(
+            "securityCaseAiHoldBelowPriorityId".to_string(),
+            json!(arch_prio.to_string()),
+        )]),
+    );
+    assert!(
+        check_security_case_ai_hold_priority(&svc, project_table, &mut upd_prio_arch)
+            .await
+            .is_err()
+    );
+    let mut upd_prio_ok = make_update_by(
+        project_id,
+        PgRow::from_iter([(
+            "securityCaseAiHoldBelowPriorityId".to_string(),
+            json!(live_prio.to_string()),
+        )]),
+    );
+    check_security_case_ai_hold_priority(&svc, project_table, &mut upd_prio_ok).await?;
+
+    // 9. assert_project_telemetry_retention_within_limit (root bypassed, GlobalConfig=30, patch/update)
+    let over_default =
+        PgRow::from_iter([("defaultTelemetryRetentionInDays".to_string(), json!(60))]);
+    assert_project_telemetry_retention_within_limit(&svc, project_table, &over_default, None, true)
+        .await?;
+    assert!(assert_project_telemetry_retention_within_limit(
+        &svc,
+        project_table,
+        &over_default,
+        None,
+        false
+    )
+    .await
+    .is_err());
+    let over_cfg = PgRow::from_iter([(
+        "telemetryRetentionConfig".to_string(),
+        json!({ "logs": 45 }),
+    )]);
+    let mut upd_ret = make_update_by(project_id, over_cfg.clone());
+    assert!(assert_project_telemetry_retention_within_limit(
+        &svc,
+        project_table,
+        &over_cfg,
+        Some(&mut upd_ret),
+        false
+    )
+    .await
+    .is_err());
+    let ok_cfg = PgRow::from_iter([(
+        "telemetryRetentionConfig".to_string(),
+        json!({ "logs": 15 }),
+    )]);
+    let mut upd_ret_ok = make_update_by(project_id, ok_cfg.clone());
+    assert_project_telemetry_retention_within_limit(
+        &svc,
+        project_table,
+        &ok_cfg,
+        Some(&mut upd_ret_ok),
+        false,
+    )
+    .await?;
+
+    Ok(())
+}
+
+// ============================================================================
+// 2. project_defaults/leave_project.rs + smallint "order" regression test
+// ============================================================================
+
+#[tokio::test]
+async fn leave_project_respects_smallint_post_resolved_states_and_cleans_resources() -> TestResult {
+    let (_db, pool_owned) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool_owned;
+
+    // Invalid UUIDs safely return default report / 0
+    assert_eq!(
+        end_on_call_time_logs_for_team(pool, "bad", "bad", "bad").await,
+        0
+    );
+    assert!(!leave_project(pool, "bad", "bad", true).await.ran);
+
+    let project_id = insert_project(pool, "LeaveCo").await?;
+    let user_id = insert_user(pool, "departing@leaveco.test", "Departing", false).await?;
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Ops', 'ops')"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    // Incident states: Created(1), Resolved(2, isResolvedState=true), PostClosed(3, isResolvedState=false).
+    // Regression check: PostClosed has order 3 > Resolved(2), so it is NOT open!
+    let inc_open_state = Uuid::new_v4();
+    let inc_resolved_state = Uuid::new_v4();
+    let inc_post_closed_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $4, 'Created', 'created', '#ff0000', 1, true, false),
+                  ($2, 1, $4, 'Resolved', 'resolved', '#00ff00', 2, false, true),
+                  ($3, 1, $4, 'PostClosed', 'post-closed', '#0000ff', 3, false, false)"#,
+    )
+    .bind(inc_open_state)
+    .bind(inc_resolved_state)
+    .bind(inc_post_closed_state)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let inc_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let inc_open = Uuid::new_v4();
+    let inc_post_closed = Uuid::new_v4();
+    for (iid, state_id, num) in [
+        (inc_open, inc_open_state, 1i32),
+        (inc_post_closed, inc_post_closed_state, 2i32),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "declaredAt", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix")
+               VALUES ($1, 1, $2, 'Inc', $7, now(), $3, $4, $5, $6)"#,
+        )
+        .bind(iid)
+        .bind(project_id)
+        .bind(state_id)
+        .bind(inc_sev)
+        .bind(num)
+        .bind(format!("INC-{num}"))
+        .bind(format!("inc-{num}"))
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentOwnerUser" ("_id", "version", "projectId", "incidentId", "userId")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(iid)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    }
+
+    // Alert states: Created(1), Resolved(2), ArchivedAfter(3)
+    let al_open_state = Uuid::new_v4();
+    let al_res_state = Uuid::new_v4();
+    let al_after_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $4, 'Created', '#ff0000', 1, true, false),
+                  ($2, 1, $4, 'Resolved', '#00ff00', 2, false, true),
+                  ($3, 1, $4, 'ClosedAfter', '#0000ff', 3, false, false)"#,
+    )
+    .bind(al_open_state)
+    .bind(al_res_state)
+    .bind(al_after_state)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let al_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'High', 'high', '#ff0000', 1)"#,
+    )
+    .bind(al_sev)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let al_open = Uuid::new_v4();
+    let al_after = Uuid::new_v4();
+    for (aid, state_id, num) in [
+        (al_open, al_open_state, 1i32),
+        (al_after, al_after_state, 2i32),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId", "alertNumber", "alertNumberWithPrefix")
+               VALUES ($1, 1, $2, 'Al', $3, $4, $5, $6)"#,
+        )
+        .bind(aid)
+        .bind(project_id)
+        .bind(state_id)
+        .bind(al_sev)
+        .bind(num)
+        .bind(format!("ALT-{num}"))
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertOwnerUser" ("_id", "version", "projectId", "alertId", "userId")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(aid)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    }
+
+    // ScheduledMaintenance states: Scheduled(1), Ended(2), PostReview(3)
+    let sm_open_state = Uuid::new_v4();
+    let sm_ended_state = Uuid::new_v4();
+    let sm_after_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isScheduledState", "isEndedState")
+           VALUES ($1, 1, $4, 'Scheduled', 'scheduled', '#ffaa00', 1, true, false),
+                  ($2, 1, $4, 'Ended', 'ended', '#00ff00', 2, false, true),
+                  ($3, 1, $4, 'Reviewed', 'reviewed', '#0000ff', 3, false, false)"#,
+    )
+    .bind(sm_open_state)
+    .bind(sm_ended_state)
+    .bind(sm_after_state)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let sm_open = Uuid::new_v4();
+    let sm_after = Uuid::new_v4();
+    for (sid, state_id, num) in [
+        (sm_open, sm_open_state, 1i32),
+        (sm_after, sm_after_state, 2i32),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "scheduledMaintenanceNumber", "scheduledMaintenanceNumberWithPrefix")
+               VALUES ($1, 1, $2, 'Maint', $6, $3, now(), now() + interval '1 hour', $4, $5)"#,
+        )
+        .bind(sid)
+        .bind(project_id)
+        .bind(state_id)
+        .bind(num)
+        .bind(format!("SM-{num}"))
+        .bind(format!("sm-{num}"))
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceOwnerUser" ("_id", "version", "projectId", "scheduledMaintenanceId", "userId")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(sid)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    }
+
+    // Personal notification + open on-call time log + calendar feeds (personal & shared)
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "version", "projectId", "userId", "email", "isVerified", "verificationCode")
+           VALUES ($1, 1, $2, $3, 'departing@leaveco.test', true, '000000')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Pol', 'pol')"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyTimeLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "userId", "teamId", "startsAt")
+           VALUES ($1, 1, $2, $3, $4, $5, now() - interval '1 hour')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(user_id)
+    .bind(team_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallCalendarFeed" ("_id", "version", "projectId", "userId", "tokenHash", "isEnabled")
+           VALUES ($1, 1, $2, $3, 'hash_personal', true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    let shared_rotate_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectOnCallCalendarFeed" ("_id", "version", "projectId", "tokenHash", "isEnabled", "rotateWhenMemberLeaves")
+           VALUES ($1, 1, $2, 'hash_shared', true, true)"#,
+    )
+    .bind(shared_rotate_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    // Run leave_project (user has 0 remaining accepted memberships)
+    let report = leave_project(pool, &user_id.to_string(), &project_id.to_string(), true).await;
+    assert!(report.ran);
+    assert_eq!(report.ended_time_logs, 1);
+    assert!(report.personal_feed_disabled);
+    assert_eq!(report.rotated_shared_feeds, 1);
+    assert!(report.removed_notification_rows >= 1);
+
+    // Crucial regression assertions: open owners removed, post-resolved/post-ended owners PRESERVED!
+    let inc_remaining: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "incidentId" FROM "IncidentOwnerUser" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(inc_remaining, vec![inc_post_closed]);
+
+    let al_remaining: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "alertId" FROM "AlertOwnerUser" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(al_remaining, vec![al_after]);
+
+    let sm_remaining: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "scheduledMaintenanceId" FROM "ScheduledMaintenanceOwnerUser" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(sm_remaining, vec![sm_after]);
+
+    // When a user still has an accepted membership, leave_project does NOT run.
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    assert!(
+        !leave_project(pool, &user_id.to_string(), &project_id.to_string(), true)
+            .await
+            .ran
+    );
+
+    Ok(())
+}
+
+// ============================================================================
+// 3. billing_projects.rs — recharge, change_plan, extend_trial, adjust_balance,
+//    admin_invoices, admin_void_invoice, delete_project
+// ============================================================================
+
+#[tokio::test]
+async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestResult {
+    let (_db, pool_owned) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool_owned;
+
+    // Helper unit assertions
+    assert_eq!(format_usd_amount_text(0), "0\u{00A0}USD");
+    assert_eq!(format_usd_amount_text(-150), "-1.5\u{00A0}USD");
+    assert_eq!(format_usd_amount_text(125_005), "1250.05\u{00A0}USD");
+    assert!(matches!(
+        billing_error_to_domain(BillingError::NotEnabled),
+        ou_domain_core::DomainError::BadData(_)
+    ));
+    assert!(matches!(
+        billing_error_to_domain(BillingError::BadData("x".into())),
+        ou_domain_core::DomainError::BadData(_)
+    ));
+    assert!(matches!(
+        billing_error_to_domain(BillingError::StripeApi {
+            status: 400,
+            message: "declined".into()
+        }),
+        ou_domain_core::DomainError::BadData(_)
+    ));
+    assert!(matches!(
+        billing_error_to_domain(BillingError::StripeApi {
+            status: 500,
+            message: "down".into()
+        }),
+        ou_domain_core::DomainError::BadData(_)
+    ));
+    assert!(matches!(
+        billing_error_to_domain(BillingError::Api("boom".into())),
+        ou_domain_core::DomainError::Internal(_)
+    ));
+
+    let provider = MockBilling::new();
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
+    let pid_str = Uuid::new_v4().to_string();
+
+    // recharge_if_balance_is_low branches
+    assert_eq!(
+        recharge_if_balance_is_low(
+            provider.as_ref(),
+            Some(&cache),
+            &pid_str,
+            Some("cus_1"),
+            100,
+            0,
+            10,
+            "SMS",
+            SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+            false
+        )
+        .await?,
+        None
+    );
+    assert_eq!(
+        recharge_if_balance_is_low(
+            provider.as_ref(),
+            Some(&cache),
+            &pid_str,
+            Some("cus_1"),
+            5000,
+            20,
+            10,
+            "SMS",
+            SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+            false
+        )
+        .await?,
+        None
+    );
+    assert!(recharge_if_balance_is_low(
+        provider.as_ref(),
+        Some(&cache),
+        &pid_str,
+        None,
+        100,
+        20,
+        10,
+        "SMS",
+        SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+        false
+    )
+    .await
+    .is_err());
+
+    // Failure marks cache; subsequent call without ignore_recent_failure returns Ok(None);
+    // call with ignore_recent_failure=true succeeds and clears cache!
+    provider.inner.lock().charge_fail = Some("card declined".to_string());
+    assert!(recharge_if_balance_is_low(
+        provider.as_ref(),
+        Some(&cache),
+        &pid_str,
+        Some("cus_1"),
+        100,
+        20,
+        10,
+        "SMS",
+        SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+        false
+    )
+    .await
+    .is_err());
+    assert_eq!(
+        recharge_if_balance_is_low(
+            provider.as_ref(),
+            Some(&cache),
+            &pid_str,
+            Some("cus_1"),
+            100,
+            20,
+            10,
+            "SMS",
+            SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+            false
+        )
+        .await?,
+        None
+    );
+    provider.inner.lock().charge_fail = None;
+    assert_eq!(
+        recharge_if_balance_is_low(
+            provider.as_ref(),
+            Some(&cache),
+            &pid_str,
+            Some("cus_1"),
+            100,
+            25,
+            10,
+            "SMS",
+            SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+            true
+        )
+        .await?,
+        Some(2500)
+    );
+
+    // Build PG-backed CoreDomainState with billing enabled, mock provider & hooks
+    let master_id = insert_user(pool, "master@bill.test", "Master", true).await?;
+    let owner_id = insert_user(pool, "owner@bill.test", "Owner", false).await?;
+    let project_id = insert_project(pool, "BillProj").await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderPlanId" = 'plan_growth_m',
+               "paymentProviderCustomerId" = 'cus_bill',
+               "paymentProviderSubscriptionId" = 'sub_flat',
+               "paymentProviderMeteredSubscriptionId" = 'sub_metered',
+               "paymentProviderSubscriptionSeats" = 2,
+               "smsOrCallCurrentBalanceInUSDCents" = 500,
+               "aiCurrentBalanceInUSDCents" = 1000,
+               "financeAccountingEmail" = 'fin@bill.test',
+               "sendInvoicesByEmail" = true,
+               "createdByUserId" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .bind(owner_id)
+    .execute(pool)
+    .await?;
+
+    let mkt_project_id = insert_project(pool, "MktProj").await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderPlanId" = 'plan_growth_m',
+               "billingMarketplace" = 'AwsMarketplace'
+           WHERE "_id" = $1"#,
+    )
+    .bind(mkt_project_id)
+    .execute(pool)
+    .await?;
+
+    let auth = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    let master_tok = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: master_id.to_string(),
+        is_master_admin: true,
+        session_id: None,
+        exp: None,
+    })?;
+    let owner_tok = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+    for uid in [master_id, owner_id] {
+        auth.set_user_global_permissions(
+            uid.to_string(),
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string(), mkt_project_id.to_string()],
+                global_permissions: Vec::new(),
+            },
+        );
+        for pid in [project_id, mkt_project_id] {
+            auth.set_user_tenant_permissions(
+                uid.to_string(),
+                pid.to_string(),
+                UserTenantAccessPermission {
+                    permissions: vec![UserPermission::allow("ProjectOwner")],
+                    is_sso_sign_in_awaited: false,
+                },
+                Vec::new(),
+            );
+            auth.add_project(ProjectAuthState {
+                project_id: pid.to_string(),
+                current_plan: Some(PlanType::Growth),
+                is_subscription_unpaid: false,
+                is_blocked: false,
+                requires_sso: false,
+            });
+        }
+    }
+
+    let plans = SubscriptionPlans::from_env([
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,plan_growth_m,plan_growth_y,20,200,1,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_SCALE",
+            "Scale,plan_scale_m,plan_scale_y,99,990,2,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_ENTERPRISE",
+            "Enterprise,plan_ent_m,plan_ent_y,-1,-1,3,14",
+        ),
+    ]);
+    let hooks = Arc::new(RecordingBillingHooks::default());
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            billing_enabled: true,
+            operator_slack: OperatorSlackWebhooks {
+                on_deleted_project: Some("http://127.0.0.1:9/noop".to_string()),
+                ..OperatorSlackWebhooks::default()
+            },
+            ..CoreDomainConfig::default()
+        },
+        auth,
+        store,
+    );
+    state.subscription_plans = plans;
+    state.cache = Some(cache.clone());
+    state.project_billing_hooks = Some(hooks.clone());
+    state.billing_provider = Some(provider.clone() as Arc<dyn BillingProvider>);
+    let state = Arc::new(state);
+    let app = build_router(state.clone());
+
+    // 3a. recharge_sms_or_call_balance (card + marketplace + missing payment method)
+    provider.inner.lock().has_payment_methods = false;
+    assert!(
+        recharge_sms_or_call_balance(&state, &project_id.to_string(), 15.0)
+            .await
+            .is_err()
+    );
+    provider.inner.lock().has_payment_methods = true;
+    recharge_sms_or_call_balance(&state, &project_id.to_string(), 15.0).await?;
+    recharge_sms_or_call_balance(&state, &mkt_project_id.to_string(), 25.0).await?;
+    assert_eq!(provider.inner.lock().marketplace_recharges, vec![25.0]);
+    let bal_after: i32 = sqlx::query_scalar(
+        r#"SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(bal_after, 2000);
+
+    // 3b. Marketplace change_plan (custom pricing refused for non-master, same plan refused, valid plan calls hooks!)
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{mkt_project_id}/change-plan"),
+        &owner_tok,
+        Some(&mkt_project_id.to_string()),
+        Some(json!({ "data": { "paymentProviderPlanId": "plan_ent_m" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{mkt_project_id}/change-plan"),
+        &owner_tok,
+        Some(&mkt_project_id.to_string()),
+        Some(json!({ "data": { "paymentProviderPlanId": "plan_growth_m" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{mkt_project_id}/change-plan"),
+        &owner_tok,
+        Some(&mkt_project_id.to_string()),
+        Some(json!({ "data": { "paymentProviderPlanId": "plan_scale_m" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hooks.marketplace_changes.lock().len(), 1);
+
+    // 3c. Card change_plan fallback path (BillingError::NotEnabled from change_plan_full) + bad endTrialAt
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/change-plan"),
+        &owner_tok,
+        Some(&project_id.to_string()),
+        Some(json!({ "data": { "paymentProviderPlanId": "plan_scale_m", "endTrialAt": "not-a-date" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    provider.inner.lock().fallback_change_plan = true;
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/admin-change-plan"),
+        &master_tok,
+        None,
+        Some(json!({ "data": { "paymentProviderPlanId": "plan_scale_y" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3d. extend_trial with voidOpenInvoices=true (one voided, one failed to void, plus error cases)
+    let now = Utc::now();
+    provider.inner.lock().invoices = vec![
+        Invoice {
+            id: "in_open_ok".to_string(),
+            customer_id: "cus_bill".to_string(),
+            subscription_id: Some("sub_flat".to_string()),
+            invoice_number: Some("INV-1".to_string()),
+            invoice_date: now,
+            amount: 2000,
+            currency_code: "usd".to_string(),
+            status: "open".to_string(),
+            downloadable_link: "https://stripe.test/1".to_string(),
+            payment_intent_id: None,
+        },
+        Invoice {
+            id: "in_open_fail".to_string(),
+            customer_id: "cus_bill".to_string(),
+            subscription_id: Some("sub_metered".to_string()),
+            invoice_number: Some("INV-2".to_string()),
+            invoice_date: now - ChronoDuration::hours(1),
+            amount: 500,
+            currency_code: "usd".to_string(),
+            status: "open".to_string(),
+            downloadable_link: String::new(),
+            payment_intent_id: None,
+        },
+        Invoice {
+            id: "in_paid".to_string(),
+            customer_id: "cus_bill".to_string(),
+            subscription_id: None,
+            invoice_number: None,
+            invoice_date: now - ChronoDuration::hours(2),
+            amount: 1000,
+            currency_code: "usd".to_string(),
+            status: "paid".to_string(),
+            downloadable_link: String::new(),
+            payment_intent_id: None,
+        },
+    ];
+    provider
+        .inner
+        .lock()
+        .void_fail_ids
+        .insert("in_open_fail".to_string());
+
+    let future = (now + ChronoDuration::days(10)).to_rfc3339();
+    let past = (now - ChronoDuration::days(1)).to_rfc3339();
+    for bad in [
+        json!({ "data": { "trialEndsAt": past } }),
+        json!({ "data": { "trialEndsAt": future, "voidOpenInvoices": "yes" } }),
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::PUT,
+            &format!("/project/{project_id}/extend-trial"),
+            &master_tok,
+            None,
+            Some(bad),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, body) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/extend-trial"),
+        &master_tok,
+        None,
+        Some(json!({ "data": { "trialEndsAt": future, "voidOpenInvoices": true } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["voidedInvoiceIds"], json!(["in_open_ok"]));
+    assert_eq!(
+        body["failedToVoidInvoices"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    // 3e. adjust_balance (Add, Deduct, Deduct-too-much, Set, AI & SmsOrCall, validation errors)
+    for bad in [
+        json!({ "data": { "balanceType": "Nope", "adjustmentType": "Add", "amountInUSD": 1, "reason": "r" } }),
+        json!({ "data": { "balanceType": "AI", "adjustmentType": "Nope", "amountInUSD": 1, "reason": "r" } }),
+        json!({ "data": { "balanceType": "AI", "adjustmentType": "Add", "amountInUSD": "", "reason": "r" } }),
+        json!({ "data": { "balanceType": "AI", "adjustmentType": "Add", "amountInUSD": -1, "reason": "r" } }),
+        json!({ "data": { "balanceType": "AI", "adjustmentType": "Add", "amountInUSD": 0, "reason": "r" } }),
+        json!({ "data": { "balanceType": "AI", "adjustmentType": "Add", "amountInUSD": 100_000, "reason": "r" } }),
+        json!({ "data": { "balanceType": "AI", "adjustmentType": "Add", "amountInUSD": 1, "reason": "   " } }),
+        json!({ "data": { "balanceType": "AI", "adjustmentType": "Deduct", "amountInUSD": 999, "reason": "too much" } }),
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::PUT,
+            &format!("/project/{project_id}/adjust-balance"),
+            &master_tok,
+            None,
+            Some(bad),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, body) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/adjust-balance"),
+        &master_tok,
+        None,
+        Some(json!({ "data": { "balanceType": "AI", "adjustmentType": "Add", "amountInUSD": "5.50", "reason": "credit" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["newBalanceInUSDCents"], json!(1550));
+    let (st, body) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/adjust-balance"),
+        &master_tok,
+        None,
+        Some(json!({ "data": { "balanceType": "AI", "adjustmentType": "Deduct", "amountInUSD": 5, "reason": "debit" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["newBalanceInUSDCents"], json!(1050));
+    let (st, body) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/adjust-balance"),
+        &master_tok,
+        None,
+        Some(json!({ "data": { "balanceType": "SmsOrCall", "adjustmentType": "Set", "amountInUSD": 0, "reason": "reset" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["newBalanceInUSDCents"], json!(0));
+
+    // 3f. admin_invoices & admin_void_invoice
+    let (st, inv_body) = req_json(
+        &app,
+        Method::GET,
+        &format!("/project/{project_id}/admin-invoices"),
+        &master_tok,
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(inv_body["invoices"].as_array().map(Vec::len), Some(3));
+    assert_eq!(inv_body["invoices"][0]["billedFor"], json!("plan"));
+    assert_eq!(inv_body["invoices"][1]["billedFor"], json!("usage"));
+
+    // Invalid id / not found / paid status refused; valid open invoice voided
+    for bad_id in ["bad-id!", "in_missing", "in_paid"] {
+        let (st, _) = req_json(
+            &app,
+            Method::PUT,
+            &format!("/project/{project_id}/admin-void-invoice"),
+            &master_tok,
+            None,
+            Some(json!({ "data": { "paymentProviderInvoiceId": bad_id } })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/admin-void-invoice"),
+        &master_tok,
+        None,
+        Some(json!({ "data": { "paymentProviderInvoiceId": "in_open_ok" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3g. delete_project (tenant mismatch refused, valid cancels flat & metered subs + deletes)
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/project/{project_id}/delete-project"),
+        &owner_tok,
+        Some(&mkt_project_id.to_string()),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/project/{project_id}/delete-project"),
+        &owner_tok,
+        Some(&project_id.to_string()),
+        Some(json!({ "data": { "deletionReason": "Closing test account" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let cancelled = provider.inner.lock().cancelled_subs.clone();
+    assert!(cancelled.contains(&"sub_flat".to_string()));
+    assert!(cancelled.contains(&"sub_metered".to_string()));
+
+    Ok(())
+}
+
+// ============================================================================
+// 4. projects/companion.rs, projects/names_impact.rs, projects/team_members.rs
+// ============================================================================
+
+#[tokio::test]
+async fn projects_companion_names_impact_and_team_members_routes_work_end_to_end() -> TestResult {
+    let (_db, pool_owned) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool_owned;
+
+    let owner_id = insert_user(pool, "owner@proj.test", "Alice Owner", false).await?;
+    let member_id = insert_user(pool, "bob@proj.test", "Bob Member", false).await?;
+    let other_id = insert_user(pool, "carol@proj.test", "Carol Outside", false).await?;
+    let project_id = insert_project(pool, "CompProj").await?;
+
+    let team_a = Uuid::new_v4();
+    let team_b = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $3, 'Shared Name', 'shared-1'), ($2, 1, $3, 'shared   name', 'shared-2')"#,
+    )
+    .bind(team_a)
+    .bind(team_b)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeName", "inviteeEmail")
+           VALUES ($1, 1, $4, $5, $6, true, 'Alice Owner', 'owner@proj.test'),
+                  ($2, 1, $4, $5, $7, false, 'Bob Pending', 'bob@proj.test'),
+                  ($3, 1, $4, $8, $6, true, 'Alice Owner', 'owner@proj.test')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_a)
+    .bind(owner_id)
+    .bind(member_id)
+    .bind(team_b)
+    .execute(pool)
+    .await?;
+    // Two monitors with duplicate names for shared-names / unique-names checks
+    let mon_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+    )
+    .bind(mon_status)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let mon_1 = Uuid::new_v4();
+    let mon_2 = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+           VALUES ($1, 1, $3, 'API Check', 'api-1', 'Manual', $4), ($2, 1, $3, 'api   check', 'api-2', 'Manual', $4)"#,
+    )
+    .bind(mon_1)
+    .bind(mon_2)
+    .bind(project_id)
+    .bind(mon_status)
+    .execute(pool)
+    .await?;
+    // GlobalConfig with suggestServerAccountsWhenInviting=true
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "suggestServerAccountsWhenInviting" = true"#)
+        .execute(pool)
+        .await?;
+    sqlx::query(r#"UPDATE "Project" SET "requireUniqueNames" = true WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+
+    let auth = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    let owner_tok = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+    auth.set_user_global_permissions(
+        owner_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: Vec::new(),
+        },
+    );
+    auth.set_user_tenant_permissions(
+        owner_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    auth.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        is_blocked: false,
+        requires_sso: false,
+    });
+
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        auth.clone(),
+        store,
+    );
+    state.server_products_env = "monitors,logs,traces,metrics,profiles".to_string();
+    let app = build_router(Arc::new(state));
+    let pid_str = project_id.to_string();
+
+    // project-can-send (self-hosted)
+    let (st, body) = req_json(
+        &app,
+        Method::GET,
+        "/project-can-send",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.get("email").is_some());
+
+    // project-products visibility: every preset, hidden, products batch, single product, showAll, and refusals
+    for preset in [
+        "uptime-and-status-pages",
+        "incident-and-on-call",
+        "full-stack-observability",
+        "infrastructure-and-cloud",
+        "security-and-data",
+        "everything",
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::POST,
+            "/project-products/visibility",
+            &owner_tok,
+            Some(&pid_str),
+            Some(json!({ "preset": preset })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "preset {preset}");
+    }
+    for bad in [
+        json!({ "preset": "nope" }),
+        json!({ "hidden": "not-array" }),
+        json!({ "hidden": ["unknown-key"] }),
+        json!({ "hidden": ["settings"] }),
+        json!({ "products": [], "isShown": false }),
+        json!({ "products": ["logs"], "isShown": "yes" }),
+        json!({ "products": ["settings"], "isShown": false }),
+        json!({ "products": ["iot"], "isShown": true }),
+        json!({ "product": "unknown", "isShown": true }),
+        json!({ "product": "logs", "isShown": "nope" }),
+        json!({ "product": "settings", "isShown": false }),
+        json!({ "product": "iot", "isShown": true }),
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::POST,
+            "/project-products/visibility",
+            &owner_tok,
+            Some(&pid_str),
+            Some(bad),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    for good in [
+        json!({ "hidden": ["logs"] }),
+        json!({ "products": ["traces", "metrics"], "isShown": false }),
+        json!({ "products": ["traces"], "isShown": true }),
+        json!({ "product": "profiles", "isShown": false }),
+        json!({ "product": "profiles", "isShown": true }),
+        json!({ "showAll": true }),
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::POST,
+            "/project-products/visibility",
+            &owner_tok,
+            Some(&pid_str),
+            Some(good),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    // project-products/pins (valid, >5 refused, off-on-server refused, non-array refused)
+    for bad in [
+        json!({ "pinned": "bad" }),
+        json!({ "pinned": ["nope"] }),
+        json!({ "pinned": ["monitors", "incidents", "alerts", "logs", "metrics", "traces"] }),
+        json!({ "pinned": ["iot"] }),
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::POST,
+            "/project-products/pins",
+            &owner_tok,
+            Some(&pid_str),
+            Some(bad),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, pins_body) = req_json(
+        &app,
+        Method::POST,
+        "/project-products/pins",
+        &owner_tok,
+        Some(&pid_str),
+        Some(json!({ "pinned": ["monitors", "monitors", "logs"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pins_body["pinned"], json!(["monitors", "logs"]));
+
+    // project-sso & project-oidc public listing
+    let (st, sso_body) = req_json(
+        &app,
+        Method::POST,
+        &format!("/project-sso/{project_id}/sso-list"),
+        &owner_tok,
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sso_body["count"], json!(0));
+    let (st, oidc_body) = req_json(
+        &app,
+        Method::POST,
+        &format!("/project-oidc/{project_id}/oidc-list"),
+        &owner_tok,
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(oidc_body["count"], json!(0));
+
+    // member-onboarding config validation + complete + defer
+    for bad in [
+        json!({ "phoneStepMode": "invalid" }),
+        json!({ "customInstructionsTitle": "<b>bad</b>" }),
+        json!({ "customInstructionsTitle": "a".repeat(121) }),
+        json!({ "customInstructionsTitle": "bad\x01ctrl" }),
+        json!({ "customInstructionsMarkdown": "<script>alert(1)</script>" }),
+        json!({ "customInstructionsMarkdown": "[click](javascript:alert(1))" }),
+        json!({ "customInstructionsMarkdown": "[ref]: ftp://bad.example" }),
+        json!({ "customInstructionsStepMode": "required", "customInstructionsMarkdown": "" }),
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::POST,
+            "/member-onboarding/config",
+            &owner_tok,
+            Some(&pid_str),
+            Some(bad),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/member-onboarding/config",
+        &owner_tok,
+        Some(&pid_str),
+        Some(json!({
+            "openForNewMembersOnJoin": true,
+            "phoneStepMode": "required",
+            "workspaceStepMode": "optional",
+            "testPageStepMode": "off",
+            "customInstructionsStepMode": "required",
+            "customInstructionsTitle": "Welcome aboard",
+            "customInstructionsMarkdown": "Read [our runbook](https://example.org/docs) and <https://example.org>."
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, ob) = req_json(
+        &app,
+        Method::POST,
+        "/member-onboarding/defer",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(ob["userState"]["deferredAt"].is_string());
+    let (st, ob) = req_json(
+        &app,
+        Method::POST,
+        "/member-onboarding/complete",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(ob["userState"]["completedAt"].is_string());
+
+    // shared-names, unique-names/check, unique-names/duplicates, project-server-impact
+    for kind in [
+        "team",
+        "label",
+        "on-call-policy",
+        "on-call-schedule",
+        "Monitor",
+    ] {
+        let (st, body) = req_json(
+            &app,
+            Method::GET,
+            &format!("/shared-names/{kind}"),
+            &owner_tok,
+            Some(&pid_str),
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "shared-names/{kind}");
+        if kind == "team" || kind == "Monitor" {
+            assert_eq!(body["groups"].as_array().map(Vec::len), Some(1));
+        }
+    }
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        "/shared-names/unknown-kind",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, chk) = req_json(
+        &app,
+        Method::GET,
+        &format!("/unique-names/check?tableName=Monitor&name=api%20check&exceptId={mon_1}"),
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(chk["isRequired"], json!(true));
+    assert_eq!(chk["takenBy"]["id"], json!(mon_2.to_string()));
+    let (st, chk_always) = req_json(
+        &app,
+        Method::GET,
+        "/unique-names/check?tableName=Dashboard&name=main%20board",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(chk_always["isRequired"], json!(true));
+    assert!(chk_always["takenBy"].is_null());
+    let (st, chk_empty) = req_json(
+        &app,
+        Method::GET,
+        "/unique-names/check?tableName=Monitor&name=%20%20",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(chk_empty["takenBy"].is_null());
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        "/unique-names/check?tableName=NoSuchModel&name=abc",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, dups) = req_json(
+        &app,
+        Method::GET,
+        "/unique-names/duplicates",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dups["requireUniqueNames"], json!(true));
+    assert!(!dups["kinds"].as_array().map(Vec::is_empty).unwrap_or(true));
+
+    let (st, impact) = req_json(
+        &app,
+        Method::GET,
+        "/project-server-impact",
+        &owner_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(impact.get("telemetryDelayed").is_some());
+
+    // team-member/search-members (PG) & invite-suggestions (PG + server accounts)
+    let (st, search) = req_json(
+        &app,
+        Method::POST,
+        "/team-member/search-members",
+        &owner_tok,
+        Some(&pid_str),
+        Some(json!({ "text": "al" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(search["members"].as_array().map(Vec::len), Some(1));
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/team-member/search-members",
+        &owner_tok,
+        Some(&pid_str),
+        Some(json!({ "text": "a" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Search pending invitee + server account suggestion (other_id / carol@proj.test)
+    let (st, sug) = req_json(
+        &app,
+        Method::POST,
+        "/team-member/invite-suggestions",
+        &owner_tok,
+        Some(&pid_str),
+        Some(json!({ "text": "proj.test", "teamId": team_a.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let people = sug["people"].as_array().ok_or("people array")?;
+    assert!(people
+        .iter()
+        .any(|p| p["userId"] == json!(other_id.to_string())
+            && p["standing"] == json!("NotInProject")));
+    assert!(people.iter().any(
+        |p| p["userId"] == json!(owner_id.to_string()) && p["standing"] == json!("InThisTeam")
+    ));
+    assert!(people
+        .iter()
+        .any(|p| p["userId"] == json!(member_id.to_string())
+            && p["standing"] == json!("InvitedToThisTeam")));
+
+    // In-memory store branch for search_members and project_can_send (billing_enabled=true)
+    let mem_store = Arc::new(InMemoryCoreStore::new());
+    let mem_pid = Uuid::new_v4().to_string();
+    mem_store.insert_project(ProjectRecord::new(mem_pid.clone(), "MemProj"));
+    mem_store.insert_user(UserRecord::new(
+        owner_id.to_string(),
+        "owner@proj.test",
+        "Alice Owner",
+    ));
+    mem_store.insert_team_member(TeamMemberRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: mem_pid.clone(),
+        team_id: team_a.to_string(),
+        user_id: Some(owner_id.to_string()),
+        name: "Alice Owner".to_string(),
+        email: "owner@proj.test".to_string(),
+        has_accepted_invitation: true,
+        has_signed_up: true,
+        invitation_email_sent: false,
+        invitation_token: String::new(),
+    });
+    auth.set_user_tenant_permissions(
+        owner_id.to_string(),
+        mem_pid.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    auth.add_project(ProjectAuthState {
+        project_id: mem_pid.clone(),
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        is_blocked: false,
+        requires_sso: false,
+    });
+    let mem_app = build_router(Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            billing_enabled: true,
+            ..CoreDomainConfig::default()
+        },
+        auth,
+        mem_store,
+    )));
+    let (st, mem_send) = req_json(
+        &mem_app,
+        Method::GET,
+        "/project-can-send",
+        &owner_tok,
+        Some(&mem_pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        mem_send,
+        json!({ "email": true, "sms": true, "call": true })
+    );
+    let (st, mem_search) = req_json(
+        &mem_app,
+        Method::POST,
+        "/team-member/search-members",
+        &owner_tok,
+        Some(&mem_pid),
+        Some(json!({ "text": "alice" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mem_search["members"].as_array().map(Vec::len), Some(1));
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct StubGitHubClient {
+    installations: Mutex<Vec<GitHubUserInstallation>>,
+    repos: Mutex<Vec<GitHubInstallationRepository>>,
+    fail_repos: AtomicBool,
+    controls: AtomicBool,
+}
+
+impl StubGitHubClient {
+    fn new() -> Self {
+        Self {
+            installations: Mutex::new(vec![
+                GitHubUserInstallation {
+                    installation_id: "90001".to_string(),
+                    account_login: "acme-org".to_string(),
+                    account_type: "Organization".to_string(),
+                },
+                GitHubUserInstallation {
+                    installation_id: "90002".to_string(),
+                    account_login: "acme-labs".to_string(),
+                    account_type: "Organization".to_string(),
+                },
+            ]),
+            repos: Mutex::new(vec![GitHubInstallationRepository {
+                organization_name: "acme-org".to_string(),
+                repository_name: "service-api".to_string(),
+                full_name: "acme-org/service-api".to_string(),
+                default_branch: "main".to_string(),
+                html_url: "https://github.com/acme-org/service-api".to_string(),
+            }]),
+            fail_repos: AtomicBool::new(false),
+            controls: AtomicBool::new(true),
+        }
+    }
+}
+
+#[async_trait]
+impl GitHubClient for StubGitHubClient {
+    async fn list_installation_choices(&self, _user_id: &str) -> Result<Vec<Value>, DomainError> {
+        Ok(Vec::new())
+    }
+
+    async fn list_installations_for_oauth_code(
+        &self,
+        _oauth_code: &str,
+    ) -> Result<Vec<GitHubUserInstallation>, DomainError> {
+        Ok(self.installations.lock().clone())
+    }
+
+    async fn verify_user_controls_installation(
+        &self,
+        _oauth_code: &str,
+        _installation_id: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(self.controls.load(Ordering::SeqCst))
+    }
+
+    async fn list_installation_repositories(
+        &self,
+        _installation_id: &str,
+    ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
+        if self.fail_repos.load(Ordering::SeqCst) {
+            return Err(DomainError::Internal("github api down".to_string()));
+        }
+        Ok(self.repos.lock().clone())
+    }
+}
+
+struct StubCodeWebhookHandler {
+    slug: Option<String>,
+    fail_next: AtomicBool,
+    github_calls: AtomicUsize,
+    code_host_calls: AtomicUsize,
+}
+
+impl StubCodeWebhookHandler {
+    fn new(slug: Option<&str>) -> Self {
+        Self {
+            slug: slug.map(str::to_string),
+            fail_next: AtomicBool::new(false),
+            github_calls: AtomicUsize::new(0),
+            code_host_calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl CodeWebhookHandler for StubCodeWebhookHandler {
+    async fn github_app_slug(&self) -> Option<String> {
+        self.slug.clone()
+    }
+
+    async fn handle_github_event(
+        &self,
+        event: &str,
+        _delivery_id: Option<&str>,
+        _payload: &Value,
+    ) -> Result<GitHubWebhookHandlingResult, DomainError> {
+        self.github_calls.fetch_add(1, Ordering::SeqCst);
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            return Err(DomainError::Internal(format!("transient {event} error")));
+        }
+        Ok(GitHubWebhookHandlingResult::handled("code-handled", None))
+    }
+
+    async fn handle_code_host_event(
+        &self,
+        delivery: VerifiedCodeHostDelivery<'_>,
+    ) -> Result<GitHubWebhookHandlingResult, DomainError> {
+        self.code_host_calls.fetch_add(1, Ordering::SeqCst);
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            return Err(DomainError::Internal(format!(
+                "transient {} error",
+                delivery.event
+            )));
+        }
+        Ok(GitHubWebhookHandlingResult::handled("code-host-ok", None))
+    }
+}
+
+fn sign_github_body(secret: &str, body: &[u8]) -> TestResult<String> {
+    let hex = compute_code_host_hmac_sha256(body, secret).ok_or("hmac failed")?;
+    Ok(format!("sha256={hex}"))
+}
+
+#[tokio::test]
+async fn github_webhooks_oauth_and_code_hosts_cover_full_lifecycle() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let pool = &pool;
+
+    let owner_id = insert_user(pool, "gh-owner@acme.test", "GH Owner", false).await?;
+    let project_id = insert_project(pool, "GitHub Audit Proj").await?;
+    let pid_str = project_id.to_string();
+
+    let auth = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    let owner_tok = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+    auth.set_user_global_permissions(
+        owner_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![pid_str.clone()],
+            global_permissions: Vec::new(),
+        },
+    );
+    auth.set_user_tenant_permissions(
+        owner_id.to_string(),
+        pid_str.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    auth.add_project(ProjectAuthState {
+        project_id: pid_str.clone(),
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        is_blocked: false,
+        requires_sso: false,
+    });
+
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let gh_client = Arc::new(StubGitHubClient::new());
+    let code_handler = Arc::new(StubCodeWebhookHandler::new(Some("oneuptime-app")));
+    let local_cache = Arc::new(LocalCacheBackend::new(10_000));
+
+    let webhook_secret = "gh-webhook-secret-audit";
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            github_webhook_secret: Some(webhook_secret.to_string()),
+            host: "app.oneuptime.test".to_string(),
+            ..CoreDomainConfig::default()
+        },
+        auth.clone(),
+        store.clone(),
+    );
+    state.github_client = gh_client.clone();
+    state.code_webhooks = Some(code_handler.clone());
+    state.cache = Some(local_cache.clone());
+    state.atomic_cache = Some(local_cache.clone());
+    state.clickhouse = Some(Arc::new(clickhouse));
+    state.github_app = GitHubAppConfig {
+        app_id: Some("12345".to_string()),
+        app_name: Some("OneUptime Audit App".to_string()),
+        client_id: Some("Iv1.auditclient".to_string()),
+        client_secret: Some("audit-client-secret".to_string()),
+        private_key: None,
+    };
+
+    // 1. OAuth start URLs + browser binding cookie + callback flows
+    let mut auth_hdrs = HeaderMap::new();
+    auth_hdrs.insert(
+        "authorization",
+        HeaderValue::from_str(&format!("Bearer {owner_tok}"))?,
+    );
+    auth_hdrs.insert(HEADER_PROJECT_ID, HeaderValue::from_str(&pid_str)?);
+
+    let install_resp = handle_install_url(&state, &auth_hdrs, HashMap::new()).await?;
+    assert_eq!(install_resp.status(), StatusCode::OK);
+    let set_cookie = install_resp
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing set-cookie")?
+        .to_string();
+    let cookie_pair = set_cookie
+        .split(';')
+        .next()
+        .ok_or("cookie pair")?
+        .to_string();
+    let install_bytes = install_resp.into_body().collect().await?.to_bytes();
+    let install_json: Value = serde_json::from_slice(&install_bytes)?;
+    let install_url = install_json["installUrl"].as_str().ok_or("installUrl")?;
+    assert!(install_url.contains("oneuptime-app"));
+    let install_state = url::Url::parse(install_url)?
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("state param")?;
+
+    let existing_resp = handle_connect_existing_url(&state, &auth_hdrs, HashMap::new()).await?;
+    assert_eq!(existing_resp.status(), StatusCode::OK);
+    let existing_bytes = existing_resp.into_body().collect().await?.to_bytes();
+    let existing_json: Value = serde_json::from_slice(&existing_bytes)?;
+    let existing_url = existing_json["authorizeUrl"]
+        .as_str()
+        .ok_or("authorizeUrl")?;
+    let existing_state = url::Url::parse(existing_url)?
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("existing state")?;
+
+    // Provider-initiated callbacks without state
+    let r_upd = handle_auth_callback(
+        &state,
+        &HeaderMap::new(),
+        HashMap::from([("setup_action".to_string(), "update".to_string())]),
+    )
+    .await;
+    assert_eq!(r_upd.status(), StatusCode::FOUND);
+    let r_inst = handle_auth_callback(
+        &state,
+        &HeaderMap::new(),
+        HashMap::from([("setup_action".to_string(), "install".to_string())]),
+    )
+    .await;
+    assert_eq!(r_inst.status(), StatusCode::FOUND);
+    assert!(r_inst
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .contains("github-installed"));
+
+    // Invalid state -> link-invalid redirect
+    let r_bad = handle_auth_callback(
+        &state,
+        &HeaderMap::new(),
+        HashMap::from([("state".to_string(), "not-a-valid-token".to_string())]),
+    )
+    .await;
+    assert_eq!(r_bad.status(), StatusCode::FOUND);
+
+    // Valid connect-existing callback with 2 installations -> creates choice state
+    let mut cb_hdrs = HeaderMap::new();
+    cb_hdrs.insert("cookie", HeaderValue::from_str(&cookie_pair)?);
+    // Notice existing_resp minted its own browser cookie if not sent; pass cookie_pair to create_oauth_state
+    let mut auth_with_cookie = auth_hdrs.clone();
+    auth_with_cookie.insert("cookie", HeaderValue::from_str(&cookie_pair)?);
+    let existing_resp2 =
+        handle_connect_existing_url(&state, &auth_with_cookie, HashMap::new()).await?;
+    let existing_bytes2 = existing_resp2.into_body().collect().await?.to_bytes();
+    let existing_json2: Value = serde_json::from_slice(&existing_bytes2)?;
+    let existing_state2 = url::Url::parse(existing_json2["authorizeUrl"].as_str().ok_or("url")?)?
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("state2")?;
+    let _ = existing_state;
+
+    let r_choose = handle_auth_callback(
+        &state,
+        &cb_hdrs,
+        HashMap::from([
+            ("state".to_string(), existing_state2),
+            ("code".to_string(), "oauth-code-multi".to_string()),
+        ]),
+    )
+    .await;
+    assert_eq!(r_choose.status(), StatusCode::FOUND);
+    let choose_loc = r_choose
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("choose loc")?;
+    let choice_token = url::Url::parse(choose_loc)?
+        .query_pairs()
+        .find(|(k, _)| k == "choice")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("choice token")?;
+
+    // Peek choices with matching browser binding cookie
+    let choices = handle_installation_choices(
+        &state,
+        &auth_with_cookie,
+        HashMap::from([("choice".to_string(), choice_token.clone())]),
+    )
+    .await?;
+    assert_eq!(choices.0["installations"].as_array().map(Vec::len), Some(2));
+    // Expired / wrong cookie refused
+    assert!(handle_installation_choices(
+        &state,
+        &auth_hdrs,
+        HashMap::from([("choice".to_string(), choice_token)]),
+    )
+    .await
+    .is_err());
+
+    // Valid install callback -> connects installation 90001 and imports acme-org/service-api!
+    let r_ok = handle_auth_callback(
+        &state,
+        &cb_hdrs,
+        HashMap::from([
+            ("state".to_string(), install_state),
+            ("installation_id".to_string(), "90001".to_string()),
+            ("code".to_string(), "oauth-code-1".to_string()),
+        ]),
+    )
+    .await;
+    assert_eq!(r_ok.status(), StatusCode::FOUND);
+    let ok_loc = r_ok
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        !ok_loc.contains("error="),
+        "unexpected error redirect: {ok_loc}"
+    );
+
+    // Verify bind + repo import wrote to PG!
+    let repo_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "CodeRepository" WHERE "projectId" = $1 AND "organizationName" = 'acme-org' AND "repositoryName" = 'service-api'"#,
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(repo_count, 1);
+
+    // 2. GitHub webhooks: signature errors, installation.created (payload & API fallback + error),
+    //    installation_repositories added/removed, deployment_status, release, interactive code event
+    assert!(
+        handle_github_webhook(&state, &HeaderMap::new(), Bytes::from_static(b"{}"))
+            .await
+            .is_err()
+    );
+    let mut bad_sig_hdrs = HeaderMap::new();
+    bad_sig_hdrs.insert(
+        "x-hub-signature-256",
+        HeaderValue::from_static("sha256=deadbeef"),
+    );
+    assert!(
+        handle_github_webhook(&state, &bad_sig_hdrs, Bytes::from_static(b"{}"))
+            .await
+            .is_err()
+    );
+
+    let send_gh =
+        |event: &str, delivery: &str, body_val: Value| -> TestResult<(HeaderMap, Bytes)> {
+            let bytes = Bytes::from(serde_json::to_vec(&body_val)?);
+            let sig = sign_github_body(webhook_secret, &bytes)?;
+            let mut h = HeaderMap::new();
+            h.insert("x-hub-signature-256", HeaderValue::from_str(&sig)?);
+            h.insert("x-github-event", HeaderValue::from_str(event)?);
+            h.insert("x-github-delivery", HeaderValue::from_str(delivery)?);
+            Ok((h, bytes))
+        };
+
+    // installation.created with payload repos
+    let (h, b) = send_gh(
+        "installation",
+        "del-inst-1",
+        json!({
+            "action": "created",
+            "installation": { "id": 90001 },
+            "repositories": [
+                { "full_name": "acme-org/web-ui", "default_branch": "main" },
+                { "full_name": "invalid-no-slash" }
+            ]
+        }),
+    )?;
+    let _ = handle_github_webhook(&state, &h, b).await?;
+
+    // installation.created without payload repos -> falls back to github_client (both ok and err)
+    let (h, b) = send_gh(
+        "installation",
+        "del-inst-2",
+        json!({ "action": "created", "installation": { "id": "90001" } }),
+    )?;
+    let _ = handle_github_webhook(&state, &h, b).await?;
+    gh_client.fail_repos.store(true, Ordering::SeqCst);
+    let (h, b) = send_gh(
+        "installation",
+        "del-inst-3",
+        json!({ "action": "created", "installation": { "id": 90001 } }),
+    )?;
+    let _ = handle_github_webhook(&state, &h, b).await?;
+    gh_client.fail_repos.store(false, Ordering::SeqCst);
+
+    // installation_repositories added & removed
+    let (h, b) = send_gh(
+        "installation_repositories",
+        "del-ir-1",
+        json!({
+            "action": "added",
+            "installation": { "id": 90001 },
+            "repositories_added": [{ "full_name": "acme-org/worker-rs", "default_branch": "main" }]
+        }),
+    )?;
+    let _ = handle_github_webhook(&state, &h, b).await?;
+    let (h, b) = send_gh(
+        "installation_repositories",
+        "del-ir-2",
+        json!({
+            "action": "removed",
+            "installation": { "id": 90001 },
+            "repositories_removed": [{ "full_name": "acme-org/worker-rs" }]
+        }),
+    )?;
+    let _ = handle_github_webhook(&state, &h, b).await?;
+
+    // deployment_status: non-actionable, unresolvable, disconnected, connected + CH write, duplicate
+    let ds_not_act = handle_interactive_webhook_event(
+        &state,
+        "deployment_status",
+        Some("ds-non-act"),
+        &json!({ "action": "edited" }),
+    )
+    .await;
+    assert_eq!(ds_not_act.outcome, "deployment-status-not-actionable");
+
+    let ds_unres = handle_interactive_webhook_event(
+        &state,
+        "deployment_status",
+        Some("ds-unres"),
+        &json!({
+            "action": "created",
+            "deployment": { "id": 10, "environment": "prod", "sha": "abc1234", "ref": "main" },
+            "deployment_status": { "id": 501, "state": "success", "environment": "prod" }
+        }),
+    )
+    .await;
+    assert_eq!(ds_unres.outcome, "unresolvable-context");
+
+    let ds_disconn = handle_interactive_webhook_event(
+        &state,
+        "deployment_status",
+        Some("ds-disconn"),
+        &json!({
+            "action": "created",
+            "installation": { "id": 99999 },
+            "repository": { "full_name": "other/missing" },
+            "deployment": { "id": 10, "environment": "prod", "sha": "abc1234", "ref": "main" },
+            "deployment_status": { "id": 502, "state": "success", "environment": "prod" }
+        }),
+    )
+    .await;
+    assert_eq!(ds_disconn.outcome, "repository-not-connected");
+
+    let ds_valid_payload = json!({
+        "action": "created",
+        "installation": { "id": 90001 },
+        "repository": { "owner": { "login": "acme-org" }, "name": "service-api" },
+        "deployment": { "id": 11, "environment": "production", "sha": "deadbeef1234", "ref": "main" },
+        "deployment_status": { "id": 503, "state": "success", "environment": "production", "description": "Deployed v2" }
+    });
+    let ds_ok = handle_interactive_webhook_event(
+        &state,
+        "deployment_status",
+        Some("ds-ok-1"),
+        &ds_valid_payload,
+    )
+    .await;
+    assert!(ds_ok.handled);
+    assert_eq!(ds_ok.outcome, "deployment-status-recorded");
+    // Duplicate delivery ID
+    let ds_dup_del = handle_interactive_webhook_event(
+        &state,
+        "deployment_status",
+        Some("ds-ok-1"),
+        &ds_valid_payload,
+    )
+    .await;
+    assert_eq!(ds_dup_del.outcome, "duplicate-delivery");
+    // New delivery ID, same deployment_status.id -> duplicate-deployment-status
+    let ds_dup_id = handle_interactive_webhook_event(
+        &state,
+        "deployment_status",
+        Some("ds-ok-2"),
+        &ds_valid_payload,
+    )
+    .await;
+    assert_eq!(ds_dup_id.outcome, "duplicate-deployment-status");
+
+    // release: non-actionable, unresolvable, disconnected, connected + CH write, duplicate
+    let rel_non = handle_interactive_webhook_event(
+        &state,
+        "release",
+        Some("rel-non"),
+        &json!({ "action": "created" }),
+    )
+    .await;
+    assert_eq!(rel_non.outcome, "release-not-actionable");
+
+    let rel_unres = handle_interactive_webhook_event(
+        &state,
+        "release",
+        Some("rel-unres"),
+        &json!({
+            "action": "published",
+            "release": { "id": 801, "tag_name": "v1.0.0", "name": "v1.0.0", "draft": false }
+        }),
+    )
+    .await;
+    assert_eq!(rel_unres.outcome, "unresolvable-context");
+
+    let rel_disconn = handle_interactive_webhook_event(
+        &state,
+        "release",
+        Some("rel-disconn"),
+        &json!({
+            "action": "published",
+            "installation": { "id": 99999 },
+            "repository": { "full_name": "nope/nope" },
+            "release": { "id": 802, "tag_name": "v1.0.0", "name": "v1.0.0", "draft": false }
+        }),
+    )
+    .await;
+    assert_eq!(rel_disconn.outcome, "repository-not-connected");
+
+    let rel_payload = json!({
+        "action": "published",
+        "installation": { "id": 90001 },
+        "repository": { "full_name": "acme-org/service-api" },
+        "release": { "id": 803, "tag_name": "v2.0.0", "name": "Release 2.0", "draft": false, "prerelease": false }
+    });
+    let rel_ok =
+        handle_interactive_webhook_event(&state, "release", Some("rel-ok-1"), &rel_payload).await;
+    assert!(rel_ok.handled);
+    assert_eq!(rel_ok.outcome, "release-recorded");
+    let rel_dup =
+        handle_interactive_webhook_event(&state, "release", Some("rel-ok-2"), &rel_payload).await;
+    assert_eq!(rel_dup.outcome, "duplicate-release");
+
+    // Interactive event delegated to CodeWebhookHandler: error releases fence so redelivery succeeds!
+    code_handler.fail_next.store(true, Ordering::SeqCst);
+    let ic_err = handle_interactive_webhook_event(
+        &state,
+        "issue_comment",
+        Some("ic-retry-1"),
+        &json!({ "action": "created" }),
+    )
+    .await;
+    assert!(!ic_err.handled);
+    assert_eq!(ic_err.outcome, "error");
+    let ic_ok = handle_interactive_webhook_event(
+        &state,
+        "issue_comment",
+        Some("ic-retry-1"),
+        &json!({ "action": "created" }),
+    )
+    .await;
+    assert!(ic_ok.handled);
+    assert_eq!(ic_ok.outcome, "code-handled");
+    assert_eq!(code_handler.github_calls.load(Ordering::SeqCst), 2);
+
+    // Non-interactive event
+    let non_int =
+        handle_interactive_webhook_event(&state, "star", Some("star-1"), &json!({})).await;
+    assert_eq!(non_int.outcome, "event-not-interactive");
+
+    // 3. GitLab / Forgejo / Gitea webhooks against real PG CodeRepository with encrypted secretToken
+    let gl_repo_id = Uuid::new_v4();
+    let gl_secret = "gitlab-super-secret";
+    let gl_enc = encrypt_secret_value(gl_secret, ENC_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "repositoryUrl", "gitLabProjectId", "secretToken")
+           VALUES ($1, 1, $2, 'gl-repo', $3, 'GitLab', 'gl-org', 'gl-app', 'https://gitlab.example.test/gl-org/gl-app', '7742', $4)"#,
+    )
+    .bind(gl_repo_id)
+    .bind(project_id)
+    .bind(format!("gl-{}", gl_repo_id.simple()))
+    .bind(&gl_enc)
+    .execute(pool)
+    .await?;
+
+    let fg_repo_id = Uuid::new_v4();
+    let fg_secret = "forgejo-super-secret";
+    let fg_enc = encrypt_secret_value(fg_secret, ENC_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "repositoryUrl", "secretToken")
+           VALUES ($1, 1, $2, 'fg-repo', $3, 'Forgejo', 'fg-org', 'fg-app', 'https://code.example.test/fg-org/fg-app', $4)"#,
+    )
+    .bind(fg_repo_id)
+    .bind(project_id)
+    .bind(format!("fg-{}", fg_repo_id.simple()))
+    .bind(&fg_enc)
+    .execute(pool)
+    .await?;
+
+    // Missing token / bad JSON / wrong token / origin mismatch
+    assert!(handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::GitLab,
+        None,
+        &HeaderMap::new(),
+        Bytes::from_static(b"{}"),
+    )
+    .await
+    .is_err());
+
+    let mut gl_hdrs = HeaderMap::new();
+    gl_hdrs.insert("x-gitlab-token", HeaderValue::from_static(gl_secret));
+    gl_hdrs.insert("x-gitlab-event", HeaderValue::from_static("Note Hook"));
+    gl_hdrs.insert("x-gitlab-event-uuid", HeaderValue::from_static("gl-del-1"));
+
+    // Origin mismatch fails closed
+    let gl_wrong_origin = Bytes::from(serde_json::to_vec(&json!({
+        "object_kind": "note",
+        "project": {
+            "id": 7742,
+            "path_with_namespace": "gl-org/gl-app",
+            "web_url": "https://evil.example.test/gl-org/gl-app"
+        }
+    }))?);
+    assert!(handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::GitLab,
+        None,
+        &gl_hdrs,
+        gl_wrong_origin,
+    )
+    .await
+    .is_err());
+
+    // Valid GitLab webhook: first fails in code handler (fence released), second succeeds, third is duplicate!
+    let gl_body = Bytes::from(serde_json::to_vec(&json!({
+        "object_kind": "note",
+        "project": {
+            "id": 7742,
+            "path_with_namespace": "gl-org/gl-app",
+            "web_url": "https://gitlab.example.test/gl-org/gl-app"
+        }
+    }))?);
+    code_handler.fail_next.store(true, Ordering::SeqCst);
+    let gl_err_res = handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::GitLab,
+        None,
+        &gl_hdrs,
+        gl_body.clone(),
+    )
+    .await?;
+    assert_eq!(gl_err_res.0["outcome"], json!("error"));
+
+    let gl_ok_res = handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::GitLab,
+        Some(&gl_repo_id.to_string()),
+        &gl_hdrs,
+        gl_body.clone(),
+    )
+    .await?;
+    assert_eq!(gl_ok_res.0["handled"], json!(true));
+    assert_eq!(gl_ok_res.0["outcome"], json!("code-host-ok"));
+
+    let gl_dup_res = handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::GitLab,
+        None,
+        &gl_hdrs,
+        gl_body,
+    )
+    .await?;
+    assert_eq!(gl_dup_res.0["outcome"], json!("duplicate-delivery"));
+
+    // Forgejo missing sig / empty body / valid HMAC
+    assert!(handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::Forgejo,
+        None,
+        &HeaderMap::new(),
+        Bytes::from_static(b"{}"),
+    )
+    .await
+    .is_err());
+    let fg_body = Bytes::from(serde_json::to_vec(&json!({
+        "action": "created",
+        "repository": {
+            "full_name": "fg-org/fg-app",
+            "html_url": "https://code.example.test/fg-org/fg-app"
+        }
+    }))?);
+    let fg_sig = compute_code_host_hmac_sha256(&fg_body, fg_secret).ok_or("fg hmac failed")?;
+    let mut fg_hdrs = HeaderMap::new();
+    fg_hdrs.insert("x-forgejo-signature", HeaderValue::from_str(&fg_sig)?);
+    fg_hdrs.insert("x-forgejo-event", HeaderValue::from_static("issue_comment"));
+    fg_hdrs.insert("x-forgejo-delivery", HeaderValue::from_static("fg-del-1"));
+    assert!(handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::Forgejo,
+        None,
+        &fg_hdrs,
+        Bytes::new(),
+    )
+    .await
+    .is_err());
+    let fg_ok = handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::Forgejo,
+        None,
+        &fg_hdrs,
+        fg_body.clone(),
+    )
+    .await?;
+    assert_eq!(fg_ok.0["handled"], json!(true));
+
+    // When code_webhooks is None -> code-not-served
+    state.code_webhooks = None;
+    let not_served = handle_interactive_webhook_event(
+        &state,
+        "issue_comment",
+        Some("ic-no-code"),
+        &json!({ "action": "created" }),
+    )
+    .await;
+    assert_eq!(not_served.outcome, "code-not-served");
+
+    fg_hdrs.insert("x-forgejo-delivery", HeaderValue::from_static("fg-del-2"));
+    let fg_not_served = handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::Forgejo,
+        None,
+        &fg_hdrs,
+        fg_body,
+    )
+    .await?;
+    assert_eq!(fg_not_served.0["outcome"], json!("code-not-served"));
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct CustomChannelsEnabled;
+
+impl EnterpriseFeatures for CustomChannelsEnabled {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == "custom-notification-channels"
+    }
+}
+
+#[tokio::test]
+async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_db_paths(
+) -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let pool = &pool;
+
+    // Local Axum receiver for operator Slack delete webhook
+    let slack_hits = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let slack_hits_ref = slack_hits.clone();
+    let mock_router = Router::new().route(
+        "/slack-deleted",
+        post(move |AxumJson(payload): AxumJson<Value>| {
+            let hits = slack_hits_ref.clone();
+            async move {
+                hits.lock().push(payload);
+                StatusCode::OK
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let admin_id = insert_user(pool, "admin@users-pg.test", "Admin User", true).await?;
+    let target_id = insert_user(pool, "target@users-pg.test", "Target User", false).await?;
+    let project_id = insert_project(pool, "Users PG Project").await?;
+    let pid_str = project_id.to_string();
+    let tid_str = target_id.to_string();
+
+    let auth = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    let admin_tok = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: admin_id.to_string(),
+        is_master_admin: true,
+        session_id: None,
+        exp: None,
+    })?;
+    let target_tok = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: tid_str.clone(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+    for uid in [admin_id, target_id] {
+        auth.set_user_global_permissions(
+            uid.to_string(),
+            UserGlobalAccessPermission {
+                project_ids: vec![pid_str.clone()],
+                global_permissions: Vec::new(),
+            },
+        );
+        auth.set_user_tenant_permissions(
+            uid.to_string(),
+            pid_str.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    }
+    auth.add_project(ProjectAuthState {
+        project_id: pid_str.clone(),
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        is_blocked: false,
+        requires_sso: false,
+    });
+
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let slack_cfg = OperatorSlackWebhooks {
+        on_deleted_project: Some(format!("http://{addr}/slack-deleted")),
+        slack_client: Some(SlackClient::new(format!("http://{addr}"), false)),
+        ..OperatorSlackWebhooks::default()
+    };
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            operator_slack: slack_cfg,
+            ..CoreDomainConfig::default()
+        },
+        auth,
+        store,
+    );
+    state.enterprise_features = Arc::new(CustomChannelsEnabled);
+    let app = build_router(Arc::new(state));
+
+    // 1. PG bulk-update-profiles: updates existing user, skips/creates missing user, validates bad email/tz/lang
+    let csv = concat!(
+        "email,name,phone,timezone,language\n",
+        "target@users-pg.test,Target Renamed,+15551112222,America/New_York,de\n",
+        "newbie@users-pg.test,New Person,+15553334444,UTC,zh-TW\n",
+        "bad-email,Bad,,UTC,en\n",
+        "target@users-pg.test,BadTz,,Mars/Olympus,en\n",
+        "target@users-pg.test,BadLang,,UTC,zz-ZZ\n",
+        ",MissingEmail,,UTC,en\n"
+    );
+    let (st, bulk_res) = req_json(
+        &app,
+        Method::POST,
+        "/user/bulk-update-profiles",
+        &admin_tok,
+        None,
+        Some(json!({ "csvText": csv, "createMissingUsers": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "bulk_res: {bulk_res}");
+    assert_eq!(bulk_res["updatedCount"], json!(1));
+    assert_eq!(bulk_res["createdCount"], json!(1));
+    assert_eq!(bulk_res["failed"].as_array().map(Vec::len), Some(4));
+
+    // 2. PG user channel tests: slack, microsoft-teams, mattermost, webhook
+    let slack_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserSlack" ("_id", "version", "projectId", "userId", "slackUserId")
+           VALUES ($1, 1, $2, $3, 'U12345TEST')"#,
+    )
+    .bind(slack_id)
+    .bind(project_id)
+    .bind(target_id)
+    .execute(pool)
+    .await?;
+    let teams_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserMicrosoftTeams" ("_id", "version", "projectId", "userId", "microsoftTeamsUserId")
+           VALUES ($1, 1, $2, $3, 'T12345TEST')"#,
+    )
+    .bind(teams_id)
+    .bind(project_id)
+    .bind(target_id)
+    .execute(pool)
+    .await?;
+    let mm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserMattermost" ("_id", "version", "projectId", "userId", "mattermostUserId")
+           VALUES ($1, 1, $2, $3, 'M12345TEST')"#,
+    )
+    .bind(mm_id)
+    .bind(project_id)
+    .bind(target_id)
+    .execute(pool)
+    .await?;
+    let wh_id = Uuid::new_v4();
+    let enc_wh_sec = encrypt_secret_value("wh-secret", ENC_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "UserWebhook" ("_id", "version", "projectId", "userId", "name", "webhookUrl", "secret")
+           VALUES ($1, 1, $2, $3, 'Audit Webhook', 'http://127.0.0.1:9/hook', $4)"#,
+    )
+    .bind(wh_id)
+    .bind(project_id)
+    .bind(target_id)
+    .bind(&enc_wh_sec)
+    .execute(pool)
+    .await?;
+
+    // Non-member cannot test channel
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/user-slack/test",
+        &target_tok,
+        Some(&pid_str),
+        Some(json!({ "itemId": slack_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Add target_id as an accepted TeamMember of project_id
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Users Team', $3)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("ut-{}", team_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(target_id)
+    .execute(pool)
+    .await?;
+
+    for (path, id) in [
+        ("/user-slack/test", slack_id),
+        ("/user-microsoft-teams/test", teams_id),
+        ("/user-mattermost/test", mm_id),
+        ("/user-webhook/test", wh_id),
+    ] {
+        let (st, res) = req_json(
+            &app,
+            Method::POST,
+            path,
+            &target_tok,
+            Some(&pid_str),
+            Some(json!({ "itemId": id.to_string() })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "path {path}: {res}");
+        assert!(res.get("sent").is_some());
+    }
+
+    // 3. PG push register + dedup + token renewal + test-notification (exercises VAPID load/create + send_push_to_device)
+    let (st, reg1) = req_json(
+        &app,
+        Method::POST,
+        "/user-push/register",
+        &target_tok,
+        Some(&pid_str),
+        Some(json!({
+            "deviceToken": "ExponentPushToken[audit-tok-1]",
+            "deviceType": "expo",
+            "deviceName": "Audit Phone",
+            "isCriticalAlertEnabled": true,
+            "criticalAlertSound": "default",
+            "criticalAlertVolume": 80
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "reg1: {reg1}");
+    let dev_id = reg1["deviceId"].as_str().ok_or("deviceId")?.to_string();
+
+    // Dedup same token
+    let (st, reg_dup) = req_json(
+        &app,
+        Method::POST,
+        "/user-push/register",
+        &target_tok,
+        Some(&pid_str),
+        Some(json!({
+            "deviceToken": "ExponentPushToken[audit-tok-1]",
+            "deviceType": "expo",
+            "isCriticalAlertEnabled": false
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reg_dup["alreadyRegistered"], json!(true));
+
+    // Renew with previousDeviceToken
+    let (st, reg_renew) = req_json(
+        &app,
+        Method::POST,
+        "/user-push/register",
+        &target_tok,
+        Some(&pid_str),
+        Some(json!({
+            "deviceToken": "ExponentPushToken[audit-tok-2]",
+            "previousDeviceToken": "ExponentPushToken[audit-tok-1]",
+            "deviceType": "expo",
+            "isCriticalAlertEnabled": true
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reg_renew["deviceId"], json!(dev_id));
+
+    // Test notification on PG (invalid/unreachable expo token still exercises full PG VAPID + send_push_to_device path)
+    let (st, push_test) = req_json(
+        &app,
+        Method::POST,
+        &format!("/user-push/{dev_id}/test-notification"),
+        &target_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "push_test: {push_test}");
+    assert_eq!(push_test["deviceId"], json!(dev_id));
+
+    // 4. PG CustomNotificationChannel instance test (DB HTTP row, DB MQTT row, explicit URL, explicit MQTT, missing ID)
+    let http_chan_id = Uuid::new_v4();
+    let enc_url = encrypt_secret_value("http://127.0.0.1:9/custom-chan", ENC_SECRET);
+    let enc_sec = encrypt_secret_value("chan-sec", ENC_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel" ("_id", "version", "name", "transport", "webhookUrl", "secret")
+           VALUES ($1, 1, 'Instance HTTP', 'http', $2, $3)"#,
+    )
+    .bind(http_chan_id)
+    .bind(&enc_url)
+    .bind(&enc_sec)
+    .execute(pool)
+    .await?;
+
+    let mqtt_chan_id = Uuid::new_v4();
+    let enc_broker = encrypt_secret_value("mqtt://127.0.0.1:1883", ENC_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel" ("_id", "version", "name", "transport", "secret", "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain", "mqttClientIdPrefix", "mqttUsername", "mqttPassword")
+           VALUES ($1, 1, 'Instance MQTT', 'mqtt', $3, $2, 'oneuptime/test', 1, false, 'ou-', 'user', $3)"#,
+    )
+    .bind(mqtt_chan_id)
+    .bind(&enc_broker)
+    .bind(&enc_sec)
+    .execute(pool)
+    .await?;
+
+    for payload in [
+        json!({ "customNotificationChannelId": http_chan_id.to_string() }),
+        json!({ "customNotificationChannelId": mqtt_chan_id.to_string() }),
+        json!({ "webhookUrl": "http://127.0.0.1:9/explicit", "secret": "s1", "name": "Explicit" }),
+        json!({
+            "mqttBrokerUrl": "mqtt://127.0.0.1:1883",
+            "mqttTopicTemplate": "ou/events",
+            "mqttQos": 0,
+            "mqttRetain": false,
+            "mqttClientIdPrefix": "ou-test",
+            "mqttUsername": "u",
+            "mqttPassword": "p"
+        }),
+    ] {
+        let (st, res) = req_json(
+            &app,
+            Method::POST,
+            "/custom-notification-channel/instance/test",
+            &admin_tok,
+            None,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "custom channel test: {res}");
+        assert_eq!(res["scope"], json!("instance"));
+    }
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/custom-notification-channel/instance/test",
+        &admin_tok,
+        None,
+        Some(json!({ "customNotificationChannelId": Uuid::new_v4().to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/custom-notification-channel/instance/test",
+        &admin_tok,
+        None,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 5. PG billing adjust-balance (AI + SMS Add/Deduct/Set + overdraft) & delete-project with operator Slack notice
+    let (st, bal_add) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/adjust-balance"),
+        &admin_tok,
+        Some(&pid_str),
+        Some(json!({
+            "data": {
+                "balanceType": "AI",
+                "adjustmentType": "Add",
+                "amountInUSD": 25.0,
+                "reason": "Grant AI credits"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "bal_add: {bal_add}");
+    assert_eq!(bal_add["newBalanceInUSDCents"], json!(2500));
+
+    let (st, bal_deduct) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/adjust-balance"),
+        &admin_tok,
+        Some(&pid_str),
+        Some(json!({
+            "data": {
+                "balanceType": "AI",
+                "adjustmentType": "Deduct",
+                "amountInUSD": 5.0,
+                "reason": "Reverse partial"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bal_deduct["newBalanceInUSDCents"], json!(2000));
+
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/adjust-balance"),
+        &admin_tok,
+        Some(&pid_str),
+        Some(json!({
+            "data": {
+                "balanceType": "AI",
+                "adjustmentType": "Deduct",
+                "amountInUSD": 500.0,
+                "reason": "Overdraft check"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, sms_set) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/project/{project_id}/adjust-balance"),
+        &admin_tok,
+        Some(&pid_str),
+        Some(json!({
+            "data": {
+                "balanceType": "SmsOrCall",
+                "adjustmentType": "Set",
+                "amountInUSD": 12.5,
+                "reason": "Set SMS balance"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sms_set["newBalanceInUSDCents"], json!(1250));
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/project/{project_id}/delete-project"),
+        &admin_tok,
+        Some(&pid_str),
+        Some(json!({ "deletionReason": "Audit complete" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Operator Slack notice is spawned async; poll briefly up to 2s.
+    for _ in 0..40 {
+        if !slack_hits.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(slack_hits.lock().len(), 1);
+    srv_handle.abort();
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let user_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isMasterAdmin", "isEmailVerified")
+           VALUES ($1, 1, 'usedby@example.com', 'UsedBy Owner', 'usedby-owner', false, true)"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    let project_id = Uuid::new_v4();
+    let pid_str = project_id.to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdByUserId")
+           VALUES ($1, 1, 'UsedByProj', 'usedby-proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+
+    // Seed all 9 record kinds + StatusPageResource pointing to Monitor
+    let mon_status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "isArchived", "priority")
+           VALUES ($1, 1, $2, 'Op', 'op', '#00ff00', true, false, 1)"#,
+    )
+    .bind(mon_status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let mon_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+               "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident",
+               "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "isArchived",
+               "isOwnerNotifiedOfResourceCreation", "keepMonitoringDuringIncidents", "keepResponseContent")
+           VALUES ($1, 1, $2, 'API Mon', 'api-mon', 'Website', $3, false, false, false, false, false, true, false)"#,
+    )
+    .bind(mon_id)
+    .bind(project_id)
+    .bind(mon_status_id)
+    .execute(&pool)
+    .await?;
+    let sp_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "isArchived",
+               "isOwnerNotifiedOfResourceCreation", "requireSsoForLogin",
+               "showAnnouncementHistoryInDays", "showIncidentHistoryInDays", "showScheduledEventHistoryInDays")
+           VALUES ($1, 1, $2, 'Public SP', 'public-sp', false, false, false, 14, 14, 14)"#,
+    )
+    .bind(sp_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" ("_id", "version", "projectId", "statusPageId", "monitorId", "displayName", "order")
+           VALUES ($1, 1, $2, $3, $4, 'API Resource', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(sp_id)
+    .bind(mon_id)
+    .execute(&pool)
+    .await?;
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Core Team', 'core-team')"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let label_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "isArchived")
+           VALUES ($1, 1, $2, 'Prod', 'prod', '#112233', false)"#,
+    )
+    .bind(label_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let svc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "isArchived")
+           VALUES ($1, 1, $2, 'Checkout', 'checkout', false)"#,
+    )
+    .bind(svc_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let pol_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug", "isArchived",
+               "repeatPolicyIfNoOneAcknowledges", "repeatPolicyIfNoOneAcknowledgesNoOfTimes")
+           VALUES ($1, 1, $2, 'Primary', 'primary', false, false, 0)"#,
+    )
+    .bind(pol_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let sched_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "version", "projectId", "name", "slug", "coversOnlyActiveHours", "shiftConfigVersion")
+           VALUES ($1, 1, $2, 'Weekly', 'weekly', false, 1)"#,
+    )
+    .bind(sched_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let grp_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Edge', 'edge')"#,
+    )
+    .bind(grp_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let slo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjective" ("_id", "version", "projectId", "name", "slug",
+               "atRiskThresholdPercentage", "deploymentsAllowed", "isArchived", "isEnabled",
+               "multiMonitorMode", "sliType", "sloStatus", "targetPercentage", "windowDays", "windowType")
+           VALUES ($1, 1, $2, 'API SLO', 'api-slo', 10.0, true, false, true, 'All', 'MonitorAvailability', 'Healthy', 99.9, 30, 'Rolling')"#,
+    )
+    .bind(slo_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: pid_str.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        user_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![pid_str.clone()],
+            global_permissions: vec!["CurrentUser".into(), "User".into()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        user_id.to_string(),
+        &pid_str,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let tok = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: user_id.to_string(),
+        session_id: Some("sess-usedby".into()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()));
+    let state =
+        CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), resolver, store);
+    let app = build_router(Arc::new(state));
+
+    // 1. GET /used-by/{recordKind}/{recordId} across all 9 kinds + invalid kind/uuid
+    for (kind, id) in [
+        ("monitor", mon_id),
+        ("on-call-schedule", sched_id),
+        ("service", svc_id),
+        ("status-page", sp_id),
+        ("team", team_id),
+        ("label", label_id),
+        ("on-call-policy", pol_id),
+        ("monitor-group", grp_id),
+        ("slo", slo_id),
+    ] {
+        let (st, body) = req_json(
+            &app,
+            Method::GET,
+            &format!("/used-by/{kind}/{id}"),
+            &tok,
+            Some(&pid_str),
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{kind}: {body}");
+        if kind == "monitor" {
+            let sp_grp = body["groups"]
+                .as_array()
+                .and_then(|g| g.iter().find(|x| x["relation"] == "MonitorStatusPages"))
+                .ok_or("MonitorStatusPages group")?;
+            assert_eq!(sp_grp["count"], 1);
+        }
+    }
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/used-by/unknown/{mon_id}"),
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        "/used-by/monitor/not-a-uuid",
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 2. GET /used-by/monitor/{id}/{relation} valid + invalid relation
+    let (st, page) = req_json(
+        &app,
+        Method::GET,
+        &format!("/used-by/monitor/{mon_id}/MonitorStatusPages?skip=0&limit=5"),
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert_eq!(page["count"], 1);
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/used-by/monitor/{mon_id}/BadRelation"),
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 3. POST /used-by/monitor bulk summary + error cases
+    let (st, bulk) = req_json(
+        &app,
+        Method::POST,
+        "/used-by/monitor",
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "recordIds": [mon_id.to_string(), mon_id.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{bulk}");
+    for bad in [
+        json!({}),
+        json!({ "recordIds": [] }),
+        json!({ "recordIds": [123] }),
+        json!({ "recordIds": ["not-uuid"] }),
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::POST,
+            "/used-by/monitor",
+            &tok,
+            Some(&pid_str),
+            Some(bad),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    // 4. Core hooks (TeamHooks, SCIM push groups, built-in team edit/delete guards, FileHooks, ProjectHooks SSO & plan update guards)
+    let mut registry = PgHookRegistry::new();
+    register_model_hooks_with_billing(
+        &mut registry,
+        PermissionRefreshRelay::new(),
+        AccessChangeRelay::new(),
+        ProjectBillingConfig {
+            billing_enabled: true,
+            ..ProjectBillingConfig::default()
+        },
+    )?;
+    registry.register("Team", Arc::new(TeamHooks))?;
+    registry.register("TeamOwnerUser", Arc::new(TeamOwnerBuiltInGuardHooks))?;
+    let hook_svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+    let root = InteractionProps::root();
+    let non_root = InteractionProps {
+        user_id: Some(user_id.to_string()),
+        tenant_id: Some(pid_str.clone()),
+        ..InteractionProps::default()
+    };
+
+    // Built-in non-editable & non-deletable Team guards
+    let team_tbl = find_table("Team").ok_or("Team")?;
+    let builtin_tid = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "isTeamEditable", "isTeamDeleteable")
+           VALUES ($1, 1, $2, 'Owners', 'owners-bi', false, false)"#,
+    )
+    .bind(builtin_tid)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(hook_svc
+        .update_by(
+            team_tbl,
+            UpdateBy::new(
+                Map::from_iter([("_id".into(), json!(builtin_tid.to_string()))]),
+                Map::from_iter([("name".into(), json!("Renamed"))]),
+                root.clone(),
+            ),
+        )
+        .await
+        .is_err());
+    assert!(hook_svc
+        .delete_by(
+            team_tbl,
+            DeleteBy::new(
+                Map::from_iter([("_id".into(), json!(builtin_tid.to_string()))]),
+                root.clone()
+            ),
+        )
+        .await
+        .is_err());
+
+    // Custom team delete cascades TeamMember
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    hook_svc
+        .delete_by(
+            team_tbl,
+            DeleteBy::new(
+                Map::from_iter([("_id".into(), json!(team_id.to_string()))]),
+                root.clone(),
+            ),
+        )
+        .await?;
+
+    // SCIM Push Groups refuses non-root Team create & delete
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM" ("_id", "version", "projectId", "name", "bearerToken", "enablePushGroups")
+           VALUES ($1, 1, $2, 'Okta SCIM', 'tok-scim', true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(hook_svc
+        .create(
+            team_tbl,
+            Map::from_iter([
+                ("projectId".into(), json!(pid_str)),
+                ("name".into(), json!("Blocked Team")),
+                ("slug".into(), json!("blocked-team")),
+            ]),
+            &non_root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+    assert!(hook_svc
+        .delete_by(
+            team_tbl,
+            DeleteBy::new(
+                Map::from_iter([("_id".into(), json!(builtin_tid.to_string()))]),
+                non_root.clone()
+            ),
+        )
+        .await
+        .is_err());
+
+    // FileHooks: non-root update/delete refused
+    let file_tbl = find_table("File").ok_or("File")?;
+    let file_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "version", "name", "slug", "fileType", "isPublic", "file")
+           VALUES ($1, 1, 'logo.png', 'logo-png', 'image/png', true, E'\\x89504e47')"#,
+    )
+    .bind(file_id)
+    .execute(&pool)
+    .await?;
+    assert!(hook_svc
+        .update_by(
+            file_tbl,
+            UpdateBy::new(
+                Map::from_iter([("_id".into(), json!(file_id.to_string()))]),
+                Map::from_iter([("name".into(), json!("hack.png"))]),
+                non_root.clone(),
+            ),
+        )
+        .await
+        .is_err());
+    assert!(hook_svc
+        .delete_by(
+            file_tbl,
+            DeleteBy::new(
+                Map::from_iter([("_id".into(), json!(file_id.to_string()))]),
+                non_root.clone()
+            ),
+        )
+        .await
+        .is_err());
+
+    // ProjectHooks: direct plan update refused + SSO requirement without SSO provider refused
+    let proj_tbl = find_table("Project").ok_or("Project")?;
+    assert!(hook_svc
+        .update_by(
+            proj_tbl,
+            UpdateBy::new(
+                Map::from_iter([("_id".into(), json!(pid_str))]),
+                Map::from_iter([("paymentProviderPlanId".into(), json!("plan_enterprise"))]),
+                non_root.clone(),
+            ),
+        )
+        .await
+        .is_err());
+    let owner_props = InteractionProps {
+        user_id: Some(user_id.to_string()),
+        tenant_id: Some(pid_str.clone()),
+        user_tenant_access_permission: HashMap::from([(
+            pid_str.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        )]),
+        ..InteractionProps::default()
+    };
+    assert!(hook_svc
+        .update_by(
+            proj_tbl,
+            UpdateBy::new(
+                Map::from_iter([("_id".into(), json!(pid_str))]),
+                Map::from_iter([("requireSsoForLogin".into(), json!(true))]),
+                owner_props.clone(),
+            ),
+        )
+        .await
+        .is_err());
+    assert!(hook_svc
+        .update_by(
+            proj_tbl,
+            UpdateBy::new(
+                Map::from_iter([("_id".into(), json!(pid_str))]),
+                Map::from_iter([
+                    ("requireSsoForLogin".into(), json!(true)),
+                    (
+                        "requireSsoWithSsoProviderId".into(),
+                        json!(Uuid::new_v4().to_string()),
+                    ),
+                ]),
+                owner_props,
+            ),
+        )
+        .await
+        .is_err());
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct MockCa {
+    lets_encrypt: bool,
+    refusal: Option<String>,
+    fail_err: Option<CertificateOrderError>,
+    ordered: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl CertificateAuthority for MockCa {
+    fn is_lets_encrypt(&self) -> bool {
+        self.lets_encrypt
+    }
+    fn refusal(&self) -> Option<String> {
+        self.refusal.clone()
+    }
+    async fn order_and_store(&self, domain: &str) -> Result<(), CertificateOrderError> {
+        if let Some(err) = &self.fail_err {
+            return Err(err.clone());
+        }
+        self.ordered.lock().push(domain.to_string());
+        Ok(())
+    }
+}
+
+struct MockCname(bool);
+
+#[async_trait]
+impl CnameCheck for MockCname {
+    async fn is_cname_valid(&self, _domain: &str) -> bool {
+        self.0
+    }
+}
+
+struct MockRecorded(AtomicBool);
+
+#[async_trait]
+impl RecordAsOrdered for MockRecorded {
+    async fn record_as_ordered(&self) -> Result<(), String> {
+        self.0.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn custom_domain_certificates_orders_lifecycle_works_on_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+
+    // Pure helpers
+    assert_eq!(
+        OrderFailure::NotEligible("bad cname".into()).said(),
+        "bad cname"
+    );
+    assert_eq!(
+        OrderFailure::Failed(CertificateOrderError {
+            message: "acme down".into(),
+            cause: CertificateOrderFailureCause::Other,
+        })
+        .said(),
+        "acme down"
+    );
+    assert!(!OrderFailure::Failed(CertificateOrderError {
+        message: String::new(),
+        cause: CertificateOrderFailureCause::Other,
+    })
+    .said()
+    .is_empty());
+    assert!(!OrderFailure::Unavailable("no cache".into())
+        .said()
+        .is_empty());
+    assert!(OrderLimit::default().timeout.as_secs() > 0);
+
+    let local = Arc::new(LocalCacheBackend::new(256));
+    let cache: Arc<dyn CacheBackend> = Arc::clone(&local) as Arc<dyn CacheBackend>;
+    let counters: Arc<dyn AtomicCacheBackend> = Arc::clone(&local) as Arc<dyn AtomicCacheBackend>;
+    let sem = Semaphore::in_process();
+    let ca_ok = Arc::new(MockCa {
+        lets_encrypt: true,
+        refusal: None,
+        fail_err: None,
+        ordered: Mutex::new(Vec::new()),
+    });
+    let orders = CertificateOrders::new(
+        pool.clone(),
+        Arc::clone(&cache),
+        Some(Arc::clone(&counters)),
+        sem.clone(),
+        Arc::clone(&ca_ok) as Arc<dyn CertificateAuthority>,
+    );
+    assert!(format!("{orders:?}").contains("has_counters"));
+    let _ = orders.pool();
+    let _ = orders.cache();
+
+    // try_lock + release + double lock returns None
+    let lock1 = orders.try_lock("Status.Example.COM").await.ok_or("lock1")?;
+    assert_eq!(lock1.domain(), "status.example.com");
+    assert!(lock1.is_held());
+    assert!(orders.try_lock("status.example.com").await.is_none());
+    orders.release(lock1).await;
+
+    // take_share (Sweep & OnDemand) + take_allowance
+    let now = Utc::now();
+    assert!(
+        orders
+            .take_share(
+                OrderShare::Sweep {
+                    budget: "status-pages",
+                    max_per_window: 2,
+                },
+                now,
+            )
+            .await
+    );
+    assert!(
+        orders
+            .take_share(
+                OrderShare::OnDemand {
+                    project_id: Some("proj-1"),
+                },
+                now,
+            )
+            .await
+    );
+    assert!(
+        orders
+            .take_allowance(
+                CertificateOrderReason::FirstCertificate,
+                now,
+                "ok.example.com",
+            )
+            .await
+    );
+
+    // order_cert with failing CNAME -> NotEligible
+    let bad_cname = MockCname(false);
+    let r_bad_cname = orders
+        .order_cert(OrderCert {
+            domain: "nocname.example.com",
+            reason: CertificateOrderReason::Reissue,
+            validate_cname: Some(&bad_cname),
+            lock: None,
+            share: None,
+            deadline: None,
+        })
+        .await;
+    assert!(matches!(r_bad_cname, Err(OrderFailure::NotEligible(_))));
+
+    // order_cert with valid CNAME -> Ordered
+    let good_cname = MockCname(true);
+    let r_ok = orders
+        .order_cert(OrderCert {
+            domain: "ok.example.com",
+            reason: CertificateOrderReason::FirstCertificate,
+            validate_cname: Some(&good_cname),
+            lock: None,
+            share: Some(OrderShare::Sweep {
+                budget: "domains",
+                max_per_window: 5,
+            }),
+            deadline: None,
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(r_ok, CertificateOrderOutcome::Ordered);
+    assert_eq!(
+        ca_ok.ordered.lock().as_slice(),
+        &["ok.example.com".to_string()]
+    );
+
+    // order_if_missing on missing domain orders a cert; claim_on_demand grants then refuses
+    let recorded = MockRecorded(AtomicBool::new(false));
+    let r_first = orders
+        .order_if_missing(
+            FirstOrder {
+                domain: "first.example.com",
+                renew_if_expired: false,
+                validate_cname: Some(&good_cname),
+                share: None,
+                deadline: None,
+            },
+            &recorded,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(r_first, CertificateOrderOutcome::Ordered);
+    assert_eq!(
+        orders.claim_on_demand("ondemand.example.com").await,
+        OnDemandClaim::Granted
+    );
+    assert!(matches!(
+        orders.claim_on_demand("ondemand.example.com").await,
+        OnDemandClaim::Taken { .. }
+    ));
+
+    // Authority refusal & authority error paths
+    let ca_refused = Arc::new(MockCa {
+        lets_encrypt: false,
+        refusal: Some("no acme key".into()),
+        fail_err: None,
+        ordered: Mutex::new(Vec::new()),
+    });
+    let orders_ref = CertificateOrders::new(
+        pool.clone(),
+        Arc::clone(&cache),
+        Some(Arc::clone(&counters)),
+        sem.clone(),
+        ca_refused,
+    );
+    let r_ref = orders_ref
+        .order_cert(OrderCert {
+            domain: "ref.example.com",
+            reason: CertificateOrderReason::Reissue,
+            validate_cname: None,
+            lock: None,
+            share: None,
+            deadline: None,
+        })
+        .await;
+    assert!(matches!(r_ref, Err(OrderFailure::Failed(_))));
+
+    let ca_err = Arc::new(MockCa {
+        lets_encrypt: false,
+        refusal: None,
+        fail_err: Some(CertificateOrderError {
+            message: "challenge failed".into(),
+            cause: CertificateOrderFailureCause::IncorrectResponse,
+        }),
+        ordered: Mutex::new(Vec::new()),
+    });
+    let orders_err = CertificateOrders::new(pool, cache, Some(counters), sem, ca_err);
+    let r_err = orders_err
+        .order_cert(OrderCert {
+            domain: "err.example.com",
+            reason: CertificateOrderReason::Reissue,
+            validate_cname: None,
+            lock: None,
+            share: None,
+            deadline: None,
+        })
+        .await;
+    assert!(matches!(r_err, Err(OrderFailure::Failed(_))));
+    Ok(())
+}
+
+struct NoPrimaryPoolExecutor(SqlxPgExecutor);
+
+#[async_trait]
+impl PgExecutor for NoPrimaryPoolExecutor {
+    async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
+        self.0.find(req).await
+    }
+    async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError> {
+        self.0.count(req).await
+    }
+    async fn count_by_group(
+        &self,
+        req: &CountByGroupExecRequest,
+    ) -> Result<CountByGroupResult, DbError> {
+        self.0.count_by_group(req).await
+    }
+    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+        self.0.insert(req).await
+    }
+    async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
+        self.0.update(req).await
+    }
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+        self.0.delete(req).await
+    }
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError> {
+        self.0.lock_list(req).await
+    }
+    async fn read_m2m_pairs(
+        &self,
+        join_table: &str,
+        src_col: &str,
+        dst_col: &str,
+        src_ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+        self.0
+            .read_m2m_pairs(join_table, src_col, dst_col, src_ids)
+            .await
+    }
+    async fn read_owners(
+        &self,
+        owner_user_table: &str,
+        owner_team_table: &str,
+        fk_col: &str,
+        record_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError> {
+        self.0
+            .read_owners(owner_user_table, owner_team_table, fk_col, record_ids)
+            .await
+    }
+    fn primary_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn async_guards_fallback_without_primary_pool_work_on_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let user_id = insert_user(&pool, "nopool@example.com", "NoPool Owner", false).await?;
+    let project_id = insert_project(&pool, "NoPoolProject").await?;
+    let pid_str = project_id.to_string();
+    let proj_tbl = find_table("Project").ok_or("Project table")?;
+
+    let svc = PgService::new(
+        Arc::new(NoPrimaryPoolExecutor(SqlxPgExecutor::new(
+            pool.clone(),
+            None,
+        ))),
+        PgServiceConfig::default(),
+    );
+    assert!(svc.primary_pool().is_none());
+
+    // 1. assert_public_note_approval_can_turn_on without primary_pool (fail -> seed step -> pass)
+    let mut upd_approval = UpdateBy::new(
+        Map::from_iter([("_id".into(), json!(pid_str))]),
+        Map::from_iter([("requireApprovalForIncidentPublicNotes".into(), json!(true))]),
+        InteractionProps::root(),
+    );
+    assert!(
+        assert_public_note_approval_can_turn_on(&svc, proj_tbl, &mut upd_approval)
+            .await
+            .is_err()
+    );
+
+    let step_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "PublicNoteApprovalStep" ("_id", "version", "projectId", "eventType", "name", "order")
+           VALUES ($1, 1, $2, 'Incident', 'Step 1', 1)"#,
+    )
+    .bind(step_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "PublicNoteApprovalStepUser" ("publicNoteApprovalStepId", "userId") VALUES ($1, $2)"#,
+    )
+    .bind(step_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    let mut upd_approval_ok = UpdateBy::new(
+        Map::from_iter([("_id".into(), json!(pid_str))]),
+        Map::from_iter([("requireApprovalForIncidentPublicNotes".into(), json!(true))]),
+        InteractionProps::root(),
+    );
+    assert_public_note_approval_can_turn_on(&svc, proj_tbl, &mut upd_approval_ok).await?;
+
+    // 2. assert_require_on_call_policy_can_turn_on without primary_pool (fail -> seed policy -> pass)
+    let mut upd_oncall = UpdateBy::new(
+        Map::from_iter([("_id".into(), json!(pid_str))]),
+        Map::from_iter([(
+            "requireOnCallPolicyWhenDeclaringIncident".into(),
+            json!(true),
+        )]),
+        InteractionProps::root(),
+    );
+    assert!(
+        assert_require_on_call_policy_can_turn_on(&svc, proj_tbl, &mut upd_oncall)
+            .await
+            .is_err()
+    );
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug", "isArchived")
+           VALUES ($1, 1, $2, 'Primary OnCall', 'primary-oncall', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let mut upd_oncall_ok = UpdateBy::new(
+        Map::from_iter([("_id".into(), json!(pid_str))]),
+        Map::from_iter([(
+            "requireOnCallPolicyWhenDeclaringIncident".into(),
+            json!(true),
+        )]),
+        InteractionProps::root(),
+    );
+    assert_require_on_call_policy_can_turn_on(&svc, proj_tbl, &mut upd_oncall_ok).await?;
+
+    // 3. count_incoming_request_secrets & assert_incoming_request_secret_can_turn_on without primary_pool
+    let mut upd_secret = UpdateBy::new(
+        Map::from_iter([("_id".into(), json!(pid_str))]),
+        Map::from_iter([("requireIncomingRequestSecret".into(), json!(true))]),
+        InteractionProps::root(),
+    );
+    assert!(
+        assert_incoming_request_secret_can_turn_on(&svc, proj_tbl, &mut upd_secret)
+            .await
+            .is_err()
+    );
+
+    let sec_all = Uuid::new_v4();
+    let sec_mon = Uuid::new_v4();
+    let sec_lbl = Uuid::new_v4();
+    let sec_other = Uuid::new_v4();
+    for (sid, name, mode) in [
+        (sec_all, "All", "All Monitors"),
+        (sec_mon, "Specific", "Specific Monitors"),
+        (sec_lbl, "Labels", "Monitors With Labels"),
+        (sec_other, "Unknown", "NoneMode"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "IncomingRequestSecret" ("_id", "version", "projectId", "name", "monitorAccess", "secretValue")
+               VALUES ($1, 1, $2, $3, $4, 'secret-val')"#,
+        )
+        .bind(sid)
+        .bind(project_id)
+        .bind(name)
+        .bind(mode)
+        .execute(&pool)
+        .await?;
+    }
+    let mon_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "isOfflineState", "priority")
+           VALUES ($1, 1, $2, 'Up', 'up', '#00ff00', true, false, 1)"#,
+    )
+    .bind(mon_status)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let mon_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+           VALUES ($1, 1, $2, 'Webhook Mon', 'webhook-mon', 'Incoming Request', $3)"#,
+    )
+    .bind(mon_id)
+    .bind(project_id)
+    .bind(mon_status)
+    .execute(&pool)
+    .await?;
+    let lbl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $2, 'Prod', 'prod', '#ff0000')"#,
+    )
+    .bind(lbl_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncomingRequestSecretMonitor" ("incomingRequestSecretId", "monitorId") VALUES ($1, $2)"#,
+    )
+    .bind(sec_mon)
+    .bind(mon_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncomingRequestSecretLabel" ("incomingRequestSecretId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(sec_lbl)
+    .bind(lbl_id)
+    .execute(&pool)
+    .await?;
+
+    let excluded = std::collections::HashSet::from([sec_other.to_string().to_ascii_lowercase()]);
+    let (total, covering) = count_incoming_request_secrets(&svc, &pid_str, &excluded).await?;
+    assert_eq!(total, 3);
+    assert_eq!(covering, 3);
+
+    let mut upd_secret_ok = UpdateBy::new(
+        Map::from_iter([("_id".into(), json!(pid_str))]),
+        Map::from_iter([("requireIncomingRequestSecret".into(), json!(true))]),
+        InteractionProps::root(),
+    );
+    assert_incoming_request_secret_can_turn_on(&svc, proj_tbl, &mut upd_secret_ok).await?;
+
+    // 4. apply_call_voice_rules & apply_creator_checks_and_contact without primary_pool
+    let mut data_voice = Map::from_iter([
+        ("onCallCallVoiceProvider".into(), json!("Twilio")),
+        ("onCallCallVoice".into(), json!("alice")),
+    ]);
+    apply_call_voice_rules(&svc, &mut data_voice, &InteractionProps::root(), true).await?;
+    let mut data_creator = Map::from_iter([("name".into(), json!("Proj"))]);
+    apply_creator_checks_and_contact(
+        &svc,
+        proj_tbl,
+        &mut data_creator,
+        &InteractionProps {
+            user_id: Some(user_id.to_string()),
+            ..InteractionProps::default()
+        },
+    )
+    .await?;
+
+    Ok(())
+}

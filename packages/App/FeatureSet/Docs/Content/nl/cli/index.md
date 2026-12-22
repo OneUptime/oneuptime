@@ -27,6 +27,7 @@ Elke bron van de OneUptime-API is een opdracht, 450 en meer, van `incident` en `
 ## Voordat je begint
 
 - **Node.js en npm**, een actuele LTS-release, om de CLI te installeren.
+- **Een computer waarvoor de CLI is gebouwd**: Linux op x64 of arm64, welke distributie ook (Alpine, Debian 12 en Ubuntu 22.04 inbegrepen), macOS op Intel of Apple silicon, of Windows op x64 of arm64.
 - **Een API-sleutel van je project.** Maak er een aan in **Projectinstellingen → Geavanceerd → API-sleutels** met **API-sleutel aanmaken**: zie [Een API-sleutel aanmaken](/docs/api-reference/api-reference#een-api-sleutel-aanmaken).
 - **Op OneUptime Cloud het Growth-abonnement of hoger.** De API-sleutels van een project werken alleen daarop: zie [API-sleutels en SCIM onder hun abonnement](/docs/api-reference/api-reference#api-sleutels-en-scim-onder-hun-abonnement).
 
@@ -45,6 +46,8 @@ Of installeer het pakket `@oneuptime/cli` zelf vanuit npm. Het voegt de opdracht
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+Tijdens de installatie downloadt het pakket de CLI die voor je computer is gebouwd uit de OneUptime-release op GitHub, en controleert die met de checksum die het pakket bevat. Achter een proxy gaat het via de proxy die `HTTPS_PROXY` of de npm-instelling `https-proxy` noemt, en bereikt het de hosts die `NO_PROXY` noemt rechtstreeks. Zonder toegang tot GitHub stel je `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` in op een mirror met de `oneuptime-cli-*`-bestanden van de release, of `ONEUPTIME_CLI_BINARY_PATH` op een CLI die je zelf hebt gebouwd.
 
 De CLI verschijnt samen met OneUptime en heeft hetzelfde versienummer. Op een zelf gehoste OneUptime installeer je de CLI van de versie van je OneUptime, zodat de opdrachten passen bij de records die je server heeft:
 
@@ -74,7 +77,7 @@ Hij antwoordt `Logged in successfully. Context "default" is now active.` Gebruik
 oneuptime whoami --check
 ```
 
-`login` slaat de sleutel op zonder OneUptime ernaar te vragen. `--check` vraagt het wel: hij toont het project van de sleutel, de versie van je OneUptime en die van de CLI, en wat je moet installeren als die twee verschillen. Weigert OneUptime de sleutel, zie dan [Problemen oplossen](/docs/cli/authentication#problemen-oplossen).
+`login` controleert de sleutel bij OneUptime voordat hij hem opslaat. `--check` vraagt het opnieuw: hij toont het project van de sleutel, de versie van je OneUptime en die van de CLI, en wat je moet installeren als die twee verschillen. Weigert OneUptime de sleutel, zie dan [Problemen oplossen](/docs/cli/authentication#problemen-oplossen).
 
 ### Je incidenten tonen
 
@@ -100,14 +103,14 @@ De lijst toont elk soort record waarmee je kunt werken, en de opdracht ervan, zo
 | `oneuptime login [api-key] [instance-url]` | Verifieert en slaat een API-sleutel en een adres op als context | [Authenticatie](/docs/cli/authentication#inloggen) |
 | `oneuptime context list`, `use`, `current`, `delete` | Toont, wisselt, laat zien en verwijdert opgeslagen contexten | [Authenticatie](/docs/cli/authentication#contexten) |
 | `oneuptime whoami` | Toont de URL en API-sleutel die de volgende opdracht gebruikt, en met `--check` of OneUptime de sleutel aanneemt | [Authenticatie](/docs/cli/authentication#controleren-wat-de-cli-gaat-gebruiken) |
-| `oneuptime doctor` | Controleert inloggegevens, bereikbaarheid van de server, CLI-versieovereenkomst en beheerdersstatus | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Controleert inloggegevens, bereikbaarheid van de server en of de CLI-versie overeenkomt, en toont met een master API-sleutel wat de eigen controles van de server vonden | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Vraagt applicatielogs op of volgt ze gefilterd op service, ernst of tijdsbestek | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Drukt een shell-aanvulscript af voor `bash`, `zsh` of `fish` | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Drukt een shell-aanvulscript af voor `bash`, `zsh`, `fish` of `powershell` | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Legt een deploy, of een andere wijziging, vast voor grafieken en OneUptime AI | [Deploys en wijzigingen](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Laat de gegevenscontroles van het project overeenkomen met een bestand in je repository | [Opdrachtreferentie](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Stuurt de artefacten van een dbt-project na een build naar Data Observability | [Opdrachtreferentie](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | Stuurt de dSYM's van een iOS-app na een build, zodat de crashes en vastlopers ervan per functie te lezen zijn | [Mobiele configuratie](/docs/rum/mobile-setup#je-dsyms-uploaden) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Werkt met één soort record | [Bewerkingen op bronnen](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | Werkt met één soort record | [Bewerkingen op bronnen](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Toont de velden van een bron en de vlaggen die ze instellen | [Bewerkingen op bronnen](/docs/cli/resource-operations#de-velden-van-een-bron-bekijken) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Doet wat de knoppen van het dashboard doen bij incidenten, waarschuwingen en gepland onderhoud | [Bewerkingen op bronnen](/docs/cli/resource-operations#bevestigen-oplossen-en-notities-toevoegen) |
 | `oneuptime <resource> breakdown`, `export` | Splitst de clouduitgaven van een periode uit, of exporteert ze als FOCUS 1.2-bestand, voor `cloud-cost` | [Rapporten en exports](/docs/telemetry/cloud-costs#rapporten-en-exports) |
@@ -124,8 +127,9 @@ Deze opties werken met elke opdracht, ervoor of erna:
 | `--api-key <key>` | De API-sleutel voor deze opdracht, in plaats van de opgeslagen |
 | `--url <url>` | Het adres van je OneUptime voor deze opdracht |
 | `--context <name>` | Een opgeslagen context voor deze opdracht, in plaats van de huidige |
-| `-o, --output <format>` | `table`, `json` of `wide`: zie [Uitvoerformaten](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` of `wide`, `yaml`: zie [Uitvoerformaten](/docs/cli/output-formats) |
 | `--json` | Hetzelfde als `-o json` |
+| `-q, --quiet` | Drukt alleen bron-ID's af, één per regel |
 | `--no-color` | Drukt af zonder kleuren |
 | `-V, --version` | Drukt de versie van de CLI af |
 | `-h, --help` | Toont de hulp van de opdracht |

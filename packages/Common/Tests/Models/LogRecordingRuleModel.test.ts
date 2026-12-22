@@ -6,16 +6,16 @@ import { RECORD_ACTOR_COLUMNS } from "../../Types/Database/RecordActor";
 import Dictionary from "../../Types/Dictionary";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*
  * A log recording rule is the trace recording rule's sibling, and who may
  * do what with one follows the trace rule exactly - the same roles, with
  * the log recording rule's own Create / Read / Edit / Delete permissions in
- * place of the trace rule's. On top of the trace rule's columns it carries
+ * place of the trace rule's. Like the trace rule (since #12159) it carries
  * computedUntil, the worker's watermark, which no user may write; and it
  * has no sortOrder, which a trace rule keeps only for history (nothing
  * orders recording rules).
@@ -107,6 +107,8 @@ describe("LogRecordingRule", () => {
         "outputMetricName",
         "project",
         "projectId",
+        // The worker's watermark, which the trace rule keeps too (#12159).
+        "computedUntil",
         // What created each record and who last modified it (#10290).
         ...RECORD_ACTOR_COLUMNS,
       ].sort(),

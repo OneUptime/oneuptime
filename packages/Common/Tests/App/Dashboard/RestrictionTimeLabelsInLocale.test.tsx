@@ -24,9 +24,10 @@ import RestrictionTimes, {
  * clocks, German An:, Russian Кому: (to whom), Chinese 收件人 (recipient).
  * Each now names the start and the end of a window, and the error for a
  * window that starts when it ends names the two fields the way the form
- * labels them. The three choices above them - No Restrictions, Specific
- * Times of the Day, Specific Times of the Week - were drawn in English in
- * every language; they are now in the reader's, as the error names them.
+ * labels them. The choices above them - Specific Times of the Day and of
+ * the Week, under Custom - were drawn in English in every language; they
+ * are now in the reader's. Around the clock is the 24/7 button (#13777),
+ * which the error names as it is drawn.
  *
  * The UI review drew them as a form names its fields - quiet, not the detail
  * cards' tracked capitals with a dot - and laid a weekly window out as one
@@ -43,7 +44,7 @@ const COMMON_UI: string = path.resolve(__dirname, "../../../UI");
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
 const SAME_TIME_ERROR: string =
-  "From and To cannot be the same time. Choose a longer window, or No Restrictions to be on call around the clock.";
+  "From and To cannot be the same time. Choose a longer window, or 24/7 to be on call around the clock.";
 
 interface TimeLabels {
   from: string;
@@ -226,8 +227,12 @@ describe("the From: and To: labels name the start and end of a window", () => {
       expect(sentence).not.toBe(SAME_TIME_ERROR);
       expect(sentence).toContain(bareLabel(TIME_LABELS[locale]!.from));
       expect(sentence).toContain(bareLabel(TIME_LABELS[locale]!.to));
-      // And the choice that is on call around the clock, as the radio names it.
-      expect(sentence).toContain(readLocale(locale)["No Restrictions"]);
+      /*
+       * And the choice that is on call around the clock, as its button
+       * names it: 24/7, in every language (#13777). It named "No
+       * Restrictions", a radio a layer's hours no longer have.
+       */
+      expect(sentence).toContain("24/7");
     },
   );
 
@@ -263,18 +268,21 @@ describe("a layer's restriction hours, drawn in the reader's language", () => {
     expect(screen.queryByText("宛先:")).not.toBeInTheDocument();
   });
 
-  test("Japanese and German name the three choices in their own words", async () => {
-    for (const [language, choices] of [
-      ["ja", ["制限なし", "1 日の特定の時刻", "1 週間の特定の時刻"]],
+  test("Japanese and German name the custom hours' two kinds in their own words", async () => {
+    for (const [language, custom, choices, aroundTheClock] of [
+      [
+        "ja",
+        "カスタム",
+        ["1 日の特定の時刻", "1 週間の特定の時刻"],
+        "制限なし",
+      ],
       [
         "de",
-        [
-          "Keine Einschränkungen",
-          "Bestimmte Tageszeiten",
-          "Bestimmte Zeiten der Woche",
-        ],
+        "Benutzerdefiniert",
+        ["Bestimmte Tageszeiten", "Bestimmte Zeiten der Woche"],
+        "Keine Einschränkungen",
       ],
-    ] as Array<[string, Array<string>]>) {
+    ] as Array<[string, string, Array<string>, string]>) {
       await act(async () => {
         await i18next.changeLanguage(language);
       });
@@ -286,14 +294,28 @@ describe("a layer's restriction hours, drawn in the reader's language", () => {
         />,
       );
 
+      // Hours of the day are Custom hours, open on their times.
+      expect(screen.getByRole("button", { name: custom })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+
       for (const choice of choices) {
         expect(screen.getByRole("radio", { name: choice })).toBeInTheDocument();
       }
 
-      expect(screen.queryByText("No Restrictions")).not.toBeInTheDocument();
+      expect(screen.getAllByRole("radio")).toHaveLength(2);
       expect(
-        screen.getByRole("radio", { name: choices[1] as string }),
+        screen.getByRole("radio", { name: choices[0] as string }),
       ).toBeChecked();
+
+      // Around the clock is the 24/7 button, in no language a radio.
+      expect(screen.queryByText("No Restrictions")).not.toBeInTheDocument();
+      expect(screen.queryByText(aroundTheClock)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "24/7" })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
       view.unmount();
     }
   });

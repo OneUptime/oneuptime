@@ -12,7 +12,10 @@ import WorkingHours from "./WorkingHours";
  * that pages only during working hours holds the runs it starts outside them
  * (OnCallRuleWhenToPage), one set to After OneUptime AI holds them while AI
  * works (OnCallPolicyAiHold), and OnCallDutyPolicyService.executePolicy
- * holds a run for any caller that names the moment.
+ * holds a run for any caller that names the moment. A run that went through
+ * its levels and reached nobody because a schedule of its policy is in its
+ * off hours waits for that schedule's on-call hours to begin, then starts
+ * again from its first level (OnCallEscalationAdvance, #12654).
  *
  * Acknowledged or resolved while it waits, the record needs nobody paged: the
  * run ends there, paging nobody. An archived policy pages no one: its run
@@ -31,6 +34,14 @@ export const ON_CALL_POLICY_RUN_WAITING_FOR_WORKING_HOURS_MESSAGE_START: string 
 
 // A run that waits for any other reason: "Waiting. Paging starts Wed 09:00 (UTC)."
 export const ON_CALL_POLICY_RUN_WAITING_MESSAGE_START: string = "Waiting. ";
+
+/*
+ * A run that reached nobody because a schedule of its policy is in its off
+ * hours, waiting for its on-call hours to begin (#12654): "Waiting for
+ * on-call hours. Paging starts Mon 08:00 (Europe/Copenhagen)."
+ */
+export const ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START: string =
+  "Waiting for on-call hours. ";
 
 /*
  * A run OneUptime AI holds while it works (OnCallPolicyAiHold): "Waiting for
@@ -54,6 +65,8 @@ export function getOnCallPolicyRunWaitingMessage(data: {
   now: Date;
   isWaitingForWorkingHours: boolean;
   isWaitingForOneUptimeAI?: boolean | undefined;
+  // A schedule of its policy is in its off hours (#12654).
+  isWaitingForOnCallHours?: boolean | undefined;
 }): string {
   const moment: string = WorkingHours.describeMoment({
     at: data.pagingStartsAt,
@@ -65,9 +78,13 @@ export function getOnCallPolicyRunWaitingMessage(data: {
     return `${ON_CALL_POLICY_RUN_WAITING_FOR_ONEUPTIME_AI_MESSAGE_START}${PAGING_STARTS}${moment}${UNLESS_ONEUPTIME_AI_RESOLVES_THIS}`;
   }
 
-  const start: string = data.isWaitingForWorkingHours
-    ? ON_CALL_POLICY_RUN_WAITING_FOR_WORKING_HOURS_MESSAGE_START
-    : ON_CALL_POLICY_RUN_WAITING_MESSAGE_START;
+  let start: string = ON_CALL_POLICY_RUN_WAITING_MESSAGE_START;
+
+  if (data.isWaitingForWorkingHours) {
+    start = ON_CALL_POLICY_RUN_WAITING_FOR_WORKING_HOURS_MESSAGE_START;
+  } else if (data.isWaitingForOnCallHours) {
+    start = ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START;
+  }
 
   return `${start}${PAGING_STARTS}${moment}${SENTENCE_END}`;
 }
@@ -82,14 +99,19 @@ export function getOnCallPolicyRunWaitingMessage(data: {
  * "(Europe/London)" turned round. The table now words the line itself from
  * the run: why it waits, read here, and when paging starts, from the run's
  * own pagingStartsAt in the reader's date and time. A message that is not
- * one of these three, whole - a caller's own, a line written some other
- * way - reads null, and is drawn as written, set apart.
+ * one of these, whole - a caller's own, a line written some other way -
+ * reads null, and is drawn as written, set apart.
  */
 export enum OnCallPolicyRunWaitReason {
   // An on-call rule that pages only during working hours holds it.
   WorkingHours = "WorkingHours",
   // OneUptime AI holds it while it works, unless it resolves the record.
   OneUptimeAI = "OneUptimeAI",
+  /*
+   * It reached nobody because a schedule of its policy is in its off
+   * hours, and waits for its on-call hours to begin (#12654).
+   */
+  OnCallHours = "OnCallHours",
   // Any other hold: a caller that named the moment.
   Other = "Other",
 }
@@ -108,6 +130,11 @@ const WAITING_MESSAGE_SHAPES: ReadonlyArray<{
     start: ON_CALL_POLICY_RUN_WAITING_FOR_WORKING_HOURS_MESSAGE_START,
     end: SENTENCE_END,
     reason: OnCallPolicyRunWaitReason.WorkingHours,
+  },
+  {
+    start: ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START,
+    end: SENTENCE_END,
+    reason: OnCallPolicyRunWaitReason.OnCallHours,
   },
   {
     start: ON_CALL_POLICY_RUN_WAITING_MESSAGE_START,
@@ -208,6 +235,18 @@ export function isOnCallPolicyRunWaitingForOneUptimeAI(
 ): boolean {
   return (statusMessage || "").startsWith(
     ON_CALL_POLICY_RUN_WAITING_FOR_ONEUPTIME_AI_MESSAGE_START,
+  );
+}
+
+/*
+ * Whether a waiting run's message says it waits for a schedule's on-call
+ * hours to begin (#12654).
+ */
+export function isOnCallPolicyRunWaitingForOnCallHours(
+  statusMessage: string | null | undefined,
+): boolean {
+  return (statusMessage || "").startsWith(
+    ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START,
   );
 }
 

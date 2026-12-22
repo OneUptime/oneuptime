@@ -100,13 +100,14 @@ tests:
             seccompProfile:
               type: RuntimeDefault
 
-  - it: lets it escalate nothing and drops every capability
+  - it: lets it escalate nothing, keeps its root filesystem read-only, and drops every capability
     template: templates/daemonset.yaml
     asserts:
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -120,8 +121,11 @@ tests:
           path: spec.template.spec.hostPID
       - notExists:
           path: spec.template.spec.hostIPC
-      - notExists:
+      - lengthEqual:
           path: spec.template.spec.containers[0].ports
+          count: 1
+      - notExists:
+          path: spec.template.spec.containers[0].ports[0].hostPort
 
   - it: mounts nothing of the node, with every option that would
     template: templates/daemonset.yaml
@@ -162,6 +166,9 @@ tests:
 
   - it: reads the kubelet and cAdvisor over the network
     template: templates/configmap-daemonset.yaml
+    # cAdvisor is off by default (#12452): turned on, it needs no hostPath.
+    set:
+      cadvisor.enabled: true
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
@@ -184,6 +191,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -366,7 +374,7 @@ tests:
           pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/openshift$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        - k8s_attributes$'
+          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes$'
 
   - it: names a pod's DeploymentConfig on both collectors, as the openshift preset does
     asserts:
@@ -487,24 +495,44 @@ tests:
           path: spec.template.spec.securityContext.seLinuxOptions.type
           value: spc_t
         template: templates/daemonset.yaml
-      # And it states nothing new on the cluster collector.
-      - notExists:
+      # The cluster collector states restricted-v2's terms with no pinned UID.
+      - equal:
           path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
         template: templates/deployment.yaml
-      - notExists:
+      - equal:
           path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
         template: templates/deployment.yaml
 
-  - it: states nothing new on any other preset
+  - it: leaves the debug sidecar's default security context untouched on the standard preset
     set:
       preset: standard
       debug.enabled: true
     asserts:
-      - notExists:
+      - equal:
           path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
         template: templates/deployment.yaml
-      - notExists:
+      - equal:
           path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
         template: templates/deployment.yaml
       - notExists:
           path: spec.template.spec.containers[1].securityContext

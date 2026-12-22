@@ -15,8 +15,9 @@
 #                  makes no update check against GitHub (upgrades come
 #                  through the marketplace); no subchart, archive or helm
 #                  test hook is shipped;
-#   aws            every image written out in values.yaml; the app and worker
-#                  run as the IRSA service account; at most 50 images;
+#   aws            every image written out in values.yaml; the app, worker
+#                  and migrate Job run as the IRSA service account (and
+#                  nothing else); at most 50 images;
 #   azure          the CNAB manifest, UI definition and ARM template agree;
 #                  every image is a global.azure.images entry; the app gets
 #                  the extension identity, plan and resource Azure fills in;
@@ -82,7 +83,11 @@ check_common() {
 
     local count
     count="$(wc -l <<<"$images" | tr -d ' ')"
-    assert_eq "${marketplace}: the seven images, each rendered" "7" "$count"
+    if [ -n "${MARKETPLACE_RELEASED_CHARTS:-}" ] && [ ! -f "${chart}/templates/_browser-runner.tpl" ]; then
+        assert_eq "${marketplace}: the seven images, each rendered" "7" "$count"
+    else
+        assert_eq "${marketplace}: the eight images, each rendered" "8" "$count"
+    fi
 
     local marketplace_env
     marketplace_env="$(grep -A1 'name: ENTERPRISE_MARKETPLACE$' "$rendered" | grep 'value:' | sort -u | tr -d ' ')"
@@ -168,8 +173,48 @@ if python3 "${MARKETPLACE_DIR}/build.py" --marketplace aws --version "$VERSION" 
         fi
     done < <(rendered_images "${WORK_DIR}/aws.yaml")
 
-    SERVICE_ACCOUNTS="$(grep -oE 'serviceAccountName: "?[^" ]+"?' "${WORK_DIR}/aws.yaml" | sed -E 's/serviceAccountName: "?//; s/"$//' | sort | uniq -c | tr -s ' ')"
-    assert_present "aws: the app and the worker run as the IRSA service account" "$SERVICE_ACCOUNTS" "2 $(edition_value aws serviceAccountName)"
+    AWS_IRSA_ACCOUNT="$(edition_value aws serviceAccountName)"
+    # Check by workload (kind + name) rather than a bare grep count: the app, the worker
+    # and (since #12061) the migrate Job run as the IRSA service account, and no other
+    # workload (nginx, probes, global Runner, datastores) may carry that IAM role.
+    # Older released charts tested under MARKETPLACE_RELEASED_CHARTS predate #12061.
+    AWS_IRSA_WORKLOADS="$(python3 - "${WORK_DIR}/aws.yaml" "$AWS_IRSA_ACCOUNT" <<'PY'
+import re
+import sys
+
+path, account = sys.argv[1], sys.argv[2]
+workloads = []
+
+for doc in re.split(r"(?m)^---[ \t]*$", open(path, encoding="utf-8").read()):
+    kind = re.search(r"(?m)^kind:[ \t]*(\S+)", doc)
+    metadata = re.search(r"(?m)^metadata:[ \t]*\n((?:[ \t].*\n?|\n)*)", doc)
+
+    if not kind or not metadata:
+        continue
+
+    accounts = [
+        match.strip("\"'")
+        for match in re.findall(r"(?m)^[ \t]+serviceAccountName:[ \t]*([^\s#]+)", doc)
+    ]
+    if account not in accounts:
+        continue
+
+    name = re.search(r"(?m)^  name:[ \t]*(\S+)", metadata.group(1))
+    resource_name = name.group(1).strip("\"'") if name else "?"
+    workloads.append(f"{kind.group(1)} {resource_name}")
+
+print("\n".join(sorted(workloads)))
+PY
+)"
+    if [ -n "${MARKETPLACE_RELEASED_CHARTS:-}" ] && { [ ! -f "${AWS_CHART}/templates/migrate-job.yaml" ] || ! grep -qF 'oneuptime.serviceAccountName' "${AWS_CHART}/templates/migrate-job.yaml"; }; then
+        EXPECTED_IRSA_WORKLOADS="$(printf '%s\n' "Deployment oneuptime-app" "Deployment oneuptime-worker")"
+        assert_eq "aws: only the app and the worker run as the IRSA service account" \
+            "$EXPECTED_IRSA_WORKLOADS" "$AWS_IRSA_WORKLOADS"
+    else
+        EXPECTED_IRSA_WORKLOADS="$(printf '%s\n' "Deployment oneuptime-app" "Deployment oneuptime-worker" "Job oneuptime-migrate-1")"
+        assert_eq "aws: only the app, the worker and the migrate Job run as the IRSA service account" \
+            "$EXPECTED_IRSA_WORKLOADS" "$AWS_IRSA_WORKLOADS"
+    fi
 
     IMAGE_COUNT="$(rendered_images "${WORK_DIR}/aws.yaml" | wc -l | tr -d ' ')"
     if [ "$IMAGE_COUNT" -le 50 ]; then
@@ -439,11 +484,9 @@ EOF
     assert_present "google-cloud: the build stage is the one a dry run builds" "$DOCKERFILE" " AS build"
     assert_present "google-cloud: the deployer ships the chart" "$DOCKERFILE" "ADD chart/oneuptime /tmp/chart"
     assert_present "google-cloud: the deployer ships the tester" "$DOCKERFILE" "COPY --from=build /tmp/test/oneuptime.tar.gz /data-test/chart/"
-    # deployer_helm 13.0.18's kubectl is built with Go 1.26.10, which Google's scan refuses
-    # (CVE-2026-97040): the deployer runs a pinned kubectl, checked against its sha256, instead.
-    assert_present "google-cloud: the deployer replaces deployer_helm's kubectl" "$DOCKERFILE" "COPY --from=build /tmp/kubectl /opt/kubectl/v1.37/kubectl"
-    assert_present "google-cloud: the deployer's kubectl is checked against its sha256" "$DOCKERFILE" 'echo "${KUBECTL_SHA256}  /tmp/kubectl" | sha256sum -c -'
-    assert_present "google-cloud: the build stops if deployer_helm's kubectl moved" "$DOCKERFILE" 'test "$(readlink -f /opt/kubectl/default)" = /opt/kubectl/v1.37'
+    # Google's rebuilt deployer_helm:latest now ships kubectl v1.38.0 (Go 1.27.5) under
+    # /opt/kubectl/default, so the deployer no longer pins or overwrites /opt/kubectl/v1.37.
+    assert_absent "google-cloud: the deployer uses deployer_helm's own kubectl" "$DOCKERFILE" "/opt/kubectl/v1.37"
 else
     fail "google-cloud: builds"
 fi
@@ -564,7 +607,12 @@ if python3 "${MARKETPLACE_DIR}/build.py" --marketplace aws-eks-addon --version "
 
     FARGATE="$(cat "${WORK_DIR}/aws-eks-addon-fargate.yaml")"
     assert_absent "aws-eks-addon: on Fargate, no DaemonSet" "$FARGATE" "kind: DaemonSet"
-    assert_present "aws-eks-addon: on Fargate, the log tailer reads pod logs" "$FARGATE" "image: \"${ADDON_REGISTRY}/kubernetes-log-tailer:${VERSION}\""
+    # The log tailer runs the image the plan gives logs.api.image: the agent (oneuptime/agent),
+    # or in a release from before it, the Node kubernetes-log-tailer.
+    LOG_TAILER_IMAGE="$(python3 -c 'import json,sys; print(next(i["target"] for i in json.load(open(sys.argv[1]))["images"] if "logs.api.image" in i["values"]))' "${ADDON_OUT}/images.json")"
+    assert_present "aws-eks-addon: on Fargate, the log tailer reads pod logs" "$FARGATE" "image: \"${LOG_TAILER_IMAGE}\""
+    assert_present "aws-eks-addon: the log tailer's image is the add-on's, at the release" "$LOG_TAILER_IMAGE" "${ADDON_REGISTRY}/"
+    assert_present "aws-eks-addon: the log tailer's image is tagged with the release" "$LOG_TAILER_IMAGE" ":${VERSION}"
 
     # nodes/proxy (#9928). A kubelet older than Kubernetes 1.33 lists its node's pods only for it,
     # and a kubelet may be three minor versions behind EKS's, so auto grants it on 1.34 and 1.35
@@ -726,6 +774,7 @@ if [ "$1" = "digest" ]; then
 fi
 CRANE
     chmod +x "${FAKE_BIN}/crane"
+    AWS_PLANNED="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["images"]))' "${WORK_DIR}/aws/images.json")"
     FIRST_TARGET="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["images"][0]["target"])' "${WORK_DIR}/aws/images.json")"
 
     if MIRROR="$(PATH="${FAKE_BIN}:${PATH}" CRANE_LOG="$CRANE_LOG" CRANE_EXISTING="$FIRST_TARGET" \
@@ -733,7 +782,7 @@ CRANE
         FILTERED="$(grep '^index filter ' "$CRANE_LOG" || true)"
         assert_present "aws: an image an earlier run copied is left as it is" "$MIRROR" "= ${FIRST_TARGET} is there already"
         assert_absent "aws: and is not copied again" "$FILTERED" "--tag ${FIRST_TARGET}"
-        assert_eq "aws: every other image is copied" "6" "$(grep -c . <<<"$FILTERED" || true)"
+        assert_eq "aws: every other image is copied" "$((AWS_PLANNED - 1))" "$(grep -c . <<<"$FILTERED" || true)"
     else
         fail "aws: mirror-images.sh copies with crane"
         echo "$MIRROR" | sed 's/^/        /'
@@ -756,8 +805,9 @@ if [ -f "${WORK_DIR}/aws/images.json" ]; then
         assert_present "aws: the change set adds the version" "$CHANGE_SET" '"ChangeType": "AddDeliveryOptions"'
         assert_present "aws: the change set ships the chart" "$CHANGE_SET" "\"HelmChartUri\": \"$(edition_value aws registry)/oneuptime:${VERSION}\""
         assert_present "aws: the buyer's service account reaches the chart" "$CHANGE_SET" '"DefaultValue": "${AWSMP_SERVICE_ACCOUNT}"'
+        AWS_PLANNED="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["images"]))' "${WORK_DIR}/aws/images.json")"
         CHANGE_SET_IMAGES="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))[0]["DetailsDocument"]["DeliveryOptions"][0]["Details"]["HelmDeliveryOptionDetails"]["ContainerImages"]))' "${WORK_DIR}/aws-change-set.json")"
-        assert_eq "aws: the change set lists every image" "7" "$CHANGE_SET_IMAGES"
+        assert_eq "aws: the change set lists every image" "$AWS_PLANNED" "$CHANGE_SET_IMAGES"
     else
         fail "aws: the change set builds"
         sed 's/^/        /' "${WORK_DIR}/aws-change-set.log" | tail -10

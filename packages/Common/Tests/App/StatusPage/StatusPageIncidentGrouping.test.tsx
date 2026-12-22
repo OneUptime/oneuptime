@@ -96,10 +96,10 @@ function readLocale(language: string): JSONObject {
   ) as JSONObject;
 }
 
-type PostResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
+type ReadResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
 
-let mockRespondToPost: (url: string) => PostResponse = (): PostResponse => {
-  throw new Error("mockRespondToPost was not set by the test");
+let mockRespondToRead: (url: string) => ReadResponse = (): ReadResponse => {
+  throw new Error("mockRespondToRead was not set by the test");
 };
 
 jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/User", () => {
@@ -120,8 +120,8 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: (options: { url: { toString: () => string } }) => {
-        return Promise.resolve(mockRespondToPost(options.url.toString()));
+      get: (options: { url: { toString: () => string } }) => {
+        return Promise.resolve(mockRespondToRead(options.url.toString()));
       },
       getDefaultHeaders: () => {
         return {};
@@ -247,6 +247,7 @@ const OUTAGE_INCIDENTS: Array<JSONObject> = [
 
 function episodeJson(data: {
   incidents?: Array<JSONObject> | undefined;
+  incidentIds?: Array<string> | undefined;
 }): JSONObject {
   return {
     _id: OUTAGE,
@@ -262,6 +263,7 @@ function episodeJson(data: {
       { _id: DATABASE_MONITOR },
     ],
     ...(data.incidents ? { incidents: data.incidents } : {}),
+    ...(data.incidentIds ? { incidentIds: data.incidentIds } : {}),
   };
 }
 
@@ -339,7 +341,7 @@ function episodesAnswer(
 
 // What the Incidents tab reads, for a page in each mode.
 function respondForMode(mode: string | undefined): void {
-  mockRespondToPost = (url: string): PostResponse => {
+  mockRespondToRead = (url: string): ReadResponse => {
     if (url.includes("/incidents/")) {
       return mode === "EpisodesOnly"
         ? refused("Incidents are not enabled on this status page.")
@@ -407,7 +409,7 @@ function cardOf(title: string): HTMLElement {
     throw new Error(`No card is titled ${title}`);
   }
 
-  return heading.closest(".shadow") as HTMLElement;
+  return heading.closest(".rounded-xl") as HTMLElement;
 }
 
 function relatedTitles(card: HTMLElement): Array<string> {
@@ -567,7 +569,7 @@ describe("the Incidents tab, grouped by episode", () => {
   });
 
   test("an episode that lists no incident, its incidents all hidden, is not drawn", async () => {
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         return ok({ ...incidentsAnswer("GroupedByEpisode"), incidents: [] });
       }
@@ -584,7 +586,7 @@ describe("the Incidents tab, grouped by episode", () => {
   });
 
   test("an incident whose episode the page does not show keeps a card of its own", async () => {
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       return url.includes("/incidents/")
         ? ok(incidentsAnswer("GroupedByEpisode"))
         : ok(episodesAnswer("GroupedByEpisode", []));
@@ -660,7 +662,7 @@ describe("an incident's own page and an episode's", () => {
   test("grouped, an incident's page says which episode it is part of, linking to it", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE_API}`);
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         ...incidentsAnswer("GroupedByEpisode"),
         incidents: [OUTAGE_INCIDENTS[1]!],
@@ -682,7 +684,7 @@ describe("an incident's own page and an episode's", () => {
   test("an incident in no episode says nothing of one", async () => {
     window.history.replaceState({}, "", `/incidents/${LONE}`);
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         ...incidentsAnswer("GroupedByEpisode"),
         incidents: [LONE_INCIDENT],
@@ -699,7 +701,7 @@ describe("an incident's own page and an episode's", () => {
   test("grouped, an episode's own page shows its incidents open", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE}`);
 
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         // Not an incident: the page looks the id up as an episode next.
         return ok({ ...incidentsAnswer("GroupedByEpisode"), incidents: [] });
@@ -734,7 +736,7 @@ describe("an incident's own page and an episode's", () => {
   test("separate, an episode's own page lists the incidents it groups, open, each opening its page", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE}`);
 
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         return ok({ ...incidentsAnswer("Separate"), incidents: [] });
       }
@@ -774,7 +776,7 @@ describe("an incident's own page and an episode's", () => {
   test("separate, an incident's page names its episode too", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE_API}`);
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         ...incidentsAnswer("Separate"),
         incidents: [OUTAGE_INCIDENTS[1]!],
@@ -792,7 +794,7 @@ describe("an incident's own page and an episode's", () => {
   test("episodes only, an episode's own page names no incident", async () => {
     window.history.replaceState({}, "", `/incidents/${OUTAGE}`);
 
-    mockRespondToPost = (url: string): PostResponse => {
+    mockRespondToRead = (url: string): ReadResponse => {
       if (url.includes("/incidents/")) {
         return refused("Incidents are not enabled on this status page.");
       }
@@ -813,6 +815,7 @@ function overviewAnswer(data: {
   mode: string;
   activeIncidents: JSONArray;
   activeEpisodes: JSONArray;
+  timelineIncidents?: JSONArray | undefined;
   timelineEpisodes?: JSONArray | undefined;
 }): JSONObject {
   return {
@@ -849,7 +852,7 @@ function overviewAnswer(data: {
     episodePublicNotes: [],
     episodeStateTimelines: [],
     incidentStates: [INVESTIGATING, RESOLVED],
-    timelineIncidents: [],
+    timelineIncidents: data.timelineIncidents || [],
     timelineEpisodes: data.timelineEpisodes || [],
     monitorsInGroup: {},
     monitorGroupCurrentStatuses: {},
@@ -881,7 +884,7 @@ function barOn(strip: HTMLElement, label: string): HTMLElement {
 
 describe("the overview", () => {
   test("grouped, its active incidents are the episode's card, folded, and the incident of no episode", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(
         overviewAnswer({
           mode: "GroupedByEpisode",
@@ -906,7 +909,7 @@ describe("the overview", () => {
   });
 
   test("separate, it lists every active incident and then the episode, as before", async () => {
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(
         overviewAnswer({
           mode: "Separate",
@@ -933,7 +936,7 @@ describe("the overview", () => {
 
     const declared: Date = new Date("2026-11-23T09:00:00.000Z");
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok(
         overviewAnswer({
           mode: "EpisodesOnly",
@@ -1034,7 +1037,7 @@ describe("in the reader's language", () => {
     await i18next.changeLanguage("de");
     window.history.replaceState({}, "", `/incidents/${OUTAGE_API}`);
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return ok({
         ...incidentsAnswer("GroupedByEpisode"),
         incidents: [OUTAGE_INCIDENTS[1]!],
@@ -1073,4 +1076,131 @@ describe("in the reader's language", () => {
       }
     },
   );
+});
+
+describe("hiding related incidents on episodes (visitor view)", () => {
+  const EPISODE_WITHOUT_RELATED: JSONObject = episodeJson({
+    incidentIds: [OUTAGE_DATABASE, OUTAGE_API, OUTAGE_WEBSITE],
+  });
+
+  test("Incidents tab: folds grouped incidents into the episode card, shows affected resources by display name, and hides the related incidents section", async () => {
+    mockRespondToRead = (url: string): ReadResponse => {
+      if (url.includes("/incidents/")) {
+        return ok(incidentsAnswer("GroupedByEpisode"));
+      }
+      if (url.includes("/episodes/")) {
+        return ok(
+          episodesAnswer("GroupedByEpisode", [EPISODE_WITHOUT_RELATED]),
+        );
+      }
+      throw new Error(`Unexpected read: ${url}`);
+    };
+
+    await renderPage(IncidentList as PageComponent);
+
+    const outageCard: HTMLElement = cardOf("Infrastructure Outage");
+    expect(within(outageCard).getByText("Storefront")).toBeInTheDocument();
+    expect(within(outageCard).getByText("Public API")).toBeInTheDocument();
+    expect(within(outageCard).getByText("Orders database")).toBeInTheDocument();
+
+    // No related incidents fold and none of the grouped incidents' titles appear anywhere.
+    expect(
+      within(outageCard).queryByTestId("event-item-related-events"),
+    ).toBeNull();
+    expect(screen.queryByText("Website Monitor Outage")).toBeNull();
+    expect(screen.queryByText("API Monitor Outage")).toBeNull();
+    expect(screen.queryByText("Database Monitor Outage")).toBeNull();
+
+    // Standalone incident still renders as its own card.
+    expect(cardOf("Search is slow")).toBeInTheDocument();
+  });
+
+  test("Overview: folds grouped incidents into the episode card without showing related incidents, and shows the episode on uptime bar day clicks", async () => {
+    /*
+     * The uptime bars cover the page's last 10 days up to now, so the day it
+     * clicks, Nov 23, is drawn only near NOW: on the real clock the bar was
+     * gone once Nov 23 was more than 10 days ago. afterEach puts the real
+     * timers back.
+     */
+    jest.useFakeTimers();
+    jest.setSystemTime(NOW);
+
+    const declared: Date = new Date("2026-11-23T09:00:00.000Z");
+
+    mockRespondToRead = (): ReadResponse => {
+      return ok(
+        overviewAnswer({
+          mode: "GroupedByEpisode",
+          activeIncidents: [LONE_INCIDENT, ...OUTAGE_INCIDENTS],
+          activeEpisodes: [EPISODE_WITHOUT_RELATED],
+          timelineIncidents: [LONE_INCIDENT],
+          timelineEpisodes: [
+            {
+              _id: OUTAGE,
+              title: "Infrastructure Outage",
+              currentIncidentState: INVESTIGATING,
+              incidentSeverity: SEVERITY,
+              incidents: [
+                {
+                  declaredAt: dateTime(declared),
+                  monitors: [{ _id: WEBSITE_MONITOR }],
+                },
+              ],
+            },
+          ],
+        }),
+      );
+    };
+
+    await renderPage(Overview as PageComponent);
+
+    const outageCard: HTMLElement = cardOf("Infrastructure Outage");
+    expect(within(outageCard).getByText("Storefront")).toBeInTheDocument();
+    expect(
+      within(outageCard).queryByTestId("event-item-related-events"),
+    ).toBeNull();
+    expect(screen.queryByText("Website Monitor Outage")).toBeNull();
+    expect(screen.queryByText("API Monitor Outage")).toBeNull();
+    expect(screen.queryByText("Database Monitor Outage")).toBeNull();
+    expect(cardOf("Search is slow")).toBeInTheDocument();
+
+    // Clicking the uptime bar day shows the episode title, never the internal incident title.
+    const strips: Array<HTMLElement> =
+      screen.getAllByTestId("day-uptime-graph");
+    fireEvent.click(barOn(strips[0]!, "Nov 23, 2026"));
+
+    const dialog: HTMLElement = screen.getByRole("dialog");
+    expect(
+      within(dialog).getByTestId("uptime-day-incident-item"),
+    ).toHaveTextContent("Infrastructure Outage");
+    expect(within(dialog).queryByText("Website Monitor Outage")).toBeNull();
+  });
+
+  test("Episode detail page: shows affected resources and omits the related incidents list", async () => {
+    window.history.replaceState({}, "", `/incidents/${OUTAGE}`);
+
+    mockRespondToRead = (url: string): ReadResponse => {
+      if (url.includes(`/incidents/${STATUS_PAGE_ID}/${OUTAGE}`)) {
+        return ok({
+          ...incidentsAnswer("GroupedByEpisode"),
+          incidents: [],
+        });
+      }
+      if (url.includes(`/episodes/${STATUS_PAGE_ID}/${OUTAGE}`)) {
+        return ok(
+          episodesAnswer("GroupedByEpisode", [EPISODE_WITHOUT_RELATED]),
+        );
+      }
+      throw new Error(`Unexpected read: ${url}`);
+    };
+
+    await renderPage(IncidentDetail as PageComponent);
+
+    expect(screen.getByText("Infrastructure Outage")).toBeInTheDocument();
+    expect(screen.getByText("Storefront")).toBeInTheDocument();
+    expect(screen.getByText("Public API")).toBeInTheDocument();
+    expect(screen.getByText("Orders database")).toBeInTheDocument();
+    expect(screen.queryByTestId("event-item-related-events")).toBeNull();
+    expect(screen.queryByText("Website Monitor Outage")).toBeNull();
+  });
 });

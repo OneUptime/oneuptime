@@ -650,6 +650,7 @@ export function normalizeSecurityPlaybookStepConfig(
     case SecurityPlaybookActionType.SuspendOktaUser:
     case SecurityPlaybookActionType.EndOktaSessions:
     case SecurityPlaybookActionType.ContainCrowdStrikeHost:
+    case SecurityPlaybookActionType.QuarantineNeuVectorWorkload:
     case SecurityPlaybookActionType.DisableEntraIdUser:
     case SecurityPlaybookActionType.SignOutEntraIdUser:
     case SecurityPlaybookActionType.SuspendGoogleWorkspaceUser:
@@ -657,6 +658,7 @@ export function normalizeSecurityPlaybookStepConfig(
     case SecurityPlaybookActionType.UnsuspendOktaUser:
     case SecurityPlaybookActionType.LiftCrowdStrikeContainment:
     case SecurityPlaybookActionType.ReleaseDefenderDevice:
+    case SecurityPlaybookActionType.UnquarantineNeuVectorWorkload:
     case SecurityPlaybookActionType.EnableEntraIdUser:
     case SecurityPlaybookActionType.UnsuspendGoogleWorkspaceUser:
       return {

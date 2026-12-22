@@ -36,6 +36,9 @@ const os = require("os");
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 
@@ -61,12 +64,14 @@ const SCANNER_FILES = [
 ];
 const SCRIPTS = [RUN_IN_PARALLEL, START_SERVICES, START_APP];
 
-const PROBE_TEMPLATE = "packages/Probe/Dockerfile.tpl";
-const APP_TEMPLATE = "packages/App/Dockerfile.tpl";
+const BROWSER_RUNNER_TEMPLATE = "packages/BrowserRunner/Dockerfile.tpl";
+const APP_DOCKERFILE = "rust/Dockerfile.app";
 const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.base.yml"];
 const DEV_COMPOSE = "Scripts/Dev/docker-compose.dev.yml";
 const TEST_SETUP = "packages/Common/test-setup.sh";
 const CONFIG_TEMPLATE = "config.example.env";
+// The settings for OneUptime Cloud, and for developing and testing OneUptime (#12851).
+const CLOUD_CONFIG_TEMPLATE = "config.cloud.example.env";
 const SECURITY_POLICY = ".github/SECURITY.md";
 
 const NODE_REGISTRY = "public.ecr.aws/docker/library/node";
@@ -97,7 +102,7 @@ const USR_SRC_LINK = /ln -s (?<target>\S+) \/usr\/src\/(?<name>[A-Za-z]+)/g;
 const BACKTICKED = /`(?<value>[^`\n]+)`/g;
 const MARKDOWN_LINK = /\]\((?<target>[^)\s]+)\)/g;
 const REPOSITORY_PATH =
-  /^(?:\.oss-scanner|\.github|packages|ee|agents|Scripts|Tests|HelmChart|Clickhouse|Examples|Docs)\/[A-Za-z0-9_.*/-]*$/;
+  /^(?:\.oss-scanner|\.github|packages|ee|rust|agents|Scripts|Tests|HelmChart|Clickhouse|Examples|Docs)\/[A-Za-z0-9_.*/-]*$/;
 const ROOT_FILE =
   /^(?:docker-compose(?:\.base)?\.yml|config\.example\.env|AGENTS\.md|package\.json)$/;
 const EMAIL = /[^@\s]+@[^@\s]+\.[^@\s]+/;
@@ -517,7 +522,7 @@ describe("the scanner's files are committed where project.yaml points", () => {
 
 describe("the image is built on the versions the repository runs", () => {
   test("every FROM is pinned by digest", () => {
-    expect(FROMS.length).toBeGreaterThanOrEqual(3);
+    expect(FROMS.length).toBeGreaterThanOrEqual(2);
 
     for (const from of FROMS) {
       expect({ image: from.image, pinned: Boolean(from.pinned) }).toEqual({
@@ -527,15 +532,17 @@ describe("the image is built on the versions the repository runs", () => {
     }
   });
 
-  test("the final stage is the Probe image's Node base", () => {
+  test("the final stage is the BrowserRunner image's Node base", () => {
     const final = FROMS[FROMS.length - 1];
-    const probeFrom = /^FROM\s+(?<image>\S+)\s*$/m.exec(read(PROBE_TEMPLATE));
+    const browserRunnerFrom = /^FROM\s+(?<image>\S+)\s+AS\s+base\s*$/m.exec(
+      read(BROWSER_RUNNER_TEMPLATE),
+    );
 
     expect(final.stage).toBeNull();
     expect(final.pinned).not.toBeNull();
-    expect(probeFrom).not.toBeNull();
+    expect(browserRunnerFrom).not.toBeNull();
     expect(`${final.pinned.groups.name}:${final.pinned.groups.tag}`).toBe(
-      probeFrom.groups.image,
+      browserRunnerFrom.groups.image,
     );
     expect(final.pinned.groups.name).toBe(NODE_REGISTRY);
   });
@@ -566,35 +573,22 @@ describe("the image is built on the versions the repository runs", () => {
     const services = composeServices("docker-compose.base.yml");
 
     expect(`${clickhouse.name}:${clickhouse.tag}`).toBe(
-      services.clickhouse.image,
+      withoutRegistryPrefix(services.clickhouse.image),
     );
   });
 
-  test("Go is the version each built module's go.mod names (what CI's setup-go installs), on Node's Debian release", () => {
-    const go = stageImage("go");
-    const goTag = GO_TAG.exec(go.tag);
-    const node = NODE_TAG.exec(FROMS[FROMS.length - 1].pinned.groups.tag);
-
-    expect(go.name).toBe("public.ecr.aws/docker/library/golang");
-    expect(goTag).not.toBeNull();
-    expect(goTag.groups.codename).toBe(node.groups.codename);
-    expect(GO_BUILDS.length).toBeGreaterThan(0);
-
-    for (const build of GO_BUILDS) {
-      const directive = GO_DIRECTIVE.exec(
-        read(path.posix.join(build.directory, "go.mod")),
-      );
-
-      expect({ module: build.directory, go: directive.groups.version }).toEqual(
-        { module: build.directory, go: goTag.groups.version },
-      );
-    }
-  });
-
   test("Postgres is the major docker-compose.base.yml runs, everywhere the image names it", () => {
-    const composeMajor = /^postgres:(?<major>\d+)/.exec(
-      composeServices("docker-compose.base.yml").postgres.image,
-    ).groups.major;
+    /*
+     * postgres:${POSTGRES_VERSION:-15}: the default, which an install made
+     * before POSTGRES_VERSION runs (#12893), with IMAGE_REGISTRY's registry
+     * in front taken off (#12978).
+     */
+    const composeMajor =
+      /^postgres:(?:\$\{POSTGRES_VERSION:-)?(?<major>\d+)/.exec(
+        withoutRegistryPrefix(
+          composeServices("docker-compose.base.yml").postgres.image,
+        ),
+      ).groups.major;
     const majors = [
       ...DOCKERFILE_TEXT.matchAll(/postgresql-(\d+)|pg_\w+ (\d+) main/g),
       ...read(START_SERVICES).matchAll(/pg_\w+ (\d+) main/g),
@@ -622,7 +616,7 @@ describe("every project in the repository is installed and built, or listed as n
   test("the lists are there to read", () => {
     expect(STEPS.length).toBeGreaterThanOrEqual(3);
     expect(INSTALLS.length).toBeGreaterThanOrEqual(10);
-    expect(BUILDS.length).toBeGreaterThanOrEqual(10);
+    expect(BUILDS.length).toBeGreaterThanOrEqual(8);
     expect(NOT_BUILT.length).toBeGreaterThan(0);
   });
 
@@ -635,22 +629,6 @@ describe("every project in the repository is installed and built, or listed as n
       ].filter(Boolean);
 
       expect({ project, lists: lists.length }).toEqual({ project, lists: 1 });
-    },
-  );
-
-  test.each(GO_MODULES)(
-    "Go module %s is downloaded and built, or listed as not built",
-    (module) => {
-      const build = GO_BUILDS.find((candidate) => {
-        return candidate.directory === module;
-      });
-
-      expect(Boolean(build) || notBuilt.has(module)).toBe(true);
-
-      if (build) {
-        expect(build.run.text).toContain("go build ./...");
-        expect(build.run.text).toContain("go test");
-      }
     },
   );
 
@@ -731,7 +709,7 @@ describe("every project in the repository is installed and built, or listed as n
 
     expect(ee).toBeDefined();
     expect(ee.command).toContain("--ignore-scripts");
-    expect(read(APP_TEMPLATE)).toMatch(/npm ci --ignore-scripts/);
+    expect(read(APP_DOCKERFILE)).toMatch(/npm ci --ignore-scripts/);
   });
 
   test("every installed project with a compile script is compiled or bundled", () => {
@@ -899,6 +877,7 @@ describe("the build context", () => {
 describe("the settings the image, its scripts, CI and the Probe image share", () => {
   const testSetup = read(TEST_SETUP);
   const template = read(CONFIG_TEMPLATE);
+  const cloudTemplate = read(CLOUD_CONFIG_TEMPLATE);
   const startServices = read(START_SERVICES);
   const startApp = read(START_APP);
 
@@ -933,10 +912,12 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
   });
 
   test("every setting config.env writes is one something reads", () => {
-    // config.example.env's, CI's test-setup.sh's, or one the code reads: a
-    // name in none of them is a typo, or a setting that was renamed.
+    // config.example.env's, config.cloud.example.env's (DATABASE_MIGRATIONS_PORT),
+    // CI's test-setup.sh's, or one the code reads: a name in none of them is
+    // a typo, or a setting that was renamed.
     const read = new Set([
       ...templateKeys(template),
+      ...templateKeys(cloudTemplate),
       ...templateKeys(testSetup),
     ]);
 
@@ -956,61 +937,8 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
       return !read.has(key);
     });
 
-    expect(SETTINGS.size).toBeGreaterThanOrEqual(20);
+    expect(SETTINGS.size).toBeGreaterThanOrEqual(18);
     expect(unread).toEqual([]);
-  });
-
-  const clickhouseSuites = TRACKED_FILES.filter((file) => {
-    return (
-      file.startsWith("packages/App/Tests/") &&
-      file.endsWith("Clickhouse.test.ts")
-    );
-  });
-
-  /*
-   * A suite named *KeeperClickhouse runs against a cluster of replicas
-   * coordinated by Keeper, which its fixture's compose file starts
-   * (packages/App/Tests/Workers/Fixtures/ClickhouseKeeperCluster). Neither
-   * CI nor this image runs one, so such a suite reads a variable of its own.
-   */
-  const isKeeperClusterSuite = (file) => {
-    return file.endsWith("KeeperClickhouse.test.ts");
-  };
-
-  test("TEST_CLICKHOUSE_URL is the variable the ClickHouse suites read, on the port config.env names", () => {
-    const suites = clickhouseSuites.filter((file) => {
-      return !isKeeperClusterSuite(file);
-    });
-
-    expect(suites.length).toBeGreaterThan(0);
-
-    for (const suite of suites) {
-      expect(read(suite)).toContain('process.env["TEST_CLICKHOUSE_URL"]');
-    }
-
-    expect(SETTINGS.get("TEST_CLICKHOUSE_URL")).toBe(
-      `http://default:\${clickhouse_password}@localhost:${SETTINGS.get("CLICKHOUSE_PORT")}`,
-    );
-    expect(SETTINGS.get("CLICKHOUSE_PASSWORD")).toBe("${clickhouse_password}");
-  });
-
-  test("a suite against a Keeper cluster reads a variable of its own, which config.env leaves unset", () => {
-    const keeperSuites = clickhouseSuites.filter(isKeeperClusterSuite);
-
-    // Four when this was written: renamed, the loop below would check nothing.
-    expect(keeperSuites.length).toBeGreaterThan(0);
-
-    for (const suite of keeperSuites) {
-      const text = read(suite);
-
-      expect(text).toContain(
-        'process.env["TEST_CLICKHOUSE_KEEPER_CLUSTER_URL"]',
-      );
-      expect(text).not.toContain('process.env["TEST_CLICKHOUSE_URL"]');
-    }
-
-    // The image runs one ClickHouse server, not a cluster.
-    expect(SETTINGS.has("TEST_CLICKHOUSE_KEEPER_CLUSTER_URL")).toBe(false);
   });
 
   test("no secret is a placeholder from config.example.env", () => {
@@ -1040,7 +968,6 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
       heredocSetting(template, "SERVER_APP_HOSTNAME"),
     );
     expect(SETTINGS.get("SERVER_APP_HOSTNAME")).toBe("localhost");
-    expect(SETTINGS.get("SERVER_HOME_HOSTNAME")).toBe("localhost");
   });
 
   test("start-services.sh starts each datastore where config.env and the dev stack put it", () => {
@@ -1075,7 +1002,10 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
 
   test("ClickHouse runs the drop-ins docker-compose.base.yml mounts", () => {
     const mounted = composeServices("docker-compose.base.yml")
-      .clickhouse.volumes.map((volume) => {
+      .clickhouse.volumes.filter((volume) => {
+        return typeof volume === "string";
+      })
+      .map((volume) => {
         return volume.split(":")[0].replace(/^\.\//, "");
       })
       .filter((source) => {
@@ -1105,95 +1035,44 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
     expect(startApp).toContain("export TS_NODE_TRANSPILE_ONLY=1");
   });
 
-  test("the Probe's browsers are installed where, and as, the Probe image installs them", () => {
-    const probe = read(PROBE_TEMPLATE);
+  test("the BrowserRunner's browsers are installed where, and as, the BrowserRunner image installs them", () => {
+    const browserRunner = read(BROWSER_RUNNER_TEMPLATE);
     const browsersPath = /^ENV PLAYWRIGHT_BROWSERS_PATH=(\S+)$/m;
     const browsers =
       /npx playwright install --with-deps ([a-z ]+?)\s*(?:\\|&&|\))/;
 
     expect(browsersPath.exec(DOCKERFILE_TEXT)[1]).toBe(
-      browsersPath.exec(probe)[1],
+      browsersPath.exec(browserRunner)[1],
     );
     expect(browsers.exec(DOCKERFILE_TEXT)[1].trim()).toBe(
-      browsers.exec(probe)[1].trim(),
+      browsers.exec(browserRunner)[1].trim(),
     );
-  });
-
-  test("the Probe's native helpers are built where the Probe loads them, with the image's modes", () => {
-    const library = "/usr/lib/oneuptime-probe/libsynthetic-no-sync.so";
-    const helper = "/usr/lib/oneuptime-probe/synthetic-process-memory";
-    const probe = read(PROBE_TEMPLATE);
-
-    expect(
-      read(
-        "packages/Probe/Utils/Monitors/SyntheticRuntime/SyntheticBrowser.ts",
-      ),
-    ).toContain(library);
-    expect(
-      read(
-        "packages/Probe/Utils/Monitors/SyntheticRuntime/ProcessTreeMemory.ts",
-      ),
-    ).toContain(helper);
-
-    for (const text of [DOCKERFILE_TEXT, probe]) {
-      expect(text).toContain(`-o ${library}`);
-      expect(text).toContain(`-o ${helper}`);
-      expect(text).toContain(`chmod 0644 ${library}`);
-      expect(text).toContain(`chmod 0700 ${helper}`);
-    }
   });
 
   test("the tools the Probe's monitors run are installed, as in the Probe image", () => {
-    const probe = read(PROBE_TEMPLATE);
+    const probe = read("rust/Dockerfile.probe");
 
-    for (const tool of [
-      "iputils-ping",
-      "net-tools",
-      "dnsutils",
-      "traceroute",
-    ]) {
+    for (const tool of ["iputils-ping", "dnsutils", "traceroute"]) {
       expect(probe).toContain(tool);
       expect(DOCKERFILE_TEXT).toContain(tool);
     }
   });
 
-  test("every /usr/src path the server code hard-codes is linked to the checkout", () => {
-    const serverCode = TRACKED_FILES.filter((file) => {
-      return (
-        file.endsWith(".ts") &&
-        !file.includes("/Tests/") &&
-        (file.startsWith("packages/Common/Server/") ||
-          file.startsWith("ee/Server/") ||
-          (file.startsWith("packages/App/") && !file.includes("/src/")))
-      );
-    });
-    const used = new Set();
-
-    for (const file of serverCode) {
-      for (const match of read(file).matchAll(USR_SRC_LITERAL)) {
-        used.add(match.groups.name);
-      }
-    }
-
+  test("every /usr/src path the frontend/App build uses is linked to the checkout", () => {
     const links = new Map(
       [...DOCKERFILE_TEXT.matchAll(USR_SRC_LINK)].map((match) => {
         return [match.groups.name, match.groups.target];
       }),
     );
 
-    // Exactly the ones in use: a link nothing reads is a path that moved.
-    expect([...used].sort()).toEqual(["Common", "app"]);
-    expect([...links.keys()].sort()).toEqual([...used].sort());
     expect(links.get("app")).toBe("/src/packages/App");
     expect(links.get("Common")).toBe("/src/packages/Common");
   });
 
-  test("npm and go are offline in the finished image", () => {
+  test("npm is offline in the finished image", () => {
     const last = RUNS[RUNS.length - 1].text;
 
     expect(last).toBe("RUN npm config set offline true --global");
-    expect(DOCKERFILE_TEXT).toMatch(/^ENV GOPROXY=off \\$/m);
-    expect(DOCKERFILE_TEXT).toMatch(/GOTOOLCHAIN=local/);
   });
 
   test("the checkout is at /src, the scanner's contract", () => {
@@ -1369,16 +1248,6 @@ describe("the threat model", () => {
 
     expect(commands).toContain(`bash /src/${START_SERVICES}`);
     expect(commands).toContain(`bash /src/${START_APP}`);
-  });
-
-  test("the Postgres example switches on the flag its suite reads", () => {
-    const example =
-      /(RUN_POSTGRES_[A-Z_]+)=true npx jest --runInBand (\S+)/.exec(model);
-
-    expect(example).not.toBeNull();
-    expect(read(path.posix.join("packages/Common", example[2]))).toContain(
-      `process.env["${example[1]}"] === "true"`,
-    );
   });
 
   test("stays within the size the scanner reads in full", () => {

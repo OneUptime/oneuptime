@@ -755,21 +755,22 @@ describe("Forms strings in every Dashboard locale", () => {
       expect(inThisOrder).toEqual(inEnglishOrder);
     });
 
-    test("names the product in the product menu, after Runbooks", () => {
+    /*
+     * The Dashboard's locale files keep their keys sorted (#13335): every
+     * language in en.json's order, which sorts each object's keys. The two
+     * Forms keys sit side by side, in their sorted place among the
+     * products'.
+     */
+    test("names the product in the product menu, its keys together in their sorted place", () => {
       const items: Record<string, unknown> = (
         translations["navbar"] as Record<string, Record<string, unknown>>
       )["items"] as Record<string, unknown>;
       const itemKeys: Array<string> = Object.keys(items);
+      const formsIndex: number = itemKeys.indexOf("formsDescription");
 
-      expect(
-        itemKeys.slice(itemKeys.indexOf("runbooksDescription") + 1),
-      ).toEqual(expect.arrayContaining(["formsTitle", "formsDescription"]));
-      expect(itemKeys[itemKeys.indexOf("runbooksDescription") + 1]).toBe(
-        "formsTitle",
-      );
-      expect(itemKeys[itemKeys.indexOf("runbooksDescription") + 2]).toBe(
-        "formsDescription",
-      );
+      expect(formsIndex).toBeGreaterThan(-1);
+      expect(itemKeys[formsIndex + 1]).toBe("formsTitle");
+      expect(itemKeys).toEqual([...itemKeys].sort());
 
       for (const key of ["formsTitle", "formsDescription"]) {
         const value: unknown = items[key];

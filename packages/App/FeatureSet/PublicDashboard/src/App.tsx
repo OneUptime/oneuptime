@@ -13,7 +13,12 @@ import PublicDashboardUtil, {
 } from "./Utils/PublicDashboard";
 import DashboardThemeUtil from "./Utils/DashboardTheme";
 import { PUBLIC_DASHBOARD_API_URL } from "./Utils/Config";
+import { getDashboardImageUrl } from "./Utils/DashboardImages";
 import API from "./Utils/API";
+import {
+  PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
+  PUBLIC_DASHBOARD_IMAGES_FIELD,
+} from "Common/Types/Dashboard/PublicDashboardImages";
 import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -148,6 +153,7 @@ const App: () => JSX.Element = () => {
   const [error, setError] = useState<string | null>(null);
   const [dashboardId, setDashboardId] = useState<ObjectID | null>(null);
   const [dashboardName, setDashboardName] = useState<string>("Dashboard");
+  const [dashboardLogoUrl, setDashboardLogoUrl] = useState<string | null>(null);
   const [isPublicDashboard, setIsPublicDashboard] = useState<boolean>(false);
   const [isForbidden, setIsForbidden] = useState<boolean>(false);
   /*
@@ -223,12 +229,17 @@ const App: () => JSX.Element = () => {
       // Back from single sign-on: the session first, so the metadata knows it.
       setSignInError(await exchangeLoginCodeInAddress(id));
 
-      // Fetch dashboard metadata
+      /*
+       * Fetch dashboard metadata, its images named by their files: each is
+       * drawn from its own route, which the browser keeps (#12479).
+       */
       const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
         url: URL.fromString(PUBLIC_DASHBOARD_API_URL.toString()).addRoute(
           `/metadata/${id.toString()}`,
         ),
-        data: {},
+        data: {
+          [PUBLIC_DASHBOARD_IMAGES_FIELD]: PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
+        },
         headers: {},
       });
 
@@ -283,15 +294,22 @@ const App: () => JSX.Element = () => {
         setDashboardName(name);
         document.title = pageTitle;
 
-        // Set favicon if available
-        const faviconData: JSONObject | null =
-          (response.data["faviconFile"] as JSONObject) || null;
-        if (faviconData && faviconData["file"]) {
-          const fileData: string = faviconData["file"] as string;
-          const fileType: string =
-            (faviconData["fileType"] as string) || "image/png";
-          const faviconUrl: string = `data:${fileType};base64,${fileData}`;
+        setDashboardLogoUrl(
+          getDashboardImageUrl({
+            route: "logo",
+            dashboardId: id.toString(),
+            fileId: response.data["logoFileId"],
+          }),
+        );
 
+        // Set favicon if available
+        const faviconUrl: string | null = getDashboardImageUrl({
+          route: "favicon",
+          dashboardId: id.toString(),
+          fileId: response.data["faviconFileId"],
+        });
+
+        if (faviconUrl) {
           let linkElement: HTMLLinkElement | null =
             document.querySelector('link[rel="icon"]');
 
@@ -489,7 +507,12 @@ const App: () => JSX.Element = () => {
 
         <PageRoute
           path={RouteMap[PageMap.MASTER_PASSWORD]?.toString() || ""}
-          element={<MasterPassword dashboardName={dashboardName} />}
+          element={
+            <MasterPassword
+              dashboardName={dashboardName}
+              logoUrl={dashboardLogoUrl}
+            />
+          }
         />
 
         <PageRoute
@@ -529,7 +552,12 @@ const App: () => JSX.Element = () => {
 
         <PageRoute
           path={RouteMap[PageMap.PREVIEW_MASTER_PASSWORD]?.toString() || ""}
-          element={<MasterPassword dashboardName={dashboardName} />}
+          element={
+            <MasterPassword
+              dashboardName={dashboardName}
+              logoUrl={dashboardLogoUrl}
+            />
+          }
         />
 
         <PageRoute

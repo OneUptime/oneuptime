@@ -57,6 +57,11 @@ jest.mock("../hooks/useProject", () => {
     useProject: (): ProjectContextValue => {
       return ReactModule.useContext(mockProjectContext)!;
     },
+    useSelectedProjectId: (): string | null => {
+      const ctx: ProjectContextValue | null =
+        ReactModule.useContext(mockProjectContext);
+      return ctx?.activeProject?._id ?? null;
+    },
   };
 });
 
@@ -783,10 +788,12 @@ test("Home shortcuts select the requested Inbox category and filter without addi
     initialFilter: "active",
   });
   await fireEvent.press(screen.getByTestId("inbox-category-incidents"));
+  expect(screen.getByText("Production incident list")).toBeTruthy();
   expect(navigationRef.getCurrentRoute()?.params).toEqual({
     initialView: "incidents",
-    initialSegment: "incidents",
-    initialFilter: "all",
+    initialSegment: undefined,
+    initialFilter: undefined,
+    initialCaseFilter: undefined,
   });
 });
 

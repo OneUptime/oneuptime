@@ -10,7 +10,7 @@ const StatusPagePage: FunctionComponent<PageComponentProps> = (
   return (
     <Page
       {...props}
-      className="w-full p-0 mt-3 mb-10 sm:mt-5 sm:mb-12"
+      className="w-full p-0 mt-4 mb-10 sm:mt-6 sm:mb-12"
       /*
        * The browser tab is named after the status page, never OneUptime:
        * "Acme Status | Overview - Incidents", and the Overview "Acme

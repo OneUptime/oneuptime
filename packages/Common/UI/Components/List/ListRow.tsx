@@ -5,11 +5,12 @@ import Field from "../Detail/Field";
 import DragHandle from "../Table/DragHandle";
 import GenericObject from "../../../Types/GenericObject";
 import React, { ReactElement, useState, useEffect } from "react";
-import {
-  Draggable,
+// Type-only: List hands down the library it loaded (DragAndDropLoader).
+import type {
   DraggableProvided,
   DraggableStateSnapshot,
 } from "react-beautiful-dnd";
+import { DragAndDropLibrary } from "../DragAndDrop/DragAndDropLoader";
 
 export interface ListDetailProps {
   showDetailsInNumberOfColumns?: number | undefined;
@@ -30,6 +31,11 @@ export interface ComponentProps<T extends GenericObject> {
   // What the card is, for its grip's accessible name.
   itemLabel?: string | undefined;
   listDetailOptions?: ListDetailProps | undefined;
+  /*
+   * The drag-and-drop library, once List has loaded it: until then the card
+   * is drawn as it will look, its grip included, and drags once it is there.
+   */
+  dragAndDrop?: DragAndDropLibrary | null | undefined;
 }
 
 type ListRowFunction = <T extends GenericObject>(
@@ -115,7 +121,10 @@ const ListRow: ListRowFunction = <T extends GenericObject>(
     );
   };
 
-  if (props.enableDragAndDrop && props.dragDropIdField) {
+  const Draggable: DragAndDropLibrary["Draggable"] | undefined =
+    props.enableDragAndDrop ? props.dragAndDrop?.Draggable : undefined;
+
+  if (Draggable && props.dragDropIdField) {
     return (
       <Draggable
         draggableId={props.item[props.dragDropIdField]?.toString() || ""}

@@ -1,0 +1,508 @@
+{
+ "messages": {
+  "notAllowed": "A fire drill tests every on-call policy this failure pages, so it needs you to be able to test each of them: that is, to edit them. Ask a Project Admin, or the policies' owners.",
+  "nothingToPage": "Nothing this monitor opens pages an on-call policy, so a fire drill has nothing to test. Add an on-call policy to an incident or alert of its criteria, or an on-call rule that matches one.",
+  "failureChanged": "This monitor's criteria or on-call rules changed since the fire drill was opened, so nothing was paged. Open the fire drill again to see what it pages now.",
+  "declaredKeyPart": "declared"
+ },
+ "keys": [
+  {
+   "input": {
+    "criteriaId": "c1c1c1c1-0000-4000-8000-000000000001",
+    "recordKind": "Incident",
+    "templateId": "7e7e7e7e-0000-4000-8000-000000000001",
+    "index": 0
+   },
+   "key": "c1c1c1c1-0000-4000-8000-000000000001:Incident:7e7e7e7e-0000-4000-8000-000000000001:0"
+  },
+  {
+   "input": {
+    "criteriaId": "c1c1c1c1-0000-4000-8000-000000000001",
+    "recordKind": "Alert",
+    "index": 3
+   },
+   "key": "c1c1c1c1-0000-4000-8000-000000000001:Alert::3"
+  },
+  {
+   "input": {
+    "criteriaId": "c1c1c1c1-0000-4000-8000-000000000002",
+    "recordKind": "Incident",
+    "templateId": "",
+    "index": 12,
+    "isDeclared": true
+   },
+   "key": "c1c1c1c1-0000-4000-8000-000000000002:Incident::12:declared"
+  },
+  {
+   "input": {
+    "criteriaId": "c1c1c1c1-0000-4000-8000-000000000002",
+    "recordKind": "Incident",
+    "templateId": "7e7e7e7e-0000-4000-8000-000000000002",
+    "index": 1,
+    "isDeclared": false
+   },
+   "key": "c1c1c1c1-0000-4000-8000-000000000002:Incident:7e7e7e7e-0000-4000-8000-000000000002:1"
+  }
+ ],
+ "results": {
+  "empty": {
+   "monitorId": "m",
+   "monitorName": "API",
+   "criteria": []
+  },
+  "mixed": {
+   "monitorId": "m",
+   "monitorName": "API",
+   "criteria": [
+    {
+     "id": "c1c1c1c1-0000-4000-8000-000000000001",
+     "name": "Is offline",
+     "events": [
+      {
+       "kind": "Incident",
+       "title": "API is down",
+       "severityName": "Critical",
+       "owners": {},
+       "ownerRules": [],
+       "rules": [],
+       "policies": [
+        {
+         "id": "90909090-0000-4000-8000-000000000001",
+         "name": "Primary",
+         "isHidden": false,
+         "isNamedByCriteria": true,
+         "ruleIds": [],
+         "levelCount": 1
+        },
+        {
+         "id": "90909090-0000-4000-8000-000000000002",
+         "name": "",
+         "isHidden": true,
+         "isNamedByCriteria": true,
+         "ruleIds": [],
+         "levelCount": 1
+        }
+       ],
+       "statusPages": [],
+       "id": "7e7e7e7e-0000-4000-8000-000000000001",
+       "severityId": "5e5e5e5e-0000-4000-8000-000000000001"
+      },
+      {
+       "kind": "Alert",
+       "title": "API is slow",
+       "severityName": "Minor",
+       "owners": {},
+       "ownerRules": [],
+       "rules": [],
+       "policies": [
+        {
+         "id": "90909090-0000-4000-8000-000000000003",
+         "name": "Secondary",
+         "isHidden": false,
+         "isNamedByCriteria": true,
+         "ruleIds": [],
+         "levelCount": 1
+        }
+       ],
+       "statusPages": [],
+       "id": "7e7e7e7e-0000-4000-8000-000000000002",
+       "severityId": "5e5e5e5e-0000-4000-8000-000000000002",
+       "declares": {
+        "rule": {
+         "id": "12121212-0000-4000-8000-000000000001",
+         "name": "Declare after 5"
+        },
+        "waitInMinutes": 5,
+        "incident": {
+         "kind": "Incident",
+         "title": "Declared",
+         "severityName": "Critical",
+         "owners": {},
+         "ownerRules": [],
+         "rules": [],
+         "policies": [
+          {
+           "id": "90909090-0000-4000-8000-000000000001",
+           "name": "Primary",
+           "isHidden": false,
+           "isNamedByCriteria": true,
+           "ruleIds": [],
+           "levelCount": 1
+          }
+         ],
+         "statusPages": [],
+         "severityId": "5e5e5e5e-0000-4000-8000-000000000001"
+        }
+       }
+      },
+      {
+       "kind": "Incident",
+       "title": "No policies",
+       "severityName": "Critical",
+       "owners": {},
+       "ownerRules": [],
+       "rules": [],
+       "policies": [],
+       "statusPages": [],
+       "id": "7e7e7e7e-0000-4000-8000-000000000003",
+       "severityId": "5e5e5e5e-0000-4000-8000-000000000001"
+      },
+      {
+       "kind": "Incident",
+       "title": "No severity",
+       "severityName": "Critical",
+       "owners": {},
+       "ownerRules": [],
+       "rules": [],
+       "policies": [
+        {
+         "id": "90909090-0000-4000-8000-000000000001",
+         "name": "Primary",
+         "isHidden": false,
+         "isNamedByCriteria": true,
+         "ruleIds": [],
+         "levelCount": 1
+        }
+       ],
+       "statusPages": [],
+       "id": "7e7e7e7e-0000-4000-8000-000000000003"
+      }
+     ]
+    },
+    {
+     "id": "c1c1c1c1-0000-4000-8000-000000000002",
+     "name": "Is degraded",
+     "events": [
+      {
+       "kind": "Incident",
+       "title": "Hidden",
+       "severityName": "Critical",
+       "owners": {},
+       "ownerRules": [],
+       "rules": [],
+       "policies": [
+        {
+         "id": "90909090-0000-4000-8000-000000000001",
+         "name": "Primary",
+         "isHidden": false,
+         "isNamedByCriteria": true,
+         "ruleIds": [],
+         "levelCount": 1
+        }
+       ],
+       "statusPages": [],
+       "isHidden": true,
+       "id": "7e7e7e7e-0000-4000-8000-000000000001",
+       "severityId": "5e5e5e5e-0000-4000-8000-000000000001",
+       "declares": {
+        "rule": {
+         "id": "12121212-0000-4000-8000-000000000001",
+         "name": ""
+        },
+        "waitInMinutes": 0,
+        "incident": {
+         "kind": "Incident",
+         "title": "Down",
+         "severityName": "Critical",
+         "owners": {},
+         "ownerRules": [],
+         "rules": [],
+         "policies": [
+          {
+           "id": "90909090-0000-4000-8000-000000000001",
+           "name": "Primary",
+           "isHidden": false,
+           "isNamedByCriteria": true,
+           "ruleIds": [],
+           "levelCount": 1
+          }
+         ],
+         "statusPages": [],
+         "severityId": "5e5e5e5e-0000-4000-8000-000000000001"
+        }
+       }
+      },
+      {
+       "kind": "Alert",
+       "title": "Declares nothing drillable",
+       "severityName": "Critical",
+       "owners": {},
+       "ownerRules": [],
+       "rules": [],
+       "policies": [],
+       "statusPages": [],
+       "severityId": "5e5e5e5e-0000-4000-8000-000000000002",
+       "declares": {
+        "rule": {
+         "id": "12121212-0000-4000-8000-000000000001",
+         "name": "Now"
+        },
+        "waitInMinutes": 0,
+        "incident": {
+         "kind": "Incident",
+         "title": "No policies",
+         "severityName": "Critical",
+         "owners": {},
+         "ownerRules": [],
+         "rules": [],
+         "policies": [],
+         "statusPages": [],
+         "severityId": "5e5e5e5e-0000-4000-8000-000000000001"
+        }
+       }
+      },
+      {
+       "kind": "Alert",
+       "title": "Old answer",
+       "severityName": "Critical",
+       "owners": {},
+       "ownerRules": [],
+       "rules": [],
+       "policies": [
+        {
+         "id": "90909090-0000-4000-8000-000000000002",
+         "name": "Pager",
+         "isHidden": false,
+         "isNamedByCriteria": true,
+         "ruleIds": [],
+         "levelCount": 1
+        }
+       ],
+       "statusPages": [],
+       "severityId": "5e5e5e5e-0000-4000-8000-000000000002",
+       "declares": {
+        "rule": {
+         "id": "12121212-0000-4000-8000-000000000001",
+         "name": "Now"
+        },
+        "waitInMinutes": 0,
+        "incident": {
+         "kind": "Incident",
+         "title": "Declared now",
+         "severityName": "Critical",
+         "owners": {},
+         "ownerRules": [],
+         "rules": [],
+         "policies": [
+          {
+           "id": "90909090-0000-4000-8000-000000000003",
+           "name": "Third",
+           "isHidden": false,
+           "isNamedByCriteria": true,
+           "ruleIds": [],
+           "levelCount": 1
+          }
+         ],
+         "statusPages": [],
+         "id": "7e7e7e7e-0000-4000-8000-000000000002",
+         "severityId": "5e5e5e5e-0000-4000-8000-000000000001",
+         "isHidden": false
+        }
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "failures": {
+  "empty": [],
+  "mixed": [
+   {
+    "key": "c1c1c1c1-0000-4000-8000-000000000001:Incident:7e7e7e7e-0000-4000-8000-000000000001:0",
+    "criteriaId": "c1c1c1c1-0000-4000-8000-000000000001",
+    "eventTitle": "API is down",
+    "declaration": null
+   },
+   {
+    "key": "c1c1c1c1-0000-4000-8000-000000000001:Alert:7e7e7e7e-0000-4000-8000-000000000002:1",
+    "criteriaId": "c1c1c1c1-0000-4000-8000-000000000001",
+    "eventTitle": "API is slow",
+    "declaration": null
+   },
+   {
+    "key": "c1c1c1c1-0000-4000-8000-000000000001:Incident:7e7e7e7e-0000-4000-8000-000000000002:1:declared",
+    "criteriaId": "c1c1c1c1-0000-4000-8000-000000000001",
+    "eventTitle": "Declared",
+    "declaration": {
+     "ruleName": "Declare after 5",
+     "waitInMinutes": 5
+    }
+   },
+   {
+    "key": "c1c1c1c1-0000-4000-8000-000000000002:Alert::2",
+    "criteriaId": "c1c1c1c1-0000-4000-8000-000000000002",
+    "eventTitle": "Old answer",
+    "declaration": null
+   },
+   {
+    "key": "c1c1c1c1-0000-4000-8000-000000000002:Incident::2:declared",
+    "criteriaId": "c1c1c1c1-0000-4000-8000-000000000002",
+    "eventTitle": "Declared now",
+    "declaration": {
+     "ruleName": "Now",
+     "waitInMinutes": 0
+    }
+   }
+  ]
+ },
+ "hasDrill": {
+  "empty": false,
+  "mixed": true
+ },
+ "tooSoon": [
+  {
+   "input": {
+    "policyName": "Primary",
+    "waitInSeconds": 300
+   },
+   "message": "On-call policy Primary was tested a moment ago, so the fire drill was not started. Wait 5 minutes, then run it again."
+  },
+  {
+   "input": {
+    "policyName": "",
+    "waitInSeconds": 300
+   },
+   "message": "An on-call policy of this fire drill was tested a moment ago, so the fire drill was not started. Wait 5 minutes, then run it again."
+  },
+  {
+   "input": {
+    "policyName": "Primary",
+    "waitInSeconds": 59.2
+   },
+   "message": "On-call policy Primary was tested a moment ago, so the fire drill was not started. Wait 1 minute, then run it again."
+  },
+  {
+   "input": {
+    "policyName": "Primary",
+    "waitInSeconds": 0
+   },
+   "message": "On-call policy Primary was tested a moment ago, so the fire drill was not started. Wait 1 second, then run it again."
+  },
+  {
+   "input": {
+    "policyName": "P",
+    "waitInSeconds": 61
+   },
+   "message": "On-call policy P was tested a moment ago, so the fire drill was not started. Wait 2 minutes, then run it again."
+  },
+  {
+   "input": {
+    "policyName": "P",
+    "waitInSeconds": 1
+   },
+   "message": "On-call policy P was tested a moment ago, so the fire drill was not started. Wait 1 second, then run it again."
+  },
+  {
+   "input": {
+    "policyName": "P",
+    "waitInSeconds": 60
+   },
+   "message": "On-call policy P was tested a moment ago, so the fire drill was not started. Wait 1 minute, then run it again."
+  },
+  {
+   "input": {
+    "policyName": "P",
+    "waitInSeconds": 3600
+   },
+   "message": "On-call policy P was tested a moment ago, so the fire drill was not started. Wait 60 minutes, then run it again."
+  }
+ ],
+ "readKey": [
+  {
+   "input": {
+    "undefined": true
+   },
+   "key": null
+  },
+  {
+   "input": null,
+   "key": null
+  },
+  {
+   "input": 5,
+   "key": null
+  },
+  {
+   "input": true,
+   "key": null
+  },
+  {
+   "input": {},
+   "key": null
+  },
+  {
+   "input": [
+    "k"
+   ],
+   "key": null
+  },
+  {
+   "input": "",
+   "key": null
+  },
+  {
+   "input": "   ",
+   "key": null
+  },
+  {
+   "input": " k ",
+   "key": "k"
+  },
+  {
+   "input": "a:b:c:0",
+   "key": "a:b:c:0"
+  },
+  {
+   "repeat": "x",
+   "times": 200,
+   "padded": false,
+   "key": {
+    "repeat": "x",
+    "times": 200
+   }
+  },
+  {
+   "repeat": "x",
+   "times": 201,
+   "padded": false,
+   "key": null
+  },
+  {
+   "repeat": "x",
+   "times": 200,
+   "padded": true,
+   "key": {
+    "repeat": "x",
+    "times": 200
+   }
+  },
+  {
+   "repeat": "🔥",
+   "times": 100,
+   "padded": false,
+   "key": {
+    "repeat": "🔥",
+    "times": 100
+   }
+  },
+  {
+   "repeat": "🔥",
+   "times": 101,
+   "padded": false,
+   "key": null
+  },
+  {
+   "input": " k ",
+   "key": "k"
+  },
+  {
+   "input": "﻿k\t\n",
+   "key": "k"
+  },
+  {
+   "input": "​k",
+   "key": "​k"
+  }
+ ]
+}

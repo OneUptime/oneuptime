@@ -55,10 +55,10 @@ const MISSING_SENTENCES: Record<
       "This project needs both an operational and an offline monitor status before Ping monitors can be created. Add them under Monitors → Settings → Monitor Status, then try again.",
     ),
     incidentSeverity: translationKey(
-      "This project needs at least one incident severity before Ping monitors can be created. Add one under Incidents → Settings → Incident Severity, then try again.",
+      "This project needs at least one incident severity before Ping monitors can be created. Add one under Incidents → Settings → States & Severities, then try again.",
     ),
     alertSeverity: translationKey(
-      "This project needs at least one alert severity before Ping monitors can be created. Add one under Alerts → Settings → Alert Severity, then try again.",
+      "This project needs at least one alert severity before Ping monitors can be created. Add one under Alerts → Settings → States & Severities, then try again.",
     ),
   },
   [SeedIdsPurpose.RecommendedTemplate]: {
@@ -66,10 +66,10 @@ const MISSING_SENTENCES: Record<
       "This project needs both an operational and an offline monitor status before the recommended monitor template can be created. Add them under Monitors → Settings → Monitor Status, then try again.",
     ),
     incidentSeverity: translationKey(
-      "This project needs at least one incident severity before the recommended monitor template can be created. Add one under Incidents → Settings → Incident Severity, then try again.",
+      "This project needs at least one incident severity before the recommended monitor template can be created. Add one under Incidents → Settings → States & Severities, then try again.",
     ),
     alertSeverity: translationKey(
-      "This project needs at least one alert severity before the recommended monitor template can be created. Add one under Alerts → Settings → Alert Severity, then try again.",
+      "This project needs at least one alert severity before the recommended monitor template can be created. Add one under Alerts → Settings → States & Severities, then try again.",
     ),
   },
 };

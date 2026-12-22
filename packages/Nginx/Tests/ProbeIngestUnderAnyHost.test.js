@@ -41,7 +41,9 @@ const {
   getServerBlocks,
   readTemplate,
   resolveLocation,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
+const { scriptPath } = require("./StubNginx");
 
 const MIB = 1024 * 1024;
 
@@ -50,16 +52,19 @@ const SCRIPT_PATH = path.join(NGINX_DIRECTORY, "envsubst-on-templates.sh");
 
 const PROBE_CONFIG_SOURCE = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "Probe",
-  "Config.ts",
+  "rust",
+  "crates",
+  "ou-probe",
+  "src",
+  "config.rs",
 );
 const PROBE_INCOMING_REQUEST_SOURCE = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "Probe",
-  "API",
-  "IncomingRequestIngress.ts",
+  "rust",
+  "crates",
+  "ou-probe",
+  "src",
+  "ingress.rs",
 );
 
 // The three paths, as the locations name them.
@@ -114,7 +119,8 @@ function serverLabel(serverBlock) {
  * plain-HTTP one and the TLS one.
  */
 function readServers(source) {
-  const serverBlocks = getServerBlocks(source);
+  // The OTLP over gRPC port's server takes no probe's reports (#12977).
+  const serverBlocks = getServerBlocks(withoutOtlpGrpcPort(source));
   const primary = serverBlocks.find((block) => {
     return getDirectives(block.body, "server_name").some((directive) => {
       return directive.startsWith("server_name localhost ingress");
@@ -176,7 +182,7 @@ function generateConfig(environment) {
     const result = spawnSync("sh", [SCRIPT_PATH], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: scriptPath(),
         NGINX_ENVSUBST_TEMPLATE_DIR: templateDirectory,
         NGINX_ENVSUBST_OUTPUT_DIR: outputDirectory,
         APP_PORT: "3002",
@@ -214,11 +220,11 @@ function probePaths() {
   const incoming = fs.readFileSync(PROBE_INCOMING_REQUEST_SOURCE, "utf8");
 
   assert.ok(
-    config.includes('PROBE_INGEST_URL.addRoute("/probe-ingest")'),
+    config.includes('format!("{trimmed}/probe-ingest")'),
     "the Probe no longer sends its reports to /probe-ingest",
   );
   assert.ok(
-    /\.addRoute\("\/incoming-request-ingest"\)/.test(incoming),
+    incoming.includes('"{}/incoming-request-ingest/incoming-request/{}"'),
     "the Probe no longer forwards heartbeats to /incoming-request-ingest",
   );
 

@@ -66,7 +66,7 @@ Es fragt nach Ihrem sudo-Passwort, baut dann die Images und startet die Containe
 
 ### OneUptime öffnen
 
-Öffnen Sie `http://localhost` und registrieren Sie sich. Das erste Konto wird zum Master-Admin, der das Admin Dashboard unter `http://localhost/admin` öffnen kann.
+Öffnen Sie den Registrierungslink, den die App beim Start in ihr Log schreibt, in der Zeile, die mit `Create the admin account at` beginnt, und registrieren Sie sich. Nur ein Link, der das Einrichtungstoken aus `config.env` enthält, kann das erste Konto anlegen. Das erste Konto wird zum Master-Admin, der das Admin Dashboard unter `http://localhost/admin` öffnen kann.
 :::
 
 ## Am Code arbeiten
@@ -110,6 +110,17 @@ cd packages/App
 npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
+
+### Den Rust-Server bauen
+
+Der Server ist in Rust geschrieben: Seine Crates liegen in `rust/`, die der Enterprise Edition in `ee/Rust/`. Der Entwicklungs-Stack baut ihn aus Ihrem Checkout in einem Linux-Container (`rust/Dockerfile.app`), auch unter macOS.
+
+Um ihn außerhalb der Container mit `cargo` zu bauen, verwenden Sie Linux. Installieren Sie unter Debian oder Ubuntu `build-essential`, `pkg-config` und `libssl-dev` sowie Rust mit rustup, das die Version aus `rust/rust-toolchain.toml` übernimmt. Führen Sie `cargo` unter macOS in einer Linux-VM oder einem Linux-Container aus: Ein nativer `cargo build` unter macOS funktioniert noch nicht ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
 
 ### Datenbankmigrationen
 

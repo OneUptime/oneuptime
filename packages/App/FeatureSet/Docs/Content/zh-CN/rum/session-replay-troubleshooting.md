@@ -182,8 +182,8 @@ OneUptimeReplay.captureSession("installation test");
 | `not-enabled-for-application` | 这个 RUM 应用程序关闭了会话回放、标识符与任何应用程序都不匹配，或者项目不允许使用回放。 `disabledDetail` 会说明是哪一种： `application-not-enabled` （该应用程序的开关）、 `project-not-allowed` （位于 **真实用户监控 → 设置 → 会话回放** 下的项目级开关）、 `application-unknown` （没有应用程序使用这个 `appIdentifier` — 在应用程序的 **回放策略** 页面上核对拼写），或 `project-killed` （此部署上运维人员的紧急开关）。 |
 | `budget-exhausted` | 项目的每日字节预算或应用程序的每月预算已经用完，因此录制器被告知不要录制，而不是上传会被拒绝的分块。 `disabledDetail` 为 `project-daily-budget-exhausted` 或 `app-monthly-budget-exhausted` ， `budgetResetsAt` 会说明何时解除。在 **回放策略** 页面上提高预算，或等待重置。 |
 | `recorder-not-built` | **该部署没有录制器构件。** 客户端无法修复这个问题。生成 `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json` 的构建没有运行，或者其输出从未进入正在运行的镜像。重新构建并重新部署 OneUptime 应用。对于回放从未正常工作过的自托管安装，这就是典型的答案。 |
-| `disabled-by-default` | 此部署上设置了 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` 。将其设为 `true` — 如果是自托管，请先设置 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` ，因为回放是你最重的表。 |
-| `ingest-disabled` | 此部署上设置了 `SESSION_REPLAY_INGEST_ENABLED=false` 。 |
+| `disabled-by-default` | 此部署上的会话回放处于关闭状态，自托管服务器默认如此（`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`）。在 Docker Compose 上，请在 `config.env` 中将其设为 `true`，或在 Helm values 中设置 `sessionReplay.enabledByDefault: true` — 并先设置 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`，因为回放是你最重的表。请参阅[自托管说明](/docs/telemetry/session-replay#自托管说明)。 |
+| `ingest-disabled` | 此部署上设置了 `SESSION_REPLAY_INGEST_ENABLED=false`（Helm values 中为 `sessionReplay.ingestEnabled: false`）。 |
 | `policy-unavailable` | 服务器无法确定策略 — 通常是 Redis 或 Postgres 的问题。这是有意的失败即关闭。检查 OneUptime 应用的日志。 |
 | `not-reported` | 服务器比这个字段旧。改用仪表板中 **回放策略** 页面上的 **测试你的安装** 面板。 |
 
@@ -192,7 +192,7 @@ OneUptimeReplay.captureSession("installation test");
 | 代码 | 含义 |
 | --- | --- |
 | `artifact-requested` | 正在注入最新的录制器包。 `url` 是确切的地址。 |
-| `artifact-load-failed` | 它没有加载。按可能性排序：CSP 中的 `script-src` 不允许你的 OneUptime 来源、SRI 不匹配（有代理改写了包），或者因为此部署没有构建录制器而返回 404。 |
+| `artifact-load-failed` | 它没有加载。按可能性排序：CSP 中的 `script-src` 不允许你的 OneUptime 来源、SRI 不匹配（有代理改写了包），或者因为此部署没有构建录制器而返回 404。 OneUptime 升级后不久，也可能是浏览器保留的策略所指定的升级前构建：此时加载器会再获取一次策略并加载其指定的构建，因此随后会再出现一条 `artifact-requested` 。 |
 | `artifact-url-invalid` | 策略没有准确地写出小写的 `latest` ，因此没有构建 URL。这是被篡改或被代理修改的配置响应。 |
 | `artifact-api-missing` | 包已加载，但没有发布 `window.OneUptimeReplay` — 页面上的另一个脚本覆盖了它。 |
 | `bootstrap` | 录制器构件正在启动。 |
@@ -272,7 +272,7 @@ OneUptimeReplay.captureSession("installation test");
 | `401` | 摄取密钥错误、已吊销、已过期或属于另一个项目。 |
 | `403` | 页面的来源不在摄取密钥或应用程序的允许列表中。这是终止性的 — 录制器不会重试。正文是 HTML 页面或为空的 403 并非来自 OneUptime：是 Web 应用防火墙拒绝了请求 — 参见 [OneUptime 前面的防火墙拒绝了分块](#oneuptime-前面的防火墙拒绝了分块) 。 |
 | `413` | 正文超过了单个请求的上限。录制器拆分出的分块远低于这个上限，所以是某个代理解压了压缩过的正文。该分块被丢弃；会话继续。 |
-| `422` | `snapshot-too-large` ：某个帧声明的负载超过了上限 — 一个放不下的、无法拆分的整页快照。这只针对单个分块，而不是终止性的：会话会保留下来，并带有一条说明缺少该快照的保真度通知，回放从下一个快照继续。精简 DOM，或者预期那次页面加载会出现空缺。 |
+| `422` | `snapshot-too-large` ：某个帧声明的负载超过了上限 — 一个放不下的、无法拆分的整页快照。这只针对单个分块，而不是终止性的：会话会保留下来，并带有一条说明缺少该快照的保真度通知，回放从下一个快照继续。精简 DOM，或者预期那次页面加载会出现空缺。`chunk-offset-out-of-bounds` 同样只针对单个分块：该分块声称它在会话开始 3 天 4 小时之后才开始或结束，比任何会话的持续时间都长 — 通常是页面打开期间设备时钟发生了跳变。如果同一个请求还带有其他分块，则改为返回 `202`：那些分块会被存储，而这个分块会在 **健康状况** 页面上显示为原因是 `chunk-offset-out-of-bounds` 的被丢弃分块。 |
 | `429` | 被限流。 `Retry-After` 说明要等多久；上传会暂停并自行恢复。 |
 | `503` | 无法访问分块存储。录制器会重试。 |
 

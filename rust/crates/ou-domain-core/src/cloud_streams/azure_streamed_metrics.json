@@ -1,0 +1,559 @@
+[
+ {
+  "type": "Microsoft.Compute/virtualMachines",
+  "streamed": [
+   "Percentage CPU",
+   "Available Memory Bytes",
+   "Disk Read Bytes",
+   "Disk Write Bytes",
+   "VmAvailabilityMetric",
+   "CPU Credits Remaining",
+   "Available Memory Percentage",
+   "Disk Read Operations/Sec",
+   "Disk Write Operations/Sec",
+   "OS Disk Queue Depth",
+   "OS Disk Latency",
+   "VM Uncached IOPS Consumed Percentage",
+   "VM Uncached Bandwidth Consumed Percentage",
+   "Inbound Flows",
+   "Outbound Flows"
+  ]
+ },
+ {
+  "type": "Microsoft.Compute/virtualMachineScaleSets",
+  "streamed": [
+   "Percentage CPU",
+   "Available Memory Bytes",
+   "VmAvailabilityMetric",
+   "CPU Credits Remaining",
+   "Available Memory Percentage",
+   "Disk Read Bytes",
+   "Disk Write Bytes",
+   "Disk Read Operations/Sec",
+   "Disk Write Operations/Sec",
+   "OS Disk Queue Depth",
+   "VM Uncached IOPS Consumed Percentage",
+   "Inbound Flows",
+   "Outbound Flows"
+  ]
+ },
+ {
+  "type": "Microsoft.Web/sites",
+  "streamed": [
+   "Requests",
+   "Http5xx",
+   "Http4xx",
+   "HttpResponseTime",
+   "HealthCheckStatus",
+   "CpuTime",
+   "MemoryWorkingSet",
+   "FunctionExecutionCount",
+   "Http2xx",
+   "RequestsInApplicationQueue",
+   "PrivateBytes",
+   "Threads",
+   "Handles",
+   "AppConnections",
+   "BytesReceived",
+   "BytesSent",
+   "FunctionExecutionUnits",
+   "FileSystemUsage"
+  ]
+ },
+ {
+  "type": "Microsoft.Web/sites/slots",
+  "streamed": [
+   "Requests",
+   "Http5xx",
+   "Http4xx",
+   "HttpResponseTime",
+   "CpuTime",
+   "MemoryWorkingSet"
+  ]
+ },
+ {
+  "type": "Microsoft.Web/serverfarms",
+  "streamed": [
+   "CpuPercentage",
+   "MemoryPercentage",
+   "HttpQueueLength",
+   "DiskQueueLength",
+   "BytesReceived",
+   "BytesSent",
+   "TcpEstablished"
+  ]
+ },
+ {
+  "type": "Microsoft.Sql/servers/databases",
+  "streamed": [
+   "cpu_percent",
+   "dtu_consumption_percent",
+   "storage_percent",
+   "connection_failed",
+   "deadlock",
+   "sessions_percent",
+   "availability",
+   "workers_percent",
+   "log_write_percent",
+   "physical_data_read_percent",
+   "storage",
+   "connection_successful",
+   "connection_failed_user_error",
+   "blocked_by_firewall",
+   "sessions_count"
+  ]
+ },
+ {
+  "type": "Microsoft.Sql/servers/elasticpools",
+  "streamed": [
+   "cpu_percent",
+   "eDTU_used",
+   "storage_percent",
+   "dtu_consumption_percent",
+   "workers_percent",
+   "sessions_percent",
+   "log_write_percent",
+   "physical_data_read_percent",
+   "allocated_data_storage_percent",
+   "storage_used"
+  ]
+ },
+ {
+  "type": "Microsoft.Sql/managedInstances",
+  "streamed": [
+   "avg_cpu_percent",
+   "storage_space_used_mb",
+   "avg_workers_percent",
+   "reserved_storage_mb",
+   "io_requests",
+   "io_bytes_read",
+   "io_bytes_written"
+  ]
+ },
+ {
+  "type": "Microsoft.DBforPostgreSQL/flexibleServers",
+  "streamed": [
+   "cpu_percent",
+   "memory_percent",
+   "storage_percent",
+   "active_connections",
+   "connections_failed",
+   "is_db_alive",
+   "cpu_credits_remaining",
+   "storage_used",
+   "txlogs_storage_used",
+   "disk_iops_consumed_percentage",
+   "disk_queue_depth",
+   "read_iops",
+   "write_iops",
+   "connections_succeeded",
+   "maximum_used_transactionIDs",
+   "network_bytes_ingress",
+   "network_bytes_egress",
+   "physical_replication_delay_in_seconds"
+  ]
+ },
+ {
+  "type": "Microsoft.DBforMySQL/flexibleServers",
+  "streamed": [
+   "cpu_percent",
+   "memory_percent",
+   "storage_percent",
+   "active_connections",
+   "aborted_connections",
+   "io_consumption_percent",
+   "storage_used",
+   "total_connections",
+   "Queries",
+   "Slow_queries",
+   "Threads_running",
+   "lock_deadlocks",
+   "network_bytes_ingress",
+   "network_bytes_egress",
+   "replication_lag"
+  ]
+ },
+ {
+  "type": "Microsoft.Cache/redis",
+  "streamed": [
+   "percentProcessorTime",
+   "usedmemorypercentage",
+   "connectedclients",
+   "serverLoad",
+   "errors",
+   "operationsPerSecond",
+   "cacheRead",
+   "cacheWrite",
+   "cachehits",
+   "cachemisses",
+   "evictedkeys",
+   "expiredkeys",
+   "totalkeys",
+   "usedmemory",
+   "LatencyP99",
+   "GeoReplicationHealthy"
+  ]
+ },
+ {
+  "type": "Microsoft.Cache/redisEnterprise",
+  "streamed": [
+   "serverLoad",
+   "percentProcessorTime",
+   "usedmemorypercentage",
+   "usedmemory",
+   "connectedclients",
+   "operationsPerSecond",
+   "cacheRead",
+   "cacheWrite",
+   "cachehits",
+   "cachemisses",
+   "evictedkeys",
+   "expiredkeys",
+   "totalkeys",
+   "cacheLatency",
+   "geoReplicationHealthy"
+  ]
+ },
+ {
+  "type": "Microsoft.Storage/storageAccounts",
+  "streamed": [
+   "Transactions",
+   "Availability",
+   "SuccessE2ELatency",
+   "SuccessServerLatency",
+   "Ingress",
+   "Egress"
+  ]
+ },
+ {
+  "type": "Microsoft.KeyVault/vaults",
+  "streamed": [
+   "ServiceApiHit",
+   "ServiceApiLatency",
+   "Availability"
+  ]
+ },
+ {
+  "type": "Microsoft.EventGrid/topics",
+  "streamed": [
+   "PublishSuccessCount",
+   "PublishFailCount",
+   "PublishSuccessLatencyInMs",
+   "MatchedEventCount",
+   "DeliverySuccessCount",
+   "DroppedEventCount",
+   "DeadLetteredCount"
+  ]
+ },
+ {
+  "type": "Microsoft.EventGrid/systemTopics",
+  "streamed": [
+   "PublishSuccessCount",
+   "PublishFailCount",
+   "PublishSuccessLatencyInMs",
+   "MatchedEventCount",
+   "DeliverySuccessCount",
+   "DroppedEventCount",
+   "DeadLetteredCount"
+  ]
+ },
+ {
+  "type": "Microsoft.EventGrid/namespaces",
+  "streamed": [
+   "Mqtt.Connections",
+   "Mqtt.SuccessfulPublishedMessages",
+   "Mqtt.FailedPublishedMessages",
+   "Mqtt.ThrottlingEnforcements",
+   "Mqtt.Throughput"
+  ]
+ },
+ {
+  "type": "Microsoft.ContainerService/managedClusters",
+  "streamed": [
+   "node_cpu_usage_percentage",
+   "node_memory_working_set_percentage",
+   "node_disk_usage_percentage",
+   "node_network_in_bytes",
+   "node_network_out_bytes",
+   "apiserver_cpu_usage_percentage",
+   "apiserver_memory_usage_percentage",
+   "etcd_database_usage_percentage"
+  ]
+ },
+ {
+  "type": "Microsoft.App/containerApps",
+  "streamed": [
+   "UsageNanoCores",
+   "WorkingSetBytes",
+   "RestartCount",
+   "ResponseTime",
+   "CpuPercentage",
+   "MemoryPercentage",
+   "Replicas",
+   "RxBytes",
+   "TxBytes"
+  ]
+ },
+ {
+  "type": "Microsoft.ContainerInstance/containerGroups",
+  "streamed": [
+   "CpuUsage",
+   "MemoryUsage",
+   "NetworkBytesReceivedPerSecond",
+   "NetworkBytesTransmittedPerSecond"
+  ]
+ },
+ {
+  "type": "Microsoft.Network/loadBalancers",
+  "streamed": [
+   "VipAvailability",
+   "DipAvailability",
+   "ByteCount",
+   "PacketCount",
+   "SYNCount",
+   "SnatConnectionCount"
+  ]
+ },
+ {
+  "type": "Microsoft.Network/applicationGateways",
+  "streamed": [
+   "TotalRequests",
+   "FailedRequests",
+   "UnhealthyHostCount",
+   "HealthyHostCount",
+   "CurrentConnections",
+   "BytesReceived",
+   "BytesSent"
+  ]
+ },
+ {
+  "type": "Microsoft.Network/publicIPAddresses",
+  "streamed": [
+   "VipAvailability",
+   "ByteCount",
+   "IfUnderDDoSAttack",
+   "PacketCount",
+   "SynCount",
+   "PacketsDroppedDDoS"
+  ]
+ },
+ {
+  "type": "Microsoft.Network/networkInterfaces",
+  "streamed": [
+   "BytesReceivedRate",
+   "BytesSentRate",
+   "PacketsReceivedRate",
+   "PacketsSentRate"
+  ]
+ },
+ {
+  "type": "Microsoft.Network/azureFirewalls",
+  "streamed": [
+   "FirewallHealth",
+   "SNATPortUtilization",
+   "DataProcessed",
+   "FirewallLatencyPng",
+   "ApplicationRuleHit",
+   "NetworkRuleHit"
+  ]
+ },
+ {
+  "type": "Microsoft.Network/virtualNetworkGateways",
+  "streamed": [
+   "AverageBandwidth",
+   "TunnelAverageBandwidth",
+   "TunnelIngressBytes",
+   "TunnelEgressBytes",
+   "TunnelIngressPacketDropCount",
+   "TunnelEgressPacketDropCount",
+   "P2SConnectionCount",
+   "P2SBandwidth"
+  ]
+ },
+ {
+  "type": "Microsoft.Network/expressRouteCircuits",
+  "streamed": [
+   "BgpAvailability",
+   "ArpAvailability",
+   "BitsInPerSecond",
+   "BitsOutPerSecond",
+   "IngressBandwidthUtilization",
+   "EgressBandwidthUtilization"
+  ]
+ },
+ {
+  "type": "Microsoft.Network/frontdoors",
+  "streamed": [
+   "RequestCount",
+   "BackendHealthPercentage",
+   "TotalLatency",
+   "BackendRequestLatency",
+   "BackendRequestCount",
+   "ResponseSize"
+  ]
+ },
+ {
+  "type": "Microsoft.Network/trafficmanagerprofiles",
+  "streamed": [
+   "ProbeAgentCurrentEndpointStateByProfileResourceId",
+   "QpsByEndpoint"
+  ]
+ },
+ {
+  "type": "Microsoft.Cdn/profiles",
+  "streamed": [
+   "RequestCount",
+   "Percentage5XX",
+   "TotalLatency",
+   "Percentage4XX",
+   "OriginLatency",
+   "OriginHealthPercentage",
+   "ByteHitRatio",
+   "OriginRequestCount",
+   "ResponseSize"
+  ]
+ },
+ {
+  "type": "Microsoft.ApiManagement/service",
+  "streamed": [
+   "Requests",
+   "Duration",
+   "Capacity",
+   "BackendDuration",
+   "CpuPercent_Gateway",
+   "MemoryPercent_Gateway"
+  ]
+ },
+ {
+  "type": "Microsoft.CognitiveServices/accounts",
+  "streamed": [
+   "TotalCalls",
+   "TotalErrors",
+   "Latency",
+   "SuccessfulCalls",
+   "ClientErrors",
+   "ServerErrors",
+   "BlockedCalls",
+   "Ratelimit",
+   "DataIn",
+   "DataOut",
+   "AzureOpenAIRequests",
+   "AzureOpenAITimeToResponse",
+   "ProcessedPromptTokens",
+   "GeneratedTokens",
+   "TokenTransaction"
+  ]
+ },
+ {
+  "type": "Microsoft.ContainerRegistry/registries",
+  "streamed": [
+   "TotalPullCount",
+   "TotalPushCount",
+   "StorageUsed",
+   "SuccessfulPullCount",
+   "SuccessfulPushCount"
+  ]
+ },
+ {
+  "type": "Microsoft.Logic/workflows",
+  "streamed": [
+   "RunsStarted",
+   "RunsFailed",
+   "RunLatency",
+   "RunsSucceeded",
+   "RunFailurePercentage",
+   "RunThrottledEvents",
+   "ActionsFailed",
+   "ActionThrottledEvents",
+   "TriggersFailed"
+  ]
+ },
+ {
+  "type": "Microsoft.DataFactory/factories",
+  "streamed": [
+   "PipelineSucceededRuns",
+   "PipelineFailedRuns",
+   "PipelineCancelledRuns",
+   "ActivitySucceededRuns",
+   "ActivityFailedRuns",
+   "TriggerSucceededRuns",
+   "TriggerFailedRuns",
+   "IntegrationRuntimeCpuPercentage",
+   "IntegrationRuntimeQueueLength"
+  ]
+ },
+ {
+  "type": "Microsoft.Kusto/clusters",
+  "streamed": [
+   "KeepAlive",
+   "CPU",
+   "CacheUtilizationFactor",
+   "IngestionUtilization",
+   "IngestionLatencyInSeconds",
+   "QueryDuration",
+   "TotalNumberOfConcurrentQueries",
+   "TotalNumberOfThrottledQueries",
+   "TotalNumberOfThrottledCommands",
+   "InstanceCount"
+  ]
+ },
+ {
+  "type": "Microsoft.StreamAnalytics/streamingjobs",
+  "streamed": [
+   "ResourceUtilization",
+   "ProcessCPUUsagePercentage",
+   "InputEvents",
+   "OutputEvents",
+   "Errors",
+   "DeserializationError",
+   "DroppedOrAdjustedEvents",
+   "InputEventsSourcesBacklogged",
+   "OutputWatermarkDelaySeconds"
+  ]
+ },
+ {
+  "type": "Microsoft.Search/searchServices",
+  "streamed": [
+   "SearchLatency",
+   "SearchQueriesPerSecond",
+   "ThrottledSearchQueriesPercentage"
+  ]
+ },
+ {
+  "type": "Microsoft.SignalRService/SignalR",
+  "streamed": [
+   "ConnectionCount",
+   "MessageCount",
+   "ConnectionQuotaUtilization",
+   "SystemErrors",
+   "UserErrors",
+   "ServerConnectionLatency",
+   "InboundTraffic",
+   "OutboundTraffic"
+  ]
+ },
+ {
+  "type": "Microsoft.Insights/components",
+  "streamed": [
+   "requests/duration",
+   "exceptions/count",
+   "dependencies/duration",
+   "availabilityResults/availabilityPercentage",
+   "pageViews/count"
+  ]
+ },
+ {
+  "type": "Microsoft.Devices/IotHubs",
+  "streamed": [
+   "d2c.telemetry.ingress.success",
+   "d2c.telemetry.ingress.allProtocol",
+   "d2c.telemetry.ingress.sendThrottle",
+   "throttledRequests",
+   "d2c.telemetry.egress.dropped",
+   "dailyMessageQuotaUsed",
+   "d2c.endpoints.latency.builtIn.events",
+   "c2d.methods.failure",
+   "jobs.failed"
+  ]
+ }
+]

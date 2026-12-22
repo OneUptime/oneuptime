@@ -5,7 +5,7 @@ Importeer de [Okta System Log](https://developer.okta.com/docs/reference/system-
 :::cards
 - [De verbinding instellen](#de-verbinding-instellen): Een API-token en het formulier van de verbinding.
 - [Wat er wordt geïmporteerd](#wat-er-wordt-geïmporteerd): Welke gebeurtenissen, en hoe elke gebeurtenis een beveiligingsgebeurtenis wordt.
-- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 15 minuten met het vorige overlapt.
+- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 5 minuten met het vorige overlapt.
 - [Problemen oplossen](#problemen-oplossen): Wat elke fout betekent en wat je moet wijzigen.
 :::
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **De publicatietijd is de cursor.** Een System Log-gebeurtenis is de activiteit zelf, dus `published` is zowel wanneer ze plaatsvond als wat het pollen leest.
 - **De eerste poll kijkt 24 uur terug**, zodat een nieuwe verbinding meteen haar recente gebeurtenissen toont.
-- **Elke volgende poll begint 15 minuten voor de opgeslagen cursor.** Okta waarschuwt dat een verzoek met een eindtijd vertraagde gebeurtenissen kan weglaten, wat het zelden noemt. De overlap leest ze bij de volgende poll. Een gebeurtenis die meer dan 15 minuten is vertraagd, kan achter de cursor vallen: importeer haar tijdsbereik om haar terug te halen.
+- **Elke volgende poll begint 5 minuten voor de opgeslagen cursor.** Okta waarschuwt dat een verzoek met een eindtijd vertraagde gebeurtenissen kan weglaten, wat het zelden noemt. De overlap leest ze bij de volgende poll. Een gebeurtenis die meer dan 5 minuten is vertraagd, kan achter de cursor vallen: importeer haar tijdsbereik om haar terug te halen.
 - **Een poll leest hooguit 24 uur voorbij de cursor.** Een verbinding waarvan de cursor achterliep, haalt de achterstand in met een reeks vensters van 24 uur, en haar **Gezondheid** toont **Bezig met inhalen**.
 - **Duplicaten worden verwijderd op `uuid`** binnen het project, zodat de overlap, een herhaald venster en een import een gebeurtenis nooit twee keer opslaan.
 
@@ -129,9 +129,9 @@ Een poll leest hooguit 10.000 gebeurtenissen, in hooguit 20 verzoeken. Wanneer e
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Gebeurtenissen worden de oudste eerst gelezen, dus OneUptime zet de cursor op de publicatietijd van de laatst gelezen gebeurtenis, en de volgende poll begint daar, zonder de overlap van 15 minuten, met dezelfde vensterlengte. Een drukke organisatie haalt zo 10.000 gebeurtenissen per poll in, in plaats van steeds dezelfde opnieuw te lezen. De overlap komt terug zodra de cursor 15 minuten voorbij dat punt is.
+Gebeurtenissen worden de oudste eerst gelezen, dus OneUptime zet de cursor op de publicatietijd van de laatst gelezen gebeurtenis, en de volgende poll begint daar, zonder de overlap van 5 minuten, met dezelfde vensterlengte. Een drukke organisatie haalt zo 10.000 gebeurtenissen per poll in, in plaats van steeds dezelfde opnieuw te lezen. De overlap komt terug zodra de cursor 5 minuten voorbij dat punt is.
 
-Wanneer een run helemaal niet voorbij de opgeslagen cursor komt, bijvoorbeeld omdat de 15 minuten overlap alleen al meer dan 10.000 gebeurtenissen bevatten, maakt OneUptime het venster in plaats daarvan korter:
+Wanneer een run helemaal niet voorbij de opgeslagen cursor komt, bijvoorbeeld omdat de 5 minuten overlap alleen al meer dan 10.000 gebeurtenissen bevatten, maakt OneUptime het venster in plaats daarvan korter:
 
 1. **Verkleinen.** De volgende poll leest een venster dat half zo lang is, vanaf hetzelfde beginpunt, en blijft halveren tot een venster volledig wordt gelezen, tot één minuut. De waarschuwing van de run zegt het: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Weer groeien.** Nadat een venster volledig is gelezen, is het volgende weer twee keer zo lang, tot 24 uur.

@@ -15,7 +15,7 @@ Cursor 會從 Cursor 自己的伺服器匯出團隊的遙測。團隊管理員�
 | | 管理員 API 金鑰 | OpenTelemetry Export |
 | --- | --- | --- |
 | Cursor 方案 | Teams 或 Enterprise | Enterprise |
-| 設定位置 | 在 OneUptime 中，位於 **產品 → AI / LLM → 連線** | 在 Cursor 儀表板中，位於 **Team Settings → OpenTelemetry Export** |
+| 設定位置 | 在 OneUptime 中，位於 **產品 → LLM 可觀測性 → 連線** | 在 Cursor 儀表板中，位於 **Team Settings → OpenTelemetry Export** |
 | 抵達的內容 | token、請求和 Cursor 收取的費用，按小時、人員和模型，以及有多少成員使用 Cursor | token、估算成本和工具呼叫，以及每個請求一個日誌事件 |
 | 從何時開始 | 過去 30 天，之後每小時 | 即時，從你啟用它的那天開始 |
 | 在 **使用量** 中顯示於 | **提供者帳戶** | **你的 AI 呼叫** |
@@ -78,7 +78,7 @@ Cursor 只使用以 HTTP 傳輸、二進位 protobuf 格式的 OTLP（不支援 
 | 追蹤 | 否 |
 | 啟用目的地之前的任何資料 | 否 |
 
-因此在 OneUptime 中，Cursor 會依 `cursor.token.usage` 和 `cursor.cost.usage` 顯示在 **產品 → AI / LLM** 的 **使用量** 分頁上，但絕不會出現在由追蹤建構的 **呼叫** 或 **對話** 中。逐筆要求的詳細資訊是 **日誌** 瀏覽器中的 `cursor.api.request` 事件。
+因此在 OneUptime 中，Cursor 會依 `cursor.token.usage` 和 `cursor.cost.usage` 顯示在 **產品 → LLM 可觀測性** 的 **使用量** 分頁上，但絕不會出現在由追蹤建構的 **呼叫** 或 **對話** 中。逐筆要求的詳細資訊是 **日誌** 瀏覽器中的 `cursor.api.request` 事件。
 
 ### 系列
 

@@ -14,6 +14,7 @@ import {
   StorageArrayPlatform,
 } from "../StorageArray/StorageArrayPlatform";
 import { StorageArrayAlertTemplateArgs } from "./StorageArrayAlertTemplates";
+import { STORAGE_ARRAY_NAME_LOG_ATTRIBUTE } from "./AlertScopeAttributes";
 
 /*
  * THE STORAGE ARRAY ALERTS AN ARRAY RAISES ITSELF.
@@ -32,9 +33,8 @@ import { StorageArrayAlertTemplateArgs } from "./StorageArrayAlertTemplates";
  * its Quick Setup never lists them.
  */
 
-// The resource attribute every line of an array's agent carries, as logs store it.
-export const STORAGE_ARRAY_NAME_LOG_ATTRIBUTE: string =
-  "resource.storage.array.name";
+// Declared with the other scope attributes, so reading it loads no templates (#12734).
+export { STORAGE_ARRAY_NAME_LOG_ATTRIBUTE };
 
 export interface StorageArrayLogAlertTemplate {
   id: string;

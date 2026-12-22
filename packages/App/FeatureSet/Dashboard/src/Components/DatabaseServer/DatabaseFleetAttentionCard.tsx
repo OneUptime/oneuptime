@@ -15,6 +15,7 @@ import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import NeedsAttentionCard from "../ResourcePart/NeedsAttentionCard";
 import { ResourceAttentionItem } from "../ResourcePart/ResourceAttention";
 import {
@@ -37,13 +38,13 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
  * database's page (DatabaseHealth's rules, through DatabaseFleetAttention).
  *
  * It asks only for the databases whose stored verdict may need someone,
- * so it works for a fleet of any size, and reads again every minute - the
- * readings it judges arrive about as often - and whenever the list is
- * refreshed. A calm fleet draws no card; a read that fails says so in the
- * card's frame, with Refresh.
+ * so it works for a fleet of any size, and reads again every minute while
+ * the tab is shown - the readings it judges arrive about as often - and
+ * whenever the list is refreshed. A calm fleet draws no card; a read that
+ * fails says so in the card's frame, with Refresh.
  */
 
-// How often the card reads again while the list is open.
+// How often the card reads again while the list is open and shown.
 export const DATABASE_FLEET_ATTENTION_REFRESH_MS: number = 60 * 1000;
 
 export const DATABASE_FLEET_ATTENTION_TEST_ID: string =
@@ -123,14 +124,11 @@ const DatabaseFleetAttentionCard: FunctionComponent<ComponentProps> = (
     void load();
   }, [props.refreshToken]);
 
-  useEffect(() => {
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void load();
-    }, DATABASE_FLEET_ATTENTION_REFRESH_MS);
-    return () => {
-      clearInterval(timer);
-    };
-  }, []);
+  /*
+   * Only while the tab is shown (#12441): none while it is hidden, one on
+   * coming back, and none while the last one's read is still running.
+   */
+  useVisibilityAwareInterval(load, DATABASE_FLEET_ATTENTION_REFRESH_MS);
 
   if (error) {
     return (

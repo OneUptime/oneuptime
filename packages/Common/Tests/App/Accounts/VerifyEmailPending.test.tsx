@@ -447,7 +447,10 @@ describe("VerifyEmailPending", () => {
       const link: HTMLElement = screen.getByRole("link", {
         name: GO_TO_SIGN_IN,
       });
-      expect(link).toHaveAttribute("href", "/accounts/login");
+      expect(link).toHaveAttribute(
+        "href",
+        `/accounts/login?email=${encodeURIComponent(EMAIL)}`,
+      );
       expect(link.closest("p")).toHaveTextContent(
         `${ALREADY_VERIFIED_PROMPT} ${GO_TO_SIGN_IN}`,
       );

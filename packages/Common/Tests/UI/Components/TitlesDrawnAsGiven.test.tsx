@@ -45,7 +45,7 @@ const createLanguage: (
     fallbackLng: "en",
     resources: { [language]: { translation } },
     interpolation: { escapeValue: false },
-    initImmediate: false,
+    initAsync: false,
   });
 
   return instance;

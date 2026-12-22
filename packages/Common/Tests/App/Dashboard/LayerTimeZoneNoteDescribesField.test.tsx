@@ -53,8 +53,6 @@ import Permission from "../../../Types/Permission";
 const LAYER_ID: ObjectID = new ObjectID("44444444-4444-4444-8444-444444444444");
 
 const START_HELP: string = "When the first person in the layer goes on call.";
-const HAND_OFF_HELP: string =
-  "When the first turn passes to the next person. Later hand-offs follow every turn.";
 const HAND_OFF_ERROR: string =
   "The first hand-off time must be at or after the rotation start.";
 
@@ -133,6 +131,9 @@ function dailyHours(): RestrictionTimes {
 async function renderLayerForm(options: {
   timezone: string;
   restrictionTimes: RestrictionTimes;
+  startsAt?: Date | undefined;
+  handOffTime?: Date | undefined;
+  expandMoreFields?: boolean | undefined;
 }): Promise<void> {
   // Loaded the way ModelAPI.getItem does, from the JSON the API returns.
   const response: JSONObject = JSON.parse(
@@ -140,8 +141,9 @@ async function renderLayerForm(options: {
       JSONFunctions.serialize({
         _id: LAYER_ID.toString(),
         name: "Weekday Primary",
-        startsAt: new Date("2026-09-01T00:00:00.000Z"),
-        handOffTime: new Date("2026-09-08T00:00:00.000Z"),
+        startsAt: options.startsAt || new Date("2026-09-01T00:00:00.000Z"),
+        handOffTime:
+          options.handOffTime || new Date("2026-09-08T00:00:00.000Z"),
         rotation: Recurring.getDefault(),
         restrictionTimes: options.restrictionTimes,
       } as JSONObject),
@@ -153,25 +155,27 @@ async function renderLayerForm(options: {
     OnCallDutyPolicyScheduleLayer,
   );
 
-  const layer: OnCallDutyPolicyScheduleLayer =
-    new OnCallDutyPolicyScheduleLayer();
-  layer.id = LAYER_ID;
-
   await act(async (): Promise<void> => {
     render(
       <LayerConfigForm
-        layer={layer}
+        layer={loadedLayer as OnCallDutyPolicyScheduleLayer}
         timezone={options.timezone}
         onLayerChange={getJestMockFunction()}
       />,
     );
   });
 
-  await screen.findByRole("button", { name: "Save Layer" });
+  await screen.findByTestId("layer-config-form");
+
+  if (options.expandMoreFields !== false) {
+    await act(async (): Promise<void> => {
+      fireEvent.click(screen.getByTestId("folded-section-header"));
+    });
+  }
 }
 
-function timeField(name: string): HTMLInputElement {
-  return screen.getByLabelText<HTMLInputElement>(name);
+function effectiveFromField(): HTMLInputElement {
+  return screen.getByTestId<HTMLInputElement>("layer-effective-from");
 }
 
 beforeEach(() => {
@@ -192,12 +196,14 @@ describe("a layer's rotation start and first hand-off, in the real form", () => 
       restrictionTimes: RestrictionTimes.getDefault(),
     });
 
-    expect(timeField("Rotation starts at")).toHaveAccessibleDescription(
+    expect(effectiveFromField()).toHaveAccessibleDescription(
       `${START_HELP} This time is in the schedule's timezone: Asia/Singapore.`,
     );
-    expect(timeField("First hand-off time")).toHaveAccessibleDescription(
-      `${HAND_OFF_HELP} This time is in the schedule's timezone: Asia/Singapore.`,
-    );
+    expect(
+      screen.getAllByText(
+        "This time is in the schedule's timezone: Asia/Singapore.",
+      ),
+    ).toHaveLength(2);
   });
 
   test("a schedule stored under an old zone name is described by its current one", async () => {
@@ -206,39 +212,26 @@ describe("a layer's rotation start and first hand-off, in the real form", () => 
       restrictionTimes: RestrictionTimes.getDefault(),
     });
 
-    expect(timeField("Rotation starts at")).toHaveAccessibleDescription(
+    expect(effectiveFromField()).toHaveAccessibleDescription(
       `${START_HELP} This time is in the schedule's timezone: America/Los_Angeles.`,
     );
   });
 
-  test("a hand-off before the start is described by its help, its zone and then the error", async () => {
+  test("a hand-off before the start is described by its zone and then the error", async () => {
     await renderLayerForm({
       timezone: "Asia/Singapore",
       restrictionTimes: RestrictionTimes.getDefault(),
-    });
-
-    fireEvent.change(timeField("First hand-off time"), {
-      target: { value: "2026-08-31T07:59" },
-    });
-
-    await act(async (): Promise<void> => {
-      fireEvent.click(screen.getByRole("button", { name: "Save Layer" }));
+      startsAt: new Date("2026-09-01T00:00:00.000Z"),
+      handOffTime: new Date("2026-08-31T07:59:00.000Z"),
     });
 
     expect(await screen.findByText(HAND_OFF_ERROR)).toBeInTheDocument();
     expect(saveCount).toBe(0);
-
-    const description: string =
-      timeField("First hand-off time").getAttribute("aria-describedby") || "";
-    const spoken: Array<string> = description.split(" ").map((id: string) => {
-      return (document.getElementById(id)?.textContent || "").trim();
-    });
-
-    expect(spoken).toEqual([
-      HAND_OFF_HELP,
-      "This time is in the schedule's timezone: Asia/Singapore.",
-      expect.stringContaining(HAND_OFF_ERROR),
-    ]);
+    expect(
+      screen.getAllByText(
+        "This time is in the schedule's timezone: Asia/Singapore.",
+      ),
+    ).toHaveLength(2);
   });
 
   test("every zone line on the form is drawn gray-500, as the help over it, not gray-400", async () => {

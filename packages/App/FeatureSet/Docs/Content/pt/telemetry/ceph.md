@@ -77,7 +77,7 @@ Crie um arquivo `.env` ao lado deles:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ O script de instalação grava estes valores em `/opt/oneuptime-ceph-agent/.env`
 | Variável | Obrigatória | Descrição |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sim | A sua URL do OneUptime, como `https://oneuptime.com` ou a sua instância auto-hospedada. Use `http://` e a porta dela se a instância for só HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sim | A chave de ingestão de **Configurações do projeto → Telemetria e APM → Chaves de ingestão**. |
+| `ONEUPTIME_INGESTION_KEY` | Sim | A chave de ingestão de **Configurações do projeto → Telemetria e APM → Chaves de ingestão**. |
 | `CEPH_CLUSTER_NAME` | Não | O nome do cluster no OneUptime, marcado em cada métrica como o atributo de recurso `ceph.cluster.name`. Mantenha-o estável: mudá-lo depois registra um segundo cluster. O padrão é `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Sim | Cada daemon mgr como uma lista `host:port` separada por vírgulas e entre colchetes, como `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. O script de instalação adiciona os colchetes para você. |
 | `CEPH_AGENT_CONTAINER_NAME` | Não | O nome do contêiner do coletor. O padrão é `oneuptime-ceph-agent`. O agente de um segundo cluster na mesma máquina precisa de nomes próprios: veja [Monitorar vários clusters](#monitorar-vários-clusters). O script de instalação dá aos contêineres de um novo agente o nome da pasta dele, a menos que você os defina, e os mantém quando você executa o script de novo. |
@@ -263,7 +263,7 @@ Se você criou o cliente Ceph do agente de IA, remova-o em um nó de administra�
 
 ## Agente de IA
 
-O `docker-compose.yml` do agente também executa o **Agente de IA do Ceph**, `oneuptime-ceph-ai-agent` (imagem `oneuptime/resource-ai-agent:release`). Enquanto a OneUptime AI investiga um incidente ou alerta neste cluster, ela executa por meio dele comandos `ceph` somente leitura — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — e, só se você permitir, aplica correções como marcar um OSD de volta como in ou limpar `noout`. Ele se registra como o cluster chamado `CEPH_CLUSTER_NAME`, como o coletor, e aparece na página **IA → Agente de IA** do cluster no OneUptime.
+O `docker-compose.yml` do agente também executa o **Agente de IA do Ceph**, `oneuptime-ceph-ai-agent` (imagem `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Enquanto a OneUptime AI investiga um incidente ou alerta neste cluster, ela executa por meio dele comandos `ceph` somente leitura — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — e, só se você permitir, aplica correções como marcar um OSD de volta como in ou limpar `noout`. Ele se registra como o cluster chamado `CEPH_CLUSTER_NAME`, como o coletor, e aparece na página **IA → Agente de IA** do cluster no OneUptime.
 
 - **As investigações de IA vêm ativadas por padrão.** Assim que o agente se conecta, a OneUptime AI investiga com ele os incidentes e alertas deste cluster, e a **Visão geral** do cluster mostra o status do agente. Para parar, defina `ONEUPTIME_AI_INVESTIGATION=false` onde o agente é executado (**Alterar**, em **O que a IA pode fazer** na página do agente de IA, mostra como), ou deixe o agente de fora.
 - **O próprio cliente Ceph dele é o limite rígido.** Ele se conecta como `client.oneuptime-ai`, com o `ceph.conf` mínimo do cluster e o keyring desse cliente em uma pasta `ceph/` ao lado de `docker-compose.yml` (montada somente leitura em `/etc/ceph`). Com caps de leitura, nada do que ele executa pode mudar o cluster. Numa instalação nova, `install.sh` oferece criar o cliente; executá-lo de novo nunca faz isso. Nunca coloque o keyring de admin nessa pasta.

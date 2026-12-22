@@ -68,7 +68,7 @@ Het menu volgt de vragen die je over je data stelt. De eerste sectie bevat de pa
 
 ## Wat het kost
 
-Op OneUptime Cloud zijn de eerste 100 tabellen van een project gratis. Elke volgende tabel kost $ 1 per maand, en $ 0,25 boven de 1.000. Views zijn gratis, net als de tabellen van een database die je niet meer bewaakt. Een controle met een melding wordt gefactureerd als een actieve monitor. **Databases** en **Overzicht** tonen hoeveel tabellen je project bewaakt en wat ze kosten, en [Prijzen](https://oneuptime.com/pricing) heeft een rekenhulp.
+Op OneUptime Cloud zijn de eerste 100 tabellen van een project gratis. Elke volgende tabel kost $ 1 per maand, en $ 0,25 boven de 1.000. Views zijn gratis, net als de tabellen van een database die je niet meer bewaakt. Een controle met een waarschuwing wordt gefactureerd als een actieve monitor. **Databases** en **Overzicht** tonen hoeveel tabellen je project bewaakt en wat ze kosten, en [Prijzen](https://oneuptime.com/pricing) heeft een rekenhulp.
 
 Een zelf gehoste OneUptime betaalt niets voor tabellen.
 

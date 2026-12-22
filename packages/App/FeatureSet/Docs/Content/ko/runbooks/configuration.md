@@ -31,7 +31,7 @@ flowchart TB
 | 단계 유형 | 실행 위치 | 방식 |
 | --- | --- | --- |
 | Manual | 사람 | 누군가 단계를 완료하거나 건너뛸 때까지 실행이 기다립니다. |
-| JavaScript | Runner | `isolated-vm` 샌드박스 안에서. |
+| JavaScript | Runner | Runner 자체의 JavaScript 샌드박스 안에서. |
 | HTTP request | OneUptime Worker | 아웃바운드 HTTP 호출. |
 | Bash | Runner | `bash -c <script>`. |
 | SSH | Runner | 시크릿 [변수](/docs/runbooks/variables)로 로그인해 머신에서 bash로 스크립트를 실행하는 SSH 연결. |
@@ -46,7 +46,7 @@ JavaScript, Bash, SSH, kubectl 단계는 **OneUptime Worker에서 절대 실행�
 
 1. Runbook 단계 작성자가 단계를 작성할 때 드롭다운에서 Runner를 고릅니다.
 2. 단계가 실행되면 Worker는 `targetAgentId`를 그 Runner의 ID(아무것도 고르지 않은 단계라면 프로젝트 기본 Runner의 ID)로, 상태를 `Pending`으로 설정한 행을 `RunnerJob`에 넣습니다. 기본 Runner가 없고 글로벌 Runner를 사용하는 프로젝트에서 아무것도 고르지 않은 JavaScript 단계에는 대신 `runsOnGlobalRunner`가 설정됩니다.
-3. 바로 그 Runner(그 Runner만)가 작업을 원자적으로 가져가 로컬에서 실행하고(Bash와 kubectl은 `bash -c <script>`, JavaScript는 `isolated-vm` 샌드박스, SSH는 머신으로의 연결로, 모두 지정한 변수를 채워서 실행) 결과를 돌려보냅니다. `runsOnGlobalRunner`가 있는 작업은 어느 글로벌 Runner든 가져갈 수 있습니다.
+3. 바로 그 Runner(그 Runner만)가 작업을 원자적으로 가져가 로컬에서 실행하고(Bash와 kubectl은 `bash -c <script>`, JavaScript는 자체 JavaScript 샌드박스, SSH는 머신으로의 연결로, 모두 지정한 변수를 채워서 실행) 결과를 돌려보냅니다. `runsOnGlobalRunner`가 있는 작업은 어느 글로벌 Runner든 가져갈 수 있습니다.
 4. Worker는 그 결과로 Runbook을 재개합니다.
 
 `RUNBOOK_BASH_ENABLED` 환경 플래그는 더 이상 없습니다. 이 단계들이 배포에서 작동하는지는 오직 프로젝트에 **런북 실행**이 켜진 연결된 Runner가 있는지에 달려 있습니다. JavaScript 단계는 글로벌 Runner에서도 작동합니다.
@@ -87,13 +87,15 @@ Runbook 변수는 `RunbookAdmin`에 포함되지 않으며, 이 역할은 자신
 
 ## 큐와 Worker
 
-Runbook 실행은 `Runbook` BullMQ 큐에서 실행됩니다. 각 Worker 프로세스는 동시에 최대 25개의 실행을 처리합니다. 이 숫자는 코드에 고정되어 있으며 환경 변수로 설정하지 않습니다.
+런북 실행은 `Runbook` BullMQ 대기열에서 처리됩니다. 각 Worker 프로세스는 기본적으로 한 번에 최대 25개의 실행을 처리하며, `RUNBOOK_CONCURRENCY`로 이 값을 높이거나 낮출 수 있습니다.
 
 Manual 단계가 API로 체크되면 실행은 다음 단계부터 계속하기 위해 다시 큐에 들어갑니다. Worker가 다시 가져갈 때까지 `Scheduled`로 기다리며, 큐에 있는 실행이 기다린다는 이유로 실패하는 일은 없습니다.
 
+큐에 들어간 실행의 작업은 Worker가 가져가기 전에 사라질 수 있습니다. Valkey가 데이터를 유지하지 않고 다시 시작되었거나, 실행이 실행 중으로 표시되기 전에 작업이 실패한 경우입니다. OneUptime은 5분마다 5분 이상 기다린 각 실행의 작업을 찾습니다. 작업이 사라졌으면 실행을 다시 큐에 넣으므로 10분 안에 시작되며, 실행 페이지에 그 시각이 표시됩니다. 다시 큐에 세 번 넣은 뒤에도 작업이 또 사라지거나 그때까지 하루를 기다린 실행은 이유와 함께 실패 처리되므로, 더 이상 런북의 일정을 막지 않습니다. 작업이 아직 큐에 있는 실행은 아무리 오래 기다려도 그대로 둡니다.
+
 ## 보안 강화 참고 사항
 
-- **JavaScript, Bash, SSH, kubectl**는 OneUptime Worker가 아니라 여러분이 관리하는 Runner 호스트에서 실행됩니다. JavaScript는 메모리 128 MB의 별도 `isolated-vm` 격리 환경에서 실행되며 Runner의 파일 시스템이나 프로세스에 접근할 수 없습니다. `axios`로 HTTP 요청을 보낼 수 있지만 사설 네트워크, 루프백, 링크 로컬 주소로 가는 요청은 거부됩니다. Bash는 `bash -c`로 실행되며 타임아웃은 Runner에서 적용됩니다. 아무것도 고르지 않은 JavaScript 단계는 프로젝트 기본 Runner에서, 그것이 없으면 글로벌 Runner에서 실행됩니다.
+- **JavaScript, Bash, SSH, kubectl**는 OneUptime Worker가 아니라 여러분이 관리하는 Runner 호스트에서 실행됩니다. JavaScript는 Runner 자체의 JavaScript 샌드박스(메모리 128 MB의 별도 인터프리터)에서 실행되며 Runner의 파일 시스템이나 프로세스에 접근할 수 없습니다. `axios`로 HTTP 요청을 보낼 수 있지만 사설 네트워크, 루프백, 링크 로컬 주소로 가는 요청은 거부됩니다. Bash는 `bash -c`로 실행되며 타임아웃은 Runner에서 적용됩니다. 아무것도 고르지 않은 JavaScript 단계는 프로젝트 기본 Runner에서, 그것이 없으면 글로벌 Runner에서 실행됩니다.
 - **SSH 단계**는 단계가 지정한 호스트 키 중 하나를 머신이 제시할 때만 로그인합니다. 아무것도 지정하지 않은 단계는 어떤 키든 허용하며, 출력에 머신이 제시한 키를 표시하므로 그 키를 단계에 지정할 수 있습니다.
 - **HTTP 단계**는 관대한 상태 검증기를 쓰므로 4xx나 5xx 응답이 예외로 던져지지 않고 실패한 단계로 기록되며, 기록된 출력은 상대편이 실제로 돌려준 내용을 반영합니다. 리디렉션은 따라가지 않습니다. Worker는 클라우드 메타데이터 엔드포인트 같은 루프백 또는 링크 로컬 주소를 절대 호출하지 않습니다. OneUptime Cloud에서는 사설 네트워크 주소도 거부하며, 자체 호스팅 OneUptime은 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`일 때 거부합니다.
 - **AI 단계**는 인시던트의 비공개 메모나 Slack과 Microsoft Teams 메시지를 절대 보지 않으며, 이전 단계의 출력은 시크릿이 있는지 검사해 모델에 닿기 전에 가립니다. 포함된 이미지와 긴 인코딩 데이터는 프롬프트에서 제외됩니다. [AI](/docs/runbooks/authoring#ai)를 참조하세요.

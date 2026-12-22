@@ -36,6 +36,7 @@ flowchart LR
 | 雲端變更 | 已連線雲端帳戶的活動記錄記下了一項變更：AWS CloudTrail、Azure 活動記錄或 Google Cloud 的 Admin Activity 稽核記錄 | `cloud` |
 | 供應商事件 | 雲端供應商發布了關於該帳戶的健康事件：AWS Health、Azure Service Health 或 Resource Health，或 Google Cloud Service Health | `cloud-health` |
 | OpenStack 變更 | OpenStack 雲端自己的通知說明了它某個部分發生了什麼，或是探測器對 Nova 的讀取：請參閱 [生命週期事件](/docs/telemetry/openstack#生命週期事件) | `openstack` |
+| GitHub 部署或發行 | 透過 GitHub App 連結的存放庫回報某次部署成功、失敗或被停用，或某個版本已發行 | `github` |
 
 - **服務回報的第一個版本是它的基準，而不是一次部署。** 一個已經執行了好幾個月的服務，並不是在 OneUptime 開始接收其遙測資料的那一刻才部署的。
 - **回復到過去 30 天內出現過的版本不會被記錄，** 因為那個版本並不新。OneUptime AI 執行的回復會作為修正被記錄。
@@ -148,7 +149,7 @@ OneUptime AI 開啟的修正拉取請求也會以同樣的方式檢查：一旦�
 
 名稱以 `oneuptime.` 開頭的屬性是 OneUptime 自己的屬性，會從管線傳送的內容中捨棄。管線記錄的每個變更都會在 `oneuptime.change.source` 中註明這一點，其值為 `api`。
 
-從雲端帳戶讀取的變更會用 OpenTelemetry 的名稱 `cloud.provider`、`cloud.account.id`、`cloud.region` 和 `cloud.resource_id` 標明帳戶和資源，並把操作記在 `oneuptime.cloud.operation`，執行者記在 `oneuptime.cloud.actor`，是否失敗記在 `oneuptime.change.status`，資源在 OneUptime 中的名稱記在 `oneuptime.cloud.resource_name`，所屬雲端帳戶記在 `oneuptime.cloud_account.id`。呼叫涉及的每個資源（最多 20 個）都記在 `oneuptime.cloud.resource_ids`，因此一次啟動三個執行個體的呼叫會把三個都列出。其標題以英文儲存，供 API 和 OneUptime AI 讀取；各頁面根據這些屬性，以讀者的語言顯示標題。OneUptime AI 透過雲端 AI 代理程式所做的變更會在 `oneuptime.change.made_by` 中註明（值為 `oneuptime-ai`），並在 `oneuptime.runner_job.id` 中記錄代理程式的工作，在 `oneuptime.auto_remediation_suggestion.id` 中記錄其修正，在 `oneuptime.ai_run.id` 中記錄規劃它的 AI 執行，在 `oneuptime.ai.step` 中記錄它是修正還是其回滾（`fix` 或 `rollback`），並在 `oneuptime.incident.id` 或 `oneuptime.alert.id` 中記錄它修正的事件或警示。OneUptime 在登入帳戶角色的工作階段中自己做出的變更（資料安全的一項修正）會在 `oneuptime.change.made_by` 中以 `oneuptime-cloud-connection` 註明。對誰可以還原資料庫快照的變更會在 `oneuptime.cloud.grants_access` 中註明它是否新增了任何人，`true` 或 `false`，但從不註明是哪些帳戶。
+從雲端帳戶讀取的變更會用 OpenTelemetry 的名稱 `cloud.provider`、`cloud.account.id`、`cloud.region` 和 `cloud.resource_id` 標明帳戶和資源，並把操作記在 `oneuptime.cloud.operation`，執行者記在 `oneuptime.cloud.actor`，是否失敗記在 `oneuptime.change.status`，資源在 OneUptime 中的名稱記在 `oneuptime.cloud.resource_name`，所屬雲端帳戶記在 `oneuptime.cloud_account.id`。呼叫涉及的每個資源（最多 20 個）都記在 `oneuptime.cloud.resource_ids`，因此一次啟動三個執行個體的呼叫會把三個都列出。其標題以英文儲存，供 API 和 OneUptime AI 讀取；各頁面根據這些屬性，以讀者的語言顯示標題。OneUptime AI 透過雲端 AI 代理程式所做的變更會在 `oneuptime.change.made_by` 中註明（值為 `oneuptime-ai`），並在 `oneuptime.runner_job.id` 中記錄代理程式的工作，在 `oneuptime.auto_remediation_suggestion.id` 中記錄其修正，在 `oneuptime.ai_run.id` 中記錄規劃它的 AI 執行，在 `oneuptime.ai.step` 中記錄它是修正還是其回滾（`fix` 或 `rollback`），並在 `oneuptime.incident.id` 或 `oneuptime.alert.id` 中記錄它修正的事件或警示。OneUptime 在登入帳戶角色的工作階段中自己做出的變更（資料安全的一項修正）會在 `oneuptime.change.made_by` 中以 `oneuptime-cloud-connection` 註明。對誰可以還原資料庫快照的變更會在 `oneuptime.cloud.grants_access` 中註明它是否新增了任何人，`true` 或 `false`，但從不註明是哪些帳戶。`dynamodb:UpdateTable` 變更會在 `oneuptime.cloud.changes_posture` 中註明它是否變更了資料表的加密金鑰、刪除保護、複本或串流，`true` 或 `false`；只有確實變更了這些時，資料安全才會再次讀取該帳戶。
 
 ### 限制
 

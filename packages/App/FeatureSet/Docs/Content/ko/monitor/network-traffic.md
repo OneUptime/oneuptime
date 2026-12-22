@@ -58,6 +58,8 @@ OneUptime이 아는 주소는 이름으로 표시되고, 주소는 그 옆에 �
 | PROBE_SFLOW_RECEIVER_PORT           | sFlow 포트. `0`이면 이 포트에서 수신 대기하지 않습니다              | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | 모든 디바이스와 포트를 합쳐 분당 받아들이는 데이터그램 수           | 6000    |
 
+자체 호스팅 OneUptime이 Docker Compose로 실행하는 프로브인 `probe-1`에서는 처음 네 설정을 `config.env`에 `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT`로 설정한 다음 `npm start`를 실행하세요.
+
 분당 6,000개의 데이터그램은 프로브로 내보내는 모든 디바이스가 나눠 씁니다. 디바이스가 수백 대라면 `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE`를 높이거나 디바이스를 여러 프로브에 나누세요. 한도를 넘는 데이터그램은 버려지며, 몇 개인지는 프로브 로그에 나옵니다([문제 해결](#문제-해결) 참고). Meraki 환경에는 내보내기가 전혀 필요 없습니다. [NetFlow 없는 Cisco Meraki](#netflow-없는-cisco-meraki)를 참고하세요.
 
 ### Cisco IOS XE(Flexible NetFlow)

@@ -63,6 +63,7 @@ Start fra toppen av tabellen: jo høyere en måte står, jo mindre er det å ved
 | [Google Workspace](/docs/integrations/google-workspace) | Innkommende | Henter pålogginger, administratorendringer og deteksjoner fra Google Workspace inn i Sikkerhetshendelser. |
 | [Cloudflare](/docs/integrations/cloudflare) | Innkommende | Henter det Cloudflares brannmur blokkerte, utfordret og logget, inn i Sikkerhetshendelser, ved siden av det som nådde appen din. |
 | [CrowdSec](/docs/integrations/crowdsec) | Innkommende | Henter varsler fra CrowdSec inn i Sikkerhetshendelser, og utestenger i CrowdSec adressene du blokkerer. |
+| [NeuVector](/docs/integrations/neuvector) | Innkommende | Henter kjøretidsvarsler for containere og CVE-skannerapporter fra NeuVector inn i Sikkerhetshendelser, og setter kompromitterte containere i karantene fra playbooks. |
 
 ### Saksbehandling og IT-tjenestestyring
 

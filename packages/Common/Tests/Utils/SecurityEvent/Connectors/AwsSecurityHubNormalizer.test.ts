@@ -594,14 +594,29 @@ describe("AwsSecurityHubNormalizer", () => {
     test("uses creation time as the event time, falling back to update, first-observed and then now", () => {
       const raw: JSONObject = guardDutyFinding();
 
+      // CreatedAt does not move: a copy stored before has it too.
+      expect(AwsSecurityHubNormalizer.normalize(raw)).not.toHaveProperty(
+        "storedTimeRange",
+      );
+
       delete raw["CreatedAt"];
       expect(AwsSecurityHubNormalizer.normalize(raw).time.toISOString()).toBe(
         "2020-09-30T12:14:00.206Z",
       );
+      /*
+       * UpdatedAt moves each time the finding changes: a copy stored before
+       * can have any time, and is looked for across everything (#12238).
+       */
+      expect(
+        AwsSecurityHubNormalizer.normalize(raw).storedTimeRange,
+      ).toBeNull();
 
       delete raw["UpdatedAt"];
       expect(AwsSecurityHubNormalizer.normalize(raw).time.toISOString()).toBe(
         "2020-08-22T09:15:57.000Z",
+      );
+      expect(AwsSecurityHubNormalizer.normalize(raw)).not.toHaveProperty(
+        "storedTimeRange",
       );
 
       delete raw["FirstObservedAt"];
@@ -610,12 +625,17 @@ describe("AwsSecurityHubNormalizer", () => {
         AwsSecurityHubNormalizer.normalize(raw);
       expect(event.time.getTime()).toBeGreaterThanOrEqual(before);
       expect(event.time.getTime()).toBeLessThanOrEqual(Date.now());
+      // Stamped when read: a copy an earlier read stored has that read's time.
+      expect(event.storedTimeRange).toBeNull();
 
       raw["CreatedAt"] = "not a date";
       raw["UpdatedAt"] = "2024-01-04T15:25:10+17:59";
       expect(AwsSecurityHubNormalizer.normalize(raw).time.toISOString()).toBe(
         "2024-01-03T21:26:10.000Z",
       );
+      expect(
+        AwsSecurityHubNormalizer.normalize(raw).storedTimeRange,
+      ).toBeNull();
     });
 
     test("builds a message from the title, then the description, then a class-specific default", () => {

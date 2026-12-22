@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| صفحهٔ محصول | هنوز عمومی نیست: [با ما تماس بگیرید](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | هنوز عمومی نیست: [با ما تماس بگیرید](https://oneuptime.com/enterprise/demo) |
+| صفحهٔ محصول | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | محل اجرا | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | روش نصب | Helm، از رجیستری محصول | پورتال Azure | کنسول Google Cloud |
 | اعتبارنامهٔ گزارش‌دهی OneUptime | نقش IAM حساب سرویس Kubernetes آن | هویت مدیریت‌شده‌ای که Azure به نصب می‌دهد | راز گزارش‌دهی‌ای که Google Cloud Marketplace برای استقرار می‌سازد |
@@ -102,7 +102,13 @@ serviceAccount:
 kubectl get service --namespace <namespace>
 ```
 
-سرویسی که نامش به `-nginx` ختم می‌شود یک `EXTERNAL-IP` دارد: برای نام دامنهٔ خود یک رکورد DNS بسازید که به آن اشاره کند. نام دامنه را باز کنید و ثبت‌نام کنید. نخستین حساب یک نصب تازه، مدیر اصلی آن می‌شود و می‌تواند داشبورد مدیریت را در `/admin` باز کند.
+سرویسی که نامش به `-nginx` ختم می‌شود یک `EXTERNAL-IP` دارد: برای نام دامنهٔ خود یک رکورد DNS بسازید که به آن اشاره کند. نخستین حساب یک نصب تازه، مدیر اصلی آن می‌شود و می‌تواند داشبورد مدیریت را در `/admin` باز کند. فقط پیوند ثبت‌نامی که توکن راه‌اندازی نصب را در خود دارد می‌تواند آن را بسازد. این دستور پیوند را چاپ می‌کند، با نامی که به نصب داده‌اید به‌جای `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+آن را باز کنید و ثبت‌نام کنید.
 
 ظرف یک ساعت، Enterprise Edition روی برچسب نسخه نشان داده می‌شود، با پروانه‌ای که از مارکت‌پلیس شما می‌آید. مدیران اصلی برچسب نسخه را در سرصفحهٔ داشبورد مدیریت و در پانویس Dashboard می‌بینند.
 

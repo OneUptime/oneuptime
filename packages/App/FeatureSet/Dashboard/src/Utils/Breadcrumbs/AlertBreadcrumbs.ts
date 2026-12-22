@@ -24,6 +24,10 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST,
       ["Project", "Alerts", "Mattermost"],
     ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
+      ["Project", "Alerts", "Matrix"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_WORKSPACE_CONNECTIONS, [
       "Project",
       "Alerts",
@@ -103,7 +107,7 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Alerts",
       "View Alert",
-      "AI Logs",
+      "AI Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERT_VIEW_SETTINGS, [
       "Project",
@@ -163,6 +167,16 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Data Retention",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_LIFECYCLE, [
+      "Project",
+      "Alerts",
+      "Settings",
+      "States & Severities",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS,
+      ["Project", "Alerts", "Settings", "Templates & Fields"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_STATE, [
       "Project",
       "Alerts",
@@ -218,7 +232,7 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Alerts",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_AI, [
       "Project",
@@ -228,6 +242,12 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
     ]),
 
     // Alert Rules
+    ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_ALL_RULES, [
+      "Project",
+      "Alerts",
+      "Rules",
+      "All Rules",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_GROUPING_RULES, [
       "Project",
       "Alerts",

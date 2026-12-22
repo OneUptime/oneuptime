@@ -103,13 +103,14 @@ curl -fsSLO https://oneuptime.com/install/xcp-ng-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 XO_SCHEME=https
 XO_ADDRESS=xo.example.com
 XO_OPENMETRICS_SECRET='your-plugin-secret'
 XO_NAME='Xen Orchestra'
 XO_TLS_SERVER_NAME=
 XCP_NG_AGENT_CONTAINER_NAME=oneuptime-xcp-ng-agent
+ONEUPTIME_AI_AGENT_IMAGE_TAG={{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 
 `XO_ADDRESS` همان `host` یا `host:port` در Xen Orchestra است، بدون `https://`. راز افزونه را میان تک‌نقل‌قول بگذارید و هر `$` درون آن را `$$` بنویسید: کالکتور مقدار را یک بار دیگر می‌خواند و `$` را آغاز یک متغیر می‌پندارد. رازی که `'` در خود دارد نمی‌تواند میان تک‌نقل‌قول بیاید: بگذارید اسکریپت نصب آن را بنویسد، یا در Xen Orchestra راز دیگری برگزینید.
@@ -189,7 +190,7 @@ key = '/etc/ssl/xo/key.pem'
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی OneUptime شما، مانند `https://oneuptime.com` یا نمونه خودمیزبان شما. اگر نمونه فقط HTTP دارد، از `http://` و پورتش استفاده کنید. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه ← تله‌متری و APM ← کلیدهای دریافت داده**. |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه ← تله‌متری و APM ← کلیدهای دریافت داده**. |
 | `XO_URL` | اسکریپت نصب | نشانی Xen Orchestra به همان شکلی که آن را در مرورگر باز می‌کنید، مانند `https://xo.example.com` یا `https://10.0.0.5:8443`. اسکریپت نصب `XO_SCHEME` و `XO_ADDRESS` را از آن به دست می‌آورد. |
 | `XO_SCHEME` | خیر | `https`، پیش‌فرض. `http` فقط در آزمایشگاه: آن‌گاه راز بدون رمزگذاری از شبکه می‌گذرد. |
 | `XO_ADDRESS` | بله | همان `host` یا `host:port` در Xen Orchestra، بدون طرح نشانی. |
@@ -207,6 +208,7 @@ key = '/etc/ssl/xo/key.pem'
 | `ONEUPTIME_AI_ALLOW_WRITES` | خیر | `true` به عامل هوش مصنوعی اجازه می‌دهد با توکن تغییرها اصلاح‌ها را اعمال کند. هر چیز دیگری آن را فقط‌خواندنی نگه می‌دارد. |
 | `ONEUPTIME_AI_WRITE_TARGETS` | خیر | `vm/<uuid>`، `host/<uuid>`، `pbd/<uuid>` یا `schedule/<uuid>` که یک اصلاح می‌تواند به آن‌ها دست بزند، جداشده با ویرگول، `*` برای هر رشته‌ای از نویسه‌ها. خالی: همه. |
 | `ONEUPTIME_AI_PROTECTED_TARGETS` | خیر | همین، برای آنچه OneUptime AI هرگز نباید تغییر دهد، هر کسی که آن را تأیید کند: ماشین مجازی‌ای که عامل هوش مصنوعی در آن اجرا می‌شود، و ماشین مجازی خودِ Xen Orchestra. |
+| `ONEUPTIME_AI_AGENT_IMAGE_TAG` | خیر | تگ ایمیج عامل هوش مصنوعی: نسخه‌ای از OneUptime که عامل به آن گزارش می‌دهد، که اسکریپت نصب آن را می‌نویسد، تا عامل هرگز از OneUptime خود جلوتر نرود. خالی: `release`، جدیدترین نسخه. |
 | `LOG_LEVEL` | خیر | سطح لاگ عامل هوش مصنوعی: `debug`، `info` (پیش‌فرض)، `warn` یا `error`. |
 | `COMPOSE_PROFILES` | خیر | `xcp-ng-ai-agent` عامل هوش مصنوعی را راه می‌اندازد. اسکریپت نصب آن را وقتی توکن خواندن تنظیم شده باشد می‌نویسد، و وقتی نباشد برش می‌دارد. |
 | `XCP_NG_AGENT_CONTAINER_NAME` | خیر | نام کانتینر عامل. پیش‌فرض، `oneuptime-xcp-ng-agent` است. عامل یک Xen Orchestra دوم روی همان ماشین به نام خودش نیاز دارد: [خواندن چند Xen Orchestra](#خواندن-چند-xen-orchestra) را ببینید. اسکریپت نصب، اگر آن را تنظیم نکنید، عامل تازه را به نام پوشه‌اش می‌نامد و وقتی اسکریپت را دوباره اجرا می‌کنید آن را نگه می‌دارد. |
@@ -313,7 +315,7 @@ processors:
 
 ## عامل هوش مصنوعی
 
-`docker-compose.yml` عامل، **عامل هوش مصنوعی XCP-ng** را هم دارد، یعنی `oneuptime-xcp-ng-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`)، زیر پروفایل `xcp-ng-ai-agent`. هنگامی که OneUptime AI یک حادثه یا هشدار را روی یک استخر بررسی می‌کند، فرمان‌های فقط‌خواندنی REST در `xo-cli` را از راه آن اجرا می‌کند، مانند `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` یا `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`، و فقط اگر اجازه دهید اصلاح‌هایی مانند روشن کردن یک ماشین مجازی یا وصل کردن PBD یک مخزن ذخیره‌سازی را اعمال می‌کند. هیچ فایل دودویی `xo-cli` در آن نیست: هر فرمان دقیقاً به یک فراخوانی REST API در Xen Orchestra تبدیل می‌شود، به همان نشانی و با همان `xo-ca.pem` که کالکتور به کار می‌برد. در صفحه **عامل هوش مصنوعی** استخر در OneUptime دیده می‌شود.
+`docker-compose.yml` عامل، **عامل هوش مصنوعی XCP-ng** را هم دارد، یعنی `oneuptime-xcp-ng-ai-agent` (ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`)، زیر پروفایل `xcp-ng-ai-agent`. هنگامی که OneUptime AI یک حادثه یا هشدار را روی یک استخر بررسی می‌کند، فرمان‌های فقط‌خواندنی REST در `xo-cli` را از راه آن اجرا می‌کند، مانند `xo-cli rest get vms fields=name_label,power_state filter=power_state:Halted` یا `xo-cli rest get pbds fields=attached,host,SR filter=!attached?`، و فقط اگر اجازه دهید اصلاح‌هایی مانند روشن کردن یک ماشین مجازی یا وصل کردن PBD یک مخزن ذخیره‌سازی را اعمال می‌کند. هیچ فایل دودویی `xo-cli` در آن نیست: هر فرمان دقیقاً به یک فراخوانی REST API در Xen Orchestra تبدیل می‌شود، به همان نشانی و با همان `xo-ca.pem` که کالکتور به کار می‌برد. در صفحه **عامل هوش مصنوعی** استخر در OneUptime دیده می‌شود.
 
 - **توکنی از آنِ خودش لازم دارد، فقط‌خواندنی.** راز OpenMetrics فقط متریک‌ها را می‌خواند، پس عامل هوش مصنوعی REST API در Xen Orchestra (Xen Orchestra 6.9 یا جدیدتر) را با `ONEUPTIME_AI_XO_READ_TOKEN` می‌خواند، توکن یک کاربر Xen Orchestra که یک کپی از نقش داخلی **Read only** را دارد و هیچ چیز دیگری. `install.sh` را با تنظیم آن اجرا کنید، یا وقتی نصب اول آن را می‌پرسد تایپش کنید: اسکریپت از Xen Orchestra می‌پرسد آیا توکن را می‌شناسد، آن را در `.env` با حالت 600 نگه می‌دارد و عامل هوش مصنوعی را راه می‌اندازد. پیش از آنکه عامل چیزی اجرا کند، و هر ۵ دقیقه، بررسی می‌کند که توکن فقط می‌تواند بخواند: توکن یک ادمین، یا توکنی که نقش‌هایش یک تغییر را مجاز می‌کنند، هیچ چیزی اجرا نمی‌کند.
 - **یک استخر برای هر عامل هوش مصنوعی.** `XCP_NG_POOL_ID` استخری است که به آن خدمت می‌دهد، یعنی UUID مربوط به XAPI آن، همان‌طور که **تنظیمات** استخر نشانش می‌دهد. اگر خالی بماند، به تنها استخری خدمت می‌دهد که توکنش می‌بیند. برای یک Xen Orchestra با چند استخر، README عامل نشان می‌دهد چگونه برای هر استخر یکی دیگر اجرا کنید. استخری که یک پراب آن را می‌خواند به عامل XCP-ng نیازی ندارد: README همچنین نشان می‌دهد چگونه عامل هوش مصنوعی را به‌تنهایی برای آن، از همان `docker-compose.yml`، اجرا کنید.

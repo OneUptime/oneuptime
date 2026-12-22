@@ -6,10 +6,15 @@ import React, {
   useState,
 } from "react";
 import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import ExceptionCode from "Common/Types/Exception/ExceptionCode";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
+import { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { ResolvedStateList } from "Common/Utils/ResolvedState";
@@ -98,6 +103,70 @@ export interface RootCauseEventReader {
   readMoments: (eventId: ObjectID) => Promise<RootCauseMoments>;
 }
 
+/*
+ * Whether the reader may read a model's rows, as far as their permissions
+ * say: without a snapshot in hand yet, the server decides (as
+ * ReadMonitorSteps does). Used for a Root Cause card's moments - its state
+ * timeline and the project's states (#10473) - so a role that reads the
+ * event but not its timeline or states is never sent a read the server
+ * will refuse.
+ */
+export function mayReadRootCauseMomentsModel(model: BaseModel): boolean {
+  return (
+    !PermissionGate.hasPermissionSnapshot() ||
+    PermissionGate.check(model, ModelAction.Read).isAllowed
+  );
+}
+
+const PERMISSION_REFUSAL_PATTERN: RegExp = /you do not have permissions?\b/i;
+
+/*
+ * Whether a failed moments read was refused because the reader lacks
+ * permission to read that model (the server answers NotAuthorizedException
+ * with HTTP 422), rather than a server or network error that should still
+ * surface in the card (#10473).
+ */
+export function isRootCausePermissionRefusal(err: unknown): boolean {
+  if (
+    err instanceof HTTPErrorResponse &&
+    err.statusCode === ExceptionCode.NotAuthorizedException
+  ) {
+    return true;
+  }
+
+  const message: string =
+    err instanceof Error ? err.message : typeof err === "string" ? err : "";
+
+  return PERMISSION_REFUSAL_PATTERN.test(message);
+}
+
+/*
+ * Reads a moments list best effort (#10473): skips the read when the
+ * reader's permissions already forbid it, and returns empty when the server
+ * refuses it for lack of permission so the charts still draw anchored on
+ * when the event started. Other failures (network or server errors) still
+ * reject so the card shows them.
+ */
+export async function readRootCauseMomentsListBestEffort<T extends BaseModel>(
+  model: T,
+  read: () => Promise<ListResult<T>>,
+): Promise<Array<T>> {
+  if (!mayReadRootCauseMomentsModel(model)) {
+    return [];
+  }
+
+  try {
+    const result: ListResult<T> = await read();
+    return result.data || [];
+  } catch (err: unknown) {
+    if (isRootCausePermissionRefusal(err)) {
+      return [];
+    }
+
+    throw err;
+  }
+}
+
 export interface ComponentProps {
   eventId: ObjectID;
   reader: RootCauseEventReader;
@@ -173,10 +242,26 @@ const EventRootCauseMetricChart: FunctionComponent<ComponentProps> = (
       /*
        * The event's moments, read the way its Overview reads them: its
        * state timeline and the project's states. Only for a card there is.
+       * Best effort for permission refusals (#10473): a reader who may read
+       * the event but not its state timeline or the project's states still
+       * gets the charts anchored on when the event started, without state
+       * markers, rather than an error in their place. Non-permission read
+       * failures still surface in the card.
        */
-      const moments: RootCauseMoments = await reader.readMoments(
-        new ObjectID(eventId),
-      );
+      let moments: RootCauseMoments;
+
+      try {
+        moments = await reader.readMoments(new ObjectID(eventId));
+      } catch (err: unknown) {
+        if (!isRootCausePermissionRefusal(err)) {
+          throw err;
+        }
+
+        moments = {
+          stateTimeline: [],
+          states: [],
+        };
+      }
 
       if (isCancelled) {
         return;

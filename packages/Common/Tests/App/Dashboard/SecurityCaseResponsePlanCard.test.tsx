@@ -143,11 +143,19 @@ import Permission from "../../../Types/Permission";
 import SecurityCaseAiVerdict from "../../../Types/SecurityCase/SecurityCaseAiVerdict";
 import {
   SecurityCaseMatchBasis,
+  SecurityCaseMatchedEventJson,
   SecurityCaseMatchesJson,
 } from "../../../Types/SecurityCase/SecurityCaseMatches";
 import SecurityCaseStage from "../../../Types/SecurityCase/SecurityCaseStage";
 import { SecurityEntityType } from "../../../Types/SecurityCase/SecurityEntity";
 import { REFRESH_SIDEBAR_COUNT_EVENT } from "../../../UI/Components/SideMenu/CountModelSideMenuItem";
+import Navigation from "../../../UI/Utils/Navigation";
+import {
+  SCRUBBED_USER_ATTRIBUTES,
+  ScrubbedUserRole,
+  USER_HIDDEN_BY_SCRUB_RULE,
+} from "../../../Utils/SecurityEvent/ScrubbedUser";
+import { getHiddenAddressRulesRoute } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/HiddenClientAddressRoute";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -1657,6 +1665,127 @@ describe("lifting CrowdSec's ban of your own address", () => {
     ).not.toBeInTheDocument();
     expect(step).toHaveTextContent(
       `Lift CrowdSec's ban of ${PROXY}, your own address, on the CrowdSec host.`,
+    );
+  });
+});
+
+/*
+ * A case whose every event had its user hidden by a scrub rule: no account
+ * to suspend, so the plan says to find it where its sign-ins are still
+ * written, says why the case names none, and opens the rules that hid it.
+ */
+describe("a case whose every event had its user hidden by a scrub rule", () => {
+  const STEP_KEY: string = "contain:hidden-user";
+  const MARKER: { hidden: string; scrubbed: string; in: string } =
+    SCRUBBED_USER_ATTRIBUTES[ScrubbedUserRole.Principal];
+
+  function signIn(eventUid: string): SecurityCaseMatchedEventJson {
+    return {
+      time: "2026-11-17T19:27:00.000Z",
+      eventUid,
+      sourceId: "",
+      severityName: "Medium",
+      className: "Authentication",
+      categoryName: "Identity & Access Management",
+      activityName: "Logon",
+      statusName: "Failure",
+      message: "Sign-in failed",
+      vendorName: "",
+      productName: "",
+      ruleName: "",
+      principalUser: "",
+      principalHost: "",
+      principalIp: "",
+      targetUser: "",
+      targetHost: "",
+      targetIp: "",
+      targetPort: null,
+      processName: "",
+      processCommandLine: "",
+      observables: [],
+      mitreTactics: [],
+      mitreTechniques: [],
+      attributes: {
+        [MARKER.hidden]: USER_HIDDEN_BY_SCRUB_RULE,
+        [MARKER.scrubbed]: "[REDACTED]",
+        [MARKER.in]: "log",
+      },
+      traceId: "",
+      spanId: "",
+      sessionId: "",
+      requestOutcome: "",
+      hunt: null,
+    };
+  }
+
+  const HIDDEN_USER_MATCHES: SecurityCaseMatchesJson = {
+    detections: [
+      {
+        ...MATCHES.detections[0]!,
+        title: "Sign-ins from an unusual country",
+        groupValue: "",
+        ruleName: "Sign-ins from an unusual country",
+        rule: null,
+        events: [signIn("log:abc:0"), signIn("log:abc:1")],
+        isKept: true,
+        matchedEventCount: 2,
+        outcomes: {},
+      },
+    ],
+    detectionCount: 1,
+    unreadableSources: [],
+    failedSources: [],
+  };
+
+  test("says to find the account outside OneUptime, why the case names none, and opens the logs' Scrub Rules", async () => {
+    const navigate: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation((() => {}) as never);
+
+    draw(
+      buildCase({
+        entities: [] as never,
+        mitreTactics: ["TA0006"],
+        mitreTechniques: ["T1078"],
+      }),
+      HIDDEN_USER_MATCHES,
+    );
+    await screen.findAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.step);
+
+    const step: HTMLElement = stepOf(STEP_KEY);
+
+    expect(step).toHaveTextContent(
+      "If the account behind these events is compromised, find it in your identity provider's or your app's own logs, then suspend it and end its sessions.",
+    );
+    expect(step).toHaveTextContent(
+      "A scrub rule hid the user from every event of this case.",
+    );
+    expect(
+      within(step).getByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.byHand),
+    ).toHaveTextContent("Outside OneUptime");
+
+    // No step offers to suspend an account the case cannot name.
+    expect(
+      screen
+        .queryAllByTestId(SECURITY_CASE_RESPONSE_TEST_IDS.step)
+        .filter((candidate: HTMLElement): boolean => {
+          return (candidate.getAttribute("data-step-key") || "").startsWith(
+            "contain:user:",
+          );
+        }),
+    ).toEqual([]);
+
+    const action: HTMLElement = actionOf(STEP_KEY);
+
+    expect(action).toHaveTextContent("Open Scrub Rules");
+    // Opening a page changes nothing: a Security Viewer may follow it too.
+    expect(action).not.toBeDisabled();
+
+    fireEvent.click(action);
+
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(String(navigate.mock.calls[0]?.[0])).toBe(
+      getHiddenAddressRulesRoute("log")?.toString(),
     );
   });
 });

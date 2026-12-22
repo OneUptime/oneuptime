@@ -63,6 +63,8 @@ Gör en HTTP-förfrågan till valfri URL. Det finns ett block per metod: **API-a
 | **Begärandehuvuden** | Headers som ska skickas med, som en API-nyckel. Under **Fler fält**. Deras värden döljs i körningens logg.                           |
 | **Tillåt självsignerade certifikat** | Under **Fler fält**, av som standard. När den är på tar blocket vilket certifikat servern än visar, så ett självsignerat fungerar, men det kontrollerar varken värdnamnet eller giltighetsdatumen, och vem som helst på nätverksvägen kan läsa förfrågan, headers inräknade, och ändra svaret. |
 | **CA-certifikat** | Under **Fler fält**, så länge **Tillåt självsignerade certifikat** är av. Certifikatet, i PEM, från den CA som signerade serverns certifikat, eller serverns eget när det är självsignerat. Blocket litar då bara på det certifikatet, och kontrollerar fortfarande värdnamnet och giltighetsdatumen. |
+| **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
+| **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
 | Utgång      | När                                                                                            |
 | ----------- | ---------------------------------------------------------------------------------------------- |
@@ -92,12 +94,15 @@ Generera ett textsvar utifrån en prompt och valfri JSON-kontext. Blocket använ
 | **Kontext**               | Valfri JSON som du medvetet skickar med. Den läggs till efter en tydlig markering för meddelandets slut och behandlas som opålitliga data.                         |
 | **Temperatur**           | Under **Fler fält**. Variation från `0` till `1`; standardvärdet är `0.2`, för förutsägbar automatisering. Aktuella Claude-modeller, Opus 4.7 och senare och alla Claude 5-modeller, väljer själva sin sampling: OneUptime utelämnar **Temperatur** från deras förfrågningar, så den har ingen effekt på dem. |
 | **Högsta antal utdatatokens** | Under **Fler fält**. Från `1` till `4096`; standardvärdet är `1024`.                                                                                             |
+| **Använd observerbarhetsverktyg** | Under **Fler fält**. Av som standard. När den är på kan modellen köra begränsade skrivskyddade frågor mot det här projektets loggar, mätvärden, spår, undantag, incidenter, SLOs och senaste ändringar. |
+| **Högsta antal steg** | Under **Fler fält** när **Använd observerbarhetsverktyg** är på. Från `1` till `15`; standardvärdet är `5`. |
+| **Utdata-JSON-schema** | Under **Fler fält**. Valfritt JSON-schema. När det anges tolkas och valideras svaret mot schemat och returneras i **Strukturerad utdata**. |
 
 System Instructions, Prompt och den serialiserade Context är tillsammans begränsade till 50 000 tecken. En bild som är inbäddad i dem som base64, som en skärmbild från en syntetisk monitor i en incidents beskrivning, ersätts med en kort anteckning som `[image omitted: PNG, 340 KB]` innan de mäts, eftersom modellen läser text, inte bilder. Körningens logg säger vad som utelämnades. Förfrågan till leverantören varar högst 60 sekunder och görs en gång. Högst tre AI-förfrågningar från arbetsflöden kan köras samtidigt per projekt.
 
-Det returnerar **Svar** (den genererade texten), **Leverantör** och **Modell** (det som svarade), **Totalt antal tokens** och **Slutförandetokens** (förbrukningen som leverantören rapporterade), **LLM-logg-ID** (anropets post i AI-loggarna) och **Fel**.
+Det returnerar **Svar** (den genererade texten), **Strukturerad utdata** (validerad JSON när **Utdata-JSON-schema** anges), **Leverantör** och **Modell** (det som svarade), **Totalt antal tokens** och **Slutförandetokens** (förbrukningen som leverantören rapporterade), **Verktygsanrop** och **Använda steg** (skrivskyddad verktygsanvändning och modellrundor), **LLM-logg-ID** (anropets post i AI-loggarna) och **Fel**.
 
-Koppla **Framgång** till de block som använder svaret och **Fel** till en reservlösning: fel i validering, åtkomst, leverantör, budget, fakturering och tidsgräns tar alla den vägen. Blocket skickar inga verktyg, så modellen kan inte själv fråga OneUptime, anropa API:er eller ändra data.
+Koppla **Framgång** till de block som använder svaret och **Fel** till en reservlösning: fel i validering, åtkomst, leverantör, budget, fakturering och tidsgräns tar alla den vägen. Som standard skickar blocket inga verktyg; när **Använd observerbarhetsverktyg** är på finns bara skrivskyddade OneUptime-frågor tillgängliga, så modellen kan aldrig ändra data eller anropa externa API:er på egen hand.
 
 > [!WARNING]
 > Modellens utdata är opålitlig text. Granska den innan den når kunder, och låt aldrig fri AI-text ensam avgöra en destruktiv åtgärd. Se [AI-komponenter](/docs/workflows/configuration#ai-komponenter) för vad som skickas till leverantören, vad som loggas och vad det kostar.
@@ -108,8 +113,11 @@ Posta ett meddelande i en Slack-kanal via en inkommande webhook.
 
 | Inställning                    | Vad den gör                                                                                                                                                                                                  |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Ansluten Slack-kanal** | Valfritt. En kanal från din anslutna Slack-arbetsyta, eller ett kanalnamn eller ID. Lämna tomt för att använda en Slack Incoming Webhook URL nedan. |
 | **URL för inkommande webhook i Slack** | Webhooken för kanalen som det ska postas i. Den måste börja med `https://hooks.slack.com/services/`. Slacks guide för att [skapa en](https://api.slack.com/messaging/webhooks) tar några minuter.            |
 | **Meddelandetext**               | Texten som ska skickas. Den skickas exakt som du skriver den, så använd Slacks egen formatering: `*bold*`, `_italic_`, `~strikethrough~` och `<https://example.com|a link>`. En text som är längre än ett Slack-avsnitt (3 000 tecken) skickas som flera; bortom tio avsnitt kapas den och slutar med "… (truncated — see OneUptime for the full text)". |
+| **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
+| **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
 **Framgång** aktiveras när Slack tog emot meddelandet och **Fel** när Slack avvisade det, med Slacks orsak i **Fel**. De här blocken postar via webhooken i sina inställningar, inte via ditt projekts Slack-koppling.
 
@@ -119,8 +127,12 @@ Posta ett meddelande i en Microsoft Teams-kanal. Blocket heter **Skicka meddelan
 
 | Inställning                    | Vad den gör                                                                                                                                                                                                                                   |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Anslutet Teams-team** | Valfritt. Ett team från din anslutna Microsoft Teams-arbetsyta, eller ett team-ID, som används tillsammans med en ansluten Teams-kanal. |
+| **Ansluten Teams-kanal** | Valfritt. En kanal från din anslutna Microsoft Teams-arbetsyta, eller ett kanalnamn eller ID. Lämna tomt för att använda en Teams Incoming Webhook URL nedan. |
 | **Teams-webhook-URL för inkommande meddelanden** | Webhooken för kanalen som det ska postas till, en `https`-URL på `office.com`, `office365.com`, `logic.azure.com` eller `environment.api.powerplatform.com`. Microsofts guide visar hur du [skapar en med Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Meddelandetext**               | Texten som ska skickas. Ett meddelande som är större än vad en inkommande webhook tar emot (ungefär 12 000 tecken, mätt som det skickas) kapas och slutar med "… (truncated — see OneUptime for the full text)".                               |
+| **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
+| **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
 ## Discord
 
@@ -130,6 +142,8 @@ Posta ett meddelande i en Discord-kanal via en inkommande webhook.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord-webhook-URL för inkommande meddelanden** | Kanalens webhook, en `https`-URL på `discord.com` eller `discordapp.com`.                                                                          |
 | **Meddelandetext**                 | Texten som ska skickas. Ett meddelande på mer än 2 000 tecken, Discords gräns, kapas och slutar med "… (truncated — see OneUptime for the full text)". |
+| **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
+| **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
 ## Telegram
 
@@ -159,7 +173,7 @@ Under **Fler fält**:
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Smeknamn**                             | Vem meddelandet kommer från. Standard är `OneUptime`. Är smeknamnet upptaget provar blocket det med ett understreck eller en siffra tillagd, och sedan med ett sådant tecken i stället för de sista tecknen, för en server som inte tar ett längre smeknamn. |
 | **Port**                                 | Serverns port. Standard är `6697`, eller `6667` med **Inaktivera TLS** påslaget.                                                                                                                                      |
-| **Inaktivera TLS**                          | Blocket ansluter över TLS och kontrollerar serverns certifikat. Slå på det här bara för en server som inte erbjuder TLS; ett eventuellt lösenord skickas då okrypterat. För att lita på ett certifikat från din egen certifikatutfärdare sätter en självhostad installation i stället `NODE_EXTRA_CA_CERTS`. |
+| **Inaktivera TLS**                          | Blocket ansluter över TLS och kontrollerar serverns certifikat. Slå på det här bara för en server som inte erbjuder TLS; ett eventuellt lösenord skickas då okrypterat. För att lita på ett certifikat från din egen certifikatutfärdare sätter en självhostad installation i stället `TRUSTED_CA_CERTIFICATES_FILE` på Docker Compose, eller `ssl.trustedCaBundle` på Kubernetes. Var och en av dem sätter `NODE_EXTRA_CA_CERTS` för OneUptime. |
 | **Kanalnyckel**                          | Nyckeln till en kanal som har en (läge `+k`).                                                                                                                                                                      |
 | **Skicka utan att gå med**                 | Postar utan att gå in i kanalen, så att kanalen inte ser blocket komma och gå. Fungerar bara där kanalen tar emot meddelanden utifrån (inget läge `+n`).                                                           |
 | **Serverlösenord**                      | Ett lösenord som servern eller din bouncer ber om vid anslutning.                                                                                                                                                  |

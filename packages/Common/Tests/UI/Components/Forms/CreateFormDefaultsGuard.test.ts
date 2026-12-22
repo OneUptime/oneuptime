@@ -142,6 +142,13 @@ export const SWITCHES_OFF_THEIR_COLUMN_DEFAULT: Array<ListedSwitch> = [
     reason: AUTO_IMPORT_RULES_REASON,
   },
   {
+    file: "ee/AdminDashboard/EnterpriseLicenses/Pages/Index.tsx",
+    form: "ModelTable: Enterprise Licenses",
+    key: "isLicenseEmailPending",
+    reason:
+      "Email the customer: a license issued here is emailed to its contacts with a link to its license page unless the master admin switches it off (#13779). The column's off speaks for every license issued before the email existed, and for one written through the API, so none is emailed on its own.",
+  },
+  {
     file: `${DASHBOARD}/Pages/DataObservability/BiDashboards.tsx`,
     form: "ModelTable: Data Observability > BI Tools",
     key: "alertOnFailedRefreshes",
@@ -496,7 +503,7 @@ const STATE_SETTINGS_PAGES: Array<[string, string]> = [
 
 const INCIDENT_ROLES_FORM: ColorForm = {
   file: `${DASHBOARD}/Pages/Incidents/Settings/IncidentRoles.tsx`,
-  form: "ModelTable: Incidents > Settings > Incident Roles",
+  form: "ModelTable: Incidents > Settings > Fields & Workflow",
   key: "color",
 };
 
@@ -852,12 +859,31 @@ describe("the project's create forms", () => {
   test("read every colour field a create form shows", () => {
     expect(colorFields.length).toBeGreaterThanOrEqual(COLOR_FORMS.length);
 
+    /*
+     * EntityQuickCreateModal is a generic ModelFormModal host whose modelType
+     * is passed as a prop at runtime (no static model file), and it seeds the
+     * runtime model's first color column to Blue500 itself.
+     */
+    const GENERIC_COLOR_FORM_HOSTS: ReadonlySet<string> = new Set<string>([
+      "packages/Common/UI/Components/EntityDropdown/EntityQuickCreateModal.tsx",
+    ]);
+
+    for (const hostFile of GENERIC_COLOR_FORM_HOSTS) {
+      const hostSource: string = fs.readFileSync(
+        path.join(REPOSITORY_ROOT, hostFile),
+        "utf8",
+      );
+
+      expect(hostSource).toContain("baseInitial[colorColumnName] = Blue500;");
+    }
+
     // A form whose model could not be loaded is not judged at all: none is.
     expect(
       forms
         .filter((form: FormFacts): boolean => {
           return (
             form.hasCreateForm !== false &&
+            !GENERIC_COLOR_FORM_HOSTS.has(form.file) &&
             form.fields.some((field: FormFieldFacts): boolean => {
               return field.fieldType === COLOR_FIELD_TYPE;
             }) &&

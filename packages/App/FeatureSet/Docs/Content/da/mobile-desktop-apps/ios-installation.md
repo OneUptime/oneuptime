@@ -4,7 +4,7 @@ Installer **OneUptime On-Call** fra App Store på en iPhone eller iPad, forbind 
 
 :::cards
 - [Installer appen](#installer-appen): Fra App Store.
-- [Log ind](#log-ind): Dit OneUptimes adresse, derefter din konto.
+- [Log ind](#log-ind): OneUptime Cloud eller dit eget OneUptime, derefter din konto.
 - [Tjek, at alarmer når enheden](#tjek-at-alarmer-når-enheden): Find den i dashboardet, og test den.
 - [Ring igennem lydløs](#ring-igennem-lydløs): Kritiske advarsler, alarmlyden og dens lydstyrke.
 - [Fejlfinding](#fejlfinding): Problemer med login, notifikationer og kritiske advarsler.
@@ -28,24 +28,25 @@ App Store holder appen opdateret, så længe **Appopdateringer** er slået til u
 
 ```mermaid title="Hvad appen gør, når du logger ind"
 flowchart TB
-    Address["Du indtaster dit<br/>OneUptimes adresse"]
-    Check["Appen tjekker, at dit<br/>OneUptime svarer"]
-    SignIn["Du logger ind:<br/>adgangskode,<br/>adgangsnøgle eller SSO"]
+    Cloud["Appen åbner på<br/>OneUptime Clouds<br/>loginskærm"]
+    Server["Selv-hostet: du<br/>skifter server, og<br/>appen tjekker, at dit<br/>OneUptime svarer"]
+    SignIn["Du logger ind:<br/>adgangskode, Google,<br/>Microsoft, adgangsnøgle<br/>eller SSO"]
     Allow["Du tillader notifikationer"]
     Register["Appen registrerer<br/>enheden i hvert<br/>af dine projekter"]
     Rules["Hvert projekt viser<br/>enheden, med<br/>standardvagtreglerne"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Indtast dit OneUptimes adresse
-Åbn appen. Behold `https://oneuptime.com` på **Connect your workspace** til OneUptime Cloud, eller indtast adressen på dit eget OneUptime, og tryk på **Connect**. Appen går videre, så snart `https://<your-oneuptime>/api/status` svarer.
+### Forbind med dit OneUptime
+Åbn appen. Den åbner på **Welcome back**, loginskærmen for OneUptime Cloud, `https://oneuptime.com`: på OneUptime Cloud er der intet at ændre. På et selv-hostet OneUptime skal du trykke på **Using self-hosted? Change server** nederst, indtaste adressen på dit OneUptime på **Connect your workspace** og trykke på **Connect**. Appen går videre, så snart `https://<your-oneuptime>/api/status` svarer. Loginskærmen viser derefter dit OneUptime under **Connected server**.
 
 ### Log ind på din konto
 Brug den måde, din konto logger ind på:
 
 - Din e-mail og adgangskode, derefter **Sign In**. **Forgot password?** e-mailer dig et link til at vælge en ny.
 - **Sign in with SSO**, hvis din organisation bruger single sign-on. Vælg din udbyder, eller indtast din arbejds-e-mail og tryk på **Continue**. En sikker browser åbner, og du er tilbage i appen, så snart du er logget ind.
+- **Continue with Google** eller **Sign in with Microsoft**, når dit OneUptime tilbyder dem, som OneUptime Cloud gør. En sikker browser åbner, og du er tilbage i appen, så snart du er logget ind.
 - **Sign in with a passkey**, når du har tilføjet en i dashboardet: se [Tilføj en adgangsnøgle](/docs/introduction/your-account#tilføj-en-adgangsnøgle). Et browserark åbner for at bekræfte den og sender dig derefter tilbage.
 
 Med tofaktorgodkendelse slået til indtaster du den sekscifrede kode fra din godkendelsesapp, eller en af dine backupkoder. En sikkerhedsnøgle kan ikke bruges i appen. Kræver din administrator tofaktorgodkendelse, og har du ikke sat den op endnu, sætter appen først en godkendelsesapp op sammen med dig.
@@ -58,7 +59,7 @@ Appen registrerer derefter din iPhone eller iPad i hvert af dine projekter. Hver
 
 Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skærm for at skifte. Et projekt, der kræver single sign-on, står som **SSO Required** under **Settings → Manage Projects**, indtil du trykker på **Authenticate with SSO** dér.
 
-Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en alarm når enheden, også om natten på lydløs. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal kritiske advarsler tillades i iOS-indstillingerne, slås de til, så snart du vender tilbage til appen.
+Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en advarsel når enheden, også om natten på lydløs. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal kritiske advarsler tillades i iOS-indstillingerne, slås de til, så snart du vender tilbage til appen.
 
 ## Tjek, at alarmer når enheden
 
@@ -95,20 +96,20 @@ flowchart TB
 Åbn **Settings** i appen, og slå **Critical On-Call Alerts** til under **Notifications**.
 
 ### Tillad kritiske advarsler
-Når iOS spørger, om OneUptime On-Call må sende kritiske advarsler, trykker du på **Tillad**. iOS tilføjer så en kontakt **Kritiske advarsler** for appen under **Indstillinger → Notifikationer → OneUptime On-Call**, hvor du kan ombestemme dig senere. Linjen under appens kontakt siger, om alarmer vil ringe igennem.
+Når iOS spørger, om OneUptime On-Call må sende kritiske advarsler, trykker du på **Tillad**. iOS tilføjer så en kontakt **Kritiske advarsler** for appen under **Indstillinger → Notifikationer → OneUptime On-Call**, hvor du kan ombestemme dig senere. Linjen under appens kontakt siger, om advarsler vil ringe igennem.
 
 ### Vælg en alarmlyd og dens lydstyrke
-Tryk på **Alarm sound** under kontakten. Ud over enhedens egen lyd til kritiske advarsler tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. Vælg derefter den lydstyrke, en alarm spiller med: 25 %, 50 %, 75 % eller 100 %, standarden.
+Tryk på **Alarm Sound** under kontakten. Ud over enhedens egen lyd til kritiske advarsler tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. Vælg derefter den lydstyrke, en alarm spiller med: 25 %, 50 %, 75 % eller 100 %, standarden.
 :::
 
-Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger enhedens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med enheden på lydløs for at høre, hvad en alarm vil gøre. Eksemplet på skærmen **Alarm sound** spiller med ringelydstyrken og slet ikke på lydløs; en rigtig alarm ringer igennem lydløs med den lydstyrke, du valgte.
+Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger enhedens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med enheden på lydløs for at høre, hvad en alarm vil gøre. Eksemplet på skærmen **Alarm Sound** spiller med ringelydstyrken og slet ikke på lydløs; en rigtig alarm ringer igennem lydløs med den lydstyrke, du valgte.
 
 > [!NOTE]
 > Kritiske advarsler kræver OneUptime On-Call 1.5.0 eller nyere fra App Store. Tidligere versioner blev bygget uden Apples tilladelse til kritiske advarsler, så iOS tilbød dem aldrig kontakten.
 
 ## Undgå, at alarmer bliver holdt tilbage
 
-Uden kritiske advarsler kan et Fokus eller en opsummering holde alarmer tilbage:
+Uden kritiske advarsler kan et Fokus eller en opsummering holde advarsler tilbage:
 
 - **Fokus.** Føj OneUptime On-Call til de apps, hvert Fokus tillader, under **Indstillinger → Fokus**.
 - **Planlagt opsummering.** Hold OneUptime On-Call uden for den, under **Indstillinger → Notifikationer → Planlagt opsummering**: en notifikation i opsummeringen venter til opsummeringens næste tidspunkt.
@@ -143,7 +144,7 @@ Slå først **Critical On-Call Alerts** til i appen: iOS tilføjer først sin ko
 :::
 
 :::details Kritiske advarsler er tavse
-Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler. Tjek, at **Kritiske advarsler** er slået til under **Indstillinger → Notifikationer → OneUptime On-Call**, og at lydstyrken på appens skærm **Alarm sound** ikke står lavt.
+Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler. Tjek, at **Kritiske advarsler** er slået til under **Indstillinger → Notifikationer → OneUptime On-Call**, og at lydstyrken på appens skærm **Alarm Sound** ikke står lavt.
 :::
 
 :::details Ingen kontakt til Biometric Unlock

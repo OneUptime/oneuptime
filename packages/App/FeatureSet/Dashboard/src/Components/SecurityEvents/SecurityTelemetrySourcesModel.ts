@@ -9,6 +9,7 @@ import {
   SecurityTelemetrySignal,
   SecurityTelemetrySourceKind,
 } from "Common/Types/SecurityEvent/SecurityTelemetrySource";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import {
   PluralTemplate,
   translationKey,
@@ -24,6 +25,25 @@ import {
 
 export const SECURITY_TELEMETRY_SOURCES_CARD_ID: string =
   "security-telemetry-sources";
+
+export const SECURITY_TELEMETRY_SOURCES_CARD_DESCRIPTION: string =
+  translationKey(
+    "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.",
+  );
+
+export const TURN_ALL_ON_BUTTON_TEXT: string = translationKey("Turn all on");
+
+export const NO_CLOUD_ACCOUNT_BADGE_TEXT: string =
+  translationKey("No cloud account");
+
+export const ENTERPRISE_EDITION_BADGE_TEXT: string =
+  translationKey("Enterprise Edition");
+
+export interface SecurityTelemetrySourceBadge {
+  // A translation key rendered inside Pill.
+  text: string;
+  tone: PillTone;
+}
 
 export interface SecurityTelemetrySourceRow {
   kind: SecurityTelemetrySourceKind;
@@ -325,4 +345,48 @@ export function isSecurityTelemetrySourceAvailable(data: {
   isOn: boolean;
 }): boolean {
   return !data.row.needsEnterprise || data.isEnterpriseEdition || data.isOn;
+}
+
+/*
+ * The status pill beside a row's title: tells watching from paused, failed,
+ * Enterprise-only and waiting-for-a-cloud-account at a glance, using the
+ * shared Pill tones (never red for a switch turned off).
+ */
+export function getSecurityTelemetrySourceBadge(data: {
+  isAvailable: boolean;
+  statusKind: SecurityTelemetrySourceStatusKind;
+  isMissingCloudAccount: boolean;
+}): SecurityTelemetrySourceBadge {
+  if (!data.isAvailable) {
+    return {
+      text: ENTERPRISE_EDITION_BADGE_TEXT,
+      tone: PillTone.Neutral,
+    };
+  }
+
+  if (data.statusKind === SecurityTelemetrySourceStatusKind.Failed) {
+    return {
+      text: translationKey("Failed"),
+      tone: PillTone.Danger,
+    };
+  }
+
+  if (data.statusKind === SecurityTelemetrySourceStatusKind.Off) {
+    return {
+      text: translationKey("Off"),
+      tone: PillTone.Paused,
+    };
+  }
+
+  if (data.isMissingCloudAccount) {
+    return {
+      text: NO_CLOUD_ACCOUNT_BADGE_TEXT,
+      tone: PillTone.Neutral,
+    };
+  }
+
+  return {
+    text: translationKey("Watching"),
+    tone: PillTone.Success,
+  };
 }

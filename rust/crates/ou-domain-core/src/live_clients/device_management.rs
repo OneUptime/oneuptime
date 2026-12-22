@@ -1,0 +1,351 @@
+use super::*;
+use crate::cloud_savings::cloud::FailureKind;
+use crate::device_management::api::{Api, Budget, Stop};
+use crate::device_management::device::Provider;
+use crate::device_management::transport::Transport;
+use crate::device_management::{esper, intune, settings, soti, workspace_one};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Budget for one `POST /api/device-management-connection/test` probe: a handful of read-only
+/// calls and short backoff so a rate-limited test reports promptly.
+const TEST_BUDGET: Budget = Budget {
+    max_requests: 8,
+    max_duration: Duration::from_secs(60),
+    longest_pause: Duration::from_secs(2),
+};
+
+struct DeviceManagementInputs {
+    raw_provider: String,
+    cfg: Map<String, Value>,
+    sec: Map<String, Value>,
+}
+
+async fn resolve_device_management_inputs(
+    pool: Option<&PgPool>,
+    project_id: &str,
+    payload: &Value,
+    encryption_secret: Option<&str>,
+    previous_encryption_secret: Option<&str>,
+) -> Result<Result<DeviceManagementInputs, Value>, DomainError> {
+    let incoming_cfg = parse_optional_object(payload.get("config"));
+    let incoming_sec = parse_optional_object(payload.get("secrets"));
+
+    let Some(cid_raw) = payload.get("connectionId").and_then(Value::as_str) else {
+        let raw_provider = payload
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        return Ok(Ok(DeviceManagementInputs {
+            raw_provider,
+            cfg: incoming_cfg,
+            sec: incoming_sec,
+        }));
+    };
+
+    let cid = Uuid::parse_str(cid_raw.trim())
+        .map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?;
+    let pid = Uuid::parse_str(project_id.trim())
+        .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+    let Some(pg) = pool else {
+        return Err(DomainError::NotFound(
+            "Device management connection not found.".to_string(),
+        ));
+    };
+    let row = sqlx::query(
+        r#"SELECT "provider", "config", "secrets"::text AS "secrets_text"
+           FROM "DeviceManagementConnection"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(cid)
+    .bind(pid)
+    .fetch_optional(pg)
+    .await
+    .map_err(|e| {
+        DomainError::ServiceUnavailable(format!(
+            "Could not read saved device management connection: {e}"
+        ))
+    })?;
+    let Some(row) = row else {
+        return Err(DomainError::NotFound(
+            "Device management connection not found.".to_string(),
+        ));
+    };
+    let stored_provider: String = row.try_get("provider").unwrap_or_default();
+    let stored_cfg = parse_optional_object(
+        row.try_get::<Option<Value>, _>("config")
+            .unwrap_or(None)
+            .as_ref(),
+    );
+    let stored_sec_raw: Option<String> = row.try_get("secrets_text").unwrap_or(None);
+    let stored_sec = match stored_sec_raw.as_deref() {
+        Some(raw) => decrypt_secrets_text(raw, encryption_secret, previous_encryption_secret)?,
+        None => Map::new(),
+    };
+    let raw_provider = payload
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(stored_provider.clone());
+    let stored_tenant_raw = str_field(&stored_cfg, "tenant");
+    let incoming_tenant_raw = str_field(&incoming_cfg, "tenant");
+    if !incoming_tenant_raw.is_empty() && !stored_tenant_raw.is_empty() {
+        let effective_provider =
+            normalize_device_management_provider(&stored_provider).unwrap_or("esper");
+        let stored_norm =
+            settings::tenant_of(effective_provider, Some(&Value::Object(stored_cfg.clone())));
+        let incoming_norm = settings::tenant_of(
+            effective_provider,
+            Some(&Value::Object(incoming_cfg.clone())),
+        );
+        let matches_stored = if !stored_norm.is_empty() && !incoming_norm.is_empty() {
+            stored_norm.eq_ignore_ascii_case(&incoming_norm)
+        } else {
+            stored_tenant_raw.eq_ignore_ascii_case(incoming_tenant_raw)
+        };
+        if !matches_stored {
+            return Ok(Err(json!({
+                "provider": effective_provider,
+                "status": "fail",
+                "failureKind": "settings",
+                "message": "A saved connection is tested with its own tenant. Create a new connection for another tenant.",
+                "tenant": if stored_norm.is_empty() { stored_tenant_raw } else { stored_norm.as_str() },
+                "durationMs": 0,
+            })));
+        }
+    }
+    Ok(Ok(DeviceManagementInputs {
+        raw_provider,
+        cfg: merge_settings_map(&stored_cfg, &incoming_cfg),
+        sec: merge_secrets_map(&stored_sec, &incoming_sec),
+    }))
+}
+
+fn failure_kind_str(kind: FailureKind) -> &'static str {
+    match kind {
+        FailureKind::Authentication => "authentication",
+        FailureKind::Permission => "permission",
+        FailureKind::Settings => "settings",
+        FailureKind::RateLimited => "rate-limited",
+        FailureKind::Unavailable => "unavailable",
+        FailureKind::Other => "other",
+    }
+}
+
+fn pass_result(
+    provider: Provider,
+    tenant: &str,
+    device_count: Option<u64>,
+    role: Option<String>,
+    started: Instant,
+) -> Value {
+    let devices_word = |n: u64| if n == 1 { "device" } else { "devices" };
+    let message = match (provider, device_count) {
+        (Provider::Esper, Some(n)) => format!(
+            "Connected to the Esper tenant {tenant}: {n} {} to import, Android and Apple.",
+            devices_word(n)
+        ),
+        (Provider::Esper, None) => format!("Connected to the Esper tenant {tenant}."),
+        (Provider::Intune, Some(n)) => format!(
+            "Connected to the Intune tenant {tenant}: {n} {} to import.",
+            devices_word(n)
+        ),
+        (Provider::Intune, None) => format!("Connected to the Intune tenant {tenant}."),
+        (Provider::WorkspaceOne, Some(n)) => format!(
+            "Connected to {} at {tenant}: {n} {} to import.",
+            provider.title(),
+            devices_word(n)
+        ),
+        (Provider::WorkspaceOne, None) => {
+            format!("Connected to {} at {tenant}.", provider.title())
+        }
+        (Provider::Soti, Some(n)) => format!(
+            "Connected to {} at {tenant}: {n} {} to import.",
+            provider.title(),
+            devices_word(n)
+        ),
+        (Provider::Soti, None) => format!("Connected to {} at {tenant}.", provider.title()),
+    };
+
+    let mut out = Map::new();
+    out.insert("provider".to_string(), json!(provider.as_str()));
+    out.insert("status".to_string(), json!("pass"));
+    out.insert("message".to_string(), json!(message));
+    out.insert("tenant".to_string(), json!(tenant));
+    if let Some(role) = role.filter(|r| !r.is_empty()) {
+        out.insert("role".to_string(), json!(role));
+    }
+    if let Some(count) = device_count {
+        out.insert("deviceCount".to_string(), json!(count));
+    }
+    out.insert("durationMs".to_string(), json!(elapsed_ms(started)));
+    Value::Object(out)
+}
+
+fn stop_result(provider: Provider, tenant: &str, stop: Stop, started: Instant) -> Value {
+    let (kind, message) = match stop {
+        Stop::Failed(failure) => (failure.kind, failure.message),
+        Stop::BudgetSpent => (
+            FailureKind::RateLimited,
+            format!("{} asked OneUptime to slow down.", provider.title()),
+        ),
+    };
+    json!({
+        "provider": provider.as_str(),
+        "status": "fail",
+        "failureKind": failure_kind_str(kind),
+        "message": message,
+        "tenant": tenant,
+        "durationMs": elapsed_ms(started),
+    })
+}
+
+/// Tests a device management connection (`esper`, `intune`, `workspaceone`, `soti`) through
+/// `device_management::{settings, api}` and the supplied egress-guarded [`Transport`] (#16094).
+pub async fn test_device_management_connection(
+    pool: Option<&PgPool>,
+    project_id: &str,
+    payload: &Value,
+    encryption_secret: Option<&str>,
+    previous_encryption_secret: Option<&str>,
+    transport: Arc<dyn Transport>,
+) -> Result<Value, DomainError> {
+    let started = Instant::now();
+    let inputs = match resolve_device_management_inputs(
+        pool,
+        project_id,
+        payload,
+        encryption_secret,
+        previous_encryption_secret,
+    )
+    .await?
+    {
+        Ok(inputs) => inputs,
+        Err(early_response) => return Ok(early_response),
+    };
+
+    let provider_str = if inputs.raw_provider.trim().is_empty() {
+        "esper"
+    } else if let Some(normalized) = normalize_device_management_provider(&inputs.raw_provider) {
+        normalized
+    } else {
+        return Ok(json!({
+            "provider": inputs.raw_provider,
+            "status": "fail",
+            "failureKind": "settings",
+            "message": "Choose a supported device management provider: Esper, Microsoft Intune, Workspace ONE, or SOTI MobiControl.",
+            "tenant": "",
+            "durationMs": 0,
+        }));
+    };
+
+    let cfg_value = Value::Object(inputs.cfg);
+    let parsed_settings = match settings::read_settings(provider_str, Some(&cfg_value), &inputs.sec)
+    {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            return Ok(json!({
+                "provider": provider_str,
+                "status": "fail",
+                "failureKind": "settings",
+                "message": message,
+                "tenant": settings::tenant_of(provider_str, Some(&cfg_value)),
+                "durationMs": 0,
+            }));
+        }
+    };
+
+    let provider = parsed_settings.provider;
+    let tenant = parsed_settings.tenant.clone();
+    let mut api = match Api::new(parsed_settings, transport, TEST_BUDGET) {
+        Ok(api) => api,
+        Err(failure) => {
+            return Ok(stop_result(
+                provider,
+                &tenant,
+                Stop::Failed(failure),
+                started,
+            ))
+        }
+    };
+
+    let outcome: Result<(Option<u64>, Option<String>), Stop> = match provider {
+        Provider::Esper => esper::probe_connection(&mut api).await,
+        Provider::Intune => intune::probe_connection(&mut api)
+            .await
+            .map(|count| (count, None)),
+        Provider::WorkspaceOne => workspace_one::probe_connection(&mut api)
+            .await
+            .map(|count| (count, None)),
+        Provider::Soti => soti::probe_connection(&mut api)
+            .await
+            .map(|count| (count, None)),
+    };
+
+    Ok(match outcome {
+        Ok((device_count, role)) => pass_result(provider, &tenant, device_count, role, started),
+        Err(stop) => stop_result(provider, &tenant, stop, started),
+    })
+}
+
+/// Verifies a `DeviceManagementConnection` exists & is enabled, then queues a named
+/// `"DeviceManagementConnection:Read"` job onto the `"Worker"` queue.
+pub async fn enqueue_device_management_read_now(
+    pool: &PgPool,
+    project_id: &str,
+    connection_id: &str,
+) -> Result<Value, DomainError> {
+    let pid = Uuid::parse_str(project_id.trim())
+        .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
+    let cid = Uuid::parse_str(connection_id.trim())
+        .map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?;
+
+    let enabled: Option<bool> = sqlx::query_scalar(
+        r#"SELECT "isEnabled"
+           FROM "DeviceManagementConnection"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(cid)
+    .bind(pid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        DomainError::ServiceUnavailable(format!("Could not read device management connection: {e}"))
+    })?;
+
+    match enabled {
+        None => {
+            return Err(DomainError::NotFound(
+                "Device management connection not found.".to_string(),
+            ));
+        }
+        Some(false) => {
+            return Err(DomainError::BadData(
+                CONNECTION_DISABLED_MESSAGE.to_string(),
+            ));
+        }
+        Some(true) => {}
+    }
+
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await.map_err(|e| {
+        DomainError::ServiceUnavailable(format!("Could not initialize job queue schema: {e}"))
+    })?;
+    let job = connection_read_job(
+        DEVICE_MANAGEMENT_READ_QUEUE,
+        "deviceManagementConnectionId",
+        connection_id,
+        project_id,
+    );
+    let job_id = queue.enqueue(&job).await.map_err(|e| {
+        DomainError::ServiceUnavailable(format!("Could not queue device management read: {e}"))
+    })?;
+    Ok(json!({
+        "queued": true,
+        "connectionId": connection_id,
+        "jobId": job_id,
+    }))
+}

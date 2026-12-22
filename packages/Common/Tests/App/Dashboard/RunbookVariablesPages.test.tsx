@@ -423,7 +423,7 @@ describe("the Global Variables list", () => {
 
     expect(document.body).toHaveTextContent("Global Variables");
     expect(screen.getByTestId("card-description")).toHaveTextContent(
-      "Values every runbook in this project can use: hosts and URLs, or secrets such as SSH keys, passwords, tokens and kubeconfigs. Write one in a step as {{global.variables.NAME}}.",
+      "Values every runbook and workflow in this project can use: hosts and URLs, or secrets such as SSH keys, passwords, tokens and kubeconfigs. Write one in a step as {{global.variables.NAME}}.",
     );
   });
 

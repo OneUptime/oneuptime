@@ -22,6 +22,7 @@ const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
 const common = path.join(repository, "packages/Common");
@@ -37,14 +38,11 @@ const output = path.join(
 const port = Number(process.env.PUBLIC_DASHBOARD_THEME_FIXTURE_PORT || 4351);
 
 const template = path.join(publicDashboard, "views/index.ejs");
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
-const inter = path.join(
-  common,
-  "Server/Static/Vendor/fonts/InterVariable.woff2",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
+const logos = {
+  logo: path.join(__dirname, "logo.svg"),
+  "dark-theme-logo": path.join(__dirname, "logo-dark.svg"),
+};
 
 /*
  * The page's bundle is Index.js, so the template's own
@@ -211,8 +209,8 @@ async function main() {
       return;
     }
 
-    if (url.pathname === "/public-dashboard/assets/fonts/InterVariable.woff2") {
-      send(response, inter, "font/woff2");
+    // Inter, split by script, where the template's partials name it (#12399).
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
 
@@ -236,8 +234,29 @@ async function main() {
     }
 
     /*
-     * Nothing the page asks the API for over HTTP: MockApi.js answers it
-     * in the page, and records anything it does not know.
+     * A dashboard's logo, and its logo for the dark theme, from their own
+     * routes, where the app draws them since #12479 (?v= names the file).
+     * The app draws only an image its answers name, and those name none
+     * before the password or a sign-in (Data.js).
+     */
+    const logoRoute = url.pathname.match(
+      /^\/public-dashboard-api\/(logo|dark-theme-logo)\/([^/]+)$/,
+    );
+
+    if (logoRoute) {
+      const scenario = scenarios.getScenario(logoRoute[2]);
+
+      if (scenario && scenario.answers && !scenario.isForbidden) {
+        send(response, logos[logoRoute[1]], "image/svg+xml");
+      } else {
+        response.writeHead(404).end();
+      }
+      return;
+    }
+
+    /*
+     * Nothing else the page asks the API for over HTTP: MockApi.js answers
+     * it in the page, and records anything it does not know.
      */
     if (
       url.pathname.startsWith("/public-dashboard-api/") ||

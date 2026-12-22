@@ -1,0 +1,319 @@
+{
+ "addresses": [
+  {
+   "input": "jane@acme.test",
+   "isValid": true,
+   "mailbox": "jane@acme.test"
+  },
+  {
+   "input": "Jane.Doe+tag@Acme.TEST",
+   "isValid": true,
+   "mailbox": "jane.doe+tag@acme.test"
+  },
+  {
+   "input": "  jane@acme.test  ",
+   "isValid": false,
+   "mailbox": "jane@acme.test"
+  },
+  {
+   "input": "",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@acme",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@-acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@acme-.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@ac-me.test",
+   "isValid": true,
+   "mailbox": "jane@ac-me.test"
+  },
+  {
+   "input": "jane@acme..test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane..doe@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": ".jane@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane.@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane doe@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "\"jane doe\"@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "\"jane@doe\"@acme.test",
+   "isValid": true,
+   "mailbox": "\"jane@doe\"@acme.test"
+  },
+  {
+   "input": "\"jane\\\"doe\"@acme.test",
+   "isValid": true,
+   "mailbox": "\"jane\\\"doe\"@acme.test"
+  },
+  {
+   "input": "\"jane\\\\\"@acme.test",
+   "isValid": true,
+   "mailbox": "\"jane\\\\\"@acme.test"
+  },
+  {
+   "input": "\"jane\\\"@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "\"\"@acme.test",
+   "isValid": true,
+   "mailbox": "\"\"@acme.test"
+  },
+  {
+   "input": "\"a\tb\"@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "\"a\\\tb\"@acme.test",
+   "isValid": true,
+   "mailbox": "\"a\\\tb\"@acme.test"
+  },
+  {
+   "input": "\"a\u0001b\"@acme.test",
+   "isValid": true,
+   "mailbox": "\"a\u0001b\"@acme.test"
+  },
+  {
+   "input": "\"a\\\u0001b\"@acme.test",
+   "isValid": true,
+   "mailbox": "\"a\\\u0001b\"@acme.test"
+  },
+  {
+   "input": "\"ab\"@acme.test",
+   "isValid": true,
+   "mailbox": "\"ab\"@acme.test"
+  },
+  {
+   "input": "\"a\\\u0000b\"@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "\"a\\\nb\"@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "\"aéb\"@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "\"jane",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane\"@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@[127.0.0.1]",
+   "isValid": true,
+   "mailbox": "jane@[127.0.0.1]"
+  },
+  {
+   "input": "jane@[IPv6:2001:db8::1]",
+   "isValid": true,
+   "mailbox": "jane@[ipv6:2001:db8::1]"
+  },
+  {
+   "input": "jane@[]",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@[a b]",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]",
+   "isValid": true,
+   "mailbox": "jane@[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]"
+  },
+  {
+   "input": "jane@[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@[127.0.0.1",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jürgen@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@bücher.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane!#$%&'*+/=?^_`{|}~-@acme.test",
+   "isValid": true,
+   "mailbox": "jane!#$%&'*+/=?^_`{|}~-@acme.test"
+  },
+  {
+   "input": "jane(comment)@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test",
+   "isValid": true,
+   "mailbox": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test"
+  },
+  {
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "jane@acme.test,ops@acme.test",
+   "isValid": false,
+   "mailbox": null
+  },
+  {
+   "input": "1@2.3",
+   "isValid": true,
+   "mailbox": "1@2.3"
+  }
+ ],
+ "cc": [
+  {
+   "to": "jane@acme.test",
+   "cc": [],
+   "addresses": []
+  },
+  {
+   "to": "jane@acme.test",
+   "cc": [
+    "OPS@acme.test",
+    " ops@acme.test ",
+    "Jane@Acme.test",
+    "not an address",
+    "",
+    "lead@acme.test",
+    "ops@acme.test"
+   ],
+   "addresses": [
+    "ops@acme.test",
+    "lead@acme.test"
+   ]
+  },
+  {
+   "to": "Jane@Acme.TEST",
+   "cc": [
+    "jane@acme.test",
+    "\"x\\\"y\"@acme.test",
+    "a@[1.2.3.4]"
+   ],
+   "addresses": [
+    "\"x\\\"y\"@acme.test",
+    "a@[1.2.3.4]"
+   ]
+  }
+ ],
+ "replyTo": [
+  {
+   "input": "Support@Acme.TEST",
+   "address": "support@acme.test"
+  },
+  {
+   "input": " support@acme.test ",
+   "address": "support@acme.test"
+  },
+  {
+   "input": "support",
+   "address": null
+  },
+  {
+   "input": "",
+   "address": null
+  }
+ ],
+ "oneLine": [
+  {
+   "input": "Incident\r\nresolved",
+   "line": "Incident  resolved"
+  },
+  {
+   "input": "  a\rb\nc  ",
+   "line": "a b c"
+  },
+  {
+   "input": "\n\n",
+   "line": ""
+  },
+  {
+   "input": "plain",
+   "line": "plain"
+  },
+  {
+   "input": "tab\there",
+   "line": "tab\there"
+  }
+ ]
+}

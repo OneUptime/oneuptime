@@ -13,7 +13,7 @@
 
 - **由 OneUptime 連線**：貼上連線字串。它會以加密形式儲存，只由 OneUptime 的工作程序使用，而且不會再次顯示。
 - **由我網路中的探測器連線**：選擇你的一個探測器，並指定該探測器上保存連線字串的環境變數名稱，例如 `ORDERS_DB_URL`。連線字串永遠不會離開你的網路。請參閱 [自訂探測器](/docs/probe/custom-probe)。
-- **由我的 Database Agent 連線**：選擇旁邊已經在執行 [Database Agent](/docs/telemetry/databases) 的資料庫伺服器，並指定該伺服器上要讀取的資料庫。代理程式會使用其自身環境中的登入讀取它，因此 OneUptime 中不會儲存任何登入。請參閱 [透過 Database Agent](#透過-database-agent)。
+- **由我的 Database Agent 連線**：選擇旁邊已經在執行 [Database Agent](/docs/telemetry/databases) 的資料庫伺服器，並指定該伺服器上要讀取的資料庫（在 MySQL 和 MariaDB 上將資料庫名稱留空，即可監看其登入可讀取的所有資料庫）。代理程式會使用其自身環境中的登入讀取它，因此 OneUptime 中不會儲存任何登入。請參閱 [透過 Database Agent](#透過-database-agent)。
 
 已經為資料安全連接的資料庫也會受到監看，不需再次連接；你的 [雲端連線](/docs/telemetry/cloud-accounts) 找到的每個 BigQuery 資料集也是如此。
 
@@ -25,7 +25,7 @@
 
 Database Agent 已經能連上它的資料庫伺服器並傳送其指標。只要它的擁有者開啟，它也可以為資料可觀測性讀取該伺服器上的 PostgreSQL、MySQL 和 MariaDB 資料庫：在代理程式的 `.env` 中加入 `ONEUPTIME_DATA_OBSERVABILITY=true`，然後執行 `docker compose up -d`。在此之前，代理程式在清單中會顯示為 **資料可觀測性已關閉**，透過它連接的資料庫會說明需要怎麼做。
 
-OneUptime 會告訴代理程式要讀取哪個資料庫以及哪些檢查到期，每項檢查都附上其類型以及它讀取的資料表和欄。它從不傳送陳述式或登入。代理程式會根據 OneUptime 自己的收集器所用的同一套固定形式，自行建立每個陳述式，並在限時 30 秒的唯讀交易中執行每個陳述式。只有當檢查所指的每個資料表和欄都在代理程式剛讀取的目錄中時，它才會執行該檢查；它會繫結檢查用來比較的每個值，且每項檢查只傳回一個數字，從不傳回資料列。**自訂 SQL** 和 **失敗的資料列** 檢查只會在代理程式擁有者設定了 `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` 的地方執行；在其他地方，它們會說明這一點，其他所有檢查照常執行。
+OneUptime 會告訴代理程式要讀取哪個資料庫（未指定資料庫時，在 MySQL 或 MariaDB 伺服器上讀取所有可存取的非系統資料庫）以及哪些檢查到期，每項檢查都附上其類型以及它讀取的資料表和欄。它從不傳送陳述式或登入。代理程式會根據 OneUptime 自己的收集器所用的同一套固定形式，自行建立每個陳述式，並在限時 30 秒的唯讀交易中執行每個陳述式。只有當檢查所指的每個資料表和欄都在代理程式剛讀取的目錄中時，它才會執行該檢查；它會繫結檢查用來比較的每個值，且每項檢查只傳回一個數字，從不傳回資料列。**自訂 SQL** 和 **失敗的資料列** 檢查只會在代理程式擁有者設定了 `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` 的地方執行；在其他地方，它們會說明這一點，其他所有檢查照常執行。
 
 代理程式使用 `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`（或收集器的登入）讀取目錄，並使用 `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`（或目錄的登入）執行檢查：只授予每個登入下方各索引標籤為其列出的權限。代理程式的 README 列出了所有變數。
 
@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-連線字串：`postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`。OneUptime 會讀取 `pg_class`、`pg_stat_user_tables` 和 `pg_attribute`：資料表的插入、更新或刪除計數器有所變動時，資料表即為已變更；掃描計數器有所變動時，資料表即為已讀取。
+需要 PostgreSQL 10 或更新版本。連線字串：`postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`。OneUptime 會讀取 `pg_class`、`pg_stat_user_tables` 和 `pg_attribute`：資料表的插入、更新或刪除計數器有所變動時，資料表即為已變更；掃描計數器有所變動時，資料表即為已讀取。
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` 讓 OneUptime 能看到兩次收集之間的寫入和讀取；即使沒有它，`information_schema.TABLES` 仍會說明每個資料表最後一次變更的時間。
+需要 MySQL 5.7 或更新版本，或 MariaDB 10.1 或更新版本。`performance_schema` 讓 OneUptime 能看到兩次收集之間的寫入和讀取；即使沒有它，`information_schema.TABLES` 仍會說明每個資料表最後一次變更的時間。指定資料庫則只監看該資料庫，或省略它（並授予 `*.*` 而非 `orders.*` 的權限）以監看除了伺服器本身之外，登入可讀取的所有資料庫。
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle 透過其自有協定讀取，無需安裝 Oracle 用戶端：`oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`。該登入只能看到它有權讀取的資料表：為每個要監控的資料表授予 `READ`，這樣它可以查詢這些資料表，但永遠不能鎖定或變更它們。`SELECT_CATALOG_ROLE` 讓 OneUptime 讀取每個資料表的大小，`ALL_TAB_MODIFICATIONS` 提供每個資料表自上次統計以來的插入、更新和刪除，以及最後一次變化的時間。
+需要 Oracle Database 12.1 或更新版本。Oracle 透過其自有協定讀取，無需安裝 Oracle 用戶端：`oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`。該登入只能看到它有權讀取的資料表：為每個要監控的資料表授予 `READ`，這樣它可以查詢這些資料表，但永遠不能鎖定或變更它們。`SELECT_CATALOG_ROLE` 讓 OneUptime 讀取每個資料表的大小，`ALL_TAB_MODIFICATIONS` 提供每個資料表自上次統計以來的插入、更新和刪除，以及最後一次變化的時間。
 @tab Amazon Athena
 一個 Glue 資料庫就是一個資料庫。它的資料表和檢視、欄位和統計資訊，以及每個 Iceberg 資料表的最後一次提交都來自 Glue Data Catalog 的 API，不讀取任何資料，也不產生費用。檢查會以 Athena 查詢在你指定的工作群組中執行。使用一個 IAM 使用者或角色的金鑰連接，它需要能呼叫 `glue:GetDatabase` 和 `glue:GetTables`，並且為了檢查，能在工作群組中以對資料表資料的讀取權限執行 Athena 查詢：
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB 透過其自有驅動程式讀取：`mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`，或帶有複本集主機清單的 `mongodb://`。路徑中指定的資料庫是唯一受監控的；未指定時，監控該登入可讀取的每個資料庫，以 `{ role: "read", db: "orders" }` 取代 `readAnyDatabase` 可將其限制為一個。每個集合的文件、大小和寫入來自 `$collStats`，最後一次收到文件的時間來自其最新的 `_id`。欄位來自其驗證器的 JSON 結構描述，否則來自其最新 100 份文件的欄位名稱和類型，皆在資料庫內計算，任何值都不會離開資料庫。有次要節點時在次要節點上讀取文件，自訂檢查是 JSON 格式的聚合管線。
+需要 MongoDB 4.4 或更新版本。MongoDB 透過其自有驅動程式讀取：`mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`，或帶有複本集主機清單的 `mongodb://`。路徑中指定的資料庫是唯一受監控的；未指定時，監控該登入可讀取的每個資料庫，以 `{ role: "read", db: "orders" }` 取代 `readAnyDatabase` 可將其限制為一個。每個集合的文件、大小和寫入來自 `$collStats`，最後一次收到文件的時間來自其最新的 `_id`。欄位來自其驗證器的 JSON 結構描述，否則來自其最新 100 份文件的欄位名稱和類型，皆在資料庫內計算，任何值都不會離開資料庫。有次要節點時在次要節點上讀取文件，自訂檢查是 JSON 格式的聚合管線。
 @tab Microsoft Dataverse
 OneUptime 以應用程式身分登入環境。在 Microsoft Entra ID 中註冊一個應用程式，並為它建立用戶端密碼。接著將它以應用程式使用者的身分新增到環境中：在 Power Platform admin center 中開啟該環境，然後依序選擇 **Settings** > **Users + permissions** > **Application users** > **New app user**。為它指派一個能讀取你所監看的資料表的安全性角色。
 

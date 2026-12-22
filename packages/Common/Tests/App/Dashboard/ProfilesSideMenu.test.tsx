@@ -57,7 +57,7 @@ describe("Profiles side menu", () => {
 
     expect(linksIn("AI")).toEqual([
       { title: "Insights", href: routeFor(PageMap.PROFILES_AI_INSIGHTS) },
-      { title: "Logs", href: routeFor(PageMap.PROFILES_AI_LOGS) },
+      { title: "Activity", href: routeFor(PageMap.PROFILES_AI_LOGS) },
       { title: "Settings", href: routeFor(PageMap.PROFILES_AI_SETTINGS) },
     ]);
     expect(routeFor(PageMap.PROFILES_AI_SETTINGS)).toBe(
@@ -74,7 +74,7 @@ describe("Profiles side menu", () => {
 
   test.each([
     [PageMap.PROFILES_AI_INSIGHTS, "Insights"],
-    [PageMap.PROFILES_AI_LOGS, "Logs"],
+    [PageMap.PROFILES_AI_LOGS, "Activity"],
     [PageMap.PROFILES_AI_SETTINGS, "Settings"],
   ])(
     "open by itself on %s, with its page lit",

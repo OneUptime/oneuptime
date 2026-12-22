@@ -27,7 +27,7 @@ const output = path.join(
   repository,
   "output/playwright/maintenance-calendar-ui/fixture",
 );
-const port = Number(process.env["MAINTENANCE_CALENDAR_FIXTURE_PORT"] || 4341);
+const port = Number(process.env["MAINTENANCE_CALENDAR_FIXTURE_PORT"] || 4342);
 const config = createConfig({
   serviceName: "maintenance-calendar-fixture",
   publicPath: "/dist/",
@@ -56,7 +56,7 @@ config.logLevel = "warning";
 
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 /*
  * What every index.ejs loads right after the runtime: left and right follow
@@ -69,7 +69,7 @@ const readingDirection = path.join(
 );
 const font = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 
 const env = `{HOST:"localhost",HTTP_PROTOCOL:"http",BILLING_ENABLED:"false",VERSION:"1.0.0",NODE_ENV:"development"}`;

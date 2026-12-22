@@ -56,6 +56,19 @@
    * not load this file.
    */
   --ou-modal-scroll-shadow: rgb(15 23 42 / 35%);
+  /*
+   * Neutral placeholder shimmer surface and highlight for Skeleton blocks.
+   */
+  --ou-skeleton-base: #e5e7eb;
+  --ou-skeleton-highlight: #f3f4f6;
+  /*
+   * Shared motion tokens: fast initial response with a quiet exponential
+   * deceleration and zero overshoot.
+   */
+  --ou-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ou-duration-fast: 140ms;
+  --ou-duration-normal: 180ms;
+  --ou-duration-slow: 220ms;
 }
 
 html.dark {
@@ -107,6 +120,8 @@ html.dark {
    * scroll shadow is the only thing that says a modal body has more content.
    */
   --ou-modal-scroll-shadow: rgb(0 0 0 / 85%);
+  --ou-skeleton-base: #273449;
+  --ou-skeleton-highlight: #334155;
 }
 
 html.dark,
@@ -203,7 +218,8 @@ html.dark :is(.bg-gray-300, .bg-slate-300) {
 }
 
 /* Light-theme primary controls use gray-900, which otherwise merges into the canvas. */
-html.dark .bg-gray-900.text-white {
+html.dark .bg-gray-900.text-white,
+html.dark [class~="focus:bg-gray-900"]:focus {
   background-color: var(--ou-surface-quaternary);
 }
 
@@ -240,6 +256,24 @@ html.dark :is([class~="focus:bg-gray-50"], [class~="focus:bg-white"]):focus,
 /* A row a keyboard reaches takes its hover's ground (Code's task and repository rows). */
 html.dark [class~="focus-visible:bg-gray-50"]:focus-visible {
   background-color: var(--ou-surface-secondary) !important;
+}
+
+/*
+ * Controls resting on bg-gray-50 (mapped to --ou-surface-secondary) with
+ * hover:bg-white would otherwise produce no visible hover shift in dark mode;
+ * step them up to --ou-surface-tertiary on hover instead. Pressed indigo
+ * controls keep their indigo wash on hover.
+ */
+html.dark .bg-gray-50[class~="hover:bg-white"]:hover {
+  background-color: var(--ou-surface-tertiary) !important;
+}
+
+html.dark .bg-indigo-50[class~="hover:bg-white"]:hover {
+  background-color: rgb(49 46 129 / 48%) !important;
+}
+
+html.dark [class~="active:bg-gray-200/70"]:active {
+  background-color: var(--ou-surface-quaternary) !important;
 }
 
 html.dark :is(
@@ -431,13 +465,19 @@ html.dark .border-gray-400 {
   border-color: #64748b !important;
 }
 
+/* Active underline indicator in neutral nav bars (e.g. Status Page tabs). */
+html.dark .border-gray-900 {
+  border-color: var(--ou-text-primary) !important;
+}
+
 html.dark :is(
     [class~="hover:border-gray-200"],
     [class~="hover:border-gray-300"],
     [class~="hover:border-gray-400"],
     [class~="hover:border-slate-300"]
   ):hover,
-html.dark [class~="focus-within:border-gray-300"]:focus-within {
+html.dark [class~="focus-within:border-gray-300"]:focus-within,
+html.dark [class~="focus:border-gray-500"]:focus {
   border-color: #64748b !important;
 }
 
@@ -491,7 +531,10 @@ html.dark :is(
  * exception and not a different token on the component.
  * Must stay after the scale: equal specificity, so source order decides.
  */
-html.dark [class~="lg:divide-gray-200"] > :not([hidden]) ~ :not([hidden]) {
+html.dark :is(
+    [class~="md:divide-gray-200"],
+    [class~="lg:divide-gray-200"]
+  ) > :not([hidden]) ~ :not([hidden]) {
   border-color: var(--ou-border-subtle);
 }
 
@@ -525,6 +568,15 @@ html.dark :is(
     [class~="focus-visible:ring-gray-300"]
   ):focus-visible {
   --tw-ring-color: #64748b;
+}
+
+html.dark [class~="focus:ring-gray-500"]:focus,
+html.dark [class~="focus-visible:ring-gray-500"]:focus-visible {
+  --tw-ring-color: #94a3b8;
+}
+
+html.dark [class~="focus-visible:outline-gray-500"]:focus-visible {
+  outline-color: #94a3b8 !important;
 }
 
 html.dark [class~="focus:ring-gray-900"]:focus,
@@ -972,6 +1024,13 @@ html.dark :is(
   color: #a5b4fc;
 }
 
+/* Search box leading icon brightens to dark-mode indigo while focused. */
+html.dark
+  .group:focus-within
+  [class~="group-focus-within:text-indigo-500"] {
+  color: #a5b4fc !important;
+}
+
 html.dark :is(
     .text-violet-500,
     .text-violet-600,
@@ -1156,7 +1215,8 @@ html.dark :is(
     [class~="hover:bg-blue-50"],
     [class~="hover:bg-blue-100"],
     [class~="hover:bg-rose-50"],
-    [class~="hover:bg-rose-100"]
+    [class~="hover:bg-rose-100"],
+    [class~="hover:bg-violet-100"]
   ):hover,
 html.dark [class~="focus-visible:bg-red-50"]:focus-visible {
   background-color: var(--ou-surface-tertiary) !important;
@@ -1970,28 +2030,244 @@ html.dark .ou-google-sign-in:hover {
  * keyframes were duplicated into every EJS config. Plain CSS in this one
  * shared stylesheet sidesteps that entirely.
  *
- * ou-animate-pop-in exists for surfaces that MOUNT already open (react-select
- * portals its menu fully formed), where a transition has no closed state to
- * start from. It is an animation, so it ends by reverting to the element's
- * own style — no transform lingers to become a containing block for
- * position:fixed descendants. Surfaces that control their own mount use the
- * Modal hasEntered transition pattern instead.
+ * Every entrance class below is a one-shot animation without fill-mode
+ * `forwards`, ending at `transform: none`: once finished, the element reverts
+ * to its own resting style so no transform lingers to become a containing
+ * block for position:fixed descendants. All motion is gated strictly on
+ * `prefers-reduced-motion: no-preference`.
+ *
+ * - ou-animate-pop-in: direction-neutral surface entrance (react-select menus,
+ *   toasts) where a transition has no closed state to start from.
+ * - ou-animate-menu-in / ou-animate-menu-up-in: menus anchored below or above
+ *   their trigger (header dropdowns, project picker, mobile nav, table menus).
+ * - ou-animate-fade-in: opacity-only cross-fade for page containers and data
+ *   swaps where even a brief transform could trap an unportalled modal.
+ * - ou-animate-panel-in: subtle 3px vertical settle for revealed panels (tab
+ *   switches, accordions, expanded product categories, async cards).
+ * - ou-animate-toast-in: bottom-corner notice entrance (NewVersionNotice).
+ * - ou-status-ring: calm radar ring for live incidents on Home's health card.
+ * - ou-pressable: whisper-subtle tactile press on enabled boxed buttons (zero
+ *   transform at rest).
+ * - ou-dashboard-widget: refined elevation and drag-lift transitions for
+ *   custom dashboard widget cards.
  */
 @keyframes ou-pop-in {
   from {
     opacity: 0;
-    transform: scale(0.98);
+    transform: scale(0.985);
   }
 
   to {
     opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-menu-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ou-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-toast-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+@keyframes ou-toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes ou-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+/*
+ * Visual-only shortcut keycap chip on primary submit buttons (Button's
+ * isShortcutHintVisualOnly): painted via ::after so the keycap does not alter
+ * the button's accessible name or textContent while remaining visible on
+ * desktop keyboards and hidden on phones via max-sm:hidden.
+ */
+.ou-shortcut-hint::after {
+  content: attr(data-shortcut-hint);
+}
+
+/*
+ * Skeleton placeholder surface: static neutral surface by default and under
+ * prefers-reduced-motion; glides with a subtle directional shimmer when motion
+ * is allowed.
+ */
+.ou-skeleton-shimmer {
+  background-color: var(--ou-skeleton-base);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ou-toast-progress {
+    display: none;
+  }
+}
+
+@keyframes ou-status-ring {
+  0% {
+    opacity: 0.38;
     transform: scale(1);
+  }
+
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .ou-animate-pop-in {
-    animation: ou-pop-in 120ms ease-out;
+    animation: ou-pop-in var(--ou-duration-fast) var(--ou-ease-out);
+  }
+
+  .ou-animate-menu-in {
+    animation: ou-menu-in var(--ou-duration-fast) var(--ou-ease-out);
+  }
+
+  .ou-animate-menu-up-in {
+    animation: ou-menu-up-in var(--ou-duration-fast) var(--ou-ease-out);
+  }
+
+  .ou-animate-fade-in {
+    animation: ou-fade-in var(--ou-duration-normal) ease-out;
+  }
+
+  .ou-animate-panel-in {
+    animation: ou-panel-in var(--ou-duration-normal) var(--ou-ease-out);
+  }
+
+  .ou-animate-toast-in {
+    animation: ou-toast-in var(--ou-duration-slow) var(--ou-ease-out);
+  }
+
+  .ou-animate-toast-out {
+    animation: ou-toast-out var(--ou-duration-fast) var(--ou-ease-out) forwards;
+  }
+
+  .ou-toast-progress {
+    transform-origin: left;
+    animation-name: ou-toast-progress;
+    animation-timing-function: linear;
+    animation-fill-mode: forwards;
+  }
+
+  .ou-toast-progress:dir(rtl) {
+    transform-origin: right;
+  }
+
+  .ou-skeleton-shimmer {
+    background-image: linear-gradient(
+      90deg,
+      var(--ou-skeleton-base) 0%,
+      var(--ou-skeleton-base) 35%,
+      var(--ou-skeleton-highlight) 50%,
+      var(--ou-skeleton-base) 65%,
+      var(--ou-skeleton-base) 100%
+    );
+    background-size: 200% 100%;
+    animation: ou-skeleton-shimmer 1.8s ease-in-out infinite;
+  }
+
+  .ou-status-ring {
+    animation: ou-status-ring 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+
+  .ou-pressable {
+    transition-property: color, background-color, border-color,
+      text-decoration-color, fill, stroke, box-shadow, transform;
+    transition-duration: var(--ou-duration-fast);
+    transition-timing-function: var(--ou-ease-out);
+  }
+
+  .ou-pressable:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  .ou-dashboard-widget {
+    transition:
+      transform var(--ou-duration-fast) var(--ou-ease-out),
+      box-shadow var(--ou-duration-normal) var(--ou-ease-out),
+      border-color var(--ou-duration-normal) ease-out;
+  }
+
+  .ou-dashboard-widget-active {
+    transition: transform var(--ou-duration-fast) var(--ou-ease-out);
   }
 }
 
@@ -2359,6 +2635,19 @@ html.dark .border-t-gray-400,
 html.dark .border-t-gray-500,
 html.dark .border-t-gray-600 {
   border-top-color: var(--ou-text-muted) !important;
+}
+
+/*
+ * Keyboard shortcut hint chips drawn on filled buttons (PRIMARY / DANGER):
+ * translucent white pill with pale indigo ink reads cleanly on filled
+ * buttons in both light and dark themes.
+ */
+html.dark .bg-white\/15 {
+  background-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+html.dark .text-indigo-50 {
+  color: #eef2ff !important;
 }
 
 /*

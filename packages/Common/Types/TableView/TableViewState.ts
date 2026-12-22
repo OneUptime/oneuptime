@@ -3,6 +3,22 @@ import { JSONObject } from "../JSON";
 export const TABLE_VIEW_SHARED_KEY: string = "_isSharedWithProject";
 export const TABLE_VIEW_SEARCH_KEY: string = "_search";
 
+/*
+ * The chip operators that filter with no value picked - "is empty" and "is
+ * not empty" (useResourceOwners' operator strings): on their own they are a
+ * filter, and a view worth saving.
+ */
+export const VALUELESS_FACET_OPERATORS: ReadonlyArray<string> = [
+  "is_empty",
+  "is_not_empty",
+];
+
+export const isValuelessFacetOperator: (value: string) => boolean = (
+  value: string,
+): boolean => {
+  return VALUELESS_FACET_OPERATORS.includes(value);
+};
+
 export interface TableViewSearchState {
   text: string;
   labelIds: Array<string>;

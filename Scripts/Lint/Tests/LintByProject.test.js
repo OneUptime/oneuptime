@@ -366,8 +366,8 @@ test.describe("projectOf and filesByProject", () => {
     () => {
       const groups = filesByProject(
         [
-          "packages/Common/Server/Infrastructure/Postgres/OnlineDdl.ts",
-          "packages/Common/Tests/Server/Infrastructure/Postgres/SchemaMigrationsOnlineDdl.test.ts",
+          "packages/Common/Types/Date.ts",
+          "packages/Common/Tests/Types/TwelveHourClockLeadingZeroGuard.test.ts",
           "packages/App/FeatureSet/Dashboard/src/Components/AIChat/useAiChat.ts",
         ].map((relativePath) => {
           return path.join(REPO_ROOT, relativePath);
@@ -380,7 +380,7 @@ test.describe("projectOf and filesByProject", () => {
         }),
         [
           "packages/App/FeatureSet/Dashboard/tsconfig.json",
-          "packages/Common/Tests/Server/tsconfig.json",
+          "packages/Common/Tests/Types/tsconfig.json",
           "packages/Common/tsconfig.json",
         ],
       );

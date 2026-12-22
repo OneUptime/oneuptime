@@ -1,0 +1,251 @@
+//! Full Security Blocklist reconciler across all 8 destination kinds (`#10338`, `#14476`,
+//! `#14511`):
+//!
+//! - Cloudflare (IP Lists + Custom Rules + IP Access Rules + ASN + teardown settle)
+//! - AWS WAF (shared IP sets + Web ACL rules)
+//! - Azure WAF (Application Gateway & Front Door WAF policies)
+//! - Google Cloud Armor (Rules & Enterprise Address Groups)
+//! - Firewall Blocklist Feeds (pull-based confirmation via `servedValues` / `servedConfirmedAt`)
+//! - Microsoft Defender for Endpoint (indicators + `BlockAndRemediate` + `moveEnds`)
+//! - CrowdStrike Falcon (custom file IOCs + `moveEnds`)
+//! - CrowdSec Local API (bans, captchas, ASNs, allowlist checks, rolling 7d renewal via `moveEnds`)
+//!
+//! Also provides `queue_due_projects` (`SecurityBlocklist:ReconcileSecurityBlocklist`), queueing
+//! one deduplicated `SecurityBlocklist:ReconcileProject` job per due project across the 10-minute
+//! UUID sweep, due enforcement rows (respecting `retryAt`, 5-minute read-back interval, pending
+//! watch, and feed lag), and Cloudflare connections with pending setup/check/removal work.
+
+pub mod cloud_wafs;
+pub mod cloudflare;
+pub mod crowdsec;
+pub mod crowdstrike;
+pub mod defender;
+pub mod feed;
+pub mod types;
+
+mod reconcile;
+mod storage;
+
+pub use reconcile::reconcile_project;
+pub use storage::{find_project_ids_due, find_project_ids_with_work, queue_due_projects};
+
+use crate::live_data_source::resolve_and_validate_url;
+use crate::security_protected_addresses::ProtectedAddresses;
+use async_trait::async_trait;
+use http::{HeaderMap, HeaderName, HeaderValue};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_config::EnvSource;
+use ou_db_pg::PgService;
+use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_http_kit::{CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy};
+use ou_security_connectors::transport::{
+    ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError, MAX_RESPONSE_BYTES,
+};
+use ou_workers::ExecutorDeps;
+use sqlx::PgPool;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+// ============================================================================
+// SSRF-Policy-backed ConnectorTransport
+// ============================================================================
+
+/// [`ConnectorTransport`] backed by `ou_http_kit::PinnedRequest` and an [`SsrfPolicy`],
+/// supporting custom CA and mTLS client certificates (`HttpRequest.tls`).
+#[derive(Debug, Clone)]
+pub struct PolicyTransport {
+    policy: SsrfPolicy,
+    user_agent: String,
+}
+
+impl PolicyTransport {
+    /// Creates a new transport enforcing `policy`.
+    pub fn new(policy: SsrfPolicy) -> Self {
+        Self {
+            policy,
+            user_agent: format!("OneUptime/{}", env!("CARGO_PKG_VERSION")),
+        }
+    }
+}
+
+#[async_trait]
+impl ConnectorTransport for PolicyTransport {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        let (parsed, ips) = resolve_and_validate_url(&request.url, &self.policy)
+            .await
+            .map_err(TransportError::new)?;
+
+        let mut headers = HeaderMap::new();
+        for (name, value) in &request.headers {
+            let (Ok(header), Ok(mut hv)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_str(value),
+            ) else {
+                return Err(TransportError::new(format!(
+                    "Could not reach data source: the {name} header holds characters a header cannot."
+                )));
+            };
+            hv.set_sensitive(true);
+            headers.insert(header, hv);
+        }
+        if let Ok(ua) = HeaderValue::from_str(&self.user_agent) {
+            headers.entry(http::header::USER_AGENT).or_insert(ua);
+        }
+        let body = match request.body {
+            Some(HttpBody::Form(fields)) => {
+                headers.insert(
+                    http::header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/x-www-form-urlencoded"),
+                );
+                Some(
+                    url::form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(fields)
+                        .finish(),
+                )
+            }
+            Some(HttpBody::Text(text)) => {
+                headers
+                    .entry(http::header::CONTENT_TYPE)
+                    .or_insert(HeaderValue::from_static("application/json"));
+                Some(text)
+            }
+            None => None,
+        };
+
+        let retry = RetryConfig {
+            max_attempts: 1,
+            request_timeout: request.timeout,
+            max_response_bytes: request.max_response_bytes.unwrap_or(MAX_RESPONSE_BYTES),
+            ..RetryConfig::default()
+        };
+        let pinned = PinnedRequest {
+            method: request.method,
+            url: parsed.as_str(),
+            resolved_ips: ips,
+            headers,
+            body: body.map(Into::into),
+            certificate_check: CertificateCheck::Required,
+            tls_options: request.tls,
+        };
+        let answer = tokio::time::timeout(request.timeout, pinned.send(&self.policy, &retry))
+            .await
+            .map_err(|_| TransportError::new("Could not reach data source: Timeout Error."))?
+            .map_err(|err| TransportError::new(format!("Could not reach data source: {err}")))?;
+
+        let mut resp_headers = BTreeMap::new();
+        for name in answer.headers.keys() {
+            let joined = answer
+                .headers
+                .get_all(name)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .collect::<Vec<_>>()
+                .join(", ");
+            resp_headers.insert(name.as_str().to_lowercase(), joined);
+        }
+        Ok(HttpResponse::new(
+            answer.status.as_u16(),
+            String::from_utf8_lossy(&answer.body),
+            resp_headers,
+        ))
+    }
+}
+
+// ============================================================================
+// Reconciler Dependencies
+// ============================================================================
+
+/// Dependencies for running blocklist reconciliation and due-project queueing.
+#[derive(Clone)]
+pub struct ReconcileDeps {
+    /// PostgreSQL pool.
+    pub pool: PgPool,
+    /// `PgService` (used for case timeline writes).
+    pub service: Arc<PgService>,
+    /// Environment source.
+    pub env: Arc<EnvSource>,
+    /// Primary `ENCRYPTION_SECRET`.
+    pub encryption_secret: String,
+    /// Optional rotated `ENCRYPTION_SECRET_PREVIOUS`.
+    pub previous_encryption_secret: Option<String>,
+    /// Cache backend (for queueing whole-pass flags).
+    pub cache: Arc<dyn CacheBackend>,
+    /// Atomic lock backend (for per-destination mutexes and `take_whole_pass_request`).
+    pub lock_cache: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Cloud API client (`AWS`, `Azure`, `GCP`) for Cloud WAF destinations.
+    pub clouds: Option<Arc<Clouds>>,
+    /// HTTP transport for Cloudflare, Defender, CrowdStrike, and CrowdSec.
+    pub transport: Arc<dyn ConnectorTransport>,
+    /// Protected addresses checker for held-back protection (`#10640`).
+    pub protected_addresses: Arc<ProtectedAddresses>,
+    /// Shortens bulk-operation polling waits in local tests.
+    pub fast_polling: bool,
+}
+
+impl std::fmt::Debug for ReconcileDeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReconcileDeps")
+            .field("has_lock_cache", &self.lock_cache.is_some())
+            .field("fast_polling", &self.fast_polling)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReconcileDeps {
+    /// Builds [`ReconcileDeps`] from [`ExecutorDeps`] and an [`SsrfPolicy`].
+    pub fn from_executor_deps(deps: &ExecutorDeps, ssrf_policy: SsrfPolicy) -> Self {
+        let ip_whitelist = deps.env.get("IP_WHITELIST").unwrap_or_default();
+        let protected = Arc::new(ProtectedAddresses::new(
+            deps.pool.clone(),
+            ip_whitelist,
+            ssrf_policy.clone(),
+        ));
+        let lock_cache: Option<Arc<dyn AtomicCacheBackend>> = deps
+            .valkey
+            .as_ref()
+            .map(|v| Arc::clone(v) as Arc<dyn AtomicCacheBackend>);
+        let clouds = Clouds::new(Arc::clone(&deps.env)).ok().map(Arc::new);
+        let transport: Arc<dyn ConnectorTransport> = Arc::new(PolicyTransport::new(ssrf_policy));
+        Self {
+            pool: deps.pool.clone(),
+            service: Arc::clone(&deps.service),
+            env: Arc::clone(&deps.env),
+            encryption_secret: deps.service.encryption_secret().to_string(),
+            previous_encryption_secret: deps.env.previous_encryption_secret(),
+            cache: Arc::clone(&deps.cache),
+            lock_cache,
+            clouds,
+            transport,
+            protected_addresses: protected,
+            fast_polling: false,
+        }
+    }
+
+    /// Overrides the `Clouds` instance (e.g., `Clouds::local(...)` in tests).
+    #[must_use]
+    pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
+        self.clouds = Some(clouds);
+        self
+    }
+
+    /// Overrides the HTTP transport (e.g., mock server transport in tests).
+    #[must_use]
+    pub fn with_transport(mut self, transport: Arc<dyn ConnectorTransport>) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// Overrides the atomic lock cache backend (e.g., `LocalCacheBackend` in tests).
+    #[must_use]
+    pub fn with_lock_cache(mut self, lock_cache: Option<Arc<dyn AtomicCacheBackend>>) -> Self {
+        self.lock_cache = lock_cache;
+        self
+    }
+
+    /// Enables fast bulk-operation polling for tests.
+    #[must_use]
+    pub fn with_fast_polling(mut self, fast: bool) -> Self {
+        self.fast_polling = fast;
+        self
+    }
+}

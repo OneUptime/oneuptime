@@ -756,24 +756,30 @@ describe("Docker Swarm overview page", () => {
    * snapshot read again, the swarm's state as metrics), and an agent on the
    * older files reports their version, behind the files this release ships.
    * Then the files moved to collector 0.165.0 (#9828) and their version
-   * started again at it, so the last files of the 0.161 line are behind too.
+   * started again at it, so the last files of the 0.161 line are behind too;
+   * then to collector 0.166.0 (#10655), and the last of the 0.165 line are.
    */
-  test("an agent on older files gets the sign", async () => {
-    expect(DOCKER_SWARM_AGENT_COLLECTOR_VERSION).toBe("0.165.0");
-    getItemMock.mockImplementation(async () => {
-      const model: DockerSwarmCluster = cluster();
-      model.agentVersion = "0.161.4";
-      return model;
-    });
-    await renderOverview();
+  test.each(["0.161.4", "0.165.5"])(
+    "an agent on older files (%s) gets the sign",
+    async (olderFiles: string) => {
+      expect(DOCKER_SWARM_AGENT_COLLECTOR_VERSION).toBe("0.166.0");
+      getItemMock.mockImplementation(async () => {
+        const model: DockerSwarmCluster = cluster();
+        model.agentVersion = olderFiles;
+        return model;
+      });
+      await renderOverview();
 
-    expect(
-      screen.getByRole("button", {
-        name: `Agent 0.161.4 is outdated. A newer agent is available: ${DOCKER_SWARM_AGENT_VERSION}. Show how to upgrade.`,
-      }),
-    ).toHaveTextContent("Agent 0.161.4");
-    expect(screen.queryByTestId("agent-version-chip")).not.toBeInTheDocument();
-  });
+      expect(
+        screen.getByRole("button", {
+          name: `Agent ${olderFiles} is outdated. A newer agent is available: ${DOCKER_SWARM_AGENT_VERSION}. Show how to upgrade.`,
+        }),
+      ).toHaveTextContent(`Agent ${olderFiles}`);
+      expect(
+        screen.queryByTestId("agent-version-chip"),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   test("an agent behind the pinned collector gets the sign, which opens how to upgrade it", async () => {
     getItemMock.mockImplementation(async () => {

@@ -57,6 +57,7 @@ import {
   findRemediationCommandLines,
   openRemediationFixes,
 } from "./RemediationFixHarness";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 /*
  * The dry run of a fix's cloud changes on the Remediation card:
@@ -503,6 +504,11 @@ describe("the Remediation card", () => {
 
   test("polls while a dry run is on its way, so its answer lands", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    /*
+     * The step's read every 15 seconds is spread by up to 10% either way
+     * (#12692); pinned at the middle, it comes exactly on its interval.
+     */
+    tickOnTheInterval();
 
     await renderCard(
       suggestion([

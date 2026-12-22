@@ -6,7 +6,6 @@ import Typeof from "../Typeof";
 import HostAddressUtil from "../../Utils/HostAddressUtil";
 import { refusedValue } from "../../Utils/RefusedValue";
 import IP from "../IP/IP";
-import { FindOperator } from "typeorm";
 
 /*
  * A chain of DNS labels (which also covers IPv4 literals). Labels are
@@ -309,9 +308,7 @@ export default class Hostname extends DatabaseProperty {
     return new Hostname(host, port);
   }
 
-  public static override toDatabase(
-    value: Hostname | FindOperator<Hostname>,
-  ): string | null {
+  public static override toDatabase(value: Hostname): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new Hostname(value);

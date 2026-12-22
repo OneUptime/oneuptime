@@ -102,7 +102,7 @@ Aggiungi una sezione `<match>` che invia i record a OneUptime. Sostituisci `YOUR
 </label>
 ```
 
-`json_array true` invia ogni blocco del buffer come un unico array JSON, e `flush_interval 10s` invia il buffer ogni 10 secondi. `chunk_limit_size 900k` mantiene ogni richiesta sotto 1 MB, il massimo che OneUptime accetta su questo endpoint.
+`json_array true` invia ogni blocco del buffer come un unico array JSON, e `flush_interval 10s` invia il buffer ogni 10 secondi. `chunk_limit_size 900k` mantiene ogni richiesta ben sotto 50 MB, il massimo che OneUptime accetta su questo endpoint.
 
 Funziona anche l'impostazione predefinita di Fluentd: senza `content_type` e `json_array true`, Fluentd invia JSON delimitato da a capo, un record per riga, e OneUptime legge ogni riga come il record che è, con `compress gzip` o senza.
 
@@ -272,7 +272,7 @@ La chiave di acquisizione manca, è sconosciuta o è scaduta. Controlla il valor
 :::
 
 :::details Fluentd registra `413`
-La richiesta supera 1 MB, il massimo che OneUptime accetta su questo endpoint. Imposta `chunk_limit_size 900k` nella sezione `<buffer>`, come nella configurazione qui sopra.
+La richiesta supera 50 MB, il massimo che OneUptime accetta su questo endpoint. Imposta `chunk_limit_size 900k` nella sezione `<buffer>`, come nella configurazione qui sopra.
 :::
 
 :::details Fluentd registra `429`, `502`, `503` o `504`

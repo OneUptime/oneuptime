@@ -144,6 +144,7 @@ Abonnér under indstillingerne **Permissions & events** for din GitHub App på:
 
 | Hændelse | Bruges til |
 | --- | --- |
+| **Check suite** | CI-resultatet af en rettelses pull request, så snart dens CI er færdig. GitHub tilbyder kun denne hændelse til en app med tilladelsen **Checks** |
 | **Issue comment** | `@mention`-kommandoer i issues og pull requests |
 | **Issues** | tildeling af et issue til appen og udløseretiketten |
 | **Pull request** | en gennemgang, der anmodes om fra appen, og produktionsgennemgange af pull requests, når de åbnes og ændres |

@@ -3,7 +3,7 @@ import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
-import GroupBy from "Common/Server/Types/Database/GroupBy";
+import GroupBy from "Common/Types/BaseDatabase/GroupBy";
 import {
   FetchCostParams,
   buildAggregateBy,

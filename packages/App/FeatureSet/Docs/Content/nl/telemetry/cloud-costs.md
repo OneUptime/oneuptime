@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **De kosten komen uit de eigen facturering van je cloud.** AWS Cost Explorer, Azure Cost Management en de factuurexport van Google Cloud naar BigQuery, in de valuta waarin het account wordt gefactureerd, elk bewaard als gefactureerd, geamortiseerd en netto: zie [Gefactureerd, geamortiseerd en netto](#gefactureerd-geamortiseerd-en-netto). Elk bedrag is dat van één dag, in UTC-dagen, zoals je cloud ze factureert.
+- **De kosten komen uit de eigen facturering van je cloud.** AWS Cost Explorer, Azure Cost Management en de factuurexport van Google Cloud naar BigQuery, in de valuta waarin het account wordt gefactureerd, elk bewaard als gefactureerd, geamortiseerd en netto: zie [Gefactureerd, geamortiseerd en netto](#gefactureerd-geamortiseerd-en-netto). Waar je cloud ook zegt wat een kostenpost in Amerikaanse dollars bedroeg, wordt dat ook bewaard: zie [Accounts in verschillende valuta](#accounts-in-verschillende-valuta). Elk bedrag is dat van één dag, in UTC-dagen, zoals je cloud ze factureert.
 - **Een cloud meldt de laatste dag of twee te laat.** Elke leesbeurt leest de laatste week opnieuw, en in de eerste dagen van een maand de hele vorige maand, zodat de kosten van een dag vast komen te staan terwijl je cloud die afrondt. De eerste leesbeurt van een koppeling gaat terug tot het begin van de voorvorige maand.
 - **De prognose van de maand volgt het tempo van de laatste week.** Het is wat de maand tot nu toe heeft gekost, met elke resterende dag tegen het gemiddelde van de laatste zeven volledige dagen.
 - **De besparingen komen uit de eigen aanbevelingsdienst van je cloud.** AWS Cost Optimization Hub, Azure Advisor en de Recommender van Google Cloud: een kleiner formaat, een resource die stilstaat, een toezegging die loont, elk met wat ze per maand zou besparen. Een aanbeveling die je in de console van je cloud uitvoert of afwijst, verdwijnt bij de volgende leesbeurt.
@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management antwoordt per abonnement, met de resource waarvoor elke kostenpost is, en lezen kost niets. Als het voor een abonnement niet kan antwoorden, zegt de pagina **Kosten** van het account waarom.
 
-Cost Management beperkt hoe snel de kosten van een tenant worden gelezen, voor iedereen die ze leest even snel: elke query kost een queryverwerkingseenheid (QPU) per maand aan gegevens die hij leest, en een tenant heeft 12 QPU per 10 seconden, 60 per minuut en 600 per uur. OneUptime leest de abonnementen van een tenant na elkaar binnen twee derde van elk quotum, wacht zo lang als Cost Management vraagt wanneer het een query weigert, en gaat bij de volgende leesbeurt verder waar het stopte. Een abonnement dat nog niet is gelezen toont **In de wachtrij**, met wanneer het wordt gelezen; een abonnement met bedragen houdt die intussen. De geamortiseerde kosten worden bij elke leesbeurt gelezen en de werkelijke kosten één keer per dag, dus de eerste leesbeurt van een abonnement vraagt Cost Management twee keer en kost twee keer zoveel queryeenheden: de eerste bedragen van een grote tenant duren een paar leesbeurten langer.
+Cost Management beperkt hoe snel de kosten van een tenant worden gelezen, voor iedereen die ze leest even snel: elke query kost een queryverwerkingseenheid (QPU) per maand aan gegevens die hij leest, en een tenant heeft 12 QPU per 10 seconden, 60 per minuut en 600 per uur. OneUptime leest de abonnementen van een tenant na elkaar binnen twee derde van elk quotum, wacht zo lang als Cost Management vraagt wanneer het een query weigert, en gaat bij de volgende leesbeurt verder waar het stopte. Een abonnement dat nog niet is gelezen toont **In de wachtrij**, met wanneer het wordt gelezen; een abonnement met bedragen houdt die intussen. Een abonnement dat te groot is voor één leesbeurt wordt een paar dagen tegelijk gelezen, de nieuwste eerst, en elke leesbeurt gaat verder waar de vorige stopte tot elke dag is gelezen. De geamortiseerde kosten worden bij elke leesbeurt gelezen en de werkelijke kosten één keer per dag, dus de eerste leesbeurt van een abonnement vraagt Cost Management twee keer en kost twee keer zoveel queryeenheden: de eerste bedragen van een grote tenant duren een paar leesbeurten langer.
 
 De reserveringen en besparingsplannen van de tenant worden gelezen met **Reservations Reader** en **Savings plan Reader**, die Azure op het eigen bereik van de tenant geeft, waar alleen een globale beheerder met verhoogde toegang ze mag toekennen. De instelopdracht probeert het, en zegt het als dat niet mag. Om ze later toe te kennen, als globale beheerder met verhoogde toegang:
 
@@ -118,6 +118,20 @@ Elke kostenpost wordt op drie manieren bewaard, en **Cloud → Uitgaven → Kost
 De schakelaar boven de bedragen wijzigt de basis op de pagina, en OneUptime onthoudt je keuze voor dit project in je browser. De eigen basis van het project, waarmee de pagina's openen en die budgetten bewaken, staat onder **Cloud → Instellingen → Kosteninstellingen**. Een budget kan een eigen basis bewaken: bewerk het en stel **Kostenbasis** in.
 
 Kosten die zijn gelezen voordat de drie werden bewaard, tonen op elke basis hun gefactureerde bedrag. Elke koppeling leest haar kosten één keer opnieuw, zo ver terug als een eerste leesbeurt, zodat elke basis wordt aangevuld.
+
+## Accounts in verschillende valuta
+
+OneUptime rekent een kostenpost nooit zelf om. Elke kostenpost wordt bewaard in de valuta waarin je cloud hem factureert en, waar je cloud zegt wat hij in Amerikaanse dollars bedroeg, ook daarin:
+
+- AWS Cost Explorer geeft kosten in Amerikaanse dollars, in welke valuta de factuur ook wordt betaald. Een account in de AWS-regio's in China wordt gefactureerd in Chinese yuan, zonder Amerikaanse dollars.
+- Azure Cost Management geeft Amerikaanse dollars naast de factuurvaluta onder een Microsoft Customer Agreement. Een abonnement onder een Enterprise Agreement of met betalen per gebruik geeft mogelijk alleen zijn factuurvaluta.
+- De factuurexport van Google Cloud geeft de wisselkoers van elke kostenpost, die hem terugrekent naar Amerikaanse dollars.
+
+Bedragen over meerdere accounts staan in de valuta die de meeste ervan telt. Elk account telt in de valuta waarin het wordt gefactureerd, en ook in Amerikaanse dollars als zijn cloud die geeft: accounts die allemaal in euro worden gefactureerd, tellen op in euro, zoals hun facturen, en accounts in verschillende valuta tellen op in Amerikaanse dollars als hun clouds er genoeg van geven. Een opmerking zegt dan dat kosten die in een andere valuta worden gefactureerd, in Amerikaanse dollars worden getoond, zoals hun cloud ze omrekende: tegen de koersen van je cloud, die iets kunnen afwijken van die van je factuur. De eigen pagina van een account toont zijn kosten zoals gefactureerd.
+
+Een account dat niet in de valuta van de bedragen kan worden meegeteld, staat eronder, met zijn valuta. Besparingen en toezeggingen tellen op in de valuta waarin de meeste accounts worden gefactureerd, omdat geen cloud ze omrekent. Een budget telt de accounts die in zijn valuta worden gefactureerd, en een budget in Amerikaanse dollars ook die waarvan de cloud de kosten omrekende. Een rapport antwoordt in dezelfde valuta als de pagina's, en noemt de accounts die het in Amerikaanse dollars telt.
+
+Kosten die zijn uitgelezen voordat hun Amerikaanse dollars werden bewaard, worden één keer opnieuw uitgelezen, zo ver terug als een eerste uitlezing, zodat de Amerikaanse dollars worden aangevuld.
 
 ## Manieren om minder uit te geven
 
@@ -191,7 +205,7 @@ Kies onder **Cloud → Uitgaven → Besparingen** bij een besparing **Toepassen*
 
 ### Een eigenaar keurt haar goed
 
-Een persoon die als eigenaar van de resource is aangewezen, of een lid van een team dat haar bezit, die haar ook mag bewerken, keurt de wijziging goed. Een resource zonder eigenaar wordt goedgekeurd door een Projecteigenaar of Projectbeheerder. Als je haar zelf mag goedkeuren, voert **Toepassen** haar meteen door, als jou. Anders wacht ze onder **Wacht op goedkeuring** tot een eigenaar **Goedkeuren** kiest, of **Verbergen** met een reden.
+Een persoon die als eigenaar van de resource is aangewezen, of een lid van een team dat haar bezit, die haar ook mag bewerken, keurt de wijziging goed. Een resource zonder eigenaar wordt goedgekeurd door een Projecteigenaar of Projectbeheerder. Als je haar zelf mag goedkeuren, voert **Toepassen** haar meteen door, als jou. Anders wacht ze onder **Wacht op goedkeuring** tot een eigenaar **Goedkeuren** kiest, of **Verbergen** met een reden. Zolang ze wacht, telt het zijmenu haar naast **Besparingen**, met elke andere wijziging die op goedkeuring wacht.
 
 ### OneUptime voert haar door
 
@@ -255,7 +269,7 @@ De **Periode** is een maand, een kwartaal of een jaar, en het **Bedrag** is wat 
 De mensen en teams onder **Op de hoogte stellen** worden per e-mail en chat ingelicht zodra de uitgaven een aandeel onder 100% passeren, zonder waarschuwing, zodat niemand wordt opgeroepen voor uitgaven binnen het budget. **Het team van de kostengroep inlichten** licht ook het team in waartoe de kostengroep behoort. Vanaf 100% wordt een waarschuwing gemaakt, zijn zij de eigenaar en worden de **Bereikbaarheidsbeleid** opgeroepen. Een budget zonder iemand om in te lichten maakt bij elk aandeel een waarschuwing.
 :::
 
-Een budget wordt gecontroleerd na elke uitlezing van de kosten en elk uur. Zodra de uitgaven van de periode een aandeel passeren, worden de in te lichten mensen ingelicht, of vanaf 100% wordt een waarschuwing gemaakt, één voor de hoogste als een uitlezing er meerdere tegelijk passeert, en een nieuwe periode lost de waarschuwingen van de vorige periode op. Een jaar dat per maand is verdeeld, wordt maand voor maand gecontroleerd, tegen het aandeel van die maand. Een budget telt alleen de accounts die in zijn valuta worden gefactureerd, op zijn basis: een afgeschreven budget slaat niet aan op een vooruitbetaalde toezegging, die een gefactureerd budget meetelt op de dag van aankoop.
+Een budget wordt gecontroleerd na elke uitlezing van de kosten en elk uur. Zodra de uitgaven van de periode een aandeel passeren, worden de in te lichten mensen ingelicht, of vanaf 100% wordt een waarschuwing gemaakt, één voor de hoogste als een uitlezing er meerdere tegelijk passeert, en een nieuwe periode lost de waarschuwingen van de vorige periode op. Een jaar dat per maand is verdeeld, wordt maand voor maand gecontroleerd, tegen het aandeel van die maand. Een budget telt de accounts die in zijn valuta worden gefactureerd, en een budget in Amerikaanse dollars ook die waarvan de cloud de kosten omrekende, op zijn basis: een afgeschreven budget slaat niet aan op een vooruitbetaalde toezegging, die een gefactureerd budget meetelt op de dag van aankoop.
 
 Een periode ligt op koers om het budget te overschrijden wanneer wat ze tot nu toe kostte, de rest van deze maand in het tempo van de laatste volle week en de latere maanden van een kwartaal of jaar volgens de [prognose](#prognoses) samen meer zijn dan het budget.
 
@@ -373,7 +387,7 @@ De opdracht zet de tag in één stap, vanuit de eigen shell van je cloud: `aws r
 - **Kostenbasis**: gefactureerd, geamortiseerd of netto. Leeg is het die van het project, waarmee Kosten opent. Het rapport zegt altijd op welke basis het staat.
 - **Schema**: elke week of elke maand, op een dag en tijd in een tijdzone, volgens dezelfde regels als de samenvattingen in Slack en Microsoft Teams. Een nieuw wekelijks rapport gaat volgende maandag om 09:00 in uw tijdzone uit, een maandelijks op de 1e, en latere rapporten houden die dag en tijd het hele jaar.
 
-De e-mail zegt wat de periode kostte tegenover de periode ervoor, de budgetten waarop ze telt (elke maand tot nu toe, op de eigen basis van het budget), de services die het sterkst stegen en daalden, de groepen van een kostenweergave en wat geen groep opneemt, de ongewone dagen, de grootste openstaande besparingen en hoeveel van de uitgaven toezeggingen dekken. De cijfers zijn als CSV bijgevoegd. **Kosten openen** opent **Kosten** op precies de dagen, de basis en de weergave van het rapport, zodat de cijfers van het rapport en die van de pagina dezelfde zijn. Accounts die in een andere valuta worden gefactureerd, blijven buiten de cijfers, en het rapport noemt ze.
+De e-mail zegt wat de periode kostte tegenover de periode ervoor, de budgetten waarop ze telt (elke maand tot nu toe, op de eigen basis van het budget), de services die het sterkst stegen en daalden, de groepen van een kostenweergave en wat geen groep opneemt, de ongewone dagen, de grootste openstaande besparingen en hoeveel van de uitgaven toezeggingen dekken. De cijfers zijn als CSV bijgevoegd. **Kosten openen** opent **Kosten** op precies de dagen, de basis en de weergave van het rapport, zodat de cijfers van het rapport en die van de pagina dezelfde zijn. De cijfers staan in dezelfde valuta als de pagina's: het noemt de accounts die het in Amerikaanse dollars telt, zoals hun cloud ze omrekende, en de accounts die het weglaat.
 
 Een Slack- of Microsoft Teams-kanaal krijgt een kort bericht: het totaal en de verandering, het budget, de eerste regels van de lijsten van het rapport en **Kosten openen**.
 
@@ -453,7 +467,7 @@ De cloud heeft nog geen kosten te geven. Zet op AWS Cost Explorer aan; geef op G
 :::
 
 :::details Een account toont In de wachtrij
-De kosten wachten op hun beurt: Azure Cost Management beperkt hoe snel de kosten van een tenant worden gelezen. Het account toont wanneer ze worden gelezen, bij de eerste leesbeurt van de koppeling vanaf dan, en er hoeft niets te gebeuren. Een account dat al bedragen heeft, houdt die intussen.
+De kosten wachten op hun beurt: Azure Cost Management beperkt hoe snel de kosten van een tenant worden gelezen. Het account toont wanneer ze worden gelezen, bij de eerste leesbeurt van de koppeling vanaf dan, en er hoeft niets te gebeuren. Een account dat al bedragen heeft, houdt die intussen. Een groot abonnement wordt een paar dagen tegelijk gelezen, over een paar leesbeurten, die elk verdergaan waar de vorige stopte.
 :::
 
 :::details Kosten per resource toont Niet ingesteld
@@ -473,7 +487,11 @@ Een toezegging die zich zelf verlengt, of waarvan de verlenging in de wachtrij s
 :::
 
 :::details De bedragen laten een account weg
-De bedragen staan in de valuta waarin de meeste van je accounts worden gefactureerd. Een account dat in een andere wordt gefactureerd, staat eronder met zijn valuta, en een budget telt alleen de accounts die in de eigen valuta worden gefactureerd.
+De bedragen staan in de valuta die de meeste van je accounts telt: zie [Accounts in verschillende valuta](#accounts-in-verschillende-valuta). Een account dat daarin niet kan worden meegeteld, staat eronder met zijn valuta: bij bedragen in Amerikaanse dollars een account dat in een andere valuta wordt gefactureerd en waarvan de cloud er geen Amerikaanse dollars naast geeft.
+:::
+
+:::details Kosten in Amerikaanse dollars wijken af van de factuur
+Ze zijn de eigen omrekening van elke kostenpost door je cloud, tegen zijn koersen, niet de wisselkoers van je factuur. De eigen pagina van een account toont zijn kosten zoals gefactureerd.
 :::
 
 :::details Een besparing heeft geen Toepassen

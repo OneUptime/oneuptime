@@ -375,7 +375,7 @@ export function getCloudBudgetFormFields(data: {
       required: true,
       placeholder: "USD",
       description:
-        "The currency your accounts are billed in, as three letters: USD, EUR, GBP. Only costs billed in it count toward the budget.",
+        "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.",
       validation: { minLength: 3, maxLength: 3 },
     },
     {

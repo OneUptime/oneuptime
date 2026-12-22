@@ -32,7 +32,7 @@ PostgreSQL 或 SQL Server 的只读副本不会推动写入计数器，因此 On
 
 - **OneUptime 进行连接**：粘贴连接字符串。它会加密存储，并且不会再次显示。
 - **我网络中的探测器进行连接**：选择此项目的一个探测器，并指定探测器上保存连接字符串的环境变量名（例如 \`ORDERS_DB_URL\`）。连接字符串永远不会离开你的网络。请先将探测器更新到最新版本。
-- **我的 Database Agent 进行连接**：选择旁边运行着 Database Agent 的数据库服务器，并指定该服务器上要读取的数据库名称。代理使用自己的登录账号读取它，因此 OneUptime 中不会保存任何登录账号。只要代理的所有者在其运行环境中设置 \`ONEUPTIME_DATA_OBSERVABILITY=true\`，它就会读取 PostgreSQL、MySQL 和 MariaDB。
+- **我的 Database Agent 进行连接**：选择旁边运行着 Database Agent 的数据库服务器，并指定该服务器上要读取的数据库名称（在 MySQL 和 MariaDB 上留空数据库名称，则会监视其登录账号可读取的所有数据库）。代理使用自己的登录账号读取它，因此 OneUptime 中不会保存任何登录账号。只要代理的所有者在其运行环境中设置 \`ONEUPTIME_DATA_OBSERVABILITY=true\`，它就会读取 PostgreSQL、MySQL 和 MariaDB。
 
 已经为数据安全连接的数据库也会被监视。
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL 和 MariaDB（\`performance_schema\` 让 OneUptime 能看到两次收集之间的写入）：
+MySQL 和 MariaDB（留空数据库名称并在 \`*.*\` 上授予权限，即可监视登录账号可读取的所有数据库；\`performance_schema\` 让 OneUptime 能看到两次收集之间的写入）：
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -167,7 +167,7 @@ Microsoft Dataverse：一个环境就是一个数据库，其表位于 \`dbo\`�
 { "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "...", "clientId": "...", "clientSecret": "..." }
 \`\`\`
 
-每五分钟，Web API 会提供每个表的定义、来自 Dataverse 每天生成一次的快照中的行数（因此最多滞后一天），以及它最新的 \`modifiedon\`，即它的上次更改时间。它的列每小时读取一次。每次读取都计入应用的 Dataverse 请求限制，被要求放慢速度的收集会把剩余部分留给下一次。一个环境本身就有数百个表，因此只监视核心业务表（客户、联系人、潜在顾客、商机、报价单、订单、发票、产品、案例、电子邮件、电话联络、约会、任务和备注）以及你自己的自定义表。Microsoft 应用的表（\`msdyn_\`、\`adx_\` 以及其他 \`ms\` 前缀）会被排除：需要监视其他表时，请像 \`"tables": ["msdyn_workorder"]\` 这样指定。
+每五分钟，Web API 会提供每个表的定义、来自 Dataverse 每天生成一次的快照中的行数（因此最多滞后一天），以及它最新的 \`modifiedon\`，即它的上次更改时间。它的列每小时读取一次。每次读取都计入应用的 Dataverse 请求限制，被要求放慢速度的收集会把剩余部分留给下一次。一个环境本身就有数百个表，因此只监视核心业务表（客户、联系人、潜在顾客、商机、报价单、订单、发票、产品、案例、电子邮件、电话联络、约会、任务和备注）以及你自己的自定义表。Microsoft 应用的表（\`msdyn_\`、\`adx_\` 以及其他 \`ms\` 前缀）会被排除，Microsoft 自己的解决方案不带发布者前缀添加的表（例如 \`aiinsightcard\`）也会被排除。需要监视其他表时，请在数据库的 **设置** 中按逻辑名称（例如 \`msdyn_workorder\`）指定，或在连接中像 \`"tables": ["msdyn_workorder"]\` 这样指定。不再监视的表会连同其检查和历史记录一起被遗忘，绝不会被报告为已删除。
 
 数据检查以只读 SQL 的形式在环境的 TDS 端点上运行，端口为 1433 或 5558。除非管理员将其关闭，否则它是开启的；如果为它开启了用户级访问控制，应用的角色需要 **Allow user to access TDS endpoint** 权限。它的 SQL 不支持正则表达式、不支持 \`WITH\`，也不支持采样。
 

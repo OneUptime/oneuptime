@@ -353,9 +353,7 @@ describe("Kubernetes AI agent constants", () => {
   it("names what the chart, the image and the dashboard share", () => {
     expect(AI_AGENT_POD_NAMESPACE_ENV).toBe("ONEUPTIME_AI_AGENT_POD_NAMESPACE");
     expect(KUBERNETES_AI_AGENT_COMPONENT).toBe("ai-agent");
-    expect(KUBERNETES_AI_AGENT_IMAGE_REPOSITORY).toBe(
-      "oneuptime/kubernetes-ai-agent",
-    );
+    expect(KUBERNETES_AI_AGENT_IMAGE_REPOSITORY).toBe("oneuptime/agent");
     expect(KUBERNETES_AI_AGENT_DISPLAY_NAME).toBe("Kubernetes AI agent");
     expect(KUBERNETES_AI_AGENT_ALIVE_WINDOW_IN_MINUTES).toBe(5);
   });

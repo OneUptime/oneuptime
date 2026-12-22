@@ -1,0 +1,167 @@
+<%#
+  The Metric Explorer in the Dashboard: MetricsNavTabs, cross-signal toolbar,
+  two-query builder (checkout-api p95 latency and DB connection pool usage),
+  and a synchronized multi-series chart with deploy event annotation, SLA
+  threshold line and previous-period comparison.
+-%>
+<%
+  const navTabs = [
+    { label: 'Viewer', active: false },
+    { label: 'Metric Explorer', active: true },
+    { label: 'Insights', active: false },
+    { label: 'PromQL', active: false },
+    { label: 'AI', active: false },
+    { label: 'Settings', active: false },
+  ];
+
+  const queries = [
+    {
+      id: 'a',
+      badge: 'bg-indigo-600 text-white',
+      metric: 'http.server.request.duration',
+      agg: 'p95',
+      filter: 'service.name = checkout-api',
+      stat: '2.35 s max',
+      statTone: 'text-indigo-700 bg-indigo-50 ring-indigo-200',
+    },
+    {
+      id: 'b',
+      badge: 'bg-emerald-600 text-white',
+      metric: 'db.client.connections.usage',
+      agg: 'Avg',
+      filter: 'service.name = checkout-api',
+      stat: '10/10 pinned',
+      statTone: 'text-emerald-700 bg-emerald-50 ring-emerald-200',
+    },
+  ];
+-%>
+<div role="img" aria-label="The OneUptime Metric Explorer plotting two queries for checkout-api over the past 1 hour: query a tracks http.server.request.duration p95 peaking at 2.35 seconds past the 2.0 second SLA threshold line, and query b tracks db.client.connections.usage pinned at 10 of 10. A vertical event annotation marks Deploy v2026.09.14-2 and INC-1042 at 17:52, contrasted against a 310 ms previous-period baseline.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Metrics <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="text-gray-700">Metric Explorer</span></div>
+
+      <!-- Header + MetricsNavTabs -->
+      <div class="mt-1 flex items-center justify-between gap-3">
+        <p class="text-[17px] font-semibold text-gray-950">Metrics</p>
+        <div class="flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-0.5 text-[11px]">
+          <% navTabs.forEach(function (tab) { -%>
+          <span class="rounded-md px-2.5 py-1 <%= tab.active ? 'bg-indigo-50 font-semibold text-indigo-700' : 'text-gray-500' %>"><%= tab.label %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Toolbar -->
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2 py-1 text-gray-600"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Auto-refresh: 30s</span>
+          <span class="rounded-md border border-gray-200 bg-white px-2 py-1 text-gray-700">Past 1 hour</span>
+          <span class="rounded-md border border-gray-200 bg-white px-2 py-1 text-gray-500">Logs</span>
+          <span class="rounded-md border border-gray-200 bg-white px-2 py-1 text-gray-500">Traces</span>
+          <span class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-1 font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200"><span class="h-1.5 w-1.5 rounded-full bg-indigo-500"></span>Events</span>
+          <span class="inline-flex items-center gap-1 rounded-md bg-gray-100 px-2 py-1 font-medium text-gray-700 ring-1 ring-inset ring-gray-200">Compare</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <span class="rounded-md border border-gray-200 bg-white px-2.5 py-1 font-medium text-gray-700">Create monitor</span>
+          <span class="rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white shadow-sm">Add to dashboard</span>
+        </div>
+      </div>
+
+      <!-- Query Builder -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="divide-y divide-gray-100">
+          <% queries.forEach(function (q) { -%>
+          <div class="flex items-center justify-between gap-2 px-3.5 py-2 text-[11px]">
+            <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span class="flex h-5 w-5 flex-none items-center justify-center rounded font-mono text-[10px] font-bold <%= q.badge %>"><%= q.id %></span>
+              <span class="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 font-mono text-[10.5px] font-medium text-gray-900"><%= q.metric %></span>
+              <span class="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[10.5px] font-medium text-gray-700"><%= q.agg %></span>
+              <span class="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 font-mono text-[10px] text-gray-600"><%= q.filter %></span>
+            </div>
+            <span class="flex-none rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold ring-1 ring-inset <%= q.statTone %>"><%= q.stat %></span>
+          </div>
+          <% }); -%>
+        </div>
+        <div class="flex items-center justify-between border-t border-gray-100 bg-gray-50/70 px-3.5 py-1.5 text-[10.5px]">
+          <div class="flex items-center gap-3 font-medium text-indigo-600">
+            <span>+ Add Query</span>
+            <span class="text-gray-300">·</span>
+            <span>+ Add Formula</span>
+          </div>
+          <span class="inline-flex items-center rounded-md border border-gray-200 bg-white p-0.5 text-[10px]">
+            <span class="rounded bg-gray-100 px-2 py-0.5 font-medium text-gray-800">Builder</span>
+            <span class="px-2 py-0.5 text-gray-500">PromQL</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- Chart Panel -->
+      <div class="mt-3 rounded-xl border border-gray-200 bg-white p-4">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <p class="text-[13px] font-semibold text-gray-950">checkout-api · Request latency vs connection pool</p>
+            <p class="text-[10px] text-gray-500">Dual-axis comparison with previous hour baseline</p>
+          </div>
+          <div class="flex items-center gap-1.5 text-[10px]">
+            <span class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">17:52 · Deploy v2026.09.14-2</span>
+            <span class="inline-flex items-center gap-1 rounded-md bg-red-50 px-2 py-0.5 font-medium text-red-700 ring-1 ring-inset ring-red-200">INC-1042</span>
+          </div>
+        </div>
+
+        <div class="relative mt-3">
+          <svg class="h-[195px] w-full" viewBox="0 0 680 195" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="mockMetricsP95Grad" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" style="stop-color:#6366f1;stop-opacity:0.20" />
+                <stop offset="100%" style="stop-color:#6366f1;stop-opacity:0" />
+              </linearGradient>
+            </defs>
+            <!-- Horizontal grid lines -->
+            <line x1="36" y1="22" x2="660" y2="22" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="36" y1="54" x2="660" y2="54" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="36" y1="90" x2="660" y2="90" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="36" y1="126" x2="660" y2="126" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="36" y1="162" x2="660" y2="162" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="36" y1="186" x2="660" y2="186" stroke="#e5e7eb" stroke-width="1" />
+
+            <!-- Y-axis labels -->
+            <text x="2" y="25" fill="#9ca3af" font-size="9" font-family="ui-monospace, monospace">2.5 s</text>
+            <text x="2" y="57" fill="#ef4444" font-size="9" font-weight="600" font-family="ui-monospace, monospace">2.0 s</text>
+            <text x="2" y="93" fill="#9ca3af" font-size="9" font-family="ui-monospace, monospace">1.5 s</text>
+            <text x="2" y="129" fill="#9ca3af" font-size="9" font-family="ui-monospace, monospace">1.0 s</text>
+            <text x="2" y="165" fill="#9ca3af" font-size="9" font-family="ui-monospace, monospace">0.5 s</text>
+
+            <!-- Horizontal SLA threshold line (2.0 s) -->
+            <line x1="36" y1="54" x2="660" y2="54" stroke="#ef4444" stroke-width="1.2" stroke-dasharray="5 4" opacity="0.75" />
+            <text x="598" y="48" fill="#dc2626" font-size="9" font-weight="600">SLA 2.0 s</text>
+
+            <!-- Vertical Deploy / Incident event marker at 17:52 -->
+            <line x1="436" y1="10" x2="436" y2="186" stroke="#6366f1" stroke-width="1.5" stroke-dasharray="4 3" />
+            <circle cx="436" cy="54" r="3.5" fill="#ef4444" />
+
+            <!-- Previous period ghost line (~310ms) -->
+            <polyline fill="none" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="4 4" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="36,164 86,163 136,165 186,162 236,164 286,163 336,165 386,162 436,164 486,163 536,165 586,162 636,164 660,163" />
+
+            <!-- Series b: db.client.connections.usage (emerald, shoots to 10/10 pinned) -->
+            <polyline fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="36,136 86,138 136,134 186,136 236,133 286,137 336,135 386,134 436,132 454,68 476,22 520,22 568,22 616,22 660,22" />
+
+            <!-- Series a fill + line: http.server.request.duration p95 (indigo) -->
+            <path d="M36,163 L86,161 L136,164 L186,160 L236,162 L286,159 L336,161 L386,158 L436,155 L456,112 L480,58 L512,34 L548,28 L586,32 L624,30 L660,33 L660,186 L36,186 Z" fill="url(#mockMetricsP95Grad)" />
+            <polyline fill="none" stroke="#6366f1" stroke-width="2.25" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="36,163 86,161 136,164 186,160 236,162 286,159 336,161 386,158 436,155 456,112 480,58 512,34 548,28 586,32 624,30 660,33" />
+          </svg>
+          <div class="mt-1 flex justify-between pl-9 pr-3 font-mono text-[9.5px] text-gray-400">
+            <span>17:00</span><span>17:15</span><span>17:30</span><span>17:45</span><span class="font-semibold text-indigo-600">17:52 deploy</span><span>18:00</span>
+          </div>
+        </div>
+
+        <!-- Series Legend -->
+        <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-2.5 text-[10.5px]">
+          <span class="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50/70 px-2 py-1 text-gray-700"><span class="h-2 w-2 rounded-full bg-indigo-500"></span><span class="font-medium">a: checkout-api p95</span><span class="font-mono text-gray-500">— 2.35 s (max)</span></span>
+          <span class="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50/70 px-2 py-1 text-gray-700"><span class="h-2 w-2 rounded-full bg-emerald-500"></span><span class="font-medium">b: db pool usage</span><span class="font-mono text-gray-500">— 10/10 (100%)</span></span>
+          <span class="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50/70 px-2 py-1 text-gray-600"><span class="h-0.5 w-3 border-t-2 border-dashed border-slate-400"></span><span>previous period</span><span class="font-mono text-gray-400">— 310 ms</span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

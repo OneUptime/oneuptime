@@ -211,7 +211,7 @@ export const CORE_OPENAPI_TABLES: ReadonlySet<string> = new Set<string>([
   "Metric",
   "MetricItemV3",
   "ExceptionItemV3",
-  "MonitorLogV3",
+  "MonitorLogV4",
 ]);
 
 export const OPENAPI_SPEC_GROUPS: ReadonlyArray<OpenApiSpecGroupDefinition> = [

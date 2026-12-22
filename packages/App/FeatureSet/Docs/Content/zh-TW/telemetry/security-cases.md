@@ -225,7 +225,7 @@ OneUptime 的發現旁邊的 **判斷依據** 會展開其餘內容：它還看�
 
 ## 案件優先順序與狀態
 
-每個專案都有自己的案件優先順序與狀態，位於 **產品 → 安全事件 → 設定 → 案例優先順序** 和 **案例狀態**。可以重新命名、改顏色、拖曳調整順序，也可以新增自己的，例如一個「Triage」狀態，或一個高於 **嚴重** 的「Emergency」優先順序。新名稱會立即出現在所有地方：佇列、案件頁面和概覽、通知、Slack、Microsoft Teams 和 Mattermost，以及劇本訊息中。
+每個專案都有自己的案件優先順序與狀態，位於 **產品 → 安全事件 → 設定 → 案例優先順序** 和 **案例狀態**。可以重新命名、改顏色、拖曳調整順序，也可以新增自己的，例如一個「Triage」狀態，或一個高於 **嚴重** 的「Emergency」優先順序。新名稱會立即出現在所有地方：佇列、案件頁面和概覽、通知、Slack、Microsoft Teams、Mattermost 和 Matrix，以及劇本訊息中。
 
 其中一些是內建的，因為 OneUptime 會讀取它們的含義。它們可以重新命名和改顏色，但不能刪除或封存，並且保持各自的順序：
 
@@ -238,7 +238,7 @@ OneUptime 的發現旁邊的 **判斷依據** 會展開其餘內容：它還看�
 | 嚴重、High、Medium、Low 和資訊優先順序 | 偵測會以其嚴重程度對應的優先順序開啟案件，有人手動開啟的案件從 Medium 開始 |
 
 - 狀態的位置決定了其中的案件被視為什麼，**視為** 欄會顯示出來：從已確認狀態往下視為已確認，從已遏止狀態往下視為已遏止，從已關閉狀態往下視為已關閉。你新增的狀態會放在已關閉狀態的正上方；把案件移到會關閉它的狀態時，會先要求給出結論。
-- 優先順序的排名就是它的緊急程度，最緊急的在最前：**適用案例的最低優先順序**、通知選項以及 Slack、Microsoft Teams 和 Mattermost 規則都依這個順序讀取。你新增的優先順序會放在最後，**偵測嚴重程度** 欄顯示哪些偵測會以哪個內建優先順序開啟案件。
+- 優先順序的排名就是它的緊急程度，最緊急的在最前：**適用案例的最低優先順序**、通知選項以及 Slack、Microsoft Teams、Mattermost 和 Matrix 規則都依這個順序讀取。你新增的優先順序會放在最後，**偵測嚴重程度** 欄顯示哪些偵測會以哪個內建優先順序開啟案件。
 
 要停用你自己的某個狀態或優先順序，請在它所在列使用 **封存**。之後沒有人能再選擇它，API、Terraform 和 MCP 也會拒絕它，但已經使用它的案件會保留它，你也仍然可以依它篩選。已封存的值列在表格下方摺疊的 **已封存的案例狀態** 或 **已封存的案例優先順序** 區段，在那裡用 **取消封存** 即可還原。只要還有案件使用該值，或有劇本從該優先順序起執行，**刪除** 就會被拒絕。
 
@@ -319,9 +319,9 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 
 等待你核准的步驟會以一則可直接核准的訊息送到 Slack 或 Microsoft Teams，它的電子郵件會說明該步驟將做什麼以及原因：請參閱 [在 Slack 和 Microsoft Teams 中核准](#在-slack-和-microsoft-teams-中核准)。
 
-### 張貼到 Slack、Microsoft Teams 和 Mattermost 頻道
+### 張貼到 Slack、Microsoft Teams、Mattermost 和 Matrix 頻道
 
-若要張貼到頻道，請在 **產品 → 安全事件 → 工作區 → Slack**（或 **Microsoft Teams**、**Mattermost**）下新增一條規則。三者都未連線時，該區段只有一個項目：**連線工作區**。規則會指定要張貼到的頻道（在 Microsoft Teams 中還包括聊天），並可視需要指定它適用於哪些案件：
+若要張貼到頻道，請在 **產品 → 安全事件 → 工作區 → Slack**（或 **Microsoft Teams**、**Mattermost**、**Matrix**）下新增一條規則。四者都未連線時，該區段只有一個項目：**連線工作區**。規則會指定要張貼到的頻道（在 Microsoft Teams 中還包括聊天），並可視需要指定它適用於哪些案件：
 
 | 條件 | 符合內容 |
 | --- | --- |
@@ -380,6 +380,7 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 | 圍堵 | End the user's Okta sessions | 將案件涉及的使用者登出 Okta，並撤銷其權杖 |
 | 圍堵 | Contain the host in CrowdStrike | 透過 CrowdStrike Falcon 對案件涉及的主機進行網路圍堵 |
 | 圍堵 | Isolate the device in Microsoft Defender | 透過 Microsoft Defender for Endpoint 隔離案件涉及的主機 |
+| 圍堵 | Quarantine the container in NeuVector | 在 NeuVector 中隔離案件涉及的容器或 Kubernetes Pod，封鎖所有網路流量 |
 | 圍堵 | Disable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中停用案件涉及的使用者的帳戶 |
 | 圍堵 | Sign the user out of Microsoft Entra ID | 將案件涉及的使用者從所有位置登出 Microsoft Entra ID，並撤銷其重新整理權杖 |
 | 圍堵 | Suspend the user in Google Workspace | 在 Google Workspace 中停用案件涉及的使用者 |
@@ -387,6 +388,7 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 | 圍堵 | Unsuspend the user in Okta | 在 Okta 中取消暫停案件涉及的使用者 |
 | 圍堵 | Lift containment in CrowdStrike | 解除 CrowdStrike Falcon 對案件涉及的主機施加的網路圍堵 |
 | 圍堵 | Release the device in Microsoft Defender | 在 Microsoft Defender for Endpoint 中將案件涉及的主機解除隔離 |
+| 圍堵 | Release the container in NeuVector | 在 NeuVector 中解除案件涉及的容器或 Kubernetes Pod 的隔離 |
 | 圍堵 | Enable the user in Microsoft Entra ID | 在 Microsoft Entra ID 中重新啟用案件涉及的使用者的帳戶 |
 | 圍堵 | Unsuspend the user in Google Workspace | 在 Google Workspace 中解除停用案件涉及的使用者 |
 | 圍堵 | 封鎖資料儲存區的公開存取 | 透過雲端連線，封鎖案件涉及的每個儲存貯體或儲存體帳戶的公開存取 |
@@ -401,7 +403,7 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 
 一個劇本最多有 25 個步驟。它們會依序執行，每個步驟在前一個完成後才開始。每個步驟還可以設定：
 
-- **需要核准**：在執行到此步驟之前暫停，直到有人在案件上核准它。切斷某人存取的九個步驟一律如此，除非安全性管理員將其關閉。**Run a runbook**、**Post a status page announcement** 和兩個資料儲存區步驟預設開啟核准，因為它們會在你的系統上執行命令、向你的客戶發布內容，或變更雲端的設定；新增該步驟的人可以將其關閉。
+- **需要核准**：在執行到此步驟之前暫停，直到有人在案件上核准它。切斷某人存取的十個步驟一律如此，除非安全性管理員將其關閉。**Run a runbook**、**Post a status page announcement** 和兩個資料儲存區步驟預設開啟核准，因為它們會在你的系統上執行命令、向你的客戶發布內容，或變更雲端的設定；新增該步驟的人可以將其關閉。
 - **執行此步驟**：**一律** 執行，或僅在前面的步驟得出結果後執行，例如 **用威脅情報檢查實體** 發現已知惡意實體時；請參閱 [依步驟的結果分支](#依步驟的結果分支)。
 - **失敗時繼續**：即使此步驟失敗，也繼續執行下一個步驟。關閉此項時，失敗的步驟會停止本次執行。它和 **執行此步驟** 一起位於 **更多欄位** 中。
 
@@ -445,6 +447,7 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 | Suspend the user in Okta、End the user's Okta sessions、Unsuspend the user in Okta | Okta System Log | 一個有權管理使用者的 API 權杖 |
 | Contain the host in CrowdStrike、Lift containment in CrowdStrike | CrowdStrike Falcon | 一個具有 Hosts 寫入範圍的 API 用戶端 |
 | Isolate the device in Microsoft Defender、Release the device in Microsoft Defender | Microsoft Defender XDR | 一個具有 Machine.Isolate 權限的應用程式 |
+| Quarantine the container in NeuVector、Release the container in NeuVector | NeuVector | 控制器 URL 以及具備檢視與隔離工作負載權限的 API 金鑰或使用者帳號 |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | 具有 User.Read.All、User.EnableDisableAccount.All 和 User.RevokeSessions.All 應用程式權限的應用程式 |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | 具有 admin.directory.user 和 admin.directory.user.security 範圍的全網域委派，以管理該使用者的管理員身分執行 |
 | 封鎖資料儲存區的公開存取、撤銷資料儲存區共用 | 資料儲存區的雲端連線 | 已開啟 **資料安全回應**，並重新執行其設定命令 |
@@ -462,11 +465,11 @@ OneUptime 會就案件上的七件事通知相關人員。不需要任何人做�
 
 #### 受保護的實體
 
-選單中 **劇本** 下的 **受保護的實體** 列出任何劇本都不會圍堵、封鎖清單也永遠不會封鎖的使用者、主機、IP 位址、網域和檔案，例如緊急存取帳戶、網域控制站、VPN 閘道、辦公室位址、你的網域和你的建置。比對值時不區分大小寫，`*` 代表任意字元序列：`svc-*` 會保護所有服務帳戶。位址項目是一個位址或範圍，例如 `203.0.113.0/24`，它會保護其中的每個位址。網域項目（例如 `status.acme.com`）永遠不會被封鎖，其上層網域也不會，因為封鎖上層網域也會封鎖它；在網域前寫上 `*.`（例如 `*.acme.com`），即可同時保護其下的每個名稱。檔案雜湊項目（MD5、SHA-1 或 SHA-256）會保護該檔案：請列出你發布的軟體的雜湊。步驟會將受保護的使用者或主機回報為受保護，並且不會動到它。這份清單由安全性管理員維護。
+選單中 **劇本** 下的 **受保護的實體** 列出任何劇本都不會圍堵、封鎖清單也永遠不會封鎖的使用者、主機、容器、IP 位址、網域和檔案，例如緊急存取帳戶、網域控制站、VPN 閘道、辦公室位址、你的網域和你的建置。比對值時不區分大小寫，`*` 代表任意字元序列：`svc-*` 會保護所有服務帳戶。位址項目是一個位址或範圍，例如 `203.0.113.0/24`，它會保護其中的每個位址。網域項目（例如 `status.acme.com`）永遠不會被封鎖，其上層網域也不會，因為封鎖上層網域也會封鎖它；在網域前寫上 `*.`（例如 `*.acme.com`），即可同時保護其下的每個名稱。檔案雜湊項目（MD5、SHA-1 或 SHA-256）會保護該檔案：請列出你發布的軟體的雜湊。步驟會將受保護的使用者或主機回報為受保護，並且不會動到它。這份清單由安全性管理員維護。
 
 #### 核准
 
-切斷某人存取的九個步驟會等待核准。只有安全性管理員可以為其中某個步驟關閉 **需要核准**，OneUptime 會記錄是誰關閉的。核准時會在 **作用對象** 下列出該步驟將作用的使用者或主機，每一個都已勾選：取消勾選該步驟不該動到的那些。受保護的使用者或主機不會列為選項。啟動執行的人無法核准它的步驟：要由其他人核准，不過啟動者仍可拒絕該步驟。
+切斷某人存取的十個步驟會等待核准。只有安全性管理員可以為其中某個步驟關閉 **需要核准**，OneUptime 會記錄是誰關閉的。核准時會在 **作用對象** 下列出該步驟將作用的使用者或主機，每一個都已勾選：取消勾選該步驟不該動到的那些。受保護的使用者或主機不會列為選項。啟動執行的人無法核准它的步驟：要由其他人核准，不過啟動者仍可拒絕該步驟。
 
 #### 在 Slack 和 Microsoft Teams 中核准
 
@@ -481,7 +484,7 @@ Mattermost 收到的核准是不帶按鈕的文字。
 
 #### 復原
 
-復原類步驟和它們所復原的步驟一樣，作用於案件涉及的使用者或主機。執行停止後，被圍堵的使用者或主機在其步驟上還會有一個專屬按鈕：**解除停用**、**解除遏制**、**釋出**、**啟用** 或 **解除**。登出無法復原。每次復原都會記錄在案件的時間軸上和專案的稽核日誌中。在 OneUptime On-Call 應用程式中，案件會列出其劇本圍堵的對象，每個都可以在那裡復原。
+復原類步驟和它們所復原的步驟一樣，作用於案件涉及的使用者或主機。執行停止後，被圍堵的使用者、主機或容器在其步驟上還會有一個專屬按鈕：**解除停用**、**解除遏制**、**釋出**、**啟用** 或 **解除**。登出無法復原。每次復原都會記錄在案件的時間軸上和專案的稽核日誌中。在 OneUptime On-Call 應用程式中，案件會列出其劇本圍堵的對象，每個都可以在那裡復原。
 
 ### 封鎖清單
 
@@ -543,7 +546,7 @@ Mattermost 收到的核准是不帶按鈕的文字。
 
 - **實體風險** 依風險分數為使用者、主機和位址排名，風險最高的在前；概覽中的 **風險最高的實體** 顯示的是同一清單的前幾名。選擇一個實體即可查看它為何有風險。清單下方的 **查詢實體** 可在 30 天的事件中查詢任何值，包括網域或檔案雜湊，並在 **關聯分析** 中開啟它。
 - **規則庫** 提供現成的偵測規則，涵蓋身分識別、端點、雲端、網路、Web 和 Kubernetes 威脅。每一條都是針對所有已連線來源正規化後的欄位所撰寫的 Sigma 規則。清單中一條規則占一列，顯示它能找出什麼、它標記的 MITRE ATT&CK 戰術與技術、它讀取的事件，以及過去 7 天內是否收到過這類事件（**接收中** 或 **未接收**），還有它的嚴重性。可以依類別、規則讀取的資料以及是否已新增來篩選清單，也可以依名稱、ATT&CK 技術或嚴重性搜尋；頁面網址會保留這些篩選條件。選擇一條規則即可查看詳細資料：如何開始傳送它讀取的事件、它如何執行，以及它的 Sigma 規則。**新增** 會把它建立為你自己的偵測規則，處於啟用狀態，並且開啟的是案件而不是警示；之後可以像其他規則一樣在 **偵測規則** 下變更它。標記為 **推薦** 的規則會在 OneUptime 已有的資料中找出威脅，一個按鈕即可新增您還沒有的那些規則。
-- **ATT&CK 涵蓋範圍** 會列出 MITRE ATT&CK 的各個戰術，並為每個戰術顯示已啟用規則涵蓋了其中多少個技術，以及 **規則庫** 中的規則還能多涵蓋多少個技術。開啟一個戰術即可查看它的技術，或切換到 **矩陣** 查看整個矩陣。選擇一個技術即可查看涵蓋它的規則庫規則，並開啟顯示這些規則的 **規則庫**。
+- **ATT&CK 涵蓋範圍** 會列出 MITRE ATT&CK 的各個戰術，並為每個戰術顯示已啟用規則涵蓋了其中多少個技術，以及 **規則庫** 中的規則還能多涵蓋多少個技術。開啟一個戰術即可查看它的技術，或切換到 **ATT&CK 矩陣** 查看整個矩陣。選擇一個技術即可查看涵蓋它的規則庫規則，並開啟顯示這些規則的 **規則庫**。
 
 ## 自動化
 

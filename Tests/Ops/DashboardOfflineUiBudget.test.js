@@ -239,15 +239,16 @@ describe("the Dashboard Offline UI groups' minutes", () => {
     expect(measured.runs.length).toBeGreaterThan(0);
     // The run step's lanes, which RunUiSuites.test.js holds to 2.
     expect(LANES).toBe(2);
-    // The parts are read as parts: Event Overview runs in three groups.
+    // The parts are read as parts: Event Overview runs in four groups.
     expect(
       groups.flatMap(entriesOf).filter((entry) => {
         return entry.startsWith("test-event-overview-ui");
       }),
     ).toEqual([
-      "test-event-overview-ui 1/3",
-      "test-event-overview-ui 2/3",
-      "test-event-overview-ui 3/3",
+      "test-event-overview-ui 1/4",
+      "test-event-overview-ui 2/4",
+      "test-event-overview-ui 3/4",
+      "test-event-overview-ui 4/4",
     ]);
     // Every suite's config was read for what it holds.
     expect(resources.size).toBe(allSuites.length);
@@ -346,20 +347,20 @@ describe("the Dashboard Offline UI groups' minutes", () => {
     const light = { group: 98, suites: "test-alerts-ui" };
     const part = {
       group: 97,
-      event_overview_shard: "3/3",
+      event_overview_shard: "4/4",
       suites: "test-event-overview-ui test-alerts-ui",
     };
     const operations = minutes["test-security-operations-ui 1/2"];
     const cases = minutes["test-security-cases-detections-ui"];
     const hunts = minutes["test-security-hunts-ui"];
     const alerts = minutes["test-alerts-ui"];
-    const thirdPart = minutes["test-event-overview-ui 3/3"];
+    const quarterPart = minutes["test-event-overview-ui 4/4"];
     const serial = operations + cases + hunts;
 
     expect(serial).toBeGreaterThan(GROUP_BUDGET_MINUTES);
-    expect(thirdPart).toBeGreaterThan(alerts);
+    expect(quarterPart).toBeGreaterThan(alerts);
     expect(overBudget([heavy, light, part])).toEqual([
-      `group 99 takes ${serial.toFixed(1)} minutes on 2 lanes (test-security-operations-ui 1/2 ${operations}, test-security-cases-detections-ui ${cases}, test-security-hunts-ui ${hunts}): move a suite to a group with room - group 98 (${alerts.toFixed(1)}), group 97 (${thirdPart.toFixed(1)}), group 99 (${serial.toFixed(1)}) - or add a group`,
+      `group 99 takes ${serial.toFixed(1)} minutes on 2 lanes (test-security-operations-ui 1/2 ${operations}, test-security-cases-detections-ui ${cases}, test-security-hunts-ui ${hunts}): move a suite to a group with room - group 98 (${alerts.toFixed(1)}), group 97 (${quarterPart.toFixed(1)}), group 99 (${serial.toFixed(1)}) - or add a group`,
     ]);
     expect(overBudget([light, part])).toEqual([]);
   });

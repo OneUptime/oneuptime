@@ -9,6 +9,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -307,7 +308,12 @@ const IncomingCallNumber: () => JSX.Element = (): ReactElement => {
                       })}
                     </div>
                     {reuseError && (
-                      <p className="mt-2 text-xs text-red-600">{reuseError}</p>
+                      <p className="mt-2 text-xs text-red-600">
+                        <ErrorInSentence
+                          message={reuseError}
+                          showWhereToLook={true}
+                        />
+                      </p>
                     )}
                   </div>
                 </div>

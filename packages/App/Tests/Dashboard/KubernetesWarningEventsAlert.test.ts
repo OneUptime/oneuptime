@@ -204,8 +204,9 @@ describe("the line's links", () => {
 });
 
 /*
- * Held in the source: the line reads the Logs monitors once, says nothing
- * until it knows, and is drawn last on the cluster's Events page.
+ * Held in the source: the line asks the server once which monitors alert
+ * (#12433), says nothing until it knows, and is drawn last on the cluster's
+ * Events page.
  */
 describe("the Events page draws the line", () => {
   const DASHBOARD_SRC: string = path.join(
@@ -234,15 +235,17 @@ describe("the Events page draws the line", () => {
     );
   });
 
-  test("the line reads the project's Logs monitors, with their steps", () => {
+  test("the line asks the server which monitors alert, and reads no monitor's steps (#12433)", () => {
     const line: string = code(
       "Components/Kubernetes/KubernetesWarningEventsAlertLine.tsx",
     );
 
-    expect(line).toContain("modelType: Monitor,");
-    expect(line).toContain("query: { monitorType: MonitorType.Logs },");
-    expect(line).toContain("monitorSteps: true,");
-    expect(line).toContain("disableActiveMonitoring: true,");
+    expect(line).toContain(
+      "await KubernetesWarningEventsMonitorsApi.findMonitors( props.clusterIdentifier, );",
+    );
+    // The project's Logs monitors and their steps stay on the server.
+    expect(line).not.toContain("ModelAPI");
+    expect(line).not.toContain("monitorSteps");
     // Nothing until it knows, and nothing when it cannot.
     expect(line).toContain("if (!alertingMonitors) { return <></>; }");
   });

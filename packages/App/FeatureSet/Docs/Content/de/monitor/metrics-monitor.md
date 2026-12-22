@@ -195,6 +195,10 @@ Ohne Group By ist derselbe Monitor ein einzelner Skalar: Die Abfrage fasst alle 
 
 Jede Warnung pro Gruppe verfolgt ihre eigene Gruppe. Fällt Host A wieder unter den Schwellenwert, wird seine Warnung für sich behoben, und die Warnung von Host B bleibt offen, bis sich Host B erholt. Die Erholung einer Gruppe schließt nie die Warnung einer anderen.
 
+### Viele Gruppen auf einmal
+
+Eine Prüfung eröffnet die Warnung eines Kriteriums für höchstens 50 Gruppen und seinen Vorfall für höchstens 50. Überschreiten mehr Gruppen auf einmal den Schwellenwert, etwa wenn ein Node mit all seinen Pods ausfällt, erhalten die ersten 50 ihre eigene, und für den Rest wird eine weitere Warnung (oder ein Vorfall) eröffnet: Ihr Titel nennt, für wie viele Gruppen sie steht, und ihre Beschreibung zählt sie auf. Solange sie offen ist, eröffnen diese Gruppen nichts Eigenes, und sie wird behoben, sobald keine von ihnen den Schwellenwert mehr überschreitet. Eine Gruppe, die erst später überschreitet, erhält wie jede Gruppe ihre eigene.
+
 ### Jede Reihe in der Übersicht
 
 Die **Übersicht** des Monitors listet in **Serie** jede Reihe, die seine letzte Prüfung gelesen hat: die Labels der Reihe, so wie ihre Warnungen sie nennen, ihren letzten Wert, die Kriterien, die sie erfüllt, und ihren offenen Vorfall oder ihre offene Warnung. Eine Reihe, die den Status des Monitors hält, zeigt **Hält den Status**. Ein Monitor mit vielen Reihen listet 50 davon, zuerst die, die den Status halten oder ein Kriterium erfüllen, und sagt, wie viele es sind.

@@ -81,6 +81,7 @@ import DeviceManagerIds, {
   DEVICE_MANAGER_ID_TITLE,
   getDeviceManagerIdsExportValue,
 } from "./DeviceManagerIds";
+import { resolveInventoryRowViewRoute } from "./ResolveTypedRowLink";
 
 /*
  * The inventory list — the one place the whole estate is listed, whatever
@@ -505,6 +506,7 @@ const InventoryTable: FunctionComponent<ComponentProps> = (
         viewPageRoute={RouteUtil.populateRouteParams(
           RouteMap[PageMap.INVENTORY_VIEW_ROOT]!,
         )}
+        onViewPage={resolveInventoryRowViewRoute}
         singularName="Item"
         pluralName="Items"
         name="Inventory"
@@ -591,6 +593,8 @@ const InventoryTable: FunctionComponent<ComponentProps> = (
           description: true,
           source: true,
           lastSeenAt: true,
+          resourceId: true,
+          resourceType: true,
           identifyingAttributes: true,
           descriptiveAttributes: true,
         }}

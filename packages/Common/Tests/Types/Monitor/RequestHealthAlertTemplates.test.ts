@@ -89,11 +89,11 @@ function unhealthyOf(step: MonitorStep): MonitorCriteriaInstance {
 }
 
 describe("readRequestHealthTelemetryFilters", () => {
-  test("keeps text filters with a key and a value", () => {
+  test("keeps text filters with a key and a value, trimming whitespace", () => {
     expect(
       readRequestHealthTelemetryFilters({
         "resource.faas.name": "orders",
-        " resource.cloud.region ": "eu-west-1",
+        " resource.cloud.region ": " eu-west-1 ",
       }),
     ).toEqual({
       "resource.faas.name": "orders",

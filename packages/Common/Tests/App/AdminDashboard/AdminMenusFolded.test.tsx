@@ -165,6 +165,37 @@ afterEach(() => {
 });
 
 describe("Admin Settings: only Basic starts open", () => {
+  test("on the Settings landing route from the nav menu, Authentication is highlighted by default (#13011)", async () => {
+    expect(adminRoute(PageMap.SETTINGS)).toBe("/admin/settings/authentication");
+
+    for (const path of [
+      adminRoute(PageMap.SETTINGS),
+      "/admin/settings",
+      "/admin/settings/host",
+    ]) {
+      goTo(path);
+      await renderMenu(<AdminSettingsSideMenu />);
+
+      expect(isExpanded("Basic")).toBe(true);
+      expect(activeLinkTitles()).toEqual(["Authentication"]);
+      cleanup();
+    }
+  });
+
+  test("on a Global SSO or Global OIDC provider detail page, Single Sign-On stays highlighted", async () => {
+    for (const page of [
+      PageMap.SETTINGS_GLOBAL_SSO_VIEW,
+      PageMap.SETTINGS_GLOBAL_OIDC_VIEW,
+    ]) {
+      goTo(adminRoute(page, PROJECT_MODEL_ID));
+      await renderMenu(<AdminSettingsSideMenu />);
+
+      expect(isExpanded("Basic")).toBe(true);
+      expect(activeLinkTitles()).toEqual(["Single Sign-On"]);
+      cleanup();
+    }
+  });
+
   test("on the Authentication page, every section after Basic is folded", async () => {
     goTo(adminRoute(PageMap.SETTINGS_AUTHENTICATION));
     await renderMenu(<AdminSettingsSideMenu />);
@@ -241,7 +272,7 @@ describe("Admin Settings: only Basic starts open", () => {
    * (#6815) follows them: what the server offers every project is as basic
    * as who may sign in.
    */
-  test("Basic holds Authentication, Single Sign-On, Products and Help and Support, and nothing is called Global SSO", async () => {
+  test("Basic holds Authentication, Single Sign-On and Products on Community Edition (no Help and Support or Global SSO)", async () => {
     goTo(adminRoute(PageMap.SETTINGS_AUTHENTICATION));
     await renderMenu(<AdminSettingsSideMenu />);
 
@@ -249,12 +280,7 @@ describe("Admin Settings: only Basic starts open", () => {
       linksIn("Basic").map((link: MenuLink): string => {
         return link.title;
       }),
-    ).toEqual([
-      "Authentication",
-      "Single Sign-On",
-      "Products",
-      "Help and Support",
-    ]);
+    ).toEqual(["Authentication", "Single Sign-On", "Products"]);
     expect(
       linksIn("Basic").map((link: MenuLink): string => {
         return link.href;
@@ -263,9 +289,9 @@ describe("Admin Settings: only Basic starts open", () => {
       "/admin/settings/authentication",
       "/admin/settings/sso",
       "/admin/settings/products",
-      "/admin/settings/help-and-support",
     ]);
     expect(document.body.textContent).not.toMatch(/Global (SSO|OIDC)/);
+    expect(document.body.textContent).not.toContain("Help and Support");
   });
 
   test("a folded section opens with a click", async () => {
@@ -295,32 +321,236 @@ describe("Admin Settings: only Basic starts open", () => {
   });
 });
 
-describe("Admin Health: is this instance healthy, first", () => {
-  test("Overview and Datastores are open; Diagnostics and Maintenance fold", async () => {
+/*
+ * OneUptime Health's menu, by what it is opened for (#13562). It had 20
+ * entries, 13 of them open in one Overview section, and at 1280 by 900 its
+ * Diagnostics and Maintenance were below the window, behind the menu's own
+ * scroll bar. How this instance is doing and each part of it stay open now,
+ * the parts in the order of their tiles on Overview, and fit that window.
+ * The tools fold, and open by themselves on their own pages. Every page
+ * keeps its address.
+ */
+interface HealthMenuEntry {
+  title: string;
+  page: string;
+  href: string;
+}
+
+interface HealthMenuSection {
+  title: string;
+  expanded: boolean;
+  entries: ReadonlyArray<HealthMenuEntry>;
+}
+
+const HEALTH_MENU: ReadonlyArray<HealthMenuSection> = [
+  {
+    title: "Overview",
+    expanded: true,
+    entries: [
+      // Named as its page is titled; it was Instance Overview.
+      { title: "Overview", page: PageMap.HEALTH, href: "/admin/health" },
+      {
+        title: "History",
+        page: PageMap.HEALTH_HISTORY,
+        href: "/admin/health/history",
+      },
+    ],
+  },
+  {
+    title: "Components",
+    expanded: true,
+    entries: [
+      {
+        title: "Processes",
+        page: PageMap.HEALTH_PROCESSES,
+        href: "/admin/health/processes",
+      },
+      {
+        title: "PostgreSQL",
+        page: PageMap.HEALTH_POSTGRES,
+        href: "/admin/health/postgres",
+      },
+      {
+        title: "ClickHouse",
+        page: PageMap.HEALTH_CLICKHOUSE,
+        href: "/admin/health/clickhouse",
+      },
+      {
+        title: "Valkey",
+        page: PageMap.HEALTH_REDIS,
+        href: "/admin/health/redis",
+      },
+      {
+        title: "Background Queues",
+        page: PageMap.HEALTH_QUEUES,
+        href: "/admin/health/queues",
+      },
+      // Five kinds of finding link it (#12795); the fleet is on it (#13563).
+      {
+        title: "Global Probes",
+        page: PageMap.HEALTH_PROBES,
+        href: "/admin/health/probes",
+      },
+      // Your address, visitor addresses, custom domains and outbound (#12982).
+      {
+        title: "Network & domains",
+        page: PageMap.HEALTH_NETWORK,
+        href: "/admin/health/network",
+      },
+      {
+        title: "Delivery",
+        page: PageMap.HEALTH_DELIVERY,
+        href: "/admin/health/delivery",
+      },
+    ],
+  },
+  {
+    title: "Diagnostics",
+    expanded: false,
+    entries: [
+      // Every edition's log lines (#12830).
+      {
+        title: "Diagnostic Logs",
+        page: PageMap.HEALTH_LOGS,
+        href: "/admin/health/logs",
+      },
+      {
+        title: "Health log",
+        page: PageMap.HEALTH_INSTANCE_LOGS,
+        href: "/admin/health/instance-logs",
+      },
+      {
+        title: "Capacity",
+        page: PageMap.HEALTH_CAPACITY,
+        href: "/admin/health/capacity",
+      },
+      {
+        title: "Versions",
+        page: PageMap.HEALTH_VERSIONS,
+        href: "/admin/health/versions",
+      },
+      {
+        title: "Scheduled Jobs",
+        page: PageMap.HEALTH_SCHEDULED_JOBS,
+        href: "/admin/health/scheduled-jobs",
+      },
+      {
+        title: "Telemetry",
+        page: PageMap.HEALTH_TELEMETRY,
+        href: "/admin/health/telemetry",
+      },
+      {
+        title: "Query Console",
+        page: PageMap.HEALTH_QUERY,
+        href: "/admin/health/query",
+      },
+    ],
+  },
+  {
+    title: "Maintenance",
+    expanded: false,
+    entries: [
+      {
+        title: "Migrations",
+        page: PageMap.HEALTH_MIGRATIONS,
+        href: "/admin/health/migrations",
+      },
+      {
+        title: "Support Bundle",
+        page: PageMap.HEALTH_SUPPORT_BUNDLE,
+        href: "/admin/health/support-bundle",
+      },
+    ],
+  },
+];
+
+describe("Admin Health: how this instance is doing, then each part of it", () => {
+  test("Overview and Components are open; Diagnostics and Maintenance fold", async () => {
+    goTo(adminRoute(PageMap.HEALTH));
+    await renderMenu(<AdminHealthSideMenu />);
+
+    expect(sectionStates()).toEqual(
+      HEALTH_MENU.map((section: HealthMenuSection): SectionState => {
+        return { title: section.title, expanded: section.expanded };
+      }),
+    );
+    expect(sectionBody("Diagnostics")).toHaveClass(
+      "max-h-0",
+      "opacity-0",
+      "invisible",
+    );
+  });
+
+  test("folds the same sections in any language", async () => {
+    mockLanguage = "another language";
     goTo(adminRoute(PageMap.HEALTH));
     await renderMenu(<AdminHealthSideMenu />);
 
     expect(sectionStates()).toEqual([
-      { title: "Overview", expanded: true },
-      { title: "Datastores", expanded: true },
-      { title: "Diagnostics", expanded: false },
-      { title: "Maintenance", expanded: false },
+      { title: "«Overview»", expanded: true },
+      { title: "«Components»", expanded: true },
+      { title: "«Diagnostics»", expanded: false },
+      { title: "«Maintenance»", expanded: false },
     ]);
   });
 
-  test.each([
-    [PageMap.HEALTH_LOGS, "Diagnostics", "Diagnostic Logs"],
-    [PageMap.HEALTH_MIGRATIONS, "Maintenance", "Migrations"],
-  ])(
-    "the %s page opens %s and marks %s",
+  test("lists every page in its section, in this order, at the address it had", async () => {
+    goTo(adminRoute(PageMap.HEALTH));
+    await renderMenu(<AdminHealthSideMenu />);
+
+    for (const section of HEALTH_MENU) {
+      expect({ section: section.title, links: linksIn(section.title) }).toEqual(
+        {
+          section: section.title,
+          links: section.entries.map((entry: HealthMenuEntry): MenuLink => {
+            return { title: entry.title, href: entry.href };
+          }),
+        },
+      );
+
+      for (const entry of section.entries) {
+        expect(adminRoute(entry.page)).toBe(entry.href);
+      }
+    }
+  });
+
+  test.each(
+    HEALTH_MENU.flatMap(
+      (section: HealthMenuSection): Array<[string, string, string]> => {
+        return section.entries.map(
+          (entry: HealthMenuEntry): [string, string, string] => {
+            return [entry.page, section.title, entry.title];
+          },
+        );
+      },
+    ),
+  )(
+    "the %s page opens %s and marks %s, and folds the rest as they were",
     async (page: string, section: string, entry: string) => {
       goTo(adminRoute(page));
       await renderMenu(<AdminHealthSideMenu />);
 
-      expect(isExpanded(section)).toBe(true);
       expect(activeLinkTitles()).toEqual([entry]);
+      expect(sectionStates()).toEqual(
+        HEALTH_MENU.map((candidate: HealthMenuSection): SectionState => {
+          return {
+            title: candidate.title,
+            expanded: candidate.expanded || candidate.title === section,
+          };
+        }),
+      );
     },
   );
+
+  test("a folded section opens with a click", async () => {
+    goTo(adminRoute(PageMap.HEALTH));
+    await renderMenu(<AdminHealthSideMenu />);
+
+    fireEvent.click(sectionToggle("Maintenance"));
+
+    expect(isExpanded("Maintenance")).toBe(true);
+    expect(isExpanded("Diagnostics")).toBe(false);
+  });
 });
 
 describe("a project in the Admin Dashboard: its members first", () => {

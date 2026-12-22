@@ -6,7 +6,7 @@ import { Blue500, Red500 } from "Common/Types/BrandColors";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
-import { isExpoPushDeviceType } from "Common/Types/PushNotification/ExpoPushDeviceType";
+import { isMobilePushDeviceType } from "Common/Types/PushNotification/ExpoPushDeviceType";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -630,7 +630,7 @@ const Push: () => JSX.Element = (): ReactElement => {
                           color={Red500}
                           size={PillSize.Small}
                           tooltip={
-                            isExpoPushDeviceType(item.deviceType)
+                            isMobilePushDeviceType(item.deviceType)
                               ? "The mobile app was removed from this device, or its push token is no longer valid. Open the mobile app on it to register it again."
                               : "This device's push subscription expired or was revoked. Register it again from the browser or app it belongs to."
                           }

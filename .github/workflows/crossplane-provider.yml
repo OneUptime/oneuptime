@@ -80,7 +80,9 @@ jobs:
     # The amd64 leg keeps the name pull requests wait on.
     name: Crossplane provider${{ matrix.arch == 'arm64' && ' on arm64' || '' }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # Match terraform-provider-e2e.yml: cold Rust app Docker builds plus
+    # provider generation, kind setup, and Crossplane E2E exceed 120m on 4-core runners.
+    timeout-minutes: 180
     strategy:
       # The nightly arm64 leg's failure says nothing about amd64's.
       fail-fast: false
@@ -88,6 +90,7 @@ jobs:
         include: ${{ fromJSON(github.event_name == 'schedule' && '[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]' || '[{"arch":"amd64","runner":"ubuntu-latest"}]') }}
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
+      CARGO_INCREMENTAL: "0"
       APP_TAG: latest
       # Consistent across generator, vet/test, and build-package.sh so Go
       # reuses compiled packages from GOCACHE instead of recompiling from scratch.
@@ -192,6 +195,26 @@ jobs:
           name: ${{ inputs.provider_artifact }}
           path: Terraform
 
+      - name: Install Rust build dependencies
+        if: ${{ inputs.provider_artifact == '' }}
+        run: |
+          sudo apt-get update -qq
+          pkgs="pkg-config libssl-dev"
+          if [ "${RUNNER_ARCH}" = "X64" ]; then
+            pkgs="$pkgs mold"
+          fi
+          sudo apt-get install -y -qq $pkgs
+
+      - name: Install Rust toolchain
+        if: ${{ inputs.provider_artifact == '' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        if: ${{ inputs.provider_artifact == '' }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
       - name: Generate Terraform provider
         if: ${{ inputs.provider_artifact == '' }}
         run: npm run generate-terraform-provider
@@ -244,7 +267,20 @@ jobs:
           set -euo pipefail
           npm run config-to-dev
           npm run prerun
-          bash ./Scripts/GHA/warm_base_images.sh ./packages/App/Dockerfile ./packages/Nginx/Dockerfile
+          bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.app ./packages/Nginx/Dockerfile
+
+      # The ingress's HTTPS on this runner's loopback address, port 8443, in
+      # config.env: nothing here uses HTTPS, and on some runner hosts
+      # something holds port 443, where it is published by default (#13514;
+      # terraform-provider-e2e.yml explains it). The cluster reaches
+      # OneUptime over plain HTTP on port 80, which stays where it was.
+      - name: Publish the ingress's HTTPS on 127.0.0.1:8443
+        run: node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+
+      # When a port the ingress needs is taken, this names what holds it
+      # (#13514). It never fails the job.
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
 
       # Only the bring-up is retried; the test runs once. `app` and `ingress`
       # are the services the API needs (terraform-provider-e2e.yml explains
@@ -252,12 +288,14 @@ jobs:
       # watches none: its five watchers, building again at once beside the
       # API's first boot, took the stack past this runner's 16 GB, and the job
       # lost its runner here (terraform-provider-e2e.yml explains it too).
+      # timeout_minutes is 50 because a cold rust/Dockerfile.app release build
+      # on a 4-core runner takes ~35-45m; 30m killed attempt 1 mid-compile.
       - name: Start OneUptime services
         uses: nick-fields/retry@v3
         env:
           ONEUPTIME_DEV_WATCH_FRONTENDS: "false"
         with:
-          timeout_minutes: 30
+          timeout_minutes: 50
           max_attempts: 3
           retry_wait_seconds: 60
           command: npm run dev --services="app ingress" && npm run status-check

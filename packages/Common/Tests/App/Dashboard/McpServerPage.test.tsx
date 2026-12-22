@@ -7,27 +7,34 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import {
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import React, { ReactElement } from "react";
+import ApiKey from "../../../Models/DatabaseModels/ApiKey";
 import McpOAuthGrant from "../../../Models/DatabaseModels/McpOAuthGrant";
 import User from "../../../Models/DatabaseModels/User";
 import Route from "../../../Types/API/Route";
 import NotNull from "../../../Types/BaseDatabase/NotNull";
 import OneUptimeDate from "../../../Types/Date";
 import Email from "../../../Types/Email";
+import HashedString from "../../../Types/HashedString";
 import IconProp from "../../../Types/Icon/IconProp";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
 import { ModalTableBulkDefaultActions } from "../../../UI/Components/ModelTable/BaseModelTable";
 import { CODE_BLOCK_WRAP_CLASS_NAME } from "../../../UI/Components/CodeBlock/CodeBlock";
 import FieldType from "../../../UI/Components/Types/FieldType";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
+import * as RoleAccess from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/RoleAccess";
 
 /*
  * Settings > MCP Server, rendered.
@@ -978,6 +985,9 @@ describe("the MCP Server card", () => {
         "Claude Desktop",
         "VS Code",
         "Cursor",
+        "ChatGPT",
+        "Codex CLI",
+        "Windsurf",
       ]) {
         pickClient(client);
         container.querySelectorAll(NESTED).forEach((element: Element) => {
@@ -1162,6 +1172,64 @@ const SETUPS: Array<[string, string, string, string | null]> = [
       2,
     ),
   ],
+  [
+    "ChatGPT",
+    "OneUptime",
+    "In ChatGPT, open Settings → Apps & Connectors, choose Create and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.",
+    null,
+  ],
+  [
+    "ChatGPT",
+    "API key",
+    "In ChatGPT, open Settings → Apps & Connectors, choose Create and configure the server URL and header below:",
+    JSON.stringify(
+      {
+        url: MCP_URL,
+        headers: { "x-api-key": "your-api-key-here" },
+      },
+      null,
+      2,
+    ),
+  ],
+  [
+    "Codex CLI",
+    "OneUptime",
+    "Add the server, then run codex mcp login oneuptime to sign in with OneUptime:",
+    `codex mcp add oneuptime --url ${MCP_URL}`,
+  ],
+  [
+    "Codex CLI",
+    "API key",
+    "Add the server with your API key:",
+    `codex mcp add oneuptime --url ${MCP_URL} --header "x-api-key: your-api-key-here"`,
+  ],
+  [
+    "Windsurf",
+    "OneUptime",
+    "Add this to ~/.codeium/windsurf/mcp_config.json. Windsurf opens OneUptime for you to sign in:",
+    JSON.stringify(
+      { mcpServers: { oneuptime: { serverUrl: MCP_URL } } },
+      null,
+      2,
+    ),
+  ],
+  [
+    "Windsurf",
+    "API key",
+    "Add this to ~/.codeium/windsurf/mcp_config.json:",
+    JSON.stringify(
+      {
+        mcpServers: {
+          oneuptime: {
+            serverUrl: MCP_URL,
+            headers: { "x-api-key": "your-api-key-here" },
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  ],
 ];
 
 type AllSnippetsFunction = () => Array<string>;
@@ -1178,6 +1246,9 @@ const allSetupSnippets: AllSnippetsFunction = (): Array<string> => {
       "Claude Desktop",
       "VS Code",
       "Cursor",
+      "ChatGPT",
+      "Codex CLI",
+      "Windsurf",
     ]) {
       pickClient(client);
       found.push(...snippets(setup()));
@@ -1199,7 +1270,15 @@ describe("a client's setup", () => {
       tabs.map((tab: HTMLElement): string => {
         return tab.textContent || "";
       }),
-    ).toEqual(["Claude Code", "Claude Desktop", "VS Code", "Cursor"]);
+    ).toEqual([
+      "Claude Code",
+      "Claude Desktop",
+      "VS Code",
+      "Cursor",
+      "ChatGPT",
+      "Codex CLI",
+      "Windsurf",
+    ]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     expect(setup()).toHaveTextContent("inside Claude Code");
   });
@@ -1346,6 +1425,9 @@ describe("a client's setup", () => {
       "Claude Desktop",
       "VS Code",
       "Cursor",
+      "ChatGPT",
+      "Codex CLI",
+      "Windsurf",
     ]) {
       pickClient(client);
 
@@ -1367,6 +1449,9 @@ describe("a client's setup", () => {
       "Claude Desktop",
       "VS Code",
       "Cursor",
+      "ChatGPT",
+      "Codex CLI",
+      "Windsurf",
     ]) {
       pickClient(client);
 
@@ -1389,7 +1474,7 @@ describe("a client's setup", () => {
 
     const all: Array<string> = allSetupSnippets();
 
-    expect(all).toHaveLength(7);
+    expect(all).toHaveLength(12);
 
     for (const snippet of all) {
       expect(snippet).toContain(MCP_URL);
@@ -1408,6 +1493,171 @@ describe("a client's setup", () => {
     for (const snippet of allSetupSnippets()) {
       expect(LOOKS_LIKE_A_SECRET.test(snippet)).toBe(false);
     }
+  });
+
+  test("toolsets chip bar updates the Server URL, client snippets, and tool count badge dynamically", () => {
+    const { container } = renderPage();
+
+    expect(screen.getByTestId("mcp-toolset-count")).toHaveTextContent(
+      "57 tools",
+    );
+    expect(snippets(container)[0]).toBe(MCP_URL);
+
+    fireEvent.click(screen.getByTestId("mcp-toolset-chip-security"));
+
+    const expectedUrl: string = `${MCP_URL}?toolsets=core,security`;
+    expect(snippets(container)[0]).toBe(expectedUrl);
+    expect(snippets(setup())[0]).toContain(expectedUrl);
+    expect(screen.getByTestId("mcp-toolset-count")).toHaveTextContent(
+      "115 tools",
+    );
+
+    fireEvent.click(screen.getByTestId("mcp-toolset-chip-all"));
+    expect(snippets(container)[0]).toBe(`${MCP_URL}?toolsets=all`);
+    expect(screen.getByTestId("mcp-toolset-count")).toHaveTextContent(
+      "448 tools",
+    );
+  });
+
+  test("live health check button calls /mcp/health and displays Healthy or Unreachable status", async () => {
+    const fetchMock: Mock<(...args: Array<unknown>) => Promise<unknown>> =
+      jest.fn<(...args: Array<unknown>) => Promise<unknown>>();
+    const originalFetch: typeof globalThis.fetch = globalThis.fetch;
+    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+
+    try {
+      fetchMock
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => {
+            return {
+              status: "healthy",
+              tools: 448,
+              latestProtocolVersion: "2025-03-26",
+            };
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => {
+            return { count: 57 };
+          },
+        });
+
+      renderPage();
+
+      fireEvent.click(screen.getByTestId("mcp-health-check-btn"));
+
+      await waitFor(() => {
+        expect(screen.getByTestId("mcp-health-status")).toHaveTextContent(
+          "Healthy",
+        );
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        `${MCP_URL}/health`,
+        expect.objectContaining({ method: "GET" }),
+      );
+
+      // Simulate endpoint unreachable
+      fetchMock.mockRejectedValueOnce(new Error("Connection refused"));
+      fireEvent.click(screen.getByTestId("mcp-health-check-btn"));
+
+      await waitFor(() => {
+        expect(screen.getByTestId("mcp-health-status")).toHaveTextContent(
+          "Unreachable",
+        );
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("inline Create MCP API Key flow creates a scoped key and fills the one-time secret into snippets", async () => {
+    const createdKey: ApiKey = new ApiKey();
+    createdKey._id = ObjectID.generate().toString();
+    createdKey.name = "MCP Agent Key";
+    createdKey.apiKey = new HashedString("ou-created-secret-98765");
+
+    const createSpy: SpyInstance<
+      (
+        ...args: Parameters<typeof ModelAPI.create>
+      ) => ReturnType<typeof ModelAPI.create>
+    > = jest.spyOn(ModelAPI, "create").mockResolvedValue({
+      data: createdKey,
+    } as never);
+    const giveRoleSpy: SpyInstance<typeof RoleAccess.giveRoleAccess> = jest
+      .spyOn(RoleAccess, "giveRoleAccess")
+      .mockResolvedValue(undefined);
+
+    renderPage();
+    pickSignIn("API key");
+
+    fireEvent.click(screen.getByTestId("mcp-create-api-key-toggle"));
+    expect(screen.getByTestId("mcp-create-api-key-form")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("mcp-create-api-key-submit"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("mcp-created-api-key-banner"),
+      ).toBeInTheDocument();
+    });
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(giveRoleSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        holder: RoleAccess.RoleAccessHolder.ApiKey,
+        role: Permission.Viewer,
+      }),
+    );
+
+    // One-time secret is pre-filled directly into copyable snippets
+    expect(snippets(setup())[0]).toContain("ou-created-secret-98765");
+    expect(snippets(setup())[0]).not.toContain("your-api-key-here");
+
+    // Hiding the key clears it back to the placeholder
+    fireEvent.click(screen.getByTestId("mcp-hide-created-key-btn"));
+    expect(snippets(setup())[0]).toContain("your-api-key-here");
+    expect(snippets(setup())[0]).not.toContain("ou-created-secret-98765");
+  });
+
+  test("inline Create MCP API Key shows role assignment errors through ErrorSentence while still revealing the key", async () => {
+    const createdKey: ApiKey = new ApiKey();
+    createdKey._id = ObjectID.generate().toString();
+    createdKey.name = "MCP Agent Key";
+    createdKey.apiKey = new HashedString("ou-created-secret-role-warn");
+
+    jest.spyOn(ModelAPI, "create").mockResolvedValue({
+      data: createdKey,
+    } as never);
+    jest
+      .spyOn(RoleAccess, "giveRoleAccess")
+      .mockRejectedValue(new Error("Missing permission to assign roles"));
+
+    renderPage();
+    pickSignIn("API key");
+
+    fireEvent.click(screen.getByTestId("mcp-create-api-key-toggle"));
+    fireEvent.click(screen.getByTestId("mcp-create-api-key-submit"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("mcp-created-api-key-banner"),
+      ).toBeInTheDocument();
+    });
+
+    const warning: HTMLElement = screen.getByTestId(
+      "mcp-created-api-key-role-warning",
+    );
+    expect(warning).toHaveTextContent(
+      "The key was created, but its role could not be added (Missing permission to assign roles). Add permissions on the API Keys page.",
+    );
+    expect(snippets(setup())[0]).toContain("ou-created-secret-role-warn");
+
+    fireEvent.click(screen.getByTestId("mcp-hide-created-key-btn"));
+    expect(screen.queryByTestId("mcp-created-api-key-role-warning")).toBeNull();
   });
 });
 

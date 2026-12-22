@@ -180,15 +180,24 @@ describe("archiving", () => {
     expect(precedingAccessControl).toContain("update: []");
   });
 
-  test("isArchived is indexed with the tenant column", () => {
-    const model: string = readCode(
-      COMMON_SRC,
-      "Models",
-      "DatabaseModels",
-      "InventoryItem.ts",
+  test("isArchived is indexed with the tenant column in the Rust PostgreSQL baseline", () => {
+    const schema: string = fs.readFileSync(
+      path.join(
+        COMMON_SRC,
+        "..",
+        "..",
+        "rust",
+        "crates",
+        "ou-db-pg",
+        "baseline",
+        "schema.sql",
+      ),
+      "utf8",
     );
 
-    expect(model).toContain('@Index(["projectId", "isArchived"])');
+    expect(schema).toContain(
+      'ON public."InventoryItem" USING btree ("projectId", "isArchived")',
+    );
   });
 });
 
@@ -302,13 +311,40 @@ describe("custom fields", () => {
     expect(perItem).toContain("customFieldType={InventoryItemCustomField}");
   });
 
-  test("the model and service are registered, or nothing serves them", () => {
+  test("the model and Rust server table are registered, or nothing serves them", () => {
+    const repoRoot: string = path.join(COMMON_SRC, "..", "..");
+
     expect(
       readCode(COMMON_SRC, "Models", "DatabaseModels", "Index.ts"),
     ).toContain("InventoryItemCustomField,");
-    expect(readCode(COMMON_SRC, "Server", "Services", "Index.ts")).toContain(
-      "InventoryItemCustomFieldService,",
-    );
+    expect(
+      fs.readFileSync(
+        path.join(
+          repoRoot,
+          "rust",
+          "crates",
+          "ou-db-pg",
+          "src",
+          "server_products",
+          "record_tables.rs",
+        ),
+        "utf8",
+      ),
+    ).toContain('"InventoryItemCustomField"');
+    expect(
+      fs.readFileSync(
+        path.join(
+          repoRoot,
+          "rust",
+          "crates",
+          "ou-domain-core",
+          "src",
+          "pg_store",
+          "settings.rs",
+        ),
+        "utf8",
+      ),
+    ).toContain('"InventoryItemCustomField"');
   });
 });
 

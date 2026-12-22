@@ -19,6 +19,7 @@ import Dropdown, {
 import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
 import DatabaseAuthenticationField from "../DatabaseAuthenticationField";
 import DatabasePasswordField from "../DatabasePasswordField";
+import InsertMonitorSecretPicker from "../InsertMonitorSecretPicker";
 import {
   DatabaseAuthentication,
   getDatabaseAuthentication,
@@ -190,13 +191,28 @@ const SqlMonitorStepForm: FunctionComponent<ComponentProps> = (
       )}
 
       <div>
-        <FieldLabelElement
-          title="SQL Query"
-          description="One SELECT or WITH query. The probe runs it read-only, so writes are blocked."
-          required={true}
-        />
+        <div className="flex flex-wrap items-end justify-between gap-2 mb-1">
+          <FieldLabelElement
+            title="SQL Query"
+            description="One SELECT or WITH query. The probe runs it read-only, so writes are blocked."
+            required={true}
+          />
+          <InsertMonitorSecretPicker
+            dataTestId="sql-query-insert-secret"
+            onInsert={(reference: string) => {
+              const current: string = props.monitorStepSqlMonitor.query || "";
+              const next: string = current
+                ? `${current}${current.endsWith(" ") ? "" : " "}${reference}`
+                : reference;
+              props.onChange({
+                ...props.monitorStepSqlMonitor,
+                query: next,
+              });
+            }}
+          />
+        </div>
         <TextArea
-          initialValue={props.monitorStepSqlMonitor.query}
+          value={props.monitorStepSqlMonitor.query || ""}
           disableSpellCheck={true}
           placeholder={"SELECT COUNT(*) FROM orders WHERE status = 'CANCELLED'"}
           onChange={(value: string) => {

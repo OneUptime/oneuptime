@@ -275,11 +275,13 @@ const submitEnrolmentCode: SubmitEnrolmentCodeFunction =
 
 type EnterTotpCodeFunction = () => Promise<void>;
 
-// The second step: pick the authenticator app and type its code.
+// The second step: pick the authenticator app (when shown) and type its code.
 const enterTotpCode: EnterTotpCodeFunction = async (): Promise<void> => {
   const user: UserEvent = setupUser();
 
-  await user.click(screen.getByText("Authenticator App"));
+  if (!screen.queryByTestId("code")) {
+    await user.click(screen.getByText("Authenticator App"));
+  }
   await user.type(await screen.findByTestId("code"), "123456");
 
   await act(async () => {
@@ -417,11 +419,27 @@ describe("Two factor sign-in always offers a way out", () => {
       backupCodeCount: 0,
     });
 
-    const user: UserEvent = setupUser();
-    await user.click(screen.getByText("Authenticator App"));
-
+    /* Single-TOTP accounts land directly on the code input with no redundant picker (#11895). */
     expect(await screen.findByTestId("code")).toBeInTheDocument();
     expect(screen.getByText(LOST_ACCESS)).toBeInTheDocument();
+    expect(screen.queryByText(BACK_TO_PICKER)).not.toBeInTheDocument();
+  });
+
+  test("single-TOTP recovery returns directly to the code input instead of a 1-item picker (#11895)", async () => {
+    await startTwoFactorChallenge({
+      totpNames: ["Ada's phone"],
+      backupCodeCount: 8,
+    });
+
+    expect(await screen.findByTestId("code")).toBeInTheDocument();
+    const user: UserEvent = setupUser();
+    await user.click(screen.getByText(LOST_ACCESS));
+    expect(await screen.findByTestId("backup-code")).toBeInTheDocument();
+
+    await user.click(screen.getByText(BACK_TO_PICKER));
+    expect(await screen.findByTestId("code")).toBeInTheDocument();
+    expect(screen.queryByTestId("backup-code")).not.toBeInTheDocument();
+    expect(screen.queryByText(BACK_TO_PICKER)).not.toBeInTheDocument();
   });
 
   test("the lost-access link is on the security-key screen too", async () => {

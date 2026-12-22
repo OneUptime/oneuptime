@@ -30,7 +30,8 @@ import { PROJECT_ID, goTo, routeFor } from "./SideMenuHarness";
  * The menus themselves are rendered in WorkspaceMenusConnected.test.tsx.
  */
 
-const { Slack, MicrosoftTeams, Mattermost, Connect } = WorkspaceMenuEntry;
+const { Slack, MicrosoftTeams, Mattermost, Matrix, Connect } =
+  WorkspaceMenuEntry;
 
 function known(
   connected: Array<WorkspaceType>,
@@ -87,9 +88,10 @@ describe("which entries a product menu lists (it has a connect page)", () => {
     [
       "asking failed with nothing known",
       FAILED,
-      [Slack, MicrosoftTeams, Mattermost],
+      [Slack, MicrosoftTeams, Mattermost, Matrix],
     ],
     ["Mattermost connected", known([WorkspaceType.Mattermost]), [Mattermost]],
+    ["Matrix connected", known([WorkspaceType.Matrix]), [Matrix]],
     [
       "all three connected, in any order",
       known([
@@ -144,9 +146,10 @@ describe("which entries User Settings lists (no connect page)", () => {
     [
       "asking failed with nothing known",
       FAILED,
-      [Slack, MicrosoftTeams, Mattermost],
+      [Slack, MicrosoftTeams, Mattermost, Matrix],
     ],
     ["Mattermost connected", known([WorkspaceType.Mattermost]), [Mattermost]],
+    ["Matrix connected", known([WorkspaceType.Matrix]), [Matrix]],
   ])(
     "%s: %j",
     (
@@ -245,7 +248,7 @@ describe("the page you are on is always listed", () => {
       FAILED,
       true,
       Connect,
-      [Slack, MicrosoftTeams, Mattermost, Connect],
+      [Slack, MicrosoftTeams, Mattermost, Matrix, Connect],
     ],
   ])(
     "%s",
@@ -296,6 +299,7 @@ describe("the section", () => {
     slack: PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK,
     microsoftTeams: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermost: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrix: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
     connect: PageMap.INCIDENTS_WORKSPACE_CONNECTIONS,
   };
 
@@ -410,6 +414,7 @@ describe("the section", () => {
           slack: PageMap.USER_SETTINGS_SLACK_INTEGRATION,
           microsoftTeams: PageMap.USER_SETTINGS_MICROSOFT_TEAMS_INTEGRATION,
           mattermost: PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION,
+          matrix: PageMap.USER_SETTINGS_MATRIX_INTEGRATION,
         },
         connections: known([]),
       }),
@@ -456,18 +461,21 @@ describe("the section", () => {
       Slack,
       MicrosoftTeams,
       Mattermost,
+      Matrix,
       Connect,
     ]);
     expect(WORKSPACE_MENU_ENTRY_TITLES).toEqual({
       [Slack]: "Slack",
       [MicrosoftTeams]: "Microsoft Teams",
       [Mattermost]: "Mattermost",
+      [Matrix]: "Matrix",
       [Connect]: "Connect a workspace",
     });
     expect(WORKSPACE_MENU_ENTRY_ICONS).toEqual({
       [Slack]: IconProp.Slack,
       [MicrosoftTeams]: IconProp.MicrosoftTeams,
       [Mattermost]: IconProp.Mattermost,
+      [Matrix]: IconProp.Matrix,
       [Connect]: IconProp.ChatBubbleLeftRight,
     });
   });
@@ -486,6 +494,7 @@ describe("the section", () => {
       "Microsoft",
       "Teams",
       "Mattermost",
+      "Matrix",
     ]);
     expect(
       WORKSPACE_MENU_ENTRY_TITLES[Connect].split(" ").filter(

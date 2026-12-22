@@ -835,6 +835,21 @@ async function handleApi(method, options) {
     return ok({ gaps: [] });
   }
 
+  // Batched exemplar availability check (#11778): Ceph metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
+
   /*
    * The Overview's AI agent card: answered "no AI agent yet", as the server
    * answers for a cluster nobody installed one on.

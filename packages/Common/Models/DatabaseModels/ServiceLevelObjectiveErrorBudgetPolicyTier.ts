@@ -12,8 +12,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -25,40 +23,12 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 /*
  * Postgres returns `decimal` columns as strings; convert back to numbers so
  * callers see floats. Mirrors the decimal transformer used by
  * ServiceLevelObjectiveBurnRateRule.
  */
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return isNaN(parsed) ? null : parsed;
-  },
-};
 
 /*
  * ONE TIER OF AN SLO'S ERROR BUDGET POLICY: a budget-left threshold, a name,
@@ -134,9 +104,6 @@ const decimalTransformer: ValueTransformer = {
 })
 @CrudApiEndpoint(new Route("/service-level-objective-error-budget-policy-tier"))
 @OwnedThrough("serviceLevelObjectiveId", ServiceLevelObjective)
-@Entity({
-  name: "ServiceLevelObjectiveErrorBudgetPolicyTier",
-})
 /*
  * One tier per threshold: two tiers at the same budget level would both
  * apply at once, and the policy could not say which agreement holds. The
@@ -144,7 +111,6 @@ const decimalTransformer: ValueTransformer = {
  * keeps two concurrent writes (the recommended policy's starter clicked in
  * two tabs) from both getting through.
  */
-@Index(["serviceLevelObjectiveId", "thresholdPercentage"], { unique: true })
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -182,18 +148,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -211,18 +165,12 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -251,18 +199,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     description:
       "The Service Level Objective whose error budget policy this tier belongs to",
   })
-  @ManyToOne(
-    () => {
-      return ServiceLevelObjective;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceLevelObjectiveId" })
   public serviceLevelObjective?: ServiceLevelObjective = undefined;
 
   @ColumnAccessControl({
@@ -280,7 +216,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -288,11 +223,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Service Level Objective ID",
     description:
       "ID of the Service Level Objective whose error budget policy this tier belongs to",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceLevelObjectiveId?: ObjectID = undefined;
 
@@ -322,11 +252,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Name",
     description:
       'Name of this tier, for example "Reliability first". Shown on the SLO\'s Overview, in its feed and as {{policyTier}} in alert and incident templates.',
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -362,11 +287,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     description:
       "The tier applies while the share of the error budget left is at or below this percentage, from 0 to 100. 0 is the tier of an exhausted budget. The SLO is in the applying tier with the lowest threshold. Unique per SLO.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public thresholdPercentage?: number = undefined;
 
   @ColumnAccessControl({
@@ -394,10 +314,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "What We Do",
     description:
       'What the team agreed to do while the SLO is in this tier, in Markdown - for example "Only reliability work and critical fixes ship." Shown on the SLO\'s Overview, in the feed item posted when the SLO enters the tier, and as {{policyTierWhatWeDo}} in alert and incident templates.',
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Markdown,
   })
   public whatWeDo?: string = undefined;
 
@@ -438,11 +354,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public freezesDeployments?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -464,7 +375,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
       Permission.EditServiceLevelObjectiveErrorBudgetPolicyTier,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -473,11 +383,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
       "Whether this tier is part of the policy. A disabled tier never applies, and anything it raised is resolved.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -517,11 +422,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public shouldCreateAlert?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -551,11 +451,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
       "Declare an Incident when the SLO enters this tier. Disabled by default.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public shouldCreateIncident?: boolean = undefined;
 
@@ -587,18 +482,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Alert Severity",
     description: "Severity of the alert raised when the SLO enters this tier.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertSeverityId" })
   public alertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl({
@@ -620,18 +503,12 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
       Permission.EditServiceLevelObjectiveErrorBudgetPolicyTier,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Alert Severity ID",
     description:
       "ID of the Alert Severity of the alert raised when the SLO enters this tier",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertSeverityId?: ObjectID = undefined;
 
@@ -662,23 +539,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     description:
       "On-call policies attached to alerts raised by this tier. Incidents have their own list.",
   })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SloErrorBudgetPolicyTierAlertOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveErrorBudgetPolicyTierId",
-      referencedColumnName: "_id",
-    },
-  })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
   @ColumnAccessControl({
@@ -706,11 +566,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Alert Title Template",
     description:
       "Title of the alert raised when the SLO enters this tier. Supports template variables such as {{sloName}} and {{policyTier}}. Leave empty to use the default title.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public alertTitleTemplate?: string = undefined;
 
@@ -740,10 +595,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     description:
       "Description (in Markdown) of the alert raised when the SLO enters this tier. Supports template variables. Leave empty to use the default description.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public alertDescriptionTemplate?: string = undefined;
 
   @ColumnAccessControl({
@@ -771,10 +622,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Alert Remediation Notes",
     description:
       "Remediation notes (in Markdown) attached to the alert raised when the SLO enters this tier. Supports template variables.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
   })
   public alertRemediationNotes?: string = undefined;
 
@@ -806,11 +653,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isAlertPrivate?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -841,11 +683,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public autoResolveAlert?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -873,23 +710,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     modelType: Label,
     title: "Alert Labels",
     description: "Labels added to alerts raised by this tier.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SloErrorBudgetPolicyTierAlertLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveErrorBudgetPolicyTierId",
-      referencedColumnName: "_id",
-    },
   })
   public alertLabels?: Array<Label> = undefined;
 
@@ -919,23 +739,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Alert Owner Teams",
     description: "Teams added as owners of alerts raised by this tier.",
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SloErrorBudgetPolicyTierAlertOwnerTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveErrorBudgetPolicyTierId",
-      referencedColumnName: "_id",
-    },
-  })
   public alertOwnerTeams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -963,23 +766,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     modelType: User,
     title: "Alert Owner Users",
     description: "Users added as owners of alerts raised by this tier.",
-  })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SloErrorBudgetPolicyTierAlertOwnerUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveErrorBudgetPolicyTierId",
-      referencedColumnName: "_id",
-    },
   })
   public alertOwnerUsers?: Array<User> = undefined;
 
@@ -1012,18 +798,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     description:
       "Severity of the incident declared when the SLO enters this tier.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentSeverityId" })
   public incidentSeverity?: IncidentSeverity = undefined;
 
   @ColumnAccessControl({
@@ -1045,18 +819,12 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
       Permission.EditServiceLevelObjectiveErrorBudgetPolicyTier,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Incident Severity ID",
     description:
       "ID of the Incident Severity of the incident declared when the SLO enters this tier",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentSeverityId?: ObjectID = undefined;
 
@@ -1087,23 +855,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     description:
       "On-call policies attached to incidents declared by this tier.",
   })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SloErrorBudgetPolicyTierIncidentOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveErrorBudgetPolicyTierId",
-      referencedColumnName: "_id",
-    },
-  })
   public incidentOnCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
   @ColumnAccessControl({
@@ -1131,11 +882,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Incident Title Template",
     description:
       "Title of the incident declared when the SLO enters this tier. Supports template variables such as {{sloName}} and {{policyTier}}. Leave empty to use the default title.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public incidentTitleTemplate?: string = undefined;
 
@@ -1165,10 +911,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     description:
       "Description (in Markdown) of the incident declared when the SLO enters this tier. Supports template variables. Leave empty to use the default description.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public incidentDescriptionTemplate?: string = undefined;
 
   @ColumnAccessControl({
@@ -1196,10 +938,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Incident Remediation Notes",
     description:
       "Remediation notes (in Markdown) attached to the incident declared when the SLO enters this tier. Supports template variables.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
   })
   public incidentRemediationNotes?: string = undefined;
 
@@ -1231,11 +969,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isIncidentPrivate?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1266,11 +999,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public autoResolveIncident?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1298,23 +1026,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     modelType: Label,
     title: "Incident Labels",
     description: "Labels added to incidents declared by this tier.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SloErrorBudgetPolicyTierIncidentLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveErrorBudgetPolicyTierId",
-      referencedColumnName: "_id",
-    },
   })
   public incidentLabels?: Array<Label> = undefined;
 
@@ -1344,23 +1055,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Incident Owner Teams",
     description: "Teams added as owners of incidents declared by this tier.",
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SloErrorBudgetPolicyTierIncidentOwnerTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveErrorBudgetPolicyTierId",
-      referencedColumnName: "_id",
-    },
-  })
   public incidentOwnerTeams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -1388,23 +1082,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     modelType: User,
     title: "Incident Owner Users",
     description: "Users added as owners of incidents declared by this tier.",
-  })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SloErrorBudgetPolicyTierIncidentOwnerUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveErrorBudgetPolicyTierId",
-      referencedColumnName: "_id",
-    },
   })
   public incidentOwnerUsers?: Array<User> = undefined;
 
@@ -1437,11 +1114,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public addSloOwnersAsOwners?: boolean = undefined;
 
   /*
@@ -1462,15 +1134,12 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Alert Created At",
     description:
       "The last time an alert was raised by this tier. Computed by the worker.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastAlertCreatedAt?: Date = undefined;
 
@@ -1486,15 +1155,12 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Alert Resolved At",
     description:
       "The last time an alert raised by this tier was resolved. Computed by the worker.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastAlertResolvedAt?: Date = undefined;
 
@@ -1510,15 +1176,12 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Incident Declared At",
     description:
       "The last time an incident was declared by this tier. Computed by the worker.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastIncidentCreatedAt?: Date = undefined;
 
@@ -1534,15 +1197,12 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Incident Resolved At",
     description:
       "The last time an incident declared by this tier was resolved. Computed by the worker.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastIncidentResolvedAt?: Date = undefined;
 
@@ -1571,18 +1231,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1605,11 +1253,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -2,6 +2,9 @@
 
 Richten Sie die Hilfe, die OneUptime anbietet, auf Ihr eigenes Team aus: die Support-Adresse, den Chat und die Hilfeseite, die Personen sehen, wohin **Feedback geben** geht, was Single Sign-On jemandem sagt, der eine Einladung braucht, und die Aufforderungen, die mobile App herunterzuladen. Jede dieser Stellen kann beim Standard von OneUptime bleiben, auf eine eigene Adresse oder einen eigenen Link zeigen oder ausgeblendet werden.
 
+> [!NOTE]
+> Die Anpassung von Hilfe und Support ist Teil der [OneUptime Enterprise Edition](/docs/self-hosted/enterprise). Die Community Edition enthält keine Seite **Hilfe und Support**, und überall gelten die Standardwerte von OneUptime.
+
 :::cards
 - [Ändern, wohin die Hilfe führt](#ändern-wohin-die-hilfe-führt): Eine einzige Seite im Admin Dashboard.
 - [Was jede Einstellung ändert](#was-jede-einstellung-ändert): Jede Stelle, ihr Standard und ihre Optionen.
@@ -120,6 +123,10 @@ helpAndSupport:
 - Jeder Wert wird so geprüft, wie die Seite ihn prüft. Ein Wert, der abgelehnt würde, etwa ein `javascript:`-Link, wird ausgelassen, und die Seite und das Log des Servers nennen den Grund. Die übrigen werden trotzdem gesetzt.
 - Lassen Sie einen Wert leer, um den Standard von OneUptime zu behalten. Für die beiden Schalter funktionieren auch `true` und `false`.
 - Die Seite kennzeichnet jede Einstellung, die aus Ihrer Konfiguration stammt, bis Sie sie ändern.
+
+## Ohne Lizenz
+
+Nach der Test- oder Kulanzfrist, ohne gültige Lizenz oder mit einer Lizenz ohne Einstellungen für Hilfe und Support, können die Einstellungen nicht geändert werden und jede Stelle kehrt zu den Standardwerten von OneUptime zurück. Ihre gespeicherten Einstellungen bleiben erhalten und gelten wieder, sobald eine Lizenz aktiviert wird. Im Community-Edition-Image gelten immer die Standardwerte von OneUptime: Gespeicherte Werte bleiben in der Datenbank und gelten wieder, wenn Sie zurückwechseln.
 
 ## Nächste Schritte
 

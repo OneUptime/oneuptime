@@ -108,23 +108,33 @@ function summary(
   };
 }
 
+/*
+ * A cluster as its record keeps it. Nothing its compliance reads changed
+ * since it was scored: due again five and a half hours on (#12345) -
+ * unless dueAt says when else.
+ */
 function clusterOf(
   id: string,
   name: string,
   complianceSummary: KubernetesComplianceSummary | null,
   isConnected: boolean = true,
+  dueAt?: Date,
 ): KubernetesCluster {
   const cluster: KubernetesCluster = new KubernetesCluster();
   cluster.id = new ObjectID(id);
   cluster.name = name;
   cluster.otelCollectorStatus = isConnected ? "connected" : "disconnected";
   cluster.lastSeenAt = minutesAgo(1);
+  cluster.complianceSummaryDueAt = dueAt || minutesAgo(60);
 
   if (complianceSummary) {
     cluster.complianceSummary = complianceSummary;
     cluster.complianceSummaryRefreshedAt = new Date(
       complianceSummary.refreshedAt,
     );
+    cluster.complianceSummaryDueAt =
+      dueAt ||
+      new Date(new Date(complianceSummary.refreshedAt).getTime() + 330 * 60000);
   }
 
   return cluster;
@@ -222,6 +232,7 @@ describe("every cluster's hardening", () => {
         select: expect.objectContaining({
           complianceSummary: true,
           complianceSummaryRefreshedAt: true,
+          complianceSummaryDueAt: true,
           otelCollectorStatus: true,
           lastSeenAt: true,
         }),
@@ -292,11 +303,14 @@ describe("every cluster's hardening", () => {
   });
 
   test("a cluster whose scores are late says so", async () => {
+    // A setting changed 40 minutes ago, ten after it was scored: due since.
     clusters = [
       clusterOf(
         PROD_EU,
         "prod-eu",
         summary([framework(BASELINE, 90)], minutesAgo(50)),
+        true,
+        minutesAgo(40),
       ),
     ];
 
@@ -305,6 +319,25 @@ describe("every cluster's hardening", () => {
     expect(
       screen.getByRole("link", { name: "prod-eu" }).closest("tr"),
     ).toHaveTextContent("Scored 50m ago: later than it should be");
+  });
+
+  test("a cluster scored hours ago that nothing changed on is not late (#12345)", async () => {
+    clusters = [
+      clusterOf(
+        PROD_EU,
+        "prod-eu",
+        summary([framework(BASELINE, 90)], minutesAgo(5 * 60)),
+      ),
+    ];
+
+    await drawPage();
+
+    const row: HTMLElement = screen
+      .getByRole("link", { name: "prod-eu" })
+      .closest("tr")!;
+
+    expect(row).toHaveTextContent("Scored 5h ago");
+    expect(row).not.toHaveTextContent("later than it should be");
   });
 
   test("exports what it lists as CSV, every cluster's failing controls", async () => {

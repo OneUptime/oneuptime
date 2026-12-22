@@ -60,6 +60,7 @@ export const SECURITY_CASE_DISPLAY_TERMS: ReadonlyArray<string> = [
   // SecurityEntityType
   translationKey("User"),
   translationKey("Host"),
+  translationKey("Container"),
   translationKey("IP Address"),
   translationKey("Domain"),
   translationKey("URL"),

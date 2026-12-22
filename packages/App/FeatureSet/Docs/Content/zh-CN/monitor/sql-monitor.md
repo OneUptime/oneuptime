@@ -159,12 +159,11 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 对于 Microsoft SQL Server，在 **认证** 下选择 **Windows Integrated Authentication**，即可使用探测器进程的身份打开受信任的连接。表单随后会隐藏 **用户名** 和 **密码**，两者都不会传给驱动程序。由于探测器需要一个受你的域信任的身份，请为这种身份验证模式使用自托管的探测器。
 
-| 探测器运行在 | 需要设置的内容 |
-|---|---|
-| **Windows** | 以一个拥有只读 SQL Server 登录名的域账户运行探测器服务。 |
-| **Linux 或 macOS** | 为 SQL Server 所在的域配置 Kerberos，并给探测器进程一张有效的票据（例如通过 keytab）。官方的 Linux 探测器镜像包含 Microsoft ODBC Driver 18、unixODBC 和 Kerberos 客户端。把 Kerberos 配置和票据缓存挂载到容器中，确保探测器进程可以读取，如果它们不在默认位置，请设置 `KRB5_CONFIG` 或 `KRB5CCNAME`。 |
+探测器使用 Kerberos 登录，只有官方探测器镜像（`oneuptime/probe`）包含 Kerberos。它需要：
 
-运行探测器的主机上需要安装 Microsoft ODBC Driver for SQL Server。官方探测器镜像自带 **ODBC Driver 18**。当你运行自托管或自定义的探测器时，探测器会自动检测并使用主机上注册的最新版本 `ODBC Driver N for SQL Server`（例如已安装的是 Driver 17 就用 Driver 17），不一定非要是 Driver 18。要固定使用某个驱动程序，请在探测器上把环境变量 `SQL_SERVER_ODBC_DRIVER` 设置为准确的驱动程序名称（例如 `ODBC Driver 17 for SQL Server`）。
+1. **一个账户**：供探测器使用的域账户，拥有只读的 SQL Server 登录名。
+2. **Kerberos 配置**：SQL Server 所在域的配置。把它作为 `/etc/krb5.conf` 挂载到容器中，或把 `KRB5_CONFIG` 设置为它的位置。探测器必须能访问域控制器的 `88` 端口。
+3. **一个 keytab**：该账户的 keytab。把它挂载到容器中，确保以用户 `65532` 运行的探测器进程可以读取，并把 `KRB5_CLIENT_KTNAME` 设置为它的路径。之后探测器会自行获取并续订 Kerberos 票据。如果你自己维护票据缓存，请改为把 `KRB5CCNAME` 设置为该缓存。
 
 SQL Server 必须有合适的 `MSSQLSvc` 服务主体名称，探测器与域控制器的时钟必须同步，并且探测器必须能通过该服务主体名称所覆盖的主机名解析并访问 SQL Server。只给受信任的身份授予监控查询所需的数据库权限。
 
@@ -211,7 +210,7 @@ WHERE status = 'CANCELLED'
 为了让数据库密码永远不以纯文本形式存储在监视器上，请创建一个 [监控密钥](/docs/monitor/monitor-secrets)，并在密码字段中引用它：
 
 :::steps
-1. 进入 **监视器 → 设置 → 密钥**，创建一个监控密钥。
+1. 进入 **监视器 → 设置 → 出站监控密钥**，创建一个监控密钥。
 2. 为它命名（例如 `dbPassword`），并授予此监视器访问权限。
 3. 在监视器的 **密码** 字段中输入 `{{monitorSecrets.dbPassword}}`。
 :::
@@ -274,7 +273,7 @@ OneUptime 会在把配置交给探测器之前，在服务器端解析密钥。O
 :::
 
 :::details Windows 集成身份验证失败
-探测器需要 Microsoft ODBC Driver for SQL Server，以及一个受你的域信任的身份。运行官方探测器镜像或安装该驱动程序，然后按照 [Windows 集成身份验证](#windows-集成身份验证) 检查设置。
+探测器需要官方探测器镜像，以及一个受你的域信任的身份。检查的错误会说明 Kerberos 拒绝的原因，例如探测器没有票据，或者域中没有这个服务主体名称。请按照 [Windows 集成身份验证](#windows-集成身份验证) 检查设置。
 :::
 
 ## 后续步骤

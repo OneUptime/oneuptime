@@ -1,0 +1,52 @@
+[package]
+name = "ou-ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "oneuptime init, doctor, backup and restore: what a self-hoster runs on a Docker Compose install, ported from Scripts/Install."
+
+[lints]
+workspace = true
+
+[dependencies]
+aes.workspace = true
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes.workspace = true
+cbc.workspace = true
+chrono.workspace = true
+clap.workspace = true
+flate2.workspace = true
+futures.workspace = true
+hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+object_store.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-http-kit.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-schema-ir.workspace = true
+rand.workspace = true
+regex-automata.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+url.workspace = true
+webpki-roots.workspace = true
+x509-parser.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+# A CA made at run time, and a test run again with NODE_EXTRA_CA_CERTS set.
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+rcgen.workspace = true
+tempfile.workspace = true

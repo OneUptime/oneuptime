@@ -384,7 +384,7 @@ function metricPoint(data: {
   return metric as unknown as Record<string, unknown>;
 }
 
-let navigateMock: jest.Mock<any, any>;
+let navigateMock: jest.Mock<(...args: any) => any>;
 
 async function renderInsight(insight: AIInsight): Promise<void> {
   insightRow = (): unknown => {
@@ -431,7 +431,7 @@ describe("AI insight detail — Create Monitor", () => {
     PermissionGate.clearPermissionPropsCache();
     window.localStorage.clear();
 
-    navigateMock = jest.fn() as jest.Mock<any, any>;
+    navigateMock = jest.fn() as jest.Mock<(...args: any) => any>;
     getJestSpyOn(Navigation, "navigate").mockImplementation(
       (...args: Array<unknown>): void => {
         navigateMock(...args);
@@ -622,7 +622,7 @@ describe("AI insight detail — Create Monitor on Traces' findings", () => {
     PermissionGate.clearPermissionPropsCache();
     window.localStorage.clear();
 
-    navigateMock = jest.fn() as jest.Mock<any, any>;
+    navigateMock = jest.fn() as jest.Mock<(...args: any) => any>;
     getJestSpyOn(Navigation, "navigate").mockImplementation(
       (...args: Array<unknown>): void => {
         navigateMock(...args);
@@ -726,7 +726,7 @@ describe("AI insight detail — Create Monitor on Exceptions' findings", () => {
     PermissionGate.clearPermissionPropsCache();
     window.localStorage.clear();
 
-    navigateMock = jest.fn() as jest.Mock<any, any>;
+    navigateMock = jest.fn() as jest.Mock<(...args: any) => any>;
     getJestSpyOn(Navigation, "navigate").mockImplementation(
       (...args: Array<unknown>): void => {
         navigateMock(...args);
@@ -765,7 +765,7 @@ describe("AI insight detail — Create Monitor on Logs' findings", () => {
     PermissionGate.clearPermissionPropsCache();
     window.localStorage.clear();
 
-    navigateMock = jest.fn() as jest.Mock<any, any>;
+    navigateMock = jest.fn() as jest.Mock<(...args: any) => any>;
     getJestSpyOn(Navigation, "navigate").mockImplementation(
       (...args: Array<unknown>): void => {
         navigateMock(...args);
@@ -883,7 +883,7 @@ describe("AI insight detail — Create Monitor on Metrics' findings", () => {
     PermissionGate.clearPermissionPropsCache();
     window.localStorage.clear();
 
-    navigateMock = jest.fn() as jest.Mock<any, any>;
+    navigateMock = jest.fn() as jest.Mock<(...args: any) => any>;
     getJestSpyOn(Navigation, "navigate").mockImplementation(
       (...args: Array<unknown>): void => {
         navigateMock(...args);

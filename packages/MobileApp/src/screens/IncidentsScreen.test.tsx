@@ -1,11 +1,12 @@
 import React from "react";
 import { Alert, StyleSheet } from "react-native";
 import {
+  act,
+  fireEvent,
   render,
   screen,
-  fireEvent,
   waitFor,
-  act,
+  within,
 } from "@testing-library/react-native";
 import { afterEach, describe, expect, test, beforeEach } from "@jest/globals";
 import IncidentsScreen from "./IncidentsScreen";
@@ -27,7 +28,8 @@ import {
   makeNamedEntityWithColor,
 } from "../__tests__/testSupport";
 import { ThemeProvider, darkColors, lightColors } from "../theme";
-import { radius, spacing } from "../theme/tokens";
+import { ToastProvider } from "../components/Toast";
+import { radius, spacing, typography } from "../theme/tokens";
 import type {
   IncidentItem,
   IncidentState,
@@ -256,6 +258,7 @@ function resolvedIncident(): ProjectIncidentItem {
     makeIncident({
       _id: "incident-2",
       title: "Search latency spike",
+      description: "Search queries are slow across the EU cluster.",
       incidentNumber: 8,
       incidentNumberWithPrefix: "#8",
       currentIncidentState: makeNamedEntityWithColor({
@@ -773,7 +776,9 @@ describe("Active and Resolved are decided by state id, never by state name", () 
       expect(screen.getByRole("header", { name: "Active" })).toBeTruthy();
     });
 
-    expect(screen.getByText("Acknowledge")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("swipe-action-right")).getByText("Acknowledge"),
+    ).toBeTruthy();
   });
 
   test("a resolved incident whose state is named something else is still filed as resolved", async () => {
@@ -961,6 +966,230 @@ describe("The episode link switches between incidents and episodes", () => {
       episodeId: "incident-episode-1",
       projectId: PROJECT_ID,
     });
+  });
+});
+
+describe("Acknowledging every open incident at once", () => {
+  /*
+   * A storm opens several incidents together, and a responder who has seen
+   * them all wants to tell the team in one press. Acknowledging stops each
+   * one's on-call pages escalating, so it is asked for first, it takes only
+   * incidents nobody has acknowledged yet, and how it went is said once.
+   */
+  function openIncident(id: string, title: string): ProjectIncidentItem {
+    return wrapIncident(
+      makeIncident({
+        _id: id,
+        title,
+        currentIncidentState: makeNamedEntityWithColor({
+          _id: CREATED_STATE_ID,
+          name: "Created",
+        }),
+      }),
+    );
+  }
+
+  function takenIncident(): ProjectIncidentItem {
+    return wrapIncident(
+      makeIncident({
+        _id: "incident-taken",
+        title: "Already taken",
+        currentIncidentState: makeNamedEntityWithColor({
+          _id: ACKNOWLEDGED_STATE_ID,
+          name: "Taken",
+        }),
+      }),
+    );
+  }
+
+  const ACK_ALL: RegExp = /^Acknowledge all \d+ unacknowledged incidents$/;
+
+  type AlertButton = { text?: string; style?: string; onPress?: () => void };
+
+  function lastAlertButtons(): Array<AlertButton> {
+    const calls: Array<Array<unknown>> = mockAlertDialog.mock.calls;
+    return (calls[calls.length - 1]![2] ?? []) as Array<AlertButton>;
+  }
+
+  // Renders the list; the function it returns draws the same tree again.
+  async function renderWithToasts(): Promise<() => Promise<void>> {
+    const QueryWrapper: React.ComponentType<{ children: React.ReactNode }> =
+      createQueryWrapper(createTestQueryClient());
+    // A new element each time: React skips one it has already drawn.
+    const tree: () => React.JSX.Element = (): React.JSX.Element => {
+      return (
+        <QueryWrapper>
+          <ToastProvider>
+            <IncidentsScreen />
+          </ToastProvider>
+        </QueryWrapper>
+      );
+    };
+    await render(tree());
+    return async (): Promise<void> => {
+      await screen.rerender(tree());
+    };
+  }
+
+  async function confirm(): Promise<void> {
+    const button: AlertButton | undefined = lastAlertButtons().find(
+      (candidate: AlertButton) => {
+        return candidate.text === "Acknowledge All";
+      },
+    );
+    await act(async (): Promise<void> => {
+      button!.onPress!();
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, 20);
+      });
+    });
+  }
+
+  beforeEach(() => {
+    mockIncidents.current = incidentsWith({
+      items: [
+        openIncident("incident-a", "Checkout is down"),
+        openIncident("incident-b", "Search is slow"),
+        takenIncident(),
+        resolvedIncident(),
+      ],
+    });
+  });
+
+  test("is offered on the Active heading, counting only incidents nobody has acknowledged", async () => {
+    await renderWithToasts();
+
+    const action: RenderedElement = await screen.findByRole("button", {
+      name: ACK_ALL,
+    });
+    expect(action.props.accessibilityLabel).toBe(
+      "Acknowledge all 2 unacknowledged incidents",
+    );
+    expect(
+      within(screen.getByTestId("response-section-active")).getByText(
+        "Acknowledge All",
+      ),
+    ).toBeTruthy();
+  });
+
+  test("is not offered for a single incident: its own row does the same", async () => {
+    mockIncidents.current = incidentsWith({
+      items: [activeIncident(), takenIncident()],
+    });
+
+    await renderWithToasts();
+    await screen.findByLabelText(ACTIVE_INCIDENT_LABEL);
+
+    expect(screen.queryByRole("button", { name: ACK_ALL })).toBeNull();
+  });
+
+  test("asks first, naming how many and what acknowledging stops", async () => {
+    await renderWithToasts();
+
+    await fireEvent.press(await screen.findByRole("button", { name: ACK_ALL }));
+
+    expect(mockAlertDialog).toHaveBeenCalledWith(
+      "Acknowledge 2 incidents?",
+      "Your team sees you are on each of them, and their on-call pages stop escalating.",
+      expect.any(Array),
+    );
+    expect(
+      lastAlertButtons().map((button: AlertButton) => {
+        return [button.text, button.style];
+      }),
+    ).toEqual([
+      ["Cancel", "cancel"],
+      ["Acknowledge All", undefined],
+    ]);
+    expect(mockChangeIncidentState).not.toHaveBeenCalled();
+  });
+
+  test("once confirmed, acknowledges each, refreshes once and says so once", async () => {
+    await renderWithToasts();
+
+    await fireEvent.press(await screen.findByRole("button", { name: ACK_ALL }));
+    await confirm();
+
+    expect(
+      mockChangeIncidentState.mock.calls
+        .map((call: Array<unknown>) => {
+          return call[1];
+        })
+        .sort(),
+    ).toEqual(["incident-a", "incident-b"]);
+    for (const call of mockChangeIncidentState.mock.calls) {
+      expect(call[0]).toBe(PROJECT_ID);
+      expect(call[2]).toBe(ACKNOWLEDGED_STATE_ID);
+    }
+    expect(mockRefetchIncidents).toHaveBeenCalledTimes(1);
+    expect(mockSuccessFeedback).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("2 incidents acknowledged")).toBeTruthy();
+  });
+
+  test("one that fails is reported in a single alert, the rest still acknowledged", async () => {
+    mockChangeIncidentState.mockImplementation(
+      async (_project: string, incidentId: string): Promise<void> => {
+        if (incidentId === "incident-b") {
+          throw new Error("Request failed with status code 500");
+        }
+      },
+    );
+    await renderWithToasts();
+
+    await fireEvent.press(await screen.findByRole("button", { name: ACK_ALL }));
+    await confirm();
+
+    expect(mockChangeIncidentState).toHaveBeenCalledTimes(2);
+    expect(mockAlertDialog).toHaveBeenLastCalledWith(
+      "Some incidents were not acknowledged",
+      "1 of 2 incidents could not be acknowledged and is still unacknowledged.",
+    );
+    expect(mockErrorFeedback).toHaveBeenCalledTimes(1);
+    expect(mockSuccessFeedback).not.toHaveBeenCalled();
+    expect(mockRefetchIncidents).toHaveBeenCalledTimes(1);
+  });
+
+  test("a confirmation answered late sends only what is still waiting", async () => {
+    const rerender: () => Promise<void> = await renderWithToasts();
+    await fireEvent.press(await screen.findByRole("button", { name: ACK_ALL }));
+
+    // While the question is open, somebody else takes "Search is slow".
+    mockIncidents.current = incidentsWith({
+      items: [
+        openIncident("incident-a", "Checkout is down"),
+        wrapIncident(
+          makeIncident({
+            _id: "incident-b",
+            title: "Search is slow",
+            currentIncidentState: makeNamedEntityWithColor({
+              _id: ACKNOWLEDGED_STATE_ID,
+              name: "Taken",
+            }),
+          }),
+        ),
+        resolvedIncident(),
+      ],
+    });
+    await rerender();
+    await confirm();
+
+    expect(
+      mockChangeIncidentState.mock.calls.map((call: Array<unknown>) => {
+        return call[1];
+      }),
+    ).toEqual(["incident-a"]);
+    expect(await screen.findByText("1 incident acknowledged")).toBeTruthy();
+  });
+
+  test("cancelling changes nothing", async () => {
+    await renderWithToasts();
+
+    await fireEvent.press(await screen.findByRole("button", { name: ACK_ALL }));
+    const cancel: AlertButton | undefined = lastAlertButtons()[0];
+    cancel?.onPress?.();
+
+    expect(mockChangeIncidentState).not.toHaveBeenCalled();
+    expect(mockRefetchIncidents).not.toHaveBeenCalled();
   });
 });
 
@@ -1433,20 +1662,21 @@ describe("The incidents/episodes switch", () => {
     ).toBe("Show related incidents grouped into episodes");
   });
 
-  test("the line under the switch describes the list that is showing", async () => {
+  test("the switch toggles between individual incidents and episodes without redundant filler copy", async () => {
     await renderIncidentsScreen();
 
-    expect(screen.getByText("Each incident, listed on its own.")).toBeTruthy();
-    expect(
-      screen.queryByText("Related incidents, grouped into episodes."),
-    ).toBeNull();
+    expect(screen.queryByText("Each incident, listed on its own.")).toBeNull();
+    expect(screen.getByLabelText(ACTIVE_INCIDENT_LABEL)).toBeTruthy();
 
     await fireEvent.press(screen.getByRole("button", { name: "Episodes" }));
 
     expect(
-      screen.getByText("Related incidents, grouped into episodes."),
-    ).toBeTruthy();
-    expect(screen.queryByText("Each incident, listed on its own.")).toBeNull();
+      screen.queryByText("Related incidents, grouped into episodes."),
+    ).toBeNull();
+    expect(screen.queryByLabelText(ACTIVE_INCIDENT_LABEL)).toBeNull();
+    expect(isSelected(screen.getByRole("button", { name: "Episodes" }))).toBe(
+      true,
+    );
   });
 
   test("choosing the view that is already showing changes nothing", async () => {
@@ -1471,12 +1701,13 @@ describe("The incidents/episodes switch", () => {
     expect(screen.queryByLabelText(ACTIVE_INCIDENT_LABEL)).toBeNull();
   });
 
-  test("the switch is a filled track whose selected half is a raised card", async () => {
+  test("the switch is a 44-point track whose selected half is a raised card", async () => {
     await renderIncidentsScreen();
 
     expect(screen.getByTestId("response-view-switch")).toHaveStyle({
       backgroundColor: lightColors.backgroundTertiary,
-      borderRadius: radius.md,
+      borderRadius: radius.md - 2,
+      padding: 2,
     });
     const selected: RenderedElement = screen.getByTestId(
       "response-view-incidents",
@@ -1486,8 +1717,13 @@ describe("The incidents/episodes switch", () => {
     );
     expect(selected).toHaveStyle({
       backgroundColor: lightColors.backgroundElevated,
-      minHeight: 44,
+      minHeight: 40,
     });
+    /*
+     * Each half is 40 points inside a 2-point inset, and answers to the
+     * track's full 44: the inset is part of its target.
+     */
+    expect(selected.props.hitSlop).toEqual({ top: 2, bottom: 2 });
     expect(styleOf(selected).boxShadow).toEqual(expect.any(String));
     expect(unselected).toHaveStyle({ backgroundColor: "transparent" });
     expect(styleOf(unselected).boxShadow).toBeUndefined();
@@ -1544,11 +1780,11 @@ describe("Section headings and their counts", () => {
     ).toHaveTextContent("1");
   });
 
-  test("headings use the design system's title style", async () => {
+  test("headings use the design system's headline style", async () => {
     await renderIncidentsScreen();
 
     expect(screen.getByRole("header", { name: "Active" })).toHaveStyle({
-      fontSize: 18,
+      fontSize: typography.headline.fontSize,
       fontWeight: "600",
       color: lightColors.textPrimary,
     });
@@ -1741,7 +1977,9 @@ describe("The acknowledge swipe as drawn", () => {
       borderRadius: radius.lg,
       bottom: spacing.md,
     });
-    expect(screen.getByText("Acknowledge")).toHaveStyle({
+    expect(
+      within(screen.getByTestId("swipe-action-right")).getByText("Acknowledge"),
+    ).toHaveStyle({
       color: lightColors.textInverse,
     });
   });
@@ -1789,10 +2027,10 @@ describe("In dark mode", () => {
     await renderIncidentsScreenDark();
 
     expect(screen.getByTestId("response-view-switch")).toHaveStyle({
-      backgroundColor: darkColors.backgroundTertiary,
+      backgroundColor: darkColors.backgroundSecondary,
     });
     expect(screen.getByTestId("response-view-incidents")).toHaveStyle({
-      backgroundColor: darkColors.backgroundElevated,
+      backgroundColor: darkColors.backgroundTertiary,
     });
   });
 
@@ -1802,7 +2040,9 @@ describe("In dark mode", () => {
     expect(screen.getByTestId("swipe-action-right")).toHaveStyle({
       backgroundColor: darkColors.statusSuccess,
     });
-    expect(screen.getByText("Acknowledge")).toHaveStyle({
+    expect(
+      within(screen.getByTestId("swipe-action-right")).getByText("Acknowledge"),
+    ).toHaveStyle({
       color: darkColors.textInverse,
     });
   });
@@ -2178,5 +2418,129 @@ describe("On a wide window", () => {
         paddingRight: gutter,
       }),
     );
+  });
+});
+
+describe("Inbox quick resolve, sort, search & pagination (#11954)", () => {
+  test("shows Quick Resolve on an acknowledged incident and transitions it to resolved", async () => {
+    const acked: ProjectIncidentItem = wrapIncident(
+      makeIncident({
+        _id: "inc-ack",
+        title: "Checkout latency",
+        currentIncidentState: makeNamedEntityWithColor({
+          _id: ACKNOWLEDGED_STATE_ID,
+          name: "Acknowledged",
+        }),
+      }),
+    );
+    mockIncidents.current = incidentsWith({ items: [acked] });
+    mockChangeIncidentState.mockResolvedValue(undefined);
+
+    await renderIncidentsScreen();
+
+    const resolveBtn: ReturnType<typeof screen.getByTestId> =
+      screen.getByTestId("quick-resolve-incident-inc-ack");
+    await fireEvent.press(resolveBtn);
+
+    await waitFor(() => {
+      expect(mockChangeIncidentState).toHaveBeenCalledWith(
+        PROJECT_ID,
+        "inc-ack",
+        RESOLVED_STATE_ID,
+      );
+    });
+  });
+
+  test("searches descriptions, affected monitors, and severity names", async () => {
+    mockIncidents.current = incidentsWith({
+      items: [activeIncident(), resolvedIncident()],
+    });
+    await renderIncidentsScreen();
+
+    await fireEvent.changeText(
+      screen.getByLabelText("Search incidents and episodes"),
+      "EU cluster",
+    );
+    expect(screen.getByText("Search latency spike")).toBeTruthy();
+    expect(screen.queryByLabelText(ACTIVE_INCIDENT_LABEL)).toBeNull();
+
+    await fireEvent.changeText(
+      screen.getByLabelText("Search incidents and episodes"),
+      "api.example.com",
+    );
+    expect(screen.getByLabelText(ACTIVE_INCIDENT_LABEL)).toBeTruthy();
+  });
+
+  test("cycles sort order between Newest, Oldest, and Severity", async () => {
+    const olderCritical: ProjectIncidentItem = wrapIncident(
+      makeIncident({
+        _id: "inc-old",
+        title: "Older critical",
+        createdAt: "2026-08-29T09:00:00.000Z",
+        declaredAt: "2026-08-29T09:00:00.000Z",
+        incidentSeverity: makeNamedEntityWithColor({
+          _id: "sev-1",
+          name: "Critical",
+        }),
+      }),
+    );
+    const newerMinor: ProjectIncidentItem = wrapIncident(
+      makeIncident({
+        _id: "inc-new",
+        title: "Newer minor",
+        createdAt: "2026-08-30T11:00:00.000Z",
+        declaredAt: "2026-08-30T11:00:00.000Z",
+        incidentSeverity: makeNamedEntityWithColor({
+          _id: "sev-3",
+          name: "Minor",
+        }),
+      }),
+    );
+    mockIncidents.current = incidentsWith({
+      items: [newerMinor, olderCritical],
+    });
+    await renderIncidentsScreen();
+
+    const sortBtn: ReturnType<typeof screen.getByTestId> =
+      screen.getByTestId("list-sort-button");
+    expect(sortBtn.props.accessibilityLabel).toBe("Sort: Newest");
+
+    await fireEvent.press(sortBtn);
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Oldest");
+
+    await fireEvent.press(screen.getByTestId("list-sort-button"));
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Severity");
+  });
+
+  test("shows an inline refresh error banner while keeping cached incidents visible", async () => {
+    mockIncidents.current = incidentsWith({
+      items: [activeIncident()],
+      isError: true,
+    });
+    await renderIncidentsScreen();
+
+    expect(screen.getByLabelText(ACTIVE_INCIDENT_LABEL)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Could not refresh incidents. Showing last loaded results.",
+      ),
+    ).toBeTruthy();
+  });
+
+  test("shows a Load more button when more incidents exist on the server", async () => {
+    mockIncidents.current = {
+      ...incidentsWith({ items: [activeIncident()] }),
+      totalCount: 140,
+      hasMore: true,
+      isFetching: false,
+    };
+    await renderIncidentsScreen();
+
+    expect(screen.getByTestId("list-load-more")).toBeTruthy();
+    expect(screen.getByText("Showing 1 of 140 incidents")).toBeTruthy();
   });
 });

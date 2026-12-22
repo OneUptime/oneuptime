@@ -1,0 +1,41 @@
+[package]
+name = "ou-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust OneUptime CLI library (Phase 2.7, replacing packages/CLI)"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+flate2.workspace = true
+ou-config.workspace = true
+ou-dsym.workspace = true
+ou-ops.workspace = true
+ou-schema-ir.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Raw mode for `oneuptime login`'s hidden API key prompt (`tcgetattr`/`tcsetattr`).
+rustix = { workspace = true, features = ["termios"] }
+
+[dev-dependencies]
+axum.workspace = true
+# The server the CLI's tests run against: the app the `oneuptime` binary serves, composed whole.
+ou-app = { version = "18.8.0", path = "../ou-app" }
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-runtime.workspace = true
+ou-testkit.workspace = true
+sqlx.workspace = true
+tempfile.workspace = true
+tokio-rustls.workspace = true

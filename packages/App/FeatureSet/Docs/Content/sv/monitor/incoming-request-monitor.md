@@ -99,7 +99,7 @@ Om du vill använda fält i kroppen — `{{requestBody.status}}` i en incidentti
 | `application/cloudevents+json`, eller en annan `+json`-typ | Den tolkade JSON:en: så levererar Azure Event Grid CloudEvents. |
 | Allt annat, eller ingen | En tom kropp (`{}`), så ingen hänvisning till `requestBody` löses upp, och en mall skriver ut den ordagrant. |
 
-Kroppar på upp till 50 MB godtas; en större avvisas med en `413`. Komprimera inte kroppen med `Content-Encoding: gzip`: då lagras den inte som JSON, och sökvägar in i den löses inte upp.
+Kroppar på upp till 50 MB godtas; en större avvisas med en `413`. Kroppar som komprimerats med `Content-Encoding: gzip` dekomprimeras (upp till 50 MB) och läses enligt sin innehållstyp, precis som okomprimerade kroppar.
 
 ### Skicka ett heartbeat
 
@@ -200,7 +200,7 @@ Projektägare och Projektadministratörer hanterar hemligheterna och reglaget, o
 :::steps
 ### Skapa en hemlighet
 
-Gå till **Monitorer → Inställningar → Hemligheter för inkommande begäranden** och skapa en hemlighet. Ge den ett namn så genererar OneUptime värdet; kopiera det från listan.
+Gå till **Monitorer → Inställningar → Inkommande webhook-hemligheter** och skapa en hemlighet. Ge den ett namn så genererar OneUptime värdet; kopiera det från listan.
 
 ### Skicka den från varje avsändare
 
@@ -431,7 +431,7 @@ För en monitor som andra system skickar sina larm till bör en incident om ett 
 
 ## Publicera i Slack utan att kalla in någon
 
-En stagingmiljö, eller en produkt vars problem kan vänta, kan vilja få en förfrågan publicerad i en chattkanal utan att kalla in någon. Ett larm som inte nämner någon jourpolicy gör just det: det publiceras i Slack, Microsoft Teams eller Mattermost via projektets arbetsyteregler och startar ingen eskalering.
+En stagingmiljö, eller en produkt vars problem kan vänta, kan vilja få en förfrågan publicerad i en chattkanal utan att kalla in någon. Ett larm som inte nämner någon jourpolicy gör just det: det publiceras i Slack, Microsoft Teams, Mattermost eller Matrix via projektets arbetsyteregler och startar ingen eskalering.
 
 :::steps
 1. Öppna kriteriet och slå på **När filter matchar, skapa ett larm.** under **Åtgärder**. Lämna dess **Jourpolicyer** tomma.

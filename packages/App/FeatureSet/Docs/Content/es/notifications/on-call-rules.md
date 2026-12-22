@@ -48,18 +48,20 @@ Si pulsas una tecla que la llamada no ofrecía, como 3, # o *, la llamada dice �
 
 La llamada nombra tu proyecto. Una llamada que no es de un proyecto, como un código de verificación, nombra OneUptime o el nombre que usa tu instalación autoalojada. Un título de más de unos 100 caracteres se corta tras una palabra completa, y OneUptime guarda el título entero. Las letras de un número como `INC-42` se dicen una a una, para que la voz nunca las lea como una palabra.
 
+Un Propietario del proyecto o un Administrador del proyecto puede elegir lo que dicen las llamadas en lugar del título, en **Mensaje de las llamadas**, plegado en **Más ajustes** en **Ajustes del proyecto → Notificaciones → Canales de notificación**. Un mensaje puede decir `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` y `{{description}}` del incidente o la alerta: con `{{severity}} on {{resourcesAffected}}. {{title}}.`, la llamada de arriba dice «Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe.» después de las teclas, y otra vez con ellas. El resto de la llamada, desde de quién es hasta las teclas y la despedida, sigue siendo de OneUptime, en el idioma de la llamada; el mensaje se dice tal como lo escribes. Se omite la frase que nombra algo que el incidente o la alerta no tiene, como una descripción, y si no queda nada que decir, la llamada dice el título. Una llamada dice hasta 150 caracteres del mensaje y 100 de cada valor, cortados tras una palabra completa, y deja fuera las direcciones web. La tarjeta muestra la llamada para un incidente de ejemplo mientras escribes. En la API, el mensaje es el campo `callMessageTemplate` del proyecto.
+
 Una llamada es en el idioma en que usas OneUptime cuando la cuenta de Twilio por la que sale habla con una de las voces de OneUptime: todo lo que dice, incluidas las respuestas a tus teclas, con una voz de tu idioma, una voz femenina si la voz de la cuenta es femenina y una masculina si es masculina. Las teclas son las mismas: 1 para reconocer, 2 para escalar. Una llamada a través de una cuenta que mantiene su voz predeterminada es en inglés, y también lo es una llamada a alguien que usa OneUptime en persa, que ninguna voz habla: consulta [La voz con la que hablan las llamadas](/docs/self-hosted/twilio-integration#la-voz-con-la-que-hablan-las-llamadas).
 
 La llamada que verifica tu número de teléfono también es en tu idioma: dice su código dígito a dígito, con una pausa entre dígitos, tres veces. El SMS con tu código de verificación también llega en tu idioma, con el código al final en cifras simples, y cabe en un solo SMS sea cual sea tu idioma. Una llamada a través de la propia [Pasarela de SMS y llamadas](/docs/self-hosted/sms-and-call-gateway) de tu instalación recibe sus palabras en tu idioma, y la pasarela elige la voz.
 
 ## Una sola secuencia para todo
 
-**Ajustes de usuario → Cómo contactarme** se abre con tu secuencia: pasos numerados que cada aviso prueba uno tras otro, para incidentes, alertas y episodios de cualquier gravedad. Cada paso es un momento, por ejemplo de inmediato o después de 5 minutos, con los métodos verificados que salen juntos en ese momento. Un paso posterior solo sale si nadie ha reconocido el aviso para entonces.
+**Ajustes de usuario → Cómo contactarme** se abre con tu secuencia: pasos numerados que cada aviso prueba uno tras otro, para incidentes, alertas y episodios de cualquier gravedad. Cada paso es un momento, por ejemplo de inmediato o después de 5 minutos, con los métodos que salen juntos en ese momento. Un paso posterior solo sale si nadie ha reconocido el aviso para entonces.
 
 :::steps
 ### Añadir una forma de contactarte
 
-Haz clic en **Añadir** en un paso para enviar uno de tus métodos verificados en el momento de ese paso, o en **Añadir paso** para empezar un paso nuevo después del último. Un número o una dirección que aún espera su código aparece en **Aún sin verificar**, con **Verificar**. Sin salir de la página, **Añadir tu teléfono** bajo los pasos envía un código a tu número y, en cuanto está verificado, el número te avisa por SMS y por llamada telefónica; **Usar este navegador** y **Obtener la app** añaden push de la misma forma.
+Haz clic en **Añadir** en un paso para enviar uno de tus métodos verificados en el momento de ese paso, o en **Añadir paso** para empezar un paso nuevo después del último. Un número o una dirección que aún espera su código aparece en **Aún sin verificar**, con **Verificar**. Un número de SMS o de llamadas que un administrador añadió por ti puede ir en un paso antes de que lo verifiques, marcado **Sin verificar**, si tu servidor lo permite: consulta [Las reglas de un compañero](#las-reglas-de-un-compañero). Sin salir de la página, **Añadir tu teléfono** bajo los pasos envía un código a tu número y, en cuanto está verificado, el número te avisa por SMS y por llamada telefónica; **Usar este navegador** y **Obtener la app** añaden push de la misma forma.
 
 ### Elegir cuándo se usa
 
@@ -115,9 +117,9 @@ Con una secuencia predeterminada, un método que verificas recibe una regla en c
 
 Para dársela a miembros que ya tienen reglas, un administrador usa **Aplicar secuencia predeterminada** en la página Preparación: consulta [Aplicar la secuencia predeterminada](/docs/on-call/readiness#aplicar-la-secuencia-predeterminada). Cada uno de ellos recibe un correo.
 
-Para seguirla tú mismo, haz clic en **Partir de la secuencia predeterminada**, junto a **Distinto para algunas gravedades**. Tus pasos pasan a ser los de la secuencia, con tus propios métodos verificados: una forma que no has verificado queda fuera y se nombra, y conservas tus propios pasos en su lugar. Nada cambia hasta que haces clic en **Guardar cambios**.
+Para seguirla tú mismo, haz clic en **Partir de la secuencia predeterminada**, junto a **Distinto para algunas gravedades**. Tus pasos pasan a ser los de la secuencia, con tus propios métodos verificados, o un número marcado **Sin verificar** si tu servidor lo permite: una forma que aún no puede llegarte queda fuera y se nombra, y conservas tus propios pasos en su lugar. Nada cambia hasta que haces clic en **Guardar cambios**.
 
-**Teléfono para las personas de guardia**, a su lado, pide a todas las personas de guardia un número verificado de SMS, llamada telefónica o WhatsApp. Mientras no tengas ninguno, esta página lo dice encima de **Añadir tu teléfono**, y Preparación y Salud de la configuración te nombran. Nadie queda bloqueado.
+**Teléfono para las personas de guardia**, a su lado, pide a todas las personas de guardia un número verificado de SMS, llamada telefónica o WhatsApp, o un número de SMS o de llamadas marcado **Sin verificar** si tu servidor lo permite. Mientras no tengas ninguno, esta página lo dice encima de **Añadir tu teléfono**, y Preparación y Salud de la configuración te nombran. Nadie queda bloqueado.
 
 ## Añade una regla
 
@@ -128,7 +130,7 @@ Ve a **Ajustes de usuario → Cómo contactarme**, abre la pestaña del tipo de 
 
 ### Elige el método
 
-Haz clic en **Añadir regla de notificación**. En **Método de notificación**, elige uno de tus métodos verificados; un método que no has verificado no se ofrece.
+Haz clic en **Añadir regla de notificación**. En **Método de notificación**, elige uno de tus métodos verificados; un método que no has verificado no se ofrece, salvo un número de SMS o de llamadas que añadió un administrador, si tu servidor lo permite, que muestra **Añadido por un administrador · Activo (Sin verificar)** bajo su nombre.
 
 ### Elige cómo suena un push
 
@@ -175,6 +177,8 @@ Un Propietario del proyecto, o alguien con **Manage Billing**, puede establecer 
 ## Las reglas de un compañero
 
 Los Propietarios del proyecto y Administradores del proyecto pueden ver y cambiar la misma página para cualquier persona del proyecto: en **Usuarios**, abren a la persona y luego **Cómo contactarme** en la sección **Guardia**. **Preparación**, al lado, muestra si cada gravedad le llega. Cuando otra persona añade, cambia o elimina tus reglas, recibes un correo al respecto, y cada cambio queda en el registro de auditoría del proyecto.
+
+También pueden añadir un número de SMS o de llamadas para alguien, en **Métodos de notificación**, al lado. Solo su dueño puede verificarlo, pero el administrador de un servidor autoalojado puede dejar que un aviso le llegue antes: consulta [Verifica los números de teléfono de los miembros del equipo](/docs/self-hosted/twilio-integration#5-verifica-los-números-de-teléfono-de-los-miembros-del-equipo). El número puede entonces ir en un paso sin esperar, marcado **Sin verificar** donde se elige y en su paso, y en cuanto su dueño lo verifica, la marca desaparece y los pasos que lo nombran se quedan como están. Con ese ajuste desactivado, como siempre lo está en OneUptime Cloud, un aviso solo llega a un número una vez verificado, y un paso que aún nombra uno sin verificar también se marca **Sin verificar**, con el motivo por el que no se envía.
 
 ## Solución de problemas
 

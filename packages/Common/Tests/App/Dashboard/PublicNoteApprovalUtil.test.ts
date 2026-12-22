@@ -9,7 +9,10 @@ import {
   getApproverNames,
   getNoteApprovalState,
   getNoteIdsToDescribe,
+  getStepsWithoutActiveApprovers,
   getStepTemplate,
+  hasNoActiveApprovers,
+  hasNoEligibleApprovers,
   isNotePublished,
   PublicNoteApprovalCopy,
   PublicNoteApprovalNoteSummary,
@@ -424,5 +427,80 @@ describe("the calls", () => {
       isRequired: false,
       steps: [],
     });
+  });
+});
+
+describe("step readiness helpers", () => {
+  test("hasNoActiveApprovers is true only when confirmed 0", () => {
+    expect(hasNoActiveApprovers({ activeApproverCount: 0 })).toBe(true);
+    expect(hasNoActiveApprovers({ activeApproverCount: 1 })).toBe(false);
+    expect(hasNoActiveApprovers({ activeApproverCount: undefined })).toBe(
+      false,
+    );
+    expect(hasNoActiveApprovers(null)).toBe(false);
+    expect(hasNoActiveApprovers(undefined)).toBe(false);
+  });
+
+  test("hasNoEligibleApprovers is true only when active > 0 and eligible === 0", () => {
+    expect(
+      hasNoEligibleApprovers({
+        activeApproverCount: 1,
+        eligibleApproverCount: 0,
+      }),
+    ).toBe(true);
+    expect(
+      hasNoEligibleApprovers({
+        activeApproverCount: 0,
+        eligibleApproverCount: 0,
+      }),
+    ).toBe(false);
+    expect(
+      hasNoEligibleApprovers({
+        activeApproverCount: 2,
+        eligibleApproverCount: 1,
+      }),
+    ).toBe(false);
+    expect(
+      hasNoEligibleApprovers({
+        activeApproverCount: 1,
+        eligibleApproverCount: undefined,
+      }),
+    ).toBe(false);
+    expect(hasNoEligibleApprovers(undefined)).toBe(false);
+  });
+
+  test("getStepsWithoutActiveApprovers returns only steps with activeApproverCount === 0", () => {
+    expect(getStepsWithoutActiveApprovers(null)).toEqual([]);
+    expect(
+      getStepsWithoutActiveApprovers({
+        isRequired: true,
+        steps: [
+          {
+            id: "s1",
+            number: 1,
+            name: "Support",
+            people: ["Alice"],
+            teams: [],
+            activeApproverCount: 1,
+          },
+          {
+            id: "s2",
+            number: 2,
+            name: "Legal",
+            people: [],
+            teams: ["Legal Team"],
+            activeApproverCount: 0,
+          },
+          {
+            id: "s3",
+            number: 3,
+            people: [],
+            teams: ["Unknown"],
+          },
+        ],
+      }).map((s: { id: string }): string => {
+        return s.id;
+      }),
+    ).toEqual(["s2"]);
   });
 });

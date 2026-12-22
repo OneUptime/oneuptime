@@ -137,7 +137,7 @@ Selezionate un errore principale per vedere che cosa succedeva intorno: quando �
 
 ## Trovare e correggere con l'IA i log di errore, mancanti o rumorosi
 
-Ogni ora OneUptime esamina i log dell'ultima ora di ogni servizio alla ricerca di errori che registra più e più volte, fallimenti che non registra e righe che inondano i suoi log, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per correggerlo. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
+Ogni ora OneUptime esamina i log dell'ultima ora di ogni servizio alla ricerca di errori che registra più e più volte, fallimenti che non registra e righe che inondano i suoi log, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
 
 OneUptime registra tre tipi di rilevamento:
 
@@ -153,13 +153,13 @@ OneUptime AI apre da solo la pull request di un log di errore solo quando trova 
 
 ### Attivarlo
 
-**Log → IA → Impostazioni** contiene l'interruttore **Trova e correggi i log di errore, mancanti o rumorosi**, attivo per i nuovi progetti. Con **Abilita IA** disattivato, i log di errore, mancanti o rumorosi vengono ancora trovati, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
+**Log → IA → Impostazioni** contiene due interruttori: **Trova i log di errore, mancanti o rumorosi**, attivo per impostazione predefinita per ogni progetto (di sola lettura; non modifica alcun codice), e **Correggi i log di errore, mancanti o rumorosi con pull request**, disattivato finché non lo attivi. Con **Abilita IA** disattivato, i log di errore, mancanti o rumorosi vengono ancora trovati, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
 
 OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), per tutta la telemetria che corregge, una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
 
 ### Regole IA
 
-Senza regole, OneUptime AI analizza subito ogni problema che trova nei vostri log e apre una pull request per ciascuno che può correggere. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
+Senza regole, OneUptime AI analizza subito ogni problema nei tuoi log e apre una pull request per ciascuno che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
 
 | Passaggio | Cosa decide |
 | --- | --- |

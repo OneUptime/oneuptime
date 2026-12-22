@@ -226,13 +226,28 @@ tests:
           path: spec.template.spec.containers[0].livenessProbe.failureThreshold
           value: 6
       # Not ready while busy is harmless: it only stops new connections.
+      # Authenticate via REDISCLI_AUTH env var instead of `-a` argv so the
+      # password never appears in /proc/<pid>/cmdline.
       - equal:
           path: spec.template.spec.containers[0].readinessProbe.exec.command
           value:
             - valkey-cli
-            - -a
-            - $(VALKEY_PASSWORD)
             - ping
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: REDISCLI_AUTH
+            valueFrom:
+              secretKeyRef:
+                name: ou-valkey
+                key: valkey-password
+      # When persistence is disabled, do not declare an unmounted emptyDir volume.
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1
+      - equal:
+          path: spec.template.spec.volumes[0].name
+          value: valkey-config
 
   # Helm merges an install's resources into the shipped ones key by key, so
   # a request set above the shipped 4Gi limit would otherwise fail the

@@ -24,6 +24,7 @@ Click your picture at the top right of the dashboard.
 | Item | What it does |
 | --- | --- |
 | **User Profile** | Opens **User Profile**: your name, email, time zone, language, picture and sign-in security. |
+| **My Notifications & On-Call** | Opens **User Settings** for the current project: how OneUptime reaches you and when it pages you. |
 | **Admin Dashboard** | Opens the Admin Dashboard. Only master admins of a self-hosted installation see it. |
 | **Theme** | Sets the dashboard's theme: **Light**, **Dark** or **System**, which is light or dark as your device is set. |
 | **Sign Out** | Signs you out, at once on every OneUptime server. Where your administrator has set it up, it signs you out of your identity provider too. |
@@ -59,13 +60,14 @@ Choose **Profile Picture**, click **Update Profile Picture** and upload an image
 
 ## Signing in securely
 
-Expand **Security** in the side menu of **User Profile**. It has three pages.
+Expand **Security** in the side menu of **User Profile**. It has four pages.
 
 | Page | What it is for |
 | --- | --- |
 | **Password Management** | Set a new password. |
 | **Passkeys** | Sign in without a password, with your fingerprint, face, screen lock or a security key. |
 | **Two-factor authentication** | Ask for a second step after your password or an emailed link: a code from an app, or a security key. |
+| **Active Sessions** | Review the browsers and devices currently signed in to your account, revoke an individual session, or sign out all other sessions. |
 
 ### Change your password
 

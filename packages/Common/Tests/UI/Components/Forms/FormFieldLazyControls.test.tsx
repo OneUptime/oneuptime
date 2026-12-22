@@ -31,6 +31,8 @@ import {
   CODE_EDITOR_LINE_HEIGHT_PX,
   CODE_EDITOR_PADDING_Y_PX,
 } from "../../../../UI/Components/CodeEditor/CodeEditorSize";
+import { loadCodeEditor } from "../../../../UI/Components/CodeEditor/LazyCodeEditor";
+import { loadTemplateVariables } from "../../../../UI/Components/TemplateVariables/LazyTemplateVariables";
 import FileModel from "../../../../Models/DatabaseModels/File";
 import { CUSTOM_FIELD_FILES_HINT } from "../../../../UI/Components/CustomFields/CustomFieldFormFields";
 import { JSONObject } from "../../../../Types/JSON";
@@ -101,6 +103,35 @@ const arrive: TickFunction = async (): Promise<void> => {
       await tick();
     }
 
+    await tick();
+  });
+};
+
+// Lets only the specified lazy library's pending load(s) arrive, holding all others back.
+const arriveFor: (
+  loadControl: () => Promise<unknown>,
+) => Promise<void> = async (
+  loadControl: () => Promise<unknown>,
+): Promise<void> => {
+  const probeIndex: number = held.length;
+  void loadControl();
+  const target: LazyLibrary<unknown> = held[probeIndex]!.library;
+  held.splice(probeIndex, 1);
+
+  await act(async () => {
+    const remaining: Array<HeldLoad> = [];
+
+    while (held.length > 0) {
+      const entry: HeldLoad = held.shift() as HeldLoad;
+
+      if (entry.library === target) {
+        realLoad.call(entry.library).then(entry.resolve, entry.reject);
+      } else {
+        remaining.push(entry);
+      }
+    }
+
+    held.push(...remaining);
     await tick();
   });
 };
@@ -625,7 +656,32 @@ describe("a code field with template variables, before and after its editor arri
     },
   ];
 
-  test("its variables are there at once; picking one before the editor is there does nothing", async () => {
+  test("before its template variables chunk arrives, it keeps room for their fold without unmounting the editor placeholder", async () => {
+    renderField(FormFieldSchemaType.JSON, {
+      overrides: { templateVariables: GROUPS },
+    });
+
+    const fold: HTMLElement = screen.getByTestId(
+      "template-variables-placeholder",
+    );
+    const editorPlaceholder: HTMLElement = screen.getByTestId(
+      "code-editor-placeholder",
+    );
+
+    expect(fold).toHaveClass("mt-3", "rounded-lg", "border", "px-3", "py-2");
+    expect(fold.firstElementChild).toHaveClass("h-6");
+
+    await arriveFor(loadTemplateVariables);
+
+    expect(screen.queryByTestId("template-variables-placeholder")).toBeNull();
+    expect(screen.getByTestId("template-variables")).toBeInTheDocument();
+    // The wrapped control stays mounted when the template variables chunk arrives.
+    expect(screen.getByTestId("code-editor-placeholder")).toBe(
+      editorPlaceholder,
+    );
+  });
+
+  test("once its variables arrive before the editor, picking one before the editor is there does nothing", async () => {
     const setFieldValue: SetFieldValueMock =
       jest.fn<(name: string, value: unknown) => void>();
 
@@ -633,6 +689,8 @@ describe("a code field with template variables, before and after its editor arri
       overrides: { templateVariables: GROUPS },
       setFieldValue: setFieldValue,
     });
+
+    await arriveFor(loadTemplateVariables);
 
     fireEvent.click(screen.getByTestId("template-variable-insert"));
 
@@ -649,6 +707,8 @@ describe("a code field with template variables, before and after its editor arri
       setFieldValue: setFieldValue,
     });
 
+    await arriveFor(loadTemplateVariables);
+
     const list: HTMLElement = screen.getByTestId("template-variables");
 
     await arrive();
@@ -660,6 +720,41 @@ describe("a code field with template variables, before and after its editor arri
     expect(setFieldValue).toHaveBeenLastCalledWith(
       "config",
       "{{incident.title}}",
+    );
+  });
+
+  test("if the editor arrives before template variables, it stays mounted and keeps focus when template variables arrive", async () => {
+    const setFieldValue: SetFieldValueMock =
+      jest.fn<(name: string, value: unknown) => void>();
+
+    renderField(FormFieldSchemaType.JSON, {
+      value: '{"a": 1}',
+      overrides: { templateVariables: GROUPS },
+      setFieldValue: setFieldValue,
+    });
+
+    await arriveFor(loadCodeEditor);
+
+    const input: HTMLTextAreaElement = screen.getByTestId(
+      "code-editor-input",
+    ) as HTMLTextAreaElement;
+
+    act(() => {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+    expect(input).toHaveFocus();
+
+    await arriveFor(loadTemplateVariables);
+
+    expect(screen.getByTestId("code-editor-input")).toBe(input);
+    expect(input).toHaveFocus();
+
+    fireEvent.click(screen.getByTestId("template-variable-insert"));
+
+    expect(setFieldValue).toHaveBeenLastCalledWith(
+      "config",
+      '{"a": 1}{{incident.title}}',
     );
   });
 

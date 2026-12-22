@@ -33,8 +33,18 @@ export interface AppPlatformGroup {
   providerLabel: string;
   // The provider value ("aws"), for its logo.
   provider: string;
+  /*
+   * Its environments in the order the card lists them: all of them when the
+   * project's were read in one go, else the first
+   * ENVIRONMENTS_SHOWN_PER_PLATFORM (AppPlatformsPlatformReads, #12686).
+   */
   environments: Array<AppPlatformEnvironmentRow>;
+  // How many environments it has, listed or not.
+  total: number;
+  // How many of them are connected.
   connected: number;
+  // How many went quiet: heard from, and not connected now.
+  quiet: number;
 }
 
 export enum AppPlatformGroupTone {
@@ -99,7 +109,7 @@ function platformRank(platform: string): number {
  * from longest ago before the others, then by name, so the order is the
  * same on every read.
  */
-function compareEnvironments(
+export function compareAppPlatformEnvironments(
   a: AppPlatformEnvironmentRow,
   b: AppPlatformEnvironmentRow,
 ): number {
@@ -119,6 +129,42 @@ function compareEnvironments(
   return a.name.localeCompare(b.name);
 }
 
+/*
+ * A platform's group, before any environment is counted in it: named from
+ * the catalogue, or by its own value when the catalogue does not know it,
+ * and drawn with the cloud the catalogue says - else the one given, the
+ * cloud its environments name.
+ */
+export function newAppPlatformGroup(
+  platform: string,
+  cloudProvider: string,
+): AppPlatformGroup {
+  const descriptor: ManagedCloudPlatformDescriptor | null =
+    getManagedCloudPlatformDescriptor(platform);
+  const provider: string = descriptor?.provider || cloudProvider || "";
+
+  return {
+    platform: platform,
+    title: descriptor?.productName || platform,
+    providerLabel: getCloudProviderLabel(provider),
+    provider: provider,
+    environments: [],
+    total: 0,
+    connected: 0,
+    quiet: 0,
+  };
+}
+
+// The groups in the catalogue's order, the ones it does not know after.
+export function orderAppPlatformGroups(
+  groups: Array<AppPlatformGroup>,
+): Array<AppPlatformGroup> {
+  return groups.sort((a: AppPlatformGroup, b: AppPlatformGroup): number => {
+    const byRank: number = platformRank(a.platform) - platformRank(b.platform);
+    return byRank !== 0 ? byRank : a.title.localeCompare(b.title);
+  });
+}
+
 export function groupEnvironmentsByPlatform(
   rows: ReadonlyArray<AppPlatformEnvironmentRow>,
 ): Array<AppPlatformGroup> {
@@ -132,47 +178,39 @@ export function groupEnvironmentsByPlatform(
     let group: AppPlatformGroup | undefined = groups.get(platform);
 
     if (!group) {
-      const descriptor: ManagedCloudPlatformDescriptor | null =
-        getManagedCloudPlatformDescriptor(platform);
-      const provider: string = descriptor?.provider || row.cloudProvider || "";
-
-      group = {
-        platform: platform,
-        title: descriptor?.productName || platform,
-        providerLabel: getCloudProviderLabel(provider),
-        provider: provider,
-        environments: [],
-        connected: 0,
-      };
+      group = newAppPlatformGroup(platform, row.cloudProvider);
       groups.set(platform, group);
     }
 
     group.environments.push(row);
+    group.total = group.total + 1;
 
     if (row.isConnected) {
       group.connected = group.connected + 1;
+    } else if (row.lastSeenAt) {
+      group.quiet = group.quiet + 1;
     }
   }
 
-  const ordered: Array<AppPlatformGroup> = Array.from(groups.values()).sort(
-    (a: AppPlatformGroup, b: AppPlatformGroup): number => {
-      const byRank: number =
-        platformRank(a.platform) - platformRank(b.platform);
-      return byRank !== 0 ? byRank : a.title.localeCompare(b.title);
-    },
+  const ordered: Array<AppPlatformGroup> = orderAppPlatformGroups(
+    Array.from(groups.values()),
   );
 
   for (const group of ordered) {
-    group.environments.sort(compareEnvironments);
+    group.environments.sort(compareAppPlatformEnvironments);
   }
 
   return ordered;
 }
 
+/*
+ * A group's state, from its counts: every environment connected, some,
+ * none of them after some were heard from, or none heard from yet.
+ */
 export function getAppPlatformGroupTone(
   group: AppPlatformGroup,
 ): AppPlatformGroupTone {
-  if (group.connected >= group.environments.length) {
+  if (group.connected >= group.total) {
     return AppPlatformGroupTone.Healthy;
   }
 
@@ -180,13 +218,7 @@ export function getAppPlatformGroupTone(
     return AppPlatformGroupTone.Partial;
   }
 
-  const wasHeardFrom: boolean = group.environments.some(
-    (row: AppPlatformEnvironmentRow): boolean => {
-      return Boolean(row.lastSeenAt);
-    },
-  );
-
-  return wasHeardFrom
+  return group.quiet > 0
     ? AppPlatformGroupTone.Silent
     : AppPlatformGroupTone.Waiting;
 }

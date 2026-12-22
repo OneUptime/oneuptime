@@ -358,6 +358,7 @@ async function search(text: string): Promise<void> {
 }
 
 beforeEach(() => {
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.clear();
   getListMock.mockReset();
   analyticsGetListMock.mockReset();
@@ -431,6 +432,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
   jest.useRealTimers();
   window.history.replaceState({}, "", "/");
 });

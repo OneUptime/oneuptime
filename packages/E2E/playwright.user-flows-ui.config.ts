@@ -1,6 +1,12 @@
 import { defineConfig, devices } from "@playwright/test";
 import path from "path";
 
+/*
+ * USER_FLOWS_FIXTURE_PORT moves the fixture off 4219: the server and this
+ * config alike (Tests/Ops/E2EConfigsReadTheirFixturePorts.test.js).
+ */
+const port: string = process.env["USER_FLOWS_FIXTURE_PORT"] || "4219";
+
 export default defineConfig({
   testDir: "./UserFlows",
   testMatch: "*.spec.ts",
@@ -14,7 +20,7 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     viewport: { width: 1600, height: 1100 },
-    baseURL: "http://127.0.0.1:4219",
+    baseURL: `http://127.0.0.1:${port}`,
     actionTimeout: 15000,
     navigationTimeout: 30000,
     timezoneId: "UTC",
@@ -25,7 +31,7 @@ export default defineConfig({
   webServer: {
     command: "node UserFlows/Fixture/server.js",
     cwd: path.resolve(__dirname),
-    url: "http://127.0.0.1:4219",
+    url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
     timeout: 300000,
   },

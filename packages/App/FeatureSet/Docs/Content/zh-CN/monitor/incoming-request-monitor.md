@@ -99,7 +99,7 @@ https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
 | `application/cloudevents+json` 或其他 `+json` 类型 | 解析后的 JSON：Azure Event Grid 就是这样投递 CloudEvents 的。 |
 | 其他任何类型，或没有 | 空请求体（`{}`），因此对 `requestBody` 的引用都不会被解析，模板会将其原样保留。 |
 
-最多接受 50 MB 的请求体；更大的会以 `413` 拒绝。不要用 `Content-Encoding: gzip` 压缩请求体：那样它不会以 JSON 形式保存，其中的路径也无法解析。
+最多接受 50 MB 的请求体；更大的会以 `413` 拒绝。使用 `Content-Encoding: gzip` 压缩的请求体会被解压（最多 50 MB）并按其内容类型解析，与未压缩的请求体相同。
 
 ### 发送心跳
 
@@ -200,7 +200,7 @@ Invoke-RestMethod -Method Post `
 :::steps
 ### 创建密钥
 
-前往 **监视器 → 设置 → 传入请求密钥** 并创建一个密钥。给它起个名字，OneUptime 会生成值；从列表中复制它。
+前往 **监视器 → 设置 → 入站 Webhook 密钥** 并创建一个密钥。给它起个名字，OneUptime 会生成值；从列表中复制它。
 
 ### 从每个发送方发送它
 
@@ -431,7 +431,7 @@ flowchart TB
 
 ## 发布到 Slack 而不呼叫任何人
 
-对于预发布环境，或者问题可以等一等的产品，你可能希望把请求发布到聊天频道，而不呼叫任何人。不指定值班策略的警报正好能做到这一点：它通过项目的工作区规则发布到 Slack、Microsoft Teams 或 Mattermost，不会启动任何升级。
+对于预发布环境，或者问题可以等一等的产品，你可能希望把请求发布到聊天频道，而不呼叫任何人。不指定值班策略的警报正好能做到这一点：它通过项目的工作区规则发布到 Slack、Microsoft Teams、Mattermost 或 Matrix，不会启动任何升级。
 
 :::steps
 1. 打开条件，在 **操作** 下开启 **当过滤器匹配时，创建警报。** 让它的 **值班策略** 保持为空。

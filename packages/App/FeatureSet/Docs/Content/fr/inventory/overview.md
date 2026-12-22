@@ -62,6 +62,7 @@ Ouvrez **Produits → Ressources → Inventaire**. Son menu latéral contient ce
 | --- | --- |
 | **Vue d'ensemble** | Combien d'éléments vous avez, ce qu'ils sont, combien sont devenus silencieux, et ce qui a été ajouté le plus récemment. |
 | **Tous les éléments** | Chaque élément. Cherchez par nom, description ou clé d'identité, filtrez la liste par type, source, statut, emplacement ou champ personnalisé, et ajoutez un élément à la main. |
+| **Flotte** | Chaque agent, collecteur, sonde personnalisée, Runner et connexion cloud, sécurité ou données dans une même vue, avec l'état de santé, la version et une aide rapide de mise à niveau ou de dépannage. |
 | **Appareils gérés** | Vos connexions à des gestionnaires d'appareils (Esper, Microsoft Intune, Workspace ONE UEM et SOTI MobiControl), et chaque appareil qu'elles importent, avec son statut, son groupe, son modèle et son système d'exploitation. |
 | **Topologie** | Comment les éléments sont reliés : les services, ce qu'ils appellent, et les hôtes, pods et équipements sur lesquels ils tournent. |
 | **Devenu silencieux** | Les éléments dont on n'a pas eu de nouvelles depuis plus d'une journée : les éléments découverts qui n'ont pas envoyé de télémétrie, et les appareils qui ont cessé de contacter leur gestionnaire d'appareils. |
@@ -70,7 +71,7 @@ Ouvrez **Produits → Ressources → Inventaire**. Son menu latéral contient ce
 | **Aide → Documentation** | Un court guide de l'inventaire, avec les types d'éléments qu'il reconnaît. |
 | **Avancé → Archivé** | Les éléments que vous avez archivés. Désarchivez-les d'ici. |
 
-Ouvrez un élément : son propre menu latéral contient sa **Vue d'ensemble** (son type, sa source et son statut, et chaque attribut observé sur lui), ses **Connexions** et ses **Champs personnalisés** ; ses **Journaux**, **Traces**, **Métriques**, **Profils** et **Exceptions** ; et ses **Incidents**, **Alertes** et **Maintenance planifiée**. Sous **Avancé** se trouvent ses **Paramètres**, ses **Journaux d'audit** et **Supprimer l'élément**. Les pages de télémétrie montrent ce que l'élément lui-même a envoyé. Les incidents, alertes et événements de maintenance sont ceux du service, de l'hôte ou du cluster Kubernetes que l'élément représente ; sur tout autre élément, ces pages indiquent quelle ressource consulter à la place.
+Ouvrez un élément : son propre menu latéral contient sa **Vue d'ensemble** (son type, sa source et son statut, et chaque attribut observé sur lui), ses **Connexions** et ses **Champs personnalisés** ; ses **Journaux**, **Traces**, **Métriques**, **Profils** et **Exceptions** ; et ses **Incidents**, **Alertes** et **Maintenance planifiée**. Sous **Avancé** se trouvent ses **Paramètres**, ses **Journaux d'audit** et **Supprimer l'élément**. Les pages de télémétrie montrent ce que l'élément lui-même a envoyé. Les incidents, alertes et événements de maintenance sont ceux de la ressource liée que l'élément représente — un service, un hôte, un cluster Kubernetes, Proxmox, Ceph ou Docker Swarm, un hôte Docker ou Podman, un vCenter, un pool XCP-ng, un cloud OpenStack, une baie de stockage, une base de données ou une ressource cloud ; sur tout autre élément, ces pages indiquent quelle ressource consulter à la place.
 
 ### Où se trouve un élément
 

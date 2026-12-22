@@ -48,7 +48,9 @@ const DASHBOARD_PATH: string = `/dashboard/p/dashboards/${DASHBOARD_ID}`;
 
 let permissions: Array<string> = ["ProjectAdmin"];
 
-const getItemMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
+const getItemMock: jest.Mock<(...args: any) => any> = jest.fn() as jest.Mock<
+  (...args: any) => any
+>;
 
 jest.mock("../../../UI/Utils/Permission", () => {
   return {

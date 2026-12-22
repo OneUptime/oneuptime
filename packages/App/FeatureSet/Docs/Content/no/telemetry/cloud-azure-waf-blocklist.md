@@ -12,13 +12,13 @@ Prosjektets blokkeringsliste kan håndheves i Azure WAF-policyene til Applicatio
 
 ```mermaid title="Fra en blokkering til Azure WAF"
 flowchart TB
-    Block["En blokkering i<br/>blokkeringslisten"] --> Pass["OneUptimes gjennomgang,<br/>hvert minutt"]
+    Block["En blokkering i<br/>blokkeringslisten"] --> Pass["OneUptimes gjennomgang,<br/>når en blokkering endres"]
     Pass --> Rules["OneUptimes egendefinerte<br/>regler i WAF-policyen"]
     Rules --> Requests["Forespørsler fra adressen<br/>blokkeres"]
     Pass -->|"leser policyen tilbake"| Enforced["Håndhevet hos:<br/>Azure WAF (prod-waf)"]
 ```
 
-OneUptime vedlikeholder sine egne egendefinerte regler i hver WAF-policy du velger, og legger adressene blokkeringslisten blokkerer, inn i dem. Hvert minutt skriver den policyen én gang med det blokkeringslisten inneholder, og leser den deretter tilbake. På siden **Blokkeringsliste** viser **Håndhevet hos** for en blokkering først Azure WAF (prod-waf) når policyen har blokkeringen og Azure har tatt i bruk endringen; inntil da er den ikke håndhevet.
+OneUptime vedlikeholder sine egne egendefinerte regler i hver WAF-policy du velger, og legger adressene blokkeringslisten blokkerer, inn i dem. Innen ett minutt etter at en blokkering er opprettet, opphevet eller endret, skriver den policyen én gang med det blokkeringslisten inneholder, og leser den deretter tilbake. I tillegg leser den policyen tilbake med noen minutters mellomrom, så en blokkering som er tatt ut av den i Azure, legges tilbake. På siden **Blokkeringsliste** viser **Håndhevet hos** for en blokkering først Azure WAF (prod-waf) når policyen har blokkeringen og Azure har tatt i bruk endringen; inntil da er den ikke håndhevet.
 
 ## Før du begynner
 

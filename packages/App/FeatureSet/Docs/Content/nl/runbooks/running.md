@@ -72,7 +72,7 @@ Open een uitvoering om de checklist te zien. Bovenaan de pagina staan de **Statu
 - **Goedgekeurd door** op een stap die op goedkeuring heeft gewacht, zodra hij gelopen heeft.
 - Terwijl de uitvoering pauzeert, **Overslaan** op latere geautomatiseerde stappen die geen goedkeuring vereisen.
 
-Zolang de uitvoering bezig is, ververst de pagina zichzelf elke 30 seconden. Klik op **Vernieuwen** om de nieuwste stand meteen te zien.
+Zolang de uitvoering bezig is, ververst de pagina zichzelf elke 2 seconden terwijl stappen draaien en elke 15 seconden tijdens het wachten op een handmatige stap of goedkeuring. Klik op **Vernieuwen** om de nieuwste stand meteen te zien.
 
 ## Stappen voltooien, goedkeuren en overslaan
 

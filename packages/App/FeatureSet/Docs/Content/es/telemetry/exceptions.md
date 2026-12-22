@@ -169,7 +169,7 @@ La IA necesita antes tres cosas: un proveedor de LLM, un repositorio conectado (
 
 ## Encontrar y corregir excepciones nuevas o en aumento con IA
 
-Cada 15 minutos OneUptime revisa sus excepciones en busca de las nuevas, de las que de repente ocurren mucho más a menudo y de los servicios cuyas excepciones no traen stack trace, y registra lo que encuentra como insights de IA, con las pruebas. Después, OneUptime AI analiza cada uno y abre un pull request para los que puede corregir. Nunca se fusiona nada: su equipo revisa cada pull request.
+Cada 15 minutos OneUptime revisa sus excepciones en busca de las nuevas, de las que de repente ocurren mucho más a menudo y de los servicios cuyas excepciones no traen stack trace, y registra lo que encuentra como insights de IA, con las pruebas. Después, OneUptime AI analiza cada uno y abre un pull request para los que puede corregir cuando la corrección está activada. Nunca se fusiona nada: su equipo revisa cada pull request.
 
 | Hallazgo | Cuándo lo registra OneUptime | El pull request |
 | --- | --- | --- |
@@ -183,13 +183,13 @@ OneUptime AI abre uno por su cuenta solo para una excepción lanzada en su propi
 
 ### Activarlo
 
-**Excepciones → IA → Ajustes** contiene el interruptor **Encontrar y corregir excepciones nuevas o en aumento**, activado en los proyectos nuevos. Mientras está desactivado, las excepciones nuevas o en aumento son de los insights de IA, como antes: consulte [AI SRE](/docs/ai/ai-sre#hallazgos-detección-proactiva). Con **Habilitar IA** desactivado, se siguen encontrando, pero OneUptime AI no hace nada con ellas. Para abrir pull requests, OneUptime AI necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
+**Excepciones → IA → Ajustes** contiene dos interruptores: **Encontrar excepciones nuevas o en aumento**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Corregir excepciones nuevas o en aumento con pull requests**, desactivado hasta que lo actives. Mientras **Encontrar excepciones nuevas o en aumento** está desactivado, las excepciones nuevas o en aumento son de los insights de IA, como antes: consulte [AI SRE](/docs/ai/ai-sre#hallazgos-detección-proactiva). Con **Habilitar IA** desactivado, se siguen encontrando, pero OneUptime AI no hace nada con ellas. Para abrir pull requests, OneUptime AI necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
 OneUptime AI abre por su cuenta como máximo 5 pull requests al día (UTC), uno por hallazgo, y nunca más que el límite de pull requests de IA abiertos de un repositorio.
 
 ### Reglas de IA
 
-Sin reglas, OneUptime AI analiza de inmediato cada excepción que encuentra y abre un pull request para cada una que pueda corregir. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
+Sin reglas, la IA de OneUptime analiza de inmediato cada excepción que encuentra y abre una pull request para cada una que pueda corregir mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
 
 | Paso | Qué decide |
 | --- | --- |
@@ -202,7 +202,7 @@ En **Más campos** una regla elige los repositorios de código, los servidores M
 ### Ver lo que hizo
 
 - **Excepciones → IA → Hallazgos** muestra lo que OneUptime encontró, cada hallazgo con sus pruebas, incluidos los frames de su código en su stack trace. **Ver grupo de excepciones** abre la excepción, y en los stack traces faltantes de un servicio, **Abrir en Excepciones** abre sus excepciones no resueltas del último día.
-- **Excepciones → IA → Registros** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada uno y lo que encontró cada investigación. Un pull request dice cómo está ahora su tarea en Code: una corrección que se volvió a pedir con Volver a intentar después de fallar ya no aparece como fallida y nombra el pull request que abrió.
+- **Excepciones → IA → Actividad** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada uno y lo que encontró cada investigación. Un pull request dice cómo está ahora su tarea en Code: una corrección que se volvió a pedir con Volver a intentar después de fallar ya no aparece como fallida y nombra el pull request que abrió.
 - El pull request explica por qué se abrió, con un enlace a su hallazgo. El de una excepción nueva o en aumento también enlaza la excepción y aparece en su página **Corregir con IA**. En Código, su tarea nombra la excepción que corrige, o el hallazgo del que vino.
 
 ## Análisis de excepciones

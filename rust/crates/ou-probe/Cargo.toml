@@ -1,0 +1,74 @@
+[package]
+name = "ou-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aes.workspace = true
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+data-encoding.workspace = true
+flate2.workspace = true
+futures.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+md-5.workspace = true
+ou-config.workspace = true
+ou-data-classifier.workspace = true
+ou-database-agent.workspace = true
+ou-http-kit.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-network-events.workspace = true
+ou-runtime.workspace = true
+ou-sandbox.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+quick-xml.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+russh.workspace = true
+rustix = { workspace = true, features = ["net"] }
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+sqlx = { workspace = true, features = ["mysql"] }
+subtle.workspace = true
+thiserror.workspace = true
+tiberius.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots.workspace = true
+
+# Windows Integrated Authentication for SQL Server links Kerberos's GSSAPI library, which needs
+# libkrb5-dev and libclang-dev to build, and libgssapi-krb5-2 to run. The probe's image has them
+# (`rust/Dockerfile.probe` builds with `--cfg ou_mssql_integrated_auth`); the other images, whose
+# binary holds the probe too, do not.
+[target.'cfg(ou_mssql_integrated_auth)'.dependencies]
+tiberius = { workspace = true, features = ["integrated-auth-gssapi"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true
+x509-parser.workspace = true

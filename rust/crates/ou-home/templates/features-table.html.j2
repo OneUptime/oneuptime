@@ -1,0 +1,5 @@
+{#
+  Every product, by group: the homepage's product index, at the foot of each
+  product page. The call to action follows, so the section keeps no bottom
+  padding of its own.
+#}{{ include_partial("Partials/home-products.html.j2", {"productsFlushBottom": true}) | safe }}

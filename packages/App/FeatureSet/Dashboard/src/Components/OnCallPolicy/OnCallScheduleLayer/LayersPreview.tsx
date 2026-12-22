@@ -1,7 +1,19 @@
 import ActiveOverridesCard from "./ActiveOverridesCard";
 import { getCoverageWindowEnd } from "./CoverageWindow";
 import FinalScheduleSummary from "./FinalScheduleSummary";
-import { getColorForUserId } from "./LayerUserColors";
+import OnCallHoursSuggestion, {
+  OnCallHoursSuggestionProps,
+} from "./OnCallHoursSuggestion";
+import PersonColors, {
+  PersonColorRequest,
+  getOverridePeople,
+  getSchedulePeople,
+} from "./LayerUserColors";
+import PersonColorScope, { useExtendedPersonColors } from "./PersonColorScope";
+import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
+import UserOverrideFormModal, {
+  UserOverrideEditTarget,
+} from "../UserOverrides/UserOverrideFormModal";
 import {
   OVERRIDE_EVENT_CLASS_NAME,
   OVERRIDE_TITLE_MARKER,
@@ -16,6 +28,10 @@ import {
   getUserDisplayName,
 } from "./OverridePresentation";
 import TimezoneSelectButton from "./TimezoneSelectButton";
+import {
+  HolidaysByCalendar,
+  getHolidaysOfLayer,
+} from "../HolidayCalendar/UseHolidayCalendars";
 import { SCHEDULE_FINAL_SCHEDULE_DESCRIPTION } from "./ScheduleOverviewCopy";
 import CalendarEvent from "Common/Types/Calendar/CalendarEvent";
 import OneUptimeDate from "Common/Types/Date";
@@ -24,11 +40,16 @@ import IconProp from "Common/Types/Icon/IconProp";
 import Dictionary from "Common/Types/Dictionary";
 import { LayerProps } from "Common/Types/OnCallDutyPolicy/Layer";
 import ScheduleResolution from "Common/Types/OnCallDutyPolicy/ScheduleResolution";
+import ScheduleOnCallHours, {
+  OnCallHoursWindow,
+} from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import ScheduleShiftUtil, {
   CoverageGap,
   OnCallShift,
   ScheduleCoverageState,
+  ScheduleCoverageStatus,
 } from "Common/Types/OnCallDutyPolicy/ScheduleShiftUtil";
+import ScheduleTimelineLayout from "Common/Types/OnCallDutyPolicy/ScheduleTimelineLayout";
 import UserOverrideUtil, {
   OverrideEventMeta,
   UserOverrideRecord,
@@ -36,16 +57,26 @@ import UserOverrideUtil, {
 import StartAndEndTime from "Common/Types/Time/StartAndEndTime";
 import { VoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import Calendar, {
   DefaultCalendarView,
 } from "Common/UI/Components/Calendar/Calendar";
 import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import LayeredPopover from "Common/UI/Components/Tooltip/LayeredPopover";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
+import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import User from "Common/Models/DatabaseModels/User";
 import {
   PolicyContextState,
   ScheduleOverrideResolution,
+  notifyScheduleUserOverridesChanged,
   useScheduleUserOverrides,
 } from "./ScheduleOverrides";
 import React, {
@@ -166,7 +197,60 @@ export interface ComponentProps {
    * just skipped on the layers above), so they are read again at once.
    */
   overridesRefreshKey?: number | undefined;
+  /*
+   * The holidays of the project's holiday calendars (#12639): a layer off on
+   * a calendar's holidays covers nobody on them, and the layers below take
+   * over, as the server pages. Left out, no layer is off on any.
+   */
+  holidaysByCalendar?: HolidaysByCalendar | undefined;
+  /*
+   * Whether the schedule covers only its layers' active hours (#12654): its
+   * coverage is then read against its on-call hours - nobody on call outside
+   * them is off hours, never a gap, on the summary and on the grid. Left
+   * out, it covers around the clock.
+   */
+  coversOnlyActiveHours?: boolean | undefined;
+  /*
+   * Offer, under the gaps of a schedule that covers around the clock when
+   * some of them are outside its layers' active hours, to cover only those
+   * hours (OnCallHoursSuggestion). Left out, nothing is offered: a layer's
+   * own form, say, has no switch to send anybody to.
+   */
+  onCallHoursSuggestion?: OnCallHoursSuggestionProps | undefined;
+  /*
+   * Told everyone's colours on this preview whenever they change, for a page
+   * that shows the schedule's people beside it (the Overview's user groups)
+   * in the same colours.
+   */
+  onPersonColorsChange?: ((colors: PersonColors) => void) | undefined;
 }
+
+/*
+ * Whether reading a schedule that covers around the clock against its
+ * layers' active hours would leave less of it uncovered: some of its gaps
+ * are outside those hours - an office-hours schedule's evenings - which a
+ * schedule that covers only them would call off hours (#12654).
+ */
+export const hasGapsOutsideActiveHours: (data: {
+  coverage: ScheduleCoverageState;
+  againstActiveHours: ScheduleCoverageState;
+}) => boolean = (data: {
+  coverage: ScheduleCoverageState;
+  againstActiveHours: ScheduleCoverageState;
+}): boolean => {
+  if (
+    data.coverage.isReadAgainstOnCallHours ||
+    data.coverage.status === ScheduleCoverageStatus.NoLayers ||
+    data.coverage.status === ScheduleCoverageStatus.NoUsers ||
+    data.coverage.gaps.length === 0
+  ) {
+    return false;
+  }
+
+  return (
+    data.againstActiveHours.uncoveredSeconds < data.coverage.uncoveredSeconds
+  );
+};
 
 interface UserInfo {
   name: string;
@@ -185,6 +269,27 @@ interface UserColorAssignment {
    * already see who is covering, what they cannot see is who is being covered.
    */
   coveringLabel?: string;
+}
+
+interface PreviewCalendarEvent extends CalendarEvent {
+  shiftUserId?: string | undefined;
+  shiftUserName?: string | undefined;
+  originalStartMs?: number | undefined;
+  originalEndMs?: number | undefined;
+  overrideOriginalUserName?: string | undefined;
+  overrideIsSkip?: boolean | undefined;
+  overrideIsPolicyScoped?: boolean | undefined;
+}
+
+interface ActiveCalendarShiftPopover {
+  event: PreviewCalendarEvent;
+  anchor: HTMLElement;
+}
+
+interface CalendarShiftOverrideDialog {
+  userId: string;
+  startsAt: Date;
+  endsAt: Date;
 }
 
 const LayersPreview: FunctionComponent<ComponentProps> = (
@@ -224,12 +329,27 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     },
   );
 
-  const [calendarEvents, setCalendarEvents] = useState<Array<CalendarEvent>>(
-    [],
-  );
+  const [calendarEvents, setCalendarEvents] = useState<
+    Array<PreviewCalendarEvent>
+  >([]);
 
   // Uncovered stretches inside the calendar's currently-visible range.
   const [calendarGaps, setCalendarGaps] = useState<Array<CoverageGap>>([]);
+
+  // Interactive shift popover, user highlight, and quick override modal.
+  const [highlightedUserId, setHighlightedUserId] = useState<string | null>(
+    null,
+  );
+  const [activePopover, setActivePopover] =
+    useState<ActiveCalendarShiftPopover | null>(null);
+  const popoverAnchorRef: MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
+  const clickedCalendarEventRef: MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
+  const [overrideToCreate, setOverrideToCreate] =
+    useState<CalendarShiftOverrideDialog | null>(null);
+  const [overrideToEdit, setOverrideToEdit] =
+    useState<UserOverrideEditTarget | null>(null);
 
   /*
    * "now" is held in state, not read during render, so the coverage state
@@ -389,6 +509,51 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     return { ...scheduleUsersById, ...overrideUserInfo };
   }, [scheduleUsersById, overrideUserInfo]);
 
+  /*
+   * Everyone's colour on this preview: the page's, when it coloured the
+   * schedule already (the Layers page), and the schedule's people after it,
+   * then the substitutes the overrides bring - so nobody on the calendar,
+   * the legend, the summary or the overrides card shares a colour while one
+   * is free (LayerUserColors).
+   */
+  const schedulePeople: PersonColorRequest = useMemo(() => {
+    const layerIds: Array<string> = props.layers.map(
+      (layer: OnCallDutyPolicyScheduleLayer): string => {
+        return layer.id?.toString() || "";
+      },
+    );
+
+    for (const layerId in props.allLayerUsers) {
+      if (!layerIds.includes(layerId)) {
+        layerIds.push(layerId);
+      }
+    }
+
+    return getSchedulePeople(
+      layerIds.map(
+        (layerId: string): Array<OnCallDutyPolicyScheduleLayerUser> => {
+          return props.allLayerUsers[layerId] || [];
+        },
+      ),
+    );
+  }, [props.layers, props.allLayerUsers]);
+
+  const overridePeople: PersonColorRequest = useMemo(() => {
+    return getOverridePeople(overrideRecords);
+  }, [overrideRecords]);
+
+  const colors: PersonColors = useExtendedPersonColors(
+    schedulePeople,
+    overridePeople,
+  );
+
+  const onPersonColorsChange: ((colors: PersonColors) => void) | undefined =
+    props.onPersonColorsChange;
+
+  useEffect(() => {
+    onPersonColorsChange?.(colors);
+  }, [colors, onPersonColorsChange]);
+
   const uniqueUsers: Array<UserColorAssignment> = useMemo(() => {
     const seen: Set<string> = new Set<string>();
     const result: Array<UserColorAssignment> = [];
@@ -403,7 +568,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         userId,
         name: getUserDisplayName(info),
         email: info.email,
-        color: getColorForUserId(userId),
+        color: colors.getColor(userId),
       });
     }
 
@@ -419,7 +584,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         userId: routeId,
         name: getUserDisplayName(info),
         email: info?.email || "",
-        color: getColorForUserId(routeId),
+        color: colors.getColor(routeId),
         coveringLabel: describeSubstituteCoverage({
           substituteUserId: routeId,
           records: overrideRecords,
@@ -429,7 +594,13 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     }
 
     return result;
-  }, [scheduleUsersById, overrideRecords, overrideUserInfo, allUsersById]);
+  }, [
+    scheduleUsersById,
+    overrideRecords,
+    overrideUserInfo,
+    allUsersById,
+    colors,
+  ]);
 
   /*
    * Build the LayerProps array once from the current layers/users. Shared by
@@ -453,6 +624,10 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         rotation: layer.rotation!,
         restrictionTimes: layer.restrictionTimes!,
         timezone: props.timezone,
+        holidays: getHolidaysOfLayer(
+          layer.holidayCalendarId,
+          props.holidaysByCalendar,
+        ),
       });
     }
     return layerProps;
@@ -471,17 +646,20 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     now: Date;
     windowEnd: Date;
     coverage: ScheduleCoverageState;
+    // Some of its gaps are outside its layers' active hours (#12654).
+    hasGapsOutsideActiveHours: boolean;
   } = useMemo(() => {
     /*
      * The shared coverage window, so this summary and the banner on the layers
      * tab always describe the same span of time. See ./CoverageWindow.
      */
     const windowEnd: Date = getCoverageWindowEnd(now);
+    const layerProps: Array<LayerProps> = buildLayerProps();
 
     const events: Array<CalendarEvent> = ScheduleResolution.resolve({
       calendarStartDate: now,
       calendarEndDate: windowEnd,
-      layers: buildLayerProps(),
+      layers: layerProps,
       overrides: overrideRecords,
       currentOnCallDutyPolicyId: policyContextIdString || undefined,
     }).events;
@@ -513,22 +691,52 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       0,
     );
 
+    /*
+     * The layers' active hours, read from now - to the end of the coverage
+     * window, and on as far as paging looks for the hours to begin again
+     * (#12654). What a schedule that covers only them is read against.
+     */
+    const activeHours: Array<OnCallHoursWindow> =
+      ScheduleOnCallHours.getWindows({
+        layers: layerProps,
+        from: now,
+        until: ScheduleOnCallHours.getReadUntil(now, windowEnd),
+      });
+
+    const coverage: ScheduleCoverageState = ScheduleShiftUtil.getCoverageState({
+      layerCount: props.layers.length,
+      assignedUserCount,
+      shifts,
+      now,
+      windowEnd,
+      onCallHours: props.coversOnlyActiveHours ? activeHours : null,
+    });
+
     return {
       shifts,
       now,
       windowEnd,
-      coverage: ScheduleShiftUtil.getCoverageState({
-        layerCount: props.layers.length,
-        assignedUserCount,
-        shifts,
-        now,
-        windowEnd,
-      }),
+      coverage,
+      hasGapsOutsideActiveHours:
+        !props.coversOnlyActiveHours &&
+        hasGapsOutsideActiveHours({
+          coverage,
+          againstActiveHours: ScheduleShiftUtil.getCoverageState({
+            layerCount: props.layers.length,
+            assignedUserCount,
+            shifts,
+            now,
+            windowEnd,
+            onCallHours: activeHours,
+          }),
+        }),
     };
   }, [
     props.layers,
     props.allLayerUsers,
     props.timezone,
+    props.holidaysByCalendar,
+    props.coversOnlyActiveHours,
     overrideRecords,
     policyContextIdString,
     now,
@@ -594,8 +802,24 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       }
     }
 
+    /*
+     * A schedule that covers only its layers' active hours (#12654): only
+     * the part of a gap inside them is a gap. Outside them is off hours,
+     * and the grid leaves it plain.
+     */
+    const meantGaps: Array<CoverageGap> = props.coversOnlyActiveHours
+      ? ScheduleOnCallHours.clip(
+          gaps,
+          ScheduleOnCallHours.getWindows({
+            layers: layerProps,
+            from: computeStartTime,
+            until: computeEndTime,
+          }),
+        )
+      : gaps;
+
     setCalendarGaps(
-      gaps
+      meantGaps
         .map((gap: CoverageGap) => {
           return {
             start: OneUptimeDate.getGreaterDate(gap.start, startTime),
@@ -611,74 +835,93 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         }),
     );
 
-    events.forEach((event: CalendarEvent) => {
-      const meta: OverrideEventMeta | null =
-        UserOverrideUtil.getOverrideMeta(event);
-      const displayedUserId: string = event.title;
-      const displayedInfo: UserInfo | undefined = allUsersById[displayedUserId];
+    const previewEvents: Array<PreviewCalendarEvent> = events.map(
+      (event: CalendarEvent): PreviewCalendarEvent => {
+        const previewEvent: PreviewCalendarEvent = {
+          ...event,
+          originalStartMs: event.start.getTime(),
+          originalEndMs: event.end.getTime(),
+        };
+        const meta: OverrideEventMeta | null =
+          UserOverrideUtil.getOverrideMeta(event);
+        const displayedUserId: string = event.title;
+        const displayedInfo: UserInfo | undefined =
+          allUsersById[displayedUserId];
 
-      event.color = getColorForUserId(displayedUserId);
+        previewEvent.shiftUserId = displayedUserId;
+        previewEvent.shiftUserName = getUserDisplayName(displayedInfo);
+        // The person's colour, and the ink that reads on it (4.5:1 or more).
+        previewEvent.color = colors.getColor(displayedUserId);
+        previewEvent.textColor = colors.getInk(displayedUserId);
 
-      if (!meta) {
+        if (!meta) {
+          /*
+           * The block shows the name, as an override's block does; the
+           * address is in its tooltip with the times. "Nina Patel
+           * (nina@example.com)" broke in a week's narrow column as
+           * "(nina@exampl / e.com)" on every block.
+           */
+          previewEvent.title = getUserDisplayName(displayedInfo);
+          previewEvent.desc = buildPlainEventTooltip({
+            userLabel: formatUserLabel(displayedInfo),
+            start: event.start,
+            end: event.end,
+            timezone: viewAsTimezone,
+          });
+          return previewEvent;
+        }
+
         /*
-         * The block shows the name, as an override's block does; the
-         * address is in its tooltip with the times. "Nina Patel
-         * (nina@example.com)" broke in a week's narrow column as
-         * "(nina@exampl / e.com)" on every block.
+         * An overridden block carries FOUR cues, because no single one survives
+         * every way this grid gets read. The label says it in words; the leading
+         * marker survives a column too narrow for words; the accent stripe (drawn
+         * in the OVERRIDDEN person's colour, see Calendar.css) survives a column
+         * too narrow for any text at all, and is the only cue that also says
+         * WHOSE shift this was; and the tooltip carries the full statement,
+         * including the override's own window and whether it is global.
          */
-        event.title = getUserDisplayName(displayedInfo);
-        event.desc = buildPlainEventTooltip({
-          userLabel: formatUserLabel(displayedInfo),
-          start: event.start,
-          end: event.end,
-          timezone: viewAsTimezone,
+        const substituteName: string = getUserDisplayName(displayedInfo);
+        const originalName: string = getUserDisplayName(
+          allUsersById[meta.originalUserId],
+        );
+
+        const policyId: string = meta.onCallDutyPolicyId || "";
+
+        previewEvent.title = formatOverrideEventTitle({
+          substituteName,
+          originalName,
         });
-        return;
-      }
+        previewEvent.desc = buildOverrideEventTooltip({
+          substituteName,
+          originalName,
+          overrideStartsAt: meta.overrideStartsAt,
+          overrideEndsAt: meta.overrideEndsAt,
+          scope: describeOverrideScope({
+            onCallDutyPolicyId: meta.onCallDutyPolicyId,
+            ...(policyId && policyNameById[policyId]
+              ? { policyName: policyNameById[policyId]! }
+              : {}),
+          }),
+          timezone: viewAsTimezone,
+          isSkip: UserOverrideUtil.isSkipMeta(meta),
+        });
+        previewEvent.accentColor = colors.getColor(meta.originalUserId);
+        previewEvent.className = OVERRIDE_EVENT_CLASS_NAME;
+        previewEvent.overrideOriginalUserName = originalName;
+        previewEvent.overrideIsSkip = UserOverrideUtil.isSkipMeta(meta);
+        previewEvent.overrideIsPolicyScoped = Boolean(meta.onCallDutyPolicyId);
 
-      /*
-       * An overridden block carries FOUR cues, because no single one survives
-       * every way this grid gets read. The label says it in words; the leading
-       * marker survives a column too narrow for words; the accent stripe (drawn
-       * in the OVERRIDDEN person's colour, see Calendar.css) survives a column
-       * too narrow for any text at all, and is the only cue that also says
-       * WHOSE shift this was; and the tooltip carries the full statement,
-       * including the override's own window and whether it is global.
-       */
-      const substituteName: string = getUserDisplayName(displayedInfo);
-      const originalName: string = getUserDisplayName(
-        allUsersById[meta.originalUserId],
-      );
+        return previewEvent;
+      },
+    );
 
-      const policyId: string = meta.onCallDutyPolicyId || "";
-
-      event.title = formatOverrideEventTitle({
-        substituteName,
-        originalName,
-      });
-      event.desc = buildOverrideEventTooltip({
-        substituteName,
-        originalName,
-        overrideStartsAt: meta.overrideStartsAt,
-        overrideEndsAt: meta.overrideEndsAt,
-        scope: describeOverrideScope({
-          onCallDutyPolicyId: meta.onCallDutyPolicyId,
-          ...(policyId && policyNameById[policyId]
-            ? { policyName: policyNameById[policyId]! }
-            : {}),
-        }),
-        timezone: viewAsTimezone,
-        isSkip: UserOverrideUtil.isSkipMeta(meta),
-      });
-      event.accentColor = getColorForUserId(meta.originalUserId);
-      event.className = OVERRIDE_EVENT_CLASS_NAME;
-    });
-
-    setCalendarEvents(events);
+    setCalendarEvents(previewEvents);
   }, [
     props.layers,
     props.allLayerUsers,
     props.timezone,
+    props.holidaysByCalendar,
+    props.coversOnlyActiveHours,
     startTime,
     endTime,
     computeStartTime,
@@ -688,6 +931,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     allUsersById,
     policyNameById,
     viewAsTimezone,
+    colors,
   ]);
 
   /*
@@ -705,10 +949,18 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
    * drawn nine and a half hours late against the hour gutter: a 09:00 shift
    * sat at 6:30 PM.
    */
-  const displayEvents: Array<CalendarEvent> = useMemo(() => {
-    return calendarEvents.map((event: CalendarEvent) => {
+  const displayEvents: Array<PreviewCalendarEvent> = useMemo(() => {
+    return calendarEvents.map((event: PreviewCalendarEvent) => {
+      const isDimmed: boolean =
+        highlightedUserId !== null && event.shiftUserId !== highlightedUserId;
+      const className: string | undefined =
+        [event.className, isDimmed ? "opacity-30" : undefined]
+          .filter(Boolean)
+          .join(" ") || undefined;
+
       return {
         ...event,
+        className,
         start: OneUptimeDate.getBrowserLocalDateFromWallClockInTimezone(
           event.start,
           viewAsTimezone,
@@ -719,7 +971,87 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         ),
       };
     });
-  }, [calendarEvents, viewAsTimezone]);
+  }, [calendarEvents, viewAsTimezone, highlightedUserId]);
+
+  const canCreateOverride: boolean = useMemo(() => {
+    const createGate: boolean = PermissionGate.check(
+      new OnCallDutyPolicyUserOverride(),
+      ModelAction.Create,
+    ).isAllowed;
+
+    if (!createGate) {
+      return false;
+    }
+
+    if (policyContextIdString) {
+      return true;
+    }
+
+    return !getGlobalUserOverrideLock(ModelAction.Create);
+  }, [policyContextIdString]);
+
+  const openShiftPopover: (
+    event: PreviewCalendarEvent,
+    anchor: HTMLElement | null,
+  ) => void = useCallback(
+    (event: PreviewCalendarEvent, anchor: HTMLElement | null): void => {
+      if (!anchor || !event.shiftUserId) {
+        return;
+      }
+
+      popoverAnchorRef.current = anchor;
+      setActivePopover((current: ActiveCalendarShiftPopover | null) => {
+        if (
+          current &&
+          current.anchor === anchor &&
+          current.event.id === event.id
+        ) {
+          return null;
+        }
+        return { event, anchor };
+      });
+    },
+    [],
+  );
+
+  const renderCalendarEventContent: (event: CalendarEvent) => ReactElement =
+    useCallback(
+      (event: CalendarEvent): ReactElement => {
+        const previewEvent: PreviewCalendarEvent =
+          event as PreviewCalendarEvent;
+
+        return (
+          <button
+            type="button"
+            data-testid="layers-preview-calendar-event"
+            data-user-id={previewEvent.shiftUserId}
+            className="block w-full truncate text-left focus:outline-none focus-visible:underline"
+            onClick={(clickEvent: React.MouseEvent<HTMLButtonElement>) => {
+              clickEvent.stopPropagation();
+              openShiftPopover(previewEvent, clickEvent.currentTarget);
+            }}
+          >
+            {previewEvent.title}
+          </button>
+        );
+      },
+      [openShiftPopover],
+    );
+
+  const handleCalendarEventClick: (event: CalendarEvent) => void = useCallback(
+    (event: CalendarEvent): void => {
+      const anchor: HTMLElement | null = clickedCalendarEventRef.current;
+      clickedCalendarEventRef.current = null;
+      openShiftPopover(event as PreviewCalendarEvent, anchor);
+    },
+    [openShiftPopover],
+  );
+
+  useLayoutEffect(() => {
+    if (activePopover && !activePopover.anchor.isConnected) {
+      setActivePopover(null);
+    }
+  });
 
   /*
    * The same display shift for the uncovered bands. They carry no title —
@@ -932,7 +1264,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     windowWidth: typeof window === "undefined" ? undefined : window.innerWidth,
   });
 
-  return (
+  const preview: ReactElement = (
     <div
       ref={previewRef}
       id={props.id}
@@ -976,6 +1308,12 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
           timezone={viewAsTimezone}
           userById={allUsersById}
           policyNameById={policyNameById}
+          onCallHoursSuggestion={
+            props.onCallHoursSuggestion &&
+            summaryData.hasGapsOutsideActiveHours ? (
+              <OnCallHoursSuggestion {...props.onCallHoursSuggestion} />
+            ) : undefined
+          }
         />
       )}
 
@@ -1121,33 +1459,230 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
               </span>
             </div>
           )}
+
+          {highlightedUserId && (
+            <button
+              type="button"
+              data-testid="layers-preview-clear-highlight"
+              onClick={() => {
+                setHighlightedUserId(null);
+              }}
+              className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              {translator.translateText("Clear highlight")}
+            </button>
+          )}
         </div>
       )}
 
-      <Calendar
-        /*
-         * Opened again on the view for the room the preview turned out to
-         * have, if that is not the one the window suggested (the width is
-         * read before anything is drawn, so nobody sees the first).
-         */
-        key={calendarView}
-        events={displayEvents}
-        backgroundEvents={displayGapEvents}
-        defaultCalendarView={calendarView}
-        defaultDate={displayDefaultDate}
-        getNow={getDisplayNow}
-        onRangeChange={(startEndTime: StartAndEndTime) => {
-          /*
-           * react-big-calendar reports the visible range in the grid's
-           * (view-zone) wall-clock rendered as browser-local Dates. It is kept
-           * that way and converted to instants above, so the conversion always
-           * uses the current "View as" zone.
-           */
-          setDisplayRange(startEndTime);
+      <div
+        onClickCapture={(clickEvent: React.MouseEvent<HTMLDivElement>) => {
+          const target: EventTarget | null = clickEvent.target;
+          const block: HTMLElement | null =
+            target instanceof Element
+              ? target.closest<HTMLElement>(".rbc-event")
+              : null;
+
+          if (block) {
+            clickedCalendarEventRef.current = block;
+          }
         }}
-      />
+      >
+        <Calendar
+          /*
+           * Opened again on the view for the room the preview turned out to
+           * have, if that is not the one the window suggested (the width is
+           * read before anything is drawn, so nobody sees the first).
+           */
+          key={calendarView}
+          events={displayEvents}
+          backgroundEvents={displayGapEvents}
+          defaultCalendarView={calendarView}
+          defaultDate={displayDefaultDate}
+          getNow={getDisplayNow}
+          onEventClick={handleCalendarEventClick}
+          renderEventContent={renderCalendarEventContent}
+          onRangeChange={(startEndTime: StartAndEndTime) => {
+            /*
+             * react-big-calendar reports the visible range in the grid's
+             * (view-zone) wall-clock rendered as browser-local Dates. It is kept
+             * that way and converted to instants above, so the conversion always
+             * uses the current "View as" zone.
+             */
+            setActivePopover(null);
+            setDisplayRange(startEndTime);
+          }}
+        />
+      </div>
+
+      {activePopover &&
+        activePopover.event.shiftUserId &&
+        activePopover.event.originalStartMs !== undefined &&
+        activePopover.event.originalEndMs !== undefined &&
+        (() => {
+          const shiftStart: Date = new Date(
+            activePopover.event.originalStartMs,
+          );
+          const shiftEnd: Date = new Date(activePopover.event.originalEndMs);
+          const shiftUserId: string = activePopover.event.shiftUserId;
+          const shiftUserName: string =
+            activePopover.event.shiftUserName || activePopover.event.title;
+          const isShiftActive: boolean =
+            shiftStart.getTime() <= now.getTime() &&
+            shiftEnd.getTime() > now.getTime();
+          const isShiftHighlighted: boolean = highlightedUserId === shiftUserId;
+          const shiftInterval: string = ScheduleTimelineLayout.formatInterval({
+            start: shiftStart,
+            end: shiftEnd,
+            timezone: viewAsTimezone,
+            use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
+          });
+          const shiftDuration: string = ScheduleTimelineLayout.formatDuration(
+            shiftEnd.getTime() - shiftStart.getTime(),
+            translator,
+          );
+
+          return (
+            <LayeredPopover
+              anchorRef={popoverAnchorRef}
+              onClose={() => {
+                setActivePopover(null);
+              }}
+              dataTestId="layers-preview-shift-popover"
+            >
+              <div
+                role="dialog"
+                aria-label={shiftUserName}
+                className="w-72 max-w-[calc(100vw-1rem)] rounded-lg border border-gray-200 bg-white p-3.5 text-start shadow-lg"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor: colors.getColor(shiftUserId),
+                    }}
+                  />
+                  <span className="min-w-0 truncate text-sm font-semibold text-gray-900">
+                    {shiftUserName}
+                  </span>
+                  {isShiftActive && (
+                    <Pill
+                      text="On call now"
+                      tone={PillTone.Success}
+                      size={PillSize.Small}
+                      className="ms-auto shrink-0"
+                    />
+                  )}
+                </div>
+                <div className="mt-2 text-xs font-medium text-gray-700">
+                  {shiftInterval}
+                </div>
+                <div className="text-xs text-gray-500">{shiftDuration}</div>
+                {activePopover.event.overrideOriginalUserName && (
+                  <div className="mt-2 rounded-md bg-indigo-50 px-2 py-1.5 text-xs text-indigo-800">
+                    <TranslatedSentence
+                      template={
+                        activePopover.event.overrideIsSkip
+                          ? "Next in the rotation while {{name}} is away."
+                          : activePopover.event.overrideIsPolicyScoped
+                            ? "Covering for {{name}} through a policy-scoped override."
+                            : "Covering for {{name}} through an override."
+                      }
+                      slots={{
+                        name: (
+                          <span className="font-semibold">
+                            {activePopover.event.overrideOriginalUserName}
+                          </span>
+                        ),
+                      }}
+                    />
+                  </div>
+                )}
+                <div className="mt-3 flex flex-col gap-2 border-t border-gray-100 pt-3">
+                  {canCreateOverride && (
+                    <Button
+                      title="Override this shift"
+                      icon={IconProp.User}
+                      buttonStyle={ButtonStyleType.PRIMARY}
+                      buttonSize={ButtonSize.Small}
+                      dataTestId="layers-preview-override-shift-button"
+                      onClick={() => {
+                        setActivePopover(null);
+                        setOverrideToCreate({
+                          userId: shiftUserId,
+                          startsAt: shiftStart,
+                          endsAt: shiftEnd,
+                        });
+                      }}
+                    />
+                  )}
+                  <Button
+                    title={
+                      isShiftHighlighted
+                        ? "Clear highlight"
+                        : "Highlight all shifts"
+                    }
+                    icon={IconProp.Eye}
+                    buttonStyle={ButtonStyleType.OUTLINE}
+                    buttonSize={ButtonSize.Small}
+                    dataTestId="layers-preview-highlight-shift-button"
+                    onClick={() => {
+                      setHighlightedUserId((current: string | null) => {
+                        return current === shiftUserId ? null : shiftUserId;
+                      });
+                      setActivePopover(null);
+                    }}
+                  />
+                </div>
+              </div>
+            </LayeredPopover>
+          );
+        })()}
+
+      {(overrideToCreate || overrideToEdit) && (
+        <UserOverrideFormModal
+          key={
+            overrideToEdit
+              ? `edit-${overrideToEdit.id}`
+              : `shift-${overrideToCreate!.userId}-${overrideToCreate!.startsAt.getTime()}`
+          }
+          overrideToEdit={overrideToEdit || undefined}
+          onCallDutyPolicyId={
+            !overrideToEdit && policyContextIdString
+              ? new ObjectID(policyContextIdString)
+              : undefined
+          }
+          initialAwayUserId={
+            !overrideToEdit ? overrideToCreate?.userId : undefined
+          }
+          initialTimes={
+            !overrideToEdit && overrideToCreate
+              ? {
+                  startsAt: overrideToCreate.startsAt,
+                  endsAt: overrideToCreate.endsAt,
+                }
+              : undefined
+          }
+          timezone={viewAsTimezone}
+          onClose={() => {
+            setOverrideToCreate(null);
+            setOverrideToEdit(null);
+          }}
+          onSaved={() => {
+            setOverrideToCreate(null);
+            setOverrideToEdit(null);
+            notifyScheduleUserOverridesChanged();
+          }}
+          onEditOverride={(target: UserOverrideEditTarget) => {
+            setOverrideToCreate(null);
+            setOverrideToEdit(target);
+          }}
+        />
+      )}
     </div>
   );
+
+  return <PersonColorScope colors={colors}>{preview}</PersonColorScope>;
 };
 
 export default LayersPreview;

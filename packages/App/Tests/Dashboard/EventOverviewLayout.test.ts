@@ -11,7 +11,8 @@ import path from "path";
  *   - the header carries facts - who runs it first: the commander and the
  *     owners - and the AI summary; directly under it sits one EventStatBar,
  *     read left to right as the response (started, acknowledged in, resolved
- *     in), and the duration is the header's alone;
+ *     in), and the duration is the header's alone; an incident's bar then
+ *     says how many alerts are linked to it, while any are (#13428);
  *   - What happened (the description and the root cause) leads the left
  *     column, then the AI investigation;
  *   - the right column opens on what the event affects, and its details
@@ -162,6 +163,12 @@ interface EventPage {
   detailsId: string;
   expectedDetailTitles: Array<string>;
   expectedFactLabels: Array<string>;
+  /*
+   * The stat bar's opening tag, and every cell it can draw: the response's
+   * three, then the page's own.
+   */
+  statBarOpening: string;
+  statBarCells: number;
   // The first tile of the stat bar: when it started, and by whom.
   startLabel: string;
   startedAt: string;
@@ -210,6 +217,12 @@ const INCIDENT_PAGE: EventPage = {
   ],
   // The commander and the owners are built by the shared fact builders.
   expectedFactLabels: [],
+  /*
+   * A fourth column for the Linked Alerts cell, while alerts are linked to
+   * the incident (#13428).
+   */
+  statBarOpening: "<EventStatBar columns={linkedAlertCount > 0 ? 4 : 3}",
+  statBarCells: 4,
   startLabel: "Declared",
   startedAt: "incidentStartedAt",
   impactStartedAt: "incidentImpactStartedAt",
@@ -254,6 +267,8 @@ const ALERT_PAGE: EventPage = {
     "Alert ID",
   ],
   expectedFactLabels: ["Monitor", "Episode"],
+  statBarOpening: "<EventStatBar columns={3}",
+  statBarCells: 3,
   startLabel: "Created",
   startedAt: "alertStartedAt",
   impactStartedAt: "alertImpactStartedAt",
@@ -346,9 +361,10 @@ describe.each(PAGES)(
     });
 
     test("a refresh is a background refresh", () => {
+      // Returned, for the header to wait on after its own action (#12443).
       const refreshBody: string = arrowBodyAfter(
         page.view,
-        "const refreshData: () => void =",
+        "const refreshData: () => Promise<void> =",
       );
 
       expect(refreshBody).toContain("fetchData({ isBackgroundRefresh: true })");
@@ -391,6 +407,8 @@ describe.each(PAGES)(
       expect(actionBody).toContain("refreshData();");
       expect(actionBody).toContain("refreshFeed();");
       expect(actionBody).not.toContain("fetchData(");
+      // The header waits for the page's read again of the timeline it hands down (#12443).
+      expect(actionBody).toContain("return refreshed;");
     });
 
     test("saving the details card refreshes in the background", () => {
@@ -412,10 +430,7 @@ describe.each(PAGES)(
 describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
   test("the stat bar sits between the header and the grid", () => {
     const header: number = indexOfOrFail(page.view, page.changeStateElement);
-    const statBar: number = indexOfOrFail(
-      page.view,
-      "<EventStatBar columns={3}",
-    );
+    const statBar: number = indexOfOrFail(page.view, page.statBarOpening);
     const grid: number = indexOfOrFail(
       page.view,
       '<div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">',
@@ -425,9 +440,13 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     expect(statBar).toBeLessThan(grid);
   });
 
-  test("the stat bar has three segment cells, opening on when it started", () => {
-    expect(countOccurrences(page.view, 'variant="segment"')).toBe(3);
-    expect(countOccurrences(page.view, "<EventStatTile")).toBe(3);
+  test("the stat bar's cells are segments, opening on when it started", () => {
+    expect(countOccurrences(page.view, 'variant="segment"')).toBe(
+      page.statBarCells,
+    );
+    expect(countOccurrences(page.view, "<EventStatTile")).toBe(
+      page.statBarCells,
+    );
     expect(page.view).toContain(
       `ariaLabel="${page.noun === "incident" ? "Incident" : "Alert"} response times"`,
     );
@@ -480,26 +499,90 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     expect(page.view).not.toContain("getLastTimelineDateForState");
   });
 
-  test("the left column leads with what happened, then the AI investigation", () => {
-    const order: Array<number> = [
+  test("organizes cards into three tabs: Overview & Timeline, Telemetry & AI, and Runbooks", () => {
+    const overviewOrder: Array<number> = [
+      'name: "Overview & Timeline"',
       '<div className="min-w-0 xl:col-span-2">',
       `<EventWhatHappenedCard<${page.model}>`,
+      page.feedElement,
+      '<div className="min-w-0 xl:col-span-1">',
+      'name="Affected Resources"',
+      page.affectedResourcesElement,
+      'name: "Telemetry & AI"',
+      // The header's own read of the AI status, then the AI card (#12512).
+      "<InvestigationHeaderReader",
       "<InvestigationPanel",
       // The logs, traces or exceptions card (a metrics one comes just before).
       "<TelemetrySnapshotPanel",
       "<MonitorSummarySnapshotCard",
-      page.affectedResourcesElement,
+      'name: "Runbooks"',
       "<EntityRunbooks",
-      page.feedElement,
     ].map((needle: string) => {
       return indexOfOrFail(page.view, needle);
     });
 
     expect(
-      [...order].sort((a: number, b: number) => {
+      [...overviewOrder].sort((a: number, b: number) => {
         return a - b;
       }),
-    ).toEqual(order);
+    ).toEqual(overviewOrder);
+    expect(page.view).toContain("keepPanelsMounted={true}");
+    expect(page.view).toContain("hideCard={true}");
+  });
+
+  /*
+   * #12429, #12512: the hidden tabs' cards that only their reader needs wait
+   * for their tab - the AI card too. The header's own read of the AI
+   * status, which the header shows on every tab, mounts with the page.
+   */
+  test("the AI card, the telemetry, the monitor's summary and the runbooks wait for their tab; the header's read of the AI status does not", () => {
+    const view: string = page.view;
+    const telemetryTab: number = indexOfOrFail(view, 'name: "Telemetry & AI"');
+    const headerReader: number = indexOfOrFail(
+      view,
+      "<InvestigationHeaderReader",
+    );
+    const investigation: number = indexOfOrFail(view, "<InvestigationPanel");
+    const waits: number = view.indexOf("<MountWhenTabOpened>", telemetryTab);
+    const runbooksTab: number = indexOfOrFail(view, 'name: "Runbooks"');
+
+    const summary: number = indexOfOrFail(view, "<MonitorSummarySnapshotCard");
+    const waitsUntil: number = view.indexOf("</MountWhenTabOpened>", waits);
+
+    expect(headerReader).toBeGreaterThan(telemetryTab);
+    expect(waits).toBeGreaterThan(headerReader);
+    // The AI card is the first to wait.
+    expect(investigation).toBeGreaterThan(waits);
+    expect(investigation).toBeLessThan(waitsUntil);
+    expect(
+      view.slice(waits + "<MountWhenTabOpened>".length, investigation).trim(),
+    ).toBe("");
+    // Handed the header's callbacks, as the reader is.
+    for (const callback of [
+      "onStatusChange={onAIInvestigationStatusChange}",
+      "onReportSummaryChange={onAIInvestigationReportSummaryChange}",
+      "onVerdictChange={onAIInvestigationVerdictChange}",
+      "onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}",
+    ]) {
+      expect(countOccurrences(tight(view), tight(callback))).toBe(2);
+    }
+    expect(waits).toBeLessThan(
+      indexOfOrFail(view, "<EventMetricInvestigationPanel"),
+    );
+    expect(waits).toBeLessThan(indexOfOrFail(view, "<TelemetrySnapshotPanel"));
+    expect(waits).toBeLessThan(summary);
+    // The summary is inside, and an alert's data lineage after it.
+    expect(waitsUntil).toBeGreaterThan(summary);
+    expect(waitsUntil).toBeLessThan(runbooksTab);
+    expect(waitsUntil).toBeGreaterThan(
+      page.model === "Alert" ? indexOfOrFail(view, "<DataAlertLineage") : 0,
+    );
+    expect(view.indexOf("<MountWhenTabOpened>", runbooksTab)).toBeLessThan(
+      indexOfOrFail(view, "<EntityRunbooks"),
+    );
+    expect(view.indexOf("<MountWhenTabOpened>", runbooksTab)).toBeGreaterThan(
+      runbooksTab,
+    );
   });
 
   /*
@@ -662,8 +745,13 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
 
   test("the header never flashes a full-page loader of its own", () => {
     expect(page.changeState).not.toContain("PageLoader");
-    expect(page.changeState).toContain(
-      "const [isLoading, setIsLoading] = useState<boolean>(true);",
+    /*
+     * It starts on its placeholder while it reads its states and timeline;
+     * handed them by the page, it has nothing to read and starts drawn
+     * (#12443).
+     */
+    expect(tight(page.changeState)).toContain(
+      "const [isLoading, setIsLoading] = useState<boolean>(!(props.states && props.stateTimeline));",
     );
     expect(page.changeState).toContain("StatePlaceholder />");
   });
@@ -762,6 +850,56 @@ describe("incident-only layout", () => {
     expect(view).toContain(
       "const isResolved: boolean = Boolean(durationEndDate);",
     );
+  });
+
+  test("the stat bar says how many alerts are linked, after the response and only while any are (#13428)", () => {
+    const view: string = INCIDENT_PAGE.view;
+    const statBar: string = tight(
+      view.slice(
+        indexOfOrFail(view, "<EventStatBar"),
+        indexOfOrFail(view, "</EventStatBar>"),
+      ),
+    );
+    const linkedAlertsCell: string = statBar.slice(
+      indexOfOrFail(statBar, "{linkedAlertCount > 0 && ("),
+    );
+
+    // The fourth column is there only with its cell.
+    expect(statBar).toContain(
+      "<EventStatBar columns={linkedAlertCount > 0 ? 4 : 3}",
+    );
+    // The last cell: the response, read left to right, comes first.
+    expect(
+      indexOfOrFail(statBar, 'fallbackStateName: "Resolved"'),
+    ).toBeLessThan(indexOfOrFail(statBar, "{linkedAlertCount > 0 && ("));
+    expect(countOccurrences(linkedAlertsCell, "<EventStatTile")).toBe(1);
+    expect(linkedAlertsCell).toContain(
+      '<EventStatTile variant="segment" label="Linked Alerts" icon={IconProp.Link} value={linkedAlertCount.toString()}',
+    );
+    // Its note opens the incident's Linked Alerts page, in the reader's language.
+    expect(linkedAlertsCell).toContain(
+      "to={RouteUtil.populateRouteParams(RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route, { modelId: modelId })}",
+    );
+    expect(linkedAlertsCell).toContain(
+      'translator.translateText("View linked alerts")',
+    );
+
+    // The count is the incident's own column, read with the page's row.
+    const fetchBody: string = arrowBodyAfter(
+      view,
+      "const fetchData: (options: FetchDataOptions) => Promise<void> =",
+    );
+
+    expect(fetchBody).toContain("linkedAlertCount: true,");
+    expect(fetchBody).toContain("setLinkedAlertCount(");
+  });
+
+  test("resolved incidents prompt the responder to write or open the postmortem", () => {
+    const view: string = INCIDENT_PAGE.view;
+
+    expect(view).toContain("postmortemNote: true,");
+    expect(view).toContain("postmortemStatus: { name: true, color: true, },");
+    expect(view).toContain("{isResolved ? ( <IncidentPostmortemPromptCard");
   });
 
   test("the Affected Resources card shows the status the incident holds its monitors in", () => {

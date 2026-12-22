@@ -4,7 +4,6 @@ import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
@@ -17,13 +16,10 @@ import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import RuleTable from "Common/UI/Components/RuleRun/RuleTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Label from "Common/Models/DatabaseModels/Label";
-import StatusPageGroup from "Common/Models/DatabaseModels/StatusPageGroup";
 import StatusPageMonitorRule from "Common/Models/DatabaseModels/StatusPageMonitorRule";
-import StatusPageGroupTreeUtil from "Common/Utils/StatusPage/GroupTree";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -32,6 +28,7 @@ import StatusPageMonitorRuleCopy, {
   followGroupWithRuleName,
   getStatusPageMonitorRuleName,
 } from "../../../Components/StatusPage/StatusPageMonitorRuleForm";
+import fetchStatusPageGroupOptions from "../../../Components/StatusPage/StatusPageGroupDropdownOptions";
 
 const monitorRuleDocumentation: string = `
 A monitor rule adds monitors to a group on this status page for you. Describe the monitors once, and every monitor that matches shows up in the group you chose, without picking each one or typing its display name.
@@ -78,54 +75,11 @@ const StatusPageMonitorRulesPage: FunctionComponent<RuleSettingsPageProps> = (
     props.ruleViewModelType ? 2 : 1,
   );
 
-  /*
-   * Groups nest, so the picker shows the full path - two groups can easily be
-   * called "Region 1000" at different levels. Fetched every time the form
-   * opens so a group added a moment ago is immediately selectable.
-   */
+  // The page's groups, by their full path (StatusPageGroupDropdownOptions).
   const fetchGroupOptions: () => Promise<
     Array<DropdownOption>
   > = async (): Promise<Array<DropdownOption>> => {
-    const listResult: ListResult<StatusPageGroup> =
-      await ModelAPI.getList<StatusPageGroup>({
-        modelType: StatusPageGroup,
-        query: {
-          statusPageId: modelId,
-          projectId: ProjectUtil.getCurrentProjectId()!,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-          order: true,
-          parentStatusPageGroupId: true,
-        },
-        sort: {
-          order: SortOrder.Ascending,
-        },
-        requestOptions: {},
-      });
-
-    const allGroups: Array<StatusPageGroup> = listResult.data;
-
-    return allGroups.map((group: StatusPageGroup) => {
-      const path: Array<string> = StatusPageGroupTreeUtil.getAncestorGroups({
-        statusPageGroup: group,
-        statusPageGroups: allGroups,
-      })
-        .reverse()
-        .map((ancestor: StatusPageGroup) => {
-          return ancestor.name || "";
-        });
-
-      return {
-        value: group._id?.toString() || "",
-        label: [...path, group.name || ""].join(" › "),
-        // The groups' names, as the status page names them.
-        isUserContent: true,
-      };
-    });
+    return await fetchStatusPageGroupOptions(modelId);
   };
 
   return (

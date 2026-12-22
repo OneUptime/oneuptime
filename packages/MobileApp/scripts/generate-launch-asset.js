@@ -10,7 +10,7 @@ const { chromium } = require("@playwright/test");
 async function generateLaunchAsset() {
   const sourcePath = path.resolve(
     __dirname,
-    "../../Common/Server/Static/Brand/oneuptime-logo.svg",
+    "../../Common/Static/Brand/oneuptime-logo.svg",
   );
   const destinationPath = path.resolve(__dirname, "../assets/splash-light.png");
   const source = await readFile(sourcePath, "utf8");

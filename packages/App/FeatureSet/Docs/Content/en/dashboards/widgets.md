@@ -228,7 +228,7 @@ What your clouds cost, beside the services that spend it, for the dashboard's ti
 - **Break Down By**: services, Regions, accounts or resources. A cost view's breakdown lists its groups, and what no group takes.
 - **Cost Basis**: billed, amortized or net. Empty, it is the project's, as Costs opens on.
 
-The figures are in the currency most of your accounts are billed in. Seeing it takes what seeing Costs takes: each viewer sees what they may read. A public dashboard shows only its title. See [Cloud Costs and Savings](/docs/telemetry/cloud-costs#reports-and-exports) for reports and exports of the same figures.
+The figures are in the currency Costs shows them in: the one most of your accounts are billed in, or US dollars where their clouds convert enough of them. Seeing it takes what seeing Costs takes: each viewer sees what they may read. A public dashboard shows only its title. See [Cloud Costs and Savings](/docs/telemetry/cloud-costs#reports-and-exports) for reports and exports of the same figures.
 
 ## External data sources
 

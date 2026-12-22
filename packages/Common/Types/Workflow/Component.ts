@@ -29,6 +29,8 @@ export enum ComponentInputType {
   Markdown = "Markdown",
   ValueType = "Value Type",
   WorkflowSelect = "Workflow Select",
+  // One of the project's runbooks, picked from a list (Components/Runbook).
+  RunbookSelect = "Runbook Select",
   /*
    * One of the project's incident templates, picked from a list: Create One
    * Incident's Incident Template (Types/Workflow/CreateFromTemplate).

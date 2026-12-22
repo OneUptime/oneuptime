@@ -49,17 +49,14 @@ config.nodePaths = [
   path.join(dashboard, "node_modules"),
 ];
 
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
 // What every index.ejs loads right after the runtime.
 const readingDirection = path.join(
   common,
   "UI/Styles/TailwindReadingDirection.js",
 );
 // The Dashboard's own font, so the pages are measured as they are drawn.
-const font = path.join(common, "Server/Static/Vendor/fonts/InterVariable.woff2");
+const font = path.join(common, "Static/Vendor/fonts/InterVariable.woff2");
 // Avatars load from /api/user/profile-picture/:userId: the blank picture.
 const blankProfilePicture = path.join(
   common,

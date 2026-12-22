@@ -3,6 +3,10 @@ import {
   NetworkTopologyNode,
   NetworkTopologyNodeShape,
 } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
+import {
+  NetworkDeviceRoleIcon,
+  parseNetworkDeviceRoleIcon,
+} from "Common/Types/NetworkDevice/NetworkDeviceRoleIcon";
 import { labelForDeviceRole } from "Common/Utils/Monitor/NetworkDeviceRoleUtil";
 import { isEndpointNode } from "./EndpointNodeUtil";
 import { TopologyPoint } from "./TopologyGraphUtil";
@@ -76,6 +80,30 @@ const SHAPE_RATIOS: Record<TopologyNodeShape, ShapeRatios> = {
 };
 
 /*
+ * The square a role's icon is drawn in (#12555), as a fraction of the base
+ * radius: its side, and how far below the centre its middle sits. Each is the
+ * largest square whose drawing stays inside the silhouette with its outline
+ * clear - a diamond's is smaller than a circle's because its corners are not
+ * room, a triangle's sits low where the triangle is wide, and a drum's sits
+ * under the rim of its top cap.
+ */
+interface IconBoxRatios {
+  size: number;
+  offsetY: number;
+}
+
+const ICON_BOX_RATIOS: Record<TopologyNodeShape, IconBoxRatios> = {
+  circle: { size: 1.25, offsetY: 0 },
+  "rounded-square": { size: 1.2, offsetY: 0 },
+  diamond: { size: 1.05, offsetY: 0 },
+  triangle: { size: 0.95, offsetY: 0.3 },
+  hexagon: { size: 1.2, offsetY: 0 },
+  tower: { size: 0.95, offsetY: 0 },
+  cylinder: { size: 0.95, offsetY: 0.2 },
+  rect: { size: 1.2, offsetY: 0 },
+};
+
+/*
  * Role → silhouette. The leaf roles (printer, camera, phone, host) share
  * the endpoint rect deliberately: they are all "something plugged into a
  * port", the distinction between them is not structural, and inventing
@@ -139,6 +167,22 @@ export function shapeForNode(node: NetworkTopologyNode): TopologyNodeShape {
 }
 
 /**
+ * The icon drawn inside a node's silhouette, or undefined for none (#12555).
+ *
+ * Only ever the project's own answer, stamped from its role row: there is no
+ * built-in fallback, because "no icon" is an answer a project can give (Host
+ * has none), and a node without one is drawn as its shape alone, the way
+ * every node was drawn before roles had icons. Checked again here, so a
+ * payload from a newer or older server with an icon this build cannot draw
+ * draws none.
+ */
+export function iconForNode(
+  node: NetworkTopologyNode,
+): NetworkDeviceRoleIcon | undefined {
+  return parseNetworkDeviceRoleIcon(node.roleIcon);
+}
+
+/**
  * The node's role KEY - the project's configured key when it has one,
  * otherwise the built-in role.
  *
@@ -197,6 +241,10 @@ export interface TopologyShapeGeometry {
    * off the apex.
    */
   badgeBaselineOffset: number;
+  /** The side of the square a role's icon is drawn in, in viewBox units. */
+  iconSize: number;
+  /** How far below the centre that square's middle sits. */
+  iconOffsetY: number;
 }
 
 // Two decimal places is well under a rendered pixel and keeps paths short.
@@ -253,6 +301,8 @@ export function geometryForShape(
     // 3 is the optical centre of a 9px badge on a shape centred at y.
     badgeBaselineOffset:
       shape === "triangle" ? round(halfHeight * 0.5) : DEFAULT_BADGE_OFFSET,
+    iconSize: round(baseRadius * ICON_BOX_RATIOS[shape].size),
+    iconOffsetY: round(baseRadius * ICON_BOX_RATIOS[shape].offsetY),
   };
 }
 

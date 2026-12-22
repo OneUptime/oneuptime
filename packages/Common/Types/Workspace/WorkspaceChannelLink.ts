@@ -66,6 +66,16 @@ const SLACK_REDIRECT_URL: string = "https://slack.com/app_redirect";
  */
 export const MATTERMOST_NAME_PATTERN: RegExp = /^[a-z0-9_-]{1,64}$/;
 
+/*
+ * A Matrix room id: "!<opaque localpart>:<server_name>". Rejects path
+ * separators, whitespace and control characters so it can safely appear as a
+ * single path/fragment segment in matrix.to or web client deep links.
+ */
+export const MATRIX_ROOM_ID_PATTERN: RegExp =
+  /^![A-Za-z0-9._~=-]{1,200}:[A-Za-z0-9.-]+(?::\d{1,5})?$/;
+
+const MATRIX_SERVER_NAME_PATTERN: RegExp = /^[A-Za-z0-9.-]+(?::\d{1,5})?$/;
+
 export default class WorkspaceChannelLinkUtil {
   /*
    * Slack's own link to a channel: it opens the channel in the Slack app
@@ -171,6 +181,74 @@ export default class WorkspaceChannelLinkUtil {
     return `${server.origin}${serverPath}/${teamName}/channels/${channelName}`;
   }
 
+  /*
+   * A link to a Matrix room: on the project's configured Matrix web client
+   * (Element, Tchap, BwMessenger) when `webClientUrl` is provided
+   * (`<webClient>/#/room/<roomId>`), otherwise a standard matrix.to permalink
+   * (`https://matrix.to/#/<roomId>?via=<serverName>`). Null unless `roomId`
+   * matches Matrix's room-id grammar.
+   */
+  public static getMatrixChannelUrl(data: {
+    roomId: string | undefined;
+    homeserverUrl?: string | undefined;
+    webClientUrl?: string | undefined;
+  }): string | null {
+    const roomId: string = WorkspaceChannelLinkUtil.readStoredText(data.roomId);
+
+    if (!MATRIX_ROOM_ID_PATTERN.test(roomId)) {
+      return null;
+    }
+
+    const webClientText: string = WorkspaceChannelLinkUtil.readStoredText(
+      data.webClientUrl,
+    );
+
+    if (webClientText) {
+      const webClient: URL | null =
+        WorkspaceChannelLinkUtil.parseMattermostAddress(webClientText);
+
+      if (webClient) {
+        let clientPath: string = webClient.pathname;
+
+        while (clientPath.endsWith("/")) {
+          clientPath = clientPath.slice(0, -1);
+        }
+
+        return `${webClient.origin}${clientPath}/#/room/${encodeURIComponent(
+          roomId,
+        )}`;
+      }
+    }
+
+    let viaServer: string = "";
+    const colonIndex: number = roomId.indexOf(":");
+
+    if (colonIndex > 0) {
+      const candidate: string = roomId.substring(colonIndex + 1);
+
+      if (MATRIX_SERVER_NAME_PATTERN.test(candidate)) {
+        viaServer = candidate;
+      }
+    }
+
+    if (!viaServer && data.homeserverUrl) {
+      const homeserver: URL | null =
+        WorkspaceChannelLinkUtil.parseMattermostAddress(
+          WorkspaceChannelLinkUtil.readStoredText(data.homeserverUrl),
+        );
+
+      if (homeserver && MATRIX_SERVER_NAME_PATTERN.test(homeserver.host)) {
+        viaServer = homeserver.host;
+      }
+    }
+
+    const encodedRoomId: string = encodeURIComponent(roomId);
+
+    return viaServer
+      ? `https://matrix.to/#/${encodedRoomId}?via=${encodeURIComponent(viaServer)}`
+      : `https://matrix.to/#/${encodedRoomId}`;
+  }
+
   public static isRecordType(
     value: unknown,
   ): value is WorkspaceChannelRecordType {
@@ -217,7 +295,8 @@ export default class WorkspaceChannelLinkUtil {
       if (
         (workspaceType !== WorkspaceType.Slack &&
           workspaceType !== WorkspaceType.MicrosoftTeams &&
-          workspaceType !== WorkspaceType.Mattermost) ||
+          workspaceType !== WorkspaceType.Mattermost &&
+          workspaceType !== WorkspaceType.Matrix) ||
         typeof channelName !== "string" ||
         typeof url !== "string" ||
         !WorkspaceChannelLinkUtil.isOnWorkspaceHost({
@@ -253,6 +332,10 @@ export default class WorkspaceChannelLinkUtil {
 
     if (data.workspaceType === WorkspaceType.Mattermost) {
       return WorkspaceChannelLinkUtil.isMattermostChannelUrl(parsed);
+    }
+
+    if (data.workspaceType === WorkspaceType.Matrix) {
+      return WorkspaceChannelLinkUtil.isMatrixChannelUrl(parsed);
     }
 
     if (parsed.protocol !== "https:") {
@@ -297,6 +380,48 @@ export default class WorkspaceChannelLinkUtil {
       MATTERMOST_NAME_PATTERN.test(teamName || "") &&
       MATTERMOST_NAME_PATTERN.test(channelName || "")
     );
+  }
+
+  /*
+   * Whether an address opens a Matrix room: either a standard `https://matrix.to`
+   * room permalink (`https://matrix.to/#/!room:server?...`) or an Element /
+   * Tchap / BwMessenger web client room hash (`http(s)://<host>/.../room/!room:server`)
+   * with no userinfo or query outside the fragment.
+   */
+  private static isMatrixChannelUrl(url: URL): boolean {
+    if (url.username || url.password || url.search) {
+      return false;
+    }
+
+    if (url.protocol === "https:" && url.host === "matrix.to") {
+      if (url.pathname !== "/" || !url.hash.startsWith("#/")) {
+        return false;
+      }
+
+      const fragmentBody: string = url.hash.slice(2);
+      const roomSegment: string = fragmentBody.split("?")[0] || "";
+
+      try {
+        return MATRIX_ROOM_ID_PATTERN.test(decodeURIComponent(roomSegment));
+      } catch {
+        return false;
+      }
+    }
+
+    if (
+      (url.protocol !== "https:" && url.protocol !== "http:") ||
+      !url.hash.startsWith("#/room/")
+    ) {
+      return false;
+    }
+
+    const roomSegment: string = url.hash.slice("#/room/".length);
+
+    try {
+      return MATRIX_ROOM_ID_PATTERN.test(decodeURIComponent(roomSegment));
+    } catch {
+      return false;
+    }
   }
 
   // A Mattermost server's address, or null when it is not one (isMattermostAddress).

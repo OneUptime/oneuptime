@@ -1,6 +1,6 @@
 # Opérations sur les ressources
 
-Chaque type d'enregistrement est une commande à part entière, comme `incident`, `monitor` ou `status-page`, avec les opérations que l'API accepte pour lui : pour la plupart, `list`, `get`, `create`, `update`, `delete` et `count`. Cette page montre chaque opération, avec les filtres, la pagination et les options avec lesquelles s'écrit un enregistrement, et les commandes qui font ce que font les boutons du tableau de bord.
+Chaque type d'enregistrement est une commande à part entière, comme `incident`, `monitor` ou `status-page`, avec les opérations que l'API accepte pour lui : pour la plupart, `list`, `get`, `create`, `update`, `delete`, `count` et `count-by-group`. Cette page montre chaque opération, avec les filtres, la pagination et les options avec lesquelles s'écrit un enregistrement, et les commandes qui font ce que font les boutons du tableau de bord.
 
 :::cards
 - [Trouver la commande d'un enregistrement](#trouver-la-commande-dun-enregistrement): oneuptime resources les liste toutes.
@@ -39,7 +39,7 @@ La liste montre chaque type d'enregistrement avec sa commande, ses noms, son typ
 
 Affichez un seul type avec `oneuptime resources --type database` ou `--type analytics`. La [Référence des commandes](/docs/cli/command-reference#ressources) liste chaque commande.
 
-Une ressource accepte les opérations que l'API accepte pour elle. La plupart les acceptent toutes les six ; une ressource que OneUptime écrit lui-même, comme un journal d'e-mails, est en lecture seule. `oneuptime <resource> --help` liste les sous-commandes d'une ressource.
+Une ressource accepte les opérations que l'API accepte pour elle. La plupart les acceptent toutes les sept ; une ressource que OneUptime écrit lui-même, comme un journal d'e-mails, est en lecture seule. `oneuptime <resource> --help` liste les sous-commandes d'une ressource.
 
 ## Voir les champs d'une ressource
 
@@ -81,7 +81,7 @@ oneuptime incident list -o json
 oneuptime incident list --all --fields title,currentIncidentState.name,createdAt -o json
 ```
 
-Une liste demande à OneUptime chaque champ de chaque enregistrement que la clé peut lire. `--fields` demande à la place ceux qu'il nomme, et, après un point, un champ d'un enregistrement lié, comme dans `currentIncidentState.name`. Un tableau affiche six champs ; le JSON les affiche tous (voir [Formats de sortie](/docs/cli/output-formats)). `--all` lit chaque page, 100 enregistrements à la fois, jusqu'à 100 000 ; `count` indique combien il y en a.
+Une liste demande à OneUptime chaque champ de chaque enregistrement que la clé peut lire. `--fields` demande à la place ceux qu'il nomme, et, après un point, un champ d'un enregistrement lié, comme dans `currentIncidentState.name`. Un tableau affiche six champs ; le JSON les affiche tous (voir [Formats de sortie](/docs/cli/output-formats)). `--all` lit chaque page, 100 enregistrements à la fois, jusqu'à 100 000 ; `count` indique combien il y en a. Les champs secrets, comme le secret d'une clé d'ingestion de télémétrie ou la clé d'une sonde, sont laissés de côté, sauf si `--fields` les nomme.
 
 Les étiquettes sont listées par nom plutôt que des plus récentes aux plus anciennes : les étiquettes dont le nom commence par un nombre viennent d'abord, dans l'ordre de ce nombre (`2. Team` avant `10. Owner`), puis les autres par ordre alphabétique. Les enregistrements que vous ordonnez en les faisant glisser, comme les états d'incident, sont listés dans cet ordre. Pour les lister dans un autre ordre, indiquez `--sort`.
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 La CLI affiche un seul nombre, le même dans un tableau et en JSON, qu'un script peut donc lire tel quel.
+
+## Compter des enregistrements par champ
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` prend d'un à trois champs, séparés par des virgules, et `oneuptime <resource> count-by-group --help` liste les champs selon lesquels une ressource se regroupe. La CLI affiche une ligne pour chaque valeur avec son nombre, les plus grands d'abord ; le JSON affiche la réponse de OneUptime, avec ses `groups` et `hasMore`. Au-delà de 1 000 groupes, elle affiche les 1 000 plus grands et indique qu'il y en a d'autres. Les enregistrements que la clé ne peut pas lire ne sont pas comptés.
 
 ## Dépannage
 

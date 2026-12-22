@@ -7,6 +7,7 @@ import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { mapKeysDefaultExpression } from "../../Types/AnalyticsDatabase/MapKeysColumn";
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import { JSONObject } from "../../Types/JSON";
@@ -18,6 +19,7 @@ import {
   MONITOR_STEP_ID_COLUMN,
   MONITOR_STEP_ID_COLUMN_DEFAULT_EXPRESSION,
 } from "../../Types/Monitor/MonitorStepIdColumn";
+import { attributeMapKeysSkipIndex } from "../../Types/AnalyticsDatabase/AttributeMapKeysIndex";
 
 export enum AggregationTemporality {
   Delta = "Delta",
@@ -373,6 +375,11 @@ export default class Metric extends AnalyticsBaseModel {
       type: TableColumnType.MapStringString,
       defaultValue: {},
       mapKeysColumn: "attributeKeys",
+      /*
+       * A bloom filter over the map's own keys, beside idx_attribute_keys
+       * until attributeKeys is dropped (AttributeMapKeysIndex, #12623).
+       */
+      additionalSkipIndexes: [attributeMapKeysSkipIndex()],
       accessControl: {
         read: [
           Permission.ProjectOwner,
@@ -500,6 +507,7 @@ export default class Metric extends AnalyticsBaseModel {
       description: "Attribute keys extracted from attributes",
       required: true,
       defaultValue: [],
+      defaultExpression: mapKeysDefaultExpression("attributes"),
       type: TableColumnType.ArrayText,
       skipIndex: {
         name: "idx_attribute_keys",

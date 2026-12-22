@@ -49,6 +49,35 @@ export interface NavItem {
   description?: string | undefined;
 }
 
+export interface MoreMenuHub {
+  /*
+   * Stable identifier for a cohesive product hub within a category (for
+   * example "containers-and-clusters" inside Infrastructure), so sibling
+   * platforms group cleanly without altering individual routes or ProductKeys.
+   */
+  id: string;
+  // In English, looked up where it is drawn unless isTitleTranslated is true.
+  title: string;
+  isTitleTranslated?: boolean | undefined;
+  // Short plain-English explanation of what this hub groups.
+  description?: string | undefined;
+  isDescriptionTranslated?: boolean | undefined;
+  icon?: IconProp | undefined;
+  iconColor?: string | undefined;
+}
+
+/*
+ * How many things a product holds that need someone (#12790), drawn beside
+ * its name wherever the menu draws it: red for things to fix, amber for
+ * things to watch. OneUptime Health's findings, in the Admin Dashboard.
+ */
+export interface MoreMenuItemAttention {
+  count: number;
+  tone: "danger" | "warning";
+  // What the count is, in the reader's words already: "2 things to fix".
+  label: string;
+}
+
 export interface MoreMenuItem {
   /*
    * In English, looked up where it is drawn: the bar, its breadcrumb, a
@@ -98,6 +127,15 @@ export interface MoreMenuItem {
    * up" beside its name in the products menu.
    */
   isNotSetUp?: boolean | undefined;
+  // Things in it that need someone, counted beside its name (#12790).
+  attention?: MoreMenuItemAttention | undefined;
+  /*
+   * Optional hub this product belongs to inside its category (e.g. Containers
+   * & Clusters inside Infrastructure). When idle, categories with hubs render
+   * cohesive hub cards instead of a flat wall of peer cards while keeping
+   * every product's direct route, pin button, and search aliases intact.
+   */
+  hub?: MoreMenuHub | undefined;
   /*
    * The plan that can use it, where the project's plan cannot: "Growth"
    * draws "Growth Plan" beside its name, before anyone opens it.
@@ -139,6 +177,13 @@ export interface ComponentProps {
    * returns zero product matches (#11668).
    */
   moreMenuNoResultsAction?:
+    | ((query: string, closeMenu: () => void) => ReactElement)
+    | undefined;
+  /*
+   * Optional action drawn in a footer strip continuously while a products-menu
+   * search query is non-empty (both with and without matching products, #11991).
+   */
+  moreMenuSearchFooterAction?:
     | ((query: string, closeMenu: () => void) => ReactElement)
     | undefined;
   moreMenuKeyboardHint?: string; // Keyboard hint shown in the menu footer
@@ -586,7 +631,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
         {isMobileMenuOpen && (
           <div
             ref={mobileMenuRef}
-            className="absolute top-full left-0 right-0 z-50 mt-1 transition-all duration-200 ease-in-out"
+            className="absolute top-full left-0 right-0 z-50 mt-1 origin-top ou-animate-menu-in"
           >
             <div
               className="bg-white rounded-lg shadow-lg px-3 py-3 space-y-1 border border-gray-200 overflow-y-auto overscroll-contain"
@@ -687,7 +732,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
               >
                 <Icon
                   icon={activeMoreItem.icon}
-                  className="mr-1.5 h-4 w-4 text-indigo-600 transition-transform duration-150 group-hover:scale-110"
+                  className="mr-1.5 h-4 w-4 text-indigo-600 transition-colors duration-150 ease-out"
                   thick={ThickProp.Thick}
                 />
                 {/*
@@ -706,7 +751,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
                 </span>
                 <Icon
                   icon={IconProp.ChevronDown}
-                  className={`ml-1.5 h-3 w-3 text-indigo-500 transition-transform duration-200 ${
+                  className={`ml-1.5 h-3 w-3 text-indigo-500 transition-transform duration-150 ease-out motion-reduce:transition-none ${
                     isMoreMenuVisible ? "rotate-180" : ""
                   }`}
                 />
@@ -730,7 +775,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
                 >
                   <Icon
                     icon={IconProp.Squares}
-                    className="mr-1.5 h-4 w-4 text-gray-500 transition-transform duration-150 group-hover:scale-110 group-hover:text-indigo-600"
+                    className="mr-1.5 h-4 w-4 text-gray-500 transition-colors duration-150 ease-out group-hover:text-indigo-600"
                     thick={ThickProp.Thick}
                   />
                   {/*
@@ -744,7 +789,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
                   </span>
                   <Icon
                     icon={IconProp.ChevronDown}
-                    className={`ml-1.5 h-3 w-3 text-gray-500 transition-transform duration-200 ${
+                    className={`ml-1.5 h-3 w-3 text-gray-500 transition-transform duration-150 ease-out motion-reduce:transition-none ${
                       isMoreMenuVisible ? "rotate-180" : ""
                     }`}
                   />
@@ -847,6 +892,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
             noResultsText={props.moreMenuNoResultsText}
             isNoResultsTextTranslated={props.isMoreMenuNoResultsTextTranslated}
             noResultsAction={props.moreMenuNoResultsAction}
+            searchFooterAction={props.moreMenuSearchFooterAction}
             showCommandKShortcutHint={!props.disableCommandKShortcut}
             keyboardHint={props.moreMenuKeyboardHint}
             isKeyboardHintTranslated={props.isMoreMenuKeyboardHintTranslated}

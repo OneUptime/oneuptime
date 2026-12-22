@@ -1,0 +1,169 @@
+<%#
+  The storefront-web Real User Monitoring overview in the Dashboard:
+  ResourceHeroLayout card, 5-column Core Web Vitals card, 4 golden metric
+  tiles, INP breakdown by route and a Page loads & JS errors trend chart.
+-%>
+<%
+  const specChips = ['web', 'Browser SDK v2.8', '14.2k sessions'];
+
+  const webVitals = [
+    { key: 'LCP', value: '1.8 s', status: 'Good', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', desc: 'Largest Contentful Paint' },
+    { key: 'INP', value: '248 ms', status: 'Needs work', pill: 'bg-amber-50 text-amber-700 ring-amber-200', desc: 'Interaction to Next Paint' },
+    { key: 'CLS', value: '0.04', status: 'Good', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', desc: 'Cumulative Layout Shift' },
+    { key: 'FCP', value: '0.9 s', status: 'Good', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', desc: 'First Contentful Paint' },
+    { key: 'TTFB', value: '210 ms', status: 'Good', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', desc: 'Time to First Byte' },
+  ];
+
+  const rumTiles = [
+    { label: 'Page loads', value: '84.2K', note: '+8% vs prev hour', bar: null, dot: 'bg-indigo-500' },
+    { label: 'Page load time (p95)', value: '2.14 s', note: 'navigation timing', bar: null, dot: 'bg-sky-500' },
+    { label: 'Error rate', value: '0.6%', note: '504 JS errors', bar: 'w-[12%] bg-emerald-500', dot: null },
+    { label: 'Sessions recorded', value: '14.2K', note: 'Session Replay active', bar: null, dot: 'bg-emerald-500' },
+  ];
+
+  const routeInp = [
+    { route: '/checkout', inp: '384 ms', status: 'Needs work', pill: 'bg-amber-50 text-amber-700 ring-amber-200', bar: 'w-[78%] bg-amber-400' },
+    { route: '/cart', inp: '262 ms', status: 'Needs work', pill: 'bg-amber-50 text-amber-700 ring-amber-200', bar: 'w-[56%] bg-amber-400' },
+    { route: '/products/:slug', inp: '142 ms', status: 'Good', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', bar: 'w-[34%] bg-emerald-500' },
+    { route: '/', inp: '98 ms', status: 'Good', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', bar: 'w-[22%] bg-emerald-500' },
+  ];
+-%>
+<div role="img" aria-label="The Real User Monitoring overview for storefront-web in OneUptime showing status Receiving data, service.name acme-storefront-web, and Browser SDK v2.8 across 14.2k sessions. Core Web Vitals report LCP 1.8 s Good, INP 248 ms Needs work, CLS 0.04 Good, FCP 0.9 s Good and TTFB 210 ms Good. Metric tiles show 84.2K page loads, 2.14 s p95 page load time, 0.6% error rate with 504 JS errors, and 14.2K recorded sessions. Bottom cards compare INP by route across checkout, cart, products and home alongside a page loads and JS errors trend chart.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Real User Monitoring <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="text-gray-700">storefront-web</span></div>
+
+      <!-- ResourceHeroLayout Card -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-gradient-to-r from-indigo-50 via-white to-white">
+        <div class="flex items-start justify-between gap-3 p-4">
+          <div class="flex min-w-0 items-start gap-3">
+            <span class="flex h-10 w-10 flex-none items-center justify-center rounded-lg bg-indigo-600/10 text-indigo-600 ring-1 ring-inset ring-indigo-200">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0121 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0112 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 013 12c0-1.605.42-3.113 1.157-4.418" /></svg>
+            </span>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="text-[17px] font-semibold text-gray-950">storefront-web</p>
+                <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Receiving data</span>
+              </div>
+              <p class="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-gray-500">
+                <span class="font-mono text-[10.5px] text-gray-600">service.name: acme-storefront-web</span>
+                <span class="text-gray-300">·</span>
+                <span>Last seen 2s ago</span>
+              </p>
+            </div>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] text-gray-600"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Auto-refresh: 30s</span>
+            <span class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] text-gray-600">Past 1 hour</span>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-indigo-100/80 bg-white/80 px-4 py-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <% specChips.forEach(function (chip) { -%>
+            <span class="rounded-md bg-gray-100/90 px-2 py-0.5 font-mono text-[10px] font-medium text-gray-700"><%= chip %></span>
+            <% }); -%>
+          </div>
+          <div class="flex items-center gap-2 text-[10.5px]">
+            <span class="rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">Overview</span>
+            <span class="text-gray-500">Pages</span>
+            <span class="text-gray-500">Web Vitals</span>
+            <span class="text-gray-500">Sessions</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Core Web Vitals Card (5-col) -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2">
+          <p class="text-[12.5px] font-semibold text-gray-950">Core Web Vitals</p>
+          <span class="text-[10px] text-gray-400">p75 across real user sessions</span>
+        </div>
+        <div class="grid grid-cols-5 divide-x divide-gray-100">
+          <% webVitals.forEach(function (v) { -%>
+          <div class="px-3 py-2.5">
+            <div class="flex items-center justify-between gap-1">
+              <span class="font-mono text-[10px] font-semibold text-gray-500"><%= v.key %></span>
+              <span class="rounded-full px-1.5 py-0.5 text-[9px] font-medium ring-1 ring-inset <%= v.pill %>"><%= v.status %></span>
+            </div>
+            <p class="mt-1 text-[16px] font-semibold leading-none tabular-nums text-gray-950"><%= v.value %></p>
+            <p class="mt-1 truncate text-[9.5px] text-gray-400"><%= v.desc %></p>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 4 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-4 divide-x divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <% rumTiles.forEach(function (tile) { -%>
+        <div class="px-3.5 py-2.5">
+          <p class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+          <p class="mt-1 text-[16px] font-semibold leading-none tabular-nums text-gray-950"><%= tile.value %></p>
+          <% if (tile.bar) { -%>
+          <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.bar %>"></div>
+          </div>
+          <p class="mt-1 truncate text-[10px] text-gray-500"><%= tile.note %></p>
+          <% } else { -%>
+          <p class="mt-1.5 flex items-center gap-1.5 truncate text-[10px] text-gray-500"><span class="h-1.5 w-1.5 flex-none rounded-full <%= tile.dot %>"></span><span class="truncate"><%= tile.note %></span></p>
+          <% } -%>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Bottom 2-col row: INP by route + Page loads & JS errors chart -->
+      <div class="mt-3 grid grid-cols-2 gap-3">
+        <!-- INP by route -->
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-3.5 py-2">
+            <p class="text-[12px] font-semibold text-gray-950">INP by route</p>
+            <span class="text-[10px] text-gray-400">p75 interaction latency</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% routeInp.forEach(function (row) { -%>
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2 text-[11px]">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="truncate font-mono text-[10.5px] font-medium text-gray-900"><%= row.route %></span>
+                  <span class="font-mono text-[10.5px] font-semibold tabular-nums text-gray-800"><%= row.inp %></span>
+                </div>
+                <div class="mt-1 h-1 w-full overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full <%= row.bar %>"></div>
+                </div>
+              </div>
+              <span class="flex-none rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= row.pill %>"><%= row.status %></span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Page loads & JS errors chart -->
+        <div class="rounded-xl border border-gray-200 bg-white p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-[12px] font-semibold text-gray-950">Page loads &amp; JS errors</p>
+            <div class="flex items-center gap-2.5 text-[10px] text-gray-500">
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-indigo-500"></span>Loads</span>
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-rose-500"></span>JS errors</span>
+            </div>
+          </div>
+          <svg class="mt-2.5 h-[112px] w-full" viewBox="0 0 360 112" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="mockRumLoadsGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" style="stop-color:#6366f1;stop-opacity:0.18" />
+                <stop offset="100%" style="stop-color:#6366f1;stop-opacity:0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="28" x2="360" y2="28" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="56" x2="360" y2="56" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="84" x2="360" y2="84" stroke="#f3f4f6" stroke-width="1" />
+            <path d="M0,56 L30,52 L60,54 L90,48 L120,44 L150,47 L180,40 L210,36 L240,38 L270,32 L300,30 L330,26 L360,24 L360,112 L0,112 Z" fill="url(#mockRumLoadsGrad)" />
+            <polyline fill="none" stroke="#6366f1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,56 30,52 60,54 90,48 120,44 150,47 180,40 210,36 240,38 270,32 300,30 330,26 360,24" />
+            <polyline fill="none" stroke="#f43f5e" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,104 30,103 60,104 90,103 120,102 150,104 180,103 210,100 240,98 270,102 300,103 330,103 360,102" />
+          </svg>
+          <div class="mt-1 flex justify-between font-mono text-[9.5px] text-gray-400"><span>17:00</span><span>17:20</span><span>17:40</span><span>18:00</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

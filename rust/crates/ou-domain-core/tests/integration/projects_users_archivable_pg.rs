@@ -1,0 +1,1812 @@
+//! Live PostgreSQL integration tests for:
+//! - `#14486` Finding 6: User & TeamMember & MemberOnboarding API contracts
+//! - `#14486` Finding 7: Narrow SQL `UPDATE`s never clobber concurrent counters/balances
+//! - `#14407` #2 item 12: Billing metered `extend_trial` error propagation
+//! - `#16132`/`#16133`/`#16137`: Auth/Enterprise/GlobalConfig live PG regressions.
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
+use chrono::Utc;
+use http_body_util::BodyExt;
+use ou_auth::server_sending::SeatLimitChecker;
+use ou_auth::AuthError;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_billing::{
+    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
+};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{
+    CreateBy, DbError, InteractionProps, PermissionScope, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_core::hooks::TeamMemberHooks;
+use ou_domain_core::pg_store::{SIGNED_IN_WITHOUT_SSO_REASON, SIGN_IN_SETTINGS_CLEARED_REASON};
+use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore, UserStore};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, ModelHookDeps, UserSeatLimitChecker,
+};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_log::EmailLogRow;
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading, ServerEmailSettings,
+};
+use ou_notifications::email_store::EmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::notification_records::NotificationRecords;
+use ou_testkit::or_skip;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row as _};
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const JWT_SECRET: &str = "projects-users-archivable-pg-jwt-secret";
+const ENCRYPTION_SECRET: &str = "projects-users-archivable-pg-enc-secret";
+
+const PROJECT_A: &str = "11111111-1111-4111-8111-111111111111";
+const PROJECT_B: &str = "22222222-2222-4222-8222-222222222222";
+
+const MASTER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const OWNER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const EDITOR: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const SCOPED_REMOVER: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const TARGET: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const PENDING_USER: &str = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+const NO_READ_USER: &str = "99999999-9999-4999-8999-999999999999";
+
+const TEAM_ALPHA: &str = "77777777-7777-4777-8777-777777777771";
+const TEAM_BETA: &str = "77777777-7777-4777-8777-777777777772";
+const TEAM_OTHER_PROJ: &str = "77777777-7777-4777-8777-777777777773";
+
+fn parse_id(s: &str) -> Result<Uuid, Box<dyn std::error::Error>> {
+    Ok(Uuid::parse_str(s)?)
+}
+
+/// Billing stub that succeeds on flat-fee `extend_trial` and fails on the metered
+/// subscription so we can verify `#14407` #2 item 12 propagates metered errors.
+#[derive(Debug)]
+struct FailingMeteredTrialBilling;
+
+#[async_trait]
+impl BillingProvider for FailingMeteredTrialBilling {
+    async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn subscribe_to_plan(
+        &self,
+        _: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(false)
+    }
+
+    async fn change_plan(
+        &self,
+        _: &str,
+        _: &[SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn pay_invoice(&self, _: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn extend_trial(
+        &self,
+        subscription_id: &str,
+        days: u32,
+        now_unix_secs: i64,
+    ) -> Result<i64, BillingError> {
+        if subscription_id == "sub_metered_fail" {
+            return Err(BillingError::StripeApi {
+                status: 502,
+                message: "Stripe metered trial extension failed".to_string(),
+            });
+        }
+        Ok(now_unix_secs + i64::from(days) * 86_400)
+    }
+
+    async fn cancel_subscription(&self, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Ok(0)
+    }
+
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn get_subscription(&self, _: &str) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Ok(SubscriptionStatus::Trialing)
+    }
+
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Ok(SubscriptionStatusPage {
+            subscriptions: Vec::new(),
+            has_more: false,
+        })
+    }
+
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(true)
+    }
+
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Ok("seti_test".to_string())
+    }
+
+    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        _: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+}
+
+struct TestHarness {
+    app: Router,
+    master_jwt: String,
+    master_session_id: String,
+    reauthentication: Arc<dyn ou_domain_core::reauthentication::ReauthenticationStore>,
+    owner_jwt: String,
+    editor_jwt: String,
+    scoped_remover_jwt: String,
+}
+
+async fn seed_and_build(
+    pool: &PgPool,
+    billing_provider: Option<Arc<dyn BillingProvider>>,
+) -> Result<TestHarness, Box<dyn std::error::Error>> {
+    seed_and_build_with(pool, billing_provider, |_| {}).await
+}
+
+/// `seed_and_build`, with the server's state changed by `customize` before it serves.
+async fn seed_and_build_with(
+    pool: &PgPool,
+    billing_provider: Option<Arc<dyn BillingProvider>>,
+    customize: impl FnOnce(&mut CoreDomainState),
+) -> Result<TestHarness, Box<dyn std::error::Error>> {
+    for (uid, email, name, is_master, password) in [
+        (
+            MASTER,
+            "master@acme.test",
+            "Master Admin",
+            true,
+            Some("hash"),
+        ),
+        (OWNER, "owner@acme.test", "Olive Owner", false, Some("hash")),
+        (
+            EDITOR,
+            "editor@acme.test",
+            "Eddie Editor",
+            false,
+            Some("hash"),
+        ),
+        (
+            SCOPED_REMOVER,
+            "scoped@acme.test",
+            "Sam Scoped",
+            false,
+            Some("hash"),
+        ),
+        (
+            TARGET,
+            "target@acme.test",
+            "Taylor Target",
+            false,
+            Some("hash"),
+        ),
+        (
+            PENDING_USER,
+            "pending@acme.test",
+            "Secret Real Name",
+            false,
+            None,
+        ),
+        (
+            NO_READ_USER,
+            "noread@acme.test",
+            "Nora NoRead",
+            false,
+            Some("hash"),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "password", "isEmailVerified",
+               "isMasterAdmin", "isBlocked", "enableTwoFactorAuth", "version")
+               VALUES ($1, $2, $3, $4, $5, true, $6, false, false, 1)"#,
+        )
+        .bind(parse_id(uid)?)
+        .bind(email)
+        .bind(name)
+        .bind(format!("u-{uid}"))
+        .bind(password)
+        .bind(is_master)
+        .execute(pool)
+        .await?;
+    }
+
+    for (pid, name, slug) in [
+        (PROJECT_A, "Alpha Project", "alpha-project"),
+        (PROJECT_B, "Beta Project", "beta-project"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdByUserId", "version",
+               "incidentCounter", "smsOrCallCurrentBalanceInUSDCents",
+               "paymentProviderCustomerId", "paymentProviderSubscriptionId",
+               "paymentProviderMeteredSubscriptionId", "paymentProviderSubscriptionStatus")
+               VALUES ($1, $2, $3, $4, 1, 42, 5000, 'cus_test', 'sub_flat_ok', 'sub_metered_fail', 'active')"#,
+        )
+        .bind(parse_id(pid)?)
+        .bind(name)
+        .bind(slug)
+        .bind(parse_id(OWNER)?)
+        .execute(pool)
+        .await?;
+    }
+
+    for (tid, pid, name, slug) in [
+        (TEAM_ALPHA, PROJECT_A, "Alpha Team", "alpha-team"),
+        (TEAM_BETA, PROJECT_A, "Beta Team", "beta-team"),
+        (TEAM_OTHER_PROJ, PROJECT_B, "Gamma Team", "gamma-team"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version")
+               VALUES ($1, $2, $3, $4, 1)"#,
+        )
+        .bind(parse_id(tid)?)
+        .bind(parse_id(pid)?)
+        .bind(name)
+        .bind(slug)
+        .execute(pool)
+        .await?;
+    }
+
+    // Seed memberships:
+    // - OWNER, EDITOR, SCOPED_REMOVER, NO_READ_USER in TEAM_ALPHA
+    // - TARGET in TEAM_ALPHA, TEAM_BETA (PROJECT_A) and TEAM_OTHER_PROJ (PROJECT_B)
+    // - PENDING_USER invited (unaccepted) to TEAM_ALPHA with inviteeName = 'Invited Friend'
+    for (pid, tid, uid) in [
+        (PROJECT_A, TEAM_ALPHA, OWNER),
+        (PROJECT_A, TEAM_ALPHA, EDITOR),
+        (PROJECT_A, TEAM_ALPHA, SCOPED_REMOVER),
+        (PROJECT_A, TEAM_ALPHA, NO_READ_USER),
+        (PROJECT_A, TEAM_ALPHA, TARGET),
+        (PROJECT_A, TEAM_BETA, TARGET),
+        (PROJECT_B, TEAM_OTHER_PROJ, TARGET),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("projectId", "teamId", "userId", "hasAcceptedInvitation", "version")
+               VALUES ($1, $2, $3, true, 1)"#,
+        )
+        .bind(parse_id(pid)?)
+        .bind(parse_id(tid)?)
+        .bind(parse_id(uid)?)
+        .execute(pool)
+        .await?;
+    }
+
+    // Make SCOPED_REMOVER an owner of TEAM_ALPHA (and not TEAM_BETA).
+    sqlx::query(
+        r#"INSERT INTO "TeamOwnerUser" ("projectId", "ownedTeamId", "userId", "version")
+           VALUES ($1, $2, $3, 1)"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(TEAM_ALPHA)?)
+    .bind(parse_id(SCOPED_REMOVER)?)
+    .execute(pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    for pid in [PROJECT_A, PROJECT_B] {
+        resolver.add_project(ProjectAuthState {
+            project_id: pid.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+
+    let master_session_id = Uuid::new_v4().to_string();
+    let sign_with_session =
+        |uid: &str, is_master: bool, sid: String| -> Result<String, Box<dyn std::error::Error>> {
+            resolver.set_user_global_permissions(
+                uid,
+                UserGlobalAccessPermission {
+                    project_ids: vec![PROJECT_A.to_string(), PROJECT_B.to_string()],
+                    global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+                },
+            );
+            Ok(resolver.sign_user_jwt(&UserSessionClaims {
+                user_id: uid.to_string(),
+                is_master_admin: is_master,
+                session_id: Some(sid),
+                exp: Some(4_102_444_800),
+            })?)
+        };
+    let sign = |uid: &str, is_master: bool| -> Result<String, Box<dyn std::error::Error>> {
+        sign_with_session(uid, is_master, Uuid::new_v4().to_string())
+    };
+
+    let master_jwt = sign_with_session(MASTER, true, master_session_id.clone())?;
+    let owner_jwt = sign(OWNER, false)?;
+    let editor_jwt = sign(EDITOR, false)?;
+    let scoped_remover_jwt = sign(SCOPED_REMOVER, false)?;
+
+    resolver.set_user_tenant_permissions(
+        OWNER,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    resolver.set_user_tenant_permissions(
+        EDITOR,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::allow("EditProject"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    resolver.set_user_tenant_permissions(
+        SCOPED_REMOVER,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadTeam"),
+                UserPermission::allow("ReadTeamMember"),
+                UserPermission::allow("DeleteTeamMember")
+                    .with_scope(PermissionScope::Owned)
+                    .with_team(TEAM_ALPHA, Some("Alpha Team")),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    resolver.set_user_tenant_permissions(
+        NO_READ_USER,
+        PROJECT_A,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ReadProjectMonitor")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENCRYPTION_SECRET));
+    let config = CoreDomainConfig {
+        encryption_secret: ENCRYPTION_SECRET.to_string(),
+        billing_enabled: billing_provider.is_some(),
+        ..CoreDomainConfig::default()
+    };
+    let mut state = CoreDomainState::with_in_memory_providers(config, resolver, store);
+    if let Some(provider) = billing_provider {
+        state.billing_provider = Some(provider);
+    }
+    customize(&mut state);
+    let reauthentication = Arc::clone(&state.reauthentication);
+    let state = Arc::new(state);
+    let app = build_router(state);
+
+    Ok(TestHarness {
+        app,
+        master_jwt,
+        master_session_id,
+        reauthentication,
+        owner_jwt,
+        editor_jwt,
+        scoped_remover_jwt,
+    })
+}
+
+async fn send_json(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    project_id: Option<&str>,
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = bearer {
+        builder = builder.header("authorization", format!("Bearer {tok}"));
+    }
+    if let Some(pid) = project_id {
+        builder = builder.header(HEADER_PROJECT_ID, pid);
+    }
+    let req = if let Some(v) = body {
+        builder = builder.header("content-type", "application/json");
+        builder.body(Body::from(serde_json::to_vec(&v)?))?
+    } else {
+        builder.body(Body::empty())?
+    };
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    Ok((status, val))
+}
+
+#[tokio::test]
+async fn users_teams_onboarding_narrow_updates_and_billing_errors_on_postgres() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, Some(Arc::new(FailingMeteredTrialBilling))).await?;
+
+    // Insert a pending TeamMember + EmailLog failure for PENDING_USER.
+    let pending_tm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId",
+           "hasAcceptedInvitation", "inviteeName", "inviteeEmail", "version")
+           VALUES ($1, $2, $3, $4, false, 'Invited Friend', 'pending@acme.test', 1)"#,
+    )
+    .bind(pending_tm_id)
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(TEAM_ALPHA)?)
+    .bind(parse_id(PENDING_USER)?)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "EmailLog" ("projectId", "userId", "toEmail", "subject", "templateType", "status", "statusMessage", "version")
+           VALUES ($1, $2, 'pending@acme.test', 'You have been invited to Alpha Project on OneUptime',
+                   'InviteMember', 'Error', '550 5.1.1 Mailbox does not exist', 1)"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(PENDING_USER)?)
+    .execute(&pool)
+    .await?;
+
+    // 1. POST /api/user/bulk-update-profiles sets isCompanyPhoneNumberAddedByAdmin = true on phone change.
+    let (st, bulk_res) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/user/bulk-update-profiles",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({
+            "csvText": "email,name,companyPhoneNumber,timezone,language\ntarget@acme.test,Taylor Updated,+14155550199,America/New_York,fr\nbrandnew@acme.test,Brand New,+14155550188,UTC,en\nbad-email,X,,UTC,en\n",
+            "createMissingUsers": true,
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "bulk-update-profiles failed: {bulk_res}"
+    );
+    assert_eq!(bulk_res["updatedCount"], 1);
+    assert_eq!(bulk_res["createdCount"], 1);
+    assert_eq!(bulk_res["failed"].as_array().map(Vec::len), Some(1));
+
+    let (phone, added_by_admin, lang): (Option<String>, Option<bool>, Option<String>) =
+        sqlx::query_as(
+            r#"SELECT "companyPhoneNumber", "isCompanyPhoneNumberAddedByAdmin", "language"
+               FROM "User" WHERE "_id" = $1"#,
+        )
+        .bind(parse_id(TARGET)?)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(phone.as_deref(), Some("+14155550199"));
+    assert_eq!(added_by_admin, Some(true));
+    assert_eq!(lang.as_deref(), Some("fr"));
+
+    // 2. POST /api/user/:userId/projects groups by project, sorts, and paginates.
+    let (st, proj_res) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/user/{TARGET}/projects?skip=0&limit=1"),
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "user projects failed: {proj_res}");
+    assert_eq!(proj_res["count"], 2);
+    assert_eq!(proj_res["limit"], 1);
+    assert_eq!(proj_res["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(proj_res["data"][0]["project"]["name"], "Alpha Project");
+    assert_eq!(proj_res["data"][0]["teamCount"], 2);
+
+    // 3. POST /api/team-member/search-members respects pending privacy (does not leak User.name).
+    let (st, leak_check) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/search-members",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "text": "Secret Real" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(leak_check["members"], json!([]));
+
+    let (st, invitee_match) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/search-members",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "text": "Invited Friend" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(invitee_match["members"][0]["userId"], PENDING_USER);
+    assert_eq!(invitee_match["members"][0]["name"], "Invited Friend");
+
+    // 4. POST /api/team-member/not-signed-up works for master admin WITHOUT a tenant header.
+    let (st, nsu) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/not-signed-up",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({ "teamMemberIds": [pending_tm_id.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "not-signed-up failed: {nsu}");
+    assert_eq!(nsu["teamMemberIds"], json!([pending_tm_id.to_string()]));
+
+    // 5. POST /api/team-member/invitation-emails-not-sent & -in-projects read EmailLog errors.
+    let (st, not_sent) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/invitation-emails-not-sent",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "userIds": [PENDING_USER] })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "invitation-emails-not-sent failed: {not_sent}"
+    );
+    assert_eq!(not_sent["people"][0]["userId"], PENDING_USER);
+    assert_eq!(
+        not_sent["people"][0]["statusMessage"],
+        "550 5.1.1 Mailbox does not exist"
+    );
+
+    let (st, not_sent_all) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/invitation-emails-not-sent-in-projects",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({
+            "invitees": [{ "projectId": PROJECT_A, "userId": PENDING_USER }]
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "invitation-emails-not-sent-in-projects failed: {not_sent_all}"
+    );
+    assert_eq!(not_sent_all["invitees"][0]["projectId"], PROJECT_A);
+    assert_eq!(not_sent_all["invitees"][0]["userId"], PENDING_USER);
+
+    // 6. POST /api/team-member/project-removal-reach reports out-of-reach Beta Team for SCOPED_REMOVER.
+    let (st, reach) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/project-removal-reach",
+        Some(&h.scoped_remover_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "userIds": [TARGET] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "project-removal-reach failed: {reach}");
+    assert_eq!(reach["people"].as_array().map(Vec::len), Some(1));
+    assert_eq!(reach["people"][0]["userId"], TARGET);
+    assert_eq!(reach["people"][0]["hasTeamInReach"], true);
+    assert_eq!(reach["people"][0]["teamNames"], json!(["Beta Team"]));
+
+    // 7. Member onboarding allows EditProject permission & performs narrow SQL UPDATE without
+    //    clobbering concurrent incidentCounter or smsOrCallCurrentBalanceInUSDCents (`#14486` #7).
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "incidentCounter" = 777, "smsOrCallCurrentBalanceInUSDCents" = 9876
+           WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .execute(&pool)
+    .await?;
+
+    let (st, ob) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/member-onboarding/config",
+        Some(&h.editor_jwt),
+        Some(PROJECT_A),
+        Some(json!({
+            "openForNewMembersOnJoin": true,
+            "phoneStepMode": "optional",
+            "customInstructionsTitle": "Hello SRE!",
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "EditProject must allow onboarding config: {ob}"
+    );
+    assert_eq!(ob["canEditConfig"], true);
+    assert_eq!(ob["config"]["customInstructionsTitle"], "Hello SRE!");
+
+    // Visibility & pins narrow UPDATEs must also preserve concurrent counters & balances.
+    let (st, _) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/project-products/visibility",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "hidden": ["logs"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/project-products/pins",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "pinned": ["incidents"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (counter, balance): (Option<i32>, Option<i32>) = sqlx::query_as(
+        r#"SELECT "incidentCounter", "smsOrCallCurrentBalanceInUSDCents"
+           FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        counter,
+        Some(777),
+        "narrow updates must never clobber incidentCounter"
+    );
+    assert_eq!(
+        balance,
+        Some(9876),
+        "narrow updates must never clobber smsOrCallCurrentBalanceInUSDCents"
+    );
+
+    // 8. `#14407` #2 item 12: failing metered subscription `extend_trial` propagates error!
+    let future_iso = (Utc::now() + chrono::Duration::days(14)).to_rfc3339();
+    let (st, ext_err) = send_json(
+        &h.app,
+        Method::PUT,
+        &format!("/api/project/{PROJECT_A}/extend-trial"),
+        Some(&h.master_jwt),
+        None,
+        Some(json!({ "data": { "trialEndsAt": future_iso } })),
+    )
+    .await?;
+    assert!(
+        st.is_client_error() || st.is_server_error(),
+        "metered extend_trial failure must propagate instead of succeeding: {st} {ext_err}"
+    );
+
+    Ok(())
+}
+
+/// `#14406` Finding 2: generic `GET|POST /<model>/:id/usage` and `POST /<model>/usage`
+/// routes across archivable value tables report Refused/Cleared/Deleted/RemovedFromList/Personal
+/// consequences accurately and enforce read permissions.
+/// The project's products answer, as its owner reads it.
+async fn project_products(
+    h: &TestHarness,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    send_json(
+        &h.app,
+        Method::GET,
+        "/api/project-products",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await
+}
+
+/// A server started with `SERVER_PRODUCTS` whose admin has not saved the Products page yet -
+/// `GlobalConfig.serverProducts` is NULL - runs with the products it names on and the rest off,
+/// as Node's `ServerProducts` reads it (#14568): the project's products answer says so, and
+/// pinning a product the server has off is refused. Once an admin saves, what they saved holds.
+#[tokio::test]
+async fn the_starting_value_of_server_products_holds_until_an_admin_saves() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version", "serverProducts")
+           VALUES ($1, NOW(), NOW(), 1, NULL)
+           ON CONFLICT ("_id") DO UPDATE SET "serverProducts" = NULL"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let h = seed_and_build_with(&pool, None, |state| {
+        state.server_products_env = "monitors".to_string();
+    })
+    .await?;
+
+    let (st, answer) = project_products(&h).await?;
+    assert_eq!(st, StatusCode::OK, "{answer}");
+    let off = answer["offOnServer"]
+        .as_object()
+        .ok_or("offOnServer is an object")?;
+    for product in ["incidents", "status-pages", "on-call", "logs"] {
+        assert_eq!(
+            off.get(product),
+            Some(&json!("switched-off")),
+            "{product} is off until an admin saves: {answer}"
+        );
+    }
+    assert!(
+        !off.contains_key("monitors"),
+        "the product SERVER_PRODUCTS names is on: {answer}"
+    );
+
+    // A product the server has off cannot be pinned.
+    let (st, refused) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/project-products/pins",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "pinned": ["incidents"] })),
+    )
+    .await?;
+    assert_eq!(
+        (st, refused["message"].as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("Incidents is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.")
+        ),
+        "pinning a product that is off: {refused}"
+    );
+    let (st, pinned) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/project-products/pins",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "pinned": ["monitors"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{pinned}");
+
+    // What an admin saved holds over the starting value: nothing off.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverProducts" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(json!({ "off": [], "changedAt": "2026-12-19T08:00:00.000Z" }))
+        .execute(&pool)
+        .await?;
+    let (st, answer) = project_products(&h).await?;
+    assert_eq!(st, StatusCode::OK, "{answer}");
+    assert_eq!(answer["offOnServer"], json!({}), "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn wave4g_shared_names_unique_names_used_by_and_oss_check_in() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+
+    // 1. Seed two monitors with matching normalized names ("API Gateway" and "  api   gateway ")
+    let ms_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, priority)
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+    )
+    .bind(ms_id)
+    .bind(Uuid::parse_str(PROJECT_A)?)
+    .execute(&pool)
+    .await?;
+    let m1 = Uuid::new_v4();
+    let m2 = Uuid::new_v4();
+    for (mid, name, slug) in [
+        (m1, "API Gateway", "api-gateway-1"),
+        (m2, "  api   gateway ", "api-gateway-2"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" (_id, version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+               VALUES ($1, 1, $2, $3, $4, 'API', $5)"#,
+        )
+        .bind(mid)
+        .bind(Uuid::parse_str(PROJECT_A)?)
+        .bind(name)
+        .bind(slug)
+        .bind(ms_id)
+        .execute(&pool)
+        .await?;
+    }
+
+    // GET /api/shared-names/Monitor returns the twin group + createdAt map
+    let (st, shared) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/shared-names/Monitor",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "shared-names failed: {shared}");
+    assert_eq!(shared["groups"].as_array().map(Vec::len), Some(1));
+    assert_eq!(shared["groups"][0].as_array().map(Vec::len), Some(2));
+    assert!(shared["createdAt"].is_object());
+
+    // GET /api/unique-names/check reports takenBy for "API Gateway"
+    let (st, check) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/unique-names/check?tableName=Monitor&name=API%20Gateway",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "unique-names/check failed: {check}");
+    assert_eq!(check["isRequired"], false);
+    assert!(check["takenBy"]["id"].is_string());
+
+    // GET /api/unique-names/duplicates reports Monitor duplicates
+    let (st, dups) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/unique-names/duplicates",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "unique-names/duplicates failed: {dups}");
+    assert!(dups["kinds"].as_array().is_some_and(|ks| ks
+        .iter()
+        .any(|k| k["tableName"] == "Monitor" && k["groupCount"] == 1)));
+
+    // 2. GET /api/project-server-impact returns the three nullable areas
+    let (st, impact) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/project-server-impact",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "project-server-impact failed: {impact}");
+    assert!(impact["telemetryDelayed"].is_null());
+    assert!(impact["notificationsDelayed"].is_null());
+    assert!(impact["monitorsCheckedLate"].is_null());
+
+    // 3. POST /api/open-source-deployment/register & /check-in
+    let (st, _) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/open-source-deployment/register",
+        None,
+        None,
+        Some(json!({
+            "instanceUrl": "https://status.acme-prod.io/",
+            "oneuptimeVersion": "18.7.0",
+            "email": "ops@acme-prod.io",
+            "name": "Acme Ops",
+            "companyName": "Acme Corp",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/open-source-deployment/check-in",
+        None,
+        None,
+        Some(json!({
+            "instanceUrl": "https://status.acme-prod.io",
+            "oneuptimeVersion": "18.8.0",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let stored_ver: String = sqlx::query_scalar(
+        r#"SELECT "oneuptimeVersion" FROM "OpenSourceDeployment" WHERE "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored_ver, "18.8.0");
+
+    // 4. GET /api/used-by/monitor/:id & POST /api/used-by/monitor
+    let sp_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Main Status', 'main-status')"#,
+    )
+    .bind(sp_id)
+    .bind(Uuid::parse_str(PROJECT_A)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" (_id, version, "projectId", "statusPageId", "monitorId", "displayName", "order")
+           VALUES ($1, 1, $2, $3, $4, 'API', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::parse_str(PROJECT_A)?)
+    .bind(sp_id)
+    .bind(m1)
+    .execute(&pool)
+    .await?;
+
+    let (st, used) = send_json(
+        &h.app,
+        Method::GET,
+        &format!("/api/used-by/monitor/{m1}"),
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "used-by summary failed: {used}");
+    assert!(used["groups"].as_array().is_some_and(|gs| gs
+        .iter()
+        .any(|g| g["relation"] == "MonitorStatusPages" && g["count"] == 1)));
+
+    let (st, bulk) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/used-by/monitor",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "recordIds": [m1.to_string(), m2.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "used-by bulk failed: {bulk}");
+    assert_eq!(bulk["recordCount"], 2);
+
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct StubInviteEmailStore {
+    logs: Mutex<Vec<EmailLogRow>>,
+}
+
+#[async_trait]
+impl NotificationRecords for StubInviteEmailStore {
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    async fn record_send_result(
+        &self,
+        _timeline_id: &str,
+        _succeeded: bool,
+        _status_message: &str,
+    ) -> Result<bool, DbError> {
+        Ok(true)
+    }
+}
+
+#[async_trait]
+impl EmailStore for StubInviteEmailStore {
+    async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
+        Ok(Some(ServerEmailSettings {
+            smtp_host: Some("smtp.acme.test".to_string()),
+            smtp_port: Some(587),
+            smtp_from_email: Some("noreply@acme.test".to_string()),
+            smtp_from_name: Some("OneUptime".to_string()),
+            ..ServerEmailSettings::default()
+        }))
+    }
+
+    async fn create_email_log(&self, row: &EmailLogRow) -> Result<(), DbError> {
+        self.logs.lock().push(row.clone());
+        Ok(())
+    }
+
+    async fn create_server_email_log(&self, _row: PgRow) -> Result<(), DbError> {
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct CapturingInviteTransport {
+    sent: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+#[async_trait]
+impl MailTransport for CapturingInviteTransport {
+    fn provider_name(&self) -> &'static str {
+        "CapturingInviteSMTP"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.sent.lock().push((
+            message.to.clone(),
+            message.subject.clone(),
+            message.html.clone(),
+        ));
+        Ok(Some("captured-invite-msg-id".to_string()))
+    }
+}
+
+#[derive(Debug, Default)]
+struct CapturingInviteTransports {
+    sent: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+#[async_trait]
+impl MailTransports for CapturingInviteTransports {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(CapturingInviteTransport {
+            sent: Arc::clone(&self.sent),
+        }))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(CapturingInviteTransport {
+            sent: Arc::clone(&self.sent),
+        })
+    }
+}
+
+#[tokio::test]
+async fn team_member_invitation_hook_and_resend_report_truthful_delivery_result() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+
+    // 1. Seed a pending TeamMember row in PROJECT_A for PENDING_USER.
+    let pending_tm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember"
+           ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeEmail", "version")
+           VALUES ($1, $2, $3, $4, false, 'pending@acme.test', 1)"#,
+    )
+    .bind(pending_tm_id)
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(TEAM_ALPHA)?)
+    .bind(parse_id(PENDING_USER)?)
+    .execute(&pool)
+    .await?;
+
+    // 2. Resending invitation on live PG without configured SMTP must truthfully return sent=false
+    //    and log the InviteMember.hbs failure in EmailLog so invitation-emails-not-sent surfaces it.
+    let (st, resend_body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/team-member/{pending_tm_id}/resend-invitation"),
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "resend failed: {resend_body}");
+    assert_eq!(resend_body["sent"], json!(false));
+    assert_eq!(resend_body["email"], json!("pending@acme.test"));
+
+    let email_log_row = sqlx::query(
+        r#"SELECT "templateType", "status"
+           FROM "EmailLog"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(parse_id(PROJECT_A)?)
+    .bind(parse_id(PENDING_USER)?)
+    .fetch_one(&pool)
+    .await?;
+    let template_type: Option<String> = email_log_row.try_get("templateType")?;
+    let log_status: Option<String> = email_log_row.try_get("status")?;
+    assert_eq!(template_type.as_deref(), Some("InviteMember.hbs"));
+    assert_eq!(log_status.as_deref(), Some("Error"));
+
+    let (st, not_sent) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/team-member/invitation-emails-not-sent",
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        Some(json!({ "userIds": [PENDING_USER] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "not-sent failed: {not_sent}");
+    assert_eq!(
+        not_sent["people"].as_array().map(Vec::len),
+        Some(1),
+        "failed InviteMember.hbs email must be surfaced by invitation-emails-not-sent: {not_sent}"
+    );
+
+    // 3. TeamMemberHooks::on_create_success with a live capturing MailService renders InviteMember.hbs
+    //    and sets invitationEmailSent = true; without configured SMTP on live PG it sets false.
+    let store = Arc::new(StubInviteEmailStore::default());
+    let transports = Arc::new(CapturingInviteTransports::default());
+    let mail = Arc::new(MailService::new(
+        store.clone(),
+        transports.clone(),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    ));
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(
+        "TeamMember",
+        Arc::new(TeamMemberHooks::default().with_mail_service(mail)),
+    )?;
+    let cfg = PgServiceConfig {
+        hooks,
+        encryption_secret: ENCRYPTION_SECRET.to_string(),
+        ..PgServiceConfig::default()
+    };
+    let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+    let tm_table = find_table("TeamMember").ok_or("TeamMember table")?;
+
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(PROJECT_A));
+    data.insert("teamId".to_string(), json!(TEAM_BETA));
+    data.insert("hasAcceptedInvitation".to_string(), json!(false));
+    let mut create_by = CreateBy::new(data, InteractionProps::root());
+    create_by
+        .misc_data_props
+        .insert("email".to_string(), json!("newinvitee@acme.test"));
+    let created = svc.create_with(tm_table, create_by).await?.record;
+    assert_eq!(created.get("invitationEmailSent"), Some(&json!(true)));
+
+    {
+        let sent_msgs = transports.sent.lock();
+        assert_eq!(sent_msgs.len(), 1);
+        assert_eq!(sent_msgs[0].0, "newinvitee@acme.test");
+        assert!(sent_msgs[0].1.contains("Alpha Project"));
+        assert!(
+            sent_msgs[0].2.contains("/accounts/register?email&#x3D;")
+                || sent_msgs[0].2.contains("/accounts/register?email="),
+            "expected registration link in rendered InviteMember.hbs email"
+        );
+        assert!(sent_msgs[0].2.contains("Create Your Account"));
+    }
+
+    // And with default live PG TeamMemberHooks (no SMTP configured), invitationEmailSent is truthfully false.
+    let mut hooks_no_smtp = PgHookRegistry::new();
+    hooks_no_smtp.register("TeamMember", Arc::new(TeamMemberHooks::default()))?;
+    let cfg_no_smtp = PgServiceConfig {
+        hooks: hooks_no_smtp,
+        encryption_secret: ENCRYPTION_SECRET.to_string(),
+        ..PgServiceConfig::default()
+    };
+    let svc_no_smtp = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        cfg_no_smtp,
+    );
+    let mut data2 = Map::new();
+    data2.insert("projectId".to_string(), json!(PROJECT_A));
+    data2.insert("teamId".to_string(), json!(TEAM_BETA));
+    data2.insert("hasAcceptedInvitation".to_string(), json!(false));
+    let mut create_by2 = CreateBy::new(data2, InteractionProps::root());
+    create_by2
+        .misc_data_props
+        .insert("email".to_string(), json!("nosmtp@acme.test"));
+    let created2 = svc_no_smtp.create_with(tm_table, create_by2).await?.record;
+    assert_eq!(created2.get("invitationEmailSent"), Some(&json!(false)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postgres() -> TestResult
+{
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    h.reauthentication
+        .set(
+            &format!("reauthentication:confirmed:{}", h.master_session_id),
+            json!({ "userId": MASTER, "confirmedAt": Utc::now().timestamp_millis() }).to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
+
+    // 1. Seed a live magic link token on TARGET, then run POST /api/user/:id/set-password.
+    sqlx::query(
+        r#"UPDATE "User"
+           SET "magicLinkToken" = 'hashed-magic-1',
+               "magicLinkExpires" = now() + interval '15 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .execute(&pool)
+    .await?;
+
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/user/{TARGET}/set-password"),
+        Some(&h.master_jwt),
+        None,
+        Some(json!({ "password": "Brand-New-Strong-Admin-Pass-99!" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "admin set-password failed: {body}");
+
+    let (tok, exp): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "magicLinkToken", "magicLinkExpires" FROM "User" WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((tok, exp), (None, None));
+
+    // 2. Re-seed a live magic link token on TARGET, then run POST /api/user/:id/clear-local-sign-in.
+    sqlx::query(
+        r#"UPDATE "User"
+           SET "magicLinkToken" = 'hashed-magic-2',
+               "magicLinkExpires" = now() + interval '15 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .execute(&pool)
+    .await?;
+
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/user/{TARGET}/clear-local-sign-in"),
+        Some(&h.master_jwt),
+        None,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "clear-local-sign-in failed: {body}");
+
+    let (tok, exp): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "magicLinkToken", "magicLinkExpires" FROM "User" WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((tok, exp), (None, None));
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FullEnterpriseSeatLimit(&'static str);
+
+#[async_trait]
+impl SeatLimitChecker for FullEnterpriseSeatLimit {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), AuthError> {
+        Err(AuthError::BadData(self.0.to_string()))
+    }
+}
+
+#[async_trait]
+impl UserSeatLimitChecker for FullEnterpriseSeatLimit {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        Err(DbError::BadData(self.0.to_string()))
+    }
+}
+
+/// `#16133`: Enterprise seat limit blocks TeamMember invites for new emails (via
+/// `AccountWriteHooks::on_before_create`) and `bulk-update-profiles` (`createMissingUsers: true`),
+/// while `bulk-update-profiles` emails updated non-self accounts and skips self.
+#[tokio::test]
+async fn seat_limit_enforced_on_team_member_invite_and_bulk_update_profiles_emails_non_self(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    const SEAT_MSG: &str = "Your Enterprise license has reached its user seat limit.";
+    let mail_store = Arc::new(StubInviteEmailStore::default());
+    let transports = Arc::new(CapturingInviteTransports::default());
+    let mail = Arc::new(MailService::new(
+        mail_store,
+        transports.clone(),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    ));
+
+    let h = seed_and_build_with(&pool, None, |state| {
+        state.seat_limit_checker = Arc::new(FullEnterpriseSeatLimit(SEAT_MSG));
+        state.mail = Some(Arc::clone(&mail));
+    })
+    .await?;
+
+    // 1. TeamMember invite for a NEW email goes through `PgService::create_with("User")` ->
+    //    `AccountWriteHooks::on_before_create` refuses with SEAT_MSG and inserts neither User nor TeamMember.
+    let deps = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_seat_limit_checker(Arc::new(FullEnterpriseSeatLimit(SEAT_MSG)));
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(&mut hooks, &deps)?;
+    hooks.register(
+        "TeamMember",
+        Arc::new(TeamMemberHooks::default().with_mail_service(Arc::clone(&mail))),
+    )?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let tm_table = find_table("TeamMember").ok_or("TeamMember table")?;
+    let mut tm_data = Map::new();
+    tm_data.insert("projectId".to_string(), json!(PROJECT_A));
+    tm_data.insert("teamId".to_string(), json!(TEAM_BETA));
+    tm_data.insert("hasAcceptedInvitation".to_string(), json!(false));
+    let mut create_by = CreateBy::new(tm_data, InteractionProps::root());
+    create_by
+        .misc_data_props
+        .insert("email".to_string(), json!("capped-new@acme.test"));
+    let invite_err = svc
+        .create_with(tm_table, create_by)
+        .await
+        .err()
+        .ok_or("inviting a new email must fail when Enterprise seat limit is reached")?;
+    assert_eq!(invite_err.to_string(), SEAT_MSG);
+    let created_user_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "User" WHERE lower("email") = 'capped-new@acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(created_user_count, 0);
+
+    // 2. `POST /api/user/bulk-update-profiles` with `createMissingUsers: true`:
+    //    - missing user row fails into `failed` with SEAT_MSG (createdCount == 0),
+    //    - non-self existing user (`target@acme.test`) updates AND receives admin profile email,
+    //    - self (`master@acme.test`) updates AND receives NO email.
+    let (st, bulk_res) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/user/bulk-update-profiles",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({
+            "csvText": "email,name,companyPhoneNumber,timezone,language\ntarget@acme.test,Taylor Bulk,+14155550177,America/New_York,fr\nmaster@acme.test,Master Self,,,\nbrandnew-capped@acme.test,Capped User,,UTC,en\n",
+            "createMissingUsers": true,
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "bulk-update-profiles failed: {bulk_res}"
+    );
+    assert_eq!(bulk_res["updatedCount"], 2);
+    assert_eq!(bulk_res["createdCount"], 0);
+    let failed_rows = bulk_res["failed"].as_array().ok_or("failed array")?;
+    assert_eq!(failed_rows.len(), 1, "{bulk_res}");
+    assert_eq!(failed_rows[0]["email"], "brandnew-capped@acme.test");
+    assert_eq!(failed_rows[0]["error"], SEAT_MSG);
+
+    let missing_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "User" WHERE lower("email") = 'brandnew-capped@acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(missing_count, 0);
+
+    let sent = transports.sent.lock();
+    assert_eq!(
+        sent.len(),
+        1,
+        "only non-self user should be emailed: {sent:?}"
+    );
+    assert_eq!(sent[0].0, "target@acme.test");
+    assert_eq!(sent[0].1, "Your profile was updated by an administrator");
+    assert!(sent[0].2.contains("Master Admin (master@acme.test)"));
+    assert!(sent[0].2.contains("Name, Phone Number, Timezone, Language"));
+    assert!(sent[0].2.contains("marked as added by an administrator"));
+    Ok(())
+}
+
+/// `#16137`: `global_config_*` SSO endpoints run targeted SQL without loading
+/// `"File"."file"` BYTEA blobs or overwriting `"User"` rows, and unrelated
+/// `PgCoreStore::upsert_user` calls never implicitly revoke concurrent non-SSO sessions.
+#[tokio::test]
+async fn global_config_sso_sql_paths_never_scan_files_or_clobber_users_and_upsert_preserves_sessions(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    let store = PgCoreStore::new(pool.clone()).with_encryption_secret(ENCRYPTION_SECRET);
+
+    // Enable server-wide SSO requirement in GlobalConfig so /end and /clear are permitted.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = true WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    // Clear seeded passwords on EDITOR, SCOPED_REMOVER, TARGET, PENDING_USER, NO_READ_USER
+    // so we control exact saved-setting kinds across every user.
+    sqlx::query(
+        r#"UPDATE "User" SET "password" = NULL, "enableTwoFactorAuth" = false,
+           "resetPasswordToken" = NULL, "resetPasswordExpires" = NULL
+           WHERE "_id" <> $1 AND "_id" <> $2"#,
+    )
+    .bind(parse_id(MASTER)?)
+    .bind(parse_id(OWNER)?)
+    .execute(&pool)
+    .await?;
+
+    // Attach a profile picture File row to OWNER so any full-table User+File scan would touch "File".
+    // Execute both the INSERT/UPDATE (which triggers an internal FK index lookup on "File") and
+    // pg_stat_force_next_flush() on the SAME connection, and disable autovacuum on "File", so the
+    // seed's FK scan is flushed and cleared before we snapshot file_scans_before.
+    let pic_id = Uuid::new_v4();
+    {
+        let mut seed_conn = pool.acquire().await?;
+        sqlx::query(r#"ALTER TABLE "File" SET (autovacuum_enabled = false)"#)
+            .execute(&mut *seed_conn)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "file", "name", "fileType", "slug", "isPublic", "createdByUserId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'avatar.png', 'image/png', 'avatar-png', false, $3, 1, now(), now())"#,
+        )
+        .bind(pic_id)
+        .bind(vec![0x89u8, b'P', b'N', b'G', 1, 2, 3, 4])
+        .bind(parse_id(OWNER)?)
+        .execute(&mut *seed_conn)
+        .await?;
+        sqlx::query(r#"UPDATE "User" SET "profilePictureId" = $1 WHERE "_id" = $2"#)
+            .bind(pic_id)
+            .bind(parse_id(OWNER)?)
+            .execute(&mut *seed_conn)
+            .await?;
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(&mut *seed_conn)
+            .await?;
+    }
+
+    // Seed diverse saved sign-in settings across non-master users:
+    // - OWNER: has password (already seeded)
+    // - EDITOR: active (future) resetPasswordToken only
+    // - SCOPED_REMOVER: expired resetPasswordToken only (must NOT count!)
+    // - TARGET: unused backup code only
+    // - PENDING_USER: used backup code only (must NOT count!)
+    // - NO_READ_USER: soft-deleted with password (must NOT count!)
+    sqlx::query(
+        r#"UPDATE "User" SET "resetPasswordToken" = 'future-tok', "resetPasswordExpires" = now() + interval '1 hour' WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(EDITOR)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "User" SET "resetPasswordToken" = 'expired-tok', "resetPasswordExpires" = now() - interval '1 hour' WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(SCOPED_REMOVER)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserTwoFactorBackupCode" ("_id", "userId", "codeHash", "usedAt", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'unused-hash', NULL, 1, now(), now()),
+                  ($3, $4, 'used-hash', now(), 1, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(parse_id(TARGET)?)
+    .bind(Uuid::new_v4())
+    .bind(parse_id(PENDING_USER)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "User" SET "password" = 'gone-pw', "deletedAt" = now() WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(NO_READ_USER)?)
+    .execute(&pool)
+    .await?;
+
+    // Seed live UserSessions:
+    // - MASTER: 1 non-SSO session (must be excluded & left alive!)
+    // - OWNER: 2 non-SSO sessions + 1 SSO session (only non-SSO revoked; counts as 1 person)
+    // - EDITOR: 1 non-SSO session (revoked; counts as 1 person)
+    let master_sess = Uuid::new_v4();
+    let owner_pw_1 = Uuid::new_v4();
+    let owner_pw_2 = Uuid::new_v4();
+    let owner_sso = Uuid::new_v4();
+    let editor_pw = Uuid::new_v4();
+    for (sid, uid, is_global) in [
+        (master_sess, MASTER, true),
+        (owner_pw_1, OWNER, true),
+        (owner_pw_2, OWNER, true),
+        (owner_sso, OWNER, false),
+        (editor_pw, EDITOR, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
+               "isRevoked", "additionalInfo", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, now() + interval '7 days', false,
+                       jsonb_build_object('isGlobalLogin', $4), 1, now(), now())"#,
+        )
+        .bind(sid)
+        .bind(parse_id(uid)?)
+        .bind(Uuid::new_v4().simple().to_string())
+        .bind(is_global)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Snapshot OWNER's User version & updatedAt AND File scan count before calling global-config routes.
+    let (owner_ver_before, owner_upd_before): (i32, chrono::DateTime<Utc>) =
+        sqlx::query_as(r#"SELECT "version", "updatedAt" FROM "User" WHERE "_id" = $1"#)
+            .bind(parse_id(OWNER)?)
+            .fetch_one(&pool)
+            .await?;
+
+    // Reset and clear pg_stat snapshot on "File" (and its indexes) before calling the 3 SQL-backed endpoints.
+    let mut stat_conn = pool.acquire().await?;
+    sqlx::query(
+        r#"SELECT pg_stat_reset_single_table_counters(oid)
+           FROM (
+               SELECT '"File"'::regclass AS oid
+               UNION ALL
+               SELECT indexrelid FROM pg_index WHERE indrelid = '"File"'::regclass
+           ) t"#,
+    )
+    .execute(&mut *stat_conn)
+    .await?;
+    sqlx::query("SELECT pg_stat_clear_snapshot()")
+        .execute(&mut *stat_conn)
+        .await?;
+    let file_scans_before: i64 = sqlx::query_scalar(
+        r#"SELECT (COALESCE(pg_stat_get_numscans('"File"'::regclass), 0)
+                  + COALESCE((SELECT SUM(pg_stat_get_numscans(indexrelid)) FROM pg_index WHERE indrelid = '"File"'::regclass), 0))::bigint"#,
+    )
+    .fetch_one(&mut *stat_conn)
+    .await?;
+    drop(stat_conn);
+
+    // 1. GET /api/global-config/sessions-without-sso -> 2 distinct people (OWNER + EDITOR)
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/global-config/sessions-without-sso",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 2 }));
+
+    // 2. GET /api/global-config/saved-sign-in-settings -> 3 people (OWNER, EDITOR, TARGET)
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/global-config/saved-sign-in-settings",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 3 }));
+
+    // 3. POST /api/global-config/sessions-without-sso/end -> 3 sessions ended, ZERO User writes!
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/global-config/sessions-without-sso/end",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "sessionsEnded": 3 }));
+
+    // Verify "File" was NEVER scanned by any of the three SQL-backed endpoints.
+    let mut stat_after_conn = pool.acquire().await?;
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&mut *stat_after_conn)
+        .await?;
+    sqlx::query("SELECT pg_stat_clear_snapshot()")
+        .execute(&mut *stat_after_conn)
+        .await?;
+    let file_scans_after: i64 = sqlx::query_scalar(
+        r#"SELECT (COALESCE(pg_stat_get_numscans('"File"'::regclass), 0)
+                  + COALESCE((SELECT SUM(pg_stat_get_numscans(indexrelid)) FROM pg_index WHERE indrelid = '"File"'::regclass), 0))::bigint"#,
+    )
+    .fetch_one(&mut *stat_after_conn)
+    .await?;
+    drop(stat_after_conn);
+    assert_eq!(
+        file_scans_after, file_scans_before,
+        "global_config_* endpoints must never scan \"File\" rows"
+    );
+
+    // Verify OWNER's User row was untouched by /sessions-without-sso/end (no lost-update overwrite).
+    let (owner_ver_after, owner_upd_after): (i32, chrono::DateTime<Utc>) =
+        sqlx::query_as(r#"SELECT "version", "updatedAt" FROM "User" WHERE "_id" = $1"#)
+            .bind(parse_id(OWNER)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(owner_ver_after, owner_ver_before);
+    assert_eq!(owner_upd_after, owner_upd_before);
+
+    // Verify exact revocation states and reasons.
+    let session_state = |sid: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (bool, Option<String>)>(
+                r#"SELECT "isRevoked", "revokedReason" FROM "UserSession" WHERE "_id" = $1"#,
+            )
+            .bind(sid)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    assert_eq!(session_state(master_sess).await?, (false, None));
+    assert_eq!(session_state(owner_sso).await?, (false, None));
+    assert_eq!(
+        session_state(owner_pw_1).await?,
+        (true, Some(SIGNED_IN_WITHOUT_SSO_REASON.to_string()))
+    );
+    assert_eq!(
+        session_state(owner_pw_2).await?,
+        (true, Some(SIGNED_IN_WITHOUT_SSO_REASON.to_string()))
+    );
+    assert_eq!(
+        session_state(editor_pw).await?,
+        (true, Some(SIGNED_IN_WITHOUT_SSO_REASON.to_string()))
+    );
+
+    // 4. Unrelated PgCoreStore::upsert_user on OWNER (whose snapshot has sessions_without_sso == 0)
+    //    must NEVER revoke a concurrently created live non-SSO session!
+    let mut owner_snapshot = store.get_user(OWNER).await?.ok_or("owner")?;
+    assert_eq!(owner_snapshot.sessions_without_sso, 0);
+    let concurrent_sess = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
+           "isRevoked", "additionalInfo", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, now() + interval '7 days', false,
+                   '{"isGlobalLogin": true}'::jsonb, 1, now(), now())"#,
+    )
+    .bind(concurrent_sess)
+    .bind(parse_id(OWNER)?)
+    .bind(Uuid::new_v4().simple().to_string())
+    .execute(&pool)
+    .await?;
+    owner_snapshot.name = "Owner Updated Concurrently".to_string();
+    store.upsert_user(owner_snapshot).await?;
+    assert_eq!(
+        session_state(concurrent_sess).await?,
+        (false, None),
+        "unrelated upsert_user must never revoke a newly opened non-SSO session"
+    );
+
+    // 5. POST /api/global-config/saved-sign-in-settings/clear clears the 3 covered people
+    //    (OWNER, EDITOR, TARGET) AND explicitly revokes OWNER's concurrent non-SSO session
+    //    with SignInSettingsCleared's reason.
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/global-config/saved-sign-in-settings/clear",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCleared": 3 }));
+    assert_eq!(
+        session_state(concurrent_sess).await?,
+        (true, Some(SIGN_IN_SETTINGS_CLEARED_REASON.to_string()))
+    );
+    assert_eq!(session_state(owner_sso).await?, (false, None));
+    assert_eq!(session_state(master_sess).await?, (false, None));
+
+    // Remaining saved count is 0.
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/global-config/saved-sign-in-settings",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 0 }));
+    Ok(())
+}

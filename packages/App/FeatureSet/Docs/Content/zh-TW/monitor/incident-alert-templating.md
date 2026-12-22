@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **標題是純文字。** 無論在哪裡顯示，讀起來都和範本呈現的結果完全一樣。
+- **標題是純文字。** 無論在哪裡顯示，讀起來都和範本呈現的結果完全一樣。超過 500 個字元的標題會被截到 500 個字元，並以 `...` 結尾。
 - **描述和補救備註是 Markdown。** 你撰寫的 Markdown 會被呈現，而受監控系統傳送的每個值都以文字形式放入，因此其中的任何內容都無法加入連結、圖片或提及。請參閱 [描述和補救備註中的值](#描述和補救備註中的值)。
 - **分組監測器會為每個事件填入它自己的序列。** 依主機、Pod 或裝置各開啟一個事件的監測器，會用該序列的值填入每個範本；如果你的範本還沒有寫出序列的名稱，就會把它加到標題中。
 
@@ -465,9 +465,29 @@ Metrics、Kubernetes、Docker、Host、Podman、Docker Swarm、Proxmox、OpenSta
 
 分組時，它們還有每個 **分組依據** 屬性的值以及 `seriesLabels`：請參閱 [分組監測器的值](#分組監測器的值)。IoT 裝置 監測器的範本依裝置分組，因此用範本建立的監測器還有 `{{device.id}}`。
 
+### 例外監測器
+
+[例外監測器](/docs/monitor/exceptions-monitor)的事件或警示可以寫出它所涉及的例外。`exceptions` 最多列出其中 5 個，在監測器視窗內發生次數最多的排在前面。當開啟該事件或警示的條件檢查的是新例外或回歸的例外時，列出的就是這些例外；否則列出監測器統計到的例外。可以依位置讀取一個，例如 `{{exceptions[0].message}}`，也可以用 `{{#each exceptions}}` 讀取每一個。
+
+| 變數 | 內容 | 類型 |
+| --- | --- | --- |
+| `exceptionCount` | 監測器在其視窗內統計到的例外數。 | `number` |
+| `exceptions` | 事件或警示所涉及的例外，最多 5 個，發生次數最多的排在前面。 | `Array<Object>` |
+| `exceptions[].type` | 例外的類型，例如 `TypeError`。 | `string` |
+| `exceptions[].message` | 例外的訊息，最多 1,000 個字元。 | `string` |
+| `exceptions[].stackTrace` | 例外的堆疊追蹤，最多 2,000 個字元：更長時保留其開頭和結尾的幾行。 | `string` |
+| `exceptions[].serviceName` | 回報該例外的服務。 | `string` |
+| `exceptions[].environment` | 視窗內該例外最近一次發生時的環境，例如 `production`，在有回報時提供。 | `string` |
+| `exceptions[].occurrenceCount` | 該例外在視窗內發生的次數。 | `number` |
+| `exceptions[].url` | OneUptime 中該例外頁面的連結。 | `string` |
+
+在標題中，除 `url` 外，這些值都會被截成最多 150 個字元的一行。描述和補救備註會得到完整的值：請把堆疊追蹤放在那裡的程式碼區塊中，在 `{{exceptions[0].stackTrace}}` 上方放一行三個反引號，下方也放一行，這樣它的各行會保持原樣。
+
+例外在事件或警示建立時讀取，而且只在其標題、描述或補救備註用到 `exceptions` 時才讀取。訊息和堆疊追蹤與儲存時一致，也就是經過你的 [清理規則](/docs/telemetry/drop-filters-and-scrub-rules) 處理之後的內容。沒有可列出的例外時，對 `exceptions` 的迴圈不會輸出任何內容，而 `{{exceptions[0].message}}` 這樣的預留位置會原樣保留。
+
 ### 其他監測器類型
 
-Logs、Traces、Exceptions、安全事件、AI / LLM 和 SQL 查詢 監測器沒有自己的變數。請使用 [所有監測器都有的變數](#所有監測器都有的變數)，在分組的 Logs 監測器上還可以使用 [分組的值](#分組監測器的值)。
+Logs、Traces、安全事件、AI / LLM 和 SQL 查詢 監測器沒有自己的變數。請使用 [所有監測器都有的變數](#所有監測器都有的變數)，在分組的 Logs 監測器上還可以使用 [分組的值](#分組監測器的值)。
 
 ## 範例
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### 服務中的例外
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 

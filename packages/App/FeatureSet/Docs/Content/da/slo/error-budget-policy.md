@@ -1,12 +1,12 @@
 # Fejlbudgetpolitik
 
-En fejlbudgetpolitik skriver ned, hvad dit team har aftalt at gøre, mens et SLO's fejlbudget løber ud, for eksempel at gennemgå risikable ændringer, når halvdelen er brugt, eller at fastfryse udgivelser, når det hele er brugt. OneUptime placerer SLO'et i det niveau i politikken, som dets budget har nået, viser teamets aftale for niveauet på SLO'ets sider, kan udløse en advarsel eller erklære en hændelse, når SLO'et går ind i et niveau, slår hvert skift af niveau op i de kanaler i Slack, Microsoft Teams eller Mattermost, du vælger, og fortæller dine CI/CD-pipelines, om de skal holde udgivelser tilbage. Det er praksissen med en fejlbudgetpolitik fra [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
+En fejlbudgetpolitik skriver ned, hvad dit team har aftalt at gøre, mens et SLO's fejlbudget løber ud, for eksempel at gennemgå risikable ændringer, når halvdelen er brugt, eller at fastfryse udgivelser, når det hele er brugt. OneUptime placerer SLO'et i det niveau i politikken, som dets budget har nået, viser teamets aftale for niveauet på SLO'ets sider, kan udløse en advarsel eller erklære en hændelse, når SLO'et går ind i et niveau, slår hvert skift af niveau op i de kanaler i Slack, Microsoft Teams, Mattermost eller Matrix, du vælger, og fortæller dine CI/CD-pipelines, om de skal holde udgivelser tilbage. Det er praksissen med en fejlbudgetpolitik fra [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
 
 :::cards
 - [Sådan fungerer niveauer](#sådan-fungerer-niveauer): Hvilket niveau der gælder, og hvornår SLO'et forlader det.
 - [Opsæt en politik](#opsæt-en-politik): Start med den anbefalede politik, eller skriv dine egne niveauer.
 - [Advarsler og hændelser](#advarsler-og-hændelser): Alarmér dit team, når SLO'et går ind i et niveau.
-- [Slå op i Slack, Microsoft Teams og Mattermost](#slå-op-i-slack-microsoft-teams-og-mattermost): Giv en kanal besked, når et SLO går ind i et niveau eller skifter status, uden at alarmere nogen.
+- [Slå op i Slack, Microsoft Teams, Mattermost og Matrix](#slå-op-i-slack-microsoft-teams-mattermost-og-matrix): Giv en kanal besked, når et SLO går ind i et niveau eller skifter status, uden at alarmere nogen.
 - [Udrulningsspærre](#udrulningsspærre): Hold udgivelser tilbage fra CI/CD, mens et niveau fryser udrulninger.
 - [Læs niveauet via API'et](#læs-niveauet-via-apiet): Tjek niveauet fra CI og scripts.
 :::
@@ -93,7 +93,7 @@ For at bruge den på mange SLO'er på én gang skal du vælge dem på siden **SL
 - SLO'ets **Oversigt** viser det niveau, det er i, og hvad teamet har aftalt at gøre der, så alle, der åbner SLO'et, ser den aftale, der gælder nu. Mens niveauet fryser udrulninger, viser et rødt mærke under dets navn, siden hvornår.
 - Diagrammet **Burn-down af fejlbudget** tegner en linje med etiket ved hvert niveaus tærskel ved siden af risikotærsklens linje.
 - SLO'ets **Feed** viser hvert skift af niveau: det niveau, SLO'et forlod, og det niveau, det gik ind i, det resterende budget, hvad teamet har aftalt at gøre i det nye niveau, og om skiftet frøs udrulninger eller tillod dem igen.
-- De kanaler i Slack, Microsoft Teams og Mattermost, som dine regler nævner, får det samme opslag: se [Slå op i Slack, Microsoft Teams og Mattermost](#slå-op-i-slack-microsoft-teams-og-mattermost).
+- De kanaler i Slack, Microsoft Teams, Mattermost og Matrix, som dine regler nævner, får det samme opslag: se [Slå op i Slack, Microsoft Teams, Mattermost og Matrix](#slå-op-i-slack-microsoft-teams-mattermost-og-matrix).
 - SLO'ets **Auditlogs** registrerer hvert skift af niveau, og hver gang udrulninger fryses eller tillades igen, som en ændring, OneUptime selv har lavet, og viser det derfor kun med **Gem systemhændelser** slået til: se [Slå auditlogs til](/docs/slo/feed-and-audit-logs#slå-auditlogs-til). At tilføje, redigere og fjerne et niveau registreres under den person, der gjorde det.
 - SLO'ets læse-API returnerer niveauet, og om udrulninger er tilladt: se [Læs niveauet via API'et](#læs-niveauet-via-apiet) og [Udrulningsspærre](#udrulningsspærre).
 
@@ -128,14 +128,14 @@ SLO error budget policy: {{sloName}} — {{policyTier}}
 
 Den indbyggede beskrivelse nævner niveauet, holder det resterende budget op mod niveauets tærskel og siger, hvad teamet har aftalt at gøre i det.
 
-## Slå op i Slack, Microsoft Teams og Mattermost
+## Slå op i Slack, Microsoft Teams, Mattermost og Matrix
 
-En regel kan slå hvert skift i et SLO's fejlbudgetpolitik op i de kanaler i Slack, Microsoft Teams eller Mattermost, som dit team læser, uden at alarmere nogen: når SLO'et går ind i et niveau, kommer sig til et mindre alvorligt niveau eller forlader alle niveauer, og når dets udrulninger fryses eller tillades igen. Hver regel vælger de SLO'er og de skift, den slår op, og en regel kan også slå SLO'ets statusskift op: se [Statusændringer](#statusændringer). Forbind først workspacet med projektet: se [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams) eller [Mattermost](/docs/workspace-connections/mattermost).
+En regel kan slå hvert skift i et SLO's fejlbudgetpolitik op i de kanaler i Slack, Microsoft Teams, Mattermost eller Matrix, som dit team læser, uden at alarmere nogen: når SLO'et går ind i et niveau, kommer sig til et mindre alvorligt niveau eller forlader alle niveauer, og når dets udrulninger fryses eller tillades igen. Hver regel vælger de SLO'er og de skift, den slår op, og en regel kan også slå SLO'ets statusskift op: se [Statusændringer](#statusændringer). Forbind først workspacet med projektet: se [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost) eller [Matrix](/docs/workspace-connections/matrix).
 
 :::steps
 ### Åbn sektionen Arbejdsområde for SLO'er
 
-Gå til **SLOs** → **Arbejdsområde** → **Slack**, eller **Microsoft Teams**, eller **Mattermost**. Sektionen **Arbejdsområde** viser kun de chat-workspaces, dit projekt har forbundet.
+Gå til **SLOs** → **Arbejdsområde** → **Slack**, eller **Microsoft Teams**, eller **Mattermost**, eller **Matrix**. Sektionen **Arbejdsområde** viser kun de chat-workspaces, dit projekt har forbundet.
 
 ### Opret en regel
 

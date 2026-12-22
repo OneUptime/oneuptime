@@ -268,6 +268,7 @@ La requête n'a pas de **Regrouper par**. Chaque vérification ne lit alors que 
 ## Étapes suivantes
 
 :::cards
+- [Hôtes sans agent](/docs/telemetry/hosts-agentless): Surveiller des hôtes Linux, Windows, SNMP ou BMC bare-metal depuis une sonde sans agent.
 - [Collecteur OpenTelemetry sur l'hôte](/docs/telemetry/host-otel-collector): Installer et configurer le collecteur que lit ce moniteur.
 - [Surveillance de serveur / VM](/docs/monitor/server-monitor): Le moniteur de machines auquel un agent envoie ses rapports.
 - [Surveillance des métriques](/docs/monitor/metrics-monitor): Alerter sur n'importe quelle métrique, à travers les hôtes et les services.

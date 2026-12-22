@@ -12,6 +12,7 @@ import {
   resolveDockerSwarmInstallMethod,
 } from "../../Pages/DockerSwarm/Utils/DocumentationMarkdown";
 import { DOCKER_SWARM_DOCUMENTATION_TRANSLATIONS } from "../../Pages/DockerSwarm/Utils/DocumentationTranslations";
+import { AppVersion } from "Common/UI/Config";
 
 export interface ComponentProps extends SetupGuideFrameProps {
   title: string;
@@ -41,6 +42,7 @@ const DockerSwarmDocumentationCard: FunctionComponent<ComponentProps> = (
           apiKey: context.apiKey,
           method: resolveDockerSwarmInstallMethod(context.option),
           clusterName: props.clusterName,
+          serverVersion: AppVersion,
         });
       }}
       translations={DOCKER_SWARM_DOCUMENTATION_TRANSLATIONS}

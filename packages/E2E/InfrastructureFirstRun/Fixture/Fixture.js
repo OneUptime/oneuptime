@@ -175,6 +175,12 @@ const store = {
   // The Owners column of Cloud > Resources, once a resource is there.
   CloudResourceOwnerUser: [],
   CloudResourceOwnerTeam: [],
+  /*
+   * Cloud's side menu counts the changes for a saving that wait for an
+   * owner's approval, beside Savings (#12602): a project with nothing on it
+   * has none, so the menu shows no count.
+   */
+  CloudSavingsAction: [],
   Label: [],
   TableView: [],
   TelemetryIngestionKey: [],
@@ -393,6 +399,11 @@ async function handleApi(method, options) {
    */
   if (method === "POST" && url.endsWith("/host/needs-attention")) {
     return new HTTPResponse(200, { hosts: [], isTruncated: false }, {});
+  }
+
+  // Fleet baseline alerts coverage check (#11672): no fleet monitors exist yet.
+  if (method === "POST" && url.endsWith("/monitor/recommendation-coverage")) {
+    return new HTTPResponse(200, { covered: {} }, {});
   }
 
   fixture.unhandled.push({ kind: "api", method, url });

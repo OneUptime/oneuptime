@@ -63,6 +63,7 @@ Empieza por arriba de la tabla: cuanto más arriba está una forma, menos hay qu
 | [Google Workspace](/docs/integrations/google-workspace) | De entrada | Trae los inicios de sesión, los cambios de administración y las detecciones de Google Workspace a Eventos de seguridad. |
 | [Cloudflare](/docs/integrations/cloudflare) | De entrada | Trae lo que el firewall de Cloudflare bloqueó, desafió y registró a Eventos de seguridad, junto a lo que llegó a tu aplicación. |
 | [CrowdSec](/docs/integrations/crowdsec) | De entrada | Trae las alertas de CrowdSec a Eventos de seguridad, y banea en CrowdSec las direcciones que bloqueas. |
+| [NeuVector](/docs/integrations/neuvector) | De entrada | Trae las alertas en tiempo de ejecución de contenedores y los informes de escaneo CVE de NeuVector a Eventos de seguridad, y pone en cuarentena los contenedores comprometidos desde playbooks. |
 
 ### Tickets y gestión de servicios de TI
 

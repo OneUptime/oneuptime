@@ -43,7 +43,7 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  * and the pages) is its own.
  */
 
-export const AI_LOGS_PAGE_TITLE: string = translationKey("AI Logs");
+export const AI_LOGS_PAGE_TITLE: string = translationKey("AI Activity");
 
 export const AI_LOGS_PAGE_SUBTITLES: Record<
   IncidentAlertAiSubjectKind,

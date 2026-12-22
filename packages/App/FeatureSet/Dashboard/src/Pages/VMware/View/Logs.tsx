@@ -107,6 +107,7 @@ const VMwareVCenterLogs: FunctionComponent<
        * label: "vCenter" (as on the Metrics tab) instead of the raw OTel key.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`vmware-vcenter-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.VMwareVCenter,

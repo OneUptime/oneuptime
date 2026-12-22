@@ -12,6 +12,8 @@ import {
   maskTemplateExpressions,
   parseReferencePath,
   parseTemplateExpressions,
+  renameComponentReferencesInString,
+  renameComponentReferencesInValue,
   variableReference,
 } from "../../../Types/Workflow/TemplateSyntax";
 import { describe, expect, test } from "@jest/globals";
@@ -487,5 +489,67 @@ describe("reference builders", () => {
     expect(() => {
       return JSON.parse(document);
     }).toThrow();
+  });
+});
+
+describe("renameComponentReferences", () => {
+  test("renames exact component IDs inside template expressions without touching prefix-matching IDs", () => {
+    const input: string =
+      "Status: {{local.components.api-get-1.returnValues.status}} vs {{ local.components.api-get-1.returnValues.body.id }} and {{local.components.api-get-10.returnValues.status}}";
+
+    expect(
+      renameComponentReferencesInString({
+        text: input,
+        oldComponentId: "api-get-1",
+        newComponentId: "fetch-order",
+      }),
+    ).toBe(
+      "Status: {{local.components.fetch-order.returnValues.status}} vs {{ local.components.fetch-order.returnValues.body.id }} and {{local.components.api-get-10.returnValues.status}}",
+    );
+  });
+
+  test("renames references inside #each loop blocks and nested objects/arrays", () => {
+    const payload: Record<string, unknown> = {
+      message:
+        "{{#each local.components.list-1.returnValues.items}}{{this.name}}{{/each}}",
+      headers: {
+        "X-Id": "{{local.components.list-1.returnValues.firstId}}",
+      },
+      items: ["{{local.components.list-1.returnValues.count}}", 42, null],
+    };
+
+    expect(
+      renameComponentReferencesInValue({
+        value: payload as never,
+        oldComponentId: "list-1",
+        newComponentId: "orders-list",
+      }),
+    ).toEqual({
+      message:
+        "{{#each local.components.orders-list.returnValues.items}}{{this.name}}{{/each}}",
+      headers: {
+        "X-Id": "{{local.components.orders-list.returnValues.firstId}}",
+      },
+      items: ["{{local.components.orders-list.returnValues.count}}", 42, null],
+    });
+  });
+
+  test("returns input unchanged when old and new IDs match or are empty", () => {
+    const original: string = "{{local.components.step-1.returnValues.x}}";
+
+    expect(
+      renameComponentReferencesInString({
+        text: original,
+        oldComponentId: "step-1",
+        newComponentId: "step-1",
+      }),
+    ).toBe(original);
+    expect(
+      renameComponentReferencesInString({
+        text: original,
+        oldComponentId: "",
+        newComponentId: "step-2",
+      }),
+    ).toBe(original);
   });
 });

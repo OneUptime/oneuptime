@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **Le condizioni della regola** decidono a quali avvisi si applica. Una regola senza condizioni si applica a ogni nuovo avviso.
-- **La chiave di raggruppamento** decide quali avvisi condividono un episodio: quelli con lo stesso monitor, la stessa gravità, lo stesso titolo, quelli dei servizi che si chiamano a vicenda nella mappa dei servizi, o qualunque combinazione la regola usi per raggruppare. Una regola che non raggruppa per nulla mette in un solo episodio ogni avviso a cui corrisponde.
+- **La chiave di raggruppamento** decide quali avvisi condividono un episodio: quelli con lo stesso monitor, la stessa risorsa interessata, la stessa gravità, lo stesso titolo, quelli dei servizi che si chiamano a vicenda nella mappa dei servizi, o qualunque combinazione la regola usi per raggruppare. Una regola che non raggruppa per nulla mette in un solo episodio ogni avviso a cui corrisponde.
 - **La finestra temporale** decide per quanto tempo un episodio continua ad accettare avvisi. Se è attiva, un avviso entra solo se arriva entro la finestra dall'ultimo avviso dell'episodio. Se è disattivata, gli avvisi corrispondenti continuano a entrare finché l'episodio non è risolto.
 - **Attendi altri avvisi** decide quando si apre un nuovo episodio. Se è disattivato, come quando parte una nuova regola, il primo avviso corrispondente ne apre uno. Se è attivo, un avviso attende da solo finché non sono in corso tanti avvisi corrispondenti del suo gruppo quanti ne avete impostati, e poi si apre un solo episodio con tutti questi avvisi. Vedere [Aprire un episodio solo per più avvisi](#aprire-un-episodio-solo-per-più-avvisi).
 
@@ -41,22 +41,24 @@ Andate in **Avvisi → Regole → Regole di raggruppamento**. La sezione **Regol
 
 ### Partire da un modello
 
-Un progetto senza regole di raggruppamento vede cinque regole pronte invece di un elenco vuoto; quando avete già delle regole, **Crea da modello** sulla scheda le apre. **Aggiungi regola** ne salva una con un solo clic, abilitata, in fondo all'elenco e valida per ogni nuovo avviso. Modificatela poi come qualsiasi altra regola.
+Un progetto senza regole di raggruppamento vede sette regole pronte invece di un elenco vuoto; quando avete già delle regole, **Crea da modello** sulla scheda le apre. **Aggiungi regola** ne salva una con un solo clic, abilitata, in fondo all'elenco e valida per ogni nuovo avviso. Modificatela poi come qualsiasi altra regola.
 
 | Modello                                             | Raggruppa                                                                 | Finestra temporale |
 | --------------------------------------------------- | ------------------------------------------------------------------------- | ------------------ |
 | **Raggruppa gli avvisi dello stesso monitor**       | Un episodio per monitor                                                   | 30 minuti          |
+| **Raggruppa gli avvisi sulla stessa risorsa interessata** | Un episodio per risorsa interessata, anche tra monitor diversi | 30 minuti          |
 | **Raggruppa gli avvisi che avvengono insieme**      | Un episodio condiviso, qualunque sia il monitor                           | 10 minuti          |
 | **Raggruppa gli avvisi dei servizi collegati** | Un episodio per i servizi che si chiamano a vicenda nella mappa dei servizi | 30 minuti          |
 | **Raggruppa gli avvisi per gravità**                | Un episodio per gravità                                                   | 30 minuti          |
 | **Raggruppa le ripetizioni dello stesso avviso**    | Un episodio per titolo dell'avviso, ignorando numeri e maiuscole          | 1 ora              |
+| **Consolida gli avvisi oscillanti** | Un episodio per monitor con rilevamento dell'oscillazione, raffreddamento e soppressione delle notifiche per singolo avviso | 30 minuti |
 
 ### Creare la vostra
 
 :::steps
 #### Rispondere a come raggruppare
 
-Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola di raggruppamento degli avvisi** sulla scheda quando avete già delle regole. Nel passaggio **Raggruppamento**, **Raggruppa gli avvisi per** pone una sola domanda: **Monitor**, **Tutto insieme**, **Servizi collegati**, **Gravità**, **Titolo** o **Personalizzato**. Il **Nome** segue la vostra risposta finché non ne scrivete uno vostro.
+Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola di raggruppamento degli avvisi** sulla scheda quando avete già delle regole. Nel passaggio **Raggruppamento**, **Raggruppa gli avvisi per** pone una sola domanda: **Monitor**, **Risorsa interessata**, **Tutto insieme**, **Servizi collegati**, **Gravità**, **Titolo** o **Personalizzato**. Il **Nome** segue la vostra risposta finché non ne scrivete uno vostro.
 
 #### Impostare la finestra temporale
 
@@ -64,7 +66,7 @@ Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola 
 
 #### Combinare i campi, per Personalizzato
 
-**Personalizzato** aggiunge un passaggio **Raggruppa per** con sei interruttori: **Raggruppa per monitor**, **Raggruppa per gravità avviso**, **Raggruppa per titolo avviso**, **Raggruppa per etichette avviso**, **Raggruppa per etichette monitor** e **Raggruppa per servizi collegati**. Le etichette raggruppano in base al loro insieme esatto.
+**Personalizzato** aggiunge un passaggio **Raggruppa per** con otto interruttori: **Raggruppa per monitor**, **Raggruppa per gravità avviso**, **Raggruppa per titolo avviso**, **Raggruppa per etichette avviso**, **Raggruppa per etichette monitor**, **Raggruppa per servizi collegati**, **Raggruppa per risorsa interessata** e **Raggruppa per serie di avvisi**. Le etichette raggruppano in base al loro insieme esatto.
 
 #### Restringere il campo
 
@@ -75,8 +77,8 @@ Tutto il resto che una regola può fare è compresso sotto **Altri campi**, alla
 
 | Gruppo                             | Impostazioni                                                                                               |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Reperibilità e proprietà**       | **Policy di reperibilità** da eseguire quando la regola apre un episodio, e **Proprietari dell'episodio**. |
-| **Ciclo di vita dell'episodio**    | **Attendi altri avvisi**, un interruttore con un numero, poi **Riapri gli episodi risolti di recente**, **Attendi prima di risolvere un episodio** e **Risolvi gli episodi inattivi**, ciascuno un interruttore con i suoi minuti. |
+| **Reperibilità e proprietà**       | **Policy di reperibilità** da eseguire quando la regola apre un episodio, e **Proprietari dell'episodio**, **Notifica sull'episodio invece di ogni avviso**. |
+| **Ciclo di vita dell'episodio**    | **Attendi altri avvisi**, un interruttore con un numero, poi **Riapri gli episodi risolti di recente**, **Attendi prima di risolvere un episodio** e **Risolvi gli episodi inattivi**, **Rileva e attenua l'oscillazione**, ciascuno un interruttore con i suoi minuti. |
 | **Dettagli**                       | La **Descrizione** della regola, il **Template di titolo episodio**, il **Template di descrizione episodio** e le **Etichette episodio**. |
 
 Le regole vengono controllate dall'alto verso il basso dell'elenco, e vince la prima corrispondenza: trascinate una regola per cambiarne la posizione. Mettete le regole specifiche sopra quelle generiche. La colonna **Raggruppamento** dell'elenco dice in una frase che cosa fa ogni regola, ad esempio «Un episodio per monitor».
@@ -115,16 +117,18 @@ Senza un template, un episodio prende il nome dal monitor del suo primo avviso, 
 | `{{monitorName}}`      | Il nome del monitor del primo avviso.                                                          |
 | `{{alertCount}}`       | Quanti avvisi contiene l'episodio, riscritto quando gli avvisi entrano o escono.               |
 
-Una variabile per cui il primo avviso non ha un valore, o che non è in questo elenco, viene omessa. Quando il primo avviso è privato, `{{alertTitle}}` e `{{alertDescription}}` riportano «Private alert», perché l'episodio non è privato.
+Una variabile per cui il primo avviso non ha un valore, o che non è in questo elenco, viene omessa. Quando il primo avviso è privato, `{{alertTitle}}` e `{{alertDescription}}` riportano «Private alert», perché l'episodio non è privato. Una descrizione viene conservata per intero, qualunque sia la sua lunghezza, e un titolo di più di 500 caratteri viene accorciato per starci e termina con «…». Se una regola corrisponde a un avviso ma non riesce ad aprirgli un episodio, il feed dell'avviso mostra **Episodio non aperto** con il motivo, e potete aggiungere l'avviso a un episodio dall'elenco degli avvisi.
 
 ## Come si comporta un episodio
 
 Un episodio attraversa i vostri stati di avviso, lo stesso elenco usato dagli avvisi, e ha i propri proprietari, note, causa principale e note di rimedio.
 
 - **La sua gravità sale con i suoi avvisi.** Parte con la gravità del suo primo avviso, e prende quella di qualsiasi avviso più grave che vi entra, dove «più grave» significa più in alto in **Avvisi → Impostazioni → Gravità avviso**.
-- **Il suo stato sposta i suoi avvisi.** Riconoscete o risolvete un episodio, o portatelo in uno stato vostro, e ogni avviso al suo interno si sposta con lui, tranne un avviso già in quello stato o oltre.
-- **Si risolve da solo** quando ogni avviso al suo interno è risolto. **Attendi prima di risolvere un episodio** lo tiene prima aperto per quei minuti, nel caso un avviso ritorni.
+- **Il suo stato sposta i suoi avvisi.** Riconoscete o risolvete un episodio, o portatelo in uno stato vostro, e ogni avviso al suo interno si sposta con lui, tranne un avviso già in quello stato o oltre. Lo spostamento di ogni avviso resta nella sua cronologia e nel suo feed. In Slack e Microsoft Teams, il cambio di stato dell'episodio stesso dice quanti dei suoi avvisi si sono spostati con lui: un messaggio, non uno per avviso. Un avviso con un canale tutto suo viene informato del suo spostamento anche lì, come quando si sposta da solo. Un canale in cui pubblicano le vostre regole degli avvisi e che non viene informato dell'episodio viene informato una volta degli avvisi che ha spostato, in un solo messaggio che li nomina.
+- **Si risolve da solo** quando ogni avviso al suo interno è risolto. **Attendi prima di risolvere un episodio** lo tiene prima aperto per quei minuti, nel caso un avviso ritorni. Si riconosce anche da solo quando ogni avviso al suo interno è riconosciuto o risolto, fermando le sue policy di reperibilità.
 - **Può riaprirsi.** Con **Riapri gli episodi risolti di recente** attivo, un avviso corrispondente che arriva nei minuti successivi alla risoluzione dell'episodio lo riapre, invece di aprirne un altro. È l'unico passo indietro lungo l'elenco degli stati, e non riapre gli avvisi dell'episodio.
+- **Gli avvisi che si aggiungono vengono annunciati insieme.** Gli avvisi che una regola di raggruppamento aggiunge all'episodio nei 10 secondi dopo l'arrivo di uno di essi sono nominati in un'unica voce del suo feed, datata al momento in cui è arrivato il primo, e quella voce viene pubblicata una sola volta nel canale Slack o Microsoft Teams dell'episodio. Una tempesta di mille avvisi è un messaggio, non mille. Gli avvisi che aggiungete voi, o tramite l'API o un flusso di lavoro, vengono pubblicati man mano che li aggiungete.
+- **Le sue chiamate vengono prima.** Le regole e le chiamate di reperibilità di un nuovo episodio vengono eseguite subito, sul server che lo ha aperto. I suoi canali Slack e Microsoft Teams e il suo messaggio **Episodio creato** vengono eseguiti dopo, in un job in background, e ogni worker esegue un numero fisso di questi job alla volta (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 per impostazione predefinita): in una tempesta di avvisi aspettano il loro turno in coda, e le chiamate di reperibilità non vi aspettano mai. Un episodio risolto prima che il suo job venga eseguito non riceve un canale proprio; il suo messaggio **Episodio creato** arriva comunque ai canali indicati dalle vostre regole. Se quel server si ferma a metà (un deploy o un crash), il job subentra circa un minuto dopo. Esegue ogni passo non terminato, e una policy che ha già chiamato non chiama di nuovo.
 
 > [!WARNING]
 > **Risolvi gli episodi inattivi** risolve un episodio quando nessun nuovo avviso vi è entrato per i minuti che impostate, e risolve anche ogni avviso ancora aperto al suo interno. Usatelo per il rumore che siete certi non richieda risposta.
@@ -180,7 +184,7 @@ Un episodio creato da voi non ha una regola di raggruppamento, quindi l'elenco m
 | Sezione del menu laterale | Pagine                                                                      |
 | ------------------------- | --------------------------------------------------------------------------- |
 | **Panoramica** | **Panoramica**, **Cronologia stato**, **Avvisi dei membri**, **Proprietari** |
-| **Indagine** | **Descrizione**, **Causa principale**, **Note di rimedio**, **Note private** |
+| **Indagine** | **Descrizione**, **Causa principale**, **Rimedio**, **Note private** |
 | **Sviluppatori** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistenti IA** |
 | **Avanzato** | **Log di audit**, **Elimina episodio** |
 

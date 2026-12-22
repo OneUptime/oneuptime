@@ -1,4 +1,4 @@
-import { describe, expect, test } from "@jest/globals";
+import { describe, expect, jest, test } from "@jest/globals";
 import CoalescedRefresh, {
   CoalescedRefreshTimers,
 } from "../../../UI/Utils/CoalescedRefresh";
@@ -232,6 +232,73 @@ describe("CoalescedRefresh", () => {
     expect(c.calls()).toBe(1);
   });
 
+  test("after a read made elsewhere, the next request waits the interval from it, and is still read", async () => {
+    const c: Counting = counting(300_000);
+
+    // Home's batch read the totals: nothing of this refresh has run yet.
+    c.refresh.restartInterval();
+    c.timers.advance(60_000);
+    c.refresh.request();
+    c.refresh.request();
+    await flush();
+
+    expect(c.calls()).toBe(0);
+    expect(c.timers.pending).toBe(1);
+
+    // Read once, the interval after the batch's read.
+    c.timers.advance(239_999);
+    await flush();
+    expect(c.calls()).toBe(0);
+
+    c.timers.advance(1);
+    await flush();
+    expect(c.calls()).toBe(1);
+    expect(c.timers.pending).toBe(0);
+  });
+
+  test("a read made elsewhere while one waits moves it back, and never drops it", async () => {
+    const c: Counting = counting(300_000);
+
+    c.refresh.request();
+    await flush();
+    c.timers.advance(200_000);
+    c.refresh.request();
+    expect(c.timers.pending).toBe(1);
+
+    // The batch reads again, 100 seconds before the one waiting was due.
+    c.refresh.restartInterval();
+
+    c.timers.advance(100_000);
+    await flush();
+    expect(c.calls()).toBe(1);
+    expect(c.timers.pending).toBe(1);
+
+    c.timers.advance(200_000);
+    await flush();
+    expect(c.calls()).toBe(2);
+    expect(c.timers.pending).toBe(0);
+  });
+
+  test("a read made elsewhere with none waiting leaves nothing to run, and a stopped one stays stopped", async () => {
+    const c: Counting = counting(5000);
+
+    c.refresh.restartInterval();
+    c.timers.advance(60_000);
+    await flush();
+
+    expect(c.calls()).toBe(0);
+    expect(c.timers.pending).toBe(0);
+
+    c.refresh.stop();
+    c.refresh.restartInterval();
+    c.refresh.request();
+    c.timers.advance(60_000);
+    await flush();
+
+    expect(c.calls()).toBe(0);
+    expect(c.timers.pending).toBe(0);
+  });
+
   test("an interval of nothing refreshes for every request that comes after the last one finished", async () => {
     const c: Counting = counting(0);
 
@@ -243,5 +310,77 @@ describe("CoalescedRefresh", () => {
     await flush();
 
     expect(c.calls()).toBe(3);
+  });
+});
+
+/*
+ * THE INTERVAL IS A SPAN OF TIME, ON A CLOCK NOTHING SETS BACK. Measured on
+ * the wall clock (Date.now()), a computer's clock set back an hour - a sync
+ * after sleep, a hand-set clock - held the next refresh for that hour: the
+ * header's counts, a live list and Ask AI's answer stood still. Jest's clock
+ * stands in for the system's: setSystemTime moves the wall clock alone, as
+ * such a correction does, and performance.now() goes on.
+ */
+describe("CoalescedRefresh on the system's clocks", () => {
+  test("a wall clock set back an hour does not hold the next refresh for that hour", async () => {
+    jest.useFakeTimers();
+
+    try {
+      let calls: number = 0;
+      const refresh: CoalescedRefresh = new CoalescedRefresh({
+        refresh: async (): Promise<void> => {
+          calls++;
+        },
+        minIntervalInMs: 1000,
+      });
+
+      refresh.request();
+      await flush();
+      expect(calls).toBe(1);
+
+      jest.setSystemTime(Date.now() - 60 * 60 * 1000);
+      jest.advanceTimersByTime(1000);
+
+      // The interval has passed: the next change is read at once.
+      refresh.request();
+      await flush();
+      expect(calls).toBe(2);
+
+      refresh.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("the interval still holds on the system's clocks", async () => {
+    jest.useFakeTimers();
+
+    try {
+      let calls: number = 0;
+      const refresh: CoalescedRefresh = new CoalescedRefresh({
+        refresh: async (): Promise<void> => {
+          calls++;
+        },
+        minIntervalInMs: 1000,
+      });
+
+      refresh.request();
+      await flush();
+      refresh.request();
+      await flush();
+      expect(calls).toBe(1);
+
+      jest.advanceTimersByTime(999);
+      await flush();
+      expect(calls).toBe(1);
+
+      jest.advanceTimersByTime(1);
+      await flush();
+      expect(calls).toBe(2);
+
+      refresh.stop();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

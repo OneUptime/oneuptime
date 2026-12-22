@@ -36,7 +36,7 @@ import {
   DROPPED_TOOLTIP,
   DropMetricState,
   getDropMetricState,
-  getRulesRoute,
+  getPrivacyRulesHubRoute,
   getScrubItGates,
   getScrubItState,
   isScrubItOfferedAtAll,
@@ -671,7 +671,7 @@ const DataSecurityTelemetryPage: FunctionComponent<
               : SCRUB_NOTICES[notice.signal] || SCRUB_NOTICES.log
           }
           ruleName={notice.ruleName}
-          rulesRoute={getRulesRoute(notice.signal)}
+          rulesRoute={getPrivacyRulesHubRoute(notice.signal)}
           dataTestId={
             notice.isDrop
               ? "data-security-drop-notice"
@@ -763,6 +763,16 @@ const DataSecurityTelemetryPage: FunctionComponent<
         cardProps={{
           title: PAGE_TITLE,
           description: PAGE_DESCRIPTION,
+          buttons: [
+            {
+              title: "Privacy & Scrubbing Rules",
+              icon: IconProp.ShieldCheck,
+              buttonStyle: ButtonStyleType.NORMAL,
+              onClick: () => {
+                Navigation.navigate(getPrivacyRulesHubRoute());
+              },
+            },
+          ],
         }}
         noItemsMessage={
           scrubView === "notScrubbed"

@@ -161,7 +161,14 @@ describe("no table filters customFields from the column-filter popup", () => {
    */
   for (const table of WIRED_TABLES) {
     test(`${table.label} declares no customFields column filter`, () => {
-      expect(table.source).not.toContain(`${CUSTOM_FIELD_QUERY_FIELD}: true`);
+      // DuplicateModelModal's fieldsToDuplicate is not a column filter.
+      const withoutDuplicateFields: string = table.source.replace(
+        /fieldsToDuplicate=\{\{[^}]*\}\}/g,
+        "",
+      );
+      expect(withoutDuplicateFields).not.toContain(
+        `${CUSTOM_FIELD_QUERY_FIELD}: true`,
+      );
     });
   }
 });

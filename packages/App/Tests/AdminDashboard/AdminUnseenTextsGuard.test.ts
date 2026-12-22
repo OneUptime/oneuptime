@@ -5,7 +5,10 @@ import {
   readAdminLocale,
 } from "./AdminOwnPagesStrings";
 import {
+  RawWordDraw,
   UnseenText,
+  findRawWordDraws,
+  findRawWordDrawsIn,
   findUnseenTexts,
   findUnseenTextsIn,
   readEnglishTexts,
@@ -81,6 +84,7 @@ const ENTERPRISE_NOT_A_PERSONS_WORDS: Readonly<
   "ee/AdminDashboard/Backups/BackupRunsTable.tsx": {
     "Settings > Backups": "a table's analytics name",
     "Settings > Backups > Restores": "a table's analytics name",
+    "Settings > Backups > Restore Drills": "a table's analytics name",
   },
   "ee/AdminDashboard/Backups/BackupSettingsFormModal.tsx": {
     "Settings > Backups > Edit Backup Settings": "a form's analytics name",
@@ -267,9 +271,55 @@ describe("the Admin Dashboard's own pages", () => {
   },
 );
 
+/*
+ * OneUptime Health's Enterprise pages (#12803): their tile titles, column
+ * headers and signal names are keys, and were drawn as written all the
+ * same, in English on a German page. Each is looked up where it is drawn.
+ */
+(ENTERPRISE_PRESENT ? describe : describe.skip)(
+  "OneUptime Health's Enterprise pages",
+  () => {
+    test("draw no title, description, label or text as it is written: each goes through the reader's translator", () => {
+      const health: string = path.join(ENTERPRISE_SOURCE, "Health");
+
+      expect(fs.existsSync(path.join(health, "Overview.tsx"))).toBe(true);
+      expect(findRawWordDraws(REPOSITORY_ROOT, health)).toEqual([]);
+    });
+  },
+);
+
 describe("what the guard names", () => {
   const FILE: string =
     "packages/App/FeatureSet/AdminDashboard/src/Pages/Fixture.tsx";
+
+  test("a title, description, label or text drawn as an element's child, as it is written (#12803)", () => {
+    expect(
+      findRawWordDrawsIn(
+        FILE,
+        [
+          "const a = <div>{tile.title}</div>;",
+          "const b = <span>{props.label}</span>;",
+          "const c = <>{card.description}</>;",
+        ].join("\n"),
+      ).map((draw: RawWordDraw): string => {
+        return draw.expression;
+      }),
+    ).toEqual(["tile.title", "props.label", "card.description"]);
+  });
+
+  test("not one looked up, handed to a component that translates it, or no word at all (#12803)", () => {
+    expect(
+      findRawWordDrawsIn(
+        FILE,
+        [
+          "const a = <div>{translator.translateText(tile.title)}</div>;",
+          "const b = <Statusbubble text={tile.status.text} />;",
+          "const c = <Card title={card.title} />;",
+          "const d = <div>{row.count}</div>;",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+  });
 
   test("a sentence kept in a variable and handed to a prop the extractor does not know", () => {
     expect(

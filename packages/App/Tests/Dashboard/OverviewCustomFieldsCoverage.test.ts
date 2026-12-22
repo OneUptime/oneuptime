@@ -174,6 +174,7 @@ describe("custom fields are shown on every resource overview", () => {
       "OnCallDuty/OnCallDutyPolicy",
       "ScheduledMaintenanceEvents/View",
       "SecurityEvents/CaseView",
+      "Service/View",
       "StatusPages/View",
       "Teams/View",
       "Users/View",

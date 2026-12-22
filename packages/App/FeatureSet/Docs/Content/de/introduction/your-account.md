@@ -24,6 +24,7 @@ Klicken Sie oben rechts im Dashboard auf Ihr Bild.
 | Eintrag | Was er tut |
 | --- | --- |
 | **Benutzerprofil** | Öffnet **Benutzerprofil**: Ihren Namen, Ihre E-Mail-Adresse, Zeitzone, Sprache, Ihr Bild und die Sicherheit Ihrer Anmeldung. |
+| **Meine Benachrichtigungen & Bereitschaft** | Öffnet **Benutzereinstellungen** für das aktuelle Projekt: wie OneUptime Sie erreicht und wann Sie alarmiert werden. |
 | **Admin-Dashboard** | Öffnet das Admin-Dashboard. Nur Master-Admins einer selbst gehosteten Installation sehen ihn. |
 | **Design** | Legt das Design des Dashboards fest: **Hell**, **Dunkel** oder **System**, das hell oder dunkel ist, je nachdem, wie Ihr Gerät eingestellt ist. |
 | **Abmelden** | Meldet Sie ab, sofort auf jedem OneUptime-Server. Wo Ihr Administrator es eingerichtet hat, meldet es Sie auch bei Ihrem Identitätsanbieter ab. |
@@ -59,13 +60,14 @@ Wählen Sie **Profilbild**, klicken Sie auf **Profilbild aktualisieren** und lad
 
 ## Sicher anmelden
 
-Klappen Sie **Sicherheit** im Seitenmenü von **Benutzerprofil** auf. Der Abschnitt hat drei Seiten.
+Klappen Sie **Sicherheit** im Seitenmenü von **Benutzerprofil** auf. Der Abschnitt hat vier Seiten.
 
 | Seite | Wofür sie da ist |
 | --- | --- |
 | **Passwortverwaltung** | Ein neues Passwort festlegen. |
 | **Passkeys** | Ohne Passwort anmelden, mit Fingerabdruck, Gesicht, Bildschirmsperre oder einem Sicherheitsschlüssel. |
 | **Zwei-Faktor-Authentifizierung** | Nach dem Passwort oder einem per E-Mail gesendeten Link einen zweiten Schritt verlangen: einen Code aus einer App oder einen Sicherheitsschlüssel. |
+| **Aktive Sitzungen** | Sehen Sie alle Browser und Geräte ein, die derzeit bei Ihrem Konto angemeldet sind, widerrufen Sie eine einzelne Sitzung oder melden Sie alle anderen Sitzungen ab. |
 
 ### Ihr Passwort ändern
 

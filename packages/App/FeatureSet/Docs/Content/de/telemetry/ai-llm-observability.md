@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Öffnen Sie **Produkte → KI / LLM** unter **Observability**. Das Produkt hat sieben Tabs:
+Öffnen Sie **Produkte → LLM-Observability** unter **Observability**. Das Produkt hat sieben Tabs:
 
 | Tab | Was er zeigt |
 | --- | --- |
@@ -39,7 +39,7 @@ Im Trace-Viewer hat der Span jedes KI-Aufrufs außerdem einen Tab **LLM**: Anbie
 
 ## Drei Wege hinein
 
-Alle drei liegen unter **Produkte → KI / LLM → Verbinden**. Nutzen Sie einen, zwei oder alle: Alles landet in denselben **Unterhaltungen**, **Nutzung**, **Warnungen** und **Budgets**.
+Alle drei liegen unter **Produkte → LLM-Observability → Verbinden**. Nutzen Sie einen, zwei oder alle: Alles landet in denselben **Unterhaltungen**, **Nutzung**, **Warnungen** und **Budgets**.
 
 | Weg hinein | Was Sie bekommen | Wie |
 | --- | --- | --- |
@@ -280,7 +280,7 @@ Jedes Modell wird zu seinem eigenen Preis berechnet, in welcher Form seine ID au
 
 Tokens, die ein Span als aus dem Prompt-Cache des Anbieters gelesen oder in ihn geschrieben meldet, werden zu den Cache-Preisen des Anbieters berechnet, Schreibvorgänge zum 5-Minuten-Preis, und ein Modell, das für einen langen Prompt mehr verlangt, etwa Claude Haiku 5.5 über 100.000 Tokens, wird nach der Länge seines Prompts bepreist. Schätzungen sind Listenpreise: Batch-Rabatte, schnelle Modi und regionale Aufschläge werden nicht angewendet.
 
-Um ein Modell selbst zu bepreisen (ein ausgehandelter Tarif, ein Fine-Tune oder ein selbst betriebenes Modell), fügen Sie es im Tab **Preise** unter **Benutzerdefinierte LLM-Preise** hinzu: ein **Modellpräfix**, ein **Eingabepreis (USD pro 1 Mio. Tokens)** und ein **Ausgabepreis (USD pro 1 Mio. Tokens)**. Das längste passende Präfix gewinnt über Ihre Preise und die integrierte Liste hinweg; bei Gleichstand gewinnt Ihr Preis. Ihr Preis gilt für jeden Eingabe-Token, ob aus dem Cache oder nicht. Ein Preis gilt für Aufrufe, die etwa eine Minute nach dem Speichern ankommen; bereits gespeicherte Aufrufe behalten ihre Kosten.
+Um ein Modell selbst zu bepreisen (ein ausgehandelter Tarif, ein Fine-Tune oder ein selbst betriebenes Modell), fügen Sie es im Tab **Preise** unter **Benutzerdefinierte LLM-Preise** hinzu: ein **Modellpräfix**, ein **Eingabepreis (USD pro 1 Mio. Tokens)** und ein **Ausgabepreis (USD pro 1 Mio. Tokens)**. Das längste passende Präfix gewinnt über Ihre Preise und die integrierte Liste hinweg; bei Gleichstand gewinnt Ihr Preis. Ihr Preis gilt für jeden Eingabe-Token, ob aus dem Cache oder nicht. Ein Preis gilt für Aufrufe, die wenige Sekunden nach dem Speichern ankommen; bereits gespeicherte Aufrufe behalten ihre Kosten.
 
 ## Tägliche Kostenbudgets
 

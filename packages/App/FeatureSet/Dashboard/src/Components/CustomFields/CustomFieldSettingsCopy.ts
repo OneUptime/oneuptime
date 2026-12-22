@@ -207,6 +207,10 @@ export const CUSTOM_FIELD_RECORD_NAMES: Record<string, CustomFieldRecordName> =
       singular: "Security Case",
       plural: "Security Cases",
     },
+    ServiceCustomField: {
+      singular: "Service",
+      plural: "Services",
+    },
   };
 
 export const getCustomFieldRecordName: (

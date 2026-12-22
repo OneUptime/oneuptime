@@ -23,7 +23,7 @@ flowchart TB
     pipelines --> stored["Gemt, klar<br/>til søgning"]
 ```
 
-- **De virker kun på nye poster.** En regel, du opretter eller ændrer, gælder for poster, der ankommer cirka et minut senere. Poster, der allerede er gemt, ændres ikke.
+- **De virker kun på nye poster.** En regel, du opretter eller ændrer, gælder for poster, der ankommer nogle sekunder senere. Poster, der allerede er gemt, ændres ikke.
 - **En kasseret post er væk.** Ingen søgning, graf, monitor eller optagelsesregel ser den nogensinde, og der laves ingen undtagelse ud fra den. På OneUptime Cloud bliver den heller ikke faktureret.
 - **Hver liste kører i rækkefølge.** Træk rækkerne i en liste for at ændre rækkefølgen. Kun aktiverede filtre og regler kører.
 
@@ -50,7 +50,7 @@ Klik på **Opret Log Drop-filter**, eller på **Opret Spor Drop-filter** for spa
 Under **Handling** skal du beholde **Kassér** for at smide hver matchende post væk, eller vælge **Stikprøve** og angive den **Stikprøveprocent**, der skal beholdes, fra 1 til 99. Opret derefter filteret.
 :::
 
-Filteret begynder at kassere inden for et minut. For at gemme det uden at kassere noget endnu skal du slå **Aktiveret** fra under **Avanceret**, før du opretter det.
+Filteret begynder at kassere inden for få sekunder. For at gemme det uden at kassere noget endnu skal du slå **Aktiveret** fra under **Avanceret**, før du opretter det.
 
 > [!WARNING]
 > En kasseret post kan ikke hentes tilbage. Hold et filters forespørgsel snæver, og hold øje med dets **Kasseret**-tæller, efter du har oprettet det.

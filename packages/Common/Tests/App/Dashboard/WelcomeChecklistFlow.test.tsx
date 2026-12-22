@@ -1021,6 +1021,16 @@ describe("the events of a step seen done", () => {
       step_count: 2,
       goals: "uptime",
     });
+
+    // Reaching 100% displays a warm dismissible completion celebration (#11991).
+    const celebration: HTMLElement = screen.getByTestId(
+      "welcome-checklist-celebration",
+    );
+    expect(celebration).toHaveTextContent("Setup checklist complete");
+    fireEvent.click(
+      screen.getByTestId("welcome-checklist-celebration-dismiss"),
+    );
+    expect(screen.queryByTestId("welcome-checklist-celebration")).toBeNull();
   });
 
   test("an invited member's answer notes nothing", async () => {

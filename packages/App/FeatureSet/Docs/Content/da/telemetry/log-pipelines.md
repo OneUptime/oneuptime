@@ -30,7 +30,7 @@ flowchart TB
 
 - **Pipelines kører i rækkefølge**: listens rækkefølge, som du ændrer ved at trække rækkerne. En pipeline rører kun de logs, dens filter matcher, og alle pipelines, hvis filter matcher, kører, ikke kun den første.
 - **Processorer kører også i rækkefølge**, og hver af dem ser, hvad den forrige har lavet, så en parser skal komme før en processor, der læser de felter, den trækker ud. En senere pipelines filter ser også, hvad tidligere pipelines har ændret.
-- **Behandlingen sker ved indlæsning.** En ændring af en pipeline påvirker de logs, der ankommer bagefter, inden for cirka et minut; allerede gemte logs behandles ikke igen.
+- **Behandlingen sker ved indlæsning.** En ændring af en pipeline påvirker de logs, der ankommer bagefter, inden for få sekunder; allerede gemte logs behandles ikke igen.
 - **En processor kasserer eller tømmer aldrig en log.** En linje, som en parser ikke kan læse, går uændret igennem. Brug **Protokoller → Indstillinger → Drop-filtre** til at kassere logs.
 - **Kun aktiverede pipelines og processorer kører.** Slå en fra på dens side for at sætte den på pause uden at miste dens opsætning.
 
@@ -66,7 +66,7 @@ Klik på **Tilføj processor** under **Processorer**, skriv et **Processornavn**
 
 ### Sæt dem i rækkefølge
 
-Træk processorer for at ændre den rækkefølge, de kører i, og træk pipelines på listen **Pipelines** på samme måde. Nye logs behandles inden for cirka et minut.
+Træk processorer for at ændre den rækkefølge, de kører i, og træk pipelines på listen **Pipelines** på samme måde. Nye logs behandles inden for få sekunder.
 :::
 
 ### Filterbetingelser
@@ -84,7 +84,7 @@ Alvorlighedsværdierne er `Fatal`, `Error`, `Warning`, `Information`, `Debug`, `
 
 ## Key=Value Parser
 
-Firewalls og andre netværksenheder logger hver hændelse som én linje af `key=value`-par. Hvilke felter en linje har, og i hvilken rækkefølge, afhænger af hændelsen, så intet enkelt grok-mønster kan beskrive dem. Key=Value Parser har ikke brug for et: den gennemgår linjen og gør hvert par, den finder, til en logattribut, uanset rækkefølgen. Som attributter kan du søge og filtrere på dem, bruge dem i en [log-monitor](/docs/monitor/logs-monitor) og få én alarm pr. tunnel, interface eller bruger med [Gruppér efter](/docs/monitor/logs-monitor#advarsler-pr-gruppe-group-by).
+Firewalls og andre netværksenheder logger hver hændelse som én linje af `key=value`-par. Hvilke felter en linje har, og i hvilken rækkefølge, afhænger af hændelsen, så intet enkelt grok-mønster kan beskrive dem. Key=Value Parser har ikke brug for et: den gennemgår linjen og gør hvert par, den finder, til en logattribut, uanset rækkefølgen. Som attributter kan du søge og filtrere på dem, bruge dem i en [log-monitor](/docs/monitor/logs-monitor) og få én advarsel pr. tunnel, interface eller bruger med [Gruppér efter](/docs/monitor/logs-monitor#advarsler-pr-gruppe-group-by).
 
 ### Konfiguration
 
@@ -162,9 +162,9 @@ date=2024-01-01 time=10:00:00 devname="FG100" logid="0100032001" type="event" su
 
 Med standardindstillingerne og et præfiks `fortigate` giver det `fortigate.devname = FG100`, `fortigate.subtype = vpn`, `fortigate.action = tunnel-down`, `fortigate.vpntunnel = HQ-to-Branch2` og `fortigate.time = 10:00:00`: kolonerne i et klokkeslæt er en del af værdien, ikke et skilletegn.
 
-### Én alarm pr. tunnel
+### Én advarsel pr. tunnel
 
-Med felterne fortolket kan en [log-monitor](/docs/monitor/logs-monitor) tælle fejlene og udløse en separat alarm for hver tunnel: filtrér på `sophos.log_component` = `IPSec` med et indhold, der indeholder `terminated`, og gruppér efter `sophos.con_name`. Se [Alarmer pr. gruppe](/docs/monitor/logs-monitor#advarsler-pr-gruppe-group-by).
+Med felterne fortolket kan en [log-monitor](/docs/monitor/logs-monitor) tælle fejlene og udløse en separat advarsel for hver tunnel: filtrér på `sophos.log_component` = `IPSec` med et indhold, der indeholder `terminated`, og gruppér efter `sophos.con_name`. Se [Advarsler pr. gruppe](/docs/monitor/logs-monitor#advarsler-pr-gruppe-group-by).
 
 ## Grok Parser
 
@@ -206,7 +206,7 @@ Evaluerer en liste af regler i rækkefølge og gemmer navnet på den første reg
 ## Næste trin
 
 :::cards
-- [Log-monitor](/docs/monitor/logs-monitor): Få alarmer på de attributter, dine pipelines trækker ud.
+- [Log-monitor](/docs/monitor/logs-monitor): Få advarsler på de attributter, dine pipelines trækker ud.
 - [Optagelsesregler for logs](/docs/telemetry/log-recording-rules): Gør fortolkede logfelter til metrikker.
 - [Syslog](/docs/telemetry/syslog): Send syslog fra firewalls og servere til OneUptime.
 - [Søgesyntaks](/docs/telemetry/search-syntax): Søg på de nye attributter i logudforskeren.

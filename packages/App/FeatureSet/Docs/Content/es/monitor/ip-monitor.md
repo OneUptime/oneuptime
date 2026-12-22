@@ -11,7 +11,7 @@ Un monitor de IP comprueba que una dirección IPv4 o IPv6 responde al ping (soli
 
 ## Cómo funciona
 
-Un monitor de IP ejecuta la misma comprobación que un [monitor de ping](/docs/monitor/ping-monitor). En cada comprobación, una sonda envía cinco solicitudes de eco a la dirección. Si vuelve al menos una respuesta, la dirección está en línea, y la sonda registra el tiempo medio de ida y vuelta como tiempo de respuesta, junto con la pérdida de paquetes, el jitter y las respuestas más rápida y más lenta. Si no vuelve ninguna respuesta, la sonda lo intenta de nuevo, hasta el número de reintentos que permita. Después, OneUptime pasa el resultado por los criterios del monitor.
+Un monitor de IP ejecuta la misma comprobación que un [monitor de ping](/docs/monitor/ping-monitor). En cada comprobación, una sonda envía cinco solicitudes de eco a la dirección, separadas por un quinto de segundo. Si vuelve al menos una respuesta, la dirección está en línea, y la sonda registra el tiempo medio de ida y vuelta como tiempo de respuesta, junto con la pérdida de paquetes, el jitter y las respuestas más rápida y más lenta. Si no vuelve ninguna respuesta, la sonda lo intenta de nuevo, hasta el número de reintentos que permita. Después, OneUptime pasa el resultado por los criterios del monitor.
 
 ```mermaid title="Una comprobación de una dirección IP"
 flowchart TB
@@ -75,7 +75,7 @@ Conserve o cambie las **Sondas** y el **Intervalo de monitoreo** (empieza en **C
 | Campo | Predeterminado | Qué introducir |
 | --- | --- | --- |
 | **Dirección IP** | Ninguna | Una dirección IPv4, como `192.168.1.1`, o una dirección IPv6, como `2001:db8::1`. Se quitan los corchetes alrededor de una dirección IPv6. |
-| **Tiempo de espera de la solicitud (segundos)** (en **Más campos**) | `60` | Cuánto esperar una respuesta en cada intento. El máximo es de 60 segundos. |
+| **Tiempo de espera de la solicitud (segundos)** (en **Más campos**) | `5` | Cuánto esperar una respuesta en cada intento, después de su última solicitud de eco. El máximo es de 60 segundos. |
 | **Reintentos en caso de fallo** (en **Más campos**) | El predeterminado de la sonda, normalmente `3` | Cuántas veces reintentar un intento fallido. El máximo es 3. |
 
 **Reintentos en caso de fallo** cuenta los reintentos _después_ del primer intento, así que `0` ejecuta la comprobación una vez y `2` hasta tres veces. Si se deja en blanco, usa el valor predeterminado de la sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` de la sonda indique otra cosa. Cada fallo se reintenta, incluidos los tiempos de espera agotados, con una pausa de un segundo entre intentos. Una comprobación correcta cuyas respuestas tardaron más de 10 segundos también se vuelve a comprobar.

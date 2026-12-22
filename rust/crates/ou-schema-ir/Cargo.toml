@@ -1,0 +1,24 @@
+[package]
+name = "ou-schema-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[build-dependencies]
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dependencies]
+flate2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

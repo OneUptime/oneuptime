@@ -86,7 +86,6 @@ jest.mock("../../../UI/Utils/User", () => {
 
 import MigrationStatus from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/MigrationStatus";
 import ClickhouseCapacity from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacity";
-import ClickhouseCapacitySummary from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacitySummary";
 import InstanceHealthLogs from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstanceHealthLogs";
 import SupportBundle from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SupportBundle";
 import EnterpriseFeatureUpgrade from "../../../../App/FeatureSet/AdminDashboard/src/Components/EnterpriseEdition/EnterpriseFeatureUpgrade";
@@ -306,6 +305,8 @@ const CAPACITY: JSONObject = {
   dataSizeInBytes: 5 * 1024 * 1024 * 1024,
   diskTotalInBytes: 300,
   diskFreeInBytes: 90,
+  // Telemetry ClickHouse should have deleted (#12779).
+  pastRetentionInBytes: 2 * 1024 * 1024 * 1024,
   diskByNode: [
     {
       shardNum: 1,
@@ -500,6 +501,7 @@ describe.each(LANGUAGES)(
       "ClickHouse data",
       "Disk used",
       "Disk total",
+      "Past retention",
     ];
 
     test("the sentence, the stats and the local tables' columns read in the language", async () => {
@@ -545,6 +547,23 @@ describe.each(LANGUAGES)(
       expect(pageText()).toContain(label);
     });
 
+    // #12759: a replica that did not answer hides only its own disks, and is named.
+    test("replicas that did not answer are named, as one sentence", async () => {
+      capacity = { ...CAPACITY, unansweredReplicas: ["ch-3"] };
+
+      await drawIn(language, <ClickhouseCapacity />);
+
+      expect(
+        await screen.findByTestId("clickhouse-unanswered-replicas"),
+      ).toHaveTextContent(
+        sentenceIn(
+          language,
+          "No answer from {{replicas}}, so the disks there are not shown.",
+          { replicas: "ch-3" },
+        ),
+      );
+    });
+
     test("an unreachable ClickHouse says so as one sentence", async () => {
       capacity = { connected: false };
 
@@ -560,38 +579,6 @@ describe.each(LANGUAGES)(
           wordIn(language, "No local ClickHouse table sizes were reported."),
         ),
       ).toBeVisible();
-    });
-
-    test("the Health landing page's summary names the fullest of the disks in the language", async () => {
-      await drawIn(language, <ClickhouseCapacitySummary />);
-
-      const label: string = [
-        sentenceIn(language, "Fullest of {{count}} disks", {
-          count: digits(language, 2),
-        }),
-        sentenceIn(language, "Shard {{shard}}", {
-          shard: digits(language, 2),
-        }),
-        "ch-2",
-        "default",
-      ].join(separatorIn(language));
-
-      expect(
-        await screen.findByText(
-          wordIn(language, "ClickHouse is reachable from this instance."),
-        ),
-      ).toBeVisible();
-      expect(pageText()).toContain(label);
-      expect(pageText()).toContain(
-        sentenceIn(language, "ClickHouse data: {{size}}", {
-          size: "5.0\u00A0GB",
-        }),
-      );
-
-      if (language !== "en") {
-        expect(pageText()).not.toContain("Fullest of");
-        expect(pageText()).not.toContain("ClickHouse data:");
-      }
     });
   },
 );

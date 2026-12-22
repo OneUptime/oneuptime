@@ -14,7 +14,7 @@ services:
     # too - or an installed agent is never told to upgrade:
     # packages/Common/Tests/App/Dashboard/AgentFilesVersion.test.ts fails
     # until the version moves with the files.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # Deliberately no container_name: one agent monitors ONE database, so a
     # machine watching several databases runs several copies of this file
     # in several directories, and Compose names each container after its
@@ -97,6 +97,15 @@ services:
       # OneUptime yet under that address — such names never register a
       # database on their own.
       - DATABASE_SERVER_ID=${DATABASE_SERVER_ID:-}
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=256MiB
+    # A quarter above the memory limiter's limit_mib (256) in each
+    # configs/<receiver>.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. GOMEMLIMIT is the
+    # limiter's. Raise the three together.
+    mem_limit: 320m
     restart: unless-stopped
     logging:
       driver: json-file
@@ -118,7 +127,7 @@ services:
   # runs nothing and says so there. See README.md ("OneUptime AI agent").
   # Remove this service if you do not use OneUptime AI.
   oneuptime-database-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}
     # No container_name, like the collector: one install per database.
     # It only talks to the database and to OneUptime: no root, no
     # capabilities, a read-only root filesystem and a tmpfs for /tmp.

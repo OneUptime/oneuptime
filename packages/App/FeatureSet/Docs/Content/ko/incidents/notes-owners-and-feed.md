@@ -250,7 +250,7 @@ flowchart TB
 
 - 어떤 상태 페이지에도, 그 RSS 및 Atom 피드에도 표시되지 않습니다.
 - 구독자에게 알리지 않습니다. **상태 페이지 구독자에게 알리기**가 선택되어 있었다면 알림은 게시될 때 나갑니다. [승인을 기다리는 공개 노트](/docs/status-pages/subscribers#승인을-기다리는-공개-노트)를 참고하세요.
-- 인시던트의 Slack, Microsoft Teams, Mattermost 채널에 게시되지 않으며, 인시던트 소유자는 노트가 게시된 뒤에야 그 사실을 알게 됩니다.
+- 인시던트의 Slack, Microsoft Teams, Mattermost, Matrix 채널에 게시되지 않으며, 인시던트 소유자는 노트가 게시된 뒤에야 그 사실을 알게 됩니다.
 - 워크플로를 시작하지 않고 OneUptime AI가 읽는 내용에서도 빠지므로, 작성된 초안 노트에 나타나지 않습니다.
 - 이미지는 프로젝트 멤버에게만 보입니다.
 
@@ -279,7 +279,7 @@ flowchart TB
 카드 머리글에는 타임라인을 떠나지 않고 작업할 수 있는 **작업** 메뉴도 있습니다.
 
 - **런북 실행** — 이 인시던트에 대해 [런북](/docs/runbooks/index)을 시작합니다.
-- **온콜 정책 실행** — 필요할 때 정책으로 호출합니다. 누군가 이미 인시던트를 인지했더라도, 그중 누군가 응답하거나 인시던트가 해결될 때까지 정책의 사람들을 호출합니다. 해결된 인시던트에서는 꺼지며, 아무도 호출하지 않는 보관된 정책은 표시되지 않습니다. 대신 정책의 사람들에게 상황만 알리려면 **관찰자로 호출**을 켜세요. 이들의 응답은 호출을 봤다는 뜻일 뿐이며, 인시던트는 인지되지 않습니다.
+- **온콜 정책 실행** — 필요할 때 하나 이상의 정책으로 호출합니다. 누군가 이미 인시던트를 인지했더라도, 선택한 각 정책은 그중 누군가 응답하거나 인시던트가 해결될 때까지 자기 사람들을 호출합니다. 해결된 인시던트에서는 꺼지며, 아무도 호출하지 않는 보관된 정책은 표시되지 않습니다. 대신 각 정책의 사람들에게 상황만 알리려면 **관찰자로 호출**을 켜세요. 이들의 응답은 호출을 봤다는 뜻일 뿐이며, 인시던트는 인지되지 않습니다.
 - **공개 노트 추가** — **공개 노트** 페이지의 작성기를 대화 상자로 엽니다. 노트를 쓰고 **업데이트 게시**를 누릅니다. 템플릿, **AI로 초안 작성**, 첨부 파일, 누구에게 닿을지 보여 주는 **상태 페이지 구독자에게 알리기**, **미리 보기**가 모두 있습니다. 노트는 지금 시각으로 게시되며, 시각을 앞당기려면 **지금 게시됨**을 고릅니다.
 - **비공개 노트 추가** — **비공개 노트** 페이지의 작성기를 대화 상자로 엽니다. 노트를 쓰고 **노트 추가**를 누릅니다.
 
@@ -300,13 +300,13 @@ flowchart TB
 
 - **인시던트 자체** — `IncidentCreated`, `IncidentUpdated`, `IncidentStateChanged`. `IncidentUpdated` 항목은 편집이 무엇을 바꿨는지 기록합니다. 제목, 설명, 근본 원인, 해결 노트, 레이블, 심각도, 모니터와 그 모니터에 설정한 상태, 그리고 인시던트의 범위에 추가되거나 빠진 상태 페이지입니다. 바뀐 값마다 한 줄이 있고 그대로 저장된 값은 줄이 없으므로, 아무것도 바꾸지 않고 카드를 저장하거나 API 클라이언트나 워크플로우가 인시던트를 그대로 다시 써도 항목이 전혀 추가되지 않습니다. 같게 읽히는 텍스트는 같은 것으로 보며(줄 끝과 앞뒤 공백은 제외), 레이블은 순서와 관계없이 같은 집합이면 같습니다. 지운 값은 제거된 것으로 읽히고, 모든 레이블을 떼면 "All labels removed."로 표시됩니다. 경고의 **Alert updated** 항목도 같은 방식으로 동작합니다.
 - **노트와 문서** — `PublicNote`, `PublicNoteApproval`, `PrivateNote`, `RootCause`, `RemediationNotes`, `PostmortemNote`. `PostmortemNote` 항목은 포스트모템을 저장할 때마다가 아니라 포스트모템의 노트가 바뀔 때 기록됩니다.
-- **사람** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved`, 그리고 `ChannelMemberAdded`입니다. 마지막은 **채널 멤버 추가됨**으로 표시되며, 인시던트 페이지에서 인시던트의 Slack 또는 Mattermost 채널에 추가된 사람을 나타냅니다. [레코드 채널에 있는 사람](/docs/workspace-connections/slack#레코드-채널에-있는-사람)을 참고하세요.
+- **사람** — `OwnerUserAdded`, `OwnerTeamAdded`, `OwnerUserRemoved`, `OwnerTeamRemoved`, `IncidentMemberAdded`, `IncidentMemberRemoved`, 그리고 `ChannelMemberAdded`입니다. 마지막은 **채널 멤버 추가됨**으로 표시되며, 인시던트 페이지에서 인시던트의 Slack, Mattermost 또는 Matrix 채널에 추가된 사람을 나타냅니다. [레코드 채널에 있는 사람](/docs/workspace-connections/slack#레코드-채널에-있는-사람)을 참고하세요.
 - **연결된 경고** — `AlertLinked`와 `AlertUnlinked`로, **경고 연결됨**과 **경고 연결 해제됨**으로 표시됩니다.
 - **알림** — `OwnerNotificationSent`, `SubscriberNotificationSent`, `OnCallPolicy`, `OnCallNotification`.
-- **자동화** — `LabelRuleExecuted`, `OwnerRuleExecuted`, `PrivacyRuleExecuted`, `OnCallRuleExecuted`, `AutoRemediation`.
+- **자동화** — `LabelRuleExecuted`, `OwnerRuleExecuted`, `PrivacyRuleExecuted`, `OnCallRuleExecuted`, `AutoRemediation`, 그리고 `EpisodeNotOpened`입니다. 마지막 항목은 **에피소드 열기 실패**로 표시되며, 그룹화 규칙이 인시던트와 일치했지만 에피소드를 열지 못했음을 나타냅니다. 항목에 이유가 적히고, 인시던트는 직접 에피소드에 추가할 때까지 어떤 에피소드에도 속하지 않습니다.
 - **화상 통화** — `VideoCallStarted`, `VideoCallFailed`, `VideoCallTranscriptAdded`, `VideoCallTranscriptRemoved`, `VideoCallSummary`. 인시던트를 위해 시작한 통화와 참여 링크, 제공자가 통화를 시작하지 못한 이유, 누군가 추가했거나 제공자에게서 읽어 왔거나 제거된 통화 녹취록, 또는 OneUptime AI가 그 안에서 읽은 내용입니다. OneUptime AI가 읽은 내용은 인시던트의 채널에도 게시됩니다. [화상 통화](/docs/workspace-connections/video-calls)를 참고하세요.
 
-온콜 항목은 각 호출이 어떻게 되었는지 알려 줍니다. 호출의 항목은 그 알림이 나간 채널을 밝힙니다: "On-call policy Payments paged Nitin Kumar via push notification and email at Level 1 of 3." 본인의 온콜 규칙이 나중에 보내는 알림(예: 10분 뒤의 전화)은 자체 항목이 되며("… paged Nitin Kumar again via phone call …"), 보내지 못한 알림도 마찬가지입니다("… could not page Nitin Kumar via SMS …"). 받지 않은 전화도 Twilio가 신호가 울리다 끊겼거나 통화 중이었다고 알리면 자체 항목을 얻습니다: "Nitin Kumar did not answer the phone call from on-call policy Payments at Level 1 of 3." 음성사서함이 받은 전화도 받지 않은 것으로 처리되며, 메시지를 남겼는지가 항목에 표시됩니다: "… It went to voicemail, and a message was left." 각 채널은 호출마다 한 번만 밝혀지므로, 누군가 응답할 때까지 반복되는 푸시 알림이 매분 줄을 더하지 않습니다. 응답은 그것이 온 알림을 밝힙니다: "Nitin Kumar acknowledged the page from on-call policy Payments at Level 1 of 3 via phone call." OneUptime 자체나 OneUptime On-Call 앱처럼 다른 방법으로 확인된 호출은 채널을 밝히지 않습니다. 제공자의 사유에는 전화번호나 이메일 주소가 들어 있을 수 있으므로, 피드는 알림을 보내지 못한 이유를 절대 말하지 않습니다. 이유는 인시던트의 **알림 로그** 와 본인의 **온콜 로그** 에 표시됩니다.
+온콜 항목은 각 호출이 어떻게 되었는지 알려 줍니다. 호출의 항목은 알림을 보내는 시점, 즉 알림이 도착했는지 OneUptime이 알기 전에 기록되며, 알림이 나가고 있는 채널을 밝힙니다: "On-call policy Payments is paging Nitin Kumar via push notification and email at Level 1 of 3." 본인의 온콜 규칙이 나중에 보내는 알림(예: 10분 뒤의 전화)은 자체 항목이 되며("… is paging Nitin Kumar again via phone call …"), 보내지 못한 알림도 마찬가지입니다("… could not page Nitin Kumar via email …"). 받지 않은 전화도 Twilio가 신호가 울리다 끊겼거나 통화 중이었다고 알리면 자체 항목을 얻습니다: "Nitin Kumar did not answer the phone call from on-call policy Payments at Level 1 of 3." 음성사서함이 받은 전화도 받지 않은 것으로 처리되며, 메시지를 남겼는지가 항목에 표시됩니다: "… It went to voicemail, and a message was left." 각 채널은 호출마다 한 번만 밝혀지므로, 누군가 응답할 때까지 반복되는 푸시 알림이 매분 줄을 더하지 않습니다. 응답은 그것이 온 알림을 밝힙니다: "Nitin Kumar acknowledged the page from on-call policy Payments at Level 1 of 3 via phone call." OneUptime 자체나 OneUptime On-Call 앱처럼 다른 방법으로 확인된 호출은 채널을 밝히지 않습니다. 제공자의 사유에는 전화번호나 이메일 주소가 들어 있을 수 있으므로, 피드는 알림을 보내지 못한 이유를 절대 말하지 않습니다. 이유는 인시던트의 **알림 로그** 와 본인의 **온콜 로그** 에 표시됩니다.
 
 유형마다 고유한 아이콘이 있어, 긴 피드를 훑어보며 잡담 속에서 상태 변경을 골라낼 수 있습니다. AI가 생성한 근본 원인 분석은 따로 표시되며 제한된 Markdown 모드로 렌더링됩니다. **인시던트 생성됨** 항목, 새 제목을 기록하는 항목, 에피소드 합류나 이탈 항목은 제목을 입력한 그대로 보여 줍니다. 제목 안의 `\`, `[`, `]`, `*`, `_`, `~`, 백틱, \<를 이스케이프하므로, 제목이 이미지, 원시 HTML, \<!here\> 같은 Slack 멘션, 링크 대상을 숨기는 텍스트의 링크, 굵은 글씨, 기울임, 코드가 되는 일은 없습니다. 제목 안의 주소는 여전히 같은 주소로의 링크로 표시됩니다.
 

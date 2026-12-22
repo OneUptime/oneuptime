@@ -33,7 +33,7 @@ OneUptime एक ओपन-सोर्स ऑब्ज़र्वेबिल�
 इसे [OneUptime Cloud](https://oneuptime.com) पर इस्तेमाल करें, या अपने सर्वरों पर चलाएँ।
 
 <p align="center">
-  <img alt="किसी घटना के दौरान OneUptime: उसकी टाइमलाइन, कौन ऑन-कॉल है, स्थिति पृष्ठ और OneUptime AI की जाँच" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="किसी घटना के दौरान OneUptime: किन चीज़ों पर ध्यान देना है, OneUptime AI द्वारा खोजा गया मूल कारण और उसके द्वारा खोली गई सुधार वाली पुल रिक्वेस्ट" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## यह क्या करता है

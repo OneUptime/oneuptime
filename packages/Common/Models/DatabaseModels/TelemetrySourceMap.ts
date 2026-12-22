@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Telemetry configuration, read by the Telemetry tiers, which do not read
@@ -30,9 +27,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @CanAccessIfCanReadOn("service", { isParentReadOptional: true })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/telemetry-source-map"))
-@Entity({
-  name: "TelemetrySourceMap",
-})
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -77,7 +71,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * rows behind is harmless (resolution picks the newest) while a unique
  * violation would fail a CI upload.
  */
-@Index(["projectId", "serviceId", "serviceVersion"])
 export default class TelemetrySourceMap extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -105,18 +98,6 @@ export default class TelemetrySourceMap extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -137,7 +118,6 @@ export default class TelemetrySourceMap extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -145,11 +125,6 @@ export default class TelemetrySourceMap extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -179,18 +154,6 @@ export default class TelemetrySourceMap extends BaseModel {
     title: "Service",
     description: "Telemetry service this source map belongs to",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl({
@@ -211,7 +174,6 @@ export default class TelemetrySourceMap extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -219,11 +181,6 @@ export default class TelemetrySourceMap extends BaseModel {
     title: "Service ID",
     description: "ID of the telemetry service this source map belongs to",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -254,11 +211,6 @@ export default class TelemetrySourceMap extends BaseModel {
       "The release this source map belongs to. Must exactly match the service.version OpenTelemetry resource attribute sent with the telemetry.",
     example: "1.4.2",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public serviceVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -288,11 +240,6 @@ export default class TelemetrySourceMap extends BaseModel {
       "Path or file name of the minified bundle this map was generated for (for example main.a8f1b2.js). Stack frames are matched against this by path suffix, so the file name alone is enough.",
     example: "main.a8f1b2.js",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public bundlePath?: string = undefined;
 
   /*
@@ -301,6 +248,12 @@ export default class TelemetrySourceMap extends BaseModel {
    * when built with sourcesContent the map contains the full original
    * source code of the application, which is exactly what teams using
    * hidden source maps are trying not to publish.
+   *
+   * Given on every create, and read as before, but kept on the row only by
+   * maps uploaded before #12293. Since then the row names its JSON by hash
+   * (contentHash) and the JSON is kept once for the service, compressed
+   * (TelemetrySourceMapContent): TelemetrySourceMapService moves it there as
+   * the row is created, and puts it back on a read that selects it.
    */
   @ColumnAccessControl({
     create: [
@@ -316,16 +269,49 @@ export default class TelemetrySourceMap extends BaseModel {
     update: [],
   })
   @TableColumn({
-    required: true,
+    required: false,
     type: TableColumnType.VeryLongText,
     title: "Source Map Content",
-    description: "The source map JSON (version 3) for this bundle",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
+    description:
+      "The source map JSON (version 3) for this bundle. Required on create.",
   })
   public content?: string = undefined;
+
+  /*
+   * What the map's JSON is kept under (#12293): its SHA-256, in hex. The
+   * JSON itself is kept once for the service, compressed, however many
+   * releases upload it (TelemetrySourceMapContent). Written by
+   * TelemetrySourceMapService as the row is created, and read with the same
+   * permissions as the JSON. Empty on maps uploaded before, which keep their
+   * JSON in content.
+   *
+   * Indexed on its own: once maps are deleted, the JSON they named goes if
+   * no map names it any more (TelemetrySourceMapContentService
+   * .forgetUnnamed), which looks for such a map by its hash.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateTelemetrySourceMap,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ReadTelemetrySourceMap,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Content Hash",
+    description:
+      "SHA-256 of the source map JSON, in hex. Maps with the same JSON share one stored copy of it.",
+    example: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    serverOwned: ServerOwned.Always,
+  })
+  public contentHash?: string = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -353,10 +339,6 @@ export default class TelemetrySourceMap extends BaseModel {
     description: "Size of the source map JSON in bytes",
     example: "1048576",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public sizeInBytes?: number = undefined;
 
@@ -387,18 +369,6 @@ export default class TelemetrySourceMap extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -425,11 +395,6 @@ export default class TelemetrySourceMap extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -291,6 +291,11 @@ export enum AccessLogFormatProblemKind {
   NoConnectionAddress = "no-connection-address",
   // A field whose end can never be told: the connection's address, or X-Forwarded-For.
   UnclearField = "unclear-field",
+  /*
+   * HAProxy's log-format, or one of its log options, given for nginx's:
+   * HAProxy's own lines are read with none (#11387, HaproxyLogFormat).
+   */
+  HaproxyFormat = "haproxy-format",
 }
 
 export type AccessLogFormatProblem =
@@ -298,7 +303,35 @@ export type AccessLogFormatProblem =
   | { kind: AccessLogFormatProblemKind.NotClosed }
   | { kind: AccessLogFormatProblemKind.NoField }
   | { kind: AccessLogFormatProblemKind.NoConnectionAddress }
-  | { kind: AccessLogFormatProblemKind.UnclearField; variable: string };
+  | { kind: AccessLogFormatProblemKind.UnclearField; variable: string }
+  | { kind: AccessLogFormatProblemKind.HaproxyFormat };
+
+/*
+ * What only HAProxy's configuration writes (#11387): its log-format
+ * keyword (never ingress-nginx's log-format-upstream), its log options,
+ * and aliases and a sample fetch of its log format - never nginx's, whose
+ * fields are $variables, nor Apache's (%h, %r, %>s).
+ */
+const HAPROXY_FORMAT_WORDS: ReadonlyArray<string> = [
+  "log-format ",
+  "option httplog",
+  "option httpslog",
+  "%ci",
+  "%[src",
+  "%{+Q}r",
+  "%ST",
+  "%tsc",
+];
+
+// Whether a person gave HAProxy's log format, or its log option, where nginx's goes.
+function isHaproxyFormat(text: string): boolean {
+  return (
+    !text.includes("$") &&
+    HAPROXY_FORMAT_WORDS.some((word: string): boolean => {
+      return text.includes(word);
+    })
+  );
+}
 
 export interface AccessLogFormatReading {
   format: AccessLogFormat | null;
@@ -682,6 +715,14 @@ export function readAccessLogFormat(
     };
   }
 
+  // HAProxy's, which its own lines need no copy of: they are read as they are.
+  if (isHaproxyFormat(given)) {
+    return {
+      format: null,
+      problem: { kind: AccessLogFormatProblemKind.HaproxyFormat },
+    };
+  }
+
   const read: { pattern: string; escape: AccessLogEscape } | null =
     readPattern(given);
 
@@ -775,6 +816,8 @@ export function getAccessLogFormatError(
       return "Your log format must log the address that connected, $remote_addr, so OneUptime can tell whether it was a proxy you trust.";
     case AccessLogFormatProblemKind.UnclearField:
       return `OneUptime can't tell where $${problem.variable} ends in your log format. Put it in quotes, as "$${problem.variable}".`;
+    case AccessLogFormatProblemKind.HaproxyFormat:
+      return "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.";
   }
 }
 

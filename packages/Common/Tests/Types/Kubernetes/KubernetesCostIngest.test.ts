@@ -21,8 +21,50 @@ const COMMON_SOURCE_PATH: string = path.resolve(
 );
 const AGENT_MIRROR_PATH: string = path.resolve(
   __dirname,
-  "../../../../../agents/KubernetesCostAgent/Types.ts",
+  "../../../../../rust/crates/ou-agent/src/k8s_cost.rs",
 );
+
+const snakeToCamel: (name: string) => string = (name: string): string => {
+  return name.replace(/_([a-z])/g, (_m: string, c: string): string => {
+    return c.toUpperCase();
+  });
+};
+
+const extractRustStructFieldNames: (
+  source: string,
+  structName: string,
+) => Array<{ name: string; optional: boolean }> = (
+  source: string,
+  structName: string,
+): Array<{ name: string; optional: boolean }> => {
+  const header: RegExp = new RegExp(`pub\\s+struct\\s+${structName}\\s*\\{`);
+  const match: RegExpExecArray | null = header.exec(source);
+
+  if (!match) {
+    throw new Error(`Struct ${structName} not found`);
+  }
+
+  const bodyStart: number = match.index + match[0].length;
+  const bodyEnd: number = source.indexOf("\n}", bodyStart);
+  const body: string = source.slice(bodyStart, bodyEnd);
+  const fields: Array<{ name: string; optional: boolean }> = [];
+  const fieldPattern: RegExp = /^\s*pub\s+([a-z0-9_]+)\s*:\s*([^\n]+?),?$/gm;
+
+  let fieldMatch: RegExpExecArray | null = fieldPattern.exec(body);
+
+  while (fieldMatch) {
+    const fieldName: string = snakeToCamel(fieldMatch[1]!);
+    const fieldType: string = fieldMatch[2]!.trim();
+
+    fields.push({
+      name: fieldName,
+      optional: fieldType.startsWith("Option<"),
+    });
+    fieldMatch = fieldPattern.exec(body);
+  }
+
+  return fields;
+};
 
 interface FieldSignature {
   name: string;
@@ -175,28 +217,40 @@ describe("KubernetesCostIngest", () => {
     expect(JSON.parse(JSON.stringify(payload))).toEqual(payload);
   });
 
-  describe("agent mirror (agents/KubernetesCostAgent/Types.ts)", () => {
+  describe("Rust agent contract (rust/crates/ou-agent/src/k8s_cost.rs)", () => {
     const commonSource: string = fs.readFileSync(COMMON_SOURCE_PATH, "utf8");
     const agentSource: string = fs.readFileSync(AGENT_MIRROR_PATH, "utf8");
 
     test.each([
       "KubernetesCostAllocationIngestRow",
       "KubernetesCostIngestPayload",
-    ])("%s declares the same fields, optionality and types", (name: string) => {
-      const commonFields: Array<FieldSignature> = extractInterfaceFields(
-        commonSource,
-        name,
-      );
-      const agentFields: Array<FieldSignature> = extractInterfaceFields(
-        agentSource,
-        name,
-      );
+    ])(
+      "%s declares the same camelCase wire fields as Common",
+      (name: string) => {
+        const commonFields: Array<FieldSignature> = extractInterfaceFields(
+          commonSource,
+          name,
+        );
+        const rustFields: Array<{ name: string; optional: boolean }> =
+          extractRustStructFieldNames(agentSource, name);
 
-      // Guard against the parser silently returning nothing.
-      expect(commonFields.length).toBeGreaterThan(2);
+        // Guard against the parser silently returning nothing.
+        expect(commonFields.length).toBeGreaterThan(2);
 
-      expect(byName(agentFields)).toEqual(byName(commonFields));
-    });
+        const commonNames: Array<string> = commonFields
+          .map((field: FieldSignature): string => {
+            return field.name;
+          })
+          .sort();
+        const rustNames: Array<string> = rustFields
+          .map((field: { name: string }): string => {
+            return field.name;
+          })
+          .sort();
+
+        expect(rustNames).toEqual(commonNames);
+      },
+    );
 
     test("the parser sees the fields the contract documents", () => {
       const rowFields: Record<string, FieldSignature> = byName(

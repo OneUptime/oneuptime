@@ -4,6 +4,7 @@ import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useProject } from "../hooks/useProject";
 import { isFirstRunOfThisInstall } from "../onboarding/firstRun";
 import { markGetReadySeen } from "../storage/getReady";
+import { setFirstRunPushPromptDeferred } from "../hooks/usePushNotifications";
 import type { MainTabParamList } from "./types";
 
 // Whether the tabs stand where the app opens them: on Home.
@@ -71,6 +72,7 @@ export default function GetReadyFirstRun(): null {
         }
 
         hasOpened.current = true;
+        setFirstRunPushPromptDeferred(true);
         await markGetReadySeen();
 
         if (isMounted.current && isOnHome(navigation)) {
@@ -78,6 +80,8 @@ export default function GetReadyFirstRun(): null {
             screen: "GetReady",
             initial: false,
           });
+        } else {
+          setFirstRunPushPromptDeferred(false);
         }
       },
     );

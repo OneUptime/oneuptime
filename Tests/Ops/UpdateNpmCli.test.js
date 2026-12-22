@@ -23,6 +23,9 @@
  *    --omit=dev` before anything is replaced, and again after.
  *  - Failure: nothing is replaced unless every step succeeded, the old npm
  *    survives any failure, and no staging directory is left in the image.
+ *  - The floor: no image builds on a Node.js below the oldest release its line
+ *    may ship (26.15.1 for Node.js 26, whose JSON.parse() before it is
+ *    CVE-2026-143945), checked before anything else and after the arguments.
  *
  * The pure parts run everywhere. The real thing - a vulnerable npm fixture
  * from the registry, updated in place and then used for a real install, and
@@ -41,10 +44,13 @@ const { spawnSync } = require("child_process");
 
 const {
   FIELDS_REMOVED_FOR_INSTALL,
+  MINIMUM_NODE_RELEASES,
+  assertNodeRelease,
   compareVersions,
   describeDiff,
   diffPackages,
   installedPackages,
+  main,
   manifestForInstall,
   targetVersion,
   parseArguments,
@@ -255,6 +261,58 @@ describe("parseVersion / compareVersions", () => {
     expect(() => {
       return compareVersions("11.19.1", "12.0.0-pre.3");
     }).toThrow("Cannot compare versions");
+  });
+});
+
+describe("assertNodeRelease: the Node.js an image is built on", () => {
+  test("Node.js 26 must be 26.15.1 or later (CVE-2026-143945)", () => {
+    expect(MINIMUM_NODE_RELEASES[26]).toBe("26.15.1");
+    for (const refused of ["26.0.0", "26.9.30", "26.14.9", "26.15.0"]) {
+      expect(() => {
+        return assertNodeRelease(refused);
+      }).toThrow(`Node.js ${refused} is below 26.15.1`);
+    }
+    for (const accepted of ["26.15.1", "26.15.10", "26.16.0", "26.100.0"]) {
+      expect(() => {
+        return assertNodeRelease(accepted);
+      }).not.toThrow();
+    }
+  });
+
+  test("names the CVE and the release to build on", () => {
+    expect(() => {
+      return assertNodeRelease("26.15.0");
+    }).toThrow(
+      "Node.js 26.15.0 is below 26.15.1, the first 26.x release with the fix for CVE-2026-143945 (JSON.parse). Build the image on Node.js 26.15.1 or later.",
+    );
+  });
+
+  test("leaves a line without a minimum alone", () => {
+    for (const version of ["22.24.0", "24.24.0", "27.1.0", "28.0.0"]) {
+      expect(() => {
+        return assertNodeRelease(version);
+      }).not.toThrow();
+    }
+  });
+
+  test("refuses a prerelease on a line with a minimum: it cannot be placed against it", () => {
+    for (const version of ["26.15.1-nightly20261217", "26.16.0-rc.1"]) {
+      expect(() => {
+        return assertNodeRelease(version);
+      }).toThrow(`Node.js ${version} is not a plain release`);
+    }
+  });
+
+  test("main refuses a Node.js below the minimum before it runs npm", () => {
+    expect(() => {
+      return main([], "26.15.0");
+    }).toThrow("Node.js 26.15.0 is below 26.15.1");
+  });
+
+  test("main reads its arguments first, so a bad one is still reported as such", () => {
+    expect(() => {
+      return main(["--bogus"], "26.15.0");
+    }).toThrow("Unknown argument: --bogus");
   });
 });
 

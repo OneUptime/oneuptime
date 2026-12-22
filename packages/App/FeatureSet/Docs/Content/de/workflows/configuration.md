@@ -141,7 +141,7 @@ Was protokolliert wird:
 
 - Das Protokoll der Ausführung verbirgt **Systemanweisungen**, **Prompt**, **Kontext** und **Antwort** des Bausteins. Spätere Bausteine können sie während der Ausführung trotzdem verwenden, und ein Baustein, in den Sie einen davon einsetzen, protokolliert ihn nach seinen eigenen Regeln: Wer einen einsetzt, entscheidet sich, ihn dort zu zeigen.
 - Anbieter, Modell, Token-Zahlen, **LLM-Protokoll-ID** und eine sichere Fehlermeldung bleiben für Betrieb und Abrechnung sichtbar. Der rohe Fehlertext eines Anbieters bleibt aus jedem Protokoll heraus, weil ein Anbieter darin die Anfrage wiederholen kann.
-- Jeder Aufruf steht unter **Projekteinstellungen → KI → KI-Protokolle**, mit Anbieter, Modell, Status, Token, Kosten und Abrechnung, aber ohne Prompt, Antwort und rohen Fehler.
+- Jeder Aufruf steht unter **Projekteinstellungen → KI → KI-Aktivität**, mit Anbieter, Modell, Status, Token, Kosten und Abrechnung, aber ohne Prompt, Antwort und rohen Fehler.
 
 Was der Baustein braucht und was er kostet:
 
@@ -242,7 +242,7 @@ In OneUptime Cloud brauchen Workflows den Growth-Plan oder höher, und jeder Pla
 | Scale      | 2.000                                |
 | Enterprise | Praktisch unbegrenzt                 |
 
-Das Fenster rollt: Jede Ausführung, die das Projekt aufzeichnet, von Hand oder durch einen Trigger, zählt 30 Tage lang. In den Plänen Growth und Scale zeigt die Seite **Arbeitsabläufe** eine Karte **Arbeitsablauf-Ausführungen** mit dem, was das Projekt verbraucht hat. Ist die Grenze erreicht, werden neue Ausführungen mit dem Status **Ausführung überschreitet aktuellen Tarif** aufgezeichnet und nicht ausgeführt, und dasselbe passiert, solange das Abonnement unbezahlt ist. Selbst gehostete Installationen ohne Abrechnung haben keine Grenze. In einem Plan, der keine Workflows ausführt, sagen der **Editor** und die Seite **Arbeitsabläufe** das, mit einem Link zum Upgrade.
+Das Fenster rollt: Jede Ausführung, die das Projekt aufzeichnet, von Hand oder durch einen Trigger, zählt 30 Tage lang. In den Plänen Growth und Scale zeigt die Seite **Arbeitsabläufe** eine Karte **Arbeitsablauf-Ausführungen** mit dem, was das Projekt verbraucht hat. Ist die Grenze erreicht, werden neue Ausführungen mit dem Status **Ausführung überschreitet aktuellen Tarif** aufgezeichnet und nicht ausgeführt, und dasselbe passiert, solange das Abonnement unbezahlt ist. Ein Arbeitsablauf mit Zeitplan behält seinen Zeitplan: Jede fällige Ausführung wird ebenso aufgezeichnet, und er läuft wieder, sobald das Projekt wieder unter seiner Grenze liegt oder das Abonnement bezahlt ist. Selbst gehostete Installationen ohne Abrechnung haben keine Grenze. In einem Plan, der keine Workflows ausführt, sagen der **Editor** und die Seite **Arbeitsabläufe** das, mit einem Link zum Upgrade.
 
 ## Wie lange eine Ausführung dauern darf
 

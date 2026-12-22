@@ -13,7 +13,7 @@
 
 - **OneUptime이 연결합니다**: 연결 문자열을 붙여 넣습니다. 연결 문자열은 암호화되어 저장되고, OneUptime의 워커만 사용하며, 다시는 표시되지 않습니다.
 - **내 네트워크의 프로브가 연결합니다**: 프로브 하나를 고르고, 그 프로브에서 연결 문자열을 담고 있는 환경 변수의 이름(예: `ORDERS_DB_URL`)을 지정합니다. 연결 문자열은 절대 네트워크 밖으로 나가지 않습니다. [사용자 지정 프로브](/docs/probe/custom-probe)를 참고하세요.
-- **내 Database Agent가 연결합니다**: [Database Agent](/docs/telemetry/databases)가 이미 옆에서 실행 중인 데이터베이스 서버를 고르고, 그 서버에서 읽을 데이터베이스의 이름을 지정합니다. 에이전트는 자체 환경의 로그인으로 데이터베이스를 읽으므로 OneUptime에는 로그인이 저장되지 않습니다. [Database Agent를 통해](#database-agent를-통해)를 참고하세요.
+- **내 Database Agent가 연결합니다**: [Database Agent](/docs/telemetry/databases)가 이미 옆에서 실행 중인 데이터베이스 서버를 고르고, 그 서버에서 읽을 데이터베이스의 이름을 지정합니다(MySQL 및 MariaDB에서는 데이터베이스 이름을 비워 두면 해당 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다). 에이전트는 자체 환경의 로그인으로 데이터베이스를 읽으므로 OneUptime에는 로그인이 저장되지 않습니다. [Database Agent를 통해](#database-agent를-통해)를 참고하세요.
 
 데이터 보안을 위해 이미 연결된 데이터베이스도 따로 연결하지 않아도 감시되며, [클라우드 연결](/docs/telemetry/cloud-accounts)이 찾은 모든 BigQuery 데이터 세트도 마찬가지입니다.
 
@@ -25,7 +25,7 @@
 
 Database Agent는 이미 데이터베이스 서버에 접근해 그 메트릭을 보냅니다. 소유자가 켜면 그 서버의 PostgreSQL, MySQL, MariaDB 데이터베이스를 데이터 옵저버빌리티용으로도 읽을 수 있습니다. 에이전트의 `.env`에 `ONEUPTIME_DATA_OBSERVABILITY=true`를 추가하고 `docker compose up -d`를 실행하세요. 그 전까지 에이전트는 **데이터 관측 가능성 꺼짐** 으로 표시되며, 에이전트를 통해 연결된 데이터베이스에 해야 할 일이 표시됩니다.
 
-OneUptime은 에이전트에게 읽을 데이터베이스와 실행할 차례가 된 검사를 알려 주며, 각 검사는 그 유형과 읽는 테이블 및 열로 전달됩니다. 문이나 로그인은 절대 보내지 않습니다. 에이전트는 OneUptime의 자체 수집기가 사용하는 것과 같은 고정된 형태로 모든 문을 직접 만들고, 각 문을 30초 제한이 있는 읽기 전용 트랜잭션에서 실행합니다. 검사가 가리키는 모든 테이블과 열이 방금 읽은 카탈로그에 있을 때에만 그 검사를 실행하고, 검사가 비교하는 모든 값을 바인딩하며, 검사마다 숫자 하나만 돌려보내고 행은 절대 돌려보내지 않습니다. **사용자 지정 SQL** 및 **실패한 행** 검사는 에이전트 소유자가 `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`를 설정한 곳에서만 실행됩니다. 다른 곳에서는 그렇다고 표시되며, 나머지 검사는 모두 실행됩니다.
+OneUptime은 에이전트에게 읽을 데이터베이스(MySQL 또는 MariaDB 서버에서 데이터베이스 이름을 지정하지 않은 경우 접근 가능한 모든 비시스템 데이터베이스)와 실행할 차례가 된 검사를 알려 주며, 각 검사는 그 유형과 읽는 테이블 및 열로 전달됩니다. 문이나 로그인은 절대 보내지 않습니다. 에이전트는 OneUptime의 자체 수집기가 사용하는 것과 같은 고정된 형태로 모든 문을 직접 만들고, 각 문을 30초 제한이 있는 읽기 전용 트랜잭션에서 실행합니다. 검사가 가리키는 모든 테이블과 열이 방금 읽은 카탈로그에 있을 때에만 그 검사를 실행하고, 검사가 비교하는 모든 값을 바인딩하며, 검사마다 숫자 하나만 돌려보내고 행은 절대 돌려보내지 않습니다. **사용자 지정 SQL** 및 **실패한 행** 검사는 에이전트 소유자가 `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`를 설정한 곳에서만 실행됩니다. 다른 곳에서는 그렇다고 표시되며, 나머지 검사는 모두 실행됩니다.
 
 에이전트는 `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` 또는 수집기의 로그인으로 카탈로그를 읽고, `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` 또는 카탈로그의 로그인으로 검사를 실행합니다. 각각에는 아래 탭에 나열된 권한만 부여하세요. 에이전트의 README에 모든 변수가 나와 있습니다.
 
@@ -39,7 +39,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
-연결 문자열은 `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` 입니다. OneUptime은 `pg_class`, `pg_stat_user_tables`, `pg_attribute` 를 읽습니다. 삽입, 업데이트, 삭제 카운터가 움직이면 테이블이 바뀐 것이고, 스캔 카운터가 움직이면 테이블이 읽힌 것입니다.
+PostgreSQL 10 이상이 필요합니다. 연결 문자열은 `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require` 입니다. OneUptime은 `pg_class`, `pg_stat_user_tables`, `pg_attribute` 를 읽습니다. 삽입, 업데이트, 삭제 카운터가 움직이면 테이블이 바뀐 것이고, 스캔 카운터가 움직이면 테이블이 읽힌 것입니다.
 @tab MySQL and MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -47,7 +47,7 @@ GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';
 GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_reader'@'%';
 ```
 
-`performance_schema` 가 있으면 OneUptime이 수집과 수집 사이의 쓰기와 읽기를 볼 수 있습니다. 없더라도 `information_schema.TABLES` 로 각 테이블이 마지막으로 바뀐 시점은 알 수 있습니다.
+MySQL 5.7 이상 또는 MariaDB 10.1 이상이 필요합니다. `performance_schema` 가 있으면 OneUptime이 수집과 수집 사이의 쓰기와 읽기를 볼 수 있습니다. 없더라도 `information_schema.TABLES` 로 각 테이블이 마지막으로 바뀐 시점은 알 수 있습니다. 데이터베이스를 지정하면 그 데이터베이스만 지켜보고, 비워 두고 `orders.*` 대신 `*.*` 에 권한을 부여하면 서버 자체 데이터베이스를 제외한, 로그인이 읽을 수 있는 모든 데이터베이스를 지켜봅니다.
 @tab SQL Server
 ```sql
 CREATE LOGIN oneuptime_reader WITH PASSWORD = '...';
@@ -125,7 +125,7 @@ GRANT READ ON sales.orders TO oneuptime_reader;
 GRANT SELECT_CATALOG_ROLE TO oneuptime_reader;
 ```
 
-Oracle은 Oracle 클라이언트를 설치하지 않고 자체 프로토콜로 읽습니다: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. 로그인은 읽을 수 있는 테이블만 봅니다. 모니터링할 각 테이블에 `READ`를 부여하세요. 쿼리는 할 수 있지만 잠그거나 변경할 수는 없습니다. `SELECT_CATALOG_ROLE`로 OneUptime은 모든 테이블의 크기를 읽고, `ALL_TAB_MODIFICATIONS`는 각 테이블의 마지막 통계 이후의 삽입, 업데이트, 삭제와 마지막 변경 시각을 제공합니다.
+Oracle Database 12.1 이상이 필요합니다. Oracle은 Oracle 클라이언트를 설치하지 않고 자체 프로토콜로 읽습니다: `oracle://oneuptime_reader:...@orders-db.internal:1521/ORCLPDB1`. 로그인은 읽을 수 있는 테이블만 봅니다. 모니터링할 각 테이블에 `READ`를 부여하세요. 쿼리는 할 수 있지만 잠그거나 변경할 수는 없습니다. `SELECT_CATALOG_ROLE`로 OneUptime은 모든 테이블의 크기를 읽고, `ALL_TAB_MODIFICATIONS`는 각 테이블의 마지막 통계 이후의 삽입, 업데이트, 삭제와 마지막 변경 시각을 제공합니다.
 @tab Amazon Athena
 하나의 Glue 데이터베이스가 하나의 데이터베이스입니다. 테이블과 뷰, 그 열과 통계, 각 Iceberg 테이블의 마지막 커밋은 Glue Data Catalog API에서 읽으며, 데이터는 읽지 않고 비용도 들지 않습니다. 검사는 지정한 워크그룹에서 Athena 쿼리로 실행됩니다. `glue:GetDatabase`와 `glue:GetTables`를 호출할 수 있고, 검사를 위해 테이블 데이터에 대한 읽기 권한으로 워크그룹에서 Athena 쿼리를 실행할 수 있는 IAM 사용자 또는 역할의 키로 연결하세요:
 
@@ -142,7 +142,7 @@ db.createUser({
 })
 ```
 
-MongoDB는 자체 드라이버로 읽습니다: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` 또는 레플리카 세트의 호스트를 지정한 `mongodb://`. 경로에 데이터베이스가 있으면 그 데이터베이스만 모니터링합니다. 없으면 로그인이 읽을 수 있는 모든 데이터베이스를 모니터링하며, `readAnyDatabase` 대신 `{ role: "read", db: "orders" }`를 부여하면 하나로 제한됩니다. 각 컬렉션의 문서, 크기, 쓰기는 `$collStats`에서, 마지막으로 문서를 받은 시각은 가장 최신 `_id`에서 가져옵니다. 필드는 검증기의 JSON 스키마에서, 없으면 가장 최신 문서 100개의 필드 이름과 유형에서 가져오며, 데이터베이스 안에서 계산되므로 어떤 값도 밖으로 나가지 않습니다. 문서는 세컨더리가 있으면 세컨더리에서 읽고, 사용자 지정 검사는 JSON 형식의 집계 파이프라인입니다.
+MongoDB 4.4 이상이 필요합니다. MongoDB는 자체 드라이버로 읽습니다: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/` 또는 레플리카 세트의 호스트를 지정한 `mongodb://`. 경로에 데이터베이스가 있으면 그 데이터베이스만 모니터링합니다. 없으면 로그인이 읽을 수 있는 모든 데이터베이스를 모니터링하며, `readAnyDatabase` 대신 `{ role: "read", db: "orders" }`를 부여하면 하나로 제한됩니다. 각 컬렉션의 문서, 크기, 쓰기는 `$collStats`에서, 마지막으로 문서를 받은 시각은 가장 최신 `_id`에서 가져옵니다. 필드는 검증기의 JSON 스키마에서, 없으면 가장 최신 문서 100개의 필드 이름과 유형에서 가져오며, 데이터베이스 안에서 계산되므로 어떤 값도 밖으로 나가지 않습니다. 문서는 세컨더리가 있으면 세컨더리에서 읽고, 사용자 지정 검사는 JSON 형식의 집계 파이프라인입니다.
 @tab Microsoft Dataverse
 OneUptime은 앱으로 환경에 로그인합니다. Microsoft Entra ID에 앱을 등록하고 클라이언트 시크릿을 만듭니다. 그런 다음 그 앱을 애플리케이션 사용자로 환경에 추가합니다: Power Platform admin center에서 환경을 열고 **Settings** > **Users + permissions** > **Application users** > **New app user** 를 선택합니다. 감시할 테이블을 읽을 수 있는 보안 역할을 부여하세요.
 

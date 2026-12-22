@@ -1,0 +1,430 @@
+# Your own certificate for host (#12971): ssl.certificate.existingSecret
+# names a kubernetes.io/tls Secret, and the gateway serves host over HTTPS
+# with its tls.crt and tls.key (templates/_own-certificate.tpl). Before, a
+# certificate from your own certificate authority, a wildcard or one you
+# bought took a second TLS-terminating proxy in front of the gateway.
+#
+# Here: what the gateway and every pod are given, the values that cannot go
+# with it, and what the notes say of the Secret on a live cluster (the
+# kubernetesProvider stands in for one). Whether the key is the
+# certificate's, and the certificate covers host, the gateway checks
+# (packages/Nginx/HostCertificate.js) and diagnose.sh reports
+# (Tests/Ops/DiagnoseOwnCertificate.test.js).
+suite: your own certificate for host, from a Secret
+release:
+  name: ou
+  namespace: oneuptime
+set:
+  host: oneuptime.example.com
+tests:
+  # --- the stock values ---------------------------------------------------------------
+  - it: mounts no Secret and names no certificate by default
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-certificate
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SSL_CERTIFICATE_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SSL_CERTIFICATE_KEY_FILE
+          any: true
+
+  # --- a Secret of yours ----------------------------------------------------------------
+  - it: mounts the whole Secret in the gateway, optional and read-only, and names its tls.crt and tls.key
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      # Never by subPath, so the kubelet updates the files when the Secret
+      # changes; optional, so a Secret not made yet leaves the gateway up.
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-certificate
+            secret:
+              secretName: oneuptime-tls
+              optional: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: host-certificate
+            mountPath: /etc/oneuptime/host-certificate
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SSL_CERTIFICATE_FILE
+            value: /etc/oneuptime/host-certificate/tls.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SSL_CERTIFICATE_KEY_FILE
+            value: /etc/oneuptime/host-certificate/tls.key
+      # Nothing orders a certificate for host from Let's Encrypt.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROVISION_SSL
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROTOCOL
+            value: https
+
+  - it: tells the app the certificate is yours, so it orders none for host and builds https:// links, and never gives it the key
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SSL_CERTIFICATE_FILE
+            value: /etc/oneuptime/host-certificate/tls.crt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROTOCOL
+            value: https
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SSL_CERTIFICATE_KEY_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-certificate
+          any: true
+
+  - it: trims the Secret's name, and reads a blank one as none
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.certificate.existingSecret: "  oneuptime-tls  "
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-certificate
+            secret:
+              secretName: oneuptime-tls
+              optional: true
+
+  - it: reads a blank name as none
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.certificate.existingSecret: "   "
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-certificate
+          any: true
+
+  - it: keeps an httpProtocol of https set by hand
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      httpProtocol: https
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROTOCOL
+            value: https
+
+  - it: serves it on the gateway's own LoadBalancer, the Ingress beside it
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingress.enabled: true
+      nginx.service.type: LoadBalancer
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SSL_CERTIFICATE_KEY_FILE
+            value: /etc/oneuptime/host-certificate/tls.key
+
+  # --- the values that cannot go with it --------------------------------------------------
+  - it: refuses it beside tls letsEncrypt
+    templates:
+      - templates/nginx.yaml
+    set:
+      tls: letsEncrypt
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "ssl.certificate.existingSecret has the chart's gateway serve host with your own certificate, and tls is letsEncrypt, which has it get one from Let's Encrypt. Choose one: remove tls from your values to serve yours, or remove ssl.certificate.existingSecret to have Let's Encrypt's."
+
+  - it: refuses it beside ssl.provision
+    templates:
+      - templates/nginx.yaml
+    set:
+      ssl.provision: true
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "ssl.certificate.existingSecret has the chart's gateway serve host with your own certificate, and ssl.provision is true, which has it get one from Let's Encrypt too. Choose one: set ssl.provision: false to serve yours, or remove ssl.certificate.existingSecret to have Let's Encrypt's. Free certificates for custom domains need neither: letsEncrypt.enabled turns them on."
+
+  - it: refuses it where TLS ends in front of OneUptime
+    templates:
+      - templates/nginx.yaml
+    set:
+      tls: external
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "ssl.certificate.existingSecret has the chart's gateway serve host with your own certificate, but tls is external: TLS ends in front of OneUptime, so nobody reaches the gateway's. Give the certificate to your ingress controller, Gateway or load balancer, and remove ssl.certificate.existingSecret; or remove tls from your values to end TLS at the gateway."
+
+  - it: refuses it with plain HTTP
+    templates:
+      - templates/nginx.yaml
+    set:
+      tls: none
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "ssl.certificate.existingSecret has the chart's gateway serve host over HTTPS with your own certificate, but tls is none, which is plain HTTP. Remove tls from your values: the chart then sets httpProtocol https."
+
+  - it: refuses it without the chart's gateway
+    templates:
+      - templates/migrate-job.yaml
+    set:
+      nginx.enabled: false
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "ssl.certificate.existingSecret names oneuptime-tls, a certificate for the chart's gateway to serve host with, and nginx.enabled is false, so the chart runs no gateway. Give the certificate to what ends TLS in front of OneUptime instead, and remove ssl.certificate.existingSecret."
+
+  - it: refuses it where people come in through an ingress controller and the gateway is internal
+    templates:
+      - templates/nginx.yaml
+    set:
+      ingress.enabled: true
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "ssl.certificate.existingSecret has the chart's gateway serve host with your own certificate on ou-nginx, but people come in through your ingress controller, and that Service is internal (ClusterIP), so nobody reaches the certificate. Give the certificate to your ingress controller (the Ingress's tls) instead, and remove ssl.certificate.existingSecret. Or set exposure: loadBalancer to bring people in at the gateway itself."
+
+  - it: refuses a setting it does not have
+    template: templates/app.yaml
+    set:
+      ssl.certificate.secretName: oneuptime-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/ssl/certificate': additional properties 'secretName' not allowed
+
+  # --- HTTP/2, which the gateway serves host over HTTPS with ------------------------------
+  - it: says HTTP/2 is off for host while nginx.http2 keeps it off, as with ssl.provision
+    template: templates/NOTES.txt
+    set:
+      nginx.http2: false
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - matchRegexRaw:
+          pattern: 'HTTP/2 is off for oneuptime\.example\.com \(nginx\.http2: false\)'
+
+  # --- the notes, on a live cluster -------------------------------------------------------
+  - it: says nothing of the Secret under helm template, which reads no cluster
+    template: templates/NOTES.txt
+    set:
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'oneuptime-tls'
+
+  - it: says a Secret that is not there leaves host with a temporary certificate, and how to make it
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/Secret":
+          gvr:
+            version: "v1"
+            resource: "secrets"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nACTION REQUIRED -- ssl\.certificate\.existingSecret names the Secret oneuptime-tls, which is not in the\nnamespace oneuptime, so the gateway serves host with a temporary\ncertificate, which browsers refuse\. Make it from your certificate, followed by\nits chain, and its private key, and the gateway serves it within a minute or two:\n\nkubectl create secret tls oneuptime-tls --cert=cert\.pem --key=key\.pem --namespace=oneuptime --dry-run=client -o yaml \| kubectl apply -f -\n\nThe gateway checks that the key is the certificate.s and that the certificate\ncovers oneuptime\.example\.com: its log, and diagnose\.sh, say when it does not\. Details:\nhttps://github\.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration\.md#use-your-own-certificate\n'
+
+  - it: says a Secret without tls.key leaves host with a temporary certificate
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/Secret":
+          gvr:
+            version: "v1"
+            resource: "secrets"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: Secret
+          apiVersion: v1
+          metadata:
+            name: oneuptime-tls
+            namespace: oneuptime
+          type: Opaque
+          data:
+            tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJzekNDQVZtZ0F3SUJBZ0lVUTJWeWRHbG1hV05oZEdVPQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
+    set:
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- The Secret oneuptime-tls \(ssl\.certificate\.existingSecret\) has no\ntls\.key, so the gateway serves host with a temporary certificate,'
+
+  - it: says a tls.crt in DER form is no certificate the gateway can read, and how to convert it
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/Secret":
+          gvr:
+            version: "v1"
+            resource: "secrets"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: Secret
+          apiVersion: v1
+          metadata:
+            name: oneuptime-tls
+            namespace: oneuptime
+          type: kubernetes.io/tls
+          data:
+            tls.crt: YmluYXJ5IERFUiBieXRlcw==
+            tls.key: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JR0hBZ0VBTUJNR0J5cUdTTTQ5QWdFR0NDcUdTTTQ5QXdFSEJHMHdhd0lCQVFRZwotLS0tLUVORCBQUklWQVRFIEtFWS0tLS0tCg==
+    set:
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- The tls\.crt of the Secret oneuptime-tls \(ssl\.certificate\.existingSecret\) holds no\ncertificate in PEM form'
+      - matchRegexRaw:
+          pattern: 'openssl x509 -inform der -in cert\.der -out cert\.pem'
+
+  - it: says a key with a passphrase is one nginx cannot type
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/Secret":
+          gvr:
+            version: "v1"
+            resource: "secrets"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: Secret
+          apiVersion: v1
+          metadata:
+            name: oneuptime-tls
+            namespace: oneuptime
+          type: kubernetes.io/tls
+          data:
+            tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJzekNDQVZtZ0F3SUJBZ0lVUTJWeWRHbG1hV05oZEdVPQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
+            tls.key: LS0tLS1CRUdJTiBFTkNSWVBURUQgUFJJVkFURSBLRVktLS0tLQpNSUhzTUZjR0NTcUdTSWIzRFFFRkRUQktNQ2tHQ1NxR1NJYjNEUUVGRERBY0JBZz0KLS0tLS1FTkQgRU5DUllQVEVEIFBSSVZBVEUgS0VZLS0tLS0K
+    set:
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - matchRegexRaw:
+          pattern: 'ACTION REQUIRED -- The tls\.key of the Secret oneuptime-tls \(ssl\.certificate\.existingSecret\) needs a\npassphrase, which nginx cannot type'
+
+  - it: says nothing of a Secret with a certificate and a key in PEM form
+    template: templates/NOTES.txt
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/Secret":
+          gvr:
+            version: "v1"
+            resource: "secrets"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: Secret
+          apiVersion: v1
+          metadata:
+            name: oneuptime-tls
+            namespace: oneuptime
+          type: kubernetes.io/tls
+          data:
+            tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJzekNDQVZtZ0F3SUJBZ0lVUTJWeWRHbG1hV05oZEdVPQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
+            tls.key: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JR0hBZ0VBTUJNR0J5cUdTTTQ5QWdFR0NDcUdTTTQ5QXdFSEJHMHdhd0lCQVFRZwotLS0tLUVORCBQUklWQVRFIEtFWS0tLS0tCg==
+    set:
+      ssl.certificate.existingSecret: oneuptime-tls
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'oneuptime-tls'

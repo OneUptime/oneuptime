@@ -99,6 +99,12 @@ export const HAND_WRITTEN_CHIP_EXCEPTIONS: Record<
       reason:
         "A saved view's scope: a sentence with a bold slot and a remove button.",
     },
+  "packages/App/FeatureSet/Dashboard/src/Components/DatabaseCrossLinks/DatabasePerspectiveBar.tsx":
+    {
+      count: 1,
+      reason:
+        'The active view-switcher item (aria-current="page") inside the database perspective navigation bar, styled to match its sibling AppLink tabs.',
+    },
   "packages/App/FeatureSet/Dashboard/src/Components/NetworkEvents/SyslogSetupGuide.tsx":
     {
       count: 1,

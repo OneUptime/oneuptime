@@ -422,7 +422,7 @@ describe("the page's shared words", () => {
     }
   });
 
-  test("the walk follows the Status Page into the side menu and the breadcrumbs", () => {
+  test("the walk follows the Status Page into the top bar, the breadcrumbs and the skip link", () => {
     const bundle: Set<string> = walkBundle("StatusPage");
 
     // Many: a walk that stopped at the entry would draw nothing.
@@ -434,8 +434,8 @@ describe("the page's shared words", () => {
     ).toEqual(
       expect.arrayContaining([
         "Navbar/NavBarOfItems.tsx",
-        "SideMenu/SideMenu.tsx",
         "Breadcrumbs/Breadcrumbs.tsx",
+        "MasterPage/MasterPage.tsx",
       ]),
     );
   });

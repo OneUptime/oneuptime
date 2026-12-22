@@ -29,6 +29,11 @@ import {
   ExceptionDigestKind,
   ExceptionDigestPriority,
 } from "../../../Types/Telemetry/ExceptionAIDigest";
+import {
+  TELEMETRY_AI_STREAM_CONTENT_TYPE,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+} from "../../../Types/Telemetry/TelemetryAiProgress";
 
 /*
  * Insights' What's new card: one click asks OneUptime AI to sum up the
@@ -96,6 +101,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
 const NEW_ID: string = "20000000-0000-4000-8000-000000000001";
 const REGRESSED_ID: string = "20000000-0000-4000-8000-000000000002";
+const originalFetch: typeof globalThis.fetch | undefined = globalThis.fetch;
 
 function ok(data: JSONObject): HTTPResponse<JSONObject> {
   return new HTTPResponse<JSONObject>(200, data, {});
@@ -149,6 +155,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  globalThis.fetch = originalFetch as typeof globalThis.fetch;
 });
 
 describe("ExceptionAIDigest", () => {
@@ -258,5 +265,101 @@ describe("ExceptionAIDigest", () => {
     renderDigest();
 
     expect(screen.queryByTestId("exception-ai-digest")).toBeNull();
+  });
+
+  test("shows live streaming progress steps while summarizing and allows cancel", async () => {
+    const encoder: TextEncoder = new TextEncoder();
+    let signalPassed: AbortSignal | undefined;
+    let stepSent: boolean = false;
+
+    globalThis.fetch = jest
+      .fn()
+      .mockImplementation((_url: unknown, init: unknown) => {
+        signalPassed = (init as RequestInit)?.signal ?? undefined;
+
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: {
+            get: (name: string) => {
+              return name.toLowerCase() === "content-type"
+                ? `${TELEMETRY_AI_STREAM_CONTENT_TYPE}; charset=utf-8`
+                : null;
+            },
+          },
+          body: {
+            getReader: () => {
+              return {
+                read: async () => {
+                  if (!stepSent) {
+                    stepSent = true;
+                    return {
+                      done: false,
+                      value: encoder.encode(
+                        `${JSON.stringify({
+                          type: "step",
+                          step: {
+                            id: TelemetryAiStepId.ReadRecentExceptions,
+                            status: TelemetryAiStepStatus.Done,
+                            detail: {
+                              count: 4,
+                              regressedCount: 1,
+                              newCount: 3,
+                            },
+                          },
+                        })}\n${JSON.stringify({
+                          type: "step",
+                          step: {
+                            id: TelemetryAiStepId.WriteDigest,
+                            status: TelemetryAiStepStatus.Running,
+                          },
+                        })}\n`,
+                      ),
+                    };
+                  }
+
+                  return await new Promise(
+                    (
+                      _resolve: (value: unknown) => void,
+                      reject: (reason?: unknown) => void,
+                    ) => {
+                      signalPassed?.addEventListener("abort", () => {
+                        const err: Error = new Error("Aborted");
+                        err.name = "AbortError";
+                        reject(err);
+                      });
+                    },
+                  );
+                },
+                releaseLock: () => {},
+              };
+            },
+          },
+        });
+      }) as unknown as typeof globalThis.fetch;
+
+    renderDigest();
+    fireEvent.click(screen.getByTestId("exception-ai-digest-summarize"));
+
+    expect(
+      await screen.findByTestId("exception-ai-digest-progress"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByTestId(
+        "telemetry-ai-step-detail-read_recent_exceptions",
+      ),
+    ).toHaveTextContent("4 exceptions found");
+    expect(
+      screen.getByTestId("telemetry-ai-activity-headline"),
+    ).toHaveTextContent("Prioritizing and summarizing exceptions");
+
+    fireEvent.click(screen.getByTestId("telemetry-ai-activity-cancel"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("exception-ai-digest-summarize"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("exception-ai-digest-error")).toBeNull();
   });
 });

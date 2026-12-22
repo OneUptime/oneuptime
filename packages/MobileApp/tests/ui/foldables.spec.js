@@ -1,7 +1,7 @@
 const { test, expect } = require("@playwright/test");
 const path = require("node:path");
 const fs = require("node:fs");
-const { installFixtures, projects } = require("./fixtures");
+const { installFixtures, projects, INBOX_TAB_NAME } = require("./fixtures");
 
 /*
  * The app on foldables, in a real browser rendering of the React Native UI:
@@ -25,6 +25,14 @@ const WINDOWS = {
 };
 
 const INCIDENT_TITLE = "Checkout API latency above threshold";
+
+/*
+ * The Inbox's own list. Home stays mounted under the Inbox and lists the same
+ * incident under Needs response now, so a bare text match finds two.
+ */
+function inboxList(page) {
+  return page.getByTestId("response-list");
+}
 
 async function capture(page, name, testInfo) {
   await page.evaluate(() => {
@@ -94,8 +102,10 @@ async function nowAnIPhone(page) {
 
 async function expectLabelsFit(page) {
   for (const name of ["Home", "Monitors", "Inbox", "On-Call", "Settings"]) {
+    const tabMatcher =
+      name === "Inbox" ? { name: INBOX_TAB_NAME } : { name, exact: true };
     const label = page
-      .getByRole("tab", { name, exact: true })
+      .getByRole("tab", tabMatcher)
       .getByText(name, { exact: true });
     expect(
       await label.evaluate((element) => {
@@ -117,10 +127,12 @@ test("the cover screen is a phone: one pane, the bar along the bottom, actions t
   expect(bar.y + bar.height).toBeLessThanOrEqual(WINDOWS.cover.height);
   await expectLabelsFit(page);
 
-  await page.getByRole("tab", { name: "Inbox", exact: true }).click();
-  await expect(page.getByText(INCIDENT_TITLE, { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
+  await expect(
+    inboxList(page).getByText(INCIDENT_TITLE, { exact: true }),
+  ).toBeVisible();
   await expect(page.getByTestId("list-pane")).toHaveCount(0);
-  await page.getByText(INCIDENT_TITLE, { exact: true }).click();
+  await inboxList(page).getByText(INCIDENT_TITLE, { exact: true }).click();
   await expect(page.getByText("Impact", { exact: true })).toBeVisible();
 
   /*
@@ -159,7 +171,7 @@ test("unfolded, the inbox sits beside the incident, split on the fold, with the 
   expect(rail.height).toBeGreaterThan(rail.width);
   await expectLabelsFit(page);
 
-  await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
   const listPane = page.getByTestId("list-pane");
   await expect(
     listPane.getByText(INCIDENT_TITLE, { exact: true }),
@@ -221,7 +233,7 @@ test("folding and unfolding keep the open incident, a half-written note and the 
   page,
 }, testInfo) => {
   const { mutations } = await openApp(page, WINDOWS.inner);
-  await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
   const listPane = page.getByTestId("list-pane");
   /*
    * Search once the list has loaded, as a person would, and see it narrow:
@@ -413,15 +425,15 @@ test("a phone on its side: the rail, and the inbox gives its title's height to t
   expect(rail.height).toBeGreaterThan(rail.width);
   // All five destinations fit the short window.
   for (const name of ["Home", "Monitors", "Inbox", "On-Call", "Settings"]) {
-    const tab = await page
-      .getByRole("tab", { name, exact: true })
-      .boundingBox();
+    const tabMatcher =
+      name === "Inbox" ? { name: INBOX_TAB_NAME } : { name, exact: true };
+    const tab = await page.getByRole("tab", tabMatcher).boundingBox();
     expect(tab.y + tab.height).toBeLessThanOrEqual(
       WINDOWS.phoneLandscape.height,
     );
   }
 
-  await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
   await expect(page.getByTestId("inbox-category-incidents")).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Inbox", exact: true }),
@@ -450,8 +462,8 @@ test.describe("in dark mode", () => {
     page,
   }, testInfo) => {
     await openApp(page, WINDOWS.cover);
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
-    await page.getByText(INCIDENT_TITLE, { exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
+    await inboxList(page).getByText(INCIDENT_TITLE, { exact: true }).click();
     await expect(page.getByText("Impact", { exact: true })).toBeVisible();
     await capture(page, "cover-incident-dark", testInfo);
 
@@ -464,7 +476,7 @@ test.describe("in dark mode", () => {
       return getComputedStyle(element).backgroundColor;
     });
     // The dark canvas, not the light one.
-    expect(canvas).not.toBe("rgb(243, 244, 247)");
+    expect(canvas).not.toBe("rgb(245, 245, 247)");
     await capture(page, "inner-incident-dark", testInfo);
 
     await nowAnIPhone(page);

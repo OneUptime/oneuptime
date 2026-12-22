@@ -344,7 +344,7 @@ describe("SessionReplayUsersPage time range", () => {
     await waitForUserRows(1);
 
     fireEvent.click(screen.getByTestId("telemetry-time-range-picker-button"));
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Week" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Week" }));
 
     await waitFor(() => {
       expect(requestsTo("/session-replay/users").length).toBe(2);
@@ -354,7 +354,7 @@ describe("SessionReplayUsersPage time range", () => {
 
     /* Back to the default, and the URL is clean again. */
     fireEvent.click(screen.getByTestId("telemetry-time-range-picker-button"));
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Day" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Day" }));
 
     await waitFor(() => {
       expect(requestsTo("/session-replay/users").length).toBe(3);

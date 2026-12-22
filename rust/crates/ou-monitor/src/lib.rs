@@ -1,0 +1,79 @@
+//! Monitoring (#13706): what Node's probe API and monitor evaluator do, over
+//! Node's own tables.
+//!
+//! - [`probe_store`]: the probes' side of the database (`ProbeService`,
+//!   `MonitorProbeService`, `MonitorTestService`): a probe's key, registration
+//!   and heartbeat in `Probe`, and the claim that hands a probe its due
+//!   monitors from `MonitorProbe` (locks, next-ping times, the fetch limit).
+//! - [`claimed_monitor`]: a claimed monitor as its probe gets it
+//!   (`ClaimedMonitor`), with [`retry_hints`] (`MonitorStepRetryHints`).
+//! - [`schedule`]: when a monitor is next due (`monitoringInterval`).
+//! - [`ingest_jobs`]: the monitor reports ou-ingest queues, taken off the
+//!   queue and applied (`ProcessProbeIngest`), with [`url_in_text`]
+//!   (`MonitorUrlInText`).
+//! - [`evaluator`]: a check applied to its monitor (`MonitorResource`): its
+//!   status, and the incidents and alerts its criteria open and resolve
+//!   ([`records`]: `MonitorIncident`, `MonitorAlert`), titled from the
+//!   criteria's templates ([`record_text`]: `MonitorRecordText`).
+//! - [`edge`]: what the ingest endpoint reads of a monitor's key before it
+//!   answers (`IncomingRequestSecretGate.findMonitorAtEdge`, the Server
+//!   monitor's key check), with [`incoming_signature`]
+//!   (`IncomingRequestSignature`) and [`server_process_watch`]
+//!   (`ServerProcessWatch`).
+
+pub use ou_monitor_text::{json, record_text};
+
+pub mod active_hours;
+pub mod check_secret_values;
+pub mod claimed_monitor;
+pub mod criteria;
+pub use criteria::types as criteria_types;
+pub mod edge;
+pub mod evaluation_summary;
+pub mod evaluator;
+pub mod evidence_redaction;
+pub mod grouping;
+pub mod heartbeat_state;
+pub mod history;
+pub mod incoming_email_sweep;
+pub mod incoming_jobs;
+pub mod incoming_request;
+pub mod incoming_request_stores;
+pub mod incoming_secrets;
+pub mod incoming_signature;
+pub mod infra_scoping;
+pub mod ingest_jobs;
+pub mod ingest_loss;
+pub mod js_expression;
+pub mod lock_renewal;
+pub mod metric_eval;
+pub mod metric_formula;
+pub mod monitor_keys;
+pub mod monitor_log;
+pub mod monitor_metrics;
+pub mod network_device_hydration;
+pub mod network_device_stale;
+pub mod network_device_walk;
+pub mod probe_agreement;
+pub mod probe_behind;
+pub mod probe_extras;
+pub mod probe_flow_syslog;
+pub mod probe_refusal_alarm;
+pub mod probe_secrets;
+pub mod probe_step_gate;
+pub mod probe_store;
+pub mod probe_syslog_message;
+pub mod receiving_coverage;
+pub mod receiving_heartbeat;
+pub mod records;
+pub mod retry_hints;
+pub mod schedule;
+pub mod server_process_watch;
+pub mod snmp_rates;
+pub mod snmp_tables;
+pub mod snmp_transceivers;
+pub mod snmp_trap_routing;
+pub mod subscription_confirmation;
+pub mod syslog_device_matcher;
+pub mod telemetry_monitor;
+pub mod url_in_text;

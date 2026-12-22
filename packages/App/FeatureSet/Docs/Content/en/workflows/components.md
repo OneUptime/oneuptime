@@ -63,6 +63,8 @@ Make an HTTP request to any URL. There is one block per method: **API Get (JSON)
 | **Request Headers** | Headers to send, such as an API key. Under **More fields**. Their values are hidden in the run's log.                                |
 | **Allow self-signed certificates** | Under **More fields**, off by default. If on, the block takes whatever certificate the server shows, so a self-signed one works, but it checks neither the host name nor the dates, and anyone on the network path could read the request, its headers included, and change the answer. |
 | **CA certificate** | Under **More fields**, while **Allow self-signed certificates** is off. The certificate, in PEM, of the CA that signed the server's certificate, or the server's own when it is self-signed. The block then trusts only that certificate, and still checks the host name and the dates. |
+| **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
+| **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
 
 | Output      | When                                                                                     |
 | ----------- | ---------------------------------------------------------------------------------------- |
@@ -92,12 +94,15 @@ Generate one text response from a prompt and optional JSON context. The block us
 | **Context**               | Optional JSON you deliberately send along. It is appended after an explicit end-of-message marker and treated as untrusted data.                                 |
 | **Temperature**           | Under **More fields**. Variation from `0` to `1`; the default is `0.2`, for predictable automation. Current Claude models, Opus 4.7 and later and every Claude 5 model, choose their own sampling: OneUptime leaves **Temperature** out of their requests, so it has no effect on them. |
 | **Maximum Output Tokens** | Under **More fields**. From `1` to `4096`; the default is `1024`.                                                                                                |
+| **Use Observability Tools** | Under **More fields**. Off by default. When turned on, the model can run bounded read-only queries against this project's logs, metrics, traces, exceptions, incidents, SLOs and recent changes. |
+| **Maximum Steps**         | Under **More fields** when **Use Observability Tools** is on. From `1` to `15`; the default is `5`.                                                              |
+| **Output JSON Schema**    | Under **More fields**. Optional JSON Schema. When set, the response is parsed and validated against the schema and returned in **Structured Output**.            |
 
 The combined System Instructions, Prompt, and serialized Context are limited to 50,000 characters. An image embedded in them as base64, such as a synthetic monitor's screenshot in an incident's description, is replaced by a short note like `[image omitted: PNG, 340 KB]` before they are measured, because the model reads text, not images. The run's log says what was left out. The provider request has a 60-second maximum duration and is attempted once. At most three workflow AI requests can run concurrently per project.
 
-It returns **Response** (the generated text), **Provider** and **Model** (what answered), **Total Tokens** and **Completion Tokens** (the usage the provider reported), **LLM Log ID** (the call's entry in the AI logs) and **Error**.
+It returns **Response** (the generated text), **Structured Output** (validated JSON when **Output JSON Schema** is set), **Provider** and **Model** (what answered), **Total Tokens** and **Completion Tokens** (the usage the provider reported), **Tool Calls** and **Steps Used** (read-only tool usage and model turns), **LLM Log ID** (the call's entry in the AI logs) and **Error**.
 
-Connect **Success** to the blocks that use the response, and **Error** to a fallback: validation, access, provider, budget, billing and timeout failures all take it. The block sends no tools, so the model cannot query OneUptime, call APIs or change data on its own.
+Connect **Success** to the blocks that use the response, and **Error** to a fallback: validation, access, provider, budget, billing and timeout failures all take it. By default the block sends no tools; when **Use Observability Tools** is on, only read-only OneUptime queries are available, so the model cannot change data or call external APIs on its own.
 
 > [!WARNING]
 > Model output is untrusted text. Review it before it reaches customers, and never let free-form AI text alone decide a destructive action. See [AI components](/docs/workflows/configuration#ai-components) for what is sent to the provider, what is logged and what it costs.
@@ -108,8 +113,11 @@ Post a message to a Slack channel through an incoming webhook.
 
 | Setting                        | What it does                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Connected Slack Channel** | Optional. A channel from your connected Slack workspace, or a channel name or ID. Leave blank to use a Slack Incoming Webhook URL below. |
 | **Slack Incoming Webhook URL** | The webhook of the channel to post to. It must start with `https://hooks.slack.com/services/`. Slack's guide to [creating one](https://api.slack.com/messaging/webhooks) takes a couple of minutes.            |
 | **Message Text**               | The text to send. It's sent exactly as you type it, so use Slack's own formatting: `*bold*`, `_italic_`, `~strikethrough~` and `<https://example.com|a link>`. A text longer than one Slack section (3,000 characters) goes as several; past ten sections it is cut and ends with "… (truncated — see OneUptime for the full text)". |
+| **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
+| **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
 
 **Success** fires when Slack took the message and **Error** when it refused it, with Slack's reason in **Error**. These blocks post through the webhook in their settings, not through your project's Slack connection.
 
@@ -119,8 +127,12 @@ Post a message to a Microsoft Teams channel. The block is called **Send Message 
 
 | Setting                        | What it does                                                                                                                                                                                                                                 |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Connected Teams Team** | Optional. A team from your connected Microsoft Teams workspace, or a team ID, used with a connected Teams channel. |
+| **Connected Teams Channel** | Optional. A channel from your connected Microsoft Teams workspace, or a channel name or ID. Leave blank to use a Teams Incoming Webhook URL below. |
 | **Teams Incoming Webhook URL** | The channel webhook to post to, an `https` URL on `office.com`, `office365.com`, `logic.azure.com` or `environment.api.powerplatform.com`. Microsoft's guide shows how to [create one with Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Message Text**               | The text to send. A message bigger than an incoming webhook takes (about 12,000 characters, measured as it is sent) is cut and ends with "… (truncated — see OneUptime for the full text)".                                                  |
+| **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
+| **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
 
 ## Discord
 
@@ -130,6 +142,8 @@ Post a message to a Discord channel through an incoming webhook.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord Incoming Webhook URL** | The channel's webhook, an `https` URL on `discord.com` or `discordapp.com`.                                                                        |
 | **Message Text**                 | The text to send. A message longer than 2,000 characters, Discord's limit, is cut and ends with "… (truncated — see OneUptime for the full text)". |
+| **Retry Attempts** | Under **More fields**, optional. Number of retries if the request fails with a transient error (0 to 5). Defaults to 0. |
+| **Retry Delay (ms)** | Under **More fields**, optional. Initial delay in milliseconds before the first retry (doubles on each attempt). Defaults to 1000. |
 
 ## Telegram
 
@@ -159,7 +173,7 @@ Under **More fields**:
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Nickname**                             | Who the message is from. Defaults to `OneUptime`. If the nickname is taken, the block tries it with an underscore or a number added, and then with one in place of its last characters, for a server that takes no longer nickname. |
 | **Port**                                 | The server's port. It defaults to `6697`, or `6667` with **Disable TLS** on.                                                                                                                                       |
-| **Disable TLS**                          | The block connects over TLS and checks the server's certificate. Turn this on only for a server that does not offer TLS; any password is then sent unencrypted. To trust a certificate from your own certificate authority, a self-hosted install sets `NODE_EXTRA_CA_CERTS` instead. |
+| **Disable TLS**                          | The block connects over TLS and checks the server's certificate. Turn this on only for a server that does not offer TLS; any password is then sent unencrypted. To trust a certificate from your own certificate authority, a self-hosted install sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes, instead. Either one sets `NODE_EXTRA_CA_CERTS` for OneUptime. |
 | **Channel Key**                          | The key of a channel that has one (mode `+k`).                                                                                                                                                                     |
 | **Send Without Joining**                 | Posts without joining, so the channel does not see the block come and go. Only works where the channel takes messages from outside (no mode `+n`).                                                                 |
 | **Server Password**                      | A password the server or your bouncer asks for when you connect.                                                                                                                                                  |

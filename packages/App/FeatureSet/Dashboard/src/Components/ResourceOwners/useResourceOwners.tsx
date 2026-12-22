@@ -18,9 +18,14 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import ModelEventType from "Common/Types/Realtime/ModelEventType";
 import EmptyStateOptions from "Common/UI/Components/ModelTable/EmptyStateOptions";
+import { getRecordIdText } from "Common/UI/Components/ObjectID/RecordIdText";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import useLiveRefresh, {
+  LiveRefreshChange,
+} from "Common/UI/Utils/UseLiveRefresh";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import TableFilterUrlState from "Common/UI/Utils/TableFilterUrlState";
 import React, {
@@ -39,7 +44,14 @@ import FilterChipDropdown, {
 } from "./FilterChipDropdown";
 import FilterChipDateRange from "./FilterChipDateRange";
 import FilterChipValueInput from "./FilterChipValueInput";
-import { Translator, translateText } from "Common/UI/Utils/TranslateTemplate";
+import {
+  Translator,
+  getGlobalTranslator,
+  translateText,
+} from "Common/UI/Utils/TranslateTemplate";
+import UserUtil from "Common/UI/Utils/User";
+import { fetchMyTeams } from "../OwnersOnCreate/useMyTeams";
+import { MyTeam } from "../OwnersOnCreate/OwnersOnCreateRules";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { CUSTOM_FIELD_FACET_KEY_PREFIX } from "../CustomFields/CustomFieldFacets";
 import { ResourceFacet } from "./ResourceFacet";
@@ -49,6 +61,7 @@ import {
   isTypedValueFacetKind,
 } from "./FilterChipDropdownTypes";
 import { ResourceOwnerEntry } from "./OwnerEntry";
+import { isOwnerFilterRefused as isOwnerTablesFilterRefused } from "./OwnerFilterPermission";
 import FacetFilterBar from "./FacetFilterBar";
 import {
   FacetConflictMap,
@@ -62,7 +75,11 @@ import {
 } from "./FacetSelectionState";
 import {
   OwnerChipCandidate,
+  OwnerChipViewer,
+  PickedOwners,
+  getOwnerChipKnownOptions,
   getOwnerChipOption,
+  getOwnerQuickPickOptions,
   getPickedOwners,
   getResolvedOwnerChipOptions,
   mergeOwnerFacetIntoQuery,
@@ -75,11 +92,81 @@ import {
 
 const PICKER_PAGE_SIZE: number = 50;
 
+/*
+ * How long the owners on show are kept through the list's own reads (#12431).
+ *
+ * A list that keeps itself current - its rows read again as its records
+ * change (useLiveRows), and an active queue's every two minutes on top -
+ * read its rows' owners again with every read: two more requests, for owners
+ * that had not changed. Such a read of the same rows now keeps the owners on
+ * show while they are younger than this; a read the reader makes (a page, a
+ * search, a filter, Refresh) reads them, and so do new rows. Owners are a
+ * table of their own. An incident's and an alert's are heard as they change
+ * (#12591), and this bounds how long one changed while the live connection
+ * was down - a laptop asleep, a network gone for a while - stays unseen.
+ * Other owners announce nothing: a change shows with the first read after
+ * this long, or with the reader's next.
+ */
+export const OWNERS_KEPT_FOR_IN_MS: number = 5 * 60 * 1000;
+
+// What onResourcesFetched is told of the read that brought the rows.
+export interface ResourcesFetchedRead {
+  // The list keeping itself current, not a read the reader made.
+  isBackground?: boolean | undefined;
+}
+
 // What the Owner chip offers: people, then teams, as the owners picker does.
 const OWNER_PICKER_KINDS: Array<PeoplePickerKind> = [
   PeoplePickerKind.User,
   PeoplePickerKind.Team,
 ];
+
+/*
+ * One detail of the person signed in as the browser keeps it (UserUtil reads
+ * cookies and local storage - an email it keeps is checked as it is read),
+ * or `fallback` when it cannot be read: every list with owners draws this
+ * chip, and a detail of Me never stops one from drawing.
+ */
+const readViewerDetail: <T>(read: () => T, fallback: T) => T = <T,>(
+  read: () => T,
+  fallback: T,
+): T => {
+  try {
+    return read();
+  } catch {
+    return fallback;
+  }
+};
+
+/*
+ * The person signed in, as the Owner chip draws Me (#12702): named and
+ * pictured as the Owners column names and pictures them. Null for nobody
+ * signed in, or no one it can read.
+ */
+const getOwnerChipViewer: () => OwnerChipViewer | null =
+  (): OwnerChipViewer | null => {
+    const userId: string = readViewerDetail((): string => {
+      return UserUtil.getUserId()?.toString() || "";
+    }, "");
+
+    if (!userId) {
+      return null;
+    }
+
+    return {
+      userId: userId,
+      name: readViewerDetail((): string => {
+        return (
+          UserUtil.getName()?.toString() ||
+          UserUtil.getEmail()?.toString() ||
+          ""
+        );
+      }, ""),
+      hasProfilePicture: readViewerDetail((): boolean => {
+        return Boolean(UserUtil.getProfilePicId());
+      }, false),
+    };
+  };
 
 // A person or a team the owners picker found, as the Owner chip reads it.
 const toOwnerChipCandidate: (
@@ -111,6 +198,21 @@ export {
 type OwnerJunctionModel = BaseModel & {
   user?: User;
   team?: Team;
+};
+
+// The rows whose owners are read, as one key: their project and their ids.
+const getOwnersKey: (projectId: ObjectID, ids: Array<string>) => string = (
+  projectId: ObjectID,
+  ids: Array<string>,
+): string => {
+  return `${projectId.toString()}|${[...ids].sort().join(",")}`;
+};
+
+// An owner row's id in lower case, as an event names it (#12591).
+const getOwnerRowId: (item: OwnerJunctionModel) => string = (
+  item: OwnerJunctionModel,
+): string => {
+  return getRecordIdText(item.id || item._id).toLowerCase();
 };
 
 export type { ResourceFacet } from "./ResourceFacet";
@@ -177,7 +279,10 @@ export interface UseResourceOwnersResult<TResource extends BaseModel> {
     resource: TResource,
   ) => Array<ResourceOwnerEntry> | undefined;
   isLoadingOwners: boolean;
-  onResourcesFetched: (resources: Array<TResource>) => void;
+  onResourcesFetched: (
+    resources: Array<TResource>,
+    read?: ResourcesFetchedRead,
+  ) => void;
   /**
    * Compact row of chip-dropdowns (one per filter type). Render it via the
    * `topContent` prop of ModelTable so it sits inside the table card.
@@ -269,28 +374,12 @@ const useResourceOwners: <TResource extends BaseModel>(
       return false;
     }
 
-    const ownerTables: Array<{
-      modelType: { new (): OwnerJunctionModel };
-      ownerColumn: string;
-    }> = [
-      { modelType: ownerUserModelType, ownerColumn: "userId" },
-      { modelType: ownerTeamModelType, ownerColumn: "teamId" },
-    ];
-
-    return ownerTables.some(
-      (table: {
-        modelType: { new (): OwnerJunctionModel };
-        ownerColumn: string;
-      }): boolean => {
-        const ownerTable: OwnerJunctionModel = new table.modelType();
-
-        return (
-          !PermissionGate.check(ownerTable, ModelAction.Read).isAllowed ||
-          !PermissionGate.canReadColumn(ownerTable, resourceIdField) ||
-          !PermissionGate.canReadColumn(ownerTable, table.ownerColumn)
-        );
-      },
-    );
+    // The same rule every page that offers the chip asks (OwnerFilterPermission).
+    return isOwnerTablesFilterRefused({
+      ownerUserModelType: ownerUserModelType,
+      ownerTeamModelType: ownerTeamModelType,
+      resourceIdField: resourceIdField,
+    });
   }, [
     hasPermissionSnapshot,
     ownerUserModelType,
@@ -311,6 +400,38 @@ const useResourceOwners: <TResource extends BaseModel>(
     [resourceId: string]: Array<ResourceOwnerEntry>;
   }>({});
   const [isLoadingOwners, setIsLoadingOwners] = useState<boolean>(false);
+  // The rows whose owners are on show, and when they were read.
+  const shownOwnersRef: React.MutableRefObject<{
+    key: string;
+    readAt: number;
+  } | null> = React.useRef<{ key: string; readAt: number } | null>(null);
+  // Bumped by each read of owners: only the last one's answer is shown.
+  const ownersReadCountRef: React.MutableRefObject<number> =
+    React.useRef<number>(0);
+  // The read whose owners are on show (ownersReadCountRef's number then).
+  const ownersShownReadRef: React.MutableRefObject<number> =
+    React.useRef<number>(0);
+  /*
+   * The rows on show - their project and ids - and their owner rows, by id
+   * in lower case: what an owner added or taken off is weighed against
+   * (#12591).
+   */
+  const shownRowsRef: React.MutableRefObject<{
+    projectId: ObjectID;
+    ids: Array<string>;
+  } | null> = React.useRef<{ projectId: ObjectID; ids: Array<string> } | null>(
+    null,
+  );
+  const shownOwnerRowIdsRef: React.MutableRefObject<Set<string>> = React.useRef<
+    Set<string>
+  >(new Set<string>());
+  /*
+   * The last read of owners begun when a change of them was first heard
+   * since the last live read: null while none waits. A read begun after it
+   * shows the change.
+   */
+  const ownersChangedAfterReadRef: React.MutableRefObject<number | null> =
+    React.useRef<number | null>(null);
 
   /*
    * Selections that were on the URL when this page was opened — a Back
@@ -331,6 +452,10 @@ const useResourceOwners: <TResource extends BaseModel>(
   const [selectedOwnerKeys, setSelectedOwnerKeys] = useState<Array<string>>(
     initialFacetState.selectedOwnerKeys,
   );
+  // The Owner chip's picks as they are now, for its list to read (loadOwners).
+  const selectedOwnerKeysRef: React.MutableRefObject<Array<string>> =
+    React.useRef<Array<string>>(selectedOwnerKeys);
+  selectedOwnerKeysRef.current = selectedOwnerKeys;
   const [selectedLabelIds, setSelectedLabelIds] = useState<Array<string>>(
     initialFacetState.selectedLabelIds,
   );
@@ -423,76 +548,27 @@ const useResourceOwners: <TResource extends BaseModel>(
     };
   }, []);
 
-  const onResourcesFetched: (resources: Array<TResource>) => void = (
-    resources: Array<TResource>,
-  ): void => {
-    if (!showOwnerFacet) {
-      return;
-    }
+  /*
+   * Reads the owners of these rows and shows them, unless a later read
+   * has gone out meanwhile: its owners are the ones shown. Resolves once
+   * the answer is shown or turned away; never rejects.
+   */
+  const readOwnersOf: (
+    projectId: ObjectID,
+    ids: Array<string>,
+  ) => Promise<void> = async (
+    projectId: ObjectID,
+    ids: Array<string>,
+  ): Promise<void> => {
     if (!ownerUserModelType || !ownerTeamModelType || !resourceIdField) {
       return;
     }
-    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
-    if (!projectId) {
-      return;
-    }
+    const ownersKey: string = getOwnersKey(projectId, ids);
 
-    /*
-     * Some code paths hand us plain JSON (e.g. when BaseModel isn't fully
-     * deserialized). Fall back through `id` → `_id` so we cover both
-     * shapes — without this, the entire owners map ends up keyed by
-     * undefined and every row shows "No owners".
-     */
-    const resourceIdOf: (r: TResource) => string | undefined = (
-      r: TResource,
-    ): string | undefined => {
-      const fromGetter: string | undefined = r.id?.toString();
-      if (fromGetter) {
-        return fromGetter;
-      }
-      const raw: Record<string, unknown> = r as unknown as Record<
-        string,
-        unknown
-      >;
-      const rawId: unknown = raw["_id"];
-      if (typeof rawId === "string") {
-        return rawId;
-      }
-      if (rawId && typeof rawId === "object") {
-        const envelope: { _type?: unknown; value?: unknown } = rawId as {
-          _type?: unknown;
-          value?: unknown;
-        };
-        if (
-          envelope._type === "ObjectID" &&
-          typeof envelope.value === "string"
-        ) {
-          return envelope.value;
-        }
-      }
-      if (
-        rawId &&
-        typeof (rawId as { toString?: () => string }).toString === "function"
-      ) {
-        const s: string = (rawId as { toString: () => string }).toString();
-        if (s && s !== "[object Object]") {
-          return s;
-        }
-      }
-      return undefined;
-    };
-
-    const ids: Array<string> = resources
-      .map(resourceIdOf)
-      .filter((id: string | undefined): id is string => {
-        return Boolean(id);
-      });
-
-    if (ids.length === 0) {
-      setOwnersByResourceId({});
-      return;
-    }
+    ownersReadCountRef.current += 1;
+    const ownersRead: number = ownersReadCountRef.current;
+    const readAt: number = Date.now();
 
     setIsLoadingOwners(true);
 
@@ -650,10 +726,26 @@ const useResourceOwners: <TResource extends BaseModel>(
           }),
         ]);
 
+        // A later read went out meanwhile: its owners are the ones shown.
+        if (ownersRead !== ownersReadCountRef.current) {
+          return;
+        }
+
         const map: { [k: string]: Array<ResourceOwnerEntry> } = {};
 
         for (const id of ids) {
           map[id] = [];
+        }
+
+        // The owner rows read, whose taking off concerns these rows (#12591).
+        const ownerRowIds: Set<string> = new Set<string>();
+
+        for (const item of [...userResult.data, ...teamResult.data]) {
+          const ownerRowId: string = getOwnerRowId(item);
+
+          if (ownerRowId) {
+            ownerRowIds.add(ownerRowId);
+          }
         }
 
         for (const item of userResult.data) {
@@ -677,6 +769,9 @@ const useResourceOwners: <TResource extends BaseModel>(
         }
 
         setOwnersByResourceId(map);
+        shownOwnersRef.current = { key: ownersKey, readAt: readAt };
+        shownOwnerRowIdsRef.current = ownerRowIds;
+        ownersShownReadRef.current = ownersRead;
       } catch (err) {
         // Surface the error so the empty state is debuggable.
         // eslint-disable-next-line no-console
@@ -685,12 +780,184 @@ const useResourceOwners: <TResource extends BaseModel>(
           err,
         );
       } finally {
-        setIsLoadingOwners(false);
+        if (ownersRead === ownersReadCountRef.current) {
+          setIsLoadingOwners(false);
+        }
       }
     };
 
-    fetchOwners();
+    await fetchOwners();
   };
+
+  const onResourcesFetched: (
+    resources: Array<TResource>,
+    read?: ResourcesFetchedRead,
+  ) => void = (
+    resources: Array<TResource>,
+    read?: ResourcesFetchedRead,
+  ): void => {
+    if (!showOwnerFacet) {
+      return;
+    }
+    if (!ownerUserModelType || !ownerTeamModelType || !resourceIdField) {
+      return;
+    }
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+    if (!projectId) {
+      return;
+    }
+
+    /*
+     * Some code paths hand us plain JSON (e.g. when BaseModel isn't fully
+     * deserialized). Fall back through `id` → `_id` so we cover both
+     * shapes — without this, the entire owners map ends up keyed by
+     * undefined and every row shows "No owners".
+     */
+    const resourceIdOf: (r: TResource) => string | undefined = (
+      r: TResource,
+    ): string | undefined => {
+      const fromGetter: string | undefined = r.id?.toString();
+      if (fromGetter) {
+        return fromGetter;
+      }
+      const raw: Record<string, unknown> = r as unknown as Record<
+        string,
+        unknown
+      >;
+      const rawId: unknown = raw["_id"];
+      if (typeof rawId === "string") {
+        return rawId;
+      }
+      if (rawId && typeof rawId === "object") {
+        const envelope: { _type?: unknown; value?: unknown } = rawId as {
+          _type?: unknown;
+          value?: unknown;
+        };
+        if (
+          envelope._type === "ObjectID" &&
+          typeof envelope.value === "string"
+        ) {
+          return envelope.value;
+        }
+      }
+      if (
+        rawId &&
+        typeof (rawId as { toString?: () => string }).toString === "function"
+      ) {
+        const s: string = (rawId as { toString: () => string }).toString();
+        if (s && s !== "[object Object]") {
+          return s;
+        }
+      }
+      return undefined;
+    };
+
+    const ids: Array<string> = resources
+      .map(resourceIdOf)
+      .filter((id: string | undefined): id is string => {
+        return Boolean(id);
+      });
+
+    if (ids.length === 0) {
+      // A read of owners still out answers for rows no longer on show.
+      ownersReadCountRef.current += 1;
+      shownOwnersRef.current = null;
+      shownRowsRef.current = null;
+      shownOwnerRowIdsRef.current = new Set<string>();
+      setIsLoadingOwners(false);
+      setOwnersByResourceId({});
+      return;
+    }
+
+    shownRowsRef.current = { projectId: projectId, ids: ids };
+
+    // The owners on show are these rows', and recent (OWNERS_KEPT_FOR_IN_MS).
+    const shownOwners: { key: string; readAt: number } | null =
+      shownOwnersRef.current;
+
+    if (
+      read?.isBackground &&
+      shownOwners &&
+      shownOwners.key === getOwnersKey(projectId, ids) &&
+      Date.now() - shownOwners.readAt < OWNERS_KEPT_FOR_IN_MS
+    ) {
+      return;
+    }
+
+    readOwnersOf(projectId, ids);
+  };
+
+  /*
+   * An owner added or taken off by anyone shows within seconds (#12591).
+   * The owner tables of incidents and alerts announce the rows created and
+   * deleted in them, and the owners of the rows on show are read again for
+   * such a change - at once, then at most once every few seconds however
+   * many follow, and not while the tab is hidden (useLiveRefresh). An owner
+   * taken off that is not among those on show reads nothing. One added
+   * names only its own new row, not the record it owns, so it reads the
+   * owners of the rows on show - unless a read of them that began after it
+   * has already shown it. Tables whose owners announce nothing hear none.
+   */
+  const ownerModelTypes: Array<{ new (): OwnerJunctionModel }> =
+    useMemo((): Array<{
+      new (): OwnerJunctionModel;
+    }> => {
+      return showOwnerFacet &&
+        ownerUserModelType &&
+        ownerTeamModelType &&
+        resourceIdField
+        ? [ownerUserModelType, ownerTeamModelType]
+        : [];
+    }, [
+      showOwnerFacet,
+      ownerUserModelType,
+      ownerTeamModelType,
+      resourceIdField,
+    ]);
+
+  useLiveRefresh({
+    modelTypes: ownerModelTypes,
+    isEnabled: ownerModelTypes.length > 0,
+    getTenantId: (): ObjectID | null => {
+      return ProjectUtil.getCurrentProjectId();
+    },
+    isRelevant: (change: LiveRefreshChange): boolean => {
+      if (!shownRowsRef.current) {
+        return false;
+      }
+
+      const isRelevant: boolean =
+        change.eventType === ModelEventType.Create ||
+        shownOwnerRowIdsRef.current.has(change.modelId) ||
+        // A read still out may answer with the owner taken off.
+        ownersReadCountRef.current !== ownersShownReadRef.current;
+
+      if (isRelevant && ownersChangedAfterReadRef.current === null) {
+        ownersChangedAfterReadRef.current = ownersReadCountRef.current;
+      }
+
+      return isRelevant;
+    },
+    refresh: async (): Promise<void> => {
+      const changedAfterRead: number | null = ownersChangedAfterReadRef.current;
+      const shownRows: { projectId: ObjectID; ids: Array<string> } | null =
+        shownRowsRef.current;
+
+      ownersChangedAfterReadRef.current = null;
+
+      // A read of these owners begun since the change shows it already.
+      if (
+        changedAfterRead === null ||
+        !shownRows ||
+        ownersShownReadRef.current > changedAfterRead
+      ) {
+        return;
+      }
+
+      await readOwnersOf(shownRows.projectId, shownRows.ids);
+    },
+  });
 
   const mergeFiltersIntoQuery: (
     base: Query<TResource> | undefined,
@@ -903,13 +1170,53 @@ const useResourceOwners: <TResource extends BaseModel>(
     setFacetOperators({});
   }, []);
 
+  // The person signed in, as the Owner chip draws Me.
+  const ownerChipViewer: OwnerChipViewer | null =
+    useMemo((): OwnerChipViewer | null => {
+      return getOwnerChipViewer();
+    }, []);
+
+  // Me and My teams, which a picked chip names and draws without a read.
+  const ownerChipKnownOptions: Array<FilterChipDropdownOption> =
+    useMemo((): Array<FilterChipDropdownOption> => {
+      return getOwnerChipKnownOptions(ownerChipViewer);
+    }, [ownerChipViewer]);
+
+  /*
+   * The teams of the person signed in, by name (fetchMyTeams, as "Your
+   * teams" under an owners picker reads them): read once while the list is
+   * open, the first time the Owner chip lists its options - never with the
+   * list's own reads - for My teams, listed when they are in a team, with
+   * the teams' names under it. Null when they cannot be read, which is tried
+   * again the next time the chip asks.
+   */
+  const myTeamsReadRef: React.MutableRefObject<Promise<Array<MyTeam>> | null> =
+    React.useRef<Promise<Array<MyTeam>> | null>(null);
+
+  const readMyTeams: () => Promise<Array<MyTeam> | null> =
+    useCallback(async (): Promise<Array<MyTeam> | null> => {
+      if (!myTeamsReadRef.current) {
+        myTeamsReadRef.current = fetchMyTeams();
+      }
+
+      try {
+        return await myTeamsReadRef.current;
+      } catch {
+        myTeamsReadRef.current = null;
+        return null;
+      }
+    }, []);
+
   /*
    * The Owner chip's people and teams, as the owners picker finds them
    * (PeoplePickerKinds): people among the project's team members by name or
    * email, listed once each and in name order, teams by name - up to 50 of
-   * each - with what their avatars need. A read that fails reaches the chip,
-   * which says so and offers to try again, rather than an empty list that
-   * read as though the project had nobody in it.
+   * each - with what their avatars need. Above them Me and, for someone in
+   * a team, My teams (#12702), the person reading and their teams, which
+   * the server reads for whoever opens the list. A read of the people or
+   * teams that fails reaches the chip, which says so and offers to try
+   * again, rather than an empty list that read as though the project had
+   * nobody in it.
    */
   const loadOwners: (
     searchTerm: string,
@@ -920,31 +1227,55 @@ const useResourceOwners: <TResource extends BaseModel>(
         return [];
       }
 
-      const found: Array<Array<PeoplePickerOption>> = await Promise.all(
-        OWNER_PICKER_KINDS.map(
-          (kind: PeoplePickerKind): Promise<Array<PeoplePickerOption>> => {
-            return getPeoplePickerKindDefinition(kind).search({
-              projectId: projectId,
-              searchText: searchTerm,
-              limit: PICKER_PAGE_SIZE,
-            });
-          },
+      const [found, myTeams]: [
+        Array<Array<PeoplePickerOption>>,
+        Array<MyTeam> | null,
+      ] = await Promise.all([
+        Promise.all(
+          OWNER_PICKER_KINDS.map(
+            (kind: PeoplePickerKind): Promise<Array<PeoplePickerOption>> => {
+              return getPeoplePickerKindDefinition(kind).search({
+                projectId: projectId,
+                searchText: searchTerm,
+                limit: PICKER_PAGE_SIZE,
+              });
+            },
+          ),
         ),
-      );
+        // Nobody signed in has no teams to read.
+        ownerChipViewer ? readMyTeams() : Promise.resolve(null),
+      ]);
 
-      return found
-        .flat()
-        .map((option: PeoplePickerOption): FilterChipDropdownOption => {
-          return getOwnerChipOption(toOwnerChipCandidate(option));
+      const quickPicks: Array<FilterChipDropdownOption> =
+        getOwnerQuickPickOptions({
+          searchText: searchTerm,
+          viewer: ownerChipViewer,
+          myTeamNames: myTeams
+            ? myTeams.map((team: MyTeam): string => {
+                return team.name;
+              })
+            : null,
+          pickedKeys: selectedOwnerKeysRef.current,
+          translator: getGlobalTranslator(),
         });
+
+      return [
+        ...quickPicks,
+        ...found
+          .flat()
+          .map((option: PeoplePickerOption): FilterChipDropdownOption => {
+            return getOwnerChipOption(toOwnerChipCandidate(option));
+          }),
+      ];
     },
-    [],
+    [ownerChipViewer, readMyTeams],
   );
 
   /*
    * The people and teams a link or a saved view picked, by their keys, for
    * the chip to name them. Keys that name nobody are left out
-   * (getPickedOwners), and the chip shows what it cannot name as it was.
+   * (getPickedOwners), and the chip shows what it cannot name as it was. Me
+   * and My teams need no read: the chip knows them (ownerChipKnownOptions).
    */
   const resolveOwners: (
     keys: Array<string>,
@@ -955,8 +1286,17 @@ const useResourceOwners: <TResource extends BaseModel>(
         return [];
       }
 
-      const picked: { userIds: Array<string>; teamIds: Array<string> } =
-        getPickedOwners(keys);
+      const picked: PickedOwners = getPickedOwners(keys);
+      const known: Array<FilterChipDropdownOption> =
+        ownerChipKnownOptions.filter(
+          (option: FilterChipDropdownOption): boolean => {
+            return keys.includes(option.value);
+          },
+        );
+
+      if (picked.userIds.length === 0 && picked.teamIds.length === 0) {
+        return known;
+      }
 
       const found: Array<Array<PeoplePickerOption>> = await Promise.all(
         OWNER_PICKER_KINDS.map(
@@ -977,22 +1317,27 @@ const useResourceOwners: <TResource extends BaseModel>(
       );
 
       // Picks no longer in the project are named as the owners picker names them.
-      return getResolvedOwnerChipOptions({
-        picked: picked,
-        found: found.flat().map(toOwnerChipCandidate),
-        unknownNames: {
-          user:
-            translateText(
-              getPeoplePickerKindDefinition(PeoplePickerKind.User).unknownName,
-            ) || "",
-          team:
-            translateText(
-              getPeoplePickerKindDefinition(PeoplePickerKind.Team).unknownName,
-            ) || "",
-        },
-      });
+      return [
+        ...known,
+        ...getResolvedOwnerChipOptions({
+          picked: picked,
+          found: found.flat().map(toOwnerChipCandidate),
+          unknownNames: {
+            user:
+              translateText(
+                getPeoplePickerKindDefinition(PeoplePickerKind.User)
+                  .unknownName,
+              ) || "",
+            team:
+              translateText(
+                getPeoplePickerKindDefinition(PeoplePickerKind.Team)
+                  .unknownName,
+              ) || "",
+          },
+        }),
+      ];
     },
-    [],
+    [ownerChipKnownOptions],
   );
 
   /**
@@ -1124,6 +1469,7 @@ const useResourceOwners: <TResource extends BaseModel>(
             emptyIcon={IconProp.User}
             loadOptions={loadOwners}
             resolveOptions={resolveOwners}
+            knownOptions={ownerChipKnownOptions}
             isMultiSelect={true}
             value={selectedOwnerKeys}
             searchPlaceholder="Search people and teams..."
@@ -1291,6 +1637,7 @@ const useResourceOwners: <TResource extends BaseModel>(
   }, [
     loadOwners,
     resolveOwners,
+    ownerChipKnownOptions,
     loadLabelsForChip,
     resolveLabelsForChip,
     selectedOwnerKeys,

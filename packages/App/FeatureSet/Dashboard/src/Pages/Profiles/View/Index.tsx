@@ -29,6 +29,8 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageMap from "../../../Utils/PageMap";
+import Route from "Common/Types/API/Route";
+import { getInventoryItemRoute } from "../../../Utils/InventoryItemRoute";
 import { APP_API_URL } from "Common/UI/Config";
 import URL from "Common/Types/API/URL";
 import { handleAuthenticatedLinkClick } from "Common/UI/Utils/OpenAuthenticatedUrl";
@@ -349,6 +351,16 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
     nameMap: entityNames,
   });
 
+  const resolvedEntityType: ServiceType | undefined =
+    entityNames[entityId]?.entityType ||
+    (isKnownProfileEntityType(entityType) ? entityType : undefined);
+  const entityRoute: Route | undefined = source.isResolved
+    ? getInventoryItemRoute({
+        entityId,
+        entityType: resolvedEntityType,
+      })
+    : undefined;
+
   /*
    * Anchor download (same idiom as attachment downloads): auth rides on
    * the session cookie, and the tenant comes from the query param because
@@ -379,7 +391,21 @@ const ProfileSummaryCard: FunctionComponent<ProfileSummaryCardProps> = (
               }`}
               title={entityId}
             >
-              {source.isResolved ? source.primary : entityId}
+              {source.isResolved ? (
+                entityRoute ? (
+                  <Link
+                    to={entityRoute}
+                    className="text-indigo-600 hover:text-indigo-800 hover:underline"
+                    dataTestId="profile-entity-link"
+                  >
+                    {source.primary}
+                  </Link>
+                ) : (
+                  source.primary
+                )
+              ) : (
+                entityId
+              )}
             </div>
           </div>
         )}

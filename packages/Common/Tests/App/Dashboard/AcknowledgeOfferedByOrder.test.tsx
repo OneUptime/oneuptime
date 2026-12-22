@@ -18,6 +18,7 @@ import React, { ReactElement } from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const getListMock: MockFunction = getJestMockFunction();
+const createMock: MockFunction = getJestMockFunction();
 const modelFormModalMock: MockFunction = getJestMockFunction();
 
 jest.mock("react-i18next", () => {
@@ -43,6 +44,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     default: {
       getList: (...args: Array<unknown>) => {
         return getListMock(...args);
+      },
+      create: (...args: Array<unknown>) => {
+        return createMock(...args);
       },
     },
   };
@@ -339,6 +343,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   getListMock.mockReset();
+  createMock.mockReset();
   modelFormModalMock.mockReset();
   jest.restoreAllMocks();
 });
@@ -395,6 +400,7 @@ describe.each(KINDS)("the $noun header", (kind: HeaderKind) => {
   });
 
   test("Acknowledge moves the record into the first state from the top flagged acknowledged", async () => {
+    createMock.mockResolvedValue({ data: {} } as never);
     respondWith(kind, {
       states: [
         {
@@ -412,22 +418,21 @@ describe.each(KINDS)("the $noun header", (kind: HeaderKind) => {
 
     fireEvent.click(document.getElementById(kind.acknowledgeId)!);
 
-    expect(screen.getByTestId("state-change-modal")).toHaveTextContent(
-      `${kind.acknowledgeTitle} / Acknowledge`,
-    );
+    await screen.findByRole("heading", { level: 2, name: TITLE });
 
-    const calls: Array<
-      Array<{ onBeforeCreate: (model: unknown) => Promise<unknown> }>
-    > = modelFormModalMock.mock.calls as Array<
-      Array<{ onBeforeCreate: (model: unknown) => Promise<unknown> }>
-    >;
-    const timeline: IncidentStateTimeline | AlertStateTimeline =
-      new kind.timelineModel();
-    await calls[calls.length - 1]![0]!.onBeforeCreate(timeline);
+    expect(screen.queryByTestId("state-change-modal")).toBeNull();
+    expect(createMock).toHaveBeenCalledTimes(1);
+
+    const request: { model: IncidentStateTimeline | AlertStateTimeline } =
+      createMock.mock.calls[0]![0] as {
+        model: IncidentStateTimeline | AlertStateTimeline;
+      };
 
     expect(
       String(
-        (timeline as unknown as Record<string, unknown>)[kind.stateIdField],
+        (request.model as unknown as Record<string, unknown>)[
+          kind.stateIdField
+        ],
       ),
     ).toBe(ACKNOWLEDGED);
   });

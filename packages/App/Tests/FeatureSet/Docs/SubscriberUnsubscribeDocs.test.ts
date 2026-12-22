@@ -1,4 +1,4 @@
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import SubscriberUnsubscribeCopy from "../../../FeatureSet/Dashboard/src/Components/StatusPage/SubscriberUnsubscribeCopy";
 import { drawnActionLabel } from "./DocsDashboardLabels";

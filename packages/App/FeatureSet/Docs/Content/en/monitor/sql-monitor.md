@@ -159,12 +159,11 @@ A value above the maximum is lowered to the maximum.
 
 For Microsoft SQL Server, pick **Windows Integrated Authentication** under **Authentication** to open a trusted connection with the identity of the probe process. The form then hides **Username** and **Password**, and neither is passed to the driver. Because the probe needs an identity trusted by your domain, use a self-hosted probe for this authentication mode.
 
-| Probe runs on | What to set up |
-|---|---|
-| **Windows** | Run the probe service as a domain account that has a read-only SQL Server login. |
-| **Linux or macOS** | Configure Kerberos for the SQL Server domain and give the probe process a valid ticket (for example through a keytab). The official Linux probe image includes Microsoft ODBC Driver 18, unixODBC, and the Kerberos client. Mount the Kerberos configuration and ticket cache into the container, make them readable by the probe process, and set `KRB5_CONFIG` or `KRB5CCNAME` when their locations are non-default. |
+The probe signs in with Kerberos, which only the official probe image (`oneuptime/probe`) includes. It needs:
 
-The probe needs a Microsoft ODBC Driver for SQL Server installed on the host running it. The official probe image bundles **ODBC Driver 18**. When you run a self-hosted or custom probe, the probe automatically detects and uses the newest `ODBC Driver N for SQL Server` registered on the host (for example Driver 17 if that is what is installed) — you do not need to have exactly Driver 18. To pin a specific driver, set the `SQL_SERVER_ODBC_DRIVER` environment variable on the probe to the exact driver name (for example `ODBC Driver 17 for SQL Server`).
+1. **An account** of your domain for the probe, with a read-only SQL Server login.
+2. **The Kerberos configuration** of the SQL Server domain. Mount it into the container as `/etc/krb5.conf`, or set `KRB5_CONFIG` to where it is. The probe must reach a domain controller on port `88`.
+3. **A keytab** of that account. Mount it into the container, make it readable by the probe process, which runs as user `65532`, and set `KRB5_CLIENT_KTNAME` to its path. The probe then gets its Kerberos tickets itself, and renews them. If you keep a ticket cache yourself, set `KRB5CCNAME` to it instead.
 
 SQL Server must have an appropriate `MSSQLSvc` service principal name, the probe and domain controller clocks must be synchronized, and the probe must resolve/reach the SQL Server by the hostname covered by that service principal. Grant only the database permissions needed by the monitoring query to the trusted identity.
 
@@ -211,7 +210,7 @@ WHERE status = 'CANCELLED'
 So the database password is never stored in plain text on the monitor, create a [Monitor Secret](/docs/monitor/monitor-secrets) and reference it from the Password field:
 
 :::steps
-1. Go to **Monitors → Settings → Secrets** and create a monitor secret.
+1. Go to **Monitors → Settings → Outbound Monitor Secrets** and create a monitor secret.
 2. Name it (for example `dbPassword`) and give this monitor access to it.
 3. In the monitor's **Password** field, enter `{{monitorSecrets.dbPassword}}`.
 :::
@@ -274,7 +273,7 @@ The database's certificate is self-signed, or not trusted by the probe. Turn off
 :::
 
 :::details Windows Integrated Authentication fails
-The probe needs a Microsoft ODBC Driver for SQL Server and an identity your domain trusts. Run the official probe image, or install the driver, then check the setup in [Windows Integrated Authentication](#windows-integrated-authentication).
+The probe needs the official probe image and an identity your domain trusts. The error of the check says why Kerberos refused, for example because the probe has no ticket, or because the domain has no such service principal name. Check the setup in [Windows Integrated Authentication](#windows-integrated-authentication).
 :::
 
 ## Next steps

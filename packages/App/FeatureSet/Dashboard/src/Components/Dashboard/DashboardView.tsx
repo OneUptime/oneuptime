@@ -8,6 +8,10 @@ import React, {
   useState,
 } from "react";
 import DashboardResourceScopeNotice from "./DashboardResourceScopeNotice";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import useDashboardRefresh, {
+  DashboardRefresh,
+} from "Common/UI/Utils/UseDashboardRefresh";
 import DashboardToolbar, {
   DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID,
   DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID,
@@ -26,10 +30,12 @@ import DashboardMode from "Common/Types/Dashboard/DashboardMode";
 import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
 import DashboardViewConfig, {
   AutoRefreshInterval,
+  DashboardVersionSnapshot,
   getAutoRefreshIntervalInMs,
 } from "Common/Types/Dashboard/DashboardViewConfig";
 import TimeRange from "Common/Types/Time/TimeRange";
-import { ObjectType } from "Common/Types/JSON";
+import { ObjectType, JSONValue } from "Common/Types/JSON";
+import { getTemplateConfig } from "Common/Types/Dashboard/DashboardTemplates";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardChartComponentUtil from "Common/Utils/Dashboard/Components/DashboardChartComponent";
 import DashboardValueComponentUtil from "Common/Utils/Dashboard/Components/DashboardValueComponent";
@@ -105,6 +111,7 @@ import DefaultDashboardSize from "Common/Types/Dashboard/DashboardSize";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import MetricUtil from "../Metrics/Utils/Metrics";
+import ProjectUtil from "Common/UI/Utils/Project";
 import MetricTypeSearch, {
   useMetricTypesHeldIn,
 } from "../Metrics/Utils/MetricTypeSearch";
@@ -127,11 +134,40 @@ import PermissionGate, {
 } from "Common/UI/Utils/PermissionGate";
 import { useRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import IconProp from "Common/Types/Icon/IconProp";
+import DashboardTemplatePicker from "./DashboardTemplatePicker";
+import {
+  DASHBOARD_TEMPLATE_PICKER_RULES,
+  DashboardPickerTemplate,
+  DashboardTemplatePickerState,
+  INITIAL_DASHBOARD_TEMPLATE_PICKER_STATE,
+} from "../../Utils/Dashboard/DashboardTemplatePickerUtil";
 import { PAGE_DOCK_END_CLASS_NAME } from "Common/UI/Utils/PageDock";
 import useDashboardFullScreen, {
   DashboardFullScreen,
 } from "./Utils/UseDashboardFullScreen";
+import DashboardSaveConflictModal from "./DashboardSaveConflictModal";
+import DashboardVersionHistoryPanel from "./DashboardVersionHistoryPanel";
+import {
+  DashboardEditHistoryState,
+  DashboardSaveConflict,
+  DashboardSaveConflictError,
+  appendDashboardVersionSnapshot,
+  canRedoDashboardEditHistory,
+  canUndoDashboardEditHistory,
+  createDashboardEditHistory,
+  isDashboardSaveConflictError,
+  pushDashboardEditHistory,
+  redoDashboardEditHistory,
+  restoreDashboardVersionSnapshot,
+  toTimestampMs,
+  undoDashboardEditHistory,
+} from "./Utils/DashboardEditHistory";
+import {
+  DashboardHistoryShortcutAction,
+  getDashboardHistoryShortcutAction,
+} from "./Utils/DashboardHistoryShortcuts";
 
 // The dashboard's own box: the page's column, or the whole window while it is full screen.
 export const DASHBOARD_VIEW_TEST_ID: string = "dashboard-view";
@@ -180,7 +216,157 @@ export interface ComponentProps {
 
 type SaveDashboardViewConfigFunction = (
   configToSave: DashboardViewConfig,
+  options?: {
+    forceOverwrite?: boolean | undefined;
+    conflictTheirs?: DashboardViewConfig | undefined;
+  },
 ) => Promise<void>;
+
+/*
+ * Session/project cache for the full MetricType catalog (#11751).
+ *
+ * View mode fetches only the MetricType rows actually charted on the
+ * dashboard (`MetricTypeSearch.readByNames(chartedNames)`). The full
+ * LIMIT_PER_PROJECT catalog is lazy-loaded only when entering Edit mode and
+ * reused across edits within the same project for the session.
+ */
+const fullMetricTypeCatalogByProject: Map<
+  string,
+  Array<MetricType>
+> = new Map();
+
+export function clearDashboardMetricTypeCatalogCache(): void {
+  fullMetricTypeCatalogByProject.clear();
+}
+
+const getMetricTypeCatalogCacheKey: () => string = (): string => {
+  return ProjectUtil.getCurrentProjectId()?.toString() || "__default__";
+};
+
+function createDefaultDashboardComponent(
+  componentType: DashboardComponentType,
+): DashboardBaseComponent {
+  switch (componentType) {
+    case DashboardComponentType.Chart:
+      return DashboardChartComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Value:
+      return DashboardValueComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Text:
+      return DashboardTextComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Clock:
+      return DashboardClockComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Table:
+      return DashboardTableComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Gauge:
+      return DashboardGaugeComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DataSourceChart:
+      return DashboardDataSourceChartComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DataSourceValue:
+      return DashboardDataSourceValueComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DataSourceGauge:
+      return DashboardDataSourceGaugeComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DataSourceTable:
+      return DashboardDataSourceTableComponentUtil.getDefaultComponent();
+    case DashboardComponentType.LogStream:
+      return DashboardLogStreamComponentUtil.getDefaultComponent();
+    case DashboardComponentType.LogChart:
+      return DashboardLogChartComponentUtil.getDefaultComponent();
+    case DashboardComponentType.SecurityEventsList:
+      return DashboardSecurityEventsListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.SecurityEventsFlow:
+      return DashboardSecurityEventsFlowComponentUtil.getDefaultComponent();
+    case DashboardComponentType.CloudCost:
+      return DashboardCloudCostComponentUtil.getDefaultComponent();
+    case DashboardComponentType.ProductAnalyticsFunnel:
+      return DashboardProductAnalyticsFunnelComponentUtil.getDefaultComponent();
+    case DashboardComponentType.ProductAnalyticsRetention:
+      return DashboardProductAnalyticsRetentionComponentUtil.getDefaultComponent();
+    case DashboardComponentType.TraceList:
+      return DashboardTraceListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.TraceChart:
+      return DashboardTraceChartComponentUtil.getDefaultComponent();
+    case DashboardComponentType.TraceTable:
+      return DashboardTraceTableComponentUtil.getDefaultComponent();
+    case DashboardComponentType.IncidentList:
+      return DashboardIncidentListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.AlertList:
+      return DashboardAlertListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.MonitorList:
+      return DashboardMonitorListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Slo:
+      return DashboardSloComponentUtil.getDefaultComponent();
+    case DashboardComponentType.SloList:
+      return DashboardSloListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesPodList:
+      return DashboardKubernetesPodListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesNodeList:
+      return DashboardKubernetesNodeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesNamespaceList:
+      return DashboardKubernetesNamespaceListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesDeploymentList:
+      return DashboardKubernetesDeploymentListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesStatefulSetList:
+      return DashboardKubernetesStatefulSetListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesDaemonSetList:
+      return DashboardKubernetesDaemonSetListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesJobList:
+      return DashboardKubernetesJobListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesCronJobList:
+      return DashboardKubernetesCronJobListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerHostList:
+      return DashboardDockerHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerContainerList:
+      return DashboardDockerContainerListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerImageList:
+      return DashboardDockerImageListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerNetworkList:
+      return DashboardDockerNetworkListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerVolumeList:
+      return DashboardDockerVolumeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanHostList:
+      return DashboardPodmanHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanContainerList:
+      return DashboardPodmanContainerListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanImageList:
+      return DashboardPodmanImageListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanNetworkList:
+      return DashboardPodmanNetworkListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanVolumeList:
+      return DashboardPodmanVolumeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.HostList:
+      return DashboardHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.ProxmoxNodeList:
+      return DashboardProxmoxNodeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.ProxmoxGuestList:
+      return DashboardProxmoxGuestListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.VMwareHostList:
+      return DashboardVMwareHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.VMwareVirtualMachineList:
+      return DashboardVMwareVirtualMachineListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.XcpNgHostList:
+      return DashboardXcpNgHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.XcpNgVmList:
+      return DashboardXcpNgVmListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerSwarmNodeList:
+      return DashboardDockerSwarmNodeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerSwarmServiceList:
+      return DashboardDockerSwarmServiceListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.CephOsdList:
+      return DashboardCephOsdListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.CephPoolList:
+      return DashboardCephPoolListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.StorageArrayVolumeList:
+      return DashboardStorageArrayVolumeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.StorageArrayHardwareList:
+      return DashboardStorageArrayHardwareListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.NetworkMap:
+      return DashboardNetworkMapComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Html:
+      return DashboardHtmlComponentUtil.getDefaultComponent();
+    default:
+      throw new BadDataException(`Unknown component type: ${componentType}`);
+  }
+}
 
 const DashboardViewer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -196,6 +382,12 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    */
   const [isAddWidgetModalOpen, setIsAddWidgetModalOpen] =
     useState<boolean>(false);
+  const [isTemplatePickerOpen, setIsTemplatePickerOpen] =
+    useState<boolean>(false);
+  const [templatePickerState, setTemplatePickerState] =
+    useState<DashboardTemplatePickerState>(
+      INITIAL_DASHBOARD_TEMPLATE_PICKER_STATE,
+    );
 
   /*
    * The board's time range and auto-refresh as this viewer has them, shared
@@ -227,6 +419,18 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    * every unsaved widget the user had just placed with it.
    */
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveConflict, setSaveConflict] =
+    useState<DashboardSaveConflict | null>(null);
+  const [isVersionHistoryOpen, setIsVersionHistoryOpen] =
+    useState<boolean>(false);
+
+  const loadedUpdatedAtRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(null);
+  const editStartConfigRef: React.MutableRefObject<DashboardViewConfig | null> =
+    useRef<DashboardViewConfig | null>(null);
+  const skipHistoryRecordRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
   /*
    * Whether this user may write to the dashboard at all.
@@ -265,10 +469,23 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     Array<DashboardVariable>
   >([]);
 
-  const autoRefreshTimerRef: React.MutableRefObject<ReturnType<
-    typeof setInterval
-  > | null> = useRef<ReturnType<typeof setInterval> | null>(null);
-  const [refreshTick, setRefreshTick] = useState<number>(0);
+  /*
+   * The board's refresh count, and its refreshes: each one settles once the
+   * reads it sent have all answered, and the auto-refresh sends nothing
+   * while the last one's are still on their way back (UseDashboardRefresh,
+   * #12438). Each refresh shows a brief indicator.
+   */
+  const showRefreshing: () => void = useCallback((): void => {
+    setIsRefreshing(true);
+    setTimeout(() => {
+      setIsRefreshing(false);
+    }, 500);
+  }, []);
+
+  const dashboardRefresh: DashboardRefresh = useDashboardRefresh({
+    onRefresh: showRefreshing,
+  });
+  const refreshTick: number = dashboardRefresh.refreshTick;
 
   // ref for dashboard div.
 
@@ -319,40 +536,121 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     Array<string> | undefined
   >(undefined);
 
-  const loadAllMetricsTypes: (
+  const loadScopedMetricsTypes: (
     boardRead: Promise<DashboardViewConfig | null>,
   ) => Promise<void> = async (
     boardRead: Promise<DashboardViewConfig | null>,
   ): Promise<void> => {
-    /*
-     * The metrics the board charts, however they sort: named as the board
-     * is read, the list read meanwhile. A board that could not be read
-     * charts nothing (the page says why).
-     */
-    const chartedNames: Promise<Array<string>> = boardRead
-      .then((config: DashboardViewConfig | null): Array<string> => {
-        return MetricTypeSearch.getMetricNamesIn(config);
-      })
-      .catch((): Array<string> => {
-        return [];
-      });
+    const config: DashboardViewConfig | null = await boardRead.catch(() => {
+      return null;
+    });
+    const chartedNames: Array<string> =
+      MetricTypeSearch.getMetricNamesIn(config);
+
+    if (getPublicDashboardContext()) {
+      const {
+        metricTypes: publicMetricTypes,
+      }: { metricTypes: Array<MetricType> } =
+        await MetricUtil.loadAllMetricsTypes({
+          includeAttributes: false,
+          metricNames: chartedNames,
+        });
+      setMetricTypes(publicMetricTypes);
+      setNamesReadWithList(chartedNames);
+      return;
+    }
+
+    const cacheKey: string = getMetricTypeCatalogCacheKey();
+    const cachedCatalog: Array<MetricType> | undefined =
+      fullMetricTypeCatalogByProject.get(cacheKey);
+
+    if (cachedCatalog) {
+      const knownNames: Set<string> = new Set(
+        cachedCatalog.map((m: MetricType): string => {
+          return m.name || "";
+        }),
+      );
+      const missingNames: Array<string> = chartedNames.filter(
+        (name: string): boolean => {
+          return !knownNames.has(name);
+        },
+      );
+      let resolved: Array<MetricType> = cachedCatalog;
+      if (missingNames.length > 0) {
+        try {
+          const extra: Array<MetricType> =
+            await MetricTypeSearch.readByNames(missingNames);
+          resolved = MetricTypeSearch.merge(cachedCatalog, extra);
+        } catch {
+          // Keep cached catalog if targeted read fails.
+        }
+      }
+      setMetricTypes(resolved);
+      setNamesReadWithList(chartedNames);
+      return;
+    }
+
+    if (chartedNames.length === 0) {
+      setMetricTypes([]);
+      setNamesReadWithList([]);
+      return;
+    }
 
     /*
-     * Telemetry attribute keys are only used by ArgumentsForm inside the edit
-     * Component Settings modal. Fetching them here would block the initial
-     * dashboard render on a 30-day DISTINCT-arrayJoin against the metrics
-     * table that can take 30s+ on busy projects. Load metric types only and
-     * lazy-load attributes in the background.
+     * View mode (#11751): fetch only the MetricType rows actually charted by
+     * this dashboard instead of scanning LIMIT_PER_PROJECT (10,000) rows on
+     * every dashboard open. The full catalog lazy-loads when entering Edit
+     * mode.
      */
-    const { metricTypes }: { metricTypes: Array<MetricType> } =
-      await MetricUtil.loadAllMetricsTypes({
-        includeAttributes: false,
-        metricNames: chartedNames,
-      });
-
-    setMetricTypes(metricTypes);
-    setNamesReadWithList(await chartedNames);
+    try {
+      const scopedMetricTypes: Array<MetricType> =
+        await MetricTypeSearch.readByNames(chartedNames);
+      setMetricTypes(scopedMetricTypes);
+    } catch {
+      setMetricTypes([]);
+    }
+    setNamesReadWithList(chartedNames);
   };
+
+  const fullMetricTypesRequestedRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  const loadFullMetricTypeCatalogForEditMode: VoidFunction = useCallback(() => {
+    if (getPublicDashboardContext()) {
+      return;
+    }
+
+    const cacheKey: string = getMetricTypeCatalogCacheKey();
+    const cached: Array<MetricType> | undefined =
+      fullMetricTypeCatalogByProject.get(cacheKey);
+
+    if (cached) {
+      fullMetricTypesRequestedRef.current = true;
+      setMetricTypes((current: Array<MetricType>): Array<MetricType> => {
+        return MetricTypeSearch.merge(current, cached);
+      });
+      return;
+    }
+
+    if (fullMetricTypesRequestedRef.current) {
+      return;
+    }
+
+    fullMetricTypesRequestedRef.current = true;
+
+    MetricUtil.loadAllMetricsTypes({
+      includeAttributes: false,
+    })
+      .then((result: { metricTypes: Array<MetricType> }) => {
+        fullMetricTypeCatalogByProject.set(cacheKey, result.metricTypes);
+        setMetricTypes((current: Array<MetricType>): Array<MetricType> => {
+          return MetricTypeSearch.merge(current, result.metricTypes);
+        });
+      })
+      .catch(() => {
+        fullMetricTypesRequestedRef.current = false;
+      });
+  }, []);
 
   const telemetryAttributesRequestedRef: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
@@ -390,6 +688,10 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    */
   const saveDashboardViewConfig: SaveDashboardViewConfigFunction = async (
     configToSave: DashboardViewConfig,
+    options?: {
+      forceOverwrite?: boolean | undefined;
+      conflictTheirs?: DashboardViewConfig | undefined;
+    },
   ): Promise<void> => {
     /*
      * Belt and braces: edit mode is already gated, but nothing should be able
@@ -410,16 +712,114 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     try {
       setIsSaving(true);
       setSaveError(null);
+
+      /*
+       * Optimistic concurrency check: verify whether someone else saved this
+       * dashboard after we loaded it, so we never silently clobber a
+       * teammate's edits.
+       */
+      if (!options?.forceOverwrite && loadedUpdatedAtRef.current !== null) {
+        const latest: Dashboard | null = await ModelAPI.getItem({
+          modelType: Dashboard,
+          id: props.dashboardId,
+          select: {
+            updatedAt: true,
+            dashboardViewConfig: true,
+          },
+        });
+
+        const latestUpdatedAt: number | null = toTimestampMs(latest?.updatedAt);
+
+        if (
+          latest &&
+          latestUpdatedAt !== null &&
+          latestUpdatedAt !== loadedUpdatedAtRef.current
+        ) {
+          const latestConfig: DashboardViewConfig =
+            StoredDashboardViewConfig.read(latest.dashboardViewConfig);
+
+          if (
+            getDashboardViewConfigSignature(latestConfig) !==
+            getDashboardViewConfigSignature(configToSave)
+          ) {
+            setSaveConflict({
+              base: editStartConfigRef.current || configToSave,
+              theirs: latestConfig,
+              theirsUpdatedAt: latestUpdatedAt,
+              ours: configToSave,
+            });
+            setIsSaving(false);
+            throw new DashboardSaveConflictError();
+          }
+        }
+      }
+
+      /*
+       * Record a bounded version snapshot inside the existing JSONB config
+       * (zero DB migrations). On a conflict overwrite, preserve the other
+       * editor's saved version in history first so nothing is lost.
+       */
+      let baseForSnapshot: DashboardViewConfig = configToSave;
+      if (options?.conflictTheirs) {
+        const preservedTheirs: DashboardViewConfig =
+          appendDashboardVersionSnapshot({
+            previousConfig: editStartConfigRef.current,
+            nextConfig: options.conflictTheirs,
+            summary: "Saved by another editor",
+          });
+        baseForSnapshot = {
+          ...configToSave,
+          versionHistory: preservedTheirs.versionHistory,
+        };
+      }
+
+      const configWithSnapshot: DashboardViewConfig =
+        appendDashboardVersionSnapshot({
+          previousConfig: options?.conflictTheirs || editStartConfigRef.current,
+          nextConfig: baseForSnapshot,
+        });
+
       await ModelAPI.updateById({
         modelType: Dashboard,
         id: props.dashboardId,
         data: {
-          dashboardViewConfig: JSONFunctions.serializeValue(configToSave),
+          dashboardViewConfig: JSONFunctions.serializeValue(configWithSnapshot),
         },
       });
+
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(configWithSnapshot);
+      editStartConfigRef.current = configWithSnapshot;
+      setEditStartSignature(
+        getDashboardViewConfigSignature(configWithSnapshot),
+      );
+      setSaveConflict(null);
+
+      // Sync our local updatedAt baseline after a successful save.
+      if (loadedUpdatedAtRef.current !== null) {
+        try {
+          const refreshed: Dashboard | null = await ModelAPI.getItem({
+            modelType: Dashboard,
+            id: props.dashboardId,
+            select: {
+              updatedAt: true,
+            },
+          });
+          const refreshedUpdatedAt: number | null = toTimestampMs(
+            refreshed?.updatedAt,
+          );
+          if (refreshedUpdatedAt !== null) {
+            loadedUpdatedAtRef.current = refreshedUpdatedAt;
+          }
+        } catch {
+          // Non-fatal: save already succeeded.
+        }
+      }
     } catch (err) {
-      // A failed save leaves the board on screen, in edit mode, and says why.
-      setSaveError(API.getFriendlyErrorMessage(err as Error));
+      if (!isDashboardSaveConflictError(err)) {
+        // A failed save leaves the board on screen, in edit mode, and says why.
+        setSaveError(API.getFriendlyErrorMessage(err as Error));
+      }
       setIsSaving(false);
       throw err;
     }
@@ -439,6 +839,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
 
   const [selectedComponentId, setSelectedComponentId] =
     useState<ObjectID | null>(null);
+  const [activeComponentId, setActiveComponentId] = useState<ObjectID | null>(
+    null,
+  );
 
   const [pendingScrollComponentId, setPendingScrollComponentId] =
     useState<ObjectID | null>(null);
@@ -471,6 +874,16 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
       components: [],
       heightInDashboardUnits: DefaultDashboardSize.heightInDashboardUnits,
     });
+
+  const [editHistory, setEditHistory] = useState<DashboardEditHistoryState>(
+    () => {
+      return createDashboardEditHistory({
+        _type: ObjectType.DashboardViewConfig,
+        components: [],
+        heightInDashboardUnits: DefaultDashboardSize.heightInDashboardUnits,
+      });
+    },
+  );
 
   /*
    * The board editing started from, as Save Changes would write it
@@ -520,6 +933,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           description: true,
           pageTitle: true,
           pageDescription: true,
+          updatedAt: true,
         },
       });
 
@@ -538,6 +952,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         dashboard.dashboardViewConfig,
       );
 
+      loadedUpdatedAtRef.current = toTimestampMs(dashboard.updatedAt);
+      editStartConfigRef.current = config;
+      skipHistoryRecordRef.current = true;
       setDashboardViewConfig(config);
       setDashboardName(
         dashboard.pageTitle || dashboard.name || "Untitled Dashboard",
@@ -597,11 +1014,11 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     setIsLoading(true);
     setError(null);
     try {
-      // The board and the metric list, read side by side (#10691).
+      // Read the board, then load only the MetricTypes charted by it in view mode (#11751).
       const boardRead: Promise<DashboardViewConfig | null> =
         fetchDashboardViewConfig();
 
-      await Promise.all([loadAllMetricsTypes(boardRead), boardRead]);
+      await Promise.all([loadScopedMetricsTypes(boardRead), boardRead]);
     } catch (err) {
       setError(API.getFriendlyErrorMessage(err as Error));
     }
@@ -625,46 +1042,21 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     });
   }, []);
 
-  // Auto-refresh timer management
-  const triggerRefresh: () => void = useCallback(() => {
-    setIsRefreshing(true);
-    setRefreshTick((prev: number) => {
-      return prev + 1;
-    });
-    // Brief indicator
-    setTimeout(() => {
-      setIsRefreshing(false);
-    }, 500);
-  }, []);
+  /*
+   * Auto-refresh timer management. The interval starts no new refresh while
+   * the promise of its last one is pending: a board whose reads take longer
+   * than its interval skips a refresh instead of sending them all again on
+   * top (#12438).
+   */
+  const autoRefreshIntervalMs: number | null =
+    dashboardMode === DashboardMode.Edit
+      ? null
+      : getAutoRefreshIntervalInMs(autoRefreshInterval);
 
-  useEffect(() => {
-    // Clear existing timer
-    if (autoRefreshTimerRef.current) {
-      clearInterval(autoRefreshTimerRef.current);
-      autoRefreshTimerRef.current = null;
-    }
-
-    // Don't auto-refresh in edit mode
-    if (dashboardMode === DashboardMode.Edit) {
-      return;
-    }
-
-    const intervalMs: number | null =
-      getAutoRefreshIntervalInMs(autoRefreshInterval);
-
-    if (intervalMs !== null) {
-      autoRefreshTimerRef.current = setInterval(() => {
-        triggerRefresh();
-      }, intervalMs);
-    }
-
-    return () => {
-      if (autoRefreshTimerRef.current) {
-        clearInterval(autoRefreshTimerRef.current);
-        autoRefreshTimerRef.current = null;
-      }
-    };
-  }, [autoRefreshInterval, dashboardMode, triggerRefresh]);
+  useVisibilityAwareInterval(
+    dashboardRefresh.autoRefresh,
+    autoRefreshIntervalMs,
+  );
 
   /*
    * `canEditDashboard` is ANDed in here rather than only at the point the
@@ -724,6 +1116,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
 
     await saveDashboardViewConfig(configToSave);
 
+    setSelectedComponentId(null);
+    setActiveComponentId(null);
+
     // An editor who changed a default sees it at once: their own pick of that setting gives way to it.
     viewerSettings.applySavedDefaults(configToSave, {
       followChangedDefaults: true,
@@ -735,8 +1130,13 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     handleResize();
     if (dashboardMode === DashboardMode.Edit) {
       loadTelemetryAttributesInBackground();
+      loadFullMetricTypeCatalogForEditMode();
     }
-  }, [dashboardMode, loadTelemetryAttributesInBackground]);
+  }, [
+    dashboardMode,
+    loadTelemetryAttributesInBackground,
+    loadFullMetricTypeCatalogForEditMode,
+  ]);
 
   // Once the board is drawn, the width of the page it is drawn on.
   useEffect(() => {
@@ -792,13 +1192,26 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
   const handleComponentSelected: (componentId: ObjectID) => void = useCallback(
     (componentId: ObjectID) => {
       setSelectedComponentId(componentId);
+      setActiveComponentId(componentId);
     },
     [],
   );
 
   const handleComponentUnselected: () => void = useCallback(() => {
     setSelectedComponentId(null);
+    setActiveComponentId(null);
   }, []);
+
+  const handleSettingsClose: () => void = useCallback(() => {
+    setSelectedComponentId(null);
+  }, []);
+
+  const handleComponentActivated: (componentId: ObjectID) => void = useCallback(
+    (componentId: ObjectID) => {
+      setActiveComponentId(componentId);
+    },
+    [],
+  );
 
   /*
    * Edit mode, from the toolbar's Edit Dashboard or the empty board's Add
@@ -809,11 +1222,11 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
       return;
     }
     setSaveError(null);
+    setSaveConflict(null);
     /*
-     * Editing hides the time-range picker and the reset button, so a
-     * board left zoomed would be stranded on a Custom window with no
-     * way out until the user leaves edit mode. Drop the zoom on the
-     * way in.
+     * Editing drops any transient drag-zoom so the board starts cleanly on
+     * its chosen range (and the editor can still change time ranges live
+     * from the toolbar).
      */
     timeRangeZoom.resetZoom();
     /*
@@ -824,6 +1237,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     const editStartConfig: DashboardViewConfig =
       DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
 
+    editStartConfigRef.current = editStartConfig;
+    skipHistoryRecordRef.current = true;
+    setEditHistory(createDashboardEditHistory(editStartConfig));
     setDashboardViewConfig(editStartConfig);
     /*
      * The healed board is where editing starts: healing it is no change of
@@ -832,6 +1248,323 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
      */
     setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
     setDashboardMode(DashboardMode.Edit);
+  };
+
+  /*
+   * Record every distinct config edit onto the bounded undo/redo stack while
+   * editing so accidental deletions, moves, or widget edits can be undone
+   * immediately.
+   */
+  useEffect(() => {
+    if (!isEditMode) {
+      return;
+    }
+
+    if (skipHistoryRecordRef.current) {
+      skipHistoryRecordRef.current = false;
+      return;
+    }
+
+    setEditHistory((previous: DashboardEditHistoryState) => {
+      return pushDashboardEditHistory(previous, dashboardViewConfig);
+    });
+  }, [dashboardViewConfig, isEditMode]);
+
+  const syncVariablesFromConfig: (config: DashboardViewConfig) => void =
+    useCallback((config: DashboardViewConfig): void => {
+      const nextVariables: Array<DashboardVariable> = config.variables || [];
+      setDashboardVariables((current: Array<DashboardVariable>) => {
+        const currentById: Map<string, DashboardVariable> = new Map(
+          current.map((v: DashboardVariable): [string, DashboardVariable] => {
+            return [v.id, v];
+          }),
+        );
+        return nextVariables.map((v: DashboardVariable): DashboardVariable => {
+          const prior: DashboardVariable | undefined = currentById.get(v.id);
+          return {
+            ...v,
+            selectedValue: prior?.selectedValue ?? v.selectedValue,
+            selectedValues: prior?.selectedValues ?? v.selectedValues,
+          };
+        });
+      });
+    }, []);
+
+  const canUndo: boolean =
+    isEditMode && canUndoDashboardEditHistory(editHistory);
+  const canRedo: boolean =
+    isEditMode && canRedoDashboardEditHistory(editHistory);
+
+  const handleUndo: () => void = useCallback((): void => {
+    if (!isEditMode) {
+      return;
+    }
+
+    setEditHistory((previous: DashboardEditHistoryState) => {
+      if (!canUndoDashboardEditHistory(previous)) {
+        return previous;
+      }
+
+      const undone: DashboardEditHistoryState =
+        undoDashboardEditHistory(previous);
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(undone.present);
+      syncVariablesFromConfig(undone.present);
+
+      if (
+        selectedComponentId &&
+        !(undone.present.components || []).some(
+          (component: DashboardBaseComponent): boolean => {
+            return (
+              component.componentId.toString() ===
+              selectedComponentId.toString()
+            );
+          },
+        )
+      ) {
+        setSelectedComponentId(null);
+      }
+
+      if (
+        activeComponentId &&
+        !(undone.present.components || []).some(
+          (component: DashboardBaseComponent): boolean => {
+            return (
+              component.componentId.toString() === activeComponentId.toString()
+            );
+          },
+        )
+      ) {
+        setActiveComponentId(null);
+      }
+
+      return undone;
+    });
+  }, [
+    isEditMode,
+    selectedComponentId,
+    activeComponentId,
+    syncVariablesFromConfig,
+  ]);
+
+  const handleRedo: () => void = useCallback((): void => {
+    if (!isEditMode) {
+      return;
+    }
+
+    setEditHistory((previous: DashboardEditHistoryState) => {
+      if (!canRedoDashboardEditHistory(previous)) {
+        return previous;
+      }
+
+      const redone: DashboardEditHistoryState =
+        redoDashboardEditHistory(previous);
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(redone.present);
+      syncVariablesFromConfig(redone.present);
+      return redone;
+    });
+  }, [isEditMode, syncVariablesFromConfig]);
+
+  const handleDuplicateComponent: (
+    componentToDuplicate: DashboardBaseComponent,
+  ) => void = useCallback(
+    (componentToDuplicate: DashboardBaseComponent): void => {
+      if (!isEditMode) {
+        return;
+      }
+
+      const cloned: DashboardBaseComponent = JSONFunctions.deserializeValue(
+        JSON.parse(
+          JSON.stringify(
+            JSONFunctions.serializeValue(
+              componentToDuplicate as unknown as JSONValue,
+            ),
+          ),
+        ) as JSONValue,
+      ) as unknown as DashboardBaseComponent;
+
+      const duplicatedComponent: DashboardBaseComponent = {
+        ...cloned,
+        componentId: ObjectID.generate(),
+      };
+
+      const updatedDashboardViewConfig: DashboardViewConfig =
+        JSONFunctions.deserializeValue(
+          DashboardViewConfigUtil.addComponentToDashboard({
+            component: duplicatedComponent,
+            dashboardViewConfig: dashboardViewConfig,
+          }),
+        ) as DashboardViewConfig;
+
+      setDashboardViewConfig(updatedDashboardViewConfig);
+      setActiveComponentId(duplicatedComponent.componentId);
+      setPendingScrollComponentId(duplicatedComponent.componentId);
+    },
+    [isEditMode, dashboardViewConfig],
+  );
+
+  const handleDeleteComponent: (componentIdToDelete: ObjectID) => void =
+    useCallback(
+      (componentIdToDelete: ObjectID): void => {
+        if (!isEditMode) {
+          return;
+        }
+
+        const updatedComponents: Array<DashboardBaseComponent> = (
+          dashboardViewConfig.components || []
+        ).filter((component: DashboardBaseComponent): boolean => {
+          return (
+            component.componentId.toString() !== componentIdToDelete.toString()
+          );
+        });
+
+        setDashboardViewConfig({
+          ...dashboardViewConfig,
+          components: [...updatedComponents],
+        });
+
+        if (
+          selectedComponentId?.toString() === componentIdToDelete.toString()
+        ) {
+          setSelectedComponentId(null);
+        }
+
+        if (activeComponentId?.toString() === componentIdToDelete.toString()) {
+          setActiveComponentId(null);
+        }
+      },
+      [isEditMode, dashboardViewConfig, selectedComponentId, activeComponentId],
+    );
+
+  // Keyboard shortcuts while editing: Undo, Redo, Save, Duplicate, and Delete.
+  useEffect(() => {
+    if (!isEditMode) {
+      return undefined;
+    }
+
+    const handleKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      const action: DashboardHistoryShortcutAction | null =
+        getDashboardHistoryShortcutAction(event);
+
+      if (action === "undo") {
+        event.preventDefault();
+        handleUndo();
+      } else if (action === "redo") {
+        event.preventDefault();
+        handleRedo();
+      } else if (action === "save") {
+        if (hasUnsavedChanges && !isSaving) {
+          event.preventDefault();
+          saveChanges()
+            .then(() => {
+              Toast.success(
+                translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+              );
+            })
+            .catch((err: Error) => {
+              if (!isDashboardSaveConflictError(err)) {
+                setSaveError(API.getFriendlyErrorMessage(err));
+              }
+            });
+        }
+      } else if (action === "duplicate") {
+        const targetId: ObjectID | null =
+          selectedComponentId || activeComponentId;
+
+        if (!targetId) {
+          return;
+        }
+
+        const targetWidget: DashboardBaseComponent | undefined = (
+          dashboardViewConfig.components || []
+        ).find((component: DashboardBaseComponent): boolean => {
+          return component.componentId.toString() === targetId.toString();
+        });
+
+        if (targetWidget) {
+          event.preventDefault();
+          handleDuplicateComponent(targetWidget);
+        }
+      } else if (action === "delete") {
+        const targetId: ObjectID | null =
+          selectedComponentId || activeComponentId;
+
+        if (!targetId) {
+          return;
+        }
+
+        const exists: boolean = (dashboardViewConfig.components || []).some(
+          (component: DashboardBaseComponent): boolean => {
+            return component.componentId.toString() === targetId.toString();
+          },
+        );
+
+        if (exists) {
+          event.preventDefault();
+          handleDeleteComponent(targetId);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [
+    isEditMode,
+    hasUnsavedChanges,
+    isSaving,
+    selectedComponentId,
+    activeComponentId,
+    dashboardViewConfig,
+    handleUndo,
+    handleRedo,
+    handleDuplicateComponent,
+    handleDeleteComponent,
+    saveChanges,
+    translator,
+  ]);
+
+  const handleRestoreSnapshot: (snapshot: DashboardVersionSnapshot) => void = (
+    snapshot: DashboardVersionSnapshot,
+  ): void => {
+    if (!canEditDashboard) {
+      return;
+    }
+
+    const restored: DashboardViewConfig = restoreDashboardVersionSnapshot(
+      dashboardViewConfig,
+      snapshot,
+    );
+
+    if (!isEditMode) {
+      const editStartConfig: DashboardViewConfig =
+        DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
+      editStartConfigRef.current = editStartConfig;
+      setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
+      setEditHistory(
+        pushDashboardEditHistory(
+          createDashboardEditHistory(editStartConfig),
+          restored,
+        ),
+      );
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(restored);
+      setDashboardMode(DashboardMode.Edit);
+    } else {
+      setDashboardViewConfig(restored);
+    }
+
+    syncVariablesFromConfig(restored);
+    setSelectedComponentId(null);
+    Toast.info(
+      translator.translateText(
+        "Version restored into edit mode. Click Save Changes to publish.",
+      ) || "Version restored into edit mode. Click Save Changes to publish.",
+    );
   };
 
   /*
@@ -848,6 +1581,133 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     startEditing();
     setIsAddWidgetModalOpen(true);
   };
+
+  /*
+   * One-click starter widget preset from BlankCanvas: enters edit mode if
+   * needed, drops the chosen widget onto the board, and opens its settings.
+   */
+  const startWithStarterWidget: (
+    componentType: DashboardComponentType,
+  ) => void = (componentType: DashboardComponentType): void => {
+    if (!canEditDashboard) {
+      return;
+    }
+
+    const newComponent: DashboardBaseComponent =
+      createDefaultDashboardComponent(componentType);
+
+    if (!isEditMode) {
+      setSaveError(null);
+      setSaveConflict(null);
+      timeRangeZoom.resetZoom();
+
+      const editStartConfig: DashboardViewConfig =
+        DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
+      const nextConfig: DashboardViewConfig = JSONFunctions.deserializeValue(
+        DashboardViewConfigUtil.addComponentToDashboard({
+          component: newComponent,
+          dashboardViewConfig: editStartConfig,
+        }),
+      ) as DashboardViewConfig;
+
+      editStartConfigRef.current = editStartConfig;
+      setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
+      setEditHistory(
+        pushDashboardEditHistory(
+          createDashboardEditHistory(editStartConfig),
+          nextConfig,
+        ),
+      );
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(nextConfig);
+      setDashboardMode(DashboardMode.Edit);
+    } else {
+      const nextConfig: DashboardViewConfig = JSONFunctions.deserializeValue(
+        DashboardViewConfigUtil.addComponentToDashboard({
+          component: newComponent,
+          dashboardViewConfig: dashboardViewConfig,
+        }),
+      ) as DashboardViewConfig;
+      setDashboardViewConfig(nextConfig);
+    }
+
+    setSelectedComponentId(newComponent.componentId);
+    setActiveComponentId(newComponent.componentId);
+    setPendingScrollComponentId(newComponent.componentId);
+  };
+
+  const openBlankTemplatePicker: () => void = (): void => {
+    if (!canEditDashboard) {
+      return;
+    }
+    setTemplatePickerState(INITIAL_DASHBOARD_TEMPLATE_PICKER_STATE);
+    setIsTemplatePickerOpen(true);
+  };
+
+  const applyTemplateToBlankBoard: (
+    template: DashboardPickerTemplate,
+  ) => void = (template: DashboardPickerTemplate): void => {
+    if (!canEditDashboard) {
+      return;
+    }
+
+    const templateConfig: DashboardViewConfig | null = getTemplateConfig(
+      template.type,
+    );
+
+    if (!templateConfig) {
+      setIsTemplatePickerOpen(false);
+      return;
+    }
+
+    const populatedConfig: DashboardViewConfig =
+      DashboardViewConfigUtil.normalizeLayout({
+        ...(JSONFunctions.deserializeValue(
+          templateConfig,
+        ) as DashboardViewConfig),
+        ...(dashboardViewConfig.versionHistory
+          ? { versionHistory: dashboardViewConfig.versionHistory }
+          : {}),
+      });
+
+    if (!isEditMode) {
+      setSaveError(null);
+      setSaveConflict(null);
+      timeRangeZoom.resetZoom();
+
+      const editStartConfig: DashboardViewConfig =
+        DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
+      editStartConfigRef.current = editStartConfig;
+      setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
+      setEditHistory(
+        pushDashboardEditHistory(
+          createDashboardEditHistory(editStartConfig),
+          populatedConfig,
+        ),
+      );
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(populatedConfig);
+      setDashboardMode(DashboardMode.Edit);
+    } else {
+      setDashboardViewConfig(populatedConfig);
+    }
+
+    syncVariablesFromConfig(populatedConfig);
+    setSelectedComponentId(null);
+    setActiveComponentId(null);
+    setIsTemplatePickerOpen(false);
+    Toast.info(
+      translator.translateText(
+        "Template applied into edit mode. Click Save Changes to publish.",
+      ) || "Template applied into edit mode. Click Save Changes to publish.",
+    );
+  };
+
+  const pickedBlankTemplate: DashboardPickerTemplate | null = useMemo(() => {
+    return DASHBOARD_TEMPLATE_PICKER_RULES.getActiveTemplate(
+      templatePickerState,
+    );
+  }, [templatePickerState]);
 
   /*
    * A widget that cannot be drawn offers Edit widget (DashboardWidgetFallback):
@@ -934,6 +1794,11 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onDashboardViewConfigChange={handleConfigChange}
         onComponentSelected={handleComponentSelected}
         onComponentUnselected={handleComponentUnselected}
+        onSettingsClose={handleSettingsClose}
+        activeComponentId={activeComponentId}
+        onComponentActivated={handleComponentActivated}
+        onComponentDuplicate={handleDuplicateComponent}
+        onComponentDelete={handleDeleteComponent}
         dashboardStartAndEndDate={startAndEndDate}
         selectedComponentId={selectedComponentId}
         isEditMode={isEditMode}
@@ -947,6 +1812,10 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onDashboardTimeRangeReset={timeRangeZoom.resetZoom}
         isDashboardTimeRangeZoomed={timeRangeZoom.isZoomed}
         onAddWidgetClick={canEditDashboard ? startWithFirstWidget : undefined}
+        onQuickAddWidget={canEditDashboard ? startWithStarterWidget : undefined}
+        onStartFromTemplateClick={
+          canEditDashboard ? openBlankTemplatePicker : undefined
+        }
         onEditWidgetClick={canEditDashboard ? editWidget : undefined}
         isPlayback={isPlayback}
         landingWidgetId={linkedWidgetId || undefined}
@@ -1021,6 +1890,14 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         dashboardDescription={dashboardDescription}
         hasUnsavedChanges={hasUnsavedChanges}
         isSaving={isSaving}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndoClick={handleUndo}
+        onRedoClick={handleRedo}
+        onVersionHistoryClick={() => {
+          setIsVersionHistoryOpen(true);
+        }}
+        versionCount={dashboardViewConfig.versionHistory?.length || 0}
         onSaveClick={() => {
           saveChanges()
             .then(() => {
@@ -1034,8 +1911,10 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
               );
             })
             .catch((err: Error) => {
-              // The board says why above itself, in edit mode, its work kept.
-              setSaveError(API.getFriendlyErrorMessage(err));
+              if (!isDashboardSaveConflictError(err)) {
+                // The board says why above itself, in edit mode, its work kept.
+                setSaveError(API.getFriendlyErrorMessage(err));
+              }
             });
         }}
         startAndEndDate={startAndEndDate}
@@ -1056,6 +1935,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onCancelEditClick={async () => {
           // load the dashboard view config again
           setSaveError(null);
+          setSaveConflict(null);
+          setSelectedComponentId(null);
+          setActiveComponentId(null);
           setDashboardMode(DashboardMode.View);
           await fetchDashboardViewConfig();
         }}
@@ -1097,6 +1979,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           });
         }}
         isRefreshing={isRefreshing}
+        onRefreshClick={dashboardRefresh.refresh}
         variables={dashboardVariables}
         telemetryAttributeOptions={telemetryAttributes}
         onVariableValueChange={(
@@ -1128,9 +2011,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           setDashboardVariables(updatedVariables);
           DashboardVariableUrlState.writeToBrowserUrl(updatedVariables);
           // Trigger refresh when variable changes
-          setRefreshTick((prev: number) => {
-            return prev + 1;
-          });
+          dashboardRefresh.refresh();
         }}
         onVariablesDefinitionChange={(updated: Array<DashboardVariable>) => {
           /*
@@ -1196,306 +2077,8 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           loadTelemetryAttributesInBackground();
         }}
         onAddComponentClick={(componentType: DashboardComponentType) => {
-          let newComponent: DashboardBaseComponent | null = null;
-
-          if (componentType === DashboardComponentType.Chart) {
-            newComponent = DashboardChartComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Value) {
-            newComponent = DashboardValueComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Text) {
-            newComponent = DashboardTextComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Clock) {
-            newComponent = DashboardClockComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Table) {
-            newComponent = DashboardTableComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Gauge) {
-            newComponent = DashboardGaugeComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DataSourceChart) {
-            newComponent =
-              DashboardDataSourceChartComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DataSourceValue) {
-            newComponent =
-              DashboardDataSourceValueComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DataSourceGauge) {
-            newComponent =
-              DashboardDataSourceGaugeComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DataSourceTable) {
-            newComponent =
-              DashboardDataSourceTableComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.LogStream) {
-            newComponent =
-              DashboardLogStreamComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.LogChart) {
-            newComponent = DashboardLogChartComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.SecurityEventsList) {
-            newComponent =
-              DashboardSecurityEventsListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.SecurityEventsFlow) {
-            newComponent =
-              DashboardSecurityEventsFlowComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.CloudCost) {
-            newComponent =
-              DashboardCloudCostComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.ProductAnalyticsFunnel) {
-            newComponent =
-              DashboardProductAnalyticsFunnelComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.ProductAnalyticsRetention
-          ) {
-            newComponent =
-              DashboardProductAnalyticsRetentionComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.TraceList) {
-            newComponent =
-              DashboardTraceListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.TraceChart) {
-            newComponent =
-              DashboardTraceChartComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.TraceTable) {
-            newComponent =
-              DashboardTraceTableComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.IncidentList) {
-            newComponent =
-              DashboardIncidentListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.AlertList) {
-            newComponent =
-              DashboardAlertListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.MonitorList) {
-            newComponent =
-              DashboardMonitorListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Slo) {
-            newComponent = DashboardSloComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.SloList) {
-            newComponent = DashboardSloListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.KubernetesPodList) {
-            newComponent =
-              DashboardKubernetesPodListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.KubernetesNodeList) {
-            newComponent =
-              DashboardKubernetesNodeListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.KubernetesNamespaceList
-          ) {
-            newComponent =
-              DashboardKubernetesNamespaceListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.KubernetesDeploymentList
-          ) {
-            newComponent =
-              DashboardKubernetesDeploymentListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.KubernetesStatefulSetList
-          ) {
-            newComponent =
-              DashboardKubernetesStatefulSetListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.KubernetesDaemonSetList
-          ) {
-            newComponent =
-              DashboardKubernetesDaemonSetListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.KubernetesJobList) {
-            newComponent =
-              DashboardKubernetesJobListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.KubernetesCronJobList) {
-            newComponent =
-              DashboardKubernetesCronJobListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerHostList) {
-            newComponent =
-              DashboardDockerHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerContainerList) {
-            newComponent =
-              DashboardDockerContainerListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerImageList) {
-            newComponent =
-              DashboardDockerImageListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerNetworkList) {
-            newComponent =
-              DashboardDockerNetworkListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerVolumeList) {
-            newComponent =
-              DashboardDockerVolumeListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanHostList) {
-            newComponent =
-              DashboardPodmanHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanContainerList) {
-            newComponent =
-              DashboardPodmanContainerListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanImageList) {
-            newComponent =
-              DashboardPodmanImageListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanNetworkList) {
-            newComponent =
-              DashboardPodmanNetworkListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanVolumeList) {
-            newComponent =
-              DashboardPodmanVolumeListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.HostList) {
-            newComponent = DashboardHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.ProxmoxNodeList) {
-            newComponent =
-              DashboardProxmoxNodeListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.ProxmoxGuestList) {
-            newComponent =
-              DashboardProxmoxGuestListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.VMwareHostList) {
-            newComponent =
-              DashboardVMwareHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.VMwareVirtualMachineList
-          ) {
-            newComponent =
-              DashboardVMwareVirtualMachineListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.XcpNgHostList) {
-            newComponent =
-              DashboardXcpNgHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.XcpNgVmList) {
-            newComponent =
-              DashboardXcpNgVmListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerSwarmNodeList) {
-            newComponent =
-              DashboardDockerSwarmNodeListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerSwarmServiceList) {
-            newComponent =
-              DashboardDockerSwarmServiceListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.CephOsdList) {
-            newComponent =
-              DashboardCephOsdListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.CephPoolList) {
-            newComponent =
-              DashboardCephPoolListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.StorageArrayVolumeList) {
-            newComponent =
-              DashboardStorageArrayVolumeListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.StorageArrayHardwareList
-          ) {
-            newComponent =
-              DashboardStorageArrayHardwareListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.NetworkMap) {
-            newComponent =
-              DashboardNetworkMapComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Html) {
-            newComponent = DashboardHtmlComponentUtil.getDefaultComponent();
-          }
-
-          if (!newComponent) {
-            throw new BadDataException(
-              `Unknown component type: ${componentType}`,
-            );
-          }
+          const newComponent: DashboardBaseComponent =
+            createDefaultDashboardComponent(componentType);
 
           const newDashboardConfig: DashboardViewConfig =
             JSONFunctions.deserializeValue(
@@ -1507,6 +2090,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
 
           setDashboardViewConfig(newDashboardConfig);
           setSelectedComponentId(newComponent.componentId);
+          setActiveComponentId(newComponent.componentId);
           setPendingScrollComponentId(newComponent.componentId);
         }}
       />
@@ -1540,6 +2124,96 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         description="You have unsaved changes to this dashboard. If you leave now, they will be lost."
         onSaveChanges={saveChanges}
       />
+
+      {saveConflict ? (
+        <DashboardSaveConflictModal
+          conflict={saveConflict}
+          onReloadLatest={() => {
+            const latest: DashboardViewConfig = saveConflict.theirs;
+            loadedUpdatedAtRef.current = saveConflict.theirsUpdatedAt;
+            editStartConfigRef.current = latest;
+            setEditStartSignature(getDashboardViewConfigSignature(latest));
+            setDashboardViewConfig(latest);
+            syncVariablesFromConfig(latest);
+            setSaveConflict(null);
+          }}
+          onOverwriteWithMine={() => {
+            const conflictToOverwrite: DashboardSaveConflict = saveConflict;
+            setSaveConflict(null);
+            saveDashboardViewConfig(conflictToOverwrite.ours, {
+              forceOverwrite: true,
+              conflictTheirs: conflictToOverwrite.theirs,
+            })
+              .then(() => {
+                viewerSettings.applySavedDefaults(conflictToOverwrite.ours, {
+                  followChangedDefaults: true,
+                });
+                setDashboardMode(DashboardMode.View);
+                Toast.success(
+                  translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+                );
+              })
+              .catch((err: Error) => {
+                setSaveError(API.getFriendlyErrorMessage(err));
+              });
+          }}
+          onClose={() => {
+            setSaveConflict(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {isVersionHistoryOpen ? (
+        <DashboardVersionHistoryPanel
+          currentConfig={dashboardViewConfig}
+          canEditDashboard={canEditDashboard}
+          onRestoreSnapshot={handleRestoreSnapshot}
+          onClose={() => {
+            setIsVersionHistoryOpen(false);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {isTemplatePickerOpen && canEditDashboard ? (
+        <Modal
+          title="Start from a template"
+          modalWidth={ModalWidth.Medium}
+          onClose={() => {
+            setIsTemplatePickerOpen(false);
+          }}
+          closeButtonText="Cancel"
+          submitButtonText={
+            pickedBlankTemplate ? "Use this template" : undefined
+          }
+          onSubmit={
+            pickedBlankTemplate
+              ? () => {
+                  applyTemplateToBlankBoard(pickedBlankTemplate);
+                }
+              : undefined
+          }
+          portalWrapperTestId="dashboard-apply-template-modal"
+        >
+          <DashboardTemplatePicker
+            state={templatePickerState}
+            onStateChange={setTemplatePickerState}
+            onUseTemplate={(template: DashboardPickerTemplate) => {
+              applyTemplateToBlankBoard(template);
+            }}
+            onStartFromScratch={() => {
+              setIsTemplatePickerOpen(false);
+              startWithFirstWidget();
+            }}
+            isStartFromScratchChosen={false}
+          />
+        </Modal>
+      ) : (
+        <></>
+      )}
     </div>
   );
 };

@@ -111,11 +111,15 @@ async function open(
 ): Promise<void> {
   await page.setViewportSize({ width: width, height: height });
   await page.goto(address);
+  await expect(page.locator("#root > *").first()).toBeAttached();
+  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
   await page.evaluate(async (): Promise<void> => {
     await document.fonts.ready;
   });
-  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
   await expect(page.locator("table tbody tr").first()).toBeVisible();
+  await expect(
+    page.locator('[data-testid="table-content"][data-settling="true"]'),
+  ).toHaveCount(0);
   /*
    * Every finite transition of the first paint has run (the fixture's
    * Tailwind is written as elements appear).
@@ -727,12 +731,12 @@ test.describe("a table a page draws itself", () => {
     const before: number = await widthOf(header);
 
     // The header's names line up with their values, not in the middle.
-    const nameX: number = (await box(header.locator("span").first())).x;
-    const valueX: number = (
-      await box(page.locator("tbody tr").first().locator("td").first())
-    ).x;
+    const [nameBox, valueBox] = (await boxesInOneFrame([
+      header.locator("span").first(),
+      page.locator("tbody tr").first().locator("td").first(),
+    ])) as [FrameBox, FrameBox];
 
-    expect(Math.abs(nameX - valueX)).toBeLessThanOrEqual(1);
+    expect(Math.abs(nameBox.x - valueBox.x)).toBeLessThanOrEqual(1);
 
     await expect(
       page.getByRole("button", { name: "Reset column widths" }),

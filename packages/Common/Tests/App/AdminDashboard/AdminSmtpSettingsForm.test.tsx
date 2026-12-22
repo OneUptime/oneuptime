@@ -100,6 +100,24 @@ jest.mock(
   },
 );
 
+/*
+ * The Alert Destinations card (#12789) lists this server's projects through
+ * the Admin Dashboard's ModelAPI, a class of the ModelAPI mocked above as an
+ * object, which no class can extend. It is not what this test reads, and its
+ * own test draws it (ServerAlertDestinationsCard.test.tsx).
+ */
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
+
 interface DropdownOptionStub {
   label: string;
   value: string;
@@ -393,12 +411,17 @@ async function waitForField(
 
 /*
  * Save Changes is on the last step only. Every step of the edit dialog is
- * filled in already, so its step list opens the last one directly.
+ * filled in already, so its step list opens the last one directly - once
+ * the form has read what it edits and draws its steps: until then the
+ * dialog shows that it is loading.
  */
 async function openLastStep(dialog: HTMLElement): Promise<void> {
-  const steps: Array<HTMLElement> = within(
-    within(dialog).getByRole("navigation", { name: "Progress" }),
-  ).getAllByRole("listitem");
+  const progress: HTMLElement = await within(dialog).findByRole(
+    "navigation",
+    { name: "Progress" },
+    { timeout: WAIT_FOR_TIMEOUT },
+  );
+  const steps: Array<HTMLElement> = within(progress).getAllByRole("listitem");
   const last: HTMLElement = steps[steps.length - 1] as HTMLElement;
 
   if (!last.querySelector('[aria-current="step"]')) {

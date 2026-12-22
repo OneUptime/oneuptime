@@ -23,6 +23,7 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   modalDescription: string;
   noItemsMessage: string;
   headerField?: string | ((item: TBaseModel) => ReactElement) | undefined;
+  topContent?: ReactElement | undefined;
 }
 
 const ModelListModal: <TBaseModel extends BaseModel>(
@@ -47,6 +48,11 @@ const ModelListModal: <TBaseModel extends BaseModel>(
         props.onSave(selectedList);
       }}
     >
+      {props.topContent ? (
+        <div className="mb-4">{props.topContent}</div>
+      ) : (
+        <></>
+      )}
       <ModelList<TBaseModel>
         {...props}
         id="model-list-modal"

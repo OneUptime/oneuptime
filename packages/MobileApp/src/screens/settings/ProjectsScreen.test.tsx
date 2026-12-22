@@ -85,6 +85,8 @@ const mockFetchProjects: MockedFunction<FetchProjects> =
   jest.fn<FetchProjects>();
 const mockFetchSSOProvidersForProject: MockedFunction<FetchSSOProvidersForProject> =
   jest.fn<FetchSSOProvidersForProject>();
+const mockFetchProjectOIDCProvidersForProject: MockedFunction<FetchSSOProvidersForProject> =
+  jest.fn<FetchSSOProvidersForProject>();
 const mockFetchAllGlobalProviders: MockedFunction<FetchAllGlobalProviders> =
   jest.fn<FetchAllGlobalProviders>();
 const mockGetSsoTokens: MockedFunction<GetSsoTokens> = jest.fn<GetSsoTokens>();
@@ -127,6 +129,9 @@ jest.mock("../../api/sso", () => {
   return {
     fetchSSOProvidersForProject: (projectId: string) => {
       return mockFetchSSOProvidersForProject(projectId);
+    },
+    fetchProjectOIDCProvidersForProject: (projectId: string) => {
+      return mockFetchProjectOIDCProvidersForProject(projectId);
     },
     fetchAllGlobalProviders: () => {
       return mockFetchAllGlobalProviders();
@@ -356,6 +361,7 @@ beforeEach(() => {
    */
   mockFetchProjects.mockReset();
   mockFetchSSOProvidersForProject.mockReset();
+  mockFetchProjectOIDCProvidersForProject.mockReset();
   mockFetchAllGlobalProviders.mockReset();
   mockGetSsoTokens.mockReset();
   mockGetGlobalSsoToken.mockReset();
@@ -367,6 +373,7 @@ beforeEach(() => {
 
   mockFetchProjects.mockResolvedValue(makeListResponse<ProjectItem>([]));
   mockFetchSSOProvidersForProject.mockResolvedValue([]);
+  mockFetchProjectOIDCProvidersForProject.mockResolvedValue([]);
   mockFetchAllGlobalProviders.mockResolvedValue({
     providers: [],
     failed: false,
@@ -1567,5 +1574,39 @@ describe("How the projects look", () => {
     expect(
       screen.getByLabelText("Search projects").props.keyboardAppearance,
     ).toBe("dark");
+  });
+
+  test("discovers Project OIDC providers alongside Project SAML providers", async () => {
+    mockFetchProjects.mockResolvedValue(
+      makeListResponse<ProjectItem>([SSO_PROJECT]),
+    );
+    mockFetchSSOProvidersForProject.mockResolvedValue([]);
+    mockFetchProjectOIDCProvidersForProject.mockResolvedValue([
+      {
+        _id: "oidc-proj-1",
+        name: "Production OIDC",
+        description: "Project OIDC provider",
+        projectId: SSO_PROJECT._id,
+        kind: "project-oidc",
+      },
+    ]);
+    mockFetchAllGlobalProviders.mockResolvedValue({
+      providers: [],
+      failed: false,
+    });
+    mockOpenSsoAuthSession.mockResolvedValue({ status: "cancelled" });
+
+    await renderLoadedProjectsScreen();
+    await pressAuthenticate(SSO_PROJECT);
+    await settleSso();
+
+    expect(mockFetchProjectOIDCProvidersForProject).toHaveBeenCalledWith(
+      SSO_PROJECT._id,
+    );
+    expect(mockOpenSsoAuthSession).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `/identity/oidc/${SSO_PROJECT._id}/oidc-proj-1?mobile=true`,
+      ),
+    );
   });
 });

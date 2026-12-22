@@ -108,6 +108,23 @@ jest.mock("./auth/userActivity", () => {
   };
 });
 
+// Whether react-query is told when the app leaves the screen or the network (api/queryManagers).
+const mockQueryManagers: { starts: number; stops: number } = {
+  starts: 0,
+  stops: 0,
+};
+
+jest.mock("./api/queryManagers", () => {
+  return {
+    startQueryManagers: (): (() => void) => {
+      mockQueryManagers.starts++;
+      return (): void => {
+        mockQueryManagers.stops++;
+      };
+    },
+  };
+});
+
 // Whether the navigator stub has a sheet open over it (an RN Modal, as the app's sheets are).
 const mockSheet: { open: boolean } = { open: false };
 
@@ -192,6 +209,8 @@ afterEach(() => {
   mockActivity.touches = 0;
   mockActivity.starts = 0;
   mockActivity.stops = 0;
+  mockQueryManagers.starts = 0;
+  mockQueryManagers.stops = 0;
 });
 
 type RenderedElement = ReturnType<typeof screen.getByTestId>;
@@ -310,5 +329,23 @@ describe("Using the app is noticed", () => {
     await rendered.unmount();
 
     expect(mockActivity.stops).toBe(1);
+  });
+});
+
+/*
+ * The badge stops asking the server while the app is away or offline only
+ * when react-query hears of it (api/queryManagers): told once, when the app
+ * starts, for as long as it runs.
+ */
+describe("react-query hears when the app leaves the screen or the network", () => {
+  test("from when the app starts until it stops", async () => {
+    const rendered: Awaited<ReturnType<typeof render>> = await render(<App />);
+
+    expect(mockQueryManagers.starts).toBe(1);
+    expect(mockQueryManagers.stops).toBe(0);
+
+    await rendered.unmount();
+
+    expect(mockQueryManagers.stops).toBe(1);
   });
 });

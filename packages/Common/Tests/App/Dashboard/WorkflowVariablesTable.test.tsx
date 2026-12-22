@@ -1159,14 +1159,18 @@ describe.each(PAGE_CASES)("the $page variables list", (pageCase: PageCase) => {
   });
 
   describe("the More menu", () => {
-    test("holds exactly one entry: Create OAuth 2.0 Variable", () => {
+    test("holds Create OAuth 2.0 Variable (plus Runbook Global Variables on the global page)", () => {
       renderPage(pageCase.page);
+
+      const expectedTitles: Array<string> = pageCase.workflowId
+        ? [OAUTH_MENU_TITLE]
+        : [OAUTH_MENU_TITLE, "Runbook Global Variables"];
 
       expect(
         moreMenuButtons().map((entry: CardButtonEntry) => {
           return entry.title;
         }),
-      ).toEqual([OAUTH_MENU_TITLE]);
+      ).toEqual(expectedTitles);
     });
 
     /*
@@ -1287,7 +1291,15 @@ describe.each(PAGE_CASES)("the $page variables list", (pageCase: PageCase) => {
 
       renderPage(pageCase.page);
 
-      expect(moreMenuButtons()).toEqual([]);
+      const expectedTitles: Array<string> = pageCase.workflowId
+        ? []
+        : ["Runbook Global Variables"];
+
+      expect(
+        moreMenuButtons().map((entry: CardButtonEntry) => {
+          return entry.title;
+        }),
+      ).toEqual(expectedTitles);
     });
 
     /*
@@ -1300,7 +1312,15 @@ describe.each(PAGE_CASES)("the $page variables list", (pageCase: PageCase) => {
 
       renderPage(pageCase.page);
 
-      expect(moreMenuButtons()).toEqual([]);
+      const expectedWithoutOAuth: Array<string> = pageCase.workflowId
+        ? []
+        : ["Runbook Global Variables"];
+
+      expect(
+        moreMenuButtons().map((entry: CardButtonEntry) => {
+          return entry.title;
+        }),
+      ).toEqual(expectedWithoutOAuth);
 
       permissionsForTest = [Permission.ProjectAdmin];
 

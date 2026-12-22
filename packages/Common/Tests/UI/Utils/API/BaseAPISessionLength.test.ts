@@ -524,4 +524,29 @@ describe("a session the server ended for its length or its idle timeout", () => 
 
     expect(navigateSpy).not.toHaveBeenCalled();
   });
+
+  test("a signed-out browser opening a deep Dashboard link remembers it for after sign-in", async () => {
+    jest.spyOn(User, "getUserId").mockReturnValue(new ObjectID(""));
+    sessionEndsWith(NOT_AUTHENTICATED_BODY);
+
+    await requestIncidents();
+
+    expect(new Set(navigatedRoutes())).toEqual(new Set([LOGIN_ROUTE]));
+    expect(SessionEndReturn.consumeRoute(USER_ID)?.toString()).toBe(
+      INCIDENT_PAGE,
+    );
+  });
+
+  test("a signed-out browser opening bare /dashboard does not set a deep-link return cookie", async () => {
+    jest.spyOn(User, "getUserId").mockReturnValue(new ObjectID(""));
+    window.history.replaceState({}, "", "/dashboard");
+    jest
+      .spyOn(Navigation, "getCurrentRoute")
+      .mockReturnValue(new Route("/dashboard"));
+    sessionEndsWith(NOT_AUTHENTICATED_BODY);
+
+    await requestIncidents();
+
+    expect(SessionEndReturn.consumeRoute(USER_ID)).toBeNull();
+  });
 });

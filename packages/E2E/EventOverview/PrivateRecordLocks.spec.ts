@@ -290,8 +290,12 @@ test.describe("a private incident a view-only team of the reader's owns (?privat
     await expect(heroActions(page).getByRole("button")).toHaveText([
       "Acknowledge",
       "Resolve",
+      "Post Update",
     ]);
     await expectStateButtonsLocked(page, stateReason("en"));
+    await expect(
+      hero(page).locator("#incident-post-update-btn"),
+    ).toBeDisabled();
 
     const state: FixtureState = await fixture(page);
     expect(state.creates).toEqual([]);
@@ -372,6 +376,9 @@ test.describe("a private incident a view-only team of the reader's owns (?privat
     page: Page;
   }) => {
     await openIncident(page, MAINTAINERS_CASE);
+    await page
+      .getByRole("tab", { name: "Telemetry & AI", exact: true })
+      .click();
 
     await expect(suggestions(page)).toHaveText([
       "What should I do right now?",
@@ -418,14 +425,6 @@ test.describe("a private incident a view-only team of the reader's owns (?privat
     }
     await expect(whatHappenedEdit(page)).toBeEnabled();
 
-    // OneUptime AI may be asked to acknowledge it, and to try fixing it again.
-    await expect(
-      suggestions(page).filter({ hasText: "Acknowledge this incident" }),
-    ).toHaveCount(1);
-    await expect(
-      page.getByTestId("remediation-try-again-button"),
-    ).toBeEnabled();
-
     // A private note goes on it, and a locked Add Public Note says to use one.
     await card(page, "Incident Feed")
       .getByTestId("feed-actions-button")
@@ -436,6 +435,17 @@ test.describe("a private incident a view-only team of the reader's owns (?privat
     await expect(
       page.getByRole("menuitem", { name: "Add Public Note", exact: true }),
     ).toHaveAccessibleDescription(PUBLIC_NOTE_REFUSAL);
+
+    // OneUptime AI may be asked to acknowledge it, and to try fixing it again.
+    await page
+      .getByRole("tab", { name: "Telemetry & AI", exact: true })
+      .click();
+    await expect(
+      suggestions(page).filter({ hasText: "Acknowledge this incident" }),
+    ).toHaveCount(1);
+    await expect(
+      page.getByTestId("remediation-try-again-button"),
+    ).toBeEnabled();
   });
 
   test("a public incident Checkout SRE owns is changed through Incident Response, as before", async ({

@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### De instellingen van het auditlogboek openen
 
-Ga naar **Projectinstellingen → Auditlogboeken → Instellingen**. **Auditlogboeken** is bij het begin ingeklapt in het zijmenu: klik erop om het te openen.
+Ga naar **Projectinstellingen → Beveiliging → Auditlogboeken** en open het tabblad **Instellingen**. **Beveiliging** is standaard ingeklapt in het zijmenu: klik erop om het te openen.
 
 ### De instellingen bewerken
 
@@ -60,7 +60,7 @@ Een wijziging van deze instellingen geldt binnen een minuut.
 
 ## Het auditlogboek lezen
 
-**Projectinstellingen → Auditlogboeken → Auditlogboeken** toont elke vermelding van het project, de nieuwste eerst:
+**Projectinstellingen → Beveiliging → Auditlogboeken** toont elke vermelding in het project, nieuwste eerst:
 
 | Kolom | Wat die toont |
 | --- | --- |
@@ -70,7 +70,7 @@ Een wijziging van deze instellingen geldt binnen een minuut.
 | **Actor** | Wie de wijziging deed: een persoon, een API-sleutel, een workflow of `System` voor een wijziging die OneUptime zelf deed. Bij de wijziging van een persoon via een MCP-client staat welke. Bij de wijziging van een workflow staat waarmee hij draaide en met wiens machtigingen. |
 | **Wijzigingen** | Hoeveel velden zijn gewijzigd, of bij een aanmaak of verwijdering zijn vastgelegd. Bij een aanmelding of een sessie: hoe er is aangemeld, waarom dat mislukte of waarom de sessie eindigde. Klik erop om elk veld te zien. |
 
-Filter op **Resourcetype**, **Resourcenaam**, **Actie**, **E-mailadres gebruiker**, **Workflow uitgevoerd als**, **Machtigingen van de workflow gegeven door** of **Tijd**. Een wijziging toont alleen de velden die zijn veranderd, ervoor en erna, en een opslag die niets verandert, voegt geen vermelding toe.
+Filter op **Resourcetype**, **Resourcenaam**, **Actie**, **E-mailadres gebruiker**, **User Type**, **Workflow uitgevoerd als**, **Machtigingen van de workflow gegeven door** of **Tijd**. Een wijziging toont alleen de velden die zijn veranderd, ervoor en erna, en een opslag die niets verandert, voegt geen vermelding toe.
 
 Een veld dat naar een andere resource verwijst, zoals de status van een monitor, toont de huidige naam van die resource, met de ID eronder. Een resource die u niet mag lezen, toont **Naam verborgen**, en een die sindsdien is verwijderd, toont **Verwijderd**.
 
@@ -133,7 +133,7 @@ Aanmeldingen en sessies worden vastgelegd, of het project systeemgebeurtenissen 
 
 ## Hoe lang vermeldingen blijven
 
-Elke vermelding blijft voor de **Bewaring (dagen)** die het project had toen die werd vastgelegd, en wordt daarna verwijderd. Een nieuwe bewaring geldt voor nieuwe vermeldingen: de vermeldingen die al zijn vastgelegd, houden hun data. Ook via de API is een bewaring een heel aantal dagen van 7 tot 180: elke andere waarde wordt geweigerd.
+Elke vermelding blijft voor de **Bewaring (dagen)** die het project had toen die werd vastgelegd, en wordt daarna verwijderd. Ze verschijnt niet meer zodra haar bewaring afloopt, en wordt bij de eerste middernacht (servertijd van ClickHouse) daarna van schijf verwijderd. Een nieuwe bewaring geldt voor nieuwe vermeldingen: de vermeldingen die al zijn vastgelegd, houden hun data. Ook via de API is een bewaring een heel aantal dagen van 7 tot 180: elke andere waarde wordt geweigerd.
 
 Om vermeldingen langer dan 180 dagen te bewaren, stuurt u ze zodra ze worden vastgelegd naar uw eigen opslag of SIEM: zie [Export van auditlogboek](/docs/configuration/audit-log-export). U kunt ze ook via de API lezen met een API-sleutel die **Read Audit Log** heeft, en ze opslaan waar u ze nodig hebt. Zie [OneUptime API-referentie](/docs/api-reference/api-reference).
 
@@ -150,6 +150,8 @@ Auditlogging staat bij het begin uit en legt niets vast van vóór het aanzetten
 
 :::details Er ontbreekt een wijziging in het auditlogboek
 Controleer of de resource bij [Wat wordt vastgelegd](#wat-wordt-vastgelegd) staat, en of de wijziging is gedaan nadat auditlogging werd aangezet. Een wijziging die OneUptime zelf deed, wordt alleen vastgelegd met **Systeemgebeurtenissen opslaan** aan.
+
+Host u OneUptime zelf, dan wordt een vermelding die ClickHouse niet kon opslaan bewaard tot een hoofdbeheerder het opslaan opnieuw probeert: de eerste pagina van OneUptime-gezondheid, in het Admin Dashboard, zegt hoeveel het er zijn en biedt aan het opnieuw te proberen. Zie [Wanneer auditlogvermeldingen niet konden worden opgeslagen](/docs/self-hosted/architecture#wanneer-auditlogvermeldingen-niet-konden-worden-opgeslagen).
 :::
 
 ## Volgende stappen

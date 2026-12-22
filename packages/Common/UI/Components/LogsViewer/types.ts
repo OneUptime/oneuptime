@@ -6,7 +6,12 @@ import { LockedFilterDetail } from "../../../Types/Telemetry/LockedFilterDetail"
 export interface LiveLogsOptions {
   isLive: boolean;
   onToggle: (next: boolean) => void;
-  isDisabled?: boolean;
+  isDisabled?: boolean | undefined;
+  isAutoPaused?: boolean | undefined;
+  pollIntervalMs?: number | undefined;
+  lastUpdatedAt?: Date | null | undefined;
+  onResume?: (() => void) | undefined;
+  onScrollPauseChange?: ((isPaused: boolean) => void) | undefined;
 }
 
 export interface HistogramBucket {

@@ -101,14 +101,12 @@ inbound.example.com.  IN  MX  10  mx.sendgrid.net.
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
-INBOUND_EMAIL_PROVIDER=SendGrid
 INBOUND_EMAIL_DOMAIN=inbound.yourdomain.com
 INBOUND_EMAIL_WEBHOOK_SECRET=replace-with-a-strong-random-secret
 ```
 @tab Kubernetes
 ```yaml title="values.yaml"
 inboundEmail:
-  provider: "SendGrid"
   domain: "inbound.yourdomain.com"
   webhookSecret: "replace-with-a-strong-random-secret"
 ```
@@ -133,7 +131,6 @@ inboundEmail:
 
 | Переменная | Значение Helm | Описание | Обязательна | По умолчанию |
 | --- | --- | --- | --- | --- |
-| `INBOUND_EMAIL_PROVIDER` | `inboundEmail.provider` | Провайдер входящей почты. SendGrid — единственный. | Нет | `SendGrid` |
 | `INBOUND_EMAIL_DOMAIN` | `inboundEmail.domain` | Поддомен, настроенный для входящей почты. Пока он не задан, входящая почта выключена. | Да | Пусто |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | `inboundEmail.webhookSecret` | Секрет, с которым должен совпадать последний сегмент URL вебхука: `/incoming-email/sendgrid/YOUR_SECRET`. Пока он пуст или является заглушкой, каждое письмо отклоняется. | Да | Пусто |
 

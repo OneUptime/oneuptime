@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * Project > Subscription > Users, in the Admin Dashboard (issue #6767: "I
@@ -28,6 +29,7 @@ const ADMIN_DASHBOARD_SRC: string = nodePath.join(
 );
 
 const COMMON_SRC: string = nodePath.join(__dirname, "../../../Common");
+const REPO_ROOT: string = nodePath.join(__dirname, "../../../..");
 
 const COMMENTS: RegExp = /\/\*[\s\S]*?\*\//g;
 const LINE_COMMENTS: RegExp = /(^|[^:])\/\/[^\n]*/g;
@@ -60,12 +62,24 @@ const projectModelSource: string = fs.readFileSync(
   "utf8",
 );
 
-const teamMemberServiceSource: string = stripComments(
-  fs.readFileSync(
-    nodePath.join(COMMON_SRC, "Server/Services/TeamMemberService.ts"),
-    "utf8",
+const authPgStoreSource: string = stripComments(
+  readRustModuleSource(
+    nodePath.join(REPO_ROOT, "rust/crates/ou-auth/src/pg_store"),
   ),
 );
+const EE_LICENSE_PATH: string = nodePath.join(
+  REPO_ROOT,
+  "ee/Rust/ou-ee/src/license.rs",
+);
+
+/*
+ * Core CI jobs (App Test) delete ee/ before running; Enterprise Edition Test
+ * keeps ee/. When ee/ is present, the Rust license file must exist — never
+ * silently skip.
+ */
+function hasEe(): boolean {
+  return fs.existsSync(nodePath.join(REPO_ROOT, "ee"));
+}
 
 const LOCALES_DIR: string = nodePath.join(ADMIN_DASHBOARD_SRC, "Locales");
 
@@ -94,12 +108,6 @@ const formFields: string =
 
 const detailFields: string = card.split("modelDetailProps={{")[1] || "";
 
-// The body of readPeopleLimits: where the server reads the limit it holds.
-const readPeopleLimits: string =
-  teamMemberServiceSource
-    .split("public async readPeopleLimits(")[1]
-    ?.split("private isHeldToFreePlanPerson(")[0] || "";
-
 const KEY_USE: RegExp =
   /t\(\s*["']pages\.projectSubscription\.([A-Za-z0-9_]+)["']/g;
 
@@ -107,7 +115,7 @@ describe("Project > Subscription > Users", () => {
   test("the card is where this test thinks it is", () => {
     expect(card.trim()).not.toBe("");
     expect(card).toContain('id: "model-detail-project-users"');
-    expect(readPeopleLimits.trim()).not.toBe("");
+    expect(authPgStoreSource).toContain('SELECT p."seatLimit"');
   });
 
   test("it sits beside the active monitor limit, before the balances", () => {
@@ -177,8 +185,8 @@ describe("Project > Subscription > Users", () => {
    * round: nothing, or 0, is no limit.
    */
   test("it reads the limit by the one rule the server holds", () => {
-    expect(compact(readPeopleLimits)).toContain(
-      compact("seatLimit: project.seatLimit || null"),
+    expect(authPgStoreSource).toContain(
+      'let limit: Option<i32> = row.try_get("seatLimit")',
     );
     expect(compact(subscriptionSource)).toContain(
       compact(
@@ -249,13 +257,17 @@ describe("Project > Subscription > Users", () => {
       expect(earlyReturn).toBeLessThan(users);
     });
 
-    test("the server holds people to it on a billed install only", () => {
-      expect(compact(readPeopleLimits)).toContain(
-        compact("if (!IsBillingEnabled) { return null; }"),
-      );
-      expect(readPeopleLimits.indexOf("IsBillingEnabled")).toBeLessThan(
-        readPeopleLimits.indexOf("seatLimit"),
-      );
+    test("the server enforces seat limits with billing gating", () => {
+      expect(authPgStoreSource).toContain('SELECT p."seatLimit"');
+
+      if (hasEe()) {
+        expect(fs.existsSync(EE_LICENSE_PATH)).toBe(true);
+        const eeLicenseSource: string = stripComments(
+          fs.readFileSync(EE_LICENSE_PATH, "utf8"),
+        );
+
+        expect(eeLicenseSource).toContain("pub fn evaluate_seat_limit(");
+      }
     });
   });
 });

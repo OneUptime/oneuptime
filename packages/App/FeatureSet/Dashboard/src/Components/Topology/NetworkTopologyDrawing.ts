@@ -92,6 +92,12 @@ export const TOPOLOGY_DRAWING_STYLE: {
   attentionHaloStrokeOpacity: number;
   badgeFontSize: number;
   deviceBadgeColor: string;
+  /*
+   * A role's icon on a filled node (#12555): white on the status colour or
+   * the endpoint violet, which all three statuses and violet hold it on, in
+   * either theme. A hollow peer draws its icon in its outline's colour.
+   */
+  iconOnFillColor: string;
   labelColor: string;
   // The line under a name - an address, or a maker - a shade lighter.
   labelSecondaryColor: string;
@@ -121,6 +127,7 @@ export const TOPOLOGY_DRAWING_STYLE: {
   attentionHaloStrokeOpacity: 0.55,
   badgeFontSize: 9,
   deviceBadgeColor: "#ffffff",
+  iconOnFillColor: "#ffffff",
   labelColor: "var(--ou-text-secondary, #374151)",
   labelSecondaryColor: "var(--ou-text-muted, #6b7280)",
   labelHaloColor: "var(--ou-surface-primary, #ffffff)",

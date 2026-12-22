@@ -35,6 +35,8 @@ jest.mock("../../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
 import MapFromCustomFieldInput from "../../../../UI/Components/CustomFields/MapFromCustomFieldInput";
 import MonitorCustomField from "../../../../Models/DatabaseModels/MonitorCustomField";
+import ServiceCustomField from "../../../../Models/DatabaseModels/ServiceCustomField";
+import { DatabaseBaseModelType } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import CustomFieldType from "../../../../Types/CustomField/CustomFieldType";
 import ObjectID from "../../../../Types/ObjectID";
 
@@ -234,6 +236,66 @@ describe("MapFromCustomFieldInput", () => {
     renderPicker({ targetFieldType: CustomFieldType.Text });
 
     expect(await screen.findByText(/Not authorized/i)).toBeInTheDocument();
+  });
+
+  test("reads another source's fields when handed it, though a minified build calls both classes e (#12419)", async () => {
+    const sources: Array<DatabaseBaseModelType> = [
+      MonitorCustomField,
+      ServiceCustomField,
+    ];
+    const names: Array<PropertyDescriptor | undefined> = sources.map(
+      (source: DatabaseBaseModelType): PropertyDescriptor | undefined => {
+        return Object.getOwnPropertyDescriptor(source, "name");
+      },
+    );
+
+    try {
+      for (const source of sources) {
+        Object.defineProperty(source, "name", {
+          value: "e",
+          configurable: true,
+        });
+      }
+
+      resolveSourceFields([
+        { name: "Vendor", customFieldType: CustomFieldType.Text },
+      ]);
+
+      const picker: (source: DatabaseBaseModelType) => React.ReactElement = (
+        source: DatabaseBaseModelType,
+      ): React.ReactElement => {
+        return (
+          <MapFromCustomFieldInput
+            projectId={PROJECT_ID}
+            sourceDefinitionModelType={source}
+            sourceTitle="Source"
+            targetFieldType={CustomFieldType.Text}
+          />
+        );
+      };
+
+      const view: ReturnType<typeof render> = render(
+        picker(MonitorCustomField),
+      );
+
+      await waitFor(() => {
+        expect(getListMock).toHaveBeenCalledTimes(1);
+      });
+
+      view.rerender(picker(ServiceCustomField));
+
+      await waitFor(() => {
+        expect(getListMock).toHaveBeenCalledTimes(2);
+      });
+
+      expect(
+        (getListMock.mock.calls[1]![0] as Record<string, unknown>)["modelType"],
+      ).toBe(ServiceCustomField);
+    } finally {
+      sources.forEach((source: DatabaseBaseModelType, index: number) => {
+        Object.defineProperty(source, "name", names[index]!);
+      });
+    }
   });
 });
 

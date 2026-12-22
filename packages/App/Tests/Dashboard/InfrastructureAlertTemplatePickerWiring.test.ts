@@ -794,8 +794,9 @@ describe("a resource's Recommendations use the picker's category names", () => {
       read("Components/Recommendations/MonitorRecommendations.tsx"),
     );
 
+    // The categories of what the type's catalog entry offers (#12734).
     expect(page).toContain(
-      "const categories: Array<string> = orderAlertTemplateCategories( props.resourceType, MonitorRecommendationCatalog.getCategories( props.resourceType, props.resourceContext, ), );",
+      "const categories: Array<string> = orderAlertTemplateCategories( props.resourceType, getRecommendationCategories(recommendations), );",
     );
   });
 

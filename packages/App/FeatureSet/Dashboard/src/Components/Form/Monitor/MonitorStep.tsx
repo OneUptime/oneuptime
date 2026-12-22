@@ -1,4 +1,26 @@
 import MonitorCriteriaElement from "./MonitorCriteria";
+/*
+ * The forms that are each loaded when a step of their type is first
+ * drawn (#12633). The others, imported below, stay in the page: each of
+ * them on its own would make the files every page loads more
+ * (LazyMonitorStepForms).
+ */
+import {
+  CephMonitorStepForm,
+  DockerMonitorStepForm,
+  DockerSwarmMonitorStepForm,
+  HostMonitorStepForm,
+  IoTMonitorStepForm,
+  KubernetesMonitorStepForm,
+  MetricMonitorStepForm,
+  NetworkDeviceMonitorStepForm,
+  OpenStackMonitorStepForm,
+  PodmanMonitorStepForm,
+  ProxmoxMonitorStepForm,
+  StorageArrayMonitorStepForm,
+  VMwareMonitorStepForm,
+  XcpNgMonitorStepForm,
+} from "./LazyMonitorStepForms";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import LearnMoreLink from "Common/UI/Components/Link/LearnMoreLink";
@@ -99,59 +121,49 @@ import MonitorStepTraceMonitor, {
 import CheckboxElement from "Common/UI/Components/Checkbox/Checkbox";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
 import MonitorTestForm from "./MonitorTest";
+import InsertMonitorSecretPicker, {
+  MonitorSecretSummary,
+} from "./InsertMonitorSecretPicker";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import ObjectID from "Common/Types/ObjectID";
 import Probe from "Common/Models/DatabaseModels/Probe";
-import MetricMonitorStepForm from "./MetricMonitor/MetricMonitorStepForm";
 import MonitorStepMetricMonitor, {
   MonitorStepMetricMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import { INFRASTRUCTURE_MONITOR_CONFIGURATION_DESCRIPTION } from "./AlertTemplatePicker/AlertTemplateGroups";
-import KubernetesMonitorStepForm from "./KubernetesMonitor/KubernetesMonitorStepForm";
 import MonitorStepKubernetesMonitor, {
   MonitorStepKubernetesMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepKubernetesMonitor";
-import DockerMonitorStepForm from "./DockerMonitor/DockerMonitorStepForm";
 import MonitorStepDockerMonitor, {
   MonitorStepDockerMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepDockerMonitor";
-import HostMonitorStepForm from "./HostMonitor/HostMonitorStepForm";
 import MonitorStepHostMonitor, {
   MonitorStepHostMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepHostMonitor";
-import PodmanMonitorStepForm from "./PodmanMonitor/PodmanMonitorStepForm";
 import MonitorStepPodmanMonitor, {
   MonitorStepPodmanMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepPodmanMonitor";
-import ProxmoxMonitorStepForm from "./ProxmoxMonitor/ProxmoxMonitorStepForm";
-import OpenStackMonitorStepForm from "./OpenStackMonitor/OpenStackMonitorStepForm";
 import MonitorStepProxmoxMonitor, {
   MonitorStepProxmoxMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepProxmoxMonitor";
 import MonitorStepOpenStackMonitor, {
   MonitorStepOpenStackMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepOpenStackMonitor";
-import VMwareMonitorStepForm from "./VMwareMonitor/VMwareMonitorStepForm";
 import MonitorStepVMwareMonitor, {
   MonitorStepVMwareMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
-import XcpNgMonitorStepForm from "./XcpNgMonitor/XcpNgMonitorStepForm";
 import MonitorStepXcpNgMonitor, {
   MonitorStepXcpNgMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepXcpNgMonitor";
-import IoTMonitorStepForm from "./IoTMonitor/IoTMonitorStepForm";
 import MonitorStepIoTMonitor, {
   MonitorStepIoTMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepIoTMonitor";
-import DockerSwarmMonitorStepForm from "./DockerSwarmMonitor/DockerSwarmMonitorStepForm";
 import MonitorStepDockerSwarmMonitor, {
   MonitorStepDockerSwarmMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepDockerSwarmMonitor";
-import CephMonitorStepForm from "./CephMonitor/CephMonitorStepForm";
 import MonitorStepCephMonitor, {
   MonitorStepCephMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepCephMonitor";
-import StorageArrayMonitorStepForm from "./StorageArrayMonitor/StorageArrayMonitorStepForm";
 import MonitorStepStorageArrayMonitor, {
   MonitorStepStorageArrayMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepStorageArrayMonitor";
@@ -165,7 +177,6 @@ import MonitorStepProfileMonitor, {
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepExceptionMonitor";
-import NetworkDeviceMonitorStepForm from "./NetworkDeviceMonitor/NetworkDeviceMonitorStepForm";
 import MonitorStepNetworkDeviceMonitor, {
   MonitorStepNetworkDeviceMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepNetworkDeviceMonitor";
@@ -347,6 +358,8 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
     showSyntheticMonitorAdvancedOptions,
     setShowSyntheticMonitorAdvancedOptions,
   ] = useState<boolean>(false);
+
+  const [requestHeadersVersion, setRequestHeadersVersion] = useState<number>(0);
 
   /*
    * The address field's label names its box and its help describes it, so
@@ -920,7 +933,8 @@ return {
 
   /*
    * The timeout field starts on the default the probe really uses for this
-   * type: 5 seconds for NTP, 60 for the TCP and HTTP checks. Both fields say
+   * type: 5 seconds for NTP, Ping and IP, 60 for the TCP and HTTP checks.
+   * Both fields say
    * what they are in one line; the exact rule waits in the (i) by the title.
    */
   const requestTimeoutField: MonitorStepFieldHelp & {
@@ -1262,27 +1276,60 @@ return {
               >
                 <div className="space-y-4">
                   <div>
-                    <FieldLabelElement
-                      title={"Request Headers"}
-                      description={
-                        <p>
-                          {translator.translateText("Sent with every request.")}{" "}
-                          <Link
-                            className="underline"
-                            openInNewTab={true}
-                            to={URL.fromString(
-                              DOCS_URL.toString() + "/monitor/monitor-secrets",
-                            )}
-                          >
+                    <div className="flex flex-wrap items-end justify-between gap-2 mb-1">
+                      <FieldLabelElement
+                        title={"Request Headers"}
+                        description={
+                          <p>
                             {translator.translateText(
-                              "You can use secrets here.",
-                            )}
-                          </Link>
-                        </p>
-                      }
-                      required={false}
-                    />
+                              "Sent with every request.",
+                            )}{" "}
+                            <Link
+                              className="underline"
+                              openInNewTab={true}
+                              to={URL.fromString(
+                                DOCS_URL.toString() +
+                                  "/monitor/monitor-secrets",
+                              )}
+                            >
+                              {translator.translateText(
+                                "You can use secrets here.",
+                              )}
+                            </Link>
+                          </p>
+                        }
+                        required={false}
+                      />
+                      <InsertMonitorSecretPicker
+                        dataTestId="api-headers-insert-secret"
+                        onInsert={(
+                          reference: string,
+                          secret: MonitorSecretSummary,
+                        ) => {
+                          const existingHeaders: Dictionary<string> = {
+                            ...(monitorStep.data?.requestHeaders || {}),
+                          };
+                          const headerKey: string = existingHeaders[
+                            "Authorization"
+                          ]
+                            ? `X-${secret.name}`
+                            : "Authorization";
+                          existingHeaders[headerKey] =
+                            headerKey === "Authorization"
+                              ? `Bearer ${reference}`
+                              : reference;
+                          monitorStep.setRequestHeaders(existingHeaders);
+                          setRequestHeadersVersion((v: number) => {
+                            return v + 1;
+                          });
+                          if (props.onChange) {
+                            props.onChange(MonitorStep.clone(monitorStep));
+                          }
+                        }}
+                      />
+                    </div>
                     <DictionaryOfStrings
+                      key={requestHeadersVersion}
                       addButtonSuffix="Request Header"
                       keyPlaceholder={"Header Name"}
                       valuePlaceholder={"Header Value"}
@@ -1345,32 +1392,58 @@ return {
                   </div>
 
                   <div>
-                    <FieldLabelElement
-                      title={"Request Body"}
-                      description={
-                        <p>
-                          {isTextRequestBody
-                            ? translator.translateText(
-                                "Sent with every request, exactly as written, as text/plain unless the headers name a Content-Type.",
-                              )
-                            : translator.translateText(
-                                "Sent with every request, as JSON.",
-                              )}{" "}
-                          <Link
-                            className="underline"
-                            openInNewTab={true}
-                            to={URL.fromString(
-                              DOCS_URL.toString() + "/monitor/monitor-secrets",
-                            )}
-                          >
-                            {translator.translateText(
-                              "You can use secrets here.",
-                            )}
-                          </Link>
-                        </p>
-                      }
-                      required={false}
-                    />
+                    <div className="flex flex-wrap items-end justify-between gap-2 mb-1">
+                      <FieldLabelElement
+                        title={"Request Body"}
+                        description={
+                          <p>
+                            {isTextRequestBody
+                              ? translator.translateText(
+                                  "Sent with every request, exactly as written, as text/plain unless the headers name a Content-Type.",
+                                )
+                              : translator.translateText(
+                                  "Sent with every request, as JSON.",
+                                )}{" "}
+                            <Link
+                              className="underline"
+                              openInNewTab={true}
+                              to={URL.fromString(
+                                DOCS_URL.toString() +
+                                  "/monitor/monitor-secrets",
+                              )}
+                            >
+                              {translator.translateText(
+                                "You can use secrets here.",
+                              )}
+                            </Link>
+                          </p>
+                        }
+                        required={false}
+                      />
+                      <InsertMonitorSecretPicker
+                        dataTestId="api-body-insert-secret"
+                        onInsert={(reference: string) => {
+                          const current: string =
+                            monitorStep.data?.requestBody || "";
+                          const next: string = current
+                            ? `${current}\n${reference}`
+                            : reference;
+                          setErrors({
+                            ...errors,
+                            requestBody:
+                              getRequestBodyFieldError(
+                                next,
+                                translator,
+                                monitorStep.data?.requestBodyFormat,
+                              ) || "",
+                          });
+                          monitorStep.setRequestBody(next);
+                          if (props.onChange) {
+                            props.onChange(MonitorStep.clone(monitorStep));
+                          }
+                        }}
+                      />
+                    </div>
                     <CodeEditor
                       type={isTextRequestBody ? CodeType.Text : CodeType.JSON}
                       /*
@@ -1391,7 +1464,7 @@ return {
                           ? errors["requestBody"]
                           : undefined
                       }
-                      initialValue={monitorStep.data?.requestBody}
+                      value={monitorStep.data?.requestBody || ""}
                       onChange={(value: string) => {
                         setErrors({
                           ...errors,
@@ -1869,6 +1942,7 @@ return {
       {props.monitorType === MonitorType.SecurityEvents && (
         <Card title="Security Events Monitor Configuration">
           <SecurityEventsMonitorStepForm
+            key={`security-events-${queryFormKey}-${monitorStep.data?.securityEventsMonitor?.lastXSecondsOfEvents || ""}`}
             monitorStepSecurityEventsMonitor={
               monitorStep.data?.securityEventsMonitor ||
               MonitorStepSecurityEventsMonitorUtil.getDefault()
@@ -1889,6 +1963,7 @@ return {
           description="Pick the problems that count, and where to look. The criteria below decide how many bad answers are too many."
         >
           <LlmMonitorStepForm
+            key={`llm-${queryFormKey}-${monitorStep.data?.llmMonitor?.lastXSecondsOfCalls || ""}`}
             monitorStepLlmMonitor={
               monitorStep.data?.llmMonitor ||
               MonitorStepLlmMonitorUtil.getDefault()
@@ -2338,6 +2413,7 @@ return {
           description="Which profiles the monitor reads, and the function its Function Share criteria watch"
         >
           <ProfileMonitorStepForm
+            key={`profiles-${queryFormKey}-${monitorStep.data?.profileMonitor?.lastXSecondsOfProfiles || ""}`}
             monitorStepProfileMonitor={
               monitorStep.data?.profileMonitor ||
               MonitorStepProfileMonitorUtil.getDefault()
@@ -2355,9 +2431,14 @@ return {
       {props.monitorType === MonitorType.NetworkDevice && (
         <Card
           title="Network Device Monitor Configuration"
-          description="Pick the registered network device this monitor alerts on"
+          description={
+            props.isMonitorTemplate
+              ? "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync."
+              : "Pick the registered network device this monitor alerts on"
+          }
         >
           <NetworkDeviceMonitorStepForm
+            isMonitorTemplate={props.isMonitorTemplate}
             monitorStepNetworkDeviceMonitor={
               monitorStep.data?.networkDeviceMonitor ||
               MonitorStepNetworkDeviceMonitorUtil.getDefault()
@@ -2417,6 +2498,22 @@ return {
               monitorStep.setDatabaseMonitor(value);
               props.onChange?.(MonitorStep.clone(monitorStep));
             }}
+            testConnectionElement={
+              props.probes.length > 0 ? (
+                <MonitorTestForm
+                  monitorId={props.monitorId}
+                  monitorSteps={props.allMonitorSteps}
+                  monitorType={props.monitorType}
+                  probes={props.probes}
+                  preferredProbeIds={props.testProbeIds}
+                  monitorName={props.monitorName}
+                  labels={props.monitorLabels}
+                  buttonSize={ButtonSize.Small}
+                  buttonTitle="Test Connection"
+                  dataTestId="database-test-connection-button"
+                />
+              ) : undefined
+            }
           />
         </Card>
       )}
@@ -2506,8 +2603,34 @@ return {
         >
           <div className="space-y-4">
             <div>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-gray-500">
+                  {props.monitorType === MonitorType.CustomJavaScriptCode
+                    ? translator.translateText(
+                        "Runs in a lightweight Node sandbox without a browser.",
+                      )
+                    : translator.translateText(
+                        "Runs in a real browser (Chromium or Firefox) via Playwright.",
+                      )}
+                </span>
+                <InsertMonitorSecretPicker
+                  mode="javascript"
+                  dataTestId="code-editor-insert-secret"
+                  onInsert={(reference: string) => {
+                    const current: string =
+                      monitorStep?.data?.customCode?.toString() || "";
+                    const next: string = current
+                      ? `${current}\n${reference}`
+                      : reference;
+                    monitorStep.setCustomCode(next);
+                    if (props.onChange) {
+                      props.onChange(MonitorStep.clone(monitorStep));
+                    }
+                  }}
+                />
+              </div>
               <CodeEditor
-                initialValue={monitorStep?.data?.customCode?.toString()}
+                value={monitorStep?.data?.customCode?.toString() || ""}
                 type={CodeType.JavaScript}
                 onChange={(value: string) => {
                   monitorStep.setCustomCode(value);

@@ -141,6 +141,26 @@ export function getUnattendedTriggerText(
     };
   }
 
+  if (execution.triggerType === RunbookTriggerType.Workflow) {
+    const lines: Array<string> = [];
+    const workflowId: unknown = details["workflowId"];
+
+    if (typeof workflowId === "string" && workflowId) {
+      lines.push(
+        translator.translateTemplate(TriggerDetailCopy.byWorkflow, {
+          workflowId,
+        }),
+      );
+    }
+
+    return {
+      label:
+        translator.translateText(TRIGGER_NAMES[RunbookTriggerType.Workflow]) ||
+        "",
+      details: lines,
+    };
+  }
+
   return null;
 }
 

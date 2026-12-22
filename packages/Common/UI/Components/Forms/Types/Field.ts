@@ -16,7 +16,9 @@ import { RadioButton } from "../../RadioButtons/GroupRadioButtons";
 import FormFieldSchemaType from "./FormFieldSchemaType";
 import type { FilePickerHint } from "../../FilePicker/FilePickerLayout";
 import FormValues from "./FormValues";
-import { DatabaseBaseModelType } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import BaseModel, {
+  DatabaseBaseModelType,
+} from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../../../Types/API/Route";
 import URL from "../../../../Types/API/URL";
 import MimeType from "../../../../Types/File/MimeType";
@@ -306,6 +308,10 @@ export default interface Field<TEntity> {
     heldValueQuery?: Record<string, unknown> | undefined;
     searchFields?: Array<string> | undefined;
     descriptionField?: string | undefined;
+    extraSelect?: Record<string, unknown> | undefined;
+    formatOption?:
+      | ((option: DropdownOption, record: BaseModel) => DropdownOption)
+      | undefined;
     /*
      * Allow creating a new related record inline from the dropdown menu
      * without abandoning the form. Enabled automatically on high-frequency
@@ -326,6 +332,19 @@ export default interface Field<TEntity> {
     categoryCheckboxProps: CategoryCheckboxProps;
     accessControlColumnTitle: string;
   };
+  /*
+   * The same "Select items by {{column}}" link, its list read when it is
+   * pressed (#12413): every record under its labels, as the form used to
+   * read before it drew. ModelForm sets it on a multi-select of records
+   * that carry labels; its dialog draws the list's skeleton until the list
+   * is read. A failure to read it throws an Error whose message is said.
+   */
+  selectByAccessControlLoader?:
+    | {
+        accessControlColumnTitle: string;
+        loadCategoryCheckboxProps: () => Promise<CategoryCheckboxProps>;
+      }
+    | undefined;
   fileTypes?: Array<MimeType> | undefined;
   /*
    * File and ImageFile fields: the largest file the field takes, in bytes,
@@ -712,6 +731,12 @@ export default interface Field<TEntity> {
 
   // If true, a password field renders an accessible show/hide visibility toggle.
   showPasswordToggle?: boolean | undefined;
+
+  /*
+   * Explicit focus control for a field. When omitted, FormField autofocuses
+   * the first field unless disableAutofocus is set on the form.
+   */
+  autoFocus?: boolean | undefined;
 
   // Consecutive visible fields with the same id share one collapsible section.
   collapsibleSection?: FormFieldCollapsibleSection<TEntity> | undefined;

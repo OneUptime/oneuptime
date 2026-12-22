@@ -3,7 +3,23 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_DIR="$(dirname "$SCRIPT_DIR")"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../../.." && pwd)"
 ONEUPTIME_URL="${ONEUPTIME_URL:-http://localhost}"
+
+# A new server creates its first account, its admin, only for a sign-up that
+# holds its setup token (#12837). This sign-up carries it, so it works on a
+# fresh stack as on one that has accounts, which ignores it:
+# ONEUPTIME_SETUP_TOKEN from the environment, or else from the config.env the
+# stack was started with (ONEUPTIME_CONFIG_ENV, or the repository's).
+SETUP_TOKEN="${ONEUPTIME_SETUP_TOKEN:-}"
+CONFIG_ENV="${ONEUPTIME_CONFIG_ENV:-$REPO_ROOT/config.env}"
+if [ -z "$SETUP_TOKEN" ] && [ -f "$CONFIG_ENV" ]; then
+    SETUP_TOKEN=$(grep -E '^[[:space:]]*(export[[:space:]]+)?ONEUPTIME_SETUP_TOKEN[[:space:]]*=' "$CONFIG_ENV" | tail -n 1 | cut -d '=' -f 2- | tr -d '\r' | sed -E "s/^[[:space:]]+//; s/[[:space:]]+$//; s/^\"(.*)\"$/\\1/; s/^'(.*)'$/\\1/" || true)
+fi
+# config.example.env's placeholder is never a server's token.
+case "$SETUP_TOKEN" in
+    *please-change-this* | secret) SETUP_TOKEN="" ;;
+esac
 
 # Generate unique test values
 TIMESTAMP=$(date +%s)
@@ -20,17 +36,24 @@ echo "Email: $TEST_EMAIL"
 
 # Step 1: Register a new user
 echo "Step 1: Registering new user..."
+SIGNUP_BODY=$(jq -n \
+    --arg email "$TEST_EMAIL" \
+    --arg password "$TEST_PASSWORD" \
+    --arg name "$TEST_NAME" \
+    --arg setupToken "$SETUP_TOKEN" \
+    '{
+        data: {
+            email: {_type: "Email", value: $email},
+            password: {_type: "HashedString", value: $password},
+            name: {_type: "Name", value: $name},
+            companyName: "Terraform E2E Test Company",
+            companyPhoneNumber: {_type: "Phone", value: "+15551234567"}
+        },
+        miscDataProps: (if $setupToken == "" then {} else {setupToken: $setupToken} end)
+    }')
 SIGNUP_RESPONSE=$(curl -sf -X POST "${ONEUPTIME_URL}/api/identity/signup" \
     -H "Content-Type: application/json" \
-    -d "{
-        \"data\": {
-            \"email\": {\"_type\": \"Email\", \"value\": \"$TEST_EMAIL\"},
-            \"password\": {\"_type\": \"HashedString\", \"value\": \"$TEST_PASSWORD\"},
-            \"name\": {\"_type\": \"Name\", \"value\": \"$TEST_NAME\"},
-            \"companyName\": \"Terraform E2E Test Company\",
-            \"companyPhoneNumber\": {\"_type\": \"Phone\", \"value\": \"+15551234567\"}
-        }
-    }")
+    -d "$SIGNUP_BODY")
 
 echo "User registered successfully"
 

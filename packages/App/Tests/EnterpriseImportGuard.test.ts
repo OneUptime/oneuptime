@@ -1647,7 +1647,6 @@ describeWhenEnterprisePresent("ee/ keeps its side of the boundary", () => {
       enterpriseFiles.map(toRepositoryPath);
 
     expect(enterpriseFiles.length).toBeGreaterThan(50);
-    expect(repositoryPaths).toContain("ee/Server/Index.ts");
     expect(repositoryPaths).toContain("ee/Dashboard/Index.tsx");
     expect(repositoryPaths).toContain("ee/AdminDashboard/Index.tsx");
   });

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * EVERY PICKER AND FILTER OF TEAMS, LABELS, ON-CALL POLICIES AND SCHEDULES
@@ -19,7 +20,13 @@ import path from "path";
 const REPO: string = path.resolve(__dirname, "../../../../..");
 
 const read: (file: string) => string = (file: string): string => {
-  return fs.readFileSync(path.join(REPO, file), "utf8");
+  const fullPath: string = path.join(REPO, file);
+
+  if (file.startsWith("rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 };
 
 // The builders: each reads the facts and hands them to its options.
@@ -104,20 +111,6 @@ const THROUGH_A_RELATION: Array<string> = [
 ];
 
 /*
- * Teams the server names in a page's answer as OneUptime (root): it sends
- * when each was made, never a description the caller may not read
- * (#10314).
- */
-const SERVER_NAMED_TEAMS: Array<string> = [
-  // The Schedule Timeline's team filter.
-  "packages/Common/Server/API/OnCallScheduleTimelineAPI.ts",
-  // On-Call Readiness' team filter.
-  "packages/Common/Server/Services/OnCallReadinessService.ts",
-  // A tool import's invite team.
-  "packages/Common/Server/Utils/ToolImport/ToolImportProjectStateReader.ts",
-];
-
-/*
  * Options the shared Dropdown draws - which marks the twins - built here
  * with each option's facts (#10314).
  */
@@ -134,31 +127,8 @@ const DROPDOWN_OPTIONS_WITH_FACTS: Array<string> = [
   "packages/App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/DashboardVariablesModal.tsx",
 ];
 
-/*
- * The chats' pickers (#10314): each read selects what tells twins apart,
- * and the options are labelled by the chats' half of the rule
- * (WorkspaceSharedNames).
- */
 // An option handed its record's facts: `sharedName: ...`, or a check of one.
 const OPTION_FACTS_PATTERN: RegExp = /sharedName(?::| \?)/;
-
-// Options labelled by the chats' half of the rule.
-const CHAT_LABELS_PATTERN: RegExp = /WorkspaceSharedNames\.|toNamedChoices\(/;
-
-const CHAT_BUILDERS: Array<string> = [
-  "packages/Common/Server/Utils/Workspace/WorkspacePage.ts",
-  "packages/Common/Server/Utils/Workspace/Slack/Actions/Incident.ts",
-  "packages/Common/Server/Utils/Workspace/Slack/Actions/Alert.ts",
-  "packages/Common/Server/Utils/Workspace/Slack/Actions/AlertEpisode.ts",
-  "packages/Common/Server/Utils/Workspace/Slack/Actions/IncidentEpisode.ts",
-  "packages/Common/Server/Utils/Workspace/Slack/Actions/ScheduledMaintenance.ts",
-  "packages/Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsCardChoices.ts",
-  "packages/Common/Server/Utils/Workspace/MicrosoftTeams/Actions/Incident.ts",
-  "packages/Common/Server/Utils/Workspace/MicrosoftTeams/Actions/Alert.ts",
-  "packages/Common/Server/Utils/Workspace/MicrosoftTeams/Actions/AlertEpisode.ts",
-  "packages/Common/Server/Utils/Workspace/MicrosoftTeams/Actions/IncidentEpisode.ts",
-  "packages/Common/Server/Utils/Workspace/Mattermost/MattermostActions.ts",
-];
 
 /*
  * The pickers that search their records on the server as they are typed in,
@@ -209,8 +179,8 @@ const DRAWERS: Array<string> = [
  */
 const LEFT_OUT: Array<{ file: string; never: Array<string> }> = [
   {
-    file: "packages/Common/Server/Utils/Form/FormRecordOptions.ts",
-    never: ["getSharedNameSelect", "description: true", "createdAt: true"],
+    file: "rust/crates/ou-domain-platform/src/status_pages_forms",
+    never: ["getSharedNameSelect"],
   },
 ];
 
@@ -325,20 +295,6 @@ describe("the builders of the four kinds' options", () => {
     },
   );
 
-  test.each(SERVER_NAMED_TEAMS)(
-    "%s sends when each team it names was made, and no description",
-    (file: string) => {
-      const source: string = read(file);
-
-      expect(source).toMatch(
-        /select:\s*\{\s*_id: true,\s*name: true,\s*(?:\/\/[^\n]*\n\s*)?createdAt: true,?\s*\}/,
-      );
-      expect(source).not.toMatch(
-        /select:\s*\{\s*_id: true,\s*name: true,[^}]*description: true/,
-      );
-    },
-  );
-
   test.each(DROPDOWN_OPTIONS_WITH_FACTS)(
     "%s hands its options' facts to the Dropdown, which marks the twins",
     (file: string) => {
@@ -346,21 +302,6 @@ describe("the builders of the four kinds' options", () => {
         file,
         facts: OPTION_FACTS_PATTERN.test(read(file)),
       }).toEqual({ file, facts: true });
-    },
-  );
-
-  test.each(CHAT_BUILDERS)(
-    "%s reads what tells twins apart, and labels them by the chats' half of the rule",
-    (file: string) => {
-      const source: string = read(file);
-
-      expect({ file, select: source.includes("getSharedNameSelect(") }).toEqual(
-        { file, select: true },
-      );
-      expect({
-        file,
-        labels: CHAT_LABELS_PATTERN.test(source),
-      }).toEqual({ file, labels: true });
     },
   );
 

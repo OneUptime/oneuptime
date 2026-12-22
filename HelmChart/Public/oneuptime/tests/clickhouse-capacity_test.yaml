@@ -1,0 +1,126 @@
+# ClickHouse's disk (#12783): clickhouseCapacity.* reaches the app as
+# CLICKHOUSE_CAPACITY_* and CLICKHOUSE_DATA_PRUNING_*, which set the
+# ClickHouse page of OneUptime Health once, when the server is new: its
+# notifications, and automatic pruning. A value that never reached the
+# container would leave a server whose values turn pruning on with it off,
+# and its disk filling, so each value is pinned: the defaults, true and
+# false, the percents, and the pods that set it - the app and the migrate
+# job, which fills a new server's settings the moment they are made.
+suite: clickhouse capacity
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: leaves every setting on OneUptime's default unless one is set
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_DATA_PRUNING_ENABLED
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT
+            value: ""
+
+  - it: turns pruning on, with its trigger and target, and notifications off
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      clickhouseCapacity.notifications.enabled: false
+      clickhouseCapacity.notifications.thresholdPercent: 85
+      clickhouseCapacity.pruning.enabled: true
+      clickhouseCapacity.pruning.thresholdPercent: 92
+      clickhouseCapacity.pruning.targetPercent: 75
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT
+            value: "85"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_DATA_PRUNING_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT
+            value: "92"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT
+            value: "75"
+
+  - it: takes the words true and false as written
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      clickhouseCapacity.pruning.enabled: "true"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_DATA_PRUNING_ENABLED
+            value: "true"
+
+  - it: reaches the migrate job, which sets a new server's settings as they are made
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      clickhouseCapacity.pruning.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_DATA_PRUNING_ENABLED
+            value: "true"
+
+  - it: refuses a setting it does not have
+    templates:
+      - templates/app.yaml
+    set:
+      clickhouseCapacity.pruning.size: 10
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/clickhouseCapacity/pruning': additional properties 'size' not allowed

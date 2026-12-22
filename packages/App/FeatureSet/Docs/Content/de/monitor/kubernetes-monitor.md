@@ -24,7 +24,7 @@ flowchart TB
 
 - Der OneUptime-Kubernetes-Agent läuft im Cluster. Siehe [Kubernetes-Agent (Helm-Installation)](/docs/monitor/kubernetes-agent); der Cluster erscheint wenige Minuten nach der Installation unter **Kubernetes**.
 - Für die Vorlagen der Steuerungsebene (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): die Erfassung der Steuerungsebene durch den Agent, `controlPlane.enabled`, die den API-Server ohne Weiteres liest; etcd und der Scheduler brauchen zusätzlich ihre eingetragenen Endpunkte (siehe [Control-Plane-Überwachung aktivieren](/docs/telemetry/kubernetes-agent#control-plane-überwachung-aktivieren)). Verwaltete Cluster (EKS, GKE, AKS) stellen diese Endpunkte nicht bereit, daher erhalten diese Monitore dort nie Daten.
-- Für die Kostenvorlagen (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): die Kostenüberwachung des Agents, standardmäßig eingeschaltet außer mit den Presets `gke-autopilot` und `eks-fargate` (siehe [Kubernetes-Kosten-Observability](/docs/telemetry/kubernetes-cost)).
+- Für die Kostenvorlagen (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): die Kostenüberwachung des Agents, die aus ist, bis Sie sie mit `--set cost.enabled=true` einschalten (siehe [Kubernetes-Kosten-Observability](/docs/telemetry/kubernetes-cost)).
 
 ## Einen Kubernetes-Monitor erstellen
 

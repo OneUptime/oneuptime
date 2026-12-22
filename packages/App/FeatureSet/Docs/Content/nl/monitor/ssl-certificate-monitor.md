@@ -82,6 +82,7 @@ Criteria bepalen wanneer het certificaat telt als in orde, verminderd of kapot, 
 | **Certificaat is verlopen** | **Waar**, **Onwaar** | De vervaldatum van het certificaat is verstreken. |
 | **Certificaat is ingetrokken** | **Waar**, **Onwaar** | De uitgever van het certificaat heeft het ingetrokken. **Onwaar** wanneer de uitgever zegt dat het niet is ingetrokken, en wanneer dat niet kon worden gecontroleerd. |
 | **Certificaat is zelfondertekend** | **Waar**, **Onwaar** | Het certificaat, of een certificaat in de keten, is zelfondertekend. |
+| **Ondersteunt post-kwantumsleuteluitwisseling** | **Waar**, **Onwaar** | Het eindpunt onderhandelt een hybride post-kwantum TLS 1.3-sleuteluitwisselingsgroep (`X25519MLKEM768`, `SecP256r1MLKEM768` of `SecP384r1MLKEM1024`). Komt niet overeen wanneer de controle niet kon worden uitgevoerd. |
 | **Dagen tot verloop** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Dagen totdat het certificaat verloopt. |
 | **Uren tot verloop** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Uren totdat het certificaat verloopt. |
 

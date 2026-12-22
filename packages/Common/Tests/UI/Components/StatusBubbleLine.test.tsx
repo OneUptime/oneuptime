@@ -69,7 +69,7 @@ describe("a status bubble on a Spanish page", () => {
     interpolation: { escapeValue: false },
     keySeparator: false,
     nsSeparator: false,
-    initImmediate: false,
+    initAsync: false,
   });
 
   function renderInSpanish(element: React.ReactElement): void {

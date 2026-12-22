@@ -99,7 +99,7 @@ If you want to address fields inside the body — `{{requestBody.status}}` in an
 | `application/cloudevents+json`, or another `+json` type | The parsed JSON: Azure Event Grid delivers CloudEvents this way. |
 | Anything else, or none | An empty body (`{}`), so no `requestBody` reference resolves, and a template leaves it as written. |
 
-Bodies up to 50 MB are accepted; a larger one is refused with a `413`. Do not compress the body with `Content-Encoding: gzip`: it is not stored as JSON, and paths into it will not resolve.
+Bodies up to 50 MB are accepted; a larger one is refused with a `413`. Bodies compressed with `Content-Encoding: gzip` are decompressed (up to 50 MB) and read by their content type, just like uncompressed bodies.
 
 ### Sending a heartbeat
 
@@ -200,7 +200,7 @@ Project Owners and Project Admins manage the secrets and the switch, and so does
 :::steps
 ### Create a secret
 
-Go to **Monitors → Settings → Incoming Request Secrets** and create a secret. Give it a name and OneUptime generates the value; copy it from the list.
+Go to **Monitors → Settings → Inbound Webhook Secrets** and create a secret. Give it a name and OneUptime generates the value; copy it from the list.
 
 ### Send it from every sender
 
@@ -431,7 +431,7 @@ For a monitor that other systems post their alerts to, an incident about one ale
 
 ## Posting to Slack without paging anyone
 
-A staging environment, or a product whose problems can wait, may want a request posted in a chat channel without paging anyone. An alert that names no on-call policy does this: it posts to Slack, Microsoft Teams or Mattermost through the project's workspace rules, and starts no escalation.
+A staging environment, or a product whose problems can wait, may want a request posted in a chat channel without paging anyone. An alert that names no on-call policy does this: it posts to Slack, Microsoft Teams, Mattermost or Matrix through the project's workspace rules, and starts no escalation.
 
 :::steps
 1. Open the criteria and, under **Actions**, turn on **When filters match, create an alert.** Leave its **On-Call Policies** empty.

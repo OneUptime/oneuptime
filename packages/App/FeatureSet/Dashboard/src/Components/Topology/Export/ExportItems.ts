@@ -64,6 +64,8 @@ export interface ExportPathItem extends ExportItemBase {
   closed: boolean;
   fill?: string | undefined;
   stroke?: ExportStroke | undefined;
+  // Round line ends, as a role icon's lines have on the map (#12555).
+  roundCaps?: boolean | undefined;
 }
 
 export interface ExportLineItem extends ExportItemBase {

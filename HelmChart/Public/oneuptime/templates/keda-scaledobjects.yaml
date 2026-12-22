@@ -31,7 +31,7 @@ KEDA ScaledObjects for various services
      that tier.
 
      The exclusion must keep mirroring the render conditions below. It does
-     today for all five tiers: telemetryWriter and globalRunner are the ones
+     today for all six tiers: telemetryWriter and globalRunner are the ones
      whose ScaledObjects ignore disableAutoscaler, and they have no such key to
      ignore — values.schema.json pins both to `additionalProperties: false`
      without one, so setting it is a schema error, not a silent excuse. If that
@@ -44,17 +44,23 @@ KEDA ScaledObjects for various services
 {{- $orphaned = append $orphaned (printf "probes.%s.keda.enabled" $key) }}
 {{- end }}
 {{- end }}
-{{- range $service := list "app" "worker" "telemetryWriter" "globalRunner" }}
+{{- range $service := list "app" "worker" "criticalWorker" "telemetryWriter" "ingest" "globalRunner" }}
 {{- $serviceValues := get $.Values $service }}
 {{- if and $serviceValues $serviceValues.keda $serviceValues.keda.enabled (not $serviceValues.disableAutoscaler) }}
 {{- $orphaned = append $orphaned (printf "%s.keda.enabled" $service) }}
 {{- end }}
 {{- end }}
 {{- if $orphaned }}
-{{- fail (printf "the global keda.enabled is false but these per-service KEDA flags are true: %s. The global flag gates every ScaledObject in this chart, and (via the dependency condition in Chart.yaml) the bundled KEDA operator too, so no ScaledObject would be rendered — and on upgrade from a release that had it on, the operator would be uninstalled while the live ScaledObjects it was reconciling are left orphaned. Set keda.enabled=true to autoscale those services with KEDA, or set them back to false to leave those tiers on `autoscaling` instead — a plain HorizontalPodAutoscaler where you have enabled it, and a fixed replicaCount where you have not. If this is the first install on a cluster that has no KEDA yet, run the bootstrap pass once with --set keda.install=true --set keda.enabled=false and then install again normally — see HelmChart/Docs/Keda.md." (join ", " $orphaned)) }}
+{{- fail (printf "the global keda.enabled is false but these per-service KEDA flags are true: %s. The global flag gates every ScaledObject in this chart, and (via the dependency condition in Chart.yaml) the bundled KEDA operator too, so no ScaledObject would be rendered — and on upgrade from a release that had it on, the operator would be uninstalled while the live ScaledObjects it was reconciling are left orphaned. Set keda.enabled=true to autoscale those services with KEDA, or set them back to false to leave those tiers on `autoscaling` instead — a plain HorizontalPodAutoscaler where you have enabled it, and a fixed replicaCount where you have not. On a cluster with no KEDA yet, keda.enabled=true is all it takes: the chart installs KEDA and applies these ScaledObjects in the same install — see HelmChart/Docs/Keda.md." (join ", " $orphaned)) }}
 {{- end }}
 {{- end }}
 
+{{- /*
+  Every KEDA object this chart renders: a ScaledObject and a TriggerAuthentication
+  per tier that KEDA scales. Rendered as part of the release - except on the one
+  install that cannot map them, below.
+*/}}
+{{- define "oneuptime.keda.customResources" }}
 {{/* Probe KEDA ScaledObjects - one for each probe configuration */}}
 {{- range $key, $val := $.Values.probes }}
 {{- $probeEnabled := or (not (hasKey $val "enabled")) $val.enabled }}
@@ -64,7 +70,7 @@ KEDA ScaledObjects for various services
 {{- if and $val.ports $val.ports.http }}
 {{- $probePort = $val.ports.http }}
 {{- end }}
-{{- $metricsConfig := dict "enabled" $val.keda.enabled "minReplicas" $val.keda.minReplicas "maxReplicas" $val.keda.maxReplicas "pollingInterval" $val.keda.pollingInterval "cooldownPeriod" $val.keda.cooldownPeriod "fallback" $val.keda.fallback "triggers" (list (dict "query" "oneuptime_probe_queue_size" "threshold" $val.keda.queueSizeThreshold "port" $probePort)) }}
+{{- $metricsConfig := dict "enabled" $val.keda.enabled "minReplicas" $val.keda.minReplicas "maxReplicas" $val.keda.maxReplicas "pollingInterval" $val.keda.pollingInterval "cooldownPeriod" $val.keda.cooldownPeriod "fallback" $val.keda.fallback "behavior" $val.keda.behavior "triggers" (list (dict "query" "oneuptime_probe_queue_size" "threshold" $val.keda.queueSizeThreshold "port" $probePort)) }}
 {{- $probeKedaArgs := dict "ServiceName" $serviceName "Release" $.Release "Values" $.Values "MetricsConfig" $metricsConfig "DisableAutoscaler" $val.disableAutoscaler }}
 {{- include "oneuptime.kedaScaledObject" $probeKedaArgs }}
 {{- end }}
@@ -76,8 +82,11 @@ KEDA ScaledObjects for various services
      NOT scale on queue depth — its queue-size trigger is dropped and it scales on CPU/memory.
      In either mode, app.keda.probeSchedulingQueueDepthThreshold adds a trigger on the
      probe requests waiting for a slot of the probe scheduling limit. */}}
+{{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" .Values)) "true" }}
+{{- $twEnabled := eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" .Values)) "true" }}
+{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" .Values)) "true" }}
 {{- if and .Values.keda.enabled .Values.app.enabled .Values.app.keda.enabled (not .Values.app.disableAutoscaler) (not .Values.deployment.disableDeployments) }}
-{{- $appResources := .Values.app.resources | default dict }}
+{{- $appResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "app" "Configured" .Values.app.resources) | fromYaml }}
 {{- $appRequests := get $appResources "requests" | default dict }}
 {{- if and (gt (int (.Values.app.keda.targetCPUUtilizationPercentage | default 0)) 0) (not (get $appRequests "cpu")) }}
 {{- fail "app.keda.targetCPUUtilizationPercentage requires app.resources.requests.cpu to be set" }}
@@ -87,7 +96,7 @@ KEDA ScaledObjects for various services
 {{- end }}
 {{- $appQueueTriggers := list (dict "query" "oneuptime_app_queue_size" "threshold" .Values.app.keda.queueSizeThreshold "port" .Values.app.ports.http) }}
 {{- $probeSchedulingThreshold := int (.Values.app.keda.probeSchedulingQueueDepthThreshold | default 0) }}
-{{- if .Values.worker.enabled }}
+{{- if $workerEnabled }}
 {{- if and (le (int (.Values.app.keda.targetCPUUtilizationPercentage | default 0)) 0) (le (int (.Values.app.keda.targetMemoryUtilizationPercentage | default 0)) 0) (le $probeSchedulingThreshold 0) }}
 {{- fail "worker.enabled drops the app's queue-size autoscaling trigger; set app.keda.targetCPUUtilizationPercentage (with app.resources.requests.cpu) and/or app.keda.targetMemoryUtilizationPercentage, or app.keda.probeSchedulingQueueDepthThreshold, so the api tier still has an autoscaling trigger." }}
 {{- end }}
@@ -98,16 +107,17 @@ KEDA ScaledObjects for various services
 {{- if gt $probeSchedulingThreshold 0 }}
 {{- $appQueueTriggers = append $appQueueTriggers (dict "threshold" $probeSchedulingThreshold "port" .Values.app.ports.http "urlPath" "/metrics/probe-scheduling" "valueLocation" "queueDepth") }}
 {{- end }}
-{{- $metricsConfig := dict "enabled" .Values.app.keda.enabled "minReplicas" .Values.app.keda.minReplicas "maxReplicas" .Values.app.keda.maxReplicas "pollingInterval" .Values.app.keda.pollingInterval "cooldownPeriod" .Values.app.keda.cooldownPeriod "fallback" .Values.app.keda.fallback "targetCPUUtilizationPercentage" .Values.app.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.app.keda.targetMemoryUtilizationPercentage "triggers" $appQueueTriggers }}
+{{- $metricsConfig := dict "enabled" .Values.app.keda.enabled "minReplicas" .Values.app.keda.minReplicas "maxReplicas" .Values.app.keda.maxReplicas "pollingInterval" .Values.app.keda.pollingInterval "cooldownPeriod" .Values.app.keda.cooldownPeriod "fallback" .Values.app.keda.fallback "behavior" .Values.app.keda.behavior "targetCPUUtilizationPercentage" .Values.app.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.app.keda.targetMemoryUtilizationPercentage "triggers" $appQueueTriggers }}
 {{- $appKedaArgs := dict "ServiceName" "app" "Release" .Release "Values" .Values "MetricsConfig" $metricsConfig "DisableAutoscaler" .Values.app.disableAutoscaler }}
 {{- include "oneuptime.kedaScaledObject" $appKedaArgs }}
 {{- end }}
 
-{{/* Worker KEDA ScaledObject - scales the dedicated worker on combined queue backlog (waiting + delayed)
-     (worker + workflow + telemetry + runbook + AI investigation) plus optional CPU/memory utilization. KEDA scales
+{{/* Worker KEDA ScaledObject - scales the dedicated worker on the backlog (waiting + delayed) of the
+     queues its pods take jobs from - every queue, or every queue but the critical workers' while
+     those run (WORKER_QUEUES=-critical, #12914) - plus optional CPU/memory utilization. KEDA scales
      to the max desired replicas across all triggers. */}}
-{{- if and .Values.keda.enabled .Values.worker.enabled .Values.worker.keda.enabled (not .Values.worker.disableAutoscaler) (not .Values.deployment.disableDeployments) }}
-{{- $workerResources := .Values.worker.resources | default dict }}
+{{- if and .Values.keda.enabled $workerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "worker")) (not .Values.worker.disableAutoscaler) (not .Values.deployment.disableDeployments) }}
+{{- $workerResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "worker" "Configured" .Values.worker.resources) | fromYaml }}
 {{- $workerRequests := get $workerResources "requests" | default dict }}
 {{- if and (gt (int (.Values.worker.keda.targetCPUUtilizationPercentage | default 0)) 0) (not (get $workerRequests "cpu")) }}
 {{- fail "worker.keda.targetCPUUtilizationPercentage requires worker.resources.requests.cpu to be set" }}
@@ -115,9 +125,29 @@ KEDA ScaledObjects for various services
 {{- if and (gt (int (.Values.worker.keda.targetMemoryUtilizationPercentage | default 0)) 0) (not (get $workerRequests "memory")) }}
 {{- fail "worker.keda.targetMemoryUtilizationPercentage requires worker.resources.requests.memory to be set" }}
 {{- end }}
-{{- $metricsConfig := dict "enabled" .Values.worker.keda.enabled "minReplicas" .Values.worker.keda.minReplicas "maxReplicas" .Values.worker.keda.maxReplicas "pollingInterval" .Values.worker.keda.pollingInterval "cooldownPeriod" .Values.worker.keda.cooldownPeriod "fallback" .Values.worker.keda.fallback "targetCPUUtilizationPercentage" .Values.worker.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.worker.keda.targetMemoryUtilizationPercentage "triggers" (list (dict "query" "oneuptime_worker_queue_size" "threshold" .Values.worker.keda.queueSizeThreshold "port" .Values.worker.ports.http)) }}
+{{- $metricsConfig := dict "enabled" true "minReplicas" .Values.worker.keda.minReplicas "maxReplicas" .Values.worker.keda.maxReplicas "pollingInterval" .Values.worker.keda.pollingInterval "cooldownPeriod" .Values.worker.keda.cooldownPeriod "fallback" .Values.worker.keda.fallback "behavior" .Values.worker.keda.behavior "targetCPUUtilizationPercentage" .Values.worker.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.worker.keda.targetMemoryUtilizationPercentage "triggers" (list (dict "query" "oneuptime_worker_queue_size" "threshold" .Values.worker.keda.queueSizeThreshold "port" .Values.worker.ports.http)) }}
 {{- $workerKedaArgs := dict "ServiceName" "worker" "Release" .Release "Values" .Values "MetricsConfig" $metricsConfig "DisableAutoscaler" .Values.worker.disableAutoscaler }}
 {{- include "oneuptime.kedaScaledObject" $workerKedaArgs }}
+{{- end }}
+
+{{/* Critical worker KEDA ScaledObject (#12914) - scales the critical workers on their own backlog
+     (waiting + delayed): on-call paging, the probes' results, the telemetry monitors' evaluations
+     and new incidents' and alerts' follow-ups, read from their own /metrics/queue-size. Never the
+     telemetry the workers take, so a telemetry flood adds no critical worker; plus optional
+     CPU/memory utilization. */}}
+{{- $criticalWorkerEnabled := eq (include "oneuptime.criticalWorker.enabled" (dict "Values" .Values)) "true" }}
+{{- if and .Values.keda.enabled $criticalWorkerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "criticalWorker")) (not .Values.criticalWorker.disableAutoscaler) (not .Values.deployment.disableDeployments) }}
+{{- $criticalWorkerResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "criticalWorker" "Configured" .Values.criticalWorker.resources) | fromYaml }}
+{{- $criticalWorkerRequests := get $criticalWorkerResources "requests" | default dict }}
+{{- if and (gt (int (.Values.criticalWorker.keda.targetCPUUtilizationPercentage | default 0)) 0) (not (get $criticalWorkerRequests "cpu")) }}
+{{- fail "criticalWorker.keda.targetCPUUtilizationPercentage requires criticalWorker.resources.requests.cpu to be set" }}
+{{- end }}
+{{- if and (gt (int (.Values.criticalWorker.keda.targetMemoryUtilizationPercentage | default 0)) 0) (not (get $criticalWorkerRequests "memory")) }}
+{{- fail "criticalWorker.keda.targetMemoryUtilizationPercentage requires criticalWorker.resources.requests.memory to be set" }}
+{{- end }}
+{{- $metricsConfig := dict "enabled" true "minReplicas" .Values.criticalWorker.keda.minReplicas "maxReplicas" .Values.criticalWorker.keda.maxReplicas "pollingInterval" .Values.criticalWorker.keda.pollingInterval "cooldownPeriod" .Values.criticalWorker.keda.cooldownPeriod "fallback" .Values.criticalWorker.keda.fallback "behavior" .Values.criticalWorker.keda.behavior "targetCPUUtilizationPercentage" .Values.criticalWorker.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.criticalWorker.keda.targetMemoryUtilizationPercentage "triggers" (list (dict "query" "oneuptime_critical_worker_queue_size" "threshold" .Values.criticalWorker.keda.queueSizeThreshold "port" .Values.criticalWorker.ports.http)) }}
+{{- $criticalWorkerKedaArgs := dict "ServiceName" "critical-worker" "Release" .Release "Values" .Values "MetricsConfig" $metricsConfig "DisableAutoscaler" .Values.criticalWorker.disableAutoscaler }}
+{{- include "oneuptime.kedaScaledObject" $criticalWorkerKedaArgs }}
 {{- end }}
 
 {{/* Telemetry-writer KEDA ScaledObject — scales the writer tier on its
@@ -130,8 +160,8 @@ KEDA ScaledObjects for various services
      burst this tier exists to absorb. Optional CPU/memory triggers compose.
      Keep maxReplicas x telemetryFanInMaxConcurrentInserts inside the
      ClickHouse max_concurrent_queries budget. */}}
-{{- if and .Values.keda.enabled .Values.telemetryWriter.enabled ((.Values.telemetryWriter.keda).enabled) (not .Values.deployment.disableDeployments) }}
-{{- $twResources := .Values.telemetryWriter.resources | default dict }}
+{{- if and .Values.keda.enabled $twEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "telemetryWriter")) (not .Values.deployment.disableDeployments) }}
+{{- $twResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "telemetryWriter" "Configured" .Values.telemetryWriter.resources) | fromYaml }}
 {{- $twRequests := get $twResources "requests" | default dict }}
 {{- if and (gt (int (.Values.telemetryWriter.keda.targetCPUUtilizationPercentage | default 0)) 0) (not (get $twRequests "cpu")) }}
 {{- fail "telemetryWriter.keda.targetCPUUtilizationPercentage requires telemetryWriter.resources.requests.cpu to be set" }}
@@ -139,9 +169,28 @@ KEDA ScaledObjects for various services
 {{- if and (gt (int (.Values.telemetryWriter.keda.targetMemoryUtilizationPercentage | default 0)) 0) (not (get $twRequests "memory")) }}
 {{- fail "telemetryWriter.keda.targetMemoryUtilizationPercentage requires telemetryWriter.resources.requests.memory to be set" }}
 {{- end }}
-{{- $metricsConfig := dict "enabled" .Values.telemetryWriter.keda.enabled "minReplicas" .Values.telemetryWriter.keda.minReplicas "maxReplicas" .Values.telemetryWriter.keda.maxReplicas "pollingInterval" .Values.telemetryWriter.keda.pollingInterval "cooldownPeriod" .Values.telemetryWriter.keda.cooldownPeriod "fallback" .Values.telemetryWriter.keda.fallback "targetCPUUtilizationPercentage" .Values.telemetryWriter.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.telemetryWriter.keda.targetMemoryUtilizationPercentage "triggers" (list (dict "threshold" .Values.telemetryWriter.keda.shedCountThreshold "port" .Values.telemetryWriter.ports.http "urlPath" "/metrics/telemetry-writer-shed-rate" "valueLocation" "shedCount")) }}
+{{- $metricsConfig := dict "enabled" true "minReplicas" .Values.telemetryWriter.keda.minReplicas "maxReplicas" .Values.telemetryWriter.keda.maxReplicas "pollingInterval" .Values.telemetryWriter.keda.pollingInterval "cooldownPeriod" .Values.telemetryWriter.keda.cooldownPeriod "fallback" .Values.telemetryWriter.keda.fallback "behavior" .Values.telemetryWriter.keda.behavior "targetCPUUtilizationPercentage" .Values.telemetryWriter.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.telemetryWriter.keda.targetMemoryUtilizationPercentage "triggers" (list (dict "threshold" .Values.telemetryWriter.keda.shedCountThreshold "port" .Values.telemetryWriter.ports.http "urlPath" "/metrics/telemetry-writer-shed-rate" "valueLocation" "shedCount")) }}
 {{- $twKedaArgs := dict "ServiceName" "telemetry-writer" "Release" .Release "Values" .Values "MetricsConfig" $metricsConfig "DisableAutoscaler" false }}
 {{- include "oneuptime.kedaScaledObject" $twKedaArgs }}
+{{- end }}
+
+{{/* Dedicated Ingest KEDA ScaledObject — scales stateless OTLP/probe ingest
+     pods on CPU and/or memory utilization. */}}
+{{- if and .Values.keda.enabled $ingestEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "ingest")) (not .Values.ingest.disableAutoscaler) (not .Values.deployment.disableDeployments) }}
+{{- $ingestResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "ingest" "Configured" .Values.ingest.resources) | fromYaml }}
+{{- $ingestRequests := get $ingestResources "requests" | default dict }}
+{{- if and (gt (int (.Values.ingest.keda.targetCPUUtilizationPercentage | default 0)) 0) (not (get $ingestRequests "cpu")) }}
+{{- fail "ingest.keda.targetCPUUtilizationPercentage requires ingest.resources.requests.cpu to be set" }}
+{{- end }}
+{{- if and (gt (int (.Values.ingest.keda.targetMemoryUtilizationPercentage | default 0)) 0) (not (get $ingestRequests "memory")) }}
+{{- fail "ingest.keda.targetMemoryUtilizationPercentage requires ingest.resources.requests.memory to be set" }}
+{{- end }}
+{{- if and (le (int (.Values.ingest.keda.targetCPUUtilizationPercentage | default 0)) 0) (le (int (.Values.ingest.keda.targetMemoryUtilizationPercentage | default 0)) 0) }}
+{{- fail "ingest.keda.enabled requires ingest.keda.targetCPUUtilizationPercentage and/or ingest.keda.targetMemoryUtilizationPercentage to be > 0." }}
+{{- end }}
+{{- $metricsConfig := dict "enabled" true "minReplicas" .Values.ingest.keda.minReplicas "maxReplicas" .Values.ingest.keda.maxReplicas "pollingInterval" .Values.ingest.keda.pollingInterval "cooldownPeriod" .Values.ingest.keda.cooldownPeriod "behavior" .Values.ingest.keda.behavior "targetCPUUtilizationPercentage" .Values.ingest.keda.targetCPUUtilizationPercentage "targetMemoryUtilizationPercentage" .Values.ingest.keda.targetMemoryUtilizationPercentage "triggers" (list) }}
+{{- $ingestKedaArgs := dict "ServiceName" "ingest" "Release" .Release "Values" .Values "MetricsConfig" $metricsConfig "DisableAutoscaler" .Values.ingest.disableAutoscaler }}
+{{- include "oneuptime.kedaScaledObject" $ingestKedaArgs }}
 {{- end }}
 
 {{/* Global Runner KEDA ScaledObject — scales the bundled global Runner, which
@@ -151,7 +200,39 @@ KEDA ScaledObjects for various services
      The global Runner has no disableAutoscaler: globalRunner.keda.enabled is
      its one switch. */}}
 {{- if and .Values.keda.enabled .Values.globalRunner.enabled ((.Values.globalRunner.keda).enabled) (not .Values.deployment.disableDeployments) }}
-{{- $metricsConfig := dict "enabled" .Values.globalRunner.keda.enabled "minReplicas" .Values.globalRunner.keda.minReplicas "maxReplicas" .Values.globalRunner.keda.maxReplicas "pollingInterval" .Values.globalRunner.keda.pollingInterval "cooldownPeriod" .Values.globalRunner.keda.cooldownPeriod "fallback" .Values.globalRunner.keda.fallback "triggers" (list (dict "query" "oneuptime_ai_agent_queue_size" "threshold" .Values.globalRunner.keda.queueSizeThreshold "port" .Values.globalRunner.ports.http)) }}
+{{- $metricsConfig := dict "enabled" .Values.globalRunner.keda.enabled "minReplicas" .Values.globalRunner.keda.minReplicas "maxReplicas" .Values.globalRunner.keda.maxReplicas "pollingInterval" .Values.globalRunner.keda.pollingInterval "cooldownPeriod" .Values.globalRunner.keda.cooldownPeriod "fallback" .Values.globalRunner.keda.fallback "behavior" .Values.globalRunner.keda.behavior "triggers" (list (dict "query" "oneuptime_ai_agent_queue_size" "threshold" .Values.globalRunner.keda.queueSizeThreshold "port" .Values.globalRunner.ports.http)) }}
 {{- $globalRunnerKedaArgs := dict "ServiceName" "global-runner" "Release" .Release "Values" .Values "MetricsConfig" $metricsConfig "DisableAutoscaler" false }}
 {{- include "oneuptime.kedaScaledObject" $globalRunnerKedaArgs }}
+{{- end }}
+{{- end }}
+
+{{- /*
+  ONE INSTALL, EVEN ON A CLUSTER WITHOUT KEDA.
+
+  The bundled KEDA subchart ships its CRDs as templates, not in a crds/
+  directory, and Helm maps every object of the release against the API server
+  before it applies anything. So on a cluster with no KEDA, an install that
+  turns KEDA on used to abort with `no matches for kind "ScaledObject"`, and
+  HelmChart/Docs/Keda.md asked for a first "bootstrap" pass without them.
+
+  Now that install renders them into a post-install/post-upgrade hook instead
+  (oneuptime.keda.applyAfterInstall): a Job that applies them once the KEDA this
+  install brings is serving them. They carry Helm's ownership label and
+  annotations already (oneuptime.kedaScaledObject), so the next helm upgrade,
+  which can map them, takes them into the release like any other object.
+
+  Only then: the bundled operator is part of this release, the API server does
+  not serve keda.sh/v1alpha1 yet, and the chart is rendered against a real
+  cluster. Under `helm template` (Argo CD, a pipe into kubectl) lookup cannot
+  reach the cluster, so nothing changes there. Flux installs through Helm,
+  which renders against the cluster, so its first install takes the hook too.
+  Tested in tests/keda-one-pass-install_test.yaml.
+*/}}
+{{- $kedaCustomResources := include "oneuptime.keda.customResources" . }}
+{{- if trim $kedaCustomResources }}
+{{- if eq (include "oneuptime.keda.applyAfterInstall" .) "true" }}
+{{- include "oneuptime.applyWhenServedJob" (dict "Root" . "Key" "keda" "Manifest" $kedaCustomResources "ApiGroup" "keda.sh" "Resources" (list "scaledobjects" "triggerauthentications") "What" "KEDA's ScaledObjects" "Crd" "scaledobjects.keda.sh") }}
+{{- else }}
+{{ $kedaCustomResources }}
+{{- end }}
 {{- end }}

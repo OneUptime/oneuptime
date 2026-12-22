@@ -1,0 +1,222 @@
+# The node collector's cAdvisor scrape and hostmetrics, off by default
+# (#12452).
+#
+# No OneUptime page or built-in monitor template reads what either collects:
+# cAdvisor's CFS throttling and OOM kill counters, and a node's `system.*`
+# metrics (a Kubernetes node is not listed under Hosts). Both cost every node
+# on every scrape: the kubelet renders its whole cAdvisor exposition for the
+# collector to keep three metrics, and hostmetrics sends about 380 data points
+# a scrape on a 32-vCPU node and mounts the node's root filesystem, /proc and
+# /sys. So:
+#   - at defaults the node collector reads the kubelet alone, and mounts
+#     nothing of the node but its pod logs;
+#   - turned on, each collects what it did before: the three cAdvisor metrics,
+#     and system.cpu.time per CPU, which charts and monitors built on it
+#     expect;
+#   - a release upgraded with --reuse-values keeps an older chart's defaults,
+#     both on (stale-defaults-notes_test.yaml checks it is told);
+#   - an upgrade that took this chart's defaults is told how to keep them; a
+#     fresh install, which never had them, is not.
+suite: the node collector leaves cAdvisor and the nodes' OS metrics off by default
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.ingestionKey: ing-key-123
+tests:
+  # --- Defaults ---------------------------------------------------------------
+  - it: scrapes neither cAdvisor nor the node's OS by default, only the kubelet
+    template: templates/configmap-daemonset.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  prometheus/cadvisor:$'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'metrics_path: /metrics/cadvisor'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  (?:host_metrics|hostmetrics):$'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'root_path: /host'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^    metrics:\n      receivers:\n        - kubelet_stats\n      processors:$'
+
+  - it: mounts none of the node's root filesystem, /proc or /sys by default
+    template: templates/daemonset.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-root
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-proc
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-sys
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            mountPath: /host/
+          any: true
+      # Pod logs are still read from the node.
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: varlogpods
+            hostPath:
+              path: /var/log/pods
+
+  # --- Turned on, as before ---------------------------------------------------
+  - it: turned on, scrapes the kubelet's cAdvisor for the three metrics every 30s
+    template: templates/configmap-daemonset.yaml
+    set:
+      cadvisor.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  prometheus/cadvisor:\n    config:\n      scrape_configs:\n        - job_name: cadvisor\n          scrape_interval: 30s\n          scheme: https\n          metrics_path: /metrics/cadvisor$'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'regex: "\^\(container_cpu_cfs_throttled_seconds_total\|container_cpu_cfs_periods_total\|container_oom_events_total\)\$"\n\s+action: keep\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^    metrics:\n      receivers:\n        - kubelet_stats\n        - prometheus/cadvisor\n      processors:$'
+
+  - it: turned on, reads the node's OS metrics every 30s, with system.cpu.time per CPU
+    template: templates/configmap-daemonset.yaml
+    set:
+      hostMetrics.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  host_metrics:\n    collection_interval: 30s\n    root_path: /host$'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^          system\.cpu\.time:\n            attributes: \[cpu, state\]$'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^    metrics:\n      receivers:\n        - kubelet_stats\n        - host_metrics\n      processors:$'
+
+  - it: turned on, mounts the node's root filesystem, /proc and /sys read-only for them
+    template: templates/daemonset.yaml
+    set:
+      hostMetrics.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-root
+            hostPath:
+              path: /
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: host-root
+            mountPath: /host/
+            readOnly: true
+            mountPropagation: HostToContainer
+
+  - it: keeps both on a release upgraded with --reuse-values from 14.0.10, whose defaults had them on
+    templates:
+      - templates/configmap-daemonset.yaml
+      - templates/daemonset.yaml
+    release:
+      upgrade: true
+    values:
+      - values/reuse-values-14.0.10.yaml
+    asserts:
+      # 14.0.10's collector, 0.96.0, under its own component names.
+      - template: templates/configmap-daemonset.yaml
+        matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^    metrics:\n      receivers:\n        - kubeletstats\n        - prometheus/cadvisor\n        - hostmetrics\n      processors:$'
+      - template: templates/daemonset.yaml
+        contains:
+          path: spec.template.spec.volumes
+          content:
+            name: host-root
+            hostPath:
+              path: /
+
+  # --- What the notes say -----------------------------------------------------
+  - it: tells an upgrade that took this chart's defaults what is off, and how to keep it
+    template: templates/NOTES.txt
+    release:
+      upgrade: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "\n\nOff by default, as no OneUptime page or monitor template reads them:\n  - cAdvisor: CFS throttling and OOM kill counters \\(cadvisor\\.enabled\\)\n  - Per-node OS metrics: disk I/O, filesystem inodes, NIC errors, paging, load average \\(hostMetrics\\.enabled\\)\nOlder charts collected them by default\\. To collect them for charts and\nmonitors of your own:\n  helm upgrade oneuptime-agent oneuptime/kubernetes-agent -n oneuptime --reset-then-reuse-values --set cadvisor\\.enabled=true --set hostMetrics\\.enabled=true\n\n"
+      - notMatchRegexRaw:
+          pattern: "\n  - cAdvisor: CFS throttling and OOM kill counters \\(kubelet /metrics/cadvisor\\)\n"
+      - notMatchRegexRaw:
+          pattern: "\n  - Per-node OS metrics \\(disk I/O"
+
+  - it: says nothing about them to a fresh install, which never had them
+    template: templates/NOTES.txt
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Off by default, as no OneUptime page"
+      - notMatchRegexRaw:
+          pattern: "cadvisor\\.enabled|hostMetrics\\.enabled"
+
+  - it: lists them as collected, and nothing as off, when both are on
+    template: templates/NOTES.txt
+    release:
+      upgrade: true
+    set:
+      cadvisor.enabled: true
+      hostMetrics.enabled: true
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Off by default, as no OneUptime page"
+      - matchRegexRaw:
+          pattern: "\n  - cAdvisor: CFS throttling and OOM kill counters \\(kubelet /metrics/cadvisor\\)\n"
+      - matchRegexRaw:
+          pattern: "\n  - Per-node OS metrics \\(disk I/O, filesystem inodes, NIC errors, paging, load average\\)\n"
+
+  - it: names only the one left off
+    template: templates/NOTES.txt
+    release:
+      upgrade: true
+    set:
+      cadvisor.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "\nOff by default, as no OneUptime page or monitor template reads them:\n  - Per-node OS metrics: disk I/O, filesystem inodes, NIC errors, paging, load average \\(hostMetrics\\.enabled\\)\nOlder charts"
+      - matchRegexRaw:
+          pattern: "\n  helm upgrade oneuptime-agent oneuptime/kubernetes-agent -n oneuptime --reset-then-reuse-values --set hostMetrics\\.enabled=true\n"
+      - notMatchRegexRaw:
+          pattern: "--set cadvisor\\.enabled=true"
+
+  - it: names no OS metrics where the preset refuses hostPath, as they cannot run there
+    template: templates/NOTES.txt
+    release:
+      upgrade: true
+    set:
+      preset: gke-autopilot
+    asserts:
+      - matchRegexRaw:
+          pattern: "\nOff by default, as no OneUptime page or monitor template reads them:\n  - cAdvisor: CFS throttling and OOM kill counters \\(cadvisor\\.enabled\\)\nOlder charts"
+      - notMatchRegexRaw:
+          pattern: "hostMetrics\\.enabled"
+
+  - it: names neither on EKS Fargate, which runs no node collector
+    template: templates/NOTES.txt
+    release:
+      upgrade: true
+    set:
+      preset: eks-fargate
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "Off by default, as no OneUptime page"

@@ -9,6 +9,7 @@ import { formatPercent } from "../../NetworkDevice/DeviceDiagnosticsViewModel";
 import { formatMilliseconds } from "../../../Utils/Milliseconds";
 import React, { FunctionComponent, ReactElement } from "react";
 import NetworkPathView from "./NetworkPathView";
+import PingFallbackFacts from "./PingFallbackFacts";
 import ProbeAttemptsView from "./ProbeAttemptsView";
 import SummaryErrorFacts from "./SummaryErrorFacts";
 import { SummaryFact, SummaryFacts, SummaryView } from "./SummaryFacts";
@@ -79,6 +80,12 @@ const PingMonitorView: FunctionComponent<ComponentProps> = (
       </SummaryFacts>
 
       <SummaryErrorFacts probeMonitorResponse={props.probeMonitorResponse} />
+
+      {/*
+       * A probe that cannot ping checked it over TCP port 80: says so, and
+       * why (#12955).
+       */}
+      <PingFallbackFacts probeMonitorResponse={props.probeMonitorResponse} />
 
       {pingResponse && (
         <SummaryFacts dataTestId="ping-monitor-packet-facts">

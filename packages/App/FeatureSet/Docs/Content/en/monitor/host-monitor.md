@@ -268,6 +268,7 @@ The query has no **Group by**. Each check then reads the fullest disk only, and 
 ## Next steps
 
 :::cards
+- [Hosts Without an Agent](/docs/telemetry/hosts-agentless): Monitor Linux, Windows, SNMP, or bare-metal BMC hosts from a probe without an agent.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Install and configure the collector this monitor reads.
 - [Server / VM Monitor](/docs/monitor/server-monitor): The agent-push monitor for machines.
 - [Metrics Monitor](/docs/monitor/metrics-monitor): Alert on any metric, across hosts and services.

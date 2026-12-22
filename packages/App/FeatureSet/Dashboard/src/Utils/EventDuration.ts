@@ -265,6 +265,25 @@ export function getResolvedAtByEventId(
 }
 
 /**
+ * What an alerts or incidents list's Resolved column shows for a row
+ * (#13650): when it was resolved this time (getResolvedAtByEventId), once it
+ * is resolved and its timeline has been read. Nothing while it is not
+ * resolved, nor while that is still being read: the quiet dash, as its
+ * Duration waits too.
+ */
+export function getResolvedAtShown(data: {
+  isResolved: boolean;
+  isLoading: boolean;
+  resolvedAt: Date | undefined;
+}): Date | undefined {
+  if (!data.isResolved || data.isLoading || !data.resolvedAt) {
+    return undefined;
+  }
+
+  return data.resolvedAt;
+}
+
+/**
  * Return an event's completion date only when its latest state is resolved:
  * the moment it became resolved this time. `resolvedStateIds` are the
  * project's states that count as resolved - its resolved state and any

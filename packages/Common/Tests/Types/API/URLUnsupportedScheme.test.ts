@@ -137,12 +137,8 @@ describe("URL — reads still tolerate an unsupported scheme already stored", ()
   });
 
   test("but it can never be written back", () => {
-    const transformer: {
-      to: (value: unknown) => unknown;
-    } = URL.getDatabaseTransformer() as { to: (value: unknown) => unknown };
-
     expect(() => {
-      return transformer.to(URL.fromStringLenient("ftp://files.example.com/x"));
+      return URL.toDatabase(URL.fromStringLenient("ftp://files.example.com/x"));
     }).toThrow(BadDataException);
   });
 });

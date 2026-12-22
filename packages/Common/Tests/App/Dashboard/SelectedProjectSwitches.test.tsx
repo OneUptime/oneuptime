@@ -32,6 +32,7 @@ import { getJestSpyOn } from "../../Spy";
 
 const getItemMock: MockFunction = getJestMockFunction();
 const updateByIdMock: MockFunction = getJestMockFunction();
+const createOrUpdateMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -43,6 +44,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       updateById: (...args: Array<unknown>): unknown => {
         return updateByIdMock(...args);
       },
+      createOrUpdate: (...args: Array<unknown>): unknown => {
+        return createOrUpdateMock(...args);
+      },
     },
   };
 });
@@ -50,15 +54,26 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 import {
   followSelectedProjectSwitches,
   getProjectWithSwitchedColumn,
+  mergeSavedProjectDetails,
   SELECTED_PROJECT_SWITCH_COLUMNS,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/SelectedProjectSwitches";
+import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";
+import ProjectSettingsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/ProjectSettings";
+import Route from "../../../Types/API/Route";
+import Permission from "../../../Types/Permission";
+import GlobalEvents from "../../../UI/Utils/GlobalEvents";
+import Navigation from "../../../UI/Utils/Navigation";
+import PermissionUtil from "../../../UI/Utils/Permission";
+import Toast, { ToastItem } from "../../../UI/Utils/Toast";
 import useSelectedProjectSwitches from "../../../../App/FeatureSet/Dashboard/src/Utils/UseSelectedProjectSwitches";
 import MonitorGroupsSwitchRow from "../../../../App/FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupsSwitchRow";
 import {
   MONITOR_GROUPS_SWITCH_COLUMN,
   MONITOR_GROUPS_SWITCH_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupsSwitchCopy";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "../../../Models/DatabaseModels/Project";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { announceModelSwitchSaved } from "../../../UI/Components/ModelSwitch/ModelSwitchEvents";
 import PermissionGate, {
@@ -423,5 +438,132 @@ describe("the Monitor Groups switch and the menus", () => {
       "Monitor Groups",
     );
     expect(updateByIdMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("zero-reload project rename in Settings > Project (#11991)", () => {
+  test("mergeSavedProjectDetails updates name while keeping existing project columns intact", () => {
+    const existing: Project = makeProject(PROJECT_ID, true);
+    existing.enableAi = true;
+
+    const savedPartial: Project = new Project();
+    savedPartial._id = PROJECT_ID;
+    savedPartial.name = "Acme Platform";
+
+    const merged: Project = mergeSavedProjectDetails(existing, savedPartial);
+
+    expect(merged).not.toBe(existing);
+    expect(merged.name).toBe("Acme Platform");
+    expect(merged._id?.toString()).toBe(PROJECT_ID);
+    expect(merged.paymentProviderPlanId).toBe("plan_growth");
+    expect(merged.isFeatureFlagMonitorGroupsEnabled).toBe(true);
+    expect(merged.enableAi).toBe(true);
+  });
+
+  test("saving Project Details updates ProjectUtil and dispatches PROJECT_UPDATED without calling Navigation.reload", async () => {
+    Toast.dismissAll();
+    const initialProject: Project = makeProject(PROJECT_ID, true);
+    const setCurrentProjectSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      ProjectUtil,
+      "setCurrentProject",
+    ).mockImplementation(() => {});
+    getJestSpyOn(ProjectUtil, "getCurrentProject").mockReturnValue(
+      initialProject,
+    );
+    getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
+      new ObjectID(PROJECT_ID),
+    );
+    getJestSpyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: true,
+    });
+    getJestSpyOn(PermissionGate, "checkColumnUpdate").mockReturnValue({
+      isAllowed: true,
+    });
+    getJestSpyOn(PermissionUtil, "getAllPermissions").mockReturnValue([
+      Permission.ProjectOwner,
+    ]);
+    getJestSpyOn(PermissionUtil, "getProjectPermissions").mockReturnValue(null);
+    getJestSpyOn(ProjectUtil, "getCurrentPlan").mockReturnValue(null);
+    const reloadSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      Navigation,
+      "reload",
+    ).mockImplementation(() => {});
+    const updatedEvents: Array<Project> = [];
+    const listener: (event: CustomEvent) => void = (
+      event: CustomEvent,
+    ): void => {
+      const payload: JSONObject | undefined = event?.detail?.project as
+        | JSONObject
+        | undefined;
+      if (payload) {
+        updatedEvents.push(BaseModel.fromJSON(payload, Project) as Project);
+      }
+    };
+    GlobalEvents.addEventListener(EventName.PROJECT_UPDATED, listener);
+
+    const renamedProject: Project = makeProject(PROJECT_ID, true);
+    renamedProject.name = "Renamed Acme";
+    getItemMock.mockResolvedValue(initialProject);
+    updateByIdMock.mockResolvedValue({ data: renamedProject });
+    createOrUpdateMock.mockResolvedValue({ data: renamedProject });
+
+    try {
+      render(
+        <ProjectSettingsPage
+          pageRoute={new Route("/dashboard/settings")}
+          currentProject={initialProject}
+          hasPaymentMethod={true}
+        />,
+      );
+
+      await act(async () => {
+        for (let i: number = 0; i < 6; i++) {
+          await Promise.resolve();
+        }
+      });
+
+      const editButton: HTMLElement = screen.getByRole("button", {
+        name: /Edit/i,
+      });
+      await act(async () => {
+        fireEvent.click(editButton);
+        for (let i: number = 0; i < 6; i++) {
+          await Promise.resolve();
+        }
+      });
+
+      const nameInput: HTMLElement =
+        screen.getByPlaceholderText("Project Name");
+      await act(async () => {
+        fireEvent.change(nameInput, { target: { value: "Renamed Acme" } });
+      });
+
+      const saveButton: HTMLElement = screen.getByRole("button", {
+        name: /Save/i,
+      });
+      await act(async () => {
+        fireEvent.click(saveButton);
+        for (let i: number = 0; i < 8; i++) {
+          await Promise.resolve();
+        }
+      });
+
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(setCurrentProjectSpy).toHaveBeenCalledTimes(1);
+      const updated: Project = setCurrentProjectSpy.mock
+        .calls[0]![0] as Project;
+      expect(updated.name).toBe("Renamed Acme");
+      expect(updated.paymentProviderPlanId).toBe("plan_growth");
+      expect(updatedEvents).toHaveLength(1);
+      expect(updatedEvents[0]!.name).toBe("Renamed Acme");
+      expect(
+        Toast.getToasts().some((t: ToastItem): boolean => {
+          return t.title === "Changes saved";
+        }),
+      ).toBe(true);
+    } finally {
+      GlobalEvents.removeEventListener(EventName.PROJECT_UPDATED, listener);
+      Toast.dismissAll();
+    }
   });
 });

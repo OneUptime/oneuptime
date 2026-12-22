@@ -29,7 +29,16 @@ import useTranslateValue from "../../Utils/Translation";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import React, { ReactElement } from "react";
-import { DragDropContext, DropResult } from "react-beautiful-dnd";
+/*
+ * Type-only: a list that reorders its cards loads the library itself
+ * (DragAndDropLoader, #12416). Every model table imports this list for its
+ * cards view, and few lists drag a card.
+ */
+import type { DropResult } from "react-beautiful-dnd";
+import {
+  DragAndDropLibrary,
+  useDragAndDrop,
+} from "../DragAndDrop/DragAndDropLoader";
 
 export interface ComponentProps<T extends GenericObject> {
   data: Array<T>;
@@ -103,6 +112,13 @@ const List: ListFunction = <T extends GenericObject>(
   const { translateString } = useTranslateValue();
   const translator: Translator = useTranslator();
   const isCardSection: boolean = useIsCardSection();
+  /*
+   * The drag-and-drop library, loaded for a list that reorders its cards
+   * (DragAndDropLoader); null while it loads and for every other list.
+   */
+  const dragAndDrop: DragAndDropLibrary | null = useDragAndDrop(
+    Boolean(props.enableDragAndDrop),
+  );
   /*
    * A refetch with cards already on screen (pagination, sort, refresh - the
    * parent never clears `data` while fetching) keeps those cards visible and
@@ -242,9 +258,75 @@ const List: ListFunction = <T extends GenericObject>(
         dragDisabledReason={props.dragDisabledReason}
         itemToString={props.itemToString}
         listDetailOptions={props.listDetailOptions}
+        dragAndDrop={dragAndDrop}
       />
     );
   };
+
+  type GetListContentFunction = () => ReactElement;
+
+  /*
+   * Dims the stale cards while a refetch is in flight and blocks clicks on
+   * them - actions against data about to be replaced are a race.
+   */
+  const getListContent: GetListContentFunction = (): ReactElement => {
+    return (
+      <div
+        data-testid="list-content"
+        className={
+          isRefetchingWithData
+            ? "opacity-60 pointer-events-none transition-opacity duration-150"
+            : "transition-opacity duration-150"
+        }
+      >
+        {getListbody()}
+      </div>
+    );
+  };
+
+  type GetDraggableListContentFunction = () => ReactElement;
+
+  /*
+   * The cards, inside the library's context once it is there. Until then -
+   * and for a list whose cards stay where they are - they are drawn as they
+   * will look, grips included.
+   */
+  const getDraggableListContent: GetDraggableListContentFunction =
+    (): ReactElement => {
+      if (!dragAndDrop) {
+        return getListContent();
+      }
+
+      const DragDropContext: DragAndDropLibrary["DragDropContext"] =
+        dragAndDrop.DragDropContext;
+
+      return (
+        <DragDropContext
+          dragHandleUsageInstructions={
+            translateString(DRAG_HANDLE_USAGE_INSTRUCTIONS) ||
+            DRAG_HANDLE_USAGE_INSTRUCTIONS
+          }
+          onDragEnd={(result: DropResult) => {
+            // Index 0 is the top of the list: a drop there is a real move.
+            if (
+              !props.onDragDrop ||
+              !result.destination ||
+              result.destination.index === result.source.index
+            ) {
+              return;
+            }
+
+            props.onDragDrop(
+              result.draggableId,
+              result.destination.index,
+              result.source.index,
+            );
+          }}
+        >
+          {getListContent()}
+        </DragDropContext>
+      );
+    };
 
   return (
     <div data-testid="list-container">
@@ -271,44 +353,7 @@ const List: ListFunction = <T extends GenericObject>(
           />
         </div>
         <div className="">
-          <DragDropContext
-            dragHandleUsageInstructions={
-              translateString(DRAG_HANDLE_USAGE_INSTRUCTIONS) ||
-              DRAG_HANDLE_USAGE_INSTRUCTIONS
-            }
-            onDragEnd={(result: DropResult) => {
-              // Index 0 is the top of the list: a drop there is a real move.
-              if (
-                !props.onDragDrop ||
-                !result.destination ||
-                result.destination.index === result.source.index
-              ) {
-                return;
-              }
-
-              props.onDragDrop(
-                result.draggableId,
-                result.destination.index,
-                result.source.index,
-              );
-            }}
-          >
-            {/*
-             * Dims the stale cards while a refetch is in flight and blocks
-             * clicks on them - actions against data about to be replaced
-             * are a race.
-             */}
-            <div
-              data-testid="list-content"
-              className={
-                isRefetchingWithData
-                  ? "opacity-60 pointer-events-none transition-opacity duration-150"
-                  : "transition-opacity duration-150"
-              }
-            >
-              {getListbody()}
-            </div>
-          </DragDropContext>
+          {getDraggableListContent()}
           {/*
            * The footer used to run on into the card's bottom padding. With
            * it left out, the list's grey runs on there instead, so the card

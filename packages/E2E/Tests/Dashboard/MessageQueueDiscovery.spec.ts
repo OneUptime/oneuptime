@@ -31,8 +31,8 @@ import { createTelemetryIngestionKey } from "./Helpers/Telemetry";
  *     and a Service Bus queue that only Azure Monitor reports (created from
  *     broker metrics alone);
  *   - what must not does not: a RabbitMQ server-named `amq.gen-…` queue, a
- *     topic with fewer spans than MESSAGE_QUEUE_MIN_SPANS (3), and SERVER
- *     spans that carry messaging attributes.
+ *     topic with fewer than the 3 spans discovery needs, and SERVER spans
+ *     that carry messaging attributes.
  *
  * Then the discovered Kafka topic's Overview counts its spans and names both
  * sides, as a queue created by hand would.
@@ -293,7 +293,7 @@ test.describe.skip("Queues Discovery", () => {
                 ),
               ],
             }),
-            // Two spans only: below MESSAGE_QUEUE_MIN_SPANS, so no queue.
+            // Two spans only: below the 3 discovery needs, so no queue.
             ...spans({
               count: 2,
               name: `send ${ctx.rareTopic}`,

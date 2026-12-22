@@ -1,13 +1,13 @@
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ComponentMetadata, {
   ReturnValue,
 } from "Common/Types/Workflow/Component";
 import ComponentID from "Common/Types/Workflow/ComponentID";
 import Components from "Common/Types/Workflow/Components";
 import { MAX_INCOMING_EMAIL_TRIGGER_BODY_LENGTH } from "Common/Types/Workflow/IncomingEmailTrigger";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

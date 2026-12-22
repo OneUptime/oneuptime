@@ -27,6 +27,7 @@ flowchart TB
 ## Перед началом
 
 - **Node.js и npm** актуальной LTS-версии, чтобы установить CLI.
+- **Компьютер, для которого собрана CLI**: Linux на x64 или arm64 с любым дистрибутивом (включая Alpine, Debian 12 и Ubuntu 22.04), macOS на Intel или Apple silicon либо Windows на x64 или arm64.
 - **API-ключ вашего проекта.** Создайте его в **Настройки проекта → Расширенный → Ключи API** кнопкой **Создать: API-ключ**: см. [Создайте API-ключ](/docs/api-reference/api-reference#создайте-api-ключ).
 - **В OneUptime Cloud — план Growth или выше.** API-ключи проекта работают только на нём: см. [API-ключи и SCIM ниже их плана](/docs/api-reference/api-reference#api-ключи-и-scim-ниже-их-плана).
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+При установке пакет скачивает CLI, собранную для вашего компьютера, из релиза OneUptime на GitHub и сверяет её с контрольной суммой, которая хранится в пакете. За прокси он идёт через прокси, указанный в `HTTPS_PROXY` или в настройке npm `https-proxy`, а к хостам из `NO_PROXY` обращается напрямую. Без доступа к GitHub задайте в `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` зеркало с файлами релиза `oneuptime-cli-*` или в `ONEUPTIME_CLI_BINARY_PATH` путь к CLI, которую вы собрали сами.
 
 CLI выпускается вместе с OneUptime и имеет тот же номер версии. В самостоятельно размещённом OneUptime установите CLI той же версии, что и ваш OneUptime, чтобы её команды соответствовали записям вашего сервера:
 
@@ -74,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login` сохраняет ключ, ничего не спрашивая у OneUptime. `--check` спрашивает: он показывает проект ключа, версию вашего OneUptime и версию CLI, а также что установить, если они различаются. Если OneUptime отклоняет ключ, см. [Устранение неполадок](/docs/cli/authentication#устранение-неполадок).
+`login` проверяет ключ в OneUptime, прежде чем сохранить его. `--check` спрашивает: он показывает проект ключа, версию вашего OneUptime и версию CLI, а также что установить, если они различаются. Если OneUptime отклоняет ключ, см. [Устранение неполадок](/docs/cli/authentication#устранение-неполадок).
 
 ### Выведите свои инциденты
 
@@ -100,14 +103,14 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | Проверяет и сохраняет API-ключ и адрес как контекст | [Аутентификация](/docs/cli/authentication#вход) |
 | `oneuptime context list`, `use`, `current`, `delete` | Выводит, переключает, показывает и удаляет сохранённые контексты | [Аутентификация](/docs/cli/authentication#контексты) |
 | `oneuptime whoami` | Показывает URL и API-ключ, которые использует следующая команда, а с `--check` — принимает ли OneUptime ключ | [Аутентификация](/docs/cli/authentication#проверьте-что-будет-использовать-cli) |
-| `oneuptime doctor` | Проверяет учетные данные, доступность сервера, соответствие версий CLI и состояние администрирования | [Справочник команд](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Проверяет учетные данные, доступность сервера и соответствие версий CLI, а с главным API-ключом показывает, что нашли собственные проверки сервера | [Справочник команд](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Запрашивает или отслеживает журналы приложений с фильтрами по сервису, уровню или времени | [Справочник команд](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Выводит скрипт автодополнения оболочки для `bash`, `zsh` или `fish` | [Справочник команд](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Выводит скрипт автодополнения оболочки для `bash`, `zsh`, `fish` или `powershell` | [Справочник команд](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Записывает развёртывание или другое изменение для графиков и OneUptime AI | [Развёртывания и изменения](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Приводит проверки данных проекта в соответствие с файлом в вашем репозитории | [Справочник команд](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Отправляет артефакты проекта dbt после сборки в «Наблюдаемость данных» | [Справочник команд](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | Отправляет dSYM приложения iOS после сборки, чтобы его сбои и зависания читались по функциям | [Настройка для мобильных устройств](/docs/rum/mobile-setup#загружайте-файлы-dsym) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Работает с одним видом записей | [Операции с ресурсами](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | Работает с одним видом записей | [Операции с ресурсами](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Выводит поля ресурса и флаги, которые их задают | [Операции с ресурсами](/docs/cli/resource-operations#поля-ресурса) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Делает то же, что кнопки панели управления для инцидентов, оповещений и плановых обслуживаний | [Операции с ресурсами](/docs/cli/resource-operations#подтвердить-устранить-и-добавить-заметки) |
 | `oneuptime <resource> breakdown`, `export` | Разбивает облачные расходы за период или экспортирует их файлом FOCUS 1.2, для `cloud-cost` | [Отчёты и экспорт](/docs/telemetry/cloud-costs#отчёты-и-экспорт) |
@@ -124,8 +127,9 @@ oneuptime resources
 | `--api-key <key>` | API-ключ для этой команды вместо сохранённого |
 | `--url <url>` | Адрес вашего OneUptime для этой команды |
 | `--context <name>` | Сохранённый контекст для этой команды вместо текущего |
-| `-o, --output <format>` | `table`, `json` или `wide`: см. [Форматы вывода](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` или `wide`, `yaml`: см. [Форматы вывода](/docs/cli/output-formats) |
 | `--json` | То же, что `-o json` |
+| `-q, --quiet` | Выводит только идентификаторы ресурсов, по одному на строку |
 | `--no-color` | Выводит без цветов |
 | `-V, --version` | Выводит версию CLI |
 | `-h, --help` | Показывает справку по команде |

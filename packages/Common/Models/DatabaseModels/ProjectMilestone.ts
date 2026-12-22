@@ -4,8 +4,6 @@ import Route from "../../Types/API/Route";
 import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -14,7 +12,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One activation milestone a project reached, and when (issue #6830): the
@@ -66,10 +63,6 @@ const READ_PERMISSIONS: Array<Permission> = [
  * A milestone is kept once per project. Also how every read finds a
  * project's milestones (projectId leads), so the table needs no other index.
  */
-@Index(["projectId", "milestone"], { unique: true })
-@Entity({
-  name: "ProjectMilestone",
-})
 export default class ProjectMilestone extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -83,18 +76,6 @@ export default class ProjectMilestone extends BaseModel {
     title: "Project",
     description: "The project that reached this milestone.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -108,11 +89,6 @@ export default class ProjectMilestone extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project that reached this milestone.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -130,11 +106,6 @@ export default class ProjectMilestone extends BaseModel {
     example: ActivationMilestone.FirstMonitorCreated,
     allowedValues: Object.values(ActivationMilestone),
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public milestone?: ActivationMilestone = undefined;
 
   @ColumnAccessControl({
@@ -148,10 +119,6 @@ export default class ProjectMilestone extends BaseModel {
     title: "Reached At",
     description: "When the project first reached this milestone.",
     example: "2026-11-11T09:30:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public reachedAt?: Date = undefined;
 
@@ -173,11 +140,6 @@ export default class ProjectMilestone extends BaseModel {
     description:
       "Whether this milestone was filled in afterwards from the data the project already had, rather than recorded when it happened.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public wasBackfilled?: boolean = undefined;
 }

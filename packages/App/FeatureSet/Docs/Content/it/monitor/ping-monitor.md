@@ -11,7 +11,7 @@ Un monitor ping controlla che un host risponda al ping (richieste di eco ICMP) e
 
 ## Come funziona
 
-A ogni controllo una sonda invia cinque richieste di eco all'host. Se torna almeno una risposta, l'host è online, e la sonda registra il tempo medio di andata e ritorno come tempo di risposta, insieme alla perdita di pacchetti, al jitter e alle risposte più veloce e più lenta. Se non torna alcuna risposta, la sonda riprova, fino al numero di nuovi tentativi che consentite. OneUptime passa poi il risultato attraverso i criteri del monitor.
+A ogni controllo una sonda invia cinque richieste di eco all'host, a un quinto di secondo l'una dall'altra. Se torna almeno una risposta, l'host è online, e la sonda registra il tempo medio di andata e ritorno come tempo di risposta, insieme alla perdita di pacchetti, al jitter e alle risposte più veloce e più lenta. Se non torna alcuna risposta, la sonda riprova, fino al numero di nuovi tentativi che consentite. OneUptime passa poi il risultato attraverso i criteri del monitor.
 
 ```mermaid title="Un controllo di un host"
 flowchart TB
@@ -68,7 +68,7 @@ Mantenete o cambiate le **Sonde** e l'**Intervallo di monitoraggio** (parte da *
 | Campo | Predefinito | Cosa inserire |
 | --- | --- | --- |
 | **Hostname o indirizzo IP** | Nessuno | L'host da pingare, come `example.com`, `192.168.1.1` o `2001:db8::1`. Un nome host viene risolto a ogni controllo, quindi il monitor segue i cambiamenti DNS. |
-| **Timeout della richiesta (secondi)** (sotto **Altri campi**) | `60` | Quanto attendere una risposta a ogni tentativo. Il massimo è 60 secondi. |
+| **Timeout della richiesta (secondi)** (sotto **Altri campi**) | `5` | Quanto attendere una risposta a ogni tentativo, dopo la sua ultima richiesta di eco. Il massimo è 60 secondi. |
 | **Tentativi in caso di errore** (sotto **Altri campi**) | Il predefinito della sonda, di solito `3` | Quante volte ritentare un tentativo fallito. Il massimo è 3. |
 
 **Tentativi in caso di errore** conta i nuovi tentativi _dopo_ il primo, quindi `0` esegue il controllo una volta e `2` fino a tre volte. Se lasciato vuoto, usa il predefinito della sonda: 3, a meno che `PROBE_MONITOR_RETRY_LIMIT` della sonda non dica altro. Ogni errore viene ritentato, timeout compresi, con una pausa di un secondo tra i tentativi. Anche un controllo riuscito le cui risposte hanno impiegato più di 10 secondi viene ricontrollato.
@@ -139,6 +139,8 @@ Per avvisare solo quando la latenza resta alta, attivate **Valuta questo criteri
 
 :::details L'host è attivo, ma il monitor lo dà offline
 L'host, o un firewall davanti a esso, non risponde alle richieste di eco ICMP della sonda. Molti server e reti cloud scartano il ping per impostazione predefinita. Consentite le richieste di eco ICMP dalle sonde, oppure sorvegliate invece un servizio sull'host con un [monitor porta](/docs/monitor/port-monitor). **Percorso di rete al momento dell'errore**, sul controllo fallito, mostra fin dove è arrivato il percorso.
+
+Se il risultato del controllo mostra **Controllato con**, la sonda non ha potuto inviare ping e ha controllato invece la porta TCP `80`, quindi un host che risponde ai ping ma non ha nulla sulla porta `80`, come un router, risulta offline. Eseguite il monitor su una sonda che può inviare ping.
 :::
 
 :::details Il controllo fallisce con «This probe could not resolve» per l'host
@@ -147,6 +149,8 @@ Il server DNS della sonda non conosce il nome host. Controllate il nome, oppure 
 
 :::details Perdita di pacchetti e jitter sono vuoti
 La sonda che ha eseguito il controllo non può inviare ping, quindi ha controllato invece la porta TCP `80`, che non misura né l'una né l'altro. Eseguite il monitor su una sonda autorizzata a inviare ICMP.
+
+Il risultato del controllo lo indica in **Controllato con**, con il motivo della sonda. Per restituire i ping a una [sonda personalizzata](/docs/probe/custom-probe), concedete al suo container `CAP_NET_RAW` o impostate `net.ipv4.ping_group_range`, poi riavviatela; dove la sua rete blocca l'ICMP, consentite l'ICMP in uscita da essa. La pagina della sonda mostra in **Autocontrolli** se può inviare ping. Una sonda globale è gestita da chi gestisce il vostro server OneUptime, non dal vostro progetto, quindi il suo risultato non indica alcun motivo: scegliete un'altra sonda in **Configurazione → Sonde e intervallo**, ad esempio una sonda personalizzata in grado di inviare ping.
 :::
 
 ## Passaggi successivi

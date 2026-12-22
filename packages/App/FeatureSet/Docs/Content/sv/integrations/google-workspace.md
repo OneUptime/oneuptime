@@ -5,7 +5,7 @@ Importera granskningsloggarna i [Google Workspace](https://workspace.google.com)
 :::cards
 - [Konfigurera anslutningen](#konfigurera-anslutningen): Ett tjänstkonto, domänomfattande delegering och anslutningens formulär.
 - [Vad som importeras](#vad-som-importeras): Vilka aktiviteter, och hur var och en blir en säkerhetshändelse.
-- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar med 2 timmar.
+- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och hur den läser om det som Google gör läsbart för sent.
 - [Felsökning](#felsökning): Vad varje fel betyder och vad du ska ändra.
 :::
 
@@ -84,7 +84,7 @@ Regelbibliotekets regler för Google Workspace läser dem så som de importeras 
 
 - **Aktiviteter läses efter när de inträffade.** Reports API har ingen annan tid att lista dem efter, och Google dokumenterar att dess loggar kommer minuter till timmar för sent.
 - **Den första avsökningen ser 24 timmar bakåt**, så att en ny anslutning direkt visar sina senaste aktiviteter.
-- **Varje senare avsökning börjar 120 minuter före den sparade markören**, så en aktivitet som Google gör läsbar upp till 2 timmar för sent läses vid nästa avsökning, och dubbletter tas bort efter varje händelses ID inom projektet. En som kommer senare än så läses inte av avsökningen, utom OAuth-tokenaktivitet, som enligt Google kan komma upp till några timmar för sent: var 6:e timme läser en avsökning även dagen före sitt fönster igen för den, högst 5 sidor, och dess kontroll **Read late OAuth token activity** visar vad den hittade. För de andra loggarna importerar du tidsintervallet från **Diagnostik**.
+- **Varje senare avsökning börjar 5 minuter före den sparade markören**, eftersom Google anger att de flesta av dess loggar blir läsbara inom ett par minuter, och dubbletter tas bort efter varje händelses ID inom projektet. Kontosäkerhetsaktivitet, som enligt Google tar längre tid, läses från en timme före markören, så en som Google gör läsbar upp till en timme för sent läses vid nästa avsökning. En gång i timmen läser en avsökning även de 3 timmarna före markören igen, och dess kontroll **Read late records** visar vad den hittade, så varje aktivitet som Google gör läsbar upp till 2 timmar för sent läses inom ungefär en timme. OAuth-tokenaktivitet, som enligt Google kan komma upp till några timmar för sent, läses också längre bakåt: var 6:e timme läser en avsökning dagen före sitt fönster igen för den, högst 5 sidor, och dess kontroll **Read late OAuth token activity** visar vad den hittade. En aktivitet som kommer senare än så läses inte av avsökningen; importera dess tidsintervall från **Diagnostik**.
 - **En avsökning läser högst 24 timmar förbi markören.** En anslutning vars markör har hamnat efter kommer ikapp i en serie fönster på 24 timmar.
 - **Drive läses en händelse i taget**, eftersom Drive registrerar varje fil som någon öppnar. När Google avvisar loggen för Drive varnar körningen, och de andra loggarna importeras fortfarande.
 - **En misslyckad körning ändrar ingenting.** Efter ett nätverksfel, eller en felstatus från Google, förblir markören och fönsterlängden som de var, och nästa avsökning läser samma fönster igen. Det enda undantaget är en begäran som fick tidsgräns: markören stannar, men nästa fönster är hälften så långt, eftersom ett fönster som är för tungt för att besvaras i tid skulle få tidsgräns vid varje försök.

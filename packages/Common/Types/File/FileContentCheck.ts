@@ -115,6 +115,65 @@ const PCAP_SIGNATURES: Array<Array<number>> = [
   [0x0a, 0x0d, 0x0d, 0x0a],
 ];
 
+// The ISO base media brands of an MP4 video container.
+const MP4_BRANDS: ReadonlyArray<string> = [
+  "isom",
+  "iso2",
+  "iso3",
+  "iso4",
+  "iso5",
+  "iso6",
+  "mp41",
+  "mp42",
+  "avc1",
+  "M4V ",
+  "m4v ",
+  "M4VH",
+  "M4VP",
+  "f4v ",
+  "dash",
+  "msdh",
+  "msix",
+  "mp71",
+  "mmp4",
+  "3gp4",
+  "3gp5",
+  "3gp6",
+  "3g2a",
+  "av01",
+  "hev1",
+  "hvc1",
+  "MSNV",
+  "qt  ",
+];
+
+// Classic QuickTime top-level atoms for .mov files written without an ftyp box.
+const QUICKTIME_ATOMS: ReadonlyArray<string> = [
+  "moov",
+  "mdat",
+  "wide",
+  "free",
+  "skip",
+  "pnot",
+];
+
+const EBML_SIGNATURE: Array<number> = [0x1a, 0x45, 0xdf, 0xa3];
+const OGG_SIGNATURE: Array<number> = ascii("OggS");
+
+const isQuickTime: ContentRuleFunction = (head: Uint8Array): boolean => {
+  if (head.length < 8) {
+    return false;
+  }
+
+  const boxType: string = readAscii(head, 4, 4);
+
+  if (boxType === "ftyp") {
+    return readAscii(head, 8, 4) === "qt  ";
+  }
+
+  return QUICKTIME_ATOMS.includes(boxType);
+};
+
 // The ISO base media brands of an AVIF image, and of a HEIC/HEIF one.
 const AVIF_BRANDS: ReadonlyArray<string> = ["avif", "avis", "mif1", "msf1"];
 
@@ -348,6 +407,16 @@ const CONTENT_RULES: Partial<Record<string, ContentRuleFunction>> = {
   },
   [MimeType.ico]: (head: Uint8Array): boolean => {
     return startsWith(head, [0x00, 0x00, 0x01, 0x00]);
+  },
+  [MimeType.mp4]: (head: Uint8Array): boolean => {
+    return isHeif(head, MP4_BRANDS);
+  },
+  [MimeType.webm]: (head: Uint8Array): boolean => {
+    return startsWith(head, EBML_SIGNATURE);
+  },
+  [MimeType.mov]: isQuickTime,
+  [MimeType.ogv]: (head: Uint8Array): boolean => {
+    return startsWith(head, OGG_SIGNATURE);
   },
   [MimeType.pdf]: hasPdfHeader,
   [MimeType.rtf]: (head: Uint8Array): boolean => {

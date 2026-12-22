@@ -1,0 +1,112 @@
+suite: HPA scaling behavior defaults and overrides
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/app.yaml
+  - templates/worker.yaml
+tests:
+  - it: emits anti-flapping spec.behavior defaults on HorizontalPodAutoscaler
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: HorizontalPodAutoscaler
+    set:
+      autoscaling.enabled: true
+    asserts:
+      - equal:
+          path: spec.behavior.scaleDown.stabilizationWindowSeconds
+          value: 300
+      - equal:
+          path: spec.behavior.scaleDown.selectPolicy
+          value: Max
+      - equal:
+          path: spec.behavior.scaleDown.policies
+          value:
+            - type: Percent
+              value: 25
+              periodSeconds: 60
+      - equal:
+          path: spec.behavior.scaleUp.stabilizationWindowSeconds
+          value: 30
+      - equal:
+          path: spec.behavior.scaleUp.selectPolicy
+          value: Max
+      - equal:
+          path: spec.behavior.scaleUp.policies
+          value:
+            - type: Percent
+              value: 100
+              periodSeconds: 60
+            - type: Pods
+              value: 4
+              periodSeconds: 60
+
+  - it: lets global autoscaling.behavior override defaults including explicit zero stabilization
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: HorizontalPodAutoscaler
+    set:
+      autoscaling.enabled: true
+      autoscaling.behavior.scaleUp.stabilizationWindowSeconds: 0
+      autoscaling.behavior.scaleDown.stabilizationWindowSeconds: 600
+      autoscaling.behavior.scaleDown.selectPolicy: Min
+      autoscaling.behavior.scaleDown.policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120
+    asserts:
+      - equal:
+          path: spec.behavior.scaleUp.stabilizationWindowSeconds
+          value: 0
+      - equal:
+          path: spec.behavior.scaleDown.stabilizationWindowSeconds
+          value: 600
+      - equal:
+          path: spec.behavior.scaleDown.selectPolicy
+          value: Min
+      - equal:
+          path: spec.behavior.scaleDown.policies
+          value:
+            - type: Pods
+              value: 1
+              periodSeconds: 120
+
+  - it: lets per-service autoscaling.behavior override global behavior without affecting sibling tiers
+    set:
+      autoscaling.enabled: true
+      worker.enabled: true
+      autoscaling.behavior.scaleDown.stabilizationWindowSeconds: 420
+      worker.autoscaling.behavior.scaleDown.stabilizationWindowSeconds: 900
+      worker.autoscaling.behavior.scaleDown.policies:
+        - type: Percent
+          value: 10
+          periodSeconds: 180
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+        equal:
+          path: spec.behavior.scaleDown.stabilizationWindowSeconds
+          value: 420
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+        equal:
+          path: spec.behavior.scaleDown.stabilizationWindowSeconds
+          value: 900
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: HorizontalPodAutoscaler
+        equal:
+          path: spec.behavior.scaleDown.policies
+          value:
+            - type: Percent
+              value: 10
+              periodSeconds: 180

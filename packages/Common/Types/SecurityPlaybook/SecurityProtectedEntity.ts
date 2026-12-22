@@ -43,6 +43,7 @@ import NetworkAddressBlockUtil, {
 export const PROTECTED_ENTITY_TYPES: ReadonlyArray<SecurityEntityType> = [
   SecurityEntityType.User,
   SecurityEntityType.Host,
+  SecurityEntityType.Container,
   SecurityEntityType.IpAddress,
   SecurityEntityType.Domain,
   SecurityEntityType.FileHash,

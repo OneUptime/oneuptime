@@ -1,5 +1,6 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
+import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
@@ -175,11 +176,11 @@ function submit(page: Page): Locator {
   return dialog(page).getByTestId("modal-footer-submit-button");
 }
 
-// An entry of the Project Settings side menu (layout=page).
+// An entry of the Project Settings side menu (layout=page), matching its title even when it has a subtitle.
 function sideMenuLink(page: Page, title: string): Locator {
-  return page
-    .locator("aside[role='navigation']")
-    .getByRole("link", { name: title, exact: true });
+  return page.locator("aside[role='navigation']").getByRole("link", {
+    name: new RegExp(`^${escapeRegExp(title)}(?:\\s|$)`),
+  });
 }
 
 function tooltip(page: Page): Locator {
@@ -331,14 +332,31 @@ test.describe("Project Settings > AI > External MCP Servers", () => {
   }) => {
     await openCreate(page);
 
-    // What the server is for is optional, folded under More fields.
+    // What the server is for and its tool call timeout are optional, folded under More fields.
     await expect(
       dialog(page).getByPlaceholder("Production AWS account, read-only role"),
     ).toBeHidden();
     await expect(
+      dialog(page).getByTestId("external-mcp-server-tool-call-timeout"),
+    ).toBeHidden();
+    await expect(
       dialog(page).getByRole("button", { name: /More fields/ }),
     ).toContainText("Description");
+    await expect(
+      dialog(page).getByRole("button", { name: /More fields/ }),
+    ).toContainText("Tool Call Timeout (Seconds)");
     await shoot(page, "create-server-step");
+
+    await dialog(page)
+      .getByRole("button", { name: /More fields/ })
+      .click();
+    await expect(
+      dialog(page).getByTestId("external-mcp-server-tool-call-timeout"),
+    ).toBeVisible();
+    await shoot(page, "create-server-step-more-fields");
+    await dialog(page)
+      .getByRole("button", { name: /More fields/ })
+      .click();
 
     await fillServer(page, "AWS production", "https://mcp.aws.example.com/mcp");
 
@@ -367,10 +385,11 @@ test.describe("Project Settings > AI > External MCP Servers", () => {
      * cards: the same left edge and width, each under the one before, and
      * each card's description on one line.
      */
-    const boxes: Array<{ x: number; y: number; width: number }> = [];
-    for (const [value] of AUTH_CARDS_IN_ORDER) {
-      boxes.push((await card(page, value).boundingBox())!);
-    }
+    const boxes: Array<FrameBox> = await boxesInOneFrame(
+      AUTH_CARDS_IN_ORDER.map(([value]: [string, string]): Locator => {
+        return card(page, value);
+      }),
+    );
     for (const box of boxes.slice(1)) {
       expect(Math.abs(box.x - boxes[0]!.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(box.width - boxes[0]!.width)).toBeLessThanOrEqual(1);
@@ -992,7 +1011,7 @@ test.describe("Marking a kAgent tool read-only", () => {
     await expect(
       tools.getByTestId("external-mcp-server-tool-mark-hint"),
     ).toHaveText(
-      "The server doesn't say whether 2 tools only read. Mark the ones you know only read, and OneUptime AI can use them without asking.",
+      "The server doesn't say whether 4 tools only read. Mark the ones you know only read, and OneUptime AI can use them without asking.",
     );
 
     const resources: Locator = toolRow(tools, "k8s_get_resources");
@@ -1045,12 +1064,12 @@ test.describe("Marking a kAgent tool read-only", () => {
     await expect(
       tools.getByTestId("external-mcp-server-tool-mark-hint"),
     ).toHaveText(
-      "The server doesn't say whether 1 tool only reads. If you know it does, mark it read-only, and OneUptime AI can use it without asking.",
+      "The server doesn't say whether 3 tools only read. Mark the ones you know only read, and OneUptime AI can use them without asking.",
     );
     await shoot(page, "mark-tool-marked");
   });
 
-  test("a marked tool says who marked it; a lapsed mark says the server changed the tool; one that can never be marked says why; nothing marks several", async ({
+  test("a marked tool says who marked it; a lapsed mark says the server changed the tool; a cautioned tool like invoke_agent warns and asks for explicit confirmation; nothing marks several", async ({
     page,
   }: {
     page: Page;
@@ -1079,18 +1098,51 @@ test.describe("Marking a kAgent tool read-only", () => {
       events.getByRole("button", { name: "Mark Again" }),
     ).toBeVisible();
 
-    const deletion: Locator = toolRow(tools, "k8s_delete_resource");
-    await expect(deletion).toContainText(
-      "Can't be marked read-only: “delete” in its name says it changes things.",
-    );
-    await expect(deletion.getByRole("button")).toHaveCount(0);
-
-    // One tool at a time: no "mark all", and no boxes to tick several.
+    // One tool at a time: no "mark all", and no boxes to tick several on the card.
     await expect(page.getByRole("button", { name: /mark all/i })).toHaveCount(
       0,
     );
     await expect(tools.getByRole("checkbox")).toHaveCount(0);
     await shoot(page, "mark-tool-statuses");
+
+    // #11841: invoke_agent is no longer blocked by its name - the dialog warns and requires explicit confirmation.
+    const invokeAgent: Locator = toolRow(tools, "invoke_agent");
+    await expect(invokeAgent).toHaveAttribute("data-reads-only", "false");
+    await invokeAgent
+      .getByRole("button", { name: "Mark as Read-Only" })
+      .click();
+
+    const markDialog: Locator = page.getByRole("dialog");
+    await expect(markDialog.getByTestId("modal-title")).toHaveText(
+      "Mark invoke_agent as read-only?",
+    );
+    const caution: Locator = markDialog.getByTestId(
+      "mark-external-mcp-tool-caution",
+    );
+    await expect(caution).toContainText(
+      "This tool looks like it may change things",
+    );
+    await expect(caution).toContainText(
+      "“invoke” in its name suggests it may change things.",
+    );
+    const submitButton: Locator = markDialog.getByTestId(
+      "modal-footer-submit-button",
+    );
+    await expect(submitButton).toBeDisabled();
+    await shoot(page, "mark-tool-caution-dialog");
+
+    await markDialog
+      .getByTestId("mark-external-mcp-tool-caution-confirm")
+      .check();
+    await expect(submitButton).toBeEnabled();
+    await submitButton.click();
+    await expect(markDialog).toBeHidden();
+
+    await expect(invokeAgent).toHaveAttribute("data-reads-only", "true");
+    await expect(invokeAgent).toContainText("Reads only");
+    await expect(invokeAgent).toContainText(
+      "Marked read-only by Fixture Owner on",
+    );
   });
 
   test("Remove Mark takes the mark away at once, and the tool may change things again", async ({
@@ -1177,6 +1229,17 @@ test.describe("Marking a kAgent tool read-only", () => {
     await expect(page.getByRole("dialog")).toBeVisible();
     await expectNoSidewaysScroll(page);
     await shoot(page, "mark-tool-dialog-phone");
+    await page.getByTestId("modal-footer-close-button").click();
+
+    await toolRow(tools, "invoke_agent")
+      .getByRole("button", { name: "Mark as Read-Only" })
+      .click();
+    await expect(
+      page.getByTestId("mark-external-mcp-tool-caution"),
+    ).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await shoot(page, "mark-tool-caution-dialog-phone");
+    await page.getByTestId("modal-footer-close-button").click();
 
     await page.setViewportSize({ width: 1280, height: 900 });
     await open(page, `${KAGENT}&theme=dark`);
@@ -1185,6 +1248,17 @@ test.describe("Marking a kAgent tool read-only", () => {
       page.getByTestId("external-mcp-server-tools-card"),
     ).toBeVisible();
     await shoot(page, "mark-tool-statuses-dark");
+
+    await toolRow(
+      page.getByTestId("external-mcp-server-tools-card"),
+      "invoke_agent",
+    )
+      .getByRole("button", { name: "Mark as Read-Only" })
+      .click();
+    await expect(
+      page.getByTestId("mark-external-mcp-tool-caution"),
+    ).toBeVisible();
+    await shoot(page, "mark-tool-caution-dialog-dark");
   });
 });
 

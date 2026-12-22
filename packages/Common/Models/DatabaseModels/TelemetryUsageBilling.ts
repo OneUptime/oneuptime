@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -22,7 +20,6 @@ import {
   PROJECT_TELEMETRY_USAGE_READ_PERMISSIONS,
   PROJECT_USAGE_READ_PERMISSIONS,
 } from "../../Utils/Project/ProjectBilling";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 export const DEFAULT_RETENTION_IN_DAYS: number = 15;
 
@@ -60,10 +57,18 @@ const COST_READ_PERMISSIONS: ReadonlyArray<Permission> =
  * cleanup deletes the days past their retention: all by createdAt, which is
  * the UTC day the usage is for.
  */
-@Index(["createdAt"])
-@Entity({
-  name: "TelemetryUsageBilling",
-})
+/*
+ * Whether a project has usage staged for a day of the staging window: the
+ * daily usage report asks it of each page of projects before it visits any
+ * (ee MeteredReportVisits, #12340), and reads only the project's rows of
+ * those days, not every row it ever had.
+ */
+/*
+ * The usage never reported that costs something: the daily usage report
+ * visits each project that holds any (ee MeteredReportVisits, #12340). It
+ * holds few rows, as usage is reported the day it is staged, and none where
+ * billing is off.
+ */
 export default class TelemetryUsageBilling extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -78,18 +83,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -97,7 +90,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -105,11 +97,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -126,11 +113,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     description: "Day of the month this usage billing was generated for",
     example: "12-12-2025",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public day?: string = undefined; // this is of format DD-MM-YYYY
 
   @ColumnAccessControl({
@@ -146,11 +128,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     title: "Product Type",
     description: "Product Type this usage billing was generated for",
     example: "Logs",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public productType?: ProductType = undefined;
 
@@ -170,12 +147,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     defaultValue: DEFAULT_RETENTION_IN_DAYS,
     example: 30,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
-    default: DEFAULT_RETENTION_IN_DAYS,
-  })
   public retainTelemetryDataForDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -190,11 +161,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     title: "Data Ingested (in GB)",
     description: "Data Ingested in GB this usage billing was generated for",
     example: 125.5,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: Decimal.getDatabaseTransformer(),
   })
   public dataIngestedInGB?: Decimal = undefined;
 
@@ -226,11 +192,6 @@ export default class TelemetryUsageBilling extends BaseModel {
       "How much of the data ingested was exceptions. Set on a Traces row, which is billed for its spans and the exceptions found in them, and on a Logs row, which is billed for its log records and the exceptions found in them; empty on a row counted before exceptions were counted apart.",
     example: 2.5,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: Decimal.getDatabaseTransformer(),
-  })
   public exceptionDataIngestedInGB?: Decimal = undefined;
 
   @ColumnAccessControl({
@@ -245,11 +206,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     title: "Total Cost in USD",
     description: "Total Cost in USD this usage billing was generated for",
     example: 45.99,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: Decimal.getDatabaseTransformer(),
   })
   public totalCostInUSD?: Decimal = undefined;
 
@@ -267,11 +223,6 @@ export default class TelemetryUsageBilling extends BaseModel {
       "Whether this usage billing was reported to billing provider or not (eg Stripe)",
     example: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isReportedToBillingProvider?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -287,26 +238,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     description: "Relation to Service Resource in which this object belongs",
     example: "d4e5f6a7-b8c9-0123-def1-234567890123",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * No DB-level foreign key. Telemetry that arrives without a
-       * service.name is metered against a synthetic "unattributed"
-       * bucket whose primaryEntityId is the projectId (ServiceType.Unknown),
-       * which has no matching Service row — a FK would reject those
-       * billing rows. The relation is kept for read-side joins; it
-       * resolves to null for the unattributed bucket and the UI renders
-       * a synthetic "Unknown Service" in its place.
-       */
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "primaryEntityId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl({
@@ -314,18 +245,12 @@ export default class TelemetryUsageBilling extends BaseModel {
     read: [...USAGE_READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Service ID",
     description: "ID of your Service resource where this object belongs",
     example: "d4e5f6a7-b8c9-0123-def1-234567890123",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public primaryEntityId?: ObjectID = undefined;
 
@@ -343,11 +268,6 @@ export default class TelemetryUsageBilling extends BaseModel {
       "Resource type that produced this telemetry (e.g. OpenTelemetry service, Host, DockerHost, KubernetesCluster, or Unknown for unattributed telemetry).",
     example: "OpenTelemetry",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public primaryEntityType?: ServiceType = undefined;
 
   @ColumnAccessControl({
@@ -364,11 +284,30 @@ export default class TelemetryUsageBilling extends BaseModel {
       "When this usage billing was reported to billing provider or not (eg Stripe)",
     example: "2025-12-12T10:00:00.000Z",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public reportedToBillingProviderAt?: Date = undefined;
+
+  /*
+   * The usage report this row was claimed for: set, with
+   * isReportedToBillingProvider, by the one statement that claims a
+   * report's rows before the payment provider is written to, and cleared
+   * again if the provider refuses the write. It is the idempotency key of
+   * the provider's usage record, so a row can always be traced to the
+   * charge it is in (TelemetryMeteredPlan, #12373).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ObjectID,
+    title: "Billing Report ID",
+    description:
+      "The usage report to the billing provider (eg Stripe) this usage was claimed for. It is the idempotency key of the usage record written to the provider.",
+    example: "b3c4d5e6-f7a8-4b9c-8d0e-1f2a3b4c5d6e",
+  })
+  public billingReportId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -384,18 +323,6 @@ export default class TelemetryUsageBilling extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -409,11 +336,6 @@ export default class TelemetryUsageBilling extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

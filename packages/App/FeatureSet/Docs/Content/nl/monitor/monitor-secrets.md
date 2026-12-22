@@ -33,7 +33,7 @@ De sonde die de controle uitvoert, ontvangt de waarde, dus een monitor die een g
 ### Een geheim toevoegen
 
 :::steps
-1. Ga naar **Monitoren → Instellingen → Geheimen** en klik op **Monitorgeheim aanmaken**.
+1. Ga naar **Monitoren → Instellingen → Uitgaande monitorgeheimen** en klik op **Monitorgeheim aanmaken**.
 2. Voer een **Naam** en de **Geheime waarde** in. De naam is waarnaar u verwijst, bijvoorbeeld `ApiKey`. Hij mag alleen letters, cijfers, koppeltekens (`-`) en underscores (`_`) bevatten, en geen twee geheimen in een project mogen dezelfde hebben. Gaat het om de configuratiesleutel voor tweefactorauthenticatie van een site, kies dan eerst **Eenmalige code (TOTP)** (zie [Aanmelden met een eenmalige code](#aanmelden-met-een-eenmalige-code)).
 3. Kies bij de stap **Toegang** welke monitoren het mogen gebruiken (zie de volgende sectie) en klik op **Monitorgeheim aanmaken**.
 :::
@@ -101,7 +101,7 @@ Wanneer u een monitor test voordat u hem opslaat, worden alleen geheimen ingevul
 Sommige sites vragen bij het aanmelden om een code uit een authenticator-app. Een geheim van het type **Eenmalige code (TOTP)** bevat de configuratiesleutel van die site, zodat een monitor zich kan aanmelden zoals u dat doet: overal waar de monitor het geheim gebruikt, maakt de sonde de huidige code met haar eigen klok, op het moment dat de controle die nodig heeft. De configuratiesleutel wordt versleuteld opgeslagen en nooit meer getoond, zoals elke geheime waarde, en wordt nooit in de monitor geschreven.
 
 1. Schakel tweefactorauthenticatie in voor het account waarmee de monitor zich aanmeldt. Toont de site een QR-code, vraag dan om de sleutel met de hand in te voeren, en kopieer de configuratiesleutel of de `otpauth://`-link.
-2. Ga naar **Monitoren → Instellingen → Geheimen**, klik op **Monitorgeheim aanmaken**, kies **Eenmalige code (TOTP)** en plak de sleutel of de link in **Configuratiesleutel**.
+2. Ga naar **Monitoren → Instellingen → Uitgaande monitorgeheimen**, klik op **Monitorgeheim aanmaken**, kies **Eenmalige code (TOTP)** en plak de sleutel of de link in **Configuratiesleutel**.
 3. Controleer of de **Huidige code** eronder overeenkomt met de code die uw authenticator-app nu toont, en kies daarna bij de stap **Toegang** welke monitoren het geheim mogen gebruiken, zoals bij elk geheim.
 
 | Wat u plakt | De codes die de monitor maakt |

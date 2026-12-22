@@ -228,7 +228,7 @@ Wat uw clouds kosten, naast de services die het uitgeven, voor de periode van he
 - **Uitsplitsen naar**: services, regio's, accounts of resources. De uitsplitsing van een kostenweergave toont haar groepen, en wat geen groep opneemt.
 - **Kostenbasis**: gefactureerd, geamortiseerd of netto. Leeg is het die van het project, waarmee Kosten opent.
 
-De cijfers staan in de valuta waarin de meeste van uw accounts worden gefactureerd. Om de widget te zien is nodig wat nodig is om Kosten te zien: ieder ziet wat hij mag lezen. Een openbaar dashboard toont alleen de titel. Zie [Cloudkosten en besparingen](/docs/telemetry/cloud-costs#rapporten-en-exports) voor rapporten en exports van dezelfde cijfers.
+De cijfers staan in de valuta waarin Kosten ze toont: die waarin de meeste van uw accounts worden gefactureerd, of Amerikaanse dollars waar hun clouds er genoeg van omrekenen. Om de widget te zien is nodig wat nodig is om Kosten te zien: ieder ziet wat hij mag lezen. Een openbaar dashboard toont alleen de titel. Zie [Cloudkosten en besparingen](/docs/telemetry/cloud-costs#rapporten-en-exports) voor rapporten en exports van dezelfde cijfers.
 
 ## Externe gegevensbronnen
 

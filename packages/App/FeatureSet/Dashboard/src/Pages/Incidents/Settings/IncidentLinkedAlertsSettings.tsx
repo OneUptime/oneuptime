@@ -8,13 +8,15 @@ import React, { FunctionComponent, ReactElement } from "react";
 
 export type ComponentProps = PageComponentProps;
 
-// The two Project switches this page edits, and the only page that edits them.
+// The three Project switches this page edits, and the only page that edits them.
 export const LINKED_ALERTS_FIELDS: Array<
   | "acknowledgeLinkedAlertsWhenIncidentAcknowledged"
   | "resolveLinkedAlertsWhenIncidentResolved"
+  | "resolveIncidentWhenAllLinkedAlertsResolved"
 > = [
   "acknowledgeLinkedAlertsWhenIncidentAcknowledged",
   "resolveLinkedAlertsWhenIncidentResolved",
+  "resolveIncidentWhenAllLinkedAlertsResolved",
 ];
 
 // The data-testid of the card's body, and of each switch.
@@ -27,15 +29,20 @@ export const LINKED_ALERTS_ACKNOWLEDGE_SWITCH_TEST_ID: string =
 export const LINKED_ALERTS_RESOLVE_SWITCH_TEST_ID: string =
   "linked-alerts-resolve-switch";
 
+export const LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID: string =
+  "linked-alerts-auto-resolve-incident-switch";
+
 /*
  * Incidents → Settings → Linked Alerts: whether the alerts linked to an
- * incident follow it when it is acknowledged or resolved. Both switches are
- * on for new projects; a project that existed before keeps what it had.
+ * incident follow it when it is acknowledged or resolved, and whether the
+ * incident follows them once they are all resolved. The first two switches
+ * are on for new projects and the third is off; a project that existed
+ * before keeps what it had.
  *
  * Each is a switch that saves the moment it is flipped (the shared
  * ModelSwitchesCard), as the AI behaviours beside it in Incidents →
- * Settings are. They used to sit behind an Update button and a dialog. Both
- * take Project Owner or Project Admin, narrower than the Project table's
+ * Settings are. They used to sit behind an Update button and a dialog. Each
+ * takes Project Owner or Project Admin, narrower than the Project table's
  * update list (which also lets Edit Project and Manage Billing in), so for
  * anyone else each switch is locked and says which permission it needs.
  */
@@ -54,7 +61,7 @@ const IncidentLinkedAlertsSettings: FunctionComponent<ComponentProps> = (
       modelId={projectId}
       cardTitle={translationKey("Linked Alerts")}
       cardDescription={translationKey(
-        "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.",
+        "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.",
       )}
       switches={[
         {
@@ -76,6 +83,16 @@ const IncidentLinkedAlertsSettings: FunctionComponent<ComponentProps> = (
             );
           },
           dataTestId: LINKED_ALERTS_RESOLVE_SWITCH_TEST_ID,
+        },
+        {
+          column: "resolveIncidentWhenAllLinkedAlertsResolved",
+          title: "Resolve Incident When All Linked Alerts Are Resolved",
+          getDescription: (): string => {
+            return translationKey(
+              "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.",
+            );
+          },
+          dataTestId: LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID,
         },
       ]}
       dataTestId={LINKED_ALERTS_SWITCHES_TEST_ID}

@@ -5,24 +5,38 @@ const CODE_PATTERN: RegExp = /^[A-Za-z0-9_-]{43}$/;
 
 export interface PasskeyRequest {
   serverOrigin: string;
+  serverBaseUrl?: string;
   state: string;
   codeVerifier: string;
   url: string;
 }
 
+export interface PasskeyServerTarget {
+  serverOrigin: string;
+  serverBaseUrl: string;
+}
+
 /*
  * React Native's URL implementation differs from the browser implementation.
- * Accept only an HTTPS origin, never credentials, paths, queries or fragments.
+ * Accept only an HTTPS origin with an optional safe sub-path (for reverse-
+ * proxied self-hosted instances), never credentials, traversal segments,
+ * queries, fragments, or control characters.
  */
-export function passkeyServerOrigin(serverUrl: string): string {
+export function passkeyServerTarget(serverUrl: string): PasskeyServerTarget {
   const match: RegExpMatchArray | null = serverUrl.match(
-    /^https:\/\/(\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::([0-9]{1,5}))?\/?$/i,
+    /^https:\/\/(\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::([0-9]{1,5}))?((?:\/[a-z0-9._~-]+)*)\/?$/i,
   );
   const port: number | undefined = match?.[2] ? Number(match[2]) : undefined;
+  const rawPath: string = match?.[3] || "";
+  const segments: Array<string> = rawPath ? rawPath.slice(1).split("/") : [];
+  const hasUnsafeSegment: boolean = segments.some((segment: string) => {
+    return segment === "." || segment === ".." || segment.length === 0;
+  });
 
   if (
     !match ||
     match[0] !== serverUrl ||
+    hasUnsafeSegment ||
     (port !== undefined && (port < 1 || port > 65535))
   ) {
     throw new Error(
@@ -30,7 +44,15 @@ export function passkeyServerOrigin(serverUrl: string): string {
     );
   }
 
-  return `https://${match[1]!.toLowerCase()}${port && port !== 443 ? `:${port}` : ""}`;
+  const serverOrigin: string = `https://${match[1]!.toLowerCase()}${port && port !== 443 ? `:${port}` : ""}`;
+  return {
+    serverOrigin,
+    serverBaseUrl: `${serverOrigin}${rawPath}`,
+  };
+}
+
+export function passkeyServerOrigin(serverUrl: string): string {
+  return passkeyServerTarget(serverUrl).serverOrigin;
 }
 
 function hex(bytes: Uint8Array): string {
@@ -42,7 +64,8 @@ function hex(bytes: Uint8Array): string {
 export async function createPasskeyRequest(
   serverUrl: string,
 ): Promise<PasskeyRequest> {
-  const serverOrigin: string = passkeyServerOrigin(serverUrl);
+  const { serverOrigin, serverBaseUrl }: PasskeyServerTarget =
+    passkeyServerTarget(serverUrl);
   const [verifierBytes, stateBytes]: [Uint8Array, Uint8Array] =
     await Promise.all([
       Crypto.getRandomBytesAsync(32),
@@ -62,9 +85,10 @@ export async function createPasskeyRequest(
 
   return {
     serverOrigin,
+    serverBaseUrl,
     state,
     codeVerifier,
-    url: `${serverOrigin}/accounts/mobile-passkey?state=${state}&codeChallenge=${codeChallenge}&codeChallengeMethod=S256`,
+    url: `${serverBaseUrl}/accounts/mobile-passkey?state=${state}&codeChallenge=${codeChallenge}&codeChallengeMethod=S256`,
   };
 }
 

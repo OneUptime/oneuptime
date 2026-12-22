@@ -1056,6 +1056,8 @@ const NOT_A_SETTING: Record<string, string> = {
     "A heading on the Video Calls page, under its own name: 'video calls' and each provider's name (Zoom, Google Meet) find it.",
   "Cannot Delete Account":
     "What Delete Account says instead of its button while the account still owns a project: not a setting of its own.",
+  "Understanding Metered Line Items":
+    "A note under the invoices on how metered telemetry is billed, with a button to Usage History, where its daily caps are set: not a setting of its own.",
 };
 
 describe("every card a settings page writes by name is a way to its page", () => {

@@ -374,7 +374,10 @@ describe("In dark mode", () => {
       color: darkColors.textPrimary,
     });
     expect(screen.getByText("Critical")).toHaveStyle({
-      color: darkColors.textSecondary,
+      color: darkColors.severityCritical,
+    });
+    expect(screen.getByTestId("response-severity-badge")).toHaveStyle({
+      backgroundColor: darkColors.severityCriticalBg,
     });
     expect(screen.getByText("#7 · Incident")).toHaveStyle({
       color: darkColors.textSecondary,

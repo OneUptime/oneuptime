@@ -3,10 +3,12 @@ import fs from "fs";
 import path from "path";
 import Dictionary from "Common/Types/Dictionary";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import Search from "Common/Types/BaseDatabase/Search";
+import Wildcard from "Common/Types/BaseDatabase/Wildcard";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import TimeRange from "Common/Types/Time/TimeRange";
@@ -203,6 +205,46 @@ describe("extractScopeFiltersFromQueryConfigs", () => {
 
     expect(extraction.attributes).toEqual({});
     expect(extraction.droppedFilterKeys).toEqual(["env", "path", "owner"]);
+  });
+
+  /*
+   * A chart opened from a metrics list filtered by `@k:a* @k:*b` holds both
+   * filters on the key, as an array (#12631). The scope carries a single
+   * equality per key, so the pair is reported, never read as a blank
+   * equality and left out without a word.
+   */
+  test("several filters on one key are reported dropped, never carried", () => {
+    const extraction: MetricScopeFilterExtraction =
+      extractScopeFiltersFromQueryConfigs([
+        makeQueryConfig({
+          "k8s.pod.name": [
+            new Wildcard<string>(["web-*"]),
+            new Wildcard<string>(["*-eu"]),
+          ],
+          "deployment.environment": [new EqualTo<string>("prod"), new IsNull()],
+          region: "us-east-1",
+        }),
+      ]);
+
+    expect(extraction.attributes).toEqual({ region: "us-east-1" });
+    expect(extraction.droppedFilterKeys).toEqual([
+      "k8s.pod.name",
+      "deployment.environment",
+    ]);
+  });
+
+  test("of several filters on one key, those that filter nothing drop out, and one left is read alone", () => {
+    const extraction: MetricScopeFilterExtraction =
+      extractScopeFiltersFromQueryConfigs([
+        makeQueryConfig({
+          env: [new EqualTo<string>("prod"), new EqualTo<string>("")],
+          zone: ["", new Search<string>("")],
+          owner: [new IsNull(), ""],
+        }),
+      ]);
+
+    expect(extraction.attributes).toEqual({ env: "prod" });
+    expect(extraction.droppedFilterKeys).toEqual(["owner"]);
   });
 
   test("raw _type-tagged EqualTo JSON (stored shape) is treated as equality", () => {

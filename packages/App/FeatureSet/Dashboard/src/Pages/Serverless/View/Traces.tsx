@@ -78,6 +78,7 @@ const ServerlessFunctionTraces: FunctionComponent<
        * the chip reads for the function's friendly name.
        */}
       <TracesViewer
+        offersCreateMonitor={true}
         attributeFilters={{
           "resource.faas.name": serverlessFunction.functionIdentifier,
         }}

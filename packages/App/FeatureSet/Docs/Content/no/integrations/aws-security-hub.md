@@ -5,7 +5,7 @@ Importer funn fra [AWS Security Hub](https://aws.amazon.com/security-hub/) til s
 :::cards
 - [Sett opp tilkoblingen](#sett-opp-tilkoblingen): En IAM-policy, en tilgangsnøkkel og skjemaet for tilkoblingen.
 - [Hva som importeres](#hva-som-importeres): Hvordan hvert funn blir en sikkerhetshendelse.
-- [Slik fungerer polling](#slik-fungerer-polling): Vinduet hver poll leser, og hvorfor det overlapper det forrige med 30 minutter.
+- [Slik fungerer polling](#slik-fungerer-polling): Vinduet hver poll leser, og hvorfor det overlapper det forrige med 10 minutter.
 - [Feilsøking](#feilsøking): Hva hver feil betyr, og hva du skal endre.
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **Opprettelsestidspunktet er markøren.** Funn vises etter `CreatedAt`, aldri etter `FirstObservedAt`. GuardDuty oppretter et funn når den har sett nok aktivitet, og en kontrollsjekk når Security Hub kontrollerer ressursen første gang, timer eller dager etter at aktiviteten begynte. En markør på observasjonstidspunktet ville hoppet over dem.
 - **Den første pollen ser 24 timer tilbake**, slik at en ny tilkobling viser de nylige funnene sine med en gang.
-- **Hver senere poll starter 30 minutter før den lagrede markøren.** `CreatedAt` settes av tjenesten som fant problemet, og funnet når Security Hub senere: GuardDuty sender nye funn innen fem minutter, og en mislykket levering via EventBridge prøves på nytt i opptil 24 timer. Overlappingen leser slike funn ved neste poll. Et funn som kommer mer enn 30 minutter etter sin `CreatedAt`, kan havne bak markøren: importer tidsrommet for å hente det.
+- **Hver senere poll starter 10 minutter før den lagrede markøren.** `CreatedAt` settes av tjenesten som fant problemet, og funnet når Security Hub senere: GuardDuty sender nye funn innen fem minutter, og en mislykket levering via EventBridge prøves på nytt i opptil 24 timer. Overlappingen leser slike funn ved neste poll. En gang i timen leser én poll også de 3 timene før markøren på nytt, og sjekken **Read late records** sier hva den fant, så et funn som når Security Hub opptil 2 timer for sent, leses innen omtrent en time. Et funn som kommer mer enn 2 timer etter sin `CreatedAt`, kan havne bak markøren: importer tidsrommet for å hente det.
 - **En poll leser høyst 24 timer forbi markøren.** En tilkobling der markøren har kommet på etterskudd, tar igjen i en rekke vinduer på 24 timer, og **Helse** viser **Tar igjen etterslep**.
 - **Duplikater fjernes etter funnets `Id`** i prosjektet, slik at overlappingen, et gjentatt vindu og en import aldri lagrer et funn to ganger.
 
@@ -125,9 +125,9 @@ En poll sender høyst 20 forespørsler med 100 funn: 2 000 funn. Når et vindu i
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-Funn leses de eldste først, så OneUptime flytter markøren til opprettelsestidspunktet for det sist leste funnet, og den neste pollen starter der, uten overlappingen på 30 minutter, med samme vinduslengde. En travel konto tar igjen rundt 2 000 funn per poll i stedet for å lese de samme på nytt. Overlappingen kommer tilbake når markøren har flyttet seg 30 minutter forbi det punktet.
+Funn leses de eldste først, så OneUptime flytter markøren til opprettelsestidspunktet for det sist leste funnet, og den neste pollen starter der, uten overlappingen på 10 minutter, med samme vinduslengde. En travel konto tar igjen rundt 2 000 funn per poll i stedet for å lese de samme på nytt. Overlappingen kommer tilbake når markøren har flyttet seg 10 minutter forbi det punktet.
 
-Når en kjøring ikke kommer forbi den lagrede markøren i det hele tatt, for eksempel fordi de 30 minuttene med overlapping alene inneholder mer enn 2 000 funn, gjør OneUptime i stedet vinduet kortere:
+Når en kjøring ikke kommer forbi den lagrede markøren i det hele tatt, for eksempel fordi de 10 minuttene med overlapping alene inneholder mer enn 2 000 funn, gjør OneUptime i stedet vinduet kortere:
 
 1. **Snevre inn.** Den neste pollen leser et vindu som er halvparten så langt, fra det samme startpunktet, og fortsetter å halvere til et vindu leses helt, ned til ett minutt. Kjøringens advarsel sier det: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Vokse igjen.** Når et vindu er lest helt, er det neste igjen dobbelt så langt, opptil 24 timer.
@@ -201,7 +201,7 @@ Les **Findings available to import** i rapporten fra testen. `0` de siste 7 dage
 :::
 
 :::details Et funn i Security Hub-konsollen kom aldri frem
-Sammenlign `CreatedAt` med `ProcessedAt`, når Security Hub mottok det. Et funn som kom mer enn 30 minutter etter sin `CreatedAt`, kan havne bak markøren: importer `CreatedAt` med **Importer dette tidsrommet**.
+Sammenlign `CreatedAt` med `ProcessedAt`, når Security Hub mottok det. Et funn som kom mer enn 2 timer etter sin `CreatedAt`, kan havne bak markøren: importer `CreatedAt` med **Importer dette tidsrommet**.
 :::
 
 ## Hva du får

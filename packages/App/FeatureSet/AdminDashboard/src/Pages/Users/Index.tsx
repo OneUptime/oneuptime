@@ -10,6 +10,8 @@ import {
 import BulkAddUsersToProjectModal, {
   BulkAddUsersToProjectSelection,
 } from "../../Components/User/BulkAddUsersToProjectModal";
+import BulkImportUserProfilesModal from "../../Components/User/BulkImportUserProfilesModal";
+import { USER_LANGUAGE_OPTIONS } from "../../Components/User/UserLanguageOptions";
 import SetPasswordLinkModal, {
   PASSWORD_FOLD_SUMMARY_EMAIL,
   PASSWORD_FOLD_SUMMARY_PASSWORD,
@@ -46,9 +48,12 @@ import HashedString from "Common/Types/HashedString";
 import Toast from "Common/UI/Utils/Toast";
 import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
 import Page from "Common/UI/Components/Page/Page";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
+import TimezoneUtil from "Common/UI/Utils/Timezone";
 import { APP_API_URL } from "Common/UI/Config";
 import User from "Common/Models/DatabaseModels/User";
 import { Translator, translationKey } from "Common/Types/Translator";
@@ -179,6 +184,8 @@ const Users: FunctionComponent = (): ReactElement => {
    */
   const [addToProjectProps, setAddToProjectProps] =
     useState<BulkActionOnClickProps<User> | null>(null);
+  const [showImportCsvModal, setShowImportCsvModal] = useState<boolean>(false);
+  const [refreshToggle, setRefreshToggle] = useState<string>("");
 
   const getBulkSetBlockedAction: (
     isBlocked: boolean,
@@ -453,6 +460,7 @@ const Users: FunctionComponent = (): ReactElement => {
           modelAPI={AdminModelAPI}
           userPreferencesKey="admin-users-table"
           id="users-table"
+          refreshToggle={refreshToggle}
           isDeleteable={false}
           isEditable={false}
           showViewIdButton={true}
@@ -462,6 +470,16 @@ const Users: FunctionComponent = (): ReactElement => {
           cardProps={{
             title: t("pages.users.cardTitle"),
             description: t("pages.users.listDescription"),
+            buttons: [
+              {
+                title: "Import CSV",
+                buttonStyle: ButtonStyleType.NORMAL,
+                icon: IconProp.Upload,
+                onClick: (): void => {
+                  setShowImportCsvModal(true);
+                },
+              },
+            ],
           }}
           noItemsMessage={t("pages.users.emptyMessage")}
           searchableFields={["name", "email"]}
@@ -540,9 +558,53 @@ const Users: FunctionComponent = (): ReactElement => {
                   ? { description: PASSWORD_HELP_NO_EMAIL }
                   : { collapsibleSection: passwordSection },
             }),
+            {
+              field: {
+                companyPhoneNumber: true,
+              },
+              title: "Phone Number",
+              fieldType: FormFieldSchemaType.Phone,
+              required: false,
+              placeholder: "+14155550100",
+              readsLeftToRight: true,
+              description:
+                "Contact phone number on this user's profile. Admin-entered numbers are labeled unverified.",
+              collapsibleSection: passwordSection,
+            },
+            {
+              field: {
+                timezone: true,
+              },
+              title: "Timezone",
+              fieldType: FormFieldSchemaType.Dropdown,
+              dropdownOptions: TimezoneUtil.getTimezoneDropdownOptions(),
+              required: false,
+              placeholder: "Select Timezone",
+              description:
+                "Timezone used for dates and times in notifications sent to this user.",
+              collapsibleSection: passwordSection,
+            },
+            {
+              field: {
+                language: true,
+              },
+              title: "Language",
+              fieldType: FormFieldSchemaType.Dropdown,
+              dropdownOptions: USER_LANGUAGE_OPTIONS,
+              required: false,
+              placeholder: "Not set (English)",
+              description:
+                "Preferred language for the Dashboard and notifications.",
+              collapsibleSection: passwordSection,
+            },
           ]}
           showRefreshButton={true}
           viewPageRoute={Navigation.getCurrentRoute()}
+          selectMoreFields={{
+            isBlocked: true,
+            isMasterAdmin: true,
+            enableTwoFactorAuth: true,
+          }}
           filters={[
             {
               field: {
@@ -564,6 +626,34 @@ const Users: FunctionComponent = (): ReactElement => {
               },
               title: "Email",
               type: FieldType.Email,
+            },
+            {
+              field: {
+                companyPhoneNumber: true,
+              },
+              title: "Phone",
+              type: FieldType.Phone,
+            },
+            {
+              field: {
+                isBlocked: true,
+              },
+              title: "Blocked",
+              type: FieldType.Boolean,
+            },
+            {
+              field: {
+                isMasterAdmin: true,
+              },
+              title: "Master Admin",
+              type: FieldType.Boolean,
+            },
+            {
+              field: {
+                enableTwoFactorAuth: true,
+              },
+              title: "Two Factor Auth Enabled",
+              type: FieldType.Boolean,
             },
             {
               field: {
@@ -594,6 +684,56 @@ const Users: FunctionComponent = (): ReactElement => {
               },
               title: "Email",
               type: FieldType.Email,
+            },
+            {
+              field: {
+                isBlocked: true,
+              },
+              title: "Status",
+              type: FieldType.Element,
+              getElement: (item: User): ReactElement => {
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Pill
+                      text={
+                        item.isBlocked
+                          ? translationKey("Blocked")
+                          : translationKey("Active")
+                      }
+                      tone={item.isBlocked ? PillTone.Danger : PillTone.Success}
+                      size={PillSize.Small}
+                    />
+                    {item.isMasterAdmin ? (
+                      <Pill
+                        text={translationKey("Master Admin")}
+                        tone={PillTone.Info}
+                        isDotHidden={true}
+                        size={PillSize.Small}
+                      />
+                    ) : (
+                      <Fragment />
+                    )}
+                    {item.enableTwoFactorAuth ? (
+                      <Pill
+                        text={translationKey("2FA")}
+                        tone={PillTone.Success}
+                        isDotHidden={true}
+                        size={PillSize.Small}
+                      />
+                    ) : (
+                      <Fragment />
+                    )}
+                  </div>
+                );
+              },
+            },
+            {
+              field: {
+                companyPhoneNumber: true,
+              },
+              title: "Phone",
+              type: FieldType.Phone,
+              hideOnMobile: true,
             },
             {
               field: {
@@ -652,6 +792,16 @@ const Users: FunctionComponent = (): ReactElement => {
                   // Intentionally empty - see above.
                 },
               );
+            }}
+          />
+        )}
+        {showImportCsvModal && (
+          <BulkImportUserProfilesModal
+            onClose={() => {
+              setShowImportCsvModal(false);
+            }}
+            onSuccess={() => {
+              setRefreshToggle(String(Date.now()));
             }}
           />
         )}

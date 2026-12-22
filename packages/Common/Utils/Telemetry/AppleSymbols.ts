@@ -52,6 +52,28 @@ export interface AppleSymbolFile {
   textEndOffset: number;
 }
 
+/*
+ * A binary's symbols as OneUptime stores them: the table encodeAppleSymbols
+ * writes, made where they were read - a dSYM upload's thread (#12289) - so
+ * the table is written once, and never on the thread that serves requests.
+ */
+export interface StoredAppleSymbolFile {
+  debugId: string;
+  architecture: string;
+  binaryName: string;
+  // The table, as encodeAppleSymbols writes it.
+  symbols: string;
+  // How many symbols it holds (countStoredAppleSymbols).
+  symbolCount: number;
+}
+
+// Whether a binary's symbols are the stored table, not the symbols as read.
+export function isStoredAppleSymbolFile(
+  file: AppleSymbolFile | StoredAppleSymbolFile,
+): file is StoredAppleSymbolFile {
+  return typeof file.symbols === "string";
+}
+
 // A symbol table read back for lookups.
 export interface AppleSymbolTable {
   offsets: Array<number>;
@@ -173,7 +195,12 @@ export function encodeAppleSymbols(input: {
   return lines.join("\n");
 }
 
-// How many symbols a stored table holds, without reading it into arrays.
+/*
+ * How many symbols a stored table holds, without reading it into arrays:
+ * its line breaks, found by indexOf. Stepping through every character
+ * instead took ten times as long - 47 ms for a 400,000-symbol table on the
+ * thread that serves requests, which stores it (#12289).
+ */
 export function countStoredAppleSymbols(text: string): number {
   if (typeof text !== "string" || !text.startsWith(APPLE_SYMBOLS_HEADER)) {
     return 0;
@@ -181,14 +208,41 @@ export function countStoredAppleSymbols(text: string): number {
 
   let lines: number = 0;
 
-  for (let index: number = 0; index < text.length; index++) {
-    if (text.charCodeAt(index) === 10) {
-      lines++;
-    }
+  for (
+    let lineBreak: number = text.indexOf("\n");
+    lineBreak !== -1;
+    lineBreak = text.indexOf("\n", lineBreak + 1)
+  ) {
+    lines++;
   }
 
   // The header's line break, and the end of the code's.
   return Math.max(0, lines - 1);
+}
+
+/*
+ * Whether decodeAppleSymbols reads the text as a table, without reading its
+ * symbols: the header on a line of its own, then the end of the code as a
+ * hexadecimal offset. What follows only decides how many symbols it reads,
+ * so the answer is always decodeAppleSymbols(text) !== null - in no time,
+ * where decoding a 400,000-symbol table to ask took 95 ms (#12289).
+ */
+export function isStoredAppleSymbols(text: unknown): boolean {
+  if (
+    typeof text !== "string" ||
+    !text.startsWith(`${APPLE_SYMBOLS_HEADER}\n`)
+  ) {
+    return false;
+  }
+
+  const start: number = APPLE_SYMBOLS_HEADER.length + 1;
+  const end: number = text.indexOf("\n", start);
+  const textEndOffset: number = parseInt(
+    end === -1 ? text.slice(start) : text.slice(start, end),
+    16,
+  );
+
+  return Number.isFinite(textEndOffset) && textEndOffset >= 0;
 }
 
 /*

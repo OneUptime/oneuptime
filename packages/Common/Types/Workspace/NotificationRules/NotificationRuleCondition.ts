@@ -25,6 +25,11 @@ import SloStatusChange, {
   SLO_STATUS_CHANGES,
 } from "../../ServiceLevelObjective/SloStatusChange";
 import WorkspaceType, { getWorkspaceTypeDisplayName } from "../WorkspaceType";
+import BaseNotificationRule, {
+  ExistingTeamChannels,
+  getExistingTeamChannelGroups,
+  splitExistingChannelNames,
+} from "./BaseNotificationRule";
 import NotificationRuleEventType from "./EventType";
 import IncidentNotificationRule from "./NotificationRuleTypes/IncidentNotificationRule";
 
@@ -298,10 +303,15 @@ export class NotificationRuleConditionUtil {
       }
 
       if (notificationRule.shouldPostToExistingChannel) {
-        if (!notificationRule.existingChannelNames?.trim()) {
-          return (
-            "Existing " + workspaceDisplayName + " channel name is required"
-          );
+        const existingChannelError: string | null =
+          this.getExistingChannelValidationError({
+            notificationRule,
+            workspaceType,
+            workspaceDisplayName,
+          });
+
+        if (existingChannelError) {
+          return existingChannelError;
         }
       }
 
@@ -334,11 +344,17 @@ export class NotificationRuleConditionUtil {
           : `Please select a destination: post to an existing ${workspaceDisplayName} channel`;
       }
 
-      if (
-        notificationRule.shouldPostToExistingChannel &&
-        !notificationRule.existingChannelNames?.trim()
-      ) {
-        return "Existing " + workspaceDisplayName + " channel name is required";
+      if (notificationRule.shouldPostToExistingChannel) {
+        const existingChannelError: string | null =
+          this.getExistingChannelValidationError({
+            notificationRule,
+            workspaceType,
+            workspaceDisplayName,
+          });
+
+        if (existingChannelError) {
+          return existingChannelError;
+        }
       }
     }
 
@@ -350,6 +366,49 @@ export class NotificationRuleConditionUtil {
         const workspaceDisplayName: string =
           getWorkspaceTypeDisplayName(workspaceType);
         return `Please select at least one ${workspaceDisplayName} chat to post to. If no chats are listed, add the OneUptime app to a chat in ${workspaceDisplayName} first.`;
+      }
+    }
+
+    return null;
+  }
+
+  private static getExistingChannelValidationError(data: {
+    notificationRule: Partial<BaseNotificationRule>;
+    workspaceType: WorkspaceType;
+    workspaceDisplayName: string;
+  }): string | null {
+    const groups: Array<{
+      teamId?: string | undefined;
+      channelNames: Array<string>;
+    }> = getExistingTeamChannelGroups(data.notificationRule);
+
+    if (groups.length === 0) {
+      return (
+        "Existing " + data.workspaceDisplayName + " channel name is required"
+      );
+    }
+
+    const additional: Array<ExistingTeamChannels> | undefined =
+      data.notificationRule.additionalExistingTeamChannels;
+
+    if (Array.isArray(additional) && additional.length > 0) {
+      for (const entry of additional) {
+        const teamId: string = entry?.teamId?.trim() || "";
+        const channels: Array<string> = splitExistingChannelNames(
+          entry?.channelNames,
+        );
+
+        if (data.workspaceType === WorkspaceType.MicrosoftTeams && !teamId) {
+          return "Please select a Microsoft Teams team for every additional team row, or remove the empty row.";
+        }
+
+        if (channels.length === 0) {
+          return (
+            "Existing " +
+            data.workspaceDisplayName +
+            " channel name is required for every additional team row."
+          );
+        }
       }
     }
 

@@ -26,6 +26,11 @@ import {
   DEVELOPER_DOCS_PAGES,
   DEVELOPER_DOCS_SECTION_TITLE,
 } from "../../FeatureSet/Dashboard/src/Components/DeveloperDocs/DeveloperDocsPages";
+import {
+  PageSearchAvailability,
+  withRecordPagesOffered,
+} from "../../FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPaletteHelpers";
+import { PageSearchGate } from "../../FeatureSet/Dashboard/src/Components/CommandPalette/PageSearchTypes";
 import PageMap from "../../FeatureSet/Dashboard/src/Utils/PageMap";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -95,9 +100,9 @@ describe("the record page index is sound", () => {
     ).toEqual(
       expect.arrayContaining([
         "Settings",
-        "Single Sign-On",
+        "Access & Security",
         "Subscribers",
-        "Branding",
+        "Appearance",
       ]),
     );
   });
@@ -234,18 +239,98 @@ describe("the record page index is sound", () => {
   });
 });
 
+/*
+ * A status page's menu lists Monitor Group Rules only where the project has
+ * monitor groups turned on (#13431), so Search offers it only there, as it
+ * offers Monitor Groups itself (PageSearchGate). That the index's gates are
+ * the menus' is checked by drawing them, in RecordPageSearchIndexCoversMenus.
+ */
+describe("a record's page behind a gate", () => {
+  const AVAILABILITY: PageSearchAvailability = {
+    isBillingEnabled: true,
+    isMonitorGroupsEnabled: true,
+    canDeleteProject: true,
+  };
+
+  const statusPage: RecordPageSearchKind = KINDS.find(
+    (kind: RecordPageSearchKind): boolean => {
+      return kind.id === "status-pages";
+    },
+  )!;
+
+  function offeredPages(
+    availability: PageSearchAvailability | null,
+  ): Array<string> {
+    return withRecordPagesOffered(statusPage, availability).pages.map(
+      (page: RecordPageSearchPage): string => {
+        return page.page;
+      },
+    );
+  }
+
+  test("only a status page's Monitor Group Rules waits for anything: for monitor groups", () => {
+    expect(
+      KINDS.flatMap((kind: RecordPageSearchKind): Array<string> => {
+        return kind.pages
+          .filter((page: RecordPageSearchPage): boolean => {
+            return Boolean(page.gate);
+          })
+          .map((page: RecordPageSearchPage): string => {
+            return `${kind.id}:${page.gate}:${page.page}`;
+          });
+      }),
+    ).toEqual([
+      `status-pages:${PageSearchGate.MonitorGroups}:${PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES}`,
+    ]);
+  });
+
+  test("it is offered with monitor groups and left out without them; the page's others are offered either way", () => {
+    const allPages: Array<string> = statusPage.pages.map(
+      (page: RecordPageSearchPage): string => {
+        return page.page;
+      },
+    );
+
+    expect(offeredPages(AVAILABILITY)).toEqual(allPages);
+    expect(
+      offeredPages({ ...AVAILABILITY, isMonitorGroupsEnabled: false }),
+    ).toEqual(
+      allPages.filter((page: string): boolean => {
+        return page !== PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES;
+      }),
+    );
+  });
+
+  test("before Search knows what the project offers, nothing behind a gate is", () => {
+    expect(offeredPages(null)).toEqual(
+      offeredPages({ ...AVAILABILITY, isMonitorGroupsEnabled: false }),
+    );
+  });
+
+  test("the kind itself is left as it was", () => {
+    const pagesBefore: number = statusPage.pages.length;
+
+    withRecordPagesOffered(statusPage, {
+      ...AVAILABILITY,
+      isMonitorGroupsEnabled: false,
+    });
+
+    expect(statusPage.pages).toHaveLength(pagesBefore);
+  });
+});
+
 describe("a query asks for a record's page", () => {
   test("the issue's example: status page SSO", () => {
     expect(only("status page SSO")).toEqual({
       kind: "status-pages",
-      pages: [PageMap.STATUS_PAGE_VIEW_SSO],
+      pages: [PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS],
       recordText: "",
     });
   });
 
   test("a page by its menu title, either way round", () => {
     expect(only("Single Sign-On status page").pages).toEqual([
-      PageMap.STATUS_PAGE_VIEW_SSO,
+      PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
     ]);
     expect(only("status pages branding").pages).toEqual([
       PageMap.STATUS_PAGE_VIEW_BRANDING,
@@ -273,7 +358,7 @@ describe("a query asks for a record's page", () => {
       PageMap.STATUS_PAGE_VIEW_SETTINGS,
     ]);
     expect(only("status page oidc").pages).toEqual([
-      PageMap.STATUS_PAGE_VIEW_SSO,
+      PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
     ]);
     // The five subscriber pages are one, with a tab per channel (#9125).
     expect(only("status page email subscribers").pages).toEqual([
@@ -381,11 +466,11 @@ describe("a query asks for a record's page", () => {
     };
 
     expect(only("Statusseite Einmalanmeldung", inLanguage("de")).pages).toEqual(
-      [PageMap.STATUS_PAGE_VIEW_SSO],
+      [PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS],
     );
     expect(
       only("صفحة الحالة تسجيل الدخول الموحد", inLanguage("ar")).pages,
-    ).toEqual([PageMap.STATUS_PAGE_VIEW_SSO]);
+    ).toEqual([PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS]);
     expect(only("صفحه وضعیت مشترکان", inLanguage("fa")).pages).toEqual([
       PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS,
     ]);
@@ -429,8 +514,8 @@ describe("the record whose page is open", () => {
   // A route table for the tests, as RouteMap writes them.
   const TEMPLATES: Record<string, string> = {
     [PageMap.STATUS_PAGE_VIEW]: "/dashboard/:projectId/status-pages/:id",
-    [PageMap.STATUS_PAGE_VIEW_SSO]:
-      "/dashboard/:projectId/status-pages/:id/sso",
+    [PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS]:
+      "/dashboard/:projectId/status-pages/:id/authentication-settings",
     [PageMap.ANNOUNCEMENT_VIEW]:
       "/dashboard/:projectId/status-pages/announcements/:id",
     [PageMap.MONITOR_VIEW]: "/dashboard/:projectId/monitors/:id",
@@ -449,7 +534,9 @@ describe("the record whose page is open", () => {
   };
 
   test("any page of a record's menu says which record it is", () => {
-    expect(open(`/dashboard/p1/status-pages/${ID}/sso`)).toEqual({
+    expect(
+      open(`/dashboard/p1/status-pages/${ID}/authentication-settings`),
+    ).toEqual({
       kind: expect.objectContaining({ id: "status-pages" }),
       modelId: ID,
     });
@@ -499,7 +586,7 @@ describe("the docs' examples for a record's pages work", () => {
     expect(line).toContain("*advanced settings*");
 
     expect(only("status page sso").pages).toEqual([
-      PageMap.STATUS_PAGE_VIEW_SSO,
+      PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
     ]);
     expect(only("acme subscribers")).toEqual({
       kind: "status-pages",

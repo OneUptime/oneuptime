@@ -18,6 +18,7 @@ import useEventStateActions from "../EventView/useEventStateActions";
 import { EventStateKind } from "../EventView/EventStateKinds";
 import { isOwnedByViewer } from "../ResourceOwners/OwnedByViewer";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -29,6 +30,7 @@ import OwnersCell from "../ResourceOwners/OwnersCell";
 import useResourceOwners from "../ResourceOwners/useResourceOwners";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import AlertStateUtil from "../../Utils/AlertState";
 import AlertGroupingRule from "Common/Models/DatabaseModels/AlertGroupingRule";
 import React, {
   FunctionComponent,
@@ -45,8 +47,6 @@ import Navigation from "Common/UI/Utils/Navigation";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import IconProp from "Common/Types/Icon/IconProp";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import API from "Common/UI/Utils/API/API";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -162,33 +162,20 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
     },
   });
 
-  // Fetch alert states on mount
+  /*
+   * The project's alert states, as an alert's page draws them, through the
+   * cache (#12706): going from the list to an alert and back reads them once
+   * a minute, one entry shared with the alert's page. The Alert States
+   * settings page drops them when it changes one.
+   */
   useEffect(() => {
     const fetchAlertStates: () => Promise<void> = async (): Promise<void> => {
       try {
-        const result: ListResult<AlertState> =
-          await ModelAPI.getList<AlertState>({
-            modelType: AlertState,
-            query: {
-              projectId: ProjectUtil.getCurrentProjectId()!,
-            },
-            limit: 99,
-            skip: 0,
-            select: {
-              _id: true,
-              name: true,
-              color: true,
-              order: true,
-              isArchived: true,
-              isResolvedState: true,
-              isAcknowledgedState: true,
-              isCreatedState: true,
-            },
-            sort: {
-              order: SortOrder.Ascending,
-            },
-          });
-        setAlertStates(result.data);
+        setAlertStates(
+          await AlertStateUtil.getAlertStatesToDraw(
+            ProjectUtil.getCurrentProjectId(),
+          ),
+        );
       } catch (err) {
         setErrorWhatFailed(
           translationKey("The alert states could not be loaded."),
@@ -357,6 +344,13 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
           },
           {
             field: {
+              isFlapping: true,
+            },
+            title: "Flapping",
+            type: FieldType.Boolean,
+          },
+          {
+            field: {
               createdAt: true,
             },
             title: "Created",
@@ -365,6 +359,8 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
         ]}
         selectMoreFields={{
           episodeNumberWithPrefix: true,
+          isFlapping: true,
+          reopenCount: true,
         }}
         columns={[
           {
@@ -406,15 +402,26 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
             getElement: (item: AlertEpisode): ReactElement => {
               if (item["currentAlertState"]) {
                 return (
-                  <Pill
-                    isMinimal={true}
-                    color={item.currentAlertState.color || Black}
-                    text={item.currentAlertState.name || "Unknown"}
-                    isUserContent={isRecordNameAsWritten(
-                      StateListType.AlertState,
-                      item.currentAlertState.name,
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Pill
+                      isMinimal={true}
+                      color={item.currentAlertState.color || Black}
+                      text={item.currentAlertState.name || "Unknown"}
+                      isUserContent={isRecordNameAsWritten(
+                        StateListType.AlertState,
+                        item.currentAlertState.name,
+                      )}
+                    />
+                    {item.isFlapping === true ? (
+                      <Pill
+                        isMinimal={true}
+                        tone={PillTone.Warning}
+                        text="Flapping"
+                      />
+                    ) : (
+                      <></>
                     )}
-                  />
+                  </div>
                 );
               }
 
@@ -435,7 +442,7 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
               if (item["alertSeverity"]) {
                 return (
                   <Pill
-                    isMinimal={false}
+                    isMinimal={true}
                     color={item.alertSeverity.color || Black}
                     text={item.alertSeverity.name || "Unknown"}
                     isUserContent={isRecordNameAsWritten(

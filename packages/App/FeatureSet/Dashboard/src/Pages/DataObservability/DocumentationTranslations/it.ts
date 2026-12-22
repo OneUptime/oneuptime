@@ -32,7 +32,7 @@ Usa un'**utenza in sola lettura**. Nella panoramica o in Database, scegli **Coll
 
 - **OneUptime si collega**: incolla una stringa di connessione. Viene salvata cifrata e non viene più mostrata.
 - **Una sonda nella mia rete si collega**: scegli una delle sonde di questo progetto e indica la variabile d'ambiente della sonda che contiene la stringa di connessione (per esempio \`ORDERS_DB_URL\`). La stringa di connessione non lascia mai la tua rete. Aggiorna prima la sonda all'ultima versione.
-- **Il mio Database Agent si collega**: scegli il server di database accanto al quale è in esecuzione il suo Database Agent e indica il database da leggere su quel server. L'agente lo legge con utenze proprie, quindi in OneUptime non ne viene salvata nessuna. Legge PostgreSQL, MySQL e MariaDB non appena il suo responsabile imposta \`ONEUPTIME_DATA_OBSERVABILITY=true\` dove è in esecuzione.
+- **Il mio Database Agent si collega**: scegli il server di database accanto al quale è in esecuzione il suo Database Agent e indica il database da leggere su quel server (oppure lascia vuoto il nome del database su MySQL e MariaDB per monitorare ogni database che la sua utenza può leggere). L'agente lo legge con utenze proprie, quindi in OneUptime non ne viene salvata nessuna. Legge PostgreSQL, MySQL e MariaDB non appena il suo responsabile imposta \`ONEUPTIME_DATA_OBSERVABILITY=true\` dove è in esecuzione.
 
 Anche un database già collegato per la Sicurezza dei dati viene sorvegliato.
 
@@ -54,7 +54,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL e MariaDB (\`performance_schema\` permette a OneUptime di vedere le scritture tra una raccolta e l'altra):
+MySQL e MariaDB (ometti il nome del database e concedi i privilegi su \`*.*\` per monitorare ogni database che l'utenza può leggere; \`performance_schema\` permette a OneUptime di vedere le scritture tra una raccolta e l'altra):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -167,7 +167,7 @@ Microsoft Dataverse: un ambiente è un database, con le sue tabelle in \`dbo\`, 
 { "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "...", "clientId": "...", "clientSecret": "..." }
 \`\`\`
 
-Ogni cinque minuti la Web API fornisce la definizione di ogni tabella, le sue righe, dallo snapshot che Dataverse fa una volta al giorno (quindi sono in ritardo fino a un giorno), e il suo \`modifiedon\` più recente, che è quando è cambiata l'ultima volta. Le sue colonne vengono lette una volta all'ora. Ogni lettura conta nei limiti di richieste Dataverse dell'app, e una raccolta a cui viene chiesto di rallentare lascia il resto alla successiva. Un ambiente contiene centinaia di tabelle proprie, quindi vengono sorvegliate solo le tabelle aziendali principali (account, contatti, lead, opportunità, offerte, ordini, fatture, prodotti, casi, e-mail, telefonate, appuntamenti, attività e note) e le tue tabelle personalizzate. Le tabelle delle app di Microsoft (\`msdyn_\`, \`adx_\` e gli altri prefissi \`ms\`) sono escluse: indica qualsiasi altra tabella da sorvegliare, come in \`"tables": ["msdyn_workorder"]\`.
+Ogni cinque minuti la Web API fornisce la definizione di ogni tabella, le sue righe, dallo snapshot che Dataverse fa una volta al giorno (quindi sono in ritardo fino a un giorno), e il suo \`modifiedon\` più recente, che è quando è cambiata l'ultima volta. Le sue colonne vengono lette una volta all'ora. Ogni lettura conta nei limiti di richieste Dataverse dell'app, e una raccolta a cui viene chiesto di rallentare lascia il resto alla successiva. Un ambiente contiene centinaia di tabelle proprie, quindi vengono sorvegliate solo le tabelle aziendali principali (account, contatti, lead, opportunità, offerte, ordini, fatture, prodotti, casi, e-mail, telefonate, appuntamenti, attività e note) e le tue tabelle personalizzate. Le tabelle delle app di Microsoft (\`msdyn_\`, \`adx_\` e gli altri prefissi \`ms\`) sono escluse, così come le tabelle che le soluzioni di Microsoft stessa aggiungono senza prefisso dell'autore, come \`aiinsightcard\`. Per sorvegliare qualsiasi altra tabella, indicane il nome logico, come \`msdyn_workorder\`, nelle **Impostazioni** del database, o nella connessione, come in \`"tables": ["msdyn_workorder"]\`. Una tabella non più sorvegliata viene dimenticata con i suoi controlli e la sua cronologia, senza mai essere segnalata come eliminata.
 
 I controlli dei dati vengono eseguiti come SQL in sola lettura sull'endpoint TDS dell'ambiente, sulla porta 1433 o 5558. È attivo a meno che un amministratore non l'abbia disattivato; dove è attivo il controllo di accesso a livello utente, il ruolo dell'app ha bisogno del privilegio **Allow user to access TDS endpoint**. Il suo SQL non ha espressioni regolari, né \`WITH\`, né campionamento.
 

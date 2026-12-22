@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | 页面的简要情况：整体状态、每个资源的状态及其是否受进行中维护的影响、进行中的事件，以及进行中和即将到来的维护。 |
 | `/uptime/{statusPageId}` | `POST` | 指定日期范围内，每个资源和每个分组的可用率百分比。 |
 | `/incidents/{statusPageIdOrDomain}` | `GET`、`POST` | 页面列出的事件，以及它们的公开备注和状态变化。 |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 一个事件。 |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | 页面列出的事件片段。 |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 一个片段。 |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | 一个事件。 |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | 页面列出的事件片段。 |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | 一个片段。 |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`、`POST` | 页面列出的维护事件，以及它们的公开备注和状态变化。 |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 一个维护事件。 |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | 一个维护事件。 |
 | `/announcements/{statusPageIdOrDomain}` | `GET`、`POST` | 页面列出的公告。 |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 一条公告。 |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | 一条公告。 |
 
 这些端点遵循页面自身的设置，即 **状态页显示的内容** 卡片中的设置（参见[选择页面上显示什么](/docs/status-pages/index#选择页面上显示什么)）：
 
@@ -70,13 +70,15 @@ flowchart TB
 
 **页面返回哪些事件。** 事件端点返回页面上监视器的事件，去掉限定到其他状态页的事件；如果页面只显示限定到它自己的事件，还会去掉所有没有限定到此页面的事件（参见[每个受众一个状态页](/docs/status-pages/one-status-page-per-audience)）。事件限定到哪些页面，永远不会出现在响应中。
 
-**页面如何排列其事件。** 概览以及事件和片段列表用 `incidentListMode` 说明页面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在两者都不显示的页面的概览上为 `None`。当页面同时显示事件和片段时，`episodes` 和 `activeEpisodes` 中的每个片段都带有 `incidents`：页面显示的该片段的事件，最新的在前，每个都带有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此时按 ID 读取的事件会带有 `partOfEpisodes`：它所属的每个片段，带有 `_id` 和 `title`。按片段分组时（**按片段分组显示事件** 打开），页面把片段绘制为一张卡片，并且不再为它的事件单独绘制事件卡片，没有任何这类事件的片段不会出现在列表中；`incidents` 和 `activeIncidents` 仍然包含页面显示的每个事件，所以忽略片段的读取方不会漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含页面自己的监视器。
+**页面如何排列其事件。** 概览以及事件和片段列表用 `incidentListMode` 说明页面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在两者都不显示的页面的概览上为 `None`。当页面同时显示事件和片段时，`episodes` 和 `activeEpisodes` 中的每个片段都带有 `incidents`：页面显示的该片段的事件，最新的在前，每个都带有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此时按 ID 读取的事件会带有 `partOfEpisodes`：它所属的每个片段，带有 `_id` 和 `title`。按片段分组时（**按片段分组显示事件** 打开），页面把片段绘制为一张卡片，并且不再为它的事件单独绘制事件卡片，没有任何这类事件的片段不会出现在列表中；`incidents` 和 `activeIncidents` 仍然包含页面显示的每个事件，所以忽略片段的读取方不会漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含页面自己的监视器。当 **在片段上显示相关事件** 关闭时，会省略 `incidents`（片段上不会返回单个事件的标题）；在 **按片段分组显示事件** 打开时，每个片段会改为携带 `incidentIds`，使读取方仍能将这些事件折叠到片段卡片中。
 
 ## 读取概览
 
 概览就是取得整个页面的一个请求。它与状态页绘制的数据相同，最多是 15 秒前的数据。
 
 除非您指定时区，否则可用率条的日期都是 UTC 日期：在 `GET` 中加上 `?timezone=Asia/Shanghai`，或将 `{"timezone": "Asia/Shanghai"}` 作为 `POST` 的请求体发送，`uptimeDailyAggregate` 和 `monitorGroupUptimeDailyAggregate` 就会按该时区的日期划分，就像状态页为每位访问者所请求的那样。服务器不认识的时区按 UTC 处理，两者都会在各自的 `timezone` 中说明是按哪个时区划分的。
+
+`monitorStatusTimelines` 包含可用率条时间范围内页面上监视器的状态变化，最新的在前，最多 10,000 条：在监视器状态频繁切换的页面上，它占了响应的大部分。状态页不会用它绘制任何内容，并会请求不含它的概览，您也可以这样做：在 `GET` 中加上 `?monitorStatusTimelines=false`，或将 `{"monitorStatusTimelines": false}` 作为 `POST` 的请求体发送。可用率条和可用率百分比读取自 `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate` 和 `monitorGroupMergedDowntime`，它们由服务器根据每一次状态变化测得。
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`、`monitorsInGroup` | 页面上每个监视器分组的当前状态，以及其中的监视器。 |
 | `notMonitoredResourceIds` | 页面显示为 **未监控** 的资源的 ID：监控已关闭的监视器，或所有监视器的监控都已关闭的监视器分组。`notMonitoredYetResourceIds` 中的资源也列在这里。它们不决定任何状态，这样的分组在 `monitorGroupCurrentStatuses` 中没有条目。 |
 | `notMonitoredYetResourceIds` | 页面显示为 **尚未监控** 的资源的 ID：尚未被检查过、仍处于每个监视器开始时的正常运行状态的监视器，或其中没有任何监视器被检查过的监视器分组。 |
-| `monitorStatusTimelines`、`uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 绘制可用率条所用的数据，以及页面的条形颜色规则。 |
+| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 绘制可用率条所用的数据，以及页面的条形颜色规则。 |
+| `monitorStatusTimelines` | 可用率条时间范围内页面上监视器的状态变化，最新的在前，最多 10,000 条。请求不含它的概览时不返回。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | 页面显示的未解决事件、它们的公开备注和状态变化，以及项目的事件状态。 |
 | `timelineIncidents` | 可用率条时间窗口内的事件（包括已解决的），用于条形的提示信息。 |
-| `timelineEpisodes` | 在显示片段但不显示事件的页面上，可用率条的提示信息和每天的对话框改为列出的内容：可用率条时间窗口内每个事件背后的片段，对于页面本来就会单独显示的它的每个事件，只带有 `declaredAt` 和页面的 `monitors`。在其他所有页面上为空。 |
-| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | 事件片段的相同内容。每个片段都带有 `monitors`，即它所显示的事件所在的页面监视器；当页面也显示事件时，还带有 `incidents`。 |
+| `timelineEpisodes` | 在显示片段但不显示事件的页面上，或在关闭 **在片段上显示相关事件** 并按片段分组显示事件的页面上，可用率条的提示信息和每天的对话框改为列出的内容：可用率条时间窗口内每个事件背后的片段，对于页面本来就会单独显示的它的每个事件，只带有 `declaredAt` 和页面的 `monitors`。在其他所有页面上为空。 |
+| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | 事件片段的相同内容。每个片段都带有 `monitors`，即它所显示的事件所在的页面监视器；当页面也显示事件时，还带有 `incidents`（在关闭 **在片段上显示相关事件** 的分组模式下为 `incidentIds`）。 |
 | `incidentListMode` | 页面如何排列其事件和片段：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly` 或 `None`。 |
 | `scheduledMaintenanceEvents`、`scheduledMaintenanceEventsPublicNotes`、`scheduledMaintenanceStateTimelines`、`scheduledMaintenanceStates` | 即将开始或正在进行的维护事件，以及它们的公开备注和状态变化。 |
 | `timelineScheduledMaintenanceEvents` | 可用率条时间窗口内已经开始的维护事件（进行中或已结束），用于条形的提示信息和每天的对话框：仅限页面显示、且包含页面某个监视器的事件，每个事件只列出页面的监视器。 |
@@ -343,7 +346,7 @@ for group in uptime["groupUptimes"]:
 
 ## 事件、片段、维护和公告
 
-列表端点既响应 `POST`，也响应 `GET`；单个条目的端点和片段端点响应 `POST`。
+这些端点，无论是列表还是单个条目，都既响应 `POST`，也响应 `GET`。
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -413,7 +416,7 @@ for incident in incidents:
 
 - **RSS。** 每个状态页都提供 `/rss`，这是其事件和片段、公告和维护事件的订阅源，每个条目的日期都与页面上的一致，其中的事件按页面的方式排列。参见[可嵌入徽章与 RSS 订阅源](/docs/status-pages/index#可嵌入徽章与-rss-订阅源)。
 - **llms.txt。** 每个状态页都在 `/rss` 旁边提供 `/llms.txt`，它为 AI 代理指出 RSS 订阅源和概览 JSON 的位置。
-- **MCP。** AI 代理可以通过 OneUptime 的 MCP 服务器 `https://oneuptime.com/mcp` 读取页面，无需 API 密钥，只要把页面 ID 或域名作为 `statusPageIdOrDomain` 传入。此功能默认开启；可在页面侧边菜单的 **高级 → MCP** 中用 **启用 MCP 服务器** 关闭。参见 [MCP 服务器](/docs/ai/mcp-server)。
+- **MCP。** AI 代理可以通过 OneUptime 的 MCP 服务器 `https://oneuptime.com/mcp` 读取页面，无需 API 密钥，只要把页面 ID 或域名作为 `statusPageIdOrDomain` 传入。此功能默认开启；可在页面侧边菜单的 **高级 → 共享与报告**（在 **MCP** 标签页中） 中用 **启用 MCP 服务器** 关闭。参见 [MCP 服务器](/docs/ai/mcp-server)。
 - **REST API。** 要创建或修改状态页、资源、订阅者和公告，请使用 API 密钥调用 [OneUptime API](/docs/api-reference/api-reference)。
 
 ## 后续步骤

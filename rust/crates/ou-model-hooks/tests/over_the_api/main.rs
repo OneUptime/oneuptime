@@ -1,0 +1,7 @@
+//! What somebody may do after something their access hangs on is changed, asked as the Dashboard
+//! asks it: of the CRUD routes, over the hooks this crate registers and a PostgreSQL of the
+//! tests' own, as people who signed in before the change.
+
+mod after_create_columns;
+mod domains;
+mod server;

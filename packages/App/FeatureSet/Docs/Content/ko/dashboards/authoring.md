@@ -37,7 +37,7 @@
 
 | 카테고리 | 템플릿 |
 | --- | --- |
-| 모니터링 및 APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 모니터링 및 APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 인시던트 대응 | Incident Dashboard, Alert Dashboard |
 | 인프라 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ### 표시할 내용 설정
 
-설정 대화 상자는 설정 위에 위젯의 **Live Preview**를 보여 주며, 미리 보기는 변경할 때마다 따라옵니다. 위젯이 읽을 내용(메트릭 쿼리, 필터, 텍스트)과 모양을 고른 다음 **완료**를 클릭합니다.
+설정 대화 상자는 설정 위에 위젯의 **Live Preview**를 보여 주며, 미리 보기는 변경할 때마다 따라옵니다. 위젯이 읽을 내용(메트릭 쿼리, 필터, 텍스트)과 모양을 고른 다음 **적용**을 클릭하여 변경 사항을 유지하거나 **취소**를 클릭하여 해당 위젯의 편집 내용을 취소합니다.
 
 ### 배치하기
 
@@ -108,7 +108,7 @@ flowchart TB
 
 인시던트, 경고, 모니터, 리소스 목록은 시간 범위와 상관없이 현재 상태를 보여 줍니다.
 
-시간 범위 옆의 자동 새로 고침 메뉴는 5초, 10초, 30초, 1분, 5분, 15분마다 모든 위젯을 다시 읽고, 다음 새로 고침까지 카운트다운을 보여 줍니다. 조사하는 동안에는 화면이 멈춰 있도록 꺼 두세요. 대시보드는 기본 자동 새로 고침으로 열립니다. 편집하는 사람이 다른 간격을 정하지 않으면 꺼져 있습니다.
+시간 범위 옆의 자동 새로 고침 메뉴는 5초, 10초, 30초, 1분, 5분, 15분마다 모든 위젯을 다시 읽고, 다음 새로 고침까지 카운트다운을 보여 줍니다. 스크롤해서 화면 밖으로 나간 위젯은 다시 그 위젯까지 스크롤하면 다시 읽습니다. 다음 새로 고침 때까지 지난 새로 고침의 읽기가 모두 돌아오지 않았다면(서버가 느릴 때처럼), 대시보드는 모든 것을 두 번 요청하지 않고 그 새로 고침을 건너뜁니다. 조사하는 동안에는 화면이 멈춰 있도록 꺼 두세요. 대시보드는 기본 자동 새로 고침으로 열립니다. 편집하는 사람이 다른 간격을 정하지 않으면 꺼져 있습니다.
 
 시간 범위 선택기, 변수, 자동 새로 고침은 대시보드에 위젯이 하나라도 있으면 나타납니다.
 

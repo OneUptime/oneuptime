@@ -1,3 +1,4 @@
+import URL from "../../../Types/API/URL";
 import {
   CLOUD_COMMITMENT_PAYMENT_LABELS,
   CLOUD_COMMITMENT_SCOPE_LABELS,
@@ -175,6 +176,16 @@ describe("where a commitment is bought again", () => {
       getCloudCommitmentPurchaseUrl({
         provider: "aws",
         kind: CloudCommitmentKind.Reservations,
+        service: "RDS Reserved Instances",
+        region: "ap-southeast-1",
+      }),
+    ).toBe(
+      "https://console.aws.amazon.com/rds/home?region=ap-southeast-1#reserved-instances:",
+    );
+    expect(
+      getCloudCommitmentPurchaseUrl({
+        provider: "aws",
+        kind: CloudCommitmentKind.Reservations,
         service: "Amazon ElastiCache",
       }),
     ).toContain("/elasticache/");
@@ -216,6 +227,66 @@ describe("where a commitment is bought again", () => {
     ).toBe(
       "https://console.cloud.google.com/compute/commitments?project=my%20project",
     );
+  });
+
+  test("every console link parses cleanly as a URL and round-trips without losing fragments or queries", () => {
+    const urls: Array<string> = [
+      getCloudCommitmentPurchaseUrl({
+        provider: "aws",
+        kind: CloudCommitmentKind.SavingsPlans,
+      }),
+      getCloudCommitmentPurchaseUrl({
+        provider: "aws",
+        kind: CloudCommitmentKind.Reservations,
+        service: "Amazon Elastic Compute Cloud - Compute",
+        region: "eu-west-1",
+      }),
+      getCloudCommitmentPurchaseUrl({
+        provider: "aws",
+        kind: CloudCommitmentKind.Reservations,
+        service: "RDS Reserved Instances",
+        region: "us-west-2",
+      }),
+      getCloudCommitmentPurchaseUrl({
+        provider: "aws",
+        kind: CloudCommitmentKind.Reservations,
+        service: "ElastiCache Reserved Instances",
+        region: "us-east-1",
+      }),
+      getCloudCommitmentPurchaseUrl({
+        provider: "aws",
+        kind: CloudCommitmentKind.Reservations,
+        service: "OpenSearch Reserved Instances",
+        region: "us-east-1",
+      }),
+      getCloudCommitmentPurchaseUrl({
+        provider: "aws",
+        kind: CloudCommitmentKind.Reservations,
+        service: "Redshift Reserved Instances",
+        region: "us-east-1",
+      }),
+      getCloudCommitmentPurchaseUrl({
+        provider: "azure",
+        kind: CloudCommitmentKind.Reservations,
+      }),
+      getCloudCommitmentPurchaseUrl({
+        provider: "azure",
+        kind: CloudCommitmentKind.SavingsPlans,
+      }),
+      getCloudCommitmentPurchaseUrl({
+        provider: "gcp",
+        kind: CloudCommitmentKind.CommittedUseDiscounts,
+      }),
+      getCloudCommitmentPurchaseUrl({
+        provider: "gcp",
+        kind: CloudCommitmentKind.CommittedUseDiscounts,
+        accountId: "acme-prod-123",
+      }),
+    ];
+
+    for (const raw of urls) {
+      expect(URL.fromString(raw).toString()).toBe(raw);
+    }
   });
 });
 

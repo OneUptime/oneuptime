@@ -83,11 +83,17 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import Navigation from "Common/UI/Utils/Navigation";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import Incident from "Common/Models/DatabaseModels/Incident";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import Dictionary from "Common/Types/Dictionary";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { getTelemetryMonitorLinkParams } from "../../Utils/Form/Monitor/TelemetryRule/TelemetryMonitorLink";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import AddTelemetryToDashboardModal, {
+  buildExceptionChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 
 export interface ComponentProps {
   telemetryExceptionId: ObjectID;
@@ -177,6 +183,8 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
   const [reloadKey, setReloadKey] = useState<number>(0);
   // Bumped after a triage or an assignment: the activity reads itself again.
   const [activityKey, setActivityKey] = useState<number>(0);
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
   const bumpActivity: () => void = (): void => {
     setActivityKey((key: number): number => {
       return key + 1;
@@ -684,13 +692,26 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
     ModelAction.Create,
   ).isAllowed;
 
+  const canAddToDashboard: boolean = canAddTelemetryToDashboard();
+
+  const canDeclareIncident: boolean = PermissionGate.check(
+    new Incident(),
+    ModelAction.Create,
+  ).isAllowed;
+
+  const primaryServiceId: string | undefined =
+    telemetryException.primaryEntityId?.toString();
+  const primaryServiceName: string | undefined = primaryServiceId
+    ? services.find((svc: Service): boolean => {
+        return svc._id?.toString() === primaryServiceId;
+      })?.name
+    : undefined;
+
   const navigateToCreateMonitor: () => void = (): void => {
     const params: Dictionary<string> = getTelemetryMonitorLinkParams({
       monitorType: MonitorType.Exceptions,
       query: {
-        serviceIds: telemetryException.primaryEntityId
-          ? [telemetryException.primaryEntityId.toString()]
-          : undefined,
+        serviceIds: primaryServiceId ? [primaryServiceId] : undefined,
         exceptionTypes: telemetryException.exceptionType
           ? [telemetryException.exceptionType]
           : undefined,
@@ -707,6 +728,47 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
     for (const paramName of Object.keys(params)) {
       targetUrl.addQueryParam(paramName, params[paramName] as string, true);
     }
+
+    Navigation.navigate(targetUrl);
+  };
+
+  const navigateToDeclareIncident: () => void = (): void => {
+    const exceptionType: string =
+      telemetryException.exceptionType?.trim() || "Exception";
+    const exceptionMessage: string = telemetryException.message?.trim() || "";
+
+    const summaryLines: Array<string> = [`**Exception:** \`${exceptionType}\``];
+    if (exceptionMessage) {
+      summaryLines.push(`**Message:** ${exceptionMessage}`);
+    }
+    if (telemetryException.occuranceCount) {
+      summaryLines.push(
+        `**Occurrences:** ${telemetryException.occuranceCount}`,
+      );
+    }
+    if (telemetryException.lastSeenInRelease) {
+      summaryLines.push(
+        `**Release:** \`${telemetryException.lastSeenInRelease}\``,
+      );
+    }
+
+    const title: string = primaryServiceName
+      ? `${exceptionType} in ${primaryServiceName}`
+      : exceptionMessage
+        ? `${exceptionType}: ${exceptionMessage}`
+        : exceptionType;
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "exception",
+        title,
+        serviceId: primaryServiceId,
+        serviceName: primaryServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
 
     Navigation.navigate(targetUrl);
   };
@@ -763,6 +825,16 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
                     onAction={onTriageAction}
                     onCreateMonitor={
                       canCreateMonitor ? navigateToCreateMonitor : undefined
+                    }
+                    onAddToDashboard={
+                      canAddToDashboard
+                        ? () => {
+                            setShowAddToDashboardModal(true);
+                          }
+                        : undefined
+                    }
+                    onDeclareIncident={
+                      canDeclareIncident ? navigateToDeclareIncident : undefined
                     }
                   />
                 ),
@@ -915,6 +987,30 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
                 : {})}
               {...(resolvedFrames ? { resolvedFrames: resolvedFrames } : {})}
               skippedSourceMapCount={skippedSourceMapCount}
+              sourceMapsRoute={
+                telemetryException.primaryEntityId &&
+                ObjectID.isValidUUID(
+                  telemetryException.primaryEntityId.toString(),
+                )
+                  ? RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.SERVICE_VIEW_SOURCE_MAPS] as Route,
+                      {
+                        modelId: new ObjectID(
+                          telemetryException.primaryEntityId.toString(),
+                        ),
+                      },
+                    )
+                  : RouteUtil.populateRouteParams(
+                      RouteMap[
+                        PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS
+                      ] as Route,
+                    )
+              }
+              release={
+                latestInstance?.release ||
+                telemetryException.lastSeenInRelease ||
+                undefined
+              }
             />
           )}
         </>
@@ -1054,6 +1150,31 @@ const ExceptionExplorer: FunctionComponent<ComponentProps> = (
           rootResourceId={props.telemetryExceptionId}
         />
       )}
+
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={() => {
+            const exceptionType: string =
+              telemetryException.exceptionType?.trim() || "Exceptions";
+            return buildExceptionChartWidget({
+              title: primaryServiceName
+                ? `${exceptionType} · ${primaryServiceName}`
+                : exceptionType,
+              ...(primaryServiceName
+                ? {
+                    attributeFilters: {
+                      "resource.service.name": primaryServiceName,
+                    },
+                  }
+                : {}),
+            });
+          }}
+          defaultNewDashboardName="Exceptions Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 };

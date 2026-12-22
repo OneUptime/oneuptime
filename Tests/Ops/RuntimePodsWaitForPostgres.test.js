@@ -1,18 +1,22 @@
 "use strict";
 
 /**
- * The runtime pods' wait for PostgreSQL, the Helm chart's
+ * The runtime pods of an image older than 18.5.0 wait for PostgreSQL in an
+ * init container, and no others: the Helm chart's
  * oneuptime.postgres.runtimeWaitInitContainer, run as each pod runs it.
  *
- * The app, the worker, the telemetry writer and the ingress's certificate
- * sidecar connect to PostgreSQL as they start, try four times five seconds
- * apart, and exit (PostgresDatabase.connect()). On a fresh install the
- * database is still pulling its image and initializing then, and the images,
- * which run JavaScript compiled when they are built, get there within seconds,
- * so each of those pods exited and was restarted at least once: the Iron Bank
+ * From 18.5.0 the app, the workers, the telemetry writer, ingest and the
+ * ingress's certificate sidecar wait for their datastores themselves, live and
+ * not ready (#12920), and the chart dropped the init container that held them
+ * until PostgreSQL answered. An older image's process tries PostgreSQL four
+ * times, five seconds apart, and exits (PostgresDatabase.connect()). On a
+ * fresh install the database is still pulling its image and initializing
+ * then, so each of those pods exited and was restarted once: the Iron Bank
  * install check (HelmChart/Tests/suites/iron-bank-install.sh), which counts
- * restarts, failed on the app's and the ingress's. An init container now holds
- * them until PostgreSQL answers.
+ * restarts, failed on the app's and the ingress's, which run Iron Bank's
+ * 18.3.0 images (IronBank/values.yaml). Iron Bank publishes OneUptime's images
+ * releases behind the chart, so the chart reads the release of each pod's
+ * image from its tag and gives the init container back to an older one.
  *
  * It must never hold a pod for good, which a wait without an end would:
  *
@@ -23,14 +27,17 @@
  *   - when PostgreSQL does not come, it starts the process after
  *     PG_WAIT_SECONDS, which tries again itself, as before the wait.
  *
- * These render the chart (helm on PATH; CI has it), check that the four pods
- * run one and the same wait for the database itself, and run its script with
- * bash against servers on this machine's loopback: a port nothing listens on
+ * These render the chart (helm on PATH; CI has it): with an 18.3.0 image every
+ * such pod runs one and the same wait in its own image, with the chart's own
+ * release (VERSION, the tag the release workflow pins) and with a tag that
+ * names no release none does, and with IronBank/values.yaml exactly the pods
+ * whose image is older than 18.5.0 do. Then they run its script with bash
+ * against servers on this machine's loopback: a port nothing listens on
  * refuses a connection at once, as a Service without a ready endpoint does,
  * and as a mesh's proxy port does before the proxy runs.
  * HelmChart/Public/oneuptime/tests/runtime-postgres-wait_test.yaml holds the
- * rest of what the chart renders: the database layouts, the images and the
- * security contexts.
+ * rest of what the chart renders: the tags it reads, the database layouts and
+ * the security contexts.
  */
 
 const fs = require("fs");
@@ -47,17 +54,32 @@ const ONEUPTIME_CHART = path.join(
   "Public",
   "oneuptime",
 );
+const IRON_BANK_VALUES = path.join(REPO_ROOT, "IronBank", "values.yaml");
+const VERSION = fs.readFileSync(path.join(REPO_ROOT, "VERSION"), "utf8").trim();
 
 const RELEASE = "oneuptime";
 const NAMESPACE = "oneuptime";
 
-// The Deployments whose process connects to PostgreSQL as it starts.
-const WAITING_DEPLOYMENTS = [
-  `${RELEASE}-app`,
-  `${RELEASE}-worker`,
-  `${RELEASE}-telemetry-writer`,
-  `${RELEASE}-nginx`,
-];
+// The first release whose processes wait for their datastores themselves (#12920).
+const WAITS_ITSELF_FROM = [18, 5, 0];
+
+// The Deployments whose process connects to PostgreSQL as it starts, and the image key each runs.
+const RUNTIME_DEPLOYMENTS = {
+  [`${RELEASE}-app`]: "app",
+  [`${RELEASE}-worker`]: "app",
+  [`${RELEASE}-critical-worker`]: "app",
+  [`${RELEASE}-telemetry-writer`]: "app",
+  [`${RELEASE}-ingest`]: "app",
+  [`${RELEASE}-nginx`]: "nginx",
+};
+
+// Each of them on, as a large install runs them.
+const EVERY_RUNTIME_POD = {
+  worker: { enabled: true },
+  criticalWorker: { enabled: true },
+  telemetryWriter: { enabled: true },
+  ingest: { enabled: true },
+};
 
 const WAIT_CONTAINER = "wait-for-postgres";
 const LOOPBACK = "127.0.0.1";
@@ -77,7 +99,31 @@ if (HELM_MISSING && !process.env.CI) {
 const describeWithHelm =
   HELM_MISSING && !process.env.CI ? describe.skip : describe;
 
-function render(values) {
+// The release an image's tag names, [major, minor, patch], or null.
+function releaseOf(image) {
+  const name = image.split("@")[0].split("/").pop();
+  const tag = name.includes(":") ? name.split(":").pop() : "";
+  const match = /^(?:enterprise-)?[vV]?(\d+)\.(\d+)\.(\d+)$/.exec(tag);
+
+  return match ? match.slice(1).map(Number) : null;
+}
+
+function isOlderThan(version, than) {
+  for (let index = 0; index < than.length; index++) {
+    if (version[index] !== than[index]) {
+      return version[index] < than[index];
+    }
+  }
+  return false;
+}
+
+// Whether a pod running this image has to wait for PostgreSQL before it starts.
+function predatesTheWait(image) {
+  const version = releaseOf(image);
+  return Boolean(version) && isOlderThan(version, WAITS_ITSELF_FROM);
+}
+
+function render(values, valuesFiles = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "runtime-pg-wait-"));
   const file = path.join(dir, "values.json");
 
@@ -92,6 +138,9 @@ function render(values) {
         ONEUPTIME_CHART,
         "--namespace",
         NAMESPACE,
+        ...valuesFiles.flatMap((valuesFile) => {
+          return ["--values", valuesFile];
+        }),
         "--values",
         file,
       ],
@@ -110,14 +159,14 @@ function render(values) {
   }
 }
 
-// Each waiting Deployment's pod spec, by its name.
-function waitingPods(documents) {
+// Each runtime Deployment's pod spec, by its name.
+function runtimePods(documents) {
   const pods = {};
 
   for (const document of documents) {
     if (
       document.kind === "Deployment" &&
-      WAITING_DEPLOYMENTS.includes(document.metadata.name)
+      Object.keys(RUNTIME_DEPLOYMENTS).includes(document.metadata.name)
     ) {
       pods[document.metadata.name] = document.spec.template.spec;
     }
@@ -130,6 +179,15 @@ function waitContainerOf(pod) {
   return (pod.initContainers || []).find((container) => {
     return container.name === WAIT_CONTAINER;
   });
+}
+
+// The pods that wait for PostgreSQL in an init container, by name.
+function waitingPods(pods) {
+  return Object.keys(pods)
+    .filter((name) => {
+      return Boolean(waitContainerOf(pods[name]));
+    })
+    .sort();
 }
 
 function envOf(container) {
@@ -213,20 +271,33 @@ function run(script, environment, onOutput = () => {}) {
   });
 }
 
+test("reads a release out of a tag as the chart does, and only 18.5.0's processes and later's wait themselves", () => {
+  expect(predatesTheWait("docker.io/oneuptime/app:18.3.0")).toBe(true);
+  expect(predatesTheWait("docker.io/oneuptime/app:enterprise-18.4.9")).toBe(
+    true,
+  );
+  expect(predatesTheWait("registry.example.com:5000/app:v17.0.0")).toBe(true);
+  expect(predatesTheWait("docker.io/oneuptime/app:18.5.0")).toBe(false);
+  expect(predatesTheWait("docker.io/oneuptime/app:19.0.0")).toBe(false);
+  expect(predatesTheWait("docker.io/oneuptime/app:release")).toBe(false);
+  expect(predatesTheWait("docker.io/oneuptime/app:latest")).toBe(false);
+  expect(predatesTheWait("registry.example.com:5000/app")).toBe(false);
+  expect(predatesTheWait("docker.io/oneuptime/app@sha256:0123abcd")).toBe(
+    false,
+  );
+  expect(predatesTheWait(`docker.io/oneuptime/app:${VERSION}`)).toBe(false);
+});
+
 describeWithHelm("the runtime pods' wait for PostgreSQL", () => {
-  let pods;
-  let script;
-
-  // A render of the whole chart takes seconds.
-  beforeAll(() => {
-    pods = waitingPods(
-      render({ worker: { enabled: true }, telemetryWriter: { enabled: true } }),
+  test("with an image older than 18.5.0, the pods that connect to PostgreSQL as they start each wait for it first, in their own image", () => {
+    const pods = runtimePods(
+      render({ ...EVERY_RUNTIME_POD, image: { tag: "18.3.0" } }),
     );
-    script = waitContainerOf(pods[`${RELEASE}-app`]).command[2];
-  }, 120000);
+    const script = waitContainerOf(pods[`${RELEASE}-app`]).command[2];
 
-  test("the pods that connect to PostgreSQL as they start each wait for it first, in their own image", () => {
-    expect(Object.keys(pods).sort()).toEqual([...WAITING_DEPLOYMENTS].sort());
+    expect(Object.keys(pods).sort()).toEqual(
+      Object.keys(RUNTIME_DEPLOYMENTS).sort(),
+    );
 
     for (const [name, pod] of Object.entries(pods)) {
       const wait = waitContainerOf(pod);
@@ -249,14 +320,66 @@ describeWithHelm("the runtime pods' wait for PostgreSQL", () => {
         },
       });
     }
-  });
+  }, 120000);
+
+  test(`with the chart's own release, ${VERSION}, which the release workflow pins its images to, no pod waits in an init container`, () => {
+    expect(predatesTheWait(`app:${VERSION}`)).toBe(false);
+
+    const pods = runtimePods(
+      render({ ...EVERY_RUNTIME_POD, image: { tag: VERSION } }),
+    );
+
+    expect(Object.keys(pods).sort()).toEqual(
+      Object.keys(RUNTIME_DEPLOYMENTS).sort(),
+    );
+    expect(waitingPods(pods)).toEqual([]);
+  }, 120000);
+
+  test("with a tag that names no release, as the repository's release tag, no pod waits in an init container", () => {
+    const pods = runtimePods(render(EVERY_RUNTIME_POD));
+
+    expect(pods[`${RELEASE}-app`].containers[0].image).toBe(
+      "docker.io/oneuptime/app:release",
+    );
+    expect(waitingPods(pods)).toEqual([]);
+  }, 120000);
+
+  test("with IronBank/values.yaml, exactly the pods whose Iron Bank image is older than 18.5.0 wait, in that image", () => {
+    const pods = runtimePods(render({}, [IRON_BANK_VALUES]));
+    const overrides = yaml.load(fs.readFileSync(IRON_BANK_VALUES, "utf8")).image
+      .overrides;
+
+    // The app and the ingress run by default; the workers are off.
+    expect(Object.keys(pods).sort()).toEqual(
+      [`${RELEASE}-app`, `${RELEASE}-nginx`].sort(),
+    );
+
+    const expected = Object.keys(pods)
+      .filter((name) => {
+        return predatesTheWait(overrides[RUNTIME_DEPLOYMENTS[name]]);
+      })
+      .sort();
+
+    expect(waitingPods(pods)).toEqual(expected);
+
+    for (const name of expected) {
+      expect({ name, image: waitContainerOf(pods[name]).image }).toEqual({
+        name,
+        image: overrides[RUNTIME_DEPLOYMENTS[name]],
+      });
+    }
+  }, 120000);
 
   describe("its script, run by bash", () => {
+    let script;
     let kubernetesApi;
 
     beforeAll(async () => {
+      script = waitContainerOf(
+        runtimePods(render({ image: { tag: "18.3.0" } }))[`${RELEASE}-app`],
+      ).command[2];
       kubernetesApi = await listen();
-    });
+    }, 120000);
 
     afterAll(async () => {
       await close(kubernetesApi);

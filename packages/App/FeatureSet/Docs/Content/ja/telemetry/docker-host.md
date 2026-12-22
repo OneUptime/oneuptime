@@ -45,10 +45,11 @@ docker run -d \
   --name oneuptime-docker-agent \
   --user 0:0 \
   --restart unless-stopped \
+  --memory 640m \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,10 +64,10 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
-  oneuptime/resource-ai-agent:release
+  oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 ```
 @tab Docker Compose
 これをホスト上のフォルダーに `docker-compose.yml` として保存します。2 つ目のサービスが [AI エージェント](#ai-エージェント) です。AI 調査なしで Collector を実行するには、これを省いてください。
@@ -77,13 +78,14 @@ services:
     image: oneuptime/docker-agent:release
     container_name: oneuptime-docker-agent
     user: "0:0"
+    mem_limit: 640m
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -91,7 +93,7 @@ services:
         max-size: "10m"
         max-file: "3"
   oneuptime-docker-ai-agent:
-    image: oneuptime/resource-ai-agent:release
+    image: oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
     container_name: oneuptime-docker-ai-agent
     user: "0:0"
     restart: unless-stopped
@@ -102,7 +104,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -137,7 +139,7 @@ Everything is ready. Begin running and processing data.
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。インスタンスが HTTP のみの場合は、`http://` とそのポートを使います。 |
-| `ONEUPTIME_SERVICE_TOKEN` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
 | `DOCKER_HOST_NAME` | いいえ | OneUptime でのホストの名前。既定は `docker-host` なので、ホストごとに固有の名前を付けてください。 |
 | `DOCKER_API_VERSION` | いいえ | エージェントが使う Docker Engine API のバージョン。既定は空で、エージェントがデーモンとネゴシエートするため、20.10 以降のすべての Docker Engine で動作します。バージョンを固定する場合にのみ設定します ([トラブルシューティング](#トラブルシューティング) を参照)。 |
 | `ONEUPTIME_LOG_OPERATOR_1`～`ONEUPTIME_LOG_OPERATOR_5` | いいえ | エージェントが読み取らないログ形式のための、独自の Collector の operators。それぞれ JSON で指定します。[独自のログ形式を読み取る](#独自のログ形式を読み取る) を参照してください。 |
@@ -222,7 +224,7 @@ Collector は、構築できない operator があると起動しません。そ
 ```bash
 docker run --rm \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   -e ONEUPTIME_LOG_OPERATOR_1 \
   oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
@@ -238,7 +240,7 @@ docker run --rm \
 @tab Docker CLI
 ```bash
 docker pull oneuptime/docker-agent:release
-docker pull oneuptime/resource-ai-agent:release
+docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}
 docker stop oneuptime-docker-agent oneuptime-docker-ai-agent
 docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 ```
@@ -246,6 +248,7 @@ docker rm oneuptime-docker-agent oneuptime-docker-ai-agent
 その後、[エージェントを起動する](#エージェントを起動する) の 2 つの `docker run` コマンドを再度実行します。
 @tab Docker Compose
 ```bash
+sed -i.bak 's|oneuptime/resource-ai-agent:[A-Za-z0-9._:${}-]*|oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}|g' docker-compose.yml && rm -f docker-compose.yml.bak
 docker compose pull
 docker compose up -d
 ```
@@ -271,12 +274,12 @@ docker compose down
 
 ## AI エージェント
 
-上のコマンドと Compose ファイル、Docker エージェントの [`install.sh`](https://oneuptime.com/install/docker-agent)、そして [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) は、どれも **Docker AI エージェント** を実行します。これは 2 つ目のコンテナ `oneuptime-docker-ai-agent` (イメージは `oneuptime/resource-ai-agent:release`) で、OneUptime AI がこのホストのインシデントやアラートを調査する際に求める読み取り専用の `docker` コマンド (`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`、`docker stats --no-stream`) を実行し、許可した場合に限り、指定したコンテナの再起動などの修正を適用します。Collector と同じ `ONEUPTIME_URL`、`ONEUPTIME_SERVICE_TOKEN`、`DOCKER_HOST_NAME` を読み取るため、まさにこのホストを担当し、OneUptime ではホストの **AI エージェント** ページに表示されます。
+上のコマンドと Compose ファイル、Docker エージェントの [`install.sh`](https://oneuptime.com/install/docker-agent)、そして [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) は、どれも **Docker AI エージェント** を実行します。これは 2 つ目のコンテナ `oneuptime-docker-ai-agent` (イメージは `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) で、OneUptime AI がこのホストのインシデントやアラートを調査する際に求める読み取り専用の `docker` コマンド (`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`、`docker stats --no-stream`) を実行し、許可した場合に限り、指定したコンテナの再起動などの修正を適用します。Collector と同じ `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`DOCKER_HOST_NAME` を読み取るため、まさにこのホストを担当し、OneUptime ではホストの **AI エージェント** ページに表示されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこのホストのインシデントやアラートを調査し、ホストの **概要** にエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - `ONEUPTIME_AI_ALLOW_WRITES=true` で起動しない限り、読み取り専用です。`ONEUPTIME_AI_WRITE_TARGETS` (たとえば `web-*,api-*`) で、修正が変更してよいコンテナを制限します。修正の実行方法を指定するには、`ONEUPTIME_AI_FIXES` も付けて起動します。`ask-for-approval` (人が 1 件ずつ承認)、`automatic`、`bypass-approval` のいずれかで、AI エージェントのページには読み取り専用で表示されます ([エージェントが設定する、AI に許可する操作](/docs/ai/infrastructure-ai-agents#ai-に許可することエージェントで設定))。
 - ソケットは root が所有しているため、Docker ソケットをマウントして root として実行されます。そして、`:ro` かどうかにかかわらず、ソケットを使える者はこのホストの root と同じです。歯止めになるのはエージェントのコマンドポリシーです。`exec`、`run`、`rm`、`prune` は決して実行せず、自分自身、Collector、`ONEUPTIME_AI_PROTECTED_TARGETS` (コンテナ名の glob) に含まれるものは決して変更しません。`docker inspect` の出力に含まれる環境変数の値は、ホストから出る前にマスクされます。
-- `install.sh --no-ai-agent` で省くことができ、`docker rm -f oneuptime-docker-ai-agent` で削除できます。アップグレードは Collector と同じです。`docker pull oneuptime/resource-ai-agent:release` を実行し、削除してから、再び起動します。
+- `install.sh --no-ai-agent` で省くことができ、`docker rm -f oneuptime-docker-ai-agent` で削除できます。アップグレードは Collector と同じです。`docker pull oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}` を実行し、削除してから、再び起動します。
 
 実行できるコマンド、修正の仕組み、トラブルシューティングについては、[Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#docker-と-podman-のホスト) を参照してください。
 
@@ -309,7 +312,7 @@ docker version --format '{{ .Server.APIVersion }}'
 :::details ホストが切断済みと表示される
 1. エージェントが実行中であることを確認します: `docker ps --filter name=oneuptime-docker-agent`
 2. そのログでエラーを探します: `docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. `ONEUPTIME_URL` と `ONEUPTIME_SERVICE_TOKEN` を確認します。キーは無効化されていない有効な取り込みキーである必要があります。
+3. `ONEUPTIME_URL` と `ONEUPTIME_INGESTION_KEY` を確認します。キーは無効化されていない有効な取り込みキーである必要があります。
 4. ホストからネットワーク経由で OneUptime の URL に到達できることを確認します。
 :::
 

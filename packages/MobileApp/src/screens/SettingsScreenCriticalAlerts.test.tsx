@@ -192,12 +192,20 @@ describe("The setting is hidden where the OS cannot honour it", () => {
     });
   });
 
-  test("the Notifications section disappears with it", async () => {
+  test("the Notifications section keeps only the push row", async () => {
+    /*
+     * The section used to hold this switch alone, and went with it. It holds
+     * the push permission row as well now (Settings diagnostics, #12021), so
+     * it stays: without the switch, and without the alarm sound that only
+     * the switch's alerts play.
+     */
     await render(<SettingsScreen />);
 
-    await waitFor(() => {
-      expect(screen.queryByText("Notifications")).toBeNull();
-    });
+    const section: ReturnType<typeof screen.getByTestId> =
+      await screen.findByTestId("settings-section-notifications");
+    expect(within(section).getByText("Push Notifications")).toBeTruthy();
+    expect(within(section).queryByText("Critical On-Call Alerts")).toBeNull();
+    expect(within(section).queryByText("Alarm Sound")).toBeNull();
   });
 });
 

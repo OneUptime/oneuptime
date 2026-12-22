@@ -603,9 +603,26 @@ describe("agents/StorageArrayAgent collector configs", () => {
       expect(Object.keys(parsed.processors).sort()).toEqual(
         expected.processors || ["batch", "memory_limiter", "resource"],
       );
+      /*
+       * Bounded as #11752 bounds the other agents' exporters, with a queue
+       * of 64 requests: each is a whole scrape (#12456).
+       */
       expect(parsed.exporters).toEqual({
         otlphttp: {
           endpoint: "${env:ONEUPTIME_URL}/otlp",
+          compression: "gzip",
+          timeout: "30s",
+          retry_on_failure: {
+            enabled: true,
+            initial_interval: "5s",
+            max_interval: "30s",
+            max_elapsed_time: "120s",
+          },
+          sending_queue: {
+            enabled: true,
+            num_consumers: 4,
+            queue_size: 64,
+          },
           headers: {
             "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
           },
@@ -675,13 +692,11 @@ describe("agents/StorageArrayAgent collector configs", () => {
      * other endpoint as its platform's StorageArrayPlatform.scrapeEndpoints
      * names it (#11000).
      */
-    const extractor = read(
-      "packages/Common/Server/Utils/Telemetry/StorageArray/StorageArrayExtractor.ts",
+    const platformSpec = read(
+      "packages/Common/Types/StorageArray/StorageArrayPlatform.ts",
     );
-    expect(extractor).toContain(
-      'SCRAPE_ENDPOINT_LABEL: string = "scrape_endpoint"',
-    );
-    expect(extractor).toContain('value === "array"');
+    expect(platformSpec).toContain("`scrape_endpoint: <job>`");
+    expect(platformSpec).toContain("`array`");
     // Every platform's folder: Platforms/<Vendor>/<Product>/<Product>Platform.ts.
     const platformsDir = "packages/Common/Types/StorageArray/Platforms";
     const platforms = fs
@@ -794,6 +809,8 @@ describe("agents/StorageArrayAgent/docker-compose.yml", () => {
     expect(compose().services[COLLECTOR_SERVICE].environment).toEqual([
       "STORAGE_SYSTEM=${STORAGE_SYSTEM:-purestorage.flasharray}",
       "STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-true}",
+      // The Go runtime's, fixed at the memory limiter's limit (#12456).
+      "GOMEMLIMIT=512MiB",
     ]);
   });
 

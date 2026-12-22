@@ -1,6 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
+import { PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY } from "Common/Types/OnCallDutyPolicy/EveryNewEventRules";
 
 /*
  * WHO IS TOLD WHEN SOMETHING BREAKS - SAID IN A NEW PERSON'S FIRST HOUR.
@@ -25,6 +27,7 @@ import path from "path";
  */
 
 const PACKAGES: string = path.join(__dirname, "..", "..", "..");
+const REPO_ROOT: string = path.join(PACKAGES, "..");
 const DASHBOARD_SRC: string = path.join(
   PACKAGES,
   "App",
@@ -35,7 +38,13 @@ const DASHBOARD_SRC: string = path.join(
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
 function read(...segments: Array<string>): string {
-  return fs.readFileSync(path.join(...segments), "utf8");
+  const fullPath: string = path.join(...segments);
+
+  if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 /*
@@ -229,72 +238,130 @@ describe("what makes the words true", () => {
   });
 
   test.each([
-    ["IncidentOwners", "incident"],
-    ["AlertOwners", "alert"],
+    [
+      "IncidentOwner:SendCreatedResourceEmail",
+      "OwnerNotificationKind::IncidentCreated",
+      "isOwnerNotifiedOfResourceCreation",
+      "IncidentOwnerResourceCreated.hbs",
+    ],
+    [
+      "AlertOwner:SendCreatedResourceEmail",
+      "OwnerNotificationKind::AlertCreated",
+      "isOwnerNotifiedOfAlertCreation",
+      "AlertOwnerResourceCreated.hbs",
+    ],
   ])(
-    "an %s created with no owners is emailed to the project's owners",
-    (folder: string) => {
-      const job: string = read(
-        PACKAGES,
-        "App",
-        "FeatureSet",
-        "Workers",
-        "Jobs",
-        folder,
-        "SendCreatedResourceNotification.ts",
+    "Rust owner-notification dispatch registers %s and its created-resource email template",
+    (
+      jobName: string,
+      kindVariant: string,
+      notifiedColumn: string,
+      templateName: string,
+    ) => {
+      const dispatch: string = read(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "owner_dispatch.rs",
       );
-      const noOwners: string = job.slice(
-        job.indexOf("if (owners.length === 0) {"),
+      const templates: string = read(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-notifications",
+        "src",
+        "email_templates.rs",
       );
 
-      expect(noOwners).toContain("ProjectService.getOwners(");
+      expect(dispatch).toContain(`"${jobName}"`);
+      expect(dispatch).toContain(kindVariant);
+      expect(dispatch).toContain(`"${notifiedColumn}"`);
+      expect(templates).toContain(`"${templateName}"`);
     },
   );
 
-  test("every member starts with an email when an incident or alert they own is created", () => {
-    const settings: string = read(
+  test("incident and alert owner-created notification settings are defined in Common and the Rust schema", () => {
+    const eventTypes: string = read(
       PACKAGES,
       "Common",
-      "Server",
-      "Services",
-      "UserNotificationSettingService.ts",
+      "Types",
+      "NotificationSetting",
+      "NotificationSettingEventType.ts",
+    );
+    const schema: string = read(
+      REPO_ROOT,
+      "rust",
+      "crates",
+      "ou-db-pg",
+      "baseline",
+      "schema.sql",
+    );
+    const dataMigrations: string = read(
+      REPO_ROOT,
+      "rust",
+      "crates",
+      "ou-db-pg",
+      "baseline",
+      "data_migrations.txt",
     );
 
-    for (const [method, eventType] of [
-      [
-        "private async addIncidentNotificationSettings(",
-        "SEND_INCIDENT_CREATED_OWNER_NOTIFICATION",
-      ],
-      [
-        "private async addAlertNotificationSettings(",
-        "SEND_ALERT_CREATED_OWNER_NOTIFICATION",
-      ],
-    ] as Array<[string, string]>) {
-      const body: string = settings.slice(settings.indexOf(method));
-
-      expect(body.slice(0, body.indexOf("\n  }\n"))).toContain(
-        `NotificationSettingEventType.${eventType}`,
-      );
-    }
-
-    // And each default is switched on by email.
-    expect(settings).toContain("item.alertByEmail = true;");
+    expect(eventTypes).toContain("SEND_INCIDENT_CREATED_OWNER_NOTIFICATION");
+    expect(eventTypes).toContain("SEND_ALERT_CREATED_OWNER_NOTIFICATION");
+    expect(schema).toContain('CREATE TABLE public."UserNotificationSetting"');
+    expect(schema).toContain('"alertByEmail" boolean');
+    expect(dataMigrations).toContain("MigrateDefaultUserNotificationSetting");
   });
 
-  test("the policy service adds both rules when asked", () => {
-    const service: string = read(
+  test("the on-call policy create contract and Rust policy hook/tables wire every-new-event rules", () => {
+    const contract: string = read(
       PACKAGES,
       "Common",
-      "Server",
-      "Services",
-      "OnCallDutyPolicyService.ts",
+      "Types",
+      "OnCallDutyPolicy",
+      "EveryNewEventRules.ts",
+    );
+    const form: string = read(
+      DASHBOARD_SRC,
+      "Components",
+      "OnCallPolicy",
+      "OnCallPolicyCreateForm.ts",
+    );
+    const oncallHooks: string = read(
+      REPO_ROOT,
+      "rust",
+      "crates",
+      "ou-domain-incidents",
+      "src",
+      "hooks",
+      "oncall",
+    );
+    const schema: string = read(
+      REPO_ROOT,
+      "rust",
+      "crates",
+      "ou-db-pg",
+      "baseline",
+      "schema.sql",
     );
 
-    expect(service).toContain(
-      "readPageForEveryNewIncidentAndAlert(createBy.miscDataProps)",
+    expect(contract).toContain(
+      "export const readPageForEveryNewIncidentAndAlert",
     );
-    expect(service).toContain("await IncidentOnCallRuleService.create({");
-    expect(service).toContain("await AlertOnCallRuleService.create({");
+    expect(form).toContain("PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY");
+    expect(oncallHooks).toMatch(
+      /registry\.register\(\s*"OnCallDutyPolicy",\s*Arc::new\(PolicyHooks\b/,
+    );
+    // The hook reads the choice under the key the form sends it.
+    expect(oncallHooks).toContain(
+      `const PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY: &str = "${PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY}";`,
+    );
+    expect(oncallHooks).toContain(
+      'for rule_table_name in ["IncidentOnCallRule", "AlertOnCallRule"] {',
+    );
+    expect(schema).toContain('CREATE TABLE public."IncidentOnCallRule"');
+    expect(schema).toContain('CREATE TABLE public."AlertOnCallRule"');
   });
 });
 

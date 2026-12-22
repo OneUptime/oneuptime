@@ -174,7 +174,9 @@ export function getLlmConnectionLastReadSummary(
  *
  *   - "No Azure OpenAI or Foundry resource found": Azure listed none the
  *     app registration can see - a role in the wrong place, not a quiet
- *     subscription;
+ *     subscription. Such a read fails since #12551 (the connection is not
+ *     working, and says why); this is a result earlier releases stored,
+ *     until the connection's next read;
  *   - "Last used Oct 28": usage was read before, none since;
  *   - "3 resources read, no usage since Oct 5" (Azure) or "No usage since
  *     Oct 5": every day since the first read was read, and none was used.

@@ -15,9 +15,10 @@ The pages:
   "No owners." on every row, a long Duration, the Actions column out of
   sight);
 - `/dashboard/<project>/alerts` - the Alerts list of the maintainer's
-  screenshot of it: alerts raised on monitors of the oneuptime-test cluster,
-  each linked to the cluster too, then one created by hand about a database
-  and one linked to nothing;
+  screenshot of it: four alerts raised on monitors of the oneuptime-test
+  cluster and linked to the cluster too, one created by hand about a
+  database, one linked to nothing, and one raised on a standalone API
+  monitor with no linked resources;
 - `/dashboard/<project>/monitors` - Monitors (status dots, labels, owners);
   with `?data=labels`, the Monitors list of issues #5187 and #5183: labels
   numbered the way that customer numbers theirs ("1.Category=Application",
@@ -69,11 +70,13 @@ since every record here has its own name.
 The suite (`ModelTables.spec.ts`) measures in Chromium what jsdom cannot:
 
 - the header row is one quiet line ("Incident Number" no longer breaks);
-- the Alerts list names each row's monitor once: no Monitor column, and
-  Affected Resources lists the monitor first, then the cluster, each beside
-  its icon and opening its page; the Monitor chip still narrows the list to
-  a monitor's alerts (by `monitorId`); a phone's card has no Monitor line;
-  the names read at WCAG AA in the dark theme;
+- the Alerts list has no Monitor column: Affected Resources shows linked
+  concrete resources on one line (with a `+N` popover for extras, omitting
+  the triggering monitor) and falls back to the alert's monitor when no
+  concrete resources are linked, each beside its icon and opening its page;
+  the Monitor chip still narrows the list to a monitor's alerts (by
+  `monitorId`); a phone's card has no Monitor line; the names read at WCAG
+  AA in the dark theme;
 - a phone's card names each resource in full, a long name running onto a
   second line beside its icon (one with nowhere to break, `?data=long`,
   breaks anyway); a row on a laptop keeps it to one line, ending in "...",
@@ -209,7 +212,8 @@ node ModelTables/Fixture/server.js
 Then open
 `http://127.0.0.1:4319/dashboard/10000000-0000-4000-8000-000000000001/incidents`
 (or any page above), adding `?data=rich`, `?data=long`, `?data=labels` or
-`?data=empty`, `?services=1` (the first alert is linked to a service too),
+`?data=empty`, `?services=1` (the first alert is linked to a service as well
+as the cluster and the second to that service alone),
 `?rows=<n>` (n more rows on every list), `?role=viewer`, `?delay=<ms>` (each
 list read takes this long), `?fail=<table>` (`Incident`, `Monitor`, ... or
 `all`), `?lang=de|ja|fa` or `?theme=dark`. `--watch` rebuilds the bundle as

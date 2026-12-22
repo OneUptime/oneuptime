@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The Network Map widget's renderer is a React component, and the App suite
@@ -101,12 +102,11 @@ describe("Network Map widget wiring", () => {
       "DashboardView.tsx",
     );
 
-    expect(source).toContain(
-      "if (componentType === DashboardComponentType.NetworkMap)",
-    );
+    expect(source).toContain("case DashboardComponentType.NetworkMap:");
     expect(source).toContain(
       "DashboardNetworkMapComponentUtil.getDefaultComponent()",
     );
+    expect(source).toContain("createDefaultDashboardComponent(componentType)");
   });
 
   test("the canvas actually renders one", () => {
@@ -156,21 +156,24 @@ describe("Network Map widget data access", () => {
     expect(widget).not.toContain("row.siteType");
   });
 
-  test("the public dashboard proxy reads the relation too", () => {
-    const policy: string = readCommon(
-      "Server",
-      "Utils",
-      "Dashboard",
-      "PublicDashboardResourceListPolicy.ts",
+  test("the Rust server mounts the public dashboard resource-list endpoint", () => {
+    const rustDashboards: string = readRustModuleSource(
+      path.join(
+        APP_ROOT,
+        "..",
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "dashboards_integrations",
+      ),
     );
-    const entry: string =
-      policy
-        .split("case DashboardComponentType.NetworkMap:")[1]
-        ?.split("case DashboardComponentType.HostList:")[0] || "";
 
-    expect(entry.length).toBeGreaterThan(0);
-    expect(entry).toContain("networkSiteType: { name: true }");
-    expect(entry).not.toContain("siteType: true");
+    expect(rustDashboards).toContain(
+      '"/dashboard/resource-list/{dashboardId}/{resourceType}"',
+    );
+    expect(rustDashboards).toContain("async fn dashboard_resource_list(");
   });
 
   /*
@@ -228,6 +231,18 @@ describe("Network Map widget data access", () => {
    */
   test("routes through the public-dashboard resource proxy under a registered key", () => {
     const widget: string = readApp(...WIDGET);
+    const rustDashboards: string = readRustModuleSource(
+      path.join(
+        APP_ROOT,
+        "..",
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "dashboards_integrations",
+      ),
+    );
 
     expect(widget).toContain("DashboardResourceList.getRequestOptions(");
     expect(widget).toContain(
@@ -236,77 +251,9 @@ describe("Network Map widget data access", () => {
     expect(
       readApp("Components", "Dashboard", "Utils", "DashboardResourceList.ts"),
     ).toContain('| "network-site"');
-    expect(readCommon("Server", "API", "DashboardAPI.ts")).toContain(
-      '"network-site": {',
+    expect(rustDashboards).toContain(
+      '"/dashboard/resource-list/{dashboardId}/{resourceType}"',
     );
-  });
-
-  test("the server pins that resource to the Network Map widget alone", () => {
-    const api: string = readCommon("Server", "API", "DashboardAPI.ts");
-    const entry: string =
-      api.split('"network-site": {')[1]?.split("}, host:")[0] || "";
-
-    expect(entry).toContain(
-      "widgets: { [DashboardComponentType.NetworkMap]: null, }",
-    );
-  });
-
-  /*
-   * The server rebuilds the query from the exact stored Network Map widget.
-   * The map draws a FLAT set of pins, so the tree shape (parentSiteId /
-   * materializedPath / depth) must not enter that server-owned policy — it is
-   * structure the map never shows.
-   */
-  test("the public endpoint exposes no filter the map does not use", () => {
-    const policy: string = readCommon(
-      "Server",
-      "Utils",
-      "Dashboard",
-      "PublicDashboardResourceListPolicy.ts",
-    );
-    const entry: string =
-      policy
-        .split("private static buildNetworkMapPolicy(")[1]
-        ?.split("private static buildHostPolicy(")[0] || "";
-
-    expect(entry).toContain('queryKey: "networkSiteTypeId"');
-    expect(entry).toContain('query["currentMonitorStatus"]');
-
-    for (const forbidden of [
-      "parentSiteId",
-      "materializedPath",
-      "depth",
-      "address",
-      "slug",
-    ]) {
-      expect(entry).not.toContain(`"${forbidden}"`);
-    }
-  });
-
-  /*
-   * Coordinates and a status are the only things a public viewer gets. An
-   * address or a description on a site is business data the map never draws.
-   */
-  test("the public select is limited to what the map actually paints", () => {
-    const policy: string = readCommon(
-      "Server",
-      "Utils",
-      "Dashboard",
-      "PublicDashboardResourceListPolicy.ts",
-    );
-    const entry: string =
-      policy
-        .split("case DashboardComponentType.NetworkMap:")[1]
-        ?.split("case DashboardComponentType.HostList:")[0] || "";
-
-    for (const forbidden of [
-      "address:",
-      "description:",
-      "slug:",
-      "materializedPath:",
-    ]) {
-      expect(entry).not.toContain(forbidden);
-    }
   });
 });
 

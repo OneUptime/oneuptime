@@ -1,6 +1,6 @@
 # Operações de recursos
 
-Cada tipo de registro é um comando próprio, como `incident`, `monitor` ou `status-page`, com as operações que a API aceita para ele: para a maioria, `list`, `get`, `create`, `update`, `delete` e `count`. Esta página mostra cada operação, com filtros, paginação e as flags com que um registro é escrito, e os comandos que fazem o que os botões do painel fazem.
+Cada tipo de registro é um comando próprio, como `incident`, `monitor` ou `status-page`, com as operações que a API aceita para ele: para a maioria, `list`, `get`, `create`, `update`, `delete`, `count` e `count-by-group`. Esta página mostra cada operação, com filtros, paginação e as flags com que um registro é escrito, e os comandos que fazem o que os botões do painel fazem.
 
 :::cards
 - [Encontrar o comando de um registro](#encontrar-o-comando-de-um-registro): oneuptime resources lista todos eles.
@@ -39,7 +39,7 @@ A lista mostra cada tipo de registro com o comando, os nomes, o tipo e o caminho
 
 Mostre um só tipo com `oneuptime resources --type database` ou `--type analytics`. A [Referência de comandos](/docs/cli/command-reference#recursos) lista todos os comandos.
 
-Um recurso aceita as operações que a API aceita para ele. A maioria aceita todas as seis; um que o próprio OneUptime escreve, como um log de e-mails, é somente leitura. `oneuptime <resource> --help` lista os subcomandos de um recurso.
+Um recurso aceita as operações que a API aceita para ele. A maioria aceita todas as sete; um que o próprio OneUptime escreve, como um log de e-mails, é somente leitura. `oneuptime <resource> --help` lista os subcomandos de um recurso.
 
 ## Ver os campos de um recurso
 
@@ -81,7 +81,7 @@ oneuptime incident list -o json
 oneuptime incident list --all --fields title,currentIncidentState.name,createdAt -o json
 ```
 
-Uma listagem pede ao OneUptime cada campo de cada registro que a chave pode ler. `--fields` pede, em vez disso, os que nomeia e, depois de um ponto, um campo de um registro relacionado, como em `currentIncidentState.name`. Uma tabela mostra seis campos; o JSON mostra todos (veja [Formatos de saída](/docs/cli/output-formats)). `--all` lê todas as páginas, 100 registros por vez, até 100.000; `count` diz quantos são.
+Uma listagem pede ao OneUptime cada campo de cada registro que a chave pode ler. `--fields` pede, em vez disso, os que nomeia e, depois de um ponto, um campo de um registro relacionado, como em `currentIncidentState.name`. Uma tabela mostra seis campos; o JSON mostra todos (veja [Formatos de saída](/docs/cli/output-formats)). `--all` lê todas as páginas, 100 registros por vez, até 100.000; `count` diz quantos são. Os campos secretos, como o segredo de uma chave de ingestão de telemetria ou a chave de uma sonda, ficam de fora, a menos que `--fields` os indique.
 
 Os rótulos são listados por nome, e não dos mais recentes para os mais antigos: primeiro os rótulos cujo nome começa com um número, na ordem desse número (`2. Team` antes de `10. Owner`), depois os demais em ordem alfabética. Os registros que você ordena arrastando-os, como os estados de incidente, são listados nessa ordem. Para listá-los em outra ordem, informe `--sort`.
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 A CLI imprime um único número, o mesmo em uma tabela e em JSON, então um script pode lê-lo como ele é.
+
+## Contar registros por um campo
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` aceita de um a três campos, separados por vírgulas, e `oneuptime <resource> count-by-group --help` lista os campos pelos quais um recurso agrupa. A CLI imprime uma linha para cada valor com sua contagem, os maiores primeiro; o JSON imprime a resposta do OneUptime, com seus `groups` e `hasMore`. Passados 1.000 grupos, imprime os 1.000 maiores e diz que há mais. Registros que a chave não pode ler não são contados.
 
 ## Solução de problemas
 

@@ -40,11 +40,13 @@ export const CHANNEL_LINK_TEXT: {
   openInSlack: string;
   openInMicrosoftTeams: string;
   openInMattermost: string;
+  openInMatrix: string;
   openChannel: string;
 } = {
   openInSlack: translationKey("Open in Slack"),
   openInMicrosoftTeams: translationKey("Open in Microsoft Teams"),
   openInMattermost: translationKey("Open in Mattermost"),
+  openInMatrix: translationKey("Open in Matrix"),
   openChannel: translationKey("Open channel"),
 };
 
@@ -78,6 +80,12 @@ const WORKSPACE_BUTTONS: ReadonlyArray<Omit<ChannelLinkGroup, "links">> = [
     actionId: "open-in-mattermost",
     label: CHANNEL_LINK_TEXT.openInMattermost,
     icon: IconProp.Mattermost,
+  },
+  {
+    workspaceType: WorkspaceType.Matrix,
+    actionId: "open-in-matrix",
+    label: CHANNEL_LINK_TEXT.openInMatrix,
+    icon: IconProp.Matrix,
   },
 ];
 

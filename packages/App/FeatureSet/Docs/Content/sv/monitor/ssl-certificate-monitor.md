@@ -82,6 +82,7 @@ Kriterier avgör när certifikatet räknas som i ordning, försämrat eller tras
 | **Är utgånget certifikat** | **Sant**, **Falskt** | Certifikatets utgångsdatum har passerat. |
 | **Är återkallat certifikat** | **Sant**, **Falskt** | Certifikatets utfärdare har återkallat det. **Falskt** när utfärdaren säger att det inte är återkallat, och när det inte gick att kontrollera. |
 | **Är självsignerat certifikat** | **Sant**, **Falskt** | Certifikatet, eller ett i dess kedja, är självsignerat. |
+| **Stöder postkvantumnyckelutbyte** | **Sant**, **Falskt** | Slutpunkten förhandlar fram en postkvantum-hybrid TLS 1.3-nyckelutbytesgrupp (`X25519MLKEM768`, `SecP256r1MLKEM768` eller `SecP384r1MLKEM1024`). Ingen träff när kontrollen inte kunde köras. |
 | **Dagar till utgång** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Dagar tills certifikatet går ut. |
 | **Timmar till utgång** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Timmar tills certifikatet går ut. |
 

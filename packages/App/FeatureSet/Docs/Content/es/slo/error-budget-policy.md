@@ -1,12 +1,12 @@
 # Política de presupuesto de errores
 
-Una política de presupuesto de errores deja escrito lo que tu equipo acordó hacer a medida que se agota el presupuesto de errores de un SLO, como revisar los cambios arriesgados cuando se ha gastado la mitad, o congelar las publicaciones cuando se ha gastado todo. OneUptime coloca el SLO en el nivel de la política al que ha llegado su presupuesto, muestra el acuerdo del equipo para ese nivel en las páginas del SLO, puede generar una alerta o declarar un incidente cuando el SLO entra en un nivel, publica cada cambio de nivel en los canales de Slack, Microsoft Teams o Mattermost que elijas, y les dice a tus pipelines de CI/CD si deben retener las publicaciones. Es la práctica de política de presupuesto de errores del [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
+Una política de presupuesto de errores deja escrito lo que tu equipo acordó hacer a medida que se agota el presupuesto de errores de un SLO, como revisar los cambios arriesgados cuando se ha gastado la mitad, o congelar las publicaciones cuando se ha gastado todo. OneUptime coloca el SLO en el nivel de la política al que ha llegado su presupuesto, muestra el acuerdo del equipo para ese nivel en las páginas del SLO, puede generar una alerta o declarar un incidente cuando el SLO entra en un nivel, publica cada cambio de nivel en los canales de Slack, Microsoft Teams, Mattermost o Matrix que elijas, y les dice a tus pipelines de CI/CD si deben retener las publicaciones. Es la práctica de política de presupuesto de errores del [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
 
 :::cards
 - [Cómo funcionan los niveles](#cómo-funcionan-los-niveles): Qué nivel se aplica y cuándo lo deja el SLO.
 - [Configura una política](#configura-una-política): Parte de la política recomendada o escribe tus propios niveles.
 - [Alertas e incidentes](#alertas-e-incidentes): Avisa a tu equipo cuando el SLO entra en un nivel.
-- [Publica en Slack, Microsoft Teams y Mattermost](#publica-en-slack-microsoft-teams-y-mattermost): Informa a un canal cuando un SLO entra en un nivel o cambia de estado, sin avisar a nadie.
+- [Publica en Slack, Microsoft Teams, Mattermost y Matrix](#publica-en-slack-microsoft-teams-mattermost-y-matrix): Informa a un canal cuando un SLO entra en un nivel o cambia de estado, sin avisar a nadie.
 - [Barrera de despliegue](#barrera-de-despliegue): Retén las publicaciones desde CI/CD mientras un nivel congela los despliegues.
 - [Lee el nivel desde la API](#lee-el-nivel-desde-la-api): Comprueba el nivel desde CI y scripts.
 :::
@@ -93,7 +93,7 @@ Para usarla en muchos SLO a la vez, selecciónalos en la página **SLO** y elige
 - La **Vista general** del SLO muestra el nivel en el que está y lo que el equipo acordó hacer en él, para que todo el que abra el SLO vea el acuerdo que rige ahora. Mientras el nivel congela los despliegues, una insignia roja bajo su nombre indica desde cuándo.
 - El gráfico **Consumo del presupuesto de errores** dibuja una línea con etiqueta en el umbral de cada nivel, junto a la del umbral de riesgo.
 - El **Feed** del SLO publica cada cambio de nivel: el nivel que dejó el SLO y el nivel al que entró, el presupuesto restante, lo que el equipo acordó hacer en el nuevo nivel y si el cambio congeló los despliegues o volvió a permitirlos.
-- Los canales de Slack, Microsoft Teams y Mattermost que nombran tus reglas reciben la misma publicación: consulta [Publica en Slack, Microsoft Teams y Mattermost](#publica-en-slack-microsoft-teams-y-mattermost).
+- Los canales de Slack, Microsoft Teams, Mattermost y Matrix que nombran tus reglas reciben la misma publicación: consulta [Publica en Slack, Microsoft Teams, Mattermost y Matrix](#publica-en-slack-microsoft-teams-mattermost-y-matrix).
 - Los **Registros de auditoría** del SLO registran cada cambio de nivel, y cada vez que los despliegues se congelan o se vuelven a permitir, como un cambio que hizo el propio OneUptime, así que solo los muestran con **Almacenar eventos del sistema** activado: consulta [Activar los registros de auditoría](/docs/slo/feed-and-audit-logs#activar-los-registros-de-auditoría). Añadir, editar y quitar un nivel se registra a nombre de la persona que lo hizo.
 - La API de lectura del SLO devuelve el nivel y si los despliegues están permitidos: consulta [Lee el nivel desde la API](#lee-el-nivel-desde-la-api) y [Barrera de despliegue](#barrera-de-despliegue).
 
@@ -128,14 +128,14 @@ SLO error budget policy: {{sloName}} — {{policyTier}}
 
 La descripción integrada nombra el nivel, compara el presupuesto restante con el umbral del nivel y dice lo que el equipo acordó hacer en él.
 
-## Publica en Slack, Microsoft Teams y Mattermost
+## Publica en Slack, Microsoft Teams, Mattermost y Matrix
 
-Una regla puede publicar cada cambio de la política de presupuesto de errores de un SLO en los canales de Slack, Microsoft Teams o Mattermost que lee tu equipo, sin avisar a nadie: cuando el SLO entra en un nivel, se recupera a uno menos grave o sale de todos los niveles, y cuando sus despliegues se congelan o se vuelven a permitir. Cada regla elige los SLO y los cambios que publica, y una regla también puede publicar los cambios de estado del SLO: consulta [Cambios de estado](#cambios-de-estado). Primero conecta el espacio de trabajo al proyecto: consulta [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams) o [Mattermost](/docs/workspace-connections/mattermost).
+Una regla puede publicar cada cambio de la política de presupuesto de errores de un SLO en los canales de Slack, Microsoft Teams, Mattermost o Matrix que lee tu equipo, sin avisar a nadie: cuando el SLO entra en un nivel, se recupera a uno menos grave o sale de todos los niveles, y cuando sus despliegues se congelan o se vuelven a permitir. Cada regla elige los SLO y los cambios que publica, y una regla también puede publicar los cambios de estado del SLO: consulta [Cambios de estado](#cambios-de-estado). Primero conecta el espacio de trabajo al proyecto: consulta [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost) o [Matrix](/docs/workspace-connections/matrix).
 
 :::steps
 ### Abre la sección Espacio de trabajo de los SLO
 
-Ve a **SLO** → **Espacio de trabajo** → **Slack**, **Microsoft Teams** o **Mattermost**. La sección **Espacio de trabajo** solo lista los espacios de chat que tu proyecto ha conectado.
+Ve a **SLO** → **Espacio de trabajo** → **Slack**, **Microsoft Teams**, **Mattermost** o **Matrix**. La sección **Espacio de trabajo** solo lista los espacios de chat que tu proyecto ha conectado.
 
 ### Crea una regla
 

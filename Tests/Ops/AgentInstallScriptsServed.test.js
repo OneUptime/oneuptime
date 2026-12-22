@@ -224,12 +224,22 @@ describe("which agents' install scripts OneUptime serves", () => {
   });
 
   test.each(Object.keys(DOWNLOADS_NOTHING))(
-    "%s's install.sh downloads nothing and names no GitHub file",
+    "%s's install.sh downloads no agent files and names no GitHub file",
     (directory) => {
       const script = readScript(directory);
 
-      // (wget appears only in the AI agent container's own health check.)
-      expect(script).not.toMatch(/\bcurl\b/);
+      /*
+       * DockerAgent and PodmanAgent download no compose or collector files;
+       * curl appears only when querying /api/version to pin the resource AI
+       * agent's image tag to the release the server runs (#13276).
+       */
+      const curlLines = script.split("\n").filter((line) => {
+        return /\bcurl\b/.test(line) && !/command -v curl\b/.test(line);
+      });
+      for (const line of curlLines) {
+        expect(line).toContain("/api/version");
+      }
+      expect(script).not.toContain("/install/");
       expect(script).not.toContain("raw.githubusercontent.com");
       expect(script).not.toContain(BLOCK_START);
     },

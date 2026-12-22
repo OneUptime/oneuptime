@@ -1,4 +1,5 @@
 import { expect, Locator, Page, test, TestInfo } from "@playwright/test";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The integration templates' workflows as the Builder opens them right
@@ -387,16 +388,23 @@ test.describe("The templates on the Builder's canvas", () => {
       "&column=1120&picked=1",
     );
 
-    const canvas: Box = await boxOf(page.locator(".react-flow").first());
-
-    for (const componentId of [
+    const componentIds: Array<string> = [
       "webhook-1",
       "read-event-1",
       "incident-from-another-tool-1",
       "if-page-1",
       "page-on-call-policy-1",
-    ]) {
-      const card: Box = await boxOf(stepCard(page, componentId));
+    ];
+    const [canvas, ...cards] = (await boxesInOneFrame([
+      page.locator(".react-flow").first(),
+      ...componentIds.map((componentId: string): Locator => {
+        return stepCard(page, componentId);
+      }),
+    ])) as [FrameBox, ...Array<FrameBox>];
+
+    for (let index: number = 0; index < componentIds.length; index++) {
+      const componentId: string = componentIds[index] as string;
+      const card: FrameBox = cards[index] as FrameBox;
 
       expect({
         componentId: componentId,

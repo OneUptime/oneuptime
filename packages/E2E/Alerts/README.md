@@ -2,8 +2,9 @@
 
 From `packages/E2E`, run `npm run test-alerts-ui`. Install the repository dependencies and
 Playwright Chromium/Firefox browsers first. Use `-- --project=chromium` to run a
-single browser. The fixture builds on startup and listens on `127.0.0.1:4211`;
-Docker, authentication and a database are not required.
+single browser. The fixture builds on startup and listens on `127.0.0.1:4211`
+(`ALERTS_FIXTURE_PORT` moves it); Docker, authentication and a database are not
+required.
 
 The fixture imports the production `Alert`, `Card` and `Button` components and
 uses the repository's bundled Tailwind runtime, production `Theme.css`, and

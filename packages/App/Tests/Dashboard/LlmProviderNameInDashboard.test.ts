@@ -69,6 +69,7 @@ const VENDOR_MEANING_KEYS: ReadonlyArray<string> = [
   // What a record of processing draft is sent (#10375): where a store's services send its data.
   "The services seen using it and what their teams wrote they are for, the hosts and AI providers they send to, and copies of its data in other stores",
   "The services that read this store, where they send its data - other stores, outside hosts and AI providers - and the stores that hold copies of it.",
+  "Track LLM latency, token cost, prompts, and errors across AI providers.",
   "Your AI provider accounts",
 ];
 

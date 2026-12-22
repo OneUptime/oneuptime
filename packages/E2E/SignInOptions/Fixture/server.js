@@ -52,10 +52,7 @@ config.logLevel = "warning";
  */
 config.nodePaths = [path.join(common, "node_modules")];
 
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
 /*
  * What every index.ejs loads right after the runtime: left and right follow
  * the page's reading direction, so a Persian page (dir="rtl", set by the
@@ -65,10 +62,7 @@ const readingDirection = path.join(
   common,
   "UI/Styles/TailwindReadingDirection.js",
 );
-const inter = path.join(
-  common,
-  "Server/Static/Vendor/fonts/InterVariable.woff2",
-);
+const inter = path.join(common, "Static/Vendor/fonts/InterVariable.woff2");
 
 // A host the browser could have asked for: a name or an address, and a port.
 const HOST_HEADER = /^[A-Za-z0-9.-]+(:\d{1,5})?$/;

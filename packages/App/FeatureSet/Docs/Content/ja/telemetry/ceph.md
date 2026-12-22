@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。インスタンスが HTTP のみの場合は、`http://` とそのポートを使います。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
 | `CEPH_CLUSTER_NAME` | いいえ | OneUptime でのクラスターの名前で、すべてのメトリクスに `ceph.cluster.name` リソース属性として付与されます。変えないでください。あとで変更すると別のクラスターとして登録されます。既定は `ceph` です。 |
 | `CEPH_MGR_ENDPOINTS` | はい | すべての mgr デーモンを、角かっこで囲んだカンマ区切りの `host:port` リストで指定します。例: `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`。角かっこはインストールスクリプトが付けます。 |
 | `CEPH_AGENT_CONTAINER_NAME` | いいえ | Collector のコンテナ名。既定は `oneuptime-ceph-agent` です。同じマシン上で別のクラスターのエージェントには専用の名前が必要です ([複数のクラスターを監視する](#複数のクラスターを監視する) を参照)。設定しない場合、インストールスクリプトは新しいエージェントのコンテナにそのフォルダーにちなんだ名前を付け、スクリプトを再実行してもその名前を維持します。 |
@@ -263,7 +263,7 @@ AI エージェントの Ceph クライアントを作成した場合は、管�
 
 ## AI エージェント
 
-エージェントの `docker-compose.yml` は **Ceph AI エージェント** (`oneuptime-ceph-ai-agent`、イメージ `oneuptime/resource-ai-agent:release`) も実行します。OneUptime AI がこのクラスターのインシデントやアラートを調査する間、これを通じて読み取り専用の `ceph` コマンド (`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`) を実行し、許可した場合に限り、OSD を in に戻したり `noout` を解除したりといった修正を適用します。Collector と同じく `CEPH_CLUSTER_NAME` という名前のクラスターとして登録され、OneUptime ではクラスターの **AI → AI エージェント** ページに表示されます。
+エージェントの `docker-compose.yml` は **Ceph AI エージェント** (`oneuptime-ceph-ai-agent`、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) も実行します。OneUptime AI がこのクラスターのインシデントやアラートを調査する間、これを通じて読み取り専用の `ceph` コマンド (`ceph health detail`、`ceph osd tree`、`ceph pg dump_stuck`、`ceph crash ls`) を実行し、許可した場合に限り、OSD を in に戻したり `noout` を解除したりといった修正を適用します。Collector と同じく `CEPH_CLUSTER_NAME` という名前のクラスターとして登録され、OneUptime ではクラスターの **AI → AI エージェント** ページに表示されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこのクラスターのインシデントやアラートを調査し、クラスターの **概要** にエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - **専用の Ceph クライアントが越えられない上限です**。`client.oneuptime-ai` として接続し、クラスターの最小限の `ceph.conf` とそのクライアントのキーリングを `docker-compose.yml` の横の `ceph/` フォルダーに置きます (`/etc/ceph` に読み取り専用でマウント)。読み取りの caps しかなければ、実行するものがクラスターを変更することはありません。新規インストールでは `install.sh` がクライアントの作成を提案しますが、再実行時には作成しません。admin のキーリングは決してそのフォルダーに置かないでください。

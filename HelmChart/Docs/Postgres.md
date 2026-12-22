@@ -26,21 +26,204 @@ Important: Please ignore % in the end of the password output.
 
 This will make the database accessible from the localhost:5432.
 
-### Postgres Backup
+### Back up the built-in PostgreSQL
 
-Please fill the values in config.env file and run the following command to take the backup of the database.
+`backup.sh` and `restore.sh`, at the root of this repository, are for Docker
+Compose: they read `config.env` and run `docker compose`, so do not run them
+against Kubernetes. On the chart's built-in PostgreSQL (the `StatefulSet`
+`<release>-postgresql`), take a `pg_dump` in its pod and copy it off the
+cluster, as below. With CloudNativePG (`postgresOperator.cnpg.enabled`), use its
+volume snapshots instead: see
+[Backups (CloudNativePG volume snapshots)](#backups-cloudnativepg-volume-snapshots).
 
+The commands name the database `oneuptimedb`, the chart's default
+(`postgresql.auth.database`): put yours in its place if you changed it. Set
+these first:
+
+```bash
+RELEASE=oneuptime        # your release
+NAMESPACE=oneuptime      # and its namespace
+POD=$RELEASE-postgresql-0
+DUMP=oneuptime-$(date -u +%Y%m%d-%H%M%S).dump
 ```
-bash ./backup.sh
+
+1. Check that the database's volume has room for the dump. A dump is
+   compressed, so it is usually much smaller than the database:
+
+   ```bash
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- df -h /var/lib/postgresql/data
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- \
+     psql -U postgres -Atc "SELECT pg_size_pretty(pg_database_size('oneuptimedb'))"
+   ```
+
+2. Dump the database to a file in the pod, and check that the file reads to
+   its end. `pg_dump` reads one consistent snapshot of the database, so
+   OneUptime keeps running. Never send a dump through `kubectl exec`'s output
+   (`kubectl exec ... pg_dump > file`): large output can be cut short with no
+   error.
+
+   ```bash
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- \
+     pg_dump -U postgres -d oneuptimedb -Fc -f /var/lib/postgresql/data/$DUMP
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- \
+     pg_restore -f /dev/null /var/lib/postgresql/data/$DUMP && echo "The dump reads to its end."
+   ```
+
+3. Copy it off the cluster, and check that the copy matches: `kubectl cp`
+   goes through the same connection, so compare the two checksums.
+
+   ```bash
+   kubectl cp --retries=5 -c postgresql $NAMESPACE/$POD:/var/lib/postgresql/data/$DUMP ./$DUMP
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- sha256sum /var/lib/postgresql/data/$DUMP
+   sha256sum ./$DUMP
+   ```
+
+   Once they are the same, delete the dump from the pod:
+
+   ```bash
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
+   ```
+
+Keep the dump off the cluster, with a copy of your `encryptionSecret`: what
+OneUptime encrypts in the database cannot be read without it (see
+[Keep your keys](https://oneuptime.com/docs/installation/kubernetes#keep-your-keys)).
+The dump holds PostgreSQL only. Your logs, traces and metrics are in
+ClickHouse: back its volume up with your storage's snapshots, or use the
+Enterprise Edition's backups, which take both.
+
+### Restore the built-in PostgreSQL from a dump
+
+The restore goes into a new, empty database, which then takes the live one's
+place, as `restore.sh` does on Docker Compose: OneUptime's database stays as
+it was until the restored one is complete, and stays afterwards under another
+name until you drop it. Restore into the OneUptime version that made the dump,
+or a newer one: starting OneUptime runs its migrations, which bring an older
+dump up to date. Set the variables above, `DUMP` to the dump's file name, and
+the chart version you run (the CHART column of `helm list -n $NAMESPACE` shows
+it, as `oneuptime-<version>`), so that no `helm upgrade` below upgrades
+OneUptime as well:
+
+```bash
+VERSION=<chart version>
 ```
 
-### Postgres Restore
+1. Stop OneUptime, so that nothing writes to the database while it is
+   replaced. `deployment.disableDeployments` stops OneUptime's pods and keeps
+   its databases running:
 
-Please fill the values in config.env file and run the following command to restore the database.
+   ```bash
+   helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION \
+     --reset-then-reuse-values --set deployment.disableDeployments=true
+   ```
 
-```
-bash ./restore.sh
-```
+2. Copy the dump into the pod, check that the copy matches, and that it reads
+   to its end:
+
+   ```bash
+   kubectl cp --retries=5 -c postgresql ./$DUMP $NAMESPACE/$POD:/var/lib/postgresql/data/$DUMP
+   sha256sum ./$DUMP
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- sha256sum /var/lib/postgresql/data/$DUMP
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- \
+     pg_restore -f /dev/null /var/lib/postgresql/data/$DUMP && echo "The dump reads to its end."
+   ```
+
+3. Restore it into a new database, `oneuptimedb_restore`. The flags are the
+   ones `restore.sh` uses: what is restored belongs to the user OneUptime
+   connects as (`postgres`), and the restore stops at the first error.
+
+   ```bash
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- \
+     psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE "oneuptimedb_restore" TEMPLATE template0'
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- \
+     pg_restore -U postgres -d oneuptimedb_restore --no-owner --no-acl --no-comments \
+       --no-publications --no-subscriptions --no-security-labels --exit-on-error \
+       /var/lib/postgresql/data/$DUMP
+   ```
+
+   If it fails, drop `oneuptimedb_restore`, and start OneUptime again
+   (step 6): its database is as it was.
+
+   ```bash
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- \
+     psql -U postgres -c 'DROP DATABASE "oneuptimedb_restore"'
+   ```
+
+   To rehearse a restore, run steps 2 and 3 alone, while OneUptime runs, and
+   stop here: check that the restored database holds your data (count the rows
+   of its tables with the query in
+   [Verifying the migration](MigratePostgresStandaloneToOperator.md#verifying-the-migration),
+   run with `-d oneuptimedb_restore`), then drop `oneuptimedb_restore`.
+
+4. Put the restored database in the live one's place. The live one is kept as
+   `oneuptimedb_old`. The connections still open to either are ended first;
+   both renames happen together, or not at all:
+
+   ```bash
+   kubectl exec -i -n $NAMESPACE $POD -c postgresql -- \
+     psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+   ALTER DATABASE "oneuptimedb" WITH ALLOW_CONNECTIONS false;
+   DO $$
+   DECLARE deadline timestamptz := clock_timestamp() + interval '30 seconds';
+   BEGIN
+     LOOP
+       PERFORM pg_terminate_backend(pid) FROM pg_stat_activity
+         WHERE datname IN ('oneuptimedb', 'oneuptimedb_restore') AND pid <> pg_backend_pid();
+       PERFORM pg_stat_clear_snapshot();
+       EXIT WHEN NOT EXISTS (SELECT 1 FROM pg_stat_activity
+         WHERE datname IN ('oneuptimedb', 'oneuptimedb_restore') AND pid <> pg_backend_pid());
+       IF clock_timestamp() > deadline THEN
+         RAISE EXCEPTION 'Connections to oneuptimedb did not close within 30 seconds.';
+       END IF;
+       PERFORM pg_sleep(0.25);
+     END LOOP;
+   END $$;
+   BEGIN;
+   ALTER DATABASE "oneuptimedb" RENAME TO "oneuptimedb_old";
+   ALTER DATABASE "oneuptimedb_restore" RENAME TO "oneuptimedb";
+   COMMIT;
+   ALTER DATABASE "oneuptimedb_old" WITH ALLOW_CONNECTIONS true;
+   SQL
+   ```
+
+   If it stops with an error before `COMMIT`, nothing was renamed. Let
+   OneUptime's database take connections again, and run the step again:
+
+   ```bash
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- \
+     psql -U postgres -c 'ALTER DATABASE "oneuptimedb" WITH ALLOW_CONNECTIONS true'
+   ```
+
+5. Clear the permissions OneUptime caches in Valkey: built from the data
+   before the restore, they would keep someone the restored data no longer
+   lets in, and lock out someone it puts back, for up to a day. From a
+   checkout of this repository, run `Scripts/Install/ClearPermissionCaches.sh`,
+   which `restore.sh` runs for the same, in the Valkey pod. It prints how many
+   keys it deleted:
+
+   ```bash
+   kubectl exec -i -n $NAMESPACE $RELEASE-valkey-0 -c valkey -- sh -s < Scripts/Install/ClearPermissionCaches.sh
+   ```
+
+   With a Valkey of your own (`externalValkey`), delete those keys there: each
+   key that starts with `project-permissions-`, and each `user-<user id>` key.
+
+6. Start OneUptime again. The upgrade runs OneUptime's migrations first:
+
+   ```bash
+   helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION \
+     --reset-then-reuse-values --set deployment.disableDeployments=false
+   ```
+
+   Sign in and check your projects and monitors, and **OneUptime Health** in
+   the Admin Dashboard.
+
+7. Once OneUptime runs as you expect, drop the old database, and delete the
+   dump from the pod:
+
+   ```bash
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- psql -U postgres -c 'DROP DATABASE "oneuptimedb_old"'
+   kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
+   ```
 
 ### Create Read Only User in Postgres (This can be used for reporting purpose like Metabase)
 
@@ -75,13 +258,51 @@ FROM pg_database
 ORDER BY pg_database_size(datname) DESC;
 ```
 
+### Rotating the Postgres password
+
+The app, worker, telemetry-writer, ingest and nginx pods get the Postgres
+password from its Secret twice: as the environment variable `DATABASE_PASSWORD`, and as
+a file mounted at `/etc/oneuptime/postgres/password`
+(`DATABASE_PASSWORD_FILE`). An environment variable keeps the value the
+container started with. The kubelet updates the file when the Secret changes,
+usually within a minute or two, and OneUptime reads the file for every new
+connection. So a rotation needs no restart:
+
+1. Change the password on the database.
+2. Update the Secret: `externalPostgres.existingSecret` (by hand, or through
+   External Secrets or Vault), or the chart's own Secret with `helm upgrade`.
+   CloudNativePG updates its superuser Secret itself.
+
+Connections that are already open keep working, because Postgres does not end
+a session when its role's password changes. Each pod replaces them with the
+new password within 10 minutes (see
+[Connection lifetime](#connection-lifetime)). The Enterprise Edition's backups
+and restores read the file the same way: each connection they open, and each
+`pg_dump` or `pg_restore` they start, uses the password the file holds then. Between the two steps, new
+connections are refused. A rotation that keeps the old password valid until
+the Secret holds the new one (for example AWS Secrets Manager's
+alternating-users strategy) leaves no such gap.
+
+nginx's readiness does not depend on Postgres. The ingress keeps serving the
+TLS certificates it already has on disk while Postgres is down or refuses its
+password. A new nginx pod becomes ready once it has copied the certificates
+from Postgres, or after five minutes if it cannot.
+
+The chart's PgBouncer (`pgbouncer.enabled`) reads the password once, when it
+starts, and keeps checking clients against that one. Restart it after you
+update the Secret:
+
+```bash
+kubectl rollout restart deployment/<release>-pgbouncer
+```
+
 ### Operator-managed Postgres with CloudNativePG (optional)
 
 By default OneUptime runs Postgres as a single-replica `StatefulSet` (no
 replication, failover, or built-in backups). You can instead run Postgres under
 the [CloudNativePG](https://cloudnative-pg.io) operator, which adds HA
 (primary + hot standbys), automated failover, rolling minor upgrades, and
-backup/PITR.
+scheduled volume-snapshot backups that the chart can restore.
 
 Enabling it is a single switch. The CloudNativePG operator is **bundled** as a
 chart dependency and installed together with the release. The config lives in a
@@ -98,11 +319,16 @@ postgresOperator:
     database: oneuptimedb
 ```
 
+On a new install, `highAvailability: true` does the same with `instances: 3`,
+and runs ClickHouse on its operator too
+([High availability](../Public/oneuptime/docs/databases.md#high-availability)).
+
 When `postgresOperator.cnpg.enabled` is `true`:
 
 - The built-in `StatefulSet`, its `Service`s and `ConfigMap`s are **not**
   rendered (regardless of `postgresql.enabled`; the operator path takes
-  precedence).
+  precedence), except while `postgresOperator.cnpg.migrateFrom` moves their
+  data ([below](#migrating-existing-statefulset-data-into-cloudnativepg)).
 - A CloudNativePG `Cluster` named `<release>-postgresql-cnpg` is created.
 - The app connects as the `postgres` superuser to the read-write service
   `<release>-postgresql-cnpg-rw` on port `5432`, using the password in the
@@ -127,52 +353,70 @@ echo $(kubectl get secret --namespace "default" oneuptime-postgresql-cnpg-superu
 > first. If you already run CloudNativePG cluster-wide, do not use the bundled
 > mode.
 
-#### First install with the operator enabled (CRDs must exist first)
+#### First install with the operator enabled: one pass
 
-The CloudNativePG CRDs ship as **templates** in the bundled subchart, not in a
-`crds/` directory. Helm renders and validates _every_ manifest against the API
-server **before** applying anything, so on a cluster that does not yet have the
-CRDs the very first `helm install`/`helm upgrade` with
-`postgresOperator.cnpg.enabled: true` aborts with:
-
-```
-Error: ... resource mapping not found for name: "<release>-postgresql-cnpg" ...
-no matches for kind "Cluster" in version "postgresql.cnpg.io/v1"
-ensure CRDs are installed first
-```
-
-Nothing is applied (not even the CRDs), so re-running Helm alone does **not**
-help. `--disable-openapi-validation` does not fix it either (the failure is a
-resource-mapping check, not schema validation). Install the CRDs **once** before
-the first Helm run, then proceed normally. They are cluster-scoped, so this is a
-one-time step per cluster:
+Turn the operator on and install once:
 
 ```bash
-# 1) Render the chart and apply ONLY the CloudNativePG CRDs first.
-helm template oneuptime ./HelmChart/Public/oneuptime \
-  -f ./HelmChart/Public/oneuptime/values.yaml \
-  -f ./HelmChart/Values/<your>.values.yaml \
+helm upgrade --install oneuptime oneuptime/oneuptime -f values.yaml \
+  --set postgresql.enabled=false \
+  --set postgresOperator.cnpg.enabled=true
+```
+
+How, since it used to take a step by hand first: the CloudNativePG CRDs ship as
+**templates** in the bundled subchart, not in a `crds/` directory, and Helm maps
+every object of a release against the API server **before** it applies any. So
+on a cluster without CloudNativePG, the chart's own `Cluster` cannot be mapped in
+the install that brings its CRD, and that install used to abort with
+`no matches for kind "Cluster" in version "postgresql.cnpg.io/v1"`. Now, in
+exactly that install, the chart renders the `Cluster` (and its `ScheduledBackup`)
+into a **post-install hook** instead of the release: a Job that applies them as
+soon as the operator serves them and its admission webhook answers, which Helm
+waits for and then deletes (`templates/postgresql-cnpg-cluster.yaml`). They carry
+Helm's ownership label and annotations, so the next `helm upgrade` takes them
+into the release like any other object.
+
+What decides it, all three at once:
+
+- `postgresOperator.cnpg.enabled: true`, which installs the bundled operator;
+- the API server does not serve `postgresql.cnpg.io/v1` yet;
+- Helm renders against the cluster (it can read `kube-system`), as it does
+  for Flux, which installs through Helm. Under `helm template` (Argo CD, a
+  pipe into kubectl) nothing changes: the `Cluster` stays in the manifest, and
+  those tools apply CRDs first themselves.
+
+Helm waits for the Job for as long as `--timeout` allows, five minutes by
+default. On a new cluster the Job waits for the operator's pod and for its own
+image, which kubelet pulls after every other image of the install, so on a slow
+network give the first install more time (`--timeout 15m`), above all with
+`--atomic`. Without `--atomic`, a first install that timed out is finished by
+running the same command again: the CRDs are served by then, so the `Cluster`
+goes straight into the release. With `migrate.hook: true` the migrate Job is a
+post-install hook as well, run after the one that applies the `Cluster`, and on
+that second run it runs after the upgrade (`post-upgrade`), since the database
+it waits for comes with the upgrade.
+
+The previous way still works: apply the CRDs yourself first, and the install
+renders the `Cluster` in the release.
+
+```bash
+helm template oneuptime oneuptime/oneuptime --set postgresOperator.cnpg.enabled=true \
 | python3 -c 'import sys,re; d=sys.stdin.read().split("\n---\n"); print("\n---\n".join(x for x in d if re.search(r"^kind: CustomResourceDefinition$",x,re.M) and "cnpg.io" in x))' \
 | kubectl apply --server-side -f -
 
-# 2) Hand the CRDs to Helm so the upgrade can adopt them (crds.create stays true).
+# Hand the CRDs to Helm so the install can adopt them (crds.create stays true).
 for c in $(kubectl get crd -o name | grep '\.postgresql\.cnpg\.io' | sed 's#.*/##'); do
   kubectl label  crd "$c" app.kubernetes.io/managed-by=Helm --overwrite
   kubectl annotate crd "$c" \
     meta.helm.sh/release-name=oneuptime \
     meta.helm.sh/release-namespace=default --overwrite
 done
-
-# 3) Now the normal install/upgrade (e.g. npm run deploy-test) succeeds.
-helm upgrade --install oneuptime ./HelmChart/Public/oneuptime \
-  -f ./HelmChart/Public/oneuptime/values.yaml -f ./HelmChart/Values/<your>.values.yaml
 ```
 
-Step 2 is only needed if you keep the default `cloudnative-pg.crds.create: true`
-(Helm then manages CRD upgrades for you). Alternatively, set
-`cloudnative-pg.crds.create: false` so Helm never templates or owns the CRDs —
-then skip step 2, but you must apply CRD upgrades out of band yourself. Once the
-CRDs exist, all subsequent upgrades work in a single pass.
+The labelling step is only needed if you keep the default
+`cloudnative-pg.crds.create: true` (Helm then manages CRD upgrades for you).
+With `cloudnative-pg.crds.create: false`, Helm never templates or owns the
+CRDs, and you apply CRD upgrades out of band yourself.
 
 ### Replication, failover, and scaling (CloudNativePG)
 
@@ -187,10 +431,18 @@ by the operator:
 - **Synchronous replication** — set `postgresOperator.cnpg.synchronousReplicas: N`
   for quorum-based synchronous commits (zero data loss). Keep
   `instances >= synchronousReplicas + 2` so a single standby outage does not block
-  writes.
+  writes. The chart refuses `N` at or above `instances` (after the scale
+  profile), and `helm upgrade` warns at `instances = N + 1`. Set
+  `postgresOperator.cnpg.dataDurability: preferred` to keep taking writes while
+  standbys are missing, on fewer copies, instead of waiting for them.
 - **Read scaling** — send read-only/reporting traffic to the
-  `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app uses
-  the `-rw` (primary) service.
+  `<release>-postgresql-cnpg-ro` service (replicas only). The OneUptime app
+  writes to the `-rw` (primary) service. With more than one instance, the chart
+  also points it at `-ro` (`DATABASE_READ_REPLICA_HOST`; set
+  `postgresOperator.cnpg.readReplica.enabled: false` to keep every read on the
+  primary): the API's counts, and the pages of timelines, feeds and logs, are
+  read there while the replica is at most a second behind and no write of the
+  last 5 seconds could be missed.
 
 Inspect cluster and replication status:
 
@@ -228,40 +480,288 @@ driver that supports `VolumeSnapshot`, and a `VolumeSnapshotClass` (set
 `volumeSnapshotClassName`, or rely on the driver default). Volume snapshots do
 **not** require WAL archiving / an object store.
 
-On-demand backup (needs the `cnpg` kubectl plugin):
+Take a backup now, with the `cnpg` kubectl plugin:
 
 ```
-kubectl cnpg backup <release>-postgresql-cnpg
+kubectl cnpg backup <release>-postgresql-cnpg --method volumeSnapshot
 ```
 
-**Restore** is a brand-new cluster that bootstraps from a snapshot instead of
-`initdb` (the same `bootstrap.recovery` mechanism shown below), optionally with a
-`recoveryTarget` for point-in-time recovery.
+Without `--method volumeSnapshot` the plugin asks for a backup to an object
+store, which the chart does not set up, and the backup fails. Without the
+plugin, create a `Backup`:
+
+```bash
+kubectl apply -n <namespace> -f - <<EOF
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: <release>-postgresql-cnpg-manual-$(date -u +%Y%m%d%H%M%S)
+spec:
+  cluster:
+    name: <release>-postgresql-cnpg
+  method: volumeSnapshot
+EOF
+```
+
+`kubectl get backups -n <namespace>` lists the backups; one you can restore
+is `completed`. Each has a `VolumeSnapshot` of the cluster's data volume
+(`kubectl get volumesnapshots -n <namespace> -l cnpg.io/backupName=<backup>`).
+
+**What a snapshot brings back.** Each snapshot is the data as it was when it
+was taken. Restoring one (below) brings that moment back, and loses what was
+written since: with the daily schedule above, up to a day. There is no
+point-in-time recovery between snapshots: that needs continuous WAL archiving
+to an object store (the
+[Barman Cloud plugin](https://cloudnative-pg.io/plugin-barman-cloud/)), which
+this chart does not set up.
+
+**What deleting does.** The `Backup` objects the `ScheduledBackup` takes belong
+to nothing, and neither do their `VolumeSnapshot`s: they stay when the
+`ScheduledBackup` goes (`backup.enabled: false`, `helm uninstall`) and when the
+cluster is deleted, until you delete them. Backups taken by earlier versions of
+the chart belong to the `ScheduledBackup`: deleting it deletes those `Backup`
+objects, but not their `VolumeSnapshot`s, which you can still restore with
+`postgresOperator.cnpg.recovery.volumeSnapshotName`.
 
 **Retention caveat.** CloudNativePG does **not** auto-prune volume snapshots —
 `spec.backup.retentionPolicy` applies only to object-store (Barman) backups and is
-deprecated. With snapshots, old `Backup` / `VolumeSnapshot` objects accumulate
-until deleted. Options: prune them with your own job/process, rely on your CSI
-driver or cloud provider's snapshot lifecycle, or switch to object-store backups
-(Barman Cloud Plugin) which support a recovery-window retention policy plus
-continuous WAL archiving (full PITR).
+deprecated. Old `Backup` and `VolumeSnapshot` objects accumulate until you
+delete them, or your CSI driver's or cloud provider's snapshot lifecycle does.
+To delete a backup and its snapshot:
+
+```bash
+kubectl delete volumesnapshot -n <namespace> -l cnpg.io/backupName=<backup>
+kubectl delete backup -n <namespace> <backup>
+```
+
+Deleting a `VolumeSnapshot` deletes the snapshot in your storage when its
+`VolumeSnapshotClass` has `deletionPolicy: Delete`.
+
+### Restore the CloudNativePG cluster from a volume snapshot
+
+CloudNativePG restores a snapshot only into a cluster it creates
+(`bootstrap.recovery`), never into one that runs. So a restore first checks the
+snapshot in a cluster of its own, next to OneUptime's, then deletes OneUptime's
+cluster and creates it again from the snapshot, with
+`postgresOperator.cnpg.recovery`. Everything written after the snapshot was
+taken is lost, so step 4 takes a backup of the cluster as it is, to go back to.
+
+The commands name the database `oneuptimedb` and its owner `oneuptime`, the
+chart's defaults (`postgresOperator.cnpg.database` and `owner`): put yours in
+their place if you changed them. Set these first, with the chart version you
+run (the CHART column of `helm list -n <namespace>` shows it, as
+`oneuptime-<version>`), so that no `helm upgrade` below upgrades OneUptime as
+well:
+
+```bash
+RELEASE=oneuptime        # your release
+NAMESPACE=oneuptime      # and its namespace
+VERSION=<chart version>
+CLUSTER=$RELEASE-postgresql-cnpg
+```
+
+With Argo CD or Flux, turn off automated sync for OneUptime first, and make
+each `helm upgrade` below a change to your values in Git instead. Argo CD
+renders the chart with `helm template`, which cannot look at the cluster, so
+there the chart does not check step 6 for you; Flux installs through Helm,
+which does.
+
+1. **Pick the snapshot.** List the backups, oldest first (with Velero in the
+   cluster too, write `backups.postgresql.cnpg.io` for `backups`):
+
+   ```bash
+   kubectl get backups -n $NAMESPACE --sort-by=.status.stoppedAt \
+     -o custom-columns=NAME:.metadata.name,CLUSTER:.spec.cluster.name,PHASE:.status.phase,TAKEN:.status.stoppedAt
+   ```
+
+   Pick the last `completed` backup of `$CLUSTER` taken before what you are
+   undoing, and check that its snapshot is ready to use (`READYTOUSE` is
+   `true`):
+
+   ```bash
+   BACKUP=<backup>
+   kubectl get volumesnapshots -n $NAMESPACE -l cnpg.io/backupName=$BACKUP
+   ```
+
+   A snapshot whose `Backup` is gone (`kubectl get volumesnapshots -n
+   $NAMESPACE` lists them all) is restored by its own name: in step 2, put
+   this in place of `backup:` and its `name:`, and in steps 7 and 9, write
+   `postgresOperator.cnpg.recovery.volumeSnapshotName` for
+   `postgresOperator.cnpg.recovery.backupName`:
+
+   ```yaml
+   volumeSnapshots:
+     storage:
+       name: <volume snapshot>
+       kind: VolumeSnapshot
+       apiGroup: snapshot.storage.k8s.io
+   ```
+
+2. **Check the snapshot in a cluster of its own.** Restore it into a second
+   cluster, next to OneUptime's, which keeps running. Give it the same image
+   (`postgresOperator.cnpg.imageName`), a size no smaller
+   (`postgresOperator.cnpg.persistence.size`), and the same storage class if
+   you set one (`storageClass:` under `storage:`):
+
+   ```bash
+   kubectl apply -n $NAMESPACE -f - <<EOF
+   apiVersion: postgresql.cnpg.io/v1
+   kind: Cluster
+   metadata:
+     name: $RELEASE-postgresql-check
+   spec:
+     instances: 1
+     imageName: ghcr.io/cloudnative-pg/postgresql:17
+     storage:
+       size: 25Gi
+     bootstrap:
+       recovery:
+         backup:
+           name: $BACKUP
+         database: oneuptimedb
+         owner: oneuptime
+   EOF
+   kubectl wait --for=condition=Ready cluster/$RELEASE-postgresql-check -n $NAMESPACE --timeout=30m
+   ```
+
+   Then look at its data, and at OneUptime's, to see how much the snapshot
+   misses:
+
+   ```bash
+   CHECK_QUERY='SELECT (SELECT count(*) FROM "User") AS users, (SELECT count(*) FROM "Project") AS projects, (SELECT count(*) FROM "Monitor") AS monitors, (SELECT max("updatedAt") FROM "Monitor") AS last_monitor_change'
+   for cluster in $RELEASE-postgresql-check $CLUSTER; do
+     primary=$(kubectl get cluster $cluster -n $NAMESPACE -o jsonpath='{.status.currentPrimary}')
+     kubectl exec -n $NAMESPACE $primary -c postgres -- psql -d oneuptimedb -c "$CHECK_QUERY"
+   done
+   ```
+
+   If it is not the data you want, delete the check cluster
+   (`kubectl delete cluster $RELEASE-postgresql-check -n $NAMESPACE`) and try
+   another snapshot. Otherwise keep it until step 10: until then, it is a second
+   copy of the snapshot's data.
+
+3. **Stop OneUptime.** `deployment.disableDeployments` stops OneUptime's pods
+   and keeps its databases running:
+
+   ```bash
+   helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION \
+     --reset-then-reuse-values --set deployment.disableDeployments=true
+   ```
+
+4. **Back up the cluster as it is**, to go back to if the restore is not what
+   you need:
+
+   ```bash
+   kubectl apply -n $NAMESPACE -f - <<EOF
+   apiVersion: postgresql.cnpg.io/v1
+   kind: Backup
+   metadata:
+     name: $CLUSTER-before-restore
+   spec:
+     cluster:
+       name: $CLUSTER
+     method: volumeSnapshot
+   EOF
+   kubectl wait --for=jsonpath='{.status.phase}'=completed backup/$CLUSTER-before-restore -n $NAMESPACE --timeout=30m
+   ```
+
+5. **Keep the cluster's volumes when it is deleted.** Deleting the cluster
+   deletes its volumes, and on some storage a snapshot is kept inside the volume
+   it was taken from, and goes with it. Set the volumes to be kept:
+
+   ```bash
+   for pv in $(kubectl get pvc -n $NAMESPACE -l cnpg.io/cluster=$CLUSTER -o jsonpath='{.items[*].spec.volumeName}'); do
+     kubectl patch pv $pv -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+   done
+   ```
+
+6. **Delete OneUptime's cluster**, and wait until its pods and volume claims
+   are gone:
+
+   ```bash
+   kubectl delete cluster $CLUSTER -n $NAMESPACE
+   kubectl get pods,pvc -n $NAMESPACE -l cnpg.io/cluster=$CLUSTER
+   ```
+
+   Run the last command again until it prints `No resources found`.
+
+7. **Create the cluster again from the snapshot:**
+
+   ```bash
+   helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION \
+     --reset-then-reuse-values --set postgresOperator.cnpg.recovery.backupName=$BACKUP
+   kubectl wait --for=condition=Ready cluster/$CLUSTER -n $NAMESPACE --timeout=30m
+   ```
+
+   The chart refuses `recovery` while the cluster, or its volume claims, are
+   still there (CloudNativePG would restore nothing), and when the backup is
+   not `completed` or its snapshot is not there. With more than one instance,
+   the standbys are copied from the restored primary before the cluster is
+   ready. The `postgres` password is set from the chart's Secret again, so
+   OneUptime connects as before.
+
+8. **Check the data, and clear the permissions OneUptime cached.** Run the
+   query from step 2 on the restored cluster: it should show what the check
+   cluster shows. Then clear the permissions OneUptime caches in Valkey: built
+   from the data before the restore, they would keep someone the restored data
+   no longer lets in, and lock out someone it puts back, for up to a day. From
+   a checkout of this repository:
+
+   ```bash
+   kubectl exec -i -n $NAMESPACE $RELEASE-valkey-0 -c valkey -- sh -s < Scripts/Install/ClearPermissionCaches.sh
+   ```
+
+   With a Valkey of your own (`externalValkey`), delete those keys there: each
+   key that starts with `project-permissions-`, and each `user-<user id>` key.
+
+9. **Start OneUptime again, and remove `recovery`:** it changes nothing in a
+   running cluster, but a cluster created again later would start from that
+   snapshot too. The upgrade runs OneUptime's migrations first, which bring a
+   snapshot of an older version up to date:
+
+   ```bash
+   helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION \
+     --reset-then-reuse-values --set deployment.disableDeployments=false \
+     --set postgresOperator.cnpg.recovery.backupName=
+   ```
+
+   Sign in and check your projects and monitors, and **OneUptime Health** in
+   the Admin Dashboard.
+
+10. **Clean up**, once OneUptime runs as you expect. Delete the check cluster,
+    and the volumes step 5 kept: `Released`, with the claim
+    `$NAMESPACE/$CLUSTER-<n>` (the restored cluster's are `Bound`: keep those).
+    Setting a kept volume back to `Delete` deletes it and its storage:
+
+    ```bash
+    kubectl delete cluster $RELEASE-postgresql-check -n $NAMESPACE
+    kubectl get pv | grep Released | grep "$NAMESPACE/$CLUSTER-"
+    kubectl patch pv <pv> -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'
+    ```
+
+    Keep `$CLUSTER-before-restore` until you are sure you will not go back:
+    to go back, restore it the same way, from step 3.
 
 ### Migrating existing StatefulSet data into CloudNativePG
 
 Turning on `postgresOperator.cnpg.enabled` bootstraps a **fresh, empty**
 cluster — it does **not** copy data from the existing standalone `StatefulSet`
 (different PVC ownership, a `pgdata` sub-directory layout, and a different runtime
-UID mean there's no supported in-place PV hand-off). The full step-by-step
-migration runbook — operator-native logical import, `pg_basebackup`, and manual
-`pg_dump`/`pg_restore`, plus quiescing, verification, rollback, and cleanup —
-lives in its own doc:
+UID mean there's no supported in-place PV hand-off). On an install whose data is
+there, set `postgresOperator.cnpg.migrateFrom: standalone` with it: the first
+upgrade installs the operator and keeps OneUptime on the `StatefulSet`, and the
+second (`migrateStep: cutover`) copies the data into the new cluster with
+`pg_dump`/`pg_restore`, checks the row counts, and switches OneUptime over. The
+guide to that, and to moving the data by hand (operator-native logical import,
+`pg_basebackup`, and manual `pg_dump`/`pg_restore`, plus quiescing,
+verification, rollback, and cleanup), lives in its own doc:
 
 ➡️ **[Migrating PostgreSQL: Standalone → CloudNativePG Operator](./MigratePostgresStandaloneToOperator.md)**
 
 ### Connection pooling with PgBouncer (optional)
 
 Every OneUptime process that talks to Postgres (the `app`, the `worker`, and the
-`nginx`/ingress gateway) keeps its own node-postgres pool — up to
+`nginx`/ingress gateway) keeps its own PostgreSQL pool — up to
 `DATABASE_MAX_OPEN_CONNECTIONS` (default **50**) server connections per pod. With
 HPA/KEDA autoscaling, the fleet can open far more connections than Postgres's
 `max_connections` (the chart default is **500**). On a **managed/external**
@@ -291,8 +791,13 @@ instead just point `externalPostgres.host` at that endpoint and leave
 
 **TLS.** When fronting an `externalPostgres` with `ssl.enabled: true`, the
 app→pooler hop is in-cluster plaintext and PgBouncer originates TLS to the
-backend (`server_tls_sslmode` defaults to `require`, verifying against
-`externalPostgres.ssl.ca` when provided). Override with `pgbouncer.serverTls.sslmode`.
+backend. `server_tls_sslmode` defaults to `verify-full` when
+`externalPostgres.ssl.verify` is on, checking the certificate against
+`externalPostgres.ssl.ca` (or its `existingSecret`) when provided, and to
+`require`, which encrypts without checking it, when it is off. Override with
+`pgbouncer.serverTls.sslmode`. The migrate Job connects to the backend
+directly, with the app's TLS settings. See
+[TLS to a database of yours](../Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours).
 
 **Sizing.** In the default **transaction** mode, idle client connections hold no
 backend connection, so the pooler reduces the connection count on its own — just
@@ -340,9 +845,15 @@ the captures to stop, and the probe's running captures still count as heard
 from. What probes report back - results, collections, captures - is never
 held to the bound. A pending count the server cannot make in time is
 the last count made for that probe in the last 15 minutes, never 0, so KEDA
-does not scale probes down for a busy server. A queue job past its bound waits
-without a connection, and fails after `DATABASE_CONNECTION_TIMEOUT_MS` as a
-checkout from a full pool does, to be retried.
+does not scale probes down for a busy server. A pod takes no more queue jobs
+than its share has connections for, less the two the queue itself uses: a job
+past that stays in its queue, where another pod may take it. A job that needs
+a second connection asks the pool for it as a request does, and fails after
+`DATABASE_CONNECTION_TIMEOUT_MS`. The Node.js releases let a job wait longer
+(`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS`, which nothing reads since
+18.8.0), as a pod ran far more jobs at once than it had connections for. Raise
+`DATABASE_CONNECTION_TIMEOUT_MS` through `extraEnv` when jobs fail for want
+of a connection.
 
 How full the probe scheduling lanes are, on every `app` pod together - the
 requests waiting for a slot, how long they waited, how many were answered
@@ -356,55 +867,42 @@ they serve no requests and no probes, so their jobs keep the whole pool. That
 split is the answer for a large install; the shares are what keep a single
 `app` deployment usable when its database is slow.
 
-**Troubleshooting — "unsupported startup parameter".** If the app logs
-`Postgres Database Connection Failed` / `error: unsupported startup parameter:
-statement_timeout` and PgBouncer logs `closing because: unsupported startup
-parameter`, the driver is sending a libpq startup parameter PgBouncer isn't
-told to accept. node-postgres sends `statement_timeout` and
-`idle_in_transaction_session_timeout`; both must be in
-`pgbouncer.ignoreStartupParameters` (they are by default). PgBouncer accepts and
-_ignores_ them (does not forward them to the backend), so the backend applies no
+**Troubleshooting — "unsupported startup parameter".** If the app's log says
+PostgreSQL refused it with `unsupported startup parameter: options` and
+PgBouncer logs `closing because: unsupported startup parameter`, the app is
+sending a libpq startup parameter PgBouncer isn't told to accept. The app sends
+its session settings in `options`: `statement_timeout`
+(`DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default), `lock_timeout`
+(`DATABASE_LOCK_TIMEOUT_MS`, 3 seconds), `idle_in_transaction_session_timeout`
+(`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`, a minute), `idle_session_timeout`
+(`DATABASE_IDLE_SESSION_TIMEOUT_MS`, 5 minutes, PostgreSQL 14 or later; the
+queue's listeners and the sessions that hold a job's lock keep theirs open),
+`tcp_keepalives_idle` (`DATABASE_KEEPALIVE_INITIAL_DELAY_MS`, 10 seconds) and
+`jit=off` (`DATABASE_DISABLE_JIT`), each unless set to `0` or `false`, as the
+Node release did (#14725). `options` must be in
+`pgbouncer.ignoreStartupParameters` (it is by default). PgBouncer accepts and
+_ignores_ it (does not forward it to the backend), so the backend applies no
 `statement_timeout` to the app's statements unless one is set there (see
 [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
-**Pool mode and migrations are independent.** They did not used to be: the
-data-migration runner held a **session-level `pg_advisory_lock`** across its
-whole run, transaction pooling would have routed those statements to different
-backends, and the chart rejected `poolMode: transaction` unless
-`migrate.enabled: true`. That lock is gone, and so is that rejection — runtime
-traffic uses no session-level Postgres features either, so both pool modes are
-safe with either `migrate.enabled` setting.
-
-**What replaced it is an operational constraint, not a pooling one.** The
-migration runners are no longer serialized at all, so nothing stops two
-replicas running the same data migration concurrently except *not starting two
-of them*. That is exactly what the dedicated migration Job (`migrate.enabled`,
-on by default) does. Keep it enabled. With `migrate.enabled: false` — and under
-docker-compose, which has no Job — every replica of every deployment runs the
-migration loop on boot, unserialized, so data migrations must be written to
-tolerate being run twice at once.
+**Pool mode and migrations.** Runtime traffic uses no session-level Postgres
+features, so either pool mode is safe for it. The migrations do use one. With
+`migrate.enabled: true` (the default) that does not matter: the migrate Job
+connects to Postgres directly, and the runtime pods apply no migrations. With
+`migrate.enabled: false` every replica applies them when it starts, through
+the pooler, and replicas that start together take turns: the schema
+migrations, the startup migrations and the data migrations each hold a
+**session-level** Postgres advisory lock. Transaction pooling runs a client's
+statements on different backends, where such a lock does not hold, so the
+chart refuses `migrate.enabled: false` unless `pgbouncer.poolMode: session`.
+Data migrations are still written to be safe to run twice: one that fails
+partway runs again from the start.
 
 #### Statement timeout behind the pooler
 
-When the app stops waiting for a statement (`DATABASE_QUERY_TIMEOUT_MS`, 35
-seconds by default) it cancels it on the database - the cancel request `psql`
-sends on Ctrl-C, which PgBouncer passes on to the server connection the
-statement runs on - and closes the connection the statement ran on instead of
-handing it to another request. A transaction the statement was part of is
-rolled back with that connection, so a write the app reported as failed is never
-committed later by the next request to borrow the connection. The app waits up
-to 5 more seconds for the database to answer the cancel; that answer (the
-statement was cancelled) tells it nothing was written.
+When the app stops waiting for a statement (`DATABASE_QUERY_TIMEOUT_MS`, 35 seconds by default; `DATABASE_STATEMENT_TIMEOUT_MS + 5000` when unset, `0` disables it) it cancels it on the database from a second connection, waits up to 5 seconds for PostgreSQL's answer (or returns `Query read timeout`), and closes its connection instead of returning it to the pool. A transaction the statement was part of is rolled back with that connection, so a write the app reported as failed is never committed later by the next request to borrow the connection.
 
-A cancel cannot reach the database once the connection to it is gone - a
-network partition, a pooler restarting. Only the backend's `statement_timeout`
-(`DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default) ends such a statement,
-and the app relies on it then: a change to who can sign in with SSO whose write
-got no answer holds back every other such change until the statement timeout
-would have cancelled it (and 10 seconds more), then lets them go on. Behind
-PgBouncer - the chart's, or a managed pooled endpoint that drops startup
-parameters too - set the timeout on the role the app connects as, to the value
-of `DATABASE_STATEMENT_TIMEOUT_MS`:
+A cancel cannot reach the database once the connection to it is gone - a network partition, a pooler restarting. Only the backend's `statement_timeout` (`DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default) ends such a statement. Behind PgBouncer - the chart's, or a managed pooled endpoint that drops startup parameters too - the per-connection `statement_timeout` request never reaches PostgreSQL, so set it on the role the app connects as:
 
 ```sql
 -- The role and database the app connects with: postgres and oneuptimedb for
@@ -414,33 +912,36 @@ ALTER ROLE "postgres" IN DATABASE "oneuptimedb" SET statement_timeout = '30s';
 
 New backend connections pick it up; PgBouncer opens them as it needs them, or
 restart PgBouncer to start over. A connection that sends its own
-`statement_timeout` keeps it: the migration Job connects directly and sends the
-app's, so the role's setting changes nothing for it. A `psql` session for long
-manual work under that role can lift it with `SET statement_timeout = 0`.
+`statement_timeout` keeps it. The migration Job connects directly and sends
+none, so the role's setting holds its statements too, as the app's own timeout
+held them before 18.8.0. A `psql` session for long manual work under that role
+can lift it with `SET statement_timeout = 0`.
+Moving the chart's PostgreSQL onto CloudNativePG keeps the setting: the move
+copies the database's and its roles' settings
+([MigratePostgresStandaloneToOperator.md](./MigratePostgresStandaloneToOperator.md#what-does-not-come-along)).
 
 #### Statements queued in the pooler
 
 PgBouncer cannot cancel a statement still waiting in its own queue for a free
 server connection: it drops a cancel for it, and the statement runs once a
-connection comes free - however long after the app stopped waiting for it. So
-the chart's PgBouncer gives up on a queued statement before the app does:
+connection comes free - however long after whoever sent it stopped waiting for
+it. So the chart's PgBouncer gives up on a queued statement first:
 `pgbouncer.queryWaitTimeoutSeconds` (PgBouncer's `query_wait_timeout`, 30
-seconds by default, below the app's 35) answers it with `query_wait_timeout`,
-and it never runs. PgBouncer's own default is 120 seconds. If you raise
-`DATABASE_QUERY_TIMEOUT_MS`, you may raise this with it - keep it a few seconds
-below; `0` lets a statement wait for ever. With your own PgBouncer, or a managed
-pooled endpoint, set its `query_wait_timeout` the same way.
+seconds by default, below the app's 35) answers it with `query_wait_timeout`, and it never runs.
+PgBouncer's own default is 120 seconds; `0` lets a statement wait for ever.
+With your own PgBouncer, or a managed pooled endpoint, set its
+`query_wait_timeout` the same way.
 
 ```yaml
 pgbouncer:
   enabled: true
-  queryWaitTimeoutSeconds: 30 # below DATABASE_QUERY_TIMEOUT_MS (35 s by default)
+  queryWaitTimeoutSeconds: 30
 ```
 
 #### Connection lifetime
 
 Every pod replaces each of its Postgres connections once it is 10 minutes old
-(`DATABASE_CONNECTION_MAX_LIFETIME_MS`, `600000` by default; `0` keeps them):
+(`DATABASE_CONNECTION_MAX_LIFETIME_MS`, `600000` by default, as the Node release's; `0` keeps them):
 right away when the connection is idle, otherwise as soon as the statement or
 transaction using it is done - never in the middle of one. Without it, the
 connections a busy pod opens at boot stay open for as long as the pod runs. A
@@ -450,7 +951,10 @@ ties a query to the request that ran it through the connection, and learns a
 connection only when it sees it opened - cannot place the queries of a pod that
 started before the agent attached to it, or that was running when the agent
 restarted. Replacing a connection costs one new connection, once per
-connection every 10 minutes.
+connection every 10 minutes. A connection idle for 30 seconds is closed
+(`DATABASE_IDLE_TIMEOUT_MS`, `30000` by default; `0` keeps it), so a pod
+holds the connections it uses, not the most it ever opened. Releases 18.8.0
+up to this one kept an idle connection 10 minutes and replaced one at 30.
 
 #### JIT compiling behind the pooler
 
@@ -459,12 +963,13 @@ Postgres compiles a statement to machine code once its estimated cost passes
 empty tables: on Postgres 15 each spent 170-270 ms compiling, against 4 ms to
 plan and run it, and seven run for every incident or alert created. Creating
 incidents and alerts kept 3.7 to 4.8 cores of Postgres busy with JIT on, and
-0.7 to 0.8 with it off. So the app turns JIT off on its own connections, with
-`jit=off` in the startup parameter that carries `idle_session_timeout`.
-PgBouncer drops that parameter, so the chart's own Postgres has `jit = off` in
-its configuration too (`postgresql.primary.configuration`,
-`postgresOperator.cnpg.parameters`). For an `externalPostgres` behind
-PgBouncer or a managed pooled endpoint, set it on the database:
+0.7 to 0.8 with it off. The app turns JIT off on its own connections, with
+`jit=off` in the `options` startup parameter, unless `DATABASE_DISABLE_JIT=false`
+(as the Node release did; releases 18.8.0 up to this one sent it only when set
+to `true`). PgBouncer drops that parameter, so the chart's
+own Postgres has `jit = off` in its configuration
+(`postgresql.primary.configuration`, `postgresOperator.cnpg.parameters`). For
+an `externalPostgres`, set it on the database:
 
 ```sql
 ALTER DATABASE "oneuptimedb" SET jit = off;
@@ -516,35 +1021,48 @@ Notes on the migration Job:
 - **Fresh installs with `migrate.hook: false`:** the pods likewise wait for the
   Job to create the schema, instead of crash-looping on an empty database.
   While the database itself is still starting, each app, worker,
-  telemetry-writer and nginx pod waits for it in an init container
-  (`wait-for-postgres`) instead of restarting: their processes give up on a
-  database that does not answer within about 15 seconds. That wait steps aside
-  after five minutes, and at once in a service mesh whose sidecar starts after
-  the init containers, where the process connects through the sidecar once it
-  runs. The Job's own init container waits for the database first, for as long
-  as it takes, so a slow first-time cluster bootstrap may need a longer
-  `helm upgrade --install --timeout`.
+  telemetry-writer and ingest pod waits for it, and for Valkey and ClickHouse
+  (an ingest pod, for Valkey only), in its own process, for as long as they
+  take, instead of restarting. It is
+  live meanwhile and not ready, and its log says each round which one it waits
+  for, why, and what to check. The nginx pod's certificate sidecar connects
+  until the database answers, and nginx serves meanwhile. Set
+  `DATASTORE_BOOT_WAIT_TIMEOUT_MS` in `extraEnv` to make a pod exit after that
+  many milliseconds instead. A pod whose image is older than 18.5.0 (Iron
+  Bank's, until it publishes 18.5.0) exits instead, so it waits for the
+  database in an init container (`wait-for-postgres`) first, for up to five
+  minutes. The Job's own init container waits for the
+  database first, for as long as it takes, so a slow first-time cluster
+  bootstrap may need a longer `helm upgrade --install --timeout`.
 - Finished async Jobs auto-clean after `migrate.ttlSecondsAfterFinished` (default
   1 day).
 - Alternatively, run migrations as a **separate step** before the deploy (e.g.
   `helm template` the Job and `kubectl apply` it, or a CI stage) and keep the
   app deploy itself migration-free.
 - Set `migrate.enabled: false` to restore the legacy "every pod migrates on
-  boot" model. Nothing serializes those runners any more, so every replica that
-  boots at the same time runs the migration loop at the same time. This is the
-  same path docker-compose uses.
+  boot" model, the same path docker-compose uses. Replicas that boot together
+  take turns: the schema step, the startup migrations and the data migrations
+  each hold a Postgres advisory lock (`Postgres/SchemaMigrationRunnerLock.ts`,
+  `Workers/Utils/StartupMigration.ts`, `Workers/Utils/DataMigration.ts`). A
+  replica that finds the schema step's lock held logs "Waiting for another
+  OneUptime process to finish the schema migrations" every 30 seconds, for at
+  most 15 minutes, then applies whatever is still pending, usually nothing.
+  The lock is a session's, so behind PgBouncer this needs
+  `pgbouncer.poolMode: session`: the chart refuses transaction mode with it.
+  What the Job adds is one runner per release, with its DDL off the pooled
+  runtime connections.
 - Through the pooler the server-side `statement_timeout` GUC is dropped (as in
-  session mode); the app's client-side `query_timeout` still applies, and the
-  app cancels a statement it stops waiting for - but a cancel cannot reach a
-  database it lost the connection to. Set `statement_timeout` on the app's
-  database role (see
+  session mode); the app still cancels a statement on its side after
+  `DATABASE_QUERY_TIMEOUT_MS`, and setting `statement_timeout` on the app's
+  database role backs that up when a cancel cannot reach the database (see
   [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
 ### New pods and pending schema migrations
 
 With the migrate Job owning migrations, a runtime pod (app, worker,
 telemetry-writer, nginx) waits at boot for the schema migrations its code
-needs; see the notes above for why.
+needs; see the notes above for why. Its log says so once a minute, whatever
+`logLevel` is, with the migrations it waits for.
 
 #### How long a new pod waits
 
@@ -553,7 +1071,19 @@ needs; see the notes above for why.
 error naming the migrations still missing, is restarted, and waits again: it
 never serves on the older schema. Look at the migrate Job then
 (`kubectl logs job/<release>-migrate-<revision>`), which has failed or is still
-retrying a migration that cannot get its locks.
+retrying a migration that cannot get its locks. The chart's diagnostic
+script, `./diagnose.sh`, says which: a migrate Job that failed, or has run for
+more than 15 minutes, with its log's last lines, and each Deployment whose new
+pods wait, with the images of its new and old ReplicaSets.
+
+Once the schema is there, the pod also waits, within what is left of that
+time, for the ClickHouse schema of its release, which the migrate Job syncs
+right after the schema migrations: while the Job's run of its release (on the
+Admin Dashboard's **OneUptime Health > Migrations** page) has not got past
+that step, and its heartbeat is less than two minutes old. When the time runs
+out, it starts anyway and says so: until the sync is through, what the release
+adds to ClickHouse, such as a table or a column, fails, and the Migrations
+page lists what the sync could not do.
 
 A waiting pod has not started, so its startup probe fails until the wait ends,
 and Kubernetes runs no liveness or readiness probe before the startup probe
@@ -586,7 +1116,12 @@ schema as found, as they did before.
 
 `migrate.hook: true` runs the Job as a Helm hook (`post-install` on install,
 `pre-upgrade` on upgrade): `helm upgrade` applies every migration before it
-touches a Deployment. It complements the wait, but it is not the default:
+touches a Deployment. On an upgrade that brings the database the Job connects
+to (the second run of a one-pass CloudNativePG install, or a switch to the
+Altinity operator's ClickHouse) it is `post-upgrade` instead: Helm runs every
+`pre-upgrade` hook before it applies the release, so the Job would wait for
+that database until Helm's timeout. It complements the wait, but it is not the
+default:
 
 - It blocks the whole deploy on the whole Job, data migrations included (they
   can be long backfills), within Helm's `--timeout` of 5 minutes by default.
@@ -612,8 +1147,35 @@ deploy.
 Because a `post-install` hook runs only after the release's pods exist (and,
 under `helm install --wait` or Argo CD, only once they are ready), pods that
 waited for it would wait for each other. So with `migrate.hook: true` the pods
-of an install do not wait (`DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0`); the pods of
-a Helm upgrade keep the wait, which finds the `pre-upgrade` hook's work done.
+of an install do not wait (`DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0`), nor do
+those of an upgrade whose Job runs `post-upgrade`; the pods of any other Helm
+upgrade keep the wait, which finds the `pre-upgrade` hook's work done.
+
+### Run the migrations again
+
+The migrate Job runs the migrations once for each `helm upgrade`, and the
+runtime pods skip them (`RUN_DATABASE_MIGRATIONS_ON_BOOT=false`), so
+restarting a pod does not run a failed or unfinished migration again. A data
+migration that fails does not stop the new pods, which wait for the schema
+migrations only: they serve, and the **OneUptime Health** page of the Admin
+Dashboard (and `./diagnose.sh`) names the migration, its error and these
+commands, with your release and namespace. Read the Job's log, fix what it
+names, then delete the Job and upgrade the release again with the values and
+the chart version it runs:
+
+```bash
+kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
+kubectl delete job -n <namespace> -l app=<release>-migrate
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
+```
+
+`helm list -n <namespace>` shows the release and its chart, such as
+`oneuptime-18.4.0` for version `18.4.0`. Deleting the Job first is what makes
+this work with `migrate.gitopsSafeNaming`, whose Job keeps its name until the
+image or the chart version changes: Helm creates the missing Job again. Under
+Argo CD, delete the Job and sync. With `migrate.enabled: false` the pods run
+the migrations as they start: restart them instead
+(`kubectl rollout restart deployment -n <namespace> <release>-app`).
 
 ### Schema migrations and busy tables
 
@@ -625,18 +1187,24 @@ that, and monitors stopped being processed while it waited.
 
 The migration Job (and any process with `RUN_DATABASE_MIGRATIONS_ON_BOOT`
 left on) therefore runs schema migrations on a connection of their own where
-a statement waits at most `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` for a lock. A
+a statement of a migration that runs in a transaction waits at most
+`DATABASE_MIGRATION_LOCK_TIMEOUT_MS` (2 seconds by default) for a lock. A
 migration that runs out is rolled back - releasing everything it held - and
 retried, backing off from one second to thirty, until it gets through or
 `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` passes for that migration; then the
 Job fails, and its log names the oldest open transactions in the database and
 the tables they hold, which is usually the culprit (a report, a backup, a
-session left idle in a transaction).
+session left idle in a transaction). A migration that runs outside a
+transaction (`CREATE INDEX CONCURRENTLY`) waits as long as it takes: one cut
+short would leave an invalid index behind. Meanwhile its log says, whatever
+`logLevel` is, each migration as it starts and is done, and every 30 seconds
+while one runs longer, whether it is waiting for a lock: with
+`DATABASE_MIGRATION_LOCK_TIMEOUT_MS` at `0`, which session holds it.
 
 | Variable | Default | |
 | --- | --- | --- |
-| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | `2000` | Longest lock wait of one migration statement. Keep it below `DATABASE_LOCK_TIMEOUT_MS` (3000), so app queries queued behind a migration are delayed, not failed. `0` waits without limit (the old behaviour). |
-| `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | `600000` | How long one migration keeps being retried. `0` never retries. |
+| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | `2000` | Longest lock wait of one migration statement, as the Node release's; `0` waits without limit. Keep it below `DATABASE_LOCK_TIMEOUT_MS` (3 seconds by default), so app queries queued behind a migration are delayed, not failed. |
+| `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | `600000` | With a lock wait set, how long one migration keeps being retried. `0` never retries. |
 
 Set them for the Job alone with `migrate.extraEnv`. Data migrations still run
 on the app's own pool, as before.

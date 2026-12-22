@@ -1,0 +1,46 @@
+{{> Start this}}
+
+
+{{> Logo this}}
+{{> EmailTitle title=(concat "You are next on-call for " onCallPolicyName) }}
+
+{{> InfoBlock plainInfo=description}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="On-Call Policy:" plainText=onCallPolicyName }}
+{{!-- One email for each policy, naming every rule of it that pages the schedule (OnCallHandoffPolicies). --}}
+{{#if hasSeveralEscalationRules}}
+{{> DetailBoxField title="Escalation Rules: " plainText=escalationRuleName  }}
+{{> DetailBoxField title="Escalation Orders: " plainText=escalationRuleOrder  }}
+{{else}}
+{{> DetailBoxField title="Escalation Rule: " plainText=escalationRuleName  }}
+{{> DetailBoxField title="Escalation Order: " plainText=escalationRuleOrder  }}
+{{/if}}
+{{> DetailBoxField title="More Information:" plainText=reason  }}
+{{> DetailBoxField title="Your On-Call Roster Starts At: " text=rosterStartsAt  }}
+{{> DetailBoxField title="Your On-Call Roster Ends At: " text=rosterEndsAt  }}
+{{!-- A turn of active hours: more windows of it follow that shift (#11270). --}}
+{{#if rosterTurnEndsAt}}
+{{> DetailBoxField title="Your Turn Ends At: " text=rosterTurnEndsAt  }}
+{{/if}}
+{{> DetailBoxEnd this }}
+
+{{#if rosterTurnEndsAt}}
+{{> InfoBlock info="Your turn has active hours: once it starts, you are on call in each of its windows until it ends. You are told once, as it starts, not at every window. To be reminded before each window, choose when on the Remind me before shifts card of your Calendar Feed settings."}}
+{{/if}}
+
+{{> ButtonBlock buttonUrl=onCallPolicyViewLink buttonText="View on Dashboard"}}
+
+{{#if getCoverLink}}
+{{> ButtonBlock buttonUrl=getCoverLink buttonText="Get Cover" secondary=true}}
+{{/if}}
+
+{{> LinkBlock linkUrl=onCallPolicyViewLink linkLabel="You can also copy and paste this link:"}}
+
+{{> InfoBlock info="You will be notified when your on-call status changes."}}
+
+{{> UnsubscribeOwnerEmail this }}
+
+{{> Footer this }}
+
+{{> End this}}

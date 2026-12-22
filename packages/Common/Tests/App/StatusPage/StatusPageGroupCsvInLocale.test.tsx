@@ -129,7 +129,7 @@ describe("a CSV problem's words, in the reader's language", () => {
       'Unknown viewMode "Cards". Valid values: List, Grid.',
     ]);
     expect(messages(parseStatusPageGroupCsv(BAD_HEADER_CSV))).toEqual([
-      'Unknown column "colour" in header. Expected columns: name, parentName, description, isExpandedByDefault, showCurrentStatus, showUptimePercent, uptimePercentPrecision, viewMode, rowAxisLabel, rowAxisValues, columnAxisLabel, columnAxisValues.',
+      'Unknown column "colour" in header. Expected columns: name, parentName, description, isExpandedByDefault, showCurrentStatus, showUptimePercent, uptimePercentPrecision, viewMode, rowAxisLabel, rowAxisValues, columnAxisLabel, columnAxisValues, statusAggregation, offlineThresholdPercent.',
     ]);
   });
 

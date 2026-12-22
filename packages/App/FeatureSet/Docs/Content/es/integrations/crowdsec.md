@@ -147,7 +147,7 @@ Cómo se crea un baneo, y cómo termina:
 
 - Cada bloqueo es una decisión de baneo, creada como la crea `cscli decisions add`, con el escenario `oneuptime/blocklist`. CrowdSec la guarda como una decisión manual, así que nunca se comparte con la Central API de CrowdSec, salvo que compartas las decisiones manuales. OneUptime solo lee y elimina sus propios baneos, nunca uno que creó una persona o CrowdSec.
 - Un bloqueo con final es un baneo hasta exactamente ese final, y CrowdSec lo levanta entonces por sí solo, pueda OneUptime llegar a él o no. Un bloqueo hasta que se levante es un baneo de 7 días, que se renueva cuando quedan 3 días o menos, así que un baneo que OneUptime ya no mantiene termina en una semana.
-- **Levantar** elimina el baneo en la siguiente pasada, en menos de un minuto. Un baneo eliminado en CrowdSec, con `cscli decisions delete` o un vaciado, se vuelve a crear en la siguiente pasada mientras dure el bloqueo.
+- **Levantar** elimina el baneo en menos de un minuto. Un baneo eliminado en CrowdSec, con `cscli decisions delete` o un vaciado, se vuelve a crear en pocos minutos mientras dure el bloqueo.
 - Una dirección o un rango de una de las listas de permitidos de CrowdSec nunca se banea: el bloqueo lo muestra como no aplicado allí, nombrando la lista de permitidos, y un baneo ya creado se elimina en cuanto una lista de permitidos contiene la dirección.
 - Las direcciones propias de tu proyecto, como tus **Proxies de confianza**, balanceadores de carga y redes perimetrales, nunca se bloquean en ningún sitio, tampoco en CrowdSec. Cuando el propio CrowdSec banea una, OneUptime lo avisa (consulta [Cuando CrowdSec banea una de tus propias direcciones](#cuando-crowdsec-banea-una-de-tus-propias-direcciones)).
 - No se envía a CrowdSec un dominio, una URL ni un archivo.
@@ -200,13 +200,13 @@ Cuando una alerta que envía CrowdSec contiene una decisión sobre una de esas d
 
 - el evento de seguridad de la alerta empieza por ello, como en `CrowdSec banned your own address 203.0.113.10.`, y dice qué es la dirección; sus atributos `oneuptime.crowdsec.own_address` la nombran;
 - se abre un caso propio, High, sea cual sea el **Abrir casos desde** de la conexión, y un baneo posterior de la dirección se suma a él mientras está abierto. Una conexión que no está habilitada no abre ninguno;
-- tus administradores de seguridad, o tus propietarios del proyecto si no hay ninguno, reciben por correo un enlace al caso.
+- tus Administradores de seguridad, o tus Propietarios del proyecto si no hay ninguno, reciben por correo un enlace al caso.
 
 Una dirección privada solo cuenta donde uno de tus registros la nombra, como un rango de proxies de confianza: el propio `crowdsecurity/whitelists` de CrowdSec deja fuera los rangos privados de forma predeterminada. Lo que protege una dirección solo se nombra donde todos los que leen el caso pueden verlo, así que se omite el nombre de un host o de un recurso en la nube.
 
 El **Plan de respuesta** del caso tiene la solución:
 
-1. **Levantar el baneo de CrowdSec** termina, a través de la conexión, cada decisión en vigor sobre la dirección, la haya creado quien la haya creado: un clic mientras **Bloquear direcciones con CrowdSec** está activado, para propietarios del proyecto, administradores del proyecto y administradores de seguridad. Si no, el paso da el comando que hay que ejecutar en el host de CrowdSec:
+1. **Levantar el baneo de CrowdSec** termina, a través de la conexión, cada decisión en vigor sobre la dirección, la haya creado quien la haya creado: un clic mientras **Bloquear direcciones con CrowdSec** está activado, para Propietarios del proyecto, Administradores del proyecto y Administradores de seguridad. Si no, el paso da el comando que hay que ejecutar en el host de CrowdSec:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

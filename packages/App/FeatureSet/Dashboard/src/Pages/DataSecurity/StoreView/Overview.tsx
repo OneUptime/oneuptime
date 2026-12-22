@@ -1,4 +1,6 @@
 import PageComponentProps from "../../PageComponentProps";
+import DatabasePerspectiveBar from "../../../Components/DatabaseCrossLinks/DatabasePerspectiveBar";
+import { isDatabaseLikeDataStoreFamily } from "../../../Components/DatabaseCrossLinks/ResolveDatabaseCrossLinks";
 import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import DataSecurityApi from "../../../Components/DataSecurity/DataSecurityApi";
 import {
@@ -126,7 +128,13 @@ const OVERVIEW_SELECT: Select<DataStore> = {
   _id: true,
   name: true,
   kind: true,
+  family: true,
   provider: true,
+  databaseServerId: true,
+  tableHealthDatabaseServerId: true,
+  cloudResourceId: true,
+  providerResourceId: true,
+  isTableHealthEnabled: true,
   sensitivity: true,
   sensitivityOverride: true,
   dataTypeIds: true,
@@ -673,6 +681,24 @@ const ScannedDataStoreOverview: FunctionComponent<
 
   return (
     <div className="space-y-5">
+      {isDatabaseLikeDataStoreFamily(store.family) && store._id ? (
+        <DatabasePerspectiveBar
+          source={{
+            active: "security",
+            dataStoreId: new ObjectID(store._id.toString()),
+            name: store.name || "",
+            kind: store.kind,
+            family: store.family,
+            databaseServerId: store.databaseServerId,
+            tableHealthDatabaseServerId: store.tableHealthDatabaseServerId,
+            cloudResourceId: store.cloudResourceId,
+            providerResourceId: store.providerResourceId,
+            isTableHealthEnabled: store.isTableHealthEnabled,
+          }}
+        />
+      ) : (
+        <></>
+      )}
       {actionResult ? (
         <Alert
           type={actionResult.type}

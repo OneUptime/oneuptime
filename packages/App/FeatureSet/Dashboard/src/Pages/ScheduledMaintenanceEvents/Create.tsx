@@ -249,6 +249,17 @@ const ScheduledMaintenanceCreate: FunctionComponent<
             kubernetesClusters: { _id: true, name: true },
             dockerHosts: { _id: true, name: true },
             podmanHosts: { _id: true, name: true },
+            proxmoxClusters: { _id: true, name: true },
+            openStackClouds: { _id: true, name: true },
+            vmwareVCenters: { _id: true, name: true },
+            xcpNgPools: { _id: true, name: true },
+            cephClusters: { _id: true, name: true },
+            storageArrays: { _id: true, name: true },
+            dockerSwarmClusters: { _id: true, name: true },
+            iotFleets: { _id: true, name: true },
+            databaseServers: { _id: true, name: true },
+            cloudResources: { _id: true, name: true },
+            networkSites: { _id: true, name: true },
             services: { _id: true, name: true },
             statusPages: true,
             /*
@@ -344,6 +355,95 @@ const ScheduledMaintenanceCreate: FunctionComponent<
               return {
                 _id: podmanHost.id!.toString(),
                 name: podmanHost.name || "",
+              };
+            },
+          ),
+          proxmoxClusters: scheduledMaintenanceTemplate.proxmoxClusters?.map(
+            (cluster: ProxmoxCluster) => {
+              return {
+                _id: cluster.id!.toString(),
+                name: cluster.name || "",
+              };
+            },
+          ),
+          openStackClouds: scheduledMaintenanceTemplate.openStackClouds?.map(
+            (cloud: OpenStackCloud) => {
+              return {
+                _id: cloud.id!.toString(),
+                name: cloud.name || "",
+              };
+            },
+          ),
+          vmwareVCenters: scheduledMaintenanceTemplate.vmwareVCenters?.map(
+            (vcenter: VMwareVCenter) => {
+              return {
+                _id: vcenter.id!.toString(),
+                name: vcenter.name || "",
+              };
+            },
+          ),
+          xcpNgPools: scheduledMaintenanceTemplate.xcpNgPools?.map(
+            (pool: XcpNgPool) => {
+              return {
+                _id: pool.id!.toString(),
+                name: pool.name || "",
+              };
+            },
+          ),
+          cephClusters: scheduledMaintenanceTemplate.cephClusters?.map(
+            (cluster: CephCluster) => {
+              return {
+                _id: cluster.id!.toString(),
+                name: cluster.name || "",
+              };
+            },
+          ),
+          storageArrays: scheduledMaintenanceTemplate.storageArrays?.map(
+            (storageArray: StorageArray) => {
+              return {
+                _id: storageArray.id!.toString(),
+                name: storageArray.name || "",
+              };
+            },
+          ),
+          dockerSwarmClusters:
+            scheduledMaintenanceTemplate.dockerSwarmClusters?.map(
+              (cluster: DockerSwarmCluster) => {
+                return {
+                  _id: cluster.id!.toString(),
+                  name: cluster.name || "",
+                };
+              },
+            ),
+          iotFleets: scheduledMaintenanceTemplate.iotFleets?.map(
+            (fleet: IoTFleet) => {
+              return {
+                _id: fleet.id!.toString(),
+                name: fleet.name || "",
+              };
+            },
+          ),
+          databaseServers: scheduledMaintenanceTemplate.databaseServers?.map(
+            (databaseServer: DatabaseServer) => {
+              return {
+                _id: databaseServer.id!.toString(),
+                name: databaseServer.name || "",
+              };
+            },
+          ),
+          cloudResources: scheduledMaintenanceTemplate.cloudResources?.map(
+            (cloudResource: CloudResource) => {
+              return {
+                _id: cloudResource.id!.toString(),
+                name: cloudResource.name || "",
+              };
+            },
+          ),
+          networkSites: scheduledMaintenanceTemplate.networkSites?.map(
+            (networkSite: NetworkSite) => {
+              return {
+                _id: networkSite.id!.toString(),
+                name: networkSite.name || "",
               };
             },
           ),

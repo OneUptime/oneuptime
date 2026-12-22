@@ -90,7 +90,7 @@ OpenTelemetry의 모든 메시징 속성은 아직 개발 중으로 표시되어
 - **대상**: `messaging.destination.template`, `messaging.destination.name`, `messaging.source.template`, `messaging.source.name`, `messaging.destination`, `message_bus.destination` 중 스팬이 가진 첫 번째 값. 이 중 아무것도 없는 스팬은 해당 시스템 고유의 키를 사용합니다: SQS 큐 URL(`aws.sqs.queue.url`, `aws.queue_url`, 또는 `messaging.url`, `server.address`, `net.peer.name`에 있는 큐 URL), SNS 토픽 ARN(`aws.sns.topic.arn`), RabbitMQ에서는 라우팅 키(`messaging.rabbitmq.destination.routing_key` 또는 `messaging.rabbitmq.routing_key`)이며, 메시지가 기본 익스체인지를 거칠 때 이 키가 큐 이름입니다.
 - **방향**: 먼저 `messaging.operation.type`, 다음으로 스팬 종류(PRODUCER는 게시, CONSUMER는 소비), 다음으로 이전의 `messaging.operation`, 다음으로 `messaging.operation.name`, 그리고 SQS와 SNS에서는 `rpc.method`에 있는 AWS SDK 작업(`SendMessage`, `ReceiveMessage`, …). 일부 계측이 이전 키를 잘못 채웠기 때문에 스팬 종류가 이전 키보다 우선합니다: Python용 confluent-kafka는 프로듀서 스팬에 `receive`를 기록했습니다.
 
-큐는 실행이 살펴보는 15분 창 안에서 그 스팬이 3개 이상(`MESSAGE_QUEUE_MIN_SPANS`)이 되면 트레이스로부터 **생성**되며, 이는 일회성 스크립트가 큐를 만들지 않게 하기 위함입니다. 또한 프로젝트가 [자동 생성 한도](#자동-생성-한도) 미만인 동안에만 생성됩니다. 큐를 생성하지 않는 스팬도 이미 있는 큐에는 집계됩니다.
+큐는 실행이 살펴보는 15분 창 안에서 그 스팬이 3개 이상이 되면 트레이스로부터 **생성**되며, 이는 일회성 스크립트가 큐를 만들지 않게 하기 위함입니다. 또한 프로젝트가 [자동 생성 한도](#자동-생성-한도) 미만인 동안에만 생성됩니다. 큐를 생성하지 않는 스팬도 이미 있는 큐에는 집계됩니다.
 
 모든 메시징 스팬은 수집될 때 해당 큐로 태그도 지정되므로, 큐의 **트레이스** 탭에는 큐가 생성되기 전에 보낸 스팬을 포함해 그 큐를 지정하는 모든 스팬이 표시됩니다.
 
@@ -156,7 +156,7 @@ OneUptime은 확실하지 않으면 큐를 만들지 않는 쪽을 택합니다.
 
 ### 자동 생성 한도
 
-트레이스와 브로커 메트릭은 프로젝트에 보관되지 않은 활성 감지 큐가 500개 미만인 동안에만 스스로 큐를 생성합니다(`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, [셀프 호스팅 조정](#셀프-호스팅-조정) 참조). 직접 만든 큐는 집계되지 않으며 차단되지도 않습니다. 보관된 큐는 집계되지 않으므로 [자동 보관](#수명-주기와-보관)이 한도에 여유를 만들며, 이미 있는 큐는 계속 연결되고 업데이트됩니다.
+트레이스와 브로커 메트릭은 프로젝트에 보관되지 않은 활성 감지 큐가 500개 미만인 동안에만 스스로 큐를 생성합니다. 직접 만든 큐는 집계되지 않으며 차단되지도 않습니다. 보관된 큐는 집계되지 않으므로 [자동 보관](#수명-주기와-보관)이 한도에 여유를 만들며, 이미 있는 큐는 계속 연결되고 업데이트됩니다.
 
 ### 수명 주기와 보관
 
@@ -1047,8 +1047,6 @@ service:
 
 | 변수 | 기본값 | 제어하는 항목 |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | 10분마다 실행되는 각 감지가 살펴보는 15분 창 안에서, 트레이스가 대상의 큐를 만들기 전에 그 대상에 필요한 스팬 수 |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | 트레이스와 브로커 메트릭이 새 큐 생성을 멈추기 전까지 프로젝트가 가질 수 있는, 보관되지 않은 활성 감지 큐의 수. 직접 만든 큐는 제외됩니다. `0`은 자동 생성을 끕니다 |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | 손대지 않은 감지된 큐가 보관되기까지 확인되지 않은 일수(최소 1) |
 
 ## 문제 해결

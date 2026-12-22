@@ -25,6 +25,7 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import AppLink from "../AppLink/AppLink";
 import PageMap from "../../Utils/PageMap";
@@ -374,12 +375,21 @@ const ResourceConnectionWatch: FunctionComponent<ComponentProps> = (
   const existingLastSeenAt: number | undefined =
     props.existing?.lastSeenAt?.getTime();
 
-  useEffect(() => {
-    if (connected) {
-      return;
-    }
+  /*
+   * Bumped when what the step waits for changes (a record, the existing
+   * record of its name, the list's query), when the resource connects and
+   * when the step goes away: a look asked before then is dropped when it
+   * answers.
+   */
+  const connectionCheckRun: MutableRefObject<number> = useRef<number>(0);
 
-    let isMounted: boolean = true;
+  // One look for the resource: a record's first data, or a new one.
+  const checkConnection: () => Promise<void> = async (): Promise<void> => {
+    const run: number = connectionCheckRun.current;
+    // Whether the step still waits on this look: what it finds counts only then.
+    const isCurrent: () => boolean = (): boolean => {
+      return run === connectionCheckRun.current;
+    };
     const nameField: string = props.nameField || "name";
     const seenField: string = props.seenField || "lastSeenAt";
 
@@ -396,7 +406,7 @@ const ResourceConnectionWatch: FunctionComponent<ComponentProps> = (
      * interval) both find the record, and the page hears of it once.
      */
     const found: (record: BaseModel) => void = (record: BaseModel): void => {
-      if (!isMounted || hasConnectedRef.current) {
+      if (!isCurrent() || hasConnectedRef.current) {
         return;
       }
       hasConnectedRef.current = true;
@@ -539,7 +549,7 @@ const ResourceConnectionWatch: FunctionComponent<ComponentProps> = (
               },
             );
 
-            if (isMounted) {
+            if (isCurrent()) {
               noteWhatIsStillToCome();
             }
 
@@ -590,40 +600,41 @@ const ResourceConnectionWatch: FunctionComponent<ComponentProps> = (
       return false;
     };
 
-    const check: () => Promise<void> = async (): Promise<void> => {
-      try {
-        if (props.recordId) {
-          await checkRecord(props.recordId);
-          return;
-        }
-
-        // First: a service the data names is registered before its mark.
-        const hasFirstData: boolean = await checkFirstData();
-
-        if (await checkNew()) {
-          return;
-        }
-
-        if (existingId && (await checkExisting(existingId))) {
-          return;
-        }
-
-        if (hasFirstData && isMounted) {
-          dataArrived({ keyName: null });
-        }
-      } catch {
-        // A failed check waits for the next one; the step keeps waiting.
+    try {
+      if (props.recordId) {
+        await checkRecord(props.recordId);
+        return;
       }
-    };
 
-    void check();
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void check();
-    }, RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+      // First: a service the data names is registered before its mark.
+      const hasFirstData: boolean = await checkFirstData();
+
+      if (await checkNew()) {
+        return;
+      }
+
+      if (existingId && (await checkExisting(existingId))) {
+        return;
+      }
+
+      if (hasFirstData && isCurrent()) {
+        dataArrived({ keyName: null });
+      }
+    } catch {
+      // A failed check waits for the next one; the step keeps waiting.
+    }
+  };
+
+  // A look at once, and again whenever what the step waits for changes.
+  useEffect(() => {
+    if (connected) {
+      return;
+    }
+
+    void checkConnection();
 
     return () => {
-      isMounted = false;
-      clearInterval(timer);
+      connectionCheckRun.current += 1;
     };
   }, [
     connected,
@@ -635,68 +646,102 @@ const ResourceConnectionWatch: FunctionComponent<ComponentProps> = (
   ]);
 
   /*
+   * Then a look every RESOURCE_CONNECTION_POLL_INTERVAL_MS until the
+   * resource connects, paused while the tab is hidden (#12692): none while
+   * it is hidden, one on coming back, and none while the last look is
+   * still running.
+   */
+  useVisibilityAwareInterval(
+    checkConnection,
+    connected ? null : RESOURCE_CONNECTION_POLL_INTERVAL_MS,
+  );
+
+  /*
    * The guide's key: the first look notes what it had sent, and a check
    * after it finds its first data. Done once that arrives, or once a
    * service connects first; the services are checked on until one does.
    */
-  useEffect(() => {
-    if (connected || arrived || hasDataWithoutService || !ingestionKeyId) {
+  const isWatchingKey: boolean =
+    !connected && !arrived && !hasDataWithoutService && Boolean(ingestionKeyId);
+
+  /*
+   * Bumped when the key watched changes, when the watch is done and when
+   * the step goes away: a look asked before then is dropped when it
+   * answers.
+   */
+  const keyCheckRun: MutableRefObject<number> = useRef<number>(0);
+
+  const checkKey: () => Promise<void> = async (): Promise<void> => {
+    const keyId: string | undefined = ingestionKeyId;
+
+    if (!keyId) {
       return;
     }
 
-    let isMounted: boolean = true;
-    const keyId: string = ingestionKeyId;
+    const run: number = keyCheckRun.current;
 
-    const checkKey: () => Promise<void> = async (): Promise<void> => {
-      try {
-        const result: ListResult<TelemetryIngestionKey> =
-          await ModelAPI.getList<TelemetryIngestionKey>({
-            modelType: TelemetryIngestionKey,
-            query: { _id: new ObjectID(keyId) },
-            select: { _id: true, name: true, lastUsedAt: true },
-            sort: {},
-            limit: 1,
-            skip: 0,
-          });
+    try {
+      const result: ListResult<TelemetryIngestionKey> =
+        await ModelAPI.getList<TelemetryIngestionKey>({
+          modelType: TelemetryIngestionKey,
+          query: { _id: new ObjectID(keyId) },
+          select: { _id: true, name: true, lastUsedAt: true },
+          sort: {},
+          limit: 1,
+          skip: 0,
+        });
 
-        const key: TelemetryIngestionKey | undefined = result.data[0];
+      const key: TelemetryIngestionKey | undefined = result.data[0];
 
-        if (!isMounted || !key) {
-          return;
-        }
-
-        const firstLooks: Map<string, Date | string | null> =
-          keyFirstLooksRef.current;
-
-        if (!firstLooks.has(keyId)) {
-          firstLooks.set(keyId, key.lastUsedAt || null);
-          noteWhatIsStillToCome();
-          return;
-        }
-
-        if (
-          hasKeySentFirstData({
-            lastUsedAtThen: firstLooks.get(keyId),
-            lastUsedAtNow: key.lastUsedAt,
-          })
-        ) {
-          dataArrived({ keyName: key.name || keyNameRef.current || "" });
-        }
-      } catch {
-        // A failed check waits for the next one; the step keeps waiting.
+      if (run !== keyCheckRun.current || !key) {
+        return;
       }
-    };
+
+      const firstLooks: Map<string, Date | string | null> =
+        keyFirstLooksRef.current;
+
+      if (!firstLooks.has(keyId)) {
+        firstLooks.set(keyId, key.lastUsedAt || null);
+        noteWhatIsStillToCome();
+        return;
+      }
+
+      if (
+        hasKeySentFirstData({
+          lastUsedAtThen: firstLooks.get(keyId),
+          lastUsedAtNow: key.lastUsedAt,
+        })
+      ) {
+        dataArrived({ keyName: key.name || keyNameRef.current || "" });
+      }
+    } catch {
+      // A failed check waits for the next one; the step keeps waiting.
+    }
+  };
+
+  // The first look at once, and again for each key the guide watches.
+  useEffect(() => {
+    if (!isWatchingKey) {
+      return;
+    }
 
     void checkKey();
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      void checkKey();
-    }, RESOURCE_CONNECTION_POLL_INTERVAL_MS);
 
     return () => {
-      isMounted = false;
-      clearInterval(timer);
+      keyCheckRun.current += 1;
     };
   }, [connected, arrived, hasDataWithoutService, ingestionKeyId]);
+
+  /*
+   * Then a look every RESOURCE_CONNECTION_POLL_INTERVAL_MS until the key's
+   * first data arrives, paused while the tab is hidden (#12692): none while
+   * it is hidden, one on coming back, and none while the last look is
+   * still running.
+   */
+  useVisibilityAwareInterval(
+    checkKey,
+    isWatchingKey ? RESOURCE_CONNECTION_POLL_INTERVAL_MS : null,
+  );
 
   // The step done: what arrived, and a link to it.
   const renderDone: (data: {

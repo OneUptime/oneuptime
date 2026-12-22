@@ -28,6 +28,10 @@ import CiscoAsaLogParser, {
 import FortiGateLogParser, {
   FORTIGATE_PREFILTER_GROUPS,
 } from "./FortiGateLogParser";
+import {
+  HAPROXY_NO_CONTENT_STATUS_WORDS,
+  HAPROXY_REFUSED_STATUS_WORDS,
+} from "./HaproxyLogFormat";
 import PaloAltoLogParser, {
   PALO_ALTO_PREFILTER_GROUPS,
 } from "./PaloAltoLogParser";
@@ -313,6 +317,22 @@ export const SECURITY_LOG_PREFILTER: SecurityLogPrefilter = {
       requires: "/",
       requiresAnyOf: SENSITIVE_FILE_SECRET_WORDS,
       anyOf: SERVED_STATUS_LOG_WORDS,
+    },
+    /*
+     * The same requests in HAProxy's own log line (#11387,
+     * HaproxyLogFormat), which writes the status before the request, as a
+     * word of its own: a sensitive path's words and a 4xx; a file that
+     * holds secrets and the No Content an HAProxy line tells by itself.
+     */
+    {
+      requires: "/",
+      requiresAnyOf: SENSITIVE_FILE_PROBE_WORDS,
+      anyOf: HAPROXY_REFUSED_STATUS_WORDS,
+    },
+    {
+      requires: "/",
+      requiresAnyOf: SENSITIVE_FILE_SECRET_WORDS,
+      anyOf: HAPROXY_NO_CONTENT_STATUS_WORDS,
     },
   ],
 };

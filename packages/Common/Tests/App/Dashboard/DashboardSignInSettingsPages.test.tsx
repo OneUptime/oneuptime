@@ -491,12 +491,11 @@ describe("the Private Users page", () => {
   test("Change sharing opens the dashboard's Sharing page", async () => {
     mockServer.dashboard = { isPublicDashboard: false };
 
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation(() => {
-      return undefined;
-    });
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation(() => {
+        return undefined;
+      });
 
     await openPrivateUsers();
 

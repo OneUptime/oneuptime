@@ -24,7 +24,7 @@
  * To run:
  *   npm run docs:check-anchors
  */
-import { slugifyMarkdownHeading } from "../../packages/Common/Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../packages/Common/Utils/MarkdownSlugify";
 import * as fs from "fs";
 import * as path from "path";
 

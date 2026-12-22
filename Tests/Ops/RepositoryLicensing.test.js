@@ -34,7 +34,6 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const {
-  render,
   parseStages,
   buildOrder,
   instructions,
@@ -657,10 +656,7 @@ describe("NOTICE", () => {
 });
 
 describe("the App images ship the license files", () => {
-  const productionDockerfile = render(
-    read("packages/App/Dockerfile.tpl"),
-    "production",
-  );
+  const productionDockerfile = read("rust/Dockerfile.app");
   const stages = parseStages(productionDockerfile);
   const check = read("Scripts/GHA/check_app_image_edition.sh");
 
@@ -670,41 +666,29 @@ describe("the App images ship the license files", () => {
     });
 
     if (!stage) {
-      throw new Error(`packages/App/Dockerfile.tpl has no stage ${name}`);
+      throw new Error(`rust/Dockerfile.app has no stage ${name}`);
     }
 
     return instructions(stage.body);
   }
 
-  /*
-   * The stages a target is made of: what it is built FROM, and the build
-   * stages it copies /usr/src out of (each image starts from the runtime
-   * stage and copies /usr/src out of its edition's pruned build).
-   */
   function builtFrom(name) {
     return buildOrder(stages, name).map((stage) => {
       return stage.name;
     });
   }
 
-  test("the shared Community build copies LICENSE and NOTICE to /usr/src, so both targets have them", () => {
-    expect(stageInstructions("community-build")).toContain(
+  test("the shared runtime stage copies LICENSE and NOTICE to /usr/src, so both targets have them", () => {
+    expect(stageInstructions("runtime")).toContain(
       "COPY ./LICENSE ./NOTICE /usr/src/",
     );
-    expect(builtFrom("community")).toContain("community-build");
-    expect(builtFrom("enterprise")).toContain("community-build");
-    // ...and each image takes the whole of /usr/src out of its build.
-    expect(stageInstructions("community")).toContain(
-      "COPY --from=community-pruned /usr/src /usr/src",
-    );
-    expect(stageInstructions("enterprise")).toContain(
-      "COPY --from=enterprise-pruned /usr/src /usr/src",
-    );
+    expect(builtFrom("community")).toContain("runtime");
+    expect(builtFrom("enterprise")).toContain("runtime");
   });
 
-  test("the Enterprise build copies ee/, and ee/LICENSE with it", () => {
-    expect(stageInstructions("enterprise-build")).toContain(
-      "COPY ./ee /usr/src/ee",
+  test("the Enterprise target copies ee/LICENSE to /usr/src/ee/LICENSE", () => {
+    expect(stageInstructions("enterprise")).toContain(
+      "COPY ./ee/LICENSE /usr/src/ee/LICENSE",
     );
   });
 
@@ -766,16 +750,16 @@ describe("the files that mark ee/ in an image", () => {
     .map(relative)
     .sort();
 
-  test("the check scans for the Enterprise License title and ee's TrustedLicenseKeys module", () => {
+  test("the check scans for the Enterprise License title and Rust server module sentinel", () => {
     expect(check).toContain("-name LICENSE -o -name 'TrustedLicenseKeys.*'");
-    expect(exists("ee/Server/License/TrustedLicenseKeys.ts")).toBe(true);
+    expect(check).toContain('MODULE_SENTINEL="ONEUPTIME_EE_SERVER_MODULE_v1"');
+    expect(read("ee/Rust/ou-ee/src/server.rs")).toContain(
+      'pub const SERVER_MODULE_SENTINEL: &str = "ONEUPTIME_EE_SERVER_MODULE_v1";',
+    );
   });
 
   test("exist in ee/ and nowhere else in the repository", () => {
-    expect(candidates).toEqual([
-      "ee/LICENSE",
-      "ee/Server/License/TrustedLicenseKeys.ts",
-    ]);
+    expect(candidates).toEqual(["ee/LICENSE"]);
   });
 });
 
@@ -807,7 +791,7 @@ describe("retired licensing wording", () => {
       "NOTICE",
       "ee/LICENSE",
       ".github/CODEOWNERS",
-      "packages/App/Dockerfile.tpl",
+      "rust/Dockerfile.app",
       "Scripts/GHA/check_app_image_edition.sh",
     ].map((file) => {
       return path.join(REPO_ROOT, file);
@@ -874,18 +858,20 @@ describe("ee/README.md", () => {
     expect(readme).not.toMatch(/verbatim/i);
   });
 
-  test("documents the edition switches the loader and the builds read", () => {
-    const environmentConfig = read(
-      "packages/Common/Server/EnvironmentConfig.ts",
-    );
+  test("documents the edition switches the Rust server and frontend builds read", () => {
+    const rustEdition = read("rust/crates/ou-app/src/edition.rs");
+    const esbuildEnterprise = read("packages/Common/UI/esbuild-enterprise.js");
 
-    for (const variable of [
-      "ONEUPTIME_EDITION",
-      "ONEUPTIME_EE_DIR",
-      "ALLOW_BILLING_WITHOUT_ENTERPRISE",
+    for (const [variable, source] of [
+      ["ONEUPTIME_EDITION", rustEdition],
+      ["ONEUPTIME_EE_DIR", esbuildEnterprise],
+      ["ALLOW_BILLING_WITHOUT_ENTERPRISE", rustEdition],
     ]) {
       expect(readme).toContain(`\`${variable}`);
-      expect(environmentConfig).toContain(`process.env["${variable}"]`);
+      expect({
+        variable,
+        read: source.includes(`"${variable}"`),
+      }).toEqual({ variable, read: true });
     }
 
     for (const setting of ["`auto`", "`community`", "`enterprise`"]) {
@@ -908,23 +894,18 @@ describe("ee/README.md", () => {
 
   test("points at contract files that exist", () => {
     for (const file of [
-      "packages/App/Utils/EnterpriseLoader.ts",
-      "packages/Common/Server/Enterprise/EnterpriseEdition.ts",
-      "packages/Common/Server/Enterprise/EnterpriseServerModule.ts",
       "packages/Common/UI/esbuild-enterprise.js",
-      "packages/Common/Tests/Server/Enterprise/FakeEnterpriseModule.ts",
-      "packages/Common/Tests/Server/Enterprise/TestBillingFlag.ts",
       "packages/App/Tests/EnterpriseImportGuard.test.ts",
-      "ee/Server/Index.ts",
-      "ee/Server/License/LicenseToken.ts",
-      "ee/Server/License/TrustedLicenseKeys.ts",
-      "ee/Tests/Server/ModuleShape.test.ts",
-      "ee/Tests/Server/License/LicenseToken.test.ts",
+      "ee/Rust/ou-ee/src/server.rs",
+      "ee/Rust/ou-ee/src/license.rs",
       "ee/jest.config.js",
     ]) {
-      expect(readme).toContain(path.basename(file, path.extname(file)));
       expect({ file, exists: exists(file) }).toEqual({ file, exists: true });
     }
+    expect(readme).toContain("esbuild-enterprise");
+    expect(readme).toContain("EnterpriseImportGuard");
+    expect(readme).toContain("ou-ee");
+    expect(readme).toContain("jest.config");
   });
 
   test("gives the key ceremony steps in the order that is safe", () => {
@@ -1002,36 +983,32 @@ describe("ee/README.md", () => {
  * named after single sign-on is left under ee/LICENSE. SCIM stays in ee/.
  */
 describe("single sign-on lives in the Apache-2.0 part of the repository", () => {
-  const SSO_ROUTERS = [
-    "SSO",
-    "OIDC",
-    "GlobalSSO",
-    "GlobalOIDC",
-    "StatusPageSSO",
-    "StatusPageOIDC",
-    "ProjectSsoSignInConfirmation",
+  const SSO_RUST_MODULES = [
+    "saml.rs",
+    "oidc.rs",
+    "invitation_sso_sign_in.rs",
+    "project_sso_confirmation.rs",
   ];
 
   const SSO_FILE_NAME =
     /^(?:SSO|OIDC|GlobalSSO|GlobalOIDC|StatusPageSSO|StatusPageOIDC|MobileSso|ProjectSsoSignInConfirmation)\.tsx?$/;
 
-  test.each(SSO_ROUTERS)("the %s router is in core, not in ee/", (name) => {
-    expect({
-      core: exists(`packages/App/FeatureSet/Identity/API/${name}.ts`),
-      ee: exists(`ee/Server/Identity/API/${name}.ts`),
-    }).toEqual({ core: true, ee: false });
-  });
+  test.each(SSO_RUST_MODULES)(
+    "the %s SSO module is in core rust/crates/ou-auth, not in ee/",
+    (name) => {
+      expect({
+        core: exists(`rust/crates/ou-auth/src/${name}`),
+        ee: exists(`ee/Rust/ou-ee/src/${name}`),
+      }).toEqual({ core: true, ee: false });
+    },
+  );
 
-  // SCIM's own routers, its OAuth 2.0 client credentials among them (#5029).
-  test("ee/ keeps only the SCIM routers", () => {
-    expect(
-      fs.readdirSync(path.join(REPO_ROOT, "ee/Server/Identity/API")).sort(),
-    ).toEqual([
-      "SCIM.ts",
-      "SCIMOAuthClientSecret.ts",
-      "SCIMOAuthToken.ts",
-      "StatusPageSCIM.ts",
-    ]);
+  // SCIM lives in ee/Rust/ou-ee/src/scim.rs and pg_scim.rs.
+  test("ee/ keeps SCIM and has no SAML/OIDC SSO modules", () => {
+    expect(exists("ee/Rust/ou-ee/src/scim.rs")).toBe(true);
+    expect(exists("ee/Rust/ou-ee/src/pg_scim.rs")).toBe(true);
+    expect(exists("ee/Rust/ou-ee/src/saml.rs")).toBe(false);
+    expect(exists("ee/Rust/ou-ee/src/oidc.rs")).toBe(false);
   });
 
   test("the single sign-on screens are in the core frontends", () => {
@@ -1209,8 +1186,8 @@ describe(".github/CODEOWNERS", () => {
     "/.github/CODEOWNERS",
     // What decides whether ee/ goes into the Community image.
     "/.dockerignore",
-    "/packages/App/Dockerfile.tpl",
-    "/packages/App/Utils/EnterpriseLoader.ts",
+    "/rust/Dockerfile.app",
+    "/rust/crates/ou-app/src/edition.rs",
     "/packages/Common/UI/esbuild-enterprise.js",
     "/Scripts/GHA/build_docker_images.sh",
     // What notices when it does, or when the licensing statements drift.
@@ -1471,5 +1448,82 @@ describe("README and its translations", () => {
     expect(
       "All of it is **open source (Apache 2.0)** and free to self-host in the Community Edition.",
     ).not.toMatch(HUNDRED_PERCENT_OPEN_SOURCE);
+  });
+});
+
+describe("Rust Cargo.toml licensing and Community/Enterprise boundary", () => {
+  const rustManifests = findFiles(path.join(REPO_ROOT, "rust"), (name) => {
+    return name === "Cargo.toml";
+  });
+  const eeRustDir = path.join(REPO_ROOT, "ee", "Rust");
+  const eeRustManifests = fs.existsSync(eeRustDir)
+    ? findFiles(eeRustDir, (name) => {
+        return name === "Cargo.toml";
+      })
+    : [];
+
+  test("rust/Cargo.toml workspace declares Apache-2.0 and every crate under rust/ inherits it", () => {
+    const workspace = read("rust/Cargo.toml");
+    expect(workspace).toMatch(/^license\s*=\s*"Apache-2\.0"/m);
+
+    const memberManifests = rustManifests
+      .map(relative)
+      .filter((file) => file !== "rust/Cargo.toml")
+      .sort();
+    expect(memberManifests.length).toBeGreaterThan(20);
+
+    for (const file of memberManifests) {
+      const content = read(file);
+      const hasApacheLicense =
+        /^license\.workspace\s*=\s*true/m.test(content) ||
+        /^license\s*=\s*"Apache-2\.0"/m.test(content);
+      expect({ file, hasApacheLicense }).toEqual({
+        file,
+        hasApacheLicense: true,
+      });
+      expect(content).not.toMatch(/^license-file\s*=/m);
+    }
+  });
+
+  test("every crate under ee/Rust/ points at ee/LICENSE and is never published or marked Apache-2.0", () => {
+    if (eeRustManifests.length === 0) {
+      return;
+    }
+
+    const memberManifests = eeRustManifests
+      .map(relative)
+      .filter((file) => file !== "ee/Rust/Cargo.toml")
+      .sort();
+    expect(memberManifests).toEqual([
+      "ee/Rust/oneuptime-enterprise/Cargo.toml",
+      "ee/Rust/ou-ee/Cargo.toml",
+    ]);
+
+    for (const file of memberManifests) {
+      const content = read(file);
+      expect(content).toMatch(/^license-file\s*=\s*"\.\.\/\.\.\/LICENSE"/m);
+      expect(content).toMatch(/^publish\s*=\s*false/m);
+      expect(content).not.toMatch(/^license\s*=\s*"Apache-2\.0"/m);
+    }
+  });
+
+  test("no file under rust/ defines the Enterprise worker job catalog (owned strictly by ee/Rust/ou-ee)", () => {
+    const rustSources = findFiles(path.join(REPO_ROOT, "rust"), (name) => {
+      return name.endsWith(".rs");
+    });
+
+    const leaks = [];
+    for (const file of rustSources) {
+      const rel = relative(file);
+      const text = fs.readFileSync(file, "utf8");
+      if (
+        /\bstatic\s+ENTERPRISE_JOBS\b/.test(text) ||
+        /\bfn\s+enterprise_job_catalog\b/.test(text)
+      ) {
+        leaks.push(rel);
+      }
+    }
+
+    expect(leaks).toEqual([]);
   });
 });

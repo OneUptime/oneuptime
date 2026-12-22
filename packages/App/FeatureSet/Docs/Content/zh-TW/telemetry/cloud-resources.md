@@ -626,7 +626,6 @@ stateDiagram-v2
 | 變數 | 預設值 | 意義 |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | 資源被封存前沒有指標的天數（至少 1） |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | 在探索流程停止建立更多資源之前，一個專案可以擁有的線上資源數（`0` 表示關閉探索） |
 
 ## 針對資源設定警示
 

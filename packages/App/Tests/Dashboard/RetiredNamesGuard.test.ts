@@ -10,7 +10,9 @@ import {
   RETIRED_NAMES,
   RetiredName,
 } from "Common/Types/Docs/RetiredNames";
-import { PermissionHelper, PermissionProps } from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import { FoundText, PACKAGES_ROOT, productTexts } from "./ProductTextScan";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -60,12 +62,9 @@ const DASHBOARD_LOCALES: string = path.join(
 const DOCS_EN: string = path.join(PACKAGES, "App/FeatureSet/Docs/Content/en");
 const EMAIL_TEMPLATES: string = path.join(
   PACKAGES,
-  "App/FeatureSet/Notification/Templates",
+  "../rust/crates/ou-notifications/templates",
 );
-const SERVER_ENGLISH: string = path.join(
-  PACKAGES,
-  "Common/Server/Locales/en.json",
-);
+const SERVER_ENGLISH: string = path.join(PACKAGES, "../rust/locales/en.json");
 /*
  * Every front end's English locale but the Dashboard's, which the
  * extractor's tests read: the public status page says "Scheduled
@@ -90,30 +89,15 @@ interface Sighting {
 
 /*
  * Names another app keeps, as an API keeps its names: the Slack app's
- * shortcuts, which a workspace shows as its app was set up from
- * app-manifest.json ("Create Scheduled Event"). Renaming one there would
- * leave every installed app showing the old name while the docs and the
- * prompts said the new one, so the docs and the prompts say what Slack
- * shows.
+ * shortcuts ("Create Scheduled Event", "Create New Incident"). Renaming one
+ * there would leave every installed app showing the old name while the docs
+ * and the prompts said the new one, so the docs and the prompts say what
+ * Slack shows.
  */
-const SLACK_MANIFEST: string = path.join(
-  PACKAGES,
-  "Common/Server/Utils/Workspace/Slack/app-manifest.json",
-);
-
-function keptExternalNames(): Array<string> {
-  const manifest: {
-    features?: { shortcuts?: Array<{ name: string }> };
-  } = JSON.parse(fs.readFileSync(SLACK_MANIFEST, "utf8"));
-
-  return (manifest.features?.shortcuts || []).map(
-    (shortcut: { name: string }): string => {
-      return shortcut.name;
-    },
-  );
-}
-
-const KEPT_EXTERNAL_NAMES: Array<string> = keptExternalNames();
+const KEPT_EXTERNAL_NAMES: Array<string> = [
+  "Create Scheduled Event",
+  "Create New Incident",
+];
 
 function sightings(where: string, rawText: string): Array<Sighting> {
   // A name another app keeps is not a retired name's sighting.
@@ -475,8 +459,8 @@ describe("the Dashboard never draws a retired name", () => {
 
   test("no permission's title or description in the custom role picker uses one", () => {
     const found: Array<Sighting> =
-      PermissionHelper.getAllPermissionProps().flatMap(
-        (props: PermissionProps): Array<Sighting> => {
+      PermissionDescriptions.getAllPermissionProps().flatMap(
+        (props: DescribedPermissionProps): Array<Sighting> => {
           return [
             ...sightings(`${props.permission} title`, props.title),
             ...sightings(`${props.permission} description`, props.description),
@@ -511,7 +495,7 @@ describe("what the server sends never uses a retired name", () => {
     const found: Array<Sighting> = Object.entries(english).flatMap(
       ([key, value]: [string, unknown]): Array<Sighting> => {
         return typeof value === "string"
-          ? sightings(`Common/Server/Locales/en.json ${key}`, value)
+          ? sightings(`rust/locales/en.json ${key}`, value)
           : [];
       },
     );

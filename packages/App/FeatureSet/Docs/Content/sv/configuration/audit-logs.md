@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Öppna granskningsloggens inställningar
 
-Gå till **Projektinställningar → Granskningsloggar → Inställningar**. **Granskningsloggar** är hopfällt i sidomenyn från början: klicka på det för att öppna det.
+Gå till **Projektinställningar → Säkerhet → Granskningsloggar** och öppna fliken **Inställningar**. **Säkerhet** är hopfällt från början i sidomenyn: klicka på det för att öppna det.
 
 ### Redigera inställningarna
 
@@ -60,7 +60,7 @@ En ändring av de här inställningarna träder i kraft inom en minut.
 
 ## Läs granskningsloggen
 
-**Projektinställningar → Granskningsloggar → Granskningsloggar** listar varje post i projektet, de senaste först:
+**Projektinställningar → Säkerhet → Granskningsloggar** listar varje post i projektet, nyast först:
 
 | Kolumn | Vad den visar |
 | --- | --- |
@@ -70,7 +70,7 @@ En ändring av de här inställningarna träder i kraft inom en minut.
 | **Aktör** | Vem som gjorde ändringen: en person, en API-nyckel, ett arbetsflöde eller `System` för en ändring som OneUptime själv gjorde. En persons ändring via en MCP-klient anger vilken. Ett arbetsflödes ändring anger vad det kördes som och med vems behörigheter. |
 | **Ändringar** | Hur många fält som ändrades, eller registrerades vid ett skapande eller en borttagning. För en inloggning eller en session: hur inloggningen gick till, varför den misslyckades eller varför sessionen slutade. Klicka för att se varje fält. |
 
-Filtrera efter **Resurstyp**, **Resursnamn**, **Åtgärd**, **Användares e-post**, **Arbetsflöde kört som**, **Arbetsflödets behörigheter givna av** eller **Tid**. En ändring visar bara de fält som ändrades, före och efter, och en sparning som inte ändrar något lägger inte till någon post.
+Filtrera efter **Resurstyp**, **Resursnamn**, **Åtgärd**, **Användares e-post**, **User Type**, **Arbetsflöde kört som**, **Arbetsflödets behörigheter givna av** eller **Tid**. En ändring visar bara de fält som ändrades, före och efter, och en sparning som inte ändrar något lägger inte till någon post.
 
 Ett fält som pekar på en annan resurs, till exempel en monitors status, visar resursens nuvarande namn med dess ID under. En resurs du inte får läsa visar **Namn dolt**, och en som har tagits bort sedan dess visar **Borttagen**.
 
@@ -133,7 +133,7 @@ Inloggningar och sessioner registreras oavsett om projektet lagrar systemhändel
 
 ## Hur länge poster behålls
 
-Varje post behålls under den **Lagring (dagar)** som projektet hade när den registrerades, och tas sedan bort. En ny lagringstid gäller för nya poster: redan registrerade poster behåller sina datum. Även via API:et är en lagringstid ett helt antal dagar från 7 till 180: alla andra värden avvisas.
+Varje post behålls under den **Lagring (dagar)** som projektet hade när den registrerades, och tas sedan bort. Den slutar visas så snart dess lagringstid går ut, och tas bort från disken vid den första midnatten (ClickHouse-serverns tid) därefter. En ny lagringstid gäller för nya poster: redan registrerade poster behåller sina datum. Även via API:et är en lagringstid ett helt antal dagar från 7 till 180: alla andra värden avvisas.
 
 För att behålla poster i mer än 180 dagar skickar du dem allt eftersom de registreras till din egen lagring eller ditt SIEM: se [Export av granskningslogg](/docs/configuration/audit-log-export). Du kan också läsa dem via API:et med en API-nyckel som har **Read Audit Log** och spara dem där du behöver dem. Se [OneUptime API-referens](/docs/api-reference/api-reference).
 
@@ -150,6 +150,8 @@ Granskningsloggning är avstängd från början och registrerar ingenting från 
 
 :::details En ändring saknas i granskningsloggen
 Kontrollera att resursen finns under [Vad som registreras](#vad-som-registreras) och att ändringen gjordes efter att granskningsloggning slogs på. En ändring som OneUptime själv gjorde registreras bara med **Lagra systemhändelser** påslagen.
+
+I en självhostad installation sparas en post som ClickHouse inte kunde lagra tills en huvudadministratör försöker igen: den första sidan i OneUptime-hälsa, i administratörspanelen, visar hur många det är och erbjuder att försöka igen. Se [När poster i granskningsloggen inte kunde lagras](/docs/self-hosted/architecture#när-poster-i-granskningsloggen-inte-kunde-sparas).
 :::
 
 ## Nästa steg

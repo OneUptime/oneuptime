@@ -220,7 +220,7 @@ Dans **Domaine** (texte indicatif `status.example.com`), saisissez l'adresse com
 
 #### Garder le certificat gratuit, ou téléverser le vôtre
 
-**Plus de champs** est replié, et son en-tête indique le certificat qu'utilisera le domaine : « Nous émettons un certificat SSL gratuit pour ce domaine et le renouvelons automatiquement. » Ne l'ouvrez que pour utiliser votre propre certificat : activez **Téléverser un certificat personnalisé**, puis collez le **Certificat** et la **Clé privée du certificat** au format PEM. Les deux deviennent alors obligatoires. La clé est stockée chiffrée et n'est plus jamais affichée. Un certificat et une clé qui ne vont pas ensemble sont refusés, avec la raison sous le champ en cause.
+**Plus de champs** est replié, et son en-tête indique le certificat qu'utilisera le domaine : « Nous émettons un certificat SSL gratuit pour ce domaine et le renouvelons automatiquement. » Ne l'ouvrez que pour utiliser votre propre certificat : activez **Téléverser un certificat personnalisé**, puis collez le **Certificat** et la **Clé privée du certificat** au format PEM. Les deux deviennent alors obligatoires. La clé est stockée chiffrée et n'est plus jamais affichée. Un certificat et une clé qui ne vont pas ensemble sont refusés, avec la raison sous le champ en cause. Il en va de même d'un certificat expiré ou pas encore valide, et d'un certificat dont les noms ne couvrent pas le domaine : un certificat wildcard couvre les noms situés un niveau sous le sien.
 
 #### Continuer
 
@@ -255,14 +255,14 @@ OneUptime suit toute la chaîne CNAME : un enregistrement qui pointe vers un nom
 
 Une fois l'enregistrement CNAME trouvé, la boîte de dialogue indique « Votre enregistrement CNAME est vérifié. » et ce qui arrive ensuite au certificat. Le certificat gratuit est commandé à ce moment-là. Si les requêtes vers l'adresse n'atteignent toujours pas OneUptime, par exemple parce qu'un proxy devant un serveur auto-hébergé ne transmet pas l'adresse, la boîte de dialogue le signale : le certificat ne peut pas être émis tant qu'elles ne l'atteignent pas.
 
-OneUptime vérifie l'enregistrement CNAME de chaque domaine non vérifié toutes les 15 minutes et vérifie le vôtre dès qu'il est actif, que vous reveniez ou non. Tant qu'un domaine n'est pas vérifié et que son certificat n'est pas en place, sa ligne a une action **Configuration DNS** qui ouvre la même boîte de dialogue. Sur un domaine vérifié dont la commande de certificat échoue sans cesse, ou dont le certificat a expiré, **Vérifier maintenant** y passe une nouvelle commande et montre pourquoi la dernière a échoué. Elle commande au plus une fois par domaine toutes les 15 minutes ; entre-temps, OneUptime continue d'essayer de lui-même.
+OneUptime vérifie l'enregistrement CNAME de chaque domaine non vérifié et vérifie le vôtre dès qu'il est actif, que vous reveniez ou non : toutes les 15 minutes pendant la première heure après l'ajout du domaine, toutes les heures pendant le premier jour, chaque jour pendant les 30 premiers jours, puis chaque semaine. Modifier le domaine, ou un **Vérifier maintenant** qui ne trouve aucun enregistrement, fait tout recommencer. Tant qu'un domaine n'est pas vérifié et que son certificat n'est pas en place, sa ligne a une action **Configuration DNS** qui ouvre la même boîte de dialogue. Sur un domaine vérifié dont la commande de certificat échoue sans cesse, ou dont le certificat a expiré, **Vérifier maintenant** y passe une nouvelle commande et montre pourquoi la dernière a échoué. Elle commande au plus une fois par domaine toutes les 15 minutes ; entre-temps, OneUptime continue d'essayer de lui-même.
 
 ### Certificats SSL
 
 Chaque domaine personnalisé reçoit un certificat gratuit de Let's Encrypt, émis et renouvelé automatiquement. Il n'y a rien à cliquer :
 
 - **Vérifier maintenant** commande le certificat dès que l'enregistrement est trouvé. La boîte de dialogue indique alors que le certificat est généralement actif en moins de 15 minutes.
-- Quand la vérification toutes les 15 minutes vérifie un domaine, elle commande le certificat du domaine dans la même vérification.
+- Quand une vérification planifiée vérifie un domaine, elle commande le certificat du domaine dans la même vérification.
 - Le renouvellement est automatique, bien avant l'expiration du certificat. Si votre DNS ne répond pas un instant pendant le renouvellement d'un certificat, le certificat continue d'être servi et est renouvelé lors d'une tentative ultérieure. Une vérification DNS en échec ne retire jamais un certificat encore valide.
 
 Un nouveau certificat est servi dans les 15 minutes qui suivent son émission, car c'est la fréquence à laquelle les certificats sont écrits sur les serveurs qui répondent pour votre domaine. La colonne Statut dit _généralement_ en moins de 15 minutes : quand beaucoup de domaines attendent en même temps, ils sont traités quelques-uns à la fois.
@@ -273,7 +273,9 @@ Si une commande échoue, la colonne Statut l'indique, avec la raison sur la lign
 
 Si vous avez téléversé votre propre certificat sous **Plus de champs**, OneUptime sert celui-ci à la place, dans les 15 minutes qui suivent l'enregistrement. Téléversez son remplaçant avant son expiration en modifiant le domaine.
 
-Une installation auto-hébergée sans clé de compte Let's Encrypt, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` dans le chart Helm), n'émet pas de certificats gratuits. Là, un domaine est en ligne dès que son enregistrement CNAME est vérifié, et sa colonne Statut le dit : servez son HTTPS depuis votre propre proxy ou répartiteur de charge, ou téléversez un certificat sous **Plus de champs**.
+Quand un domaine est sur le point de ne plus s'ouvrir en HTTPS pour une cause que seul votre projet peut corriger, les Propriétaires du projet reçoivent un e-mail qui nomme le domaine, la cause, la date à laquelle il cesse de fonctionner et sa page **Domaines personnalisés**, et la Santé de la configuration du projet l'indique en haut. Il s'agit d'un certificat gratuit dont le renouvellement échoue depuis un jour alors qu'il lui reste moins de trois semaines, d'un enregistrement CNAME qui ne pointe plus vers OneUptime alors que le certificat est encore servi, ou d'un certificat que vous avez téléversé et qui expire dans les 30 jours, puis de nouveau dans les 7 jours. Chacun n'est signalé qu'une fois, dans un e-mail par jour au plus. Un serveur auto-hébergé n'envoie aucun de ces e-mails avec `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` dans le chart Helm).
+
+Une installation auto-hébergée émet des certificats gratuits quand elle dispose d'une clé de compte Let's Encrypt. Avec `PROVISION_SSL=true` (`ssl.provision` dans le chart Helm), OneUptime en crée une et la conserve. Derrière votre propre proxy, `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` dans le chart Helm) fait de même : les domaines personnalisés doivent alors atteindre le serveur lui-même sur les ports 80 et 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` dans le chart Helm) définit à la place une clé à vous. Sans aucun de ces réglages, elle n'émet pas de certificats gratuits. Là, un domaine est en ligne dès que son enregistrement CNAME est vérifié, et sa colonne Statut le dit : servez son HTTPS depuis votre propre proxy ou répartiteur de charge, ou téléversez un certificat sous **Plus de champs**.
 
 ### Réémettre un certificat
 
@@ -290,17 +292,19 @@ Le même bouton, avec la même limite de 24 heures, existe sur les domaines pers
 
 ### Lire la colonne Statut du domaine
 
-La colonne **Statut** indique où en est chaque domaine sur le chemin de HTTPS, dans l'un de huit états. Quand une commande a échoué, la raison figure sur la ligne en dessous.
+La colonne **Statut** indique où en est chaque domaine sur le chemin de HTTPS, dans l'un de dix états. Quand une commande a échoué, la raison figure sur la ligne en dessous.
 
 | Ce qu'indique la colonne Statut | Ce que cela signifie |
 | --------------------------- | ------------- |
-| En attente du DNS : ajoutez l'enregistrement CNAME. | L'enregistrement CNAME n'est pas encore trouvé. Ouvrez **Configuration DNS** pour l'enregistrement, ajoutez-le chez votre fournisseur DNS, puis cliquez sur **Vérifier maintenant** ou attendez la vérification toutes les 15 minutes. |
+| En attente du DNS : ajoutez l'enregistrement CNAME. | L'enregistrement CNAME n'est pas encore trouvé. Ouvrez **Configuration DNS** pour l'enregistrement, ajoutez-le chez votre fournisseur DNS, puis cliquez sur **Vérifier maintenant** ou attendez la prochaine vérification planifiée. |
 | Émission d'un certificat gratuit, généralement en moins de 15 minutes. | L'enregistrement est vérifié, et le certificat est en cours de commande ou d'écriture. Rien à faire. |
 | Impossible d'émettre un certificat gratuit pour l'instant. Nous continuons d'essayer. | L'enregistrement est vérifié, mais la commande de son certificat a échoué, pour la raison indiquée sur la ligne en dessous. Corrigez la cause, puis ouvrez **Configuration DNS** et cliquez sur **Vérifier maintenant** pour commander de nouveau tout de suite. |
 | Certificat expiré. Nous continuons d'essayer de le renouveler. | Le certificat du domaine a expiré parce que ses renouvellements ont échoué. Ouvrez **Configuration DNS** et cliquez sur **Vérifier maintenant** pour le renouveler tout de suite et voir pourquoi. |
 | Certificat émis, renouvelé automatiquement. | Terminé. Le domaine sert son certificat en HTTPS, et OneUptime le renouvelle. |
 | Certificat émis, mais son renouvellement a échoué. Nous continuons d'essayer. | Le domaine sert toujours un certificat valide, mais son dernier renouvellement a échoué, pour la raison indiquée sur la ligne en dessous. OneUptime réessaie bien avant l'expiration du certificat. |
 | Utilise votre certificat téléversé. | L'enregistrement est vérifié, et le domaine est servi avec le certificat que vous avez téléversé. |
+| Le certificat téléversé expire bientôt. Téléversez-en un renouvelé. | Le certificat que vous avez téléversé expire dans les 30 jours, à la date indiquée sur la ligne en dessous. Modifiez le domaine et collez son certificat renouvelé avant cette date. La Santé de la configuration du projet l'indique aussi. |
+| Le certificat téléversé a expiré. Téléversez-en un renouvelé. | Le certificat que vous avez téléversé a expiré à la date indiquée sur la ligne en dessous : les navigateurs refusent donc le domaine. Modifiez le domaine et collez son certificat renouvelé. |
 | Vérifié. Utilise le HTTPS de votre propre proxy. | Sur une installation auto-hébergée sans clé de compte Let's Encrypt, l'enregistrement est vérifié et le domaine est en ligne. Son HTTPS revient à votre propre proxy, sauf si vous téléversez un certificat. |
 
 :::details Un domaine reste sur « En attente du DNS » longtemps après l'ajout de l'enregistrement
@@ -308,7 +312,7 @@ Ouvrez **Configuration DNS** et cliquez sur **Vérifier maintenant** : sous l'en
 :::
 
 :::details La colonne Statut indique qu'aucun certificat gratuit n'a pu être émis
-Cherchez sur votre domaine un enregistrement CAA qui omet `letsencrypt.org` et, sur une installation auto-hébergée, vérifiez que votre serveur répond sur le port 80. Corrigez la cause, puis cliquez sur **Vérifier maintenant** dans **Configuration DNS** pour commander de nouveau.
+La colonne Statut donne la raison de Let's Encrypt lui-même et ce qu'il faut faire : souvent un enregistrement CAA sur votre domaine qui omet `letsencrypt.org` ou, sur une installation auto-hébergée, un serveur qui ne répond pas sur le port 80. Corrigez la cause, puis cliquez sur **Vérifier maintenant** dans **Configuration DNS** pour commander de nouveau.
 :::
 
 ### Qui peut vérifier et réémettre

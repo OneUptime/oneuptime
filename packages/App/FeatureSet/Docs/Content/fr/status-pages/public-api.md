@@ -54,13 +54,13 @@ Partout où un chemin ci-dessous indique `{statusPageIdOrDomain}`, vous pouvez e
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | La page en bref : son statut global, le statut de chaque ressource et si une maintenance en cours la touche, les incidents actifs, et la maintenance en cours et à venir. |
 | `/uptime/{statusPageId}` | `POST` | Les pourcentages de disponibilité par ressource et par groupe, sur une période. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Les incidents que la page liste, avec leurs notes publiques et leurs changements d'état. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Un incident. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Les épisodes d'incidents que la page liste. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Un épisode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Un incident. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Les épisodes d'incidents que la page liste. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Un épisode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Les événements de maintenance que la page liste, avec leurs notes publiques et leurs changements d'état. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Un événement de maintenance. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Un événement de maintenance. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Les annonces que la page liste. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Une annonce. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Une annonce. |
 
 Les points de terminaison suivent les réglages propres à la page, dans la carte **Ce que montre votre page de statut** (voir [Choisir ce qui s'affiche sur la page](/docs/status-pages/index#choisir-ce-qui-saffiche-sur-la-page)) :
 
@@ -70,13 +70,15 @@ Les points de terminaison suivent les réglages propres à la page, dans la cart
 
 **Quels incidents une page renvoie.** Le point de terminaison des incidents renvoie les incidents sur les moniteurs de la page, moins ceux limités à d'autres pages de statut, et moins chaque incident non limité à cette page si la page ne montre que les incidents qui lui sont réservés (voir [Une page de statut par public](/docs/status-pages/one-status-page-per-audience)). Les pages auxquelles un incident est limité ne figurent jamais dans la réponse.
 
-**Comment une page présente ses incidents.** La vue d'ensemble et les listes des incidents et des épisodes indiquent le mode de la page dans `incidentListMode` : `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, ou `None` dans la vue d'ensemble d'une page qui ne montre ni incidents ni épisodes. Tant que la page montre à la fois les incidents et les épisodes, chaque épisode dans `episodes` et `activeEpisodes` contient `incidents` : ceux de ses incidents que la page montre, du plus récent au plus ancien, chacun avec son `_id`, son `title`, son `declaredAt`, son `incidentSeverity`, son `currentIncidentState` et ses `monitors`. Un incident lu par son ID contient alors `partOfEpisodes` : chaque épisode dont il fait partie, avec son `_id` et son `title`. En mode regroupé par épisode, quand **Afficher les incidents regroupés par épisode** est activé, la page dessine un épisode comme une seule carte et ne donne pas de carte d'incident à ses incidents, et un épisode dont la page ne montre aucun incident est retiré des listes ; `incidents` et `activeIncidents` contiennent toujours chaque incident que la page montre, si bien qu'en ignorant les épisodes, on n'en manque aucun. Partout où un incident ou un épisode nomme ses `monitors`, ce sont uniquement ceux de la page.
+**Comment une page présente ses incidents.** La vue d'ensemble et les listes des incidents et des épisodes indiquent le mode de la page dans `incidentListMode` : `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, ou `None` dans la vue d'ensemble d'une page qui ne montre ni incidents ni épisodes. Tant que la page montre à la fois les incidents et les épisodes, chaque épisode dans `episodes` et `activeEpisodes` contient `incidents` : ceux de ses incidents que la page montre, du plus récent au plus ancien, chacun avec son `_id`, son `title`, son `declaredAt`, son `incidentSeverity`, son `currentIncidentState` et ses `monitors`. Un incident lu par son ID contient alors `partOfEpisodes` : chaque épisode dont il fait partie, avec son `_id` et son `title`. En mode regroupé par épisode, quand **Afficher les incidents regroupés par épisode** est activé, la page dessine un épisode comme une seule carte et ne donne pas de carte d'incident à ses incidents, et un épisode dont la page ne montre aucun incident est retiré des listes ; `incidents` et `activeIncidents` contiennent toujours chaque incident que la page montre, si bien qu'en ignorant les épisodes, on n'en manque aucun. Partout où un incident ou un épisode nomme ses `monitors`, ce sont uniquement ceux de la page. Lorsque **Afficher les incidents associés sur les épisodes** est désactivé, `incidents` est omis (aucun titre d'incident individuel n'est envoyé sur l'épisode) ; tant que **Afficher les incidents regroupés par épisode** est activé, chaque épisode porte `incidentIds` à la place afin que les lecteurs puissent toujours regrouper ces incidents dans la carte de l'épisode.
 
 ## Lire la vue d'ensemble
 
 La vue d'ensemble, c'est une requête pour toute la page. Ce sont les mêmes données que celles que dessine la page de statut, et elles ont au plus 15 secondes.
 
 Les jours des barres de disponibilité sont des jours UTC, sauf si vous indiquez un fuseau horaire : ajoutez `?timezone=Asia/Shanghai` à un `GET`, ou envoyez `{"timezone": "Asia/Shanghai"}` comme corps d'un `POST`, et `uptimeDailyAggregate` et `monitorGroupUptimeDailyAggregate` sont découpés selon les jours de ce fuseau, comme la page de statut le demande pour chaque visiteur. Un fuseau que le serveur ne connaît pas vaut UTC, et les deux indiquent dans leur `timezone` le fuseau dans lequel ils ont été découpés.
+
+`monitorStatusTimelines` contient les changements de statut des moniteurs de la page sur la période des barres de disponibilité, les plus récents d'abord, 10 000 au plus : sur une page dont les moniteurs oscillent, l'essentiel de la réponse. La page de statut n'en dessine rien et demande la vue d'ensemble sans eux, et vous le pouvez aussi : ajoutez `?monitorStatusTimelines=false` à un `GET`, ou envoyez `{"monitorStatusTimelines": false}` comme corps d'un `POST`. Les barres et les pourcentages de disponibilité sont lus dans `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` et `monitorGroupMergedDowntime`, que le serveur mesure à partir de chaque changement de statut.
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ Le statut global est le pire statut actuel des moniteurs et groupes de moniteurs
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Le statut actuel de chaque groupe de moniteurs de la page, et les moniteurs qu'il contient. |
 | `notMonitoredResourceIds` | Les ID des ressources que la page affiche comme **Non surveillé** : un moniteur dont la surveillance est désactivée, ou un groupe de moniteurs dont tous les moniteurs l'ont désactivée. La liste inclut aussi les ressources de `notMonitoredYetResourceIds`. Elles ne décident d'aucun statut, et un tel groupe n'a pas d'entrée dans `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Les ID des ressources que la page affiche comme **Pas encore surveillé** : un moniteur que rien n'a encore vérifié, toujours dans le statut opérationnel dans lequel tout moniteur démarre, ou un groupe de moniteurs dont aucun moniteur n'a encore été vérifié. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ce à partir de quoi les barres de disponibilité sont dessinées, et les règles de couleur des barres de la page. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ce à partir de quoi les barres de disponibilité sont dessinées, et les règles de couleur des barres de la page. |
+| `monitorStatusTimelines` | Les changements de statut des moniteurs de la page sur la période des barres de disponibilité, les plus récents d'abord, 10 000 au plus. Absents quand vous demandez la vue d'ensemble sans eux. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Les incidents non résolus que la page montre, leurs notes publiques et leurs changements d'état, et les états d'incident du projet. |
 | `timelineIncidents` | Les incidents de la fenêtre des barres de disponibilité, résolus compris, pour les infobulles des barres. |
-| `timelineEpisodes` | Sur une page qui montre les épisodes mais pas les incidents, ce que listent à la place les infobulles des barres de disponibilité et la boîte de dialogue de chaque jour : chaque épisode derrière un incident de la fenêtre des barres, avec, pour chacun de ses incidents que la page montrerait individuellement, uniquement son `declaredAt` et les `monitors` de la page. Vide sur toute autre page. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | La même chose pour les épisodes d'incidents. Chaque épisode contient `monitors`, les moniteurs de la page touchés par ses incidents affichés, et, tant que la page montre aussi les incidents, `incidents`. |
+| `timelineEpisodes` | Sur une page qui affiche les épisodes mais pas les incidents — ou une page qui regroupe les incidents par épisode avec **Afficher les incidents associés sur les épisodes** désactivé — ce que les infobulles et dialogues quotidiens des barres listent à la place de ces incidents regroupés : chaque épisode derrière un incident dans la fenêtre des barres, avec uniquement `declaredAt` et les `monitors` de la page de chacun de ses incidents que la page afficherait séparément. Vide sur toute autre page. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | La même chose pour les épisodes d'incidents. Chaque épisode porte `monitors`, les moniteurs de la page concernés par ses incidents affichés, et, tant que la page affiche aussi les incidents, `incidents` (ou `incidentIds` en mode regroupé avec **Afficher les incidents associés sur les épisodes** désactivé). |
 | `incidentListMode` | Comment la page présente ses incidents et ses épisodes : `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` ou `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | Les événements de maintenance à venir ou en cours, leurs notes publiques et leurs changements d'état. |
 | `timelineScheduledMaintenanceEvents` | Les événements de maintenance de la fenêtre des barres de disponibilité qui ont commencé, en cours ou passés, pour les infobulles des barres et la boîte de dialogue de chaque jour : ceux que la page montre et qui concernent l'un de ses moniteurs, chacun avec les seuls moniteurs de la page. |
@@ -343,7 +346,7 @@ Le temps compte comme indisponibilité quand son statut de moniteur fait partie 
 
 ## Incidents, épisodes, maintenance et annonces
 
-Les points de terminaison de liste répondent à `GET` comme à `POST` ; ceux d'un seul élément et ceux des épisodes répondent à `POST`.
+Chacun de ces points de terminaison, ceux de liste comme ceux d'un seul élément, répond à `GET` comme à `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ Les points de terminaison de liste répondent à `GET` comme à `POST` ; ceux d'
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -413,7 +416,7 @@ Une erreur répond avec un code de statut et un corps JSON qui en donne la raiso
 
 - **RSS.** Chaque page de statut sert `/rss`, un flux de ses incidents et épisodes, annonces et événements de maintenance, chacun daté comme la page le date, ses incidents présentés comme la page les présente. Voir [Le badge intégrable et le flux RSS](/docs/status-pages/index#le-badge-intégrable-et-le-flux-rss).
 - **llms.txt.** À côté de `/rss`, chaque page de statut sert `/llms.txt`, qui oriente les agents d'IA vers le flux RSS et le JSON de la vue d'ensemble.
-- **MCP.** Les agents d'IA peuvent lire la page via le serveur MCP de OneUptime à l'adresse `https://oneuptime.com/mcp`, sans clé d'API, en passant l'ID ou le domaine de la page dans `statusPageIdOrDomain`. Il est activé par défaut ; désactivez-le avec **Activer le serveur MCP** sous **Avancé → MCP** dans le menu latéral de la page. Voir [Serveur MCP](/docs/ai/mcp-server).
+- **MCP.** Les agents d'IA peuvent lire la page via le serveur MCP de OneUptime à l'adresse `https://oneuptime.com/mcp`, sans clé d'API, en passant l'ID ou le domaine de la page dans `statusPageIdOrDomain`. Il est activé par défaut ; désactivez-le avec **Activer le serveur MCP** sous **Avancé → Partage et rapports** (dans l'onglet **MCP**) dans le menu latéral de la page. Voir [Serveur MCP](/docs/ai/mcp-server).
 - **L'API REST.** Pour créer ou modifier des pages de statut, des ressources, des abonnés et des annonces, utilisez l'[API OneUptime](/docs/api-reference/api-reference) avec une clé d'API.
 
 ## Étapes suivantes

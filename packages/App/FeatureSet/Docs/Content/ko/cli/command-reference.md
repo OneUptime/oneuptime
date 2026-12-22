@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>등 모든 리소스"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | 이 명령에 쓸 API 키 | `ONEUPTIME_API_KEY`, 그다음 컨텍스트의 키 |
 | `--url <url>` | 이 명령에 쓸 OneUptime 주소 | `ONEUPTIME_URL`, 그다음 컨텍스트의 URL |
 | `--context <name>` | 이 명령에 쓸 저장된 컨텍스트 | 현재 컨텍스트 |
-| `-o, --output <format>` | `json`, `table` 또는 `wide` | 터미널에서는 `table`, 파이프에서는 `json` |
+| `-o, --output <format>` | `json`, `table`, `wide` 또는 `yaml` | 터미널에서는 `table`, 파이프에서는 `json` |
 | `--json` | `-o json`과 같습니다 | |
+| `-q, --quiet` | 리소스 ID만 한 줄에 하나씩 출력합니다 | |
 | `--no-color` | 색 없이 출력합니다 | 색 있음(`NO_COLOR`가 설정되지 않은 경우) |
 | `-V, --version` | CLI 버전을 출력합니다 | |
 | `-h, --help` | 명령의 도움말을 보여 줍니다 | |
@@ -103,7 +104,7 @@ oneuptime context delete <name>
 
 ## 리소스 명령
 
-`<resource>`는 [리소스](#리소스) 표에 있는 레코드 종류의 명령입니다(예: `incident`, `monitor`). 리소스에는 API가 받는 작업이 있으며 대부분은 여섯 가지 모두이고, 그 리소스의 작업은 `oneuptime <resource> --help`가 나열합니다. 예시는 [리소스 작업](/docs/cli/resource-operations)을 참조하세요.
+`<resource>`는 [리소스](#리소스) 표에 있는 레코드 종류의 명령입니다(예: `incident`, `monitor`). 리소스에는 API가 받는 작업이 있으며 대부분은 일곱 가지 모두이고, 그 리소스의 작업은 `oneuptime <resource> --help`가 나열합니다. 예시는 [리소스 작업](/docs/cli/resource-operations)을 참조하세요.
 
 ### `oneuptime <resource> list`
 
@@ -192,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | 옵션 | 필수 | 설명 |
 | --- | --- | --- |
+| `--query <json>` | 아니요 | JSON으로 쓴 필터. 없으면 키가 읽을 수 있는 모든 레코드 |
+
+### `oneuptime <resource> count-by-group`
+
+하나에서 세 개 필드의 값별로 레코드 개수를 세어, 값마다 개수를 한 줄씩 많은 순서대로 최대 1,000줄까지 출력합니다.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| 옵션 | 필수 | 설명 |
+| --- | --- | --- |
+| `--group-by <fields>` | 예 | 쉼표로 구분한 필드 하나에서 세 개(예: `currentIncidentStateId`). 리소스를 묶을 수 있는 필드는 `oneuptime <resource> count-by-group --help`가 나열합니다 |
 | `--query <json>` | 아니요 | JSON으로 쓴 필터. 없으면 키가 읽을 수 있는 모든 레코드 |
 
 ### `oneuptime <resource> fields`
@@ -322,6 +336,7 @@ CLI는 OneUptime과 함께 릴리스되므로 `oneuptime resources`는 설치한
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | 없음, 또는 `--workflows-run-as`를 주면 `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query`, `groupBy` |
 
 동작은 프로젝트의 상태와 레코드를 읽은 다음, 대시보드 버튼처럼 레코드의 상태 타임라인에 행을 만듭니다. 인시던트에 대한 `acknowledge`는 `incident-state-timeline`을 만듭니다. `add-note`는 `incident-internal-note`를 만들고, `--public`을 붙이면 `incident-public-note`를 만듭니다. 이메일 플래그는 먼저 그 주소를 가진 프로젝트의 팀 구성원을 나열합니다. 키가 읽을 수 없는 필드를 OneUptime이 거부하면, 목록이나 읽기는 그 필드를 빼고 다시 요청합니다.
 
@@ -370,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-빌드 후 CI나 Xcode 빌드 단계에서 iOS 앱의 dSYM을 보내, **예외**에 표시되는 크래시와 앱 멈춤의 프레임에 함수 이름이 붙고 릴리스가 바뀌어도 함수별로 그룹화되게 합니다. 각 dSYM은 사용자의 컴퓨터에서 읽습니다. `.dSYM` 번들, 아카이브의 `dSYMs` 폴더처럼 dSYM이 들어 있는 폴더, App Store Connect가 제공하는 형태의 dSYM zip 파일, 또는 dSYM의 DWARF 파일을 읽습니다. 각 바이너리의 UUID, 아키텍처, 함수 이름만 보내며, 쓰기에는 API 키가 아니라 텔레메트리 수집 키를 사용합니다. 함수가 제거된 바이너리는 경고와 함께 제외됩니다. [dSYM 업로드하기](/docs/rum/mobile-setup#dsym-업로드하기)를 참조하세요.
+빌드 후 CI나 Xcode 빌드 단계에서 iOS 앱의 dSYM을 보내, **예외**에 표시되는 크래시와 앱 멈춤의 프레임에 함수 이름이 붙고 릴리스가 바뀌어도 함수별로 그룹화되게 합니다. 각 dSYM은 사용자의 컴퓨터에서 읽습니다. `.dSYM` 번들, 아카이브의 `dSYMs` 폴더처럼 dSYM이 들어 있는 폴더, App Store Connect가 제공하는 형태의 dSYM zip 파일, 또는 dSYM의 DWARF 파일을 읽습니다. 각 바이너리의 UUID, 아키텍처, 함수 이름만 보내며, 쓰기에는 API 키가 아니라 텔레메트리 수집 키를 사용합니다. 함수가 제거된 바이너리는 경고와 함께 제외됩니다. OneUptime이 바빠서 기다리라고 하면 요청받은 만큼, 최대 1분까지 기다린 뒤 다시 보내며, 다섯 번째 시도에서도 받아들여지지 않으면 실패합니다. [dSYM 업로드하기](/docs/rum/mobile-setup#dsym-업로드하기)를 참조하세요.
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -421,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-CLI 자격 증명, 서버 연결성, CLI 및 서버 버전 일치, 인증, 그리고 관리자 키 사용 시 `/api/admin/health/doctor`를 점검합니다.
+CLI 자격 증명, 서버 연결성, CLI 및 서버 버전 일치, 인증을 점검하고, 마스터 API 키를 사용하면 서버 자체 검사가 찾은 것, 즉 Admin Dashboard의 OneUptime 상태가 나열하는 발견 사항을 `/api/admin/health/doctor`에서 가져와 점검합니다.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+`server-health` 검사는 PostgreSQL이 응답하지 않는 것처럼 서버가 고쳐야 할 발견 사항을 나열하면 실패하며, 이때 명령은 코드 1로 종료됩니다. 발견 사항이 살펴볼 만한 것일 뿐이거나 서버의 검사 중 하나를 실행할 수 없었으면 경고하고, 서버가 아무 문제도 찾지 못했을 때만 통과합니다. 각 발견 사항은 해결 방법과 함께 그 검사 아래에 출력됩니다. 다른 API 키를 사용하면 이 검사를 건너뜁니다.
+
+`--json`을 사용하면 `server-health` 검사에 `findings` 목록이 들어가며, 각 항목에는 서버의 고정된 `id`(`postgres`나 `setup-email` 등), `level`(`fix` 또는 `warn`), `title`, `sentence`, `fix`, `link`(고치는 곳인 Admin Dashboard 페이지나 가이드)가 있습니다. 실행할 수 없었던 검사의 `unchecked` 목록도 들어가며, 각 항목에는 `check`, `title`, `sentence`가 있습니다.
+
+`--compose`나 `--kubernetes`를 사용하면 API 키 없이 설치 자체를 확인합니다. `--compose`는 Docker Compose로 OneUptime을 설치한 폴더(지정한 폴더 또는 현재 폴더)에서 `npm run doctor`의 검사를 실행합니다. 그 폴더 자체의 검사이므로 언제나 그곳에 설치된 릴리스의 검사입니다. 이 검사는 `npm run doctor`와 마찬가지로 `PATH`에 있는 `node`로 실행합니다. `--kubernetes`는 Windows를 포함해 `kubectl`이 있는 어느 컴퓨터에서나 bash, jq, curl 없이 `kubectl`이 닿는 Helm 릴리스를 확인합니다. 각 파드와 파드가 시작되지 않거나 계속 다시 시작되는 이유, 파드가 실행되는 노드, 업그레이드의 migrate Job, PersistentVolumeClaim, 자동 확장, 차트가 값에서 찾은 것, app 파드 안에서 물어본 OneUptime이 스스로 잘못되었다고 말하는 것, 그리고 사람들이 여는 주소가 사용자의 컴퓨터에서 신뢰하는 인증서로 이 OneUptime에 닿는지를 확인합니다. 이 경우 `--context`는 `--kube-context`처럼 kubectl 컨텍스트를 지정합니다. 데이터베이스를 각 파드 안에서 확인하고, 리소스 사용량과 ingress를 확인하고, 지원 번들을 작성하는 일은 여전히 `diagnose.sh`가 합니다.
+
+두 방식 모두 발견한 것을 가장 심각한 것부터 출력하며, 각 발견 사항을 `npm run doctor`와 `diagnose.sh`가 붙이는 id로 고치는 방법과 함께 보여 주고, OneUptime이 스스로 잘못되었다고 말하는 것도 같은 문구로 보여 줍니다. `--json`을 사용하면 둘 다 실행 결과를 `Scripts/Install/DoctorReport.schema.json`이 설명하는 한 가지 형태의 JSON 문서 하나로 출력하며, 그 `tool`은 `--compose`이면 `npm-run-doctor`, `--kubernetes`이면 `oneuptime-doctor`입니다. `-q`를 사용하면 모두 정상일 때는 아무것도 출력하지 않고, 그렇지 않으면 확인이 필요한 것만 출력합니다. 둘 다 고칠 것이 없으면 `0`, 있으면 `1`로 종료합니다. `--compose`는 `npm run doctor`처럼 doctor 자체를 실행하거나 끝까지 마칠 수 없었을 때만 `2`로 종료합니다. 받지 않는 옵션, OneUptime이 설치되지 않은 폴더, 작성하지 못한 지원 번들, 자체 오류가 그런 경우입니다. 실행할 수 없었던 OneUptime 자체 검사는 거기에 나열되지만 종료 코드를 바꾸지 않습니다. `--kubernetes`는 `diagnose.sh`처럼 고칠 것은 없지만 검사 중 하나를 실행할 수 없었거나 아무 검사도 실행할 수 없었을 때 `2`로 종료합니다. 받지 않는 옵션이 주어졌거나, `kubectl`이 없거나, 클러스터에 닿을 수 없거나, OneUptime이 실행되는 네임스페이스를 알아낼 수 없거나, 검사에 필요한 권한을 Kubernetes가 주지 않았거나, 검사에 필요한 것을 `kubectl`이 읽지 못했거나, `--component`가 OneUptime이 실행하지 않는 구성 요소를 가리키거나, OneUptime 자체 검사 중 하나를 실행할 수 없었던 경우입니다.
+
+| 옵션 | 필수 | 설명 | 기본값 |
+| --- | --- | --- | --- |
+| `--compose [folder]` | 아니요 | 이 폴더에 Docker Compose로 설치된 OneUptime을 `npm run doctor`의 검사로 확인 | 현재 폴더 |
+| `--kubernetes` | 아니요 | `kubectl`이 닿는 OneUptime Helm 릴리스 확인 | |
+| `-n, --namespace <namespace>` | 아니요 | `--kubernetes`와 함께: OneUptime이 실행되는 네임스페이스 | `appname=oneuptime` 레이블이 붙은 파드의 네임스페이스 |
+| `-r, --release <release>` | 아니요 | `--kubernetes`와 함께: Helm 릴리스 | app 파드의 레이블에서 읽음 |
+| `--kube-context <context>` | 아니요 | `--kubernetes`와 함께: 사용할 kubectl 컨텍스트 | 현재 컨텍스트 |
+| `--component <component>` | 아니요 | `--kubernetes`와 함께: `app`이나 `nginx` 같은 이 구성 요소의 로그만 읽기 | 모든 구성 요소 |
+| `--all` | 아니요 | 통과한 검사도 나열 | |
+| `--logs` | 아니요 | 각 구성 요소가 기록한 오류 표시 | |
+| `--since <duration>` | 아니요 | `--logs`와 함께: `30m`, `6h`, `2d`처럼 얼마나 이전부터 읽을지 | `1h` |
+| `--reference <reference>` | 아니요 | `--compose`와 함께: 오류 메시지가 알려 준 참조를 언급하는 로그 줄 표시 | |
+| `--fix` | 아니요 | `--compose`와 함께: 할 수 있는 각 수정을 제안하고, 예라고 답하면 수정 | |
+| `--yes` | 아니요 | `--fix`와 함께: 제안하는 모든 수정을 묻지 않고 수행 | |
+| `--bundle` | 아니요 | `--compose`와 함께: 지원 요청에 첨부할 아카이브 하나도 작성. Kubernetes에서는 `diagnose.sh --bundle`이 작성 | |
 
 ### `oneuptime logs`
 
@@ -443,11 +484,11 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | 아니요 | 이 텍스트가 포함된 로그 본문 필터링 | |
 | `--limit <n>` | 아니요 | 쿼리당 최대 로그 항목 수 | `50` |
 | `-f, --follow` | 아니요 | 중단될 때까지 새 로그를 계속 폴링 | |
-| `--interval <seconds>` | 아니요 | `--follow` 활성화 시 초 단위 폴링 간격 | `2` |
+| `--interval <seconds>` | 아니요 | `--follow` 활성화 시 초 단위 폴링 간격. 새 로그가 없는 폴링마다 대기 시간이 두 배로 늘어나며(최대 30초), 새 로그가 도착하면 이 간격으로 돌아갑니다 | `2` |
 
 ### `oneuptime completion`
 
-`bash`, `zsh` 또는 `fish`용 셸 자동 완성 스크립트를 생성합니다.
+`bash`, `zsh`, `fish` 또는 `powershell`용 셸 자동 완성 스크립트를 생성합니다. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
 
 ```bash
 oneuptime completion <shell>
@@ -455,7 +496,16 @@ oneuptime completion <shell>
 
 | 인수 | 필수 | 설명 |
 | --- | --- | --- |
-| `<shell>` | 예 | 대상 셸: `bash`, `zsh` 또는 `fish` |
+| `<shell>` | 예 | 대상 셸: `bash`, `zsh`, `fish` 또는 `powershell` |
+
+Load the script in your shell's startup file:
+
+| Shell | Line to add |
+| --- | --- |
+| bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
+| zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |
+| fish (`~/.config/fish/config.fish`) | `oneuptime completion fish \| source` |
+| PowerShell (`$PROFILE`) | `oneuptime completion powershell \| Out-String \| Invoke-Expression` |
 
 ### `oneuptime version`
 

@@ -468,12 +468,15 @@ describe("the Archive dialog says people's own settings apart", () => {
       )!.toString(),
     ).toContain("type=alerts");
 
-    expect(
-      getOwnSettingsRoute(
-        ArchivableValueType.SecurityCasePriority,
-        "UserNotificationSetting",
-      )!.toString(),
-    ).toContain("user-settings/notification-settings");
+    const securitySettingRoute: string = getOwnSettingsRoute(
+      ArchivableValueType.SecurityCasePriority,
+      "UserNotificationSetting",
+    )!.toString();
+
+    expect(securitySettingRoute).toContain(
+      "user-settings/notification-settings",
+    );
+    expect(securitySettingRoute).toContain("tab=security");
 
     // A table with no page of the reader's own: no link.
     expect(

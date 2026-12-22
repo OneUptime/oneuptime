@@ -206,6 +206,12 @@ export const DashboardSharingCopy: {
   signInManage: string;
   privateUsers: string;
   singleSignOn: string;
+  // Pre-flight check for widgets that do not render on public dashboards.
+  compatibilityWarningTitle: string;
+  compatibilityWarningDescription: string;
+  compatibilityReasonUndrawn: string;
+  compatibilityReasonExternalDataSource: string;
+  compatibilityReasonUnknown: string;
 } = {
   cardTitle: translationKey("Who can view this dashboard"),
   cardDescription: translationKey(
@@ -252,6 +258,19 @@ export const DashboardSharingCopy: {
   ),
   privateUsers: translationKey("Private Users"),
   singleSignOn: translationKey("Single Sign-On"),
+  compatibilityWarningTitle: translationKey(
+    "Some widgets will not appear on the public link",
+  ),
+  compatibilityWarningDescription: translationKey(
+    "Public dashboards cannot show log charts, trace analytics, security events, product analytics, cloud costs, or external data source queries.",
+  ),
+  compatibilityReasonUndrawn: translationKey(
+    "Unavailable on public dashboards",
+  ),
+  compatibilityReasonExternalDataSource: translationKey(
+    "External data source query (hidden on public dashboards)",
+  ),
+  compatibilityReasonUnknown: translationKey("Unsupported widget type"),
 };
 
 /*
@@ -289,6 +308,10 @@ export const DASHBOARD_SHARING_ADVANCED_SECTION_TEST_ID: string =
 // The dialog's sentence when a move leaves a choice the plan does not include.
 export const DASHBOARD_SHARING_PLAN_LEFTOVER_TEST_ID: string =
   "dashboard-sharing-plan-leftover";
+export const DASHBOARD_SHARING_COMPATIBILITY_WARNING_TEST_ID: string =
+  "dashboard-sharing-compatibility-warning";
+export const DASHBOARD_SHARING_DIALOG_COMPATIBILITY_WARNING_TEST_ID: string =
+  "dashboard-sharing-dialog-compatibility-warning";
 export const DASHBOARD_IP_ALLOWLIST_ENTRIES_TEST_ID: string =
   "dashboard-ip-allowlist-entries";
 

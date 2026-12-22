@@ -47,14 +47,16 @@ flowchart TB
 | 狀態頁面、公開儀表板與表單的 IP 允許清單 | 否 | 是 | Scale 方案以上 |
 | 狀態頁面存取控制：私人狀態頁面的讀者保持登入的時間長度，以及誰可以訂閱 | 否 | 是 | Scale 方案以上 |
 | 在狀態頁面上隱藏「Powered by OneUptime」 | 否 | 是 | Scale 方案以上 |
-| 管理端的 **Health** 儀表板：執行個體概覽、背景佇列、執行個體日誌、PostgreSQL、Valkey、ClickHouse 叢集、診斷日誌與遙測擷取 | 否 | 是 | 不適用 |
+| 管理端的 **Health** 儀表板：執行個體概覽、背景佇列、PostgreSQL、Valkey、ClickHouse 叢集、診斷日誌與遙測擷取 | 否 | 是 | 不適用 |
 | 管理端的 **Query Console** | 否 | 是 | 無法使用 |
 | PostgreSQL 與 Valkey（Redis）健康警示 | 否 | 是 | 不適用 |
 | 依排程將 PostgreSQL 與 ClickHouse [備份](/docs/installation/backups)到您自己的儲存空間，並可還原 | 否 | 是 | 不適用 |
 | [自訂通知管道](/docs/self-hosted/custom-notification-channels)：透過您自己的服務（例如您公司的應用程式）呼叫人員 | 否 | 是 | 不適用 |
 | [工作階段長度](/docs/self-hosted/session-length)：使用者保持登入的時間，以及未使用 OneUptime 時保持登入的時間 | 否 | 是 | 不適用 |
+| [說明與支援](/docs/self-hosted/help-and-support)：將支援電子郵件、聊天、說明連結、意見回饋、行動應用程式提示與登入訊息指向你自己的團隊 | 否 | 是 | 不適用 |
 | ClickHouse 容量檢視、容量警示與磁碟自動清理 | 是 | 是 | 不適用 |
-| 管理員儀表板中的移轉狀態、支援套件與全域探測器 | 是 | 是 | 不適用 |
+| OneUptime 健康狀態：需要注意的事項、附電子郵件警示的容量、故障通知與健康狀態記錄 | 是 | 是 | 不適用 |
+| 管理員儀表板中的遷移狀態、支援套件、診斷記錄、全域探測器、PostgreSQL 鎖定等待、背景工作失敗原因、過去需要注意的事項及其時間，以及伺服器上的變更 | 是 | 是 | 不適用 |
 | Enterprise 授權、席位與執行個體管理 | 否 | 是 | 不適用 |
 
 在兩個版本中，單一登入都包括針對專案、私人狀態頁面與整個執行個體的「Require SSO to sign in」。
@@ -69,7 +71,7 @@ flowchart TB
 
 ## 執行 Enterprise Edition
 
-兩個版本使用相同的設定、相同的資料庫與相同的資料。切換版本只會改變您執行的映像檔，其他一概不變。無論哪個方向都不需要移轉。
+兩個版本使用相同的設定、相同的資料庫與相同的資料。切換版本只會改變您執行的映像檔，其他一概不變。無論哪個方向都不需要遷移。
 
 :::tabs
 @tab Kubernetes
@@ -121,6 +123,14 @@ npm run update
 
 在 AWS Marketplace、Microsoft Marketplace 或 Google Cloud Marketplace 上購買的 OneUptime Enterprise 不需要授權金鑰：市集訂閱即是授權，並按小時向每位使用者計費。請參閱[雲端市集](/docs/installation/cloud-marketplaces)。
 
+### 您的授權頁面
+
+OneUptime 核發您的授權時，會以電子郵件寄送授權頁面的連結給授權的每位聯絡人。在該頁面上，您可以查看授權、其使用者以及使用它的安裝，複製或下載授權金鑰，建立離線授權權杖，並依步驟套用授權。
+
+每個連結只供收件人本人使用，有效期為 14 天。若要取得新連結，請開啟 [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) 並輸入您的電子郵件地址：連結只會寄給授權的聯絡人。若要新增或移除聯絡人，請寫信至 [sales@oneuptime.com](mailto:sales@oneuptime.com)。
+
+在授權到期之前，OneUptime 會以電子郵件通知其聯絡人以及與它同步的安裝的主管理員：提前數週，然後在到期前 14 天、7 天與 1 天。如果授權到期，他們會在當天、寬限期結束前一週以及寬限期結束時收到通知。每則提醒只寄送一次。當您的安裝的使用者數超過授權允許的數量時（每週最多一次），以及授權續約時，他們也會收到通知：線上啟用的安裝會自動取得續約，與網路隔離的安裝則需要新的離線授權權杖。
+
 ### 線上啟用（授權金鑰）
 
 :::steps
@@ -138,7 +148,7 @@ npm run update
 
 :::steps
 1. 以主管理員身分登入，開啟 **Admin Dashboard > 設定 > 授權**，切換到離線啟用並記下 **執行個體 ID**。
-2. 向 OneUptime（[sales@oneuptime.com](mailto:sales@oneuptime.com)）申請該執行個體 ID 的離線授權權杖。
+2. 在[您的授權頁面](#您的授權頁面)上為該執行個體 ID 建立離線授權權杖，或向 OneUptime（[sales@oneuptime.com](mailto:sales@oneuptime.com)）申請。
 3. 將權杖貼到權杖欄位中並啟用。
 :::
 
@@ -146,6 +156,45 @@ npm run update
 
 > [!IMPORTANT]
 > **離線啟用需要一個信任 OneUptime 授權簽署金鑰的版本。** 如果您的版本尚未包含該金鑰，啟用會失敗並顯示「this build does not trust the key that signed this token」。這種情況下，請線上啟用，或升級到包含該金鑰的版本。
+
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
 
 ### 每日授權同步會傳送的內容
 
@@ -197,6 +246,7 @@ stateDiagram-v2
 - **狀態頁面會重新顯示 Powered by OneUptime。** 隱藏了該行的頁面在啟用授權之前都會顯示它。該設定會被保留。
 - **排程備份停止。** 不再建立新的備份。已建立的備份會保留在其目標位置，您仍然可以還原和刪除它們。
 - **自訂管道停止。** 不再向自訂管道傳送任何呼叫或通知，待命規則中也不再提供自訂管道。管道以及使用它們的規則會被保留，您仍然可以刪除管道。
+- **說明與支援恢復為 OneUptime 預設值。** 在啟用授權之前，所有連結與訊息都會顯示 OneUptime 的預設值。你儲存的設定會被保留。
 
 **不會** 停止的內容：
 
@@ -223,8 +273,9 @@ stateDiagram-v2
 - **狀態頁面會重新顯示 Powered by OneUptime。** 該設定會保留在資料庫中，切換回來後會再次隱藏該行。
 - **自訂角色、IP 允許清單與狀態頁面存取控制會繼續生效。** 它們的設定處會顯示升級提示，以及仍在生效的設定和移除它的按鈕。
 - **工作階段長度不再生效。** 每次登入的時間與 Community Edition 相同。這些時間保留在資料庫中，切換回來後會再次生效。
+- **說明與支援恢復為 OneUptime 預設值。** 你儲存的設定會保留在資料庫中，切回 Enterprise 後會再次生效。
 - **企業設定頁面會顯示升級提示。** 透過 API，您仍然可以讀取和刪除企業設定、重設 SCIM 持有人權杖，但不能建立或變更其他任何內容。稽核日誌記錄無法開啟。
-- **企業版 Health 儀表板、Query Console 以及 PostgreSQL 與 Valkey 健康警示會停止。** ClickHouse 容量監控與清理、移轉狀態與支援套件會繼續運作。
+- **企業版 Health 儀表板、Query Console 以及 PostgreSQL 與 Valkey 健康警示會停止。** ClickHouse 容量監控與清理、遷移狀態與支援套件會繼續運作。
 
 > [!CAUTION]
 > **在把身分識別提供者透過 SCIM 取消佈建使用者的安裝切換到 Community 映像檔之前，請檢查誰擁有存取權。** 沒有 SCIM，您在身分識別提供者處移除的人員會保留他們的 OneUptime 帳戶，除非「Require SSO to sign in」適用於他們，否則任何仍能存取這類帳戶電子郵件收件匣的人都可以設定密碼並登入。請先移除這些使用者。

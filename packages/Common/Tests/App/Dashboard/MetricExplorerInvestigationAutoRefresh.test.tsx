@@ -385,6 +385,7 @@ async function tick(): Promise<void> {
 beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
   jest.setSystemTime(NOW);
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.clear();
   window.localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, "30s");
 

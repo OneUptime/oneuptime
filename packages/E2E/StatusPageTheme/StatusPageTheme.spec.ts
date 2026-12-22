@@ -9,7 +9,7 @@ import {
   TestInfo,
 } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A status page's theme, in a real browser, on the real status page: its own
@@ -69,6 +69,7 @@ const OWN_DOMAIN: string = "/";
 const LIGHT_CANVAS: string = "rgb(249, 250, 251)";
 const DARK_CANVAS: string = "rgb(15, 23, 42)";
 const DARK_CARD: string = "rgb(23, 32, 51)";
+const DARK_LOGO_PLATE: string = "rgba(255, 255, 255, 0.96)";
 
 const STORAGE_KEY: string = "oneuptime-status-page-theme";
 
@@ -249,6 +250,35 @@ const lightBoxes: (page: Page) => Promise<Array<string>> = async (
         0.0722 * linear(colour[2]);
 
       if (luminance > 0.8) {
+        /*
+         * Neutral dark-mode primary CTAs (Subscribe, Sign In, Submit) use a
+         * deliberate light slate surface (#f1f5f9) with dark slate ink
+         * (#0f172a) in StatusPageNeutral.css for crisp contrast on dark
+         * canvases: the form buttons, and the header's Subscribe, which is a
+         * link. Allow them only when their ink is dark so a broken
+         * white-on-light button would still fail.
+         */
+        if (
+          (element.tagName === "BUTTON" &&
+            element.matches(
+              ".bg-indigo-600, .bg-indigo-500, .bg-indigo-700",
+            )) ||
+          element.matches("a.status-page-header-subscribe")
+        ) {
+          const ink: [number, number, number, number] | null = read(
+            style.color,
+          );
+          const inkLuminance: number = ink
+            ? 0.2126 * linear(ink[0]) +
+              0.7152 * linear(ink[1]) +
+              0.0722 * linear(ink[2])
+            : 1;
+
+          if (inkLuminance < 0.05) {
+            continue;
+          }
+        }
+
         const testId: string | null = element.getAttribute("data-testid");
         found.push(
           `${element.tagName.toLowerCase()}${testId ? `[${testId}]` : ""} ${style.backgroundColor}`,
@@ -1016,6 +1046,11 @@ test.describe("the dark theme on every surface", () => {
     expect(lightShadow).toBe("none");
   });
 
+  /*
+   * An event's card and a group's card are the dark card. The page's own
+   * description is no card: it sits on the canvas as the page's intro, in
+   * words light enough to read there.
+   */
   test("the cards are the dark card, under light text", async ({
     page,
   }: {
@@ -1023,13 +1058,54 @@ test.describe("the dark theme on every surface", () => {
   }) => {
     await openPage(page, PAGE, "theme=Dark");
 
-    const card: Locator = page.locator("#status-page-description");
+    for (const selector of [
+      ".status-page-event-card",
+      ".status-page-group-card",
+    ]) {
+      expect(
+        await page
+          .locator(selector)
+          .first()
+          .evaluate((element: Element): string => {
+            return getComputedStyle(element).backgroundColor;
+          }),
+        selector,
+      ).toBe(DARK_CARD);
+    }
+
+    const intro: Locator = page.locator("#status-page-description");
 
     expect(
-      await card.evaluate((element: Element): string => {
+      await intro.evaluate((element: Element): string => {
         return getComputedStyle(element).backgroundColor;
       }),
-    ).toBe(DARK_CARD);
+    ).toBe("rgba(0, 0, 0, 0)");
+
+    // The intro's words: light, on the dark canvas.
+    const inkLuminance: number = await intro
+      .locator("p")
+      .first()
+      .evaluate((element: Element): number => {
+        const channels: Array<number> = (
+          getComputedStyle(element).color.match(/[\d.]+/g) || []
+        )
+          .slice(0, 3)
+          .map((value: string): number => {
+            const channel: number = Number(value) / 255;
+
+            return channel <= 0.03928
+              ? channel / 12.92
+              : Math.pow((channel + 0.055) / 1.055, 2.4);
+          });
+
+        return (
+          0.2126 * (channels[0] || 0) +
+          0.7152 * (channels[1] || 0) +
+          0.0722 * (channels[2] || 0)
+        );
+      });
+
+    expect(inkLuminance).toBeGreaterThan(0.4);
   });
 });
 
@@ -1052,7 +1128,7 @@ test.describe("the logo", () => {
     await page.emulateMedia({ colorScheme: "dark" });
     await openPage(page, PAGE, "theme=System");
 
-    expect(await plateOf(page)).toBe("rgb(248, 250, 252)");
+    expect(await plateOf(page)).toBe(DARK_LOGO_PLATE);
     await page.locator("#status-page-logo").screenshot({
       path: `${SCREENSHOTS}/${testInfo.project.name}-logo-plate.png`,
     });
@@ -1076,7 +1152,7 @@ test.describe("the logo", () => {
     await page.emulateMedia({ colorScheme: "light" });
     await openPage(page, PAGE, "theme=Dark");
 
-    expect(await plateOf(page)).toBe("rgb(248, 250, 252)");
+    expect(await plateOf(page)).toBe(DARK_LOGO_PLATE);
   });
 
   test("sits on nothing on a Light page, on a dark device too", async ({
@@ -1104,7 +1180,7 @@ test.describe("the logo", () => {
     await page.getByRole("button", { name: "Switch to dark theme" }).click();
     await expectScheme(page, "dark");
 
-    expect(await plateOf(page)).toBe("rgb(248, 250, 252)");
+    expect(await plateOf(page)).toBe(DARK_LOGO_PLATE);
   });
 
   test("sits on the backdrop on a sign-in page too", async ({
@@ -1123,7 +1199,7 @@ test.describe("the logo", () => {
       await plate.evaluate((element: Element): string => {
         return getComputedStyle(element).backgroundColor;
       }),
-    ).toBe("rgb(248, 250, 252)");
+    ).toBe(DARK_LOGO_PLATE);
   });
 });
 
@@ -1273,10 +1349,14 @@ test.describe("a logo made for the dark theme", () => {
 
     const image: Locator = page.locator("[data-ou-logo-variant] img");
 
+    /*
+     * Each image from its own route, its file's id with it (#12390): a new
+     * upload is an address no browser has kept.
+     */
     await expect(image).toHaveCount(1);
     await expect(image).toHaveAttribute(
       "src",
-      /\/status-page-api\/dark-theme-logo\/00000000-0000-4000-8000-000000000001$/,
+      /\/status-page-api\/dark-theme-logo\/00000000-0000-4000-8000-000000000001\?v=00000000-0000-4000-8000-000000000901$/,
     );
     await expect(page.locator("[data-ou-logo-variant]")).toHaveAttribute(
       "data-ou-logo-variant",
@@ -1296,7 +1376,7 @@ test.describe("a logo made for the dark theme", () => {
     await expectScheme(page, "light");
     await expect(image).toHaveAttribute(
       "src",
-      /\/status-page-api\/logo\/00000000-0000-4000-8000-000000000001$/,
+      /\/status-page-api\/logo\/00000000-0000-4000-8000-000000000001\?v=00000000-0000-4000-8000-000000000900$/,
     );
   });
 });
@@ -1420,16 +1500,18 @@ test.describe("the SSO page", () => {
 
     await expect(providers).toHaveCount(3);
 
-    const boxes: Array<{
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    }> = [];
-
-    for (let index: number = 0; index < 3; index++) {
-      boxes.push((await providers.nth(index).boundingBox())!);
-    }
+    const [firstProvider, secondProvider, thirdProvider, back] =
+      (await boxesInOneFrame([
+        providers.nth(0),
+        providers.nth(1),
+        providers.nth(2),
+        page.getByRole("link", { name: "Sign in with password" }),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
+    const boxes: Array<FrameBox> = [
+      firstProvider,
+      secondProvider,
+      thirdProvider,
+    ];
 
     // As far apart from one list to the other as within one.
     const firstGap: number = boxes[1]!.y - (boxes[0]!.y + boxes[0]!.height);
@@ -1439,10 +1521,6 @@ test.describe("the SSO page", () => {
     expect(secondGap).toBeLessThan(16);
 
     // Every card as wide as Sign in with password, in line with it.
-    const back: { x: number; width: number } = (await page
-      .getByRole("link", { name: "Sign in with password" })
-      .boundingBox())!;
-
     for (const box of boxes) {
       expect(Math.abs(box.x - back.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(box.width - back.width)).toBeLessThanOrEqual(1);
@@ -1516,14 +1594,17 @@ test("nothing scrolls sideways on a phone in the dark theme", async ({
 });
 
 /*
- * The overall status banner ("Some Resources are Offline"), filled with the
- * colour the page's owner gave the status: its words are white on it, in
- * both themes. They once took a deep shade of the fill instead, and on the
- * default Operational green the banner read black.
+ * The overall status banner ("Some Resources are Offline"):
+ *   - In the default Modern visual theme (#11866, #11871), the hero banner is
+ *     an ambient status card (white in Light, DARK_CARD in Dark) whose core
+ *     emblem carries the owner's status colour with white icon ink, and whose
+ *     title uses high-contrast ink for the active scheme.
+ *   - In the Bold visual theme (#11871, #11873), the banner fills with the
+ *     deepened status colour and renders white title words in both themes.
  */
 test.describe("the overall status banner", () => {
   for (const theme of ["Light", "Dark"]) {
-    test(`on a ${theme} page, its words are white on the status colour`, async ({
+    test(`on a ${theme} page, the Modern hero card carries the status colour emblem and readable title`, async ({
       page,
     }: { page: Page }, testInfo: TestInfo) => {
       await openPage(page, PAGE, `theme=${theme}`);
@@ -1531,15 +1612,53 @@ test.describe("the overall status banner", () => {
       const banner: Locator = page.locator("#overview-alert");
 
       await expect(banner).toBeVisible();
+      await expect(banner).toHaveCSS(
+        "background-color",
+        theme === "Light" ? "rgb(255, 255, 255)" : DARK_CARD,
+      );
       // The fixture's page has a resource offline: the default Offline red.
-      await expect(banner).toHaveCSS("background-color", "rgb(253, 98, 94)");
-      await expect(banner.locator(".alert-message")).toHaveCSS(
+      await expect(banner.locator(".status-hero-core")).toHaveCSS(
+        "background-color",
+        "rgb(253, 98, 94)",
+      );
+      await expect(banner.locator(".status-hero-core")).toHaveCSS(
+        "color",
+        "rgb(255, 255, 255)",
+      );
+      await expect(banner.locator(".status-hero-title")).toHaveCSS(
+        "color",
+        theme === "Light" ? "rgb(17, 24, 39)" : "rgb(248, 250, 252)",
+      );
+
+      await banner.screenshot({
+        path: `${SCREENSHOTS}/${testInfo.project.name}-banner-${theme.toLowerCase()}.png`,
+      });
+    });
+
+    test(`on a ${theme} page, the Bold theme fills the banner with the status colour and white words`, async ({
+      page,
+    }: { page: Page }, testInfo: TestInfo) => {
+      await openPage(page, PAGE, `theme=${theme}&visualTheme=Bold`);
+
+      const banner: Locator = page.locator("#overview-alert");
+
+      await expect(banner).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-status-page-style",
+        "bold",
+      );
+      await expect(banner).not.toHaveCSS(
+        "background-color",
+        "rgb(255, 255, 255)",
+      );
+      await expect(banner).not.toHaveCSS("background-color", DARK_CARD);
+      await expect(banner.locator(".status-hero-title")).toHaveCSS(
         "color",
         "rgb(255, 255, 255)",
       );
 
       await banner.screenshot({
-        path: `${SCREENSHOTS}/${testInfo.project.name}-banner-${theme.toLowerCase()}.png`,
+        path: `${SCREENSHOTS}/${testInfo.project.name}-banner-bold-${theme.toLowerCase()}.png`,
       });
     });
   }
@@ -1626,4 +1745,166 @@ test.describe("the browser going offline under the page", () => {
       await expect(logo).toBeVisible();
     });
   }
+});
+
+/*
+ * Straight, evenly spaced 90-day uptime bars (#13513).
+ *
+ * A fractional CSS gap (md:gap-[2.5px]) snaps to alternating 2px and 3px gaps
+ * across 91 bars in real browsers, and 3px pill corners on narrow bars turn
+ * each bar into an irregular rounded brushstroke. Verify in a real browser
+ * that every strip keeps whole-pixel gaps (all equal after pixel snapping),
+ * straight 0px corners, uniform layout width, and flush top/bottom edges.
+ */
+test.describe("the 90-day uptime bars stay straight and evenly spaced (#13513)", () => {
+  interface UptimeStripGeometry {
+    barCount: number;
+    columnGap: string;
+    borderRadii: Array<string>;
+    uniqueSnappedGaps: Array<number>;
+    minExactWidth: number;
+    maxExactWidth: number;
+    minSnappedWidth: number;
+    maxSnappedWidth: number;
+    minTop: number;
+    maxTop: number;
+    minHeight: number;
+    maxHeight: number;
+  }
+
+  const readStripGeometries: (
+    page: Page,
+  ) => Promise<Array<UptimeStripGeometry>> = async (
+    page: Page,
+  ): Promise<Array<UptimeStripGeometry>> => {
+    return page.evaluate((): Array<UptimeStripGeometry> => {
+      const graphs: Array<Element> = Array.from(
+        document.querySelectorAll('[data-testid="day-uptime-graph"]'),
+      );
+
+      return graphs.map((graph: Element): UptimeStripGeometry => {
+        const graphStyle: CSSStyleDeclaration = getComputedStyle(graph);
+        const bars: Array<Element> = Array.from(
+          graph.querySelectorAll('[data-testid="uptime-bar"]'),
+        );
+        const rects: Array<DOMRect> = bars.map((bar: Element) => {
+          return bar.getBoundingClientRect();
+        });
+        const borderRadii: Array<string> = Array.from(
+          new Set(
+            bars.map((bar: Element) => {
+              return getComputedStyle(bar).borderRadius;
+            }),
+          ),
+        );
+        const snappedGaps: Set<number> = new Set<number>();
+
+        for (let index: number = 1; index < rects.length; index++) {
+          const previous: DOMRect = rects[index - 1]!;
+          const current: DOMRect = rects[index]!;
+          snappedGaps.add(
+            Math.round(current.left) - Math.round(previous.right),
+          );
+        }
+
+        const exactWidths: Array<number> = rects.map((rect: DOMRect) => {
+          return rect.width;
+        });
+        const snappedWidths: Array<number> = rects.map((rect: DOMRect) => {
+          return Math.round(rect.right) - Math.round(rect.left);
+        });
+        const tops: Array<number> = rects.map((rect: DOMRect) => {
+          return rect.top;
+        });
+        const heights: Array<number> = rects.map((rect: DOMRect) => {
+          return rect.height;
+        });
+
+        return {
+          barCount: bars.length,
+          columnGap: graphStyle.columnGap,
+          borderRadii: borderRadii,
+          uniqueSnappedGaps: Array.from(snappedGaps).sort(
+            (first: number, second: number) => {
+              return first - second;
+            },
+          ),
+          minExactWidth: Math.min(...exactWidths),
+          maxExactWidth: Math.max(...exactWidths),
+          minSnappedWidth: Math.min(...snappedWidths),
+          maxSnappedWidth: Math.max(...snappedWidths),
+          minTop: Math.min(...tops),
+          maxTop: Math.max(...tops),
+          minHeight: Math.min(...heights),
+          maxHeight: Math.max(...heights),
+        };
+      });
+    });
+  };
+
+  for (const theme of ["Light", "Dark"]) {
+    test(`every 90-day strip on the ${theme} overview draws straight bars with uniform whole-pixel gaps`, async ({
+      page,
+    }: {
+      page: Page;
+    }, testInfo: TestInfo) => {
+      await openPage(page, PAGE, `theme=${theme}`);
+
+      const strips: Array<UptimeStripGeometry> =
+        await readStripGeometries(page);
+
+      expect(strips.length).toBeGreaterThan(0);
+
+      const expectedGapPx: number =
+        testInfo.project.name === "mobile-chromium" ? 1 : 2;
+
+      for (const strip of strips) {
+        expect(strip.barCount).toBe(91);
+        expect(strip.columnGap).toBe(`${expectedGapPx}px`);
+        expect(strip.borderRadii).toEqual(["0px"]);
+        expect(strip.uniqueSnappedGaps).toEqual([expectedGapPx]);
+        expect(strip.maxExactWidth - strip.minExactWidth).toBeLessThan(0.1);
+        expect(
+          strip.maxSnappedWidth - strip.minSnappedWidth,
+        ).toBeLessThanOrEqual(1);
+        expect(strip.maxTop - strip.minTop).toBeLessThan(0.1);
+        expect(strip.maxHeight - strip.minHeight).toBeLessThan(0.1);
+      }
+
+      await expectNoSidewaysScroll(page);
+    });
+  }
+
+  test("tablet width (768px) also keeps uniform 2px gaps and straight 0px corners", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    test.skip(
+      testInfo.project.name !== "chromium",
+      "Tablet viewport is covered once under desktop chromium.",
+    );
+
+    await page.setViewportSize({ width: 768, height: 900 });
+    await openPage(page, PAGE, "theme=Light");
+
+    const strips: Array<UptimeStripGeometry> = await readStripGeometries(page);
+
+    expect(strips.length).toBeGreaterThan(0);
+
+    for (const strip of strips) {
+      expect(strip.barCount).toBe(91);
+      expect(strip.columnGap).toBe("2px");
+      expect(strip.borderRadii).toEqual(["0px"]);
+      expect(strip.uniqueSnappedGaps).toEqual([2]);
+      expect(strip.maxExactWidth - strip.minExactWidth).toBeLessThan(0.1);
+      expect(strip.maxSnappedWidth - strip.minSnappedWidth).toBeLessThanOrEqual(
+        1,
+      );
+      expect(strip.maxTop - strip.minTop).toBeLessThan(0.1);
+      expect(strip.maxHeight - strip.minHeight).toBeLessThan(0.1);
+    }
+
+    await expectNoSidewaysScroll(page);
+  });
 });

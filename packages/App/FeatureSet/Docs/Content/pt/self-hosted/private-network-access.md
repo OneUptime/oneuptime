@@ -12,7 +12,7 @@ Esta página explica como permitir isso, de forma deliberada e restrita. Três c
 | --- | --- | --- |
 | Workflows, webhooks de projeto, webhooks de usuário do plantão | O ambiente do **servidor de API** | Endereços privados recusados |
 | Fontes de dados, provedores de LLM, servidores SMTP, descoberta OIDC e outras conexões | O ambiente do **servidor de API** | Endereços privados permitidos |
-| **Monitores** API, Website, Página de status externa e Código JavaScript personalizado | O ambiente próprio da **sonda** | Endereços privados recusados |
+| **Monitores** do tipo API, Site, Página de status externa, Código JavaScript personalizado e Monitor sintético | O ambiente próprio da **sonda** | Endereços privados recusados |
 
 ```mermaid title="Três chaves, cada uma para o seu tipo de conexão"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Fontes de dados,<br/>provedores de LLM,<br/>SMTP e outras<br/>conexões"]
     end
     subgraph Probe["Cada sonda"]
-        Monitors["Monitores<br/>API, Website,<br/>External<br/>Status Page e<br/>Custom<br/>JavaScript Code"]
+        Monitors["Monitores do tipo<br/>API, Site,<br/>Página de status externa,<br/>Código JavaScript<br/>personalizado e<br/>Monitor sintético"]
     end
     Private["Sua rede privada"]
     Webhooks -->|"desligado<br/>por padrão"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"desligado<br/>por padrão"| Private
 ```
 
-Os tipos de monitor nativos de rede, como Ping, Port, Certificado SSL, DNS, DNSSEC, SNMP / Dispositivo de rede, Consulta SQL, Saúde do banco de dados, Synthetic e Network Path, usam os seus próprios transportes. A configuração desta página rege os transportes HTTP que devolvem conteúdo de resposta arbitrário a um projeto: os monitores API, Website, Página de status externa e Código JavaScript personalizado.
+Os tipos de monitor nativos de rede, como Ping, Port, Certificado SSL, DNS, DNSSEC, SNMP / Dispositivo de rede, Consulta SQL, Saúde do banco de dados e Network Path, usam os seus próprios transportes. A configuração desta página rege as requisições que devolvem conteúdo de resposta arbitrário a um projeto: as dos monitores do tipo API, Site, Página de status externa, Código JavaScript personalizado e Monitor sintético, tanto as do navegador de um monitor sintético quanto as requisições HTTP do script dele.
 
 :::cards
 - [Webhooks e workflows](#webhooks-e-workflows): Permita que um webhook publique na sua rede.
@@ -136,7 +136,7 @@ outboundConnections:
 
 Essa configuração não se aplica a um provedor de LLM global, que um administrador configura em vez de um projeto (com as variáveis `GLOBAL_LLM_PROVIDER_*`, o valor `vllm.globalProvider` do chart do Helm, ou no Painel do administrador em **Configurações** > **Provedores de LLM globais**): um provedor assim ainda pode alcançar endereços privados, embora loopback e link-local continuem recusados também para ele.
 
-Só o valor exato `true` a liga. Numa instância com `BILLING_ENABLED=true`, ela está sempre ligada, seja o que for que você defina. Ela não muda quais destinos as configurações de webhook acima ou a configuração das sondas abaixo permitem; cada barreira é configurada separadamente. Ela muda, porém, como as recusas são escritas, também para webhooks e requisições de workflows: com ela ligada, um nome de host recusado é informado sem dizer para o que ele se resolveu (veja [Verificando se funciona](#verificando-se-funciona)).
+`true` a liga, escrito em maiúsculas ou minúsculas; qualquer outro valor a deixa desligada, e o OneUptime registra um aviso que o nomeia. Numa instância com `BILLING_ENABLED=true`, ela está sempre ligada, seja o que for que você defina. Ela não muda quais destinos as configurações de webhook acima ou a configuração das sondas abaixo permitem; cada barreira é configurada separadamente. Ela muda, porém, como as recusas são escritas, também para webhooks e requisições de workflows: com ela ligada, um nome de host recusado é informado sem dizer para o que ele se resolveu (veja [Verificando se funciona](#verificando-se-funciona)).
 
 No Docker Compose, o `config.env` tem uma linha `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (adicione-a se o seu `config.env` for anterior). Mude essa linha para `true` em vez de adicionar uma segunda e depois execute `npm run start` para que os contêineres sejam recriados com o novo valor; `docker compose restart` não relê o `config.env`. No Kubernetes, defina-a no seu arquivo de valores e atualize a release; o chart a repassa aos pods da aplicação e do worker.
 
@@ -144,9 +144,59 @@ Com ela ligada, um nome de host recusado é informado sem dizer para o que ele s
 
 Através de um proxy de saída, as conexões feitas por HTTP passam por ele, como os webhooks: as fontes de dados e as conexões de eventos de segurança lidas por HTTP, os feeds de threat intel, os provedores de LLM, as URLs de tokens OAuth, o login único com OIDC, os calendários externos, os servidores MCP, os backups, a verificação de domínios personalizados, os passos HTTP de runbooks e a importação do Grafana OnCall usam o proxy definido em `HTTPS_PROXY`, `HTTP_PROXY` ou `ALL_PROXY`, seja ele indicado por um endereço ou por um nome de host. Um nome de usuário ou uma senha com um caractere que uma URL reserva, como `@`, `:` ou `%`, é escrito codificado com porcentagem, como em `http://user:p%40ss@proxy.internal:3128` para a senha `p@ss`, e o OneUptime faz login com o valor decodificado. O OneUptime ainda verifica o endereço primeiro e nunca segue um redirecionamento, mas é o proxy que resolve o nome e abre a conexão, então recuse destinos link-local no próprio proxy, sobretudo `169.254.169.254`. As solicitações do próprio servidor aos serviços com que ele trabalha também passam pelo proxy: o e-mail por Amazon SES, Mailgun, Postmark, Resend, SendGrid e Microsoft Graph, os SMS e as chamadas pelo Twilio, as notificações push para o aplicativo móvel e para os navegadores, o login com Google e com Microsoft, as reuniões do Zoom, Google Meet e Microsoft Teams, o Google SecOps, os marketplaces na nuvem e o AWS STS para o papel da AWS do próprio servidor. O bot do Microsoft Teams também passa pelo proxy: quando busca as chaves com que verifica cada mensagem do Teams, quando obtém seus tokens da Microsoft e quando responde. Quando o proxy recusa uma solicitação, o erro diz isso, com o que o proxy respondeu (`407` quando ele não aceitou o nome de usuário e a senha), e nunca nomeia o proxy. Um host em `NO_PROXY` é conectado diretamente, no endereço que o OneUptime verificou quando verifica um: liste lá os seus hosts internos, pelo nome, por um sufixo como `.corp.example` ou por um intervalo de endereços como `10.0.0.0/8`. O próprio cliente do Twilio lia só `HTTP_PROXY`: quando ele é o único proxy definido, os SMS e as chamadas continuam passando por ele, e o servidor registra uma vez que as suas outras solicitações HTTPS vão diretamente. O serviço de metadados de instância do EC2 e os agentes do ECS e do EKS Pod Identity, que dão ao servidor as suas próprias credenciais da AWS, respondem só a esta máquina, então sempre são consultados diretamente. As conexões de bancos de dados e SMTP e os servidores Git sempre se conectam diretamente, sem proxy.
 
+## Atrás de um proxy de saída
+
+Defina o proxy em um só lugar:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+No Docker Compose, o app e o Runner global as recebem, assim como o worker, o worker crítico e o gravador de telemetria do overlay de escala. A sonda recebe `GLOBAL_PROBE_1_HTTPS_PROXY_URL` e as configurações ao lado dela, e o daemon do Docker, um proxy próprio: veja [Atrás de um proxy de saída](/docs/installation/docker-compose#atrás-de-um-proxy-de-saída). Execute `npm start` depois de alterá-las. No Kubernetes, o chart as define em todo pod que executa o código do OneUptime, o Runner global e as sondas incluídos: veja [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) na referência do chart.
+
+Os próprios serviços do OneUptime são sempre alcançados diretamente, diga o `NO_PROXY` o que disser, então você não os lista ali. São os hosts que `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` e `TELEMETRY_WRITER_URL` nomeiam, e todo Service do Kubernetes: um nome que termina em `.svc`, ou em `.svc.cluster.local` (`.svc.` e o domínio do seu cluster, quando ele tem outro). Esta máquina (`localhost`, `127.0.0.1` e `::1`) também é alcançada diretamente, a menos que o proxy rode nela. Liste os seus outros hosts internos em `NO_PROXY`, como uma API que um webhook ou uma etapa HTTP de runbook chama.
+
+Para ver o que o servidor usa, abra o Pacote de suporte no Admin Dashboard. O `outboundProxy` dele nomeia o proxy pelo host e pela porta, nunca pelo nome de usuário ou pela senha, e lista os hosts alcançados diretamente, diga o `NO_PROXY` o que disser.
+
+Para ver o que passa, abra **Rede e domínios** em **Integridade do OneUptime** no Admin Dashboard e escolha **Executar novamente**. O cartão **Saída** dessa página se conecta a cada serviço que as suas configurações usam, como as próprias requisições do OneUptime fazem, e diz, para cada um, se a conexão foi direta ou pelo proxy, e o que a impediu: um nome que não resolve, um firewall que recusa ou descarta a conexão, o proxy recusando o túnel (`407` quando ele não aceitou o nome de usuário e a senha) ou um certificado assinado por uma autoridade em que o servidor não confia.
+
+## Confiar na sua própria autoridade certificadora
+
+O OneUptime recusa um servidor cujo certificado foi assinado pela sua própria autoridade certificadora até confiar nessa autoridade: um webhook interno, um relay SMTP, um provedor de SSO, um site que uma sonda monitora ou um proxy que inspeciona TLS. Dê a ele o certificado da autoridade, em formato PEM, com uma configuração:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+No Docker Compose, o arquivo fica no servidor, e o Docker Compose o monta em todo contêiner que executa o código do OneUptime: veja [Confiar na sua própria autoridade certificadora](/docs/installation/docker-compose#confiar-na-sua-própria-autoridade-certificadora). Execute `npm start` depois de defini-lo. No Kubernetes, o chart monta o ConfigMap, ou o Secret que `existingSecret` nomeia, em todo pod que executa o código do OneUptime, o Runner global e as sondas incluídos. `pem` recebe os próprios certificados em vez disso: veja [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) na referência do chart. De qualquer forma, o OneUptime confia nas suas autoridades certificadoras além das públicas, e os navegadores dos monitores sintéticos também.
+
+`NODE_EXTRA_CA_CERTS` no `config.env` não chega a nenhum contêiner. Desativar as verificações de certificado, com `NODE_TLS_REJECT_UNAUTHORIZED=0` ou com o `ssl.skipVerification` do chart, permite que qualquer pessoa na rede leia e altere o que o OneUptime envia. A **Integridade do OneUptime** no Admin Dashboard sinaliza isso e nomeia a configuração acima para a sua instalação.
+
 ## Sondas e monitores
 
-Quatro tipos de monitor são afetados: **API**, **Site**, **Página de status externa** e **Código JavaScript personalizado**. Numa sonda padrão, eles podem alcançar destinos HTTP(S) públicos, mas recusam o espaço de endereços privado. Os monitores API, Website e Página de status externa validam e fixam os resultados de DNS em cada conexão e revalidam cada redirecionamento; o Código JavaScript personalizado aplica a mesma política de endereços na ponte da sua sandbox.
+Cinco tipos de monitor são afetados: **API**, **Site**, **Página de status externa**, **Código JavaScript personalizado** e **Monitor sintético**. Numa sonda padrão, eles podem alcançar destinos HTTP(S) públicos, mas recusam o espaço de endereços privado. Os monitores API, Website e Página de status externa validam e fixam os resultados de DNS em cada conexão e revalidam cada redirecionamento; o Código JavaScript personalizado aplica a mesma política de endereços na ponte da sua sandbox; o navegador de um monitor sintético e as requisições HTTP do script dele saem todos por um proxy na sonda que aplica essa política a cada página, requisição, WebSocket e redirecionamento, conectando-se só ao endereço que verificou; uma navegação que ele recusa falha com o motivo como erro do script e é citada no registro da execução.
 
 A chave é lida pelo **processo da sonda a partir do seu próprio ambiente**, não do ambiente do servidor de API, e toda sonda a lê: as incluídas no Docker Compose, as que o chart do Helm implanta e qualquer [sonda personalizada](/docs/probe/custom-probe) que você mesmo execute. Quem implanta uma sonda controla o ambiente dela, e é quem sabe qual rede essa sonda consegue ver – uma sonda personalizada costuma ser outra máquina, muitas vezes operada por outra pessoa, e nunca lê a configuração do servidor de API.
 
@@ -173,12 +223,14 @@ As sondas incluídas são **sondas globais**: elas se registram com o `REGISTER_
 
 Há uma exceção. Uma sonda que se registra com `REGISTER_PROBE_KEY` e tem `BILLING_ENABLED=true` no próprio ambiente – uma sonda global do produto hospedado com cadastro aberto, onde qualquer pessoa pode se cadastrar e todos os projetos compartilham as sondas globais – continua só pública mesmo com a chave ligada, e registra na inicialização um aviso de que a está ignorando. As sondas incluídas no Docker Compose e no chart do Helm recebem automaticamente o `BILLING_ENABLED` da instância; passe-o a qualquer outra sonda `REGISTER_PROBE_KEY` que você execute para uma instância assim. Uma sonda não tem outra forma de saber que é global, então uma sonda global criada no Painel do administrador e executada com `PROBE_ID` e `PROBE_KEY` respeita a chave como uma privada: não a ligue ali se os projetos não devem compartilhar a rede dessa sonda. Uma sonda privada respeita a chave em qualquer instância.
 
-Toda sonda registra na inicialização a sua política efetiva de rede privada: se o monitoramento de rede privada está ligado ou desligado, e por quê. Um valor que está sendo ignorado, e uma sonda global que a chave abre a todos os projetos, são registrados como avisos em qualquer `LOG_LEVEL`. A linha habitual de ligado ou desligado, e o JSON "Probe environment" que registra a mesma decisão em `privateNetworkMonitors`, são registrados em `LOG_LEVEL=INFO`, o padrão do chart do Helm; o Docker Compose vem com `LOG_LEVEL=ERROR`, então defina `LOG_LEVEL=INFO` para vê-los ali. Confira esse log primeiro quando um monitor numa sonda que você acabou de alterar continuar sendo recusado.
+Toda sonda registra na inicialização a sua política efetiva de rede privada: se o monitoramento de rede privada está ligado ou desligado, e por quê. Um valor que está sendo ignorado, e uma sonda global que a chave abre a todos os projetos, são registrados como avisos em qualquer `LOG_LEVEL`. A linha habitual de ligado ou desligado, e o JSON "Probe environment" que registra a mesma decisão em `privateNetworkMonitors`, são registrados em `LOG_LEVEL=INFO`, o padrão do Docker Compose e do chart do Helm. Uma instalação do Docker Compose feita antes desse padrão ainda pode rodar com `LOG_LEVEL=ERROR`, que não os imprime: defina `LOG_LEVEL=INFO` para vê-los ali. Confira esse log primeiro quando um monitor em uma sonda que você acabou de alterar continuar sendo recusado.
 
 Ligá-la **não** abre o loopback, o link-local nem o endpoint de metadados da nuvem. Esses continuam recusados em toda sonda, o que importa principalmente para sondas que rodam numa rede que não pertence ao autor do monitor.
 
 > [!WARNING]
 > Deixe-a desligada nas sondas que você opera em nome de outras pessoas.
+
+Atrás de um proxy de saída (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), uma sonda envia por ele as requisições HTTP dos seus monitores, exceto para os hosts que o `NO_PROXY` dela nomeia, e um proxy fora da sua rede normalmente não consegue alcançar um endereço privado. Liste esses hosts no `NO_PROXY` da sonda como você os lista para o servidor: pelo nome, por um sufixo como `.corp.example` ou por uma faixa de endereços como `10.0.0.0/8`. Uma faixa corresponde a um monitor cuja URL contém um endereço dentro dela, não a um nome de host que resolve para dentro dela. Todo monitor da sonda lê a lista da mesma forma: veja [Conectar através de um proxy](/docs/probe/custom-probe#conectar-através-de-um-proxy).
 
 ## Verificando se funciona
 
@@ -189,7 +241,7 @@ Execute o workflow ou o monitor de novo. Se ainda for recusado, a mensagem de er
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ – uma sonda privada (personalizada) executou o monitor, e a chave dela está desligada. Repare que isso é definido na sonda, não no servidor de API.
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ – uma sonda incluída (global) executou o monitor, e a chave dela está desligada. Ligue-a para essa sonda como descrito acima se todo projeto da instância puder alcançar essa rede; caso contrário, selecione uma sonda privada no monitor.
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ – uma sonda global com `BILLING_ENABLED=true` no ambiente executou o monitor. Sondas globais registradas automaticamente continuam só públicas ali, diga o que disser a chave delas; implante uma sonda privada dentro da rede do destino e selecione-a no monitor.
-- _"Monitor target host ... could not be reached."_ – um monitor API, Website ou Página de status externa cujo destino é um **nome de host** informa isso tanto quando o nome se resolve num endereço recusado quanto quando o DNS falha, para que um monitor não possa ser usado para mapear quais nomes internos existem. Os detalhes do erro mostrados com ele mencionam `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` nos dois casos; eles não dizem qual caso ocorreu. Se o nome aponta para um endereço privado, confira no log de inicialização da sonda a política de rede privada dela; se estiver desligada, a solução é a mesma das mensagens acima. Com `LOG_LEVEL=DEBUG`, a sonda também registra o motivo exato de cada nome recusado.
+- _"Monitor target host ... could not be reached."_ – um monitor do tipo API, Site, Página de status externa ou Monitor sintético cujo destino é um **nome de host** informa isso tanto quando o nome se resolve num endereço recusado quanto quando o DNS falha, para que um monitor não possa ser usado para mapear quais nomes internos existem. Os detalhes do erro mostrados com ele mencionam `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` nos dois casos; eles não dizem qual caso ocorreu. Se o nome aponta para um endereço privado, confira no log de inicialização da sonda a política de rede privada dela; se estiver desligada, a solução é a mesma das mensagens acima. Com `LOG_LEVEL=DEBUG`, a sonda também registra o motivo exato de cada nome recusado.
 - _"Request URL could not be reached."_ – a mesma regra para um monitor **Código JavaScript personalizado**: um script que requisita um **nome de host** recebe isso tanto quando o nome se resolve num endereço recusado quanto quando o DNS falha. Com `LOG_LEVEL=DEBUG`, a sonda registra o motivo exato.
 - _"Webhook URL could not be reached."_ ou, a partir de um workflow, _"Request URL could not be reached."_ – a instância roda com `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (ou `BILLING_ENABLED=true`), então um **nome de host** recusado não é explicado: ou ele se resolveu num endereço recusado, ou não se resolveu. Com `LOG_LEVEL=DEBUG`, a aplicação ou o worker registram qual dos dois, e o endereço.
 - _"...points to a private, loopback, or link-local address and is not allowed."_ – o destino está no nível proibido. Para um webhook, nomeie o host ou CIDR exato em `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` se você realmente precisar. Para um monitor, não há exceção.
@@ -200,7 +252,7 @@ Execute o workflow ou o monitor de novo. Se ainda for recusado, a mensagem de er
 Abrir isso muda de verdade o que a sua instância do OneUptime pode ser levada a alcançar, então vale a pena fazer isso de forma deliberada:
 
 - **Prefira a lista de permissões à chave geral.** Nomear `mattermost.internal` é uma permissão muito menor do que abrir todo endereço RFC-1918.
-- **Qualquer pessoa que possa criar um workflow ou um monitor API, Website, External Status Page ou Custom JavaScript Code, ou adicionar um assinante a uma página de status, consegue alcançar tudo o que você permitiu.** Trate a participação nesses projetos de acordo.
+- **Qualquer pessoa que possa criar um workflow ou um monitor do tipo API, Site, Página de status externa, Código JavaScript personalizado ou Monitor sintético, ou adicionar um assinante a uma página de status, consegue alcançar tudo o que você permitiu.** Trate a participação nesses projetos de acordo.
 - **O corpo da resposta volta.** Um componente API de workflow devolve o status, os cabeçalhos e o corpo ao log do workflow, então um host permitido pode ser lido, não só receber escrita.
 - **Os redirecionamentos nunca são seguidos** nas requisições de webhook, então um host público permitido não consegue redirecionar o servidor para um interno num segundo salto.
 - **O OneUptime conecta ao endereço que verificou.** O nome de host de um webhook é resolvido uma vez, quando a URL é verificada, e a requisição vai para um endereço que essa resolução aprovou, então um nome que responde de outro jeito um instante depois (DNS rebinding) nunca recebe a conexão. O TLS continua verificando o certificado contra o nome na URL.

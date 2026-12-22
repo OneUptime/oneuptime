@@ -1,0 +1,28 @@
+{
+  /*
+   * A part of tsconfig.tests.json that `npm run compile-tests`
+   * (Scripts/compile-tests.js) type-checks on its own: every Tests/UI test
+   * outside Tests/UI/Components, whose tests are
+   * tsconfig.tests.ui-components-a-s.json and -t-z.json, and the sources
+   * they import, so a test in a new Tests/UI folder lands here.
+   * tsconfig.tests.ui.json is the whole of Tests/UI, the program editors and
+   * ESLint use for it. Split from tsconfig.tests.ui.json on 2026-12-10
+   * (#13529), when that part used 93% of its heap. Why the program is
+   * checked in parts: Scripts/compile-tests.js.
+   *
+   * Everything but "include" and "exclude" is inherited, so these tests are
+   * held to exactly the rules of the whole program.
+   */
+  "extends": "./tsconfig.tests.json",
+  "include": [
+    "Tests/UI/**/*.ts",
+    "Tests/UI/**/*.tsx",
+    // jest runs it before every test file (setupFilesAfterEnv), so the
+    // global types it brings in belong to every part, not only to the one
+    // whose include happens to match it.
+    "Tests/jest.setup.ts",
+    "Typings/**/*.d.ts",
+    "UI/index.d.ts"
+  ],
+  "exclude": ["node_modules", "build", "Tests/UI/Components"]
+}

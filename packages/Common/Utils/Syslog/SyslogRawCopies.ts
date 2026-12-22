@@ -61,6 +61,12 @@ interface RawCopyPart {
   attribute: string | null;
   // A parameter's value, written back with RFC 5424's escapes.
   isStructuredDataValue: boolean;
+  /*
+   * Written without surrounding quotes in the original structured data
+   * (#9076): when rewritten after scrubbing, wrap in quotes so replacements
+   * containing "]" or white space (such as "[REDACTED]") stay valid RFC 5424.
+   */
+  isUnquotedValue?: boolean | undefined;
 }
 
 interface RawCopy {
@@ -170,6 +176,7 @@ export default class SyslogRawCopies {
           value: param.value,
           attribute: syslogStructuredDataAttributeKey(param.sdId, param.name),
           isStructuredDataValue: true,
+          isUnquotedValue: param.isUnquoted,
         };
       },
     );
@@ -311,11 +318,16 @@ export default class SyslogRawCopies {
         );
 
         if (after !== part.value) {
+          const escaped: string = part.isStructuredDataValue
+            ? escapeSyslogStructuredDataValue(after)
+            : after;
+
           replacements.push({
             span: part.span,
-            text: part.isStructuredDataValue
-              ? escapeSyslogStructuredDataValue(after)
-              : after,
+            text:
+              part.isStructuredDataValue && part.isUnquotedValue
+                ? `"${escaped}"`
+                : escaped,
           });
         }
       }

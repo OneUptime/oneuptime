@@ -49,7 +49,6 @@ import CloudResourceInstance from "../../../Models/DatabaseModels/CloudResourceI
 import { CloudResourceFeedEventType } from "../../../Models/DatabaseModels/CloudResourceFeed";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
-import Includes from "../../../Types/BaseDatabase/Includes";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import NotNull from "../../../Types/BaseDatabase/NotNull";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -74,7 +73,6 @@ type CloudAppFields = { [K in keyof CloudApp]?: CloudApp[K] | undefined };
 // A fact of a line of facts (CloudAppFacts), not the dot before it.
 const FACT_TEST_ID: RegExp = /^cloud-app-fact-(?!separator)/;
 const ENVIRONMENT_ID: string = "74000000-0000-4000-8000-000000000001";
-const ARCHIVED_ENVIRONMENT_ID: string = "74000000-0000-4000-8000-000000000002";
 const APP_PLATFORMS: string = `/dashboard/${PROJECT_ID}/app-platforms`;
 const CLUSTER_ARN: string =
   "arn:aws:ecs:us-east-1:123456789012:cluster/production";
@@ -229,13 +227,6 @@ beforeEach(() => {
 
     if (modelType === "CloudResourceInstance") {
       return Promise.resolve(listOf(apps.flatMap(instancesOf)));
-    }
-
-    if (modelType === "CloudResource") {
-      // The unarchived environments, by id: the archived one is left out.
-      return Promise.resolve(
-        listOf([Object.assign(new CloudResource(), { _id: ENVIRONMENT_ID })]),
-      );
     }
 
     if (modelType === "CloudAppRevision") {
@@ -531,29 +522,21 @@ describe("Recent deploys", () => {
       `${APP_PLATFORMS}/${ENVIRONMENT_ID}/apps/${appId(3)}?tab=Revisions`,
     );
 
-    // The deploys of the unarchived environments only, newest first.
-    const environmentRead: {
-      query: Record<string, unknown>;
-      select: Record<string, unknown>;
-    } = listCalls.find((call: { modelType: string }): boolean => {
-      return call.modelType === "CloudResource";
-    })!;
-    expect(environmentRead.query).toEqual({
-      isArchived: false,
-      cloudResourceKind: "environment",
+    /*
+     * The deploys of the unarchived environments only, in one read through
+     * the environment each ran in (#12437): it read the environments' ids
+     * first, the first 10,000, and posted them back as an IN list.
+     */
+    expect(
+      listCalls.map((call: { modelType: string }): string => {
+        return call.modelType;
+      }),
+    ).toEqual(["CloudAppRevision"]);
+    // Strictly: to toEqual, a NotNull is an IsNull - neither holds a value.
+    expect(listCalls[0]!.query).toStrictEqual({
+      cloudResource: { isArchived: false, cloudResourceKind: "environment" },
+      previousRevision: new NotNull(),
     });
-    expect(environmentRead.select).toEqual({ _id: true });
-
-    const deployRead: { query: Record<string, unknown> } = listCalls.find(
-      (call: { modelType: string }): boolean => {
-        return call.modelType === "CloudAppRevision";
-      },
-    )!;
-    expect(deployRead.query["previousRevision"]).toBeInstanceOf(NotNull);
-    const scope: Includes = deployRead.query["cloudResourceId"] as Includes;
-    expect(scope).toBeInstanceOf(Includes);
-    expect(scope.values.map(String)).toEqual([ENVIRONMENT_ID]);
-    expect(scope.values.map(String)).not.toContain(ARCHIVED_ENVIRONMENT_ID);
   });
 
   test("no deploy yet says how one appears", async () => {

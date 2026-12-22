@@ -100,6 +100,7 @@ const ServerlessFunctionLogs: FunctionComponent<
        * "Function: <name>" without touching the filter.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`serverless-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.ServerlessFunction,

@@ -988,12 +988,16 @@ describe("Transport directives and diagnostics", (): void => {
 
       await transport.send(envelope, "[{}]");
 
-      expect(detailOf("chunk-retry-scheduled")).toMatchObject({
-        inMs: 15_000,
+      const scheduled: Record<string, unknown> = detailOf(
+        "chunk-retry-scheduled",
+      );
+      expect(scheduled).toMatchObject({
         consecutiveFailures: 1,
         maxFlushFailures: SESSION_REPLAY_MAX_FLUSH_FAILURES,
         queueDepth: 1,
       });
+      expect(scheduled["inMs"]).toBeGreaterThanOrEqual(15_000);
+      expect(scheduled["inMs"]).toBeLessThan(18_750);
       expect(transport.getRetryDueAtUnixMs()).toBeGreaterThan(0);
     });
 

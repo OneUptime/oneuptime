@@ -12,14 +12,14 @@ A lista de bloqueio do seu projeto pode ser aplicada nas ACLs da web do AWS WAF 
 
 ```mermaid title="De um bloqueio ao AWS WAF"
 flowchart TB
-    Block["Um bloqueio na lista<br/>de bloqueio"] --> Pass["A passagem do OneUptime,<br/>a cada minuto"]
+    Block["Um bloqueio na lista<br/>de bloqueio"] --> Pass["A passagem do OneUptime,<br/>quando um bloqueio muda"]
     Pass --> Sets["Conjuntos de IPs do<br/>OneUptime na região<br/>da ACL da web"]
     Sets --> Rule["Regra do OneUptime<br/>na ACL da web"]
     Rule --> Requests["As requisições do<br/>endereço são bloqueadas"]
     Pass -->|relê os conjuntos| Enforced["Aplicado por:<br/>AWS WAF (prod-alb)"]
 ```
 
-O OneUptime mantém os próprios conjuntos de IPs em cada região em que há uma ACL da web escolhida, e em cada ACL da web uma regra que bloqueia os endereços que eles contêm. A cada minuto, ele grava cada conjunto uma vez com o que a lista de bloqueio contém e depois relê os conjuntos. Na página **Lista de bloqueio**, a coluna **Aplicado por** de um bloqueio só nomeia AWS WAF (prod-alb) depois que o AWS WAF contém o bloqueio e a regra da ACL da web bloqueia o conjunto dele; até lá, o bloqueio não é aplicado.
+O OneUptime mantém os próprios conjuntos de IPs em cada região em que há uma ACL da web escolhida, e em cada ACL da web uma regra que bloqueia os endereços que eles contêm. Em até um minuto após um bloqueio ser criado, revogado ou alterado, o OneUptime grava cada conjunto uma vez com o que a lista de bloqueio contém e depois relê os conjuntos. Além disso, ele os relê a cada poucos minutos, então um bloqueio retirado de um conjunto na AWS é colocado de volta. Na página **Lista de bloqueio**, a coluna **Aplicado por** de um bloqueio só nomeia AWS WAF (prod-alb) depois que o AWS WAF contém o bloqueio e a regra da ACL da web bloqueia o conjunto dele; até lá, o bloqueio não é aplicado.
 
 ## Antes de começar
 

@@ -74,9 +74,9 @@ const COPY: Record<AIChatUnavailableReason, AIChatUnavailableCopy> = {
     icon: IconProp.Sparkles,
     title: "No LLM provider is configured for this project",
     description:
-      "Ask AI sends your questions to a model, and this project has no provider to send them to yet. Add one to start chatting.",
+      "Ask AI sends your questions to a model, and this project has no provider to send them to yet. Connect a provider to start chatting.",
     actionPage: PageMap.SETTINGS_AI_LLM_PROVIDERS,
-    actionLabel: translationKey("Add an LLM provider"),
+    actionLabel: translationKey("Connect an LLM Provider"),
     actionIcon: IconProp.Add,
   },
 };

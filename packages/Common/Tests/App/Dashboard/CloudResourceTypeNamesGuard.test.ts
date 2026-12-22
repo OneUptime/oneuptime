@@ -199,7 +199,8 @@ const SITES: Readonly<Record<string, NameSite>> = {
         },
       ],
     },
-  [`${DASHBOARD}/Components/Recommendations/RecommendationResourceRegistry.ts`]:
+  // How the registry reads a cloud resource, in a module of its own (#12734).
+  [`${DASHBOARD}/Components/Recommendations/ResourceTypes/CloudResourceRecommendationResource.ts`]:
     {
       asWritten:
         'The type in "OneUptime has no recommended monitors for {{type}} yet", a value its sentence takes as it is.',
@@ -227,6 +228,10 @@ const SITES: Readonly<Record<string, NameSite>> = {
   [`${DASHBOARD}/Pages/Cloud/View/MonitoredResourceOverview.tsx`]: {
     asWritten:
       "A resource's own page: its type under its name, and its name when it has none (ResourceOverview draws both as they come).",
+  },
+  [`${DASHBOARD}/Components/DatabaseCrossLinks/ResolveDatabaseCrossLinks.ts`]: {
+    asWritten:
+      "Reads descriptor.category only (CloudResourceCategory.Database) when cross-linking database views; never draws the resource type's name.",
   },
 };
 

@@ -259,7 +259,7 @@ describe("the case's entities", () => {
     expect(screen.queryByTestId("case-entities-section")).toBeNull();
   });
 
-  test("a long list is cut, and says how many more there are", async () => {
+  test("a long list is cut, says how many more there are, and expands on tap", async () => {
     const entities: Array<SecurityEntity> = Array.from(
       { length: CASE_ENTITY_LIMIT + 3 },
       (_value: unknown, index: number): SecurityEntity => {
@@ -273,7 +273,20 @@ describe("the case's entities", () => {
       CASE_ENTITY_LIMIT,
     );
     expect(screen.getByTestId("case-entities-more")).toHaveTextContent(
-      "And 3 more.",
+      /And 3 more\./,
+    );
+
+    await fireEvent.press(screen.getByTestId("case-entities-more"));
+    expect(screen.getAllByTestId("case-entity")).toHaveLength(
+      CASE_ENTITY_LIMIT + 3,
+    );
+    expect(screen.getByTestId("case-entities-more")).toHaveTextContent(
+      /Show fewer entities/,
+    );
+
+    await fireEvent.press(screen.getByTestId("case-entities-more"));
+    expect(screen.getAllByTestId("case-entity")).toHaveLength(
+      CASE_ENTITY_LIMIT,
     );
   });
 });

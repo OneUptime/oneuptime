@@ -177,6 +177,10 @@ describe("the undo actions", () => {
         SecurityPlaybookActionType.IsolateDefenderDevice,
       ],
       [
+        SecurityPlaybookActionType.UnquarantineNeuVectorWorkload,
+        SecurityPlaybookActionType.QuarantineNeuVectorWorkload,
+      ],
+      [
         SecurityPlaybookActionType.EnableEntraIdUser,
         SecurityPlaybookActionType.DisableEntraIdUser,
       ],

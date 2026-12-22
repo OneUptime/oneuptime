@@ -80,6 +80,15 @@ describe("every list that names the SSO marker is read before the SSO sign-in, a
         read: project["Project table read"],
       });
     }
+
+    for (const timestampColumn of ["createdAt", "updatedAt", "deletedAt"]) {
+      expect(project[`Project.${timestampColumn} read`]).not.toContain(
+        Permission.UnAuthorizedSsoUser,
+      );
+      expect(project[`Project.${timestampColumn} read`]).toContain(
+        Permission.ProjectApiKey,
+      );
+    }
   });
 
   test("no column of a table such a session may open is read through Public, beside the allowlist", () => {

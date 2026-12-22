@@ -22,6 +22,7 @@ import {
   readNumber,
   readString,
   readValue,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 import {
   CrowdSecScenarioReading,
@@ -506,14 +507,13 @@ export default class CrowdSecNormalizer {
     const who: string =
       sourceValue || sourceIp || sourceRange || "an unknown source";
 
-    const time: Date =
-      (isDetection
-        ? parseCrowdSecTime(readValue(payload, "stop_at")) ||
-          parseCrowdSecTime(readValue(payload, "start_at")) ||
-          parseCrowdSecTime(readValue(payload, "created_at"))
-        : parseCrowdSecTime(readValue(payload, "created_at")) ||
-          parseCrowdSecTime(readValue(payload, "stop_at")) ||
-          parseCrowdSecTime(readValue(payload, "start_at"))) || new Date();
+    const time: Date | null = isDetection
+      ? parseCrowdSecTime(readValue(payload, "stop_at")) ||
+        parseCrowdSecTime(readValue(payload, "start_at")) ||
+        parseCrowdSecTime(readValue(payload, "created_at"))
+      : parseCrowdSecTime(readValue(payload, "created_at")) ||
+        parseCrowdSecTime(readValue(payload, "stop_at")) ||
+        parseCrowdSecTime(readValue(payload, "start_at"));
 
     const uuid: string = readString(payload, "uuid").trim();
     const { categoryUid, categoryName } = ocsfCategoryForClassUid(
@@ -521,7 +521,7 @@ export default class CrowdSecNormalizer {
     );
 
     return {
-      time,
+      ...sourceTimeOrNow(time),
       eventUid: uuid ? `crowdsec:${uuid}` : contentHashEventUid(payload),
       categoryUid,
       categoryName,

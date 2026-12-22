@@ -1,10 +1,15 @@
-import { getColorForUserId } from "../OnCallScheduleLayer/LayerUserColors";
+import PersonColors, {
+  PersonColorRequest,
+  PersonToColor,
+} from "../OnCallScheduleLayer/LayerUserColors";
 import {
+  ScheduleTimelineIntervalJson,
   ScheduleTimelineResponse,
   ScheduleTimelineScheduleJson,
   ScheduleTimelineShiftJson,
   ScheduleTimelineTeamJson,
 } from "Common/Types/OnCallDutyPolicy/ScheduleTimeline";
+import ScheduleOnCallHours from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import ScheduleTimelineLayout, {
   TimeInterval,
 } from "Common/Types/OnCallDutyPolicy/ScheduleTimelineLayout";
@@ -46,6 +51,17 @@ export interface TimelineSchedule {
   isCurrentUserOnRoster: boolean;
   truncated: boolean;
   shifts: Array<TimelineShift>;
+  /*
+   * Its on-call hours in the served window, for a schedule that covers only
+   * its layers' active hours (#12654): nobody on call outside them is off
+   * hours, not a gap. Null or absent: it covers around the clock.
+   */
+  onCallHours?: Array<TimeInterval> | null | undefined;
+  /*
+   * While nobody is on call because it is in its off hours: when its
+   * on-call hours begin, as paging reads them - past the window too.
+   */
+  offHoursUntil?: Date | null | undefined;
 }
 
 export interface TimelineTeam {
@@ -118,6 +134,11 @@ export interface TimelineSummary {
   // null when "now" is outside the visible window, so nothing can be said.
   coveredNow: number | null;
   uncoveredNow: number | null;
+  /*
+   * Schedules with nobody on call now because they are outside their
+   * on-call hours (#12654): no gap, so not counted as uncovered.
+   */
+  offHoursNow?: number | null | undefined;
   withGaps: number;
 }
 
@@ -139,6 +160,19 @@ export default class TimelineModel {
             ownerTeamIds: [...schedule.ownerTeamIds],
             isCurrentUserOnRoster: schedule.isCurrentUserOnRoster,
             truncated: schedule.truncated,
+            onCallHours: schedule.onCallHours
+              ? schedule.onCallHours.map(
+                  (interval: ScheduleTimelineIntervalJson): TimeInterval => {
+                    return {
+                      start: new Date(interval.start),
+                      end: new Date(interval.end),
+                    };
+                  },
+                )
+              : null,
+            offHoursUntil: schedule.offHoursUntil
+              ? new Date(schedule.offHoursUntil)
+              : null,
             shifts: schedule.shifts.map(
               (shift: ScheduleTimelineShiftJson): TimelineShift => {
                 return {
@@ -217,6 +251,13 @@ export default class TimelineModel {
     return { start: new Date(start), end: new Date(end) };
   }
 
+  /*
+   * Where nobody is on call in the window: every hole between shifts for a
+   * schedule that covers around the clock, and only the part of one inside
+   * its on-call hours for a schedule that covers only its layers' active
+   * hours (#12654) - an evening of an office-hours schedule is off hours,
+   * not a gap. A part no longer than a minute is rendering noise.
+   */
   public static getGaps(
     schedule: TimelineSchedule,
     window: TimeInterval | null,
@@ -225,12 +266,28 @@ export default class TimelineModel {
       return [];
     }
 
-    return ScheduleTimelineLayout.computeGaps(
-      schedule.shifts,
-      window.start,
-      window.end,
-      MINIMUM_GAP_MILLISECONDS,
-    );
+    if (!schedule.onCallHours) {
+      return ScheduleTimelineLayout.computeGaps(
+        schedule.shifts,
+        window.start,
+        window.end,
+        MINIMUM_GAP_MILLISECONDS,
+      );
+    }
+
+    return ScheduleOnCallHours.clip(
+      ScheduleTimelineLayout.computeGaps(
+        schedule.shifts,
+        window.start,
+        window.end,
+        0,
+      ),
+      schedule.onCallHours,
+    ).filter((gap: TimeInterval): boolean => {
+      return (
+        gap.end.getTime() - gap.start.getTime() >= MINIMUM_GAP_MILLISECONDS
+      );
+    });
   }
 
   public static getOnCallNow(
@@ -238,6 +295,40 @@ export default class TimelineModel {
     now: Date,
   ): TimelineShift | null {
     return ScheduleTimelineLayout.findActive(schedule.shifts, now);
+  }
+
+  /*
+   * Nobody is on call now, and nobody is meant to be: the schedule covers
+   * only its layers' active hours, now is outside them, and they begin
+   * again (#12654) - later in the window, or past it as the schedule's
+   * roster has it (offHoursUntil). Hours that never come are no off hours:
+   * a page would find nobody and have nothing to wait for, so nobody on
+   * call is a gap.
+   */
+  public static isOffHoursNow(schedule: TimelineSchedule, now: Date): boolean {
+    if (
+      !schedule.onCallHours ||
+      ScheduleOnCallHours.isWithin(schedule.onCallHours, now) ||
+      TimelineModel.getOnCallNow(schedule, now) !== null
+    ) {
+      return false;
+    }
+
+    return (
+      ScheduleOnCallHours.getNextStart(schedule.onCallHours, now) !== null ||
+      Boolean(
+        schedule.offHoursUntil &&
+          schedule.offHoursUntil.getTime() > now.getTime(),
+      )
+    );
+  }
+
+  // Nobody is on call now, and somebody is meant to be.
+  public static isUncoveredNow(schedule: TimelineSchedule, now: Date): boolean {
+    return (
+      TimelineModel.getOnCallNow(schedule, now) === null &&
+      !TimelineModel.isOffHoursNow(schedule, now)
+    );
   }
 
   public static filterSchedules(data: {
@@ -287,10 +378,14 @@ export default class TimelineModel {
       }
 
       if (data.filters.attention === AttentionFilter.UncoveredNow) {
-        // "Uncovered now" cannot be judged for a week that is not this one.
+        /*
+         * "Uncovered now" cannot be judged for a week that is not this one.
+         * A schedule in its off hours is not uncovered: nobody is meant to
+         * be on call in it now.
+         */
         if (
           !nowIsVisible ||
-          TimelineModel.getOnCallNow(schedule, data.now) !== null
+          !TimelineModel.isUncoveredNow(schedule, data.now)
         ) {
           return false;
         }
@@ -419,13 +514,64 @@ export default class TimelineModel {
   }
 
   /*
+   * Who the timeline colours, and what it keeps apart (LayerUserColors):
+   * everyone with a shift in what was loaded, and everyone an override took
+   * a shift from (the lane under the row strikes them through in their
+   * colour). Every schedule loaded - not only those the filters show - so
+   * a filter never repaints the people it leaves. By user id, since the
+   * timeline cannot know when anyone joined a schedule. A schedule's people
+   * are one row; each shift's person and the next one's hand over, and so
+   * do a substitute and the person they cover, drawn one above the other.
+   */
+  public static getPersonColorRequest(
+    schedules: Array<TimelineSchedule>,
+  ): PersonColorRequest {
+    const people: Array<PersonToColor> = [];
+    const handOffs: Array<[string, string]> = [];
+    const groups: Array<Array<string>> = [];
+
+    for (const schedule of schedules) {
+      const members: Set<string> = new Set<string>();
+      const shifts: Array<TimelineShift> = [...schedule.shifts].sort(
+        (a: TimelineShift, b: TimelineShift): number => {
+          return a.start.getTime() - b.start.getTime();
+        },
+      );
+
+      shifts.forEach((shift: TimelineShift, index: number) => {
+        members.add(shift.userId);
+
+        const previous: TimelineShift | undefined = shifts[index - 1];
+
+        if (previous && previous.userId !== shift.userId) {
+          handOffs.push([previous.userId, shift.userId]);
+        }
+
+        if (shift.override?.originalUserId) {
+          members.add(shift.override.originalUserId);
+          handOffs.push([shift.userId, shift.override.originalUserId]);
+        }
+      });
+
+      members.forEach((userId: string) => {
+        people.push({ userId });
+      });
+
+      groups.push(Array.from(members));
+    }
+
+    return { people, handOffs, groups };
+  }
+
+  /*
    * Everyone with time on call inside `window`, heaviest load first (then by
-   * name), with the colour their bars are drawn in.
+   * name), with the colour the page draws their bars in.
    */
   public static collectPeople(data: {
     schedules: Array<TimelineSchedule>;
     window: TimeInterval | null;
     now: Date;
+    colors: PersonColors;
   }): Array<TimelinePerson> {
     if (!data.window) {
       return [];
@@ -489,7 +635,7 @@ export default class TimelineModel {
         people.push({
           userId,
           userName: entry.userName,
-          color: getColorForUserId(userId),
+          color: data.colors.getColor(userId),
           onCallMilliseconds: ScheduleTimelineLayout.sumWithin(
             entry.intervals,
             window,
@@ -520,11 +666,17 @@ export default class TimelineModel {
     );
 
     let coveredNow: number = 0;
+    let offHoursNow: number = 0;
     let withGaps: number = 0;
 
     for (const schedule of data.schedules) {
       if (nowIsVisible && TimelineModel.getOnCallNow(schedule, data.now)) {
         coveredNow++;
+      } else if (
+        nowIsVisible &&
+        TimelineModel.isOffHoursNow(schedule, data.now)
+      ) {
+        offHoursNow++;
       }
 
       if (TimelineModel.getGaps(schedule, data.window).length > 0) {
@@ -535,7 +687,10 @@ export default class TimelineModel {
     return {
       total: data.schedules.length,
       coveredNow: nowIsVisible ? coveredNow : null,
-      uncoveredNow: nowIsVisible ? data.schedules.length - coveredNow : null,
+      uncoveredNow: nowIsVisible
+        ? data.schedules.length - coveredNow - offHoursNow
+        : null,
+      offHoursNow: nowIsVisible ? offHoursNow : null,
       withGaps,
     };
   }

@@ -1,8 +1,9 @@
 import {
   PagingMethodChoice,
   getMethodChoiceLabel,
+  isUnverifiedButPaged,
 } from "./PagingLadderMethods";
-import { getMethodIcon } from "./PagingLadderParts";
+import { UnverifiedMark, getMethodIcon } from "./PagingLadderParts";
 import { PAGING_LADDER_COPY, describeWait } from "./PagingLadderWords";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
@@ -157,7 +158,9 @@ export interface AddMethodMenuProps {
  * cards below name it ("Phone call: +15550100", #7178) with its icon, and
  * on your own page a way to set up another. Drawn as written, in the
  * page's direction: a "WhatsApp: ..." under a "پیامک: ..." reads from the
- * right on a Persian page, as the Persian ones do.
+ * right on a Persian page, as the Persian ones do. A number not verified
+ * yet that a page reaches all the same says "Unverified" beside it
+ * (#12627): it is picked knowing that.
  */
 export const AddMethodMenu: FunctionComponent<AddMethodMenuProps> = (
   props: AddMethodMenuProps,
@@ -174,6 +177,11 @@ export const AddMethodMenu: FunctionComponent<AddMethodMenuProps> = (
           text={getMethodChoiceLabel(translator, choice)}
           isUserContent={true}
           icon={getMethodIcon(choice)}
+          rightElement={
+            isUnverifiedButPaged(choice) ? (
+              <UnverifiedMark choice={choice} />
+            ) : undefined
+          }
           dataTestId={`paging-ladder-add-option-${key}`}
           onClick={() => {
             props.onPick(choice);

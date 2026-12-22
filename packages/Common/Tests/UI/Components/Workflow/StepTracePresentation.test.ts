@@ -18,6 +18,8 @@ import {
   StepValueRow,
   TraceAttention,
   TraceValueKind,
+  formatStepPayloadJson,
+  formatStepPinnedOutputJson,
   formatTraceValue,
   getReceivedRows,
   getReturnedRows,
@@ -800,5 +802,46 @@ describe("isWholeReference", () => {
     expect(isWholeReference("{{a}}{{b}}")).toBe(false);
     expect(isWholeReference("{{ spaced }}")).toBe(false);
     expect(isWholeReference("plain")).toBe(false);
+  });
+});
+
+describe("formatStepPayloadJson and formatStepPinnedOutputJson", () => {
+  test("formats non-empty payloads as pretty JSON and returns null for empty objects", () => {
+    expect(formatStepPayloadJson({})).toBeNull();
+    expect(formatStepPayloadJson(undefined)).toBeNull();
+    expect(formatStepPayloadJson({ status: 200, ok: true })).toBe(
+      JSON.stringify({ status: 200, ok: true }, null, 2),
+    );
+  });
+
+  test("formats pinned output JSON keyed by componentId and returns null when empty or unnamed", () => {
+    expect(
+      formatStepPinnedOutputJson(
+        aStep({ componentId: "api-1", returnValues: {} }),
+      ),
+    ).toBeNull();
+    expect(
+      formatStepPinnedOutputJson(
+        aStep({ componentId: "   ", returnValues: { ok: true } }),
+      ),
+    ).toBeNull();
+    expect(
+      formatStepPinnedOutputJson(
+        aStep({
+          componentId: "api-get-1",
+          returnValues: { "response-body": { ok: true } as never },
+        }),
+      ),
+    ).toBe(
+      JSON.stringify(
+        {
+          "api-get-1": {
+            "response-body": { ok: true },
+          },
+        },
+        null,
+        2,
+      ),
+    );
   });
 });

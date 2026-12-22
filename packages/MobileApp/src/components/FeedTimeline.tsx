@@ -1,14 +1,17 @@
-import React from "react";
-import { View, Text } from "react-native";
+import React, { useState } from "react";
+import { Pressable, View, Text, type ViewStyle } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
-import { spacing, typography } from "../theme/tokens";
-import { rgbToHex, withAlpha } from "../utils/color";
+import { radius, spacing, typography } from "../theme/tokens";
+import { getReadableIndicatorColor, rgbToHex, withAlpha } from "../utils/color";
 import type { FeedItem } from "../api/types";
 import MarkdownContent from "./MarkdownContent";
 import { formatResponseTimestamp } from "./ResponseDetailLayout";
 
 interface FeedTimelineProps {
   feed: FeedItem[];
+  /** Optional cap on initial rows shown before expanding with "Show all". */
+  maxInitialItems?: number;
 }
 
 /** Size of the soft halo around each dot, and of the dot inside it. */
@@ -22,16 +25,29 @@ const DOT_SIZE: number = 10;
  */
 export default function FeedTimeline({
   feed,
+  maxInitialItems,
 }: FeedTimelineProps): React.JSX.Element {
   const { theme } = useTheme();
+  const [expanded, setExpanded] = useState<boolean>(false);
+
+  const canCollapse: boolean =
+    typeof maxInitialItems === "number" &&
+    maxInitialItems > 0 &&
+    feed.length > maxInitialItems;
+  const visibleFeed: FeedItem[] =
+    canCollapse && !expanded ? feed.slice(0, maxInitialItems) : feed;
 
   return (
     <View testID="feed-timeline">
-      {feed.map((entry: FeedItem, index: number) => {
-        const entryColor: string = entry.displayColor
-          ? rgbToHex(entry.displayColor)
-          : theme.colors.actionPrimary;
-        const isLast: boolean = index === feed.length - 1;
+      {visibleFeed.map((entry: FeedItem, index: number) => {
+        const entryColor: string = getReadableIndicatorColor(
+          entry.displayColor
+            ? rgbToHex(entry.displayColor)
+            : theme.colors.actionPrimary,
+          theme.colors.backgroundElevated,
+          theme.dark,
+        );
+        const isLast: boolean = index === visibleFeed.length - 1;
         const timeString: string = formatResponseTimestamp(
           entry.postedAt || entry.createdAt,
         );
@@ -109,6 +125,54 @@ export default function FeedTimeline({
           </View>
         );
       })}
+      {canCollapse ? (
+        <Pressable
+          testID="feed-timeline-toggle"
+          accessibilityRole="button"
+          accessibilityLabel={
+            expanded
+              ? "Show fewer activity events"
+              : `Show all ${feed.length} activity events`
+          }
+          onPress={(): void => {
+            setExpanded((prev: boolean): boolean => {
+              return !prev;
+            });
+          }}
+          style={({ pressed }: { pressed: boolean }): ViewStyle => {
+            return {
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: spacing.xs,
+              minHeight: 44,
+              marginTop: spacing.md,
+              paddingHorizontal: spacing.md,
+              borderRadius: radius.md,
+              borderTopWidth: 1,
+              borderTopColor: theme.colors.borderSubtle,
+              backgroundColor: pressed
+                ? theme.colors.backgroundTertiary
+                : "transparent",
+            };
+          }}
+        >
+          <Text
+            style={{
+              ...typography.subhead,
+              fontWeight: "600",
+              color: theme.colors.actionPrimary,
+            }}
+          >
+            {expanded ? "Show fewer" : `Show all ${feed.length} events`}
+          </Text>
+          <Ionicons
+            name={expanded ? "chevron-up" : "chevron-down"}
+            size={16}
+            color={theme.colors.actionPrimary}
+          />
+        </Pressable>
+      ) : null}
     </View>
   );
 }

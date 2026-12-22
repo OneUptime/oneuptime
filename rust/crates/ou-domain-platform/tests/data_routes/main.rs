@@ -1,0 +1,40 @@
+//! Data Observability's routes, asked over HTTP by a signed-in person - or a project's API key -
+//! of a platform on a database copied from Node's baseline, running the hooks the server
+//! registers: what each answers the dashboard, and what it leaves behind.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+mod ai_docs_types;
+mod ai_input;
+mod ai_proposals;
+mod alert_explanation;
+mod alerts;
+mod bi;
+mod check_from_sentence;
+mod checks_and_badges;
+mod circuit_breaker;
+mod cloud_reads_and_scans;
+mod compliance;
+mod data_security;
+mod data_security_actions;
+mod data_security_coverage_c3;
+mod data_security_coverage_c3b;
+mod data_security_coverage_c3c;
+mod data_security_coverage_c3d;
+mod data_security_coverage_c3e;
+mod data_security_coverage_c3f;
+mod data_security_coverage_c3g;
+mod exposure;
+mod issue_group_ai;
+mod issue_groups;
+mod lineage;
+mod pages;
+mod products;
+mod reconciliations;
+mod records;
+mod response_and_containment;
+mod stores;
+mod support;
+mod table_page;
+mod telemetry_proof_and_leaks;

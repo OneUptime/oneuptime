@@ -1,3 +1,4 @@
+import FormAutomationCard from "../../../Components/FormBuilder/OnSubmit/FormAutomationCard";
 import FormMappingCard from "../../../Components/FormBuilder/OnSubmit/FormMappingCard";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import FormTargetCard from "../../../Components/FormBuilder/OnSubmit/FormTargetCard";
@@ -104,6 +105,12 @@ const FormOnSubmit: FunctionComponent<
         formId={formId}
         targetType={targetType}
         fields={form.fields}
+        targetSettings={form.targetSettings}
+        onSaved={reload}
+      />
+      <FormAutomationCard
+        formId={formId}
+        targetType={targetType}
         targetSettings={form.targetSettings}
         onSaved={reload}
       />

@@ -1,6 +1,11 @@
 import apiClient from "./client";
+import { isRefusedSelect } from "./refusedSelect";
 import { postFilteredList, type ListFilter } from "./recordFilters";
-import { getUnresolvedStateIds, toStateIdsQuery } from "../utils/resolvedState";
+import {
+  getResolvedStateIds,
+  getUnresolvedStateIds,
+  toStateIdsQuery,
+} from "../utils/resolvedState";
 import type { AxiosResponse } from "axios";
 import type {
   ListResponse,
@@ -17,14 +22,21 @@ export async function fetchAlertEpisodes(
     skip?: number;
     limit?: number;
     unresolvedOnly?: boolean;
+    resolvedOnly?: boolean;
     // The list's filters, asked of the server (api/recordFilters.ts).
     filter?: ListFilter;
   } = {},
 ): Promise<ListResponse<AlertEpisodeItem>> {
-  const { skip = 0, limit = 20, unresolvedOnly = false, filter } = options;
+  const {
+    skip = 0,
+    limit = 20,
+    unresolvedOnly = false,
+    resolvedOnly = false,
+    filter,
+  } = options;
 
   const query: Record<string, unknown> = {};
-  if (unresolvedOnly) {
+  if (unresolvedOnly && !resolvedOnly) {
     /*
      * Open episodes: in a state that is not resolved by the project's
      * rule (utils/resolvedState). A state placed after Resolved is not
@@ -32,6 +44,10 @@ export async function fetchAlertEpisodes(
      */
     query.currentAlertStateId = toStateIdsQuery(
       getUnresolvedStateIds(await fetchAlertEpisodeStates(projectId)),
+    );
+  } else if (resolvedOnly && !unresolvedOnly) {
+    query.currentAlertStateId = toStateIdsQuery(
+      getResolvedStateIds(await fetchAlertEpisodeStates(projectId)),
     );
   }
 
@@ -118,28 +134,48 @@ export async function fetchAlertEpisodeById(
   projectId: string,
   episodeId: string,
 ): Promise<AlertEpisodeItem | null> {
-  const response: AxiosResponse = await apiClient.post(
-    "/api/alert-episode/get-list?skip=0&limit=1",
-    {
-      query: { _id: episodeId },
-      select: {
-        _id: true,
-        title: true,
-        episodeNumber: true,
-        episodeNumberWithPrefix: true,
-        description: true,
-        rootCause: true,
-        createdAt: true,
-        alertCount: true,
-        currentAlertState: { _id: true, name: true, color: true },
-        alertSeverity: { _id: true, name: true, color: true },
+  const baseSelect: Record<string, unknown> = {
+    _id: true,
+    title: true,
+    episodeNumber: true,
+    episodeNumberWithPrefix: true,
+    description: true,
+    rootCause: true,
+    createdAt: true,
+    alertCount: true,
+    currentAlertState: { _id: true, name: true, color: true },
+    alertSeverity: { _id: true, name: true, color: true },
+  };
+
+  let response: AxiosResponse;
+  try {
+    response = await apiClient.post(
+      "/api/alert-episode/get-list?skip=0&limit=1",
+      {
+        query: { _id: episodeId },
+        select: { ...baseSelect, remediationNotes: true },
+        sort: {},
       },
-      sort: {},
-    },
-    {
-      headers: { tenantid: projectId },
-    },
-  );
+      {
+        headers: { tenantid: projectId },
+      },
+    );
+  } catch (err: unknown) {
+    if (!isRefusedSelect(err)) {
+      throw err;
+    }
+    response = await apiClient.post(
+      "/api/alert-episode/get-list?skip=0&limit=1",
+      {
+        query: { _id: episodeId },
+        select: baseSelect,
+        sort: {},
+      },
+      {
+        headers: { tenantid: projectId },
+      },
+    );
+  }
 
   /*
    * `null` for a row that is not there, and never `undefined`.

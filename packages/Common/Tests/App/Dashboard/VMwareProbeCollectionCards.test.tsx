@@ -16,13 +16,20 @@ import {
 } from "@testing-library/react";
 import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * A vCenter a probe collects, on its pages: the status card at the top of
  * its Overview (collecting, checking, or not collecting - why, and "Trust
  * this certificate" where that is the fix), and the Data Collection card on
  * its Settings page (how it is connected, and the switch between a probe
- * and the VMware agent).
+ * and the VMware agent). While it checks, the status card asks again every
+ * ten seconds only while its tab is shown (#12692).
  *
  * Only the network and the signed-in user's permissions are stubbed: the
  * permission gate is the real one.
@@ -92,6 +99,7 @@ jest.mock("../../../UI/Utils/User", () => {
 
 import VMwareCollectionStatusCard from "../../../../App/FeatureSet/Dashboard/src/Components/VMware/VMwareCollectionStatusCard";
 import VMwareDataCollectionCard from "../../../../App/FeatureSet/Dashboard/src/Components/VMware/VMwareDataCollectionCard";
+import { VMWARE_STATUS_POLL_INTERVAL_IN_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/VMware/VMwareProbeCollectionView";
 import Probe from "../../../Models/DatabaseModels/Probe";
 import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
 import OneUptimeDate from "../../../Types/Date";
@@ -161,7 +169,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 describe("the Overview's data collection card", () => {
@@ -321,6 +331,101 @@ describe("the Overview's data collection card", () => {
         "The probe collects this vCenter with its new settings within a minute.",
       ),
     ).toBeInTheDocument();
+  });
+
+  /*
+   * #12692: while it checked, the card asked every ten seconds on a
+   * setInterval of its own, on and on in a tab left hidden. It asks through
+   * useVisibilityAwareInterval now.
+   */
+  describe("checking, only while the tab is shown", () => {
+    const MINUTE_IN_MS: number = 60 * 1000;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      tickOnTheInterval();
+      stored = {
+        ...PROBE_COLLECTED,
+        collectionStatus: VMwareCollectionStatus.Pending,
+      };
+    });
+
+    test("asks again every ten seconds until the probe has answered, and then stops", async () => {
+      render(<VMwareCollectionStatusCard modelId={new ObjectID(VCENTER_ID)} />);
+      await flush();
+
+      expect(screen.getByText("Checking")).toBeInTheDocument();
+      const firstReads: number = getItemMock.mock.calls.length;
+
+      stored = {
+        ...PROBE_COLLECTED,
+        collectionStatus: VMwareCollectionStatus.Succeeded,
+      };
+
+      await advance(VMWARE_STATUS_POLL_INTERVAL_IN_MS - 1000);
+      expect(getItemMock.mock.calls.length).toBe(firstReads);
+      await advance(1000);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+      expect(screen.getByText("Collecting")).toBeInTheDocument();
+
+      await advance(VMWARE_STATUS_POLL_INTERVAL_IN_MS * 3);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+    });
+
+    test("hidden for an hour it reads nothing; shown again, once at once, and again ten seconds later", async () => {
+      render(<VMwareCollectionStatusCard modelId={new ObjectID(VCENTER_ID)} />);
+      await flush();
+
+      expect(screen.getByText("Checking")).toBeInTheDocument();
+      const firstReads: number = getItemMock.mock.calls.length;
+
+      await setTabVisibility("hidden");
+      await advance(60 * MINUTE_IN_MS);
+      expect(getItemMock.mock.calls.length).toBe(firstReads);
+
+      await setTabVisibility("visible");
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+
+      await advance(VMWARE_STATUS_POLL_INTERVAL_IN_MS - 1000);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+      await advance(1000);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 2);
+    });
+
+    test("a read that outlasts the ten seconds is left to land: none starts on top of it", async () => {
+      render(<VMwareCollectionStatusCard modelId={new ObjectID(VCENTER_ID)} />);
+      await flush();
+
+      const firstReads: number = getItemMock.mock.calls.length;
+      let answer: () => void = (): void => {};
+
+      getItemMock.mockImplementation((): Promise<unknown> => {
+        return new Promise((resolve: (value: unknown) => void) => {
+          answer = (): void => {
+            resolve(vcenter());
+          };
+        });
+      });
+
+      await advance(VMWARE_STATUS_POLL_INTERVAL_IN_MS);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+
+      // A minute goes by while it runs: not a read among it.
+      await advance(MINUTE_IN_MS);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 1);
+
+      getItemMock.mockImplementation(async (): Promise<unknown> => {
+        return vcenter();
+      });
+      await act(async () => {
+        answer();
+      });
+      await flush();
+
+      // The next ten seconds read once more, not the six it skipped.
+      await advance(VMWARE_STATUS_POLL_INTERVAL_IN_MS);
+      expect(getItemMock.mock.calls.length).toBe(firstReads + 2);
+    });
   });
 
   /*

@@ -13,10 +13,8 @@ import PermissionPicker, {
   PERMISSION_NOT_GRANTABLE_REASON,
 } from "../../../../UI/Components/Forms/Fields/PermissionPicker";
 import GrantablePermission from "../../../../UI/Utils/GrantablePermission";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import { getJestSpyOn } from "../../../Spy";
 
 let mockTranslations: Record<string, string> = {};

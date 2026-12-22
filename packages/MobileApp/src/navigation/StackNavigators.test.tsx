@@ -174,6 +174,9 @@ jest.mock("../screens/SecurityCaseDetailScreen", () => {
 jest.mock("../screens/IncidentEpisodeDetailScreen", () => {
   return mockScreenStub("screen-incident-episode-detail");
 });
+jest.mock("../screens/CreateIncidentScreen", () => {
+  return mockScreenStub("screen-create-incident");
+});
 
 jest.mock("../screens/MonitorsScreen", () => {
   return mockScreenStub("screen-monitors-list");
@@ -181,6 +184,14 @@ jest.mock("../screens/MonitorsScreen", () => {
 
 jest.mock("../screens/MonitorDetailScreen", () => {
   return mockScreenStub("screen-monitor-detail");
+});
+
+jest.mock("../screens/ScheduledMaintenanceListScreen", () => {
+  return mockScreenStub("screen-scheduled-maintenance-list");
+});
+
+jest.mock("../screens/ScheduledMaintenanceDetailScreen", () => {
+  return mockScreenStub("screen-scheduled-maintenance-detail");
 });
 
 jest.mock("../screens/OnCallOverviewScreen", () => {
@@ -335,6 +346,11 @@ const INCIDENTS_ROUTES: Record<keyof IncidentsStackParamList, TitledRoute> = {
     title: "Episode",
     keepsIosLargeTitle: false,
   },
+  CreateIncident: {
+    testID: "screen-create-incident",
+    title: "Declare Incident",
+    keepsIosLargeTitle: false,
+  },
 };
 
 const INBOX_ROUTES: Record<keyof InboxStackParamList, TitledRoute> = {
@@ -360,6 +376,7 @@ const INBOX_ROUTES: Record<keyof InboxStackParamList, TitledRoute> = {
     title: "Security case",
     keepsIosLargeTitle: false,
   },
+  CreateIncident: INCIDENTS_ROUTES.CreateIncident,
 };
 
 const MONITORS_ROUTES: Record<keyof MonitorsStackParamList, TitledRoute> = {
@@ -372,6 +389,17 @@ const MONITORS_ROUTES: Record<keyof MonitorsStackParamList, TitledRoute> = {
     testID: "screen-monitor-detail",
     params: { monitorId: "monitor-1", projectId: "project-1" },
     title: "Monitor",
+    keepsIosLargeTitle: false,
+  },
+  ScheduledMaintenanceList: {
+    testID: "screen-scheduled-maintenance-list",
+    title: "Scheduled Maintenance",
+    keepsIosLargeTitle: false,
+  },
+  ScheduledMaintenanceDetail: {
+    testID: "screen-scheduled-maintenance-detail",
+    params: { maintenanceId: "maintenance-1", projectId: "project-1" },
+    title: "Maintenance",
     keepsIosLargeTitle: false,
   },
 };

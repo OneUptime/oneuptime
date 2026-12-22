@@ -2,8 +2,8 @@
 
 /**
  * How a release of the OneUptime infrastructure agent is tracked once it is
- * out (agents/InfrastructureAgent/RELEASING.md): the "Infrastructure Agent
- * Release Status" workflow and the scripts it runs.
+ * out (Scripts/PackageManagers/README.md, "Checking a release"): the
+ * "Infrastructure Agent Release Status" workflow and the scripts it runs.
  *
  *   - Scripts/PackageManagers/ReleaseStatus.sh runs against a fake `gh` and a
  *     signed apt and yum site written here (served as file://), signed with
@@ -517,7 +517,7 @@ describe(`${SCRIPTS}/ReleaseStatus.sh`, () => {
     expect(result.summary).toBe(result.stdout);
     expect(result.summary).toContain(`### Infrastructure agent ${VERSION}`);
     expect(result.summary).toContain(
-      "https://github.com/OneUptime/oneuptime/blob/main/agents/InfrastructureAgent/RELEASING.md",
+      "https://github.com/OneUptime/oneuptime/blob/main/Scripts/PackageManagers/README.md",
     );
     // No HTTPS row for a site that is not on https.
     expect(Object.keys(result.rows)).not.toContain("HTTPS certificate");

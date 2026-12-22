@@ -23,6 +23,7 @@ const {
 } = require("../../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
 const common = path.join(repository, "packages/Common");
@@ -42,10 +43,7 @@ const port = Number(
 );
 
 const template = path.join(publicDashboard, "views/index.ejs");
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
 /*
  * What every index.ejs loads right after the runtime: left and right follow
  * the page's reading direction, so a Persian page (dir="rtl") is laid out as
@@ -55,10 +53,7 @@ const readingDirection = path.join(
   common,
   "UI/Styles/TailwindReadingDirection.js",
 );
-const inter = path.join(
-  common,
-  "Server/Static/Vendor/fonts/InterVariable.woff2",
-);
+const inter = path.join(common, "Static/Vendor/fonts/InterVariable.woff2");
 
 const configFor = (data) => {
   const config = createConfig({
@@ -244,8 +239,8 @@ async function main() {
       return;
     }
 
-    if (url.pathname === "/public-dashboard/assets/fonts/InterVariable.woff2") {
-      send(response, inter, "font/woff2");
+    // Inter, split by script, where the public dashboard's template's partials name it (#12399).
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
 

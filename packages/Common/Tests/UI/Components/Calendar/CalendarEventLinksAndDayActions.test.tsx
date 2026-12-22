@@ -7,6 +7,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  RenderResult,
   screen,
   within,
 } from "@testing-library/react";
@@ -125,6 +126,66 @@ describe("Calendar: an event's block", () => {
 
     expect(onEventClick).toHaveBeenCalledTimes(1);
     expect(onEventClick.mock.calls[0]![0]!.title).toBe("Database upgrade");
+  });
+
+  /*
+   * A page that draws its blocks with a new function on each render - the
+   * maintenance calendar's, marking the event whose summary is open - has
+   * each block drawn again where it is, never remounted: the summary is
+   * anchored to the button it was opened from, and was left on a button
+   * that had gone from the page, drawn but hidden (#12093).
+   */
+  test("drawn with a new function, a block is drawn again in place, not remounted", () => {
+    const events: Array<CalendarEvent> = [EVENT];
+
+    const drawnWith: (
+      isExpanded: boolean,
+    ) => (event: CalendarEvent) => ReactElement = (
+      isExpanded: boolean,
+    ): ((event: CalendarEvent) => ReactElement) => {
+      const drawEvent: (event: CalendarEvent) => ReactElement = (
+        event: CalendarEvent,
+      ): ReactElement => {
+        return (
+          <button
+            type="button"
+            data-testid="event-button"
+            aria-expanded={isExpanded}
+          >
+            {event.title}
+          </button>
+        );
+      };
+
+      return drawEvent;
+    };
+
+    const calendarDrawnWith: (isExpanded: boolean) => ReactElement = (
+      isExpanded: boolean,
+    ): ReactElement => {
+      return (
+        <CalendarElement
+          events={events}
+          defaultDate={october(15, 10)}
+          defaultCalendarView={DefaultCalendarView.Month}
+          onRangeChange={() => {}}
+          renderEventContent={drawnWith(isExpanded)}
+        />
+      );
+    };
+
+    const view: RenderResult = render(calendarDrawnWith(false));
+    const before: HTMLElement = screen.getByTestId("event-button");
+
+    expect(before).toHaveAttribute("aria-expanded", "false");
+
+    view.rerender(calendarDrawnWith(true));
+
+    const after: HTMLElement = screen.getByTestId("event-button");
+
+    expect(after).toBe(before);
+    expect(before.isConnected).toBe(true);
+    expect(after).toHaveAttribute("aria-expanded", "true");
   });
 });
 

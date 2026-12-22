@@ -186,6 +186,7 @@ const RumApplicationLogs: FunctionComponent<
        * "Service: <uuid>".
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`rum-application-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.RumApplication,

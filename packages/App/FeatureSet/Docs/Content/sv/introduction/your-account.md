@@ -24,6 +24,7 @@ Klicka på din bild uppe till höger i instrumentpanelen.
 | Post | Vad den gör |
 | --- | --- |
 | **Användarprofil** | Öppnar **Användarprofil**: ditt namn, din e-postadress, din tidszon, ditt språk, din bild och säkerheten för din inloggning. |
+| **Mina aviseringar och jour** | Öppnar **Användarinställningar** för det aktuella projektet: hur OneUptime når dig och när du larmas på jour. |
 | **Administratörspanel** | Öppnar Admin Dashboard. Bara huvudadministratörer för en självhostad installation ser den. |
 | **Tema** | Väljer instrumentpanelens tema: **Ljust**, **Mörkt** eller **System**, som är ljust eller mörkt beroende på hur din enhet är inställd. |
 | **Logga ut** | Loggar ut dig, direkt på varje OneUptime-server. Där din administratör har ställt in det loggar den även ut dig från din identitetsleverantör. |
@@ -59,13 +60,14 @@ Välj **Profilbild**, klicka på **Update Profile Picture** och ladda upp en bil
 
 ## Logga in säkert
 
-Fäll ut **Säkerhet** i sidomenyn i **Användarprofil**. Avsnittet har tre sidor.
+Fäll ut **Säkerhet** i sidomenyn i **Användarprofil**. Avsnittet har fyra sidor.
 
 | Sida | Vad den används till |
 | --- | --- |
 | **Lösenordshantering** | Ange ett nytt lösenord. |
 | **Passnycklar** | Logga in utan lösenord, med ditt fingeravtryck, ditt ansikte, skärmlåset eller en säkerhetsnyckel. |
 | **Tvåfaktorsautentisering** | Kräv ett andra steg efter lösenordet eller en länk via e-post: en kod från en app, eller en säkerhetsnyckel. |
+| **Aktiva sessioner** | Granska webbläsare och enheter som är inloggade på ditt konto just nu, återkalla en enskild session eller logga ut alla andra sessioner. |
 
 ### Byt lösenord
 

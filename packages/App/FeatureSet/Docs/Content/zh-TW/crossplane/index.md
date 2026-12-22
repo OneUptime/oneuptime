@@ -39,7 +39,7 @@ kubectl apply -f provider.yaml
 kubectl get providers.pkg.crossplane.io provider-oneuptime
 ```
 
-當 `INSTALLED` 和 `HEALTHY` 都顯示 `True` 時，提供者就在執行了。Docker Hub 上也有同一個套件：`docker.io/oneuptime/provider-oneuptime`。
+當 `INSTALLED` 和 `HEALTHY` 都顯示 `True` 時，提供者就在執行了。Docker Hub 上也有同一個套件：`docker.io/oneuptime/provider-oneuptime`；Upbound 上也有：`xpkg.upbound.io/oneuptime/provider-oneuptime`。[Upbound Marketplace](https://marketplace.upbound.io/providers/oneuptime/provider-oneuptime/) 收錄了它，並列出它管理的所有種類。
 
 ### 選擇版本
 

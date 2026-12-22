@@ -418,7 +418,7 @@ describe("the settings panel's Returns list", () => {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
 
     render(

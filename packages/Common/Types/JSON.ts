@@ -39,7 +39,7 @@ import Port from "./Port";
 import PositiveNumber from "./PositiveNumber";
 import StartAndEndTime from "./Time/StartAndEndTime";
 import Version from "./Version";
-import { BaseEntity } from "typeorm";
+import type DatabaseBaseModel from "../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DashboardViewConfig from "./Dashboard/DashboardViewConfig";
 import LessThanOrNull from "./BaseDatabase/LessThanOrNull";
 import GreaterThanOrNull from "./BaseDatabase/GreaterThanOrNull";
@@ -117,8 +117,8 @@ export type JSONValue =
   | Array<Date>
   | ObjectID
   | Array<ObjectID>
-  | BaseEntity
-  | Array<BaseEntity>
+  | DatabaseBaseModel
+  | Array<DatabaseBaseModel>
   | Name
   | Array<Name>
   | Email

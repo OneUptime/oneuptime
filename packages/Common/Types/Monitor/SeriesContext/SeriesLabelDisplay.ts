@@ -93,6 +93,8 @@ const FriendlyLabelNames: Record<string, string> = {
   process: "Process",
   // A systemd unit, as the collector's systemd receiver names it.
   "systemd.unit.name": "Unit",
+  // A bare-metal hardware component (PSU, drive, thermal sensor) from Redfish BMC.
+  "hw.id": "Hardware Component",
 
   /*
    * --- Proxmox ---
@@ -307,6 +309,15 @@ const FriendlyLabelNames: Record<string, string> = {
   srdf_group: "SRDF Group",
   component: "Component",
   description: "Description",
+  /*
+   * HPE 3PAR, Primera and Alletra 9000 (WSAPI) and HPE Alletra 6000 / Nimble
+   * (Nimble OS REST API): a CPG by `cpg`, a Remote Copy group by `rcg`, a
+   * Nimble replication partner by `partner`, and pools/volumes/hosts/hardware
+   * by the labels above.
+   */
+  cpg: "CPG",
+  rcg: "Remote Copy Group",
+  partner: "Replication Partner",
 
   // --- IoT ---
   "iot.fleet.name": "Fleet",
@@ -431,7 +442,17 @@ const FriendlyLabelNames: Record<string, string> = {
   "android.os.api_level": "Android API Level",
   region: "Region",
   "cloud.region": "Region",
+  "cloud.account.id": "Cloud Account",
   "cloud.availability_zone": "Zone",
+  "azuremonitor.resource_id": "Azure Resource",
+  "Dimensions.InstanceId": "EC2 Instance",
+  "Dimensions.DBInstanceIdentifier": "RDS Instance",
+  "Dimensions.FunctionName": "Lambda Function",
+  "Dimensions.LoadBalancer": "Load Balancer",
+  "Dimensions.LoadBalancerName": "Load Balancer",
+  project_id: "GCP Project",
+  instance_id: "GCP Instance",
+  database_id: "Cloud SQL Instance",
 };
 
 /*
@@ -488,10 +509,14 @@ const LabelPriority: Record<string, number> = {
   shelf: 25,
   destination_location: 25,
   message: 25,
-  // PowerMax: the pool, the group, the director or port, or the open alert.
+  // PowerMax & HPE: the pool/CPG, the group/partner, the component, or the open alert.
   srp: 25,
   storage_group: 25,
   srdf_group: 25,
+  cpg: 25,
+  rcg: 25,
+  pool: 25,
+  partner: 25,
   component: 25,
   description: 25,
   host: 30,
@@ -667,6 +692,17 @@ const LabelPriority: Record<string, number> = {
   "storage.array.name": 80,
   "storage.system": 85,
   "iot.fleet.name": 80,
+  "Dimensions.InstanceId": 25,
+  "Dimensions.DBInstanceIdentifier": 25,
+  "Dimensions.FunctionName": 25,
+  "Dimensions.LoadBalancer": 25,
+  "Dimensions.LoadBalancerName": 25,
+  "azuremonitor.resource_id": 25,
+  instance_id: 25,
+  database_id: 25,
+  "cloud.region": 75,
+  "cloud.account.id": 85,
+  project_id: 85,
   "k8s.pod.uid": 95,
   "container.id": 95,
   // After the device's name: a version, never what names the device.

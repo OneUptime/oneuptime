@@ -47,6 +47,7 @@ export const PERSONAL_NAMES: ReadonlySet<string> = new Set<string>([
   "emails",
   "emailAddress",
   "identifiedUserKey",
+  "identifiedUserKeys",
   "userKey",
   // A scrub rule's keyed tokens, and a text with them in place of its addresses.
   "token",

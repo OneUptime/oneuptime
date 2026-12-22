@@ -47,7 +47,7 @@ Miljønøglen er `aws_ecs|123456789012|us-east-1`. Opgave-ID'et navngiver en ins
 
 ## Vælg, hvordan telemetrien forlader opgaven
 
-| | Sidecar collector | SDK direct |
+| | Sidecar-collector | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | Ekstra container | `otel-collector` i hver opgave | Ingen |
 | CPU og hukommelse pr. opgave | Ja, fra receiveren `awsecscontainermetrics` | Nej |
@@ -65,7 +65,7 @@ De fleste teams bruger sidecar-collectoren: den stempler attributterne `cloud.*`
 > Tokenet er en hemmelighed. Gem det i AWS Secrets Manager, og referér til det fra opgavedefinitionen med `secrets` og `valueFrom`. Et token i en almindelig post under `environment` er synligt for alle, der kan læse opgavedefinitionen, og dukker op i hvert output fra `describe-task-definition` og hver CloudFormation-diff.
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ Hvis en kundeadministreret KMS-nøgle krypterer hemmeligheden, skal rollen også
 ### Føj indstillingerne til opgavedefinitionen
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar-collector
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → vælg familien → **Create new revision**.
 2. Under **Container - 1** (din applikation) skal du udfolde **Environment variables** og tilføje applikationsvariablerne nedenfor.
 3. **+ Add container**: navn `otel-collector`, image `otel/opentelemetry-collector-contrib:latest` (fastlås en version, når det virker), **Essential container: No**. Under **Docker configuration → Command** skal du angive `--config=env:OTEL_COLLECTOR_CONFIG`.

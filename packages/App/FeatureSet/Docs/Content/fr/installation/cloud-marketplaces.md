@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Fiche | Pas encore publique : [contactez-nous](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Pas encore publique : [contactez-nous](https://oneuptime.com/enterprise/demo) |
+| Fiche | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | S'exécute sur | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | Vous l'installez avec | Helm, depuis le registre de la fiche | Le portail Azure | La console Google Cloud |
 | OneUptime déclare avec | Le rôle IAM de son compte de service Kubernetes | L'identité managée qu'Azure attribue à l'installation | Le secret de déclaration que Google Cloud Marketplace crée pour le déploiement |
@@ -102,7 +102,13 @@ OneUptime commence par migrer sa base de données, ce qui prend quelques minutes
 kubectl get service --namespace <namespace>
 ```
 
-Le service dont le nom se termine par `-nginx` a une `EXTERNAL-IP` : créez pour votre nom de domaine un enregistrement DNS qui pointe vers cette adresse. Ouvrez le nom de domaine et inscrivez-vous. Le premier compte d'une nouvelle installation en devient l'administrateur principal, qui peut ouvrir le tableau de bord admin à `/admin`.
+Le service dont le nom se termine par `-nginx` a une `EXTERNAL-IP` : créez pour votre nom de domaine un enregistrement DNS qui pointe vers cette adresse. Le premier compte d'une nouvelle installation en devient l'administrateur principal, qui peut ouvrir le tableau de bord admin à `/admin`. Seul le lien d'inscription qui contient le jeton de configuration de l'installation peut le créer. Cette commande affiche le lien, avec le nom que vous avez donné à l'installation à la place de `<name>` :
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Ouvrez-le et inscrivez-vous.
 
 Dans l'heure, le libellé d'édition affiche l'Enterprise Edition, sous licence via votre place de marché. Les administrateurs principaux voient le libellé d'édition dans l'en-tête du tableau de bord admin et dans le pied de page du Dashboard.
 

@@ -1,3 +1,5 @@
+import StorageArrayCollectionErrorCode from "./StorageArrayCollectionErrorCode";
+
 /*
  * ONE PLATFORM A PROBE COLLECTS (#11004): what its management server is
  * called, where it listens, how often it is read, and the words of its
@@ -9,6 +11,11 @@
  * found by the Dashboard's i18n:extract where the platform's folder is a
  * source root (Common/Types/StorageArray/Platforms).
  */
+export interface StorageArrayProbeErrorAdvice {
+  title: string;
+  nextStep: string;
+}
+
 export interface StorageArrayProbeCollector {
   // The platform: its StorageArrayPlatform.storageSystem.
   storageSystem: string;
@@ -25,9 +32,10 @@ export interface StorageArrayProbeCollector {
   acceptedPaths: ReadonlyArray<string>;
   /*
    * The resource attribute of each array's batch that carries the array's
-   * own identifier (a PowerMax's Symmetrix ID). The server finds the
-   * array's row by it (StorageArray.systemId) and names the batch after
-   * that row, so an array renamed in OneUptime stays the same array.
+   * own identifier (a PowerMax's Symmetrix ID, an HPE array's serial number).
+   * The server finds the array's row by it (StorageArray.systemId) and names
+   * the batch after that row, so an array renamed in OneUptime stays the same
+   * array.
    */
   arrayIdentityAttribute: string;
   /*
@@ -66,5 +74,34 @@ export interface StorageArrayProbeCollector {
     namePlaceholder: string;
     nameDescription: string;
     intervalDescription: string;
+    // Step 1 title in the Connect / Edit form ("Unisphere", "HPE Array").
+    stepTitle?: string | undefined;
+    // Placeholder for the optional Description field under More fields.
+    descriptionPlaceholder?: string | undefined;
+    // Label for the server/API version shown on the Data Collection card.
+    versionLabel?: string | undefined;
+    // Headline on Data Collection while collecting successfully.
+    collectingTitle?: string | undefined;
+    // Headline on Data Collection before the probe finishes its first collection.
+    checkingTitle?: string | undefined;
+    // Headline while a connection test is running on the probe.
+    testRunningTitle?: string | undefined;
+    // Description of the Connection detail card on ConnectionView.
+    connectionCardDescription?: string | undefined;
+    // Description of the Test Connection modal on ConnectionView.
+    savedTestDescription?: string | undefined;
+    // Description of the Arrays card on ConnectionView.
+    arraysCardDescription?: string | undefined;
+    // Description on StorageArrayCollectedByCard when no connection lists this array.
+    noConnectionDescription?: string | undefined;
   };
+  /*
+   * Platform-specific wording for connection/collection error codes where the
+   * generic advice would name another vendor's port, API or role.
+   */
+  errorAdvice?:
+    | Partial<
+        Record<StorageArrayCollectionErrorCode, StorageArrayProbeErrorAdvice>
+      >
+    | undefined;
 }

@@ -146,3 +146,25 @@ export const startVisitorTranslation: (
 
   return language;
 };
+
+export const getCurrentVisitorLanguage: () => string = (): string => {
+  return i18n.resolvedLanguage || i18n.language || "en";
+};
+
+export const onVisitorLanguageChanged: (
+  listener: (language: string) => void,
+) => () => void = (listener: (language: string) => void): (() => void) => {
+  i18n.on?.("languageChanged", listener);
+
+  return (): void => {
+    i18n.off?.("languageChanged", listener);
+  };
+};
+
+export const changeVisitorLanguage: (code: string) => Promise<void> = async (
+  code: string,
+): Promise<void> => {
+  if (typeof i18n.changeLanguage === "function") {
+    await i18n.changeLanguage(code);
+  }
+};

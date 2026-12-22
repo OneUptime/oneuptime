@@ -31,7 +31,7 @@ La scheda **Cosa crea ogni invio** contiene la scelta che hai fatto quando hai c
 - **Avviso** — ogni invio crea un avviso, così i suoi proprietari vengono informati senza dichiarare un incidente. Usalo per gli avvertimenti e le cose da controllare.
 - **Manutenzione programmata** — ogni invio programma un evento di manutenzione. Usalo per le richieste di modifica e di manutenzione.
 
-**Avviso** viene offerto solo a chi può creare avvisi: vedi [Autorizzazioni](/docs/forms/index#autorizzazioni). Scegliere un'altra opzione ti chiede una conferma, perché il modulo cambia con essa:
+Ogni opzione viene offerta solo a chi può creare quel tipo di elemento: vedi [Autorizzazioni](/docs/forms/index#autorizzazioni). Scegliere un'altra opzione ti chiede una conferma, perché il modulo cambia con essa:
 
 - Il titolo, la descrizione e le etichette restano collegati: ogni tipo di record li ha. Tra un incidente e un evento di manutenzione restano collegati anche i monitor. Un avviso ha le sue gravità e un solo monitor, quindi una domanda sulla gravità o sui monitor non mantiene il suo collegamento passando a un avviso o da un avviso.
 - Ogni altra domanda collegata — una gravità, una scelta di monitor o di pagina di stato, un campo personalizzato del tipo precedente — diventa una domanda propria del modulo, con lo stesso testo, la cui risposta viene elencata nella nota privata.

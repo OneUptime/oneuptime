@@ -113,6 +113,21 @@ const mockSecurity: { current: SecurityCasesAvailability } = {
   },
 };
 
+const mockCategoryCounts: {
+  current: { incidents: number; alerts: number; security: number };
+} = { current: { incidents: 0, alerts: 0, security: 0 } };
+
+jest.mock("../hooks/useInboxBadgeCount", () => {
+  const actual: typeof import("../hooks/useInboxBadgeCount") =
+    jest.requireActual("../hooks/useInboxBadgeCount");
+  return {
+    ...actual,
+    useInboxCategoryCounts: () => {
+      return mockCategoryCounts.current;
+    },
+  };
+});
+
 jest.mock("../hooks/useSecurityCases", () => {
   return {
     useSecurityCasesAvailability: () => {
@@ -474,13 +489,13 @@ describe("Categories of products the server switched off", () => {
     jest.restoreAllMocks();
   });
 
-  test("Incidents off: no Incidents tab, and the Inbox opens on Alerts", async () => {
+  test("Incidents off: hides the single-tab strip and opens directly on Alerts", async () => {
     await switchOff([AppProduct.Incidents]);
 
     await renderInbox();
 
+    expect(screen.queryByLabelText("Inbox categories")).toBeNull();
     expect(screen.queryByRole("tab", { name: "Incidents" })).toBeNull();
-    expect(isSelected(tab("alerts"))).toBe(true);
     expect(screen.getByText("Alerts list (embedded)")).toBeTruthy();
     expect(screen.queryByText(/Incidents list/)).toBeNull();
   });
@@ -491,8 +506,9 @@ describe("Categories of products the server switched off", () => {
 
     await renderInbox();
 
+    expect(screen.queryByLabelText("Inbox categories")).toBeNull();
     expect(screen.queryByRole("tab", { name: "Alerts" })).toBeNull();
-    expect(isSelected(tab("incidents"))).toBe(true);
+    expect(screen.getByText("Incidents list (embedded)")).toBeTruthy();
   });
 
   test("Security Events off: no Security for anybody, a case's push included", async () => {
@@ -541,15 +557,16 @@ describe("Categories of products the server switched off", () => {
 });
 
 describe("Choosing a category", () => {
-  test("tapping the other tab switches the list and resets its segment and filter", async () => {
+  test("tapping the other tab switches the list while preserving each category's own filters", async () => {
     await renderInbox();
 
     await fireEvent.press(tab("alerts"));
 
     expect(mockSetParams).toHaveBeenCalledWith({
       initialView: "alerts",
-      initialSegment: "alerts",
-      initialFilter: "all",
+      initialSegment: undefined,
+      initialFilter: undefined,
+      initialCaseFilter: undefined,
     });
   });
 
@@ -593,8 +610,9 @@ describe("Choosing a category", () => {
     await fireEvent.press(tab("alerts"));
     expect(mockSetParams).toHaveBeenLastCalledWith({
       initialView: "alerts",
-      initialSegment: "alerts",
-      initialFilter: "all",
+      initialSegment: undefined,
+      initialFilter: undefined,
+      initialCaseFilter: undefined,
     });
 
     // The params land; the open incident must not pull the list back.
@@ -651,14 +669,15 @@ describe("How the tabs are drawn", () => {
 
     expect(screen.getByText("Incidents")).toHaveStyle({
       color: lightColors.actionPrimary,
-      fontWeight: "700",
+      fontWeight: "600",
     });
     expect(screen.getByText("Alerts")).toHaveStyle({
       color: lightColors.textSecondary,
+      fontWeight: "500",
     });
     expect(indicator("incidents")).toHaveStyle({
       backgroundColor: lightColors.actionPrimary,
-      height: 3,
+      height: 2,
     });
     expect(indicator("alerts")).toHaveStyle({
       backgroundColor: "transparent",
@@ -753,5 +772,32 @@ describe("In dark mode", () => {
       },
     );
     expect(white).toHaveLength(0);
+  });
+});
+
+describe("Inbox polish (#11954)", () => {
+  afterEach(() => {
+    resetWindowSize();
+    mockCategoryCounts.current = { incidents: 0, alerts: 0, security: 0 };
+  });
+
+  test("keeps the Declare action accessible even when a compact-height pane hides the big title", async () => {
+    setWindowSize({ width: 840, height: 420 });
+
+    await renderInbox();
+
+    expect(screen.queryByRole("header", { name: "Inbox" })).toBeNull();
+    expect(screen.getByTestId("declare-incident-button")).toBeTruthy();
+  });
+
+  test("shows active count badges on category tabs when items need attention", async () => {
+    mockCategoryCounts.current = { incidents: 3, alerts: 12, security: 0 };
+
+    await renderInbox();
+
+    expect(screen.getByTestId("inbox-category-incidents-count")).toBeTruthy();
+    expect(screen.getByText("3")).toBeTruthy();
+    expect(screen.getByTestId("inbox-category-alerts-count")).toBeTruthy();
+    expect(screen.getByText("12")).toBeTruthy();
   });
 });

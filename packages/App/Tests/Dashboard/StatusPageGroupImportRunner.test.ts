@@ -51,6 +51,8 @@ const makeRow: MakeRowFunction = (
     rowAxisValues: "",
     columnAxisLabel: "",
     columnAxisValues: "",
+    statusAggregation: undefined,
+    offlineThresholdPercent: undefined,
     ...overrides,
   };
 };

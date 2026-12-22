@@ -91,6 +91,7 @@ describe("GlobalConfigUtil's canSendEmail", () => {
       disableUserProjectCreation: true,
       disablePushNotifications: true,
       canSendEmail: false,
+      canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
     });
 
@@ -98,6 +99,7 @@ describe("GlobalConfigUtil's canSendEmail", () => {
       disableUserProjectCreation: false,
       disablePushNotifications: false,
       canSendEmail: true,
+      canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
     });
   });

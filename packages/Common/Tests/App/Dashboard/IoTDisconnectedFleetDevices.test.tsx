@@ -776,16 +776,15 @@ describe("the fleet's side menu", () => {
       summary: { deviceCount: number; onlineDeviceCount: number },
     ) => {
       fleetStatus = state;
-      const post: jest.SpyInstance = getJestSpyOn(
-        API,
-        "post",
-      ).mockImplementation(async (): Promise<HTTPResponse<JSONObject>> => {
-        return new HTTPResponse<JSONObject>(
-          200,
-          { ...summary, countsByKind: { Device: summary.deviceCount } },
-          {},
-        );
-      });
+      const post: jest.Spied<typeof API.post> = jest
+        .spyOn(API, "post")
+        .mockImplementation(async (): Promise<HTTPResponse<JSONObject>> => {
+          return new HTTPResponse<JSONObject>(
+            200,
+            { ...summary, countsByKind: { Device: summary.deviceCount } },
+            {},
+          );
+        });
 
       const path: string = `/iot/${FLEET_ID}`;
       // Where the breadcrumbs read the page from; the router serves it.

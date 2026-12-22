@@ -168,7 +168,7 @@ OneUptime besvarer hver levering, som Firehose forventer:
 | `402` | Projektet kan ikke faktureres for telemetri | Sender den igen i op til en time |
 | `403` | Forbindelsen er slået fra, eller projektet kan ikke tage imod telemetri | Sender den igen i op til en time |
 | `413` | Anmodningen er større end 4 MiB, eller fylder pakket ud mere end 32 MiB | Gemmer den i bucketen |
-| `429` | Forbindelsens streams sendte mere end 600 leveringer på et minut | Sender den igen senere |
+| `429` | Forbindelsens streams sendte mere end 600 leveringer på et minut, eller OneUptime er stadig ved at gemme telemetri, der blev sendt tidligere | Sender den igen senere |
 
 ## Fejlfinding
 

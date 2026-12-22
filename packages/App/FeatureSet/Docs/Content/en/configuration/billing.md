@@ -82,8 +82,7 @@ On the **Payment Methods** card, click **Add Payment Method**.
 Enter the payment details and click **Save payment method**. The method you add becomes the default, and adding one turns on pay-as-you-go usage. It does not change your plan.
 :::
 
-- **Set as Default** makes another method on the list the one invoices are charged to.
-- **Re-sync Autopay**, on the default method, fixes a renewal that still charges an older card.
+- **Set as Default** makes another method on the list the one invoices and subscription renewals are charged to.
 - The project keeps at least one payment method: add another before you delete the last one.
 
 ## Billing address and invoice email

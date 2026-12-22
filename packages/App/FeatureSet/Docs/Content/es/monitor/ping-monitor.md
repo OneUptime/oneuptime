@@ -11,7 +11,7 @@ Un monitor de ping comprueba que un host responde al ping (solicitudes de eco IC
 
 ## Cómo funciona
 
-En cada comprobación, una sonda envía cinco solicitudes de eco al host. Si vuelve al menos una respuesta, el host está en línea, y la sonda registra el tiempo medio de ida y vuelta como tiempo de respuesta, junto con la pérdida de paquetes, el jitter y las respuestas más rápida y más lenta. Si no vuelve ninguna respuesta, la sonda lo intenta de nuevo, hasta el número de reintentos que permita. Después, OneUptime pasa el resultado por los criterios del monitor.
+En cada comprobación, una sonda envía cinco solicitudes de eco al host, separadas por un quinto de segundo. Si vuelve al menos una respuesta, el host está en línea, y la sonda registra el tiempo medio de ida y vuelta como tiempo de respuesta, junto con la pérdida de paquetes, el jitter y las respuestas más rápida y más lenta. Si no vuelve ninguna respuesta, la sonda lo intenta de nuevo, hasta el número de reintentos que permita. Después, OneUptime pasa el resultado por los criterios del monitor.
 
 ```mermaid title="Una comprobación de un host"
 flowchart TB
@@ -68,7 +68,7 @@ Conserve o cambie las **Sondas** y el **Intervalo de monitoreo** (empieza en **C
 | Campo | Predeterminado | Qué introducir |
 | --- | --- | --- |
 | **Nombre de host o dirección IP** | Ninguno | El host al que hacer ping, como `example.com`, `192.168.1.1` o `2001:db8::1`. Un nombre de host se resuelve en cada comprobación, así que el monitor sigue los cambios de DNS. |
-| **Tiempo de espera de la solicitud (segundos)** (en **Más campos**) | `60` | Cuánto esperar una respuesta en cada intento. El máximo es de 60 segundos. |
+| **Tiempo de espera de la solicitud (segundos)** (en **Más campos**) | `5` | Cuánto esperar una respuesta en cada intento, después de su última solicitud de eco. El máximo es de 60 segundos. |
 | **Reintentos en caso de fallo** (en **Más campos**) | El predeterminado de la sonda, normalmente `3` | Cuántas veces reintentar un intento fallido. El máximo es 3. |
 
 **Reintentos en caso de fallo** cuenta los reintentos _después_ del primer intento, así que `0` ejecuta la comprobación una vez y `2` hasta tres veces. Si se deja en blanco, usa el valor predeterminado de la sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` de la sonda indique otra cosa. Cada fallo se reintenta, incluidos los tiempos de espera agotados, con una pausa de un segundo entre intentos. Una comprobación correcta cuyas respuestas tardaron más de 10 segundos también se vuelve a comprobar.
@@ -139,6 +139,8 @@ Para alertar solo cuando la latencia se mantiene alta, active **Evaluar estos cr
 
 :::details El host funciona, pero el monitor dice que está sin conexión
 El host, o un cortafuegos delante de él, no responde a las solicitudes de eco ICMP de la sonda. Muchos servidores y redes en la nube descartan el ping de forma predeterminada. Permita las solicitudes de eco ICMP desde las sondas, o vigile en su lugar un servicio del host con un [monitor de puerto](/docs/monitor/port-monitor). **Ruta de red en el momento del fallo**, en la comprobación fallida, muestra hasta dónde llegó la ruta.
+
+Si el resultado de la comprobación muestra **Comprobado con**, la sonda no pudo enviar pings y comprobó en su lugar el puerto TCP `80`, así que un host que responde a los pings pero no tiene nada en el puerto `80`, como un router, aparece como sin conexión. Ejecute el monitor en una sonda que pueda enviar pings.
 :::
 
 :::details La comprobación falla con «This probe could not resolve» para el host
@@ -147,6 +149,8 @@ El servidor DNS de la sonda no conoce el nombre de host. Revise el nombre, o int
 
 :::details La pérdida de paquetes y el jitter están vacíos
 La sonda que ejecutó la comprobación no puede enviar pings, así que comprobó en su lugar el puerto TCP `80`, que no mide ninguno de los dos. Ejecute el monitor en una sonda que tenga permiso para enviar ICMP.
+
+El resultado de la comprobación lo indica en **Comprobado con**, con el motivo de la sonda. Para devolver los pings a una [sonda personalizada](/docs/probe/custom-probe), conceda a su contenedor `CAP_NET_RAW` o defina `net.ipv4.ping_group_range` y, después, reiníciela; donde su red bloquee ICMP, permita el ICMP saliente desde ella. La página de la sonda muestra en **Autocomprobaciones** si puede enviar pings. Una sonda global la ejecuta quien administra su servidor de OneUptime, no su proyecto, así que su resultado no da ningún motivo: elija otra sonda en **Configuración → Sondas e intervalo**, como una sonda personalizada que pueda enviar pings.
 :::
 
 ## Próximos pasos

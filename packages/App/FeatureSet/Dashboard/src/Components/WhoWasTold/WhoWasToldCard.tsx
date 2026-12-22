@@ -35,7 +35,7 @@ import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
-  WHO_WAS_TOLD_REFRESH_INTERVAL_IN_MS,
+  getWhoWasToldRefreshInterval,
   WhoWasToldChannelGroup,
   WhoWasToldNotification,
   WhoWasToldPage,
@@ -99,9 +99,11 @@ import React, {
  * page reached them (the policy, the level, the team or schedule) and by
  * what; a failure says why, as its log says it.
  *
- * Live: while the record is open it is read again every few seconds and
- * whenever the record changes (its live updates), never while the tab is
- * hidden. What the reader may not read is counted, never named.
+ * Live: while the record is open it is read again on its own - every few
+ * seconds in its first minutes, once a minute after them - and whenever the
+ * record itself changes (its own live updates, never another record's),
+ * never while the tab is hidden (#12435). What the reader may not read is
+ * counted, never named.
  */
 
 export interface ComponentProps {
@@ -109,10 +111,18 @@ export interface ComponentProps {
   recordId: ObjectID;
   // Read again while it is open: pages go out and are answered over minutes.
   isLive: boolean;
+  /*
+   * When the record was created: it is read again often in its first
+   * minutes, when most of its pages go out, and once a minute after them.
+   * Not known yet, it is read as a new record is.
+   */
+  recordCreatedAt?: Date | undefined;
   // Changes when the page did something that tells people: read again then.
   refreshToken?: number | string | undefined;
-  // For tests: how often to read again while it is open.
+  // For tests: how often to read again in the record's first minutes.
   refreshIntervalInMs?: number | undefined;
+  // For tests: how often to read again after them.
+  laterRefreshIntervalInMs?: number | undefined;
 }
 
 type LoadState =
@@ -973,9 +983,14 @@ const WhoWasToldCard: FunctionComponent<ComponentProps> = (
     void load();
   }, [load, props.refreshToken]);
 
-  // The record changed - its state, its owners: read again.
+  /*
+   * The record changed - its state, its owners: read again. This record's
+   * own changes alone (#12435): in an incident storm another incident
+   * changes every few seconds, and none of them changes this answer.
+   */
   useLiveRefresh({
     modelTypes: isAlert ? [Alert] : [Incident],
+    modelId: props.recordId,
     isEnabled: props.isLive,
     getTenantId: () => {
       return ProjectUtil.getCurrentProjectId();
@@ -983,11 +998,18 @@ const WhoWasToldCard: FunctionComponent<ComponentProps> = (
     refresh: load,
   });
 
+  // When the record was created, as the next wait is worked out.
+  const createdAtRef: React.MutableRefObject<Date | undefined> = useRef<
+    Date | undefined
+  >(props.recordCreatedAt);
+  createdAtRef.current = props.recordCreatedAt;
+
   /*
-   * While it is open, read again every few seconds: a page goes out, an SMS
-   * is delivered, a call rings out and is answered over the first minutes,
-   * and none of those announces itself. Never while the tab is hidden: it
-   * reads once when it is looked at again.
+   * While it is open, read again on its own: a page goes out, an SMS is
+   * delivered, a call rings out and is answered, and none of those announces
+   * itself. Every few seconds in the record's first minutes, when most of
+   * that happens, then once a minute (getWhoWasToldRefreshInterval). Never
+   * while the tab is hidden: it reads once when it is looked at again.
    */
   useEffect(() => {
     if (!props.isLive) {
@@ -995,15 +1017,29 @@ const WhoWasToldCard: FunctionComponent<ComponentProps> = (
     }
 
     let hasMissedTick: boolean = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const interval: ReturnType<typeof setInterval> = setInterval((): void => {
-      if (isTabHidden()) {
-        hasMissedTick = true;
-        return;
-      }
+    const schedule: () => void = (): void => {
+      timer = setTimeout(
+        (): void => {
+          if (isTabHidden()) {
+            hasMissedTick = true;
+          } else {
+            void load();
+          }
 
-      void load();
-    }, props.refreshIntervalInMs || WHO_WAS_TOLD_REFRESH_INTERVAL_IN_MS);
+          schedule();
+        },
+        getWhoWasToldRefreshInterval({
+          createdAt: createdAtRef.current,
+          now: OneUptimeDate.getCurrentDate(),
+          intervalInMs: props.refreshIntervalInMs,
+          laterIntervalInMs: props.laterRefreshIntervalInMs,
+        }),
+      );
+    };
+
+    schedule();
 
     const onVisibilityChange: () => void = (): void => {
       if (!isTabHidden() && hasMissedTick) {
@@ -1017,13 +1053,20 @@ const WhoWasToldCard: FunctionComponent<ComponentProps> = (
     }
 
     return () => {
-      clearInterval(interval);
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
 
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [props.isLive, load, props.refreshIntervalInMs]);
+  }, [
+    props.isLive,
+    load,
+    props.refreshIntervalInMs,
+    props.laterRefreshIntervalInMs,
+  ]);
 
   const tryAgain: () => void = (): void => {
     setState({ status: "loading" });

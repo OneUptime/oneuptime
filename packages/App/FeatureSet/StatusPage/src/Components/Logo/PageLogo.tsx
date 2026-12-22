@@ -1,7 +1,6 @@
-import { STATUS_PAGE_API_URL } from "../../Utils/Config";
 import StatusPageUtil from "../../Utils/StatusPage";
+import { getStatusPageImageUrl } from "../../Utils/StatusPageImages";
 import LogoPlate from "./LogoPlate";
-import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
 import React, { CSSProperties, FunctionComponent, ReactElement } from "react";
 
@@ -14,23 +13,10 @@ import React, { CSSProperties, FunctionComponent, ReactElement } from "react";
  * where the page has one - its logo for the dark theme from
  * /dark-theme-logo, shown instead (LogoPlate). Without a dark theme logo the
  * logo sits on its light backdrop there, as it always did. A page with
- * neither draws nothing.
+ * neither draws nothing. Each is asked for at the address the page's header
+ * asks for it at (getStatusPageImageUrl), so a browser fetches it once for
+ * both.
  */
-
-export type StatusPageLogoRoute = "logo" | "dark-theme-logo";
-
-// Where the page's logo, or its dark theme one, is read from.
-export const getStatusPageLogoUrl: (data: {
-  route: StatusPageLogoRoute;
-  statusPageId: string;
-}) => string = (data: {
-  route: StatusPageLogoRoute;
-  statusPageId: string;
-}): string => {
-  return URL.fromString(STATUS_PAGE_API_URL.toString())
-    .addRoute(`/${data.route}/${data.statusPageId}`)
-    .toString();
-};
 
 export const PAGE_LOGO_STYLE: CSSProperties = {
   height: "70px",
@@ -70,11 +56,13 @@ const PageLogo: FunctionComponent<ComponentProps> = (
         hasDarkThemeLogo ? (
           <img
             style={PAGE_LOGO_STYLE}
-            src={getStatusPageLogoUrl({
+            src={getStatusPageImageUrl({
               route: "dark-theme-logo",
               statusPageId: statusPageId,
+              fileId: props.darkThemeLogoFileId?.toString(),
             })}
             alt={props.altText || ""}
+            decoding="async"
           />
         ) : undefined
       }
@@ -82,11 +70,13 @@ const PageLogo: FunctionComponent<ComponentProps> = (
       {hasLogo ? (
         <img
           style={PAGE_LOGO_STYLE}
-          src={getStatusPageLogoUrl({
+          src={getStatusPageImageUrl({
             route: "logo",
             statusPageId: statusPageId,
+            fileId: props.logoFileId?.toString(),
           })}
           alt={props.altText || ""}
+          decoding="async"
         />
       ) : undefined}
     </LogoPlate>

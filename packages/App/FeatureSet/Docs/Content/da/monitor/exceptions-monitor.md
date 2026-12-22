@@ -170,7 +170,7 @@ Ud over hvor mange undtagelser der skete, kan en undtagelse-monitor advare ved d
 | --- | --- |
 | **Nye undtagelser** | Matchende undtagelser, der ses for første gang og hverken er løst eller arkiveret. |
 | **Genopståede undtagelser** | Matchende undtagelser, du har løst, som kom tilbage og stadig er åbne. |
-| **Stigning i undtagelser (i %)** | Hvor langt antallet af matchende undtagelser ligger over det sædvanlige: dagen før vinduet, pr. vindue af samme længde, mindst én. Ti undtagelser efter en rolig dag giver 900 %. |
+| **Stigning i undtagelser (i %)** | Hvor langt antallet af matchende undtagelser ligger over det sædvanlige: dagen før vinduet, pr. vindue af samme længde, mindst én. Ti undtagelser efter en rolig dag giver 900 %. En undtagelse, der når OneUptime mere end ti minutter efter, at den skete, fx et nedbrud, som en app sender, næste gang den åbnes, tæller med i det sædvanlige inden for en time. |
 
 Nye og tilbagevendte undtagelser filtreres efter tjeneste, undtagelsestype, miljø og meddelelse og også efter infrastrukturentitet: en undtagelse tæller med, når en af dens forekomster i vinduet kom fra en af de valgte entiteter.
 

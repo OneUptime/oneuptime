@@ -28,6 +28,12 @@ enum SecurityEventConnectorProvider {
    * Local API.
    */
   CrowdSec = "crowdsec",
+  /*
+   * NeuVector (#11811): its runtime alerts and CVE scan reports arrive
+   * through its JSON webhook rather than a poll, and container quarantine
+   * acts through its controller REST API.
+   */
+  NeuVector = "neuvector",
 }
 
 export default SecurityEventConnectorProvider;
@@ -45,6 +51,7 @@ export const AllSecurityEventConnectorProviders: Array<SecurityEventConnectorPro
     SecurityEventConnectorProvider.GoogleWorkspace,
     SecurityEventConnectorProvider.Cloudflare,
     SecurityEventConnectorProvider.CrowdSec,
+    SecurityEventConnectorProvider.NeuVector,
     SecurityEventConnectorProvider.GoogleSecOps,
   ];
 

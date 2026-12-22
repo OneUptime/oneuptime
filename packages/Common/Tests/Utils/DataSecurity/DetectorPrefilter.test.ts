@@ -981,9 +981,17 @@ describe("every type found by its value, read as a URL writes it (#11340)", () =
   const PLAIN: ReadonlyArray<string> = [
     "GET /health returned 200 in 12ms for the checkout service",
     "2026-10-27T10:15:02+00:00 GET /health returned 200 in 12ms",
+    "at 12:30",
+    "took 10:15 minutes",
   ];
 
   test.each([
+    ["ip-address", "2001:db8::1"],
+    ["ip-address", "2001::1"],
+    ["ip-address", "[2001:db8::1]:443"],
+    ["ip-address", "2001%3Adb8%3A%3A1"],
+    ["ip-address", "2001:0db8:85a3:0000:0000:8a2e:0370:7334"],
+    ["ip-address", "0:0:0:0:0:ffff:192.0.2.1"],
     ["mac-address", "mac=00%3A1a%3A2b%3A3c%3A4d%3A5e"],
     ["geolocation", "ll=37.77490%2C-122.41940"],
     ["geolocation", "ll=37.77490%2C+-122.41940"],
@@ -1009,6 +1017,7 @@ describe("every type found by its value, read as a URL writes it (#11340)", () =
   });
 
   test.each([
+    "ip-address",
     "mac-address",
     "geolocation",
     "vehicle-identification-number",

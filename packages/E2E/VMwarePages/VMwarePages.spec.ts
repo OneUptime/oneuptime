@@ -1152,7 +1152,7 @@ test.describe("a virtual machine's page", () => {
       "[VMware] VM Memory Swapping - vcenter-prod",
     );
     await expect(page.getByTestId("vmware-vm-alerts-turn-on")).toHaveText(
-      "Turn on 7 alerts",
+      "Turn on 8 alerts",
     );
     await screenshot(page, "vm-db-primary");
 

@@ -4,18 +4,20 @@ import {
 } from "../../Utils/LiveProjects";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-/*
- * import SearchBox from './SearchBox';
- * import Notifications from './Notifications';
- */
+import { getUnresolvedExceptionsListRoute } from "../../Utils/ExceptionsCoveringTimeRange";
 import AskAI from "./AskAI";
 import Help from "./Help";
+import QuickCreate from "./QuickCreate";
 import Search from "./Search";
 import Logo from "./Logo";
 import ProjectPicker from "./ProjectPicker";
 import Upgrade from "./Upgrade";
 import UserProfile from "./UserProfile";
 import { listenToHeaderCountChanges } from "./HeaderLiveCounts";
+import {
+  ActiveIncidentsView,
+  getActiveIncidentsRoute,
+} from "../Incident/ActiveIncidentsView";
 import SubscriptionPlan from "Common/Types/Billing/SubscriptionPlan";
 import OneUptimeDate from "Common/Types/Date";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -41,7 +43,8 @@ import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import IsNull from "Common/Types/BaseDatabase/IsNull";
+import { getUnresolvedExceptionsClauses } from "Common/Types/Telemetry/UnresolvedExceptions";
+import { DASHBOARD_HEADER_COUNTS_ROUTE } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
 import ObjectID from "Common/Types/ObjectID";
 import ProductKey from "Common/Types/Product/ProductKey";
@@ -82,7 +85,6 @@ import OnCallLookupFailedLine from "./OnCallLookupFailedLine";
 import { getBellItemsOnServer } from "./BellItemsOnServer";
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
-import CurrentOnCallPolicyModal from "../OnCallPolicy/CurrentOnCallPolicyModal";
 import useNotificationSetupNudge, {
   NotificationSetupNudgeState,
 } from "./useNotificationSetupNudge";
@@ -137,6 +139,14 @@ export const FROM_TABLET_WIDTH_CLASS_NAME: string =
 export const FROM_LAPTOP_WIDTH_CLASS_NAME: string =
   "max-lg:hidden items-center lg:flex";
 
+const readNonNegativeCount: (value: unknown) => number = (
+  value: unknown,
+): number => {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+};
+
 const DashboardHeader: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -158,9 +168,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   const [unresolvedExceptionsCount, setUnresolvedExceptionsCount] =
     useState<number>(0);
   const [aiInsightsCount, setAiInsightsCount] = useState<number>(0);
-
-  const [showCurrentOnCallPolicyModal, setShowCurrentOnCallPolicyModal] =
-    useState<boolean>(false);
 
   const fetchIncidentsCount: PromiseVoidFunction =
     useCallback(async (): Promise<void> => {
@@ -313,23 +320,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
 
     countRefreshesRef.current = refreshes;
 
-    // Initial fetch of counts
-    fetchIncidentsCount().catch(() => {
-      // ignore
-    });
-    fetchAlertsCount().catch(() => {
-      // ignore
-    });
-    fetchAlertEpisodesCount().catch(() => {
-      // ignore
-    });
-    fetchIncidentEpisodesCount().catch(() => {
-      // ignore
-    });
-    fetchInvitationsCount().catch(() => {
-      // ignore
-    });
-
     return () => {
       countRefreshesRef.current = null;
       refreshes.incidents.stop();
@@ -342,7 +332,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     fetchAlertsCount,
     fetchAlertEpisodesCount,
     fetchIncidentEpisodesCount,
-    fetchInvitationsCount,
   ]);
 
   /*
@@ -403,20 +392,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     };
   }, [countSubscriptionKey]);
 
-  const [
-    currentOnCallDutyEscalationPolicyUser,
-    setCurrentOnCallDutyEscalationPolicyUser,
-  ] = useState<Array<OnCallDutyPolicyEscalationRuleUser>>([]);
-  const [
-    currentOnCallDutyEscalationPolicyTeam,
-    setCurrentOnCallDutyEscalationPolicyTeam,
-  ] = useState<Array<OnCallDutyPolicyEscalationRuleTeam>>([]);
-
-  const [
-    currentOnCallDutyEscalationPolicySchedule,
-    setCurrentOnCallDutyEscalationPolicySchedule,
-  ] = useState<Array<OnCallDutyPolicyEscalationRuleSchedule>>([]);
-
   /*
    * Why the policies the person is on duty for could not be read
    * (API.getFriendlyMessage). Said quietly in the bell, with Try again: it
@@ -469,162 +444,273 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     ProductKey.AIInsights,
   );
 
+  const hasLoadedBaselineFallbackRef: MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   useEffect(() => {
     let isCancelled: boolean = false;
 
-    if (!currentProjectId) {
-      setSecurityCasesCount(0);
-      setSecurityApprovalsCount(0);
-      setDataSecurityIssuesCount(0);
-      setDataObservabilityIssuesCount(0);
-      setUnresolvedExceptionsCount(0);
-      setAiInsightsCount(0);
-      return undefined;
-    }
+    const runFallbackCounts: () => void = (): void => {
+      if (!hasLoadedBaselineFallbackRef.current) {
+        hasLoadedBaselineFallbackRef.current = true;
+        fetchIncidentsCount().catch(() => {
+          // ignore
+        });
+        fetchAlertsCount().catch(() => {
+          // ignore
+        });
+        fetchAlertEpisodesCount().catch(() => {
+          // ignore
+        });
+        fetchIncidentEpisodesCount().catch(() => {
+          // ignore
+        });
+        fetchInvitationsCount().catch(() => {
+          // ignore
+        });
+      }
 
-    const projectId: ObjectID = new ObjectID(currentProjectId);
+      if (!currentProjectId) {
+        setSecurityCasesCount(0);
+        setSecurityApprovalsCount(0);
+        setDataSecurityIssuesCount(0);
+        setDataObservabilityIssuesCount(0);
+        setUnresolvedExceptionsCount(0);
+        setAiInsightsCount(0);
+        return;
+      }
 
-    if (isSecurityEventsBellActive) {
-      getSecurityCaseValues(projectId)
-        .then(async (values: SecurityCaseValueLists): Promise<number> => {
-          const openStatusIds: Array<ObjectID> =
-            SecurityCaseStatuses.getOpenStatusIds(values.statuses).map(
-              (id: string): ObjectID => {
-                return new ObjectID(id);
+      const projectId: ObjectID = new ObjectID(currentProjectId);
+
+      if (isSecurityEventsBellActive) {
+        getSecurityCaseValues(projectId)
+          .then(async (values: SecurityCaseValueLists): Promise<number> => {
+            const openStatusIds: Array<ObjectID> =
+              SecurityCaseStatuses.getOpenStatusIds(values.statuses).map(
+                (id: string): ObjectID => {
+                  return new ObjectID(id);
+                },
+              );
+
+            if (openStatusIds.length === 0) {
+              return 0;
+            }
+
+            return await ModelAPI.count<SecurityCase>({
+              modelType: SecurityCase,
+              query: {
+                projectId: projectId,
+                securityCaseStatusId: new Includes(openStatusIds),
               },
-            );
-
-          if (openStatusIds.length === 0) {
-            return 0;
-          }
-
-          return await ModelAPI.count<SecurityCase>({
-            modelType: SecurityCase,
-            query: {
-              projectId: projectId,
-              securityCaseStatusId: new Includes(openStatusIds),
-            },
+            });
+          })
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setSecurityCasesCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setSecurityCasesCount(0);
+            }
           });
-        })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setSecurityCasesCount(count);
-          }
-        })
-        .catch(() => {
-          if (!isCancelled) {
-            setSecurityCasesCount(0);
-          }
-        });
 
-      ModelAPI.count<SecurityPlaybookRun>({
-        modelType: SecurityPlaybookRun,
-        query: {
-          projectId: projectId,
-          status: SecurityPlaybookRunStatus.WaitingForApproval,
-        },
-      })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setSecurityApprovalsCount(count);
-          }
+        ModelAPI.count<SecurityPlaybookRun>({
+          modelType: SecurityPlaybookRun,
+          query: {
+            projectId: projectId,
+            status: SecurityPlaybookRunStatus.WaitingForApproval,
+          },
         })
-        .catch(() => {
-          if (!isCancelled) {
-            setSecurityApprovalsCount(0);
-          }
-        });
-    } else {
-      setSecurityCasesCount(0);
-      setSecurityApprovalsCount(0);
-    }
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setSecurityApprovalsCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setSecurityApprovalsCount(0);
+            }
+          });
+      } else {
+        setSecurityCasesCount(0);
+        setSecurityApprovalsCount(0);
+      }
 
-    if (isDataSecurityBellActive) {
-      ModelAPI.count<DataSecurityIssue>({
-        modelType: DataSecurityIssue,
-        query: {
-          projectId: projectId,
-          status: DataSecurityIssueStatus.Open,
-        },
-      })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setDataSecurityIssuesCount(count);
-          }
+      if (isDataSecurityBellActive) {
+        ModelAPI.count<DataSecurityIssue>({
+          modelType: DataSecurityIssue,
+          query: {
+            projectId: projectId,
+            status: DataSecurityIssueStatus.Open,
+          },
         })
-        .catch(() => {
-          if (!isCancelled) {
-            setDataSecurityIssuesCount(0);
-          }
-        });
-    } else {
-      setDataSecurityIssuesCount(0);
-    }
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setDataSecurityIssuesCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setDataSecurityIssuesCount(0);
+            }
+          });
+      } else {
+        setDataSecurityIssuesCount(0);
+      }
 
-    if (isDataObservabilityBellActive) {
-      DataObservabilityApi.getAttentionCount()
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setDataObservabilityIssuesCount(count);
-          }
-        })
-        .catch(() => {
-          if (!isCancelled) {
-            setDataObservabilityIssuesCount(0);
-          }
-        });
-    } else {
-      setDataObservabilityIssuesCount(0);
-    }
+      if (isDataObservabilityBellActive) {
+        DataObservabilityApi.getAttentionCount()
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setDataObservabilityIssuesCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setDataObservabilityIssuesCount(0);
+            }
+          });
+      } else {
+        setDataObservabilityIssuesCount(0);
+      }
 
-    if (isExceptionsBellActive) {
-      ModelAPI.count<TelemetryException>({
-        modelType: TelemetryException,
-        query: {
-          projectId: projectId,
-          isResolved: false,
-          isArchived: false,
-          mergedIntoTelemetryExceptionId: new IsNull(),
-        },
-      })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setUnresolvedExceptionsCount(count);
-          }
+      if (isExceptionsBellActive) {
+        ModelAPI.count<TelemetryException>({
+          modelType: TelemetryException,
+          query: {
+            projectId: projectId,
+            ...getUnresolvedExceptionsClauses(),
+          },
         })
-        .catch(() => {
-          if (!isCancelled) {
-            setUnresolvedExceptionsCount(0);
-          }
-        });
-    } else {
-      setUnresolvedExceptionsCount(0);
-    }
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setUnresolvedExceptionsCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setUnresolvedExceptionsCount(0);
+            }
+          });
+      } else {
+        setUnresolvedExceptionsCount(0);
+      }
 
-    if (isAiInsightsBellActive) {
-      ModelAPI.count<AIInsight>({
-        modelType: AIInsight,
-        query: {
-          projectId: projectId,
-          status: new Includes([
-            AIInsightStatus.ActionRequired,
-            AIInsightStatus.Detected,
-          ]),
-        },
-      })
-        .then((count: number): void => {
-          if (!isCancelled) {
-            setAiInsightsCount(count);
-          }
+      if (isAiInsightsBellActive) {
+        ModelAPI.count<AIInsight>({
+          modelType: AIInsight,
+          query: {
+            projectId: projectId,
+            status: new Includes([
+              AIInsightStatus.ActionRequired,
+              AIInsightStatus.Detected,
+            ]),
+          },
         })
-        .catch(() => {
-          if (!isCancelled) {
-            setAiInsightsCount(0);
-          }
-        });
-    } else {
-      setAiInsightsCount(0);
-    }
+          .then((count: number): void => {
+            if (!isCancelled) {
+              setAiInsightsCount(count);
+            }
+          })
+          .catch(() => {
+            if (!isCancelled) {
+              setAiInsightsCount(0);
+            }
+          });
+      } else {
+        setAiInsightsCount(0);
+      }
+    };
+
+    /*
+     * Fetch all notification-bell counts in one batched request (#11751),
+     * falling back gracefully to individual ModelAPI.count() calls on 404
+     * during rolling upgrades or if the batched endpoint is unavailable.
+     */
+    const fetchBatchedCounts: PromiseVoidFunction = async (): Promise<void> => {
+      if (typeof API.post !== "function") {
+        runFallbackCounts();
+        return;
+      }
+
+      try {
+        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+          await API.post<JSONObject>({
+            url: URL.fromString(APP_API_URL.toString()).addRoute(
+              DASHBOARD_HEADER_COUNTS_ROUTE,
+            ),
+            data: {
+              includeSecurityEvents: isSecurityEventsBellActive,
+              includeDataSecurity: isDataSecurityBellActive,
+              includeDataObservability: isDataObservabilityBellActive,
+              includeExceptions: isExceptionsBellActive,
+              includeAiInsights: isAiInsightsBellActive,
+            },
+            headers: ModelAPI.getCommonHeaders(),
+          });
+
+        if (isCancelled) {
+          return;
+        }
+
+        if (
+          !response ||
+          response instanceof HTTPErrorResponse ||
+          response.isFailure()
+        ) {
+          runFallbackCounts();
+          return;
+        }
+
+        const counts: JSONObject = (response.data || {}) as JSONObject;
+        setIncidentsCount(readNonNegativeCount(counts["incidentsCount"]));
+        setAlertsCount(readNonNegativeCount(counts["alertsCount"]));
+        setAlertEpisodesCount(
+          readNonNegativeCount(counts["alertEpisodesCount"]),
+        );
+        setIncidentEpisodesCount(
+          readNonNegativeCount(counts["incidentEpisodesCount"]),
+        );
+        setInvitationsCount(readNonNegativeCount(counts["invitationsCount"]));
+        setSecurityCasesCount(
+          isSecurityEventsBellActive
+            ? readNonNegativeCount(counts["securityCasesCount"])
+            : 0,
+        );
+        setSecurityApprovalsCount(
+          isSecurityEventsBellActive
+            ? readNonNegativeCount(counts["securityApprovalsCount"])
+            : 0,
+        );
+        setDataSecurityIssuesCount(
+          isDataSecurityBellActive
+            ? readNonNegativeCount(counts["dataSecurityIssuesCount"])
+            : 0,
+        );
+        setDataObservabilityIssuesCount(
+          isDataObservabilityBellActive
+            ? readNonNegativeCount(counts["dataObservabilityIssuesCount"])
+            : 0,
+        );
+        setUnresolvedExceptionsCount(
+          isExceptionsBellActive
+            ? readNonNegativeCount(counts["unresolvedExceptionsCount"])
+            : 0,
+        );
+        setAiInsightsCount(
+          isAiInsightsBellActive
+            ? readNonNegativeCount(counts["aiInsightsCount"])
+            : 0,
+        );
+      } catch {
+        if (!isCancelled) {
+          runFallbackCounts();
+        }
+      }
+    };
+
+    void fetchBatchedCounts();
 
     return () => {
       isCancelled = true;
@@ -636,6 +722,11 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     isDataObservabilityBellActive,
     isExceptionsBellActive,
     isAiInsightsBellActive,
+    fetchIncidentsCount,
+    fetchAlertsCount,
+    fetchAlertEpisodesCount,
+    fetchIncidentEpisodesCount,
+    fetchInvitationsCount,
   ]);
 
   const translator: Translator = useTranslator();
@@ -655,9 +746,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     let isCancelled: boolean = false;
 
     setCurrentOnCallPolicies([]);
-    setCurrentOnCallDutyEscalationPolicyUser([]);
-    setCurrentOnCallDutyEscalationPolicyTeam([]);
-    setCurrentOnCallDutyEscalationPolicySchedule([]);
     setOnCallDutyPolicyFetchError(null);
 
     const fetchCurrentOnCallDutyPolicies: PromiseVoidFunction =
@@ -703,13 +791,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
                 OnCallDutyPolicyEscalationRuleSchedule,
               ) as Array<OnCallDutyPolicyEscalationRuleSchedule>;
 
-            setCurrentOnCallDutyEscalationPolicyUser(escalationRulesByUser);
-            setCurrentOnCallDutyEscalationPolicyTeam(escalationRulesByTeam);
-            setCurrentOnCallDutyEscalationPolicySchedule(
-              escalationRulesBySchedule,
-            );
-
-            // now get the current on call schedules fron escalationRulesBySchedule
+            // now get the current on call schedules from escalationRulesBySchedule
             const currentOnCallPolicies: Array<OnCallDutyPolicy> = [];
 
             for (const escalationRule of escalationRulesBySchedule) {
@@ -1101,8 +1183,12 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   ): void => {
     switch (item.id) {
       case "incidents":
+        /*
+         * Active Incidents lists every incident not resolved yet (#12604):
+         * the bell opens it on the ones it counts, nobody acknowledged yet.
+         */
         Navigation.navigate(
-          RouteUtil.populateRouteParams(RouteMap[PageMap.ACTIVE_INCIDENTS]!),
+          getActiveIncidentsRoute(ActiveIncidentsView.NotAcknowledged),
         );
         break;
       case "alerts":
@@ -1151,11 +1237,11 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         );
         break;
       case "unresolvedExceptions":
-        Navigation.navigate(
-          RouteUtil.populateRouteParams(
-            RouteMap[PageMap.EXCEPTIONS_UNRESOLVED]!,
-          ),
-        );
+        /*
+         * Every exception the count counted, whenever it was last seen: the
+         * list's own default window (Past 1 Day) hid the older ones (#13131).
+         */
+        Navigation.navigate(getUnresolvedExceptionsListRoute());
         break;
       case "aiInsights":
         Navigation.navigate(
@@ -1250,6 +1336,10 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
+            <QuickCreate
+              selectedProject={props.selectedProject}
+              wrapperClassName={FROM_TABLET_WIDTH_CLASS_NAME}
+            />
             <div className={FROM_TABLET_WIDTH_CLASS_NAME}>
               <Search />
             </div>
@@ -1265,6 +1355,17 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             <NotificationBell
               items={buildNotificationItems()}
               onItemClick={handleNotificationItemClick}
+              onNotificationSettingsClick={
+                props.selectedProject?.id
+                  ? () => {
+                      Navigation.navigate(
+                        RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.USER_SETTINGS]!,
+                        ),
+                      );
+                    }
+                  : undefined
+              }
               notice={
                 onCallDutyPolicyFetchError ? (
                   <OnCallLookupFailedLine
@@ -1285,27 +1386,21 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
               onClickUserProfile={() => {
                 Navigation.navigate(RouteMap[PageMap.USER_PROFILE_OVERVIEW]!);
               }}
+              onClickUserSettings={
+                props.selectedProject?.id
+                  ? () => {
+                      Navigation.navigate(
+                        RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.USER_SETTINGS]!,
+                        ),
+                      );
+                    }
+                  : undefined
+              }
             />
           </>
         }
       />
-      {showCurrentOnCallPolicyModal && (
-        <CurrentOnCallPolicyModal
-          showModal={showCurrentOnCallPolicyModal}
-          onClose={() => {
-            setShowCurrentOnCallPolicyModal(false);
-          }}
-          currentOnCallDutyEscalationPolicyUsers={
-            currentOnCallDutyEscalationPolicyUser
-          }
-          currentOnCallDutyEscalationPolicyTeams={
-            currentOnCallDutyEscalationPolicyTeam
-          }
-          currentOnCallDutyEscalationPolicySchedules={
-            currentOnCallDutyEscalationPolicySchedule
-          }
-        />
-      )}
     </>
   );
 };

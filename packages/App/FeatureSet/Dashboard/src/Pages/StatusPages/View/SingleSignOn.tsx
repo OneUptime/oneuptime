@@ -17,6 +17,7 @@ import Tabs from "Common/UI/Components/Tabs/Tabs";
 import Navigation from "Common/UI/Utils/Navigation";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import React, { FunctionComponent, ReactElement } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
 
 /*
  * Status page > Security > Single Sign-On: the page's sign-on providers, a
@@ -63,18 +64,28 @@ const getProtocolByTabName: (
   });
 };
 
-const StatusPageSingleSignOn: FunctionComponent<PageComponentProps> = (
-  props: PageComponentProps,
-): ReactElement => {
+interface SingleSignOnContentProps extends PageComponentProps {
+  searchFromRouter?: string | undefined;
+}
+
+const StatusPageSingleSignOnContent: FunctionComponent<
+  SingleSignOnContentProps
+> = (props: SingleSignOnContentProps): ReactElement => {
   const statusPageId: ObjectID = Navigation.getLastParamAsObjectID(1);
   const accessRead: StatusPageAccessRead = useStatusPageAccess(statusPageId);
 
+  const rawProtocol: string | null =
+    props.searchFromRouter !== undefined
+      ? new URLSearchParams(props.searchFromRouter).get(
+          STATUS_PAGE_SINGLE_SIGN_ON_PROTOCOL_QUERY_PARAM,
+        )
+      : Navigation.getQueryStringByName(
+          STATUS_PAGE_SINGLE_SIGN_ON_PROTOCOL_QUERY_PARAM,
+        );
+
   const requestedProtocol: StatusPageSingleSignOnProtocol =
-    readStatusPageSingleSignOnProtocol(
-      Navigation.getQueryStringByName(
-        STATUS_PAGE_SINGLE_SIGN_ON_PROTOCOL_QUERY_PARAM,
-      ),
-    ) || DEFAULT_STATUS_PAGE_SINGLE_SIGN_ON_PROTOCOL;
+    readStatusPageSingleSignOnProtocol(rawProtocol) ||
+    DEFAULT_STATUS_PAGE_SINGLE_SIGN_ON_PROTOCOL;
 
   const tabs: Array<Tab> = [
     {
@@ -135,6 +146,31 @@ const StatusPageSingleSignOn: FunctionComponent<PageComponentProps> = (
       </div>
     </StatusPagePrivateOnlySettings>
   );
+};
+
+const StatusPageSingleSignOnWithRouter: FunctionComponent<
+  PageComponentProps
+> = (props: PageComponentProps): ReactElement => {
+  const location: { search: string } = useLocation();
+
+  return (
+    <StatusPageSingleSignOnContent
+      {...props}
+      searchFromRouter={location.search}
+    />
+  );
+};
+
+const StatusPageSingleSignOn: FunctionComponent<PageComponentProps> = (
+  props: PageComponentProps,
+): ReactElement => {
+  const isInRouter: boolean = useInRouterContext();
+
+  if (isInRouter) {
+    return <StatusPageSingleSignOnWithRouter {...props} />;
+  }
+
+  return <StatusPageSingleSignOnContent {...props} />;
 };
 
 export default StatusPageSingleSignOn;

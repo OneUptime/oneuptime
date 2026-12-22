@@ -2299,6 +2299,12 @@ AnalyticsModelAPI.count = async (modelType, query) => {
   }).length;
 };
 
+/*
+ * The id the server gives a new connection, which it answers a create with:
+ * the dialog connecting ends on opens its streaming from it (#12615).
+ */
+const NEW_CONNECTION_ID = "20000000-0000-4000-8000-000000000900";
+
 ModelAPI.create = async (args) => {
   const model = args.model;
   state.creates.push({
@@ -2308,7 +2314,7 @@ ModelAPI.create = async (args) => {
     secrets: model.secrets,
     isEnabled: model.isEnabled,
   });
-  return new HTTPResponse(200, {}, {});
+  return new HTTPResponse(200, { _id: NEW_CONNECTION_ID }, {});
 };
 
 ModelAPI.updateById = async (args) => {

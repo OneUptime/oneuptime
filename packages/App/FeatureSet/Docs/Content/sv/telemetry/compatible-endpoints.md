@@ -80,6 +80,8 @@ prometheus.scrape "app" {
 
 Remote write 1.0 och 2.0 tas båda emot, snappy-komprimerade så som alla avsändare skickar dem. För att skicka 2.0, som har med varje series typ, enhet och beskrivning, anger du `protobuf_message: io.prometheus.write.v2.Request` (Prometheus 3) eller `protobuf_message = "io.prometheus.write.v2.Request"` (Alloy). Prometheus skickar exemplars med `send_exemplars: true` när den sparar dem (`--enable-feature=exemplar-storage`); Alloy skickar dem som standard.
 
+Medan OneUptime fortfarande sparar mätvärden som ett projekt skickade tidigare besvaras projektets remote write-requests med `503` och `Retry-After` innan deras innehåll läses, och Prometheus skickar dem igen. En request över en hastighetsgräns besvaras med `429` och `Retry-After`, som Prometheus kastar om inte `retry_on_http_429` är satt i `queue_config`.
+
 ### Vad en serie blir
 
 - **Namn och etiketter behålls.** `http_requests_total{job="checkout", code="500"}` är mätvärdet `http_requests_total` med attributen `job` och `code`, så en fråga som flyttas från Grafana hittar det.

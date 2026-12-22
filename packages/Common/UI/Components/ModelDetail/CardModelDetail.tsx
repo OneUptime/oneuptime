@@ -142,6 +142,8 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    * full Edit modal available in the header as a fallback.
    */
   enableInlineEdit?: boolean | undefined;
+  // Optional extra content drawn inside the card under the detail fields.
+  children?: ReactElement | undefined;
 }
 
 /*
@@ -647,6 +649,7 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
               }
             }}
           />
+          {props.children}
         </div>
       </Card>
 

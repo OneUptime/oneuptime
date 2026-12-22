@@ -20,8 +20,8 @@ import { KUBERNETES_COST_METRICS } from "../../../../Types/Kubernetes/Kubernetes
  * own receiver config adds — copied from each receiver's metadata.yaml at
  * the collector version the chart pins:
  *
- *   https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.165.0/receiver/k8sclusterreceiver/metadata.yaml
- *   https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.165.0/receiver/kubeletstatsreceiver/metadata.yaml
+ *   https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.166.0/receiver/k8sclusterreceiver/metadata.yaml
+ *   https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.166.0/receiver/kubeletstatsreceiver/metadata.yaml
  *
  * They go stale the moment the chart moves to another collector, which is
  * why AGENT_COLLECTOR_IMAGE_TAG is checked against values.yaml: bumping the
@@ -32,9 +32,14 @@ import { KUBERNETES_COST_METRICS } from "../../../../Types/Kubernetes/Kubernetes
  * what they were at 0.96.0. At 0.165.0 (#9828) both receivers enable
  * exactly the metrics they did at 0.161.0, and k8s_cluster names a node's
  * conditions and allocatables as it did: kubeletstats only adds
- * k8s.node.pid.limit and k8s.node.pid.usage, both off.
+ * k8s.node.pid.limit and k8s.node.pid.usage, both off. At 0.166.0 (#10655)
+ * both enable exactly the metrics they did at 0.165.0: kubeletstats only
+ * adds container.memory.available, .rss, .usage and .working_set as @v1
+ * sums, off, behind two alpha gates that are off too
+ * (receiver.kubelet_stats.EmitV1K8sConventions and
+ * .DontEmitV0K8sConventions), so the gauges above are what it still sends.
  */
-export const AGENT_COLLECTOR_IMAGE_TAG: string = "0.165.0";
+export const AGENT_COLLECTOR_IMAGE_TAG: string = "0.166.0";
 
 /*
  * k8s_cluster — the agent Deployment's receiver

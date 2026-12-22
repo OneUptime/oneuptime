@@ -140,6 +140,7 @@ import {
   RESOURCE_SHOWCASE_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceShowcase/ResourceShowcaseCard";
 import CloudEnvironmentsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/AppPlatforms/Environments";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 type PageComponent = FunctionComponent<PageComponentProps>;
 
@@ -266,6 +267,8 @@ function idOf(number: number): string {
 
 beforeEach(() => {
   jest.useFakeTimers();
+  // The list's and the guide's checks come exactly on their interval (#12692).
+  tickOnTheInterval();
   store = new Map<string, Array<Row>>();
   tableReads = new Map<string, number>();
   created = [];
@@ -333,6 +336,10 @@ beforeEach(() => {
     );
   }) as never);
   jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null as never);
+  // Cloud Environments' Cloud Account chip counts its accounts in one grouped read (#12685).
+  jest
+    .spyOn(ModelAPI, "countByGroup")
+    .mockResolvedValue({ groups: [], hasMore: false });
   jest.spyOn(ModelAPI, "create").mockImplementation(((options: {
     model: BaseModel;
   }): Promise<never> => {

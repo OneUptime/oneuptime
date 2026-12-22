@@ -46,7 +46,7 @@ export function getProfilesBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Profiles",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PROFILES_AI_SETTINGS, [
       "Project",

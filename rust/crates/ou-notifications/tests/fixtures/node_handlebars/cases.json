@@ -1,0 +1,3224 @@
+{
+  "generator": "ab85-gen-handlebars.js: Node's handlebars, as packages/App resolves it",
+  "handlebarsVersion": "4.7.10",
+  "cases": [
+    {
+      "name": "plain text",
+      "template": "Hello, world",
+      "context": {},
+      "partials": {},
+      "output": "Hello, world"
+    },
+    {
+      "name": "empty",
+      "template": "",
+      "context": {},
+      "partials": {},
+      "output": ""
+    },
+    {
+      "name": "escaped value",
+      "template": "{{name}}",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {},
+      "output": "&lt;b&gt;&amp;&quot;&#x27;&#x60;&#x3D;&lt;/b&gt;"
+    },
+    {
+      "name": "triple stash",
+      "template": "{{{name}}}",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {},
+      "output": "<b>&\"'`=</b>"
+    },
+    {
+      "name": "ampersand",
+      "template": "{{&name}}",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {},
+      "output": "<b>&\"'`=</b>"
+    },
+    {
+      "name": "triple stash with tildes",
+      "template": " {{~{name}~}} ",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {},
+      "output": "<b>&\"'`=</b>"
+    },
+    {
+      "name": "spaces in mustache",
+      "template": "{{  name  }}",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {},
+      "output": "&lt;b&gt;&amp;&quot;&#x27;&#x60;&#x3D;&lt;/b&gt;"
+    },
+    {
+      "name": "escaped mustache",
+      "template": "\\{{name}} and {{n}}",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {},
+      "output": "{{name}} and 5"
+    },
+    {
+      "name": "escaped backslash",
+      "template": "\\\\{{n}}",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {},
+      "output": "\\5"
+    },
+    {
+      "name": "escaped mustaches twice",
+      "template": "a\\{{b}} {{n}} \\{{c}}\\{{d}}",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {},
+      "output": "a{{b}} 5 {{c}}{{d}}"
+    },
+    {
+      "name": "escaped mustache at end",
+      "template": "x\\{{",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {},
+      "output": "x{{"
+    },
+    {
+      "name": "comment",
+      "template": "a{{! a comment }}b",
+      "context": {},
+      "partials": {},
+      "output": "ab"
+    },
+    {
+      "name": "long comment",
+      "template": "a{{!-- has }} inside --}}b",
+      "context": {},
+      "partials": {},
+      "output": "ab"
+    },
+    {
+      "name": "long comment with dashes",
+      "template": "a{{!-- x ---}}b",
+      "context": {},
+      "partials": {},
+      "output": "ab"
+    },
+    {
+      "name": "empty long comment",
+      "template": "a{{!--}}b",
+      "context": {},
+      "partials": {},
+      "output": "ab"
+    },
+    {
+      "name": "comment with tildes",
+      "template": "a  {{~! c ~}}  b",
+      "context": {},
+      "partials": {},
+      "output": "ab"
+    },
+    {
+      "name": "missing value",
+      "template": "[{{nope}}]",
+      "context": {},
+      "partials": {},
+      "output": "[]"
+    },
+    {
+      "name": "numbers",
+      "template": "{{a}} {{b}} {{c}} {{d}} {{e}} {{f}} {{g}} {{h}} {{i}}",
+      "context": {
+        "a": 1,
+        "b": 1.5,
+        "c": 1e+21,
+        "d": 0.30000000000000004,
+        "e": 1e-7,
+        "f": 0.000001,
+        "g": -2.5,
+        "h": 123456789012,
+        "i": 0
+      },
+      "partials": {},
+      "output": "1 1.5 1e+21 0.30000000000000004 1e-7 0.000001 -2.5 123456789012 0"
+    },
+    {
+      "name": "booleans and null",
+      "template": "{{t}} {{f}} [{{nul}}]",
+      "context": {
+        "f": false,
+        "nul": null,
+        "t": true
+      },
+      "partials": {},
+      "output": "true false []"
+    },
+    {
+      "name": "arrays and objects",
+      "template": "{{arr}} [{{empty}}] {{obj}} {{nested}}",
+      "context": {
+        "arr": [
+          1,
+          "two",
+          null,
+          3
+        ],
+        "empty": [],
+        "nested": [
+          1,
+          [
+            2,
+            3
+          ],
+          {
+            "a": 1
+          }
+        ],
+        "obj": {
+          "a": 1
+        }
+      },
+      "partials": {},
+      "output": "1,two,,3 [] [object Object] 1,2,3,[object Object]"
+    },
+    {
+      "name": "unicode",
+      "template": "{{name}} é漢字",
+      "context": {
+        "name": "😀 ü"
+      },
+      "partials": {},
+      "output": "😀 ü é漢字"
+    },
+    {
+      "name": "string literal head",
+      "template": "{{\"a key\"}}",
+      "context": {
+        "a key": "found"
+      },
+      "partials": {},
+      "output": "found"
+    },
+    {
+      "name": "number literal head",
+      "template": "{{1}} {{-2}}",
+      "context": {
+        "1": "one",
+        "-2": "minus two"
+      },
+      "partials": {},
+      "output": "one minus two"
+    },
+    {
+      "name": "boolean literal head",
+      "template": "{{true}} {{false}}",
+      "context": {
+        "false": "F",
+        "true": "T"
+      },
+      "partials": {},
+      "output": "T F"
+    },
+    {
+      "name": "null and undefined literal heads",
+      "template": "{{null}} {{undefined}}",
+      "context": {
+        "null": "N",
+        "undefined": "U"
+      },
+      "partials": {},
+      "output": "N U"
+    },
+    {
+      "name": "literal params",
+      "template": "{{join \"a\" 1 1.50 -2 true false null undefined 01 -0}}",
+      "context": {},
+      "partials": {},
+      "output": "a|1|1.5|-2|true|false|null|undefined|1|0"
+    },
+    {
+      "name": "quoted params",
+      "template": "{{join 'it\\'s' \"say \\\"hi\\\"\" 'a\\\\b'}}",
+      "context": {},
+      "partials": {},
+      "output": "it&#x27;s|say &quot;hi&quot;|a\\\\b"
+    },
+    {
+      "name": "param types",
+      "template": "{{typeOf 1}} {{typeOf \"x\"}} {{typeOf true}} {{typeOf null}} {{typeOf undefined}} {{typeOf nope}} {{typeOf obj}} {{typeOf arr}}",
+      "context": {
+        "arr": [],
+        "obj": {}
+      },
+      "partials": {},
+      "output": "number string boolean object undefined undefined object object"
+    },
+    {
+      "name": "helper results",
+      "template": "{{ret zero}} {{ret f}} [{{ret nul}}] {{ret arr}} {{ret obj}} {{{ret html}}} {{ret html}}",
+      "context": {
+        "arr": [
+          1,
+          2
+        ],
+        "f": false,
+        "html": "<i>",
+        "nul": null,
+        "obj": {
+          "a": 1
+        },
+        "zero": 0
+      },
+      "partials": {},
+      "output": "0 false [] 1,2 [object Object] <i> &lt;i&gt;"
+    },
+    {
+      "name": "dotted path",
+      "template": "{{a.b.c}} {{a/b/c}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "deep deep"
+    },
+    {
+      "name": "this paths",
+      "template": "{{this.title}} {{./title}} {{this/title}} {{title}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "T T T T"
+    },
+    {
+      "name": "this",
+      "template": "{{this}} {{.}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "[object Object] [object Object]"
+    },
+    {
+      "name": "this of a string",
+      "template": "{{#each arr}}{{this}}{{.}}{{/each}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "xxyyzz"
+    },
+    {
+      "name": "bracket segments",
+      "template": "{{[a b]}} {{[a.b]}} {{odd.[x\\]y]}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "spaced dotted bracket"
+    },
+    {
+      "name": "array index",
+      "template": "{{arr.[1]}} {{arr.length}} {{str.length}} {{str.[0]}} [{{a.length}}]",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "y 3 5 h []"
+    },
+    {
+      "name": "through falsy",
+      "template": "[{{a.zero.x}}] [{{a.nul.x}}] [{{a.f.x}}] [{{nope.x.y}}]",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "[] [] [] []"
+    },
+    {
+      "name": "parent at root",
+      "template": "[{{../title}}] [{{..}}]",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "[] []"
+    },
+    {
+      "name": "prototype properties",
+      "template": "[{{constructor}}] [{{toString}}] [{{a.hasOwnProperty}}] [{{str.toUpperCase}}] [{{arr.map}}]",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "[] [] [] [] []"
+    },
+    {
+      "name": "own __proto__ key",
+      "template": "[{{__proto__}}]",
+      "context": {},
+      "partials": {},
+      "output": "[]"
+    },
+    {
+      "name": "invalid path",
+      "template": "{{a/this}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "error": "Invalid path: a/this - 1:2",
+      "exception": true
+    },
+    {
+      "name": "invalid path after dots",
+      "template": "x\n  {{a/../b}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "error": "Invalid path: a/.. - 2:4",
+      "exception": true
+    },
+    {
+      "name": "number segment",
+      "template": "{{arr.1}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "error": "Parse error on line 1:\n{{arr.1}}\n------^\nExpecting 'ID', got 'NUMBER'",
+      "exception": false
+    },
+    {
+      "name": "if true",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": true
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "unless true",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": true
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "block on true",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": true
+      },
+      "partials": {},
+      "output": "[[object Object]]"
+    },
+    {
+      "name": "inverted block on true",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": true
+      },
+      "partials": {},
+      "output": "[[object Object]]"
+    },
+    {
+      "name": "if false",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": false
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "unless false",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": false
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "block on false",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": false
+      },
+      "partials": {},
+      "output": "none"
+    },
+    {
+      "name": "inverted block on false",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": false
+      },
+      "partials": {},
+      "output": "none"
+    },
+    {
+      "name": "if 0",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": 0
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "unless 0",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": 0
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "block on 0",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": 0
+      },
+      "partials": {},
+      "output": "[0]"
+    },
+    {
+      "name": "inverted block on 0",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": 0
+      },
+      "partials": {},
+      "output": "[0]"
+    },
+    {
+      "name": "if 1",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": 1
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "unless 1",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": 1
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "block on 1",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": 1
+      },
+      "partials": {},
+      "output": "[1]"
+    },
+    {
+      "name": "inverted block on 1",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": 1
+      },
+      "partials": {},
+      "output": "[1]"
+    },
+    {
+      "name": "if \"\"",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": ""
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "unless \"\"",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": ""
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "block on \"\"",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": ""
+      },
+      "partials": {},
+      "output": "[]"
+    },
+    {
+      "name": "inverted block on \"\"",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": ""
+      },
+      "partials": {},
+      "output": "[]"
+    },
+    {
+      "name": "if \"0\"",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": "0"
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "unless \"0\"",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": "0"
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "block on \"0\"",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": "0"
+      },
+      "partials": {},
+      "output": "[0]"
+    },
+    {
+      "name": "inverted block on \"0\"",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": "0"
+      },
+      "partials": {},
+      "output": "[0]"
+    },
+    {
+      "name": "if \"false\"",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": "false"
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "unless \"false\"",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": "false"
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "block on \"false\"",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": "false"
+      },
+      "partials": {},
+      "output": "[false]"
+    },
+    {
+      "name": "inverted block on \"false\"",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": "false"
+      },
+      "partials": {},
+      "output": "[false]"
+    },
+    {
+      "name": "if []",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": []
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "unless []",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": []
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "block on []",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": []
+      },
+      "partials": {},
+      "output": "none"
+    },
+    {
+      "name": "inverted block on []",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": []
+      },
+      "partials": {},
+      "output": "none"
+    },
+    {
+      "name": "if [0]",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": [
+          0
+        ]
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "unless [0]",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": [
+          0
+        ]
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "block on [0]",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": [
+          0
+        ]
+      },
+      "partials": {},
+      "output": "[0]"
+    },
+    {
+      "name": "inverted block on [0]",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": [
+          0
+        ]
+      },
+      "partials": {},
+      "output": "[0]"
+    },
+    {
+      "name": "if {}",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": {}
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "unless {}",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": {}
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "block on {}",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": {}
+      },
+      "partials": {},
+      "output": "[[object Object]]"
+    },
+    {
+      "name": "inverted block on {}",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": {}
+      },
+      "partials": {},
+      "output": "[[object Object]]"
+    },
+    {
+      "name": "if null",
+      "template": "{{#if v}}yes{{else}}no{{/if}}",
+      "context": {
+        "v": null
+      },
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "unless null",
+      "template": "{{#unless v}}yes{{else}}no{{/unless}}",
+      "context": {
+        "v": null
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "block on null",
+      "template": "{{#v}}[{{this}}]{{else}}none{{/v}}",
+      "context": {
+        "v": null
+      },
+      "partials": {},
+      "output": "none"
+    },
+    {
+      "name": "inverted block on null",
+      "template": "{{^v}}none{{else}}[{{this}}]{{/v}}",
+      "context": {
+        "v": null
+      },
+      "partials": {},
+      "output": "none"
+    },
+    {
+      "name": "if missing",
+      "template": "{{#if nope}}yes{{else}}no{{/if}}",
+      "context": {},
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "if includeZero",
+      "template": "{{#if z includeZero=true}}yes{{else}}no{{/if}} {{#if e includeZero=true}}yes{{else}}no{{/if}}",
+      "context": {
+        "e": "",
+        "z": 0
+      },
+      "partials": {},
+      "output": "yes no"
+    },
+    {
+      "name": "else if chain a",
+      "template": "{{#if a}}A{{else if b}}B{{else if c}}C{{else}}D{{/if}}",
+      "context": {
+        "a": 1
+      },
+      "partials": {},
+      "output": "A"
+    },
+    {
+      "name": "else if chain b",
+      "template": "{{#if a}}A{{else if b}}B{{else if c}}C{{else}}D{{/if}}",
+      "context": {
+        "b": 1
+      },
+      "partials": {},
+      "output": "B"
+    },
+    {
+      "name": "else if chain c",
+      "template": "{{#if a}}A{{else if b}}B{{else if c}}C{{else}}D{{/if}}",
+      "context": {
+        "c": 1
+      },
+      "partials": {},
+      "output": "C"
+    },
+    {
+      "name": "else if chain none",
+      "template": "{{#if a}}A{{else if b}}B{{else if c}}C{{else}}D{{/if}}",
+      "context": {},
+      "partials": {},
+      "output": "D"
+    },
+    {
+      "name": "else unless chain",
+      "template": "{{#if a}}A{{else unless b}}notB{{/if}}",
+      "context": {},
+      "partials": {},
+      "output": "notB"
+    },
+    {
+      "name": "else with chain",
+      "template": "{{#if a}}A{{else with obj}}{{x}}{{/if}}",
+      "context": {
+        "obj": {
+          "x": "X"
+        }
+      },
+      "partials": {},
+      "output": "X"
+    },
+    {
+      "name": "caret else",
+      "template": "{{#if a}}A{{^}}B{{/if}}",
+      "context": {},
+      "partials": {},
+      "output": "B"
+    },
+    {
+      "name": "elsewhere is an else chain",
+      "template": "{{#if a}}x{{elsewhere}}y{{/if}}",
+      "context": {
+        "where": true
+      },
+      "partials": {},
+      "output": ""
+    },
+    {
+      "name": "empty blocks",
+      "template": "[{{#if a}}{{else}}{{/if}}][{{#if a}}{{/if}}]",
+      "context": {
+        "a": true
+      },
+      "partials": {},
+      "output": "[][]"
+    },
+    {
+      "name": "block object context",
+      "template": "{{#obj}}{{x}}-{{../title}}{{/obj}}",
+      "context": {
+        "obj": {
+          "x": 1
+        },
+        "title": "T"
+      },
+      "partials": {},
+      "output": "1-T"
+    },
+    {
+      "name": "block array context",
+      "template": "{{#arr}}{{this}}{{@index}}{{/arr}}",
+      "context": {
+        "arr": [
+          "a",
+          "b"
+        ]
+      },
+      "partials": {},
+      "output": "a0b1"
+    },
+    {
+      "name": "block string context",
+      "template": "{{#s}}{{this}}{{length}}{{/s}}",
+      "context": {
+        "s": "abc"
+      },
+      "partials": {},
+      "output": "abc3"
+    },
+    {
+      "name": "block number context",
+      "template": "{{#n}}{{this}}{{/n}}",
+      "context": {
+        "n": 7
+      },
+      "partials": {},
+      "output": "7"
+    },
+    {
+      "name": "block on helper missing value",
+      "template": "{{#nope}}yes{{else}}no{{/nope}}",
+      "context": {},
+      "partials": {},
+      "output": "no"
+    },
+    {
+      "name": "block on dotted path",
+      "template": "{{#a.b}}{{c}}{{/a.b}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "deep"
+    },
+    {
+      "name": "block on this",
+      "template": "{{#this}}{{title}}{{/this}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "T"
+    },
+    {
+      "name": "block on data",
+      "template": "{{#each arr}}{{#@first}}F{{/@first}}{{/each}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "F"
+    },
+    {
+      "name": "each array",
+      "template": "{{#each arr}}{{@index}}:{{this}}{{#if @first}}F{{/if}}{{#if @last}}L{{/if}}{{@key}},{{/each}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "0:xF0,1:y1,2:zL2,"
+    },
+    {
+      "name": "each object",
+      "template": "{{#each obj}}{{@key}}={{this}}{{#if @first}}F{{/if}}{{#if @last}}L{{/if}}{{@index}};{{/each}}",
+      "context": {
+        "obj": {
+          "2": "two",
+          "10": "ten",
+          "01": "zero one",
+          "a": 2,
+          "b": 1
+        }
+      },
+      "partials": {},
+      "output": "2=twoF0;10=ten1;01=zero one2;a=23;b=1L4;"
+    },
+    {
+      "name": "each empty array",
+      "template": "{{#each arr}}x{{else}}empty{{/each}}",
+      "context": {
+        "arr": []
+      },
+      "partials": {},
+      "output": "empty"
+    },
+    {
+      "name": "each empty object",
+      "template": "{{#each obj}}x{{else}}empty{{/each}}",
+      "context": {
+        "obj": {}
+      },
+      "partials": {},
+      "output": "empty"
+    },
+    {
+      "name": "each string",
+      "template": "{{#each s}}x{{else}}not iterated{{/each}}",
+      "context": {
+        "s": "abc"
+      },
+      "partials": {},
+      "output": "not iterated"
+    },
+    {
+      "name": "each number",
+      "template": "{{#each n}}x{{else}}not iterated{{/each}}",
+      "context": {
+        "n": 3
+      },
+      "partials": {},
+      "output": "not iterated"
+    },
+    {
+      "name": "each missing",
+      "template": "{{#each nope}}x{{else}}none{{/each}}",
+      "context": {},
+      "partials": {},
+      "output": "none"
+    },
+    {
+      "name": "each without iterator",
+      "template": "{{#each}}x{{/each}}",
+      "context": {},
+      "partials": {},
+      "error": "Must pass iterator to #each",
+      "exception": true
+    },
+    {
+      "name": "each parent",
+      "template": "{{#each arr}}{{../title}}{{this}}{{/each}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "TxTyTz"
+    },
+    {
+      "name": "each nested data",
+      "template": "{{#each outer}}{{#each inner}}{{@../index}}.{{@index}}={{this}} {{/each}}{{/each}}",
+      "context": {
+        "outer": [
+          {
+            "inner": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "inner": [
+              "c"
+            ]
+          }
+        ]
+      },
+      "partials": {},
+      "output": "0.0=a 0.1=b 1.0=c "
+    },
+    {
+      "name": "each nested parent",
+      "template": "{{#each outer}}{{#each inner}}{{../name}}/{{../../title}}/{{this}} {{/each}}{{/each}}",
+      "context": {
+        "outer": [
+          {
+            "inner": [
+              "a",
+              "b"
+            ],
+            "name": "o1"
+          },
+          {
+            "inner": [
+              "c"
+            ],
+            "name": "o2"
+          }
+        ],
+        "title": "T"
+      },
+      "partials": {},
+      "output": "o1/T/a o1/T/b o2/T/c "
+    },
+    {
+      "name": "each with null items",
+      "template": "{{#each arr}}[{{this}}]{{#if true}}({{this}}){{/if}}{{/each}}",
+      "context": {
+        "arr": [
+          null,
+          1,
+          "x"
+        ]
+      },
+      "partials": {},
+      "output": "[]([object Object])[1](1)[x](x)"
+    },
+    {
+      "name": "each rows",
+      "template": "{{#each rows}}<tr><td>{{name}}</td><td>{{{value}}}</td></tr>{{/each}}",
+      "context": {
+        "rows": [
+          {
+            "name": "a<b",
+            "value": "<i>x</i>"
+          },
+          {
+            "name": "c",
+            "value": null
+          }
+        ]
+      },
+      "partials": {},
+      "output": "<tr><td>a&lt;b</td><td><i>x</i></td></tr><tr><td>c</td><td></td></tr>"
+    },
+    {
+      "name": "each root data",
+      "template": "{{#each arr}}{{@root.title}}{{/each}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "TTT"
+    },
+    {
+      "name": "each as a mustache",
+      "template": "{{each arr}}",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "error": "fn is not a function",
+      "exception": false
+    },
+    {
+      "name": "with",
+      "template": "{{#with obj}}{{x}}{{../title}}{{else}}none{{/with}}",
+      "context": {
+        "obj": {
+          "x": 1
+        },
+        "title": "T"
+      },
+      "partials": {},
+      "output": "1T"
+    },
+    {
+      "name": "with empty",
+      "template": "{{#with obj}}{{x}}{{else}}none{{/with}}",
+      "context": {
+        "obj": []
+      },
+      "partials": {},
+      "output": "none"
+    },
+    {
+      "name": "with missing",
+      "template": "{{#with nope}}x{{else}}none{{/with}}",
+      "context": {},
+      "partials": {},
+      "output": "none"
+    },
+    {
+      "name": "with no argument",
+      "template": "{{#with}}x{{/with}}",
+      "context": {},
+      "partials": {},
+      "error": "#with requires exactly one argument",
+      "exception": true
+    },
+    {
+      "name": "with two arguments",
+      "template": "{{#with a b}}x{{/with}}",
+      "context": {
+        "a": 1,
+        "b": 2
+      },
+      "partials": {},
+      "error": "#with requires exactly one argument",
+      "exception": true
+    },
+    {
+      "name": "lookup",
+      "template": "{{lookup obj key}} {{lookup arr 1}} {{lookup arr idx}} [{{lookup nope key}}] [{{lookup obj \"nope\"}}]",
+      "context": {
+        "arr": [
+          "a",
+          "b"
+        ],
+        "idx": 0,
+        "key": "k",
+        "obj": {
+          "k": "v"
+        }
+      },
+      "partials": {},
+      "output": "v b a [] []"
+    },
+    {
+      "name": "lookup subexpression",
+      "template": "{{#with (lookup obj key)}}{{x}}{{/with}}",
+      "context": {
+        "key": "k",
+        "obj": {
+          "k": {
+            "x": "X"
+          }
+        }
+      },
+      "partials": {},
+      "output": "X"
+    },
+    {
+      "name": "lookup one argument",
+      "template": "{{lookup obj}}",
+      "context": {
+        "obj": {
+          "k": 1
+        }
+      },
+      "partials": {},
+      "error": "Cannot read properties of undefined (reading 'lookupProperty')",
+      "exception": false
+    },
+    {
+      "name": "lookup falsy one argument",
+      "template": "[{{lookup zero}}]",
+      "context": {
+        "zero": 0
+      },
+      "partials": {},
+      "output": "[0]"
+    },
+    {
+      "name": "log",
+      "template": "[{{log \"message\" level=\"error\"}}]",
+      "context": {},
+      "partials": {},
+      "output": "[]"
+    },
+    {
+      "name": "if no argument",
+      "template": "{{#if}}x{{/if}}",
+      "context": {},
+      "partials": {},
+      "error": "#if requires exactly one argument",
+      "exception": true
+    },
+    {
+      "name": "if two arguments",
+      "template": "{{#if a b}}x{{/if}}",
+      "context": {
+        "a": 1,
+        "b": 1
+      },
+      "partials": {},
+      "error": "#if requires exactly one argument",
+      "exception": true
+    },
+    {
+      "name": "unless no argument",
+      "template": "{{#unless}}x{{/unless}}",
+      "context": {},
+      "partials": {},
+      "error": "#unless requires exactly one argument",
+      "exception": true
+    },
+    {
+      "name": "if as a mustache",
+      "template": "{{if a}}",
+      "context": {
+        "a": 1
+      },
+      "partials": {},
+      "error": "options.fn is not a function",
+      "exception": false
+    },
+    {
+      "name": "helperMissing called",
+      "template": "{{helperMissing}}",
+      "context": {},
+      "partials": {},
+      "error": "Cannot read properties of undefined (reading 'call')",
+      "exception": false
+    },
+    {
+      "name": "blockHelperMissing called",
+      "template": "{{#blockHelperMissing a}}x{{/blockHelperMissing}}",
+      "context": {
+        "a": true
+      },
+      "partials": {},
+      "error": "Cannot read properties of undefined (reading 'call')",
+      "exception": false
+    },
+    {
+      "name": "if known by first part",
+      "template": "{{#if.x a}}yes{{else}}no{{/if.x}}",
+      "context": {
+        "a": 1
+      },
+      "partials": {},
+      "output": "yes"
+    },
+    {
+      "name": "helper",
+      "template": "{{upper name}}",
+      "context": {
+        "name": "ada"
+      },
+      "partials": {},
+      "output": "ADA"
+    },
+    {
+      "name": "helper over value",
+      "template": "{{upper}} {{this.upper}}",
+      "context": {
+        "upper": "value"
+      },
+      "partials": {},
+      "output": "[OBJECT OBJECT] value"
+    },
+    {
+      "name": "bracket helper name",
+      "template": "{{[upper] \"x\"}}",
+      "context": {},
+      "partials": {},
+      "output": "X"
+    },
+    {
+      "name": "subexpressions",
+      "template": "{{join (upper \"a\") (join 1 2) b=1}}",
+      "context": {},
+      "partials": {},
+      "output": "A|1|2"
+    },
+    {
+      "name": "subexpression of a value",
+      "template": "{{join (title)}}",
+      "context": {
+        "title": "T"
+      },
+      "partials": {},
+      "error": "(lookupProperty(...) || (depth0 && lookupProperty(...)) || alias2).call is not a function",
+      "exception": false
+    },
+    {
+      "name": "hash order",
+      "template": "{{hashKeys a=1 b=\"x\" a=2 c=(upper \"q\") d=nope e=null}}",
+      "context": {},
+      "partials": {},
+      "output": "e&#x3D;null,d&#x3D;undefined,c&#x3D;Q,a&#x3D;1,b&#x3D;x"
+    },
+    {
+      "name": "safe string",
+      "template": "{{safe \"<b>\"}} {{{safe \"<b>\"}}} {{safe.string}}",
+      "context": {
+        "safe": "<i>"
+      },
+      "partials": {},
+      "output": "<b> <b> "
+    },
+    {
+      "name": "safe string helper value",
+      "template": "{{#with (safe \"<b>\")}}{{this}}|{{string}}{{/with}}",
+      "context": {},
+      "partials": {},
+      "output": "<b>|&lt;b&gt;"
+    },
+    {
+      "name": "block helper",
+      "template": "{{#wrap}}in{{else}}out{{/wrap}} {{#wrap}}in{{/wrap}}",
+      "context": {},
+      "partials": {},
+      "output": "[in|out] [in|]"
+    },
+    {
+      "name": "block helper this",
+      "template": "{{#each arr}}{{#wrap}}{{this}}{{/wrap}}{{/each}}",
+      "context": {
+        "arr": [
+          1,
+          2
+        ]
+      },
+      "partials": {},
+      "output": "[1|][2|]"
+    },
+    {
+      "name": "block helper context",
+      "template": "{{#ctxOf obj}}{{x}}/{{../title}}{{/ctxOf}}",
+      "context": {
+        "obj": {
+          "x": 1
+        },
+        "title": "T"
+      },
+      "partials": {},
+      "output": "1/T"
+    },
+    {
+      "name": "missing helper with params",
+      "template": "{{nope 1}}",
+      "context": {},
+      "partials": {},
+      "error": "Missing helper: \"nope\"",
+      "exception": true
+    },
+    {
+      "name": "missing helper with hash",
+      "template": "{{nope a=1}}",
+      "context": {},
+      "partials": {},
+      "output": ""
+    },
+    {
+      "name": "missing dotted helper",
+      "template": "{{a.b 1}}",
+      "context": {
+        "a": {
+          "b": 0
+        }
+      },
+      "partials": {},
+      "error": "Missing helper: \"a.b\"",
+      "exception": true
+    },
+    {
+      "name": "value called as helper",
+      "template": "{{name 1}}",
+      "context": {
+        "name": "x"
+      },
+      "partials": {},
+      "error": "(lookupProperty(...) || (depth0 && lookupProperty(...)) || container.hooks.helperMissing).call is not a function",
+      "exception": false
+    },
+    {
+      "name": "dotted value called as helper",
+      "template": "{{a.b 1}}",
+      "context": {
+        "a": {
+          "b": "x"
+        }
+      },
+      "partials": {},
+      "error": "((stack1 && lookupProperty(...)) || container.hooks.helperMissing).call is not a function",
+      "exception": false
+    },
+    {
+      "name": "data value called as helper",
+      "template": "{{@root 1}}",
+      "context": {},
+      "partials": {},
+      "error": "(lookupProperty(...) || (data && lookupProperty(...)) || container.hooks.helperMissing).call is not a function",
+      "exception": false
+    },
+    {
+      "name": "missing block helper with params",
+      "template": "{{#nope 1}}x{{/nope}}",
+      "context": {},
+      "partials": {},
+      "error": "Missing helper: \"nope\"",
+      "exception": true
+    },
+    {
+      "name": "data counter",
+      "template": "{{counter}}{{#each arr}}{{counter}}{{/each}}{{counter}}",
+      "context": {
+        "arr": [
+          1,
+          2
+        ]
+      },
+      "partials": {},
+      "output": "1234"
+    },
+    {
+      "name": "data counter in a frame",
+      "template": "{{#each arr}}{{counter}}{{#if true}}{{counter}}{{/if}}{{/each}}{{counter}}",
+      "context": {
+        "arr": [
+          1,
+          2
+        ]
+      },
+      "partials": {},
+      "output": "12341"
+    },
+    {
+      "name": "this in helper on null",
+      "template": "{{#each arr}}{{#wrap}}<{{this}}>{{/wrap}}{{/each}}",
+      "context": {
+        "arr": [
+          null
+        ]
+      },
+      "partials": {},
+      "output": "[<[object Object]>|]"
+    },
+    {
+      "name": "tildes",
+      "template": "  {{~name~}}  |  {{~name}}  |  {{name~}}  ",
+      "context": {
+        "name": "v"
+      },
+      "partials": {},
+      "output": "v|v  |  v"
+    },
+    {
+      "name": "tilde newlines",
+      "template": "a\n\n  {{~n~}}\n\n  b",
+      "context": {
+        "n": 1
+      },
+      "partials": {},
+      "output": "a1b"
+    },
+    {
+      "name": "standalone if",
+      "template": "{{#if a}}\n  x\n{{/if}}\n",
+      "context": {
+        "a": true
+      },
+      "partials": {},
+      "output": "  x\n"
+    },
+    {
+      "name": "standalone if with else",
+      "template": "  {{#if a}}\n  x\n  {{else}}\n  y\n  {{/if}}\nend\n",
+      "context": {
+        "a": false
+      },
+      "partials": {},
+      "output": "  y\nend\n"
+    },
+    {
+      "name": "standalone indented if",
+      "template": "<ul>\n  {{#each arr}}\n    <li>{{this}}</li>\n  {{/each}}\n</ul>\n",
+      "context": {
+        "a": {
+          "b": {
+            "c": "deep"
+          },
+          "f": false,
+          "nul": null,
+          "zero": 0
+        },
+        "a b": "spaced",
+        "a.b": "dotted",
+        "arr": [
+          "x",
+          "y",
+          "z"
+        ],
+        "odd": {
+          "x]y": "bracket"
+        },
+        "str": "hello",
+        "title": "T"
+      },
+      "partials": {},
+      "output": "<ul>\n    <li>x</li>\n    <li>y</li>\n    <li>z</li>\n</ul>\n"
+    },
+    {
+      "name": "standalone comment",
+      "template": "line\n  {{! comment }}\nnext\n",
+      "context": {},
+      "partials": {},
+      "output": "line\nnext\n"
+    },
+    {
+      "name": "standalone long comment",
+      "template": "line\n  {{!-- multi\nline --}}  \nnext\n",
+      "context": {},
+      "partials": {},
+      "output": "line\nnext\n"
+    },
+    {
+      "name": "not standalone",
+      "template": "a {{#if t}}\nx\n{{/if}} b\n",
+      "context": {
+        "t": true
+      },
+      "partials": {},
+      "output": "a \nx\n b\n"
+    },
+    {
+      "name": "crlf standalone",
+      "template": "{{#if a}}\r\n  x\r\n{{/if}}\r\nend",
+      "context": {
+        "a": true
+      },
+      "partials": {},
+      "output": "  x\r\nend"
+    },
+    {
+      "name": "tabs standalone",
+      "template": "\t{{#if a}}\t\n\tx\n\t{{/if}}\t\nend",
+      "context": {
+        "a": true
+      },
+      "partials": {},
+      "output": "\tx\nend"
+    },
+    {
+      "name": "block tildes",
+      "template": "a\n{{#if a~}}\n  b\n{{~/if}}\nc",
+      "context": {
+        "a": true
+      },
+      "partials": {},
+      "output": "a\nbc"
+    },
+    {
+      "name": "else tildes",
+      "template": "{{#if a}} A {{~else~}} B {{/if}}|{{#if b}} A {{~else~}} B {{/if}}",
+      "context": {
+        "a": true
+      },
+      "partials": {},
+      "output": " A|B "
+    },
+    {
+      "name": "chain tildes",
+      "template": "{{#if a}} A {{~else if b~}} B {{~else~}} C {{~/if}}|",
+      "context": {
+        "b": true
+      },
+      "partials": {},
+      "output": "B|"
+    },
+    {
+      "name": "chain tildes none",
+      "template": "{{#if a}} A {{~else if b~}} B {{~else~}} C {{~/if}}|",
+      "context": {},
+      "partials": {},
+      "output": "C|"
+    },
+    {
+      "name": "standalone chain",
+      "template": "{{#if a}}\nA\n{{else if b}}\nB\n{{else}}\nC\n{{/if}}\n",
+      "context": {
+        "b": true
+      },
+      "partials": {},
+      "output": "B\n"
+    },
+    {
+      "name": "whitespace only around comment",
+      "template": "  {{! c }}  ",
+      "context": {},
+      "partials": {},
+      "output": ""
+    },
+    {
+      "name": "root standalone at end",
+      "template": "x\n  {{#if a}}\n  y\n  {{/if}}",
+      "context": {
+        "a": true
+      },
+      "partials": {},
+      "output": "x\n  y\n"
+    },
+    {
+      "name": "standalone at start",
+      "template": "{{#if a}}\nx{{/if}}",
+      "context": {
+        "a": true
+      },
+      "partials": {},
+      "output": "x"
+    },
+    {
+      "name": "caret standalone",
+      "template": "{{#if a}}\nA\n{{^}}\nB\n{{/if}}\n",
+      "context": {},
+      "partials": {},
+      "output": "B\n"
+    },
+    {
+      "name": "unicode spaces",
+      "template": "a \n {{#if t}} \nx\n{{/if}}　\nb",
+      "context": {
+        "t": true
+      },
+      "partials": {},
+      "output": "a \n  \nx\n　\nb"
+    },
+    {
+      "name": "nested standalone",
+      "template": "{{#each outer}}\n  {{#each inner}}\n    {{this}}\n  {{/each}}\n{{/each}}\n",
+      "context": {
+        "outer": [
+          {
+            "inner": [
+              1,
+              2
+            ]
+          },
+          {
+            "inner": [
+              3
+            ]
+          }
+        ]
+      },
+      "partials": {},
+      "output": "    1\n    2\n    3\n"
+    },
+    {
+      "name": "mustache never standalone",
+      "template": "a\n  {{n}}\nb",
+      "context": {
+        "n": 1
+      },
+      "partials": {},
+      "output": "a\n  1\nb"
+    },
+    {
+      "name": "partial",
+      "template": "{{> item}}",
+      "context": {
+        "name": "a"
+      },
+      "partials": {
+        "item": "<li>{{name}}</li>\n"
+      },
+      "output": "<li>a</li>\n"
+    },
+    {
+      "name": "partial with context",
+      "template": "{{> item obj}}",
+      "context": {
+        "obj": {
+          "name": "b"
+        }
+      },
+      "partials": {
+        "item": "<li>{{name}}</li>\n"
+      },
+      "output": "<li>b</li>\n"
+    },
+    {
+      "name": "partial with hash",
+      "template": "{{> item name=\"c\"}}",
+      "context": {
+        "name": "a"
+      },
+      "partials": {
+        "item": "<li>{{name}}</li>\n"
+      },
+      "output": "<li>c</li>\n"
+    },
+    {
+      "name": "partial with context and hash",
+      "template": "{{> item obj extra=1}}{{> show obj extra=1}}",
+      "context": {
+        "obj": {
+          "name": "b"
+        }
+      },
+      "partials": {
+        "item": "<li>{{name}}</li>\n",
+        "show": "{{#each this}}{{@key}}={{this}};{{/each}}"
+      },
+      "output": "<li>b</li>\nname=b;extra=1;"
+    },
+    {
+      "name": "partial with this",
+      "template": "{{> item this}}",
+      "context": {
+        "name": "d"
+      },
+      "partials": {
+        "item": "<li>{{name}}</li>\n"
+      },
+      "output": "<li>d</li>\n"
+    },
+    {
+      "name": "string partial name",
+      "template": "{{> \"my-item\"}}",
+      "context": {
+        "name": "e"
+      },
+      "partials": {
+        "my-item": "<li>{{name}}</li>\n"
+      },
+      "output": "<li>e</li>\n"
+    },
+    {
+      "name": "path partial name",
+      "template": "{{> dir/item}}",
+      "context": {
+        "name": "f"
+      },
+      "partials": {
+        "dir/item": "<li>{{name}}</li>\n"
+      },
+      "output": "<li>f</li>\n"
+    },
+    {
+      "name": "missing partial",
+      "template": "{{> nope}}",
+      "context": {},
+      "partials": {},
+      "error": "The partial nope could not be found",
+      "exception": true
+    },
+    {
+      "name": "two partial params",
+      "template": "{{> item a b}}",
+      "context": {},
+      "partials": {
+        "item": "<li>{{name}}</li>\n"
+      },
+      "error": "Unsupported number of partial arguments: 2 - 1:0",
+      "exception": true
+    },
+    {
+      "name": "partial root",
+      "template": "{{#each arr}}{{> p}}{{/each}}",
+      "context": {
+        "arr": [
+          1,
+          2
+        ],
+        "title": "T"
+      },
+      "partials": {
+        "p": "{{@root.title}}{{this}}{{@index}}"
+      },
+      "output": "T10T21"
+    },
+    {
+      "name": "partial depths",
+      "template": "{{#with obj}}{{> p}}{{/with}}",
+      "context": {
+        "obj": {
+          "x": 1
+        },
+        "title": "T"
+      },
+      "partials": {
+        "p": "[{{x}}][{{../title}}]"
+      },
+      "output": "[1][]"
+    },
+    {
+      "name": "partial hash overrides",
+      "template": "{{> p a=2 c=3}}",
+      "context": {
+        "a": 1,
+        "b": 1
+      },
+      "partials": {
+        "p": "{{a}}{{b}}{{c}}"
+      },
+      "output": "213"
+    },
+    {
+      "name": "hash drops an undefined literal",
+      "template": "{{hashKeys a=undefined b=null c=nope d=1 e=undefined e=2 f=3 f=undefined}}",
+      "context": {},
+      "partials": {},
+      "output": "f&#x3D;3,d&#x3D;1,c&#x3D;undefined,b&#x3D;null"
+    },
+    {
+      "name": "partial hash drops an undefined literal",
+      "template": "{{> p x=undefined y=undefined}}",
+      "context": {
+        "x": "ctx"
+      },
+      "partials": {
+        "p": "[{{x}}][{{y}}]"
+      },
+      "output": "[ctx][]"
+    },
+    {
+      "name": "partial hash keeps array context",
+      "template": "{{> p arr x=1}}",
+      "context": {
+        "arr": [
+          "a",
+          "b"
+        ]
+      },
+      "partials": {
+        "p": "{{0}}{{1}}{{length}}{{x}}"
+      },
+      "output": "ab1"
+    },
+    {
+      "name": "partial hash keeps string context",
+      "template": "{{> p \"str\" x=1}}",
+      "context": {},
+      "partials": {
+        "p": "{{0}}{{2}}{{length}}{{x}}"
+      },
+      "output": "sr1"
+    },
+    {
+      "name": "partial missing context",
+      "template": "{{> p nope}}",
+      "context": {
+        "a": 1
+      },
+      "partials": {
+        "p": "[{{a}}][{{this}}]"
+      },
+      "output": "[][]"
+    },
+    {
+      "name": "standalone partial indent",
+      "template": "<ul>\n  {{> item}}\n  {{> item}}\n</ul>\n",
+      "context": {
+        "name": "n"
+      },
+      "partials": {
+        "item": "<li>{{name}}</li>\n"
+      },
+      "output": "<ul>\n  <li>n</li>\n  <li>n</li>\n</ul>\n"
+    },
+    {
+      "name": "standalone partial multi-line",
+      "template": "<div>\n    {{> block}}\n</div>",
+      "context": {},
+      "partials": {
+        "block": "line one\nline two\n\nline four\n"
+      },
+      "output": "<div>\n    line one\n    line two\n    \n    line four\n</div>"
+    },
+    {
+      "name": "standalone partial without newline",
+      "template": "<div>\n  {{> block}}\n</div>",
+      "context": {},
+      "partials": {
+        "block": "a\nb"
+      },
+      "output": "<div>\n  a\n  b</div>"
+    },
+    {
+      "name": "standalone partial at end",
+      "template": "x\n  {{> block}}",
+      "context": {},
+      "partials": {
+        "block": "a\nb\n"
+      },
+      "output": "x\n  a\n  b\n"
+    },
+    {
+      "name": "nested standalone partials",
+      "template": "<r>\n  {{> outer}}\n</r>\n",
+      "context": {
+        "v": 1
+      },
+      "partials": {
+        "outer": "<o>\n  {{> inner}}\n</o>\n",
+        "inner": "<i>{{v}}</i>\n<j/>\n"
+      },
+      "output": "<r>\n  <o>\n    <i>1</i>\n    <j/>\n  </o>\n</r>\n"
+    },
+    {
+      "name": "inline standalone partial with tilde",
+      "template": "a\n  {{~> p}}\nb",
+      "context": {},
+      "partials": {
+        "p": "P\n"
+      },
+      "output": "aP\nb"
+    },
+    {
+      "name": "partial in each",
+      "template": "{{#each people}}{{> person}}{{/each}}",
+      "context": {
+        "people": [
+          {
+            "age": 1,
+            "name": "a"
+          },
+          {
+            "age": 2,
+            "name": "b"
+          }
+        ]
+      },
+      "partials": {
+        "person": "{{name}}({{age}}) "
+      },
+      "output": "a(1) b(2) "
+    },
+    {
+      "name": "recursive partial",
+      "template": "{{> tree}}",
+      "context": {
+        "children": [
+          {
+            "children": [
+              {
+                "children": [],
+                "name": "a1"
+              }
+            ],
+            "name": "a"
+          },
+          {
+            "children": [],
+            "name": "b"
+          }
+        ],
+        "name": "root"
+      },
+      "partials": {
+        "tree": "{{name}}{{#if children.length}}[{{#each children}}{{> tree}}{{/each}}]{{/if}}"
+      },
+      "output": "root[a[a1]b]"
+    },
+    {
+      "name": "partial with escapes",
+      "template": "{{> p}}",
+      "context": {
+        "n": 5,
+        "name": "<b>&\"'`=</b>"
+      },
+      "partials": {
+        "p": "{{name}}|{{{name}}}"
+      },
+      "output": "&lt;b&gt;&amp;&quot;&#x27;&#x60;&#x3D;&lt;/b&gt;|<b>&\"'`=</b>"
+    },
+    {
+      "name": "inline partial",
+      "template": "{{#*inline \"row\"}}<{{v}}>{{/inline}}{{> row v=1}}{{> row v=2}}",
+      "context": {},
+      "partials": {},
+      "output": "<1><2>"
+    },
+    {
+      "name": "inline partial overrides registered",
+      "template": "{{#*inline \"p\"}}inline{{/inline}}{{> p}}",
+      "context": {},
+      "partials": {
+        "p": "registered"
+      },
+      "output": "inline"
+    },
+    {
+      "name": "inline partial used before its definition",
+      "template": "{{> row v=0}}{{#*inline \"row\"}}<{{v}}>{{/inline}}",
+      "context": {},
+      "partials": {},
+      "output": "<0>"
+    },
+    {
+      "name": "inline partial scope",
+      "template": "{{#if t}}{{#*inline \"p\"}}inner{{/inline}}{{> p}}{{/if}}{{> p}}",
+      "context": {
+        "t": true
+      },
+      "partials": {
+        "p": "outer"
+      },
+      "output": "innerouter"
+    },
+    {
+      "name": "inline partial in a called partial",
+      "template": "{{#*inline \"leaf\"}}L{{v}}{{/inline}}{{> outer v=1}}",
+      "context": {},
+      "partials": {
+        "outer": "<{{> leaf}}>"
+      },
+      "output": "<L1>"
+    },
+    {
+      "name": "inline partial defined in a partial",
+      "template": "{{> field title=\"T\" text=\"x\"}}{{> field title=\"U\"}}",
+      "context": {},
+      "partials": {
+        "field": "{{#*inline \"row\"}}\n<p>{{title}}: {{text}}</p>\n{{/inline}}\n{{#if text}}{{> row}}{{else if title}}{{> row}}{{/if}}"
+      },
+      "output": "<p>T: x</p>\n<p>U: </p>\n"
+    },
+    {
+      "name": "inline partial standalone",
+      "template": "{{#*inline \"row\"}}\n  <tr>{{v}}</tr>\n{{/inline}}\n<table>\n  {{> row v=1}}\n</table>\n",
+      "context": {},
+      "partials": {},
+      "output": "<table>\n    <tr>1</tr>\n</table>\n"
+    },
+    {
+      "name": "inline partial twice",
+      "template": "{{#*inline \"p\"}}one{{/inline}}{{#*inline \"p\"}}two{{/inline}}{{> p}}",
+      "context": {},
+      "partials": {},
+      "output": "two"
+    },
+    {
+      "name": "inline partial with else",
+      "template": "{{#*inline \"p\"}}a{{else}}b{{/inline}}",
+      "context": {},
+      "partials": {},
+      "error": "Unexpected inverse block on decorator",
+      "exception": true
+    },
+    {
+      "name": "other decorator",
+      "template": "{{#*nope}}x{{/nope}}",
+      "context": {},
+      "partials": {},
+      "error": "Missing decorator: \"nope\"",
+      "exception": false
+    },
+    {
+      "name": "unclosed block",
+      "template": "{{#if a}}x",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{#if a}}x\n----------^\nExpecting 'OPEN_INVERSE_CHAIN', 'INVERSE', 'OPEN_ENDBLOCK', got 'EOF'",
+      "exception": false
+    },
+    {
+      "name": "unclosed mustache",
+      "template": "{{name",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{name\n--^\nExpecting 'ID', 'STRING', 'NUMBER', 'BOOLEAN', 'UNDEFINED', 'NULL', 'DATA', got 'INVALID'",
+      "exception": false
+    },
+    {
+      "name": "single brace close",
+      "template": "{{name}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{name}\n------^\nExpecting 'CLOSE_RAW_BLOCK', 'CLOSE', 'CLOSE_UNESCAPED', 'OPEN_SEXPR', 'CLOSE_SEXPR', 'ID', 'OPEN_BLOCK_PARAMS', 'STRING', 'NUMBER', 'BOOLEAN', 'UNDEFINED', 'NULL', 'DATA', 'SEP', got 'INVALID'",
+      "exception": false
+    },
+    {
+      "name": "mismatched close",
+      "template": "{{#if a}}x{{/unless}}",
+      "context": {
+        "a": 1
+      },
+      "partials": {},
+      "error": "if doesn't match unless - 1:3",
+      "exception": true
+    },
+    {
+      "name": "mismatched close position",
+      "template": "line one\n😀 {{#each a}}x\n{{/if}}",
+      "context": {
+        "a": []
+      },
+      "partials": {},
+      "error": "each doesn't match if - 2:6",
+      "exception": true
+    },
+    {
+      "name": "stray close",
+      "template": "x{{/if}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\nx{{/if}}\n-^\nExpecting 'EOF', got 'OPEN_ENDBLOCK'",
+      "exception": false
+    },
+    {
+      "name": "stray else",
+      "template": "x{{else}}y",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\nx{{else}}y\n-^\nExpecting 'EOF', got 'INVERSE'",
+      "exception": false
+    },
+    {
+      "name": "else in inverted chain",
+      "template": "{{^a}}x{{else if b}}y{{/a}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{^a}}x{{else if b}}y{{/a}}\n-------^\nExpecting 'INVERSE', 'OPEN_ENDBLOCK', got 'OPEN_INVERSE_CHAIN'",
+      "exception": false
+    },
+    {
+      "name": "two elses",
+      "template": "{{#if a}}x{{else}}y{{else}}z{{/if}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{#if a}}x{{else}}y{{else}}z{{/if}}\n-------------------^\nExpecting 'OPEN_ENDBLOCK', got 'INVERSE'",
+      "exception": false
+    },
+    {
+      "name": "hash then param",
+      "template": "{{join a=1 b}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{join a=1 b}}\n------------^\nExpecting 'EQUALS', got 'CLOSE'",
+      "exception": false
+    },
+    {
+      "name": "invalid token",
+      "template": "{{name ~ x}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{name ~ x}}\n-------^\nExpecting 'CLOSE_RAW_BLOCK', 'CLOSE', 'CLOSE_UNESCAPED', 'OPEN_SEXPR', 'CLOSE_SEXPR', 'ID', 'OPEN_BLOCK_PARAMS', 'STRING', 'NUMBER', 'BOOLEAN', 'UNDEFINED', 'NULL', 'DATA', 'SEP', got 'INVALID'",
+      "exception": false
+    },
+    {
+      "name": "unclosed long comment",
+      "template": "{{!-- never",
+      "context": {},
+      "partials": {},
+      "error": "Lexical error on line 1. Unrecognized text.\n{{!-{{!-- never\n----^",
+      "exception": false
+    },
+    {
+      "name": "deep recursion",
+      "template": "{{> p}}",
+      "context": {},
+      "partials": {
+        "p": "{{> p}}"
+      },
+      "error": "Maximum call stack size exceeded",
+      "exception": false
+    },
+    {
+      "name": "typeof of objects a helper makes",
+      "template": "{{typeOf (safe \"x\")}} {{> p obj x=1}}",
+      "context": {
+        "obj": {
+          "a": 1
+        }
+      },
+      "partials": {
+        "p": "{{typeOf this}}"
+      },
+      "output": "object object"
+    },
+    {
+      "name": "numbers written with exponents",
+      "template": "{{a}} {{b}} {{c}}",
+      "context": {
+        "a": 1.5e+21,
+        "b": 1.25e-7,
+        "c": -2.5e-7
+      },
+      "partials": {},
+      "output": "1.5e+21 1.25e-7 -2.5e-7"
+    },
+    {
+      "name": "numbers of values",
+      "template": "{{num nope}} {{num nul}} {{num t}} {{num f}} {{num n}} {{num s}} {{num one}} {{num two}} {{num empty}} {{num obj}} {{num (safe \" 12 \")}} {{> p obj x=1}}",
+      "context": {
+        "empty": [],
+        "f": false,
+        "n": 2.5,
+        "nul": null,
+        "obj": {
+          "a": 1
+        },
+        "one": [
+          5
+        ],
+        "s": " 3 ",
+        "t": true,
+        "two": [
+          1,
+          2
+        ]
+      },
+      "partials": {
+        "p": "{{num this}}"
+      },
+      "output": "NaN 0 1 0 2.5 3 5 NaN 0 NaN 12 NaN"
+    },
+    {
+      "name": "numbers of texts",
+      "template": "{{#each texts}}{{num this}};{{/each}}",
+      "context": {
+        "texts": [
+          "",
+          "  ",
+          "0x1F",
+          "0X1f",
+          "0o17",
+          "0O17",
+          "0b101",
+          "0B101",
+          "0x",
+          "0x+1",
+          "0xG",
+          "-0x1F",
+          "0o8",
+          "0b2",
+          "Infinity",
+          "-Infinity",
+          "+Infinity",
+          "inf",
+          "infinity",
+          "NaN",
+          "nan",
+          "1e3",
+          ".5",
+          "5.",
+          "+.5e-1",
+          "1_000",
+          "  5 \n",
+          "﻿7",
+          "0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "0x10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "0x10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "0b111111111111111111111111111111111111111111111111111111111111",
+          "0b100000000000000000000000000000000000000000000000000001",
+          "0b1000000000000000000000000000000000000000000000000000001",
+          "0b1000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "0o777777777777777777777777777777",
+          "12abc",
+          "1e",
+          "e5",
+          ".",
+          "+",
+          "-",
+          "-0",
+          "00012",
+          "1e400",
+          "-1e400",
+          "0.1e-400",
+          "1E+2",
+          "1e-2",
+          "0x00000000000000000000000000000000000000001",
+          "0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "0xFFFFFFFFFFFFF800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "0xFFFFFFFFFFFFFB00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "0xFFFFFFFFFFFFFC00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "0b10000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+          "0b1000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        ]
+      },
+      "partials": {},
+      "output": "0;0;31;31;15;15;5;5;NaN;NaN;NaN;NaN;NaN;NaN;Infinity;-Infinity;Infinity;NaN;NaN;NaN;NaN;1000;0.5;5;0.05;NaN;5;7;1.461501637330903e+48;Infinity;Infinity;1152921504606847000;9007199254740992;18014398509481984;4.3556142965880123e+40;1.2379400392853803e+27;NaN;NaN;NaN;NaN;NaN;NaN;0;12;Infinity;-Infinity;0;100;0.01;1;Infinity;1.7976931348623157e+308;1.7976931348623157e+308;Infinity;2.2835963083295363e+46;1.141798154164768e+46;"
+    },
+    {
+      "name": "strict equality",
+      "template": "{{eq u u2}} {{eq nul nul}} {{eq t t}} {{eq t f}} {{eq s s}} {{eq n n2}} {{eq n s1}} {{eq obj obj}} {{eq obj obj2}} {{eq arr arr}} {{eq (safe \"x\") (safe \"x\")}} {{eq nul u}} {{#with obj}}{{eq this ../obj}}{{/with}}",
+      "context": {
+        "arr": [
+          1
+        ],
+        "f": false,
+        "n": 1,
+        "n2": 1,
+        "nul": null,
+        "obj": {
+          "a": 1
+        },
+        "obj2": {
+          "a": 1
+        },
+        "s": "a",
+        "s1": "1",
+        "t": true
+      },
+      "partials": {},
+      "output": "true true true false true true false true false true false false true"
+    },
+    {
+      "name": "depths kept for a value equal to the one around it",
+      "template": "{{#each arr}}{{#with ../obj}}[{{../x}}]{{/with}}{{#with ../list}}({{../x}}){{/with}}{{/each}}",
+      "context": {
+        "arr": [
+          "[object Object]",
+          "1,2"
+        ],
+        "list": [
+          1,
+          2
+        ],
+        "obj": {
+          "a": 1
+        },
+        "x": "root"
+      },
+      "partials": {},
+      "output": "[](root)"
+    },
+    {
+      "name": "depths kept for the same boolean",
+      "template": "{{#each flags}}{{#if this}}[{{../x}}]{{else}}({{../x}}){{/if}}{{/each}}",
+      "context": {
+        "flags": [
+          true,
+          false
+        ],
+        "x": "root"
+      },
+      "partials": {},
+      "output": "[root](root)"
+    },
+    {
+      "name": "depths kept for the same safe string",
+      "template": "{{#with (safe \"x\")}}{{#with this}}[{{../string}}]{{/with}}{{/with}}",
+      "context": {
+        "string": "root"
+      },
+      "partials": {},
+      "output": "[root]"
+    },
+    {
+      "name": "depths kept for the same partial context",
+      "template": "{{> p obj x=1}}",
+      "context": {
+        "obj": {
+          "a": 1
+        }
+      },
+      "partials": {
+        "p": "{{#with this}}[{{../x}}]{{/with}}"
+      },
+      "output": "[]"
+    },
+    {
+      "name": "data a helper keeps",
+      "template": "{{counter}}[{{@counter.n}}]{{#with @counter}}({{n}}){{/with}}{{#each @counter}}{{@key}}={{this}}{{/each}}[{{@nope}}][{{@nope.x}}]",
+      "context": {},
+      "partials": {},
+      "output": "1[1](1)n=1[][]"
+    },
+    {
+      "name": "depths kept for the same data object",
+      "template": "{{counter}}{{#with @counter}}{{#with this}}[{{../n}}]{{/with}}{{/with}}",
+      "context": {
+        "n": "root"
+      },
+      "partials": {},
+      "output": "1[root]"
+    },
+    {
+      "name": "inverse called by a helper",
+      "template": "{{#inv}}a{{else}}b{{/inv}}|{{#inv}}a{{/inv}}|{{#each arr}}{{#inv}}x{{else}}{{this}}{{/inv}}{{/each}}",
+      "context": {
+        "arr": [
+          1,
+          2
+        ]
+      },
+      "partials": {},
+      "output": "b||12"
+    },
+    {
+      "name": "inverse called by a helper without a block",
+      "template": "{{inv}}",
+      "context": {},
+      "partials": {},
+      "error": "options.inverse is not a function",
+      "exception": false
+    },
+    {
+      "name": "partial context a helper keeps",
+      "template": "{{counter}}{{> p @counter x=2}}",
+      "context": {},
+      "partials": {
+        "p": "[{{n}}|{{x}}]"
+      },
+      "output": "1[1|2]"
+    },
+    {
+      "name": "safe string properties",
+      "template": "{{#with (safe \"x\")}}[{{string}}][{{toHTML}}][{{nope}}][{{length}}]{{/with}}",
+      "context": {},
+      "partials": {},
+      "output": "[x][][][]"
+    },
+    {
+      "name": "each over a safe string",
+      "template": "{{#each (safe \"x\")}}{{@key}}={{this}};{{/each}}",
+      "context": {},
+      "partials": {},
+      "output": "string=x;"
+    },
+    {
+      "name": "partial hash over an array",
+      "template": "{{> p arr x=1}}",
+      "context": {
+        "arr": [
+          "a",
+          "b"
+        ]
+      },
+      "partials": {
+        "p": "{{#each this}}{{@key}}={{this}};{{/each}}"
+      },
+      "output": "0=a;1=b;x=1;"
+    },
+    {
+      "name": "partial hash over a string",
+      "template": "{{> p \"ab\" x=1}}",
+      "context": {},
+      "partials": {
+        "p": "{{#each this}}{{@key}}={{this}};{{/each}}"
+      },
+      "output": "0=a;1=b;x=1;"
+    },
+    {
+      "name": "partial hash over a number",
+      "template": "{{> p 5 x=1}}",
+      "context": {},
+      "partials": {
+        "p": "{{#each this}}{{@key}}={{this}};{{/each}}"
+      },
+      "output": "x=1;"
+    },
+    {
+      "name": "partial hash over nothing",
+      "template": "{{> p nope x=1}}",
+      "context": {},
+      "partials": {
+        "p": "{{#each this}}{{@key}}={{this}};{{/each}}[{{a}}]"
+      },
+      "output": "x=1;[]"
+    },
+    {
+      "name": "partial hash over a safe string",
+      "template": "{{> p (safe \"s\") x=1}}",
+      "context": {},
+      "partials": {
+        "p": "{{#each this}}{{@key}}={{this}};{{/each}}"
+      },
+      "output": "string=s;x=1;"
+    },
+    {
+      "name": "numbers JSON cannot hold",
+      "template": "{{typeOf (num \"x\")}} {{#if (num \"x\")}}T{{else}}F{{/if}} {{#if (num \"Infinity\")}}T{{else}}F{{/if}} {{eq (num \"x\") (num \"x\")}} {{eq (num \"Infinity\") (num \"Infinity\")}} {{eq (num \"Infinity\") inf}} {{num (num \"-Infinity\")}} {{#with (num \"Infinity\")}}[{{a}}|{{this}}]{{/with}} {{#each (num \"Infinity\")}}x{{else}}none{{/each}} {{> p (num \"x\") y=1}} {{#with (num \"x\")}}x{{else}}empty{{/with}} {{{num \"-Infinity\"}}}",
+      "context": {
+        "inf": "Infinity"
+      },
+      "partials": {
+        "p": "{{#each this}}{{@key}}={{this}};{{/each}}[{{a}}]"
+      },
+      "output": "number F T false true false -Infinity [|Infinity] none y=1;[] empty -Infinity"
+    },
+    {
+      "name": "partial hash overriding a key",
+      "template": "{{> p obj name=\"o\"}}",
+      "context": {
+        "obj": {
+          "name": "b",
+          "z": 1
+        }
+      },
+      "partials": {
+        "p": "{{#each this}}{{@key}}={{this}};{{/each}}"
+      },
+      "output": "name=o;z=1;"
+    },
+    {
+      "name": "string ending in an escaped quote",
+      "template": "{{join \"a\\\"}}",
+      "context": {},
+      "partials": {},
+      "output": "a\\"
+    },
+    {
+      "name": "single-quoted string ending in an escaped quote",
+      "template": "{{join 'b\\'}}",
+      "context": {},
+      "partials": {},
+      "output": "b\\"
+    },
+    {
+      "name": "string closed by its last escaped quote",
+      "template": "{{join \"c\\\"d\\\"e}}",
+      "context": {
+        "e": "E"
+      },
+      "partials": {},
+      "output": "c&quot;d\\|E"
+    },
+    {
+      "name": "unclosed string",
+      "template": "{{join \"abc}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{join \"abc}}\n-------^\nExpecting 'CLOSE_RAW_BLOCK', 'CLOSE', 'CLOSE_UNESCAPED', 'OPEN_SEXPR', 'CLOSE_SEXPR', 'ID', 'OPEN_BLOCK_PARAMS', 'STRING', 'NUMBER', 'BOOLEAN', 'UNDEFINED', 'NULL', 'DATA', 'SEP', got 'INVALID'",
+      "exception": false
+    },
+    {
+      "name": "NUL in content",
+      "template": "a\u0000b",
+      "context": {},
+      "partials": {},
+      "error": "Lexical error on line 1. Unrecognized text.\na\u0000b\n-^",
+      "exception": false
+    },
+    {
+      "name": "escaped mustache before a NUL",
+      "template": "\\{{x\u0000",
+      "context": {},
+      "partials": {},
+      "error": "Lexical error on line 1. Unrecognized text.\n\\{{x\u0000\n-^",
+      "exception": false
+    },
+    {
+      "name": "unclosed bracket segment",
+      "template": "{{[abc}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{[abc}}\n--^\nExpecting 'ID', 'STRING', 'NUMBER', 'BOOLEAN', 'UNDEFINED', 'NULL', 'DATA', got 'INVALID'",
+      "exception": false
+    },
+    {
+      "name": "unclosed short comment",
+      "template": "{{! never",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{! never\n--^\nExpecting 'ID', 'STRING', 'NUMBER', 'BOOLEAN', 'UNDEFINED', 'NULL', 'DATA', got 'INVALID'",
+      "exception": false
+    },
+    {
+      "name": "bracket segment escapes",
+      "template": "{{[a\\b]}} {{[c\\]}}",
+      "context": {
+        "a\\b": "AB",
+        "c": "C"
+      },
+      "partials": {},
+      "output": "AB C"
+    },
+    {
+      "name": "ids starting with as",
+      "template": "{{join as asb}}",
+      "context": {
+        "as": 1,
+        "asb": 2
+      },
+      "partials": {},
+      "output": "1|2"
+    },
+    {
+      "name": "lone pipe",
+      "template": "{{join a | b}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{join a | b}}\n---------^\nExpecting 'CLOSE_RAW_BLOCK', 'CLOSE', 'CLOSE_UNESCAPED', 'OPEN_SEXPR', 'CLOSE_SEXPR', 'ID', 'EQUALS', 'OPEN_BLOCK_PARAMS', 'STRING', 'NUMBER', 'BOOLEAN', 'UNDEFINED', 'NULL', 'DATA', 'SEP', got 'CLOSE_BLOCK_PARAMS'",
+      "exception": false
+    },
+    {
+      "name": "path ending in a separator",
+      "template": "{{a/}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{a/}}\n----^\nExpecting 'ID', got 'CLOSE'",
+      "exception": false
+    },
+    {
+      "name": "data sign alone",
+      "template": "{{@}}",
+      "context": {},
+      "partials": {},
+      "error": "Parse error on line 1:\n{{@}}\n---^\nExpecting 'ID', got 'CLOSE'",
+      "exception": false
+    },
+    {
+      "name": "literal block names",
+      "template": "{{#\"a b\"}}[{{this}}]{{/\"a b\"}}{{#1}}one{{/1}}{{#1}}one{{/1.0}}{{#true}}t{{/true}}{{#a}}A{{/\"a\"}}",
+      "context": {
+        "1": true,
+        "a": true,
+        "a b": "x",
+        "true": "T"
+      },
+      "partials": {},
+      "output": "[x]oneonetA"
+    },
+    {
+      "name": "undefined and null block names",
+      "template": "{{#undefined}}u{{/undefined}}{{#null}}n{{/null}}",
+      "context": {
+        "null": true,
+        "undefined": true
+      },
+      "partials": {},
+      "output": "un"
+    },
+    {
+      "name": "number block closed by a string",
+      "template": "{{#1}}x{{/\"1\"}}",
+      "context": {
+        "1": true
+      },
+      "partials": {},
+      "error": "1 doesn't match 1 - 1:3",
+      "exception": true
+    },
+    {
+      "name": "string block closed by a number",
+      "template": "{{#\"1\"}}x{{/1}}",
+      "context": {
+        "1": true
+      },
+      "partials": {},
+      "error": "1 doesn't match 1 - 1:3",
+      "exception": true
+    },
+    {
+      "name": "boolean block closed by a string",
+      "template": "{{#true}}x{{/\"true\"}}",
+      "context": {
+        "true": true
+      },
+      "partials": {},
+      "error": "true doesn't match true - 1:3",
+      "exception": true
+    },
+    {
+      "name": "undefined block closed by null",
+      "template": "{{#undefined}}x{{/null}}",
+      "context": {},
+      "partials": {},
+      "error": "undefined doesn't match null - 1:3",
+      "exception": true
+    },
+    {
+      "name": "literal partial names",
+      "template": "{{> undefined}}{{> null}}{{> 5}}{{> true}}{{> \"s\"}}",
+      "context": {},
+      "partials": {
+        "5": "F",
+        "undefined": "U",
+        "null": "N",
+        "true": "T",
+        "s": "S"
+      },
+      "output": "UNFTS"
+    },
+    {
+      "name": "inverted blocks without else",
+      "template": "{{^a}}A{{/a}}{{^b}}B{{/b}}{{^c}}C{{/c}}{{^d}}D{{/d}}{{^e}}E{{/e}}",
+      "context": {
+        "a": true,
+        "b": [],
+        "c": 0,
+        "d": null,
+        "e": [
+          1
+        ]
+      },
+      "partials": {},
+      "output": "BD"
+    },
+    {
+      "name": "standalone inverted block without else",
+      "template": "x\n  {{^a}}\n  none\n  {{/a}}\ny\n",
+      "context": {
+        "a": false
+      },
+      "partials": {},
+      "output": "x\n  none\ny\n"
+    },
+    {
+      "name": "inline partials of the scopes around",
+      "template": "{{#*inline \"a\"}}A{{/inline}}{{#if t}}{{#*inline \"b\"}}B{{/inline}}{{> a}}{{> b}}{{/if}}",
+      "context": {
+        "t": true
+      },
+      "partials": {},
+      "output": "AB"
+    },
+    {
+      "name": "inline partial without a name",
+      "template": "{{#*inline}}I{{/inline}}{{> undefined}}",
+      "context": {},
+      "partials": {},
+      "output": "I"
+    },
+    {
+      "name": "data beyond the root",
+      "template": "[{{@../index}}]{{#each arr}}[{{@../index}}|{{@../../index}}]{{/each}}",
+      "context": {
+        "arr": [
+          "x"
+        ]
+      },
+      "partials": {},
+      "output": "[][|]"
+    },
+    {
+      "name": "data paths through falsy values",
+      "template": "{{#each arr}}[{{@index.x}}|{{@first.x}}|{{@last.x}}]{{/each}}",
+      "context": {
+        "arr": [
+          1,
+          2
+        ]
+      },
+      "partials": {},
+      "output": "[0||false][|false|]"
+    },
+    {
+      "name": "each with an options parameter",
+      "template": "{{#each arr \"x\"}}y{{/each}}",
+      "context": {
+        "arr": [
+          1
+        ]
+      },
+      "partials": {},
+      "error": "fn is not a function",
+      "exception": false
+    },
+    {
+      "name": "each with a falsy second parameter",
+      "template": "{{#each arr 0}}y{{/each}}",
+      "context": {
+        "arr": [
+          1
+        ]
+      },
+      "partials": {},
+      "error": "Must pass iterator to #each",
+      "exception": true
+    },
+    {
+      "name": "each as a mustache over nothing",
+      "template": "{{each empty}}",
+      "context": {
+        "empty": []
+      },
+      "partials": {},
+      "error": "inverse is not a function",
+      "exception": false
+    }
+  ]
+}

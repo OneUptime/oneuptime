@@ -58,6 +58,7 @@ const MessageQueueTraces: FunctionComponent<
   return (
     <Fragment>
       <TracesViewer
+        offersCreateMonitor={true}
         entityKeysFilter={keys}
         entityKeyDisplays={entityKeyDisplays}
         /*

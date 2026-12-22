@@ -111,6 +111,17 @@ const LEDGER: Record<string, Array<Choice>> = {
       why: "Delete: a delete's hooks can check a rule over the rows left (a project keeps an owner, a list keeps its last state), so one at a time unless the list says otherwise.",
     },
   ],
+  "packages/App/FeatureSet/Dashboard/src/Components/AIInsights/InsightTriageActions.ts":
+    [
+      {
+        expression: SEVERAL,
+        why: "Bulk Dismiss and Resolve on the AI Insights inbox: each insight's status and human verdict update only that row and check nothing shared across insights.",
+      },
+      {
+        expression: SEVERAL,
+        why: "Undo bulk triage on the AI Insights inbox: restoring each insight's prior status and verdict touches only that insight row.",
+      },
+    ],
   "packages/App/FeatureSet/Dashboard/src/Components/Alert/AlertsTable.tsx": [
     {
       expression: SEVERAL,
@@ -253,6 +264,10 @@ const LEDGER: Record<string, Array<Choice>> = {
     ],
   "packages/App/FeatureSet/Dashboard/src/Components/Recommendations/CloudAccountMonitorRecommendations.tsx":
     [
+      {
+        expression: "1",
+        why: "Add fleet-wide baseline monitors for a cloud account: one monitor at a time so each counts against the plan's active monitor limit and runs the project's label, owner and workspace rules before the next.",
+      },
       {
         expression: "1",
         why: "Add a recommended monitor to a cloud account's resources: one monitor at a time, as a resource's own Recommendations tab creates them, each running the project's label, owner and workspace rules before the next.",

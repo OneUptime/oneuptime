@@ -1,187 +1,249 @@
-<style>
-  .blog-cta-card {
-    position: relative;
-    z-index: 1;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-  .blog-cta-card:hover {
-    transform: translateY(-2px);
-  }
-</style>
+<%#
+  The closing call to action on the blog pages (Views/Blog/Post.ejs,
+  Views/Blog/List.ejs, and Views/Blog/ListByTag.ejs).
 
-<div class="relative isolate overflow-hidden bg-white border-t border-gray-900/10">
-  <div class="absolute inset-x-0 top-0 -z-10 h-[40rem] bg-[radial-gradient(55%_60%_at_50%_0%,rgba(16,185,129,0.09),transparent_70%)]" aria-hidden="true"></div>
+  Matches the site's dark showcase panel (Views/cta.ejs and
+  Partials/home-ai.ejs) with a live incident-to-fix timeline and a balanced
+  12-product capability tray drawing its icons from the product sprite.
+-%>
+<%
+  const blogCtaProducts = [
+    {
+      href: '/product/monitoring',
+      icon: 'monitoring',
+      name: 'Monitoring',
+      blurb: 'Websites & APIs',
+    },
+    {
+      href: '/product/status-page',
+      icon: 'status-page',
+      name: 'Status Pages',
+      blurb: 'On your own domain',
+    },
+    {
+      href: '/product/incident-management',
+      icon: 'incidents',
+      name: 'Incidents',
+      blurb: 'Alerts to postmortems',
+    },
+    {
+      href: '/product/on-call',
+      icon: 'on-call',
+      name: 'On-Call',
+      blurb: 'Schedules & paging',
+    },
+    {
+      href: '/product/logs-management',
+      icon: 'logs',
+      name: 'Logs',
+      blurb: 'Search & live tail',
+    },
+    {
+      href: '/product/metrics',
+      icon: 'metrics',
+      name: 'Metrics',
+      blurb: 'Prometheus & OTel',
+    },
+    {
+      href: '/product/traces',
+      icon: 'traces',
+      name: 'Traces',
+      blurb: 'Distributed tracing',
+    },
+    {
+      href: '/product/exceptions',
+      icon: 'exceptions',
+      name: 'Exceptions',
+      blurb: 'Grouped & owned',
+    },
+    {
+      href: '/product/kubernetes',
+      icon: 'kubernetes',
+      name: 'Kubernetes',
+      blurb: 'Clusters, eBPF & maps',
+    },
+    {
+      href: '/product/dashboards',
+      icon: 'dashboards',
+      name: 'Dashboards',
+      blurb: 'All your data, one view',
+    },
+    {
+      href: '/product/workflows',
+      icon: 'workflows',
+      name: 'Workflows',
+      blurb: 'Automate response',
+    },
+    {
+      href: '/product/ai-agent',
+      icon: 'ai-agent',
+      name: 'AI Agent',
+      blurb: 'Root cause & fix PRs',
+    },
+  ];
 
-  <div class="py-24 sm:py-32">
-    <div class="mx-auto max-w-7xl px-6 lg:px-8">
-      <div class="mx-auto max-w-3xl text-center">
-        <!-- Open-source badge -->
-        <a href="https://github.com/oneuptime/oneuptime" target="_blank" class="group mb-8 inline-flex items-center gap-1.5 rounded-full bg-gray-50 px-4 py-1.5 text-sm text-gray-600 ring-1 ring-inset ring-gray-200 transition-all hover:bg-gray-100 hover:ring-gray-300">
-          <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clip-rule="evenodd" />
-          </svg>
-          <span>Open source</span>
-          <svg class="h-3.5 w-3.5 text-gray-400 transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
-        </a>
+  const blogCtaTimeline = [
+    {
+      step: 'Detect',
+      time: '17:52',
+      dotClass: 'bg-rose-400',
+      summary: 'checkout-api p95 latency passed 2s',
+      detail: 'Uptime check & OTel metrics',
+    },
+    {
+      step: 'Alert & inform',
+      time: '17:52',
+      dotClass: 'bg-amber-400',
+      summary: 'Paged on-call & updated status page',
+      detail: 'Slack, SMS & subscriber notice',
+    },
+    {
+      step: 'Correlate',
+      time: '17:53',
+      dotClass: 'bg-sky-400',
+      summary: 'pg.pool.connect pinned at max=10',
+      detail: 'Slow trace linked to deploy logs',
+    },
+    {
+      step: 'AI fix ready',
+      time: '17:54',
+      dotClass: 'bg-[#7ed957]',
+      summary: 'Opened PR restoring DB_POOL_MAX=40',
+      detail: 'Read-only analysis, ready for review',
+    },
+  ];
+-%>
+<section class="blog-cta-section bg-white pb-20 pt-2 sm:pb-28" aria-labelledby="blog-cta-title">
+  <div class="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+    <div class="overflow-hidden rounded-[1.75rem] border border-gray-200 bg-white shadow-[0_24px_64px_-28px_rgba(15,23,42,0.22)]">
+      <!-- Dark architectural hero -->
+      <div class="relative isolate overflow-hidden bg-gray-950 px-6 py-12 sm:px-12 sm:py-14 lg:px-14 lg:py-16">
+        <div class="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(60%_75%_at_15%_0%,rgba(16,185,129,0.18),transparent_70%),radial-gradient(55%_70%_at_90%_10%,rgba(99,102,241,0.16),transparent_70%)]" aria-hidden="true"></div>
+        <div class="pointer-events-none absolute inset-0 -z-10 opacity-35 bg-[radial-gradient(rgba(255,255,255,0.16)_1px,transparent_1px)] [background-size:24px_24px] [mask-image:radial-gradient(ellipse_75%_65%_at_50%_0%,#000_25%,transparent_100%)]" aria-hidden="true"></div>
 
-        <!-- Main headline -->
-        <h2 class="text-2xl font-medium tracking-tight text-gray-900 sm:text-3xl lg:text-4xl lg:leading-[1.15]">
-          OneUptime is the Open-Source <br class="max-sm:hidden sm:block" />Observability Platform
-        </h2>
-
-        <!-- Subheadline -->
-        <p class="mt-6 text-base leading-7 text-gray-600 sm:text-lg sm:leading-8 max-w-xl mx-auto">
-          Your complete reliability stack unified: infrastructure monitoring, incident management, status pages, and APM. Open-source and self-hostable.
-        </p>
-
-        <!-- CTA buttons -->
-        <div class="mt-10 flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-4">
-          <a href="/accounts/register"
-            class="w-full sm:w-auto inline-flex items-center justify-center rounded-lg bg-gray-900 px-6 py-2.5 text-sm font-medium text-white shadow-sm transition-all hover:bg-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-900">
-            Get started for free
-            <svg class="ml-2 h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"></path></svg>
-          </a>
-          <a href="/enterprise/demo" class="w-full sm:w-auto inline-flex items-center justify-center rounded-lg bg-white px-6 py-2.5 text-sm font-medium text-gray-700 shadow-sm ring-1 ring-inset ring-gray-300 transition-all hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-600">
-            Request a demo
-          </a>
-        </div>
-
-        <!-- Product grid -->
-        <div class="mt-16 grid grid-cols-2 gap-4 sm:grid-cols-6 sm:gap-5 auto-rows-fr">
-          <!-- Status Page - Emerald -->
-          <a href="/product/status-page" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-emerald-300 hover:shadow-[0_0_0_2px_rgb(16_185_129/0.3),0_4px_12px_-4px_rgb(16_185_129/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 ring-1 ring-emerald-200">
-              <%- include('../../Partials/icons/status-page', { useIconSprite: true }) %>
+        <div class="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-center lg:gap-12">
+          <!-- Copy & actions -->
+          <div class="lg:col-span-7">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <span class="inline-flex items-center gap-2 rounded-full bg-white/[0.07] px-3 py-1 text-xs font-medium text-gray-200 ring-1 ring-inset ring-white/15">
+                <span class="h-1.5 w-1.5 rounded-[1px] bg-[#7ed957]" aria-hidden="true"></span>
+                AI-native observability
+              </span>
+              <a href="https://github.com/oneuptime/oneuptime" target="_blank" rel="noopener noreferrer" class="group inline-flex items-center gap-1.5 rounded-sm text-xs font-medium text-gray-400 transition-colors hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white">
+                <svg class="h-3.5 w-3.5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clip-rule="evenodd" />
+                </svg>
+                <span>Open source (Apache 2.0)</span>
+                <svg class="h-3 w-3 text-gray-400 transition-transform group-hover:translate-x-0.5 group-hover:text-white" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+                </svg>
+              </a>
             </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Status Page</div>
-            <div class="mt-1 text-xs text-gray-500">Real-time status updates</div>
-          </a>
 
-          <!-- Incidents - Rose -->
-          <a href="/product/incident-management" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-rose-300 hover:shadow-[0_0_0_2px_rgb(244_63_94/0.3),0_4px_12px_-4px_rgb(244_63_94/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-50 ring-1 ring-rose-200">
-              <%- include('../../Partials/icons/incidents', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Incidents</div>
-            <div class="mt-1 text-xs text-gray-500">Detect and resolve fast</div>
-          </a>
+            <h2 id="blog-cta-title" class="mt-6 text-3xl font-semibold tracking-tight text-white sm:text-4xl lg:text-[2.35rem] lg:leading-[1.14]">
+              From alert to root cause.
+              <span class="block text-gray-400">And AI that opens the fix.</span>
+            </h2>
 
-          <!-- Monitoring - Blue -->
-          <a href="/product/monitoring" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-blue-300 hover:shadow-[0_0_0_2px_rgb(59_130_246/0.3),0_4px_12px_-4px_rgb(59_130_246/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 ring-1 ring-blue-200">
-              <%- include('../../Partials/icons/monitoring', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Monitoring</div>
-            <div class="mt-1 text-xs text-gray-500">Monitor any resource</div>
-          </a>
+            <p class="mt-5 max-w-xl text-base leading-7 text-gray-300">
+              Uptime monitoring, status pages, on-call, incidents, logs, metrics, and traces — OpenTelemetry-native and connected on one timeline. Run on OneUptime Cloud or self-host the Community Edition on your own servers.
+            </p>
 
-          <!-- On-Call - Stone -->
-          <a href="/product/on-call" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-stone-300 hover:shadow-[0_0_0_2px_rgb(120_113_108/0.3),0_4px_12px_-4px_rgb(120_113_108/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-stone-50 ring-1 ring-stone-200">
-              <%- include('../../Partials/icons/on-call', { useIconSprite: true }) %>
+            <div class="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+              <a href="/accounts/register" data-ou-cta="cta_get_started" class="group inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-white px-5 text-sm font-semibold text-gray-950 shadow-sm transition-colors hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:w-auto">
+                Get started free
+                <svg class="h-4 w-4 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+                </svg>
+              </a>
+              <a href="/enterprise/demo" data-ou-cta="cta_request_demo" class="inline-flex h-11 w-full items-center justify-center rounded-lg bg-white/[0.06] px-5 text-sm font-semibold text-white ring-1 ring-inset ring-white/20 transition-colors hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:w-auto">
+                Book a demo
+              </a>
+              <a href="/enterprise/self-hosted" class="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg px-2 text-sm font-semibold text-gray-300 transition-colors hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white">
+                Self-host guide
+                <span aria-hidden="true">&rarr;</span>
+              </a>
             </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">On-Call</div>
-            <div class="mt-1 text-xs text-gray-500">Smart alert routing</div>
-          </a>
 
-          <!-- Scheduled Maintenance - Teal -->
-          <a href="/product/scheduled-maintenance" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-teal-300 hover:shadow-[0_0_0_2px_rgb(20_184_166/0.3),0_4px_12px_-4px_rgb(20_184_166/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-teal-50 ring-1 ring-teal-200">
-              <%- include('../../Partials/icons/scheduled-maintenance', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Maintenance</div>
-            <div class="mt-1 text-xs text-gray-500">Plan &amp; communicate downtime</div>
-          </a>
+            <p class="mt-5 text-xs leading-5 text-gray-400">
+              14-day Growth trial (no credit card required) &middot; Free plan (no card to sign up) &middot; Self-host anytime
+            </p>
+          </div>
 
-          <!-- Logs - Amber -->
-          <a href="/product/logs-management" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-amber-300 hover:shadow-[0_0_0_2px_rgb(245_158_11/0.3),0_4px_12px_-4px_rgb(245_158_11/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-50 ring-1 ring-amber-200">
-              <%- include('../../Partials/icons/logs', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Logs</div>
-            <div class="mt-1 text-xs text-gray-500">Fastest log ingest and search</div>
-          </a>
-
-          <!-- Metrics - Purple -->
-          <a href="/product/metrics" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-purple-300 hover:shadow-[0_0_0_2px_rgb(168_85_247/0.3),0_4px_12px_-4px_rgb(168_85_247/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-purple-50 ring-1 ring-purple-200">
-              <%- include('../../Partials/icons/metrics', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Metrics</div>
-            <div class="mt-1 text-xs text-gray-500">Performance insights</div>
-          </a>
-
-          <!-- Traces - Yellow -->
-          <a href="/product/traces" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-yellow-300 hover:shadow-[0_0_0_2px_rgb(234_179_8/0.3),0_4px_12px_-4px_rgb(234_179_8/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-yellow-50 ring-1 ring-yellow-200">
-              <%- include('../../Partials/icons/traces', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Traces</div>
-            <div class="mt-1 text-xs text-gray-500">End-to-end distributed tracing</div>
-          </a>
-
-          <!-- Exceptions - Orange -->
-          <a href="/product/exceptions" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-orange-300 hover:shadow-[0_0_0_2px_rgb(244_63_94/0.3),0_4px_12px_-4px_rgb(244_63_94/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-orange-50 ring-1 ring-orange-200">
-              <%- include('../../Partials/icons/exceptions', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Exceptions</div>
-            <div class="mt-1 text-xs text-gray-500">Catch and fix bugs early</div>
-          </a>
-
-          <!-- Workflows - Sky -->
-          <a href="/product/workflows" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-sky-300 hover:shadow-[0_0_0_2px_rgb(14_165_233/0.3),0_4px_12px_-4px_rgb(14_165_233/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-50 ring-1 ring-sky-200">
-              <%- include('../../Partials/icons/workflows', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Workflows</div>
-            <div class="mt-1 text-xs text-gray-500">Automate any process</div>
-          </a>
-
-          <!-- Dashboards - Indigo -->
-          <a href="/product/dashboards" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-indigo-300 hover:shadow-[0_0_0_2px_rgb(99_102_241/0.3),0_4px_12px_-4px_rgb(99_102_241/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 ring-1 ring-indigo-200">
-              <%- include('../../Partials/icons/dashboards', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Dashboards</div>
-            <div class="mt-1 text-xs text-gray-500">Visualize all your data</div>
-          </a>
-
-          <!-- Kubernetes - Cyan -->
-          <a href="/product/kubernetes" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-cyan-300 hover:shadow-[0_0_0_2px_rgb(6_182_212/0.3),0_4px_12px_-4px_rgb(6_182_212/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-cyan-50 ring-1 ring-cyan-200">
-              <%- include('../../Partials/icons/kubernetes', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Kubernetes</div>
-            <div class="mt-1 text-xs text-gray-500">Monitor K8s clusters</div>
-          </a>
-
-          <!-- Profiles - Rose -->
-          <a href="/product/profiles" class="blog-cta-card group flex flex-col items-center justify-center text-center rounded-2xl bg-white px-4 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-rose-300 hover:shadow-[0_0_0_2px_rgb(244_63_94/0.3),0_4px_12px_-4px_rgb(244_63_94/0.15)] h-full">
-            <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-50 ring-1 ring-rose-200">
-              <%- include('../../Partials/icons/profiles', { useIconSprite: true }) %>
-            </div>
-            <div class="mt-3 text-sm font-medium text-gray-900">Profiles</div>
-            <div class="mt-1 text-xs text-gray-500">CPU &amp; memory profiling</div>
-          </a>
-        </div>
-
-        <!-- AI Agent - Full width featured card -->
-        <div class="mt-5">
-          <a href="/product/ai-agent" class="blog-cta-card group flex items-center gap-5 rounded-2xl bg-white px-6 py-5 ring-1 ring-inset ring-gray-200 transition-all hover:ring-violet-300 hover:shadow-[0_0_0_2px_rgb(139_92_246/0.3),0_4px_12px_-4px_rgb(139_92_246/0.15)]">
-            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-violet-50 ring-1 ring-violet-200">
-              <%- include('../../Partials/icons/ai-agent', { useIconSprite: true }) %>
-            </div>
-            <div class="flex-1 text-left">
-              <div class="flex items-center gap-2">
-                <span class="text-sm font-medium text-gray-900">AI</span>
+          <!-- Connected incident-to-fix timeline preview -->
+          <div class="lg:col-span-5">
+            <div class="rounded-2xl border border-white/10 bg-white/[0.03] p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] sm:p-6">
+              <div class="flex items-center justify-between gap-3 border-b border-white/10 pb-4">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="h-2 w-2 flex-none rounded-full bg-emerald-400" aria-hidden="true"></span>
+                  <span class="truncate font-mono text-xs font-medium text-gray-200">Incident #1042</span>
+                </div>
+                <span class="flex-none rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-inset ring-emerald-500/25">
+                  Fix PR opened
+                </span>
               </div>
-              <div class="mt-1 text-xs text-gray-500">Detect, diagnose, and resolve incidents with AI-powered root cause analysis and code fixes.</div>
+
+              <ol class="relative mt-5 space-y-4 border-l border-white/10 pl-5">
+                <% blogCtaTimeline.forEach(function (item) { -%>
+                <li class="relative">
+                  <span class="absolute -left-[25px] top-1.5 h-2.5 w-2.5 rounded-full <%= item.dotClass %> ring-4 ring-gray-950" aria-hidden="true"></span>
+                  <div class="flex items-baseline justify-between gap-2">
+                    <span class="text-xs font-semibold text-white"><%= item.step %></span>
+                    <span class="font-mono text-[11px] text-gray-400"><%= item.time %></span>
+                  </div>
+                  <p class="mt-0.5 text-xs leading-5 text-gray-200"><%= item.summary %></p>
+                  <p class="text-xs leading-4 text-gray-400"><%= item.detail %></p>
+                </li>
+                <% }); -%>
+              </ol>
+
+              <div class="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-white/10 pt-4 text-xs text-gray-400">
+                <span class="inline-flex items-center gap-1.5">
+                  <svg class="h-3.5 w-3.5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.25" stroke="currentColor" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
+                  </svg>
+                  OpenTelemetry-native
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <svg class="h-3.5 w-3.5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.25" stroke="currentColor" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
+                  </svg>
+                  Cloud &amp; Kubernetes Helm
+                </span>
+              </div>
             </div>
-            <svg class="h-4 w-4 text-gray-400 transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"></path></svg>
+          </div>
+        </div>
+      </div>
+
+      <!-- Integrated 12-product capability tray -->
+      <div class="border-t border-gray-200 bg-gray-50/80 px-5 py-7 sm:px-12 sm:py-8 lg:px-14">
+        <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+          <p class="text-xs font-semibold uppercase tracking-wider text-gray-600">Everything built into one platform</p>
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-1">
+            <a href="/#products" class="rounded-sm text-xs font-semibold text-gray-900 transition-colors hover:text-gray-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-950">
+              Explore all products <span aria-hidden="true">&rarr;</span>
+            </a>
+            <a href="/pricing" class="rounded-sm text-xs font-semibold text-gray-900 transition-colors hover:text-gray-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-950">
+              See pricing <span aria-hidden="true">&rarr;</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+          <% blogCtaProducts.forEach(function (product) { -%>
+          <a href="<%= product.href %>" class="group flex items-center gap-2.5 rounded-xl border border-gray-200/90 bg-white px-2.5 py-2.5 transition-all hover:border-gray-300 hover:shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-950 sm:gap-3 sm:px-3">
+            <span class="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-gray-50 ring-1 ring-inset ring-gray-200/80 transition-colors group-hover:bg-white">
+              <%- include('../../Partials/icons/' + product.icon, { iconClass: 'h-4 w-4', useIconSprite: true }) -%>
+            </span>
+            <span class="min-w-0">
+              <span class="block truncate text-sm font-medium leading-5 text-gray-950 group-hover:underline"><%= product.name %></span>
+              <span class="max-sm:hidden sm:block truncate text-xs leading-4 text-gray-600"><%= product.blurb %></span>
+            </span>
           </a>
+          <% }); -%>
         </div>
       </div>
     </div>
   </div>
-</div>
+</section>

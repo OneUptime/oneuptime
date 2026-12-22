@@ -48,7 +48,9 @@ describe("the scripts", () => {
     const script = read(RECORD);
 
     expect(script).toContain("sudo systemctl stop devstack@n-cpu.service");
-    expect(script.indexOf("sudo systemctl stop devstack@n-cpu.service")).toBeLessThan(
+    expect(
+      script.indexOf("sudo systemctl stop devstack@n-cpu.service"),
+    ).toBeLessThan(
       script.indexOf("sudo systemctl start devstack@n-cpu.service"),
     );
     expect(script).toContain("read_cloud compute-down");
@@ -63,12 +65,24 @@ describe("the scripts", () => {
     );
   });
 
-  test("the driver goes through the agent's own factory, and its own policy", () => {
+  test("the record script builds the unified Rust oneuptime-agent instead of retired ResourceAIAgent", () => {
+    const script = read(RECORD);
+
+    expect(script).not.toContain("agents/ResourceAIAgent");
+    expect(script).toContain(
+      "cargo build --release --locked --bin oneuptime-agent",
+    );
+    expect(script).toContain("--collector=resource-ai");
+  });
+
+  test("the driver goes through the Rust agent's own policy and guarded executor", () => {
     const driver = read(READ);
 
-    expect(driver).toContain('path.join(dist, "Executors", "ExecutorFactory.js")');
-    expect(driver).toContain("ResourceCommandPolicy.evaluateArgv");
-    expect(driver).toContain("executor.prepare(");
+    expect(driver).toContain('"resource-ai"');
+    expect(driver).toContain('"routes"');
+    expect(driver).toContain('"evaluate"');
+    expect(driver).toContain('"exec"');
+    expect(driver).not.toContain("ExecutorFactory.js");
     // Nothing but what the policy tiers Read gets as far as the cloud.
     expect(driver).toContain('policy.tier !== "Read"');
     expect(driver).not.toContain("transport");
@@ -98,10 +112,12 @@ describe("the scripts", () => {
         continue;
       }
 
-      expect({ command, hasSource: sources.includes(`"${command}":`) }).toEqual({
-        command,
-        hasSource: true,
-      });
+      expect({ command, hasSource: sources.includes(`"${command}":`) }).toEqual(
+        {
+          command,
+          hasSource: true,
+        },
+      );
     }
   });
 });
@@ -226,13 +242,7 @@ describe("the importer", () => {
     }
 
     function fixesKept() {
-      return path.join(
-        folder,
-        "fixtures",
-        "ai-agent",
-        "hibiscus-ovn",
-        "fixes",
-      );
+      return path.join(folder, "fixtures", "ai-agent", "hibiscus-ovn", "fixes");
     }
 
     beforeEach(() => {
@@ -274,17 +284,19 @@ describe("the importer", () => {
         recursive: true,
         force: true,
       });
-      recordFixes(FIX_FILES.filter((name) => {
-        return name !== "enable-confirmed.txt";
-      }));
+      recordFixes(
+        FIX_FILES.filter((name) => {
+          return name !== "enable-confirmed.txt";
+        }),
+      );
 
       const refused = runOnlyFixes();
 
       expect(refused.status).not.toBe(0);
       expect(refused.stderr).toContain("enable-confirmed.txt");
-      expect(fs.existsSync(path.join(fixesKept(), "enable-confirmed.txt"))).toBe(
-        true,
-      );
+      expect(
+        fs.existsSync(path.join(fixesKept(), "enable-confirmed.txt")),
+      ).toBe(true);
     });
 
     test("--only-fixes on a run that made none is refused", () => {
@@ -300,14 +312,18 @@ describe("real changes", () => {
     return script.slice(script.indexOf(start), script.indexOf(end));
   };
 
-  test("the driver parses, and goes through the agent's own factory and policy", () => {
+  test("the driver parses, and goes through the Rust agent's own policy and guarded executor", () => {
     childProcess.execFileSync(process.execPath, ["--check", FIX]);
 
     const driver = read(FIX);
 
-    expect(driver).toContain('path.join(dist, "Executors", "ExecutorFactory.js")');
-    expect(driver).toContain("ResourceCommandPolicy.evaluateArgv");
-    expect(driver).toContain("executor.prepare(");
+    expect(driver).toContain('"resource-ai"');
+    expect(driver).toContain('"evaluate"');
+    expect(driver).toContain('"dry-run-command"');
+    expect(driver).toContain('"parse-reach"');
+    expect(driver).toContain('"auto-exec"');
+    expect(driver).toContain('"exec"');
+    expect(driver).not.toContain("ExecutorFactory.js");
     expect(driver).toContain("getOpenStackDryRunCommand");
     expect(driver).toContain("readOpenStackChangeReach");
   });
@@ -337,9 +353,9 @@ describe("real changes", () => {
 
     expect(enable).toContain('--disable --disable-reason "ou rig: planned"');
     expect(enable).toContain('service_status "$HOST"');
-    expect(enable.match(/service_status "\$HOST"/g).length).toBeGreaterThanOrEqual(
-      3,
-    );
+    expect(
+      enable.match(/service_status "\$HOST"/g).length,
+    ).toBeGreaterThanOrEqual(3);
   });
 
   test("the fake-driver hypervisor is real, dead, and holds instances of two projects", () => {
@@ -349,9 +365,9 @@ describe("real changes", () => {
     expect(evacuate).toContain("OS_PROJECT_NAME=ou-research");
     expect(evacuate).toContain("OS_PROJECT_NAME=ou-payments");
     expect(evacuate).toContain("--nic none");
-    expect(evacuate.indexOf("sudo systemctl stop ou-fake-compute")).toBeLessThan(
-      evacuate.indexOf("fix propose-evacuate"),
-    );
+    expect(
+      evacuate.indexOf("sudo systemctl stop ou-fake-compute"),
+    ).toBeLessThan(evacuate.indexOf("fix propose-evacuate"));
     expect(evacuate).toContain(
       '"ou-evacuate-research,ou-evacuate-payments" "ou-research,ou-payments"',
     );

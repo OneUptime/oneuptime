@@ -1,0 +1,179 @@
+<%#
+  OneUptime's Data Security overview for Acme Commerce: sensitive store counts,
+  OneUptime AI's telemetry containment strip, the riskiest open issues ranked
+  0-100 using real check titles from DATA_SECURITY_CHECKS, stores by category,
+  and framework readiness scores.
+-%>
+<%
+  const statTiles = [
+    { label: 'Sensitive Stores', value: '18', note: '6 restricted, 12 confidential', valueTone: 'text-gray-950' },
+    { label: 'Exposed Stores', value: '2', note: 'Public or shared outside your accounts', valueTone: 'text-red-600' },
+    { label: 'Open Issues', value: '7', note: '2 critical, 3 high', valueTone: 'text-red-600' },
+    { label: 'In Your Telemetry', value: '1', note: 'Not scrubbed, of 4 findings', valueTone: 'text-amber-600' },
+  ];
+
+  // Exact titles from Common/Types/DataSecurity/DataSecurityCheckCatalog.ts
+  const riskIssues = [
+    {
+      title: 'Anyone on the internet can read it',
+      context: 'S3 bucket customer-exports · card numbers, emails',
+      severity: 'Critical',
+      pill: 'bg-red-50 text-red-700 ring-red-200',
+      score: 96,
+      bar: 'bg-red-500',
+    },
+    {
+      title: 'Secrets are reaching your telemetry',
+      context: 'checkout-service logs · attributes.authorization',
+      severity: 'Critical',
+      pill: 'bg-red-50 text-red-700 ring-red-200',
+      score: 92,
+      bar: 'bg-red-500',
+    },
+    {
+      title: 'Production data was copied into a non-production store',
+      context: 'PostgreSQL staging-orders · national IDs',
+      severity: 'High',
+      pill: 'bg-orange-50 text-orange-700 ring-orange-200',
+      score: 78,
+      bar: 'bg-orange-500',
+    },
+    {
+      title: 'Identities unused for 90 days can still reach it',
+      context: 'RDS instance billing-db · 4 roles',
+      severity: 'Medium',
+      pill: 'bg-yellow-50 text-yellow-800 ring-yellow-200',
+      score: 54,
+      bar: 'bg-amber-400',
+    },
+  ];
+
+  const categories = [
+    { name: 'Secrets and credentials', count: 5, pct: 36, bar: 'bg-rose-500' },
+    { name: 'Financial', count: 8, pct: 57, bar: 'bg-indigo-500' },
+    { name: 'Contact and identity', count: 14, pct: 100, bar: 'bg-purple-500' },
+    { name: 'Government ID', count: 4, pct: 29, bar: 'bg-amber-500' },
+  ];
+
+  const frameworkScores = [
+    { name: 'GDPR', score: '88%', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+    { name: 'SOC 2', score: '94%', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+    { name: 'PCI DSS', score: '82%', pill: 'bg-amber-50 text-amber-700 ring-amber-200' },
+    { name: 'HIPAA', score: '91%', pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  ];
+-%>
+<div role="img" aria-label="OneUptime Data Security overview for Acme Commerce: 18 sensitive stores, 2 exposed stores, 7 open issues and 1 unscrubbed telemetry finding. OneUptime AI contained 3 telemetry leaks this week with 2 proposals waiting. Fix These First ranks four real issues by risk score: Anyone on the internet can read it on S3 bucket customer-exports (Critical, 96), Secrets are reaching your telemetry in checkout-service logs (Critical, 92), Production data was copied into a non-production store on PostgreSQL staging-orders (High, 78), and Identities unused for 90 days can still reach it on RDS instance billing-db (Medium, 54). Beside it are Stores by Category and framework scores for GDPR, SOC 2, PCI DSS and HIPAA.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">
+        Project
+        <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        Data Security
+        <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        <span class="text-gray-700">Overview</span>
+      </div>
+
+      <!-- Header -->
+      <div class="mt-1.5 flex items-center justify-between gap-3">
+        <p class="text-[17px] font-semibold text-gray-950">Data Security</p>
+        <span class="inline-flex flex-none items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-gray-700 shadow-sm">
+          See All Issues
+          <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+        </span>
+      </div>
+
+      <!-- 4-Column EventStatBar -->
+      <div class="mt-3 grid grid-cols-4 divide-x divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <% statTiles.forEach(function (tile) { -%>
+        <div class="px-3.5 py-3">
+          <p class="truncate text-[10px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+          <p class="mt-1 text-[19px] font-semibold leading-none tabular-nums <%= tile.valueTone %>"><%= tile.value %></p>
+          <p class="mt-1.5 truncate text-[10.5px] text-gray-500"><%= tile.note %></p>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Compact AI Strip -->
+      <div class="mt-3 flex items-center justify-between gap-3 rounded-xl border border-purple-200 bg-purple-50/70 px-4 py-2.5">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md bg-purple-600 text-white">
+            <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" /></svg>
+          </span>
+          <p class="truncate text-[11.5px] font-medium text-purple-950">OneUptime AI contained 3 telemetry leaks this week. <span class="font-semibold">2 proposals wait for you.</span></p>
+        </div>
+        <span class="flex-none text-[11px] font-semibold text-purple-700 whitespace-nowrap">See what OneUptime AI did ›</span>
+      </div>
+
+      <!-- Bottom 2-col row -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Left: Fix These First -->
+        <div class="col-span-7 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="border-b border-gray-100 px-4 py-2.5">
+            <p class="text-[13px] font-semibold text-gray-950">Fix These First</p>
+            <p class="text-[10.5px] text-gray-500">The riskiest open issues, scored from 0 to 100.</p>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% riskIssues.forEach(function (issue) { -%>
+            <div class="px-4 py-2.5">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0 flex-1">
+                  <p class="truncate text-[12px] font-medium text-gray-900" data-check-title><%= issue.title %></p>
+                  <p class="mt-0.5 truncate text-[10.5px] text-gray-500"><%= issue.context %></p>
+                </div>
+                <span class="flex-none rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= issue.pill %>"><%= issue.severity %></span>
+              </div>
+              <div class="mt-2 flex items-center gap-2">
+                <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full <%= issue.bar %>" style="width: <%= issue.score %>%;"></div>
+                </div>
+                <span class="w-6 flex-none text-right font-mono text-[10.5px] font-semibold tabular-nums text-gray-700"><%= issue.score %></span>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Right: Stores by Category + Compliance -->
+        <div class="col-span-5 flex flex-col gap-3">
+          <div class="flex-1 overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <div class="border-b border-gray-100 px-4 py-2.5">
+              <p class="text-[12.5px] font-semibold text-gray-950">Stores by Category</p>
+              <p class="text-[10.5px] text-gray-500">Classified data across scanned stores.</p>
+            </div>
+            <div class="space-y-2.5 p-3.5">
+              <% categories.forEach(function (cat) { -%>
+              <div>
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="truncate font-medium text-gray-800"><%= cat.name %></span>
+                  <span class="font-mono text-[11px] font-semibold tabular-nums text-gray-900"><%= cat.count %></span>
+                </div>
+                <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full <%= cat.bar %>" style="width: <%= cat.pct %>%;"></div>
+                </div>
+              </div>
+              <% }); -%>
+            </div>
+          </div>
+
+          <div class="overflow-hidden rounded-xl border border-gray-200 bg-white p-3.5">
+            <div class="flex items-baseline justify-between">
+              <p class="text-[12.5px] font-semibold text-gray-950">Compliance</p>
+              <span class="text-[10px] text-gray-400">Latest scan evidence</span>
+            </div>
+            <div class="mt-2.5 grid grid-cols-2 gap-2">
+              <% frameworkScores.forEach(function (fw) { -%>
+              <div class="flex items-center justify-between rounded-lg bg-gray-50 px-2.5 py-1.5 ring-1 ring-inset ring-gray-200/80">
+                <span class="text-[11px] font-medium text-gray-800"><%= fw.name %></span>
+                <span class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ring-1 ring-inset <%= fw.pill %>"><%= fw.score %></span>
+              </div>
+              <% }); -%>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

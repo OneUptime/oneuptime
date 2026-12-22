@@ -167,7 +167,7 @@ Writing it needs permission to edit the alert, apart from the permission to chan
 The alert's **State Timeline** page is the record of every state it has been in. Its card draws them as a timeline: a band with each state as long as it lasted, and under it every change, newest first. **Table**, in the card's header, lists them as rows instead, with **Alert Status**, **Starts At**, **Ends At** and **Duration**.
 
 - **View Cause** shows the root cause recorded with that change.
-- **View Logs** shows what OneUptime recorded when the alert changed, such as the monitor check that caused it.
+- **View Logs** shows what OneUptime recorded when the alert changed, such as the monitor check that caused it. Once the change is more than 90 days old, it shows only that check's summary, unless a self-hosted server keeps checks whole longer: see [Data Retention](/docs/telemetry/data-retention).
 
 Rows can be added and deleted, but not edited, and an alert always keeps at least one. Deleting the latest row puts the alert back in the state of the row before it.
 

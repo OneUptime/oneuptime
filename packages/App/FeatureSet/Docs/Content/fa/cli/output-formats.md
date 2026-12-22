@@ -24,11 +24,12 @@ flowchart TB
 | `table` | جدولی با حداکثر شش ستون؛ یک رکورد به‌صورت یک سطر برای هر فیلد | خواندن در ترمینال |
 | `json` | پاسخ همان‌طور که OneUptime فرستاده، با تورفتگی دو فاصله | اسکریپت‌ها، `jq` و فایل‌ها |
 | `wide` | جدولی با یک ستون برای هر فیلد | مقایسهٔ فیلدهای زیاد در یک نگاه |
+| `yaml` | پاسخ در قالب YAML | فایل‌های پیکربندی و خودکارسازی خوانا |
 
 `-o` و `--json` روی هر دستوری کار می‌کنند، هر جای خط فرمان. دستوری که رکورد چاپ می‌کند قالبش را همان‌طور که نمودار نشان می‌دهد انتخاب می‌کند. دستوری که پاسخش یک جمله است، مانند `delete` یا `acknowledge`، آن جمله را چه در ترمینال و چه در پایپ چاپ می‌کند، مگر این‌که `-o json` یا `--json` JSON بخواهد. هر مقدار دیگری برای `-o` پیش از فرستادن درخواست رد می‌شود:
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## جدول
@@ -148,6 +149,7 @@ NO_COLOR=1 oneuptime incident list
 | یک `list` که چیزی پیدا نمی‌کند | `No results found.` | `[]` |
 | یک `get` یا یک `create` | یک سطر برای هر فیلد | رکورد |
 | یک `count` | عدد | عدد |
+| یک `count-by-group` | یک سطر برای هر گروه، با تعدادش | `groups` و `hasMore` |
 | یک `update` | یک سطر خالی | `{}` |
 | یک `delete` | `Monitor <id> deleted successfully.` | `_id` رکورد و `"deleted": true` |
 | یک `acknowledge`، `resolve`، `start` یا `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | `_id` رکورد، `action`، این‌که تغییر کرد یا نه (`changed`)، و `state` آن |

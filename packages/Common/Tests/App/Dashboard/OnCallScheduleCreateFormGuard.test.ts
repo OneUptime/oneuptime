@@ -581,7 +581,7 @@ describe("the project's forms", () => {
     ).toEqual([
       "name",
       "SCHEDULE_TAKES_TURNS_FIELD_KEY",
-      "SCHEDULE_TURN_LENGTH_FIELD_KEY",
+      "turnLength",
       "timezone",
       "description",
       "labels",
@@ -613,10 +613,6 @@ describe("a new layer is built in one place", () => {
     "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/Layers.tsx",
   );
 
-  const SERVICE: string = readSource(
-    "packages/Common/Server/Services/OnCallDutyPolicyScheduleService.ts",
-  );
-
   test("Add Layer builds it with the shared builder", () => {
     expect(LAYERS).toContain("buildNewScheduleLayer({");
     expect(LAYERS).toContain("getNewLayerName({");
@@ -627,9 +623,29 @@ describe("a new layer is built in one place", () => {
     expect(LAYERS).not.toContain("new OnCallDutyPolicyScheduleLayer()");
   });
 
-  test("the server's first layer is built by it too", () => {
-    expect(SERVICE).toContain("buildNewScheduleLayer({");
-    expect(SERVICE).toContain("readScheduleFirstLayer(createBy.miscDataProps)");
+  /*
+   * Who may start a schedule's first layer is asked in one place too: the
+   * schedules page before it asks "Who takes turns?", and the Layers page
+   * before it stages Layer 1 for a schedule with none (#13777).
+   */
+  test("who may add one is asked by the shared check, on both pages that start one", () => {
+    const SCHEDULES: string = readSource(
+      "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedules.tsx",
+    );
+    const OWN_CHECK: RegExp =
+      /PermissionGate\.check\(\s*new OnCallDutyPolicyScheduleLayer(User)?\(\)/;
+
+    expect(SCHEDULES).toContain(
+      'import { canAddScheduleLayers } from "../../Components/OnCallPolicy/OnCallScheduleLayer/CanAddScheduleLayers";',
+    );
+    expect(SCHEDULES).toContain("canAddLayers: canAddScheduleLayers,");
+    expect(SCHEDULES).not.toMatch(OWN_CHECK);
+
+    expect(LAYERS).toContain(
+      'import { canAddScheduleLayers } from "./CanAddScheduleLayers";',
+    );
+    expect(LAYERS).toContain("!canAddScheduleLayers()");
+    expect(LAYERS).not.toMatch(OWN_CHECK);
   });
 
   test("a new layer starts with a week's rotation, not the column's day", () => {

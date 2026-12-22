@@ -163,7 +163,7 @@ describe("OwnerFacetQuery - the Owner chip's filter", () => {
         ADA,
         user(GRACE),
       ]),
-    ).toEqual({ userIds: [GRACE], teamIds: [] });
+    ).toEqual({ userIds: [GRACE], teamIds: [], me: false, myTeams: false });
 
     expect(
       buildOwnerFacetQuery({
@@ -176,7 +176,12 @@ describe("OwnerFacetQuery - the Owner chip's filter", () => {
   test("each person and team once", () => {
     expect(
       getPickedOwners([user(ADA), user(ADA), team(SRE_TEAM), team(SRE_TEAM)]),
-    ).toEqual({ userIds: [ADA], teamIds: [SRE_TEAM] });
+    ).toEqual({
+      userIds: [ADA],
+      teamIds: [SRE_TEAM],
+      me: false,
+      myTeams: false,
+    });
   });
 
   test(`no more than ${MAX_OWNED_BY_IDS} picks reach the filter, so a long link never breaks the page`, () => {

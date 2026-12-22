@@ -10,7 +10,7 @@ name: "oneuptime/ingress"
 
 # The first tag is the release the Dockerfile copies.
 tags:
-  - "16.0.0"
+  - "18.3.0"
   - "latest"
 
 # The Iron Bank image the Dockerfile builds on. renovate.json moves BASE_TAG
@@ -27,7 +27,7 @@ labels:
   org.opencontainers.image.licenses: "Apache-2.0"
   org.opencontainers.image.url: "https://oneuptime.com"
   org.opencontainers.image.vendor: "OneUptime"
-  org.opencontainers.image.version: "16.0.0"
+  org.opencontainers.image.version: "18.3.0"
   mil.dso.ironbank.image.keywords: "observability, monitoring, ingress, nginx, reverse proxy, tls"
   mil.dso.ironbank.image.type: "opensource"
   mil.dso.ironbank.product.name: "OneUptime"
@@ -36,8 +36,8 @@ labels:
 # pipeline pulls it and gives it the name in `tag`, which the Dockerfile's
 # release stage starts from.
 resources:
-  - tag: "oneuptime/nginx:16.0.0"
-    url: "docker://docker.io/oneuptime/nginx@sha256:16a483d1677d710e9930a82622340672fe8407c6c3bb1a1744d5383761d9fe43"
+  - tag: "oneuptime/nginx:18.3.0"
+    url: "docker://docker.io/oneuptime/nginx@sha256:6b0e189fc1a957591f5c38b04157c3f28fe0d9f7c59dc376702cdf1ae994c7f7"
 
 # The engineers the onboarding request names, by their Platform One (Repo1)
 # usernames.

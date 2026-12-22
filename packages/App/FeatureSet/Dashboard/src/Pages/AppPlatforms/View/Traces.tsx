@@ -117,6 +117,7 @@ const CloudResourceTraces: FunctionComponent<
   return (
     <Fragment>
       <TracesViewer
+        offersCreateMonitor={true}
         attributeFilters={attributeFilters}
         attributeFilterDisplayKeys={attributeFilterDisplayKeys}
       />

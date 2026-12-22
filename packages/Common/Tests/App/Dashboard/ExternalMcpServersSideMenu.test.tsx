@@ -47,7 +47,7 @@ describe("External MCP Servers in the Project Settings menu", () => {
     cleanup();
   });
 
-  test("sits in AI after LLM Providers, apart from OneUptime's own MCP Server", async () => {
+  test("sits in AI under MCP: Inbound & Outbound right after MCP Server", async () => {
     goTo(routeFor(PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS));
     await renderMenu(<SettingsSideMenu />);
 
@@ -56,9 +56,9 @@ describe("External MCP Servers in the Project Settings menu", () => {
     });
 
     expect(titles.indexOf("External MCP Servers")).toBe(
-      titles.indexOf("LLM Providers") + 1,
+      titles.indexOf("MCP Server") + 1,
     );
-    expect(titles[titles.length - 1]).toBe("MCP Server");
+    expect(titles[titles.length - 1]).toBe("AI Activity");
     expect(
       linksIn("AI").find((link: MenuLink): boolean => {
         return link.title === "External MCP Servers";

@@ -224,7 +224,7 @@ return {
 | 名前 | 内容 |
 | --- | --- |
 | `axios` | Promise ベースの HTTP クライアントです。`axios(...)` のほか、`axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request`、`create` を呼び出せます。リクエストとレスポンスのサイズには上限があり (それぞれ 10 MB)、リダイレクトはたどらず、プローブのプロキシは使いません。 |
-| `crypto` | `createHash` と `createHmac` (`update()` を 1 回呼んでから `digest()`)、`randomBytes`、`randomInt`、`randomUUID`。Node.js の `crypto` モジュールではないので、暗号化や署名はありません。 |
+| `crypto` | `createHash` と `createHmac` (データの各部分ごとに `update()` を呼んでから `digest()`)、`randomBytes`、`randomInt`、`randomUUID`。Node.js の `crypto` モジュールではないので、暗号化や署名はありません。 |
 | `http`、`https` | `axios` に渡すための `Agent` クラスだけです。たとえば `httpsAgent: new https.Agent({ rejectUnauthorized: false })` のように使います。`request` や `get` はありません。 |
 | `console.log` | デバッグ用にデータを記録します。あるのは `console.log` だけで、`console.error` などはありません。 |
 | `oneuptime.captureMetric` | カスタムメトリクスを記録します。[カスタムメトリクス](#カスタムメトリクス) を参照してください。 |

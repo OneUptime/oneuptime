@@ -147,7 +147,7 @@ CrowdSec 경고에는 자체 심각도가 없으므로, OneUptime은 CrowdSec Hu
 
 - 각 차단은 `cscli decisions add`가 만드는 것과 같은 방식으로, 시나리오 `oneuptime/blocklist` 아래에 만들어지는 밴 결정 하나입니다. CrowdSec은 이를 수동 결정으로 보관하므로, 수동 결정을 공유하지 않는 한 CrowdSec의 Central API와 공유되지 않습니다. OneUptime은 자신의 밴만 읽고 제거하며, 사람이나 CrowdSec이 만든 밴은 건드리지 않습니다.
 - 종료 시각이 있는 차단은 정확히 그 시각까지의 밴이며, 그때 CrowdSec이 OneUptime의 도달 여부와 관계없이 스스로 해제합니다. 해제할 때까지 이어지는 차단은 7일짜리 밴으로, 남은 기간이 3일 이하가 되면 갱신되므로, OneUptime이 더 이상 유지하지 않는 밴은 일주일 안에 끝납니다.
-- **차단 해제**는 다음 처리 주기에 1분 안에 밴을 제거합니다. CrowdSec에서 `cscli decisions delete`나 flush로 제거된 밴은 차단이 지속되는 동안 다음 처리 주기에 다시 만들어집니다.
+- **차단 해제**는 1분 안에 밴을 제거합니다. CrowdSec에서 `cscli decisions delete`나 flush로 제거된 밴은 차단이 지속되는 동안 몇 분 안에 다시 만들어집니다.
 - CrowdSec의 허용 목록 중 하나에 있는 주소나 범위는 밴되지 않습니다. 차단에는 그곳에서 적용되지 않았다고 허용 목록의 이름과 함께 표시되며, 이미 만든 밴은 허용 목록에 주소가 들어가는 즉시 제거됩니다.
 - **신뢰할 수 있는 프록시**, 로드 밸런서, 엣지 같은 프로젝트 자체의 주소는 CrowdSec을 포함해 어디에서도 차단되지 않습니다. CrowdSec이 자체적으로 그중 하나를 밴하면 OneUptime이 알려 줍니다([CrowdSec이 내 주소 중 하나를 밴할 때](#crowdsec이-내-주소-중-하나를-밴할-때) 참고).
 - 도메인, URL, 파일은 CrowdSec으로 보내지 않습니다.

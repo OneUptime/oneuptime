@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。インスタンスが HTTP のみの場合は、`http://` とそのポートを使います。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
 | `PROXMOX_CLUSTER_NAME` | はい | OneUptime でのクラスターの名前で、すべてのメトリクスに `proxmox.cluster.name` リソース属性として付与されます。変えないでください。あとで変更すると別のクラスターとして登録されます。既定は `proxmox-cluster` です。 |
 | `PVE_HOST` | はい | エクスポーターがクラスターを読み取り、AI エージェントがクエリする Proxmox VE API を持つノード。`192.168.1.10` など。その API が応答しない間は、どちらも `PVE_NODES` 内で応答する次のノードを使います。 |
 | `PVE_NODES` | クラスターの場合 | 各ノード自身の API アドレスを、角かっこ内にカンマ区切りで指定します。`[192.168.1.10,192.168.1.11,192.168.1.12]` など。エクスポーターはブート時起動、レプリケーション、サブスクリプションを問い合わせたノードについてしか読み取らないため、各ノードに順番に問い合わせます。また、`PVE_HOST` が停止したときは、エージェントはこの中の次のノードからクラスターを読み取ります。既定は `PVE_HOST` のみで、単一ノードならこれで十分です。 |
@@ -262,7 +262,7 @@ pvesh delete /cluster/notifications/endpoints/webhook/oneuptime
 標準の `otel/opentelemetry-collector-contrib` イメージは `FROM scratch` でビルドされています。journald レシーバーが実行する `journalctl` が含まれておらず、ジャーナルを読み取れないユーザーとして実行されます。次のラッパーをビルドし、`docker-compose.yml` の `image:` をそれに向けてください:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.166.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -397,7 +397,7 @@ docker compose down
 
 ## AI エージェント
 
-エージェントの `docker-compose.yml` は、**Proxmox AI エージェント** `oneuptime-proxmox-ai-agent` (イメージは `oneuptime/resource-ai-agent:release`) も実行します。OneUptime AI がこのクラスターのインシデントやアラートを調査している間、これを通じて読み取り専用の `pvesh` コマンド (`pvesh get /cluster/status`、`pvesh get /nodes/pve1/qemu/101/status/current`、`pvesh get /nodes/pve1/tasks --errors 1 --limit 20`) を実行し、許可した場合に限り、ゲストの起動や再起動などの修正を適用します。中に `pvesh` のバイナリはありません。各コマンドは、同じ `.env` のトークンを使った、`PVE_HOST` の Proxmox VE API へのちょうど 1 回の呼び出しになります。Collector と同じく `PROXMOX_CLUSTER_NAME` という名前のクラスターとして登録され、OneUptime ではクラスターの **AI エージェント** ページに表示されます。
+エージェントの `docker-compose.yml` は、**Proxmox AI エージェント** `oneuptime-proxmox-ai-agent` (イメージは `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) も実行します。OneUptime AI がこのクラスターのインシデントやアラートを調査している間、これを通じて読み取り専用の `pvesh` コマンド (`pvesh get /cluster/status`、`pvesh get /nodes/pve1/qemu/101/status/current`、`pvesh get /nodes/pve1/tasks --errors 1 --limit 20`) を実行し、許可した場合に限り、ゲストの起動や再起動などの修正を適用します。中に `pvesh` のバイナリはありません。各コマンドは、同じ `.env` のトークンを使った、`PVE_HOST` の Proxmox VE API へのちょうど 1 回の呼び出しになります。Collector と同じく `PROXMOX_CLUSTER_NAME` という名前のクラスターとして登録され、OneUptime ではクラスターの **AI エージェント** ページに表示されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこのクラスターのインシデントやアラートを調査し、クラスターの **概要** にエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - 越えられない限界は API トークンです。調査には Collector の PVEAuditor トークン (`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`) を使い、これは読み取りしかできません。独自のエクスポーターを実行していて `.env` にトークンがない場合は、追加してください。修正には、ゲストの電源を操作できる AI エージェント専用のトークン (`VM.PowerMgmt`。たとえば `/vms` または 1 つのプールに対する `PVEVMUser` ロール) が必要で、`ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET` として設定します。

@@ -10,8 +10,9 @@ concurrency:
 # both editions, with the release's own build script - and its e2e jobs check
 # the App's editions on the pushed images. Building them here as well on each
 # push to main cost ~40 runner-minutes (the home image alone ~20) and showed
-# nothing those jobs do not. The Kubernetes cost agent and log tailer are the
-# exceptions: test-release.yaml does not build them (see their jobs below).
+# nothing those jobs do not. The Kubernetes cost agent, the log tailer and the
+# SIP Voice Gateway are the exceptions: test-release.yaml does not build them
+# (see their jobs below).
 on:
   pull_request:
 
@@ -123,26 +124,24 @@ jobs:
       # into the local store first, from Docker Hub if ECR will not serve them;
       # BuildKit then resolves FROM locally and never asks ECR about it.
       - name: Warm base images
-        run: bash ./Scripts/GHA/warm_base_images.sh ./packages/App/Dockerfile
+        run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.app
 
-      # The App Dockerfile builds both editions (packages/App/Dockerfile.tpl):
+      # The Rust App Dockerfile builds both editions (rust/Dockerfile.app):
       # --target community is the Community Edition and --target enterprise is
-      # the same build plus ee/. Community first and from scratch, like every
-      # other image here; the enterprise build then reuses its cached layers,
-      # so it only pays for ee/ and the two rebuilt frontend bundles.
+      # the same build plus ee/Rust and rebuilt Enterprise UI bundles.
       - name: build the Community Edition image
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 45
           max_attempts: 3
-          command: docker build --no-cache --target community -t oneuptime-app:community -f ./packages/App/Dockerfile .
+          command: docker build --no-cache --target community -t oneuptime-app:community -f ./rust/Dockerfile.app .
 
       - name: build the Enterprise Edition image
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 45
           max_attempts: 3
-          command: docker build --target enterprise -t oneuptime-app:enterprise -f ./packages/App/Dockerfile .
+          command: docker build --target enterprise -t oneuptime-app:enterprise -f ./rust/Dockerfile.app .
 
       # Both editions' SBOMs, for the Vulnerability gate (see the top).
       - name: SBOM of the Community Edition image for the vulnerability gate
@@ -260,15 +259,15 @@ jobs:
       # into the local store first, from Docker Hub if ECR will not serve them;
       # BuildKit then resolves FROM locally and never asks ECR about it.
       - name: Warm base images
-        run: bash ./Scripts/GHA/warm_base_images.sh ./packages/Probe/Dockerfile
+        run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.probe
 
-      # build image probe api
+      # build Rust probe image
       - name: build docker image
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 45
           max_attempts: 3
-          command: docker build --no-cache -t oneuptime-probe:ci -f ./packages/Probe/Dockerfile .
+          command: docker build --no-cache -t oneuptime-probe:ci -f ./rust/Dockerfile.probe .
 
       - name: SBOM for the vulnerability gate
         if: env.VULNERABILITY_GATE == 'true'
@@ -276,6 +275,86 @@ jobs:
         with:
           image: oneuptime-probe:ci
           name: probe
+
+      # The image is pruned to the packages the probe reaches
+      # (Scripts/Docker/PruneUnreachablePackages.js) and never has the build
+      # toolchain, so a package the walk missed, or a library only the build
+      # stage had, would be gone from it and fail only when the code that
+      # needs it runs. Start the image as Docker Compose runs a probe,
+      # against a stand-in for the OneUptime server, and have it run a
+      # synthetic check in Chromium and in Firefox, a custom-code check, the
+      # SQL Server driver and its monitors' tools
+      # (Tests/Ops/ProbeImageRuntime.test.js).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image and have it run monitors
+        run: cd Tests/Ops && RUN_PROBE_IMAGE_RUNTIME_TESTS=1 PROBE_IMAGE=oneuptime-probe:ci npx jest --config ./jest.config.json ProbeImageRuntime
+
+  # The browser runner, where the probe's synthetic monitors run their
+  # scripts (packages/BrowserRunner/Dockerfile.tpl). Pruned as the probe's
+  # image was, so start it as a probe's runner runs and have it run a check
+  # in Chromium and in Firefox (Tests/Ops/BrowserRunnerImageRuntime.test.js).
+  docker-build-browser-runner:
+    runs-on: ubuntu-latest
+    env:
+      CI_PIPELINE_ID: ${{github.run_number}}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The pinned, cached gomplate, so prerun's configure.sh does not download
+      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
+      - name: Set up gomplate
+        uses: ./.github/actions/setup-gomplate
+
+      - name: Preinstall
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 10
+          max_attempts: 3
+          command: npm run prerun
+
+      # See docker-build-probe: seed the base images so a rate-limited mirror
+      # does not fail the build.
+      - name: Warm base images
+        run: bash ./Scripts/GHA/warm_base_images.sh ./packages/BrowserRunner/Dockerfile
+
+      - name: build docker image
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 45
+          max_attempts: 3
+          command: docker build --no-cache -t oneuptime-browser-runner:ci -f ./packages/BrowserRunner/Dockerfile .
+
+      - name: SBOM for the vulnerability gate
+        if: env.VULNERABILITY_GATE == 'true'
+        uses: ./.github/actions/image-sbom
+        with:
+          image: oneuptime-browser-runner:ci
+          name: browser-runner
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image and have it run synthetic checks
+        run: cd Tests/Ops && RUN_BROWSER_RUNNER_IMAGE_RUNTIME_TESTS=1 BROWSER_RUNNER_IMAGE=oneuptime-browser-runner:ci npx jest --config ./jest.config.json BrowserRunnerImageRuntime
 
   docker-build-runner:
     runs-on: ubuntu-latest
@@ -306,15 +385,15 @@ jobs:
       # into the local store first, from Docker Hub if ECR will not serve them;
       # BuildKit then resolves FROM locally and never asks ECR about it.
       - name: Warm base images
-        run: bash ./Scripts/GHA/warm_base_images.sh ./packages/Runner/Dockerfile
+        run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.runner
 
-      # build runner image (the merged Runbook Agent + AI Agent)
+      # build Rust runner image (oneuptime-runner + pinned kubectl)
       - name: build docker image
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 45
           max_attempts: 3
-          command: docker build --no-cache -t oneuptime-runner:ci -f ./packages/Runner/Dockerfile .
+          command: docker build --no-cache -t oneuptime-runner:ci -f ./rust/Dockerfile.runner .
 
       - name: SBOM for the vulnerability gate
         if: env.VULNERABILITY_GATE == 'true'
@@ -343,13 +422,18 @@ jobs:
       - name: start the image and have it run steps
         run: cd Tests/Ops && RUN_RUNNER_IMAGE_RUNTIME_TESTS=1 RUNNER_IMAGE=oneuptime-runner:ci npx jest --config ./jest.config.json RunnerImageRuntime
 
-  # The Kubernetes AI agent image (agents/KubernetesAIAgent), which the
-  # kubernetes-agent chart installs by default. Built on every pull request
-  # so a broken kubectl download or digest, or an agent that does not compile
-  # inside the image, fails here rather than in the release. This builds the
-  # runner's architecture (amd64) only; test-release.yaml builds both on every
-  # push to main.
-  docker-build-kubernetes-ai-agent:
+  # The SIP Voice Gateway image (rust/Dockerfile.sip-voice-gateway, the
+  # binary rust/bins/oneuptime-sip-voice-gateway), which docker-compose.yml
+  # runs under the sip-voice-gateway profile and the Helm chart with
+  # sipVoiceGateway.enabled, and which every release publishes (#13432).
+  # Built on every pull request so a Debian package that is renamed or
+  # dropped (espeak-ng), Piper's pinned download, or a gateway that does not
+  # build inside the image, fails here rather than in the release; then the
+  # image is started as it ships and places a call
+  # (Tests/Ops/SipVoiceGatewayImageRuntime.test.js). This builds the runner's
+  # architecture (amd64) only; release.yml builds both. test-release.yaml does
+  # not build it: no e2e stack runs it.
+  docker-build-sip-voice-gateway:
     runs-on: ubuntu-latest
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
@@ -369,40 +453,72 @@ jobs:
           max_attempts: 3
           command: npm run prerun
 
-      # public.ecr.aws mirrors Docker's official images, and serves anonymous
-      # pullers from one shared data quota that a busy CI window exhausts. When
-      # it does, `docker build` dies on "429 Too Many Requests ... Data limit
-      # exceeded" before it has read an instruction, and the three attempts above
-      # all burn inside the same exhausted window — that is runs 36338348855 and
-      # 36315910324, both red on an image nobody touched. So seed the base images
-      # into the local store first, from Docker Hub if ECR will not serve them;
-      # BuildKit then resolves FROM locally and never asks ECR about it.
+      # Seeds the base image into the local store first, from Docker Hub if
+      # public.ecr.aws will not serve it (its shared anonymous quota runs out
+      # in a busy CI window); see docker-build-probe above.
       - name: Warm base images
-        run: bash ./Scripts/GHA/warm_base_images.sh ./agents/KubernetesAIAgent/Dockerfile
+        run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.sip-voice-gateway
 
       - name: build docker image
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 45
           max_attempts: 3
-          command: docker build --no-cache -t oneuptime-kubernetes-ai-agent:ci -f ./agents/KubernetesAIAgent/Dockerfile .
+          command: docker build --no-cache -t oneuptime-sip-voice-gateway:ci -f ./rust/Dockerfile.sip-voice-gateway .
 
       - name: SBOM for the vulnerability gate
         if: env.VULNERABILITY_GATE == 'true'
         uses: ./.github/actions/image-sbom
         with:
-          image: oneuptime-kubernetes-ai-agent:ci
-          name: kubernetes-ai-agent
+          image: oneuptime-sip-voice-gateway:ci
+          name: sip-voice-gateway
 
-  # The resource AI agent image (agents/ResourceAIAgent), which the Docker,
-  # Podman, Swarm, Proxmox, VMware, Ceph, database and host agents run as
-  # their "ai-agent" service. Built on every pull request so an Alpine
-  # package that is renamed or dropped (ceph19-common, util-linux-misc), a
-  # docker or govc release whose pinned digest no longer matches, or an
-  # agent that does not compile inside the image, fails here rather than in
-  # the release. This builds the runner's
-  # architecture (amd64) only; test-release.yaml builds both on every push to
-  # main.
+      # Start the image as it ships: no Node.js, uid 1000, eSpeak-NG and
+      # Piper there, its health check passing, and a signed call to a PBX
+      # stand-in spoken with eSpeak-NG (Tests/Ops/SipVoiceGatewayImageRuntime.test.js).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image and have it place a call
+        run: cd Tests/Ops && RUN_SIP_VOICE_GATEWAY_IMAGE_RUNTIME_TESTS=1 SIP_VOICE_GATEWAY_IMAGE=oneuptime-sip-voice-gateway:ci npx jest --config ./jest.config.json SipVoiceGatewayImageRuntime
+
+  # The unified Rust OneUptime Agent image (rust/Dockerfile.oneuptime-agent),
+  # replacing legacy Node kubernetes-ai-agent, resource-ai-agent,
+  # kubernetes-cost-agent, and kubernetes-log-tailer images. Built on every pull
+  # request (amd64); test-release.yaml builds both architectures on push to main.
+  docker-build-agent:
+    runs-on: ubuntu-latest
+    env:
+      CI_PIPELINE_ID: ${{github.run_number}}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Warm base images
+        run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.oneuptime-agent
+
+      - name: build docker image
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 45
+          max_attempts: 3
+          command: docker build --no-cache -t oneuptime-agent:ci -f ./rust/Dockerfile.oneuptime-agent .
+
+      - name: SBOM for the vulnerability gate
+        if: env.VULNERABILITY_GATE == 'true'
+        uses: ./.github/actions/image-sbom
+        with:
+          image: oneuptime-agent:ci
+          name: agent
+
   docker-build-resource-ai-agent:
     runs-on: ubuntu-latest
     env:
@@ -411,30 +527,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Preinstall
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          command: npm run prerun
-
-      # Seeds the base image into the local store first, from Docker Hub if
-      # public.ecr.aws will not serve it (its shared anonymous quota runs out
-      # in a busy CI window); see docker-build-kubernetes-ai-agent above.
       - name: Warm base images
-        run: bash ./Scripts/GHA/warm_base_images.sh ./agents/ResourceAIAgent/Dockerfile
+        run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.resource-ai-agent
 
       - name: build docker image
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 45
           max_attempts: 3
-          command: docker build --no-cache -t oneuptime-resource-ai-agent:ci -f ./agents/ResourceAIAgent/Dockerfile .
+          command: docker build --no-cache -t oneuptime-resource-ai-agent:ci -f ./rust/Dockerfile.resource-ai-agent .
 
       - name: SBOM for the vulnerability gate
         if: env.VULNERABILITY_GATE == 'true'
@@ -442,99 +543,6 @@ jobs:
         with:
           image: oneuptime-resource-ai-agent:ci
           name: resource-ai-agent
-
-  # The Kubernetes cost agent image (agents/KubernetesCostAgent), which the
-  # kubernetes-agent chart runs when cost collection is on. release.yml is the
-  # only other workflow that builds it, so this is what stops a template that
-  # does not build, or an agent that does not compile inside the image (with
-  # production dependencies only, and without its tests), from first failing
-  # in a release. This builds the runner's architecture (amd64) only. Unlike
-  # the two AI agents above it is not built for both in test-release.yaml: it
-  # adds only ca-certificates and tini to Node's base image and has no native
-  # modules, so nothing in it differs by architecture.
-  docker-build-kubernetes-cost-agent:
-    runs-on: ubuntu-latest
-    env:
-      CI_PIPELINE_ID: ${{github.run_number}}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Preinstall
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          command: npm run prerun
-
-      # Seeds the base image into the local store first, from Docker Hub if
-      # public.ecr.aws will not serve it (its shared anonymous quota runs out
-      # in a busy CI window); see docker-build-kubernetes-ai-agent above.
-      - name: Warm base images
-        run: bash ./Scripts/GHA/warm_base_images.sh ./agents/KubernetesCostAgent/Dockerfile
-
-      - name: build docker image
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 45
-          max_attempts: 3
-          command: docker build --no-cache -t oneuptime-kubernetes-cost-agent:ci -f ./agents/KubernetesCostAgent/Dockerfile .
-
-      - name: SBOM for the vulnerability gate
-        if: env.VULNERABILITY_GATE == 'true'
-        uses: ./.github/actions/image-sbom
-        with:
-          image: oneuptime-kubernetes-cost-agent:ci
-          name: kubernetes-cost-agent
-
-  # The Kubernetes log tailer image (agents/KubernetesLogTailer), which the
-  # kubernetes-agent chart runs when logs.mode is "api", as the GKE Autopilot,
-  # EKS Fargate and OpenShift restricted presets choose. Built here, and for
-  # amd64 only, for the reasons the cost agent above is.
-  docker-build-kubernetes-log-tailer:
-    runs-on: ubuntu-latest
-    env:
-      CI_PIPELINE_ID: ${{github.run_number}}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Preinstall
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          command: npm run prerun
-
-      # Seeds the base image into the local store first, from Docker Hub if
-      # public.ecr.aws will not serve it (its shared anonymous quota runs out
-      # in a busy CI window); see docker-build-kubernetes-ai-agent above.
-      - name: Warm base images
-        run: bash ./Scripts/GHA/warm_base_images.sh ./agents/KubernetesLogTailer/Dockerfile
-
-      - name: build docker image
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 45
-          max_attempts: 3
-          command: docker build --no-cache -t oneuptime-kubernetes-log-tailer:ci -f ./agents/KubernetesLogTailer/Dockerfile .
-
-      - name: SBOM for the vulnerability gate
-        if: env.VULNERABILITY_GATE == 'true'
-        uses: ./.github/actions/image-sbom
-        with:
-          image: oneuptime-kubernetes-log-tailer:ci
-          name: kubernetes-log-tailer
 
   docker-build-test-server:
     runs-on: ubuntu-latest
@@ -576,8 +584,9 @@ jobs:
           command: docker build --no-cache -f ./packages/TestServer/Dockerfile .
 
   # The ingress image (packages/Nginx), built whole for the Vulnerability gate
-  # alone (see the top): Nginx Test builds only its base stage
-  # (test.nginx.yaml), and only the release builds the rest.
+  # alone (see the top): Nginx Test builds only its test stage
+  # (test.nginx.yaml), Rust Test builds it to check its certificate sidecar
+  # (rust.yml), and only the release builds and ships it.
   docker-build-nginx:
     if: github.base_ref == 'release' || contains(github.event.pull_request.labels.*.name, 'vulnerability-gate')
     runs-on: ubuntu-latest
@@ -603,9 +612,8 @@ jobs:
           max_attempts: 3
           command: npm run prerun
 
-      # Seeds the Node.js donor stage's public.ecr.aws image into the local
-      # store first, from Docker Hub if ECR will not serve it; see
-      # docker-build-kubernetes-ai-agent above.
+      # Seeds the base images into the local store first, from Docker Hub if
+      # ECR will not serve one; see docker-build-kubernetes-ai-agent above.
       - name: Warm base images
         run: bash ./Scripts/GHA/warm_base_images.sh ./packages/Nginx/Dockerfile
 
@@ -621,6 +629,26 @@ jobs:
         with:
           image: oneuptime-nginx:ci
           name: nginx
+
+      # docker-compose.low-ram.yml held the ingress to 256m, which it could
+      # not start in: the kernel killed it within seconds, and nothing had run
+      # the image under the limit (#12494). Start the image as the overlay
+      # starts it, under its memory limit, and check it stays up with the two
+      # nginx workers the overlay holds it to
+      # (Tests/Ops/IngressLowRamRuntime.test.js).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image under the low-RAM overlay's memory limit
+        run: cd Tests/Ops && RUN_INGRESS_IMAGE_RUNTIME_TESTS=1 INGRESS_IMAGE=oneuptime-nginx:ci npx jest --config ./jest.config.json IngressLowRamRuntime
 
   # The Docker agent image (agents/DockerAgent): the OpenTelemetry Collector's
   # image and a config file. Built for the Vulnerability gate alone, as the
@@ -725,11 +753,11 @@ jobs:
     needs:
       - docker-build-app
       - docker-build-probe
+      - docker-build-browser-runner
       - docker-build-runner
-      - docker-build-kubernetes-ai-agent
+      - docker-build-sip-voice-gateway
+      - docker-build-agent
       - docker-build-resource-ai-agent
-      - docker-build-kubernetes-cost-agent
-      - docker-build-kubernetes-log-tailer
       - docker-build-nginx
       - docker-build-docker-agent
       - docker-build-podman-agent

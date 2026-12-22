@@ -1,3 +1,6 @@
+import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
+import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
+import SessionSampling from "Common/Utils/Rum/SessionSampling";
 import Config, {
   LoaderConfig,
   RecorderInitOptions,
@@ -133,10 +136,36 @@ export async function load(): Promise<void> {
    */
   const earlyErrors: EarlyErrorBuffer = installEarlyErrorBuffer();
 
-  const config: LoaderConfig | null = await Config.fetchConfig(options);
+  await loadWithPolicy(options, earlyErrors, "");
+}
 
-  if (!config) {
-    /* fetchConfig has already logged which of the five reasons it was. */
+/*
+ * The policy, every gate that reads it, then the artifact.
+ *
+ * Run a second time, at most, with the content hash of an artifact that
+ * would not load (failedHash). The browser may have answered the policy
+ * from its cache, which the server allows for a minute when the page names
+ * no visitor; after a OneUptime upgrade in that minute, the policy names a
+ * build the server no longer serves, and the artifact is a 404. The second
+ * run asks the server past the cache, and so replaces the kept copy for
+ * the pages after this one. A policy naming the same build again means the
+ * cause was something else - most often a CSP - and nothing more is tried.
+ */
+async function loadWithPolicy(
+  options: RecorderInitOptions,
+  earlyErrors: EarlyErrorBuffer,
+  failedHash: string,
+): Promise<void> {
+  const config: LoaderConfig | null = await Config.fetchConfig(
+    options,
+    Boolean(failedHash),
+  );
+
+  if (!config || (failedHash && config.recorderArtifactHash === failedHash)) {
+    /*
+     * fetchConfig has already logged which of the five reasons it was; the
+     * same build again follows the artifact-load-failed line that says why.
+     */
     earlyErrors.discard();
     return;
   }
@@ -174,6 +203,23 @@ export async function load(): Promise<void> {
     return;
   }
 
+  /*
+   * Deterministic pre-sampling gate for Always mode: when Product Analytics
+   * is off, the user is not targeted, and there are no offline chunks waiting
+   * to drain, evaluate the session sample BEFORE downloading the ~105 KB
+   * recorder artifact so unsampled visitors never fetch or parse rrweb.
+   */
+  if (shouldSkipUnsampledArtifact(config)) {
+    debugWarn(
+      "not-sampled",
+      "Not selected by the sample percentage. Recorder artifact skipped.",
+      { samplePercentage: config.samplePercentage },
+    );
+
+    earlyErrors.discard();
+    return;
+  }
+
   const globalRecord: Record<string, unknown> = globalThis as unknown as Record<
     string,
     unknown
@@ -181,7 +227,132 @@ export async function load(): Promise<void> {
 
   globalRecord[LOADER_FLAG_GLOBAL] = true;
 
-  loadArtifact(options, config, earlyErrors);
+  loadArtifact(options, config, earlyErrors, !failedHash);
+}
+
+const LOADER_SESSION_STORAGE_KEY: string = "oneuptime.replay.session";
+const LOADER_OFFLINE_PENDING_KEY: string = "oneuptime.replay.offline";
+const LOADER_SESSION_IDLE_MS: number = 30 * 60 * 1000;
+const LOADER_SESSION_MAX_MS: number = 4 * 60 * 60 * 1000;
+const LOADER_SESSION_ID_PATTERN: RegExp = /^[0-9a-f]{32}$/;
+
+function generateLoaderSessionId(): string {
+  const bytes: Uint8Array = new Uint8Array(16);
+  const cryptoRef: Crypto | undefined =
+    typeof globalThis !== "undefined"
+      ? (globalThis.crypto as Crypto | undefined)
+      : undefined;
+
+  if (cryptoRef && typeof cryptoRef.getRandomValues === "function") {
+    cryptoRef.getRandomValues(bytes);
+  } else {
+    for (let i: number = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+
+  let out: string = "";
+
+  for (let i: number = 0; i < bytes.length; i++) {
+    out += (bytes[i] ?? 0).toString(16).padStart(2, "0");
+  }
+
+  return out;
+}
+
+function shouldSkipUnsampledArtifact(config: LoaderConfig): boolean {
+  if (
+    config.captureTrigger !== SessionReplayCaptureTrigger.Always ||
+    config.samplePercentage >= 100
+  ) {
+    return false;
+  }
+
+  const raw: Record<string, unknown> | undefined = config.raw;
+
+  if (raw && raw["isTargeted"] === true) {
+    return false;
+  }
+
+  const analytics: unknown = raw ? raw["productAnalytics"] : undefined;
+
+  if (
+    analytics &&
+    typeof analytics === "object" &&
+    (analytics as Record<string, unknown>)["enabled"] === true
+  ) {
+    return false;
+  }
+
+  try {
+    if (window.localStorage.getItem(LOADER_OFFLINE_PENDING_KEY) === "1") {
+      return false;
+    }
+  } catch {
+    /* Storage blocked; continue below. */
+  }
+
+  if (config.samplePercentage <= 0) {
+    return true;
+  }
+
+  const now: number = Date.now();
+  let sessionId: string | null = null;
+
+  try {
+    const rawSession: string | null = window.localStorage.getItem(
+      LOADER_SESSION_STORAGE_KEY,
+    );
+
+    if (rawSession) {
+      const parsed: unknown = JSON.parse(rawSession);
+
+      if (parsed && typeof parsed === "object") {
+        const rec: Record<string, unknown> = parsed as Record<string, unknown>;
+        const id: unknown = rec["sessionId"];
+        const start: unknown = rec["sessionStartUnixMs"];
+        const last: unknown = rec["lastActivityUnixMs"];
+
+        if (
+          typeof id === "string" &&
+          LOADER_SESSION_ID_PATTERN.test(id) &&
+          typeof start === "number" &&
+          typeof last === "number" &&
+          now - last <= LOADER_SESSION_IDLE_MS &&
+          now - start <= LOADER_SESSION_MAX_MS
+        ) {
+          sessionId = id;
+        }
+      }
+    }
+
+    if (
+      !sessionId &&
+      config.consentMode === SessionReplayConsentMode.NotRequired
+    ) {
+      sessionId = generateLoaderSessionId();
+      window.localStorage.setItem(
+        LOADER_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          sessionId: sessionId,
+          sessionStartUnixMs: now,
+          lastActivityUnixMs: now,
+        }),
+      );
+    }
+  } catch {
+    /*
+     * Storage unavailable: do not double-sample without persisting the session
+     * id, so the full artifact evaluates sampling once on its own.
+     */
+    return false;
+  }
+
+  if (!sessionId) {
+    return false;
+  }
+
+  return !SessionSampling.isSampled(sessionId, config.samplePercentage);
 }
 
 /*
@@ -197,8 +368,13 @@ function loadArtifact(
   options: RecorderInitOptions,
   config: LoaderConfig,
   earlyErrors: EarlyErrorBuffer,
+  mayRetry: boolean,
 ): void {
-  const url: string | null = getArtifactUrl(options, config.recorderVersion);
+  const url: string | null = getArtifactUrl(
+    options,
+    config.recorderVersion,
+    config.recorderArtifactHash,
+  );
 
   /*
    * An unrecognised artifact label must fail closed. Guessing a URL would put
@@ -279,6 +455,19 @@ function loadArtifact(
       { url: url, hasIntegrity: Boolean(config.recorderIntegrity) },
     );
 
+    /*
+     * A content-hashed build that is gone: perhaps a kept policy naming the
+     * build before an upgrade. Asked once more past the cache; see
+     * loadWithPolicy. The early-error buffer goes on to that run.
+     */
+    if (mayRetry && config.recorderArtifactHash) {
+      script.remove();
+      loadWithPolicy(options, earlyErrors, config.recorderArtifactHash).catch(
+        reportLoaderThrew,
+      );
+      return;
+    }
+
     earlyErrors.discard();
   };
 
@@ -323,21 +512,20 @@ function readArtifactApi(): ArtifactApi | null {
 }
 
 /*
- * Self-starting: the stub is a side effect, not a library. The rejection
- * handler exists so a failure inside our own loading path can never surface
- * as an unhandled rejection on the customer's page.
+ * The rejection handler of every run of the loading path, the artifact's
+ * retry included. Still silent for everyone else - an exception in our own
+ * loading path must not surface as an unhandled rejection on the customer's
+ * page - but no longer silent for someone who asked. This catch used to
+ * swallow every failure in the whole loader, so a genuine bug in here was
+ * indistinguishable from a deliberate stand-down.
  */
-void load().catch((error: unknown): void => {
-  /*
-   * Still silent for everyone else - an exception in our own loading path
-   * must not surface as an unhandled rejection on the customer's page - but
-   * no longer silent for someone who asked. This catch used to swallow every
-   * failure in the whole loader, so a genuine bug in here was
-   * indistinguishable from a deliberate stand-down.
-   */
+function reportLoaderThrew(error: unknown): void {
   debugWarn(
     "loader-threw",
     "The loader threw. This is a recorder bug; please report it.",
     { error: String(error) },
   );
-});
+}
+
+/* Self-starting: the stub is a side effect, not a library. */
+void load().catch(reportLoaderThrew);

@@ -68,6 +68,7 @@ const DatabaseServerTraces: FunctionComponent<
         <></>
       )}
       <TracesViewer
+        offersCreateMonitor={true}
         entityKeysFilter={keys}
         entityKeyDisplays={entityKeyDisplays}
         /*

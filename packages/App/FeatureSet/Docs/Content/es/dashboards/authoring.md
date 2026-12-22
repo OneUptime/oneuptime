@@ -37,7 +37,7 @@ Las plantillas, según la categoría en la que las muestra el selector:
 
 | Categoría | Plantillas |
 | --- | --- |
-| Monitoreo y APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoreo y APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Respuesta a incidentes | Incident Dashboard, Alert Dashboard |
 | Infraestructura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
@@ -80,7 +80,7 @@ Haz clic en él. El widget se coloca en el primer hueco libre de la cuadrícula 
 
 ### Definir lo que muestra
 
-El cuadro de diálogo de ajustes muestra una **Vista previa en vivo** del widget encima de sus ajustes, y la vista previa sigue cada cambio que haces. Elige lo que lee el widget (una consulta de métricas, un filtro, un texto) y su aspecto, y haz clic en **Hecho**.
+El cuadro de diálogo de ajustes muestra una **Vista previa en vivo** del widget encima de sus ajustes, y la vista previa sigue cada cambio que haces. Elige lo que lee el widget (una consulta de métricas, un filtro, un texto) y su aspecto, y luego haz clic en **Aplicar** para conservar los cambios o en **Cancelar** para descartar las ediciones de ese widget.
 
 ### Colocarlo
 
@@ -108,7 +108,7 @@ En modo de lectura, el selector de intervalo de tiempo de la barra de herramient
 
 Las listas de incidentes, alertas, monitores y recursos muestran su estado actual, sea cual sea el intervalo de tiempo.
 
-Junto al intervalo de tiempo, el menú de actualización automática vuelve a leer cada widget cada 5 segundos, 10 segundos, 30 segundos, 1 minuto, 5 minutos o 15 minutos, con una cuenta atrás hasta la siguiente actualización. Déjala desactivada mientras investigas, para que la vista se quede quieta. El panel se abre con su actualización automática predeterminada: desactivada, salvo que alguien que lo edite elija otra.
+Junto al intervalo de tiempo, el menú de actualización automática vuelve a leer cada widget cada 5 segundos, 10 segundos, 30 segundos, 1 minuto, 5 minutos o 15 minutos, con una cuenta atrás hasta la siguiente actualización. Un widget que ha quedado fuera de la vista al desplazarte se vuelve a leer cuando vuelves a él. Si las lecturas de la última actualización no han vuelto todas cuando toca la siguiente, como cuando el servidor va lento, el panel se salta esa actualización en lugar de pedirlo todo dos veces. Déjala desactivada mientras investigas, para que la vista se quede quieta. El panel se abre con su actualización automática predeterminada: desactivada, salvo que alguien que lo edite elija otra.
 
 El selector de intervalo de tiempo, las variables y la actualización automática aparecen en cuanto el panel tiene un widget.
 

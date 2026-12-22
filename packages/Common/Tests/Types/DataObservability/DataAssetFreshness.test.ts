@@ -3,6 +3,8 @@ import DataAssetKind from "../../../Types/DataObservability/DataAssetKind";
 import {
   DataAssetFreshness,
   getDataAssetFreshness,
+  getDataAssetLateAt,
+  getDataAssetLateBefore,
   MIN_LATENESS_SLACK_IN_SECONDS,
 } from "../../../Types/DataObservability/DataAssetFreshness";
 
@@ -108,5 +110,44 @@ describe("getDataAssetFreshness", () => {
         now: NOW,
       }).lateAt?.getTime(),
     ).toBe(lastChangedAt.getTime() + 7200 * 1000);
+  });
+});
+
+describe("getDataAssetLateBefore: the late tables, asked for by their lateAt (#12739)", () => {
+  test("is a whole second before now: a table is late once it is a whole second past its lateAt", () => {
+    expect(getDataAssetLateBefore(NOW)).toEqual(new Date(NOW.getTime() - 1000));
+  });
+
+  test("a lateAt at or before it is a late table, one after it is not - to the millisecond", () => {
+    for (const [lateAgoMs, isLate] of [
+      [0, false],
+      [1, false],
+      [999, false],
+      [1000, true],
+      [1001, true],
+      [60_000, true],
+    ] as Array<[number, boolean]>) {
+      // An hourly table whose lateAt was lateAgoMs ago: two hours after its last change.
+      const lastChangedAt: Date = new Date(
+        NOW.getTime() - lateAgoMs - 7200 * 1000,
+      );
+      const lateAt: Date = getDataAssetLateAt({
+        kind: DataAssetKind.Table,
+        lastChangedAt,
+        updateIntervalInSeconds: 3600,
+      })!;
+
+      expect({
+        lateAgoMs,
+        isAskedFor: lateAt.getTime() <= getDataAssetLateBefore(NOW).getTime(),
+        isLate:
+          getDataAssetFreshness({
+            kind: DataAssetKind.Table,
+            lastChangedAt,
+            updateIntervalInSeconds: 3600,
+            now: NOW,
+          }).freshness === DataAssetFreshness.Late,
+      }).toEqual({ lateAgoMs, isAskedFor: isLate, isLate });
+    }
   });
 });

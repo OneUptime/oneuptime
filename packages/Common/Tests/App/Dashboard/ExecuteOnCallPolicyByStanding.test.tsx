@@ -30,11 +30,13 @@ import path from "path";
  *
  * Now each of the four feeds' Actions menu locks Execute On-Call Policy on a
  * resolved record, with the reason, and its form says, on an acknowledged
- * one, that the policy still pages its people until one of them answers.
+ * one, that each policy picked still pages its people until one of them
+ * answers. The form picks one policy or several (ExecuteOnCallPoliciesModal,
+ * #13651).
  *
  * The four REAL feeds are rendered with their REAL Actions menu; only the
  * network (ModelAPI), the markdown-rendering FeedItem, the runbook picker
- * and the form itself are stubbed - the form as a dialog that shows the
+ * and the form's dialog itself are stubbed - as a dialog that shows the
  * title and description it is handed, which the real one translates and
  * draws.
  */
@@ -77,7 +79,7 @@ jest.mock("../../../UI/Components/Feed/FeedItem", () => {
 // What the form was last handed: its fields.
 let mockFormFields: Array<Record<string, unknown>> = [];
 
-jest.mock("../../../UI/Components/ModelFormModal/ModelFormModal", () => {
+jest.mock("../../../UI/Components/FormModal/BasicFormModal", () => {
   return {
     __esModule: true,
     default: (props: {
@@ -129,6 +131,7 @@ import {
   getOnCallPageRecordNoun,
 } from "../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
 import { getOnCallPolicyStartedOnResolvedRecordMessage } from "../../../Types/OnCallDutyPolicy/OnCallPolicyStartedByHand";
+import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import {
   createTranslator,
   Translator,
@@ -258,7 +261,7 @@ describe.each(FEEDS)("Execute On-Call Policy on $name", (feed: FeedCase) => {
     expect(await press(item)).toBeNull();
   });
 
-  test("open: offered, and its form says the policy pages until one of its people answers", async () => {
+  test("open: offered, and its form says each policy picked pages until one of its people answers", async () => {
     const item: HTMLElement = await executeItem(feed, EventStanding.Open);
 
     expect(item).not.toHaveAttribute("aria-disabled", "true");
@@ -278,9 +281,10 @@ describe.each(FEEDS)("Execute On-Call Policy on $name", (feed: FeedCase) => {
   /*
    * An archived policy pages no one (OnCallDutyPolicyArchive): picked, its
    * run was written with the reason and nobody was paged. The form offers
-   * live policies only, as Slack's and Microsoft Teams' own forms do.
+   * live policies only, as Slack's and Microsoft Teams' own forms do - one
+   * or several of them (#13651).
    */
-  test("its form offers live policies only: an archived one would page no one", async () => {
+  test("its form offers live policies only, one or several: an archived one would page no one", async () => {
     const item: HTMLElement = await executeItem(feed, EventStanding.Open);
 
     await press(item);
@@ -289,12 +293,15 @@ describe.each(FEEDS)("Execute On-Call Policy on $name", (feed: FeedCase) => {
       mockFormFields.find((field: Record<string, unknown>): boolean => {
         return Boolean(
           (field["field"] as Record<string, unknown> | undefined)?.[
-            "onCallDutyPolicy"
+            "onCallDutyPolicies"
           ],
         );
       });
 
     expect(policyField).toBeDefined();
+    expect(policyField!["fieldType"]).toBe(
+      FormFieldSchemaType.MultiSelectDropdown,
+    );
     expect(
       (policyField!["dropdownModal"] as { query?: unknown }).query,
     ).toEqual({ isArchived: false });
@@ -372,7 +379,7 @@ describe("the words, for every record", () => {
     }
   });
 
-  test("open and acknowledged say how long it pages: until one of its people answers or the record is resolved", () => {
+  test("open and acknowledged say how long each policy pages: until one of its people answers or the record is resolved", () => {
     for (const recordType of RECORD_TYPES) {
       const words: { open: string; acknowledged: string } =
         EXECUTE_ON_CALL_POLICY_WORDS[recordType];
@@ -386,6 +393,14 @@ describe("the words, for every record", () => {
 
       // Acknowledged: it still pages, the acknowledgement there or not.
       expect(words.acknowledged).toContain("still pages its people");
+
+      // One policy picked or several (#13651): each pages its own people.
+      expect(
+        words.open.startsWith("Each policy you pick pages its people about"),
+      ).toBe(true);
+      expect(words.acknowledged).toContain(
+        "Each policy you pick still pages its people",
+      );
     }
   });
 
@@ -601,7 +616,7 @@ describe("in every Dashboard language", () => {
         }),
       ),
     ).toBe(
-      "Dieser Vorfall ist bereits bestätigt. Die gewählte Richtlinie alarmiert ihre Personen trotzdem, Stufe für Stufe, bis eine von ihnen antwortet oder der Vorfall behoben ist.",
+      "Dieser Vorfall ist bereits bestätigt. Jede gewählte Richtlinie alarmiert ihre Personen trotzdem, Stufe für Stufe, bis eine von ihnen antwortet oder der Vorfall behoben ist.",
     );
     expect(
       translator.translateText(

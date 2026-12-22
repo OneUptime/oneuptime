@@ -978,7 +978,7 @@ describe("The other ways to sign in", () => {
         await user.click(screen.getByTestId("Sign in"));
       });
 
-      expect(await screen.findByText("Phone")).toBeInTheDocument();
+      expect(await screen.findByTestId("code")).toBeInTheDocument();
       expect(
         screen.queryByTestId("sign-in-options-divider"),
       ).not.toBeInTheDocument();

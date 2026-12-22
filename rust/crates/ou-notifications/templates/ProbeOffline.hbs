@@ -1,0 +1,30 @@
+{{> Start this}}
+
+{{> Logo this}}
+
+{{> EmailTitle title=(concat "ACTION REQUIRED: " (brandName) " Probe " problem ".") }}
+
+{{> InfoBlock info=(concat "The " (brandNameHtml) " Probe below is connected, but when it started it could not reach the internet, so the monitors it checks may report resources offline that are up. This is usually a firewall, a proxy or a DNS setting on the probe's network. Let the probe reach the internet, then restart it: it tests again each time it starts.") }}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Probe Name: " plainText=probeName  }}
+{{> DetailBoxField title="Probe Description: " plainText=probeDescription  }}
+{{#if projectId}}
+{{> DetailBoxField title="Project ID: " plainText=projectId  }}
+{{else}}
+{{> DetailBoxField title="Global Probe: " plainText="This is a global probe."  }}
+{{/if}}
+{{> DetailBoxField title="Probe ID: " plainText=probeId  }}
+{{#if hostname}}
+{{> DetailBoxField title="Hostname: " plainText=hostname  }}
+{{/if}}
+{{> DetailBoxField title="Issue: " plainText=issue  }}
+{{> DetailBoxEnd this }}
+
+{{> InfoBlock info="You get this email at most once a day for each probe." }}
+
+{{> InfoBlock info=emailReason }}
+
+{{> Footer this}}
+
+{{> End this}}

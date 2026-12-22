@@ -33,6 +33,10 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const {
+  installModulesRequiredBy,
+  copyInstallModule,
+} = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/CheckIngressPorts.js";
@@ -133,18 +137,28 @@ describe("TRUSTED_PROXY_HOPS, read as OneUptime reads it", () => {
     expect(trustedProxyHopsOf(value)).toBe(hops);
   });
 
-  test("the rule is EnvironmentConfig's: empty is 1, and so is anything not a whole number of 0 or more", () => {
+  test("the rule is the server's: empty is 1, and so is anything not a whole number of 0 or more", () => {
     const source = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/Common/Server/EnvironmentConfig.ts"),
+      path.join(REPO_ROOT, "rust/crates/ou-security/src/client_ip.rs"),
+      "utf8",
+    );
+    const parser = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-security/src/node_env.rs"),
       "utf8",
     );
 
-    expect(source).toContain('process.env["TRUSTED_PROXY_HOPS"]');
     expect(source).toContain(
-      'if (rawValue === undefined || rawValue.trim() === "") {\n    return 1;\n  }',
+      "pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;",
     );
     expect(source).toContain(
-      "!Number.isFinite(parsedValue) ||\n    !Number.isInteger(parsedValue) ||\n    parsedValue < 0",
+      'parse_whole_number(\n            env,\n            "TRUSTED_PROXY_HOPS",\n            DEFAULT_TRUSTED_PROXY_HOPS as u64,\n            Least::Zero,\n        );',
+    );
+    expect(parser).toContain(
+      "env.get(name).filter(|raw| !js_trim(raw).is_empty())",
+    );
+    expect(parser).toContain('None => "expected a whole number",');
+    expect(parser).toContain(
+      'Some(value) if value < 0 => "must be at least 0",',
     );
   });
 });
@@ -501,13 +515,15 @@ describe("npm start runs it", () => {
     expect(commands.slice(0, at)).toContain(
       "node ./Scripts/Install/ReplacePlaceholderSecrets.js",
     );
-    // Compose starts next, with config.env's settings (WithConfig.sh).
+    // Compose starts next, with config.env's settings (WithConfig.sh), and the doctor when it fails (DoctorOnFailure.sh).
     expect(
       commands[at + 1].startsWith(
-        "sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
       ),
     ).toBe(true);
-    expect(ROOT_PACKAGE.scripts.update).toMatch(/&& npm run start$/);
+    expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(
+      "npm run start",
+    );
   });
 
   test("no other script and no hook runs it", () => {
@@ -546,11 +562,16 @@ describe("npm start runs it", () => {
           path.join(directory, match[1]),
         );
       }
-      // The module every step marks its lines with.
-      fs.copyFileSync(
-        path.join(REPO_ROOT, "Scripts", "Install", "StartOutput.js"),
-        path.join(directory, "Scripts", "Install", "StartOutput.js"),
-      );
+      /*
+       * The modules the steps require besides one another: the one every
+       * step marks its lines with, the one that sizes the memory limits, and
+       * those npm run doctor reads the log with (Utils/InstallModules.js).
+       */
+      for (const file of installModulesRequiredBy(
+        fs.readdirSync(path.join(directory, "Scripts", "Install")),
+      )) {
+        copyInstallModule(directory, file);
+      }
       fs.writeFileSync(
         path.join(directory, "config.env"),
         `${TEMPLATE}\n${EARLIER_GUIDE_SETTINGS.join("\n")}\n`,

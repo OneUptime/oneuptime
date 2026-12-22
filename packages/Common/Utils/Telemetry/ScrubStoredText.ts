@@ -69,6 +69,24 @@ function isLeftOutByJson(value: unknown): boolean {
   );
 }
 
+// Whether a string needs no JSON escaping (so JSON.stringify(text) === '"' + text + '"').
+function needsJsonEscape(text: string): boolean {
+  for (let index: number = 0; index < text.length; index++) {
+    const code: number = text.charCodeAt(index);
+
+    if (
+      code < 0x20 ||
+      code === 0x22 ||
+      code === 0x5c ||
+      (code >= 0xd800 && code <= 0xdfff)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 class StoredTextWriter {
   public readonly strings: Array<StoredTextString> = [];
   public readonly numbers: Array<StoredTextNumber> = [];
@@ -85,7 +103,9 @@ class StoredTextWriter {
   }
 
   private writeString(text: string, isKey: boolean): void {
-    const written: string = JSON.stringify(text);
+    const written: string = needsJsonEscape(text)
+      ? JSON.stringify(text)
+      : '"' + text + '"';
 
     this.strings.push({
       text,
@@ -339,8 +359,10 @@ export function placeRangesOnStrings(
         continue;
       }
 
-      let textStart: number = Math.max(start, holder.start) - holder.start;
-      let textEnd: number = Math.min(end, holder.end) - holder.start;
+      let textStart: number =
+        (start > holder.start ? start : holder.start) - holder.start;
+      let textEnd: number =
+        (end < holder.end ? end : holder.end) - holder.start;
 
       if (textEnd <= textStart) {
         continue;

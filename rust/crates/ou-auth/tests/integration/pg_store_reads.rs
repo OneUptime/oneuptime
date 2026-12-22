@@ -1,0 +1,678 @@
+//! What the PostgreSQL store reads as Node reads it beyond a row's own
+//! columns (#13896) - the address a page is linked at, the server's
+//! sign-in settings, a session's provider sign-out, a login code Node's
+//! sign-in left - and the IDs Node's tables cannot hold, which it refuses
+//! to write.
+
+use ou_auth::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
+use ou_auth::router::{
+    IdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
+    PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord, SamlProviderConfig, UserRecord,
+};
+use ou_auth::{AuthConfig, AuthError, HttpProtocol};
+use ou_testkit::or_skip;
+use serde_json::json;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const HOST: &str = "oneuptime.example.com";
+const SECRET: &str = "pg-store-reads-secret";
+
+fn config() -> AuthConfig {
+    AuthConfig::new(HOST, HttpProtocol::Http, SECRET)
+}
+
+fn page(kind: PrivateResourceKind, id: &str) -> PrivateResourceConfig {
+    PrivateResourceConfig {
+        kind,
+        resource_id: id.to_string(),
+        project_id: id.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        public_url: String::new(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: false,
+    }
+}
+
+async fn address(
+    store: &PgIdentityStore,
+    kind: PrivateResourceKind,
+    id: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let found = store.find_private_resource(kind, id).await?;
+    Ok(found.ok_or("no such page")?.public_url)
+}
+
+/// Node's `UsableCustomDomain`: a page is linked at its newest domain with a
+/// certificate in, else at one with its own certificate and its name
+/// pointing here, else - on a server that orders no certificates itself - at
+/// one whose name points here, over the server's protocol; else at the
+/// server's own address for it.
+#[tokio::test]
+async fn a_page_is_linked_at_the_domain_node_links_it_at() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let ordering =
+        PgIdentityStore::new(pool.clone(), &config()).with_free_custom_domain_certificates(true);
+    let status_page = Uuid::new_v4().to_string();
+    let kind = PrivateResourceKind::StatusPage;
+    store
+        .seed_private_resource(&page(kind, &status_page))
+        .await?;
+    let own = format!("http://{HOST}/status-page/{status_page}");
+    assert_eq!(address(&store, kind, &status_page).await?, own);
+
+    let steps = [
+        (
+            "unverified.example.com",
+            (false, false, false),
+            own.clone(),
+            own.clone(),
+        ),
+        (
+            "cname.example.com",
+            (false, false, true),
+            "http://cname.example.com".to_string(),
+            own.clone(),
+        ),
+        (
+            "own-certificate.example.com",
+            (false, true, true),
+            "https://own-certificate.example.com".to_string(),
+            "https://own-certificate.example.com".to_string(),
+        ),
+        (
+            "ssl.example.com",
+            (true, false, false),
+            "https://ssl.example.com".to_string(),
+            "https://ssl.example.com".to_string(),
+        ),
+        (
+            "newer-ssl.example.com",
+            (true, false, true),
+            "https://newer-ssl.example.com".to_string(),
+            "https://newer-ssl.example.com".to_string(),
+        ),
+    ];
+    for (domain, state, linked, linked_when_ordering) in steps {
+        store
+            .seed_custom_domain(kind, &status_page, domain, state)
+            .await?;
+        assert_eq!(
+            address(&store, kind, &status_page).await?,
+            linked,
+            "{domain}"
+        );
+        assert_eq!(
+            address(&ordering, kind, &status_page).await?,
+            linked_when_ordering,
+            "{domain}"
+        );
+    }
+
+    // A dashboard's and a form's own addresses, and a dashboard's domain.
+    let dashboard = Uuid::new_v4().to_string();
+    let kind = PrivateResourceKind::Dashboard;
+    store.seed_private_resource(&page(kind, &dashboard)).await?;
+    let own = format!("http://{HOST}/public-dashboard/{dashboard}");
+    assert_eq!(address(&store, kind, &dashboard).await?, own);
+    store
+        .seed_custom_domain(kind, &dashboard, "dash.example.com", (true, false, true))
+        .await?;
+    assert_eq!(
+        address(&store, kind, &dashboard).await?,
+        "https://dash.example.com"
+    );
+    let form = Uuid::new_v4().to_string();
+    let kind = PrivateResourceKind::Form;
+    store.seed_private_resource(&page(kind, &form)).await?;
+    let share_key: Uuid = sqlx::query_scalar(r#"SELECT "shareKey" FROM "Form" WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&form)?)
+        .fetch_one(&pool)
+        .await?;
+    let own = format!("http://{HOST}/accounts/form/{share_key}");
+    assert_eq!(address(&store, kind, &form).await?, own);
+    store
+        .seed_custom_domain(kind, &form, "form.example.com", (false, false, true))
+        .await?;
+    assert_eq!(
+        address(&store, kind, &form).await?,
+        "http://form.example.com"
+    );
+    Ok(())
+}
+
+/// The server's sign-in settings are `GlobalConfig`'s, read as unset when
+/// it has no row; the first sign-up's token is the one the server was set
+/// up with (`FirstAdminSetupToken`), which no table keeps.
+#[tokio::test]
+async fn settings_are_read_as_node_reads_them() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config())
+        .with_first_account_setup_token(Some("set-up-with-this".to_string()));
+    // As a master admin's settings page writes them.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "disableSignup" = true, "requireSsoForLogin" = true,
+           "requireTwoFactorAuthForMasterAdmins" = true"#,
+    )
+    .execute(&pool)
+    .await?;
+    let settings = store.get_global_settings().await?;
+    assert!(settings.disable_signup && settings.is_sso_required);
+    assert!(settings.require_two_factor_for_master_admins);
+    assert_eq!(
+        settings.first_account_setup_token.as_deref(),
+        Some("set-up-with-this")
+    );
+
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    let settings = PgIdentityStore::new(pool, &config())
+        .get_global_settings()
+        .await?;
+    assert!(!settings.disable_signup && !settings.is_sso_required);
+    assert!(!settings.require_two_factor_for_master_admins);
+    assert_eq!(settings.first_account_setup_token, None);
+    Ok(())
+}
+
+/// A session Node signed in through an OpenID Connect provider keeps that
+/// provider's sign-out (`OidcIdentityProviderSignOutRecord`): no SAML
+/// sign-in is read from it.
+#[tokio::test]
+async fn an_oidc_sign_out_record_is_no_saml_sign_in() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let ada = store.upsert_user(account()).await?;
+    let session = store.create_session(&ada.id, false, None, None).await?;
+    set_sign_out(
+        &pool,
+        &session.id,
+        json!({
+            "providerType": "ProjectOIDC",
+            "providerId": Uuid::new_v4().to_string(),
+            "endSessionEndpoint": "https://idp.example.com/logout",
+            "idToken": ou_crypto::encrypt("an-id-token", SECRET),
+        }),
+    )
+    .await?;
+    let read = store
+        .find_session_by_id(&session.id)
+        .await?
+        .ok_or("no session")?;
+    assert!(read.saml_sign_in.is_none());
+    Ok(())
+}
+
+/// A session Node's private sign-in keeps as a one-time login code
+/// (`additionalInfo` marked with its kind's `LOGIN_CODE_PURPOSE_KEY`) is no
+/// session to renew (`isLoginCodeSession`); another kind's mark is not its.
+#[tokio::test]
+async fn a_login_code_node_left_is_no_session_to_renew() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let marks = [
+        (
+            PrivateResourceKind::StatusPage,
+            "StatusPagePrivateUserSession",
+            "oneuptimeStatusPageSessionPurpose",
+        ),
+        (
+            PrivateResourceKind::Dashboard,
+            "DashboardPrivateUserSession",
+            "oneuptimePrivateUserSessionPurpose",
+        ),
+        (
+            PrivateResourceKind::Form,
+            "FormPrivateUserSession",
+            "oneuptimePrivateUserSessionPurpose",
+        ),
+    ];
+    for (kind, sessions, key) in marks {
+        let resource = Uuid::new_v4().to_string();
+        store.seed_private_resource(&page(kind, &resource)).await?;
+        let visitor = store
+            .upsert_private_user(PrivateUserRecord {
+                id: Uuid::new_v4().to_string(),
+                kind,
+                resource_id: resource.clone(),
+                project_id: resource.clone(),
+                email: "ada@example.com".to_string(),
+                password_hash: String::new(),
+                password_salt: None,
+                reset_password_token: None,
+                reset_password_expires_at: None,
+                magic_link_token: None,
+                magic_link_expires_at: None,
+            })
+            .await?;
+        let mark = |session: &str, key: &str| {
+            let sql = format!(r#"UPDATE "{sessions}" SET "additionalInfo" = $2 WHERE "_id" = $1"#);
+            let session = Uuid::parse_str(session);
+            let info = json!({ key: "login-code" });
+            let pool = pool.clone();
+            async move {
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(session?)
+                    .bind(info)
+                    .execute(&pool)
+                    .await?;
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+        };
+        let code = store
+            .create_private_session(kind, &resource, &visitor.id)
+            .await?;
+        mark(&code.id, key).await?;
+        let found = store
+            .find_live_private_session(kind, &code.refresh_token)
+            .await?;
+        assert!(found.is_none(), "{kind:?}");
+
+        let other_key = if key == marks[0].2 {
+            marks[1].2
+        } else {
+            marks[0].2
+        };
+        let session = store
+            .create_private_session(kind, &resource, &visitor.id)
+            .await?;
+        mark(&session.id, other_key).await?;
+        let found = store
+            .find_live_private_session(kind, &session.refresh_token)
+            .await?;
+        assert_eq!(found.map(|found| found.id), Some(session.id), "{kind:?}");
+    }
+    Ok(())
+}
+
+async fn set_sign_out(pool: &PgPool, session: &str, record: serde_json::Value) -> TestResult {
+    sqlx::query(r#"UPDATE "UserSession" SET "identityProviderSignOut" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(session)?)
+        .bind(record)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+fn account() -> UserRecord {
+    UserRecord {
+        id: Uuid::new_v4().to_string(),
+        email: "ada@example.com".to_string(),
+        name: "Ada Lovelace".to_string(),
+        timezone: None,
+        clock_format: None,
+        profile_pic_id: None,
+        password_hash: String::new(),
+        password_salt: None,
+        is_password_generated: false,
+        is_email_verified: true,
+        is_blocked: false,
+        is_master_admin: false,
+        enable_two_factor_auth: false,
+        reset_password_token: None,
+        reset_password_expires_at: None,
+        magic_link_token: None,
+        magic_link_expires_at: None,
+    }
+}
+
+/// Node's tables key every row by a UUID: an account, a session or backup
+/// codes named otherwise are refused, and a private session of a page that
+/// is not there is no session.
+#[tokio::test]
+async fn ids_nodes_tables_cannot_hold_are_refused() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool, &config());
+    let named_otherwise = UserRecord {
+        id: "ada".to_string(),
+        ..account()
+    };
+    let refused = |outcome: Result<(), AuthError>| match outcome {
+        Err(AuthError::BadData(why)) => why,
+        other => format!("not refused: {other:?}"),
+    };
+    let account_id = "An account's ID must be a UUID.";
+    assert_eq!(
+        refused(store.upsert_user(named_otherwise).await.map(drop)),
+        account_id
+    );
+    assert_eq!(
+        refused(
+            store
+                .create_session("ada", true, None, None)
+                .await
+                .map(drop)
+        ),
+        account_id
+    );
+    let codes = ["a-code-hash".to_string()];
+    assert_eq!(
+        refused(store.add_backup_codes("ada", &codes).await),
+        account_id
+    );
+
+    let ada = store.upsert_user(account()).await?;
+    let missing_page = Uuid::new_v4().to_string();
+    let kind = PrivateResourceKind::Dashboard;
+    match store
+        .create_private_session(kind, &missing_page, &ada.id)
+        .await
+    {
+        Err(AuthError::NotFound(why)) => assert_eq!(why, "Resource not found."),
+        other => return Err(format!("a session of no page: {other:?}").into()),
+    }
+    Ok(())
+}
+
+/// A database that cannot be reached answers no request: the store says the
+/// request could not be completed right now, a 503, rather than failing it.
+#[tokio::test]
+async fn a_database_that_cannot_be_reached_is_unavailable() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    pool.close().await;
+    match store.find_user_by_email("ada@example.com").await {
+        Err(AuthError::ServiceUnavailable(why)) => {
+            assert_eq!(why, IDENTITY_STORE_UNAVAILABLE_MESSAGE);
+        }
+        other => return Err(format!("a closed database answered {other:?}").into()),
+    }
+    Ok(())
+}
+
+/// `#14332`: Private sessions minted via SAML/OIDC record their provider binding in PG
+/// (`*SsoId` / `*OidcId`) and are immediately invalidated & revoked when the provider is
+/// disabled, soft-deleted, or has `signInsEndedAt` after session creation; password
+/// sessions are invalidated & revoked when the resource switches to SSO-only.
+#[tokio::test]
+async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in_pg() -> TestResult
+{
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let kind = PrivateResourceKind::StatusPage;
+    let sp_id = Uuid::new_v4().to_string();
+    store.seed_private_resource(&page(kind, &sp_id)).await?;
+
+    let visitor = store
+        .upsert_private_user(PrivateUserRecord {
+            id: Uuid::new_v4().to_string(),
+            kind,
+            resource_id: sp_id.clone(),
+            project_id: sp_id.clone(),
+            email: "sso-visitor@example.com".to_string(),
+            password_hash: String::new(),
+            password_salt: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+
+    let saml_id = Uuid::new_v4().to_string();
+    store
+        .seed_saml_provider(&SamlProviderConfig {
+            id: saml_id.clone(),
+            owner_id: Some(sp_id.clone()),
+            name: "Corp SAML".to_string(),
+            description: "SAML provider".to_string(),
+            is_enabled: true,
+            sign_on_url: "https://idp.example.com/sso".to_string(),
+            sign_out_url: None,
+            sign_out_of_identity_provider: false,
+            issuer_url: "https://idp.example.com".to_string(),
+            public_certificate_pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+                .to_string(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            global_attachments: Vec::new(),
+        })
+        .await?;
+
+    let oidc_id = Uuid::new_v4().to_string();
+    store
+        .seed_oidc_provider(&OidcProviderConfig {
+            id: oidc_id.clone(),
+            owner_id: Some(sp_id.clone()),
+            name: "Corp OIDC".to_string(),
+            description: "OIDC provider".to_string(),
+            is_enabled: true,
+            discovery_url: "https://idp.example.com/.well-known/openid-configuration".to_string(),
+            issuer_url: "https://idp.example.com".to_string(),
+            authorization_endpoint: "https://idp.example.com/authorize".to_string(),
+            client_id: "client-id".to_string(),
+            client_secret: "client-secret".to_string(),
+            scopes: "openid email profile".to_string(),
+            email_claim: "email".to_string(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            global_attachments: Vec::new(),
+            sign_out_of_identity_provider: false,
+        })
+        .await?;
+
+    // 1. SAML session persists statusPageSsoId and invalidates when signInsEndedAt > createdAt.
+    let saml_binding = PrivateSsoBinding {
+        method: PrivateSsoMethod::Saml,
+        provider_id: saml_id.clone(),
+    };
+    let saml_sess = store
+        .create_private_session_with_sso(kind, &sp_id, &visitor.id, Some(saml_binding.clone()))
+        .await?;
+    assert_eq!(saml_sess.sso_binding, Some(saml_binding.clone()));
+    assert!(
+        store
+            .find_live_private_session(kind, &saml_sess.refresh_token)
+            .await?
+            .is_some(),
+        "live SAML session should be accepted while provider is enabled"
+    );
+
+    sqlx::query(
+        r#"UPDATE "StatusPageSSO" SET "signInsEndedAt" = now() + interval '1 minute' WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&saml_id)
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .find_live_private_session(kind, &saml_sess.refresh_token)
+            .await?
+            .is_none(),
+        "SAML session created before signInsEndedAt must be rejected"
+    );
+    let revoked_flag: bool = sqlx::query_scalar(
+        r#"SELECT "isRevoked" FROM "StatusPagePrivateUserSession" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&saml_sess.id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(revoked_flag, "rejected SAML session must be marked revoked");
+
+    // 2. Disabling SAML provider rejects renew_private_session too.
+    sqlx::query(
+        r#"UPDATE "StatusPageSSO" SET "signInsEndedAt" = NULL, "isEnabled" = true WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&saml_id)
+    .execute(&pool)
+    .await?;
+    let saml_sess2 = store
+        .create_private_session_with_sso(kind, &sp_id, &visitor.id, Some(saml_binding))
+        .await?;
+    sqlx::query(r#"UPDATE "StatusPageSSO" SET "isEnabled" = false WHERE "_id" = $1::uuid"#)
+        .bind(&saml_id)
+        .execute(&pool)
+        .await?;
+    assert!(
+        store
+            .renew_private_session(kind, &saml_sess2.id)
+            .await?
+            .is_none(),
+        "disabled SAML provider must reject renewal"
+    );
+
+    // 3. Soft-deleting OIDC provider invalidates its bound sessions.
+    let oidc_binding = PrivateSsoBinding {
+        method: PrivateSsoMethod::Oidc,
+        provider_id: oidc_id.clone(),
+    };
+    let oidc_sess = store
+        .create_private_session_with_sso(kind, &sp_id, &visitor.id, Some(oidc_binding))
+        .await?;
+    assert!(store
+        .find_live_private_session(kind, &oidc_sess.refresh_token)
+        .await?
+        .is_some());
+    sqlx::query(r#"UPDATE "StatusPageOIDC" SET "deletedAt" = now() WHERE "_id" = $1::uuid"#)
+        .bind(&oidc_id)
+        .execute(&pool)
+        .await?;
+    assert!(
+        store
+            .find_live_private_session(kind, &oidc_sess.refresh_token)
+            .await?
+            .is_none(),
+        "soft-deleted OIDC provider must invalidate session"
+    );
+
+    // 4. Switching StatusPage to SSO-only invalidates existing password (non-SSO) sessions.
+    let pw_sess = store
+        .create_private_session(kind, &sp_id, &visitor.id)
+        .await?;
+    assert!(store
+        .find_live_private_session(kind, &pw_sess.refresh_token)
+        .await?
+        .is_some());
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "requireSsoForLogin" = true, "enableMagicLinkLogin" = true WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&sp_id)
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .find_live_private_session(kind, &pw_sess.refresh_token)
+            .await?
+            .is_none(),
+        "a session no provider signed in must end when the page asks for single sign-on, its emailed links on or not"
+    );
+    Ok(())
+}
+
+/// The installation's SAML signing key (Node's `InstanceSamlSigningKeyService`): made and kept
+/// by whichever server asks first, its private key encrypted, and the same key read by every
+/// server after; a row whose certificate is not of its key is refused, not signed with.
+#[tokio::test]
+async fn the_installations_saml_signing_key_is_made_once_and_kept() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let one = PgIdentityStore::new(pool.clone(), &config());
+    let other = PgIdentityStore::new(pool.clone(), &config());
+    let (made, read) = tokio::join!(
+        one.instance_saml_signing_key(),
+        other.instance_saml_signing_key()
+    );
+    let (made, read) = (made?.ok_or("no key")?, read?.ok_or("no key")?);
+    assert_eq!(made.certificate_pem, read.certificate_pem);
+    assert_eq!(made.private_key_pem, read.private_key_pem);
+    assert!(made.is_certificate_of_key());
+    let rows: Vec<String> =
+        sqlx::query_scalar(r#"SELECT "privateKey" FROM "InstanceSamlSigningKey""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(rows.len(), 1);
+    assert!(
+        !rows[0].contains("PRIVATE KEY"),
+        "the private key is kept encrypted"
+    );
+
+    let stranger = ou_auth::saml::SamlSigningKey::generate("Somebody Else")?;
+    sqlx::query(r#"UPDATE "InstanceSamlSigningKey" SET "certificate" = $1"#)
+        .bind(&stranger.certificate_pem)
+        .execute(&pool)
+        .await?;
+    let refused = PgIdentityStore::new(pool, &config())
+        .instance_saml_signing_key()
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(AuthError::ServiceUnavailable(said))
+                if said == ou_auth::saml::UNUSABLE_SAML_SIGNING_KEY_MESSAGE
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A status page's "Sign readers out after" (Node's `capRefreshTokenExpiry` and the refresh's
+/// `doesSignInStillCount`): a reader's session is made and renewed no further than its end, and
+/// one past it is ended rather than renewed.
+#[tokio::test]
+async fn a_readers_session_lasts_no_longer_than_its_page_says() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let kind = PrivateResourceKind::StatusPage;
+    let sp_id = Uuid::new_v4().to_string();
+    store.seed_private_resource(&page(kind, &sp_id)).await?;
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "privateUserSessionLengthInHours" = 1 WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&sp_id)?)
+    .execute(&pool)
+    .await?;
+    let reader = store
+        .upsert_private_user(PrivateUserRecord {
+            id: Uuid::new_v4().to_string(),
+            kind,
+            resource_id: sp_id.clone(),
+            project_id: sp_id.clone(),
+            email: "reader@example.com".to_string(),
+            password_hash: String::new(),
+            password_salt: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let in_an_hour = chrono::Utc::now() + chrono::Duration::minutes(61);
+    let session = store
+        .create_private_session(kind, &sp_id, &reader.id)
+        .await?;
+    assert!(session.expires_at <= in_an_hour, "{}", session.expires_at);
+    let renewed = store
+        .renew_private_session(kind, &session.id)
+        .await?
+        .ok_or("renewed")?;
+    assert!(renewed.expires_at <= in_an_hour, "{}", renewed.expires_at);
+
+    // Signed in two hours ago: past the page's hour, so it ends instead of renewing.
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUserSession" SET "createdAt" = now() - interval '2 hours'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&session.id)?)
+    .execute(&pool)
+    .await?;
+    assert!(store
+        .renew_private_session(kind, &session.id)
+        .await?
+        .is_none());
+    let (revoked, reason): (bool, Option<String>) = sqlx::query_as(
+        r#"SELECT "isRevoked", "revokedReason" FROM "StatusPagePrivateUserSession" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&session.id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert!(revoked);
+    assert_eq!(
+        reason.as_deref(),
+        Some(ou_auth::pg_store::SIGN_IN_NO_LONGER_ACCEPTED_REASON)
+    );
+    Ok(())
+}

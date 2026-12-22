@@ -1,10 +1,17 @@
 import React from "react";
-import { StyleSheet, type TextStyle, type ViewStyle } from "react-native";
+import {
+  Linking,
+  Share,
+  StyleSheet,
+  type TextStyle,
+  type ViewStyle,
+} from "react-native";
 import {
   act,
   render,
   screen,
   fireEvent,
+  waitFor,
   within,
 } from "@testing-library/react-native";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
@@ -1423,5 +1430,56 @@ describe("Monitor detail in light and dark appearance", () => {
     expect(
       screen.getByTestId("detail-scroll").props.contentContainerStyle,
     ).toMatchObject({ padding: spacing.xl, paddingBottom: 248 });
+  });
+
+  test("Open in Web and Share actions use the monitor dashboard URL", async () => {
+    const openUrlSpy: jest.SpyInstance = jest
+      .spyOn(Linking, "openURL")
+      .mockResolvedValue(true);
+    const shareSpy: jest.SpyInstance = jest
+      .spyOn(Share, "share")
+      .mockResolvedValue({ action: Share.sharedAction });
+
+    mockMonitorQuery.current = queryState<MonitorItem>({
+      data: makeMonitor({ name: "api.example.com" }),
+    });
+
+    await renderScreen("light");
+
+    await fireEvent.press(screen.getByTestId("monitor-open-web-button"));
+    await waitFor(() => {
+      expect(openUrlSpy).toHaveBeenCalledWith(
+        `https://oneuptime.com/dashboard/${PROJECT_ID}/monitors/${MONITOR_ID}`,
+      );
+    });
+
+    await fireEvent.press(screen.getByTestId("monitor-share-button"));
+    await waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "api.example.com",
+          url: `https://oneuptime.com/dashboard/${PROJECT_ID}/monitors/${MONITOR_ID}`,
+        }),
+      );
+    });
+
+    openUrlSpy.mockRestore();
+    shareSpy.mockRestore();
+  });
+
+  test("Manual and archived monitors hide Pause Monitoring", async () => {
+    mockMonitorQuery.current = queryState<MonitorItem>({
+      data: makeMonitor({ monitorType: "Manual" }),
+    });
+    await renderScreen("light");
+    expect(screen.queryByTestId("monitor-toggle-active-monitoring")).toBeNull();
+    expect(screen.getByTestId("monitor-declare-incident-button")).toBeTruthy();
+
+    mockMonitorQuery.current = queryState<MonitorItem>({
+      data: makeMonitor({ isArchived: true }),
+    });
+    await renderScreen("light");
+    expect(screen.queryByTestId("monitor-toggle-active-monitoring")).toBeNull();
+    expect(screen.queryByTestId("monitor-declare-incident-button")).toBeNull();
   });
 });

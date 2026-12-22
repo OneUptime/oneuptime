@@ -1,0 +1,219 @@
+//! The catalog, a check and a freshness column, read from a real PostgreSQL database with the
+//! statements and sessions OneUptime's workers and the Database Agent share.
+
+use ou_database_agent::catalog::{is_busy, read_postgres_catalog, read_view_lineage_of};
+use ou_database_agent::check_types::asset_kind;
+use ou_database_agent::rows::{assemble_tables, read_check_rows, read_freshness_age, CheckValue};
+use ou_database_agent::session::{Param, ReadOnlySession};
+use ou_database_agent::statements::{build_check_statement, build_freshness_statement};
+use ou_database_agent::work::{DatabaseAgentCheck, DatabaseAgentEngine};
+use ou_testkit::TestPgDatabase;
+use sqlx::postgres::PgConnectOptions;
+use std::collections::HashSet;
+use std::str::FromStr;
+
+type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+const REPLICA: &str = "a replica";
+
+fn check(check_type: &str, column: Option<&str>) -> DatabaseAgentCheck {
+    DatabaseAgentCheck {
+        check_id: "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d".to_string(),
+        check_type: check_type.to_string(),
+        schema_name: "public".to_string(),
+        table_name: "orders".to_string(),
+        column_name: column.map(str::to_string),
+        segment_column: None,
+        accepted_values: None,
+        pattern: None,
+        reference_schema_name: None,
+        reference_table_name: None,
+        reference_column_name: None,
+        custom_sql: None,
+        sample_percent: None,
+    }
+}
+
+async fn values_of(
+    session: &mut ReadOnlySession,
+    check: &DatabaseAgentCheck,
+) -> Result<Vec<CheckValue>, Box<dyn std::error::Error + Send + Sync>> {
+    let statement = build_check_statement(DatabaseAgentEngine::Postgresql, check, true)?;
+    let params: Vec<Param> = statement.params.iter().cloned().map(Param::Text).collect();
+    let rows = session.rows(&statement.sql, &params).await?;
+    Ok(read_check_rows(
+        &check.check_type,
+        statement.is_segmented,
+        &rows,
+    ))
+}
+
+#[tokio::test]
+async fn a_postgresql_database_is_read_as_node_read_it() -> TestResult {
+    let Some(database) = TestPgDatabase::create_empty().await? else {
+        return Ok(());
+    };
+    let setup = database.connect().await?;
+    for statement in [
+        "CREATE TABLE customers (id INT PRIMARY KEY, email TEXT)",
+        "CREATE TABLE orders (id SERIAL PRIMARY KEY, customer_id INT, status TEXT, amount NUMERIC(10, 2), region TEXT, updated_at TIMESTAMPTZ)",
+        "CREATE VIEW paid_orders AS SELECT o.id, c.email FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid'",
+        "CREATE TABLE events (id INT, at DATE) PARTITION BY RANGE (at)",
+        "CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
+        "INSERT INTO customers VALUES (1, 'a@example.com'), (2, NULL)",
+        "INSERT INTO orders (customer_id, status, amount, region, updated_at) VALUES
+           (1, 'paid', 10.50, 'eu', '2026-01-01T00:00:00Z'),
+           (2, 'open', 20.00, 'eu', '2026-01-02T00:00:00Z'),
+           (9, 'weird', NULL, NULL, '2026-01-03T00:00:00Z'),
+           (1, NULL, 5.25, 'us', '2026-01-04T00:00:00Z')",
+    ] {
+        sqlx::query(statement).execute(&setup).await?;
+    }
+    setup.close().await;
+
+    let options = PgConnectOptions::from_str(database.url())?;
+    let mut session = ReadOnlySession::open_postgres(options).await?;
+
+    // The catalog: tables, the view and the partitioned table, with their columns.
+    let read = read_postgres_catalog(&mut session, 5_000, 200_000, REPLICA).await?;
+    assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+    let assembled = assemble_tables(
+        read.tables,
+        read.columns,
+        5_000,
+        200_000,
+        &["public.customers".to_string()],
+        &HashSet::new(),
+    );
+    let by_name = |name: &str| assembled.tables.iter().find(|t| t.name == name);
+    let orders = by_name("orders").ok_or("orders was not read")?;
+    assert_eq!(orders.kind, asset_kind::TABLE);
+    // The statistics' estimate: PostgreSQL counts rows a moment after they are written.
+    assert!(orders.estimated_rows.is_some(), "{orders:?}");
+    assert!(orders.size_in_bytes.unwrap_or_default() > 0);
+    assert!(orders.write_count.is_some());
+    let columns: Vec<(&str, &str, bool)> = orders
+        .columns
+        .iter()
+        .flatten()
+        .map(|c| (c.name.as_str(), c.data_type.as_str(), c.is_nullable))
+        .collect();
+    assert_eq!(columns[0], ("id", "integer", false));
+    assert_eq!(columns[3], ("amount", "numeric(10,2)", true));
+    assert_eq!(
+        by_name("paid_orders").map(|t| t.kind.as_str()),
+        Some(asset_kind::VIEW)
+    );
+    assert_eq!(
+        by_name("events").map(|t| t.kind.as_str()),
+        Some(asset_kind::PARTITIONED_TABLE)
+    );
+    // A partition is folded into its table; an excluded table is left out.
+    assert!(by_name("events_2026").is_none());
+    assert!(by_name("customers").is_none());
+
+    // Lineage: the view reads both tables.
+    let lineage = read_view_lineage_of(&mut session).await;
+    assert!(lineage.is_complete);
+    let mut upstream: Vec<&str> = lineage
+        .edges
+        .iter()
+        .filter(|e| e.downstream_table == "paid_orders")
+        .map(|e| e.upstream_table.as_str())
+        .collect();
+    upstream.sort_unstable();
+    assert_eq!(upstream, vec!["customers", "orders"]);
+    assert!(!is_busy(&mut session).await);
+
+    // Checks: a share of NULLs (a NUMERIC), a sum, a segmented count, an orphan count, a
+    // format mismatch with its pattern bound, and a person's own query.
+    assert_eq!(
+        values_of(&mut session, &check("Null Percent", Some("status"))).await?,
+        vec![CheckValue {
+            segment: None,
+            value: 25.0
+        }]
+    );
+    assert_eq!(
+        values_of(&mut session, &check("Sum", Some("amount"))).await?,
+        vec![CheckValue {
+            segment: None,
+            value: 35.75
+        }]
+    );
+    let mut by_region = check("Row Count", None);
+    by_region.segment_column = Some("region".to_string());
+    let mut regions = values_of(&mut session, &by_region).await?;
+    // Ties between segments come in no set order.
+    regions.sort_by(|a, b| a.segment.cmp(&b.segment));
+    assert_eq!(
+        regions,
+        vec![
+            CheckValue {
+                segment: Some("(empty)".to_string()),
+                value: 1.0
+            },
+            CheckValue {
+                segment: Some("eu".to_string()),
+                value: 2.0
+            },
+            CheckValue {
+                segment: Some("us".to_string()),
+                value: 1.0
+            },
+        ]
+    );
+    let mut orphans = check("Orphan Count", Some("customer_id"));
+    orphans.reference_schema_name = Some("public".to_string());
+    orphans.reference_table_name = Some("customers".to_string());
+    orphans.reference_column_name = Some("id".to_string());
+    assert_eq!(
+        values_of(&mut session, &orphans).await?,
+        vec![CheckValue {
+            segment: None,
+            value: 1.0
+        }]
+    );
+    let mut format = check("Format Mismatch Percent", Some("status"));
+    format.pattern = Some("^(paid|open)$".to_string());
+    let mismatched = values_of(&mut session, &format).await?;
+    assert_eq!(mismatched.len(), 1);
+    assert!(
+        (mismatched[0].value - 100.0 / 3.0).abs() < 1e-9,
+        "{mismatched:?}"
+    );
+    let mut custom = check("Custom SQL", None);
+    custom.custom_sql = Some("SELECT 'all' AS label, COUNT(*) AS n FROM orders".to_string());
+    assert_eq!(
+        values_of(&mut session, &custom).await?,
+        vec![CheckValue {
+            segment: None,
+            value: 4.0
+        }]
+    );
+
+    // A freshness column: its newest value.
+    let sql = build_freshness_statement(
+        DatabaseAgentEngine::Postgresql,
+        "public",
+        "orders",
+        "updated_at",
+    )?;
+    let rows = session.rows(&sql, &[]).await?;
+    let now = chrono::DateTime::parse_from_rfc3339("2026-01-04T00:01:00Z")?.to_utc();
+    assert_eq!(read_freshness_age(rows[0].get("value"), now), Some(60));
+
+    // Nothing a statement runs can write.
+    let refused = session
+        .rows("INSERT INTO customers VALUES (3, 'c@example.com')", &[])
+        .await;
+    assert!(
+        refused
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.0.contains("read-only transaction")),
+        "{refused:?}"
+    );
+    session.close().await;
+    Ok(())
+}

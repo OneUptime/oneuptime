@@ -58,7 +58,9 @@ Test" workflow provides both:
   turns on `ComposeDatabaseRuntime.test.js`, which starts PostgreSQL from
   `docker-compose.yml` for real (on a free port, in a project of its own that
   it removes with its volume), and `ComposeDatastorePasswordRuntime.test.js`,
-  which does the same with its ClickHouse and Valkey (they publish no port).
+  which does the same with its ClickHouse and Valkey (they publish no port),
+  and `ClickhouseBackupRuntime.test.js`, which runs `backup.sh` and
+  `restore.sh` against ClickHouse as `docker-compose.base.yml` runs it.
   The workflow sets it on the jest step, and the first suite checks that it
   does.
 - **docker, the App image, and the datastore images.**
@@ -109,12 +111,6 @@ Test" workflow provides both:
   cannot publish on `[::1]`, it runs without that address and says so. The
   workflow sets the variable on the jest step, and the suite checks that it
   does. It removes the three containers and the network it creates.
-- **packages/Common's and packages/Nginx's packages.**
-  `PruneUnreachablePackages.test.js` walks the real certificate sidecar's
-  imports, as the ingress image's build does, only where both are installed
-  (`npm ci` in each). The workflow's `ingress-prune` job installs them and
-  sets `RUN_REAL_SIDECAR_PRUNE_TESTS=1`, under which those tests fail rather
-  than skip when the packages are missing; the suite checks the job does.
 
 or from the repo root:
 
@@ -148,8 +144,14 @@ ClickHouse's own system logs (`system.query_log`, `system.trace_log`, …) have
 no TTL in the stock config, so they grow forever;
 `system.processors_profile_log` reached 536 GiB on the hosted deployment before
 it was disabled. Both the Helm path and
-`Clickhouse/config.d/system-log-ttl.xml` (docker-compose) cap six of them at 6h
-and remove `processors_profile_log`.
+`Clickhouse/config.d/system-log-ttl.xml` (docker-compose) cap the ones OneUptime
+reads (`query_log`, `text_log`, `part_log`, `asynchronous_insert_log`) at 6h and
+remove `processors_profile_log` and the ones nothing reads (`trace_log`,
+`metric_log`, `asynchronous_metric_log`, `error_log`, #12227). The suite also
+keeps the profilers that only fed `trace_log` off on every path, checks that
+the Altinity operator's `config.d` files, read in name order, end with those
+tables removed, and that `compose.quickstart.yml` embeds the repository's
+drop-ins element for element.
 
 **The TTL keys off `event_time`, not `event_date`, and the tests pin that.**
 Both files carried `event_date + INTERVAL 6 HOUR DELETE` for a long time.
@@ -157,7 +159,7 @@ Both files carried `event_date + INTERVAL 6 HOUR DELETE` for a long time.
 the expiry lands at 06:00 on the row's _own_ date, meaning a row written at
 23:00 is born seventeen hours expired. That is not a 6 hour cap — in steady
 state it discards nearly everything written after 06:00. `event_time` is the
-`DateTime` column every one of these six tables has, and
+`DateTime` column every one of these tables has, and
 `event_time + INTERVAL 6 HOUR DELETE` is what actually retains six hours.
 `the shared TTL really is 6 hours from a DateTime column in both files` fails on
 the old expression, so it cannot come back.
@@ -191,13 +193,102 @@ reads from `system.text_log`.
 
 `backup.sh` emits one custom-format (`--format=custom`) dump; `restore.sh` feeds
 it to `pg_restore`. The tests pin the flags and, more importantly, assert
-end-to-end that the artifact name `backup.sh` writes (`db-$(date +%d).backup`)
-is a name `DATABASE_RESTORE_FILENAME` in `config.example.env` can actually
-refer to — the coherence that was previously missing, when `backup.sh` wrote
+end-to-end that the dump `backup.sh` writes is the one `restore.sh` restores —
+the coherence that was previously missing, when `backup.sh` wrote
 `db-DD.sql`/`db-DD.tar` and the shipped restore default was `db-31.backup`.
 
-Both scripts are also checked with `bash -n`, and with `shellcheck` when it is
-on PATH (skipped, not failed, when it is not).
+Dumps are named for when they were made and the OneUptime that made them
+(`db-2026-12-04T0215Z-v18.3.0.backup`, #12903), by
+`Scripts/Install/BackupDumps.sh`, which both scripts source. The tests run its
+retention (with `BACKUP_KEEP_DAYS=7` and a backup a day, 7 dumps after 10
+days), the room check that refuses a run, and `restore.sh`'s choice of the
+newest dump unless told which, with the scripts' `docker`, `df` and `node`
+stubbed. Old `db-DD.backup` names still restore by name.
+
+`restore.sh` restores into a new database and switches OneUptime to it
+(#12896). With `docker` and `npm` stubbed, the tests run each step in order -
+stop OneUptime, save the database as it is, restore into
+`<name>_restore_<time>`, `npm run migrate` on it, rename both databases in one
+statement, clear the cached permissions in Valkey
+(`Scripts/Install/ClearPermissionCaches.sh`, against a stubbed `valkey-cli`),
+`npm start` - and fail each step in turn: the step is named, the new database
+dropped, OneUptime started again, and nothing renamed.
+
+With `BACKUP_OFFSITE_DESTINATION` set, `backup.sh` copies each good dump off
+the server (#12899, `Scripts/Install/BackupOffsite.sh`), with rclone in a
+container. With `docker` stubbed by an rclone that copies into a local folder,
+the tests run each destination's settings (S3 with keys, an instance role or
+an S3-compatible endpoint; SFTP with a key and `known_hosts`, mounted
+read-only; a folder, written as the user that backs up), the size check, the
+deletion of old copies there (never the one just made, nor a file `backup.sh`
+did not name), `config.env` encrypted by OpenSSL and read back with the
+command the run prints (when `openssl` is on PATH), and a copy that fails:
+the run ends with an error, and
+OneUptime is told the backup succeeded and its copy failed. No key or
+passphrase is on a command line, or in what the scripts print.
+`BackupOffsite.sh --test`, which `npm run doctor` runs
+(`Scripts/Install/BackupOffsiteCheck.js`, tested in
+`BackupOffsiteCheck.test.js`), is run the same way.
+
+ClickHouse's part (`Scripts/Install/BackupClickhouse.sh`) runs against a
+stand-in `clickhouse-client` that records each statement and the password it
+was given. `--with-clickhouse` exports each table that holds rows once - no
+Distributed table, view or Security Events vault (#12901, #12909) - deletes
+an export that fails half way, and is refused when the folder has no room
+for it. `restore.sh --with-clickhouse` restores into
+`<database>_restore_<time>`, drops the live database's materialized views,
+sets it aside as `<database>_old_<time>` and switches, before `npm run
+migrate`; each step that fails, before or after the switch, leaves
+ClickHouse's database as it was, or says how to put it back. Security
+Events' vaults are listed in both the script and `AnalyticsTableName.ts`, and
+a test fails when the two lists differ. The native backup
+(`--clickhouse-native-backup`, #12902) goes to `clickhouse-client` on its
+standard input, runs in the background and is followed in `system.backups`;
+an S3 destination's keys are on no command line and hidden in what ClickHouse
+answers; the record beside the dump says where it went, and
+`restore.sh --clickhouse-native-restore` restores it beside ClickHouse's
+database, then switches, as it restores an export.
+
+The scripts and the library are also checked with `bash -n`, and with
+`shellcheck` when it is on PATH (skipped, not failed, when it is not).
+
+### `RestoreRuntime.test.js`
+
+`restore.sh` against a real PostgreSQL (`RUN_COMPOSE_DATABASE_RUNTIME_TESTS=1`,
+in a throwaway `postgres:15` container). `backup.sh` dumps a database of
+"release N"; "release N+1" adds a table with foreign keys to it and the data
+changes; `restore.sh` must give back exactly what was dumped - rows,
+constraints, indexes and sequences - with N+1's table made again, empty, by
+N+1's migration, and keep the database it replaced, untouched, as
+`<name>_old_<time>`. A dump cut short, a migration that fails, a user that
+may not create databases and one that may not rename the database (it does
+not own it) each leave the database as it was. Docker Compose's
+part (stopping and starting OneUptime, `npm run migrate` in the app's image,
+Valkey) is stubbed; the stubbed migration runs N+1's SQL on the database
+`restore.sh` names.
+
+### `ClickhouseBackupRuntime.test.js`
+
+`backup.sh --with-clickhouse` and `restore.sh --with-clickhouse` against a
+real ClickHouse (`RUN_COMPOSE_DATABASE_RUNTIME_TESTS=1`), run as
+`docker-compose.base.yml` runs it - its image, environment and drop-ins - with
+a throwaway `postgres:15` beside it (#12901, #12909). ClickHouse holds
+OneUptime's kind of schema: Local tables under Distributed tables, two
+aggregates fed by materialized views, 250 days of rows (a partition each),
+and Security Events' vaults. The export holds the four tables that hold rows,
+nothing else; after the data changes, the restore gives back exactly what was
+backed up - `count()` of every Local table, `countMerge` and `sumMerge` of
+every aggregate - with each view once, the Distributed tables made again and
+the vaults empty, and keeps the database it replaced as `oneuptime_old_<time>`.
+After ClickHouse restarts, a new row is counted once. A restore whose
+migration fails leaves ClickHouse's database as it was. `docker compose exec
+... clickhouse` runs in the ClickHouse container; the stubbed `npm run
+migrate` makes the Distributed tables, views and vaults. ClickHouse's password
+is never on a command line. `backup.sh
+--clickhouse-native-backup=File('clickhouse-{BACKUP}/')`, in ClickHouse's own
+volume, and `restore.sh --clickhouse-native-restore` give back the same, and a
+native backup to S3 that ClickHouse cannot make says why with no key in its
+output or on a command line (#12902).
 
 ### `ComposeDataStorePorts.test.js`
 
@@ -221,7 +312,10 @@ client containers `backup.sh` and `restore.sh` run reach it. `npm start`'s
 first step (`Scripts/Install/GenerateDatabasePassword.js`) asks this Docker
 whether the bundled database exists, gives a placeholder `DATABASE_PASSWORD` a
 random value while it does not, and PostgreSQL is created with that value;
-once the database exists, `config.env` is left alone. The Docker Compose
+once the database exists, `config.env` is left alone. With no PostgreSQL
+volume and an image no registry has, it still gives `DATABASE_PASSWORD` and
+`ENCRYPTION_SECRET` random values, from Docker's answer that the volume does
+not exist, and creates nothing (#12850). The Docker Compose
 guide's "Change the database password" block is run as written, pasted whole:
 while PostgreSQL is not running it changes nothing, and while it runs it
 changes the password in PostgreSQL and in `config.env`. Its
@@ -244,15 +338,14 @@ starts is held to naming its role too.
 One process applies a Docker Compose install's schema migrations: the App.
 `PostgresAppInstance.connect()` applies the pending ones unless
 `RUN_DATABASE_MIGRATIONS_ON_BOOT` is `"false"`, and the ingress's Node sidecar
-(`packages/Nginx`) connects to PostgreSQL too, so on a first boot the two
-migrated the same database at once, with deadlocks and "already exists"
-failures only the retries got past (#8417). The suite holds the packages whose
-entry connects to PostgreSQL to the App and the ingress. With docker's compose
+connected to PostgreSQL too, so on a first boot the two migrated the same
+database at once, with deadlocks and "already exists" failures only the
+retries got past (#8417). The sidecar is Rust now
+(`rust/bins/oneuptime-ingress`) and applies no migration. The suite holds the
+packages whose entry connects to PostgreSQL to the App. With docker's compose
 plugin on PATH (no daemon needed; with `RUN_COMPOSE_DATABASE_RUNTIME_TESTS=1`
 it fails rather than skips without one), it renders the stacks of `npm start`,
-`npm run dev` and CI's e2e jobs: the App applies the migrations, and the
-ingress turns them off and waits for them (`DATABASE_MIGRATION_WAIT_TIMEOUT_MS`
-not `0`), as the Helm chart's runtime pods wait for its migrate Job.
+`npm run dev` and CI's e2e jobs: the App applies the migrations.
 
 ### `ComposeDatastorePasswordRuntime.test.js`
 
@@ -270,10 +363,15 @@ further start changes nothing.
 Every branch of `Scripts/Install/GenerateDatabasePassword.js` with Docker
 stubbed: what counts as a shipped value, which line of `config.env` changes and
 which never do, what it decides for a new install, an existing database, an
-external database or a check that cannot tell, and that it never stops
-`npm start`. npm itself runs the root `start` script in a throwaway copy, with a
-recording `docker` on PATH: the step runs before `docker compose up` with
-`ignore-scripts` on or off, which a `prestart` hook would not.
+external database or a check that cannot tell. It asks Docker whether the
+database's volume exists before it runs a container, so a new install whose
+server cannot pull the PostgreSQL image still gets random values. When it
+cannot tell and a placeholder is left, it stops `npm start` before
+`docker compose up` unless `ONEUPTIME_ALLOW_PLACEHOLDER_SECRETS` is true;
+otherwise it never stops it (#12850). npm itself runs the root `start` script
+in a throwaway copy, with a recording `docker` on PATH: the step runs before
+`docker compose up` with `ignore-scripts` on or off, which a `prestart` hook
+would not, and a stop leaves Compose unstarted.
 
 ### `CheckIngressPorts.test.js`
 
@@ -288,6 +386,34 @@ the loopback address. The guide's own blocks, read from the page, a port
 written with an address, ports 80 and 443 and a hop count of 1 say nothing,
 and the step never stops `npm start`; npm itself runs the start script in a
 throwaway copy to show the warning comes before Compose starts.
+
+### `PointCnameRecordsAtHost.test.js`
+
+`Scripts/Install/PointCnameRecordsAtHost.js`, a step of `npm start` before
+`docker compose up`. `STATUS_PAGE_CNAME_RECORD` and `DASHBOARD_CNAME_RECORD`,
+the address a project's custom domain is told to point its CNAME record at,
+ship as `oneuptime.yourcompany.com` (#12849). While either holds it and `HOST`
+is a domain name, the step sets it to `HOST`'s name without the port and says
+so; an IP address or `localhost` leaves both, a value of the operator's own is
+never changed, nor any other line, and a second run changes nothing. npm
+itself runs the start script in a throwaway copy to show Compose is given the
+new values. The installer's own change is in `HomeInstallScript.test.js`, and
+the app's reading of the placeholder in `packages/Common`
+(`Tests/Types/CustomDomain/CnameRecordTarget.test.ts`).
+
+### `StopTurnedOffServices.test.js`
+
+`Scripts/Install/StopTurnedOffServices.js`, a step of `npm start` before
+`docker compose up`. The low-RAM overlay turns the global Runner off by putting
+its service under a profile nothing turns on, and `docker compose up
+--remove-orphans` left the container of a server that ran the full stack
+running, with the memory the overlay frees (#13069). With a faked Docker, the
+step stops, then removes, each container of this project whose service Compose
+no longer starts, and says so; with the full stack, or when Docker does not
+answer, nothing is stopped and nothing said, and a stop or removal Docker
+refuses is said with its reason. Where Compose is installed, it renders the
+compose files to show the overlay leaves out the `global-runner` service and
+its profile brings it back.
 
 ### `ComposeVisitorAddresses.test.js`
 
@@ -312,6 +438,36 @@ warns of nothing for a config.env without the settings. With docker's compose
 plugin on PATH, every form Preflight stops on (an address with no port after
 it, port 0) is held to what Compose renders, a port left to Docker, and every
 other form to a port of its own.
+
+### `ComposeQuickstartParity.test.js`
+
+`compose.quickstart.yml` runs the full install's settings (#12838). Its app,
+ingress, probe-1 and global-runner take theirs from a block
+`Scripts/Install/GenerateQuickstart.js` writes from `docker-compose.base.yml`,
+each with the default `config.example.env` gives it, never a public
+placeholder; the script's pure parts are tested on their own. With docker's
+compose plugin on PATH, the committed file is what the script writes, and the
+two stacks are rendered: with nothing set, and with every setting those
+services read given a value of its own (in `.env` beside the quickstart, in
+config.env for the full install), each setting is the full install's, but for
+the few the test's allowlist names and explains, such as the secrets the
+quickstart's services read from its volumes. `GLOBAL_EMAIL_*` in `.env`, a
+password with `$` and `#` in single quotes among them, reach the app. probe-1
+drops every capability the full install's drops, sets no new privileges, keeps
+Chromium's sandbox, and reads `compose.quickstart.seccomp.json`, a copy of the
+probe's seccomp profile byte for byte, which init-secrets names too, so a
+folder without it stops the start before any container is replaced.
+
+### `ComposeQuickstartBackupDocs.test.js`
+
+The Docker Compose guide's "Back up the quickstart" and "Restore the
+quickstart" (#12839) hold to `compose.quickstart.yml`. The backup dumps the
+database as the user and database PostgreSQL was created with, and copies both
+volumes init-secrets writes the keys to, `ENCRYPTION_SECRET` and the probe's
+key among them. The restore puts them back before PostgreSQL is created, which
+takes its password from them, init-secrets keeps a key that is there, and the
+restore waits for PostgreSQL on 127.0.0.1 as its health check does. The file's
+header links the steps, and the update downloads both files.
 
 ### `MergeEnvTemplateNames.test.js`
 
@@ -373,21 +529,34 @@ reader that knows where its format keeps the level, then a severity parser.
    logrus with colours, MySQL 8's `[System]`, java.util.logging's `FINEST` to
    `CONFIG`, Sidekiq 7, PHP's error log and Gitea's `[I]`.
 6. **`parse-severity-from-body`** — a level word, believed only where a level
-   sits: in the line's **preamble** (punctuation, digits, word tokens that end
-   on a structural delimiter, colour codes, and a time at the very start, read
-   with its letters: RFC 3339's `T` and `Z`, a zone such as `UTC` or `GMT`,
-   ctime's day and month, zerolog's `3:04PM`), or as the value of a **level
-   field** (`level`, `lvl`, `severity`, `levelname`, `level_name`,
-   `log.level`, hclog's `@level`, Serilog's `@l`, …). Prose is not preamble:
-   `Connection error, retrying` stops at `Connection `. The preamble branch is
-   anchored, so it beats a level field further along the line.
+   sits. First in the line's **preamble** (punctuation, digits, word tokens
+   that end on a structural delimiter, colour codes, and a time at the very
+   start, read with its letters: RFC 3339's `T` and `Z`, a zone such as `UTC`
+   or `GMT`, ctime's day and month, zerolog's `3:04PM`). Prose is not
+   preamble: `Connection error, retrying` stops at `Connection `. Then, in
+   **`parse-severity-field`**, as the value of a **level field** (`level`,
+   `lvl`, `severity`, `levelname`, `level_name`, `log.level`, hclog's
+   `@level`, Serilog's `@l`, …), the first in the line. The preamble is read
+   first, so it beats a level field further along the line.
 7. **`parse-slog-severity`** — Go's log/slog between its four names,
    `level=ERROR+4`, at its level plus 9 as OpenTelemetry's slog bridge numbers
    it; after the general read, so a line that one reads keeps that level.
 8. **`add-fallback-severity`** — a line nothing read, on stdout: INFO.
 
-A line nothing read on **stderr** has no severity at all (the router's default,
-`severity-unspecified`). stderr carries every level of a program's diagnostics
+Readers 1 to 5 are the router's routes, each anchored at the line's start or
+at its format's own field, so the router tests them cheaply. The readers of 6
+and 7 search the whole line, so no route tests them (issue #12463): the
+router's default hands a line to `parse-severity-from-body`, whose pattern
+matches every line and leaves `severity_text` empty where it finds no level,
+and a router after each of the three (`severity-preamble-read`,
+`severity-field-read`, `severity-slog-read`) sends a line it read to the
+severity parser and the rest on. Each reads a line once, where a route's test
+and then its parser read it twice.
+
+A line nothing read on **stderr** has no severity at all
+(`severity-slog-read`'s default, `remove-unread-severity`, takes away the
+empty text the readers left and ends the chain at `severity-unspecified`).
+stderr carries every level of a program's diagnostics
 (klog, zap's production config, logrus, hclog, Python's logging and PostgreSQL
 write everything there), so it says nothing about a line's level. It used to be
 ERROR, which is issue #10972: hclog behind a time ending in `Z`, hclog's JSON
@@ -401,9 +570,12 @@ The chain is YAML duplicated in four configs, and nothing compiles it; `otelcol
 validate` only proves each operator is well-formed. So the suite holds it to:
 
 - **Structure.** Every operator, in order; the router's routes in their order,
-  with `severity-unspecified` as the default and the stdout route as the only
-  one that reads the stream; every reader converging on the severity parser,
-  the cleanup and then the noop. No operator computes a level from the stream.
+  with `parse-severity-from-body` as the default; each whole-line reader's
+  pattern matching every line, and the router after it sending what it read to
+  the severity parser and the rest to the next reader; the stdout route as the
+  only one that reads the stream; every reader converging on the severity
+  parser, the cleanup and then the noop. No operator computes a level from the
+  stream.
 - **Escaping.** A route's regex lives inside an expr-lang string literal
   (`\\s`), its parser's in a bare YAML scalar (`\s`). The suite decodes the
   route's the way expr-lang does — strictly, since `\s` in a Go string literal
@@ -504,7 +676,7 @@ as they were before #11228 and shows the words they disagreed on.
 ### `validate-collector-configs.sh`
 
 Not part of `npm test`, because it needs docker and helm. It runs
-`otelcol validate` from the pinned `otel/opentelemetry-collector-contrib:0.165.0`
+`otelcol validate` from the pinned `otel/opentelemetry-collector-contrib:0.166.0`
 image over the Docker, Podman, Docker Swarm and VMware agent configs, over the
 Storage Array Agent's three configs (as shipped, and again with their
 commented-out syslog receivers and `logs` pipeline uncommented — and it checks
@@ -1021,6 +1193,16 @@ the `entrypoint.sh` and inventory poller that sat beside the config never ran,
 and every script left in those folders has to be `install.sh` or one the image
 copies in.
 
+Every collector an agent runs is bounded however it is started (#12456,
+#12618): `GOMEMLIMIT` is its memory limiter's `limit_mib`, and its container's
+limit a quarter above that, as `mem_limit` in a compose file, `--memory` in the
+Docker and Podman agents' `install.sh`, and `MemoryMax` in the systemd unit of
+an install without Docker. The OpenStack agent's own limiter follows
+`OPENSTACK_AGENT_MEMORY_LIMIT_MIB`, which a very large cloud raises, so its
+collector has no fixed limit, in Compose or under systemd: `GOMEMLIMIT` follows
+the setting, and should the collector ever outgrow the machine it is the first
+thing the kernel stops (`oom_score_adj` and `OOMScoreAdjust` at 1000, #12617).
+
 ### `AgentTroubleshootTokenCheck.test.js`
 
 Runs the ingestion-key check of the Ceph, Proxmox, OpenStack, VMware, Storage Array,
@@ -1295,6 +1477,18 @@ does the work, and `ContainerAgentLogSeverity.test.js` checks that its files
 land where each config reads them. It needs docker and helm; the "Ops Config
 Test" workflow runs it after `agent-event-severity-behaviour.sh`.
 
+`--throughput` (issue #12463) measures the chain instead: the corpus 200 times
+over (`THROUGHPUT_REPEATS`) in eight pod log files, through the DaemonSet's
+receiver as the chart renders it, in a container held to the DaemonSet's CPU
+limit, once with the chain and once with every line sent past the readers to
+the stdout fallback, for three rounds (`THROUGHPUT_ROUNDS`). It prints the
+median lines a second and CPU microseconds a line of each, the CPU read from
+the container's cgroup so it holds on a busy machine, and what the readers
+cost. Helm flags after it go to the render (`--set image.tag=0.96.0` measures
+the collector `--reuse-values` keeps), and with `CONFIG_ROOT` it measures
+another checkout's chain, so a change is measured before and after. No
+workflow runs it.
+
 ### `agent-restarts-increase-behaviour.sh`
 
 What the Kubernetes agent sends for container restarts, in the collector the
@@ -1432,6 +1626,43 @@ series twice or changed its resource, or is empty. It also holds the config
 the script runs to the filter alone, first after the memory limiter in the
 render, on the receiver as the image names it, and the workflow to running the
 script.
+
+### `agent-object-trim-behaviour.sh`
+
+What the Kubernetes agent's cluster collector takes out of the Kubernetes
+objects it sends (issue #12451), in the collector the chart ships and in
+0.96.0, which an upgrade with `--reuse-values` keeps. It renders the chart,
+lifts the cluster collector's `transform/k8s-object-trim` (first in its `logs`
+pipeline after `memory_limiter`, and after the Route key's redaction on
+OpenShift) out of its ConfigMap as rendered, and feeds it the records the
+k8sobjects receiver sends: pulled objects (a Deployment applied with
+`kubectl apply`, a Pod with no annotations, a Node with annotations of its
+own, a Namespace with nothing to take out, a ClusterRole whose only annotation
+is kubectl's) and watched ones (an Event, a RoleBinding), beside bodies that
+are text where a statement looks for a map. Each object's
+`metadata.managedFields` and `kubectl.kubernetes.io/last-applied-configuration`
+annotation must go, off the body and off a watch event's `object`, and nothing
+else: the object's other annotations, a pod template's own annotations, an
+emptied annotations map and the watch event's type stay, every record comes
+out once with its attributes as they went in, and the collector logs nothing
+about the processor (a statement not guarded on the map it edits logs a
+warning for every object without one, on every pull). It needs docker and
+helm; the "Ops Config Test" workflow runs it after
+`agent-volume-series-behaviour.sh`. `Utils/KubernetesAgentObjectTrimBehaviour.js`
+builds its config and records and checks what comes out.
+
+### `KubernetesAgentObjectTrim.test.js`
+
+Holds `agent-object-trim-behaviour.sh` to its job: its records reach all four
+statements (managedFields and kubectl's annotation, on a pulled object and on
+a watched one) and every shape a statement must leave alone (no annotations,
+others only, neither part, text at every level a statement reads); what it
+expects of each is the object less those two parts and nothing else; its check
+passes that export in any key order and fails one that kept either part, took
+another annotation or an emptied map, dropped, doubled or invented a record,
+or changed its attributes. It also holds the config the script runs to the
+processor alone, early in the render's logs pipeline, on the receiver as the
+image names it, and the workflow to running the script.
 
 ### `CollectorComponentTypes.test.js`
 
@@ -1776,15 +2007,16 @@ the script inside `node:26-alpine3.24` through the real `.dockerignore`.
 
 ### `ImagesRunJavaScript.test.js`
 
-Every server image (the App in both editions, Home, the ingress sidecar, the
-Probe, the Runner and the test server) runs the JavaScript its build compiled
+Every Node.js server image (the App in both editions, the Probe, the Runner
+and the test server; Home and the ingress run Rust) runs the JavaScript its
+build compiled
 (`packages/Common/Server/Utils/TsNode/Precompile.js`), and no process of it
 loads TypeScript or ts-node. From the files that make each image: its start
 script (and the App's migrate script) execs node on the entry's `.js`, with
 `PrecompiledSourceMaps.js` first; nothing its production build runs or sets
 starts ts-node or sets a `TS_NODE_` variable; its build compiles the package
 and Common after the type-check, where its `/usr/src` comes from; the images
-that prune (App, Runner, ingress) prune ts-node and TypeScript and fail when
+that prune (App, Runner) prune ts-node and TypeScript and fail when
 either is still there (the check runs here on trees with and without them);
 ts-node is a development package of every server; the Enterprise image
 compiles `ee/` with the App's tsconfig; the Iron Bank images, the Helm chart,
@@ -1801,6 +2033,12 @@ What keeps the images free of the rest of what scanners reported, for every
   anything it installs, and none installs npm with `npm install -g npm`;
 - `.dockerignore` lets that one script into the build context, and still keeps
   the rest of `Scripts/` out;
+- `.dockerignore` leaves out Common/UI's component screenshots
+  (`Components/<Name>/Screenshots`, which only their READMEs show) and any
+  other picture under `Common/UI` outside its `Images` folder: every image that
+  copies `packages/Common` carried their 1.8 MB (#12658). No file an image runs
+  or serves names one, the E2E image's specs and the docs the App serves
+  included;
 - no image starts `FROM` a full Debian node image (buildpack-deps: compilers,
   kernel headers and ~70 `-dev` libraries), only alpine or slim;
 - a production image that installs a compiler removes it after the last step
@@ -1823,10 +2061,15 @@ What keeps the images free of the rest of what scanners reported, for every
   Playwright projects launch;
 - the App drops aedes' `examples/` (a `package.json` named like a malware
   package) in the layer that installs it;
-- the Nginx base and its node donor are pinned to the same Alpine release, and
-  only the nginx modules `nginx.conf` never loads are removed;
-- the Nginx and Runner images install, type-check and prune in a build stage
-  that does not ship, and the image copies only `/usr/src` out of it: the
+- the Nginx base and its test stage's node donor are pinned to the same
+  Alpine release, and only the nginx modules `nginx.conf` never loads are
+  removed;
+- the Nginx image ships nginx, its configuration, `run.sh` and its
+  certificate sidecar, `oneuptime-ingress`, compiled in a `rust-build` stage,
+  and no Node.js: Node.js 26 is in its test stage alone, which the Nginx
+  tests run in;
+- the Runner image installs, type-checks and prunes in a build stage that
+  does not ship, and the image copies only `/usr/src` out of it: the
   Runner's build toolchain is installed in that stage alone; each App edition
   starts from a runtime stage that installs nothing and copies `/usr/src` out
   of a build pruned from the App's entry, `Migrate.ts`, the external
@@ -1837,24 +2080,32 @@ What keeps the images free of the rest of what scanners reported, for every
   (`COPY --exclude=Tests`: the Probe, Home, the Test Server, and the Kubernetes
   AI agent, cost agent and log tailer and the resource AI agent) or leave a
   stage that does not ship before the image copies out of it (the App, the
-  Runner, Nginx). Only the two images that exist to run tests keep them: the
+  Runner); Nginx copies none of its package but its configuration and
+  `run.sh`. Only the two images that exist to run tests keep them: the
   suite's own and the E2E image, whose fixtures import Common's test helpers,
   which is also why `.dockerignore` cannot leave them out. Where docker answers,
-  BuildKit builds the Probe's copies through the real `.dockerignore`;
+  BuildKit builds the Probe's copies through the real `.dockerignore`, Common's
+  component screenshots left out too;
 - the collector version is the same everywhere the container agents run it or
   it is validated.
 
 ### `PruneUnreachablePackages.test.js`
 
-`Scripts/Docker/PruneUnreachablePackages.js`, which the Nginx, Runner and
-App images' build stages run: it walks a program's imports with esbuild, from
-every `--entry`, refuses what it cannot follow in the program's own files (a
-`require()` of a computed name, a worker thread's `new Worker()`, a `fork()`)
-unless the file doing it is an `--entry-loader` whose code is another entry,
-and prunes the package to what the walk reached with `npm prune --omit=dev
---offline`. With real esbuild, TypeScript and npm on fixture programs, and
-the real sidecar's, Runner's and App's walks where their packages are
-installed (a developer's checkout; the image build is the check elsewhere).
+`Scripts/Docker/PruneUnreachablePackages.js`, which the Runner, Probe and App
+images' build stages run: it walks a program's imports with esbuild,
+from every `--entry`, refuses what it cannot follow in the program's own files
+(a `require()` of a computed name, a worker thread's `new Worker()`, a
+`fork()`) unless the file doing it is an `--entry-loader` whose code is
+another entry, and prunes the package to what the walk reached with `npm prune
+--omit=dev --offline`. With `--source` (the Runner and Probe images give
+Common), it also walks the program's compiled JavaScript as `require()`
+loads it, and removes from the folder every module Precompile.js compiled that
+neither walk read: its TypeScript, JavaScript and source map. The suite
+compiles a fixture with Precompile.js's own `compileFiles()` and runs it before
+and after, including a module only its JavaScript requires (a decorated
+property's type). With real esbuild, TypeScript and npm on fixture programs,
+and the real Runner's and App's walks where their packages are installed (a
+developer's checkout; the image build is the check elsewhere).
 
 ### `AppImageRuntime.test.js`
 
@@ -1911,14 +2162,16 @@ across the repository, so GitHub cancels the run as soon as the job is queued,
 without waiting for a runner. Nothing notices when a group stops matching: the
 job then succeeds and cancels nothing. So the suite pins both sides:
 
-- the canceller runs on `pull_request_target` `closed` only, with
+- the canceller runs on `pull_request` `closed` only (GitHub restricts
+  `pull_request_target` on public repositories by default since 2026-12-02,
+  and every run on it ended in `startup_failure`, #15024), with
   `permissions: {}`, uses no action (so checks out nothing), and puts no
   `${{ }}` in a script;
 - its job has no `needs` and no `if`, has `fail-fast: false`, and joins
   `${{ matrix.workflow }}-${{ github.event.pull_request.number }}` with
   `cancel-in-progress: true`;
-- its matrix is exactly the names of the workflows that run on `pull_request`,
-  and those names are unique;
+- its matrix is exactly the names of the other workflows that run on
+  `pull_request`, and those names are unique;
 - for a `pull_request` event, each of those workflows' groups evaluates to the
   canceller's group for it, a push to main lands in a different group (a
   merge's own push runs are never cancelled), and none of them runs on
@@ -1944,7 +2197,9 @@ or `paths-ignore` to having no `push` trigger, and to running on main on a
 daily `schedule` and on `workflow_dispatch` (`build.yml` is left out, with its
 reason: `test-release.yaml` builds the same images on every push to main). A
 workflow that checks only the pull requests touching certain paths may run on
-pushes touching them, and must filter those pushes by path too.
+pushes touching them, and must filter those pushes by path too. A workflow
+whose `pull_request` trigger is limited to `closed` checks nothing of the pull
+request (Cancel Closed PR Runs), so the suite leaves it out.
 
 ### `JobsAfterToleratedFailures.test.js`
 
@@ -2084,16 +2339,18 @@ suite holds each job the same way - the tag it boots, the same in every step
 that names it, to the tags its stack's amd64 build legs push
 (`Scripts/GHA/build_docker_images.sh` run with a fake `docker`), and no step
 or env naming a tag a merge pushes (`<version>`, `enterprise-<version>`) -
-with the helpers in `Utils/E2eStack.js`. Since the release publishes the
-merged tags, `push-release-tags` still needs every merge and every e2e job,
-and runs `Scripts/GHA/check_tested_digests.sh` before the step that moves
-the tags, over the same images and version, with nothing letting the move run
-after it fails: the suite runs both steps for real against a fake registry,
-and holds the check to reading exactly the merged tags the move step moves
-`release` from, and each one's `-amd64` tag, from which its merge job
-(`merge_docker_manifests.sh`, run for real) builds it. The check itself (which
-image it compares, the attestation entries it skips, retries, a tag nobody
-pushed) is `Scripts/GHA/Tests/check_tested_digests_test.sh`'s.
+with the helpers in `Utils/E2eStack.js`, which run each pin step with a
+`GITHUB_ENV` file of its own, as `TestReleaseE2eImages.test.js` does. Since
+the release publishes the merged tags, `push-release-tags` still needs every
+merge and every e2e job, and runs `Scripts/GHA/check_tested_digests.sh`
+before the step that moves the tags, over the same images and version, with
+nothing letting the move run after it fails: the suite runs both steps for
+real against a fake registry, and holds the check to reading exactly the
+merged tags the move step moves `release` from, and each one's `-amd64` tag,
+from which its merge job (`merge_docker_manifests.sh`, run for real) builds
+it. The check itself (which image it compares, the attestation entries it
+skips, retries, a tag nobody pushed) is
+`Scripts/GHA/Tests/check_tested_digests_test.sh`'s.
 
 ### `ReleaseNotes.test.js`
 
@@ -2213,23 +2470,23 @@ two at a time, after installing Common (whose esbuild reads the configs), with
 
 ### `DashboardOfflineUiShards.test.js`
 
-App Test runs Event Overview and the OpenStack pages in thirds, and the
+App Test runs Event Overview in quarters, the OpenStack pages in thirds, and the
 Workflow Builder suite, Model Tables, Monitor Overview and Security Operations
 in halves, one part per Dashboard Offline UI group: a group's matrix sets
-`<suite>_shard` ("1/2", "2/2", or "1/3" to "3/3"), the job's env hands it to the
-suite's config as a variable of its own (`EVENT_OVERVIEW_SHARD`,
+`<suite>_shard` ("1/2", "2/2", "1/3" to "3/3", or "1/4" to "4/4"), the job's env
+hands it to the suite's config as a variable of its own (`EVENT_OVERVIEW_SHARD`,
 `WORKFLOW_BUILDER_SHARD`, `MODEL_TABLES_SHARD`, `MONITOR_OVERVIEW_SHARD`,
 `OPENSTACK_PAGES_SHARD`, `SECURITY_OPERATIONS_SHARD`), and the config passes it
 to Playwright's `shard`. The suite holds every part to running once, in a group
 that runs that suite and sets its key, with one count of parts; the env to
 naming the config's own variable, empty where a group sets none (the whole
 suite, as before); and each config to sharding by that variable. It reads each
-part's config as Playwright does, in a process of its own with the group's
-value (a config reads the environment when it is loaded), and holds it to the
-whole suite's config but for Playwright's `shard` and `fullyParallel`: a config
-never picks a part's tests by lists of its own, so the parts add up to the
-suite. Security Operations' `testIgnore`, the specs its two sibling suites
-run, is the same in every part.
+part's config as Playwright does, in a process of its own with the group's value
+(a config reads the environment when it is loaded), and holds it to the whole
+suite's config but for Playwright's `shard` and `fullyParallel`: a config never
+picks a part's tests by lists of its own, so the parts add up to the suite.
+Security Operations' `testIgnore`, the specs its two sibling suites run, is the
+same in every part.
 
 ### `E2EFixtureRouters.test.js`
 
@@ -2265,14 +2522,23 @@ Each `locator.boundingBox()` is a round trip of its own, so boxes read one
 after the other come from two moments, and while the page moves (a panel
 sliding in, a dialog growing in, a table fitting its columns a frame after it
 paints) a gap or an alignment between them is off by however far things moved.
-`packages/E2E/SuiteHelpers/Frames.ts`'s `boxesInOneFrame` reads every box in one
-evaluate. The suite fails any spec under packages/E2E that reads two or more
-boxes apart: statements in a row that each await one box, one statement that
-awaits two or more, or a `Promise.all` over two or more `boundingBox()` calls.
-A box is a locator's `boundingBox()`, or a call of a spec's own function that
-returns the box it reads (a `boxOf` that fails on a null box, #10880); a
-function that returns something else of a box, such as its top, is not one. A
-box read alone, or after an action, is left alone.
+`packages/E2E/SuiteHelpers/Frames.ts`'s `boxesInOneFrame` and
+`wordBoxesInOneFrame` read every element or word box in one evaluate. The suite
+fails any spec under packages/E2E that compares boxes or edges read across
+frames: consecutive declarations/assignments (or a declaration followed by
+another box read in a following statement or `if` branch), one statement that
+awaits two or more reads, a `Promise.all` over two or more reads, two box,
+edge or compound-layout reads without an action in between whose values are
+compared, or a loop without actions that compares each iteration's read with a
+pre-loop read or carries geometry out of the loop (#10880, #13566, #13636). A
+box read is `boundingBox()`, an `evaluate`/`evaluateAll` returning a rect, a
+box object, a compound object/array holding boxes (accessing a non-geometry
+property on it is ignored), or an absolute position edge number/array, or a
+spec's own non-action helper returning one. Every spec is read. A box or edge
+read alone or compared only with a constant, two reads separated by an action,
+independent compound/edge reads never compared with each other, a boolean, a
+string, a translation-invariant gap (`pos - pos`), or a style holding a height
+beside colours is left alone.
 
 ### `E2EConfigsPinTheirZone.test.js`
 
@@ -2284,6 +2550,37 @@ a string: Europe/London where a suite reads GMT, UTC elsewhere. A project that
 sets its own must name a zone that exists too. The configs whose suites open no
 browser through `use` are listed with why: Sharding opens none, and Lighthouse
 launches its own (#8724).
+
+### `E2EConfigsReadTheirFixturePorts.test.js`
+
+A focused UI suite's fixture server takes its port from a variable
+(`MONITOR_OVERVIEW_FIXTURE_PORT`, with a default), so a second checkout can run
+the suite beside the first, but only if the suite's config waits on and browses
+the same port. Eight configs wrote the default into `use.baseURL` and
+`webServer.url` instead: with the variable set, Playwright waited on the old
+port until its webServer timed out (#13637). For each webServer of each
+`packages/E2E/playwright*.config.ts` that runs a fixture server
+(`node <file>.js`), every port variable the server reads is read by the config
+too, with the server's default, or handed to the server in the webServer's
+`env`; and neither that webServer's `url` or `port` nor the config's `baseURL`
+writes its port as a number. Nor does a spec under the suite's `testDir`: the
+specs of four suites wrote it into the routes that let only the fixture's
+requests through, or into the origin a clipboard permission is granted to, and
+failed with the variable set. A spec reads the port as its config does, or from
+`baseURL`; a default beside a read of the environment or of `baseURL`, or the
+base a relative URL is read against, is left alone, and a spec that only quotes
+a port as data is listed with why (Lighthouse's `Results.spec.ts`). It reads the
+configs, servers and specs with TypeScript's parser. Any config whose fixture
+server listens on a port written into it, and reads no variable, must be listed
+with why (none today, after Alerts and Pencil Button moved to port variables in
+#13645). And no two fixture servers listen on one port by
+default, counting each port a server takes from a variable as well as the one
+its webServer waits on: a suite run beside another on one machine fails to start
+or, outside CI, quietly tests the other's fixture, and `Scripts/RunUiSuites.js`
+keeps App Test's suites apart only by the ports their configs wait on, not by a
+second one such as Session Replay's recorded site. That site was on 4213, SLO
+burn rate's port, and four pairs of suites shared 4223, 4341, 4371 and 4397.
+Suites that run one fixture server share its port (Security Operations).
 
 ### `E2ENoBreakSpacesFromHelper.test.js`
 
@@ -2320,7 +2617,10 @@ its own, and the merges used to stand between the last build and the e2e jobs
 amd64 leg, with a fake `docker` on PATH that records every call, and holds the
 tag each e2e job boots - the same in every step that names it, the pin step's
 included, which it runs - to the tags that leg pushes, for every image of the
-job's stack and in the job's edition. No step of an e2e job, and no job env,
+job's stack and in the job's edition. It runs each pin step with a
+`GITHUB_ENV` file of its own, where the self-hosted job's step turns session
+replay on for its later steps, so it runs outside Actions too, and never
+writes into the env of the job running it. No step of an e2e job, and no job env,
 may name a tag a merge pushes (`<version>-test`, `enterprise-<version>-test`,
 `test`, `enterprise-test`), in a run line, an env entry or an action's input:
 the job does not wait for the merges, so until they run those tags still name
@@ -2347,34 +2647,51 @@ with the generator's unit tests still running when it fails.
 `.github/workflows/codeql.yml` is CodeQL's advanced setup, to replace the
 default setup configured in the repository settings. The suite pins that it
 scans pull requests, nightly and on demand but never a push, analyses the same
-languages with the same build modes and default query suite under the same
-categories (so the alerts carry over), and runs nothing until the
-`CODEQL_ADVANCED_SETUP` repository variable is `true` - GitHub refuses an
-advanced setup's results while default setup is on.
+languages with the same build modes and default query suite (keeping default
+setup's `/language:<lang>` categories for unsharded languages and distinct
+`/language:javascript-typescript/shard:<shard>` categories for the parallel
+JS/TS shards), is never cancelled on its nightly run by
+`Scripts/Release/PrioritizeReleaseRuns.sh` (`KEPT_SCHEDULED_SCANS`), and runs
+nothing until the `CODEQL_ADVANCED_SETUP` repository variable is `true` -
+GitHub refuses an advanced setup's results while default setup is on.
 
-Those languages are actions, go, javascript-typescript and python, each
-uploaded under default setup's category for it (`/language:python` for
-python). When the repository gains a language, default setup starts scanning
-it by itself and this setup does not, so the suite reads git's index for the
-files CodeQL reads as code, by the extensions its documentation lists: default
-setup keeps a language only when its analysis succeeds, and an analysis needs
-such files. Each language with code must be in the matrix or in the suite's
+Those languages are actions, go, javascript-typescript and python. When the
+repository gains a language, default setup starts scanning it by itself and
+this setup does not, so the suite reads git's index for the files CodeQL reads
+as code, by the extensions its documentation lists: default setup keeps a
+language only when its analysis succeeds, and an analysis needs such files.
+Each language with code must be in the matrix or in the suite's
 `LEFT_OUT_LANGUAGES` with the reason: C/C++, C#, Java/Kotlin and Swift, none of
 which default setup scanned on 12 October 2026. Each language in the matrix
 must have code outside `paths-ignore`, because an analysis that finds none
 fails, and a left-out language whose code is gone comes off the list.
 
-It also pins the configuration the setup reads,
-`.github/codeql/codeql-config.yml`: a `paths-ignore` and nothing else (queries,
-packs or threat models would change what default setup analysed), naming only
-`packages/Common/Server/Static/Vendor`, the third-party browser assets vendored
-for offline installs. So that list cannot grow to hide OneUptime's own code,
-every directory on it must be a plain path with a README that says it holds
-vendored third-party files, names the configuration, and lists every file in
-it with its source under `## Contents` - a file added there without its row
-fails, as does a row whose file is gone. The suite also checks that the
-product code guard (`packages/Common/Tests/Helpers/CodeScanning.ts`) reads the
-same list rather than keeping its own.
+JavaScript/TypeScript is split into five disjoint path shards
+(`codeql-config-js-*.yml` in `.github/codeql/`) so full-repository scans finish
+well inside GitHub-hosted runner limits (#13000): `common` (`packages/Common`
+outside `Tests`), `common-tests-server` (`packages/Common/Tests/Server`),
+`common-tests` (`packages/Common/Tests` outside `Server`), `app`
+(`packages/App`), and the catch-all `other` (omitting `paths` and excluding
+only `packages/Common`, `packages/App` and vendored directories, so new
+packages and top-level directories are covered automatically). The suite checks
+that every shard config sets only `paths` and `paths-ignore` (preserving the
+default query suite, threat model and overlay analysis), uses plain existing
+paths, skips every globally ignored vendored directory, leaves no orphan config
+files in `.github/codeql/`, partitions every non-vendored file in the
+repository with zero gaps and zero overlaps, and keeps every shard non-empty
+and within 35% of JS/TS files and lines of code.
+
+It also pins the base configuration `.github/codeql/codeql-config.yml`: a
+`paths-ignore` and nothing else (queries, packs or threat models would change
+what default setup analysed), naming only `packages/Common/Server/Static/Vendor`,
+the third-party browser assets vendored for offline installs. So that list
+cannot grow to hide OneUptime's own code, every directory on it must be a plain
+path with a README that says it holds vendored third-party files, names the
+configuration, and lists every file in it with its source under `## Contents` -
+a file added there without its row fails, as does a row whose file is gone. The
+suite also checks that the product code guard
+(`packages/Common/Tests/Helpers/CodeScanning.ts`) reads the same list rather
+than keeping its own.
 
 ### `JestIgnorePatterns.test.js`
 

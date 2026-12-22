@@ -214,6 +214,32 @@ const getPropertyExpression: (
   return match ? match[1]!.replace(/\s+/g, "") : undefined;
 };
 
+/*
+ * The arguments of the useFeedItems() call, followed by the query it reads
+ * with when the feed builds that query beside the call and names it there
+ * (`query: feedQuery`). A live feed asks its change marker under the very
+ * query it reads its window with (#12431), so the two share one.
+ */
+const getItemsCall: (source: string) => string = (source: string): string => {
+  const itemsCall: string = getCallArguments(source, FEED_ITEMS_HOOK_CALL);
+  const namedQuery: RegExpMatchArray | null = itemsCall.match(
+    /\bquery\s*:\s*(\w+)\s*[,}]/,
+  );
+
+  if (!namedQuery) {
+    return itemsCall;
+  }
+
+  const queryObject: string = getCallArguments(
+    source,
+    new RegExp(
+      String.raw`\bconst\s+${namedQuery[1]}\s*:\s*Query<\w+>\s*=\s*\{`,
+    ),
+  );
+
+  return `${itemsCall}\nquery: {${queryObject}}`;
+};
+
 const getFeedOptionsWiring: (source: string) => FeedOptionsWiring = (
   source: string,
 ): FeedOptionsWiring => {
@@ -228,7 +254,7 @@ const getFeedOptionsWiring: (source: string) => FeedOptionsWiring = (
   return {
     hook: hookMatch[1]!,
     optionsCall: getCallArguments(source, FEED_OPTIONS_HOOK_CALL),
-    itemsCall: getCallArguments(source, FEED_ITEMS_HOOK_CALL),
+    itemsCall: getItemsCall(source),
   };
 };
 

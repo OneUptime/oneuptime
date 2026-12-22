@@ -271,6 +271,7 @@ describe("a monitor's SLOs page", () => {
     ).toEqual([
       "name",
       "targetPercentage",
+      "onCallDutyPolicies",
       "description",
       "atRiskThresholdPercentage",
       "windowType",

@@ -6,8 +6,10 @@ import com.oneuptime.androidagent.config.LogcatLevel
 import com.oneuptime.androidagent.config.OtlpEndpoint
 import com.oneuptime.androidagent.testing.FakeClock
 import com.oneuptime.androidagent.testing.parseJson
+import com.oneuptime.androidagent.transport.Backoff
 import com.oneuptime.androidagent.transport.JsonTransport
 import com.oneuptime.androidagent.transport.TransportResult
+import kotlin.random.Random
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -152,12 +154,68 @@ class LogSessionClientTest {
     }
 
     @Test
-    fun `a failure is a failure, and asks again next time`() {
-        val client = LogSessionClient(Recording(TransportResult.Unreachable("timeout")), clock)
+    fun `a failure is a failure, and waits before asking again`() {
+        val client = LogSessionClient(Recording(TransportResult.Unreachable("timeout")), clock, Backoff(baseMillis = 10_000, random = Random(1)))
         assertEquals(LogSessionExchange.Failed("timeout"), client.exchange(endpoint("oneuptime.com"), "k", device, emptyList()))
+        assertTrue(client.isPaused())
+
+        // The first wait is half the base to the base, as an upload's.
+        clock.advance(10_000)
         assertFalse(client.isPaused())
 
         val refused = LogSessionClient(Recording(TransportResult.Answered(401)), clock)
         assertEquals(LogSessionExchange.Failed("HTTP 401"), refused.exchange(endpoint("oneuptime.com"), "k", device, emptyList()))
+        assertTrue(refused.isPaused())
+    }
+
+    @Test
+    fun `a OneUptime that is down or busy is asked again later each time, and an answer ends the wait (#12460)`() {
+        val transport = Recording(TransportResult.Answered(503))
+        val client = LogSessionClient(transport, clock, Backoff(baseMillis = 15_000, maxMillis = 15 * 60_000, random = Random(7)))
+
+        // A cycle a minute for an hour of 503s, asking whenever the client is not waiting.
+        repeat(60) {
+            if (!client.isPaused()) {
+                client.exchange(endpoint("oneuptime.com"), "k", device, emptyList())
+            }
+            clock.advance(60_000)
+        }
+
+        // One a minute for the first few, then further apart, up to a quarter of an hour: not sixty.
+        assertTrue("asked ${transport.sent.size} times", transport.sent.size in 8..14)
+
+        transport.answer = TransportResult.Answered(200, body = """{"sessions":[]}""")
+        clock.advance(15 * 60_000)
+        assertFalse(client.isPaused())
+        assertTrue(client.exchange(endpoint("oneuptime.com"), "k", device, emptyList()) is LogSessionExchange.Answered)
+        assertFalse(client.isPaused())
+
+        // The wait starts over from the base after an answer.
+        transport.answer = TransportResult.Answered(503)
+        client.exchange(endpoint("oneuptime.com"), "k", device, emptyList())
+        clock.advance(15_000)
+        assertFalse(client.isPaused())
+    }
+
+    @Test
+    fun `a Retry-After is waited at least`() {
+        val client = LogSessionClient(Recording(TransportResult.Answered(429, retryAfterMillis = 10 * 60_000)), clock, Backoff(random = Random(3)))
+
+        assertEquals(LogSessionExchange.Failed("HTTP 429"), client.exchange(endpoint("oneuptime.com"), "k", device, emptyList()))
+
+        clock.advance(10 * 60_000 - 1)
+        assertTrue(client.isPaused())
+        clock.advance(1)
+        assertFalse(client.isPaused())
+    }
+
+    @Test
+    fun `new settings end the wait`() {
+        val client = LogSessionClient(Recording(TransportResult.Answered(401)), clock)
+        client.exchange(endpoint("oneuptime.com"), "k", device, emptyList())
+        assertTrue(client.isPaused())
+
+        client.resetBackoff()
+        assertFalse(client.isPaused())
     }
 }

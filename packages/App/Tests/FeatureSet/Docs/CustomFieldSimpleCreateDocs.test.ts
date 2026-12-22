@@ -3,7 +3,7 @@ import {
   IncidentCustomFieldSettingsCopy,
   MAPPED_CUSTOM_FIELD_SOURCE_COPY,
 } from "../../../FeatureSet/Dashboard/src/Components/CustomFields/CustomFieldSettingsCopy";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import CustomFieldMappingSourceResource from "Common/Types/CustomField/CustomFieldMappingSourceResource";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import { drawnDashboardLabel } from "./DocsDashboardLabels";

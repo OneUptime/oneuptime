@@ -3,11 +3,13 @@ import ejs from "ejs";
 import fs from "fs";
 import { DOMWindow, JSDOM, VirtualConsole } from "jsdom";
 import path from "path";
+import { withPageScriptInline } from "./DocsPageScript";
 
 /*
  * THE DOCS PAGE'S SEARCH BOX AND "WAS THIS PAGE HELPFUL?" (issue #6822),
- * run in jsdom from the real page script (Views/Partials/Scripts.ejs) with
- * the real search dialog and feedback partials.
+ * run in jsdom from the real page script (Static/js/docs.js) with the real
+ * search dialog, feedback and navigation partials: the box's titles are the
+ * navigation's (#12600).
  *
  * Search: the page titles answer at once; the docs server, which reads
  * every page in full and forgives typos, answers a moment later
@@ -132,6 +134,7 @@ async function openPage(options: PageOptions): Promise<OpenedPage> {
 
   const nav: Array<unknown> = [
     {
+      key: "On Call",
       title: "On Call",
       links: [
         { title: "Escalation Rules", url: "/docs/en/on-call/escalation-rules" },
@@ -142,6 +145,14 @@ async function openPage(options: PageOptions): Promise<OpenedPage> {
 
   const html: string = `<!doctype html><html lang="en"><head></head><body>
     <button type="button" data-search-open>Search</button>
+    <div id="docs-sidebar-scroll">${render("Nav.ejs", {
+      nav,
+      category: null,
+      link: null,
+      t,
+      lang: "en",
+      navIdPrefix: "sidebar",
+    })}</div>
     <article class="docs-article"><div class="docs-content" id="docs-content"><p>Page.</p></div></article>
     ${render("PageFeedback.ejs", {
       t,
@@ -157,7 +168,7 @@ async function openPage(options: PageOptions): Promise<OpenedPage> {
       t,
       searchReport: options.isSearchReported === true,
     })}
-    ${render("Scripts.ejs", { t, nav, lang: "en" })}
+    ${withPageScriptInline(render("Scripts.ejs", { t, lang: "en" }))}
   </body></html>`;
 
   const virtualConsole: VirtualConsole = new VirtualConsole();

@@ -13,6 +13,7 @@ import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparato
 import Link from "Common/UI/Components/Link/Link";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { AppVersion } from "Common/UI/Config";
 import { writeReaderMoment } from "Common/UI/Utils/ReaderMoments";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -58,17 +59,20 @@ export const KUBERNETES_COST_RATE_CARD_DOCS_ROUTE: string =
 
 // The upgrade that stops bundling an engine the cluster does not need.
 export const KUBERNETES_COST_ENGINE_AUTO_COMMAND: string =
-  getKubernetesAgentUpgradeCommand(["--set cost.engine.url=auto"]);
+  getKubernetesAgentUpgradeCommand(["--set cost.engine.url=auto"], AppVersion);
 
 /*
  * The same upgrade when memory right-sizing reads its peaks from the bundled
  * Prometheus (#9970): it names another, or the peaks stop with it.
  */
 export const KUBERNETES_COST_ENGINE_AUTO_WITH_PROMETHEUS_COMMAND: string =
-  getKubernetesAgentUpgradeCommand([
-    "--set cost.engine.url=auto",
-    "--set cost.engine.prometheusUrl=<prometheus-url>",
-  ]);
+  getKubernetesAgentUpgradeCommand(
+    [
+      "--set cost.engine.url=auto",
+      "--set cost.engine.prometheusUrl=<prometheus-url>",
+    ],
+    AppVersion,
+  );
 
 export const KUBERNETES_COST_PRICING_DESCRIPTIONS: Record<
   | "listPrices"

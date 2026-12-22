@@ -70,8 +70,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| `ghcr.io/oneuptime/podman-agent:release` | 同一個映像檔，鏡像於 GHCR |",
   "Use one in place of `oneuptime/podman-agent:release` at the end of the `podman run` command.":
     "用其中一個取代 `podman run` 指令結尾的 `oneuptime/podman-agent:release`。",
-  "**Upgrade** — pull the latest image and remove the running agent:":
-    "**升級**：拉取最新的映像檔，並移除正在執行的代理程式：",
+  "**Upgrade** — pull the collector's latest image and the AI agent for the release this OneUptime runs, then remove the running containers:":
+    "**升級**：拉取收集器的最新映像檔以及此 OneUptime 執行版本對應的 AI 代理程式，然後移除正在執行的容器：",
   "Then run both `podman run` commands from step 2 again.":
     "然後重新執行第 2 步中的兩個 `podman run` 指令。",
   "**Uninstall:**": "**解除安裝：**",
@@ -135,8 +135,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **修正需要主動開啟。** 在它的 `environment:` 清單中加上 `- ONEUPTIME_AI_ALLOW_WRITES=true`，即可允許它重新啟動、啟動、停止、暫停、終止指定名稱的容器或變更其限制。旁邊的 `ONEUPTIME_AI_FIXES` 決定每項修正是否需要核准（`ask-for-approval`、`automatic` 或 `bypass-approval`），主機的 **人工智慧 → AI 代理程式** 頁面會顯示這一點。`ONEUPTIME_AI_WRITE_TARGETS`（以逗號分隔的萬用字元，例如 `web-*,api-*`）限定可操作的容器；`ONEUPTIME_AI_PROTECTED_TARGETS` 加入它絕不能變更的容器。它絕不會變更自己或收集器。",
   "Use one in place of `oneuptime/podman-agent:release` on the agent's `image:` line.":
     "用其中一個取代代理程式 `image:` 行中的 `oneuptime/podman-agent:release`。",
-  "**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:":
-    "**升級**：在包含 docker-compose.yml 的資料夾中，拉取最新的映像檔並重新建立容器：",
+  "**Upgrade** — in the folder that holds docker-compose.yml, update the AI agent to the release this OneUptime runs, pull the images and recreate the containers:":
+    "**升級**：在包含 docker-compose.yml 的資料夾中，將 AI 代理程式更新為此 OneUptime 執行的版本，拉取映像檔並重新建立容器：",
   "**Uninstall** — stop and remove everything the file started:":
     "**解除安裝**：停止並移除該檔案啟動的所有內容：",
   'The agent must run as root to read `/run/podman/podman.sock`. Make sure the agent\'s service has `user: "0:0"` in docker-compose.yml, and that the socket is on:':

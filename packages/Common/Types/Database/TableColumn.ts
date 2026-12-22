@@ -8,8 +8,8 @@ import { ReflectionMetadataType } from "../Reflection";
 import RelationReaders from "./RelationReaders";
 import ServerOwned from "./ServerOwned";
 import TableColumnType from "./TableColumnType";
+import { MetadataStore, defineMetadata } from "./MetadataStore";
 import UserAttribution from "./UserAttribution";
-import "reflect-metadata";
 
 const tableColumn: symbol = Symbol("TableColumn");
 
@@ -185,6 +185,22 @@ export interface TableColumnMetadata {
    * next...At) that declares nothing.
    */
   serverOwned?: ServerOwned;
+  /*
+   * OneUptime rewrites the column's value as the record runs, all day, with
+   * nobody changing the record: when a check or a heartbeat last came, the
+   * latest request an Incoming Request monitor received, a count or a
+   * status an agent reports, when a poll runs next. Only for a column no
+   * write sets (no create or update permission, or ServerOwned.Always).
+   *
+   * The OpenAPI spec says so (x-oneuptime-volatile: ModelSchema), and the
+   * Terraform and OpenTofu provider leaves the column out of its resources,
+   * so a plan or a drift check never reports OneUptime's own activity as a
+   * change to the configuration (#12470); its data sources read it still.
+   * Tests/Types/Database/VolatileColumns holds each declaration to its
+   * column's permissions, and catches a new column named like a heartbeat
+   * (last...At, next...At, ...LastSeenAt) that declares nothing.
+   */
+  volatile?: boolean;
 }
 
 /*
@@ -222,7 +238,7 @@ export function getColumnTitleKey(
  */
 export default (props: TableColumnMetadata): ReflectionMetadataType => {
   return ((target: GenericObject, propertyKey?: string | symbol): void => {
-    Reflect.defineMetadata(
+    defineMetadata(
       tableColumn,
       UserAttribution.getColumnMetadata(propertyKey, withTitleAsItsWord(props)),
       target,
@@ -260,17 +276,8 @@ export const getTableColumn: GetTableColumnFunction = <T extends BaseModel>(
   target: T,
   propertyKey: string,
 ): TableColumnMetadata => {
-  const result: {
-    dictionary: Dictionary<TableColumnMetadata>;
-    isClassCache: boolean;
-  } = readTableColumns(target);
-
-  if (result.isClassCache) {
-    return result.dictionary[propertyKey] as TableColumnMetadata;
-  }
-
   return resolveModelType(
-    Reflect.getMetadata(
+    MetadataStore.getMetadata(
       tableColumn,
       target,
       propertyKey,
@@ -331,11 +338,13 @@ function readTableColumns<T extends BaseModel>(
 
   const canonical: T | null = getCanonicalModelInstance(target);
   const metadataSource: T = canonical || target;
-  const dictonary: Dictionary<TableColumnMetadata> = {};
+  const dictonary: Dictionary<TableColumnMetadata> = Object.create(
+    null,
+  ) as Dictionary<TableColumnMetadata>;
   const keys: Array<string> = Object.keys(metadataSource);
 
   for (const key of keys) {
-    const metadata: TableColumnMetadata | undefined = Reflect.getMetadata(
+    const metadata: TableColumnMetadata | undefined = MetadataStore.getMetadata(
       tableColumn,
       metadataSource,
       key,

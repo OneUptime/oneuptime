@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react";
 import StorageArray from "Common/Models/DatabaseModels/StorageArray";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
   ResourceGuideProps,
@@ -16,6 +17,7 @@ import { STORAGE_ARRAY_EXAMPLE_NAME } from "../../Pages/StorageArray/Utils/Docum
  */
 const STORAGE_ARRAY_ONBOARDING: ResourceOnboarding = {
   modelType: StorageArray,
+  resourceType: MonitorRecommendationResourceType.StorageArray,
   addTitle: translationKey("Add Storage Array"),
   addDescription: translationKey(
     "Point the OneUptime Storage Array Agent at the array. The array shows up here as soon as the agent connects.",

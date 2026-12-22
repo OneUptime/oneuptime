@@ -123,13 +123,20 @@ operation.
 
 ## Step 2 — Let schema-sync create the tables on the new shard
 
-OneUptime's schema-sync issues `CREATE TABLE IF NOT EXISTS <T>Local ON CLUSTER
-'oneuptime'` on every run. Because it's `ON CLUSTER`, once the new shard is in the
-cluster config the DDL creates the local `ReplicatedMergeTree` tables (and the
-materialized-view triggers) on it automatically; `IF NOT EXISTS` makes it a no-op
-on the existing shards. The `Distributed` wrapper does **not** need recreating —
-it references the cluster _name_, so ClickHouse fans out to whatever shards are in
-the config at query time.
+On every run, OneUptime's schema-sync reads which tables each host of the cluster
+has (`clusterAllReplicas`), and issues `CREATE TABLE IF NOT EXISTS <T>Local ON
+CLUSTER 'oneuptime'` for each table that some host lacks: a table every host
+already has gets no statement, and if a host can't be read, every table gets one.
+It does the same for the `Distributed` table `<T>` in front of each local table,
+and for each materialized view: one that some host lacks gets its
+`CREATE ... IF NOT EXISTS ... ON CLUSTER 'oneuptime'` (if a host can't be read,
+only one that the host the sync runs against lacks). Because it's `ON CLUSTER`,
+once the new shard is in the cluster config the DDL creates the local
+`ReplicatedMergeTree` tables, the `Distributed` tables and the materialized-view
+triggers on it automatically; `IF NOT EXISTS` makes it a no-op on the existing
+shards. Their `Distributed` tables do **not** need recreating — they reference
+the cluster _name_, so ClickHouse fans out to whatever shards are in the config
+at query time.
 
 > **The race to watch — you must re-run the migration Job.** In the default
 > deployment, schema/data migrations run in a dedicated **migration Job**
@@ -160,13 +167,17 @@ WHERE cluster = 'oneuptime'
 ORDER BY shard_num, replica_num;
 ```
 
-Schema on the new shard — run this **against each shard** (port-forward to the
-individual pod, or use `clusterAllReplicas`); every shard must hold the local
-tables:
+Schema on the new shard — every host must hold the local tables, the
+`Distributed` tables in front of them and the materialized views, the same
+number of each:
 
 ```sql
-SELECT count() FROM system.tables
-WHERE database = 'oneuptime' AND name LIKE '%Local';
+SELECT hostName() AS host, engine, count() AS tables
+FROM clusterAllReplicas('oneuptime', system.tables)
+WHERE database = 'oneuptime'
+  AND (name LIKE '%Local' OR engine IN ('Distributed', 'MaterializedView'))
+GROUP BY host, engine
+ORDER BY host, engine;
 ```
 
 Kubernetes:
@@ -176,8 +187,8 @@ kubectl get chi <release>-clickhouse-altinity -o wide
 kubectl get pods  -l app.kubernetes.io/name=clickhouse
 ```
 
-If a new shard is missing its `<T>Local` tables, schema-sync hasn't reached it
-yet — re-run the `helm upgrade` from [Step 2](#step-2--let-schema-sync-create-the-tables-on-the-new-shard).
+If a new shard is missing any of them, schema-sync hasn't reached it yet —
+re-run the `helm upgrade` from [Step 2](#step-2--let-schema-sync-create-the-tables-on-the-new-shard).
 
 ---
 

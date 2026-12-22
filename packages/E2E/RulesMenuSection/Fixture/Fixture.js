@@ -55,6 +55,7 @@ import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
+import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -140,6 +141,7 @@ statusPage.name = "Acme Public Status";
 const slo = new ServiceLevelObjective();
 slo._id = SLO_ID;
 slo.name = "Checkout availability";
+slo.sliType = SliType.MonitorUptime;
 // Nothing attached yet: the Monitors page shows its empty list.
 slo.monitors = [];
 slo.autoAddedMonitors = [];

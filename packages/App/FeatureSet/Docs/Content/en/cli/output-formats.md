@@ -24,11 +24,12 @@ flowchart TB
 | `table` | A table of up to six columns; one record as a row for each field | Reading in a terminal |
 | `json` | The answer as OneUptime sent it, indented by two spaces | Scripts, `jq` and files |
 | `wide` | A table with a column for every field | Comparing many fields at a glance |
+| `yaml` | The answer as YAML | Configuration files and readable automation |
 
 `-o` and `--json` work on every command, anywhere on the command line. A command that prints records chooses its format as the diagram shows. A command whose answer is a sentence, such as `delete` or `acknowledge`, prints the sentence, in a terminal and in a pipe alike, unless `-o json` or `--json` asks for JSON. Any other value of `-o` is refused before a request is sent:
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## Table
@@ -148,6 +149,7 @@ Records and counts go to the standard output, and errors and warnings to the sta
 | A `list` that finds nothing | `No results found.` | `[]` |
 | A `get` or a `create` | A row for each field | The record |
 | A `count` | The number | The number |
+| A `count-by-group` | A row for each group, with its count | `groups` and `hasMore` |
 | An `update` | An empty line | `{}` |
 | A `delete` | `Monitor <id> deleted successfully.` | The record's `_id` and `"deleted": true` |
 | An `acknowledge`, `resolve`, `start` or `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | The record's `_id`, the `action`, whether it `changed`, and its `state` |

@@ -36,7 +36,7 @@ flowchart TB
 3. Runneren beder OneUptime om arbejde hvert 5. sekund og melder hvert 60. sekund, at den er i live.
 4. Når du skriver et JavaScript-, Bash-, SSH- eller kubectl-trin, vælger du Runneren fra en rulleliste under trinnets **Flere felter**. Trinnet bindes til den Runner. Et trin, der ikke vælger nogen, kører på projektets standard-Runner, hvis du har angivet en, og ellers kører et JavaScript-trin på **Global Runner**.
 5. Når trinnet kører, sætter Workeren et job i kø med `targetAgentId` sat til den Runner. Kun den Runner kan overtage det.
-6. Runneren kører jobbet lokalt — `bash -c <script>` for Bash og kubectl, en `isolated-vm`-sandkasse for JavaScript, en SSH-forbindelse, der kører scriptet med bash på maskinen — gemmer resultatet, skjuler trinnets hemmeligheder i det og sender det tilbage. Worker genoptager runbooket med resultatet.
+6. Runneren kører jobbet lokalt — `bash -c <script>` for Bash og kubectl, Runnerens egen JavaScript-sandkasse for JavaScript, en SSH-forbindelse, der kører scriptet med bash på maskinen — gemmer resultatet, skjuler trinnets hemmeligheder i det og sender det tilbage. Worker genoptager runbooket med resultatet.
 
 Runneren har kun brug for **udgående HTTPS** til din OneUptime-instans. Den accepterer ingen indgående forbindelser.
 
@@ -66,7 +66,7 @@ Globale Runnere er de Runnere, OneUptime kører for alle projekter. Et JavaScrip
 
 En global Runner kører trinnene fra mange projekter, så hvert trin holdes adskilt fra alle andre:
 
-- Hvert trin kører i sin egen `isolated-vm`-sandkasse, oprettet til det trin og smidt væk bagefter: ingen filer, ingen processer, ingen miljøvariabler og intet, der gemmes fra ét trin til det næste. Selve sandkassen kører i en proces, der startes til netop det trin, som en bruger for sig: processen har intet af Runnerens nøgle, indstillinger eller filer og slutter med trinnet. Trinnets proces har desuden intet eget netværk — den kan ikke åbne nogen socket — så kode, der slap ud af sandkassen, når intet af sig selv, hverken din klynge, dit Docker Compose-netværk, Kubernetes-API'en eller et cloud-metadata-endpoint; Runneren foretager trinnets HTTP-anmodninger for den, gennem den samme kontrol. Dette gælder på Docker Compose og i Kubernetes, herunder OpenShifts begrænsede sikkerhedskontekst, uden nogen ekstra capability.
+- Hvert trin kører i sin egen JavaScript-sandkasse, oprettet til det trin og smidt væk bagefter: ingen filer, ingen processer, ingen miljøvariabler og intet, der gemmes fra ét trin til det næste. Selve sandkassen kører i en proces, der startes til netop det trin, som en bruger for sig: processen har intet af Runnerens nøgle, indstillinger eller filer og slutter med trinnet. Trinnets proces har desuden intet eget netværk — den kan ikke åbne nogen socket — så kode, der slap ud af sandkassen, når intet af sig selv, hverken din klynge, dit Docker Compose-netværk, Kubernetes-API'en eller et cloud-metadata-endpoint; Runneren foretager trinnets HTTP-anmodninger for den, gennem den samme kontrol. Dette gælder på Docker Compose og i Kubernetes, herunder OpenShifts begrænsede sikkerhedskontekst, uden nogen ekstra capability.
 - Dens HTTP-forespørgsler når kun offentlige internetadresser, aldrig en privat, loopback- eller link-local-adresse eller et cloud-metadata-endpoint, så en global Runner når aldrig dit netværk.
 - Den får kun en hemmelig variabel, når variablens kontakt **Globale Runnere må bruge den** er slået til, og kun for et trin i variablens eget projekt.
 - Et projekt kører højst tre trin ad gangen på globale Runnere, så intet projekt holder dem for sig selv.
@@ -86,6 +86,20 @@ I OneUptime Cloud kører OneUptime dem. En selvhostet installation kører som st
 En masteradministrator kan tilføje flere for at køre trin og koderettelser fra andre værter: Åbn **Indstillinger** og derefter **Globale Runnere** i Admin-dashboardet, opret en, og kør den kommando, dens **Vis ID og nøgle** giver, på en vært, der kan nå internettet. Behold containerens standarder: en container, der startes med `no-new-privileges` eller uden kapabiliteterne `SETUID` og `SETGID`, kan ikke køre hvert trin som en bruger for sig, så dens trin kører som Runnerens egen bruger, stadig hvert i sin egen proces, og dens log siger det.
 
 For at slå den medfølgende fra skal du sætte `GLOBAL_RUNNER_REPLICAS=0` i Docker Composes `config.env` eller `globalRunner.enabled` til `false` i Helm-chartet. Helt uden global Runner viser **Runbooks → Runbook-agenter** kun dine egne Runnere, og hvert JavaScript-trin og hvert koderepositorie vælger en af dem.
+
+### Når en global Runner holder op med at sende heartbeats
+
+En global Runner har ingen ejere at give besked, så OneUptime giver masteradministratorerne besked, når en holder op med at sende heartbeats:
+
+- **OneUptime-tilstand** i Admin Dashboard nævner hver global Runner, der ikke har sendt et heartbeat i 5 minutter, og siden hvornår. Så længe ingen anden global Runner sender heartbeats, er det noget, der skal rettes, da runbook-trin, der bruger globale Runnere, venter og derefter fejler. Det forsvinder, så snart Runneren sender heartbeats igen.
+- **Besked om nedbrud** siger, når en global Runner går offline, og én gang til, når ingen er det, sådan som den gør, når e-mail eller de globale sonder stopper. Se [Få besked, når e-mail eller sonderne stopper](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper).
+- Tjeklisten på `/admin/setup` siger, om en global Runner sender heartbeats, så længe der er en.
+
+En global Runner, der aldrig har sendt et heartbeat, siges ikke at være offline, da ingen har startet den endnu, og de minutter, OneUptime selv var nede, tælles ikke med. Mens både Runbooks og Kode er slået fra på serveren, siges der intet om globale Runnere.
+
+For at få en tilbage skal du starte dens container igen på dens vært og læse dens log for at finde årsagen. For installationens egen skal du tjekke tjenesten `global-runner` i Docker Compose eller deploymentet `globalRunner` i Helm-chartet. Slet en global Runner, du har tilføjet, og som er væk for altid, på siden **Globale Runnere**.
+
+Siden **Globale Runnere** viser også hver enkelts udgivelse under dens status, og hvornår den er ældre end serverens: hent dens image igen, og genstart den.
 
 ## Før du går i gang
 
@@ -125,7 +139,17 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
+```
+
+Hver OneUptime leverer installationsscriptet fra sin egen udgivelse: kommandoen nedenfor henter det fra `https://oneuptime.com`, så på en selvhostet OneUptime erstatter du det med din egen URL. Installationsscriptet gemmes først som `install.sh`, så du kan læse det, før du kører det.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Kontrollér, at agenten er forbundet
@@ -137,7 +161,7 @@ Gå tilbage til **Runbooks → Runbook-agenter**. Inden for et minut efter, at c
 Når en agent kører en ældre version end din OneUptime, vises et advarselstegn ud for dens **Version af runbook-agent** på dens side. Vælg det for at se, hvordan du opgraderer: hent det nye image, og fjern containeren, og kør så installationskommandoen fra trin 2 igen. En agent, som Kubernetes-agentens chart installerede, opgraderes i stedet med chartet.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -157,7 +181,7 @@ Tilføj et JavaScript-, Bash-, SSH- eller kubectl-trin i dit runbooks **Trin**.
 Klik på **Gem trin**. Når en kørsel når trinnet, sætter Workeren et job i kø til den Runners ID, og kun den Runner kan overtage det. Et trin på **Global Runner** venter på den globale Runner, der er ledig.
 :::
 
-Bash køres med `bash -c`. JavaScript kører i en `isolated-vm`-sandkasse på Runneren uden adgang til filsystemet eller processer; det kan kalde offentlige HTTP-API'er med `axios`, men ikke adresser på et privat netværk. Et SSH- eller kubectl-trin logger ind med en hemmelig [runbook-variabel](/docs/runbooks/variables), som skal vise trinnets Runner under **Dine Runnere, der må bruge den**.
+Bash køres med `bash -c`. JavaScript kører i Runnerens egen JavaScript-sandkasse uden adgang til filsystemet eller processer; det kan kalde offentlige HTTP-API'er med `axios`, men ikke adresser på et privat netværk. Et SSH- eller kubectl-trin logger ind med en hemmelig [runbook-variabel](/docs/runbooks/variables), som skal vise trinnets Runner under **Dine Runnere, der må bruge den**.
 
 Brug for mere end én Runner? Opret dem, og peg hvert trin mod den rette. For redundans kører du en ekstra Runner og deler dine trin mellem dem, eller du holder et reserve-runbook, hvis trin peger mod den anden Runner.
 
@@ -233,6 +257,8 @@ Det eneste, dette ikke kan fortælle dig, er, hvor langt et script nåede, før 
 ### Ingen agent online
 
 Er den valgte Runner offline, når trinnet kører, venter jobbet som `Pending`, indtil claim timeout er gået, og så fejler trinnet med "No runbook agent picked up this step before the wait window expired." Siden **Runbook-agenter** er stedet, hvor du kontrollerer dækningen, før du kører et runbook for alvor. Et trin på en global Runner fejler i stedet med "No global Runner picked up this step before the wait window expired."
+
+Så du hører om det, før en runbook gør, får en Runners ejere, på dens side, besked én gang, når den går offline efter 5 minutter uden et heartbeat, og én gang, når den er tilbage. En Runner uden ejere giver Projektejerne besked. Hver person vælger, hvordan de hører om det, med **Runner-status ændret** under **Brugerindstillinger → Notifikationsindstillinger**: den starter slået til pr. e-mail.
 
 ### Outputgrænse
 

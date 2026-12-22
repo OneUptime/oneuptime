@@ -69,14 +69,14 @@ const PRODUCTS_MENU_SPANISH: Array<[string, string]> = [
   ["navbar.items.securityEventsTitle", "Eventos de seguridad"],
   [
     "navbar.items.securityEventsDescription",
-    "Señales SIEM correlacionadas con tus datos de observabilidad.",
+    "Detecta amenazas en tus eventos de seguridad, gestiónalas como casos y automatiza tu respuesta.",
   ],
   ["navbar.items.networkTitle", "Red"],
   [
     "navbar.items.networkDescription",
     "Monitorea dispositivos de red mediante SNMP y agrúpalos en sitios.",
   ],
-  ["navbar.items.llmObservabilityTitle", "IA / LLM"],
+  ["navbar.items.llmObservabilityTitle", "Observabilidad de LLM"],
   ["navbar.items.logsDescription", "Busca y analiza registros."],
 ];
 
@@ -85,7 +85,7 @@ const MENU_SECTIONS_SPANISH: Array<[string, string]> = [
   ["navbar.categories.observability", "Observabilidad"],
   ["navbar.categories.security", "Seguridad"],
   ["navbar.categories.infrastructure", "Infraestructura"],
-  ["navbar.categories.ai", "IA"],
+  ["navbar.categories.ai", "IA y código"],
 ];
 
 /*
@@ -292,11 +292,13 @@ describe("the products menu in Spanish", () => {
       within(menu).queryByRole("button", { name: "Infrastructure" }),
     ).toBeNull();
 
-    // AI is IA in Spanish, in the section name as in the products.
+    // AI & Code is IA y código in Spanish, in the section name as in the products.
     expect(
-      within(menu).getByRole("button", { name: "IA" }),
+      within(menu).getByRole("button", { name: "IA y código" }),
     ).toBeInTheDocument();
-    expect(within(menu).queryByRole("button", { name: "AI" })).toBeNull();
+    expect(
+      within(menu).queryByRole("button", { name: "AI & Code" }),
+    ).toBeNull();
 
     for (const [, value] of PRODUCTS_MENU_SPANISH) {
       expect(within(menu).getAllByText(value).length).toBeGreaterThan(0);
@@ -305,7 +307,7 @@ describe("the products menu in Spanish", () => {
     expect(within(menu).queryByText("Security Events")).toBeNull();
     expect(
       within(menu).queryByText(
-        "SIEM signals correlated with your observability data.",
+        "Detect threats in your security events, work them as cases, and automate your response.",
       ),
     ).toBeNull();
     expect(

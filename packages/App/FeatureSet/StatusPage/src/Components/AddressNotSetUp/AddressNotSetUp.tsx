@@ -127,7 +127,7 @@ export const CommandLine: FunctionComponent<{
         </code>
         <button
           type="button"
-          className="inline-flex flex-none items-center gap-1.5 rounded-md bg-white px-2.5 py-1.5 text-xs font-medium leading-4 text-gray-700 shadow-sm ring-1 ring-inset ring-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          className="inline-flex flex-none items-center gap-1.5 rounded-md bg-white px-2.5 py-1.5 text-xs font-medium leading-4 text-gray-700 shadow-sm ring-1 ring-inset ring-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500"
           aria-describedby={lineId}
           data-testid={`${props.testId}-copy`}
           data-copy-state={clipboard.status}
@@ -261,7 +261,7 @@ const AddressNotSetUp: FunctionComponent<ComponentProps> = (
           <li className="flex gap-3">
             <span
               aria-hidden="true"
-              className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-indigo-50 text-xs font-semibold text-indigo-600"
+              className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-gray-100 text-xs font-semibold text-gray-700"
             >
               1
             </span>
@@ -278,7 +278,7 @@ const AddressNotSetUp: FunctionComponent<ComponentProps> = (
           <li className="flex gap-3">
             <span
               aria-hidden="true"
-              className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-indigo-50 text-xs font-semibold text-indigo-600"
+              className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-gray-100 text-xs font-semibold text-gray-700"
             >
               2
             </span>
@@ -372,7 +372,7 @@ const AddressNotSetUp: FunctionComponent<ComponentProps> = (
     >
       <div className="w-full max-w-lg">
         <div className="text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-100">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-200">
             <Icon icon={IconProp.Globe} className="h-6 w-6" />
           </div>
           <h1 className="mt-5 text-balance text-xl font-semibold tracking-tight text-gray-900 sm:text-2xl">
@@ -387,7 +387,7 @@ const AddressNotSetUp: FunctionComponent<ComponentProps> = (
           {facts.kind === AddressNotSetUpKind.NotHost && facts.configuredUrl ? (
             <a
               href={facts.configuredUrl}
-              className="mt-3 inline-block max-w-full break-words rounded-sm text-sm font-medium leading-6 text-indigo-600 hover:text-indigo-500 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
+              className="mt-3 inline-block max-w-full break-words rounded-sm text-sm font-medium leading-6 text-gray-900 underline underline-offset-2 hover:text-gray-700 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-500"
               data-testid="address-not-set-up-open-configured"
             >
               {t("errors.addressNotSetUp.openConfigured", values)}

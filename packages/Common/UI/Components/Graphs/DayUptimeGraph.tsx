@@ -723,10 +723,23 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
 
     const hasMaintenance: boolean = dayMaintenance.length > 0;
 
-    let className: string = "h-20 w-20";
+    /*
+     * Straight rectangular bars (rounded-none): on a 90-day strip each bar is
+     * only ~2.5-8px wide, so rounding corners turns bars into pill tips,
+     * magnifies 1px width differences at the ends, and clips the 4px top
+     * maintenance band (#13513).
+     */
+    let className: string =
+      "status-page-uptime-bar h-20 flex-1 min-w-0 rounded-none";
 
+    /*
+     * The bar's height, on Tailwind's spacing scale, put together from the
+     * prop, so the stylesheet is built with each (Common/UI/esbuild-tailwind.js):
+     * tailwind-runtime-classes: h-{0,0.5,1,1.5,2,2.5,3,3.5,4,5,6,7,8,9,10,11,12,14,16,20,24,28,32,36,40,44,48,52,56,60,64,72,80,96}
+     */
     if (props.height) {
-      className = "w-20 h-" + props.height;
+      className =
+        "status-page-uptime-bar flex-1 min-w-0 rounded-none h-" + props.height;
     }
 
     /*
@@ -833,7 +846,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
            * pixels of indigo inside a seven pixel bar reads clearly against
            * every bar colour and cannot be clipped by anything.
            */
-          className={`${className} relative block p-0 border-0 appearance-none focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
+          className={`${className} relative block overflow-hidden p-0 border-0 appearance-none transition-opacity duration-100 focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
             isClickable ? " cursor-pointer hover:opacity-80" : ""
           }${dayStateClassName}${
             hasMaintenance ? ` ${MAINTENANCE_BAR_CLASS_NAME}` : ""
@@ -888,13 +901,18 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
    * the first and last bar, which is the one part of this widget a keyboard
    * user has to be able to see.
    *
+   * Whole-pixel gaps only (1px on phones, 2px from sm up): a fractional gap
+   * such as 2.5px snaps unevenly to alternating 2px and 3px gaps across 90+
+   * bars - even on 2x displays in Chromium - creating clustered thick/thin
+   * bands across the strip (#13513).
+   *
    * Left to right in every language, the oldest day first, as time runs
    * along every chart: a Persian page lays its rows out from the right, and
    * the strip would have put today at the left, under its "90 days ago".
    */
   return (
     <div
-      className="flex space-x-0.5 rounded"
+      className="flex items-stretch gap-[1px] sm:gap-[2px]"
       dir="ltr"
       role="group"
       aria-label={DayUptimeGraphUtil.getGraphAriaLabel({

@@ -358,7 +358,7 @@ describe("Admin > Project > Invoices", () => {
     );
 
     expect(app).toContain(
-      'import ProjectInvoices from "./Pages/Projects/View/Invoices";',
+      'const ProjectInvoices: LazyPage = lazy(() => {\n  return import("./Pages/Projects/View/Invoices");\n});',
     );
     expect(app.replace(/\s+/g, " ")).toContain(
       'path={RouteMap[PageMap.PROJECT_INVOICES]?.toString() || ""} element={<ProjectInvoices />}',

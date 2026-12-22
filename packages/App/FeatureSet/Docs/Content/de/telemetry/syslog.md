@@ -74,7 +74,7 @@ Senden Sie eine JSON-Nutzlast mit einem Array `messages`. Unterstützt werden di
 | Ein JSON-Objekt mit einer einzelnen `message` | `Content-Type: application/json`. Ein Wert mit mehreren Zeilen wird als mehrere Nachrichten gelesen. |
 | Durch Zeilenumbrüche getrennte Nachrichten | Mit gzip komprimiert und mit `Content-Encoding: gzip` gesendet. |
 
-Ein Klartext-Inhalt, der nicht mit gzip komprimiert ist, wird nicht gelesen, und die Anfrage wird mit `400` abgewiesen. Ein mit gzip komprimierter Inhalt wird immer als zeilenweise getrennte Nachrichten gelesen; komprimieren Sie also keinen JSON-Inhalt. Halten Sie jede Anfrage unter 1 MB: Der Ingress von OneUptime hebt das Standardlimit von nginx für den Anfrageinhalt an diesem Endpunkt nicht an.
+Ein Klartext-Inhalt, der nicht mit gzip komprimiert ist, wird nicht gelesen, und die Anfrage wird mit `400` abgewiesen. Ein mit gzip komprimierter Inhalt wird immer als zeilenweise getrennte Nachrichten gelesen; komprimieren Sie also keinen JSON-Inhalt. Halten Sie jede Anfrage unter 50 MB, dem Höchstwert, den OneUptime an diesem Endpunkt annimmt.
 
 ## Eine Testnachricht senden
 

@@ -39,6 +39,7 @@ Nel dettaglio, OneUptime legge queste impostazioni in quest'ordine, e decide la 
 - **Una modifica si applica alla nuova telemetria.** Un record mantiene la data che gli è stata assegnata: una conservazione più breve non lo elimina prima, e una più lunga non lo conserva più a lungo. I nuovi record seguono una modifica entro circa cinque minuti.
 - **Le eccezioni seguono ciò in cui sono state trovate.** Un'eccezione viene conservata quanto lo span o il log da cui proviene. Le Session Replay hanno una conservazione propria: vedete [Altri dati con una conservazione propria](#altri-dati-con-una-conservazione-propria).
 - **Gli eventi di sicurezza vengono conservati allo stesso modo.** Le regole di rilevamento, Esegui su eventi passati e le cacce leggono solo fin dove gli eventi di sicurezza vengono conservati, e lo dicono dove servirebbe di più: vedi [Eventi di sicurezza](/docs/telemetry/security-events).
+- **Conservazione massima a livello di server.** Su un'installazione self-hosted, l'amministratore dell'istanza può impostare **Conservazione massima telemetria (giorni)** e **Conservazione predefinita telemetria (giorni)** nell'Admin Dashboard (con eccezioni facoltative per progetto). I nuovi record non superano mai il massimo effettivo, mentre le impostazioni salvate restano invariate.
 
 ## Prima di iniziare
 
@@ -96,6 +97,20 @@ Servizi, host, cluster Kubernetes, host Docker e Podman, cluster Docker Swarm, P
 | Metriche dei monitor, e le metriche che registrano gli SLO | 30 giorni, salvo modifiche | Su un'installazione self-hosted, **Conservazione delle metriche del monitor (giorni)** nell'Admin Dashboard |
 | [Utilizzo della telemetria](/docs/telemetry/usage), un conteggio per risorsa, segnale e giorno | 120 giorni, salvo modifiche | Su un'installazione self-hosted, **Conservazione dell'utilizzo della telemetria (giorni)** nell'Admin Dashboard |
 | Incidenti e avvisi risolti, con le loro cronologie, note e file | Finché il progetto non sceglie una durata | **Incidenti → Impostazioni → Conservazione dei dati** e **Avvisi → Impostazioni → Conservazione dei dati**: vedete [Conservazione dei dati](/docs/incidents/settings#conservazione-dei-dati). Su un'installazione self-hosted, **Conserva al massimo** nell'Admin Dashboard sottopone tutti i progetti a un limite |
+| Log di notifica: email, SMS, chiamate, notifiche push, webhook e messaggi WhatsApp, Telegram e dello spazio di lavoro | 30 giorni, salvo modifiche; 3 giorni su OneUptime Cloud | Su un'installazione self-hosted, **Log di notifica** nell'Admin Dashboard |
+| Log di esecuzione: esecuzioni dei flussi di lavoro, esecuzioni delle politiche di reperibilità e gli avvisi che hanno inviato, esecuzioni delle pipeline di dati e log IA | 90 giorni, salvo modifiche; su OneUptime Cloud, 30 giorni, e 90 per le esecuzioni delle pipeline di dati | Su un'installazione self-hosted, **Log di esecuzione** nell'Admin Dashboard |
+| Il controllo dietro ogni incidente, avviso e cambio di stato di un monitor, come lo mostra **Visualizza log** | Per intero per 90 giorni, salvo modifiche, 90 giorni su OneUptime Cloud; poi solo il suo riepilogo: codice di stato, tempo di risposta e criteri soddisfatti | Su un'installazione self-hosted, **Controlli completi** nell'Admin Dashboard |
+| Le attività di codice, le indagini su incidenti e avvisi e le chat di OneUptime AI, con ogni passaggio compiuto dall'IA | 90 giorni, salvo modifiche, 90 giorni su OneUptime Cloud, contati dall'ultimo messaggio di un'attività o di una chat; ciò che è ancora in corso viene conservato, così come un'attività la cui richiesta di pull è aperta o la cui correzione unita è ancora verificata in produzione | Su un'installazione self-hosted, **Attività, indagini e chat** nell'Admin Dashboard |
+| I cambi di stato di ogni monitor, con il controllo dietro ciascuno, e il suo feed | Tutti, salvo modifiche; su OneUptime Cloud, gli elementi del feed per 3 anni | Su un'installazione self-hosted, **Cambi di stato** nell'Admin Dashboard |
+
+### Cronologia di stato dei monitor
+
+Il tempo di attività, le pagine di stato e gli SLO vengono calcolati dai cambi di stato di ogni monitor, quindi vengono conservati tutti finché un amministratore non sceglie una durata in **Cronologia di stato dei monitor** nell'Admin Dashboard: 400 giorni, oppure 2, 3 o 5 anni. Poi, ogni giorno:
+
+- Ogni cambio di stato terminato da più tempo viene eliminato, con il controllo che lo ha causato, e così ogni elemento più vecchio del feed di un monitor.
+- Lo stato attuale di un monitor, e ogni cambio che copre parte degli ultimi 90 giorni, restano sempre, così le pagine di stato, le panoramiche dei monitor e i gruppi di monitor non perdono mai un giorno che mostrano.
+- Ogni durata è più lunga dei 366 giorni che uno SLO può guardare indietro, quindi uno SLO misura lo stesso.
+- Il tempo di attività di un intervallo che inizia prima del cambio più vecchio conservato conta solo il tempo coperto dai cambi conservati, e la sequenza temporale di stato di un monitor inizia da quel cambio.
 
 ## Quanto costa la conservazione
 
@@ -115,7 +130,7 @@ Le sostituzioni della conservazione richiedono l'Edizione Enterprise su un'insta
 :::
 
 :::details Lo spazio su disco torna un giorno dopo la scadenza dei dati
-I record scaduti smettono di comparire in ricerche, grafici ed elenchi appena scadono. Sul disco, log e metriche vengono eliminati alla prima mezzanotte successiva, quindi il loro spazio torna fino a un giorno dopo.
+I record scaduti smettono di comparire in ricerche, grafici ed elenchi appena scadono. Sul disco, log, metriche, tracce, eccezioni e profili vengono eliminati alla prima mezzanotte successiva, quindi il loro spazio torna fino a un giorno dopo.
 :::
 
 ## Passaggi successivi

@@ -1,3 +1,6 @@
+// Apply the parse5 8.1.1+ linear _adoptNodes patch before jsdom parses fragments.
+require("./Parse5CjsBridge");
+
 const JSDOMEnvironment = require("jest-environment-jsdom").default;
 
 class TimezoneEnvironment extends JSDOMEnvironment {

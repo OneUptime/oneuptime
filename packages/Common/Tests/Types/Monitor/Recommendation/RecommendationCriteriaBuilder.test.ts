@@ -582,4 +582,89 @@ describe("RecommendationCriteriaBuilder", () => {
       expect(buildUnhealthy().data?.id).not.toBe(buildUnhealthy().data?.id);
     });
   });
+
+  describe("forecast complements, same-alias bounds, and per-filter overrides", () => {
+    test("getRecoveryFilterType complements ForecastAbove/ForecastBelow and IsEmpty/IsNotEmpty", () => {
+      expect(getRecoveryFilterType(FilterType.ForecastAbove)).toBe(
+        FilterType.ForecastBelow,
+      );
+      expect(getRecoveryFilterType(FilterType.ForecastBelow)).toBe(
+        FilterType.ForecastAbove,
+      );
+      expect(getRecoveryFilterType(FilterType.IsEmpty)).toBe(
+        FilterType.IsNotEmpty,
+      );
+      expect(getRecoveryFilterType(FilterType.IsNotEmpty)).toBe(
+        FilterType.IsEmpty,
+      );
+    });
+
+    test("getRecoveryThreshold computes a dead band for ForecastAbove and ForecastBelow", () => {
+      expect(
+        getRecoveryThreshold({
+          filterType: FilterType.ForecastAbove,
+          value: 100,
+        }),
+      ).toBe(90);
+      expect(
+        getRecoveryThreshold({
+          filterType: FilterType.ForecastBelow,
+          value: 20,
+        }),
+      ).toBe(22);
+    });
+
+    test("two-sided bounds on the same metricAlias keep distinct recovery thresholds", () => {
+      const healthy: MonitorCriteriaInstance = buildHealthyCriteriaInstance({
+        onlineMonitorStatusId: ONLINE_STATUS_ID,
+        metricAlias: "temp",
+        filterType: FilterType.GreaterThanOrEqualTo,
+        value: 10,
+        filterCondition: FilterCondition.All,
+        additionalFilters: [
+          {
+            metricAlias: "temp",
+            filterType: FilterType.LessThanOrEqualTo,
+            value: 90,
+          },
+        ],
+      });
+
+      const filters: Array<CriteriaFilter> =
+        (healthy.data?.filters as Array<CriteriaFilter>) || [];
+      expect(filters).toHaveLength(2);
+      expect(filters[0]!.value).toBe(11);
+      expect(filters[1]!.value).toBe(81);
+    });
+
+    test("additionalFilters honor per-filter recoveryValue and isBinaryMetric without altering the primary filter", () => {
+      const healthy: MonitorCriteriaInstance = buildHealthyCriteriaInstance({
+        onlineMonitorStatusId: ONLINE_STATUS_ID,
+        metricAlias: "battery",
+        filterType: FilterType.GreaterThanOrEqualTo,
+        value: 20,
+        filterCondition: FilterCondition.Any,
+        additionalFilters: [
+          {
+            metricAlias: "on_charger",
+            filterType: FilterType.GreaterThanOrEqualTo,
+            value: 1,
+            isBinaryMetric: true,
+          },
+          {
+            metricAlias: "requests",
+            filterType: FilterType.LessThan,
+            value: 20,
+            recoveryValue: 20,
+          },
+        ],
+      });
+
+      const filters: Array<CriteriaFilter> =
+        (healthy.data?.filters as Array<CriteriaFilter>) || [];
+      expect(filters[0]!.value).toBe(22);
+      expect(filters[1]!.value).toBe(1);
+      expect(filters[2]!.value).toBe(20);
+    });
+  });
 });

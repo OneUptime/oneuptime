@@ -1,0 +1,87 @@
+{{- /*
+  OTLP over gRPC through an ingress controller of yours (ingress.otlpGrpc,
+  #12977): an Ingress of its own, since a controller such as ingress-nginx
+  takes the protocol to its backend (backend-protocol: GRPC) from the whole
+  Ingress, and the one for OneUptime speaks HTTP/1.1 to the gateway. It
+  takes the OTLP gRPC services alone, on the names of the Ingress for
+  OneUptime (ingress.hosts with a host, or host), with its tls, and sends
+  them to the Service that serves them without TLS, the ingest tier's or
+  the app's, as gatewayApi.grpcRoute does. A service's path is
+  /<service>/<method>, so each service is a Prefix path of its own.
+
+  For className nginx it carries what ingress-nginx (backend-protocol GRPC)
+  and F5's NGINX Ingress Controller (grpc-services) need, the 4 MB request
+  cap and the 120 s timeouts of the gateway's own gRPC location;
+  ingress.otlpGrpc.annotations win over them. ingress.annotations are not
+  taken: cert-manager's there would have it order a second certificate for
+  the same Secret. tests/otlp-grpc_test.yaml holds it to it.
+*/}}
+{{- if and (eq (include "oneuptime.ingress.rendered" .) "true") ((.Values.ingress).otlpGrpc).enabled }}
+{{- $ingress := .Values.ingress }}
+{{- $class := include "oneuptime.ingress.class" . }}
+{{- $ingest := eq (include "oneuptime.ingest.enabled" (dict "Values" .Values)) "true" }}
+{{- $serviceName := ternary (printf "%s-ingest" .Release.Name) (printf "%s-app" .Release.Name) $ingest }}
+{{- $servicePort := ternary ((.Values.ingest).ports).grpc ((.Values.app).ports).grpc $ingest | default 4317 | int }}
+{{- $preset := dict }}
+{{- if eq $class "nginx" }}
+{{- $_ := set $preset "nginx.ingress.kubernetes.io/backend-protocol" "GRPC" }}
+{{- $_ = set $preset "nginx.ingress.kubernetes.io/proxy-body-size" "4m" }}
+{{- $_ = set $preset "nginx.ingress.kubernetes.io/proxy-read-timeout" "120" }}
+{{- $_ = set $preset "nginx.ingress.kubernetes.io/proxy-send-timeout" "120" }}
+{{- $_ = set $preset "nginx.org/grpc-services" $serviceName }}
+{{- $_ = set $preset "nginx.org/client-max-body-size" "4m" }}
+{{- $_ = set $preset "nginx.org/proxy-read-timeout" "120s" }}
+{{- $_ = set $preset "nginx.org/proxy-send-timeout" "120s" }}
+{{- else if has $class (list "gce" "gce-internal") }}
+{{- $_ := set $preset "kubernetes.io/ingress.class" $class }}
+{{- end }}
+{{- $annotations := merge (deepCopy ($ingress.otlpGrpc.annotations | default dict)) $preset }}
+{{- $hosts := list }}
+{{- range ($ingress.hosts | default list) }}
+{{- if .host }}
+{{- $hosts = append $hosts .host }}
+{{- end }}
+{{- end }}
+{{- if not $hosts }}
+{{- $hosts = list (include "oneuptime.edge.hostName" .) }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ printf "%s-ingress-otlp-grpc" .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ printf "%s-ingress-otlp-grpc" .Release.Name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  {{- with $annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if and $class (not (has $class (list "gce" "gce-internal"))) }}
+  ingressClassName: {{ $class | quote }}
+  {{- end }}
+  {{- with $ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range $host := $hosts }}
+    - {{- if $host }}
+      host: {{ $host | quote }}
+      {{- end }}
+      http:
+        paths:
+          {{- range (list "trace.v1.TraceService" "metrics.v1.MetricsService" "logs.v1.LogsService" "profiles.v1development.ProfilesService") }}
+          - path: {{ printf "/opentelemetry.proto.collector.%s" . | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $serviceName }}
+                port:
+                  number: {{ $servicePort }}
+          {{- end }}
+    {{- end }}
+{{- end }}

@@ -26,6 +26,10 @@ aiAgent:
   enabled: false
 logs:
   enabled: false
+# eBPF is opt-in in the chart's lightweight default; enable it explicitly here
+# so OBI renders with all of its default chart settings (image, config, env, mounts).
+ebpf:
+  enabled: true
 profiling:
   enabled: true
   # Default 19 Hz; more samples per request make the trace-context match

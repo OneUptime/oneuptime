@@ -53,11 +53,10 @@ const LlmLayout: FunctionComponent<PageComponentProps> = (): ReactElement => {
   return (
     <Page
       /*
-       * The product's name, as the products menu, the trail and the
-       * glossary say it: the page said "AI / LLM Observability" under a
-       * menu entry and a trail of "AI / LLM" (#7474).
+       * The product's name, as the products menu and the trail say it:
+       * LLM Observability (#11669), distinct from OneUptime's own AI features.
        */
-      title="AI / LLM"
+      title="LLM Observability"
       titleRight={<ProductAboutButton product={ProductKey.Llm} />}
       breadcrumbLinks={getLlmBreadcrumbs(path)}
       headerRight={<LlmNavTabs active={getActiveLlmTab(path)} />}

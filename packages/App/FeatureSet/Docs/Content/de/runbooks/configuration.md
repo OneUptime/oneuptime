@@ -31,7 +31,7 @@ flowchart TB
 | Schritttyp | Läuft auf | Wie |
 | --- | --- | --- |
 | Manual | Einer Person | Der Lauf wartet, bis jemand den Schritt abschließt oder überspringt. |
-| JavaScript | Einem Runner | In einer `isolated-vm`-Sandbox. |
+| JavaScript | Einem Runner | In der eigenen JavaScript-Sandbox des Runners. |
 | HTTP request | Dem OneUptime Worker | Ein ausgehender HTTP-Aufruf. |
 | Bash | Einem Runner | `bash -c <script>`. |
 | SSH | Einem Runner | Eine SSH-Verbindung, die das Skript mit bash auf dem Rechner ausführt, angemeldet mit einer geheimen [Variable](/docs/runbooks/variables). |
@@ -46,7 +46,7 @@ Das Verteilungsmodell:
 
 1. Wer den Runbook-Schritt schreibt, wählt beim Schreiben einen Runner aus der Dropdown-Liste.
 2. Wenn der Schritt läuft, fügt der Worker eine Zeile in `RunnerJob` ein, deren `targetAgentId` die ID dieses Runners ist, bei einem Schritt, der keinen gewählt hat, die des Standard-Runners des Projekts, und deren Status `Pending` lautet. Ein JavaScript-Schritt, der keinen gewählt hat, erhält in einem Projekt ohne Standard-Runner, das globale Runner nutzt, stattdessen `runsOnGlobalRunner`.
-3. Genau dieser Runner (und nur er) übernimmt den Job atomar, führt ihn lokal aus — Bash und kubectl über `bash -c <script>`, JavaScript in einer `isolated-vm`-Sandbox, SSH über eine Verbindung zum Rechner, jeweils mit den Variablen eingesetzt, die er nennt — und meldet das Ergebnis zurück. Einen Job mit `runsOnGlobalRunner` darf jeder globale Runner übernehmen.
+3. Genau dieser Runner (und nur er) übernimmt den Job atomar, führt ihn lokal aus — Bash und kubectl über `bash -c <script>`, JavaScript in seiner eigenen JavaScript-Sandbox, SSH über eine Verbindung zum Rechner, jeweils mit den Variablen eingesetzt, die er nennt — und meldet das Ergebnis zurück. Einen Job mit `runsOnGlobalRunner` darf jeder globale Runner übernehmen.
 4. Der Worker setzt das Runbook mit dem Ergebnis fort.
 
 Es gibt kein Umgebungs-Flag `RUNBOOK_BASH_ENABLED` mehr. Ob diese Schritte in einer Installation funktionieren, hängt allein davon ab, ob das Projekt einen verbundenen Runner mit eingeschaltetem **Führt Runbooks aus** hat. Ein JavaScript-Schritt funktioniert auch auf einem globalen Runner.
@@ -87,13 +87,15 @@ Wie Rollen und granulare Berechtigungen zusammenwirken, lesen Sie unter [Benutze
 
 ## Warteschlange & Worker
 
-Runbook-Ausführungen laufen in der BullMQ-Warteschlange `Runbook`. Jeder Worker-Prozess führt bis zu 25 Ausführungen gleichzeitig aus; die Zahl ist im Code festgelegt, nicht über eine Umgebungsvariable.
+Runbook-Ausführungen laufen in der BullMQ-Warteschlange `Runbook`. Jeder Worker-Prozess führt standardmäßig bis zu 25 Ausführungen gleichzeitig aus; setzen Sie `RUNBOOK_CONCURRENCY`, um diesen Wert zu erhöhen oder zu senken.
 
 Wenn ein manueller Schritt über die API abgehakt wird, wird die Ausführung erneut eingereiht, um mit dem nächsten Schritt fortzufahren. Sie wartet als `Scheduled`, bis ein Worker sie wieder übernimmt, und eine eingereihte Ausführung schlägt nie wegen Wartens fehl.
 
+Der Job einer eingereihten Ausführung kann verloren gehen, bevor ein Worker ihn übernimmt: Valkey wurde neu gestartet, ohne seine Daten zu behalten, oder der Job schlug fehl, bevor die Ausführung als „Wird ausgeführt“ markiert wurde. Alle fünf Minuten sucht OneUptime nach dem Job jeder Ausführung, die fünf Minuten oder länger gewartet hat. Ist der Job verschwunden, wird die Ausführung erneut eingereiht, sodass sie innerhalb von zehn Minuten startet, und ihre Seite sagt, wann. Eine Ausführung, deren Job erneut verloren geht, nachdem sie dreimal erneut eingereiht wurde, oder die bis dahin einen Tag gewartet hat, schlägt mit dem Grund fehl, sodass sie den Zeitplan ihres Runbooks nicht mehr aufhält. Eine Ausführung, deren Job noch in der Warteschlange ist, bleibt unangetastet, wie lange sie auch wartet.
+
 ## Härtungshinweise
 
-- **JavaScript, Bash, SSH und kubectl** laufen auf einem Runner-Host, den Sie kontrollieren, nicht auf dem OneUptime Worker. JavaScript läuft in einem eigenen `isolated-vm`-Isolat mit 128 MB Arbeitsspeicher und ohne Zugriff auf Dateisystem oder Prozesse des Runners; es kann mit `axios` HTTP-Anfragen stellen, aber Anfragen an private Netze, Loopback- und Link-Local-Adressen werden abgelehnt. Bash läuft über `bash -c`, mit einem Timeout, das auf dem Runner durchgesetzt wird. Ein JavaScript-Schritt, der keinen wählt, läuft auf dem Standard-Runner des Projekts oder, wenn keiner festgelegt ist, auf einem globalen Runner.
+- **JavaScript, Bash, SSH und kubectl** laufen auf einem Runner-Host, den Sie kontrollieren, nicht auf dem OneUptime Worker. JavaScript läuft in der eigenen JavaScript-Sandbox des Runners, einem separaten Interpreter mit 128 MB Arbeitsspeicher und ohne Zugriff auf Dateisystem oder Prozesse des Runners; es kann mit `axios` HTTP-Anfragen stellen, aber Anfragen an private Netze, Loopback- und Link-Local-Adressen werden abgelehnt. Bash läuft über `bash -c`, mit einem Timeout, das auf dem Runner durchgesetzt wird. Ein JavaScript-Schritt, der keinen wählt, läuft auf dem Standard-Runner des Projekts oder, wenn keiner festgelegt ist, auf einem globalen Runner.
 - **SSH-Schritte** melden sich nur an, wenn der Rechner einen der Host-Schlüssel vorlegt, die der Schritt nennt. Ein Schritt, der keinen nennt, akzeptiert jeden Schlüssel, und seine Ausgabe nennt den, den der Rechner vorgelegt hat, damit Sie ihn im Schritt eintragen können.
 - **HTTP-Schritte** nutzen eine nachsichtige Statusprüfung, sodass eine 4xx- oder 5xx-Antwort als fehlgeschlagener Schritt aufgezeichnet statt als Ausnahme geworfen wird, und die erfasste Ausgabe zeigt, was die Gegenseite tatsächlich zurückgegeben hat. Weiterleitungen werden nicht verfolgt. Der Worker ruft nie Loopback- oder Link-Local-Adressen auf, etwa einen Cloud-Metadaten-Endpunkt; in OneUptime Cloud lehnt er auch private Netzadressen ab, und ein selbst gehostetes OneUptime lehnt sie mit `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` ab.
 - **KI-Schritte** sehen nie private Vorfallnotizen oder Nachrichten aus Slack und Microsoft Teams, und die Ausgabe früherer Schritte wird nach Geheimnissen durchsucht, die geschwärzt werden, bevor sie das Modell erreicht. Eingebettete Bilder und lange kodierte Daten werden aus dem Prompt weggelassen. Siehe [AI](/docs/runbooks/authoring#ai).

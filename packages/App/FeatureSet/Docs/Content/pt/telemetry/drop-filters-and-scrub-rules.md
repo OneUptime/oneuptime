@@ -23,7 +23,7 @@ flowchart TB
     pipelines --> stored["Armazenado, pronto<br/>para pesquisa"]
 ```
 
-- **Eles agem só sobre entradas novas.** Uma regra que você cria ou altera se aplica às entradas que chegam cerca de um minuto depois. As entradas já armazenadas não mudam.
+- **Eles agem só sobre entradas novas.** Uma regra que você cria ou altera se aplica às entradas que chegam alguns segundos depois. As entradas já armazenadas não mudam.
 - **Uma entrada descartada se foi.** Nenhuma pesquisa, gráfico, monitor ou regra de gravação a vê, e nenhuma exceção é criada a partir dela. No OneUptime Cloud, ela também não é cobrada.
 - **Cada lista roda em ordem.** Arraste as linhas de uma lista para mudar a ordem. Só os filtros e as regras habilitados rodam.
 
@@ -50,7 +50,7 @@ Clique em **Criar: Log Descarte Filtro**, ou em **Criar: Trace Descarte Filtro**
 Em **Ação**, mantenha **Descartar** para jogar fora cada entrada correspondente, ou escolha **Amostra** e informe a **Porcentagem de amostragem** a manter, de 1 a 99. Depois crie o filtro.
 :::
 
-O filtro começa a descartar em até um minuto. Para salvá-lo sem descartar nada ainda, desative **Habilitado** em **Avançado** antes de criá-lo.
+O filtro começa a descartar em poucos segundos. Para salvá-lo sem descartar nada ainda, desative **Habilitado** em **Avançado** antes de criá-lo.
 
 > [!WARNING]
 > Uma entrada descartada não pode ser recuperada. Mantenha a consulta de um filtro restrita, e acompanhe a contagem **Descartadas** dele depois de criá-lo.

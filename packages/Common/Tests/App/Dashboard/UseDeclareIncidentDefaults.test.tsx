@@ -80,6 +80,7 @@ describe("useDeclareIncidentDefaults", () => {
       _id: true,
       notifyStatusPageSubscribersOfNewIncidentsByDefault: true,
       startIncidentsDeclaredByHandAcknowledged: true,
+      requireOnCallPolicyWhenDeclaringIncident: true,
     });
   });
 
@@ -94,6 +95,7 @@ describe("useDeclareIncidentDefaults", () => {
       isLoading: true,
       isNotifyTickedByDefault: true,
       isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
     });
   });
 
@@ -102,6 +104,7 @@ describe("useDeclareIncidentDefaults", () => {
       isLoading: false,
       isNotifyTickedByDefault: true,
       isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
     });
   });
 
@@ -110,6 +113,7 @@ describe("useDeclareIncidentDefaults", () => {
       projectWith({
         notifyStatusPageSubscribersOfNewIncidentsByDefault: false,
         startIncidentsDeclaredByHandAcknowledged: true,
+        requireOnCallPolicyWhenDeclaringIncident: true,
       }) as never,
     );
 
@@ -117,6 +121,7 @@ describe("useDeclareIncidentDefaults", () => {
       isLoading: false,
       isNotifyTickedByDefault: false,
       isDeclaredByHandAcknowledged: true,
+      isOnCallPolicyRequired: true,
     });
   });
 
@@ -127,6 +132,7 @@ describe("useDeclareIncidentDefaults", () => {
       isLoading: false,
       isNotifyTickedByDefault: true,
       isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
     });
   });
 
@@ -137,6 +143,7 @@ describe("useDeclareIncidentDefaults", () => {
       isLoading: false,
       isNotifyTickedByDefault: true,
       isDeclaredByHandAcknowledged: false,
+      isOnCallPolicyRequired: false,
     });
     expect(getItemSpy).not.toHaveBeenCalled();
   });

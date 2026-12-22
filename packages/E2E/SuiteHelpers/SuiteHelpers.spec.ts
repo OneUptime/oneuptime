@@ -11,9 +11,12 @@ import {
 } from "./DrawnBoxes";
 import {
   boxesInOneFrame,
+  firstLineOf,
   FrameBox,
   joinPiecesByLine,
   lineBoxesInOneFrame,
+  wordBoxesInOneFrame,
+  wordsOf,
 } from "./Frames";
 import {
   dashboardLocalesIn,
@@ -37,6 +40,12 @@ import {
   QUIET_DASH,
 } from "./QuietDash";
 import { expectNoSidewaysScroll, sidewaysScrollOf } from "./PageFit";
+import {
+  AxeViolation,
+  axeViolations,
+  expectNoAxeViolations,
+  SHARED_UI_AXE_RULES,
+} from "./Axe";
 
 /*
  * The helpers every focused suite shares, on pages written here: no fixture
@@ -274,6 +283,127 @@ test.describe("boxesInOneFrame", () => {
     await page.setContent("<!doctype html><html><body></body></html>");
 
     expect(await boxesInOneFrame([])).toEqual([]);
+  });
+});
+
+test.describe("wordBoxesInOneFrame", () => {
+  test("reads elements and words at the same moment, while they move", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setContent(`<!doctype html>
+<html><body style="margin:0">
+  <div id="rail" style="position:absolute;left:0;top:0;width:300px;font:16px/20px monospace">
+    <div id="row" style="width:240px;padding-left:20px">hello world</div>
+  </div>
+  <script>
+    const rail = document.getElementById("rail");
+    const started = performance.now();
+    const move = () => {
+      rail.style.left = Math.round((performance.now() - started) / 4) % 500 + "px";
+      requestAnimationFrame(move);
+    };
+    requestAnimationFrame(move);
+  </script>
+</body></html>`);
+
+    const row: Locator = page.locator("#row");
+
+    for (let read: number = 0; read < 10; read++) {
+      const [rowBox, allWords, hello, world] = (await wordBoxesInOneFrame([
+        row,
+        wordsOf(row),
+        wordsOf(row, "hello"),
+        wordsOf(row, "world"),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
+
+      expect(Math.abs(allWords.x - (rowBox.x + 20))).toBeLessThanOrEqual(1);
+      expect(Math.abs(hello.x - allWords.x)).toBeLessThanOrEqual(1);
+      expect(world.x).toBeGreaterThan(hello.x + hello.width);
+      expect(
+        Math.abs(world.x + world.width - (allWords.x + allWords.width)),
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("measures all visible words (ignoring .sr-only) and the first line of wrapped text", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setContent(`<!doctype html>
+<html><head><style>
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+</style></head>
+<body style="margin:0">
+  <div id="row" style="width:320px;font:16px/24px monospace">
+    <span class="sr-only">hidden prefix</span>
+    <span id="visible">Short label</span>
+  </div>
+  <div id="wrap" style="width:10ch;font:16px/24px monospace">
+    <span class="sr-only">Step 1:</span>
+    first line wraps onto second
+  </div>
+</body></html>`);
+
+    const [rowBox, rowWords, visibleSpan, wrapBox, wrapFirst] =
+      (await wordBoxesInOneFrame([
+        page.locator("#row"),
+        wordsOf(page.locator("#row")),
+        page.locator("#visible"),
+        page.locator("#wrap"),
+        firstLineOf(page.locator("#wrap")),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
+
+    // Visible words stop where the label stops, well before the full row's end.
+    expect(rowWords.x + rowWords.width).toBeLessThan(rowBox.x + rowBox.width);
+    expect(Math.abs(rowWords.x - visibleSpan.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rowWords.width - visibleSpan.width)).toBeLessThanOrEqual(1);
+
+    // First line sits at the top of the wrapped block, shorter than the full block.
+    expect(wrapBox.height).toBeGreaterThan(wrapFirst.height * 1.5);
+    expect(Math.abs(wrapFirst.y - wrapBox.y)).toBeLessThanOrEqual(6);
+  });
+
+  test("fails when a requested word is missing or an element is not displayed, and returns [] for []", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setContent(`<!doctype html>
+<html><body>
+  <div id="shown">present words</div>
+  <div id="hidden" style="display:none">gone</div>
+</body></html>`);
+
+    expect(await wordBoxesInOneFrame([])).toEqual([]);
+
+    const missingFailure: string = await wordBoxesInOneFrame([
+      wordsOf(page.locator("#shown"), "absent"),
+    ]).then(
+      (): string => {
+        return "it passed";
+      },
+      (error: Error): string => {
+        return error.message;
+      },
+    );
+    expect(missingFailure).toContain('"absent" is not in the element');
+
+    const hiddenFailure: string = await wordBoxesInOneFrame([
+      page.locator("#shown"),
+      wordsOf(page.locator("#hidden")),
+    ]).then(
+      (): string => {
+        return "it passed";
+      },
+      (error: Error): string => {
+        return error.message;
+      },
+    );
+    expect(hiddenFailure).toContain("not displayed");
+    expect(hiddenFailure).toContain("#hidden");
   });
 });
 
@@ -1678,5 +1808,125 @@ test.describe("drawnTextOf, heardTextOf and expectQuietDash", () => {
     expect(await failureOfQuietDash(page.locator("#worded"))).toContain(
       "is heard as",
     );
+  });
+});
+
+/*
+ * axeViolations runs axe's rules on the part of a page it is given (#10297).
+ * Each rule the shared UI is held to is planted once, beside a part that
+ * breaks none, so a helper that ran no rule, ran them on the wrong part or
+ * lost what they found would pass every suite that leans on it.
+ */
+function brokenByEveryRule(): string {
+  return `<!doctype html>
+<html lang="en"><head><title>axe</title></head><body>
+<main>
+  <section id="broken">
+    <ul role="menu"><li>No menu item in this menu</li></ul>
+    <nav aria-label="Pages"><a href="#one">One</a></nav>
+    <nav aria-label="Pages"><a href="#two">Two</a></nav>
+    <button type="button">Open <a href="#inside">a link inside a button</a></button>
+    <div role="made-up">A role ARIA does not have</div>
+    <button type="button" role="heading" aria-level="2">A button as a heading</button>
+    <button type="button"></button>
+    <a href="#nameless"></a>
+  </section>
+  <section id="sound">
+    <ul role="menu" aria-label="Actions"><li role="menuitem" tabindex="-1">Rename</li></ul>
+    <nav aria-label="Trail"><a href="#home">Home</a></nav>
+    <button type="button">Save</button>
+    <a href="#docs">Documentation</a>
+  </section>
+</main>
+</body></html>`;
+}
+
+test.describe("axeViolations", () => {
+  test("finds each rule the shared UI is held to, broken where it was planted", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setContent(brokenByEveryRule());
+
+    const violations: Array<AxeViolation> = await axeViolations(page, {
+      include: ["#broken"],
+    });
+    const rules: Array<string> = violations
+      .map((violation: AxeViolation): string => {
+        return violation.rule;
+      })
+      .sort();
+
+    expect(rules).toEqual([...SHARED_UI_AXE_RULES].sort());
+    // Each says where, as a selector that finds the planted element.
+    for (const violation of violations) {
+      expect(violation.help).not.toBe("");
+      expect(violation.targets.length).toBeGreaterThan(0);
+      for (const target of violation.targets) {
+        expect(
+          await page.evaluate((selector: string): boolean => {
+            return Boolean(
+              document.querySelector(selector)?.closest("#broken"),
+            );
+          }, target),
+          `${violation.rule} at ${target}`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  test("reads only the part it is given: the sound part breaks no rule", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setContent(brokenByEveryRule());
+
+    expect(await axeViolations(page, { include: ["#sound"] })).toEqual([]);
+    await expectNoAxeViolations(page, { include: ["#sound"] });
+    // Left out of a part it is given, a broken one is not read either.
+    expect(
+      await axeViolations(page, { include: ["main"], exclude: ["#broken"] }),
+    ).toEqual([]);
+  });
+
+  test("runs only the rules it is asked for", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setContent(brokenByEveryRule());
+
+    const violations: Array<AxeViolation> = await axeViolations(page, {
+      include: ["#broken"],
+      rules: ["button-name"],
+    });
+
+    expect(
+      violations.map((violation: AxeViolation): string => {
+        return violation.rule;
+      }),
+    ).toEqual(["button-name"]);
+  });
+
+  test("expectNoAxeViolations fails naming the rule and the element", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setContent(brokenByEveryRule());
+
+    const failure: string = await failureOf(
+      expectNoAxeViolations(page, {
+        include: ["#broken"],
+        rules: ["link-name"],
+        message: "the planted page",
+      }),
+    );
+
+    expect(failure).toContain("the planted page");
+    expect(failure).toContain("link-name");
+    expect(failure).toContain("#nameless");
   });
 });

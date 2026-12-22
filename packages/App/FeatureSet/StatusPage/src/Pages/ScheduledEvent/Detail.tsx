@@ -124,8 +124,16 @@ export const getScheduledEventEventItem: GetScheduledEventEventItemFunction = (
     props.scheduledMaintenanceStates || [];
   /// get timeline.
 
-  let currentStateStatus: string = "";
-  let currentStatusColor: Color = Green;
+  let currentStateStatus: string = scheduledMaintenance
+    .currentScheduledMaintenanceState?.name
+    ? translateStatusName(
+        StateListType.ScheduledMaintenanceState,
+        scheduledMaintenance.currentScheduledMaintenanceState.name,
+      )
+    : "";
+  let currentStatusColor: Color =
+    scheduledMaintenance.currentScheduledMaintenanceState?.color || Green;
+  let latestStateTimelineDate: Date | null = null;
 
   const timeline: Array<TimelineItem> = [];
 
@@ -255,7 +263,16 @@ export const getScheduledEventEventItem: GetScheduledEventEventItemFunction = (
             .color || Gray500,
       });
 
-      if (!currentStateStatus) {
+      const timelineDate: Date =
+        scheduledMaintenanceEventstateTimeline?.startsAt ||
+        (scheduledMaintenanceEventstateTimeline?.createdAt as Date);
+
+      if (
+        !scheduledMaintenance.currentScheduledMaintenanceState?.name &&
+        (!latestStateTimelineDate ||
+          OneUptimeDate.isAfter(timelineDate, latestStateTimelineDate))
+      ) {
+        latestStateTimelineDate = timelineDate;
         currentStateStatus = translateStatusName(
           StateListType.ScheduledMaintenanceState,
           scheduledMaintenanceEventstateTimeline.scheduledMaintenanceState
@@ -391,11 +408,15 @@ const Overview: FunctionComponent<PageComponentProps> = (
       const eventId: string | undefined =
         Navigation.getLastParamAsObjectID().toString();
 
-      const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
+      /*
+       * Read with GET (#12391): a page for everyone answers with an ETag
+       * that the browser, and any cache in front of OneUptime, keeps for a
+       * few seconds; a page that is not is answered no-store, kept by none.
+       */
+      const response: HTTPResponse<JSONObject> = await API.get<JSONObject>({
         url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
           `/scheduled-maintenance-events/${id.toString()}/${eventId}`,
         ),
-        data: {},
         headers: API.getDefaultHeaders(),
       });
 

@@ -8,7 +8,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * How Data Security's pages read, as its UI review left them: every list
@@ -547,35 +547,29 @@ test.describe("the Overview", () => {
       // Today's date is the last one written, at the chart's far end.
       await expect(labels.last()).toHaveText(chartCase.lastDate);
 
-      const chart: { left: number; right: number } = await card.evaluate(
-        (element: Element): { left: number; right: number } => {
-          const box: DOMRect = element.getBoundingClientRect();
-          return { left: box.left, right: box.right };
-        },
-      );
+      const labelLocators: Array<Locator> = await labels.all();
+      const [chartBox, ...labelBoxes] = (await boxesInOneFrame([
+        card,
+        ...labelLocators,
+      ])) as [FrameBox, ...Array<FrameBox>];
+      const chart: { left: number; right: number } = {
+        left: chartBox.x,
+        right: chartBox.x + chartBox.width,
+      };
 
       // Left to right as drawn: a Persian chart runs from right to left.
-      const boxes: Array<{ left: number; right: number }> = (
-        await labels.evaluateAll(
+      const boxes: Array<{ left: number; right: number }> = labelBoxes
+        .map((drawn: FrameBox): { left: number; right: number } => {
+          return { left: drawn.x, right: drawn.x + drawn.width };
+        })
+        .sort(
           (
-            elements: Array<Element>,
-          ): Array<{ left: number; right: number }> => {
-            return elements.map(
-              (element: Element): { left: number; right: number } => {
-                const box: DOMRect = element.getBoundingClientRect();
-                return { left: box.left, right: box.right };
-              },
-            );
+            a: { left: number; right: number },
+            b: { left: number; right: number },
+          ): number => {
+            return a.left - b.left;
           },
-        )
-      ).sort(
-        (
-          a: { left: number; right: number },
-          b: { left: number; right: number },
-        ): number => {
-          return a.left - b.left;
-        },
-      );
+        );
 
       for (const box of boxes) {
         expect(box.left).toBeGreaterThanOrEqual(chart.left - 1);

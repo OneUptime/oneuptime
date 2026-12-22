@@ -23,6 +23,7 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import { APP_API_URL } from "Common/UI/Config";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -245,20 +246,16 @@ const ExceptionAIAssistance: FunctionComponent<ComponentProps> = (
 
   const hasActiveTask: boolean = tasks.some(isAITaskActive);
 
-  // Terminal tasks never change again — only poll while one is active.
-  useEffect(() => {
-    if (!hasActiveTask) {
-      return;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      void fetchTasks();
-    }, AI_TASK_POLL_INTERVAL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
-  }, [hasActiveTask, fetchTasks]);
+  /*
+   * Terminal tasks never change again: only while one is active are the
+   * tasks read again, every 5 seconds - paused while the tab is hidden, and
+   * read once on coming back (#12692). A read still on its way is left to
+   * land.
+   */
+  useVisibilityAwareInterval(
+    fetchTasks,
+    hasActiveTask ? AI_TASK_POLL_INTERVAL_MS : null,
+  );
 
   const navigateToTask: (taskId: string) => void = (taskId: string): void => {
     Navigation.navigate(

@@ -72,7 +72,7 @@ Under them, **Overview** names each recommended rule your project does not have 
 | Fortinet FortiGate | IPS and antivirus findings, denied traffic, VPN and administrator sign-ins, and configuration changes from FortiGate's own syslog |
 | Cisco ASA | Denied connections, threat detection and IPS findings, VPN and administrator sign-ins, and commands from Cisco ASA and Firepower Threat Defense |
 | Kubernetes audit logs | Changes to the cluster, shells opened in pods, secrets read and refused requests |
-| Web attacks | Requests in a web server's access log that try SQL injection, path traversal or Log4Shell, requests for sensitive files such as `/.env` or `/.git/config` that your site refused or does not have, and a file that holds secrets your site served |
+| Web attacks | Requests in a web server's or HAProxy's access log that try SQL injection, path traversal or Log4Shell, requests for sensitive files such as `/.env` or `/.git/config` that your site refused or does not have, and a file that holds secrets your site served |
 
 Your logs stay as they are. Only the lines that matter for security become events: never every page a web server served, or every read of an API.
 

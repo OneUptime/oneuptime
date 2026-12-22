@@ -178,7 +178,7 @@ OneUptime читает метаданные подов, метки, образы
 
 Каждые 5 минут контейнеры каждого подключённого хоста Docker или Podman классифицируются по образу тем же способом, затем группируются и фильтруются по их именам и меткам Compose, Swarm и Testcontainers, но никогда по команде, которую они выполняют (см. ниже). Контейнеры одного сервиса Compose (по меткам проекта и сервиса Compose) или одного сервиса Swarm — это одна база данных с несколькими участниками, и её рабочая нагрузка — этот сервис (`Compose service/<project>-<service>`, `Swarm service/<service>`). Любой другой контейнер — это отдельная база данных под своим точным именем (`Container/<name>`), поэтому `redis-6379` и `redis-6380` остаются двумя. Testcontainers, разовые запуски `docker compose run`, контейнеры, которые kubelet запускает на узле Docker (обнаружение Kubernetes находит их как поды), и контейнеры, работающие меньше 10 минут, никогда не становятся базами данных. Возраст контейнера — это время его работы, поэтому контейнер, который уже проработал столько, становится базой данных при первом запуске после установки агента. **Экземпляры** подсчитывает работающие контейнеры, а страница каждого контейнера ссылается обратно на его базу данных (**Open database**). Хост, зарегистрированный дважды под одним именем, читается один раз, через регистрацию, замеченную последней.
 
-Агент отправляет эти метки вместе с метриками каждого контейнера, когда его `otel-collector-config.yaml` их копирует (`container_labels_to_metric_labels`). Более старый агент Docker или Podman этого не делает: обновите его, иначе каждый контейнер будет отдельной базой данных, включая запуски Testcontainers и разовые запуски.
+Агент отправляет эти метки вместе с метриками каждого контейнера, когда его `otel-collector-config.yaml` их копирует (`container_labels_to_resource_attributes`). Более старый агент Docker или Podman этого не делает: обновите его, иначе каждый контейнер будет отдельной базой данных, включая запуски Testcontainers и разовые запуски.
 
 В отличие от Kubernetes, командная строка контейнера никогда не читается (агенты её не отправляют, так как в ней могут быть секреты), поэтому долго работающий клиентский или отладочный контейнер из образа базы данных (`sleep infinity`, цикл `psql` или `redis-cli`) становится базой данных, проработав 10 минут. Заархивируйте его, чтобы убрать: база данных, которую заархивировал человек, остаётся в архиве. Если её не трогать, она [архивируется автоматически](#жизненный-цикл-архивирование-и-хранение) через 7 дней после остановки контейнера.
 
@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | URL вашего экземпляра OneUptime (например, `https://oneuptime.com` или ваш собственный хост) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма из **Настройки проекта → Телеметрия и APM → Ключи приёма** |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из **Настройки проекта → Телеметрия и APM → Ключи приёма** |
 | `DATABASE_SYSTEM` | Да | Движок, проставляется как `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` или `memcached`. `install.sh` принимает распространённые написания и скачивает соответствующую конфигурацию |
 | `DATABASE_ENDPOINT` | Да | `host:port`, к которому подключается агент. Используйте `host.docker.internal:<port>`, когда агент работает на машине базы данных (см. [Устранение неполадок](#устранение-неполадок), если подключение отклоняется). Для Elasticsearch / OpenSearch это URL: `http://host:9200` или `https://` для TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | Хост из `DATABASE_ENDPOINT` отдельно; приёмник SQL Server принимает хост и порт раздельно. Его записывает `install.sh` |
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## ИИ-агент
 
-`docker-compose.yml` агента Database Agent также запускает **ИИ-агент баз данных**, сервис `oneuptime-database-ai-agent` (образ `oneuptime/resource-ai-agent:release`). Пока OneUptime AI расследует инцидент или оповещение по этой базе данных, она запрашивает у агента диагностику (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) и, только если вы это разрешите, применяет исправление: отменяет один выполняющийся запрос или завершает один сеанс. `db` — это не SQL: каждая команда — одна операция из фиксированного каталога, которую агент выполняет через собственный драйвер движка в сеансе только для чтения с ограничением времени на каждую инструкцию. OneUptime AI никогда не пишет SQL, команды Redis или код оболочки MongoDB, а текст запросов возвращается с каждым литералом, заменённым на `?`.
+`docker-compose.yml` агента Database Agent также запускает **ИИ-агент баз данных**, сервис `oneuptime-database-ai-agent` (образ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Пока OneUptime AI расследует инцидент или оповещение по этой базе данных, она запрашивает у агента диагностику (`db sessions --limit 20`, `db long-queries --min-seconds 30`, `db locks`, `db replication`, `db settings work_mem`) и, только если вы это разрешите, применяет исправление: отменяет один выполняющийся запрос или завершает один сеанс. `db` — это не SQL: каждая команда — одна операция из фиксированного каталога, которую агент выполняет через собственный драйвер движка в сеансе только для чтения с ограничением времени на каждую инструкцию. OneUptime AI никогда не пишет SQL, команды Redis или код оболочки MongoDB, а текст запросов возвращается с каждым литералом, заменённым на `?`.
 
 - **ИИ-расследования включены по умолчанию.** Как только агент подключается, OneUptime AI расследует с его помощью инциденты и оповещения по этой базе данных, а **Обзор** базы данных показывает статус агента. Чтобы отключить это, задайте `ONEUPTIME_AI_INVESTIGATION=false` там, где работает агент (как это сделать, показывает **Изменить** в разделе **Что может делать ИИ** на странице ИИ-агента), или не устанавливайте агента.
 - Он поддерживает PostgreSQL, MySQL (а также MariaDB и Percona Server), Redis (а также Valkey, KeyDB и Dragonfly) и MongoDB. Для SQL Server, Oracle, Elasticsearch / OpenSearch и Memcached он ничего не выполняет и сообщает об этом на странице **ИИ → ИИ-агент** базы данных.
@@ -483,7 +483,7 @@ sudo systemctl enable --now oneuptime-database-agent
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -507,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.166.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -711,7 +711,6 @@ service:
 
 | Переменная | По умолчанию | Что она определяет |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Сколько запросов нужно конечной точке в 15-минутном окне, которое просматривает каждый 10-минутный запуск, прежде чем трассировки создадут для неё базу данных (спаны подключения, такие как `pg.connect`, не считаются) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Сколько активных неархивированных обнаруженных баз данных может быть у проекта, прежде чем трассировки, Kubernetes, Docker, Podman и коллекторы перестанут создавать новые. Исключение только для баз данных, созданных вручную; `0` отключает автоматическое создание |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Сколько дней нетронутая обнаруженная база данных может оставаться невидимой, прежде чем будет архивирована (минимум 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Сколько минут коллектор может молчать, прежде чем Engine metrics покажет Отключено (минимум 10): не меньше этого после последних данных и примерно до 12 минут сверх того (см. [Жизненный цикл](#жизненный-цикл-архивирование-и-хранение)) |

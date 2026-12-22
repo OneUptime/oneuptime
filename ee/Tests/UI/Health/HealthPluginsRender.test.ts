@@ -69,7 +69,6 @@ const HEALTH_KEYS: Array<string> = [
   "HealthQueues",
   "HealthPostgres",
   "HealthRedis",
-  "HealthLogs",
   "HealthTelemetry",
   "HealthQueryConsole",
   "HealthClickhouseCluster",
@@ -77,13 +76,13 @@ const HEALTH_KEYS: Array<string> = [
 
 /*
  * What each screen's first state shows: while its request is outstanding,
- * the skeleton of the content it waits for (#9220) - the overview's stat
- * tiles, the queues' table, a cluster's names and values - or, for the
+ * the skeleton of the content it waits for (#9220) - the overview's live
+ * figures, the queues' table, a cluster's names and values - or, for the
  * screens that render before any request, a piece of their own content. An
  * import or render failure unmounts the tree, so it can never satisfy this.
  */
 const FIRST_STATE_SKELETON: Record<string, string> = {
-  HealthOverview: "stat-tiles-skeleton",
+  HealthOverview: "health-tile-figure-loading",
   HealthQueues: "table-skeleton",
   HealthPostgres: "detail-skeleton",
   HealthRedis: "detail-skeleton",
@@ -91,7 +90,6 @@ const FIRST_STATE_SKELETON: Record<string, string> = {
 };
 
 const FIRST_STATE_TEXT: Record<string, string> = {
-  HealthLogs: "Diagnostic logs",
   HealthTelemetry: "By signal",
   HealthQueryConsole: "PostgreSQL",
 };

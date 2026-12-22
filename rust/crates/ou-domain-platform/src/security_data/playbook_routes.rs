@@ -1,0 +1,805 @@
+//! SecurityPlaybookRunAPI approval, rejection, readout, and containment undo handlers.
+
+use super::*;
+use crate::dashboards_integrations::dashboard_pg_service;
+use crate::security_data_hooks::network_address_block::parse as parse_address_block;
+use crate::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
+use crate::security_data_hooks::security_case_step_checks::request_check as request_case_step_check;
+use crate::security_playbook_containment::{undo_containment_target, ContainmentAction};
+use crate::security_playbook_decision::{decide_step, nudge_ai_look_now, StepDecision};
+use crate::state::{PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget};
+use crate::{
+    assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
+    assert_table_permission, PlatformError, RequestHeaders,
+};
+use axum::extract::{Path, State};
+use axum::Json;
+use chrono::Utc;
+use ou_config::EnvSource;
+use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::DatabaseRequestType;
+use ou_markdown::{FeedMarkdown, MarkdownArg};
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::collections::HashSet;
+use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// SecurityPlaybookRunAPI (Two-Person Rule, Target Narrowing, Atomic CAS, Undo)
+// ============================================================================
+
+pub(super) async fn playbook_run_approve(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(run_id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Json<Value>, PlatformError> {
+    decide_playbook_run(
+        &state,
+        &headers,
+        &run_id,
+        true,
+        body.map(|b| b.0).unwrap_or_else(|| json!({})),
+    )
+    .await
+}
+
+pub(super) async fn playbook_run_reject(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(run_id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Json<Value>, PlatformError> {
+    decide_playbook_run(
+        &state,
+        &headers,
+        &run_id,
+        false,
+        body.map(|b| b.0).unwrap_or_else(|| json!({})),
+    )
+    .await
+}
+
+async fn decide_playbook_run(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    run_id: &str,
+    approved: bool,
+    body: Value,
+) -> Result<Json<Value>, PlatformError> {
+    let (principal, user_id, project_id) = assert_authenticated_project_member(headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
+    assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Update,
+        "Approving or rejecting a playbook step takes a role that can run playbooks.",
+    )?;
+
+    // On PostgreSQL, the run's own decision, which a press in Slack or Microsoft Teams makes too.
+    if let (Some(pool), Ok(project_uuid), Ok(run_uuid), Ok(user_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(run_id.trim()),
+        Uuid::parse_str(user_id.trim()),
+    ) {
+        let comment: String = body
+            .get("comment")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().chars().take(APPROVAL_COMMENT_MAX_LENGTH).collect())
+            .unwrap_or_default();
+        let targets: Option<Vec<String>> = match body.get("targets") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(items)) => Some(
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_owned)
+                            .ok_or_else(|| {
+                                PlatformError::BadData(
+                                    "Each target in targets must be a non-empty string."
+                                        .to_string(),
+                                )
+                            })
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            Some(_) => {
+                return Err(PlatformError::BadData(
+                    "targets must be an array of target values.".to_string(),
+                ));
+            }
+        };
+        let audit_props = headers.props().ok();
+        let audit = state.hooked_service.as_deref().zip(audit_props);
+        let decided = decide_step(
+            pool,
+            state.workspace_messaging(),
+            &StepDecision {
+                project_id: project_uuid,
+                run_id: run_uuid,
+                user_id: user_uuid,
+                approved,
+                comment: &comment,
+                targets: targets.as_deref(),
+                expected: None,
+                from: None,
+                audit,
+            },
+        )
+        .await?;
+        return Ok(Json(json!({
+            "runId": run_id,
+            "decision": if approved { "Approved" } else { "Rejected" },
+            "status": decided.status,
+            "keptTargets": decided.kept,
+        })));
+    }
+
+    let mut run = state
+        .store
+        .get_playbook_run(&project_id, run_id)
+        .await?
+        .ok_or_else(|| PlatformError::NotFound("Playbook run not found.".to_string()))?;
+
+    if run.status != PlaybookRunStatus::WaitingForApproval {
+        return Err(PlatformError::BadData(
+            "This run is not waiting for an approval: somebody may have decided already."
+                .to_string(),
+        ));
+    }
+
+    // Two-person rule: the starter of the run cannot self-approve!
+    if approved && run.triggered_by_user_id == user_id {
+        return Err(PlatformError::BadData(
+            SELF_APPROVAL_REFUSED_MESSAGE.to_string(),
+        ));
+    }
+
+    let comment = body
+        .get("comment")
+        .and_then(Value::as_str)
+        .map(|s| {
+            s.trim()
+                .chars()
+                .take(APPROVAL_COMMENT_MAX_LENGTH)
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+
+    let expected_version = run.version;
+    let step_idx = run.current_step_index;
+    let step = run.step_results.get_mut(step_idx).ok_or_else(|| {
+        PlatformError::BadData("The step waiting for approval is missing.".to_string())
+    })?;
+
+    let mut kept_ordered: Vec<String> = Vec::new();
+
+    if approved {
+        // Target narrowing ONLY: approver may leave targets out, NEVER add new ones!
+        let proposed: HashSet<String> = step.targets.iter().map(|t| t.value.clone()).collect();
+        let kept_set: HashSet<String> = match body.get("targets") {
+            None | Some(Value::Null) => proposed.clone(),
+            Some(Value::Array(arr)) => {
+                let mut set = HashSet::new();
+                for item in arr {
+                    let Some(val) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        return Err(PlatformError::BadData(
+                            "Each target in targets must be a non-empty string.".to_string(),
+                        ));
+                    };
+                    if !proposed.contains(val) {
+                        return Err(PlatformError::BadData(format!(
+                            "Approver cannot add target \"{val}\": only proposed targets may be kept."
+                        )));
+                    }
+                    set.insert(val.to_string());
+                }
+                if set.is_empty() && !proposed.is_empty() {
+                    return Err(PlatformError::BadData(
+                        "Keep at least one target to approve, or reject the step instead."
+                            .to_string(),
+                    ));
+                }
+                set
+            }
+            Some(_) => {
+                return Err(PlatformError::BadData(
+                    "targets must be an array of target values.".to_string(),
+                ));
+            }
+        };
+
+        for target in &mut step.targets {
+            if kept_set.contains(&target.value) {
+                // Approved targets stay Pending until the playbook engine actually runs them!
+                target.state = "Pending".to_string();
+                kept_ordered.push(target.value.clone());
+            } else {
+                target.state = "Skipped".to_string();
+            }
+        }
+        step.kept_targets = kept_ordered.clone();
+        step.decision = Some("Approved".to_string());
+        step.decided_by_user_id = Some(user_id.clone());
+        step.decision_comment = (!comment.is_empty()).then_some(comment.clone());
+        run.status = PlaybookRunStatus::Queued;
+    } else {
+        for target in &mut step.targets {
+            target.state = "Skipped".to_string();
+        }
+        step.kept_targets.clear();
+        step.decision = Some("Rejected".to_string());
+        step.decided_by_user_id = Some(user_id.clone());
+        step.decision_comment = (!comment.is_empty()).then_some(comment.clone());
+        run.status = PlaybookRunStatus::Rejected;
+    }
+
+    // A store without PostgreSQL (a test's): the run as a whole, compared and set.
+    let swapped = state
+        .store
+        .cas_playbook_run(
+            expected_version,
+            PlaybookRunStatus::WaitingForApproval,
+            run.clone(),
+        )
+        .await?;
+
+    if !swapped {
+        return Err(PlatformError::BadData(
+            "Somebody decided on this step a moment ago. Refresh to see what they chose."
+                .to_string(),
+        ));
+    }
+
+    Ok(Json(json!({
+        "runId": run_id,
+        "decision": if approved { "Approved" } else { "Rejected" },
+        "status": run.status,
+        "keptTargets": kept_ordered,
+    })))
+}
+
+pub(super) async fn playbook_run_approval_readout(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(run_id): Path<String>,
+) -> Result<Json<Value>, PlatformError> {
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Read,
+        "Reading a playbook step's approval takes a role that can read security cases.",
+    )?;
+    let run = state
+        .store
+        .get_playbook_run(&project_id, &run_id)
+        .await?
+        .ok_or_else(|| PlatformError::NotFound("Playbook run not found.".to_string()))?;
+    let standing = match run.status {
+        PlaybookRunStatus::WaitingForApproval => "Waiting",
+        PlaybookRunStatus::Rejected => "Rejected",
+        PlaybookRunStatus::Queued | PlaybookRunStatus::Completed => "Approved",
+        _ => "No Longer Waiting",
+    };
+    let step = run.step_results.get(run.current_step_index);
+    Ok(Json(json!({
+        "runId": run.id,
+        "playbookName": run.playbook_name,
+        "stepIndex": run.current_step_index,
+        "stepId": step.map(|s| s.step_id.as_str()).unwrap_or(""),
+        "standing": standing,
+        "targets": step.map(|s| &s.targets),
+    })))
+}
+
+/// How many times an undo is written before it gives up on a run that keeps
+/// changing, as SecurityPlaybookRunDecision's UNDO_WRITE_ATTEMPTS.
+const UNDO_WRITE_ATTEMPTS: usize = 3;
+
+/// A run the engine has queued or is running: nothing of it may be undone.
+fn is_in_flight(status: PlaybookRunStatus) -> bool {
+    matches!(
+        status,
+        PlaybookRunStatus::Queued | PlaybookRunStatus::Running
+    )
+}
+
+/// Whether a target's stored state represents a completed containment (`"Done"` in Node's
+/// `SecurityPlaybookStepResult.ts` or legacy `"Contained"`).
+fn is_contained_target_state(state: &str) -> bool {
+    matches!(state, "Done" | "Contained")
+}
+
+/// Releases one contained target of a finished playbook run (`SecurityPlaybookRunDecision.ts`,
+/// `#14476` Finding 1):
+/// - Accepts BOTH `"Done"` (Node's stored state) and `"Contained"`.
+/// - On PostgreSQL, performs the real containment release (lifting the active `SecurityBlock`
+///   and queueing `SecurityBlocklist:ReconcileProject` for IP/address block steps; refusing
+///   honestly when an external provider release cannot be executed) and patches ONLY the
+///   target's fields in raw `stepResults` JSONB so all step/target metadata is preserved.
+struct PgUndoReleaseOutcome {
+    undo_title: String,
+    step_title: String,
+    undo_detail: String,
+    playbook_name: String,
+    db_case_uuid: Option<Uuid>,
+    actor_uuid: Option<Uuid>,
+}
+
+struct PgUndoRequest<'a> {
+    state: &'a PlatformDomainState,
+    pool: &'a PgPool,
+    project_id: &'a str,
+    project_uuid: Uuid,
+    run_id: &'a str,
+    run_uuid: Uuid,
+    run_case_id: Option<&'a str>,
+    step_id: &'a str,
+    step_index: usize,
+    target_kind: &'a str,
+    released: &'a str,
+    wanted: &'a str,
+    user_id: &'a str,
+}
+
+async fn execute_pg_playbook_undo_release(
+    req: &PgUndoRequest<'_>,
+) -> Result<PgUndoReleaseOutcome, PlatformError> {
+    let run_row = sqlx::query(
+        r#"SELECT "steps", "stepResults", "playbookName", "securityCaseId"
+           FROM "SecurityPlaybookRun"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(req.run_uuid)
+    .bind(req.project_uuid)
+    .fetch_optional(req.pool)
+    .await
+    .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+    let raw_steps: Option<Value> = run_row
+        .as_ref()
+        .and_then(|r| r.try_get::<Option<Value>, _>("steps").ok().flatten());
+    let raw_step_results: Option<Value> = run_row
+        .as_ref()
+        .and_then(|r| r.try_get::<Option<Value>, _>("stepResults").ok().flatten());
+    let playbook_name: String = run_row
+        .as_ref()
+        .and_then(|r| {
+            r.try_get::<Option<String>, _>("playbookName")
+                .ok()
+                .flatten()
+        })
+        .unwrap_or_default();
+    let db_case_uuid: Option<Uuid> = run_row
+        .as_ref()
+        .and_then(|r| {
+            r.try_get::<Option<Uuid>, _>("securityCaseId")
+                .ok()
+                .flatten()
+        })
+        .or_else(|| req.run_case_id.and_then(|s| Uuid::parse_str(s).ok()));
+
+    let step_def: Option<&Value> = raw_steps
+        .as_ref()
+        .and_then(|v| match v {
+            Value::Array(arr) => Some(arr),
+            Value::Object(obj) => obj.get("steps").and_then(Value::as_array),
+            _ => None,
+        })
+        .and_then(|arr| {
+            arr.iter()
+                .find(|s| s.get("id").and_then(Value::as_str) == Some(req.step_id))
+                .or_else(|| arr.get(req.step_index))
+        });
+    let step_res_val: Option<&Value> = raw_step_results.as_ref().and_then(|v| match v {
+        Value::Array(arr) => arr.get(req.step_index),
+        Value::Object(obj) => obj
+            .get("stepResults")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.get(req.step_index)),
+        _ => None,
+    });
+
+    let raw_action = step_def
+        .and_then(|s| s.get("action").and_then(Value::as_str))
+        .or_else(|| step_res_val.and_then(|s| s.get("action").and_then(Value::as_str)))
+        .unwrap_or("");
+    let step_connection_id: Option<Uuid> = step_def
+        .and_then(|s| s.get("config"))
+        .and_then(|c| c.get("connectionId"))
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
+
+    let actor_uuid = Uuid::parse_str(req.user_id).ok();
+
+    let (undo_title, step_title, undo_detail): (String, String, String) = if let Some(
+        containment_action,
+    ) =
+        ContainmentAction::parse(raw_action)
+    {
+        let undo_action = containment_action.undo_action().ok_or_else(|| {
+            PlatformError::BadData(format!(
+                "Nothing undoes \"{}\": what it did cannot be taken back.",
+                containment_action.title()
+            ))
+        })?;
+        let case_number: String = match db_case_uuid {
+            Some(case_uuid) => sqlx::query_scalar::<_, Option<String>>(
+                r#"SELECT "caseNumberWithPrefix" FROM "SecurityCase"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(case_uuid)
+            .bind(req.project_uuid)
+            .fetch_optional(req.pool)
+            .await
+            .map_err(|e| PlatformError::Internal(e.to_string()))?
+            .flatten()
+            .unwrap_or_default(),
+            None => String::new(),
+        };
+        let service = req
+            .state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(req.pool, req.state)));
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let transport = req
+            .state
+            .security_connections
+            .as_ref()
+            .map(|conns| conns.transport());
+        let outcome = undo_containment_target(
+            &service,
+            &env,
+            req.state.config.is_billing_enabled,
+            req.project_uuid,
+            step_connection_id,
+            containment_action,
+            req.released,
+            &case_number,
+            transport,
+        )
+        .await
+        .map_err(PlatformError::BadData)?;
+        (
+            undo_action.title().to_owned(),
+            containment_action.title().to_owned(),
+            outcome.detail,
+        )
+    } else {
+        let lowered = raw_action.to_ascii_lowercase();
+        let is_block_action = raw_action.is_empty()
+            || raw_action == "Block Address"
+            || lowered.contains("block")
+            || req.target_kind.eq_ignore_ascii_case("ip")
+            || req.target_kind.eq_ignore_ascii_case("ip address")
+            || parse_address_block(req.released).is_some();
+
+        if !is_block_action {
+            return Err(PlatformError::BadData(format!(
+                "Nothing undoes \"{raw_action}\": what it did cannot be taken back."
+            )));
+        }
+
+        // Lift any active SecurityBlock matching this address/value and queue reconciler.
+        let lifted = sqlx::query(
+                r#"UPDATE "SecurityBlock"
+                   SET "state" = 'Lifted',
+                       "liftedAt" = NOW(),
+                       "liftedByUserId" = COALESCE("liftedByUserId", $3),
+                       "liftReason" = 'Lift the block on the address, from the case''s playbook run.',
+                       "updatedAt" = NOW(),
+                       "version" = "version" + 1
+                   WHERE "projectId" = $1
+                     AND lower("value") = lower($2)
+                     AND "state" = 'Active'
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(req.project_uuid)
+            .bind(req.released)
+            .bind(actor_uuid)
+            .execute(req.pool)
+            .await
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        let detail = if lifted.rows_affected() > 0 {
+            enqueue_platform_worker_job(
+                req.pool,
+                SECURITY_BLOCKLIST_RECONCILE_JOB,
+                json!({ "projectId": req.project_id }),
+                Some(format!("security-blocklist-reconcile-{}", req.project_id)),
+            )
+            .await;
+            "block lifted".to_owned()
+        } else {
+            "was not blocked".to_owned()
+        };
+        (
+            "Lift the block on the address".to_owned(),
+            "Block the address".to_owned(),
+            detail,
+        )
+    };
+
+    Ok(PgUndoReleaseOutcome {
+        undo_title,
+        step_title,
+        undo_detail,
+        playbook_name,
+        db_case_uuid,
+        actor_uuid,
+    })
+}
+
+async fn apply_pg_playbook_undo_cas(
+    req: &PgUndoRequest<'_>,
+    release: &PgUndoReleaseOutcome,
+) -> Result<Value, PlatformError> {
+    for _ in 0..UNDO_WRITE_ATTEMPTS {
+        let row = sqlx::query(
+            r#"SELECT "version", "status", "stepResults"
+               FROM "SecurityPlaybookRun"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(req.run_uuid)
+        .bind(req.project_uuid)
+        .fetch_optional(req.pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        let Some(row) = row else {
+            break;
+        };
+        let db_status: String = row.try_get("status").unwrap_or_default();
+        if matches!(db_status.as_str(), "Queued" | "Running") {
+            break;
+        }
+        let ver: i32 = row.try_get("version").unwrap_or(1);
+        let mut raw_val: Value = row
+            .try_get::<Option<Value>, _>("stepResults")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| json!([]));
+        let now_iso = Utc::now().to_rfc3339();
+        let steps_arr_opt = match &mut raw_val {
+            Value::Array(arr) => Some(arr),
+            Value::Object(obj) => obj.get_mut("stepResults").and_then(Value::as_array_mut),
+            _ => None,
+        };
+        if let Some(steps_arr) = steps_arr_opt {
+            if let Some(targets_arr) = steps_arr
+                .get_mut(req.step_index)
+                .and_then(|s| s.get_mut("targets"))
+                .and_then(Value::as_array_mut)
+            {
+                for t in targets_arr.iter_mut() {
+                    if let Some(tobj) = t.as_object_mut() {
+                        let tv = tobj
+                            .get("value")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_lowercase();
+                        if tv == req.wanted {
+                            tobj.insert("status".to_string(), json!("Undone"));
+                            tobj.insert("state".to_string(), json!("Undone"));
+                            tobj.insert("detail".to_string(), json!(release.undo_detail));
+                            tobj.insert("undoneAt".to_string(), json!(now_iso));
+                            tobj.insert("undoneByUserId".to_string(), json!(req.user_id));
+                        }
+                    }
+                }
+            }
+        }
+        let res = sqlx::query(
+            r#"UPDATE "SecurityPlaybookRun"
+               SET "stepResults" = $1,
+                   "version" = $2,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $3
+                 AND "projectId" = $4
+                 AND "version" = $5
+                 AND "status" = $6
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(&raw_val)
+        .bind(ver.saturating_add(1))
+        .bind(req.run_uuid)
+        .bind(req.project_uuid)
+        .bind(ver)
+        .bind(&db_status)
+        .execute(req.pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        if res.rows_affected() == 1 {
+            if let Some(messaging) = req.state.workspace_messaging.as_ref() {
+                let messaging = Arc::clone(messaging);
+                let (pid, rid) = (req.project_id.to_owned(), req.run_id.to_owned());
+                tokio::spawn(async move {
+                    messaging.refresh_playbook_approvals(&pid, &rid).await;
+                });
+            }
+            if let Some(case_uuid) = release.db_case_uuid {
+                let step_num = (req.step_index + 1).to_string();
+                let code_val = FeedMarkdown::code(req.released);
+                let timeline = FeedMarkdown::template(
+                    &[
+                        "↩️ ",
+                        ": ",
+                        " ",
+                        ", undoing step ",
+                        " (",
+                        ") of playbook **",
+                        "**.",
+                    ],
+                    &[
+                        MarkdownArg::Text(&release.undo_title),
+                        MarkdownArg::Markdown(&code_val),
+                        MarkdownArg::Text(&release.undo_detail),
+                        MarkdownArg::Text(&step_num),
+                        MarkdownArg::Text(&release.step_title),
+                        MarkdownArg::Text(&release.playbook_name),
+                    ],
+                );
+                write_case_feed_pg(
+                    req.pool,
+                    req.project_uuid,
+                    case_uuid,
+                    "ResponseAction",
+                    timeline.as_str(),
+                    release.actor_uuid,
+                )
+                .await;
+                request_case_step_check(Some(req.pool), req.project_id, &case_uuid.to_string())
+                    .await;
+                nudge_ai_look_now(req.pool, req.project_uuid, case_uuid).await;
+            }
+            return Ok(json!({
+                "runId": req.run_id,
+                "stepId": req.step_id,
+                "value": req.released,
+                "state": "Undone",
+                "detail": release.undo_detail,
+            }));
+        }
+    }
+    Err(PlatformError::BadData(format!(
+        "{} was released in the product, but the run changed while it was: refresh to see the run, and check the product.",
+        req.released
+    )))
+}
+
+pub(super) async fn playbook_run_undo(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(run_id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, PlatformError> {
+    let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
+    assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityPlaybookRun",
+        DatabaseRequestType::Update,
+        "Undoing a containment step takes a role that can run playbooks.",
+    )?;
+
+    // As SecurityPlaybookRunAPI reads them: a field that is not a string is "".
+    let step_id = body.get("stepId").and_then(Value::as_str).unwrap_or("");
+    let wanted = body
+        .get("value")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let is_wanted = |target: &PlaybookStepTarget| target.value.trim().to_lowercase() == wanted;
+
+    let run = state
+        .store
+        .get_playbook_run(&project_id, &run_id)
+        .await?
+        .ok_or_else(|| PlatformError::NotFound("Playbook run not found.".to_string()))?;
+    if is_in_flight(run.status) {
+        return Err(PlatformError::BadData(
+            "This run is still running. Undo a step once it has stopped.".to_string(),
+        ));
+    }
+    let (step_index, step) = run
+        .step_results
+        .iter()
+        .enumerate()
+        .find(|(_, step)| step.step_id == step_id)
+        .ok_or_else(|| PlatformError::BadData("That step is not part of this run.".to_string()))?;
+    let target = step
+        .targets
+        .iter()
+        .find(|target| is_wanted(target))
+        .filter(|_| !wanted.is_empty())
+        .ok_or_else(|| {
+            PlatformError::BadData("That user or host is not a target of this step.".to_string())
+        })?;
+    if target.state == "Undone" {
+        return Err(PlatformError::BadData(format!(
+            "{} was already released: undone.",
+            target.value
+        )));
+    }
+    if !is_contained_target_state(&target.state) {
+        return Err(PlatformError::BadData(format!(
+            "The step did not contain {}, so there is nothing of its to undo.",
+            target.value
+        )));
+    }
+
+    let released = target.value.clone();
+    let target_kind = target.kind.clone();
+
+    if let (Some(pool), Ok(project_uuid), Ok(run_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(run_id.trim()),
+    ) {
+        let req = PgUndoRequest {
+            state: &state,
+            pool,
+            project_id: &project_id,
+            project_uuid,
+            run_id: &run_id,
+            run_uuid,
+            run_case_id: run.security_case_id.as_deref(),
+            step_id,
+            step_index,
+            target_kind: &target_kind,
+            released: &released,
+            wanted: &wanted,
+            user_id: &user_id,
+        };
+        let release = execute_pg_playbook_undo_release(&req).await?;
+        let payload = apply_pg_playbook_undo_cas(&req, &release).await?;
+        return Ok(Json(payload));
+    }
+
+    let mut read = Some(run);
+    for _ in 0..UNDO_WRITE_ATTEMPTS {
+        let Some(mut current) = read.filter(|run| !is_in_flight(run.status)) else {
+            break;
+        };
+        let (expected_version, expected_status) = (current.version, current.status);
+        let targets = current
+            .step_results
+            .get_mut(step_index)
+            .into_iter()
+            .flat_map(|step| step.targets.iter_mut());
+        for target in targets.filter(|target| is_wanted(target)) {
+            target.state = "Undone".to_string();
+        }
+        if state
+            .store
+            .cas_playbook_run(expected_version, expected_status, current)
+            .await?
+        {
+            return Ok(Json(json!({
+                "runId": run_id,
+                "stepId": step_id,
+                "value": released,
+                "state": "Undone",
+            })));
+        }
+        read = state.store.get_playbook_run(&project_id, &run_id).await?;
+    }
+    Err(PlatformError::BadData(format!(
+        "{released} was released in the product, but the run changed while it was: refresh to see the run, and check the product."
+    )))
+}

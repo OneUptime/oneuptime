@@ -98,6 +98,8 @@ import DashboardSharingCopy, {
   DASHBOARD_PUBLIC_LINK_TEST_ID,
   DASHBOARD_SHARING_CARD_TEST_ID,
   DASHBOARD_SHARING_CHANGE_PASSWORD_TEST_ID,
+  DASHBOARD_SHARING_COMPATIBILITY_WARNING_TEST_ID,
+  DASHBOARD_SHARING_DIALOG_COMPATIBILITY_WARNING_TEST_ID,
   DASHBOARD_SHARING_LOCKED_TEST_ID,
   DASHBOARD_SHARING_PLAN_LEFTOVER_TEST_ID,
   DASHBOARD_SHARING_SET_PASSWORD_TEST_ID,
@@ -120,8 +122,10 @@ import {
   DASHBOARD_ACCESS_CHOICES,
   DashboardAccess,
 } from "../../../Types/Dashboard/DashboardAccess";
+import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
 import HashedString from "../../../Types/HashedString";
-import { JSONObject } from "../../../Types/JSON";
+import { JSONObject, ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { PUBLIC_DASHBOARD_URL } from "../../../UI/Config";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -138,6 +142,7 @@ interface StoredDashboard {
   enableMasterPassword: boolean;
   hasMasterPassword: boolean;
   requireSignIn?: boolean;
+  dashboardViewConfig?: DashboardViewConfig | undefined;
 }
 
 // Only people who sign in (#10250).
@@ -211,6 +216,10 @@ beforeEach(() => {
 
     if (stored.hasMasterPassword) {
       dashboard.masterPassword = new HashedString("stored-hash", true);
+    }
+
+    if (stored.dashboardViewConfig) {
+      dashboard.dashboardViewConfig = stored.dashboardViewConfig;
     }
 
     return dashboard;
@@ -388,6 +397,7 @@ describe("what the card shows", () => {
       enableMasterPassword: true,
       masterPassword: true,
       requireSignIn: true,
+      dashboardViewConfig: true,
     });
   });
 
@@ -1647,5 +1657,101 @@ describe("permissions", () => {
         "requireSignIn",
       ]),
     );
+  });
+});
+
+describe("public share pre-flight compatibility check", () => {
+  test("warns before sharing when the dashboard has widgets unsupported on public links", async () => {
+    stored = {
+      ...PRIVATE_DASHBOARD,
+      dashboardViewConfig: {
+        _type: ObjectType.DashboardViewConfig,
+        heightInDashboardUnits: 12,
+        components: [
+          {
+            _type: ObjectType.DashboardComponent,
+            componentId: ObjectID.generate(),
+            componentType: DashboardComponentType.LogChart,
+            topInDashboardUnits: 0,
+            leftInDashboardUnits: 0,
+            widthInDashboardUnits: 6,
+            heightInDashboardUnits: 4,
+            minWidthInDashboardUnits: 6,
+            minHeightInDashboardUnits: 3,
+            arguments: { title: "Error Logs" },
+          },
+          {
+            _type: ObjectType.DashboardComponent,
+            componentId: ObjectID.generate(),
+            componentType: DashboardComponentType.DataSourceChart,
+            topInDashboardUnits: 4,
+            leftInDashboardUnits: 0,
+            widthInDashboardUnits: 6,
+            heightInDashboardUnits: 4,
+            minWidthInDashboardUnits: 3,
+            minHeightInDashboardUnits: 2,
+            arguments: {
+              chartTitle: "External Prometheus",
+              queries: [
+                {
+                  id: "q1",
+                  dataSourceId: "11111111-1111-4111-8111-111111111111",
+                  query: "up",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    };
+
+    await renderCard();
+
+    const banner: HTMLElement = screen.getByTestId(
+      DASHBOARD_SHARING_COMPATIBILITY_WARNING_TEST_ID,
+    );
+    expect(banner).toHaveTextContent(
+      DashboardSharingCopy.compatibilityWarningTitle,
+    );
+    expect(banner).toHaveTextContent("Error Logs");
+    expect(banner).toHaveTextContent("External Prometheus");
+
+    // Clicking Anyone with the link also surfaces the warning in the confirmation dialog before sharing.
+    await pick(DashboardAccess.AnyoneWithLink);
+    const dialogWarning: HTMLElement = screen.getByTestId(
+      DASHBOARD_SHARING_DIALOG_COMPATIBILITY_WARNING_TEST_ID,
+    );
+    expect(dialogWarning).toHaveTextContent("Error Logs");
+    expect(dialogWarning).toHaveTextContent("External Prometheus");
+  });
+
+  test("shows no warning when all widgets are compatible with public dashboards", async () => {
+    stored = {
+      ...PRIVATE_DASHBOARD,
+      dashboardViewConfig: {
+        _type: ObjectType.DashboardViewConfig,
+        heightInDashboardUnits: 12,
+        components: [
+          {
+            _type: ObjectType.DashboardComponent,
+            componentId: ObjectID.generate(),
+            componentType: DashboardComponentType.Text,
+            topInDashboardUnits: 0,
+            leftInDashboardUnits: 0,
+            widthInDashboardUnits: 6,
+            heightInDashboardUnits: 2,
+            minWidthInDashboardUnits: 3,
+            minHeightInDashboardUnits: 1,
+            arguments: { text: "Status Overview" },
+          },
+        ],
+      },
+    };
+
+    await renderCard();
+
+    expect(
+      screen.queryByTestId(DASHBOARD_SHARING_COMPATIBILITY_WARNING_TEST_ID),
+    ).not.toBeInTheDocument();
   });
 });

@@ -101,14 +101,12 @@ Destination URL と同じシークレットを使って、受信メールの変�
 :::tabs
 @tab Docker Compose
 ```bash title="config.env"
-INBOUND_EMAIL_PROVIDER=SendGrid
 INBOUND_EMAIL_DOMAIN=inbound.yourdomain.com
 INBOUND_EMAIL_WEBHOOK_SECRET=replace-with-a-strong-random-secret
 ```
 @tab Kubernetes
 ```yaml title="values.yaml"
 inboundEmail:
-  provider: "SendGrid"
   domain: "inbound.yourdomain.com"
   webhookSecret: "replace-with-a-strong-random-secret"
 ```
@@ -133,7 +131,6 @@ inboundEmail:
 
 | 変数 | Helm の値 | 説明 | 必須 | 既定値 |
 | --- | --- | --- | --- | --- |
-| `INBOUND_EMAIL_PROVIDER` | `inboundEmail.provider` | 受信メールのプロバイダー。SendGrid のみです。 | いいえ | `SendGrid` |
 | `INBOUND_EMAIL_DOMAIN` | `inboundEmail.domain` | 受信メール用に設定したサブドメイン。設定するまで受信メールはオフです。 | はい | 空 |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | `inboundEmail.webhookSecret` | Webhook の URL の最後のセグメント `/incoming-email/sendgrid/YOUR_SECRET` が一致する必要があるシークレット。空またはプレースホルダーの間は、すべてのメールが拒否されます。 | はい | 空 |
 

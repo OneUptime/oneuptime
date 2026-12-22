@@ -15,6 +15,14 @@ import {
   isEnterpriseLicenseUsageRequestCurrent,
 } from "../../Components/LicenseActivityUtil";
 import OfflineLicenseTokenCard from "../../Components/OfflineLicenseTokenCard";
+import CustomerAccessCard from "../../Components/CustomerAccessCard";
+import CustomerActivityTable from "../../Components/CustomerActivityTable";
+import {
+  OTHER_CONTACTS_DESCRIPTION,
+  OTHER_CONTACTS_PLACEHOLDER,
+  OTHER_CONTACTS_TITLE,
+  CUSTOMER_EMAIL_DESCRIPTION,
+} from "../../Components/LicenseContactFields";
 import { getLicenseItemName } from "../../Components/LicenseBulkCopy";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
@@ -96,6 +104,8 @@ const EnterpriseLicenseView: FunctionComponent = (): ReactElement => {
    * kept the values from before the edit until a reload (issue #6766).
    */
   const [licenseSaveCount, setLicenseSaveCount] = useState<number>(0);
+  // Bumped after a customer access action, so the activity is read again.
+  const [activityRefreshCount, setActivityRefreshCount] = useState<number>(0);
   const [timedUsageSnapshot, setTimedUsageSnapshot] =
     useState<TimedEnterpriseLicenseUsageSnapshot | null>(null);
   const usageSnapshot: EnterpriseLicenseUsageSnapshot | null =
@@ -166,6 +176,10 @@ const EnterpriseLicenseView: FunctionComponent = (): ReactElement => {
               userLimit: true,
               // The Delete card names the license by its masked key too.
               licenseKey: true,
+              // Customer Access: who is told, and whether they have been.
+              email: true,
+              otherContactEmails: true,
+              isLicenseEmailPending: true,
             },
           });
 
@@ -299,6 +313,29 @@ const EnterpriseLicenseView: FunctionComponent = (): ReactElement => {
               stepId: "customer",
               fieldType: FormFieldSchemaType.Text,
               required: true,
+            },
+            {
+              field: {
+                email: true,
+              },
+              title: "Email",
+              stepId: "customer",
+              description: CUSTOMER_EMAIL_DESCRIPTION,
+              fieldType: FormFieldSchemaType.Email,
+              required: false,
+              placeholder: "buyer@acme.com",
+            },
+            {
+              field: {
+                otherContactEmails: true,
+              },
+              title: OTHER_CONTACTS_TITLE,
+              stepId: "customer",
+              description: OTHER_CONTACTS_DESCRIPTION,
+              fieldType: FormFieldSchemaType.LongText,
+              required: false,
+              placeholder: OTHER_CONTACTS_PLACEHOLDER,
+              disableSpellCheck: true,
             },
             {
               field: {
@@ -438,6 +475,19 @@ const EnterpriseLicenseView: FunctionComponent = (): ReactElement => {
           }}
         />
 
+        <CustomerAccessCard
+          licenseId={modelId}
+          license={license}
+          onChanged={() => {
+            setLicenseSaveCount((count: number): number => {
+              return count + 1;
+            });
+            setActivityRefreshCount((count: number): number => {
+              return count + 1;
+            });
+          }}
+        />
+
         <OfflineLicenseTokenCard
           licenseId={modelId}
           companyName={license?.companyName}
@@ -538,7 +588,7 @@ const EnterpriseLicenseView: FunctionComponent = (): ReactElement => {
                       />
                       <span>
                         {translator.translateText(
-                          "No master admin emails synced yet. The customer's instances report their master admins once a day — until then, license notifications only go to the OneUptime enterprise license email.",
+                          "No master admin emails synced yet. The customer's instances report their master admins once a day. Until then, license notifications go to the license's contacts only.",
                         )}
                       </span>
                     </div>
@@ -565,13 +615,8 @@ const EnterpriseLicenseView: FunctionComponent = (): ReactElement => {
                   )}
                 </div>
                 <div className="mt-3 text-sm text-gray-500">
-                  {translator.translatePlural(
-                    {
-                      one: "These contacts get daily emails while the license is over its user limit or within {{count}} day of expiry.",
-                      other:
-                        "These contacts get daily emails while the license is over its user limit or within {{count}} days of expiry.",
-                    },
-                    reminderDays,
+                  {translator.translateText(
+                    "Besides the license's contacts, these master admins get the renewal email, the expiry reminders, and a weekly email while the license is over its user limit.",
                   )}
                 </div>
               </div>
@@ -830,6 +875,11 @@ const EnterpriseLicenseView: FunctionComponent = (): ReactElement => {
               },
             },
           ]}
+        />
+
+        <CustomerActivityTable
+          licenseId={modelId}
+          refreshToggle={activityRefreshCount.toString()}
         />
 
         <ModelDelete

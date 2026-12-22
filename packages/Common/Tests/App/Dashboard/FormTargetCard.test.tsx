@@ -44,6 +44,8 @@ import FormsCopy from "../../../../App/FeatureSet/Dashboard/src/Components/FormB
 import FormTargetCard from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/OnSubmit/FormTargetCard";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import Form from "../../../Models/DatabaseModels/Form";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import {
   FormField,
   FormFieldSource,
@@ -489,5 +491,55 @@ describe("an alert form", () => {
       "true",
     );
     expect(option(FormTargetType.Incident)).not.toBeDisabled();
+  });
+
+  test("Incident and Scheduled Maintenance lock with their own reason when their create permission is missing", async () => {
+    getJestSpyOn(PermissionGate, "check").mockImplementation(((
+      model: unknown,
+    ): PermissionGateResult => {
+      if (model instanceof Incident) {
+        return {
+          isAllowed: false,
+          disabledReason: "You need the Create Incident permission.",
+        };
+      }
+
+      if (model instanceof ScheduledMaintenance) {
+        return {
+          isAllowed: false,
+          disabledReason:
+            "You need the Create Scheduled Maintenance permission.",
+        };
+      }
+
+      return { isAllowed: true };
+    }) as never);
+
+    await renderCard(
+      FormTargetType.Alert,
+      getDefaultFormFields(FormTargetType.Alert),
+    );
+
+    expect(option(FormTargetType.Alert)).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(option(FormTargetType.Incident)).toBeDisabled();
+    expect(option(FormTargetType.Incident)).toHaveAttribute(
+      "title",
+      "You need the Create Incident permission.",
+    );
+    expect(option(FormTargetType.ScheduledMaintenance)).toBeDisabled();
+    expect(option(FormTargetType.ScheduledMaintenance)).toHaveAttribute(
+      "title",
+      "You need the Create Scheduled Maintenance permission.",
+    );
+
+    await act(async () => {
+      fireEvent.click(option(FormTargetType.Incident));
+      fireEvent.click(option(FormTargetType.ScheduledMaintenance));
+    });
+
+    expect(screen.queryByTestId("modal")).not.toBeInTheDocument();
   });
 });

@@ -3,7 +3,7 @@ import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import yaml from "js-yaml";
-import markdownSlugify from "../../../Server/Types/MarkdownSlugify";
+import markdownSlugify from "../../../Utils/MarkdownSlugify";
 import {
   DEFAULT_VMWARE_INSTALL_METHOD,
   VMWARE_AGENT_COLLECTOR_CONFIG,
@@ -39,7 +39,10 @@ import {
   getVMwareSetupGuide,
   resolveVMwareInstallMethod,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/VMware/Utils/DocumentationMarkdown";
-import { VMWARE_AGENT_VERSION } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
+import {
+  VMWARE_AGENT_COLLECTOR_VERSION,
+  VMWARE_AGENT_VERSION,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
   SETUP_GUIDE_API_KEY_PLACEHOLDER,
   SETUP_GUIDE_URL_PLACEHOLDER,
@@ -1250,15 +1253,17 @@ describe("the install without Docker", () => {
     const image: string =
       composeFile()["services"][VMWARE_AGENT_CONTAINER]["image"];
     expect(image).toBe(
-      `otel/opentelemetry-collector-contrib:${VMWARE_AGENT_VERSION}`,
+      `otel/opentelemetry-collector-contrib:${VMWARE_AGENT_COLLECTOR_VERSION}`,
     );
     expect(VMWARE_AGENT_COLLECTOR_CONFIG).toContain(
       `      - key: oneuptime.agent.version\n        value: "${VMWARE_AGENT_VERSION}"\n`,
     );
     expect(installCommand.split("\n")).toContain(
-      `VERSION=${VMWARE_AGENT_VERSION}   # the collector release the agent pins`,
+      `VERSION=${VMWARE_AGENT_COLLECTOR_VERSION}   # the collector release the agent pins`,
     );
-    expect(install).toContain(`\`otelcol-contrib\` ${VMWARE_AGENT_VERSION}`);
+    expect(install).toContain(
+      `\`otelcol-contrib\` ${VMWARE_AGENT_COLLECTOR_VERSION}`,
+    );
     // The contrib distribution: the core otelcol build has no vcenter receiver.
     expect(installCommand).toContain(
       `${VMWARE_COLLECTOR_RELEASES_URL}/download/v\${VERSION}/otelcol-contrib_\${VERSION}_linux_\${ARCH}.tar.gz`,
@@ -1665,9 +1670,26 @@ describe("drift guards against agents/VMwareAgent", () => {
     const unitDefaults: Record<string, string> = {};
     for (const assignment of unitValues("Service", "Environment")) {
       const at: number = assignment.indexOf("=");
-      unitDefaults[assignment.slice(0, at)] = assignment.slice(at + 1);
+      /*
+       * GOMEMLIMIT is no setting but the collector's memory, as the compose
+       * file gives it too (#12618): the test below holds it.
+       */
+      if (assignment.slice(0, at) !== "GOMEMLIMIT") {
+        unitDefaults[assignment.slice(0, at)] = assignment.slice(at + 1);
+      }
     }
     expect(unitDefaults).toEqual(defaults);
+  });
+
+  /*
+   * The memory the compose file gives the collector, without Compose too
+   * (#12618): the Go runtime's soft limit at the memory limiter's limit_mib,
+   * and a hard limit a quarter above it.
+   */
+  test("the unit holds the collector to the memory the compose file gives it", () => {
+    expect(unitValues("Service", "Environment")).toContain("GOMEMLIMIT=512MiB");
+    expect(VMWARE_AGENT_COMPOSE_FILE).toContain("- GOMEMLIMIT=512MiB");
+    expect(unitValues("Service", "MemoryMax")).toEqual(["640M"]);
   });
 
   test("the unit runs the collector unprivileged, sandboxed, and again whenever it stops", () => {
@@ -1835,15 +1857,14 @@ describe("drift guards against agents/VMwareAgent", () => {
     );
   });
 
-  test("the config reports the pin the compose file runs", () => {
+  test("the config reports the pinned agent version and the compose file runs the pinned collector", () => {
     const image: string =
       composeFile()["services"]["oneuptime-vmware-agent"]["image"];
-    expect(image).toMatch(
-      /^otel\/opentelemetry-collector-contrib:\d+\.\d+\.\d+$/,
+    expect(image).toBe(
+      `otel/opentelemetry-collector-contrib:${VMWARE_AGENT_COLLECTOR_VERSION}`,
     );
-    const pin: string = image.split(":")[1] as string;
     expect(VMWARE_AGENT_COLLECTOR_CONFIG).toContain(
-      `      - key: oneuptime.agent.version\n        value: "${pin}"\n        action: upsert\n`,
+      `      - key: oneuptime.agent.version\n        value: "${VMWARE_AGENT_VERSION}"\n        action: upsert\n`,
     );
   });
 

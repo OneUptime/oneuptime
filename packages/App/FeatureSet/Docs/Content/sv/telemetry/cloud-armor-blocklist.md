@@ -12,13 +12,13 @@ Ditt projekts blocklista kan tillämpas i Google Cloud Armor-säkerhetspolicyern
 
 ```mermaid title="Från en blockering till Cloud Armor"
 flowchart TB
-    Block["En blockering i<br/>blocklistan"] --> Pass["OneUptimes genomgång,<br/>varje minut"]
+    Block["En blockering i<br/>blocklistan"] --> Pass["OneUptimes genomgång,<br/>när en blockering ändras"]
     Pass --> Rules["OneUptimes regler<br/>eller adressgrupper"]
     Rules --> Requests["Begäranden från adressen<br/>nekas"]
     Pass -->|"läser tillbaka policyn"| Enforced["Tillämpad hos:<br/>Cloud Armor (prod-lb)"]
 ```
 
-OneUptime underhåller egna regler i varje säkerhetspolicy som du väljer, och lägger in adresserna som blocklistan blockerar i dem. Varje minut ändrar den det som har ändrats, en regel i taget, och läser sedan tillbaka policyn. På sidan **Blocklista** anger en blockerings **Tillämpad hos** Cloud Armor (prod-lb) först när policyn har blockeringen; tills dess är den inte tillämpad.
+OneUptime underhåller egna regler i varje säkerhetspolicy som du väljer, och lägger in adresserna som blocklistan blockerar i dem. Inom en minut efter att en blockering har skapats, hävts eller ändrats, ändrar den det som har ändrats, en regel i taget, och läser sedan tillbaka policyn. Dessutom läser den tillbaka policyn med några minuters mellanrum, så att en blockering som har tagits ut ur den i Google Cloud läggs tillbaka. På sidan **Blocklista** anger en blockerings **Tillämpad hos** Cloud Armor (prod-lb) först när policyn har blockeringen; tills dess är den inte tillämpad.
 
 ## Innan du börjar
 

@@ -47,14 +47,16 @@ flowchart TB
 | 상태 페이지, 공개 대시보드, 양식의 IP 허용 목록 | 아니요 | 예 | Scale 요금제 이상 |
 | 상태 페이지 접근 제어: 비공개 상태 페이지의 독자가 로그인 상태를 유지하는 기간과 구독할 수 있는 사람 | 아니요 | 예 | Scale 요금제 이상 |
 | 상태 페이지에서 "Powered by OneUptime" 숨기기 | 아니요 | 예 | Scale 요금제 이상 |
-| 관리 화면의 **Health** 대시보드: 인스턴스 개요, 백그라운드 큐, 인스턴스 로그, PostgreSQL, Valkey, ClickHouse 클러스터, 진단 로그, 텔레메트리 수집 | 아니요 | 예 | 해당 없음 |
+| 관리 화면의 **Health** 대시보드: 인스턴스 개요, 백그라운드 큐, PostgreSQL, Valkey, ClickHouse 클러스터, 진단 로그, 텔레메트리 수집 | 아니요 | 예 | 해당 없음 |
 | 관리 화면의 **Query Console** | 아니요 | 예 | 사용할 수 없음 |
 | PostgreSQL 및 Valkey(Redis) 상태 경고 | 아니요 | 예 | 해당 없음 |
 | 자체 스토리지로의 PostgreSQL 및 ClickHouse 예약 [백업](/docs/installation/backups)과 복원 | 아니요 | 예 | 해당 없음 |
 | [사용자 지정 알림 채널](/docs/self-hosted/custom-notification-channels): 회사 앱 같은 자체 서비스를 통한 호출 | 아니요 | 예 | 해당 없음 |
 | [세션 길이](/docs/self-hosted/session-length): 로그인 상태가 유지되는 시간과 OneUptime을 사용하지 않고 유지되는 시간 | 아니요 | 예 | 해당 없음 |
+| [도움말 및 지원](/docs/self-hosted/help-and-support): 지원 이메일, 채팅, 도움말 링크, 피드백, 모바일 앱 안내 및 로그인 메시지를 자체 팀으로 연결 | 아니요 | 예 | 해당 없음 |
 | ClickHouse 용량 보기, 용량 경고, 디스크 자동 정리 | 예 | 예 | 해당 없음 |
-| 관리자 대시보드의 마이그레이션 상태, 지원 번들, 전역 프로브 | 예 | 예 | 해당 없음 |
+| OneUptime 상태: 확인이 필요한 항목, 이메일 경고가 있는 용량, 장애 알림, 상태 로그 | 예 | 예 | 해당 없음 |
+| Admin Dashboard의 마이그레이션 상태, 지원 번들, 진단 로그, 글로벌 프로브, PostgreSQL 잠금 대기, 백그라운드 작업이 실패한 이유, 언제 무엇에 확인이 필요했는지, 서버에서 바뀐 것 | 예 | 예 | 해당 없음 |
 | Enterprise 라이선스, 좌석, 인스턴스 관리 | 아니요 | 예 | 해당 없음 |
 
 두 에디션 모두에서 싱글 사인온에는 프로젝트, 비공개 상태 페이지, 인스턴스 전체에 대한 "Require SSO to sign in"이 포함됩니다.
@@ -121,6 +123,14 @@ Community 이미지에서 `IS_ENTERPRISE_EDITION=true`를 설정해도 엔터프
 
 AWS Marketplace, Microsoft Marketplace 또는 Google Cloud Marketplace에서 구매한 OneUptime Enterprise에는 라이선스 키가 필요하지 않습니다. 마켓플레이스 구독이 라이선스가 되며, 사용자마다 시간 단위로 요금이 청구됩니다. [클라우드 마켓플레이스](/docs/installation/cloud-marketplaces)를 참조하세요.
 
+### 라이선스 페이지
+
+OneUptime이 라이선스를 발급하면 라이선스의 각 연락처에 라이선스 페이지 링크를 이메일로 보냅니다. 이 페이지에서 라이선스와 그 사용자, 라이선스를 사용하는 설치를 확인하고, 라이선스 키를 복사하거나 다운로드하고, 오프라인 라이선스 토큰을 만들고, 라이선스를 적용하는 단계를 확인할 수 있습니다.
+
+각 링크는 받은 사람 본인을 위한 것이며 14일 동안 유효합니다. 새 링크를 받으려면 [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) 를 열고 이메일 주소를 입력하세요. 링크는 라이선스의 연락처에만 보내집니다. 연락처를 추가하거나 제거하려면 [sales@oneuptime.com](mailto:sales@oneuptime.com) 으로 문의하세요.
+
+라이선스가 만료되기 전에 OneUptime은 라이선스의 연락처와, 라이선스와 동기화하는 설치의 마스터 관리자에게 이메일을 보냅니다. 몇 주 전, 그다음 14일 전, 7일 전, 1일 전입니다. 만료되면 당일, 유예 기간이 끝나기 일주일 전, 그리고 끝날 때 알립니다. 각 알림은 한 번만 보내집니다. 설치의 사용자 수가 라이선스 한도를 넘을 때(많아야 일주일에 한 번)와 라이선스가 갱신될 때도 알립니다. 온라인으로 활성화한 설치는 갱신을 스스로 받아 오고, 네트워크와 분리된 설치에는 새 오프라인 라이선스 토큰이 필요합니다.
+
 ### 온라인 활성화(라이선스 키)
 
 :::steps
@@ -138,7 +148,7 @@ AWS Marketplace, Microsoft Marketplace 또는 Google Cloud Marketplace에서 구
 
 :::steps
 1. 마스터 관리자로 로그인하고 **Admin Dashboard > 설정 > 라이선스** 를(를) 연 다음 오프라인 활성화로 전환하고 **인스턴스 ID** 를 적어 둡니다.
-2. OneUptime([sales@oneuptime.com](mailto:sales@oneuptime.com))에 그 인스턴스 ID용 오프라인 라이선스 토큰을 요청합니다.
+2. [라이선스 페이지](#라이선스-페이지)에서 그 인스턴스 ID용 오프라인 라이선스 토큰을 만들거나, OneUptime([sales@oneuptime.com](mailto:sales@oneuptime.com))에 요청합니다.
 3. 토큰을 토큰 필드에 붙여 넣고 활성화합니다.
 :::
 
@@ -146,6 +156,45 @@ AWS Marketplace, Microsoft Marketplace 또는 Google Cloud Marketplace에서 구
 
 > [!IMPORTANT]
 > **오프라인 활성화에는 OneUptime의 라이선스 서명 키를 신뢰하는 릴리스가 필요합니다.** 릴리스에 아직 그 키가 없으면 활성화가 "this build does not trust the key that signed this token"과 함께 실패합니다. 이 경우 온라인으로 활성화하거나 키가 포함된 릴리스로 업그레이드하십시오.
+
+### Declarative GitOps offline licensing
+
+Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+
+:::tabs
+@tab Kubernetes
+Create a Secret holding the signed token and reference it in your `values.yaml`:
+
+```bash
+kubectl create secret generic oneuptime-offline-license \
+  --namespace oneuptime \
+  --from-file=token=./oneuptime-enterprise-license.txt
+```
+
+```yaml title="values.yaml"
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      name: oneuptime-offline-license
+      key: token
+```
+
+The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+@tab Docker Compose
+Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+
+```bash title="config.env"
+ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
+```
+
+If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+:::
+
+### Non-production, DR failover, and seat counting
+
+- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
+- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
+- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
 
 ### 매일 라이선스 동기화가 보내는 것
 
@@ -197,6 +246,7 @@ stateDiagram-v2
 - **상태 페이지에 다시 Powered by OneUptime이 표시됩니다.** 이 줄을 숨긴 페이지도 라이선스가 활성화될 때까지 이를 표시합니다. 설정은 유지됩니다.
 - **예약 백업이 멈춥니다.** 새 백업은 만들어지지 않습니다. 이미 만든 백업은 대상에 그대로 남으며, 계속 복원하고 삭제할 수 있습니다.
 - **사용자 지정 채널이 멈춥니다.** 사용자 지정 채널로는 호출도 알림도 전송되지 않으며, 온콜 규칙에서도 제공되지 않습니다. 채널과 이를 사용하는 규칙은 보존되며, 채널은 계속 삭제할 수 있습니다.
+- **도움말 및 지원이 OneUptime 기본값으로 돌아갑니다.** 라이선스가 활성화될 때까지 모든 링크와 메시지에 OneUptime 기본값이 표시됩니다. 저장된 설정은 유지됩니다.
 
 멈추지 **않는** 것:
 
@@ -223,6 +273,7 @@ stateDiagram-v2
 - **상태 페이지에 다시 Powered by OneUptime이 표시됩니다.** 설정은 데이터베이스에 남아 있다가 다시 전환하면 이 줄을 다시 숨깁니다.
 - **사용자 정의 역할, IP 허용 목록, 상태 페이지 접근 제어는 계속 적용됩니다.** 해당 설정에는 업그레이드 안내가 아직 설정된 내용 및 이를 제거하는 버튼과 함께 표시됩니다.
 - **세션 길이가 더 이상 적용되지 않습니다.** 모든 로그인은 Community Edition에서와 같은 시간 동안 유지됩니다. 값은 데이터베이스에 남아 있으며 다시 전환하면 다시 적용됩니다.
+- **도움말 및 지원이 OneUptime 기본값으로 돌아갑니다.** 저장된 설정은 데이터베이스에 남아 있으며 다시 전환하면 그대로 적용됩니다.
 - **엔터프라이즈 설정 페이지에는 업그레이드 안내가 표시됩니다.** API로는 엔터프라이즈 구성을 읽고 삭제하고 SCIM 베어러 토큰을 재설정할 수 있지만, 그 밖의 것은 만들거나 바꿀 수 없습니다. 감사 로깅은 켤 수 없습니다.
 - **엔터프라이즈 Health 대시보드, Query Console, PostgreSQL 및 Valkey 상태 경고가 멈춥니다.** ClickHouse 용량 모니터링과 정리, 마이그레이션 상태, 지원 번들은 계속 동작합니다.
 

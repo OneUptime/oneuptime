@@ -62,6 +62,29 @@ export enum FormSubmitterField {
   Email = "Email",
 }
 
+export enum FormFieldVisibilityOperator {
+  Equals = "equals",
+  NotEquals = "not-equals",
+  IsNotEmpty = "is-not-empty",
+  IsEmpty = "is-empty",
+}
+
+export const FORM_FIELD_VISIBILITY_OPERATORS: ReadonlyArray<FormFieldVisibilityOperator> =
+  [
+    FormFieldVisibilityOperator.Equals,
+    FormFieldVisibilityOperator.NotEquals,
+    FormFieldVisibilityOperator.IsNotEmpty,
+    FormFieldVisibilityOperator.IsEmpty,
+  ];
+
+export interface FormFieldVisibilityCondition {
+  // The controlling question's id on the same form.
+  fieldId: string;
+  operator: FormFieldVisibilityOperator;
+  // Expected answer text for Equals / NotEquals comparisons.
+  value?: string | undefined;
+}
+
 export interface FormField {
   id: string;
   source: FormFieldSource;
@@ -75,6 +98,11 @@ export interface FormField {
    * starts from, if that template answers it. Never required.
    */
   isHidden?: boolean | undefined;
+  /*
+   * Optional conditional visibility rule: when present, the question is shown
+   * and validated only while the controlling question's answer satisfies it.
+   */
+  visibleWhen?: FormFieldVisibilityCondition | undefined;
 
   // Question only: how it is answered.
   type?: CustomFieldType | undefined;
@@ -251,6 +279,119 @@ const readIdList: ReadIdListFunction = (value: unknown): Array<string> => {
   return ids;
 };
 
+const readVisibilityCondition: (
+  value: unknown,
+) => FormFieldVisibilityCondition | undefined = (
+  value: unknown,
+): FormFieldVisibilityCondition | undefined => {
+  if (!isPlainObject(value)) {
+    return undefined;
+  }
+
+  const fieldId: unknown = value["fieldId"];
+  const operator: unknown = value["operator"];
+
+  if (
+    !isFormFieldId(fieldId) ||
+    typeof operator !== "string" ||
+    !(FORM_FIELD_VISIBILITY_OPERATORS as ReadonlyArray<string>).includes(
+      operator,
+    )
+  ) {
+    return undefined;
+  }
+
+  const condition: FormFieldVisibilityCondition = {
+    fieldId,
+    operator: operator as FormFieldVisibilityOperator,
+  };
+
+  if (
+    (condition.operator === FormFieldVisibilityOperator.Equals ||
+      condition.operator === FormFieldVisibilityOperator.NotEquals) &&
+    typeof value["value"] === "string"
+  ) {
+    condition.value = value["value"]
+      .trim()
+      .slice(0, FORM_FIELD_LABEL_MAX_LENGTH);
+  }
+
+  return condition;
+};
+
+export type IsFormFieldVisibleFunction = (
+  field: Pick<FormField, "visibleWhen">,
+  answers: Record<string, unknown> | null | undefined,
+) => boolean;
+
+/**
+ * Evaluates a question's optional `visibleWhen` condition against the current
+ * form answers (keyed by question id). Questions without `visibleWhen` are
+ * always visible.
+ */
+export const isFormFieldVisible: IsFormFieldVisibleFunction = (
+  field: Pick<FormField, "visibleWhen">,
+  answers: Record<string, unknown> | null | undefined,
+): boolean => {
+  const condition: FormFieldVisibilityCondition | undefined = field.visibleWhen;
+
+  if (!condition) {
+    return true;
+  }
+
+  const rawAnswer: unknown =
+    answers && Object.prototype.hasOwnProperty.call(answers, condition.fieldId)
+      ? answers[condition.fieldId]
+      : undefined;
+
+  const isEmpty: boolean =
+    rawAnswer === undefined ||
+    rawAnswer === null ||
+    rawAnswer === "" ||
+    (typeof rawAnswer === "string" && rawAnswer.trim().length === 0) ||
+    (Array.isArray(rawAnswer) && rawAnswer.length === 0);
+
+  if (condition.operator === FormFieldVisibilityOperator.IsNotEmpty) {
+    return !isEmpty && rawAnswer !== false;
+  }
+
+  if (condition.operator === FormFieldVisibilityOperator.IsEmpty) {
+    return isEmpty || rawAnswer === false;
+  }
+
+  const expected: string = (condition.value || "").trim().toLowerCase();
+
+  const matchesValue: (candidate: unknown) => boolean = (
+    candidate: unknown,
+  ): boolean => {
+    if (candidate === undefined || candidate === null) {
+      return expected === "";
+    }
+
+    if (typeof candidate === "boolean") {
+      return String(candidate).toLowerCase() === expected;
+    }
+
+    if (typeof candidate === "number") {
+      return String(candidate).toLowerCase() === expected;
+    }
+
+    if (typeof candidate === "string") {
+      return candidate.trim().toLowerCase() === expected;
+    }
+
+    return false;
+  };
+
+  const isEqual: boolean = Array.isArray(rawAnswer)
+    ? rawAnswer.some(matchesValue)
+    : matchesValue(rawAnswer);
+
+  return condition.operator === FormFieldVisibilityOperator.Equals
+    ? isEqual
+    : !isEqual;
+};
+
 type ReadFieldFunction = (value: unknown) => FormField | null;
 
 /*
@@ -291,6 +432,13 @@ const readField: ReadFieldFunction = (value: unknown): FormField | null => {
 
   if (value["isHidden"] === true) {
     field.isHidden = true;
+  }
+
+  const visibleWhen: FormFieldVisibilityCondition | undefined =
+    readVisibilityCondition(value["visibleWhen"]);
+
+  if (visibleWhen && visibleWhen.fieldId !== id) {
+    field.visibleWhen = visibleWhen;
   }
 
   switch (field.source) {
@@ -796,6 +944,58 @@ export const validateFormFields: ValidateFormFieldsFunction = (data: {
     }
   });
 
+  // Validate conditional visibility rules after all field IDs are collected.
+  data.value.forEach((entry: unknown, index: number): void => {
+    if (!isPlainObject(entry)) {
+      return;
+    }
+
+    const rawCondition: unknown = entry["visibleWhen"];
+
+    if (rawCondition === undefined || rawCondition === null) {
+      return;
+    }
+
+    const name: string = describeFormField({ index, label: entry["label"] });
+
+    if (!isPlainObject(rawCondition)) {
+      problems.push(`${name}: visibility condition must be an object.`);
+      return;
+    }
+
+    const targetFieldId: unknown = rawCondition["fieldId"];
+    const operator: unknown = rawCondition["operator"];
+
+    if (typeof targetFieldId !== "string" || !ids.has(targetFieldId)) {
+      problems.push(
+        `${name}: visibility condition must reference another question on this form.`,
+      );
+    } else if (targetFieldId === entry["id"]) {
+      problems.push(`${name}: a question cannot depend on its own answer.`);
+    }
+
+    if (
+      typeof operator !== "string" ||
+      !(FORM_FIELD_VISIBILITY_OPERATORS as ReadonlyArray<string>).includes(
+        operator,
+      )
+    ) {
+      problems.push(
+        `${name}: visibility condition operator must be one of: ${FORM_FIELD_VISIBILITY_OPERATORS.join(", ")}.`,
+      );
+    }
+
+    const condValue: unknown = rawCondition["value"];
+
+    if (
+      condValue !== undefined &&
+      condValue !== null &&
+      typeof condValue !== "string"
+    ) {
+      problems.push(`${name}: visibility condition value must be text.`);
+    }
+  });
+
   // What the target cannot be created without, nothing else supplies.
   for (const required of getFormTargetFieldsThatMustBeAsked(data.targetType)) {
     const asking: Record<string, unknown> | undefined = (
@@ -815,6 +1015,10 @@ export const validateFormFields: ValidateFormFieldsFunction = (data: {
     } else if (asking["isHidden"] === true) {
       problems.push(
         `${required.title} cannot be hidden: ${FORM_TARGET_TYPE_TEXT[data.targetType].nounWithArticle} cannot be created without it.`,
+      );
+    } else if (asking["visibleWhen"]) {
+      problems.push(
+        `${required.title} cannot be conditional: ${FORM_TARGET_TYPE_TEXT[data.targetType].nounWithArticle} cannot be created without it.`,
       );
     } else if (asking["isRequired"] !== true) {
       problems.push(
@@ -1123,6 +1327,7 @@ export const convertFormFieldsForTarget: ConvertFormFieldsForTargetFunction =
             if (after.isRequiredByTarget && !after.hasDefault) {
               kept.isRequired = true;
               delete kept.isHidden;
+              delete kept.visibleWhen;
             }
 
             return kept;

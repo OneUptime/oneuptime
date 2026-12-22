@@ -354,7 +354,7 @@ describe("Security Events side menu", () => {
     expect(new Set(drawings).size).toBe(drawings.length);
   });
 
-  test("on the overview, folds Detections, AI, Workspace, Connections and Settings and keeps the everyday sections open", async () => {
+  test("on the overview, folds Detections, Playbooks, AI, Workspace, Connections and Settings and keeps the everyday sections open", async () => {
     await renderSecurityMenu();
 
     expect(
@@ -366,7 +366,7 @@ describe("Security Events side menu", () => {
       ["Security Cases", true],
       ["Events", true],
       ["Detections", false],
-      ["Playbooks", true],
+      ["Playbooks", false],
       ["AI", false],
       ["Workspace", false],
       ["Connections", false],
@@ -377,6 +377,7 @@ describe("Security Events side menu", () => {
       "opacity-0",
       "invisible",
     );
+    expect(sectionBody("Playbooks")).toHaveClass("invisible");
     expect(sectionBody("AI")).toHaveClass("invisible");
     expect(sectionBody("Workspace")).toHaveClass("invisible");
     expect(sectionBody("Connections")).toHaveClass("invisible");
@@ -632,7 +633,7 @@ describe("Security Events side menu", () => {
 
 /*
  * "Products → Security Events → Workspace → Slack (or Microsoft Teams, or
- * Mattermost)": the
+ * Mattermost, or Matrix)": the
  * security cases' notification rules, as the Security Cases docs send
  * people to them. The section is every product's (useWorkspaceSideMenuSection),
  * so it lists only what the project has connected.
@@ -659,6 +660,7 @@ describe("Security Events side menu: the Workspace section", () => {
       [WorkspaceType.Slack],
       [WorkspaceType.MicrosoftTeams],
       [WorkspaceType.Mattermost],
+      [WorkspaceType.Matrix],
       [WorkspaceType.Slack, WorkspaceType.MicrosoftTeams],
     ]) {
       ConnectedWorkspaces.setConnected(PROJECT_ID, connected);
@@ -721,6 +723,18 @@ describe("Security Events side menu: the Workspace section", () => {
     ]);
   });
 
+  test("lists only the connected workspace: Matrix", async () => {
+    ConnectedWorkspaces.setConnected(PROJECT_ID, [WorkspaceType.Matrix]);
+    await renderSecurityMenu();
+
+    expect(linksIn("Workspace")).toEqual([
+      {
+        title: "Matrix",
+        href: routeFor(PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX),
+      },
+    ]);
+  });
+
   test("with nothing connected, holds one entry, to its own page that connects them", async () => {
     ConnectedWorkspaces.setConnected(PROJECT_ID, []);
     await renderSecurityMenu();
@@ -740,6 +754,7 @@ describe("Security Events side menu: the Workspace section", () => {
       PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     ],
     ["Mattermost", PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST],
+    ["Matrix", PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX],
   ])(
     "opens by itself on the %s page, and marks it",
     async (title: string, page: string) => {
@@ -747,6 +762,7 @@ describe("Security Events side menu: the Workspace section", () => {
         WorkspaceType.Slack,
         WorkspaceType.MicrosoftTeams,
         WorkspaceType.Mattermost,
+        WorkspaceType.Matrix,
       ]);
       goTo(routeFor(page));
       await renderSecurityMenu();
@@ -787,6 +803,7 @@ describe("Security Events side menu: the Workspace section", () => {
       microsoftTeams:
         PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
       mattermost: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+      matrix: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX,
       connect: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTIONS,
     });
     expect(
@@ -811,6 +828,13 @@ describe("Security Events side menu: the Workspace section", () => {
       "Security Events",
       WORKSPACE_SECTION_TITLE,
       WORKSPACE_MENU_ENTRY_TITLES[WorkspaceMenuEntry.Mattermost],
+    ]);
+    expect(
+      getSecurityEventsPageTrail(SECURITY_EVENTS_WORKSPACE_PAGES.matrix),
+    ).toEqual([
+      "Security Events",
+      WORKSPACE_SECTION_TITLE,
+      WORKSPACE_MENU_ENTRY_TITLES[WorkspaceMenuEntry.Matrix],
     ]);
   });
 });

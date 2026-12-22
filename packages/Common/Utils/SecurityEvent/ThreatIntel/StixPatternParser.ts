@@ -351,20 +351,21 @@ export default class StixPatternParser {
       return this.parseRange(value);
     }
 
-    if (operatorWord !== undefined) {
-      // ISSUBSET of one address: that address, as an equality keeps it.
+    if (isAddress) {
       const block: NetworkAddressBlock | null =
         NetworkAddressBlockUtil.parse(value);
 
-      return block && NetworkAddressBlockUtil.isSingleAddress(block)
-        ? {
-            type:
-              block.family === 4
-                ? ThreatIntelIndicatorType.Ipv4Address
-                : ThreatIntelIndicatorType.Ipv6Address,
-            value,
-          }
-        : null;
+      if (block && NetworkAddressBlockUtil.isSingleAddress(block)) {
+        return {
+          type:
+            block.family === 4
+              ? ThreatIntelIndicatorType.Ipv4Address
+              : ThreatIntelIndicatorType.Ipv6Address,
+          value: block.text,
+        };
+      }
+
+      return operatorWord !== undefined ? null : { type, value };
     }
 
     return { type, value };

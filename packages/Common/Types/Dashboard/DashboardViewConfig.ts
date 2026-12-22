@@ -59,6 +59,15 @@ export function getAutoRefreshIntervalLabel(
   }
 }
 
+export interface DashboardVersionSnapshot {
+  id: string;
+  versionNumber: number;
+  savedAt: string;
+  summary?: string | undefined;
+  widgetCount: number;
+  config: Omit<DashboardViewConfig, "versionHistory">;
+}
+
 export default interface DashboardViewConfig {
   _type: ObjectType.DashboardViewConfig;
   components: Array<DashboardBaseComponent>;
@@ -74,4 +83,10 @@ export default interface DashboardViewConfig {
   timeRange?: TimeRange | undefined;
   refreshInterval?: AutoRefreshInterval | undefined;
   variables?: Array<DashboardVariable> | undefined;
+  /*
+   * Recent saved snapshots of this dashboard, newest first, stored cleanly
+   * inside the existing JSONB config without a schema migration. Stripped
+   * from dirty-state signatures and public dashboard payloads.
+   */
+  versionHistory?: Array<DashboardVersionSnapshot> | undefined;
 }

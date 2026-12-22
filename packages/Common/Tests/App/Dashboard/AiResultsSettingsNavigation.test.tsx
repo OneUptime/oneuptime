@@ -84,20 +84,20 @@ const AI_RESULTS_PATH: string = `/dashboard/${PROJECT_ID}/settings/ai-results`;
 const AI_SECTION_WITHOUT_BILLING: Array<string> = [
   "AI Features",
   "LLM Providers",
+  "MCP Server",
   "External MCP Servers",
   "AI Results",
-  "AI Logs",
-  "MCP Server",
+  "AI Activity",
 ];
 
 const AI_SECTION_WITH_BILLING: Array<string> = [
   "AI Features",
   "LLM Providers",
-  "External MCP Servers",
   "AI Credits",
-  "AI Results",
-  "AI Logs",
   "MCP Server",
+  "External MCP Servers",
+  "AI Results",
+  "AI Activity",
 ];
 
 function titlesOf(links: Array<MenuLink>): Array<string> {
@@ -242,7 +242,7 @@ describe("AI Results in the Project Settings menu", () => {
 
     expect(drawn.length).toBeGreaterThan(0);
     expect(drawn).toEqual(pathsOfIcon(IconProp.ArrowTrendingUp));
-    expect(drawn).not.toEqual(pathsIn(menuRowNamed("AI Logs")));
+    expect(drawn).not.toEqual(pathsIn(menuRowNamed("AI Activity")));
     expect(drawn).not.toEqual(pathsIn(menuRowNamed("AI Features")));
   });
 
@@ -269,7 +269,7 @@ describe("AI Results in the Project Settings menu", () => {
     billingEnabledForTest = true;
 
     for (const [page, entry] of [
-      [PageMap.SETTINGS_AI_LOGS, "AI Logs"],
+      [PageMap.SETTINGS_AI_LOGS, "AI Activity"],
       [PageMap.SETTINGS_AI_CREDITS, "AI Credits"],
       [PageMap.SETTINGS_AI_FEATURES, "AI Features"],
     ] as Array<[PageMap, string]>) {

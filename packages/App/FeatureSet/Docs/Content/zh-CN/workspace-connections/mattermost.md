@@ -108,6 +108,8 @@ Mattermost 没有可供 OneUptime 将您引导过去的登录页面，因此 One
 
 规则创建的频道以其记录命名：事件 INC-42 得到 `inc-42`。Mattermost 只接受小写字母、数字、`-` 和 `_`，最多 64 个字符，并且必须以字母或数字开头和结尾；规则表单会在您输入时显示名称。如果已有同名频道（例如已归档的频道），OneUptime 会加上 `-2`、`-3` 等。私密事件、警报或片段会获得私密频道。
 
+规则为事件、警报、片段或维护事件创建的频道，会在标头中写明记录的进展，就像 Slack 频道在主题中写明一样：参见 [频道主题](/docs/workspace-connections/slack#频道主题)。Mattermost 会在频道中记下标头的每次更改。要把标头交给人来管理，请在规则的 **目标** 步骤中，于 **更多字段** 下关闭 **保持频道标头为最新**。
+
 要发布到现有频道，请输入其网址中显示的名称，例如 `chat.example.com/team/channels/incidents` 中的 `incidents`，或输入其显示名称。OneUptime 第一次在公开频道发布时会自行加入。在规则向私密频道发布之前，请先在 Mattermost 中将机器人添加到该频道。当机器人属于多个团队时，规则还会选择其频道所在的团队：请参阅 [多个团队](#多个团队)。
 
 人员通过其已连接的 Mattermost 账户加入规则的频道；否则，当您的服务器向机器人显示电子邮件地址时（ **System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address** ），通过使用其电子邮件地址的 Mattermost 账户加入。OneUptime 会在频道中用一条消息列出它无法添加的所有人，并附上连接其账户的链接。
@@ -169,6 +171,8 @@ OneUptime 发布的每个按钮都带有一个签名，对应其发布所在的 
 | 您看到的内容 | 处理方法 |
 | --- | --- |
 | **Mattermost did not accept the access token** | 重新复制机器人的令牌。Mattermost 只显示一次令牌：如有需要，请在 **Integrations** > **Bot Accounts** 下新建一个。 |
+| 项目的 Mattermost 卡片显示 **异常** | Mattermost 拒绝 OneUptime 为项目发布的每条消息：机器人的访问令牌已被撤销，或机器人账号已被停用（`401`）。卡片会说明从何时开始以及 Mattermost 返回了什么；每次发生这种情况时，项目所有者和项目管理员都会收到一封电子邮件，**配置健康** 也会列出它。请在 **Integrations** > **Bot Accounts** 下为机器人新建一个访问令牌，然后在卡片上按 **重新连接** 并粘贴它：通知规则会被保留，Mattermost 连接后会重新开始发布。 |
+| 规则显示 **异常** | Mattermost 拒绝该规则发到其频道的消息：频道已被归档或删除，频道是私有的且机器人不在其中，或机器人已被移出该频道所在的团队。该规则会在其卡片上和 **通知规则** 中显示此状态，并附上 Mattermost 返回的内容。请取消归档该频道，将机器人添加到该频道或其团队，或在规则中选择其他频道。下一条成功发到那里的消息会清除该状态，编辑规则也会清除它。Mattermost 繁忙（`429`、`503`）时不会标记任何内容。 |
 | **The bot account is not a member of any team** | 在 Mattermost 中将机器人添加到您的团队，然后重新连接。 |
 | 您添加了机器人的某个团队不在 **Mattermost 团队列表** 卡片上 | 点击卡片上的 **刷新**。 |
 | **OneUptime's bot is not a member of this Mattermost team** | 您选择的团队中已没有该机器人。在 Mattermost 中将机器人添加到该团队，然后点击 **刷新**。 |

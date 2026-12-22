@@ -828,6 +828,7 @@ describe("each view's empty state", () => {
     expect(getTable().query["isArchived"]).toBe(true);
     expect(getTable().cardProps).toEqual({
       title: "Archived Items",
+      titleGlossaryTerm: "inventory",
       description:
         "Items you have archived. They are hidden from the main list, but nothing is stopped or deleted: they keep their identity and keep collecting telemetry. Select items to unarchive them.",
     });

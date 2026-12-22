@@ -8,7 +8,7 @@
  * entry's sourceDirectory of packages/Common/Types/InstallScripts, which the
  * App's Dockerfile copies from the repository. A folder the Dockerfile
  * forgets, or a file .dockerignore keeps out of the build context (all of
- * HelmChart/ is, but for the Kubernetes agent's diagnostic script), would be
+ * HelmChart/ is, but for the scripts served from it), would be
  * a 500 on every install, so this holds the Dockerfile, .dockerignore and
  * the development compose file to the list, and builds the copies for real
  * with BuildKit where Docker is available (CI's Ops job has it).
@@ -32,16 +32,16 @@ const {
 
 const { INSTALL_SCRIPTS } = loadInstallScriptsCatalog();
 
-const TEMPLATE = fs.readFileSync(
-  path.join(REPO_ROOT, "packages", "App", "Dockerfile.tpl"),
+const DOCKERFILE = fs.readFileSync(
+  path.join(REPO_ROOT, "rust", "Dockerfile.app"),
   "utf8",
 );
-const STAGES = parseStages(render(TEMPLATE, "production"));
-const BUILD_STAGE = STAGES.find((stage) => {
-  return stage.name === "community-build";
+const STAGES = parseStages(DOCKERFILE);
+const RUNTIME_STAGE = STAGES.find((stage) => {
+  return stage.name === "runtime";
 });
 
-// Where the App reads them (packages/App/FeatureSet/Install/Config.ts).
+// Where the App reads them (rust/crates/ou-frontend-host/src/spa.rs).
 const IMAGE_ROOT = "/usr/src";
 
 const COPY = /^COPY\s+((?:--\S+\s+)*)(\S+)\s+(\S+)$/;
@@ -50,12 +50,11 @@ const COPY = /^COPY\s+((?:--\S+\s+)*)(\S+)\s+(\S+)$/;
  * Where the served folders live in the repository: the agents', the
  * Kubernetes agent's chart, and the CLI/Probe/Runner installers.
  */
-const SERVED_SOURCE =
-  /^\.\/(?:agents|HelmChart|packages\/(?:CLI|Probe|Runner)\/Install)(?:\/|$)/;
+const SERVED_SOURCE = /^\.\/(?:agents|HelmChart|Install)(?:\/|$)/;
 
-// The COPY instructions of the build stage that take a served folder or file.
+// The COPY instructions of the runtime stage that take a served folder or file.
 function agentCopies() {
-  return instructions(BUILD_STAGE.body)
+  return instructions(RUNTIME_STAGE.body)
     .map((line) => {
       const match = COPY.exec(line);
       return match
@@ -80,21 +79,15 @@ function copiedToImage(relativePath) {
 }
 
 describe("the App's Dockerfile", () => {
-  test("the build stage both editions are made from exists, and each copies /usr/src out of a build of it", () => {
-    expect(BUILD_STAGE).toBeDefined();
+  test("the runtime stage both editions are made from exists", () => {
+    expect(RUNTIME_STAGE).toBeDefined();
 
     for (const target of ["community", "enterprise"]) {
       expect(
         buildOrder(STAGES, target).map((stage) => {
           return stage.name;
         }),
-      ).toContain("community-build");
-      const image = STAGES.find((stage) => {
-        return stage.name === target;
-      });
-      expect(instructions(image.body)).toContain(
-        `COPY --from=${target}-pruned /usr/src /usr/src`,
-      );
+      ).toContain("runtime");
     }
   });
 
@@ -136,20 +129,20 @@ describe("the App's Dockerfile", () => {
   });
 
   test("the App reads them where the Dockerfile puts them", () => {
-    const config = fs.readFileSync(
+    const spa = fs.readFileSync(
       path.join(
         REPO_ROOT,
-        "packages",
-        "App",
-        "FeatureSet",
-        "Install",
-        "Config.ts",
+        "rust",
+        "crates",
+        "ou-frontend-host",
+        "src",
+        "spa.rs",
       ),
       "utf8",
     );
 
-    expect(config).toContain(
-      `export const InstallFilesRoot: string = "${IMAGE_ROOT}";`,
+    expect(spa).toContain(
+      `pub const DEFAULT_IMAGE_FILES_ROOT: &str = "${IMAGE_ROOT}";`,
     );
   });
 });
@@ -173,6 +166,26 @@ describe(".dockerignore", () => {
     expect(exception).toBeGreaterThan(helmChart);
   });
 
+  // The air-gapped image bundle script and diagnose.sh (#12817) too.
+  test("lets in every file an install script serves from HelmChart/", () => {
+    const helmChart = ignore.indexOf("HelmChart");
+    const served = INSTALL_SCRIPTS.filter((entry) => {
+      return entry.sourceDirectory.startsWith("HelmChart/");
+    }).flatMap((entry) => {
+      return entry.files.map((file) => {
+        return `${entry.sourceDirectory}/${file}`;
+      });
+    });
+
+    expect(served).toContain("HelmChart/Public/diagnose.sh");
+    for (const file of served) {
+      expect({ file, after: ignore.indexOf(`!${file}`) > helmChart }).toEqual({
+        file,
+        after: true,
+      });
+    }
+  });
+
   test("leaves agents/ in the context", () => {
     for (const line of ignore) {
       expect(line === "agents" || line.startsWith("agents/")).toBe(false);
@@ -193,6 +206,9 @@ describe("the development compose file", () => {
     expect(volumes).toContain("./agents:/usr/src/agents:ro");
     expect(volumes).toContain(
       "./HelmChart/Public/kubernetes-agent/troubleshoot.sh:/usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh:ro",
+    );
+    expect(volumes).toContain(
+      "./HelmChart/Public/diagnose.sh:/usr/src/HelmChart/Public/diagnose.sh:ro",
     );
   });
 
@@ -325,8 +341,9 @@ describeWithDocker("the copies, built with BuildKit", () => {
     walk(helmChart);
     /*
      * Only what an install script under HelmChart/ serves: the Kubernetes
-     * agent's troubleshooting script and, since #5656, the air-gapped image
-     * bundle script (/install/air-gapped).
+     * agent's troubleshooting script, since #5656 the air-gapped image
+     * bundle script (/install/air-gapped), and since #12817 diagnose.sh
+     * (/install/diagnose).
      */
     const served = INSTALL_SCRIPTS.filter((entry) => {
       return entry.sourceDirectory.startsWith("HelmChart/");
@@ -340,6 +357,7 @@ describeWithDocker("the copies, built with BuildKit", () => {
 
     expect(served).toEqual([
       "AirGap/install.sh",
+      "Public/diagnose.sh",
       "Public/kubernetes-agent/troubleshoot.sh",
     ]);
     expect(files.sort()).toEqual(served);

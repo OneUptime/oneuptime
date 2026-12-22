@@ -62,6 +62,7 @@ En relation, som OneUptime har fundet, fjernes, når den ikke er set igen i 30 d
 | --- | --- |
 | **Oversigt** | Hvor mange elementer du har, hvad de er, hvor mange der er blevet stille, og hvad der senest er tilføjet. |
 | **Alle elementer** | Alle elementer. Søg efter navn, beskrivelse eller identitetsnøgle, afgræns listen efter type, kilde, status, hvor et element befinder sig, eller brugerdefineret felt, og tilføj et element manuelt. |
+| **Flåde** | Hver forbundet agent, collector, brugerdefineret sonde, Runner samt cloud-, sikkerheds- eller dataforbindelse i én visning med helbred, versionsstatus og hurtig opgraderings- eller fejlfindingshjælp. |
 | **Administrerede enheder** | Dine MDM-forbindelser – Esper, Microsoft Intune, Workspace ONE UEM og SOTI MobiControl – og alle de enheder, de importerer, med deres status, gruppe, model og operativsystem. |
 | **Topologi** | Hvordan elementerne hænger sammen: tjenester, hvad de kalder, og de værter, pods og enheder, de kører på. |
 | **Blevet stille** | De elementer, der ikke er hørt fra i mere end et døgn: fundne elementer, der ikke har sendt telemetri, og enheder, der er holdt op med at tjekke ind hos deres MDM. |
@@ -70,7 +71,7 @@ En relation, som OneUptime har fundet, fjernes, når den ikke er set igen i 30 d
 | **Hjælp → Dokumentation** | En kort guide til inventaret med de typer elementer, det genkender. |
 | **Avanceret → Arkiveret** | De elementer, du har arkiveret. Gendan dem herfra. |
 
-Åbn et element, og dets egen sidemenu har dets **Oversigt** (type, kilde og status og hver attribut, der er observeret på det), dets **Forbindelser** og dets **Brugerdefinerede felter**; dets **Protokoller**, **Spor**, **Metrikker**, **Profiler** og **Undtagelser**; og dets **Hændelser**, **Advarsler** og **Planlagt vedligeholdelse**. Under **Avanceret** ligger dets **Indstillinger**, dets **Auditlogs** og **Slet element**. Telemetrisiderne viser det, elementet selv har sendt. Hændelserne, advarslerne og vedligeholdelseshændelserne er dem for den tjeneste, vært eller Kubernetes-klynge, elementet repræsenterer; på ethvert andet element fortæller de sider, hvilken ressource du skal se på i stedet.
+Åbn et element, og dets egen sidemenu har dets **Oversigt** (type, kilde og status og hver attribut, der er observeret på det), dets **Forbindelser** og dets **Brugerdefinerede felter**; dets **Protokoller**, **Spor**, **Metrikker**, **Profiler** og **Undtagelser**; og dets **Hændelser**, **Advarsler** og **Planlagt vedligeholdelse**. Under **Avanceret** ligger dets **Indstillinger**, dets **Auditlogs** og **Slet element**. Telemetrisiderne viser det, elementet selv har sendt. Hændelserne, advarslerne og vedligeholdelseshændelserne er dem for den forbundne ressource, elementet repræsenterer — en tjeneste, vært, Kubernetes-, Proxmox-, Ceph- eller Docker Swarm-klynge, Docker- eller Podman-vært, vCenter, XCP-ng-pool, OpenStack-cloud, et storage array, en database eller en cloudressource; på ethvert andet element fortæller de sider, hvilken ressource du skal se på i stedet.
 
 ### Hvor et element befinder sig
 

@@ -32,7 +32,7 @@ flowchart TB
 
 ## शुरू करने से पहले
 
-- **vCenter के मेट्रिक्स इकट्ठा करें**, [VMware Agent](/docs/telemetry/vmware) से या [एजेंट के बिना](/docs/telemetry/vmware-agentless)। दोनों ऐसे vSphere उपयोगकर्ता का उपयोग करते हैं जिसके पास शीर्ष-स्तर के vCenter ऑब्जेक्ट पर **Read-Only** भूमिका हो, और **Propagate to children** पर टिक लगा हो। एजेंट `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` और `VCENTER_PASSWORD` पढ़ता है।
+- **vCenter के मेट्रिक्स इकट्ठा करें**, [VMware Agent](/docs/telemetry/vmware) से या [एजेंट के बिना](/docs/telemetry/vmware-agentless)। दोनों ऐसे vSphere उपयोगकर्ता का उपयोग करते हैं जिसके पास शीर्ष-स्तर के vCenter ऑब्जेक्ट पर **Read-Only** भूमिका हो, और **Propagate to children** पर टिक लगा हो। एजेंट `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `VMWARE_VCENTER_NAME`, `VCENTER_ENDPOINT`, `VCENTER_USERNAME` और `VCENTER_PASSWORD` पढ़ता है।
 - **जाँचें कि vCenter पंजीकृत है।** यह **उत्पाद → बुनियादी ढांचा → VMware → सभी vCenter** के अंतर्गत दिखता है: एजेंट के ज़रिए, उसके `VMWARE_VCENTER_NAME` के नाम से, उसके पहले पूरे संग्रह के बाद; एजेंट के बिना, उसे जोड़ने के क्षण से।
 
 ## VMware मॉनिटर बनाएँ

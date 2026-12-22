@@ -6,6 +6,7 @@ import useTranslator from "../../Utils/UseTranslator";
 import { Translator } from "../../Utils/TranslateTemplate";
 import Button, { ButtonSize, ButtonStyleType } from "../Button/Button";
 import ShortcutKey from "../ShortcutKey/ShortcutKey";
+import { CARD_FRAME_CLASS_NAME, CARD_PADDING_CLASS_NAME } from "./CardClasses";
 import { CardGridCellContext, useIsCardGridCell } from "./CardGridCell";
 import {
   CardMenuExtras,
@@ -469,12 +470,7 @@ export const isCardDescriptionDrawnAsBlock: (
   return Boolean(description) && typeof description !== "string";
 };
 
-/*
- * A card's frame on a page: a white box with a border, rounded corners and a
- * shadow, and a gap under it for the next card.
- */
-export const CARD_FRAME_CLASS_NAME: string =
-  "bg-white border border-gray-200 rounded-xl shadow-sm overflow-visible";
+export { CARD_FRAME_CLASS_NAME, CARD_PADDING_CLASS_NAME };
 
 /*
  * The same card drawn as a section of the card it is in (CardSections): no
@@ -492,8 +488,6 @@ export const CARD_STANDALONE_SECTION_CLASS_NAME: string =
   "border-t border-gray-200 first:border-t-0";
 
 export const CARD_STANDALONE_SECTION_PADDING_CLASS_NAME: string = "py-6";
-
-export const CARD_PADDING_CLASS_NAME: string = "py-6 px-5 md:px-6";
 
 // A card with no header of its own (isHeaderHidden): nothing above its body.
 export const CARD_HEADERLESS_PADDING_CLASS_NAME: string = "pb-6 px-5 md:px-6";

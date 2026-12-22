@@ -96,20 +96,20 @@ OneUptime 的大部分功能都不需要安裝任何東西：只有在需要連�
 | [伺服器 / 虛擬機監控](/docs/monitor/server-monitor) | 由基礎設施代理回報的舊版監測器，透過條件在 CPU、記憶體、磁碟或程序異常時觸發告警或事件。 | 你已有運作中的伺服器 / 虛擬機監測器並希望維持現狀。 |
 | [主機](/docs/telemetry/hosts) | 推薦用於所有新伺服器：透過 OpAMP 管理的 OpenTelemetry Collector，提供指標、日誌、程序、主機監測器以及與服務和追蹤的關聯。 | 你正在接入新的伺服器或虛擬機，或需要具備遠端設定的全機群基礎設施可觀測性。 |
 
-伺服器 / 虛擬機監控使用監控器的密鑰；主機使用擷取金鑰。
+伺服器 / 虛擬機監控使用監測器的密鑰；主機使用擷取金鑰。
 
 ## 網站、API、合成監控還是真實使用者監控？
 
-前三種依排程從探針執行檢查。第四種量測真實瀏覽器與行動應用程式的實際體驗。
+前三種依排程從探測器執行檢查。第四種量測真實瀏覽器與行動應用程式的實際體驗。
 
 | 選擇 | 檢查方式 | 適用情境 |
 | --- | --- | --- |
-| [網站監控](/docs/monitor/website-monitor) | 從探針載入 URL，檢查 HTTP 狀態碼、回應時間、標頭與頁面文字。 | 你需要為網頁或商店提供快速的可用性檢查。 |
+| [網站監控](/docs/monitor/website-monitor) | 從探測器載入 URL，檢查 HTTP 狀態碼、回應時間、標頭與頁面文字。 | 你需要為網頁或商店提供快速的可用性檢查。 |
 | [API 監控](/docs/monitor/api-monitor) | 以自訂方法、標頭和本文發送 HTTP 請求，並驗證 JSON 欄位、狀態碼與延遲。 | 你需要驗證 REST、GraphQL 或 Webhook 端點。 |
 | [合成監控](/docs/monitor/synthetic-monitor) | 在真實的無頭瀏覽器中執行 Playwright 腳本，涵蓋登入與結帳等多步驟流程。 | 你需要測試互動式使用者流程、JavaScript 渲染或畫面截圖。 |
 | [真實使用者監控](/docs/rum/index) | 從真實訪客工作階段收集頁面載入、Core Web Vitals、網路呼叫與前端錯誤。 | 你想看見真實使用者在不同裝置與地區下的實際體驗。 |
 
-即使沒有流量也能靠探針偵測中斷，而真實使用者監控則能呈現線上使用者的實際體驗。
+即使沒有流量也能靠探測器偵測中斷，而真實使用者監控則能呈現線上使用者的實際體驗。
 
 ## 丟棄過濾器、遮蔽規則、日誌管線還是 Scrub It？
 
@@ -130,9 +130,9 @@ OneUptime 提供六項針對不同任務的 AI 能力：提問查詢、事件調
 
 | 功能 | 作用 | 適用情境 |
 | --- | --- | --- |
-| [Ask AI](/docs/ai/ask-ai) | 針對專案的日誌、指標、追蹤、事件與監控器進行互動對話，並附上引用來源。 | 你想快速提問並查詢即時維運資料。 |
+| [Ask AI](/docs/ai/ask-ai) | 針對專案的日誌、指標、追蹤、事件與監測器進行互動對話，並附上引用來源。 | 你想快速提問並查詢即時維運資料。 |
 | [OneUptime AI](/docs/ai/ai-sre) | 自動跨遙測資料調查新事件與告警，並將發現發布到時間軸。 | 你希望每次觸發告警時都自動進行根本原因分析。 |
-| [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | 使用你的操作手冊與 Runner 自動診斷並修復基礎設施問題的自主代理。 | 你希望在主機與叢集上執行引導式或自動化的維運修復。 |
+| [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents) | 使用你的運行手冊與 Runner 自動診斷並修復基礎設施問題的自主代理。 | 你希望在主機與叢集上執行引導式或自動化的維運修復。 |
 | [Code](/docs/ai/ai-agent) | 連接程式碼儲存庫，從例外或事件診斷錯誤並建立 Pull Request。 | 你希望 AI 將錯誤追溯到原始碼行並草擬修復程式。 |
 | [MCP Server](/docs/ai/mcp-server) | 透過 Model Context Protocol 向 Claude、Cursor、VS Code 等外部 AI 用戶端開放 OneUptime 工具。 | 你想讓自己的程式設計或維運助理讀取並操作 OneUptime。 |
 | [AI / LLM Observability](/docs/telemetry/ai-llm-observability) | 透過 OpenTelemetry 監控你自己的 AI 應用程式：模型延遲、Token 用量、成本、提示詞與錯誤。 | 你正在開發 LLM 功能，想觀測其效能與花費。 |

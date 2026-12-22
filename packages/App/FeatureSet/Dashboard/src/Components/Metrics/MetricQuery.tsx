@@ -495,6 +495,12 @@ const MetricFilter: FunctionComponent<ComponentProps> = (
                   isLoadingJsonKeys={props.isAttributesLoading}
                   loadingJsonValueKeys={props.loadingAttributeValueKeys}
                   enableOperators={true}
+                  /*
+                   * Two filters on one key both apply, as the metrics list
+                   * reads `@k:a* @k:*b`: a chart opened from a filtered list
+                   * shows each as its own row, and keeps both (#12631).
+                   */
+                  joinsRowsOnOneKey={true}
                 />
               </div>
             )}

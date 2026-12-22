@@ -16,9 +16,8 @@ import {
 import { MergedDowntimeTotals } from "../../Types/StatusPage/MergedDowntimeTotals";
 import UptimeDailyAggregateUtil from "./UptimeDailyAggregateUtil";
 import MonitorGroupUptimeDailyAggregateUtil from "./MonitorGroupUptimeDailyAggregateUtil";
-import FrozenMonitorResources, {
-  NotMonitoredResourceIds,
-} from "./FrozenMonitorResources";
+import { NotMonitoredResourceIds } from "./FrozenMonitorResources";
+import StatusPageGroupStatusAggregationUtil from "./GroupStatusAggregation";
 
 export default class StatusPageResourceUptimeUtil {
   public static getWorstMonitorStatus(data: {
@@ -88,8 +87,9 @@ export default class StatusPageResourceUptimeUtil {
     monitorGroupCurrentStatuses: Dictionary<ObjectID>;
     /*
      * Every group on the status page. Supplied so a group that has nested
-     * groups under it reports the worst status of its whole subtree. Omit it
-     * (or pass only this group) to look at the group's own resources.
+     * groups under it rolls up the status of its whole subtree using each
+     * group's own aggregation rule. Omit it (or pass only this group) to look
+     * at the group's own resources.
      */
     allStatusPageGroups?: Array<StatusPageGroup> | undefined;
     /*
@@ -107,71 +107,39 @@ export default class StatusPageResourceUptimeUtil {
      */
     notMonitoredResourceIds?: NotMonitoredResourceIds | undefined;
   }): MonitorStatus {
-    let currentStatus: MonitorStatus = new MonitorStatus();
-    currentStatus.name = "Operational";
-    currentStatus.color = Green;
+    const groupsToEvaluate: Array<StatusPageGroup> =
+      data.allStatusPageGroups || [data.statusPageGroup];
 
-    const resourcesInGroup: Array<StatusPageResource> =
-      this.getResourcesInStatusPageGroupAndDescendants({
-        statusPageGroup: data.statusPageGroup,
+    const groupId: string = (
+      data.statusPageGroup._id?.toString() ||
+      data.statusPageGroup.id?.toString() ||
+      ""
+    ).trim();
+
+    const groupStatuses: Map<string, MonitorStatus | null> =
+      StatusPageGroupStatusAggregationUtil.computeGroupStatuses({
+        statusPageGroups: groupsToEvaluate,
         statusPageResources: data.statusPageResources,
-        allStatusPageGroups: data.allStatusPageGroups,
-        statusPageGroupTreeIndex: data.statusPageGroupTreeIndex,
+        monitorStatuses: data.monitorStatuses,
+        monitorGroupCurrentStatuses: data.monitorGroupCurrentStatuses,
+        statusPageGroupTreeIndex: data.allStatusPageGroups
+          ? data.statusPageGroupTreeIndex
+          : undefined,
+        notMonitoredResourceIds: data.notMonitoredResourceIds,
       });
 
-    for (const resource of resourcesInGroup) {
-      if (
-        FrozenMonitorResources.isNotMonitored(
-          resource,
-          data.notMonitoredResourceIds || [],
-        )
-      ) {
-        continue;
-      }
+    const computedStatus: MonitorStatus | null | undefined = groupId
+      ? groupStatuses.get(groupId)
+      : null;
 
-      let currentMonitorStatus: MonitorStatus | undefined = undefined;
-
-      if (resource.monitor) {
-        currentMonitorStatus = data.monitorStatuses.find(
-          (status: MonitorStatus) => {
-            return (
-              status._id?.toString() ===
-              resource.monitor?.currentMonitorStatusId?.toString()
-            );
-          },
-        );
-      }
-
-      if (resource.monitorGroupId) {
-        currentMonitorStatus = data.monitorStatuses.find(
-          (status: MonitorStatus) => {
-            return (
-              status._id?.toString() ===
-              data.monitorGroupCurrentStatuses[
-                resource.monitorGroupId?.toString() || ""
-              ]?.toString()
-            );
-          },
-        );
-      }
-
-      if (!currentMonitorStatus) {
-        currentMonitorStatus = currentStatus;
-      }
-
-      if (
-        (currentStatus &&
-          currentStatus.priority &&
-          currentMonitorStatus?.priority &&
-          currentMonitorStatus?.priority > currentStatus.priority) ||
-        !currentStatus ||
-        !currentStatus.priority
-      ) {
-        currentStatus = currentMonitorStatus!;
-      }
+    if (computedStatus) {
+      return computedStatus;
     }
 
-    return currentStatus;
+    const fallback: MonitorStatus = new MonitorStatus();
+    fallback.name = "Operational";
+    fallback.color = Green;
+    return fallback;
   }
 
   public static calculateUptimePercentOfResource(data: {

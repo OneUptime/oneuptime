@@ -15,17 +15,17 @@ import {
   toTableCell,
 } from "../../../FeatureSet/Docs/Utils/PermissionsTable";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionGroup } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import { beforeEach, describe, expect, it } from "@jest/globals";
 
 /*
  * The permission docs pages exist to be trustworthy: a reader grants access
  * based on what they say. These tests hold the generator to that — every
- * assertion below is derived from Common/Types/Permission.ts rather than from
+ * assertion below is derived from Common/Types/PermissionHelper.ts rather than from
  * a copy of its contents, so they keep passing as permissions are added and
  * start failing the moment the page stops matching the product.
  */
@@ -125,14 +125,14 @@ describe("Docs permission tables", () => {
       for (const prop of getAssignablePermissionProps()) {
         expect(prop.title).toBe(PermissionHelper.getTitle(prop.permission));
         expect(prop.description).toBe(
-          PermissionHelper.getDescription(prop.permission),
+          PermissionDescriptions.getDescription(prop.permission),
         );
       }
     });
 
     it("lists every assignable permission exactly once", () => {
       const keys: Array<string> = getAssignablePermissionProps().map(
-        (prop: PermissionProps) => {
+        (prop: DescribedPermissionProps) => {
           return prop.permission.toString();
         },
       );
@@ -143,10 +143,11 @@ describe("Docs permission tables", () => {
 
   describe("groupPermissions", () => {
     it("groups by first appearance, matching the dashboard picker's order", () => {
-      const props: Array<PermissionProps> = getAssignablePermissionProps();
+      const props: Array<DescribedPermissionProps> =
+        getAssignablePermissionProps();
       const grouped: Map<
         PermissionGroup,
-        Array<PermissionProps>
+        Array<DescribedPermissionProps>
       > = groupPermissions(props);
 
       const firstSeen: Array<PermissionGroup> = [];
@@ -160,10 +161,11 @@ describe("Docs permission tables", () => {
     });
 
     it("keeps every permission exactly once", () => {
-      const props: Array<PermissionProps> = getAssignablePermissionProps();
+      const props: Array<DescribedPermissionProps> =
+        getAssignablePermissionProps();
       const grouped: Map<
         PermissionGroup,
-        Array<PermissionProps>
+        Array<DescribedPermissionProps>
       > = groupPermissions(props);
 
       let total: number = 0;
@@ -185,7 +187,7 @@ describe("Docs permission tables", () => {
       const keys: Array<string> = keysIn(markdown);
 
       const expected: Array<string> = getRolePermissionProps()
-        .map((prop: PermissionProps) => {
+        .map((prop: DescribedPermissionProps) => {
           return prop.permission.toString();
         })
         .sort();
@@ -200,7 +202,7 @@ describe("Docs permission tables", () => {
 
     it("carries the title and description straight from Permission.ts", () => {
       const markdown: string = getRoleTablesMarkdown("en");
-      const props: PermissionProps = getPermissionProps(
+      const props: DescribedPermissionProps = getPermissionProps(
         Permission.MonitorAdmin,
       )!;
 
@@ -239,7 +241,7 @@ describe("Docs permission tables", () => {
         });
 
       const groups: Set<string> = new Set(
-        getRolePermissionProps().map((prop: PermissionProps) => {
+        getRolePermissionProps().map((prop: DescribedPermissionProps) => {
           return prop.group.toString();
         }),
       );
@@ -277,7 +279,7 @@ describe("Docs permission tables", () => {
       const keys: Array<string> = keysIn(getGranularTablesMarkdown("en"));
 
       const expected: Array<string> = getGranularPermissionProps()
-        .map((prop: PermissionProps) => {
+        .map((prop: DescribedPermissionProps) => {
           return prop.permission.toString();
         })
         .sort();
@@ -295,7 +297,7 @@ describe("Docs permission tables", () => {
         keysIn(getGranularTablesMarkdown("en")),
       );
 
-      for (const role of PermissionHelper.getRolePermissionProps()) {
+      for (const role of PermissionDescriptions.getRolePermissionProps()) {
         expect(keys.has(role.permission.toString())).toBe(false);
       }
     });
@@ -305,9 +307,9 @@ describe("Docs permission tables", () => {
         keysIn(getGranularTablesMarkdown("en")),
       );
 
-      const notAssignable: Array<PermissionProps> =
-        PermissionHelper.getAllPermissionProps().filter(
-          (prop: PermissionProps) => {
+      const notAssignable: Array<DescribedPermissionProps> =
+        PermissionDescriptions.getAllPermissionProps().filter(
+          (prop: DescribedPermissionProps) => {
             return !prop.isAssignableToTenant;
           },
         );
@@ -329,7 +331,9 @@ describe("Docs permission tables", () => {
 
       for (const row of rows) {
         const key: string = row[1]!.replace(/`/g, "");
-        const props: PermissionProps = getPermissionProps(key as Permission)!;
+        const props: DescribedPermissionProps = getPermissionProps(
+          key as Permission,
+        )!;
 
         expect(row[2]).toBe(props.isAccessControlPermission ? "Yes" : "No");
 
@@ -374,10 +378,10 @@ describe("Docs permission tables", () => {
       const keys: Array<string> = keysIn(getScopeExemptRolesMarkdown("en"));
 
       const expected: Array<string> = getRolePermissionProps()
-        .filter((prop: PermissionProps) => {
+        .filter((prop: DescribedPermissionProps) => {
           return !PermissionHelper.isScopeApplicable(prop.permission);
         })
-        .map((prop: PermissionProps) => {
+        .map((prop: DescribedPermissionProps) => {
           return prop.permission.toString();
         })
         .sort();
@@ -409,9 +413,11 @@ describe("Docs permission tables", () => {
       );
       expect(getPermissionGroupCount()).toBe(
         new Set(
-          getAssignablePermissionProps().map((prop: PermissionProps) => {
-            return prop.group;
-          }),
+          getAssignablePermissionProps().map(
+            (prop: DescribedPermissionProps) => {
+              return prop.group;
+            },
+          ),
         ).size,
       );
     });

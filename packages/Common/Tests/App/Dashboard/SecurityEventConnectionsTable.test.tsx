@@ -291,6 +291,11 @@ const EXPECTED_TILES: Array<ExpectedTile> = [
     docsSlug: "crowdsec",
   },
   {
+    provider: SecurityEventConnectorProvider.NeuVector,
+    title: "NeuVector",
+    docsSlug: "neuvector",
+  },
+  {
     provider: SecurityEventConnectorProvider.GoogleSecOps,
     title: "Google SecOps",
     docsSlug: "google-secops",
@@ -1333,8 +1338,17 @@ describe("SecurityEventConnectionsTable", () => {
       );
     }
 
-    // The only button left in the empty state is the disabled one.
-    expect(screen.getAllByRole("button")).toEqual([button]);
+    // No connect buttons exist on the tiles; only the disabled Add button and the read-only category filters remain.
+    expect(within(tiles).queryAllByRole("button")).toEqual([]);
+    expect(
+      screen
+        .getAllByRole("button")
+        .filter((candidate: HTMLElement): boolean => {
+          return !(candidate.getAttribute("data-testid") || "").startsWith(
+            `${EMPTY_STATE_ID}-category-`,
+          );
+        }),
+    ).toEqual([button]);
     expect(API.post).not.toHaveBeenCalled();
   });
 

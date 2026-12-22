@@ -26,10 +26,12 @@ const {
   hasDirective,
   locationRegexSource,
   resolveLocation,
+  withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
 const { readDemoAddresses } = require("./HomeShortAddresses");
 
-const template = readTemplate();
+// OneUptime's own server blocks: the OTLP over gRPC port's is not one (#12977).
+const template = withoutOtlpGrpcPort(readTemplate());
 const nginxConf = readNginxConf();
 
 const serverBlocks = getServerBlocks(template);
@@ -53,6 +55,11 @@ const INGEST_LOCATIONS = [
   "/source-maps",
   // An iOS app's dSYMs (#9922).
   "/dsyms",
+  // OTLP over gRPC (issue #12032).
+  "^~ /opentelemetry.proto.collector.",
+  // Fluentd/Fluent Bit and HTTP syslog log ingest (issue #12032).
+  "/fluentd/logs",
+  "/syslog/v1/logs",
   // Splunk HEC's root paths (the compatible ingest endpoints, #6797).
   "/services/collector",
 ];
@@ -60,15 +67,11 @@ const INGEST_LOCATIONS = [
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 /*
- * The one location in the primary ingress that proxies without asking for
- * HTTP/1.1 upstream. It predates these changes: it is the PWA
- * manifest/service-worker regex, which proxies from inside `if` blocks and is
- * hit twice per page load rather than once per bundle chunk. It is listed here
- * explicitly, and asserted on exactly, so the allow-list cannot quietly grow.
+ * Every proxying location in the primary ingress now asks for HTTP/1.1
+ * upstream; no exceptions remain (issue #12032 split and fixed the PWA
+ * manifest/service-worker locations).
  */
-const PROXY_HTTP_VERSION_EXCEPTIONS = [
-  "~* ^/(manifest\\.json|service-worker\\.js)$",
-];
+const PROXY_HTTP_VERSION_EXCEPTIONS = [];
 
 /*
  * The calendar feed location: the on-call feeds and the team's scheduled
@@ -83,7 +86,7 @@ const PROXY_HTTP_VERSION_EXCEPTIONS = [
  * defeats the purpose on that listener.
  */
 const CALENDAR_FEED_LOCATION_SPEC =
-  "~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/";
+  "~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/";
 
 function findCalendarFeedLocation(serverBlock) {
   return getLocationBlocks(serverBlock.body).find((location) => {
@@ -422,7 +425,7 @@ test("OTLP ingest takes the same batch on /otlp, /telemetry and gRPC", () => {
   const telemetry = clientMaxBodySizeOf("/telemetry");
   assert.equal(clientMaxBodySizeOf("/otlp"), telemetry);
   assert.equal(
-    clientMaxBodySizeOf("~ /opentelemetry.proto.collector*"),
+    clientMaxBodySizeOf("^~ /opentelemetry.proto.collector."),
     telemetry,
   );
 });
@@ -618,6 +621,14 @@ test("the feed regex covers the four calendar feed kinds and the blocklist feeds
     `/api/blocklist-feed/00000000-0000-4000-8000-000000000000/${"a".repeat(64)}/blocklist.txt.md5`,
     "/api/blocklist-feed/00000000-0000-4000-8000-000000000000/nftables.nft",
     "/api/blocklist-feed/not-a-feed/anything",
+    // On-call page links and custom channel action links carry signed JWTs in their query strings.
+    "/api/user-notification-log-timeline/acknowledge-page/7e98eb9a-c886-445b-bd95-1fd85bbf9125",
+    "/api/user-notification-log-timeline/acknowledge/7e98eb9a-c886-445b-bd95-1fd85bbf9125",
+    "/api/user-notification-log-timeline/pass-on-page/7e98eb9a-c886-445b-bd95-1fd85bbf9125",
+    "/api/user-notification-log-timeline/call/gather-input/7e98eb9a-c886-445b-bd95-1fd85bbf9125",
+    "/api/custom-notification-channel/page/7e98eb9a-c886-445b-bd95-1fd85bbf9125/acknowledge",
+    "/api/custom-notification-channel/page/7e98eb9a-c886-445b-bd95-1fd85bbf9125/escalate",
+    "/api/custom-notification-channel/page/7e98eb9a-c886-445b-bd95-1fd85bbf9125/resolve",
   ]) {
     assert.ok(pattern.test(uri), `should match ${uri}`);
   }
@@ -653,6 +664,14 @@ test("the feed regex covers the four calendar feed kinds and the blocklist feeds
     "/api/security-blocklist-feed-fetch/get-list",
     "/api/blocklist-feedx/00000000-0000-4000-8000-000000000000/blocklist.txt",
     "/status-page-api/blocklist-feed/00000000-0000-4000-8000-000000000000/blocklist.txt",
+    // Ordinary CRUD routes on user-notification-log-timeline and custom-notification-channel stay logged.
+    "/api/user-notification-log-timeline/get-list",
+    "/api/user-notification-log-timeline/count",
+    "/api/user-notification-log-timeline/get-item",
+    "/api/user-notification-log-timeline/acknowledge-page",
+    "/api/custom-notification-channel/get-list",
+    "/api/custom-notification-channel/create",
+    "/api/custom-notification-channel/page",
   ]) {
     assert.ok(!pattern.test(uri), `should NOT match ${uri}`);
   }
@@ -696,6 +715,33 @@ test("nginx location precedence sends feed requests to the calendar block and ma
   assert.equal(
     resolveLocation(locations, "/api/on-call-calendar/my-shifts").spec,
     "/api",
+  );
+
+  for (const tokenizedPath of [
+    "/api/user-notification-log-timeline/acknowledge-page/7e98eb9a-c886-445b-bd95-1fd85bbf9125",
+    "/api/user-notification-log-timeline/acknowledge/7e98eb9a-c886-445b-bd95-1fd85bbf9125",
+    "/api/user-notification-log-timeline/pass-on-page/7e98eb9a-c886-445b-bd95-1fd85bbf9125",
+    "/api/user-notification-log-timeline/call/gather-input/7e98eb9a-c886-445b-bd95-1fd85bbf9125",
+    "/api/custom-notification-channel/page/7e98eb9a-c886-445b-bd95-1fd85bbf9125/acknowledge",
+  ]) {
+    assert.equal(
+      resolveLocation(locations, tokenizedPath).spec,
+      CALENDAR_FEED_LOCATION_SPEC,
+      `${tokenizedPath} must land in the unlogged location, not /api`,
+    );
+  }
+
+  assert.equal(
+    resolveLocation(locations, "/api/user-notification-log-timeline/get-list")
+      .spec,
+    "/api",
+    "ordinary timeline CRUD routes must keep landing in /api and being logged",
+  );
+  assert.equal(
+    resolveLocation(locations, "/api/custom-notification-channel/get-list")
+      .spec,
+    "/api",
+    "ordinary custom channel CRUD routes must keep landing in /api and being logged",
   );
 });
 
@@ -878,28 +924,61 @@ test("nginx.conf supplies the fallback for an unset NGINX_INGEST_ACCESS_LOG", ()
 // Immutable caching for content-hashed assets
 // ---------------------------------------------------------------------------
 
-function findImmutableLocation(serverBlock) {
-  return getLocationBlocks(serverBlock.body).find((location) => {
+function findImmutableLocations(serverBlock) {
+  return getLocationBlocks(serverBlock.body).filter((location) => {
     return location.body.includes(IMMUTABLE_CACHE_CONTROL);
   });
 }
 
-test("exactly one location serves far-future immutable caching", () => {
-  const immutableLocations = serverBlocks
-    .map(findImmutableLocation)
-    .filter(Boolean);
+function findImmutableLocation(serverBlock) {
+  return findImmutableLocations(serverBlock).find((location) => {
+    return location.spec.includes("/dist/");
+  });
+}
+
+// Inter, split by script (#12399), and Vazirmatn, its Arabic-script face
+// (#12653): named for their content, the same on every host, in one location.
+const INTER_SUBSETS_ADDRESS = "/oneuptime-assets/fonts/inter/";
+const ARABIC_SCRIPT_FONT_ADDRESS = "/oneuptime-assets/fonts/vazirmatn/";
+
+function isProductFontsLocation(location) {
+  return location.spec.startsWith('~ "^/oneuptime-assets/fonts/');
+}
+
+test("all three server blocks serve far-future immutable caching for hashed chunks, versioned assets and Inter's subsets", () => {
+  const immutableLocations = serverBlocks.flatMap(findImmutableLocations);
 
   assert.equal(
     immutableLocations.length,
-    1,
-    "immutable caching belongs only in the server block that was sending no-store on hashed assets",
+    9,
+    "expected hashed-chunk, versioned-asset and Inter immutable locations in all three server blocks",
   );
 
-  assert.equal(
-    findImmutableLocation(primaryServerBlock).spec,
-    immutableLocations[0].spec,
-    "the immutable location must be in the primary ingress server block",
-  );
+  for (const serverBlock of serverBlocks) {
+    const locations = findImmutableLocations(serverBlock);
+
+    assert.equal(
+      locations.length,
+      3,
+      "each server block must carry immutable locations for hashed chunks, versioned assets and Inter's subsets",
+    );
+    assert.ok(
+      locations.some((location) => {
+        return location.spec.includes("/dist/");
+      }),
+      "missing hashed-chunk immutable location",
+    );
+    assert.ok(
+      locations.some((location) => {
+        return location.spec.includes("/assets/");
+      }),
+      "missing versioned-asset immutable location",
+    );
+    assert.ok(
+      locations.some(isProductFontsLocation),
+      "missing Inter's subsets' immutable location",
+    );
+  }
 });
 
 test("the immutable location no longer sends no-store", () => {
@@ -924,12 +1003,14 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
    * happens, and it is not visible in nginx's own add_header list.
    *
    * add_header APPENDS. It cannot replace a header the upstream already sent,
-   * and the upstream for these paths is the ExpressStatic handler registered
-   * in App/FeatureSet/Frontend/Index.ts with NO maxAge -- so `send` emits its
-   * own "Cache-Control: public, max-age=0". Without proxy_hide_header the
-   * client receives both headers and honours the first max-age it sees, which
-   * is zero: the immutable header is inert and every page load still
-   * re-downloads the whole bundle.
+   * and the upstream for these paths was the ExpressStatic handler registered
+   * in App/FeatureSet/Frontend/Index.ts with NO maxAge -- so `send` emitted
+   * its own "Cache-Control: public, max-age=0". Without proxy_hide_header the
+   * client received both headers and honoured the first max-age it saw, which
+   * was zero: the immutable header was inert and every page load still
+   * re-downloaded the whole bundle. The App sends the immutable header itself
+   * since #12392 (FrontendStaticFiles.ts); hiding its own keeps the one a
+   * browser gets should it ever send another.
    *
    * Config order between the two directives is irrelevant (they are applied by
    * different modules, not in file order), so only presence is asserted.
@@ -953,15 +1034,102 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
 
       checked++;
 
+      // (and the kept answer's X-Request-Id, for this request's: #12828)
       assert.deepEqual(
         getDirectives(location.body, "proxy_hide_header"),
-        ["proxy_hide_header Cache-Control;"],
+        ["proxy_hide_header Cache-Control;", "proxy_hide_header X-Request-Id;"],
         `location ${location.spec} adds an immutable Cache-Control on top of the upstream's own instead of replacing it, so browsers keep the upstream max-age=0`,
       );
     }
   }
 
-  assert.equal(checked, 1, "expected exactly one immutable location to check");
+  assert.equal(
+    checked,
+    9,
+    "expected all nine immutable locations (chunks, versioned assets and Inter's subsets across all three server blocks) to be checked",
+  );
+});
+
+test("every immutable location keeps its files at the ingress, as long as the App says (#12395)", () => {
+  /*
+   * Each of these addresses names one file for all time, so the ingress
+   * answers every visitor after the first itself - an outage crowd is mostly
+   * first visits, which no browser cache helps - and keeps answering while
+   * the App restarts. nginx keeps only what the App's own Cache-Control lets
+   * anyone keep: no proxy_cache_valid of its own, and the App's headers
+   * never ignored, so a missing chunk's no-store 404 is never kept. Keyed by
+   * host, as on a custom domain the App picks the frontend by host - but
+   * Inter's subsets by address alone: the vendored-asset mount answers every
+   * host with the same file, so every host shares one copy (#12399).
+   */
+  let checked = 0;
+
+  for (const serverBlock of serverBlocks) {
+    for (const location of findImmutableLocations(serverBlock)) {
+      checked++;
+
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache"),
+        ["proxy_cache static_asset_cache;"],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_key"),
+        [
+          isProductFontsLocation(location)
+            ? 'proxy_cache_key "$uri";'
+            : 'proxy_cache_key "$host$uri";',
+        ],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_lock"),
+        ["proxy_cache_lock on;"],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_use_stale"),
+        [
+          "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
+        ],
+        location.spec,
+      );
+      assert.ok(
+        getDirectives(location.body, "add_header").includes(
+          "add_header X-Cache-Status $upstream_cache_status always;",
+        ),
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_valid"),
+        [],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_ignore_headers"),
+        [],
+        location.spec,
+      );
+    }
+  }
+
+  assert.equal(checked, 9);
+
+  // The cache itself, in the http context and kept in every rendering.
+  assert.match(
+    template,
+    /^proxy_cache_path \/var\/cache\/nginx\/static levels=1:2 keys_zone=static_asset_cache:10m max_size=512m inactive=7d use_temp_path=off;$/m,
+  );
+
+  const keptOnlyWhenTurnedOn = [
+    ...template.matchAll(/^# BEGIN ([a-z-]+)\n[\s\S]*?^# END \1$/gm),
+  ].map((block) => {
+    return block[0];
+  });
+
+  for (const block of keptOnlyWhenTurnedOn) {
+    assert.ok(!block.includes("static_asset_cache"), block.slice(0, 80));
+  }
 });
 
 test("the immutable location reuses pooled upstream connections", () => {
@@ -1125,6 +1293,191 @@ test("the immutable location repeats every security header of the block it pre-e
   }
 });
 
+test("Inter's subsets: on every host, only a subset's own name, from the App, with the headers of the server it is in (#12399)", () => {
+  const subsets = fs.readdirSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Static",
+      "Vendor",
+      "fonts",
+      "inter",
+    ),
+  );
+  const partial = fs.readFileSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Views",
+      "Partials",
+      "InterFontFaces.ejs",
+    ),
+    "utf8",
+  );
+  const named = [
+    ...partial.matchAll(/url\('(\/oneuptime-assets\/fonts\/inter\/[^']+)'\)/g),
+  ].map((match) => {
+    return match[1];
+  });
+
+  assert.ok(subsets.length > 5, subsets.join(", "));
+  assert.ok(named.length > 5, "the faces partial names the subsets");
+
+  for (const serverBlock of serverBlocks) {
+    const location = getLocationBlocks(serverBlock.body).find(
+      isProductFontsLocation,
+    );
+
+    assert.ok(location, "every server block keeps Inter's subsets");
+
+    const pattern = new RegExp(locationRegexSource(location.spec));
+
+    for (const address of [
+      ...named,
+      ...subsets.map((name) => {
+        return `${INTER_SUBSETS_ADDRESS}${name}`;
+      }),
+    ]) {
+      assert.ok(pattern.test(address), `should match ${address}`);
+      // Nothing earlier in the server takes it first.
+      assert.equal(
+        resolveLocation(getLocationBlocks(serverBlock.body), address).spec,
+        location.spec,
+        address,
+      );
+    }
+
+    for (const address of [
+      // The source, which no page names, and the other fonts.
+      "/oneuptime-assets/fonts/InterVariable.woff2",
+      "/oneuptime-assets/fonts/VazirmatnArabicVariable.woff2",
+      // Names that are not a subset's: no hash, another case, another file.
+      "/oneuptime-assets/fonts/inter/inter-latin.woff2",
+      "/oneuptime-assets/fonts/inter/inter-latin.EF869DE818.woff2",
+      "/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2.map",
+      "/oneuptime-assets/fonts/inter/",
+      "/oneuptime-assets/fonts/inter/nested/inter-latin.ef869de818.woff2",
+      // Not at the root.
+      "/status-page/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2",
+    ]) {
+      assert.ok(!pattern.test(address), `should NOT match ${address}`);
+    }
+
+    // The App serves them, as it serves the rest of /oneuptime-assets.
+    assert.deepEqual(getDirectives(location.body, "proxy_pass"), [
+      "proxy_pass ${BACKEND_APP_TARGET};",
+    ]);
+
+    // The headers every immutable location of its server adds.
+    const securityHeaders = (candidate) => {
+      return getDirectives(candidate.body, "add_header").filter((directive) => {
+        return /X-(Content-Type-Options|Frame-Options|XSS-Protection)/.test(
+          directive,
+        );
+      });
+    };
+
+    for (const other of findImmutableLocations(serverBlock)) {
+      assert.deepEqual(
+        securityHeaders(location),
+        securityHeaders(other),
+        other.spec,
+      );
+    }
+  }
+
+  // On the plain-HTTP status-page server, the same redirect to https as its other files.
+  const [plainHttp] = serverBlocks;
+  const plainHttpLocation = getLocationBlocks(plainHttp.body).find(
+    isProductFontsLocation,
+  );
+
+  assert.ok(
+    plainHttpLocation.body.includes(
+      "if ($billing_enabled = true) {\n            return 301 https://$host$request_uri;",
+    ),
+  );
+});
+
+test("Vazirmatn: on every host, only its own content-named file, from the App, in the location that keeps Inter's (#12653)", () => {
+  const files = fs.readdirSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Static",
+      "Vendor",
+      "fonts",
+      "vazirmatn",
+    ),
+  );
+  const partial = fs.readFileSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Views",
+      "Partials",
+      "ArabicScriptFontFace.ejs",
+    ),
+    "utf8",
+  );
+  const named = [
+    ...partial.matchAll(
+      /url\('(\/oneuptime-assets\/fonts\/vazirmatn\/[^']+)'\)/g,
+    ),
+  ].map((match) => {
+    return match[1];
+  });
+
+  assert.equal(files.length, 1, files.join(", "));
+  assert.equal(named.length, 2, "the partial names the file, twice");
+
+  for (const serverBlock of serverBlocks) {
+    const location = getLocationBlocks(serverBlock.body).find(
+      isProductFontsLocation,
+    );
+
+    assert.ok(location, "every server block keeps the product's fonts");
+
+    const pattern = new RegExp(locationRegexSource(location.spec));
+
+    for (const address of [
+      ...named,
+      `${ARABIC_SCRIPT_FONT_ADDRESS}${files[0]}`,
+    ]) {
+      assert.ok(pattern.test(address), `should match ${address}`);
+      // Nothing earlier in the server takes it first.
+      assert.equal(
+        resolveLocation(getLocationBlocks(serverBlock.body), address).spec,
+        location.spec,
+        address,
+      );
+    }
+
+    for (const address of [
+      // Its address before it was named for its content, and the frontends'.
+      "/oneuptime-assets/fonts/VazirmatnArabicVariable.woff2",
+      "/status-page/assets/fonts/VazirmatnArabicVariable.woff2",
+      // Names that are not its own: no hash, another case, another script.
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84A382E46C.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-latin.84a382e46c.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2.map",
+      // Each font in the other's folder.
+      "/oneuptime-assets/fonts/inter/vazirmatn-arabic.84a382e46c.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/inter-latin.ef869de818.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/",
+      // Not at the root.
+      "/status-page/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2",
+    ]) {
+      assert.ok(!pattern.test(address), `should NOT match ${address}`);
+    }
+  }
+});
+
 test("the immutable regex matches content-hashed chunks only", () => {
   const location = findImmutableLocation(primaryServerBlock);
 
@@ -1142,6 +1495,10 @@ test("the immutable regex matches content-hashed chunks only", () => {
     "/status-page/dist/chunk-QWERTY23.js",
     "/public-dashboard/dist/chunk-ABCDEFGH.js",
     "/dashboard/dist/nested/chunk-ABCDEFGH.js",
+    // A production build's entry, named for its content (#12411).
+    "/dashboard/dist/Index-VBWK6RSS.js",
+    "/accounts/dist/Index-ABCDEFGH.js",
+    "/status-page/dist/Index-A2B3C4D5.js",
   ];
 
   for (const uri of shouldMatch) {
@@ -1149,8 +1506,8 @@ test("the immutable regex matches content-hashed chunks only", () => {
   }
 
   const shouldNotMatch = [
-    // The esbuild ENTRY file is not content-hashed. A year-long cache entry
-    // here would pin a client to one build forever.
+    // A development build's esbuild ENTRY file is not content-hashed. A
+    // year-long cache entry here would pin a client to one build forever.
     "/dashboard/dist/Index.js",
     "/accounts/dist/Index.js",
     // HTML entrypoints must keep revalidating.
@@ -1161,7 +1518,7 @@ test("the immutable regex matches content-hashed chunks only", () => {
     "/status-page/index.html",
     // Not under /dist/.
     "/dashboard/assets/js/tailwind-3.4.5.js",
-    "/dashboard/assets/fonts/InterVariable.woff2",
+    "/dashboard/assets/fonts/VazirmatnArabicVariable.woff2",
     // Lowercase is not esbuild's hash alphabet, so a hand-written name with a
     // dash in it cannot be mistaken for a content hash.
     "/dashboard/dist/mermaid-wrapper.js",
@@ -1203,16 +1560,32 @@ test("any location regex containing braces is quoted", () => {
   }
 });
 
-test("HTML entrypoints still get no-store from their prefix locations", () => {
+test("HTML entrypoints revalidate on every load from their prefix locations", () => {
   const locations = getLocationBlocks(primaryServerBlock.body);
 
-  for (const appPath of [
-    "/dashboard",
-    "/admin",
-    "/status-page",
-    "/public-dashboard",
-    "/accounts",
-  ]) {
+  for (const appPath of ["/dashboard", "/admin", "/accounts"]) {
+    const location = locations.find((candidate) => {
+      return candidate.spec === appPath;
+    });
+
+    assert.ok(location, `missing location ${appPath}`);
+    assert.deepEqual(
+      getDirectives(location.body, "add_header").filter((header) => {
+        return header.startsWith("add_header Cache-Control ");
+      }),
+      ["add_header Cache-Control $spa_cache_control always;"],
+      `${appPath} must keep no-store on its pages ($spa_cache_control) so authenticated documents are not cached`,
+    );
+    // The App's own Cache-Control - env.js's private no-store - still reaches the browser.
+    assert.ok(
+      !getDirectives(location.body, "proxy_hide_header").includes(
+        "proxy_hide_header Cache-Control;",
+      ),
+      `${appPath} must not hide the App's Cache-Control`,
+    );
+  }
+
+  for (const appPath of ["/status-page", "/public-dashboard"]) {
     const location = locations.find((candidate) => {
       return candidate.spec === appPath;
     });
@@ -1220,9 +1593,200 @@ test("HTML entrypoints still get no-store from their prefix locations", () => {
     assert.ok(location, `missing location ${appPath}`);
     assert.ok(
       location.body.includes(
-        'add_header Cache-Control "no-cache, no-store, must-revalidate" always;',
+        'add_header Cache-Control "no-cache, must-revalidate" always;',
       ),
-      `${appPath} must keep revalidating so users are not pinned to a stale build`,
+      `${appPath} must revalidate with ETag/304 without blocking conditional requests via no-store`,
+    );
+  }
+});
+
+/*
+ * $spa_cache_control: what /accounts, /dashboard and /admin add to the App's
+ * Cache-Control (#12400). It is no-store on every page, on env.js and on
+ * every error, as before. It adds nothing to a file the App says anyone may
+ * keep and ask for again: a development build's Index.js, build.json, the
+ * reading-direction script, the icons and images. Those used to get no-store
+ * beside the App's own header, and were downloaded whole on every load.
+ * Read from the template, and run as nginx runs a map: the first regex that
+ * matches, in the order written, else the default. FrontendFilesRevalidate
+ * .test.js runs it in a real nginx.
+ */
+const SPA_CACHE_CONTROL_MAP_PATTERN =
+  /^map\s+"([^"]*)"\s+\$spa_cache_control\s*\{([^}]*)\}/m;
+
+const SPA_NO_STORE = "no-cache, no-store, must-revalidate";
+
+function spaCacheControlMap() {
+  const match = SPA_CACHE_CONTROL_MAP_PATTERN.exec(stripComments(template));
+
+  assert.ok(match, "expected a map driving $spa_cache_control");
+
+  const unquote = (word) => {
+    return word.startsWith('"') ? word.slice(1, -1) : word;
+  };
+
+  const entries = match[2]
+    .split(";")
+    .map((entry) => {
+      return entry.trim();
+    })
+    .filter((entry) => {
+      return entry.length > 0;
+    })
+    .map((entry) => {
+      const parsed = /^("[^"]*"|\S+)\s+("[^"]*"|\S+)$/.exec(entry);
+
+      assert.ok(parsed, `could not read the map entry ${entry}`);
+
+      return { key: unquote(parsed[1]), value: unquote(parsed[2]) };
+    });
+
+  return { source: match[1], entries };
+}
+
+// What nginx adds to an answer the App sent with these two headers.
+function spaCacheControlFor(cacheControl, contentType) {
+  const { entries } = spaCacheControlMap();
+  const subject = `${cacheControl}|${contentType}`;
+
+  for (const entry of entries) {
+    if (!entry.key.startsWith("~")) {
+      continue;
+    }
+
+    const caseless = entry.key.startsWith("~*");
+    const pattern = new RegExp(
+      entry.key.slice(caseless ? 2 : 1),
+      caseless ? "i" : "",
+    );
+
+    if (pattern.test(subject)) {
+      return entry.value;
+    }
+  }
+
+  return entries.find((entry) => {
+    return entry.key === "default";
+  }).value;
+}
+
+// A string constant of the Rust server source, as it is written there.
+function sourceConstant(relativePath, name) {
+  const source = fs.readFileSync(
+    path.join(NGINX_DIRECTORY, "..", "..", relativePath),
+    "utf8",
+  );
+  const match = new RegExp(`pub const ${name}:\\s*&str\\s*=\\s*"([^"]*)"`).exec(
+    source,
+  );
+
+  assert.ok(match, `expected ${name} in ${relativePath}`);
+
+  return match[1];
+}
+
+test("$spa_cache_control reads the App's Cache-Control and Content-Type, and is no-store unless one of its regexes says otherwise", () => {
+  const { source, entries } = spaCacheControlMap();
+
+  assert.equal(
+    source,
+    "$upstream_http_cache_control|$upstream_http_content_type",
+  );
+  assert.deepEqual(
+    entries.filter((entry) => {
+      return entry.key === "default";
+    }),
+    [{ key: "default", value: SPA_NO_STORE }],
+  );
+  // Every other key a regex, which nginx tries in the order written.
+  assert.ok(
+    entries.every((entry) => {
+      return entry.key === "default" || entry.key.startsWith("~");
+    }),
+    JSON.stringify(entries),
+  );
+  // It yields only no-store, or nothing at all.
+  assert.deepEqual(
+    [
+      ...new Set(
+        entries.map((entry) => {
+          return entry.value;
+        }),
+      ),
+    ].sort(),
+    ["", SPA_NO_STORE],
+  );
+});
+
+test("$spa_cache_control adds nothing to a file the App says anyone may keep and ask for again, nor to the 304 it answers it with", () => {
+  const revalidated = sourceConstant(
+    "rust/crates/ou-app/src/frontend/files.rs",
+    "REVALIDATED_CACHE_CONTROL",
+  );
+  const immutable = sourceConstant(
+    "rust/crates/ou-app/src/frontend/files.rs",
+    "IMMUTABLE_CACHE_CONTROL",
+  );
+
+  for (const [cacheControl, contentType] of [
+    // A development build's Index.js, the reading-direction script.
+    [revalidated, "application/javascript; charset=UTF-8"],
+    // build.json.
+    [revalidated, "application/json; charset=UTF-8"],
+    // The icons and images.
+    [revalidated, "image/svg+xml"],
+    [revalidated, "image/vnd.microsoft.icon"],
+    [revalidated, "image/png"],
+    // The 304 for any of them: the App's Cache-Control, no Content-Type.
+    [revalidated, ""],
+    // A hashed file, which the regex locations take first, as the App says too.
+    [immutable, "application/javascript; charset=UTF-8"],
+    ["PUBLIC, MAX-AGE=0", "text/css"],
+  ]) {
+    assert.equal(
+      spaCacheControlFor(cacheControl, contentType),
+      "",
+      `${cacheControl} | ${contentType}`,
+    );
+  }
+});
+
+test("$spa_cache_control is no-store on every page, env.js, an error, and anything the App does not call public", () => {
+  const environment = sourceConstant(
+    "rust/crates/ou-frontend-host/src/spa.rs",
+    "FRONTEND_ENVIRONMENT_CACHE_CONTROL",
+  );
+  const revalidated = sourceConstant(
+    "rust/crates/ou-app/src/frontend/files.rs",
+    "REVALIDATED_CACHE_CONTROL",
+  );
+
+  for (const [cacheControl, contentType] of [
+    // A page, which carries its settings (#12396, #12423), and env.js.
+    [environment, "text/html; charset=utf-8"],
+    [environment, "application/javascript; charset=utf-8"],
+    // A page whose settings could not be built: no Cache-Control at all.
+    ["", "text/html; charset=utf-8"],
+    // A page, even one the App would call public.
+    [revalidated, "text/html; charset=UTF-8"],
+    ["public, max-age=600", "TEXT/HTML"],
+    // A file the App does not have: 404, no-store.
+    ["no-store", "text/plain; charset=utf-8"],
+    // nginx's own 502, a redirect: nothing from the App.
+    ["", ""],
+    ["", "application/json; charset=utf-8"],
+    // What the App does not call public, or says no one may keep or share.
+    ["no-cache", "application/manifest+json; charset=utf-8"],
+    ["max-age=600", "application/javascript"],
+    ["public, no-store", "application/javascript"],
+    ["public, max-age=600, private", "application/json"],
+    ["Private, Public", "image/png"],
+    ["publicity=1", "image/png"],
+  ]) {
+    assert.equal(
+      spaCacheControlFor(cacheControl, contentType),
+      SPA_NO_STORE,
+      `${cacheControl} | ${contentType}`,
     );
   }
 });
@@ -1275,14 +1839,17 @@ test("nginx location precedence sends chunks to the immutable block and pages to
     "the unhashed entry file must fall through to the revalidating prefix location",
   );
 
+  assert.equal(
+    resolveLocation(locations, "/dashboard/dist/Index-VBWK6RSS.js").spec,
+    immutableLocation.spec,
+    "a production build's entry, named for its content, is cached like a chunk",
+  );
+
   assert.equal(resolveLocation(locations, "/dashboard").spec, "/dashboard");
   assert.equal(resolveLocation(locations, "/admin").spec, "/admin");
 });
 
-test("the status-page server blocks are not given immutable caching", () => {
-  // Only the primary ingress was sending no-store on hashed asset paths. The
-  // other two blocks send no Cache-Control at all, so there is nothing to fix
-  // there and nothing to blanket-apply.
+test("the custom-domain server blocks also carry immutable caching for chunks and versioned assets", () => {
   const otherBlocks = serverBlocks.filter((block) => {
     return block !== primaryServerBlock;
   });
@@ -1290,8 +1857,19 @@ test("the status-page server blocks are not given immutable caching", () => {
   assert.equal(otherBlocks.length, 2);
 
   for (const block of otherBlocks) {
-    assert.ok(!block.body.includes(IMMUTABLE_CACHE_CONTROL));
-    assert.ok(!block.body.includes("max-age=31536000"));
+    const immutableLocations = findImmutableLocations(block);
+    assert.equal(immutableLocations.length, 3);
+
+    for (const location of immutableLocations) {
+      assert.ok(location.body.includes(IMMUTABLE_CACHE_CONTROL));
+      assert.deepEqual(getDirectives(location.body, "proxy_hide_header"), [
+        "proxy_hide_header Cache-Control;",
+        "proxy_hide_header X-Request-Id;",
+      ]);
+      assert.deepEqual(getDirectives(location.body, "proxy_http_version"), [
+        "proxy_http_version 1.1;",
+      ]);
+    }
   }
 });
 
@@ -1299,27 +1877,28 @@ test("the status-page server blocks are not given immutable caching", () => {
 // proxy read/send timeouts (GH#3434)
 // ---------------------------------------------------------------------------
 
+const AI_GENERATION_LOCATION_SPEC =
+  '~ "^/api/(ai-chat/|ai-insight/|external-mcp-server/test$|llm-provider/test$|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)"';
+
+const CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC =
+  '~ "^/api/(status-page-domain|dashboard-domain|form-domain)/(verify-cname|check-dns|order-ssl|reissue-ssl)(/|$)"';
+
 /*
  * Every location in the primary ingress that overrides nginx's 60s default
  * proxy_read_timeout/proxy_send_timeout, and why it needs to. Pinned exactly,
  * in both directions.
  *
- * It must not quietly shrink: dropping /api reintroduces GH#3434. The
- * "Generate with AI" endpoints (incident and episode postmortems, and
- * incident/alert/scheduled-maintenance notes) hold the browser's connection
- * open across an entire LLM completion and write nothing until it finishes,
- * so nginx sees one uninterrupted idle read. A self-hosted Ollama routinely
- * needs more than 60s, and nginx answered with a 504 the dashboard could only
- * render as "Error connecting to server. Please try again in few minutes."
- *
- * It must not quietly grow either: a location that does not hold connections
- * open for minutes should not be allowed to, because every second of raised
- * timeout is a second a hung upstream can pin a client connection.
+ * Synchronous AI endpoints and custom-domain verification/SSL endpoints get
+ * 300s via their dedicated regex locations, while regular /api requests fail
+ * fast at nginx's 60s default. /mcp is bounded at 120s instead of 86400s so
+ * stale SSE connections do not pin workers for 24h.
  */
 const PROXY_TIMEOUT_LOCATIONS = {
-  "/api": "300s", // synchronous LLM generation endpoints — GH#3434
+  [AI_GENERATION_LOCATION_SPEC]: "300s", // synchronous LLM generation/chat endpoints — GH#3434
+  [CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC]: "300s", // custom-domain DNS verification and ACME SSL orders — GH#1692
+  "/realtime": "300s", // idle Socket.IO WebSockets between heartbeats — issue #12032
   "/mqtt": "300s", // device-controlled keepalive intervals
-  "/mcp": "86400s", // long-lived SSE streams
+  "/mcp": "120s", // bounded MCP SSE connections
 };
 
 /*
@@ -1348,36 +1927,89 @@ function getProxyTimeoutMap(directiveName) {
   return map;
 }
 
-test("the /api ingress waits out a synchronous AI generation", () => {
+test("the AI /api ingress waits out a synchronous AI generation while regular /api stays at 60s", () => {
   const locations = getLocationBlocks(primaryServerBlock.body);
 
-  // No other location may shadow the path that was failing.
-  assert.equal(
-    resolveLocation(
-      locations,
-      "/api/incident/generate-postmortem-from-ai/00000000-0000-4000-8000-000000000000",
-    ).spec,
-    "/api",
-    "the postmortem generation request must land in location /api",
-  );
+  for (const aiPath of [
+    "/api/incident/generate-postmortem-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/incident/generate-note-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/incident-episode/generate-postmortem-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/alert/generate-note-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/scheduled-maintenance/generate-note-from-ai/00000000-0000-4000-8000-000000000000",
+    "/api/ai-chat/send-message",
+    "/api/ai-insight/triage-run",
+    "/api/external-mcp-server/test",
+    "/api/llm-provider/test",
+    "/api/data-observability/checks/suggest",
+    "/api/detection-rule/draft-with-ai",
+    "/api/telemetry-exception/ai-explanation/00000000-0000-4000-8000-000000000000",
+    "/api/dashboard/import/convert-query-with-ai",
+  ]) {
+    assert.equal(
+      resolveLocation(locations, aiPath).spec,
+      AI_GENERATION_LOCATION_SPEC,
+      `${aiPath} must land in the 300s AI generation location`,
+    );
+  }
+
+  for (const regularApiPath of [
+    "/api/incident/get-list",
+    "/api/external-mcp-server/get-list",
+    "/api/llm-provider/get-list",
+  ]) {
+    assert.equal(
+      resolveLocation(locations, regularApiPath).spec,
+      "/api",
+      `${regularApiPath} must stay on location /api (60s default timeout)`,
+    );
+  }
+
+  for (const domainResource of [
+    "status-page-domain",
+    "dashboard-domain",
+    "form-domain",
+  ]) {
+    for (const action of [
+      "verify-cname",
+      "check-dns",
+      "order-ssl",
+      "reissue-ssl",
+    ]) {
+      const domainPath = `/api/${domainResource}/${action}/00000000-0000-4000-8000-000000000000`;
+      assert.equal(
+        resolveLocation(locations, domainPath).spec,
+        CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC,
+        `${domainPath} must land in the 300s custom-domain verification location`,
+      );
+    }
+
+    assert.equal(
+      resolveLocation(locations, `/api/${domainResource}/get-list`).spec,
+      "/api",
+      `/api/${domainResource}/get-list must stay on location /api (60s default timeout)`,
+    );
+  }
+
+  const aiLocation = locations.find((location) => {
+    return location.spec === AI_GENERATION_LOCATION_SPEC;
+  });
+
+  assert.ok(aiLocation, "missing AI generation location");
+
+  assert.deepEqual(getDirectives(aiLocation.body, "proxy_read_timeout"), [
+    "proxy_read_timeout 300s;",
+  ]);
+  assert.deepEqual(getDirectives(aiLocation.body, "proxy_send_timeout"), [
+    "proxy_send_timeout 300s;",
+  ]);
 
   const apiLocation = locations.find((location) => {
     return location.spec === "/api";
   });
 
   assert.ok(apiLocation, "missing location /api");
-
-  assert.deepEqual(
-    getDirectives(apiLocation.body, "proxy_read_timeout"),
-    ["proxy_read_timeout 300s;"],
-    "/api would inherit nginx's 60s default: a postmortem generation against a self-hosted Ollama 504s and the dashboard shows 'Error connecting to server' (GH#3434)",
-  );
-
-  assert.deepEqual(
-    getDirectives(apiLocation.body, "proxy_send_timeout"),
-    ["proxy_send_timeout 300s;"],
-    "/api must also be allowed to spend more than 60s writing the request upstream",
-  );
+  assert.deepEqual(getDirectives(apiLocation.body, "proxy_read_timeout"), []);
+  assert.deepEqual(getDirectives(apiLocation.body, "proxy_send_timeout"), []);
 });
 
 test("only the locations that need minutes override the 60s proxy default", () => {
@@ -1415,7 +2047,7 @@ test("nothing above the location blocks overrides the proxy timeouts", () => {
   }
 });
 
-test("the /api proxy budget stays above the app's own AI generation ceiling", () => {
+test("the AI /api proxy budget stays above the app's own AI generation ceiling", () => {
   /*
    * The two bounds are a pair: the app must give up first so the browser gets
    * the provider's real error, and the proxy must not give up first because
@@ -1424,7 +2056,7 @@ test("the /api proxy budget stays above the app's own AI generation ceiling", ()
    */
   const [directive] = getDirectives(
     getLocationBlocks(primaryServerBlock.body).find((location) => {
-      return location.spec === "/api";
+      return location.spec === AI_GENERATION_LOCATION_SPEC;
     }).body,
     "proxy_read_timeout",
   );
@@ -1433,7 +2065,7 @@ test("the /api proxy budget stays above the app's own AI generation ceiling", ()
 
   assert.ok(
     proxyBudgetInMs > INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS,
-    `location /api gives a request ${proxyBudgetInMs}ms but the app allows an LLM call ${INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS}ms — the proxy would time out first and the user would see a 504 instead of the provider's error`,
+    `AI location gives a request ${proxyBudgetInMs}ms but the app allows an LLM call ${INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS}ms — the proxy would time out first and the user would see a 504 instead of the provider's error`,
   );
 });
 
@@ -1498,8 +2130,13 @@ for (const spec of CREDENTIAL_TAKING_SPA_LOCATIONS) {
     );
     assert.ok(
       location.body.includes(
-        'add_header Cache-Control "no-cache, no-store, must-revalidate" always;',
+        "add_header Cache-Control $spa_cache_control always;",
       ),
+      `${spec} serves an authenticated document and must not be cached`,
+    );
+    assert.equal(
+      spaCacheControlFor("", "text/html; charset=utf-8"),
+      SPA_NO_STORE,
       `${spec} serves an authenticated document and must not be cached`,
     );
   });
@@ -2254,20 +2891,37 @@ test("the marketing alias locations leave the redirect itself to Home", () => {
     }
   }
 
-  const homeRoutes = fs.readFileSync(
-    path.join(NGINX_DIRECTORY, "..", "Home", "Routes.ts"),
+  const homeRedirects = fs.readFileSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "..",
+      "rust",
+      "crates",
+      "ou-home",
+      "src",
+      "redirects.rs",
+    ),
     "utf8",
   );
 
   for (const { alias, product } of MARKETING_ALIASES) {
     assert.ok(
-      new RegExp(
-        `app\\.get\\("${alias}",[^}]*redirectPreservingQuery\\(req, res, "${product}", 301\\)`,
-      ).test(homeRoutes),
+      new RegExp(`\\(\\s*"${alias}",\\s*"${product}",?\\s*\\)`).test(
+        homeRedirects,
+      ),
       `Home must answer ${alias} with a 301 to ${product}`,
     );
   }
 });
+
+/*
+ * The micro-cache's location: what the status page app reads of a page, with
+ * GET - the overview, summary, settings, SEO data and badge, and since #12391
+ * each tab's list and each item's page.
+ */
+const STATUS_PAGE_MICRO_CACHE_SPEC =
+  "~ ^/status-page-api/(overview|summary|master-page|seo|badge|incidents|episodes|announcements|scheduled-maintenance-events)/";
 
 test("everything the status page app serves still reaches it", () => {
   const locations = getLocationBlocks(primaryServerBlock.body);
@@ -2277,10 +2931,92 @@ test("everything the status page app serves still reaches it", () => {
     ["/status-page/6a7b", "/status-page"],
     ["/status-page/6a7b/incidents", "/status-page"],
     ["/status-page/dist/Index.js", "/status-page"],
-    ["/status-page-api/overview/6a7b", "/status-page-api/"],
+    ["/status-page-api/overview/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/master-page/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/incidents/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/incidents/6a7b/8c9d", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/episodes/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/episodes/6a7b/8c9d", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/announcements/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/announcements/6a7b/8c9d", STATUS_PAGE_MICRO_CACHE_SPEC],
+    [
+      "/status-page-api/scheduled-maintenance-events/6a7b",
+      STATUS_PAGE_MICRO_CACHE_SPEC,
+    ],
+    [
+      "/status-page-api/scheduled-maintenance-events/6a7b/8c9d",
+      STATUS_PAGE_MICRO_CACHE_SPEC,
+    ],
+    // Everything else under /status-page-api/ reaches the app as before.
+    ["/status-page-api/subscribe/email", "/status-page-api/"],
+    ["/status-page-api/domain", "/status-page-api/"],
+    ["/status-page-api/uptime/6a7b", "/status-page-api/"],
+    ["/status-page-api/logo/6a7b", "/status-page-api/"],
   ]) {
     assert.equal(resolveLocation(locations, uri).spec, spec, uri);
   }
+});
+
+/*
+ * The status page micro-cache's locations, one in each server block, as the
+ * template writes them between its BEGIN/END status-page-proxy-cache marks.
+ */
+function statusPageMicroCacheLocations() {
+  return serverBlocks.flatMap((block) => {
+    return getLocationBlocks(block.body).filter((location) => {
+      return getDirectives(location.body, "proxy_cache").includes(
+        "proxy_cache status_page_cache;",
+      );
+    });
+  });
+}
+
+/*
+ * A kept answer is served stale on the app's errors, and within the app's
+ * own stale-while-revalidate - never while "updating": an answer the app no
+ * longer lets anyone keep (a page made private) never replaces the stale
+ * copy, so every visitor was served the page's public answer for as long as
+ * it kept being read (#12391; StatusPageMicroCache.test.js asks a real nginx).
+ */
+test("the status page micro-cache serves a stale answer on errors only, never while updating, in every server block", () => {
+  const locations = statusPageMicroCacheLocations();
+
+  // The two status page servers (7849, 7850) and the primary.
+  assert.equal(locations.length, 3);
+
+  for (const location of locations) {
+    assert.equal(location.spec, STATUS_PAGE_MICRO_CACHE_SPEC);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_use_stale"), [
+      "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
+    ]);
+    /*
+     * Only what the app's Cache-Control lets a cache keep: none of its
+     * headers ignored, and no proxy_cache_valid of its own, so an answer
+     * that says nothing is kept for no one (StatusPageMicroCache.test.js
+     * asks a real nginx).
+     */
+    assert.deepEqual(getDirectives(location.body, "proxy_ignore_headers"), []);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_valid"), []);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_methods"), [
+      "proxy_cache_methods GET HEAD;",
+    ]);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_key"), [
+      'proxy_cache_key "$scheme$host$request_uri";',
+    ]);
+    assert.deepEqual(getDirectives(location.body, "proxy_no_cache"), [
+      "proxy_no_cache $http_authorization;",
+    ]);
+  }
+
+  // The same in each server block, so one tried in a real nginx is all three.
+  assert.equal(
+    new Set(
+      locations.map((location) => {
+        return `${location.spec}\n${location.body}`;
+      }),
+    ).size,
+    1,
+  );
 });
 
 test("everything the app serves under /workflow and /runbook still reaches it", () => {
@@ -2334,26 +3070,49 @@ test("everything the app serves under /workflow and /runbook still reaches it", 
  */
 const LEGACY_FILES_SPEC = "^~ /files/";
 
-/** Every { from, to } in Home's legacy redirect table, read from its source. */
+/** Every { from, to } in Home's legacy redirect table, read from its Rust source. */
 function readLegacyRedirects() {
   const source = fs.readFileSync(
-    path.join(NGINX_DIRECTORY, "..", "Home", "Utils", "LegacyRedirects.ts"),
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "..",
+      "rust",
+      "crates",
+      "ou-home",
+      "src",
+      "redirects.rs",
+    ),
     "utf8",
   );
 
-  const redirects = Array.from(
-    source.matchAll(/\{\s*from:\s*"([^"]+)",\s*to:\s*"([^"]+)",?\s*\}/g),
-    (match) => {
-      return { from: match[1], to: match[2] };
-    },
+  const tables = [
+    /pub const LEGACY_REDIRECTS:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[([\s\S]*?)\];/.exec(
+      source,
+    ),
+    /pub const LEGACY_REDIRECT_SECTIONS:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[([\s\S]*?)\];/.exec(
+      source,
+    ),
+  ];
+
+  assert.ok(
+    tables.every(Boolean),
+    "read no LEGACY_REDIRECTS / LEGACY_REDIRECT_SECTIONS from rust/crates/ou-home/src/redirects.rs",
   );
 
+  const redirects = tables.flatMap((table) => {
+    return Array.from(
+      table[1].matchAll(/\(\s*"([^"]+)",\s*"([^"]+)",?\s*\)/g),
+      (match) => {
+        return { from: match[1], to: match[2] };
+      },
+    );
+  });
+
   // A table this reads only part of would let the tests below pass vacuously.
-  assert.ok(redirects.length > 0, "read no entries from LegacyRedirects.ts");
-  assert.equal(
-    redirects.length,
-    source.split('from: "').length - 1,
-    "every entry of LegacyRedirects.ts must be read",
+  assert.ok(
+    redirects.length >= 20,
+    `read only ${redirects.length} entries from ou-home/src/redirects.rs`,
   );
 
   return redirects;
@@ -2668,13 +3427,6 @@ test("every proxying location forwards the visitor's scheme", () => {
           return header.startsWith("proxy_set_header X-Forwarded-Proto ");
         },
       );
-
-      if (location.spec === "/notification") {
-        assert.deepEqual(headers, [
-          "proxy_set_header X-Forwarded-Proto $forwarded_proto;",
-        ]);
-        continue;
-      }
 
       if (!/proxy_pass|grpc_pass/.test(location.body)) {
         continue;

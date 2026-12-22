@@ -136,15 +136,15 @@ describe("the English status pages guide", () => {
     );
   });
 
-  it("maps the Security section with Access first", () => {
+  it("maps Access & Security first under Advanced", () => {
     const row: string | undefined = page
       .split("\n")
       .find((line: string): boolean => {
-        return line.startsWith("| **Security** ");
+        return line.startsWith("| **Advanced** ");
       });
 
     expect(row).toContain(
-      "**Access** (who can see the page), **Private Users**, **Single Sign-On** (a tab each for SAML and OIDC), **SCIM**.",
+      "**Access & Security** (who can see the page, private users, SAML and OIDC single sign-on, and SCIM)",
     );
   });
 

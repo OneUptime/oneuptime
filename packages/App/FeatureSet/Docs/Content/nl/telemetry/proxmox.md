@@ -105,7 +105,7 @@ Maak er een `.env`-bestand naast. Dat bevat het secret van het token, dus houd h
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Het installatiescript schrijft deze naar `/opt/oneuptime-proxmox-agent/.env`; ee
 | Variabele | Vereist | Beschrijving |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Je OneUptime-URL, zoals `https://oneuptime.com` of je zelf-gehoste instantie. Gebruik `http://` en de poort als de instantie alleen HTTP spreekt. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
 | `PROXMOX_CLUSTER_NAME` | Ja | De naam van het cluster in OneUptime, op elke metric gestempeld als het resource-attribuut `proxmox.cluster.name`. Houd hem stabiel: een latere wijziging registreert een tweede cluster. Standaard `proxmox-cluster`. |
 | `PVE_HOST` | Ja | De node met de Proxmox VE-API waaruit de exporter het cluster leest en die de AI-agent bevraagt, zoals `192.168.1.10`. Zolang die API niet antwoordt, gebruiken beide de volgende node in `PVE_NODES` die wel antwoordt. |
 | `PVE_NODES` | Op een cluster | Het eigen API-adres van elke node, kommagescheiden tussen vierkante haken, zoals `[192.168.1.10,192.168.1.11,192.168.1.12]`. De exporter leest starten bij opstarten, replicatie en het abonnement alleen voor de node die hij bevraagt, dus elke node wordt om de beurt bevraagd, en de agent leest het cluster uit de volgende daarvan als `PVE_HOST` uitvalt. Standaard alleen `PVE_HOST`, wat genoeg is voor één node. |
@@ -262,7 +262,7 @@ Haal het commentaar weg bij de receiver `journald` en de pipeline `logs` in `ote
 De standaardimage `otel/opentelemetry-collector-contrib` is `FROM scratch` gebouwd: hij heeft geen `journalctl`, dat de journald-receiver uitvoert, en draait als een gebruiker die de journal niet kan lezen. Bouw deze wrapper en wijs `image:` in `docker-compose.yml` ernaar:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.166.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -315,7 +315,7 @@ Elke node pusht alleen zijn eigen status, dus een node die uitvalt, kan dat zelf
 
 - Ongeveer 2 minuten na zijn laatste melding staat de node op **Offline** op de pagina Nodes. **Laatst gezien** op de eigen pagina van de node houdt het tijdstip van zijn laatste eigen melding vast.
 - Na ongeveer 5 minuten gaat **Node Offline** voor hem af. **Cluster Quorum at Risk** telt hem ook als offline; omdat dat sjabloon een volledig venster van 5 minuten aan meldingen nodig heeft, gaat het ongeveer 7–9 minuten nadat de node stil viel af.
-- Met zijn volgende melding is hij weer **Online** en herstelt zijn waarschuwing.
+- Met zijn volgende rapport is hij weer **Online** en herstelt zijn waarschuwing.
 
 Offline betekent hier dat de node niet meer rapporteert, niet per se dat hij down is. Een node die draait maar waarvan `pvestatd` hangt of is beëindigd, waarvan het clusterbestandssysteem (`pmxcfs`) down is, of waarvan het netwerk naar OneUptime is verbroken, wordt op dezelfde manier gemeld.
 
@@ -397,7 +397,7 @@ Verwijder daarna het API-token onder *Datacenter → Permissions → API Tokens*
 
 ## AI-agent
 
-De `docker-compose.yml` van de agent draait ook de **Proxmox-AI-agent**, `oneuptime-proxmox-ai-agent` (image `oneuptime/resource-ai-agent:release`). Terwijl OneUptime AI een incident of waarschuwing op dit cluster onderzoekt, voert die er alleen-lezen `pvesh`-commando's mee uit — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — en past, alleen als je het toestaat, correcties toe zoals het starten of herstarten van een gast. Er zit geen `pvesh`-binary in: elk commando wordt precies één aanroep naar de Proxmox VE-API op `PVE_HOST`, met een token uit dezelfde `.env`. Hij registreert zich, net als de collector, als het cluster met de naam `PROXMOX_CLUSTER_NAME`, en verschijnt op de pagina **AI-agent** van het cluster in OneUptime.
+De `docker-compose.yml` van de agent draait ook de **Proxmox-AI-agent**, `oneuptime-proxmox-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Terwijl OneUptime AI een incident of waarschuwing op dit cluster onderzoekt, voert die er alleen-lezen `pvesh`-commando's mee uit — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — en past, alleen als je het toestaat, correcties toe zoals het starten of herstarten van een gast. Er zit geen `pvesh`-binary in: elk commando wordt precies één aanroep naar de Proxmox VE-API op `PVE_HOST`, met een token uit dezelfde `.env`. Hij registreert zich, net als de collector, als het cluster met de naam `PROXMOX_CLUSTER_NAME`, en verschijnt op de pagina **AI-agent** van het cluster in OneUptime.
 
 - **AI-onderzoeken staan standaard aan.** Zodra de agent verbinding maakt, onderzoekt OneUptime AI er incidenten en waarschuwingen op dit cluster mee, en het **Overzicht** van het cluster toont de status van de agent. Om te stoppen, stel je `ONEUPTIME_AI_INVESTIGATION=false` in waar de agent draait (**Wijzigen** onder **Wat AI mag doen** op de pagina van de AI-agent laat zien hoe), of laat je de agent weg.
 - Het API-token is de harde grens. Onderzoeken gebruiken het PVEAuditor-token van de collector (`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`), dat kan lezen en verder niets; draai je je eigen exporter en heb je geen token in `.env`, voeg er dan een toe. Correcties hebben een eigen token van de AI-agent nodig dat gasten aan en uit mag zetten (`VM.PowerMgmt`, bijvoorbeeld de rol `PVEVMUser` op `/vms` of op één pool), ingesteld als `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`.

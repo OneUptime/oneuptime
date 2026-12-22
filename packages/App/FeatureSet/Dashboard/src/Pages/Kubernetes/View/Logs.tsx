@@ -108,6 +108,7 @@ const KubernetesClusterLogs: FunctionComponent<
        * it "Cluster: <name>" without touching the filter.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`kubernetes-cluster-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.KubernetesCluster,

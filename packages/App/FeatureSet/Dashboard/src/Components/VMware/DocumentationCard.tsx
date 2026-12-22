@@ -1,6 +1,7 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import IconProp from "Common/Types/Icon/IconProp";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { AppVersion } from "Common/UI/Config";
 import SetupGuideCard, {
   SetupGuideFrameProps,
   SetupGuideRenderContext,
@@ -44,6 +45,7 @@ const VMwareDocumentationCard: FunctionComponent<ComponentProps> = (
           hasApiKey: context.hasApiKey,
           method: resolveVMwareInstallMethod(context.option),
           vcenterName: props.vcenterName,
+          serverVersion: AppVersion,
         });
       }}
       translations={VMWARE_DOCUMENTATION_TRANSLATIONS}

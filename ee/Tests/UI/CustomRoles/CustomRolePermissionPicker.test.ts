@@ -5,10 +5,8 @@ import {
   getCustomRolePermissionPickerType,
   SINGLE_PERMISSION_FIELD_DESCRIPTION,
 } from "../../../Dashboard/CustomRoles/CustomRolePermissionPicker";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   createTranslator,
   Translator,

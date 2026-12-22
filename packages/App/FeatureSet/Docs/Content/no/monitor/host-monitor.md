@@ -268,6 +268,7 @@ Spørringen har ingen **Grupper etter**. Hver sjekk leser da bare den fulleste d
 ## Neste trinn
 
 :::cards
+- [Verter uten agent](/docs/telemetry/hosts-agentless): Overvåk Linux-, Windows-, SNMP- eller bare-metal BMC-verter fra en sonde uten agent.
 - [OpenTelemetry-collector på verten](/docs/telemetry/host-otel-collector): Installer og konfigurer collectoren denne monitoren leser.
 - [Server- / VM-monitor](/docs/monitor/server-monitor): Monitoren for maskiner som en agent sender til.
 - [Målingsmonitor](/docs/monitor/metrics-monitor): Varsle på enhver måling, på tvers av verter og tjenester.

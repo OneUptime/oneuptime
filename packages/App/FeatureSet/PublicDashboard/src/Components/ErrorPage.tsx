@@ -25,9 +25,9 @@ const BUTTON_CLASS_NAME: string =
 
 export interface ComponentProps {
   code: string;
-  // English keys of the public dashboard's locales, looked up here.
+  // English keys of the public dashboard's locales, looked up here, or an already-rendered element.
   title: string;
-  description: string;
+  description: string | ReactElement;
   // Set when description is already localized (e.g. from API.getFriendlyErrorMessage).
   isDescriptionTranslated?: boolean | undefined;
   nextStep: string;
@@ -77,9 +77,11 @@ const ErrorPage: FunctionComponent<ComponentProps> = (
           className="mt-2 text-balance text-sm text-gray-500"
           data-testid={ERROR_PAGE_DESCRIPTION_TEST_ID}
         >
-          {props.isDescriptionTranslated
-            ? props.description
-            : translator.translateText(props.description)}
+          {typeof props.description === "string"
+            ? props.isDescriptionTranslated
+              ? props.description
+              : translator.translateText(props.description)
+            : props.description}
         </p>
         <p
           className="mt-2 text-balance text-sm text-gray-500"

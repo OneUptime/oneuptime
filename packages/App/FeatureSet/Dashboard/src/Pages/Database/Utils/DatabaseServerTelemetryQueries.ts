@@ -925,6 +925,11 @@ export async function fetchDatabaseCounterRateSeries(
         timestampColumnName: "time",
         start: window.start,
         end: window.end,
+        /*
+         * Each series' whole map on purpose (#12507): a counter's rate is taken
+         * per series, and nothing says which keys tell this metric's series
+         * apart, so every distinct series is read on its own.
+         */
         groupBy: { attributes: true },
       }),
     });

@@ -23,6 +23,7 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Navigation from "../../../UI/Utils/Navigation";
 import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
+import StatusPageGroupStatusAggregationUtil from "../../../Utils/StatusPage/GroupStatusAggregation";
 import StatusPageResourceUptimeUtil from "../../../Utils/StatusPage/ResourceUptime";
 import UptimeUtil from "../../../Utils/Uptime/UptimeUtil";
 import Overview from "../../../../App/FeatureSet/StatusPage/src/Pages/Overview/Overview";
@@ -53,13 +54,13 @@ const ASIA_ID: string = "44444444-4444-4444-8444-444444444444";
 
 const OPERATIONAL_STATUS_ID: string = "55555555-5555-4555-8555-555555555555";
 
-type PostResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
+type ReadResponse = HTTPResponse<JSONObject> | HTTPErrorResponse;
 
-let mockRespondToPost: (url: string) => PostResponse = (): PostResponse => {
-  throw new Error("mockRespondToPost was not set by the test");
+let mockRespondToRead: (url: string) => ReadResponse = (): ReadResponse => {
+  throw new Error("mockRespondToRead was not set by the test");
 };
 
-let postCallCount: number = 0;
+let readCallCount: number = 0;
 
 jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/User", () => {
   return {
@@ -79,9 +80,9 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/API", () => {
   return {
     __esModule: true,
     default: {
-      post: (options: { url: { toString: () => string } }) => {
-        postCallCount++;
-        return Promise.resolve(mockRespondToPost(options.url.toString()));
+      get: (options: { url: { toString: () => string } }) => {
+        readCallCount++;
+        return Promise.resolve(mockRespondToRead(options.url.toString()));
       },
       getDefaultHeaders: () => {
         return {};
@@ -492,13 +493,13 @@ describe("Status page overview - searching for a resource", () => {
   const navigate: typeof Navigation.navigate = Navigation.navigate;
 
   beforeEach(() => {
-    postCallCount = 0;
+    readCallCount = 0;
     localStorage.clear();
     StatusPageUtil.setStatusPageId(new ObjectID(STATUS_PAGE_ID));
     window.history.replaceState({}, "", "/");
     Navigation.navigate = (): void => {};
     setDocumentVisibility("visible");
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return successResponse(overviewPayload());
     };
   });
@@ -636,11 +637,11 @@ describe("Status page overview - searching for a resource", () => {
   test("searching does not fetch anything", async () => {
     await renderOverview();
 
-    const callsAfterLoad: number = postCallCount;
+    const callsAfterLoad: number = readCallCount;
 
     await typeSearch("checkout");
 
-    expect(postCallCount).toBe(callsAfterLoad);
+    expect(readCallCount).toBe(callsAfterLoad);
   });
 });
 
@@ -655,7 +656,7 @@ describe("Status page overview - searching a large page with uptime history", ()
       typeof StatusPageResourceUptimeUtil.calculateAvgUptimePercentOfStatusPageGroup
     >;
     groupStatus: SpyInstance<
-      typeof StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus
+      typeof StatusPageGroupStatusAggregationUtil.computeGroupStatuses
     >;
     overallUptime: SpyInstance<
       typeof StatusPageResourceUptimeUtil.calculateAvgUptimePercentageOfAllResources
@@ -673,8 +674,8 @@ describe("Status page overview - searching a large page with uptime history", ()
         "calculateAvgUptimePercentOfStatusPageGroup",
       ),
       groupStatus: jest.spyOn(
-        StatusPageResourceUptimeUtil,
-        "getCurrentStatusPageGroupStatus",
+        StatusPageGroupStatusAggregationUtil,
+        "computeGroupStatuses",
       ),
       overallUptime: jest.spyOn(
         StatusPageResourceUptimeUtil,
@@ -727,7 +728,7 @@ describe("Status page overview - searching a large page with uptime history", ()
   }
 
   beforeEach(() => {
-    postCallCount = 0;
+    readCallCount = 0;
     localStorage.clear();
     StatusPageUtil.setStatusPageId(new ObjectID(STATUS_PAGE_ID));
     window.history.replaceState({}, "", "/");
@@ -735,7 +736,7 @@ describe("Status page overview - searching a large page with uptime history", ()
     setDocumentVisibility("visible");
     jest.useFakeTimers();
     jest.setSystemTime(SEARCH_SNAPSHOT_TIME);
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return successResponse(largeOverviewPayload());
     };
   });
@@ -756,13 +757,14 @@ describe("Status page overview - searching a large page with uptime history", ()
     );
     expect(screen.getAllByTestId("status-page-group-header")).toHaveLength(5);
     expect(work.groupUptime).toHaveBeenCalled();
+    expect(work.groupStatus).toHaveBeenCalled();
     expect(work.overallUptime).toHaveBeenCalled();
     expect(work.events).toHaveBeenCalled();
 
     const payloadCounts: Record<string, number> = payloadWorkCounts(work);
     const uptimeCount: number = work.uptime.mock.calls.length;
     const eventCount: number = work.events.mock.calls.length;
-    const callsAfterLoad: number = postCallCount;
+    const callsAfterLoad: number = readCallCount;
     const input: HTMLElement = searchInput();
     input.focus();
 
@@ -798,7 +800,7 @@ describe("Status page overview - searching a large page with uptime history", ()
     expect(payloadWorkCounts(work)).toEqual(payloadCounts);
     expect(work.uptime).toHaveBeenCalledTimes(uptimeCount);
     expect(work.events).toHaveBeenCalledTimes(eventCount);
-    expect(postCallCount).toBe(callsAfterLoad);
+    expect(readCallCount).toBe(callsAfterLoad);
   });
 
   test("narrowing and clearing a query preserves the surviving chart and its calculations", async () => {
@@ -854,7 +856,7 @@ describe("Status page overview - searching a large page with uptime history", ()
     await renderOverview();
 
     const payloadCounts: Record<string, number> = payloadWorkCounts(work);
-    const callsAfterLoad: number = postCallCount;
+    const callsAfterLoad: number = readCallCount;
     const input: HTMLElement = searchInput();
     input.focus();
 
@@ -883,7 +885,7 @@ describe("Status page overview - searching a large page with uptime history", ()
     expect(screen.getAllByTestId("day-uptime-graph")).toHaveLength(40);
     expect(screen.getAllByTestId("status-page-group-header")).toHaveLength(5);
     expect(payloadWorkCounts(work)).toEqual(payloadCounts);
-    expect(postCallCount).toBe(callsAfterLoad);
+    expect(readCallCount).toBe(callsAfterLoad);
   });
 
   test("matching a group keeps all its descendants at four nested levels", async () => {
@@ -930,7 +932,7 @@ describe("Status page overview - searching a large page with uptime history", ()
     jest.setSystemTime(
       new Date(SEARCH_SNAPSHOT_TIME.getTime() + 5 * 60 * 1000),
     );
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return successResponse(largeOverviewPayload(true));
     };
     await act(async () => {
@@ -988,22 +990,23 @@ describe("Status page overview - keeping itself current", () => {
   const navigate: typeof Navigation.navigate = Navigation.navigate;
 
   beforeEach(() => {
-    postCallCount = 0;
+    readCallCount = 0;
     localStorage.clear();
     StatusPageUtil.setStatusPageId(new ObjectID(STATUS_PAGE_ID));
     window.history.replaceState({}, "", "/");
     Navigation.navigate = (): void => {};
     setDocumentVisibility("visible");
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return successResponse(overviewPayload());
     };
     jest.useFakeTimers();
+    jest.spyOn(Math, "random").mockReturnValue(0);
   });
 
   afterEach(() => {
     jest.useRealTimers();
     Navigation.navigate = navigate;
-    jest.clearAllMocks();
+    jest.restoreAllMocks();
   });
 
   test("the page says how old what you are looking at is", async () => {
@@ -1018,13 +1021,13 @@ describe("Status page overview - keeping itself current", () => {
   test("the refresh control fetches again", async () => {
     await renderOverview();
 
-    const callsAfterLoad: number = postCallCount;
+    const callsAfterLoad: number = readCallCount;
 
     await act(async () => {
       fireEvent.click(screen.getByTestId("status-page-refresh-button"));
     });
 
-    expect(postCallCount).toBe(callsAfterLoad + 1);
+    expect(readCallCount).toBe(callsAfterLoad + 1);
   });
 
   /*
@@ -1058,14 +1061,14 @@ describe("Status page overview - keeping itself current", () => {
   test("a background refresh happens once the interval is up", async () => {
     await renderOverview();
 
-    const callsAfterLoad: number = postCallCount;
+    const callsAfterLoad: number = readCallCount;
 
     await act(async () => {
       jest.advanceTimersByTime(61 * 1000);
     });
 
     await waitFor(() => {
-      expect(postCallCount).toBeGreaterThan(callsAfterLoad);
+      expect(readCallCount).toBeGreaterThan(callsAfterLoad);
     });
   });
 
@@ -1076,7 +1079,7 @@ describe("Status page overview - keeping itself current", () => {
   test("a hidden tab does not refresh", async () => {
     await renderOverview();
 
-    const callsAfterLoad: number = postCallCount;
+    const callsAfterLoad: number = readCallCount;
 
     setDocumentVisibility("hidden");
 
@@ -1084,7 +1087,7 @@ describe("Status page overview - keeping itself current", () => {
       jest.advanceTimersByTime(10 * 60 * 1000);
     });
 
-    expect(postCallCount).toBe(callsAfterLoad);
+    expect(readCallCount).toBe(callsAfterLoad);
   });
 
   test("coming back to the tab refreshes it straight away", async () => {
@@ -1096,7 +1099,7 @@ describe("Status page overview - keeping itself current", () => {
       jest.advanceTimersByTime(10 * 60 * 1000);
     });
 
-    const callsWhileHidden: number = postCallCount;
+    const callsWhileHidden: number = readCallCount;
 
     setDocumentVisibility("visible");
 
@@ -1105,7 +1108,7 @@ describe("Status page overview - keeping itself current", () => {
     });
 
     await waitFor(() => {
-      expect(postCallCount).toBeGreaterThan(callsWhileHidden);
+      expect(readCallCount).toBeGreaterThan(callsWhileHidden);
     });
   });
 
@@ -1124,7 +1127,7 @@ describe("Status page overview - keeping itself current", () => {
     });
 
     await waitFor(() => {
-      expect(postCallCount).toBeGreaterThan(1);
+      expect(readCallCount).toBeGreaterThan(1);
     });
 
     expect(rendered.onLoadCompleteCount()).toBe(1);
@@ -1140,7 +1143,7 @@ describe("Status page overview - keeping itself current", () => {
 
     expect(screen.getByText("Marketing Site")).toBeInTheDocument();
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return new HTTPErrorResponse(
         500,
         { message: "Network request failed" },
@@ -1165,7 +1168,7 @@ describe("Status page overview - keeping itself current", () => {
   test("a later refresh that works clears the stale notice", async () => {
     await renderOverview();
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return new HTTPErrorResponse(500, { message: "Nope" }, {});
     };
 
@@ -1179,7 +1182,7 @@ describe("Status page overview - keeping itself current", () => {
       ).toHaveTextContent("Could not refresh");
     });
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return successResponse(overviewPayload());
     };
 
@@ -1210,7 +1213,7 @@ describe("Status page overview - keeping itself current", () => {
   test("a status change is picked up by a background refresh", async () => {
     await renderOverview();
 
-    mockRespondToPost = (): PostResponse => {
+    mockRespondToRead = (): ReadResponse => {
       return successResponse(
         overviewPayload({ overallStatusName: "Degraded" }),
       );
@@ -1236,13 +1239,34 @@ describe("Status page overview - keeping itself current", () => {
 
     unmount();
 
-    const callsAfterUnmount: number = postCallCount;
+    const callsAfterUnmount: number = readCallCount;
 
     await act(async () => {
       jest.advanceTimersByTime(10 * 60 * 1000);
     });
 
-    expect(postCallCount).toBe(callsAfterUnmount);
+    expect(readCallCount).toBe(callsAfterUnmount);
+  });
+
+  test("jitter delays background refresh into the 60-75s window", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(1);
+    await renderOverview();
+
+    const callsAfterLoad: number = readCallCount;
+
+    // At 65s the jittered 75s timer has not fired yet.
+    await act(async () => {
+      jest.advanceTimersByTime(65 * 1000);
+    });
+    expect(readCallCount).toBe(callsAfterLoad);
+
+    // At 75s the refresh fires.
+    await act(async () => {
+      jest.advanceTimersByTime(10 * 1000);
+    });
+    await waitFor(() => {
+      expect(readCallCount).toBeGreaterThan(callsAfterLoad);
+    });
   });
 });
 
@@ -1257,10 +1281,10 @@ describe("Status page overview - keeping itself current", () => {
 describe("Status page overview - beside another status page in another tab", () => {
   const OTHER_STATUS_PAGE_ID: string = "66666666-6666-4666-8666-666666666666";
   const navigate: typeof Navigation.navigate = Navigation.navigate;
-  let postedTo: Array<string> = [];
+  let readFrom: Array<string> = [];
 
   const overviewsFetched: () => Array<string> = (): Array<string> => {
-    return postedTo
+    return readFrom
       .map((url: string): string => {
         return new globalThis.URL(url).pathname;
       })
@@ -1280,18 +1304,19 @@ describe("Status page overview - beside another status page in another tab", () 
   };
 
   beforeEach(() => {
-    postCallCount = 0;
-    postedTo = [];
+    readCallCount = 0;
+    readFrom = [];
     localStorage.clear();
     StatusPageUtil.setStatusPageId(null);
     window.history.replaceState({}, "", "/");
     Navigation.navigate = (): void => {};
     setDocumentVisibility("visible");
-    mockRespondToPost = (url: string): PostResponse => {
-      postedTo.push(url);
+    mockRespondToRead = (url: string): ReadResponse => {
+      readFrom.push(url);
       return successResponse(overviewPayload());
     };
     jest.useFakeTimers();
+    jest.spyOn(Math, "random").mockReturnValue(0);
   });
 
   afterEach(() => {
@@ -1300,7 +1325,7 @@ describe("Status page overview - beside another status page in another tab", () 
     StatusPageUtil.setStatusPageId(null);
     window.history.replaceState({}, "", "/");
     localStorage.clear();
-    jest.clearAllMocks();
+    jest.restoreAllMocks();
   });
 
   test("on its OneUptime address, every background refresh is of the page the address names", async () => {

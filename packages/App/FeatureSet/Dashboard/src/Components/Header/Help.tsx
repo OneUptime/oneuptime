@@ -37,8 +37,18 @@ import {
   getSupportEmailAddress,
 } from "Common/Types/HelpAndSupport/HelpAndSupport";
 import { useHelpAndSupport } from "Common/UI/Utils/HelpAndSupport";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import Navigation from "Common/UI/Utils/Navigation";
+import {
+  Translator,
+  translatableTerm,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  ContextualHelpDoc,
+  HELP_CONTEXTUAL_DOCS_ID,
+  getContextualHelpDoc,
+} from "./ContextualHelp";
 import React, { ReactElement, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -89,6 +99,25 @@ export interface HelpEntries {
   ask: Array<HelpEntry>;
 }
 
+const getCurrentHelpPathname: () => string = (): string => {
+  try {
+    if (typeof Navigation.getCurrentRoute === "function") {
+      const routePath: string = Navigation.getCurrentRoute().toString();
+      if (routePath && routePath !== "/") {
+        return routePath;
+      }
+    }
+  } catch {
+    // Fall through to window.location when Navigation is mocked or unavailable.
+  }
+
+  if (typeof window !== "undefined" && window.location?.pathname) {
+    return window.location.pathname;
+  }
+
+  return "/";
+};
+
 /*
  * Help's entries, in the reader's language. Each one that opens something
  * in place says where it was opened from (How OneUptime works records
@@ -101,6 +130,9 @@ export const useHelpEntries: (
   const translator: Translator = useTranslator();
   const language: string | undefined =
     i18n?.resolvedLanguage || i18n?.language || undefined;
+  const contextualDoc: ContextualHelpDoc | null = getContextualHelpDoc(
+    getCurrentHelpPathname(),
+  );
   // Give feedback appears once the server says it takes feedback.
   useProductFeedbackSettings();
   /*
@@ -117,6 +149,20 @@ export const useHelpEntries: (
 
   return {
     learn: [
+      ...(contextualDoc
+        ? [
+            {
+              id: HELP_CONTEXTUAL_DOCS_ID,
+              title: translator.translateTemplate("Docs: {{page}}", {
+                page: translatableTerm(contextualDoc.productTitle),
+              }),
+              icon: IconProp.BookOpen,
+              url: URL.fromString(
+                getDocsPageUrl(contextualDoc.docsPage, language),
+              ),
+            } as HelpEntry,
+          ]
+        : []),
       /*
        * The one docs page that goes from a new project to a working
        * setup, start to finish.

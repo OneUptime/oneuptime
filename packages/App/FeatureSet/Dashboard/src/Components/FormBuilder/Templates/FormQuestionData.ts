@@ -3,6 +3,7 @@ import {
   loadFormRecordOptions,
 } from "../FormBuilderData";
 import { FormField, FormFieldSource } from "Common/Types/Form/FormField";
+import ObjectID from "Common/Types/ObjectID";
 import {
   FormCustomFieldDefinition,
   FormRecordOption,
@@ -80,6 +81,42 @@ export const getFormRecordOptionsWanted: GetFormRecordOptionsWantedFunction =
         if (!entry.ids.includes(key)) {
           entry.ids.push(key);
         }
+      }
+
+      wanted.set(definition.optionsSource, entry);
+    }
+
+    // Also include any record IDs referenced by conditional visibility rules so names resolve.
+    for (const question of data.fields) {
+      const value: string | undefined = question.visibleWhen?.value?.trim();
+      if (!value || !ObjectID.isValidUUID(value.toLowerCase())) {
+        continue;
+      }
+
+      const controller: FormField | undefined = data.fields.find(
+        (candidate: FormField): boolean => {
+          return candidate.id === question.visibleWhen?.fieldId;
+        },
+      );
+
+      if (!controller || controller.source !== FormFieldSource.TargetField) {
+        continue;
+      }
+
+      const definition: FormTargetFieldDefinition | undefined =
+        getFormTargetField(data.targetType, controller.targetField);
+
+      if (!definition?.optionsSource) {
+        continue;
+      }
+
+      const entry: FormRecordOptionsWanted = wanted.get(
+        definition.optionsSource,
+      ) || { isEveryRecord: false, ids: [] };
+      const normalizedId: string = value.toLowerCase();
+
+      if (!entry.ids.includes(normalizedId)) {
+        entry.ids.push(normalizedId);
       }
 
       wanted.set(definition.optionsSource, entry);

@@ -64,7 +64,20 @@ export interface HistogramSeriesOption {
 export interface LiveOptions {
   isLive: boolean;
   onToggle: (next: boolean) => void;
-  isDisabled?: boolean;
+  isDisabled?: boolean | undefined;
+  /*
+   * True while live updates are turned on, but polling is temporarily paused
+   * (e.g. while inspecting a row or scrolled away from the top).
+   */
+  isAutoPaused?: boolean | undefined;
+  // Polling interval in ms, shown on the active button ("Live · 10s").
+  pollIntervalMs?: number | undefined;
+  // Timestamp of the last completed live poll, shown in the tooltip.
+  lastUpdatedAt?: Date | null | undefined;
+  // Called when the user clicks "Resume" on the auto-paused banner.
+  onResume?: (() => void) | undefined;
+  // Notifies the host when the list scroll position enters or leaves auto-pause.
+  onScrollPauseChange?: ((isPaused: boolean) => void) | undefined;
 }
 
 export interface FacetConfig {

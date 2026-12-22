@@ -36,7 +36,7 @@ flowchart TB
 3. O Runner pede trabalho ao OneUptime a cada 5 segundos e informa que está vivo a cada 60 segundos.
 4. Ao escrever uma etapa JavaScript, Bash, SSH ou kubectl, você escolhe o Runner em uma lista suspensa, em **Mais campos** da etapa. A etapa fica ligada a esse Runner. Uma etapa que não escolhe nenhum roda no Runner padrão do projeto, se você definiu um, e, caso contrário, uma etapa JavaScript roda em **Runner global**.
 5. Quando a etapa roda, o Worker coloca na fila um trabalho com `targetAgentId` apontando para esse Runner. Só esse Runner pode assumi-lo.
-6. O Runner executa o job localmente — `bash -c <script>` para Bash e kubectl, um sandbox `isolated-vm` para JavaScript, uma conexão SSH que executa o script com bash na máquina —, captura o resultado, oculta nele os segredos da etapa e o envia de volta. O Worker retoma o runbook com o resultado.
+6. O Runner executa o job localmente — `bash -c <script>` para Bash e kubectl, o sandbox de JavaScript próprio do Runner para JavaScript, uma conexão SSH que executa o script com bash na máquina —, captura o resultado, oculta nele os segredos da etapa e o envia de volta. O Worker retoma o runbook com o resultado.
 
 O Runner só precisa de **HTTPS de saída** para a sua instância do OneUptime. Ele não aceita conexões de entrada.
 
@@ -66,7 +66,7 @@ Runners globais são os Runners que o OneUptime executa para todos os projetos. 
 
 Um Runner global executa as etapas de muitos projetos, então cada etapa fica separada de todas as outras:
 
-- Cada etapa roda em um sandbox `isolated-vm` próprio, criado para essa etapa e descartado depois dela: sem arquivos, sem processos, sem variáveis de ambiente e nada guardado de uma etapa para a seguinte. O próprio sandbox roda em um processo iniciado só para essa etapa, como um usuário próprio: o processo não tem nada da chave, das configurações ou dos arquivos do Runner e termina junto com a etapa. O processo do passo também não tem rede própria — não pode abrir nenhum socket — portanto o código que escapou da sandbox não alcança nada por si só, nem o seu cluster, nem a sua rede Docker Compose, nem a API do Kubernetes nem um endpoint de metadados da nuvem; o Runner faz as solicitações HTTP do passo por ele, através da mesma verificação. Isto vale no Docker Compose e no Kubernetes, incluindo o contexto de segurança restrito do OpenShift, sem nenhuma capability adicional.
+- Cada etapa roda em um sandbox de JavaScript próprio, criado para essa etapa e descartado depois dela: sem arquivos, sem processos, sem variáveis de ambiente e nada guardado de uma etapa para a seguinte. O próprio sandbox roda em um processo iniciado só para essa etapa, como um usuário próprio: o processo não tem nada da chave, das configurações ou dos arquivos do Runner e termina junto com a etapa. O processo do passo também não tem rede própria — não pode abrir nenhum socket — portanto o código que escapou da sandbox não alcança nada por si só, nem o seu cluster, nem a sua rede Docker Compose, nem a API do Kubernetes nem um endpoint de metadados da nuvem; o Runner faz as solicitações HTTP do passo por ele, através da mesma verificação. Isto vale no Docker Compose e no Kubernetes, incluindo o contexto de segurança restrito do OpenShift, sem nenhuma capability adicional.
 - As requisições HTTP dela alcançam apenas endereços públicos da internet, nunca um endereço privado, de loopback ou link-local nem um endpoint de metadados de nuvem, então um Runner global nunca alcança a sua rede.
 - Ele só recebe uma variável secreta quando o interruptor **Runners globais podem usá-lo** dela está ligado, e só para uma etapa do próprio projeto da variável.
 - Um projeto roda no máximo três etapas por vez nos Runners globais, então nenhum projeto fica com eles só para si.
@@ -86,6 +86,20 @@ No OneUptime Cloud, o OneUptime os executa. Uma instalação auto-hospedada exec
 Um administrador principal pode adicionar mais, para rodar etapas e correções de código a partir de outros hosts: no Painel de administração, abra **Configurações**, depois **Runners globais**, crie um e rode o comando que o **Mostrar ID e chave** dele fornece em um host que alcance a internet. Mantenha os padrões desse contêiner: um contêiner iniciado com `no-new-privileges`, ou sem as capacidades `SETUID` e `SETGID`, não consegue rodar cada etapa como um usuário próprio, então as etapas rodam como o próprio usuário do Runner, ainda cada uma em um processo próprio, e o log dele avisa isso.
 
 Para desligar o incluído, defina `GLOBAL_RUNNER_REPLICAS=0` no `config.env` do Docker Compose, ou `globalRunner.enabled` como `false` no chart Helm. Sem nenhum Runner global, **Runbooks → Agentes de runbook** lista apenas os seus próprios Runners, e toda etapa JavaScript e todo repositório de código escolhe um deles.
+
+### Quando um Runner global para de enviar heartbeats
+
+Um Runner global não tem proprietários a quem avisar, então o OneUptime avisa os administradores mestres quando um deles para de enviar heartbeats:
+
+- A **Integridade do OneUptime**, no Admin Dashboard, nomeia cada Runner global que não envia heartbeat há 5 minutos, e desde quando. Enquanto nenhum outro Runner global envia heartbeats, isso é algo a corrigir, já que as etapas de runbook que usam Runners globais esperam e depois falham. Some assim que o Runner volta a enviar heartbeats.
+- As **Notificações de interrupção** avisam quando um Runner global fica offline, e mais uma vez quando nenhum está, como fazem quando o e-mail ou as sondas globais param. Veja [Ser avisado quando o e-mail ou as sondas param](/docs/emails/email-providers#ser-avisado-quando-o-e-mail-ou-as-sondas-param).
+- A lista de verificação em `/admin/setup` diz se um Runner global envia heartbeats, enquanto houver um.
+
+Um Runner global que nunca enviou heartbeat não é dado como offline, já que ninguém o iniciou ainda, e os minutos em que o próprio OneUptime ficou fora do ar não contam. Enquanto Runbooks e Código estão ambos desativados no servidor, nada é dito sobre os Runners globais.
+
+Para trazer um de volta, inicie o contêiner dele de novo no host dele e leia o log dele para saber o motivo. Para o da própria instalação, verifique o serviço `global-runner` no Docker Compose, ou o deployment `globalRunner` no chart do Helm. Exclua na página **Runners globais** um Runner global que você adicionou e que se foi de vez.
+
+A página **Runners globais** também diz a versão de cada um abaixo do status dele, e quando ela é mais antiga que a do servidor: baixe a imagem dele de novo e reinicie-o.
 
 ## Antes de começar
 
@@ -125,7 +139,17 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
+```
+
+Cada instância do OneUptime fornece o script de instalação da própria versão: o comando abaixo o baixa de `https://oneuptime.com`, então em uma instância auto-hospedada substitua esse endereço pela sua URL. O script de instalação é salvo primeiro como `install.sh`, para que você possa lê-lo antes de executá-lo.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Verificar que o agente está conectado
@@ -137,7 +161,7 @@ Volte para **Runbooks → Agentes de runbook**. Até um minuto depois de o cont�
 Quando um agente roda uma versão mais antiga que o seu OneUptime, um sinal de alerta aparece ao lado da **Versão do Agente de Runbook** na página dele. Selecione-o para ver como atualizar: baixe a nova imagem e remova o contêiner, depois execute de novo o comando de instalação da etapa 2. Um agente instalado pelo chart do agente Kubernetes é atualizado com o chart.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -157,7 +181,7 @@ Abra **Mais campos** da etapa: a lista **Runner** dela mostra todos os Runners d
 Clique em **Salvar etapas**. Quando uma execução chega à etapa, o Worker coloca na fila um trabalho para o ID desse Runner, e só esse Runner pode assumi-lo. Uma etapa em **Runner global** espera pelo Runner global que estiver livre.
 :::
 
-O Bash é executado com `bash -c`. O JavaScript roda em um sandbox `isolated-vm` no Runner, sem acesso ao sistema de arquivos nem a processos; ele pode chamar APIs HTTP públicas com `axios`, mas não endereços de uma rede privada. Uma etapa SSH ou kubectl entra com uma [variável de runbook](/docs/runbooks/variables) secreta, que precisa listar o Runner da etapa em **Seus Runners que podem usá-lo**.
+O Bash é executado com `bash -c`. O JavaScript roda no sandbox de JavaScript próprio do Runner, sem acesso ao sistema de arquivos nem a processos; ele pode chamar APIs HTTP públicas com `axios`, mas não endereços de uma rede privada. Uma etapa SSH ou kubectl entra com uma [variável de runbook](/docs/runbooks/variables) secreta, que precisa listar o Runner da etapa em **Seus Runners que podem usá-lo**.
 
 Precisa de mais de um Runner? Crie-os e aponte cada etapa para o adequado. Para ter redundância, rode um segundo Runner e divida as etapas entre os dois, ou mantenha um runbook de reserva cujas etapas apontem para o outro Runner.
 
@@ -233,6 +257,8 @@ A única coisa que isso não consegue dizer é até onde um script chegou antes 
 ### Nenhum agente online
 
 Se o Runner escolhido estiver offline quando a etapa rodar, o trabalho espera como `Pending` até o claim timeout acabar, e então a etapa falha com "No runbook agent picked up this step before the wait window expired." A página **Agentes de runbook** é onde você confirma a cobertura antes de executar um runbook para valer. Uma etapa em um Runner global falha, em vez disso, com "No global Runner picked up this step before the wait window expired."
+
+Para que você saiba disso antes de um runbook, os proprietários de um Runner, na página dele, são avisados uma vez quando ele fica offline, depois de 5 minutos sem heartbeat, e uma vez quando ele volta. Um Runner sem proprietários avisa os Proprietários do projeto. Cada pessoa escolhe como fica sabendo disso com **Status do Runner alterado**, em **Configurações do usuário → Configurações de notificação**: começa ativado por e-mail.
 
 ### Limite de saída
 

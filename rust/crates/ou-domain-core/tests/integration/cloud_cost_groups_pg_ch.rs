@@ -1,0 +1,588 @@
+//! Live PostgreSQL + ClickHouse tests of cost views and their groups as they are written
+//! (Node's `CloudCostGroupService`, `CloudCostViewService` and `CloudCostViewSync`; #14468,
+//! #14524):
+//! - a group is checked and tidied as it is written - its rules, its split, the percentages of
+//!   its view's other groups - and the rules of one OneUptime made are not a person's to change;
+//! - a view made per tag value or owner team queues the making of its groups when it is saved,
+//!   and `Cloud:MakeCloudCostGroups`, run as the worker runs it, makes one per value in the
+//!   costs, or per team that owns cloud resources, once;
+//! - `POST /cloud-cost-view/:viewId/make-groups` makes them now, for whoever may create a group.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_cache::LocalCacheBackend;
+use ou_db_ch::{testing::fresh_clickhouse, ClickHouseClient};
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{
+    find_table, testing::fresh_pool, DbError, InteractionProps, PermissionScope, PgHookRegistry,
+    PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_core::cloud_cost_groups::hooks::{
+    CloudCostGroupHooks, CloudCostViewMakesGroups, AUTOMATIC_RULES_ERROR, PERCENTAGES_VIEW_ERROR,
+    SPLIT_ERROR,
+};
+use ou_domain_core::cloud_cost_groups::job::MAKE_GROUPS_JOB;
+use ou_domain_core::cloud_cost_groups::routes::{
+    routes, CostGroupRoutesState, MAY_NOT_MAKE_GROUPS,
+};
+use ou_jobs::PgJobQueue;
+use ou_testkit::or_skip;
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::JobDeadline;
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type AnyError = Box<dyn std::error::Error + Send + Sync>;
+type TestResult = Result<(), AnyError>;
+
+/// A service with the two tables' hooks, as the server registers them.
+fn hooked(pool: &PgPool) -> Result<Arc<PgService>, AnyError> {
+    let mut hooks = PgHookRegistry::new();
+    hooks.register_additional("CloudCostGroup", Arc::new(CloudCostGroupHooks))?;
+    hooks.register_additional("CloudCostView", Arc::new(CloudCostViewMakesGroups))?;
+    Ok(Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    )))
+}
+
+fn data(pairs: Value) -> Map<String, Value> {
+    pairs.as_object().cloned().unwrap_or_default()
+}
+
+async fn seed_project(pool: &PgPool) -> Result<Uuid, AnyError> {
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("p-{}", project.simple()))
+    .execute(pool)
+    .await?;
+    Ok(project)
+}
+
+fn id_of(row: &PgRow) -> Result<Uuid, AnyError> {
+    Ok(Uuid::parse_str(row["_id"].as_str().ok_or("an id")?)?)
+}
+
+async fn create(
+    service: &PgService,
+    table: &str,
+    fields: Value,
+    props: &InteractionProps,
+) -> Result<Uuid, AnyError> {
+    let table = find_table(table).ok_or("the table")?;
+    let created = service
+        .create(table, data(fields), props, Vec::new())
+        .await?
+        .record;
+    id_of(&created)
+}
+
+/// A view's groups as they are stored, in their order: name, what it was made for, its rules
+/// and its team.
+async fn groups_of(pool: &PgPool, view: Uuid) -> Result<Vec<Value>, AnyError> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+               'name', "name", 'key', "automaticKey", 'rules', "rules", 'team', "teamId"::text)
+           FROM "CloudCostGroup"
+           WHERE "cloudCostViewId" = $1 AND "deletedAt" IS NULL ORDER BY "order", "createdAt""#,
+    )
+    .bind(view)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The runs queued to make a view's groups.
+async fn queued_for(pool: &PgPool, view: Uuid) -> Result<Vec<Value>, AnyError> {
+    let payloads: Vec<Value> =
+        sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs" WHERE "payload"->>'jobName' = $1"#)
+            .bind(MAKE_GROUPS_JOB)
+            .fetch_all(pool)
+            .await?;
+    Ok(payloads
+        .into_iter()
+        .filter(|payload| payload["data"]["cloudCostViewId"] == json!(view.to_string()))
+        .collect())
+}
+
+async fn insert_costs(
+    client: &ClickHouseClient,
+    project: Uuid,
+    costs: &[(&str, Value, f64)],
+) -> TestResult {
+    let day = chrono::Utc::now().date_naive() - chrono::Duration::days(3);
+    let day = format!("{} 00:00:00", day.format("%Y-%m-%d"));
+    let body: String = costs
+        .iter()
+        .map(|(currency, tags, cost)| {
+            let row = json!({
+                "projectId": project.to_string(),
+                "cloudAccountId": Uuid::nil().to_string(),
+                "cloudConnectionId": "", "provider": "aws", "accountId": "123456789012",
+                "day": day, "service": "Amazon EC2", "region": "us-east-1", "resourceId": "",
+                "cost": cost, "amortizedCost": cost, "netCost": cost, "currency": currency,
+                "costInUsd": 0.0, "amortizedCostInUsd": 0.0, "netCostInUsd": 0.0,
+                "readAt": day, "tags": tags, "_id": Uuid::new_v4().to_string(),
+                "createdAt": day,
+            });
+            format!("{row}\n")
+        })
+        .collect();
+    client
+        .insert_json_each_row_bytes("CloudCostV1", body.as_bytes())
+        .await?;
+    Ok(())
+}
+
+/// One run of the job, as the worker runs it with `payload`.
+async fn run(
+    pool: &PgPool,
+    service: &Arc<PgService>,
+    clickhouse: &ClickHouseClient,
+    payload: Value,
+) -> Result<Result<JobExecutionResult, HandlerError>, AnyError> {
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let deps = ExecutorDeps::new(pool.clone(), Arc::clone(service), cache.clone())
+        .with_pubsub(cache)
+        .with_clickhouse(clickhouse.clone());
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_domain_core::register_executors(&mut registry, &deps);
+    let spec = find_job_spec(MAKE_GROUPS_JOB, false).ok_or("the catalog has the job")?;
+    assert!(registry.runs(spec), "the job is scheduled");
+    let ctx = WorkerJobContext::new(MAKE_GROUPS_JOB, spec.queue, payload, JobDeadline::none());
+    Ok(registry.resolve(spec).execute(spec, &ctx).await)
+}
+
+fn refusal<T>(result: Result<T, DbError>) -> String {
+    result
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default()
+}
+
+/// A group keeps its rules as they are read and its split, in proportion unless it says; one
+/// that cannot be read, a split nobody knows and percentages of a group of another view are
+/// refused with what to fix. A group OneUptime made is renamed by whoever likes, but its rules
+/// stay what it is made for.
+#[tokio::test]
+async fn a_group_is_checked_and_tidied_as_it_is_written() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let service = hooked(&pool)?;
+    let root = InteractionProps::root();
+    let table = find_table("CloudCostGroup").ok_or("CloudCostGroup is a table")?;
+    let p = project.to_string();
+    let view_of = |name: &str| json!({"projectId": p, "name": name, "grouping": "Rules"});
+    let view = create(&service, "CloudCostView", view_of("By team"), &root).await?;
+    let other_view = create(&service, "CloudCostView", view_of("By product"), &root).await?;
+
+    let payments = create(
+        &service,
+        "CloudCostGroup",
+        json!({
+            "projectId": p, "cloudCostView": {"_id": view.to_string()}, "name": "Payments",
+            "rules": [{"conditions": [
+                {"field": "tag", "operator": "is", "key": " team ", "values": [" payments ", "Payments"]}
+            ]}],
+        }),
+        &root,
+    )
+    .await?;
+    let elsewhere = create(
+        &service,
+        "CloudCostGroup",
+        json!({"projectId": p, "cloudCostViewId": other_view.to_string(), "name": "Checkout"}),
+        &root,
+    )
+    .await?;
+    let stored = groups_of(&pool, view).await?;
+    assert_eq!(
+        stored[0]["rules"],
+        json!([{"conditions": [
+            {"field": "tag", "operator": "is", "key": "team", "values": ["payments"]}
+        ]}])
+    );
+    let split: String =
+        sqlx::query_scalar(r#"SELECT "sharedSplit" FROM "CloudCostGroup" WHERE "_id" = $1"#)
+            .bind(payments)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(split, "Proportional");
+
+    let shared = |more: Value| {
+        let mut fields = data(json!({
+            "projectId": p, "cloudCostViewId": view.to_string(), "name": "Support",
+            "isShared": true,
+        }));
+        fields.extend(data(more));
+        fields
+    };
+    for (sent, error) in [
+        (
+            json!({"rules": [{"conditions": [{"field": "colour", "operator": "is", "values": ["red"]}]}]}),
+            "Rule 1, condition 1 has no field OneUptime knows.",
+        ),
+        (json!({"sharedSplit": "Randomly"}), SPLIT_ERROR),
+        (
+            json!({"sharedSplit": "Fixed", "sharedPercentages": {payments.to_string(): 60}}),
+            "A shared group's percentages must add up to 100. These add up to 60.",
+        ),
+        (
+            json!({"sharedSplit": "Fixed", "sharedPercentages": {elsewhere.to_string(): 100}}),
+            PERCENTAGES_VIEW_ERROR,
+        ),
+    ] {
+        let refused = refusal(service.create(table, shared(sent), &root, Vec::new()).await);
+        assert!(refused.contains(error), "{refused}");
+    }
+    let support = service
+        .create(
+            table,
+            shared(
+                json!({"sharedSplit": "Fixed", "sharedPercentages": {payments.to_string(): "100"}}),
+            ),
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let support = id_of(&support)?;
+    // It cannot be split onto itself.
+    let refused = refusal(
+        service
+            .update_one_by_id(
+                table,
+                support,
+                data(json!({"sharedPercentages": {support.to_string(): 100}})),
+                None,
+                &root,
+            )
+            .await,
+    );
+    assert!(refused.contains(PERCENTAGES_VIEW_ERROR), "{refused}");
+
+    // A group OneUptime made, and a person who may edit it: a new name, sent with its rules as
+    // the form sends them, is theirs to give; other rules are not.
+    sqlx::query(r#"UPDATE "CloudCostGroup" SET "automaticKey" = 'payments' WHERE "_id" = $1"#)
+        .bind(payments)
+        .execute(&pool)
+        .await?;
+    let person = InteractionProps {
+        is_root: false,
+        is_master_admin: true,
+        tenant_id: Some(p.clone()),
+        ..InteractionProps::root()
+    };
+    let rule_of = |value: &str| {
+        json!([{"conditions": [
+            {"field": "tag", "operator": "is", "key": "team", "values": [value]}
+        ]}])
+    };
+    service
+        .update_one_by_id(
+            table,
+            payments,
+            data(json!({"name": "Payments and checkout", "rules": rule_of("payments ")})),
+            None,
+            &person,
+        )
+        .await?;
+    let refused = refusal(
+        service
+            .update_one_by_id(
+                table,
+                payments,
+                data(json!({"rules": rule_of("everything")})),
+                None,
+                &person,
+            )
+            .await,
+    );
+    assert!(refused.contains(AUTOMATIC_RULES_ERROR), "{refused}");
+    assert_eq!(
+        groups_of(&pool, view).await?[0]["name"],
+        "Payments and checkout"
+    );
+    Ok(())
+}
+
+/// A view made per value of a tag gets a group for each value its costs carry, the costliest
+/// first, and one made per owner team a group for each team that owns cloud resources: queued
+/// as the view is saved, and made once however often the job runs. The hourly run makes the
+/// group of a value that came since.
+#[tokio::test]
+async fn a_views_groups_are_made_as_its_tag_and_owners_say() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = seed_project(&pool).await?;
+    let service = hooked(&pool)?;
+    let root = InteractionProps::root();
+    let p = project.to_string();
+    insert_costs(
+        &clickhouse,
+        project,
+        &[
+            ("USD", json!({"team": "payments"}), 10.0),
+            // Every currency's costs: a value is a value.
+            ("EUR", json!({"team": " core "}), 40.0),
+            ("USD", json!({"team": "Payments"}), 1.0),
+            ("USD", json!({"team": ""}), 99.0),
+            ("USD", json!({"owner": "nobody"}), 99.0),
+        ],
+    )
+    .await?;
+    insert_costs(
+        &clickhouse,
+        Uuid::new_v4(),
+        &[("USD", json!({"team": "elsewhere"}), 500.0)],
+    )
+    .await?;
+
+    let by_tag = create(
+        &service,
+        "CloudCostView",
+        json!({"projectId": p, "name": "By team", "grouping": "TagValue", "tagKey": "team"}),
+        &root,
+    )
+    .await?;
+    let by_hand = create(
+        &service,
+        "CloudCostView",
+        json!({"projectId": p, "name": "By hand", "grouping": "Rules"}),
+        &root,
+    )
+    .await?;
+    assert!(queued_for(&pool, by_hand).await?.is_empty());
+    let queued = queued_for(&pool, by_tag).await?;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+
+    let made = run(&pool, &service, &clickhouse, queued[0].clone())
+        .await?
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(made.records_processed, 2, "{}", made.summary);
+    let groups = groups_of(&pool, by_tag).await?;
+    let names: Vec<&str> = groups
+        .iter()
+        .filter_map(|group| group["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["core", "payments"],
+        "the costliest first, one a value"
+    );
+    assert_eq!(
+        groups[0]["rules"],
+        json!([{"conditions": [
+            {"field": "tag", "operator": "is", "key": "team", "values": ["core"]}
+        ]}])
+    );
+    assert_eq!(groups[0]["key"], "core");
+
+    // An hour later: a resource got an owner, and a new value came with a read of the costs.
+    let (team, resource) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Platform', $3)"#,
+    )
+    .bind(team)
+    .bind(project)
+    .bind(format!("t-{}", team.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "resourceIdentifier")
+           VALUES ($1, 1, $2, 'db', $3, 'i-db')"#,
+    )
+    .bind(resource)
+    .bind(project)
+    .bind(format!("r-{}", resource.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudResourceOwnerTeam" ("_id", "version", "projectId", "cloudResourceId", "teamId")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(resource)
+    .bind(team)
+    .execute(&pool)
+    .await?;
+    let by_owner = create(
+        &service,
+        "CloudCostView",
+        json!({"projectId": p, "name": "By owner", "grouping": "OwnerTeam"}),
+        &root,
+    )
+    .await?;
+    insert_costs(
+        &clickhouse,
+        project,
+        &[("USD", json!({"team": "data"}), 5.0)],
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId", "costSummary")
+           VALUES ($1, 1, $2, 'web', 'aws', '123456789012', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(json!({"state": "reading", "currency": "USD", "readAt": chrono::Utc::now().to_rfc3339()}))
+    .execute(&pool)
+    .await?;
+    let made = run(&pool, &service, &clickhouse, json!({}))
+        .await?
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(made.records_processed, 2, "{}", made.summary);
+    assert_eq!(groups_of(&pool, by_tag).await?.len(), 3);
+    let owned = groups_of(&pool, by_owner).await?;
+    assert_eq!(owned.len(), 1, "{owned:?}");
+    assert_eq!(owned[0]["name"], "Platform");
+    assert_eq!(owned[0]["team"], json!(team.to_string()));
+    assert_eq!(
+        owned[0]["rules"][0]["conditions"][0]["field"], "ownerTeam",
+        "{owned:?}"
+    );
+
+    // Run again: nothing is made twice.
+    let made = run(&pool, &service, &clickhouse, json!({}))
+        .await?
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(made.records_processed, 0, "{}", made.summary);
+    assert!(groups_of(&pool, by_hand).await?.is_empty());
+    Ok(())
+}
+
+fn grant(permission: &str) -> UserPermission {
+    UserPermission {
+        permission: permission.to_string(),
+        label_ids: Vec::new(),
+        is_block_permission: false,
+        scope: None::<PermissionScope>,
+        team_id: None,
+        team_name: None,
+    }
+}
+
+fn bearer(
+    resolver: &InMemoryAuthResolver,
+    project: Uuid,
+    permission: &str,
+) -> Result<String, AnyError> {
+    let user = Uuid::new_v4().to_string();
+    resolver.set_user_global_permissions(
+        user.clone(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project.to_string()],
+            global_permissions: Vec::new(),
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        user.clone(),
+        project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![grant(permission)],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: user,
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+    Ok(format!("Bearer {token}"))
+}
+
+/// The page's button makes a view's groups now, and says how many; someone who may only read
+/// the costs is refused, and nothing is made.
+#[tokio::test]
+async fn the_button_makes_a_views_groups_for_whoever_may_create_one() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?;
+    let service = hooked(&pool)?;
+    insert_costs(
+        &clickhouse,
+        project,
+        &[("USD", json!({"cost-center": "R&D"}), 10.0)],
+    )
+    .await?;
+    let view = create(
+        &service,
+        "CloudCostView",
+        json!({"projectId": project.to_string(), "name": "By cost center",
+            "grouping": "TagValue", "tagKey": "cost-center"}),
+        &InteractionProps::root(),
+    )
+    .await?;
+    let resolver = Arc::new(InMemoryAuthResolver::new(concat!(
+        "cost-groups",
+        "-signing"
+    )));
+    resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let router = routes(Arc::new(CostGroupRoutesState {
+        auth: resolver.clone(),
+        service: Arc::clone(&service),
+        pool: pool.clone(),
+        clickhouse: Some(clickhouse),
+        products: Arc::new(ServerProducts::new(Arc::clone(&service), "", false)),
+    }));
+    let ask = |view: String, authorization: String| {
+        let router = router.clone();
+        async move {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/cloud-cost-view/{view}/make-groups"))
+                .header("authorization", authorization)
+                .header("tenantid", project.to_string())
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))?;
+            let response = router.oneshot(request).await?;
+            let status = response.status();
+            let body = response.into_body().collect().await?.to_bytes();
+            Ok::<_, AnyError>((
+                status,
+                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+            ))
+        }
+    };
+    let reader = bearer(&resolver, project, "CloudViewer")?;
+    let owner = bearer(&resolver, project, "ProjectOwner")?;
+
+    let (status, refused) = ask(view.to_string(), reader).await?;
+    assert!(status.is_client_error(), "{status} {refused}");
+    assert_eq!(refused["message"], MAY_NOT_MAKE_GROUPS, "{refused}");
+    assert!(groups_of(&pool, view).await?.is_empty());
+
+    let (status, made) = ask(view.to_string(), owner.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made, json!({"made": 1}));
+    assert_eq!(groups_of(&pool, view).await?[0]["name"], "R&D");
+    let (status, made) = ask(view.to_string(), owner.clone()).await?;
+    assert_eq!((status, made), (StatusCode::OK, json!({"made": 0})));
+
+    let (status, gone) = ask(Uuid::new_v4().to_string(), owner).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+    Ok(())
+}

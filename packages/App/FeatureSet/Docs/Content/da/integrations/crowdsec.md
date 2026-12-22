@@ -147,7 +147,7 @@ Sådan oprettes en bandlysning, og sådan ophører den:
 
 - Hver blokering er én bandlysningsbeslutning, oprettet sådan som `cscli decisions add` opretter en, under scenariet `oneuptime/blocklist`. CrowdSec gemmer den som en manuel beslutning, så den deles aldrig med CrowdSecs Central API, medmindre du deler manuelle beslutninger. OneUptime læser og fjerner kun sine egne bandlysninger, aldrig en, som en person eller CrowdSec har oprettet.
 - En blokering med en slutning er en bandlysning indtil præcis den slutning, og CrowdSec ophæver den da selv, uanset om OneUptime kan nå den eller ej. En blokering, indtil den ophæves, er en bandlysning på 7 dage, der fornyes, når der er 3 dage eller mindre tilbage, så en bandlysning, OneUptime ikke længere holder ved lige, ophører inden for en uge.
-- **Ophæv** fjerner bandlysningen ved næste gennemløb, inden for et minut. En bandlysning, der er fjernet i CrowdSec, med `cscli decisions delete` eller en flush, oprettes igen ved næste gennemløb, så længe blokeringen varer.
+- **Ophæv** fjerner bandlysningen inden for et minut. En bandlysning, der er fjernet i CrowdSec, med `cscli decisions delete` eller en flush, oprettes igen inden for få minutter, så længe blokeringen varer.
 - En adresse eller et interval på en af CrowdSecs tilladelseslister bandlyses aldrig: Blokeringen viser den som ikke håndhævet dér, med navnet på tilladelseslisten, og en allerede oprettet bandlysning fjernes, så snart en tilladelsesliste indeholder adressen.
 - Dit projekts egne adresser, som dine **Betroede proxyer**, load balancere og edge-netværk, blokeres aldrig nogen steder, heller ikke i CrowdSec. Når CrowdSec selv bandlyser en af dem, siger OneUptime det (se [Når CrowdSec bandlyser en af dine egne adresser](#når-crowdsec-bandlyser-en-af-dine-egne-adresser)).
 - Et domæne, en URL eller en fil sendes ikke til CrowdSec.
@@ -200,13 +200,13 @@ Når en advarsel, som CrowdSec sender, indeholder en beslutning om en af disse a
 
 - advarslens sikkerhedsbegivenhed begynder med det, som i `CrowdSec banned your own address 203.0.113.10.`, og siger, hvad adressen er; dens attributter `oneuptime.crowdsec.own_address` nævner den;
 - en sag for sig åbnes, High, uanset forbindelsens **Åbn sager fra**, og en senere bandlysning af adressen kommer med i den, mens den er åben. En forbindelse, der ikke er aktiveret, åbner ingen;
-- dine sikkerhedsadministratorer, eller dine projektejere, hvor der ingen er, får en e-mail med et link til sagen.
+- dine Sikkerhedsadministratorer, eller dine Projektejere, hvor der ingen er, får en e-mail med et link til sagen.
 
 En privat adresse tæller kun, hvor en af dine poster nævner den, som et interval af betroede proxyer: CrowdSecs egen `crowdsecurity/whitelists` holder som standard private intervaller ude. Det, der beskytter en adresse, nævnes kun, hvor alle, der læser sagen, må se det, så navnet på en vært eller en cloudressource udelades.
 
 Sagens **Responsplan** har løsningen:
 
-1. **Ophæv CrowdSecs bandlysning** afslutter via forbindelsen hver beslutning, der er i kraft for adressen, uanset hvem der traf den: ét klik, mens **Blokér adresser med CrowdSec** er slået til, for projektejere, projektadministratorer og sikkerhedsadministratorer. Ellers giver trinnet den kommando, der skal køres på CrowdSec-værten:
+1. **Ophæv CrowdSecs bandlysning** afslutter via forbindelsen hver beslutning, der er i kraft for adressen, uanset hvem der traf den: ét klik, mens **Blokér adresser med CrowdSec** er slået til, for Projektejere, Projektadministratorer og Sikkerhedsadministratorer. Ellers giver trinnet den kommando, der skal køres på CrowdSec-værten:
 
    ```bash
    sudo cscli decisions delete --ip 203.0.113.10

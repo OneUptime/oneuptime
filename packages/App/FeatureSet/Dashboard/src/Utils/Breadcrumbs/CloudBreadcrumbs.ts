@@ -270,7 +270,7 @@ export function getCloudBreadcrumbs(path: string): Array<Link> | undefined {
       "Accounts",
       "View Account",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.CLOUD_ACCOUNT_VIEW_FEED, [
       "Project",

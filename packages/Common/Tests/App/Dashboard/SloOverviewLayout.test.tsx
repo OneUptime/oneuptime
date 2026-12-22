@@ -262,6 +262,18 @@ jest.mock(
 );
 
 jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloPagingChainCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): React.ReactElement => {
+        return <section aria-label="When this burns fast" />;
+      },
+    };
+  },
+);
+
+jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloBurnRateRulesSummaryCard",
   () => {
     return {
@@ -415,6 +427,9 @@ describe("SLO overview details sidebar", () => {
       const events: HTMLElement = screen.getByRole("region", {
         name: "Open alerts and incidents",
       });
+      const pagingChain: HTMLElement = screen.getByRole("region", {
+        name: "When this burns fast",
+      });
       const rules: HTMLElement = screen.getByRole("region", {
         name: "Burn rate rules",
       });
@@ -427,6 +442,7 @@ describe("SLO overview details sidebar", () => {
       expect(Array.from(sidebar.children)).toEqual([
         details,
         events,
+        pagingChain,
         rules,
         usedBy,
       ]);

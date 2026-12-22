@@ -37,13 +37,19 @@ import {
   getVariableReferenceText,
 } from "./RunbookVariableCopy";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { ErrorFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import Field, {
@@ -284,6 +290,23 @@ const RunbookVariablesTable: FunctionComponent<ComponentProps> = (
         ]}
         cardProps={{
           title: isGlobal ? GLOBAL_VARIABLES_TITLE : RUNBOOK_VARIABLES_TITLE,
+          buttons: isGlobal
+            ? [
+                {
+                  title: "Workflow Global Variables",
+                  icon: IconProp.Workflow,
+                  buttonStyle: ButtonStyleType.OUTLINE,
+                  buttonSize: ButtonSize.Small,
+                  onClick: () => {
+                    Navigation.navigate(
+                      RouteUtil.populateRouteParams(
+                        RouteMap[PageMap.WORKFLOWS_VARIABLES] as Route,
+                      ),
+                    );
+                  },
+                },
+              ]
+            : undefined,
           description: (
             <TranslatedSentence
               template={

@@ -6,7 +6,7 @@ Se, hvad dine konti hos AI-udbydere har brugt, og hvad det har kostet, uden at �
 - [Forbind en konto](#forbind-en-konto): Vælg udbyderen, indsæt legitimationsoplysningerne, test dem og forbind.
 - [Hvad hver udbyder giver](#hvad-hver-udbyder-giver): Omkostninger, tokens og forespørgsler, og hvordan hver udbyder grupperer dem.
 - [Se forbruget](#se-forbruget): Efter model, person, projekt eller ressource, API-nøgle og forbindelse.
-- [Budgetter og alarmer](#budgetter-og-alarmer): Et dagligt budget på regningen og alarmer på metrikkerne.
+- [Budgetter og advarsler](#budgetter-og-advarsler): Et dagligt budget på regningen og advarsler på metrikkerne.
 :::
 
 ## Sådan virker det
@@ -49,7 +49,7 @@ Under **Test** klikker du på **Test forbindelse**. OneUptime læser forbruget f
 Klik på **Forbind**. Den første læsning starter inden for et minut og henter de sidste 30 dage.
 :::
 
-Forbundne konti står under felterne med deres **Status** og **Senest læst**. **Læs nu** læser med det samme, **Test** tjekker de gemte indstillinger igen, **Slå fra** stopper læsningen og beholder det læste, og **Rediger** ændrer indstillingerne: en hemmelighed, der lades tom, beholder den gemte. **Vis fejl** viser, hvorfor en læsning fejlede, uden nogen hemmelighed. Status for en konto, der virker, nævner den seneste dag med forbrug eller, når læsningerne ikke fandt noget, den første læste dag; en Azure-forbindelse, der ikke finder nogen ressource, siger det.
+Forbundne konti står under felterne med deres **Status** og **Senest læst**. **Læs nu** læser med det samme, **Test** tjekker de gemte indstillinger igen, **Slå fra** stopper læsningen og beholder det læste, og **Rediger** ændrer indstillingerne: en hemmelighed, der lades tom, beholder den gemte. **Vis fejl** viser, hvorfor en læsning fejlede, uden nogen hemmelighed. Status for en konto, der virker, nævner den seneste dag med forbrug eller, når læsningerne ikke fandt noget, den første læste dag. En Azure-forbindelse, hvis app ikke kan læse nogen Azure OpenAI- eller Foundry-ressource, står som **Virker ikke** og nævner den rolle, der skal gives. Ændrer du en kontos indstillinger eller legitimationsoplysninger, starter læsningerne forfra, 30 dage tilbage.
 
 ## Hvad hver udbyder giver
 
@@ -162,11 +162,13 @@ Med Enterprise-abonnementet kan Cursor også sende sit forbrug, mens det sker, m
 
 Åbn **Forbrug**, og vælg **Udbyderkonti**. Her ser du de omkostninger, tokens og forespørgsler, dine konti rapporterede for tidsrummet, rangeret efter **Model**, **Person**, **Udbyder**, **Projekt eller ressource**, **API-nøgle** eller **Forbindelse**. Tidsrummet starter ved midnat UTC på sin første dag, fordi udbyderne rapporterer hele dage.
 
+En konto, hvis seneste læsning fejlede, nævnes over tallene, fordi det, den har brugt siden, kan mangle i dem. **Åbn Forbind** viser hvorfor, og hvad du skal gøre.
+
 **Udbyderkonti** og **Dine AI-kald** lægges aldrig sammen. Et kald, din app laver med en nøgle fra en forbundet konto, er med i begge, så en sammenlægning ville tælle det to gange.
 
-## Budgetter og alarmer
+## Budgetter og advarsler
 
-Et budget tæller det ene eller det andet. Under **Budgetter** opretter du et budget og sætter **Tæl udgifter fra** til **Udbyderkonti**: det tæller, hvad de forbundne konti blev faktureret for UTC-døgnet, afgrænset af **LLM-udbyder (valgfri)** og **LLM-model (valgfri)**, når du angiver dem. Udbyderne rapporterer en dags forbrug minutter til timer senere, så til alarmer inden for minutter bør du i stedet budgettere **Dine AI-kald**.
+Et budget tæller det ene eller det andet. Under **Budgetter** opretter du et budget og sætter **Tæl udgifter fra** til **Udbyderkonti**: det tæller, hvad de forbundne konti blev faktureret for UTC-døgnet, afgrænset af **LLM-udbyder (valgfri)** og **LLM-model (valgfri)**, når du angiver dem. Udbyderne rapporterer en dags forbrug minutter til timer senere, så til advarsler inden for minutter bør du i stedet budgettere **Dine AI-kald**.
 
 Hver kontos forbrug gemmes som tre metrikker, som du kan vise på et [dashboard](/docs/dashboards/index) eller overvåge med en [Metrik-monitor](/docs/monitor/metrics-monitor):
 
@@ -183,6 +185,7 @@ Hvert punkt får tidsstemplet for starten af sit UTC-døgn. Det bærer `oneuptim
 | Læsning | Hvornår |
 | --- | --- |
 | Den første | Inden for et minut efter forbindelsen, 30 dage tilbage |
+| Efter ændring af indstillinger eller legitimationsoplysninger | Inden for et minut, 30 dage tilbage |
 | De næste | Hvert 15. minut |
 | Efter at en nøgle eller tilladelse er afvist | 60 minutter senere |
 | Efter enhver anden fejl | 15 minutter senere |
@@ -205,6 +208,10 @@ Tjek, at du har kopieret det hele, at den ikke er tilbagekaldt, og at det er den
 
 :::details Legitimationsoplysningerne virker, men må ikke læse det, forbindelsen skal bruge
 Giv dem den rolle, denne side nævner for udbyderen: Monitoring Reader på Azure-abonnementet, de to CloudWatch-handlinger i AWS, Monitoring Viewer på Google Cloud-projektet.
+:::
+
+:::details Azure godtog app-registreringen, men den må ikke læse abonnementets Azure OpenAI- eller Foundry-ressourcer
+Appen ser ingen Azure OpenAI- eller Foundry-ressource i abonnementet: dens rolle er givet et andet sted, eller **Abonnements-id** nævner et andet abonnement. Giv den rollen Monitoring Reader på abonnementet eller på de ressourcegrupper, der rummer dem, og klik så på **Læs nu**: læsningen henter de dage, den gik glip af.
 :::
 
 :::details Cursor accepterede nøglen, men den må ikke læse teamets forbrug
@@ -234,7 +241,7 @@ En rapporteret omkostning er udbyderens tal før skatter, kreditter og rabatter.
 ## Næste trin
 
 :::cards
-- [AI- / LLM-observability](/docs/telemetry/ai-llm-observability): Samtaler, alarmer og omkostninger for dine egne apps' AI-kald.
+- [AI- / LLM-observability](/docs/telemetry/ai-llm-observability): Samtaler, advarsler og omkostninger for dine egne apps' AI-kald.
 - [Virksomhedens AI-værktøjer](/docs/telemetry/ai-company-tools): Hvad dine folk spørger Claude Enterprise og Microsoft 365 Copilot om.
 - [AI-gateways](/docs/telemetry/ai-gateways): Trace hvert modelkald gennem LiteLLM, Portkey eller OpenRouter.
 - [Metrik-monitor](/docs/monitor/metrics-monitor): Alarmér på udbydermetrikkerne.

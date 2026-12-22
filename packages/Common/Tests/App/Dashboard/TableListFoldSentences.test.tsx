@@ -213,10 +213,11 @@ describe("every list's fold is one sentence in every language", () => {
     }
 
     /*
-     * The lists of the product: rows' resources, monitors, teams, hosts,
-     * labels, templates and the rest.
+     * The lists of the product: monitors, teams, hosts, labels, templates and
+     * the rest (AffectedResourcesCell uses MORE_RESOURCES_TEMPLATE directly on
+     * its single-line +N popover badge).
      */
-    expect(callers.length).toBeGreaterThanOrEqual(16);
+    expect(callers.length).toBeGreaterThanOrEqual(15);
   });
 });
 
@@ -366,9 +367,9 @@ describe("the real lists say it", () => {
 
     expect(
       screen.getByRole("button", {
-        name: expected("ja.json", MORE_RESOURCES_TEMPLATE, 3),
+        name: expected("ja.json", MORE_RESOURCES_TEMPLATE, 5),
       }),
-    ).toHaveTextContent("ほか 3 件のリソース");
+    ).toHaveTextContent("+5");
     expect(
       screen.getByRole("button", {
         name: expected("ja.json", MORE_TEAMS_TEMPLATE, 3),

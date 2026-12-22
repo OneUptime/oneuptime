@@ -6,6 +6,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * Which escalation rule of an incoming call policy is dialled next. A
@@ -232,31 +233,31 @@ describe("getIncomingCallRulesToTry", () => {
   });
 });
 
-describe("the call handler", () => {
-  const handler: string = fs.readFileSync(
-    path.resolve(
-      __dirname,
-      "../../../../App/FeatureSet/Notification/API/IncomingCall.ts",
-    ),
-    "utf8",
+describe("the call and escalation handlers", () => {
+  const repoRoot: string = path.resolve(__dirname, "../../../../..");
+  const notificationRouter: string = [
+    "rust/crates/ou-notifications/src/router/mod.rs",
+    "rust/crates/ou-notifications/src/router/callback_gateway_handlers.rs",
+  ]
+    .map((rel: string): string => {
+      return fs.readFileSync(path.join(repoRoot, rel), "utf8");
+    })
+    .join("\n");
+  const escalationEngine: string = readRustModuleSource(
+    path.join(repoRoot, "rust/crates/ou-domain-incidents/src/escalation"),
   );
 
-  test("reads which rule comes next here, from the rule the call log item dialled", () => {
-    expect(handler).toContain("getIncomingCallRulesToTry({");
-    expect(handler).toContain(
-      "ruleId: callLogItem.incomingCallPolicyEscalationRuleId || null,",
+  test("the notification router serves the incoming call webhook with Twilio signature verification", () => {
+    expect(notificationRouter).toContain(
+      '.route("/incoming-call/webhook", post(handle_incoming_call_webhook))',
     );
-    expect(handler).toContain("incomingCallPolicyEscalationRuleId: true,");
+    expect(notificationRouter).toContain("verify_twilio_webhook_signature");
   });
 
-  test("reads the policy's rules in its order, the older of two at one number first", () => {
-    expect(handler).toContain(
-      "sort: {\n        order: SortOrder.Ascending,\n        createdAt: SortOrder.Ascending,\n      },",
-    );
-  });
-
-  test("never asks for the rule numbered higher than the one it dialled", () => {
-    expect(handler).not.toContain("QueryHelper.greaterThan");
-    expect(handler).not.toContain("currentEscalationRuleOrder || 0");
+  test("the escalation engine advances by rule id and order via next_rules_after, never by greater-than order alone", () => {
+    expect(escalationEngine).toContain("next_rules_after(");
+    expect(escalationEngine).toContain("last_executed_escalation_rule_id");
+    expect(escalationEngine).not.toContain("QueryHelper.greaterThan");
+    expect(escalationEngine).not.toContain("currentEscalationRuleOrder || 0");
   });
 });

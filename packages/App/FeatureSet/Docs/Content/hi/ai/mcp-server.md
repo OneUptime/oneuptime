@@ -41,7 +41,7 @@ flowchart TB
 - **अनुसूचित रखरखाव**: रखरखाव इवेंट बनाएं और प्रबंधित करें।
 - **टेलीमेट्री**: लॉग, मेट्रिक्स, ट्रेस, अपवाद, मॉनिटर लॉग, सुरक्षा इवेंट और भी बहुत कुछ क्वेरी करें, सिर्फ़ पढ़ने के लिए।
 
-66 तरह के रिकॉर्ड के लिए बनाने, पाने, सूचीबद्ध करने, अपडेट करने, हटाने और गिनने के टूल हैं, 9 तरह की टेलीमेट्री के लिए सूचीबद्ध करने और गिनने के टूल हैं, और घटना प्रतिक्रिया के लिए बने टूल हैं। ऐसे रिकॉर्ड का कोई अपडेट टूल नहीं होता जिसका बनने के बाद कोई भी फ़ील्ड बदला नहीं जा सकता, जैसे किसी घटना का किसी अलर्ट से जुड़ाव। सिर्फ़ पढ़ने वाले टूल पर `readOnlyHint` होता है और कुछ भी बदलने वाले हर टूल पर `destructiveHint` होता है, ताकि क्लाइंट सिर्फ़ पढ़ने वाली कॉल खुद चला सके और कोई भी बदलाव करने से पहले आपसे पूछे। `openWorldHint` उन टूल पर होता है जो आपके प्रोजेक्ट से आगे पहुंचते हैं: सार्वजनिक स्थिति पृष्ठ के टूल; वे बदलाव जो स्थिति पृष्ठ पर दिखते हैं और उसके सब्सक्राइबर को भेजे जाते हैं, जैसे नई घटना, उसकी स्थिति में बदलाव या सार्वजनिक नोट; निमंत्रण, जो उन लोगों को ईमेल किए जाते हैं जिनका अभी आपके प्रोजेक्ट में होना ज़रूरी नहीं; और वे टूल जो मॉनिटर, डेटा स्टोर या BI टूल बनाते या बदलते हैं, क्योंकि उसके बाद OneUptime आपके दिए गए पते तक पहुंचता है। विफल टूल कॉल MCP प्रोटोकॉल त्रुटि के रूप में नहीं, बल्कि टूल नतीजे (`isError: true`) के रूप में `statusCode`, विवरण और एक सुझाव के साथ लौटती है, ताकि एजेंट विफलता पढ़कर खुद को सुधार सके। डिफ़ॉल्ट रूप से `tools/list` चुना हुआ `core` टूलसेट (60 से कम टूल) लौटाता है ताकि IDE क्लाइंट अपनी टूल सीमा के भीतर रहें; कौन-से टूल समूह सूचीबद्ध हों यह चुनने के लिए `?toolsets=core,incidents,monitors,telemetry` या `?toolsets=all` जोड़ें। दिनांक और रंग फ़ील्ड टाइप किए गए ऑब्जेक्ट के साथ-साथ सादे ISO-8601 स्ट्रिंग (`"2026-07-04T00:00:00Z"`) और हेक्स रंग (`"#ff0000"`) भी स्वीकार करते हैं।
+68 तरह के रिकॉर्ड के लिए बनाने, पाने, सूचीबद्ध करने, अपडेट करने, हटाने और गिनने के टूल हैं, 9 तरह की टेलीमेट्री के लिए सूचीबद्ध करने और गिनने के टूल हैं, और घटना प्रतिक्रिया के लिए बने टूल हैं। ऐसे रिकॉर्ड का कोई अपडेट टूल नहीं होता जिसका बनने के बाद कोई भी फ़ील्ड बदला नहीं जा सकता, जैसे किसी घटना का किसी अलर्ट से जुड़ाव। सिर्फ़ पढ़ने वाले टूल पर `readOnlyHint` होता है और कुछ भी बदलने वाले हर टूल पर `destructiveHint` होता है, ताकि क्लाइंट सिर्फ़ पढ़ने वाली कॉल खुद चला सके और कोई भी बदलाव करने से पहले आपसे पूछे। `openWorldHint` उन टूल पर होता है जो आपके प्रोजेक्ट से आगे पहुंचते हैं: सार्वजनिक स्थिति पृष्ठ के टूल; वे बदलाव जो स्थिति पृष्ठ पर दिखते हैं और उसके सब्सक्राइबर को भेजे जाते हैं, जैसे नई घटना, उसकी स्थिति में बदलाव या सार्वजनिक नोट; निमंत्रण, जो उन लोगों को ईमेल किए जाते हैं जिनका अभी आपके प्रोजेक्ट में होना ज़रूरी नहीं; और वे टूल जो मॉनिटर, डेटा स्टोर या BI टूल बनाते या बदलते हैं, क्योंकि उसके बाद OneUptime आपके दिए गए पते तक पहुंचता है। विफल टूल कॉल MCP प्रोटोकॉल त्रुटि के रूप में नहीं, बल्कि टूल नतीजे (`isError: true`) के रूप में `statusCode`, विवरण और एक सुझाव के साथ लौटती है, ताकि एजेंट विफलता पढ़कर खुद को सुधार सके। डिफ़ॉल्ट रूप से `tools/list` चुना हुआ `core` टूलसेट (अधिकतम 60 टूल) लौटाता है ताकि IDE क्लाइंट अपनी टूल सीमा के भीतर रहें; कौन-से टूल समूह सूचीबद्ध हों यह चुनने के लिए `?toolsets=core,incidents,monitors,telemetry` या `?toolsets=all` जोड़ें। दिनांक और रंग फ़ील्ड टाइप किए गए ऑब्जेक्ट के साथ-साथ सादे ISO-8601 स्ट्रिंग (`"2026-07-04T00:00:00Z"`) और हेक्स रंग (`"#ff0000"`) भी स्वीकार करते हैं।
 
 ## शुरू करने से पहले
 
@@ -80,6 +80,23 @@ Claude में **Customize → Connectors** खोलें, **Add custom conn
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
+@tab ChatGPT
+ChatGPT में सेटिंग्स > ऐप्स और कनेक्टर्स खोलें, बनाएँ चुनें और `https://oneuptime.com/mcp` दर्ज करें। जब ChatGPT को पहली बार आपके डेटा की ज़रूरत होगी, वह आपसे OneUptime में साइन इन करने को कहेगा।
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+फिर साइन इन करने के लिए `codex mcp login oneuptime` चलाएँ।
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
     }
   }
 }
@@ -212,6 +229,32 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp --header "x-
   }
 }
 ```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
 :::
 
 ## GitHub Copilot के साथ VS Code
@@ -271,7 +314,7 @@ API कुंजी या साइन-इन के बिना, क्ला
 }
 ```
 
-किसी स्थिति पृष्ठ के ओनर उस पेज के लिए MCP एक्सेस बंद कर सकते हैं: स्थिति पृष्ठ पर, उसके साइड मेन्यू के **उन्नत** सेक्शन में **MCP** खोलें और **MCP सर्वर सक्षम करें** बंद करें। स्विच बदलते ही सहेज लिया जाता है। MCP एक्सेस डिफ़ॉल्ट रूप से चालू है। जब तक यह बंद है, चारों `get_public_status_page_*` टूल उस स्थिति पृष्ठ के लिए त्रुटि लौटाते हैं; स्थिति पृष्ठ की वेबसाइट, उसकी RSS फ़ीड और उसका सार्वजनिक JSON API प्रभावित नहीं होते, और साइन-इन मांगने वाले स्थिति पृष्ठ टूल (`get_status_page`, `list_status_pages` वगैरह) पेज के अपने प्रोजेक्ट के लिए काम करते रहते हैं।
+किसी स्थिति पृष्ठ के ओनर उस पेज के लिए MCP एक्सेस बंद कर सकते हैं: स्थिति पृष्ठ पर, उसके साइड मेन्यू के **उन्नत** सेक्शन में **साझाकरण और रिपोर्ट** खोलें, **MCP** टैब खोलें और **MCP सर्वर सक्षम करें** बंद करें। स्विच बदलते ही सहेज लिया जाता है। MCP एक्सेस डिफ़ॉल्ट रूप से चालू है। जब तक यह बंद है, चारों `get_public_status_page_*` टूल उस स्थिति पृष्ठ के लिए त्रुटि लौटाते हैं; स्थिति पृष्ठ की वेबसाइट, उसकी RSS फ़ीड और उसका सार्वजनिक JSON API प्रभावित नहीं होते, और साइन-इन मांगने वाले स्थिति पृष्ठ टूल (`get_status_page`, `list_status_pages` वगैरह) पेज के अपने प्रोजेक्ट के लिए काम करते रहते हैं।
 
 ### साइन इन करना (OAuth 2.1)
 
@@ -339,13 +382,61 @@ curl https://oneuptime.com/mcp/tools
 
 **`oneuptime_whoami`** टूल वह प्रोजेक्ट लौटाता है जिसके आपके क्रेडेंशियल हैं (उसकी ID और नाम)। साइन इन किए क्लाइंट के लिए यह यह भी बताता है कि वह किसके रूप में साइन इन है और क्या वह बदलाव कर सकता है। एजेंट के लिए दिशा पाने का यह एक अच्छा पहला कॉल है, और चूंकि बनाने वाले टूल `projectId` क्रेडेंशियल से लेते हैं, एजेंट को कभी प्रोजेक्ट ID नहीं देनी पड़ती।
 
-**`get_setup_health`** टूल जांचता है कि प्रोजेक्ट में क्या गलत कॉन्फ़िगर है या अधूरा है (ऑन-कॉल नीति के बिना मॉनिटर, असत्यापित सूचना विधियाँ, डिस्कनेक्ट प्रोब, बिना मॉनिटर वाले स्टेटस पेज) और प्रत्येक निष्कर्ष के लिए अनुशंसित समाधान लौटाता है। यह कुछ भी नहीं बदलता।
+**`get_setup_health`** टूल जांचता है कि प्रोजेक्ट में क्या गलत कॉन्फ़िगर है या अधूरा है (ऑन-कॉल नीति के बिना मॉनिटर, असत्यापित सूचना विधियाँ, डिस्कनेक्ट प्रोब, बिना मॉनिटर वाले स्थिति पृष्ठ) और प्रत्येक निष्कर्ष के लिए अनुशंसित समाधान लौटाता है। यह कुछ भी नहीं बदलता। It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key.
+
+**`oneuptime_call_read_tool`** टूल `oneuptime_list_resources` के माध्यम से खोजे गए किसी भी प्रोजेक्ट रीड-ओनली टूल को चलाता है — जैसे `list_security_events`, `get_runbook` या `get_data_table_lineage` — भले ही वह डिफ़ॉल्ट `core` टूलसेट में सीधे सूचीबद्ध न हो। `tool` और एक वैकल्पिक `arguments` ऑब्जेक्ट पास करें। यह कुछ भी नहीं बदलता और राइट टूल को अस्वीकार करता है; `core` के बाहर के राइट टूल कॉल करने के लिए `?toolsets=all` या किसी डोमेन टूलसेट से कनेक्ट करें।
 
 **`get_data_table_freshness`** टूल किसी एजेंट को डेटा इस्तेमाल करने से पहले बताता है कि Data Observability जिस टेबल पर नज़र रखता है वह ताज़ा है या नहीं: टेबल की अपनी लय के हिसाब से ताज़ा या देर से, वह आख़िरी बार कब बदली, उसके खुले अलर्ट, और उसे लिखने वाली हर पाइपलाइन का पिछला रन कैसा रहा। `table` को `schema.table`, केवल टेबल के नाम या उसकी ID के रूप में दें। यह कुछ नहीं बदलता।
 
 **`get_data_table_lineage`** टूल किसी एजेंट को टेबल बदलने या उसके डेटा पर भरोसा करने से पहले बताता है कि Data Observability जिस टेबल पर नज़र रखता है वह किससे बनती है और उससे क्या बनता है: अपस्ट्रीम और डाउनस्ट्रीम की वे टेबल जो देर से हैं, हटा दी गई हैं, जिन पर खुले अलर्ट हैं या जिनकी पाइपलाइन अपने पिछले रन में विफल रही, सबसे नज़दीकी पहले, हर एक के साथ यह कि वह कितने कदम दूर है, फिर बाकी, वे पाइपलाइन जो बाहर से उसके स्रोत लोड करती हैं और उस पर बने BI डैशबोर्ड। यह हर दिशा में तीन कदम तक जाता है, या `depth` के साथ पांच तक। `table` को वैसे ही दें जैसे `get_data_table_freshness` को। यह कुछ नहीं बदलता।
 
 **`oneuptime_move_in_list`** टूल किसी क्रमबद्ध सूची की एक पंक्ति को, जैसे किसी घटना की गंभीरता, घटना की स्थिति या मॉनिटर स्थिति, किसी दूसरी पंक्ति की जगह ले जाता है, जैसा डैशबोर्ड में उसे खींचने से होता है: बीच की पंक्तियां एक जगह खिसक जाती हैं, और यह हर उस पंक्ति के साथ जवाब देता है जिसका नंबर बदला। `resource` (जैसे `Incident Severity`), पंक्ति का `id` और `placeOfId` दें, यानी उस पंक्ति का ID जिसकी जगह यह लेती है। किसी पंक्ति का नंबर उसके `update_` टूल से लिखने पर केवल वही पंक्ति रखी जाती है, उस हर पंक्ति के बगल में जिसके पास पहले से वह नंबर है।
+
+## Tools for investigating
+
+These tools find out what happened in your project, from its telemetry, its infrastructure, its incidents and alerts, its monitors and SLOs, and the people who were paged. They change nothing, so a read-only connection can use them too:
+
+- **`lookup_context`**: the project's services, its metric names and the attributes its telemetry carries, so the other tools are called with exact names
+- **`search_logs`** / **`log_histogram`**: the log lines that match, and how many there are of each severity over time
+- **`get_trace`** / **`query_traces`**: one trace's spans as a tree, and how long operations take and how often they fail
+- **`query_metrics`**: a metric over time, as one number or as one series for each value of an attribute
+- **`baseline_anomaly`**: whether a metric is normal for this hour of the week, judged by its earlier weeks
+- **`top_exceptions`**: the open exceptions seen most, when each was first and last seen, and where in the code it happened
+- **`get_profile_hotspots`** / **`compare_profiles`** / **`get_profile_function`**: where a profiled service spends its CPU time or memory, what took more of it after a change, and one function's part of it
+- **`recent_changes`**: deploys, changes in connected cloud accounts, new exceptions, monitors that went down or up, and maintenance, in one list, the newest first
+- **`get_change_details`**: one change from `recent_changes`, by its `changeId`: its service, version, commit and environment, and for a deploy whose commit is in a repository connected to OneUptime on GitHub, GitLab, Forgejo or Gitea that you can read, the commits it shipped since the service's previous deploy, with their pull or merge requests and the files they touched
+- **`query_feature_flag_impact`**: whether a variant of a feature flag your telemetry names (OpenTelemetry `feature_flag.*`) did worse than the flag's baseline: its span error rate, p99 latency, exceptions per span and RUM sessions with an error, the regressions first
+- **`find_code_for_exception`**: for an exception from `top_exceptions`, the repository connected to OneUptime its code is in and the files and lines its stack trace names, each with whether `read_code_file` opens it
+- **`search_code`** / **`read_code_file`**: the file paths of a repository connected to OneUptime that match a part of their name, and a file's lines, numbered, on its main branch, another branch or a commit, with values that look like secrets or personal data hidden
+- **`query_incidents`** / **`query_alerts`**: the open ones, or the latest, with their state, severity and owners; or one of them in full, by its ID
+- **`search_incidents`** / **`search_alerts`**: past ones that say what happened, in any words, the closest first
+- **`get_incident_timeline`** / **`get_alert_timeline`**: what was done about one of them, when and by whom: its state changes, notes and feed
+- **`get_ai_investigation`**: what OneUptime AI's investigation of one of them found: the root cause analysis it posted to the timeline, how its latest runs went, or why none has run yet
+- **`query_monitors`**: the monitors with their status, what is broken first, or one of them with its owners and when its status last changed
+- **`query_slos`**: the SLOs with how they did at their last evaluation, or one of them with its rules and its error budget policy
+- **`query_on_call_policies`** / **`get_on_call_status`** / **`query_on_call_pages`**: whom each on-call policy pages, who is on call now, and the pages that were sent and who acknowledged them. Who was notified is each person's own to read, so signed in you see whether you were, and an API key is refused `query_on_call_pages`
+- **`query_runbooks`**: the runbooks, or one of them with what each step does and how its latest runs went
+- **`query_rum_applications`** / **`query_rum_web_vitals`**: the applications people use and whether data comes from each, and how quickly the pages of one show, against the time before
+- **`query_ai_insights`**: the early warnings OneUptime AI found in the telemetry (new or spiking exceptions, error-log spikes, slower traces, drifting metrics), the latest first, with how each was triaged; or one of them with its evidence
+- **`list_ai_insights`**: the same insights as the closed-loop toolset lists them: by severity, type and verdict too, with the AI runs that triaged and fixed each and a link to each, or one of them with its evidence
+- **`list_auto_remediation_suggestions`**: the fixes OneUptime AI proposed for the incidents and alerts you can see, the latest first: each with its runbook or command plan, why AI proposed it, whether it ran and whether the fix held. By incident, alert, status or verification
+- **`list_code_tasks`**: what people and OneUptime asked AI to do in the code of the repositories you can read, the latest first, as **Code** lists it: each request's state, its latest reply, its pull request and the lines it changed. In one repository, by state, title or number, or the pull requests' production reviews
+- **`get_ai_outcomes`**: what OneUptime AI's work came to over the last twelve weeks, as **AI** > **Results** shows it: the pages it kept from waking people, the fixes production verified, the root causes people confirmed, what it did for Data Security and the leaks caught before they merged, week by week. With `part` and `outcome`, the records one of those numbers counts
+- **`query_telemetry_resources`** / **`query_resource_telemetry`**: the infrastructure the project watches (hosts, clusters, Docker and Podman hosts, virtualization and storage, databases, network devices, serverless functions, IoT fleets and cloud resources) and when each was last seen, and one resource's metrics, log volume or operations
+- **`query_containers`**: the containers of a Docker or Podman host: those that stopped reporting first, then the ones that use the most CPU or memory, or restart most
+- **`search_security_events`** / **`security_event_summary`**: what was done, by whom and to what, and how many events there were of each class and severity. These two name addresses and people, which every other tool's answer leaves out
+
+A tool reads what the API key or the person signed in may read in the dashboard, and nothing more. Its answer leaves out secrets, and personal data but for the security events', and links to the dashboard page that shows the same. To list them all, connect with `?toolsets=sre`.
+
+The **`confirm_or_dismiss_insight`** tool does what the **Confirm** and **Dismiss** buttons of an insight do: `verdict: "Confirmed"` says the finding was worth raising, and `verdict: "Dismissed"` says it was not and closes the insight. Confirming a dismissed insight opens it again. Your answers tell OneUptime which of its findings help. It changes the insight, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
+
+The **`start_code_task`** tool asks AI to work in a repository, as the request box in **Code** does: `message` says what to investigate or fix, and an `incidentId`, `alertId` or `aiInsightId` gives it what you are looking at. It is held to what asking in **Code** is held to: the project's plan, permission to edit the repository, AI switched on in the project, the repository's connection, an LLM provider, the day's limits and a Runner online. The task starts from the repository's main branch, or from `baseBranch`, and opens a pull request when it changes code; `list_code_tasks` shows how it goes. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
+
+The **`watch_pull_request_in_production`** tool asks OneUptime to follow a pull request it did not open, a person's or another agent's, through its merge and deploy to a production verdict: `pullRequestUrl`, or `codeRepositoryId` and `pullRequestNumber`, names it, and `checkType` says what production must show, such as an exception that stops or a span that gets faster. The **`get_pull_request_production_verdict`** tool reads where a followed pull request stands: not started, waiting for its deploy, watching, verified, regressed or unverifiable, with what was deployed and when. Watching a pull request changes what OneUptime follows, so a read-only connection can only read verdicts.
+
+The **`trigger_runbook`** tool starts a run of a runbook, as **Run** on its page does: `runbookId` names it, an `incidentId`, `alertId` or `scheduledMaintenanceId` links the run to what it is about, and `inputs` gives its steps their values. It is held to what starting a run in the dashboard is held to: permission to run runbooks, a grant whose labels reach the runbook, an incident, alert or maintenance event you can read, and for a private incident or alert, its owners. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop` or `?toolsets=workflows`.
+
+The **`trigger_workflow`** tool runs a workflow, as **Run Workflow** in its Builder does: `workflowId` names it, `data` gives its trigger what to run with, `isDryRun` runs it without the steps that change things, and `failOnUnresolvedReferences` stops it on a `{{...}}` reference that resolves to nothing. A workflow whose trigger acts on a record takes the record by its number, such as `INC-8`, or by its ID. It is held to what running a workflow in the dashboard is held to: permission to run workflows, a grant whose labels reach the workflow, and the permissions the workflow runs with. A workflow that is off runs only when a person starts it, as a test run, so an API key cannot start one. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop` or `?toolsets=workflows`.
 
 ## चीज़ें सेट अप करने के टूल
 
@@ -356,7 +447,7 @@ curl https://oneuptime.com/mcp/tools
 - **`set_up_paging`**: ऐसे प्रोजेक्ट में जो अभी किसी को पेज नहीं करता, उसकी पहली ऑन-कॉल नीति, जो हर नई घटना और हर नए अलर्ट पर आपको और आपके बताए लोगों और टीमों को पेज करती है
 - **`add_to_on_call_policy`**: प्रोजेक्ट की मौजूदा ऑन-कॉल नीति में जोड़े गए सदस्य और टीमें, उसके किसी स्तर पर या एक नए स्तर के रूप में, जो कोई स्वीकार न करे तो उन्हें पेज करता है। जिसे कोई स्तर पहले से पेज करता है, उसे दोबारा नहीं जोड़ा जाता। जिसे आमंत्रित किया गया है और जो अभी नहीं जुड़ा है, उसे उस पते से जोड़ा जाता है जिस पर उसे आमंत्रित किया गया था, और जुड़ने के बाद पेज किया जाता है। जिस पते का प्रोजेक्ट में कोई आमंत्रण नहीं है, उसे नहीं जोड़ा जाता
 - **`invite_people`**: ईमेल से प्रोजेक्ट में आमंत्रित किए गए लोग। हर एक को आपके नाम से आमंत्रण ईमेल मिलता है, और जो पता पहले से प्रोजेक्ट में है उसे फिर से आमंत्रित नहीं किया जाता। उन्हें जुड़ने के बाद ही पेज किया जाता है, और `add_to_on_call_policy` उससे पहले ही उनके पते से उन्हें किसी ऑन-कॉल नीति में जोड़ सकता है
-- **`set_how_to_reach_me`**: पेज आप तक कैसे पहुंचें, जैसे तुरंत एक SMS और पांच मिनट बाद एक कॉल। यह मुझसे कैसे संपर्क करें में आपकी सेटिंग बदल देता है, और सिर्फ़ उन्हीं तरीकों का इस्तेमाल करता है जिन्हें आपने सत्यापित किया है
+- **`set_how_to_reach_me`**: पेज आप तक कैसे पहुंचें, जैसे तुरंत एक SMS और पांच मिनट बाद एक कॉल। यह मुझसे कैसे संपर्क करें में आपकी सेटिंग बदल देता है, और सिर्फ़ उन्हीं तरीकों का इस्तेमाल करता है जिन्हें आपने सत्यापित किया है। किसी एडमिन द्वारा आपके लिए जोड़ा गया SMS या कॉल नंबर यहां सत्यापित माना जाता है, अगर आपका सर्वर आपके सत्यापित करने से पहले ही उस पर पेज भेजता है
 - **`publish_status_page`**: एक सार्वजनिक स्थिति पृष्ठ, जो आपके बताए मॉनिटर दिखाता है
 - **`add_monitors_to_status_page`**: प्रोजेक्ट के मौजूदा स्थिति पृष्ठ पर लगाए गए मॉनिटर
 - **`who_is_told`**: मॉनिटर डाउन होने पर किसे बताया जाता है, और किसी तक पहुंचने में क्या रुकावट बनेगी। यह कुछ नहीं बदलता
@@ -410,7 +501,7 @@ AI से पूछें इनमें से कुछ से पहले �
 
 ## फ़ील्ड चयन और पेजिनेशन
 
-`get_` और `list_` टूल फ़ील्ड नामों की एक वैकल्पिक `select` ऐरे लेते हैं। डिफ़ॉल्ट रूप से हर पढ़ने योग्य फ़ील्ड लौटता है, सिवाय भारी फ़ील्ड के (JSON, बहुत लंबे टेक्स्ट और HTML कॉलम), जिन्हें `select` में मांगना होता है।
+`get_` और `list_` टूल फ़ील्ड नामों की एक वैकल्पिक `select` ऐरे लेते हैं। डिफ़ॉल्ट रूप से हर पढ़ने योग्य फ़ील्ड लौटता है, सिवाय भारी फ़ील्ड के (JSON, बहुत लंबे टेक्स्ट और HTML कॉलम), जिन्हें `select` में मांगना होता है। स्थिति और गंभीरता अपनी ID के साथ अपना नाम भी लौटाती हैं: किसी घटना का `currentIncidentState` `{"_id": ..., "name": "Resolved", "isResolvedState": true}` के रूप में लौटता है, उसकी `incidentSeverity` अपने `name` के साथ, किसी अलर्ट की स्थिति और गंभीरता भी इसी तरह, और किसी मॉनिटर का `currentMonitorStatus` यह बताते हुए कि वह चालू है या ऑफ़लाइन। इसलिए एजेंट सिर्फ़ `list_incidents` से बता सकता है कि कौन-सी घटनाएं अभी खुली हैं और हर एक कितनी गंभीर है।
 
 सूची टूल `limit` (डिफ़ॉल्ट 10, अधिकतम 100) और `skip` से पेज करते हैं, और हर सूची जवाब ठीक-ठीक बताता है कि उसने क्या लौटाया:
 
@@ -527,7 +618,7 @@ MCP सर्वर स्टेटलेस है: वह न सेशन id 
 | क्षेत्र | बनाने, पाने, सूचीबद्ध करने, अपडेट करने, हटाने और गिनने के टूल वाले रिकॉर्ड |
 | --- | --- |
 | मॉनिटरिंग | Monitor, Monitor Status, Monitor Status Event |
-| घटनाएं | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| घटनाएं | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | अलर्ट | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | स्थिति पृष्ठ | Status Page, Status Page Announcement |
 | अनुसूचित रखरखाव | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

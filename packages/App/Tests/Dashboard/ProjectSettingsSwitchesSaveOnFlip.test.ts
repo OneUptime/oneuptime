@@ -13,6 +13,7 @@ import Permission from "Common/Types/Permission";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
@@ -324,7 +325,7 @@ describe("the menus follow Monitor Groups without a reload", () => {
       'import useSelectedProjectSwitches from "./Utils/UseSelectedProjectSwitches";',
     );
     expect(app).toContain(
-      "useSelectedProjectSwitches({ selectedProject: selectedProject, onProjectUpdated: (updated: Project): void => { setSelectedProject(updated);",
+      "useSelectedProjectSwitches({ selectedProject: effectiveSelectedProject, onProjectUpdated: (updated: Project): void => { setSelectedProject(updated);",
     );
     expect(app).toContain("ProjectUtil.setCurrentProject(updated);");
     expect(app).toContain(
@@ -332,19 +333,33 @@ describe("the menus follow Monitor Groups without a reload", () => {
     );
   });
 
-  test("the selected project's switch columns are the ones the project list selects", () => {
+  test("the selected project's switch columns exist in the Rust PostgreSQL baseline and project routes", () => {
     const helper: string = readDashboard("Utils/SelectedProjectSwitches.ts");
-    const projectApi: string = readSource(
+    const repoRoot: string = path.join(__dirname, "..", "..", "..", "..");
+    const rustProjectsApi: string = readRustModuleSource(
       path.join(
-        __dirname,
-        "..",
-        "..",
-        "..",
-        "Common",
-        "Server",
-        "API",
-        "ProjectAPI.ts",
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-domain-core",
+        "src",
+        "projects",
       ),
+    );
+    const rustAiStore: string = fs.readFileSync(
+      path.join(repoRoot, "rust", "crates", "ou-ai", "src", "store", "pg.rs"),
+      "utf8",
+    );
+    const rustSchema: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-db-pg",
+        "baseline",
+        "schema.sql",
+      ),
+      "utf8",
     );
 
     /*
@@ -354,8 +369,10 @@ describe("the menus follow Monitor Groups without a reload", () => {
     expect(helper).toContain(
       "> = [MONITOR_GROUPS_SWITCH_COLUMN, ENABLE_AI_COLUMN];",
     );
-    expect(projectApi).toContain("isFeatureFlagMonitorGroupsEnabled: true,");
-    expect(projectApi).toContain("enableAi: true,");
+    expect(rustProjectsApi).toContain('"/project/list-user-projects"');
+    expect(rustAiStore).toContain('"enableAi"');
+    expect(rustSchema).toContain('"isFeatureFlagMonitorGroupsEnabled"');
+    expect(rustSchema).toContain('"enableAi"');
   });
 
   test("the menus read Monitor Groups off the selected project", () => {

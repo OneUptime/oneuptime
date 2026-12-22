@@ -3,6 +3,7 @@ import NetworkDevice from "../DatabaseModels/NetworkDevice";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { fixedRetentionTtlRoundedUpToDay } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import ObjectID from "../../Types/ObjectID";
@@ -316,8 +317,20 @@ export default class NetworkTrafficUsage extends AnalyticsBaseModel {
        * Kept as long as flows (one page shows at most 31 days). Keyed on the
        * window, which the server sets; toDateTime() for the same reason as
        * NetworkFlow's: a TTL must be a Date or DateTime on ClickHouse 24.
+       *
+       * Rounded up to the first midnight after (#12224), so a day's windows
+       * expire together and its partition is dropped whole instead of being
+       * rewritten every few hours across the day they expire on: a row is
+       * kept 31 to 32 days after its window started. Every row of a
+       * partition expires at the same instant, so ttl_only_drop_parts would
+       * change nothing. RoundTtlToDayOnNetworkTrafficTables gives this TTL to
+       * an install created before it.
        */
-      ttlExpression: "toDateTime(windowStartAt) + INTERVAL 31 DAY DELETE",
+      ttlExpression: fixedRetentionTtlRoundedUpToDay({
+        keptFrom: "windowStartAt",
+        days: 31,
+        partitionedOn: "windowStartAt",
+      }),
       defaultSortColumn: "windowStartAt",
     });
   }

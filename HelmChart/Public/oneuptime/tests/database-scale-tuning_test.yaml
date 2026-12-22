@@ -228,6 +228,30 @@ tests:
           path: data["config.xml"]
           pattern: '<opentelemetry_span_log remove="1" />'
       - matchRegex:
+          path: data["config.xml"]
+          pattern: '<trace_log remove="1" />'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<metric_log remove="1" />'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<asynchronous_metric_log remove="1" />'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<error_log remove="1" />'
+      - notMatchRegex:
+          path: data["config.xml"]
+          pattern: '<(trace|metric|asynchronous_metric|error)_log>'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<total_memory_profiler_step>0</total_memory_profiler_step>'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>'
+      - matchRegex:
+          path: data["config.xml"]
+          pattern: '<global_profiler_cpu_time_period_ns>0</global_profiler_cpu_time_period_ns>'
+      - matchRegex:
           path: data["distributed-insert-tuning.xml"]
           pattern: '<distributed_background_insert_batch>1</distributed_background_insert_batch>'
       - matchRegex:
@@ -239,6 +263,15 @@ tests:
       - matchRegex:
           path: data["distributed-insert-tuning.xml"]
           pattern: '<max_bytes_before_external_sort>2147483648</max_bytes_before_external_sort>'
+      - matchRegex:
+          path: data["distributed-insert-tuning.xml"]
+          pattern: '<query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>'
+      - matchRegex:
+          path: data["distributed-insert-tuning.xml"]
+          pattern: '<query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>'
+      - matchRegex:
+          path: data["distributed-insert-tuning.xml"]
+          pattern: '<memory_profiler_step>0</memory_profiler_step>'
 
   - it: mirrors ClickHouse memory bounds, profile spill settings, and system-log disables in Altinity CHI
     templates:
@@ -270,6 +303,39 @@ tests:
       - matchRegex:
           path: spec.configuration.files["config.d/disable-profile-log.xml"]
           pattern: '<opentelemetry_span_log remove="1"/>'
+      - matchRegex:
+          path: spec.configuration.files["config.d/disable-profile-log.xml"]
+          pattern: '<trace_log remove="1"/>'
+      - matchRegex:
+          path: spec.configuration.files["config.d/disable-profile-log.xml"]
+          pattern: '<metric_log remove="1"/>'
+      - matchRegex:
+          path: spec.configuration.files["config.d/disable-profile-log.xml"]
+          pattern: '<asynchronous_metric_log remove="1"/>'
+      - matchRegex:
+          path: spec.configuration.files["config.d/disable-profile-log.xml"]
+          pattern: '<error_log remove="1"/>'
+      - notMatchRegex:
+          path: spec.configuration.files["config.d/system-log-ttl.xml"]
+          pattern: '<(trace|metric|asynchronous_metric|error)_log '
+      - equal:
+          path: spec.configuration.settings.total_memory_profiler_step
+          value: "0"
+      - equal:
+          path: spec.configuration.settings.global_profiler_real_time_period_ns
+          value: "0"
+      - equal:
+          path: spec.configuration.settings.global_profiler_cpu_time_period_ns
+          value: "0"
+      - equal:
+          path: spec.configuration.profiles["default/query_profiler_real_time_period_ns"]
+          value: "0"
+      - equal:
+          path: spec.configuration.profiles["default/query_profiler_cpu_time_period_ns"]
+          value: "0"
+      - equal:
+          path: spec.configuration.profiles["default/memory_profiler_step"]
+          value: "0"
 
   - it: wires worker.workerConcurrency independently of app.workerConcurrency
     templates:

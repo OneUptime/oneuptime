@@ -22,9 +22,9 @@ import MonitorStepLlmMonitor, {
   MonitorStepLlmMonitorUtil,
 } from "./MonitorStepLlmMonitor";
 import MonitorType, { MonitorTypeHelper } from "./MonitorType";
+import { isFleetScopedInfrastructureStepData } from "./FleetMonitorScope";
 import BrowserType from "./SyntheticMonitors//BrowserType";
 import ScreenSizeType from "./SyntheticMonitors/ScreenSizeType";
-import { FindOperator } from "typeorm";
 
 /*
  * What a new Synthetic monitor runs its script in: one browser at one screen
@@ -55,6 +55,7 @@ import MonitorStepMetricMonitor, {
   MonitorStepMetricMonitorUtil,
 } from "./MonitorStepMetricMonitor";
 import MonitorStepRollingTime from "./MonitorStepRollingTime";
+import StatusCodeRanges, { StatusCodeRange } from "./StatusCodeRanges";
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "./MonitorStepExceptionMonitor";
@@ -148,6 +149,15 @@ import MonitorRequestBodyFormat, {
  */
 export const MAX_MONITOR_REQUEST_TIMEOUT_IN_MS: number = 60000; // 60 seconds
 export const DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS: number = 60000;
+
+/*
+ * Ping and IP wait 5 seconds for a reply when the step sets no timeout
+ * (#12301). Their wait starts after the last of an attempt's echo requests,
+ * and a reply takes milliseconds: the 60 seconds of the TCP and HTTP checks
+ * only made an attempt at a host that is down last a minute. A step that
+ * sets a timeout still gets it, up to the maximum.
+ */
+export const DEFAULT_PING_REQUEST_TIMEOUT_IN_MS: number = 5000;
 export const MAX_MONITOR_RETRY_COUNT: number = 3;
 export const DEFAULT_MONITOR_RETRY_COUNT: number = 3;
 
@@ -340,6 +350,46 @@ export interface MonitorStepType {
    * that declares it hides them (ProbeCapability.HideSecretValuesInLogs).
    */
   secretValuesToHide?: Array<string> | undefined;
+
+  /*
+   * Precomputed by the server before stripping monitorCriteria from
+   * /monitor/list responses (#11745) so Website probes still know whether a
+   * GET check can safely use HEAD. Never set by users or stored in Postgres.
+   */
+  useHeadRequest?: boolean | undefined;
+
+  /*
+   * Precomputed by the server before stripping monitorCriteria from
+   * /monitor/list responses (#11745) so DNS probes only fork `dig +dnssec`
+   * when a DNSSEC criterion actually inspects it. Never stored in Postgres.
+   */
+  checkDnssec?: boolean | undefined;
+
+  /*
+   * Precomputed by the server for Website and API probes before it strips
+   * monitorCriteria (#12305): the error statuses (400-599) the criteria take
+   * as healthy, as ranges ([[401, 401]]). An answer with one is the answer
+   * the check is for, and the probe does not try it again
+   * (MonitorStepRetryHints). Never set by users or stored in Postgres.
+   */
+  healthyErrorStatusCodes?: Array<StatusCodeRange> | undefined;
+
+  /*
+   * Precomputed with it (#12305): whether the probe tries a response slower
+   * than ten seconds again - only when a criteria reads the response time.
+   * Never set by users or stored in Postgres.
+   */
+  retrySlowResponses?: boolean | undefined;
+}
+
+export interface MonitorStepValidationOptions {
+  /*
+   * Monitor templates can leave instance-specific targets (such as a Network
+   * Device binding) unset because each provisioned monitor rebinds its own
+   * device (NetworkDeviceMonitorTemplateUtil.rebindMonitorSteps,
+   * NetworkAlertPolicyBootstrapUtil.buildRecommendedMonitorTemplate).
+   */
+  isMonitorTemplate?: boolean | undefined;
 }
 
 /*
@@ -350,6 +400,10 @@ export interface MonitorStepType {
 const PROBE_ONLY_FIELDS: ReadonlyArray<string> = [
   "totpSecrets",
   "secretValuesToHide",
+  "useHeadRequest",
+  "checkDnssec",
+  "healthyErrorStatusCodes",
+  "retrySlowResponses",
 ];
 
 export default class MonitorStep extends DatabaseProperty {
@@ -486,7 +540,10 @@ export default class MonitorStep extends DatabaseProperty {
         arg.monitorType === MonitorType.Exceptions
           ? MonitorStepExceptionMonitorUtil.getDefault()
           : undefined,
-      profileMonitor: undefined,
+      profileMonitor:
+        arg.monitorType === MonitorType.Profiles
+          ? MonitorStepProfileMonitorUtil.getDefault()
+          : undefined,
       snmpMonitor: undefined,
       networkDeviceMonitor: undefined,
       dnsMonitor: undefined,
@@ -995,10 +1052,11 @@ export default class MonitorStep extends DatabaseProperty {
   }
 
   public static getValidationError(
-    value: MonitorStep,
+    value: MonitorStep | null | undefined,
     monitorType: MonitorType,
+    options?: MonitorStepValidationOptions,
   ): string | null {
-    if (!value.data) {
+    if (!value || !value.data) {
       return "Monitor Step is required.";
     }
 
@@ -1054,20 +1112,24 @@ export default class MonitorStep extends DatabaseProperty {
     }
 
     /*
-     * A Metrics step written in PromQL needs an expression that runs at
-     * each step of its window (issue #7712): one that does not parse, or
-     * is a range vector, would never be judged.
+     * A Metrics step needs its metricMonitor config (issue #13009); when
+     * written in PromQL, it also needs an expression that runs at each step
+     * of its window (issue #7712): one that does not parse, or is a range
+     * vector, would never be judged.
      */
-    if (
-      monitorType === MonitorType.Metrics &&
-      MonitorStepMetricMonitorUtil.isPromQL(value.data.metricMonitor)
-    ) {
-      const promQLProblem: string | null = getPromQLMonitorExpressionProblem(
-        MonitorStepMetricMonitorUtil.getPromQLQuery(value.data.metricMonitor),
-      );
+    if (monitorType === MonitorType.Metrics) {
+      if (!value.data.metricMonitor) {
+        return "Metric monitor configuration is required";
+      }
 
-      if (promQLProblem) {
-        return promQLProblem;
+      if (MonitorStepMetricMonitorUtil.isPromQL(value.data.metricMonitor)) {
+        const promQLProblem: string | null = getPromQLMonitorExpressionProblem(
+          MonitorStepMetricMonitorUtil.getPromQLQuery(value.data.metricMonitor),
+        );
+
+        if (promQLProblem) {
+          return promQLProblem;
+        }
       }
     }
 
@@ -1075,16 +1137,13 @@ export default class MonitorStep extends DatabaseProperty {
       return "Criteria are required";
     }
 
-    if (
-      MonitorCriteria.getValidationError(
-        value.data.monitorCriteria,
-        monitorType,
-      )
-    ) {
-      return MonitorCriteria.getValidationError(
-        value.data.monitorCriteria,
-        monitorType,
-      );
+    const criteriaError: string | null = MonitorCriteria.getValidationError(
+      value.data.monitorCriteria,
+      monitorType,
+    );
+
+    if (criteriaError) {
+      return criteriaError;
     }
 
     if (!value.data.requestType && monitorType === MonitorType.API) {
@@ -1161,8 +1220,17 @@ export default class MonitorStep extends DatabaseProperty {
      * A Network Device monitor only needs to know WHICH device to alert
      * on. What gets collected (interface walks, endpoint discovery, health
      * OIDs) is configured on the NetworkDevice resource itself, not here.
+     *
+     * A Monitor Template is the exception: it is a reusable alerting
+     * blueprint (including "Network device alert pack (recommended)") whose
+     * device binding is populated per device on discovery import or alert
+     * policy sync, so leaving the device unset must remain valid when
+     * creating or editing the template.
      */
-    if (monitorType === MonitorType.NetworkDevice) {
+    if (
+      monitorType === MonitorType.NetworkDevice &&
+      !options?.isMonitorTemplate
+    ) {
       if (!value.data.networkDeviceMonitor?.networkDeviceId) {
         return "Network Device is required";
       }
@@ -1295,12 +1363,17 @@ export default class MonitorStep extends DatabaseProperty {
       }
     }
 
+    const isFleetScoped: boolean = isFleetScopedInfrastructureStepData(
+      value.data as unknown as Record<string, unknown>,
+      monitorType,
+    );
+
     if (monitorType === MonitorType.Kubernetes) {
       if (!value.data.kubernetesMonitor) {
         return "Kubernetes monitor configuration is required";
       }
 
-      if (!value.data.kubernetesMonitor.clusterIdentifier) {
+      if (!value.data.kubernetesMonitor.clusterIdentifier && !isFleetScoped) {
         return "Kubernetes cluster is required";
       }
     }
@@ -1310,7 +1383,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Docker monitor configuration is required";
       }
 
-      if (!value.data.dockerMonitor.hostIdentifier) {
+      if (!value.data.dockerMonitor.hostIdentifier && !isFleetScoped) {
         return "Docker host is required";
       }
     }
@@ -1320,7 +1393,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Host monitor configuration is required";
       }
 
-      if (!value.data.hostMonitor.hostIdentifier) {
+      if (!value.data.hostMonitor.hostIdentifier && !isFleetScoped) {
         return "Host is required";
       }
     }
@@ -1330,7 +1403,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Podman monitor configuration is required";
       }
 
-      if (!value.data.podmanMonitor.hostIdentifier) {
+      if (!value.data.podmanMonitor.hostIdentifier && !isFleetScoped) {
         return "Podman host is required";
       }
     }
@@ -1340,7 +1413,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Proxmox monitor configuration is required";
       }
 
-      if (!value.data.proxmoxMonitor.clusterIdentifier) {
+      if (!value.data.proxmoxMonitor.clusterIdentifier && !isFleetScoped) {
         return "Proxmox cluster is required";
       }
     }
@@ -1350,7 +1423,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "OpenStack monitor configuration is required";
       }
 
-      if (!value.data.openstackMonitor.cloudIdentifier) {
+      if (!value.data.openstackMonitor.cloudIdentifier && !isFleetScoped) {
         return "OpenStack cloud is required";
       }
     }
@@ -1360,7 +1433,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "VMware monitor configuration is required";
       }
 
-      if (!value.data.vmwareMonitor.vcenterIdentifier) {
+      if (!value.data.vmwareMonitor.vcenterIdentifier && !isFleetScoped) {
         return "vCenter is required";
       }
     }
@@ -1370,7 +1443,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "XCP-ng monitor configuration is required";
       }
 
-      if (!value.data.xcpNgMonitor.poolIdentifier) {
+      if (!value.data.xcpNgMonitor.poolIdentifier && !isFleetScoped) {
         return "XCP-ng pool is required";
       }
     }
@@ -1380,7 +1453,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Docker Swarm monitor configuration is required";
       }
 
-      if (!value.data.dockerSwarmMonitor.clusterIdentifier) {
+      if (!value.data.dockerSwarmMonitor.clusterIdentifier && !isFleetScoped) {
         return "Docker Swarm cluster is required";
       }
     }
@@ -1390,7 +1463,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Ceph monitor configuration is required";
       }
 
-      if (!value.data.cephMonitor.clusterIdentifier) {
+      if (!value.data.cephMonitor.clusterIdentifier && !isFleetScoped) {
         return "Ceph cluster is required";
       }
     }
@@ -1400,7 +1473,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "Storage array monitor configuration is required";
       }
 
-      if (!value.data.storageArrayMonitor.arrayIdentifier) {
+      if (!value.data.storageArrayMonitor.arrayIdentifier && !isFleetScoped) {
         return "Storage array is required";
       }
     }
@@ -1410,7 +1483,7 @@ export default class MonitorStep extends DatabaseProperty {
         return "IoT monitor configuration is required";
       }
 
-      if (!value.data.iotMonitor.fleetIdentifier) {
+      if (!value.data.iotMonitor.fleetIdentifier && !isFleetScoped) {
         return "IoT fleet is required";
       }
     }
@@ -1613,6 +1686,21 @@ export default class MonitorStep extends DatabaseProperty {
           secretValuesToHide: MonitorStep.getSecretValuesToHideJSON(
             this.data.secretValuesToHide,
           ),
+          useHeadRequest:
+            typeof this.data.useHeadRequest === "boolean"
+              ? this.data.useHeadRequest
+              : undefined,
+          checkDnssec:
+            typeof this.data.checkDnssec === "boolean"
+              ? this.data.checkDnssec
+              : undefined,
+          healthyErrorStatusCodes: StatusCodeRanges.read(
+            this.data.healthyErrorStatusCodes,
+          ),
+          retrySlowResponses:
+            typeof this.data.retrySlowResponses === "boolean"
+              ? this.data.retrySlowResponses
+              : undefined,
         },
       });
     }
@@ -1946,6 +2034,21 @@ export default class MonitorStep extends DatabaseProperty {
       secretValuesToHide: MonitorStep.getSecretValuesToHideJSON(
         json["secretValuesToHide"],
       ),
+      useHeadRequest:
+        typeof json["useHeadRequest"] === "boolean"
+          ? json["useHeadRequest"]
+          : undefined,
+      checkDnssec:
+        typeof json["checkDnssec"] === "boolean"
+          ? json["checkDnssec"]
+          : undefined,
+      healthyErrorStatusCodes: StatusCodeRanges.read(
+        json["healthyErrorStatusCodes"],
+      ),
+      retrySlowResponses:
+        typeof json["retrySlowResponses"] === "boolean"
+          ? json["retrySlowResponses"]
+          : undefined,
     }) as any;
 
     return monitorStep;
@@ -1955,9 +2058,7 @@ export default class MonitorStep extends DatabaseProperty {
     return true;
   }
 
-  protected static override toDatabase(
-    value: MonitorStep | FindOperator<MonitorStep>,
-  ): JSONObject | null {
+  public static override toDatabase(value: MonitorStep): JSONObject | null {
     if (value && value instanceof MonitorStep) {
       return MonitorStep.toDatabaseJSON((value as MonitorStep).toJSON());
     } else if (value) {
@@ -1967,9 +2068,7 @@ export default class MonitorStep extends DatabaseProperty {
     return null;
   }
 
-  protected static override fromDatabase(
-    value: JSONObject,
-  ): MonitorStep | null {
+  public static override fromDatabase(value: JSONObject): MonitorStep | null {
     if (value) {
       return MonitorStep.fromJSON(value);
     }

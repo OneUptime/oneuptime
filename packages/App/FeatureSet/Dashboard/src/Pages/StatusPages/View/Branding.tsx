@@ -1,11 +1,20 @@
 import PageComponentProps from "../../PageComponentProps";
+import StatusPageCustomCode from "./CustomHtmlCss";
 import HistoryChartBarColorPreview from "../../../Components/StatusPage/HistoryChartBarColorPreview";
 import {
   addRecommendedBarColorRules,
   formatRuleUptimePercent,
 } from "../../../Components/StatusPage/HistoryChartBarColorPreviewModel";
 import SearchEngineIndexingCard from "../../../Components/StatusPage/SearchEngineIndexingCard";
+import StatusPageLivePreview from "../../../Components/StatusPage/StatusPageLivePreview";
 import StatusPageThemeCard from "../../../Components/StatusPage/StatusPageThemeCard";
+import StatusPageVisualThemeCard from "../../../Components/StatusPage/StatusPageVisualThemeCard";
+import {
+  STATUS_PAGE_APPEARANCE_TAB_NAMES,
+  STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM,
+  StatusPageAppearanceTab,
+  readStatusPageAppearanceTab,
+} from "../../../Components/StatusPage/StatusPageViewTabs";
 import {
   getStatusPageLanguageLabel,
   STATUS_PAGE_LANGUAGE_OPTIONS,
@@ -34,6 +43,8 @@ import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import { DetailImageBackdrop } from "Common/UI/Components/Detail/DetailImageBackdrop";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import { Tab } from "Common/UI/Components/Tabs/Tab";
+import Tabs from "Common/UI/Components/Tabs/Tabs";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -47,8 +58,12 @@ import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
+  useCallback,
+  useEffect,
+  useRef,
   useState,
 } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
 
 /*
  * Status Pages -> a page -> Branding -> Branding: everything that makes the
@@ -87,11 +102,70 @@ const codeToLabel: Record<string, string> = Object.fromEntries(
   }),
 );
 
-const StatusPageBranding: FunctionComponent<PageComponentProps> = (
-  props: PageComponentProps,
+export const STATUS_PAGE_APPEARANCE_TABS_TEST_ID: string =
+  "status-page-appearance-tabs";
+
+const getAppearanceTabByName: (
+  name: string,
+) => StatusPageAppearanceTab | undefined = (
+  name: string,
+): StatusPageAppearanceTab | undefined => {
+  return (
+    Object.keys(
+      STATUS_PAGE_APPEARANCE_TAB_NAMES,
+    ) as Array<StatusPageAppearanceTab>
+  ).find((tab: StatusPageAppearanceTab): boolean => {
+    return STATUS_PAGE_APPEARANCE_TAB_NAMES[tab] === name;
+  });
+};
+
+interface BrandingContentProps extends PageComponentProps {
+  searchFromRouter?: string | undefined;
+}
+
+const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
+  props: BrandingContentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+
+  const rawTab: string | null =
+    props.searchFromRouter !== undefined
+      ? new URLSearchParams(props.searchFromRouter).get(
+          STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM,
+        )
+      : Navigation.getQueryStringByName(STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM);
+  const urlTab: StatusPageAppearanceTab = readStatusPageAppearanceTab(rawTab);
+
+  const [externalTab, setExternalTab] = useState<
+    StatusPageAppearanceTab | undefined
+  >(undefined);
+  const lastSearchRef: React.MutableRefObject<string | undefined> = useRef<
+    string | undefined
+  >(props.searchFromRouter);
+
+  useEffect(() => {
+    if (props.searchFromRouter !== lastSearchRef.current) {
+      lastSearchRef.current = props.searchFromRouter;
+      setExternalTab(urlTab);
+    }
+  }, [props.searchFromRouter, urlTab]);
+
+  const [previewRefreshToken, setPreviewRefreshToken] = useState<number>(0);
+  const headerLinksSignatureRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+  const footerLinksSignatureRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+  const barColorRulesSignatureRef: React.MutableRefObject<string | null> =
+    useRef<string | null>(null);
+
+  const bumpPreviewRefresh: () => void = useCallback((): void => {
+    setPreviewRefreshToken((current: number): number => {
+      return current + 1;
+    });
+  }, []);
 
   // What the cards under Advanced hold, as each one loads or saves it.
   const [advancedValues, setAdvancedValues] = useState<BrandingAdvancedValues>(
@@ -138,10 +212,11 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
     setBarColorRulesReloads((reloads: number): number => {
       return reloads + 1;
     });
+    bumpPreviewRefresh();
     setIsAddingRecommendedRules(false);
   };
 
-  return (
+  const visualBrandingContent: ReactElement = (
     <Fragment>
       {/*
        * The logo and the cover image, at the top of the status page. The
@@ -155,6 +230,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           description: StatusPageBrandingCopy.imagesDescription,
         }}
         isEditable={true}
+        onSaveSuccess={bumpPreviewRefresh}
         editButtonText={"Edit Images"}
         editModalTitle={"Edit Images"}
         formSteps={[
@@ -299,7 +375,15 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
        * Light, dark, or as each visitor's device is set: picked once and
        * saved at once, right under the logo it is chosen with.
        */}
-      <StatusPageThemeCard statusPageId={modelId} />
+      <StatusPageThemeCard
+        statusPageId={modelId}
+        onThemeSaved={bumpPreviewRefresh}
+      />
+
+      <StatusPageVisualThemeCard
+        statusPageId={modelId}
+        onVisualThemeSaved={bumpPreviewRefresh}
+      />
 
       <ModelTable<StatusPageHeaderLink>
         modelType={StatusPageHeaderLink}
@@ -330,6 +414,26 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           item.statusPageId = modelId;
           item.projectId = new ObjectID(props.currentProject._id);
           return Promise.resolve(item);
+        }}
+        onCreateSuccess={(
+          item: StatusPageHeaderLink,
+        ): Promise<StatusPageHeaderLink> => {
+          bumpPreviewRefresh();
+          return Promise.resolve(item);
+        }}
+        onFetchSuccess={(links: Array<StatusPageHeaderLink>): void => {
+          const signature: string = links
+            .map((link: StatusPageHeaderLink): string => {
+              return `${link._id || ""}:${link.title || ""}:${link.order ?? ""}`;
+            })
+            .join("|");
+          if (
+            headerLinksSignatureRef.current !== null &&
+            headerLinksSignatureRef.current !== signature
+          ) {
+            bumpPreviewRefresh();
+          }
+          headerLinksSignatureRef.current = signature;
         }}
         singularName={StatusPageBrandingCopy.headerLink}
         pluralName={StatusPageBrandingCopy.headerLinks}
@@ -417,6 +521,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
         }}
         createEditModalWidth={ModalWidth.Large}
         isEditable={true}
+        onSaveSuccess={bumpPreviewRefresh}
         editButtonText={StatusPageBrandingCopy.overviewDescriptionEditButton}
         editModalTitle={StatusPageBrandingCopy.overviewDescriptionEditButton}
         formFields={[
@@ -457,6 +562,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           description: StatusPageBrandingCopy.copyrightDescription,
         }}
         isEditable={true}
+        onSaveSuccess={bumpPreviewRefresh}
         editButtonText={"Edit Copyright"}
         editModalTitle={"Edit Copyright"}
         formFields={[
@@ -518,6 +624,26 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           item.statusPageId = modelId;
           item.projectId = new ObjectID(props.currentProject._id);
           return Promise.resolve(item);
+        }}
+        onCreateSuccess={(
+          item: StatusPageFooterLink,
+        ): Promise<StatusPageFooterLink> => {
+          bumpPreviewRefresh();
+          return Promise.resolve(item);
+        }}
+        onFetchSuccess={(links: Array<StatusPageFooterLink>): void => {
+          const signature: string = links
+            .map((link: StatusPageFooterLink): string => {
+              return `${link._id || ""}:${link.title || ""}:${link.order ?? ""}`;
+            })
+            .join("|");
+          if (
+            footerLinksSignatureRef.current !== null &&
+            footerLinksSignatureRef.current !== signature
+          ) {
+            bumpPreviewRefresh();
+          }
+          footerLinksSignatureRef.current = signature;
         }}
         singularName={StatusPageBrandingCopy.footerLink}
         pluralName={StatusPageBrandingCopy.footerLinks}
@@ -623,6 +749,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           editModalTitle={StatusPageBrandingCopy.titleEditTitle}
           editModalDescription={StatusPageBrandingCopy.titleDescription}
           isEditable={true}
+          onSaveSuccess={bumpPreviewRefresh}
           formFields={[
             {
               field: {
@@ -684,6 +811,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
             description: StatusPageBrandingCopy.faviconDescription,
           }}
           isEditable={true}
+          onSaveSuccess={bumpPreviewRefresh}
           editButtonText={"Edit Favicon"}
           editModalTitle={"Edit Favicon"}
           formFields={[
@@ -730,6 +858,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
             description: StatusPageBrandingCopy.defaultBarColorDescription,
           }}
           isEditable={true}
+          onSaveSuccess={bumpPreviewRefresh}
           editButtonText={"Edit Default Bar Color"}
           editModalTitle={"Edit Default Bar Color"}
           formFields={[
@@ -798,6 +927,18 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
               barColorRuleCount: totalCount,
               barColorRules: rules,
             });
+            const signature: string = rules
+              .map((rule: StatusPageHistoryChartBarColorRule): string => {
+                return `${rule._id || ""}:${rule.uptimePercentGreaterThanOrEqualTo ?? ""}:${rule.barColor?.toString() || ""}:${rule.order ?? ""}`;
+              })
+              .join("|");
+            if (
+              barColorRulesSignatureRef.current !== null &&
+              barColorRulesSignatureRef.current !== signature
+            ) {
+              bumpPreviewRefresh();
+            }
+            barColorRulesSignatureRef.current = signature;
           }}
           topContent={
             addRecommendedRulesError ? (
@@ -930,6 +1071,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           editButtonText={StatusPageBrandingCopy.languagesEditButton}
           editModalTitle={StatusPageBrandingCopy.languagesEditButton}
           isEditable={true}
+          onSaveSuccess={bumpPreviewRefresh}
           formFields={[
             {
               field: {
@@ -1019,6 +1161,96 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
       </AdvancedPageSection>
     </Fragment>
   );
+
+  const tabs: Array<Tab> = [
+    {
+      name: STATUS_PAGE_APPEARANCE_TAB_NAMES[
+        StatusPageAppearanceTab.VisualBranding
+      ],
+      children: (
+        <div key={StatusPageAppearanceTab.VisualBranding}>
+          {visualBrandingContent}
+        </div>
+      ),
+    },
+    {
+      name: STATUS_PAGE_APPEARANCE_TAB_NAMES[
+        StatusPageAppearanceTab.CustomCode
+      ],
+      children: (
+        <StatusPageCustomCode
+          key={StatusPageAppearanceTab.CustomCode}
+          {...props}
+          onCodeSaved={bumpPreviewRefresh}
+        />
+      ),
+    },
+  ];
+
+  return (
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+      <div
+        className="min-w-0 xl:col-span-6"
+        data-testid={STATUS_PAGE_APPEARANCE_TABS_TEST_ID}
+      >
+        <Tabs
+          label="Appearance"
+          tabs={tabs}
+          initialTabName={STATUS_PAGE_APPEARANCE_TAB_NAMES[urlTab]}
+          selectedTabName={
+            externalTab
+              ? STATUS_PAGE_APPEARANCE_TAB_NAMES[externalTab]
+              : undefined
+          }
+          onTabChange={(tab: Tab): void => {
+            const nextTab: StatusPageAppearanceTab | undefined =
+              getAppearanceTabByName(tab.name);
+
+            if (!nextTab) {
+              return;
+            }
+
+            Navigation.setQueryString({
+              [STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM]:
+                nextTab === StatusPageAppearanceTab.VisualBranding
+                  ? null
+                  : nextTab,
+            });
+          }}
+        />
+      </div>
+
+      <div className="min-w-0 xl:col-span-6">
+        <StatusPageLivePreview
+          statusPageId={modelId}
+          refreshToken={previewRefreshToken}
+          onRefreshClick={bumpPreviewRefresh}
+        />
+      </div>
+    </div>
+  );
+};
+
+const StatusPageBrandingWithRouter: FunctionComponent<PageComponentProps> = (
+  props: PageComponentProps,
+): ReactElement => {
+  const location: { search: string } = useLocation();
+
+  return (
+    <StatusPageBrandingContent {...props} searchFromRouter={location.search} />
+  );
+};
+
+const StatusPageBranding: FunctionComponent<PageComponentProps> = (
+  props: PageComponentProps,
+): ReactElement => {
+  const isInRouter: boolean = useInRouterContext();
+
+  if (isInRouter) {
+    return <StatusPageBrandingWithRouter {...props} />;
+  }
+
+  return <StatusPageBrandingContent {...props} />;
 };
 
 export default StatusPageBranding;

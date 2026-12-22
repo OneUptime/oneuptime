@@ -1,0 +1,1165 @@
+//! SNMP trap 3-tier device lookup (`hostname`, `otherAddresses`, TTL-cached DNS),
+//! SNMPv3 context & `signedBy` device selection, interface name enrichment, and
+//! unmatched trap handling (`#14428` Finding 4, matching Node's `SnmpTrapDeviceSelection.ts`,
+//! `SnmpTrapContextRouting.ts`, `SnmpTrapInterfaceName.ts`, and `SnmpTrapUnmatchedHome.ts`).
+
+use crate::criteria_types::normalize_snmp_oid;
+use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_ch::ClickHouseClient;
+use ou_network_events::device_vendor::device_vendor_text;
+use ou_network_events::mark_network_event;
+use ou_network_events::snmp_trap::snmp_trap_event_attributes;
+use ou_network_events::text::{is_js_whitespace, js_prefix, js_trim};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+const DEFAULT_TRAP_LOG_RETENTION_DAYS: i64 = 15;
+
+/// Candidate `NetworkDevice` loaded for trap/flow/syslog attribution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrapCandidateDevice {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub hostname: String,
+    pub other_addresses: Option<String>,
+    pub snmp_v3_context_name: Option<String>,
+    pub snmp_engine_id: Option<String>,
+    /// The device's Vendor, as entered or discovered.
+    pub vendor: Option<String>,
+    /// Its SNMP sysObjectID.
+    pub sys_object_id: Option<String>,
+    /// Its SNMP system description.
+    pub sys_descr: Option<String>,
+}
+
+impl TrapCandidateDevice {
+    /// Everything that says who made the device, as the syslog parsers read it: its Vendor, the
+    /// maker its sysObjectID belongs to, and its system description
+    /// (`SyslogDeviceMatcher.getVendorText`). Empty when nothing says.
+    pub fn vendor_text(&self) -> String {
+        device_vendor_text(
+            self.vendor.as_deref(),
+            self.sys_object_id.as_deref(),
+            self.sys_descr.as_deref(),
+        )
+    }
+}
+
+/// A [`TrapCandidateDevice`] from a row of the lookups below, which select the same columns.
+fn candidate_device_from_row(row: &PgRow) -> Result<TrapCandidateDevice, sqlx::Error> {
+    Ok(TrapCandidateDevice {
+        id: row.try_get("_id")?,
+        project_id: row.try_get("projectId")?,
+        name: row
+            .try_get::<Option<String>, _>("name")?
+            .unwrap_or_default(),
+        hostname: row
+            .try_get::<Option<String>, _>("hostname")?
+            .unwrap_or_default(),
+        other_addresses: row.try_get("otherAddresses")?,
+        snmp_v3_context_name: row.try_get("snmpV3ContextName")?,
+        snmp_engine_id: row.try_get("snmpEngineId")?,
+        vendor: row.try_get("vendor")?,
+        sys_object_id: row.try_get("sysObjectId")?,
+        sys_descr: row.try_get("sysDescr")?,
+    })
+}
+
+/// Devices matched in each of the 3 attribution tiers (`hostname` -> `otherAddresses` -> `dns`).
+#[derive(Debug, Clone, Default)]
+pub struct DeviceTiers {
+    pub by_hostname: Vec<TrapCandidateDevice>,
+    pub by_other_address: Vec<TrapCandidateDevice>,
+    pub by_dns: Vec<TrapCandidateDevice>,
+}
+
+impl DeviceTiers {
+    pub fn first_non_empty(&self) -> &[TrapCandidateDevice] {
+        if !self.by_hostname.is_empty() {
+            &self.by_hostname
+        } else if !self.by_other_address.is_empty() {
+            &self.by_other_address
+        } else {
+            &self.by_dns
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_hostname.is_empty() && self.by_other_address.is_empty() && self.by_dns.is_empty()
+    }
+}
+
+/// Summary of processing one SNMP trap event.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SnmpTrapProcessResult {
+    pub matched_device_ids: Vec<Uuid>,
+    pub monitors_evaluated: usize,
+    pub unmatched_project_id: Option<Uuid>,
+    pub log_rows_written: usize,
+}
+
+/// Canonicalizes an IP address (IPv4, IPv6, IPv4-mapped IPv6 `::ffff:a.b.c.d`, bracketed
+/// IPv6, or trimmed lowercase hostname) for exact matching.
+pub fn canonicalize_ip_or_host(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    mapped.to_string()
+                } else {
+                    v6.to_string()
+                }
+            }
+        };
+    }
+    trimmed.to_ascii_lowercase()
+}
+
+/// Splits `NetworkDevice.otherAddresses` on `,`, `;`, or whitespace and canonicalizes each entry.
+pub fn parse_other_addresses(raw: Option<&str>) -> Vec<String> {
+    let Some(text) = raw else {
+        return Vec::new();
+    };
+    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(canonicalize_ip_or_host)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+type DnsCacheMap = HashMap<String, (Instant, Vec<String>)>;
+
+fn dns_cache() -> &'static Mutex<DnsCacheMap> {
+    static CACHE: OnceLock<Mutex<DnsCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn resolve_hostname_ips_cached(hostname: &str) -> Vec<String> {
+    let key = hostname.trim().to_ascii_lowercase();
+    if key.is_empty() || key.parse::<IpAddr>().is_ok() {
+        return Vec::new();
+    }
+    {
+        let cache = dns_cache().lock();
+        if let Some((stored_at, ips)) = cache.get(&key) {
+            if stored_at.elapsed() < DNS_CACHE_TTL {
+                return ips.clone();
+            }
+        }
+    }
+    let resolved = match tokio::time::timeout(
+        DNS_LOOKUP_TIMEOUT,
+        tokio::net::lookup_host((key.as_str(), 0u16)),
+    )
+    .await
+    {
+        Ok(Ok(addrs)) => addrs
+            .map(|sa| canonicalize_ip_or_host(&sa.ip().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut cache = dns_cache().lock();
+    if cache.len() > 2048 {
+        cache.clear();
+    }
+    cache.insert(key, (Instant::now(), resolved.clone()));
+    resolved
+}
+
+/// Performs 3-tier lookup of non-deleted, non-archived `NetworkDevice`s assigned to `probe_id`
+/// matching `source_ip`: Tier 1 `hostname`, Tier 2 `otherAddresses`, Tier 3 cached DNS.
+pub async fn lookup_device_tiers_by_probe_and_source(
+    pool: &PgPool,
+    probe_id: Uuid,
+    source_ip: &str,
+) -> Result<DeviceTiers, sqlx::Error> {
+    let target = canonicalize_ip_or_host(source_ip);
+    if target.is_empty() {
+        return Ok(DeviceTiers::default());
+    }
+    let rows = sqlx::query(
+        r#"SELECT "_id", "projectId", "name", "hostname", "otherAddresses",
+                  "snmpV3ContextName", "snmpEngineId", "vendor", "sysObjectId", "sysDescr"
+           FROM "NetworkDevice"
+           WHERE "probeId" = $1
+             AND "deletedAt" IS NULL
+             AND COALESCE("isArchived", FALSE) = FALSE"#,
+    )
+    .bind(probe_id)
+    .fetch_all(pool)
+    .await?;
+
+    let devices = rows
+        .iter()
+        .map(candidate_device_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(classify_device_tiers(devices, &target).await)
+}
+
+/// Performs 3-tier lookup across all devices in `project_id` (fallback for project probes).
+pub async fn lookup_device_tiers_by_project_and_source(
+    pool: &PgPool,
+    project_id: Uuid,
+    source_ip: &str,
+) -> Result<DeviceTiers, sqlx::Error> {
+    let target = canonicalize_ip_or_host(source_ip);
+    if target.is_empty() {
+        return Ok(DeviceTiers::default());
+    }
+    let rows = sqlx::query(
+        r#"SELECT "_id", "projectId", "name", "hostname", "otherAddresses",
+                  "snmpV3ContextName", "snmpEngineId", "vendor", "sysObjectId", "sysDescr"
+           FROM "NetworkDevice"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND COALESCE("isArchived", FALSE) = FALSE"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+
+    let devices = rows
+        .iter()
+        .map(candidate_device_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(classify_device_tiers(devices, &target).await)
+}
+
+async fn classify_device_tiers(devices: Vec<TrapCandidateDevice>, target_ip: &str) -> DeviceTiers {
+    let mut tiers = DeviceTiers::default();
+    let mut dns_candidates = Vec::new();
+
+    for dev in devices {
+        let host_canon = canonicalize_ip_or_host(&dev.hostname);
+        if !host_canon.is_empty() && host_canon == target_ip {
+            tiers.by_hostname.push(dev);
+            continue;
+        }
+        let others = parse_other_addresses(dev.other_addresses.as_deref());
+        if others.iter().any(|o| o == target_ip) {
+            tiers.by_other_address.push(dev);
+            continue;
+        }
+        if !host_canon.is_empty() && host_canon.parse::<IpAddr>().is_err() {
+            dns_candidates.push(dev);
+        }
+    }
+
+    for dev in dns_candidates {
+        let ips = resolve_hostname_ips_cached(&dev.hostname).await;
+        if ips.iter().any(|ip| ip == target_ip) {
+            tiers.by_dns.push(dev);
+        }
+    }
+    tiers
+}
+
+fn normalize_context_name(raw: Option<&str>) -> String {
+    raw.map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+fn normalize_engine_id(raw: Option<&str>) -> String {
+    raw.map(|s| {
+        s.trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X")
+            .replace([':', '-', ' '], "")
+            .to_ascii_uppercase()
+    })
+    .unwrap_or_default()
+}
+
+/// Applies `SnmpTrapContextRouting`:
+/// - empty `trap_context` -> all devices pass;
+/// - non-empty `trap_context` -> exact match on `snmpV3ContextName`; if none, fallback to
+///   devices with empty `snmpV3ContextName`; if still none -> empty vec (unmatched).
+pub fn filter_by_context_name(
+    devices: &[TrapCandidateDevice],
+    trap_context: &str,
+) -> Vec<TrapCandidateDevice> {
+    if trap_context.is_empty() {
+        return devices.to_vec();
+    }
+    let exact: Vec<TrapCandidateDevice> = devices
+        .iter()
+        .filter(|d| normalize_context_name(d.snmp_v3_context_name.as_deref()) == trap_context)
+        .cloned()
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    devices
+        .iter()
+        .filter(|d| normalize_context_name(d.snmp_v3_context_name.as_deref()).is_empty())
+        .cloned()
+        .collect()
+}
+
+fn parse_signed_by_uuids(trap: &Value, field: &str) -> HashSet<Uuid> {
+    trap.pointer(&format!("/signedBy/{field}"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s.trim()).ok()))
+        .collect()
+}
+
+fn is_authenticated_v3_trap(trap: &Value) -> bool {
+    let ver = trap
+        .get("version")
+        .or_else(|| trap.get("snmpVersion"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(ver.as_str(), "3" | "v3" | "snmpv3") {
+        return false;
+    }
+    let sec = trap
+        .get("securityLevel")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(sec.as_str(), "authnopriv" | "authpriv")
+        || trap.get("signedBy").is_some_and(Value::is_object)
+}
+
+/// Selects matching device(s) for an SNMP trap from 3-tier candidates, applying
+/// `SnmpTrapContextRouting`, SNMPv3 `signedBy` project/device scoping, and `snmpEngineId`
+/// narrowing (`SnmpTrapDeviceSelection.ts`).
+pub fn select_trap_devices(tiers: &DeviceTiers, trap: &Value) -> Vec<TrapCandidateDevice> {
+    let trap_context = normalize_context_name(trap.get("contextName").and_then(Value::as_str));
+
+    if !is_authenticated_v3_trap(trap) {
+        return filter_by_context_name(tiers.first_non_empty(), &trap_context);
+    }
+
+    // Authenticated SNMPv3: union all tiers with tier rank preserved.
+    let mut ranked: Vec<(u8, TrapCandidateDevice)> = Vec::new();
+    for d in &tiers.by_hostname {
+        ranked.push((0, d.clone()));
+    }
+    for d in &tiers.by_other_address {
+        ranked.push((1, d.clone()));
+    }
+    for d in &tiers.by_dns {
+        ranked.push((2, d.clone()));
+    }
+
+    let signed_projects = parse_signed_by_uuids(trap, "projectIds");
+    if !signed_projects.is_empty() {
+        ranked.retain(|(_, d)| signed_projects.contains(&d.project_id));
+    }
+
+    // Context routing across union.
+    let ctx_filtered_ids: HashSet<Uuid> = filter_by_context_name(
+        &ranked.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>(),
+        &trap_context,
+    )
+    .into_iter()
+    .map(|d| d.id)
+    .collect();
+    ranked.retain(|(_, d)| ctx_filtered_ids.contains(&d.id));
+
+    // Engine ID narrowing when > 1 candidate.
+    let trap_engine = normalize_engine_id(
+        trap.get("engineId")
+            .or_else(|| trap.get("snmpEngineId"))
+            .and_then(Value::as_str),
+    );
+    let mut engine_matched = false;
+    if ranked.len() > 1 && !trap_engine.is_empty() {
+        let exact: Vec<_> = ranked
+            .iter()
+            .filter(|(_, d)| normalize_engine_id(d.snmp_engine_id.as_deref()) == trap_engine)
+            .cloned()
+            .collect();
+        if !exact.is_empty() {
+            ranked = exact;
+            engine_matched = true;
+        }
+    }
+
+    // `signedBy.deviceIds` narrowing when > 1 candidate.
+    let signed_devices = parse_signed_by_uuids(trap, "deviceIds");
+    if ranked.len() > 1 && !signed_devices.is_empty() {
+        let matched: Vec<_> = ranked
+            .iter()
+            .filter(|(_, d)| signed_devices.contains(&d.id))
+            .cloned()
+            .collect();
+        if !matched.is_empty() {
+            ranked = matched;
+        }
+    }
+
+    // If still > 1 and trap carried engineId but no exact match, drop devices with a DIFFERENT known engineId.
+    if ranked.len() > 1 && !trap_engine.is_empty() && !engine_matched {
+        let non_conflicting: Vec<_> = ranked
+            .iter()
+            .filter(|(_, d)| {
+                let known = normalize_engine_id(d.snmp_engine_id.as_deref());
+                known.is_empty() || known == trap_engine
+            })
+            .cloned()
+            .collect();
+        if !non_conflicting.is_empty() {
+            ranked = non_conflicting;
+        }
+    }
+
+    // Keep highest-priority tier among survivors.
+    let Some(best_tier) = ranked.iter().map(|(t, _)| *t).min() else {
+        return Vec::new();
+    };
+    ranked
+        .into_iter()
+        .filter(|(t, _)| *t == best_tier)
+        .map(|(_, d)| d)
+        .collect()
+}
+
+/// Strips `signedBy` before storing or evaluating a trap (`without_signers`).
+pub fn strip_trap_signers(trap: &Value) -> Value {
+    let mut cleaned = trap.clone();
+    if let Some(obj) = cleaned.as_object_mut() {
+        obj.remove("signedBy");
+    }
+    cleaned
+}
+
+/// Extracts `ifIndex` from linkDown (`1.3.6.1.6.3.1.1.5.3`), linkUp (`1.3.6.1.6.3.1.1.5.4`),
+/// or RMON alarm trap varbinds and enriches `trap.interfaceName` from `"NetworkInterface"`.
+pub async fn enrich_trap_interface_name(pool: &PgPool, device_id: Uuid, trap: &mut Value) {
+    let trap_oid = normalize_snmp_oid(
+        trap.get("trapOid")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    let is_link_trap = matches!(
+        trap_oid.as_str(),
+        "1.3.6.1.6.3.1.1.5.3" | "1.3.6.1.6.3.1.1.5.4"
+    );
+    let is_rmon_trap = matches!(
+        trap_oid.as_str(),
+        "1.3.6.1.2.1.16.0.1" | "1.3.6.1.2.1.16.0.2"
+    );
+    if !is_link_trap && !is_rmon_trap {
+        return;
+    }
+
+    let mut found_if_index: Option<i32> = None;
+    if let Some(vbs) = trap.get("varbinds").and_then(Value::as_array) {
+        for vb in vbs {
+            let oid = normalize_snmp_oid(vb.get("oid").and_then(Value::as_str).unwrap_or_default());
+            if is_link_trap
+                && (oid == "1.3.6.1.2.1.2.2.1.1" || oid.starts_with("1.3.6.1.2.1.2.2.1.1."))
+            {
+                let idx = vb
+                    .get("value")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str()?.trim().parse::<i64>().ok())
+                    })
+                    .and_then(|n| i32::try_from(n).ok());
+                if idx.is_some() {
+                    found_if_index = idx;
+                    break;
+                }
+            } else if is_rmon_trap
+                && (oid == "1.3.6.1.2.1.16.3.1.1.3" || oid.starts_with("1.3.6.1.2.1.16.3.1.1.3."))
+            {
+                // RMON alarmVariable is an OID like `1.3.6.1.2.1.2.2.1.14.<ifIndex>`.
+                if let Some(target_oid) = vb.get("value").and_then(Value::as_str) {
+                    if let Some(last) = normalize_snmp_oid(target_oid).rsplit('.').next() {
+                        if let Ok(idx) = last.parse::<i32>() {
+                            found_if_index = Some(idx);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(if_index) = found_if_index else {
+        return;
+    };
+
+    if let Ok(Some(name)) = sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT "name" FROM "NetworkInterface"
+           WHERE "networkDeviceId" = $1
+             AND "interfaceIndex" = $2
+             AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(device_id)
+    .bind(if_index)
+    .fetch_optional(pool)
+    .await
+    {
+        if let Some(iface_name) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            if let Some(obj) = trap.as_object_mut() {
+                obj.insert("interfaceName".to_string(), Value::String(iface_name));
+            }
+        }
+    }
+}
+
+/// Resolves the project that should receive an unmatched trap log (`SnmpTrapUnmatchedHome.ts`):
+/// project probe -> `probe.projectId`; global probe -> single `signedBy.projectIds` if that
+/// project uses the probe.
+pub async fn find_unmatched_trap_home(pool: &PgPool, probe_id: Uuid, trap: &Value) -> Option<Uuid> {
+    let probe_project: Option<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT "projectId" FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(probe_id)
+    .fetch_optional(pool)
+    .await
+    .ok()?;
+    if let Some(pid) = probe_project.flatten() {
+        return Some(pid);
+    }
+
+    // Global probe: check if authenticated trap has a single signed project using this probe.
+    let signed_projects = parse_signed_by_uuids(trap, "projectIds");
+    if signed_projects.len() == 1 {
+        let candidate = *signed_projects.iter().next()?;
+        let has_device: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM "NetworkDevice"
+               WHERE "projectId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(candidate)
+        .bind(probe_id)
+        .fetch_optional(pool)
+        .await
+        .ok()?;
+        if has_device.is_some() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// The standard traps' names, for the log's body and `snmpTrap.name` (`WELL_KNOWN_TRAPS`).
+fn well_known_trap_name(oid: &str) -> Option<&'static str> {
+    match oid {
+        "1.3.6.1.6.3.1.1.5.1" => Some("coldStart"),
+        "1.3.6.1.6.3.1.1.5.2" => Some("warmStart"),
+        "1.3.6.1.6.3.1.1.5.3" => Some("linkDown"),
+        "1.3.6.1.6.3.1.1.5.4" => Some("linkUp"),
+        "1.3.6.1.6.3.1.1.5.5" => Some("authenticationFailure"),
+        "1.3.6.1.6.3.1.1.5.6" => Some("egpNeighborLoss"),
+        _ => None,
+    }
+}
+
+/// The longest SNMPv3 user or context name kept (`MAX_SNMP_USER_NAME_LENGTH`).
+const MAX_SNMP_USER_NAME_LENGTH: usize = 32;
+/// The fewest and most octets an SNMP engine ID has (RFC 3411).
+const MIN_SNMP_ENGINE_ID_OCTETS: usize = 5;
+const MAX_SNMP_ENGINE_ID_OCTETS: usize = 32;
+/// The most of a trap's varbinds, as JSON, its log keeps.
+const MAX_TRAP_VARBINDS_JSON_LENGTH: usize = 8192;
+
+/// An SNMPv3 user or context name as a log may show it: its first 32 characters, each control
+/// character a `?` (`SnmpTrapReceiverUtil.toDisplayableUserName`).
+fn displayable_user_name(value: &str) -> String {
+    js_prefix(value, MAX_SNMP_USER_NAME_LENGTH)
+        .chars()
+        .map(|c| {
+            if u32::from(c) < 0x20 || c == '\u{7f}' {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// An engine ID as hex, upper case, with no separators or `0x`, when it is one: an even number
+/// of hex digits, 5 to 32 octets (`SnmpTrapReceiverUtil.normalizeEngineId`).
+fn displayable_engine_id(value: &str) -> Option<String> {
+    let compact: String = js_trim(value)
+        .chars()
+        .filter(|c| !(is_js_whitespace(*c) || matches!(c, ':' | '.' | '-')))
+        .collect();
+    let hex = compact
+        .strip_prefix("0x")
+        .or_else(|| compact.strip_prefix("0X"))
+        .unwrap_or(&compact)
+        .to_ascii_uppercase();
+    let octets = hex.len() / 2;
+    let is_engine_id = !hex.is_empty()
+        && hex.len().is_multiple_of(2)
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && (MIN_SNMP_ENGINE_ID_OCTETS..=MAX_SNMP_ENGINE_ID_OCTETS).contains(&octets);
+    is_engine_id.then_some(hex)
+}
+
+/// A security level SNMPv3 has, as Node names it (`SnmpSecurityLevelUtil.parse`).
+fn snmp_security_level(value: &str) -> Option<&'static str> {
+    match js_trim(value).to_lowercase().as_str() {
+        "noauthnopriv" => Some("noAuthNoPriv"),
+        "authnopriv" => Some("authNoPriv"),
+        "authpriv" => Some("authPriv"),
+        _ => None,
+    }
+}
+
+/// What says who sent a trap and how, beside the OID and the varbinds (#11005): an inform says
+/// so, and an SNMPv3 one the user it was authenticated as, how, the sending engine and its
+/// context. Each only when the probe said it, each only as itself
+/// (`SnmpTrapLogWriter.getSenderAttributes`).
+fn insert_trap_sender_attributes(trap: &Value, attributes: &mut Map<String, Value>) {
+    let text = |key: &str| {
+        trap.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    if trap.get("isInform").and_then(Value::as_bool) == Some(true) {
+        attributes.insert(
+            "snmpTrap.isInform".to_string(),
+            Value::String("true".to_string()),
+        );
+    }
+    if let Some(name) = text("securityName") {
+        attributes.insert(
+            "snmpTrap.securityName".to_string(),
+            Value::String(displayable_user_name(name)),
+        );
+    }
+    if let Some(level) = text("securityLevel").and_then(snmp_security_level) {
+        attributes.insert(
+            "snmpTrap.securityLevel".to_string(),
+            Value::String(level.to_string()),
+        );
+    }
+    if let Some(engine_id) = text("engineId").and_then(displayable_engine_id) {
+        attributes.insert("snmpTrap.engineId".to_string(), Value::String(engine_id));
+    }
+    if let Some(context) = text("contextName") {
+        attributes.insert(
+            "snmpTrap.contextName".to_string(),
+            Value::String(displayable_user_name(context)),
+        );
+    }
+}
+
+/// Builds the ClickHouse `LogItemV3` row of an SNMP trap, matched or unmatched, as Node's
+/// `SnmpTrapLogWriter` wrote it: the `snmpTrap.*` attributes Network Events reads, and, for
+/// linkDown, linkUp, coldStart and warmStart, the network event they are
+/// (`getSnmpTrapEventAttributes`): the same `event.name` a device's syslog line for the same
+/// thing is stored under, with `event.device` (the device's name, else the trap's address)
+/// and, for a link trap, its interface (`trap.interfaceName`, the name the device's last walk
+/// recorded for the trap's ifIndex, when the trap names none itself).
+pub fn build_snmp_trap_log_row(
+    project_id: Uuid,
+    probe_id: Uuid,
+    device: Option<&TrapCandidateDevice>,
+    trap: &Value,
+    now: DateTime<Utc>,
+) -> Value {
+    let trap_oid = trap
+        .get("trapOid")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let source_ip = trap
+        .get("sourceIpAddress")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let version = trap
+        .get("snmpVersion")
+        .or_else(|| trap.get("version"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let is_inform = trap.get("isInform").and_then(Value::as_bool) == Some(true);
+    let varbinds = trap.get("varbinds").and_then(Value::as_array);
+
+    let mut attrs =
+        snmp_trap_event_attributes(trap, trap.get("interfaceName").and_then(Value::as_str));
+    for (key, value) in [
+        ("snmpTrap.oid", trap_oid.to_string()),
+        ("snmpTrap.sourceIp", source_ip.to_string()),
+        ("snmpTrap.version", version.to_string()),
+        (
+            "snmpTrap.varbindCount",
+            varbinds.map_or(0, Vec::len).to_string(),
+        ),
+        ("probe.id", probe_id.to_string()),
+    ] {
+        attrs.insert(key.to_string(), Value::String(value));
+    }
+    let trap_name = well_known_trap_name(trap_oid);
+    if let Some(name) = trap_name {
+        attrs.insert("snmpTrap.name".to_string(), Value::String(name.to_string()));
+    }
+    insert_trap_sender_attributes(trap, &mut attrs);
+
+    let (primary_entity_id, primary_entity_type) = match device {
+        Some(dev) => {
+            attrs.insert(
+                "networkDevice.id".to_string(),
+                Value::String(dev.id.to_string()),
+            );
+            if !dev.name.is_empty() {
+                attrs.insert(
+                    "networkDevice.name".to_string(),
+                    Value::String(dev.name.clone()),
+                );
+            }
+            (dev.id.to_string(), "NetworkDevice")
+        }
+        None => {
+            attrs.insert(
+                "snmpTrap.unmatched".to_string(),
+                Value::String("true".to_string()),
+            );
+            (project_id.to_string(), "Project")
+        }
+    };
+
+    // Which device a trap that is an event is about: its name, else its address.
+    let device_words = device
+        .map(|dev| js_trim(&dev.name))
+        .filter(|name| !name.is_empty())
+        .unwrap_or(source_ip);
+    mark_network_event(&mut attrs, Some(device_words));
+
+    // Varbinds land as a JSON attribute (queryable, bounded); the body stays one readable line.
+    if let Some(varbinds) = varbinds.filter(|varbinds| !varbinds.is_empty()) {
+        let json_text = serde_json::to_string(varbinds).unwrap_or_default();
+        attrs.insert(
+            "snmpTrap.varbinds".to_string(),
+            Value::String(js_prefix(&json_text, MAX_TRAP_VARBINDS_JSON_LENGTH).to_string()),
+        );
+    }
+
+    let body = format!(
+        "SNMP{} {} {trap_oid}{} received from {source_ip}",
+        if version == "3" { "v3" } else { "" },
+        if is_inform { "inform" } else { "trap" },
+        trap_name
+            .map(|name| format!(" ({name})"))
+            .unwrap_or_default(),
+    );
+
+    // The row's time is when the probe received the trap; its retention counts from now.
+    let received_at = trap
+        .get("receivedAt")
+        .and_then(Value::as_str)
+        .and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok())
+        .map_or(now, |at| at.with_timezone(&Utc));
+    let attr_keys: Vec<String> = attrs.keys().cloned().collect();
+    let ts_dt64 = received_at.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+    let ts_sec = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    let ret_sec = (now + ChronoDuration::days(DEFAULT_TRAP_LOG_RETENTION_DAYS))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let time_ns = u64::try_from(received_at.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
+
+    json!({
+        "_id": Uuid::now_v7().to_string(),
+        "createdAt": ts_sec,
+        "projectId": project_id.to_string(),
+        "primaryEntityId": primary_entity_id,
+        "primaryEntityType": primary_entity_type,
+        "time": ts_dt64,
+        "timeUnixNano": time_ns,
+        "severityText": "INFO",
+        "severityNumber": 9,
+        "attributes": attrs,
+        "attributeKeys": attr_keys,
+        "entityKeys": [],
+        "serviceEntityKey": "",
+        "hostEntityKey": "",
+        "k8sPodEntityKey": "",
+        "k8sNodeEntityKey": "",
+        "k8sClusterEntityKey": "",
+        "containerEntityKey": "",
+        "traceId": "",
+        "spanId": "",
+        "sessionId": "",
+        "body": body,
+        "observedTimeUnixNano": time_ns,
+        "droppedAttributesCount": 0,
+        "flags": 0,
+        "retentionDate": ret_sec,
+    })
+}
+
+/// Full SNMP trap processing pipeline (`ProbeSnmpTrapConsumer` target):
+/// 3-tier device lookup -> v3/context/signedBy selection -> interface name enrichment ->
+/// `LogItemV3` trap history (matched or unmatched home) -> `PgMonitorEvaluator` evaluation
+/// (with `is_event` protection preserving open poll incidents & monitor status).
+pub async fn process_snmp_trap(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    evaluator: &PgMonitorEvaluator,
+    probe_id: Uuid,
+    trap: Value,
+) -> Result<SnmpTrapProcessResult, EvaluationError> {
+    let now = Utc::now();
+    let source_ip = trap
+        .get("sourceIpAddress")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let tiers = lookup_device_tiers_by_probe_and_source(pool, probe_id, source_ip).await?;
+    let matched = select_trap_devices(&tiers, &trap);
+    let cleaned_trap = strip_trap_signers(&trap);
+
+    let mut result = SnmpTrapProcessResult::default();
+    let mut log_rows: Vec<Value> = Vec::new();
+
+    if matched.is_empty() {
+        let unmatched_home = find_unmatched_trap_home(pool, probe_id, &trap).await;
+        result.unmatched_project_id = unmatched_home;
+        tracing::info!(
+            probe_id = %probe_id,
+            source_ip = source_ip,
+            trap_oid = trap
+                .get("trapOid")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+            unmatched_project_id = ?unmatched_home,
+            "SNMP trap did not match any active NetworkDevice"
+        );
+        if let Some(pid) = unmatched_home {
+            log_rows.push(build_snmp_trap_log_row(
+                pid,
+                probe_id,
+                None,
+                &cleaned_trap,
+                now,
+            ));
+        }
+    } else {
+        for dev in &matched {
+            result.matched_device_ids.push(dev.id);
+            let mut enriched = cleaned_trap.clone();
+            enrich_trap_interface_name(pool, dev.id, &mut enriched).await;
+            log_rows.push(build_snmp_trap_log_row(
+                dev.project_id,
+                probe_id,
+                Some(dev),
+                &enriched,
+                now,
+            ));
+
+            // Find watching Network Device monitors for this device.
+            let monitor_ids =
+                find_monitors_for_network_device(pool, dev.project_id, dev.id).await?;
+            for monitor_id in monitor_ids {
+                let payload = json!({
+                    "monitorId": monitor_id.to_string(),
+                    "projectId": dev.project_id.to_string(),
+                    "probeId": probe_id.to_string(),
+                    "networkDeviceId": dev.id.to_string(),
+                    "snmpTrapResponse": enriched,
+                    "monitoredAt": now.to_rfc3339(),
+                });
+                match evaluator.evaluate_network_device(&payload, now).await {
+                    Ok(_) => result.monitors_evaluated += 1,
+                    Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            monitor_id = %monitor_id,
+                            device_id = %dev.id,
+                            error = %err,
+                            "SNMP trap evaluation failed for monitor"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    if !log_rows.is_empty() {
+        if let Some(ch) = clickhouse {
+            let ndjson = log_rows
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Err(err) = ch
+                .insert_json_each_row_bytes("LogItemV3", ndjson.as_bytes())
+                .await
+            {
+                tracing::warn!(error = %err, "failed to write SNMP trap LogItemV3 rows");
+            } else {
+                result.log_rows_written = log_rows.len();
+            }
+        }
+    }
+
+    Ok(result)
+}
+
+/// Finds active `Network Device` monitors watching `device_id` via `"MonitorNetworkDevice"`
+/// (falling back to scanning `Monitor.monitorSteps` if the join table has no rows).
+pub async fn find_monitors_for_network_device(
+    pool: &PgPool,
+    project_id: Uuid,
+    device_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let mut ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT m."_id"
+           FROM "MonitorNetworkDevice" mnd
+           INNER JOIN "Monitor" m ON m."_id" = mnd."monitorId"
+           WHERE mnd."networkDeviceId" = $1
+             AND m."projectId" = $2
+             AND m."monitorType" = 'Network Device'
+             AND m."deletedAt" IS NULL
+             AND m."isArchived" = FALSE"#,
+    )
+    .bind(device_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+
+    if !ids.is_empty() {
+        return Ok(ids);
+    }
+
+    // Fallback scan for legacy monitors referencing `networkDeviceId` in `monitorSteps`.
+    let dev_str = device_id.to_string();
+    let rows = sqlx::query(
+        r#"SELECT "_id", "monitorSteps" FROM "Monitor"
+           WHERE "projectId" = $1
+             AND "monitorType" = 'Network Device'
+             AND "deletedAt" IS NULL
+             AND "isArchived" = FALSE
+             AND "monitorSteps"::text LIKE $2"#,
+    )
+    .bind(project_id)
+    .bind(format!("%{dev_str}%"))
+    .fetch_all(pool)
+    .await?;
+    for row in rows {
+        let mid: Uuid = row.try_get("_id")?;
+        if !ids.contains(&mid) {
+            ids.push(mid);
+        }
+    }
+    Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core_switch(project_id: Uuid) -> TrapCandidateDevice {
+        TrapCandidateDevice {
+            id: Uuid::new_v4(),
+            project_id,
+            name: " Core Switch ".to_string(),
+            hostname: "10.0.0.1".to_string(),
+            other_addresses: None,
+            snmp_v3_context_name: None,
+            snmp_engine_id: None,
+            vendor: None,
+            sys_object_id: None,
+            sys_descr: None,
+        }
+    }
+
+    fn text<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
+        row["attributes"].get(key).and_then(Value::as_str)
+    }
+
+    #[test]
+    fn a_link_trap_is_the_devices_interface_down_with_the_attributes_network_events_reads() {
+        let project_id = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let device = core_switch(project_id);
+        let now = Utc::now();
+        let trap = json!({
+            "sourceIpAddress": "10.0.0.1",
+            "trapOid": "1.3.6.1.6.3.1.1.5.3",
+            "snmpVersion": "2c",
+            "receivedAt": "2026-12-17T10:00:00.000Z",
+            "varbinds": [{ "oid": "1.3.6.1.2.1.2.2.1.1.3", "value": "3" }],
+            "interfaceName": "Gi1/0/3"
+        });
+        let row = build_snmp_trap_log_row(project_id, probe_id, Some(&device), &trap, now);
+
+        for (key, value) in [
+            ("event.domain", "network"),
+            ("event.name", "interface.down"),
+            ("event.kind", "problem"),
+            ("event.category", "interface"),
+            ("event.device", "Core Switch"),
+            ("network.interface.name", "Gi1/0/3"),
+            ("snmpTrap.oid", "1.3.6.1.6.3.1.1.5.3"),
+            ("snmpTrap.name", "linkDown"),
+            ("snmpTrap.sourceIp", "10.0.0.1"),
+            ("snmpTrap.version", "2c"),
+            ("snmpTrap.varbindCount", "1"),
+            (
+                "snmpTrap.varbinds",
+                r#"[{"oid":"1.3.6.1.2.1.2.2.1.1.3","value":"3"}]"#,
+            ),
+        ] {
+            assert_eq!(text(&row, key), Some(value), "{key}");
+        }
+        assert_eq!(text(&row, "probe.id"), Some(probe_id.to_string().as_str()));
+        assert_eq!(
+            text(&row, "networkDevice.id"),
+            Some(device.id.to_string().as_str())
+        );
+        assert_eq!(text(&row, "snmpTrap.unmatched"), None);
+        assert_eq!(
+            row["body"],
+            "SNMP trap 1.3.6.1.6.3.1.1.5.3 (linkDown) received from 10.0.0.1"
+        );
+        assert_eq!(row["primaryEntityId"], device.id.to_string());
+        // The row's time is when the probe received the trap.
+        assert_eq!(row["time"], "2026-12-17 10:00:00.000000000");
+        let keys: Vec<&str> = row["attributeKeys"]
+            .as_array()
+            .map(|keys| keys.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            keys.len(),
+            row["attributes"].as_object().map_or(0, Map::len)
+        );
+        assert!(keys.contains(&"event.name"));
+    }
+
+    #[test]
+    fn an_unmatched_reboot_is_about_the_address_it_came_from() {
+        let project_id = Uuid::new_v4();
+        let trap = json!({
+            "sourceIpAddress": "192.0.2.7",
+            "trapOid": ".1.3.6.1.6.3.1.1.5.1",
+            "snmpVersion": "3",
+            "isInform": true
+        });
+        let row = build_snmp_trap_log_row(project_id, Uuid::new_v4(), None, &trap, Utc::now());
+        assert_eq!(text(&row, "event.name"), Some("device.reboot"));
+        assert_eq!(text(&row, "event.device"), Some("192.0.2.7"));
+        assert_eq!(text(&row, "snmpTrap.unmatched"), Some("true"));
+        assert_eq!(text(&row, "snmpTrap.isInform"), Some("true"));
+        assert_eq!(text(&row, "networkDevice.id"), None);
+        assert_eq!(text(&row, "snmpTrap.varbinds"), None);
+        // Node names a trap by its OID as the probe wrote it.
+        assert_eq!(text(&row, "snmpTrap.name"), None);
+        assert_eq!(
+            row["body"],
+            "SNMPv3 inform .1.3.6.1.6.3.1.1.5.1 received from 192.0.2.7"
+        );
+        assert_eq!(row["primaryEntityId"], project_id.to_string());
+    }
+
+    #[test]
+    fn a_vendors_own_trap_is_no_event_and_its_varbinds_are_bounded() {
+        let varbinds: Vec<Value> = (0..500)
+            .map(|i| json!({ "oid": format!("1.3.6.1.4.1.9.1.{i}"), "value": "x".repeat(40) }))
+            .collect();
+        let trap = json!({
+            "sourceIpAddress": "10.0.0.9",
+            "trapOid": "1.3.6.1.4.1.9.9.41.2.0.1",
+            "snmpVersion": "2c",
+            "varbinds": varbinds
+        });
+        let row = build_snmp_trap_log_row(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Some(&core_switch(Uuid::new_v4())),
+            &trap,
+            Utc::now(),
+        );
+        let attributes = row["attributes"].as_object().cloned().unwrap_or_default();
+        assert!(attributes.keys().all(|key| !key.starts_with("event.")));
+        assert_eq!(text(&row, "network.interface.name"), None);
+        assert_eq!(text(&row, "snmpTrap.varbindCount"), Some("500"));
+        assert_eq!(
+            text(&row, "snmpTrap.varbinds").map(str::len),
+            Some(MAX_TRAP_VARBINDS_JSON_LENGTH)
+        );
+        assert_eq!(
+            row["body"],
+            "SNMP trap 1.3.6.1.4.1.9.9.41.2.0.1 received from 10.0.0.9"
+        );
+    }
+
+    #[test]
+    fn who_sent_a_trap_is_kept_only_as_what_it_can_be() {
+        let trap = json!({
+            "sourceIpAddress": "10.0.0.1",
+            "trapOid": "1.3.6.1.4.1.8072.4.0.1",
+            "snmpVersion": "3",
+            "isInform": false,
+            "securityName": format!("ops\u{7}user{}", "u".repeat(40)),
+            "securityLevel": " AUTHPRIV ",
+            "engineId": "0x80:00:1f:88:04",
+            "contextName": "vrf\nprod"
+        });
+        let row = build_snmp_trap_log_row(Uuid::new_v4(), Uuid::new_v4(), None, &trap, Utc::now());
+        assert_eq!(text(&row, "snmpTrap.isInform"), None);
+        let name = text(&row, "snmpTrap.securityName").unwrap_or_default();
+        assert_eq!(name.chars().count(), MAX_SNMP_USER_NAME_LENGTH);
+        assert!(name.starts_with("ops?user"));
+        assert_eq!(text(&row, "snmpTrap.securityLevel"), Some("authPriv"));
+        assert_eq!(text(&row, "snmpTrap.engineId"), Some("80001F8804"));
+        assert_eq!(text(&row, "snmpTrap.contextName"), Some("vrf?prod"));
+
+        for (level, engine_id) in [("authNone", "80:00"), ("", "0xZZ00112233"), ("x", "123")] {
+            let odd = json!({
+                "sourceIpAddress": "10.0.0.1",
+                "trapOid": "1.3.6.1.4.1.8072.4.0.1",
+                "securityLevel": level,
+                "engineId": engine_id
+            });
+            let row =
+                build_snmp_trap_log_row(Uuid::new_v4(), Uuid::new_v4(), None, &odd, Utc::now());
+            assert_eq!(text(&row, "snmpTrap.securityLevel"), None, "{level}");
+            assert_eq!(text(&row, "snmpTrap.engineId"), None, "{engine_id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn enrich_trap_interface_name_reads_rmon_alarm_variable_oid() {
+        if let Ok(closed_pool) = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")
+        {
+            closed_pool.close().await;
+            let mut trap = json!({
+                "sourceIpAddress": "10.0.0.1",
+                "trapOid": "1.3.6.1.2.1.16.0.1",
+                "varbinds": [
+                    { "oid": "1.3.6.1.2.1.16.3.1.1.3.1", "value": "1.3.6.1.2.1.2.2.1.14.7" }
+                ]
+            });
+            enrich_trap_interface_name(&closed_pool, Uuid::new_v4(), &mut trap).await;
+            // Closed pool returns Err, so interfaceName stays unset without failing.
+            assert!(trap.get("interfaceName").is_none());
+        }
+    }
+}

@@ -1,5 +1,6 @@
 import { HomeCounts } from "./HomeOverviewData";
 import { getHomeListRoute } from "./HomeListRoute";
+import { HomeOwnerFacets } from "./HomeOwnerFilter";
 import AppLink from "../AppLink/AppLink";
 import { getSlosAtRiskQueryParams } from "../Slo/SloListFacetRoute";
 import PageMap from "../../Utils/PageMap";
@@ -29,12 +30,19 @@ import React, { FunctionComponent, ReactElement } from "react";
  * A cell of a product switched off on the server (#6815) is left out, and
  * the others share the row: a server with Monitoring and status pages shows
  * incidents, monitors and maintenance, not alerts or SLOs.
+ *
+ * While Home is filtered by owner (#12701), a cell opens its list with the
+ * list's Owner chip set to the same people and teams, so the list shows what
+ * the cell counted - except a cell that says nothing is set up, which opens
+ * the whole list to create the first one.
  */
 
 export interface ComponentProps {
   // Null while the first load is in flight.
   counts: HomeCounts | null;
   isLoading: boolean;
+  // Home's owner filter, for the lists the cells open (#12701).
+  ownerFacets?: HomeOwnerFacets | null | undefined;
 }
 
 /*
@@ -362,8 +370,8 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
                 <div className="break-words text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
                   {translator.translateText(definition.label)}
                 </div>
-                <div className="mt-2 h-7 w-12 animate-pulse rounded bg-gray-100"></div>
-                <div className="mt-2 h-4 w-24 animate-pulse rounded bg-gray-100"></div>
+                <div className="mt-2 h-7 w-12 motion-safe:animate-pulse rounded bg-gray-100"></div>
+                <div className="mt-2 h-4 w-24 motion-safe:animate-pulse rounded bg-gray-100"></div>
               </div>
             );
           }
@@ -371,8 +379,12 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
           return (
             <AppLink
               key={tile.key}
-              to={getHomeListRoute(tile.pageMap, tile.linkQuery)}
-              className={`group relative ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
+              to={getHomeListRoute(
+                tile.pageMap,
+                tile.linkQuery,
+                tile.tone === StatTileTone.NotSetUp ? null : props.ownerFacets,
+              )}
+              className={`group relative ${CELL_ROWS} ${TOP_ACCENT_CLASS_NAME[tile.tone]} bg-white px-5 py-4 transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${spanClassName}`}
             >
               <span
                 aria-hidden="true"
@@ -380,13 +392,13 @@ const OverviewStats: FunctionComponent<ComponentProps> = (
               >
                 <Icon
                   icon={IconProp.ChevronRight}
-                  className="h-3.5 w-3.5 text-gray-400 transition-transform group-hover:translate-x-0.5"
+                  className="h-3.5 w-3.5 text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none group-hover:translate-x-0.5 [&:dir(rtl)]:group-hover:-translate-x-0.5"
                 />
               </span>
               <div
                 data-testid={`home-stat-${tile.key}-tile`}
                 data-tone={tile.tone}
-                className={`${CELL_ROWS} min-w-0`}
+                className={`${CELL_ROWS} min-w-0 ou-animate-fade-in`}
               >
                 <div className="break-words pe-5 text-xs font-medium uppercase leading-4 tracking-wide text-gray-500">
                   {translator.translateText(tile.label)}

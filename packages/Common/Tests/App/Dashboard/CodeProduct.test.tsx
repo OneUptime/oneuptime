@@ -300,20 +300,23 @@ describe("the navbar names Code as the product on every Code page", () => {
     expect(screen.queryByText("Home")).not.toBeInTheDocument();
   });
 
-  test.each([
-    // Named as the panel and the page they open (#7474).
-    ["Ask AI", "ai/chat", "Ask AI"],
-    ["AI Insights", "ai/insights", "AI Insights"],
-  ])(
-    "while the AI pages keep their own item (%s)",
-    (_page: string, path: string, product: string) => {
-      goTo(`/dashboard/${PROJECT_ID}/${path}`);
-      renderNavbar();
+  test("while AI Insights keeps its own navbar item, and /ai/chat does not claim Code", () => {
+    goTo(`/dashboard/${PROJECT_ID}/ai/insights`);
+    renderNavbar();
 
-      expect(screen.getByRole("button", { name: product })).toBeVisible();
-      expect(
-        screen.queryByRole("button", { name: "Code" }),
-      ).not.toBeInTheDocument();
-    },
-  );
+    expect(screen.getByRole("button", { name: "AI Insights" })).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Code" }),
+    ).not.toBeInTheDocument();
+
+    cleanup();
+
+    // Ask AI lives permanently in the header rather than as a Products item.
+    goTo(`/dashboard/${PROJECT_ID}/ai/chat`);
+    renderNavbar();
+
+    expect(
+      screen.queryByRole("button", { name: "Code" }),
+    ).not.toBeInTheDocument();
+  });
 });

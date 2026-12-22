@@ -72,6 +72,7 @@ export const DATA_SECURITY_MENU: Array<DataSecurityMenuSection> = [
         page: PageMap.DATA_SECURITY_OVERVIEW,
         title: "Overview",
         icon: IconProp.ChartBar,
+        activePages: [PageMap.DATA_SECURITY],
       },
       {
         page: PageMap.DATA_SECURITY_STORES,

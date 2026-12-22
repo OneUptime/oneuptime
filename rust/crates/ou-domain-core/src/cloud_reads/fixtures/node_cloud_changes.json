@@ -1,0 +1,2862 @@
+{
+ "now": "2026-12-18T10:07:30.000Z",
+ "entries": [
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-1",
+    "operation": "ec2:RunInstances",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "ec2:RunInstances on i-0abc",
+    "description": "alice ran ec2:RunInstances in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:RunInstances",
+     "oneuptime.cloud.event_id": "e-1",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-1",
+    "operation": "ec2:RunInstances",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "ec2:RunInstances on web-1",
+    "description": "alice ran ec2:RunInstances in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:RunInstances",
+     "oneuptime.cloud.event_id": "e-1",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-2",
+    "operation": "ec2:RunInstances",
+    "actor": "",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": true
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "Failed: ec2:RunInstances on i-0abc",
+    "description": "Someone tried to run ec2:RunInstances in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:RunInstances",
+     "oneuptime.cloud.event_id": "e-2",
+     "oneuptime.change.status": "failed",
+     "cloud.region": "eu-west-1",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-2",
+    "operation": "ec2:RunInstances",
+    "actor": "",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": true
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "Failed: ec2:RunInstances on web-1",
+    "description": "Someone tried to run ec2:RunInstances in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:RunInstances",
+     "oneuptime.cloud.event_id": "e-2",
+     "oneuptime.change.status": "failed",
+     "cloud.region": "eu-west-1",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-3",
+    "operation": "ec2:RunInstances",
+    "actor": "alice",
+    "resources": [],
+    "failed": false
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "ec2:RunInstances",
+    "description": "alice ran ec2:RunInstances in account 123456789012.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:RunInstances",
+     "oneuptime.cloud.event_id": "e-3",
+     "oneuptime.change.status": "succeeded",
+     "oneuptime.cloud.actor": "alice"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-3",
+    "operation": "ec2:RunInstances",
+    "actor": "alice",
+    "resources": [],
+    "failed": false
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "ec2:RunInstances on web-1",
+    "description": "alice ran ec2:RunInstances in account 123456789012.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:RunInstances",
+     "oneuptime.cloud.event_id": "e-3",
+     "oneuptime.change.status": "succeeded",
+     "oneuptime.cloud.actor": "alice",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-4",
+    "operation": "lambda:UpdateFunctionCode20150331v2",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false,
+    "grantsAccess": true,
+    "changesPosture": false
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "deployment",
+    "title": "lambda:UpdateFunctionCode20150331v2 on i-0abc",
+    "description": "alice ran lambda:UpdateFunctionCode20150331v2 in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "lambda:UpdateFunctionCode20150331v2",
+     "oneuptime.cloud.event_id": "e-4",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc",
+     "oneuptime.cloud.grants_access": "true",
+     "oneuptime.cloud.changes_posture": "false"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-4",
+    "operation": "lambda:UpdateFunctionCode20150331v2",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false,
+    "grantsAccess": true,
+    "changesPosture": false
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "deployment",
+    "title": "lambda:UpdateFunctionCode20150331v2 on web-1",
+    "description": "alice ran lambda:UpdateFunctionCode20150331v2 in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "lambda:UpdateFunctionCode20150331v2",
+     "oneuptime.cloud.event_id": "e-4",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc",
+     "oneuptime.cloud.grants_access": "true",
+     "oneuptime.cloud.changes_posture": "false",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-5",
+    "operation": "autoscaling:SetDesiredCapacity",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "r-0"
+     },
+     {
+      "id": "r-1"
+     },
+     {
+      "id": "r-2"
+     },
+     {
+      "id": "r-3"
+     },
+     {
+      "id": "r-4"
+     },
+     {
+      "id": "r-5"
+     },
+     {
+      "id": "r-6"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "scaling",
+    "title": "autoscaling:SetDesiredCapacity on r-0",
+    "description": "alice ran autoscaling:SetDesiredCapacity in account 123456789012 (eu-west-1), on r-0, r-1, r-2, r-3, r-4.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "autoscaling:SetDesiredCapacity",
+     "oneuptime.cloud.event_id": "e-5",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "r-0",
+     "oneuptime.cloud.resource_ids": "r-0\nr-1\nr-2\nr-3\nr-4\nr-5\nr-6"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-5",
+    "operation": "autoscaling:SetDesiredCapacity",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "r-0"
+     },
+     {
+      "id": "r-1"
+     },
+     {
+      "id": "r-2"
+     },
+     {
+      "id": "r-3"
+     },
+     {
+      "id": "r-4"
+     },
+     {
+      "id": "r-5"
+     },
+     {
+      "id": "r-6"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "scaling",
+    "title": "autoscaling:SetDesiredCapacity on web-1",
+    "description": "alice ran autoscaling:SetDesiredCapacity in account 123456789012 (eu-west-1), on r-0, r-1, r-2, r-3, r-4.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "autoscaling:SetDesiredCapacity",
+     "oneuptime.cloud.event_id": "e-5",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "r-0",
+     "oneuptime.cloud.resource_ids": "r-0\nr-1\nr-2\nr-3\nr-4\nr-5\nr-6",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-6",
+    "operation": "codedeploy:StopDeployment Rollback",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "rollback",
+    "title": "codedeploy:StopDeployment Rollback on i-0abc",
+    "description": "alice ran codedeploy:StopDeployment Rollback in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "codedeploy:StopDeployment Rollback",
+     "oneuptime.cloud.event_id": "e-6",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-6",
+    "operation": "codedeploy:StopDeployment Rollback",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "rollback",
+    "title": "codedeploy:StopDeployment Rollback on web-1",
+    "description": "alice ran codedeploy:StopDeployment Rollback in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "codedeploy:StopDeployment Rollback",
+     "oneuptime.cloud.event_id": "e-6",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "azure",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-7",
+    "operation": "Microsoft.Web/sites/deployments/write",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "deployment",
+    "title": "Microsoft.Web/sites/deployments/write on i-0abc",
+    "description": "alice ran Microsoft.Web/sites/deployments/write in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "azure",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "Microsoft.Web/sites/deployments/write",
+     "oneuptime.cloud.event_id": "e-7",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "azure",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-7",
+    "operation": "Microsoft.Web/sites/deployments/write",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "deployment",
+    "title": "Microsoft.Web/sites/deployments/write on web-1",
+    "description": "alice ran Microsoft.Web/sites/deployments/write in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "azure",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "Microsoft.Web/sites/deployments/write",
+     "oneuptime.cloud.event_id": "e-7",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-8",
+    "operation": "  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  ",
+    "actor": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx on i-0abc",
+    "description": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy ran   xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx   in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+     "oneuptime.cloud.event_id": "e-8",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-8",
+    "operation": "  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  ",
+    "actor": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx on web-1",
+    "description": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy ran   xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx   in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+     "oneuptime.cloud.event_id": "e-8",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "health",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "",
+    "time": "2026-12-18T09:57:30.000Z",
+    "eventId": "h-1",
+    "operation": "AWS_EC2_INSTANCE_SCHEDULED_RETIREMENT",
+    "actor": "",
+    "resources": [],
+    "failed": false,
+    "title": "AWS Health: EC2 instance scheduled retirement (open)",
+    "description": "The instance is scheduled for retirement."
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T09:57:30.000Z",
+    "eventType": "provider-event",
+    "title": "AWS Health: EC2 instance scheduled retirement (open)",
+    "description": "The instance is scheduled for retirement.",
+    "attributes": {
+     "oneuptime.change.source": "cloud-health",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "AWS_EC2_INSTANCE_SCHEDULED_RETIREMENT",
+     "oneuptime.cloud.event_id": "h-1"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "health",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "",
+    "time": "2026-12-18T09:57:30.000Z",
+    "eventId": "h-1",
+    "operation": "AWS_EC2_INSTANCE_SCHEDULED_RETIREMENT",
+    "actor": "",
+    "resources": [],
+    "failed": false,
+    "title": "AWS Health: EC2 instance scheduled retirement (open)",
+    "description": "The instance is scheduled for retirement."
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T09:57:30.000Z",
+    "eventType": "provider-event",
+    "title": "AWS Health: EC2 instance scheduled retirement (open)",
+    "description": "The instance is scheduled for retirement.",
+    "attributes": {
+     "oneuptime.change.source": "cloud-health",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "AWS_EC2_INSTANCE_SCHEDULED_RETIREMENT",
+     "oneuptime.cloud.event_id": "h-1",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "health",
+    "provider": "gcp",
+    "accountId": "p-1",
+    "region": "",
+    "time": "2026-12-18T09:57:30.000Z",
+    "eventId": "h-2",
+    "operation": "INCIDENT",
+    "actor": "",
+    "resources": [
+     {
+      "id": "//compute.googleapis.com/x"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T09:57:30.000Z",
+    "eventType": "provider-event",
+    "title": "INCIDENT",
+    "description": "INCIDENT, published by the cloud provider for account p-1.",
+    "attributes": {
+     "oneuptime.change.source": "cloud-health",
+     "cloud.provider": "gcp",
+     "cloud.account.id": "p-1",
+     "oneuptime.cloud.operation": "INCIDENT",
+     "oneuptime.cloud.event_id": "h-2",
+     "cloud.resource_id": "//compute.googleapis.com/x",
+     "oneuptime.cloud.resource_ids": "//compute.googleapis.com/x"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "health",
+    "provider": "gcp",
+    "accountId": "p-1",
+    "region": "",
+    "time": "2026-12-18T09:57:30.000Z",
+    "eventId": "h-2",
+    "operation": "INCIDENT",
+    "actor": "",
+    "resources": [
+     {
+      "id": "//compute.googleapis.com/x"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T09:57:30.000Z",
+    "eventType": "provider-event",
+    "title": "INCIDENT",
+    "description": "INCIDENT, published by the cloud provider for account p-1.",
+    "attributes": {
+     "oneuptime.change.source": "cloud-health",
+     "cloud.provider": "gcp",
+     "cloud.account.id": "p-1",
+     "oneuptime.cloud.operation": "INCIDENT",
+     "oneuptime.cloud.event_id": "h-2",
+     "cloud.resource_id": "//compute.googleapis.com/x",
+     "oneuptime.cloud.resource_ids": "//compute.googleapis.com/x",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:30.000Z",
+    "eventId": "e-9",
+    "operation": "ec2:RunInstances",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false,
+    "title": "ignored",
+    "description": "ignored"
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:06:30.000Z",
+    "eventType": "config-change",
+    "title": "ec2:RunInstances on i-0abc",
+    "description": "alice ran ec2:RunInstances in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:RunInstances",
+     "oneuptime.cloud.event_id": "e-9",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:30.000Z",
+    "eventId": "e-9",
+    "operation": "ec2:RunInstances",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false,
+    "title": "ignored",
+    "description": "ignored"
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:06:30.000Z",
+    "eventType": "config-change",
+    "title": "ec2:RunInstances on web-1",
+    "description": "alice ran ec2:RunInstances in account 123456789012 (eu-west-1), on i-0abc.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:RunInstances",
+     "oneuptime.cloud.event_id": "e-9",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-0abc",
+     "oneuptime.cloud.resource_ids": "i-0abc",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-10",
+    "operation": "ec2:ModifyInstanceAttribute",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-1\r\nwith break"
+     },
+     {
+      "id": "I-1\r\nWITH BREAK"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": false,
+   "withAccount": false,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "ec2:ModifyInstanceAttribute on i-1\r\nwith break",
+    "description": "alice ran ec2:ModifyInstanceAttribute in account 123456789012 (eu-west-1), on i-1\r\nwith break, I-1\r\nWITH BREAK.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:ModifyInstanceAttribute",
+     "oneuptime.cloud.event_id": "e-10",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-1\r\nwith break",
+     "oneuptime.cloud.resource_ids": "i-1 with break"
+    }
+   }
+  },
+  {
+   "change": {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventId": "e-10",
+    "operation": "ec2:ModifyInstanceAttribute",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-1\r\nwith break"
+     },
+     {
+      "id": "I-1\r\nWITH BREAK"
+     }
+    ],
+    "failed": false
+   },
+   "withResource": true,
+   "withAccount": true,
+   "entry": {
+    "time": "2026-12-18T10:02:30.000Z",
+    "eventType": "config-change",
+    "title": "ec2:ModifyInstanceAttribute on web-1",
+    "description": "alice ran ec2:ModifyInstanceAttribute in account 123456789012 (eu-west-1), on i-1\r\nwith break, I-1\r\nWITH BREAK.",
+    "attributes": {
+     "oneuptime.change.source": "cloud",
+     "cloud.provider": "aws",
+     "cloud.account.id": "123456789012",
+     "oneuptime.cloud.operation": "ec2:ModifyInstanceAttribute",
+     "oneuptime.cloud.event_id": "e-10",
+     "oneuptime.change.status": "succeeded",
+     "cloud.region": "eu-west-1",
+     "oneuptime.cloud.actor": "alice",
+     "cloud.resource_id": "i-1\r\nwith break",
+     "oneuptime.cloud.resource_ids": "i-1 with break",
+     "oneuptime.resource.type": "CloudResource",
+     "oneuptime.resource.id": "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+     "oneuptime.cloud.resource_name": "web-1",
+     "oneuptime.cloud_account.id": "0b6f4a6e-7d0a-4b8e-9d3c-1f2e3d4c5b6a"
+    }
+   }
+  }
+ ],
+ "classify": [
+  [
+   "ec2:RunInstances",
+   "change",
+   "config-change"
+  ],
+  [
+   "ec2:RunInstances",
+   "change",
+   "config-change"
+  ],
+  [
+   "ec2:RunInstances",
+   "change",
+   "config-change"
+  ],
+  [
+   "lambda:UpdateFunctionCode20150331v2",
+   "change",
+   "deployment"
+  ],
+  [
+   "autoscaling:SetDesiredCapacity",
+   "change",
+   "scaling"
+  ],
+  [
+   "codedeploy:StopDeployment Rollback",
+   "change",
+   "rollback"
+  ],
+  [
+   "Microsoft.Web/sites/deployments/write",
+   "change",
+   "deployment"
+  ],
+  [
+   "  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx  ",
+   "change",
+   "config-change"
+  ],
+  [
+   "AWS_EC2_INSTANCE_SCHEDULED_RETIREMENT",
+   "health",
+   "provider-event"
+  ],
+  [
+   "INCIDENT",
+   "health",
+   "provider-event"
+  ],
+  [
+   "ec2:RunInstances",
+   "change",
+   "config-change"
+  ],
+  [
+   "ec2:ModifyInstanceAttribute",
+   "change",
+   "config-change"
+  ]
+ ],
+ "resourceIds": {
+  "change": {
+   "kind": "change",
+   "provider": "aws",
+   "accountId": "123456789012",
+   "region": "eu-west-1",
+   "time": "2026-12-18T10:02:30.000Z",
+   "eventId": "e-1",
+   "operation": "ec2:RunInstances",
+   "actor": "alice",
+   "resources": [
+    {
+     "id": "  Arn:Res/0  "
+    },
+    {
+     "id": "  Arn:Res/1  "
+    },
+    {
+     "id": "  Arn:Res/2  "
+    },
+    {
+     "id": "  Arn:Res/3  "
+    },
+    {
+     "id": "  Arn:Res/4  "
+    },
+    {
+     "id": "  Arn:Res/5  "
+    },
+    {
+     "id": "  Arn:Res/6  "
+    },
+    {
+     "id": "  Arn:Res/7  "
+    },
+    {
+     "id": "  Arn:Res/8  "
+    },
+    {
+     "id": "  Arn:Res/9  "
+    },
+    {
+     "id": "  Arn:Res/10  "
+    },
+    {
+     "id": "  Arn:Res/11  "
+    },
+    {
+     "id": "  Arn:Res/12  "
+    },
+    {
+     "id": "  Arn:Res/13  "
+    },
+    {
+     "id": "  Arn:Res/14  "
+    },
+    {
+     "id": "  Arn:Res/15  "
+    },
+    {
+     "id": "  Arn:Res/16  "
+    },
+    {
+     "id": "  Arn:Res/17  "
+    },
+    {
+     "id": "  Arn:Res/18  "
+    },
+    {
+     "id": "  Arn:Res/19  "
+    },
+    {
+     "id": "  Arn:Res/20  "
+    },
+    {
+     "id": "  Arn:Res/21  "
+    },
+    {
+     "id": "  Arn:Res/0  "
+    },
+    {
+     "id": "  Arn:Res/1  "
+    },
+    {
+     "id": "  Arn:Res/2  "
+    },
+    {
+     "id": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+    }
+   ],
+   "failed": false
+  },
+  "ids": "arn:res/0\narn:res/1\narn:res/2\narn:res/3\narn:res/4\narn:res/5\narn:res/6\narn:res/7\narn:res/8\narn:res/9\narn:res/10\narn:res/11\narn:res/12\narn:res/13\narn:res/14\narn:res/15\narn:res/16\narn:res/17\narn:res/18\narn:res/19"
+ },
+ "index": {
+  "rows": [
+   {
+    "id": "00000000-0000-0000-0000-000000000001",
+    "name": "web-1",
+    "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:instance/i-0abc",
+    "type": "AWS::EC2::Instance"
+   },
+   {
+    "id": "00000000-0000-0000-0000-000000000002",
+    "name": "web",
+    "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:subnet/web",
+    "type": "AWS::EC2::Subnet"
+   },
+   {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "name": "web",
+    "providerResourceId": "arn:aws:ec2:eu-west-1:123456789012:instance/web",
+    "type": "AWS::EC2::Instance"
+   },
+   {
+    "id": "00000000-0000-0000-0000-000000000004",
+    "name": "vm-1",
+    "providerResourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/VM-1",
+    "type": "Microsoft.Compute/virtualMachines"
+   },
+   {
+    "id": "00000000-0000-0000-0000-000000000005",
+    "name": "gce",
+    "providerResourceId": "//compute.googleapis.com/projects/p/zones/z/instances/web-1",
+    "type": "compute.googleapis.com/Instance"
+   },
+   {
+    "id": "00000000-0000-0000-0000-000000000006",
+    "name": "",
+    "providerResourceId": "  ",
+    "type": "x"
+   },
+   {
+    "id": "00000000-0000-0000-0000-000000000007",
+    "name": "trailing",
+    "providerResourceId": "arn:aws:s3:::bucket/",
+    "type": "AWS::S3::Bucket"
+   }
+  ],
+  "finds": [
+   [
+    {
+     "id": "arn:aws:ec2:eu-west-1:123456789012:instance/i-0abc"
+    },
+    "00000000-0000-0000-0000-000000000001"
+   ],
+   [
+    {
+     "id": "I-0ABC",
+     "type": "AWS::EC2::Instance"
+    },
+    "00000000-0000-0000-0000-000000000001"
+   ],
+   [
+    {
+     "id": "i-0abc"
+    },
+    "00000000-0000-0000-0000-000000000001"
+   ],
+   [
+    {
+     "id": "web"
+    },
+    null
+   ],
+   [
+    {
+     "id": "web",
+     "type": "AWS::EC2::Subnet"
+    },
+    "00000000-0000-0000-0000-000000000002"
+   ],
+   [
+    {
+     "id": "web",
+     "type": "AWS::EC2::Instance"
+    },
+    "00000000-0000-0000-0000-000000000003"
+   ],
+   [
+    {
+     "id": "web",
+     "type": "AWS::Lambda::Function"
+    },
+    null
+   ],
+   [
+    {
+     "id": "/subscriptions/s/resourcegroups/rg/providers/microsoft.compute/virtualmachines/vm-1"
+    },
+    "00000000-0000-0000-0000-000000000004"
+   ],
+   [
+    {
+     "id": "projects/p/zones/z/instances/web-1"
+    },
+    "00000000-0000-0000-0000-000000000005"
+   ],
+   [
+    {
+     "id": "web-1"
+    },
+    "00000000-0000-0000-0000-000000000005"
+   ],
+   [
+    {
+     "id": "   "
+    },
+    null
+   ],
+   [
+    {
+     "id": "arn:aws:s3:::bucket/"
+    },
+    "00000000-0000-0000-0000-000000000007"
+   ],
+   [
+    {
+     "id": "bucket/"
+    },
+    null
+   ]
+  ]
+ },
+ "window": {
+  "steps": [
+   {
+    "name": "start-first",
+    "value": "2026-12-18T08:07:30.000Z",
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "keep-newest",
+    "value": [
+     "x1",
+     "x2"
+    ],
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:07:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "start-after",
+    "value": "2026-12-18T09:47:30.000Z",
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:07:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "keep-again",
+    "value": [
+     "x3"
+    ],
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:12:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "keep-oldest-busy",
+    "value": [
+     "g1",
+     "g2"
+    ],
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:12:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      },
+      "g": {
+       "g2": 1797586050000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     },
+     "changeResume": {
+      "g": "2026-12-18T09:27:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "start-resume",
+    "value": "2026-12-18T09:27:30.000Z",
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:12:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      },
+      "g": {
+       "g2": 1797586050000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     },
+     "changeResume": {
+      "g": "2026-12-18T09:27:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "keep-oldest-done",
+    "value": [
+     "g3"
+    ],
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:12:30.000Z",
+      "g": "2026-12-18T10:08:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "keep-look-back",
+    "value": [
+     "lb"
+    ],
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:12:30.000Z",
+      "g": "2026-12-18T10:08:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "health-start-none",
+    "value": "2026-12-17T10:07:30.000Z",
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:12:30.000Z",
+      "g": "2026-12-18T10:08:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "health-start-read",
+    "value": "2026-12-18T09:47:30.000Z",
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:12:30.000Z",
+      "g": "2026-12-18T10:08:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z",
+      "n": "2026-12-18T10:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "health-paused",
+    "value": [
+     true,
+     false,
+     false
+    ],
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z",
+      "a|r": "2026-12-18T10:12:30.000Z",
+      "g": "2026-12-18T10:08:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      },
+      "a|r": {
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "a": "2026-12-18T10:06:30.000Z",
+      "b": "2026-12-18T11:07:30.000Z",
+      "p": "2026-12-19T10:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z",
+      "n": "2026-12-18T10:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "forgotten",
+    "value": null,
+    "state": {
+     "changeCursors": {
+      "a|r": "2026-12-18T10:12:30.000Z",
+      "g": "2026-12-18T10:08:30.000Z"
+     },
+     "recentChanges": {
+      "a|r": {
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "b": "2026-12-18T11:07:30.000Z",
+      "p": "2026-12-19T10:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "n": "2026-12-18T10:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "restored-unwritten",
+    "value": null,
+    "state": {
+     "changeCursors": {
+      "a|r": "2026-12-18T10:12:30.000Z",
+      "g": "2026-12-18T10:08:30.000Z"
+     },
+     "recentChanges": {
+      "a|r": {
+       "w1": 1797588570000,
+       "x3": 1797588510000,
+       "x2": 1797588330000,
+       "x1": 1797588270000
+      }
+     },
+     "healthPausedAccounts": {
+      "b": "2026-12-18T11:07:30.000Z",
+      "p": "2026-12-19T10:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "n": "2026-12-18T10:07:30.000Z"
+     }
+    }
+   },
+   {
+    "name": "restored-all",
+    "value": null,
+    "state": {
+     "changeCursors": {
+      "old|place": "2026-12-17T04:07:30.000Z"
+     },
+     "recentChanges": {
+      "old|place": {
+       "gone": 1797480450000
+      }
+     },
+     "healthPausedAccounts": {
+      "b": "2026-12-18T11:07:30.000Z",
+      "p": "2026-12-19T10:07:30.000Z"
+     },
+     "accountHealthReadAt": {
+      "z": "2026-12-17T08:07:30.000Z"
+     }
+    }
+   }
+  ],
+  "kept": 201
+ },
+ "trails": [
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "RunInstances",
+    "EventSource": "ec2.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"awsRegion\":\"eu-west-2\",\"userIdentity\":{\"arn\":\"arn:aws:iam::1:user/alice\"}}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-2",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": "ec2:RunInstances",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "RunInstances",
+    "EventSource": "ec2.amazonaws.com",
+    "EventTime": "2026-12-18T10:00:00Z",
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "not json"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:00:00.000Z",
+    "eventId": "t-1",
+    "operation": "ec2:RunInstances",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "AssumeRole",
+    "EventSource": "sts.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"awsRegion\":\"eu-west-2\",\"userIdentity\":{\"arn\":\"arn:aws:iam::1:user/alice\"}}"
+   },
+   null
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "CreateTags",
+    "EventSource": "ec2.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"awsRegion\":\"eu-west-2\",\"userIdentity\":{\"arn\":\"arn:aws:iam::1:user/alice\"}}"
+   },
+   null
+  ],
+  [
+   {
+    "EventId": "",
+    "EventName": "RunInstances",
+    "EventSource": "ec2.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"awsRegion\":\"eu-west-2\",\"userIdentity\":{\"arn\":\"arn:aws:iam::1:user/alice\"}}"
+   },
+   null
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "RunInstances",
+    "EventSource": "ec2.amazonaws.com",
+    "EventTime": "yesterday",
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"awsRegion\":\"eu-west-2\",\"userIdentity\":{\"arn\":\"arn:aws:iam::1:user/alice\"}}"
+   },
+   null
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "RunInstances",
+    "EventSource": "ec2.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"errorCode\":\"AccessDenied\"}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": "ec2:RunInstances",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": true
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "ModifyDBSnapshotAttribute",
+    "EventSource": "rds.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"requestParameters\":{\"AttributeName\":\"restore\",\"ValuesToAdd\":[\"all\"]}}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": "rds:ModifyDBSnapshotAttribute",
+    "actor": "alice",
+    "grantsAccess": true,
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "ModifyDBClusterSnapshotAttribute",
+    "EventSource": "rds.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"requestParameters\":{\"attributeName\":\"restore\",\"valuesToRemove\":\"123456789012\"}}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": "rds:ModifyDBClusterSnapshotAttribute",
+    "actor": "alice",
+    "grantsAccess": false,
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "ModifyDBSnapshotAttribute",
+    "EventSource": "rds.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"requestParameters\":{\"attributeName\":\"other\",\"valuesToAdd\":[\"all\"]}}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": "rds:ModifyDBSnapshotAttribute",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "ModifyDBSnapshotAttribute",
+    "EventSource": "rds.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"requestParameters\":{\"valuesToAdd\":[\" \"],\"valuesToRemove\":[]}}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": "rds:ModifyDBSnapshotAttribute",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "UpdateTable",
+    "EventSource": "dynamodb.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"requestParameters\":{\"tableName\":\"t\",\"sSESpecification\":{\"enabled\":true}}}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": "dynamodb:UpdateTable",
+    "actor": "alice",
+    "changesPosture": true,
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "UpdateTable",
+    "EventSource": "dynamodb.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"requestParameters\":{\"tableName\":\"t\",\"billingMode\":\"PAY_PER_REQUEST\",\"StreamSpecification\":null}}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": "dynamodb:UpdateTable",
+    "actor": "alice",
+    "changesPosture": false,
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "UpdateTable",
+    "EventSource": "dynamodb.amazonaws.com",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"requestParameters\":{}}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-1",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": "dynamodb:UpdateTable",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "EventId": "t-1",
+    "EventName": "Odd",
+    "EventSource": "",
+    "EventTime": 1797588389.5,
+    "Username": "alice",
+    "Resources": [
+     {
+      "ResourceType": "AWS::EC2::Instance",
+      "ResourceName": "i-0abc"
+     },
+     {
+      "ResourceName": "  "
+     }
+    ],
+    "CloudTrailEvent": "{\"awsRegion\":\"eu-west-2\",\"userIdentity\":{\"arn\":\"arn:aws:iam::1:user/alice\"}}"
+   },
+   {
+    "kind": "change",
+    "provider": "aws",
+    "accountId": "123456789012",
+    "region": "eu-west-2",
+    "time": "2026-12-18T10:06:29.500Z",
+    "eventId": "t-1",
+    "operation": ":Odd",
+    "actor": "alice",
+    "resources": [
+     {
+      "id": "i-0abc",
+      "type": "AWS::EC2::Instance"
+     }
+    ],
+    "failed": false
+   }
+  ]
+ ],
+ "healthCodes": [
+  [
+   "AWS_EC2_INSTANCE_SCHEDULED_RETIREMENT",
+   "EC2 instance scheduled retirement"
+  ],
+  [
+   "AWS_RDS_MAINTENANCE_SCHEDULED",
+   "RDS maintenance scheduled"
+  ],
+  [
+   "EC2_OPERATIONAL_ISSUE",
+   "EC2 operational issue"
+  ],
+  [
+   "AWS",
+   "AWS"
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   "__",
+   "__"
+  ],
+  [
+   "AWS_LAMBDA",
+   "LAMBDA"
+  ]
+ ],
+ "activities": [
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "Administrative"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": {
+     "value": "Microsoft.Compute/virtualMachines/write",
+     "localizedValue": "Create or Update Virtual Machine"
+    },
+    "caller": "bob@example.com"
+   },
+   {
+    "provider": "azure",
+    "accountId": "s",
+    "region": "",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "a-1",
+    "resources": [
+     {
+      "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1"
+     }
+    ],
+    "kind": "change",
+    "operation": "Microsoft.Compute/virtualMachines/write",
+    "actor": "bob@example.com",
+    "failed": false
+   }
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "Administrative"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Failed"
+    },
+    "operationName": {
+     "value": "Microsoft.Compute/virtualMachines/write",
+     "localizedValue": "Create or Update Virtual Machine"
+    },
+    "caller": "bob@example.com"
+   },
+   {
+    "provider": "azure",
+    "accountId": "s",
+    "region": "",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "a-1",
+    "resources": [
+     {
+      "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1"
+     }
+    ],
+    "kind": "change",
+    "operation": "Microsoft.Compute/virtualMachines/write",
+    "actor": "bob@example.com",
+    "failed": true
+   }
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "Administrative"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Started"
+    },
+    "operationName": {
+     "value": "Microsoft.Compute/virtualMachines/write",
+     "localizedValue": "Create or Update Virtual Machine"
+    },
+    "caller": "bob@example.com"
+   },
+   null
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "Administrative"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": {
+     "value": "Microsoft.Storage/storageAccounts/listKeys/action"
+    },
+    "caller": "bob@example.com"
+   },
+   null
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "Administrative"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": "Microsoft.Web/sites/read",
+    "caller": "bob@example.com"
+   },
+   null
+  ],
+  [
+   {
+    "eventDataId": "",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "Administrative"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": {
+     "value": "Microsoft.Compute/virtualMachines/write",
+     "localizedValue": "Create or Update Virtual Machine"
+    },
+    "caller": "bob@example.com"
+   },
+   null
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": "ServiceHealth",
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": {
+     "value": "Microsoft.Compute/virtualMachines/write",
+     "localizedValue": "Create or Update Virtual Machine"
+    },
+    "caller": "bob@example.com",
+    "properties": {
+     "title": "Virtual Machines - West Europe",
+     "incidentType": "Incident",
+     "stage": "Active",
+     "trackingId": "ABC-123"
+    }
+   },
+   {
+    "provider": "azure",
+    "accountId": "s",
+    "region": "",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "a-1",
+    "resources": [],
+    "kind": "health",
+    "operation": "ServiceHealth Incident",
+    "actor": "",
+    "failed": false,
+    "title": "Azure Service Health: Virtual Machines - West Europe (Active)",
+    "description": "Incident published by Azure, tracking id ABC-123, stage Active."
+   }
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "ServiceHealth"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": {
+     "value": "x",
+     "localizedValue": "Health Event Activated"
+    },
+    "caller": "bob@example.com",
+    "properties": {}
+   },
+   {
+    "provider": "azure",
+    "accountId": "s",
+    "region": "",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "a-1",
+    "resources": [],
+    "kind": "health",
+    "operation": "ServiceHealth",
+    "actor": "",
+    "failed": false,
+    "title": "Azure Service Health: Health Event Activated",
+    "description": "Published by Azure."
+   }
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "ResourceHealth"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": {
+     "value": "Microsoft.Compute/virtualMachines/write",
+     "localizedValue": "Create or Update Virtual Machine"
+    },
+    "caller": "bob@example.com",
+    "properties": {
+     "currentHealthStatus": "Unavailable",
+     "previousHealthStatus": "Available",
+     "cause": "PlatformInitiated",
+     "title": "Your VM is down... "
+    }
+   },
+   {
+    "provider": "azure",
+    "accountId": "s",
+    "region": "",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "a-1",
+    "resources": [
+     {
+      "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1"
+     }
+    ],
+    "kind": "health",
+    "operation": "ResourceHealth Unavailable",
+    "actor": "",
+    "failed": false,
+    "title": "Azure Resource Health: Available → Unavailable",
+    "description": "Your VM is down. Azure caused it."
+   }
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "ResourceHealth"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": {
+     "value": "Microsoft.Compute/virtualMachines/write",
+     "localizedValue": "Create or Update Virtual Machine"
+    },
+    "caller": "bob@example.com",
+    "properties": {
+     "cause": "UserInitiated"
+    }
+   },
+   {
+    "provider": "azure",
+    "accountId": "s",
+    "region": "",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "a-1",
+    "resources": [
+     {
+      "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1"
+     }
+    ],
+    "kind": "health",
+    "operation": "ResourceHealth changed",
+    "actor": "",
+    "failed": false,
+    "title": "Azure Resource Health: changed",
+    "description": "Someone with access caused it."
+   }
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "ResourceHealth"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": {
+     "value": "Microsoft.Compute/virtualMachines/write",
+     "localizedValue": "Create or Update Virtual Machine"
+    },
+    "caller": "bob@example.com",
+    "properties": {
+     "title": "Rebooted!"
+    }
+   },
+   {
+    "provider": "azure",
+    "accountId": "s",
+    "region": "",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "a-1",
+    "resources": [
+     {
+      "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1"
+     }
+    ],
+    "kind": "health",
+    "operation": "ResourceHealth changed",
+    "actor": "",
+    "failed": false,
+    "title": "Azure Resource Health: Rebooted!",
+    "description": "Rebooted!"
+   }
+  ],
+  [
+   {
+    "eventDataId": "a-1",
+    "eventTimestamp": "2026-12-18T10:00:00.1234567Z",
+    "category": {
+     "value": "Policy"
+    },
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "status": {
+     "value": "Succeeded"
+    },
+    "operationName": {
+     "value": "Microsoft.Compute/virtualMachines/write",
+     "localizedValue": "Create or Update Virtual Machine"
+    },
+    "caller": "bob@example.com"
+   },
+   null
+  ]
+ ],
+ "audits": [
+  [
+   {
+    "insertId": "i-1",
+    "timestamp": "2026-12-18T10:00:00.123456Z",
+    "protoPayload": {
+     "methodName": "v1.compute.instances.insert",
+     "serviceName": "compute.googleapis.com",
+     "resourceName": "projects/p/zones/us-central1-a/instances/web-1",
+     "authenticationInfo": {
+      "principalEmail": "carol@example.com"
+     },
+     "status": {}
+    },
+    "resource": {
+     "type": "gce_instance",
+     "labels": {
+      "zone": "us-central1-a"
+     }
+    }
+   },
+   {
+    "kind": "change",
+    "provider": "gcp",
+    "accountId": "p",
+    "region": "us-central1",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "i-1",
+    "operation": "v1.compute.instances.insert",
+    "actor": "carol@example.com",
+    "resources": [
+     {
+      "id": "//compute.googleapis.com/projects/p/zones/us-central1-a/instances/web-1",
+      "type": "gce_instance"
+     }
+    ],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "insertId": "i-1",
+    "timestamp": "2026-12-18T10:00:00.123456Z",
+    "protoPayload": {
+     "methodName": "v1.compute.instances.get",
+     "serviceName": "compute.googleapis.com"
+    },
+    "resource": {
+     "type": "gce_instance",
+     "labels": {
+      "zone": "us-central1-a"
+     }
+    }
+   },
+   null
+  ],
+  [
+   {
+    "insertId": "i-1",
+    "timestamp": "2026-12-18T10:00:00.123456Z",
+    "protoPayload": {
+     "methodName": "SetCommonInstanceMetadata",
+     "serviceName": "compute.googleapis.com"
+    },
+    "resource": {
+     "type": "gce_instance",
+     "labels": {
+      "zone": "us-central1-a"
+     }
+    }
+   },
+   null
+  ],
+  [
+   {
+    "insertId": "i-1",
+    "timestamp": "2026-12-18T10:00:00.123456Z",
+    "protoPayload": {
+     "methodName": "storage.buckets.update",
+     "serviceName": "storage.googleapis.com",
+     "resourceName": "//storage.googleapis.com/projects/_/buckets/b",
+     "status": {
+      "code": 7
+     }
+    },
+    "resource": {
+     "type": "gcs_bucket",
+     "labels": {
+      "location": "global"
+     }
+    }
+   },
+   {
+    "kind": "change",
+    "provider": "gcp",
+    "accountId": "p",
+    "region": "",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "i-1",
+    "operation": "storage.buckets.update",
+    "actor": "",
+    "resources": [
+     {
+      "id": "//storage.googleapis.com/projects/_/buckets/b",
+      "type": "gcs_bucket"
+     }
+    ],
+    "failed": true
+   }
+  ],
+  [
+   {
+    "insertId": "i-1",
+    "timestamp": "2026-12-18T10:00:00.123456Z",
+    "protoPayload": {
+     "methodName": "x.y.z",
+     "resourceName": "r"
+    },
+    "resource": {
+     "labels": {
+      "region": "europe-west1"
+     }
+    }
+   },
+   {
+    "kind": "change",
+    "provider": "gcp",
+    "accountId": "p",
+    "region": "europe-west1",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "i-1",
+    "operation": "x.y.z",
+    "actor": "",
+    "resources": [],
+    "failed": false
+   }
+  ],
+  [
+   {
+    "insertId": "",
+    "timestamp": "2026-12-18T10:00:00.123456Z",
+    "protoPayload": {
+     "methodName": "v1.compute.instances.insert",
+     "serviceName": "compute.googleapis.com",
+     "resourceName": "projects/p/zones/us-central1-a/instances/web-1",
+     "authenticationInfo": {
+      "principalEmail": "carol@example.com"
+     },
+     "status": {}
+    },
+    "resource": {
+     "type": "gce_instance",
+     "labels": {
+      "zone": "us-central1-a"
+     }
+    }
+   },
+   null
+  ],
+  [
+   {
+    "insertId": "i-1",
+    "timestamp": "never",
+    "protoPayload": {
+     "methodName": "v1.compute.instances.insert",
+     "serviceName": "compute.googleapis.com",
+     "resourceName": "projects/p/zones/us-central1-a/instances/web-1",
+     "authenticationInfo": {
+      "principalEmail": "carol@example.com"
+     },
+     "status": {}
+    },
+    "resource": {
+     "type": "gce_instance",
+     "labels": {
+      "zone": "us-central1-a"
+     }
+    }
+   },
+   null
+  ],
+  [
+   {
+    "insertId": "i-1",
+    "timestamp": "2026-12-18T10:00:00.123456Z",
+    "protoPayload": {
+     "methodName": "a.b",
+     "serviceName": "s",
+     "resourceName": "r",
+     "status": {
+      "code": 0
+     }
+    },
+    "resource": {
+     "labels": {
+      "location": "us-east1-b"
+     }
+    }
+   },
+   {
+    "kind": "change",
+    "provider": "gcp",
+    "accountId": "p",
+    "region": "us-east1",
+    "time": "2026-12-18T10:00:00.123Z",
+    "eventId": "i-1",
+    "operation": "a.b",
+    "actor": "",
+    "resources": [
+     {
+      "id": "//s/r"
+     }
+    ],
+    "failed": false
+   }
+  ]
+ ],
+ "healthEvents": [
+  [
+   {
+    "name": "projects/p/locations/global/events/e1",
+    "updateTime": "2026-12-18T09:00:00Z",
+    "state": "ACTIVE",
+    "category": "INCIDENT",
+    "title": "Cloud SQL outage",
+    "description": "We are investigating.",
+    "eventImpacts": [
+     {
+      "product": {
+       "productName": "Cloud SQL"
+      }
+     }
+    ]
+   },
+   {
+    "kind": "health",
+    "provider": "gcp",
+    "accountId": "p",
+    "region": "",
+    "time": "2026-12-18T09:00:00.000Z",
+    "eventId": "projects/p/locations/global/events/e1|ACTIVE|2026-12-18T09:00:00.000Z",
+    "operation": "INCIDENT",
+    "actor": "",
+    "resources": [],
+    "failed": false,
+    "title": "Google Cloud Service Health: Cloud SQL outage (active)",
+    "description": "We are investigating."
+   }
+  ],
+  [
+   {
+    "name": "e2",
+    "startTime": "2026-12-18T08:00:00Z",
+    "eventImpacts": [
+     {
+      "product": {
+       "productName": "GKE"
+      }
+     },
+     {
+      "product": {
+       "productName": "GKE"
+      }
+     },
+     {
+      "product": {
+       "productName": "Cloud Run"
+      }
+     }
+    ]
+   },
+   {
+    "kind": "health",
+    "provider": "gcp",
+    "accountId": "p",
+    "region": "",
+    "time": "2026-12-18T08:00:00.000Z",
+    "eventId": "e2||2026-12-18T08:00:00.000Z",
+    "operation": "INCIDENT",
+    "actor": "",
+    "resources": [],
+    "failed": false,
+    "title": "Google Cloud Service Health: GKE, Cloud Run",
+    "description": "Affects GKE, Cloud Run."
+   }
+  ],
+  [
+   {
+    "name": "e3",
+    "updateTime": "2026-12-18T08:00:00Z"
+   },
+   {
+    "kind": "health",
+    "provider": "gcp",
+    "accountId": "p",
+    "region": "",
+    "time": "2026-12-18T08:00:00.000Z",
+    "eventId": "e3||2026-12-18T08:00:00.000Z",
+    "operation": "INCIDENT",
+    "actor": "",
+    "resources": [],
+    "failed": false,
+    "title": "Google Cloud Service Health: an incident"
+   }
+  ],
+  [
+   {
+    "name": "",
+    "updateTime": "2026-12-18T08:00:00Z"
+   },
+   null
+  ],
+  [
+   {
+    "name": "e5"
+   },
+   null
+  ]
+ ]
+}

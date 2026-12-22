@@ -159,12 +159,11 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 Microsoft SQL Server के लिए, प्रोब process की पहचान से एक भरोसेमंद कनेक्शन खोलने हेतु **प्रमाणीकरण** में **Windows Integrated Authentication** चुनें। तब फ़ॉर्म **उपयोगकर्ता नाम** और **पासवर्ड** छिपा देता है, और इनमें से कोई भी driver को नहीं भेजा जाता। क्योंकि प्रोब को ऐसी पहचान चाहिए जिस पर आपका domain भरोसा करे, इस प्रमाणीकरण मोड के लिए self-hosted प्रोब का उपयोग करें।
 
-| प्रोब कहाँ चलता है | क्या सेट करना है |
-|---|---|
-| **Windows** | प्रोब सेवा को ऐसे domain account से चलाएँ जिसके पास केवल-पढ़ने वाला SQL Server login हो। |
-| **Linux या macOS** | SQL Server domain के लिए Kerberos कॉन्फ़िगर करें और प्रोब process को एक मान्य ticket दें (उदाहरण के लिए keytab के ज़रिए)। आधिकारिक Linux प्रोब image में Microsoft ODBC Driver 18, unixODBC और Kerberos client शामिल हैं। Kerberos कॉन्फ़िगरेशन और ticket cache को container में mount करें, उन्हें प्रोब process के लिए पढ़ने योग्य बनाएँ, और उनकी जगह डिफ़ॉल्ट न होने पर `KRB5_CONFIG` या `KRB5CCNAME` सेट करें। |
+प्रोब Kerberos से साइन इन करता है, जो केवल आधिकारिक प्रोब image (`oneuptime/probe`) में शामिल है। इसे चाहिए:
 
-प्रोब को चलाने वाले होस्ट पर Microsoft ODBC Driver for SQL Server इंस्टॉल होना चाहिए। आधिकारिक प्रोब image में **ODBC Driver 18** शामिल है। जब आप self-hosted या कस्टम प्रोब चलाते हैं, तो प्रोब होस्ट पर रजिस्टर्ड सबसे नया `ODBC Driver N for SQL Server` अपने आप ढूँढकर उपयोग करता है (उदाहरण के लिए, अगर Driver 17 इंस्टॉल है तो वही) — ठीक Driver 18 होना ज़रूरी नहीं। किसी खास driver को तय करने के लिए प्रोब पर `SQL_SERVER_ODBC_DRIVER` environment variable को driver के सटीक नाम पर सेट करें (उदाहरण के लिए `ODBC Driver 17 for SQL Server`)।
+1. **एक account** आपके domain का, प्रोब के लिए, जिसके पास केवल-पढ़ने वाला SQL Server login हो।
+2. **Kerberos कॉन्फ़िगरेशन** SQL Server domain का। इसे container में `/etc/krb5.conf` के रूप में mount करें, या `KRB5_CONFIG` को इसकी जगह पर सेट करें। प्रोब को पोर्ट `88` पर किसी domain controller तक पहुँचना चाहिए।
+3. **एक keytab** उस account का। इसे container में mount करें, इसे प्रोब process के लिए पढ़ने योग्य बनाएँ, जो user `65532` के रूप में चलता है, और `KRB5_CLIENT_KTNAME` को इसके path पर सेट करें। तब प्रोब अपने Kerberos tickets खुद लेता है और उन्हें नवीनीकृत करता है। अगर आप ticket cache खुद रखते हैं, तो इसके बजाय `KRB5CCNAME` को उस पर सेट करें।
 
 SQL Server के पास उपयुक्त `MSSQLSvc` service principal name होना चाहिए, प्रोब और domain controller की घड़ियाँ synchronized होनी चाहिए, और प्रोब को SQL Server तक उस hostname से resolve करके पहुँचना चाहिए जिसे वह service principal कवर करता है। भरोसेमंद पहचान को केवल वही डेटाबेस अधिकार दें जिनकी निगरानी क्वेरी को ज़रूरत है।
 
@@ -211,7 +210,7 @@ WHERE status = 'CANCELLED'
 ताकि डेटाबेस पासवर्ड कभी मॉनिटर पर सादे टेक्स्ट में संग्रहीत न हो, एक [मॉनिटर सीक्रेट](/docs/monitor/monitor-secrets) बनाएं और उसे पासवर्ड field से संदर्भित करें:
 
 :::steps
-1. **मॉनिटर → सेटिंग्स → सीक्रेट** पर जाएँ और एक मॉनिटर सीक्रेट बनाएं।
+1. **मॉनिटर → सेटिंग्स → आउटबाउंड मॉनिटर सीक्रेट** पर जाएँ और एक मॉनिटर सीक्रेट बनाएं।
 2. उसे एक नाम दें (उदाहरण के लिए `dbPassword`) और इस मॉनिटर को उसकी पहुँच दें।
 3. मॉनिटर के **पासवर्ड** field में `{{monitorSecrets.dbPassword}}` दर्ज करें।
 :::
@@ -274,7 +273,7 @@ WHERE status = 'CANCELLED'
 :::
 
 :::details Windows Integrated Authentication विफल होता है
-प्रोब को Microsoft ODBC Driver for SQL Server और ऐसी पहचान चाहिए जिस पर आपका domain भरोसा करे। आधिकारिक प्रोब image चलाएँ, या driver इंस्टॉल करें, फिर [Windows Integrated Authentication](#windows-integrated-authentication) में सेटअप जाँचें।
+प्रोब को आधिकारिक प्रोब image और ऐसी पहचान चाहिए जिस पर आपका domain भरोसा करे। जाँच की त्रुटि बताती है कि Kerberos ने मना क्यों किया, उदाहरण के लिए क्योंकि प्रोब के पास ticket नहीं है, या क्योंकि domain में ऐसा service principal name नहीं है। [Windows Integrated Authentication](#windows-integrated-authentication) में सेटअप जाँचें।
 :::
 
 ## अगले कदम

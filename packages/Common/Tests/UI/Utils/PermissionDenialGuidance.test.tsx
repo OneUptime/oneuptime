@@ -198,7 +198,7 @@ describe("Permission denial guidance, blocking team names, and access requests",
   });
 
   test("buildNoAccessState renders suggested role note and copy access request action when supplied", () => {
-    const onCopy: jest.Mock = jest.fn();
+    const onCopy: ReturnType<typeof jest.fn> = jest.fn();
 
     const idleProps: TableEmptyStateProps = buildNoAccessState({
       neededPermissions: "You need this permission: Read Monitor.",
@@ -250,8 +250,10 @@ describe("Permission denial guidance, blocking team names, and access requests",
     } as unknown as UserTenantAccessPermission);
     getJestSpyOn(PermissionUtil, "getGlobalPermissions").mockReturnValue(null);
 
-    const copySpy: jest.SpiedFunction<typeof Clipboard.copyToClipboard> =
-      getJestSpyOn(Clipboard, "copyToClipboard").mockResolvedValue(true);
+    const copySpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      Clipboard,
+      "copyToClipboard",
+    ).mockResolvedValue(true);
 
     const callbacks: BaseTableCallbacks<Monitor> = {
       deleteItem: async (): Promise<void> => {

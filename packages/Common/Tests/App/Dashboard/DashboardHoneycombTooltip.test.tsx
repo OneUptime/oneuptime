@@ -33,6 +33,7 @@ import DashboardResourceHoneycomb, {
   HONEYCOMB_FOCUS_RING_TEST_ID,
   HONEYCOMB_LEGEND_ITEM_TEST_ID,
   HONEYCOMB_LEGEND_TEST_ID,
+  HONEYCOMB_ROW_BREAK_TEST_ID,
   HONEYCOMB_TILE_TEST_ID,
   HONEYCOMB_TOOLTIP_TEST_ID,
   HoneycombLegendItem,
@@ -987,6 +988,100 @@ describe("a tile reached with the keyboard", () => {
     expect(focusRings()).toHaveLength(0);
     expect(box.style.position).toBe("");
     expect(box.style.zIndex).toBe("");
+  });
+
+  /*
+   * A resized window, the side menu folding beside the board, or a page
+   * Chromium makes 1px wide for a moment to take its screenshot: the tiles
+   * are cut into rows anew. A tile in another row used to be drawn again, so
+   * the one a keyboard reader was on lost the focus, its ring and its place.
+   */
+  test("a new width cuts the tiles into rows anew, and leaves the focus and its ring on the tile", () => {
+    let report: (width: number) => void = (): void => {
+      throw new Error("The honeycomb does not watch its width.");
+    };
+
+    Object.defineProperty(window, "ResizeObserver", {
+      configurable: true,
+      writable: true,
+      value: class extends StillResizeObserver {
+        public constructor(callback: ResizeObserverCallback) {
+          super();
+          report = (width: number): void => {
+            act(() => {
+              callback(
+                [{ contentRect: { width } } as ResizeObserverEntry],
+                this as unknown as ResizeObserver,
+              );
+            });
+          };
+        }
+      },
+    });
+
+    render(
+      <DashboardResourceHoneycomb
+        tiles={["a", "b", "c", "d", "e", "f", "g", "h"].map(
+          (id: string): HoneycombTile => {
+            return {
+              id: id,
+              status: "Running",
+              color: GREEN,
+              route: new Route(`/dashboard/pods/${id}`),
+              tooltip: { title: `pod-${id}` },
+            };
+          },
+        )}
+      />,
+    );
+
+    // The tiles of each row, told apart by the line between two.
+    const rows: () => Array<string> = (): Array<string> => {
+      const found: Array<string> = [""];
+
+      document
+        .querySelectorAll<HTMLElement>(
+          `[data-testid="${HONEYCOMB_TILE_TEST_ID}"], [data-testid="${HONEYCOMB_ROW_BREAK_TEST_ID}"]`,
+        )
+        .forEach((element: HTMLElement): void => {
+          if (element.dataset["testid"] === HONEYCOMB_ROW_BREAK_TEST_ID) {
+            found.push("");
+          } else {
+            found[found.length - 1] += element
+              .getAttribute("aria-label")!
+              .replace("pod-", "");
+          }
+        });
+
+      return found;
+    };
+
+    report(380);
+    expect(rows()).toEqual(["abcdef", "gh"]);
+
+    const before: Array<HTMLElement> = tiles();
+    const tile: HTMLElement = before[4]!;
+    focusWithKeyboard(tile);
+    expect(focusRings()).toHaveLength(1);
+
+    for (const [width, cut] of [
+      [1, ["a", "b", "c", "d", "e", "f", "g", "h"]],
+      [180, ["abcd", "efg", "h"]],
+      [380, ["abcdef", "gh"]],
+    ] as Array<[number, Array<string>]>) {
+      report(width);
+      expect(rows()).toEqual(cut);
+      expect(tiles()).toEqual(before);
+      expect(document.activeElement).toBe(tile);
+      expect(focusRings()).toHaveLength(1);
+      expect(focusRings()[0]!.parentElement).toBe(tile.parentElement);
+    }
+
+    // A row sits over the one above, whichever tiles it holds now.
+    expect(before[5]!.parentElement!.style.marginTop).toBe("0px");
+    expect(parseFloat(before[6]!.parentElement!.style.marginTop)).toBeLessThan(
+      0,
+    );
   });
 
   test("a tile a click focuses opens its tooltip and draws no ring, and a pointer over it draws none either", async () => {

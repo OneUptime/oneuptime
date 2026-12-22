@@ -39,6 +39,7 @@ En détail, OneUptime lit ces paramètres dans cet ordre, et le premier qui est 
 - **Un changement s'applique à la nouvelle télémétrie.** Un enregistrement garde la date qui lui a été apposée : une rétention plus courte ne le supprime pas plus tôt, et une plus longue ne le conserve pas plus longtemps. Les nouveaux enregistrements suivent un changement en cinq minutes environ.
 - **Les exceptions suivent ce dans quoi elles ont été trouvées.** Une exception est conservée aussi longtemps que le span ou le journal d'où elle vient. Les Session Replays ont leur propre rétention : voir [Autres données avec leur propre rétention](#autres-données-avec-leur-propre-rétention).
 - **Les événements de sécurité sont conservés de la même façon.** Les règles de détection, Exécuter sur les événements passés et les chasses ne remontent qu'aussi loin que les événements de sécurité sont conservés, et le disent là où il leur en faudrait plus : voir [Événements de sécurité](/docs/telemetry/security-events).
+- **Rétention maximale pour tout le serveur.** Sur une installation auto-hébergée, l'administrateur d'instance peut définir **Rétention maximale de télémétrie (jours)** et **Rétention par défaut de télémétrie (jours)** dans l'Admin Dashboard (avec des exceptions facultatives par projet). Les nouveaux enregistrements ne dépassent jamais le maximum effectif, tandis que les réglages enregistrés restent intacts.
 
 ## Avant de commencer
 
@@ -96,6 +97,20 @@ Les services, les hôtes, les clusters Kubernetes, les hôtes Docker et Podman, 
 | Métriques des moniteurs, et les métriques que les SLO enregistrent | 30 jours, sauf changement | Sur une installation auto-hébergée, **Rétention des métriques du moniteur (jours)** dans l'Admin Dashboard |
 | [Utilisation de la télémétrie](/docs/telemetry/usage), un compte par ressource, signal et jour | 120 jours, sauf changement | Sur une installation auto-hébergée, **Rétention de l'utilisation de la télémétrie (jours)** dans l'Admin Dashboard |
 | Incidents et alertes résolus, avec leurs chronologies, leurs notes et leurs fichiers | Jusqu'à ce que le projet choisisse une durée | **Incidents → Paramètres → Rétention des données** et **Alertes → Paramètres → Rétention des données** : voir [Rétention des données](/docs/incidents/settings#rétention-des-données). Sur une installation auto-hébergée, **Conserver au maximum** dans l'Admin Dashboard soumet tous les projets à une limite |
+| Journaux de notification : e-mails, SMS, appels, notifications push, webhooks et messages WhatsApp, Telegram et d'espace de travail | 30 jours, sauf changement ; 3 jours sur OneUptime Cloud | Sur une installation auto-hébergée, **Journaux de notification** dans l'Admin Dashboard |
+| Journaux d'exécution : exécutions de flux de travail, exécutions de politiques d'astreinte et les alertes qu'elles ont envoyées, exécutions de pipelines de données et journaux IA | 90 jours, sauf changement ; sur OneUptime Cloud, 30 jours, et 90 pour les exécutions de pipelines de données | Sur une installation auto-hébergée, **Journaux d'exécution** dans l'Admin Dashboard |
+| La vérification derrière chaque incident, alerte et changement de statut d'un moniteur, telle que **Voir les journaux** l'affiche | En entier pendant 90 jours, sauf changement, 90 jours sur OneUptime Cloud ; ensuite, seulement son résumé : code de statut, temps de réponse et critères remplis | Sur une installation auto-hébergée, **Vérifications complètes** dans l'Admin Dashboard |
+| Les tâches de code, les investigations d'incidents et d'alertes et les conversations de OneUptime AI, avec chaque étape effectuée par l'IA | 90 jours, sauf changement, 90 jours sur OneUptime Cloud, à compter du dernier message d'une tâche ou d'une conversation ; ce qui est encore en cours est conservé, tout comme une tâche dont la demande de tirage est ouverte ou dont le correctif fusionné est encore vérifié en production | Sur une installation auto-hébergée, **Tâches, investigations et conversations** dans l'Admin Dashboard |
+| Les changements de statut de chaque moniteur, avec la vérification derrière chacun, et son fil d'activité | Tous, sauf changement ; sur OneUptime Cloud, les éléments du fil d'activité pendant 3 ans | Sur une installation auto-hébergée, **Changements d'état** dans l'Admin Dashboard |
+
+### Historique de statut des moniteurs
+
+Le temps de fonctionnement, les pages de statut et les SLO sont calculés à partir des changements de statut de chaque moniteur, donc tous sont conservés jusqu'à ce qu'un administrateur choisisse une durée sous **Historique de statut des moniteurs** dans l'Admin Dashboard : 400 jours, ou 2, 3 ou 5 ans. Ensuite, chaque jour :
+
+- Chaque changement de statut terminé depuis plus longtemps est supprimé, avec la vérification qui l'a déclenché, ainsi que chaque élément plus ancien du fil d'activité d'un moniteur.
+- Le statut actuel d'un moniteur, et chaque changement qui couvre une partie des 90 derniers jours, restent toujours, afin que les pages de statut, les vues d'ensemble des moniteurs et les groupes de moniteurs ne perdent jamais un jour qu'ils affichent.
+- Chaque durée est plus longue que les 366 jours sur lesquels un SLO peut remonter, donc un SLO mesure la même chose.
+- Le temps de fonctionnement sur une plage qui commence avant le plus ancien changement conservé ne compte que le temps que couvrent les changements conservés, et la chronologie de statut d'un moniteur commence à ce changement.
 
 ## Ce que coûte la rétention
 
@@ -115,7 +130,7 @@ Les remplacements de rétention demandent l'Édition Enterprise sur une installa
 :::
 
 :::details L'espace disque revient un jour après l'expiration des données
-Les enregistrements expirés n'apparaissent plus dans les recherches, les graphiques et les listes dès qu'ils expirent. Sur le disque, les journaux et les métriques sont supprimés au premier minuit qui suit, donc leur espace revient jusqu'à un jour plus tard.
+Les enregistrements expirés n'apparaissent plus dans les recherches, les graphiques et les listes dès qu'ils expirent. Sur le disque, les journaux, les métriques, les traces, les exceptions et les profils sont supprimés au premier minuit qui suit, donc leur espace revient jusqu'à un jour plus tard.
 :::
 
 ## Étapes suivantes

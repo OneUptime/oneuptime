@@ -11,6 +11,8 @@ import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { NETWORK_FLOW_RETENTION_IN_DAYS } from "../../Types/NetFlow/NetworkFlowRetention";
+import { fixedRetentionTtlRoundedUpToDay } from "../../Types/AnalyticsDatabase/RetentionTtl";
+import { ingestedAtSkipIndex } from "../../Types/AnalyticsDatabase/ArrivalIndex";
 
 /*
  * One network flow a device reported - in NetFlow v5, NetFlow v9, IPFIX or
@@ -103,6 +105,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
 
     const exporterIpColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "exporterIp",
+      codec: { codec: "ZSTD", level: 1 },
       isLowCardinality: true,
       title: "Exporter IP",
       description:
@@ -163,6 +166,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
 
     const srcPortColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "srcPort",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Source Port",
       description:
         "TCP/UDP source port; 0 when the protocol has none, and on the client side of a conversation with a service (the probe folds a client's ephemeral port into 0)",
@@ -177,6 +181,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
 
     const dstPortColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "dstPort",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Destination Port",
       description:
         "TCP/UDP destination port; 0 when the protocol has none, and on the client side of a conversation with a service",
@@ -191,6 +196,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
 
     const protocolColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "protocol",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Protocol",
       description: "IP protocol number (6 = TCP, 17 = UDP, 1 = ICMP, ...)",
       required: true,
@@ -211,6 +217,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
     const inputInterfaceIndexColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "inputInterfaceIndex",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Input Interface Index",
         description:
           "SNMP ifIndex of the interface the flow entered through (0 when unknown)",
@@ -226,6 +233,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
     const outputInterfaceIndexColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "outputInterfaceIndex",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Output Interface Index",
         description:
           "SNMP ifIndex of the interface the flow left through (0 when unknown)",
@@ -240,6 +248,11 @@ export default class NetworkFlow extends AnalyticsBaseModel {
 
     const octetsColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "octets",
+      /*
+       * T64 drops the high bytes a counter leaves at zero, then ZSTD: 6.5 MB
+       * under LZ4, 4.5 MB per 2M flows (#12232). So for packets.
+       */
+      codec: [{ codec: "T64" }, { codec: "ZSTD", level: 1 }],
       title: "Octets",
       description:
         "Bytes in the flow - an estimate of the real traffic: what the device reported, multiplied by its sampling rate",
@@ -254,6 +267,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
 
     const packetsColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "packets",
+      codec: [{ codec: "T64" }, { codec: "ZSTD", level: 1 }],
       title: "Packets",
       description:
         "Packets in the flow - an estimate of the real traffic: what the device reported, multiplied by its sampling rate",
@@ -282,7 +296,12 @@ export default class NetworkFlow extends AnalyticsBaseModel {
 
     const flowEndAtColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "flowEndAt",
-      codec: [{ codec: "DoubleDelta" }, { codec: "ZSTD", level: 1 }],
+      /*
+       * ZSTD alone, not DoubleDelta: rows sort by the flow's start, so its
+       * end jumps with each flow's length, and DoubleDelta grew it (7.2 MB
+       * against 5.2 MB per 2M flows, #12232), as it grew Span's endTime.
+       */
+      codec: { codec: "ZSTD", level: 1 },
       title: "Flow End",
       description: "Wall-clock time the flow ended",
       required: true,
@@ -301,6 +320,12 @@ export default class NetworkFlow extends AnalyticsBaseModel {
       description: "When the server ingested this flow record",
       required: true,
       type: TableColumnType.DateTime64,
+      /*
+       * Each granule's earliest and latest (ArrivalIndex): the flow scan of
+       * "Your OneUptime data" reads the flows ingested in each window,
+       * whenever they started (#12358).
+       */
+      skipIndex: ingestedAtSkipIndex(),
       accessControl: {
         read: readPermissions,
         create: createPermissions,
@@ -317,6 +342,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
      */
     const flowFormatColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "flowFormat",
+      codec: { codec: "ZSTD", level: 1 },
       isLowCardinality: true,
       title: "Flow Format",
       description:
@@ -332,6 +358,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
 
     const samplingRateColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "samplingRate",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Sampling Rate",
       description:
         "The device counted one packet in this many (1: every packet). Octets and Packets are already multiplied by it.",
@@ -346,6 +373,7 @@ export default class NetworkFlow extends AnalyticsBaseModel {
 
     const flowCountColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "flowCount",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Flow Count",
       description:
         "How many flow records the device sent for this conversation that the probe summed into this row (records of the same conversation arriving within seconds of each other)",
@@ -481,6 +509,23 @@ export default class NetworkFlow extends AnalyticsBaseModel {
        * the phase-2 follow-up. Keyed on server-assigned ingestedAt so a
        * device with a wrong clock cannot make rows expire early.
        *
+       * Rounded up to the first midnight after that (#12224;
+       * fixedRetentionTtlRoundedUpToDay has the expression): kept to the
+       * second, a day's flows expired across a whole day, and ClickHouse
+       * rewrote each day's partition six times while they did, writing it
+       * three times over. Now the flows a day received expire together, and
+       * a part of them is dropped whole; a part that also holds flows that
+       * arrived after midnight costs one merge, which writes only those.
+       * A flow is kept 30 to 31 days after it arrived.
+       *
+       * Not ttl_only_drop_parts: a part would then stay until its
+       * last-arriving flow expired. The flows of a device whose clock is
+       * days behind land in the partitions of days long past, and each of
+       * those, every other device's flows of that day included, would stay
+       * on disk as many days past its 30 as the clock is behind - and the
+       * partition of a clock stuck at one date for as long as the device
+       * sends: past the days the record of processing declares.
+       *
        * toDateTime() is NOT redundant: ingestedAt is DateTime64(9), so
        * `ingestedAt + INTERVAL 30 DAY` stays DateTime64(9), and a TTL
        * expression must evaluate to Date or DateTime. ClickHouse only began
@@ -493,9 +538,15 @@ export default class NetworkFlow extends AnalyticsBaseModel {
        * lossless for a 30-day retention window.
        *
        * The number is NETWORK_FLOW_RETENTION_IN_DAYS, which the record of
-       * processing says too (#10398).
+       * processing says too (#10398). Boot schema-sync never changes the
+       * TTL of a table that exists: RoundTtlToDayOnNetworkTrafficTables
+       * gives this one to an install created before it.
        */
-      ttlExpression: `toDateTime(ingestedAt) + INTERVAL ${NETWORK_FLOW_RETENTION_IN_DAYS} DAY DELETE`,
+      ttlExpression: fixedRetentionTtlRoundedUpToDay({
+        keptFrom: "ingestedAt",
+        days: NETWORK_FLOW_RETENTION_IN_DAYS,
+        partitionedOn: "flowStartAt",
+      }),
       defaultSortColumn: "flowStartAt",
     });
   }

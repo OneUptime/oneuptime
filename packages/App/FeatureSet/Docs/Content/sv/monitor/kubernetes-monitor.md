@@ -24,7 +24,7 @@ flowchart TB
 
 - OneUptimes Kubernetes-agent körs i klustret. Se [Kubernetes-agent (Helm-installation)](/docs/monitor/kubernetes-agent); klustret visas under **Kubernetes** några minuter efter installationen.
 - För kontrollplansmallarna (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): agentens insamling från kontrollplanet, `controlPlane.enabled`, som läser API-servern direkt; etcd och schemaläggaren behöver dessutom sina slutpunkter angivna (se [Aktivera övervakning av kontrollplanet](/docs/telemetry/kubernetes-agent#aktivera-övervakning-av-kontrollplanet)). Hanterade kluster (EKS, GKE, AKS) exponerar inte de här slutpunkterna, så där får de monitorerna aldrig några data.
-- För kostnadsmallarna (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): agentens kostnadsövervakning, som är på som standard utom med presetarna `gke-autopilot` och `eks-fargate` (se [Kubernetes-kostnadsobserverbarhet](/docs/telemetry/kubernetes-cost)).
+- För kostnadsmallarna (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): agentens kostnadsövervakning, som är avstängd tills du slår på den med `--set cost.enabled=true` (se [Kubernetes-kostnadsobserverbarhet](/docs/telemetry/kubernetes-cost)).
 
 ## Skapa en Kubernetes-monitor
 

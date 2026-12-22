@@ -1,0 +1,2701 @@
+{
+ "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+ "longTitle": {
+  "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀tail",
+  "kept": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+ },
+ "pairTitle": {
+  "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀tail",
+  "kept": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+ },
+ "runs": [
+  {
+   "type": "Website",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": false,
+    "responseCode": 503,
+    "responseTimeInMs": 12.5,
+    "failureCause": "Request failed",
+    "responseBody": "{\"error\":{\"code\":\"E42\",\"message\":\"Out of stock\"},\"items\":[{\"name\":\"first\"},{\"name\":\"second\"},{\"name\":\"\"}],\"nullValue\":null,\"zero\":0,\"big\":1e+21,\"small\":0.000001,\"tenth\":0.1,\"flag\":true,\"dotted.key\":\"dotted value\",\"nested\":{\"a.b\":{\"c\":\"deep dotted\"}},\"html\":\"<b>bold</b> [link](https://x.example) `code`\",\"plain\":\"plain words, 100% safe! (yes)\",\"list\":[1,2.5,-3],\"empty\":{},\"emptyList\":[]}",
+    "responseHeaders": {
+     "server": "shop",
+     "content-type": "application/json"
+    }
+   },
+   "monitor": {
+    "name": "Shop",
+    "description": "Shop's **front** <door>",
+    "slug": "shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered 503 after 12.5 ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "503"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "503"
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "{\n  \"error\": {\n    \"code\": \"E42\",\n    \"message\": \"Out of stock\"\n  },\n  \"items\": [\n    {\n      \"name\": \"first\"\n    },\n    {\n      \"name\": \"second\"\n    },\n    {\n      \"name\": \"\"\n    }\n  ],\n  \"nullValue\": null,\n  \"zero\": 0,\n  \"big\": 1e+21,\n  \"small\": 0.000001,\n  \"tenth\": 0.1,\n  \"flag\": true,\n  \"dotted.key\": \"dotted value\",\n  \"nested\": {\n    \"a.b\": {\n      \"c\": \"deep dotted\"\n    }\n  },\n  \"html\": \"<b>bold</b> [link](https://x.example) `code`\",\n  \"plain\": \"plain words, 100% safe! (yes)\",\n  \"list\": ..."
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: {\n  \"error\": {\n    \"code\": \"E42\",\n    \"message\": \"Out of stock\"\n  },\n  \"items\": [\n    {\n      \"name\": \"first\"\n    },\n    {\n      \"name\": \"second\"\n    },\n    {\n      \"name\": \"\"\n    }\n  ],\n  \"nullValue\": null,\n  \"zero\": 0,\n  \"big\": 1e+21,\n  \"small\": 0.000001,\n  \"tenth\": 0.1,\n  \"flag\": true,\n  \"dotted.key\": \"dotted value\",\n  \"nested\": {\n    \"a.b\": {\n      \"c\": \"deep dotted\"\n    }\n  },\n  \"html\": \"<b>bold</b> [link](https://x.example) `code`\",\n  \"plain\": \"plain words, 100% safe! (yes)\",\n  \"l..."
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "E42 / first /  / 3"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "application/json"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": ""
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x null"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "false"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "false true 0"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "shop|Website|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|Shop's **front** <door>"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "dotted value"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "deep dotted"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "{{failureCause}}"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "1e+21 0.000001 0.1 12.5"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "[\n  1,\n  2.5,\n  -3\n]"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{}[]"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{\n  \"code\": \"E42\",\n  \"message\": \"Out of stock\"\n}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{\n  \"server\": \"shop\",\n  \"content-type\": \"application/json\"\n}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": "first,second,,"
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "first"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "<b>bold</b> [link](https://x.example) `code`"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "plain words, 100% safe! (yes)"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "12"
+    },
+    {
+     "template": "",
+     "title": ""
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status 503.",
+     "notes": "Status 503."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "<⁠b>bold<⁠/b> [link]⁠(https://x.example) `code`",
+     "notes": "<⁠b>bold<⁠/b> [link]⁠(https://x.example) `code`"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: plain words, 100% safe! (yes)",
+     "notes": "Plain: plain words, 100% safe! (yes)"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at 12.5 ms",
+     "notes": "Shop at 12.5 ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "Shop's **front** <door>",
+     "notes": "Shop's **front** <door>"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{\n  \"code\": \"E42\",\n  \"message\": \"Out of stock\"\n}",
+     "notes": "{\n  \"code\": \"E42\",\n  \"message\": \"Out of stock\"\n}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} 503",
+     "notes": "{{missing.value}} 503"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "[\n  1,\n  2.5,\n  -3\n]",
+     "notes": "[\n  1,\n  2.5,\n  -3\n]"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{}",
+     "notes": "{}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "",
+     "notes": ""
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "first then ",
+     "notes": "first then "
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "2.5",
+     "notes": "2.5"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "API",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": false,
+    "responseCode": 503,
+    "responseTimeInMs": 12.5,
+    "failureCause": "Request failed",
+    "responseBody": "{\"error\":{\"code\":\"E42\",\"message\":\"Out of stock\"},\"items\":[{\"name\":\"first\"},{\"name\":\"second\"},{\"name\":\"\"}],\"nullValue\":null,\"zero\":0,\"big\":1e+21,\"small\":0.000001,\"tenth\":0.1,\"flag\":true,\"dotted.key\":\"dotted value\",\"nested\":{\"a.b\":{\"c\":\"deep dotted\"}},\"html\":\"<b>bold</b> [link](https://x.example) `code`\",\"plain\":\"plain words, 100% safe! (yes)\",\"list\":[1,2.5,-3],\"empty\":{},\"emptyList\":[]}",
+    "responseHeaders": {
+     "server": "shop",
+     "content-type": "application/json"
+    }
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered 503 after 12.5 ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "503"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "503"
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "{\n  \"error\": {\n    \"code\": \"E42\",\n    \"message\": \"Out of stock\"\n  },\n  \"items\": [\n    {\n      \"name\": \"first\"\n    },\n    {\n      \"name\": \"second\"\n    },\n    {\n      \"name\": \"\"\n    }\n  ],\n  \"nullValue\": null,\n  \"zero\": 0,\n  \"big\": 1e+21,\n  \"small\": 0.000001,\n  \"tenth\": 0.1,\n  \"flag\": true,\n  \"dotted.key\": \"dotted value\",\n  \"nested\": {\n    \"a.b\": {\n      \"c\": \"deep dotted\"\n    }\n  },\n  \"html\": \"<b>bold</b> [link](https://x.example) `code`\",\n  \"plain\": \"plain words, 100% safe! (yes)\",\n  \"list\": ..."
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: {\n  \"error\": {\n    \"code\": \"E42\",\n    \"message\": \"Out of stock\"\n  },\n  \"items\": [\n    {\n      \"name\": \"first\"\n    },\n    {\n      \"name\": \"second\"\n    },\n    {\n      \"name\": \"\"\n    }\n  ],\n  \"nullValue\": null,\n  \"zero\": 0,\n  \"big\": 1e+21,\n  \"small\": 0.000001,\n  \"tenth\": 0.1,\n  \"flag\": true,\n  \"dotted.key\": \"dotted value\",\n  \"nested\": {\n    \"a.b\": {\n      \"c\": \"deep dotted\"\n    }\n  },\n  \"html\": \"<b>bold</b> [link](https://x.example) `code`\",\n  \"plain\": \"plain words, 100% safe! (yes)\",\n  \"l..."
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "E42 / first /  / 3"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "application/json"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": ""
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x null"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "false"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "false true 0"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|API|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "dotted value"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "deep dotted"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "{{failureCause}}"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "1e+21 0.000001 0.1 12.5"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "[\n  1,\n  2.5,\n  -3\n]"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{}[]"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{\n  \"code\": \"E42\",\n  \"message\": \"Out of stock\"\n}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{\n  \"server\": \"shop\",\n  \"content-type\": \"application/json\"\n}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": "first,second,,"
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "first"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "<b>bold</b> [link](https://x.example) `code`"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "plain words, 100% safe! (yes)"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "12"
+    },
+    {
+     "template": "",
+     "title": ""
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status 503.",
+     "notes": "Status 503."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "<⁠b>bold<⁠/b> [link]⁠(https://x.example) `code`",
+     "notes": "<⁠b>bold<⁠/b> [link]⁠(https://x.example) `code`"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: plain words, 100% safe! (yes)",
+     "notes": "Plain: plain words, 100% safe! (yes)"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at 12.5 ms",
+     "notes": "Shop at 12.5 ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{\n  \"code\": \"E42\",\n  \"message\": \"Out of stock\"\n}",
+     "notes": "{\n  \"code\": \"E42\",\n  \"message\": \"Out of stock\"\n}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} 503",
+     "notes": "{{missing.value}} 503"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "[\n  1,\n  2.5,\n  -3\n]",
+     "notes": "[\n  1,\n  2.5,\n  -3\n]"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{}",
+     "notes": "{}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "",
+     "notes": ""
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "first then ",
+     "notes": "first then "
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "2.5",
+     "notes": "2.5"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "Website",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": true,
+    "responseCode": 200,
+    "responseTimeInMs": 1,
+    "responseBody": "<html>hi</html>"
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered 200 after 1 ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "200"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "200"
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "<html>hi</html>"
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: <html>hi</html>"
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "{{responseHeaders.content-type}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x {{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "true"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "true {{responseBody.flag}} {{responseBody.zero}}"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|Website|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "{{responseBody.dotted.key}}"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "{{responseBody.nested.a.b.c}}"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "{{failureCause}}"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} 1"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{{responseBody.empty}}{{responseBody.emptyList}}"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{{responseHeaders}}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "{{responseBody.items.0.name}}"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "{{responseBody.html}}"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "{{responseBody.plain}}"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "{{responseBody.error.message.length}}"
+    },
+    {
+     "template": "",
+     "title": ""
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status 200.",
+     "notes": "Status 200."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "{{responseBody.html}}",
+     "notes": "{{responseBody.html}}"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: {{responseBody.plain}}",
+     "notes": "Plain: {{responseBody.plain}}"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at 1 ms",
+     "notes": "Shop at 1 ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{{responseBody.error}}",
+     "notes": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} 200",
+     "notes": "{{missing.value}} 200"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "{{responseBody.list}}",
+     "notes": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{{responseBody.empty}}",
+     "notes": "{{responseBody.empty}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "{{responseBody.nullValue}}",
+     "notes": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "notes": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}"
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "{{responseBody.list[1]}}",
+     "notes": "{{responseBody.list[1]}}"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "Website",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": true,
+    "responseCode": 204,
+    "responseTimeInMs": 3,
+    "responseBody": ""
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered 204 after 3 ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "204"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "204"
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "{}"
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: {}"
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "{{responseHeaders.content-type}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x {{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "true"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "true {{responseBody.flag}} {{responseBody.zero}}"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|Website|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "{{responseBody.dotted.key}}"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "{{responseBody.nested.a.b.c}}"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "{{failureCause}}"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} 3"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{{responseBody.empty}}{{responseBody.emptyList}}"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{{responseHeaders}}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "{{responseBody.items.0.name}}"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "{{responseBody.html}}"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "{{responseBody.plain}}"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "{{responseBody.error.message.length}}"
+    },
+    {
+     "template": "",
+     "title": ""
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status 204.",
+     "notes": "Status 204."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "{{responseBody.html}}",
+     "notes": "{{responseBody.html}}"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: {{responseBody.plain}}",
+     "notes": "Plain: {{responseBody.plain}}"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at 3 ms",
+     "notes": "Shop at 3 ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{{responseBody.error}}",
+     "notes": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} 204",
+     "notes": "{{missing.value}} 204"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "{{responseBody.list}}",
+     "notes": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{{responseBody.empty}}",
+     "notes": "{{responseBody.empty}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "{{responseBody.nullValue}}",
+     "notes": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "notes": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}"
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "{{responseBody.list[1]}}",
+     "notes": "{{responseBody.list[1]}}"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "Website",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": true,
+    "responseCode": 204
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered 204 after {{responseTimeInMs}} ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "204"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "204"
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "{}"
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: {}"
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "{{responseHeaders.content-type}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x {{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "true"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "true {{responseBody.flag}} {{responseBody.zero}}"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|Website|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "{{responseBody.dotted.key}}"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "{{responseBody.nested.a.b.c}}"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "{{failureCause}}"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{{responseBody.empty}}{{responseBody.emptyList}}"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{{responseHeaders}}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "{{responseBody.items.0.name}}"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "{{responseBody.html}}"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "{{responseBody.plain}}"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "{{responseBody.error.message.length}}"
+    },
+    {
+     "template": "",
+     "title": ""
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status 204.",
+     "notes": "Status 204."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "{{responseBody.html}}",
+     "notes": "{{responseBody.html}}"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: {{responseBody.plain}}",
+     "notes": "Plain: {{responseBody.plain}}"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at {{responseTimeInMs}} ms",
+     "notes": "Shop at {{responseTimeInMs}} ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{{responseBody.error}}",
+     "notes": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} 204",
+     "notes": "{{missing.value}} 204"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "{{responseBody.list}}",
+     "notes": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{{responseBody.empty}}",
+     "notes": "{{responseBody.empty}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "{{responseBody.nullValue}}",
+     "notes": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "notes": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}"
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "{{responseBody.list[1]}}",
+     "notes": "{{responseBody.list[1]}}"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "Website",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": true,
+    "responseCode": 200,
+    "responseBody": "\"\""
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered 200 after {{responseTimeInMs}} ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "200"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "200"
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "{}"
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: {}"
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "{{responseHeaders.content-type}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x {{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "true"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "true {{responseBody.flag}} {{responseBody.zero}}"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|Website|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "{{responseBody.dotted.key}}"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "{{responseBody.nested.a.b.c}}"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "{{failureCause}}"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{{responseBody.empty}}{{responseBody.emptyList}}"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{{responseHeaders}}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "{{responseBody.items.0.name}}"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "{{responseBody.html}}"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "{{responseBody.plain}}"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "{{responseBody.error.message.length}}"
+    },
+    {
+     "template": "",
+     "title": ""
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status 200.",
+     "notes": "Status 200."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "{{responseBody.html}}",
+     "notes": "{{responseBody.html}}"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: {{responseBody.plain}}",
+     "notes": "Plain: {{responseBody.plain}}"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at {{responseTimeInMs}} ms",
+     "notes": "Shop at {{responseTimeInMs}} ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{{responseBody.error}}",
+     "notes": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} 200",
+     "notes": "{{missing.value}} 200"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "{{responseBody.list}}",
+     "notes": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{{responseBody.empty}}",
+     "notes": "{{responseBody.empty}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "{{responseBody.nullValue}}",
+     "notes": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "notes": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}"
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "{{responseBody.list[1]}}",
+     "notes": "{{responseBody.list[1]}}"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "Website",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": true,
+    "responseCode": 200,
+    "responseBody": "42"
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered 200 after {{responseTimeInMs}} ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "200"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "200"
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "42"
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: 42"
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "{{responseHeaders.content-type}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x {{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "true"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "true {{responseBody.flag}} {{responseBody.zero}}"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|Website|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "{{responseBody.dotted.key}}"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "{{responseBody.nested.a.b.c}}"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "{{failureCause}}"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{{responseBody.empty}}{{responseBody.emptyList}}"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{{responseHeaders}}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "{{responseBody.items.0.name}}"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "{{responseBody.html}}"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "{{responseBody.plain}}"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "{{responseBody.error.message.length}}"
+    },
+    {
+     "template": "",
+     "title": ""
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status 200.",
+     "notes": "Status 200."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "{{responseBody.html}}",
+     "notes": "{{responseBody.html}}"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: {{responseBody.plain}}",
+     "notes": "Plain: {{responseBody.plain}}"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at {{responseTimeInMs}} ms",
+     "notes": "Shop at {{responseTimeInMs}} ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{{responseBody.error}}",
+     "notes": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} 200",
+     "notes": "{{missing.value}} 200"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "{{responseBody.list}}",
+     "notes": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{{responseBody.empty}}",
+     "notes": "{{responseBody.empty}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "{{responseBody.nullValue}}",
+     "notes": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "notes": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}"
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "{{responseBody.list[1]}}",
+     "notes": "{{responseBody.list[1]}}"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "Ping",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": false,
+    "responseTimeInMs": 7,
+    "failureCause": "Timed out",
+    "isTimeout": true
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered {{responseStatusCode}} after 7 ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "{{responseStatusCode}}"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "  {{responseStatusCode}}  "
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "{{responseBody}}"
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: {{responseBody}}"
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "{{responseHeaders.content-type}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x {{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "false"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "false {{responseBody.flag}} {{responseBody.zero}}"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|Ping|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "{{responseBody.dotted.key}}"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "{{responseBody.nested.a.b.c}}"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "Timed out"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} 7"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{{responseBody.empty}}{{responseBody.emptyList}}"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{{responseHeaders}}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "{{responseBody.items.0.name}}"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "{{responseBody.html}}"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "{{responseBody.plain}}"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "{{responseBody.error.message.length}}"
+    },
+    {
+     "template": "",
+     "title": ""
+    },
+    {
+     "template": "{{isOnline}} {{responseTimeInMs}} {{failureCause}} {{isTimeout}}",
+     "title": "false 7 Timed out true"
+    },
+    {
+     "template": "{{isTimeout}}",
+     "title": "true"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "{{responseStatusCode}}"
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status {{responseStatusCode}}.",
+     "notes": "Status {{responseStatusCode}}."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "{{responseBody.html}}",
+     "notes": "{{responseBody.html}}"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: {{responseBody.plain}}",
+     "notes": "Plain: {{responseBody.plain}}"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at 7 ms",
+     "notes": "Shop at 7 ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{{responseBody.error}}",
+     "notes": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} {{responseStatusCode}}",
+     "notes": "{{missing.value}} {{responseStatusCode}}"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "{{responseBody.list}}",
+     "notes": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{{responseBody.empty}}",
+     "notes": "{{responseBody.empty}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "{{responseBody.nullValue}}",
+     "notes": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "notes": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}"
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "{{responseBody.list[1]}}",
+     "notes": "{{responseBody.list[1]}}"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "Port",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": true,
+    "responseTimeInMs": 0.25
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered {{responseStatusCode}} after 0.25 ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "{{responseStatusCode}}"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "  {{responseStatusCode}}  "
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "{{responseBody}}"
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: {{responseBody}}"
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "{{responseHeaders.content-type}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x {{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "true"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "true {{responseBody.flag}} {{responseBody.zero}}"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|Port|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "{{responseBody.dotted.key}}"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "{{responseBody.nested.a.b.c}}"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "{{failureCause}}"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} 0.25"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{{responseBody.empty}}{{responseBody.emptyList}}"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{{responseHeaders}}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "{{responseBody.items.0.name}}"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "{{responseBody.html}}"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "{{responseBody.plain}}"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "{{responseBody.error.message.length}}"
+    },
+    {
+     "template": "",
+     "title": ""
+    },
+    {
+     "template": "{{isOnline}} {{responseTimeInMs}} {{failureCause}} {{isTimeout}}",
+     "title": "true 0.25 {{failureCause}} {{isTimeout}}"
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status {{responseStatusCode}}.",
+     "notes": "Status {{responseStatusCode}}."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "{{responseBody.html}}",
+     "notes": "{{responseBody.html}}"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: {{responseBody.plain}}",
+     "notes": "Plain: {{responseBody.plain}}"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at 0.25 ms",
+     "notes": "Shop at 0.25 ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{{responseBody.error}}",
+     "notes": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} {{responseStatusCode}}",
+     "notes": "{{missing.value}} {{responseStatusCode}}"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "{{responseBody.list}}",
+     "notes": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{{responseBody.empty}}",
+     "notes": "{{responseBody.empty}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "{{responseBody.nullValue}}",
+     "notes": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "notes": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}"
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "{{responseBody.list[1]}}",
+     "notes": "{{responseBody.list[1]}}"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "IP",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": false,
+    "responseTimeInMs": 7,
+    "failureCause": "Timed out",
+    "isTimeout": true
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered {{responseStatusCode}} after 7 ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "{{responseStatusCode}}"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "  {{responseStatusCode}}  "
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "{{responseBody}}"
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: {{responseBody}}"
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "{{responseHeaders.content-type}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x {{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "false"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "false {{responseBody.flag}} {{responseBody.zero}}"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|IP|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "{{responseBody.dotted.key}}"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "{{responseBody.nested.a.b.c}}"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "Timed out"
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} 7"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{{responseBody.empty}}{{responseBody.emptyList}}"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{{responseHeaders}}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "{{responseBody.items.0.name}}"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "{{responseBody.html}}"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "{{responseBody.plain}}"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "{{responseBody.error.message.length}}"
+    },
+    {
+     "template": "",
+     "title": ""
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": "Timed out"
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status {{responseStatusCode}}.",
+     "notes": "Status {{responseStatusCode}}."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "{{responseBody.html}}",
+     "notes": "{{responseBody.html}}"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: {{responseBody.plain}}",
+     "notes": "Plain: {{responseBody.plain}}"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at 7 ms",
+     "notes": "Shop at 7 ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{{responseBody.error}}",
+     "notes": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} {{responseStatusCode}}",
+     "notes": "{{missing.value}} {{responseStatusCode}}"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "{{responseBody.list}}",
+     "notes": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{{responseBody.empty}}",
+     "notes": "{{responseBody.empty}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "{{responseBody.nullValue}}",
+     "notes": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "notes": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}"
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "{{responseBody.list[1]}}",
+     "notes": "{{responseBody.list[1]}}"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  },
+  {
+   "type": "SSL Certificate",
+   "check": {
+    "monitorId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5",
+    "isOnline": true,
+    "failureCause": "",
+    "sslResponse": {
+     "isSelfSigned": false,
+     "commonName": "shop.example.com",
+     "organization": "Shop Inc",
+     "createdAt": {
+      "_type": "DateTime",
+      "value": "2026-01-02T03:04:05Z"
+     },
+     "expiresAt": {
+      "_type": "DateTime",
+      "value": "2027-01-02T03:04:05.678Z"
+     },
+     "serialNumber": "0A:0B",
+     "fingerprint": "AA:BB",
+     "fingerprint256": "CC:DD"
+    }
+   },
+   "monitor": {
+    "name": "Shop"
+   },
+   "titles": [
+    {
+     "template": "Shop is offline",
+     "title": "Shop is offline"
+    },
+    {
+     "template": "{{monitorName}} answered {{responseStatusCode}} after {{responseTimeInMs}} ms",
+     "title": "Shop answered {{responseStatusCode}} after {{responseTimeInMs}} ms"
+    },
+    {
+     "template": "{{responseStatusCode}}",
+     "title": "{{responseStatusCode}}"
+    },
+    {
+     "template": "  {{responseStatusCode}}  ",
+     "title": "  {{responseStatusCode}}  "
+    },
+    {
+     "template": "{{responseBody}}",
+     "title": "{{responseBody}}"
+    },
+    {
+     "template": "Body: {{responseBody}}",
+     "title": "Body: {{responseBody}}"
+    },
+    {
+     "template": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}",
+     "title": "{{responseBody.error.code}} / {{responseBody.items[0].name}} / {{responseBody.items[last].name}} / {{responseBody.items.length}}"
+    },
+    {
+     "template": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}",
+     "title": "{{responseBody.items[2].name}}|{{responseBody.items[9].name}}|{{responseBody.items[x].name}}"
+    },
+    {
+     "template": "{{ monitorName }}",
+     "title": "Shop"
+    },
+    {
+     "template": "{{missing}} and {{monitorName}}",
+     "title": "{{missing}} and Shop"
+    },
+    {
+     "template": "{{responseHeaders.content-type}}",
+     "title": "{{responseHeaders.content-type}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "title": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "x {{responseBody.nullValue}}",
+     "title": "x {{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{isOnline}}",
+     "title": "true"
+    },
+    {
+     "template": "{{isOnline}} {{responseBody.flag}} {{responseBody.zero}}",
+     "title": "true {{responseBody.flag}} {{responseBody.zero}}"
+    },
+    {
+     "template": "{{a\n}}{{monitorName}}",
+     "title": "{{a\n}}Shop"
+    },
+    {
+     "template": "{{monitorName\n}} {{monitorName}}",
+     "title": "{{monitorName\n}} Shop"
+    },
+    {
+     "template": "[{{seriesResourceSuffix}}|{{seriesResourceSummary}}|{{seriesResourceBlock}}|{{seriesDebugCommands}}]",
+     "title": "[|||]"
+    },
+    {
+     "template": "{{monitorSlug}}|{{monitorType}}|{{monitorId}}|{{monitorDescription}}",
+     "title": "{{monitorSlug}}|SSL Certificate|6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5|{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.dotted.key}}",
+     "title": "{{responseBody.dotted.key}}"
+    },
+    {
+     "template": "{{responseBody.nested.a.b.c}}",
+     "title": "{{responseBody.nested.a.b.c}}"
+    },
+    {
+     "template": "{{failureCause}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}",
+     "title": "{{responseBody.big}} {{responseBody.small}} {{responseBody.tenth}} {{responseTimeInMs}}"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "title": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}{{responseBody.emptyList}}",
+     "title": "{{responseBody.empty}}{{responseBody.emptyList}}"
+    },
+    {
+     "template": "{{}}",
+     "title": "{{}}"
+    },
+    {
+     "template": "{{{monitorName}}}",
+     "title": "{{{monitorName}}}"
+    },
+    {
+     "template": "{{monitorName}",
+     "title": "{{monitorName}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "title": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{responseHeaders}}",
+     "title": "{{responseHeaders}}"
+    },
+    {
+     "template": "{{monitorName}}yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+     "title": "Shopyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    },
+    {
+     "template": "{{#each responseBody.items}}{{name}},{{/each}}",
+     "title": ""
+    },
+    {
+     "template": "{{responseBody.items.0.name}}",
+     "title": "{{responseBody.items.0.name}}"
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "title": "{{responseBody.html}}"
+    },
+    {
+     "template": "{{responseBody.plain}}",
+     "title": "{{responseBody.plain}}"
+    },
+    {
+     "template": "{{responseBody.error.message.length}}",
+     "title": "{{responseBody.error.message.length}}"
+    },
+    {
+     "template": "",
+     "title": ""
+    },
+    {
+     "template": "{{commonName}} {{expiresAt}} {{createdAt}} {{isSelfSigned}} {{organization}} {{serialNumber}} {{fingerprint}} {{fingerprint256}} {{failureCause}} {{isOnline}} {{locality}}",
+     "title": "shop.example.com 2027-01-02T03:04:05.678Z 2026-01-02T03:04:05.000Z false Shop Inc 0A:0B AA:BB CC:DD  true {{locality}}"
+    },
+    {
+     "template": "{{expiresAt}}",
+     "title": "2027-01-02T03:04:05.678Z"
+    }
+   ],
+   "descriptions": [
+    {
+     "template": "The shop is down.",
+     "description": "The shop is down.",
+     "notes": "The shop is down."
+    },
+    {
+     "template": "Status {{responseStatusCode}}.",
+     "description": "Status {{responseStatusCode}}.",
+     "notes": "Status {{responseStatusCode}}."
+    },
+    {
+     "template": "{{responseBody.html}}",
+     "description": "{{responseBody.html}}",
+     "notes": "{{responseBody.html}}"
+    },
+    {
+     "template": "Plain: {{responseBody.plain}}",
+     "description": "Plain: {{responseBody.plain}}",
+     "notes": "Plain: {{responseBody.plain}}"
+    },
+    {
+     "template": "{{monitorName}} at {{responseTimeInMs}} ms",
+     "description": "Shop at {{responseTimeInMs}} ms",
+     "notes": "Shop at {{responseTimeInMs}} ms"
+    },
+    {
+     "template": "{{monitorDescription}}",
+     "description": "{{monitorDescription}}",
+     "notes": "{{monitorDescription}}"
+    },
+    {
+     "template": "{{responseBody.error}}",
+     "description": "{{responseBody.error}}",
+     "notes": "{{responseBody.error}}"
+    },
+    {
+     "template": "{{missing.value}} {{responseStatusCode}}",
+     "description": "{{missing.value}} {{responseStatusCode}}",
+     "notes": "{{missing.value}} {{responseStatusCode}}"
+    },
+    {
+     "template": "{{responseBody.list}}",
+     "description": "{{responseBody.list}}",
+     "notes": "{{responseBody.list}}"
+    },
+    {
+     "template": "{{responseBody.empty}}",
+     "description": "{{responseBody.empty}}",
+     "notes": "{{responseBody.empty}}"
+    },
+    {
+     "template": "{{responseBody.nullValue}}",
+     "description": "{{responseBody.nullValue}}",
+     "notes": "{{responseBody.nullValue}}"
+    },
+    {
+     "template": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "description": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}",
+     "notes": "{{responseBody.items[0].name}} then {{responseBody.items[last].name}}"
+    },
+    {
+     "template": "{{responseBody.list[1]}}",
+     "description": "{{responseBody.list[1]}}",
+     "notes": "{{responseBody.list[1]}}"
+    },
+    {
+     "template": "{{",
+     "description": "{{",
+     "notes": "{{"
+    },
+    {
+     "template": "",
+     "description": "",
+     "notes": ""
+    }
+   ]
+  }
+ ]
+}

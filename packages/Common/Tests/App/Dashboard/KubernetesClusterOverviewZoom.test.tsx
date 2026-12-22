@@ -175,11 +175,8 @@ jest.mock(
       default: {
         formatCpuValue: actual.default.formatCpuValue,
         formatMemoryValue: actual.default.formatMemoryValue,
-        fetchResourceListWithMemory: (...args: Array<unknown>) => {
+        fetchTopPods: (...args: Array<unknown>) => {
           return mockFetchTopPods(...args);
-        },
-        fetchNodeAllocatableMemory: () => {
-          return Promise.resolve(new Map<string, number>());
         },
       },
     };
@@ -590,6 +587,11 @@ const NESTED_DRAG_WINDOW: string = windowKey(
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  /*
+   * The auto-refresh (useAutoRefresh, #12426) spreads each tick by up to 10%
+   * either way; pinned at the middle, every tick comes on its interval.
+   */
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   window.localStorage.setItem(REFRESH_STORAGE_KEY, "off");
 
   heldAggregates = null;
@@ -624,7 +626,7 @@ beforeEach(() => {
   });
   mockFetchTopPods.mockReset();
   mockFetchTopPods.mockImplementation(() => {
-    return Promise.resolve([]);
+    return Promise.resolve({ byCpu: [], byMemory: [] });
   });
   mockFetchWarnings.mockReset();
   mockFetchWarnings.mockImplementation(() => {
@@ -989,7 +991,7 @@ describe("undoing a cluster Overview zoom", () => {
         `${TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX}-button`,
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Hour" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Hour" }));
     await settle();
 
     const oneHourAgo: Date = new Date(NOW.getTime() - 60 * MINUTE_MS);
@@ -1015,7 +1017,7 @@ describe("undoing a cluster Overview zoom", () => {
         `${TELEMETRY_TIME_RANGE_PICKER_TEST_ID_PREFIX}-button`,
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Hour" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Hour" }));
     await settle();
 
     await dragAcross("CPU", DRAG_START, DRAG_END);

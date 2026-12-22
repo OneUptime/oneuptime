@@ -181,10 +181,7 @@ describe("relation selects only name columns the permission layer allows", () =>
           site.relation === "dataStore" &&
           site.column === "sensitivity" &&
           (site.file.endsWith("Pages/DataSecurity/IssueView/Layout.tsx") ||
-            site.file.endsWith(
-              "Components/DataSecurity/IdentityReachList.tsx",
-            ) ||
-            site.file.endsWith("Utils/AI/Toolbox/DataSecurityTools.ts"))
+            site.file.endsWith("Components/DataSecurity/IdentityReachList.tsx"))
         );
       },
     ).map((site: RelationSelectSite): string => {
@@ -192,7 +189,6 @@ describe("relation selects only name columns the permission layer allows", () =>
     });
 
     expect(perReader.sort()).toEqual([
-      "DataSecurityTools.ts DataSecurityIssue true",
       "IdentityReachList.tsx DataStoreAccess true",
       "Layout.tsx DataSecurityIssue true",
     ]);
@@ -254,6 +250,12 @@ describe("relation selects only name columns the permission layer allows", () =>
       return `${site.file.split("/").pop()} ${site.modelName}.${site.relation}.${site.column} ${site.isReadPerReader}`;
     });
 
+    /*
+     * Home's playbook runs are read on the server now, in its one request
+     * (#12726): each run's case as its reader may read it through the run,
+     * by the server's own rule (QueryPermission's), the Dashboard's
+     * PermissionGate's twin.
+     */
     expect(perReader.sort()).toEqual(
       [
         "Logs.tsx CloudResource.cloudConnection.streamKeyCreatedAt true",

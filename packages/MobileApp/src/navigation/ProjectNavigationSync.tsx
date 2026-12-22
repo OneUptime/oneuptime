@@ -7,6 +7,7 @@ import {
   setProjectNavigationGuard,
   type ProjectNavigationResult,
 } from "../notifications/handlers";
+import { processPendingDeepLink, setDeepLinkProjectGuard } from "./deepLinking";
 
 /** A page opens in its own project after that project's navigator has mounted. */
 export default function ProjectNavigationSync(): null {
@@ -18,7 +19,9 @@ export default function ProjectNavigationSync(): null {
     selectProject,
   } = useProject();
   useEffect(() => {
-    setProjectNavigationGuard((projectId: string): ProjectNavigationResult => {
+    const guard: (projectId: string) => ProjectNavigationResult = (
+      projectId: string,
+    ): ProjectNavigationResult => {
       if (isLoadingProjects) {
         return "switching";
       }
@@ -41,10 +44,16 @@ export default function ProjectNavigationSync(): null {
         return "switching";
       }
       return "ready";
+    };
+    setProjectNavigationGuard(guard);
+    setDeepLinkProjectGuard(guard, () => {
+      return isLoadingProjects ? null : activeProject?._id ?? null;
     });
     processPendingNotification();
+    processPendingDeepLink();
     return () => {
       setProjectNavigationGuard(null);
+      setDeepLinkProjectGuard(null, null);
     };
   }, [
     activeProject?._id,

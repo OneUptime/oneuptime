@@ -13,6 +13,7 @@
  *   - profile-types, service-activity, flamegraph, diff-flamegraph,
  *     function-list (self, total and own-code time per function, as
  *     ProfileAggregationService.buildFunctionList counts them),
+ *     service-hot-spots (each service's own function list, one function),
  *     function-comparison (Common's compareProfileWindows), function-focus
  *     (callers and callees split at the function's root-most frame),
  *     /code-task/source-links, and the Fix with AI suggestion - decided by
@@ -90,6 +91,7 @@ import {
   ProfileFrameOrigin,
 } from "Common/Utils/Profiles/ProfileFrames";
 import { getOwnCodeValue } from "Common/Utils/Profiles/ProfileHotspot";
+import { PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES } from "Common/Types/Telemetry/ProfileServiceHotSpotsApi";
 import {
   getProfileCategory,
   isProfileCategory,
@@ -1097,6 +1099,48 @@ async function handleApi(method, options) {
       fail(500, "Could not read the functions.");
     }
     return ok(readFunctionList(body, windowOf(body)));
+  }
+
+  /*
+   * The services card's hot spots, every service in one read (#12259), as
+   * ProfileAggregationService.getServiceHotSpots answers them: for each
+   * service asked for, in the order asked, what the function list answers
+   * for that service alone, sorted by self time and limited to one
+   * function. The functions failing fails it too: it reads them.
+   */
+  if (url.includes("/telemetry/profiles/service-hot-spots")) {
+    if (failures.has("functions")) {
+      fail(500, "Could not read the functions.");
+    }
+    const serviceIds = [];
+    for (const id of Array.isArray(body.serviceIds) ? body.serviceIds : []) {
+      if (typeof id === "string" && id.trim() && !serviceIds.includes(id)) {
+        serviceIds.push(id);
+      }
+    }
+    if (serviceIds.length === 0) {
+      fail(
+        400,
+        "Name at least one service in serviceIds to read its hot spot.",
+      );
+    }
+    if (serviceIds.length > PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES) {
+      fail(
+        400,
+        `Ask for at most ${PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES} services' hot spots at once.`,
+      );
+    }
+    return ok({
+      services: serviceIds.map((serviceId) => {
+        return {
+          serviceId,
+          ...readFunctionList(
+            { ...body, serviceIds: [serviceId], sortBy: "selfValue", limit: 1 },
+            windowOf(body),
+          ),
+        };
+      }),
+    });
   }
 
   if (url.includes("/telemetry/profiles/function-comparison")) {

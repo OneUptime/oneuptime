@@ -188,7 +188,6 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import Toast from "../../../UI/Utils/Toast";
 import { getGlobalTranslator } from "../../../UI/Utils/TranslateTemplate";
 import UniqueNamesApi from "../../../UI/Utils/UniqueNamesApi";
-import { getJestSpyOn } from "../../Spy";
 
 type MockedFn = ReturnType<typeof jest.fn>;
 
@@ -317,7 +316,7 @@ function overview(
 let mayChange: boolean;
 let toastSuccess: MockedFn;
 let toastError: MockedFn;
-let readSharedNames: jest.SpyInstance;
+let readSharedNames: jest.Spied<typeof UniqueNamesApi.readSharedNames>;
 
 beforeEach(() => {
   forms = [];
@@ -359,10 +358,9 @@ beforeEach(() => {
   api.readDetectionRuleChoices.mockResolvedValue([] as never);
 
   // No two policies share a name, unless a test says so (#11021).
-  readSharedNames = getJestSpyOn(
-    UniqueNamesApi,
-    "readSharedNames",
-  ).mockResolvedValue({ groups: [], createdAt: {} });
+  readSharedNames = jest
+    .spyOn(UniqueNamesApi, "readSharedNames")
+    .mockResolvedValue({ groups: [], createdAt: {} });
 });
 
 afterEach(() => {

@@ -74,12 +74,8 @@ function viewRoute(pageMapKey: string): string {
 
 // The section, top to bottom: what it is called, and where it goes.
 const BRANDING_SECTION: Array<{ title: string; page: string }> = [
-  { title: "Branding", page: PageMap.STATUS_PAGE_VIEW_BRANDING },
+  { title: "Appearance", page: PageMap.STATUS_PAGE_VIEW_BRANDING },
   { title: "Custom Domains", page: PageMap.STATUS_PAGE_VIEW_DOMAINS },
-  {
-    title: "HTML, CSS & JavaScript",
-    page: PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS,
-  },
 ];
 
 async function renderMenuAt(page: string): Promise<void> {
@@ -97,7 +93,7 @@ afterEach(() => {
 });
 
 describe("a status page's Branding section", () => {
-  test("is three entries: Branding, Custom Domains, and HTML, CSS & JavaScript", async () => {
+  test("is two entries: Appearance and Custom Domains", async () => {
     await renderMenuAt(PageMap.STATUS_PAGE_VIEW);
 
     expect(linksIn("Branding")).toEqual(
@@ -112,7 +108,7 @@ describe("a status page's Branding section", () => {
   test("every entry has its icon", async () => {
     await renderMenuAt(PageMap.STATUS_PAGE_VIEW);
 
-    expect(iconCountIn("Branding")).toBe(3);
+    expect(iconCountIn("Branding")).toBe(2);
   });
 
   test("no entry is left for the screens it replaced", async () => {

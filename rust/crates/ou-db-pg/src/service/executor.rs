@@ -1,0 +1,1149 @@
+//! `PgExecutor` trait, execution request types, and production `SqlxPgExecutor`.
+
+use super::*;
+use crate::metadata::{find_column, find_relation, join_table_columns};
+use crate::metrics::{record_pg_query_result, PgPoolWaiters};
+use crate::props::{DbError, InteractionProps};
+use crate::query::{
+    compile_m2m_batch_read, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
+    extract_uuid, is_virtual_column, quote_ident, quote_table_ident, select_column_sql,
+    validate_uuid, CompiledSql, ParamBinder, ScopedQueryBranch, SelectPlan, SortItem, SqlParam,
+    COUNT_BY_GROUP_MAX_GROUPS,
+};
+use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
+use crate::read_replica::ReplicaReads;
+use crate::rule_emptied_limits;
+use async_trait::async_trait;
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_runtime::app_metrics::database::DbPoolRole;
+use ou_schema_ir::PgTableDescriptor;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::PgPool;
+use std::collections::{BTreeMap, HashMap};
+use uuid::Uuid;
+
+// ============================================================================
+// 6. PgExecutor Trait (`SqlxPgExecutor` + `InMemoryPgExecutor`)
+// ============================================================================
+
+/// M2M write payload executed alongside `Insert`.
+#[derive(Debug, Clone)]
+pub struct M2mWrite {
+    /// Join table name.
+    pub join_table: String,
+    /// Source FK column.
+    pub src_col: String,
+    /// Target FK column.
+    pub dst_col: String,
+    /// Target record UUIDs.
+    pub target_ids: Vec<Uuid>,
+}
+
+/// Single group row returned by `count_by_group`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CountByGroupRow {
+    /// Grouped column values keyed by column name.
+    pub values: BTreeMap<String, Value>,
+    /// Number of matching records in this group.
+    pub count: u64,
+}
+
+/// Result of `count_by_group`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CountByGroupResult {
+    /// Groups sorted by count descending (capped at `1000`).
+    pub groups: Vec<CountByGroupRow>,
+    /// `true` if more than `1000` distinct groups matched.
+    pub has_more: bool,
+}
+
+/// Metadata attached to `Find` execution so `InMemoryPgExecutor` can evaluate exact semantics
+/// while `SqlxPgExecutor` runs `compiled` directly against Postgres.
+#[derive(Debug, Clone)]
+pub struct FindExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized SQL query (`$1..$N`).
+    pub compiled: CompiledSql,
+    /// Scoped query branches (for in-memory executor evaluation).
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Sanitized projection plan.
+    pub select_plan: SelectPlan,
+    /// Validated sort items.
+    pub sort_items: Vec<SortItem>,
+    /// Offset.
+    pub skip: u64,
+    /// Page size.
+    pub limit: u32,
+    /// Caller props.
+    pub props: InteractionProps,
+    /// Whether soft-deleted rows are included.
+    pub include_deleted: bool,
+    /// Whether to route to read replica.
+    pub use_read_replica: bool,
+}
+
+/// Metadata attached to `Count` execution.
+#[derive(Debug, Clone)]
+pub struct CountExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized SQL query.
+    pub compiled: CompiledSql,
+    /// Scoped query branches.
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Optional cap (`LIMIT up_to + 1`).
+    pub up_to: Option<u64>,
+    /// Caller props.
+    pub props: InteractionProps,
+    /// Whether soft-deleted rows are included.
+    pub include_deleted: bool,
+    /// Whether to route to read replica.
+    pub use_read_replica: bool,
+}
+
+/// Metadata attached to `CountByGroup` execution.
+#[derive(Debug, Clone)]
+pub struct CountByGroupExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized SQL query.
+    pub compiled: CompiledSql,
+    /// Scoped query branches.
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Group-by column names.
+    pub group_by: Vec<String>,
+    /// Caller props.
+    pub props: InteractionProps,
+    /// Whether soft-deleted rows are included.
+    pub include_deleted: bool,
+    /// Whether to route to read replica.
+    pub use_read_replica: bool,
+}
+
+/// Metadata attached to `Insert` execution.
+#[derive(Debug, Clone)]
+pub struct InsertExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized `INSERT` SQL.
+    pub compiled: CompiledSql,
+    /// Full row to persist.
+    pub row: PgRow,
+    /// Optional M2M join rows to insert in the same transaction.
+    pub m2m_writes: Vec<M2mWrite>,
+}
+
+/// Metadata attached to `Update` execution.
+#[derive(Debug, Clone)]
+pub struct UpdateExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized `UPDATE` SQL.
+    pub compiled: CompiledSql,
+    /// Scoped query branches.
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Scalar column updates.
+    pub patch: PgRow,
+    /// Whole-list M2M replacements from `data`.
+    pub m2m_replacements: Vec<M2mWrite>,
+    /// Incremental M2M diffs from `addToList` / `removeFromList`.
+    pub list_changes: Option<ListChanges>,
+    /// Caller props.
+    pub props: InteractionProps,
+}
+
+/// Metadata attached to `Delete` execution.
+#[derive(Debug, Clone)]
+pub struct DeleteExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized `UPDATE ... deletedAt` or `DELETE FROM` SQL.
+    pub compiled: CompiledSql,
+    /// Scoped query branches.
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Hard-delete flag.
+    pub hard_delete: bool,
+    /// Caller props.
+    pub props: InteractionProps,
+}
+
+/// The list [`PgExecutor::lock_list`] holds for a move: the rows of `table`, not deleted, that hold
+/// `list`'s values in its columns (Node's `ListColumnValue`s: the columns naming the list, its project
+/// among them; `Value::Null` for a column its rows leave empty), numbered by `column`.
+#[derive(Debug, Clone)]
+pub struct LockListExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Order column name.
+    pub column: String,
+    /// The columns naming the list, each with the value its rows hold.
+    pub list: Vec<(String, Value)>,
+}
+
+/// A row of a list as a move reads it: its id, its number (`None` when it has none), and when it
+/// was created, which puts the older of two rows at one number first in a drag-ordered list.
+pub type ListPlace = (String, Option<i64>, Option<String>);
+
+/// A list held for a move ([`PgExecutor::lock_list`]). Dropped without [`LockedList::write`], it
+/// writes nothing and lets the rows go.
+#[async_trait]
+pub trait LockedList: Send {
+    /// Every row of the list, as read once the lock was had.
+    fn places(&self) -> &[ListPlace];
+    /// Gives each of `changed` its number, in one statement of the transaction that holds the list,
+    /// and lets the list go.
+    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError>;
+}
+
+/// The conditions holding a statement to one list (Node's `ContiguousOrder.getListConditions`):
+/// each column naming it equal to the value its rows hold - an id compared as a uuid, a kind (a
+/// public note approval step's event type) as text - or empty where they leave it empty.
+pub(super) fn list_conditions(
+    req: &LockListExecRequest,
+    alias: &str,
+    binder: &mut ParamBinder,
+) -> Result<Vec<String>, DbError> {
+    req.list
+        .iter()
+        .map(|(name, value)| {
+            let column = find_column(req.table, name).ok_or_else(|| {
+                DbError::BadData(format!("\"{name}\" is not a column of a list."))
+            })?;
+            let quoted = format!("{alias}.{}", quote_ident(column.name)?);
+            let text = match value {
+                Value::Null => return Ok(format!("{quoted} IS NULL")),
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            let param = if column.sql_type == "uuid" {
+                SqlParam::Uuid(validate_uuid(&text)?)
+            } else {
+                SqlParam::Text(text)
+            };
+            Ok(format!("{quoted} = {}", binder.push(param)))
+        })
+        .collect()
+}
+
+/// Node's `ContiguousOrder.moveWithinTransaction` read: every row of the list not deleted - its id,
+/// its number and when it was created - locked in id order, as a schedule's save of its layers
+/// locks them, so the two never wait for each other in a circle.
+pub fn compile_list_lock(req: &LockListExecRequest) -> Result<CompiledSql, DbError> {
+    let q_table = quote_table_ident(req.table.table_name)?;
+    let q_col = quote_ident(&req.column)?;
+    let mut binder = ParamBinder::new();
+    let mut conditions = list_conditions(req, "t0", &mut binder)?;
+    if find_column(req.table, "deletedAt").is_some() {
+        conditions.push("t0.\"deletedAt\" IS NULL".to_string());
+    }
+    let created = if find_column(req.table, "createdAt").is_some() {
+        "t0.\"createdAt\""
+    } else {
+        "NULL::timestamptz"
+    };
+    let where_sql = if conditions.is_empty() {
+        "TRUE".to_string()
+    } else {
+        conditions.join(" AND ")
+    };
+    Ok(CompiledSql {
+        sql: format!(
+            "SELECT t0.\"_id\" AS \"_id\", t0.{q_col}::bigint AS \"order\", {created} AS \"createdAt\" FROM {q_table} t0 WHERE {where_sql} ORDER BY t0.\"_id\" ASC FOR UPDATE"
+        ),
+        params: binder.into_params(),
+    })
+}
+
+/// Node's write of a move: the rows given another number, in one statement held to their list, each
+/// with `updatedAt` and its `version` stamped as Node's move stamped them.
+pub fn compile_list_write(
+    req: &LockListExecRequest,
+    changed: &[MovedRow],
+) -> Result<CompiledSql, DbError> {
+    if changed.is_empty() {
+        return Err(DbError::BadData(
+            "A move that gives no row another number writes nothing.".to_string(),
+        ));
+    }
+    let q_table = quote_table_ident(req.table.table_name)?;
+    let q_col = quote_ident(&req.column)?;
+    let mut binder = ParamBinder::new();
+    let mut values = Vec::with_capacity(changed.len());
+    for row in changed {
+        let id = binder.push(SqlParam::Uuid(validate_uuid(&row.id)?));
+        let order = binder.push(SqlParam::I64(row.order));
+        values.push(format!("({id}::uuid, {order}::integer)"));
+    }
+    let mut sets = vec![format!("{q_col} = \"moved\".\"order\"")];
+    if find_column(req.table, "updatedAt").is_some() {
+        sets.push("\"updatedAt\" = now()".to_string());
+    }
+    if find_column(req.table, "version").is_some() {
+        sets.push("\"version\" = \"row\".\"version\" + 1".to_string());
+    }
+    let mut conditions = vec!["\"row\".\"_id\" = \"moved\".\"_id\"".to_string()];
+    conditions.extend(list_conditions(req, "\"row\"", &mut binder)?);
+    Ok(CompiledSql {
+        sql: format!(
+            "UPDATE {q_table} AS \"row\" SET {} FROM (VALUES {}) AS \"moved\"(\"_id\", \"order\") WHERE {}",
+            sets.join(", "),
+            values.join(", "),
+            conditions.join(" AND ")
+        ),
+        params: binder.into_params(),
+    })
+}
+
+/// Pluggable PostgreSQL execution backend implemented for both real `sqlx::PgPool` and in-memory testing.
+#[async_trait]
+pub trait PgExecutor: Send + Sync {
+    /// Executes a `SELECT` query returning rows.
+    async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError>;
+    /// Executes a `COUNT(*)` (exact or capped) query.
+    async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError>;
+    /// Executes a `GROUP BY` count query.
+    async fn count_by_group(
+        &self,
+        req: &CountByGroupExecRequest,
+    ) -> Result<CountByGroupResult, DbError>;
+    /// Executes an `INSERT` (plus optional M2M join inserts).
+    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError>;
+    /// Executes an `UPDATE` (plus optional M2M replacements / `ListChanges` diffs), returning affected count.
+    async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError>;
+    /// Executes a soft-delete or hard-delete, returning affected count.
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError>;
+    /// Holds every row of one list for a move (Node's `ContiguousOrder.moveWithinTransaction`): in
+    /// one transaction, the rows locked in id order and read as they are once the lock is had,
+    /// until the move is written ([`LockedList::write`]) or the guard is dropped. Two moves of one
+    /// list run one after the other, each on the list as the other left it, and a write of one of
+    /// its rows waits for the move holding it.
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError>;
+    /// Batch-reads M2M join pairs `(src_id, dst_id)` for hydration and withholding checks.
+    async fn read_m2m_pairs(
+        &self,
+        join_table: &str,
+        src_col: &str,
+        dst_col: &str,
+        src_ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError>;
+    /// Reads user & team owners for `record_ids` from a resource's owner tables.
+    async fn read_owners(
+        &self,
+        owner_user_table: &str,
+        owner_team_table: &str,
+        fk_col: &str,
+        record_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError>;
+    /// Reads a row directly by `_id` from primary storage for internal pre/post-update workflow
+    /// diffing (`getChangedColumns`). Default returns `None` for custom test executors.
+    async fn snapshot_row_for_diff(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _id: Uuid,
+        _columns: &[String],
+    ) -> Result<Option<PgRow>, DbError> {
+        Ok(None)
+    }
+    /// Returns the underlying primary PostgreSQL pool when backed by `SqlxPgExecutor`.
+    fn primary_pool(&self) -> Option<&PgPool> {
+        None
+    }
+    /// Whether `create` validates all non-nullable required columns without SQL defaults
+    /// before issuing `INSERT` (Node's `DatabaseService.checkRequiredFields`, #14404).
+    /// Enabled for real PostgreSQL executors; opt-in on `InMemoryPgExecutor` so existing
+    /// unit tests that seed partial stub rows without model hooks continue to pass.
+    fn enforces_required_fields(&self) -> bool {
+        true
+    }
+}
+
+// ============================================================================
+// 6a. Real `sqlx::PgPool` Executor
+// ============================================================================
+
+/// Production `PgExecutor` backed by the primary's `sqlx::PgPool`, and the read replica's
+/// (`DATABASE_READ_REPLICA_HOST`) when there is one, bounding statements with
+/// `DATABASE_QUERY_TIMEOUT_MS` via [`CancelOnTimeoutPool`] (`#15434`).
+#[derive(Clone)]
+pub struct SqlxPgExecutor {
+    primary: CancelOnTimeoutPool,
+    replica: Option<ReplicaReads>,
+    waiters: PgPoolWaiters,
+}
+
+impl std::fmt::Debug for SqlxPgExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlxPgExecutor")
+            .field("has_replica", &self.replica.is_some())
+            .field("query_timeout", &self.primary.effective_query_timeout())
+            .finish()
+    }
+}
+
+impl SqlxPgExecutor {
+    /// Creates a `SqlxPgExecutor` over `primary` and an optional read `replica`
+    /// (`DATABASE_READ_REPLICA_HOST`), using the process-wide `DATABASE_QUERY_TIMEOUT_MS`.
+    pub fn new(primary: PgPool, replica: Option<ReplicaReads>) -> Self {
+        Self::with_waiters(primary, replica, PgPoolWaiters::new())
+    }
+
+    /// Creates a `SqlxPgExecutor` sharing `waiters` with the pool gauge observer so
+    /// `db.client.connection.count{state="pending"}` reflects blocked acquires.
+    pub fn with_waiters(
+        primary: PgPool,
+        replica: Option<ReplicaReads>,
+        waiters: PgPoolWaiters,
+    ) -> Self {
+        Self {
+            primary: CancelOnTimeoutPool::from_process_default(primary)
+                .with_waiters(waiters.clone(), DbPoolRole::Primary),
+            replica,
+            waiters,
+        }
+    }
+
+    /// Waiter tracker for the primary pool.
+    pub fn primary_waiters(&self) -> &PgPoolWaiters {
+        &self.waiters
+    }
+
+    /// Overrides the client-side per-statement query timeout on this executor (and its
+    /// read replica, if configured). Passing `None` disables client-side timeouts.
+    pub fn with_query_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.primary = self.primary.with_query_timeout(timeout);
+        self.replica = self
+            .replica
+            .map(|replica| replica.with_query_timeout(timeout));
+        self
+    }
+
+    /// Returns the primary [`CancelOnTimeoutPool`].
+    pub fn timed_pool(&self) -> &CancelOnTimeoutPool {
+        &self.primary
+    }
+
+    /// The rows of the read `sql`: from the replica when `use_read_replica` and it may serve
+    /// the read now (it answers, and is close enough behind the primary, asked on the very
+    /// connection that serves the read), else - and when the replica fails the read - from
+    /// the primary (Node's `DatabaseService.withReadRepository`).
+    async fn fetch_rows(
+        &self,
+        sql: &str,
+        params: &[SqlParam],
+        use_read_replica: bool,
+    ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+        if let Some(replica) = self.replica.as_ref().filter(|_| use_read_replica) {
+            let sql_owned = sql.to_string();
+            let params_owned = params.to_vec();
+            if let Some(rows) = replica
+                .run_read(move |conn| {
+                    Box::pin(async move {
+                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                            .fetch_all(conn)
+                            .await
+                    })
+                })
+                .await?
+            {
+                return Ok(rows);
+            }
+        }
+        let sql_owned = sql.to_string();
+        let params_owned = params.to_vec();
+        let started = std::time::Instant::now();
+        let read = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
+            .await;
+        record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &read);
+        read
+    }
+}
+
+/// A failure of the database itself (no connection, no transaction), or of a step no input
+/// can make fail: a 500.
+pub(super) fn database_error(e: impl std::fmt::Display) -> DbError {
+    DbError::Database(e.to_string())
+}
+
+/// A statement on `join_table` Postgres refused, as Node's translator says it.
+fn join_table_refusal(join_table: &str) -> impl Fn(sqlx::Error) -> DbError + '_ {
+    move |e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table))
+}
+
+/// A NULL bound with no type, which PostgreSQL types from where it stands, as it types a `NULL`
+/// written in the statement: the column a create or an update writes it to, or the column a
+/// condition holds it against. Bound as text, it was refused by every column that is not text
+/// ("column ... is of type uuid but expression is of type text"), so no write could clear one.
+struct UntypedNull;
+
+impl sqlx::Type<sqlx::Postgres> for UntypedNull {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        // OID 0 leaves the parameter's type unspecified, for PostgreSQL to infer.
+        sqlx::postgres::PgTypeInfo::with_oid(sqlx::postgres::types::Oid(0))
+    }
+}
+
+impl sqlx::Encode<'_, sqlx::Postgres> for UntypedNull {
+    fn encode_by_ref(
+        &self,
+        _buf: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        Ok(sqlx::encode::IsNull::Yes)
+    }
+}
+
+pub(crate) fn bind_sqlx_params<'q>(
+    mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    params: &'q [SqlParam],
+) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    for p in params {
+        q = match p {
+            SqlParam::Text(s) => q.bind(s),
+            SqlParam::Uuid(u) => q.bind(*u),
+            SqlParam::Bool(b) => q.bind(*b),
+            SqlParam::I64(n) => q.bind(*n),
+            SqlParam::F64(n) => q.bind(*n),
+            SqlParam::Json(v) => q.bind(sqlx::types::Json(v)),
+            SqlParam::Bytes(bytes) => q.bind(bytes),
+            SqlParam::Timestamp(ts) => q.bind(*ts),
+            SqlParam::TextArray(arr) => q.bind(arr),
+            SqlParam::UuidArray(arr) => q.bind(arr),
+            SqlParam::Null => q.bind(UntypedNull),
+        };
+    }
+    q
+}
+
+/// Converts PostgreSQL `row_to_json` hex-encoded `bytea` values (`"\\x..."`) back into Node's
+/// `JSONFunctions` `Buffer` wire form (`{"_type": "Buffer", "value": {"type": "Buffer", "data": [...]}}`)
+/// (#14303).
+fn decode_bytea_row(table: &PgTableDescriptor, row: &mut PgRow) {
+    for col in table.columns() {
+        if col.sql_type != "bytea" {
+            continue;
+        }
+        let Some(raw) = row.get(col.name).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(bytes) = decode_pg_bytea_hex(raw) {
+            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+        }
+    }
+}
+
+/// Converts valid non-empty base64 string values on `bytea` columns into Node's `JSONFunctions`
+/// `Buffer` wire form before hooks run so scanning hooks (`FileHooks`) scan the exact decoded
+/// bytes that `PgService` will store (#14303). Empty strings and malformed values are left as-is
+/// for hooks and `bind_column_value` to handle.
+pub(super) fn normalize_bytea_base64_for_hooks(table: &PgTableDescriptor, row: &mut PgRow) {
+    for col in table.columns() {
+        if col.sql_type != "bytea" {
+            continue;
+        }
+        let Some(encoded) = row.get(col.name).and_then(Value::as_str) else {
+            continue;
+        };
+        if encoded.is_empty() {
+            continue;
+        }
+        if let Ok(bytes) = decode_bytea_value(col.name, &Value::String(encoded.to_string())) {
+            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+        }
+    }
+}
+
+/// Normalizes any remaining valid string values on `bytea` columns (such as `""` or base64 written
+/// by a hook) into Node's `JSONFunctions` `Buffer` wire form right before storage so the returned
+/// record matches what Postgres reads back (#14303).
+/// Whether `data` switches on a rule some list limits (`isEnabled: true` on a rule kind with
+/// lists): what `RuleEmptiedLimits.refuseSwitchOnWhileEmptied` is asked of.
+pub(super) fn is_rule_switch_on(table: &PgTableDescriptor, data: &PgRow) -> bool {
+    data.get("isEnabled") == Some(&Value::Bool(true))
+        && !rule_emptied_limits::lists_of(table.table_name).is_empty()
+}
+
+pub(super) fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRow) {
+    for col in table.columns() {
+        if col.sql_type != "bytea" {
+            continue;
+        }
+        let Some(encoded) = row.get(col.name).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Ok(bytes) = decode_bytea_value(col.name, &Value::String(encoded.to_string())) {
+            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+        }
+    }
+}
+
+/// Node's `DatabaseService.checkRequiredFields` (#14404): validates every required,
+/// non-nullable column without a SQL default before issuing `INSERT`, answering with
+/// `400 BadData` naming the missing field instead of letting PostgreSQL return an
+/// opaque `500` on SQLSTATE `23502`. Also strips explicit `null` on non-nullable
+/// columns that carry a SQL default so PostgreSQL applies the default value.
+pub(super) fn check_required_fields(
+    table: &PgTableDescriptor,
+    row: &mut PgRow,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    const SYSTEM_AUTO_COLUMNS: [&str; 5] =
+        ["_id", "createdAt", "updatedAt", "deletedAt", "version"];
+    for col in table.columns() {
+        if col.default_value.is_some()
+            && !col.nullable
+            && matches!(row.get(col.name), Some(Value::Null))
+        {
+            row.remove(col.name);
+            continue;
+        }
+        if !col.required
+            || col.nullable
+            || col.default_value.is_some()
+            || col.primary
+            || col.computed
+            || is_virtual_column(table.table_name, col.name)
+            || SYSTEM_AUTO_COLUMNS.contains(&col.name)
+        {
+            continue;
+        }
+        let is_given = |value: Option<&Value>| match value {
+            None | Some(Value::Null) => false,
+            Some(Value::String(s)) => props.is_root || !s.is_empty(),
+            Some(_) => true,
+        };
+        if is_given(row.get(col.name)) {
+            continue;
+        }
+        // If a relation column carries the backing ID under `many_to_one_relation_column`, accept it.
+        if let Some(fk) = col.many_to_one_relation_column {
+            if is_given(row.get(fk)) {
+                continue;
+            }
+        }
+        // Conversely, if this is the FK column and its backing relation property was provided, accept it.
+        if table
+            .relations()
+            .iter()
+            .any(|rel| rel.join_column == Some(col.name) && is_given(row.get(rel.property_name)))
+        {
+            continue;
+        }
+        let title = humanize_column_name(col.name);
+        return Err(DbError::BadData(format!(
+            "{} is required. Fill in {title}, then try again.",
+            col.name
+        )));
+    }
+    Ok(())
+}
+
+/// Marks SQL this crate built as safe for `sqlx::query`: the query compiler
+/// and statements below put every identifier through `quote_ident` and bind
+/// every value as a `$n` parameter, so no caller data reaches the SQL text.
+pub(super) fn compiled_sql(sql: &str) -> sqlx::AssertSqlSafe<&str> {
+    sqlx::AssertSqlSafe(sql)
+}
+
+/// A list a move holds on PostgreSQL: the transaction whose `FOR UPDATE` read locked its rows.
+struct SqlxLockedList {
+    tx: TimedTransaction,
+    req: LockListExecRequest,
+    places: Vec<ListPlace>,
+}
+
+#[async_trait]
+impl LockedList for SqlxLockedList {
+    fn places(&self) -> &[ListPlace] {
+        &self.places
+    }
+
+    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError> {
+        let SqlxLockedList { mut tx, req, .. } = *self;
+        if !changed.is_empty() {
+            let compiled = compile_list_write(&req, changed)?;
+            let sql_owned = compiled.sql;
+            let params_owned = compiled.params;
+            tx.run(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .execute(conn)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        }
+        tx.commit().await.map_err(database_error)
+    }
+}
+
+#[async_trait]
+impl PgExecutor for SqlxPgExecutor {
+    async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
+        let wrapped = format!(
+            "SELECT row_to_json(_ou_r) AS _row FROM ({}) AS _ou_r",
+            req.compiled.sql
+        );
+        let rows = self
+            .fetch_rows(&wrapped, &req.compiled.params, req.use_read_replica)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let val: Value = row.try_get("_row").map_err(database_error)?;
+            if let Some(mut obj) = val.as_object().cloned() {
+                decode_bytea_row(req.table, &mut obj);
+                out.push(obj);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError> {
+        let rows = self
+            .fetch_rows(
+                &req.compiled.sql,
+                &req.compiled.params,
+                req.use_read_replica,
+            )
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let row = rows
+            .first()
+            .ok_or_else(|| database_error("the count answered no row"))?;
+        let c: i64 = row.try_get("count").map_err(database_error)?;
+        Ok(u64::try_from(c).unwrap_or(0))
+    }
+
+    async fn count_by_group(
+        &self,
+        req: &CountByGroupExecRequest,
+    ) -> Result<CountByGroupResult, DbError> {
+        let wrapped = format!(
+            "SELECT row_to_json(_ou_g) AS _row FROM ({}) AS _ou_g",
+            req.compiled.sql
+        );
+        let rows = self
+            .fetch_rows(&wrapped, &req.compiled.params, req.use_read_replica)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let has_more = rows.len() > COUNT_BY_GROUP_MAX_GROUPS;
+        let mut groups = Vec::with_capacity(rows.len().min(COUNT_BY_GROUP_MAX_GROUPS));
+        for row in rows.into_iter().take(COUNT_BY_GROUP_MAX_GROUPS) {
+            let val: Value = row.try_get("_row").map_err(database_error)?;
+            if let Some(mut obj) = val.as_object().cloned() {
+                let count = obj
+                    .remove("_count")
+                    .as_ref()
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let values: BTreeMap<String, Value> = obj.into_iter().collect();
+                groups.push(CountByGroupRow { values, count });
+            }
+        }
+        Ok(CountByGroupResult { groups, has_more })
+    }
+
+    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
+        let insert_sql = req.compiled.sql.clone();
+        let insert_params = req.compiled.params.clone();
+        let started = std::time::Instant::now();
+        let inserted = tx
+            .run(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&insert_sql)), &insert_params)
+                        .execute(conn)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .await;
+        record_pg_query_result("INSERT", DbPoolRole::Primary, started.elapsed(), &inserted);
+        inserted
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        if let Some(src_id) = req.row.get("_id").and_then(|v| extract_uuid(v).ok()) {
+            for m2m in &req.m2m_writes {
+                let q_jt = quote_ident(&m2m.join_table)?;
+                let q_src = quote_ident(&m2m.src_col)?;
+                let q_dst = quote_ident(&m2m.dst_col)?;
+                let sql = format!(
+                    "INSERT INTO {q_jt} ({q_src}, {q_dst}) VALUES ($1, $2) ON CONFLICT DO NOTHING"
+                );
+                for &dst in &m2m.target_ids {
+                    let sql_owned = sql.clone();
+                    let started = std::time::Instant::now();
+                    let linked = tx
+                        .run(move |conn| {
+                            Box::pin(async move {
+                                sqlx::query(compiled_sql(&sql_owned))
+                                    .bind(src_id)
+                                    .bind(dst)
+                                    .execute(conn)
+                                    .await
+                                    .map(|_| ())
+                            })
+                        })
+                        .await;
+                    record_pg_query_result(
+                        "INSERT",
+                        DbPoolRole::Primary,
+                        started.elapsed(),
+                        &linked,
+                    );
+                    linked.map_err(join_table_refusal(&m2m.join_table))?;
+                }
+            }
+        }
+        tx.commit().await.map_err(database_error)?;
+        Ok(req.row.clone())
+    }
+
+    async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
+        let changes = req.list_changes.iter().flatten();
+        if req.m2m_replacements.is_empty() && changes.clone().next().is_none() {
+            let sql_owned = req.compiled.sql.clone();
+            let params_owned = req.compiled.params.clone();
+            let started = std::time::Instant::now();
+            let res = self
+                .primary
+                .execute_with(move |conn| {
+                    Box::pin(async move {
+                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                            .execute(conn)
+                            .await
+                    })
+                })
+                .await;
+            record_pg_query_result("UPDATE", DbPoolRole::Primary, started.elapsed(), &res);
+            let res = res.map_err(|e| {
+                PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
+            })?;
+            return Ok(res.rows_affected());
+        }
+        // The rows and their lists are written together: the update names the rows it wrote
+        // (`compile_update` aliases the table `t0`), and each list of theirs is then replaced
+        // whole, or has entries added and taken off, in the same transaction (Node: TypeORM's
+        // save of the relation, and `updateRowWithListEntries`).
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
+        let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
+        let params_owned = req.compiled.params.clone();
+        let started = std::time::Instant::now();
+        let written = tx
+            .run(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&returning)), &params_owned)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
+            .await;
+        record_pg_query_result("UPDATE", DbPoolRole::Primary, started.elapsed(), &written);
+        let written = written
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let mut ids = Vec::with_capacity(written.len());
+        for row in &written {
+            ids.push(row.try_get::<Uuid, _>("_id").map_err(database_error)?);
+        }
+        let mut list_writes: Vec<(&str, String, String, Option<&[Uuid]>, &[Uuid])> = Vec::new();
+        for rep in &req.m2m_replacements {
+            list_writes.push((
+                &rep.join_table,
+                rep.src_col.clone(),
+                rep.dst_col.clone(),
+                None,
+                &rep.target_ids,
+            ));
+        }
+        for (name, change) in changes {
+            let Some(rel) = find_relation(req.table, name) else {
+                continue;
+            };
+            let Some(join_table) = rel.join_table else {
+                continue;
+            };
+            let (src_col, dst_col) = join_table_columns(req.table, rel);
+            list_writes.push((
+                join_table,
+                src_col,
+                dst_col,
+                Some(&change.remove),
+                &change.add,
+            ));
+        }
+        for (join_table, src_col, dst_col, taken_off, added) in list_writes {
+            let (q_jt, q_src, q_dst) = (
+                quote_ident(join_table)?,
+                quote_ident(&src_col)?,
+                quote_ident(&dst_col)?,
+            );
+            // A list sent whole loses every entry first (no list of entries to take off);
+            // one changed by entry loses those taken off.
+            let delete = format!(
+                "DELETE FROM {q_jt} WHERE {q_src} = ANY($1) AND ($2::uuid[] IS NULL OR {q_dst} = ANY($2))"
+            );
+            let ids_for_del = ids.clone();
+            let taken_off_owned: Option<Vec<Uuid>> = taken_off.map(|s| s.to_vec());
+            tx.run(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&delete))
+                        .bind(&ids_for_del)
+                        .bind(taken_off_owned.as_deref())
+                        .execute(conn)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .await
+            .map_err(join_table_refusal(join_table))?;
+            let insert = format!(
+                "INSERT INTO {q_jt} ({q_src}, {q_dst}) SELECT s, d FROM UNNEST($1::uuid[]) AS s, UNNEST($2::uuid[]) AS d ON CONFLICT DO NOTHING"
+            );
+            let ids_for_ins = ids.clone();
+            let added_owned = added.to_vec();
+            tx.run(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&insert))
+                        .bind(&ids_for_ins)
+                        .bind(&added_owned)
+                        .execute(conn)
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .await
+            .map_err(join_table_refusal(join_table))?;
+        }
+        tx.commit().await.map_err(database_error)?;
+        Ok(ids.len() as u64)
+    }
+
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+        let sql_owned = req.compiled.sql.clone();
+        let params_owned = req.compiled.params.clone();
+        let started = std::time::Instant::now();
+        let res = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .execute(conn)
+                        .await
+                })
+            })
+            .await;
+        record_pg_query_result("DELETE", DbPoolRole::Primary, started.elapsed(), &res);
+        let res = res
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        Ok(res.rows_affected())
+    }
+
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError> {
+        let compiled = compile_list_lock(req)?;
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
+        let sql_owned = compiled.sql;
+        let params_owned = compiled.params;
+        let started = std::time::Instant::now();
+        let rows = tx
+            .run(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
+            .await;
+        record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &rows);
+        let rows = rows
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let mut places = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: Uuid = row.try_get("_id").map_err(database_error)?;
+            let order: Option<i64> = row.try_get("order").map_err(database_error)?;
+            let created: Option<DateTime<Utc>> =
+                row.try_get("createdAt").map_err(database_error)?;
+            let created = created.map(|at| at.to_rfc3339_opts(SecondsFormat::Micros, true));
+            places.push((id.to_string(), order, created));
+        }
+        Ok(Box::new(SqlxLockedList {
+            tx,
+            req: req.clone(),
+            places,
+        }))
+    }
+
+    async fn read_m2m_pairs(
+        &self,
+        join_table: &str,
+        src_col: &str,
+        dst_col: &str,
+        src_ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+        if src_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let compiled = compile_m2m_batch_read(join_table, src_col, dst_col, src_ids)?;
+        let sql_owned = compiled.sql;
+        let params_owned = compiled.params;
+        let started = std::time::Instant::now();
+        let rows = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
+            .await;
+        record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &rows);
+        let rows =
+            rows.map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table)))?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let s: Uuid = row.try_get(src_col).map_err(database_error)?;
+            let d: Uuid = row.try_get(dst_col).map_err(database_error)?;
+            out.push((s, d));
+        }
+        Ok(out)
+    }
+
+    async fn read_owners(
+        &self,
+        owner_user_table: &str,
+        owner_team_table: &str,
+        fk_col: &str,
+        record_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError> {
+        let mut result: HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> = HashMap::new();
+        if record_ids.is_empty() {
+            return Ok(result);
+        }
+        let q_ut = quote_ident(owner_user_table)?;
+        let q_tt = quote_ident(owner_team_table)?;
+        let q_fk = quote_ident(fk_col)?;
+        let u_sql = format!(
+            "SELECT {q_fk}, \"userId\" FROM {q_ut} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
+        );
+        let t_sql = format!(
+            "SELECT {q_fk}, \"teamId\" FROM {q_tt} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
+        );
+        let ids_u = record_ids.to_vec();
+        let u_rows = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&u_sql))
+                        .bind(&ids_u)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
+            .await
+            .map_err(database_error)?;
+        for row in u_rows {
+            if let (Ok(rec), Ok(uid)) = (
+                row.try_get::<Uuid, _>(fk_col),
+                row.try_get::<Uuid, _>("userId"),
+            ) {
+                result.entry(rec).or_default().0.push(uid);
+            }
+        }
+        let ids_t = record_ids.to_vec();
+        let t_rows = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&t_sql))
+                        .bind(&ids_t)
+                        .fetch_all(conn)
+                        .await
+                })
+            })
+            .await
+            .map_err(database_error)?;
+        for row in t_rows {
+            if let (Ok(rec), Ok(tid)) = (
+                row.try_get::<Uuid, _>(fk_col),
+                row.try_get::<Uuid, _>("teamId"),
+            ) {
+                result.entry(rec).or_default().1.push(tid);
+            }
+        }
+        Ok(result)
+    }
+
+    fn primary_pool(&self) -> Option<&PgPool> {
+        Some(self.primary.pool())
+    }
+
+    async fn snapshot_row_for_diff(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        columns: &[String],
+    ) -> Result<Option<PgRow>, DbError> {
+        let mut selected: Vec<String> = Vec::with_capacity(columns.len() + 1);
+        selected.push("t0.\"_id\"".to_string());
+        for col in columns {
+            if col == "_id" || find_column(table, col).is_none() {
+                continue;
+            }
+            let expr = select_column_sql(table.table_name, col, "t0")?;
+            if !selected.contains(&expr) {
+                selected.push(expr);
+            }
+        }
+        let q_table = quote_table_ident(table.table_name)?;
+        let deleted_clause = if find_column(table, "deletedAt").is_some() {
+            " AND t0.\"deletedAt\" IS NULL"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT row_to_json(_ou_r) AS _row FROM (SELECT {} FROM {q_table} t0 WHERE t0.\"_id\" = $1{deleted_clause} LIMIT 1) AS _ou_r",
+            selected.join(", ")
+        );
+        let started = std::time::Instant::now();
+        let row = self
+            .primary
+            .execute_with(move |conn| {
+                Box::pin(async move {
+                    sqlx::query(compiled_sql(&sql))
+                        .bind(id)
+                        .fetch_optional(conn)
+                        .await
+                })
+            })
+            .await;
+        record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &row);
+        let row =
+            row.map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(table.table_name)))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let val: Value = row.try_get("_row").map_err(database_error)?;
+        let Some(mut obj) = val.as_object().cloned() else {
+            return Ok(None);
+        };
+        decode_bytea_row(table, &mut obj);
+        Ok(Some(obj))
+    }
+}

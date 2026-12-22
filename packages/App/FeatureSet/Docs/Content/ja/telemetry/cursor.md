@@ -15,7 +15,7 @@ Cursor は、チームのテレメトリを Cursor 自身のサーバーから�
 | | 管理者 API キー | OpenTelemetry Export |
 | --- | --- | --- |
 | Cursor のプラン | Teams または Enterprise | Enterprise |
-| 設定場所 | OneUptime の **製品 → AI / LLM → 接続** | Cursor のダッシュボードの **Team Settings → OpenTelemetry Export** |
+| 設定場所 | OneUptime の **製品 → LLM オブザーバビリティ → 接続** | Cursor のダッシュボードの **Team Settings → OpenTelemetry Export** |
 | 届くもの | トークン、リクエスト、Cursor が請求した額 (時間、ユーザー、モデルごと)、Cursor を使うメンバーの人数 | トークン、推定コスト、ツール呼び出し、リクエストごとのログイベント |
 | いつから | 過去 30 日分、その後は一時間ごと | 発生時に、有効にした日から |
 | **使用量** での表示先 | **プロバイダー アカウント** | **自社の AI 呼び出し** |
@@ -78,7 +78,7 @@ Cursor が話すのは HTTP 上の OTLP で、バイナリの protobuf のみで
 | トレース | いいえ |
 | 送信先を有効にする前のデータ | いいえ |
 
-そのため OneUptime では、Cursor は `cursor.token.usage` と `cursor.cost.usage` をもとに **製品 → AI / LLM** の **使用量** タブに表示されますが、トレースから組み立てられる **呼び出し** や **会話** には表示されません。リクエストごとの詳細は、 **ログ** エクスプローラーの `cursor.api.request` イベントです。
+そのため OneUptime では、Cursor は `cursor.token.usage` と `cursor.cost.usage` をもとに **製品 → LLM オブザーバビリティ** の **使用量** タブに表示されますが、トレースから組み立てられる **呼び出し** や **会話** には表示されません。リクエストごとの詳細は、 **ログ** エクスプローラーの `cursor.api.request` イベントです。
 
 ### ファミリー
 

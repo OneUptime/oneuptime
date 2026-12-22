@@ -512,7 +512,14 @@ test.describe("Code opens on the request box, like Claude Code and Codex", () =>
     await expect(sendButton(page)).toHaveAccessibleName("Aufgabe starten");
     await expectOneLine();
     if (!isPhone(testInfo)) {
-      // German's hint has no room beside Aufgabe starten: it hides, never wraps it.
+      // On the page's full width (#13166), German's hint fits beside Aufgabe starten too.
+      expect(await isHintShown()).toBe(true);
+      /*
+       * At the narrowest width that offers it (lg), it has no room there: it
+       * hides, never wraps the row.
+       */
+      await page.setViewportSize({ width: 1024, height: 900 });
+      await expectOneLine();
       expect(await isHintShown()).toBe(false);
     }
     await expectNoSidewaysScroll(page);
@@ -549,21 +556,15 @@ test.describe("Code opens on the request box, like Claude Code and Codex", () =>
       });
     };
     const expectOneLine: () => Promise<void> = async (): Promise<void> => {
-      const centre: (testId: string) => Promise<number> = async (
-        testId: string,
-      ): Promise<number> => {
-        const box: { y: number; height: number } | null = await page
-          .getByTestId(testId)
-          .boundingBox();
-        return box!.y + box!.height / 2;
-      };
-      const addContext: number = await centre("code-add-context");
-      for (const testId of [
-        "code-repository-picker-button",
-        "code-branch-picker-button",
-        "code-composer-send",
-      ]) {
-        expect(Math.abs((await centre(testId)) - addContext)).toBeLessThan(4);
+      const [addContextBox, ...otherBoxes] = (await boxesInOneFrame([
+        page.getByTestId("code-add-context"),
+        page.getByTestId("code-repository-picker-button"),
+        page.getByTestId("code-branch-picker-button"),
+        page.getByTestId("code-composer-send"),
+      ])) as [FrameBox, ...Array<FrameBox>];
+      const addContext: number = addContextBox.y + addContextBox.height / 2;
+      for (const box of otherBoxes) {
+        expect(Math.abs(box.y + box.height / 2 - addContext)).toBeLessThan(4);
       }
     };
 
@@ -3073,14 +3074,15 @@ test.describe("a repository's page: ask AI", () => {
     await expect(page.getByTestId("code-task-row-retry-button")).toHaveCount(2);
 
     // Every row's title starts where the others' do.
-    const starts: Array<number> = [];
-    for (let index: number = 0; index < 6; index++) {
-      const box: { x: number } | null = await rows
-        .nth(index)
-        .getByTestId("code-task-row-title")
-        .boundingBox();
-      starts.push(Math.round(box ? box.x : -1));
-    }
+    const starts: Array<number> = (
+      await boxesInOneFrame(
+        [0, 1, 2, 3, 4, 5].map((index: number): Locator => {
+          return rows.nth(index).getByTestId("code-task-row-title");
+        }),
+      )
+    ).map((box: FrameBox): number => {
+      return Math.round(box.x);
+    });
     expect(new Set(starts).size).toBe(1);
 
     if (isPhone(testInfo)) {
@@ -3208,39 +3210,12 @@ test.describe("a repository's page: ask AI", () => {
     await page.getByTestId("modal-footer-submit-button").click();
     await expect(dialog).toHaveCount(0);
 
-    // An incident, picked from the project.
+    // An incident, picked from the in-modal record list.
     dialog = await addContext(page, "Incident");
-    const picker: Locator = page.getByTestId("code-context-record");
-    // The picker opens as the dialog does on a narrow screen; open it otherwise.
-    if ((await picker.getAttribute("aria-expanded")) !== "true") {
-      await picker.click();
-    }
-    /*
-     * The UI review: the list was placed while the dialog scaled in (or
-     * before its width was styled) and ran out past it. It lies under its
-     * field, as wide as the field, once the dialog has opened.
-     */
-    await expect(page.getByTestId("entity-dropdown-menu")).toBeVisible();
-    await expect
-      .poll(async (): Promise<number> => {
-        const field: { x: number; width: number } | null = await page
-          .getByTestId("code-context-record")
-          .evaluate((element: Element): { x: number; width: number } => {
-            const box: DOMRect =
-              element.parentElement!.parentElement!.getBoundingClientRect();
-            return { x: box.x, width: box.width };
-          });
-        const list: { x: number; width: number } | null = await page
-          .getByTestId("entity-dropdown-menu")
-          .boundingBox();
-        return Math.max(
-          Math.abs(field!.x - list!.x),
-          Math.abs(field!.width - list!.width),
-        );
-      })
-      .toBeLessThan(3);
-    await page
-      .getByRole("option", { name: "Checkout fails for some customers" })
+    await expect(dialog.getByTestId("code-context-record")).toBeVisible();
+    await expect(dialog.getByTestId("code-context-record-list")).toBeVisible();
+    await dialog
+      .getByRole("option", { name: /Checkout fails for some customers/ })
       .click();
     await page.getByTestId("modal-footer-submit-button").click();
     await expect(dialog).toHaveCount(0);

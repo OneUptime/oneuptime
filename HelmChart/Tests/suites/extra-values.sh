@@ -39,7 +39,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 #   here would reach only whichever half of an install happened to be
 #   standalone -- a knob that works half the time is worse than no knob.
 #
-#   the cleanup CronJobs run bitnami/kubectl against the in-cluster API server,
+#   the cleanup CronJobs run kubectl against the in-cluster API server,
 #   which is trusted through the ServiceAccount CA the kubelet projects. There
 #   is no external endpoint for an operator's CA to apply to.
 #
@@ -48,6 +48,13 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 #   may carry their secrets, so it takes only its own (globalRunner.extraEnv,
 #   .extraVolumes, .extraVolumeMounts); tests/global-runner_test.yaml holds that
 #   template by template, and the skipped-but-wired check below holds it here.
+#
+#   the scheduled doctor (#12820) runs kubectl against the in-cluster API
+#   server, as the cleanup CronJobs do, and talks to nothing else but the
+#   release's own app, in plain HTTP over the cluster's network: there is no
+#   endpoint for an operator's CA or proxy to apply to. It holds the cluster
+#   key and reads only what its Role allows, so the server's extras, which
+#   may carry the server's secrets, stay off it.
 SKIP_WORKLOADS=(
     oneuptime-postgresql
     oneuptime-valkey
@@ -56,6 +63,7 @@ SKIP_WORKLOADS=(
     cleanup-crashloopbackoff-pods
     cleanup-completed-pods
     oneuptime-global-runner
+    oneuptime-doctor
 )
 
 # Every workload the chart runs, switched on at once.
@@ -334,8 +342,10 @@ done
 assert_eq "SKIP_WORKLOADS holds no workload the chart no longer renders" "" "$gone"
 
 # ---------------------------------------------------------------------------
-# 3. A per-service list overrides the chart-wide one rather than merging with
-#    it -- across a whole render, not just the one template a unit test names.
+# 3. A per-service list merges with the chart-wide one across a whole render:
+#    distinct chart-wide entries are kept, while entries sharing a key (`name`
+#    for env/volumes, `mountPath` for volumeMounts) are overridden by the
+#    service's entry with no duplicates emitted.
 # ---------------------------------------------------------------------------
 cat >"${WORK_DIR}/override.yaml" <<'YAML'
 app:
@@ -357,10 +367,33 @@ split_workloads "${WORK_DIR}/override-render.yaml" "${WORK_DIR}/override.d"
 app_doc="${WORK_DIR}/override.d/Deployment@oneuptime-app"
 if [ -f "$app_doc" ]; then
     assert_present "app took its own CA path" "$(cat "$app_doc")" "/etc/ssl/app-only/ca.crt"
-    assert_absent "app did not also keep the chart-wide one" "$(cat "$app_doc")" "/etc/ssl/internal/ca.crt"
-    assert_absent "app did not also keep the chart-wide volume" "$(cat "$app_doc")" "name: internal-ca-bundle"
+    assert_absent "app did not also keep the overridden chart-wide env value" "$(cat "$app_doc")" "/etc/ssl/internal/ca.crt"
+    assert_present "app kept the distinct chart-wide volume" "$(cat "$app_doc")" "name: internal-ca-bundle"
+    assert_present "app also mounted its own distinct volume" "$(cat "$app_doc")" "name: app-ca-bundle"
 else
     fail "app Deployment did not render"
+fi
+
+cat >"${WORK_DIR}/same-name-override.yaml" <<'YAML'
+app:
+  extraVolumes:
+    - name: internal-ca
+      configMap:
+        name: app-override-ca-bundle
+  extraVolumeMounts:
+    - name: internal-ca
+      mountPath: /etc/ssl/internal
+      readOnly: false
+YAML
+render "${WORK_DIR}/same-name-override-render.yaml" -f "${WORK_DIR}/extras.yaml" -f "${WORK_DIR}/same-name-override.yaml"
+split_workloads "${WORK_DIR}/same-name-override-render.yaml" "${WORK_DIR}/same-name-override.d"
+
+app_same_name_doc="${WORK_DIR}/same-name-override.d/Deployment@oneuptime-app"
+if [ -f "$app_same_name_doc" ]; then
+    assert_present "same-name volume override took app's ConfigMap" "$(cat "$app_same_name_doc")" "name: app-override-ca-bundle"
+    assert_absent "same-name volume override replaced the chart-wide ConfigMap" "$(cat "$app_same_name_doc")" "name: internal-ca-bundle"
+else
+    fail "app Deployment did not render for same-name volume override"
 fi
 
 worker_doc="${WORK_DIR}/override.d/Deployment@oneuptime-worker"
@@ -371,7 +404,8 @@ else
     fail "worker Deployment did not render"
 fi
 
-check_manifest_validity "per-service override" "${WORK_DIR}/override.d"
+check_manifest_validity "per-service merge" "${WORK_DIR}/override.d"
+check_manifest_validity "per-service same-name override" "${WORK_DIR}/same-name-override.d"
 
 # ---------------------------------------------------------------------------
 # 4. pgbouncer hashes its whole values block into a pod annotation to roll the

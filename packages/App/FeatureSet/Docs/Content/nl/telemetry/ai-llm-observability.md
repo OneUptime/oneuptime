@@ -1,6 +1,6 @@
 # AI- / LLM-observability
 
-Lees elk gesprek dat je AI heeft gevoerd, speel het af zoals het gebeurde en krijg een melding wanneer de AI slecht antwoordt. OneUptime bouwt dat allemaal op standaard OpenTelemetry: als je app spans stuurt met de **GenAI-semantische conventies** (`gen_ai.*`), krijg je gesprekken, waarschuwingen, gebruik en kosten, zonder eigen SDK.
+Lees elk gesprek dat je AI heeft gevoerd, speel het af zoals het gebeurde en krijg een waarschuwing wanneer de AI slecht antwoordt. OneUptime bouwt dat allemaal op standaard OpenTelemetry: als je app spans stuurt met de **GenAI-semantische conventies** (`gen_ai.*`), krijg je gesprekken, waarschuwingen, gebruik en kosten, zonder eigen SDK.
 
 :::cards
 - [Drie manieren erin](#drie-manieren-erin): Je apps, je accounts bij AI-providers en de AI-tools van je bedrijf.
@@ -23,7 +23,7 @@ flowchart TB
     group --> tabs
 ```
 
-Open **Producten → AI / LLM**, onder **Observability**. Het product heeft zeven tabbladen:
+Open **Producten → LLM-observability**, onder **Observability**. Het product heeft zeven tabbladen:
 
 | Tabblad | Wat het toont |
 | --- | --- |
@@ -39,7 +39,7 @@ In de traceviewer heeft de span van elke AI-aanroep ook een tabblad **LLM**: pro
 
 ## Drie manieren erin
 
-Alle drie staan onder **Producten → AI / LLM → Koppelen**. Gebruik er een, twee of alle drie: alles komt in dezelfde **Gesprekken**, **Gebruik**, **Waarschuwingen** en **Budgetten**.
+Alle drie staan onder **Producten → LLM-observability → Koppelen**. Gebruik er een, twee of alle drie: alles komt in dezelfde **Gesprekken**, **Gebruik**, **Waarschuwingen** en **Budgetten**.
 
 | Manier erin | Wat je krijgt | Hoe |
 | --- | --- | --- |
@@ -221,7 +221,7 @@ Het adres van de pagina bewaart het bericht waar een afspeelsessie stopte (`?ste
 
 Het tabblad **Waarschuwingen** toont de waarschuwingen die de meeste AI-apps willen. Kies er een en **Monitor maken** opent al ingevuld; je kunt alles aanpassen voordat je opslaat:
 
-| Waarschuwing | Wanneer je een melding krijgt | Ernst |
+| Waarschuwing | Wanneer je een waarschuwing krijgt | Ernst |
 | --- | --- | --- |
 | Antwoorden gaan mis | Meer dan 5% van de antwoorden in 15 minuten mislukt, wordt geweigerd, afgekapt, is leeg of gemarkeerd | Waarschuwing |
 | AI-aanroepen mislukken | Meer dan 10% van de aanroepen naar het model in 5 minuten eindigt met een fout | Critical |
@@ -280,7 +280,7 @@ Elk model wordt tegen zijn eigen tarief geprijsd, in welke vorm zijn id ook komt
 
 Tokens die een span meldt als gelezen uit of geschreven naar de promptcache van de aanbieder, worden geprijsd tegen de cachetarieven van de aanbieder, schrijfacties tegen het 5-minutentarief, en een model dat meer rekent voor een lange prompt, zoals Claude Haiku 5.5 boven 100.000 tokens, wordt geprijsd naar de lengte van de prompt. Schattingen zijn lijstprijzen: batchkortingen, snelle modi en regionale toeslagen worden niet toegepast.
 
-Om zelf een model te prijzen (een onderhandeld tarief, een fine-tune of een model dat je zelf host), voeg je het toe op het tabblad **Prijzen**, in **Aangepaste LLM-prijzen**: een **Modelvoorvoegsel**, een **Invoerprijs (USD per 1M tokens)** en een **Uitvoerprijs (USD per 1M tokens)**. Het langste overeenkomende voorvoegsel wint, over je eigen prijzen en de ingebouwde lijst heen; bij gelijkspel wint jouw prijs. Jouw prijs geldt voor elk invoertoken, uit de cache of niet. Een prijs geldt voor aanroepen die ongeveer een minuut na het opslaan binnenkomen; al opgeslagen aanroepen houden hun kosten.
+Om zelf een model te prijzen (een onderhandeld tarief, een fine-tune of een model dat je zelf host), voeg je het toe op het tabblad **Prijzen**, in **Aangepaste LLM-prijzen**: een **Modelvoorvoegsel**, een **Invoerprijs (USD per 1M tokens)** en een **Uitvoerprijs (USD per 1M tokens)**. Het langste overeenkomende voorvoegsel wint, over je eigen prijzen en de ingebouwde lijst heen; bij gelijkspel wint jouw prijs. Jouw prijs geldt voor elk invoertoken, uit de cache of niet. Een prijs geldt voor aanroepen die enkele seconden na het opslaan binnenkomen; al opgeslagen aanroepen houden hun kosten.
 
 ## Dagelijkse kostenbudgetten
 

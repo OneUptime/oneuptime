@@ -15,6 +15,11 @@ import {
 } from "../FormBuilderData";
 import CustomFieldType from "Common/Types/CustomField/CustomFieldType";
 import {
+  CustomFieldDropdownOption,
+  parseCustomFieldDropdownOptions,
+} from "Common/Types/CustomField/CustomFieldDropdownOption";
+import Color from "Common/Types/Color";
+import {
   FORM_CHOICE_QUESTION_TYPES,
   FORM_FIELD_HELP_TEXT_MAX_LENGTH,
   FORM_FIELD_LABEL_MAX_LENGTH,
@@ -22,6 +27,8 @@ import {
   FORM_SUBMITTER_FIELD_DEFINITIONS,
   FormField,
   FormFieldSource,
+  FormFieldVisibilityCondition,
+  FormFieldVisibilityOperator,
 } from "Common/Types/Form/FormField";
 import {
   FormCustomFieldDefinition,
@@ -53,10 +60,10 @@ import Input from "Common/UI/Components/Input/Input";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import useTranslateValue from "Common/UI/Utils/Translation";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useId } from "react";
-import { DraggableProvidedDragHandleProps } from "react-beautiful-dnd";
+import type { DraggableProvidedDragHandleProps } from "react-beautiful-dnd";
 
 /*
  * One question on the form builder's canvas. Unselected, it reads like the
@@ -73,6 +80,8 @@ import { DraggableProvidedDragHandleProps } from "react-beautiful-dnd";
 
 export interface ComponentProps {
   field: FormField;
+  // All questions on the form, used to pick the controlling question for visibleWhen.
+  allFields?: Array<FormField> | undefined;
   index: number;
   count: number;
   targetType: FormTargetType;
@@ -97,6 +106,360 @@ const ISSUE_TEXT: Record<FormFieldIssue, string> = {
   [FormFieldIssue.NoOptions]: FormsCopy.issueNoOptions,
   [FormFieldIssue.NoLabel]: FormsCopy.issueNoLabel,
 };
+
+const VISIBILITY_OPERATOR_LABELS: Record<FormFieldVisibilityOperator, string> =
+  {
+    [FormFieldVisibilityOperator.Equals]: translationKey("Equals"),
+    [FormFieldVisibilityOperator.NotEquals]: translationKey("Does not equal"),
+    [FormFieldVisibilityOperator.IsNotEmpty]: translationKey("Is answered"),
+    [FormFieldVisibilityOperator.IsEmpty]: translationKey("Is empty"),
+  };
+
+const CONDITIONAL_VISIBILITY_TITLE: string = translationKey(
+  "Conditional visibility",
+);
+const CONDITIONAL_VISIBILITY_DESCRIPTION: string = translationKey(
+  "Show this question only when another question matches a condition.",
+);
+const CONDITIONAL_BADGE_TEXT: string = translationKey("Conditional");
+const CONTROLLING_QUESTION_LABEL: string = translationKey("When question");
+const CONDITION_OPERATOR_LABEL: string = translationKey("Condition");
+const CONDITION_VALUE_LABEL: string = translationKey("Expected answer");
+const CONDITION_VALUE_PLACEHOLDER: string = translationKey(
+  "Enter expected value",
+);
+
+const CONDITION_SUMMARY_EQUALS: string = translationKey(
+  "When {{question}} = {{value}}",
+);
+const CONDITION_SUMMARY_NOT_EQUALS: string = translationKey(
+  "When {{question}} ≠ {{value}}",
+);
+const CONDITION_SUMMARY_IS_NOT_EMPTY: string = translationKey(
+  "When {{question}} is answered",
+);
+const CONDITION_SUMMARY_IS_EMPTY: string = translationKey(
+  "When {{question}} is empty",
+);
+
+function parseOptionalColor(raw: string | undefined): Color | undefined {
+  if (!raw) {
+    return undefined;
+  }
+
+  try {
+    return new Color(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+export type ExpectedAnswerControlKind =
+  | {
+      kind: "dropdown";
+      options: Array<DropdownOption>;
+    }
+  | {
+      kind: "entity-dropdown";
+      source: FormRecordOptionsSource;
+    }
+  | {
+      kind: "input";
+    };
+
+/*
+ * Decides how "Expected answer" is picked for a conditional visibility rule,
+ * matching the controlling question's stored answer format:
+ *  - TargetField record pickers: human-readable record names storing real IDs;
+ *  - Dropdown / MultiSelect questions (or custom fields): the defined options;
+ *  - Boolean / Checkbox questions: Checked (Yes) ("true") / Unchecked (No) ("false");
+ *  - Free-text / number / date questions: plain text input.
+ */
+export function getExpectedAnswerControl(data: {
+  controllingField: FormField | undefined;
+  targetType: FormTargetType;
+  customFields: Array<FormCustomFieldDefinition>;
+  recordOptions: Partial<
+    Record<FormTargetOptionsSource, Array<FormRecordOption>>
+  >;
+  currentValue?: string | undefined;
+  translate: (text: string) => string;
+}): ExpectedAnswerControlKind {
+  const controller: FormField | undefined = data.controllingField;
+
+  if (!controller) {
+    return { kind: "input" };
+  }
+
+  if (controller.source === FormFieldSource.TargetField) {
+    const def: FormTargetFieldDefinition | undefined = getFormTargetField(
+      data.targetType,
+      controller.targetField,
+    );
+
+    if (def?.optionsSource) {
+      const allRecords: Array<FormRecordOption> =
+        data.recordOptions[def.optionsSource] || [];
+      const allowed: Array<string> = (controller.allowedOptionIds || []).map(
+        (id: string): string => {
+          return id.toLowerCase();
+        },
+      );
+      const offeredRecords: Array<FormRecordOption> =
+        allowed.length > 0
+          ? allRecords.filter((record: FormRecordOption): boolean => {
+              return allowed.includes(record.id.toLowerCase());
+            })
+          : allRecords;
+
+      if (offeredRecords.length > 0) {
+        const options: Array<DropdownOption> = offeredRecords.map(
+          (record: FormRecordOption): DropdownOption => {
+            const option: DropdownOption = {
+              value: record.id,
+              label: record.name,
+              isUserContent: true,
+            };
+            const color: Color | undefined = parseOptionalColor(record.color);
+            if (color) {
+              option.color = color;
+            }
+            return option;
+          },
+        );
+
+        const currentVal: string = (data.currentValue || "").trim();
+        if (
+          currentVal &&
+          !options.some((opt: DropdownOption): boolean => {
+            return String(opt.value).toLowerCase() === currentVal.toLowerCase();
+          })
+        ) {
+          const matchedFromAll: FormRecordOption | undefined = allRecords.find(
+            (record: FormRecordOption): boolean => {
+              return record.id.toLowerCase() === currentVal.toLowerCase();
+            },
+          );
+          options.push({
+            value: matchedFromAll ? matchedFromAll.id : currentVal,
+            label: matchedFromAll ? matchedFromAll.name : currentVal,
+            isUserContent: true,
+          });
+        }
+
+        return { kind: "dropdown", options };
+      }
+
+      const entitySource: FormRecordOptionsSource | undefined =
+        FORM_RECORD_OPTIONS_SOURCES[def.optionsSource];
+      if (entitySource) {
+        return { kind: "entity-dropdown", source: entitySource };
+      }
+    }
+
+    return { kind: "input" };
+  }
+
+  if (controller.source === FormFieldSource.TargetCustomField) {
+    const cf: FormCustomFieldDefinition | undefined = findCustomFieldDefinition(
+      data.customFields,
+      controller.customFieldId,
+    );
+
+    if (
+      cf?.customFieldType === CustomFieldType.Dropdown ||
+      cf?.customFieldType === CustomFieldType.MultiSelectDropdown
+    ) {
+      const parsed: Array<CustomFieldDropdownOption> =
+        parseCustomFieldDropdownOptions(cf.dropdownOptions);
+      if (parsed.length > 0) {
+        return {
+          kind: "dropdown",
+          options: parsed.map(
+            (opt: CustomFieldDropdownOption): DropdownOption => {
+              const option: DropdownOption = {
+                value: opt.value,
+                label: opt.value,
+                isUserContent: true,
+              };
+              const color: Color | undefined = parseOptionalColor(opt.color);
+              if (color) {
+                option.color = color;
+              }
+              return option;
+            },
+          ),
+        };
+      }
+    }
+
+    if (cf?.customFieldType === CustomFieldType.Boolean) {
+      return {
+        kind: "dropdown",
+        options: [
+          {
+            value: "true",
+            label: data.translate(FormsCopy.conditionCheckedYes),
+            isUserContent: true,
+          },
+          {
+            value: "false",
+            label: data.translate(FormsCopy.conditionUncheckedNo),
+            isUserContent: true,
+          },
+        ],
+      };
+    }
+
+    return { kind: "input" };
+  }
+
+  if (controller.source === FormFieldSource.Question) {
+    if (
+      controller.type &&
+      FORM_CHOICE_QUESTION_TYPES.includes(controller.type)
+    ) {
+      const parsed: Array<CustomFieldDropdownOption> =
+        parseCustomFieldDropdownOptions(controller.dropdownOptions);
+      if (parsed.length > 0) {
+        return {
+          kind: "dropdown",
+          options: parsed.map(
+            (opt: CustomFieldDropdownOption): DropdownOption => {
+              const option: DropdownOption = {
+                value: opt.value,
+                label: opt.value,
+                isUserContent: true,
+              };
+              const color: Color | undefined = parseOptionalColor(opt.color);
+              if (color) {
+                option.color = color;
+              }
+              return option;
+            },
+          ),
+        };
+      }
+    }
+
+    if (controller.type === CustomFieldType.Boolean) {
+      return {
+        kind: "dropdown",
+        options: [
+          {
+            value: "true",
+            label: data.translate(FormsCopy.conditionCheckedYes),
+            isUserContent: true,
+          },
+          {
+            value: "false",
+            label: data.translate(FormsCopy.conditionUncheckedNo),
+            isUserContent: true,
+          },
+        ],
+      };
+    }
+  }
+
+  return { kind: "input" };
+}
+
+/*
+ * Human-readable summary of a conditional visibility rule for collapsed cards,
+ * resolving record IDs to their display names and booleans to Checked/Unchecked.
+ */
+export function getVisibilityConditionSummary(data: {
+  condition: FormFieldVisibilityCondition;
+  allFields: Array<FormField>;
+  targetType: FormTargetType;
+  customFields: Array<FormCustomFieldDefinition>;
+  recordOptions: Partial<
+    Record<FormTargetOptionsSource, Array<FormRecordOption>>
+  >;
+  translator: Translator;
+}): string | null {
+  const controller: FormField | undefined = data.allFields.find(
+    (candidate: FormField): boolean => {
+      return candidate.id === data.condition.fieldId;
+    },
+  );
+
+  if (!controller) {
+    return null;
+  }
+
+  const questionLabel: string =
+    controller.label.trim() ||
+    data.translator.translateText(FormsCopy.newQuestionLabel) ||
+    FormsCopy.newQuestionLabel;
+
+  if (data.condition.operator === FormFieldVisibilityOperator.IsNotEmpty) {
+    return data.translator.translateTemplate(CONDITION_SUMMARY_IS_NOT_EMPTY, {
+      question: questionLabel,
+    });
+  }
+
+  if (data.condition.operator === FormFieldVisibilityOperator.IsEmpty) {
+    return data.translator.translateTemplate(CONDITION_SUMMARY_IS_EMPTY, {
+      question: questionLabel,
+    });
+  }
+
+  const rawValue: string = (data.condition.value || "").trim();
+  if (!rawValue) {
+    return null;
+  }
+
+  let displayValue: string = rawValue;
+
+  if (controller.source === FormFieldSource.TargetField) {
+    const def: FormTargetFieldDefinition | undefined = getFormTargetField(
+      data.targetType,
+      controller.targetField,
+    );
+    if (def?.optionsSource) {
+      const records: Array<FormRecordOption> =
+        data.recordOptions[def.optionsSource] || [];
+      const match: FormRecordOption | undefined = records.find(
+        (record: FormRecordOption): boolean => {
+          return record.id.toLowerCase() === rawValue.toLowerCase();
+        },
+      );
+      if (match) {
+        displayValue = match.name;
+      }
+    }
+  } else {
+    const controllerAnswerType: CustomFieldType | "Email" =
+      getFormFieldAnswerType({
+        field: controller,
+        targetType: data.targetType,
+        customFields: data.customFields,
+      });
+
+    if (controllerAnswerType === CustomFieldType.Boolean) {
+      if (rawValue.toLowerCase() === "true") {
+        displayValue =
+          data.translator.translateText(FormsCopy.conditionCheckedYes) ||
+          FormsCopy.conditionCheckedYes;
+      } else if (rawValue.toLowerCase() === "false") {
+        displayValue =
+          data.translator.translateText(FormsCopy.conditionUncheckedNo) ||
+          FormsCopy.conditionUncheckedNo;
+      }
+    }
+  }
+
+  return data.translator.translateTemplate(
+    data.condition.operator === FormFieldVisibilityOperator.NotEquals
+      ? CONDITION_SUMMARY_NOT_EQUALS
+      : CONDITION_SUMMARY_EQUALS,
+    {
+      question: questionLabel,
+      value: displayValue,
+    },
+  );
+}
 
 // Move up and Move down; the first question's Move up looks locked.
 const getIconButtonClassName: (isLocked: boolean) => string = (
@@ -470,6 +833,298 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
           }}
         />
 
+        {!isLocked && !field.isHidden && (props.allFields || []).length > 1 ? (
+          (() => {
+            const candidateControllers: Array<FormField> = (
+              props.allFields || []
+            ).filter((candidate: FormField): boolean => {
+              return candidate.id !== field.id && !candidate.isHidden;
+            });
+
+            if (candidateControllers.length === 0) {
+              return <></>;
+            }
+
+            const condition: FormFieldVisibilityCondition | undefined =
+              field.visibleWhen;
+            const controllingOptions: Array<DropdownOption> =
+              candidateControllers.map(
+                (candidate: FormField): DropdownOption => {
+                  return {
+                    value: candidate.id,
+                    label:
+                      candidate.label.trim() || tx(FormsCopy.newQuestionLabel),
+                    isUserContent: true,
+                  };
+                },
+              );
+            const operatorOptions: Array<DropdownOption> = (
+              Object.keys(
+                VISIBILITY_OPERATOR_LABELS,
+              ) as Array<FormFieldVisibilityOperator>
+            ).map((op: FormFieldVisibilityOperator): DropdownOption => {
+              return {
+                value: op,
+                label: tx(VISIBILITY_OPERATOR_LABELS[op]),
+              };
+            });
+            const needsValue: boolean =
+              condition?.operator === FormFieldVisibilityOperator.Equals ||
+              condition?.operator === FormFieldVisibilityOperator.NotEquals;
+            const controllingField: FormField | undefined = condition
+              ? candidateControllers.find((candidate: FormField): boolean => {
+                  return candidate.id === condition.fieldId;
+                })
+              : undefined;
+            const expectedAnswerControl: ExpectedAnswerControlKind =
+              getExpectedAnswerControl({
+                controllingField,
+                targetType: props.targetType,
+                customFields: props.customFields,
+                recordOptions: props.recordOptions,
+                currentValue: condition?.value,
+                translate: tx,
+              });
+
+            return (
+              <div className="space-y-3 rounded-md border border-gray-200 bg-gray-50/70 p-3">
+                <Toggle
+                  title={CONDITIONAL_VISIBILITY_TITLE}
+                  description={CONDITIONAL_VISIBILITY_DESCRIPTION}
+                  value={Boolean(condition)}
+                  dataTestId={`form-question-conditional-${field.id}`}
+                  onChange={(enabled: boolean) => {
+                    if (!enabled) {
+                      props.onChange({ visibleWhen: undefined });
+                      return;
+                    }
+
+                    props.onChange({
+                      visibleWhen: {
+                        fieldId: candidateControllers[0]!.id,
+                        operator: FormFieldVisibilityOperator.Equals,
+                        value: "",
+                      },
+                    });
+                  }}
+                />
+
+                {condition ? (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        className="block text-xs font-medium text-gray-700"
+                        id={`${editorId}-visible-when-field`}
+                      >
+                        {tx(CONTROLLING_QUESTION_LABEL)}
+                      </label>
+                      <div className="mt-1">
+                        <Dropdown
+                          isClearable={false}
+                          ariaLabelledby={`${editorId}-visible-when-field`}
+                          dataTestId={`form-question-conditional-field-${field.id}`}
+                          options={controllingOptions}
+                          value={controllingOptions.find(
+                            (opt: DropdownOption): boolean => {
+                              return opt.value === condition.fieldId;
+                            },
+                          )}
+                          onChange={(
+                            selected:
+                              | DropdownValue
+                              | Array<DropdownValue>
+                              | null,
+                          ): void => {
+                            if (typeof selected === "string") {
+                              props.onChange({
+                                visibleWhen: {
+                                  ...condition,
+                                  fieldId: selected,
+                                  ...(selected !== condition.fieldId &&
+                                  (condition.operator ===
+                                    FormFieldVisibilityOperator.Equals ||
+                                    condition.operator ===
+                                      FormFieldVisibilityOperator.NotEquals)
+                                    ? { value: "" }
+                                    : {}),
+                                },
+                              });
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        className="block text-xs font-medium text-gray-700"
+                        id={`${editorId}-visible-when-operator`}
+                      >
+                        {tx(CONDITION_OPERATOR_LABEL)}
+                      </label>
+                      <div className="mt-1">
+                        <Dropdown
+                          isClearable={false}
+                          ariaLabelledby={`${editorId}-visible-when-operator`}
+                          dataTestId={`form-question-conditional-operator-${field.id}`}
+                          options={operatorOptions}
+                          value={operatorOptions.find(
+                            (opt: DropdownOption): boolean => {
+                              return opt.value === condition.operator;
+                            },
+                          )}
+                          onChange={(
+                            selected:
+                              | DropdownValue
+                              | Array<DropdownValue>
+                              | null,
+                          ): void => {
+                            if (typeof selected === "string") {
+                              const nextOp: FormFieldVisibilityOperator =
+                                selected as FormFieldVisibilityOperator;
+                              props.onChange({
+                                visibleWhen: {
+                                  fieldId: condition.fieldId,
+                                  operator: nextOp,
+                                  ...(nextOp ===
+                                    FormFieldVisibilityOperator.Equals ||
+                                  nextOp ===
+                                    FormFieldVisibilityOperator.NotEquals
+                                    ? { value: condition.value || "" }
+                                    : {}),
+                                },
+                              });
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {needsValue ? (
+                      <div className="sm:col-span-2">
+                        {expectedAnswerControl.kind === "input" ? (
+                          <label
+                            className="block text-xs font-medium text-gray-700"
+                            htmlFor={`${editorId}-visible-when-value`}
+                          >
+                            {tx(CONDITION_VALUE_LABEL)}
+                          </label>
+                        ) : (
+                          <label
+                            className="block text-xs font-medium text-gray-700"
+                            id={`${editorId}-visible-when-value-label`}
+                          >
+                            {tx(CONDITION_VALUE_LABEL)}
+                          </label>
+                        )}
+                        <div className="mt-1">
+                          {expectedAnswerControl.kind === "dropdown" ? (
+                            <Dropdown
+                              isClearable={true}
+                              ariaLabelledby={`${editorId}-visible-when-value-label`}
+                              placeholder={
+                                FormsCopy.conditionSelectValuePlaceholder
+                              }
+                              dataTestId={`form-question-conditional-value-${field.id}`}
+                              options={expectedAnswerControl.options}
+                              value={expectedAnswerControl.options.find(
+                                (opt: DropdownOption): boolean => {
+                                  return (
+                                    String(opt.value).toLowerCase() ===
+                                    (condition.value || "").trim().toLowerCase()
+                                  );
+                                },
+                              )}
+                              onChange={(
+                                selected:
+                                  | DropdownValue
+                                  | Array<DropdownValue>
+                                  | null,
+                              ): void => {
+                                const nextVal: string =
+                                  selected === null || selected === undefined
+                                    ? ""
+                                    : Array.isArray(selected)
+                                      ? String(selected[0] ?? "")
+                                      : String(selected);
+                                props.onChange({
+                                  visibleWhen: {
+                                    ...condition,
+                                    value: nextVal,
+                                  },
+                                });
+                              }}
+                            />
+                          ) : expectedAnswerControl.kind ===
+                            "entity-dropdown" ? (
+                            <EntityDropdown
+                              isMultiSelect={false}
+                              modelType={expectedAnswerControl.source.modelType}
+                              labelField="name"
+                              valueField="_id"
+                              query={expectedAnswerControl.source.query}
+                              ariaLabelledby={`${editorId}-visible-when-value-label`}
+                              placeholder={
+                                FormsCopy.conditionSelectValuePlaceholder
+                              }
+                              dataTestId={`form-question-conditional-value-${field.id}`}
+                              notFoundLabel={FormsCopy.deletedRecord}
+                              value={condition.value || undefined}
+                              onChange={(
+                                selected:
+                                  | DropdownValue
+                                  | Array<DropdownValue>
+                                  | null,
+                              ): void => {
+                                const nextVal: string =
+                                  selected === null || selected === undefined
+                                    ? ""
+                                    : Array.isArray(selected)
+                                      ? String(selected[0] ?? "").toLowerCase()
+                                      : String(selected).toLowerCase();
+                                props.onChange({
+                                  visibleWhen: {
+                                    ...condition,
+                                    value: nextVal,
+                                  },
+                                });
+                              }}
+                            />
+                          ) : (
+                            <Input
+                              id={`${editorId}-visible-when-value`}
+                              value={condition.value || ""}
+                              placeholder={CONDITION_VALUE_PLACEHOLDER}
+                              dataTestId={`form-question-conditional-value-${field.id}`}
+                              onChange={(val: string) => {
+                                props.onChange({
+                                  visibleWhen: {
+                                    ...condition,
+                                    value: val.slice(
+                                      0,
+                                      FORM_FIELD_LABEL_MAX_LENGTH,
+                                    ),
+                                  },
+                                });
+                              }}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <></>
+                    )}
+                  </div>
+                ) : (
+                  <></>
+                )}
+              </div>
+            );
+          })()
+        ) : (
+          <></>
+        )}
+
         {renderLinkNote()}
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
@@ -582,6 +1237,34 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
                   tone={PillTone.Warning}
                   icon={IconProp.EyeSlash}
                 />
+              ) : (
+                <></>
+              )}
+              {field.visibleWhen ? (
+                (() => {
+                  const conditionSummary: string | null =
+                    getVisibilityConditionSummary({
+                      condition: field.visibleWhen,
+                      allFields: props.allFields || [],
+                      targetType: props.targetType,
+                      customFields: props.customFields,
+                      recordOptions: props.recordOptions,
+                      translator,
+                    });
+                  const pillText: string =
+                    conditionSummary || tx(CONDITIONAL_BADGE_TEXT);
+                  return (
+                    <Pill
+                      dataTestId={`form-question-conditional-badge-${field.id}`}
+                      text={pillText}
+                      tooltip={conditionSummary || undefined}
+                      isTooltipUserContent={true}
+                      isUserContent={true}
+                      tone={PillTone.Info}
+                      icon={IconProp.Condition}
+                    />
+                  );
+                })()
               ) : (
                 <></>
               )}

@@ -225,6 +225,7 @@ const answer = (route, dashboardId, rest, body) => {
       dashboardId,
       isUnlocked(dashboardId),
       signedInAs(dashboardId),
+      body,
     );
   }
 
@@ -265,6 +266,7 @@ const answer = (route, dashboardId, rest, body) => {
         settings.board,
         settings.withVariables,
         settings.withDarkLogo,
+        body,
       );
     case "metric-types":
       return metricTypesAnswer();

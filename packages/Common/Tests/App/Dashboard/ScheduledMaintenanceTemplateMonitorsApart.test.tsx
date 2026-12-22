@@ -171,15 +171,25 @@ import {
   getTemplateFormFields,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/ScheduledMaintenanceEvents/Settings/ScheduledMaintenanceTemplates";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import CephCluster from "../../../Models/DatabaseModels/CephCluster";
+import CloudResource from "../../../Models/DatabaseModels/CloudResource";
+import DatabaseServer from "../../../Models/DatabaseModels/DatabaseServer";
 import DockerHost from "../../../Models/DatabaseModels/DockerHost";
+import DockerSwarmCluster from "../../../Models/DatabaseModels/DockerSwarmCluster";
 import Host from "../../../Models/DatabaseModels/Host";
+import IoTFleet from "../../../Models/DatabaseModels/IoTFleet";
 import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import NetworkSite from "../../../Models/DatabaseModels/NetworkSite";
+import OpenStackCloud from "../../../Models/DatabaseModels/OpenStackCloud";
 import PodmanHost from "../../../Models/DatabaseModels/PodmanHost";
+import ProxmoxCluster from "../../../Models/DatabaseModels/ProxmoxCluster";
 import ScheduledMaintenanceTemplate from "../../../Models/DatabaseModels/ScheduledMaintenanceTemplate";
 import Service from "../../../Models/DatabaseModels/Service";
+import StorageArray from "../../../Models/DatabaseModels/StorageArray";
+import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "../../../Models/DatabaseModels/XcpNgPool";
 import Route from "../../../Types/API/Route";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../Types/ObjectID";
@@ -210,12 +220,23 @@ const FORM_ID: string = "create-template-form";
 const TEMPLATE_STATUS_DESCRIPTION: string =
   "The status the event's monitors change to while it is ongoing, including monitors picked when it is scheduled.";
 
-// The template's own relations: a template holds these five besides monitors.
+// The template's own non-monitor relations: every resource an event can affect.
 const TEMPLATE_OTHER_TYPES: Array<string> = [
   "Host",
   "KubernetesCluster",
   "DockerHost",
   "PodmanHost",
+  "ProxmoxCluster",
+  "OpenStackCloud",
+  "VMwareVCenter",
+  "XcpNgPool",
+  "CephCluster",
+  "StorageArray",
+  "DockerSwarmCluster",
+  "IoTFleet",
+  "DatabaseServer",
+  "CloudResource",
+  "NetworkSite",
   "Service",
 ];
 
@@ -500,9 +521,26 @@ describe("Create Scheduled Maintenance Template: Resources Affected", () => {
     await screen.findByRole("option", { name: "db-primary" });
 
     expect(new Set(listedModels())).toEqual(
-      new Set([Host, KubernetesCluster, DockerHost, PodmanHost, Service]),
+      new Set([
+        Host,
+        KubernetesCluster,
+        DockerHost,
+        PodmanHost,
+        ProxmoxCluster,
+        OpenStackCloud,
+        VMwareVCenter,
+        XcpNgPool,
+        CephCluster,
+        StorageArray,
+        DockerSwarmCluster,
+        IoTFleet,
+        DatabaseServer,
+        CloudResource,
+        NetworkSite,
+        Service,
+      ]),
     );
-    expect(listedModels()).not.toContain(NetworkSite);
+    expect(listedModels()).not.toContain(Monitor);
   });
 
   test("a monitor, a status and a host: the template is created with each where it always was", async () => {
@@ -704,7 +742,7 @@ describe("the template page's Affected Resources card", () => {
 
     expect(others.title).toBe("Other Affected Resources");
     expect(others.description).toBe(
-      "Search and attach hosts, Kubernetes clusters, Docker hosts, or services that events created from this template should pre-populate.",
+      "Hosts, clusters, databases, cloud resources, network sites and other resources pre-populated on events from this template.",
     );
     expect(props["resourceTypes"]).toEqual(TEMPLATE_OTHER_TYPES);
     expect(props["monitors"]).toBeUndefined();

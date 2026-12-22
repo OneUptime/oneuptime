@@ -11,7 +11,7 @@ Um monitor de ping verifica se um host responde ao ping (requisições de eco IC
 
 ## Como funciona
 
-A cada verificação, uma sonda envia cinco requisições de eco ao host. Se pelo menos uma resposta voltar, o host está online, e a sonda registra o tempo médio de ida e volta como tempo de resposta, junto com a perda de pacotes, o jitter e as respostas mais rápida e mais lenta. Se nenhuma resposta voltar, a sonda tenta de novo, até o número de novas tentativas que você permitir. Depois, o OneUptime passa o resultado pelos critérios do monitor.
+A cada verificação, uma sonda envia cinco requisições de eco ao host, com um quinto de segundo entre elas. Se pelo menos uma resposta voltar, o host está online, e a sonda registra o tempo médio de ida e volta como tempo de resposta, junto com a perda de pacotes, o jitter e as respostas mais rápida e mais lenta. Se nenhuma resposta voltar, a sonda tenta de novo, até o número de novas tentativas que você permitir. Depois, o OneUptime passa o resultado pelos critérios do monitor.
 
 ```mermaid title="Uma verificação de um host"
 flowchart TB
@@ -68,7 +68,7 @@ Mantenha ou altere as **Sondas** e o **Intervalo de monitoramento** (começa em 
 | Campo | Padrão | O que informar |
 | --- | --- | --- |
 | **Nome do host ou endereço IP** | Nenhum | O host a pingar, como `example.com`, `192.168.1.1` ou `2001:db8::1`. Um nome de host é resolvido a cada verificação, então o monitor acompanha as mudanças de DNS. |
-| **Tempo Limite da Requisição (segundos)** (em **Mais campos**) | `60` | Quanto esperar por uma resposta a cada tentativa. O máximo é 60 segundos. |
+| **Tempo Limite da Requisição (segundos)** (em **Mais campos**) | `5` | Quanto esperar por uma resposta a cada tentativa, depois da sua última requisição de eco. O máximo é 60 segundos. |
 | **Tentativas em caso de falha** (em **Mais campos**) | Padrão da sonda, geralmente `3` | Quantas vezes repetir uma tentativa que falhou. O máximo é 3. |
 
 **Tentativas em caso de falha** conta as novas tentativas _depois_ da primeira, então `0` executa a verificação uma vez e `2` até três vezes. Em branco, usa o padrão da sonda: 3, a menos que `PROBE_MONITOR_RETRY_LIMIT` da sonda diga outra coisa. Toda falha é repetida, tempos limite incluídos, com uma pausa de um segundo entre as tentativas. Uma verificação bem-sucedida cujas respostas demoraram mais de 10 segundos também é verificada de novo.
@@ -139,6 +139,8 @@ Para alertar só quando a latência continua alta, ative **Avaliar este critéri
 
 :::details O host está no ar, mas o monitor diz que está offline
 O host, ou um firewall na frente dele, não responde às requisições de eco ICMP da sonda. Muitos servidores e redes de nuvem descartam o ping por padrão. Libere as requisições de eco ICMP das sondas, ou vigie um serviço do host com um [monitor de porta](/docs/monitor/port-monitor). **Caminho de rede no momento da falha**, na verificação que falhou, mostra até onde a rota chegou.
+
+Se o resultado da verificação mostra **Verificado com**, a sonda não conseguiu enviar pings e verificou a porta TCP `80` em vez disso, então um host que responde a pings mas não tem nada na porta `80`, como um roteador, aparece offline. Execute o monitor em uma sonda que consiga enviar pings.
 :::
 
 :::details A verificação falha com "This probe could not resolve" para o host
@@ -147,6 +149,8 @@ O servidor DNS da sonda não conhece o nome de host. Confira o nome, ou informe 
 
 :::details A perda de pacotes e o jitter estão vazios
 A sonda que executou a verificação não consegue enviar pings, então verificou a porta TCP `80`, que não mede nenhum dos dois. Execute o monitor em uma sonda com permissão para enviar ICMP.
+
+O resultado da verificação diz isso em **Verificado com**, com o motivo da sonda. Para devolver os pings a uma [sonda personalizada](/docs/probe/custom-probe), conceda ao contêiner dela `CAP_NET_RAW` ou defina `net.ipv4.ping_group_range` e depois reinicie-a; onde a rede dela bloqueia ICMP, libere o ICMP de saída a partir dela. A página da sonda mostra em **Autoverificações** se ela consegue enviar pings. Uma sonda global é executada por quem opera o seu servidor OneUptime, não pelo seu projeto, então o resultado dela não traz o motivo: escolha outra sonda em **Configuração → Sondas e intervalo**, como uma sonda personalizada que consiga enviar pings.
 :::
 
 ## Próximos passos

@@ -1,0 +1,2231 @@
+{
+ "commitmentFixture": {
+  "awsCommitmentsRead": {
+   "currency": "USD",
+   "days": 30,
+   "isOrganization": true,
+   "readAt": "2026-12-18T10:07:30.000Z",
+   "state": "reading",
+   "kinds": [
+    {
+     "kind": "savings-plans",
+     "coveredSpend": 110.6235,
+     "onDemandSpend": 22,
+     "commitmentSpend": 95,
+     "unusedSpend": 4.25
+    },
+    {
+     "kind": "reservations",
+     "coveredSpend": 50,
+     "onDemandSpend": 10.5,
+     "commitmentSpend": 30.3333,
+     "unusedSpend": 1.2
+    }
+   ]
+  },
+  "awsCommitmentsUnavailable": {
+   "currency": "USD",
+   "days": 30,
+   "readAt": "2026-12-18T10:07:30.000Z",
+   "state": "reading",
+   "kinds": [
+    {
+     "kind": "savings-plans",
+     "coveredSpend": 0,
+     "onDemandSpend": 0,
+     "commitmentSpend": 0,
+     "unusedSpend": 0
+    },
+    {
+     "kind": "reservations",
+     "coveredSpend": 50,
+     "onDemandSpend": 10.5,
+     "commitmentSpend": 30.3333,
+     "unusedSpend": 1.2
+    }
+   ]
+  },
+  "ceSent": [
+   {
+    "target": "AWSInsightsIndexService.GetSavingsPlansCoverage",
+    "body": {
+     "TimePeriod": {
+      "Start": "2026-11-17",
+      "End": "2026-12-17"
+     },
+     "Granularity": "MONTHLY"
+    }
+   },
+   {
+    "target": "AWSInsightsIndexService.GetSavingsPlansCoverage",
+    "body": {
+     "TimePeriod": {
+      "Start": "2026-11-17",
+      "End": "2026-12-17"
+     },
+     "Granularity": "MONTHLY",
+     "NextToken": "n-1"
+    }
+   },
+   {
+    "target": "AWSInsightsIndexService.GetSavingsPlansUtilization",
+    "body": {
+     "TimePeriod": {
+      "Start": "2026-11-17",
+      "End": "2026-12-17"
+     },
+     "Granularity": "MONTHLY"
+    }
+   },
+   {
+    "target": "AWSInsightsIndexService.GetReservationCoverage",
+    "body": {
+     "TimePeriod": {
+      "Start": "2026-11-17",
+      "End": "2026-12-17"
+     },
+     "Granularity": "MONTHLY",
+     "Metrics": [
+      "Hour",
+      "Cost"
+     ],
+     "Filter": {
+      "Dimensions": {
+       "Key": "SERVICE",
+       "Values": [
+        "Amazon Elastic Compute Cloud - Compute",
+        "Amazon Relational Database Service"
+       ]
+      }
+     }
+    }
+   },
+   {
+    "target": "AWSInsightsIndexService.GetReservationUtilization",
+    "body": {
+     "TimePeriod": {
+      "Start": "2026-11-17",
+      "End": "2026-12-17"
+     },
+     "Granularity": "MONTHLY",
+     "Filter": {
+      "Dimensions": {
+       "Key": "SERVICE",
+       "Values": [
+        "Amazon Elastic Compute Cloud - Compute",
+        "Amazon Relational Database Service"
+       ]
+      }
+     }
+    }
+   },
+   {
+    "target": "AWSInsightsIndexService.GetReservationCoverage",
+    "body": {
+     "TimePeriod": {
+      "Start": "2026-11-17",
+      "End": "2026-12-17"
+     },
+     "Granularity": "MONTHLY",
+     "Metrics": [
+      "Hour",
+      "Cost"
+     ],
+     "Filter": {
+      "Dimensions": {
+       "Key": "SERVICE",
+       "Values": [
+        "Amazon Elastic Compute Cloud - Compute",
+        "Amazon Relational Database Service"
+       ]
+      }
+     }
+    }
+   },
+   {
+    "target": "AWSInsightsIndexService.GetReservationUtilization",
+    "body": {
+     "TimePeriod": {
+      "Start": "2026-11-17",
+      "End": "2026-12-17"
+     },
+     "Granularity": "MONTHLY",
+     "Filter": {
+      "Dimensions": {
+       "Key": "SERVICE",
+       "Values": [
+        "Amazon Elastic Compute Cloud - Compute",
+        "Amazon Relational Database Service"
+       ]
+      }
+     }
+    }
+   }
+  ],
+  "awsCommitmentFailures": [
+   [
+    {
+     "kind": "permission",
+     "message": "AWS Savings Plans coverage request failed with HTTP 400: AccessDeniedException",
+     "body": ""
+    },
+    {
+     "state": "not-allowed",
+     "message": "The role may not read Savings Plans and Reserved Instances from Cost Explorer (ce:GetSavingsPlansCoverage, ce:GetSavingsPlansUtilization, ce:GetReservationCoverage, ce:GetReservationUtilization). Run the setup command again to allow it."
+    }
+   ],
+   [
+    {
+     "kind": "other",
+     "message": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+     "body": ""
+    },
+    {
+     "state": "failed",
+     "message": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+    }
+   ],
+   [
+    {
+     "budgetSpent": true
+    },
+    {
+     "state": "failed",
+     "message": "The read reached its limit before the commitments: they are read again tomorrow."
+    }
+   ]
+  ],
+  "azureQueries": [
+   {
+    "type": "AmortizedCost",
+    "timeframe": "Custom",
+    "timePeriod": {
+     "from": "2026-11-18T00:00:00Z",
+     "to": "2026-12-17T23:59:59Z"
+    },
+    "dataset": {
+     "granularity": "None",
+     "aggregation": {
+      "totalCost": {
+       "name": "Cost",
+       "function": "Sum"
+      }
+     },
+     "grouping": [
+      {
+       "type": "Dimension",
+       "name": "PricingModel"
+      },
+      {
+       "type": "Dimension",
+       "name": "ServiceName"
+      }
+     ],
+     "filter": {
+      "dimensions": {
+       "name": "ChargeType",
+       "operator": "In",
+       "values": [
+        "Usage"
+       ]
+      }
+     }
+    }
+   },
+   {
+    "type": "AmortizedCost",
+    "timeframe": "Custom",
+    "timePeriod": {
+     "from": "2026-11-18T00:00:00Z",
+     "to": "2026-12-17T23:59:59Z"
+    },
+    "dataset": {
+     "granularity": "None",
+     "aggregation": {
+      "totalCost": {
+       "name": "Cost",
+       "function": "Sum"
+      }
+     },
+     "grouping": [
+      {
+       "type": "Dimension",
+       "name": "PricingModel"
+      },
+      {
+       "type": "Dimension",
+       "name": "ChargeType"
+      }
+     ],
+     "filter": {
+      "dimensions": {
+       "name": "PricingModel",
+       "operator": "In",
+       "values": [
+        "SavingsPlan",
+        "Reservation"
+       ]
+      }
+     }
+    }
+   }
+  ],
+  "azureSummaries": [
+   [
+    {
+     "usageRows": [],
+     "chargeRows": []
+    },
+    {
+     "kinds": [
+      {
+       "kind": "savings-plans",
+       "coveredSpend": 0,
+       "onDemandSpend": 0,
+       "commitmentSpend": 0,
+       "unusedSpend": 0
+      },
+      {
+       "kind": "reservations",
+       "coveredSpend": 0,
+       "onDemandSpend": 0,
+       "commitmentSpend": 0,
+       "unusedSpend": 0
+      }
+     ],
+     "currency": "USD"
+    }
+   ],
+   [
+    {
+     "usageRows": [
+      {
+       "cost": 100,
+       "pricingmodel": "Reservation",
+       "servicename": "Virtual Machines",
+       "currency": "EUR"
+      },
+      {
+       "cost": "40",
+       "pricingmodel": "OnDemand",
+       "servicename": "virtual machines",
+       "currency": "eur"
+      },
+      {
+       "pretaxcost": 15,
+       "pricingmodel": "OnDemand",
+       "servicename": "SQL Database",
+       "currency": "EUR"
+      },
+      {
+       "cost": 9,
+       "pricingmodel": "OnDemand",
+       "servicename": "Functions",
+       "currency": "EUR"
+      },
+      {
+       "cost": 1000,
+       "pricingmodel": "OnDemand",
+       "servicename": "Virtual Machines",
+       "currency": "USD"
+      },
+      {
+       "cost": "x",
+       "pricingmodel": "savingsplan",
+       "servicename": "Azure App Service",
+       "currency": ""
+      }
+     ],
+     "chargeRows": [
+      {
+       "cost": 80,
+       "pricingmodel": "Reservation",
+       "chargetype": "Purchase",
+       "currency": "EUR"
+      },
+      {
+       "cost": 6,
+       "pricingmodel": "Reservation",
+       "chargetype": "unusedreservation",
+       "currency": "EUR"
+      },
+      {
+       "cost": 12,
+       "pricingmodel": "SavingsPlan",
+       "chargetype": "UnusedSavingsPlan",
+       "currency": "EUR"
+      },
+      {
+       "cost": -3,
+       "pricingmodel": "SavingsPlan",
+       "chargetype": "Refund",
+       "currency": "EUR"
+      }
+     ]
+    },
+    {
+     "kinds": [
+      {
+       "kind": "savings-plans",
+       "coveredSpend": 0,
+       "onDemandSpend": 0,
+       "commitmentSpend": 9,
+       "unusedSpend": 12
+      },
+      {
+       "kind": "reservations",
+       "coveredSpend": 100,
+       "onDemandSpend": 40,
+       "commitmentSpend": 86,
+       "unusedSpend": 6
+      }
+     ],
+     "currency": "EUR"
+    }
+   ]
+  ],
+  "gcpCommitmentQuery": "SELECT IFNULL(project.id, '') AS project_id, IFNULL(service.description, '') AS service, currency, SUM(IF(STARTS_WITH(LOWER(IFNULL(sku.description, '')), 'commitment'), 0, cost)) AS usage_cost, SUM(IF(STARTS_WITH(LOWER(IFNULL(sku.description, '')), 'commitment'), cost, 0)) AS fees, SUM((SELECT IFNULL(SUM(credit.amount), 0) FROM UNNEST(credits) AS credit WHERE credit.type IN ('COMMITTED_USAGE_DISCOUNT', 'COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE'))) AS commitment_credits FROM `project.dataset.table` WHERE usage_start_time >= TIMESTAMP(@start) AND usage_start_time < TIMESTAMP(@end) AND _PARTITIONTIME >= TIMESTAMP_SUB(TIMESTAMP(@start), INTERVAL 1 DAY) GROUP BY project_id, service, currency HAVING usage_cost != 0 OR fees != 0 OR commitment_credits != 0",
+  "gcpSummaries": [
+   [
+    [],
+    {
+     "currency": "USD",
+     "figures": {
+      "kind": "committed-use-discounts",
+      "coveredSpend": 0,
+      "onDemandSpend": 0,
+      "commitmentSpend": 0,
+      "unusedSpend": null
+     }
+    }
+   ],
+   [
+    [
+     {
+      "projectId": "p",
+      "service": "Compute Engine",
+      "currency": "USD",
+      "usageCost": 120,
+      "fees": 30,
+      "credits": -40
+     },
+     {
+      "projectId": "p",
+      "service": "BigQuery",
+      "currency": "USD",
+      "usageCost": 50,
+      "fees": 0,
+      "credits": 0
+     },
+     {
+      "projectId": "p",
+      "service": "Memorystore",
+      "currency": "usd",
+      "usageCost": 20,
+      "fees": -2,
+      "credits": -5
+     },
+     {
+      "projectId": "p",
+      "service": "Cloud SQL",
+      "currency": "EUR",
+      "usageCost": 999,
+      "fees": 9,
+      "credits": -9
+     },
+     {
+      "projectId": "p",
+      "service": "Cloud Run",
+      "currency": "",
+      "usageCost": 10,
+      "fees": 0,
+      "credits": 0
+     }
+    ],
+    {
+     "currency": "USD",
+     "figures": {
+      "kind": "committed-use-discounts",
+      "coveredSpend": 45,
+      "onDemandSpend": 105,
+      "commitmentSpend": 30,
+      "unusedSpend": null
+     }
+    }
+   ],
+   [
+    [
+     {
+      "projectId": "p",
+      "service": "Compute Engine",
+      "currency": "USD",
+      "usageCost": 10,
+      "fees": 0,
+      "credits": -30
+     }
+    ],
+    {
+     "currency": "USD",
+     "figures": {
+      "kind": "committed-use-discounts",
+      "coveredSpend": 30,
+      "onDemandSpend": 0,
+      "commitmentSpend": 0,
+      "unusedSpend": null
+     }
+    }
+   ]
+  ]
+ },
+ "terms": [
+  [
+   12,
+   12
+  ],
+  [
+   1,
+   12
+  ],
+  [
+   3,
+   36
+  ],
+  [
+   0.5,
+   6
+  ],
+  [
+   10,
+   120
+  ],
+  [
+   11,
+   11
+  ],
+  [
+   36,
+   36
+  ],
+  [
+   31536000,
+   12
+  ],
+  [
+   94608000,
+   36
+  ],
+  [
+   86400,
+   null
+  ],
+  [
+   100000,
+   null
+  ],
+  [
+   0,
+   null
+  ],
+  [
+   -1,
+   null
+  ],
+  [
+   "1yr",
+   12
+  ],
+  [
+   "3 yr",
+   36
+  ],
+  [
+   " P1Y ",
+   12
+  ],
+  [
+   "P3Y",
+   36
+  ],
+  [
+   "P5Y",
+   60
+  ],
+  [
+   "P1M",
+   1
+  ],
+  [
+   "TWELVE_MONTH",
+   12
+  ],
+  [
+   "THIRTY_SIX_MONTH",
+   36
+  ],
+  [
+   "OneYear",
+   12
+  ],
+  [
+   "One Year",
+   12
+  ],
+  [
+   "ThreeYears",
+   36
+  ],
+  [
+   "three_years",
+   36
+  ],
+  [
+   "FIVEYEARS",
+   60
+  ],
+  [
+   "1",
+   12
+  ],
+  [
+   "3",
+   36
+  ],
+  [
+   "1.5",
+   18
+  ],
+  [
+   "1.5 years",
+   18
+  ],
+  [
+   "11",
+   null
+  ],
+  [
+   "0",
+   null
+  ],
+  [
+   "10y",
+   120
+  ],
+  [
+   "1.",
+   null
+  ],
+  [
+   "1.5.",
+   null
+  ],
+  [
+   "x",
+   null
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   "  ",
+   null
+  ],
+  [
+   "36 months",
+   null
+  ],
+  [
+   "2YEARS",
+   24
+  ],
+  [
+   null,
+   null
+  ],
+  [
+   true,
+   null
+  ],
+  [
+   "1 y r",
+   null
+  ]
+ ],
+ "payments": [
+  [
+   "all-upfront",
+   "all-upfront"
+  ],
+  [
+   "partial-upfront",
+   "partial-upfront"
+  ],
+  [
+   "no-upfront",
+   "no-upfront"
+  ],
+  [
+   "All Upfront",
+   "all-upfront"
+  ],
+  [
+   "ALL_UPFRONT",
+   "all-upfront"
+  ],
+  [
+   "Partial Upfront",
+   "partial-upfront"
+  ],
+  [
+   "No Upfront",
+   "no-upfront"
+  ],
+  [
+   "NoUpfront",
+   "no-upfront"
+  ],
+  [
+   "Upfront",
+   "all-upfront"
+  ],
+  [
+   "Monthly",
+   "no-upfront"
+  ],
+  [
+   "PM",
+   "no-upfront"
+  ],
+  [
+   "pm",
+   "no-upfront"
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   "x",
+   null
+  ],
+  [
+   null,
+   null
+  ],
+  [
+   3,
+   null
+  ],
+  [
+   "No-Upfront",
+   "no-upfront"
+  ]
+ ],
+ "summaries": [
+  [
+   [],
+   {
+    "state": "reading",
+    "count": 0,
+    "monthlySavings": 0,
+    "byKind": {},
+    "currency": "USD",
+    "readAt": "2026-12-18T10:07:30.000Z"
+   }
+  ],
+  [
+   [
+    {
+     "monthlySavings": 10.123456,
+     "currency": "USD",
+     "kind": "rightsize"
+    },
+    {
+     "monthlySavings": 5,
+     "currency": "usd",
+     "kind": "idle"
+    },
+    {
+     "monthlySavings": 7,
+     "currency": "EUR",
+     "kind": "idle"
+    },
+    {
+     "monthlySavings": -3,
+     "currency": "",
+     "kind": "weird"
+    },
+    {
+     "monthlySavings": 0.00004,
+     "currency": "USD",
+     "kind": "commitment"
+    },
+    {
+     "monthlySavings": "NaN",
+     "currency": "USD",
+     "kind": "other"
+    }
+   ],
+   {
+    "state": "reading",
+    "count": 6,
+    "monthlySavings": 15.1235,
+    "byKind": {
+     "rightsize": {
+      "count": 1,
+      "monthlySavings": 10.1235
+     },
+     "idle": {
+      "count": 2,
+      "monthlySavings": 5
+     },
+     "other": {
+      "count": 2,
+      "monthlySavings": 0
+     },
+     "commitment": {
+      "count": 1,
+      "monthlySavings": 0
+     }
+    },
+    "currency": "USD",
+    "readAt": "2026-12-18T10:07:30.000Z"
+   }
+  ],
+  [
+   [
+    {
+     "monthlySavings": 1,
+     "currency": "EUR",
+     "kind": "upgrade"
+    },
+    {
+     "monthlySavings": 2,
+     "currency": "GBP",
+     "kind": "upgrade"
+    }
+   ],
+   {
+    "state": "reading",
+    "count": 2,
+    "monthlySavings": 1,
+    "byKind": {
+     "upgrade": {
+      "count": 2,
+      "monthlySavings": 1
+     }
+    },
+    "currency": "EUR",
+    "readAt": "2026-12-18T10:07:30.000Z"
+   }
+  ],
+  [
+   [
+    {
+     "monthlySavings": 1.11115,
+     "currency": "JPY",
+     "kind": "rightsize"
+    },
+    {
+     "monthlySavings": 2.22225,
+     "currency": "JPY",
+     "kind": "rightsize"
+    },
+    {
+     "monthlySavings": 3,
+     "currency": "USD",
+     "kind": "rightsize"
+    }
+   ],
+   {
+    "state": "reading",
+    "count": 3,
+    "monthlySavings": 3.3334,
+    "byKind": {
+     "rightsize": {
+      "count": 3,
+      "monthlySavings": 3.3335
+     }
+    },
+    "currency": "JPY",
+    "readAt": "2026-12-18T10:07:30.000Z"
+   }
+  ]
+ ],
+ "readCommitmentSummaries": [
+  [
+   null,
+   null
+  ],
+  [
+   "x",
+   null
+  ],
+  [
+   [],
+   null
+  ],
+  [
+   {},
+   null
+  ],
+  [
+   {
+    "state": ""
+   },
+   null
+  ],
+  [
+   {
+    "state": "reading"
+   },
+   {
+    "state": "reading",
+    "currency": "USD",
+    "days": 30,
+    "kinds": [],
+    "readAt": ""
+   }
+  ],
+  [
+   {
+    "state": "reading",
+    "message": "",
+    "currency": "eur",
+    "days": "29.6",
+    "isOrganization": true,
+    "readAt": "2026-12-01T00:00:00.000Z",
+    "kinds": [
+     {
+      "kind": "savings-plans",
+      "coveredSpend": "12.5",
+      "onDemandSpend": -3,
+      "commitmentSpend": null,
+      "unusedSpend": "4"
+     },
+     {
+      "kind": "reservations",
+      "coveredSpend": 1,
+      "onDemandSpend": 2,
+      "commitmentSpend": "",
+      "unusedSpend": "x"
+     },
+     {
+      "kind": "nope",
+      "coveredSpend": 1
+     },
+     "x",
+     null,
+     {
+      "kind": "committed-use-discounts",
+      "coveredSpend": null,
+      "onDemandSpend": true,
+      "commitmentSpend": -5,
+      "unusedSpend": 0
+     }
+    ],
+    "inventory": {
+     "state": "not-allowed",
+     "message": "no"
+    }
+   },
+   {
+    "state": "reading",
+    "currency": "EUR",
+    "days": 30,
+    "isOrganization": true,
+    "kinds": [
+     {
+      "kind": "savings-plans",
+      "coveredSpend": 12.5,
+      "onDemandSpend": 0,
+      "commitmentSpend": null,
+      "unusedSpend": 4
+     },
+     {
+      "kind": "reservations",
+      "coveredSpend": 1,
+      "onDemandSpend": 2,
+      "commitmentSpend": null,
+      "unusedSpend": null
+     },
+     {
+      "kind": "committed-use-discounts",
+      "coveredSpend": 0,
+      "onDemandSpend": 1,
+      "commitmentSpend": -5,
+      "unusedSpend": 0
+     }
+    ],
+    "inventory": {
+     "state": "not-allowed",
+     "message": "no"
+    },
+    "readAt": "2026-12-01T00:00:00.000Z"
+   }
+  ],
+  [
+   {
+    "state": "failed",
+    "message": "boom",
+    "days": 0,
+    "kinds": "x",
+    "inventory": {
+     "state": "",
+     "message": "m"
+    },
+    "isOrganization": "true"
+   },
+   {
+    "state": "failed",
+    "message": "boom",
+    "currency": "USD",
+    "days": 30,
+    "kinds": [],
+    "readAt": ""
+   }
+  ],
+  [
+   {
+    "state": "weird",
+    "currency": 5,
+    "days": -4,
+    "readAt": 7,
+    "inventory": []
+   },
+   {
+    "state": "weird",
+    "currency": "USD",
+    "days": 30,
+    "kinds": [],
+    "readAt": ""
+   }
+  ]
+ ],
+ "storedCommitments": [
+  [
+   null,
+   null
+  ],
+  [
+   {
+    "state": "reading",
+    "count": 1,
+    "commitments": {
+     "state": "reading",
+     "kinds": []
+    }
+   },
+   {
+    "state": "reading",
+    "currency": "USD",
+    "days": 30,
+    "kinds": [],
+    "readAt": ""
+   }
+  ],
+  [
+   {
+    "state": "weird",
+    "commitments": {
+     "state": "reading",
+     "kinds": []
+    }
+   },
+   null
+  ],
+  [
+   {
+    "state": "failed",
+    "commitments": {
+     "state": "weird",
+     "kinds": []
+    }
+   },
+   null
+  ],
+  [
+   {
+    "state": "not-allowed",
+    "commitments": {
+     "state": "not-set-up",
+     "message": "m",
+     "kinds": [
+      {
+       "kind": "reservations",
+       "coveredSpend": 1,
+       "onDemandSpend": 1
+      }
+     ]
+    }
+   },
+   {
+    "state": "not-set-up",
+    "message": "m",
+    "currency": "USD",
+    "days": 30,
+    "kinds": [
+     {
+      "kind": "reservations",
+      "coveredSpend": 1,
+      "onDemandSpend": 1,
+      "commitmentSpend": null,
+      "unusedSpend": null
+     }
+    ],
+    "readAt": ""
+   }
+  ],
+  [
+   {
+    "state": "reading"
+   },
+   null
+  ]
+ ],
+ "awsKinds": [
+  [
+   "Rightsize",
+   "rightsize",
+   "Rightsize"
+  ],
+  [
+   " ScaleIn ",
+   "rightsize",
+   "Scale in"
+  ],
+  [
+   "Stop",
+   "idle",
+   "Stop"
+  ],
+  [
+   "Delete",
+   "idle",
+   "Delete"
+  ],
+  [
+   "Upgrade",
+   "upgrade",
+   "Upgrade"
+  ],
+  [
+   "MigrateToGraviton",
+   "upgrade",
+   "Migrate to Graviton"
+  ],
+  [
+   "PurchaseSavingsPlans",
+   "commitment",
+   "Purchase Savings Plans"
+  ],
+  [
+   "PurchaseReservedInstances",
+   "commitment",
+   "Purchase Reserved Instances"
+  ],
+  [
+   "Other",
+   "other",
+   "Other"
+  ],
+  [
+   "",
+   "other",
+   ""
+  ],
+  [
+   "rightsize",
+   "other",
+   "rightsize"
+  ]
+ ],
+ "awsTypes": [
+  [
+   "Ec2Instance",
+   "EC2 instance"
+  ],
+  [
+   " EbsVolume ",
+   "EBS volume"
+  ],
+  [
+   "ComputeSavingsPlans",
+   "Compute Savings Plans"
+  ],
+  [
+   "MemoryDbReservedInstances",
+   "MemoryDB Reserved Instances"
+  ],
+  [
+   "Unknown",
+   "Unknown"
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   "ec2instance",
+   "ec2instance"
+  ]
+ ],
+ "details": [
+  [
+   {},
+   null
+  ],
+  [
+   {
+    "recommendedResourceDetails": {
+     "computeSavingsPlans": {
+      "configuration": {
+       "term": "ThreeYears",
+       "paymentOption": "NoUpfront",
+       "hourlyCommitment": "0.125"
+      },
+      "costCalculation": {
+       "pricing": {
+        "estimatedMonthlyCommitment": 91.25
+       }
+      }
+     }
+    }
+   },
+   {
+    "termMonths": 36,
+    "paymentOption": "no-upfront",
+    "hourlyCommitment": 0.125,
+    "quantity": null,
+    "configuration": "Compute Savings Plans",
+    "upfrontCost": null,
+    "monthlyRecurringCost": null,
+    "monthlyCost": 91.25
+   }
+  ],
+  [
+   {
+    "recommendedResourceDetails": {
+     "ec2ReservedInstances": {
+      "configuration": {
+       "term": "OneYear",
+       "paymentOption": "PartialUpfront",
+       "numberOfInstancesToPurchase": "2",
+       "instanceType": "m5.large",
+       "upfrontCost": "100",
+       "monthlyRecurringCost": ""
+      },
+      "costCalculation": {
+       "pricing": {
+        "estimatedMonthlyAmortizedReservationCost": "40.5"
+       }
+      }
+     }
+    }
+   },
+   {
+    "termMonths": 12,
+    "paymentOption": "partial-upfront",
+    "hourlyCommitment": null,
+    "quantity": 2,
+    "configuration": "m5.large",
+    "upfrontCost": 100,
+    "monthlyRecurringCost": null,
+    "monthlyCost": 40.5
+   }
+  ],
+  [
+   {
+    "recommendedResourceDetails": {
+     "rdsReservedInstances": {
+      "configuration": {
+       "term": 1,
+       "paymentOption": "AllUpfront",
+       "instanceFamily": "db.r5",
+       "upfrontCost": "abc",
+       "quantity": 1
+      },
+      "costCalculation": {}
+     }
+    }
+   },
+   {
+    "termMonths": null,
+    "paymentOption": "all-upfront",
+    "hourlyCommitment": null,
+    "quantity": null,
+    "configuration": "db.r5",
+    "upfrontCost": 0,
+    "monthlyRecurringCost": null,
+    "monthlyCost": null
+   }
+  ],
+  [
+   {
+    "recommendedResourceDetails": {
+     "sageMakerSavingsPlans": {
+      "configuration": {
+       "term": "x"
+      }
+     }
+    }
+   },
+   {
+    "termMonths": null,
+    "paymentOption": null,
+    "hourlyCommitment": null,
+    "quantity": null,
+    "configuration": "SageMaker Savings Plans",
+    "upfrontCost": null,
+    "monthlyRecurringCost": null,
+    "monthlyCost": null
+   }
+  ],
+  [
+   {
+    "recommendedResourceDetails": {
+     "empty": {
+      "configuration": {}
+     },
+     "ec2InstanceSavingsPlans": {
+      "configuration": {
+       "hourlyCommitment": null
+      }
+     }
+    }
+   },
+   {
+    "termMonths": null,
+    "paymentOption": null,
+    "hourlyCommitment": null,
+    "quantity": null,
+    "configuration": "EC2 Instance Savings Plans",
+    "upfrontCost": null,
+    "monthlyRecurringCost": null,
+    "monthlyCost": null
+   }
+  ]
+ ],
+ "awsFailures": [
+  [
+   {
+    "kind": "permission",
+    "message": "AWS recommendations request failed with HTTP 400: AccessDeniedException",
+    "body": "{\"__type\":\"AccessDeniedException\"}"
+   },
+   {
+    "state": "not-allowed",
+    "message": "The role may not read Cost Optimization Hub (cost-optimization-hub:ListRecommendations). Run the setup command again to allow it."
+   }
+  ],
+  [
+   {
+    "kind": "other",
+    "message": "AWS recommendations request failed with HTTP 400: x",
+    "body": "{\"__type\":\"ValidationException\",\"message\":\"The account is not enrolled.\"}"
+   },
+   {
+    "state": "not-set-up",
+    "message": "Cost Optimization Hub is not turned on for this account. Turn it on once, free: aws cost-optimization-hub update-enrollment-status --status Active --region us-east-1 (add --include-member-accounts in an organization's management account)."
+   }
+  ],
+  [
+   {
+    "kind": "permission",
+    "message": "opted in? no",
+    "body": ""
+   },
+   {
+    "state": "not-set-up",
+    "message": "Cost Optimization Hub is not turned on for this account. Turn it on once, free: aws cost-optimization-hub update-enrollment-status --status Active --region us-east-1 (add --include-member-accounts in an organization's management account)."
+   }
+  ],
+  [
+   {
+    "kind": "other",
+    "message": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "body": ""
+   },
+   {
+    "state": "failed",
+    "message": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+   }
+  ]
+ ],
+ "awsHub": {
+  "items": [
+   {
+    "recommendationId": "r-1",
+    "accountId": "111111111111",
+    "region": "us-east-1",
+    "resourceArn": "arn:aws:ec2:us-east-1:111111111111:instance/i-1",
+    "resourceId": "i-1",
+    "currentResourceType": "Ec2Instance",
+    "actionType": "Rightsize",
+    "currentResourceSummary": "m5.xlarge",
+    "recommendedResourceSummary": "m5.large",
+    "estimatedMonthlySavings": 42.5,
+    "estimatedMonthlyCost": 90,
+    "currencyCode": "USD",
+    "implementationEffort": "VeryLow"
+   },
+   {
+    "recommendationId": "r-2",
+    "accountId": "111111111111",
+    "region": "",
+    "resourceId": "vol-1",
+    "currentResourceType": "EbsVolume",
+    "actionType": "Delete",
+    "estimatedMonthlySavings": "3.5",
+    "estimatedMonthlyCost": 0
+   },
+   {
+    "recommendationId": "r-3",
+    "accountId": "222222222222",
+    "actionType": "PurchaseSavingsPlans",
+    "currentResourceType": "ComputeSavingsPlans",
+    "estimatedMonthlySavings": 120,
+    "currencyCode": "EUR"
+   },
+   {
+    "recommendationId": "",
+    "accountId": "111111111111",
+    "estimatedMonthlySavings": 5
+   },
+   {
+    "recommendationId": "r-4",
+    "accountId": "",
+    "estimatedMonthlySavings": 5
+   },
+   {
+    "recommendationId": "r-5",
+    "accountId": "111111111111",
+    "estimatedMonthlySavings": 0
+   },
+   {
+    "recommendationId": "r-6",
+    "accountId": "111111111111",
+    "actionType": "Unknown",
+    "estimatedMonthlySavings": "x"
+   },
+   {
+    "recommendationId": " r-7 ",
+    "accountId": " 111111111111 ",
+    "actionType": "",
+    "estimatedMonthlySavings": 1,
+    "estimatedMonthlyCost": -4,
+    "resourceArn": "  "
+   },
+   {
+    "recommendationId": "r-8",
+    "accountId": "111111111111",
+    "actionType": "PurchaseReservedInstances",
+    "estimatedMonthlySavings": 9
+   },
+   {
+    "recommendationId": "r-9",
+    "accountId": "111111111111",
+    "actionType": "PurchaseReservedInstances",
+    "estimatedMonthlySavings": 8
+   }
+  ],
+  "recommendations": [
+   {
+    "recommendationId": "r-1",
+    "accountId": "111111111111",
+    "region": "us-east-1",
+    "resourceId": "arn:aws:ec2:us-east-1:111111111111:instance/i-1",
+    "resourceType": "EC2 instance",
+    "resourceName": "i-1",
+    "kind": "rightsize",
+    "action": "Rightsize",
+    "currentConfiguration": "m5.xlarge",
+    "recommendedConfiguration": "m5.large",
+    "monthlySavings": 42.5,
+    "monthlyCost": 90,
+    "currency": "USD",
+    "effort": "VeryLow",
+    "source": "AWS Cost Optimization Hub"
+   },
+   {
+    "recommendationId": "r-2",
+    "accountId": "111111111111",
+    "region": "",
+    "resourceId": "vol-1",
+    "resourceType": "EBS volume",
+    "resourceName": "vol-1",
+    "kind": "idle",
+    "action": "Delete",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 3.5,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "",
+    "source": "AWS Cost Optimization Hub"
+   },
+   {
+    "recommendationId": "r-3",
+    "accountId": "222222222222",
+    "region": "",
+    "resourceId": "",
+    "resourceType": "Compute Savings Plans",
+    "resourceName": "",
+    "kind": "commitment",
+    "action": "Purchase Savings Plans",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 120,
+    "monthlyCost": null,
+    "currency": "EUR",
+    "effort": "",
+    "source": "AWS Cost Optimization Hub",
+    "commitmentDetails": {
+     "termMonths": 36,
+     "paymentOption": "no-upfront",
+     "hourlyCommitment": 0.125,
+     "quantity": null,
+     "configuration": "Compute Savings Plans",
+     "upfrontCost": null,
+     "monthlyRecurringCost": null,
+     "monthlyCost": 91.25
+    }
+   },
+   {
+    "recommendationId": "r-7",
+    "accountId": "111111111111",
+    "region": "",
+    "resourceId": "",
+    "resourceType": "",
+    "resourceName": "",
+    "kind": "other",
+    "action": "Review",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 1,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "",
+    "source": "AWS Cost Optimization Hub"
+   },
+   {
+    "recommendationId": "r-8",
+    "accountId": "111111111111",
+    "region": "",
+    "resourceId": "",
+    "resourceType": "",
+    "resourceName": "",
+    "kind": "commitment",
+    "action": "Purchase Reserved Instances",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 9,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "",
+    "source": "AWS Cost Optimization Hub"
+   },
+   {
+    "recommendationId": "r-9",
+    "accountId": "111111111111",
+    "region": "",
+    "resourceId": "",
+    "resourceType": "",
+    "resourceName": "",
+    "kind": "commitment",
+    "action": "Purchase Reserved Instances",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 8,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "",
+    "source": "AWS Cost Optimization Hub",
+    "commitmentDetails": {
+     "termMonths": 12,
+     "paymentOption": "partial-upfront",
+     "hourlyCommitment": null,
+     "quantity": 2,
+     "configuration": "m5.large",
+     "upfrontCost": 100,
+     "monthlyRecurringCost": null,
+     "monthlyCost": 40.5
+    }
+   }
+  ],
+  "complete": true,
+  "sent": [
+   {
+    "target": "CostOptimizationHubService.ListRecommendations",
+    "body": {
+     "maxResults": 1000
+    }
+   },
+   {
+    "target": "CostOptimizationHubService.ListRecommendations",
+    "body": {
+     "maxResults": 1000,
+     "nextToken": "t-1"
+    }
+   },
+   {
+    "target": "CostOptimizationHubService.GetRecommendation",
+    "body": {
+     "recommendationId": "r-3"
+    }
+   },
+   {
+    "target": "CostOptimizationHubService.GetRecommendation",
+    "body": {
+     "recommendationId": "r-8"
+    }
+   },
+   {
+    "target": "CostOptimizationHubService.GetRecommendation",
+    "body": {
+     "recommendationId": "r-9"
+    }
+   }
+  ],
+  "used": null
+ },
+ "azureKinds": [
+  [
+   "SkuChange",
+   "",
+   "rightsize"
+  ],
+  [
+   " shutdown ",
+   "",
+   "idle"
+  ],
+  [
+   "",
+   "Buy reserved instance to save",
+   "commitment"
+  ],
+  [
+   "",
+   "Consider a Savings Plan",
+   "commitment"
+  ],
+  [
+   "",
+   "Right-size or shutdown underutilized VMs",
+   "rightsize"
+  ],
+  [
+   "",
+   "Delete unattached disks",
+   "idle"
+  ],
+  [
+   "",
+   "Upgrade to a newer generation",
+   "upgrade"
+  ],
+  [
+   "",
+   "Something else",
+   "other"
+  ],
+  [
+   "Other",
+   "Resize the database",
+   "rightsize"
+  ],
+  [
+   "",
+   "Shut down idle VMs",
+   "idle"
+  ]
+ ],
+ "advisor": [
+  [
+   {
+    "id": "/subscriptions/s/providers/Microsoft.Advisor/recommendations/a1",
+    "properties": {
+     "category": "Cost",
+     "impact": "High",
+     "impactedField": "Microsoft.Compute/virtualMachines",
+     "impactedValue": "vm-1",
+     "shortDescription": {
+      "solution": "Right-size or shutdown underutilized virtual machines",
+      "problem": "p"
+     },
+     "extendedProperties": {
+      "savingsAmount": "123.4",
+      "savingsCurrency": "EUR",
+      "recommendationType": "SkuChange",
+      "currentSku": "Standard_D4s_v3",
+      "targetSku": "Standard_D2s_v3",
+      "regionId": "westeurope",
+      "location": "x"
+     },
+     "resourceMetadata": {
+      "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1"
+     }
+    }
+   },
+   {
+    "recommendationId": "/subscriptions/s/providers/Microsoft.Advisor/recommendations/a1",
+    "accountId": "sub-1",
+    "region": "westeurope",
+    "resourceId": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
+    "resourceType": "Microsoft.Compute/virtualMachines",
+    "resourceName": "vm-1",
+    "kind": "rightsize",
+    "action": "Right-size or shutdown underutilized virtual machines",
+    "currentConfiguration": "Standard_D4s_v3",
+    "recommendedConfiguration": "Standard_D2s_v3",
+    "monthlySavings": 123.4,
+    "monthlyCost": null,
+    "currency": "EUR",
+    "effort": "High",
+    "source": "Azure Advisor"
+   }
+  ],
+  [
+   {
+    "id": "a2",
+    "properties": {
+     "category": "cost",
+     "shortDescription": {
+      "problem": "Unused disk"
+     },
+     "extendedProperties": {
+      "annualSavingsAmount": 120,
+      "location": "eastus"
+     }
+    }
+   },
+   {
+    "recommendationId": "a2",
+    "accountId": "sub-1",
+    "region": "eastus",
+    "resourceId": "",
+    "resourceType": "",
+    "resourceName": "",
+    "kind": "idle",
+    "action": "Unused disk",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 10,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "",
+    "source": "Azure Advisor"
+   }
+  ],
+  [
+   {
+    "id": "a3",
+    "properties": {
+     "category": "Security",
+     "extendedProperties": {
+      "savingsAmount": 5
+     }
+    }
+   },
+   null
+  ],
+  [
+   {
+    "id": "a4",
+    "properties": {
+     "category": "Cost",
+     "extendedProperties": {
+      "savingsAmount": 0,
+      "annualSavingsAmount": "-12"
+     }
+    }
+   },
+   null
+  ],
+  [
+   {
+    "id": "",
+    "properties": {
+     "category": "Cost",
+     "extendedProperties": {
+      "savingsAmount": 5
+     }
+    }
+   },
+   null
+  ],
+  [
+   {
+    "id": "a6",
+    "properties": {
+     "category": "Cost",
+     "shortDescription": {},
+     "extendedProperties": {
+      "savingsAmount": "7",
+      "recommendationType": "Shutdown"
+     }
+    }
+   },
+   {
+    "recommendationId": "a6",
+    "accountId": "sub-1",
+    "region": "",
+    "resourceId": "",
+    "resourceType": "",
+    "resourceName": "",
+    "kind": "idle",
+    "action": "Review",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 7,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "",
+    "source": "Azure Advisor"
+   }
+  ]
+ ],
+ "azureFailures": [
+  [
+   {
+    "kind": "permission",
+    "message": "Azure Advisor recommendations failed with HTTP 403: no",
+    "body": "{}"
+   },
+   {
+    "state": "not-allowed",
+    "message": "The app may not read Azure Advisor's recommendations: run the setup command again."
+   }
+  ],
+  [
+   {
+    "kind": "other",
+    "message": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    "body": "not supported offer"
+   },
+   {
+    "state": "failed",
+    "message": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+   }
+  ]
+ ],
+ "places": [
+  [
+   [
+    "//compute.googleapis.com/projects/p/zones/us-central1-a/instances/1",
+    "//compute.googleapis.com/projects/p/zones/europe-west1-b/disks/d",
+    "//compute.googleapis.com/projects/p/zones/us-central1-a/instances/2",
+    "//compute.googleapis.com/projects/p/regions/us-east1/addresses/a",
+    "/zones//zones/asia-east1-c/x",
+    "/zones/UPPER/x",
+    "/zones/nodash/x",
+    "/zones/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x",
+    "/zones/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/x",
+    "zones/no-slash/x",
+    "",
+    "/zones/-a/x",
+    "/zones/a-b"
+   ],
+   {
+    "zones": [
+     "-a",
+     "asia-east1-c",
+     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "europe-west1-b",
+     "nodash",
+     "us-central1-a"
+    ],
+    "regions": [
+     "asia-east1",
+     "europe-west1",
+     "us-central1"
+    ]
+   }
+  ],
+  [
+   [],
+   {
+    "zones": [],
+    "regions": []
+   }
+  ]
+ ],
+ "gcpSubtypes": [
+  [
+   "CHANGE_MACHINE_TYPE",
+   "rightsize",
+   "Change machine type"
+  ],
+  [
+   "DOWNSIZE_MACHINE",
+   "rightsize",
+   "Downsize machine"
+  ],
+  [
+   "STOP_VM",
+   "idle",
+   "Stop VM"
+  ],
+  [
+   "DELETE_DISK",
+   "idle",
+   "Delete disk"
+  ],
+  [
+   "SNAPSHOT_AND_DELETE_DISK",
+   "idle",
+   "Snapshot and delete disk"
+  ],
+  [
+   "DELETE_ADDRESS",
+   "idle",
+   "Delete address"
+  ],
+  [
+   " delete_image ",
+   "idle",
+   "Delete image"
+  ],
+  [
+   "MIGRATE",
+   "other",
+   "Migrate"
+  ],
+  [
+   "",
+   "other",
+   ""
+  ],
+  [
+   "__x__vm__",
+   "other",
+   "X VM"
+  ],
+  [
+   "vm_stop",
+   "other",
+   "VM stop"
+  ]
+ ],
+ "impacts": [
+  [
+   {
+    "costProjection": {
+     "cost": {
+      "units": "-25",
+      "nanos": -500000000,
+      "currencyCode": "EUR"
+     },
+     "duration": "2592000s"
+    }
+   },
+   {
+    "amount": 25.5,
+    "currency": "EUR"
+   }
+  ],
+  [
+   {
+    "costProjection": {
+     "cost": {
+      "units": -10,
+      "nanos": 0
+     },
+     "duration": "5184000s"
+    }
+   },
+   {
+    "amount": 5,
+    "currency": "USD"
+   }
+  ],
+  [
+   {
+    "costProjection": {
+     "cost": {
+      "units": "5"
+     },
+     "duration": "x"
+    }
+   },
+   {
+    "amount": 0,
+    "currency": "USD"
+   }
+  ],
+  [
+   {
+    "costProjection": {
+     "cost": {
+      "nanos": "-250000000"
+     },
+     "duration": ""
+    }
+   },
+   {
+    "amount": 0.25,
+    "currency": "USD"
+   }
+  ],
+  [
+   {
+    "costProjection": {
+     "cost": {
+      "units": "abc",
+      "nanos": {}
+     }
+    }
+   },
+   {
+    "amount": 0,
+    "currency": "USD"
+   }
+  ],
+  [
+   {},
+   {
+    "amount": 0,
+    "currency": "USD"
+   }
+  ]
+ ],
+ "gcpItems": [
+  [
+   {
+    "name": "projects/p/locations/us-central1-a/recommenders/r/recommendations/1",
+    "recommenderSubtype": "CHANGE_MACHINE_TYPE",
+    "priority": "P2",
+    "description": "d",
+    "primaryImpact": {
+     "category": "COST",
+     "costProjection": {
+      "cost": {
+       "units": "-30",
+       "currencyCode": "USD"
+      },
+      "duration": "2592000s"
+     }
+    },
+    "content": {
+     "overview": {
+      "resourceName": "//compute.googleapis.com/projects/p/zones/us-central1-a/instances/web-1",
+      "currentMachineType": {
+       "name": "n1-standard-4"
+      },
+      "recommendedMachineType": {
+       "name": "e2-standard-2"
+      }
+     }
+    }
+   },
+   "us-central1-a",
+   {
+    "recommendationId": "projects/p/locations/us-central1-a/recommenders/r/recommendations/1",
+    "accountId": "p",
+    "region": "us-central1",
+    "resourceId": "//compute.googleapis.com/projects/p/zones/us-central1-a/instances/web-1",
+    "resourceType": "Compute Engine instance",
+    "resourceName": "web-1",
+    "kind": "rightsize",
+    "action": "Change machine type",
+    "currentConfiguration": "n1-standard-4",
+    "recommendedConfiguration": "e2-standard-2",
+    "monthlySavings": 30,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "P2",
+    "source": "Google Cloud Recommender"
+   }
+  ],
+  [
+   {
+    "name": "n2",
+    "recommenderSubtype": "",
+    "description": "Delete the address",
+    "primaryImpact": {
+     "category": "COST",
+     "costProjection": {
+      "cost": {
+       "units": "-2"
+      },
+      "duration": "2592000s"
+     }
+    },
+    "content": {
+     "overview": {
+      "resourceName": "//compute.googleapis.com/projects/p/regions/us-east1/addresses/ip-1"
+     }
+    }
+   },
+   "us-east1",
+   {
+    "recommendationId": "n2",
+    "accountId": "p",
+    "region": "us-east1",
+    "resourceId": "//compute.googleapis.com/projects/p/regions/us-east1/addresses/ip-1",
+    "resourceType": "IP address",
+    "resourceName": "ip-1",
+    "kind": "other",
+    "action": "Delete the address",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 2,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "",
+    "source": "Google Cloud Recommender"
+   }
+  ],
+  [
+   {
+    "name": "n3",
+    "recommenderSubtype": "DELETE_IMAGE",
+    "primaryImpact": {
+     "category": "COST",
+     "costProjection": {
+      "cost": {
+       "units": "-1"
+      }
+     }
+    },
+    "content": {
+     "overview": {
+      "resourceName": "image-without-slash"
+     }
+    }
+   },
+   "global",
+   {
+    "recommendationId": "n3",
+    "accountId": "p",
+    "region": "",
+    "resourceId": "image-without-slash",
+    "resourceType": "",
+    "resourceName": "image-without-slash",
+    "kind": "idle",
+    "action": "Delete image",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 1,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "",
+    "source": "Google Cloud Recommender"
+   }
+  ],
+  [
+   {
+    "name": "n4",
+    "primaryImpact": {
+     "category": "PERFORMANCE",
+     "costProjection": {
+      "cost": {
+       "units": "-1"
+      }
+     }
+    }
+   },
+   "global",
+   null
+  ],
+  [
+   {
+    "name": "n5",
+    "primaryImpact": {
+     "category": "COST",
+     "costProjection": {
+      "cost": {
+       "units": "3"
+      }
+     }
+    }
+   },
+   "global",
+   null
+  ],
+  [
+   {
+    "name": "",
+    "primaryImpact": {
+     "category": "COST",
+     "costProjection": {
+      "cost": {
+       "units": "-3"
+      }
+     }
+    }
+   },
+   "global",
+   null
+  ],
+  [
+   {
+    "name": "n7",
+    "primaryImpact": {
+     "category": "COST",
+     "costProjection": {
+      "cost": {
+       "units": "-3"
+      }
+     }
+    },
+    "content": {
+     "overview": {
+      "resourceName": "//compute.googleapis.com/projects/p/zones/z/disks/d"
+     }
+    }
+   },
+   "europe-west1",
+   {
+    "recommendationId": "n7",
+    "accountId": "p",
+    "region": "europe-west1",
+    "resourceId": "//compute.googleapis.com/projects/p/zones/z/disks/d",
+    "resourceType": "Persistent disk",
+    "resourceName": "d",
+    "kind": "other",
+    "action": "Review",
+    "currentConfiguration": "",
+    "recommendedConfiguration": "",
+    "monthlySavings": 3,
+    "monthlyCost": null,
+    "currency": "USD",
+    "effort": "",
+    "source": "Google Cloud Recommender"
+   }
+  ]
+ ],
+ "gcpFailures": [
+  [
+   {
+    "kind": "settings",
+    "message": "Google Cloud recommendations request failed with HTTP 403: disabled. Turn it on for the project: gcloud services enable recommender.googleapis.com"
+   },
+   {
+    "state": "not-set-up",
+    "message": "Google Cloud recommendations request failed with HTTP 403: disabled. Turn it on for the project: gcloud services enable recommender.googleapis.com"
+   }
+  ],
+  [
+   {
+    "kind": "permission",
+    "message": "denied"
+   },
+   {
+    "state": "not-allowed",
+    "message": "The service account may not read the Recommender's recommendations (roles/recommender.computeViewer). Run the setup command again to allow it."
+   }
+  ],
+  [
+   {
+    "kind": "other",
+    "message": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+   },
+   {
+    "state": "failed",
+    "message": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+   }
+  ]
+ ]
+}

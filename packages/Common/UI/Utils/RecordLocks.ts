@@ -13,10 +13,8 @@ import RecordParts, {
   RecordOfPart,
   RecordPartModel,
 } from "../../Types/LabelAccess/RecordParts";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../Types/Permission";
+import Permission, { UserPermission } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import RecordOwnership, {
   RecordOwnershipOperation,
   RecordOwnershipResult,

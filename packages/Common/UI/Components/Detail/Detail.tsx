@@ -1138,6 +1138,11 @@ const Detail: DetailFunction = <T extends GenericObject>(
 
     let className: string = "sm:col-span-1";
 
+    /*
+     * Put together from the field's span and the card's column count, so the
+     * stylesheet is built with each (Common/UI/esbuild-tailwind.js):
+     * tailwind-runtime-classes: sm:col-span-{1..12} sm:grid-cols-{1..12}
+     */
     if (field.colSpan) {
       className = "sm:col-span-" + field.colSpan;
     }

@@ -28,6 +28,11 @@ export interface ComponentProps {
    * which is not something every layout wants.
    */
   copyrightClassName?: string | undefined;
+  /*
+   * Classes for the links container. Override for a compact wrapping mobile row
+   * (e.g. on public status pages) instead of a vertical stack.
+   */
+  linksClassName?: string | undefined;
 }
 
 const Footer: FunctionComponent<ComponentProps> = (
@@ -47,8 +52,13 @@ const Footer: FunctionComponent<ComponentProps> = (
             "mx-auto w-full py-6 px-6 md:flex md:items-center md:justify-between lg:px-8"
           }
         >
-          {/* Mobile: Stack links vertically, Desktop: Horizontal layout */}
-          <div className="flex flex-col space-y-3 md:flex-row md:justify-center md:items-center md:space-y-0 md:space-x-8 md:order-2">
+          {/* Mobile: Stack links vertically (or wrap inline when overridden), Desktop: Horizontal layout */}
+          <div
+            className={
+              props.linksClassName ||
+              "flex flex-col space-y-3 md:flex-row md:justify-center md:items-center md:space-y-0 md:space-x-8 md:order-2"
+            }
+          >
             {props.links &&
               props.links.length > 0 &&
               props.links.map((link: FooterLink, i: number) => {

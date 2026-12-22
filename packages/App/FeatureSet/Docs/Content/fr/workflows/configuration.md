@@ -141,7 +141,7 @@ Ce qui est journalisé :
 
 - Le journal de l'exécution masque les **Instructions système**, le **Prompt**, le **Contexte** et la **Réponse** du bloc. Les blocs suivants peuvent quand même les utiliser pendant l'exécution, et un bloc dans lequel vous en insérez un le journalise selon ses propres règles : en insérer un revient à choisir de l'afficher.
 - Le fournisseur, le modèle, le nombre de jetons, le **ID du journal LLM** et un message d'erreur sans risque restent visibles, pour l'exploitation et la facturation. L'erreur brute d'un fournisseur est tenue à l'écart de tous les journaux, car un fournisseur peut y répéter la requête.
-- Chaque appel est listé sous **Paramètres du projet → IA → Journaux IA** avec son fournisseur, son modèle, son statut, ses jetons, son coût et sa facturation, sans le prompt, la réponse ni l'erreur brute.
+- Chaque appel est listé sous **Paramètres du projet → IA → Activité IA** avec son fournisseur, son modèle, son statut, ses jetons, son coût et sa facturation, sans le prompt, la réponse ni l'erreur brute.
 
 Ce dont le bloc a besoin, et ce qu'il coûte :
 
@@ -242,7 +242,7 @@ Sur OneUptime Cloud, les flux de travail demandent le forfait Growth ou supérie
 | Scale      | 2 000                                |
 | Enterprise | Pas de limite pratique               |
 
-La fenêtre est glissante : chaque exécution enregistrée par le projet, à la main ou depuis un déclencheur, compte pendant 30 jours. Sur les forfaits Growth et Scale, la page **Flux de travail** affiche une carte **Exécutions du flux de travail** avec le nombre d'exécutions utilisées par le projet. Une fois la limite atteinte, les nouvelles exécutions sont enregistrées avec le statut **Exécution au-delà du forfait actuel** et ne s'exécutent pas, et il en va de même tant que l'abonnement est impayé. Les installations auto-hébergées sans facturation n'ont pas de limite. Sur un forfait qui n'exécute aucun flux de travail, le **Constructeur** et la page **Flux de travail** le disent, avec un lien pour passer à un forfait supérieur.
+La fenêtre est glissante : chaque exécution enregistrée par le projet, à la main ou depuis un déclencheur, compte pendant 30 jours. Sur les forfaits Growth et Scale, la page **Flux de travail** affiche une carte **Exécutions du flux de travail** avec le nombre d'exécutions utilisées par le projet. Une fois la limite atteinte, les nouvelles exécutions sont enregistrées avec le statut **Exécution au-delà du forfait actuel** et ne s'exécutent pas, et il en va de même tant que l'abonnement est impayé. Un flux de travail planifié garde sa planification : chaque exécution qui arrive à échéance est enregistrée de la même façon, et il s'exécute de nouveau dès que le projet repasse sous sa limite ou que l'abonnement est payé. Les installations auto-hébergées sans facturation n'ont pas de limite. Sur un forfait qui n'exécute aucun flux de travail, le **Constructeur** et la page **Flux de travail** le disent, avec un lien pour passer à un forfait supérieur.
 
 ## Combien de temps peut durer une exécution
 

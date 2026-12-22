@@ -7,16 +7,26 @@ import React, {
   useState,
 } from "react";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import useDashboardRefresh, {
+  DashboardRefresh,
+} from "Common/UI/Utils/UseDashboardRefresh";
 import DashboardCanvas from "../../Components/DashboardCanvas";
 import DashboardViewConfig, {
   AutoRefreshInterval,
   getAutoRefreshIntervalInMs,
-  getAutoRefreshIntervalLabel,
 } from "Common/Types/Dashboard/DashboardViewConfig";
+import { formatAutoRefreshInterval } from "Common/Types/Dashboard/DashboardAutoRefresh";
+import OneUptimeDate from "Common/Types/Date";
 import { JSONObject, ObjectType } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import API from "../../Utils/API";
 import { PUBLIC_DASHBOARD_API_URL } from "../../Utils/Config";
+import { getDashboardImageUrl } from "../../Utils/DashboardImages";
+import {
+  PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
+  PUBLIC_DASHBOARD_IMAGES_FIELD,
+} from "Common/Types/Dashboard/PublicDashboardImages";
 import PublicDashboardWidgetContext from "../../Utils/WidgetContext";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -49,6 +59,7 @@ import PoweredByFooter from "../../Components/PoweredByFooter";
 import ThemeMenu from "../../Components/ThemeMenu";
 import LanguageSwitcher from "../../Components/LanguageSwitcher";
 import ErrorPage from "../../Components/ErrorPage";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import {
   FORBIDDEN_COPY,
   LOAD_FAILED_COPY,
@@ -64,12 +75,19 @@ import {
 } from "Common/UI/Utils/DashboardWidgetLanding";
 import Toast from "Common/UI/Utils/Toast";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { writeReaderTimeOfDay } from "Common/UI/Utils/ReaderMoments";
+import {
+  ComposedValue,
+  Translator,
+  composedValue,
+} from "Common/UI/Utils/TranslateTemplate";
 import {
   PUBLIC_AUTO_REFRESH_DEFAULT_CHOICE_TEST_ID,
   PUBLIC_AUTO_REFRESH_MENU_LABEL,
   PUBLIC_AUTO_REFRESH_MENU_TEST_ID,
   PUBLIC_FULLSCREEN_BUTTON_TEST_ID,
+  PUBLIC_LAST_UPDATED_TEST_ID,
+  PUBLIC_REFRESH_BUTTON_TEST_ID,
 } from "./DashboardToolbarCopy";
 import {
   PUBLIC_DASHBOARD_BOARD_TEST_ID,
@@ -88,33 +106,6 @@ export interface ComponentProps {
    */
   signedIn?: DashboardSignedInVisitor | null | undefined;
 }
-
-/*
- * An image the public dashboard API sends ({ file: base64, fileType }) as a
- * data: URL, or null when there is none - the API sends null for an image
- * the dashboard does not have, or that is not a file of its own project.
- */
-export const getImageDataUrl: (value: unknown) => string | null = (
-  value: unknown,
-): string | null => {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-
-  const image: JSONObject = value as JSONObject;
-  const file: unknown = image["file"];
-
-  if (typeof file !== "string" || !file) {
-    return null;
-  }
-
-  const fileType: string =
-    typeof image["fileType"] === "string" && image["fileType"]
-      ? (image["fileType"] as string)
-      : "image/png";
-
-  return `data:${fileType};base64,${file}`;
-};
 
 interface DashboardLoadError {
   kind: "not-found" | "forbidden" | "load-failed";
@@ -202,13 +193,37 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
   const autoRefreshInterval: AutoRefreshInterval =
     viewerSettings.autoRefreshInterval;
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const refreshTimeoutRef: React.MutableRefObject<ReturnType<
+    typeof setTimeout
+  > | null> = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dashboardVariables, setDashboardVariables] = useState<
     Array<DashboardVariable>
   >([]);
-  const autoRefreshTimerRef: React.MutableRefObject<ReturnType<
-    typeof setInterval
-  > | null> = useRef<ReturnType<typeof setInterval> | null>(null);
-  const [refreshTick, setRefreshTick] = useState<number>(0);
+
+  /*
+   * The board's refresh count, and its refreshes: each one settles once the
+   * reads it sent have all answered, and the auto-refresh sends nothing
+   * while the last one's are still on their way back (UseDashboardRefresh,
+   * #12438). Each refresh shows a brief indicator, and the time the board
+   * was updated.
+   */
+  const showRefreshing: () => void = useCallback((): void => {
+    if (refreshTimeoutRef.current) {
+      clearTimeout(refreshTimeoutRef.current);
+    }
+    setIsRefreshing(true);
+    setLastUpdatedAt(OneUptimeDate.getCurrentDate());
+    refreshTimeoutRef.current = setTimeout(() => {
+      setIsRefreshing(false);
+      refreshTimeoutRef.current = null;
+    }, 500);
+  }, []);
+
+  const dashboardRefresh: DashboardRefresh = useDashboardRefresh({
+    onRefresh: showRefreshing,
+  });
+  const refreshTick: number = dashboardRefresh.refreshTick;
 
   // The board itself: as wide as the page.
   const boardRef: React.RefObject<HTMLDivElement> =
@@ -277,7 +292,10 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
           url: URL.fromString(PUBLIC_DASHBOARD_API_URL.toString()).addRoute(
             `/view-config/${props.dashboardId.toString()}`,
           ),
-          data: {},
+          // The logos named by their files, each drawn from its own route.
+          data: {
+            [PUBLIC_DASHBOARD_IMAGES_FIELD]: PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
+          },
         });
 
       if (response instanceof HTTPErrorResponse || response.isFailure()) {
@@ -310,9 +328,24 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
       );
       setPageDescription((response.data["pageDescription"] as string) || "");
 
-      // The logos, as data: URLs.
-      setLogoUrl(getImageDataUrl(response.data["logoFile"]));
-      setDarkThemeLogoUrl(getImageDataUrl(response.data["darkThemeLogoFile"]));
+      /*
+       * The logos, from their own routes (#12479): the browser keeps each,
+       * and the board no longer waits for their bytes inside this answer.
+       */
+      setLogoUrl(
+        getDashboardImageUrl({
+          route: "logo",
+          dashboardId: props.dashboardId.toString(),
+          fileId: response.data["logoFileId"],
+        }),
+      );
+      setDarkThemeLogoUrl(
+        getDashboardImageUrl({
+          route: "dark-theme-logo",
+          dashboardId: props.dashboardId.toString(),
+          fileId: response.data["darkThemeLogoFileId"],
+        }),
+      );
 
       /*
        * The dashboard's own default time range and auto-refresh, for a
@@ -331,6 +364,8 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
           );
         setDashboardVariables(withUrl);
       }
+
+      setLastUpdatedAt(OneUptimeDate.getCurrentDate());
     };
 
   /*
@@ -363,8 +398,7 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     );
 
     try {
-      await fetchDashboardViewConfig();
-      await fetchMetricTypes();
+      await Promise.all([fetchDashboardViewConfig(), fetchMetricTypes()]);
     } catch (err) {
       setError(classifyDashboardLoadError(err));
     }
@@ -381,42 +415,23 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     return () => {
       // Stop routing widget reads to the public endpoints once this page unmounts.
       setPublicDashboardContext(null);
-    };
-  }, []);
-
-  // Auto-refresh
-  const triggerRefresh: () => void = useCallback(() => {
-    setIsRefreshing(true);
-    setRefreshTick((prev: number) => {
-      return prev + 1;
-    });
-    setTimeout(() => {
-      setIsRefreshing(false);
-    }, 500);
-  }, []);
-
-  useEffect(() => {
-    if (autoRefreshTimerRef.current) {
-      clearInterval(autoRefreshTimerRef.current);
-      autoRefreshTimerRef.current = null;
-    }
-
-    const intervalMs: number | null =
-      getAutoRefreshIntervalInMs(autoRefreshInterval);
-
-    if (intervalMs !== null) {
-      autoRefreshTimerRef.current = setInterval(() => {
-        triggerRefresh();
-      }, intervalMs);
-    }
-
-    return () => {
-      if (autoRefreshTimerRef.current) {
-        clearInterval(autoRefreshTimerRef.current);
-        autoRefreshTimerRef.current = null;
+      if (refreshTimeoutRef.current) {
+        clearTimeout(refreshTimeoutRef.current);
+        refreshTimeoutRef.current = null;
       }
     };
-  }, [autoRefreshInterval, triggerRefresh]);
+  }, []);
+
+  /*
+   * Auto-refresh. The interval starts no new refresh while the promise of
+   * its last one is pending: a board whose reads take longer than its
+   * interval skips a refresh instead of sending them all again on top
+   * (#12438).
+   */
+  useVisibilityAwareInterval(
+    dashboardRefresh.autoRefresh,
+    getAutoRefreshIntervalInMs(autoRefreshInterval),
+  );
 
   const dashboardCanvasRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
@@ -474,8 +489,13 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
       <ErrorPage
         code={error.statusCode ? String(error.statusCode) : "!"}
         title={LOAD_FAILED_COPY.title}
-        description={error.detail || LOAD_FAILED_COPY.description}
-        isDescriptionTranslated={Boolean(error.detail)}
+        description={
+          error.detail ? (
+            <ErrorInSentence message={error.detail} showWhereToLook={true} />
+          ) : (
+            LOAD_FAILED_COPY.description
+          )
+        }
         nextStep={LOAD_FAILED_COPY.nextStep}
         tryAgain={{
           text: LOAD_FAILED_COPY.tryAgain,
@@ -495,6 +515,24 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     rawDashboardName ||
     translator.translateText("Untitled Dashboard") ||
     "Untitled Dashboard";
+
+  const defaultAutoRefreshChoiceValue: string | ComposedValue =
+    viewerSettings.defaultAutoRefreshInterval === AutoRefreshInterval.OFF
+      ? "Off"
+      : composedValue((sentence: Translator): string => {
+          return (
+            formatAutoRefreshInterval(
+              viewerSettings.defaultAutoRefreshInterval,
+              sentence.language,
+            ) || ""
+          );
+        });
+
+  const activeAutoRefreshLabel: string =
+    autoRefreshInterval !== AutoRefreshInterval.OFF
+      ? formatAutoRefreshInterval(autoRefreshInterval, translator.language) ||
+        ""
+      : "";
 
   const toggleFullscreen: VoidFunction = (): void => {
     if (document.fullscreenElement) {
@@ -551,8 +589,8 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
         <div
           className={
             isFullscreen
-              ? "max-w-7xl mx-auto px-4 py-2.5 sm:px-5"
-              : "max-w-7xl mx-auto px-4 py-4 sm:px-5"
+              ? "w-full px-4 py-2.5 sm:px-6"
+              : "w-full px-4 py-4 sm:px-6"
           }
         >
           {/*
@@ -611,16 +649,15 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
 
             {/* Controls */}
             <div
-              className="ml-auto flex items-center gap-2 flex-shrink-0"
+              className="ml-auto flex flex-wrap items-center justify-end gap-2"
               data-testid={PUBLIC_DASHBOARD_TOOLBAR_TEST_ID}
             >
-              {isRefreshing &&
-                autoRefreshInterval !== AutoRefreshInterval.OFF && (
-                  <span className="inline-flex items-center gap-1.5 text-xs text-blue-600">
-                    <span className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse"></span>
-                    {translator.translateText("Refreshing")}
-                  </span>
-                )}
+              {isRefreshing && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-blue-600">
+                  <span className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse"></span>
+                  {translator.translateText("Refreshing")}
+                </span>
+              )}
 
               {timeRangeZoom.isZoomed && (
                 <Button
@@ -635,13 +672,22 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
               )}
 
               {hasComponents && (
+                <Button
+                  icon={IconProp.Refresh}
+                  buttonStyle={ButtonStyleType.ICON}
+                  dataTestId={PUBLIC_REFRESH_BUTTON_TEST_ID}
+                  onClick={dashboardRefresh.refresh}
+                  tooltip="Refresh now"
+                  ariaLabel="Refresh"
+                  disabled={isRefreshing}
+                />
+              )}
+
+              {hasComponents && (
                 <MoreMenu
-                  menuIcon={IconProp.Refresh}
-                  text={
-                    autoRefreshInterval !== AutoRefreshInterval.OFF
-                      ? getAutoRefreshIntervalLabel(autoRefreshInterval)
-                      : ""
-                  }
+                  menuIcon={IconProp.Clock}
+                  showChevron={true}
+                  text={activeAutoRefreshLabel}
                   ariaLabel={PUBLIC_AUTO_REFRESH_MENU_LABEL}
                   dataTestId={PUBLIC_AUTO_REFRESH_MENU_TEST_ID}
                 >
@@ -655,10 +701,9 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                       key="default"
                       text={getDefaultChoiceLabel({
                         translator,
-                        value: getAutoRefreshIntervalLabel(
-                          viewerSettings.defaultAutoRefreshInterval,
-                        ),
+                        value: defaultAutoRefreshChoiceValue,
                       })}
+                      isUserContent={true}
                       icon={
                         viewerSettings.isOnDefaultAutoRefresh
                           ? IconProp.Check
@@ -684,11 +729,21 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                         const isInUse: boolean =
                           !viewerSettings.isOnDefaultAutoRefresh &&
                           interval === autoRefreshInterval;
+                        const isOff: boolean =
+                          interval === AutoRefreshInterval.OFF;
 
                         return (
                           <MoreMenuItem
                             key={interval}
-                            text={getAutoRefreshIntervalLabel(interval)}
+                            text={
+                              isOff
+                                ? "Off"
+                                : formatAutoRefreshInterval(
+                                    interval,
+                                    translator.language,
+                                  ) || ""
+                            }
+                            isUserContent={!isOff}
                             icon={isInUse ? IconProp.Check : undefined}
                             isIconSpaceReserved={true}
                             isChecked={isInUse}
@@ -785,12 +840,21 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                       setDashboardVariables(updated);
                       DashboardVariableUrlState.writeToBrowserUrl(updated);
                       // Trigger refresh when variable changes
-                      setRefreshTick((prev: number) => {
-                        return prev + 1;
-                      });
+                      dashboardRefresh.refresh();
                     }}
                   />
                 </>
+              )}
+
+              {lastUpdatedAt && (
+                <span
+                  className="ml-auto text-xs text-gray-500 whitespace-nowrap"
+                  data-testid={PUBLIC_LAST_UPDATED_TEST_ID}
+                >
+                  {translator.translateTemplate("Updated {{time}}", {
+                    time: writeReaderTimeOfDay(lastUpdatedAt),
+                  })}
+                </span>
               )}
             </div>
           )}

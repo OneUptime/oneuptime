@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/browser-recorder",
-  "version": "18.1.0",
+  "version": "18.8.0",
   "private": false,
   "description": "OneUptime session replay browser recorder. Shipped to third-party origins as an IIFE bundle.",
   "repository": {
@@ -51,6 +51,11 @@
   "overrides": {
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.3.2"
-    }
+    },
+    "glob": "^14.0.9",
+    "test-exclude": {
+      "minimatch": "^11.0.12"
+    },
+    "parse5": "^8.1.1"
   }
 }

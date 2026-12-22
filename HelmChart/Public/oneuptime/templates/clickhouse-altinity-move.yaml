@@ -1,0 +1,205 @@
+{{- /*
+  The cutover of clickhouseOperator.altinity.migrateFrom: standalone (#12854,
+  HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). Before the
+  upgrade applies anything, this Job creates the ClickHouseInstallation (the
+  operator and ClickHouse Keeper came with the upgrade before, without
+  migrateStep) and waits until all its pods run, so OneUptime switches to a
+  ClickHouse that answers, and a migrate hook (migrate.hook: true) finds it.
+  The new ClickHouse starts empty: the built-in one keeps running, with the
+  telemetry so far, until migrateFrom is removed.
+
+  The hook creates the installation, so the release cannot hold it in the same
+  upgrade (Helm refuses to update an object a pre-upgrade hook created). The
+  next upgrade takes it over (oneuptime.altinity.installationRendered): it
+  carries the chart's ownership metadata. Tested in
+  tests/database-move-clickhouse_test.yaml.
+*/}}
+{{- if include "oneuptime.altinity.cutover" . }}
+{{- $name := printf "%s-clickhouse-move" .Release.Name }}
+{{- $installationName := printf "%s-clickhouse-altinity" .Release.Name }}
+{{- $installation := include "oneuptime.altinity.installation" . | fromYaml }}
+{{- if hasKey $installation "Error" }}
+{{- fail (printf "The ClickHouseInstallation the cutover would create does not parse: %s" $installation.Error) }}
+{{- end }}
+{{- $_ := set $installation.metadata.annotations "oneuptime.com/move-state" "starting" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-12"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-12"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["clickhouse.altinity.com"]
+    resources: ["clickhouseinstallations"]
+    verbs: ["get", "list", "watch", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-12"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-12"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+data:
+  installation.yaml: |
+    {{- toYaml $installation | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    # Kept after it ends, failed or not, so `kubectl logs job/{{ $name }}`
+    # says what happened; the next run replaces it.
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 604800
+  # helm's --timeout decides when the upgrade stops waiting; this only ends a
+  # Job that is still waiting long after.
+  activeDeadlineSeconds: 7200
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: oneuptime
+        appname: oneuptime
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "kubectl" "Indent" 6) }}
+      nodeSelector:
+        {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
+      {{- if .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: move
+          image: {{ include "oneuptime.kubectlImage" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Indent" 10) }}
+          resources:
+            {{- include "oneuptime.kubectlResources" . | nindent 12 }}
+          env:
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: INSTALLATION
+              value: {{ $installationName | quote }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -u -o pipefail
+              log() { echo "$(date -u +%H:%M:%S) $*"; }
+              fail() { echo "$(date -u +%H:%M:%S) $*" >&2; exit 1; }
+              k() { kubectl --namespace "$NAMESPACE" "$@"; }
+              chi="clickhouseinstallations.clickhouse.altinity.com/$INSTALLATION"
+
+              served=0
+              for i in $(seq 1 24); do
+                if k get clickhouseinstallations.clickhouse.altinity.com >/dev/null 2>&1; then served=1; break; fi
+                sleep 5
+              done
+              [ "$served" -eq 1 ] || fail "This Kubernetes cluster does not serve the Altinity operator's API (clickhouseinstallations.clickhouse.altinity.com), so nothing could run the ClickHouse OneUptime would switch to. Run the upgrade without clickhouseOperator.altinity.migrateStep first: it installs the operator and keeps OneUptime on the built-in ClickHouse. Then run it again with migrateStep: cutover."
+
+              state=$(k get "$chi" --ignore-not-found -o jsonpath='{.metadata.annotations.oneuptime\.com/move-state}') \
+                || fail "Could not read the ClickHouseInstallation ${INSTALLATION} (see the error above)."
+              if [ "$state" = done ]; then
+                log "${INSTALLATION} already runs: OneUptime switches over to it now."
+                exit 0
+              fi
+
+              log "Applying the ClickHouseInstallation ${INSTALLATION}."
+              k apply -f /move/installation.yaml || fail "The Altinity operator's API refused ${INSTALLATION} (see the error above): fix the clickhouseOperator.altinity value it names, then run the upgrade again."
+              # Give the operator a moment to take the change up before its
+              # status is read.
+              sleep 10
+              last="-"
+              i=0
+              while :; do
+                status=$(k get "$chi" -o jsonpath='{.status.status}' 2>/dev/null)
+                if [ "$status" = Completed ]; then break; fi
+                if [ "$status" = Aborted ]; then
+                  fail "The Altinity operator stopped setting up ${INSTALLATION}. Its events say why (kubectl describe chi ${INSTALLATION} -n ${NAMESPACE}); fix that, then run the upgrade again."
+                fi
+                if [ "$status" != "$last" ] || [ $(( i % 40 )) -eq 0 ]; then
+                  log "${INSTALLATION}: ${status:-waiting for the Altinity operator to start it}"
+                  last=$status
+                fi
+                i=$(( i + 1 ))
+                sleep 15
+              done
+              log "Waiting for the pods of ${INSTALLATION} to be ready."
+              k wait --for=condition=Ready pod -l "clickhouse.altinity.com/chi=${INSTALLATION}" --timeout=1800s >/dev/null \
+                || fail "The pods of ${INSTALLATION} are not ready (see the error above). Check them with kubectl get pods -n ${NAMESPACE} -l clickhouse.altinity.com/chi=${INSTALLATION}, then run the upgrade again."
+              k annotate "$chi" --overwrite oneuptime.com/move-state=done >/dev/null \
+                || fail "Could not mark ${INSTALLATION} (see the error above)."
+              log "${INSTALLATION} runs: OneUptime switches over to it now. Its telemetry so far stays in the built-in ClickHouse, which keeps running until you remove migrateFrom."
+          volumeMounts:
+            - name: installation
+              mountPath: /move
+              readOnly: true
+      volumes:
+        - name: installation
+          configMap:
+            name: {{ $name }}
+{{- end }}

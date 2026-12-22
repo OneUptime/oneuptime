@@ -17,15 +17,20 @@ import {
   DIAGNOSTIC_MAX_POLL_ATTEMPTS,
   DIAGNOSTIC_POLL_INTERVAL_IN_MS,
   DIAGNOSTIC_TIMEOUT_IN_MS,
+  LATEST_CHECK_TYPES,
+  LATEST_CHECK_WINDOW_IN_MINUTES,
   LatencySummary,
   PingResultSummary,
   TraceRouteSummary,
   canRunDiagnosticsOnNode,
+  describeLatestCheckFacts,
   describePingResult,
   describeTraceRoute,
+  describeWhereDiagnosticsRun,
   diagnosticTimeoutMessage,
   formatPercent,
   formatRoundTrip,
+  getResumedPollAttempt,
   latencyPointsFromAggregates,
   summarizeLatencySeries,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceDiagnosticsViewModel";
@@ -503,6 +508,169 @@ describe("diagnosticTimeoutMessage", () => {
       "This device's probe did not report a traceroute result",
     );
     expect(message).not.toContain('"');
+  });
+});
+
+/*
+ * Issue #12546: the device Overview's latest check - the newest ping or
+ * traceroute of the past hour, a run still waiting picked up where its two
+ * minutes stand, and the words around it.
+ */
+describe("the latest check's window", () => {
+  test("is the hour the round-trip chart beside it covers", () => {
+    expect(LATEST_CHECK_WINDOW_IN_MINUTES).toBe(60);
+  });
+
+  test("holds pings and traceroutes, never an SNMP walk", () => {
+    expect([...LATEST_CHECK_TYPES]).toEqual([
+      NetworkDeviceDiagnosticType.Ping,
+      NetworkDeviceDiagnosticType.Traceroute,
+    ]);
+    expect(LATEST_CHECK_TYPES).not.toContain(
+      NetworkDeviceDiagnosticType.SnmpWalk,
+    );
+  });
+});
+
+describe("getResumedPollAttempt", () => {
+  test("a run asked for just now starts where a pressed one does", () => {
+    expect(getResumedPollAttempt(0)).toBe(1);
+    expect(getResumedPollAttempt(DIAGNOSTIC_POLL_INTERVAL_IN_MS - 1)).toBe(1);
+  });
+
+  test("each poll interval already waited is a read already spent", () => {
+    expect(getResumedPollAttempt(DIAGNOSTIC_POLL_INTERVAL_IN_MS)).toBe(2);
+    expect(getResumedPollAttempt(30000)).toBe(11);
+    expect(getResumedPollAttempt(90000)).toBe(31);
+  });
+
+  /*
+   * The total wait is the same two minutes from the press, whenever the
+   * page was opened: the reads already spent plus the reads left make
+   * the cap.
+   */
+  test("gives up two minutes after the run was asked for, wherever it is picked up", () => {
+    for (
+      let ageInMs: number = 0;
+      ageInMs < DIAGNOSTIC_TIMEOUT_IN_MS;
+      ageInMs += 1000
+    ) {
+      const attempt: number = getResumedPollAttempt(ageInMs)!;
+      const readsLeft: number = DIAGNOSTIC_MAX_POLL_ATTEMPTS - attempt + 1;
+      const givesUpAt: number =
+        ageInMs + readsLeft * DIAGNOSTIC_POLL_INTERVAL_IN_MS;
+
+      expect({ ageInMs, attempt: attempt >= 1 }).toEqual({
+        ageInMs,
+        attempt: true,
+      });
+      expect({
+        ageInMs,
+        attempt: attempt <= DIAGNOSTIC_MAX_POLL_ATTEMPTS,
+      }).toEqual({ ageInMs, attempt: true });
+      // Never early, and at most one interval late.
+      expect({ ageInMs, early: givesUpAt < DIAGNOSTIC_TIMEOUT_IN_MS }).toEqual({
+        ageInMs,
+        early: false,
+      });
+      expect({
+        ageInMs,
+        late:
+          givesUpAt > DIAGNOSTIC_TIMEOUT_IN_MS + DIAGNOSTIC_POLL_INTERVAL_IN_MS,
+      }).toEqual({ ageInMs, late: false });
+    }
+  });
+
+  test("a run past its two minutes is timed out, with no read left", () => {
+    expect(getResumedPollAttempt(DIAGNOSTIC_TIMEOUT_IN_MS)).toBeNull();
+    expect(getResumedPollAttempt(10 * 60 * 1000)).toBeNull();
+    expect(getResumedPollAttempt(Number.POSITIVE_INFINITY)).toBeNull();
+  });
+
+  test("a run asked for ahead of the browser's clock has just started", () => {
+    expect(getResumedPollAttempt(-5000)).toBe(1);
+    expect(getResumedPollAttempt(Number.NaN)).toBe(1);
+  });
+});
+
+describe("describeWhereDiagnosticsRun", () => {
+  test("names the probe and the address when both are known", () => {
+    expect(
+      describeWhereDiagnosticsRun({
+        probeName: "Rack 3",
+        hostname: "10.0.0.1",
+      }),
+    ).toBe('Ping and Traceroute run from the probe "Rack 3" to 10.0.0.1.');
+  });
+
+  test("a probe the read could not name is this device's probe", () => {
+    expect(describeWhereDiagnosticsRun({ hostname: "core-sw-01.lan" })).toBe(
+      "Ping and Traceroute run from this device's probe to core-sw-01.lan.",
+    );
+  });
+
+  test("with no address, says only where they run from", () => {
+    expect(describeWhereDiagnosticsRun({ probeName: "Rack 3" })).toBe(
+      "Ping and Traceroute run from this device's probe.",
+    );
+    expect(describeWhereDiagnosticsRun({})).toBe(
+      "Ping and Traceroute run from this device's probe.",
+    );
+  });
+});
+
+describe("describeLatestCheckFacts", () => {
+  const NOW: Date = new Date("2026-12-03T12:00:00.000Z");
+
+  function plain(facts: Array<string>): Array<string> {
+    // The number and its unit are held together (#8669): a no-break space.
+    return facts.map((fact: string): string => {
+      return fact.replace(/\u00a0/g, " ");
+    });
+  }
+
+  test("which check, how long ago, and who ran it", () => {
+    expect(
+      plain(
+        describeLatestCheckFacts({
+          type: NetworkDeviceDiagnosticType.Ping,
+          at: new Date("2026-12-03T11:57:00.000Z"),
+          byName: "Jane Doe",
+          now: NOW,
+        }),
+      ),
+    ).toEqual(["Ping", "3 minutes ago", "Run by Jane Doe"]);
+  });
+
+  test("a traceroute is named as one", () => {
+    expect(
+      plain(
+        describeLatestCheckFacts({
+          type: NetworkDeviceDiagnosticType.Traceroute,
+          at: new Date("2026-12-03T11:20:00.000Z"),
+          now: NOW,
+        }),
+      ),
+    ).toEqual(["Traceroute", "40 minutes ago"]);
+  });
+
+  test("the reader's own run, just pressed, names nobody", () => {
+    expect(
+      describeLatestCheckFacts({
+        type: NetworkDeviceDiagnosticType.Ping,
+        at: NOW,
+        now: NOW,
+      }),
+    ).toEqual(["Ping", "a few seconds ago"]);
+  });
+
+  test("with no time known, says only which check and who", () => {
+    expect(
+      describeLatestCheckFacts({
+        type: NetworkDeviceDiagnosticType.Ping,
+        byName: "Jane Doe",
+      }),
+    ).toEqual(["Ping", "Run by Jane Doe"]);
   });
 });
 

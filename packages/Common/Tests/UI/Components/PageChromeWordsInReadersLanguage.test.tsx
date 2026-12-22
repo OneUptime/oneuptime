@@ -31,6 +31,10 @@ import Navbar, {
 } from "../../../UI/Components/Navbar/NavBar";
 import ObjectIDView from "../../../UI/Components/ObjectID/ObjectIDView";
 import SideMenu from "../../../UI/Components/SideMenu/SideMenu";
+import {
+  forgetSideMenuCollapsed,
+  writeStoredSideMenuCollapsed,
+} from "../../../UI/Components/SideMenu/useSideMenuCollapsed";
 import SideMenuItem from "../../../UI/Components/SideMenu/SideMenuItem";
 import SideMenuSection from "../../../UI/Components/SideMenu/SideMenuSection";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -66,6 +70,8 @@ type Part =
   | "Breadcrumb"
   | "Main menu"
   | "Pages in this section"
+  | "Collapse sidebar"
+  | "Expand sidebar"
   | "Navigate to"
   | "Click to reveal"
   | "Click to copy"
@@ -87,6 +93,8 @@ const EVERY_PART: ReadonlyArray<Part> = [
   "Breadcrumb",
   "Main menu",
   "Pages in this section",
+  "Collapse sidebar",
+  "Expand sidebar",
   "Navigate to",
   "Click to reveal",
   "Click to copy",
@@ -369,6 +377,42 @@ const drawPart: (instance: i18n, part: Part) => Promise<string> = async (
 
       return phone === desktop ? desktop : `${desktop} | ${phone}`;
     }
+    case "Collapse sidebar": {
+      writeStoredSideMenuCollapsed("anyone", false);
+      forgetSideMenuCollapsed();
+      setViewportWidth(1280);
+      goTo("/s/1");
+      await act(async () => {
+        inLocale(instance, menu());
+      });
+
+      const toggle: HTMLElement = screen.getByTestId(
+        "side-menu-collapse-toggle",
+      );
+
+      return toggle.textContent?.trim() || "";
+    }
+    case "Expand sidebar": {
+      writeStoredSideMenuCollapsed("anyone", false);
+      forgetSideMenuCollapsed();
+      setViewportWidth(1280);
+      goTo("/s/1");
+      await act(async () => {
+        inLocale(instance, menu());
+      });
+
+      fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
+
+      const toggle: HTMLElement = screen.getByTestId(
+        "side-menu-collapse-toggle",
+      );
+      const label: string = toggle.getAttribute("aria-label") || "";
+
+      writeStoredSideMenuCollapsed("anyone", false);
+      forgetSideMenuCollapsed();
+
+      return label;
+    }
     case "Navigate to": {
       setViewportWidth(375);
       goTo("/s/1");
@@ -519,6 +563,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  writeStoredSideMenuCollapsed("anyone", false);
+  forgetSideMenuCollapsed();
   jest.useRealTimers();
   if (originalExecCommand) {
     Object.defineProperty(document, "execCommand", originalExecCommand);

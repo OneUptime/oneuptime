@@ -22,6 +22,7 @@ import {
   readString,
   readStringArray,
   readValue,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 import { withoutTrailingSlashes } from "../../TrailingRuns";
 
@@ -174,10 +175,17 @@ export default class MicrosoftSentinelNormalizer {
      * Creation time is the poll basis, so it is also the row's time: the
      * incident's own activity window (firstActivityTimeUtc) can be hours
      * or days earlier and is kept in attributes for anyone who needs it.
+     * lastModifiedTimeUtc, read only when createdTimeUtc is missing, moves
+     * each time the incident changes, so it says nothing of when a copy
+     * was stored.
      */
-    const time: Date | null =
-      parseEventTime(readValue(raw, "properties.createdTimeUtc")) ||
-      parseEventTime(readValue(raw, "properties.lastModifiedTimeUtc"));
+    const createdTime: Date | null = parseEventTime(
+      readValue(raw, "properties.createdTimeUtc"),
+    );
+    const modifiedTime: Date | null = createdTime
+      ? null
+      : parseEventTime(readValue(raw, "properties.lastModifiedTimeUtc"));
+    const time: Date | null = createdTime || modifiedTime;
 
     /*
      * `name` is the incident GUID and is stable across every list call, so
@@ -256,7 +264,7 @@ export default class MicrosoftSentinelNormalizer {
         : "Microsoft Sentinel incident");
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time, { moves: modifiedTime !== null }),
       eventUid,
       categoryUid,
       categoryName,

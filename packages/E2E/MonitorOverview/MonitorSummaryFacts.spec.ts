@@ -197,14 +197,24 @@ async function expectEverythingFits(body: Locator): Promise<void> {
   );
   expect(bodyOverflow, "the summary scrolls sideways").toBeLessThanOrEqual(1);
 
-  const bodyBox: Box = await boxOf(body);
-  const cards: Array<{ text: string; box: Box; overflow: number }> = await body
-    .getByTestId("monitor-summary-fact")
-    .evaluateAll(
-      (
-        elements: Array<Element>,
-      ): Array<{ text: string; box: Box; overflow: number }> => {
-        return elements.map(
+  const { bodyBox, cards } = await body.evaluate(
+    (
+      bodyElement: Element,
+    ): {
+      bodyBox: Box;
+      cards: Array<{ text: string; box: Box; overflow: number }>;
+    } => {
+      const bodyRect: DOMRect = bodyElement.getBoundingClientRect();
+      return {
+        bodyBox: {
+          x: bodyRect.x,
+          y: bodyRect.y,
+          width: bodyRect.width,
+          height: bodyRect.height,
+        },
+        cards: Array.from(
+          bodyElement.querySelectorAll("[data-testid='monitor-summary-fact']"),
+        ).map(
           (element: Element): { text: string; box: Box; overflow: number } => {
             const rect: DOMRect = element.getBoundingClientRect();
             return {
@@ -218,9 +228,10 @@ async function expectEverythingFits(body: Locator): Promise<void> {
               overflow: element.scrollWidth - element.clientWidth,
             };
           },
-        );
-      },
-    );
+        ),
+      };
+    },
+  );
 
   expect(cards.length).toBeGreaterThan(0);
 

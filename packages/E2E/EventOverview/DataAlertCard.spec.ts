@@ -162,7 +162,11 @@ async function open(
   query: string = "",
 ): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 1000 });
-  await page.goto(`${pagePath}${query ? `?${query}` : ""}`);
+  // DataAlertLineage lives on the Telemetry & AI tab of the tabbed overview.
+  const fullQuery: string = query
+    ? `${query}&tab=telemetry-ai`
+    : "tab=telemetry-ai";
+  await page.goto(`${pagePath}?${fullQuery}`);
   // The first load parses a large bundle.
   await expect(page.getByTestId("synthetic-banner")).toBeVisible({
     timeout: 60000,
@@ -319,7 +323,8 @@ test.describe("an alert's Data card", () => {
 
     await expect(dataCard(page)).toHaveCount(0);
     await expect(impactCard(page)).toHaveCount(0);
-    // The cards after it are drawn as ever.
+    // The rest of the overview page (Alert Feed on Overview & Timeline) is drawn as ever.
+    await page.getByRole("tab", { name: "Overview & Timeline" }).click();
     await expect(cardTitled(page, "Alert Feed")).toBeVisible();
   });
 
@@ -872,6 +877,7 @@ test.describe("an alert's Lineage card", () => {
 
     await expect(lineageCard(page)).toHaveCount(0);
     expect(await lineageReads(page, ALERT_ID)).toBe(0);
+    await page.getByRole("tab", { name: "Overview & Timeline" }).click();
     await expect(cardTitled(page, "Alert Feed")).toBeVisible();
   });
 });

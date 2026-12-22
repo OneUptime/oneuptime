@@ -63,6 +63,7 @@ Begin bovenaan de tabel: hoe hoger een manier staat, hoe minder er te onderhoude
 | [Google Workspace](/docs/integrations/google-workspace) | Inkomend | Brengt aanmeldingen, beheerderswijzigingen en detecties van Google Workspace naar Beveiligingsgebeurtenissen. |
 | [Cloudflare](/docs/integrations/cloudflare) | Inkomend | Brengt wat de firewall van Cloudflare heeft geblokkeerd, uitgedaagd en vastgelegd naar Beveiligingsgebeurtenissen, naast wat je app bereikte. |
 | [CrowdSec](/docs/integrations/crowdsec) | Inkomend | Brengt alerts van CrowdSec naar Beveiligingsgebeurtenissen, en bant in CrowdSec de adressen die je blokkeert. |
+| [NeuVector](/docs/integrations/neuvector) | Inkomend | Brengt container-runtime-waarschuwingen en CVE-scanrapporten van NeuVector naar Beveiligingsgebeurtenissen, en plaatst gecompromitteerde containers vanuit playbooks in quarantaine. |
 
 ### Ticketing en IT-servicemanagement
 

@@ -176,11 +176,9 @@ class JsonTextReading {
   public readonly jsonText: string;
   // The JSON text with each string's escapes read: what a pattern reads.
   public readonly readable: string;
+  public readonly hasSurrogate: boolean;
   public readonly values: Array<JsonTextValue> = [];
-  private readonly characters: Map<JsonTextValue, StringCharacters> = new Map<
-    JsonTextValue,
-    StringCharacters
-  >();
+  private characters: Map<JsonTextValue, StringCharacters> | null = null;
 
   public constructor(jsonText: string) {
     this.jsonText = jsonText;
@@ -190,6 +188,7 @@ class JsonTextReading {
     let copiedUpTo: number = 0;
     // How long readablePieces are together.
     let readableLength: number = 0;
+    let hasSurrogate: boolean = false;
     const length: number = jsonText.length;
     let at: number = 0;
 
@@ -240,11 +239,15 @@ class JsonTextReading {
         } else if (inside === QUOTE) {
           break;
         } else {
+          if (inside >= 0xd800 && inside <= 0xdfff) {
+            hasSurrogate = true;
+          }
+
           end++;
         }
       }
 
-      end = Math.min(end + 1, length);
+      end = end + 1 < length ? end + 1 : length;
 
       if (!hasEscape) {
         const readableStart: number = readableLength + (at - copiedUpTo);
@@ -281,6 +284,8 @@ class JsonTextReading {
 
       at = end;
     }
+
+    this.hasSurrogate = hasSurrogate;
 
     if (copiedUpTo === 0) {
       this.readable = jsonText;
@@ -434,7 +439,7 @@ class JsonTextReading {
    * quote's next: worked out the first time a match ends or starts in it.
    */
   private charactersOf(value: JsonTextValue): StringCharacters {
-    const known: StringCharacters | undefined = this.characters.get(value);
+    const known: StringCharacters | undefined = this.characters?.get(value);
 
     if (known !== undefined) {
       return known;
@@ -471,10 +476,30 @@ class JsonTextReading {
 
     const characters: StringCharacters = { written: written, read: read };
 
+    if (this.characters === null) {
+      this.characters = new Map<JsonTextValue, StringCharacters>();
+    }
+
     this.characters.set(value, characters);
 
     return characters;
   }
+}
+
+function isSortedDisjointNonEmpty(ranges: Array<TextRange>): boolean {
+  let prevEnd: number = 0;
+
+  for (let index: number = 0; index < ranges.length; index++) {
+    const range: TextRange = ranges[index]!;
+
+    if (range[1] <= range[0] || range[0] < prevEnd) {
+      return false;
+    }
+
+    prevEnd = range[1];
+  }
+
+  return true;
 }
 
 /*
@@ -498,7 +523,9 @@ function mergeMatches(lists: Array<Array<TextRange>>): Array<TextRange> {
     const last: TextRange | undefined = merged[merged.length - 1];
 
     if (last !== undefined && range[0] < last[1]) {
-      last[1] = Math.max(last[1], range[1]);
+      if (range[1] > last[1]) {
+        last[1] = range[1];
+      }
     } else {
       merged.push([range[0], range[1]]);
     }
@@ -509,9 +536,22 @@ function mergeMatches(lists: Array<Array<TextRange>>): Array<TextRange> {
 
 // A text as it is written inside a JSON string.
 function toJsonStringText(text: string): string {
-  const written: string = JSON.stringify(text);
+  for (let index: number = 0; index < text.length; index++) {
+    const code: number = text.charCodeAt(index);
 
-  return written.slice(1, written.length - 1);
+    if (
+      code < 0x20 ||
+      code === QUOTE ||
+      code === BACKSLASH ||
+      (code >= 0xd800 && code <= 0xdfff)
+    ) {
+      const written: string = JSON.stringify(text);
+
+      return written.slice(1, written.length - 1);
+    }
+  }
+
+  return text;
 }
 
 interface ScrubJsonTextRule {
@@ -562,20 +602,29 @@ function scrubJsonTextAt(data: {
   }
 
   const reading: JsonTextReading = new JsonTextReading(jsonText);
-  const asRead: Array<TextRange> = hasEscape
-    ? rule.findMatches(reading.readable)
-    : [];
-  const matches: Array<TextRange> = mergeMatches([
-    asRead.map((match: TextRange): TextRange => {
-      return [reading.toWritten(match[0]), reading.toWritten(match[1])];
-    }),
-    asWritten.map((match: TextRange): TextRange => {
-      return [
-        reading.toCharacterStart(match[0]),
-        reading.toCharacterStart(match[1]),
-      ];
-    }),
-  ]);
+  let matches: Array<TextRange>;
+
+  if (!hasEscape && !reading.hasSurrogate) {
+    matches = isSortedDisjointNonEmpty(asWritten)
+      ? asWritten
+      : mergeMatches([asWritten]);
+  } else {
+    const asRead: Array<TextRange> = hasEscape
+      ? rule.findMatches(reading.readable)
+      : [];
+
+    matches = mergeMatches([
+      asRead.map((match: TextRange): TextRange => {
+        return [reading.toWritten(match[0]), reading.toWritten(match[1])];
+      }),
+      asWritten.map((match: TextRange): TextRange => {
+        return [
+          reading.toCharacterStart(match[0]),
+          reading.toCharacterStart(match[1]),
+        ];
+      }),
+    ]);
+  }
 
   return rewriteValues(reading, matches, rule, data.depth);
 }
@@ -599,6 +648,25 @@ function jsonTextInside(
     !(hasParts || (value.read !== undefined && value.read.indexOf("\\") !== -1))
   ) {
     return null;
+  }
+
+  if (value.read === undefined) {
+    const start: number = value.start + 1;
+    const end: number = value.end - 1;
+    let mayBeJson: boolean = false;
+
+    for (let at: number = start; at < end; at++) {
+      const code: number = reading.jsonText.charCodeAt(at);
+
+      if (!isJsonSpace(code)) {
+        mayBeJson = code === 0x7b || code === 0x5b;
+        break;
+      }
+    }
+
+    if (!mayBeJson) {
+      return null;
+    }
   }
 
   const text: string = reading.textOf(value);
@@ -627,7 +695,7 @@ function rewriteValues(
     // A string's text sits between its quotes, which stay.
     const textStart: number = value.isString ? value.start + 1 : value.start;
     const textEnd: number = value.isString ? value.end - 1 : value.end;
-    const parts: Array<TextRange> = [];
+    let parts: Array<TextRange> | null = null;
 
     // The matches that end before this value are behind it for good.
     while (
@@ -642,18 +710,24 @@ function rewriteValues(
       index < matches.length && matches[index]![0] < textEnd;
       index++
     ) {
-      const partStart: number = Math.max(matches[index]![0], textStart);
-      const partEnd: number = Math.min(matches[index]![1], textEnd);
+      const mStart: number = matches[index]![0];
+      const mEnd: number = matches[index]![1];
+      const partStart: number = mStart > textStart ? mStart : textStart;
+      const partEnd: number = mEnd < textEnd ? mEnd : textEnd;
 
       if (partEnd > partStart) {
-        parts.push([partStart, partEnd]);
+        if (parts === null) {
+          parts = [[partStart, partEnd]];
+        } else {
+          parts.push([partStart, partEnd]);
+        }
       }
     }
 
     const inside: string | null = jsonTextInside(
       reading,
       value,
-      parts.length > 0,
+      parts !== null,
       rule,
       depth,
     );
@@ -663,12 +737,15 @@ function rewriteValues(
         jsonText: inside,
         rule: rule,
         depth: depth + 1,
-        alreadyMatched: parts.map((part: TextRange): TextRange => {
-          return [
-            reading.toOffsetInText(value, part[0]),
-            reading.toOffsetInText(value, part[1]),
-          ];
-        }),
+        alreadyMatched:
+          parts !== null
+            ? parts.map((part: TextRange): TextRange => {
+                return [
+                  reading.toOffsetInText(value, part[0]),
+                  reading.toOffsetInText(value, part[1]),
+                ];
+              })
+            : [],
       });
 
       if (scrubbed !== inside) {
@@ -683,7 +760,23 @@ function rewriteValues(
       continue;
     }
 
-    if (parts.length === 0) {
+    if (parts === null) {
+      continue;
+    }
+
+    // Common case: one match covering an unescaped string's full text.
+    if (
+      value.isString &&
+      value.read === undefined &&
+      parts.length === 1 &&
+      parts[0]![0] === textStart &&
+      parts[0]![1] === textEnd
+    ) {
+      pieces.push(
+        jsonText.slice(copiedUpTo, textStart),
+        toJsonStringText(rule.replaceMatch(jsonText.slice(textStart, textEnd))),
+      );
+      copiedUpTo = textEnd;
       continue;
     }
 

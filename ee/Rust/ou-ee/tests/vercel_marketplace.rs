@@ -1,0 +1,3473 @@
+//! OneUptime on Vercel Marketplace, as OneUptime Cloud sells it: what Vercel asks of the provider
+//! API (`VercelMarketplaceProvider.ts`) with the tokens it signs, the webhooks it sends
+//! (`VercelMarketplaceWebhooks.ts`), and `Marketplace:VercelBilling`
+//! (`VercelMarketplaceBilling.ts`), which bills the teams and resources those routes made. The
+//! effects are the rows written and the requests Vercel's API is sent.
+
+#[path = "support/fake_marketplace.rs"]
+mod fake_marketplace;
+
+use aws_lc_rs::encoding::AsDer;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
+use fake_marketplace::{FakeMarketplace, Seen};
+use http_body_util::BodyExt;
+use ou_app::database::AppDatabase;
+use ou_app::datastores::Datastores;
+use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer};
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::{
+    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
+use ou_domain_core::billing_projects::ProjectBillingHooks;
+use ou_ee::billing_hooks::{
+    register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
+    MarketplacePlanChanges, VercelHookAccess,
+};
+use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
+use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
+use ou_ee::marketplace::sign_vercel_webhook_payload as sign_vercel_webhook;
+use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
+use ou_ee::pg_billing::subscription_plans_from_env;
+use ou_ee::pg_license::PgLicenseStore;
+use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
+use ou_ee::vercel_marketplace_api::VercelMarketplaceApi;
+use ou_ee::vercel_marketplace_billing::start_of_next_month;
+use ou_ee::vercel_marketplace_provider::{
+    build_vercel_marketplace_router, read_vercel_caller, VercelProvider,
+};
+use ou_ee::vercel_marketplace_sign_in::build_vercel_sign_in_router;
+use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
+use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+
+const INSTALLATION: &str = "icfg_kOj2vMwbBH8cHRmFAvkGX1aP";
+const ACCESS_TOKEN: &str = "vercel-access-token-for-the-team";
+const SECRET: &str = "the server's ENCRYPTION_SECRET";
+const CLIENT_SECRET: &str = "the integration's client secret";
+
+/// A DER element: its content, and what follows it.
+fn der(data: &[u8]) -> Option<(&[u8], &[u8])> {
+    let first = usize::from(*data.get(1)?);
+    let (start, length) = if first < 0x80 {
+        (2, first)
+    } else {
+        let bytes = data.get(2..2 + (first & 0x7f))?;
+        let length = bytes
+            .iter()
+            .fold(0, |length, byte| (length << 8) | usize::from(*byte));
+        (2 + bytes.len(), length)
+    };
+    Some((
+        data.get(start..start + length)?,
+        data.get(start + length..)?,
+    ))
+}
+
+/// What Vercel signs its tokens with, and the key set it publishes.
+struct Signer {
+    key: RsaKeyPair,
+    key_set: Value,
+}
+
+impl Signer {
+    fn new() -> Fallible<Self> {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let public = key.public_key().as_der()?;
+        let (outer, _) = der(public.as_ref()).ok_or("a public key")?;
+        let (_, rest) = der(outer).ok_or("its algorithm")?;
+        let (bits, _) = der(rest).ok_or("its bits")?;
+        let (numbers, _) = der(&bits[1..]).ok_or("its numbers")?;
+        let (modulus, rest) = der(numbers).ok_or("a modulus")?;
+        let (exponent, _) = der(rest).ok_or("an exponent")?;
+        let encoded = |number: &[u8]| {
+            let start = number.iter().position(|byte| *byte != 0).unwrap_or(0);
+            URL_SAFE_NO_PAD.encode(&number[start..])
+        };
+        Ok(Self {
+            key_set: json!({ "keys": [{ "kty": "RSA", "kid": "vercel", "alg": "RS256",
+                                         "n": encoded(modulus), "e": encoded(exponent) }] }),
+            key: RsaKeyPair::from_pkcs8(key.as_der()?.as_ref())?,
+        })
+    }
+
+    fn sign(&self, claims: &Value) -> Fallible<String> {
+        let head = json!({ "alg": "RS256", "kid": "vercel" }).to_string();
+        let signed = [head, claims.to_string()].map(|part| URL_SAFE_NO_PAD.encode(part));
+        let signed = signed.join(".");
+        let mut signature = vec![0; self.key.public_modulus_len()];
+        self.key.sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            signed.as_bytes(),
+            &mut signature,
+        )?;
+        Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
+    }
+}
+
+/// The claims of a call Vercel makes on its own for the installation: a system token's.
+fn vercels_own() -> Value {
+    json!({
+        "iss": "https://marketplace.vercel.com",
+        "aud": "oac_oneuptime",
+        "exp": (Utc::now() + ChronoDuration::minutes(5)).timestamp(),
+        "type": "access_token",
+        "sub": "account:7cb1a6d3",
+        "account_id": "7cb1a6d3",
+        "installation_id": INSTALLATION,
+    })
+}
+
+/// The claims of a call made for Ada, an admin of the team.
+fn adas() -> Value {
+    let mut claims = vercels_own();
+    claims["sub"] = json!("account:7cb1a6d3:user:0f3c9b");
+    claims["user_id"] = json!("0f3c9b");
+    claims["user_role"] = json!("ADMIN");
+    claims["user_email"] = json!("Ada@Acme.test");
+    claims["user_email_verified"] = json!(true);
+    claims["user_name"] = json!("Ada Lovelace");
+    claims
+}
+
+/// `claims` with `key` changed, or left out for `null`.
+fn with(mut claims: Value, key: &str, value: Value) -> Value {
+    match value {
+        Value::Null => {
+            claims.as_object_mut().map(|claims| claims.remove(key));
+        }
+        value => claims[key] = value,
+    }
+    claims
+}
+
+/// OneUptime Cloud, which sells through Vercel.
+fn settings() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("BILLING_ENABLED", "true"),
+        ("HOST", "oneuptime.com"),
+        ("HTTP_PROTOCOL", "https"),
+        ("ENCRYPTION_SECRET", SECRET),
+        ("VERCEL_MARKETPLACE_CLIENT_ID", "oac_oneuptime"),
+        ("VERCEL_MARKETPLACE_CLIENT_SECRET", CLIENT_SECRET),
+        (
+            "SUBSCRIPTION_PLAN_BASIC",
+            "Free,price_free_monthly,price_free_yearly,0,0,1,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_monthly,price_growth_yearly,22,264,2,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_ENTERPRISE",
+            "Enterprise,price_enterprise_monthly,price_enterprise_yearly,-1,-1,4,14",
+        ),
+    ]
+}
+
+struct Cloud {
+    pool: PgPool,
+    vercel: FakeMarketplace,
+    signer: Signer,
+    router: Router,
+    provider: Arc<VercelProvider>,
+    semaphore: Arc<Semaphore>,
+    executor: EnterpriseJobExecutor,
+}
+
+impl Cloud {
+    async fn new(pool: &PgPool) -> Fallible<Self> {
+        Self::with(pool, &settings()).await
+    }
+
+    async fn with(pool: &PgPool, settings: &[(&'static str, &'static str)]) -> Fallible<Self> {
+        Self::made(pool, settings, Arc::new(Semaphore::in_process()), None).await
+    }
+
+    /// A server with `settings`, whose locks are `semaphore`'s, calling Vercel's API at
+    /// `vercel_api` (the stand-in's when `None`).
+    async fn made(
+        pool: &PgPool,
+        settings: &[(&'static str, &'static str)],
+        semaphore: Arc<Semaphore>,
+        vercel_api: Option<String>,
+    ) -> Fallible<Self> {
+        Self::built(pool, settings, semaphore, vercel_api, None).await
+    }
+
+    /// OneUptime Cloud with its records, every table's hooks and all, as a server has them:
+    /// what a resource's status page is made through.
+    async fn with_records(
+        pool: &PgPool,
+        settings: &[(&'static str, &'static str)],
+    ) -> Fallible<Self> {
+        let env = EnvSource::from_pairs(settings.iter().copied());
+        let mut datastores = Datastores::connect(&env, std::time::Duration::ZERO).await?;
+        datastores.postgres = pool.clone();
+        let records = AppDatabase::new(&env, &datastores)?.service();
+        let semaphore = Arc::new(Semaphore::in_process());
+        Self::built(pool, settings, semaphore, None, Some(records)).await
+    }
+
+    async fn built(
+        pool: &PgPool,
+        settings: &[(&'static str, &'static str)],
+        semaphore: Arc<Semaphore>,
+        vercel_api: Option<String>,
+        records: Option<Arc<PgService>>,
+    ) -> Fallible<Self> {
+        ou_testkit::trace_everything();
+        let env = EnvSource::from_pairs(settings.iter().copied());
+        let signer = Signer::new()?;
+        let keys = FakeMarketplace::default();
+        keys.answer_json(200, signer.key_set.clone());
+        let keys = keys.serve().await?;
+        let vercel = FakeMarketplace::default();
+        let vercel_at = vercel_api.unwrap_or(vercel.serve().await?);
+        let provider = VercelProvider::from_env(
+            pool.clone(),
+            &env,
+            Arc::clone(&semaphore),
+            Arc::new(LocalCacheBackend::new(64)),
+        )
+        .with_vercel_at(&keys, &vercel_at);
+        let provider = match records {
+            Some(records) => provider.with_records(records),
+            None => provider,
+        };
+        assert!(!format!("{provider:?}").contains(CLIENT_SECRET));
+        let provider = Arc::new(provider);
+        let http = marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT);
+        let clickhouse = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let license = Arc::new(LicenseProvider::new(
+            Arc::new(PgLicenseStore::from_env(pool.clone(), &env)),
+            TrustedLicenseKeyRing::empty(),
+        ));
+        let sessions = PgSessionLengthStore::new(pool.clone());
+        let recorder =
+            PgAuditLogRecorder::new(pool.clone(), clickhouse.clone(), Arc::clone(&license), true);
+        let context = EnterpriseJobContext::new(
+            pool.clone(),
+            None,
+            env,
+            license,
+            Arc::new(SessionLengthProvider::new(Arc::new(sessions))),
+            Arc::new(recorder),
+            Arc::new(PgGovernanceStore::new(pool.clone(), clickhouse, None)),
+            None,
+        )
+        .with_semaphore(Arc::clone(&semaphore))
+        .with_vercel_marketplace_api(VercelMarketplaceApi::new(http).with_base_url(vercel_at));
+        Ok(Self {
+            pool: pool.clone(),
+            vercel,
+            signer,
+            router: build_vercel_marketplace_router(Arc::clone(&provider)),
+            provider,
+            semaphore,
+            executor: EnterpriseJobExecutor::new(Arc::new(context)),
+        })
+    }
+
+    /// A call Vercel makes, with the token of `claims`.
+    async fn call(
+        &self,
+        claims: &Value,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> Fallible<(StatusCode, Value)> {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/marketplace/vercel/v1/{path}"))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", self.signer.sign(claims)?),
+            )
+            .header("idempotency-key", body["key"].as_str().unwrap_or_default())
+            .body(Body::from(body.to_string()))?;
+        self.send(request).await
+    }
+
+    async fn send(&self, request: Request<Body>) -> Fallible<(StatusCode, Value)> {
+        let response = self.router.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok((status, serde_json::from_slice(&bytes).unwrap_or_default()))
+    }
+
+    /// A webhook Vercel sends, signed with the integration's secret.
+    async fn webhook(&self, kind: &str, payload: Value) -> Fallible<StatusCode> {
+        let body = json!({ "id": "evt_1", "type": kind, "payload": payload }).to_string();
+        let signature = sign_vercel_webhook(body.as_bytes(), CLIENT_SECRET)?;
+        Ok(self.deliver(&signature, body).await?.0)
+    }
+
+    async fn deliver(&self, signature: &str, body: String) -> Fallible<(StatusCode, Value)> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/marketplace/vercel/webhook")
+            .header("x-vercel-signature", signature)
+            .body(Body::from(body))?;
+        self.send(request).await
+    }
+
+    /// The team installs OneUptime.
+    async fn install(&self) -> TestResult {
+        let path = format!("installations/{INSTALLATION}");
+        let body = json!({
+            "scopes": ["read:project", ""],
+            "acceptedPolicies": { "privacy": "2026-12-01T00:00:00Z" },
+            "credentials": { "access_token": ACCESS_TOKEN, "token_type": "Bearer" },
+            "account": {
+                "name": "Acme",
+                "url": "https://vercel.com/acme",
+                "contact": { "email": "Billing@Acme.test", "name": "Acme's billing" },
+            },
+        });
+        let (status, answer) = self.call(&adas(), Method::PUT, &path, body).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        Ok(())
+    }
+
+    /// Ada adds a resource called `name`; the call's idempotency key is `key`.
+    async fn add(&self, name: &str, key: &str) -> Fallible<Value> {
+        let metadata =
+            json!({ "createStatusPage": false, "monitorProductionDomains": "true", "x": 1 });
+        self.add_with(name, key, metadata).await
+    }
+
+    /// The same, with the resource's settings `metadata`.
+    async fn add_with(&self, name: &str, key: &str, metadata: Value) -> Fallible<Value> {
+        let body = json!({
+            "name": name,
+            "productId": "iap_oneuptime",
+            "billingPlanId": "growth",
+            "metadata": metadata,
+            "key": key,
+        });
+        let path = format!("installations/{INSTALLATION}/resources");
+        let (status, answer) = self.call(&adas(), Method::POST, &path, body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(answer)
+    }
+
+    /// One run of a job.
+    async fn run(&self, job: &str) -> Fallible<JobExecutionResult> {
+        self.run_until(job, JobDeadline::none()).await
+    }
+
+    async fn run_until(&self, job: &str, deadline: JobDeadline) -> Fallible<JobExecutionResult> {
+        let spec = enterprise_job_catalog()
+            .iter()
+            .find(|spec| spec.name == job)
+            .ok_or("the job")?;
+        let context = WorkerJobContext::new(spec.name, spec.queue, json!({}), deadline);
+        let result = self.executor.execute(spec, &context).await?;
+        // What an error stopped fails the run once the others are done.
+        if let Some(failure) = context.report.into_failure() {
+            return Err(failure.into());
+        }
+        Ok(result)
+    }
+
+    /// The requests Vercel's API was sent since this was last asked.
+    fn asked(&self) -> Vec<Seen> {
+        let seen = self.vercel.seen();
+        self.vercel.clear();
+        seen
+    }
+
+    /// A row, as JSON.
+    async fn row(&self, table: &str, condition: &str) -> Fallible<Value> {
+        let sql = format!(r#"SELECT to_jsonb(t) FROM "{table}" t WHERE {condition}"#);
+        let row: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.unwrap_or_default())
+    }
+
+    async fn installation(&self) -> Fallible<Value> {
+        let named = format!(r#""installationId" = '{INSTALLATION}'"#);
+        self.row("VercelMarketplaceInstallation", &named).await
+    }
+
+    async fn purchase(&self, resource: &Value) -> Fallible<Value> {
+        let id = resource["id"].as_str().ok_or("a resource ID")?;
+        let named = format!(r#""externalSubscriptionId" = '{id}'"#);
+        self.row("MarketplaceSubscription", &named).await
+    }
+
+    async fn change(&self, sql: &'static str) -> TestResult {
+        sqlx::query(sql).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Writes down an hour's usage of the resource ending at `end`, as the hourly report does.
+    async fn report(&self, resource: &Value, end: DateTime<Utc>, breakdown: Value) -> TestResult {
+        let purchase = self.purchase(resource).await?;
+        sqlx::query(
+            r#"INSERT INTO "MarketplaceUsageReport" (_id, version, "marketplaceSubscriptionId",
+                   "projectId", "marketplace", "periodStart", "periodEnd", quantity, breakdown,
+                   status, attempts, "reportedAt", "createdByActorType")
+               VALUES ($1, 1, $2::uuid, $3::uuid, 'Vercel', $4, $5, $6, $7, 'Reported', 1, NOW(),
+                       'System')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(purchase["_id"].as_str())
+        .bind(purchase["projectId"].as_str())
+        .bind(end - ChronoDuration::hours(1))
+        .bind(end)
+        .bind(
+            breakdown["units"]
+                .as_i64()
+                .and_then(|units| i32::try_from(units).ok()),
+        )
+        .bind(breakdown)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+/// The first moment of this month.
+fn this_month() -> DateTime<Utc> {
+    let now = Utc::now();
+    let start = Utc.with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0);
+    start.single().unwrap_or(now)
+}
+
+#[tokio::test]
+async fn a_team_that_installs_is_kept_with_its_token_and_who_to_contact() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let kept = cloud.installation().await?;
+    for (column, value) in [
+        ("status", json!("Active")),
+        ("vercelAccountId", json!("7cb1a6d3")),
+        ("tokenType", json!("Bearer")),
+        ("scopes", json!(["read:project"])),
+        (
+            "acceptedPolicies",
+            json!({ "privacy": "2026-12-01T00:00:00Z" }),
+        ),
+        ("accountName", json!("Acme")),
+        ("accountUrl", json!("https://vercel.com/acme")),
+        ("contactEmail", json!("billing@acme.test")),
+        ("contactName", json!("Acme's billing")),
+    ] {
+        assert_eq!(kept[column], value, "{column}");
+    }
+    let token = kept["accessToken"].as_str().ok_or("a token")?;
+    assert_ne!(token, ACCESS_TOKEN, "encrypted at rest");
+    assert_eq!(ou_crypto::decrypt(token, SECRET)?, ACCESS_TOKEN);
+
+    // Vercel brings it up to date: what it leaves out is cleared.
+    let path = format!("installations/{INSTALLATION}");
+    let body = json!({ "credentials": { "access_token": "a-new-token" },
+                        "account": { "contact": { "email": "not an address" } } });
+    let (status, _) = cloud.call(&vercels_own(), Method::PUT, &path, body).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let kept = cloud.installation().await?;
+    let token = kept["accessToken"].as_str().ok_or("a token")?;
+    assert_eq!(ou_crypto::decrypt(token, SECRET)?, "a-new-token");
+    assert_eq!(kept["scopes"], json!([]));
+    assert_eq!(kept["acceptedPolicies"], json!({}));
+    for cleared in ["accountName", "accountUrl", "contactEmail", "contactName"] {
+        assert_eq!(kept[cleared], Value::Null, "{cleared}");
+    }
+    for method in [Method::GET, Method::PATCH] {
+        let answered = cloud.call(&vercels_own(), method, &path, json!({})).await?;
+        assert_eq!(answered, (StatusCode::OK, json!({})));
+    }
+    let plans = format!("{path}/plans");
+    let answered = cloud
+        .call(&vercels_own(), Method::GET, &plans, json!({}))
+        .await?;
+    assert_eq!(answered, (StatusCode::OK, json!({ "plans": [] })));
+
+    // Without a token there is nothing to call Vercel with.
+    let (status, answer) = cloud.call(&adas(), Method::PUT, &path, json!([1])).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer["error"],
+        json!({ "code": "validation_error", "message": "credentials.access_token is required.",
+                 "fields": [{ "key": "credentials", "message": "An access token is required." }] })
+    );
+    // One that is uninstalled is not installed again by it.
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET status = 'Deleted'"#)
+        .await?;
+    let body = json!({ "credentials": { "access_token": "one more" } });
+    let (status, answer) = cloud.call(&adas(), Method::PUT, &path, body).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        answer["error"]["user"]["message"],
+        json!("OneUptime was uninstalled from this team. Install it again from the Vercel Marketplace.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_vercel_is_answered_and_only_about_the_installation_its_token_names() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Shop", "").await?;
+    let resource = resource["id"].as_str().ok_or("an ID")?;
+    let of = |installation: &str| {
+        let own = format!("installations/{installation}");
+        vec![
+            (Method::PUT, own.clone()),
+            (Method::GET, own.clone()),
+            (Method::PATCH, own.clone()),
+            (Method::DELETE, own.clone()),
+            (Method::GET, format!("{own}/plans")),
+            (Method::POST, format!("{own}/resources")),
+            (Method::GET, format!("{own}/resources/{resource}")),
+            (Method::PATCH, format!("{own}/resources/{resource}")),
+            (Method::DELETE, format!("{own}/resources/{resource}")),
+            (Method::GET, format!("{own}/resources/{resource}/plans")),
+            (
+                Method::POST,
+                format!("{own}/resources/{resource}/secrets/rotate"),
+            ),
+        ]
+    };
+    // Another team's token, for this team's installation.
+    let another = with(adas(), "installation_id", json!("icfg_another"));
+    let nobodys = with(adas(), "installation_id", Value::Null);
+    for claims in [&another, &nobodys] {
+        for (method, path) in of(INSTALLATION) {
+            let (status, answer) = cloud.call(claims, method, &path, json!({})).await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(
+                answer["error"]["message"],
+                json!("The token is not for this installation."),
+                "{path}"
+            );
+        }
+    }
+    // A resource of another installation is not found through one's own.
+    sqlx::query(
+        r#"INSERT INTO "VercelMarketplaceInstallation" (version, "installationId", status)
+           VALUES (1, 'icfg_another', 'Active')"#,
+    )
+    .execute(&pool)
+    .await?;
+    for (method, path) in of("icfg_another").into_iter().skip(6) {
+        let body = json!({ "name": "Mine now" });
+        let (status, _) = cloud.call(&another, method.clone(), &path, body).await?;
+        let expected = match method {
+            // Already gone, as far as this installation goes.
+            Method::DELETE => StatusCode::NO_CONTENT,
+            _ => StatusCode::NOT_FOUND,
+        };
+        assert_eq!(status, expected, "{path}");
+    }
+    let kept = cloud.add("Shop", "").await?;
+    assert_ne!(
+        kept["id"],
+        json!(resource),
+        "each call without a key adds one"
+    );
+
+    // Who may not: a member with a read-only role; Vercel itself, where a person is needed.
+    let viewer = with(adas(), "user_role", json!("USER"));
+    let own = of(INSTALLATION);
+    for at in [3, 5, 7, 8, 10] {
+        let (method, path) = own[at].clone();
+        let (status, answer) = cloud.call(&viewer, method, &path, json!({})).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(
+            answer["error"]["user"]["message"],
+            json!("Only an owner or member of the Vercel team can do this.")
+        );
+    }
+    for at in [5, 7] {
+        let (method, path) = own[at].clone();
+        let (status, answer) = cloud.call(&vercels_own(), method, &path, json!({})).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(
+            answer["error"]["message"],
+            json!("This call needs a user token.")
+        );
+    }
+
+    // Tokens that are not Vercel's, or not for a call.
+    let products = "products/oneuptime/plans";
+    for (claims, message) in [
+        (
+            with(adas(), "aud", json!("oac_another")),
+            "The request could not be authenticated.",
+        ),
+        (
+            with(adas(), "type", json!("id_token")),
+            r#"The token is "id_token", not access_token."#,
+        ),
+        (
+            with(adas(), "user_role", json!("OWNER")),
+            "The token names no role for its user.",
+        ),
+        (
+            with(adas(), "user_id", Value::Null),
+            "The token names no Vercel user.",
+        ),
+        (
+            with(adas(), "account_id", json!(" ")),
+            "The token names no Vercel account.",
+        ),
+    ] {
+        let (status, answer) = cloud
+            .call(&claims, Method::GET, products, json!({}))
+            .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            answer["error"],
+            json!({ "code": "forbidden", "message": message })
+        );
+    }
+    let bare = Request::builder().uri(format!("/marketplace/vercel/v1/{products}"));
+    let (status, answer) = cloud.send(bare.body(Body::empty())?).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        answer["error"]["message"],
+        json!("The request carries no Vercel token.")
+    );
+
+    // A server that does not sell through Vercel.
+    let mut not_set_up = settings();
+    not_set_up.retain(|(name, _)| *name != "VERCEL_MARKETPLACE_CLIENT_SECRET");
+    let mut not_cloud = settings();
+    not_cloud.retain(|(name, _)| *name != "BILLING_ENABLED");
+    for settings in [not_set_up, not_cloud] {
+        let elsewhere = Cloud::with(&pool, &settings).await?;
+        let (status, _) = elsewhere
+            .call(&adas(), Method::GET, products, json!({}))
+            .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let delivered = elsewhere
+            .webhook("marketplace.invoice.paid", json!({}))
+            .await?;
+        assert_eq!(delivered, StatusCode::NOT_FOUND);
+        let skipped = elsewhere.run("Marketplace:VercelBilling").await?;
+        assert_eq!(skipped.records_processed, 0);
+        assert!(elsewhere.asked().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_token_names_a_person_or_vercel_itself() -> TestResult {
+    let caller = read_vercel_caller(&vercels_own())?;
+    assert_eq!(caller.person, None);
+    assert_eq!(caller.installation_id.as_deref(), Some(INSTALLATION));
+    let ada = read_vercel_caller(&adas())?.person.ok_or("a person")?;
+    assert_eq!(ada.email.as_deref(), Some("ada@acme.test"));
+    assert!(ada.is_admin && ada.is_email_verified);
+    // A token that does not say what it is is read as an access token.
+    let untyped = read_vercel_caller(&with(vercels_own(), "type", Value::Null))?;
+    assert_eq!(untyped.installation_id.as_deref(), Some(INSTALLATION));
+    // An older claim for the same thing, and one that says no.
+    let older = with(adas(), "user_email_verified", Value::Null);
+    let older = with(older, "email_verified", json!(true));
+    let unverified = with(adas(), "user_email_verified", json!("true"));
+    for (claims, verified) in [(older, true), (unverified, false)] {
+        let person = read_vercel_caller(&claims)?.person.ok_or("a person")?;
+        assert_eq!(person.is_email_verified, verified);
+    }
+    // A subject that names a person is one, whatever else is missing.
+    for (subject, is_person) in [
+        ("account:7cb1a6d3:user:0f3c9b", true),
+        ("account:7cb1a6d3:user:", false),
+        ("account::user:0f", false),
+        ("account:zz:user:0f", false),
+        ("user:0f", false),
+    ] {
+        let claims = with(vercels_own(), "sub", json!(subject));
+        assert_eq!(read_vercel_caller(&claims).is_err(), is_person, "{subject}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_with() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let (status, listed) = cloud
+        .call(
+            &vercels_own(),
+            Method::GET,
+            "products/oneuptime/plans",
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let plans = listed["plans"].as_array().ok_or("plans")?;
+    // Cheapest first, without the one priced by agreement.
+    let ids: Vec<&Value> = plans.iter().map(|plan| &plan["id"]).collect();
+    assert_eq!(ids, ["free", "growth"]);
+    assert_eq!(plans[0]["cost"], json!("Usage only"));
+    assert_eq!(plans[0]["details"][0]["value"], json!("No per-user price"));
+    assert_eq!(plans[0]["details"].as_array().map(Vec::len), Some(4));
+    assert_eq!(
+        plans[1],
+        json!({
+            "id": "growth",
+            "type": "subscription",
+            "scope": "resource",
+            "name": "Growth",
+            "description": "OneUptime's Growth plan: $22 per user per month, plus monitors and telemetry as you use them.",
+            "paymentMethodRequired": true,
+            "cost": "$22/user/month + usage",
+            "details": [
+                { "label": "Users", "value": "$22 per user per month" },
+                { "label": "Active monitors", "value": "$1 per monitor per month" },
+                { "label": "Logs, traces and metrics", "value": "$0.10 per GB, kept 15 days" },
+                { "label": "Session replay", "value": "$2 per GB" },
+                { "label": "Free trial", "value": "14 days of the plan and its usage" },
+            ],
+        })
+    );
+
+    let resource = cloud.add(" Acme Shop ", "key-1").await?;
+    for (field, value) in [
+        ("productId", json!("iap_oneuptime")),
+        ("name", json!("Acme Shop")),
+        ("status", json!("ready")),
+        (
+            "metadata",
+            json!({ "createStatusPage": false, "monitorProductionDomains": true }),
+        ),
+        ("billingPlan", plans[1].clone()),
+    ] {
+        assert_eq!(resource[field], value, "{field}");
+    }
+    let purchase = cloud.purchase(&resource).await?;
+    for (column, value) in [
+        ("marketplace", json!("Vercel")),
+        ("externalCustomerId", json!(INSTALLATION)),
+        ("externalOfferId", json!("iap_oneuptime")),
+        ("externalPlanId", json!("growth")),
+        ("purchaserEmail", json!("ada@acme.test")),
+        ("status", json!("Active")),
+        ("isUsageMetered", json!(true)),
+    ] {
+        assert_eq!(purchase[column], value, "{column}");
+    }
+    assert!(
+        purchase["usageReportedUntil"].is_string(),
+        "it is billed from now on"
+    );
+    // Ada, who had no account, has one, and owns the project.
+    let ada = cloud.row("User", "email = 'ada@acme.test'").await?;
+    assert_eq!(ada["name"], json!("Ada Lovelace"));
+    assert_eq!(ada["isEmailVerified"], json!(true));
+    let project_is = format!(
+        "_id = '{}'",
+        purchase["projectId"].as_str().ok_or("a project")?
+    );
+    let project = cloud.row("Project", &project_is).await?;
+    for (column, value) in [
+        ("name", json!("Acme Shop")),
+        ("billingMarketplace", json!("Vercel")),
+        ("paymentProviderPlanId", json!("price_growth_monthly")),
+        ("planName", json!("Growth")),
+        ("paymentProviderSubscriptionStatus", json!("active")),
+        ("createdByUserId", ada["_id"].clone()),
+    ] {
+        assert_eq!(project[column], value, "{column}");
+    }
+    assert!(project["trialEndsAt"].is_string(), "14 days of the plan");
+    let owners: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember" m JOIN "Team" t ON t._id = m."teamId"
+           WHERE t.name = 'Owners' AND m."projectId"::text = $1 AND m."userId"::text = $2"#,
+    )
+    .bind(project["_id"].as_str())
+    .bind(ada["_id"].as_str())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(owners, 1);
+    // The project starts with what every new project has (#14486).
+    for (table, least) in [("Team", 3_i64), ("IncidentState", 3), ("MonitorStatus", 2)] {
+        let sql = format!(
+            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId"::text = $1 AND "deletedAt" IS NULL"#
+        );
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(project["_id"].as_str())
+            .fetch_one(&pool)
+            .await?;
+        assert!(count >= least, "{table}: {count}");
+    }
+
+    // Its secrets are what any OpenTelemetry SDK reads, and the ingest finds the project by.
+    let secret = |resource: &Value, name: &str| {
+        let secrets = resource["secrets"].as_array().cloned().unwrap_or_default();
+        let found = secrets
+            .into_iter()
+            .find(|secret| secret["name"] == json!(name));
+        found.map(|secret| secret["value"].as_str().unwrap_or_default().to_string())
+    };
+    let key = secret(&resource, "ONEUPTIME_TELEMETRY_INGESTION_KEY").ok_or("a key")?;
+    assert_eq!(
+        secret(&resource, "OTEL_EXPORTER_OTLP_ENDPOINT").as_deref(),
+        Some("https://oneuptime.com/otlp")
+    );
+    assert_eq!(
+        secret(&resource, "OTEL_EXPORTER_OTLP_HEADERS"),
+        Some(format!("x-oneuptime-token={key}"))
+    );
+    assert_eq!(
+        secret(&resource, "OTEL_EXPORTER_OTLP_PROTOCOL").as_deref(),
+        Some("http/protobuf")
+    );
+    let opens: Option<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "projectId", "isEnabled" FROM "TelemetryIngestionKey"
+           WHERE "secretKeyHash" = encode(sha256($1::bytea), 'hex')"#,
+    )
+    .bind(key.as_bytes())
+    .fetch_optional(&pool)
+    .await?;
+    let (opens, is_enabled) = opens.ok_or("the key opens the project")?;
+    assert_eq!(json!(opens), purchase["projectId"]);
+    assert!(is_enabled);
+
+    // Sent again for want of an answer, it is the same resource; with another key, another one.
+    let again = cloud.add("Acme Shop", "key-1").await?;
+    assert_eq!(again, resource);
+    let second = cloud.add("Acme Blog", "key-2").await?;
+    assert_ne!(second["id"], resource["id"]);
+    // Ada keeps her account.
+    let people: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "User""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(people, 1);
+
+    // New secrets, the old key working two hours more; then none at once.
+    let path = format!(
+        "installations/{INSTALLATION}/resources/{}",
+        resource["id"].as_str().unwrap_or_default()
+    );
+    let rotate = format!("{path}/secrets/rotate");
+    let body = json!({ "delayOldSecretsExpirationHours": 2 });
+    let (status, rotated) = cloud
+        .call(&vercels_own(), Method::POST, &rotate, body)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{rotated}");
+    assert_eq!(rotated["sync"], json!(true));
+    let new_key = secret(&rotated, "ONEUPTIME_TELEMETRY_INGESTION_KEY").ok_or("a key")?;
+    assert_ne!(new_key, key);
+    let state = |key: String| {
+        sqlx::query_as::<_, (bool, Option<DateTime<Utc>>)>(
+            r#"SELECT "isEnabled", "expiresAt" FROM "TelemetryIngestionKey"
+               WHERE "secretKeyHash" = encode(sha256($1::bytea), 'hex')"#,
+        )
+        .bind(key.into_bytes())
+        .fetch_one(&pool)
+    };
+    let (is_enabled, expires_at) = state(key).await?;
+    let left = expires_at.ok_or("it expires")? - Utc::now();
+    assert!(is_enabled && left > ChronoDuration::minutes(119) && left <= ChronoDuration::hours(2));
+    let (status, _) = cloud
+        .call(&adas(), Method::POST, &rotate, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state(new_key).await?, (false, None));
+
+    // Renamed, its settings changed and moved to another plan, in Vercel: here too.
+    let body = json!({ "name": "Acme Store", "billingPlanId": "free",
+                        "metadata": { "createStatusPage": true } });
+    let (status, updated) = cloud.call(&adas(), Method::PATCH, &path, body).await?;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["name"], json!("Acme Store"));
+    assert_eq!(updated["billingPlan"]["id"], json!("free"));
+    assert_eq!(
+        updated["metadata"],
+        json!({ "createStatusPage": true, "monitorProductionDomains": true })
+    );
+    let project = cloud.row("Project", &project_is).await?;
+    assert_eq!(project["name"], json!("Acme Store"));
+    assert_eq!(project["planName"], json!("Free"));
+    assert_eq!(
+        project["paymentProviderPlanId"],
+        json!("price_free_monthly")
+    );
+    // Nothing named: nothing changed.
+    let (status, same) = cloud.call(&adas(), Method::PATCH, &path, json!({})).await?;
+    assert_eq!((status, &same), (StatusCode::OK, &updated));
+    let (_, read) = cloud
+        .call(&vercels_own(), Method::GET, &path, json!({}))
+        .await?;
+    assert_eq!(read, updated);
+    let (_, plans) = cloud
+        .call(
+            &vercels_own(),
+            Method::GET,
+            &format!("{path}/plans"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(plans, listed);
+    for (body, field) in [
+        (json!({ "name": " " }), "name"),
+        (json!({ "name": "x".repeat(101) }), "name"),
+        (json!({ "billingPlanId": "enterprise" }), "billingPlanId"),
+    ] {
+        let (status, refused) = cloud.call(&adas(), Method::PATCH, &path, body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(refused["error"]["fields"][0]["key"], json!(field));
+    }
+
+    // Deleted in Vercel: its project goes, and what it used is billed first.
+    for _ in 0..2 {
+        let (status, _) = cloud
+            .call(&vercels_own(), Method::DELETE, &path, json!({}))
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(cloud.row("Project", &project_is).await?, Value::Null);
+    let purchase = cloud.purchase(&resource).await?;
+    assert_eq!(purchase["status"], json!("Cancelled"));
+    assert_eq!(purchase["externalState"], json!("deleted"));
+    assert_eq!(purchase["projectId"], Value::Null);
+    let deleted = cloud.row("DeletedProject", "true").await?;
+    assert_eq!(
+        deleted["deletionReason"],
+        json!("Deleted from Vercel Marketplace: the team deleted the OneUptime resource or uninstalled OneUptime.")
+    );
+    let (_, read) = cloud
+        .call(&vercels_own(), Method::GET, &path, json!({}))
+        .await?;
+    assert_eq!(read["status"], json!("uninstalled"));
+    for (method, path) in [(Method::PATCH, &path), (Method::POST, &rotate)] {
+        let (status, _) = cloud.call(&adas(), method, path, json!({})).await?;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_a_row_does_not_hold_is_answered_as_node_answered_it() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    // A team that installs without saying who it is is kept by its ID.
+    let path = format!("installations/{INSTALLATION}");
+    let body = json!({ "credentials": { "access_token": ACCESS_TOKEN } });
+    let (status, answer) = cloud.call(&adas(), Method::PUT, &path, body).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    assert_eq!(cloud.installation().await?["accountName"], Value::Null);
+    let shop = cloud.add("Shop", "k1").await?;
+
+    // Its ingestion key cannot be read: no secret is made up, the call is to be retried.
+    cloud
+        .change(r#"UPDATE "TelemetryIngestionKey" SET "secretKey" = 'enc:v2:not one'"#)
+        .await?;
+    let body = json!({
+        "name": "Shop",
+        "productId": "iap_oneuptime",
+        "billingPlanId": "growth",
+        "metadata": {},
+        "key": "k1",
+    });
+    let resources = format!("installations/{INSTALLATION}/resources");
+    let (status, answer) = cloud.call(&adas(), Method::POST, &resources, body).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    assert_eq!(answer["error"]["code"], json!("internal_error"));
+
+    // A resource whose row holds nothing of what Vercel was shown, on a plan this server no
+    // longer sells, and not yet ready.
+    cloud
+        .change(
+            r#"UPDATE "MarketplaceSubscription"
+               SET details = NULL, status = 'Pending', "externalPlanId" = 'retired'"#,
+        )
+        .await?;
+    let id = shop["id"].as_str().ok_or("an ID")?;
+    let one = format!("{resources}/{id}");
+    let (status, answer) = cloud.call(&adas(), Method::GET, &one, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer,
+        json!({
+            "id": id,
+            "productId": "iap_oneuptime",
+            "name": "OneUptime",
+            "metadata": {},
+            "status": "pending",
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resource_is_added_only_as_asked_and_only_for_someone_vercel_vouches_for() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    let path = format!("installations/{INSTALLATION}/resources");
+    let asked = json!({ "name": "Shop", "productId": "iap_oneuptime", "billingPlanId": "growth" });
+    let (status, _) = cloud
+        .call(&adas(), Method::POST, &path, asked.clone())
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nothing is installed");
+    cloud.install().await?;
+    let (status, answer) = cloud.call(&adas(), Method::POST, &path, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer["error"]["fields"],
+        json!([
+            { "key": "name", "message": "Enter a name for the resource." },
+            { "key": "billingPlanId", "message": "Choose one of OneUptime's plans." },
+            { "key": "productId", "message": "The product is required." },
+        ])
+    );
+    let long = with(asked.clone(), "name", json!("x".repeat(101)));
+    let (_, answer) = cloud.call(&adas(), Method::POST, &path, long).await?;
+    assert_eq!(
+        answer["error"]["fields"],
+        json!([{ "key": "name", "message": "A name can be at most 100 characters." }])
+    );
+
+    // Whose address nobody vouches for, or is none.
+    let unverified = with(adas(), "user_email_verified", json!(false));
+    let nameless = with(adas(), "user_email", json!("ada at acme"));
+    for (claims, status, message) in [
+        (
+            &unverified,
+            StatusCode::FORBIDDEN,
+            "The user's email address is not verified.",
+        ),
+        (
+            &nameless,
+            StatusCode::BAD_REQUEST,
+            "The user's email address is not valid.",
+        ),
+    ] {
+        let refused = cloud
+            .call(claims, Method::POST, &path, asked.clone())
+            .await?;
+        assert_eq!(refused.0, status);
+        assert_eq!(refused.1["error"]["message"], json!(message));
+    }
+    // Sign up is off: nobody new.
+    cloud
+        .change(r#"UPDATE "GlobalConfig" SET "disableSignup" = true"#)
+        .await?;
+    let (_, refused) = cloud
+        .call(&adas(), Method::POST, &path, asked.clone())
+        .await?;
+    assert_eq!(refused["error"]["message"], json!("Sign up is disabled."));
+    // An account nobody verified, or a blocked one, is given no project.
+    sqlx::query(
+        r#"INSERT INTO "User" (version, email, slug, "isEmailVerified")
+           VALUES (1, 'ada@acme.test', 'ada', false)"#,
+    )
+    .execute(&pool)
+    .await?;
+    for (change, message) in [
+        (
+            r#"UPDATE "User" SET "isBlocked" = false"#,
+            "The OneUptime account's email address is not verified.",
+        ),
+        (
+            r#"UPDATE "User" SET "isBlocked" = true"#,
+            "The OneUptime account is blocked.",
+        ),
+    ] {
+        cloud.change(change).await?;
+        let (status, refused) = cloud
+            .call(&adas(), Method::POST, &path, asked.clone())
+            .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(refused["error"]["message"], json!(message));
+        assert!(refused["error"]["user"]["message"].is_string());
+    }
+    assert_eq!(cloud.row("Project", "true").await?, Value::Null);
+    assert_eq!(
+        cloud.row("MarketplaceSubscription", "true").await?,
+        Value::Null
+    );
+    // Verified, it owns the resource's project, sign up off or not.
+    cloud
+        .change(r#"UPDATE "User" SET "isBlocked" = false, "isEmailVerified" = true"#)
+        .await?;
+    let (status, _) = cloud
+        .call(&adas(), Method::POST, &path, asked.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    // Nothing is added to a team that uninstalled OneUptime.
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET status = 'DeletePending'"#)
+        .await?;
+    let (status, _) = cloud.call(&adas(), Method::POST, &path, asked).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // The database does not answer: Vercel asks again.
+    cloud
+        .change(r#"ALTER TABLE "VercelMarketplaceInstallation" RENAME TO "Gone""#)
+        .await?;
+    let own = format!("installations/{INSTALLATION}");
+    let body = json!({ "credentials": { "access_token": "t" } });
+    for (method, path) in [
+        (Method::PUT, &own),
+        (Method::GET, &own),
+        (Method::DELETE, &own),
+    ] {
+        let (status, answer) = cloud.call(&adas(), method, path, body.clone()).await?;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(answer["error"]["code"], json!("internal_error"));
+    }
+    let delivered = json!({ "installationId": INSTALLATION });
+    let status = cloud
+        .webhook("integration-configuration.removed", delivered)
+        .await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_hour_vercel_is_told_what_a_team_used_and_each_month_what_it_owes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    // A team that has added nothing yet has nothing to show.
+    let quiet = cloud.run("Marketplace:VercelBilling").await?;
+    assert_eq!(quiet.records_processed, 1, "{}", quiet.summary);
+    assert!(cloud.asked().is_empty());
+
+    let shop = cloud.add("Shop", "").await?;
+    // The hourly job reports the resource's hours, and Vercel's adapter takes them at once.
+    cloud
+        .change(
+            r#"UPDATE "MarketplaceSubscription" SET "usageReportedUntil" = NOW() - INTERVAL '90 minutes'"#,
+        )
+        .await?;
+    cloud
+        .change(r#"UPDATE "Project" SET "trialEndsAt" = NULL"#)
+        .await?;
+    cloud.run("Marketplace:ReportUsage").await?;
+    let hourly = cloud.row("MarketplaceUsageReport", "true").await?;
+    assert_eq!(hourly["status"], json!("Reported"), "{hourly}");
+    assert_eq!(hourly["breakdown"]["seats"].as_f64(), Some(1.0), "Ada");
+    // That report ends at the top of this hour, which in a month's first hour is last month's:
+    // the running totals are shown one of this hour's, as the job writes them.
+    cloud
+        .change(r#"DELETE FROM "MarketplaceUsageReport""#)
+        .await?;
+    cloud
+        .report(&shop, Utc::now(), hourly["breakdown"].clone())
+        .await?;
+    cloud.run("Marketplace:VercelBilling").await?;
+    let asked = cloud.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].method, "POST");
+    assert_eq!(
+        asked[0].uri,
+        format!("/v1/installations/{INSTALLATION}/billing")
+    );
+    assert_eq!(
+        asked[0].header("authorization"),
+        format!("Bearer {ACCESS_TOKEN}")
+    );
+    let totals = asked[0].json();
+    assert_eq!(
+        totals["period"]["end"],
+        json!(start_of_next_month(Utc::now()).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    );
+    let usage = totals["usage"].as_array().ok_or("usage")?;
+    let names: Vec<&Value> = usage.iter().map(|item| &item["name"]).collect();
+    assert_eq!(names, ["Users", "Active monitors", "Telemetry"]);
+    assert_eq!(usage[0]["resourceId"], shop["id"]);
+    assert_eq!(usage[0]["periodValue"], json!(1), "Ada");
+    assert!(cloud.installation().await?["billingDataSentAt"].is_string());
+
+    // Last month is over: it is invoiced once, a line for each kind of charge and plan.
+    let month = this_month();
+    let last_month = month - ChronoDuration::days(10);
+    sqlx::query(r#"UPDATE "VercelMarketplaceInstallation" SET "createdAt" = $1"#)
+        .bind(last_month)
+        .execute(&pool)
+        .await?;
+    let growth = json!({ "units": 1234, "planId": "price_growth_monthly", "seats": 2,
+                          "activeMonitors": 3, "seatsInUSD": 10.0, "activeMonitorsInUSD": 1.5,
+                          "telemetryInUSD": 0.84 });
+    let free = json!({ "units": 50, "planId": "price_free_monthly", "chargesInUSD": 0.5 });
+    let hour = last_month + ChronoDuration::hours(5);
+    cloud.report(&shop, hour, growth).await?;
+    cloud
+        .report(&shop, hour + ChronoDuration::hours(1), free)
+        .await?;
+    cloud
+        .vercel
+        .answer_json(200, json!({ "invoiceId": "inv_1" }));
+    cloud.run("Marketplace:VercelBilling").await?;
+    let asked = cloud.asked();
+    assert_eq!(
+        asked[0].uri,
+        format!("/v1/installations/{INSTALLATION}/billing/invoices")
+    );
+    let invoice = asked[0].json();
+    let iso = |at: DateTime<Utc>| json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    let started = cloud.installation().await?["createdAt"]
+        .as_str()
+        .and_then(|at| at.parse::<DateTime<Utc>>().ok())
+        .ok_or("when it was made")?;
+    assert_eq!(
+        invoice["externalId"],
+        json!(format!(
+            "oneuptime-{INSTALLATION}-{}",
+            last_month.format("%Y-%m")
+        ))
+    );
+    assert_eq!(
+        invoice["period"],
+        json!({ "start": iso(started), "end": iso(month) })
+    );
+    assert_eq!(
+        invoice["invoiceDate"],
+        iso(month - ChronoDuration::seconds(1))
+    );
+    assert_eq!(invoice["final"], Value::Null);
+    let lines: Vec<(&str, &str, i64, &str)> = invoice["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            assert_eq!(item["resourceId"], shop["id"]);
+            assert_eq!(item["price"], json!("0.01"));
+            (
+                item["billingPlanId"].as_str().unwrap_or_default(),
+                item["name"].as_str().unwrap_or_default(),
+                item["quantity"].as_i64().unwrap_or_default(),
+                item["total"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("growth", "Users (Growth plan)", 1000, "10.00"),
+            ("growth", "Active monitors", 150, "1.50"),
+            ("growth", "Telemetry", 84, "0.84"),
+            ("free", "Balance top-ups", 50, "0.50"),
+        ]
+    );
+    assert_eq!(
+        invoice["items"][0]["details"],
+        json!("Shop: $22 per user per month, by the hour")
+    );
+    let until = |row: Value| {
+        let until = row["invoicedUntil"].as_str().map(str::to_string);
+        until.and_then(|until| until.parse::<DateTime<Utc>>().ok())
+    };
+    assert_eq!(until(cloud.installation().await?), Some(month));
+    // The next hour, only the running totals.
+    cloud.run("Marketplace:VercelBilling").await?;
+    let asked = cloud.asked();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].uri.ends_with("/billing"));
+
+    // Its answer lost, the invoice is sent again: Vercel has it, and nobody pays twice.
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET "invoicedUntil" = NULL"#)
+        .await?;
+    cloud.vercel.answer_json(
+        409,
+        json!({ "error": { "code": "conflict", "message": "exists" } }),
+    );
+    cloud.run("Marketplace:VercelBilling").await?;
+    assert_eq!(until(cloud.installation().await?), Some(month));
+    cloud.asked();
+
+    // Vercel does not take it: the run fails, saying so on the installation too, and the next one
+    // sends it again.
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET "invoicedUntil" = NULL"#)
+        .await?;
+    cloud.vercel.answer(500, "upstream connect error");
+    let failed = cloud.run("Marketplace:VercelBilling").await;
+    assert!(failed.is_err_and(|err| err.to_string().contains("Vercel installations")));
+    let installation = cloud.installation().await?;
+    let error = installation["lastBillingError"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(error.contains("with HTTP 500"), "{error}");
+    assert_eq!(installation["invoicedUntil"], Value::Null);
+    cloud.run("Marketplace:VercelBilling").await?;
+    let installation = cloud.installation().await?;
+    assert_eq!(installation["lastBillingError"], Value::Null);
+    assert_eq!(until(installation), Some(month));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_bills_who_it_has_time_for_and_says_whom_it_could_not() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    // Out of time: the next run starts with it.
+    let over = JobDeadline::none();
+    over.end(DeadlineReason::Timeout("time is up".to_string()));
+    let none = cloud.run_until("Marketplace:VercelBilling", over).await?;
+    assert_eq!(none.records_processed, 0);
+    assert!(cloud.asked().is_empty());
+    // Another worker bills it.
+    let held = cloud
+        .semaphore
+        .lock(LockRequest::new("vercel-marketplace-billing", INSTALLATION))
+        .await?;
+    cloud.run("Marketplace:VercelBilling").await?;
+    assert!(cloud.asked().is_empty());
+    cloud.semaphore.release(&held).await?;
+    // Made before its token was kept, or encrypted with a secret this server does not have.
+    for (change, error) in [
+        (
+            r#"UPDATE "VercelMarketplaceInstallation" SET "accessToken" = NULL"#,
+            "has no access token.",
+        ),
+        (
+            r#"UPDATE "VercelMarketplaceInstallation" SET "accessToken" = 'enc:v2:not one'"#,
+            "it was encrypted with another ENCRYPTION_SECRET.",
+        ),
+    ] {
+        cloud.change(change).await?;
+        assert!(cloud.run("Marketplace:VercelBilling").await.is_err());
+        let installation = cloud.installation().await?;
+        let said = installation["lastBillingError"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(said.ends_with(error), "{said}");
+    }
+    assert!(cloud.asked().is_empty());
+    Ok(())
+}
+
+/// Waits for what goes on after Vercel was answered: a minute at most, as deleting projects on a
+/// busy database may take a while.
+async fn until(cloud: &Cloud, status: &str) -> Fallible<Value> {
+    for _ in 0..1200 {
+        let installation = cloud.installation().await?;
+        if installation["status"] == json!(status) {
+            return Ok(installation);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(format!(
+        "the installation never was {status}: {}",
+        cloud.installation().await?
+    )
+    .into())
+}
+
+#[tokio::test]
+async fn a_team_that_uninstalls_is_billed_to_the_end_and_its_projects_go() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    sqlx::query(r#"UPDATE "VercelMarketplaceInstallation" SET "createdAt" = $1"#)
+        .bind(this_month())
+        .execute(&pool)
+        .await?;
+    let used = json!({ "units": 700, "planId": "price_growth_monthly", "seatsInUSD": 7.0 });
+    cloud.report(&shop, Utc::now(), used).await?;
+    let path = format!("installations/{INSTALLATION}");
+    let (status, answer) = cloud
+        .call(&vercels_own(), Method::DELETE, &path, json!({}))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::OK, json!({ "finalized": false }))
+    );
+    let installation = until(&cloud, "Deleted").await?;
+    assert_eq!(
+        installation["accessToken"],
+        Value::Null,
+        "the token is forgotten"
+    );
+    assert_eq!(installation["lastBillingError"], Value::Null);
+    let asked = cloud.asked();
+    let uris: Vec<&str> = asked.iter().map(|seen| seen.uri.as_str()).collect();
+    let own = format!("/v1/installations/{INSTALLATION}/billing");
+    assert_eq!(uris, [format!("{own}/invoices"), format!("{own}/finalize")]);
+    let invoice = asked[0].json();
+    assert_eq!(invoice["final"], json!(true));
+    assert_eq!(
+        invoice["externalId"],
+        json!(format!("oneuptime-{INSTALLATION}-final"))
+    );
+    assert_eq!(invoice["items"][0]["total"], json!("7.00"));
+    let purchase = cloud.purchase(&shop).await?;
+    assert_eq!(purchase["status"], json!("Cancelled"));
+    assert_eq!(cloud.row("Project", "true").await?, Value::Null);
+    let keys: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TelemetryIngestionKey" WHERE "isEnabled" = true"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(keys, 0);
+    // Done with: nothing more is sent, whoever asks again.
+    for _ in 0..2 {
+        let (_, answer) = cloud
+            .call(&vercels_own(), Method::DELETE, &path, json!({}))
+            .await?;
+        assert_eq!(answer, json!({ "finalized": true }));
+    }
+    cloud.run("Marketplace:VercelBilling").await?;
+    assert!(cloud.asked().is_empty());
+
+    // Nothing was ever added: done with at once.
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET "installationId" = 'icfg_before'"#)
+        .await?;
+    cloud
+        .change(r#"DELETE FROM "MarketplaceUsageReport""#)
+        .await?;
+    cloud
+        .change(r#"DELETE FROM "MarketplaceSubscription""#)
+        .await?;
+    let never_installed = json!({ "installationId": INSTALLATION });
+    let status = cloud
+        .webhook("integration-configuration.removed", never_installed)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    cloud.install().await?;
+    let removed = json!({ "configuration": { "id": INSTALLATION } });
+    cloud
+        .webhook("integration-configuration.removed", removed)
+        .await?;
+    assert_eq!(cloud.installation().await?["status"], json!("Deleted"));
+    assert!(cloud.asked().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_final_invoice_vercel_does_not_take_is_tried_for_a_day() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    cloud.vercel.answer(503, "try later");
+    let path = format!("installations/{INSTALLATION}");
+    cloud
+        .call(&vercels_own(), Method::DELETE, &path, json!({}))
+        .await?;
+    // The uninstall goes on after the answer: its projects are deleted first, which a busy
+    // database may take a while for.
+    let mut installation = Value::Null;
+    for _ in 0..1200 {
+        installation = cloud.installation().await?;
+        if installation["lastBillingError"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let error = installation["lastBillingError"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(error.contains("HTTP 503"), "{installation}");
+    assert_eq!(installation["status"], json!("DeletePending"));
+    assert_eq!(cloud.purchase(&shop).await?["status"], json!("Cancelled"));
+    // It is not installed again meanwhile, nor is the installation billed as one in use.
+    let body = json!({ "credentials": { "access_token": "t" } });
+    let (status, _) = cloud.call(&adas(), Method::PUT, &path, body).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // Each hour the job tries again, until Vercel's 24 hours are over.
+    cloud.asked();
+    cloud.vercel.answer(503, "try later");
+    assert!(cloud.run("Marketplace:VercelBilling").await.is_err());
+    assert_eq!(cloud.asked().len(), 1);
+    cloud
+        .change(
+            r#"UPDATE "VercelMarketplaceInstallation"
+               SET "deleteRequestedAt" = NOW() - INTERVAL '24 hours'"#,
+        )
+        .await?;
+    cloud.vercel.answer(503, "try later");
+    cloud.run("Marketplace:VercelBilling").await?;
+    assert_eq!(cloud.installation().await?["status"], json!("Deleted"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resource_the_team_deletes_is_billed_to_the_end_and_its_project_goes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    // Out of its trial, half an hour since its last report.
+    cloud
+        .change(
+            r#"UPDATE "MarketplaceSubscription" SET "usageReportedUntil" = NOW() - INTERVAL '30 minutes'"#,
+        )
+        .await?;
+    cloud
+        .change(r#"UPDATE "Project" SET "trialEndsAt" = NULL"#)
+        .await?;
+    let id = shop["id"].as_str().ok_or("an ID")?;
+    let path = format!("installations/{INSTALLATION}/resources/{id}");
+    let (status, answer) = cloud
+        .call(&adas(), Method::DELETE, &path, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    let purchase = cloud.purchase(&shop).await?;
+    assert_eq!(purchase["status"], json!("Cancelled"));
+    assert_eq!(purchase["externalState"], json!("deleted"));
+    assert_eq!(purchase["projectId"], Value::Null);
+    // Its last half hour is billed, before its project went.
+    let last = cloud.row("MarketplaceUsageReport", "true").await?;
+    assert_eq!(last["status"], json!("Reported"), "{last}");
+    assert_eq!(last["breakdown"]["isFinal"], json!(true), "{last}");
+    assert_eq!(
+        cloud.row("Project", r#""deletedAt" IS NULL"#).await?,
+        Value::Null
+    );
+    // Deleted again: there is nothing left to do.
+    let (status, _) = cloud
+        .call(&adas(), Method::DELETE, &path, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let reports: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "MarketplaceUsageReport""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(reports, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn projects_left_behind_by_ended_resources_go_with_the_next_run() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    let blog = cloud.add("Blog", "").await?;
+    // As when the process stopped between ending the purchase and deleting the project; somebody
+    // deleted the other one in OneUptime.
+    cloud
+        .change(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled'"#)
+        .await?;
+    sqlx::query(r#"UPDATE "Project" SET "deletedAt" = NOW() WHERE _id::text = $1"#)
+        .bind(cloud.purchase(&blog).await?["projectId"].as_str())
+        .execute(&pool)
+        .await?;
+    cloud.run("Marketplace:VercelBilling").await?;
+    for resource in [&shop, &blog] {
+        assert_eq!(cloud.purchase(resource).await?["projectId"], Value::Null);
+    }
+    assert_eq!(
+        cloud.row("Project", r#""deletedAt" IS NULL"#).await?,
+        Value::Null
+    );
+
+    // One that cannot be deleted now does not stop the run; it goes with a later one.
+    let news = cloud.add("News", "").await?;
+    cloud
+        .change(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled'"#)
+        .await?;
+    // Nor does a run out of time delete it.
+    let over = JobDeadline::none();
+    over.end(DeadlineReason::Timeout("time is up".to_string()));
+    cloud.run_until("Marketplace:VercelBilling", over).await?;
+    assert!(cloud.purchase(&news).await?["projectId"].is_string());
+    cloud
+        .change(
+            r#"CREATE FUNCTION keep() RETURNS trigger AS $$
+               BEGIN RAISE EXCEPTION 'not now'; END $$ LANGUAGE plpgsql"#,
+        )
+        .await?;
+    cloud
+        .change(
+            r#"CREATE TRIGGER keep BEFORE DELETE ON "Project" FOR EACH ROW EXECUTE FUNCTION keep()"#,
+        )
+        .await?;
+    cloud.run("Marketplace:VercelBilling").await?;
+    assert!(cloud.purchase(&news).await?["projectId"].is_string());
+    cloud.change(r#"DROP TRIGGER keep ON "Project""#).await?;
+    cloud.run("Marketplace:VercelBilling").await?;
+    assert_eq!(cloud.purchase(&news).await?["projectId"], Value::Null);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unpaid_invoice_suspends_a_teams_projects_until_it_is_paid() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    let of_the_team =
+        json!({ "installationId": INSTALLATION, "invoiceId": "inv_1", "amount": "7.00" });
+    let told = format!("/v1/installations/{INSTALLATION}/events");
+    let project = format!(
+        "_id = '{}'",
+        cloud.purchase(&shop).await?["projectId"]
+            .as_str()
+            .ok_or("a project")?
+    );
+    for (event, status, on_vercel, billing) in [
+        (
+            "marketplace.invoice.overdue",
+            "Suspended",
+            "suspended",
+            "unpaid",
+        ),
+        ("marketplace.invoice.paid", "Active", "ready", "active"),
+    ] {
+        // Sent twice, as webhooks are: the second changes nothing.
+        for times in [1, 0] {
+            let delivered = cloud.webhook(event, of_the_team.clone()).await?;
+            assert_eq!(delivered, StatusCode::OK);
+            let asked = cloud.asked();
+            assert_eq!(asked.len(), times);
+            for seen in asked {
+                assert_eq!(seen.uri, told);
+                assert_eq!(
+                    seen.json(),
+                    json!({ "event": { "type": "resource.updated", "resourceId": shop["id"] } })
+                );
+            }
+        }
+        assert_eq!(cloud.purchase(&shop).await?["status"], json!(status));
+        let row = cloud.row("Project", &project).await?;
+        assert_eq!(row["paymentProviderSubscriptionStatus"], json!(billing));
+        let path = format!(
+            "installations/{INSTALLATION}/resources/{}",
+            shop["id"].as_str().unwrap_or_default()
+        );
+        let (_, read) = cloud
+            .call(&vercels_own(), Method::GET, &path, json!({}))
+            .await?;
+        assert_eq!(read["status"], json!(on_vercel));
+    }
+    // Vercel not reached, or the installation gone: the project's state is kept all the same.
+    cloud.vercel.answer(500, "no");
+    cloud
+        .webhook("marketplace.invoice.overdue", of_the_team.clone())
+        .await?;
+    assert_eq!(cloud.purchase(&shop).await?["status"], json!("Suspended"));
+    cloud
+        .change(r#"DELETE FROM "VercelMarketplaceInstallation""#)
+        .await?;
+    cloud
+        .webhook("marketplace.invoice.paid", of_the_team.clone())
+        .await?;
+    assert_eq!(cloud.purchase(&shop).await?["status"], json!("Active"));
+
+    // Anything else is acknowledged.
+    for (event, payload) in [
+        ("marketplace.invoice.notpaid", of_the_team.clone()),
+        ("marketplace.invoice.refunded", of_the_team.clone()),
+        ("marketplace.invoice.created", of_the_team.clone()),
+        ("marketplace.invoice.paid", json!({})),
+    ] {
+        assert_eq!(cloud.webhook(event, payload).await?, StatusCode::OK);
+    }
+    // Not Vercel's, or not a webhook.
+    let body = json!({ "type": "marketplace.invoice.overdue", "payload": of_the_team }).to_string();
+    let (status, _) = cloud.deliver("00ff", body).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let body = json!({ "payload": {} }).to_string();
+    let signature = sign_vercel_webhook(body.as_bytes(), CLIENT_SECRET)?;
+    let (status, _) = cloud.deliver(&signature, body).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn someone_who_leaves_the_team_leaves_its_projects_unless_nobody_else_owns_them() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    let project = cloud.purchase(&shop).await?["projectId"].clone();
+    let mut grace = adas();
+    grace["user_email"] = json!("grace@acme.test");
+    let path = format!("installations/{INSTALLATION}/resources");
+    let body = json!({ "name": "Blog", "productId": "iap_oneuptime", "billingPlanId": "free" });
+    cloud.call(&grace, Method::POST, &path, body).await?;
+    // Grace is a member of Ada's project, and Ada an owner of it alone.
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (version, "teamId", "projectId", "userId")
+           SELECT 1, t._id, t."projectId", u._id FROM "Team" t, "User" u
+           WHERE t."projectId"::text = $1 AND t.name = 'Members'"#,
+    )
+    .bind(project.as_str())
+    .execute(&pool)
+    .await?;
+    let teams = |email: &'static str| {
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT t.name FROM "TeamMember" m JOIN "Team" t ON t._id = m."teamId"
+               JOIN "User" u ON u._id = m."userId"
+               WHERE u.email = $1 AND m."projectId"::text = $2 AND m."deletedAt" IS NULL
+               ORDER BY t.name"#,
+        )
+        .bind(email)
+        .bind(project.as_str().unwrap_or_default().to_string())
+        .fetch_all(&pool)
+    };
+    let left =
+        |email: &str| json!({ "installationId": INSTALLATION, "role": "NONE", "userEmail": email });
+    for (payload, adas_teams, graces_teams) in [
+        (
+            json!({ "installationId": INSTALLATION, "role": "MEMBER", "userEmail": "grace@acme.test" }),
+            vec!["Members", "Owners"],
+            vec!["Members"],
+        ),
+        (
+            left("not an address"),
+            vec!["Members", "Owners"],
+            vec!["Members"],
+        ),
+        (left("Grace@acme.test"), vec!["Members", "Owners"], vec![]),
+        (left("ada@acme.test"), vec!["Owners"], vec![]),
+    ] {
+        let status = cloud.webhook("marketplace.member.changed", payload).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(teams("ada@acme.test").await?, adas_teams);
+        assert_eq!(teams("grace@acme.test").await?, graces_teams);
+    }
+    Ok(())
+}
+
+/// A trigger that refuses every change of `action` to `table`.
+async fn refuse(cloud: &Cloud, action: &str, table: &str) -> TestResult {
+    cloud
+        .change(
+            r#"CREATE OR REPLACE FUNCTION refused() RETURNS trigger AS $$
+               BEGIN RAISE EXCEPTION 'refused'; END $$ LANGUAGE plpgsql"#,
+        )
+        .await?;
+    let sql = format!(
+        r#"CREATE TRIGGER refused BEFORE {action} ON "{table}" FOR EACH ROW EXECUTE FUNCTION refused()"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&cloud.pool)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lock_valkey_cannot_give_bills_nobody_and_fails_the_run() -> TestResult {
+    use fred::interfaces::ClientLike;
+    let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
+        return Ok(());
+    };
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // Valkey not reached.
+    let client = fred::types::Builder::from_config(fred::types::config::Config::from_url(&url)?)
+        .with_performance_config(|performance| {
+            performance.default_command_timeout = Duration::from_millis(300);
+        })
+        .build()?;
+    client.init().await?;
+    client.quit().await?;
+    let cloud = Cloud::made(&pool, &settings(), Arc::new(Semaphore::new(client)), None).await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    let failed = cloud.run("Marketplace:VercelBilling").await;
+    let said = failed.err().ok_or("billed")?.to_string();
+    assert!(said.contains("could not be asked for"), "{said}");
+    assert!(cloud.asked().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_installation_no_longer_as_a_run_found_it_is_left_alone() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    let billing = cloud.provider.billing();
+    let found = billing
+        .find_installation(INSTALLATION)
+        .await?
+        .ok_or("installed")?;
+    // An uninstall to finish, of a team still installed: nothing is done.
+    billing.finish_deletion(&found).await?;
+    assert_eq!(cloud.installation().await?["status"], json!("Active"));
+    // Nor is a team that is gone billed.
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET "deletedAt" = NOW()"#)
+        .await?;
+    billing.bill_installation(&found).await?;
+    assert!(cloud.asked().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_billing_cannot_write_down_fails_the_run_and_is_said() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    refuse(&cloud, "UPDATE", "VercelMarketplaceInstallation").await?;
+    // The running totals are sent; when they were, and why the run failed, cannot be kept.
+    assert!(cloud.run("Marketplace:VercelBilling").await.is_err());
+    assert_eq!(cloud.asked().len(), 1);
+    assert_eq!(cloud.installation().await?["lastBillingError"], Value::Null);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resource_deleted_ends_whatever_cannot_be_turned_off() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    let blog = cloud.add("Blog", "").await?;
+    // The shop's key cannot be turned off; the blog's row never said which key it has, and is
+    // suspended, its invoice unpaid: it is not billed again.
+    refuse(&cloud, "UPDATE", "TelemetryIngestionKey").await?;
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription" SET details = NULL, status = 'Suspended'
+           WHERE "externalSubscriptionId" = $1"#,
+    )
+    .bind(blog["id"].as_str())
+    .execute(&pool)
+    .await?;
+    for resource in [&shop, &blog] {
+        let id = resource["id"].as_str().ok_or("an ID")?;
+        let path = format!("installations/{INSTALLATION}/resources/{id}");
+        let (status, answer) = cloud
+            .call(&adas(), Method::DELETE, &path, json!({}))
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let purchase = cloud.purchase(resource).await?;
+        assert_eq!(purchase["status"], json!("Cancelled"));
+        assert_eq!(purchase["projectId"], Value::Null);
+    }
+    // Only the shop's last hour is billed.
+    let reports: Vec<String> = sqlx::query_scalar(
+        r#"SELECT s."externalSubscriptionId" FROM "MarketplaceUsageReport" r
+           JOIN "MarketplaceSubscription" s ON s._id = r."marketplaceSubscriptionId""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        reports.iter().all(|resource| shop["id"] == json!(resource)),
+        "{reports:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_uninstall_invoiced_past_now_sends_no_final_invoice() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    cloud
+        .change(
+            r#"UPDATE "VercelMarketplaceInstallation" SET "invoicedUntil" = NOW() + INTERVAL '1 hour'"#,
+        )
+        .await?;
+    let path = format!("installations/{INSTALLATION}");
+    cloud
+        .call(&vercels_own(), Method::DELETE, &path, json!({}))
+        .await?;
+    until(&cloud, "Deleted").await?;
+    let asked: Vec<String> = cloud.asked().into_iter().map(|seen| seen.uri).collect();
+    assert_eq!(
+        asked,
+        [format!("/v1/installations/{INSTALLATION}/billing/finalize")]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn vercel_not_reached_fails_the_run_and_says_so_on_the_team() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let closed = fake_marketplace::closed_origin().await?;
+    let cloud = Cloud::made(
+        &pool,
+        &settings(),
+        Arc::new(Semaphore::in_process()),
+        Some(closed),
+    )
+    .await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    assert!(cloud.run("Marketplace:VercelBilling").await.is_err());
+    let error = cloud.installation().await?["lastBillingError"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        error.starts_with("Vercel could not be reached: "),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// What OneUptime Cloud's billing hooks run with, calling Vercel at `vercel_at`.
+fn hook_runtime(cloud: &Cloud, vercel_at: &str) -> Arc<BillingHookRuntimeCell> {
+    let env = EnvSource::from_pairs(settings());
+    let access = VercelHookAccess {
+        api: VercelMarketplaceApi::new(marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT))
+            .with_base_url(vercel_at),
+        encryption_secret: SECRET.to_string(),
+        previous_encryption_secret: None,
+    };
+    assert!(!format!("{access:?}").contains(SECRET));
+    Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(cloud.pool.clone()),
+        provider: None,
+        cache: None,
+        semaphore: Arc::clone(&cloud.semaphore),
+        plans: subscription_plans_from_env(&env),
+        marketplace_adapters: Arc::default(),
+        vercel: Some(Arc::new(access)),
+    }))
+}
+
+/// OneUptime Cloud's records' service with its billing hooks, calling Vercel at `vercel_at`.
+fn deleting_service(cloud: &Cloud, vercel_at: &str) -> Fallible<PgService> {
+    let mut hooks = PgHookRegistry::new();
+    register_billing_model_hooks(&mut hooks, hook_runtime(cloud, vercel_at))?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(cloud.pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+/// Deletes the project `purchase` pays for, as the Dashboard's delete reaches the service.
+async fn delete_project_of(service: &PgService, purchase: &Value) -> TestResult {
+    let table = find_table("Project").ok_or("the Project table")?;
+    let mut query = serde_json::Map::new();
+    query.insert("_id".to_string(), purchase["projectId"].clone());
+    service
+        .delete_by(table, DeleteBy::new(query, InteractionProps::root()))
+        .await?;
+    Ok(())
+}
+
+/// A resource's project deleted in OneUptime: the resource is deleted on Vercel with the
+/// installation's token - which takes its environment variables out of the connected
+/// projects - its purchase is Cancelled and its connected projects forgotten
+/// (`VercelMarketplaceResources.onProjectDeleted`). One Vercel will not delete is left to the
+/// team's dashboard, and one ended already is not sent again.
+#[tokio::test]
+async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Production", "key-deleted").await?;
+    let purchase = cloud.purchase(&resource).await?;
+    sqlx::query(
+        r#"INSERT INTO "VercelMarketplaceConnection" (_id, version, "marketplaceSubscriptionId",
+               "projectId", "vercelProjectId")
+           VALUES ($1, 1, $2::uuid, $3::uuid, 'prj_web')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(purchase["_id"].as_str())
+    .bind(purchase["projectId"].as_str())
+    .execute(&pool)
+    .await?;
+    let service = deleting_service(&cloud, &cloud.vercel.serve().await?)?;
+    // Installing and adding a resource ask Vercel nothing: what it is asked from here on is
+    // the delete's.
+    assert!(cloud.asked().is_empty());
+    cloud.vercel.answer(204, "");
+
+    delete_project_of(&service, &purchase).await?;
+
+    let asked = cloud.asked();
+    let resource_id = resource["id"].as_str().ok_or("a resource ID")?;
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].method, "DELETE");
+    assert_eq!(
+        asked[0].uri,
+        format!("/v1/installations/{INSTALLATION}/resources/{resource_id}")
+    );
+    assert_eq!(
+        asked[0].header("authorization"),
+        format!("Bearer {ACCESS_TOKEN}")
+    );
+    let ended = cloud.purchase(&resource).await?;
+    assert_eq!(
+        (
+            &ended["status"],
+            &ended["externalState"],
+            &ended["projectId"]
+        ),
+        (&json!("Cancelled"), &json!("project-deleted"), &Value::Null)
+    );
+    let connections: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "VercelMarketplaceConnection" WHERE "marketplaceSubscriptionId" = $1::uuid"#,
+    )
+    .bind(purchase["_id"].as_str())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(connections, 0);
+
+    // Vercel refuses: the project is deleted all the same, and the team deletes it there.
+    let refused = cloud.add("Staging", "key-refused").await?;
+    let refused_purchase = cloud.purchase(&refused).await?;
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
+    cloud
+        .vercel
+        .answer_json(500, json!({ "error": { "code": "internal" } }));
+    delete_project_of(&service, &refused_purchase).await?;
+    assert_eq!(cloud.asked().len(), 1);
+    assert_eq!(
+        cloud.purchase(&refused).await?["status"],
+        json!("Cancelled")
+    );
+
+    // Vercel no longer has it: it is gone already, and the project is deleted all the same.
+    let gone = cloud.add("Gone", "key-gone").await?;
+    let gone_purchase = cloud.purchase(&gone).await?;
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
+    cloud
+        .vercel
+        .answer_json(404, json!({ "error": { "code": "not_found" } }));
+    delete_project_of(&service, &gone_purchase).await?;
+    assert_eq!(cloud.asked().len(), 1);
+    assert_eq!(cloud.purchase(&gone).await?["status"], json!("Cancelled"));
+
+    // Ended by Vercel already: nothing is sent.
+    let ended_by_vercel = cloud.add("Preview", "key-ended").await?;
+    let ended_purchase = cloud.purchase(&ended_by_vercel).await?;
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled' WHERE _id = $1::uuid"#,
+    )
+    .bind(ended_purchase["_id"].as_str())
+    .execute(&pool)
+    .await?;
+    delete_project_of(&service, &ended_purchase).await?;
+    assert!(cloud.asked().is_empty());
+
+    // Its connected projects cannot be forgotten: said, and the project is deleted all the
+    // same.
+    let unforgotten = cloud.add("Edge", "key-unforgotten").await?;
+    let unforgotten_purchase = cloud.purchase(&unforgotten).await?;
+    sqlx::query(
+        r#"INSERT INTO "VercelMarketplaceConnection" (_id, version, "marketplaceSubscriptionId",
+               "projectId", "vercelProjectId")
+           VALUES ($1, 1, $2::uuid, $3::uuid, 'prj_edge')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(unforgotten_purchase["_id"].as_str())
+    .bind(unforgotten_purchase["projectId"].as_str())
+    .execute(&pool)
+    .await?;
+    refuse(&cloud, "DELETE", "VercelMarketplaceConnection").await?;
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
+    delete_project_of(&service, &unforgotten_purchase).await?;
+    assert!(cloud.asked().is_empty());
+    let left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Project" WHERE _id = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(unforgotten_purchase["projectId"].as_str())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(left, 0, "the project is deleted");
+
+    // An installation without a token it can be called with: nothing is sent.
+    let tokenless = cloud.add("Docs", "key-tokenless").await?;
+    let tokenless_purchase = cloud.purchase(&tokenless).await?;
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET "accessToken" = NULL"#)
+        .await?;
+    delete_project_of(&service, &tokenless_purchase).await?;
+    assert!(cloud.asked().is_empty());
+    assert_eq!(
+        cloud.purchase(&tokenless).await?["status"],
+        json!("Cancelled")
+    );
+    Ok(())
+}
+
+/// The Vercel plan of `resource`'s purchase.
+async fn plan_of(cloud: &Cloud, resource: &Value) -> Fallible<Value> {
+    Ok(cloud.purchase(resource).await?["externalPlanId"].clone())
+}
+
+/// A resource's project moved to another plan in OneUptime (Change Plan, which tells the
+/// marketplace billing): the purchase's plan follows, and Vercel is told the resource changed,
+/// so the team's dashboard shows the new plan (`VercelMarketplaceResources.onPlanChanged`). The
+/// same plan again, a plan Vercel does not sell, another marketplace's project and an ended
+/// resource send nothing; Vercel not taking the news moves the plan all the same.
+#[tokio::test]
+async fn a_resource_whose_project_changes_plan_changes_plan_on_vercel() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Production", "key-plan").await?;
+    let resource_id = resource["id"].as_str().ok_or("a resource ID")?;
+    let purchase = cloud.purchase(&resource).await?;
+    assert_eq!(purchase["externalPlanId"], json!("growth"));
+    let project = Uuid::parse_str(purchase["projectId"].as_str().ok_or("a project")?)?;
+    let runtime = hook_runtime(&cloud, &cloud.vercel.serve().await?);
+    let changes = MarketplacePlanChanges::new(Arc::clone(&runtime));
+    assert!(
+        cloud.asked().is_empty(),
+        "adding a resource asks Vercel nothing"
+    );
+
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_free_monthly")
+        .await;
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("free"));
+    let asked = cloud.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        (asked[0].method.as_str(), asked[0].uri.as_str()),
+        (
+            "POST",
+            format!("/v1/installations/{INSTALLATION}/events").as_str()
+        )
+    );
+    assert_eq!(
+        asked[0].json(),
+        json!({ "event": { "type": "resource.updated", "resourceId": resource_id } })
+    );
+    assert_eq!(
+        asked[0].header("authorization"),
+        format!("Bearer {ACCESS_TOKEN}")
+    );
+
+    // The same plan, yearly, is the same plan on Vercel; Enterprise is priced by agreement and
+    // not sold there; an AWS purchase's project needs no telling.
+    for (marketplace, plan) in [
+        ("Vercel", "price_free_yearly"),
+        ("Vercel", "price_enterprise_monthly"),
+        ("AWS", "price_growth_monthly"),
+    ] {
+        changes
+            .after_marketplace_plan_change(project, marketplace, plan)
+            .await;
+        assert!(cloud.asked().is_empty(), "{marketplace} {plan}");
+        assert_eq!(plan_of(&cloud, &resource).await?, json!("free"));
+    }
+
+    // Vercel does not take the news: the resource's plan moves all the same.
+    cloud
+        .vercel
+        .answer_json(500, json!({ "error": { "code": "internal" } }));
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_growth_monthly")
+        .await;
+    assert_eq!(cloud.asked().len(), 1);
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("growth"));
+
+    // An ended resource keeps its plan; nor is anything changed while billing is off.
+    let mut off = runtime.get();
+    off.is_billing_enabled = false;
+    runtime.set(off);
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_free_monthly")
+        .await;
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("growth"));
+    let mut on = runtime.get();
+    on.is_billing_enabled = true;
+    runtime.set(on);
+    // The database will not take the new plan: said in the log, and Vercel is told nothing.
+    refuse(&cloud, "UPDATE", "MarketplaceSubscription").await?;
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_free_monthly")
+        .await;
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("growth"));
+    assert!(cloud.asked().is_empty());
+    cloud
+        .change(r#"DROP TRIGGER refused ON "MarketplaceSubscription""#)
+        .await?;
+    cloud
+        .change(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled'"#)
+        .await?;
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_free_monthly")
+        .await;
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("growth"));
+    assert!(cloud.asked().is_empty());
+    Ok(())
+}
+
+/// How many records of `table` a project has.
+async fn count_in(cloud: &Cloud, table: &str, project: &Value) -> Fallible<i64> {
+    let sql = format!(r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1::uuid"#);
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(project.as_str())
+        .fetch_one(&cloud.pool)
+        .await?)
+}
+
+/// A resource is added with its status page (`createStatusPage`, on unless turned off): a
+/// public page named after it, made as the Dashboard makes one - with the recommended colours
+/// of its uptime bars - by the person who added it, and kept on the resource, so a provisioning
+/// Vercel sends again makes no second one. Turned off, none is made.
+#[tokio::test]
+async fn a_resource_is_added_with_its_public_status_page() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let settings_left_out = json!({ "monitorProductionDomains": true });
+    let shop = cloud
+        .add_with("Shop", "key-page", settings_left_out.clone())
+        .await?;
+    let purchase = cloud.purchase(&shop).await?;
+    let project = &purchase["projectId"];
+    let page_id = purchase["details"]["statusPageId"]
+        .as_str()
+        .ok_or("the resource's status page")?;
+    let page = cloud
+        .row("StatusPage", &format!("_id = '{page_id}'"))
+        .await?;
+    assert_eq!(
+        (
+            &page["name"],
+            &page["pageTitle"],
+            &page["isPublicStatusPage"],
+            &page["projectId"],
+            &page["createdByUserId"],
+        ),
+        (
+            &json!("Shop"),
+            &json!("Shop"),
+            &json!(true),
+            project,
+            &purchase["linkedByUserId"],
+        )
+    );
+    let rules: Vec<(f64, String)> = sqlx::query_as(
+        r#"SELECT "uptimePercentGreaterThanOrEqualTo"::float8, "barColor"
+           FROM "StatusPageHistoryChartBarColorRule"
+           WHERE "statusPageId" = $1::uuid ORDER BY "order""#,
+    )
+    .bind(page_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        rules,
+        vec![
+            (100.0, "#22c55e".to_string()),
+            (99.0, "#fde047".to_string()),
+            (95.0, "#c2410c".to_string()),
+            (0.0, "#7f1d1d".to_string()),
+        ]
+    );
+
+    // Vercel sends the provisioning again: the same resource, still one page.
+    let again = cloud
+        .add_with("Shop", "key-page", settings_left_out)
+        .await?;
+    assert_eq!(again["id"], shop["id"]);
+    assert_eq!(count_in(&cloud, "StatusPage", project).await?, 1);
+
+    // Turned off: the resource is added without one.
+    let blog = cloud
+        .add_with("Blog", "key-blog", json!({ "createStatusPage": "false" }))
+        .await?;
+    let without = cloud.purchase(&blog).await?;
+    assert_eq!(without["details"]["statusPageId"], Value::Null);
+    assert_eq!(
+        count_in(&cloud, "StatusPage", &without["projectId"]).await?,
+        0
+    );
+
+    // A page the records will not make: said in the log, and the resource is added all the
+    // same.
+    refuse(&cloud, "INSERT", "StatusPage").await?;
+    let docs = cloud.add_with("Docs", "key-docs", json!({})).await?;
+    assert!(docs["secrets"].is_array(), "{docs}");
+    let unmade = cloud.purchase(&docs).await?;
+    assert_eq!(unmade["status"], json!("Active"));
+    assert_eq!(unmade["details"]["statusPageId"], Value::Null);
+    Ok(())
+}
+
+/// While Status Pages is switched off on the server, a resource is added without its status
+/// page, and the log says why.
+#[tokio::test]
+async fn a_resource_added_while_status_pages_are_off_has_no_status_page() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let mut off = settings();
+    off.push(("SERVER_PRODUCTS", "monitors"));
+    let cloud = Cloud::with_records(&pool, &off).await?;
+    cloud.install().await?;
+    let shop = cloud.add_with("Shop", "key-off", json!({})).await?;
+    assert!(shop["secrets"].is_array(), "{shop}");
+    let purchase = cloud.purchase(&shop).await?;
+    assert_eq!(purchase["status"], json!("Active"));
+    assert_eq!(purchase["details"]["statusPageId"], Value::Null);
+    assert_eq!(
+        count_in(&cloud, "StatusPage", &purchase["projectId"]).await?,
+        0
+    );
+    Ok(())
+}
+
+/// Vercel says the Vercel project `project` (`name`) was connected to `resource`, with its
+/// production domain when it has one.
+async fn connect(
+    cloud: &Cloud,
+    resource: &Value,
+    project: &str,
+    name: &str,
+    domain: Option<&str>,
+) -> Fallible<StatusCode> {
+    let mut payload = json!({
+        "installationId": INSTALLATION,
+        "resourceId": resource["id"],
+        "project": { "id": project, "name": name },
+    });
+    if let Some(domain) = domain {
+        payload["productionDomain"] = json!(domain);
+    }
+    cloud
+        .webhook("integration-resource.project-connected", payload)
+        .await
+}
+
+/// The connected project's row, as JSON (`Value::Null` when there is none).
+async fn connection_of(cloud: &Cloud, project: &str) -> Fallible<Value> {
+    let condition = format!(r#""vercelProjectId" = '{project}'"#);
+    cloud.row("VercelMarketplaceConnection", &condition).await
+}
+
+/// The project's monitors that are not deleted, by name.
+async fn monitors_in(cloud: &Cloud, project: &Value) -> Fallible<Vec<Value>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT to_jsonb(m) FROM "Monitor" m
+           WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL ORDER BY name"#,
+    )
+    .bind(project.as_str())
+    .fetch_all(&cloud.pool)
+    .await?)
+}
+
+/// A Vercel project connected to a resource gets a website monitor of its production domain,
+/// made as the Dashboard makes one, and put on the resource's status page; the same webhook
+/// sent again makes no second one, and disconnecting the project deletes its monitor
+/// (`VercelMarketplaceMonitors.onProjectConnected`, `onProjectDisconnected`).
+#[tokio::test]
+async fn a_connected_projects_production_domain_is_watched_on_the_status_page() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let shop = cloud.add_with("Shop", "key-shop", json!({})).await?;
+    let purchase = cloud.purchase(&shop).await?;
+    let project = purchase["projectId"].clone();
+    let page = purchase["details"]["statusPageId"].clone();
+    assert!(page.is_string(), "{purchase}");
+
+    let status = connect(
+        &cloud,
+        &shop,
+        "prj_web",
+        "web",
+        Some(" HTTPS://Web.Acme.Test/ "),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let connection = connection_of(&cloud, "prj_web").await?;
+    assert_eq!(
+        (
+            &connection["productionDomain"],
+            &connection["vercelProjectName"],
+            &connection["projectId"],
+            &connection["marketplaceSubscriptionId"],
+        ),
+        (
+            &json!("web.acme.test"),
+            &json!("web"),
+            &project,
+            &purchase["_id"]
+        )
+    );
+    let monitors = monitors_in(&cloud, &project).await?;
+    assert_eq!(monitors.len(), 1, "{monitors:?}");
+    let monitor = &monitors[0];
+    assert_eq!(monitor["_id"], connection["monitorId"]);
+    assert_eq!(
+        (
+            &monitor["name"],
+            &monitor["monitorType"],
+            &monitor["description"]
+        ),
+        (
+            &json!("web"),
+            &json!("Website"),
+            &json!(
+                "The production domain of the Vercel project web, watched from Vercel Marketplace."
+            )
+        )
+    );
+    let steps = monitor["monitorSteps"].to_string();
+    assert!(steps.contains("https://web.acme.test"), "{steps}");
+    assert!(steps.contains("Check if web is online"), "{steps}");
+    let shown = cloud
+        .row(
+            "StatusPageResource",
+            &format!(
+                r#""monitorId" = '{}'"#,
+                monitor["_id"].as_str().unwrap_or_default()
+            ),
+        )
+        .await?;
+    assert_eq!(
+        (
+            &shown["statusPageId"],
+            &shown["displayName"],
+            &shown["showCurrentStatus"],
+            &shown["showUptimePercent"],
+            &shown["showStatusHistoryChart"],
+        ),
+        (
+            &page,
+            &json!("web"),
+            &json!(true),
+            &json!(true),
+            &json!(true)
+        )
+    );
+
+    // Sent again, with the name Vercel gives now: the same connection, the same monitor.
+    connect(&cloud, &shop, "prj_web", "web-app", None).await?;
+    let again = connection_of(&cloud, "prj_web").await?;
+    assert_eq!(
+        (
+            &again["_id"],
+            &again["monitorId"],
+            &again["vercelProjectName"],
+            &again["productionDomain"]
+        ),
+        (
+            &connection["_id"],
+            &connection["monitorId"],
+            &json!("web-app"),
+            &json!("web.acme.test")
+        )
+    );
+    assert_eq!(monitors_in(&cloud, &project).await?.len(), 1);
+    assert!(cloud.asked().is_empty(), "nothing is asked of Vercel");
+
+    // Disconnected: its monitor is deleted and the connection forgotten - and again, or for a
+    // resource that is not this server's, nothing happens.
+    let disconnected = json!({
+        "installationId": INSTALLATION,
+        "resourceId": shop["id"],
+        "project": { "id": "prj_web" },
+    });
+    for payload in [
+        disconnected.clone(),
+        disconnected,
+        json!({ "installationId": INSTALLATION, "resourceId": "elsewhere", "projectId": "prj_web" }),
+    ] {
+        let status = cloud
+            .webhook("integration-resource.project-disconnected", payload)
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert!(monitors_in(&cloud, &project).await?.is_empty());
+    assert_eq!(connection_of(&cloud, "prj_web").await?, Value::Null);
+    Ok(())
+}
+
+/// A project connected before its first production deployment has no domain yet: its monitor
+/// is made at that deployment, from the domains Vercel lists for the project
+/// (`onProductionDeployment`, `getProductionDomain`). A preview, a deployment of another
+/// installation's project, and Vercel not answering make none; one made already is not made
+/// again.
+#[tokio::test]
+async fn a_project_without_a_domain_is_watched_from_its_first_production_deployment() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "key-deploy").await?;
+    let project = cloud.purchase(&shop).await?["projectId"].clone();
+    connect(&cloud, &shop, "prj_shop", "shop", None).await?;
+    assert_eq!(
+        connection_of(&cloud, "prj_shop").await?["productionDomain"],
+        Value::Null
+    );
+    assert!(monitors_in(&cloud, &project).await?.is_empty());
+
+    let deployed = |kind: &'static str, payload: Value| cloud.webhook(kind, payload);
+    // A preview, and a production deployment Vercel says is another installation's.
+    deployed(
+        "deployment.ready",
+        json!({ "target": "preview", "project": { "id": "prj_shop" } }),
+    )
+    .await?;
+    deployed(
+        "deployment.succeeded",
+        json!({ "target": "production", "project": { "id": "prj_shop" },
+                "integrations": [{ "installationId": "icfg_other" }] }),
+    )
+    .await?;
+    assert!(cloud.asked().is_empty());
+
+    // Vercel does not answer: said in the log, and the next deployment tries again.
+    cloud.vercel.answer(503, "try later");
+    let production = json!({
+        "target": "production",
+        "project": { "id": "prj_shop" },
+        "integrations": [{ "installationId": INSTALLATION,
+                           "resources": [{ "externalResourceId": shop["id"] }] }],
+    });
+    assert_eq!(
+        deployed("deployment.succeeded", production.clone()).await?,
+        StatusCode::OK
+    );
+    assert_eq!(cloud.asked().len(), 1);
+    assert!(monitors_in(&cloud, &project).await?.is_empty());
+
+    cloud.vercel.answer_json(
+        200,
+        json!({ "domains": [
+            { "name": "shop.vercel.app", "verified": true },
+            { "name": "Shop.Acme.Test", "verified": true },
+        ] }),
+    );
+    deployed("deployment.succeeded", production).await?;
+    let asked = cloud.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "GET");
+    assert_eq!(
+        asked[0].uri,
+        "/v9/projects/prj_shop/domains?production=true&verified=true&redirects=false&order=ASC&limit=100"
+    );
+    assert_eq!(
+        asked[0].header("authorization"),
+        format!("Bearer {ACCESS_TOKEN}")
+    );
+    assert_eq!(
+        connection_of(&cloud, "prj_shop").await?["productionDomain"],
+        json!("shop.acme.test")
+    );
+    let monitors = monitors_in(&cloud, &project).await?;
+    assert_eq!(monitors.len(), 1);
+    assert!(monitors[0]["monitorSteps"]
+        .to_string()
+        .contains("https://shop.acme.test"));
+
+    // Promoted again: watched already, and Vercel is not asked.
+    deployed(
+        "deployment.promoted",
+        json!({ "project": { "id": "prj_shop" }, "installationIds": [INSTALLATION] }),
+    )
+    .await?;
+    assert!(cloud.asked().is_empty());
+    assert_eq!(monitors_in(&cloud, &project).await?.len(), 1);
+    Ok(())
+}
+
+/// A resource whose **Monitor production domains** setting is off gets no monitors; turning
+/// it on makes the ones still missing (`addMissingMonitors`), once.
+#[tokio::test]
+async fn turning_monitor_production_domains_on_watches_the_projects_connected_meanwhile(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let off = json!({ "createStatusPage": false, "monitorProductionDomains": false });
+    let blog = cloud.add_with("Blog", "key-off", off).await?;
+    let project = cloud.purchase(&blog).await?["projectId"].clone();
+    connect(&cloud, &blog, "prj_blog", "blog", Some("blog.acme.test")).await?;
+    assert!(connection_of(&cloud, "prj_blog").await?.is_object());
+    assert!(monitors_in(&cloud, &project).await?.is_empty());
+
+    let path = format!(
+        "installations/{INSTALLATION}/resources/{}",
+        blog["id"].as_str().unwrap_or_default()
+    );
+    let on = json!({ "metadata": { "monitorProductionDomains": true } });
+    for _ in 0..2 {
+        let (status, answer) = cloud
+            .call(&adas(), Method::PATCH, &path, on.clone())
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let monitors = monitors_in(&cloud, &project).await?;
+    assert_eq!(monitors.len(), 1, "{monitors:?}");
+    assert_eq!(
+        connection_of(&cloud, "prj_blog").await?["monitorId"],
+        monitors[0]["_id"]
+    );
+    Ok(())
+}
+
+/// No monitor is made where none can be: while the server has Monitors switched off, in a
+/// project without the statuses and severities a monitor's criteria need, for a resource that
+/// ended, or on a server without its records. While Status Pages is switched off, or the page
+/// takes no more monitors, the monitor is made and put on no page. Each is said in the log,
+/// and the webhook is acknowledged.
+#[tokio::test]
+async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let with_page = |key| cloud.add_with("Shop", key, json!({}));
+
+    // Monitors switched off: the connection is remembered, with no monitor.
+    let mut monitors_off = settings();
+    monitors_off.push(("SERVER_PRODUCTS", "status-pages"));
+    let without_monitors = Cloud::with_records(&pool, &monitors_off).await?;
+    let first = with_page("key-1").await?;
+    let project = cloud.purchase(&first).await?["projectId"].clone();
+    connect(
+        &without_monitors,
+        &first,
+        "prj_1",
+        "one",
+        Some("one.acme.test"),
+    )
+    .await?;
+    assert!(connection_of(&cloud, "prj_1").await?.is_object());
+    assert!(monitors_in(&cloud, &project).await?.is_empty());
+    // Its production deployment, its domain known already: still none while Monitors is off.
+    let deployed = json!({ "target": "production", "project": { "id": "prj_1" } });
+    without_monitors
+        .webhook("deployment.succeeded", deployed)
+        .await?;
+    assert!(monitors_in(&cloud, &project).await?.is_empty());
+    assert!(
+        without_monitors.asked().is_empty(),
+        "the domain is not looked up"
+    );
+    // Disconnected with no monitor: the connection is forgotten.
+    let disconnected =
+        json!({ "installationId": INSTALLATION, "resourceId": first["id"], "projectId": "prj_1" });
+    cloud
+        .webhook("integration-resource.project-disconnected", disconnected)
+        .await?;
+    assert_eq!(connection_of(&cloud, "prj_1").await?, Value::Null);
+
+    // Status Pages switched off: a monitor, on no page.
+    let mut pages_off = settings();
+    pages_off.push(("SERVER_PRODUCTS", "monitors"));
+    let without_pages = Cloud::with_records(&pool, &pages_off).await?;
+    let second = with_page("key-2").await?;
+    let project = cloud.purchase(&second).await?["projectId"].clone();
+    connect(
+        &without_pages,
+        &second,
+        "prj_2",
+        "two",
+        Some("two.acme.test"),
+    )
+    .await?;
+    let monitors = monitors_in(&cloud, &project).await?;
+    assert_eq!(monitors.len(), 1);
+    let on_pages = cloud
+        .row(
+            "StatusPageResource",
+            &format!(
+                r#""projectId" = '{}'"#,
+                project.as_str().unwrap_or_default()
+            ),
+        )
+        .await?;
+    assert_eq!(on_pages, Value::Null);
+
+    // The page takes no more monitors: a monitor, on no page.
+    refuse(&cloud, "INSERT", "StatusPageResource").await?;
+    let third = with_page("key-3").await?;
+    let project = cloud.purchase(&third).await?["projectId"].clone();
+    connect(&cloud, &third, "prj_3", "three", Some("three.acme.test")).await?;
+    assert_eq!(monitors_in(&cloud, &project).await?.len(), 1);
+
+    // A project without the statuses a monitor's criteria need.
+    let fourth = cloud.add("Four", "key-4").await?;
+    let project = cloud.purchase(&fourth).await?["projectId"].clone();
+    sqlx::query(r#"DELETE FROM "MonitorStatus" WHERE "projectId" = $1::uuid"#)
+        .bind(project.as_str())
+        .execute(&pool)
+        .await?;
+    connect(&cloud, &fourth, "prj_4", "four", Some("four.acme.test")).await?;
+    assert!(monitors_in(&cloud, &project).await?.is_empty());
+    assert!(connection_of(&cloud, "prj_4").await?.is_object());
+
+    // An ended resource: nothing is remembered.
+    let fifth = cloud.add("Five", "key-5").await?;
+    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled' WHERE "externalSubscriptionId" = $1"#)
+        .bind(fifth["id"].as_str())
+        .execute(&pool)
+        .await?;
+    connect(&cloud, &fifth, "prj_5", "five", Some("five.acme.test")).await?;
+    assert_eq!(connection_of(&cloud, "prj_5").await?, Value::Null);
+
+    // A server without its records makes nothing, and acknowledges the webhook.
+    let bare = Cloud::new(&pool).await?;
+    let sixth = cloud.add("Six", "key-6").await?;
+    assert_eq!(
+        connect(&bare, &sixth, "prj_6", "six", Some("six.acme.test")).await?,
+        StatusCode::OK
+    );
+    assert_eq!(connection_of(&cloud, "prj_6").await?, Value::Null);
+    // Nor does a webhook that does not say which resource it is about.
+    let unnamed = json!({ "installationId": INSTALLATION, "project": { "id": "prj_7" } });
+    assert_eq!(
+        cloud
+            .webhook("integration-resource.project-connected", unnamed)
+            .await?,
+        StatusCode::OK
+    );
+    assert_eq!(connection_of(&cloud, "prj_7").await?, Value::Null);
+    Ok(())
+}
+
+// ============================================================================
+// Sign-in from Vercel ("Open in OneUptime", `GET /identity/vercel/sso`)
+// ============================================================================
+
+/// Whose permissions were built again.
+#[derive(Debug, Default)]
+struct Rebuilt(parking_lot::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl ou_db_pg::PermissionRefresher for Rebuilt {
+    async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), ou_db_pg::DbError> {
+        self.0.lock().push(user_id.to_string());
+        Ok(())
+    }
+
+    async fn refresh_permissions_in_project(
+        &self,
+        _user_id: &str,
+        _project_id: &str,
+    ) -> Result<(), ou_db_pg::DbError> {
+        Ok(())
+    }
+
+    async fn forget_permissions_in_projects(&self, _members: &[(&str, &str)]) {}
+}
+
+/// The identity routes' state over `pool`, emailing through `mailbox`, on OneUptime Cloud.
+fn identity_on(
+    pool: &PgPool,
+    mailbox: &Arc<InMemoryAccountMailer>,
+) -> Fallible<Arc<ou_auth::router::IdentityAppState>> {
+    let config = ou_auth::AuthConfig {
+        is_billing_enabled: true,
+        ..ou_auth::AuthConfig::new("oneuptime.com", ou_auth::HttpProtocol::Https, SECRET)
+    };
+    let store = ou_auth::pg_store::PgIdentityStore::new(pool.clone(), &config);
+    let state = ou_auth::router::IdentityAppState::new(
+        config,
+        Arc::new(store),
+        Arc::new(ou_auth::passkeys::InMemoryChallengeStore::new()),
+        Arc::new(ou_auth::oidc::SsrfGuardedOidcHttpFetcher::from_env(
+            &EnvSource::new(),
+        )),
+    )?
+    .with_mailer(Arc::clone(mailbox) as Arc<dyn AccountMailer>);
+    Ok(Arc::new(state))
+}
+
+/// The claims of the ID token Vercel exchanges Ada's sign-in code for.
+fn adas_id_token() -> Value {
+    with(adas(), "type", json!("id_token"))
+}
+
+/// What Opening in OneUptime from Vercel answers, with Vercel exchanging the code for the token
+/// of `claims` (none: Vercel answers `exchange` itself).
+struct Opened {
+    status: StatusCode,
+    location: Option<String>,
+    cookies: Vec<String>,
+    page: String,
+}
+
+impl Cloud {
+    /// The person Vercel sent opens `query` (`/identity/vercel/sso?...`) on `sign_in` from
+    /// 203.0.113.7, with Vercel exchanging the code for a token of `claims`.
+    async fn open(
+        &self,
+        sign_in: &Router,
+        query: &str,
+        claims: Option<&Value>,
+    ) -> Fallible<Opened> {
+        if let Some(claims) = claims {
+            self.vercel.answer_json(
+                200,
+                json!({ "id_token": self.signer.sign(claims)?, "token_type": "Bearer" }),
+            );
+        }
+        let response = sign_in
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/vercel/sso?{query}"))
+                    .header(header::USER_AGENT, "Mozilla/5.0 (Macintosh)")
+                    .extension(ConnectInfo(SocketAddr::from(([203, 0, 113, 7], 50_000))))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let status = response.status();
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let cookies = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .map(|cookie| cookie.split('=').next().unwrap_or_default().to_string())
+            .collect();
+        let page =
+            String::from_utf8_lossy(&response.into_body().collect().await?.to_bytes()).into_owned();
+        Ok(Opened {
+            status,
+            location,
+            cookies,
+            page,
+        })
+    }
+
+    /// Who is a member of `project`, in which team, and whether they accepted.
+    async fn members_of(&self, project: &Value) -> Fallible<Vec<(String, String, bool)>> {
+        let project = Uuid::parse_str(project.as_str().ok_or("a project")?)?;
+        Ok(sqlx::query_as(
+            r#"SELECT u.email, t.name, COALESCE(tm."hasAcceptedInvitation", false)
+               FROM "TeamMember" tm JOIN "User" u ON u._id = tm."userId"
+               JOIN "Team" t ON t._id = tm."teamId"
+               WHERE tm."projectId" = $1 AND tm."deletedAt" IS NULL
+               ORDER BY u.email, t.name"#,
+        )
+        .bind(project)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+/// Opening a resource from Vercel signs the person in to its project: the code is exchanged for
+/// Vercel's ID token, the account is made (its address verified, as Vercel vouches for it), the
+/// person joins the project's team their Vercel role gives - an admin its Admin team, anyone
+/// else its Members - and lands where the link was for, signed in with a session from Vercel.
+#[tokio::test]
+async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Production", "key-sign-in").await?;
+    let resource_id = resource["id"].as_str().ok_or("a resource ID")?.to_string();
+    let project = cloud.purchase(&resource).await?["projectId"].clone();
+    let mailbox = Arc::new(InMemoryAccountMailer::new());
+    let identity = identity_on(&pool, &mailbox)?;
+    let rebuilt = Arc::new(Rebuilt::default());
+    assert!(identity
+        .permissions
+        .relay_to(Arc::clone(&rebuilt) as Arc<dyn ou_db_pg::PermissionRefresher>));
+    let sign_in = build_vercel_sign_in_router(Arc::clone(&cloud.provider), Some(identity));
+    cloud.asked();
+
+    // Grace, a viewer on the team, opens the resource: a new account, a member of its project.
+    let grace = with(
+        with(
+            with(adas_id_token(), "user_email", json!("Grace@Acme.test")),
+            "user_role",
+            json!("USER"),
+        ),
+        "user_name",
+        json!("Grace Hopper"),
+    );
+    let opened = cloud
+        .open(
+            &sign_in,
+            &format!("mode=sso&code=one-time-code&state=st-1&resource_id={resource_id}"),
+            Some(&grace),
+        )
+        .await?;
+    assert_eq!(opened.status, StatusCode::FOUND, "{}", opened.page);
+    let project_id = project.as_str().ok_or("a project")?;
+    assert_eq!(
+        opened.location.as_deref(),
+        Some(format!("/dashboard/{project_id}/home/").as_str())
+    );
+    assert!(
+        opened.cookies.iter().any(|name| name == "user-token"),
+        "{:?}",
+        opened.cookies
+    );
+    let exchange = cloud.asked();
+    assert_eq!(exchange.len(), 1);
+    let sent = exchange.first().ok_or("the exchange")?;
+    assert_eq!(
+        (sent.method.as_str(), sent.uri.as_str()),
+        ("POST", "/v1/integrations/sso/token")
+    );
+    assert_eq!(
+        sent.json(),
+        json!({
+            "grant_type": "authorization_code",
+            "code": "one-time-code",
+            "state": "st-1",
+            "client_id": "oac_oneuptime",
+            "client_secret": CLIENT_SECRET,
+        })
+    );
+    let account = cloud.row("User", "email = 'grace@acme.test'").await?;
+    assert_eq!(
+        (&account["isEmailVerified"], &account["name"]),
+        (&json!(true), &json!("Grace Hopper"))
+    );
+    assert_eq!(account["isPasswordGenerated"], json!(true));
+    let session = cloud
+        .row(
+            "UserSession",
+            &format!(
+                r#""userId" = '{}'"#,
+                account["_id"].as_str().unwrap_or_default()
+            ),
+        )
+        .await?;
+    assert_eq!(session["additionalInfo"]["signInMethod"], json!("Vercel"));
+    // The session is of her browser, at the address it connected from.
+    assert_eq!(
+        (&session["ipAddress"], &session["userAgent"]),
+        (&json!("203.0.113.7"), &json!("Mozilla/5.0 (Macintosh)"))
+    );
+    // Her permissions are built again, now she is in the project.
+    let graces_id = account["_id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(rebuilt.0.lock().clone(), vec![graces_id.clone()]);
+    assert!(cloud.members_of(&project).await?.contains(&(
+        "grace@acme.test".to_string(),
+        "Members".to_string(),
+        true
+    )));
+
+    // Lin, an admin, opens the team's resources for billing: the Admin team, the billing page.
+    let lin = with(adas_id_token(), "user_email", json!("lin@acme.test"));
+    let opened = cloud
+        .open(&sign_in, "mode=sso&code=c-2&path=billing", Some(&lin))
+        .await?;
+    assert_eq!(
+        opened.location.as_deref(),
+        Some(format!("/dashboard/{project_id}/settings/billing").as_str())
+    );
+    assert!(cloud.members_of(&project).await?.contains(&(
+        "lin@acme.test".to_string(),
+        "Admin".to_string(),
+        true
+    )));
+    // Ada, who added the resource, keeps the team she is in: its owners.
+    let opened = cloud
+        .open(&sign_in, "mode=sso&code=c-ada", Some(&adas_id_token()))
+        .await?;
+    assert_eq!(opened.status, StatusCode::FOUND, "{}", opened.page);
+    let adas_teams: Vec<String> = cloud
+        .members_of(&project)
+        .await?
+        .into_iter()
+        .filter(|(member, _, _)| member == "ada@acme.test")
+        .map(|(_, team, _)| team)
+        .collect();
+    assert_eq!(adas_teams, vec!["Owners".to_string()]);
+    // Lin joined a team, Ada nothing: only Lin's permissions were built again.
+    assert_eq!(rebuilt.0.lock().len(), 2);
+    // The support link lands on OneUptime's support, an invitation not accepted yet is.
+    sqlx::query(r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false WHERE "userId" = (SELECT _id FROM "User" WHERE email = 'grace@acme.test')"#)
+        .execute(&pool)
+        .await?;
+    let opened = cloud
+        .open(&sign_in, "mode=sso&code=c-3&support=true", Some(&grace))
+        .await?;
+    assert_eq!(
+        opened.location.as_deref(),
+        Some("https://oneuptime.com/support")
+    );
+    assert!(cloud.members_of(&project).await?.contains(&(
+        "grace@acme.test".to_string(),
+        "Members".to_string(),
+        true
+    )));
+    for (path, lands) in [
+        ("usage", "settings/billing"),
+        ("secrets", "settings/telemetry-ingestion-keys"),
+        ("support", "support"),
+    ] {
+        let opened = cloud
+            .open(
+                &sign_in,
+                &format!("mode=sso&code=c&path={path}&invoice_id="),
+                Some(&grace),
+            )
+            .await?;
+        assert!(
+            opened
+                .location
+                .as_deref()
+                .is_some_and(|at| at.ends_with(lands)),
+            "{path}"
+        );
+    }
+    let opened = cloud
+        .open(&sign_in, "mode=sso&code=c&invoice_id=inv_1", Some(&grace))
+        .await?;
+    assert!(opened
+        .location
+        .as_deref()
+        .is_some_and(|at| at.ends_with("settings/billing")));
+    Ok(())
+}
+
+/// An account with two-factor authentication, and a master admin's, join the project all the
+/// same and are sent to sign in with their password; a blocked one, one whose address was never
+/// verified (sent a link first), an address Vercel has not verified or OneUptime cannot use, and
+/// a server where sign-up is off, sign nobody in; nor does a team or resource OneUptime does not
+/// have.
+#[tokio::test]
+async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Production", "key-rules").await?;
+    let project = cloud.purchase(&resource).await?["projectId"].clone();
+    let mailbox = Arc::new(InMemoryAccountMailer::new());
+    let sign_in = build_vercel_sign_in_router(
+        Arc::clone(&cloud.provider),
+        Some(identity_on(&pool, &mailbox)?),
+    );
+    let person = |email: &str| with(adas_id_token(), "user_email", json!(email));
+    let says = |opened: &Opened, words: &str| {
+        assert_eq!(opened.status, StatusCode::OK, "{}", opened.page);
+        assert!(opened.cookies.is_empty(), "{:?}", opened.cookies);
+        assert!(opened.page.contains(words), "{}", opened.page);
+    };
+    for (email, sql) in [
+        (
+            "two-factor@acme.test",
+            r#"UPDATE "User" SET "enableTwoFactorAuth" = true WHERE email = 'two-factor@acme.test'"#,
+        ),
+        (
+            "admin@acme.test",
+            r#"UPDATE "User" SET "isMasterAdmin" = true WHERE email = 'admin@acme.test'"#,
+        ),
+    ] {
+        sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug, "isEmailVerified") VALUES ($1, 1, $2, $3, true)"#)
+            .bind(Uuid::new_v4())
+            .bind(email)
+            .bind(format!("user-{}", Uuid::new_v4()))
+            .execute(&pool)
+            .await?;
+        sqlx::query(sql).execute(&pool).await?;
+        let opened = cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&person(email)))
+            .await?;
+        says(&opened, "Please sign in with your password.");
+        assert!(cloud
+            .members_of(&project)
+            .await?
+            .iter()
+            .any(|(member, team, _)| member == email && team == "Admin"));
+    }
+    for (email, sql, words) in [
+        (
+            "blocked@acme.test",
+            r#"UPDATE "User" SET "isBlocked" = true WHERE email = 'blocked@acme.test'"#,
+            "Account blocked.",
+        ),
+        (
+            "unverified@acme.test",
+            r#"UPDATE "User" SET "isEmailVerified" = false WHERE email = 'unverified@acme.test'"#,
+            "Then open OneUptime from Vercel again.",
+        ),
+    ] {
+        sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug, "isEmailVerified") VALUES ($1, 1, $2, $3, true)"#)
+            .bind(Uuid::new_v4())
+            .bind(email)
+            .bind(format!("user-{}", Uuid::new_v4()))
+            .execute(&pool)
+            .await?;
+        sqlx::query(sql).execute(&pool).await?;
+        says(
+            &cloud
+                .open(&sign_in, "mode=sso&code=c", Some(&person(email)))
+                .await?,
+            words,
+        );
+    }
+    let sent: Vec<(String, String)> = mailbox
+        .sent()
+        .into_iter()
+        .map(|mail| (mail.to, mail.subject))
+        .collect();
+    assert_eq!(
+        sent,
+        vec![(
+            "unverified@acme.test".to_string(),
+            "Please verify email.".to_string()
+        )]
+    );
+    says(
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&with(adas_id_token(), "user_email_verified", json!(false))),
+            )
+            .await?,
+        "Verify your email address on Vercel.",
+    );
+    says(
+        &cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&person("not an address")))
+            .await?,
+        "is not one OneUptime can use",
+    );
+    // No new account at a domain the server refuses for one, as with every other sign-in.
+    cloud
+        .change(r#"UPDATE "GlobalConfig" SET "blockedEmailDomains" = 'junk-mail.test'"#)
+        .await?;
+    says(
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&person("someone@junk-mail.test")),
+            )
+            .await?,
+        "Use a different email address.",
+    );
+    assert_eq!(
+        cloud
+            .row("User", "email = 'someone@junk-mail.test'")
+            .await?,
+        Value::Null
+    );
+    cloud
+        .change(r#"UPDATE "GlobalConfig" SET "disableSignup" = true"#)
+        .await?;
+    says(
+        &cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&person("new@acme.test")))
+            .await?,
+        "Sign up is disabled.",
+    );
+    assert_eq!(
+        cloud.row("User", "email = 'new@acme.test'").await?,
+        Value::Null
+    );
+    // Resources the person cannot open, and a team OneUptime is not installed on.
+    says(
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c&resource_id=res_gone",
+                Some(&adas_id_token()),
+            )
+            .await?,
+        "This OneUptime resource was deleted, or is not finished being set up.",
+    );
+    says(
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&with(adas_id_token(), "installation_id", Value::Null)),
+            )
+            .await?,
+        "Vercel did not say which installation you came from.",
+    );
+    cloud
+        .change(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled'"#)
+        .await?;
+    says(
+        &cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&adas_id_token()))
+            .await?,
+        "This Vercel team has no OneUptime resource yet.",
+    );
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET status = 'Deleted'"#)
+        .await?;
+    says(
+        &cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&adas_id_token()))
+            .await?,
+        "OneUptime is not installed on this Vercel team.",
+    );
+    Ok(())
+}
+
+/// What signs nobody in, before Vercel is asked or after: no code, a server that requires SSO,
+/// a server that does not sell through Vercel or runs no identity routes, a code Vercel does
+/// not take, a token Vercel did not sign for this integration or that is no ID token, one that
+/// names nobody, Vercel's keys out of reach, and a person the project cannot take.
+#[tokio::test]
+async fn what_vercel_does_not_vouch_for_signs_nobody_in() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Production", "key-refusals").await?;
+    let mailbox = Arc::new(InMemoryAccountMailer::new());
+    let identity = identity_on(&pool, &mailbox)?;
+    let sign_in =
+        build_vercel_sign_in_router(Arc::clone(&cloud.provider), Some(Arc::clone(&identity)));
+    let says = |opened: &Opened, words: &str| {
+        assert_eq!(opened.status, StatusCode::OK, "{}", opened.page);
+        assert!(opened.cookies.is_empty());
+        assert!(opened.page.contains(words), "{}", opened.page);
+    };
+    cloud.asked();
+    says(
+        &cloud.open(&sign_in, "mode=sso&state=s", None).await?,
+        "Open OneUptime from Vercel.",
+    );
+    // The server's sign-in rule cannot be read: nobody is signed in, and Vercel is not asked.
+    let unreadable = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_lazy("postgres://nobody:nothing@127.0.0.1:1/none")?;
+    let rule_unread = build_vercel_sign_in_router(
+        Arc::clone(&cloud.provider),
+        Some(identity_on(&unreadable, &mailbox)?),
+    );
+    says(
+        &cloud.open(&rule_unread, "mode=sso&code=c", None).await?,
+        "Please open OneUptime from your Vercel dashboard again in a minute.",
+    );
+    assert!(cloud.asked().is_empty(), "no code is spent");
+    cloud
+        .change(r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = true"#)
+        .await?;
+    assert!(identity.is_sso_required().await?);
+    says(
+        &cloud.open(&sign_in, "mode=sso&code=c", None).await?,
+        "Sign in with SSO instead.",
+    );
+    assert!(cloud.asked().is_empty(), "no code is spent");
+    cloud
+        .change(r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = false"#)
+        .await?;
+    // Vercel refuses the code, or answers without a token.
+    cloud
+        .vercel
+        .answer_json(400, json!({ "error": { "code": "invalid_grant" } }));
+    says(
+        &cloud.open(&sign_in, "mode=sso&code=used", None).await?,
+        "We could not reach Vercel to sign you in.",
+    );
+    cloud
+        .vercel
+        .answer_json(200, json!({ "token_type": "Bearer" }));
+    says(
+        &cloud.open(&sign_in, "mode=sso&code=c", None).await?,
+        "We could not reach Vercel to sign you in.",
+    );
+    for claims in [
+        with(adas_id_token(), "aud", json!("oac_someone_else")),
+        adas(),
+        with(adas_id_token(), "user_role", Value::Null),
+    ] {
+        says(
+            &cloud
+                .open(&sign_in, "mode=sso&code=c", Some(&claims))
+                .await?,
+            "Vercel&#39;s sign-in could not be checked.",
+        );
+    }
+    says(
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&with(vercels_own(), "type", json!("id_token"))),
+            )
+            .await?,
+        "Vercel did not say who you are.",
+    );
+    // The project cannot take another person.
+    cloud
+        .change(r#"ALTER TABLE "TeamMember" ADD CONSTRAINT "no_more_people" CHECK ("createdAt" < '2000-01-01') NOT VALID"#)
+        .await?;
+    says(
+        &cloud
+            .open(
+                &sign_in,
+                "mode=sso&code=c",
+                Some(&with(
+                    adas_id_token(),
+                    "user_email",
+                    json!("late@acme.test"),
+                )),
+            )
+            .await?,
+        "You could not be added to the OneUptime project of this resource",
+    );
+    cloud
+        .change(r#"ALTER TABLE "TeamMember" DROP CONSTRAINT "no_more_people""#)
+        .await?;
+    // A project without the team the role joins: the person is in no project, and still lands.
+    let project = cloud.purchase(&resource).await?["projectId"].clone();
+    sqlx::query(
+        r#"UPDATE "Team" SET name = 'Viewers' WHERE "projectId" = $1::uuid AND name = 'Members'"#,
+    )
+    .bind(project.as_str().unwrap_or_default())
+    .execute(&pool)
+    .await?;
+    let viewer = with(
+        with(adas_id_token(), "user_email", json!("viewer@acme.test")),
+        "user_role",
+        json!("USER"),
+    );
+    let opened = cloud
+        .open(&sign_in, "mode=sso&code=c", Some(&viewer))
+        .await?;
+    assert_eq!(opened.status, StatusCode::FOUND, "{}", opened.page);
+    assert!(!cloud
+        .members_of(&project)
+        .await?
+        .iter()
+        .any(|(member, _, _)| member == "viewer@acme.test"));
+
+    // No identity routes on this server; no records to add people with; no Vercel integration;
+    // Vercel's keys out of reach.
+    let no_identity = build_vercel_sign_in_router(Arc::clone(&cloud.provider), None);
+    says(
+        &cloud.open(&no_identity, "mode=sso&code=c", None).await?,
+        "We could not sign you in from Vercel.",
+    );
+    let bare = Cloud::new(&pool).await?;
+    let without_records =
+        build_vercel_sign_in_router(Arc::clone(&bare.provider), Some(Arc::clone(&identity)));
+    says(
+        &bare
+            .open(&without_records, "mode=sso&code=c", Some(&adas_id_token()))
+            .await?,
+        "Something went wrong. Please open OneUptime from your Vercel dashboard again.",
+    );
+    let mut off = settings();
+    off.retain(|(name, _)| *name != "VERCEL_MARKETPLACE_CLIENT_ID");
+    let not_selling = Cloud::with(&pool, &off).await?;
+    let not_selling_router = build_vercel_sign_in_router(
+        Arc::clone(&not_selling.provider),
+        Some(Arc::clone(&identity)),
+    );
+    says(
+        &not_selling
+            .open(&not_selling_router, "mode=sso&code=c", None)
+            .await?,
+        "This OneUptime server does not sell through Vercel Marketplace.",
+    );
+    let unreachable = VercelProvider::from_env(
+        pool.clone(),
+        &EnvSource::from_pairs(settings()),
+        Arc::new(Semaphore::in_process()),
+        Arc::new(LocalCacheBackend::new(4)),
+    )
+    .with_vercel_at("http://127.0.0.1:1/jwks", &cloud.vercel.serve().await?);
+    let unreachable_router = build_vercel_sign_in_router(Arc::new(unreachable), Some(identity));
+    says(
+        &cloud
+            .open(
+                &unreachable_router,
+                "mode=sso&code=c",
+                Some(&adas_id_token()),
+            )
+            .await?,
+        "We could not reach Vercel to sign you in.",
+    );
+    Ok(())
+}

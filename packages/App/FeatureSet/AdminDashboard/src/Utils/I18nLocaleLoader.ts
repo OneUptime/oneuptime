@@ -12,6 +12,12 @@
  * language words as English does on purpose: the build leaves out the strings
  * that read the same as the English fallback (Common/UI/esbuild-locales.js).
  *
+ * The build also sets a language's words as the language sets a line
+ * (Common/Types/NoBreakSpaces, #12409), and the chunk says so
+ * (noBreakSpacesSet). The loader hands that on with the words, so
+ * Utils/i18n.ts sets only words the build did not: a test's import of the
+ * locale file.
+ *
  * The Dashboard loads its languages the same way (Dashboard/src/Utils/
  * I18nLocaleLoader.ts). Kept free of React and side effects so App/Tests can
  * import it directly under the node test environment.
@@ -23,6 +29,19 @@ import {
 } from "Common/Types/AdminDashboard/AdminDashboardLanguage";
 
 export type LocaleResource = Record<string, unknown>;
+
+// A language's chunk, as the build makes it.
+export interface LocaleModule {
+  default?: LocaleResource;
+  // True when the build set its words (#12409).
+  noBreakSpacesSet?: unknown;
+}
+
+// A language's words, and whether the build set them as it sets a line.
+export interface LoadedLocale {
+  resource: LocaleResource;
+  noBreakSpacesSet: boolean;
+}
 
 /*
  * A language can be lazy-loaded when it is a language the Admin Dashboard
@@ -41,11 +60,11 @@ export const isLazyLoadableLanguageCode: (languageCode: string) => boolean = (
   );
 };
 
-export const loadLocaleResource: (
+export const loadLocale: (
   languageCode: string,
-) => Promise<LocaleResource> = async (
+) => Promise<LoadedLocale> = async (
   languageCode: string,
-): Promise<LocaleResource> => {
+): Promise<LoadedLocale> => {
   if (!isLazyLoadableLanguageCode(languageCode)) {
     throw new Error(
       `Cannot lazy-load locale "${languageCode}": not a lazily-loaded Admin Dashboard language.`,
@@ -57,9 +76,16 @@ export const loadLocaleResource: (
    * suffix as literals, so esbuild can list the candidate files at build
    * time and emit a chunk for each locale.
    */
-  const imported: { default?: LocaleResource } = (await import(
+  const imported: LocaleModule = (await import(
     `../Locales/${languageCode}.json`
-  )) as { default?: LocaleResource };
+  )) as LocaleModule;
 
-  return imported.default || (imported as LocaleResource);
+  return {
+    resource: imported.default || (imported as LocaleResource),
+    /*
+     * True, and nothing else: a test's import of the locale file has none,
+     * or a key of that name holding words.
+     */
+    noBreakSpacesSet: imported.noBreakSpacesSet === true,
+  };
 };

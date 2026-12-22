@@ -18,6 +18,27 @@ import { getCachedAccessToken, getTokens } from "../storage/keychain";
  * guaranteed to be, session after session.
  */
 
+export interface CurrentUserFromToken {
+  _id: string;
+  email: string;
+  name: string;
+  isMasterAdmin: boolean;
+  timezone?: string;
+}
+
+function readStringClaim(value: unknown): string {
+  if (typeof value === "string") {
+    return value.trim();
+  }
+  if (value && typeof value === "object" && "value" in value) {
+    const nested: unknown = (value as { value?: unknown }).value;
+    if (typeof nested === "string") {
+      return nested.trim();
+    }
+  }
+  return "";
+}
+
 /**
  * The user id inside a JWT, or null for anything that is not a readable token
  * with a string `userId` claim.
@@ -35,13 +56,49 @@ export function getUserIdFromToken(
     return null;
   }
 
-  const userId: unknown = payload["userId"];
+  const userId: string = readStringClaim(payload["userId"]);
 
-  if (typeof userId !== "string" || userId.length === 0) {
+  if (userId.length === 0) {
     return null;
   }
 
   return userId;
+}
+
+/**
+ * Reads user identity claims (`userId`, `email`, `name`, `isMasterAdmin`,
+ * optional `timezone`) from a JWT so cold starts and SSO sessions show the
+ * responder's real identity immediately before any profile request finishes.
+ */
+export function getUserFromToken(
+  token: string | null | undefined,
+): CurrentUserFromToken | null {
+  if (!token) {
+    return null;
+  }
+
+  const payload: JwtPayload | null = decodeJwtPayload(token);
+
+  if (!payload) {
+    return null;
+  }
+
+  const userId: string = readStringClaim(payload["userId"]);
+  if (userId.length === 0) {
+    return null;
+  }
+
+  const email: string = readStringClaim(payload["email"]);
+  const name: string = readStringClaim(payload["name"]);
+  const timezone: string = readStringClaim(payload["timezone"]);
+
+  return {
+    _id: userId,
+    email,
+    name,
+    isMasterAdmin: payload["isMasterAdmin"] === true,
+    ...(timezone ? { timezone } : {}),
+  };
 }
 
 /**

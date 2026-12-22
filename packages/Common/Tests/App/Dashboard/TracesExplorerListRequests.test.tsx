@@ -384,3 +384,93 @@ describe("a real change reads once", () => {
     expect(postsTo("/telemetry/traces/facets")).toBe(1);
   });
 });
+
+describe("smart live mode in TracesViewer", () => {
+  test("live poll refreshes histogram silently, gates on page 1, and auto-pauses when inspecting a span", async () => {
+    const sampleSpan: Span = new Span();
+    sampleSpan.spanId = "span-live-1";
+    sampleSpan.traceId = "trace-live-1";
+    sampleSpan.name = "GET /checkout";
+    sampleSpan.startTime = NOW;
+
+    analyticsGetListMock.mockResolvedValue({
+      data: [sampleSpan],
+      count: 1,
+      skip: 0,
+      limit: 50,
+      hasMore: true,
+    } as never);
+
+    await mount(<TracesViewer disableUrlSync={true} />);
+
+    expect(spanReads()).toHaveLength(1);
+    expect(postsTo("/telemetry/traces/histogram")).toBe(1);
+    expect(viewerProps.live.isLive).toBe(false);
+    expect(viewerProps.live.isAutoPaused).toBe(false);
+
+    // Turn live mode on
+    await act(async () => {
+      viewerProps.live.onToggle(true);
+    });
+    await settle();
+    expect(viewerProps.live.isLive).toBe(true);
+
+    // Advance past one jittered live interval (±10% around 10s): both spans AND histogram refresh silently
+    await act(async () => {
+      jest.advanceTimersByTime(12000);
+    });
+    await settle();
+    expect(spanReads().length).toBeGreaterThanOrEqual(2);
+    expect(postsTo("/telemetry/traces/histogram")).toBeGreaterThanOrEqual(2);
+    expect(viewerProps.histogramLoading).toBe(false);
+
+    // Inspecting a span auto-pauses live polling
+    const spansBeforeInspect: number = spanReads().length;
+    const histBeforeInspect: number = postsTo("/telemetry/traces/histogram");
+    const rowElement: React.ReactElement = viewerProps.renderRow(sampleSpan);
+    const traceRowProps: any = rowElement.props.children[0].props;
+    await act(async () => {
+      traceRowProps.onToggle();
+    });
+    expect(viewerProps.isInspecting).toBe(true);
+    expect(viewerProps.live.isAutoPaused).toBe(true);
+
+    // Interval ticks do NOT poll while inspecting
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+    await settle();
+    expect(spanReads()).toHaveLength(spansBeforeInspect);
+    expect(postsTo("/telemetry/traces/histogram")).toBe(histBeforeInspect);
+
+    // If a refresh drops the expanded span from the visible page, pinnedDetailContent keeps it open
+    analyticsGetListMock.mockResolvedValue({
+      data: [],
+      count: 0,
+      skip: 0,
+      limit: 50,
+      hasMore: false,
+    } as never);
+    await act(async () => {
+      viewerProps.live.onResume();
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(12000);
+    });
+    await settle();
+    expect(viewerProps.pinnedDetailContent).toBeDefined();
+
+    // Navigating away from page 1 disables live mode and stops polling
+    await act(async () => {
+      viewerProps.onPageChange(2);
+    });
+    await settle();
+    expect(viewerProps.live.isLive).toBe(false);
+    const spansOnPage2: number = spanReads().length;
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+    await settle();
+    expect(spanReads()).toHaveLength(spansOnPage2);
+  });
+});

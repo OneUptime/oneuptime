@@ -23,7 +23,8 @@
  *
  * A schedule's own Overview (Pages/OnCallDuty/OnCallDutySchedule) is drawn
  * at /on-call-duty/schedules/<id>: its details, its Final Schedule (it has
- * no layers yet) and its Used by card (#7438) - with usedBy=used, the
+ * no layers yet, and the project no holiday calendar to take a layer off
+ * call on, #12740) and its Used by card (#7438) - with usedBy=used, the
  * on-call policies that page Payments Primary and the escalation rules of
  * each that do, and one more policy the member may not see; nothing pages
  * it otherwise.
@@ -63,6 +64,7 @@ import OnCallDutySchedulesPage from "../../../App/FeatureSet/Dashboard/src/Pages
 import OnCallDutyScheduleOverview from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Index";
 import OnCallDutySideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/SideMenu";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import HolidayCalendar from "Common/Models/DatabaseModels/HolidayCalendar";
 import Label from "Common/Models/DatabaseModels/Label";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
@@ -297,6 +299,12 @@ const TABLES = {
   // A schedule's layers, and who takes turns in them: none yet.
   OnCallDutyPolicyScheduleLayer: [],
   OnCallDutyPolicyScheduleLayerUser: [],
+  /*
+   * The project's holiday calendars, which the Final Schedule reads to draw
+   * a layer off call on its holidays (#12740): none. With no calendar, it
+   * reads no holidays.
+   */
+  HolidayCalendar: [],
 };
 
 // The tables read by name: a read of any other is unhandled.
@@ -311,6 +319,7 @@ const MODELLED = [
   WorkspaceProjectAuthToken,
   OnCallDutyPolicyScheduleLayer,
   OnCallDutyPolicyScheduleLayerUser,
+  HolidayCalendar,
 ].map((modelType) => tableName(modelType));
 
 /*

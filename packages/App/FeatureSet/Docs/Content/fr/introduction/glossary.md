@@ -146,7 +146,7 @@ Voir [Groupes de moniteurs](/docs/monitor/monitor-groups).
 
 Une application ou un microservice que vous exploitez. OneUptime en ajoute un dès que sa télémétrie arrive pour la première fois, nommé d'après son `service.name`, et réunit ses journaux, traces, métriques, exceptions, incidents et propriétaires sur une seule page.
 
-Autres noms : **Catalogue de services**, **Service de télémétrie**. Voir [Services](/docs/telemetry/services).
+Autres noms : **Catalogue des services**, **Service de télémétrie**. Voir [Services](/docs/telemetry/services).
 
 ### Hôte
 
@@ -380,7 +380,7 @@ Autres noms : **AI SRE**. Voir [AI SRE](/docs/ai/ai-sre).
 
 Un chat sur les données de votre projet. Il interroge vos journaux, traces, métriques, incidents, moniteurs et plus encore, et répond en citant une source pour chaque affirmation.
 
-Autres noms : **Chat**. Voir [Demander à l'IA](/docs/ai/ask-ai).
+Autres noms : **Messagerie**. Voir [Demander à l'IA](/docs/ai/ask-ai).
 
 ### Code
 
@@ -418,7 +418,7 @@ Autres noms : **Collecteur**. Voir [Hôtes](/docs/telemetry/hosts) et [Collecteu
 
 Un petit processus que vous exécutez dans votre propre infrastructure et qui exécute les étapes JavaScript, Bash, SSH et kubectl de vos runbooks. Il se connecte en sortie à OneUptime avec son propre identifiant d'agent Runbook et sa propre clé.
 
-Autres noms : **Agents de runbook**. Voir [Agents de runbook](/docs/runbooks/agents).
+Voir [Runners](/docs/runbooks/agents).
 
 ### Clé d'ingestion
 

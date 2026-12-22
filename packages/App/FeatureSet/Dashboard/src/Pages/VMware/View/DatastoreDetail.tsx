@@ -302,9 +302,6 @@ const VMwareVCenterDatastoreDetail: FunctionComponent<
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
       },
-      groupBy: {
-        attributes: true,
-      },
     },
     yAxisValueFormatter: formatBytesForChart,
   };
@@ -325,9 +322,6 @@ const VMwareVCenterDatastoreDetail: FunctionComponent<
         attributes: { ...idAttributes, disk_state: "available" },
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
     yAxisValueFormatter: formatBytesForChart,
@@ -353,9 +347,6 @@ const VMwareVCenterDatastoreDetail: FunctionComponent<
         attributes: idAttributes,
         aggegationType: AggregationType.Avg,
         aggregateBy: {},
-      },
-      groupBy: {
-        attributes: true,
       },
     },
   };

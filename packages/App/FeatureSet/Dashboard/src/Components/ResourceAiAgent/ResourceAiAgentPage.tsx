@@ -164,7 +164,7 @@ import {
   ResourceAiAgentSummary,
   ResourceAiRemediationMode,
 } from "Common/Types/ResourceAiAgent/ResourceAiAccess";
-import { APP_API_URL } from "Common/UI/Config";
+import { APP_API_URL, AppVersion } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
@@ -214,6 +214,7 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
@@ -953,7 +954,11 @@ function WriteAccessInstructions(props: {
 }): ReactElement {
   const translator: Translator = useTranslator();
   const commands: ResourceAiAgentWriteAccessCommands =
-    getResourceAiAgentWriteAccessCommands(props.descriptor.resourceType);
+    getResourceAiAgentWriteAccessCommands(
+      props.descriptor.resourceType,
+      // install.sh starts the agent of the release this OneUptime runs (#13276).
+      AppVersion,
+    );
 
   return (
     <AiAccessActionPanel
@@ -1109,17 +1114,16 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
     });
   }, [fetchStatus, refresher]);
 
-  // The agent heartbeats every 30 seconds; keep the page honest.
-  useEffect(() => {
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      fetchStatus().catch(() => {
-        // handled inside fetchStatus
-      });
-    }, RESOURCE_AI_AGENT_STATUS_POLL_INTERVAL_MS);
-    return () => {
-      clearInterval(interval);
-    };
-  }, [fetchStatus]);
+  /*
+   * The agent heartbeats every 30 seconds; keep the page honest while the
+   * tab is shown (#12441): no read while it is hidden, one on coming back,
+   * and none while the last one is still running.
+   */
+  useVisibilityAwareInterval((): Promise<void> => {
+    return fetchStatus().catch(() => {
+      // handled inside fetchStatus
+    });
+  }, RESOURCE_AI_AGENT_STATUS_POLL_INTERVAL_MS);
 
   const needsInstall: boolean =
     status !== null && getResourceAiAgentCardState(status) === "not_installed";
@@ -1617,6 +1621,8 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
           resourceId: modelId.toString(),
           identity,
           oneuptimeUrl: getConfiguredOneUptimeUrl(),
+          // The agent runs the release this OneUptime runs (#13276).
+          serverVersion: AppVersion,
         })
       : null;
 
@@ -2174,6 +2180,7 @@ const ResourceAiAgentPage: FunctionComponent<ComponentProps> = (
               resourceType: descriptor.resourceType,
               choice,
               doesAgentReportSettings: Boolean(agent?.posture?.aiSettings),
+              serverVersion: AppVersion,
             });
           }}
           onClose={() => {

@@ -203,6 +203,35 @@ describe("fetchAlerts", () => {
     });
   });
 
+  test("with the project's states already in hand, asks only for the alerts", async () => {
+    /*
+     * The tab bar's badge keeps the states it counts by for ten minutes
+     * (hooks/useInboxBadgeCount), rather than asking for them with every
+     * count.
+     */
+    await fetchAlerts("project-1", {
+      unresolvedOnly: true,
+      states: [
+        makeAlertState({ _id: "alert-state-created", order: 1 }),
+        makeAlertState({
+          _id: "alert-state-resolved",
+          isCreatedState: false,
+          isResolvedState: true,
+          order: 2,
+        }),
+      ],
+    });
+
+    expect(postMock().mock.calls).toHaveLength(1);
+    expect(lastUrl()).toBe("/api/alert/get-list?skip=0&limit=20");
+    expect(lastBody()["query"]).toEqual({
+      currentAlertStateId: {
+        _type: "Includes",
+        value: ["alert-state-created"],
+      },
+    });
+  });
+
   test("does not filter when the caller explicitly wants resolved alerts too", async () => {
     await fetchAlerts("project-1", { unresolvedOnly: false });
 

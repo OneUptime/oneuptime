@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../Types/PermissionRefusal";
 import Permission, { UserPermission } from "../../Types/Permission";
 import PermissionScope from "../../Types/Database/AccessControl/PermissionScope";
 import ObjectID from "../../Types/ObjectID";
@@ -792,7 +793,7 @@ describe("HeldPermissionsUtil.getGrantingPermissions", () => {
  * models (AnalyticsDatabase/ModelPermission) refuse an update or a delete
  * with when the caller may read none of the table's records.
  */
-describe("HeldPermissionsUtil.getReadForWriteRefusal", () => {
+describe("PermissionRefusalUtil.getReadForWriteRefusal", () => {
   const MONITOR_READ: Array<Permission> = [
     Permission.ProjectOwner,
     Permission.ReadProjectMonitor,
@@ -805,7 +806,7 @@ describe("HeldPermissionsUtil.getReadForWriteRefusal", () => {
     rows: Array<UserPermission>,
     readPermissions?: Array<Permission>,
   ): string | null => {
-    return HeldPermissionsUtil.getReadForWriteRefusal(held(rows), {
+    return PermissionRefusalUtil.getReadForWriteRefusal(held(rows), {
       readPermissions: readPermissions ?? MONITOR_READ,
       wildcard: Permission.ReadAllOperationalResources,
       recordName: "Monitor",

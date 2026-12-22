@@ -1,0 +1,18 @@
+/*
+ * The sign-in pages' Tailwind config: what their build compiles the
+ * stylesheet they link with (Common/UI/esbuild-tailwind.js, #12407). The
+ * same config is in views/index.ejs, for the runtime a page loads where
+ * nothing was built; App/Tests/FeatureSet/FrontendTailwindConfig.test.ts
+ * holds the two to each other. Left and right follow the reading direction
+ * in both (Common/UI/Styles/TailwindReadingDirection.js).
+ */
+module.exports = {
+  darkMode: "class",
+  theme: {
+    extend: {
+      colors: {
+        primary: "#000000",
+      },
+    },
+  },
+};

@@ -20,10 +20,11 @@
  *      image never runs.
  *
  * With --runtime and no --manifest it fetches nothing, and only slims the
- * runtime. The ingress image (packages/Nginx/Dockerfile.tpl) does that: its
- * certificate sidecar reaches, through Common, the code that can start the
- * model's thread, so its prune keeps the package that thread requires,
- * though the image never has the model's files and never scans.
+ * runtime. The ingress and Home images (packages/Nginx/Dockerfile.tpl,
+ * packages/Home/Dockerfile.tpl) do that: the ingress's certificate sidecar and
+ * the marketing site reach, through Common, the code that can start the
+ * model's thread, so their prunes keep the package that thread requires,
+ * though neither image has the model's files, and neither scans.
  *
  * Nothing is fetched when the images run: a server or probe without the
  * files scans without the model, and says so in its scans' warnings. Iron

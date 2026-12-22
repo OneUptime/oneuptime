@@ -8,14 +8,16 @@ import {
 // What Real User Monitoring > All Applications shows while it has none.
 const RUM_APPLICATION_SHOWCASE: ResourceShowcase = {
   icon: IconProp.Globe,
-  eyebrow: translationKey("Real user monitoring"),
+  eyebrow: translationKey(
+    "Real User Monitoring, Product Analytics & Session Replay",
+  ),
   title: translationKey("See your app the way your users do"),
   description: translationKey(
-    "Add the OpenTelemetry SDK to your web or mobile app. Every page load, Core Web Vital, error and session shows up, linked to the backend traces behind each click.",
+    "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.",
   ),
   highlights: [
     translationKey("Web, iOS, Android, React Native"),
-    translationKey("Data within a minute"),
+    translationKey("Product Analytics & funnels"),
     translationKey("Session Replay included"),
   ],
   features: [

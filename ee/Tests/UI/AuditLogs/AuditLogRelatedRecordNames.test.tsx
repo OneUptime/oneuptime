@@ -623,7 +623,7 @@ describe("the words, in every language", () => {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
 
     render(

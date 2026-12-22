@@ -291,8 +291,9 @@ describe.each(["en", "de", "fa"])("full docs page in %s", (lang: string) => {
     );
   });
 
-  it("renders matching dedicated icons in the mobile drawer and desktop sidebar", () => {
-    expect(navigationRegions).toHaveLength(2);
+  // One navigation, the sidebar's, which the mobile drawer shows while it is open (#12600).
+  it("renders matching dedicated icons in the one navigation the sidebar and the drawer share", () => {
+    expect(navigationRegions).toHaveLength(1);
     for (const region of navigationRegions) {
       const groups: RenderedGroup[] = renderedGroups(region);
       expect(groups).toHaveLength(nav.length);
@@ -304,7 +305,7 @@ describe.each(["en", "de", "fa"])("full docs page in %s", (lang: string) => {
     }
   });
 
-  it("retains the active category and localized current-page link in both menus", () => {
+  it("retains the active category and localized current-page link in the navigation", () => {
     for (const region of navigationRegions) {
       const activeGroups: RenderedGroup[] = renderedGroups(region).filter(
         (group: RenderedGroup): boolean => {
@@ -334,15 +335,10 @@ describe.each(["en", "de", "fa"])("full docs page in %s", (lang: string) => {
         return group.button.match(/aria-controls="([^"]+)"/)![1]!;
       },
     );
-    expect(controls).toHaveLength(nav.length * 2);
+    expect(controls).toHaveLength(nav.length);
     expect(new Set(controls).size).toBe(controls.length);
     expect(
-      controls.some((id: string) => {
-        return id.startsWith("drawer-group-");
-      }),
-    ).toBe(true);
-    expect(
-      controls.some((id: string) => {
+      controls.every((id: string) => {
         return id.startsWith("sidebar-group-");
       }),
     ).toBe(true);

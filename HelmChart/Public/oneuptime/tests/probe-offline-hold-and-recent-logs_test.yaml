@@ -1,0 +1,225 @@
+# PROBE_HOLD_RESULTS_WHEN_OFFLINE and PROBE_SEND_RECENT_LOGS default to true in
+# the probe itself (#12957, #12964, #13081). The chart renders them only when
+# set to a boolean (so unset/null leaves the probe's own default intact and
+# never duplicates an existing extraEnv entry), and must treat false as a real
+# value rather than empty.
+suite: probe offline result holding and recent logs settings
+templates:
+  - templates/probe.yaml
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: omits both env vars by default so the probe uses its own defaults
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+          any: true
+
+  - it: renders PROBE_HOLD_RESULTS_WHEN_OFFLINE as "false" when set to false
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.holdResultsWhenOffline: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+            value: "false"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+          any: true
+
+  - it: renders PROBE_HOLD_RESULTS_WHEN_OFFLINE as "true" when set to true
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.holdResultsWhenOffline: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+            value: "true"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+          any: true
+
+  - it: renders PROBE_SEND_RECENT_LOGS as "false" when set to false
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.sendRecentLogs: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+            value: "false"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+          any: true
+
+  - it: renders PROBE_SEND_RECENT_LOGS as "true" when set to true
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.sendRecentLogs: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+            value: "true"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+          any: true
+
+  - it: renders both env vars together when both are set
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.holdResultsWhenOffline: false
+      probes.one.sendRecentLogs: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+            value: "false"
+
+  - it: omits both env vars when explicitly set to null
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.holdResultsWhenOffline: null
+      probes.one.sendRecentLogs: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+          any: true
+
+  - it: does not leak probe one settings into a sibling probe that leaves them unset
+    documentSelector:
+      path: spec.template.metadata.labels.app
+      value: oneuptime-probe-two
+    set:
+      probes.one.holdResultsWhenOffline: false
+      probes.one.sendRecentLogs: false
+      probes.two.enabled: true
+      probes.two.name: Probe Two
+      probes.two.ports.http: 3874
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+          any: true
+
+  - it: renders settings on a second probe independently of probe one
+    documentSelector:
+      path: spec.template.metadata.labels.app
+      value: oneuptime-probe-two
+    set:
+      probes.two.enabled: true
+      probes.two.name: Probe Two
+      probes.two.ports.http: 3874
+      probes.two.holdResultsWhenOffline: false
+      probes.two.sendRecentLogs: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+            value: "false"
+
+  - it: keeps an existing extraEnv entry once when the chart values are unset
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.extraEnv:
+        - name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+          value: "false"
+        - name: PROBE_SEND_RECENT_LOGS
+          value: "false"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
+            value: "false"
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_SEND_RECENT_LOGS
+            value: "false"
+          count: 1
+
+  - it: rejects a non-boolean holdResultsWhenOffline value
+    set:
+      probes.one.holdResultsWhenOffline: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/probes/one/holdResultsWhenOffline': got string, want null or boolean
+
+  - it: rejects a non-boolean sendRecentLogs value
+    set:
+      probes.one.sendRecentLogs: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/probes/one/sendRecentLogs': got string, want null or boolean

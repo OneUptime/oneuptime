@@ -11,6 +11,18 @@ import {
   getHomeCounts,
   getHomeOverviewOnServer,
 } from "../../Components/Home/HomeOverviewData";
+import {
+  HOME_URL_STATE_KEY,
+  HomeOwnerFacets,
+  isHomeOwnerFilterRefused,
+} from "../../Components/Home/HomeOwnerFilter";
+import {
+  FacetSelectionState,
+  parseFacetSelectionState,
+} from "../../Components/ResourceOwners/FacetSelectionState";
+import useResourceOwners, {
+  UseResourceOwnersResult,
+} from "../../Components/ResourceOwners/useResourceOwners";
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
 import ProductKey from "Common/Types/Product/ProductKey";
@@ -24,7 +36,7 @@ import {
 import ProjectHealthCard from "../../Components/Home/ProjectHealthCard";
 import ProjectResources from "../../Components/Home/ProjectResources";
 import HiddenProductsWithData from "../../Components/ProjectProducts/HiddenProductsWithData";
-import ServerSetupCard from "../../Components/ServerSetup/ServerSetupCard";
+import ServerSetupCard from "../../Components/ServerSetup/LazyServerSetupCard";
 import SetupCheckInCard from "../../Components/Feedback/SetupCheckInCard";
 import useSetupHealthSummary from "../../Components/SetupHealth/UseSetupHealthSummary";
 import UpcomingMaintenance from "../../Components/Home/UpcomingMaintenance";
@@ -32,16 +44,24 @@ import useHomeOverview, {
   UseHomeOverviewResult,
 } from "../../Components/Home/UseHomeOverview";
 import { PaletteCreateActionGates } from "../../Components/CommandPalette/DashboardCommandPaletteHelpers";
+import MemberOnboardingApi from "../../Components/GuidedSetup/MemberOnboarding/MemberOnboardingApi";
 import PageMap from "../../Utils/PageMap";
-import RouteMap from "../../Utils/RouteMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
+import OwnedBy, { OWNED_BY_QUERY_KEY } from "Common/Types/BaseDatabase/OwnedBy";
+import { MemberOnboardingAnswer } from "Common/Types/MemberOnboarding/MemberOnboarding";
 import ObjectID from "Common/Types/ObjectID";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import Skeleton from "Common/UI/Components/Skeleton/Skeleton";
 import UiAnalytics from "Common/UI/Utils/Analytics";
 import Navigation from "Common/UI/Utils/Navigation";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import useClockTick from "Common/UI/Utils/UseClockTick";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
+import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
 import Project from "Common/Models/DatabaseModels/Project";
 import React, {
   FunctionComponent,
@@ -80,6 +100,12 @@ import React, {
  * page asks the database each question once. The other cards fetch their
  * own small reads beside it, never behind it: while the quickstart's answer
  * is read, they are drawn out of sight, already reading.
+ *
+ * Under the search bar, the Owner chip every list has (#12701) narrows the
+ * headline, the strip, the open work and what is coming up to what it
+ * matches, such as what some people and teams own (HomeOwnerFilter). It is
+ * offered to whoever may filter every kind Home counts by owner, and kept in
+ * Home's address, never anywhere else: Home opens on the whole project.
  */
 
 /*
@@ -144,6 +170,19 @@ export enum HomeMode {
   // Everything else: the overview, top to bottom.
   Overview = "overview",
 }
+
+/*
+ * The owner filter the Owner chip makes, from the query its hook builds
+ * (useResourceOwners' mergeFiltersIntoQuery): what the lists send under
+ * "owners", or null while the chip filters nothing.
+ */
+export const getChosenOwnedBy: (
+  query: Record<string, unknown>,
+) => OwnedBy | null = (query: Record<string, unknown>): OwnedBy | null => {
+  const ownedBy: unknown = query[OWNED_BY_QUERY_KEY];
+
+  return ownedBy instanceof OwnedBy ? ownedBy : null;
+};
 
 /*
  * Which page Home is, by what the quickstart says it draws: nothing decided
@@ -226,9 +265,64 @@ const Home: FunctionComponent<ComponentProps> = (
   });
   const activeProductsCount: number = activeProducts.length;
 
+  /*
+   * What the quickstart draws (GettingStarted reads it, and says): null
+   * until its answer is read, for each project in turn.
+   */
+  const [welcome, setWelcome] = useState<HomeWelcome>({
+    view: null,
+    isTakingHome: false,
+    offersFirstMonitor: false,
+  });
+
+  const mode: HomeMode = getHomeMode(welcome);
+
+  /*
+   * The Owner chip (#12701): the lists' own, from their hook, so Home
+   * offers exactly the people and teams - and ways to match them - every
+   * list does. Offered only to whoever may filter every kind Home counts by
+   * its owners; until the permission snapshot lands, the server decides.
+   */
+  const hasPermissionSnapshot: boolean = PermissionGate.hasPermissionSnapshot();
+  const isOwnerFilterRefused: boolean = useMemo((): boolean => {
+    return isHomeOwnerFilterRefused();
+  }, [hasPermissionSnapshot]);
+
+  const ownerFilter: UseResourceOwnersResult<Incident> =
+    useResourceOwners<Incident>({
+      ownerUserModelType: IncidentOwnerUser,
+      ownerTeamModelType: IncidentOwnerTeam,
+      resourceIdField: "incidentId",
+      showOwnerFacet: !isOwnerFilterRefused,
+      showLabelsFacet: false,
+      persistKey: HOME_URL_STATE_KEY,
+    });
+
+  /*
+   * The quickstart is a new project's first steps, for the whole project:
+   * an owner filter a link brought waits until the overview shows.
+   */
+  const ownedBy: OwnedBy | null =
+    mode === HomeMode.Quickstart
+      ? null
+      : getChosenOwnedBy(ownerFilter.mergeFiltersIntoQuery({}));
+  const isFilteredByOwner: boolean = ownedBy !== null;
+
+  // The chip as each list's own Owner chip reads it, for the lists Home opens.
+  const ownerSelection: FacetSelectionState = parseFacetSelectionState(
+    ownerFilter.facetSaveState,
+  );
+  const ownerFacets: HomeOwnerFacets | null = isFilteredByOwner
+    ? {
+        selectedOwnerKeys: ownerSelection.selectedOwnerKeys,
+        ownerOperator: ownerSelection.ownerOperator,
+      }
+    : null;
+
   const overview: UseHomeOverviewResult = useHomeOverview(
     currentProjectId,
     activeProducts,
+    ownedBy,
   );
 
   const data: HomeOverviewData | null = overview.data
@@ -243,16 +337,6 @@ const Home: FunctionComponent<ComponentProps> = (
    * along with the batch.
    */
   const [refreshKey, setRefreshKey] = useState<number>(0);
-
-  /*
-   * What the quickstart draws (GettingStarted reads it, and says): null
-   * until its answer is read, for each project in turn.
-   */
-  const [welcome, setWelcome] = useState<HomeWelcome>({
-    view: null,
-    isTakingHome: false,
-    offersFirstMonitor: false,
-  });
 
   /*
    * How many things in the setup need a look (Setup health, #6812): read
@@ -281,7 +365,41 @@ const Home: FunctionComponent<ComponentProps> = (
     });
   }, [props.projects]);
 
-  const mode: HomeMode = getHomeMode(welcome);
+  /*
+   * When a Project Admin has turned on Automatic Member Onboarding (#11797),
+   * route newly joined members directly into the guided onboarding flow once
+   * on first entry. Project creators, existing members from before the setting
+   * was turned on, and anyone who already finished or deferred stay on Home.
+   */
+  useEffect(() => {
+    if (
+      !currentProjectIdString ||
+      props.isLoadingProjects ||
+      props.projects.length === 0
+    ) {
+      return;
+    }
+
+    let isActive: boolean = true;
+
+    MemberOnboardingApi.getAnswer()
+      .then((answer: MemberOnboardingAnswer): void => {
+        if (isActive && answer.shouldAutoOpen) {
+          Navigation.navigate(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.USER_SETTINGS_ONBOARDING] as Route,
+            ),
+          );
+        }
+      })
+      .catch((): void => {
+        // Non-blocking: Home renders normally if onboarding status cannot be read.
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [currentProjectIdString, props.isLoadingProjects, props.projects.length]);
 
   if (!currentProjectId || !currentProjectIdString) {
     return <PageSkeleton />;
@@ -309,6 +427,7 @@ const Home: FunctionComponent<ComponentProps> = (
       isRefreshing={overview.isRefreshing}
       error={overview.error}
       loadedAt={overview.loadedAt}
+      isAwaitingSignals={overview.isAwaitingSignals}
       now={now}
       onRefresh={refresh}
       canCreateMonitor={isCreateFirstMonitorShown({
@@ -318,7 +437,22 @@ const Home: FunctionComponent<ComponentProps> = (
           !unlistedProducts.includes(ProductKey.Monitors),
         welcome: welcome,
       })}
+      isFilteredByOwner={isFilteredByOwner}
+      ownerFacets={ownerFacets}
     />
+  );
+
+  /*
+   * The Owner chip's row, as every list draws its chips (FacetFilterBar),
+   * right over what it narrows. The row's own margins are a list card's;
+   * here the space around it is Home's.
+   */
+  const ownerFilterRow: ReactElement = isOwnerFilterRefused ? (
+    <></>
+  ) : (
+    <div data-testid="home-owner-filter" className="[&>*]:m-0">
+      {ownerFilter.filterBar}
+    </div>
   );
 
   return (
@@ -331,8 +465,49 @@ const Home: FunctionComponent<ComponentProps> = (
         <div
           data-testid="home-deciding"
           aria-hidden="true"
-          className="h-64 animate-pulse rounded-2xl border border-gray-200 bg-white"
-        ></div>
+          className="space-y-5"
+        >
+          <div
+            data-testid="home-deciding-command-bar"
+            className="flex flex-col gap-3 md:flex-row md:items-center"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 shadow-sm">
+              <Skeleton className="h-5 w-5 flex-none rounded-md" />
+              <Skeleton className="h-4 w-64 max-w-full" />
+            </div>
+            <div className="flex flex-none flex-wrap items-center gap-2">
+              <Skeleton className="h-10 w-24 rounded-md" />
+              <Skeleton className="h-10 w-36 rounded-md" />
+              <Skeleton className="h-10 w-24 rounded-md" />
+            </div>
+          </div>
+          <div
+            data-testid="home-deciding-health-card"
+            className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
+          >
+            <div className="flex items-start gap-4 px-5 py-5 md:px-6">
+              <Skeleton className="h-11 w-11 flex-none rounded-full" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <Skeleton className="h-6 w-56 max-w-full" />
+                <Skeleton className="h-4 w-80 max-w-full" />
+              </div>
+            </div>
+            <div
+              data-testid="home-deciding-stats-strip"
+              className="grid grid-cols-2 gap-px border-t border-gray-100 bg-gray-100 xl:grid-cols-4"
+            >
+              {[0, 1, 2, 3].map((tileIndex: number): ReactElement => {
+                return (
+                  <div key={tileIndex} className="space-y-2 bg-white px-5 py-4">
+                    <Skeleton className="h-3 w-20" />
+                    <Skeleton className="h-7 w-12" />
+                    <Skeleton className="h-4 w-24" />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       ) : (
         <></>
       )}
@@ -346,11 +521,22 @@ const Home: FunctionComponent<ComponentProps> = (
       ) : (
         /*
          * Drawn out of sight while Home decides, so its reads run beside
-         * the quickstart's instead of behind it.
+         * the quickstart's instead of behind it. Apply the fade-in reveal
+         * only once Overview becomes visible so the transition is seen.
          */
-        <div hidden={mode === HomeMode.Deciding} className="space-y-5">
+        <div
+          hidden={mode === HomeMode.Deciding}
+          className={
+            mode === HomeMode.Overview
+              ? "space-y-5 ou-animate-fade-in"
+              : "space-y-5"
+          }
+        >
           {commandBar}
-          {healthCard}
+          <div className="space-y-3">
+            {ownerFilterRow}
+            {healthCard}
+          </div>
         </div>
       )}
 
@@ -381,7 +567,14 @@ const Home: FunctionComponent<ComponentProps> = (
       {mode === HomeMode.Quickstart ? (
         <></>
       ) : (
-        <div hidden={mode === HomeMode.Deciding} className="space-y-5">
+        <div
+          hidden={mode === HomeMode.Deciding}
+          className={
+            mode === HomeMode.Overview
+              ? "space-y-5 ou-animate-fade-in"
+              : "space-y-5"
+          }
+        >
           {/*
            * Is OneUptime set up the way you wanted? Once, for the project's
            * creator in its first weeks, never while something is open
@@ -419,6 +612,8 @@ const Home: FunctionComponent<ComponentProps> = (
                 now={now}
                 setupHealthCount={setupHealthCount}
                 activeProductsCount={activeProductsCount}
+                isFilteredByOwner={isFilteredByOwner}
+                ownerFacets={ownerFacets}
               />
             </div>
             <div
@@ -450,6 +645,8 @@ const Home: FunctionComponent<ComponentProps> = (
                   projectId={currentProjectId}
                   now={now}
                   refreshKey={refreshKey}
+                  ownedBy={ownedBy}
+                  ownerFacets={ownerFacets}
                 />
               )}
             </div>

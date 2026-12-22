@@ -120,7 +120,7 @@ Xen Orchestra 用 `uuid` 标签标识主机或虚拟机，用 `sr_uuid` 标识�
 
 **严重程度** 是选择列表中显示的标签。模板创建的事件和警报从项目中最严重的事件和警报严重程度开始；请在条件中更改它们。
 
-- **Pool Disconnected** 模板会在 `xcp_pool_connected` 连续十分钟没有到达时触发。Xen Orchestra 在连接到资源池期间每次抓取都会发送它，而在失去资源池的主节点时会停止发送，而不是发送 0；当 Xen Orchestra、其插件或 XCP-ng 代理停止，或代理失去通往 OneUptime 的路由时，它也会停止。序列恢复后即会解决。数据停止时，其他模板没有可比较的东西，会保持其最后的状态，因此由这个模板来告诉你。
+- **Pool Disconnected** 模板会在 `xcp_pool_connected` 连续十分钟没有到达时触发。Xen Orchestra 在连接到资源池期间每次抓取都会发送它，而在失去资源池的主节点时会停止发送，而不是发送 0；当 Xen Orchestra 或其插件停止，当探测器读取该连接失败（请查看 **XCP-ng → 连接** 下该连接的页面，其中会说明是密钥被拒绝、证书已更改、地址无法访问，还是探测器离线或版本过旧），或当 XCP-ng 代理停止或失去通往 OneUptime 的路由时，它也会停止。序列恢复后即会解决。数据停止时，其他模板没有可比较的东西，会保持其最后的状态，因此由这个模板来告诉你。
 - **Host Offline** 模板读取 `xcp_ng.host.running`，它由 OneUptime 从 `xcp_host_status` 派生：当 Xen Orchestra 报告主机为 Halted，或因资源池主节点与其失去联系而状态为 Unknown 时为 0。除非 HA 在别处重启了它们，否则在该主机上运行的虚拟机也已停机。
 - **HA Cannot Tolerate a Host Failure** 读取 `xcp_ng.pool.ha.can_tolerate_host_failure`。直接从 XAPI 读取时，它就是 HA 自己的计划：已过量承诺，或覆盖的主机故障数少于它设置要承受的数量。通过 Xen Orchestra 读取时（其 REST API 不报告该计划），它表示可用来重启虚拟机的已启动且已启用的主机少于两台，因此在两台主机的 HA 资源池中停用一台主机就足以触发。HA 关闭期间它从不触发。
 - **VM Stopped** 模板读取 `xcp_ng.vm.stopped_after_running`：当过去 24 小时内运行过的虚拟机为 Halted 或 Paused 时为 1。关机超过一天的虚拟机被视为有意关机，不再发出警报；挂起的虚拟机从不发出警报；控制域和虚拟机模板不计入。
@@ -334,7 +334,7 @@ monitor_steps = [{
 :::
 
 :::details 一个 Xen Orchestra 的所有资源池同时触发 Pool Disconnected
-代理、Xen Orchestra 或其 OpenMetrics 插件停止了，或者代理失去了通往 OneUptime 的路由：那个 Xen Orchestra 的所有资源池一起沉默了。代理的 `troubleshoot.sh` 会指出失败的步骤，正如 [XCP-ng 代理指南](/docs/telemetry/xcp-ng#故障排除) 所说明的。
+Xen Orchestra 或其 OpenMetrics 插件停止了，探测器读取该连接失败，或者 XCP-ng 代理停止或失去了通往 OneUptime 的路由：那个 Xen Orchestra 的所有资源池一起沉默了。对于由探测器读取的资源池，请打开 **XCP-ng → 连接** 下该连接的页面，它会指出读取失败的原因（密钥被拒绝、证书已更改、地址无法访问，或探测器离线或版本过旧），正如 [无需代理的 XCP-ng](/docs/telemetry/xcp-ng-agentless#故障排除) 所说明的。对于代理，其 `troubleshoot.sh` 会指出失败的步骤，正如 [XCP-ng 代理指南](/docs/telemetry/xcp-ng#故障排除) 所说明的。
 :::
 
 ## 后续步骤

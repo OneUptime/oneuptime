@@ -20,6 +20,7 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import { TIME_RANGE_LABEL_SEPARATOR } from "../../../UI/Components/Date/TimeRangeLabel";
 
 /*
  * Issue #4105, end to end on a real dashboard: the authenticated shell
@@ -756,7 +757,7 @@ function picker(): HTMLElement {
         element.parentElement?.tagName === "BUTTON" &&
         element.parentElement.querySelector("svg") &&
         (element.textContent === TimeRange.PAST_ONE_HOUR ||
-          (element.textContent || "").includes(" - ")),
+          (element.textContent || "").includes(TIME_RANGE_LABEL_SEPARATOR)),
     );
   });
 }
@@ -944,7 +945,7 @@ describe("a dashboard where every time-series widget zooms the whole board", () 
 
     await expectEveryWidgetOn(dragged);
     expect(picker()).not.toHaveTextContent(TimeRange.PAST_ONE_HOUR);
-    expect(picker().textContent).toContain(" - ");
+    expect(picker().textContent).toContain(TIME_RANGE_LABEL_SEPARATOR);
     expect(
       screen.getByRole("button", { name: "Reset zoom" }),
     ).toBeInTheDocument();

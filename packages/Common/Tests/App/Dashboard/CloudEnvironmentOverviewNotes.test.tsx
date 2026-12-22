@@ -534,12 +534,12 @@ describe("an App Service environment whose apps send only metrics", () => {
     return {
       name: "Azure App Service · northcentralus",
       resourceIdentifier:
-        "azure_app_service|d6252cc9-f01c-428b-924d-9896199f9a13|northcentralus",
+        "azure_app_service|8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57|northcentralus",
       otelCollectorStatus: "connected",
       cloudPlatform: "azure_app_service",
       cloudProvider: "azure",
       cloudRegion: "northcentralus",
-      cloudAccountId: "d6252cc9-f01c-428b-924d-9896199f9a13",
+      cloudAccountId: "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57",
       lastSeenAt: minutesAgo(1),
     };
   }

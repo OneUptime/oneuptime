@@ -18,7 +18,10 @@ import {
 } from "Common/Types/CloudConnection/CloudConnectionSetupCommands";
 import { CloudConnectionTestResult } from "Common/Types/CloudConnection/CloudConnectionTest";
 import IconProp from "Common/Types/Icon/IconProp";
-import { JSONObject, JSONValue } from "Common/Types/JSON";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
+import ObjectID from "Common/Types/ObjectID";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import Field, {
@@ -41,13 +44,16 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
+  Fragment,
   FunctionComponent,
   MutableRefObject,
   ReactElement,
   useRef,
   useState,
 } from "react";
+import FleetBaselineAlertsPanel from "../../Recommendations/FleetBaselineAlertsPanel";
 import { runCloudConnectionTest } from "./CloudConnectApi";
+import { isCloudConnectionIdInLink } from "./CloudConnectRoutes";
 import {
   ACCESS_STEP_ID,
   AUTH_METHOD_FIELD,
@@ -80,6 +86,10 @@ import {
   getCloudReadIntervalRaisedWords,
 } from "./CloudConnectionWords";
 import CloudSetupCommand from "./CloudSetupCommand";
+import {
+  CloudConnectionReach,
+  getCloudConnectionTestReach,
+} from "./CloudStreamWords";
 
 /*
  * Connect a cloud account, or edit a connection. The cloud is picked from
@@ -125,7 +135,41 @@ export interface ComponentProps {
    */
   awsRoleSetup?: CloudConnectionAwsRoleSetup | undefined;
   onClose: () => void;
-  onSaved: (connection: { name: string; isNew: boolean }) => void;
+  onSaved: (connection: CloudConnectionSaved) => void;
+}
+
+// What saving told the page.
+export interface CloudConnectionSaved {
+  // The name as the form had it: the one typed, else the connection's, else its cloud's.
+  name: string;
+  isNew: boolean;
+  // How often it is read, as saved.
+  readIntervalInMinutes: number;
+  // A new connection's id, as the server answered; undefined when it said none.
+  connectionId?: string | undefined;
+  /*
+   * What the last test before connecting found - its accounts and Regions -
+   * for a streaming dialog opened before the first read
+   * (getCloudStreamReach); undefined when no test found any.
+   */
+  reach?: CloudConnectionReach | undefined;
+}
+
+// The id the server answered a creation with: undefined when it is no connection's id.
+export function readCreatedCloudConnectionId(
+  created: unknown,
+): string | undefined {
+  if (!created || typeof created !== "object") {
+    return undefined;
+  }
+
+  const record: { _id?: unknown; id?: unknown } = created as {
+    _id?: unknown;
+    id?: unknown;
+  };
+  const id: string = String(record._id || record.id || "");
+
+  return isCloudConnectionIdInLink(id) ? id : undefined;
 }
 
 function fieldTypeFor(field: CloudConnectionField): FormFieldSchemaType {
@@ -167,9 +211,21 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
   const [error, setError] = useState<string | undefined>(undefined);
   // The step on screen: the test runs by itself when it is the Test step.
   const [stepId, setStepId] = useState<string | undefined>(undefined);
+  // Pre-checked opt-out baseline alerts for new cloud connections (#11672).
+  const [enableBaselineAlerts, setEnableBaselineAlerts] =
+    useState<boolean>(true);
+  const [baselineOnCallPolicyIds, setBaselineOnCallPolicyIds] = useState<
+    Array<ObjectID>
+  >([]);
 
   // The test reads the form as it is when the button is pressed.
   const latestValues: MutableRefObject<JSONObject> = useRef<JSONObject>({});
+  /*
+   * What the last test found: where a streaming dialog opened right after
+   * connecting starts, before the first read says it.
+   */
+  const lastTestResult: MutableRefObject<CloudConnectionTestResult | null> =
+    useRef<CloudConnectionTestResult | null>(null);
   const moreFields: FormFieldCollapsibleSection<JSONObject> = useRef(
     getAdvancedFormSection<JSONObject>(),
   ).current;
@@ -672,45 +728,66 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
         });
 
       return (
-        <CloudConnectionTestPanel
-          definition={definition}
-          readIntervalInMinutes={getCloudConnectionReadIntervalInMinutes(
-            definition,
-            readFormText(
-              (values as JSONObject)[
-                configFieldName(READ_INTERVAL_FIELD_KEY)
-              ] as JSONValue | undefined,
-            ),
-          )}
-          disabledReason={
-            missing.length > 0
-              ? translator.translateTemplate("Fill in {{fields}} to test.", {
-                  fields: composedValue((inSentence: Translator): string => {
-                    return formatList(
-                      missing.map((field: CloudConnectionField): string => {
-                        return (
-                          inSentence.translateText(field.title) || field.title
-                        );
-                      }),
-                      inSentence,
-                    );
+        <Fragment>
+          <CloudConnectionTestPanel
+            definition={definition}
+            readIntervalInMinutes={getCloudConnectionReadIntervalInMinutes(
+              definition,
+              readFormText(
+                (values as JSONObject)[
+                  configFieldName(READ_INTERVAL_FIELD_KEY)
+                ] as JSONValue | undefined,
+              ),
+            )}
+            disabledReason={
+              missing.length > 0
+                ? translator.translateTemplate("Fill in {{fields}} to test.", {
+                    fields: composedValue((inSentence: Translator): string => {
+                      return formatList(
+                        missing.map((field: CloudConnectionField): string => {
+                          return (
+                            inSentence.translateText(field.title) || field.title
+                          );
+                        }),
+                        inSentence,
+                      );
+                    }),
+                  })
+                : undefined
+            }
+            autoStart={stepId === TEST_STEP_ID}
+            isEditing={isEditing}
+            runTest={async (): Promise<CloudConnectionTestResult> => {
+              lastTestResult.current = null;
+
+              const result: CloudConnectionTestResult =
+                await runCloudConnectionTest(
+                  cloudConnectionTestBody({
+                    definition,
+                    values: latestValues.current,
+                    connection: props.connection,
+                    fallbackMethod: defaultMethod,
                   }),
-                })
-              : undefined
-          }
-          autoStart={stepId === TEST_STEP_ID}
-          isEditing={isEditing}
-          runTest={(): Promise<CloudConnectionTestResult> => {
-            return runCloudConnectionTest(
-              cloudConnectionTestBody({
-                definition,
-                values: latestValues.current,
-                connection: props.connection,
-                fallbackMethod: defaultMethod,
-              }),
-            );
-          }}
-        />
+                );
+
+              lastTestResult.current = result;
+
+              return result;
+            }}
+          />
+          {!isEditing && stepId === TEST_STEP_ID ? (
+            <FleetBaselineAlertsPanel
+              resourceType={MonitorRecommendationResourceType.CloudResource}
+              resourceContext={{ cloudProvider: definition.provider }}
+              isEnabled={enableBaselineAlerts}
+              onEnabledChange={setEnableBaselineAlerts}
+              onCallPolicyIds={baselineOnCallPolicyIds}
+              onOnCallPolicyIdsChange={setBaselineOnCallPolicyIds}
+            />
+          ) : (
+            <></>
+          )}
+        </Fragment>
       );
     },
   });
@@ -777,6 +854,9 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
             values["name"] as JSONValue | undefined,
           ).trim();
 
+          // A new connection's id, for the dialog that follows to open its streaming.
+          let connectionId: string | undefined = undefined;
+
           if (isEditing && props.connection?.id) {
             await ModelAPI.updateById<CloudConnection>({
               modelType: CloudConnection,
@@ -800,16 +880,49 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
             model.secrets = JSON.stringify(submission.secrets);
             model.isEnabled = true;
 
-            await ModelAPI.create<CloudConnection>({
+            const response: HTTPResponse<
+              JSONObject | JSONArray | CloudConnection | Array<CloudConnection>
+            > = await ModelAPI.create<CloudConnection>({
               model,
               modelType: CloudConnection,
             });
+
+            connectionId = readCreatedCloudConnectionId(response.data);
+
+            if (enableBaselineAlerts) {
+              try {
+                /*
+                 * Loaded when they are created, not with the page that
+                 * holds the dialog (#12704), and then with the cloud alert
+                 * templates alone (#12734).
+                 */
+                const { enableMissingFleetBaselineAlerts } = await import(
+                  "../../Recommendations/FleetBaselineAlertsUtil"
+                );
+                await enableMissingFleetBaselineAlerts({
+                  resourceType: MonitorRecommendationResourceType.CloudResource,
+                  context: { cloudProvider: definition.provider },
+                  onCallPolicyIds: baselineOnCallPolicyIds,
+                  translator,
+                });
+              } catch {
+                // Best-effort: never fail saving the cloud connection if baseline alerts cannot be created yet.
+              }
+            }
           }
 
           setIsLoading(false);
           props.onSaved({
             name: name || props.connection?.name || definition.title,
             isNew: !isEditing,
+            readIntervalInMinutes: getCloudConnectionReadIntervalInMinutes(
+              definition,
+              submission.config[READ_INTERVAL_FIELD_KEY],
+            ),
+            connectionId,
+            reach: isEditing
+              ? undefined
+              : getCloudConnectionTestReach(lastTestResult.current),
           });
         } catch (err) {
           setIsLoading(false);

@@ -1,0 +1,642 @@
+use super::*;
+
+// ============================================================================
+// 11. Telemetry & Infrastructure Monitors
+// ============================================================================
+
+pub(super) fn is_anomaly_filter_type(ft: &str) -> bool {
+    matches!(
+        ft,
+        extra_filter_type::ANOMALOUSLY_HIGH
+            | extra_filter_type::ANOMALOUSLY_LOW
+            | extra_filter_type::ANOMALOUS
+    )
+}
+
+pub(super) fn is_forecast_filter_type(ft: &str) -> bool {
+    matches!(
+        ft,
+        extra_filter_type::FORECAST_ABOVE | extra_filter_type::FORECAST_BELOW
+    )
+}
+
+pub(super) fn judge_count_with_anomaly(
+    subject: &str,
+    count: f64,
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Option<String> {
+    let ft = text_of(filter, "filterType");
+    if is_anomaly_filter_type(ft) {
+        let baseline = parse_learned_baseline(response.get("countBaseline"))?;
+        let anom_opts = filter
+            .get("anomalyOptions")
+            .or_else(|| filter.get("metricMonitorOptions"))
+            .and_then(Value::as_object);
+        let sensitivity = anom_opts
+            .and_then(|o| o.get("sensitivity"))
+            .and_then(Value::as_str);
+        let method = anom_opts
+            .and_then(|o| o.get("method"))
+            .and_then(Value::as_str);
+        let min_count = anom_opts
+            .and_then(|o| o.get("minimumCount"))
+            .and_then(|v| convert_to_number(Some(v)));
+        return evaluate_count_anomaly(
+            subject,
+            count,
+            &baseline,
+            ft,
+            sensitivity,
+            method,
+            min_count,
+        );
+    }
+    cmp_num(subject, Some(count), parse_float(filter.get("value")), ft)
+}
+
+pub(super) fn judge_log_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    if check_on != extra_check_on::LOG_COUNT {
+        tracing::warn!(
+            monitor_type = monitor_type::LOGS,
+            check_on,
+            "unrecognized log monitor filter"
+        );
+        return None;
+    }
+    let count = response
+        .get("logCount")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    judge_count_with_anomaly(check_on, count, response, filter)
+}
+
+pub(super) fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    if check_on != extra_check_on::SPAN_COUNT {
+        tracing::warn!(
+            monitor_type = monitor_type::TRACES,
+            check_on,
+            "unrecognized trace monitor filter"
+        );
+        return None;
+    }
+    let count = response
+        .get("spanCount")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    judge_count_with_anomaly(check_on, count, response, filter)
+}
+
+pub(super) fn judge_exception_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let val = match check_on {
+        extra_check_on::EXCEPTION_COUNT => response
+            .get("exceptionCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::NEW_EXCEPTION_COUNT => response
+            .get("newExceptionCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::REGRESSED_EXCEPTION_COUNT => response
+            .get("regressedExceptionCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::EXCEPTION_INCREASE_PERCENT => response
+            .get("exceptionCountIncreasePercent")
+            .and_then(Value::as_f64),
+        extra_check_on::SESSIONS_WITH_EXCEPTIONS_PERCENT => response
+            .get("sessionsWithExceptionsPercent")
+            .and_then(Value::as_f64),
+        extra_check_on::SESSION_COUNT => response
+            .get("sessionCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::INSTALLS_WITH_EXCEPTIONS_PERCENT => response
+            .get("installsWithExceptionsPercent")
+            .and_then(Value::as_f64),
+        extra_check_on::INSTALL_COUNT => response
+            .get("installCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        other => {
+            tracing::warn!(
+                monitor_type = monitor_type::EXCEPTIONS,
+                check_on = other,
+                "unrecognized exception monitor filter"
+            );
+            None
+        }
+    };
+    if check_on == extra_check_on::EXCEPTION_COUNT && is_anomaly_filter_type(ft) {
+        return judge_count_with_anomaly(check_on, val.unwrap_or(0.0), response, filter);
+    }
+    cmp_num(check_on, val, parse_float(filter.get("value")), ft)
+}
+
+pub(super) fn judge_profile_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = parse_float(filter.get("value"));
+    match check_on {
+        extra_check_on::PROFILE_COUNT => cmp_num(
+            check_on,
+            Some(
+                response
+                    .get("profileCount")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            ),
+            threshold,
+            ft,
+        ),
+        extra_check_on::PROFILE_FUNCTION_SHARE => {
+            let sample_count = response
+                .pointer("/functionShare/windowSampleCount")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            if sample_count <= 0.0 {
+                return None;
+            }
+            let share = response
+                .pointer("/functionShare/sharePercent")
+                .and_then(Value::as_f64);
+            cmp_num(check_on, share, threshold, ft)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn judge_security_events_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    if check_on != extra_check_on::SECURITY_EVENT_COUNT {
+        return None;
+    }
+    let count = response
+        .get("securityEventCount")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    cmp_num(
+        check_on,
+        Some(count),
+        parse_float(filter.get("value")),
+        text_of(filter, "filterType"),
+    )
+}
+
+pub(super) fn judge_llm_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let val = match check_on {
+        extra_check_on::LLM_BAD_ANSWER_PERCENT => response
+            .get("llmBadAnswerPercent")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::LLM_BAD_ANSWER_COUNT => response
+            .get("llmBadAnswerCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::LLM_ANSWER_COUNT => response
+            .get("llmAnswerCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        _ => None,
+    };
+    cmp_num(
+        check_on,
+        val,
+        parse_float(filter.get("value")),
+        text_of(filter, "filterType"),
+    )
+}
+
+pub(super) struct MetricAliasMeta {
+    pub(super) index: Option<usize>,
+    pub(super) legend_unit: Option<String>,
+    pub(super) native_unit: Option<String>,
+    pub(super) query_aggregation_type: Option<String>,
+}
+
+pub(super) fn resolve_metric_alias_meta(response: &Value, alias: Option<&str>) -> MetricAliasMeta {
+    let query_configs = response
+        .pointer("/metricViewConfig/queryConfigs")
+        .and_then(Value::as_array);
+    let formula_configs = response
+        .pointer("/metricViewConfig/formulaConfigs")
+        .and_then(Value::as_array);
+    let results = response.get("metricResult").and_then(Value::as_array);
+    let native_units = response
+        .get("nativeUnitsByMetricName")
+        .and_then(Value::as_object);
+
+    let wanted = alias.map(|a| a.trim().trim_start_matches('$'));
+    let mut index: Option<usize> = None;
+    let mut legend_unit: Option<String> = None;
+    let mut native_unit: Option<String> = None;
+    let mut query_agg: Option<String> = None;
+
+    if let Some(qcs) = query_configs {
+        let q_idx = match wanted {
+            Some(w) => qcs.iter().position(|c| {
+                c.pointer("/metricAliasData/metricVariable")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| a.trim_start_matches('$').eq_ignore_ascii_case(w))
+            }),
+            None => (!qcs.is_empty()).then_some(0),
+        };
+        if let Some(i) = q_idx {
+            index = Some(i);
+            let qc = &qcs[i];
+            legend_unit = qc
+                .pointer("/metricAliasData/legendUnit")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let metric_name = qc
+                .pointer("/metricQueryData/filterData/metricName")
+                .and_then(Value::as_str);
+            native_unit = metric_name
+                .and_then(|mn| native_units.and_then(|nu| nu.get(mn)))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            query_agg = qc
+                .pointer("/metricQueryData/filterData/aggegationType")
+                .or_else(|| qc.pointer("/metricQueryData/filterData/aggregationType"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
+    }
+
+    if index.is_none() {
+        if let (Some(w), Some(fcs)) = (wanted, formula_configs) {
+            let offset = query_configs.map_or(0, Vec::len);
+            if let Some(fi) = fcs.iter().position(|f| {
+                f.pointer("/metricAliasData/metricVariable")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| a.trim_start_matches('$').eq_ignore_ascii_case(w))
+            }) {
+                index = Some(offset + fi);
+                legend_unit = fcs[fi]
+                    .pointer("/metricAliasData/legendUnit")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+        }
+    }
+
+    if index.is_none() {
+        if let (Some(w), Some(res)) = (wanted, results) {
+            index = res.iter().position(|r| {
+                r.get("alias")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| a.trim_start_matches('$').eq_ignore_ascii_case(w))
+            });
+        }
+    }
+
+    MetricAliasMeta {
+        index,
+        legend_unit,
+        native_unit,
+        query_aggregation_type: query_agg,
+    }
+}
+
+pub(super) fn extract_metric_timestamped_points(
+    response: &Value,
+    target_index: Option<usize>,
+) -> Vec<(Option<i64>, f64)> {
+    let mut out = Vec::new();
+    let Some(results) = response.get("metricResult").and_then(Value::as_array) else {
+        if let Some(v) = response
+            .get("value")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            out.push((None, v));
+        }
+        return out;
+    };
+
+    let slice: Vec<&Value> = match target_index.and_then(|i| results.get(i)) {
+        Some(chosen) => vec![chosen],
+        None => results.iter().take(1).collect(),
+    };
+
+    for item in slice {
+        if let Some(data) = item.get("data").and_then(Value::as_array) {
+            for pt in data {
+                if let Some(v) = pt
+                    .get("value")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                {
+                    let ts_ms = pt.get("timestamp").and_then(|t| {
+                        t.as_i64().or_else(|| {
+                            t.as_str()
+                                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                                .map(|dt| dt.timestamp_millis())
+                        })
+                    });
+                    out.push((ts_ms, v));
+                }
+            }
+        } else if let Some(vals) = item.get("values").and_then(Value::as_array) {
+            for pt in vals {
+                if let Some(v) = pt.as_f64().filter(|v| v.is_finite()) {
+                    out.push((None, v));
+                }
+            }
+        } else if let Some(v) = item
+            .get("value")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            out.push((None, v));
+        }
+    }
+    out
+}
+
+pub(super) fn judge_metric_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    if check_on != extra_check_on::METRIC_VALUE {
+        tracing::warn!(
+            monitor_type = monitor_type::METRICS,
+            check_on,
+            "unrecognized metric monitor criteria filter; skipping"
+        );
+        return None;
+    }
+    let ft = text_of(filter, "filterType");
+    let threshold = parse_float(filter.get("value"));
+    let opts = filter
+        .get("metricMonitorOptions")
+        .and_then(Value::as_object);
+    let alias = opts
+        .and_then(|o| o.get("metricAlias"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Precedence (`MetricMonitorCriteria.ts:313-319`): evaluateOverTimeOptions overrides
+    // metricMonitorOptions; default when unset is `"Any Value"` (NOT `"Average"`!).
+    let agg_type = filter
+        .get("evaluateOverTimeOptions")
+        .and_then(|v| v.get("evaluateOverTimeType"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            opts.and_then(|o| o.get("metricAggregationType"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("Any Value");
+    let no_data_policy = opts
+        .and_then(|o| o.get("onNoDataPolicy"))
+        .and_then(Value::as_str)
+        .unwrap_or("Ignore");
+
+    let meta = resolve_metric_alias_meta(response, alias);
+    let raw_points = extract_metric_timestamped_points(response, meta.index);
+
+    // Data presence (`Is Empty` / `Is Not Empty`) MUST run BEFORE threshold parsing and
+    // BEFORE `onNoDataPolicy` (`MonitorCriteriaInstance.ts:537, 2402`).
+    if ft == extra_filter_type::IS_EMPTY {
+        return raw_points.is_empty().then(|| {
+            format!(
+                "No data received for {} in the evaluation window.",
+                alias.unwrap_or("metric")
+            )
+        });
+    }
+    if ft == extra_filter_type::IS_NOT_EMPTY {
+        return (!raw_points.is_empty()).then(|| {
+            format!(
+                "{} sent {} value(s) in the evaluation window.",
+                alias.unwrap_or("Metric"),
+                raw_points.len()
+            )
+        });
+    }
+
+    // Unit conversion (`MetricMonitorCriteria.ts` + `MetricUnitUtil.ts`):
+    // Fetch stage already converts native -> legendUnit when legendUnit is set (or raw if unset),
+    // so sample_unit = legend_unit ?? native_unit; display_unit = thresholdUnit ?? sample_unit.
+    let sample_unit = meta.legend_unit.as_deref().or(meta.native_unit.as_deref());
+    let threshold_unit = opts
+        .and_then(|o| o.get("thresholdUnit"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let display_unit = threshold_unit.or(sample_unit);
+
+    let converted_points: Vec<(Option<i64>, f64)> = raw_points
+        .into_iter()
+        .map(|(ts, v)| (ts, convert_metric_unit(v, sample_unit, display_unit)))
+        .collect();
+    let values: Vec<f64> = converted_points.iter().map(|(_, v)| *v).collect();
+
+    if values.is_empty() {
+        return match no_data_policy {
+            "Trigger" => Some("No metric data received in the evaluation window.".to_string()),
+            "Treat As Zero" => cmp_num(check_on, Some(0.0), threshold, ft),
+            _ => None,
+        };
+    }
+
+    // Window bounds (if present on response) for Forecast, Anomaly partial-bucket guard, and Coverage.
+    let window_start_ms = response
+        .pointer("/startAndEndDate/startValue")
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp_millis());
+    let window_end_ms = response
+        .pointer("/startAndEndDate/endValue")
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp_millis());
+    // How long one data point stands for: the width of the time buckets the response was read
+    // in (`dataPointIntervalMs`, `MetricWindowCoverage.getDataPointMs`).
+    let bucket_ms = response
+        .get("dataPointIntervalMs")
+        .or_else(|| response.get("bucketSizeInMs"))
+        .and_then(Value::as_i64)
+        .filter(|ms| *ms > 0)
+        .unwrap_or(60_000);
+
+    // Anomaly conditions (`Anomalously High`, `Anomalously Low`, `Anomalous`).
+    if is_anomaly_filter_type(ft) {
+        let baseline_val = alias
+            .and_then(|a| {
+                response
+                    .get("metricBaselinesByAlias")
+                    .and_then(|m| m.get(a.trim_start_matches('$')))
+            })
+            .or_else(|| response.get("metricBaseline"));
+        let baseline = parse_learned_baseline(baseline_val)?;
+        let anom_opts = filter
+            .get("anomalyOptions")
+            .or_else(|| opts.and_then(|o| o.get("anomalyOptions")))
+            .and_then(Value::as_object);
+        let sensitivity = anom_opts
+            .and_then(|o| o.get("sensitivity"))
+            .or_else(|| opts.and_then(|o| o.get("anomalySensitivity")))
+            .and_then(Value::as_str);
+        let method = anom_opts
+            .and_then(|o| o.get("method"))
+            .or_else(|| opts.and_then(|o| o.get("anomalyMethod")))
+            .and_then(Value::as_str);
+        let min_count = anom_opts
+            .and_then(|o| o.get("minimumCount"))
+            .and_then(|v| convert_to_number(Some(v)));
+        let baseline_scale = unit_conversion_factor(meta.native_unit.as_deref(), display_unit);
+        let is_additive = matches!(
+            meta.query_aggregation_type.as_deref(),
+            Some("Sum") | Some("Count")
+        );
+        for (ts_opt, val) in &converted_points {
+            let allow_low = if is_additive {
+                match (ts_opt, window_start_ms, window_end_ms) {
+                    (Some(ts), Some(ws), Some(we)) => *ts >= ws && (*ts + 2 * bucket_ms) <= we,
+                    _ => true,
+                }
+            } else {
+                true
+            };
+            if let Some(msg) = evaluate_anomaly_value(
+                alias.unwrap_or(check_on),
+                *val,
+                &baseline,
+                ft,
+                sensitivity,
+                method,
+                min_count,
+                allow_low,
+                baseline_scale,
+            ) {
+                return Some(msg);
+            }
+        }
+        return None;
+    }
+
+    // Forecast conditions (`Forecast Above`, `Forecast Below`).
+    if is_forecast_filter_type(ft) {
+        let th = threshold?;
+        let horizon_hours = filter
+            .get("forecastOptions")
+            .and_then(|v| v.get("horizonInHours"))
+            .or_else(|| opts.and_then(|o| o.get("forecastHorizonInHours")))
+            .and_then(|v| convert_to_number(Some(v)))
+            .unwrap_or(24.0);
+        let timed: Vec<(i64, f64)> = converted_points
+            .iter()
+            .filter_map(|(ts, v)| ts.map(|t| (t, *v)))
+            .collect();
+        if timed.len() < 3 {
+            return None;
+        }
+        let ws =
+            window_start_ms.unwrap_or_else(|| timed.iter().map(|(t, _)| *t).min().unwrap_or(0));
+        let we =
+            window_end_ms.unwrap_or_else(|| timed.iter().map(|(t, _)| *t).max().unwrap_or(ws + 1));
+        let freshness_ref = response
+            .get("monitorNewestDataPointMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(we);
+        return evaluate_metric_forecast(
+            alias.unwrap_or(check_on),
+            &timed,
+            ws,
+            we,
+            horizon_hours,
+            th,
+            ft,
+            bucket_ms,
+            freshness_ref,
+        );
+    }
+
+    // MetricWindowCoverage check for `All Values` and `Average` when window bounds are known.
+    if let (Some(ws), Some(we)) = (window_start_ms, window_end_ms) {
+        let mut sorted_ts: Vec<i64> = converted_points.iter().filter_map(|(ts, _)| *ts).collect();
+        if !sorted_ts.is_empty() {
+            sorted_ts.sort_unstable();
+            let already_in_effect =
+                response.get("criteriaAlreadyInEffect") == Some(&Value::Bool(true));
+            let monitor_iv = response.get("monitorIntervalMs").and_then(Value::as_i64);
+            let freshness_ref = response
+                .get("monitorNewestDataPointMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(we);
+            if !check_metric_window_coverage(
+                agg_type,
+                &sorted_ts,
+                ws,
+                we,
+                bucket_ms,
+                monitor_iv,
+                freshness_ref,
+                already_in_effect,
+            ) {
+                return None;
+            }
+        }
+    }
+
+    match agg_type {
+        "All Values" => {
+            let mut last_msg = None;
+            for v in &values {
+                let msg = cmp_num(check_on, Some(*v), threshold, ft)?;
+                last_msg = Some(msg);
+            }
+            last_msg
+        }
+        "Any Value" => values
+            .iter()
+            .find_map(|v| cmp_num(check_on, Some(*v), threshold, ft)),
+        "Sum" => {
+            let sum: f64 = values.iter().sum();
+            cmp_num(check_on, Some(sum), threshold, ft)
+        }
+        "Maximum Value" => {
+            let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            cmp_num(check_on, Some(max), threshold, ft)
+        }
+        "Minimum Value" => {
+            let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+            cmp_num(check_on, Some(min), threshold, ft)
+        }
+        "Average" => {
+            let avg = values.iter().sum::<f64>() / (values.len() as f64);
+            cmp_num(check_on, Some(avg), threshold, ft)
+        }
+        other => {
+            tracing::warn!(
+                monitor_type = monitor_type::METRICS,
+                aggregation_type = other,
+                filter_type = ft,
+                "unrecognized metric aggregation type; falling back to Any Value"
+            );
+            values
+                .iter()
+                .find_map(|v| cmp_num(check_on, Some(*v), threshold, ft))
+        }
+    }
+}

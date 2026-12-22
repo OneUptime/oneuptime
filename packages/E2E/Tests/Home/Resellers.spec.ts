@@ -77,6 +77,17 @@ test.describe("Home: Resellers", () => {
     );
     await expect(slexn.getByRole("link")).toHaveAttribute("target", "_blank");
 
+    // QBS Software, the UK distributor, links to its own website.
+    const qbs: Locator = page.getByTestId("reseller-card").filter({
+      hasText: "QBS Software",
+    });
+    await expect(qbs).toBeVisible();
+    await expect(qbs).toContainText("United Kingdom");
+    await expect(qbs.getByRole("link")).toHaveAttribute(
+      "href",
+      "https://www.qbssoftware.com",
+    );
+
     // The form asks for these, each by its label.
     for (const label of [
       "Your name",

@@ -212,7 +212,7 @@ Il timeout di istruzione predefinito è volutamente più stretto di quello del m
 Per non salvare mai la password in chiaro sul monitor:
 
 :::steps
-1. Vai su **Monitor → Impostazioni → Segreti** e crea un [segreto del monitor](/docs/monitor/monitor-secrets).
+1. Vai su **Monitor → Impostazioni → Segreti monitor in uscita** e crea un [segreto del monitor](/docs/monitor/monitor-secrets).
 2. Dagli un nome (ad esempio `dbPassword`) e dai a questo monitor l'accesso al segreto.
 3. Nel campo **Password** del monitor, inserisci `{{monitorSecrets.dbPassword}}`.
 :::

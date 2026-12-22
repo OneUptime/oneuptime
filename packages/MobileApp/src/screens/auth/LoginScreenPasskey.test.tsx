@@ -353,6 +353,16 @@ test("changing server cancels the in-flight browser attempt first", async () => 
   expect(mockNavigate).toHaveBeenCalledWith("ServerUrl");
 });
 
+test("changing server without an active passkey attempt does not show a cancellation notice", async () => {
+  await show();
+  await fireEvent.press(screen.getByText("Change Server"));
+  expect(mockSetNeedsServerUrl).toHaveBeenCalledWith(true);
+  expect(mockNavigate).toHaveBeenCalledWith("ServerUrl");
+  expect(screen.queryByText(/Passkey sign-in canceled/)).toBeNull();
+  expect(screen.queryByText("Try passkey again")).toBeNull();
+  expect(screen.getByText("Sign in with a passkey")).toBeTruthy();
+});
+
 test("blocks server switching while the verified code is being exchanged", async () => {
   await show();
   await fireEvent.press(screen.getByTestId("passkey-sign-in"));

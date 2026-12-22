@@ -159,7 +159,7 @@ OneUptime crea los grupos que faltan cada hora: uno por cada valor de etiqueta d
 :::
 
 :::details Las cifras dejan fuera una cuenta
-Las cifras de una vista están en la moneda en la que se factura la mayoría de tus cuentas. Una cuenta facturada en otra queda fuera de ellas, igual que una partida en otra moneda.
+Las cifras de una vista están en la moneda en la que se factura la mayoría de tus cuentas, o en dólares estadounidenses cuando sus nubes convierten suficientes. Una cuenta que no se puede contar en ella queda fuera de ellas, igual que una partida en otra moneda.
 :::
 
 ## Próximos pasos

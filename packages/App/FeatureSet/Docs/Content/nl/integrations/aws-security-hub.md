@@ -5,7 +5,7 @@ Importeer bevindingen van [AWS Security Hub](https://aws.amazon.com/security-hub
 :::cards
 - [De verbinding instellen](#de-verbinding-instellen): Een IAM-beleid, een toegangssleutel en het formulier van de verbinding.
 - [Wat er wordt geïmporteerd](#wat-er-wordt-geïmporteerd): Hoe elke bevinding een beveiligingsgebeurtenis wordt.
-- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 30 minuten met het vorige overlapt.
+- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 10 minuten met het vorige overlapt.
 - [Problemen oplossen](#problemen-oplossen): Wat elke fout betekent en wat je moet wijzigen.
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **De aanmaaktijd is de cursor.** Bevindingen worden getoond op `CreatedAt`, nooit op `FirstObservedAt`. GuardDuty maakt een bevinding zodra het genoeg activiteit heeft gezien, en een controlecontrole wanneer Security Hub de resource voor het eerst controleert, uren of dagen nadat de activiteit begon. Een cursor op observatietijd zou ze overslaan.
 - **De eerste poll kijkt 24 uur terug**, zodat een nieuwe verbinding meteen haar recente bevindingen toont.
-- **Elke volgende poll begint 30 minuten voor de opgeslagen cursor.** `CreatedAt` wordt gezet door de dienst die het probleem vond, en de bevinding bereikt Security Hub later: GuardDuty stuurt nieuwe bevindingen binnen vijf minuten, en een mislukte levering via EventBridge wordt tot 24 uur lang opnieuw geprobeerd. De overlap leest zulke bevindingen bij de volgende poll. Een bevinding die meer dan 30 minuten na haar `CreatedAt` aankomt, kan achter de cursor vallen: importeer haar tijdsbereik om haar terug te halen.
+- **Elke volgende poll begint 10 minuten voor de opgeslagen cursor.** `CreatedAt` wordt gezet door de dienst die het probleem vond, en de bevinding bereikt Security Hub later: GuardDuty stuurt nieuwe bevindingen binnen vijf minuten, en een mislukte levering via EventBridge wordt tot 24 uur lang opnieuw geprobeerd. De overlap leest zulke bevindingen bij de volgende poll. Eén keer per uur leest één poll ook de 3 uur voor de cursor opnieuw, en zijn controle **Read late records** vertelt wat hij vond, dus een bevinding die Security Hub tot 2 uur te laat bereikt, wordt binnen ongeveer een uur gelezen. Een bevinding die meer dan 2 uur na haar `CreatedAt` aankomt, kan achter de cursor vallen: importeer haar tijdsbereik om haar terug te halen.
 - **Een poll leest hooguit 24 uur voorbij de cursor.** Een verbinding waarvan de cursor achterliep, haalt de achterstand in met een reeks vensters van 24 uur, en haar **Gezondheid** toont **Bezig met inhalen**.
 - **Duplicaten worden verwijderd op de `Id` van de bevinding** binnen het project, zodat de overlap, een herhaald venster en een import een bevinding nooit twee keer opslaan.
 
@@ -125,9 +125,9 @@ Een poll stuurt hooguit 20 verzoeken van 100 bevindingen: 2.000 bevindingen. Wan
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-Bevindingen worden de oudste eerst gelezen, dus OneUptime zet de cursor op de aanmaaktijd van de laatst gelezen bevinding, en de volgende poll begint daar, zonder de overlap van 30 minuten, met dezelfde vensterlengte. Een druk account haalt zo ongeveer 2.000 bevindingen per poll in, in plaats van steeds dezelfde opnieuw te lezen. De overlap komt terug zodra de cursor 30 minuten voorbij dat punt is.
+Bevindingen worden de oudste eerst gelezen, dus OneUptime zet de cursor op de aanmaaktijd van de laatst gelezen bevinding, en de volgende poll begint daar, zonder de overlap van 10 minuten, met dezelfde vensterlengte. Een druk account haalt zo ongeveer 2.000 bevindingen per poll in, in plaats van steeds dezelfde opnieuw te lezen. De overlap komt terug zodra de cursor 10 minuten voorbij dat punt is.
 
-Wanneer een run helemaal niet voorbij de opgeslagen cursor komt, bijvoorbeeld omdat de 30 minuten overlap alleen al meer dan 2.000 bevindingen bevatten, maakt OneUptime het venster in plaats daarvan korter:
+Wanneer een run helemaal niet voorbij de opgeslagen cursor komt, bijvoorbeeld omdat de 10 minuten overlap alleen al meer dan 2.000 bevindingen bevatten, maakt OneUptime het venster in plaats daarvan korter:
 
 1. **Verkleinen.** De volgende poll leest een venster dat half zo lang is, vanaf hetzelfde beginpunt, en blijft halveren tot een venster volledig wordt gelezen, tot één minuut. De waarschuwing van de run zegt het: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Weer groeien.** Nadat een venster volledig is gelezen, is het volgende weer twee keer zo lang, tot 24 uur.
@@ -201,7 +201,7 @@ Lees **Findings available to import** in het testrapport. `0` in de laatste 7 da
 :::
 
 :::details Een bevinding uit de Security Hub-console is nooit aangekomen
-Vergelijk haar `CreatedAt` met haar `ProcessedAt`, het moment waarop Security Hub haar ontving. Een bevinding die meer dan 30 minuten na haar `CreatedAt` aankwam, kan achter de cursor vallen: importeer haar `CreatedAt` met **Dit tijdsbereik importeren**.
+Vergelijk haar `CreatedAt` met haar `ProcessedAt`, het moment waarop Security Hub haar ontving. Een bevinding die meer dan 2 uur na haar `CreatedAt` aankwam, kan achter de cursor vallen: importeer haar `CreatedAt` met **Dit tijdsbereik importeren**.
 :::
 
 ## Wat je krijgt

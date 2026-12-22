@@ -1,86 +1,343 @@
-<main class="py-12">
-    <article class="prose">
-       <!-- Hero Section -->
-       <div class="relative mb-12">
-          <div class="flex items-center gap-3 mb-4">
-             <div class="flex items-center justify-center w-10 h-10 rounded-xl bg-accent shadow-lg shadow-accent/25">
-                <svg aria-hidden="true" class="w-5 h-5 text-accent-contrast" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
-                </svg>
-             </div>
-             <span class="text-xs font-semibold text-accent uppercase tracking-wider"><%= t('pages.introduction.badge') %></span>
-          </div>
-          <h1 class="font-bold text-3xl text-ink tracking-tight mb-4"><%= t('pages.introduction.title') %></h1>
-          <p class="text-lg text-ink-muted leading-relaxed max-w-2xl">
-             <%= t('pages.introduction.intro') %>
-          </p>
-       </div>
+<%
+   var apiBaseUrl = (pageData && pageData.apiBaseUrl) ? pageData.apiBaseUrl : 'https://oneuptime.com/api';
+   var quickstartExamples = (pageData && pageData.quickstartExamples) ? pageData.quickstartExamples : null;
+   var quickstartResponse = (pageData && pageData.quickstartResponse) ? pageData.quickstartResponse : '';
+   var resourceSection = (typeof navSections !== 'undefined' && navSections)
+      ? navSections.find(function (s) { return s.id === 'resources'; })
+      : null;
+   var resourceGroups = resourceSection && Array.isArray(resourceSection.groups)
+      ? resourceSection.groups.filter(function (g) { return g.items && g.items.length > 0; })
+      : [];
 
+   /* Distinct domain icon SVG paths for each featured resource slug. */
+   var resourceIcons = {
+      'monitor': 'M22 12h-4l-3 9L9 3l-3 9H2',
+      'incident': 'M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z',
+      'status-page': 'M12 21a9.004 9.004 0 0 0 8.716-6.747M12 21a9.004 9.004 0 0 1-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 0 1 7.843 4.582M12 3a8.997 8.997 0 0 0-7.843 4.582',
+      'on-call-duty-policy': 'M14.857 17.082a23.848 23.848 0 0 0 5.454-1.31A8.967 8.967 0 0 1 18 9.75V9A6 6 0 0 0 6 9v.75a8.967 8.967 0 0 1-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 0 1-5.714 0m5.714 0a3 3 0 1 1-5.714 0',
+      'scheduled-maintenance': 'M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 0 1 2.25-2.25h13.5A2.25 2.25 0 0 1 21 7.5v11.25m-18 0A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75m-18 0v-7.5A2.25 2.25 0 0 1 5.25 9h13.5A2.25 2.25 0 0 1 21 11.25v7.5',
+      'team': 'M18 18.72a9.094 9.094 0 0 0 3.741-.479 3 3 0 0 0-4.682-2.72m.94 3.198.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0 1 12 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 0 1 6 18.719m12 0a5.971 5.971 0 0 0-.941-3.197m0 0A5.995 5.995 0 0 0 12 12.75a5.995 5.995 0 0 0-5.058 2.772m0 0a3 3 0 0 0-4.681 2.72 8.986 8.986 0 0 0 3.74.477m.94-3.197a5.971 5.971 0 0 0-.94 3.197M15 6.75a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm6 3a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Zm-13.5 0a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Z',
+      'label': 'M9.568 3H5.25A2.25 2.25 0 0 0 3 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 0 0 5.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 0 0 9.568 3Z',
+      'team-member': 'M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z'
+   };
+   var defaultResourceIcon = 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4';
+%>
 
-       <!-- Guides Section -->
-       <div class="my-12 xl:max-w-none">
-          <h2 id="guides" class="scroll-mt-24 text-xl font-semibold text-ink mb-6">
-             <%= t('pages.introduction.gettingStarted') %>
-          </h2>
-          <div class="not-prose grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-4">
-             <a href="/reference/<%= lang %>/authentication" class="group relative rounded-xl border border-line bg-surface p-5 hover:border-accent/40 hover:shadow-md hover:shadow-accent/10 transition-all">
-                <div class="flex items-center justify-center w-10 h-10 rounded-lg bg-accent-soft text-accent mb-4 group-hover:bg-accent-soft transition-colors">
-                   <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path>
-                   </svg>
-                </div>
-                <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.authTitle') %></h3>
-                <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><%= t('pages.introduction.authBody') %></p>
-             </a>
-             <a href="/reference/<%= lang %>/pagination" class="group relative rounded-xl border border-line bg-surface p-5 hover:border-accent/40 hover:shadow-md hover:shadow-accent/10 transition-all">
-                <div class="flex items-center justify-center w-10 h-10 rounded-lg bg-accent-soft text-accent mb-4 group-hover:bg-accent-soft transition-colors">
-                   <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"></path>
-                   </svg>
-                </div>
-                <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.paginationTitle') %></h3>
-                <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><%= t('pages.introduction.paginationBody') %></p>
-             </a>
-             <a href="/reference/<%= lang %>/errors" class="group relative rounded-xl border border-line bg-surface p-5 hover:border-accent/40 hover:shadow-md hover:shadow-accent/10 transition-all">
-                <div class="flex items-center justify-center w-10 h-10 rounded-lg bg-accent-soft text-accent mb-4 group-hover:bg-accent-soft transition-colors">
-                   <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                   </svg>
-                </div>
-                <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.errorsTitle') %></h3>
-                <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><%= t('pages.introduction.errorsBody') %></p>
-             </a>
-             <a href="/reference/<%= lang %>/permissions" class="group relative rounded-xl border border-line bg-surface p-5 hover:border-accent/40 hover:shadow-md hover:shadow-accent/10 transition-all">
-                <div class="flex items-center justify-center w-10 h-10 rounded-lg bg-accent-soft text-accent mb-4 group-hover:bg-accent-soft transition-colors">
-                   <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path>
-                   </svg>
-                </div>
-                <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.permissionsTitle') %></h3>
-                <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><%= t('pages.introduction.permissionsBody') %></p>
-             </a>
-          </div>
-       </div>
+<div class="py-8">
+   <article class="prose">
+      <!-- Unboxed Architectural Hero + Unified Base URL & Auth Command Strip -->
+      <section class="intro-hero not-prose mb-10" aria-label="<%= t('pages.introduction.badge') %>">
+         <div class="intro-hero__grid" aria-hidden="true"></div>
+         <div class="intro-hero__glow" aria-hidden="true"></div>
+         <div class="relative">
+            <div class="mb-3.5 flex flex-wrap items-center gap-2">
+               <span class="intro-pill intro-pill--accent">
+                  <span class="intro-live-dot" aria-hidden="true"></span>
+                  <%= t('pages.introduction.badge') %>
+               </span>
+               <span class="intro-pill">OpenAPI 3.0</span>
+               <span class="intro-pill">JSON</span>
+            </div>
 
-       <!-- Featured Resources Section -->
-       <div class="my-12 xl:max-w-none">
-          <h2 id="resources" class="scroll-mt-24 text-xl font-semibold text-ink mb-6">
-             <%= t('pages.introduction.featuredResources') %>
-          </h2>
-          <div class="not-prose grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-4">
-             <% for(var i=0; i<pageData.featuredResources.length; i++) {%>
-             <a href="/reference/<%= lang %>/<%= pageData.featuredResources[i].path -%>"
-                class="group relative rounded-xl border border-line bg-surface p-5 hover:border-accent/40 hover:shadow-md hover:shadow-accent/10 transition-all">
-                <div class="flex items-center justify-center w-10 h-10 rounded-lg bg-surface-soft text-ink-muted mb-4 group-hover:bg-accent-soft group-hover:text-accent transition-colors">
-                   <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path>
-                   </svg>
-                </div>
-                <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= pageData.featuredResources[i].name -%></h3>
-                <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><bdi><%= pageData.featuredResources[i].description -%></bdi></p>
-             </a>
-             <% } %>
-          </div>
-       </div>
-    </article>
-</main>
+            <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl"><%= t('pages.introduction.title') %></h1>
+            <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]">
+               <%= t('pages.introduction.intro') %>
+            </p>
+
+            <!-- Unified Base URL & Auth Command Strip -->
+            <div class="intro-command-strip mt-5">
+               <div class="intro-command-strip__pane" data-copy-scope>
+                  <div class="min-w-0">
+                     <div class="text-[0.6875rem] font-semibold uppercase tracking-[0.07em] text-ink-faint">
+                        <%= t('pages.introduction.baseUrlLabel') %>
+                     </div>
+                     <code class="mt-0.5 block truncate border-0 bg-transparent p-0 font-mono text-[0.8125rem] font-medium text-ink" dir="ltr"><%= apiBaseUrl %></code>
+                  </div>
+                  <button type="button" class="shrink-0 rounded-lg border border-line bg-surface-soft p-1.5 text-ink-subtle transition-colors hover:border-accent/40 hover:text-ink"
+                     data-copy-button aria-label="<%= t('ui.copy') %>">
+                     <svg class="copy-icon h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round"
+                           d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                     </svg>
+                     <svg class="check-icon hidden h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                     </svg>
+                  </button>
+               </div>
+
+               <div class="intro-command-strip__pane">
+                  <div class="min-w-0">
+                     <div class="text-[0.6875rem] font-semibold uppercase tracking-[0.07em] text-ink-faint">
+                        <%= t('pages.introduction.authHeaderLabel') %>
+                     </div>
+                     <div class="mt-0.5 flex flex-wrap items-center gap-2">
+                        <code class="border-0 bg-transparent p-0 font-mono text-[0.8125rem] font-medium text-ink" dir="ltr">ApiKey: YOUR_API_KEY</code>
+                        <span class="rounded border border-line bg-surface-soft px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-subtle" dir="ltr">application/json</span>
+                     </div>
+                  </div>
+               </div>
+            </div>
+
+            <!-- Primary & Secondary CTAs -->
+            <div class="mt-5 flex flex-wrap items-center gap-2.5">
+               <a href="/reference/<%= lang %>/authentication"
+                  class="ref-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold">
+                  <span><%= t('pages.introduction.ctaAuth') %></span>
+                  <svg class="rtl-mirror h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path>
+                  </svg>
+               </a>
+               <a href="/reference/<%= lang %>/openapi"
+                  class="ref-btn-secondary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium">
+                  <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                  </svg>
+                  <span><%= t('pages.introduction.ctaOpenApi') %></span>
+               </a>
+               <button type="button" data-search-open
+                  class="ref-btn-secondary inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm text-ink-subtle">
+                  <svg class="h-4 w-4 text-ink-faint" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="M12.01 12a4.25 4.25 0 1 0-6.02-6 4.25 4.25 0 0 0 6.02 6Zm0 0 3.24 3.25"></path>
+                  </svg>
+                  <span><%= t('pages.introduction.ctaSearch') %></span>
+                  <kbd data-shortcut-kbd class="rounded border border-line bg-surface-soft px-1.5 py-0.5 font-sans text-[0.6875rem] font-medium text-ink-faint">&#8984;K</kbd>
+               </button>
+            </div>
+         </div>
+      </section>
+
+      <% if (quickstartExamples) { %>
+      <!-- 30-Second Quickstart -->
+      <div class="my-10 xl:max-w-none">
+         <h2 id="quickstart" class="scroll-mt-24 text-xl font-semibold text-ink mb-2">
+            <%= t('pages.introduction.quickstartTitle') %>
+         </h2>
+         <p class="text-sm text-ink-subtle mb-4">
+            <%= t('pages.introduction.quickstartSubtitle') %>
+         </p>
+
+         <%- include('../partials/code-tabs', {
+            title: t('pages.introduction.quickstartRequestTitle'),
+            requestUrl: '/api/monitor/get-list',
+            requestType: 'POST',
+            codeExamples: quickstartExamples
+         }) -%>
+
+         <% if (quickstartResponse) { %>
+         <%- include('../partials/code', {
+            title: t('pages.introduction.quickstartResponseTitle'),
+            code: quickstartResponse,
+            requestType: null,
+            requestUrl: null,
+            language: 'json'
+         }) -%>
+         <% } %>
+      </div>
+      <% } %>
+
+      <!-- Core Conventions at a Glance -->
+      <div class="my-12 xl:max-w-none">
+         <h2 id="conventions" class="scroll-mt-24 text-xl font-semibold text-ink mb-6">
+            <%= t('pages.introduction.conventionsTitle') %>
+         </h2>
+         <div class="not-prose grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div class="rounded-xl border border-line bg-surface p-4">
+               <div class="text-xs font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.introduction.convBasePathLabel') %></div>
+               <div class="mt-1.5 font-mono text-sm font-semibold text-ink" dir="ltr">/api/&lt;resource&gt;</div>
+               <p class="mt-1 text-xs text-ink-subtle leading-relaxed"><%= t('pages.introduction.convBasePathBody') %></p>
+            </div>
+            <div class="rounded-xl border border-line bg-surface p-4">
+               <div class="text-xs font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.introduction.convAuthLabel') %></div>
+               <div class="mt-1.5 font-mono text-sm font-semibold text-ink" dir="ltr">ApiKey</div>
+               <p class="mt-1 text-xs text-ink-subtle leading-relaxed"><%= t('pages.introduction.convAuthBody') %></p>
+            </div>
+            <div class="rounded-xl border border-line bg-surface p-4">
+               <div class="text-xs font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.introduction.convFormatLabel') %></div>
+               <div class="mt-1.5 font-mono text-sm font-semibold text-ink" dir="ltr">application/json</div>
+               <p class="mt-1 text-xs text-ink-subtle leading-relaxed"><%= t('pages.introduction.convFormatBody') %></p>
+            </div>
+            <div class="rounded-xl border border-line bg-surface p-4">
+               <div class="text-xs font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.introduction.convPaginationLabel') %></div>
+               <div class="mt-1.5 font-mono text-sm font-semibold text-ink" dir="ltr">limit=10 (max 10,000)</div>
+               <p class="mt-1 text-xs text-ink-subtle leading-relaxed"><%= t('pages.introduction.convPaginationBody') %></p>
+            </div>
+            <div class="rounded-xl border border-line bg-surface p-4">
+               <div class="text-xs font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.introduction.convRateLimitLabel') %></div>
+               <div class="mt-1.5 font-mono text-sm font-semibold text-ink" dir="ltr">100 ops / sec</div>
+               <p class="mt-1 text-xs text-ink-subtle leading-relaxed"><%= t('pages.introduction.convRateLimitBody') %></p>
+            </div>
+            <div class="rounded-xl border border-line bg-surface p-4">
+               <div class="text-xs font-semibold uppercase tracking-wider text-ink-faint"><%= t('pages.introduction.convPayloadLabel') %></div>
+               <div class="mt-1.5 font-mono text-sm font-semibold text-ink" dir="ltr">50 MB</div>
+               <p class="mt-1 text-xs text-ink-subtle leading-relaxed"><%= t('pages.introduction.convPayloadBody') %></p>
+            </div>
+         </div>
+      </div>
+
+      <!-- Developer Ecosystem -->
+      <div class="my-12 xl:max-w-none">
+         <h2 id="ecosystem" class="scroll-mt-24 text-xl font-semibold text-ink mb-6">
+            <%= t('pages.introduction.ecosystemTitle') %>
+         </h2>
+         <div class="not-prose ref-bento-grid grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-4">
+            <a href="/reference/<%= lang %>/openapi" class="ref-bento-card group">
+               <div class="ref-bento-icon mb-3">
+                  <svg aria-hidden="true" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5"></path>
+                  </svg>
+               </div>
+               <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.ecoOpenApiTitle') %></h3>
+               <p class="mt-1 text-xs leading-relaxed text-ink-subtle"><%= t('pages.introduction.ecoOpenApiBody') %></p>
+            </a>
+            <a href="/docs/<%= lang %>/cli/index" class="ref-bento-card group">
+               <div class="ref-bento-icon mb-3">
+                  <svg aria-hidden="true" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="m6.75 7.5 3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0 0 21 18V6a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 6v12a2.25 2.25 0 0 0 2.25 2.25Z"></path>
+                  </svg>
+               </div>
+               <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.ecoCliTitle') %></h3>
+               <p class="mt-1 text-xs leading-relaxed text-ink-subtle"><%= t('pages.introduction.ecoCliBody') %></p>
+            </a>
+            <a href="/docs/<%= lang %>/terraform/quick-start" class="ref-bento-card group">
+               <div class="ref-bento-icon mb-3">
+                  <svg aria-hidden="true" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"></path>
+                  </svg>
+               </div>
+               <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.ecoTerraformTitle') %></h3>
+               <p class="mt-1 text-xs leading-relaxed text-ink-subtle"><%= t('pages.introduction.ecoTerraformBody') %></p>
+            </a>
+            <a href="/docs/<%= lang %>/ai/mcp-server" class="ref-bento-card group">
+               <div class="ref-bento-icon mb-3">
+                  <svg aria-hidden="true" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456Z"></path>
+                  </svg>
+               </div>
+               <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.ecoMcpTitle') %></h3>
+               <p class="mt-1 text-xs leading-relaxed text-ink-subtle"><%= t('pages.introduction.ecoMcpBody') %></p>
+            </a>
+         </div>
+      </div>
+
+      <!-- Guides Section -->
+      <div class="my-12 xl:max-w-none">
+         <h2 id="guides" class="scroll-mt-24 text-xl font-semibold text-ink mb-6">
+            <%= t('pages.introduction.gettingStarted') %>
+         </h2>
+         <div class="not-prose ref-bento-grid grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-4">
+            <a href="/reference/<%= lang %>/authentication" class="ref-bento-card group">
+               <div class="ref-bento-icon mb-3.5">
+                  <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path>
+                  </svg>
+               </div>
+               <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.authTitle') %></h3>
+               <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><%= t('pages.introduction.authBody') %></p>
+            </a>
+            <a href="/reference/<%= lang %>/pagination" class="ref-bento-card group">
+               <div class="ref-bento-icon mb-3.5">
+                  <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"></path>
+                  </svg>
+               </div>
+               <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.paginationTitle') %></h3>
+               <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><%= t('pages.introduction.paginationBody') %></p>
+            </a>
+            <a href="/reference/<%= lang %>/errors" class="ref-bento-card group">
+               <div class="ref-bento-icon mb-3.5">
+                  <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                  </svg>
+               </div>
+               <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.errorsTitle') %></h3>
+               <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><%= t('pages.introduction.errorsBody') %></p>
+            </a>
+            <a href="/reference/<%= lang %>/permissions" class="ref-bento-card group">
+               <div class="ref-bento-icon mb-3.5">
+                  <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path>
+                  </svg>
+               </div>
+               <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= t('pages.introduction.permissionsTitle') %></h3>
+               <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><%= t('pages.introduction.permissionsBody') %></p>
+            </a>
+         </div>
+      </div>
+
+      <!-- Featured Resources Section -->
+      <div class="my-12 xl:max-w-none">
+         <h2 id="resources" class="scroll-mt-24 text-xl font-semibold text-ink mb-6">
+            <%= t('pages.introduction.featuredResources') %>
+         </h2>
+         <div class="not-prose ref-bento-grid grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-4">
+            <% for(var i=0; i<pageData.featuredResources.length; i++) {
+               var featured = pageData.featuredResources[i];
+               var iconPath = resourceIcons[featured.path] || defaultResourceIcon;
+            %>
+            <a href="/reference/<%= lang %>/<%= featured.path -%>"
+               class="ref-bento-card group">
+               <div class="mb-3.5 flex items-center justify-between gap-2">
+                  <div class="ref-bento-icon">
+                     <svg aria-hidden="true" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="<%= iconPath %>"></path>
+                     </svg>
+                  </div>
+                  <span class="rounded-md border border-line bg-surface-soft px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-subtle" dir="ltr">/api/<%= featured.path -%></span>
+               </div>
+               <h3 class="text-sm font-semibold text-ink group-hover:text-accent transition-colors"><%= featured.name -%></h3>
+               <p class="mt-1.5 text-sm text-ink-subtle leading-relaxed"><bdi><%= featured.description -%></bdi></p>
+            </a>
+            <% } %>
+         </div>
+      </div>
+
+      <% if (resourceGroups.length > 0) { %>
+      <!-- Browse All Resources by Category -->
+      <div class="my-12 xl:max-w-none">
+         <h2 id="directory" class="scroll-mt-24 text-xl font-semibold text-ink mb-2">
+            <%= t('pages.introduction.directoryTitle') %>
+         </h2>
+         <p class="text-sm text-ink-subtle mb-6">
+            <%= t('pages.introduction.directorySubtitle') %>
+         </p>
+         <div class="not-prose grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <% resourceGroups.forEach(function (group) {
+               var previewItems = group.items.slice(0, 5);
+               var remaining = group.items.length - previewItems.length;
+            %>
+            <div class="rounded-xl border border-line bg-surface p-5">
+               <div class="mb-3 flex items-center justify-between gap-2">
+                  <h3 class="text-sm font-semibold text-ink"><%= group.title || t('ui.resources') %></h3>
+                  <span class="rounded-full border border-line bg-surface-soft px-2 py-0.5 text-xs font-medium text-ink-subtle"><%= group.items.length %></span>
+               </div>
+               <ul class="space-y-1.5 text-sm">
+                  <% previewItems.forEach(function (item) { %>
+                  <li>
+                     <a href="/reference/<%= lang %>/<%= item.slug %>"
+                        class="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-ink-muted transition-colors hover:bg-surface-soft hover:text-accent">
+                        <span class="truncate" dir="ltr"><%= item.name %></span>
+                        <svg class="rtl-mirror h-3.5 w-3.5 shrink-0 opacity-40" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                           <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path>
+                        </svg>
+                     </a>
+                  </li>
+                  <% }); %>
+               </ul>
+               <% if (remaining > 0) { %>
+               <div class="mt-3 border-t border-line-soft pt-2.5">
+                  <a href="/reference/<%= lang %>/<%= group.items[5].slug %>"
+                     class="inline-flex items-center gap-1 text-xs font-medium text-accent hover:text-accent-strong">
+                     <span>+<%= remaining %> <%= t('pages.introduction.directoryMore') %></span>
+                     <svg class="rtl-mirror h-3 w-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path>
+                     </svg>
+                  </a>
+               </div>
+               <% } %>
+            </div>
+            <% }); %>
+         </div>
+      </div>
+      <% } %>
+   </article>
+</div>

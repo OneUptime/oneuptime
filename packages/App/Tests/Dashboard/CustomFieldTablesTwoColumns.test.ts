@@ -168,6 +168,7 @@ describe("the custom field settings tables", () => {
       "OnCallDutyPolicyCustomField",
       "ScheduledMaintenanceCustomField",
       "SecurityCaseCustomField",
+      "ServiceCustomField",
       "StatusPageCustomField",
       "TeamCustomField",
       "TeamMemberCustomField",

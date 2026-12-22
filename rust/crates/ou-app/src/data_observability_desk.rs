@@ -1,0 +1,135 @@
+//! A Database Agent's Data Observability conversation (#11148), served on the runbook ingest's
+//! `/resource-ai-agent-ingest/data-observability/{work,result}` (and the host agent's twins)
+//! with the server's half of Node's `DataObservabilityAgentCollect`
+//! (`ou_domain_platform::data_observability::database_agents`).
+
+use async_trait::async_trait;
+use ou_billing::{BillingService, BillingSettings, ProductType};
+use ou_config::EnvSource;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::PgService;
+use ou_domain_platform::data_observability::database_agents::{
+    accept_result, hand_out_work, read_database_agent, AgentCollectContext,
+};
+use ou_domain_platform::data_observability::metric_rows::{
+    ClickHouseMetricRowsWriter, MetricCatalog,
+};
+use ou_domain_platform::data_observability::watched_tables::{
+    PaysAsItGoes, WatchedTableBilling, WatchedTablePricing, WatchedTableRoomOf,
+};
+use ou_runbook::DatabaseAgentDataObservability;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Why a report comes from no agent of the project.
+const NO_SUCH_AGENT: &str = "Data store not found.";
+
+/// What the install charges for Data Observability's watched tables (`WatchedTableLimit`):
+/// billing on (`BILLING_ENABLED`), their price named (`WATCHED_TABLE_STRIPE_PRICE_ID`, or on a
+/// test key the test one), their rates, and how a project's way to pay is read where billing is
+/// on - what the collections, the daily count and the watched tables' page all decide by.
+pub fn watched_table_billing(
+    env: &EnvSource,
+    database: &crate::database::AppDatabase,
+) -> WatchedTableBilling {
+    let billing_enabled = crate::billing_enabled(env);
+    let settings = BillingSettings::new(
+        billing_enabled,
+        env.get("BILLING_PRIVATE_KEY").unwrap_or_default(),
+        env.get("WATCHED_TABLE_STRIPE_PRICE_ID").unwrap_or_default(),
+    );
+    let mut warnings = Vec::new();
+    let pricing = WatchedTablePricing::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    WatchedTableBilling {
+        billing_enabled,
+        has_price: BillingService::new(settings, None)
+            .has_metered_plan_price_id(ProductType::WatchedTables),
+        pricing,
+        pays_as_it_goes: database
+            .payg_admission()
+            .map(|admission| admission as Arc<dyn PaysAsItGoes>),
+    }
+}
+
+/// The server's half of the conversation: the agent's work handed out of the project's
+/// stores, and its reports recorded as a worker's collection is.
+#[derive(Debug, Clone)]
+pub struct DataObservabilityDesk {
+    pool: PgPool,
+    service: Arc<PgService>,
+    writer: ClickHouseMetricRowsWriter,
+    watched_tables: WatchedTableRoomOf,
+}
+
+impl DataObservabilityDesk {
+    /// Answers on `pool`, writing through `service`, metric rows to `clickhouse`, adding new
+    /// tables as `watched_tables` lets a project add them.
+    pub fn new(
+        pool: PgPool,
+        service: Arc<PgService>,
+        clickhouse: ClickHouseClient,
+        valkey: Option<Arc<ou_cache::ValkeyCacheBackend>>,
+        watched_tables: WatchedTableBilling,
+    ) -> Self {
+        let writer = ClickHouseMetricRowsWriter::new(
+            clickhouse,
+            Some(MetricCatalog {
+                pool: pool.clone(),
+                service: Arc::clone(&service),
+                valkey,
+            }),
+        );
+        Self {
+            watched_tables: WatchedTableRoomOf {
+                pool: pool.clone(),
+                billing: watched_tables,
+            },
+            pool,
+            service,
+            writer,
+        }
+    }
+
+    fn context(&self) -> AgentCollectContext<'_> {
+        AgentCollectContext {
+            pool: &self.pool,
+            service: &self.service,
+            writer: &self.writer,
+            watched_tables: &self.watched_tables,
+        }
+    }
+}
+
+#[async_trait]
+impl DatabaseAgentDataObservability for DataObservabilityDesk {
+    async fn work(&self, agent_id: Uuid, project_id: Uuid) -> Result<Value, String> {
+        let Some(agent) = read_database_agent(&self.pool, agent_id, project_id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(json!({ "stores": [] }));
+        };
+        let work = hand_out_work(&self.context(), &agent).await?;
+        Ok(json!({ "stores": work }))
+    }
+
+    async fn result(
+        &self,
+        agent_id: Uuid,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Result<Value, String>, String> {
+        let Some(agent) = read_database_agent(&self.pool, agent_id, project_id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(Err(NO_SUCH_AGENT.to_string()));
+        };
+        accept_result(&self.context(), &agent, body).await
+    }
+}

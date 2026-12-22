@@ -796,7 +796,7 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
         </div>
         <div
           data-testid="code-turn-request-message"
-          className="mt-1.5 max-w-[88%] rounded-2xl rounded-tr-md bg-white px-4 py-2.5 shadow-sm ring-1 ring-inset ring-gray-200 sm:max-w-[80%]"
+          className="mt-1.5 max-w-[88%] rounded-2xl rounded-tr-md bg-white px-4 py-3 shadow-sm ring-1 ring-inset ring-gray-200 sm:max-w-[80%] xl:max-w-3xl"
         >
           {/*
             The person's own words, laid out the way they wrote them
@@ -825,7 +825,7 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
           data-testid="code-turn-origin"
           data-turn-id={turn.runId}
           tabIndex={-1}
-          className={`${MESSAGE_CLASS_NAME} focus:outline-none`}
+          className={`${MESSAGE_CLASS_NAME} rounded-2xl border border-gray-200 bg-white p-4 shadow-sm focus:outline-none sm:p-5`}
         >
           <div className={MESSAGE_MARK_CLASS_NAME}>
             <OneUptimeMark />
@@ -893,7 +893,7 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
         data-turn-state={turn.state}
         data-turn-id={turn.runId}
         tabIndex={-1}
-        className={`${MESSAGE_CLASS_NAME} focus:outline-none`}
+        className={`${MESSAGE_CLASS_NAME} rounded-2xl border border-gray-200 bg-white p-4 shadow-sm focus:outline-none sm:p-5`}
       >
         <div className={MESSAGE_MARK_CLASS_NAME}>
           <AIMark />
@@ -924,7 +924,7 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
             {props.logRoute && !isQueued ? (
               <Link
                 to={props.logRoute}
-                className="text-xs font-medium text-gray-500 hover:text-gray-700 hover:underline"
+                className="inline-flex items-center rounded-md bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-500 ring-1 ring-inset ring-gray-200 transition-colors hover:bg-gray-100 hover:text-gray-900"
               >
                 <>{translator.translateText("Log")}</>
               </Link>
@@ -1074,13 +1074,13 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
               data-testid="code-turn-failed"
               className={RETRY_NOTE_CONTAINER_CLASS_NAME}
             >
-              <div className="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">
+              <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
                 <Icon
                   icon={IconProp.ExclaimationCircle}
                   className="mt-0.5 h-4 w-4 flex-shrink-0 text-red-600"
                 />
                 <div
-                  className={`flex min-w-0 flex-1 flex-col items-start gap-2 ${WIDE_NOTE_ROW_CLASS_NAME}`}
+                  className={`flex min-w-0 flex-1 flex-col items-start gap-3 ${WIDE_NOTE_ROW_CLASS_NAME}`}
                 >
                   <div className="min-w-0 max-w-full flex-1">
                     {/*
@@ -1099,7 +1099,7 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
                       {getFailedTurnTitle({ retry: turn.retry, translator })}
                     </p>
                     {turn.errorMessage ? (
-                      <p className="mt-0.5 break-words text-red-700">
+                      <p className="mt-1 break-words text-red-700">
                         {/* As it was written: its full stop at its end. */}
                         <IsolatedText text={turn.errorMessage} />
                       </p>
@@ -1123,7 +1123,7 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
                       data-testid="code-turn-retry"
                       disabled={props.isRetrying}
                       onClick={props.onRetry}
-                      className={`flex-shrink-0 rounded-md bg-white px-2.5 py-1 text-xs font-medium text-red-700 shadow-sm ring-1 ring-inset ring-red-200 ${getHandDrawnButtonStateClassName(
+                      className={`flex-shrink-0 rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-red-700 shadow-sm ring-1 ring-inset ring-red-200 ${getHandDrawnButtonStateClassName(
                         {
                           isBusy: props.isRetrying,
                           hoverClassName: "hover:bg-red-50",

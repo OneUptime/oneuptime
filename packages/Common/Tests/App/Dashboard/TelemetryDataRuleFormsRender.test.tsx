@@ -729,6 +729,8 @@ describe.each(SCRUB_RULE_PAGES)("$name", (page: ScrubRulePage) => {
       }),
     ).toEqual([
       "Public IPv4 and IPv6 addresses, not private, loopback or link-local ones.",
+      "UK and Canadian postcodes, and US ZIP codes beside a word such as zip or under a key such as address.zip.",
+      "Latitude and longitude pairs, and one coordinate beside a word such as lat or under a key such as location.lat.",
       // Named Attributes says what it hides too (#10366).
       "Hides the whole value of the attributes you name, whatever it holds.",
     ]);

@@ -1,6 +1,6 @@
 # Hosts
 
-Voeg met één opdracht een Linux-, Windows- of macOS-machine toe aan OneUptime. De opdracht installeert de OpenTelemetry Collector op de host, en OneUptime stuurt de collector zijn configuratie en houdt die actueel: er is geen `config.yaml` om te schrijven, naar elke host te kopiëren of gelijk te houden. Om te wijzigen wat je hosts verzamelen, bewerk je één keer een collectorconfiguratie, en elke host waarvoor die geldt krijgt de wijziging binnen een minuut.
+Voeg met één opdracht een Linux-, Windows- of macOS-machine toe aan OneUptime. De opdracht installeert de OpenTelemetry Collector op de host, en OneUptime stuurt de collector zijn configuratie en houdt die actueel: er is geen `config.yaml` om te schrijven, naar elke host te kopiëren of gelijk te houden. Om te wijzigen wat je hosts verzamelen, bewerk je één keer een collectorconfiguratie, en elke host waarvoor die geldt krijgt de wijziging binnen twee minuten.
 
 :::cards
 - [Een host toevoegen](#een-host-toevoegen): Eén opdracht op Linux, Windows of macOS.
@@ -17,13 +17,13 @@ De opdracht installeert twee programma's uit de releases van de OpenTelemetry Co
 ```mermaid title="Eén opdracht, daarna houdt OneUptime de host geconfigureerd"
 flowchart TB
     command["De installatieopdracht<br/>op de host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"vraagt om zijn configuratie<br/>elke 30 seconden"| oneuptime["OneUptime"]
+    supervisor -->|"vraagt om zijn configuratie<br/>elke 2 minuten"| oneuptime["OneUptime"]
     oneuptime -->|"de configuratie die<br/>de host uitvoert"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP via HTTPS"| oneuptime
 ```
 
-De supervisor vraagt OneUptime ongeveer elke 30 seconden om de configuratie van de host, met je ingestiesleutel, en meldt welke configuratie de host uitvoert en of die is gestart. De host wordt onder **Hosts** geregistreerd zodra de supervisor voor het eerst verbinding maakt, met de naam van de machine, en zijn pagina's vullen zich naarmate zijn metrics en logs binnenkomen.
+De supervisor vraagt OneUptime ongeveer elke 2 minuten om de configuratie van de host, met je ingestiesleutel, en meldt welke configuratie de host uitvoert en of die is gestart. De host wordt onder **Hosts** geregistreerd zodra de supervisor voor het eerst verbinding maakt, met de naam van de machine, en zijn pagina's vullen zich naarmate zijn metrics en logs binnenkomen.
 
 Elke host voert één configuratie uit, gekozen in deze volgorde:
 
@@ -47,7 +47,7 @@ De standaard van OneUptime leest op elk systeem CPU, geheugen, schijven, bestand
 :::steps
 ### Open Host toevoegen
 
-Open **Producten → Infrastructuur → Hosts** en kies **Host toevoegen**. Kies wat er op de host draait: Linux, Windows of macOS. De nodes van een Kubernetes-cluster worden in plaats daarvan bewaakt door de [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
+Open **Producten → Infrastructuur → Hosts** en kies **Host toevoegen**. Kies wat er op de host draait: Linux, Windows of macOS. De nodes van een Kubernetes-cluster worden in plaats daarvan bewaakt door de [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Android-kiosken, POS-terminals en handhelds gebruiken de [Android-agent](/docs/telemetry/android-agent).
 
 ### Kies een ingestiesleutel
 
@@ -76,7 +76,7 @@ Elke OneUptime serveert zijn eigen installatieprogramma's, zodat een zelf gehost
 
 ### Wacht op de host
 
-De laatste stap van het dialoogvenster meldt wanneer de host verbinding maakt, met een link ernaartoe. In de lijst staat hij als **Wordt gestart** tot zijn eerste metrics binnenkomen, meestal binnen een minuut, en daarna met zijn gezondheid, **Gezond** als er niets aandacht nodig heeft, en zijn collector **Actief**. De pagina **Topologie** van de host tekent op één kaart wat erop draait, wat hem aanroept en wat hij aanroept: zie [Topologie](/docs/telemetry/topology#de-eigen-kaart-van-een-resource-openen).
+De laatste stap van het dialoogvenster volgt de host: hij meldt wanneer de host verbinding maakt en wanneer zijn eerste gegevens binnenkomen, meestal binnen een minuut, met een link naar de host. Meldt de collector van de host een probleem, zoals een configuratie die niet startte, dan zegt de stap welk, met een link naar de pagina **Collector** van de host. Heeft de host na een paar minuten geen verbinding gemaakt of geen gegevens gestuurd, dan zegt de stap wat je moet controleren, met de opdracht die het log van de collector op de host leest. In de lijst staat hij als **Wordt gestart** tot zijn eerste metrics binnenkomen, en daarna met zijn gezondheid, **Gezond** als er niets aandacht nodig heeft, en zijn collector **Actief**. De pagina **Topologie** van de host tekent op één kaart wat erop draait, wat hem aanroept en wat hij aanroept: zie [Topologie](/docs/telemetry/topology#de-eigen-kaart-van-een-resource-openen).
 :::
 
 ## Wat als host telt
@@ -144,10 +144,12 @@ Kies op de pagina van de configuratie **Configuratie bewerken**, wijzig de YAML 
 
 ### Zie haar de hosts bereiken
 
-Elke opgeslagen wijziging is een nieuwe versie, en de hosts waarvoor ze geldt krijgen haar binnen een minuut. Het tabblad **Hosts** van de configuratie toont elke host, de status van zijn collector en de versie die hij uitvoert.
+Elke opgeslagen wijziging is een nieuwe versie, en de hosts waarvoor ze geldt krijgen haar binnen twee minuten. Het tabblad **Hosts** van de configuratie toont elke host, de status van zijn collector en de versie die hij uitvoert.
 :::
 
 Een host voert de eerste configuratie in de lijst uit die voor hem geldt: sleep de rijen in **Collectorconfiguraties** om de volgorde te wijzigen. Zet de nauwste configuraties bovenaan, zoals een voor webservers met `env:production`, en brede, zoals een voor elke Linux-host, daaronder. Elke rij toont hoeveel hosts de configuratie uitvoeren, en op hoeveel ze mislukte. De kaart **Standaarden van OneUptime** onder de lijst toont wat een host uitvoert als er geen configuratie geldt, en hoeveel hosts dat doen. Om dat voor een systeem te wijzigen, kiest u bij de standaard ervan **Configuratie bekijken** en daarna **Een configuratie hiervan maken**.
+
+De standaard van OneUptime voor Windows leest uit het gebeurtenislogboek Security alleen de gebeurtenissen die [Beveiligingsgebeurtenissen](/docs/telemetry/security-events) leest: aanmeldingen, gestarte processen, wijzigingen in accounts, groepen, services, geplande taken en het auditbeleid, en het wissen van het logboek. Netwerk- en serviceaanmeldingen, afmeldingen en Kerberos-tickets, het grootste deel van het log van een domeincontroller of een bestandsserver, blijven op de host. Om het hele logboek te sturen, maak je een configuratie van de Windows-standaard en zet je in de receiver `windows_event_log/security` ervan `channel: Security` in de plaats van de `query`: de receiver neemt het een of het ander, niet allebei.
 
 ### Versies en terugzetten
 
@@ -215,9 +217,10 @@ Voer de opdracht opnieuw uit om een van deze te wijzigen, of om over te stappen 
 | `--key KEY` | `-Key KEY` | Een telemetrie-ingestiesleutel van je project. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Labelt de host. Herhaal het voor meer labels; op Windows som je ze op met komma's. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Geeft de collector een omgevingsvariabele, voor configuraties die `${env:NAME}` lezen. |
-| `--version VERSION` | `-Version VERSION` | De collectorrelease die wordt geïnstalleerd, standaard 0.165.0. |
+| `--version VERSION` | `-Version VERSION` | De collectorrelease die wordt geïnstalleerd, standaard 0.166.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Downloadt de releases van een mirror met dezelfde mappenstructuur als die van GitHub. |
 | `--proxy URL` | `-Proxy URL` | Stuurt de downloads en al het verkeer van de collector via een HTTP-proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | Hoeveel geheugen de collector hooguit mag gebruiken, in MiB: standaard 1024, minstens 512, of 0 voor geen limiet. Op Linux wordt de collector herstart als hij meer gebruikt. |
 | `--replace-existing` | `-ReplaceExisting` | Stopt en schakelt een handmatig geïnstalleerde collector uit. |
 | `--uninstall` | `-Uninstall` | Verwijdert de collector en alles wat de opdracht installeerde. |
 
@@ -254,6 +257,10 @@ HTTP `404`: het adres waar de collector om zijn configuratie vraagt, je OneUptim
 Controleer of de host je OneUptime-URL via HTTPS bereikt, en lees daarna het log van de collector met de opdracht voor zijn systeem in [De collector van een host controleren](#de-collector-van-een-host-controleren).
 :::
 
+:::details De host maakt verbinding, maar er komen geen gegevens binnen
+De collector maakt verbinding op je OneUptime-URL gevolgd door `/telemetry/opamp/v1`, maar stuurt zijn gegevens naar je OneUptime-URL gevolgd door `/otlp`. Staat er een proxy, firewall of load balancer tussen de host en OneUptime, zorg dan dat die ook `/otlp` doorlaat. Het log van de collector zegt wat hij niet kon versturen: zie [De collector van een host controleren](#de-collector-van-een-host-controleren).
+:::
+
 :::details De host meldt dat zijn configuratie mislukte
 Zijn pagina **Collector** toont waarom de configuratie niet startte. De host blijft de laatste configuratie uitvoeren die werkte, en krijgt de mislukte opnieuw als de configuratie verandert of als je **Opnieuw proberen** kiest.
 :::
@@ -269,8 +276,10 @@ OneUptime toont liever geen getal dan een oud getal: de host heeft 15 minuten ni
 ## Volgende stappen
 
 :::cards
+- [Hosts zonder agent](/docs/telemetry/hosts-agentless): Bewaak Linux-, Windows-, SNMP- of bare-metal BMC-hosts vanaf een sonde zonder een agent te installeren.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installeer de collector in plaats daarvan zelf en schrijf zelf zijn configuratie.
-- [Hostmonitor](/docs/monitor/host-monitor): Krijg meldingen over wat je hosts rapporteren.
+- [Hostmonitor](/docs/monitor/host-monitor): Krijg waarschuwingen over wat je hosts rapporteren.
 - [Ingestiesleutels](/docs/telemetry/ingestion-keys): Maak, beperk en roteer de sleutels waarmee hosts versturen.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Bewaak de nodes en workloads van een cluster.
+- [Android-agent](/docs/telemetry/android-agent): Bewaak Android-kiosken, POS-terminals en handhelds via je apparaatbeheerder.
 :::

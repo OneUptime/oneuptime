@@ -1,6 +1,6 @@
 {
   "name": "mobileapp",
-  "version": "18.1.0",
+  "version": "18.8.0",
   "license": "Apache-2.0",
   "main": "index.ts",
   "scripts": {
@@ -42,7 +42,6 @@
     "expo-device": "~57.0.1",
     "expo-font": "~57.0.3",
     "expo-haptics": "~57.0.2",
-    "expo-linear-gradient": "~57.0.1",
     "expo-linking": "~57.0.14",
     "expo-local-authentication": "~57.0.2",
     "expo-notifications": "~57.0.26",
@@ -79,7 +78,22 @@
     },
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.3.2"
-    }
+    },
+    "glob": "^14.0.9",
+    "test-exclude": {
+      ".": "^7.0.2",
+      "minimatch": "^11.0.12"
+    },
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.12"
+    },
+    "css-select": {
+      "css-what": "^8.1.0"
+    },
+    "simple-plist": {
+      "plist": "^5.0.1"
+    },
+    "parse5": "^8.1.1"
   },
   "private": true
 }

@@ -14,8 +14,10 @@ import path from "path";
  * look up, read from them here:
  *
  *   - in TypeScript, a translationKey("...") marker, a translateText("..."),
- *     translateTemplate("...") call, and a translatePlural({ one: "...",
- *     other: "..." }) call, in double quotes or single ones;
+ *     translateTemplate("...") call, a translatePlural({ one: "...",
+ *     other: "..." }) call, and a plural a module keeps with its two forms
+ *     marked, { one: translationKey("..."), other: translationKey("...") },
+ *     in double quotes or single ones;
  *   - in an email template, the email language helpers
  *     (Notification/Utils/EmailLanguage): t, tHtml, tt, ttHtml, ttMailtoHtml
  *     and tp.
@@ -38,10 +40,8 @@ export const REPOSITORY_ROOT: string = path.resolve(
 
 export const SERVER_LOCALES_DIRECTORY: string = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "Common",
-  "Server",
-  "Locales",
+  "rust",
+  "locales",
 );
 
 export const ENGLISH: string = "en";
@@ -155,10 +155,6 @@ export const DASHBOARD_LOCALES_DIRECTORY: string = path.join(
  * A new sender of words in a reader's language joins this list.
  */
 export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
-  "packages/Common/Server/Utils/StatusPage",
-  "packages/Common/Server/Services/StatusPageSubscriberService.ts",
-  "packages/Common/Server/Services/ScheduledMaintenanceService.ts",
-  "packages/Common/Server/API/StatusPageAPI.ts",
   "packages/Common/Types/StatusPage/StateChangeNoteMessage.ts",
   "packages/Common/Types/StatusPage/DefaultStatusNames.ts",
   "packages/Common/Utils/StatusPage/ReportText.ts",
@@ -177,8 +173,6 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
   "packages/Common/Utils/Call/OnCallPageCall.ts",
   "packages/Common/Utils/Call/CallKeypad.ts",
   "packages/Common/Utils/Call/CallSpeech.ts",
-  "packages/Common/Server/Utils/OnCall/OnCallPageCallAnswers.ts",
-  "packages/App/FeatureSet/Notification/Utils/AnsweredBy.ts",
   /*
    * The call that reads a person their phone number's verification code,
    * and Send Test Call (#11461), in the language of the person it calls.
@@ -207,7 +201,6 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
    * the language on the account.
    */
   "packages/Common/Types/Accounts/SsoSignInLinks.ts",
-  "packages/App/FeatureSet/Identity/Utils/SsoSignInLinksEmail.ts",
   /*
    * The invitation email's subject (#9897), in the invitee's language, else
    * the inviter's; its body is the InviteMember template's.
@@ -218,34 +211,26 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
    * (#9907), in the language on the account.
    */
   "packages/Common/Types/Accounts/EmailAddressChangedEmail.ts",
-  "packages/Common/Server/Utils/EmailChange/EmailAddressChangedNotice.ts",
-  /*
-   * The emails to a new address (#10157): its link, word that it is taken,
-   * and the link to an address written straight away, in the language of
-   * the account that reads it.
-   */
-  "packages/Common/Server/Utils/EmailChange/EmailChangeConfirmation.ts",
   /*
    * The email that tells a status page private user's old address it
    * changed (#10156), in the status page's language.
    */
   "packages/Common/Types/StatusPage/PrivateUserEmailAddressChangedEmail.ts",
   /*
-   * The emails Confirm It's You sends the account's owner: a backup code
-   * spent, to sign in or to confirm it's them (#10219), and a session
-   * signed out for too many wrong attempts (#10218), in the language on
-   * the account.
-   */
-  "packages/Common/Server/Utils/TwoFactorBackupCodeNotification.ts",
-  "packages/Common/Server/Utils/Reauthentication/SignedOutEmail.ts",
-  /*
    * A playbook step waiting for a person's approval, in their own Slack and
    * Microsoft Teams messages (#10341): what it does, to what, why, who
    * asked, what can be undone - and the answer to their press.
    */
   "packages/Common/Utils/SecurityPlaybook/SecurityPlaybookApprovalWords.ts",
-  "packages/App/FeatureSet/Workers/Jobs",
-  "packages/App/FeatureSet/Notification/Templates",
+  /*
+   * What a capacity check found (#12803), in the email that tells each
+   * master admin of it in the language on their account: what is
+   * running out, how close it is, when it runs out, its limit and the
+   * setting that gives it more room, as OneUptime Health > Capacity says.
+   */
+  "packages/Common/Types/InstanceCapacity/InstanceCapacity.ts",
+  "packages/Common/Types/InstanceCapacity/QueueWait.ts",
+  "rust/crates/ou-notifications/templates",
   // Sentences the Dashboard writes too, worded as it words them (above).
   ...DASHBOARD_SHARED_TEXT_SOURCES,
 ];
@@ -312,6 +297,27 @@ const TYPESCRIPT_KEY_CALL: RegExp = new RegExp(
 
 const TYPESCRIPT_PLURAL_CALL: RegExp = new RegExp(
   `\\btranslatePlural\\(\\s*\\{\\s*one:\\s*${TYPESCRIPT_STRING_LITERAL},\\s*other:\\s*${TYPESCRIPT_STRING_LITERAL}`,
+  "g",
+);
+
+/*
+ * A plural a module keeps as a constant, its two forms marked as keys as
+ * the frontends write them (#13096):
+ *
+ *   { one: translationKey("{{count}} second"),
+ *     other: translationKey("{{count}} seconds") }
+ *
+ * It is one sentence: the key "{{count}} seconds", its one form under the
+ * key plus "_one", which the translator reads for a count the language
+ * calls one - never two keys of their own, as the Dashboard's extractor
+ * reads it too (ExtractStrings' getPluralForms). Read with either form
+ * first, across lines and with the trailing commas Prettier writes. Three
+ * groups a form: its name, then TYPESCRIPT_STRING_LITERAL's two.
+ */
+const TYPESCRIPT_MARKED_FORM: string = `(one|other):\\s*translationKey\\(\\s*${TYPESCRIPT_STRING_LITERAL}\\s*,?\\s*\\)`;
+
+const TYPESCRIPT_MARKED_PLURAL: RegExp = new RegExp(
+  `\\{\\s*${TYPESCRIPT_MARKED_FORM}\\s*,\\s*${TYPESCRIPT_MARKED_FORM}\\s*,?\\s*\\}`,
   "g",
 );
 
@@ -386,7 +392,42 @@ export const findKeysInSource: (data: {
     ? TEMPLATE_PLURAL_CALL
     : TYPESCRIPT_PLURAL_CALL;
 
+  // The plurals kept with their forms marked, and where each is written.
+  const markedPlurals: Array<ServerTextKey> = [];
+  const markedSpans: Array<{ start: number; end: number }> = [];
+
+  if (!isTemplate) {
+    for (const match of data.text.matchAll(TYPESCRIPT_MARKED_PLURAL)) {
+      // { one: ..., one: ... } is no plural: its forms stay keys of their own.
+      if (match[1] === match[4]) {
+        continue;
+      }
+
+      const first: string = readTypeScriptLiteral(match, 2);
+      const second: string = readTypeScriptLiteral(match, 5);
+      const start: number = match.index || 0;
+
+      markedPlurals.push({
+        key: match[1] === "other" ? first : second,
+        one: match[1] === "one" ? first : second,
+        file: data.file,
+      });
+      markedSpans.push({ start: start, end: start + match[0].length });
+    }
+  }
+
   for (const match of data.text.matchAll(keyCall)) {
+    const at: number = match.index || 0;
+
+    // A marked plural's form is read with its plural, not as a key.
+    if (
+      markedSpans.some((span: { start: number; end: number }): boolean => {
+        return at >= span.start && at < span.end;
+      })
+    ) {
+      continue;
+    }
+
     keys.push({
       key: isTemplate
         ? readLiteral(match[1] || "")
@@ -406,6 +447,8 @@ export const findKeysInSource: (data: {
       file: data.file,
     });
   }
+
+  keys.push(...markedPlurals);
 
   return keys;
 };
@@ -590,11 +633,53 @@ export const withDashboardWordings: (data: {
 /*
  * Writes en.json from the sources and every other language aligned to it,
  * the sentences shared with the Dashboard worded as the Dashboard words
- * them. Returns the files that changed.
+ * them. When dryRun is true, nothing is written; the returned list names
+ * every file that would change.
  */
-export const syncServerLocales: () => Array<string> = (): Array<string> => {
+export interface SyncServerLocalesOptions {
+  dryRun?: boolean | undefined;
+  localesDirectory?: string | undefined;
+}
+
+export const syncServerLocales: (
+  options?: SyncServerLocalesOptions,
+) => Array<string> = (options?: SyncServerLocalesOptions): Array<string> => {
+  const dryRun: boolean = Boolean(options?.dryRun);
+  const localesDirectory: string =
+    options?.localesDirectory || SERVER_LOCALES_DIRECTORY;
+  const fileFor: (language: string) => string = (language: string): string => {
+    return path.join(localesDirectory, `${language}.json`);
+  };
+
+  const readExisting: (language: string) => LocaleDictionary = (
+    language: string,
+  ): LocaleDictionary => {
+    const file: string = fileFor(language);
+
+    if (!fs.existsSync(file)) {
+      return {};
+    }
+
+    return JSON.parse(fs.readFileSync(file, "utf8")) as LocaleDictionary;
+  };
+
   const keys: Array<ServerTextKey> = findServerTextKeys();
-  const english: LocaleDictionary = buildEnglishLocale(keys);
+  const extractedEnglish: LocaleDictionary = buildEnglishLocale(keys);
+  /*
+   * Preserve keys owned by the Rust server in rust/locales/en.json while
+   * keeping all shared TS/template keys synced and sorted identically.
+   */
+  const mergedEnglish: LocaleDictionary = {
+    ...readExisting(ENGLISH),
+    ...extractedEnglish,
+  };
+  const english: LocaleDictionary = Object.fromEntries(
+    Object.keys(mergedEnglish)
+      .sort()
+      .map((key: string): [string, string] => {
+        return [key, mergedEnglish[key] as string];
+      }),
+  );
   const sharedKeys: Set<string> = getDashboardSharedKeys(keys);
   const changed: Array<string> = [];
 
@@ -602,14 +687,16 @@ export const syncServerLocales: () => Array<string> = (): Array<string> => {
     language: string,
     dictionary: LocaleDictionary,
   ): void => {
-    const file: string = getLocalePath(language);
+    const file: string = fileFor(language);
     const text: string = toLocaleText(dictionary);
     const before: string | null = fs.existsSync(file)
       ? fs.readFileSync(file, "utf8")
       : null;
 
     if (before !== text) {
-      fs.writeFileSync(file, text);
+      if (!dryRun) {
+        fs.writeFileSync(file, text);
+      }
       changed.push(path.relative(REPOSITORY_ROOT, file));
     }
   };
@@ -623,7 +710,7 @@ export const syncServerLocales: () => Array<string> = (): Array<string> => {
         english: english,
         locale: withDashboardWordings({
           english: english,
-          locale: readLocale(language),
+          locale: readExisting(language),
           dashboard: readDashboardLocale(language),
           sharedKeys: sharedKeys,
         }),

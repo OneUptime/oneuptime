@@ -1,10 +1,10 @@
 # Import fra Grafana og Datadog
 
-Hent et dashboard, du har bygget i Grafana eller Datadog, eller de alarmregler, du har skrevet til Prometheus, Grafana eller Datadog, ind i OneUptime. Du indsætter eller uploader filen, ser hvad hvert panel og hver regel bliver til, og først derefter opretter du dashboardet eller monitorerne.
+Hent et dashboard, du har bygget i Grafana eller Datadog, eller de advarselsregler, du har skrevet til Prometheus, Grafana eller Datadog, ind i OneUptime. Du indsætter eller uploader filen, ser hvad hvert panel og hver regel bliver til, og først derefter opretter du dashboardet eller monitorerne.
 
 :::cards
 - [Importér et dashboard](#importér-et-dashboard): JSON-modellen fra et Grafana-dashboard eller eksporten af et Datadog-dashboard.
-- [Importér alarmregler](#importér-alarmregler): Prometheus-regelfiler, Grafana-alarmregler og Datadog-monitorer.
+- [Importér advarselsregler](#importér-advarselsregler): Prometheus-regelfiler, Grafana-advarselsregler og Datadog-monitorer.
 - [Sådan omdannes hvert element](#sådan-omdannes-hvert-element): Præcist, omtrentligt eller slet ikke, og hvorfor.
 - [Omdan en forespørgsel med OneUptime AI](#omdan-en-forespørgsel-med-oneuptime-ai): Til en forespørgsel, som ingen regel omdanner.
 :::
@@ -25,7 +25,7 @@ flowchart TB
 ## Før du begynder
 
 - De importerede widgets og monitorer læser dette projekts egne metrikker og logs. Send dem med OpenTelemetry eller Datadog Agent, eller med Prometheus remote write for metrikker og Lokis push-API for logs, så beholder de de navne, de har der.
-- At importere et dashboard kræver en rolle, der må oprette dashboards, og at importere alarmregler en rolle, der må oprette monitorer.
+- At importere et dashboard kræver en rolle, der må oprette dashboards, og at importere advarselsregler en rolle, der må oprette monitorer.
 - En fil må fylde op til 10 MB, og op til 500 af dens paneler eller regler læses.
 
 ## Importér et dashboard
@@ -46,23 +46,23 @@ Tjek hvad hvert panel og hver variabel bliver til, giv dashboardet et navn, og v
 
 Grafanas PromQL beholdes, som det er skrevet: OneUptime udfylder `$__interval`, `$__rate_interval` og `$__range`, som Grafana gør, og en variabel på All matcher alle værdier. En Datadog-forespørgsel bliver til PromQL over de metrikker, Datadog Agent har sendt: `avg:system.cpu.user{host:web-1}` læser `system_cpu_user{resource_host_name="web-1"}`, og `.as_count()` gør en optælling, som Agent sendte som en rate, tilbage til det antal, der blev talt i hvert interval. En Datadog-widget, der viser en liste over logs, bliver til en **Logstrøm**, og en tidsserie, der tæller dem, til et **Logdiagram**, begge over de logs, Datadog Agent har sendt, og filtreret med Datadogs søgning.
 
-## Importér alarmregler
+## Importér advarselsregler
 
 :::steps
-### Åbn alarmimporten
+### Åbn advarselsimporten
 
 Åbn **Produkter → Monitorer**, og derefter **Flere indstillinger → Import Alerts**.
 
 ### Indsæt reglerne
 
-Indsæt en Prometheus-regelfil eller en PrometheusRule-ressource, Grafanas eksport af dets alarmregler eller Datadog-monitorer eksporteret som JSON, og vælg derefter **Forhåndsvisning**.
+Indsæt en Prometheus-regelfil eller en PrometheusRule-ressource, Grafanas eksport af dets advarselsregler eller Datadog-monitorer eksporteret som JSON, og vælg derefter **Forhåndsvisning**.
 
 ### Opret monitorerne
 
 Fjern fluebenet ved de regler, du ikke vil have, vælg under **When a rule fires**, hvad en udløst regel åbner, og vælg **Opret monitorer**.
 :::
 
-Hver regel bliver til en Metrics-monitor med én PromQL-forespørgsel, reglens betingelse og dens tidsvindue. Den åbner en alarm, eller en hændelse, for hver serie, der overskrider grænsen, og løser den, når serien kommer sig. Titel og beskrivelse kommer fra reglens resumé eller besked, med seriens etiketter udfyldt.
+Hver regel bliver til en Metrics-monitor med én PromQL-forespørgsel, reglens betingelse og dens tidsvindue. Den åbner en advarsel, eller en hændelse, for hver serie, der overskrider grænsen, og løser den, når serien kommer sig. Titel og beskrivelse kommer fra reglens resumé eller besked, med seriens etiketter udfyldt.
 
 En anomali- eller prognosemonitor fra Datadog bliver til en Metrics-monitor med OneUptimes anomali- eller prognosebetingelse, og en logmonitor fra Datadog til en Logs-monitor, der tæller de logs, dens søgning matcher.
 
@@ -74,7 +74,7 @@ En anomali- eller prognosemonitor fra Datadog bliver til en Metrics-monitor med 
 | **Converted approximately** | Det oprettes, og dets noter siger, hvad der er anderledes. |
 | **Not converted** | Der oprettes intet for det, og dets noter siger hvorfor. |
 
-Optageregler, alarmregler fra Prometheus og Grafana over logs, Datadog-widgets, der læser traces eller hændelser, Datadogs afviger- og ændringsmonitorer og dens monitorer for alt andet end metrikker og logs omdannes ikke.
+Optageregler, advarselsregler fra Prometheus og Grafana over logs, Datadog-widgets, der læser traces eller hændelser, Datadogs afviger- og ændringsmonitorer og dens monitorer for alt andet end metrikker og logs omdannes ikke.
 
 ## Omdan en forespørgsel med OneUptime AI
 

@@ -77,7 +77,7 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Everything is ready. Begin running and processing data.
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | Ваш URL OneUptime, например `https://oneuptime.com`, или ваш собственный экземпляр. Если экземпляр работает только по HTTP, используйте `http://` и его порт. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `CEPH_CLUSTER_NAME` | Нет | Имя кластера в OneUptime, проставляемое на каждую метрику как атрибут ресурса `ceph.cluster.name`. Не меняйте его: изменение позже регистрирует второй кластер. По умолчанию `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Да | Все демоны mgr списком `host:port` через запятую в квадратных скобках, например `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. Скрипт установки добавляет скобки сам. |
 | `CEPH_AGENT_CONTAINER_NAME` | Нет | Имя контейнера коллектора. По умолчанию `oneuptime-ceph-agent`. Агенту второго кластера на той же машине нужны собственные имена: см. [Мониторинг нескольких кластеров](#мониторинг-нескольких-кластеров). Если переменные не заданы, скрипт установки называет контейнеры нового агента по его папке и сохраняет эти имена при повторном запуске скрипта. |
@@ -263,7 +263,7 @@ docker compose down
 
 ## ИИ-агент
 
-`docker-compose.yml` агента также запускает **ИИ-агент Ceph**, `oneuptime-ceph-ai-agent` (образ `oneuptime/resource-ai-agent:release`). Пока OneUptime AI расследует инцидент или оповещение в этом кластере, она выполняет через него команды `ceph` только для чтения — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — и, только если вы это разрешите, применяет исправления, например возвращает OSD в состояние in или снимает `noout`. Он регистрируется, как и коллектор, как кластер с именем `CEPH_CLUSTER_NAME` и появляется в OneUptime на странице **ИИ → ИИ-агент** кластера.
+`docker-compose.yml` агента также запускает **ИИ-агент Ceph**, `oneuptime-ceph-ai-agent` (образ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Пока OneUptime AI расследует инцидент или оповещение в этом кластере, она выполняет через него команды `ceph` только для чтения — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — и, только если вы это разрешите, применяет исправления, например возвращает OSD в состояние in или снимает `noout`. Он регистрируется, как и коллектор, как кластер с именем `CEPH_CLUSTER_NAME` и появляется в OneUptime на странице **ИИ → ИИ-агент** кластера.
 
 - **ИИ-расследования включены по умолчанию.** Как только агент подключается, OneUptime AI расследует с его помощью инциденты и оповещения в этом кластере, а страница **Обзор** кластера показывает статус агента. Чтобы отключить это, задайте `ONEUPTIME_AI_INVESTIGATION=false` там, где работает агент (как это сделать, показывает **Изменить** в разделе **Что может делать ИИ** на странице ИИ-агента), или не устанавливайте агента.
 - **Жёсткая граница — его собственный клиент Ceph.** Он подключается как `client.oneuptime-ai` с минимальным `ceph.conf` кластера и связкой ключей этого клиента в папке `ceph/` рядом с `docker-compose.yml` (смонтирована только для чтения в `/etc/ceph`). С правами (caps) только на чтение ничто из того, что он выполняет, не может изменить кластер. При новой установке `install.sh` предлагает создать клиента; повторный запуск этого никогда не делает. Никогда не кладите в эту папку связку ключей администратора.

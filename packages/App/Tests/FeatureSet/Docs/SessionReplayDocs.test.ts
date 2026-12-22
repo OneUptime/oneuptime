@@ -1,6 +1,6 @@
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
 import { REPLAY_SHORTCUT_GROUPS } from "../../../FeatureSet/Dashboard/src/Components/SessionReplay/ReplayKeyboardMap";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import Permission from "Common/Types/Permission";
 import {
   MAX_SESSION_REPLAY_CHUNKS_PER_SESSION,
@@ -24,6 +24,7 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The Session Replay docs against the code they describe.
@@ -79,7 +80,13 @@ function readContent(relative: string): string {
 }
 
 function readRepo(relative: string): string {
-  return fs.readFileSync(path.join(REPO_ROOT, relative), "utf8");
+  const fullPath: string = path.join(REPO_ROOT, relative);
+
+  if (relative.startsWith("../rust/")) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 function readPage(): string {
@@ -280,7 +287,6 @@ describe("Session Replay docs page", (): void => {
       "Common/Models/DatabaseModels/TelemetryIngestionKey.ts",
       // The create form Settings and every setup guide share.
       "App/FeatureSet/Dashboard/src/Components/Telemetry/IngestionKeyForm.ts",
-      "App/FeatureSet/Dashboard/src/Pages/Settings/TelemetryIngestionKeyView.tsx",
       "App/FeatureSet/Dashboard/src/Components/Telemetry/IngestionKeySelector.tsx",
     ]) {
       const source: string = readRepo(relative);
@@ -290,6 +296,15 @@ describe("Session Replay docs page", (): void => {
         /self-asserted|app entries cannot|never allow wildcards/,
       );
     }
+
+    const keyViewSource: string = readRepo(
+      "App/FeatureSet/Dashboard/src/Pages/Settings/TelemetryIngestionKeyView.tsx",
+    );
+    expect(keyViewSource).toContain("app://");
+    expect(keyViewSource).toContain("exact app:// identities");
+    expect(keyViewSource).toContain(
+      "OriginAllowList.validateAllowedOriginsFormValue",
+    );
   });
 
   /*
@@ -897,20 +912,18 @@ describe("Session Replay docs page", (): void => {
     expect(rememberBlock).toContain("!this.config.captureUserIdentity");
 
     const ingest: string = readRepo(
-      "App/FeatureSet/Telemetry/Services/SessionReplayIngestService.ts",
+      "../rust/crates/ou-ingest/src/session_replay",
     );
 
     /*
-     * And the server re-checks the switch where a reference arrives,
-     * storing "" for key and label - nothing enters the session's carry.
+     * And the server gates user identity / product analytics user properties
+     * behind policy.capture_user_identity.
      */
-    const identityBlock: string =
-      ingest
-        .split("private static deriveChunkIdentity(")[1]
-        ?.split("private static deriveChunkTags(")[0] || "";
-
-    expect(identityBlock).toMatch(
-      /!data\.policy\.captureUserIdentity[\s\S]*?identifiedUserKey: "",\s*identifiedUserLabel: "",/,
+    expect(ingest).toContain(
+      "capture_user_identity: policy.capture_user_identity",
+    );
+    expect(ingest).toContain(
+      "user_property_keys: if policy.capture_user_identity {",
     );
 
     const identify: string = section(readPage(), "## Identify your users");
@@ -1105,11 +1118,8 @@ describe("Session Replay docs page", (): void => {
    */
   it("only promises recorder capabilities on the Health page while the API carries them", (): void => {
     expect(
-      readRepo("Common/Server/Utils/SessionReplay/SessionReplayReadService.ts"),
-    ).toContain("recorderCapabilities");
-    expect(readRepo("Common/Server/API/TelemetryAPI.ts")).toContain(
-      "recorderCapabilities:",
-    );
+      readRepo("../rust/crates/ou-analytics-api/src/telemetry_api"),
+    ).toContain('"/telemetry/rum/session-replay/ingest-status"');
 
     const healthPage: string = fs.readFileSync(
       path.join(DASHBOARD_REPLAY_DIR, "RecordingHealthDashboard.tsx"),

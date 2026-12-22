@@ -48,7 +48,7 @@ Use a **read-only login**. On the Overview or on Databases, choose **Connect a D
 
 - **OneUptime connects**: paste a connection string. It is stored encrypted and never shown again.
 - **A probe in my network connects**: pick one of this project's probes and name the probe's environment variable that holds the connection string (for example \`ORDERS_DB_URL\`). The connection string never leaves your network. Update the probe to the latest version first.
-- **My Database Agent connects**: pick the database server whose Database Agent runs beside it, and name the database on it to read. The agent reads it with logins of its own, so none is saved in OneUptime. It reads PostgreSQL, MySQL and MariaDB once its owner sets \`ONEUPTIME_DATA_OBSERVABILITY=true\` where it runs.
+- **My Database Agent connects**: pick the database server whose Database Agent runs beside it, and name the database on it to read (or leave the database name empty on MySQL and MariaDB to watch every database its login can read). The agent reads it with logins of its own, so none is saved in OneUptime. It reads PostgreSQL, MySQL and MariaDB once its owner sets \`ONEUPTIME_DATA_OBSERVABILITY=true\` where it runs.
 
 A database already connected for Data Security is watched too.
 
@@ -70,7 +70,7 @@ GRANT CONNECT ON DATABASE orders TO oneuptime_reader;
 GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 \`\`\`
 
-MySQL and MariaDB (\`performance_schema\` lets OneUptime see writes between collections):
+MySQL and MariaDB (leave the database name out and grant on \`*.*\` to watch every database the login can read; \`performance_schema\` lets OneUptime see writes between collections):
 
 \`\`\`sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
@@ -183,7 +183,7 @@ Microsoft Dataverse: one environment is a database, its tables in \`dbo\`, as it
 { "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "...", "clientId": "...", "clientSecret": "..." }
 \`\`\`
 
-Every five minutes the Web API gives each table's definition, its rows, from the snapshot Dataverse takes once a day (so they lag by up to a day), and its newest \`modifiedon\`, which is when it last changed. Its columns are read once an hour. Every read counts against the app's Dataverse request limits, and a collection that is asked to slow down leaves the rest to the next one. An environment holds hundreds of tables of its own, so only the core business tables (accounts, contacts, leads, opportunities, quotes, orders, invoices, products, cases, emails, phone calls, appointments, tasks and notes) and your own custom tables are watched. Tables of Microsoft's apps (\`msdyn_\`, \`adx_\` and the other \`ms\` prefixes) are left out: name any other table to watch, as in \`"tables": ["msdyn_workorder"]\`.
+Every five minutes the Web API gives each table's definition, its rows, from the snapshot Dataverse takes once a day (so they lag by up to a day), and its newest \`modifiedon\`, which is when it last changed. Its columns are read once an hour. Every read counts against the app's Dataverse request limits, and a collection that is asked to slow down leaves the rest to the next one. An environment holds hundreds of tables of its own, so only the core business tables (accounts, contacts, leads, opportunities, quotes, orders, invoices, products, cases, emails, phone calls, appointments, tasks and notes) and your own custom tables are watched. Tables of Microsoft's apps (\`msdyn_\`, \`adx_\` and the other \`ms\` prefixes) are left out, and so are the tables Microsoft's own solutions add with no publisher's prefix, such as \`aiinsightcard\`. To watch any other table, name it by its logical name, such as \`msdyn_workorder\`, on the database's **Settings**, or in the connection, as in \`"tables": ["msdyn_workorder"]\`. A table no longer watched is forgotten with its checks and history, never reported as dropped.
 
 Data checks run as read-only SQL on the environment's TDS endpoint, on port 1433 or 5558. It is on unless an admin turned it off; where user level access control for it is on, the app's role needs the **Allow user to access TDS endpoint** privilege. Its SQL has no regular expressions, no \`WITH\` and no sample.
 

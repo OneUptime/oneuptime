@@ -4,7 +4,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -16,9 +15,7 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import EnableMCP from "../../Types/Database/EnableMCP";
-import ColumnLength from "../../Types/Database/ColumnLength";
 import DataSensitivity from "../../Types/DataSecurity/DataSensitivity";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One principal that can reach at least one of the project's data stores -
@@ -71,9 +68,6 @@ const serverWrittenColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-identity"))
-@Entity({
-  name: "DataSecurityIdentity",
-})
 @TableMetadata({
   tableName: "DataSecurityIdentity",
   singularName: "Data Security Identity",
@@ -88,8 +82,6 @@ const serverWrittenColumnAccess: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["projectId", "identityKey"], { unique: true })
-@Index(["projectId", "riskScore"])
 export default class DataSecurityIdentity extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -99,33 +91,15 @@ export default class DataSecurityIdentity extends BaseModel {
     title: "Project",
     description: "Relation to the project this identity belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this identity belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -139,11 +113,6 @@ export default class DataSecurityIdentity extends BaseModel {
     description:
       "The principal as its cloud writes it, which identifies the identity within its project.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public identityKey?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -156,11 +125,6 @@ export default class DataSecurityIdentity extends BaseModel {
     description:
       "Who or what it is, as its cloud names it: *, an account id, an ARN, an email, a service account.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public principal?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -171,11 +135,6 @@ export default class DataSecurityIdentity extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Principal Name",
     description: "The identity's name, for people.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public principalName?: string = undefined;
 
@@ -189,11 +148,6 @@ export default class DataSecurityIdentity extends BaseModel {
     description:
       "What it is: Public, Account, Role, User, Group, Service Principal, Service Account or Service.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public principalType?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -205,11 +159,6 @@ export default class DataSecurityIdentity extends BaseModel {
     title: "Provider",
     description:
       "Where the identity lives: AWS, Azure, Google Cloud, or OneUptime for a service seen in traces.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public provider?: string = undefined;
 
@@ -224,11 +173,6 @@ export default class DataSecurityIdentity extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isExternal?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -241,11 +185,6 @@ export default class DataSecurityIdentity extends BaseModel {
     description: "The identity is anyone on the internet, or any AWS account.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isPublic?: boolean = undefined;
 
@@ -261,11 +200,6 @@ export default class DataSecurityIdentity extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isUnused?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -278,11 +212,6 @@ export default class DataSecurityIdentity extends BaseModel {
     description: "OneUptime saw the identity use a store in traces.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isSeenInTraces?: boolean = undefined;
 
@@ -297,11 +226,6 @@ export default class DataSecurityIdentity extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public storeCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -315,11 +239,6 @@ export default class DataSecurityIdentity extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public sensitiveStoreCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -332,11 +251,6 @@ export default class DataSecurityIdentity extends BaseModel {
     description: "How many of them hold Restricted data.",
     defaultValue: 0,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public restrictedStoreCount?: number = undefined;
 
@@ -353,12 +267,6 @@ export default class DataSecurityIdentity extends BaseModel {
     defaultValue: "Public",
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: "Public",
-  })
   public highestSensitivity?: DataSensitivity = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -370,11 +278,6 @@ export default class DataSecurityIdentity extends BaseModel {
     title: "Highest Access Level",
     description:
       "The most it may do to any store it reaches: Read, Write or Admin.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public highestAccessLevel?: string = undefined;
 
@@ -390,11 +293,6 @@ export default class DataSecurityIdentity extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public canChangeSensitiveData?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -405,10 +303,6 @@ export default class DataSecurityIdentity extends BaseModel {
     title: "Data Types",
     description:
       "The data types found in the sensitive stores it reaches, by their ids.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public dataTypeIds?: Array<string> = undefined;
 
@@ -421,10 +315,6 @@ export default class DataSecurityIdentity extends BaseModel {
     title: "Estimated Records",
     description:
       "About how many records with sensitive data the stores it reaches hold, where scans could tell.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public estimatedRecords?: number = undefined;
 
@@ -440,25 +330,17 @@ export default class DataSecurityIdentity extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public riskScore?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
     title: "Last Used At",
     description: "When the identity was last used, where OneUptime can tell.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastUsedAt?: Date = undefined;
 
@@ -471,24 +353,17 @@ export default class DataSecurityIdentity extends BaseModel {
     title: "First Seen At",
     description: "When the identity was first found reaching a store.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstSeenAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When the identity was last found reaching a store.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastSeenAt?: Date = undefined;
 }

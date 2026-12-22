@@ -1,0 +1,323 @@
+//! AI Insights' scan (Node's `Utils/AI/SRE/Insights`): the `AIInsight:ScanForInsights` job.
+//!
+//! Every 15 minutes the scan goes through the projects with AI Insights
+//! (`enableAiInsights`) or a telemetry lane's insights switch on, runs the detectors each one
+//! has on, files what they find through the store (one row per finding, refreshed while it
+//! stays open, quiet for a while after a person resolves or dismisses it, at most
+//! [`store::MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN`] new rows a project a scan) and moves each
+//! new row from `Detected` to `ActionRequired`. What waits for a triage then gets one
+//! ([`crate::insight_triage`]). Nothing runs while the server has AI Insights switched off.
+//!
+//! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
+//! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right after a
+//! deploy ([`deploys`]), the AI calls' bad answers, tool loops and cost regressions
+//! ([`llm_bad_answers`], [`llm_tool_loops`], [`llm_costs`]), spikes of user frustration and Core
+//! Web Vitals regressions in web and mobile apps ([`rum_frustration`], [`rum_web_vitals`]), drops
+//! in their product funnels ([`product_funnel`]), its metric and data drift (each one look a day,
+//! [`metric_drift`], [`data_drift`]) and the feature flag variants that regressed a service
+//! ([`feature_flags`]); the Exceptions lane's missing stack traces, the Profiles lane's slow code,
+//! the Traces lane's failing, slow and untraced operations (one look at the project's traces an
+//! hour, shared by the lane's three detectors, [`lane_look`]), the Logs lane's error, missing and
+//! noisy logs (one look at its logs an hour, [`logs`]) and the Metrics lane's high-cardinality
+//! metrics, histogram buckets that do not fit, and missing metrics and request metrics (one look at
+//! its metrics an hour, [`metrics`]): every one of Node's detectors, AI Insights' own
+//! (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes' (`getTelemetryAiDetectors`).
+//! Each detector runs as people's verdicts on what it filed tuned it
+//! ([`crate::adaptive_autonomy::detectors`]): to a higher bar while they keep dismissing its
+//! findings, not at all while they dismiss nearly all, and never again for a finding they dismissed
+//! again and again. Before filing under the per-scan cap, candidate findings are ranked by
+//! business & user impact priority ([`priority_ranker`], [`impact_priority`]) and clustered into
+//! unified episodes across the same service and 1-hop Service Map neighbors ([`correlator`],
+//! [`connected_services`]) so only one coordinated triage/fix runs per episode. A finding's fix
+//! pull request opens on its own as the product's AI rules or AI Insights' fix switch say
+//! ([`crate::code_fix::telemetry_ai_routing`], [`crate::code_fix::insight_fix_routing`]), and
+//! deploy regressions trigger [`deploy_regression_responder`] (offending PR resolution,
+//! deterministic Kubernetes rollback proposals via [`change_rollback`], one-click or opt-in
+//! automatic Git revert PR creation, and privacy-safe PR regression alert comments).
+
+pub mod change_rollback;
+pub mod connected_services;
+pub mod correlator;
+pub mod data_drift;
+pub mod deploy_regression_responder;
+pub mod deploys;
+pub mod error_logs;
+pub mod exception_text;
+pub mod exceptions;
+pub mod feature_flags;
+pub mod funnel_read;
+pub mod impact_priority;
+pub mod lane_look;
+pub mod latency;
+pub mod llm_bad_answers;
+pub mod llm_calls;
+pub mod llm_costs;
+pub mod llm_tool_loops;
+pub mod log_insight;
+pub mod log_pattern;
+pub mod logs;
+pub mod looks;
+pub mod metric_drift;
+pub mod metric_insight;
+pub mod metrics;
+pub mod priority_ranker;
+pub mod product_funnel;
+pub mod profiles;
+pub mod rum_frustration;
+pub mod rum_ux;
+pub mod rum_web_vitals;
+pub mod scanner;
+pub mod stack_traces;
+pub mod store;
+pub mod trace_insight;
+pub mod traces;
+
+use std::collections::HashSet;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_ch::ClickHouseClient;
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+pub use scanner::{InsightScanSummary, InsightScanner, ScannedProject};
+pub use store::{UpsertCandidatesResult, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN};
+
+/// `AIInsightType.NewException`.
+pub const NEW_EXCEPTION: &str = "NewException";
+/// `AIInsightType.ExceptionSpike`.
+pub const EXCEPTION_SPIKE: &str = "ExceptionSpike";
+/// `AIInsightType.ErrorLogSpike`.
+pub const ERROR_LOG_SPIKE: &str = "ErrorLogSpike";
+/// `AIInsightType.ExceptionMissingStackTrace`.
+pub const EXCEPTION_MISSING_STACK_TRACE: &str = "ExceptionMissingStackTrace";
+/// `AIInsightType.ProfileHotspot`.
+pub const PROFILE_HOTSPOT: &str = "ProfileHotspot";
+/// `AIInsightType.TraceSlowOperation`.
+pub const TRACE_SLOW_OPERATION: &str = "TraceSlowOperation";
+/// `AIInsightType.TraceFailingOperation`.
+pub const TRACE_FAILING_OPERATION: &str = "TraceFailingOperation";
+/// `AIInsightType.TraceMissingTracing`.
+pub const TRACE_MISSING_TRACING: &str = "TraceMissingTracing";
+/// `AIInsightType.LogErrorPattern`.
+pub const LOG_ERROR_PATTERN: &str = "LogErrorPattern";
+/// `AIInsightType.LogMissingLogging`.
+pub const LOG_MISSING_LOGGING: &str = "LogMissingLogging";
+/// `AIInsightType.LogNoisyPattern`.
+pub const LOG_NOISY_PATTERN: &str = "LogNoisyPattern";
+/// `AIInsightType.TraceLatencyRegression`.
+pub const TRACE_LATENCY_REGRESSION: &str = "TraceLatencyRegression";
+/// `AIInsightType.DeployRegression`.
+pub const DEPLOY_REGRESSION: &str = "DeployRegression";
+/// `AIInsightType.LlmBadAnswerSpike`.
+pub const LLM_BAD_ANSWER_SPIKE: &str = "LlmBadAnswerSpike";
+/// `AIInsightType.LlmToolLoop`.
+pub const LLM_TOOL_LOOP: &str = "LlmToolLoop";
+/// `AIInsightType.LlmCostRegression`.
+pub const LLM_COST_REGRESSION: &str = "LlmCostRegression";
+/// `AIInsightType.FeatureFlagRegression`.
+pub const FEATURE_FLAG_REGRESSION: &str = "FeatureFlagRegression";
+/// `AIInsightType.MetricDrift`.
+pub const METRIC_DRIFT: &str = "MetricDrift";
+/// `AIInsightType.DataDrift`.
+pub const DATA_DRIFT: &str = "DataDrift";
+/// `AIInsightType.RumFrustrationSpike`.
+pub const RUM_FRUSTRATION_SPIKE: &str = "RumFrustrationSpike";
+/// `AIInsightType.RumWebVitalsRegression`.
+pub const RUM_WEB_VITALS_REGRESSION: &str = "RumWebVitalsRegression";
+/// `AIInsightType.ProductFunnelDrop`.
+pub const PRODUCT_FUNNEL_DROP: &str = "ProductFunnelDrop";
+/// `AIInsightType.MetricHighCardinality`.
+pub const METRIC_HIGH_CARDINALITY: &str = "MetricHighCardinality";
+/// `AIInsightType.MetricHistogramBuckets`.
+pub const METRIC_HISTOGRAM_BUCKETS: &str = "MetricHistogramBuckets";
+/// `AIInsightType.MetricMissingMetrics`.
+pub const METRIC_MISSING_METRICS: &str = "MetricMissingMetrics";
+/// `AIInsightType.MetricMissingRequestMetrics`.
+pub const METRIC_MISSING_REQUEST_METRICS: &str = "MetricMissingRequestMetrics";
+
+/// The insight types whose detectors run on this server.
+pub const PORTED_INSIGHT_TYPES: [&str; 26] = [
+    NEW_EXCEPTION,
+    EXCEPTION_SPIKE,
+    TRACE_LATENCY_REGRESSION,
+    ERROR_LOG_SPIKE,
+    DEPLOY_REGRESSION,
+    LLM_BAD_ANSWER_SPIKE,
+    LLM_TOOL_LOOP,
+    LLM_COST_REGRESSION,
+    RUM_FRUSTRATION_SPIKE,
+    RUM_WEB_VITALS_REGRESSION,
+    PRODUCT_FUNNEL_DROP,
+    METRIC_DRIFT,
+    DATA_DRIFT,
+    FEATURE_FLAG_REGRESSION,
+    EXCEPTION_MISSING_STACK_TRACE,
+    PROFILE_HOTSPOT,
+    TRACE_FAILING_OPERATION,
+    TRACE_SLOW_OPERATION,
+    TRACE_MISSING_TRACING,
+    LOG_ERROR_PATTERN,
+    LOG_MISSING_LOGGING,
+    LOG_NOISY_PATTERN,
+    METRIC_HIGH_CARDINALITY,
+    METRIC_HISTOGRAM_BUCKETS,
+    METRIC_MISSING_METRICS,
+    METRIC_MISSING_REQUEST_METRICS,
+];
+
+/// `AIInsightSeverity.High`.
+pub const SEVERITY_HIGH: &str = "High";
+/// `AIInsightSeverity.Medium`.
+pub const SEVERITY_MEDIUM: &str = "Medium";
+/// `AIInsightSeverity.Low`.
+pub const SEVERITY_LOW: &str = "Low";
+
+/// One finding a detector hands the store (Node's `InsightCandidate`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsightCandidate {
+    /// `AIInsightType`.
+    pub insight_type: &'static str,
+    /// The finding's identity in its project: the row it refreshes while open.
+    pub fingerprint: String,
+    /// The row's title (plain text).
+    pub title: String,
+    /// The finding's evidence as a person reads it (Markdown).
+    pub detail_markdown: String,
+    /// `High`, `Medium` or `Low`.
+    pub severity: &'static str,
+    /// The evidence JSON the Dashboard and the triage read.
+    pub evidence: Value,
+    /// The service it was found in, by name.
+    pub service_name: Option<String>,
+    /// The service it was found in, when the id is a `Service`'s.
+    pub telemetry_service_id: Option<Uuid>,
+    /// The exception group it is about.
+    pub telemetry_exception_id: Option<Uuid>,
+    /// A trace showing it.
+    pub trace_id: Option<String>,
+    /// The metric it is about.
+    pub metric_name: Option<String>,
+}
+
+/// What a detector reads a project's telemetry with, for one scan (Node's
+/// `InsightScanContext`).
+#[derive(Clone, Copy)]
+pub struct DetectorContext<'a> {
+    /// The server's database.
+    pub pool: &'a PgPool,
+    /// The telemetry database; the detectors that read it find nothing without one.
+    pub clickhouse: Option<&'a ClickHouseClient>,
+    /// The project scanned.
+    pub project_id: Uuid,
+    /// The scan's one clock: every window is measured from it.
+    pub now: DateTime<Utc>,
+    /// The Profiler's reads, as OneUptime: the detectors that read profiles find nothing
+    /// without them.
+    pub telemetry: Option<&'a (dyn crate::code_task::telemetry::TelemetryReads + 'static)>,
+    /// The scan's cache, for what a detector keeps between scans (a change already checked);
+    /// without one, a detector reads it all again.
+    pub cache: Option<&'a (dyn ou_cache::AtomicCacheBackend + 'static)>,
+    /// What the detector's thresholds are multiplied by (`sensitivityMultiplier`): raised for a
+    /// detector whose findings people keep dismissing ([`crate::adaptive_autonomy::detectors`]),
+    /// 1 for one nobody judged.
+    pub sensitivity_multiplier: f64,
+    /// The findings people's verdicts silenced for the detector (`suppressedFingerprints`): the
+    /// scan files none of them.
+    pub suppressed_fingerprints: &'a [String],
+}
+
+/// The reads are a service, not data: only what the scan is about is printed.
+impl std::fmt::Debug for DetectorContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetectorContext")
+            .field("project_id", &self.project_id)
+            .field("now", &self.now)
+            .field("reads_profiles", &self.telemetry.is_some())
+            .field("sensitivity_multiplier", &self.sensitivity_multiplier)
+            .field(
+                "suppressed_fingerprints",
+                &self.suppressed_fingerprints.len(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// A deterministic sensor over one project's telemetry (Node's `InsightDetector`).
+#[async_trait]
+pub trait InsightDetector: Send + Sync + std::fmt::Debug {
+    /// The `AIInsightType` it files.
+    fn insight_type(&self) -> &'static str;
+
+    /// What it finds in the project now.
+    async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String>;
+}
+
+/// The name of the project's service `primary_entity_id`, when it is one (an exception's or
+/// a log line's entity can be a host or a cluster too).
+pub(crate) async fn service_name_of(pool: &PgPool, primary_entity_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT "name" FROM "Service" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(primary_entity_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .filter(|name| !name.is_empty())
+}
+
+/// The company AI tools whose conversations a connection imports (`isCompanyToolProvider`).
+const COMPANY_TOOL_PROVIDERS: [&str; 2] = ["claude-enterprise", "microsoft-365-copilot"];
+
+/// The project's services whose company AI tool's conversations only owners and admins read
+/// (`LlmConversationPrivacy.getRestrictedServiceIds`), a deleted connection's too, lower-cased:
+/// a detector leaves them out, since an insight is read by people who may not read those.
+pub(crate) async fn restricted_service_ids(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<HashSet<String>, String> {
+    let rows = sqlx::query(
+        r#"SELECT "serviceId", "provider", "conversationReaders"
+             FROM "LlmObservabilityConnection"
+            WHERE "projectId" = $1 AND "serviceId" IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut restricted = HashSet::new();
+    for row in &rows {
+        let service: Option<Uuid> = row
+            .try_get("serviceId")
+            .map_err(|error| error.to_string())?;
+        let provider: Option<String> =
+            row.try_get("provider").map_err(|error| error.to_string())?;
+        let readers: Option<String> = row
+            .try_get("conversationReaders")
+            .map_err(|error| error.to_string())?;
+        if let Some(service) = service {
+            let is_tool = provider
+                .as_deref()
+                .is_some_and(|provider| COMPANY_TOOL_PROVIDERS.contains(&provider));
+            if is_tool && readers.as_deref() != Some("everyone") {
+                restricted.insert(service.to_string());
+            }
+        }
+    }
+    Ok(restricted)
+}
+
+/// A time as ClickHouse reads a `DateTime64(9)` parameter (UTC).
+pub(crate) fn clickhouse_time(at: DateTime<Utc>) -> String {
+    ou_db_ch::format_clickhouse_datetime64(at)
+}
+
+/// JavaScript's `toFixed`: `digits` decimals, an exact half of the last one away from zero
+/// (where Rust's formatting breaks it to even).
+pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
+    let value = if value.is_finite() { value } else { 0.0 };
+    crate::production_review::composer::text::to_fixed(value, digits)
+}

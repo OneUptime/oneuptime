@@ -9,6 +9,7 @@ En ressource er én række på din statusside: en monitor eller en monitorgruppe
 - [Tilføj en monitor](#tilføj-en-monitor): Sæt en monitor på siden med det navn, besøgende læser.
 - [Grupper](#grupper): Del siden op i sektioner, og indlejr dem.
 - [Monitorregler](#tilføj-monitorer-automatisk-med-monitorregler): Lad en regel tilføje alle matchende monitorer for dig.
+- [Monitorgrupperegler](#tilføj-monitorgrupper-automatisk-med-monitorgrupperegler): Lad en regel tilføje alle matchende monitorgrupper for dig.
 - [Importér grupper fra CSV](#import-af-grupper-fra-csv): Byg et dybt hierarki på én gang.
 :::
 
@@ -159,6 +160,7 @@ De to felter er **Gruppenavn** (`name`) og **Overordnet gruppe** (`parentStatusP
   - **Gruppebeskrivelse** (`description`): valgfri markdown, vist under overskriften. Et billede i den vises for alle besøgende.
   - **Udvid på statusside som standard** (`isExpandedByDefault`): til som standard; afgør, om sektionen starter åben eller sammenfoldet for besøgende.
   - **Vis aktuel gruppestatus** (`showCurrentStatus`): til som standard. Viser en status ved siden af gruppeoverskriften.
+  - **Statusaggregering** (`statusAggregation`): **Værste status** som standard; afgør, hvordan gruppen samler sine ressourcers statusser (**Værste status**, **Delvist nedbrud**, **Offline-tærskel** eller **Bedste status**), med **Offline Threshold (%)** (`offlineThresholdPercent`), når **Offline-tærskel** er valgt.
   - **Vis oppetid %** (`showUptimePercent`): fra som standard, med **Vælg oppetidspræcision**, når den er slået til.
 
 For at ændre en gruppe bruger du **Rediger gruppe** i panelets overskrift eller **Edit group** i navigatorens rækkemenu: **Rediger gruppe på statusside** åbner med knappen **Gem ændringer**. Panelets overskrift viser mærker for de indstillinger, der er slået til (**Gitter**, **Skjult som standard**, **Oppetid %**), så du kan se, hvordan en gruppe er sat op, uden at åbne formularen.
@@ -241,6 +243,30 @@ Reglen kører med det samme mod alle monitorer, der allerede findes, og listen v
 
 Derefter kører en regel igen for en monitor, hver gang en oprettes, eller når dens etiketter, navn eller beskrivelse ændres. En regel fjerner kun de ressourcer, den selv har tilføjet: at slå den fra eller slette den fjerner dem fra siden, og en monitor, du har tilføjet i hånden, røres aldrig. En monitor, der allerede er på siden, tilføjes aldrig to gange.
 
+## Tilføj monitorgrupper automatisk med monitorgrupperegler
+
+Hvor dit projekt har monitorgrupper slået til, gør en monitorgrupperegel for monitorgrupper det, som en monitorregel gør for monitorer: hver monitorgruppe, der matcher, tilføjes som én række til den gruppe, du har valgt. Du finder dem under **Regler → Monitorgrupperegler**, under Monitorregler i sidens sidemenu.
+
+:::steps
+### Åbn Monitor Group Rules
+
+Åbn statussiden, vælg **Monitorgrupperegler** i sektionen **Regler** i dens sidemenu, og klik på **Opret monitorgrupperegel**.
+
+### Angiv, hvilke monitorgrupper den matcher
+
+Under **Match** tilføjer du mindst én betingelse på **Monitorgruppeetiketter** (en monitorgruppe med en hvilken som helst af dem matcher) eller **Navn på monitorgruppe**. Navnet accepterer et regulært udtryk uden forskel på store og små bogstaver (`^team-.*`) eller et jokertegn `*` (`*checkout*`); `.*` matcher alle monitorgrupper.
+
+### Vælg, hvor monitorgrupperne skal hen
+
+Under **Gruppe** vælger du **Tilføj monitorgrupper til**, eller du lader den stå tom for at tilføje monitorgrupperne øverst på siden. Reglens **Navn** udfyldes ud fra den, f.eks. "Tilføj monitorgrupper til Websted". **Flere felter** rummer de samme visningsindstillinger som for en monitorregel.
+
+### Gem monitorgruppereglen
+
+Reglen kører med det samme mod alle monitorgrupper, der allerede findes. Hver række, den tilføjer, er navngivet efter sin monitorgruppe.
+:::
+
+Derefter kører en regel igen for en monitorgruppe, hver gang en oprettes, eller når dens etiketter eller navn ændres. Ligesom med monitorregler fjerner en regel kun de rækker, den selv har tilføjet, og en monitorgruppe, der allerede er på siden, tilføjes aldrig to gange. I Terraform er reglen ressourcen `oneuptime_status_page_monitor_group_rule`, og en række, den har tilføjet, angiver den i `status_page_monitor_group_rule_id`.
+
 ## Import af grupper fra CSV
 
 Det er besværligt at bygge et dybt hierarki i hånden. **Importér grupper fra CSV** i kortoverskriftens menu med tre prikker åbner dialogen **Importér grupper fra CSV**.
@@ -277,6 +303,8 @@ Kør importen. Tabellen **Importresultater** viser hver række som **Oprettet**,
 | `rowAxisValues` | Rækkeværdierne for en gittergruppe. |
 | `columnAxisLabel` | Kolonnedimensionens navn for en gittergruppe. |
 | `columnAxisValues` | Kolonneværdierne for en gittergruppe. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` eller `Best Status`. |
+| `offlineThresholdPercent` | Offline-procent (1 til 100), når `statusAggregation` er `Threshold`. |
 
 Importen opretter grupper, ikke ressourcer: tilføj monitorer bagefter med **Tilføj monitor**, **Tilføj flere** eller en monitorregel.
 

@@ -58,6 +58,8 @@
 | PROBE_SFLOW_RECEIVER_PORT           | Порт sFlow; `0` прекращает прослушивание                            | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | Принимаемых датаграмм в минуту по всем устройствам и портам         | 6000    |
 
+На `probe-1`, зонде, который самостоятельно размещённый OneUptime запускает в Docker Compose, задайте первые четыре параметра в `config.env` как `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` и `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT`, затем выполните `npm start`.
+
 Эти 6000 датаграмм в минуту делят все устройства, которые экспортируют на зонд. При сотнях устройств увеличьте `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` или распределите устройства между несколькими зондами: датаграммы сверх лимита отбрасываются, а журнал зонда сообщает, сколько их (см. [Устранение неполадок](#устранение-неполадок)). Сети Meraki экспорт вообще не нужен: см. [Cisco Meraki без NetFlow](#cisco-meraki-без-netflow).
 
 ### Cisco IOS XE (Flexible NetFlow)

@@ -158,7 +158,7 @@ const BY_TEAM: CloudCostAllocationResult = {
 } as unknown as CloudCostAllocationResult;
 
 describe("what a breakdown asks the costs", () => {
-  test("one project's, one currency's, the window's days, summed on the basis shown, by the UTC day", () => {
+  test("one project's, the window's days, summed on the basis shown, by the UTC day: in dollars, every cost's dollars", () => {
     const aggregateBy: AggregateBy<CloudCost> = buildCloudCostAggregateBy({
       scope: NOVEMBER,
       interval: AggregationInterval.Total,
@@ -170,7 +170,12 @@ describe("what a breakdown asks the costs", () => {
     >;
 
     expect(query["projectId"]).toBe(PROJECT);
-    expect(query["currency"]).toBe("USD");
+    /*
+     * No cost is left out by its currency: each adds its dollars - its own
+     * figure billed in them, its cloud's conversion billed in another,
+     * nothing where its cloud gave none (#12585).
+     */
+    expect(query["currency"]).toBeUndefined();
     expect((query["day"] as InBetween<Date>).startValue).toEqual(
       NOVEMBER.startDate,
     );
@@ -178,25 +183,45 @@ describe("what a breakdown asks the costs", () => {
       NOVEMBER.endDate,
     );
     expect(query["cloudAccountId"]).toBeUndefined();
-    expect(aggregateBy.aggregateColumnName).toBe("cost");
+    expect(aggregateBy.aggregateColumnName).toBe("costInUsd");
     expect(aggregateBy.timezone).toBe(Timezone.UTC);
     expect(aggregateBy.groupBy).toEqual({ service: true });
   });
 
-  test("each basis is its own column of the costs", () => {
-    const column: (basis: CloudCostBasis | undefined) => unknown = (
+  test("in any other currency, the costs billed in it, as billed", () => {
+    const aggregateBy: AggregateBy<CloudCost> = buildCloudCostAggregateBy({
+      scope: { ...NOVEMBER, currency: "EUR" },
+      interval: AggregationInterval.Total,
+    });
+
+    expect((aggregateBy.query as Record<string, unknown>)["currency"]).toBe(
+      "EUR",
+    );
+    expect(aggregateBy.aggregateColumnName).toBe("cost");
+  });
+
+  test("each basis is its own column of the costs, in dollars and in any other currency", () => {
+    const column: (
       basis: CloudCostBasis | undefined,
+      currency?: string,
+    ) => unknown = (
+      basis: CloudCostBasis | undefined,
+      currency: string = NOVEMBER.currency,
     ): unknown => {
       return buildCloudCostAggregateBy({
-        scope: { ...NOVEMBER, basis },
+        scope: { ...NOVEMBER, basis, currency },
         interval: AggregationInterval.Total,
       }).aggregateColumnName;
     };
 
-    expect(column(CloudCostBasis.Billed)).toBe("cost");
-    expect(column(CloudCostBasis.Amortized)).toBe("amortizedCost");
-    expect(column(CloudCostBasis.Net)).toBe("netCost");
-    expect(column(undefined)).toBe("cost");
+    expect(column(CloudCostBasis.Billed)).toBe("costInUsd");
+    expect(column(CloudCostBasis.Amortized)).toBe("amortizedCostInUsd");
+    expect(column(CloudCostBasis.Net)).toBe("netCostInUsd");
+    expect(column(undefined)).toBe("costInUsd");
+    expect(column(CloudCostBasis.Billed, "EUR")).toBe("cost");
+    expect(column(CloudCostBasis.Amortized, "EUR")).toBe("amortizedCost");
+    expect(column(CloudCostBasis.Net, "EUR")).toBe("netCost");
+    expect(column(undefined, "EUR")).toBe("cost");
   });
 
   test("one account is asked by its ID, several by a list, one resource by its key", () => {

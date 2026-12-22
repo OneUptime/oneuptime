@@ -178,7 +178,7 @@ OneUptime が読み取るのは、Pod のメタデータ、ラベル、イメー
 
 OneUptime は 5 分ごとに、接続された各 Docker / Podman ホストのコンテナーを同じ方法でイメージにより分類し、その名前と Compose、Swarm、Testcontainers のラベルでまとめて絞り込みます。実行するコマンドで判断することはありません (後述)。1 つの Compose サービス (Compose のプロジェクトとサービスのラベルによる) や 1 つの Swarm サービスのコンテナーは、複数のメンバーを持つ 1 つのデータベースになり、そのワークロードはそのサービスです (`Compose service/<project>-<service>`、`Swarm service/<service>`)。それ以外のコンテナーは、正確な名前 (`Container/<name>`) でそれぞれ別のデータベースになるため、`redis-6379` と `redis-6380` は 2 つのままです。Testcontainers、`docker compose run` による使い捨ての実行、kubelet が Docker ノード上で実行するコンテナー (Kubernetes の検出で Pod として見つかります)、10 分未満しか動いていないコンテナーは、データベースになりません。コンテナーの経過時間は稼働時間なので、すでにそれだけ動いているコンテナーは、エージェントのインストール後の最初の実行でデータベースになります。**インスタンス** は実行中のコンテナーを数え、各コンテナーのページからはそのデータベースへリンクします (**Open database**)。同じ名前で 2 回登録されたホストは、最も最近確認された登録を通じて 1 回だけ読み取られます。
 
-エージェントは、`otel-collector-config.yaml` がそれらのラベルをコピーするようになると (`container_labels_to_metric_labels`)、各コンテナーのメトリクスと一緒にラベルを送信します。古い Docker / Podman エージェントはこれを行いません。更新してください。そうしないと、Testcontainers の実行や使い捨ての実行も含め、すべてのコンテナーがそれぞれ別のデータベースになります。
+エージェントは、`otel-collector-config.yaml` がそれらのラベルをコピーするようになると (`container_labels_to_resource_attributes`)、各コンテナーのメトリクスと一緒にラベルを送信します。古い Docker / Podman エージェントはこれを行いません。更新してください。そうしないと、Testcontainers の実行や使い捨ての実行も含め、すべてのコンテナーがそれぞれ別のデータベースになります。
 
 Kubernetes と違い、コンテナーのコマンドラインは読み取られません (シークレットを含む可能性があるため、エージェントは送信しません)。そのため、データベースイメージの長時間動くクライアントやデバッグ用のコンテナー (`sleep infinity`、`psql` や `redis-cli` のループ) は、10 分間動くとデータベースになります。不要ならアーカイブしてください。人がアーカイブしたデータベースはアーカイブされたままです。そのままにしておくと、コンテナーが停止してから 7 日後に [自動的にアーカイブ](#ライフサイクルアーカイブ保持期間) されます。
 
@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime インスタンスの URL (例: `https://oneuptime.com` やセルフホストのホスト) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー |
 | `DATABASE_SYSTEM` | はい | エンジン。`db.system.name` として付与されます: `postgresql`、`mysql`、`mariadb`、`redis`、`valkey`、`keydb`、`dragonfly`、`mongodb`、`microsoft.sql_server`、`oracle.db`、`elasticsearch`、`opensearch`、`memcached`。`install.sh` は一般的な表記を受け付け、対応する設定をダウンロードします |
 | `DATABASE_ENDPOINT` | はい | エージェントが接続する `host:port`。エージェントがデータベースのマシン上で動く場合は `host.docker.internal:<port>` を使います (拒否される場合は [トラブルシューティング](#トラブルシューティング) を参照)。Elasticsearch / OpenSearch では URL: `http://host:9200`、TLS の場合は `https://` |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | `DATABASE_ENDPOINT` のホスト部分だけ。SQL Server レシーバーはホストとポートを別々に受け取ります。`install.sh` が書き込みます |
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## AI エージェント
 
-Database Agent の `docker-compose.yml` は **データベース AI エージェント** (`oneuptime-database-ai-agent` サービス、イメージ `oneuptime/resource-ai-agent:release`) も実行します。OneUptime AI がこのデータベースのインシデントやアラートを調査する間、エージェントに診断 (`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`) を依頼し、許可した場合に限り修正を適用します。修正とは、実行中のクエリを 1 つキャンセルするか、セッションを 1 つ終了することです。`db` は SQL ではありません。各コマンドは固定カタログの 1 つの操作で、エージェントがエンジン自身のドライバーを通じて、すべてのステートメントに時間制限のある読み取り専用のセッションで実行します。OneUptime AI が SQL、Redis のコマンド、MongoDB のシェルコードを書くことはなく、クエリのテキストはすべてのリテラルが `?` に置き換えられた状態で返されます。
+Database Agent の `docker-compose.yml` は **データベース AI エージェント** (`oneuptime-database-ai-agent` サービス、イメージ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`) も実行します。OneUptime AI がこのデータベースのインシデントやアラートを調査する間、エージェントに診断 (`db sessions --limit 20`、`db long-queries --min-seconds 30`、`db locks`、`db replication`、`db settings work_mem`) を依頼し、許可した場合に限り修正を適用します。修正とは、実行中のクエリを 1 つキャンセルするか、セッションを 1 つ終了することです。`db` は SQL ではありません。各コマンドは固定カタログの 1 つの操作で、エージェントがエンジン自身のドライバーを通じて、すべてのステートメントに時間制限のある読み取り専用のセッションで実行します。OneUptime AI が SQL、Redis のコマンド、MongoDB のシェルコードを書くことはなく、クエリのテキストはすべてのリテラルが `?` に置き換えられた状態で返されます。
 
 - **AI 調査はデフォルトで有効です**。エージェントが接続すると、OneUptime AI はこれを使ってこのデータベースのインシデントやアラートを調査し、データベースの **概要** にエージェントの状態が表示されます。止めるには、エージェントを実行している場所で `ONEUPTIME_AI_INVESTIGATION=false` を設定する (AI エージェントのページの **AI に許可する操作** の下にある **変更** で方法が表示されます) か、エージェントを省きます。
 - PostgreSQL、MySQL (と MariaDB、Percona Server)、Redis (と Valkey、KeyDB、Dragonfly)、MongoDB に対応しています。SQL Server、Oracle、Elasticsearch / OpenSearch、Memcached では何も実行せず、そのことをデータベースの **AI → AI エージェント** ページに表示します。
@@ -483,7 +483,7 @@ OneUptime Kubernetes エージェントがあるクラスターで動くデー�
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -507,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.166.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -711,7 +711,6 @@ SQL Server の `sqlserver.*.rate` メトリクス (バッチ要求、コンパ�
 
 | 変数 | デフォルト | 制御する内容 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 10 分ごとの各実行が対象とする 15 分間の枠内で、トレースがエンドポイントのデータベースを作成するまでに必要なクエリ数 (`pg.connect` などの接続スパンは数えません) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | トレース、Kubernetes、Docker、Podman、Collector が新しいデータベースの作成をやめるまでに、プロジェクトが持てるアクティブでアーカイブされていない検出済みデータベースの数。例外は手動で作成したデータベースだけです。`0` で自動作成を無効にします |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 手付かずの検出済みデータベースが、確認されないままアーカイブされるまでの日数 (最小 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector が沈黙してからエンジンのメトリクスが切断済みと表示されるまでの分数 (最小 10)。最後のデータから少なくともこの時間が経過し、さらに最大で約 12 分かかります ([ライフサイクル](#ライフサイクルアーカイブ保持期間) を参照) |

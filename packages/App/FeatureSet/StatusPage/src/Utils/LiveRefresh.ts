@@ -34,10 +34,48 @@ export default class StatusPageLiveRefreshUtil {
   public static readonly RefreshIntervalInSeconds: number = 60;
 
   /*
+   * Random 0-15s jitter added to each visitor's refresh cycle so a surge of
+   * visitors arriving at the start of an outage does not keep hitting the
+   * backend in synchronized 60-second waves.
+   */
+  public static readonly MaxRefreshJitterInSeconds: number = 15;
+
+  /*
    * Under this, say "now" rather than counting seconds. A readout that ticks
    * 1, 2, 3 next to a status is a distraction, not information.
    */
   public static readonly JustNowThresholdInSeconds: number = 10;
+
+  public static getJitteredRefreshDelayInMs(data?: {
+    baseIntervalInSeconds?: number | undefined;
+    maxJitterInSeconds?: number | undefined;
+    random?: (() => number) | undefined;
+  }): number {
+    const baseSeconds: number =
+      data?.baseIntervalInSeconds !== undefined &&
+      Number.isFinite(data.baseIntervalInSeconds) &&
+      data.baseIntervalInSeconds > 0
+        ? data.baseIntervalInSeconds
+        : this.RefreshIntervalInSeconds;
+    const maxJitterSeconds: number =
+      data?.maxJitterInSeconds !== undefined &&
+      Number.isFinite(data.maxJitterInSeconds) &&
+      data.maxJitterInSeconds >= 0
+        ? data.maxJitterInSeconds
+        : this.MaxRefreshJitterInSeconds;
+    const randomFn: () => number = data?.random ?? Math.random;
+    const clampedRandom: number = Math.min(1, Math.max(0, randomFn()));
+
+    return Math.round((baseSeconds + clampedRandom * maxJitterSeconds) * 1000);
+  }
+
+  public static getJitteredRefreshIntervalInSeconds(data?: {
+    baseIntervalInSeconds?: number | undefined;
+    maxJitterInSeconds?: number | undefined;
+    random?: (() => number) | undefined;
+  }): number {
+    return Math.floor(this.getJitteredRefreshDelayInMs(data) / 1000);
+  }
 
   public static getSecondsSince(data: { from: Date; now: Date }): number {
     const milliseconds: number = data.now.getTime() - data.from.getTime();

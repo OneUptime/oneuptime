@@ -118,7 +118,7 @@ flowchart TB
 | Cluster Health Error | गंभीर | `ceph_health_status`, Max, पिछला 1 मिनट | 2 या अधिक: `HEALTH_ERR` | 1.8 से कम: `HEALTH_WARN` या बेहतर |
 | Cluster Health Warning | चेतावनी | `ceph_health_status`, Max | 1 या अधिक: `HEALTH_WARN` या बदतर | 0.9 से कम: `HEALTH_OK` |
 | Monitor Quorum Degraded | गंभीर | `ceph_mon_quorum_status`, हर `ceph_daemon` का Min, पिछला 1 मिनट | कोई mon 1 से नीचे जाता है, यानी कोरम से बाहर। हर mon के लिए एक घटना | फिर से 1 |
-| Slow Operations | चेतावनी | `ceph_healthcheck_slow_ops`, Max | 0 से ऊपर: क्लस्टर का `SLOW_OPS` चेक सक्रिय है | 0 पर |
+| Slow Operations | चेतावनी | `ceph_healthcheck_slow_ops`, Max | 0 से ऊपर: क्लस्टर का `SLOW_OPS` चेक सक्रिय है | At 0 or the check clears |
 | Daemon Slow Operations | चेतावनी | `type = SLOW_OPS` के लिए `ceph_daemon_health_metrics`, हर `ceph_daemon` का Max | 0 से ऊपर। हर OSD या mon के लिए एक घटना | सीरीज़ हट जाती है |
 | Daemon Crash | गंभीर | `name = RECENT_CRASH` के लिए `ceph_health_detail`, Max | चेक सक्रिय है: बिना आर्काइव किए डेमन क्रैश मौजूद हैं। mgr में कोई `ceph_crash_*` मेट्रिक नहीं है, इसलिए यही एकमात्र क्रैश संकेत है | क्रैश आर्काइव हो जाते हैं |
 | Monitor Clock Skew | चेतावनी | `name = MON_CLOCK_SKEW` के लिए `ceph_health_detail`, Max | चेक सक्रिय है: mon की घड़ियां अनुमत अंतर (डिफ़ॉल्ट 0.05 s) से ज़्यादा खिसक गई हैं | चेक हट जाता है |

@@ -159,12 +159,11 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 對於 Microsoft SQL Server，在 **驗證** 下選擇 **Windows Integrated Authentication**，即可使用探測器程序的身分開啟受信任的連線。表單隨後會隱藏 **使用者名稱** 和 **密碼**，兩者都不會傳給驅動程式。由於探測器需要一個受你的網域信任的身分，請為這種驗證模式使用自行託管的探測器。
 
-| 探測器執行於 | 需要設定的內容 |
-|---|---|
-| **Windows** | 以一個擁有唯讀 SQL Server 登入的網域帳戶執行探測器服務。 |
-| **Linux 或 macOS** | 為 SQL Server 所在網域設定 Kerberos，並給探測器程序一張有效的票證（例如透過 keytab）。官方的 Linux 探測器映像檔包含 Microsoft ODBC Driver 18、unixODBC 和 Kerberos 用戶端。把 Kerberos 設定和票證快取掛載到容器中，讓探測器程序可以讀取，若它們不在預設位置，請設定 `KRB5_CONFIG` 或 `KRB5CCNAME`。 |
+探測器使用 Kerberos 登入，只有官方探測器映像檔（`oneuptime/probe`）包含 Kerberos。它需要：
 
-執行探測器的主機上必須安裝 Microsoft ODBC Driver for SQL Server。官方探測器映像檔內含 **ODBC Driver 18**。當你執行自行託管或自訂的探測器時，探測器會自動偵測並使用主機上已註冊的最新版 `ODBC Driver N for SQL Server`（例如已安裝的是 Driver 17 就使用 Driver 17），不一定非得是 Driver 18。若要固定使用某個驅動程式，請在探測器上把環境變數 `SQL_SERVER_ODBC_DRIVER` 設為確切的驅動程式名稱（例如 `ODBC Driver 17 for SQL Server`）。
+1. **一個帳戶**：供探測器使用的網域帳戶，擁有唯讀的 SQL Server 登入。
+2. **Kerberos 設定**：SQL Server 所在網域的設定。把它以 `/etc/krb5.conf` 掛載到容器中，或把 `KRB5_CONFIG` 設為它的位置。探測器必須能連到網域控制站的連接埠 `88`。
+3. **一個 keytab**：該帳戶的 keytab。把它掛載到容器中，讓以使用者 `65532` 執行的探測器程序可以讀取，並把 `KRB5_CLIENT_KTNAME` 設為它的路徑。之後探測器會自行取得並更新 Kerberos 票證。如果你自己維護票證快取，請改為把 `KRB5CCNAME` 設為該快取。
 
 SQL Server 必須有適當的 `MSSQLSvc` 服務主體名稱，探測器與網域控制站的時鐘必須同步，而且探測器必須能透過該服務主體名稱涵蓋的主機名稱解析並連到 SQL Server。只授予受信任的身分監控查詢所需的資料庫權限。
 
@@ -211,7 +210,7 @@ WHERE status = 'CANCELLED'
 為了讓資料庫密碼永遠不會以純文字儲存在監測器上，請建立一個 [監控密鑰](/docs/monitor/monitor-secrets)，並在密碼欄位中參照它：
 
 :::steps
-1. 前往 **監測器 → 設定 → 密鑰**，建立一個監控密鑰。
+1. 前往 **監測器 → 設定 → 傳出監控密鑰**，建立一個監控密鑰。
 2. 為它命名（例如 `dbPassword`），並授予此監測器存取權。
 3. 在監測器的 **密碼** 欄位中輸入 `{{monitorSecrets.dbPassword}}`。
 :::
@@ -274,7 +273,7 @@ OneUptime 會在把設定交給探測器之前，於伺服器端解析密鑰。O
 :::
 
 :::details Windows 整合式驗證失敗
-探測器需要 Microsoft ODBC Driver for SQL Server，以及一個受你的網域信任的身分。執行官方探測器映像檔或安裝該驅動程式，然後依照 [Windows 整合式驗證](#windows-整合式驗證) 檢查設定。
+探測器需要官方探測器映像檔，以及一個受你的網域信任的身分。檢查的錯誤會說明 Kerberos 拒絕的原因，例如探測器沒有票證，或網域中沒有這個服務主體名稱。請依照 [Windows 整合式驗證](#windows-整合式驗證) 檢查設定。
 :::
 
 ## 後續步驟

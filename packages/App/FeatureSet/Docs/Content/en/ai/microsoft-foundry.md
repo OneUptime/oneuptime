@@ -295,7 +295,7 @@ The answer, shortened:
 ```
 :::
 
-OneUptime's own requests carry more: its instructions, the conversation, the tools the model may call and a token limit. From the answer it reads the text, the tool calls, why the model stopped and the token usage, which **Project Settings** > **AI** > **AI Logs** lists for every request. Any **Additional Parameters** on the provider are added to each request.
+OneUptime's own requests carry more: its instructions, the conversation, the tools the model may call and a token limit. From the answer it reads the text, the tool calls, why the model stopped and the token usage, which **Project Settings** > **AI** > **AI Activity** lists for every request. Any **Additional Parameters** on the provider are added to each request.
 
 ## Microsoft Entra ID and keyless resources
 

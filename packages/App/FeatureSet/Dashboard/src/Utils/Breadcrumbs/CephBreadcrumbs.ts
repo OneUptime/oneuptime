@@ -83,7 +83,7 @@ export function getCephBreadcrumbs(path: string): Array<Link> | undefined {
       "Ceph",
       "View Cluster",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.CEPH_CLUSTER_VIEW_AI_AGENT, [
       "Project",

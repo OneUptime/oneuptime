@@ -11,7 +11,8 @@ import ObjectID from "../../Types/ObjectID";
 import DatabaseBaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { z as ZodTypes } from "zod";
 import BadDataException from "../../Types/Exception/BadDataException";
-import Permission, { PermissionHelper } from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import {
   ALWAYS_READABLE_COLUMNS,
@@ -38,6 +39,8 @@ import MonitorType from "../../Types/Monitor/MonitorType";
 import WorkflowStatus from "../../Types/Workflow/WorkflowStatus";
 import CustomFieldType from "../../Types/CustomField/CustomFieldType";
 import { getApiSingularName } from "../ModelApiName";
+import { getCountByGroupColumns } from "../DeveloperDocs/CountByGroupFacts";
+import { COUNT_BY_GROUP_MAX_COLUMNS } from "../../Types/Database/CountByGroup";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import { isOwnerOnlyColumn } from "../../Types/Database/AccessControl/OwnerOnlyColumn";
 import { isAccountDateColumn } from "../../Types/Database/AccessControl/AccountDateColumns";
@@ -508,6 +511,7 @@ export class ModelSchema extends BaseSchema {
       schema = this.annotateColumn({
         zodType: this.getZodTypeForColumn(data.column, "read"),
         description: data.column.description || data.column.title || "",
+        volatile: data.column.volatile,
       }).openapi(name);
 
       BASE_COLUMN_SCHEMAS.set(name, schema);
@@ -889,6 +893,7 @@ export class ModelSchema extends BaseSchema {
         relation: relations[key],
         changesOnlyWith: column.changesOnlyWith,
         serverOwned: column.serverOwned,
+        volatile: column.volatile,
       });
 
       // Mark computed fields as readOnly in OpenAPI spec
@@ -930,6 +935,11 @@ export class ModelSchema extends BaseSchema {
    * .serverOwned) says so, and how (`x-oneuptime-server-owned`: "always" or
    * "after-create"), so the Terraform and Crossplane providers leave it to
    * OneUptime (#9985).
+   *
+   * A column OneUptime rewrites as the record runs (TableColumnMetadata
+   * .volatile) says so (`x-oneuptime-volatile`), so the Terraform provider
+   * keeps it out of its resources' state and never plans its moving as a
+   * change (#12470).
    */
   private static annotateColumn(data: {
     zodType: ZodTypes.ZodTypeAny;
@@ -937,6 +947,7 @@ export class ModelSchema extends BaseSchema {
     relation?: ModelRelationReference | undefined;
     changesOnlyWith?: string | undefined;
     serverOwned?: ServerOwned | undefined;
+    volatile?: boolean | undefined;
     disableOpenApiSchema?: boolean | undefined;
   }): ZodTypes.ZodTypeAny {
     let zodType: ZodTypes.ZodTypeAny = data.zodType;
@@ -968,6 +979,12 @@ export class ModelSchema extends BaseSchema {
     if (data.serverOwned) {
       zodType = zodType.openapi({
         "x-oneuptime-server-owned": data.serverOwned,
+      } as any);
+    }
+
+    if (data.volatile) {
+      zodType = zodType.openapi({
+        "x-oneuptime-volatile": true,
       } as any);
     }
 
@@ -1740,20 +1757,29 @@ export class ModelSchema extends BaseSchema {
   }
 
   /*
-   * Records of a database table are not grouped: DatabaseService.findBy
-   * refuses any groupBy ("GroupBy is currently not supported"), so no field
-   * is offered, and no path of the spec refers to this schema.
+   * What a database model's records are grouped by: the groupBy of a
+   * grouped count (POST <path>/count-by-group, #12670), from one to
+   * COUNT_BY_GROUP_MAX_COLUMNS of the fields it may group by, each once
+   * (DeveloperDocs/CountByGroupFacts). A list takes no groupBy -
+   * DatabaseService.findBy refuses one - so this is the only request that
+   * refers to it. Null for a model the spec documents no grouped count of:
+   * its service refuses one, no API key may read it, or it has no field to
+   * group by.
    */
   public static getGroupByModelSchema(data: {
     modelType: new () => DatabaseBaseModel;
-  }): ModelSchemaType {
-    const model: DatabaseBaseModel = new data.modelType();
+  }): ZodTypes.ZodType | null {
+    const columns: Array<string> = getCountByGroupColumns(new data.modelType());
 
-    return z.object({}).openapi({
-      description: `Group by schema for ${model.tableName || "model"}. Its records cannot be grouped: the API refuses a groupBy on them.`,
-      example: {},
-      additionalProperties: false,
-    });
+    if (columns.length === 0) {
+      return null;
+    }
+
+    return z
+      .array(z.enum(columns as [string, ...Array<string>]))
+      .min(1)
+      .max(COUNT_BY_GROUP_MAX_COLUMNS)
+      .openapi({ uniqueItems: true });
   }
 
   // A query on a record's age and on words in it, where the model has them.
@@ -2024,6 +2050,7 @@ export class ModelSchema extends BaseSchema {
         relation: relations[key],
         changesOnlyWith: column.changesOnlyWith,
         serverOwned: column.serverOwned,
+        volatile: column.volatile,
         disableOpenApiSchema: data.disableOpenApiSchema || false,
       });
 

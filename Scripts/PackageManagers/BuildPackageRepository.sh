@@ -19,8 +19,8 @@
 #
 # --packages holds the release's oneuptime-infrastructure-agent_<arch>.deb and
 # .rpm for amd64 and arm64: what release.yml's release-infrastructure-agent
-# artifact holds. Each must carry --version, which is how a package with the
-# GoReleaser snapshot version in it (14.0.71~SNAPSHOT-<commit>) is kept out.
+# artifact holds. Each must carry --version, keeping snapshot or mismatched
+# builds out.
 #
 # The signing key must be in gpg's keyring (GNUPGHOME). A key with a
 # passphrase needs it in GPG_PASSPHRASE.

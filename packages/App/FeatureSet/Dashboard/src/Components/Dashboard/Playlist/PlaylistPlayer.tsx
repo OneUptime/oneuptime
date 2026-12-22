@@ -36,7 +36,7 @@ import {
 import { PlaylistPlayerStatus, PlaylistRound } from "./PlaylistPlayerState";
 import { readPlaylistRound } from "./PlaylistRead";
 import { PageFullScreen, usePageFullScreen } from "../Utils/PageFullScreen";
-import { getCoveredPageInertScope } from "../Utils/CoveredPage";
+import { getCoveredPageInertScope } from "../../../Utils/CoveredPage";
 import { usePageInert } from "Common/UI/Utils/PageInert";
 import { useScreenWakeLock } from "./PlaylistScreen";
 import usePlaylistPlayer, {

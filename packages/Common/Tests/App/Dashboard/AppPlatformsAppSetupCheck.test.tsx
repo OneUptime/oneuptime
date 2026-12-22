@@ -215,6 +215,7 @@ import {
   CLOUD_APP_REVISION_HINT,
   CLOUD_APP_ROW_NOT_CHECKED,
   CLOUD_APP_SERVICE_LOGS_HINT,
+  CLOUD_APP_SERVICE_STREAM_LOGS_HINT,
   CLOUD_APP_SET_UP_TELEMETRY,
   CLOUD_APP_SETUP_TITLE,
   CLOUD_APP_TRACES_HINT,
@@ -232,7 +233,7 @@ const APP_ID: string = "76000000-0000-4000-8000-000000000001";
 const ENVIRONMENT_ID: string = "76100000-0000-4000-8000-000000000001";
 const SITE_ROW_ID: string = "76200000-0000-4000-8000-000000000001";
 const CONNECTION_ID: string = "76300000-0000-4000-8000-000000000001";
-const SUBSCRIPTION: string = "d6252cc9-f01c-428b-924d-9896199f9a13";
+const SUBSCRIPTION: string = "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57";
 const SITE: string = "azure-monitor-collector-northcentralus";
 const SITE_ID: string = `/subscriptions/${SUBSCRIPTION}/resourceGroups/rg-monitoring/providers/Microsoft.Web/sites/${SITE}`;
 const INSTANCE_A: string =
@@ -672,6 +673,36 @@ describe("the Setup check, for each set of signals an App Service app sends", ()
         statusLabel: "Connected",
         text: `The connection Azure production reads ${SITE} in subscription ${SUBSCRIPTION}.`,
       }),
+    );
+  });
+
+  /*
+   * #12549: the Logs row said in a sentence where to go to stream the
+   * site's logs, and its link went to the OpenTelemetry steps.
+   */
+  test("its site found and no log from it: the Logs row's Set up logs opens the connection's streaming, on its logs", async () => {
+    mockReads.sites = [siteRow()];
+
+    await renderTab({
+      app: metricsOnlyApp(),
+      onSetUpTelemetry: (): void => {},
+    });
+
+    expect(rowOf("logs").hint).toBe(CLOUD_APP_SERVICE_STREAM_LOGS_HINT);
+
+    const setUp: HTMLElement = screen.getByTestId(
+      "cloud-app-setup-logs-action",
+    );
+
+    expect(setUp).toHaveTextContent("Set up logs");
+    // A link to the connection's streaming, not the OpenTelemetry steps' button.
+    expect(setUp.tagName).toBe("A");
+    expect(setUp.getAttribute("href")).toMatch(
+      new RegExp(`/cloud/connect\\?logs=${CONNECTION_ID}$`),
+    );
+    // Traces still lead to their steps.
+    expect(screen.getByTestId("cloud-app-setup-traces-action").tagName).toBe(
+      "BUTTON",
     );
   });
 

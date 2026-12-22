@@ -1,0 +1,841 @@
+{
+ "vendorNames": [
+  {
+   "sysObjectId": "1.3.6.1.4.1.9",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9.1.2.3",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.11",
+   "vendorName": "HPE"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.11.1.2.3",
+   "vendorName": "HPE"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.43",
+   "vendorName": "3Com"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.43.1.2.3",
+   "vendorName": "3Com"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.171",
+   "vendorName": "D-Link"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.171.1.2.3",
+   "vendorName": "D-Link"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.207",
+   "vendorName": "Allied Telesis"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.207.1.2.3",
+   "vendorName": "Allied Telesis"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.674",
+   "vendorName": "Dell"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.674.1.2.3",
+   "vendorName": "Dell"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.1588",
+   "vendorName": "Brocade"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.1588.1.2.3",
+   "vendorName": "Brocade"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.1916",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.1916.1.2.3",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2011",
+   "vendorName": "Huawei"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2011.1.2.3",
+   "vendorName": "Huawei"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2272",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2272.1.2.3",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2604",
+   "vendorName": "Sophos"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2604.1.2.3",
+   "vendorName": "Sophos"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2021",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2021.1.2.3",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2636",
+   "vendorName": "Juniper"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.2636.1.2.3",
+   "vendorName": "Juniper"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.3224",
+   "vendorName": "NetScreen"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.3224.1.2.3",
+   "vendorName": "NetScreen"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.3375",
+   "vendorName": "F5"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.3375.1.2.3",
+   "vendorName": "F5"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4413",
+   "vendorName": "Broadcom"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4413.1.2.3",
+   "vendorName": "Broadcom"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4526",
+   "vendorName": "Netgear"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4526.1.2.3",
+   "vendorName": "Netgear"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.6027",
+   "vendorName": "Force10"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.6027.1.2.3",
+   "vendorName": "Force10"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.6486",
+   "vendorName": "Alcatel-Lucent"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.6486.1.2.3",
+   "vendorName": "Alcatel-Lucent"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.6574",
+   "vendorName": "Synology"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.6574.1.2.3",
+   "vendorName": "Synology"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.1.2.3",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9303",
+   "vendorName": "PacketFront"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9303.1.2.3",
+   "vendorName": "PacketFront"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.10002",
+   "vendorName": "Frogfoot"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.10002.1.2.3",
+   "vendorName": "Frogfoot"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.11863",
+   "vendorName": "TP-Link"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.11863.1.2.3",
+   "vendorName": "TP-Link"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.12325",
+   "vendorName": "pfSense"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.12325.1.2.3",
+   "vendorName": "pfSense"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.12356",
+   "vendorName": "Fortinet"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.12356.1.2.3",
+   "vendorName": "Fortinet"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.21067",
+   "vendorName": "Sophos"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.21067.1.2.3",
+   "vendorName": "Sophos"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14823",
+   "vendorName": "Aruba"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14823.1.2.3",
+   "vendorName": "Aruba"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14988",
+   "vendorName": "MikroTik"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14988.1.2.3",
+   "vendorName": "MikroTik"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17163",
+   "vendorName": "Riverbed"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17163.1.2.3",
+   "vendorName": "Riverbed"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17713",
+   "vendorName": "Cambium Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17713.1.2.3",
+   "vendorName": "Cambium Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.22610",
+   "vendorName": "Vyatta"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.22610.1.2.3",
+   "vendorName": "Vyatta"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.24681",
+   "vendorName": "QNAP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.24681.1.2.3",
+   "vendorName": "QNAP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.25461",
+   "vendorName": "Palo Alto Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.25461.1.2.3",
+   "vendorName": "Palo Alto Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.25506",
+   "vendorName": "H3C"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.25506.1.2.3",
+   "vendorName": "H3C"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.26543",
+   "vendorName": "Yamaha"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.26543.1.2.3",
+   "vendorName": "Yamaha"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.26928",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.26928.1.2.3",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.29671",
+   "vendorName": "Cisco Meraki"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.29671.1.2.3",
+   "vendorName": "Cisco Meraki"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.30065",
+   "vendorName": "Arista"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.30065.1.2.3",
+   "vendorName": "Arista"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.35098",
+   "vendorName": "PICA8"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.35098.1.2.3",
+   "vendorName": "PICA8"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112.1.2.3",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.47196",
+   "vendorName": "OPNsense"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.47196.1.2.3",
+   "vendorName": "OPNsense"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.1",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.1.1.2.3",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.1.2.3",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.99999",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.99999.1.2.3",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.311",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.311.1.2.3",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": ".1.3.6.1.4.1.14988.1",
+   "vendorName": "MikroTik"
+  },
+  {
+   "sysObjectId": "  1.3.6.1.4.1.9.1.1208  ",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": " .1.3.6.1.4.1.9.1.1208",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "..1.3.6.1.4.1.9.1.1208",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9abc.1",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1. 9.1",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.+9.1",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.-9.1",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.0009.1",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.99999999999999999999.1",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.2.1.1",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "iso.3.6.1.4.1.9",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": " 1.3.6.1.4.1.9.1 ",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "﻿1.3.6.1.4.1.9.1",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "UAP-nanoHD 6.0.21.13673",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "UAP-nanoHD 6.0.21.13673",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "U6-Pro 6.6.50.15098",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "U6-Pro 6.6.50.15098",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "UK-Ultra 6.6.65.15248",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "UK-Ultra 6.6.65.15248",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "U-LTE-Pro-EU 6.5.62.14789",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "U-LTE-Pro-EU 6.5.62.14789",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "E7 *21",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "E7 *21",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "U7-Pro  7.0.1",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "U7-Pro  7.0.1",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "UAP-AC-Pro",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "UAP-AC-Pro",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "UKnown host 5",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "UKnown host 5",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "Linux edge 5.4.0",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "Linux edge 5.4.0",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": " UAP-nanoHD 6.0.21",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": " UAP-nanoHD 6.0.21",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "uap-nanohd 6.0.21",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "uap-nanohd 6.0.21",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "UAP-nanoHD\t6.0.21",
+   "vendorName": "Net-SNMP"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.41112",
+   "sysDescr": "UAP-nanoHD\t6.0.21",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.15",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.15",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.15",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.15.1.1",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.15.1.1",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.15.1.1",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.150",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.150",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.150",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.1",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.1",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.4329.1",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9.12.3.1.3.375",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9.12.3.1.3.375",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9.12.3.1.3.375",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9.12.3.1.3.1913",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9.12.3.1.3.1913",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.9.12.3.1.3.1913",
+   "vendorName": "Cisco"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.1588.2.1.1.1",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Brocade"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.1588.2.1.1.1",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Brocade"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.1588.2.1.1.1",
+   "vendorName": "Brocade"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17713.22.1",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Cambium Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17713.22.1",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Cambium Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17713.22.1",
+   "vendorName": "Cambium Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17713.24",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Cambium Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17713.24",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Cambium Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17713.24",
+   "vendorName": "Cambium Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14823.1.2.1",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Aruba"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14823.1.2.1",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Aruba"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14823.1.2.1",
+   "vendorName": "Aruba"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14823.1.1.30",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Aruba"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14823.1.1.30",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Aruba"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14823.1.1.30",
+   "vendorName": "Aruba"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.26928.1",
+   "sysDescr": "Extreme Networks Wireless Controller - V2110",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.26928.1",
+   "sysDescr": "AP230, HiveOS 8.2r1 build-190112",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.26928.1",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysObjectId": "..1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "UAP-nanoHD 6.0.21.13673",
+   "vendorName": "Ubiquiti"
+  },
+  {
+   "sysObjectId": "..1.3.6.1.4.1.4329.15.1",
+   "vendorName": null
+  },
+  {
+   "sysObjectId": " .1.3.6.1.4.1.4329.15.1 ",
+   "vendorName": "Extreme Networks"
+  },
+  {
+   "sysDescr": "UAP-nanoHD 6.0.21.13673",
+   "vendorName": null
+  },
+  {
+   "vendorName": null
+  }
+ ],
+ "vendorTexts": [
+  {
+   "vendor": "MikroTik",
+   "vendorText": "MikroTik"
+  },
+  {
+   "vendor": "  MikroTik  ",
+   "sysObjectId": "1.3.6.1.4.1.14988.1",
+   "sysDescr": "RouterOS RB4011iGS+",
+   "vendorText": "MikroTik RouterOS RB4011iGS+"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.14988.1",
+   "vendorText": "MikroTik"
+  },
+  {
+   "sysDescr": "RouterOS CCR2004-16G-2S+",
+   "vendorText": "RouterOS CCR2004-16G-2S+"
+  },
+  {
+   "vendor": "HPE ProCurve",
+   "vendorText": "HPE ProCurve"
+  },
+  {
+   "vendor": "HPE",
+   "sysObjectId": "1.3.6.1.4.1.11.2.3.7.11.181",
+   "sysDescr": "Aruba JL075A 3810M-16SFP+-2-slot Switch, revision KB.16.10.0011",
+   "vendorText": "HPE Aruba JL075A 3810M-16SFP+-2-slot Switch, revision KB.16.10.0011"
+  },
+  {
+   "sysObjectId": "1.3.6.1.4.1.17713.22.1",
+   "sysDescr": "cnPilot E400",
+   "vendorText": "Cambium Networks cnPilot E400"
+  },
+  {
+   "vendor": "Cambium Networks",
+   "sysObjectId": "1.3.6.1.4.1.17713.22.1",
+   "vendorText": "Cambium Networks"
+  },
+  {
+   "vendor": "",
+   "sysObjectId": "",
+   "sysDescr": "",
+   "vendorText": ""
+  },
+  {
+   "vendor": null,
+   "sysObjectId": null,
+   "sysDescr": null,
+   "vendorText": ""
+  },
+  {
+   "vendor": "   ",
+   "sysDescr": "\t",
+   "vendorText": ""
+  },
+  {
+   "vendor": "Cisco",
+   "sysDescr": "Cisco",
+   "vendorText": "Cisco"
+  },
+  {
+   "vendor": "Ubiquiti",
+   "sysObjectId": "1.3.6.1.4.1.8072.3.2.10",
+   "sysDescr": "UAP-nanoHD 6.0.21.13673",
+   "vendorText": "Ubiquiti UAP-nanoHD 6.0.21.13673"
+  },
+  {
+   "vendor": "Acme",
+   "sysObjectId": "1.3.6.1.4.1.9.1.1",
+   "sysDescr": "RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ ",
+   "vendorText": "Acme Cisco RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ RouterOS RB4011iGS+ R"
+  },
+  {
+   "vendor": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "sysObjectId": "1.3.6.1.4.1.9.1.1",
+   "sysDescr": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "vendorText": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx Cisco 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+  },
+  {
+   "vendor": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+   "sysObjectId": "1.3.6.1.4.1.30065.1",
+   "sysDescr": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀tail",
+   "vendorText": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy Arista zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz😀tai"
+  },
+  {
+   "vendor": " MikroTik﻿",
+   "vendorText": "MikroTik"
+  },
+  {
+   "vendorText": ""
+  }
+ ]
+}

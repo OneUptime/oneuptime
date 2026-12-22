@@ -537,6 +537,47 @@ export const API_KEYS_GET_NOTHING: string = translationKey(
   "None of this role's permissions apply to these API keys: each is scoped to “{{scope}}”.",
 );
 
+/*
+ * A workflow's Run As card and Change Run As dialog (#14380): like an API
+ * key, a workflow owns nothing, so a custom role's permissions scoped to
+ * "Only resources they own" give a workflow nothing. Shown only when a role
+ * actually has such permissions.
+ */
+export const WORKFLOW_GETS_PART_TEMPLATE: PluralTemplate = {
+  one: "This workflow gets {{applied}} of this role's {{count}} permission: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.",
+  other:
+    "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.",
+};
+
+export const WORKFLOW_GETS_NOTHING: string = translationKey(
+  "None of this role's permissions apply to a workflow: each is scoped to “{{scope}}”, and a workflow owns nothing. Run as Project Owner, or as a role with permissions scoped to all resources.",
+);
+
+export const getWorkflowRunAsOwnedScopeWarning: (
+  translator: Translator,
+  coverage: ApiKeyRoleCoverage | null | undefined,
+) => string | null = (
+  translator: Translator,
+  coverage: ApiKeyRoleCoverage | null | undefined,
+): string | null => {
+  const { count, owned } = readCoverage(coverage);
+
+  if (owned <= 0) {
+    return null;
+  }
+
+  if (owned >= count) {
+    return translator.translateTemplate(WORKFLOW_GETS_NOTHING, {
+      scope: ownedScopeTitle(),
+    });
+  }
+
+  return translator.translatePlural(WORKFLOW_GETS_PART_TEMPLATE, count, {
+    applied: translator.formatNumber(count - owned),
+    scope: ownedScopeTitle(),
+  });
+};
+
 export const getRoleApiKeysCardDescription: (
   translator: Translator,
   coverage: ApiKeyRoleCoverage | null | undefined,

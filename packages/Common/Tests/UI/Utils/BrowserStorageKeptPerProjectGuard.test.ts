@@ -176,6 +176,8 @@ const KEPT_FOR_THE_PERSON: Record<string, string> = {
     "the products the person visited: their addresses name the project, so each project's row lists its own (NavBarRecentProducts)",
   "oneuptime-command-palette-recents":
     "the Search commands the person ran: the commands are the same in every project, and each opens in the tab's own",
+  "oneuptime-admin-command-palette-recents":
+    "the Admin Dashboard Search commands this admin ran: the Admin Dashboard is instance-wide with no project scope",
   "oneuptime.status-timeline-view":
     "whether the person reads state timelines as a timeline or a table",
   "metric-explorer-show-events":

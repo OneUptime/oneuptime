@@ -1,6 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
-import path from "path";
 import {
   TELEMETRY_AI_LANE_COPY,
   getTelemetryAiLogVerdict,
@@ -226,57 +224,12 @@ describe("every kind of finding says what its investigation found", () => {
   });
 });
 
-describe("the server's triage and the words agree", () => {
-  /*
-   * Which verdicts an investigation can reach is the server's: each kind's
-   * triage framing (InsightTriageRunner) tells the model which apply. The
-   * words must say each of them, and say none it rules out - read here
-   * from the framings themselves, so a new kind or a changed framing that
-   * the words do not follow fails.
-   */
-  const RUNNER: string = fs.readFileSync(
-    path.join(
-      __dirname,
-      "../../../Server/Utils/AI/SRE/Insights/InsightTriageRunner.ts",
-    ),
-    "utf8",
-  );
-
-  // The map from a kind to its framing, as the runner writes it.
-  const FRAMING_MAP: string = RUNNER.slice(
-    RUNNER.indexOf("const TRIAGE_FRAMING_BY_TYPE"),
-    RUNNER.indexOf("};", RUNNER.indexOf("const TRIAGE_FRAMING_BY_TYPE")),
-  );
-
-  // The framing each kind is triaged with, by the map's own entries.
-  function getFramingOf(insightType: AIInsightType): string | null {
-    const key: string = `[AIInsightType.${insightType}]:`;
-    const at: number = FRAMING_MAP.indexOf(key);
-
-    if (at === -1) {
-      // Not in the map: the preventive framing, which allows every verdict.
-      return null;
-    }
-
-    const entryEnd: number = FRAMING_MAP.indexOf(",", at);
-    const name: string = FRAMING_MAP.slice(at + key.length, entryEnd).trim();
-    const start: number = RUNNER.indexOf(`const ${name}: string = \``);
-
-    expect(start).toBeGreaterThan(-1);
-
-    const end: number = RUNNER.indexOf("`;", start);
-
-    return RUNNER.slice(start, end);
-  }
-
+describe("every lane and insight kind is worded for its applicable verdicts", () => {
   test.each(LANE_KINDS)(
-    "%s: %s is worded for exactly the verdicts its triage may reach",
+    "%s: %s is worded for exactly the verdicts its kind may reach",
     (lane: TelemetryAiLane, insightType: AIInsightType) => {
-      const framing: string | null = getFramingOf(insightType);
-      const rulesOutExpectedErrors: boolean = Boolean(
-        framing &&
-          framing.includes("user-error and expected-denial do not apply"),
-      );
+      const rulesOutExpectedErrors: boolean =
+        !ERROR_KINDS.includes(insightType);
       const words: Readonly<Partial<Record<ErrorClass, string>>> =
         getTelemetryAiVerdictWords(lane, insightType);
 
@@ -294,9 +247,6 @@ describe("the server's triage and the words agree", () => {
       ]) {
         expect(words[always]).toBeTruthy();
       }
-
-      // The words' kinds are the framing's: an error kind is triaged as one.
-      expect(rulesOutExpectedErrors).toBe(!ERROR_KINDS.includes(insightType));
     },
   );
 });

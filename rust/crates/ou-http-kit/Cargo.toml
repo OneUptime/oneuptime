@@ -1,0 +1,55 @@
+[package]
+name = "ou-http-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Test fixtures (`ou_http_kit::testing`) for the crates whose clients trust
+# this process's roots.
+testing = ["dep:rcgen", "dep:tempfile"]
+
+[dependencies]
+ou-config.workspace = true
+ou-crypto.workspace = true
+# HMAC-SHA256 of AWS Signature Version 4, as ou-notifications signed with it.
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+hex.workspace = true
+http.workspace = true
+# To tell a connection the server closed before it answered from other failures.
+hyper.workspace = true
+ou-runtime.workspace = true
+parking_lot.workspace = true
+rcgen = { workspace = true, optional = true }
+reqwest.workspace = true
+# The certificate check of a pinned request that keeps Node's words for a refusal:
+# the rustls and the roots of reqwest's own check.
+rustls.workspace = true
+# The roots Node trusts started with `--use-openssl-ca`: OpenSSL's store.
+rustls-native-certs.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio.workspace = true
+# The warning Node prints for a file of extra certificates it cannot read.
+tracing.workspace = true
+url.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+hmac.workspace = true
+# The integration tests use the fixtures, which only the feature builds.
+ou-http-kit = { workspace = true, features = ["testing"] }
+# Certificates for the TLS tests are made when they run: no key is committed.
+rcgen.workspace = true
+tokio-rustls.workspace = true
+# The warning a child process logs, read from what it prints.
+tracing-subscriber.workspace = true

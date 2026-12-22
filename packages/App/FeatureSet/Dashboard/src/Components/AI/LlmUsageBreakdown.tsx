@@ -33,7 +33,11 @@ import {
 import TelemetryServiceUtil from "Common/UI/Utils/TelemetryService";
 import { fetchLlmUsage } from "./LlmObservabilityReads";
 import ServiceElement from "../Service/ServiceElement";
-import LlmUsageTotalsTiles from "./LlmUsageTotals";
+import LlmUsageTotalsTiles, {
+  EMPTY_LLM_USAGE_TOTALS,
+  LlmUsageTotals,
+  getLlmUsageTotals,
+} from "./LlmUsageTotals";
 import {
   LLM_USAGE_SOURCE_WORDS,
   getLlmUsageRowSource,
@@ -188,6 +192,13 @@ interface LlmUsageState {
   metricServiceIds: Array<string>;
   // The caller may not read metrics: the figures are the AI calls' alone.
   metricsLeftOut: boolean;
+  /*
+   * The read's totals, for the tiles above the table (#12276), and the
+   * range they are of: a switch to another dimension reads the same
+   * totals again, so the tiles keep the range's while it does.
+   */
+  totals: LlmUsageTotals;
+  totalsRangeKey: string;
   isLoading: boolean;
   hasError: boolean;
 }
@@ -198,9 +209,16 @@ const EMPTY_STATE: LlmUsageState = {
   totalGroups: 0,
   metricServiceIds: [],
   metricsLeftOut: false,
+  totals: EMPTY_LLM_USAGE_TOTALS,
+  totalsRangeKey: "",
   isLoading: true,
   hasError: false,
 };
+
+// What a range's totals are kept by.
+function getRangeKey(range: InBetween<Date>): string {
+  return `${range.startValue.getTime()}-${range.endValue.getTime()}`;
+}
 
 function getDimension(key: LlmUsageDimensionKey): LlmUsageDimensionOption {
   return (
@@ -210,8 +228,11 @@ function getDimension(key: LlmUsageDimensionKey): LlmUsageDimensionOption {
   );
 }
 
-// The read's answer, as the table draws it.
-export function toLlmUsageState(usage: LlmUsageResponse): LlmUsageState {
+// The read's answer, as the table and the tiles above it draw it.
+export function toLlmUsageState(
+  usage: LlmUsageResponse,
+  range: InBetween<Date>,
+): LlmUsageState {
   return {
     rows: usage.groups.slice(0, TOP_K_GROUPS),
     totalCost: usage.totals.costUsd,
@@ -227,6 +248,8 @@ export function toLlmUsageState(usage: LlmUsageResponse): LlmUsageState {
         return service.serviceId;
       }),
     metricsLeftOut: usage.metricsLeftOut,
+    totals: getLlmUsageTotals(usage),
+    totalsRangeKey: getRangeKey(range),
     isLoading: false,
     hasError: false,
   };
@@ -279,8 +302,24 @@ const LlmUsageBreakdown: FunctionComponent = (): ReactElement => {
 
   useEffect(() => {
     let cancelled: boolean = false;
+    const rangeKey: string = getRangeKey(range);
 
-    setUsage({ ...EMPTY_STATE, isLoading: true });
+    /*
+     * The range's totals stay on the tiles while another dimension of it
+     * is read: they are the same totals, read again.
+     */
+    const keptTotals: (previous: LlmUsageState) => Partial<LlmUsageState> = (
+      previous: LlmUsageState,
+    ): Partial<LlmUsageState> => {
+      return previous.totalsRangeKey === rangeKey &&
+        previous.totals.figures !== null
+        ? { totals: previous.totals, totalsRangeKey: rangeKey }
+        : {};
+    };
+
+    setUsage((previous: LlmUsageState): LlmUsageState => {
+      return { ...EMPTY_STATE, isLoading: true, ...keptTotals(previous) };
+    });
 
     const load: () => Promise<void> = async (): Promise<void> => {
       const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
@@ -315,13 +354,24 @@ const LlmUsageBreakdown: FunctionComponent = (): ReactElement => {
       /*
        * A failed read is the error state INSTEAD of the table: a table of
        * zeros would claim, in the one column the page exists to report,
-       * that nobody spent anything.
+       * that nobody spent anything. The tiles say they could not be loaded
+       * too, unless they hold the range's totals already.
        */
-      setUsage(
-        read
-          ? toLlmUsageState(read)
-          : { ...EMPTY_STATE, isLoading: false, hasError: true },
-      );
+      if (read) {
+        setUsage(toLlmUsageState(read, range));
+        return;
+      }
+
+      setUsage((previous: LlmUsageState): LlmUsageState => {
+        return {
+          ...EMPTY_STATE,
+          isLoading: false,
+          hasError: true,
+          totals: getLlmUsageTotals(null),
+          totalsRangeKey: rangeKey,
+          ...keptTotals(previous),
+        };
+      });
     };
 
     void load();
@@ -726,9 +776,20 @@ const LlmUsageBreakdown: FunctionComponent = (): ReactElement => {
 
       {/*
        * The range's totals: what a coding-assistant fleet, which has no
-       * conversations, reads its token and cost totals from.
+       * conversations, reads its token and cost totals from. They are the
+       * table's read's (#12276), loading only while the range's are.
        */}
-      <LlmUsageTotalsTiles range={range} />
+      <LlmUsageTotalsTiles
+        range={range}
+        totals={
+          usage.totalsRangeKey === getRangeKey(range)
+            ? usage.totals
+            : EMPTY_LLM_USAGE_TOTALS
+        }
+        isLoading={
+          usage.isLoading && usage.totalsRangeKey !== getRangeKey(range)
+        }
+      />
 
       <div className="rounded-lg border border-gray-200 bg-white">
         <div className="flex flex-col gap-1 border-b border-gray-200 p-4">

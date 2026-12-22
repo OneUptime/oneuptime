@@ -816,6 +816,36 @@ describe("products switched off on the server", () => {
       isWelcomeStepOffOnServer(WelcomeStep.Team, [ProductKey.Monitors]),
     ).toBe(false);
   });
+
+  test("Infrastructure spans Hosts, Kubernetes, Cloud and Docker and stays offered while any of the four is on (#11670)", () => {
+    const infraProducts: ReadonlyArray<ProductKey> = [
+      ProductKey.Hosts,
+      ProductKey.Kubernetes,
+      ProductKey.Cloud,
+      ProductKey.Docker,
+    ];
+
+    expect(GOAL_PRODUCTS[ProjectGoal.Infrastructure]).toEqual(infraProducts);
+    expect(WELCOME_STEP_PRODUCTS[WelcomeStep.Infrastructure]).toEqual(
+      infraProducts,
+    );
+
+    // Turning off Hosts alone still leaves Kubernetes, Cloud and Docker available.
+    expect(
+      isGoalOffOnServer(ProjectGoal.Infrastructure, [ProductKey.Hosts]),
+    ).toBe(false);
+    expect(
+      isWelcomeStepOffOnServer(WelcomeStep.Infrastructure, [ProductKey.Hosts]),
+    ).toBe(false);
+
+    // Only when every infrastructure product is off does the goal/step disappear.
+    expect(isGoalOffOnServer(ProjectGoal.Infrastructure, infraProducts)).toBe(
+      true,
+    );
+    expect(
+      isWelcomeStepOffOnServer(WelcomeStep.Infrastructure, infraProducts),
+    ).toBe(true);
+  });
 });
 
 /*

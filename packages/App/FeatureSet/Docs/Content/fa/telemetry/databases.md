@@ -178,7 +178,7 @@ OneUptime فراداده پادها، برچسب‌ها، ایمیج‌ها، پ
 
 هر ۵ دقیقه کانتینرهای هر میزبان Docker یا Podman وصل‌شده به همان روش بر پایه ایمیج دسته‌بندی می‌شوند، سپس بر پایه نام‌هایشان و برچسب‌های Compose، Swarm و Testcontainers گروه‌بندی و پالایش می‌شوند، و هرگز بر پایه فرمانی که اجرا می‌کنند نه (پایین‌تر را ببینید). کانتینرهای یک سرویس Compose (بر پایه برچسب‌های پروژه و سرویس Compose) یا یک سرویس Swarm یک پایگاه داده با چند عضوند و بار کاری آن همان سرویس است (`Compose service/<project>-<service>`، `Swarm service/<service>`). هر کانتینر دیگری با نام دقیق خودش (`Container/<name>`) پایگاه داده جداگانه‌ای است، پس `redis-6379` و `redis-6380` دو تا می‌مانند. Testcontainers، اجراهای یک‌باره `docker compose run`، کانتینرهایی که kubelet روی یک گره Docker اجرا می‌کند (کشف Kubernetes آن‌ها را به‌صورت پاد پیدا می‌کند) و کانتینرهایی که کمتر از ۱۰ دقیقه اجرا می‌شوند هرگز پایگاه داده نمی‌شوند. سن یک کانتینر همان مدت روشن‌بودنش است، پس کانتینری که از پیش آن‌قدر اجرا شده در نخستین اجرا پس از نصب عامل پایگاه داده می‌شود. **نمونه‌ها** کانتینرهای در حال اجرا را می‌شمارد، و صفحه هر کانتینر به پایگاه داده‌اش پیوند برگشت دارد (**Open database**). میزبانی که دو بار با یک نام ثبت شده یک بار خوانده می‌شود، از راه ثبتی که آخر از همه دیده شده است.
 
-عامل این برچسب‌ها را همراه متریک‌های هر کانتینر می‌فرستد، وقتی `otel-collector-config.yaml` عامل آن‌ها را کپی کند (`container_labels_to_metric_labels`). عامل قدیمی‌تر Docker یا Podman این کار را نمی‌کند: آن را به‌روز کنید، وگرنه هر کانتینر پایگاه داده جداگانه‌ای می‌شود، از جمله اجراهای Testcontainers و اجراهای یک‌باره.
+عامل این برچسب‌ها را همراه متریک‌های هر کانتینر می‌فرستد، وقتی `otel-collector-config.yaml` عامل آن‌ها را کپی کند (`container_labels_to_resource_attributes`). عامل قدیمی‌تر Docker یا Podman این کار را نمی‌کند: آن را به‌روز کنید، وگرنه هر کانتینر پایگاه داده جداگانه‌ای می‌شود، از جمله اجراهای Testcontainers و اجراهای یک‌باره.
 
 برخلاف Kubernetes، خط فرمان یک کانتینر هرگز خوانده نمی‌شود (عامل‌ها آن را نمی‌فرستند، چون ممکن است رازهایی در خود داشته باشد)، پس یک کانتینر کلاینت یا اشکال‌زدایی طولانی‌مدت از ایمیج یک پایگاه داده (`sleep infinity`، یک حلقه `psql` یا `redis-cli`) پس از ۱۰ دقیقه اجرا پایگاه داده می‌شود. برای کنار گذاشتنش آن را بایگانی کنید: پایگاه داده‌ای که شخصی بایگانی کرده بایگانی‌شده می‌ماند. اگر رهایش کنید، ۷ روز پس از توقف کانتینر [به‌طور خودکار بایگانی می‌شود](#چرخه-عمر-بایگانی-و-نگهداشت).
 
@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | متغیر | الزامی | توضیح |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | بله | نشانی نمونه OneUptime شما (برای نمونه `https://oneuptime.com` یا میزبان خودمیزبان شما) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** |
+| `ONEUPTIME_INGESTION_KEY` | بله | کلید دریافت داده از **تنظیمات پروژه** > **تله‌متری و APM** > **کلیدهای دریافت داده** |
 | `DATABASE_SYSTEM` | بله | موتور، که به‌صورت `db.system.name` زده می‌شود: `postgresql`، `mysql`، `mariadb`، `redis`، `valkey`، `keydb`، `dragonfly`، `mongodb`، `microsoft.sql_server`، `oracle.db`، `elasticsearch`، `opensearch` یا `memcached`. `install.sh` املاهای رایج را می‌پذیرد و پیکربندی متناظر را دانلود می‌کند |
 | `DATABASE_ENDPOINT` | بله | `host:port`ی که عامل به آن وصل می‌شود. وقتی عامل روی ماشین پایگاه داده اجرا می‌شود از `host.docker.internal:<port>` استفاده کنید (اگر رد شد، [عیب‌یابی](#رفع-اشکال) را ببینید). برای Elasticsearch / OpenSearch یک URL: `http://host:9200`، یا `https://` برای TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | میزبانِ `DATABASE_ENDPOINT` به‌تنهایی؛ گیرنده SQL Server میزبان و پورت را جدا می‌گیرد. `install.sh` آن را می‌نویسد |
@@ -431,7 +431,7 @@ sudo systemctl enable --now oneuptime-database-agent
 
 ## عامل هوش مصنوعی
 
-`docker-compose.yml` مربوط به Database Agent، **عامل هوش مصنوعی پایگاه داده** را هم اجرا می‌کند، یعنی سرویس `oneuptime-database-ai-agent` (ایمیج `oneuptime/resource-ai-agent:release`). وقتی OneUptime AI حادثه یا هشداری را روی این پایگاه داده بررسی می‌کند، از عامل اطلاعات عیب‌یابی می‌خواهد (`db sessions --limit 20`، `db long-queries --min-seconds 30`، `db locks`، `db replication`، `db settings work_mem`) و فقط اگر اجازه دهید یک اصلاح اعمال می‌کند: لغو یک کوئری در حال اجرا یا پایان دادن به یک نشست. `db` زبان SQL نیست: هر فرمان یک عملیات از یک کاتالوگ ثابت است که عامل آن را از راه درایور خود موتور، در یک نشست فقط‌خواندنی با محدودیت زمانی روی هر دستور اجرا می‌کند. OneUptime AI هرگز SQL، فرمان Redis یا کد shell مربوط به MongoDB نمی‌نویسد، و متن کوئری با جایگزین شدن هر مقدار ثابت با `?` برمی‌گردد.
+`docker-compose.yml` مربوط به Database Agent، **عامل هوش مصنوعی پایگاه داده** را هم اجرا می‌کند، یعنی سرویس `oneuptime-database-ai-agent` (ایمیج `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). وقتی OneUptime AI حادثه یا هشداری را روی این پایگاه داده بررسی می‌کند، از عامل اطلاعات عیب‌یابی می‌خواهد (`db sessions --limit 20`، `db long-queries --min-seconds 30`، `db locks`، `db replication`، `db settings work_mem`) و فقط اگر اجازه دهید یک اصلاح اعمال می‌کند: لغو یک کوئری در حال اجرا یا پایان دادن به یک نشست. `db` زبان SQL نیست: هر فرمان یک عملیات از یک کاتالوگ ثابت است که عامل آن را از راه درایور خود موتور، در یک نشست فقط‌خواندنی با محدودیت زمانی روی هر دستور اجرا می‌کند. OneUptime AI هرگز SQL، فرمان Redis یا کد shell مربوط به MongoDB نمی‌نویسد، و متن کوئری با جایگزین شدن هر مقدار ثابت با `?` برمی‌گردد.
 
 - **بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** همین که عامل وصل شود، OneUptime AI حادثه‌ها و هشدارهای این پایگاه داده را با آن بررسی می‌کند، و **نمای کلی** پایگاه داده وضعیت عامل را نشان می‌دهد. برای توقف، `ONEUPTIME_AI_INVESTIGATION=false` را جایی که عامل اجرا می‌شود تنظیم کنید (**تغییر** زیر **کارهای مجاز هوش مصنوعی** در صفحه عامل هوش مصنوعی روشش را نشان می‌دهد)، یا عامل را کنار بگذارید.
 - از PostgreSQL، MySQL (و MariaDB و Percona Server)، Redis (و Valkey، KeyDB و Dragonfly) و MongoDB پشتیبانی می‌کند. برای SQL Server، Oracle، Elasticsearch / OpenSearch و Memcached هیچ چیزی اجرا نمی‌کند و این را در صفحه **هوش مصنوعی** > **عامل هوش مصنوعی** پایگاه داده می‌گوید.
@@ -483,7 +483,7 @@ sudo systemctl enable --now oneuptime-database-agent
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -507,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.165.0
+          image: otel/opentelemetry-collector-contrib:0.166.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -711,7 +711,6 @@ service:
 
 | متغیر | پیش‌فرض | چه چیزی را کنترل می‌کند |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | تعداد کوئری‌هایی که یک نقطه پایانی باید در پنجره ۱۵ دقیقه‌ای‌ای که هر اجرای ۱۰ دقیقه‌ای به آن نگاه می‌کند دریافت کند، پیش از آنکه ترِیس‌ها برایش پایگاه داده‌ای بسازند (اسپن‌های اتصال مانند `pg.connect` حساب نمی‌شوند) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | تعداد پایگاه‌های داده کشف‌شده فعال و بایگانی‌نشده‌ای که یک پروژه می‌تواند داشته باشد، پیش از آنکه ترِیس‌ها، Kubernetes، Docker، Podman و کالکتورها ساختن پایگاه‌های داده تازه را متوقف کنند. فقط پایگاه‌های داده‌ای که دستی ساخته شده‌اند مستثنی‌اند؛ `0` ساخت خودکار را خاموش می‌کند |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | روزهای دیده‌نشدن پیش از آنکه یک پایگاه داده کشف‌شده دست‌نخورده بایگانی شود (حداقل ۱) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | دقیقه‌های سکوت کالکتور پیش از آنکه Engine metrics قطع‌شده را نشان دهد (حداقل ۱۰): دست‌کم این مدت پس از آخرین داده، و تا حدود ۱۲ دقیقه بیشتر (ببینید [چرخه عمر](#چرخه-عمر-بایگانی-و-نگهداشت)) |

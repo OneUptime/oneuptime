@@ -331,7 +331,7 @@ describe("the time beside a note's author, on the page", () => {
       interpolation: { escapeValue: false },
       keySeparator: false,
       nsSeparator: false,
-      initImmediate: false,
+      initAsync: false,
     });
     instances.set(language, instance);
 

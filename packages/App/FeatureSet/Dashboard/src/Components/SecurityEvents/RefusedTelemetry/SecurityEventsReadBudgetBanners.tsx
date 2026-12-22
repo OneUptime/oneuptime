@@ -180,6 +180,7 @@ const SecurityEventsReadBudgetBanners: FunctionComponent<
               signal={signal}
               fetchStatus={fetchStatus}
               budgetsRoute={getTelemetryIngestionBudgetsRoute()}
+              hideProjectTotal={true}
             />
           );
         },

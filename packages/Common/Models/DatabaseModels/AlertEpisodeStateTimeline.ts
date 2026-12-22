@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -16,12 +15,12 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("alertEpisode")
@@ -70,10 +69,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   read: true,
 })
 @CrudApiEndpoint(new Route("/alert-episode-state-timeline"))
-@Entity({
-  name: "AlertEpisodeStateTimeline",
-})
-@Index(["alertEpisodeId", "startsAt"])
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
+@TimeOrderedIds()
 @TableMetadata({
   tableName: "AlertEpisodeStateTimeline",
   singularName: "Alert Episode State Timeline",
@@ -111,18 +113,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,18 +136,12 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -189,18 +173,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     title: "Alert Episode",
     description: "Relation to Alert Episode in which this resource belongs",
   })
-  @ManyToOne(
-    () => {
-      return AlertEpisode;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertEpisodeId" })
   public alertEpisode?: AlertEpisode = undefined;
 
   @ColumnAccessControl({
@@ -224,17 +196,11 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Alert Episode ID",
     description: "Relation to Alert Episode ID in which this resource belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertEpisodeId?: ObjectID = undefined;
 
@@ -267,18 +233,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -307,11 +261,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -351,18 +300,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     description:
       "Alert State Relation. Which alert state does this episode change to?",
   })
-  @ManyToOne(
-    () => {
-      return AlertState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertStateId" })
   public alertState?: AlertState = undefined;
 
   @ColumnAccessControl({
@@ -393,18 +330,12 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
       Permission.EditAlertEpisodeStateTimeline,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Alert State ID",
     description:
       "Alert State ID Relation. Which alert state does this episode change to?",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertStateId?: ObjectID = undefined;
 
@@ -422,7 +353,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   /*
    * Computed, as on every other state timeline: the create hook marks an
    * episode's first state as notified already (owners hear about the
@@ -439,11 +369,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     title: "Are Owners Notified",
     description: "Are owners notified of state change?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 
@@ -466,11 +391,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     required: false,
     type: TableColumnType.JSON,
     computed: true,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
   })
   public stateChangeLog?: JSONObject = undefined;
 
@@ -495,7 +415,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Markdown,
     required: false,
@@ -503,13 +422,8 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     title: "Root Cause",
     description: "What is the root cause of this status change?",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-  })
   public rootCause?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -537,14 +451,8 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     description: "When did this status change end?",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public endsAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -570,11 +478,6 @@ export default class AlertEpisodeStateTimeline extends BaseModel {
     type: TableColumnType.Date,
     title: "Starts At",
     description: "When did this status change?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public startsAt?: Date = undefined;
 }

@@ -15,7 +15,7 @@ import {
   RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
   isInfrastructureResultUnknownMessage,
   isInfrastructureToolName,
-} from "Common/Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
+} from "Common/Types/AI/ResourceAccessToolNames";
 import {
   getGlobalTranslator,
   Translator,

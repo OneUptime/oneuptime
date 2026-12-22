@@ -13,14 +13,13 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -30,7 +29,6 @@ import { OnCallPolicyAiHoldOutcome } from "../../Types/OnCallDutyPolicy/OnCallPo
 import { OnCallTestPageRecordKind } from "../../Types/OnCallDutyPolicy/OnCallTestPage";
 import Permission from "../../Types/Permission";
 import UserNotificationEventType from "../../Types/UserNotification/UserNotificationEventType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import Alert from "./Alert";
 import AlertEpisode from "./AlertEpisode";
 import IncidentEpisode from "./IncidentEpisode";
@@ -89,19 +87,13 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 })
 @CrudApiEndpoint(new Route("/on-call-duty-policy-execution-log"))
 @OwnedThrough("onCallDutyPolicyId", OnCallDutyPolicy)
-@Entity({
-  name: "OnCallDutyPolicyExecutionLog",
-})
+@TimeOrderedIds()
 /*
  * The runs whose acknowledgement timeout's clock is running
  * (acknowledgementTimeoutStartedAt): at most one for each record and policy
  * that pages again, so the index holds a handful, and the worker that pages
  * again reads them every minute (OnCallAcknowledgementTimeout).
  */
-@Index(["acknowledgementTimeoutStartedAt"], {
-  where:
-    '"acknowledgementTimeoutStartedAt" IS NOT NULL AND "deletedAt" IS NULL',
-})
 /*
  * The On-Call Policy Logs list (ExecutionLogsTable): a project's runs, or a
  * policy's, newest first. Without these the list read every run of the
@@ -112,17 +104,18 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
  * statistics that say a policy's runs are all in its project let the
  * planner read it in order (AddOnCallExecutionLogListIndexes1809165100000).
  */
-@Index(["projectId", "createdAt"])
-@Index(["onCallDutyPolicyId", "createdAt"])
 /*
  * A monitor's fire drills (#9386), newest first: its When this goes down
  * card reads the last one. Only a fire drill's tests name a monitor, so the
  * index holds a handful of rows, and serves the ON DELETE SET NULL of a
  * monitor that is deleted as well.
  */
-@Index(["testPageFireDrillMonitorId", "createdAt"], {
-  where: '"testPageFireDrillMonitorId" IS NOT NULL',
-})
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
 @TableMetadata({
   tableName: "OnCallDutyPolicyExecutionLog",
   singularName: "On-Call Policy Execution Log",
@@ -134,6 +127,20 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
   tableDescription:
     "Each time an on-call policy runs: what started it, how far it got, and who it paged.",
 })
+/*
+ * Deleting a team clears it from the runs it acknowledged (ON DELETE SET
+ * NULL). Without an index the database reads the whole table to find them,
+ * inside the delete (#12206). Partial, so a row that names none costs no
+ * entry.
+ */
+/*
+ * A row names the record that paged, and holds NULL in each other key.
+ * Every read by one of these keys asks for a value - the database's own
+ * when the record a key names is deleted, the logs of one record - never
+ * NULL. So each index holds only the rows that set its key (WHERE ... IS
+ * NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ */
 export default class OnCallDutyPolicyExecutionLog extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -164,18 +171,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -207,11 +202,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -245,18 +235,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "Relation to On-Call Policy which belongs to this execution log event.",
     example: "e5f6a7b8-c9d0-1234-ef01-345678901234",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyId" })
   public onCallDutyPolicy?: OnCallDutyPolicy = undefined;
 
   @ColumnAccessControl({
@@ -295,11 +273,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "ID of the On-Call Policy this execution log is a run of. Required when you create one. Empty for a direct page: people, a team or an on-call schedule paged without an on-call policy.",
     example: "e5f6a7b8-c9d0-1234-ef01-345678901234",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public onCallDutyPolicyId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -331,18 +304,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description: "Relation to Incident which triggered this on-call policy.",
     example: "f6a7b8c9-d0e1-2345-f012-456789012345",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "triggeredByIncidentId" })
   public triggeredByIncident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -367,11 +328,11 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     update: [],
   })
   /*
-   * Indexed: deleting the record it points at finds these rows by it
-   * (the foreign key's ON DELETE), as the purge of resolved incidents
-   * and alerts does in batches (#6903), without reading the whole table.
+   * Indexed where set (see the class): deleting the record it points at
+   * finds these rows by it (the foreign key's ON DELETE), as the purge of
+   * resolved incidents and alerts does in batches (#6903), without reading
+   * the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Incident ID",
@@ -379,11 +340,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "ID of the incident which triggered this on-call escalation policy.",
     example: "f6a7b8c9-d0e1-2345-f012-456789012345",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByIncidentId?: ObjectID = undefined;
 
@@ -416,18 +372,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description: "Relation to Alert which triggered this on-call policy.",
     example: "a7b8c9d0-e1f2-3456-0123-567890123456",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "triggeredByAlertId" })
   public triggeredByAlert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -452,11 +396,11 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     update: [],
   })
   /*
-   * Indexed: deleting the record it points at finds these rows by it
-   * (the foreign key's ON DELETE), as the purge of resolved incidents
-   * and alerts does in batches (#6903), without reading the whole table.
+   * Indexed where set (see the class): deleting the record it points at
+   * finds these rows by it (the foreign key's ON DELETE), as the purge of
+   * resolved incidents and alerts does in batches (#6903), without reading
+   * the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Alert ID",
@@ -464,11 +408,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "ID of the incident which triggered this on-call escalation policy.",
     example: "a7b8c9d0-e1f2-3456-0123-567890123456",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByAlertId?: ObjectID = undefined;
 
@@ -501,18 +440,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "Relation to the alert episode which triggered this on-call escalation policy.",
   })
-  @ManyToOne(
-    () => {
-      return AlertEpisode;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "triggeredByAlertEpisodeId" })
   public triggeredByAlertEpisode?: AlertEpisode = undefined;
 
   @ColumnAccessControl({
@@ -536,7 +463,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -545,11 +471,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "ID of the alert episode which triggered this on-call escalation policy.",
     example: "a7b8c9d0-e1f2-3456-0123-567890123456",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByAlertEpisodeId?: ObjectID = undefined;
 
@@ -582,18 +503,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "Relation to the incident episode which triggered this on-call escalation policy.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentEpisode;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "triggeredByIncidentEpisodeId" })
   public triggeredByIncidentEpisode?: IncidentEpisode = undefined;
 
   @ColumnAccessControl({
@@ -617,7 +526,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -626,11 +534,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "ID of the incident episode which triggered this on-call escalation policy.",
     example: "a7b8c9d0-e1f2-3456-0123-567890123456",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByIncidentEpisodeId?: ObjectID = undefined;
 
@@ -665,12 +568,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     example: "Executing",
     serverOwned: ServerOwned.Always,
   })
-  @Index()
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public status?: OnCallDutyPolicyStatus = undefined;
 
   @ColumnAccessControl({
@@ -704,11 +601,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "On-call policy execution started. Notifying primary on-call team members.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public statusMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -740,11 +632,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description: "Type of event that triggered this on-call policy.",
     canReadOnRelationQuery: false,
     example: "Incident Created",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public userNotificationEventType?: UserNotificationEventType = undefined;
 
@@ -778,18 +665,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -819,11 +694,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -857,23 +727,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "Relation to User who acknowledged this policy execution (if this policy was acknowledged by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      /*
-       * On-call history: deleting this person's account keeps this row
-       * and clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "acknowledgedByUserId" })
   public acknowledgedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -903,11 +756,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "User ID who acknowledged this object (if this object was acknowledged by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public acknowledgedByUserId?: ObjectID = undefined;
 
@@ -940,11 +788,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     example: "2024-01-15T10:45:00.000Z",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public acknowledgedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -968,23 +811,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "Relation to Team who acknowledged this policy execution (if this policy was acknowledged by a Team)",
     example: "d4e5f6a7-b8c9-0123-def0-234567890123",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      /*
-       * On-call history: deleting the team keeps this row and clears the
-       * reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "acknowledgedByTeamId" })
   public acknowledgedByTeam?: Team = undefined;
 
   @ColumnAccessControl({
@@ -1014,11 +840,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "Team ID who acknowledged this object (if this object was acknowledged by a Team)",
     example: "d4e5f6a7-b8c9-0123-def0-234567890123",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public acknowledgedByTeamId?: ObjectID = undefined;
 
@@ -1060,10 +881,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     example: 2,
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public lastExecutedEscalationRuleOrder?: number = undefined;
 
   @ColumnAccessControl({
@@ -1087,10 +904,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     canReadOnRelationQuery: true,
     example: "2024-01-15T10:30:00.000Z",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastEscalationRuleExecutedAt?: Date = undefined;
 
@@ -1123,23 +936,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description: "Relation to On-Call Policy Last Executed Escalation Rule.",
     example: "e5f6a7b8-c9d0-1234-ef01-345678901234",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicyEscalationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting the rule keeps the run: the reference is cleared, and
-       * lastExecutedEscalationRuleOrder still says which level the run
-       * was on - it moves on from there (OnCallRunLevel, issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "lastExecutedEscalationRuleId" })
   public lastExecutedEscalationRule?: OnCallDutyPolicyEscalationRule =
     undefined;
 
@@ -1172,7 +968,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
    * level it is on was deleted: lastExecutedEscalationRuleOrder tells the
    * two apart (OnCallRunLevel).
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1181,11 +976,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description: "ID of your On-Call Policy Last Executed Escalation Rule.",
     example: "e5f6a7b8-c9d0-1234-ef01-345678901234",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public lastExecutedEscalationRuleId?: ObjectID = undefined;
 
@@ -1211,10 +1001,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "How many minutes should we wait before executing the next escalation rule?",
     example: 15,
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public executeNextEscalationRuleInMinutes?: number = undefined;
 
@@ -1251,11 +1037,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     example: 3,
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
-  })
   public onCallPolicyExecutionRepeatCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1281,11 +1062,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "How many times the current escalation rule has been re-sampled because its target schedule(s) momentarily had no on-call user.",
     defaultValue: 0,
     example: 0,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public scheduleGapRetryCount?: number = undefined;
 
@@ -1323,10 +1099,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     canReadOnRelationQuery: false,
     example: "2024-01-15T09:00:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public pagingStartsAt?: Date = undefined;
 
   /*
@@ -1363,11 +1135,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     example:
       'The alert now matches on-call rule "P1 alerts", which pages right away.',
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public pagingStartedEarlyReason?: string = undefined;
 
   /*
@@ -1401,11 +1168,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "For a run OneUptime AI held while it investigated and fixed: Holding while it waits, then how the hold ended - Resolved by AI, Recovered on its own, Handled by a person, Handed off, Hold time ran out or Page now pressed. Empty for every other run.",
     canReadOnRelationQuery: false,
     example: OnCallPolicyAiHoldOutcome.ResolvedByAI,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public aiHoldOutcome?: OnCallPolicyAiHoldOutcome = undefined;
 
@@ -1443,10 +1205,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     canReadOnRelationQuery: false,
     example: "2024-01-15T09:00:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public acknowledgementTimeoutStartedAt?: Date = undefined;
 
   /*
@@ -1480,10 +1238,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     canReadOnRelationQuery: false,
     example: 1,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public pageAgainNumber?: number = undefined;
 
   @ColumnAccessControl({
@@ -1515,18 +1269,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description: "Relation to User who triggered on-clal policy",
     example: "f6a7b8c9-d0e1-2345-f012-456789012345",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "triggeredByUserId" })
   public triggeredByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1555,11 +1297,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     title: "Triggered by User ID",
     description: "User ID who triggered this on-call policy",
     example: "f6a7b8c9-d0e1-2345-f012-456789012345",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByUserId?: ObjectID = undefined;
 
@@ -1597,11 +1334,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "ID of the workflow whose step started this page, when a workflow did.",
     example: "0a1b2c3d-4e5f-6789-abcd-ef0123456789",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public triggeredByWorkflowId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1625,11 +1357,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "Name of the workflow whose step started this page, as it was then.",
     example: "Page the on-call engineer for critical incidents",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public triggeredByWorkflowName?: string = undefined;
 
@@ -1667,11 +1394,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "What the person who paged from Slack or Microsoft Teams wrote to the people this page reaches.",
     canReadOnRelationQuery: false,
     example: "Can you check the database connection pool?",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public pageMessage?: string = undefined;
 
@@ -1721,11 +1443,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "Whether this run pages its people as observers: they are kept informed, and acknowledging their page only says they have seen it - the incident or alert is not acknowledged, and nobody else's page stops.",
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isObserverPage?: boolean = undefined;
 
   /*
@@ -1766,11 +1483,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     canReadOnRelationQuery: true,
     example: OnCallTestPageRecordKind.Incident,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public testPageRecordKind?: OnCallTestPageRecordKind = undefined;
 
   @ColumnAccessControl({
@@ -1795,11 +1507,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "For a test page: the incident or alert severity whose On-Call Rules it runs. Empty for every other run.",
     canReadOnRelationQuery: true,
     example: "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public testPageSeverityId?: ObjectID = undefined;
 
@@ -1832,11 +1539,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "For a test of an on-call policy: whether it walks every escalation level, each after a short wait, rather than paging the first level only.",
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public testPageWalksEscalation?: boolean = undefined;
 
@@ -1881,11 +1583,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     canReadOnRelationQuery: true,
     example: "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public testPageFireDrillId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1911,18 +1608,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
       "For a test started by a monitor's fire drill: the monitor whose failure the drill rehearsed.",
     example: "3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "testPageFireDrillMonitorId" })
   public testPageFireDrillMonitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -1948,11 +1633,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     canReadOnRelationQuery: true,
     example: "3c4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public testPageFireDrillMonitorId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1976,10 +1656,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     description:
       "For a test started by a monitor's fire drill: the failure the drill rehearsed, as its dialog named it - the criteria's name, and how long an alert stays open before an alert incident rule declares the incident tested. Empty for every other run.",
     example: { criteriaName: "Offline" },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public testPageFireDrillFailure?: OnCallFireDrillFailureRecord = undefined;
 }

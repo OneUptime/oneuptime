@@ -1,44 +1,109 @@
-import { describe, expect, test, beforeEach } from "@jest/globals";
-import { queryClient } from "./queryClient";
+import { describe, expect, test } from "@jest/globals";
+import { onlineManager, type Query } from "@tanstack/react-query";
+import { queryClient, shouldDehydratePersistedQuery } from "./queryClient";
+
+function fakeQuery(
+  queryKey: readonly unknown[],
+  status: "success" | "pending" | "error" = "success",
+): Query {
+  return {
+    queryKey,
+    state: { status },
+  } as unknown as Query;
+}
+
+describe("shouldDehydratePersistedQuery", () => {
+  test("persists ordinary successful operational queries", () => {
+    expect(
+      shouldDehydratePersistedQuery(fakeQuery(["incidents", "all-projects"])),
+    ).toBe(true);
+    expect(
+      shouldDehydratePersistedQuery(fakeQuery(["incident", "proj-1", "inc-1"])),
+    ).toBe(true);
+  });
+
+  test("never persists pending or errored queries", () => {
+    expect(
+      shouldDehydratePersistedQuery(
+        fakeQuery(["incidents", "all-projects"], "pending"),
+      ),
+    ).toBe(false);
+    expect(
+      shouldDehydratePersistedQuery(
+        fakeQuery(["incidents", "all-projects"], "error"),
+      ),
+    ).toBe(false);
+  });
+
+  test("excludes personal calendar feed bearer URLs", () => {
+    expect(
+      shouldDehydratePersistedQuery(
+        fakeQuery(["oncall", "calendar-feed", "proj-1", "user-1"]),
+      ),
+    ).toBe(false);
+  });
+
+  test("excludes override-team-people because its Map/Set payload cannot survive JSON serialization", () => {
+    expect(
+      shouldDehydratePersistedQuery(
+        fakeQuery(["override-team-people", "proj-1", "team-1"]),
+      ),
+    ).toBe(false);
+  });
+});
 
 /*
- * The shared cache and the one operation that has security consequences.
- *
- * Entries live for a day by default, which is why emptying it on sign-out is
- * not housekeeping: a personal calendar feed's URL IS its access control, and
- * an entry holding one must not outlive the session that fetched it.
+ * react-query now hears when the app leaves the screen and when the phone
+ * loses its network (api/queryManagers). The shared client keeps every query
+ * doing what it did before: only the queries that ask - the badge - wait for
+ * the network or refetch on a return.
  */
+describe("The shared client's defaults", () => {
+  test("ask the server whatever NetInfo says, and refetch on neither a return nor a reconnect", () => {
+    const defaults: ReturnType<typeof queryClient.getDefaultOptions> =
+      queryClient.getDefaultOptions();
 
-describe("the app's query client", () => {
-  beforeEach((): void => {
-    queryClient.clear();
+    expect(defaults.queries?.networkMode).toBe("always");
+    expect(defaults.queries?.refetchOnWindowFocus).toBe(false);
+    expect(defaults.queries?.refetchOnReconnect).toBe(false);
+    expect(defaults.mutations?.networkMode).toBe("always");
   });
 
-  test("keeps entries long enough for a handover to matter", () => {
-    expect(queryClient.getDefaultOptions().queries?.gcTime).toBe(
-      1000 * 60 * 60 * 24,
-    );
-  });
-
-  test("queryClient.clear() removes every entry", () => {
-    queryClient.setQueryData(["oncall", "calendar-feed", "user-a", "p1"], {
-      urls: { https: "https://h/api/on-call-calendar/user/secret/shifts.ics" },
+  test("offline, a screen's query still asks and fails, so the screen shows its error rather than an empty list", async () => {
+    const queryFn: jest.Mock = jest.fn(async (): Promise<never> => {
+      throw new Error("Network Error");
     });
-    queryClient.setQueryData(["alerts", "p1"], [{ _id: "alert-1" }]);
 
-    expect(queryClient.getQueryCache().getAll()).toHaveLength(2);
+    onlineManager.setOnline(false);
 
-    queryClient.clear();
+    try {
+      const settled: string = await Promise.race([
+        queryClient
+          .fetchQuery({
+            queryKey: ["offline-default-probe"],
+            queryFn: queryFn,
+            retry: false,
+          })
+          .then(
+            (): string => {
+              return "answered";
+            },
+            (): string => {
+              return "failed";
+            },
+          ),
+        new Promise<string>((resolve: (value: string) => void) => {
+          setTimeout((): void => {
+            resolve("waiting for the network");
+          }, 200);
+        }),
+      ]);
 
-    expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
-    expect(
-      queryClient.getQueryData(["oncall", "calendar-feed", "user-a", "p1"]),
-    ).toBeUndefined();
-  });
-
-  test("clearing an empty cache is a no-op, not a throw", () => {
-    expect((): void => {
+      expect(settled).toBe("failed");
+      expect(queryFn).toHaveBeenCalledTimes(1);
+    } finally {
+      onlineManager.setOnline(true);
       queryClient.clear();
-    }).not.toThrow();
+    }
   });
 });

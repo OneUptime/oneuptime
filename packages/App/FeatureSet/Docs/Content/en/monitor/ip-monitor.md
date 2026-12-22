@@ -11,7 +11,7 @@ An IP monitor checks that an IPv4 or IPv6 address answers ping (ICMP echo reques
 
 ## How it works
 
-An IP monitor runs the same check as a [Ping monitor](/docs/monitor/ping-monitor). On each check, a probe sends five echo requests to the address. If at least one reply comes back, the address is online, and the probe records the average round-trip time as the response time, along with the packet loss, the jitter and the fastest and slowest replies. If no reply comes back, the probe tries again, up to the number of retries you allow. OneUptime then runs the result through the monitor's criteria.
+An IP monitor runs the same check as a [Ping monitor](/docs/monitor/ping-monitor). On each check, a probe sends five echo requests to the address, a fifth of a second apart. If at least one reply comes back, the address is online, and the probe records the average round-trip time as the response time, along with the packet loss, the jitter and the fastest and slowest replies. If no reply comes back, the probe tries again, up to the number of retries you allow. OneUptime then runs the result through the monitor's criteria.
 
 ```mermaid title="One check of an IP address"
 flowchart TB
@@ -75,7 +75,7 @@ Keep or change the **Probes** and the **Monitoring Interval** (it starts at **Ev
 | Field | Default | What to enter |
 | --- | --- | --- |
 | **IP Address** | None | An IPv4 address, such as `192.168.1.1`, or an IPv6 address, such as `2001:db8::1`. Brackets around an IPv6 address are removed. |
-| **Request Timeout (seconds)** (under **More fields**) | `60` | How long to wait for a reply on each attempt. The maximum is 60 seconds. |
+| **Request Timeout (seconds)** (under **More fields**) | `5` | How long to wait for a reply on each attempt, after its last echo request. The maximum is 60 seconds. |
 | **Retries on Failure** (under **More fields**) | Probe default, usually `3` | How many times to retry a failed attempt. The maximum is 3. |
 
 **Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. Every failure is retried, timeouts included, with a one-second pause between attempts. A successful check whose replies took longer than 10 seconds is checked again too.

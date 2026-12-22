@@ -2,7 +2,9 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
+import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
+import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
 import {
   MAX_COVERAGE_QUESTIONS,
   MONITOR_RECOMMENDATION_COVERAGE_PATH,
@@ -96,6 +98,47 @@ export default class MonitorRecommendationCoverageApi {
         recommendations: data.recommendations,
         args: data.args,
       }),
+    );
+  }
+
+  /*
+   * Which fleet-scoped recommendations the project already has monitors for,
+   * by recommendation id. Uses the same server-side coverage endpoint with
+   * fleet-scoped fingerprints so existing fleet rules are detected without
+   * creating duplicates (#11672).
+   */
+  public static async getFleetCoveredRecommendationMonitorIds(data: {
+    recommendations: ReadonlyArray<MonitorRecommendation>;
+    args: Omit<MonitorRecommendationArgs, "resourceIdentifier" | "monitorName">;
+    scopeAttributes?: Dictionary<string> | undefined;
+  }): Promise<Map<string, ObjectID>> {
+    const questions: Array<MonitorRecommendationCoverageQuestion> = [];
+
+    for (const recommendation of data.recommendations) {
+      const fingerprint: string | undefined =
+        FleetAlertPolicyBuilder.getFleetSerializedFingerprint({
+          recommendation,
+          args: data.args,
+          scopeAttributes: data.scopeAttributes,
+        });
+
+      if (!fingerprint) {
+        continue;
+      }
+
+      questions.push({
+        key: recommendation.recommendationId,
+        monitorType: recommendation.monitorType,
+        fingerprints: [fingerprint],
+      });
+    }
+
+    if (questions.length === 0) {
+      return new Map<string, ObjectID>();
+    }
+
+    return await MonitorRecommendationCoverageApi.findCoveringMonitors(
+      questions,
     );
   }
 }

@@ -135,10 +135,14 @@ jest.mock(
     return {
       __esModule: true,
       default: (props: {
+        value: RangeStartAndEndDateTime;
         onChange: (value: RangeStartAndEndDateTime) => void;
       }): React.ReactElement => {
         return (
-          <div data-testid="topology-time-picker">
+          <div
+            data-testid="topology-time-picker"
+            data-range={props.value.range}
+          >
             Connection time range
             <button
               type="button"
@@ -147,6 +151,14 @@ jest.mock(
               }}
             >
               Pick the past hour
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                props.onChange({ range: TimeRange.PAST_ONE_DAY });
+              }}
+            >
+              Pick the past day
             </button>
           </div>
         );
@@ -1131,6 +1143,46 @@ describe("show inactive and cross-tab links", () => {
     fireEvent.keyDown(tab("Infrastructure"), { key: "End" });
     await waitFor(() => {
       expect(tab("Network")).toHaveAttribute("aria-selected", "true");
+    });
+  });
+
+  test("hydrates and persists timeRange in the URL alongside tab and inactive", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/dashboard/project/topology/overview?tab=Infrastructure&inactive=show&range=Past%201%20Week",
+    );
+    renderPage();
+
+    await screen.findByTestId("topology-infrastructure");
+    expect(screen.getByTestId("topology-time-picker")).toHaveAttribute(
+      "data-range",
+      TimeRange.PAST_ONE_WEEK,
+    );
+    expect(screen.getByTestId("topology-show-inactive")).toBeChecked();
+
+    // Changing the time range updates the URL while preserving tab and inactive
+    fireEvent.click(screen.getByRole("button", { name: "Pick the past hour" }));
+
+    await waitFor(() => {
+      const query: URLSearchParams = new URLSearchParams(
+        window.location.search,
+      );
+      expect(query.get("range")).toBe(TimeRange.PAST_ONE_HOUR);
+      expect(query.get("tab")).toBe("Infrastructure");
+      expect(query.get("inactive")).toBe("show");
+    });
+
+    // Returning to the default Past 1 Day clears range from the URL
+    fireEvent.click(screen.getByRole("button", { name: "Pick the past day" }));
+
+    await waitFor(() => {
+      const query: URLSearchParams = new URLSearchParams(
+        window.location.search,
+      );
+      expect(query.has("range")).toBe(false);
+      expect(query.get("tab")).toBe("Infrastructure");
+      expect(query.get("inactive")).toBe("show");
     });
   });
 });

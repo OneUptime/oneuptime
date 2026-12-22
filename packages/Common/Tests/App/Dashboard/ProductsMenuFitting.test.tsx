@@ -29,6 +29,7 @@ import ProductKey, {
   ONBOARDED_PRODUCT_KEYS,
   OnboardedProductKey,
   PRODUCT_KEYS,
+  PRODUCTS_MENU_KEYS,
 } from "../../../Types/Product/ProductKey";
 import { ProductUsage } from "../../../Types/Product/ProductUsage";
 import {
@@ -78,12 +79,12 @@ beforeAll(async () => {
 });
 
 describe("every entry of the products menu has a key", () => {
-  test("the keys are every product key, once each, in the menu's order", () => {
+  test("the keys are every products-menu key, once each, in the menu's order", () => {
     expect(
       navigation.moreMenuItems.map((item: MoreMenuItem): string | undefined => {
         return item.key;
       }),
-    ).toEqual([...PRODUCT_KEYS]);
+    ).toEqual([...PRODUCTS_MENU_KEYS]);
   });
 
   test("a product that explains itself is keyed by the key of its explanation", () => {
@@ -103,7 +104,7 @@ describe("every entry of the products menu has a key", () => {
     }
   });
 
-  test("Chat and the three entries of Settings are keyed too", () => {
+  test("the three entries of Settings are keyed, and Ask AI is header-only rather than a Products menu redirect stub", () => {
     const keyOf: (page: PageMap) => string | undefined = (
       page: PageMap,
     ): string | undefined => {
@@ -115,7 +116,7 @@ describe("every entry of the products menu has a key", () => {
       })?.key;
     };
 
-    expect(keyOf(PageMap.AI_COPILOT)).toBe(ProductKey.AIChat);
+    expect(keyOf(PageMap.AI_COPILOT)).toBeUndefined();
     expect(keyOf(PageMap.USERS)).toBe(ProductKey.Users);
     expect(keyOf(PageMap.TEAMS)).toBe(ProductKey.Teams);
     expect(keyOf(PageMap.SETTINGS)).toBe(ProductKey.ProjectSettings);
@@ -411,7 +412,7 @@ describe("only a member's choice moves a product under More products", () => {
           return entry.key;
         })
         .sort(),
-    ).toEqual([...PRODUCT_KEYS].sort());
+    ).toEqual([...PRODUCTS_MENU_KEYS].sort());
 
     // Each keeps the category the catalog gives it, marked "Not set up".
     for (const entry of menu.listed) {

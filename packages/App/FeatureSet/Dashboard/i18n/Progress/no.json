@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 68903,
-    "untranslated": 8313
+    "keys": 70212,
+    "untranslated": 7389
   },
   "sameAsEnglish": [
     "\"GET\"",
@@ -177,6 +177,7 @@
     "KeyDB",
     "Keystone",
     "Kilohertz",
+    "Kiosk",
     "Kolla-Ansible",
     "Kubelet",
     "LUN",
@@ -213,6 +214,7 @@
     "Mirantis MOSK",
     "Mississippi",
     "Missouri",
+    "Modem",
     "MongoDB",
     "Monitor",
     "Mons",
@@ -289,6 +291,7 @@
     "Prompt",
     "Push",
     "Qtree",
+    "RAM: {{value}}",
     "RTT",
     "RX",
     "RabbitMQ",
@@ -315,6 +318,8 @@
     "SLI %",
     "SLO {{name}}",
     "SLOs",
+    "SNMPv2c (Community String)",
+    "SNMPv2c Community String",
     "SQL Server",
     "SSH",
     "SVM",
@@ -328,6 +333,7 @@
     "Send test",
     "Send {{command}}",
     "Sensitive data",
+    "Sensor",
     "Server",
     "Server / VM",
     "Server: {{server}}",
@@ -374,6 +380,7 @@
     "Type",
     "Type: {{type}}",
     "UID",
+    "UPS",
     "USD",
     "UTC",
     "Unisphere",
@@ -514,6 +521,7 @@
     "{{amount}} under",
     "{{capacity}} CPU",
     "{{count}} B",
+    "{{count}} CPG",
     "{{count}} CPU",
     "{{count}} KB",
     "{{count}} Kubernetes",

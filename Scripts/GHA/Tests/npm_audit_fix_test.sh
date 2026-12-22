@@ -25,6 +25,13 @@ count_calls() {
 	grep -cxF "${directory}"$'\t'"${arguments}" "$CALL_LOG"
 }
 
+# Every directory npm ran in, once each, sorted.
+called_directories() {
+	if [[ -f "$CALL_LOG" ]]; then
+		cut -f1 "$CALL_LOG" | LC_ALL=C sort -u
+	fi
+}
+
 # Whether, in a directory, the first npm call with the first arguments came
 # before the first call with the second.
 called_before() {
@@ -289,6 +296,30 @@ output="$(run_fix "$CASE_ROOT" env)" || status=$?
 assert_eq 0 "$status" "succeeds without an exceptions file"
 assert_eq "false" "$([[ -e "${CASE_ROOT}/${EXCEPTIONS_RELATIVE_PATH}" ]] && echo true || echo false)" "does not create an exceptions file"
 assert_eq 0 "$(grep -cF "${CASE_ROOT}/unlocked" "$CALL_LOG")" "does not call npm for a project without a lockfile"
+
+# The job fixes the projects the audit gate audits and no others: not the
+# installed dependencies, worktrees, build output or caches inside the
+# checkout. Run from a checkout with Claude Code worktrees in
+# .claude/worktrees, it ran npm audit fix in every one of them. Those
+# exclusions are for directories inside the checkout, never for the path it is
+# at, so a checkout that is itself such a worktree, or is under a directory
+# named build, still has every project fixed.
+for parent in ".claude/worktrees" "build"; do
+	CASE_ROOT="${WORK_DIR}/under/${parent}/checkout"
+	make_package "$CASE_ROOT" "." true
+	make_package "$CASE_ROOT" "packages/api" true
+	for excluded in node_modules .git .claude .codex build dist coverage .cache; do
+		make_package "$CASE_ROOT" "${excluded}/hidden" true
+	done
+	CALL_LOG="${WORK_DIR}/under-${parent//\//-}.calls"
+	status=0
+	output="$(run_fix "$CASE_ROOT" env)" || status=$?
+	assert_eq 0 "$status" "succeeds in a checkout under ${parent}/"
+	assert_eq "${CASE_ROOT}"$'\n'"${CASE_ROOT}/packages/api" "$(called_directories)" "runs npm in each project of a checkout under ${parent}/, and nowhere excluded inside it"
+	assert_eq 1 "$(count_calls "${CASE_ROOT}/packages/api" "audit fix")" "fixes a project of a checkout under ${parent}/"
+	assert_contains "$output" "Running npm audit fix in packages/api" "names a project of a checkout under ${parent}/ from that checkout"
+	assert_not_contains "$output" "hidden" "does not fix the excluded directories inside a checkout under ${parent}/"
+done
 
 # A malformed exceptions file is surfaced as a warning and left for a human;
 # the job keeps going so the lockfile fixes still reach a PR.

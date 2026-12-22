@@ -54,18 +54,13 @@ const TEST_FILE: RegExp = /\.(test|spec)\.(ts|tsx)$/;
  * the website, the Runner, the probe, the CLI and the mobile app.
  */
 export const SCANNED_ROOTS: ReadonlyArray<string> = [
-  path.join(PACKAGES_ROOT, "Common", "Server"),
   path.join(PACKAGES_ROOT, "Common", "Utils"),
   path.join(PACKAGES_ROOT, "Common", "Types"),
   path.join(PACKAGES_ROOT, "Common", "UI"),
   path.join(PACKAGES_ROOT, "Common", "Models"),
   path.join(PACKAGES_ROOT, "App", "FeatureSet"),
-  path.join(PACKAGES_ROOT, "Home"),
-  path.join(PACKAGES_ROOT, "Runner"),
-  path.join(PACKAGES_ROOT, "Probe"),
-  path.join(PACKAGES_ROOT, "CLI"),
   path.join(PACKAGES_ROOT, "MobileApp", "src"),
-  path.join(REPO_ROOT, "ee", "Server"),
+  path.join(REPO_ROOT, "rust", "crates", "ou-notifications", "templates"),
   path.join(REPO_ROOT, "ee", "Dashboard"),
   path.join(REPO_ROOT, "ee", "AdminDashboard"),
 ];

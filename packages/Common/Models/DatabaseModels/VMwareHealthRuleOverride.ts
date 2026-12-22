@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import {
   VMwareHealthRuleOverrideRules,
   VMwareHealthRuleScope,
 } from "../../Types/VMware/VMwareHealthRuleOverrides";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Health rules of their own for one vCenter, cluster, ESXi host or VM
@@ -85,9 +82,6 @@ const serverWrittenColumnAccess: {
 @EnableDocumentation()
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/vmware-health-rule-override"))
-@Entity({
-  name: "VMwareHealthRuleOverride",
-})
 @TableMetadata({
   tableName: "VMwareHealthRuleOverride",
   singularName: "VMware Health Rule Override",
@@ -102,14 +96,6 @@ const serverWrittenColumnAccess: {
   update: EDITORS,
   delete: EDITORS,
 })
-@Index(["projectId", "vmwareVCenterId", "scope", "resourceExternalId"], {
-  unique: true,
-  where: '"deletedAt" IS NULL AND "resourceExternalId" IS NOT NULL',
-})
-@Index(["projectId", "vmwareVCenterId", "scope"], {
-  unique: true,
-  where: '"deletedAt" IS NULL AND "resourceExternalId" IS NULL',
-})
 export default class VMwareHealthRuleOverride extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -119,18 +105,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
     title: "Project",
     description: "Relation to the project this override belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   // The unique indexes on the class start with this column.
@@ -142,11 +116,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
     title: "Project ID",
     description: "ID of the project this override belongs to.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -157,21 +126,8 @@ export default class VMwareHealthRuleOverride extends BaseModel {
     title: "vCenter",
     description: "The vCenter the overridden part is in.",
   })
-  @ManyToOne(
-    () => {
-      return VMwareVCenter;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "vmwareVCenterId" })
   public vmwareVCenter?: VMwareVCenter = undefined;
 
-  @Index()
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
     type: TableColumnType.ObjectID,
@@ -179,11 +135,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
     canReadOnRelationQuery: true,
     title: "vCenter ID",
     description: "ID of the vCenter the overridden part is in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public vmwareVCenterId?: ObjectID = undefined;
 
@@ -198,11 +149,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
     allowedValues: Object.values(VMwareHealthRuleScope),
     example: "Cluster",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public scope?: VMwareHealthRuleScope = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -214,11 +160,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
     description:
       "The cluster's, host's or VM's id in the vCenter (its VMware resource's External ID: cluster/<datacenter>/<cluster>, host/<datacenter>/<host>, vm/<instance uuid>). Empty for a whole vCenter.",
     example: "cluster/dc-north/cluster-alpha",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public resourceExternalId?: string = undefined;
 
@@ -234,11 +175,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
       "The cluster's, host's or VM's name when the override was made.",
     example: "cluster-alpha",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public resourceName?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -251,11 +187,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
     title: "Datacenter Name",
     description: "The datacenter the overridden part is in.",
     example: "dc-north",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public datacenterName?: string = undefined;
 
@@ -271,11 +202,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
       "The cluster the overridden part is, or is in: its hosts and VMs are found by it.",
     example: "cluster-alpha",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public clusterName?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -289,11 +215,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
     description:
       "The ESXi host the overridden part is, or runs on: its VMs are found by it.",
     example: "esx-node-07.acme.lan",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public hostName?: string = undefined;
 
@@ -310,10 +231,6 @@ export default class VMwareHealthRuleOverride extends BaseModel {
     description:
       "The rules this override sets, by the project's rule names (hostCpuWarningPercent, vmSwapEvaluationMinutes, ...): a number, or null to turn a threshold off. A rule it does not hold is the next override's, or the project's.",
     example: '{"hostCpuWarningPercent": 95, "vmCpuReadyWarningPercent": null}',
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public rules?: VMwareHealthRuleOverrideRules = undefined;
 }

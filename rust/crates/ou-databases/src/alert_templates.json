@@ -1,0 +1,973 @@
+[
+ {
+  "id": "database-postgresql-engine-metrics-stopped",
+  "receiver": "postgresql",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "pg_heartbeat",
+    "metricName": "postgresql.connection.max",
+    "aggregationType": "Count",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "pg_heartbeat",
+   "filterType": "Less Than",
+   "threshold": 0,
+   "triggerOnNoData": true,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-restarted",
+  "receiver": "postgresql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "pg_uptime",
+    "metricName": "postgresql.uptime",
+    "aggregationType": "Min",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "pg_uptime",
+   "filterType": "Less Than",
+   "threshold": 600,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-xid-wraparound-near",
+  "receiver": "postgresql",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "pg_xid_age_critical",
+    "metricName": "postgresql.xid.oldest_age",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "pg_xid_age_critical",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1500000000,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-xid-age-high",
+  "receiver": "postgresql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "pg_xid_age_warning",
+    "metricName": "postgresql.xid.oldest_age",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "pg_xid_age_warning",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1000000000,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-connections-exhausted",
+  "receiver": "postgresql",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "pg_backends",
+    "metricName": "postgresql.backends",
+    "aggregationType": "Sum",
+    "attributes": {}
+   },
+   {
+    "alias": "pg_max_connections",
+    "metricName": "postgresql.connection.max",
+    "aggregationType": "Sum",
+    "attributes": {}
+   }
+  ],
+  "formula": {
+   "alias": "pg_connections_percent_critical",
+   "expression": "(pg_backends / pg_max_connections) * 100"
+  },
+  "criteria": {
+   "metricAlias": "pg_connections_percent_critical",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 95,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-connections-high",
+  "receiver": "postgresql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "pg_backends",
+    "metricName": "postgresql.backends",
+    "aggregationType": "Sum",
+    "attributes": {}
+   },
+   {
+    "alias": "pg_max_connections",
+    "metricName": "postgresql.connection.max",
+    "aggregationType": "Sum",
+    "attributes": {}
+   }
+  ],
+  "formula": {
+   "alias": "pg_connections_percent_warning",
+   "expression": "(pg_backends / pg_max_connections) * 100"
+  },
+  "criteria": {
+   "metricAlias": "pg_connections_percent_warning",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 80,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-replica-replay-lag",
+  "receiver": "postgresql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "pg_replay_lag",
+    "metricName": "postgresql.wal.delay",
+    "aggregationType": "Max",
+    "attributes": {
+     "operation": "replay"
+    }
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "pg_replay_lag",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 30,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-replication-byte-lag",
+  "receiver": "postgresql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "pg_replication_delay",
+    "metricName": "postgresql.replication.data_delay",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "pg_replication_delay",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1000000000,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-long-running-transaction",
+  "receiver": "postgresql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "pg_longest_transaction",
+    "metricName": "postgresql.transaction.longest_duration",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "pg_longest_transaction",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 3600,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-sessions-waiting-on-locks",
+  "receiver": "postgresql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "pg_sessions_waiting_on_lock",
+    "metricName": "postgresql.sessions.waiting_on_lock",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "pg_sessions_waiting_on_lock",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-postgresql-database-size",
+  "receiver": "postgresql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "pg_database_size",
+    "metricName": "postgresql.db_size",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "pg_database_size",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 500000000000,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mysql-engine-metrics-stopped",
+  "receiver": "mysql",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "mysql_heartbeat",
+    "metricName": "mysql.uptime",
+    "aggregationType": "Count",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "mysql_heartbeat",
+   "filterType": "Less Than",
+   "threshold": 0,
+   "triggerOnNoData": true,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mysql-restarted",
+  "receiver": "mysql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "mysql_uptime",
+    "metricName": "mysql.uptime",
+    "aggregationType": "Min",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "mysql_uptime",
+   "filterType": "Less Than",
+   "threshold": 600,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mysql-connections-high",
+  "receiver": "mysql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "mysql_threads_connected",
+    "metricName": "mysql.threads",
+    "aggregationType": "Max",
+    "attributes": {
+     "kind": "connected"
+    }
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "mysql_threads_connected",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 136,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mysql-threads-running-high",
+  "receiver": "mysql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "mysql_threads_running",
+    "metricName": "mysql.threads",
+    "aggregationType": "Max",
+    "attributes": {
+     "kind": "running"
+    }
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "mysql_threads_running",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 50,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mysql-buffer-pool-dirty",
+  "receiver": "mysql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "mysql_buffer_pool_dirty",
+    "metricName": "mysql.buffer_pool.data_pages",
+    "aggregationType": "Sum",
+    "attributes": {
+     "status": "dirty"
+    }
+   },
+   {
+    "alias": "mysql_buffer_pool_size",
+    "metricName": "mysql.buffer_pool.pages",
+    "aggregationType": "Sum",
+    "attributes": {
+     "kind": "total"
+    }
+   }
+  ],
+  "formula": {
+   "alias": "mysql_buffer_pool_dirty_percent",
+   "expression": "(mysql_buffer_pool_dirty / mysql_buffer_pool_size) * 100"
+  },
+  "criteria": {
+   "metricAlias": "mysql_buffer_pool_dirty_percent",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 75,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mysql-replica-lag",
+  "receiver": "mysql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "mysql_replica_lag",
+    "metricName": "mysql.replica.time_behind_source",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "mysql_replica_lag",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 30,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mysql-galera-node-out-of-sync",
+  "receiver": "mysql",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "galera_state",
+    "metricName": "mysql.wsrep.local_state",
+    "aggregationType": "Min",
+    "attributes": {}
+   },
+   {
+    "alias": "galera_desyncs",
+    "metricName": "mysql.wsrep.desync_count",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "galera_state",
+   "filterType": "Less Than",
+   "threshold": 4,
+   "triggerOnNoData": false,
+   "additionalFilter": {
+    "metricAlias": "galera_desyncs",
+    "filterType": "Less Than",
+    "value": 1
+   }
+  }
+ },
+ {
+  "id": "database-redis-engine-metrics-stopped",
+  "receiver": "redis",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "redis_heartbeat",
+    "metricName": "redis.uptime",
+    "aggregationType": "Count",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "redis_heartbeat",
+   "filterType": "Less Than",
+   "threshold": 0,
+   "triggerOnNoData": true,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-redis-restarted",
+  "receiver": "redis",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "redis_uptime",
+    "metricName": "redis.uptime",
+    "aggregationType": "Min",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "redis_uptime",
+   "filterType": "Less Than",
+   "threshold": 600,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-redis-memory-near-maxmemory",
+  "receiver": "redis",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "redis_memory_used",
+    "metricName": "redis.memory.used",
+    "aggregationType": "Sum",
+    "attributes": {}
+   },
+   {
+    "alias": "redis_maxmemory",
+    "metricName": "redis.maxmemory",
+    "aggregationType": "Sum",
+    "attributes": {}
+   }
+  ],
+  "formula": {
+   "alias": "redis_memory_percent",
+   "expression": "(redis_memory_used / redis_maxmemory) * 100"
+  },
+  "criteria": {
+   "metricAlias": "redis_memory_percent",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 90,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-redis-memory-fragmentation",
+  "receiver": "redis",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "redis_fragmentation_ratio",
+    "metricName": "redis.memory.fragmentation_ratio",
+    "aggregationType": "Avg",
+    "attributes": {}
+   },
+   {
+    "alias": "redis_fragmentation_memory_used",
+    "metricName": "redis.memory.used",
+    "aggregationType": "Avg",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "redis_fragmentation_ratio",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1.5,
+   "triggerOnNoData": false,
+   "additionalFilter": {
+    "metricAlias": "redis_fragmentation_memory_used",
+    "filterType": "Greater Than Or Equal To",
+    "value": 256000000
+   }
+  }
+ },
+ {
+  "id": "database-redis-clients-high",
+  "receiver": "redis",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "redis_clients_connected",
+    "metricName": "redis.clients.connected",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "redis_clients_connected",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 9000,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mongodb-engine-metrics-stopped",
+  "receiver": "mongodb",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "mongodb_heartbeat",
+    "metricName": "mongodb.database.count",
+    "aggregationType": "Count",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "mongodb_heartbeat",
+   "filterType": "Less Than",
+   "threshold": 0,
+   "triggerOnNoData": true,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mongodb-restarted",
+  "receiver": "mongodb",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "mongodb_uptime",
+    "metricName": "mongodb.uptime",
+    "aggregationType": "Min",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "mongodb_uptime",
+   "filterType": "Less Than",
+   "threshold": 600000,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-mongodb-connections-exhausted",
+  "receiver": "mongodb",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "mongodb_connections_current",
+    "metricName": "mongodb.connection.count",
+    "aggregationType": "Sum",
+    "attributes": {
+     "type": "current"
+    }
+   },
+   {
+    "alias": "mongodb_connections_available",
+    "metricName": "mongodb.connection.count",
+    "aggregationType": "Sum",
+    "attributes": {
+     "type": "available"
+    }
+   }
+  ],
+  "formula": {
+   "alias": "mongodb_connections_percent",
+   "expression": "(mongodb_connections_current / (mongodb_connections_current + mongodb_connections_available)) * 100"
+  },
+  "criteria": {
+   "metricAlias": "mongodb_connections_percent",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 90,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-sqlserver-engine-metrics-stopped",
+  "receiver": "sqlserver",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "sqlserver_heartbeat",
+    "metricName": "sqlserver.user.connection.count",
+    "aggregationType": "Count",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "sqlserver_heartbeat",
+   "filterType": "Less Than",
+   "threshold": 0,
+   "triggerOnNoData": true,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-sqlserver-buffer-cache-hit-ratio-low",
+  "receiver": "sqlserver",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "sqlserver_buffer_cache_hit_ratio",
+    "metricName": "sqlserver.page.buffer_cache.hit_ratio",
+    "aggregationType": "Min",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "sqlserver_buffer_cache_hit_ratio",
+   "filterType": "Less Than",
+   "threshold": 90,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-sqlserver-page-life-expectancy-low",
+  "receiver": "sqlserver",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "sqlserver_page_life_expectancy",
+    "metricName": "sqlserver.page.life_expectancy",
+    "aggregationType": "Min",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "sqlserver_page_life_expectancy",
+   "filterType": "Less Than",
+   "threshold": 300,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-sqlserver-sessions-blocked",
+  "receiver": "sqlserver",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "sqlserver_processes_blocked",
+    "metricName": "sqlserver.processes.blocked",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "sqlserver_processes_blocked",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-sqlserver-memory-grants-pending",
+  "receiver": "sqlserver",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "sqlserver_memory_grants_pending",
+    "metricName": "sqlserver.memory.grants.pending.count",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "sqlserver_memory_grants_pending",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-oracle-engine-metrics-stopped",
+  "receiver": "oracledb",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "oracle_heartbeat",
+    "metricName": "oracledb.sessions.usage",
+    "aggregationType": "Count",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "oracle_heartbeat",
+   "filterType": "Less Than",
+   "threshold": 0,
+   "triggerOnNoData": true,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-oracle-tablespace-nearly-full",
+  "receiver": "oracledb",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "oracle_tablespace_utilization",
+    "metricName": "oracledb.tablespace.utilization",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": {
+   "alias": "oracle_tablespace_percent",
+   "expression": "oracle_tablespace_utilization * 100"
+  },
+  "criteria": {
+   "metricAlias": "oracle_tablespace_percent",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 90,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-elasticsearch-engine-metrics-stopped",
+  "receiver": "elasticsearch",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "elasticsearch_heartbeat",
+    "metricName": "elasticsearch.cluster.health",
+    "aggregationType": "Count",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "elasticsearch_heartbeat",
+   "filterType": "Less Than",
+   "threshold": 0,
+   "triggerOnNoData": true,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-elasticsearch-cluster-red",
+  "receiver": "elasticsearch",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "elasticsearch_health_red",
+    "metricName": "elasticsearch.cluster.health",
+    "aggregationType": "Max",
+    "attributes": {
+     "status": "red"
+    }
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "elasticsearch_health_red",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-elasticsearch-cluster-yellow",
+  "receiver": "elasticsearch",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "elasticsearch_health_yellow",
+    "metricName": "elasticsearch.cluster.health",
+    "aggregationType": "Max",
+    "attributes": {
+     "status": "yellow"
+    }
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "elasticsearch_health_yellow",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-elasticsearch-pending-tasks",
+  "receiver": "elasticsearch",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "elasticsearch_pending_tasks",
+    "metricName": "elasticsearch.cluster.pending_tasks",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "elasticsearch_pending_tasks",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 10,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-elasticsearch-jvm-heap-high",
+  "receiver": "elasticsearch",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "elasticsearch_heap_utilization",
+    "metricName": "jvm.memory.heap.utilization",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": {
+   "alias": "elasticsearch_heap_percent",
+   "expression": "elasticsearch_heap_utilization * 100"
+  },
+  "criteria": {
+   "metricAlias": "elasticsearch_heap_percent",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 85,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-memcached-engine-metrics-stopped",
+  "receiver": "memcached",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "memcached_heartbeat",
+    "metricName": "memcached.threads",
+    "aggregationType": "Count",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "memcached_heartbeat",
+   "filterType": "Less Than",
+   "threshold": 0,
+   "triggerOnNoData": true,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-memcached-connections-high",
+  "receiver": "memcached",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "memcached_connections",
+    "metricName": "memcached.connections.current",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "memcached_connections",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 900,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-couchdb-engine-metrics-stopped",
+  "receiver": "couchdb",
+  "severity": "Critical",
+  "queries": [
+   {
+    "alias": "couchdb_heartbeat",
+    "metricName": "couchdb.database.open",
+    "aggregationType": "Count",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "couchdb_heartbeat",
+   "filterType": "Less Than",
+   "threshold": 0,
+   "triggerOnNoData": true,
+   "additionalFilter": null
+  }
+ },
+ {
+  "id": "database-couchdb-request-time-high",
+  "receiver": "couchdb",
+  "severity": "Warning",
+  "queries": [
+   {
+    "alias": "couchdb_request_time",
+    "metricName": "couchdb.average_request_time",
+    "aggregationType": "Max",
+    "attributes": {}
+   }
+  ],
+  "formula": null,
+  "criteria": {
+   "metricAlias": "couchdb_request_time",
+   "filterType": "Greater Than Or Equal To",
+   "threshold": 1000,
+   "triggerOnNoData": false,
+   "additionalFilter": null
+  }
+ }
+]

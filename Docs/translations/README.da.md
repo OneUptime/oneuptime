@@ -33,7 +33,7 @@ OneUptime er en open source-platform til observability. Den tjekker, at dine web
 Du kan bruge [OneUptime Cloud](https://oneuptime.com) eller køre OneUptime på dine egne servere.
 
 <p align="center">
-  <img alt="OneUptime under en hændelse: tidslinjen, hvem der har vagt, statussiden og OneUptime AI's undersøgelse" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime under en hændelse: hvad der kræver opmærksomhed, årsagen, som OneUptime AI fandt, og den pull request med rettelsen, som den åbnede" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## Hvad den gør

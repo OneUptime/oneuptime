@@ -433,7 +433,9 @@ describe("the cases a Switch / Case received", () => {
     );
 
     const card: HTMLElement = screen.getByTestId("workflow-run-step");
-    const toggle: HTMLElement = within(card).getByRole("button");
+    const toggle: HTMLElement = within(card).getByTestId(
+      "workflow-run-step-toggle",
+    );
 
     if (toggle.getAttribute("aria-expanded") !== "true") {
       fireEvent.click(toggle);

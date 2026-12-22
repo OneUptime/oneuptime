@@ -172,7 +172,9 @@ describe("the Variables dialog's Resource Type", () => {
   }
 
   function save(): void {
-    const button: HTMLElement = screen.getByTestId("modal-footer-submit-button");
+    const button: HTMLElement = screen.getByTestId(
+      "modal-footer-submit-button",
+    );
     fireEvent.mouseDown(button);
     fireEvent.click(button);
   }
@@ -221,9 +223,7 @@ describe("the Variables dialog's Resource Type", () => {
 
     await pickDropdownOption(resourceType(), "Docker Swarm clusters");
 
-    expect(getShownDropdownValue(resourceType())).toBe(
-      "Docker Swarm clusters",
-    );
+    expect(getShownDropdownValue(resourceType())).toBe("Docker Swarm clusters");
   });
 
   test("a type picked for a variable with no key fills in the attribute its resources are named by, and is saved", async () => {

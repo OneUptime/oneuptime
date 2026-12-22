@@ -387,11 +387,18 @@ describe("Ask AI: keys and focus", () => {
     }
   });
 
+  /*
+   * The keys are read in one place, shared with what stands in for the
+   * panel until it is loaded (AskAiShortcut, LazyAskAiPanel, #12412).
+   */
   test("Ctrl/Cmd + I still leaves other text boxes their italics, but closes Ask AI from its own", () => {
-    expect(PANEL).toContain('event.key.toLowerCase() !== "i"');
-    expect(PANEL).toContain('target.tagName === "TEXTAREA"');
-    expect(PANEL).toContain("target.isContentEditable");
-    expect(PANEL).toContain("target?.closest?.(PANEL_SELECTOR)");
+    const shortcut: string = squash(readCode(AI_CHAT_DIR, "AskAiShortcut.ts"));
+
+    expect(PANEL).toContain("if (!isAskAiShortcut(event)) { return; }");
+    expect(shortcut).toContain('event.key.toLowerCase() !== "i"');
+    expect(shortcut).toContain('target.tagName === "TEXTAREA"');
+    expect(shortcut).toContain("target.isContentEditable");
+    expect(shortcut).toContain("target?.closest?.(ASK_AI_PANEL_SELECTOR)");
   });
 
   test("from the page, those keys go back to the composer rather than closing it", () => {

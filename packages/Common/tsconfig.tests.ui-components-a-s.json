@@ -1,0 +1,103 @@
+{
+  /*
+   * A part of tsconfig.tests.json that `npm run compile-tests`
+   * (Scripts/compile-tests.js) type-checks on its own: the tests in
+   * Tests/UI/Components whose names start with A to S, and the sources they
+   * import; a folder there goes by its name too. The rest of the folder is
+   * tsconfig.tests.ui-components-t-z.json, the rest of Tests/UI
+   * tsconfig.tests.ui-rest.json, and tsconfig.tests.ui.json is the whole of
+   * Tests/UI, the program editors and ESLint use for it. Split from
+   * tsconfig.tests.ui.json on 2026-12-10 (#13529), when that part used 93%
+   * of its heap. TypeScript's globs know * and ?, not ranges, so each letter
+   * is listed. Why the program is checked in parts:
+   * Scripts/compile-tests.js.
+   *
+   * Everything but "include" is inherited, so these tests are held to
+   * exactly the rules of the whole program.
+   */
+  "extends": "./tsconfig.tests.json",
+  "include": [
+    "Tests/UI/Components/A*.ts",
+    "Tests/UI/Components/A*.tsx",
+    "Tests/UI/Components/A*/**/*.ts",
+    "Tests/UI/Components/A*/**/*.tsx",
+    "Tests/UI/Components/B*.ts",
+    "Tests/UI/Components/B*.tsx",
+    "Tests/UI/Components/B*/**/*.ts",
+    "Tests/UI/Components/B*/**/*.tsx",
+    "Tests/UI/Components/C*.ts",
+    "Tests/UI/Components/C*.tsx",
+    "Tests/UI/Components/C*/**/*.ts",
+    "Tests/UI/Components/C*/**/*.tsx",
+    "Tests/UI/Components/D*.ts",
+    "Tests/UI/Components/D*.tsx",
+    "Tests/UI/Components/D*/**/*.ts",
+    "Tests/UI/Components/D*/**/*.tsx",
+    "Tests/UI/Components/E*.ts",
+    "Tests/UI/Components/E*.tsx",
+    "Tests/UI/Components/E*/**/*.ts",
+    "Tests/UI/Components/E*/**/*.tsx",
+    "Tests/UI/Components/F*.ts",
+    "Tests/UI/Components/F*.tsx",
+    "Tests/UI/Components/F*/**/*.ts",
+    "Tests/UI/Components/F*/**/*.tsx",
+    "Tests/UI/Components/G*.ts",
+    "Tests/UI/Components/G*.tsx",
+    "Tests/UI/Components/G*/**/*.ts",
+    "Tests/UI/Components/G*/**/*.tsx",
+    "Tests/UI/Components/H*.ts",
+    "Tests/UI/Components/H*.tsx",
+    "Tests/UI/Components/H*/**/*.ts",
+    "Tests/UI/Components/H*/**/*.tsx",
+    "Tests/UI/Components/I*.ts",
+    "Tests/UI/Components/I*.tsx",
+    "Tests/UI/Components/I*/**/*.ts",
+    "Tests/UI/Components/I*/**/*.tsx",
+    "Tests/UI/Components/J*.ts",
+    "Tests/UI/Components/J*.tsx",
+    "Tests/UI/Components/J*/**/*.ts",
+    "Tests/UI/Components/J*/**/*.tsx",
+    "Tests/UI/Components/K*.ts",
+    "Tests/UI/Components/K*.tsx",
+    "Tests/UI/Components/K*/**/*.ts",
+    "Tests/UI/Components/K*/**/*.tsx",
+    "Tests/UI/Components/L*.ts",
+    "Tests/UI/Components/L*.tsx",
+    "Tests/UI/Components/L*/**/*.ts",
+    "Tests/UI/Components/L*/**/*.tsx",
+    "Tests/UI/Components/M*.ts",
+    "Tests/UI/Components/M*.tsx",
+    "Tests/UI/Components/M*/**/*.ts",
+    "Tests/UI/Components/M*/**/*.tsx",
+    "Tests/UI/Components/N*.ts",
+    "Tests/UI/Components/N*.tsx",
+    "Tests/UI/Components/N*/**/*.ts",
+    "Tests/UI/Components/N*/**/*.tsx",
+    "Tests/UI/Components/O*.ts",
+    "Tests/UI/Components/O*.tsx",
+    "Tests/UI/Components/O*/**/*.ts",
+    "Tests/UI/Components/O*/**/*.tsx",
+    "Tests/UI/Components/P*.ts",
+    "Tests/UI/Components/P*.tsx",
+    "Tests/UI/Components/P*/**/*.ts",
+    "Tests/UI/Components/P*/**/*.tsx",
+    "Tests/UI/Components/Q*.ts",
+    "Tests/UI/Components/Q*.tsx",
+    "Tests/UI/Components/Q*/**/*.ts",
+    "Tests/UI/Components/Q*/**/*.tsx",
+    "Tests/UI/Components/R*.ts",
+    "Tests/UI/Components/R*.tsx",
+    "Tests/UI/Components/R*/**/*.ts",
+    "Tests/UI/Components/R*/**/*.tsx",
+    "Tests/UI/Components/S*.ts",
+    "Tests/UI/Components/S*.tsx",
+    "Tests/UI/Components/S*/**/*.ts",
+    "Tests/UI/Components/S*/**/*.tsx",
+    // jest runs it before every test file (setupFilesAfterEnv), so the
+    // global types it brings in belong to every part, not only to the one
+    // whose include happens to match it.
+    "Tests/jest.setup.ts",
+    "Typings/**/*.d.ts",
+    "UI/index.d.ts"
+  ]
+}

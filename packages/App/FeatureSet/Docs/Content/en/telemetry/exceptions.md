@@ -169,7 +169,7 @@ AI needs three things first: an LLM provider, a connected repository (on GitHub,
 
 ## Find and fix new and rising exceptions with AI
 
-Every 15 minutes OneUptime looks through your exceptions for new ones, ones that suddenly happen far more often, and services whose exceptions carry no stack trace, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one and opens a pull request for the ones it can fix. Nothing is ever merged: your team reviews each pull request.
+Every 15 minutes OneUptime looks through your exceptions for new ones, ones that suddenly happen far more often, and services whose exceptions carry no stack trace, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request for the ones it can fix when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 | Finding | When OneUptime files it | The pull request |
 | --- | --- | --- |
@@ -183,13 +183,13 @@ OneUptime AI opens one on its own only for an exception raised in your own code:
 
 ### Turn it on
 
-**Exceptions → AI → Settings** holds the switch **Find and fix new and rising exceptions**, on for new projects. While it is off, new and rising exceptions are AI Insights' as before: see [AI SRE](/docs/ai/ai-sre#insights-proactive-detection). With **Enable AI** off, they are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
+**Exceptions → AI → Settings** holds two switches: **Find new and rising exceptions**, on by default for every project (read-only; changes no code), and **Fix new and rising exceptions with pull requests**, off until you turn it on. While **Find new and rising exceptions** is off, new and rising exceptions are AI Insights' as before: see [AI SRE](/docs/ai/ai-sre#insights-proactive-detection). With **Enable AI** off, they are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
 OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 
-With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |
@@ -202,7 +202,7 @@ Under **More fields** a rule picks the code repositories, the MCP servers and th
 ### See what it did
 
 - **Exceptions → AI → Insights** lists what OneUptime found, each finding with its evidence, the frames of your code in its stack trace included. **View Exception Group** opens the exception, and on a service's missing stack traces, **Open in Exceptions** opens its unresolved exceptions from the last day.
-- **Exceptions → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
+- **Exceptions → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
 - The pull request says why it was opened, with a link to its finding. A new or rising exception's also links the exception, and shows on the exception's **Fix with AI** page. In Code, its task names the exception it fixes, or the finding it came from.
 
 ## Exceptions Insights

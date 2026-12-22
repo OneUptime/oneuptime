@@ -89,6 +89,11 @@ const LIST_DESCRIPTIONS: Array<[string, string]> = [
     "Components/AlertEpisode/AlertEpisodesTable.tsx",
     "Episodes group related alerts so you can respond to them together. Grouping rules open episodes for you, or you can create one yourself.",
   ],
+  // Active Incidents' two views (#12604): All, then Not acknowledged.
+  [
+    "Pages/Global/ActiveIncidents.tsx",
+    "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.",
+  ],
   [
     "Pages/Global/ActiveIncidents.tsx",
     "Incidents nobody has acknowledged yet, from every project you belong to. Open one to acknowledge it.",
@@ -345,11 +350,6 @@ const SHARED_DESCRIPTIONS: Array<[string, string]> = [
     "Components/Monitor/MonitorFeed.tsx",
     // The monitor overview's Recent activity card.
     "Everything that has happened to this monitor, newest first.",
-  ],
-  [
-    "Components/TelemetryService/TelemetryServiceTable.tsx",
-    // The Services page.
-    "The applications and microservices you run. Each service brings together its logs, traces, metrics, exceptions, incidents and owners in one place.",
   ],
   [
     /*

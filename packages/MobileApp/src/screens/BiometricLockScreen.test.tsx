@@ -1,5 +1,5 @@
 import React from "react";
-import { StyleSheet } from "react-native";
+import { AppState, StyleSheet, type AppStateStatus } from "react-native";
 import {
   act,
   fireEvent,
@@ -548,5 +548,44 @@ describe("The lock screen in dark mode", () => {
       StyleSheet.flatten(screen.getByTestId("auth-keyboard").props.style)
         .backgroundColor,
     ).toBe(lightColors.backgroundPrimary);
+  });
+});
+
+describe("Deferring the prompt while backgrounded", () => {
+  test("waits until the app becomes active before opening the biometric sheet", async () => {
+    const mutableAppState: { currentState: AppStateStatus } =
+      AppState as unknown as { currentState: AppStateStatus };
+    const originalState: AppStateStatus = mutableAppState.currentState;
+    let listener: ((nextState: AppStateStatus) => void) | null = null;
+    const removeSpy: ReturnType<typeof jest.fn> = jest.fn();
+    const addSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(AppState, "addEventListener")
+      .mockImplementation(
+        (_type: string, cb: (state: AppStateStatus) => void) => {
+          listener = cb;
+          return { remove: removeSpy } as never;
+        },
+      );
+
+    try {
+      mutableAppState.currentState = "background";
+      mockAuthenticateAsync.mockResolvedValue(SUCCEEDED);
+
+      await renderLockScreen(jest.fn());
+      expect(mockAuthenticateAsync).not.toHaveBeenCalled();
+
+      await act(async (): Promise<void> => {
+        mutableAppState.currentState = "active";
+        listener?.("active");
+      });
+
+      await waitFor(() => {
+        expect(mockAuthenticateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(removeSpy).toHaveBeenCalled();
+    } finally {
+      mutableAppState.currentState = originalState;
+      addSpy.mockRestore();
+    }
   });
 });

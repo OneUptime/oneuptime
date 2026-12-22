@@ -1,5 +1,6 @@
 import HostAddressUtil from "./HostAddressUtil";
 import {
+  PROBE_FAILURE_CAUSES,
   ProbeFailureCause,
   writeProbeFailureCause,
 } from "./Monitor/ProbeFailureCauses";
@@ -110,6 +111,15 @@ export interface ProbeNetworkFailure {
  * cause from a verdict on the target without classifying it again.
  */
 const PROBE_SIDE_CAUSE_PREFIX: string = "This probe ";
+
+/*
+ * PingMonitor's PingIcmpNotUsable sentence (no ping binary, missing
+ * CAP_NET_RAW / Operation not permitted). Derived from PROBE_FAILURE_CAUSES so
+ * the wording lives only in that table. Always a failure on the probe itself,
+ * never a verdict on the destination.
+ */
+const PROBE_ICMP_NOT_USABLE_PREFIX: string =
+  PROBE_FAILURE_CAUSES[ProbeFailureCause.PingIcmpNotUsable].split("{{")[0]!;
 
 interface ProbeNetworkFailureMarker {
   marker: string;
@@ -431,12 +441,17 @@ export default class ProbeNetworkFailureUtil {
 
   /*
    * True for a stored cause that opens the way every describe() sentence
-   * does: it is about this probe, not a verdict on the destination. Checks
-   * the text rather than classifying it, because a caller such as an SNMP
-   * send error ("send EADDRNOTAVAIL ...") carries no strerror marker.
+   * does, or PingMonitor's PingIcmpNotUsable sentence: it is about this
+   * probe, not a verdict on the destination. Checks the text rather than
+   * classifying it, because a caller such as an SNMP send error ("send
+   * EADDRNOTAVAIL ...") carries no strerror marker.
    */
   public static isProbeSideCause(text: string | null | undefined): boolean {
-    return Boolean(text && text.startsWith(PROBE_SIDE_CAUSE_PREFIX));
+    return Boolean(
+      text &&
+        (text.startsWith(PROBE_SIDE_CAUSE_PREFIX) ||
+          text.startsWith(PROBE_ICMP_NOT_USABLE_PREFIX)),
+    );
   }
 
   // classifyOutput + describe, for a caller that only has the OS text.

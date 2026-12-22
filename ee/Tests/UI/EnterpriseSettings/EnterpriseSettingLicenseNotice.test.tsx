@@ -40,6 +40,7 @@ const FEATURES: Array<EnterpriseSettingFeature> = [
   LicensedFeature.StatusPageBranding,
   LicensedFeature.CustomNotificationChannels,
   LicensedFeature.SessionLength,
+  LicensedFeature.HelpAndSupport,
 ];
 
 afterEach(() => {
@@ -133,6 +134,23 @@ describe("getEnterpriseSettingNoticeCopy", () => {
         expect(description).toContain(keepsApplying);
         expect(description).toMatch(/remove|delete/);
       }
+    },
+  );
+
+  test.each([
+    EnterpriseLicenseMode.ReadOnly,
+    EnterpriseLicenseMode.NotIncluded,
+    EnterpriseLicenseMode.Grace,
+  ])(
+    "help and support, %s: defaults are shown, saved settings are kept and apply again with a license",
+    (mode: EnterpriseLicenseMode) => {
+      const description: string =
+        getEnterpriseSettingNoticeCopy(mode, LicensedFeature.HelpAndSupport)
+          ?.description || "";
+
+      expect(description).toContain("OneUptime's default links and messages");
+      expect(description).toContain("Your saved settings are kept");
+      expect(description).toContain("as soon as a license is activated");
     },
   );
 

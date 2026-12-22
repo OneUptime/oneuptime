@@ -67,7 +67,7 @@ A `purefa_info{...} 1` line means the array serves its metrics natively: use the
 
 ### Dell PowerStore
 
-The agent reads a PowerStore cluster through Dell's [PowerStore Metrics Exporter](https://github.com/dell/powerstore-metrics-exporter) (release `powerstore-metrics-exporter_v1.0.3`, Apache-2.0). Dell publishes it as a release binary, not an image, so the `powerstore-exporter` service builds Dell's documented image from `powerstore-exporter.Dockerfile` the first time it starts: busybox and Dell's binary, checked against its SHA-256. That one build needs to reach `quay.io` and `github.com`. The exporter answers the collector over the compose network only, and nothing is published.
+The agent reads a PowerStore cluster through Dell's [PowerStore Metrics Exporter](https://github.com/dell/powerstore-metrics-exporter) (release `powerstore-metrics-exporter_v1.0.3`, Apache-2.0). Dell publishes it as a release binary, not an image, so the `powerstore-exporter` service builds Dell's documented image from `powerstore-exporter.Dockerfile` the first time it starts: busybox and Dell's binary, checked against its SHA-256. That one build needs to reach `public.ecr.aws` and `github.com`. The exporter answers the collector over the compose network only, and nothing is published.
 
 **The user.** Dell's exporter logs in to the cluster's REST API with a user name and password: PowerStore has no API tokens. In PowerStore Manager, add a local user under _Settings → Users_ for the agent alone:
 

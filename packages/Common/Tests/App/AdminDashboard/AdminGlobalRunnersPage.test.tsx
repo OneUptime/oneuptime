@@ -83,6 +83,24 @@ jest.mock(
   },
 );
 
+// This server's own release, which a global Runner's is compared with (#12963).
+let mockAppVersion: string = "14.0.108";
+
+jest.mock("../../../UI/Config", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "../../../UI/Config",
+  ) as Record<string, unknown>;
+  const mocked: Record<string, unknown> = { ...actual, __esModule: true };
+
+  Object.defineProperty(mocked, "AppVersion", {
+    get: (): string => {
+      return mockAppVersion;
+    },
+  });
+
+  return mocked;
+});
+
 jest.mock("../../../UI/Utils/API/API", () => {
   return {
     __esModule: true,
@@ -103,6 +121,8 @@ jest.mock("../../../UI/Utils/API/API", () => {
 import SettingsGlobalRunners, {
   GLOBAL_RUNNER_CODE_FIXES_COPY,
   GLOBAL_RUNNER_CODE_FIXES_SWITCH,
+  GLOBAL_RUNNER_RELEASE_COPY,
+  GLOBAL_RUNNER_RELEASE_TEST_ID,
   GLOBAL_RUNNER_SANDBOX_COPY,
   GLOBAL_RUNNER_SANDBOX_SHORTFALL_TEST_ID,
   GLOBAL_RUNNER_STATUS_COLUMN_MAX_WIDTH_CLASS_NAME,
@@ -122,15 +142,15 @@ import { RUNNER_CODE_FIXES_OFF_SETTING_TEST_ID } from "../../../UI/Components/Ru
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import { ADMIN_GLOBAL_RUNNERS_ROUTE } from "../../../../App/FeatureSet/Dashboard/src/Components/Runner/GlobalRunnersCopy";
-import { RUNNER_IMAGE } from "../../../../App/FeatureSet/Dashboard/src/Components/Runner/RunnerImage";
+import { getRunnerUpgradeCommand } from "../../../../App/FeatureSet/Dashboard/src/Components/Runner/RunnerImage";
 import Runner from "../../../Models/DatabaseModels/Runner";
 import { JSONObject } from "../../../Types/JSON";
 import IsNull from "../../../Types/BaseDatabase/IsNull";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import {
   GLOBAL_RUNNER_CONTAINER_NAME,
-  RUNNER_IMAGE_NAME,
   getGlobalRunnerDockerCommand,
+  getRunnerImage,
 } from "../../../Types/Runner/RunnerContainer";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Version from "../../../Types/Version";
@@ -162,6 +182,7 @@ function globalRunner(lastAlive?: Date): Runner {
 beforeEach(() => {
   // Everyone in the admin dashboard is a master admin.
   localStorage.setItem("is_master_admin", "true");
+  mockAppVersion = "14.0.108";
   rows = [globalRunner()];
   listCalls = [];
   created = [];
@@ -678,6 +699,106 @@ describe("Admin Dashboard -> Settings -> Global Runners", () => {
         Object.values(GlobalRunnerSandboxShortfall).sort(),
       );
     });
+
+    // Its release (#12963), with the releases as values no translation writes out.
+    test.each(LANGUAGES)(
+      "%s words the release lines, with their placeholders",
+      (language: string) => {
+        const words: Record<string, unknown> = read(language);
+
+        for (const sentence of Object.values(GLOBAL_RUNNER_RELEASE_COPY)) {
+          const worded: unknown = words[sentence];
+
+          expect(typeof worded).toBe("string");
+
+          if (language === "en") {
+            expect(worded).toBe(sentence);
+          }
+
+          for (const placeholder of ["{{version}}", "{{serverVersion}}"]) {
+            expect((worded as string).split(placeholder).length).toBe(
+              sentence.split(placeholder).length,
+            );
+          }
+        }
+      },
+    );
+  });
+
+  /*
+   * #12963: each global Runner's release, as it said on its heartbeat,
+   * under its status - and, when it is older than this server's own, in
+   * amber with what to do.
+   */
+  describe("a global Runner's release, under its status", () => {
+    function withRelease(agentVersion: string, lastAlive?: Date): Runner {
+      const runner: Runner = globalRunner(lastAlive);
+      runner.agentVersion = new Version(agentVersion);
+      return runner;
+    }
+
+    test("one level with the server says its release, in grey", async () => {
+      rows = [withRelease("14.0.108", new Date())];
+
+      await renderPage();
+
+      const line: HTMLElement = await screen.findByTestId(
+        GLOBAL_RUNNER_RELEASE_TEST_ID,
+      );
+
+      expect(line).toHaveTextContent("Release 14.0.108");
+      expect(line.className).toContain("text-gray-500");
+      expect(document.body).toHaveTextContent(translate("common.connected"));
+    });
+
+    test("one older than the server says so, in amber, with what to do", async () => {
+      rows = [withRelease("14.0.90", new Date())];
+
+      await renderPage();
+
+      const line: HTMLElement = await screen.findByTestId(
+        GLOBAL_RUNNER_RELEASE_TEST_ID,
+      );
+
+      expect(line).toHaveTextContent(
+        "Release 14.0.90, older than this server's 14.0.108: pull its image again and restart it.",
+      );
+      expect(line.className).toContain("text-amber-700");
+    });
+
+    test("a server whose own release cannot be told says the Runner's alone", async () => {
+      mockAppVersion = "";
+      rows = [withRelease("14.0.90", new Date())];
+
+      await renderPage();
+
+      expect(
+        await screen.findByTestId(GLOBAL_RUNNER_RELEASE_TEST_ID),
+      ).toHaveTextContent(/^Release 14\.0\.90$/);
+    });
+
+    test("nothing for one that never heartbeated, or has not said its release", async () => {
+      rows = [withRelease("14.0.108")];
+
+      await renderPage();
+
+      expect(
+        await screen.findByText(
+          translate("pages.settings.globalRunners.neverConnected"),
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId(GLOBAL_RUNNER_RELEASE_TEST_ID)).toBeNull();
+      cleanup();
+
+      rows = [withRelease("1.0.0", new Date())];
+      listCalls = [];
+      await renderPage();
+
+      expect(
+        await screen.findByText(translate("common.connected")),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId(GLOBAL_RUNNER_RELEASE_TEST_ID)).toBeNull();
+    });
   });
 
   test("Show ID and Key is in the row's menu, and gives the ID, the key and the one command that starts it", async () => {
@@ -720,7 +841,10 @@ describe("Admin Dashboard -> Settings -> Global Runners", () => {
     expect(description.textContent || "").toContain(
       `-e ONEUPTIME_RUNNER_KEY=${RUNNER_KEY}`,
     );
-    expect(description.textContent || "").toContain(RUNNER_IMAGE_NAME);
+    // The image of the release this OneUptime runs, not the newest (#13062).
+    expect(description.textContent || "").toContain(
+      "-d oneuptime/runner:14.0.108",
+    );
   });
 
   test("Create makes a global Runner, from a name and a description", async () => {
@@ -855,8 +979,27 @@ describe("Admin Dashboard -> Settings -> Global Runners", () => {
 
 describe("the command that starts a global Runner", () => {
   test("runs the same image as a project's Runner, under a name of its own", () => {
-    expect(RUNNER_IMAGE_NAME).toBe(RUNNER_IMAGE);
+    expect(getRunnerUpgradeCommand("18.3.0").split("\n")[0]).toBe(
+      `docker pull ${getRunnerImage("18.3.0")}`,
+    );
     expect(GLOBAL_RUNNER_CONTAINER_NAME).toBe("oneuptime-global-runner");
+  });
+
+  /*
+   * The newest release can be newer than a self-hosted OneUptime that has
+   * not upgraded yet, and nothing marks a Runner ahead of its server
+   * (#13062): the command starts the release the server runs.
+   */
+  test("runs the release the server runs, and the newest only when it runs none", () => {
+    expect(getRunnerImage("18.3.0")).toBe("oneuptime/runner:18.3.0");
+    expect(getRunnerImage("v18.3.0")).toBe("oneuptime/runner:18.3.0");
+
+    for (const version of ["", "1.0.0", "18.4.0-rc.1"]) {
+      expect({ version, image: getRunnerImage(version) }).toEqual({
+        version,
+        image: "oneuptime/runner:release",
+      });
+    }
   });
 
   test("passes the id, the key and the address, and restarts with the host", () => {
@@ -864,6 +1007,7 @@ describe("the command that starts a global Runner", () => {
       runnerId: RUNNER_ID,
       runnerKey: RUNNER_KEY,
       oneuptimeUrl: "https://oneuptime.example.com",
+      serverVersion: "18.3.0",
     });
 
     expect(command).toBe(
@@ -872,7 +1016,7 @@ describe("the command that starts a global Runner", () => {
         `  -e ONEUPTIME_RUNNER_ID=${RUNNER_ID} \\`,
         `  -e ONEUPTIME_RUNNER_KEY=${RUNNER_KEY} \\`,
         "  -e ONEUPTIME_URL=https://oneuptime.example.com \\",
-        "  -d oneuptime/runner:release",
+        "  -d oneuptime/runner:18.3.0",
       ].join("\n"),
     );
   });

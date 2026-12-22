@@ -112,12 +112,14 @@ export const CALL_VOICE_CHARACTERS_IN_A_PAGE: number = 500;
  * about 635 characters for an episode's call, German about 620, where
  * English says under 500 and Chinese about 315 - measured by the call's
  * own builder in every language a call is spoken in
- * (Tests/Utils/Call/OnCallPageCallCost). What a page's call costs at most
- * is read from it, so what the picker says it costs holds in every one:
- * under 3 US cents. A page again, a person's page and their message say
- * more, in English too.
+ * (Tests/Utils/Call/OnCallPageCallCost). A project's own call message
+ * (#12547) is said where the title was, and says up to 50 characters more
+ * than a title, twice: about 735 in French. What a page's call costs at
+ * most is read from it, so what the picker says it costs holds in every
+ * one: under 3 US cents. A page again, a person's page and their message
+ * say more, in English too.
  */
-export const CALL_VOICE_MOST_CHARACTERS_IN_A_PAGE: number = 700;
+export const CALL_VOICE_MOST_CHARACTERS_IN_A_PAGE: number = 800;
 
 export const CALL_VOICES: ReadonlyArray<CallVoice> = Object.freeze([
   {

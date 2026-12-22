@@ -1,0 +1,22 @@
+//! What Data Observability reads a PostgreSQL or MySQL database with, wherever it is read: on
+//! OneUptime's workers, from a connection string saved on the store, and on the Database Agent
+//! beside a database server, with that agent's own logins (#11148). Node kept it in
+//! `Common/Utils/DataObservability/DatabaseAgent` and copied it byte for byte into the agent.
+//!
+//! - [`work`]: the conversation between the server and the agent, read strictly on both sides;
+//! - [`statements`]: every statement there is - the catalog's, and each check's, built from its
+//!   type and the names it reads, its values bound;
+//! - [`rows`]: what the rows of those statements say;
+//! - [`session`]: a read-only session, every statement in a read-only transaction of its own,
+//!   with time limits;
+//! - [`catalog`]: a catalog read with them;
+//! - [`reader`]: one database read for a work item, on the agent.
+
+pub mod catalog;
+pub mod check_types;
+pub mod js;
+pub mod reader;
+pub mod rows;
+pub mod session;
+pub mod statements;
+pub mod work;

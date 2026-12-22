@@ -3,7 +3,7 @@
 # Builds a shard (subset of OS/arch targets) of the generated Terraform
 # provider using GoReleaser and the exact `.goreleaser.yml` the generator
 # emitted. Used by release.yml's parallel `terraform-provider-build` matrix so
-# the 19 release targets cross-compile across 4 runners in ~14 minutes (in
+# the 18 release targets cross-compile across 4 runners in ~14 minutes (in
 # parallel with terraform-provider-e2e) instead of ~57 minutes sequentially
 # after E2E finishes.
 #
@@ -130,12 +130,16 @@ node "$TARGETS_HELPER" shard-config "${BUILD_TREE}/.goreleaser.yml" "$TARGETS" "
 # Initialize a clean local git repo at the deterministic commit timestamp so
 # GoReleaser's {{ .Version }}, {{ .CommitTimestamp }}, and {{ .CommitDate }}
 # produce zips identical to a single-runner build of the release commit.
+# Configure an origin remote as well: GoReleaser calls `git ls-remote --get-url`
+# while reading git state even with --skip=publish,sign,validate, and aborts
+# when no remote is configured.
 (
 	cd "$BUILD_TREE"
 	git init -q
 	git branch -M master
 	git config user.name "OneUptime Terraform Provider Bot"
 	git config user.email "terraform-provider@oneuptime.com"
+	git remote add origin "https://github.com/OneUptime/terraform-provider-${PROVIDER_NAME}.git"
 	git add -A
 	GIT_AUTHOR_DATE="$COMMIT_DATE" GIT_COMMITTER_DATE="$COMMIT_DATE" \
 		git commit -q -m "chore: build shard for v${VERSION}"

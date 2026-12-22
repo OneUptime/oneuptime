@@ -170,7 +170,7 @@ Naast hoeveel uitzonderingen er waren, kan een uitzonderingen-monitor waarschuwe
 | --- | --- |
 | **Nieuwe uitzonderingen** | Overeenkomende uitzonderingen die voor het eerst zijn gezien en niet opgelost of gearchiveerd zijn. |
 | **Opnieuw opgetreden uitzonderingen** | Overeenkomende uitzonderingen die u hebt opgelost, die terugkwamen en nog open zijn. |
-| **Toename van uitzonderingen (in %)** | Hoeveel het aantal overeenkomende uitzonderingen boven het gewone ligt: de dag voor het venster, per venster van dezelfde lengte, minstens één. Tien uitzonderingen na een rustige dag geven 900%. |
+| **Toename van uitzonderingen (in %)** | Hoeveel het aantal overeenkomende uitzonderingen boven het gewone ligt: de dag voor het venster, per venster van dezelfde lengte, minstens één. Tien uitzonderingen na een rustige dag geven 900%. Een uitzondering die OneUptime meer dan tien minuten nadat ze gebeurde bereikt, zoals een crash die een app bij de volgende keer openen verstuurt, telt binnen een uur mee in het gewone. |
 
 Nieuwe en teruggekomen uitzonderingen worden gefilterd op service, uitzonderingstype, omgeving en bericht, en ook op infrastructuurentiteit: een uitzondering telt mee wanneer een van haar voorvallen in het venster van een van de gekozen entiteiten kwam.
 

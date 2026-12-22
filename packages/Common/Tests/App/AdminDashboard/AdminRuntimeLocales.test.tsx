@@ -110,32 +110,8 @@ jest.mock("../../../UI/Components/Page/Page", () => {
   };
 });
 
-jest.mock(
-  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ClickhouseCapacitySummary",
-  () => {
-    return {
-      __esModule: true,
-      default: () => {
-        return null;
-      },
-    };
-  },
-);
-
-jest.mock(
-  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/VisitorAddressesSummary",
-  () => {
-    return {
-      __esModule: true,
-      default: () => {
-        return null;
-      },
-    };
-  },
-);
-
 import FeedbackPage from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Feedback/Index";
-import CommunityHealthOverview from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
+import MonitorOneUptimeLine from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/MonitorOneUptimeLine";
 import EnterpriseHealthUpgrade from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/EnterpriseHealthUpgrade";
 import {
   ProductFeedbackKind,
@@ -684,7 +660,10 @@ describe("the Admin Dashboard's own pages, from the shipped locales", () => {
     "%s: the Feedback page reads the same from the shipped copies",
     async (code: string) => {
       const ready: () => void = (): void => {
-        expect(screen.getByTestId("admin-feedback-average")).toBeVisible();
+        expect(
+          screen.getByTestId("admin-feedback-average"),
+        ).toBeInTheDocument();
+        expect(screen.getByTestId("admin-feedback-overview")).toBeVisible();
       };
       const fromFiles: string = await textOf(
         await createAdminInstance(code, fullResources(code)),
@@ -705,12 +684,12 @@ describe("the Admin Dashboard's own pages, from the shipped locales", () => {
   );
 
   test.each(["en", "de", "fa", "ar"])(
-    "%s: the Health page and its upgrade card read the same from the shipped copies",
+    "%s: the Health page's footer and its upgrade card read the same from the shipped copies",
     async (code: string) => {
       const page: () => ReactElement = (): ReactElement => {
         return (
           <div>
-            <CommunityHealthOverview />
+            <MonitorOneUptimeLine />
             <EnterpriseHealthUpgrade
               featureName="Query Console"
               featureDescription="Run queries against this instance's datastores."

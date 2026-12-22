@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Åpne innstillingene for revisjonsloggen
 
-Gå til **Prosjektinnstillinger → Revisjonslogger → Innstillinger**. **Revisjonslogger** er slått sammen i sidemenyen fra start: klikk på den for å åpne den.
+Gå til **Prosjektinnstillinger → Sikkerhet → Revisjonslogger** og åpne **Innstillinger**-fanen. **Sikkerhet** er som standard sammenslått i sidemenyen: klikk på den for å åpne den.
 
 ### Rediger innstillingene
 
@@ -60,7 +60,7 @@ En endring av disse innstillingene trer i kraft innen ett minutt.
 
 ## Les revisjonsloggen
 
-**Prosjektinnstillinger → Revisjonslogger → Revisjonslogger** viser hver oppføring i prosjektet, de nyeste først:
+**Prosjektinnstillinger → Sikkerhet → Revisjonslogger** viser hver oppføring i prosjektet, nyeste først:
 
 | Kolonne | Hva den viser |
 | --- | --- |
@@ -70,7 +70,7 @@ En endring av disse innstillingene trer i kraft innen ett minutt.
 | **Aktør** | Hvem som gjorde endringen: en person, en API-nøkkel, en arbeidsflyt eller `System` for en endring OneUptime selv gjorde. En persons endring via en MCP-klient nevner hvilken. En arbeidsflyts endring sier hva den kjørte som og med hvems tillatelser. |
 | **Endringer** | Hvor mange felt som ble endret, eller registrert ved en opprettelse eller sletting. For en pålogging eller en økt: hvordan det ble logget på, hvorfor det mislyktes, eller hvorfor økten sluttet. Klikk for å se hvert felt. |
 
-Filtrer etter **Ressurstype**, **Ressursnavn**, **Handling**, **Bruker-e-post**, **Arbeidsflyt kjørt som**, **Arbeidsflytens tillatelser gitt av** eller **Tid**. En endring viser bare feltene som ble endret, før og etter, og en lagring som ikke endrer noe, legger ikke til noen oppføring.
+Filtrer etter **Ressurstype**, **Ressursnavn**, **Handling**, **Bruker-e-post**, **User Type**, **Arbeidsflyt kjørt som**, **Arbeidsflytens tillatelser gitt av** eller **Tid**. En endring viser bare feltene som ble endret, før og etter, og en lagring som ikke endrer noe, legger ikke til noen oppføring.
 
 Et felt som peker til en annen ressurs, for eksempel statusen til en monitor, viser ressursens nåværende navn med ID-en under. En ressurs du ikke kan lese, viser **Navn skjult**, og en som er slettet siden, viser **Slettet**.
 
@@ -133,7 +133,7 @@ Pålogginger og økter registreres enten prosjektet lagrer systemhendelser eller
 
 ## Hvor lenge oppføringer beholdes
 
-Hver oppføring beholdes i den **Oppbevaring (dager)** prosjektet hadde da den ble registrert, og slettes deretter. En ny oppbevaring gjelder for nye oppføringer: oppføringene som allerede er registrert, beholder datoene sine. Også gjennom API-et er en oppbevaring et helt antall dager fra 7 til 180: alle andre verdier avvises.
+Hver oppføring beholdes i den **Oppbevaring (dager)** prosjektet hadde da den ble registrert, og slettes deretter. Den slutter å vises så snart oppbevaringen dens er ute, og slettes fra disken ved første midnatt (servertiden til ClickHouse) etter det. En ny oppbevaring gjelder for nye oppføringer: oppføringene som allerede er registrert, beholder datoene sine. Også gjennom API-et er en oppbevaring et helt antall dager fra 7 til 180: alle andre verdier avvises.
 
 For å beholde oppføringer i mer enn 180 dager sender du dem etter hvert som de registreres til din egen lagring eller ditt SIEM: se [Eksport av revisjonslogg](/docs/configuration/audit-log-export). Du kan også lese dem via API-et med en API-nøkkel som har **Read Audit Log**, og lagre dem der du trenger dem. Se [OneUptime API-referanse](/docs/api-reference/api-reference).
 
@@ -150,6 +150,8 @@ Revisjonslogging er av fra start og registrerer ingenting fra før den ble slåt
 
 :::details En endring mangler i revisjonsloggen
 Sjekk at ressursen står under [Hva som registreres](#hva-som-registreres), og at endringen ble gjort etter at revisjonslogging ble slått på. En endring OneUptime selv gjorde, registreres bare med **Lagre systemhendelser** slått på.
+
+Når du hoster selv, beholdes en oppføring ClickHouse ikke kunne lagre, til en hovedadministrator prøver den på nytt: Den første siden i OneUptime-tilstand, i Admin Dashboard, sier hvor mange det er, og tilbyr å prøve dem på nytt. Se [Når oppføringer i revisjonsloggen ikke kunne lagres](/docs/self-hosted/architecture#når-oppføringer-i-revisjonsloggen-ikke-kunne-lagres).
 :::
 
 ## Neste steg

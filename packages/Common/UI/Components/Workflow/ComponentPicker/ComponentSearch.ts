@@ -349,6 +349,23 @@ export const COMPONENT_KEYWORDS: Readonly<
   [ComponentID.TextToJson]: ["parse", "deserialize", "convert", "string"],
   [ComponentID.MergeJson]: ["combine", "join", "object"],
   [ComponentID.Sleep]: ["wait", "delay", "pause", "timer", "later"],
+  [ComponentID.RequestApproval]: [
+    "approve",
+    "human",
+    "hitl",
+    "gate",
+    "review",
+    "signoff",
+    "inbox",
+  ],
+  [ComponentID.VerifyProductionHealth]: [
+    "canary",
+    "regression",
+    "rollback",
+    "latency",
+    "p99",
+    "burnrate",
+  ],
   [ComponentID.WorkflowRun]: [
     "run",
     "call",

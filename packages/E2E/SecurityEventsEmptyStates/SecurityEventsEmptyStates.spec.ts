@@ -16,6 +16,7 @@ import {
 import { SECURITY_LOG_LINE_CHECK_PATH } from "Common/Types/SecurityEvent/SecurityLogLineCheck";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { drawnTextOf, heardTextOf } from "../SuiteHelpers/QuietDash";
@@ -151,6 +152,12 @@ const PROVIDERS: ReadonlyArray<Provider> = [
     docsSlug: "crowdsec",
   },
   {
+    value: "neuvector",
+    title: "NeuVector",
+    category: "EDR / XDR",
+    docsSlug: "neuvector",
+  },
+  {
     value: "google-secops",
     title: "Google SecOps",
     category: "SIEM",
@@ -192,7 +199,7 @@ const DOCS_STUB_HTML: string = `<!doctype html><html><head><meta charset="utf-8"
 
 const CONNECTIONS_HEADING: string = "No security event connections yet";
 const CONNECTIONS_DESCRIPTION: string =
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.";
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.";
 // PermissionGate's sentence for a member who holds Security Viewer only.
 const CREATE_DISABLED_REASON: string =
   "You do not have permission to create this Security Event Connection. You need one of these roles: Project Owner, Project Admin, Security Admin.";
@@ -207,7 +214,8 @@ const EVENTS_DESCRIPTION: string =
   "Events show up here as soon as a source starts sending.";
 const INGEST_METHOD: string = "POST";
 const INGEST_PATH: string = "/security-events/v1/ingest";
-const CATEGORIES_LINE: string = "SIEM · EDR / XDR · Cloud security · Identity";
+const CATEGORIES_LINE: string =
+  "SIEM · EDR / XDR · Cloud security · Network security · Identity";
 
 interface WayIn {
   id: string;
@@ -648,19 +656,6 @@ async function screenshot(
   });
 }
 
-// A bounding box in document coordinates (independent of scroll).
-async function documentBox(locator: Locator): Promise<Box> {
-  return locator.evaluate((element: Element): Box => {
-    const rect: DOMRect = element.getBoundingClientRect();
-    return {
-      x: rect.left + window.scrollX,
-      y: rect.top + window.scrollY,
-      width: rect.width,
-      height: rect.height,
-    };
-  });
-}
-
 // A bounding box in viewport coordinates, for clips and mouse positions.
 async function viewportBox(locator: Locator): Promise<Box> {
   return locator.evaluate((element: Element): Box => {
@@ -683,8 +678,10 @@ async function expectAbove(
   lower: Locator,
   message: string,
 ): Promise<void> {
-  const upperBox: Box = await documentBox(upper);
-  const lowerBox: Box = await documentBox(lower);
+  const [upperBox, lowerBox] = (await boxesInOneFrame([upper, lower])) as [
+    FrameBox,
+    FrameBox,
+  ];
   expect(upperBox.y + upperBox.height, message).toBeLessThanOrEqual(
     lowerBox.y + 1,
   );
@@ -695,8 +692,10 @@ async function expectInside(
   outer: Locator,
   message: string,
 ): Promise<void> {
-  const innerBox: Box = await documentBox(inner);
-  const outerBox: Box = await documentBox(outer);
+  const [innerBox, outerBox] = (await boxesInOneFrame([inner, outer])) as [
+    FrameBox,
+    FrameBox,
+  ];
   expect(innerBox.x, `${message}: left edge`).toBeGreaterThanOrEqual(
     outerBox.x - 1,
   );
@@ -950,6 +949,39 @@ function requirementsSection(page: Page): Locator {
   return page.locator(`#${CONNECTIONS_ID}-requirements`);
 }
 
+/*
+ * The category filters between the products' heading and their tiles
+ * (#13161): All, then each category in the catalog's order, each a toggle
+ * button with how many products it holds.
+ */
+const CATEGORIES: ReadonlyArray<string> = [
+  "SIEM",
+  "EDR / XDR",
+  "Cloud security",
+  "Network security",
+  "Identity",
+];
+
+function categoryFilters(page: Page): Locator {
+  return providersSection(page)
+    .getByRole("group", { name: "Filter by category", exact: true })
+    .getByRole("button");
+}
+
+// Each filter as focusedStop reads it: its words, then its count ("button:SIEM4").
+function categoryFilterStops(): Array<string> {
+  return [
+    `button:All${PROVIDERS.length}`,
+    ...CATEGORIES.map((category: string): string => {
+      const count: number = PROVIDERS.filter((item: Provider): boolean => {
+        return item.category === category;
+      }).length;
+
+      return `button:${category}${count}`;
+    }),
+  ];
+}
+
 function tiles(page: Page): Locator {
   return connectionsEmptyState(page).locator(
     `li[data-testid^='${CONNECTIONS_ID}-provider-']`,
@@ -979,7 +1011,7 @@ function tileCategory(page: Page, item: Provider): Locator {
  * name block and, where the member can connect, the plus at the end.
  */
 function tileBadge(page: Page, item: Provider): Locator {
-  return tile(page, item).locator(":scope > [data-provider-logo]");
+  return tile(page, item).locator("[data-provider-logo]");
 }
 
 // The badge's one drawing: the mark, or the icon that stands in for it.
@@ -988,7 +1020,7 @@ function tileMark(page: Page, item: Provider): Locator {
 }
 
 function tilePlus(page: Page, item: Provider): Locator {
-  return tile(page, item).locator(":scope > div").nth(1).locator("svg");
+  return tile(page, item).locator("[data-provider-plus] svg");
 }
 
 // Whether a drawing has shapes and takes room: a mark that did not arrive draws nothing.
@@ -1085,10 +1117,10 @@ async function tileSpot(
       return centre(element.querySelector("[id$='-category']"));
     }
     if (where === "badge") {
-      return centre(element.children[0] || null);
+      return centre(element.querySelector("[data-provider-logo]"));
     }
     if (where === "plus") {
-      return centre(element.children[2] || null);
+      return centre(element.querySelector("[data-provider-plus]"));
     }
     if (where === "name") {
       return centre(
@@ -1334,8 +1366,10 @@ async function spotOnWayIn(
   id: string,
   target: Locator,
 ): Promise<Point> {
-  const cardBox: Box = await viewportBox(wayInCard(page, id));
-  const box: Box = await viewportBox(target);
+  const [cardBox, box] = (await boxesInOneFrame([
+    wayInCard(page, id),
+    target,
+  ])) as [FrameBox, FrameBox];
   return {
     x: box.x + box.width / 2 - cardBox.x,
     y: box.y + box.height / 2 - cardBox.y,
@@ -1477,7 +1511,6 @@ test.describe("connections empty state", () => {
 
     const badge: Locator = root.locator("div[aria-hidden='true']").first();
     await expect(badge).toHaveClass(/bg-indigo-50/);
-    const rootCentre: number = centreX(await documentBox(root));
     const centred: Array<[string, Locator]> = [
       ["badge", badge],
       ["heading", root.getByRole("heading", { level: 3 })],
@@ -1485,9 +1518,17 @@ test.describe("connections empty state", () => {
       ["Add connection", heroAddConnection(page)],
       ["table card", connectionsCard(page)],
     ];
-    for (const [label, locator] of centred) {
+    const [rootBox, ...centredBoxes] = await boxesInOneFrame([
+      root,
+      ...centred.map((entry: [string, Locator]): Locator => {
+        return entry[1];
+      }),
+    ]);
+    const rootCentre: number = centreX(rootBox!);
+    for (let index: number = 0; index < centred.length; index++) {
+      const label: string = centred[index]![0];
       expect(
-        Math.abs(centreX(await documentBox(locator)) - rootCentre),
+        Math.abs(centreX(centredBoxes[index]!) - rootCentre),
         `${label} centred on the empty state`,
       ).toBeLessThanOrEqual(2);
     }
@@ -1592,12 +1633,11 @@ test.describe("connections empty state", () => {
   }) => {
     await openConnections(page);
 
-    // Same children on every tile: the logo, the name block, the plus.
+    // Same children on every tile: top bar (logo + plus), title/category, description, footer.
     const shapes: Array<string> = await tileShapes(page);
     expect(shapes).toHaveLength(PROVIDERS.length);
     expect(new Set(shapes).size, shapes.join("\n")).toBe(1);
-    expect(shapes[0]).toContain("[1svg] + DIV");
-    expect(await tile(page, SENTINEL).locator(":scope > div").count()).toBe(2);
+    expect(await tile(page, SENTINEL).locator(":scope > *").count()).toBe(4);
     await expect(tileBadge(page, SENTINEL)).toHaveCount(1);
 
     /*
@@ -1888,12 +1928,10 @@ test.describe("connections: your logs and your SIEM", () => {
     );
 
     // Its label beside the dropdown, and what it is for on one line under them.
-    const label: Box = await documentBox(
+    const [label, dropdown] = (await boxesInOneFrame([
       caseSeverityRow(page).getByText("Open cases from", { exact: true }),
-    );
-    const dropdown: Box = await documentBox(
       page.getByTestId("security-logs-case-severity"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(dropdown.x).toBeGreaterThan(label.x + label.width);
     expect(
       Math.abs(label.y + label.height / 2 - (dropdown.y + dropdown.height / 2)),
@@ -2491,12 +2529,10 @@ test.describe("connections: your logs and your SIEM", () => {
         `${width}: the table scrolls sideways`,
       ).toBeLessThanOrEqual(1);
       for (let index: number = 0; index < 3; index++) {
-        const status: Box = await documentBox(
+        const [status, actions] = (await boxesInOneFrame([
           rows.nth(index).locator("td").nth(2).locator(":scope > *").first(),
-        );
-        const actions: Box = await documentBox(
           rows.nth(index).getByTestId("row-actions"),
-        );
+        ])) as [FrameBox, FrameBox];
         expect(
           status.x + status.width,
           `${width}: row ${index + 1}'s status runs under its actions`,
@@ -2563,12 +2599,10 @@ test.describe("connections: your logs and your SIEM", () => {
         "Google SecOps · Alerts only",
       ]);
       const okta: Locator = rows.filter({ hasText: "Okta production" });
-      const name: Box = await documentBox(
+      const [name, provider] = (await boxesInOneFrame([
         okta.getByTestId("security-list-name"),
-      );
-      const provider: Box = await documentBox(
         okta.getByTestId("security-event-connection-provider"),
-      );
+      ])) as [FrameBox, FrameBox];
       expect(provider.y).toBeGreaterThanOrEqual(name.y + name.height - 1);
       expect(Math.abs(provider.x - name.x)).toBeLessThanOrEqual(1);
 
@@ -3517,11 +3551,11 @@ test.describe("connections: your logs and your SIEM", () => {
     await expect(examplesTrigger(page)).toHaveAccessibleName("Try an example");
 
     // The menu's trigger ends the label's row, level with the label.
-    const label: Box = await documentBox(
+    const [label, trigger, box] = (await boxesInOneFrame([
       lineCheck(page).getByText("Log line", { exact: true }),
-    );
-    const trigger: Box = await documentBox(examplesTrigger(page));
-    const box: Box = await documentBox(input);
+      examplesTrigger(page),
+      input,
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(
       Math.abs(trigger.x + trigger.width - (box.x + box.width)),
     ).toBeLessThanOrEqual(6);
@@ -3538,8 +3572,10 @@ test.describe("connections: your logs and your SIEM", () => {
     expect(await menuItemHeights(menu)).toHaveLength(1);
 
     // It hangs from the trigger's right edge, under it, on screen.
-    const menuBox: Box = await viewportBox(menu);
-    const triggerOnScreen: Box = await viewportBox(examplesTrigger(page));
+    const [menuBox, triggerOnScreen] = (await boxesInOneFrame([
+      menu,
+      examplesTrigger(page),
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(
         menuBox.x + menuBox.width - (triggerOnScreen.x + triggerOnScreen.width),
@@ -3811,13 +3847,17 @@ test.describe("connections empty state accessibility", () => {
         `${item.title} Setup guide (opens in a new tab)`,
       );
 
-      // Decoration stays out of the accessibility tree.
+      /*
+       * Decoration stays out of the accessibility tree: the badge, and the
+       * plus beside it on the tile's top row (#13161) - not the name block
+       * under them, which holds the tile's button.
+       */
       await expect(tileBadge(page, item)).toHaveAttribute(
         "aria-hidden",
         "true",
       );
       await expect(
-        tile(page, item).locator(":scope > div").nth(1),
+        tile(page, item).locator("[data-provider-plus]"),
       ).toHaveAttribute("aria-hidden", "true");
 
       // The two controls are siblings, never one inside the other.
@@ -3839,7 +3879,9 @@ test.describe("connections empty state accessibility", () => {
     await heroAddConnection(page).focus();
     expect(await focusedStop(page)).toBe("button:Add connection");
 
-    const expected: Array<string> = [];
+    // The category filters above the tiles come first (#13161).
+    const filters: Array<string> = categoryFilterStops();
+    const expected: Array<string> = [...filters];
     for (const item of PROVIDERS) {
       expected.push(`tile:${item.value}`, `link:${docsUrl(item)}`);
     }
@@ -3851,8 +3893,14 @@ test.describe("connections empty state accessibility", () => {
     }
     expect(visited).toEqual(expected);
 
-    // And back: the first tile's Shift+Tab lands on the hero button.
+    /*
+     * And back: the first tile's Shift+Tab lands on the last filter, and
+     * the first filter's on the hero button.
+     */
     await tileButton(page, SENTINEL).focus();
+    await page.keyboard.press("Shift+Tab");
+    expect(await focusedStop(page)).toBe(filters[filters.length - 1]);
+    await categoryFilters(page).first().focus();
     await page.keyboard.press("Shift+Tab");
     expect(await focusedStop(page)).toBe("button:Add connection");
   });
@@ -3868,7 +3916,8 @@ test.describe("connections empty state accessibility", () => {
       expect(await overlayRing(tileButton(page, item))).toBe("none");
     }
 
-    await heroAddConnection(page).focus();
+    // The keyboard arrives from the last category filter above the tiles (#13161).
+    await categoryFilters(page).last().focus();
     await page.keyboard.press("Tab");
     await expect(tileButton(page, SENTINEL)).toBeFocused();
     /*
@@ -4025,10 +4074,10 @@ test.describe("connections empty state actions", () => {
     );
 
     // The chosen card is on screen when the dialog opens, no scrolling.
-    const content: Box = await viewportBox(
+    const [content, chosen] = (await boxesInOneFrame([
       addConnectionDialog(page).getByTestId("modal-content"),
-    );
-    const chosen: Box = await viewportBox(providerOption(page, CROWDSTRIKE));
+      providerOption(page, CROWDSTRIKE),
+    ])) as [FrameBox, FrameBox];
     expect(chosen.y).toBeGreaterThanOrEqual(content.y);
     expect(chosen.y + chosen.height).toBeLessThanOrEqual(
       content.y + content.height,
@@ -4080,8 +4129,10 @@ test.describe("connections empty state actions", () => {
       // The link is raised above the tile's overlay.
       const link: Locator = guideLink(page, item);
       await tile(page, item).scrollIntoViewIfNeeded();
-      const linkBox: Box = await viewportBox(link);
-      const tileBox: Box = await viewportBox(tile(page, item));
+      const [linkBox, tileBox] = (await boxesInOneFrame([
+        link,
+        tile(page, item),
+      ])) as [FrameBox, FrameBox];
       expect(
         await hitAt(page, item, {
           x: linkBox.x + linkBox.width / 2 - tileBox.x,
@@ -4185,7 +4236,7 @@ test.describe("connections empty state actions", () => {
  * or a row of unequal tiles.
  */
 test.describe("connections empty state layout", () => {
-  test("1440: four tiles a row, the last row what is left, one size, every name on one line", async ({
+  test("1440: three tiles a row, the last row what is left, one size per row, every name on one line", async ({
     page,
   }: {
     page: Page;
@@ -4199,7 +4250,7 @@ test.describe("connections empty state layout", () => {
       rows.map((row: Array<TileLayout>): number => {
         return row.length;
       }),
-    ).toEqual(rowLengths(PROVIDERS.length, 4));
+    ).toEqual(rowLengths(PROVIDERS.length, 3));
     // Row-major, in catalog order.
     expect(
       rows.flat().map((layout: TileLayout): string => {
@@ -4212,17 +4263,22 @@ test.describe("connections empty state layout", () => {
     );
 
     const first: TileLayout = layouts[0] as TileLayout;
-    for (const layout of layouts) {
-      expect(
-        Math.abs(layout.box.height - first.box.height),
-        `${layout.provider} height`,
-      ).toBeLessThanOrEqual(1);
-      expect(
-        Math.abs(layout.box.width - first.box.width),
-        `${layout.provider} width`,
-      ).toBeLessThanOrEqual(1);
-      expect(layout.nameLines, `${layout.provider} name lines`).toBe(1);
-      expect(layout.nameClipped, `${layout.provider} name clipped`).toBe(false);
+    for (const row of rows) {
+      const rowHeight: number = (row[0] as TileLayout).box.height;
+      for (const layout of row) {
+        expect(
+          Math.abs(layout.box.height - rowHeight),
+          `${layout.provider} height in row`,
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(layout.box.width - first.box.width),
+          `${layout.provider} width`,
+        ).toBeLessThanOrEqual(1);
+        expect(layout.nameLines, `${layout.provider} name lines`).toBe(1);
+        expect(layout.nameClipped, `${layout.provider} name clipped`).toBe(
+          false,
+        );
+      }
     }
 
     // The grid spans the empty state's content box, inside the card.
@@ -4232,16 +4288,15 @@ test.describe("connections empty state layout", () => {
       "providers",
     );
     // The two requirements sit side by side.
-    const needs: Array<Box> = [];
-    for (const requirement of REQUIREMENTS) {
-      needs.push(
-        await documentBox(
-          page.getByTestId(`${CONNECTIONS_ID}-requirement-${requirement.id}`),
-        ),
-      );
-    }
+    const needs: Array<FrameBox> = await boxesInOneFrame(
+      REQUIREMENTS.map((requirement: { id: string }): Locator => {
+        return page.getByTestId(
+          `${CONNECTIONS_ID}-requirement-${requirement.id}`,
+        );
+      }),
+    );
     expect(
-      Math.abs((needs[0] as Box).y - (needs[1] as Box).y),
+      Math.abs((needs[0] as FrameBox).y - (needs[1] as FrameBox).y),
     ).toBeLessThanOrEqual(1);
 
     await screenshot(page, "connections-desktop");
@@ -4254,7 +4309,7 @@ test.describe("connections empty state layout", () => {
     screenshot?: string;
     fullPage?: boolean;
   }> = [
-    { width: 1280, height: 900, columns: 4 },
+    { width: 1280, height: 900, columns: 3 },
     { width: 1024, height: 900, columns: 2 },
     {
       width: 768,
@@ -4317,13 +4372,12 @@ test.describe("connections empty state layout", () => {
       expect(tableScroll, "table scrolls sideways").toBeLessThanOrEqual(1);
 
       // The header stays centred on the card.
-      const rootCentre: number = centreX(
-        await documentBox(connectionsEmptyState(page)),
-      );
+      const [emptyStateBox, addConnectionBox] = (await boxesInOneFrame([
+        connectionsEmptyState(page),
+        heroAddConnection(page),
+      ])) as [FrameBox, FrameBox];
       expect(
-        Math.abs(
-          centreX(await documentBox(heroAddConnection(page))) - rootCentre,
-        ),
+        Math.abs(centreX(addConnectionBox) - centreX(emptyStateBox)),
       ).toBeLessThanOrEqual(2);
 
       if (layout.screenshot) {
@@ -4349,7 +4403,7 @@ test.describe("connections empty state layout", () => {
    * narrowed the column, or made names wrap early, still fails here; a
    * rendering difference of a few pixels does not.
    */
-  test("1280: a name wraps only when it is wider than its column, and Splunk Enterprise Security does", async ({
+  test("1280: every product name fits cleanly on one line without clipping", async ({
     page,
   }: {
     page: Page;
@@ -4358,43 +4412,16 @@ test.describe("connections empty state layout", () => {
     const layouts: Array<TileLayout> = await tileLayouts(page);
     const fits: Array<NameFit> = await nameFits(page);
 
-    expect(
-      layouts.find((layout: TileLayout): boolean => {
-        return layout.provider === SPLUNK.value;
-      })?.nameLines,
-    ).toBe(2);
-
     for (const layout of layouts) {
       const fit: NameFit | undefined = fits.find((item: NameFit): boolean => {
         return item.provider === layout.provider;
       });
       expect(fit, `${layout.provider} measured`).toBeDefined();
       expect(layout.nameClipped, `${layout.provider} name clipped`).toBe(false);
-      expect(
-        layout.nameLines,
-        `${layout.provider} name lines`,
-      ).toBeLessThanOrEqual(2);
-
-      // Sub-pixel rounding makes a name within half a pixel of the edge a coin toss.
-      if (Math.abs(fit!.textWidth - fit!.columnWidth) < 0.5) {
-        continue;
-      }
-
-      expect(
-        layout.nameLines > 1,
-        `${layout.provider}: ${fit!.textWidth.toFixed(1)}px of text in a ${fit!.columnWidth.toFixed(1)}px column`,
-      ).toBe(fit!.textWidth > fit!.columnWidth);
+      expect(layout.nameLines, `${layout.provider} name lines`).toBe(1);
     }
   });
 
-  /*
-   * A row of tiles is as tall as its tallest: at 1280 Splunk Enterprise
-   * Security's name takes two lines. A tile with a one-line name in that row
-   * used to share the spare height between its two rows - its name sat
-   * lower than its neighbours' and its plus dropped below its mark. Each
-   * tile keeps its rows at its top, so a row reads as one line of marks over
-   * one line of names.
-   */
   test("1280: every row of tiles lines up - names on one line, each plus level with its mark", async ({
     page,
   }: {
@@ -4425,9 +4452,11 @@ test.describe("connections empty state layout", () => {
             "[data-provider-tile]",
           ) as HTMLElement;
           const mark: Element = element.querySelector(
-            ":scope > [data-provider-logo]",
+            "[data-provider-logo]",
           ) as Element;
-          const plus: Element = element.children[2] as Element;
+          const plus: Element = element.querySelector(
+            "[data-provider-plus]",
+          ) as Element;
 
           return {
             provider: element.getAttribute("data-testid") || "",
@@ -4451,20 +4480,6 @@ test.describe("connections empty state layout", () => {
       const top: number = Math.round(line.top);
       rows.set(top, [...(rows.get(top) || []), line]);
     }
-
-    // A row holds a two-line name beside one-line names, so this is not vacuous.
-    expect(
-      Array.from(rows.values()).some((row: Array<TileLine>): boolean => {
-        return (
-          row.some((line: TileLine): boolean => {
-            return line.nameLines === 2;
-          }) &&
-          row.some((line: TileLine): boolean => {
-            return line.nameLines === 1;
-          })
-        );
-      }),
-    ).toBe(true);
 
     for (const row of Array.from(rows.values())) {
       const first: TileLine = row[0] as TileLine;
@@ -4505,15 +4520,17 @@ test.describe("connections empty state layout", () => {
     }, each sentence with room to read`, async ({ page }: { page: Page }) => {
       await openConnections(page, { width: layout.width, height: 1000 });
 
-      const boxes: Array<Box> = [];
-      for (const requirement of REQUIREMENTS) {
-        boxes.push(
-          await documentBox(
-            page.getByTestId(`${CONNECTIONS_ID}-requirement-${requirement.id}`),
-          ),
-        );
-      }
-      const [first, second] = boxes as [Box, Box];
+      const [listBox, ...boxes] = await boxesInOneFrame([
+        requirementsSection(page).getByRole("list", {
+          name: "What you'll need",
+        }),
+        ...REQUIREMENTS.map((requirement: { id: string }): Locator => {
+          return page.getByTestId(
+            `${CONNECTIONS_ID}-requirement-${requirement.id}`,
+          );
+        }),
+      ]);
+      const [first, second] = boxes as [FrameBox, FrameBox];
 
       if (layout.sideBySide) {
         expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(1);
@@ -4524,13 +4541,7 @@ test.describe("connections empty state layout", () => {
       }
 
       // Never squeezed: each requirement is at least 18rem, or the card's width.
-      const listWidth: number = (
-        await documentBox(
-          requirementsSection(page).getByRole("list", {
-            name: "What you'll need",
-          }),
-        )
-      ).width;
+      const listWidth: number = listBox!.width;
       for (const box of boxes) {
         expect(box.width).toBeGreaterThanOrEqual(Math.min(288, listWidth) - 1);
       }
@@ -4577,11 +4588,12 @@ test.describe("connections empty state for a viewer", () => {
     await expectAbove(heroAddConnection(page), reason, "button above reason");
     await expectAbove(reason, providersSection(page), "reason above tiles");
     // Centred under the button, like the rest of the header.
+    const [reasonBox, emptyStateBox] = (await boxesInOneFrame([
+      reason,
+      connectionsEmptyState(page),
+    ])) as [FrameBox, FrameBox];
     expect(
-      Math.abs(
-        centreX(await documentBox(reason)) -
-          centreX(await documentBox(connectionsEmptyState(page))),
-      ),
+      Math.abs(centreX(reasonBox) - centreX(emptyStateBox)),
     ).toBeLessThanOrEqual(2);
 
     await expect(
@@ -4593,23 +4605,25 @@ test.describe("connections empty state for a viewer", () => {
       connectionsEmptyState(page).getByText("Pick a product to connect"),
     ).toHaveCount(0);
 
-    // Static tiles: no buttons, no plus, the same shape as each other.
+    // Static tiles: no connect buttons, no plus, the same shape as each other.
     await expect(page.locator("[data-provider-tile]")).toHaveCount(0);
-    await expect(providersSection(page).getByRole("button")).toHaveCount(0);
+    await expect(tiles(page).getByRole("button")).toHaveCount(0);
     await expect(tiles(page)).toHaveCount(PROVIDERS.length);
     const shapes: Array<string> = await tileShapes(page);
     expect(new Set(shapes).size, shapes.join("\n")).toBe(1);
     for (const item of PROVIDERS) {
-      // The logo and the name block: no plus.
-      await expect(tile(page, item).locator(":scope > div")).toHaveCount(1);
+      await expect(
+        tile(page, item).locator("[data-provider-plus]"),
+      ).toHaveCount(0);
       await expect(tileBadge(page, item)).toHaveCount(1);
       /*
-       * The tile's only drawings: the mark in its badge (or the icon a
-       * brand's rules put there) and the guide's external-link icon.
+       * The tile's drawings: the mark in its badge (or the icon a brand's
+       * rules put there), the delivery mode icon, and the guide's
+       * external-link icon.
        */
       await expect(tileMark(page, item)).toHaveCount(1);
       await expect(guideLink(page, item).locator("svg")).toHaveCount(1);
-      await expect(tile(page, item).locator("svg")).toHaveCount(2);
+      await expect(tile(page, item).locator("svg")).toHaveCount(3);
       await expect(tile(page, item).locator("p").first()).toHaveText(
         item.title,
       );
@@ -4889,9 +4903,11 @@ test.describe("security events empty state", () => {
     await expect(
       listCard.getByRole("heading", { name: "Filters", exact: true }),
     ).toHaveCount(0);
-    expect(centreX(await documentBox(filters))).toBeLessThan(
-      (await documentBox(listCard)).x,
-    );
+    const [filtersBox, listBox] = (await boxesInOneFrame([
+      filters,
+      listCard,
+    ])) as [FrameBox, FrameBox];
+    expect(centreX(filtersBox)).toBeLessThan(listBox.x);
     // From md up the sidebar always shows, so there is nothing to unfold.
     await expect(filtersToggle(page)).toBeHidden();
 
@@ -4903,14 +4919,22 @@ test.describe("security events empty state", () => {
     );
     const badge: Locator = root.locator(":scope > div[aria-hidden='true']");
     await expect(badge).toHaveCount(1);
-    const listCentre: number = centreX(await documentBox(listCard));
-    for (const [label, locator] of [
+    const centredOnList: Array<[string, Locator]> = [
       ["badge", badge],
       ["heading", root.getByRole("heading", { level: 3 })],
       ["description", page.getByTestId(`${EVENTS_ID}-description`)],
-    ] as Array<[string, Locator]>) {
+    ];
+    const [listCardBox, ...centredBoxes] = await boxesInOneFrame([
+      listCard,
+      ...centredOnList.map((entry: [string, Locator]): Locator => {
+        return entry[1];
+      }),
+    ]);
+    const listCentre: number = centreX(listCardBox!);
+    for (let index: number = 0; index < centredOnList.length; index++) {
+      const label: string = centredOnList[index]![0];
       expect(
-        Math.abs(centreX(await documentBox(locator)) - listCentre),
+        Math.abs(centreX(centredBoxes[index]!) - listCentre),
         `${label} centred on the list card`,
       ).toBeLessThanOrEqual(2);
     }
@@ -4978,18 +5002,20 @@ test.describe("security events empty state", () => {
       (await setupGuideButton(page).getAttribute("class")) || "",
     ];
     expect(new Set(actionClasses).size).toBe(1);
-    const logs: Box = await documentBox(wayInCard(page, "logs"));
-    const send: Box = await documentBox(wayInCard(page, "send"));
-    const connect: Box = await documentBox(wayInCard(page, "connect"));
+    const [logs, send, connect, setupGuide, connectAction] =
+      (await boxesInOneFrame([
+        wayInCard(page, "logs"),
+        wayInCard(page, "send"),
+        wayInCard(page, "connect"),
+        setupGuideButton(page),
+        connectButton(page),
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
     expect(Math.abs(send.y - connect.y), "side by side").toBeLessThanOrEqual(1);
     expect(connect.x + connect.width).toBeLessThanOrEqual(send.x);
     expect(Math.abs(send.height - connect.height)).toBeLessThanOrEqual(1);
     expect(Math.abs(send.width - connect.width)).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(
-        (await documentBox(setupGuideButton(page))).y -
-          (await documentBox(connectButton(page))).y,
-      ),
+      Math.abs(setupGuide.y - connectAction.y),
       "actions level",
     ).toBeLessThanOrEqual(1);
     // Your logs leads: the whole first row, above the two and as wide as both.
@@ -5228,10 +5254,10 @@ test.describe("security events empty state", () => {
     await expect(yourLogsButton(page)).toHaveText(LOGS_OPEN_ACTION);
     await expect(logs.getByRole("button")).toHaveCount(1);
     // The On pill sits beside the title, on its line.
-    const title: Box = await documentBox(logs.getByRole("heading"));
-    const pill: Box = await documentBox(
+    const [title, pill] = (await boxesInOneFrame([
+      logs.getByRole("heading"),
       page.getByTestId(`${EVENTS_ID}-logs-on`),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(title.y + title.height / 2 - (pill.y + pill.height / 2)),
       "pill on the title's line",
@@ -5278,12 +5304,12 @@ test.describe("security events empty state", () => {
     await expect(yourLogsButton(page)).toHaveText(LOGS_OPEN_ACTION);
 
     // Under the status, inside the card, above its one action.
-    const status: Box = await documentBox(
+    const [status, said, action, card] = (await boxesInOneFrame([
       page.getByTestId(`${EVENTS_ID}-logs-status`),
-    );
-    const said: Box = await documentBox(failure);
-    const action: Box = await documentBox(yourLogsButton(page));
-    const card: Box = await documentBox(logs);
+      failure,
+      yourLogsButton(page),
+      logs,
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(said.y).toBeGreaterThanOrEqual(status.y + status.height);
     expect(action.y).toBeGreaterThanOrEqual(said.y + said.height);
@@ -5405,11 +5431,14 @@ test.describe("security events empty state", () => {
     await expect(filtersToggle(page)).toBeHidden();
     const sidebar: Locator = await filtersSidebar(page);
     await expect(sidebar).toBeVisible();
-    const sidebarBox: Box = await documentBox(sidebar);
+    const [sidebarBox, listCardBox] = (await boxesInOneFrame([
+      sidebar,
+      listCard,
+    ])) as [FrameBox, FrameBox];
     expect(
       sidebarBox.x + sidebarBox.width,
       "filters to the left of the list",
-    ).toBeLessThanOrEqual((await documentBox(listCard)).x);
+    ).toBeLessThanOrEqual(listCardBox.x);
 
     for (const way of WAYS_IN) {
       await expectInside(wayInCard(page, way.id), listCard, way.title);
@@ -5428,8 +5457,11 @@ test.describe("security events empty state", () => {
     expect(listScroll, "list card scrolls sideways").toBeLessThanOrEqual(1);
 
     // Side by side or stacked, but never overlapping, and the same width.
-    const send: Box = await documentBox(wayInCard(page, "send"));
-    const connect: Box = await documentBox(wayInCard(page, "connect"));
+    const [send, connect, logs] = (await boxesInOneFrame([
+      wayInCard(page, "send"),
+      wayInCard(page, "connect"),
+      wayInCard(page, "logs"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     const sideBySide: boolean = Math.abs(send.y - connect.y) <= 1;
     if (sideBySide) {
       expect(connect.x + connect.width).toBeLessThanOrEqual(send.x);
@@ -5438,7 +5470,6 @@ test.describe("security events empty state", () => {
     }
     expect(Math.abs(send.width - connect.width)).toBeLessThanOrEqual(1);
     // Your logs leads above them, never beside one with a hole by the other.
-    const logs: Box = await documentBox(wayInCard(page, "logs"));
     expect(logs.y + logs.height).toBeLessThanOrEqual(
       Math.min(connect.y, send.y),
     );
@@ -5470,9 +5501,18 @@ test.describe("security events empty state", () => {
     const sidebar: Locator = await filtersSidebar(page);
     await expect(sidebar).toBeHidden();
 
-    // The list card is the main area's whole width, most of the phone's.
-    const list: Box = await documentBox(listCard);
-    const main: Box = await documentBox(eventsMainArea(page));
+    /*
+     * The list card is the main area's whole width, most of the phone's.
+     * The page's own box is read in the frame too: it sits at minus the
+     * scroll, so the list less it is where the list is in the document.
+     */
+    const heading: Locator = root.getByRole("heading", { level: 3 });
+    const [list, main, headingBox, pageBox] = (await boxesInOneFrame([
+      listCard,
+      eventsMainArea(page),
+      heading,
+      page.locator("html"),
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
     expect(
       Math.abs(list.x - main.x),
       "list starts where the row does",
@@ -5484,7 +5524,7 @@ test.describe("security events empty state", () => {
     expect(list.width, "list not squeezed by the sidebar").toBeGreaterThan(
       width - 80,
     );
-    expect(list.x + list.width).toBeLessThanOrEqual(width);
+    expect(list.x - pageBox.x + list.width).toBeLessThanOrEqual(width);
     const listScroll: number = await listCard.evaluate(
       (element: Element): number => {
         return element.scrollWidth - element.clientWidth;
@@ -5493,7 +5533,6 @@ test.describe("security events empty state", () => {
     expect(listScroll, "list card scrolls sideways").toBeLessThanOrEqual(1);
 
     // The header reads normally: a one-line heading, centred on the card.
-    const heading: Locator = root.getByRole("heading", { level: 3 });
     const headingLines: number = await heading.evaluate(
       (element: Element): number => {
         return Math.round(
@@ -5504,14 +5543,16 @@ test.describe("security events empty state", () => {
     );
     expect(headingLines, "heading lines").toBe(1);
     expect(
-      Math.abs(centreX(await documentBox(heading)) - centreX(list)),
+      Math.abs(centreX(headingBox) - centreX(list)),
       "heading centred on the list card",
     ).toBeLessThanOrEqual(2);
 
     // The three cards stack, in order, each the list's width less its gutters.
-    const logs: Box = await documentBox(wayInCard(page, "logs"));
-    const send: Box = await documentBox(wayInCard(page, "send"));
-    const connect: Box = await documentBox(wayInCard(page, "connect"));
+    const [logs, send, connect] = (await boxesInOneFrame([
+      wayInCard(page, "logs"),
+      wayInCard(page, "send"),
+      wayInCard(page, "connect"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(logs.y + logs.height, "Your logs first").toBeLessThanOrEqual(
       connect.y,
     );
@@ -5530,10 +5571,10 @@ test.describe("security events empty state", () => {
       await expectInside(card, listCard, way.title);
       await expectInside(card.getByRole("button"), card, `${way.title} action`);
       // The title stays beside its badge instead of wrapping under it.
-      const badge: Box = await documentBox(
+      const [badge, title] = (await boxesInOneFrame([
         card.locator("div[aria-hidden='true']").first(),
-      );
-      const title: Box = await documentBox(card.getByRole("heading"));
+        card.getByRole("heading"),
+      ])) as [FrameBox, FrameBox];
       expect(
         Math.abs(title.y + title.height / 2 - (badge.y + badge.height / 2)),
         `${way.title} title beside its badge`,
@@ -5553,13 +5594,16 @@ test.describe("security events empty state", () => {
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(sidebar).toBeVisible();
     await expectAbove(sidebar, listCard, "filters above the list");
-    const sidebarBox: Box = await documentBox(sidebar);
+    const [sidebarBox, unfoldedListBox] = (await boxesInOneFrame([
+      sidebar,
+      listCard,
+    ])) as [FrameBox, FrameBox];
     expect(
       Math.abs(sidebarBox.width - main.width),
       "filters as wide as the list",
     ).toBeLessThanOrEqual(1);
     expect(
-      Math.abs((await documentBox(listCard)).width - list.width),
+      Math.abs(unfoldedListBox.width - list.width),
       "list keeps its width",
     ).toBeLessThanOrEqual(1);
     await expect(root).toBeVisible();

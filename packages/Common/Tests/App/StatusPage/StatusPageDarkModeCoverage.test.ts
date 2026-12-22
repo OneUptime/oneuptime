@@ -93,9 +93,7 @@ const FILES: Array<string> = [
  * this list needs one.
  */
 const SAME_IN_BOTH_THEMES: Array<string> = [
-  // A mid-tone indigo focus ring, drawn on the logo and the header links.
-  "focus-visible:outline-indigo-500",
-  // The skip link's words, on its own indigo-600 ground, while it has focus.
+  // The skip link's words, on its own dark ground, while it has focus.
   "focus:text-white",
   // The resource search's placeholder: 6.6:1 on the dark card.
   "placeholder:text-gray-400",

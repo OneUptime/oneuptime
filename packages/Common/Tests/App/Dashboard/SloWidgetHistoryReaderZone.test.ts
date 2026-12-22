@@ -12,7 +12,6 @@ import JSONFunctions from "../../../Types/JSONFunctions";
 import ObjectID from "../../../Types/ObjectID";
 import Timezone from "../../../Types/Timezone";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
-import { getJestSpyOn } from "../../Spy";
 import {
   PublicDashboardContext,
   setPublicDashboardContext,
@@ -164,10 +163,9 @@ describe("an SLO widget's history signed in", () => {
   test("hands its read to AnalyticsModelAPI.aggregate, which adds the zone", async () => {
     OneUptimeDate.setUserTimezone(Timezone.AmericaNew_York);
 
-    const aggregate: jest.SpyInstance<any, any> = getJestSpyOn(
-      AnalyticsModelAPI,
-      "aggregate",
-    ).mockResolvedValue({ data: [] });
+    const aggregate: jest.Spied<typeof AnalyticsModelAPI.aggregate> = jest
+      .spyOn(AnalyticsModelAPI, "aggregate")
+      .mockResolvedValue({ data: [] });
 
     const aggregateBy: AggregateBy<SloHistory> = {
       ...historyRead(MONTH),

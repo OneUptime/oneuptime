@@ -24,7 +24,7 @@ flowchart TB
 
 - OneUptimes Kubernetes-agent kører i klyngen. Se [Kubernetes-agent (Helm-installation)](/docs/monitor/kubernetes-agent); klyngen vises under **Kubernetes** et par minutter efter installationen.
 - Til kontrolplan-skabelonerne (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): agentens indsamling fra kontrolplanet, `controlPlane.enabled`, som læser API-serveren med det samme; etcd og scheduleren skal desuden have deres endpoints angivet (se [Slå overvågning af kontrolplanet til](/docs/telemetry/kubernetes-agent#slå-overvågning-af-kontrolplanet-til)). Administrerede klynger (EKS, GKE, AKS) eksponerer ikke disse endpoints, så der modtager de monitorer aldrig data.
-- Til omkostningsskabelonerne (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): agentens omkostningsovervågning, som er slået til som standard undtagen med presets `gke-autopilot` og `eks-fargate` (se [Observability for Kubernetes-omkostninger](/docs/telemetry/kubernetes-cost)).
+- Til omkostningsskabelonerne (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): agentens omkostningsovervågning, som er slået fra, indtil du slår den til med `--set cost.enabled=true` (se [Observability for Kubernetes-omkostninger](/docs/telemetry/kubernetes-cost)).
 
 ## Opret en Kubernetes-monitor
 

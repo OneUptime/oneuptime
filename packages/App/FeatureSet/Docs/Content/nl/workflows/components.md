@@ -63,6 +63,8 @@ Doe een HTTP-verzoek naar elke URL. Er is één blok per methode: **API-aanroep 
 | **Aanvraagheaders** | Headers om mee te sturen, zoals een API-sleutel. Onder **Meer velden**. Hun waarden zijn verborgen in het logboek van de uitvoering. |
 | **Zelfondertekende certificaten toestaan** | Onder **Meer velden**, standaard uit. Staat deze aan, dan neemt het blok elk certificaat dat de server toont, zodat een zelfondertekend certificaat werkt, maar controleert het noch de hostnaam noch de geldigheidsdatums, en kan iedereen op het netwerkpad het verzoek, headers inbegrepen, lezen en het antwoord wijzigen. |
 | **CA-certificaat** | Onder **Meer velden**, zolang **Zelfondertekende certificaten toestaan** uit staat. Het certificaat, in PEM, van de CA die het certificaat van de server heeft ondertekend, of dat van de server zelf als het zelfondertekend is. Het blok vertrouwt dan alleen dat certificaat, en controleert nog steeds de hostnaam en de geldigheidsdatums. |
+| **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
+| **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
 | Uitgang     | Wanneer                                                                                        |
 | ----------- | ---------------------------------------------------------------------------------------------- |
@@ -92,12 +94,15 @@ Genereer één tekstantwoord op basis van een prompt en optionele JSON-context. 
 | **Context**               | Optionele JSON die je bewust meestuurt. Die wordt toegevoegd na een expliciete markering voor het einde van het bericht en behandeld als onbetrouwbare gegevens. |
 | **Temperatuur**           | Onder **Meer velden**. De variatie, van `0` tot `1`; de standaardwaarde is `0.2`, voor voorspelbare automatisering. Huidige Claude-modellen, Opus 4.7 en later en elk Claude 5-model, kiezen hun eigen sampling: OneUptime laat **Temperatuur** weg uit hun verzoeken, dus op hen heeft het geen effect. |
 | **Maximaal aantal uitvoertokens** | Onder **Meer velden**. Van `1` tot `4096`; de standaardwaarde is `1024`.                                                                                         |
+| **Observability-hulpmiddelen gebruiken** | Onder **Meer velden**. Standaard uit. Indien ingeschakeld kan het model begrensde alleen-lezen query's uitvoeren op logboeken, metrieken, traces, uitzonderingen, incidenten, SLOs en recente wijzigingen van dit project. |
+| **Maximaal aantal stappen** | Onder **Meer velden** wanneer **Observability-hulpmiddelen gebruiken** is ingeschakeld. Van `1` tot `15`; de standaardwaarde is `5`. |
+| **Uitvoer-JSON-schema** | Onder **Meer velden**. Optioneel JSON-schema. Indien ingesteld wordt het antwoord geparseerd en gevalideerd tegen het schema en teruggegeven in **Gestructureerde uitvoer**. |
 
 System Instructions, Prompt en de geserialiseerde Context zijn samen beperkt tot 50.000 tekens. Een afbeelding die er als base64 in zit, zoals de schermafbeelding van een synthetische monitor in de beschrijving van een incident, wordt vóór het meten vervangen door een korte notitie zoals `[image omitted: PNG, 340 KB]`, omdat het model tekst leest, geen afbeeldingen. Het logboek van de uitvoering zegt wat er is weggelaten. Het verzoek aan de provider duurt hooguit 60 seconden en wordt één keer geprobeerd. Per project kunnen hooguit drie AI-verzoeken van workflows tegelijk lopen.
 
-Het geeft **Antwoord** terug (de gegenereerde tekst), **Provider** en **Model** (wat antwoordde), **Totaal aantal tokens** en **Voltooiingstokens** (het gebruik dat de provider rapporteerde), **LLM-logboek-ID** (de vermelding van de aanroep in de AI-logboeken) en **Fout**.
+Het geeft **Antwoord** terug (de gegenereerde tekst), **Gestructureerde uitvoer** (gevalideerde JSON wanneer **Uitvoer-JSON-schema** is ingesteld), **Provider** en **Model** (wat antwoordde), **Totaal aantal tokens** en **Voltooiingstokens** (het gebruik dat de provider rapporteerde), **Tool-aanroepen** en **Gebruikte stappen** (alleen-lezen toolgebruik en modelbeurten), **LLM-logboek-ID** (de vermelding van de aanroep in de AI-logboeken) en **Fout**.
 
-Sluit **Succes** aan op de blokken die het antwoord gebruiken, en **Fout** op een terugvaloptie: fouten in validatie, toegang, provider, budget, facturering en time-out nemen allemaal dat pad. Het blok stuurt geen tools mee, dus het model kan zelf geen OneUptime opvragen, geen API's aanroepen en geen gegevens wijzigen.
+Sluit **Succes** aan op de blokken die het antwoord gebruiken, en **Fout** op een terugvaloptie: fouten in validatie, toegang, provider, budget, facturering en time-out nemen allemaal dat pad. Standaard stuurt het blok geen tools mee; wanneer **Observability-hulpmiddelen gebruiken** is ingeschakeld zijn alleen alleen-lezen OneUptime-query's beschikbaar, dus het model kan zelf geen gegevens wijzigen of externe API's aanroepen.
 
 > [!WARNING]
 > Uitvoer van het model is onbetrouwbare tekst. Controleer die voordat ze klanten bereikt, en laat vrije AI-tekst nooit in zijn eentje over een destructieve actie beslissen. Zie [AI-componenten](/docs/workflows/configuration#ai-componenten) voor wat er naar de provider gaat, wat er wordt gelogd en wat het kost.
@@ -108,8 +113,11 @@ Post een bericht in een Slack-kanaal via een inkomende webhook.
 
 | Instelling                     | Wat het doet                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Gekoppeld Slack-kanaal** | Optioneel. Een kanaal uit je gekoppelde Slack-werkruimte, of een kanaalnaam of ID. Laat leeg om hieronder een Slack Incoming Webhook URL te gebruiken. |
 | **URL van inkomende Slack-webhook** | De webhook van het kanaal waarin je wilt posten. Die moet beginnen met `https://hooks.slack.com/services/`. De handleiding van Slack om [er een te maken](https://api.slack.com/messaging/webhooks) kost een paar minuten. |
 | **Berichttekst**               | De tekst om te versturen. Die wordt verstuurd precies zoals je hem typt, dus gebruik de eigen opmaak van Slack: `*bold*`, `_italic_`, `~strikethrough~` en `<https://example.com|a link>`. Een tekst die langer is dan één Slack-sectie (3.000 tekens) gaat als meerdere secties; na tien secties wordt hij afgekapt en eindigt hij met "… (truncated — see OneUptime for the full text)". |
+| **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
+| **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
 **Succes** gaat af als Slack het bericht aannam en **Fout** als Slack het weigerde, met de reden van Slack in **Fout**. Deze blokken posten via de webhook in hun instellingen, niet via de Slack-verbinding van je project.
 
@@ -119,8 +127,12 @@ Post een bericht in een Microsoft Teams-kanaal. Het blok heet **Bericht naar Tea
 
 | Instelling                     | Wat het doet                                                                                                                                                                                                                                  |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Gekoppeld Teams-team** | Optioneel. Een team uit je gekoppelde Microsoft Teams-werkruimte, of een team-ID, gebruikt bij een gekoppeld Teams-kanaal. |
+| **Gekoppeld Teams-kanaal** | Optioneel. Een kanaal uit je gekoppelde Microsoft Teams-werkruimte, of een kanaalnaam of ID. Laat leeg om hieronder een Teams Incoming Webhook URL te gebruiken. |
 | **Teams-webhook-URL voor inkomende berichten** | De kanaalwebhook om in te posten, een `https`-URL op `office.com`, `office365.com`, `logic.azure.com` of `environment.api.powerplatform.com`. De handleiding van Microsoft laat zien hoe je [er een maakt met Teams Workflows](https://support.microsoft.com/en-us/teams/apps-service/create-incoming-webhooks-with-workflows-for-microsoft-teams). |
 | **Berichttekst**               | De tekst om te versturen. Een bericht dat groter is dan een inkomende webhook aanneemt (ongeveer 12.000 tekens, gemeten zoals het wordt verstuurd) wordt afgekapt en eindigt met "… (truncated — see OneUptime for the full text)".             |
+| **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
+| **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
 ## Discord
 
@@ -130,6 +142,8 @@ Post een bericht in een Discord-kanaal via een inkomende webhook.
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Discord-webhook-URL voor inkomende berichten** | De webhook van het kanaal, een `https`-URL op `discord.com` of `discordapp.com`.                                                                   |
 | **Berichttekst**                 | De tekst om te versturen. Een bericht van meer dan 2.000 tekens, de limiet van Discord, wordt afgekapt en eindigt met "… (truncated — see OneUptime for the full text)". |
+| **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
+| **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
 ## Telegram
 
@@ -159,7 +173,7 @@ Onder **Meer velden**:
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Bijnaam**                             | Van wie het bericht is. Standaard `OneUptime`. Is de bijnaam bezet, dan probeert het blok hem met een underscore of een cijfer erbij, en daarna met zo'n teken in plaats van de laatste tekens, voor een server die geen langere bijnaam accepteert. |
 | **Poort**                                 | De poort van de server. Standaard `6697`, of `6667` als **TLS uitschakelen** aan staat.                                                                                                                                  |
-| **TLS uitschakelen**                          | Het blok verbindt via TLS en controleert het certificaat van de server. Zet dit alleen aan voor een server die geen TLS aanbiedt; een eventueel wachtwoord gaat dan onversleuteld over de lijn. Om een certificaat van je eigen certificeringsinstantie te vertrouwen, stelt een zelf gehoste installatie in plaats daarvan `NODE_EXTRA_CA_CERTS` in. |
+| **TLS uitschakelen**                          | Het blok verbindt via TLS en controleert het certificaat van de server. Zet dit alleen aan voor een server die geen TLS aanbiedt; een eventueel wachtwoord gaat dan onversleuteld over de lijn. Om een certificaat van je eigen certificeringsinstantie te vertrouwen, stelt een zelf gehoste installatie in plaats daarvan `TRUSTED_CA_CERTIFICATES_FILE` in op Docker Compose, of `ssl.trustedCaBundle` op Kubernetes. Elk van beide stelt `NODE_EXTRA_CA_CERTS` in voor OneUptime. |
 | **Kanaalsleutel**                          | De sleutel van een kanaal dat er een heeft (modus `+k`).                                                                                                                                                           |
 | **Sturen zonder te betreden**                 | Post zonder het kanaal in te gaan, zodat het kanaal het blok niet ziet komen en gaan. Werkt alleen waar het kanaal berichten van buiten accepteert (geen modus `+n`).                                               |
 | **Serverwachtwoord**                      | Een wachtwoord dat de server of je bouncer vraagt bij het verbinden.                                                                                                                                              |

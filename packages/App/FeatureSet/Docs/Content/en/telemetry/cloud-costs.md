@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Costs come from your cloud's own billing.** AWS Cost Explorer, Azure Cost Management and Google Cloud's billing export to BigQuery, in the currency the account is billed in, each kept billed, amortized and net: see [Billed, amortized and net](#billed-amortized-and-net). Each figure is a day's, in UTC days as your cloud bills them.
+- **Costs come from your cloud's own billing.** AWS Cost Explorer, Azure Cost Management and Google Cloud's billing export to BigQuery, in the currency the account is billed in, each kept billed, amortized and net: see [Billed, amortized and net](#billed-amortized-and-net). Where your cloud also says what a cost came to in US dollars, that is kept too: see [Accounts in several currencies](#accounts-in-several-currencies). Each figure is a day's, in UTC days as your cloud bills them.
 - **A cloud reports the last day or two late.** Each read takes the last week again, and all of last month in a month's first days, so a day's cost settles as your cloud finishes it. A connection's first read goes back to the start of the month before last.
 - **The month's projection is the last week's pace.** It is what the month cost so far, with each day still to come at the average of the last seven full days.
 - **Savings come from your cloud's own recommender.** AWS Cost Optimization Hub, Azure Advisor and Google Cloud's Recommender: a smaller size, a resource left idle, a commitment worth making, each with what it would save a month. One you act on or dismiss in your cloud's console goes away on the next read.
@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management answers for each subscription, with the resource each cost is for, and costs nothing to read. When it cannot answer for a subscription, the account's **Costs** says why.
 
-Cost Management limits how fast a tenant's costs are read, the same for everyone who reads them: each query costs a query processing unit (QPU) for every month of data it reads, and a tenant has 12 QPU every 10 seconds, 60 a minute and 600 an hour. OneUptime reads a tenant's subscriptions one after another within two thirds of each, waits as long as Cost Management asks when it turns a query away, and goes on at the next read where it stopped. A subscription not read yet says **Queued**, with when it is read, and one that already has figures keeps them meanwhile. Its amortized cost is read at every read and its actual cost once a day, so a subscription's first read asks Cost Management twice and takes twice the query units: a large tenant's first figures take a few reads more.
+Cost Management limits how fast a tenant's costs are read, the same for everyone who reads them: each query costs a query processing unit (QPU) for every month of data it reads, and a tenant has 12 QPU every 10 seconds, 60 a minute and 600 an hour. OneUptime reads a tenant's subscriptions one after another within two thirds of each, waits as long as Cost Management asks when it turns a query away, and goes on at the next read where it stopped. A subscription not read yet says **Queued**, with when it is read, and one that already has figures keeps them meanwhile. A subscription too large for one read is read a few days at a time, the newest first, each read carrying on where the last one stopped until every day is read. Its amortized cost is read at every read and its actual cost once a day, so a subscription's first read asks Cost Management twice and takes twice the query units: a large tenant's first figures take a few reads more.
 
 The tenant's reservations and savings plans are read with **Reservations Reader** and **Savings plan Reader**, which Azure gives at the tenant's own scope, where only a Global Administrator with elevated access may grant them. The setup command tries, and says so when it may not. To grant them later, as a Global Administrator with elevated access:
 
@@ -118,6 +118,20 @@ Every cost is kept three ways, and **Cloud → Spend → Costs**, an account's *
 The switch above the figures changes the basis on the page, and OneUptime remembers your choice on this project, in your browser. The project's own basis, the one the pages open on and budgets watch, is under **Cloud → Settings → Cost Settings**. A budget can watch a basis of its own: edit it and set **Cost Basis**.
 
 Costs read before the three were kept read their billed figure on every basis. Each connection reads its costs again once, as far back as a first read, so each basis fills in.
+
+## Accounts in several currencies
+
+OneUptime never converts a cost itself. Each cost is kept in the currency your cloud bills it in and, where your cloud says what it came to in US dollars, in those too:
+
+- AWS Cost Explorer gives costs in US dollars, whatever currency the invoice is paid in. An account in the AWS China Regions is billed in Chinese yuan, with no US dollars.
+- Azure Cost Management gives US dollars beside the billing currency under a Microsoft Customer Agreement. An Enterprise Agreement or pay-as-you-go subscription may give its billing currency alone.
+- Google Cloud's billing export gives each cost's exchange rate, which turns it back into US dollars.
+
+Figures over several accounts are in the currency that counts the most of them. Each account counts in the currency it is billed in, and in US dollars too when its cloud gives them, so accounts all billed in euros add up in euros, as their invoices do, and accounts billed in several currencies add up in US dollars when their clouds give enough of them. A note then says that costs billed in another currency are shown in US dollars, as their cloud converted them: at your cloud's rates, which can differ a little from your invoice's. An account's own page shows its costs as billed.
+
+An account that cannot be counted in the figures' currency is listed under them, with its currency. Savings and commitments add up in the currency most accounts are billed in, as no cloud converts them. A budget counts the accounts billed in its currency, and a budget in US dollars also counts those whose cloud converted their costs. A report answers in the same currency as the pages, and names the accounts it counts in US dollars.
+
+Costs read before their US dollars were kept are read again once, as far back as a first read, so the US dollars fill in.
 
 ## Ways to spend less
 
@@ -191,7 +205,7 @@ Under **Cloud → Spend → Savings**, select **Apply** on a saving. The dialog 
 
 ### An owner approves it
 
-A person named an owner of the resource, or a member of a team that owns it, who may also edit it, approves the change. A resource nobody owns is approved by a Project Owner or Project Admin. When you may approve it yourself, **Apply** makes it at once, as you. Otherwise it waits under **Waiting for Approval** for an owner to **Approve** it, or to **Dismiss** it with a reason.
+A person named an owner of the resource, or a member of a team that owns it, who may also edit it, approves the change. A resource nobody owns is approved by a Project Owner or Project Admin. When you may approve it yourself, **Apply** makes it at once, as you. Otherwise it waits under **Waiting for Approval** for an owner to **Approve** it, or to **Dismiss** it with a reason. While it waits, the side menu counts it beside **Savings**, with every other change waiting for approval.
 
 ### OneUptime makes it
 
@@ -255,7 +269,7 @@ Its **Period** is a month, a quarter or a year, and its **Amount** is what one p
 The people and teams to **Notify** are told by email and chat as the spend passes a share below 100%, with no alert, so nobody is paged for spend within the budget. **Notify the Cost Group's Team** tells the team the cost group belongs to as well. From 100%, an alert is raised, they own it, and the **On-Call Policies** are paged. A budget with nobody to tell raises an alert at every share.
 :::
 
-A budget is checked after every read of the costs and every hour. As the period's spend passes a share, the people to notify are told, or from 100% an alert is raised, once for the highest when a read passes several at once, and a new period resolves the last period's alerts. A year split by month is checked a month at a time, against that month's share. A budget counts only the accounts billed in its currency, on its basis: an amortized budget is not set off by a commitment bought up front, which a billed one counts on the day it was bought.
+A budget is checked after every read of the costs and every hour. As the period's spend passes a share, the people to notify are told, or from 100% an alert is raised, once for the highest when a read passes several at once, and a new period resolves the last period's alerts. A year split by month is checked a month at a time, against that month's share. A budget counts the accounts billed in its currency, and a budget in US dollars those whose cloud converted their costs too, on its basis: an amortized budget is not set off by a commitment bought up front, which a billed one counts on the day it was bought.
 
 A period is on course to pass when what it cost so far, the rest of this month at the last full week's pace, and a quarter's or a year's later months as [forecast](#forecasts) come to more than the budget.
 
@@ -373,7 +387,7 @@ The command sets the tag in one step, from your cloud's own shell: `aws resource
 - **Cost Basis**: billed, amortized or net. Empty, it is the project's, as Costs opens on. The report always says which basis it is on.
 - **Schedule**: every week or every month, at a day and time in a time zone, by the same rules as Slack and Microsoft Teams summaries. A new weekly report goes out next Monday at 09:00 in your time zone, a monthly one on the 1st, and later reports keep that day and time all year.
 
-The email says what the period cost against the period before, the budgets it counts towards (each month so far, on the budget's own basis), the services that rose and fell the most, a cost view's groups and what no group takes, the unusual days, the largest savings waiting and how much of the spend commitments cover. Its figures are attached as a CSV. **Open Costs** opens **Costs** on exactly the report's days, basis and view, so the report's numbers and the page's are the same. Accounts billed in another currency are left out of the figures, and the report names them.
+The email says what the period cost against the period before, the budgets it counts towards (each month so far, on the budget's own basis), the services that rose and fell the most, a cost view's groups and what no group takes, the unusual days, the largest savings waiting and how much of the spend commitments cover. Its figures are attached as a CSV. **Open Costs** opens **Costs** on exactly the report's days, basis and view, so the report's numbers and the page's are the same. Its figures are in the same currency as the pages: it names the accounts it counts in US dollars, as their cloud converted them, and those it leaves out.
 
 A Slack or Microsoft Teams channel gets a short message: the total and its change, the budget, the first lines of the report's lists, and **Open Costs**.
 
@@ -453,7 +467,7 @@ Its cloud has no costs to give yet. On AWS, turn on Cost Explorer; on Google Clo
 :::
 
 :::details An account says Queued
-Its costs wait their turn: Azure Cost Management limits how fast a tenant's costs are read. The account says when they are read, at the connection's first read from then, and nothing needs doing. An account that already has figures keeps them meanwhile.
+Its costs wait their turn: Azure Cost Management limits how fast a tenant's costs are read. The account says when they are read, at the connection's first read from then, and nothing needs doing. An account that already has figures keeps them meanwhile. A large subscription is read a few days at a time, over a few reads, each carrying on where the last one stopped.
 :::
 
 :::details Costs per resource says Not set up
@@ -473,7 +487,11 @@ A commitment that renews itself, or whose renewal is queued to start when it end
 :::
 
 :::details The figures leave an account out
-The figures are in the currency most of your accounts are billed in. An account billed in another is listed under them with its currency, and a budget counts only the accounts billed in its own.
+The figures are in the currency that counts the most of your accounts: see [Accounts in several currencies](#accounts-in-several-currencies). An account that cannot be counted in it is listed under them with its currency: for figures in US dollars, an account billed in another currency whose cloud gives no US dollars beside it.
+:::
+
+:::details Costs in US dollars differ from the invoice
+They are your cloud's own conversion of each cost, at its rates, not your invoice's exchange rate. An account's own page shows its costs as billed.
 :::
 
 :::details A saving has no Apply

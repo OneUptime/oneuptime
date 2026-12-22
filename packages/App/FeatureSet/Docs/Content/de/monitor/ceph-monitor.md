@@ -118,7 +118,7 @@ Vorlagen lesen die letzten 5 Minuten, sofern die Tabelle nichts anderes sagt. Ei
 | Cluster Health Error | Kritisch | `ceph_health_status`, Max, letzte 1 Minute | 2 oder mehr: `HEALTH_ERR` | Unter 1,8: `HEALTH_WARN` oder besser |
 | Cluster Health Warning | Warnung | `ceph_health_status`, Max | 1 oder mehr: `HEALTH_WARN` oder schlechter | Unter 0,9: `HEALTH_OK` |
 | Monitor Quorum Degraded | Kritisch | `ceph_mon_quorum_status`, Min pro `ceph_daemon`, letzte 1 Minute | Ein Monitor fällt unter 1, aus dem Quorum. Ein Vorfall pro Monitor | Wieder bei 1 |
-| Slow Operations | Warnung | `ceph_healthcheck_slow_ops`, Max | Über 0: Der `SLOW_OPS`-Check des Clusters ist aktiv | Bei 0 |
+| Slow Operations | Warnung | `ceph_healthcheck_slow_ops`, Max | Über 0: Der `SLOW_OPS`-Check des Clusters ist aktiv | At 0 or the check clears |
 | Daemon Slow Operations | Warnung | `ceph_daemon_health_metrics` für `type = SLOW_OPS`, Max pro `ceph_daemon` | Über 0. Ein Vorfall pro OSD oder Monitor | Die Serie verschwindet |
 | Daemon Crash | Kritisch | `ceph_health_detail` für `name = RECENT_CRASH`, Max | Der Check ist aktiv: Es gibt nicht archivierte Daemon-Abstürze. Der mgr hat keine `ceph_crash_*`-Metrik, daher ist dies das einzige Absturzsignal | Die Abstürze sind archiviert |
 | Monitor Clock Skew | Warnung | `ceph_health_detail` für `name = MON_CLOCK_SKEW`, Max | Der Check ist aktiv: Die Uhren der Monitore weichen stärker ab als erlaubt (Standard 0,05 s) | Der Check verschwindet |

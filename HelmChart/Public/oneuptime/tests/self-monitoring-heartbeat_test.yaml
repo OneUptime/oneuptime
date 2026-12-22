@@ -1,0 +1,84 @@
+# The heartbeat someone outside OneUptime watches (#12784). With
+# selfMonitoring.heartbeatUrl set, the workers call that URL every minute while
+# PostgreSQL, ClickHouse and Valkey answer and a server takes the background
+# jobs, so an Incoming Request monitor on OneUptime Cloud or another OneUptime
+# hears when they stop. The URL has to reach every container that may run the
+# job - the app, and the worker when it runs on its own - and, unset, it is
+# empty, so no call is made:
+#
+#   - selfMonitoring.heartbeatUrl -> SELF_HEARTBEAT_URL
+suite: self-monitoring heartbeat
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: makes no call by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SELF_HEARTBEAT_URL
+            value: ""
+
+  - it: hands the app the URL to call
+    templates:
+      - templates/app.yaml
+    set:
+      selfMonitoring.heartbeatUrl: https://oneuptime.com/heartbeat/abc123
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SELF_HEARTBEAT_URL
+            value: https://oneuptime.com/heartbeat/abc123
+
+  - it: reaches the worker when it runs as a deployment of its own
+    templates:
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      selfMonitoring.heartbeatUrl: https://oneuptime.com/heartbeat/abc123
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SELF_HEARTBEAT_URL
+            value: https://oneuptime.com/heartbeat/abc123
+
+  - it: renders a values file written before selfMonitoring existed
+    templates:
+      - templates/app.yaml
+    set:
+      selfMonitoring: null
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SELF_HEARTBEAT_URL
+            value: ""
+
+  - it: refuses a value the chart does not know under selfMonitoring
+    templates:
+      - templates/app.yaml
+    set:
+      selfMonitoring.heartbeatURL: https://typo.example
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/selfMonitoring': additional properties 'heartbeatURL' not allowed

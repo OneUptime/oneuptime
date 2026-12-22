@@ -67,8 +67,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "| `ghcr.io/oneuptime/docker-agent:release` | GHCR にミラーされた同じイメージ |",
   "Use one in place of `oneuptime/docker-agent:release` at the end of the `docker run` command.":
     "`docker run` コマンドの末尾の `oneuptime/docker-agent:release` の代わりに、いずれかを使います。",
-  "**Upgrade** — pull the latest image and remove the running agent:":
-    "**アップグレード**: 最新のイメージを取得し、実行中のエージェントを削除します:",
+  "**Upgrade** — pull the collector's latest image and the AI agent for the release this OneUptime runs, then remove the running containers:":
+    "**アップグレード**: コレクターの最新イメージと、この OneUptime が実行しているリリースの AI エージェントを取得し、実行中のコンテナを削除します:",
   "Then run both `docker run` commands from step 2 again.":
     "その後、ステップ 2 の 2 つの `docker run` コマンドを実行し直します。",
   "**Uninstall:**": "**アンインストール:**",
@@ -130,8 +130,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **修正は許可したときだけです。** `environment:` リストに `- ONEUPTIME_AI_ALLOW_WRITES=true` を加えると、名前を指定したコンテナの再起動、起動、停止、一時停止、強制終了、制限の変更を許可できます。その横の `ONEUPTIME_AI_FIXES` で、各修正に承認が必要かどうか (`ask-for-approval`、`automatic`、`bypass-approval`) を決め、ホストの **AI → AI エージェント** ページにそれが表示されます。`ONEUPTIME_AI_WRITE_TARGETS` (`web-*,api-*` のようなカンマ区切りのグロブ) で対象のコンテナを絞り込み、`ONEUPTIME_AI_PROTECTED_TARGETS` で決して変更してはいけないコンテナを追加します。自分自身とコレクターは決して変更しません。",
   "Use one in place of `oneuptime/docker-agent:release` on the agent's `image:` line.":
     "エージェントの `image:` 行の `oneuptime/docker-agent:release` の代わりに、いずれかを使います。",
-  "**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:":
-    "**アップグレード**: docker-compose.yml のあるフォルダーで最新のイメージを取得し、コンテナを作り直します:",
+  "**Upgrade** — in the folder that holds docker-compose.yml, update the AI agent to the release this OneUptime runs, pull the images and recreate the containers:":
+    "**アップグレード**: docker-compose.yml のあるフォルダーで AI エージェントをこの OneUptime が実行しているリリースに更新し、イメージを取得してコンテナを作り直します:",
   "**Uninstall** — stop and remove everything the file started:":
     "**アンインストール**: ファイルが起動したものをすべて停止して削除します:",
   'The agent must run as root to read `/var/run/docker.sock`. Make sure the agent\'s service has `user: "0:0"` in docker-compose.yml.':

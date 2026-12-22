@@ -82,6 +82,8 @@ describe("every key OneUptime's API schema holds", () => {
   test("leaves out what a step only carries to a probe, and what the server fills in while it evaluates", () => {
     expect(keys.levels["step"]).not.toContain("totpSecrets");
     expect(keys.levels["step"]).not.toContain("secretValuesToHide");
+    expect(keys.levels["step"]).not.toContain("useHeadRequest");
+    expect(keys.levels["step"]).not.toContain("checkDnssec");
     expect(keys.levels["filter"]).not.toContain("metricCriteriaContext");
   });
 

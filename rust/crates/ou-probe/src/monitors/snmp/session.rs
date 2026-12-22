@@ -1,0 +1,1824 @@
+//! SNMP session, UDP transport, OID polling, config parsing, and monitor poll orchestration.
+
+use super::*;
+
+/// Parses SNMPv2 system group varbinds (`1.3.6.1.2.1.1.*`) into `SnmpSystemInfo`.
+pub fn parse_system_info(varbinds: &[SnmpVarbind]) -> SnmpSystemInfo {
+    let mut info = SnmpSystemInfo::default();
+    for vb in varbinds {
+        if matches!(
+            vb.value,
+            SnmpValue::NoSuchObject
+                | SnmpValue::NoSuchInstance
+                | SnmpValue::EndOfMibView
+                | SnmpValue::Null
+        ) {
+            continue;
+        }
+        match vb.oid.as_str() {
+            "1.3.6.1.2.1.1.1.0" => info.sys_descr = Some(vb.value.to_display_string()),
+            "1.3.6.1.2.1.1.2.0" => info.sys_object_id = Some(vb.value.to_display_string()),
+            "1.3.6.1.2.1.1.3.0" => {
+                if let Some(ticks) = vb.value.as_u64() {
+                    info.sys_up_time_seconds = Some(ticks / 100);
+                }
+            }
+            "1.3.6.1.2.1.1.4.0" => info.sys_contact = Some(vb.value.to_display_string()),
+            "1.3.6.1.2.1.1.5.0" => info.sys_name = Some(vb.value.to_display_string()),
+            "1.3.6.1.2.1.1.6.0" => info.sys_location = Some(vb.value.to_display_string()),
+            "1.3.6.1.6.3.10.2.1.1.0" => {
+                if let SnmpValue::OctetString(ref raw) = vb.value {
+                    if !raw.is_empty() {
+                        info.snmp_engine_id = Some(hex::encode_upper(raw));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    info
+}
+
+/// Parses IF-MIB `ifTable`/`ifXTable` varbinds into structured `SnmpInterface` entries.
+pub fn parse_if_mib_interfaces(varbinds: &[SnmpVarbind]) -> Vec<SnmpInterface> {
+    let mut by_idx: BTreeMap<u32, SnmpInterface> = BTreeMap::new();
+    for vb in varbinds {
+        let Some((prefix, idx_str)) = vb.oid.rsplit_once('.') else {
+            continue;
+        };
+        let Ok(if_idx) = idx_str.parse::<u32>() else {
+            continue;
+        };
+        let entry = by_idx.entry(if_idx).or_insert_with(|| SnmpInterface {
+            interface_index: if_idx,
+            name: format!("if-{if_idx}"),
+            alias: None,
+            is_operationally_up: false,
+            is_administratively_up: false,
+            mac_address: None,
+            interface_type: None,
+            speed_in_bits_per_second: None,
+            in_octets: None,
+            out_octets: None,
+            in_errors: None,
+            out_errors: None,
+            in_discards: None,
+            out_discards: None,
+            fibre_channel: None,
+        });
+        if matches!(
+            vb.value,
+            SnmpValue::NoSuchObject
+                | SnmpValue::NoSuchInstance
+                | SnmpValue::EndOfMibView
+                | SnmpValue::Null
+        ) {
+            continue;
+        }
+        match prefix {
+            "1.3.6.1.2.1.2.2.1.2" => {
+                let s = vb.value.to_display_string();
+                if !s.is_empty() && entry.name == format!("if-{if_idx}") {
+                    entry.name = s;
+                }
+            } // ifDescr
+            "1.3.6.1.2.1.31.1.1.1.1" => {
+                let s = vb.value.to_display_string();
+                if !s.is_empty() {
+                    entry.name = s;
+                }
+            } // ifName
+            "1.3.6.1.2.1.31.1.1.1.18" => {
+                let s = vb.value.to_display_string();
+                if !s.is_empty() {
+                    entry.alias = Some(s);
+                }
+            } // ifAlias
+            "1.3.6.1.2.1.2.2.1.3" => entry.interface_type = vb.value.as_u64().map(|v| v as u32),
+            "1.3.6.1.2.1.2.2.1.5" => {
+                if entry.speed_in_bits_per_second.is_none() {
+                    entry.speed_in_bits_per_second = vb.value.as_u64();
+                }
+            }
+            "1.3.6.1.2.1.31.1.1.1.15" => {
+                if let Some(mbps) = vb.value.as_u64() {
+                    if mbps > 0 {
+                        entry.speed_in_bits_per_second = Some(mbps.saturating_mul(1_000_000));
+                    }
+                }
+            }
+            "1.3.6.1.2.1.2.2.1.6" => {
+                if let SnmpValue::OctetString(ref b) = vb.value {
+                    if !b.is_empty() && !b.iter().all(|&x| x == 0) {
+                        entry.mac_address = Some(
+                            b.iter()
+                                .map(|x| format!("{x:02x}"))
+                                .collect::<Vec<_>>()
+                                .join(":"),
+                        );
+                    }
+                }
+            }
+            "1.3.6.1.2.1.2.2.1.7" => entry.is_administratively_up = vb.value.as_u64() == Some(1),
+            "1.3.6.1.2.1.2.2.1.8" => entry.is_operationally_up = vb.value.as_u64() == Some(1),
+            "1.3.6.1.2.1.2.2.1.10" | "1.3.6.1.2.1.31.1.1.1.6" => {
+                if let Some(v) = vb.value.as_u64() {
+                    entry.in_octets = Some(v);
+                }
+            }
+            "1.3.6.1.2.1.2.2.1.16" | "1.3.6.1.2.1.31.1.1.1.10" => {
+                if let Some(v) = vb.value.as_u64() {
+                    entry.out_octets = Some(v);
+                }
+            }
+            "1.3.6.1.2.1.2.2.1.13" => entry.in_discards = vb.value.as_u64(),
+            "1.3.6.1.2.1.2.2.1.14" => entry.in_errors = vb.value.as_u64(),
+            "1.3.6.1.2.1.2.2.1.19" => entry.out_discards = vb.value.as_u64(),
+            "1.3.6.1.2.1.2.2.1.20" => entry.out_errors = vb.value.as_u64(),
+            _ => {}
+        }
+    }
+    by_idx.into_values().collect()
+}
+
+/// Groups walked column varbinds into `SnmpTableResult` respecting `max_rows`.
+pub fn assemble_snmp_table(
+    key: &str,
+    column_oids: &[String],
+    varbinds: &[SnmpVarbind],
+    max_rows: usize,
+) -> SnmpTableResult {
+    let mut rows_by_idx: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+    let mut is_truncated = false;
+    for vb in varbinds {
+        for col in column_oids {
+            let prefix = format!("{col}.");
+            if let Some(index) = vb.oid.strip_prefix(&prefix) {
+                if !rows_by_idx.contains_key(index) && rows_by_idx.len() >= max_rows {
+                    is_truncated = true;
+                    continue;
+                }
+                rows_by_idx
+                    .entry(index.to_string())
+                    .or_default()
+                    .insert(col.clone(), vb.value.to_json_scalar());
+            }
+        }
+    }
+    let rows = rows_by_idx
+        .into_iter()
+        .map(|(index, values)| SnmpTableResultRow { index, values })
+        .collect();
+    SnmpTableResult {
+        key: key.to_string(),
+        rows,
+        is_truncated: if is_truncated { Some(true) } else { None },
+        failure_cause: None,
+    }
+}
+
+/// Executes an SNMP GET poll over UDP against `target` for `oids` and returns `SnmpMonitorResponse`.
+pub async fn poll_snmp_get(
+    target: SocketAddr,
+    version: SnmpVersion,
+    community: &str,
+    oids: &[String],
+    timeout: Duration,
+) -> SnmpMonitorResponse {
+    let start = Instant::now();
+    let varbinds: Vec<SnmpVarbind> = oids
+        .iter()
+        .map(|oid| SnmpVarbind {
+            oid: oid.clone(),
+            value: SnmpValue::Null,
+        })
+        .collect();
+
+    // SNMP request-ids are Integer32; a random one makes forged replies harder to land.
+    let request_id = rand::thread_rng().gen_range(1..=i64::from(i32::MAX));
+    let packet = match encode_snmp_v1_v2c_message(
+        version,
+        community,
+        PDU_GET_REQUEST,
+        request_id,
+        0,
+        0,
+        &varbinds,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            return SnmpMonitorResponse {
+                is_online: false,
+                response_time_in_ms: 0.0,
+                failure_cause: e.to_string(),
+                oid_responses: Vec::new(),
+                is_timeout: Some(false),
+                probe_attempts: None,
+                total_attempts: Some(1),
+                ..SnmpMonitorResponse::default()
+            };
+        }
+    };
+
+    let msg = match exchange_snmp_request(target, &packet, request_id, timeout).await {
+        Ok(msg) => msg,
+        Err((cause, is_timeout)) => return snmp_err_resp(start, cause, is_timeout),
+    };
+    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+    if msg.pdu_tag == PDU_REPORT {
+        return snmp_err_resp(start, format_snmp_report_error(&msg), false);
+    }
+    if msg.error_status != 0 {
+        return snmp_err_resp(
+            start,
+            format!(
+                "SNMP agent returned error-status {} at index {}",
+                msg.error_status, msg.error_index
+            ),
+            false,
+        );
+    }
+    let oid_responses: Vec<SnmpOidResponse> = msg
+        .varbinds
+        .iter()
+        .map(|vb| SnmpOidResponse {
+            oid: vb.oid.clone(),
+            name: None,
+            value: vb.value.to_json_scalar(),
+            data_type: vb.value.data_type(),
+        })
+        .collect();
+    let sys = parse_system_info(&msg.varbinds);
+    let has_sys = sys.sys_descr.is_some() || sys.sys_name.is_some() || sys.sys_object_id.is_some();
+    SnmpMonitorResponse {
+        is_online: true,
+        response_time_in_ms: elapsed,
+        failure_cause: String::new(),
+        oid_responses,
+        is_timeout: Some(false),
+        probe_attempts: None,
+        total_attempts: Some(1),
+        system_info: if has_sys { Some(sys) } else { None },
+        ..SnmpMonitorResponse::default()
+    }
+}
+
+/// Sends `packet` to `target` and waits up to `timeout` for the reply to `request_id`.
+/// As in net-snmp's `Session.onMsg`, a datagram that does not decode and a reply to another
+/// request answer nothing, and are passed over; and the reply may come from any address: an
+/// agent polled on a virtual or multi-homed address can answer from another.
+/// `Err` carries the failure cause and whether it was a timeout.
+pub(super) async fn exchange_snmp_request(
+    target: SocketAddr,
+    packet: &[u8],
+    request_id: i64,
+    timeout: Duration,
+) -> Result<SnmpMessage, (String, bool)> {
+    exchange_snmp_request_with_security(target, packet, request_id, timeout, None, None, None).await
+}
+
+pub(super) async fn exchange_snmp_request_with_security(
+    target: SocketAddr,
+    packet: &[u8],
+    request_id: i64,
+    timeout: Duration,
+    expected_v3_level: Option<SnmpSecurityLevel>,
+    auth_ctx: Option<(SnmpV3AuthProtocol, &[u8])>,
+    priv_ctx: Option<(SnmpV3PrivProtocol, &[u8])>,
+) -> Result<SnmpMessage, (String, bool)> {
+    let sock = UdpSocket::bind(wildcard_bind_addr(target))
+        .await
+        .map_err(udp_failure("bind"))?;
+    sock.send_to(packet, target)
+        .await
+        .map_err(udp_failure("send"))?;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut buf = vec![0u8; 65535];
+    loop {
+        let len = tokio::time::timeout_at(deadline, sock.recv(&mut buf))
+            .await
+            .map_err(|_| (format!("SNMP poll to {target} timed out"), true))?
+            .map_err(udp_failure("recv"))?;
+        let raw = &buf[..len];
+        match peek_snmp_version(raw) {
+            Ok(SnmpVersion::V3) => {
+                let Ok(env) = decode_snmp_v3_envelope(raw) else {
+                    continue;
+                };
+                if env.msg_data_tag == 0x30 {
+                    let Ok(msg) = decode_snmp_v3_scoped_pdu(&env, None) else {
+                        continue;
+                    };
+                    let matches = msg.request_id == request_id
+                        || (msg.pdu_tag == PDU_REPORT && env.msg_id == request_id);
+                    if !matches {
+                        continue;
+                    }
+                    if msg.pdu_tag == PDU_REPORT {
+                        return Ok(msg);
+                    }
+                    if expected_v3_level == Some(SnmpSecurityLevel::AuthPriv) {
+                        return Err((
+                            "SNMPv3 agent replied without privacy encryption to authPriv request"
+                                .to_string(),
+                            false,
+                        ));
+                    }
+                    if let Some((alg, key)) = auth_ctx {
+                        if env.security_level == SnmpSecurityLevel::NoAuthNoPriv {
+                            return Err((
+                                "SNMPv3 agent replied without authentication to authenticated request"
+                                    .to_string(),
+                                false,
+                            ));
+                        }
+                        if !verify_snmp_v3_hmac(raw, &env.auth_params, key, alg) {
+                            return Err((
+                                "SNMPv3 response HMAC verification failed".to_string(),
+                                false,
+                            ));
+                        }
+                    }
+                    return Ok(msg);
+                } else if env.msg_data_tag == 0x04 {
+                    if env.msg_id != request_id {
+                        continue;
+                    }
+                    if let Some((alg, key)) = auth_ctx {
+                        if !verify_snmp_v3_hmac(raw, &env.auth_params, key, alg) {
+                            return Err((
+                                "SNMPv3 response HMAC verification failed".to_string(),
+                                false,
+                            ));
+                        }
+                    }
+                    let msg = decode_snmp_v3_scoped_pdu(&env, priv_ctx)
+                        .map_err(|e| (format!("SNMPv3 response decryption failed: {e}"), false))?;
+                    if msg.request_id == request_id || msg.pdu_tag == PDU_REPORT {
+                        return Ok(msg);
+                    }
+                }
+            }
+            Ok(SnmpVersion::V1 | SnmpVersion::V2c) => {
+                let reply = decode_snmp_message(raw)
+                    .ok()
+                    .filter(|msg| msg.request_id == request_id);
+                if let Some(msg) = reply {
+                    return Ok(msg);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// Maps a UDP socket error during `step` (`bind`, `send`, `recv`) to a poll failure.
+pub(super) fn udp_failure(step: &'static str) -> impl FnOnce(std::io::Error) -> (String, bool) {
+    move |e| (format!("UDP {step} failed: {e}"), false)
+}
+
+pub(super) fn snmp_err_resp(
+    start: Instant,
+    cause: String,
+    is_timeout: bool,
+) -> SnmpMonitorResponse {
+    SnmpMonitorResponse {
+        is_online: false,
+        response_time_in_ms: start.elapsed().as_secs_f64() * 1000.0,
+        failure_cause: cause,
+        oid_responses: Vec::new(),
+        is_timeout: Some(is_timeout),
+        probe_attempts: None,
+        total_attempts: Some(1),
+        ..SnmpMonitorResponse::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Full SNMP monitor poll (v1/v2c/v3, OIDs, system info, IF-MIB, tables) and
+// bounded SNMP OID tree walk (on-demand diagnostics)
+// ---------------------------------------------------------------------------
+
+/// SNMPv2 system group OIDs (`1.3.6.1.2.1.1.{1..6}.0`), read in their own best-effort GET.
+pub(super) const SYSTEM_GROUP_OIDS: [&str; 6] = [
+    "1.3.6.1.2.1.1.1.0", // sysDescr
+    "1.3.6.1.2.1.1.2.0", // sysObjectID
+    "1.3.6.1.2.1.1.3.0", // sysUpTime
+    "1.3.6.1.2.1.1.4.0", // sysContact
+    "1.3.6.1.2.1.1.5.0", // sysName
+    "1.3.6.1.2.1.1.6.0", // sysLocation
+];
+
+/// SNMPv3/v2c `snmpEngineID.0` scalar — NEVER included in an SNMPv1 GET.
+pub(super) const SNMP_ENGINE_ID_OID: &str = "1.3.6.1.6.3.10.2.1.1.0";
+
+/// Liveness fallback OIDs when `config.oids` is empty (`sysUpTime.0`, then `sysDescr.0`,
+/// then the remaining system group scalars).
+pub(super) const LIVENESS_PROBE_OIDS: [&str; 6] = [
+    "1.3.6.1.2.1.1.3.0", // sysUpTime
+    "1.3.6.1.2.1.1.1.0", // sysDescr
+    "1.3.6.1.2.1.1.2.0", // sysObjectID
+    "1.3.6.1.2.1.1.5.0", // sysName
+    "1.3.6.1.2.1.1.4.0", // sysContact
+    "1.3.6.1.2.1.1.6.0", // sysLocation
+];
+
+/// Required IF-MIB `ifTable` columns walked per column (12 columns).
+pub(super) const IF_TABLE_COLUMNS: [&str; 12] = [
+    "1.3.6.1.2.1.2.2.1.2",  // ifDescr
+    "1.3.6.1.2.1.2.2.1.3",  // ifType
+    "1.3.6.1.2.1.2.2.1.5",  // ifSpeed
+    "1.3.6.1.2.1.2.2.1.6",  // ifPhysAddress
+    "1.3.6.1.2.1.2.2.1.7",  // ifAdminStatus
+    "1.3.6.1.2.1.2.2.1.8",  // ifOperStatus
+    "1.3.6.1.2.1.2.2.1.10", // ifInOctets
+    "1.3.6.1.2.1.2.2.1.13", // ifInDiscards
+    "1.3.6.1.2.1.2.2.1.14", // ifInErrors
+    "1.3.6.1.2.1.2.2.1.16", // ifOutOctets
+    "1.3.6.1.2.1.2.2.1.19", // ifOutDiscards
+    "1.3.6.1.2.1.2.2.1.20", // ifOutErrors
+];
+
+/// Optional IF-MIB `ifXTable` columns walked per column (5 columns).
+pub(super) const IF_X_TABLE_COLUMNS: [&str; 5] = [
+    "1.3.6.1.2.1.31.1.1.1.1",  // ifName
+    "1.3.6.1.2.1.31.1.1.1.6",  // ifHCInOctets
+    "1.3.6.1.2.1.31.1.1.1.10", // ifHCOutOctets
+    "1.3.6.1.2.1.31.1.1.1.15", // ifHighSpeed
+    "1.3.6.1.2.1.31.1.1.1.18", // ifAlias
+];
+
+/// Per-column varbind cap for IF-MIB `ifTable` / `ifXTable` walks (supports large chassis switches).
+pub const IF_MIB_COLUMN_MAX_ROWS: usize = 16_384;
+
+/// LLDP-MIB `lldpRemTable` columns.
+pub(super) const LLDP_REM_COLUMNS: [&str; 3] = [
+    "1.0.8802.1.1.2.1.4.1.1.5", // lldpRemChassisId
+    "1.0.8802.1.1.2.1.4.1.1.7", // lldpRemPortId
+    "1.0.8802.1.1.2.1.4.1.1.9", // lldpRemSysName
+];
+/// LLDP-MIB `lldpRemManAddrTable` column (`lldpRemManAddrIfSubtype`).
+pub(super) const LLDP_REM_MAN_ADDR_COL: &str = "1.0.8802.1.1.2.1.4.2.1.3";
+
+/// CISCO-CDP-MIB `cdpCacheTable` columns.
+pub(super) const CDP_CACHE_COLUMNS: [&str; 5] = [
+    "1.3.6.1.4.1.9.9.23.1.2.1.1.3", // cdpCacheAddressType
+    "1.3.6.1.4.1.9.9.23.1.2.1.1.4", // cdpCacheAddress
+    "1.3.6.1.4.1.9.9.23.1.2.1.1.6", // cdpCacheDeviceId
+    "1.3.6.1.4.1.9.9.23.1.2.1.1.7", // cdpCacheDevicePort
+    "1.3.6.1.4.1.9.9.23.1.2.1.1.8", // cdpCachePlatform
+];
+
+/// IP-MIB `ipNetToMediaTable` columns (ARP cache).
+pub(super) const ARP_TABLE_COLUMNS: [&str; 4] = [
+    "1.3.6.1.2.1.4.22.1.1", // ipNetToMediaIfIndex
+    "1.3.6.1.2.1.4.22.1.2", // ipNetToMediaPhysAddress
+    "1.3.6.1.2.1.4.22.1.3", // ipNetToMediaNetAddress
+    "1.3.6.1.2.1.4.22.1.4", // ipNetToMediaType
+];
+
+/// Q-BRIDGE-MIB `dot1qTpFdbTable` columns.
+pub(super) const QBRIDGE_FDB_COLUMNS: [&str; 2] = [
+    "1.3.6.1.2.1.17.7.1.2.2.1.2", // dot1qTpFdbPort
+    "1.3.6.1.2.1.17.7.1.2.2.1.3", // dot1qTpFdbStatus
+];
+
+/// BRIDGE-MIB `dot1dTpFdbTable` columns (fallback when Q-BRIDGE yields nothing).
+pub(super) const BRIDGE_FDB_COLUMNS: [&str; 3] = [
+    "1.3.6.1.2.1.17.4.3.1.1", // dot1dTpFdbAddress
+    "1.3.6.1.2.1.17.4.3.1.2", // dot1dTpFdbPort
+    "1.3.6.1.2.1.17.4.3.1.3", // dot1dTpFdbStatus
+];
+
+/// BRIDGE-MIB `dot1dBasePortIfIndex` column.
+pub(super) const DOT1D_BASE_PORT_IF_INDEX_COL: &str = "1.3.6.1.2.1.17.1.4.1.2";
+
+/// Per-column caps for topology and endpoint walks.
+pub(super) const MAX_NEIGHBOR_WALK_ROWS: usize = 4_096;
+pub(super) const MAX_ARP_WALK_ROWS: usize = 10_000;
+pub(super) const MAX_FDB_WALK_ROWS: usize = 10_000;
+pub(super) const MAX_BASE_PORT_WALK_ROWS: usize = 4_096;
+
+/// Default value length cap for SNMP walk diagnostic rows (`SNMP_WALK_MAX_VALUE_LENGTH`).
+pub const SNMP_WALK_MAX_VALUE_LENGTH: usize = 1024;
+/// Default OID limit for a single SNMP walk diagnostic page (`SNMP_WALK_MAX_OIDS`).
+pub const SNMP_WALK_DEFAULT_MAX_OIDS: usize = 1000;
+/// Default time budget for an SNMP walk diagnostic (`SNMP_WALK_TIME_BUDGET_IN_MS`).
+pub const SNMP_WALK_DEFAULT_TIME_BUDGET_MS: u64 = 45_000;
+/// Default per-request timeout for SNMP walk diagnostics (`SNMP_WALK_REQUEST_TIMEOUT_IN_MS`).
+pub const SNMP_WALK_DEFAULT_REQUEST_TIMEOUT_MS: u64 = 5_000;
+/// Default GETBULK max-repetitions for SNMP walk diagnostics.
+pub const SNMP_WALK_DEFAULT_MAX_REPETITIONS: u32 = 25;
+/// Default pause between SNMP walk requests in milliseconds.
+pub const SNMP_WALK_DEFAULT_PAUSE_MS: u64 = 20;
+
+/// Single configured OID to query in an SNMP monitor step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnmpPollOid {
+    /// Dotted numeric OID string.
+    pub oid: String,
+    /// Optional operator-friendly name echoed into `SnmpOidResponse`.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Configured SNMP table walk in a monitor or device poll config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnmpPollTable {
+    /// Logical table key echoed into `SnmpTableResult.key`.
+    pub key: String,
+    /// Column OID prefixes to walk.
+    #[serde(default)]
+    pub column_oids: Vec<String>,
+    /// Maximum rows returned before truncating (`default: 200`).
+    #[serde(default = "default_table_max_rows")]
+    pub max_rows: usize,
+}
+
+pub(super) fn default_table_max_rows() -> usize {
+    200
+}
+
+/// SNMPv3 authentication settings parsed from `MonitorStepSnmpMonitor.snmpV3Auth`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnmpV3PollAuth {
+    /// USM security level (`noAuthNoPriv`, `authNoPriv`, `authPriv`).
+    pub security_level: SnmpSecurityLevel,
+    /// USM user name (`securityName`).
+    pub username: String,
+    /// Authentication digest protocol (`md5`, `sha`, `sha256`, `sha512`).
+    pub auth_protocol: Option<SnmpV3AuthProtocol>,
+    /// Authentication passphrase.
+    pub auth_key: Option<String>,
+    /// Privacy encryption protocol (`des`, `aes`, `aes128`, `aes192`, `aes256`) when `authPriv`.
+    pub priv_protocol: Option<SnmpV3PrivProtocol>,
+    /// Privacy passphrase when `authPriv`.
+    pub priv_key: Option<String>,
+    /// Optional SNMPv3 context name (e.g. `"VF:128"`).
+    pub context_name: String,
+    /// Optional pre-known authoritative engine ID bytes.
+    pub engine_id: Vec<u8>,
+}
+
+/// Full SNMP polling specification matching `MonitorStepSnmpMonitor`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnmpPollConfig {
+    /// Target hostname or IP address.
+    pub hostname: String,
+    /// Target UDP port (default `161`).
+    pub port: u16,
+    /// SNMP protocol version (`V1`, `V2c`, `V3`).
+    pub version: SnmpVersion,
+    /// Community string for SNMPv1/v2c (default `"public"`).
+    pub community: String,
+    /// SNMPv3 authentication parameters when `version == SnmpVersion::V3`.
+    pub v3_auth: Option<SnmpV3PollAuth>,
+    /// Configuration validation error captured during JSON parsing (e.g. unsupported protocol).
+    pub config_error: Option<String>,
+    /// Explicit scalar OIDs requested by the monitor/device.
+    pub oids: Vec<SnmpPollOid>,
+    /// Per-request timeout.
+    pub timeout: Duration,
+    /// Retry attempts after initial failure.
+    pub retries: u32,
+    /// Whether to walk IF-MIB `ifTable`/`ifXTable` for interface status & counters.
+    pub monitor_interfaces: bool,
+    /// Opt-in optical transceiver DOM collection (`collectTransceivers`).
+    pub collect_transceivers: bool,
+    /// Opt-in ARP/FDB endpoint collection (`collectEndpoints`).
+    pub collect_endpoints: bool,
+    /// Additional SNMP tables to walk (`tableResults`).
+    pub tables: Vec<SnmpPollTable>,
+    /// Whether to also read the standard SNMPv2 system group + `snmpEngineID`.
+    pub read_system_info: bool,
+    /// Maximum OIDs sent per SNMP GET PDU (`PROBE_SNMP_GET_CHUNK_SIZE`, default `20`, min `1`).
+    pub get_chunk_size: usize,
+    /// Optional cache key enabling cross-poll SNMP inventory caching (`SnmpInventoryCache`).
+    pub inventory_cache_key: Option<String>,
+}
+
+impl SnmpPollConfig {
+    /// Parses a wire `MonitorStepSnmpMonitor` JSON object into `SnmpPollConfig`.
+    pub fn from_json(value: &Value) -> Self {
+        let version = parse_snmp_version(value.get("snmpVersion").and_then(Value::as_str));
+        let hostname = value
+            .get("hostname")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        let port = value
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0)
+            .unwrap_or(161);
+        let community = value
+            .get("communityString")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("public")
+            .to_string();
+        let timeout_ms = value
+            .get("timeout")
+            .and_then(Value::as_u64)
+            .filter(|&ms| ms >= 100)
+            .unwrap_or(5_000);
+        let retries = value
+            .get("retries")
+            .and_then(Value::as_u64)
+            .and_then(|r| u32::try_from(r).ok())
+            .unwrap_or(2);
+        let monitor_interfaces = value
+            .get("monitorInterfaces")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let oids = value
+            .get("oids")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let oid = item.get("oid").and_then(Value::as_str)?.trim().to_string();
+                        if oid.is_empty() {
+                            return None;
+                        }
+                        let name = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
+                        Some(SnmpPollOid { oid, name })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let tables = value
+            .get("tables")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let key = item.get("key").and_then(Value::as_str)?.trim().to_string();
+                        if key.is_empty() {
+                            return None;
+                        }
+                        let column_oids = item
+                            .get("columnOids")
+                            .and_then(Value::as_array)
+                            .map(|cols| {
+                                cols.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(|s| s.trim().trim_start_matches('.').to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let max_rows = item
+                            .get("maxRows")
+                            .and_then(Value::as_u64)
+                            .and_then(|n| usize::try_from(n).ok())
+                            .filter(|&n| n > 0)
+                            .unwrap_or(200);
+                        Some(SnmpPollTable {
+                            key,
+                            column_oids,
+                            max_rows,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let (v3_auth, config_error) = match value.get("snmpV3Auth") {
+            Some(v) if !v.is_null() => match parse_snmp_v3_auth(v) {
+                Ok(auth) => (auth, None),
+                Err(err) => (None, (version == SnmpVersion::V3).then_some(err)),
+            },
+            _ => (None, None),
+        };
+        let collect_transceivers = value
+            .get("collectTransceivers")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let collect_endpoints = value
+            .get("collectEndpoints")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        Self {
+            hostname,
+            port,
+            version,
+            community,
+            v3_auth,
+            config_error,
+            oids,
+            timeout: Duration::from_millis(timeout_ms),
+            retries,
+            monitor_interfaces,
+            collect_transceivers,
+            collect_endpoints,
+            tables,
+            read_system_info: true,
+            get_chunk_size: crate::config::DEFAULT_SNMP_GET_CHUNK_SIZE,
+            inventory_cache_key: None,
+        }
+    }
+
+    /// Returns the SNMP version in OneUptime's wire spelling (`"1"`, `"2c"`, `"3"`).
+    pub const fn version_str(&self) -> &'static str {
+        match self.version {
+            SnmpVersion::V1 => "1",
+            SnmpVersion::V2c => "2c",
+            SnmpVersion::V3 => "3",
+        }
+    }
+}
+
+pub(super) fn parse_snmp_version(raw: Option<&str>) -> SnmpVersion {
+    match raw
+        .map(str::trim)
+        .unwrap_or("2c")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "1" | "v1" => SnmpVersion::V1,
+        "3" | "v3" => SnmpVersion::V3,
+        _ => SnmpVersion::V2c,
+    }
+}
+
+/// Strictly parses an `snmpV3Auth` JSON object, refusing unrecognized protocols or missing keys.
+pub fn parse_snmp_v3_auth(value: &Value) -> Result<Option<SnmpV3PollAuth>, String> {
+    let Some(map) = value.as_object() else {
+        return Ok(None);
+    };
+    let username = map
+        .get("username")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let Some(username) = username else {
+        return Ok(None);
+    };
+
+    let security_level = match map.get("securityLevel").and_then(Value::as_str) {
+        Some(raw) => parse_snmp_v3_security_level(raw)?,
+        None => SnmpSecurityLevel::NoAuthNoPriv,
+    };
+
+    let auth_proto_raw = map
+        .get("authProtocol")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let auth_protocol = match auth_proto_raw {
+        Some(raw) => Some(parse_snmp_v3_auth_protocol(raw)?),
+        None if security_level != SnmpSecurityLevel::NoAuthNoPriv => Some(SnmpV3AuthProtocol::Md5),
+        None => None,
+    };
+
+    let auth_key = map
+        .get("authKey")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let priv_proto_raw = map
+        .get("privProtocol")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let priv_protocol = match priv_proto_raw {
+        Some(raw) => Some(parse_snmp_v3_priv_protocol(raw)?),
+        None if security_level == SnmpSecurityLevel::AuthPriv => Some(SnmpV3PrivProtocol::Des),
+        None => None,
+    };
+
+    let priv_key = map
+        .get("privKey")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if security_level != SnmpSecurityLevel::NoAuthNoPriv && auth_key.is_none() {
+        return Err(
+            "SNMPv3 authNoPriv/authPriv requires a non-empty authentication key (authKey)"
+                .to_string(),
+        );
+    }
+    if security_level == SnmpSecurityLevel::AuthPriv && priv_key.is_none() {
+        return Err("SNMPv3 authPriv requires a non-empty privacy key (privKey)".to_string());
+    }
+
+    let context_name = map
+        .get("contextName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let engine_id = map
+        .get("engineId")
+        .and_then(Value::as_str)
+        .and_then(decode_hex_engine_id)
+        .unwrap_or_default();
+
+    Ok(Some(SnmpV3PollAuth {
+        security_level,
+        username,
+        auth_protocol,
+        auth_key,
+        priv_protocol,
+        priv_key,
+        context_name,
+        engine_id,
+    }))
+}
+
+/// Decodes a hex-encoded SNMP engine ID, ignoring whitespace, colons, dashes, dots, and `0x`.
+pub fn decode_hex_engine_id(raw: &str) -> Option<Vec<u8>> {
+    let cleaned: String = raw
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | ':' | '-' | '.'))
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    hex::decode(&cleaned).ok()
+}
+
+/// Compares two dotted numeric OIDs lexicographically arc by arc.
+pub fn compare_oid_str(a: &str, b: &str) -> Ordering {
+    let mut a_arcs = a.trim().trim_start_matches('.').split('.');
+    let mut b_arcs = b.trim().trim_start_matches('.').split('.');
+    loop {
+        match (a_arcs.next(), b_arcs.next()) {
+            (Some(sa), Some(sb)) => {
+                let na = sa.parse::<u64>().unwrap_or(0);
+                let nb = sb.parse::<u64>().unwrap_or(0);
+                match na.cmp(&nb) {
+                    Ordering::Equal => continue,
+                    other => return other,
+                }
+            }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
+}
+
+/// Returns `true` when `oid` equals `root` or lies strictly beneath `root.`.
+pub fn oid_is_under(oid: &str, root: &str) -> bool {
+    let oid_clean = oid.trim().trim_start_matches('.');
+    let root_clean = root.trim().trim_start_matches('.');
+    oid_clean == root_clean
+        || oid_clean
+            .strip_prefix(root_clean)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+pub(crate) async fn resolve_snmp_target(
+    hostname: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<SocketAddr, (String, bool)> {
+    let trimmed = hostname
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if trimmed.is_empty() {
+        return Err(("SNMP hostname is not specified".to_string(), false));
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, port));
+    }
+    let resolved = tokio::time::timeout(timeout, lookup_host((trimmed, port)))
+        .await
+        .map_err(|_| (format!("Timed out resolving SNMP host '{trimmed}'"), true))?
+        .map_err(|e| {
+            (
+                format!("Could not resolve SNMP host '{trimmed}': {e}"),
+                false,
+            )
+        })?;
+    resolved
+        .into_iter()
+        .next()
+        .ok_or_else(|| (format!("Could not resolve SNMP host '{trimmed}'"), false))
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SnmpSession {
+    target: SocketAddr,
+    pub(super) version: SnmpVersion,
+    community: String,
+    v3_auth: Option<SnmpV3PollAuth>,
+    pub(super) v3_engine_id: Vec<u8>,
+    v3_engine_boots: i64,
+    v3_engine_time: i64,
+}
+
+impl SnmpSession {
+    pub(crate) fn from_config(target: SocketAddr, config: &SnmpPollConfig) -> Result<Self, String> {
+        if let Some(ref err) = config.config_error {
+            return Err(err.clone());
+        }
+        let mut v3_auth = config.v3_auth.clone();
+        if config.version == SnmpVersion::V3 {
+            let Some(ref mut auth) = v3_auth else {
+                return Err("SNMPv3 requires snmpV3Auth with a non-empty username".to_string());
+            };
+            if auth.username.trim().is_empty() {
+                return Err("SNMPv3 requires snmpV3Auth with a non-empty username".to_string());
+            }
+            if auth.security_level != SnmpSecurityLevel::NoAuthNoPriv {
+                if auth.auth_key.as_deref().is_none_or(str::is_empty) {
+                    return Err(
+                        "SNMPv3 authNoPriv/authPriv requires a non-empty authentication key (authKey)"
+                            .to_string(),
+                    );
+                }
+                if auth.auth_protocol.is_none() {
+                    auth.auth_protocol = Some(SnmpV3AuthProtocol::Md5);
+                }
+            }
+            if auth.security_level == SnmpSecurityLevel::AuthPriv {
+                if auth.priv_key.as_deref().is_none_or(str::is_empty) {
+                    return Err(
+                        "SNMPv3 authPriv requires a non-empty privacy key (privKey)".to_string()
+                    );
+                }
+                if auth.priv_protocol.is_none() {
+                    auth.priv_protocol = Some(SnmpV3PrivProtocol::Des);
+                }
+            }
+        }
+        let engine_id = v3_auth
+            .as_ref()
+            .map(|a| a.engine_id.clone())
+            .unwrap_or_default();
+        Ok(Self {
+            target,
+            version: config.version,
+            community: config.community.clone(),
+            v3_auth,
+            v3_engine_id: engine_id,
+            v3_engine_boots: 0,
+            v3_engine_time: 0,
+        })
+    }
+
+    fn localized_auth_key(&self) -> Result<Option<(SnmpV3AuthProtocol, Vec<u8>)>, SnmpError> {
+        if self.version != SnmpVersion::V3 {
+            return Ok(None);
+        }
+        let auth_cfg = self
+            .v3_auth
+            .as_ref()
+            .ok_or_else(|| SnmpError::MalformedBer("SNMPv3 auth missing".to_string()))?;
+        if auth_cfg.security_level == SnmpSecurityLevel::NoAuthNoPriv {
+            return Ok(None);
+        }
+        let alg = auth_cfg.auth_protocol.ok_or_else(|| {
+            SnmpError::MalformedBer("SNMPv3 authentication protocol missing".to_string())
+        })?;
+        let pass = auth_cfg
+            .auth_key
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                SnmpError::MalformedBer("SNMPv3 authentication key missing".to_string())
+            })?;
+        Ok(Some((
+            alg,
+            localize_snmp_v3_key(pass, &self.v3_engine_id, alg),
+        )))
+    }
+
+    fn localized_priv_key(&self) -> Result<Option<(SnmpV3PrivProtocol, Vec<u8>)>, SnmpError> {
+        if self.version != SnmpVersion::V3 {
+            return Ok(None);
+        }
+        let auth_cfg = self
+            .v3_auth
+            .as_ref()
+            .ok_or_else(|| SnmpError::MalformedBer("SNMPv3 auth missing".to_string()))?;
+        if auth_cfg.security_level != SnmpSecurityLevel::AuthPriv {
+            return Ok(None);
+        }
+        let auth_alg = auth_cfg.auth_protocol.ok_or_else(|| {
+            SnmpError::MalformedBer("SNMPv3 authentication protocol missing".to_string())
+        })?;
+        let priv_alg = auth_cfg.priv_protocol.ok_or_else(|| {
+            SnmpError::MalformedBer("SNMPv3 privacy protocol missing".to_string())
+        })?;
+        let priv_pass = auth_cfg
+            .priv_key
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| SnmpError::MalformedBer("SNMPv3 privacy key missing".to_string()))?;
+        if self.v3_engine_id.is_empty() {
+            return Err(SnmpError::MalformedBer(
+                "SNMPv3 engine ID discovery failed; cannot derive privacy key".to_string(),
+            ));
+        }
+        Ok(Some((
+            priv_alg,
+            localize_snmp_v3_priv_key(priv_pass, &self.v3_engine_id, auth_alg, priv_alg),
+        )))
+    }
+
+    fn encode_pdu(
+        &self,
+        pdu_tag: u8,
+        request_id: i64,
+        non_rep_or_err: i64,
+        max_rep_or_idx: i64,
+        varbinds: &[SnmpVarbind],
+    ) -> Result<Vec<u8>, SnmpError> {
+        match self.version {
+            SnmpVersion::V1 | SnmpVersion::V2c => encode_snmp_v1_v2c_message(
+                self.version,
+                &self.community,
+                pdu_tag,
+                request_id,
+                non_rep_or_err,
+                max_rep_or_idx,
+                varbinds,
+            ),
+            SnmpVersion::V3 => {
+                let auth_cfg = self
+                    .v3_auth
+                    .as_ref()
+                    .ok_or_else(|| SnmpError::MalformedBer("SNMPv3 auth missing".to_string()))?;
+                let localized = self.localized_auth_key()?;
+                let auth_ref = localized.as_ref().map(|(alg, key)| (*alg, key.as_slice()));
+                let localized_priv = self.localized_priv_key()?;
+                let mut salt: [u8; 8] = rand::thread_rng().gen();
+                if matches!(localized_priv, Some((SnmpV3PrivProtocol::Des, _))) {
+                    // RFC 3414 §8.1.1.1: DES salt starts with 32-bit authoritative engineBoots.
+                    salt[0..4].copy_from_slice(&(self.v3_engine_boots as u32).to_be_bytes());
+                }
+                let priv_ref = localized_priv
+                    .as_ref()
+                    .map(|(alg, key)| (*alg, key.as_slice(), salt));
+                encode_snmp_v3_priv_pdu_message(
+                    request_id,
+                    &self.v3_engine_id,
+                    self.v3_engine_boots,
+                    self.v3_engine_time,
+                    &auth_cfg.username,
+                    &auth_cfg.context_name,
+                    auth_ref,
+                    priv_ref,
+                    pdu_tag,
+                    request_id,
+                    non_rep_or_err,
+                    max_rep_or_idx,
+                    varbinds,
+                )
+            }
+        }
+    }
+
+    async fn discover_v3_engine_if_needed(&mut self, timeout: Duration) {
+        if self.version != SnmpVersion::V3 || !self.v3_engine_id.is_empty() {
+            return;
+        }
+        // RFC 3414 §4: discover authoritative engine ID for ALL SNMPv3 security levels,
+        // including noAuthNoPriv.
+        let req_id = rand::thread_rng().gen_range(1..=i64::from(i32::MAX));
+        if let Ok(probe_pkt) = encode_snmp_v3_pdu_message(
+            req_id,
+            &[],
+            0,
+            0,
+            "",
+            "",
+            None,
+            PDU_GET_REQUEST,
+            req_id,
+            0,
+            0,
+            &[],
+        ) {
+            if let Ok(report) = exchange_snmp_request_with_security(
+                self.target,
+                &probe_pkt,
+                req_id,
+                timeout,
+                None,
+                None,
+                None,
+            )
+            .await
+            {
+                if let Some(ref v3) = report.v3 {
+                    if !v3.engine_id.is_empty() {
+                        self.v3_engine_id = v3.engine_id.clone();
+                        self.v3_engine_boots = v3.engine_boots;
+                        self.v3_engine_time = v3.engine_time;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) async fn exchange(
+        &mut self,
+        pdu_tag: u8,
+        non_rep: i64,
+        max_rep: i64,
+        oids: &[String],
+        timeout: Duration,
+    ) -> Result<SnmpMessage, (String, bool)> {
+        self.discover_v3_engine_if_needed(timeout).await;
+        let varbinds: Vec<SnmpVarbind> = oids
+            .iter()
+            .map(|oid| SnmpVarbind {
+                oid: oid.clone(),
+                value: SnmpValue::Null,
+            })
+            .collect();
+
+        for attempt in 0..2 {
+            let request_id = rand::thread_rng().gen_range(1..=i64::from(i32::MAX));
+            let packet = self
+                .encode_pdu(pdu_tag, request_id, non_rep, max_rep, &varbinds)
+                .map_err(|e| (e.to_string(), false))?;
+            let expected_v3_level = if self.version == SnmpVersion::V3 {
+                self.v3_auth.as_ref().map(|a| a.security_level)
+            } else {
+                None
+            };
+            let localized_auth = self
+                .localized_auth_key()
+                .map_err(|e| (e.to_string(), false))?;
+            let auth_ref = localized_auth
+                .as_ref()
+                .map(|(alg, key)| (*alg, key.as_slice()));
+            let localized_priv = self
+                .localized_priv_key()
+                .map_err(|e| (e.to_string(), false))?;
+            let priv_ref = localized_priv
+                .as_ref()
+                .map(|(alg, key)| (*alg, key.as_slice()));
+
+            let reply = exchange_snmp_request_with_security(
+                self.target,
+                &packet,
+                request_id,
+                timeout,
+                expected_v3_level,
+                auth_ref,
+                priv_ref,
+            )
+            .await?;
+
+            if reply.pdu_tag == PDU_REPORT {
+                if attempt == 0 {
+                    let had_empty_engine = self.v3_engine_id.is_empty();
+                    if let Some(ref v3) = reply.v3 {
+                        if !v3.engine_id.is_empty() {
+                            self.v3_engine_id = v3.engine_id.clone();
+                        }
+                        self.v3_engine_boots = v3.engine_boots;
+                        self.v3_engine_time = v3.engine_time;
+                    }
+                    if is_not_in_time_windows_report(&reply)
+                        || (had_empty_engine
+                            && is_unknown_engine_id_report(&reply)
+                            && !self.v3_engine_id.is_empty())
+                    {
+                        continue;
+                    }
+                }
+                return Err((format_snmp_report_error(&reply), false));
+            }
+
+            if let Some(ref v3) = reply.v3 {
+                if !v3.engine_id.is_empty() {
+                    self.v3_engine_id = v3.engine_id.clone();
+                    self.v3_engine_boots = v3.engine_boots;
+                    self.v3_engine_time = v3.engine_time;
+                }
+            }
+            return Ok(reply);
+        }
+
+        Err(("SNMPv3 exchange failed after retry".to_string(), false))
+    }
+
+    pub(crate) async fn get_scalars(
+        &mut self,
+        oids: &[String],
+        timeout: Duration,
+    ) -> Result<Vec<SnmpVarbind>, (String, bool)> {
+        let reply = self.exchange(PDU_GET_REQUEST, 0, 0, oids, timeout).await?;
+        if reply.error_status != 0 {
+            return Err((
+                format!("SNMP agent returned error status {}", reply.error_status),
+                false,
+            ));
+        }
+        Ok(reply
+            .varbinds
+            .into_iter()
+            .filter(|vb| {
+                !matches!(
+                    vb.value,
+                    SnmpValue::NoSuchObject | SnmpValue::NoSuchInstance | SnmpValue::EndOfMibView
+                )
+            })
+            .collect())
+    }
+
+    pub(crate) async fn walk_subtree(
+        &mut self,
+        root_oid: &str,
+        max_varbinds: usize,
+        timeout: Duration,
+        max_repetitions: i64,
+    ) -> Result<Vec<SnmpVarbind>, (String, bool)> {
+        let (vbs, _) = self
+            .walk_subtree_with_truncation(root_oid, max_varbinds, timeout, max_repetitions)
+            .await?;
+        Ok(vbs)
+    }
+
+    pub(super) async fn walk_subtree_with_truncation(
+        &mut self,
+        root_oid: &str,
+        max_varbinds: usize,
+        timeout: Duration,
+        max_repetitions: i64,
+    ) -> Result<(Vec<SnmpVarbind>, bool), (String, bool)> {
+        let root_clean = root_oid.trim().trim_start_matches('.');
+        let mut cursor = root_clean.to_string();
+        let mut collected = Vec::new();
+        let mut truncated = false;
+        let mut iterations = 0usize;
+        let max_iterations = max_varbinds.saturating_add(16);
+
+        while iterations < max_iterations {
+            iterations += 1;
+            let (pdu_tag, max_rep) = if self.version == SnmpVersion::V1 {
+                (PDU_GET_NEXT_REQUEST, 0)
+            } else {
+                (PDU_GET_BULK_REQUEST, max_repetitions.max(1))
+            };
+            let reply = self
+                .exchange(pdu_tag, 0, max_rep, std::slice::from_ref(&cursor), timeout)
+                .await?;
+            if reply.pdu_tag == PDU_REPORT {
+                return Err((format_snmp_report_error(&reply), false));
+            }
+            if reply.error_status != 0 {
+                // noSuchName (2) in SNMPv1 signals end of MIB.
+                if self.version == SnmpVersion::V1 && reply.error_status == 2 {
+                    break;
+                }
+                return Err((
+                    format!(
+                        "SNMP agent returned error-status {} at index {}",
+                        reply.error_status, reply.error_index
+                    ),
+                    false,
+                ));
+            }
+            if reply.varbinds.is_empty() {
+                break;
+            }
+            let mut advanced = false;
+            let mut finished = false;
+            for vb in reply.varbinds {
+                if matches!(vb.value, SnmpValue::EndOfMibView) {
+                    finished = true;
+                    break;
+                }
+                if !oid_is_under(&vb.oid, root_clean) {
+                    finished = true;
+                    break;
+                }
+                if compare_oid_str(&vb.oid, &cursor) != Ordering::Greater {
+                    return Err((
+                        format!(
+                            "SNMP agent returned non-increasing OID {} after {}",
+                            vb.oid, cursor
+                        ),
+                        false,
+                    ));
+                }
+                if collected.len() >= max_varbinds {
+                    truncated = true;
+                    finished = true;
+                    break;
+                }
+                cursor = vb.oid.clone();
+                collected.push(vb);
+                advanced = true;
+            }
+            if finished || !advanced {
+                break;
+            }
+        }
+        Ok((collected, truncated))
+    }
+}
+
+pub(super) fn is_non_retryable_snmp_error(cause: &str) -> bool {
+    cause.contains("SNMPv3 Report PDU")
+        || cause.contains("HMAC verification failed")
+        || cause.contains("decryption failed")
+        || cause.contains("replied without authentication")
+        || cause.contains("replied without privacy")
+}
+
+/// Reads the 6-OID SNMPv2 system group (`1.3.6.1.2.1.1.{1..6}.0`) best-effort, falling back to
+/// individual per-OID GETs for SNMPv1 when `noSuchName` (error-status 2) is returned.
+pub(super) async fn read_system_group_best_effort(
+    session: &mut SnmpSession,
+    timeout: Duration,
+) -> Vec<SnmpVarbind> {
+    let sys_oids: Vec<String> = SYSTEM_GROUP_OIDS.iter().map(|s| (*s).to_string()).collect();
+    match session
+        .exchange(PDU_GET_REQUEST, 0, 0, &sys_oids, timeout)
+        .await
+    {
+        Ok(msg) if msg.pdu_tag != PDU_REPORT && msg.error_status == 0 => msg.varbinds,
+        Ok(msg)
+            if session.version == SnmpVersion::V1
+                && msg.pdu_tag != PDU_REPORT
+                && msg.error_status == 2 =>
+        {
+            let mut out = Vec::new();
+            for oid in &sys_oids {
+                if let Ok(single) = session
+                    .exchange(PDU_GET_REQUEST, 0, 0, std::slice::from_ref(oid), timeout)
+                    .await
+                {
+                    if single.pdu_tag != PDU_REPORT && single.error_status == 0 {
+                        out.extend(single.varbinds);
+                    }
+                }
+            }
+            out
+        }
+        Ok(_) | Err(_) => Vec::new(),
+    }
+}
+
+/// Executes a full SNMP monitor/device poll (GET OIDs + best-effort system info + optional
+/// IF-MIB per-column walk + LLDP/CDP neighbors + opt-in ARP/FDB endpoints + opt-in transceivers
+/// + optional generic table walks) matching `SnmpMonitor.ts`.
+pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
+    let overall_start = Instant::now();
+    let target = match resolve_snmp_target(&config.hostname, config.port, config.timeout).await {
+        Ok(addr) => addr,
+        Err((cause, is_timeout)) => return snmp_err_resp(overall_start, cause, is_timeout),
+    };
+    let mut session = match SnmpSession::from_config(target, config) {
+        Ok(sess) => sess,
+        Err(cause) => return snmp_err_resp(overall_start, cause, false),
+    };
+
+    let (query_oids, name_by_oid) = collect_query_oids(config);
+    let (get_varbinds, attempts, last_error) =
+        poll_initial_oids_with_retries(&mut session, config, &query_oids).await;
+
+    let Some(varbinds) = get_varbinds else {
+        let (cause, is_timeout) =
+            last_error.unwrap_or_else(|| ("SNMP poll failed".to_string(), false));
+        let total = u32::try_from(attempts.len()).unwrap_or(u32::MAX);
+        return SnmpMonitorResponse {
+            is_online: false,
+            response_time_in_ms: overall_start.elapsed().as_secs_f64() * 1000.0,
+            failure_cause: cause,
+            oid_responses: Vec::new(),
+            is_timeout: Some(is_timeout),
+            probe_attempts: Some(attempts),
+            total_attempts: Some(total),
+            ..SnmpMonitorResponse::default()
+        };
+    };
+
+    let (sys, has_sys) = read_system_info_and_engine_id(&mut session, config, &varbinds).await;
+    let oid_responses = build_oid_responses(config, &varbinds, &name_by_oid);
+    let (entity_info, cached_ent_vbs) =
+        read_cached_entity_info(&mut session, config, &sys, has_sys).await;
+
+    let (mut interfaces, interface_walk_failure) = if config.monitor_interfaces {
+        walk_if_mib_interfaces(&mut session, config.timeout).await
+    } else {
+        (None, None)
+    };
+    enrich_fibre_channel_interfaces(&mut session, config, &sys, &mut interfaces).await;
+
+    let (lldp_neighbors, cdp_neighbors) = if config.monitor_interfaces {
+        let lldp = walk_lldp_neighbors(&mut session, config.timeout).await;
+        let cdp = walk_cdp_neighbors(&mut session, config.timeout).await;
+        (lldp, cdp)
+    } else {
+        (None, None)
+    };
+
+    let (arp_entries, fdb_entries) = if config.collect_endpoints {
+        let arp = walk_arp_entries(&mut session, config.timeout).await;
+        let fdb = walk_fdb_entries(&mut session, config.timeout).await;
+        (arp, fdb)
+    } else {
+        (None, None)
+    };
+
+    let (transceivers, transceiver_source, transceiver_walk_failure) =
+        if config.collect_transceivers {
+            let ifaces_slice = interfaces.as_deref().unwrap_or(&[]);
+            walk_optical_transceivers(
+                &mut session,
+                sys.sys_object_id.as_deref(),
+                ifaces_slice,
+                &cached_ent_vbs,
+                config.timeout,
+            )
+            .await
+        } else {
+            (None, None, None)
+        };
+
+    let table_results = walk_configured_tables(&mut session, config).await;
+
+    let total = u32::try_from(attempts.len()).unwrap_or(u32::MAX);
+    SnmpMonitorResponse {
+        is_online: true,
+        response_time_in_ms: overall_start.elapsed().as_secs_f64() * 1000.0,
+        failure_cause: String::new(),
+        oid_responses,
+        is_timeout: Some(false),
+        probe_attempts: Some(attempts),
+        total_attempts: Some(total),
+        interfaces,
+        interface_walk_failure,
+        system_info: has_sys.then_some(sys),
+        table_results,
+        transceivers,
+        transceiver_source,
+        transceiver_walk_failure,
+        entity_info,
+        lldp_neighbors,
+        cdp_neighbors,
+        arp_entries,
+        fdb_entries,
+    }
+}
+
+fn collect_query_oids(config: &SnmpPollConfig) -> (Vec<String>, BTreeMap<String, String>) {
+    let mut query_oids: Vec<String> = Vec::new();
+    let mut name_by_oid: BTreeMap<String, String> = BTreeMap::new();
+    for entry in &config.oids {
+        let clean = entry.oid.trim().trim_start_matches('.').to_string();
+        if !clean.is_empty() && !query_oids.contains(&clean) {
+            query_oids.push(clean.clone());
+        }
+        if let Some(ref name) = entry.name {
+            name_by_oid.insert(clean, name.clone());
+        }
+    }
+    (query_oids, name_by_oid)
+}
+
+async fn poll_initial_oids_with_retries(
+    session: &mut SnmpSession,
+    config: &SnmpPollConfig,
+    query_oids: &[String],
+) -> (
+    Option<Vec<SnmpVarbind>>,
+    Vec<ProbeAttempt>,
+    Option<(String, bool)>,
+) {
+    let chunk_size = config.get_chunk_size.max(1);
+    let max_attempts = config.retries.saturating_add(1).max(1);
+    let mut attempts: Vec<ProbeAttempt> = Vec::with_capacity(max_attempts as usize);
+    let mut last_error: Option<(String, bool)> = None;
+    let mut get_varbinds: Option<Vec<SnmpVarbind>> = None;
+
+    for attempt_idx in 1..=max_attempts {
+        let attempt_start = Instant::now();
+        let attempted_at = Utc::now();
+        let mut combined_varbinds: Vec<SnmpVarbind> = Vec::with_capacity(query_oids.len());
+        let chunk_err = if !query_oids.is_empty() {
+            poll_configured_oid_chunks(
+                session,
+                query_oids,
+                chunk_size,
+                config.timeout,
+                &mut combined_varbinds,
+            )
+            .await
+        } else {
+            poll_liveness_probe_oids(session, config.timeout, &mut combined_varbinds).await
+        };
+
+        match chunk_err {
+            None => {
+                attempts.push(ProbeAttempt {
+                    attempt_number: attempt_idx,
+                    attempted_at,
+                    response_received_at: Utc::now(),
+                    response_time_in_ms: Some(attempt_start.elapsed().as_secs_f64() * 1000.0),
+                    is_online: true,
+                    failure_cause: None,
+                    response_code: None,
+                });
+                get_varbinds = Some(combined_varbinds);
+                break;
+            }
+            Some((cause, is_timeout, is_protocol_error)) => {
+                attempts.push(ProbeAttempt {
+                    attempt_number: attempt_idx,
+                    attempted_at,
+                    response_received_at: Utc::now(),
+                    response_time_in_ms: Some(attempt_start.elapsed().as_secs_f64() * 1000.0),
+                    is_online: false,
+                    failure_cause: Some(cause.clone()),
+                    response_code: None,
+                });
+                last_error = Some((cause, is_timeout));
+                if is_protocol_error {
+                    // Agent protocol/auth errors won't improve on immediate retry.
+                    break;
+                }
+            }
+        }
+    }
+    (get_varbinds, attempts, last_error)
+}
+
+async fn poll_configured_oid_chunks(
+    session: &mut SnmpSession,
+    query_oids: &[String],
+    chunk_size: usize,
+    timeout: Duration,
+    combined_varbinds: &mut Vec<SnmpVarbind>,
+) -> Option<(String, bool, bool)> {
+    // Poll ONLY the user's configured OIDs — never combine system OIDs here!
+    for oid_chunk in query_oids.chunks(chunk_size) {
+        match session
+            .exchange(PDU_GET_REQUEST, 0, 0, oid_chunk, timeout)
+            .await
+        {
+            Ok(msg) if msg.pdu_tag == PDU_REPORT => {
+                return Some((format_snmp_report_error(&msg), false, true));
+            }
+            Ok(msg) if msg.error_status == 0 => {
+                combined_varbinds.extend(msg.varbinds);
+            }
+            Ok(msg) => {
+                let cause = format!(
+                    "SNMP agent returned error-status {} at index {}",
+                    msg.error_status, msg.error_index
+                );
+                return Some((cause, false, true));
+            }
+            Err((cause, is_timeout)) => {
+                let non_retry = !is_timeout && is_non_retryable_snmp_error(&cause);
+                return Some((cause, is_timeout, non_retry));
+            }
+        }
+    }
+    None
+}
+
+async fn poll_liveness_probe_oids(
+    session: &mut SnmpSession,
+    timeout: Duration,
+    combined_varbinds: &mut Vec<SnmpVarbind>,
+) -> Option<(String, bool, bool)> {
+    // Empty config.oids: probe liveness with sysUpTime.0, falling back to sysDescr.0
+    // and the remaining system group scalars on noSuchName (SNMPv1 devices).
+    let mut chunk_err = None;
+    for probe_oid in LIVENESS_PROBE_OIDS {
+        let probe_owned = probe_oid.to_string();
+        match session
+            .exchange(
+                PDU_GET_REQUEST,
+                0,
+                0,
+                std::slice::from_ref(&probe_owned),
+                timeout,
+            )
+            .await
+        {
+            Ok(msg) if msg.pdu_tag == PDU_REPORT => {
+                return Some((format_snmp_report_error(&msg), false, true));
+            }
+            Ok(msg) if msg.error_status == 0 => {
+                combined_varbinds.extend(msg.varbinds);
+                return None;
+            }
+            Ok(msg) if msg.error_status == 2 => {
+                // noSuchName on this scalar — try the next fallback scalar.
+                chunk_err = Some((
+                    format!(
+                        "SNMP agent returned error-status {} at index {}",
+                        msg.error_status, msg.error_index
+                    ),
+                    false,
+                    true,
+                ));
+            }
+            Ok(msg) => {
+                return Some((
+                    format!(
+                        "SNMP agent returned error-status {} at index {}",
+                        msg.error_status, msg.error_index
+                    ),
+                    false,
+                    true,
+                ));
+            }
+            Err((cause, is_timeout)) => {
+                let non_retry = !is_timeout && is_non_retryable_snmp_error(&cause);
+                return Some((cause, is_timeout, non_retry));
+            }
+        }
+    }
+    chunk_err
+}
+
+async fn read_system_info_and_engine_id(
+    session: &mut SnmpSession,
+    config: &SnmpPollConfig,
+    varbinds: &[SnmpVarbind],
+) -> (SnmpSystemInfo, bool) {
+    // Best-effort system group read (separate GET so missing scalars never mark device offline),
+    // plus separate best-effort snmpEngineID read for v2c/v3 ONLY (never in an SNMPv1 GET).
+    let mut sys_varbinds = varbinds.to_vec();
+    if config.read_system_info {
+        let mut group_vbs = read_system_group_best_effort(session, config.timeout).await;
+        sys_varbinds.append(&mut group_vbs);
+    }
+    let mut sys = parse_system_info(&sys_varbinds);
+    if config.read_system_info && session.version != SnmpVersion::V1 {
+        if session.version == SnmpVersion::V3 && !session.v3_engine_id.is_empty() {
+            sys.snmp_engine_id = Some(hex::encode_upper(&session.v3_engine_id));
+        } else if sys.snmp_engine_id.is_none() {
+            let eid_oid = SNMP_ENGINE_ID_OID.to_string();
+            if let Ok(msg) = session
+                .exchange(
+                    PDU_GET_REQUEST,
+                    0,
+                    0,
+                    std::slice::from_ref(&eid_oid),
+                    config.timeout,
+                )
+                .await
+            {
+                if msg.pdu_tag != PDU_REPORT && msg.error_status == 0 {
+                    let parsed_eid = parse_system_info(&msg.varbinds);
+                    if parsed_eid.snmp_engine_id.is_some() {
+                        sys.snmp_engine_id = parsed_eid.snmp_engine_id;
+                    }
+                }
+            }
+        }
+    }
+    let has_sys = sys.sys_descr.is_some()
+        || sys.sys_name.is_some()
+        || sys.sys_object_id.is_some()
+        || sys.sys_contact.is_some()
+        || sys.sys_location.is_some()
+        || sys.sys_up_time_seconds.is_some()
+        || sys.snmp_engine_id.is_some();
+    (sys, has_sys)
+}
+
+fn build_oid_responses(
+    config: &SnmpPollConfig,
+    varbinds: &[SnmpVarbind],
+    name_by_oid: &BTreeMap<String, String>,
+) -> Vec<SnmpOidResponse> {
+    let requested_set: Vec<String> = config
+        .oids
+        .iter()
+        .map(|o| o.oid.trim().trim_start_matches('.').to_string())
+        .collect();
+    varbinds
+        .iter()
+        .filter(|vb| requested_set.is_empty() || requested_set.contains(&vb.oid))
+        .map(|vb| SnmpOidResponse {
+            oid: vb.oid.clone(),
+            name: name_by_oid.get(&vb.oid).cloned(),
+            value: vb.value.to_json_scalar(),
+            data_type: vb.value.data_type(),
+        })
+        .collect()
+}
+
+async fn read_cached_entity_info(
+    session: &mut SnmpSession,
+    config: &SnmpPollConfig,
+    sys: &SnmpSystemInfo,
+    has_sys: bool,
+) -> (Option<Value>, Vec<SnmpVarbind>) {
+    // Cross-poll SNMP inventory cache (`SnmpInventoryCache`, #12307/#13954): caches static
+    // ENTITY-MIB chassis info for 60 minutes, automatically invalidated on sysUpTime reboot or
+    // sysObjectID/sysName/sysDescr identity change.
+    let Some(ref cache_key) = config.inventory_cache_key else {
+        return (None, Vec::new());
+    };
+    let sys_opt = has_sys.then_some(sys);
+    if let Some(cached) = GLOBAL_SNMP_INVENTORY_CACHE.get_valid(cache_key, sys_opt, Instant::now())
+    {
+        return (cached.entity_info, cached.entity_varbinds);
+    }
+    let mut ent_vbs = Vec::new();
+    for col in ENT_PHYSICAL_WALK_COLUMNS {
+        if let Ok(mut vbs) = session.walk_subtree(col, 2048, config.timeout, 25).await {
+            ent_vbs.append(&mut vbs);
+        }
+    }
+    let parsed_entity = parse_chassis_entity_info(&ent_vbs);
+    if has_sys {
+        GLOBAL_SNMP_INVENTORY_CACHE.record(
+            cache_key,
+            sys,
+            parsed_entity.clone(),
+            ent_vbs.clone(),
+            Instant::now(),
+        );
+    }
+    (parsed_entity, ent_vbs)
+}
+
+async fn enrich_fibre_channel_interfaces(
+    session: &mut SnmpSession,
+    config: &SnmpPollConfig,
+    sys: &SnmpSystemInfo,
+    interfaces: &mut Option<Vec<SnmpInterface>>,
+) {
+    // Enrich Fibre Channel interfaces (`ifType == 56`) from Cisco CISCO-FC-FE-MIB or
+    // Brocade SW-MIB + FCMGMT-MIB.
+    let Some(ref mut ifaces) = interfaces else {
+        return;
+    };
+    let has_fc = ifaces
+        .iter()
+        .any(|i| i.interface_type == Some(FIBRE_CHANNEL_IF_TYPE));
+    if !has_fc {
+        return;
+    }
+    let fc_ports = walk_fibre_channel_ports(
+        session,
+        sys.sys_object_id.as_deref(),
+        ifaces,
+        config.timeout,
+    )
+    .await;
+    for iface in ifaces.iter_mut() {
+        if let Some(fc) = fc_ports.get(&iface.interface_index) {
+            iface.fibre_channel = Some(fc.clone());
+        }
+    }
+}
+
+async fn walk_configured_tables(
+    session: &mut SnmpSession,
+    config: &SnmpPollConfig,
+) -> Option<Vec<SnmpTableResult>> {
+    if config.tables.is_empty() {
+        return None;
+    }
+    let mut results = Vec::with_capacity(config.tables.len());
+    for table in &config.tables {
+        let mut table_vbs = Vec::new();
+        let mut failure = None;
+        let per_col_limit = table.max_rows.saturating_add(1);
+        for col in &table.column_oids {
+            match session
+                .walk_subtree(col, per_col_limit, config.timeout, 25)
+                .await
+            {
+                Ok(mut vbs) => table_vbs.append(&mut vbs),
+                Err((cause, _)) => {
+                    failure = Some(cause);
+                    break;
+                }
+            }
+        }
+        let mut assembled =
+            assemble_snmp_table(&table.key, &table.column_oids, &table_vbs, table.max_rows);
+        assembled.failure_cause = failure;
+        results.push(assembled);
+    }
+    Some(results)
+}

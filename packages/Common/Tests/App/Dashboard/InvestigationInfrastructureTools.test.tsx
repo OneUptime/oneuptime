@@ -84,7 +84,7 @@ import { describeEvidenceTool } from "../../../../App/FeatureSet/Dashboard/src/U
 import {
   LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
   RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
-} from "../../../Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
+} from "../../../Types/AI/ResourceAccessToolNames";
 import AIRunEvent from "../../../Models/DatabaseModels/AIRunEvent";
 import { AIRunEventResultSummary } from "../../../Types/AI/AIChatTypes";
 import AIRunEventType from "../../../Types/AI/AIRunEventType";

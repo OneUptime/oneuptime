@@ -1,0 +1,13 @@
+[package]
+name = "oneuptime-ingress"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The certificate sidecar of the oneuptime/nginx image (ou-ingress)"
+
+[lints]
+workspace = true
+
+[dependencies]
+ou-ingress.workspace = true
+tokio.workspace = true

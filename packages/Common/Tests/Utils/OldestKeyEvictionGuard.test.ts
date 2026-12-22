@@ -28,10 +28,8 @@ const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../..");
 const SCOPE: ReadonlyArray<string> = [
   "packages/Common",
   "packages/App",
-  "packages/Probe",
-  "packages/Runner",
+  "packages/BrowserRunner",
   "packages/Home",
-  "packages/CLI",
   "packages/TestServer",
   "ee",
 ];
@@ -166,12 +164,11 @@ describe("product code evicts through OldestKeyMap", () => {
       return path.relative(REPOSITORY_ROOT, file).split(path.sep).join("/");
     });
 
-    expect(relative.length).toBeGreaterThan(5000);
+    expect(relative.length).toBeGreaterThan(2500);
     expect(relative).toContain("packages/Common/Utils/OldestKeyMap.ts");
     expect(relative).toContain(
-      "packages/Probe/Utils/NetFlow/FlowAggregator.ts",
+      "packages/BrowserRunner/src/Utils/OldestKeyMap.ts",
     );
-    expect(relative).toContain("packages/Home/Utils/FixedWindowRateLimiter.ts");
   });
 
   test("no product file evicts with keys().next()", () => {

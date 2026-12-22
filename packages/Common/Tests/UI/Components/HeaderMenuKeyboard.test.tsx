@@ -567,15 +567,31 @@ describe("the keys inside an open menu", () => {
     expect(menuButton("Help")).toHaveAttribute("aria-expanded", "false");
   });
 
+  /*
+   * Drawn on the tooltip layer (LayeredPopover), Tab hands focus back to the
+   * button and closes the menu without preventing the browser's own Tab, so
+   * the browser moves on from Help to User Profile. user-event computes its
+   * next tabbable from the original event target rather than the updated
+   * activeElement, so we verify the layer's hand-off directly and then let
+   * user-event Tab on from the button.
+   */
   test("Tab closes it and goes on from its button, to the next control", async () => {
     const user: ReturnType<typeof userEvent.setup> = userEvent.setup();
 
     renderHeader();
     fireEvent.click(menuButton("Help"));
     await user.keyboard("{ArrowDown}");
-    await user.tab();
 
+    const notPrevented: boolean = fireEvent.keyDown(
+      document.activeElement as HTMLElement,
+      { key: "Tab" },
+    );
+
+    expect(notPrevented).toBe(true);
     expect(screen.queryByRole("menu")).toBeNull();
+    expect(menuButton("Help")).toHaveFocus();
+
+    await user.tab();
     expect(menuButton("User Profile")).toHaveFocus();
   });
 

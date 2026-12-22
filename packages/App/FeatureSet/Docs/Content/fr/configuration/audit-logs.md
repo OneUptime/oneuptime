@@ -39,7 +39,7 @@ flowchart TB
 :::steps
 ### Ouvrir les paramètres du journal d'audit
 
-Allez dans **Paramètres du projet → Journaux d'audit → Paramètres**. **Journaux d'audit** est replié au départ dans le menu latéral : cliquez dessus pour l'ouvrir.
+Allez dans **Paramètres du projet → Sécurité → Journaux d'audit** et ouvrez l'onglet **Paramètres**. **Sécurité** est replié par défaut dans le menu latéral : cliquez dessus pour l'ouvrir.
 
 ### Modifier les paramètres
 
@@ -60,7 +60,7 @@ Une modification de ces paramètres s'applique en moins d'une minute.
 
 ## Lire le journal d'audit
 
-**Paramètres du projet → Journaux d'audit → Journaux d'audit** liste chaque entrée du projet, les plus récentes d'abord :
+**Paramètres du projet → Sécurité → Journaux d'audit** liste chaque entrée du projet, de la plus récente à la plus ancienne :
 
 | Colonne | Ce qu'elle montre |
 | --- | --- |
@@ -70,7 +70,7 @@ Une modification de ces paramètres s'applique en moins d'une minute.
 | **Acteur** | Qui a fait la modification : une personne, une clé API, un flux de travail, ou `System` pour une modification que OneUptime a faite de lui-même. La modification d'une personne faite via un client MCP indique lequel. La modification d'un flux de travail dit en tant que quoi il s'est exécuté et avec les autorisations de qui. |
 | **Modifications** | Combien de champs ont changé, ou ont été capturés pour une création ou une suppression. Pour une connexion ou une session, comment la personne s'est connectée, pourquoi la connexion a échoué ou pourquoi la session s'est terminée. Cliquez dessus pour voir chaque champ. |
 
-Filtrez par **Type de ressource**, **Nom de la ressource**, **Action**, **E-mail de l'utilisateur**, **Flux de travail exécuté en tant que**, **Autorisations du flux de travail données par** ou **Heure**. Une modification ne liste que les champs qui ont changé, avant et après, et un enregistrement qui ne change rien n'ajoute aucune entrée.
+Filtrez par **Type de ressource**, **Nom de la ressource**, **Action**, **E-mail de l'utilisateur**, **User Type**, **Flux de travail exécuté en tant que**, **Autorisations du flux de travail données par** ou **Heure**. Une modification ne liste que les champs qui ont changé, avant et après, et un enregistrement qui ne change rien n'ajoute aucune entrée.
 
 Un champ qui pointe vers une autre ressource, comme le statut d'un moniteur, affiche le nom actuel de cette ressource, avec son ID en dessous. Une ressource que vous ne pouvez pas lire affiche **Nom masqué**, et une ressource supprimée depuis affiche **Supprimé**.
 
@@ -133,7 +133,7 @@ Les connexions et les sessions sont enregistrées que le projet stocke ou non le
 
 ## Combien de temps les entrées sont conservées
 
-Chaque entrée est conservée pendant la **Rétention (jours)** qu'avait le projet au moment de son enregistrement, puis supprimée. Une nouvelle rétention s'applique aux nouvelles entrées : les entrées déjà enregistrées gardent leurs dates. Via l'API aussi, une rétention est un nombre entier de jours de 7 à 180 : toute autre valeur est refusée.
+Chaque entrée est conservée pendant la **Rétention (jours)** qu'avait le projet au moment de son enregistrement, puis supprimée. Elle n'apparaît plus dès que sa rétention prend fin, et elle est supprimée du disque au premier minuit (heure du serveur ClickHouse) qui suit. Une nouvelle rétention s'applique aux nouvelles entrées : les entrées déjà enregistrées gardent leurs dates. Via l'API aussi, une rétention est un nombre entier de jours de 7 à 180 : toute autre valeur est refusée.
 
 Pour garder des entrées plus de 180 jours, envoyez-les au fil de leur enregistrement vers votre propre stockage ou votre SIEM : voir [Export du journal d'audit](/docs/configuration/audit-log-export). Vous pouvez aussi les lire par l'API avec une clé API qui détient **Read Audit Log**, et les stocker là où vous en avez besoin. Voir [Référence de l'API OneUptime](/docs/api-reference/api-reference).
 
@@ -150,6 +150,8 @@ La journalisation d'audit est désactivée au départ, et n'enregistre rien d'av
 
 :::details Une modification manque dans le journal d'audit
 Vérifiez que la ressource figure dans [Ce qui est enregistré](#ce-qui-est-enregistré), et que la modification a été faite après l'activation de la journalisation d'audit. Une modification que OneUptime a faite de lui-même n'est enregistrée qu'avec **Stocker les événements système** activé.
+
+Quand vous auto-hébergez, une entrée que ClickHouse n'a pas pu stocker est conservée jusqu'à ce qu'un administrateur principal la réessaie : la première page de Santé OneUptime, dans l'Admin Dashboard, indique combien il y en a et propose de les réessayer. Voir [Quand des entrées du journal d'audit n'ont pas pu être stockées](/docs/self-hosted/architecture#quand-des-entrées-du-journal-daudit-nont-pas-pu-être-stockées).
 :::
 
 ## Étapes suivantes

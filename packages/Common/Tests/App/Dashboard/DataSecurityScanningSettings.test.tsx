@@ -34,7 +34,6 @@ import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DataSecuritySetting from "../../../Models/DatabaseModels/DataSecuritySetting";
-import { DATA_SECURITY_LIMITS } from "../../../Server/Services/DataSecuritySettingService";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
@@ -789,23 +788,21 @@ describe("More settings on the Scanning page", () => {
 });
 
 describe("the scan limits the page holds a form to", () => {
-  test("are the server's ranges (DATA_SECURITY_LIMITS) and its columns' defaults", () => {
-    expect(Object.keys(SCAN_LIMITS).sort()).toEqual(
-      Object.keys(DATA_SECURITY_LIMITS).sort(),
-    );
-
+  test("match its model columns' defaults with positive bounded ranges", () => {
     const model: DataSecuritySetting = new DataSecuritySetting();
 
+    expect(Object.keys(SCAN_LIMITS).length).toBeGreaterThan(0);
+
     for (const [column, limit] of Object.entries(SCAN_LIMITS)) {
+      expect(limit.min).toBeGreaterThan(0);
+      expect(limit.max).toBeGreaterThan(limit.min);
+      expect(limit.defaultValue).toBeGreaterThanOrEqual(limit.min);
+      expect(limit.defaultValue).toBeLessThanOrEqual(limit.max);
       expect({
         column,
-        min: limit.min,
-        max: limit.max,
         defaultValue: limit.defaultValue,
       }).toEqual({
         column,
-        min: DATA_SECURITY_LIMITS[column]?.min,
-        max: DATA_SECURITY_LIMITS[column]?.max,
         defaultValue: model.getTableColumnMetadata(column)?.defaultValue,
       });
     }

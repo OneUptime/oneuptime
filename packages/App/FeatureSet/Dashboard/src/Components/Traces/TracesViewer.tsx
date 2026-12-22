@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -35,6 +36,13 @@ import {
 } from "Common/UI/Components/TelemetryViewer/types";
 import Span, { SpanStatus } from "Common/Models/AnalyticsModels/Span";
 import Service from "Common/Models/DatabaseModels/Service";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardTraceChartComponent from "Common/Types/Dashboard/DashboardComponents/DashboardTraceChartComponent";
+import AddTelemetryToDashboardModal, {
+  buildTraceChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import AnalyticsModelAPI, {
   ListResult,
 } from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -93,6 +101,7 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import TraceRow from "./TraceRow";
+import TraceListHeader from "./TraceListHeader";
 import SpanDetailsPanel from "./SpanDetailsPanel";
 import TelemetrySavedViewsControl from "../Telemetry/TelemetrySavedViewsControl";
 import TelemetryFirstStepsEmptyState from "../Telemetry/TelemetryFirstStepsEmptyState";
@@ -110,6 +119,19 @@ import {
   SavedViewFilterTuple,
 } from "Common/Utils/Telemetry/SavedViewFilters";
 import TraceSavedView from "Common/Models/DatabaseModels/TraceSavedView";
+import {
+  DEFAULT_TRACE_SORT_FIELD,
+  DEFAULT_TRACE_SORT_ORDER,
+  TraceSortField,
+  TraceSortState,
+  buildTraceSortUrlParams,
+  getNextTraceSort,
+  isDefaultTraceSort,
+  readTraceSortFromSavedView,
+  readTraceSortFromUrl,
+  toSpanApiSort,
+  toTraceSortSavedViewFields,
+} from "Common/Types/Telemetry/TraceSort";
 import TelemetrySavedViewState from "Common/Types/Telemetry/TelemetrySavedViewState";
 import Search from "Common/Types/BaseDatabase/Search";
 import TracesAnalyticsView, {
@@ -285,6 +307,52 @@ const TOOLBAR_BUTTON_IDLE_CLASS_NAME: string =
  * `isEntrySpan` / `isRootSpan` keys so it never collides with generic
  * column-chip query building.
  */
+const SPAN_COUNT_PROJECTION_KEYS: ReadonlySet<string> = new Set<string>([
+  "projectId",
+  "startTime",
+  "isRootSpan",
+  "isEntrySpan",
+  "hasException",
+  "primaryEntityId",
+  "statusCode",
+]);
+
+function isProjectionEligibleSpanCountQuery(query: Query<Span>): boolean {
+  const record: Record<string, unknown> = query as unknown as Record<
+    string,
+    unknown
+  >;
+
+  if (!(record["startTime"] instanceof InBetween)) {
+    return false;
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (!SPAN_COUNT_PROJECTION_KEYS.has(key)) {
+      return false;
+    }
+    if (
+      key === "primaryEntityId" &&
+      !(value instanceof ObjectID) &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+    if (
+      key === "statusCode" &&
+      typeof value !== "number" &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 const SPAN_TYPE_FACET_KEY: string = "spanType";
 
 async function postApi(
@@ -449,6 +517,8 @@ interface InitialUrlState {
   timeRange: RangeStartAndEndDateTime;
   page: number;
   pageSize: number;
+  sortField: TraceSortField;
+  sortOrder: SortOrder;
   viewMode: "spans" | "analytics";
   // Which spans the list shows: Entry (the default), Root or All spans.
   spanType: TraceSpanType;
@@ -553,6 +623,12 @@ function readInitialUrlState(defaultSpanType: TraceSpanType): InitialUrlState {
       ? Math.max(1, parseInt(pageSizeRaw, 10))
       : DEFAULT_PAGE_SIZE;
 
+  const initialSort: TraceSortState = readTraceSortFromUrl(
+    (name: string): string | null => {
+      return params.get(name);
+    },
+  );
+
   const viewMode: "spans" | "analytics" =
     params.get("view") === "analytics" ? "analytics" : "spans";
 
@@ -587,6 +663,8 @@ function readInitialUrlState(defaultSpanType: TraceSpanType): InitialUrlState {
     timeRange,
     page,
     pageSize,
+    sortField: initialSort.field,
+    sortOrder: initialSort.order,
     viewMode,
     spanType,
     savedViewId,
@@ -809,6 +887,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           },
         page: 1,
         pageSize: props.limit || DEFAULT_PAGE_SIZE,
+        sortField: DEFAULT_TRACE_SORT_FIELD,
+        sortOrder: DEFAULT_TRACE_SORT_ORDER,
         viewMode: "spans",
         // Host scope may pin it; a snapshot otherwise shows every span it matched.
         spanType: spanScope.rootOnly ? TraceSpanType.Root : defaultSpanType,
@@ -874,6 +954,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   const [resultTotalRefreshKey, setResultTotalRefreshKey] = useState<number>(0);
   const [page, setPage] = useState<number>(initialUrlState.page);
   const [pageSize, setPageSize] = useState<number>(initialUrlState.pageSize);
+  const [sortField, setSortField] = useState<TraceSortField>(
+    initialUrlState.sortField,
+  );
+  const [sortOrder, setSortOrder] = useState<SortOrder>(
+    initialUrlState.sortOrder,
+  );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   /*
@@ -1076,12 +1162,43 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   >({});
 
   const [isLive, setIsLive] = useState<boolean>(false);
-  const livePollRef: React.MutableRefObject<ReturnType<
-    typeof setInterval
-  > | null> = useRef(null);
+  const [isScrollAutoPaused, setIsScrollAutoPaused] = useState<boolean>(false);
+  const [liveResumeOverride, setLiveResumeOverride] = useState<boolean>(false);
+  const [lastLiveUpdatedAt, setLastLiveUpdatedAt] = useState<Date | null>(null);
 
   // spanId of the row whose inline detail panel is open (null = all collapsed).
   const [expandedSpanId, setExpandedSpanId] = useState<string | null>(null);
+  const [pinnedExpandedSpan, setPinnedExpandedSpan] = useState<Span | null>(
+    null,
+  );
+
+  const isInspectingSpan: boolean = expandedSpanId !== null;
+  const isLiveAutoPaused: boolean =
+    isLive && !liveResumeOverride && (isInspectingSpan || isScrollAutoPaused);
+
+  useEffect(() => {
+    if (!isInspectingSpan && !isScrollAutoPaused && liveResumeOverride) {
+      setLiveResumeOverride(false);
+    }
+  }, [isInspectingSpan, isScrollAutoPaused, liveResumeOverride]);
+
+  /*
+   * Keep the pinned expanded span synced when it is still in the visible list,
+   * and keep it mounted if a live refresh pushes the row off page 1 so the
+   * details panel never slams shut mid-read.
+   */
+  useEffect(() => {
+    if (!expandedSpanId) {
+      setPinnedExpandedSpan(null);
+      return;
+    }
+    const matchingSpan: Span | undefined = spans.find((span: Span): boolean => {
+      return (span.spanId?.toString() || "") === expandedSpanId;
+    });
+    if (matchingSpan) {
+      setPinnedExpandedSpan(matchingSpan);
+    }
+  }, [spans, expandedSpanId]);
 
   // Telemetry attribute state for attribute-based search
   const [telemetryAttributes, setTelemetryAttributes] = useState<Array<string>>(
@@ -1633,6 +1750,16 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     if (pageSize !== DEFAULT_PAGE_SIZE) {
       params.set("pageSize", String(pageSize));
     }
+    const sortParams: Dictionary<string | null> = buildTraceSortUrlParams({
+      field: sortField,
+      order: sortOrder,
+    });
+    for (const name of Object.keys(sortParams)) {
+      const value: string | null = sortParams[name] ?? null;
+      if (value) {
+        params.set(name, value);
+      }
+    }
     if (viewMode === "analytics") {
       params.set("view", "analytics");
     }
@@ -1660,6 +1787,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     timeRange,
     page,
     pageSize,
+    sortField,
+    sortOrder,
     viewMode,
     spanType,
     defaultSpanType,
@@ -1735,11 +1864,20 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   const histogramRequestSeqRef: React.MutableRefObject<number> =
     useRef<number>(0);
 
+  const histogramInFlightRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
   // Fetch spans list
   const fetchSpans: (options?: {
     skipLoadingState?: boolean;
+    refreshLiveWindow?: boolean;
   }) => Promise<void> = useCallback(
-    async (options: { skipLoadingState?: boolean } = {}) => {
+    async (
+      options: {
+        skipLoadingState?: boolean;
+        refreshLiveWindow?: boolean;
+      } = {},
+    ) => {
       // Analytics mode hides the list — skip the fetch until switched back.
       if (viewMode === "analytics") {
         return;
@@ -1755,17 +1893,28 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       }
       setError("");
       const skip: number = (page - 1) * pageSize;
+      const effectiveQuery: Query<Span> =
+        options.refreshLiveWindow && timeRange.range !== TimeRange.CUSTOM
+          ? ((): Query<Span> => {
+              const liveRange: InBetween<Date> =
+                RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+              return {
+                ...baseQuery,
+                startTime: new InBetween<Date>(
+                  liveRange.startValue,
+                  liveRange.endValue,
+                ),
+              };
+            })()
+          : baseQuery;
       try {
         const result: ListResult<Span> = await AnalyticsModelAPI.getList<Span>({
           modelType: Span,
-          query: baseQuery,
+          query: effectiveQuery,
           limit: pageSize,
           skip: skip,
           select: listSelect,
-          sort: { startTime: SortOrder.Descending } as Record<
-            string,
-            SortOrder
-          >,
+          sort: toSpanApiSort({ field: sortField, order: sortOrder }),
           requestOptions: {},
         });
         if (isSuperseded()) {
@@ -1774,8 +1923,11 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         setSpans(result.data);
         setTotalCount(result.count);
         setListError(undefined);
+        if (options.skipLoadingState) {
+          setLastLiveUpdatedAt(new Date());
+        }
         setListAnswer({
-          query: baseQuery,
+          query: effectiveQuery,
           page: {
             rowCount: result.data.length,
             skip: skip,
@@ -1806,21 +1958,36 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         }
       }
     },
-    [baseQuery, page, pageSize, listSelect, viewMode],
+    [
+      baseQuery,
+      page,
+      pageSize,
+      sortField,
+      sortOrder,
+      listSelect,
+      viewMode,
+      timeRange,
+    ],
   );
 
   /*
    * How many spans the list's query matches (issue #4202). Counted with the
-   * list's own query, so it is the number of rows the list pages through —
-   * not the chart's, whose window edges round to the minute — and exactly:
-   * a count that cannot finish in time says so rather than printing part of
-   * one. A page with nothing after it already proves the total, so a narrow
-   * search costs no count at all.
+   * list's own query, so it is the number of rows the list pages through.
+   * When the query touches only proj_hist_by_minute_v2 columns (the default
+   * explorer load, span type, service, status, hasException), omit
+   * `{ exact: true }` so SpanService.tryBuildProjectionCountStatement serves
+   * an instant projection count instead of a full raw-table scan (#11743).
+   * Filtered queries touching non-projection columns still request an exact
+   * count so timeouts surface clearly. A page with nothing after it already
+   * proves the total, so a narrow search costs no count at all.
    */
   const resultTotal: ResultTotal = useResultTotal<Query<Span>>({
     query: baseQuery,
     listAnswer: listAnswer,
     countRows: (query: Query<Span>): Promise<number> => {
+      if (isProjectionEligibleSpanCountQuery(query)) {
+        return AnalyticsModelAPI.count<Span>(Span, query);
+      }
       return AnalyticsModelAPI.count<Span>(Span, query, undefined, {
         exact: true,
       });
@@ -2449,6 +2616,86 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     viewMode,
   ]);
 
+  // Silently refresh histogram during live polls without showing loading skeletons
+  const refreshHistogramSilent: () => Promise<void> = useCallback(async () => {
+    if (viewMode === "analytics" || histogramInFlightRef.current) {
+      return;
+    }
+
+    const startingSeq: number = histogramRequestSeqRef.current;
+    histogramInFlightRef.current = true;
+
+    const dateRange: InBetween<Date> =
+      RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+    const bucketSizeInMinutes: number = computeBucketSizeInMinutes(
+      dateRange.startValue,
+      dateRange.endValue,
+    );
+    const isLatencyChart: boolean = chartMetric !== "count";
+    const histogramTimezone: Timezone | undefined =
+      getHistogramRequestTimezone();
+
+    const baseLivePayload: JSONObject = {
+      ...aggregationRequest,
+      ...(timeRange.range !== TimeRange.CUSTOM
+        ? {
+            startTime: dateRange.startValue.toISOString(),
+            endTime: dateRange.endValue.toISOString(),
+          }
+        : {}),
+      bucketSizeInMinutes,
+      ...(histogramTimezone ? { timezone: histogramTimezone } : {}),
+    };
+
+    const histogramPayload: JSONObject = isLatencyChart
+      ? {
+          ...baseLivePayload,
+          chartType: "timeseries",
+          metric: chartMetric,
+        }
+      : baseLivePayload;
+
+    try {
+      const response: HTTPResponse<JSONObject> = await postApi(
+        isLatencyChart
+          ? "/telemetry/traces/analytics"
+          : "/telemetry/traces/histogram",
+        histogramPayload,
+      );
+
+      if (startingSeq !== histogramRequestSeqRef.current) {
+        return;
+      }
+
+      if (isLatencyChart) {
+        const rows: Array<{ time: string; value: number }> = (response.data[
+          "data"
+        ] || []) as unknown as Array<{
+          time: string;
+          value: number;
+        }>;
+        setHistogramBuckets(
+          rows.map((row: { time: string; value: number }): HistogramBucket => {
+            return { time: row.time, series: "latency", count: row.value };
+          }),
+        );
+      } else {
+        const buckets: Array<HistogramBucket> = (response.data["buckets"] ||
+          []) as unknown as Array<HistogramBucket>;
+        setHistogramBuckets(buckets);
+      }
+      setHistogramBucketIntervalMs(bucketSizeInMinutes * 60 * 1000);
+      setHistogramBucketTimezone(
+        readHistogramBucketTimezone(response.data["bucketTimezone"]),
+      );
+      setHistogramError(undefined);
+    } catch {
+      // Silent live refresh leaves existing histogram data intact on transient failure.
+    } finally {
+      histogramInFlightRef.current = false;
+    }
+  }, [aggregationRequest, chartMetric, timeRange, viewMode]);
+
   useEffect(() => {
     void fetchSpans();
   }, [fetchSpans]);
@@ -2457,32 +2704,84 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     void fetchHistogramAndFacets();
   }, [fetchHistogramAndFacets]);
 
-  // Live polling
-  useEffect(() => {
-    if (livePollRef.current) {
-      clearInterval(livePollRef.current);
-      livePollRef.current = null;
-    }
-    if (isLive) {
-      livePollRef.current = setInterval(() => {
-        /*
-         * A poll never replaces a request still out: it asks for the same
-         * list, and replacing it would drop its answer - on a list slower
-         * than the interval, every answer.
-         */
-        if (spansInFlightRef.current) {
-          return;
-        }
-        void fetchSpans({ skipLoadingState: true });
-      }, LIVE_POLL_INTERVAL_MS);
-    }
-    return () => {
-      if (livePollRef.current) {
-        clearInterval(livePollRef.current);
-        livePollRef.current = null;
+  /*
+   * Gate live polling on page 1, newest-first sort (`startTime: Descending`),
+   * list view, and not auto-paused while inspecting or scrolled away —
+   * matching LogsViewer.
+   */
+  const isNewestFirstSort: boolean = isDefaultTraceSort({
+    field: sortField,
+    order: sortOrder,
+  });
+  const isLivePollingEligible: boolean =
+    isLive &&
+    !isLiveAutoPaused &&
+    page === 1 &&
+    isNewestFirstSort &&
+    viewMode !== "analytics";
+
+  // Live polling (visibility-aware, jittered, overlap-guarded)
+  useVisibilityAwareInterval(
+    (): void | Promise<void> => {
+      /*
+       * A poll never replaces a request still out: it asks for the same
+       * list, and replacing it would drop its answer - on a list slower
+       * than the interval, every answer.
+       */
+      if (spansInFlightRef.current) {
+        return undefined;
       }
-    };
-  }, [isLive, fetchSpans]);
+      void refreshHistogramSilent();
+      return fetchSpans({
+        skipLoadingState: true,
+        refreshLiveWindow: true,
+      });
+    },
+    isLivePollingEligible ? LIVE_POLL_INTERVAL_MS : null,
+  );
+
+  const handleLiveToggle: (nextLive: boolean) => void = useCallback(
+    (nextLive: boolean): void => {
+      if (nextLive) {
+        if (page !== 1) {
+          setPage(1);
+        }
+        if (sortField !== DEFAULT_TRACE_SORT_FIELD) {
+          setSortField(DEFAULT_TRACE_SORT_FIELD);
+        }
+        if (sortOrder !== DEFAULT_TRACE_SORT_ORDER) {
+          setSortOrder(DEFAULT_TRACE_SORT_ORDER);
+        }
+        setLiveResumeOverride(false);
+      } else {
+        setIsScrollAutoPaused(false);
+        setLiveResumeOverride(false);
+      }
+      setIsLive(nextLive);
+    },
+    [page, sortField, sortOrder],
+  );
+
+  const handleSortChange: (clickedField: TraceSortField) => void = useCallback(
+    (clickedField: TraceSortField): void => {
+      const nextSort: TraceSortState = getNextTraceSort(
+        { field: sortField, order: sortOrder },
+        clickedField,
+      );
+      setSortField(nextSort.field);
+      setSortOrder(nextSort.order);
+      setPage(1);
+      if (!isDefaultTraceSort(nextSort)) {
+        setIsLive(false);
+      }
+    },
+    [sortField, sortOrder],
+  );
+
+  const handleLiveResume: () => void = useCallback((): void => {
+    setIsScrollAutoPaused(false);
+    setLiveResumeOverride(true);
+  }, []);
 
   // Max duration in visible set — for duration bar scaling
   const maxDurationNano: number = useMemo(() => {
@@ -3419,6 +3718,17 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
   }, []);
 
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
   const navigateToCreateMonitor: () => void = useCallback((): void => {
     const params: Dictionary<string> = getTelemetryMonitorLinkParams({
       monitorType: MonitorType.Traces,
@@ -3443,6 +3753,90 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
 
     Navigation.navigate(targetUrl);
   }, [baseQuery]);
+
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const query: ReturnType<typeof getTracesFilterLinkQuery> =
+      getTracesFilterLinkQuery(baseQuery as unknown as Dictionary<unknown>);
+    const singleServiceId: string | undefined =
+      query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+    const singleServiceName: string | undefined = singleServiceId
+      ? entityLookup.names[singleServiceId]?.name
+      : undefined;
+
+    const summaryLines: Array<string> = [];
+    if (query.spanName) {
+      summaryLines.push(`**Operation:** \`${query.spanName}\``);
+    }
+    if (query.spanStatuses && query.spanStatuses.length > 0) {
+      summaryLines.push(`**Status filter:** ${query.spanStatuses.join(", ")}`);
+    }
+    if (submittedSearch.trim()) {
+      summaryLines.push(`**Search:** \`${submittedSearch.trim()}\``);
+    }
+
+    const title: string = query.spanName
+      ? singleServiceName
+        ? `Trace issue: ${query.spanName} (${singleServiceName})`
+        : `Trace issue: ${query.spanName}`
+      : singleServiceName
+        ? `Trace issue in ${singleServiceName}`
+        : "Trace issue";
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "traces",
+        title,
+        serviceId: singleServiceId,
+        serviceName: singleServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  }, [baseQuery, entityLookup.names, submittedSearch]);
+
+  const buildTracesDashboardComponent: () => DashboardTraceChartComponent =
+    useCallback((): DashboardTraceChartComponent => {
+      const query: ReturnType<typeof getTracesFilterLinkQuery> =
+        getTracesFilterLinkQuery(baseQuery as unknown as Dictionary<unknown>);
+      const singleServiceId: string | undefined =
+        query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+      const singleServiceName: string | undefined = singleServiceId
+        ? entityLookup.names[singleServiceId]?.name
+        : undefined;
+
+      const attributeFilters: Record<string, string | number | boolean> = {
+        ...(query.attributes || {}),
+      };
+      if (singleServiceName && !attributeFilters["resource.service.name"]) {
+        attributeFilters["resource.service.name"] = singleServiceName;
+      }
+
+      const metricKey: string =
+        chartMetric === "errorCount" ||
+        chartMetric === "avgDuration" ||
+        chartMetric === "p50Duration" ||
+        chartMetric === "p90Duration" ||
+        chartMetric === "p95Duration" ||
+        chartMetric === "p99Duration"
+          ? chartMetric
+          : "count";
+
+      const title: string = query.spanName
+        ? `Traces · ${query.spanName}`
+        : singleServiceName
+          ? `Traces · ${singleServiceName}`
+          : "Traces";
+
+      return buildTraceChartWidget({
+        title,
+        metric: metricKey,
+        spanNameContains: query.spanName,
+        attributeFilters,
+      });
+    }, [baseQuery, entityLookup.names, chartMetric]);
 
   /*
    * Build the route to a trace's detail page so rows can render as real
@@ -3506,7 +3900,11 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       Boolean(props.timeRangeOverride) ||
       initialUrlState.search.length > 0 ||
       initialUrlState.filters.length > 0 ||
-      initialUrlState.timeRange.range !== TimeRange.PAST_ONE_HOUR
+      initialUrlState.timeRange.range !== TimeRange.PAST_ONE_HOUR ||
+      !isDefaultTraceSort({
+        field: initialUrlState.sortField,
+        order: initialUrlState.sortOrder,
+      })
     );
   }, [initialUrlState, props.timeRangeOverride, hostOwnsView]);
 
@@ -3522,8 +3920,17 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         pageSize: pageSize,
         // spanType, and rootOnly for readers that only know it.
         ...toTraceSpanTypeSavedViewFields(spanType),
+        ...toTraceSortSavedViewFields({ field: sortField, order: sortOrder }),
       };
-    }, [submittedSearch, activeFilters, timeRange, pageSize, spanType]);
+    }, [
+      submittedSearch,
+      activeFilters,
+      timeRange,
+      pageSize,
+      spanType,
+      sortField,
+      sortOrder,
+    ]);
 
   // Apply a saved view's state back into the explorer.
   const applySavedViewState: (state: TelemetrySavedViewState) => void =
@@ -3560,6 +3967,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
          * either) opens the default, entry spans.
          */
         setSpanType(readTraceSpanTypeFromSavedView(state, defaultSpanType));
+        const nextSort: TraceSortState = readTraceSortFromSavedView(state);
+        setSortField(nextSort.field);
+        setSortOrder(nextSort.order);
+        if (!isDefaultTraceSort(nextSort)) {
+          setIsLive(false);
+        }
         setPage(1);
       },
       [defaultSpanType],
@@ -3769,6 +4182,38 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           ) : (
             <></>
           )}
+          {props.offersCreateMonitor && canAddToDashboard ? (
+            <Tooltip text="Add this trace view as a chart widget on a dashboard.">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+                onClick={() => {
+                  setShowAddToDashboardModal(true);
+                }}
+                data-testid="traces-add-to-dashboard"
+              >
+                <Icon icon={IconProp.ChartPie} className="h-3.5 w-3.5" />
+                <span>{translator.translateText("Add to dashboard")}</span>
+              </button>
+            </Tooltip>
+          ) : (
+            <></>
+          )}
+          {props.offersCreateMonitor && canDeclareIncident ? (
+            <Tooltip text="Declare an incident with this trace view's context pre-filled.">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 shadow-sm transition-colors hover:border-red-300 hover:bg-red-50"
+                onClick={navigateToDeclareIncident}
+                data-testid="traces-declare-incident"
+              >
+                <Icon icon={IconProp.Alert} className="h-3.5 w-3.5" />
+                <span>{translator.translateText("Declare incident")}</span>
+              </button>
+            </Tooltip>
+          ) : (
+            <></>
+          )}
           {/* Spans / Analytics view toggle */}
           <div className="inline-flex overflow-hidden rounded-md border border-gray-200 shadow-sm">
             {(["spans", "analytics"] as Array<"spans" | "analytics">).map(
@@ -3855,6 +4300,13 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
        * entry spans are counted as such.
        */
       itemLabel={getTraceSpanTypeItemLabel(spanType)}
+      listHeader={
+        <TraceListHeader
+          sortField={sortField}
+          sortOrder={sortOrder}
+          onSortChange={handleSortChange}
+        />
+      }
       renderRow={(span: Span): ReactElement => {
         /*
          * A loaded Service renders exactly as before; any other entity (a RUM
@@ -3882,7 +4334,13 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
               maxDurationNano={maxDurationNano}
               isExpanded={isExpanded}
               onToggle={() => {
-                setExpandedSpanId(isExpanded ? null : spanKey || null);
+                if (isExpanded) {
+                  setExpandedSpanId(null);
+                  setPinnedExpandedSpan(null);
+                } else {
+                  setExpandedSpanId(spanKey || null);
+                  setPinnedExpandedSpan(spanKey ? span : null);
+                }
               }}
             />
             {isExpanded && (
@@ -3902,6 +4360,15 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
                     buildSearchTokenValue(value),
                   );
                   setExpandedSpanId(null);
+                  setPinnedExpandedSpan(null);
+                }}
+                onExcludeByAttribute={(key: string, value: string) => {
+                  handleFacetExclude(
+                    `${ATTRIBUTE_CHIP_PREFIX}${key}`,
+                    buildSearchTokenValue(value),
+                  );
+                  setExpandedSpanId(null);
+                  setPinnedExpandedSpan(null);
                 }}
               />
             )}
@@ -3911,6 +4378,73 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       getRowKey={(span: Span, index: number): string => {
         return `${span.spanId?.toString() || "row"}-${index}`;
       }}
+      isInspecting={isInspectingSpan}
+      pinnedDetailContent={
+        pinnedExpandedSpan &&
+        expandedSpanId &&
+        !spans.some((span: Span): boolean => {
+          return (span.spanId?.toString() || "") === expandedSpanId;
+        })
+          ? ((): ReactElement => {
+              const pinnedEntity: {
+                service?: Service | undefined;
+                entity?: ResolvedTelemetryEntity | undefined;
+              } = getSpanEntity({
+                spanEntityId: pinnedExpandedSpan.primaryEntityId,
+                serviceById,
+                entityNames,
+              });
+              return (
+                <div
+                  className="border-b border-gray-200 bg-gray-50/40"
+                  data-testid="pinned-span-details-panel"
+                >
+                  <div className="flex items-center justify-between border-b border-gray-200 px-3 py-1.5">
+                    <span className="truncate font-mono text-xs font-medium text-gray-700">
+                      {pinnedExpandedSpan.name?.toString() ||
+                        pinnedExpandedSpan.spanId?.toString() ||
+                        translator.translateText("Selected span")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandedSpanId(null);
+                        setPinnedExpandedSpan(null);
+                      }}
+                      className="rounded p-1 text-gray-500 transition-colors hover:bg-gray-200/70 hover:text-gray-800"
+                      title={translator.translateText("Close")}
+                      aria-label={translator.translateText("Close")}
+                    >
+                      <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <SpanDetailsPanel
+                    span={pinnedExpandedSpan}
+                    service={pinnedEntity.service}
+                    entity={pinnedEntity.entity}
+                    traceRoute={getTraceRoute(pinnedExpandedSpan)}
+                    onFilterByAttribute={(key: string, value: string) => {
+                      handleFacetInclude(
+                        `${ATTRIBUTE_CHIP_PREFIX}${key}`,
+                        buildSearchTokenValue(value),
+                      );
+                      setExpandedSpanId(null);
+                      setPinnedExpandedSpan(null);
+                    }}
+                    onExcludeByAttribute={(key: string, value: string) => {
+                      handleFacetExclude(
+                        `${ATTRIBUTE_CHIP_PREFIX}${key}`,
+                        buildSearchTokenValue(value),
+                      );
+                      setExpandedSpanId(null);
+                      setPinnedExpandedSpan(null);
+                    }}
+                  />
+                </div>
+              );
+            })()
+          : undefined
+      }
       // Search
       searchValue={searchValue}
       onSearchChange={setSearchValue}
@@ -3967,6 +4501,42 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         handleFacetInclude(chip.facetKey, chip.value);
         return;
       }}
+      onSearchFieldValueExclude={(fieldKey: string, value: string) => {
+        const lowerFieldKey: string = fieldKey.toLowerCase();
+        const predicate: SearchValuePredicate = parseSearchValue(value);
+        const isPlainEquality: boolean =
+          predicate.operator === SearchValueOperator.Equals &&
+          predicate.value.length > 0;
+
+        if (isPlainEquality && lowerFieldKey === "status") {
+          handleFacetExclude(
+            "statusCode",
+            String(toSpanStatusCode(predicate.value)),
+          );
+          return;
+        }
+
+        if (isPlainEquality && lowerFieldKey === "kind") {
+          handleFacetExclude("kind", toSpanKind(predicate.value));
+          return;
+        }
+
+        const chip: TraceSearchChip | null = resolveTraceSearchChip(
+          fieldKey,
+          value,
+        );
+
+        if (!chip) {
+          return false;
+        }
+
+        if (chip.value.length === 0) {
+          return;
+        }
+
+        handleFacetExclude(chip.facetKey, chip.value);
+        return;
+      }}
       searchFieldAliasMap={TRACE_FIELD_ALIAS_MAP}
       searchHelpRows={SEARCH_HELP_ROWS}
       searchHelpCombinedExample="status:error @http.status_code:>499 -@http.method:GET"
@@ -3981,7 +4551,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       // Live
       live={{
         isLive,
-        onToggle: setIsLive,
+        isAutoPaused: isLiveAutoPaused,
+        pollIntervalMs: LIVE_POLL_INTERVAL_MS,
+        lastUpdatedAt: lastLiveUpdatedAt,
+        onToggle: handleLiveToggle,
+        onResume: handleLiveResume,
+        onScrollPauseChange: setIsScrollAutoPaused,
       }}
       // Facets
       showFacetSidebar={true}
@@ -4094,7 +4669,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       totalCount={totalCount}
       hasMore={listAnswer?.page.hasMore}
       resultTotal={resultTotal}
-      onPageChange={setPage}
+      onPageChange={(nextPage: number) => {
+        setPage(nextPage);
+        if (nextPage !== 1) {
+          setIsLive(false);
+        }
+      }}
       onPageSizeChange={(size: number) => {
         setPageSize(size);
         setPage(1);
@@ -4102,8 +4682,23 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     />
   );
 
+  const addToDashboardDialog: ReactElement | null = showAddToDashboardModal ? (
+    <AddTelemetryToDashboardModal
+      buildComponent={buildTracesDashboardComponent}
+      defaultNewDashboardName="Traces Dashboard"
+      onClose={() => {
+        setShowAddToDashboardModal(false);
+      }}
+    />
+  ) : null;
+
   if (!hasScopeHint) {
-    return viewer;
+    return (
+      <>
+        {viewer}
+        {addToDashboardDialog}
+      </>
+    );
   }
 
   return (
@@ -4115,6 +4710,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         )}
       </div>
       {viewer}
+      {addToDashboardDialog}
     </div>
   );
 };

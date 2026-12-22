@@ -79,7 +79,7 @@ export function getProxmoxBreadcrumbs(path: string): Array<Link> | undefined {
       "Proxmox",
       "View Cluster",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.PROXMOX_CLUSTER_VIEW_AI_AGENT, [
       "Project",

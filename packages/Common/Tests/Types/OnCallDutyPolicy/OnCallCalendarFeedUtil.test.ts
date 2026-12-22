@@ -28,6 +28,10 @@ import ScheduleShiftUtil, {
 import ShiftSeamUtil, {
   TimeSegment,
 } from "../../../Types/OnCallDutyPolicy/ShiftSeamUtil";
+import {
+  UserOverrideCoverWindow,
+  readUserOverrideCoverRequest,
+} from "../../../Types/OnCallDutyPolicy/UserOverrideCoverRequest";
 import UserOverrideUtil from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 import {
   DASHBOARD_URL,
@@ -1983,5 +1987,35 @@ describe("OnCallCalendarFeedUtil: coverage envelope and gap events", () => {
       "2026-01-06T08:00:00.000Z/2026-01-06T13:00:00.000Z",
       "2026-01-06T15:00:00.000Z/2026-01-06T16:00:00.000Z",
     ]);
+  });
+
+  test("getCoverShiftUrl builds a pre-filled override link that round-trips through readUserOverrideCoverRequest", () => {
+    const startsAt: Date = at("2026-09-03T16:00:00Z");
+    const endsAt: Date = at("2026-09-10T16:00:00Z");
+    const url: string = OnCallCalendarFeedUtil.getCoverShiftUrl({
+      dashboardUrl: `${DASHBOARD_URL}/`,
+      projectId: "proj-1",
+      startsAt,
+      endsAt,
+    });
+
+    expect(url).toBe(
+      `${DASHBOARD_URL}/proj-1/on-call-duty/user-overrides?coverStartsAt=${encodeURIComponent(
+        startsAt.toISOString(),
+      )}&coverEndsAt=${encodeURIComponent(endsAt.toISOString())}`,
+    );
+
+    const parsed: URL = new URL(url);
+    const decoded: UserOverrideCoverWindow | null =
+      readUserOverrideCoverRequest({
+        getParam: (name: string): string | null => {
+          return parsed.searchParams.get(name);
+        },
+        now: at("2026-09-02T16:00:00Z"),
+      });
+
+    expect(decoded).not.toBeNull();
+    expect(decoded!.startsAt.toISOString()).toBe(startsAt.toISOString());
+    expect(decoded!.endsAt.toISOString()).toBe(endsAt.toISOString());
   });
 });

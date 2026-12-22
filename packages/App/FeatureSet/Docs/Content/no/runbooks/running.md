@@ -72,7 +72,7 @@ For å starte en kjøring trenger du Prosjekteier, Prosjektadministrator, Prosje
 - **Godkjent av** på et trinn som ventet på godkjenning, når det har kjørt.
 - Mens kjøringen har pause, **Hopp over** på senere automatiserte trinn som ikke krever godkjenning.
 
-Mens kjøringen pågår, oppdaterer siden seg selv hvert 30. sekund. Klikk **Oppdater** for å se den nyeste tilstanden med en gang.
+Mens kjøringen pågår, oppdaterer siden seg selv hvert 2. sekund mens trinn kjører, og hvert 15. sekund mens den venter på et manuelt trinn eller en godkjenning. Klikk **Oppdater** for å se den nyeste tilstanden med en gang.
 
 ## Fullfør, godkjenn og hopp over trinn
 

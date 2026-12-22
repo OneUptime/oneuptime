@@ -362,8 +362,9 @@ describe("every route is actually mounted", () => {
         element: "<DatabaseRoutes {...commonPageProps} />",
       },
     ]);
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(readSource("App.tsx"))).toContain(
-      'lazy(()=>{returnimport("./Routes/DatabaseRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/DatabaseRoutes",()=>{returnimport("./Routes/DatabaseRoutes");});})',
     );
   });
 });
@@ -625,18 +626,26 @@ describe("the navbar entry is translated everywhere", () => {
     },
   );
 
+  /*
+   * The Dashboard's locale files keep their keys sorted (#13335): every
+   * language in en.json's order, which sorts each object's keys. The two
+   * Databases keys sit side by side, in their sorted place among the
+   * products'.
+   */
   test.each(localeFiles)(
-    "%s keeps the Databases keys right after the Services keys",
+    "%s keeps the Databases keys together, in their sorted place",
     (file: string) => {
-      const lines: Array<string> = fs
-        .readFileSync(path.join(LOCALES_DIR, file), "utf8")
-        .split("\n");
-      const servicesIndex: number = lines.findIndex((line: string): boolean => {
-        return line.includes('"servicesDescription":');
-      });
-      expect(servicesIndex).toBeGreaterThan(-1);
-      expect(lines[servicesIndex + 1]).toContain('"databasesTitle":');
-      expect(lines[servicesIndex + 2]).toContain('"databasesDescription":');
+      const contents: Record<string, any> = JSON.parse(
+        fs.readFileSync(path.join(LOCALES_DIR, file), "utf8"),
+      );
+      const keys: Array<string> = Object.keys(
+        contents["navbar"]?.["items"] || {},
+      );
+      const databasesIndex: number = keys.indexOf("databasesDescription");
+
+      expect(databasesIndex).toBeGreaterThan(-1);
+      expect(keys[databasesIndex + 1]).toBe("databasesTitle");
+      expect(keys).toEqual([...keys].sort());
     },
   );
 
@@ -744,9 +753,7 @@ describe("the install guide embeds the real agent configuration", () => {
     expect(builder).toContain("DATABASE_AGENT_CONFIGS[data.engine]");
     expect(builder).toContain("DATABASE_AGENT_DOCKER_COMPOSE");
     expect(builder).toContain("ONEUPTIME_URL=${data.oneuptimeUrl}");
-    expect(builder).toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}",
-    );
+    expect(builder).toContain("ONEUPTIME_INGESTION_KEY=${data.apiKey}");
     expect(builder).not.toContain("<YOUR_API_KEY>");
   });
 });

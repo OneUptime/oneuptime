@@ -53,7 +53,7 @@ Times are in UTC, so convert from your own time zone when you pick the hour. The
 | `0 9 * * 1-5` | Every weekday at 9:00 UTC.        |
 | `0 9 * * 1`   | Every Monday at 9:00 UTC.         |
 
-Nothing is scheduled while the workflow is off. A **Variable** schedule reads a workflow or global variable, such as `{{local.variables.schedule}}`. If it doesn't come out as a valid cron expression, the workflow isn't scheduled, and a failed run in its run list says why.
+Nothing is scheduled while the workflow is off. A **Variable** schedule reads a workflow or global variable, such as `{{local.variables.schedule}}`. A new value saved in the variable changes the schedule at once, without the workflow being saved. If it doesn't come out as a valid cron expression, the workflow keeps the schedule it had, and a **Not Scheduled** row in its run list says why. A deleted variable leaves the schedule as it is.
 
 To test the workflow without waiting for the schedule, click **Run Workflow** on the **Builder**: it starts a run straight away.
 

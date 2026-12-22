@@ -5,7 +5,7 @@ Run `npm run test-accounts-theme-ui` from `packages/E2E` after installing its an
 
 This suite serves the real sign-in pages: Accounts' own `views/index.ejs`, rendered
 the way the App server renders it - its first script is Common's theme partial,
-`Common/Server/Views/Partials/Theme.ejs` - and Accounts' own app (`src/Index.tsx`),
+`Common/Views/Partials/Theme.ejs` - and Accounts' own app (`src/Index.tsx`),
 with only what the pages ask a server answered (`Fixture/MockApi.js`,
 `Fixture/Data.js`). It needs no database or running OneUptime services. The fixture
 listens only on `127.0.0.1:4346`, or on the port in `ACCOUNTS_THEME_FIXTURE_PORT`
@@ -69,6 +69,22 @@ right password (`correct horse battery staple 9`) opens the form, saying who is
 signed in, with Sign Out, and a wrong one gets the server's one answer; that on the
 form's own domain every request goes to the address the page was opened on; and that
 nothing is wider than the screen at 1280 and 390 pixels, in English and Persian.
+
+`EnterpriseLicensePage.spec.ts` opens an Enterprise license's page as a customer
+opens it from the link in their email (#13779), `/accounts/enterprise-license/<token>`,
+with `license=ready|expiring|grace|expired|evaluation|limit` for how the license
+stands, `dead` for a link that opens nothing and `busy` for too many links asked
+for. The page exists only on OneUptime Cloud, so the spec answers `env.js` with
+billing on for its own tests. It checks that the token leaves the address bar
+before the page runs and travels only in the body of each request, that nothing
+measures the page, that the license, the steps to apply it and its installations
+are drawn light and dark at 1280 and 390 pixels with no light box on the dark page
+and nothing wider than the screen, and pass axe's rules; that the key is asked for
+once, to show it, then copied and downloaded as `oneuptime-enterprise-license-key.txt`;
+that an offline license token is made for an instance ID; that Persian reads right
+to left; and that without a working link the page asks for an address and says to
+check the inbox. Screenshots are saved as `enterprise-license-*.png` beside the
+others.
 
 This checks real browser rendering and the pages' theme handling; the API, the
 database and the deployed app's routing are outside this fixture.

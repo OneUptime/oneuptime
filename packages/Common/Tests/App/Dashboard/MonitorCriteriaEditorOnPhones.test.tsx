@@ -179,6 +179,21 @@ const SECTION_TITLES: Array<string> = ["Filters", "Actions", "Settings"];
 function sectionFrames(): Map<string, HTMLElement> {
   const frames: Map<string, HTMLElement> = new Map<string, HTMLElement>();
 
+  // Open 2-part flow sections (Filters / Alert Rules and Actions).
+  for (const section of Array.from(
+    criteriaBox().querySelectorAll<HTMLElement>(
+      "section[data-criteria-section-title]",
+    ),
+  )) {
+    const title: string =
+      section.getAttribute("data-criteria-section-title") || "";
+
+    if (SECTION_TITLES.includes(title)) {
+      frames.set(title, section);
+    }
+  }
+
+  // Folded secondary section (Settings).
   for (const header of Array.from(
     criteriaBox().querySelectorAll<HTMLElement>(
       "[role='button'][aria-controls^='collapsible-body-']",

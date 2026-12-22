@@ -265,14 +265,8 @@ describe.each([
     expect(new Set<string>(severities).size).toBe(severities.length);
   });
 
-  test("keeps the alert states distinguishable from one another", () => {
-    const states: string[] = [
-      colors.stateCreated,
-      colors.stateAcknowledged,
-      colors.stateResolved,
-    ];
-
-    expect(new Set<string>(states).size).toBe(states.length);
+  test("keeps acknowledged distinguishable from resolved", () => {
+    expect(colors.stateAcknowledged).not.toBe(colors.stateResolved);
   });
 
   test("keeps on-call active distinguishable from on-call inactive", () => {

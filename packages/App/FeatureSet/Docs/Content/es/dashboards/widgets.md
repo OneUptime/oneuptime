@@ -228,7 +228,7 @@ Lo que cuestan tus nubes, junto a los servicios que lo gastan, para el intervalo
 - **Desglosar por**: servicios, regiones, cuentas o recursos. El desglose de una vista de costos lista sus grupos, y lo que ningún grupo asume.
 - **Base de costo**: facturado, amortizado o neto. Vacío, es la del proyecto, con la que se abre Costos.
 
-Las cifras están en la moneda en la que se facturan la mayoría de tus cuentas. Verlo requiere lo mismo que ver Costos: cada lector ve lo que puede leer. Un panel público solo muestra su título. Consulta [Costos y ahorros de la nube](/docs/telemetry/cloud-costs#informes-y-exportaciones) para los informes y exportaciones de las mismas cifras.
+Las cifras están en la moneda en que las muestra Costos: la moneda en la que se facturan la mayoría de tus cuentas, o dólares estadounidenses cuando sus nubes convierten suficientes. Verlo requiere lo mismo que ver Costos: cada lector ve lo que puede leer. Un panel público solo muestra su título. Consulta [Costos y ahorros de la nube](/docs/telemetry/cloud-costs#informes-y-exportaciones) para los informes y exportaciones de las mismas cifras.
 
 ## Fuentes de datos externas
 

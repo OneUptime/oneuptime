@@ -15,6 +15,10 @@ import DataSecurityIssueStatus from "../DataSecurity/DataSecurityIssueStatus";
 import { isExcludedAlready } from "../DataSecurity/DataSecurityScanTuning";
 import { JSONObject } from "../JSON";
 import {
+  ResourceAiRemediationMode,
+  parseResourceAiRemediationMode,
+} from "../ResourceAiAgent/ResourceAiAccess";
+import {
   getSecurityPlaybookAction,
   SecurityPlaybookActionType,
 } from "../SecurityPlaybook/SecurityPlaybookAction";
@@ -124,6 +128,8 @@ export enum AlwaysAskPage {
   SecurityPlaybook = "SecurityPlaybook",
   // Project Settings > Labels, where a label is renamed or deleted.
   Labels = "Labels",
+  // A host's AI Agent page, where AI remediation mode and command allowlist are set.
+  HostAiAgent = "HostAiAgent",
 }
 
 // One record's writes that make a change.
@@ -377,6 +383,81 @@ function letsGoOfProduction(
 }
 
 export const LABEL_TABLE_NAME: string = "Label";
+
+export const HOST_TABLE_NAME: string = "Host";
+
+// The Host columns that decide what OneUptime AI may change on the host without asking.
+export const HOST_AI_REMEDIATION_COLUMNS: ReadonlyArray<string> = [
+  "aiRemediationMode",
+  "aiCommandAllowlist",
+];
+
+// From least to most autonomy: moving up loosens; moving down tightens.
+const HOST_AI_REMEDIATION_MODES_BY_AUTONOMY: ReadonlyArray<ResourceAiRemediationMode> =
+  [
+    ResourceAiRemediationMode.Disabled,
+    ResourceAiRemediationMode.RequireApproval,
+    ResourceAiRemediationMode.Automatic,
+    ResourceAiRemediationMode.BypassApproval,
+  ];
+
+function holdsHostAllowlistPattern(stored: unknown, entry: string): boolean {
+  const trimmed: string = entry.trim();
+
+  return (
+    Array.isArray(stored) &&
+    stored.some((held: unknown): boolean => {
+      return typeof held === "string" && held.trim() === trimmed;
+    })
+  );
+}
+
+const addsToHostAllowlist: (
+  written: JSONObject,
+  stored: JSONObject | null,
+) => boolean = addsToList("aiCommandAllowlist", holdsHostAllowlistPattern);
+
+/*
+ * Whether an update of a Host lets OneUptime AI do more on that host:
+ * raising aiRemediationMode (turning remediation on from Disabled, or moving
+ * up to Automatic or BypassApproval) or adding a command pattern to
+ * aiCommandAllowlist that the host does not already allow. Lowering the mode,
+ * removing patterns, clearing the allowlist, or writing any other field of
+ * the host stays free. When the host could not be read, any non-Disabled mode
+ * or non-empty allowlist is refused rather than allowed unseen.
+ */
+function loosensHostAiRemediation(
+  written: JSONObject,
+  stored: JSONObject | null,
+): boolean {
+  const mode: unknown = written["aiRemediationMode"];
+
+  if (mode !== undefined && mode !== null) {
+    const nextRank: number = HOST_AI_REMEDIATION_MODES_BY_AUTONOMY.indexOf(
+      mode as ResourceAiRemediationMode,
+    );
+
+    if (nextRank === -1) {
+      return true;
+    }
+
+    if (nextRank > 0) {
+      if (stored === null) {
+        return true;
+      }
+
+      const currentRank: number = HOST_AI_REMEDIATION_MODES_BY_AUTONOMY.indexOf(
+        parseResourceAiRemediationMode(stored["aiRemediationMode"]),
+      );
+
+      if (nextRank > currentRank) {
+        return true;
+      }
+    }
+  }
+
+  return addsToHostAllowlist(written, stored);
+}
 
 // When and whether a playbook runs: what puts its steps to work on more cases.
 export const PLAYBOOK_REACH_COLUMNS: ReadonlyArray<string> = [
@@ -804,6 +885,33 @@ export const ALWAYS_ASK_CHANGES: ReadonlyArray<AlwaysAskChange> = [
     ],
     asksBecause:
       "Asks first in every mode: a label whose name says production holds the cloud resources it is on back from off-hours schedules and from AI rules that act without asking.",
+  },
+  {
+    /*
+     * What OneUptime AI may change on a host - its aiRemediationMode and
+     * aiCommandAllowlist - decides whether AI can propose or run commands on
+     * that host without human approval. Raising the mode or widening the
+     * allowlist is a person's choice on the host's AI Agent page; tightening
+     * or editing the host's other fields keeps working through update_host.
+     */
+    name: "A host's AI remediation mode raised or allowlist widened",
+    madeByEveryCall: false,
+    card: "the person's own edit, on the host's AI Agent page",
+    product: "Hosts",
+    records: [
+      {
+        tableName: HOST_TABLE_NAME,
+        writes: [AlwaysAskWrite.Update],
+        columns: HOST_AI_REMEDIATION_COLUMNS,
+        comparesWith: HOST_AI_REMEDIATION_COLUMNS,
+        makesIt: loosensHostAiRemediation,
+        written:
+          "an update of aiRemediationMode that raises the mode (from Disabled, or to Automatic or BypassApproval), or of aiCommandAllowlist that adds a command pattern the host does not already allow",
+        page: AlwaysAskPage.HostAiAgent,
+      },
+    ],
+    asksBecause:
+      "Asks first in every mode: raising a host's AI remediation mode or adding commands to its allowlist lets OneUptime AI run changes on that host with less human approval.",
   },
 ];
 

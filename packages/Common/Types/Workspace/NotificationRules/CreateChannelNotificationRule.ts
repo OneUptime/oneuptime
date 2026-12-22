@@ -46,4 +46,13 @@ export default interface CreateChannelNotificationRule
    * This would only archive the channel which was created.
    */
   archiveChannelAutomatically: boolean;
+
+  /*
+   * Whether the channel's topic says the record's severity, state,
+   * Incident Commander and title, and changes as they do (Slack's topic,
+   * Mattermost's header, a Matrix room's topic: WorkspaceChannelTopic,
+   * #13788). On unless it is false: a rule saved before the switch keeps
+   * its channels' topics up to date too (WorkspaceChannelTopicSetting).
+   */
+  keepChannelTopicUpToDate?: boolean | undefined;
 }

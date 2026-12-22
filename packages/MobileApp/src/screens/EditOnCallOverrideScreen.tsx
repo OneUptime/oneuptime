@@ -20,6 +20,7 @@ import { useScreenPadding } from "../hooks/useScreenPadding";
 import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { useNow } from "../hooks/useNow";
+import { useRefresh } from "../hooks/useRefresh";
 import { useHaptics } from "../hooks/useHaptics";
 import { useProjectUsers } from "../hooks/useProjectUsers";
 import { useCurrentUserId } from "../hooks/useCurrentUserId";
@@ -42,7 +43,7 @@ import {
 } from "../components/RosterScheduleCard";
 import { formatShiftTime } from "../utils/duration";
 import { getFriendlyErrorMessage } from "../utils/error";
-import { DURATION_PRESETS } from "../oncall/overrideDraft";
+import { adjustScheduledDate, DURATION_PRESETS } from "../oncall/overrideDraft";
 import { describeEndNow, type EndNowQuestion } from "../oncall/overrideEndNow";
 import {
   OVERRIDE_ENDED_REFUSAL,
@@ -83,11 +84,11 @@ type EditOverrideRouteProp = RouteProp<
 // Who covers: a teammate, or the next person in the rotation (a skip).
 export type CoverChoice = "person" | "rotation";
 
-// When it starts: as saved, or now.
-export type StartChoice = "saved" | "now";
+// When it starts: as saved, now, or a fine-tuned future date.
+export type StartChoice = "saved" | "now" | Date;
 
-// When it ends: as saved, or so many hours after its start - or from now, once it is under way.
-export type EndChoice = "saved" | number;
+// When it ends: as saved, so many hours after start/now, or a fine-tuned date.
+export type EndChoice = "saved" | number | Date;
 
 export const ROTATION_COVERS_TEXT: string = "Next person in the rotation";
 
@@ -129,15 +130,19 @@ export function buildOverrideChange(data: {
   }
 
   const startsAt: Date =
-    data.startChoice === "now"
-      ? getStartOfMinute(new Date(data.now))
-      : data.saved.startsAt;
+    data.startChoice instanceof Date
+      ? data.startChoice
+      : data.startChoice === "now"
+        ? getStartOfMinute(new Date(data.now))
+        : data.saved.startsAt;
 
-  if (data.startChoice === "now") {
+  if (data.startChoice !== "saved") {
     change.startsAt = startsAt;
   }
 
-  if (data.endChoice !== "saved") {
+  if (data.endChoice instanceof Date) {
+    change.endsAt = data.endChoice;
+  } else if (data.endChoice !== "saved") {
     const from: number = hasStarted(data.saved, new Date(data.now))
       ? data.now
       : startsAt.getTime();
@@ -226,7 +231,11 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
     users: ProjectUserItem[];
     isLoading: boolean;
     isError: boolean;
+    refetch: () => Promise<void>;
   } = teamLimit ? teamPeople : projectUsers;
+  const { refreshing: isRetryingUsers, onRefresh: retryUsers } = useRefresh(
+    people.refetch,
+  );
 
   const teamMemberIds: ReadonlySet<string> | null = teamLimit
     ? getMemberIdsOfTeams(teamPeople.membersByTeam, teamLimit.teamIds)
@@ -286,6 +295,39 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
   const clearProblems: () => void = (): void => {
     setError(null);
     setConflict(null);
+  };
+
+  const adjustStartBy: (deltaMinutes: number) => void = (
+    deltaMinutes: number,
+  ): void => {
+    if (!previewStartsAt) {
+      return;
+    }
+    selectionFeedback();
+    clearProblems();
+    const minStartMs: number = getStartOfMinute(new Date(now)).getTime();
+    const candidate: Date = adjustScheduledDate(previewStartsAt, deltaMinutes);
+    const clamped: Date =
+      candidate.getTime() < minStartMs ? new Date(minStartMs) : candidate;
+    setStartChoice(clamped);
+  };
+
+  const adjustEndBy: (deltaMinutes: number) => void = (
+    deltaMinutes: number,
+  ): void => {
+    if (!previewEndsAt) {
+      return;
+    }
+    selectionFeedback();
+    clearProblems();
+    const minEndMs: number = Math.max(
+      getStartOfMinute(new Date(now)).getTime() + 60 * 1000,
+      (previewStartsAt?.getTime() ?? now) + 30 * 60 * 1000,
+    );
+    const candidate: Date = adjustScheduledDate(previewEndsAt, deltaMinutes);
+    const clamped: Date =
+      candidate.getTime() < minEndMs ? new Date(minEndMs) : candidate;
+    setEndChoice(clamped);
   };
 
   const onSave: () => Promise<void> = async (): Promise<void> => {
@@ -693,6 +735,11 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
                     Change
                   </AppText>
                 ) : null}
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={theme.colors.textTertiary}
+                />
               </View>
             </Card>
           ) : (
@@ -705,6 +752,51 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
               {`${ROTATION_COVERS_TEXT}: each of their turns goes to the next person in the rotation who is not away.`}
             </AppText>
           )}
+          {coverChoice === "person" && people.isError ? (
+            <View
+              testID="edit-teammates-error"
+              accessibilityRole="alert"
+              style={{
+                marginTop: spacing.md,
+                padding: spacing.lg,
+                borderRadius: radius.lg,
+                backgroundColor: theme.colors.statusErrorBg,
+                gap: spacing.md,
+              }}
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "flex-start",
+                  gap: spacing.md,
+                }}
+              >
+                <Ionicons
+                  name="cloud-offline-outline"
+                  size={20}
+                  color={theme.colors.statusError}
+                  style={{ marginTop: 1 }}
+                />
+                <AppText
+                  variant="subhead"
+                  color={theme.colors.statusError}
+                  style={{ flex: 1 }}
+                >
+                  Could not load your teammates. Try again to choose who will
+                  cover.
+                </AppText>
+              </View>
+              <GradientButton
+                testID="retry-edit-teammates"
+                label="Retry loading teammates"
+                icon="refresh-outline"
+                variant="secondary"
+                size="sm"
+                loading={isRetryingUsers}
+                onPress={retryUsers}
+              />
+            </View>
+          ) : null}
         </View>
 
         <View style={{ marginTop: spacing.xxl }}>
@@ -721,30 +813,84 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
               </AppText>
             </View>
           ) : (
-            <View
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                gap: spacing.sm,
-              }}
-            >
-              {chip({
-                testID: "edit-override-start-saved",
-                label: savedStartText,
-                accessibilityLabel: `Starts as set, ${savedStartText}`,
-                isSelected: startChoice === "saved",
-                onPress: () => {
-                  setStartChoice("saved");
-                },
-              })}
-              {chip({
-                testID: "edit-override-start-now",
-                label: "Start now",
-                isSelected: startChoice === "now",
-                onPress: () => {
-                  setStartChoice("now");
-                },
-              })}
+            <View style={{ gap: spacing.md }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: spacing.sm,
+                }}
+              >
+                {chip({
+                  testID: "edit-override-start-saved",
+                  label: savedStartText,
+                  accessibilityLabel: `Starts as set, ${savedStartText}`,
+                  isSelected: startChoice === "saved",
+                  onPress: () => {
+                    setStartChoice("saved");
+                  },
+                })}
+                {chip({
+                  testID: "edit-override-start-now",
+                  label: "Start now",
+                  isSelected: startChoice === "now",
+                  onPress: () => {
+                    setStartChoice("now");
+                  },
+                })}
+              </View>
+              <View
+                testID="edit-start-steppers"
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: spacing.xs,
+                }}
+              >
+                {(
+                  [
+                    { label: "-1 day", delta: -24 * 60 },
+                    { label: "+1 day", delta: 24 * 60 },
+                    { label: "-1 hr", delta: -60 },
+                    { label: "+1 hr", delta: 60 },
+                    { label: "-30m", delta: -30 },
+                    { label: "+30m", delta: 30 },
+                  ] as const
+                ).map((step: { label: string; delta: number }) => {
+                  return (
+                    <Pressable
+                      key={step.label}
+                      testID={`edit-start-adjust-${step.delta}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Start ${step.label}`}
+                      onPress={() => {
+                        adjustStartBy(step.delta);
+                      }}
+                      style={({ pressed }: { pressed: boolean }): ViewStyle => {
+                        return {
+                          flexGrow: 1,
+                          minWidth: 72,
+                          minHeight: 48,
+                          paddingHorizontal: spacing.sm,
+                          paddingVertical: spacing.xs,
+                          borderRadius: radius.sm,
+                          borderWidth: 1,
+                          borderColor: theme.colors.borderDefault,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          backgroundColor: pressed
+                            ? theme.colors.backgroundTertiary
+                            : theme.colors.backgroundElevated,
+                        };
+                      }}
+                    >
+                      <AppText variant="footnote" weight="600">
+                        {step.label}
+                      </AppText>
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
           )}
         </View>
@@ -778,6 +924,59 @@ export default function EditOnCallOverrideScreen(): React.JSX.Element {
                 });
               },
             )}
+          </View>
+          <View
+            testID="edit-end-steppers"
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              gap: spacing.xs,
+              marginTop: spacing.md,
+            }}
+          >
+            {(
+              [
+                { label: "-1 day", delta: -24 * 60 },
+                { label: "+1 day", delta: 24 * 60 },
+                { label: "-1 hr", delta: -60 },
+                { label: "+1 hr", delta: 60 },
+                { label: "-30m", delta: -30 },
+                { label: "+30m", delta: 30 },
+              ] as const
+            ).map((step: { label: string; delta: number }) => {
+              return (
+                <Pressable
+                  key={step.label}
+                  testID={`edit-end-adjust-${step.delta}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`End ${step.label}`}
+                  onPress={() => {
+                    adjustEndBy(step.delta);
+                  }}
+                  style={({ pressed }: { pressed: boolean }): ViewStyle => {
+                    return {
+                      flexGrow: 1,
+                      minWidth: 72,
+                      minHeight: 48,
+                      paddingHorizontal: spacing.sm,
+                      paddingVertical: spacing.xs,
+                      borderRadius: radius.sm,
+                      borderWidth: 1,
+                      borderColor: theme.colors.borderDefault,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: pressed
+                        ? theme.colors.backgroundTertiary
+                        : theme.colors.backgroundElevated,
+                    };
+                  }}
+                >
+                  <AppText variant="footnote" weight="600">
+                    {step.label}
+                  </AppText>
+                </Pressable>
+              );
+            })}
           </View>
           <AppText
             variant="footnote"

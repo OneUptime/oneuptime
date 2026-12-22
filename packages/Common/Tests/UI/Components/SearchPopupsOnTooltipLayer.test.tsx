@@ -244,7 +244,8 @@ describe.each(KINDS)("%s's suggestions", (_name: string, kind: BarKind) => {
     expect(suggestionButton("service")).toHaveClass("bg-indigo-50");
 
     expect(fireEvent.keyDown(input(), { key: "ArrowDown" })).toBe(false);
-    expect(suggestionButton("severity")).toHaveClass("bg-indigo-50");
+    // "service" and "session" are both 7-character prefix matches, ranked ahead of 8-character "severity".
+    expect(suggestionButton("session")).toHaveClass("bg-indigo-50");
     expect(suggestionButton("service")).not.toHaveClass("bg-indigo-50");
 
     expect(fireEvent.keyDown(input(), { key: "ArrowUp" })).toBe(false);

@@ -36,7 +36,7 @@ flowchart TB
 3. Runner는 5초마다 OneUptime에 작업을 요청하고, 60초마다 살아 있다고 보고합니다.
 4. JavaScript, Bash, SSH 또는 kubectl 단계를 작성할 때 단계의 **추가 필드**에 있는 드롭다운에서 Runner를 고릅니다. 단계는 그 Runner에 연결됩니다. Runner를 고르지 않은 단계는 설정해 두었다면 프로젝트 기본 Runner에서, 그렇지 않으면 JavaScript 단계는 **글로벌 Runner**에서 실행됩니다.
 5. 단계가 실행되면 Worker는 `targetAgentId`를 그 Runner로 설정한 작업을 큐에 넣습니다. 그 Runner만 작업을 가져갈 수 있습니다.
-6. Runner는 작업을 로컬에서 실행하고(Bash와 kubectl은 `bash -c <script>`, JavaScript는 `isolated-vm` 샌드박스, SSH는 머신에서 bash로 스크립트를 실행하는 SSH 연결), 결과를 기록하고, 그 안의 단계 시크릿을 가린 뒤 돌려보냅니다. Worker는 그 결과로 Runbook을 이어서 진행합니다.
+6. Runner는 작업을 로컬에서 실행하고(Bash와 kubectl은 `bash -c <script>`, JavaScript는 Runner 자체의 JavaScript 샌드박스, SSH는 머신에서 bash로 스크립트를 실행하는 SSH 연결), 결과를 기록하고, 그 안의 단계 시크릿을 가린 뒤 돌려보냅니다. Worker는 그 결과로 Runbook을 이어서 진행합니다.
 
 Runner에는 OneUptime 인스턴스로 가는 **아웃바운드 HTTPS**만 있으면 됩니다. 인바운드 연결은 받지 않습니다.
 
@@ -66,7 +66,7 @@ Runner를 쓰면 이런 단계가 여러분이 관리하는 호스트에서 실�
 
 글로벌 Runner는 여러 프로젝트의 단계를 실행하므로, 각 단계는 다른 모든 단계와 분리됩니다.
 
-- 각 단계는 그 단계를 위해 만들어지고 끝나면 버려지는 자체 `isolated-vm` 샌드박스에서 실행됩니다. 파일도, 프로세스도, 환경 변수도 없으며, 한 단계에서 다음 단계로 아무것도 남지 않습니다. 샌드박스 자체도 그 단계만을 위해 시작되는 자체 프로세스에서 자체 사용자로 실행됩니다. 이 프로세스는 Runner의 키, 설정, 파일을 전혀 갖지 않으며 단계와 함께 끝납니다. 또한 단계의 프로세스에는 자체 네트워크가 없어 소켓을 하나도 열 수 없으므로, 샌드박스를 빠져나온 코드도 스스로는 아무것도, 즉 클러스터, Docker Compose 네트워크, Kubernetes API, 클라우드 메타데이터 엔드포인트 어디에도 도달하지 못합니다. Runner가 같은 검사를 거쳐 단계의 HTTP 요청을 대신 수행합니다. 이는 Docker Compose와 Kubernetes에서, OpenShift의 제한된 보안 컨텍스트를 포함해 추가 capability 없이 성립합니다.
+- 각 단계는 그 단계를 위해 만들어지고 끝나면 버려지는 자체 JavaScript 샌드박스에서 실행됩니다. 파일도, 프로세스도, 환경 변수도 없으며, 한 단계에서 다음 단계로 아무것도 남지 않습니다. 샌드박스 자체도 그 단계만을 위해 시작되는 자체 프로세스에서 자체 사용자로 실행됩니다. 이 프로세스는 Runner의 키, 설정, 파일을 전혀 갖지 않으며 단계와 함께 끝납니다. 또한 단계의 프로세스에는 자체 네트워크가 없어 소켓을 하나도 열 수 없으므로, 샌드박스를 빠져나온 코드도 스스로는 아무것도, 즉 클러스터, Docker Compose 네트워크, Kubernetes API, 클라우드 메타데이터 엔드포인트 어디에도 도달하지 못합니다. Runner가 같은 검사를 거쳐 단계의 HTTP 요청을 대신 수행합니다. 이는 Docker Compose와 Kubernetes에서, OpenShift의 제한된 보안 컨텍스트를 포함해 추가 capability 없이 성립합니다.
 - HTTP 요청은 공용 인터넷 주소에만 닿으며, 사설, 루프백, 링크 로컬 주소나 클라우드 메타데이터 엔드포인트에는 절대 닿지 않습니다. 그래서 글로벌 Runner는 여러분의 네트워크에 절대 닿지 않습니다.
 - 시크릿 변수는 그 변수의 **글로벌 Runner가 사용할 수 있음** 스위치가 켜져 있을 때만, 그리고 변수가 속한 프로젝트의 단계에 대해서만 받습니다.
 - 한 프로젝트가 글로벌 Runner에서 동시에 실행하는 단계는 최대 세 개이므로, 어떤 프로젝트도 글로벌 Runner를 독차지하지 못합니다.
@@ -86,6 +86,20 @@ OneUptime Cloud에서는 OneUptime이 글로벌 Runner를 실행합니다. 자�
 마스터 관리자는 다른 호스트에서 단계와 코드 수정을 실행하도록 글로벌 Runner를 더 추가할 수 있습니다. Admin Dashboard에서 **설정**, 이어서 **글로벌 Runner**를 열고 하나를 만든 다음, 그 **ID 및 키 표시**가 알려 주는 명령을 인터넷에 접근할 수 있는 호스트에서 실행합니다. 그 컨테이너의 기본값을 그대로 두세요. `no-new-privileges`로 시작했거나 `SETUID`와 `SETGID` 권한 없이 시작한 컨테이너는 각 단계를 자체 사용자로 실행할 수 없으므로, 단계는 Runner 자신의 사용자로 실행되고(여전히 각각 자체 프로세스에서), 로그에 그렇게 표시됩니다.
 
 함께 제공되는 글로벌 Runner를 끄려면 Docker Compose의 `config.env`에서 `GLOBAL_RUNNER_REPLICAS=0`을 설정하거나, Helm 차트에서 `globalRunner.enabled`를 `false`로 설정합니다. 글로벌 Runner가 전혀 없으면 **런북 → Runbook 에이전트**에는 내 Runner만 표시되며, 모든 JavaScript 단계와 모든 코드 저장소는 그중 하나를 고릅니다.
+
+### 글로벌 Runner가 하트비트를 멈추면
+
+글로벌 Runner에는 알릴 소유자가 없으므로, 글로벌 Runner가 하트비트를 멈추면 OneUptime이 마스터 관리자에게 알립니다:
+
+- Admin Dashboard의 **OneUptime 상태**는 5분 동안 하트비트를 보내지 않은 각 글로벌 Runner의 이름과 언제부터인지를 알려 줍니다. 하트비트를 보내는 다른 글로벌 Runner가 없는 동안에는 글로벌 Runner를 쓰는 런북 단계가 기다리다가 실패하므로 수정할 항목입니다. Runner가 다시 하트비트를 보내면 바로 사라집니다.
+- **중단 알림**은 이메일이나 글로벌 프로브가 멈출 때처럼, 글로벌 Runner가 오프라인이 되면 알리고 오프라인인 Runner가 없어지면 한 번 더 알립니다. [이메일이나 프로브가 멈추면 알림 받기](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기)를 참조하세요.
+- `/admin/setup`의 체크리스트는 글로벌 Runner가 있는 동안 글로벌 Runner가 하트비트를 보내는지 알려 줍니다.
+
+한 번도 하트비트를 보낸 적이 없는 글로벌 Runner는 아직 아무도 시작하지 않은 것이므로 오프라인이라고 하지 않으며, OneUptime 자체가 중단된 시간은 세지 않습니다. 서버에서 런북과 코드가 모두 꺼져 있는 동안에는 글로벌 Runner에 대해 아무것도 알리지 않습니다.
+
+다시 살리려면 호스트에서 컨테이너를 다시 시작하고 로그에서 이유를 확인하세요. 설치에 함께 제공되는 글로벌 Runner라면 Docker Compose의 `global-runner` 서비스나 Helm 차트의 `globalRunner` 디플로이먼트를 확인하세요. 직접 추가했다가 완전히 사라진 글로벌 Runner는 **글로벌 Runner** 페이지에서 삭제하세요.
+
+**글로벌 Runner** 페이지에는 각 Runner의 상태 아래에 릴리스도 표시되며, 서버의 릴리스보다 오래되었으면 그렇게 표시됩니다. 이때는 이미지를 다시 받아 다시 시작하세요.
 
 ## 시작하기 전에
 
@@ -125,7 +139,17 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
+```
+
+각 OneUptime은 자기 릴리스의 설치 스크립트를 제공합니다. 아래 명령은 `https://oneuptime.com`에서 내려받으므로, 자체 호스팅 OneUptime에서는 이 주소를 사용자의 URL로 바꾸세요. 설치 스크립트는 먼저 `install.sh`로 저장되므로, 실행하기 전에 읽어 볼 수 있습니다.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. 에이전트가 연결되었는지 확인
@@ -137,7 +161,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 에이전트가 OneUptime보다 오래된 버전으로 실행 중이면, 에이전트 페이지의 **런북 에이전트 버전** 옆에 경고 표시가 나타납니다. 그것을 선택하면 업그레이드 방법이 표시됩니다. 새 이미지를 받고 컨테이너를 제거한 다음 2단계의 설치 명령을 다시 실행합니다. Kubernetes 에이전트 차트가 설치한 에이전트는 차트로 업그레이드합니다.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 
@@ -157,7 +181,7 @@ Runbook의 **단계**에 JavaScript, Bash, SSH 또는 kubectl 단계를 추가�
 **단계 저장**을 클릭합니다. 실행이 그 단계에 도달하면 Worker는 그 Runner의 ID로 작업을 큐에 넣고, 그 Runner만 작업을 가져갈 수 있습니다. **글로벌 Runner**로 지정된 단계는 비어 있는 글로벌 Runner를 기다립니다.
 :::
 
-Bash는 `bash -c`로 실행됩니다. JavaScript는 Runner의 `isolated-vm` 샌드박스에서 파일 시스템이나 프로세스에 접근하지 않고 실행됩니다. `axios`로 공개 HTTP API를 호출할 수 있지만 사설 네트워크의 주소는 호출할 수 없습니다. SSH와 kubectl 단계는 시크릿 [Runbook 변수](/docs/runbooks/variables)로 로그인하며, 그 변수의 **사용할 수 있는 Runner**에 단계의 Runner가 있어야 합니다.
+Bash는 `bash -c`로 실행됩니다. JavaScript는 Runner 자체의 JavaScript 샌드박스에서 파일 시스템이나 프로세스에 접근하지 않고 실행됩니다. `axios`로 공개 HTTP API를 호출할 수 있지만 사설 네트워크의 주소는 호출할 수 없습니다. SSH와 kubectl 단계는 시크릿 [Runbook 변수](/docs/runbooks/variables)로 로그인하며, 그 변수의 **사용할 수 있는 Runner**에 단계의 Runner가 있어야 합니다.
 
 Runner가 둘 이상 필요한가요? 각각 만들고 각 단계에 알맞은 Runner를 지정하세요. 이중화를 위해서는 Runner를 하나 더 실행해 단계를 나누거나, 단계가 다른 Runner를 가리키는 예비 Runbook을 마련하세요.
 
@@ -233,6 +257,8 @@ Runbook 실행은 처음부터 끝까지 하나의 Worker에서 실행되므로,
 ### 온라인 에이전트가 없음
 
 단계가 실행될 때 선택한 Runner가 오프라인이면, 작업은 claim timeout이 지날 때까지 `Pending`으로 기다린 뒤 "No runbook agent picked up this step before the wait window expired."와 함께 단계가 실패합니다. 실제로 Runbook을 실행하기 전에 **Runbook 에이전트** 페이지에서 커버리지를 확인하세요. 글로벌 Runner의 단계는 대신 "No global Runner picked up this step before the wait window expired."와 함께 실패합니다.
+
+런북보다 먼저 알 수 있도록, Runner 페이지에 나오는 Runner 소유자는 Runner가 하트비트 없이 5분이 지나 오프라인이 되면 한 번, 다시 돌아오면 한 번 알림을 받습니다. 소유자가 없는 Runner는 프로젝트 소유자에게 알립니다. 각자 **사용자 설정 → 알림 설정**의 **Runner 상태 변경됨**에서 알림 받는 방법을 고르며, 처음에는 이메일로 켜져 있습니다.
 
 ### 출력 한도
 

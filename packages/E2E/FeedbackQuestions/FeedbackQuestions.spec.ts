@@ -509,10 +509,8 @@ test.describe("Admin Dashboard > Feedback", () => {
   async function openAdmin(page: Page, query: string = ""): Promise<void> {
     await page.goto(`${ADMIN}${query ? `?${query}` : ""}`);
     await expect(listRows(page).first()).toBeVisible({ timeout: 60000 });
-    // Every card is drawn: the page has stopped moving.
-    await expect(
-      page.getByTestId("admin-feedback-ask-ai-source").first(),
-    ).toBeVisible();
+    // Overview KPI strip has finished loading: the page has stopped moving.
+    await expect(page.getByTestId("admin-feedback-overview")).toBeVisible();
   }
 
   test("self-hosted: how long answers are kept, the docs pages that failed people first, and what Ask AI's answers rated down read", async ({
@@ -527,17 +525,13 @@ test.describe("Admin Dashboard > Feedback", () => {
         "Every answer, newest first. Answers are kept 365 days, then deleted. Each carries the page, as a route with no ids, and the OneUptime version, and names no person or project.",
       ),
     ).toBeVisible();
-    await expect(
-      page.getByTestId("admin-feedback-docs-switch-card"),
-    ).toBeVisible();
+    // A docs answer in the list says what went wrong.
+    await expect(listRows(page).nth(2)).toContainText(
+      "Not helpful: Hard to follow",
+    );
+    await screenshot(page, "admin-feedback");
 
-    const pages: Locator = page.getByTestId("admin-feedback-docs-page");
-
-    await expect(pages).toHaveText([
-      "monitor/website-monitor",
-      "on-call/escalation-rules",
-      "status-pages/subscribers",
-    ]);
+    await page.getByTestId("tab-Ask AI").click();
     await expect(page.getByTestId("admin-feedback-ask-ai-source")).toHaveText([
       /^Logs\s*4$/,
       /^Incidents\s*3$/,
@@ -548,11 +542,20 @@ test.describe("Admin Dashboard > Feedback", () => {
     await expect(
       page.getByTestId("admin-feedback-ask-ai-rated-down"),
     ).toBeVisible();
-    // A docs answer in the list says what went wrong.
-    await expect(listRows(page).nth(2)).toContainText(
-      "Not helpful: Hard to follow",
-    );
-    await screenshot(page, "admin-feedback");
+
+    await page.getByTestId("tab-Docs Pages").click();
+    const pages: Locator = page.getByTestId("admin-feedback-docs-page");
+
+    await expect(pages).toHaveText([
+      "monitor/website-monitor",
+      "on-call/escalation-rules",
+      "status-pages/subscribers",
+    ]);
+
+    await page.getByTestId("tab-Settings").click();
+    await expect(
+      page.getByTestId("admin-feedback-docs-switch-card"),
+    ).toBeVisible();
   });
 
   test("a row's Delete asks first, naming the answer and quoting its words, then the answer is gone", async ({
@@ -650,10 +653,12 @@ test.describe("Admin Dashboard > Feedback", () => {
   }) => {
     await openAdmin(page, "cloud=1");
 
+    await expect(page.getByTestId("tab-Docs Pages")).toHaveCount(0);
     await expect(
       page.getByTestId("admin-feedback-docs-switch-card"),
     ).toHaveCount(0);
     await expect(page.getByTestId("admin-feedback-docs-page")).toHaveCount(0);
+    await page.getByTestId("tab-Ask AI").click();
     await expect(
       page.getByTestId("admin-feedback-ask-ai-rated-down"),
     ).toHaveCount(0);
@@ -682,9 +687,10 @@ test.describe("Admin Dashboard > Feedback", () => {
   }) => {
     await openAdmin(page, "lang=de");
 
-    await expect(
-      page.getByText(adminWord("de", "Docs Pages"), { exact: true }),
-    ).toBeVisible();
+    await expect(page.getByTestId("tab-Docs Pages")).toContainText(
+      adminWord("de", "Docs Pages"),
+    );
+    await page.getByTestId("tab-Ask AI").click();
     await expect(
       page.getByText(adminWord("de", "What the answers rated down read")),
     ).toBeVisible();
@@ -694,9 +700,9 @@ test.describe("Admin Dashboard > Feedback", () => {
     await openAdmin(page, "lang=fa");
 
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
-    await expect(
-      page.getByText(adminWord("fa", "Docs Pages"), { exact: true }),
-    ).toBeVisible();
+    await expect(page.getByTestId("tab-Docs Pages")).toContainText(
+      adminWord("fa", "Docs Pages"),
+    );
     await expectNoSidewaysScroll(page);
     await screenshot(page, "admin-feedback-fa-phone");
   });

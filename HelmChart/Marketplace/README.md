@@ -15,7 +15,7 @@ Marketplace (`aws-eks-addon`), which buyers add from the EKS console. Nothing
 in it is billed; it is built, pushed and added here the same way.
 
 The billing itself is the Enterprise Edition's usage job
-(`ee/Server/Marketplace`): every 15 minutes it notes how many users the
+(`ee/Rust/ou-ee`): every 15 minutes it notes how many users the
 installation has, reports each hour to the marketplace at the most users seen,
 and the marketplace accepting the reports is what licenses the Enterprise
 features - no license key.
@@ -60,4 +60,4 @@ preview live (`azure-go-live`).
 
 How to release, test and submit each edition - and which steps only a
 maintainer may take - is in the runbook:
-[SELF_HOSTED_RELEASING.md](../../packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md).
+[self-hosted-marketplace.md](../../Docs/releasing/self-hosted-marketplace.md).

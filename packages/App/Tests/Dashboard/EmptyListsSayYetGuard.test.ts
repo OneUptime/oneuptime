@@ -101,7 +101,6 @@ const REWORDED_LISTS: Array<string> = [
   "Components/NotificationMethods/IncomingCallNumber.tsx",
   "Components/NotificationMethods/SMS.tsx",
   "Components/NotificationMethods/WhatsApp.tsx",
-  "Components/TelemetryService/TelemetryServiceTable.tsx",
   "Components/Workflow/WorkflowVariablesTable.tsx",
   "Pages/Alerts/Settings/AlertNoteTemplates.tsx",
   "Pages/Ceph/View/ClusterLog.tsx",

@@ -458,6 +458,7 @@ export const componentInputTypeToFormFieldType: ComponentInputTypeToFormFieldTyp
 
     if (
       componentInputType === ComponentInputType.WorkflowSelect ||
+      componentInputType === ComponentInputType.RunbookSelect ||
       componentInputType === ComponentInputType.IncidentTemplateSelect ||
       componentInputType === ComponentInputType.AlertSeveritySelect ||
       componentInputType === ComponentInputType.IncidentSeveritySelect

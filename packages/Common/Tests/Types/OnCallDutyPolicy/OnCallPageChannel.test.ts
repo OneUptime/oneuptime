@@ -14,10 +14,13 @@ import {
   getOnCallPageChannelShortName,
   getOnCallPageChannelsOf,
   getOnCallPageChannelsOut,
+  getOnCallPageChannelsOutOrSending,
   getOnCallPageNotificationNews,
   isOnCallPageNotificationOut,
+  isOnCallPageNotificationOutOrSending,
   sortOnCallPageChannels,
 } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import { DELIVERED_NOTIFICATION_STATUSES } from "../../../Types/Analytics/ActivationMilestone";
 import UserNotificationStatus from "../../../Types/UserNotification/UserNotificationStatus";
 import { describe, expect, test } from "@jest/globals";
 
@@ -26,10 +29,10 @@ import { describe, expect, test } from "@jest/globals";
  *
  * Every notification of a page is a row of its person's on-call timeline,
  * and the notification method column that is set says which channel it went
- * out by. These rules read those rows for the record's feed - "paged Nitin
- * via push notification and email", "acknowledged ... via phone call" - and
- * the run's Slack and Microsoft Teams message reads the same list for its
- * short words ("paged once · by call and push").
+ * out by. These rules read those rows for the record's feed - "is paging
+ * Nitin via push notification and email", "acknowledged ... via phone
+ * call" - and the run's Slack and Microsoft Teams message reads the same
+ * list for its short words ("paged once · by call and push").
  */
 
 const START: number = Date.parse("2026-11-10T09:00:00.000Z");
@@ -161,10 +164,7 @@ describe("the list of channels", () => {
 });
 
 describe("whether a notification went out", () => {
-  test("sending, sent, acknowledged and escalated did", () => {
-    expect(isOnCallPageNotificationOut(UserNotificationStatus.Sending)).toBe(
-      true,
-    );
+  test("sent, acknowledged and escalated did", () => {
     expect(isOnCallPageNotificationOut(UserNotificationStatus.Sent)).toBe(true);
     expect(
       isOnCallPageNotificationOut(UserNotificationStatus.Acknowledged),
@@ -180,6 +180,27 @@ describe("whether a notification went out", () => {
     ).toBe(true);
   });
 
+  /*
+   * REGRESSION (#13776): one written "Sending" - handed to its sender, with
+   * no answer yet - counted as out, so the step's Notified Via, Who Was Told
+   * and the owners a page reached said it reached the person, until it
+   * failed a moment later. Only its provider's answer says it went out.
+   */
+  test("one still on its way did not: it may yet fail", () => {
+    expect(isOnCallPageNotificationOut(UserNotificationStatus.Sending)).toBe(
+      false,
+    );
+  });
+
+  test("is what reached the person wherever OneUptime counts it: the project's first notification delivered says the same", () => {
+    for (const status of Object.values(UserNotificationStatus)) {
+      expect([status, isOnCallPageNotificationOut(status)]).toEqual([
+        status,
+        DELIVERED_NOTIFICATION_STATUSES.includes(status),
+      ]);
+    }
+  });
+
   test("failed, skipped or unknown did not", () => {
     expect(isOnCallPageNotificationOut(UserNotificationStatus.Error)).toBe(
       false,
@@ -190,6 +211,45 @@ describe("whether a notification went out", () => {
     expect(isOnCallPageNotificationOut(undefined)).toBe(false);
     expect(isOnCallPageNotificationOut(null)).toBe(false);
     expect(isOnCallPageNotificationOut("Something else")).toBe(false);
+  });
+});
+
+describe("whether a notification is on its way or out - what the feed names as a page under way", () => {
+  test("on its way (sending), or out: sent, acknowledged, escalated, a call that rang", () => {
+    for (const status of [
+      UserNotificationStatus.Sending,
+      UserNotificationStatus.Sent,
+      UserNotificationStatus.Acknowledged,
+      UserNotificationStatus.PassedOn,
+      UserNotificationStatus.NotAnswered,
+    ]) {
+      expect([status, isOnCallPageNotificationOutOrSending(status)]).toEqual([
+        status,
+        true,
+      ]);
+    }
+  });
+
+  test("failed, skipped or unknown is neither", () => {
+    for (const status of [
+      UserNotificationStatus.Error,
+      UserNotificationStatus.Skipped,
+      undefined,
+      null,
+      "Something else",
+    ]) {
+      expect(isOnCallPageNotificationOutOrSending(status)).toBe(false);
+    }
+  });
+
+  test("is out, or sending, and nothing else", () => {
+    for (const status of Object.values(UserNotificationStatus)) {
+      expect([status, isOnCallPageNotificationOutOrSending(status)]).toEqual([
+        status,
+        status === UserNotificationStatus.Sending ||
+          isOnCallPageNotificationOut(status),
+      ]);
+    }
   });
 });
 
@@ -247,6 +307,29 @@ describe("the channels a page went out by", () => {
     ).toEqual([OnCallPageChannel.Push, OnCallPageChannel.Email]);
   });
 
+  test("one still on its way is not counted until its provider takes it", () => {
+    const sms: OnCallPageNotification = notification({
+      id: "a",
+      minutes: 0,
+      status: UserNotificationStatus.Sending,
+      channels: [OnCallPageChannel.SMS],
+    });
+    const email: OnCallPageNotification = notification({
+      id: "b",
+      minutes: 0,
+      status: UserNotificationStatus.Sending,
+      channels: [OnCallPageChannel.Email],
+    });
+
+    expect(getOnCallPageChannelsOut([sms, email])).toEqual([]);
+
+    sms.status = UserNotificationStatus.Sent;
+
+    expect(getOnCallPageChannelsOut([sms, email])).toEqual([
+      OnCallPageChannel.SMS,
+    ]);
+  });
+
   test("one that could not be sent, or was skipped, is not counted", () => {
     expect(
       getOnCallPageChannelsOut([
@@ -293,6 +376,72 @@ describe("the channels a page went out by", () => {
 
   test("none went out: none", () => {
     expect(getOnCallPageChannelsOut([])).toEqual([]);
+  });
+});
+
+describe("the channels a page is paging its person by, as its own feed entry names them", () => {
+  test("every notification on its way or out, each channel once, in the list's order - written before any provider answers", () => {
+    expect(
+      getOnCallPageChannelsOutOrSending([
+        notification({
+          id: "a",
+          minutes: 0,
+          status: UserNotificationStatus.Sending,
+          channels: [OnCallPageChannel.Email],
+        }),
+        notification({
+          id: "b",
+          minutes: 0,
+          status: UserNotificationStatus.Sending,
+          channels: [OnCallPageChannel.SMS],
+        }),
+        notification({
+          id: "c",
+          minutes: 0,
+          status: UserNotificationStatus.Sent,
+          channels: [OnCallPageChannel.Push],
+        }),
+        notification({
+          id: "d",
+          minutes: 1,
+          status: UserNotificationStatus.Sending,
+          channels: [OnCallPageChannel.SMS],
+        }),
+      ]),
+    ).toEqual([
+      OnCallPageChannel.SMS,
+      OnCallPageChannel.Push,
+      OnCallPageChannel.Email,
+    ]);
+  });
+
+  test("one that could not be sent, or was skipped, is not named: it is told of on its own", () => {
+    expect(
+      getOnCallPageChannelsOutOrSending([
+        notification({
+          id: "a",
+          minutes: 0,
+          status: UserNotificationStatus.Error,
+          channels: [OnCallPageChannel.Email],
+        }),
+        notification({
+          id: "b",
+          minutes: 0,
+          status: UserNotificationStatus.Skipped,
+          channels: [OnCallPageChannel.Telegram],
+        }),
+        notification({
+          id: "c",
+          minutes: 0,
+          status: UserNotificationStatus.Sending,
+          channels: [OnCallPageChannel.SMS],
+        }),
+      ]),
+    ).toEqual([OnCallPageChannel.SMS]);
+  });
+
+  test("none on its way: none", () => {
+    expect(getOnCallPageChannelsOutOrSending([])).toEqual([]);
   });
 });
 
@@ -459,6 +608,45 @@ describe("a notification after the page's own entry", () => {
       channels: [OnCallPageChannel.Call],
       isPagedBefore: true,
     });
+  });
+
+  test("one after a notification still on its way pages them 'again' too: the feed named that one as the page under way", () => {
+    const smsOnItsWay: OnCallPageNotification = notification({
+      id: "a",
+      minutes: 0,
+      status: UserNotificationStatus.Sending,
+      channels: [OnCallPageChannel.SMS],
+    });
+    const call: OnCallPageNotification = notification({
+      id: "c",
+      minutes: 10,
+      status: UserNotificationStatus.Sending,
+      channels: [OnCallPageChannel.Call],
+    });
+
+    expect(
+      news(OnCallPageNotificationEvent.SentLater, call, [smsOnItsWay, call]),
+    ).toEqual({
+      event: OnCallPageNotificationEvent.SentLater,
+      channels: [OnCallPageChannel.Call],
+      isPagedBefore: true,
+    });
+
+    // And one more SMS is no news: the feed named the SMS already.
+    const secondSms: OnCallPageNotification = notification({
+      id: "d",
+      minutes: 15,
+      status: UserNotificationStatus.Sending,
+      channels: [OnCallPageChannel.SMS],
+    });
+
+    expect(
+      news(OnCallPageNotificationEvent.SentLater, secondSms, [
+        smsOnItsWay,
+        call,
+        secondSms,
+      ]),
+    ).toBeNull();
   });
 
   test("the first notification to reach them - their rules page later - is no page 'again'", () => {

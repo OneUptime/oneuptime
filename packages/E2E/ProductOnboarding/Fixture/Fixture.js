@@ -115,6 +115,7 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorCustomField from "Common/Models/DatabaseModels/MonitorCustomField";
 import MonitorOwnerTeam from "Common/Models/DatabaseModels/MonitorOwnerTeam";
 import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
+import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
@@ -462,6 +463,7 @@ const TABLES = {
   [tableName(MonitorStatus)]: [OPERATIONAL, DEGRADED, OFFLINE],
   [tableName(MonitorOwnerUser)]: [],
   [tableName(MonitorOwnerTeam)]: [],
+  [tableName(MonitorProbe)]: [],
   [tableName(MonitorCustomField)]: [],
   [tableName(StatusPage)]: statusPages,
   [tableName(StatusPageOwnerUser)]: [],
@@ -1070,6 +1072,24 @@ async function handleApi(method, options) {
       serialize(answer[1]((options && options.data) || {})),
       {},
     );
+  }
+
+  if (
+    method === "GET" &&
+    url.endsWith("/monitor-template-change/project/active")
+  ) {
+    return new HTTPResponse(200, { changes: [] }, {});
+  }
+
+  /*
+   * The Monitors list's Last checked and Response time (#12427): the page's
+   * probe-based monitors' ids, sent to POST /monitor/list-telemetry, which
+   * the server answers with an entry for each monitor that has a probe row.
+   * This project's monitors have none (MonitorProbe is empty), so the
+   * answer holds no entry and the cells show dashes.
+   */
+  if (method === "POST" && url.endsWith("/monitor/list-telemetry")) {
+    return new HTTPResponse(200, { monitors: [] }, {});
   }
 
   /*

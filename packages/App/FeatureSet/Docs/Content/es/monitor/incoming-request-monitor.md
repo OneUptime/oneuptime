@@ -99,7 +99,7 @@ Si quiere acceder a campos dentro del cuerpo (`{{requestBody.status}}` en un tí
 | `application/cloudevents+json`, u otro tipo `+json` | El JSON analizado: así entrega Azure Event Grid los CloudEvents. |
 | Cualquier otro, o ninguno | Un cuerpo vacío (`{}`), así que ninguna referencia a `requestBody` se resuelve, y una plantilla la deja tal cual. |
 
-Se aceptan cuerpos de hasta 50 MB; uno más grande se rechaza con un `413`. No comprima el cuerpo con `Content-Encoding: gzip`: no se guarda como JSON, y las rutas dentro de él no se resolverán.
+Se aceptan cuerpos de hasta 50 MB; uno más grande se rechaza con un `413`. Los cuerpos comprimidos con `Content-Encoding: gzip` se descomprimen (hasta 50 MB) y se leen según su tipo de contenido, igual que los cuerpos sin comprimir.
 
 ### Enviar un latido
 
@@ -200,7 +200,7 @@ Los Propietarios del proyecto y los Administradores del proyecto gestionan los s
 :::steps
 ### Cree un secreto
 
-Vaya a **Monitores → Ajustes → Secretos de solicitud entrante** y cree un secreto. Dele un nombre y OneUptime genera el valor; cópielo de la lista.
+Vaya a **Monitores → Ajustes → Secretos de webhook entrantes** y cree un secreto. Dele un nombre y OneUptime genera el valor; cópielo de la lista.
 
 ### Envíelo desde cada remitente
 
@@ -431,7 +431,7 @@ Para un monitor al que otros sistemas envían sus alertas, un incidente sobre un
 
 ## Publicar en Slack sin avisar a nadie
 
-Un entorno de staging, o un producto cuyos problemas pueden esperar, puede querer que una solicitud se publique en un canal de chat sin avisar a nadie. Una alerta que no nombra ninguna política de guardia lo hace: se publica en Slack, Microsoft Teams o Mattermost mediante las reglas de espacio de trabajo del proyecto, y no inicia ninguna escalada.
+Un entorno de staging, o un producto cuyos problemas pueden esperar, puede querer que una solicitud se publique en un canal de chat sin avisar a nadie. Una alerta que no nombra ninguna política de guardia lo hace: se publica en Slack, Microsoft Teams, Mattermost o Matrix mediante las reglas de espacio de trabajo del proyecto, y no inicia ninguna escalada.
 
 :::steps
 1. Abra el criterio y, en **Acciones**, active **Cuando los filtros coinciden, crear una alerta.** Deje vacías sus **Políticas de guardia**.

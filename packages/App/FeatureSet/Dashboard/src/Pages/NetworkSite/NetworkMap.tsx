@@ -79,6 +79,7 @@ import React, {
 } from "react";
 import { Location, useLocation } from "react-router-dom";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import { translateRecordName } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -368,24 +369,42 @@ const NetworkSiteMap: FunctionComponent<
     isUnitViewRef.current = isUnitView;
   }, [isUnitView]);
 
+  /*
+   * How many drills' own reads are running. A refresh started on top of one
+   * would take it over (requestSeq), and a refresh never lowers the loader,
+   * so the drill's page would stay behind it.
+   */
+  const drillReadsRunning: React.MutableRefObject<number> = useRef<number>(0);
+
   useEffect(() => {
-    fetchData(currentSiteId, mapModeRef.current, false).catch((err: Error) => {
-      setError(API.getFriendlyMessage(err));
-    });
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      if (isUnitViewRef.current) {
-        return;
-      }
-      fetchData(currentSiteId, mapModeRef.current, true).catch(() => {
-        // Background refresh failures are non-fatal; keep the last view.
+    drillReadsRunning.current += 1;
+    fetchData(currentSiteId, mapModeRef.current, false)
+      .catch((err: Error) => {
+        setError(API.getFriendlyMessage(err));
+      })
+      .finally(() => {
+        drillReadsRunning.current -= 1;
       });
-    }, REFRESH_INTERVAL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
   }, [currentSiteId, fetchData]);
+
+  /*
+   * The level on screen, read again every minute while the tab is shown
+   * (#12441): none while it is hidden, one on coming back, and never on top
+   * of a read still running, the last refresh's or a drill's.
+   */
+  useVisibilityAwareInterval(async (): Promise<void> => {
+    if (isUnitViewRef.current) {
+      return;
+    }
+    if (drillReadsRunning.current > 0) {
+      return;
+    }
+    try {
+      await fetchData(currentSiteId, mapModeRef.current, true);
+    } catch {
+      // Background refresh failures are non-fatal; keep the last view.
+    }
+  }, REFRESH_INTERVAL_MS);
 
   /*
    * Switching how the map groups reloads quietly — as a background refresh,

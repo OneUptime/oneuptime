@@ -39,10 +39,15 @@ const {
   ancestorsOf,
   callsFor,
   danglingNeeds,
+  flagValue,
+  matrixPlatforms,
   stepCommand,
   releaseTagImages,
   readBashArray,
 } = require("./Utils/ReleaseWorkflow");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RELEASE = ".github/workflows/release.yml";
@@ -74,23 +79,17 @@ const BUILD_NUMBER = "generate-build-number";
  * "never publish earlier" means for a job graph.
  */
 const IMAGES_BEHIND_THE_E2E_JOBS = [
+  "agent",
   "app",
   "e2e",
   "home",
-  "kubernetes-ai-agent",
   "nginx",
   "probe",
-  "resource-ai-agent",
   "runner",
   "test",
   "test-server",
 ];
-const AGENTS_WITH_THEIR_OWN_RELEASE_TAGS = [
-  "docker-agent",
-  "kubernetes-cost-agent",
-  "kubernetes-log-tailer",
-  "podman-agent",
-];
+const AGENTS_WITH_THEIR_OWN_RELEASE_TAGS = ["docker-agent", "podman-agent"];
 
 function mergeJobFor(image) {
   if (image === "home") {
@@ -468,29 +467,35 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
   const published = [
     "packages/Common",
     "packages/App/FeatureSet/MobileRecorder",
-    "packages/CLI",
   ].map((directory) => {
     return JSON.parse(read(`${directory}/package.json`)).name;
   });
 
-  // The Dockerfile templates of every image the release e2e stacks run.
+  /*
+   * The Dockerfiles of every image the release e2e stacks' compose files
+   * name, each as a template where one renders it: those they run, and the
+   * optional profile images (SIP Voice Gateway, BrowserRunner). The App,
+   * Probe, Runner and SIP Voice Gateway images are built from their
+   * checked-in Rust Dockerfiles.
+   */
   const STACK_DOCKERFILES = [
-    "packages/App/Dockerfile.tpl",
+    "rust/Dockerfile.app",
     "packages/Home/Dockerfile.tpl",
-    "packages/Probe/Dockerfile.tpl",
-    "packages/Runner/Dockerfile.tpl",
+    "rust/Dockerfile.probe",
+    "packages/BrowserRunner/Dockerfile.tpl",
+    "rust/Dockerfile.runner",
     "packages/Nginx/Dockerfile.tpl",
     "packages/E2E/Dockerfile.tpl",
+    "rust/Dockerfile.sip-voice-gateway",
   ];
 
-  test("the packages it publishes are the three it always has (the checks below are not vacuous)", () => {
+  test("the packages it publishes are @oneuptime/common and @oneuptime/react-native-replay (the checks below are not vacuous)", () => {
     expect(published).toEqual([
       "@oneuptime/common",
       "@oneuptime/react-native-replay",
-      "@oneuptime/cli",
     ]);
     expect(read("Scripts/NPM/PublishAllPackages.sh")).toContain(
-      'publish_to_npm "packages/CLI"',
+      'publish_to_npm "packages/App/FeatureSet/MobileRecorder"',
     );
   });
 
@@ -555,7 +560,8 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
     ].flatMap((file) => {
       return Object.values(yaml.load(read(file)).services || {})
         .map((service) => {
-          return service.image;
+          // Without the IMAGE_REGISTRY the e2e jobs leave empty (#12978).
+          return service.image && withoutRegistryPrefix(service.image);
         })
         .filter(Boolean);
     });
@@ -565,12 +571,26 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
 
     expect(ours.length).toBeGreaterThan(4);
     for (const image of ours) {
-      // oneuptime/<name>:${APP_TAG}: this run's tag of an image it builds,
-      // from one of the Dockerfiles above.
+      /*
+       * oneuptime/<name>:${APP_TAG}: this run's tag of an image it builds,
+       * in <name>-docker-image-build, from one of the Dockerfiles above: the
+       * template of the Dockerfile that job's build_docker_images.sh call
+       * builds. (By its own build, not by its name: sip-voice-gateway is
+       * built from rust/Dockerfile.sip-voice-gateway.)
+       */
       const match = /oneuptime\/([a-z0-9-]+):\$\{APP_TAG\}$/.exec(image);
-      const dockerfile = match
+      const build = match ? jobs[`${match[1]}-docker-image-build`] : undefined;
+      const [call] = build
+        ? callsFor({ build }, "build_docker_images.sh", match[1])
+        : [];
+      const built = call ? flagValue(call.command, "--dockerfile") : undefined;
+      const dockerfile = built
         ? STACK_DOCKERFILES.find((candidate) => {
-            return candidate.toLowerCase().includes(`/${match[1]}/`);
+            const normalized = path.posix.normalize(built);
+
+            return (
+              candidate === normalized || candidate === `${normalized}.tpl`
+            );
           })
         : undefined;
 
@@ -578,7 +598,7 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
         image,
         dockerfile: true,
       });
-      expect(jobs[`${match[1]}-docker-image-build`]).toBeDefined();
+      expect(build).toBeDefined();
     }
   });
 });
@@ -605,15 +625,22 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       path.join(workDir, "bin", "docker"),
       [
         "#!/usr/bin/env bash",
-        'lock_dir="$FAKE_DOCKER_LOG.lock"',
-        'while ! mkdir "$lock_dir" 2>/dev/null; do sleep 0.01; done',
-        "trap 'rmdir \"$lock_dir\" 2>/dev/null || true' EXIT",
+        // One call at a time reads and writes the count: noclobber makes
+        // the redirection create the lock file exclusively (O_EXCL), so a
+        // second call waits for the first to remove it. Not mkdir: uutils'
+        // mkdir, Ubuntu 26.04's and so the runners', says it made a
+        // directory another call made first, and a call that then read the
+        // count as the other rewrote it read nothing, and failed as the
+        // first call does.
+        'lock="$FAKE_DOCKER_LOG.lock"',
+        'until (set -o noclobber; : >"$lock") 2>/dev/null; do sleep 0.01; done',
+        "trap 'rm -f \"$lock\"' EXIT",
         'printf "%s\\n" "$*" >>"$FAKE_DOCKER_LOG"',
         'count_file="$FAKE_DOCKER_LOG.count"',
         "count=0",
         '[ -f "$count_file" ] && count="$(cat "$count_file")"',
         'count=$((count + 1)); echo "$count" >"$count_file"',
-        'rmdir "$lock_dir" 2>/dev/null || true',
+        'rm -f "$lock"',
         "trap - EXIT",
         'if [ "$count" -le "${FAKE_DOCKER_FAIL_FIRST:-0}" ]; then',
         '  echo "denied: You have exceeded a secondary rate limit" >&2; exit 1',
@@ -688,7 +715,7 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
     ];
   }
 
-  test("is one job, for the ten images the matrix of ten jobs moved", () => {
+  test("is one job, for the ten images the matrix of ten jobs moved, the SIP Voice Gateway's and the browser runner's", () => {
     expect(job.strategy).toBeUndefined();
     expect(String(job.name)).not.toContain("matrix");
     expect(releaseTagImages(job)).toEqual([
@@ -698,8 +725,10 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       "test-server",
       "test",
       "probe",
+      "browser-runner",
       "runner",
-      "kubernetes-ai-agent",
+      "sip-voice-gateway",
+      "agent",
       "resource-ai-agent",
       "app",
     ]);
@@ -727,7 +756,11 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       const mergeJob = mergeJobFor(image);
       expect(needsOf(job)).toContain(mergeJob);
       expect(
-        callsFor({ [mergeJob]: jobs[mergeJob] }, "merge_docker_manifests.sh", image),
+        callsFor(
+          { [mergeJob]: jobs[mergeJob] },
+          "merge_docker_manifests.sh",
+          image,
+        ),
       ).toHaveLength(1);
     }
   });
@@ -841,17 +874,6 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       whenPublished: "skip",
       required: true,
     },
-    {
-      job: "infrastructure-agent-build",
-      artifact: "release-infrastructure-agent",
-      directory: "release-assets/infrastructure-agent",
-      attach: "Attach the infrastructure agent to release",
-      files: "release-assets/infrastructure-agent/*",
-      // What the package managers record: the published ones, or this run's.
-      whenPublished: "verify-checksums",
-      required: true,
-      alsoKeeps: ["infrastructure-agent-package-manifests"],
-    },
     /*
      * Grype's report for each SBOM: a failed scan lets the release go out
      * without them, as a failed app build does, so a vulnerability database
@@ -865,6 +887,22 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       files: "release-assets/vulnerabilities/*",
       whenPublished: "skip",
       required: false,
+    },
+    /*
+     * The native Rust infrastructure agent packages, archives, MSIs, SBOMs,
+     * and checksums (#14070): required so a release never ships without host
+     * agent artifacts, and verified byte-for-byte on re-runs so package
+     * managers never receive mismatched checksums.
+     */
+    {
+      job: "infrastructure-agent-build",
+      artifact: "release-infrastructure-agent",
+      alsoKeeps: ["infrastructure-agent-package-manifests"],
+      directory: "release-assets/infrastructure-agent",
+      attach: "Attach the infrastructure agent to release",
+      files: "release-assets/infrastructure-agent/*",
+      whenPublished: "verify-checksums",
+      required: true,
     },
     /*
      * The Android device agent's signed APK and its SHA-256: optional like
@@ -897,6 +935,19 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       files: "release-assets/ios-app/oneuptime-on-call-ios-app.ipa",
       whenPublished: "skip",
       required: false,
+    },
+    /*
+     * The native Rust CLI release archives and SHA-256 checksums: required so
+     * a release never ships without CLI binaries for @oneuptime/cli (#14071).
+     */
+    {
+      job: "oneuptime-cli-release-assets",
+      artifact: "release-oneuptime-cli",
+      directory: "release-assets/cli",
+      attach: "Attach the CLI binaries to release",
+      files: "release-assets/cli/*",
+      whenPublished: "skip",
+      required: true,
     },
   ];
 
@@ -1070,31 +1121,6 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
     ).toBe("${{ runner.temp }}/build/oneuptime-on-call-ios-app.ipa");
   });
 
-  /*
-   * The agent's own files at the top of dist/ - no directories, no dotfiles,
-   * and none of GoReleaser's working files (artifacts.json, metadata.json,
-   * config.yaml), which every release had carried, and of which
-   * metadata.json holds the build's time (#11466).
-   */
-  test("the infrastructure agent keeps its own files at the top of dist/, and none of GoReleaser's", () => {
-    const collect = (jobs["infrastructure-agent-build"].steps || [])
-      .map(stepCommand)
-      .join("\n");
-
-    expect(collect).toContain(
-      "find agents/InfrastructureAgent/dist -maxdepth 1 -type f \\\n",
-    );
-    expect(collect).toContain(
-      "\\( -name 'oneuptime-infrastructure-agent*' -o -name 'oneuptime_*_checksums.txt' \\)",
-    );
-    expect(
-      stepsUsing(
-        jobs["infrastructure-agent-build"],
-        "actions/upload-artifact",
-      )[0].with.path,
-    ).toBe("${{ runner.temp }}/release-infrastructure-agent/*");
-  });
-
   test("the SBOM job waits for the merge of exactly the images generate_sboms.sh scans", () => {
     const scanned = readBashArray(
       read("Scripts/GHA/generate_sboms.sh"),
@@ -1120,7 +1146,11 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       const mergeJob = mergeJobFor(image);
       expect(sbomAncestors.has(`${image}-docker-image-build`)).toBe(true);
       expect(
-        callsFor({ [mergeJob]: jobs[mergeJob] }, "merge_docker_manifests.sh", image),
+        callsFor(
+          { [mergeJob]: jobs[mergeJob] },
+          "merge_docker_manifests.sh",
+          image,
+        ),
       ).toHaveLength(1);
     }
     expect(sbomAncestors.has("home-docker-image-build")).toBe(false);
@@ -1136,21 +1166,17 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
         "test-server",
         "test",
         "probe",
+        "browser-runner",
         "runner",
-        "kubernetes-ai-agent",
-        "resource-ai-agent",
+        "sip-voice-gateway",
+        "agent",
         "app",
       ],
       "probe",
     ],
     [
       "merge-agent-docker-images",
-      [
-        "docker-agent",
-        "podman-agent",
-        "kubernetes-log-tailer",
-        "kubernetes-cost-agent",
-      ],
+      ["docker-agent", "podman-agent"],
       "podman-agent",
     ],
   ])(
@@ -1171,10 +1197,12 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
           path.join(binDir, "docker"),
           [
             "#!/usr/bin/env bash",
+            // One call at a time, with a lock noclobber takes, as the
+            // push-release-tags fake's above does (not mkdir's).
             'lock="$FAKE_DOCKER_LOG.lock"',
-            'while ! mkdir "$lock" 2>/dev/null; do sleep 0.01; done',
+            'until (set -o noclobber; : >"$lock") 2>/dev/null; do sleep 0.01; done',
             'printf "%s\\n" "$*" >>"$FAKE_DOCKER_LOG"',
-            'rmdir "$lock" 2>/dev/null || true',
+            'rm -f "$lock"',
             'if [ -n "${FAKE_FAIL_IMAGE:-}" ] && [[ "$*" == *"oneuptime/${FAKE_FAIL_IMAGE}:"* ]]; then',
             '  echo "simulated merge failure for ${FAKE_FAIL_IMAGE}" >&2; exit 1',
             "fi",
@@ -1230,4 +1258,64 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       }
     },
   );
+});
+
+/*
+ * The SIP Voice Gateway (#13432): docker-compose.yml runs it at APP_TAG under
+ * its profile, and the Helm chart with sipVoiceGateway.enabled. No e2e job
+ * boots it, so it is built off the release's critical path: after the fast
+ * test-docker-image-build, as the four agents that move their own tags are,
+ * so its two legs do not take runners from the app and home builds at minute
+ * 0. Its tags move as the Probe's and the Runner's do: its build pushes
+ * version tags only, and push-release-tags moves `release` once the e2e jobs
+ * have passed, so an install never runs a gateway ahead of its App.
+ */
+describe(`${RELEASE}: the SIP Voice Gateway is built off the critical path and released with the App`, () => {
+  const IMAGE = "sip-voice-gateway";
+  const BUILD = `${IMAGE}-docker-image-build`;
+  const [call] = callsFor(
+    { [BUILD]: jobs[BUILD] },
+    "build_docker_images.sh",
+    IMAGE,
+  );
+
+  test("its build waits for test-docker-image-build and read-version alone, for any branch", () => {
+    expect([...needsOf(jobs[BUILD])].sort()).toEqual([
+      "read-version",
+      "test-docker-image-build",
+    ]);
+    expect(jobs[BUILD].if).toBeUndefined();
+  });
+
+  test("no e2e job, and no build of an image they boot, waits for it", () => {
+    for (const name of [
+      ...E2E_JOBS,
+      ...IMAGES_BEHIND_THE_E2E_JOBS.map((image) => {
+        return `${image}-docker-image-build`;
+      }),
+    ]) {
+      expect({ name, waits: ancestorsOf(jobs, name).has(BUILD) }).toEqual({
+        name,
+        waits: false,
+      });
+    }
+  });
+
+  test("builds rust/Dockerfile.sip-voice-gateway from the repository root, for both architectures", () => {
+    expect(call).toBeDefined();
+    expect(flagValue(call.command, "--dockerfile")).toBe(
+      "./rust/Dockerfile.sip-voice-gateway",
+    );
+    expect(flagValue(call.command, "--context")).toBe(".");
+    expect(matrixPlatforms(jobs[BUILD])).toEqual([
+      "linux/amd64",
+      "linux/arm64",
+    ]);
+  });
+
+  test("pushes version tags only, and push-release-tags moves its release tags after the e2e jobs", () => {
+    expect(call.command).not.toMatch(/--extra-(enterprise-)?tags/);
+    expect(releaseTagImages(jobs["push-release-tags"])).toContain(IMAGE);
+    expect(ancestorsOf(jobs, "push-release-tags").has(BUILD)).toBe(true);
+  });
 });

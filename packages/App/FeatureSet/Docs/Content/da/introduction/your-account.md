@@ -24,6 +24,7 @@ Klik på dit billede øverst til højre i dashboardet.
 | Punkt | Hvad det gør |
 | --- | --- |
 | **Brugerprofil** | Åbner **Brugerprofil**: dit navn, din e-mail, din tidszone, dit sprog, dit billede og sikkerheden ved dit login. |
+| **Mine notifikationer og vagtplan** | Åbner **Brugerindstillinger** for det aktuelle projekt: hvordan OneUptime kontakter dig, og hvornår du bliver alarmeret. |
 | **Admin-dashboard** | Åbner Admin Dashboard. Kun hovedadministratorer på en selvhostet installation ser det. |
 | **Tema** | Vælger dashboardets tema: **Lyst**, **Mørkt** eller **System**, som er lyst eller mørkt, alt efter hvordan din enhed er indstillet. |
 | **Log ud** | Logger dig ud, med det samme på alle OneUptime-servere. Hvor din administrator har sat det op, logger den dig også ud af din identitetsudbyder. |
@@ -59,13 +60,14 @@ Vælg **Profilbillede**, klik på **Update Profile Picture**, og upload et bille
 
 ## Log sikkert ind
 
-Fold **Sikkerhed** ud i sidemenuen i **Brugerprofil**. Afsnittet har tre sider.
+Fold **Sikkerhed** ud i sidemenuen i **Brugerprofil**. Afsnittet har fire sider.
 
 | Side | Hvad den bruges til |
 | --- | --- |
 | **Adgangskodeadministration** | Sæt en ny adgangskode. |
 | **Adgangsnøgler** | Log ind uden adgangskode, med dit fingeraftryk, dit ansigt, din skærmlås eller en sikkerhedsnøgle. |
 | **Tofaktorgodkendelse** | Bed om et andet trin efter din adgangskode eller et link sendt på e-mail: en kode fra en app eller en sikkerhedsnøgle. |
+| **Aktive sessioner** | Gennemgå de browsere og enheder, der i øjeblikket er logget ind på din konto, tilbagekald en enkelt session, eller log ud af alle andre sessioner. |
 
 ### Skift din adgangskode
 

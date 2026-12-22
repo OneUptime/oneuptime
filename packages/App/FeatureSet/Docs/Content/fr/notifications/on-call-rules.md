@@ -48,18 +48,20 @@ Si vous appuyez sur une touche que l'appel n'a pas proposée, comme 3, # ou *, l
 
 L'appel nomme votre projet. Un appel qui ne concerne aucun projet, comme un code de vérification, nomme OneUptime, ou le nom que porte votre installation auto-hébergée. Un titre de plus d'environ 100 caractères est coupé après un mot entier, et OneUptime conserve le titre complet. Les lettres d'un numéro comme `INC-42` sont prononcées une à une, pour que la voix ne les lise jamais comme un mot.
 
+Un Propriétaire du projet ou un Administrateur du projet peut choisir ce que disent les appels à la place du titre, dans **Message des appels**, replié sous **Plus de paramètres** sur **Paramètres du projet → Notifications → Canaux de notification**. Un message peut dire `{{title}}`, `{{severity}}`, `{{resourcesAffected}}`, `{{state}}`, `{{number}}` et `{{description}}` de l'incident ou de l'alerte : avec `{{severity}} on {{resourcesAffected}}. {{title}}.`, l'appel ci-dessus dit « Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe. » après les touches, puis de nouveau avec elles. Le reste de l'appel, de qui il vient jusqu'aux touches et à l'au revoir, reste celui de OneUptime, dans la langue de l'appel ; le message est dit tel que vous l'écrivez. Une phrase qui nomme quelque chose que l'incident ou l'alerte n'a pas, comme une description, est ignorée, et s'il ne reste rien à dire, l'appel dit le titre. Un appel dit jusqu'à 150 caractères du message et 100 d'une même valeur, coupés après un mot entier, et laisse de côté les adresses web. La carte montre l'appel pour un incident d'exemple pendant que vous écrivez. Dans l'API, le message est le champ `callMessageTemplate` du projet.
+
 Un appel est dans la langue dans laquelle vous utilisez OneUptime quand le compte Twilio par lequel il passe parle avec l'une des voix de OneUptime : tout ce qu'il dit, y compris les réponses à vos touches, avec une voix de votre langue, une voix de femme si la voix du compte est une voix de femme, et une voix d'homme si c'est une voix d'homme. Les touches restent les mêmes : 1 pour prendre en compte, 2 pour escalader. Un appel passé par un compte qui garde sa voix par défaut est en anglais, tout comme un appel vers quelqu'un qui utilise OneUptime en persan, qu'aucune voix ne parle : voir [La voix avec laquelle parlent les appels](/docs/self-hosted/twilio-integration#la-voix-avec-laquelle-parlent-les-appels).
 
 L'appel qui vérifie votre numéro de téléphone est lui aussi dans votre langue : il dit son code chiffre par chiffre, avec une pause entre les chiffres, trois fois. Le SMS qui contient votre code de vérification est lui aussi dans votre langue, avec le code à la fin en chiffres simples, et tient en un seul SMS quelle que soit votre langue. Un appel passé par la [Passerelle SMS et appels](/docs/self-hosted/sms-and-call-gateway) propre à votre installation reçoit ses mots dans votre langue, et la passerelle choisit la voix.
 
 ## Une seule séquence pour tout
 
-**Paramètres utilisateur → Comment me joindre** s'ouvre sur votre séquence : des étapes numérotées que chaque appel essaie tour à tour, pour les incidents, les alertes et les épisodes de toute gravité. Chaque étape est un moment, par exemple tout de suite ou après 5 minutes, avec les méthodes vérifiées qui partent ensemble à ce moment-là. Une étape suivante ne part que si personne n'a encore pris l'appel en compte.
+**Paramètres utilisateur → Comment me joindre** s'ouvre sur votre séquence : des étapes numérotées que chaque appel essaie tour à tour, pour les incidents, les alertes et les épisodes de toute gravité. Chaque étape est un moment, par exemple tout de suite ou après 5 minutes, avec les méthodes qui partent ensemble à ce moment-là. Une étape suivante ne part que si personne n'a encore pris l'appel en compte.
 
 :::steps
 ### Ajouter un moyen de vous joindre
 
-Cliquez sur **Ajouter** dans une étape pour envoyer l'une de vos méthodes vérifiées au moment de cette étape, ou sur **Ajouter une étape** pour commencer une nouvelle étape après la dernière. Un numéro ou une adresse qui attend encore son code apparaît sous **Pas encore vérifié**, avec **Vérifier**. Sans quitter la page, **Ajouter votre téléphone** sous les étapes envoie un code à votre numéro, et une fois vérifié, le numéro vous alerte par SMS et par appel téléphonique ; **Utiliser ce navigateur** et **Obtenir l'application** ajoutent le push de la même façon.
+Cliquez sur **Ajouter** dans une étape pour envoyer l'une de vos méthodes vérifiées au moment de cette étape, ou sur **Ajouter une étape** pour commencer une nouvelle étape après la dernière. Un numéro ou une adresse qui attend encore son code apparaît sous **Pas encore vérifié**, avec **Vérifier**. Un numéro de SMS ou d'appel téléphonique qu'un administrateur a ajouté pour vous peut figurer dans une étape avant que vous ne le vérifiiez, marqué **Non vérifié**, si votre serveur le permet : voir [Les règles d'un coéquipier](#les-règles-dun-coéquipier). Sans quitter la page, **Ajouter votre téléphone** sous les étapes envoie un code à votre numéro, et une fois vérifié, le numéro vous alerte par SMS et par appel téléphonique ; **Utiliser ce navigateur** et **Obtenir l'application** ajoutent le push de la même façon.
 
 ### Choisir quand l'utiliser
 
@@ -115,9 +117,9 @@ Avec une séquence par défaut, une méthode que vous vérifiez reçoit une règ
 
 Pour la donner aux membres qui ont déjà des règles, un administrateur utilise **Appliquer la séquence par défaut** sur la page Disponibilité : voir [Appliquer la séquence par défaut](/docs/on-call/readiness#appliquer-la-séquence-par-défaut). Chacun d'eux reçoit un e-mail.
 
-Pour la suivre vous-même, cliquez sur **Partir de la séquence par défaut**, à côté de **Différent pour certaines gravités**. Vos étapes deviennent celles de la séquence, avec vos propres méthodes vérifiées : un moyen que vous n'avez pas vérifié est laissé de côté et nommé, et vous gardez vos propres étapes à sa place. Rien ne change tant que vous n'avez pas cliqué sur **Enregistrer les modifications**.
+Pour la suivre vous-même, cliquez sur **Partir de la séquence par défaut**, à côté de **Différent pour certaines gravités**. Vos étapes deviennent celles de la séquence, avec vos propres méthodes vérifiées, ou un numéro marqué **Non vérifié** si votre serveur le permet : un moyen qui ne peut pas encore vous joindre est laissé de côté et nommé, et vous gardez vos propres étapes à sa place. Rien ne change tant que vous n'avez pas cliqué sur **Enregistrer les modifications**.
 
-**Téléphone des personnes d'astreinte**, à côté, demande à toutes les personnes d'astreinte un numéro vérifié pour les SMS, les appels téléphoniques ou WhatsApp. Tant que vous n'en avez pas, cette page le dit au-dessus de **Ajouter votre téléphone**, et Disponibilité et Santé de la configuration vous nomment. Personne n'est bloqué.
+**Téléphone des personnes d'astreinte**, à côté, demande à toutes les personnes d'astreinte un numéro vérifié pour les SMS, les appels téléphoniques ou WhatsApp, ou un numéro de SMS ou d'appel téléphonique marqué **Non vérifié** si votre serveur le permet. Tant que vous n'en avez pas, cette page le dit au-dessus de **Ajouter votre téléphone**, et Disponibilité et Santé de la configuration vous nomment. Personne n'est bloqué.
 
 ## Ajouter une règle
 
@@ -128,7 +130,7 @@ Allez dans **Paramètres utilisateur → Comment me joindre**, ouvrez l'onglet d
 
 ### Choisir la méthode
 
-Cliquez sur **Ajouter une règle de notification**. Dans **Méthode de notification**, choisissez l'une de vos méthodes vérifiées ; une méthode que vous n'avez pas vérifiée n'est pas proposée.
+Cliquez sur **Ajouter une règle de notification**. Dans **Méthode de notification**, choisissez l'une de vos méthodes vérifiées ; une méthode que vous n'avez pas vérifiée n'est pas proposée, sauf un numéro de SMS ou d'appel téléphonique ajouté par un administrateur, si votre serveur le permet, qui affiche **Ajouté par l'administrateur · Actif (Non vérifié)** sous son nom.
 
 ### Choisir le son d'un push
 
@@ -175,6 +177,8 @@ Un Propriétaire du projet, ou une personne disposant de **Manage Billing**, peu
 ## Les règles d'un coéquipier
 
 Les Propriétaires du projet et les Administrateurs du projet peuvent voir et modifier la même page pour toute personne du projet : dans **Utilisateurs**, ils ouvrent la personne, puis **Comment me joindre** dans la section **Astreinte**. **Disponibilité**, juste à côté, montre si chaque gravité la joint. Quand quelqu'un d'autre ajoute, modifie ou supprime vos règles, vous recevez un e-mail à ce sujet, et chaque changement figure dans le journal d'audit du projet.
+
+Ils peuvent aussi ajouter un numéro de SMS ou d'appel téléphonique pour quelqu'un, dans **Méthodes de notification**, juste à côté. Seul son propriétaire peut le vérifier, mais l'admin d'un serveur auto-hébergé peut laisser un appel le joindre avant : voir [Vérifier les numéros de téléphone des membres de l'équipe](/docs/self-hosted/twilio-integration#5-vérifier-les-numéros-de-téléphone-des-membres-de-léquipe). Le numéro peut alors figurer dans une étape sans attendre, marqué **Non vérifié** là où il est choisi et dans son étape, et dès que son propriétaire le vérifie, la marque disparaît et les étapes qui le nomment restent telles quelles. Avec ce réglage désactivé, comme il l'est toujours sur OneUptime Cloud, un appel ne joint un numéro qu'une fois vérifié, et une étape qui nomme encore un numéro non vérifié est marquée **Non vérifié** elle aussi, avec la raison pour laquelle elle n'est pas envoyée.
 
 ## Dépannage
 

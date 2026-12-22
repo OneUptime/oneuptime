@@ -24,7 +24,7 @@ flowchart TB
 
 - クラスター内で OneUptime の Kubernetes エージェントが動作していること。[Kubernetes エージェント (Helm インストール)](/docs/monitor/kubernetes-agent) を参照してください。インストールから数分後にクラスターが **Kubernetes** に表示されます。
 - コントロールプレーンのテンプレート（**etcd No Leader**、**API Server Request Saturation**、**Scheduler Backlog**）には、エージェントのコントロールプレーンのスクレイプ（`controlPlane.enabled`）が必要です。これで API サーバーはそのまま読み取れますが、etcd とスケジューラーにはエンドポイントの指定も必要です（[コントロールプレーンの監視を有効にする](/docs/telemetry/kubernetes-agent#コントロールプレーンの監視を有効にする) を参照）。マネージドクラスター（EKS、GKE、AKS）はこれらのエンドポイントを公開しないため、そこではこれらのモニターにデータが届きません。
-- コストのテンプレート（**Cluster Daily Cost Over Budget**、**Namespace Daily Cost Over Budget**、**High Idle Spend**）には、エージェントのコストの監視が必要です。これは `gke-autopilot` と `eks-fargate` のプリセットを除いて既定で有効です（[Kubernetes コストオブザーバビリティ](/docs/telemetry/kubernetes-cost) を参照）。
+- コストのテンプレート（**Cluster Daily Cost Over Budget**、**Namespace Daily Cost Over Budget**、**High Idle Spend**）には、エージェントのコストの監視が必要です。これは `--set cost.enabled=true` で有効にするまで無効です（[Kubernetes コストオブザーバビリティ](/docs/telemetry/kubernetes-cost) を参照）。
 
 ## Kubernetes モニターを作成する
 

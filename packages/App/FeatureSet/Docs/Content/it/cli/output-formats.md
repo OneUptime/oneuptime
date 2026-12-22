@@ -24,11 +24,12 @@ flowchart TB
 | `table` | Una tabella di al massimo sei colonne; un singolo record come una riga per campo | Leggere in un terminale |
 | `json` | La risposta così come OneUptime l'ha inviata, rientrata di due spazi | Script, `jq` e file |
 | `wide` | Una tabella con una colonna per ogni campo | Confrontare molti campi a colpo d'occhio |
+| `yaml` | La risposta in formato YAML | File di configurazione e automazione leggibile |
 
 `-o` e `--json` funzionano su ogni comando, in qualsiasi punto della riga di comando. Un comando che stampa record sceglie il suo formato come mostra il diagramma. Un comando la cui risposta è una frase, come `delete` o `acknowledge`, stampa la frase, sia in un terminale sia in una pipe, a meno che `-o json` o `--json` non chieda JSON. Qualsiasi altro valore di `-o` viene rifiutato prima che una richiesta parta:
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## Tabella
@@ -148,6 +149,7 @@ I record e i conteggi vanno sullo standard output, e gli errori e gli avvisi sul
 | Un `list` che non trova nulla | `No results found.` | `[]` |
 | Un `get` o un `create` | Una riga per campo | Il record |
 | Un `count` | Il numero | Il numero |
+| Un `count-by-group` | Una riga per gruppo, con il suo conteggio | `groups` e `hasMore` |
 | Un `update` | Una riga vuota | `{}` |
 | Un `delete` | `Monitor <id> deleted successfully.` | L'`_id` del record e `"deleted": true` |
 | Un `acknowledge`, `resolve`, `start` o `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | L'`_id` del record, l'`action`, se è cambiato (`changed`) e il suo `state` |

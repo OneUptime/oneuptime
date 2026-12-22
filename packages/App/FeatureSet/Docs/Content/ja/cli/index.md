@@ -27,6 +27,7 @@ OneUptime の API のリソースはすべてコマンドになっており、�
 ## はじめる前に
 
 - **Node.js と npm**: CLI をインストールするための、現在の LTS リリース。
+- **CLI がビルドされているコンピューター**: x64 または arm64 の Linux(ディストリビューションを問わず、Alpine、Debian 12、Ubuntu 22.04 を含む)、Intel または Apple シリコンの macOS、x64 または arm64 の Windows。
 - **プロジェクトの API キー。** **プロジェクト設定 → 詳細 → API キー** で **API キーを作成** から作成します。[API キーを作成する](/docs/api-reference/api-reference#api-キーを作成する)を参照してください。
 - **OneUptime Cloud では Growth プラン以上。** プロジェクトの API キーはこのプランでのみ動作します。[プラン未満の API キーと SCIM](/docs/api-reference/api-reference#プラン未満の-api-キーと-scim)を参照してください。
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+インストール時に、パッケージはお使いのコンピューター向けにビルドされた CLI を GitHub 上の OneUptime のリリースからダウンロードし、パッケージが持つチェックサムで検証します。プロキシの内側では、`HTTPS_PROXY` または npm の `https-proxy` 設定が示すプロキシを経由し、`NO_PROXY` に挙げたホストには直接接続します。GitHub にアクセスできない場合は、`ONEUPTIME_CLI_DOWNLOAD_BASE_URL` にリリースの `oneuptime-cli-*` ファイルを置いたミラーを、または `ONEUPTIME_CLI_BINARY_PATH` に自分でビルドした CLI を設定してください。
 
 CLI は OneUptime と一緒にリリースされ、同じバージョン番号を持ちます。セルフホストの OneUptime では、コマンドがサーバーのレコードと一致するように、お使いの OneUptime と同じバージョンの CLI をインストールしてください。
 
@@ -74,7 +77,7 @@ oneuptime login <your-api-key> https://oneuptime.com
 oneuptime whoami --check
 ```
 
-`login` はキーについて OneUptime に問い合わせずに保存します。`--check` は問い合わせます。キーのプロジェクト、お使いの OneUptime のバージョンと CLI のバージョン、そして両者が異なる場合に何をインストールすればよいかを表示します。OneUptime がキーを拒否した場合は[トラブルシューティング](/docs/cli/authentication#トラブルシューティング)を参照してください。
+`login` はキーを保存する前に OneUptime に確認します。`--check` は問い合わせます。キーのプロジェクト、お使いの OneUptime のバージョンと CLI のバージョン、そして両者が異なる場合に何をインストールすればよいかを表示します。OneUptime がキーを拒否した場合は[トラブルシューティング](/docs/cli/authentication#トラブルシューティング)を参照してください。
 
 ### インシデントを一覧表示する
 
@@ -100,14 +103,14 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | API キーとアドレスを検証してコンテキストとして保存します | [認証](/docs/cli/authentication#ログインする) |
 | `oneuptime context list`, `use`, `current`, `delete` | 保存したコンテキストの一覧表示、切り替え、表示、削除 | [認証](/docs/cli/authentication#コンテキスト) |
 | `oneuptime whoami` | 次のコマンドが使う URL と API キーを表示し、`--check` を付けると OneUptime がキーを受け付けるかも表示します | [認証](/docs/cli/authentication#cli-が使う値を確認する) |
-| `oneuptime doctor` | 認証情報、サーバーへの到達性、CLI バージョン一致、管理者ヘルスを確認します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | 認証情報、サーバーへの到達性、CLI バージョンの一致を確認し、マスター API キーがあればサーバー自身のチェックが検出したものを一覧表示します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | サービス、重大度、期間で絞り込んでアプリケーション ログを検索または追跡します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | `bash`、`zsh`、`fish` 用のシェル補完スクリプトを出力します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | `bash`、`zsh`、`fish`、`powershell` 用のシェル補完スクリプトを出力します | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | グラフと OneUptime AI のために、デプロイやその他の変更を記録します | [デプロイと変更](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | プロジェクトのデータチェックを、リポジトリ内のファイルに一致させます | [コマンド リファレンス](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | ビルドの後に、dbt プロジェクトのアーティファクトをデータオブザーバビリティに送ります | [コマンド リファレンス](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | ビルドの後に iOS アプリの dSYM を送り、クラッシュとハングを関数名で読めるようにします | [モバイルのセットアップ](/docs/rum/mobile-setup#dsym-をアップロードする) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | 一種類のレコードを扱います | [リソース操作](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | 一種類のレコードを扱います | [リソース操作](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | リソースのフィールドと、それを設定するフラグを一覧表示します | [リソース操作](/docs/cli/resource-operations#リソースのフィールドを見る) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | インシデント、アラート、定期メンテナンスに対してダッシュボードのボタンと同じことをします | [リソース操作](/docs/cli/resource-operations#確認解決メモの追加) |
 | `oneuptime <resource> breakdown`, `export` | 期間のクラウドの支出を分けて示すか、FOCUS 1.2 ファイルとしてエクスポートします（`cloud-cost` 用） | [レポートとエクスポート](/docs/telemetry/cloud-costs#レポートとエクスポート) |
@@ -124,8 +127,9 @@ oneuptime resources
 | `--api-key <key>` | このコマンドで使う API キー(保存したキーの代わり) |
 | `--url <url>` | このコマンドで使う OneUptime のアドレス |
 | `--context <name>` | このコマンドで使う保存済みコンテキスト(現在のコンテキストの代わり) |
-| `-o, --output <format>` | `table`、`json`、`wide`: [出力形式](/docs/cli/output-formats)を参照 |
+| `-o, --output <format>` | `table`、`json`、`wide`, `yaml`: [出力形式](/docs/cli/output-formats)を参照 |
 | `--json` | `-o json` と同じです |
+| `-q, --quiet` | 各行にリソース ID のみを出力します |
 | `--no-color` | 色なしで出力します |
 | `-V, --version` | CLI のバージョンを表示します |
 | `-h, --help` | コマンドのヘルプを表示します |

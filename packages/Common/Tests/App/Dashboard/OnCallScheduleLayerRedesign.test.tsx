@@ -422,6 +422,14 @@ describe("RestrictionTimesFieldElement presets and day-of-week toggles", () => {
       />,
     );
 
+    /*
+     * A preset is one choice, its days not open under it (#13777): Custom
+     * opens them, on the preset's own hours, changing nothing yet.
+     */
+    expect(screen.queryByTestId("weekly-day-toggle-5")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("restriction-preset-custom"));
+    expect(onChange).toHaveBeenCalledTimes(1);
+
     // Toggle Saturday (index 5 in Mon=0..Sun=6) ON.
     fireEvent.click(screen.getByTestId("weekly-day-toggle-5"));
     expect(onChange).toHaveBeenCalledTimes(2);

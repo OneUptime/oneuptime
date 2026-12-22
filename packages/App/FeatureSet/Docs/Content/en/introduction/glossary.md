@@ -418,7 +418,7 @@ Also called: **Collector**. See [Hosts](/docs/telemetry/hosts) and [Host OpenTel
 
 A small process you run in your own infrastructure that runs the JavaScript, Bash, SSH and kubectl steps of your runbooks. It connects out to OneUptime with its own Runner ID and key.
 
-Also called: **Runbook Agents**. See [Runbook Agents](/docs/runbooks/agents).
+See [Runners](/docs/runbooks/agents).
 
 ### Ingestion Key
 

@@ -1,0 +1,1843 @@
+{
+ "registeredHelpers": [
+  "brandName",
+  "brandNameHtml",
+  "concat",
+  "detailCardDivider",
+  "detailCardEnd",
+  "detailCardStart",
+  "emailEnd",
+  "emailHtmlValue",
+  "emailStart",
+  "emailValueDirAttribute",
+  "ifCond",
+  "ifNotCond",
+  "t",
+  "tHtml",
+  "tNumber",
+  "tp",
+  "tt",
+  "ttHtml",
+  "ttMailtoHtml"
+ ],
+ "meaningKeys": [
+  "Bold (text formatting)",
+  "Open (status)",
+  "Open (invoice status)",
+  "Open (pull request)",
+  "Deleted (invoice status)",
+  "Undefined (invoice status)",
+  "Created (import result)",
+  "Screen (app screen)",
+  "View (database object)",
+  "Table (database object)",
+  "Change (schema change)",
+  "Test (dbt test)",
+  "Test (environment)",
+  "Array (storage array)",
+  "From (range start)",
+  "To (range end)",
+  "Expired (threat indicator)",
+  "Expired (rule exception)",
+  "Upcoming (rule exception)",
+  "Expired (block)",
+  "Not fetched yet (OAuth token)",
+  "Valid (OAuth token)",
+  "Not fetched yet (calendar feed)",
+  "Waiting (device manager connection)",
+  "Catching up (device manager connection)",
+  "Failing (device manager connection)",
+  "Insights (explorer analytics)",
+  "Missed (target)",
+  "Children (people)",
+  "Recipients (of data)",
+  "Write (own words)",
+  "What it is (store identity)",
+  "Call (phone call)",
+  "Push (push notification)",
+  "Read (message status)",
+  "Free (storage space)",
+  "Capabilities (Linux capabilities)",
+  "Model (hardware model)",
+  "Monthly (budget period)",
+  "Quarterly (budget period)",
+  "Yearly (budget period)",
+  "Aggregate (disk aggregate)",
+  "Aggregates (disk aggregates)",
+  "Unassigned (disk not owned by a node)",
+  "Up (port link)",
+  "Down (port link)",
+  "Georgia (US state)",
+  "Override (health rule)",
+  "Tag (cloud tag)"
+ ],
+ "texts": [
+  {
+   "text": "",
+   "output": ""
+  },
+  {
+   "text": "Hello",
+   "output": "Hello"
+  },
+  {
+   "text": "Open (status)",
+   "output": "Open"
+  },
+  {
+   "text": "Open (statuses)",
+   "output": "Open (statuses)"
+  },
+  {
+   "text": "Tag (cloud tag)",
+   "output": "Tag"
+  },
+  {
+   "text": "Wait 5 minutes",
+   "output": "Wait 5 minutes"
+  },
+  {
+   "text": "Wait 5  minutes or 3 hours",
+   "output": "Wait 5 minutes or 3 hours"
+  },
+  {
+   "text": "5 minutesx",
+   "output": "5 minutesx"
+  },
+  {
+   "text": "5 min_",
+   "output": "5 min_"
+  },
+  {
+   "text": "Every 10 seconds, 1 day, 2 weeks and 3 months",
+   "output": "Every 10 seconds, 1 day, 2 weeks and 3 months"
+  },
+  {
+   "text": "Due in 1 year.",
+   "output": "Due in 1 year."
+  },
+  {
+   "text": "٥ minutes",
+   "output": "٥ minutes"
+  },
+  {
+   "text": "a5 minutes",
+   "output": "a5 minutes"
+  },
+  {
+   "text": "No breaking spaces here",
+   "output": "No breaking spaces here"
+  },
+  {
+   "text": "5 minutes",
+   "output": "5 minutes"
+  },
+  {
+   "text": "5 second́",
+   "output": "5 second́"
+  }
+ ],
+ "templates": [
+  {
+   "template": "Incident: {{title}}",
+   "values": {
+    "title": "Disk 5 minutes"
+   },
+   "output": "Incident: Disk 5 minutes"
+  },
+  {
+   "template": "{{count}} resources",
+   "values": {
+    "count": 5
+   },
+   "output": "5 resources"
+  },
+  {
+   "template": "Wait {{count}} minutes for {{who}}",
+   "values": {
+    "count": 5,
+    "who": "Ada"
+   },
+   "output": "Wait 5 minutes for Ada"
+  },
+  {
+   "template": "The {{count}}. time",
+   "values": {
+    "count": 3
+   },
+   "output": "The 3. time"
+  },
+  {
+   "template": "Uses {{size}} MB and {{pct}}% of 10 GB",
+   "values": {
+    "size": 12,
+    "pct": 50
+   },
+   "output": "Uses 12 MB and 50% of 10 GB"
+  },
+  {
+   "template": "Took 5 ms, 10 s and 1.5 sec",
+   "values": {},
+   "output": "Took 5 ms, 10 s and 1.5 sec"
+  },
+  {
+   "template": "`5 ms` and <b class='x'>5 ms</b> and 5 ms",
+   "values": {},
+   "output": "`5 ms` and <b class='x'>5 ms</b> and 5 ms"
+  },
+  {
+   "template": "{{a}} {{b}}",
+   "values": {
+    "a": "x",
+    "b": "y"
+   },
+   "output": "x y"
+  },
+  {
+   "template": "{{ a }} {{missing}} {{a.b}}",
+   "values": {
+    "a": "1",
+    "a.b": "2"
+   },
+   "output": "1 {{missing}} 2"
+  },
+  {
+   "template": "{{{x}}} and {{x}",
+   "values": {
+    "x": "X"
+   },
+   "output": "{X} and {{x}"
+  },
+  {
+   "template": "Number {{n}} sec",
+   "values": {
+    "n": 1.5
+   },
+   "output": "Number 1.5 sec"
+  },
+  {
+   "template": "Value {{n}}",
+   "values": {
+    "n": 0
+   },
+   "output": "Value 0"
+  },
+  {
+   "template": "Big {{n}}",
+   "values": {
+    "n": 1e+21
+   },
+   "output": "Big 1e+21"
+  },
+  {
+   "template": "Small {{n}}",
+   "values": {
+    "n": 1e-7
+   },
+   "output": "Small 1e-7"
+  },
+  {
+   "template": "NaN {{n}}",
+   "values": {
+    "n": "NaN"
+   },
+   "output": "NaN NaN"
+  },
+  {
+   "template": "Count {{count}} hrs here",
+   "values": {
+    "count": ""
+   },
+   "output": "Count  hrs here"
+  },
+  {
+   "template": "{{count}}",
+   "values": {
+    "count": 7
+   },
+   "output": "7"
+  },
+  {
+   "template": "12 345 kB and 1.5 GB",
+   "values": {},
+   "output": "12 345 kB and 1.5 GB"
+  },
+  {
+   "template": "v2 ms and x10 ms",
+   "values": {},
+   "output": "v2 ms and x10 ms"
+  },
+  {
+   "template": "Wait {{n}} minutes",
+   "values": {
+    "n": 2
+   },
+   "output": "Wait 2 minutes"
+  },
+  {
+   "template": "Wait {{n}} minutes\n",
+   "values": {
+    "n": 2
+   },
+   "output": "Wait 2 minutes\n"
+  },
+  {
+   "template": "Wait {{n}} \nminutes",
+   "values": {
+    "n": 2
+   },
+   "output": "Wait 2 \nminutes"
+  },
+  {
+   "template": "٣ ms and ۴ ms",
+   "values": {},
+   "output": "٣ ms and ۴ ms"
+  },
+  {
+   "template": "{{n}} ms then {{n}}. Step",
+   "values": {
+    "n": 1
+   },
+   "output": "1 ms then 1. Step"
+  },
+  {
+   "template": "في {{n}} ملي ثانية",
+   "values": {
+    "n": 5
+   },
+   "output": "في 5 ملي ثانية"
+  },
+  {
+   "template": "في 5 ملي ثانية و 5 نانو ثانيةx",
+   "values": {},
+   "output": "في 5 ملي ثانية و 5 نانو ثانيةx"
+  }
+ ],
+ "plurals": [
+  {
+   "one": "{{count}} hour",
+   "other": "{{count}} hours",
+   "count": 1,
+   "values": {},
+   "output": "1 hour"
+  },
+  {
+   "one": "{{count}} hour",
+   "other": "{{count}} hours",
+   "count": 2,
+   "values": {},
+   "output": "2 hours"
+  },
+  {
+   "one": "{{count}} hour",
+   "other": "{{count}} hours",
+   "count": 1234.5678,
+   "values": {},
+   "output": "1,234.568 hours"
+  },
+  {
+   "one": "One item",
+   "other": "{{count}} items",
+   "count": 0,
+   "values": {},
+   "output": "0 items"
+  },
+  {
+   "one": "{{count}} item",
+   "other": "{{count}} items",
+   "count": 3,
+   "values": {
+    "count": "three"
+   },
+   "output": "three items"
+  },
+  {
+   "one": "{{count}} backup code",
+   "other": "{{count}} backup codes",
+   "count": -1,
+   "values": {},
+   "output": "-1 backup codes"
+  },
+  {
+   "one": "This link works for {{count}} hour, and only once.",
+   "other": "This link works for {{count}} hours, and only once.",
+   "count": 24,
+   "values": {},
+   "output": "This link works for 24 hours, and only once."
+  }
+ ],
+ "numbers": [
+  {
+   "value": "0",
+   "negativeZero": false,
+   "output": "0"
+  },
+  {
+   "value": "0",
+   "negativeZero": true,
+   "output": "-0"
+  },
+  {
+   "value": "1",
+   "negativeZero": false,
+   "output": "1"
+  },
+  {
+   "value": "-1",
+   "negativeZero": false,
+   "output": "-1"
+  },
+  {
+   "value": "7.5",
+   "negativeZero": false,
+   "output": "7.5"
+  },
+  {
+   "value": "1234.5",
+   "negativeZero": false,
+   "output": "1,234.5"
+  },
+  {
+   "value": "1234567.891",
+   "negativeZero": false,
+   "output": "1,234,567.891"
+  },
+  {
+   "value": "0.0005",
+   "negativeZero": false,
+   "output": "0.001"
+  },
+  {
+   "value": "0.0004",
+   "negativeZero": false,
+   "output": "0"
+  },
+  {
+   "value": "-0.0004",
+   "negativeZero": false,
+   "output": "-0"
+  },
+  {
+   "value": "0.12345",
+   "negativeZero": false,
+   "output": "0.123"
+  },
+  {
+   "value": "999.9995",
+   "negativeZero": false,
+   "output": "1,000"
+  },
+  {
+   "value": "999.9996",
+   "negativeZero": false,
+   "output": "1,000"
+  },
+  {
+   "value": "1e+21",
+   "negativeZero": false,
+   "output": "1,000,000,000,000,000,000,000"
+  },
+  {
+   "value": "1.1805916207174113e+21",
+   "negativeZero": false,
+   "output": "1,180,591,620,717,411,300,000"
+  },
+  {
+   "value": "1.0005",
+   "negativeZero": false,
+   "output": "1.001"
+  },
+  {
+   "value": "2.5e-7",
+   "negativeZero": false,
+   "output": "0"
+  },
+  {
+   "value": "123456789012",
+   "negativeZero": false,
+   "output": "123,456,789,012"
+  },
+  {
+   "value": "-9876.54321",
+   "negativeZero": false,
+   "output": "-9,876.543"
+  },
+  {
+   "value": "0.30000000000000004",
+   "negativeZero": false,
+   "output": "0.3"
+  },
+  {
+   "value": "1e+100",
+   "negativeZero": false,
+   "output": "10,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000"
+  },
+  {
+   "value": "Infinity",
+   "negativeZero": false,
+   "output": "∞"
+  },
+  {
+   "value": "-Infinity",
+   "negativeZero": false,
+   "output": "-∞"
+  },
+  {
+   "value": "NaN",
+   "negativeZero": false,
+   "output": "NaN"
+  },
+  {
+   "value": "1.0015",
+   "negativeZero": false,
+   "output": "1.002"
+  },
+  {
+   "value": "1000000",
+   "negativeZero": false,
+   "output": "1,000,000"
+  }
+ ],
+ "durations": [
+  {
+   "text": "5 minutes",
+   "output": "5 minutes"
+  },
+  {
+   "text": "5  minutes",
+   "output": "5 minutes"
+  },
+  {
+   "text": "5 minute",
+   "output": "5 minute"
+  },
+  {
+   "text": "5 minutesx",
+   "output": "5 minutesx"
+  },
+  {
+   "text": "5 minutes_",
+   "output": "5 minutes_"
+  },
+  {
+   "text": "5 mins.",
+   "output": "5 mins."
+  },
+  {
+   "text": "x 5 days",
+   "output": "x 5 days"
+  },
+  {
+   "text": "50 years and 3 weeks",
+   "output": "50 years and 3 weeks"
+  },
+  {
+   "text": "no number minutes",
+   "output": "no number minutes"
+  },
+  {
+   "text": "",
+   "output": ""
+  },
+  {
+   "text": "5 hours",
+   "output": "5 hours"
+  },
+  {
+   "text": "a 5 hr b",
+   "output": "a 5 hr b"
+  },
+  {
+   "text": "5 hrs5 hrs",
+   "output": "5 hrs5 hrs"
+  }
+ ],
+ "units": [
+  {
+   "words": "5 ms",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "5 ms"
+  },
+  {
+   "words": "5 ms",
+   "english": "5 ms",
+   "durationWords": true,
+   "output": "5 ms"
+  },
+  {
+   "words": "5 minutes",
+   "english": "5 minutes",
+   "durationWords": false,
+   "output": "5 minutes"
+  },
+  {
+   "words": "5 minutes",
+   "english": "5 minutes",
+   "durationWords": true,
+   "output": "5 minutes"
+  },
+  {
+   "words": "5 Minuten",
+   "english": "5 minutes",
+   "durationWords": true,
+   "output": "5 Minuten"
+  },
+  {
+   "words": "{{n}} Minuten",
+   "english": "{{n}} minutes",
+   "durationWords": true,
+   "output": "{{n}} Minuten"
+  },
+  {
+   "words": "{{n}}. Mal",
+   "english": "the {{n}}. time",
+   "durationWords": true,
+   "output": "{{n}}. Mal"
+  },
+  {
+   "words": "{{n}}. Mal",
+   "english": "{{n}} min",
+   "durationWords": true,
+   "output": "{{n}}. Mal"
+  },
+  {
+   "words": "12,5 kB",
+   "english": "12.5 kB",
+   "durationWords": false,
+   "output": "12,5 kB"
+  },
+  {
+   "words": "no spaces",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "no spaces"
+  },
+  {
+   "words": "5 ms",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "5 ms"
+  },
+  {
+   "words": "5 ms",
+   "english": "no numbers",
+   "durationWords": false,
+   "output": "5 ms"
+  },
+  {
+   "words": "5 ms",
+   "english": "",
+   "durationWords": false,
+   "output": "5 ms"
+  },
+  {
+   "words": "`5 ms` 5 ms",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "`5 ms` 5 ms"
+  },
+  {
+   "words": "<a href='5 ms'>5 ms</a>",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "<a href='5 ms'>5 ms</a>"
+  },
+  {
+   "words": "unclosed `5 ms",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "unclosed `5 ms"
+  },
+  {
+   "words": "<5 ms and < 5 ms",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "<5 ms and < 5 ms"
+  },
+  {
+   "words": "٥ ms",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "٥ ms"
+  },
+  {
+   "words": "v5 ms and 5 ms",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "v5 ms and 5 ms"
+  },
+  {
+   "words": "5 ms\n",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "5 ms\n"
+  },
+  {
+   "words": "{{n}}  ms",
+   "english": "{{n}} ms",
+   "durationWords": false,
+   "output": "{{n}}  ms"
+  },
+  {
+   "words": "{{ n }} ms",
+   "english": "{{n}} ms",
+   "durationWords": false,
+   "output": "{{ n }} ms"
+  },
+  {
+   "words": "5.5.5 ms",
+   "english": "5.5.5 ms",
+   "durationWords": false,
+   "output": "5.5.5 ms"
+  },
+  {
+   "words": "5 secs and 5 sec",
+   "english": "5 secs",
+   "durationWords": false,
+   "output": "5 secs and 5 sec"
+  },
+  {
+   "words": "5 %",
+   "english": "5 %",
+   "durationWords": false,
+   "output": "5 %"
+  },
+  {
+   "words": "5°C",
+   "english": "5 °C",
+   "durationWords": false,
+   "output": "5°C"
+  },
+  {
+   "words": "{{n}} ملي ثانية",
+   "english": "{{n}} ms",
+   "durationWords": false,
+   "output": "{{n}} ملي ثانية"
+  },
+  {
+   "words": "5 ملي ث",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "5 ملي ث"
+  },
+  {
+   "words": "5 ملي ثx",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "5 ملي ثx"
+  },
+  {
+   "words": "x ملي ثانية",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "x ملي ثانية"
+  },
+  {
+   "words": "}} نانو ثانية",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "}} نانو ثانية"
+  },
+  {
+   "words": "5 مللي  ثانية",
+   "english": "5 ms",
+   "durationWords": false,
+   "output": "5 مللي ثانية"
+  }
+ ],
+ "around": [
+  {
+   "template": "Need help? Write to {{address}}.",
+   "slot": "address",
+   "values": {
+    "address": "a@b.c"
+   },
+   "output": {
+    "before": "Need help? Write to ",
+    "after": "."
+   }
+  },
+  {
+   "template": "Need help? Ask {{inviter}}, who invited you, or write to {{address}}.",
+   "slot": "address",
+   "values": {
+    "inviter": "Ada",
+    "address": "a@b.c"
+   },
+   "output": {
+    "before": "Need help? Ask Ada, who invited you, or write to ",
+    "after": "."
+   }
+  },
+  {
+   "template": "Need help? Ask {{inviter}}, who invited you, or write to {{address}}.",
+   "slot": "address",
+   "values": {
+    "inviter": "علي",
+    "address": "a@b.c"
+   },
+   "output": {
+    "before": "Need help? Ask ⁨علي⁩, who invited you, or write to ",
+    "after": "."
+   }
+  },
+  {
+   "template": "No slot here.",
+   "slot": "address",
+   "values": {
+    "address": "a@b.c"
+   },
+   "output": {
+    "before": "No slot here.",
+    "after": ""
+   }
+  },
+  {
+   "template": "{{address}} and {{address}}",
+   "slot": "address",
+   "values": {},
+   "output": {
+    "before": "{{address}} and {{address}}",
+    "after": ""
+   }
+  },
+  {
+   "template": "{{address}}",
+   "slot": "address",
+   "values": {
+    "x": "1"
+   },
+   "output": {
+    "before": "",
+    "after": ""
+   }
+  },
+  {
+   "template": "Ask {{who}} at {{address}}",
+   "slot": "address",
+   "values": {
+    "who": "a\u0000b"
+   },
+   "output": {
+    "before": "Ask a\u0000b at {{address}}",
+    "after": ""
+   }
+  },
+  {
+   "template": "Ask {{who}} at {{address}}",
+   "slot": "address",
+   "values": {
+    "who": "1"
+   },
+   "output": {
+    "before": "Ask 1 at ",
+    "after": ""
+   }
+  },
+  {
+   "template": "Wait {{n}} minutes, then write {{address}}",
+   "slot": "address",
+   "values": {
+    "n": 5
+   },
+   "output": {
+    "before": "Wait 5 minutes, then write ",
+    "after": ""
+   }
+  },
+  {
+   "template": "Ask {{who}} at {{address}}",
+   "slot": "address",
+   "values": {},
+   "output": {
+    "before": "Ask {{who}} at ",
+    "after": ""
+   }
+  }
+ ],
+ "apart": [
+  {
+   "value": "",
+   "output": ""
+  },
+  {
+   "value": "Ada",
+   "output": "Ada"
+  },
+  {
+   "value": "علي",
+   "output": "⁨علي⁩"
+  },
+  {
+   "value": "Ada علي",
+   "output": "⁨Ada علي⁩"
+  },
+  {
+   "value": "123",
+   "output": "123"
+  },
+  {
+   "value": "שלום",
+   "output": "⁨שלום⁩"
+  },
+  {
+   "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaع",
+   "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaع"
+  },
+  {
+   "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaع",
+   "output": "⁨aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaع⁩"
+  }
+ ],
+ "directions": [
+  {
+   "text": "",
+   "output": null
+  },
+  {
+   "text": "Hello",
+   "output": "ltr"
+  },
+  {
+   "text": "مرحبا",
+   "output": "rtl"
+  },
+  {
+   "text": "Hello مرحبا",
+   "output": "ltr"
+  },
+  {
+   "text": "مرحبا Hi",
+   "output": "rtl"
+  },
+  {
+   "text": "abc مرحب",
+   "output": "rtl"
+  },
+  {
+   "text": "123",
+   "output": null
+  },
+  {
+   "text": "https://example.com/مرحبا مرحبا",
+   "output": "rtl"
+  },
+  {
+   "text": "xhttps://example.com/path",
+   "output": "ltr"
+  },
+  {
+   "text": "⁨abc⁩ مر",
+   "output": "rtl"
+  },
+  {
+   "text": "⁨abc⁩",
+   "output": "ltr"
+  },
+  {
+   "text": "⁩⁩ab",
+   "output": "ltr"
+  },
+  {
+   "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaععععع",
+   "output": "ltr"
+  },
+  {
+   "text": "ععععععععععaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "output": "ltr"
+  },
+  {
+   "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa://x مرحبا",
+   "output": "ltr"
+  },
+  {
+   "text": "mailto:someone@example.com مرحبا",
+   "output": "ltr"
+  },
+  {
+   "text": "1http://x.com مر",
+   "output": "ltr"
+  }
+ ],
+ "markup": [
+  {
+   "html": "plain",
+   "removed": "plain",
+   "replaced": "plain"
+  },
+  {
+   "html": "<b>bold</b>",
+   "removed": "bold",
+   "replaced": "[<b>]bold[</b>]"
+  },
+  {
+   "html": "a < b",
+   "removed": "a  b",
+   "replaced": "a  b"
+  },
+  {
+   "html": "a <b",
+   "removed": "a b",
+   "replaced": "a b"
+  },
+  {
+   "html": "x > y < z",
+   "removed": "x > y  z",
+   "replaced": "x > y  z"
+  },
+  {
+   "html": "<!-- comment --> after",
+   "removed": " after",
+   "replaced": "[<!-- comment -->] after"
+  },
+  {
+   "html": "<!--> after",
+   "removed": " after",
+   "replaced": "[<!-->] after"
+  },
+  {
+   "html": "<!-- never closed",
+   "removed": "!-- never closed",
+   "replaced": "!-- never closed"
+  },
+  {
+   "html": "<a title='a > b'>t</a>",
+   "removed": "t",
+   "replaced": "[<a title='a > b'>]t[</a>]"
+  },
+  {
+   "html": "<a title=\"a > b\">t</a>",
+   "removed": "t",
+   "replaced": "[<a title=\"a > b\">]t[</a>]"
+  },
+  {
+   "html": "<a title=x>y</a>",
+   "removed": "y",
+   "replaced": "[<a title=x>]y[</a>]"
+  },
+  {
+   "html": "<a title = \"q>q\" x='1'>t</a><b c=\"",
+   "removed": "tb c=\"",
+   "replaced": "[<a title = \"q>q\" x='1'>]t[</a>]b c=\""
+  },
+  {
+   "html": "<<a title=\"x>t",
+   "removed": "a title=\"x>t",
+   "replaced": "a title=\"x>t"
+  },
+  {
+   "html": "<a x=\"1>2\" <b>c</b>",
+   "removed": "c",
+   "replaced": "[<a x=\"1>2\" <b>]c[</b>]"
+  },
+  {
+   "html": "<p>1</p><!-- a --><!-- b -->",
+   "removed": "1",
+   "replaced": "[<p>]1[</p>][<!-- a -->][<!-- b -->]"
+  },
+  {
+   "html": "<a =\"x>y\">z",
+   "removed": "z",
+   "replaced": "[<a =\"x>y\">]z"
+  },
+  {
+   "html": "<a = \"x>y\">z</a>",
+   "removed": "z",
+   "replaced": "[<a = \"x>y\">]z[</a>]"
+  },
+  {
+   "html": "<a ='x>y'>z<b =\"q",
+   "removed": "zb =\"q",
+   "replaced": "[<a ='x>y'>]zb =\"q"
+  },
+  {
+   "html": "text<",
+   "removed": "text",
+   "replaced": "text"
+  },
+  {
+   "html": "<script>alert(1)</script>",
+   "removed": "alert(1)",
+   "replaced": "[<script>]alert(1)[</script>]"
+  },
+  {
+   "html": "é<b>ü</b>€",
+   "removed": "éü€",
+   "replaced": "é[<b>]ü[</b>]€"
+  },
+  {
+   "html": "<x y=\"é>\">ü<z ='>'><",
+   "removed": "ü",
+   "replaced": "[<x y=\"é>\">]ü[<z ='>'>]"
+  },
+  {
+   "html": "<a b=\"c\"d='e'>f",
+   "removed": "f",
+   "replaced": "[<a b=\"c\"d='e'>]f"
+  },
+  {
+   "html": "<a title=\"x> <b c='1'>d",
+   "removed": "a title=\"x> d",
+   "replaced": "a title=\"x> [<b c='1'>]d"
+  },
+  {
+   "html": "<!-- x <!-- y >",
+   "removed": "!-- x !-- y >",
+   "replaced": "!-- x !-- y >"
+  }
+ ],
+ "values": [
+  {
+   "value": null,
+   "direction": "rtl",
+   "html": "",
+   "number": ""
+  },
+  {
+   "value": "",
+   "direction": "rtl",
+   "html": "",
+   "number": ""
+  },
+  {
+   "value": "Hello",
+   "direction": "ltr",
+   "html": "<span dir=\"ltr\">Hello</span>",
+   "number": "Hello"
+  },
+  {
+   "value": "مرحبا",
+   "direction": "rtl",
+   "html": "<span dir=\"rtl\">مرحبا</span>",
+   "number": "مرحبا"
+  },
+  {
+   "value": "123",
+   "direction": "rtl",
+   "html": "<span dir=\"rtl\">123</span>",
+   "number": "123"
+  },
+  {
+   "value": "<p>مرحبا</p>",
+   "direction": "rtl",
+   "html": "<div dir=\"rtl\"><p>مرحبا</p></div>",
+   "number": "<p>مرحبا</p>"
+  },
+  {
+   "value": "<b>Hello</b> &amp; مرحبا مرحبا",
+   "direction": "rtl",
+   "html": "<span dir=\"rtl\"><b>Hello</b> &amp; مرحبا مرحبا</span>",
+   "number": "<b>Hello</b> &amp; مرحبا مرحبا"
+  },
+  {
+   "value": "&#x200F;&rlm;abc",
+   "direction": "ltr",
+   "html": "<span dir=\"ltr\">&#x200F;&rlm;abc</span>",
+   "number": "&#x200F;&rlm;abc"
+  },
+  {
+   "value": "&notareference;; & ;",
+   "direction": "ltr",
+   "html": "<span dir=\"ltr\">&notareference;; & ;</span>",
+   "number": "&notareference;; & ;"
+  },
+  {
+   "value": "&#x200F&",
+   "direction": "ltr",
+   "html": "<span dir=\"ltr\">&#x200F&</span>",
+   "number": "&#x200F&"
+  },
+  {
+   "value": "<div><p>block</p></div>",
+   "direction": "ltr",
+   "html": "<div dir=\"ltr\"><div><p>block</p></div></div>",
+   "number": "<div><p>block</p></div>"
+  },
+  {
+   "value": "<P CLASS=x>caps</P>",
+   "direction": "ltr",
+   "html": "<div dir=\"ltr\"><P CLASS=x>caps</P></div>",
+   "number": "<P CLASS=x>caps</P>"
+  },
+  {
+   "value": "</p>closing only",
+   "direction": "ltr",
+   "html": "<span dir=\"ltr\"></p>closing only</span>",
+   "number": "</p>closing only"
+  },
+  {
+   "value": "<span>inline</span> text",
+   "direction": "ltr",
+   "html": "<span dir=\"ltr\"><span>inline</span> text</span>",
+   "number": "<span>inline</span> text"
+  },
+  {
+   "value": "<h1>Title</h1>",
+   "direction": "ltr",
+   "html": "<div dir=\"ltr\"><h1>Title</h1></div>",
+   "number": "<h1>Title</h1>"
+  },
+  {
+   "value": "<!-- <p> -->",
+   "direction": "rtl",
+   "html": "<span dir=\"rtl\"><!-- <p> --></span>",
+   "number": "<!-- <p> -->"
+  },
+  {
+   "value": "<pre1>no</pre1>",
+   "direction": "ltr",
+   "html": "<span dir=\"ltr\"><pre1>no</pre1></span>",
+   "number": "<pre1>no</pre1>"
+  }
+ ],
+ "mailto": [
+  {
+   "address": "help@example.com",
+   "output": "mailto:help@example.com"
+  },
+  {
+   "address": "a+b@exämple.com",
+   "output": "mailto:a%2Bb@ex%C3%A4mple.com"
+  },
+  {
+   "address": "@example.com",
+   "output": "mailto:%40example.com"
+  },
+  {
+   "address": "noat",
+   "output": "mailto:noat"
+  },
+  {
+   "address": "a@b@c",
+   "output": "mailto:a%40b@c"
+  },
+  {
+   "address": "space here@x.y",
+   "output": "mailto:space%20here@x.y"
+  },
+  {
+   "address": "x!~*'()_.-@y",
+   "output": "mailto:x!~*'()_.-@y"
+  },
+  {
+   "address": "é&=?#/@ü",
+   "output": "mailto:%C3%A9%26%3D%3F%23%2F@%C3%BC"
+  }
+ ],
+ "productNames": [
+  {
+   "text": "Welcome to OneUptime",
+   "name": "Acme",
+   "output": "Welcome to Acme"
+  },
+  {
+   "text": "OneUptime's status, OneUptimes, OneUptime.",
+   "name": "Acme",
+   "output": "Acme's status, Acmes, Acme."
+  },
+  {
+   "text": "OneUptime.com and my-OneUptime and @OneUptime and /OneUptime",
+   "name": "Acme",
+   "output": "OneUptime.com and my-OneUptime and @OneUptime and /OneUptime"
+  },
+  {
+   "text": "OneUptimeX OneUptime_ OneUptime/ OneUptime@ OneUptime.a OneUptime.",
+   "name": "Acme",
+   "output": "OneUptimeX OneUptime_ OneUptime/ OneUptime@ OneUptime.a Acme."
+  },
+  {
+   "text": "OneUptimess and OneUptimes. and (OneUptime)",
+   "name": "Acme",
+   "output": "OneUptimess and Acmes. and (Acme)"
+  },
+  {
+   "text": "No product here",
+   "name": "Acme",
+   "output": "No product here"
+  },
+  {
+   "text": "OneUptime",
+   "name": "  ",
+   "output": "OneUptime"
+  },
+  {
+   "text": "OneUptime,OneUptime OneUptime",
+   "name": "{{{brandProductName}}}",
+   "output": "{{{brandProductName}}},{{{brandProductName}}} {{{brandProductName}}}"
+  },
+  {
+   "text": "éOneUptime €OneUptime",
+   "name": "X",
+   "output": "éX €X"
+  }
+ ],
+ "branding": [
+  {
+   "branding": null,
+   "variables": {
+    "brandProductName": "OneUptime",
+    "oneUptimeLogoUrl": "{{ONEUPTIME_LOGO_DATA_URL}}"
+   },
+   "subject": "Welcome to OneUptime - OneUptime's news"
+  },
+  {
+   "branding": {},
+   "variables": {
+    "brandProductName": "OneUptime",
+    "oneUptimeLogoUrl": "{{ONEUPTIME_LOGO_DATA_URL}}"
+   },
+   "subject": "Welcome to OneUptime - OneUptime's news"
+  },
+  {
+   "branding": {
+    "productName": "  "
+   },
+   "variables": {
+    "brandProductName": "OneUptime",
+    "oneUptimeLogoUrl": "{{ONEUPTIME_LOGO_DATA_URL}}"
+   },
+   "subject": "Welcome to OneUptime - OneUptime's news"
+  },
+  {
+   "branding": {
+    "productName": "OneUptime"
+   },
+   "variables": {
+    "brandProductName": "OneUptime",
+    "oneUptimeLogoUrl": "{{ONEUPTIME_LOGO_DATA_URL}}"
+   },
+   "subject": "Welcome to OneUptime - OneUptime's news"
+  },
+  {
+   "branding": {
+    "productName": " Acme "
+   },
+   "variables": {
+    "brandProductName": "Acme",
+    "isBrandRenamed": "true"
+   },
+   "subject": "Welcome to {{{brandProductName}}} - {{{brandProductName}}}'s news"
+  },
+  {
+   "branding": {
+    "productName": "Acme",
+    "websiteUrl": "https://acme.example"
+   },
+   "variables": {
+    "brandProductName": "Acme",
+    "isBrandRenamed": "true",
+    "brandWebsiteUrl": "https://acme.example"
+   },
+   "subject": "Welcome to {{{brandProductName}}} - {{{brandProductName}}}'s news"
+  },
+  {
+   "branding": {
+    "productName": "Acme",
+    "websiteUrl": ""
+   },
+   "variables": {
+    "brandProductName": "Acme",
+    "isBrandRenamed": "true"
+   },
+   "subject": "Welcome to {{{brandProductName}}} - {{{brandProductName}}}'s news"
+  }
+ ],
+ "serverKind": [
+  {
+   "billing": true,
+   "email": "help@x.y",
+   "variables": {}
+  },
+  {
+   "billing": false,
+   "email": null,
+   "variables": {
+    "isSelfHosted": "true"
+   }
+  },
+  {
+   "billing": false,
+   "email": "  ",
+   "variables": {
+    "isSelfHosted": "true"
+   }
+  },
+  {
+   "billing": false,
+   "email": " help@x.y ",
+   "variables": {
+    "isSelfHosted": "true",
+    "serverSupportEmail": "help@x.y"
+   }
+  }
+ ],
+ "recordLinks": [
+  {
+   "vars": {},
+   "output": null
+  },
+  {
+   "vars": {
+    "detailsUrl": "https://example.com/d"
+   },
+   "output": "https://example.com/d"
+  },
+  {
+   "vars": {
+    "detailsUrl": " HTTP://example.com/d "
+   },
+   "output": "HTTP://example.com/d"
+  },
+  {
+   "vars": {
+    "detailsUrl": "ftp://x",
+    "incidentViewLink": "https://example.com/i"
+   },
+   "output": "https://example.com/i"
+  },
+  {
+   "vars": {
+    "detailsUrl": null,
+    "alertViewLink": [
+     "https://example.com/a"
+    ]
+   },
+   "output": "https://example.com/a"
+  },
+  {
+   "vars": {
+    "monitorViewLink": 5,
+    "zViewLink": "https://z"
+   },
+   "output": "https://z"
+  },
+  {
+   "vars": {
+    "aViewLink": "https://a",
+    "bViewLink": "https://b"
+   },
+   "output": "https://a"
+  },
+  {
+   "vars": {
+    "viewLink": "https://lower"
+   },
+   "output": null
+  }
+ ],
+ "helpers": [
+  {
+   "source": "{{t}}",
+   "vars": {},
+   "output": "[object Object]"
+  },
+  {
+   "source": "{{t \"Hello\" \"x\"}}",
+   "vars": {},
+   "output": "Hello"
+  },
+  {
+   "source": "{{t null}}",
+   "vars": {},
+   "output": ""
+  },
+  {
+   "source": "{{t \"Wait 5 minutes\"}}",
+   "vars": {},
+   "output": "Wait 5 minutes"
+  },
+  {
+   "source": "{{tHtml \"<b>5 minutes</b>\"}}",
+   "vars": {},
+   "output": "&amp;lt;b&amp;gt;5 minutes&amp;lt;/b&amp;gt;"
+  },
+  {
+   "source": "{{tHtml \"\"}}",
+   "vars": {},
+   "output": ""
+  },
+  {
+   "source": "{{tt}}",
+   "vars": {},
+   "output": "[object Object]"
+  },
+  {
+   "source": "{{tt \"Hi {{n}} {{x}} {{u}} {{o}}\" n=5 x=null u=undefined o=obj}}",
+   "vars": {
+    "obj": {
+     "a": 1
+    }
+   },
+   "output": "Hi 5  {{u}} [object Object]"
+  },
+  {
+   "source": "{{tt \"Hi {{n}}\" \"extra\" n=5}}",
+   "vars": {},
+   "output": "Hi {{n}}"
+  },
+  {
+   "source": "{{ttHtml \"<i>{{n}} ms</i>\" n=\"<5>\"}}",
+   "vars": {},
+   "output": "&amp;lt;i&amp;gt;&amp;lt;5&amp;gt; ms&amp;lt;/i&amp;gt;"
+  },
+  {
+   "source": "{{ttMailtoHtml \"Write to {{address}}.\" address=\"  a@b.c  \"}}",
+   "vars": {},
+   "output": "Write to <a href=\"mailto:a@b.c\" style=\"color: #111111; text-decoration: underline; font-weight: 500;\">a@b.c</a>."
+  },
+  {
+   "source": "{{ttMailtoHtml \"Write to {{address}}.\" address=\"\"}}",
+   "vars": {},
+   "output": "Write to ."
+  },
+  {
+   "source": "{{ttMailtoHtml \"Write to {{address}}.\"}}",
+   "vars": {},
+   "output": "Write to ."
+  },
+  {
+   "source": "{{ttMailtoHtml \"Write to {{address}}.\" address=5}}",
+   "vars": {},
+   "output": "Write to <a href=\"mailto:5\" style=\"color: #111111; text-decoration: underline; font-weight: 500;\">5</a>."
+  },
+  {
+   "source": "{{ttMailtoHtml \"No slot.\" address=\"a@b.c\"}}",
+   "vars": {},
+   "output": "No slot.<a href=\"mailto:a@b.c\" style=\"color: #111111; text-decoration: underline; font-weight: 500;\">a@b.c</a>"
+  },
+  {
+   "source": "{{ttMailtoHtml}}",
+   "vars": {},
+   "output": "[object Object]"
+  },
+  {
+   "source": "{{tp \"{{count}} hour\" \"{{count}} hours\" 1}}",
+   "vars": {},
+   "output": "1 hour"
+  },
+  {
+   "source": "{{tp \"{{count}} hour\" \"{{count}} hours\" \"2\"}}",
+   "vars": {},
+   "output": "2 hours"
+  },
+  {
+   "source": "{{tp \"{{count}} hour\" \"{{count}} hours\" \"x\"}}",
+   "vars": {},
+   "output": "0 hours"
+  },
+  {
+   "source": "{{tp \"{{count}} hour\" \"{{count}} hours\"}}",
+   "vars": {},
+   "output": "0 hours"
+  },
+  {
+   "source": "{{tp \"{{count}} hour\"}}",
+   "vars": {},
+   "output": "[object Object]"
+  },
+  {
+   "source": "{{tp \"a {{count}}\" \"b {{count}}\" 2 \"extra\"}}",
+   "vars": {},
+   "output": "b 2"
+  },
+  {
+   "source": "{{tp \"{{count}} {{w}}\" \"{{count}} {{w}}s\" n w=\"day\"}}",
+   "vars": {
+    "n": 1234567
+   },
+   "output": "1,234,567 days"
+  },
+  {
+   "source": "{{tNumber}}",
+   "vars": {},
+   "output": "[object Object]"
+  },
+  {
+   "source": "{{tNumber null}}",
+   "vars": {},
+   "output": ""
+  },
+  {
+   "source": "{{tNumber missing}}",
+   "vars": {},
+   "output": ""
+  },
+  {
+   "source": "{{tNumber 12345.5}}",
+   "vars": {},
+   "output": "12345.5"
+  },
+  {
+   "source": "{{tNumber \"x\"}}",
+   "vars": {},
+   "output": "x"
+  },
+  {
+   "source": "{{tNumber obj}}",
+   "vars": {
+    "obj": {
+     "a": 1
+    }
+   },
+   "output": "[object Object]"
+  },
+  {
+   "source": "{{emailStart}}|{{emailEnd}}|{{emailStart \"x\"}}|{{emailEnd \"x\"}}",
+   "vars": {
+    "isEmailRightToLeft": "true"
+   },
+   "output": "right|left|left|right"
+  },
+  {
+   "source": "{{emailStart}}|{{emailEnd}}",
+   "vars": {
+    "isEmailRightToLeft": true
+   },
+   "output": "left|right"
+  },
+  {
+   "source": "{{emailValueDirAttribute}}|{{emailValueDirAttribute \"مرحبا\"}}|{{{emailValueDirAttribute \"Hi\"}}}",
+   "vars": {},
+   "output": " dir=\"ltr\"| dir=\"rtl\"| dir=\"ltr\""
+  },
+  {
+   "source": "{{{emailHtmlValue}}}|{{{emailHtmlValue \"\"}}}|{{{emailHtmlValue \"<p>مرحبا</p>\"}}}|{{{emailHtmlValue null}}}",
+   "vars": {},
+   "output": "<span dir=\"ltr\">[object Object]</span>||<div dir=\"rtl\"><p>مرحبا</p></div>|"
+  },
+  {
+   "source": "{{brandName}}|{{brandName \"x\"}}|{{brandNameHtml}}",
+   "vars": {
+    "brandProductName": "A&B"
+   },
+   "output": "A&amp;B|OneUptime|A&amp;amp;B"
+  },
+  {
+   "source": "{{brandName}}",
+   "vars": {
+    "brandProductName": "   "
+   },
+   "output": "OneUptime"
+  },
+  {
+   "source": "{{brandName}}",
+   "vars": {
+    "brandProductName": 5
+   },
+   "output": "OneUptime"
+  },
+  {
+   "source": "{{concat}}|{{concat \"a\" null 5 true obj}}",
+   "vars": {
+    "obj": {}
+   },
+   "output": "|a5true[object Object]"
+  },
+  {
+   "source": "{{#ifCond a b}}yes{{else}}no{{/ifCond}}",
+   "vars": {
+    "a": 1,
+    "b": 1
+   },
+   "output": "yes"
+  },
+  {
+   "source": "{{#ifCond a b}}yes{{else}}no{{/ifCond}}",
+   "vars": {
+    "a": 1,
+    "b": "1"
+   },
+   "output": "no"
+  },
+  {
+   "source": "{{#ifCond a b}}yes{{/ifCond}}",
+   "vars": {
+    "a": 1,
+    "b": 2
+   },
+   "output": ""
+  },
+  {
+   "source": "{{#ifNotCond a b}}yes{{else}}no{{/ifNotCond}}",
+   "vars": {
+    "a": 1,
+    "b": 2
+   },
+   "output": "yes"
+  },
+  {
+   "source": "{{#ifNotCond a b}}yes{{else}}no{{/ifNotCond}}",
+   "vars": {
+    "a": 1,
+    "b": 1
+   },
+   "output": "no"
+  },
+  {
+   "source": "{{#ifCond a}}yes{{/ifCond}}",
+   "vars": {
+    "a": 1
+   },
+   "error": "Cannot read properties of undefined (reading 'inverse')",
+   "exception": false
+  },
+  {
+   "source": "{{#ifNotCond a}}yes{{/ifNotCond}}",
+   "vars": {
+    "a": 1
+   },
+   "error": "Cannot read properties of undefined (reading 'fn')",
+   "exception": false
+  },
+  {
+   "source": "{{#ifCond}}yes{{/ifCond}}",
+   "vars": {},
+   "error": "Cannot read properties of undefined (reading 'inverse')",
+   "exception": false
+  },
+  {
+   "source": "{{#ifCond a a \"x\"}}yes{{/ifCond}}",
+   "vars": {
+    "a": 1
+   },
+   "error": "options.fn is not a function",
+   "exception": false
+  },
+  {
+   "source": "{{#ifCond a b \"x\"}}yes{{/ifCond}}",
+   "vars": {
+    "a": 1,
+    "b": 2
+   },
+   "error": "options.inverse is not a function",
+   "exception": false
+  },
+  {
+   "source": "{{#ifCond a a null}}yes{{/ifCond}}",
+   "vars": {
+    "a": 1
+   },
+   "error": "Cannot read properties of null (reading 'fn')",
+   "exception": false
+  },
+  {
+   "source": "{{#ifNotCond a b n}}yes{{/ifNotCond}}",
+   "vars": {
+    "a": 1,
+    "b": 2,
+    "n": null
+   },
+   "error": "Cannot read properties of null (reading 'fn')",
+   "exception": false
+  },
+  {
+   "source": "{{#ifCond a a u}}yes{{/ifCond}}",
+   "vars": {
+    "a": 1
+   },
+   "error": "Cannot read properties of undefined (reading 'fn')",
+   "exception": false
+  },
+  {
+   "source": "{{ifCond a a}}",
+   "vars": {
+    "a": 1
+   },
+   "error": "options.fn is not a function",
+   "exception": false
+  },
+  {
+   "source": "{{ifCond a b}}",
+   "vars": {
+    "a": 1,
+    "b": 2
+   },
+   "error": "options.inverse is not a function",
+   "exception": false
+  },
+  {
+   "source": "{{detailCardStart}}{{#detailCardDivider}}<hr>{{/detailCardDivider}}A{{#detailCardDivider}}<hr>{{/detailCardDivider}}B{{detailCardEnd}}{{#detailCardDivider}}<hr>{{/detailCardDivider}}C",
+   "vars": {},
+   "output": "A<hr>BC"
+  },
+  {
+   "source": "{{#detailCardDivider}}x{{/detailCardDivider}}{{detailCardEnd}}",
+   "vars": {},
+   "output": ""
+  },
+  {
+   "source": "{{detailCardStart \"x\"}}{{#detailCardDivider}}x{{/detailCardDivider}}{{#detailCardDivider}}y{{/detailCardDivider}}",
+   "vars": {},
+   "output": ""
+  },
+  {
+   "source": "{{detailCardStart}}{{#detailCardDivider \"x\"}}x{{/detailCardDivider}}{{detailCardEnd \"x\"}}{{#detailCardDivider}}a{{/detailCardDivider}}{{#detailCardDivider}}b{{/detailCardDivider}}",
+   "vars": {},
+   "output": "b"
+  },
+  {
+   "source": "{{detailCardStart}}{{detailCardDivider}}{{detailCardDivider}}",
+   "vars": {},
+   "error": "options.fn is not a function",
+   "exception": false
+  },
+  {
+   "source": "{{detailCardStart}}{{#each items}}{{#detailCardDivider}}[{{this}}]{{/detailCardDivider}}{{/each}}{{#detailCardDivider}}after{{/detailCardDivider}}",
+   "vars": {
+    "items": [
+     1,
+     2,
+     3
+    ]
+   },
+   "output": "[2][3]after"
+  },
+  {
+   "source": "{{#each items}}{{detailCardStart}}{{#detailCardDivider}}x{{/detailCardDivider}}{{/each}}{{#detailCardDivider}}y{{/detailCardDivider}}",
+   "vars": {
+    "items": [
+     1,
+     2
+    ]
+   },
+   "output": ""
+  },
+  {
+   "source": "{{ttMailtoHtml \"No slot.\" address=\"a@b.c\"}}",
+   "vars": {
+    "emailLanguage": "de"
+   },
+   "output": "No slot.<a href=\"mailto:a@b.c\" style=\"color: #111111; text-decoration: underline; font-weight: 500;\">a@b.c</a>"
+  },
+  {
+   "source": "{{ttMailtoHtml \"{{address}} and {{address}}\" address=\"a@b.c\"}}",
+   "vars": {
+    "emailLanguage": "de"
+   },
+   "output": "a@b.c and a@b.c<a href=\"mailto:a@b.c\" style=\"color: #111111; text-decoration: underline; font-weight: 500;\">a@b.c</a>"
+  },
+  {
+   "source": "{{ttMailtoHtml \"Need help? Write to {{address}}.\" address=\"a@b.c\"}}",
+   "vars": {
+    "emailLanguage": "de"
+   },
+   "output": "Brauchen Sie Hilfe? Schreiben Sie an <a href=\"mailto:a@b.c\" style=\"color: #111111; text-decoration: underline; font-weight: 500;\">a@b.c</a>."
+  },
+  {
+   "source": "{{tp \"{{count}} {{w}}\" \"{{count}} {{w}}s\" n w=\"day\"}}",
+   "vars": {
+    "n": 2,
+    "emailLanguage": "de"
+   },
+   "output": "2 days"
+  },
+  {
+   "source": "{{tt \"Hi {{name}}\" name=\"Ada\"}}|{{t \"Hello\"}}",
+   "vars": {
+    "emailLanguage": "de"
+   },
+   "output": "Hi Ada|Hello"
+  }
+ ]
+}

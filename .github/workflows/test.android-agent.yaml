@@ -38,6 +38,8 @@ jobs:
           java-version: 21
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-strict-match: true
 
       # The agent compiles against Android 16 (API 36). The runner image's
       # SDK may not have it yet.
@@ -91,6 +93,8 @@ jobs:
           java-version: 21
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-strict-match: true
 
       - name: Install the Android SDK packages the agent builds with
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null

@@ -35,6 +35,8 @@ import { doesInsightOfferTelemetryAiFix } from "../../../Components/TelemetryAi/
 import SpanMetricsStepPanel from "../../../Components/TelemetryAi/SpanMetricsStepPanel";
 import { doesInsightOfferSpanMetricsStep } from "../../../Components/TelemetryAi/SpanMetricsStepCopy";
 import ChatActivityFeed from "../../../Components/AIChat/ChatActivityFeed";
+import { openAskAi } from "../../../Components/AIChat/AskAiEvents";
+import useAiOffered from "../../../Utils/UseAiOffered";
 import { toActivityFeedRun } from "../../../Components/AIChat/ActivityFeedRun";
 import AiRunFailureNotice from "../../../Components/AI/AiRunFailureNotice";
 import { formatAiRunTime } from "../../../Components/AI/AiRunFailureWords";
@@ -67,6 +69,7 @@ import AIAgentTaskPullRequest from "Common/Models/DatabaseModels/AIAgentTaskPull
 import FixProductionReport, {
   parseFixProductionReport,
 } from "Common/Types/AI/FixProductionReport";
+import FixProductionStatus from "Common/Types/AI/FixProductionStatus";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -114,6 +117,7 @@ import React, {
   useState,
 } from "react";
 import { useParams } from "react-router-dom";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   translatableTerm,
@@ -148,6 +152,7 @@ const AIInsightViewPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const isAiOffered: boolean = useAiOffered();
   /*
    * The id must come from useParams (a stable string), NOT from
    * Navigation.getLastParamAsObjectID(): that helper mints a fresh ObjectID
@@ -323,21 +328,20 @@ const AIInsightViewPage: FunctionComponent<
     triageRun?.status && !AIRunStatusHelper.isTerminalStatus(triageRun.status),
   );
 
-  useEffect(() => {
-    if (!isTriageActive) {
-      return;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      fetchTriage().catch(() => {
+  /*
+   * Only while the tab is shown, a read at a time: a triage stuck short of
+   * its end (its worker gone) would otherwise be read every few seconds for
+   * as long as a forgotten tab stays open. Coming back to the tab reads it
+   * once at once.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return fetchTriage().catch(() => {
         // handled inside fetchTriage
       });
-    }, POLL_INTERVAL_MS);
-
-    return () => {
-      return clearInterval(interval);
-    };
-  }, [isTriageActive, fetchTriage]);
+    },
+    isTriageActive ? POLL_INTERVAL_MS : null,
+  );
 
   // The fix task's pull request verdict, read once per fix task.
   const fixAiRunId: string | undefined = insight?.fixAiRunId?.toString();
@@ -369,6 +373,8 @@ const AIInsightViewPage: FunctionComponent<
           skip: 0,
           select: {
             _id: true,
+            codeRepositoryId: true,
+            mergeCommitSha: true,
             productionStatus: true,
             productionCheck: true,
             productionSummary: true,
@@ -378,11 +384,21 @@ const AIInsightViewPage: FunctionComponent<
         });
 
       for (const pullRequest of result.data) {
+        const isRegressed: boolean =
+          pullRequest.productionStatus === FixProductionStatus.Regressed;
         const report: FixProductionReport | undefined =
           parseFixProductionReport({
             status: pullRequest.productionStatus,
             check: pullRequest.productionCheck,
             summary: pullRequest.productionSummary,
+            ...(isRegressed && pullRequest.id
+              ? { pullRequestId: pullRequest.id.toString() }
+              : {}),
+            ...(isRegressed &&
+            pullRequest.mergeCommitSha &&
+            pullRequest.codeRepositoryId
+              ? { canRevert: true }
+              : {}),
           });
 
         if (report && isCurrent) {
@@ -601,6 +617,9 @@ const AIInsightViewPage: FunctionComponent<
       trace: insight.evidence?.trace,
       log: insight.evidence?.log,
       metric: insight.evidence?.metric,
+      rumFrustration: insight.evidence?.rumFrustration,
+      rumWebVitals: insight.evidence?.rumWebVitals,
+      productFunnel: insight.evidence?.productFunnel,
     });
   }, [insight, serviceIdString, telemetryExceptionId]);
 
@@ -1033,6 +1052,21 @@ const AIInsightViewPage: FunctionComponent<
                       profileMonitorRoute ||
                         buildAIInsightMonitorRoute(modelId.toString()),
                     );
+                  }}
+                />
+              ) : (
+                <></>
+              )}
+              {isAiOffered ? (
+                <Button
+                  title="Ask AI"
+                  icon={IconProp.Sparkles}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  buttonSize={ButtonSize.Small}
+                  dataTestId="ai-insight-ask-ai"
+                  tooltip="Ask OneUptime AI about this insight in context."
+                  onClick={() => {
+                    openAskAi();
                   }}
                 />
               ) : (

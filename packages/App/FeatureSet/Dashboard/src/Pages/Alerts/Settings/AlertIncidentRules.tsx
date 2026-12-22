@@ -22,6 +22,9 @@ import { ALERT_INCIDENT_RULE_MAX_WAIT_IN_MINUTES } from "Common/Types/Alert/Aler
 import { Black, Green } from "Common/Types/BrandColors";
 import React, { FunctionComponent, ReactElement, useMemo } from "react";
 import {
+  ALERT_INCIDENT_RULE_GROUP_INTO_EXISTING_DESCRIPTION,
+  ALERT_INCIDENT_RULE_GROUP_INTO_EXISTING_TITLE,
+  ALERT_INCIDENT_RULE_GROUPS_BADGE,
   ALERT_INCIDENT_RULE_NAME_DESCRIPTION,
   ALERT_INCIDENT_RULE_SAME_SEVERITY,
   ALERT_INCIDENT_RULE_SEVERITY_DESCRIPTION,
@@ -38,6 +41,7 @@ import {
   followSeverityWithRuleName,
   getNewAlertIncidentRuleValues,
 } from "../../../Components/AlertIncidentRule/AlertIncidentRuleCopy";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import {
   RULE_ENABLED_DESCRIPTION,
   RULE_NAME_MAX_LENGTH,
@@ -116,6 +120,7 @@ const AlertIncidentRulesPage: FunctionComponent<
       selectMoreFields={{
         isEnabled: true,
         declareAfterInMinutes: true,
+        groupAlertsIntoExistingIncident: true,
       }}
       filters={[
         {
@@ -171,12 +176,19 @@ const AlertIncidentRulesPage: FunctionComponent<
           type: FieldType.Text,
           getElement: (item: AlertIncidentRule): ReactElement => {
             return (
-              <span>
-                {describeAlertIncidentRuleWhen(
-                  item.declareAfterInMinutes,
-                  translator,
+              <div className="flex flex-col">
+                <span>
+                  {describeAlertIncidentRuleWhen(
+                    item.declareAfterInMinutes,
+                    translator,
+                  )}
+                </span>
+                {item.groupAlertsIntoExistingIncident && (
+                  <span className="text-xs text-gray-500">
+                    {translator.translateText(ALERT_INCIDENT_RULE_GROUPS_BADGE)}
+                  </span>
                 )}
-              </span>
+              </div>
             );
           },
         },
@@ -361,6 +373,127 @@ const AlertIncidentRulesPage: FunctionComponent<
           fieldType: FormFieldSchemaType.Toggle,
           required: false,
           collapsibleSection: moreFields,
+        },
+        {
+          field: { groupAlertsIntoExistingIncident: true },
+          title: ALERT_INCIDENT_RULE_GROUP_INTO_EXISTING_TITLE,
+          description: ALERT_INCIDENT_RULE_GROUP_INTO_EXISTING_DESCRIPTION,
+          stepId: "incident",
+          fieldType: FormFieldSchemaType.Toggle,
+          required: false,
+          collapsibleSection: moreFields,
+        },
+        {
+          field: { groupByAffectedResource: true },
+          title: "Group By Affected Resource",
+          description:
+            "Alerts affecting the same network device, host, cluster or service attach to the same open incident, even across different monitors.",
+          stepId: "incident",
+          fieldType: FormFieldSchemaType.Checkbox,
+          required: false,
+          collapsibleSection: moreFields,
+          showIf: (values: FormValues<AlertIncidentRule>): boolean => {
+            return Boolean(values.groupAlertsIntoExistingIncident);
+          },
+        },
+        {
+          field: { groupByMonitor: true },
+          title: "Group By Monitor",
+          description:
+            "Keep alerts from different monitors in separate incidents.",
+          stepId: "incident",
+          fieldType: FormFieldSchemaType.Checkbox,
+          required: false,
+          collapsibleSection: moreFields,
+          showIf: (values: FormValues<AlertIncidentRule>): boolean => {
+            return Boolean(values.groupAlertsIntoExistingIncident);
+          },
+        },
+        {
+          field: { groupBySeverity: true },
+          title: "Group By Alert Severity",
+          description:
+            "Keep alerts with different severities in separate incidents.",
+          stepId: "incident",
+          fieldType: FormFieldSchemaType.Checkbox,
+          required: false,
+          collapsibleSection: moreFields,
+          showIf: (values: FormValues<AlertIncidentRule>): boolean => {
+            return Boolean(values.groupAlertsIntoExistingIncident);
+          },
+        },
+        {
+          field: { groupByAlertTitle: true },
+          title: "Group By Alert Title",
+          description:
+            "Group alerts with the same title (ignoring case and numbers) into the same incident.",
+          stepId: "incident",
+          fieldType: FormFieldSchemaType.Checkbox,
+          required: false,
+          collapsibleSection: moreFields,
+          showIf: (values: FormValues<AlertIncidentRule>): boolean => {
+            return Boolean(values.groupAlertsIntoExistingIncident);
+          },
+        },
+        {
+          field: { groupByAlertLabels: true },
+          title: "Group By Alert Labels",
+          description:
+            "Keep alerts with different sets of labels in separate incidents.",
+          stepId: "incident",
+          fieldType: FormFieldSchemaType.Checkbox,
+          required: false,
+          collapsibleSection: moreFields,
+          showIf: (values: FormValues<AlertIncidentRule>): boolean => {
+            return Boolean(values.groupAlertsIntoExistingIncident);
+          },
+        },
+        {
+          field: { groupByMonitorLabels: true },
+          title: "Group By Monitor Labels",
+          description:
+            "Keep alerts from monitors with different sets of labels in separate incidents.",
+          stepId: "incident",
+          fieldType: FormFieldSchemaType.Checkbox,
+          required: false,
+          collapsibleSection: moreFields,
+          showIf: (values: FormValues<AlertIncidentRule>): boolean => {
+            return Boolean(values.groupAlertsIntoExistingIncident);
+          },
+        },
+        {
+          field: { enableGroupingTimeWindow: true },
+          title: "Only Group Alerts Within Time Window",
+          description:
+            "When on, an alert joins an open incident only if it arrives within the time window of the last alert linked to it.",
+          stepId: "incident",
+          fieldType: FormFieldSchemaType.Toggle,
+          required: false,
+          collapsibleSection: moreFields,
+          showIf: (values: FormValues<AlertIncidentRule>): boolean => {
+            return Boolean(values.groupAlertsIntoExistingIncident);
+          },
+        },
+        {
+          field: { groupingTimeWindowMinutes: true },
+          title: "Grouping Time Window (Minutes)",
+          description:
+            "How long after the last linked alert a new matching alert still attaches to the same open incident.",
+          stepId: "incident",
+          fieldType: FormFieldSchemaType.Number,
+          required: false,
+          placeholder: "60",
+          collapsibleSection: moreFields,
+          validation: {
+            minValue: 1,
+            maxValue: ALERT_INCIDENT_RULE_MAX_WAIT_IN_MINUTES,
+          },
+          showIf: (values: FormValues<AlertIncidentRule>): boolean => {
+            return (
+              Boolean(values.groupAlertsIntoExistingIncident) &&
+              values.enableGroupingTimeWindow !== false
+            );
+          },
         },
         {
           field: { description: true },

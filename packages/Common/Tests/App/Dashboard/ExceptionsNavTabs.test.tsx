@@ -64,8 +64,11 @@ describe("Exceptions' tabs", () => {
       links.map((link: { label: string; href: string }) => {
         return link.label;
       }),
-    ).toEqual(["Exceptions", "Insights", "AI", "Setup Guide"]);
+    ).toEqual(["Exceptions", "Insights", "AI", "Settings", "Setup Guide"]);
     expect(links[2]!.href).toBe(routeFor(PageMap.EXCEPTIONS_AI_INSIGHTS));
+    expect(links[3]!.href).toBe(
+      routeFor(PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS),
+    );
   });
 
   test("the AI tab is the one lit on its pages", async () => {
@@ -91,6 +94,7 @@ describe("Exceptions' tabs", () => {
     [PageMap.EXCEPTIONS_AI_LOGS, "ai"],
     [PageMap.EXCEPTIONS_AI_SETTINGS, "ai"],
     [PageMap.EXCEPTIONS_OVERVIEW, "overview"],
+    [PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS, "settings"],
     [PageMap.EXCEPTIONS_DOCUMENTATION, "setup"],
     [PageMap.EXCEPTIONS_UNRESOLVED, "exceptions"],
     [PageMap.EXCEPTIONS, "exceptions"],

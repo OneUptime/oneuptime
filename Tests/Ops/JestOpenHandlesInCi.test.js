@@ -49,13 +49,7 @@ const WORKFLOWS_DIR = path.join(REPO_ROOT, ".github", "workflows");
 const FLAG = "--detectOpenHandles";
 
 // Test runs CI depends on: "<package directory> <script>".
-const KNOWN_CI_TEST_RUNS = [
-  "packages/App test",
-  "packages/Common test",
-  "packages/Home test",
-  "packages/Probe test",
-  "packages/Runner test",
-];
+const KNOWN_CI_TEST_RUNS = ["packages/App test", "packages/Common test"];
 
 /*
  * A shell command's simple commands, in order: split on newlines (and the

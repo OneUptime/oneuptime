@@ -107,6 +107,20 @@ describe("test.android-agent.yaml", () => {
     expect(run).toContain('grep -q \\"^OK (\\"');
     expect(run).toContain("api-level");
   });
+
+  test("isolates its Gradle home cache from other Gradle projects in the monorepo", () => {
+    for (const jobName of ["test", "on-device"]) {
+      const setupGradle = workflow.jobs[jobName].steps.find((step) => {
+        return (step.uses || "").startsWith("gradle/actions/setup-gradle@");
+      });
+      expect({ jobName, with: setupGradle && setupGradle.with }).toEqual({
+        jobName,
+        with: expect.objectContaining({
+          "gradle-home-cache-strict-match": true,
+        }),
+      });
+    }
+  });
 });
 
 describe("release.yml: android-agent-build", () => {
@@ -115,10 +129,26 @@ describe("release.yml: android-agent-build", () => {
   ];
   const run = commands(job);
 
-  test("builds the release APK with the release's own version", () => {
+  test("builds the release APK with the release's own version and retries with the Maven Central mirror on transient resolution errors", () => {
     expect(job.needs).toEqual(["read-version"]);
     expect(run).toContain(
       "./gradlew assembleRelease -PagentVersion=${{ needs.read-version.outputs.major_minor }}",
+    );
+    expect(run).toContain(
+      "--refresh-dependencies -PuseMavenCentralMirror=true",
+    );
+  });
+
+  test("isolates its Gradle home cache and saves its own cache on release", () => {
+    const setupGradle = job.steps.find((step) => {
+      return (step.uses || "").startsWith("gradle/actions/setup-gradle@");
+    });
+
+    expect(setupGradle && setupGradle.with).toEqual(
+      expect.objectContaining({
+        "gradle-home-cache-strict-match": true,
+        "cache-read-only": false,
+      }),
     );
   });
 
@@ -322,13 +352,26 @@ describe(`release.yml: ${GOOGLE_PLAY_JOB}`, () => {
     ).toEqual([]);
   });
 
-  test("builds the release bundle in agents/AndroidAgent, with the release's own version", () => {
+  test("builds the release bundle in agents/AndroidAgent, with the release's own version, isolated cache, and mirror retry", () => {
+    const setupGradle = steps.find((step) => {
+      return (step.uses || "").startsWith("gradle/actions/setup-gradle@");
+    });
+
+    expect(setupGradle && setupGradle.with).toEqual(
+      expect.objectContaining({
+        "gradle-home-cache-strict-match": true,
+        "cache-read-only": false,
+      }),
+    );
     expect(build["working-directory"]).toBe(AGENT);
     expect(build.env).toEqual({
       AGENT_VERSION: "${{ needs.read-version.outputs.major_minor }}",
     });
     expect(build.run).toContain(
       './gradlew bundleRelease -PagentVersion="$AGENT_VERSION"',
+    );
+    expect(build.run).toContain(
+      "--refresh-dependencies -PuseMavenCentralMirror=true",
     );
   });
 
@@ -544,6 +587,88 @@ describe("agents/AndroidAgent", () => {
       "return major * 10_000_000 + minor * 10_000 + patch",
     );
     expect(build).toContain('findProperty("agentVersion")');
+  });
+
+  test("scopes google() to Android/Google groups and supports the Maven Central GCS mirror fallback for plugin and dependency resolution", () => {
+    const settings = read(`${AGENT}/settings.gradle.kts`);
+    const rootBuild = read(`${AGENT}/build.gradle.kts`);
+    const catalog = read(`${AGENT}/gradle/libs.versions.toml`);
+
+    // pluginManagement must come first (Gradle compiles it in its own stage,
+    // before top-level declarations in settings.gradle.kts).
+    expect(settings.trimStart().startsWith("pluginManagement {")).toBe(true);
+
+    const depStart = settings.indexOf("dependencyResolutionManagement {");
+    expect(depStart).toBeGreaterThan(0);
+    const pluginBlock = settings.slice(0, depStart);
+    const depBlock = settings.slice(depStart);
+
+    for (const [blockName, block] of [
+      ["pluginManagement", pluginBlock],
+      ["dependencyResolutionManagement", depBlock],
+    ]) {
+      expect({
+        blockName,
+        filteredGoogle:
+          block.includes('includeGroupByRegex("com\\\\.android.*")') &&
+          block.includes('includeGroupByRegex("com\\\\.google.*")') &&
+          block.includes('includeGroupByRegex("androidx.*")'),
+      }).toEqual({ blockName, filteredGoogle: true });
+      expect({
+        blockName,
+        usesProperty: block.includes(
+          'providers.gradleProperty("useMavenCentralMirror")',
+        ),
+      }).toEqual({ blockName, usesProperty: true });
+      expect({
+        blockName,
+        hasGcsMirror: block.includes(
+          'setUrl("https://maven-central.storage-download.googleapis.com/maven2")',
+        ),
+      }).toEqual({ blockName, hasGcsMirror: true });
+      expect({
+        blockName,
+        releasesOnly: block.includes("releasesOnly()"),
+      }).toEqual({ blockName, releasesOnly: true });
+      expect({
+        blockName,
+        hasMavenCentral: block.includes("mavenCentral()"),
+      }).toEqual({ blockName, hasMavenCentral: true });
+    }
+
+    // In pluginManagement, the mirror branch places GoogleMavenCentralMirror
+    // and gradlePluginPortal() ahead of mavenCentral() so a Maven Central
+    // outage cannot abort plugin resolution before the mirror is tried.
+    const mirrorBranch = pluginBlock.slice(
+      pluginBlock.indexOf("if (useMavenCentralMirror)"),
+      pluginBlock.indexOf("} else {"),
+    );
+    expect(mirrorBranch.indexOf("GoogleMavenCentralMirror")).toBeGreaterThan(
+      -1,
+    );
+    expect(mirrorBranch.indexOf("gradlePluginPortal()")).toBeGreaterThan(
+      mirrorBranch.indexOf("GoogleMavenCentralMirror"),
+    );
+    expect(mirrorBranch.indexOf("mavenCentral()")).toBeGreaterThan(
+      mirrorBranch.indexOf("gradlePluginPortal()"),
+    );
+
+    const defaultBranch = pluginBlock.slice(pluginBlock.indexOf("} else {"));
+    expect(defaultBranch).toContain("mavenCentral()");
+    expect(defaultBranch).toContain("gradlePluginPortal()");
+
+    // Root build pins AGP and Kotlin via exact catalog versions.
+    expect(rootBuild).toContain(
+      "alias(libs.plugins.android.application) apply false",
+    );
+    expect(rootBuild).toContain(
+      "alias(libs.plugins.kotlin.android) apply false",
+    );
+    expect(catalog).toMatch(/^agp = "\d+\.\d+\.\d+"$/m);
+    expect(catalog).toMatch(/^kotlin = "\d+\.\d+\.\d+"$/m);
+    expect(catalog).toMatch(
+      /^kotlin-android = \{ id = "org\.jetbrains\.kotlin\.android", version\.ref = "kotlin" \}$/m,
+    );
   });
 });
 

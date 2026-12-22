@@ -1,0 +1,610 @@
+//! Runs OneUptime AI's Data Security jobs (Node's `Workers/Jobs/DataSecurity/DataSecurityJobs.ts`
+//! at `9d77202ce4e`):
+//!
+//! - OneUptime AI's work on one issue that opened, or opened again (`DataSecurity:AiEvaluateIssue`).
+//!   The owners' email it holds is sent by [`crate::data_security::executor`].
+//! - A project's issues grouped by what made them, and each open group whose facts changed
+//!   named by OneUptime AI (`DataSecurity:GroupIssues`). It is registered here over
+//!   [`crate::data_security::executor`]'s, which groups but names nothing: a server's registry
+//!   holds this one, with the project's AI.
+//! - The exposure a Critical issue opened a security case for, assessed on its own (reading the
+//!   store's own access logs for the exposure window where it logs its reads) and written up
+//!   by OneUptime AI as the project's Data Security AI rules allow (`DataSecurity:AssessExposure`,
+//!   [`crate::data_security::exposure::run`]).
+//! - Every day, OneUptime AI's owners for the stores that have none, in each project with
+//!   automatic Data Security AI on (`DataSecurity:ProposeStoreOwners` queues
+//!   `DataSecurity:ProposeProjectStoreOwners` per project); a few minutes after a store's owners
+//!   are proposed, the owner rules they share (`DataSecurity:ProposeOwnerRules`).
+//!
+//! While Data Security is switched off on the server, its schedule queues nothing.
+
+use super::data_types::discover_data_types_for_project;
+use super::engine::evaluate_issue;
+use super::field_suggestion::suggest_fields_for_store;
+use super::finding_verdicts::judge_findings_for_store;
+use super::group_fix_proof::prove_for_project;
+use super::group_naming::name_groups;
+use super::group_proposals::propose_for_groups;
+use super::jobs::{
+    automatic_ai_projects, queue_data_type_discovery, queue_record_drafting,
+    queue_store_owner_proposals, DECIDE_DATA_TYPES_SCHEDULE, DISCOVER_DATA_TYPES_JOB,
+    DRAFT_RECORDS_JOB, DRAFT_RECORDS_SCHEDULE, JUDGE_FINDINGS_JOB, PROPOSE_OWNER_RULES_JOB,
+    PROPOSE_STORE_OWNERS_JOB, PROPOSE_STORE_OWNERS_SCHEDULE, PROPOSE_TELEMETRY_FIXES_JOB,
+    SUGGEST_FIELD_TYPES_JOB, TUNE_SCANS_JOB,
+};
+use super::owners::rules::propose_owner_rules;
+use super::owners::run::run as propose_store_owners;
+use super::record_draft::run_record_drafts_for_project;
+use super::scan_tuning::propose_scan_tuning_for_project;
+use super::telemetry_fixes::propose_telemetry_fixes_for_project;
+use crate::data_security::data_type_proving::list_proving_project_ids;
+use crate::data_security::exposure::assessment::{Desk, DraftOutcome};
+use crate::data_security::exposure::run::{run as assess_exposure, RunOutcome};
+use crate::data_security::grouper::Grouper;
+use crate::data_security::jobs::{AI_EVALUATE_ISSUE_JOB, ASSESS_EXPOSURE_JOB, GROUP_ISSUES_JOB};
+use async_trait::async_trait;
+use chrono::Utc;
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::ProjectLlm;
+use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
+use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_model_hooks::DashboardUrl;
+use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::executors::support::ExecutorDeps;
+use serde_json::Value;
+use std::collections::HashSet;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// The jobs [`DataSecurityAiExecutor`] runs.
+pub const JOBS: [&str; 14] = [
+    AI_EVALUATE_ISSUE_JOB,
+    ASSESS_EXPOSURE_JOB,
+    DECIDE_DATA_TYPES_SCHEDULE,
+    DISCOVER_DATA_TYPES_JOB,
+    DRAFT_RECORDS_JOB,
+    DRAFT_RECORDS_SCHEDULE,
+    GROUP_ISSUES_JOB,
+    JUDGE_FINDINGS_JOB,
+    PROPOSE_OWNER_RULES_JOB,
+    PROPOSE_STORE_OWNERS_JOB,
+    PROPOSE_STORE_OWNERS_SCHEDULE,
+    PROPOSE_TELEMETRY_FIXES_JOB,
+    SUGGEST_FIELD_TYPES_JOB,
+    TUNE_SCANS_JOB,
+];
+
+/// Runs [`JOBS`], asking the project's AI through `llm`.
+#[derive(Debug)]
+pub struct DataSecurityAiExecutor {
+    deps: ExecutorDeps,
+    llm: Arc<dyn ProjectLlm>,
+    products: ServerProductsSource,
+    clouds: Option<Arc<Clouds>>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
+}
+
+impl DataSecurityAiExecutor {
+    /// Runs them with `deps`, asking OneUptime AI through `llm`.
+    pub fn new(deps: ExecutorDeps, llm: Arc<dyn ProjectLlm>) -> Self {
+        // The server says at its start what it refuses in its environment.
+        let products = ServerProductsSource::from_env(&deps.env, &mut Vec::new());
+        let clouds = Clouds::new(Arc::clone(&deps.env)).ok().map(Arc::new);
+        Self {
+            deps,
+            llm,
+            products,
+            clouds,
+            code_tasks: None,
+        }
+    }
+
+    /// Reaches AWS / Azure / GCP through `clouds` (a test's local fake cloud).
+    pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
+        self.clouds = Some(clouds);
+        self
+    }
+
+    /// Reads repositories, CODEOWNERS, declared code, and enqueues Code tasks through `code_tasks`.
+    pub fn with_code_tasks(mut self, code_tasks: Arc<CodeTaskApiState>) -> Self {
+        self.code_tasks = Some(code_tasks);
+        self
+    }
+
+    /// Whether Data Security is switched off on the server: its schedule then has nothing to do.
+    async fn is_data_security_off(&self) -> bool {
+        self.products
+            .off_through(&self.deps.service)
+            .await
+            .contains_key(&ProductKey::DataSecurity)
+    }
+}
+
+/// Registers [`DataSecurityAiExecutor`] for each of [`JOBS`].
+pub fn register_executors(
+    registry: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    llm: Arc<dyn ProjectLlm>,
+) {
+    register_executors_with_code_tasks(registry, deps, llm, None);
+}
+
+/// Registers [`DataSecurityAiExecutor`] for each of [`JOBS`] with optional [`CodeTaskApiState`].
+pub fn register_executors_with_code_tasks(
+    registry: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    llm: Arc<dyn ProjectLlm>,
+    code_tasks: Option<Arc<CodeTaskApiState>>,
+) {
+    let mut inner = DataSecurityAiExecutor::new(deps.clone(), llm);
+    if let Some(code_tasks) = code_tasks {
+        inner = inner.with_code_tasks(code_tasks);
+    }
+    let executor: Arc<dyn DomainJobExecutor> = Arc::new(inner);
+    for job_name in JOBS {
+        registry.register_job(job_name, Arc::clone(&executor));
+    }
+}
+
+/// The id a job's payload holds under `key` (`readId`).
+fn id_in(payload: &Value, key: &str) -> Option<Uuid> {
+    let data = payload.get("data").unwrap_or(payload);
+    Uuid::parse_str(data.get(key)?.as_str()?.trim()).ok()
+}
+
+fn count(records: usize) -> u64 {
+    u64::try_from(records).unwrap_or(u64::MAX)
+}
+
+/// What a run of `DataSecurity:AssessExposure` did, in the job's words.
+fn assessed_summary(security_case_id: Uuid, outcome: &RunOutcome) -> String {
+    match (outcome.started, outcome.skipped) {
+        (true, _) => {
+            let write_up = match (&outcome.ai_skipped, &outcome.drafted) {
+                (Some(why), _) => format!("OneUptime AI did not write it up ({})", why.as_str()),
+                (None, Some(DraftOutcome::Drafted(parts))) => {
+                    format!("OneUptime AI wrote up {} parts", parts.len())
+                }
+                (None, Some(DraftOutcome::Skipped(why))) => {
+                    format!("OneUptime AI wrote none of it ({})", why.as_str())
+                }
+                (None, None) => "OneUptime AI did not write it up".to_string(),
+            };
+            format!("Security case {security_case_id}: its exposure assessment started; {write_up}")
+        }
+        (false, Some(why)) => format!("Security case {security_case_id}: {}", why.as_str()),
+        (false, None) => {
+            format!("Security case {security_case_id}: its exposure could not be assessed")
+        }
+    }
+}
+
+fn done(records: u64, summary: String) -> JobExecutionResult {
+    JobExecutionResult {
+        records_processed: records,
+        summary,
+    }
+}
+
+impl DataSecurityAiExecutor {
+    async fn execute_issue_and_group_job(
+        &self,
+        name: &str,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        match name {
+            AI_EVALUATE_ISSUE_JOB => {
+                let (Some(project_id), Some(issue_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "dataSecurityIssueId"),
+                ) else {
+                    return Ok(done(0, "The job names no issue".into()));
+                };
+                let evaluation = evaluate_issue(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    self.code_tasks.as_deref(),
+                    project_id,
+                    issue_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(match evaluation {
+                    None => done(
+                        0,
+                        format!(
+                            "Issue {issue_id}: OneUptime AI is off, or the issue is no longer open"
+                        ),
+                    ),
+                    Some(evaluation) => {
+                        let what: Vec<String> = evaluation
+                            .entries
+                            .iter()
+                            .map(|entry| {
+                                format!("{} {}", entry.work.as_str(), entry.reason.as_str())
+                            })
+                            .collect();
+                        let summary = match evaluation.skip_reason {
+                            Some(reason) if what.is_empty() => {
+                                format!("Issue {issue_id}: {}", reason.as_str())
+                            }
+                            _ => format!("Issue {issue_id}: {}", what.join(", ")),
+                        };
+                        done(u64::from(evaluation.did_act), summary)
+                    }
+                })
+            }
+            ASSESS_EXPOSURE_JOB => {
+                let (Some(project_id), Some(security_case_id), Some(issue_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "securityCaseId"),
+                    id_in(&ctx.payload, "dataSecurityIssueId"),
+                ) else {
+                    return Ok(done(0, "The job names no security case".into()));
+                };
+                let dashboard = DashboardUrl::from_env(&self.deps.env);
+                let previous = self.deps.env.previous_encryption_secret();
+                let desk = Desk {
+                    service: self.deps.service.as_ref(),
+                    pool: &self.deps.pool,
+                    clickhouse: self.deps.clickhouse.as_ref(),
+                    dashboard: &dashboard,
+                    clouds: self.clouds.as_deref(),
+                    secrets: (self.deps.service.encryption_secret(), previous.as_deref()),
+                    project_id,
+                    now: Utc::now(),
+                };
+                let outcome =
+                    assess_exposure(&desk, self.llm.as_ref(), security_case_id, issue_id).await;
+                Ok(done(
+                    u64::from(outcome.started),
+                    assessed_summary(security_case_id, &outcome),
+                ))
+            }
+            GROUP_ISSUES_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let grouper = Grouper {
+                    service: &self.deps.service,
+                    pool: &self.deps.pool,
+                    clickhouse: self.deps.clickhouse.as_ref(),
+                    code_tasks: self.code_tasks.as_deref(),
+                };
+                let now = Utc::now();
+                let outcome = grouper
+                    .group_project(project_id, now)
+                    .await
+                    .map_err(HandlerError::Failed)?;
+                let proven = prove_for_project(&self.deps.pool, project_id, now).await;
+                let named = name_groups(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    project_id,
+                    &outcome.open_group_ids,
+                    now,
+                )
+                .await;
+                let changed: HashSet<Uuid> = outcome.changed_group_ids.iter().copied().collect();
+                let mut prioritized = outcome.open_group_ids.clone();
+                prioritized.sort_by_key(|id| !changed.contains(id));
+                let proposed = propose_for_groups(
+                    &self.deps,
+                    self.code_tasks.as_deref(),
+                    self.clouds.as_deref(),
+                    project_id,
+                    &prioritized,
+                    now,
+                )
+                .await;
+                Ok(done(
+                    count(outcome.open_groups),
+                    format!(
+                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {proven} proven, {named} named, {proposed} proposed",
+                        outcome.open_groups,
+                        outcome.created,
+                        outcome.updated,
+                        outcome.deleted,
+                        outcome.issues_moved
+                    ),
+                ))
+            }
+            other => Err(HandlerError::Failed(format!(
+                "{other} is no job of Data Security's OneUptime AI"
+            ))),
+        }
+    }
+
+    async fn execute_schedule_job(
+        &self,
+        name: &str,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if self.is_data_security_off().await {
+            return Ok(done(0, "Data Security is off".into()));
+        }
+        let projects = match name {
+            DECIDE_DATA_TYPES_SCHEDULE => list_proving_project_ids(&self.deps.pool)
+                .await
+                .map_err(|error| HandlerError::Failed(error.to_string()))?,
+            _ => automatic_ai_projects(&self.deps.pool)
+                .await
+                .map_err(|error| HandlerError::Failed(error.to_string()))?,
+        };
+        let mut queued = 0usize;
+        for project_id in projects {
+            if ctx.deadline.has_passed() {
+                break;
+            }
+            let did_queue = match name {
+                PROPOSE_STORE_OWNERS_SCHEDULE => {
+                    queue_store_owner_proposals(&self.deps.pool, project_id, None).await
+                }
+                DRAFT_RECORDS_SCHEDULE => queue_record_drafting(&self.deps.pool, project_id).await,
+                DECIDE_DATA_TYPES_SCHEDULE => {
+                    queue_data_type_discovery(&self.deps.pool, project_id).await
+                }
+                _ => false,
+            };
+            queued += usize::from(did_queue);
+        }
+        let summary = match name {
+            PROPOSE_STORE_OWNERS_SCHEDULE => {
+                format!("Queued OneUptime AI's owners for the stores of {queued} projects")
+            }
+            DRAFT_RECORDS_SCHEDULE => {
+                format!("Queued OneUptime AI's record drafts for {queued} projects")
+            }
+            _ => format!("Queued custom data type decisions for {queued} projects"),
+        };
+        Ok(done(count(queued), summary))
+    }
+
+    async fn execute_project_and_store_job(
+        &self,
+        name: &str,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        match name {
+            PROPOSE_STORE_OWNERS_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let outcome = propose_store_owners(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    self.code_tasks.as_deref(),
+                    project_id,
+                    id_in(&ctx.payload, "cloudConnectionId"),
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(outcome.issues_queued + outcome.stores_proposed),
+                    match outcome.skipped {
+                        Some(why) => format!("Project {project_id}: {why}"),
+                        None => format!(
+                            "Project {project_id}: {} issues handed to OneUptime AI, owners proposed for {} stores",
+                            outcome.issues_queued, outcome.stores_proposed
+                        ),
+                    },
+                ))
+            }
+            PROPOSE_OWNER_RULES_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let proposed = propose_owner_rules(&self.deps, project_id, Utc::now()).await;
+                Ok(done(
+                    count(proposed),
+                    format!("Project {project_id}: {proposed} owner rules proposed"),
+                ))
+            }
+            DRAFT_RECORDS_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let outcome = run_record_drafts_for_project(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    project_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(outcome.stores_drafted),
+                    match outcome.skipped {
+                        Some(why) => format!("Project {project_id}: {why}"),
+                        None => format!(
+                            "Project {project_id}: asked OneUptime AI about {} stores, drafted {}",
+                            outcome.stores_asked, outcome.stores_drafted
+                        ),
+                    },
+                ))
+            }
+            DISCOVER_DATA_TYPES_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let outcome = discover_data_types_for_project(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    project_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(outcome.decided + outcome.drafted + outcome.dropped),
+                    format!(
+                        "Project {project_id}: {} decided, {} drafted, {} dropped",
+                        outcome.decided, outcome.drafted, outcome.dropped
+                    ),
+                ))
+            }
+            SUGGEST_FIELD_TYPES_JOB => {
+                let (Some(project_id), Some(data_store_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "dataStoreId"),
+                ) else {
+                    return Ok(done(0, "The job names no store".into()));
+                };
+                let outcome = suggest_fields_for_store(
+                    &self.deps.service,
+                    &self.deps.pool,
+                    self.llm.as_ref(),
+                    project_id,
+                    data_store_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    outcome.written + outcome.removed,
+                    format!(
+                        "Store {data_store_id}: asked {}, wrote {}, removed {}",
+                        outcome.asked, outcome.written, outcome.removed
+                    ),
+                ))
+            }
+            JUDGE_FINDINGS_JOB => {
+                let (Some(project_id), Some(data_store_id)) = (
+                    id_in(&ctx.payload, "projectId"),
+                    id_in(&ctx.payload, "dataStoreId"),
+                ) else {
+                    return Ok(done(0, "The job names no store".into()));
+                };
+                let outcome = judge_findings_for_store(
+                    &self.deps,
+                    self.llm.as_ref(),
+                    project_id,
+                    data_store_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(outcome.judged + outcome.confirmed_on_its_own),
+                    format!(
+                        "Store {data_store_id}: {} waiting, {} judged, {} unchanged, {} confirmed",
+                        outcome.waiting,
+                        outcome.judged,
+                        outcome.unchanged,
+                        outcome.confirmed_on_its_own
+                    ),
+                ))
+            }
+            TUNE_SCANS_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let outcome =
+                    propose_scan_tuning_for_project(&self.deps, project_id, Utc::now()).await;
+                Ok(done(
+                    count(outcome.types_proposed + outcome.exclusions_proposed),
+                    match outcome.skipped {
+                        Some(why) => format!("Project {project_id}: {why}"),
+                        None => format!(
+                            "Project {project_id}: {} data types to turn off, {} exclusions proposed",
+                            outcome.types_proposed, outcome.exclusions_proposed
+                        ),
+                    },
+                ))
+            }
+            PROPOSE_TELEMETRY_FIXES_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let proposed = propose_telemetry_fixes_for_project(
+                    &self.deps,
+                    self.deps.clickhouse.as_ref(),
+                    self.code_tasks.as_deref(),
+                    project_id,
+                    Utc::now(),
+                )
+                .await;
+                Ok(done(
+                    count(proposed),
+                    format!("Project {project_id}: {proposed} telemetry fixes proposed"),
+                ))
+            }
+            other => Err(HandlerError::Failed(format!(
+                "{other} is no job of Data Security's OneUptime AI"
+            ))),
+        }
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for DataSecurityAiExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        match spec.name {
+            AI_EVALUATE_ISSUE_JOB | ASSESS_EXPOSURE_JOB | GROUP_ISSUES_JOB => {
+                self.execute_issue_and_group_job(spec.name, ctx).await
+            }
+            PROPOSE_STORE_OWNERS_SCHEDULE | DRAFT_RECORDS_SCHEDULE | DECIDE_DATA_TYPES_SCHEDULE => {
+                self.execute_schedule_job(spec.name, ctx).await
+            }
+            _ => self.execute_project_and_store_job(spec.name, ctx).await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_security::exposure::assessment::DraftSkip;
+    use crate::data_security::exposure::run::{RunAiSkip, RunSkip};
+    use crate::data_security::exposure::stored::DraftPart;
+
+    #[test]
+    fn the_job_says_what_its_run_did() {
+        let case = Uuid::nil();
+        let started = |ai_skipped, drafted| RunOutcome {
+            started: true,
+            skipped: None,
+            ai_skipped,
+            drafted,
+        };
+        assert_eq!(
+            assessed_summary(case, &started(Some(RunAiSkip::AiOff), None)),
+            format!("Security case {case}: its exposure assessment started; OneUptime AI did not write it up (ai-off)")
+        );
+        assert_eq!(
+            assessed_summary(
+                case,
+                &started(
+                    None,
+                    Some(DraftOutcome::Drafted(vec![
+                        DraftPart::Explanation,
+                        DraftPart::RegulatorNotice
+                    ]))
+                )
+            ),
+            format!("Security case {case}: its exposure assessment started; OneUptime AI wrote up 2 parts")
+        );
+        assert_eq!(
+            assessed_summary(
+                case,
+                &started(None, Some(DraftOutcome::Skipped(DraftSkip::NoLlmProvider)))
+            ),
+            format!("Security case {case}: its exposure assessment started; OneUptime AI wrote none of it (no-llm-provider)")
+        );
+        assert_eq!(
+            assessed_summary(
+                case,
+                &RunOutcome {
+                    skipped: Some(RunSkip::AlreadyAssessed),
+                    ..RunOutcome::default()
+                }
+            ),
+            format!("Security case {case}: already-assessed")
+        );
+        assert_eq!(
+            assessed_summary(case, &RunOutcome::default()),
+            format!("Security case {case}: its exposure could not be assessed")
+        );
+    }
+}

@@ -3,6 +3,7 @@ import FormFollowUpMessage from "../../FeatureSet/Accounts/src/Utils/FormFollowU
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { RouteAttributes, pageRoutesIn, routesAt } from "../Helpers/PageRoutes";
 
 /*
@@ -58,8 +59,12 @@ const LOCALES_DIR: string = nodePath.join(ACCOUNTS_SRC, "Locales");
 
 // Comments removed and whitespace collapsed, so prettier re-wrapping is noise.
 function readCode(absolutePath: string): string {
-  return fs
-    .readFileSync(absolutePath, "utf8")
+  const raw: string =
+    fs.existsSync(absolutePath) && fs.statSync(absolutePath).isDirectory()
+      ? readRustModuleSource(absolutePath)
+      : fs.readFileSync(absolutePath, "utf8");
+
+  return raw
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/(^|[^:])\/\/[^\n]*/g, "$1")
     .replace(/\{\s*\}/g, "{}")
@@ -189,7 +194,6 @@ describe("the routes", () => {
       nodePath.join(
         PACKAGES_DIR,
         "Common",
-        "Server",
         "Views",
         "Partials",
         "SensitiveUrlToken.ejs",
@@ -296,14 +300,20 @@ describe("the page talks to the server through its own client only", () => {
       ),
     );
     const serverApiSource: string = readCode(
-      nodePath.join(PACKAGES_DIR, "Common", "Server", "API", "FormAPI.ts"),
+      nodePath.join(
+        PACKAGES_DIR,
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "status_pages_forms",
+      ),
     );
 
     expect(modelSource).toContain('@CrudApiEndpoint(new Route("/form"))');
-    expect(serverApiSource).toContain("?.toString()}/public/:shareKey`,");
-    expect(serverApiSource).toContain(
-      "?.toString()}/public/:shareKey/submit`,",
-    );
+    expect(serverApiSource).toContain('"/form/public/{shareKey}"');
+    expect(serverApiSource).toContain('"/form/public/{shareKey}/submit"');
 
     expect(utilsSource).toContain("`/${encodeURIComponent(shareKey)}`");
     expect(utilsSource).toContain("`/${encodeURIComponent(shareKey)}/submit`");

@@ -725,8 +725,8 @@ describe("Shared components under a foreign .hidden rule", () => {
 
   describe("HeaderIconDropdownButton shortcut keycaps", () => {
     const KEYCAP_CHANGE: ClassChange = {
-      before: "ml-0.5 hidden sm:inline-flex",
-      after: "ml-0.5 max-sm:hidden sm:inline-flex",
+      before: "ms-0.5 hidden sm:inline-flex",
+      after: "ms-0.5 max-sm:hidden sm:inline-flex",
     };
 
     function renderButton(): HTMLElement {

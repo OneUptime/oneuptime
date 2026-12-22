@@ -6,6 +6,8 @@ import React, {
 } from "react";
 import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Link from "Common/UI/Components/Link/Link";
+import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import {
@@ -21,11 +23,13 @@ import {
 } from "../../Utils/SourceMapFrames";
 import {
   RawStackTraceLine,
+  SourceCodeToken,
   StackTraceDisplayItem,
   StackTraceFrameOrder,
   StackTraceViewMode,
   buildStackTraceDisplayItems,
   formatFrameLocation,
+  formatResolvedStackTrace,
   getFramePackageName,
   getStackTraceHeadline,
   getTopAppFrameIndex,
@@ -33,9 +37,10 @@ import {
   orderFramesInnermostFirst,
   orderStackTraceDisplayItems,
   parseRawStackTraceLines,
-  shortenFramePath,
+  tokenizeSourceLine,
 } from "../../Utils/StackTracePresentation";
 import ExceptionSegmentedControl from "./ExceptionSegmentedControl";
+import StackFrameLocation from "./StackFrameLocation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   translatableTerm,
@@ -59,6 +64,10 @@ export interface ComponentProps {
    * means some frames stay minified for a reason an operator can fix.
    */
   skippedSourceMapCount?: number | undefined;
+  /** Route to Source Maps management, surfaced beside minified stack frames (#11684). */
+  sourceMapsRoute?: Route | undefined;
+  /** Release string (service.version) associated with this exception occurrence. */
+  release?: string | undefined;
 }
 
 type StackTraceTab = "frames" | "raw";
@@ -143,7 +152,39 @@ export const SourceSnippetBlock: FunctionComponent<SourceSnippetProps> = ({
                         : "text-gray-300"
                     }`}
                   >
-                    {line || " "}
+                    {line
+                      ? tokenizeSourceLine(line).map(
+                          (
+                            token: SourceCodeToken,
+                            tokenIndex: number,
+                          ): ReactElement => {
+                            if (token.kind === "plain") {
+                              return (
+                                <React.Fragment key={tokenIndex}>
+                                  {token.text}
+                                </React.Fragment>
+                              );
+                            }
+                            const tokenClassName: string =
+                              token.kind === "keyword"
+                                ? "font-medium text-indigo-300"
+                                : token.kind === "string"
+                                  ? "text-emerald-300"
+                                  : token.kind === "number"
+                                    ? "text-amber-300"
+                                    : "italic text-gray-400";
+                            return (
+                              <span
+                                key={tokenIndex}
+                                data-token-kind={token.kind}
+                                className={tokenClassName}
+                              >
+                                {token.text}
+                              </span>
+                            );
+                          },
+                        )
+                      : " "}
                   </td>
                 </tr>
               );
@@ -159,6 +200,7 @@ export const SourceSnippetBlock: FunctionComponent<SourceSnippetProps> = ({
 
 interface FrameDetailPanelProps {
   frame: ResolvedStackFrame;
+  sourceMapsRoute?: Route | undefined;
 }
 
 interface FrameDetailRow {
@@ -170,6 +212,7 @@ interface FrameDetailRow {
 
 const FrameDetailPanel: FunctionComponent<FrameDetailPanelProps> = ({
   frame,
+  sourceMapsRoute,
 }: FrameDetailPanelProps): ReactElement => {
   const translator: Translator = useTranslator();
   const location: FrameDisplayLocation = getFrameDisplayLocation(frame);
@@ -246,13 +289,18 @@ const FrameDetailPanel: FunctionComponent<FrameDetailPanelProps> = ({
                 {translator.translateText(row.label)}
               </dt>
               <dd className="flex min-w-0 flex-1 items-center gap-2">
-                <span
-                  className={`min-w-0 flex-1 break-all text-sm text-gray-900 ${
-                    row.isMono ? "font-mono text-[13px]" : ""
-                  }`}
-                >
-                  {row.value}
-                </span>
+                {row.isMono ? (
+                  <bdi
+                    dir="ltr"
+                    className="min-w-0 flex-1 break-all font-mono text-[13px] text-gray-900"
+                  >
+                    {row.value}
+                  </bdi>
+                ) : (
+                  <span className="min-w-0 flex-1 break-all text-sm text-gray-900">
+                    {row.value}
+                  </span>
+                )}
                 {row.copyable && (
                   <CopyTextButton
                     textToBeCopied={row.value}
@@ -276,6 +324,22 @@ const FrameDetailPanel: FunctionComponent<FrameDetailPanelProps> = ({
           fileName={location.fileName}
         />
       )}
+
+      {!frame.resolved && sourceMapsRoute && (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs text-gray-700">
+          <span>
+            {translator.translateText("This frame is not source mapped yet.")}
+          </span>
+          <Link
+            to={sourceMapsRoute}
+            dataTestId="stack-frame-detail-upload-source-map"
+            className="inline-flex flex-none items-center gap-1 font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+          >
+            <Icon icon={IconProp.Code} className="h-3.5 w-3.5" />
+            <span>{translator.translateText("Upload source map")}</span>
+          </Link>
+        </div>
+      )}
     </div>
   );
 };
@@ -288,6 +352,7 @@ interface FrameRowProps {
   isExpanded: boolean;
   isTopAppFrame: boolean;
   onToggle: () => void;
+  sourceMapsRoute?: Route | undefined;
 }
 
 const FrameRow: FunctionComponent<FrameRowProps> = ({
@@ -296,14 +361,12 @@ const FrameRow: FunctionComponent<FrameRowProps> = ({
   isExpanded,
   isTopAppFrame,
   onToggle,
+  sourceMapsRoute,
 }: FrameRowProps): ReactElement => {
   const translator: Translator = useTranslator();
   const displayLocation: FrameDisplayLocation = getFrameDisplayLocation(frame);
   const location: string = formatFrameLocation(displayLocation, {
     shorten: true,
-  });
-  const fullLocation: string = formatFrameLocation(displayLocation, {
-    shorten: false,
   });
   const packageName: string | null = frame.inApp
     ? null
@@ -347,7 +410,8 @@ const FrameRow: FunctionComponent<FrameRowProps> = ({
 
         <span className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3">
           <span className="min-w-0 flex-1">
-            <span
+            <bdi
+              dir="ltr"
               className={`block truncate font-mono text-sm ${
                 isTopAppFrame
                   ? "font-semibold text-red-800"
@@ -358,15 +422,17 @@ const FrameRow: FunctionComponent<FrameRowProps> = ({
               data-testid="stack-frame-function"
             >
               {displayLocation.functionName || "<anonymous>"}
-            </span>
+            </bdi>
             {location && (
-              <span
-                className="mt-0.5 block truncate font-mono text-xs text-gray-500"
-                title={fullLocation}
-                data-testid="stack-frame-location"
-              >
-                {location}
-              </span>
+              <StackFrameLocation
+                location={displayLocation}
+                shorten={true}
+                variant={
+                  isTopAppFrame ? "crash" : frame.inApp ? "default" : "muted"
+                }
+                className="mt-0.5 block truncate text-xs"
+                dataTestId="stack-frame-location"
+              />
             )}
           </span>
 
@@ -410,7 +476,9 @@ const FrameRow: FunctionComponent<FrameRowProps> = ({
         </span>
       </button>
 
-      {isExpanded && <FrameDetailPanel frame={frame} />}
+      {isExpanded && (
+        <FrameDetailPanel frame={frame} sourceMapsRoute={sourceMapsRoute} />
+      )}
     </li>
   );
 };
@@ -660,6 +728,13 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
     return getStackTraceHeadline(props.stackTrace);
   }, [props.stackTrace]);
 
+  const resolvedStackTrace: string = useMemo(() => {
+    if (resolvedFrameCount === 0) {
+      return props.stackTrace;
+    }
+    return formatResolvedStackTrace({ headline, frames });
+  }, [resolvedFrameCount, props.stackTrace, headline, frames]);
+
   const openFrames: Set<number> =
     expandedFrames ||
     new Set<number>(topAppFrameIndex >= 0 ? [topAppFrameIndex] : []);
@@ -741,13 +816,33 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
             ].join(" · ")
       }
       rightElement={
-        <CopyTextButton
-          textToBeCopied={props.stackTrace}
-          size="sm"
-          variant="soft"
-          label="Copy stack trace"
-          title="Copy the raw stack trace"
-        />
+        resolvedFrameCount > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <CopyTextButton
+              textToBeCopied={resolvedStackTrace}
+              size="sm"
+              variant="soft"
+              label="Copy stack trace"
+              title="Copy the source-mapped stack trace"
+            />
+            <CopyTextButton
+              textToBeCopied={props.stackTrace}
+              size="sm"
+              variant="ghost"
+              className="text-gray-600 hover:text-gray-900"
+              label="Copy raw"
+              title="Copy the raw stack trace"
+            />
+          </div>
+        ) : (
+          <CopyTextButton
+            textToBeCopied={props.stackTrace}
+            size="sm"
+            variant="soft"
+            label="Copy stack trace"
+            title="Copy the raw stack trace"
+          />
+        )
       }
     >
       <div className="space-y-4">
@@ -868,24 +963,54 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
           </div>
         )}
 
+        {hasFrames &&
+          resolvedFrameCount < frames.length &&
+          props.sourceMapsRoute && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-xs text-gray-700"
+              data-testid="stack-trace-upload-source-map-banner"
+            >
+              <span>
+                {props.release
+                  ? translator.translateTemplate(
+                      "Some stack frames are minified. Upload source maps for release {{release}} to see original source code.",
+                      { release: props.release },
+                    )
+                  : translator.translateText(
+                      "Some stack frames are minified. Upload source maps to see original source code.",
+                    )}
+              </span>
+              <Link
+                to={props.sourceMapsRoute}
+                dataTestId="stack-frame-upload-source-map"
+                className="inline-flex flex-none items-center gap-1 font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+              >
+                <Icon icon={IconProp.Code} className="h-3.5 w-3.5" />
+                <span>{translator.translateText("Upload source map")}</span>
+              </Link>
+            </div>
+          )}
+
         {activeTab === "frames" && hasFrames && (
           <div className="-mx-5 border-y border-gray-100 md:-mx-6">
             {(headline || crashLocation) && (
               <div
-                className="flex items-start gap-3 border-b border-gray-100 bg-red-50/60 px-4 py-3 md:px-6"
+                className="flex items-start gap-3 border-b border-gray-100 border-l-[3px] border-l-red-500 bg-red-50/50 px-4 py-3.5 md:px-6"
                 data-testid="stack-trace-crash-point"
               >
-                <Icon
-                  icon={IconProp.Error}
-                  className="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600"
-                />
+                <div
+                  className="mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-red-100 text-red-700 ring-1 ring-inset ring-red-200"
+                  aria-hidden="true"
+                >
+                  <Icon icon={IconProp.Error} className="h-3.5 w-3.5" />
+                </div>
                 <div className="min-w-0 flex-1 text-sm">
                   {headline && (
                     <p
                       className="break-words font-mono text-[13px] font-medium text-red-900"
                       data-testid="stack-trace-headline"
                     >
-                      {headline}
+                      <bdi dir="ltr">{headline}</bdi>
                     </p>
                   )}
                   {crashLocation && (
@@ -898,17 +1023,22 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
                           template="{{function}} in {{file}}"
                           slots={{
                             function: (
-                              <span className="font-mono font-semibold">
+                              <bdi
+                                dir="ltr"
+                                className="font-mono font-semibold"
+                              >
                                 {crashLocation.functionName || "<anonymous>"}
-                              </span>
+                              </bdi>
                             ),
                             file: (
-                              <span className="font-mono">
-                                {shortenFramePath(crashLocation.fileName)}
-                                {crashLocation.lineNumber > 0
-                                  ? `:${crashLocation.lineNumber}`
-                                  : ""}
-                              </span>
+                              <StackFrameLocation
+                                location={{
+                                  ...crashLocation,
+                                  columnNumber: undefined,
+                                }}
+                                shorten={true}
+                                variant="crash"
+                              />
                             ),
                           }}
                           renderText={(text: string): ReactElement => {
@@ -916,9 +1046,9 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
                           }}
                         />
                       ) : (
-                        <span className="font-mono font-semibold">
+                        <bdi dir="ltr" className="font-mono font-semibold">
                           {crashLocation.functionName || "<anonymous>"}
-                        </span>
+                        </bdi>
                       )}
                     </p>
                   )}
@@ -930,6 +1060,19 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
                     </p>
                   )}
                 </div>
+                {crashLocation?.fileName &&
+                  crashLocation.fileName !== "<anonymous>" && (
+                    <CopyTextButton
+                      textToBeCopied={formatFrameLocation(crashLocation, {
+                        shorten: false,
+                      })}
+                      iconOnly={true}
+                      size="xs"
+                      variant="ghost"
+                      title="Copy file location"
+                      className="flex-shrink-0 border-red-200 bg-white/80 text-red-700 hover:bg-white hover:text-red-900"
+                    />
+                  )}
               </div>
             )}
 
@@ -964,6 +1107,7 @@ const StackFrameViewer: FunctionComponent<ComponentProps> = (
                       originalIndex={item.originalIndex}
                       isExpanded={openFrames.has(item.originalIndex)}
                       isTopAppFrame={item.isTopAppFrame}
+                      sourceMapsRoute={props.sourceMapsRoute}
                       onToggle={() => {
                         toggleFrame(item.originalIndex);
                       }}

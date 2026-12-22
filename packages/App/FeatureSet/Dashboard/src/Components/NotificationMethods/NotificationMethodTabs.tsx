@@ -1,6 +1,7 @@
 import UserCall from "./Call";
 import UserCustomChannels from "./CustomChannels";
 import UserEmail from "./Email";
+import IncomingCallNumber from "./IncomingCallNumber";
 import UserMattermost from "./Mattermost";
 import UserMicrosoftTeams from "./MicrosoftTeams";
 import UserPush from "./Push";
@@ -10,6 +11,10 @@ import UserSlack from "./Slack";
 import UserTelegram from "./Telegram";
 import UserWebhook from "./Webhook";
 import UserWhatsApp from "./WhatsApp";
+import MattermostIntegration from "../Mattermost/MattermostIntegration";
+import MicrosoftTeamsIntegration from "../MicrosoftTeams/MicrosoftTeamsIntegration";
+import SlackIntegration from "../Slack/SlackIntegration";
+import { ConnectStartPage } from "Common/Types/Workspace/ConnectCallback";
 import {
   getOfferedWorkspaces,
   useWorkspaceConnections,
@@ -22,7 +27,7 @@ import { usePushNotificationsTurnedOff } from "../../Utils/PushNotificationsTurn
 import CustomNotificationChannel from "Common/Models/DatabaseModels/CustomNotificationChannel";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
-import { Tab } from "Common/UI/Components/Tabs/Tab";
+import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import React, { FunctionComponent, ReactElement } from "react";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -62,14 +67,42 @@ export function getWorkspaceAppsTab(
     name: translationKey("Workspace Apps"),
     children: (
       <div className="space-y-4">
-        {offered.includes(WorkspaceType.Slack) ? <UserSlack /> : <></>}
+        {offered.includes(WorkspaceType.Slack) ? (
+          <div className="space-y-4">
+            <SlackIntegration
+              onConnected={() => {}}
+              onDisconnected={() => {}}
+              hideProjectCards={true}
+              startPage={ConnectStartPage.UserSettings}
+            />
+            <UserSlack />
+          </div>
+        ) : (
+          <></>
+        )}
         {offered.includes(WorkspaceType.MicrosoftTeams) ? (
-          <UserMicrosoftTeams />
+          <div className="space-y-4">
+            <MicrosoftTeamsIntegration
+              onConnected={() => {}}
+              onDisconnected={() => {}}
+              hideProjectCards={true}
+              startPage={ConnectStartPage.UserSettings}
+            />
+            <UserMicrosoftTeams />
+          </div>
         ) : (
           <></>
         )}
         {offered.includes(WorkspaceType.Mattermost) ? (
-          <UserMattermost />
+          <div className="space-y-4">
+            <MattermostIntegration
+              onConnected={() => {}}
+              onDisconnected={() => {}}
+              hideProjectCards={true}
+              startPage={ConnectStartPage.UserSettings}
+            />
+            <UserMattermost />
+          </div>
         ) : (
           <></>
         )}
@@ -136,6 +169,7 @@ const NotificationMethodTabs: FunctionComponent = (): ReactElement => {
           <UserEmail />
           <UserSMS />
           <UserCall />
+          <IncomingCallNumber />
           <UserWhatsApp />
           <UserTelegram />
         </div>
@@ -165,6 +199,8 @@ const NotificationMethodTabs: FunctionComponent = (): ReactElement => {
   return (
     <Tabs
       label="Notification Methods"
+      variant={TabsVariant.Underline}
+      wrap={true}
       tabs={tabs}
       initialTabName={
         requestedTab ? NOTIFICATION_METHODS_TAB_NAMES[requestedTab] : undefined

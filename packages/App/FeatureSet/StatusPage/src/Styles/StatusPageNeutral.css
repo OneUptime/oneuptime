@@ -1,0 +1,685 @@
+/*
+ * Universal brand-agnostic neutral accents for public Status Pages.
+ *
+ * Status pages belong to customers with arbitrary logos, brand colors, and
+ * custom status palettes. Shared Common/UI controls (primary buttons, form
+ * inputs, side menus, tabs, auth links, focus rings) use OneUptime's indigo
+ * accent on the Dashboard and Accounts apps; on a customer's status page that
+ * indigo clashes with the customer's own identity.
+ *
+ * Every rule here is scoped strictly to `html[data-status-page-theme]`, which
+ * only the Status Page document sets (views/index.ejs and StatusPageTheme.ts),
+ * so Dashboard, AdminDashboard, and Accounts keep their OneUptime indigo.
+ *
+ * Loaded right after Common/UI/Styles/Theme.css in StatusPage/src/Index.tsx.
+ */
+
+/* --- Light mode neutral palette ----------------------------------------- */
+
+html[data-status-page-theme] {
+  accent-color: #111827;
+}
+
+/* Primary filled controls (Subscribe, Sign In, Submit) */
+html[data-status-page-theme]:not(.dark) :is(
+    .bg-indigo-600,
+    .bg-indigo-500,
+    .bg-indigo-700
+  ) {
+  background-color: #111827 !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="hover:bg-indigo-700"],
+    [class~="hover:bg-indigo-600"],
+    [class~="hover:bg-indigo-500"]
+  ):hover {
+  background-color: #1f2937 !important;
+}
+
+/* Subtle active tints (SideMenu active rows, chips, icon tiles) */
+html[data-status-page-theme]:not(.dark) .bg-indigo-50 {
+  background-color: #f3f4f6 !important;
+}
+
+html[data-status-page-theme]:not(.dark) .bg-indigo-100,
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="hover:bg-indigo-50"],
+    [class~="hover:bg-indigo-100"]
+  ):hover {
+  background-color: #e5e7eb !important;
+}
+
+/* Accent text and links (AuthPage links, ButtonStyleType.LINK, active icons) */
+html[data-status-page-theme]:not(.dark) :is(
+    .text-indigo-500,
+    .text-indigo-600,
+    .text-indigo-700
+  ) {
+  color: #111827 !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="hover:text-indigo-500"],
+    [class~="hover:text-indigo-600"],
+    [class~="hover:text-indigo-700"],
+    [class~="hover:text-indigo-900"]
+  ):hover {
+  color: #374151 !important;
+}
+
+/* Loading spinner / subtle text inside filled primary buttons */
+html[data-status-page-theme]:not(.dark) :is(
+    .text-indigo-50,
+    .text-indigo-100
+  ) {
+  color: #e5e7eb !important;
+}
+
+/* Borders and rings (active tabs, side menu mobile button, focused inputs) */
+html[data-status-page-theme]:not(.dark) :is(
+    .border-indigo-200,
+    .border-indigo-300
+  ) {
+  border-color: #d1d5db !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    .border-indigo-500,
+    .border-indigo-600
+  ) {
+  border-color: #111827 !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="hover:border-indigo-300"],
+    [class~="hover:border-indigo-400"],
+    [class~="hover:border-indigo-500"]
+  ):hover,
+html[data-status-page-theme]:not(.dark) :is(
+    [class~="focus:border-indigo-500"],
+    [class~="focus:border-indigo-600"]
+  ):focus,
+html[data-status-page-theme]:not(.dark) [class~="focus-within:border-indigo-500"]:focus-within {
+  border-color: #4b5563 !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    .ring-indigo-100,
+    .ring-indigo-200
+  ) {
+  --tw-ring-color: #e5e7eb !important;
+}
+
+html[data-status-page-theme]:not(.dark) :is(
+    [class*="focus:ring-indigo-"]
+  ):focus,
+html[data-status-page-theme]:not(.dark) :is(
+    [class*="focus-visible:ring-indigo-"]
+  ):focus-visible,
+html[data-status-page-theme]:not(.dark) :is(
+    [class*="focus-within:ring-indigo-"]
+  ):focus-within {
+  --tw-ring-color: #6b7280 !important;
+}
+
+html[data-status-page-theme]:not(.dark) [class*="focus-visible:outline-indigo-"]:focus-visible {
+  outline-color: #4b5563 !important;
+}
+
+/* --- Dark mode neutral palette ------------------------------------------ */
+
+html[data-status-page-theme].dark {
+  accent-color: #f8fafc;
+}
+
+/* Primary filled controls: crisp high-contrast light surface on dark canvas */
+html[data-status-page-theme].dark :is(
+    .bg-indigo-600,
+    .bg-indigo-500,
+    .bg-indigo-700
+  ) {
+  background-color: #f1f5f9 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    .bg-indigo-600.text-white,
+    .bg-indigo-500.text-white,
+    .bg-indigo-700.text-white
+  ) {
+  color: #0f172a !important;
+}
+
+html[data-status-page-theme].dark :is(
+    .bg-indigo-600,
+    .bg-indigo-500,
+    .bg-indigo-700
+  ) :is(.text-indigo-50, .text-indigo-100) {
+  color: #334155 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class~="hover:bg-indigo-700"],
+    [class~="hover:bg-indigo-600"],
+    [class~="hover:bg-indigo-500"]
+  ):hover {
+  background-color: #e2e8f0 !important;
+}
+
+/*
+ * The filter a list shows (the Requests tab's All, Open and Closed): gray-900
+ * with white words in the light theme, as its classes draw it, and as the
+ * filled controls above in the dark one, where Theme.css would draw gray-900
+ * as the slate the other filters turn on hover.
+ */
+html[data-status-page-theme].dark .status-page-filter-selected {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+/* Subtle active tints on dark surfaces */
+html[data-status-page-theme].dark .bg-indigo-50 {
+  background-color: var(--ou-surface-tertiary) !important;
+}
+
+html[data-status-page-theme].dark .bg-indigo-100,
+html[data-status-page-theme].dark :is(
+    [class~="hover:bg-indigo-50"],
+    [class~="hover:bg-indigo-100"]
+  ):hover {
+  background-color: var(--ou-surface-quaternary) !important;
+}
+
+/* Accent text and links on dark surfaces */
+html[data-status-page-theme].dark :is(
+    .text-indigo-500,
+    .text-indigo-600,
+    .text-indigo-700
+  ) {
+  color: #f1f5f9 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class~="hover:text-indigo-500"],
+    [class~="hover:text-indigo-600"],
+    [class~="hover:text-indigo-700"],
+    [class~="hover:text-indigo-900"]
+  ):hover {
+  color: #ffffff !important;
+}
+
+/* Neutral borders and focus rings on dark surfaces (overrides Theme.css indigo) */
+html[data-status-page-theme].dark :is(
+    .border-indigo-200,
+    .border-indigo-300
+  ) {
+  border-color: var(--ou-border-strong) !important;
+}
+
+html[data-status-page-theme].dark :is(
+    .border-indigo-500,
+    .border-indigo-600
+  ) {
+  border-color: #e2e8f0 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class*="hover:border-indigo-"]
+  ):hover,
+html[data-status-page-theme].dark :is(
+    [class*="focus:border-indigo-"]
+  ):focus,
+html[data-status-page-theme].dark [class~="focus-within:border-indigo-500"]:focus-within {
+  border-color: #94a3b8 !important;
+  --tw-shadow: none;
+}
+
+html[data-status-page-theme].dark :is(
+    .ring-indigo-100,
+    .ring-indigo-200
+  ) {
+  --tw-ring-color: var(--ou-border-strong) !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class*="focus:ring-indigo-"],
+    [class~="focus:ring-gray-900"]
+  ):focus,
+html[data-status-page-theme].dark :is(
+    [class*="focus-visible:ring-indigo-"]
+  ):focus-visible,
+html[data-status-page-theme].dark :is(
+    [class*="focus-within:ring-indigo-"],
+    [class~="focus-within:ring-gray-900"]
+  ):focus-within {
+  --tw-ring-color: #94a3b8 !important;
+}
+
+html[data-status-page-theme].dark :is(
+    [class*="focus-visible:outline-indigo-"],
+    [class~="focus-visible:outline-gray-900"]
+  ):focus-visible {
+  outline-color: #94a3b8 !important;
+}
+
+/* --- Type ---------------------------------------------------------------- */
+
+/*
+ * Inter set the way product interfaces set it: grayscale antialiasing, and
+ * the alternates that read cleanest at small sizes - an open 4, 6 and 9 and
+ * a single-storey a. A font without them (Vazirmatn's Arabic letters)
+ * ignores the request.
+ */
+html[data-status-page-theme] body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* --- Canvas, masthead and cards ----------------------------------------- */
+
+/*
+ * One quiet canvas, one card surface, one hairline. Depth comes from the
+ * border, not from blurred shadows or tinted glows: the page belongs to the
+ * customer's brand, and its status colours are the only colour it carries.
+ */
+html[data-status-page-theme]:not(.dark) .status-page-shell {
+  background-color: #f8fafc;
+}
+
+html[data-status-page-theme].dark .status-page-shell {
+  background-color: var(--ou-background-primary);
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-card {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: border-color 160ms ease-out;
+}
+
+html[data-status-page-theme].dark .status-page-card {
+  border-color: rgba(148, 163, 184, 0.14) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+/* Remove stray markdown paragraph margins inside collapsible group descriptions */
+html[data-status-page-theme] [data-testid="status-page-group-description"] p {
+  margin-top: 0.25rem;
+  margin-bottom: 0;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: #64748b;
+}
+
+html[data-status-page-theme].dark [data-testid="status-page-group-description"] p {
+  color: #94a3b8;
+}
+
+html[data-status-page-theme] .status-page-masthead {
+  background-color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+html[data-status-page-theme].dark .status-page-masthead {
+  background-color: var(--ou-surface-primary) !important;
+  border-color: rgba(148, 163, 184, 0.14) !important;
+}
+
+/* Brand identity mark (shown when no custom logo is uploaded): a flat tile */
+html[data-status-page-theme]:not(.dark) .status-page-brand-mark {
+  background-color: #0f172a;
+  color: #ffffff;
+}
+
+html[data-status-page-theme].dark .status-page-brand-mark {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+html[data-status-page-theme] .status-page-brand-title {
+  -webkit-font-smoothing: antialiased;
+}
+
+html[data-status-page-theme].dark .status-page-header-link:hover {
+  background-color: rgba(148, 163, 184, 0.12) !important;
+  color: #f8fafc !important;
+}
+
+/* Subscribe: one solid, flat call to action */
+html[data-status-page-theme]:not(.dark) .status-page-header-subscribe {
+  background-color: #0f172a !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-header-subscribe:hover {
+  background-color: #1e293b !important;
+}
+
+html[data-status-page-theme].dark .status-page-header-subscribe {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html[data-status-page-theme].dark .status-page-header-subscribe:hover {
+  background-color: #e2e8f0 !important;
+}
+
+html[data-status-page-theme].dark .status-page-header-subscribe-active {
+  background-color: rgba(148, 163, 184, 0.16) !important;
+  border-color: rgba(148, 163, 184, 0.3) !important;
+  color: #f8fafc !important;
+}
+
+html[data-status-page-theme].dark .status-page-header-mobile-menu {
+  background-color: var(--ou-surface-secondary) !important;
+  border-color: rgba(148, 163, 184, 0.18) !important;
+  box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.6) !important;
+}
+
+html[data-status-page-theme] .status-page-cover-banner {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+html[data-status-page-theme] .status-page-cover-scrim {
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+
+html[data-status-page-theme].dark .status-page-cover-scrim {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+html[data-status-page-theme].dark [data-ou-logo-plate] {
+  border-radius: 0.625rem;
+  padding: 0.25rem 0.625rem;
+  background-color: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2);
+}
+
+/* --- Footer ------------------------------------------------------------- */
+
+/*
+ * The footer sits on the canvas, set off by a hairline, so the page ends
+ * quietly instead of in a second band of white.
+ */
+html[data-status-page-theme] .status-page-footer-band {
+  background-color: transparent !important;
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-footer-band {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+html[data-status-page-theme].dark .status-page-footer-band {
+  border-color: rgba(148, 163, 184, 0.14) !important;
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-footer-divider {
+  border-color: rgba(15, 23, 42, 0.07) !important;
+}
+
+html[data-status-page-theme].dark .status-page-footer-divider {
+  border-color: rgba(148, 163, 184, 0.12) !important;
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-footer-sep {
+  background-color: rgba(15, 23, 42, 0.14) !important;
+}
+
+html[data-status-page-theme].dark .status-page-footer-sep {
+  background-color: rgba(148, 163, 184, 0.24) !important;
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-footer-link:hover {
+  color: #0f172a !important;
+}
+
+html[data-status-page-theme].dark .status-page-footer-link:hover {
+  color: #f8fafc !important;
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-footer-powered {
+  background-color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
+  color: #475569;
+}
+
+html[data-status-page-theme]:not(.dark) a.status-page-footer-powered:hover {
+  border-color: rgba(15, 23, 42, 0.2);
+  color: #0f172a;
+}
+
+html[data-status-page-theme].dark .status-page-footer-powered {
+  background-color: rgba(30, 41, 59, 0.65);
+  border-color: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
+}
+
+html[data-status-page-theme].dark a.status-page-footer-powered:hover {
+  background-color: rgba(51, 65, 85, 0.72);
+  border-color: rgba(148, 163, 184, 0.32);
+  color: #f8fafc;
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-theme-switch {
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background-color: #ffffff;
+}
+
+html[data-status-page-theme]:not(.dark) .status-page-theme-switch:hover {
+  border-color: rgba(15, 23, 42, 0.2);
+  color: #0f172a;
+}
+
+html[data-status-page-theme].dark .status-page-theme-switch {
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background-color: var(--ou-surface-secondary);
+  color: #cbd5e1;
+}
+
+html[data-status-page-theme].dark .status-page-theme-switch:hover {
+  border-color: rgba(148, 163, 184, 0.34);
+  background-color: var(--ou-surface-tertiary);
+  color: #f8fafc;
+}
+
+/* --- Overall status banner ---------------------------------------------- */
+
+/*
+ * A plain card. The status colour lives in the emblem - a solid disc in a
+ * soft ring of the same colour - and in the dots beside the figures, so the
+ * banner reads at a glance without washing the card in colour. The visual
+ * themes (StatusPageThemes.css) draw on the rail and mesh layers; this one
+ * leaves them empty.
+ */
+html[data-status-page-theme] .status-hero-banner {
+  background-color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.08) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+html[data-status-page-theme].dark .status-hero-banner {
+  background-color: var(--ou-surface-primary) !important;
+  border-color: rgba(148, 163, 184, 0.14) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+html[data-status-page-theme] .status-hero-emblem {
+  background-color: color-mix(
+    in srgb,
+    var(--ou-hero-accent, #10b981) 14%,
+    transparent
+  );
+}
+
+html[data-status-page-theme].dark .status-hero-emblem {
+  background-color: color-mix(
+    in srgb,
+    var(--ou-hero-accent, #10b981) 22%,
+    transparent
+  );
+}
+
+html[data-status-page-theme] .status-hero-title {
+  text-wrap: balance;
+}
+
+/*
+ * The uptime figure: a quiet tile on a phone, where it sits under the
+ * headline, and bare figures beside the headline from the sm breakpoint up.
+ */
+html[data-status-page-theme] .status-hero-stat {
+  background-color: #f8fafc !important;
+  border-color: rgba(15, 23, 42, 0.06) !important;
+}
+
+html[data-status-page-theme].dark .status-hero-stat {
+  background-color: rgba(148, 163, 184, 0.06) !important;
+  border-color: rgba(148, 163, 184, 0.12) !important;
+}
+
+@media (min-width: 640px) {
+  html[data-status-page-theme] .status-hero-stat,
+  html[data-status-page-theme].dark .status-hero-stat {
+    background-color: transparent !important;
+    border-color: transparent !important;
+  }
+}
+
+html[data-status-page-theme] .status-hero-badge {
+  background-color: #ffffff !important;
+  border-color: rgba(15, 23, 42, 0.12) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+html[data-status-page-theme]:not(.dark) a.status-hero-badge:hover {
+  background-color: #f8fafc !important;
+  border-color: rgba(15, 23, 42, 0.22) !important;
+}
+
+html[data-status-page-theme].dark .status-hero-badge {
+  background-color: rgba(148, 163, 184, 0.06) !important;
+  border-color: rgba(148, 163, 184, 0.2) !important;
+  box-shadow: none;
+}
+
+html[data-status-page-theme].dark a.status-hero-badge:hover {
+  background-color: rgba(148, 163, 184, 0.12) !important;
+  border-color: rgba(148, 163, 184, 0.34) !important;
+}
+
+html[data-status-page-theme] .status-hero-ink-light {
+  color: #ffffff;
+}
+
+html[data-status-page-theme] .status-hero-ink-dark {
+  color: #0f172a;
+}
+
+/* --- Section headings and event cards ----------------------------------- */
+
+html[data-status-page-theme].dark .status-page-event-card-footer {
+  border-color: rgba(148, 163, 184, 0.12) !important;
+}
+
+/* --- Uptime history ------------------------------------------------------ */
+
+/*
+ * A day nobody measured, a step lighter than the shared strip draws it, so
+ * the measured days carry the strip and a monitor's first weeks recede. The
+ * hatch stays: it is what tells such a day from a good one to a reader who
+ * cannot see the green (Common/UI/Components/Graphs/DayUptimeGraph.css).
+ */
+html[data-status-page-theme]:not(.dark) .status-page-uptime-bar.uptime-bar-no-data {
+  background-color: #e2e8f0 !important;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.8) 0,
+    rgba(255, 255, 255, 0.8) 1.5px,
+    transparent 1.5px,
+    transparent 4px
+  );
+}
+
+html[data-status-page-theme].dark .status-page-uptime-bar.uptime-bar-no-data {
+  background-color: #334155 !important;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgb(15 23 42 / 55%) 0,
+    rgb(15 23 42 / 55%) 1.5px,
+    transparent 1.5px,
+    transparent 4px
+  );
+}
+
+/* Horizontal section tab strip: ready before Tailwind runtime styles settle */
+html[data-status-page-theme] .status-page-nav-strip {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+html[data-status-page-theme] .status-page-nav-strip::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-status-page-theme] .status-page-nav-strip a svg {
+  opacity: 0.72;
+  transition: opacity 150ms ease-out;
+}
+
+html[data-status-page-theme] .status-page-nav-strip a:hover svg,
+html[data-status-page-theme] .status-page-nav-strip a[aria-current="page"] svg {
+  opacity: 1;
+}
+
+html[data-status-page-theme].dark .status-page-nav-strip a[aria-current="page"] {
+  border-bottom-color: #f8fafc !important;
+  color: #f8fafc !important;
+}
+
+@media (max-width: 639px) {
+  html[data-status-page-theme]:not([dir="rtl"]) .status-page-nav-strip {
+    -webkit-mask-image: linear-gradient(
+      90deg,
+      #000000 0%,
+      #000000 90%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      90deg,
+      #000000 0%,
+      #000000 90%,
+      transparent 100%
+    );
+  }
+
+  html[data-status-page-theme][dir="rtl"] .status-page-nav-strip {
+    -webkit-mask-image: linear-gradient(
+      270deg,
+      #000000 0%,
+      #000000 90%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      270deg,
+      #000000 0%,
+      #000000 90%,
+      transparent 100%
+    );
+  }
+}
+
+/* Live status refresh bar refinement */
+html[data-status-page-theme].dark .status-page-refresh-btn {
+  background-color: var(--ou-surface-primary) !important;
+  border-color: rgba(148, 163, 184, 0.18) !important;
+  color: #cbd5e1 !important;
+}
+
+html[data-status-page-theme].dark .status-page-refresh-btn:hover {
+  background-color: var(--ou-surface-secondary) !important;
+  border-color: rgba(148, 163, 184, 0.34) !important;
+  color: #f8fafc !important;
+}

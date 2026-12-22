@@ -24,6 +24,7 @@ import {
 import HostCollectorConfigOrder from "../../Components/HostCollector/HostCollectorConfigOrder";
 import HostCollectorDefaultsCard from "../../Components/HostCollector/HostCollectorDefaultsCard";
 import HostCollectorHostCount from "../../Components/HostCollector/HostCollectorHostCount";
+import HostCollectorMemoryBoundsPill from "../../Components/HostCollector/HostCollectorMemoryBoundsPill";
 import {
   HostCollectorConfigHostCounts,
   useHostCollectorConfigHostCounts,
@@ -44,6 +45,10 @@ import React, {
  *     applies to it, else OneUptime's default for its system.
  *   - Each row says who the config is for and how many hosts run it, with
  *     the ones it did not start on in red. Drag the rows to change the order.
+ *   - Each row says, too, whether the config limits what its hosts'
+ *     collectors keep while OneUptime is away (#12486): "No limit" sends the
+ *     reader to the config's page, which says what is missing and adds
+ *     OneUptime's limits.
  *   - The card under the list is OneUptime's defaults: what each system's
  *     hosts run when no config applies, and how many do. A default is where
  *     a config starts: "Create a config from it" opens Create on its system.
@@ -71,7 +76,7 @@ A config applies to a host by:
 
 ## Changing a Config
 
-Every saved change is checked and becomes a new version, and the hosts it applies to get it within about a minute. Each host shows the version it runs. A config that does not start on a host is rolled back there to the last one that worked, and the host shows why.
+Every saved change is checked and becomes a new version, and the hosts it applies to get it within two minutes. Each host shows the version it runs. A config that does not start on a host is rolled back there to the last one that worked, and the host shows why.
 
 ## What a Config May Do
 
@@ -217,6 +222,25 @@ const CollectorConfigs: FunctionComponent<
                     labels: target.labels,
                   })}
                 </span>
+              );
+            },
+          },
+          {
+            /*
+             * Read from each config's YAML (HostCollectorMemoryBounds), so it
+             * cannot be sorted or filtered on.
+             */
+            field: { configYaml: true },
+            id: "memory-limit",
+            title: "Memory Limit",
+            type: FieldType.Element,
+            disableSort: true,
+            getElement: (item: HostCollectorConfig): ReactElement => {
+              return (
+                <HostCollectorMemoryBoundsPill
+                  configYaml={item.configYaml}
+                  dataTestId={`host-collector-config-memory-limit-${item._id?.toString() || ""}`}
+                />
               );
             },
           },

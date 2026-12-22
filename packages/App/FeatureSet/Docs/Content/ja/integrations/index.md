@@ -63,6 +63,7 @@ Jira や Dynamics 365 のような双方向のインテグレーションは、�
 | [Google Workspace](/docs/integrations/google-workspace) | インバウンド | Google Workspace のサインイン、管理者による変更、Google 自身の検出をセキュリティイベントに取り込みます。 |
 | [Cloudflare](/docs/integrations/cloudflare) | インバウンド | Cloudflare のファイアウォールがブロック、チャレンジ、ログ記録したものを、アプリに到達したものと並べてセキュリティイベントに取り込みます。 |
 | [CrowdSec](/docs/integrations/crowdsec) | インバウンド | CrowdSec のアラートをセキュリティイベントに取り込み、ブロックしたアドレスを CrowdSec で BAN します。 |
+| [NeuVector](/docs/integrations/neuvector) | インバウンド | NeuVector のコンテナランタイムアラートと CVE スキャンレポートをセキュリティイベントに取り込み、プレイブックから侵害されたコンテナを隔離します。 |
 
 ### チケットと IT サービス管理
 

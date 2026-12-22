@@ -7,10 +7,25 @@
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
         </svg>
         <input id="search-input" type="text" placeholder="<%= t('ui.searchPlaceholder') %>"
+               aria-label="<%= t('ui.searchPlaceholder') %>"
                class="docs-search__input flex-1 border-none bg-transparent text-sm outline-none"
                autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false"
                aria-controls="search-results" aria-autocomplete="list">
-        <kbd class="docs-kbd max-sm:hidden px-1.5 py-0.5 text-[10px] font-medium sm:inline-flex">ESC</kbd>
+        <button id="search-clear" type="button" data-search-clear hidden
+                aria-label="<%= t('ui.clearSearch') %>"
+                class="docs-search__clear inline-flex items-center justify-center rounded-md p-1">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+        </button>
+        <button type="button" data-search-close
+                aria-label="<%= t('ui.closeSearch') %>"
+                class="docs-kbd inline-flex cursor-pointer items-center px-1.5 py-1 text-[11px] font-medium">ESC</button>
+    </div>
+    <div id="search-filters" class="docs-search__filters" role="group" aria-label="<%= t('ui.searchFilterLabel') %>">
+        <button type="button" data-search-scope="all" aria-pressed="true" class="docs-search__pill is-active"><%- t('ui.searchFilterAll') %></button>
+        <button type="button" data-search-scope="docs" aria-pressed="false" class="docs-search__pill"><%- t('ui.docs') %></button>
+        <button type="button" data-search-scope="api" aria-pressed="false" class="docs-search__pill"><%- t('ui.apiReference') %></button>
     </div>
     <div id="search-results" class="docs-search__results" role="listbox" aria-label="<%= t('ui.searchAriaLabel') %>"></div>
     <div class="docs-search__footer">

@@ -72,7 +72,7 @@ För att starta en körning krävs Projektägare, Projektadministratör, Projekt
 - **Godkänt av** på ett steg som väntade på godkännande, när det har körts.
 - Medan körningen är pausad, **Hoppa över** på senare automatiserade steg som inte kräver godkännande.
 
-Medan körningen pågår uppdateras sidan av sig själv var 30:e sekund. Klicka på **Uppdatera** för att se det senaste tillståndet direkt.
+Medan körningen pågår uppdateras sidan av sig själv var 2:a sekund medan steg körs, och var 15:e sekund medan den väntar på ett manuellt steg eller godkännande. Klicka på **Uppdatera** för att se det senaste tillståndet direkt.
 
 ## Slutför, godkänn och hoppa över steg
 

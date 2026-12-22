@@ -81,6 +81,7 @@ export default function OnCallCalendarFeedScreen(): React.JSX.Element {
   const [serverUrl, setServerUrl] = useState<string>("");
   const [notice, setNotice] = useState<FeedNotice>(null);
   const [revealedLink, setRevealedLink] = useState<string | null>(null);
+  const [guideOverride, setGuideOverride] = useState<boolean | null>(null);
 
   useEffect((): void => {
     getServerUrl().then(setServerUrl);
@@ -156,6 +157,35 @@ export default function OnCallCalendarFeedScreen(): React.JSX.Element {
       errorFeedback();
       setNotice({ kind: "error", text: getFriendlyErrorMessage(err) });
     }
+  };
+
+  const disable: () => Promise<void> = async (): Promise<void> => {
+    setNotice(null);
+
+    try {
+      await feed.setEnabled(false);
+      successFeedback();
+    } catch (err: unknown) {
+      errorFeedback();
+      setNotice({ kind: "error", text: getFriendlyErrorMessage(err) });
+    }
+  };
+
+  const confirmDisable: () => void = (): void => {
+    Alert.alert(
+      "Disable this calendar link?",
+      "Calendar apps that have this link will see an empty calendar until you enable it again.",
+      [
+        { text: "Keep enabled", style: "cancel" },
+        {
+          text: "Disable link",
+          style: "destructive",
+          onPress: () => {
+            void disable();
+          },
+        },
+      ],
+    );
   };
 
   const openInCalendar: () => Promise<void> = async (): Promise<void> => {
@@ -377,6 +407,8 @@ export default function OnCallCalendarFeedScreen(): React.JSX.Element {
 
     const hasFetched: boolean =
       status.fetchCount > 0 || Boolean(status.lastFetchedAt);
+    const isGuideExpanded: boolean =
+      guideOverride !== null ? guideOverride : !hasFetched;
     const statusTone: StatusTone = status.needsRegeneration
       ? "danger"
       : !status.isEnabled
@@ -670,94 +702,167 @@ export default function OnCallCalendarFeedScreen(): React.JSX.Element {
 
         {renderNotice()}
 
-        {links ? (
-          <Card testID="feed-how-to-subscribe">
-            <AppText variant="headline" accessibilityRole="header">
-              How to subscribe
-            </AppText>
-            <View style={{ marginTop: spacing.md, gap: spacing.md }}>
-              {Platform.OS === "ios" ? (
-                <>
-                  <Step number={1}>
-                    Tap Open in Calendar to subscribe, or copy the link into
-                    another calendar app.
-                  </Step>
-                  <Step number={2} testID="ios-subscribe-hint">
-                    {IOS_SUBSCRIBE_HINT}
-                  </Step>
-                </>
-              ) : (
-                <>
-                  <Step number={1}>
-                    Share the link with yourself, then add it to Google Calendar
-                    or Outlook on a computer.
-                  </Step>
-                  <Step number={2} testID="android-subscribe-hint">
-                    {ANDROID_SUBSCRIBE_HINT}
-                  </Step>
-                </>
-              )}
-            </View>
-          </Card>
-        ) : null}
-
-        <Card testID="feed-refresh-card" variant="outlined">
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: spacing.md,
+        <View testID="feed-guide-section" style={{ gap: spacing.md }}>
+          <Pressable
+            testID="feed-guide-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={
+              isGuideExpanded
+                ? "Hide setup guide and refresh timing"
+                : "Show setup guide and refresh timing"
+            }
+            accessibilityState={{ expanded: isGuideExpanded }}
+            aria-expanded={isGuideExpanded}
+            onPress={() => {
+              selectionFeedback();
+              setGuideOverride(!isGuideExpanded);
+            }}
+            style={({ pressed }: { pressed: boolean }): ViewStyle => {
+              return {
+                minHeight: touchTarget,
+                paddingHorizontal: spacing.lg,
+                paddingVertical: spacing.md,
+                borderRadius: radius.lg,
+                borderWidth: 1,
+                borderColor: theme.colors.borderSubtle,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.md,
+                backgroundColor: pressed
+                  ? theme.colors.backgroundTertiary
+                  : theme.colors.backgroundElevated,
+              };
             }}
           >
             <IconBadge
-              name="time-outline"
+              name="help-circle-outline"
               color={theme.colors.textSecondary}
               size="sm"
             />
-            <AppText
-              variant="headline"
-              accessibilityRole="header"
-              style={{ flex: 1 }}
-            >
-              How often it updates
-            </AppText>
-          </View>
-          <AppText
-            testID="feed-refresh-copy"
-            variant="subhead"
-            tone="secondary"
-            style={{ marginTop: spacing.md }}
-          >
-            {REFRESH_CADENCE_COPY}
-          </AppText>
-          <AppText
-            variant="footnote"
-            tone="tertiary"
-            style={{ marginTop: spacing.sm }}
-          >
-            {PLANNING_ONLY_COPY}
-          </AppText>
-        </Card>
+            <View style={{ flex: 1 }}>
+              <AppText variant="headline">
+                Setup guide &amp; refresh timing
+              </AppText>
+              <AppText variant="footnote" tone="secondary">
+                {isGuideExpanded
+                  ? "Tap to hide instructions"
+                  : "How to subscribe and how often calendar apps update"}
+              </AppText>
+            </View>
+            <Ionicons
+              name={isGuideExpanded ? "chevron-up" : "chevron-down"}
+              size={18}
+              color={theme.colors.textTertiary}
+            />
+          </Pressable>
+
+          {isGuideExpanded ? (
+            <View style={{ gap: spacing.lg }}>
+              {links ? (
+                <Card testID="feed-how-to-subscribe">
+                  <AppText variant="headline" accessibilityRole="header">
+                    How to subscribe
+                  </AppText>
+                  <View style={{ marginTop: spacing.md, gap: spacing.md }}>
+                    {Platform.OS === "ios" ? (
+                      <>
+                        <Step number={1}>
+                          Tap Open in Calendar to subscribe, or copy the link
+                          into another calendar app.
+                        </Step>
+                        <Step number={2} testID="ios-subscribe-hint">
+                          {IOS_SUBSCRIBE_HINT}
+                        </Step>
+                      </>
+                    ) : (
+                      <>
+                        <Step number={1}>
+                          Share the link with yourself, then add it to Google
+                          Calendar or Outlook on a computer.
+                        </Step>
+                        <Step number={2} testID="android-subscribe-hint">
+                          {ANDROID_SUBSCRIBE_HINT}
+                        </Step>
+                      </>
+                    )}
+                  </View>
+                </Card>
+              ) : null}
+
+              <Card testID="feed-refresh-card" variant="outlined">
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: spacing.md,
+                  }}
+                >
+                  <IconBadge
+                    name="time-outline"
+                    color={theme.colors.textSecondary}
+                    size="sm"
+                  />
+                  <AppText
+                    variant="headline"
+                    accessibilityRole="header"
+                    style={{ flex: 1 }}
+                  >
+                    How often it updates
+                  </AppText>
+                </View>
+                <AppText
+                  testID="feed-refresh-copy"
+                  variant="subhead"
+                  tone="secondary"
+                  style={{ marginTop: spacing.md }}
+                >
+                  {REFRESH_CADENCE_COPY}
+                </AppText>
+                <AppText
+                  variant="footnote"
+                  tone="tertiary"
+                  style={{ marginTop: spacing.sm }}
+                >
+                  {PLANNING_ONLY_COPY}
+                </AppText>
+              </Card>
+            </View>
+          ) : null}
+        </View>
 
         <View style={{ marginTop: spacing.md }}>
-          <SectionHeader title="Manage your link" iconName="key-outline" />
+          <SectionHeader title="Manage your link" />
           <Card testID="feed-manage-card">
             <AppText variant="subhead" tone="secondary">
-              Generate a replacement if this private link was shared by mistake.
-              You will need to subscribe again.
+              Pause syncing at any time, or generate a replacement if this
+              private link was shared by mistake.
             </AppText>
-            <GradientButton
-              testID="regenerate-feed"
-              label="Regenerate link"
-              icon="refresh-outline"
-              variant="destructive"
-              loading={feed.isRotating}
-              onPress={() => {
-                lightImpact();
-                confirmRegenerate();
-              }}
-              style={{ marginTop: spacing.lg }}
-            />
+            <View style={{ marginTop: spacing.lg, gap: spacing.sm }}>
+              {status.isEnabled ? (
+                <GradientButton
+                  testID="disable-feed"
+                  label="Disable link"
+                  icon="pause-circle-outline"
+                  variant="secondary"
+                  loading={feed.isUpdating}
+                  onPress={() => {
+                    lightImpact();
+                    confirmDisable();
+                  }}
+                />
+              ) : null}
+              <GradientButton
+                testID="regenerate-feed"
+                label="Regenerate link"
+                icon="refresh-outline"
+                variant="destructive"
+                loading={feed.isRotating}
+                onPress={() => {
+                  lightImpact();
+                  confirmRegenerate();
+                }}
+              />
+            </View>
           </Card>
         </View>
       </View>

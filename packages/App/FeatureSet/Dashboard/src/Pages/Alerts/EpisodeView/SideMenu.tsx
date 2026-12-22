@@ -103,7 +103,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
 
         <SideMenuItem
           link={{
-            title: "Remediation Notes",
+            title: "Remediation",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.ALERT_EPISODE_VIEW_REMEDIATION] as Route,
               { modelId: props.modelId },

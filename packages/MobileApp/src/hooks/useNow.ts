@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AppState, type AppStateStatus } from "react-native";
 
 /*
  * A clock the countdowns can re-render from.
@@ -9,7 +10,8 @@ import { useEffect, useState } from "react";
  * about to make a decision based on it.
  *
  * A minute is the resolution the format actually has, so ticking faster would
- * only re-render for nothing.
+ * only re-render for nothing. The timer pauses while the app is backgrounded
+ * and updates immediately when the app returns to the foreground.
  */
 const DEFAULT_INTERVAL_MS: number = 30 * 1000;
 
@@ -19,12 +21,44 @@ export function useNow(intervalMs: number = DEFAULT_INTERVAL_MS): number {
   });
 
   useEffect((): (() => void) => {
-    const timer: ReturnType<typeof setInterval> = setInterval((): void => {
-      setNow(Date.now());
-    }, intervalMs);
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const start: () => void = (): void => {
+      if (timer !== null) {
+        return;
+      }
+      timer = setInterval((): void => {
+        setNow(Date.now());
+      }, intervalMs);
+    };
+
+    const stop: () => void = (): void => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    if (
+      AppState.currentState !== "background" &&
+      AppState.currentState !== "inactive"
+    ) {
+      start();
+    }
+
+    const subscription: { remove: () => void } | undefined =
+      AppState.addEventListener("change", (nextState: AppStateStatus): void => {
+        if (nextState === "active") {
+          setNow(Date.now());
+          start();
+        } else if (nextState === "background" || nextState === "inactive") {
+          stop();
+        }
+      });
 
     return (): void => {
-      clearInterval(timer);
+      stop();
+      subscription?.remove();
     };
   }, [intervalMs]);
 

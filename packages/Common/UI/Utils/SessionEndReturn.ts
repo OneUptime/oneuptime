@@ -43,15 +43,32 @@ const COOKIE_PATH: string = DashboardRoute.toString();
 // A day: long enough for someone signed out overnight, short enough to never surprise.
 export const MAX_AGE_IN_SECONDS: number = 24 * 60 * 60;
 
+// An hour: long enough to finish signing in from a shared link, without lingering on a shared browser.
+export const SIGNED_OUT_MAX_AGE_IN_SECONDS: number = 60 * 60;
+
 // The longest address kept; a longer one is not remembered.
 export const MAX_PAGE_LENGTH: number = 2000;
 
 // The pages a person can be brought back to: the Dashboard's and the Admin Dashboard's.
 const RETURNABLE_PAGE_PATTERN: RegExp = /^\/(?:dashboard|admin)(?:[/?#]|$)/;
 
-// What the cookie holds.
+// Bare landing and logout paths that add nothing over the default post-sign-in home.
+const NON_RETURNABLE_SIGNED_OUT_PATHS: ReadonlySet<string> = new Set<string>([
+  "/dashboard",
+  "/dashboard/welcome",
+  "/dashboard/logout",
+  "/admin/logout",
+]);
+
+// What the cookie holds for an expired user session.
 interface RememberedPage {
   userId: string;
+  page: string;
+}
+
+// What the cookie holds when a signed-out browser opened a deep link directly.
+interface RememberedSignedOutPage {
+  signedOut: true;
   page: string;
 }
 
@@ -75,6 +92,98 @@ export default class SessionEndReturn {
 
     try {
       new Route(page);
+    } catch {
+      return false;
+    }
+
+    return true;
+  }
+
+  /*
+   * Whether `page` is a deep link worth returning to after a signed-out
+   * browser signs in: a valid Dashboard or Admin Dashboard page, excluding
+   * bare landing and logout paths.
+   */
+  public static isReturnableSignedOutPage(page: unknown): page is string {
+    if (!SessionEndReturn.isReturnablePage(page)) {
+      return false;
+    }
+
+    const pathname: string =
+      (page.split(/[?#]/)[0] || "").replace(/\/+$/, "") || "/";
+
+    return !NON_RETURNABLE_SIGNED_OUT_PATHS.has(pathname);
+  }
+
+  private static hasUserBoundRememberedPage(): boolean {
+    const value: unknown = new UniversalCookies().get(
+      SESSION_END_RETURN_COOKIE_NAME,
+      { doNotParse: true },
+    );
+
+    if (typeof value !== "string" || !value) {
+      return false;
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(value);
+
+      if (!parsed || typeof parsed !== "object") {
+        return false;
+      }
+
+      const rememberedUserId: unknown = (parsed as Record<string, unknown>)[
+        "userId"
+      ];
+
+      return (
+        typeof rememberedUserId === "string" &&
+        rememberedUserId.trim().length > 0
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /*
+   * Remembers the deep link a signed-out browser opened so signing in brings
+   * the person directly to that page instead of dropping them on home. Leaves
+   * any existing user-bound session-end return cookie intact.
+   */
+  public static rememberSignedOutCurrentPage(): boolean {
+    if (typeof window === "undefined") {
+      return false;
+    }
+
+    const page: string = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+
+    return SessionEndReturn.rememberSignedOutPage(page);
+  }
+
+  public static rememberSignedOutPage(page: string): boolean {
+    if (
+      !SessionEndReturn.isReturnableSignedOutPage(page) ||
+      SessionEndReturn.hasUserBoundRememberedPage()
+    ) {
+      return false;
+    }
+
+    const remembered: RememberedSignedOutPage = {
+      signedOut: true,
+      page: page,
+    };
+
+    try {
+      new UniversalCookies().set(
+        SESSION_END_RETURN_COOKIE_NAME,
+        JSON.stringify(remembered),
+        {
+          path: COOKIE_PATH,
+          maxAge: SIGNED_OUT_MAX_AGE_IN_SECONDS,
+          sameSite: "lax",
+          secure: window.location.protocol === "https:",
+        },
+      );
     } catch {
       return false;
     }
@@ -171,18 +280,32 @@ export default class SessionEndReturn {
       return null;
     }
 
-    const rememberedUserId: unknown = (remembered as Record<string, unknown>)[
-      "userId"
-    ];
-    const page: unknown = (remembered as Record<string, unknown>)["page"];
+    const record: Record<string, unknown> = remembered as Record<
+      string,
+      unknown
+    >;
+    const rememberedUserId: unknown = record["userId"];
+    const signedOut: unknown = record["signedOut"];
+    const page: unknown = record["page"];
     const signedInUserId: string = (userId || "")
       .toString()
       .trim()
       .toLowerCase();
 
+    if (!signedInUserId) {
+      return null;
+    }
+
+    if (signedOut === true && rememberedUserId === undefined) {
+      if (!SessionEndReturn.isReturnableSignedOutPage(page)) {
+        return null;
+      }
+
+      return new Route(page);
+    }
+
     if (
       typeof rememberedUserId !== "string" ||
-      !signedInUserId ||
       rememberedUserId !== signedInUserId ||
       !SessionEndReturn.isReturnablePage(page)
     ) {

@@ -182,6 +182,7 @@ const clickRun: () => Promise<void> = async (): Promise<void> => {
 
 describe("The PromQL tab", () => {
   beforeEach(() => {
+    window.history.replaceState({}, "", "/");
     getMetricNamesMock.mockResolvedValue([
       "http_requests_total",
       "system_memory_usage",
@@ -200,6 +201,7 @@ describe("The PromQL tab", () => {
 
   afterEach(() => {
     cleanup();
+    window.history.replaceState({}, "", "/");
     queryRangeMock.mockReset();
     queryInstantMock.mockReset();
     getMetricNamesMock.mockReset();
@@ -409,6 +411,46 @@ describe("The PromQL tab", () => {
     expect(editor().value).toBe("sum by (job) (rate( http_requests_total");
   });
 
+  test("inserts a picked metric at the textarea cursor position instead of appending", async () => {
+    await renderView("rate([5m])");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("metric-picker")).toBeInTheDocument();
+    });
+
+    const input: HTMLTextAreaElement = editor();
+    input.focus();
+    input.setSelectionRange(5, 5);
+    fireEvent.select(input);
+    // Simulate blurring the textarea when opening the dropdown menu
+    fireEvent.blur(input);
+
+    fireEvent.change(screen.getByTestId("metric-picker"), {
+      target: { value: "http_requests_total" },
+    });
+
+    expect(editor().value).toBe("rate(http_requests_total[5m])");
+  });
+
+  test("replaces the active textarea selection when picking a metric name", async () => {
+    await renderView("rate(old_metric[5m])");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("metric-picker")).toBeInTheDocument();
+    });
+
+    const input: HTMLTextAreaElement = editor();
+    input.focus();
+    input.setSelectionRange(5, 15);
+    fireEvent.select(input);
+
+    fireEvent.change(screen.getByTestId("metric-picker"), {
+      target: { value: "system_memory_usage" },
+    });
+
+    expect(editor().value).toBe("rate(system_memory_usage[5m])");
+  });
+
   test("the metric picker stays away when the project's names cannot be read", async () => {
     getMetricNamesMock.mockRejectedValue(new Error("offline") as never);
     await renderView();
@@ -417,5 +459,60 @@ describe("The PromQL tab", () => {
       expect(getMetricNamesMock).toHaveBeenCalled();
     });
     expect(screen.queryByTestId("metric-picker")).not.toBeInTheDocument();
+  });
+
+  test("hydrates query, time range, and table view from URL params and syncs changes back", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/?query=rate(http_requests_total%5B5m%5D)&range=Past%201%20Day&view=table",
+    );
+
+    await renderView();
+
+    expect(editor().value).toBe("rate(http_requests_total[5m])");
+    expect(screen.getByTestId("time-range-picker")).toHaveTextContent(
+      "Past 1 Day",
+    );
+
+    // Running executes instant query because Table view was hydrated from URL
+    await clickRun();
+    expect(queryInstantMock).toHaveBeenCalledTimes(1);
+    expect(queryRangeMock).not.toHaveBeenCalled();
+
+    // Editing query and switching back to Graph updates URL query string cleanly
+    typeQuery("up");
+    await act(async () => {
+      fireEvent.click(screen.getByText("Graph"));
+    });
+
+    await waitFor(() => {
+      const params: URLSearchParams = new URLSearchParams(
+        window.location.search,
+      );
+      expect(params.get("query")).toBe("up");
+      expect(params.get("range")).toBe("Past 1 Day");
+      expect(params.get("view")).toBeNull();
+    });
+  });
+
+  test("hydrates custom start and end timestamps from URL params", async () => {
+    const startIso: string = "2026-09-20T08:00:00.000Z";
+    const endIso: string = "2026-09-20T09:30:00.000Z";
+    window.history.replaceState(
+      {},
+      "",
+      `/?query=up&range=Custom&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`,
+    );
+
+    await renderView();
+    await clickRun();
+
+    expect(queryRangeMock).toHaveBeenCalledTimes(1);
+    const args: { startDate: Date; endDate: Date } = (
+      queryRangeMock.mock.calls[0] as Array<any>
+    )[0];
+    expect(args.startDate.toISOString()).toBe(startIso);
+    expect(args.endDate.toISOString()).toBe(endIso);
   });
 });

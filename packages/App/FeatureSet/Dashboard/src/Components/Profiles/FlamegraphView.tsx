@@ -752,11 +752,13 @@ const FlamegraphView: FunctionComponent<FlamegraphViewProps> = (
       {!props.compact && (
         <>
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[200px] max-w-md">
-              <Icon
-                icon={IconProp.Search}
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400"
-              />
+            <div className="group relative flex-1 min-w-[200px] max-w-md">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+              >
+                <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+              </span>
               <input
                 data-unsaved-changes-ignore
                 id={searchInputId}
@@ -765,12 +767,39 @@ const FlamegraphView: FunctionComponent<FlamegraphViewProps> = (
                 placeholder={translator.translateText(
                   "Search functions or files…   ( / )",
                 )}
-                className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                className={`w-full ps-8 py-1.5 text-sm border border-gray-300 rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 ${
+                  search ? "pe-8" : "pe-3"
+                }`}
                 value={search}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                   setSearchTerm(e.target.value);
                 }}
+                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                  if (e.key === "Escape" && search) {
+                    e.preventDefault();
+                    setSearchTerm("");
+                  }
+                }}
               />
+              {search ? (
+                <button
+                  type="button"
+                  aria-label={translator.translateText("Clear search")}
+                  title={translator.translateText("Clear search")}
+                  onMouseDown={(e: React.MouseEvent<HTMLButtonElement>) => {
+                    e.preventDefault();
+                  }}
+                  onClick={() => {
+                    setSearchTerm("");
+                    searchInputRef.current?.focus();
+                  }}
+                  className="absolute inset-y-0 end-1.5 my-auto flex h-6 w-6 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                >
+                  <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <></>
+              )}
             </div>
 
             {/*

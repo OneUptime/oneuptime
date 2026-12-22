@@ -45,7 +45,7 @@ OpenTelemetry GCP रिसोर्स डिटेक्टर मेटाड
 
 ## चुनें कि टेलीमेट्री सेवा से कैसे बाहर जाए
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar कलेक्टर |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------- |
 | अतिरिक्त कंटेनर | कोई नहीं | सेवा में `otel-collector` |
 | किसके लिए सबसे अच्छा | एक सेवा, और Cloud Run जॉब | एक प्रोजेक्ट में कई सेवाएं, या ऐसा SDK जो डिटेक्टर नहीं चला सकता |
@@ -75,7 +75,7 @@ gcloud secrets add-iam-policy-binding oneuptime-otlp-headers \
 ```
 
 Cloud Run सीक्रेट का मान जैसा है वैसा ही वेरिएबल में डालता है, और `OTEL_EXPORTER_OTLP_HEADERS` को पूरा `name=value` जोड़ा चाहिए, इसलिए इस सीक्रेट में पूरा हेडर रहता है।
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 ```bash
 printf '%s' "YOUR_TELEMETRY_INGESTION_TOKEN" | gcloud secrets create oneuptime-ingestion-token \
   --data-file=- \
@@ -127,7 +127,7 @@ gcloud run services update checkout-api --region us-central1 \
 ```
 
 `^@^` उपसर्ग `gcloud` को उस फ़्लैग की सूची `,` के बजाय `@` पर बाँटने को कहता है। इसके बिना `gcloud` `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,gcp` को हर अल्पविराम पर बाँट देता है और `Bad syntax for dict arg [host]` के साथ विफल होता है।
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 1. **Google Cloud console → Cloud Run → click the service → Edit & deploy new revision**।
 2. **Containers** टैब पर अपना कंटेनर खोलें और **Variables & Secrets** पर जाएं। नीचे दिए एप्लिकेशन वेरिएबल जोड़ें।
 3. **+ Add container** पर क्लिक करें। कंटेनर इमेज URL को `otel/opentelemetry-collector-contrib:latest` पर सेट करें, और **Container command and arguments** के नीचे आर्ग्युमेंट `--config=env:OTEL_COLLECTOR_CONFIG` जोड़ें।

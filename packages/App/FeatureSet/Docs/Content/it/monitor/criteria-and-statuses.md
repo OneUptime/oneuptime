@@ -184,7 +184,12 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | **Regole di reperibilità** | Le regole di reperibilità che vi corrispondono. Per una regola che confronta chi è il proprietario di un avviso, indica quale proprietario la fa corrispondere. |
 | **Policy di reperibilità** | Ogni policy che quelle regole attivano: chi raggiunge in questo momento la sua prima regola di escalation e con quale mezzo, e chi non raggiunge, e perché. |
 | **Pagine di stato** | Le pagine di stato che lo mostrano, ciascuna con il gruppo di monitor attraverso cui mostra il monitor. |
+| **Canali di messaggistica** | Le regole di notifica Slack, Microsoft Teams, Mattermost e Matrix corrispondenti che inviano messaggi ai cambi di stato, incidenti o avvisi. |
+| **Regola di raggruppamento** | La regola di raggruppamento di avvisi o incidenti che lo raggruppa in un episodio, e chi avvisa quell'episodio: le regole di reperibilità degli episodi che vi corrispondono, le regole etichette degli episodi le cui etichette le fanno corrispondere, e ogni policy con cui avvisa, con le persone che raggiunge in questo momento. Una regola che apre l'episodio solo quando sono in corso più incidenti o avvisi corrispondenti indica quanti. |
 | **Regola di incidente** | Per un avviso: la regola di incidente degli avvisi che ne dichiara un incidente, subito o quando l'avviso è rimasto aperto, e quell'incidente, descritto come ogni incidente. |
+| **Flussi di lavoro** | Flussi di lavoro attivi attivati quando questo monitor aggiorna il suo stato o apre un incidente o un avviso pubblico. |
+| **Dipendenze** | Monitor a monte da cui dipende questo monitor, segnalando quando uno sta attualmente sopprimendo gli avvisi. |
+| **Manutenzione** | Finestre di manutenzione programmata in corso o imminenti che coprono questo monitor. |
 
 ### Cosa impedisce di avvisare
 
@@ -195,12 +200,14 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | Il monitor apre avvisi, e solo gli incidenti hanno regole di reperibilità. | **Configura gli avvisi di reperibilità** |
 | Una policy di reperibilità non ha regole di escalation. | **Apri policy di reperibilità** |
 | Una policy di reperibilità non raggiunge nessuno in questo momento. | **Apri policy di reperibilità** |
-| Qualcuno che una policy avvisa non è raggiungibile: si è disiscritto, non ha metodi verificati, o non ha regole per la gravità in un progetto senza ripiego. | **Apri prontezza** |
+| Una policy di reperibilità non raggiunge nessuno in questo momento in un livello di escalation successivo. | **Apri policy di reperibilità** |
+| Una policy di reperibilità ha la ripetizione attiva con 0 ripetizioni, quindi si ferma dopo un passaggio. | **Apri policy di reperibilità** |
+| Qualcuno che una policy avvisa non è raggiungibile: si è disiscritto, non ha metodi verificati, riceve notifiche solo dove le sue ultime notifiche non sono state consegnate, o non ha regole per la gravità in un progetto senza ripiego. | **Apri prontezza** |
 | SMS, chiamate, WhatsApp o Telegram sono disattivati nel progetto. | **Apri canali di notifica** |
 | Il progetto non ha più credito per SMS e chiamate (OneUptime Cloud). | **Apri fatturazione** |
 | Il server non può ancora inviare email o SMS, né fare chiamate. | **Apri il Pannello amministratore**, per gli amministratori del server |
 
-Un avviso che una regola di incidente degli avvisi trasforma in un incidente che avvisa qualcuno non è un'interruzione: vengono controllate le policy dell'incidente.
+Un avviso che una regola di incidente degli avvisi trasforma in un incidente che avvisa qualcuno non è un'interruzione: vengono controllate le policy dell'incidente. Né lo è un incidente o un avviso per cui avvisa solo l'episodio aperto dalla sua regola di raggruppamento: vengono controllate le policy dell'episodio.
 
 I proprietari che non ricevono email sono elencati dopo le interruzioni, ciascuno con il motivo e il punto in cui è indicato: qualcuno che non è membro del progetto, un team senza nessun membro del progetto (**Apri team**), o un team di un altro progetto, indicato nei criteri (**Apri criteri**), sul dispositivo di rete che il monitor controlla (**Apri dispositivo di rete**) o da una regola del proprietario (**Apri regole del proprietario**). L'email parte comunque, ai proprietari che raggiunge o ai Proprietari del progetto, quindi non sono interruzioni. Anche lo stato della configurazione li elenca, come punti da correggere.
 

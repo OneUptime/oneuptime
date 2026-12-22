@@ -31,7 +31,7 @@ config.minify = false;
 config.logLevel = "warning";
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 // The Dashboard's locales, which the page fetches for ?lang=.
 const locales = path.join(
@@ -42,7 +42,7 @@ const LOCALE_PATH = /^\/locales\/([a-zA-Z]{2}(?:-[a-zA-Z]{2})?)\.json$/;
 // The Dashboard's own font, so rows and chips are measured as they are drawn.
 const font = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 /*
  * ?theme=dark draws the dialogs as the Dashboard does in dark mode: the class

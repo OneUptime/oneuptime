@@ -67,7 +67,7 @@ Open **Products → Security Events**, under **Security**. Its menu has a sectio
 | **Risk Scoring** | Settings | Whether an entity's risk opens a case, at what risk, and how much each entity matters |
 | **Erasure Requests** | Settings | People erased from Security Events on request, and what each erasure changed |
 
-**Detections**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them. New to Security? [Get Started with Security](/docs/telemetry/security-getting-started) sets it up in two clicks.
+**Detections**, **Playbooks**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them. New to Security? [Get Started with Security](/docs/telemetry/security-getting-started) sets it up in two clicks.
 
 ## Before you begin
 
@@ -130,6 +130,7 @@ Open **Products → Security Events → Events**. The events show within a few s
 | `udm` | Google SecOps (Chronicle) UDM events (`metadata.event_type` and so on) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Google SecOps detections and alerts: SOAR webhooks and the detections stream | `secops-alert`, `detection` |
 | `crowdsec` | CrowdSec's alerts, as its `http` notification plugin sends them (see [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | NeuVector (SUSE Security) JSON webhook and syslog payloads: runtime threats, incidents, violations, CVE scan reports and compliance findings (see [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Any other JSON, read by common field names | None |
 
 Name the format with `?format=`, with the `x-oneuptime-security-event-format` header, or with a top-level `"format"` field. Leave it out, and each event's format is worked out on its own, so one webhook can mix detections with raw events.
@@ -205,7 +206,7 @@ Each kind reaches OneUptime as ordinary logs:
 | CEF, LEEF | The product's syslog, relayed by [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | The firewall's own syslog, relayed by [rsyslog](/docs/telemetry/syslog) |
 | Kubernetes audit logs | The API server's audit log file, read by the collector's `filelog` receiver |
-| Web attacks | A web server's access log, read by the collector's `filelog` receiver |
+| Web attacks | A web server's access log, or HAProxy's, read by the collector's `filelog` receiver |
 
 On **Your logs**, each kind says when it was last found, and **Check a log line** shows what a line you paste becomes, before any arrives. OneUptime reads it as the scans read your logs, with your [trusted proxies](#trusted-proxies) and your access logs' settings, so it names the client the stored event will, and saves nothing.
 
@@ -268,6 +269,7 @@ It is kept as an Informational event, `oneuptime-probe-traffic`, naming the prob
 | Google Workspace | Sign-ins, Google's own findings, admin changes and app grants, and Drive sharing | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | What its firewall blocked, challenged and logged at the edge, as HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | The alerts its notification plugin sends, as Detection Findings, and bans of the addresses you block | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Container runtime alerts and CVE scan reports pushed via JSON webhook, plus container quarantine from playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - The product's own alerts at or above **Open Cases From** (**High and above** unless you choose another level, or **Never**) open [cases](/docs/telemetry/security-cases), grouped by the user, host or address they are about.
 - A connection reads records by the time the product created them, not by the time of the activity they describe. A SIEM rule that runs hourly creates detections long after the events it matched, and they are still imported.
@@ -296,7 +298,7 @@ Events stored before OneUptime 14.0.84 leave the process fields empty and name t
 
 An event names the address a request came from only when the request's sender could not have written it. That address is verified, and it becomes the event's **Principal IP**: detection rules count it, threat intelligence matches it, and a case's **Response Plan** offers to block it. Any other address a request names is claimed: the event keeps it as **Claimed IP**, and nothing counts or blocks it.
 
-- The connection's own address is verified: a server span's `network.peer.address`, or the first field of a web server's access log line. Nobody can write it into a request.
+- The connection's own address is verified: a server span's `network.peer.address`, the first field of a web server's access log line, or the client HAProxy writes first in its own. Nobody can write it into a request.
 - Behind a proxy you trust, the connection's address is the proxy's, and the client is the address the proxy forwarded in `X-Forwarded-For`. Each proxy appends the address it took the connection from, so OneUptime reads the header from the right and takes the first address that is no proxy you trust. What a sender writes in the header lands on its left, and stays a claim.
 - An address a request names about itself is claimed: `client.address`, which instrumentation fills from the left of the header, the rest of `X-Forwarded-For`, and `Forwarded`.
 
@@ -391,6 +393,13 @@ Each line in your format is read field by field: the address that connected from
 
 A Project Owner, Project Admin or Security Admin gives it, and every change is in the project's audit log.
 
+#### HAProxy's own logs
+
+HAProxy's `option httplog` and `option httpslog` lines are read as HAProxy writes them, also behind the syslog header rsyslog adds in `/var/log/haproxy.log`, and need no **Log Format**: a format you gave for your web servers leaves them as they are. Each event names the client, what HAProxy answered and the request, and keeps the frontend, backend and server in `haproxy.frontend_name`, `haproxy.backend_name` and `haproxy.server_name`.
+
+- HAProxy writes the address that connected to it. Behind a load balancer, have HAProxy write the client instead: accept the PROXY protocol from the load balancer (`accept-proxy` on its `bind` line), or set the client from the load balancer's `X-Forwarded-For` with `http-request set-src`, for the load balancer's connections only. Nothing a request carries, such as a header HAProxy captured, is read as the client.
+- The size HAProxy logs counts the headers, so a 200 for a file that holds secrets, such as `/.env`, says nothing of what was sent, and is no event. The access log of the web server behind HAProxy records the size of what it sent.
+
 ### Hidden by a scrub rule
 
 An IP Address scrub rule that redacts or masks your logs or traces hides the address an attack came from before Security Events reads them. The event is still stored, with no address, and wherever it would name the address it says a scrub rule hid it:
@@ -405,7 +414,7 @@ A rule that hashes keeps the address for Security Events, so the event names it,
 
 A detection rule that counts per address should count per `principalIp` or `targetIp`, which name the address behind a hashing rule's token, as the Rule Library's rules do. A format's own address field, such as `openstack.audit.initiator_address` or `asa.src_ip`, holds only an address the log wrote, so it stays empty wherever a scrub rule hid one.
 
-A rule that redacts or masks a user hides them the same way: where the event would name the user, **Principal User** or **Target User** says a scrub rule hid them. Where Security Events reads a user, a rule that hashes keeps the user for it: a request's `enduser.id` or `user.id`, an AI call's user, and a user a log line names, such as a cloud audit log's principal. So the event names the user behind the token, a case about them names the account, and a playbook can act on it as on any other user. What the rule left is in `oneuptime.principal_user_hashed_as` or `oneuptime.target_user_hashed_as`, so you can find the user in your logs and traces, which hold only the token. A token with no user kept for it, such as one made before tokens had a key, stays the event's user: rules count it as one account, and no playbook acts on it.
+A rule that redacts or masks a user hides them the same way: where the event would name the user, **Principal User** or **Target User** says a scrub rule hid them. Where Security Events reads a user, a rule that hashes keeps the user for it: a request's `enduser.id` or `user.id`, an AI call's user, and a user a log line names, such as a cloud audit log's principal. So the event names the user behind the token, a case about them names the account, and a playbook can act on it as on any other user. What the rule left is in `oneuptime.principal_user_hashed_as` or `oneuptime.target_user_hashed_as`, so you can find the user in your logs and traces, which hold only the token. A token with no user kept for it, such as one made before tokens had a key, stays the event's user: rules count it as one account, and no playbook acts on it. A case whose events all had their user hidden says so on its **Response Plan**: in place of suspending the account, it tells you to find it in your identity provider's or your app's own logs, with **Open Scrub Rules**.
 
 The event's panel says so under the user it names in **Principal User** and **Target User**: "Hashed in your logs as" the token, or "Hashed in your traces as" it for a user read from your traces. The token is a link that searches your logs or traces for it, from a day before the event to a day after, in the field the user was read from: a log line's body or one of its attributes, or a span's attribute, such as `user.id` or an AI call's user. That field is in `oneuptime.principal_user_hashed_field` or `oneuptime.target_user_hashed_field`. A user erased on request reads **Erased on request** instead, and the event shows their token: see [Erase a person](#erase-a-person).
 
@@ -511,7 +520,7 @@ Each scheduled run is kept for 90 days. **Run history**, at the end of the line 
 
 The notification **Hunt found security events** names the hunt and its search, how many events its run found and when they arrived, in your time zone and on the clock you chose in [your profile](/docs/introduction/your-account#edit-your-details), and links to the hunt's page on exactly those events: the **Arrived** filter over the day before them, which you can take off to see everything else in that time; no event's own words are in it. Everyone has it by email and push, and chooses its channels under **User Settings → Notification Settings**. Like other routine emails, it can be held back in an [email rollup](/docs/emails/notification-rollup).
 
-To post what hunts find to Slack, Microsoft Teams or Mattermost, add a rule to **Hunt Rules** under **Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**), below the rules that post [security cases](/docs/telemetry/security-cases#post-to-slack-microsoft-teams-and-mattermost-channels). A rule names the channels to post to (and, in Microsoft Teams, the chats) and, if you want, the hunts it is for by **Security Hunt Name**: a name that is, contains, starts with or ends with your text. Each time a scheduled run finds events, it posts the hunt, its search, how many events and when, with a link to them, and none of an event's own words. A hunt rule is set up by a role that may set up security playbooks, such as Project Owner, Project Admin or Security Admin.
+To post what hunts find to Slack, Microsoft Teams, Mattermost or Matrix, add a rule to **Hunt Rules** under **Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**, or **Matrix**), below the rules that post [security cases](/docs/telemetry/security-cases#post-to-slack-microsoft-teams-mattermost-and-matrix-channels). A rule names the channels to post to (and, in Microsoft Teams, the chats) and, if you want, the hunts it is for by **Security Hunt Name**: a name that is, contains, starts with or ends with your text. Each time a scheduled run finds events, it posts the hunt, its search, how many events and when, with a link to them, and none of an event's own words. A hunt rule is set up by a role that may set up security playbooks, such as Project Owner, Project Admin or Security Admin.
 
 ### Keep events on a case
 
@@ -817,7 +826,7 @@ What it does:
 - What that confidence decided is worked out again as if the indicator had none, where nobody set it by hand. A case the match opened takes the most urgent priority its detections give now, the priority people were told about it at is never more urgent than that, and its response targets not met or missed yet move as a change of priority moves them. An alert or incident the match opened takes the severity a match with no confidence gets, the line that announced it says that one, and its reminders and an incident's SLA deadlines follow. Nobody is paged or told again: no on-call policy runs and nothing is posted. A line on the case's timeline, or on the alert's or incident's feed, says it was worked out again for an erasure, never what it was. A case a person opened, or whose priority a person, a playbook or OneUptime AI changed, keeps its priority, and an alert or incident whose severity was changed, or is not the one the confidence gave, keeps its severity.
 - A playbook run or an action of OneUptime AI that waits for approval to act on them is withdrawn, and says why.
 
-Each request shows its status, **Queued**, **Erasing**, **Erased** or **Failed**, and what it changed: the vault entries deleted, the events and cases unnamed and the proposals withdrawn. While it reads **Erasing**, a line under it says how far it has got: taking the person out of cases and events, waiting for those changes to be applied, reading the Detection Findings (which pass, and up to which finding's time), when the final check starts, and the final check itself. Erasing starts two minutes after the request is filed, once every OneUptime server has stopped naming the person, and a request reads **Erased** only when every change has been applied and a last read of the project's Detection Findings finds nothing left to change. That read waits until no detection that read the person's name can still be running, so a request usually reads **Erased** about 15 minutes after it is filed. A project with more Detection Findings than one run can read is read over several runs, each going on where the last one stopped. A request that fails is tried again, and after five attempts it reads **Failed** with the reason, and the project's Owners are emailed. Security Events still refuses to name the person, and filing the request again retries it.
+Each request shows its status, **Queued**, **Erasing**, **Erased** or **Failed**, and what it changed: the vault entries deleted, the events and cases unnamed and the proposals withdrawn. While it reads **Erasing**, a line under it says how far it has got: taking the person out of cases and events, waiting for those changes to be applied, reading the Detection Findings (which pass, and up to which finding's time), when the final check starts, and the final check itself. Erasing starts two minutes after the request is filed, once every OneUptime server has stopped naming the person, and a request reads **Erased** only when every change has been applied and a last read of the project's Detection Findings finds nothing left to change. That read waits until no detection that read the person's name can still be running, so a request usually reads **Erased** about 15 minutes after it is filed. A project with more events or Detection Findings than one run can read is read over several runs, each going on where the last one stopped. A request that fails is tried again, and after five attempts it reads **Failed** with the reason, and the project's Owners are emailed. Security Events still refuses to name the person, and filing the request again retries it.
 
 What it leaves:
 

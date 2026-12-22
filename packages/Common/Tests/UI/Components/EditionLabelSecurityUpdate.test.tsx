@@ -128,6 +128,10 @@ const status: (overrides?: Partial<UpdateStatus>) => UpdateStatus = (
     latestVersionPublishedAt: "2026-10-20T00:00:00.000Z",
     isUpdateAvailable: true,
     isMajorUpgrade: false,
+    breakingChanges: [],
+    breakingChangeCount: 0,
+    areBreakingChangesKnown: false,
+    newerReleaseSince: null,
     recommendedVersion: "14.0.80",
     advisories: [
       {

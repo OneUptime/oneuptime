@@ -86,14 +86,8 @@ const EVENT_OTHER_TYPES: Array<string> = [
   "Service",
 ];
 
-// A template holds these five besides monitors.
-const TEMPLATE_OTHER_TYPES: Array<string> = [
-  "Host",
-  "KubernetesCluster",
-  "DockerHost",
-  "PodmanHost",
-  "Service",
-];
+// A template holds every non-monitor resource an event can affect.
+const TEMPLATE_OTHER_TYPES: Array<string> = [...EVENT_OTHER_TYPES];
 
 const TEMPLATE_STATUS_DESCRIPTION: string =
   "The status the event's monitors change to while it is ongoing, including monitors picked when it is scheduled.";
@@ -739,7 +733,7 @@ describe("the split's copy, in every language", () => {
     "No other resources affected by this maintenance event.",
     "Status of the monitors will not be changed when this maintenance event starts.",
     "Search and attach the monitors that events created from this template should pre-populate.",
-    "Search and attach hosts, Kubernetes clusters, Docker hosts, or services that events created from this template should pre-populate.",
+    "Hosts, clusters, databases, cloud resources, network sites and other resources pre-populated on events from this template.",
     TEMPLATE_STATUS_DESCRIPTION,
   ];
 

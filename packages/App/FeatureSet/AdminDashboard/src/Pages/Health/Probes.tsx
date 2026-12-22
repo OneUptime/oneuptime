@@ -1,106 +1,37 @@
-import AdminModelAPI from "../../Utils/ModelAPI";
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
+import { FleetCard } from "./Fleet";
 import HealthPage from "./HealthPage";
-import GlobalProbeStatusElement from "../../Components/Probe/GlobalProbeStatus";
+import ProbeReplicas from "./ProbeReplicas";
+import GlobalProbeRecentProblems from "../../Components/Probe/GlobalProbeRecentProblems";
 import Route from "Common/Types/API/Route";
-import IsNull from "Common/Types/BaseDatabase/IsNull";
-import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
-import ProbeElement from "Common/UI/Components/Probe/Probe";
-import FieldType from "Common/UI/Components/Types/FieldType";
-import Probe from "Common/Models/DatabaseModels/Probe";
 import React, { FunctionComponent, ReactElement } from "react";
-import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
-import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
+/*
+ * ONEUPTIME HEALTH > GLOBAL PROBES (#13563): whether the global probes and
+ * global Runners are all right, on one page, on every edition.
+ *
+ *   - First the fleet (FleetCard, #12966): how many of each are connected,
+ *     behind or on another release, then a row for each with its status,
+ *     release, replicas, load and the findings that name it.
+ *   - Then each probe's copies, what is wrong with each, and what each
+ *     reported (ProbeReplicas, #12791, #12956).
+ *   - Then what went wrong on each in the last 24 hours, and the settings
+ *     each started with (GlobalProbeRecentProblems, #12964).
+ *
+ * The fleet was a page of its own, beside a table of the global probes
+ * whose name, status and release its rows already said. They are one page
+ * now: /admin/health/fleet opens this one.
+ */
 const HealthProbes: FunctionComponent = (): ReactElement => {
   return (
     <HealthPage
       title="Global Probes"
       currentRoute={RouteMap[PageMap.HEALTH_PROBES] as Route}
     >
-      {/* Global probes — read straight from the Probe model, no new backend needed. */}
-      <ModelTable<Probe>
-        modelType={Probe}
-        modelAPI={AdminModelAPI}
-        id="admin-health-probes-table"
-        name="Health > Probes"
-        isDeleteable={false}
-        isEditable={false}
-        isCreateable={false}
-        isViewable={false}
-        query={{
-          projectId: new IsNull(),
-          isGlobalProbe: true,
-        }}
-        cardProps={{
-          title: "Global probes",
-          description:
-            "Probes that run monitoring checks for this instance, and whether they are currently reporting in.",
-        }}
-        noItemsMessage="No global probes have been configured."
-        showRefreshButton={true}
-        selectMoreFields={{
-          lastAlive: true,
-          // Whether it is behind, and how far (GlobalProbeStatus).
-          checksLateSince: true,
-          checksLastLateAt: true,
-          checksLastLateDueAt: true,
-          devicePollsLateSince: true,
-          devicePollsLastLateAt: true,
-          devicePollsLastLateDueAt: true,
-        }}
-        filters={[
-          {
-            field: {
-              name: true,
-            },
-            title: "Name",
-            type: FieldType.Text,
-          },
-        ]}
-        columns={[
-          {
-            field: {
-              name: true,
-            },
-            title: "Name",
-            type: FieldType.Text,
-            // A mark beside the name: the name reads its own way, the cell the page's.
-            getLineText: drawsItsOwnLines,
-            getElement: (item: Probe): ReactElement => {
-              return <ProbeElement probe={item} />;
-            },
-          },
-          {
-            field: {
-              lastAlive: true,
-            },
-            title: "Status",
-            type: FieldType.Text,
-            // Connected, Behind by how far - its monitors checked late (#9488) - or Disconnected.
-            getElement: (item: Probe): ReactElement => {
-              return <GlobalProbeStatusElement probe={item} />;
-            },
-          },
-          {
-            field: {
-              probeVersion: true,
-            },
-            title: "Version",
-            type: FieldType.Text,
-            hideOnMobile: true,
-            getElement: (item: Probe): ReactElement => {
-              return (
-                <span>
-                  {item["probeVersion"]?.toString() || <TableEmptyValue />}
-                </span>
-              );
-            },
-          },
-        ]}
-        userPreferencesKey="admin-health-probes-table"
-      />
+      <FleetCard />
+      <ProbeReplicas />
+      <GlobalProbeRecentProblems />
     </HealthPage>
   );
 };

@@ -101,6 +101,14 @@ const MESSAGES: Record<OnCallPolicyRunWaitReason, string> = {
     isWaitingForWorkingHours: false,
     isWaitingForOneUptimeAI: true,
   }),
+  // Reached nobody in a schedule's off hours (#12654).
+  [OnCallPolicyRunWaitReason.OnCallHours]: getOnCallPolicyRunWaitingMessage({
+    pagingStartsAt: PAGING_STARTS_AT,
+    timezone: "Europe/Copenhagen",
+    now: NOW,
+    isWaitingForWorkingHours: false,
+    isWaitingForOnCallHours: true,
+  }),
   [OnCallPolicyRunWaitReason.Other]: getOnCallPolicyRunWaitingMessage({
     pagingStartsAt: PAGING_STARTS_AT,
     timezone: "Asia/Tehran",
@@ -297,10 +305,12 @@ describe.each(LANGUAGES)(
             MESSAGES[reason],
             "Waiting for working hours",
             "Waiting for OneUptime AI. ",
+            "Waiting for on-call hours",
             "Paging starts",
             "unless it resolves this",
             "(Europe/London)",
             "(Asia/Tehran)",
+            "(Europe/Copenhagen)",
           ]) {
             expect([reason, english, text.includes(english)]).toEqual([
               reason,

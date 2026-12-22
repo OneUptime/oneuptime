@@ -488,12 +488,14 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     );
 
     // When each run was triggered and how it stands begin inside the card.
-    const card: Box = await boxOf(page.getByTestId("card"));
     const headers: Locator = page.locator("table thead th");
+    const [card, ...checkedHeaders] = (await boxesInOneFrame([
+      page.getByTestId("card"),
+      headers.filter({ hasText: "Triggered at" }),
+      headers.filter({ hasText: "Status" }),
+    ])) as [FrameBox, ...Array<FrameBox>];
 
-    for (const name of ["Triggered at", "Status"]) {
-      const header: Box = await boxOf(headers.filter({ hasText: name }));
-
+    for (const header of checkedHeaders) {
       expect(header.x).toBeLessThan(card.x + card.width);
     }
 
@@ -596,10 +598,12 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     await expect(page.locator("table")).toHaveCount(0);
 
     const name: Locator = longWorkflowLine(page);
-    const [nameBox, card] = (await boxesInOneFrame([
+    const [nameBox, card, policyName, title] = (await boxesInOneFrame([
       name,
       page.getByTestId("card"),
-    ])) as [FrameBox, FrameBox];
+      page.getByRole("link", { name: LONG_POLICY_NAME, exact: true }),
+      page.getByRole("link", { name: LONG_INCIDENT_TITLE, exact: true }),
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(nameBox.height).toBeGreaterThan(24);
     expect(nameBox.x).toBeGreaterThanOrEqual(card.x);
@@ -608,10 +612,6 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     );
 
     // A policy's long name wraps inside the card as well.
-    const policyName: Box = await boxOf(
-      page.getByRole("link", { name: LONG_POLICY_NAME, exact: true }),
-    );
-
     expect(policyName.height).toBeGreaterThan(24);
     expect(policyName.x).toBeGreaterThanOrEqual(card.x);
     expect(policyName.x + policyName.width).toBeLessThanOrEqual(
@@ -619,10 +619,6 @@ test.describe("On-call logs: direct pages among a policy's runs", () => {
     );
 
     // And so does an incident's long title.
-    const title: Box = await boxOf(
-      page.getByRole("link", { name: LONG_INCIDENT_TITLE, exact: true }),
-    );
-
     expect(title.height).toBeGreaterThan(24);
     expect(title.x).toBeGreaterThanOrEqual(card.x);
     expect(title.x + title.width).toBeLessThanOrEqual(

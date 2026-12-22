@@ -5,6 +5,8 @@ import DellPowerStorePlatform from "./Dell/PowerStore/PowerStorePlatform";
 import NetAppOntapPlatform from "./NetApp/ONTAP/OntapPlatform";
 import DellPowerMaxPlatform from "./Dell/PowerMax/PowerMaxPlatform";
 import DellPowerScalePlatform from "./Dell/PowerScale/PowerScalePlatform";
+import HpeWsapiPlatform from "./HPE/Wsapi/HpeWsapiPlatform";
+import HpeNimblePlatform from "./HPE/Nimble/HpeNimblePlatform";
 
 /*
  * Every storage platform OneUptime ships: a new one is its folder beside
@@ -24,4 +26,6 @@ export const BUILT_IN_STORAGE_ARRAY_PLATFORMS: ReadonlyArray<StorageArrayPlatfor
     NetAppOntapPlatform,
     DellPowerMaxPlatform,
     DellPowerScalePlatform,
+    HpeWsapiPlatform,
+    HpeNimblePlatform,
   ];

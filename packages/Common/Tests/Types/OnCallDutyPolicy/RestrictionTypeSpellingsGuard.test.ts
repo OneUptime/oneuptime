@@ -57,12 +57,6 @@ const SCHEMA_MIGRATIONS_FOLDER: string =
 const NAMES_IT_BECAUSE: Record<string, string> = {
   "packages/Common/Types/OnCallDutyPolicy/RestrictionTimes.ts":
     "the compatibility layer: the key, read on write and in stored rows, sent in answers while RESTRICTION_TYPE_KEYS_IN_ANSWERS holds it, and the deprecated accessor",
-  "packages/Common/Server/Services/OnCallDutyPolicyScheduleLayerService.ts":
-    "reads a write's two spellings to tell which one a client that read both changed",
-  "packages/App/FeatureSet/Workers/DataMigrations/RepairScheduleLayerRestrictionTypes.ts":
-    "#11269's one-off repair reads what the engine read before it: the older key alone",
-  "packages/App/FeatureSet/APIReference/Service/DataTypeDetail.ts":
-    "the API reference says the older spelling is read, and deprecated in answers",
   "Scripts/TerraformProvider/Core/DocumentationGenerator.ts":
     "the provider's guide, whose examples write restrictionType since #11514: it says to write restictionType on a server before 18.0.0, and that a configuration written with it keeps applying",
   "Scripts/TerraformProvider/Core/MonitorStepsActiveHoursCases.ts":

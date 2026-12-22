@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../theme";
-import { spacing, typography } from "../../theme/tokens";
+import { radius, spacing, typography } from "../../theme/tokens";
 import { formatRelativeTime } from "../../utils/date";
 import { rgbToHex } from "../../utils/color";
 import { toPlainText } from "../../utils/text";
@@ -75,80 +75,48 @@ export function CaseAiSection({
   const triaged: boolean = Boolean(term) || Boolean(summary) || Boolean(folded);
   const triagedWhen: string = triagedAt ? formatRelativeTime(triagedAt) : "";
 
-  return (
-    <ResponseSection
-      title="OneUptime AI"
-      iconName="sparkles-outline"
-      testID="case-ai-section"
-    >
-      {!triaged ? (
+  if (!triaged) {
+    return (
+      <View
+        testID="case-ai-section"
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: spacing.sm,
+          paddingHorizontal: spacing.md,
+          paddingVertical: spacing.sm + 2,
+          marginBottom: spacing.xl,
+          borderRadius: radius.md,
+          borderWidth: 1,
+          borderColor: theme.colors.borderSubtle,
+          backgroundColor: theme.colors.backgroundElevated,
+        }}
+      >
+        <Ionicons
+          name="sparkles-outline"
+          size={15}
+          color={theme.colors.textTertiary}
+        />
         <Text
           testID="case-ai-not-triaged"
           style={{
-            ...typography.subhead,
+            ...typography.footnote,
+            flex: 1,
             color: theme.colors.textTertiary,
           }}
         >
           OneUptime AI has not triaged this case.
         </Text>
-      ) : (
-        <View style={{ gap: spacing.md }}>
-          {term ? (
-            <View style={{ gap: spacing.xs }}>
-              <View
-                style={{
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  gap: spacing.sm,
-                }}
-              >
-                <StatusPill
-                  testID="case-ai-verdict"
-                  label={term.verdict}
-                  tone={AI_TONES[term.tone]}
-                />
-                {triagedWhen && triagedWhen !== "—" ? (
-                  <Text
-                    style={{
-                      ...typography.footnote,
-                      color: theme.colors.textTertiary,
-                    }}
-                  >
-                    {`Triaged ${triagedWhen}`}
-                  </Text>
-                ) : null}
-              </View>
-              {summary ? null : (
-                <Text
-                  testID="case-ai-verdict-description"
-                  style={{
-                    ...typography.subhead,
-                    color: theme.colors.textSecondary,
-                  }}
-                >
-                  {term.description}
-                </Text>
-              )}
-            </View>
-          ) : null}
-          {promptInjectionSuspected ? (
-            <Banner
-              testID="case-ai-injection-warning"
-              tone="warning"
-              icon="warning-outline"
-              title="Text in this case reads like instructions to an AI"
-              message="OneUptime AI treated it as data and leaves the call to you."
-            />
-          ) : null}
-          {summary ? (
-            <View testID="case-ai-summary">
-              <MarkdownContent content={summary} />
-            </View>
-          ) : null}
-          {suggestedPriority ? (
+      </View>
+    );
+  }
+
+  return (
+    <ResponseSection title="OneUptime AI" testID="case-ai-section">
+      <View style={{ gap: spacing.md }}>
+        {term ? (
+          <View style={{ gap: spacing.xs }}>
             <View
-              testID="case-ai-suggested-priority"
               style={{
                 flexDirection: "row",
                 flexWrap: "wrap",
@@ -156,88 +124,140 @@ export function CaseAiSection({
                 gap: spacing.sm,
               }}
             >
-              <Ionicons
-                name="flag"
-                size={14}
-                color={
-                  suggestedPriority.color
-                    ? rgbToHex(suggestedPriority.color)
-                    : theme.colors.textSecondary
-                }
+              <StatusPill
+                testID="case-ai-verdict"
+                label={term.verdict}
+                tone={AI_TONES[term.tone]}
               />
+              {triagedWhen && triagedWhen !== "—" ? (
+                <Text
+                  style={{
+                    ...typography.footnote,
+                    color: theme.colors.textTertiary,
+                  }}
+                >
+                  {`Triaged ${triagedWhen}`}
+                </Text>
+              ) : null}
+            </View>
+            {summary ? null : (
+              <Text
+                testID="case-ai-verdict-description"
+                style={{
+                  ...typography.subhead,
+                  color: theme.colors.textSecondary,
+                }}
+              >
+                {term.description}
+              </Text>
+            )}
+          </View>
+        ) : null}
+        {promptInjectionSuspected ? (
+          <Banner
+            testID="case-ai-injection-warning"
+            tone="warning"
+            icon="warning-outline"
+            title="Text in this case reads like instructions to an AI"
+            message="OneUptime AI treated it as data and leaves the call to you."
+          />
+        ) : null}
+        {summary ? (
+          <View testID="case-ai-summary">
+            <MarkdownContent content={summary} />
+          </View>
+        ) : null}
+        {suggestedPriority ? (
+          <View
+            testID="case-ai-suggested-priority"
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              alignItems: "center",
+              gap: spacing.sm,
+            }}
+          >
+            <Ionicons
+              name="flag"
+              size={14}
+              color={
+                suggestedPriority.color
+                  ? rgbToHex(suggestedPriority.color)
+                  : theme.colors.textSecondary
+              }
+            />
+            <Text
+              style={{
+                ...typography.subhead,
+                flex: 1,
+                minWidth: 160,
+                color: theme.colors.textPrimary,
+              }}
+            >
+              {`Suggests ${toPlainText(suggestedPriority.name)} priority`}
+            </Text>
+            <GradientButton
+              testID="case-ai-set-priority"
+              label={`Set to ${toPlainText(suggestedPriority.name)}`}
+              variant="tonal"
+              size="sm"
+              disabled={busy}
+              onPress={onSetSuggestedPriority}
+              style={{ minHeight: 44 }}
+            />
+          </View>
+        ) : null}
+        {folded ? (
+          <View style={{ gap: spacing.sm }}>
+            <Pressable
+              testID="case-ai-report-toggle"
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showReport }}
+              aria-expanded={showReport}
+              onPress={(): void => {
+                setShowReport(!showReport);
+              }}
+              hitSlop={6}
+              style={({ pressed }: { pressed: boolean }): ViewStyle => {
+                return {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: spacing.xs,
+                  minHeight: 44,
+                  alignSelf: "flex-start",
+                  opacity: pressed ? 0.7 : 1,
+                };
+              }}
+            >
               <Text
                 style={{
                   ...typography.subhead,
-                  flex: 1,
-                  minWidth: 160,
-                  color: theme.colors.textPrimary,
+                  fontWeight: "600",
+                  color: theme.colors.actionPrimary,
                 }}
               >
-                {`Suggests ${toPlainText(suggestedPriority.name)} priority`}
+                {summary
+                  ? showReport
+                    ? "Hide the full report"
+                    : "Read the full report"
+                  : showReport
+                    ? "Hide the report"
+                    : "Read the report"}
               </Text>
-              <GradientButton
-                testID="case-ai-set-priority"
-                label={`Set to ${toPlainText(suggestedPriority.name)}`}
-                variant="tonal"
-                size="sm"
-                disabled={busy}
-                onPress={onSetSuggestedPriority}
-                style={{ minHeight: 44 }}
+              <Ionicons
+                name={showReport ? "chevron-up" : "chevron-down"}
+                size={16}
+                color={theme.colors.actionPrimary}
               />
-            </View>
-          ) : null}
-          {folded ? (
-            <View style={{ gap: spacing.sm }}>
-              <Pressable
-                testID="case-ai-report-toggle"
-                accessibilityRole="button"
-                accessibilityState={{ expanded: showReport }}
-                aria-expanded={showReport}
-                onPress={(): void => {
-                  setShowReport(!showReport);
-                }}
-                hitSlop={6}
-                style={({ pressed }: { pressed: boolean }): ViewStyle => {
-                  return {
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: spacing.xs,
-                    minHeight: 44,
-                    alignSelf: "flex-start",
-                    opacity: pressed ? 0.7 : 1,
-                  };
-                }}
-              >
-                <Text
-                  style={{
-                    ...typography.subhead,
-                    fontWeight: "600",
-                    color: theme.colors.actionPrimary,
-                  }}
-                >
-                  {summary
-                    ? showReport
-                      ? "Hide the full report"
-                      : "Read the full report"
-                    : showReport
-                      ? "Hide the report"
-                      : "Read the report"}
-                </Text>
-                <Ionicons
-                  name={showReport ? "chevron-up" : "chevron-down"}
-                  size={16}
-                  color={theme.colors.actionPrimary}
-                />
-              </Pressable>
-              {showReport ? (
-                <View testID="case-ai-report">
-                  <MarkdownContent content={folded} />
-                </View>
-              ) : null}
-            </View>
-          ) : null}
-        </View>
-      )}
+            </Pressable>
+            {showReport ? (
+              <View testID="case-ai-report">
+                <MarkdownContent content={folded} />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
     </ResponseSection>
   );
 }
@@ -253,18 +273,20 @@ export function CaseEntitiesSection({
   entities: Array<SecurityEntity>;
 }): React.JSX.Element | null {
   const { theme } = useTheme();
+  const [expanded, setExpanded] = useState<boolean>(false);
 
   if (entities.length === 0) {
     return null;
   }
 
-  const shown: Array<SecurityEntity> = entities.slice(0, CASE_ENTITY_LIMIT);
-  const more: number = entities.length - shown.length;
+  const hasOverflow: boolean = entities.length > CASE_ENTITY_LIMIT;
+  const shown: Array<SecurityEntity> =
+    hasOverflow && !expanded ? entities.slice(0, CASE_ENTITY_LIMIT) : entities;
+  const more: number = entities.length - CASE_ENTITY_LIMIT;
 
   return (
     <ResponseSection
       title="Entities"
-      iconName="locate-outline"
       count={entities.length}
       testID="case-entities-section"
     >
@@ -310,19 +332,47 @@ export function CaseEntitiesSection({
             </View>
           );
         }),
-        ...(more > 0
+        ...(hasOverflow
           ? [
-              <Text
+              <Pressable
                 key="more"
                 testID="case-entities-more"
-                style={{
-                  ...typography.footnote,
-                  color: theme.colors.textSecondary,
-                  paddingVertical: spacing.md,
+                accessibilityRole="button"
+                accessibilityState={{ expanded }}
+                aria-expanded={expanded}
+                onPress={(): void => {
+                  setExpanded((prev: boolean): boolean => {
+                    return !prev;
+                  });
+                }}
+                style={({ pressed }: { pressed: boolean }): ViewStyle => {
+                  return {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    minHeight: 44,
+                    paddingVertical: spacing.sm,
+                    opacity: pressed ? 0.65 : 1,
+                  };
                 }}
               >
-                {`And ${more} more.`}
-              </Text>,
+                <Text
+                  style={{
+                    ...typography.subhead,
+                    fontWeight: "600",
+                    color: theme.colors.actionPrimary,
+                  }}
+                >
+                  {expanded
+                    ? "Show fewer entities"
+                    : `And ${more} more. Show all ${entities.length}`}
+                </Text>
+                <Ionicons
+                  name={expanded ? "chevron-up" : "chevron-down"}
+                  size={16}
+                  color={theme.colors.actionPrimary}
+                />
+              </Pressable>,
             ]
           : []),
       ]}

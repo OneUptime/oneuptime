@@ -100,7 +100,7 @@ Status Page SCIM allows identity providers to provision and deprovision Status P
 1. **Navigate to Status Page Settings**
 
    - Open **Status Pages** and select your status page
-   - Navigate to **Security** > **SCIM**
+   - Navigate to **Advanced** > **Access & Security** and open the **SCIM** tab
 
 2. **Configure SCIM Settings**
 

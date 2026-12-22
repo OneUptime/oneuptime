@@ -5,6 +5,7 @@ import { MonitorStepLogMonitorUtil } from "../../../Types/Monitor/MonitorStepLog
 import { MonitorStepTraceMonitorUtil } from "../../../Types/Monitor/MonitorStepTraceMonitor";
 import { MonitorStepMetricMonitorUtil } from "../../../Types/Monitor/MonitorStepMetricMonitor";
 import { MonitorStepExceptionMonitorUtil } from "../../../Types/Monitor/MonitorStepExceptionMonitor";
+import { MonitorStepProfileMonitorUtil } from "../../../Types/Monitor/MonitorStepProfileMonitor";
 
 /*
  * Regression coverage for the "log monitors do not work" bug: a telemetry
@@ -46,6 +47,7 @@ describe("MonitorStep.getDefaultMonitorStep telemetry sub-config seeding", () =>
       expect(step.data?.traceMonitor).toBeUndefined();
       expect(step.data?.metricMonitor).toBeUndefined();
       expect(step.data?.exceptionMonitor).toBeUndefined();
+      expect(step.data?.profileMonitor).toBeUndefined();
     });
 
     test("Traces monitor seeds traceMonitor equal to its util default", () => {
@@ -61,6 +63,7 @@ describe("MonitorStep.getDefaultMonitorStep telemetry sub-config seeding", () =>
       expect(step.data?.logMonitor).toBeUndefined();
       expect(step.data?.metricMonitor).toBeUndefined();
       expect(step.data?.exceptionMonitor).toBeUndefined();
+      expect(step.data?.profileMonitor).toBeUndefined();
     });
 
     test("Metrics monitor seeds metricMonitor equal to its util default", () => {
@@ -76,6 +79,7 @@ describe("MonitorStep.getDefaultMonitorStep telemetry sub-config seeding", () =>
       expect(step.data?.logMonitor).toBeUndefined();
       expect(step.data?.traceMonitor).toBeUndefined();
       expect(step.data?.exceptionMonitor).toBeUndefined();
+      expect(step.data?.profileMonitor).toBeUndefined();
     });
 
     test("Exceptions monitor seeds exceptionMonitor equal to its util default", () => {
@@ -90,16 +94,36 @@ describe("MonitorStep.getDefaultMonitorStep telemetry sub-config seeding", () =>
       expect(step.data?.logMonitor).toBeUndefined();
       expect(step.data?.traceMonitor).toBeUndefined();
       expect(step.data?.metricMonitor).toBeUndefined();
+      expect(step.data?.profileMonitor).toBeUndefined();
+    });
+
+    test("Profiles monitor seeds profileMonitor equal to its util default", () => {
+      const step: MonitorStep = MonitorStep.getDefaultMonitorStep(
+        buildArgs(MonitorType.Profiles),
+      );
+
+      expect(step.data?.profileMonitor).toBeDefined();
+      expect(step.data?.profileMonitor).toEqual(
+        MonitorStepProfileMonitorUtil.getDefault(),
+      );
+      expect(step.data?.profileMonitor?.lastXSecondsOfProfiles).toBeGreaterThan(
+        0,
+      );
+      expect(step.data?.logMonitor).toBeUndefined();
+      expect(step.data?.traceMonitor).toBeUndefined();
+      expect(step.data?.metricMonitor).toBeUndefined();
+      expect(step.data?.exceptionMonitor).toBeUndefined();
     });
   });
 
   describe("does not seed a telemetry sub-config for other types", () => {
     /*
-     * Only the four telemetry types offered by the Telemetry picker are
-     * seeded here. Infra metric monitors (Kubernetes/Docker/Host/...) carry
-     * their own sub-config from templates, and non-telemetry monitors have
-     * no telemetry sub-config at all — none must get a logMonitor/traceMonitor
-     * /metricMonitor/exceptionMonitor from the generic default step.
+     * Only the telemetry types offered by the Telemetry picker are seeded
+     * here. Infra metric monitors (Kubernetes/Docker/Host/...) carry their
+     * own sub-config from templates, and non-telemetry monitors have no
+     * telemetry sub-config at all — none must get a logMonitor/traceMonitor
+     * /metricMonitor/exceptionMonitor/profileMonitor from the generic
+     * default step.
      */
     const nonSeededTypes: Array<MonitorType> = [
       MonitorType.Ping,
@@ -115,7 +139,6 @@ describe("MonitorStep.getDefaultMonitorStep telemetry sub-config seeding", () =>
       MonitorType.SQLQuery,
       MonitorType.Database,
       MonitorType.Manual,
-      MonitorType.Profiles,
       MonitorType.Kubernetes,
       MonitorType.Docker,
       MonitorType.Host,
@@ -141,6 +164,7 @@ describe("MonitorStep.getDefaultMonitorStep telemetry sub-config seeding", () =>
         expect(step.data?.traceMonitor).toBeUndefined();
         expect(step.data?.metricMonitor).toBeUndefined();
         expect(step.data?.exceptionMonitor).toBeUndefined();
+        expect(step.data?.profileMonitor).toBeUndefined();
       },
     );
   });

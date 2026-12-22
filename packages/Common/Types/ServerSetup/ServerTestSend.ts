@@ -33,7 +33,11 @@ import ServerSetUpProblem, {
  *                 OneUptime's words, with what to check, and what the
  *                 provider said beside them, folded under Details in the
  *                 dialog (#7268);
- *   - not-set-up  nothing went out: what the settings are missing.
+ *   - not-set-up  nothing went out: what the settings are missing;
+ *   - undelivered the provider took it, and then said it was not
+ *                 delivered, and why: a test SMS, whose end Twilio is
+ *                 asked for (#12936). A test SMS Twilio said was delivered
+ *                 is accepted, and says delivered (isDelivered).
  *
  * Pure, with no Node or browser APIs: the Notification service, the Admin
  * Dashboard and their tests read it.
@@ -43,6 +47,8 @@ export enum ServerTestSendResult {
   Accepted = "accepted",
   Refused = "refused",
   NotSetUp = "not-set-up",
+  // Taken, and then not delivered: a test SMS, as Twilio said (#12936).
+  Undelivered = "undelivered",
 }
 
 // Where the Notification service takes a test send: /api/notification/server-test/<channel>.
@@ -78,6 +84,11 @@ export interface ServerTestSendAnswer {
    * by an older server, and for what is drawn as it came.
    */
   messageWords?: ServerSetUpProblemWords | undefined;
+  /*
+   * The provider said it was delivered (#12936): a test SMS, accepted.
+   * Left out otherwise, and by an older server.
+   */
+  isDelivered?: boolean | undefined;
 }
 
 /*
@@ -123,10 +134,12 @@ export const SERVER_TEST_SEND_WORDS: {
   phoneNumber: string;
   emailAccepted: string;
   smsAccepted: string;
+  smsDelivered: string;
   callAccepted: string;
   pushAccepted: string;
   emailRefused: string;
   smsRefused: string;
+  smsUndelivered: string;
   callRefused: string;
   pushRefused: string;
   notSetUp: string;
@@ -142,6 +155,10 @@ export const SERVER_TEST_SEND_WORDS: {
   ),
   smsAccepted: translationKey(
     "{{sentThrough}} accepted the test SMS to {{to}}.",
+  ),
+  // Twilio said so within the test's wait (#12936).
+  smsDelivered: translationKey(
+    "{{sentThrough}} delivered the test SMS to {{to}}.",
   ),
   callAccepted: translationKey(
     "{{sentThrough}} accepted the test call to {{to}}.",
@@ -161,6 +178,14 @@ export const SERVER_TEST_SEND_WORDS: {
   ),
   smsRefused: translationKey(
     "{{sentThrough}} did not take the test SMS to {{to}}. Check the server's call and SMS settings, then send the test again.",
+  ),
+  /*
+   * Taken, and not delivered (#12936): why is the details - Twilio's code
+   * in OneUptime's words - which may be the sending number's or the
+   * phone's.
+   */
+  smsUndelivered: translationKey(
+    "{{sentThrough}} took the test SMS to {{to}}, but could not deliver it. The details say why.",
   ),
   callRefused: translationKey(
     "{{sentThrough}} did not place the test call to {{to}}. Check the server's call and SMS settings, then send the test again.",
@@ -218,6 +243,14 @@ export const getServerTestSendSentence: (
         };
       }
 
+      // Delivered, as Twilio said within the test's wait (#12936).
+      if (answer.channel === ServerSendingChannel.SMS && answer.isDelivered) {
+        return {
+          template: SERVER_TEST_SEND_WORDS.smsDelivered,
+          values: { sentThrough: sentThrough, to: answer.to },
+        };
+      }
+
       return {
         template:
           answer.channel === ServerSendingChannel.SMS
@@ -243,6 +276,13 @@ export const getServerTestSendSentence: (
             : answer.channel === ServerSendingChannel.Call
               ? SERVER_TEST_SEND_WORDS.callRefused
               : SERVER_TEST_SEND_WORDS.emailRefused,
+        values: { sentThrough: sentThrough, to: answer.to },
+        ...(answer.message ? { details: answer.message } : {}),
+      };
+    // Taken, and not delivered (#12936): why, under Details.
+    case ServerTestSendResult.Undelivered:
+      return {
+        template: SERVER_TEST_SEND_WORDS.smsUndelivered,
         values: { sentThrough: sentThrough, to: answer.to },
         ...(answer.message ? { details: answer.message } : {}),
       };
@@ -304,6 +344,14 @@ export const parseServerTestSendAnswer: (
 
   if (messageWords) {
     answer.messageWords = messageWords;
+  }
+
+  // Delivered (#12936): only of a test that was accepted.
+  if (
+    answer.result === ServerTestSendResult.Accepted &&
+    row["isDelivered"] === true
+  ) {
+    answer.isDelivered = true;
   }
 
   return answer;

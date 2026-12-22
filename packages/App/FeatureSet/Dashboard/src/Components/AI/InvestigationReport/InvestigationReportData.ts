@@ -647,11 +647,12 @@ export function clipText(text: string, maxLength: number): string {
 /*
  * What the incident/alert header shows for a completed report: the AI TL;DR
  * when there is one, otherwise the report's own Summary as plain text. Null
- * when there is neither.
+ * when there is neither. Only the report's Summary is read, so the header's
+ * own read, which is sent no more of the report (#12512), passes just that.
  */
 export function getInvestigationReportSummaryText(data: {
   analysisTldr: string | null | undefined;
-  report: ParsedInvestigationReport | null | undefined;
+  report: Pick<ParsedInvestigationReport, "summary"> | null | undefined;
 }): string | null {
   const tldr: string =
     typeof data.analysisTldr === "string"

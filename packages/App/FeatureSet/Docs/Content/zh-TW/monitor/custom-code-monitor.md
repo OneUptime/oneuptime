@@ -224,7 +224,7 @@ return {
 | 名稱 | 說明 |
 | --- | --- |
 | `axios` | 以 Promise 為基礎的 HTTP 用戶端：可以呼叫 `axios(...)`，或 `axios.get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`request` 和 `create`。請求和回應的大小有上限（各 10 MB），不跟隨重新導向，也不使用探測器的 Proxy。 |
-| `crypto` | `createHash` 和 `createHmac`（先呼叫一次 `update()`，再呼叫 `digest()`）、`randomBytes`、`randomInt` 和 `randomUUID`。它不是 Node.js 的 `crypto` 模組：沒有加密演算法和簽章。 |
+| `crypto` | `createHash` 和 `createHmac`（每段資料呼叫一次 `update()`，再呼叫 `digest()`）、`randomBytes`、`randomInt` 和 `randomUUID`。它不是 Node.js 的 `crypto` 模組：沒有加密演算法和簽章。 |
 | `http`、`https` | 只有它們的 `Agent` 類別，用來傳給 `axios`，例如 `httpsAgent: new https.Agent({ rejectUnauthorized: false })`。沒有 `request` 或 `get`。 |
 | `console.log` | 記錄用於除錯的資料。只有 `console.log`，沒有 `console.error` 等其他方法。 |
 | `oneuptime.captureMetric` | 記錄自訂指標。請參閱[自訂指標](#自訂指標)。 |

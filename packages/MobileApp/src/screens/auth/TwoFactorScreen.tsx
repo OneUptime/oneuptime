@@ -1,8 +1,12 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Pressable, View, type ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { spacing, useTheme } from "../../theme";
 import { useAuth } from "../../hooks/useAuth";
+import {
+  usePasskeyAuthSession,
+  type PasskeyRunContext,
+} from "../../hooks/usePasskeyAuthSession";
 import { LoginResponse, TwoFactorMethod } from "../../api/auth";
 import { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useNavigation } from "@react-navigation/native";
@@ -90,19 +94,14 @@ export default function TwoFactorScreen(): React.JSX.Element {
     },
   );
 
-  const [passkeyProgress, setPasskeyProgress] =
-    useState<PasskeyProgress | null>(null);
-  const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null);
-  const [passkeyError, setPasskeyError] = useState<string | null>(null);
-  const passkeyAttempt: React.MutableRefObject<AbortController | null> =
-    useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    return (): void => {
-      passkeyAttempt.current?.abort();
-      passkeyAttempt.current = null;
-    };
-  }, []);
+  const passkey: ReturnType<typeof usePasskeyAuthSession<PasskeyProgress>> =
+    usePasskeyAuthSession<PasskeyProgress>({
+      canceledNotice:
+        "Passkey sign-in canceled. You can try again or use another way.",
+    });
+  const passkeyProgress: PasskeyProgress | null = passkey.progress;
+  const passkeyNotice: string | null = passkey.notice;
+  const passkeyError: string | null = passkey.error;
 
   /*
    * No auto-selection, even for the one-method account where skipping the
@@ -125,6 +124,19 @@ export default function TwoFactorScreen(): React.JSX.Element {
   const [backupCode, setBackupCode] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Clear local challenge state whenever the pending sign-in expires or changes.
+  useEffect(() => {
+    if (!pendingTwoFactor) {
+      setSelectedTotp(null);
+      setIsUsingBackupCode(false);
+      setCode("");
+      setBackupCode("");
+      setError(null);
+      passkey.abortSilently();
+      passkey.clearFeedback();
+    }
+  }, [pendingTwoFactor, passkey.abortSilently, passkey.clearFeedback]);
 
   /*
    * Whether we POSITIVELY KNOW there are no recovery codes.
@@ -241,10 +253,13 @@ export default function TwoFactorScreen(): React.JSX.Element {
   };
 
   const signInAsSomebodyElse: () => void = (): void => {
-    passkeyAttempt.current?.abort();
-    passkeyAttempt.current = null;
+    passkey.abortSilently();
     cancelTwoFactor();
-    navigation.navigate("Login");
+    if (typeof navigation.popTo === "function") {
+      navigation.popTo("Login");
+    } else {
+      navigation.navigate("Login");
+    }
   };
 
   /*
@@ -254,55 +269,35 @@ export default function TwoFactorScreen(): React.JSX.Element {
    * leaves them right here, with every other way still open.
    */
   const signInWithPasskey: () => Promise<void> = async (): Promise<void> => {
-    if (passkeyAttempt.current || isLoading) {
-      return;
-    }
+    await passkey.start(
+      async ({
+        signal,
+        onProgress,
+        isActive,
+      }: PasskeyRunContext<PasskeyProgress>): Promise<void> => {
+        const response: LoginResponse | null = await loginWithPasskey({
+          signal,
+          keepsPendingSignIn: true,
+          onProgress,
+        });
 
-    const attempt: AbortController = new AbortController();
-    passkeyAttempt.current = attempt;
-    setPasskeyError(null);
-    setPasskeyNotice(null);
-    setError(null);
-    setPasskeyProgress("preparing");
-
-    try {
-      const response: LoginResponse | null = await loginWithPasskey({
-        signal: attempt.signal,
-        keepsPendingSignIn: true,
-        onProgress: (progress: PasskeyProgress): void => {
-          if (passkeyAttempt.current === attempt && !attempt.signal.aborted) {
-            setPasskeyProgress(progress);
-          }
+        if (isActive() && !response) {
+          passkey.setNotice(
+            "Passkey sign-in canceled. You can try again or use another way.",
+          );
+        }
+      },
+      {
+        blocked: isLoading,
+        onBeforeStart: (): void => {
+          setError(null);
         },
-      });
-
-      if (passkeyAttempt.current === attempt && !response) {
-        setPasskeyNotice(
-          "Passkey sign-in canceled. You can try again or use another way.",
-        );
-      }
-    } catch (err: unknown) {
-      if (passkeyAttempt.current === attempt && !attempt.signal.aborted) {
-        setPasskeyError(getFriendlyErrorMessage(err));
-      }
-    } finally {
-      if (passkeyAttempt.current === attempt) {
-        passkeyAttempt.current = null;
-        setPasskeyProgress(null);
-      }
-    }
+      },
+    );
   };
 
   const cancelPasskey: () => void = (): void => {
-    if (passkeyProgress === "verifying") {
-      return;
-    }
-    passkeyAttempt.current?.abort();
-    passkeyAttempt.current = null;
-    setPasskeyProgress(null);
-    setPasskeyNotice(
-      "Passkey sign-in canceled. You can try again or use another way.",
-    );
+    passkey.cancel();
   };
 
   /*
@@ -328,7 +323,7 @@ export default function TwoFactorScreen(): React.JSX.Element {
 
   const renderLostAccessLink: () => React.JSX.Element | null =
     (): React.JSX.Element | null => {
-      if (isUsingBackupCode) {
+      if (!pendingTwoFactor || isUsingBackupCode) {
         return null;
       }
 
@@ -479,8 +474,7 @@ export default function TwoFactorScreen(): React.JSX.Element {
             icon="finger-print-outline"
             message="Choose your passkey in the browser, then return to OneUptime."
           />
-        ) : null}
-        {passkeyProgress !== null ? (
+        ) : passkeyProgress !== null ? (
           <AuthNotice
             testID="passkey-sign-in-progress"
             tone="info"
@@ -725,7 +719,7 @@ export default function TwoFactorScreen(): React.JSX.Element {
       compact
       icon={isUsingBackupCode ? "key-outline" : "shield-checkmark-outline"}
       eyebrow={
-        isUsingBackupCode ? "ACCOUNT RECOVERY" : "TWO-FACTOR AUTHENTICATION"
+        isUsingBackupCode ? "Account recovery" : "Two-factor authentication"
       }
       description={subtitle}
     >
@@ -734,7 +728,7 @@ export default function TwoFactorScreen(): React.JSX.Element {
       <View style={{ marginTop: spacing.md }}>
         {renderLostAccessLink()}
 
-        {isUsingBackupCode || selectedTotp ? (
+        {pendingTwoFactor && (isUsingBackupCode || selectedTotp) ? (
           <AuthLink
             label="Use a different two factor method"
             testID="back-to-methods"

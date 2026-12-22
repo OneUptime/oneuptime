@@ -15,6 +15,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import ProjectUtil from "Common/UI/Utils/Project";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import RumSessionPin from "Common/Models/DatabaseModels/RumSessionPin";
@@ -252,20 +253,18 @@ const ReplayPinControl: FunctionComponent<ReplayPinControlProps> = (
     };
   }, [load]);
 
-  /* Poll while pending, so "protected" appears without a page refresh. */
-  useEffect(() => {
-    if (state.kind !== "pending") {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval((): void => {
-      void load(generationRef.current);
-    }, PENDING_POLL_INTERVAL_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [state.kind, load]);
+  /*
+   * Poll while pending, so "protected" appears without a page refresh: the
+   * pin is read again every 15 seconds while it is pending, paused while
+   * the tab is hidden (#12692) - once on coming back, and never on top of a
+   * read still out.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return load(generationRef.current);
+    },
+    state.kind === "pending" ? PENDING_POLL_INTERVAL_MS : null,
+  );
 
   const pin: () => Promise<void> = useCallback(async (): Promise<void> => {
     setIsWorking(true);

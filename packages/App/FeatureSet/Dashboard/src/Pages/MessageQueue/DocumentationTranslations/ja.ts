@@ -47,8 +47,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- 1 つのレシーバーは 1 つのリージョンと 1 つの名前空間を読み取ります: リージョンごとにインスタンスを追加します。",
   "To stream the metrics instead — a CloudWatch Metric Stream through Amazon Data Firehose to the collector's `awsfirehose` receiver — see [Amazon SQS](/docs/telemetry/queues#amazon-sqs).":
     "代わりにメトリクスをストリーミングする場合（CloudWatch Metric Stream から Amazon Data Firehose を経て Collector の `awsfirehose` レシーバーへ）は、[Amazon SQS](/docs/telemetry/queues#amazon-sqs) を参照してください。",
-  "Send a few messages through your queues. Every 10 minutes OneUptime reads the last 15 minutes of spans and lists, under **Queues**, each destination at least 3 of them name (spans of any kind but SERVER). On a self-hosted OneUptime, `MESSAGE_QUEUE_MIN_SPANS` sets that number.":
-    "キューにいくつかメッセージを流してください。OneUptime は 10 分ごとに直近 15 分のスパンを読み、そのうち少なくとも 3 つが示す宛先を **キュー** に一覧します（SERVER 以外の種類のスパン）。セルフホストの OneUptime では、この数を `MESSAGE_QUEUE_MIN_SPANS` で設定します。",
+  "Send a few messages through your queues. Every 10 minutes OneUptime reads the last 15 minutes of spans and lists, under **Queues**, each destination at least 3 of them name (spans of any kind but SERVER).":
+    "キューにいくつかメッセージを流してください。OneUptime は 10 分ごとに直近 15 分のスパンを読み、そのうち少なくとも 3 つが示す宛先を **キュー** に一覧します（SERVER 以外の種類のスパン）。",
   "One datapoint of a broker metric a queue page charts creates its queue too: cloud monitoring metrics arrive late, so each run reads them from the last 60 minutes. Messaging client metrics, and metrics of your own that carry `messaging.system` and `messaging.destination.name`, never create a queue: they show on the **Metrics** tab of one that exists.":
     "キューのページがグラフ表示するブローカーメトリクスは、データポイントが 1 つ届くだけでもそのキューを作成します。クラウドの監視メトリクスは遅れて届くため、毎回直近 60 分から読みます。メッセージングクライアントのメトリクスや、`messaging.system` と `messaging.destination.name` を持つ独自のメトリクスがキューを作成することはありません。既存のキューの **メトリクス** タブに表示されます。",
   "Queues are created on their own only while the project is under its [auto-create budget](/docs/telemetry/queues#the-auto-create-budget).":

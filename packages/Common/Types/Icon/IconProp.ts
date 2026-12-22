@@ -151,6 +151,7 @@ enum IconProp {
   // The brands' official one-colour marks, as Slack's and WhatsApp's are.
   Discord = "Discord",
   Mattermost = "Mattermost",
+  Matrix = "Matrix",
   Terraform = "Terraform",
   Crossplane = "Crossplane",
   Brain = "Brain",

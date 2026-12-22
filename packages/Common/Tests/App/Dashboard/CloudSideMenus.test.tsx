@@ -28,6 +28,8 @@ refuseRequestsTo([
   "/alert/count",
   "/cloud-account/*/get-item",
   "/cloud-resource/*/get-item",
+  // The changes to the clouds waiting for an owner, counted beside Savings (#12553).
+  "/cloud-savings-action/count",
   "/incident-state/get-list",
   "/incident/count",
   "/scheduled-maintenance-state/get-list",
@@ -260,7 +262,7 @@ describe("a cloud account's menu", () => {
     ]);
     // What AI did first, its agent last, as every resource's AI section.
     expect(linksIn("AI")).toEqual([
-      { title: "Logs", href: `${ACCOUNT_PATH}/ai/logs` },
+      { title: "Activity", href: `${ACCOUNT_PATH}/ai/logs` },
       { title: "AI agent", href: `${ACCOUNT_PATH}/ai/agent` },
     ]);
     /*

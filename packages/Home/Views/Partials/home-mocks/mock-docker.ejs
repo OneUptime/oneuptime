@@ -1,0 +1,256 @@
+<%#
+  A Docker host's overview page in the Dashboard: docker-prod-01 with Needs
+  attention flagging payment-worker near its 2 GiB memory limit with 4 restarts,
+  five golden metric tiles, container resource usage chart, and top memory
+  consumers. Drawn after the real Docker Host overview.
+-%>
+<%
+  const specChips = [
+    '14 containers',
+    'Linux',
+    'Ubuntu 24.04 · Docker 27.3',
+  ];
+
+  const goldenTiles = [
+    {
+      title: 'Avg CPU',
+      value: '34%',
+      sublabel: 'across containers',
+      percent: 34,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-blue-50 text-blue-600 ring-blue-200',
+      icon: 'M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z',
+    },
+    {
+      title: 'Peak CPU',
+      value: '78%',
+      sublabel: 'busiest container',
+      percent: 78,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-amber-50 text-amber-600 ring-amber-200',
+      icon: 'M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z',
+    },
+    {
+      title: 'Avg Memory',
+      value: '61%',
+      sublabel: 'of limit or host memory',
+      percent: 61,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-violet-50 text-violet-600 ring-violet-200',
+      icon: 'M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375',
+    },
+    {
+      title: 'Peak Memory',
+      value: '89%',
+      sublabel: 'hottest container',
+      percent: 89,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-amber-50 text-amber-600 ring-amber-200',
+      icon: 'M15.362 5.214A8.252 8.252 0 0112 21 8.25 8.25 0 016.038 7.048 8.287 8.287 0 009 9.6a8.983 8.983 0 013.361-6.867 8.21 8.21 0 003 2.48z',
+    },
+    {
+      title: 'Processes',
+      value: '184',
+      sublabel: 'incl. threads',
+      percent: null,
+      bar: '',
+      iconBg: 'bg-sky-50 text-sky-600 ring-sky-200',
+      icon: 'M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25H12',
+    },
+  ];
+
+  const topMemory = [
+    { name: 'payment-worker', usage: '1.78 / 2.0 GiB', pct: 89, bar: 'bg-amber-500', dot: 'bg-amber-500', valueTone: 'font-semibold text-amber-700' },
+    { name: 'checkout-api', usage: '1.28 / 2.0 GiB', pct: 64, bar: 'bg-violet-500', dot: 'bg-emerald-500', valueTone: 'text-gray-700' },
+    { name: 'redis-cache', usage: '532 / 1024 MiB', pct: 52, bar: 'bg-violet-500', dot: 'bg-emerald-500', valueTone: 'text-gray-700' },
+    { name: 'nginx-proxy', usage: '92 / 512 MiB', pct: 18, bar: 'bg-emerald-500', dot: 'bg-emerald-500', valueTone: 'text-gray-700' },
+    { name: 'otel-collector', usage: '72 / 512 MiB', pct: 14, bar: 'bg-emerald-500', dot: 'bg-emerald-500', valueTone: 'text-gray-700' },
+  ];
+
+  const chevron = 'M8.25 4.5l7.5 7.5-7.5 7.5';
+-%>
+<div role="img" aria-label="OneUptime Docker host overview for docker-prod-01 (docker-prod-01.acme.internal): Connected and Degraded, 14 containers on Linux Ubuntu 24.04 running Docker 27.3. Needs attention flags payment-worker at 89% of its 2 GiB memory limit with 4 restarts in 1 hour. Golden metrics show 34% Avg CPU, 78% Peak CPU, 61% Avg Memory, 89% Peak Memory and 184 processes, alongside a container resource usage chart with network throughput and the top five containers by memory.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[11.5px] text-gray-500">
+        <span>Project</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span>Docker</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span class="font-medium text-gray-700">docker-prod-01</span>
+      </div>
+
+      <!-- Resource Hero -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="bg-gradient-to-br from-sky-50 via-white to-white px-4 py-3.5">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 items-start gap-3">
+              <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-sky-50 text-sky-600 ring-1 ring-inset ring-sky-200">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" /></svg>
+              </span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[15px] font-semibold text-gray-950">docker-prod-01</span>
+                  <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected
+                  </span>
+                  <span class="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Degraded
+                    <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+                  </span>
+                </div>
+                <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500">
+                  <span class="font-mono text-gray-600">docker-prod-01.acme.internal</span>
+                  <span class="text-gray-300">·</span>
+                  <span>Last seen 9 seconds ago</span>
+                </p>
+              </div>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+                Auto-refresh: 30s
+              </span>
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                Past 1 hour
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 border-t border-gray-100 bg-gray-50/60 px-4 py-2">
+          <% specChips.forEach(function (chip) { -%>
+          <span class="rounded-md bg-white px-2 py-0.5 text-[10.5px] font-medium text-gray-700 ring-1 ring-inset ring-gray-200"><%= chip %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Needs attention</p>
+            <p class="text-[10.5px] text-gray-500">What is broken or needs a look, the most urgent first.</p>
+          </div>
+          <span class="flex-none rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">1 to look at</span>
+        </div>
+        <div class="border-t border-gray-100 px-4 py-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex min-w-0 items-center gap-2">
+              <svg class="h-3.5 w-3.5 flex-none text-amber-500" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" /></svg>
+              <span class="flex-none rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium text-gray-600">Container</span>
+              <span class="flex-none font-mono text-[11px] font-semibold text-gray-900">payment-worker</span>
+              <span class="truncate text-[11px] text-gray-600">— Memory at 89% of 2 GiB limit · 4 restarts in 1h</span>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[9.5px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">Needs a look</span>
+              <svg class="h-3 w-3 text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-5 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white p-3">
+          <div class="flex items-center justify-between gap-1">
+            <span class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.title %></span>
+            <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md ring-1 ring-inset <%= tile.iconBg %>">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tile.icon %>" /></svg>
+            </span>
+          </div>
+          <p class="mt-2 text-[18px] font-semibold leading-none tabular-nums text-gray-950"><%= tile.value %></p>
+          <p class="mt-1 truncate text-[10px] text-gray-500"><%= tile.sublabel %></p>
+          <% if (tile.percent !== null) { -%>
+          <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.bar %>" style="width: <%= tile.percent %>%;"></div>
+          </div>
+          <% } else { -%>
+          <div class="mt-2.5 flex items-center gap-1.5 text-[9.5px] text-gray-400">
+            <span class="inline-block h-1.5 w-1.5 rounded-full bg-sky-500"></span>14 active
+          </div>
+          <% } -%>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Bottom 2-column row -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Left: Container resource usage -->
+        <div class="col-span-7 flex flex-col justify-between rounded-xl border border-gray-200 bg-white px-4 py-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Container resource usage</p>
+              <p class="text-[10px] text-gray-400">Avg CPU, Peak Memory &amp; Network rate</p>
+            </div>
+            <div class="flex items-center gap-3 text-[10px] text-gray-600">
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-blue-500"></span>Avg CPU <span class="font-semibold tabular-nums text-gray-900">34%</span></span>
+              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-violet-500"></span>Peak Mem <span class="font-semibold tabular-nums text-gray-900">89%</span></span>
+            </div>
+          </div>
+          <svg class="mt-2.5 h-[118px] w-full" viewBox="0 0 420 115" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="dockerMockCpuGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.18" />
+                <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="dockerMockMemGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.15" />
+                <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="28" x2="420" y2="28" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="57" x2="420" y2="57" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="86" x2="420" y2="86" stroke="#f3f4f6" stroke-width="1" />
+            <path d="M0,40 L35,38 L70,36 L105,34 L140,32 L175,28 L210,25 L245,23 L280,20 L315,18 L350,16 L385,15 L420,13 L420,115 L0,115 Z" fill="url(#dockerMockMemGrad)" />
+            <polyline fill="none" stroke="#8b5cf6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,40 35,38 70,36 105,34 140,32 175,28 210,25 245,23 280,20 315,18 350,16 385,15 420,13" />
+            <path d="M0,82 L35,78 L70,80 L105,74 L140,76 L175,70 L210,73 L245,68 L280,72 L315,69 L350,74 L385,71 L420,75 L420,115 L0,115 Z" fill="url(#dockerMockCpuGrad)" />
+            <polyline fill="none" stroke="#3b82f6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,82 35,78 70,80 105,74 140,76 175,70 210,73 245,68 280,72 315,69 350,74 385,71 420,75" />
+          </svg>
+          <div class="mt-2 flex items-center justify-between border-t border-gray-100 pt-2 text-[10.5px]">
+            <span class="inline-flex items-center gap-1.5 text-gray-600">
+              <span class="h-1.5 w-1.5 rounded-full bg-sky-500"></span>
+              Network <span class="font-semibold tabular-nums text-gray-900">64.2 MB/s</span>
+              <span class="text-gray-400">(38.6 in · 25.6 out)</span>
+            </span>
+            <span class="font-mono text-[9.5px] text-gray-400">60m ago → Now</span>
+          </div>
+        </div>
+
+        <!-- Right: Top Memory Consumers -->
+        <div class="col-span-5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-3">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Top Memory Consumers</p>
+              <p class="text-[10px] text-gray-400">Share of container limit</p>
+            </div>
+            <span class="text-[10px] text-gray-400">5 of 14</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% topMemory.forEach(function (ctr) { -%>
+            <div class="px-4 py-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <span class="h-1.5 w-1.5 flex-none rounded-full <%= ctr.dot %>"></span>
+                  <span class="truncate font-mono text-[11px] font-medium text-gray-900"><%= ctr.name %></span>
+                </div>
+                <span class="flex-none font-mono text-[10px] tabular-nums <%= ctr.valueTone %>"><%= ctr.pct %>%</span>
+              </div>
+              <div class="mt-1 flex items-center gap-2">
+                <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full <%= ctr.bar %>" style="width: <%= ctr.pct %>%;"></div>
+                </div>
+                <span class="flex-none font-mono text-[9.5px] tabular-nums text-gray-400"><%= ctr.usage %></span>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

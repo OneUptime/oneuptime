@@ -84,7 +84,7 @@ Klik på en pil for at se dens anmodningsrate, fejlrate og gennemsnitlige latens
 
 ## Åbn en ressources eget kort
 
-Et vCenter, en XCP-ng-pool, en Kubernetes-klynge, en vært, en Docker- eller Podman-vært, en Docker Swarm-, Proxmox- eller Ceph-klynge og et storage-array har hver deres egen side **Topologi**. Den tegner netop den ressource i dybden ud fra dens eget inventar: hvad der ligger i hvad, hver del farvet efter, hvordan den har det, og hver åben hændelse og alarm på den del, den handler om.
+Et vCenter, en XCP-ng-pool, en Kubernetes-klynge, en vært, en Docker- eller Podman-vært, en Docker Swarm-, Proxmox- eller Ceph-klynge og et storage-array har hver deres egen side **Topologi**. Den tegner netop den ressource i dybden ud fra dens eget inventar: hvad der ligger i hvad, hver del farvet efter, hvordan den har det, og hver åben hændelse og advarsel på den del, den handler om.
 
 - **Læs det som et træ.** Ressourcen står øverst, og hver dels dele tegnes til højre for den, forbundet med den af en linje, der bliver rød eller orange, hvor noget kræver opmærksomhed. Dele med problemer indeni åbner af sig selv, den runde knap på en del åbner eller lukker den, og piletasterne bevæger sig gennem kortet.
 - **Find det, der kræver opmærksomhed.** **Kræver opmærksomhed** beholder kun de dele, der har problemer, og vejen til hver af dem, og søgningen finder en del hvor som helst i ressourcen.

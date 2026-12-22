@@ -411,7 +411,15 @@ describe("Monitor overview page", () => {
 
   test("the custom fields card is last, stacked, and names the monitor's own models", () => {
     expect(SIDE_COLUMN_CODE).toContain(
-      '<OverviewCustomFields modelId={modelId} modelType={Monitor} customFieldType={MonitorCustomField} resourceName="Monitor" headerLayout="stacked" /> </div> </div> </Fragment>',
+      '<OverviewCustomFields modelId={modelId} modelType={Monitor} customFieldType={MonitorCustomField} resourceName="Monitor" headerLayout="stacked" /> </CardSections> </FoldedSection> </div> </div> </div> </Fragment>',
+    );
+
+    // Side column is consolidated into 4 focused top-level cards.
+    expect(SIDE_COLUMN_CODE).toContain(
+      'data-testid="monitor-overview-status-checks-card"',
+    );
+    expect(SIDE_COLUMN_CODE).toContain(
+      'data-testid="monitor-overview-details-connections-card"',
     );
 
     /*
@@ -460,18 +468,25 @@ describe("Monitor overview data flow", () => {
 
   test("there is exactly one poll, in the data hook; no card runs its own timer", () => {
     const polls: Array<string> = [];
+    const timers: Array<string> = [];
 
     for (const [moduleKey, code] of getAllOverviewCode()) {
       for (
         let index: number = 0;
-        index < countOccurrences(code, "setInterval(");
+        index < countOccurrences(code, "useVisibilityAwareInterval(");
         index++
       ) {
         polls.push(moduleKey);
       }
+
+      if (code.includes("setInterval(")) {
+        timers.push(moduleKey);
+      }
     }
 
+    // It waits while the tab is hidden (#12692): no setInterval of its own.
     expect(polls).toEqual(["Overview/useMonitorOverviewData"]);
+    expect(timers).toEqual([]);
   });
 
   test("refresh-status is fired only by the data hook, once per monitor, and not awaited", () => {
@@ -605,10 +620,45 @@ describe("Monitor overview data flow", () => {
       '"/monitor/uptime-summary/"',
     );
     expect(getModuleCode("Overview/MonitorOverviewSelect")).toContain(
-      "export const MONITOR_OVERVIEW_STATUS_ROW_LIMIT: number = 5;",
+      "export const MONITOR_OVERVIEW_STATUS_ROW_LIMIT: number = 20;",
     );
     expect(getModuleCode("MetricMonitor/useMonitorStatusChanges")).toContain(
       "export const MONITOR_STATUS_CHANGES_FETCH_LIMIT: number = 50;",
+    );
+  });
+
+  /*
+   * The flapping notice counts the status changes of the last 30 minutes in
+   * the newest MONITOR_OVERVIEW_STATUS_ROW_LIMIT rows, and n rows hold n - 1
+   * changes at most: a monitor that changed status 50 times was said to
+   * have changed 19 times (#13529). The card counts with the limit the rows
+   * were read with, so rows that run out inside the window read as "19 or
+   * more", with no request more than the one read.
+   */
+  test("the flapping notice counts the status rows with the limit the data hook read them with", () => {
+    const card: string = getModuleCode("Overview/MonitorStatusChangesCard");
+
+    expect(card).toContain(
+      'import { MONITOR_OVERVIEW_STATUS_ROW_LIMIT } from "./MonitorOverviewSelect";',
+    );
+    expect(getCallArguments(card, "detectMonitorFlapping(")).toEqual([
+      "{ rows, rowLimit: MONITOR_OVERVIEW_STATUS_ROW_LIMIT, }",
+    ]);
+    expect(card).toContain(
+      'flapping.mayHaveMoreTransitions ? translator.translateTemplate( "{{count}} or more status changes in the last {{minutes}} minutes", flappingCount, ) : translator.translateTemplate( "{{count}} status changes in the last {{minutes}} minutes", flappingCount, )',
+    );
+
+    // The card reads nothing itself: its rows are the data hook's one read.
+    expect(card).not.toContain("ModelAPI");
+
+    const statusReads: Array<string> = getCallArguments(
+      getModuleCode("Overview/useMonitorOverviewData"),
+      "ModelAPI.getList<MonitorStatusTimeline>(",
+    );
+
+    expect(statusReads).toHaveLength(1);
+    expect(statusReads[0]).toContain(
+      "limit: MONITOR_OVERVIEW_STATUS_ROW_LIMIT,",
     );
   });
 
@@ -644,12 +694,17 @@ describe("Monitor overview data flow", () => {
       "PermissionGate.check( statusEvent, ModelAction.Create, )",
     );
 
-    // Refresh runs no check: the hero's actions call nothing but onRefresh.
+    // Automated monitors surface Test Monitor in the hero (with the monitor's own probes) and quick actions in the ⋯ menu.
+    expect(hero).toContain("monitorSteps={props.monitorSteps}");
+    expect(hero).toContain("probes={props.probes}");
+    expect(actions).toContain("<MonitorTestForm");
+    expect(actions).toContain("<MonitorQuickActionsMenu");
+
+    // Refresh itself runs no check or direct fetch: the hero's actions call nothing but onRefresh.
     for (const forbidden of [
       "/monitor/refresh-status/",
       "ModelAPI.getItem",
       "setInterval(",
-      "test-monitor",
     ]) {
       expect({ forbidden, present: actions.includes(forbidden) }).toEqual({
         forbidden,

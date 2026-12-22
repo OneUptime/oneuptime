@@ -1,0 +1,39 @@
+{{> Start this}}
+
+
+{{> Logo this}}
+{{#if incidentSeverity}}{{#if incidentSeverityColor}}
+{{> SeverityBadge badgeText=incidentSeverity badgeColor=incidentSeverityColor badgeTextColor=incidentSeverityTextColor }}
+{{/if}}{{/if}}
+{{> EmailTitle title=(concat "Incident " incidentNumber ": " incidentTitle) }}
+
+{{> InfoBlock info=(concat "A new incident has been created in the project - " projectName)}}
+
+{{> InfoBlock info="Here are the details: "}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Incident Title:" text=incidentTitle }}
+{{> DetailBoxField title="Current State: " plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
+{{> DetailBoxField title="Resources Affected: " plainText=resourcesAffected  }}
+{{> DetailBoxField title="Incident Declared By: " text=declaredBy  }}
+{{> DetailBoxField title="Incident Declared At: " text=declaredAt  }}
+{{> DetailBoxField title="Severity: " plainText=incidentSeverity color=incidentSeverityColor textColor=incidentSeverityTextColor }}
+{{> DetailBoxField title="Root Cause: " blockText=rootCause  }}
+{{> DetailBoxField title="Description: " blockText=incidentDescription  }}
+{{#ifNotCond remediationNotes ""}}
+{{> DetailBoxField title="Remediation Notes: " blockText=remediationNotes  }}
+{{/ifNotCond}}
+{{> DetailBoxEnd this }}
+
+{{> ButtonBlock buttonUrl=incidentViewLink buttonText="View on Dashboard"}}
+
+{{> LinkBlock linkUrl=incidentViewLink linkLabel="You can also copy and paste this link:"}}
+
+{{> InfoBlock info="You will be notified when the status of this incident changes."}}
+
+{{> OwnerInfo this }}
+{{> UnsubscribeOwnerEmail this }}
+
+{{> Footer this }}
+
+{{> End this}}

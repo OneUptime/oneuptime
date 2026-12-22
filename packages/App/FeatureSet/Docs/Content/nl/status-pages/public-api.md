@@ -54,13 +54,13 @@ Waar een pad hieronder `{statusPageIdOrDomain}` zegt, kun je het ID van de pagin
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | De pagina in het kort: haar algemene status, de status van elke resource en of lopend onderhoud die raakt, de actieve incidenten, en het lopende en komende onderhoud. |
 | `/uptime/{statusPageId}` | `POST` | Beschikbaarheidspercentages per resource en per groep, over een periode. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | De incidenten die de pagina toont, met hun publieke notities en statuswijzigingen. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Eén incident. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | De incidentepisodes die de pagina toont. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Eén episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Eén incident. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | De incidentepisodes die de pagina toont. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Eén episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | De onderhoudsgebeurtenissen die de pagina toont, met hun publieke notities en statuswijzigingen. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Eén onderhoudsgebeurtenis. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Eén onderhoudsgebeurtenis. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | De aankondigingen die de pagina toont. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Eén aankondiging. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Eén aankondiging. |
 
 De endpoints volgen de eigen instellingen van de pagina, in de kaart **Wat uw statuspagina toont** (zie [Kiezen wat er op de pagina komt](/docs/status-pages/index#kiezen-wat-er-op-de-pagina-komt)):
 
@@ -70,13 +70,15 @@ De endpoints volgen de eigen instellingen van de pagina, in de kaart **Wat uw st
 
 **Welke incidenten een pagina teruggeeft.** Het incidentenendpoint geeft de incidenten op de monitors van de pagina terug, min de incidenten die tot andere statuspagina's zijn beperkt, en min elk incident dat niet tot deze pagina is beperkt als de pagina alleen incidenten toont die tot haar zijn beperkt (zie [Eén statuspagina per doelgroep](/docs/status-pages/one-status-page-per-audience)). Tot welke pagina's een incident is beperkt, staat nooit in het antwoord.
 
-**Hoe een pagina haar incidenten indeelt.** Het overzicht en de lijsten met incidenten en episodes noemen de modus van de pagina in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, of `None` in het overzicht van een pagina die incidenten noch episodes toont. Zolang de pagina zowel incidenten als episodes toont, bevat elke episode in `episodes` en `activeEpisodes` ook `incidents`: haar incidenten die de pagina toont, de nieuwste eerst, elk met zijn `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` en `monitors`. Een incident dat op ID wordt opgevraagd, bevat dan `partOfEpisodes`: elke episode waar het deel van uitmaakt, met haar `_id` en `title`. Wanneer de pagina per episode groepeert, met **Incidenten gegroepeerd per episode weergeven** aan, tekent ze een episode als één kaart en laat ze de incidenten van die episode weg uit de incidentkaarten, en blijft een episode zonder incidenten die de pagina toont buiten de lijsten; `incidents` en `activeIncidents` bevatten nog altijd elk incident dat de pagina toont, zodat een lezer die episodes negeert er geen mist. Overal waar een incident of een episode `monitors` noemt, zijn dat alleen de monitors van de pagina zelf.
+**Hoe een pagina haar incidenten indeelt.** Het overzicht en de lijsten met incidenten en episodes noemen de modus van de pagina in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, of `None` in het overzicht van een pagina die incidenten noch episodes toont. Zolang de pagina zowel incidenten als episodes toont, bevat elke episode in `episodes` en `activeEpisodes` ook `incidents`: haar incidenten die de pagina toont, de nieuwste eerst, elk met zijn `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` en `monitors`. Een incident dat op ID wordt opgevraagd, bevat dan `partOfEpisodes`: elke episode waar het deel van uitmaakt, met haar `_id` en `title`. Wanneer de pagina per episode groepeert, met **Incidenten gegroepeerd per episode weergeven** aan, tekent ze een episode als één kaart en laat ze de incidenten van die episode weg uit de incidentkaarten, en blijft een episode zonder incidenten die de pagina toont buiten de lijsten; `incidents` en `activeIncidents` bevatten nog altijd elk incident dat de pagina toont, zodat een lezer die episodes negeert er geen mist. Overal waar een incident of een episode `monitors` noemt, zijn dat alleen de monitors van de pagina zelf. Wanneer **Gerelateerde incidenten bij episodes weergeven** uit staat, wordt `incidents` weggelaten (er worden geen afzonderlijke incidenttitels bij de episode meegestuurd); zolang **Incidenten gegroepeerd per episode weergeven** aan staat, bevat elke episode in plaats daarvan `incidentIds`, zodat lezers die incidenten nog steeds in de episodekaart kunnen samenvoegen.
 
 ## Het overzicht lezen
 
 Het overzicht is één request voor de hele pagina. Het zijn dezelfde gegevens die de statuspagina tekent, en ze zijn hooguit 15 seconden oud.
 
 De dagen van de beschikbaarheidsbalken zijn UTC-dagen, tenzij u een tijdzone noemt: voeg `?timezone=Asia/Shanghai` toe aan een `GET`, of stuur `{"timezone": "Asia/Shanghai"}` als body van een `POST`, en `uptimeDailyAggregate` en `monitorGroupUptimeDailyAggregate` worden in de dagen van die zone verdeeld, zoals de statuspagina het voor elke bezoeker vraagt. Een zone die de server niet kent, is UTC, en beide zeggen in hun `timezone` in welke zone ze zijn verdeeld.
+
+`monitorStatusTimelines` bevat de statuswijzigingen van de monitors van de pagina over de periode van de beschikbaarheidsbalken, de nieuwste eerst, hooguit 10.000: op een pagina waarvan de monitors flapperen het grootste deel van het antwoord. De statuspagina tekent er niets uit en vraagt het overzicht zonder ze op, en dat kunt u ook: voeg `?monitorStatusTimelines=false` toe aan een `GET`, of stuur `{"monitorStatusTimelines": false}` als body van een `POST`. De balken en beschikbaarheidspercentages worden gelezen uit `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` en `monitorGroupMergedDowntime`, die de server uit elke statuswijziging meet.
 
 :::tabs
 @tab curl
@@ -139,11 +141,12 @@ De algemene status is de slechtste huidige status van de monitors en monitorgroe
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | De huidige status van elke monitorgroep op de pagina, en de monitors erin. |
 | `notMonitoredResourceIds` | De ID's van de resources die de pagina als **Niet bewaakt** toont: een monitor waarvan de bewaking uit staat, of een monitorgroep waarvan alle monitors die uit hebben staan. De lijst bevat ook de resources in `notMonitoredYetResourceIds`. Ze bepalen geen status, en zo'n groep heeft geen vermelding in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | De ID's van de resources die de pagina als **Nog niet bewaakt** toont: een monitor die nog door niets is gecontroleerd en nog in de operationele status staat waarin elke monitor begint, of een monitorgroep waarvan nog geen enkele monitor is gecontroleerd. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Waaruit de beschikbaarheidsbalken worden getekend, en de kleurregels voor de balken van de pagina. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Waaruit de beschikbaarheidsbalken worden getekend, en de kleurregels voor de balken van de pagina. |
+| `monitorStatusTimelines` | De statuswijzigingen van de monitors van de pagina over de periode van de beschikbaarheidsbalken, de nieuwste eerst, hooguit 10.000. Weggelaten als u het overzicht zonder ze opvraagt. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De onopgeloste incidenten die de pagina toont, hun publieke notities en statuswijzigingen, en de incidentstatussen van het project. |
 | `timelineIncidents` | De incidenten in het venster van de beschikbaarheidsbalken, opgeloste incidenten inbegrepen, voor de tooltips van de balken. |
-| `timelineEpisodes` | Op een pagina die episodes toont maar geen incidenten, wat de tooltips van de balken en het dialoogvenster van elke dag in plaats daarvan vermelden: elke episode achter een incident in het venster van de beschikbaarheidsbalken, met voor elk van haar incidenten die de pagina los van de episode zou tonen alleen de `declaredAt` en de `monitors` van de pagina. Leeg op elke andere pagina. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Hetzelfde voor incidentepisodes. Elke episode bevat `monitors`, de monitors van de pagina waarop haar getoonde incidenten staan, en, zolang de pagina ook incidenten toont, `incidents`. |
+| `timelineEpisodes` | Op een pagina die episodes toont maar geen incidenten — of een pagina die incidenten per episode groepeert terwijl **Gerelateerde incidenten bij episodes weergeven** uit staat — wat de tooltips en dagdialogen van de uptimebalken in plaats van die gegroepeerde incidenten tonen: elke episode achter een incident in het venster van de balken, met alleen `declaredAt` en de `monitors` van de pagina voor elk van de incidenten die de pagina zelfstandig zou tonen. Leeg op elke andere pagina. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Hetzelfde voor incidentepisodes. Elke episode bevat `monitors`, de monitors van de pagina waar de getoonde incidenten op zitten, en zolang de pagina ook incidenten toont, `incidents` (of `incidentIds` wanneer gegroepeerd met **Gerelateerde incidenten bij episodes weergeven** uit). |
 | `incidentListMode` | Hoe de pagina haar incidenten en episodes indeelt: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` of `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | De onderhoudsgebeurtenissen die nog moeten komen of lopen, hun publieke notities en statuswijzigingen. |
 | `timelineScheduledMaintenanceEvents` | De onderhoudsgebeurtenissen in het venster van de beschikbaarheidsbalken die zijn begonnen, of ze nu lopen of voorbij zijn, voor de tooltips van de balken en het dialoogvenster van elke dag: de gebeurtenissen die de pagina toont en die een van haar monitors bevatten, elk met alleen de monitors van de pagina. |
@@ -343,7 +346,7 @@ Tijd telt als downtime wanneer de monitorstatus een van de statussen onder **Tel
 
 ## Incidenten, episodes, onderhoud en aankondigingen
 
-De lijst-endpoints beantwoorden `GET` en ook `POST`; de endpoints voor één item en de episode-endpoints beantwoorden `POST`.
+Elk van deze endpoints, de lijsten en de afzonderlijke items, beantwoordt `GET` en ook `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ De lijst-endpoints beantwoorden `GET` en ook `POST`; de endpoints voor één ite
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"
@@ -413,7 +416,7 @@ Een fout antwoordt met een statuscode en JSON-inhoud die de reden noemt:
 
 - **RSS.** Elke statuspagina biedt `/rss`, een feed van haar incidenten en episodes, aankondigingen en onderhoudsgebeurtenissen, elk gedateerd zoals de pagina ze dateert, met de incidenten ingedeeld zoals de pagina ze indeelt. Zie [De insluitbare badge en de RSS-feed](/docs/status-pages/index#de-insluitbare-badge-en-de-rss-feed).
 - **llms.txt.** Naast `/rss` biedt elke statuspagina `/llms.txt`, dat AI-agents naar de RSS-feed en de overzichts-JSON verwijst.
-- **MCP.** AI-agents kunnen de pagina lezen via de MCP-server van OneUptime op `https://oneuptime.com/mcp`, zonder API-sleutel, door het ID of domein van de pagina mee te geven als `statusPageIdOrDomain`. Dit staat standaard aan; zet het uit met **MCP-server inschakelen** onder **Geavanceerd → MCP** in het zijmenu van de pagina. Zie [MCP-server](/docs/ai/mcp-server).
+- **MCP.** AI-agents kunnen de pagina lezen via de MCP-server van OneUptime op `https://oneuptime.com/mcp`, zonder API-sleutel, door het ID of domein van de pagina mee te geven als `statusPageIdOrDomain`. Dit staat standaard aan; zet het uit met **MCP-server inschakelen** onder **Geavanceerd → Delen & rapporten** (op het tabblad **MCP**) in het zijmenu van de pagina. Zie [MCP-server](/docs/ai/mcp-server).
 - **De REST API.** Om statuspagina's, resources, abonnees en aankondigingen te maken of te wijzigen, gebruik je de [OneUptime API](/docs/api-reference/api-reference) met een API-sleutel.
 
 ## Volgende stappen

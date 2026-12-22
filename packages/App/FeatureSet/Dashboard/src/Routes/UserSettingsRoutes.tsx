@@ -18,6 +18,7 @@ import UserSettingsOnCallRules from "../Pages/UserSettings/OnCallRules";
 
 import UserSettingsMicrosoftTeamsIntegration from "../Pages/UserSettings/MicrosoftTeamsIntegration";
 import UserSettingsMattermostIntegration from "../Pages/UserSettings/MattermostIntegration";
+import UserSettingsMatrixIntegration from "../Pages/UserSettings/MatrixIntegration";
 
 import UserSettingsNotificationLogs from "../Pages/UserSettings/OnCallLogs";
 import UserSettingsNotificationLogsTimeline from "../Pages/UserSettings/OnCallLogsTimeline";
@@ -28,6 +29,7 @@ import UserSettingsSlackIntegration from "../Pages/UserSettings/SlackIntegration
 import UserSettingsIncomingCallPhoneNumbers from "../Pages/UserSettings/IncomingCallPhoneNumbers";
 
 import UserSettingsSetup from "../Pages/UserSettings/Setup";
+import UserSettingsGuidedOnboarding from "../Pages/UserSettings/GuidedOnboarding";
 import UserSettingsLanding from "../Pages/UserSettings/Landing";
 
 import UserSettingsOnCallCalendarFeed from "../Pages/UserSettings/OnCallCalendarFeed";
@@ -39,6 +41,19 @@ const UserSettingsRoutes: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   return (
     <Routes>
+      {/*
+       * Guided member onboarding (#11797): full-width page outside User
+       * Settings' side menu so a newly joined member sees one clear path.
+       */}
+      <PageRoute
+        path={UserSettingsRoutePath[PageMap.USER_SETTINGS_ONBOARDING] || ""}
+        element={
+          <UserSettingsGuidedOnboarding
+            {...props}
+            pageRoute={RouteMap[PageMap.USER_SETTINGS_ONBOARDING] as Route}
+          />
+        }
+      />
       <PageRoute element={<UserSettingsLayout {...props} />}>
         {/*
          * User Settings' own address (PageMap.USER_SETTINGS), where the nav
@@ -214,6 +229,21 @@ const UserSettingsRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            UserSettingsRoutePath[PageMap.USER_SETTINGS_MATRIX_INTEGRATION] ||
+            ""
+          }
+          element={
+            <UserSettingsMatrixIntegration
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.USER_SETTINGS_MATRIX_INTEGRATION] as Route
               }
             />
           }

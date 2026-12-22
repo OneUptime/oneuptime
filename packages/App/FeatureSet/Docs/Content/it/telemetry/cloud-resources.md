@@ -626,7 +626,6 @@ Le installazioni ospitate in autonomia possono cambiare questi valori con variab
 | Variabile | Predefinito | Significato |
 | --- | --- | --- |
 | `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` | `7` | Giorni senza metriche prima che una risorsa venga archiviata (almeno 1) |
-| `CLOUD_RESOURCE_AUTO_CREATE_BUDGET` | `5000` | Risorse attive che un progetto può avere prima che la scoperta smetta di crearne altre (`0` disattiva la scoperta) |
 
 ## Avvisi su una risorsa
 

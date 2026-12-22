@@ -252,6 +252,113 @@ describe("TableViewUrlState.fromJSON", () => {
   });
 });
 
+/*
+ * The saved view the table is showing, by its id (#12703): Back from a row,
+ * a reload or a link still names the view the rest of the address was built
+ * from, instead of a table that has silently left it.
+ */
+describe("TableViewUrlState saved view", () => {
+  const VIEW_ID: string = "a1b2c3d4-0001-4000-8000-000000000001";
+
+  test("a saved view's id goes on the address", () => {
+    expect(TableViewUrlState.toJSON({ savedViewId: VIEW_ID })).toEqual({
+      savedViewId: VIEW_ID,
+    });
+  });
+
+  test("goes alongside the rest of the view", () => {
+    expect(
+      TableViewUrlState.toJSON({
+        search: "api",
+        page: 2,
+        savedViewId: VIEW_ID,
+      }),
+    ).toEqual({ search: "api", page: 2, savedViewId: VIEW_ID });
+  });
+
+  test("no saved view, nothing on the address for it", () => {
+    expect(TableViewUrlState.toJSON({ savedViewId: undefined })).toBeNull();
+    expect(TableViewUrlState.toJSON({ savedViewId: "" })).toBeNull();
+  });
+
+  test("what is not an id is never written", () => {
+    expect(TableViewUrlState.toJSON({ savedViewId: "not-a-view" })).toBeNull();
+  });
+
+  test("is read back", () => {
+    expect(TableViewUrlState.fromJSON({ savedViewId: VIEW_ID })).toEqual({
+      savedViewId: VIEW_ID,
+    });
+  });
+
+  test.each<[string, unknown]>([
+    ["a word", "open-incidents"],
+    ["a number", 42],
+    ["an object", { id: VIEW_ID }],
+    ["a list", [VIEW_ID]],
+    ["an id with more after it", `${VIEW_ID}"><script>`],
+  ])("%s, hand-edited in, is dropped", (_kind: string, value: unknown) => {
+    expect(
+      TableViewUrlState.fromJSON({
+        search: "api",
+        savedViewId: value,
+      } as unknown as JSONObject),
+    ).toEqual({ search: "api" });
+  });
+});
+
+/*
+ * A table with a sort of its own, with that sort taken off - a saved view
+ * that keeps no sort, or Clear saved view (#12703). Left off the address,
+ * Back put the table's own sort back on, and a view that keeps no sort read
+ * as changed.
+ */
+describe("TableViewUrlState with the table's own sort taken off", () => {
+  test("is said outright", () => {
+    expect(
+      TableViewUrlState.toJSON(
+        { sortBy: null, sortOrder: SortOrder.Descending },
+        { sortBy: "createdAt", sortOrder: SortOrder.Descending },
+      ),
+    ).toEqual({ sortBy: null });
+  });
+
+  test("a table with no sort of its own has nothing to say", () => {
+    expect(
+      TableViewUrlState.toJSON({
+        sortBy: null,
+        sortOrder: SortOrder.Descending,
+      }),
+    ).toBeNull();
+  });
+
+  test("a sort not given at all is not a sort taken off", () => {
+    expect(
+      TableViewUrlState.toJSON(
+        { sortBy: undefined },
+        { sortBy: "createdAt", sortOrder: SortOrder.Descending },
+      ),
+    ).toBeNull();
+  });
+
+  test("is read back", () => {
+    expect(TableViewUrlState.fromJSON({ sortBy: null })).toEqual({
+      sortBy: null,
+    });
+  });
+
+  test("survives the round trip", () => {
+    const json: JSONObject | null = TableViewUrlState.toJSON(
+      { sortBy: null, page: 2 },
+      { sortBy: "createdAt" },
+    );
+
+    expect(
+      TableViewUrlState.fromJSON(JSON.parse(JSON.stringify(json))),
+    ).toEqual({ sortBy: null, page: 2 });
+  });
+});
+
 describe("TableViewUrlState round trip", () => {
   test("survives toJSON -> JSON -> fromJSON unchanged", () => {
     const state: TableViewUrlStateData = {
@@ -261,6 +368,7 @@ describe("TableViewUrlState round trip", () => {
       sortOrder: SortOrder.Descending,
       page: 7,
       itemsOnPage: 50,
+      savedViewId: "a1b2c3d4-0001-4000-8000-000000000001",
     };
 
     const json: JSONObject | null = TableViewUrlState.toJSON(state);

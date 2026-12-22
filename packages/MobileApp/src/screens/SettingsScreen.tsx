@@ -30,7 +30,23 @@ import {
 } from "../hooks/useCriticalAlerts";
 import { useCriticalAlertSoundChoice } from "../hooks/useCriticalAlertSoundChoice";
 import { useHaptics } from "../hooks/useHaptics";
+import {
+  useNotificationPermission,
+  type NotificationPermission,
+} from "../hooks/useNotificationPermission";
+import {
+  useOfflineMutationQueue,
+  type UseOfflineMutationQueueResult,
+} from "../hooks/useOfflineMutationQueue";
 import { useOnCallCalendarFeedAvailability } from "../hooks/useOnCallCalendarFeedAvailability";
+import {
+  useTestPageFromApp,
+  type TestPageFromApp,
+} from "../hooks/useTestPageFromApp";
+import {
+  useUserNotificationChannels,
+  type UseUserNotificationChannelsResult,
+} from "../hooks/useUserNotificationChannels";
 import { useScreenPadding } from "../hooks/useScreenPadding";
 import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
@@ -40,15 +56,22 @@ import {
   FoldSplitView,
   useFoldSplit,
 } from "../layout/FoldSplitView";
+import { clearOfflineMutationQueue } from "../api/offlineMutationQueue";
+import { clearPersistedQueryCache } from "../api/queryClient";
 import { getServerUrl } from "../storage/serverUrl";
 import AppText from "../components/AppText";
 import Card from "../components/Card";
 import { ListGroup, ListItem } from "../components/ListGroup";
+import NotificationChannelsSheet from "../components/NotificationChannelsSheet";
 import ScreenIntro from "../components/ScreenIntro";
+import { useToast } from "../components/Toast";
 import type { SettingsStackParamList } from "../navigation/types";
 import { getCriticalAlertSoundOption } from "../notifications/criticalAlertSounds";
 import { getPhoneSettingsActionLabel } from "../notifications/criticalAlerts";
-import { GET_READY_TEXT } from "../onboarding/getReady";
+import {
+  GET_READY_TEXT,
+  NotificationPermissionState,
+} from "../onboarding/getReady";
 import type { CriticalAlertSoundChoice } from "../storage/preferences";
 import { getInitials } from "../utils/text";
 
@@ -235,7 +258,7 @@ function AppearancePicker({
             <AppearanceSwatch preference={option.key} />
             <AppText
               variant="subhead"
-              weight={selected ? "700" : "500"}
+              weight={selected ? "600" : "500"}
               color={
                 selected ? theme.colors.actionPrimary : theme.colors.textPrimary
               }
@@ -366,6 +389,18 @@ export default function SettingsScreen(): React.JSX.Element {
     useCriticalAlertSoundChoice();
   const calendarFeed: ReturnType<typeof useOnCallCalendarFeedAvailability> =
     useOnCallCalendarFeedAvailability();
+  const notificationPermission: NotificationPermission =
+    useNotificationPermission();
+  const [channelsSheetVisible, setChannelsSheetVisible] =
+    useState<boolean>(false);
+  const notificationChannels: UseUserNotificationChannelsResult =
+    useUserNotificationChannels(channelsSheetVisible);
+  const testPage: TestPageFromApp = useTestPageFromApp({
+    projectId: notificationChannels.projectId,
+    userId: notificationChannels.userId,
+  });
+  const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
+  const { showToast } = useToast();
   const { selectionFeedback } = useHaptics();
   const paddingBottom: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
@@ -435,6 +470,84 @@ export default function SettingsScreen(): React.JSX.Element {
     );
   };
 
+  const confirmClearQueue: () => void = (): void => {
+    Alert.alert(
+      "Discard pending offline actions?",
+      `This will permanently drop ${offlineQueue.queuedCount} queued ${offlineQueue.queuedCount === 1 ? "change" : "changes"} that have not synced yet.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Discard",
+          style: "destructive",
+          onPress: () => {
+            clearOfflineMutationQueue();
+            showToast({ message: "Offline queue cleared", tone: "info" });
+          },
+        },
+      ],
+    );
+  };
+
+  const confirmClearCache: () => void = (): void => {
+    Alert.alert(
+      "Clear cached data?",
+      "Stored incidents, alerts, and monitors on this device will be refreshed from OneUptime.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Clear Cache",
+          style: "destructive",
+          onPress: () => {
+            clearPersistedQueryCache();
+            showToast({ message: "Cached data cleared", tone: "success" });
+          },
+        },
+      ],
+    );
+  };
+
+  const pushPermissionSummary: string = (() => {
+    switch (notificationPermission.state) {
+      case NotificationPermissionState.Granted:
+        return notificationChannels.hasRegisteredPushToken === false
+          ? "Allowed · Waiting for device registration"
+          : "Allowed · Device ready for push pages";
+      case NotificationPermissionState.Denied:
+        return "Off in device settings · Tap to open Settings";
+      case NotificationPermissionState.NotAsked:
+        return "Not enabled yet · Tap to allow notifications";
+      case NotificationPermissionState.Checking:
+        return "Checking notification permissions…";
+      default:
+        return "Not available on this device";
+    }
+  })();
+
+  const canConfigurePushPermission: boolean =
+    notificationPermission.state === NotificationPermissionState.NotAsked ||
+    notificationPermission.state === NotificationPermissionState.Denied;
+
+  const testPageSubtitle: string = (() => {
+    switch (testPage.state.kind) {
+      case "sending":
+        return "Sending a test page to your devices…";
+      case "paging":
+        return testPage.state.statusMessage || GET_READY_TEXT.waiting;
+      case "acknowledged":
+        return `${testPage.state.statusMessage} Tap to send another.`;
+      case "ended":
+        return `${testPage.state.statusMessage} Tap to try again.`;
+      case "failed":
+        return testPage.state.message;
+      default:
+        return "Verify push delivery and alarm sound right now.";
+    }
+  })();
+
+  const canSendTestPage: boolean =
+    Boolean(notificationChannels.projectId) &&
+    Boolean(notificationChannels.userId);
+
   const initials: string = getInitials(user?.name?.trim() || user?.email);
 
   /*
@@ -470,7 +583,7 @@ export default function SettingsScreen(): React.JSX.Element {
           }}
         >
           {initials ? (
-            <AppText variant="title3" weight="700" tone="inverse">
+            <AppText variant="title3" weight="600" tone="inverse">
               {initials}
             </AppText>
           ) : (
@@ -481,13 +594,41 @@ export default function SettingsScreen(): React.JSX.Element {
             />
           )}
         </View>
-        <View style={{ flex: 1, minWidth: 0, gap: spacing.xxs }}>
+        <View style={{ flex: 1, minWidth: 0, gap: spacing.xs }}>
           <AppText variant="title3" numberOfLines={2}>
             {user?.name || "Your account"}
           </AppText>
           <AppText variant="subhead" tone="secondary" selectable>
             {user?.email || "Signed in to OneUptime"}
           </AppText>
+          {user?.timezone ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                alignSelf: "flex-start",
+                gap: spacing.xs,
+                marginTop: 2,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 2,
+                borderRadius: radius.pill,
+                backgroundColor: theme.colors.backgroundTertiary,
+              }}
+            >
+              <Ionicons
+                name="time-outline"
+                size={12}
+                color={theme.colors.textTertiary}
+              />
+              <AppText
+                testID="settings-account-timezone"
+                variant="caption"
+                tone="secondary"
+              >
+                Timezone: {user.timezone}
+              </AppText>
+            </View>
+          ) : null}
         </View>
       </View>
     </Card>
@@ -522,28 +663,59 @@ export default function SettingsScreen(): React.JSX.Element {
     </ListGroup>
   );
 
-  const notifications: React.JSX.Element | null = criticalAlerts.isSupported ? (
+  const notifications: React.JSX.Element = (
     <View testID="settings-section-notifications" style={{ gap: spacing.sm }}>
       <ListGroup title="Notifications">
         <ListItem
-          title="Critical On-Call Alerts"
+          testID="settings-row-push-status"
+          title="Push Notifications"
+          subtitle={pushPermissionSummary}
           icon="notifications-outline"
-          subtitle="Only urgent on-call notifications override silent mode or Do Not Disturb."
-          trailing={
-            <Switch
-              accessibilityLabel="Critical On-Call Alerts"
-              accessibilityHint="Allow urgent on-call notifications to override silent mode."
-              value={criticalAlerts.isEnabled}
-              onValueChange={handleCriticalAlertsToggle}
-              disabled={criticalAlerts.isBusy}
-              {...getSwitchColors(theme, criticalAlerts.isEnabled)}
-            />
+          iconColor={
+            notificationPermission.state === NotificationPermissionState.Denied
+              ? theme.colors.statusWarning
+              : notificationPermission.state ===
+                  NotificationPermissionState.Granted
+                ? theme.colors.statusSuccess
+                : theme.colors.actionPrimary
+          }
+          onPress={
+            canConfigurePushPermission
+              ? () => {
+                  selectionFeedback();
+                  void notificationPermission.allow();
+                }
+              : undefined
           }
         />
-        {criticalAlerts.isEnabled ? (
+        {criticalAlerts.isSupported ? (
+          <ListItem
+            testID="settings-row-critical-alerts"
+            title="Critical On-Call Alerts"
+            icon="alert-circle-outline"
+            subtitle="Only urgent on-call notifications override silent mode or Do Not Disturb."
+            accessibleContainer={false}
+            disabled={criticalAlerts.isBusy}
+            showChevron={false}
+            onPress={() => {
+              void handleCriticalAlertsToggle(!criticalAlerts.isEnabled);
+            }}
+            trailing={
+              <Switch
+                accessibilityLabel="Critical On-Call Alerts"
+                accessibilityHint="Allow urgent on-call notifications to override silent mode."
+                value={criticalAlerts.isEnabled}
+                onValueChange={handleCriticalAlertsToggle}
+                disabled={criticalAlerts.isBusy}
+                {...getSwitchColors(theme, criticalAlerts.isEnabled)}
+              />
+            }
+          />
+        ) : null}
+        {criticalAlerts.isSupported && criticalAlerts.isEnabled ? (
           <ListItem
             testID="settings-row-alarm-sound"
-            title="Alarm sound"
+            title="Alarm Sound"
             value={alarmSoundSummary}
             icon="musical-notes-outline"
             accessibilityHint="Choose the sound critical on-call pages play on this phone."
@@ -552,8 +724,33 @@ export default function SettingsScreen(): React.JSX.Element {
             }}
           />
         ) : null}
+        {canSendTestPage ? (
+          <ListItem
+            testID="settings-row-send-test-page"
+            title="Send Test Page"
+            subtitle={testPageSubtitle}
+            icon="paper-plane-outline"
+            disabled={testPage.state.kind === "sending"}
+            onPress={() => {
+              selectionFeedback();
+              void testPage.send();
+            }}
+          />
+        ) : null}
+        {canSendTestPage ? (
+          <ListItem
+            testID="settings-row-notification-channels"
+            title="My Notification Rules & Channels"
+            subtitle="Inspect your verified push, email, SMS, and call channels"
+            icon="list-outline"
+            onPress={() => {
+              selectionFeedback();
+              setChannelsSheetVisible(true);
+            }}
+          />
+        ) : null}
       </ListGroup>
-      {criticalAlerts.error ? (
+      {criticalAlerts.isSupported && criticalAlerts.error ? (
         <GroupFootnote
           testID="settings-critical-alerts-error"
           tone="danger"
@@ -562,7 +759,7 @@ export default function SettingsScreen(): React.JSX.Element {
         >
           {criticalAlerts.error}
         </GroupFootnote>
-      ) : criticalAlerts.offInPhoneSettings ? (
+      ) : criticalAlerts.isSupported && criticalAlerts.offInPhoneSettings ? (
         <GroupFootnote
           testID="settings-critical-alerts-off-in-phone-settings"
           tone={criticalAlerts.offInPhoneSettings.tone}
@@ -581,7 +778,9 @@ export default function SettingsScreen(): React.JSX.Element {
         >
           {criticalAlerts.offInPhoneSettings.message}
         </GroupFootnote>
-      ) : criticalAlerts.isEnabled && criticalAlerts.statusMessage ? (
+      ) : criticalAlerts.isSupported &&
+        criticalAlerts.isEnabled &&
+        criticalAlerts.statusMessage ? (
         <GroupFootnote
           testID="settings-critical-alerts-status"
           tone="success"
@@ -591,26 +790,7 @@ export default function SettingsScreen(): React.JSX.Element {
         </GroupFootnote>
       ) : null}
     </View>
-  ) : null;
-
-  const security: React.JSX.Element | null = biometric.isAvailable ? (
-    <ListGroup title="Security" testID="settings-section-security">
-      <ListItem
-        title="Biometric Unlock"
-        subtitle="Require biometrics to unlock the app"
-        icon="finger-print-outline"
-        trailing={
-          <Switch
-            accessibilityLabel="Biometric Unlock"
-            accessibilityHint="Require your fingerprint, face, or device passcode when opening OneUptime."
-            value={biometric.isEnabled}
-            onValueChange={handleBiometricToggle}
-            {...getSwitchColors(theme, biometric.isEnabled)}
-          />
-        }
-      />
-    </ListGroup>
-  ) : null;
+  );
 
   /*
    * The app's first steps (#7041) open from here whenever the person wants:
@@ -630,7 +810,7 @@ export default function SettingsScreen(): React.JSX.Element {
       {calendarFeed.isAvailable ? (
         <ListItem
           testID="settings-row-calendar-feed"
-          title="Calendar feed"
+          title="Calendar Feed"
           subtitle="Subscribe to your on-call shifts from Google, Outlook or Apple Calendar"
           icon="calendar-outline"
           onPress={() => {
@@ -641,8 +821,78 @@ export default function SettingsScreen(): React.JSX.Element {
     </ListGroup>
   );
 
+  const offlineStorage: React.JSX.Element = (
+    <ListGroup title="Offline & Cache" testID="settings-section-offline">
+      <ListItem
+        testID="settings-row-offline-queue"
+        title="Offline Action Queue"
+        subtitle={
+          offlineQueue.queuedCount === 0
+            ? "All offline changes are synced."
+            : offlineQueue.isFlushing
+              ? `Syncing ${offlineQueue.queuedCount} queued ${offlineQueue.queuedCount === 1 ? "action" : "actions"}…`
+              : `${offlineQueue.queuedCount} pending ${offlineQueue.queuedCount === 1 ? "action" : "actions"} · Tap to sync now`
+        }
+        icon="cloud-upload-outline"
+        iconColor={
+          offlineQueue.queuedCount > 0
+            ? theme.colors.statusWarning
+            : theme.colors.statusSuccess
+        }
+        onPress={
+          offlineQueue.queuedCount > 0 && !offlineQueue.isFlushing
+            ? () => {
+                selectionFeedback();
+                offlineQueue.retryFlush();
+                showToast({ message: "Syncing queued actions…", tone: "info" });
+              }
+            : undefined
+        }
+      />
+      {offlineQueue.queuedCount > 0 ? (
+        <ListItem
+          testID="settings-row-clear-queue"
+          title="Clear Offline Queue"
+          subtitle="Discard queued actions that have not been sent"
+          icon="trash-outline"
+          destructive
+          onPress={confirmClearQueue}
+        />
+      ) : null}
+      <ListItem
+        testID="settings-row-clear-cache"
+        title="Clear Cached Data"
+        subtitle="Refresh stored incidents, alerts, and monitors"
+        icon="refresh-outline"
+        onPress={confirmClearCache}
+      />
+    </ListGroup>
+  );
+
   const account: React.JSX.Element = (
     <ListGroup title="Account" testID="settings-section-account">
+      {biometric.isAvailable ? (
+        <ListItem
+          testID="settings-row-biometric"
+          title="Biometric Unlock"
+          subtitle="Require biometrics to unlock the app"
+          icon="finger-print-outline"
+          accessibleContainer={false}
+          showChevron={false}
+          onPress={() => {
+            void handleBiometricToggle(!biometric.isEnabled);
+          }}
+          trailing={
+            <Switch
+              accessibilityLabel="Biometric Unlock"
+              accessibilityHint="Require your fingerprint, face, or device passcode when opening OneUptime."
+              value={biometric.isEnabled}
+              onValueChange={handleBiometricToggle}
+              {...getSwitchColors(theme, biometric.isEnabled)}
+            />
+          }
+        />
+      ) : null}
       <ListItem
         title="Sign Out"
         subtitle="Sign out of this device."
@@ -667,6 +917,20 @@ export default function SettingsScreen(): React.JSX.Element {
     </View>
   );
 
+  const channelsSheet: React.JSX.Element = (
+    <NotificationChannelsSheet
+      visible={channelsSheetVisible}
+      config={notificationChannels.config}
+      isLoading={notificationChannels.isLoading}
+      onRefresh={() => {
+        void notificationChannels.refetch();
+      }}
+      onClose={() => {
+        setChannelsSheetVisible(false);
+      }}
+    />
+  );
+
   /*
    * Half open on a table: who is signed in and to which OneUptime stand above
    * the fold, where they read as they do on a phone's lock screen; the
@@ -676,61 +940,67 @@ export default function SettingsScreen(): React.JSX.Element {
    */
   if (foldSplit) {
     return (
-      <FoldSplitView
-        split={foldSplit}
-        testID="settings-fold"
-        above={
-          <FoldPaneScrollView
-            testID="settings-above-fold"
-            contentInsetAdjustmentBehavior="automatic"
-          >
-            {accountCard}
-            {workspace}
-          </FoldPaneScrollView>
-        }
-        below={
-          <FoldPaneScrollView
-            testID="settings-below-fold"
-            contentInsetAdjustmentBehavior="automatic"
-          >
-            {appearance}
-            {notifications}
-            {security}
-            {onCall}
-            {account}
-            {footer}
-          </FoldPaneScrollView>
-        }
-      />
+      <>
+        <FoldSplitView
+          split={foldSplit}
+          testID="settings-fold"
+          above={
+            <FoldPaneScrollView
+              testID="settings-above-fold"
+              contentInsetAdjustmentBehavior="automatic"
+            >
+              {accountCard}
+              {workspace}
+            </FoldPaneScrollView>
+          }
+          below={
+            <FoldPaneScrollView
+              testID="settings-below-fold"
+              contentInsetAdjustmentBehavior="automatic"
+            >
+              {appearance}
+              {notifications}
+              {onCall}
+              {offlineStorage}
+              {account}
+              {footer}
+            </FoldPaneScrollView>
+          }
+        />
+        {channelsSheet}
+      </>
     );
   }
 
   return (
-    <ScrollView
-      testID="settings-scroll"
-      contentInsetAdjustmentBehavior="automatic"
-      style={{ backgroundColor: theme.colors.backgroundPrimary }}
-      contentContainerStyle={{
-        padding: spacing.xl,
-        ...gutters,
-        paddingBottom,
-        gap: spacing.xxl,
-      }}
-    >
-      <ScreenIntro
-        title="Settings"
-        description="Your account, workspace and preferences."
-        compact
-        style={{ marginBottom: 0 }}
-      />
-      {accountCard}
-      {workspace}
-      {appearance}
-      {notifications}
-      {security}
-      {onCall}
-      {account}
-      {footer}
-    </ScrollView>
+    <>
+      <ScrollView
+        testID="settings-scroll"
+        contentInsetAdjustmentBehavior="automatic"
+        style={{ backgroundColor: theme.colors.backgroundPrimary }}
+        contentContainerStyle={{
+          padding: spacing.xl,
+          ...gutters,
+          paddingBottom,
+          gap: spacing.xxl,
+        }}
+      >
+        <ScreenIntro
+          title="Settings"
+          description="Your account, workspace and preferences."
+          compact
+          style={{ marginBottom: 0 }}
+        />
+        {accountCard}
+        {workspace}
+        {appearance}
+        {notifications}
+        {onCall}
+        {offlineStorage}
+        {account}
+        {footer}
+      </ScrollView>
+      {channelsSheet}
+    </>
   );
 }

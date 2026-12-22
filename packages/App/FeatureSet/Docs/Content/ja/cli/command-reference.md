@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident、monitor<br/>など各リソース"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | このコマンドで使う API キー | `ONEUPTIME_API_KEY`、次にコンテキストのキー |
 | `--url <url>` | このコマンドで使う OneUptime のアドレス | `ONEUPTIME_URL`、次にコンテキストの URL |
 | `--context <name>` | このコマンドで使う保存済みコンテキスト | 現在のコンテキスト |
-| `-o, --output <format>` | `json`、`table`、`wide` | ターミナルでは `table`、パイプでは `json` |
+| `-o, --output <format>` | `json`、`table`、`wide`、または `yaml` | ターミナルでは `table`、パイプでは `json` |
 | `--json` | `-o json` と同じです | |
+| `-q, --quiet` | 各行にリソース ID のみを出力します | |
 | `--no-color` | 色なしで出力します | 色あり(`NO_COLOR` が設定されていない場合) |
 | `-V, --version` | CLI のバージョンを表示します | |
 | `-h, --help` | コマンドのヘルプを表示します | |
@@ -103,7 +104,7 @@ oneuptime context delete <name>
 
 ## リソースのコマンド
 
-`<resource>` は、[リソース](#リソース)の表にあるレコードの種類のコマンド(`incident` や `monitor` など)です。リソースには API が受け付ける操作があり、ほとんどは 6 つすべてです。そのリソースの操作は `oneuptime <resource> --help` で一覧表示できます。例は[リソース操作](/docs/cli/resource-operations)を参照してください。
+`<resource>` は、[リソース](#リソース)の表にあるレコードの種類のコマンド(`incident` や `monitor` など)です。リソースには API が受け付ける操作があり、ほとんどは 7 つすべてです。そのリソースの操作は `oneuptime <resource> --help` で一覧表示できます。例は[リソース操作](/docs/cli/resource-operations)を参照してください。
 
 ### `oneuptime <resource> list`
 
@@ -192,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | オプション | 必須 | 内容 |
 | --- | --- | --- |
+| `--query <json>` | いいえ | JSON で書いたフィルター。指定しなければ、キーが読み取れるすべてのレコード |
+
+### `oneuptime <resource> count-by-group`
+
+1 つから 3 つのフィールドの値ごとにレコードの件数を数え、値ごとの件数を多い順に 1 行ずつ、最大 1,000 行表示します。
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| オプション | 必須 | 内容 |
+| --- | --- | --- |
+| `--group-by <fields>` | はい | カンマ区切りで一つから三つのフィールド(`currentIncidentStateId` など)。リソースでグループ化できるフィールドは `oneuptime <resource> count-by-group --help` で一覧表示できます |
 | `--query <json>` | いいえ | JSON で書いたフィルター。指定しなければ、キーが読み取れるすべてのレコード |
 
 ### `oneuptime <resource> fields`
@@ -322,6 +336,7 @@ CLI は OneUptime と一緒にリリースされるため、`oneuptime resources
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | なし、または `--workflows-run-as` を付けたときは `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query`、`groupBy` |
 
 アクションは、プロジェクトの状態とレコードを読み取ってから、ダッシュボードのボタンと同じようにレコードの状態タイムラインに行を作成します。インシデントに対する `acknowledge` は `incident-state-timeline` を作成します。`add-note` は `incident-internal-note` を作成し、`--public` を付けると `incident-public-note` を作成します。メールのフラグは、まずそのアドレスを持つプロジェクトのチームメンバーを一覧表示します。キーが読み取れないフィールドを OneUptime が拒否した場合、一覧や読み取りはそのフィールドを除いて要求し直します。
 
@@ -370,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-ビルドの後に、CI や Xcode のビルドフェーズから iOS アプリの dSYM を送ります。これにより、**例外** に表示されるクラッシュとハングのフレームが関数名で示され、リリースが変わっても関数ごとにグループ化されます。各 dSYM はお使いのマシン上で読み取ります。読み取れるのは、`.dSYM` バンドル、アーカイブの `dSYMs` フォルダーのようにそれらを含むフォルダー、App Store Connect が提供する形のそれらの zip、または dSYM の DWARF ファイルです。送信するのは各バイナリの UUID、アーキテクチャ、関数名だけで、書き込みには API キーではなくテレメトリ取り込みキーを使います。関数が取り除かれたバイナリは、警告を出して除外されます。[dSYM をアップロードする](/docs/rum/mobile-setup#dsym-をアップロードする)を参照してください。
+ビルドの後に、CI や Xcode のビルドフェーズから iOS アプリの dSYM を送ります。これにより、**例外** に表示されるクラッシュとハングのフレームが関数名で示され、リリースが変わっても関数ごとにグループ化されます。各 dSYM はお使いのマシン上で読み取ります。読み取れるのは、`.dSYM` バンドル、アーカイブの `dSYMs` フォルダーのようにそれらを含むフォルダー、App Store Connect が提供する形のそれらの zip、または dSYM の DWARF ファイルです。送信するのは各バイナリの UUID、アーキテクチャ、関数名だけで、書き込みには API キーではなくテレメトリ取り込みキーを使います。関数が取り除かれたバイナリは、警告を出して除外されます。OneUptime が混み合っていて待つよう求めた場合は、求められた時間（最長 1 分）待ってから送り直し、5 回目の試行でも受け付けられなければ失敗します。[dSYM をアップロードする](/docs/rum/mobile-setup#dsym-をアップロードする)を参照してください。
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -421,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-CLI 認証情報、サーバー到達性、CLI とサーバーのバージョン一致、認証、および管理者キー使用時の `/api/admin/health/doctor` を診断します。
+CLI 認証情報、サーバー到達性、CLI とサーバーのバージョン一致、認証を診断します。マスター API キーを使う場合は、サーバー自身のチェックが見つけたもの、つまり Admin Dashboard の OneUptime のヘルスに一覧表示される検出事項も、`/api/admin/health/doctor` から取得します。
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+`server-health` チェックは、PostgreSQL が応答しないなど、直すべき検出事項をサーバーが一覧表示すると失敗し、コマンドは終了コード 1 で終了します。確認をおすすめする程度の検出事項があるときや、サーバーのチェックのどれかを実行できなかったときは警告し、サーバーが何も問題を見つけなかったときだけ成功します。各検出事項は、直し方とともにチェックの下に表示されます。ほかの API キーでは、このチェックはスキップされます。
+
+`--json` では、`server-health` チェックに `findings` リストが含まれ、それぞれにサーバーの安定した `id`（`postgres` や `setup-email` など）、`level`（`fix` または `warn`）、`title`、`sentence`、`fix`、`link`（それを直す Admin Dashboard のページまたはガイド）があります。また、実行できなかったチェックの `unchecked` リストもあり、それぞれに `check`、`title`、`sentence` があります。
+
+`--compose` または `--kubernetes` を付けると、API キーなしでインストールそのものをチェックします。`--compose` は、OneUptime を Docker Compose でインストールしたフォルダー (指定したフォルダー、または現在のフォルダー) で `npm run doctor` のチェックを実行します。そのフォルダー自身のチェックなので、常にそこにインストールされたリリースのチェックです。これらのチェックは、`npm run doctor` と同じく、`PATH` 上の `node` で実行します。`--kubernetes` は、`kubectl` が届く Helm リリースを、Windows を含め `kubectl` のあるどのコンピューターからでも、bash、jq、curl なしでチェックします: 各 Pod と、起動しない理由や再起動を繰り返す理由、それらが動くノード、アップグレードのマイグレーションの Job、PersistentVolumeClaim、オートスケーリング、チャートが values の中に見つけたもの、app の Pod の中で問い合わせた、OneUptime が自身について問題だとしているもの、そして利用者が開くアドレスが、お使いのコンピューターから、そのコンピューターが信頼する証明書でこの OneUptime に届くかどうかです。そこでは `--context` も、`--kube-context` と同じように kubectl のコンテキストを指定します。`diagnose.sh` は引き続き、データベースを各 Pod の中から、リソースの使用量、Ingress をチェックし、サポートバンドルを書き出します。
+
+どちらも、見つけたものを重大な順に、それぞれの直し方とともに、`npm run doctor` と `diagnose.sh` が付けるのと同じ ID で表示し、OneUptime が自身について問題だとしているものも同じ言葉で表示します。`--json` を付けると、どちらも実行結果を、`Scripts/Install/DoctorReport.schema.json` が記述する同じ形の一つの JSON ドキュメントとして出力します。その `tool` は、`--compose` では `npm-run-doctor`、`--kubernetes` では `oneuptime-doctor` です。`-q` を付けると、すべて問題がなければ何も表示せず、そうでなければ対応が必要なものだけを表示します。どちらも、直すべきものがなければ `0`、あれば `1` で終了します。`--compose` が `2` で終了するのは、`npm run doctor` と同じように、doctor 自体を実行できなかったか最後まで実行できなかった場合だけです: 受け付けないオプション、OneUptime がインストールされていないフォルダー、書き出せなかったサポートバンドル、doctor 自身のエラーです。OneUptime 自身のチェックのうち実行できなかったものは一覧に示されますが、終了コードは変わりません。`--kubernetes` は、`diagnose.sh` と同じように、直すべきものはないがチェックのどれかを実行できなかった場合、またはどれも実行できなかった場合に `2` で終了します: 受け付けないオプションを渡された、`kubectl` がない、クラスターに届かない、OneUptime が動く namespace を見分けられない、チェックに必要な権限を Kubernetes が与えなかった、チェックに必要なものを `kubectl` が読めなかった、OneUptime が動かしていないコンポーネントを `--component` が指定した、OneUptime 自身のチェックのどれかを実行できなかった、のいずれかの場合です。
+
+| オプション | 必須 | 内容 | 既定値 |
+| --- | --- | --- | --- |
+| `--compose [folder]` | いいえ | このフォルダーに Docker Compose でインストールされた OneUptime を、`npm run doctor` のチェックでチェックします | 現在のフォルダー |
+| `--kubernetes` | いいえ | `kubectl` が届く OneUptime の Helm リリースをチェックします | |
+| `-n, --namespace <namespace>` | いいえ | `--kubernetes` のとき: OneUptime が動く namespace | `appname=oneuptime` のラベルが付いた Pod の namespace |
+| `-r, --release <release>` | いいえ | `--kubernetes` のとき: Helm リリース | app の Pod のラベルから読み取ります |
+| `--kube-context <context>` | いいえ | `--kubernetes` のとき: 使用する kubectl のコンテキスト | 現在のコンテキスト |
+| `--component <component>` | いいえ | `--kubernetes` のとき: このコンポーネント (`app` や `nginx` など) のログだけを読みます | すべてのコンポーネント |
+| `--all` | いいえ | 合格したチェックも一覧表示します | |
+| `--logs` | いいえ | 各コンポーネントが記録したエラーを表示します | |
+| `--since <duration>` | いいえ | `--logs` のとき: どこまでさかのぼって読むか (`30m`、`6h`、`2d` など) | `1h` |
+| `--reference <reference>` | いいえ | `--compose` のとき: エラーメッセージが示した参照を含むログの行を表示します | |
+| `--fix` | いいえ | `--compose` のとき: 実行できる修正をそれぞれ提案し、yes と答えると実行します | |
+| `--yes` | いいえ | `--fix` のとき: 提案するすべての修正を、確認せずに実行します | |
+| `--bundle` | いいえ | `--compose` のとき: サポートリクエストに添付するアーカイブも一つ書き出します。Kubernetes では `diagnose.sh --bundle` が書き出します | |
 
 ### `oneuptime logs`
 
@@ -443,11 +484,11 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | いいえ | このテキストに一致するログ本文を絞り込みます | |
 | `--limit <n>` | いいえ | クエリごとに取得する最大ログ件数 | `50` |
 | `-f, --follow` | いいえ | 中断されるまで新しいログを継続的に取得します | |
-| `--interval <seconds>` | いいえ | `--follow` 有効時のポーリング間隔（秒） | `2` |
+| `--interval <seconds>` | いいえ | `--follow` 有効時のポーリング間隔（秒）。新しいログのないポーリングのたびに待ち時間は倍になり（最大 30 秒）、新しいログが届くとこの間隔に戻ります | `2` |
 
 ### `oneuptime completion`
 
-`bash`、`zsh`、`fish` 用のシェル補完スクリプトを生成します。
+`bash`、`zsh`、`fish`、`powershell` 用のシェル補完スクリプトを生成します。 The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
 
 ```bash
 oneuptime completion <shell>
@@ -455,7 +496,16 @@ oneuptime completion <shell>
 
 | 引数 | 必須 | 内容 |
 | --- | --- | --- |
-| `<shell>` | はい | 対象シェル: `bash`、`zsh`、`fish` |
+| `<shell>` | はい | 対象シェル: `bash`、`zsh`、`fish`、`powershell` |
+
+Load the script in your shell's startup file:
+
+| Shell | Line to add |
+| --- | --- |
+| bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
+| zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |
+| fish (`~/.config/fish/config.fish`) | `oneuptime completion fish \| source` |
+| PowerShell (`$PROFILE`) | `oneuptime completion powershell \| Out-String \| Invoke-Expression` |
 
 ### `oneuptime version`
 

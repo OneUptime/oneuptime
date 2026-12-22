@@ -1,19 +1,28 @@
 import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { getEventDurationText } from "../../../Utils/EventDuration";
 import { OverviewSection } from "../../../Utils/OverviewSection";
 import RelativeTime from "../../EpisodeView/RelativeTime";
 import LiveDuration from "../../EventView/LiveDuration";
 import SloOverviewActionLink from "../../Slo/SloOverviewActionLink";
 import { getMonitorPageRoute } from "./MonitorOverviewLinks";
+import { MONITOR_OVERVIEW_STATUS_ROW_LIMIT } from "./MonitorOverviewSelect";
 import MonitorStatusDot from "./MonitorStatusDot";
 import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTimeline";
+import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import CurrentlyActiveIndicator from "Common/UI/Components/StateTimeline/CurrentlyActiveIndicator";
 import MonitoringOffIndicator from "Common/UI/Components/StateTimeline/MonitoringOffIndicator";
 import MonitorStatusHistoryUtil, {
   MonitorStatusChangeRow,
 } from "Common/Utils/Monitor/MonitorStatusHistoryUtil";
+import {
+  MonitorFlappingResult,
+  detectMonitorFlapping,
+} from "Common/Utils/Monitor/MonitorFlapping";
 import React, { FunctionComponent, ReactElement } from "react";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -120,11 +129,59 @@ const MonitorStatusChangesCard: FunctionComponent<ComponentProps> = (
       );
     }
 
-    const changeRows: Array<MonitorStatusChangeRow> =
+    const allChangeRows: Array<MonitorStatusChangeRow> =
       MonitorStatusHistoryUtil.getStatusChangeRows(rows);
+    const changeRows: Array<MonitorStatusChangeRow> = allChangeRows.slice(0, 5);
+    /*
+     * The rows are the monitor's newest MONITOR_OVERVIEW_STATUS_ROW_LIMIT,
+     * and n rows hold n - 1 changes at most. When they are all from inside
+     * the window, the notice says how many changes it saw at least - "19 or
+     * more" - and never a number lower than what happened (#13529).
+     */
+    const flapping: MonitorFlappingResult = detectMonitorFlapping({
+      rows,
+      rowLimit: MONITOR_OVERVIEW_STATUS_ROW_LIMIT,
+    });
+    const flappingCount: { count: string; minutes: string } = {
+      count: flapping.transitionCount.toString(),
+      minutes: flapping.windowMinutes.toString(),
+    };
 
     return (
       <div>
+        {flapping.isFlapping ? (
+          <div
+            role="status"
+            data-testid="monitor-flapping-notice"
+            className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Pill isMinimal={true} tone={PillTone.Warning} text="Flapping" />
+              <span className="font-medium">
+                {flapping.mayHaveMoreTransitions
+                  ? translator.translateTemplate(
+                      "{{count}} or more status changes in the last {{minutes}} minutes",
+                      flappingCount,
+                    )
+                  : translator.translateTemplate(
+                      "{{count}} status changes in the last {{minutes}} minutes",
+                      flappingCount,
+                    )}
+              </span>
+            </div>
+            <div className="mt-1.5">
+              <SloOverviewActionLink
+                variant="text"
+                title="Configure flapping protection"
+                to={RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.ALERTS_SETTINGS_GROUPING_RULES] as Route,
+                )}
+              />
+            </div>
+          </div>
+        ) : (
+          <></>
+        )}
         {changeRows.length === 0 ? (
           <p className="text-sm text-gray-500">
             {translator.translateText("No status recorded yet.")}

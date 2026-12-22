@@ -80,6 +80,8 @@ prometheus.scrape "app" {
 
 remote write 1.0 與 2.0 都可以接受，並且與所有傳送端的傳送方式一樣，經過 snappy 壓縮。要傳送帶有每個序列的類型、單位與描述的 2.0，請設定 `protobuf_message: io.prometheus.write.v2.Request`（Prometheus 3）或 `protobuf_message = "io.prometheus.write.v2.Request"`（Alloy）。Prometheus 在儲存 exemplar 之後（`--enable-feature=exemplar-storage`），會透過 `send_exemplars: true` 傳送它們；Alloy 預設就會傳送。
 
+當 OneUptime 仍在儲存某個專案先前傳送的指標時，該專案的 remote write 請求會在讀取內文之前收到帶有 `Retry-After` 的 `503`，Prometheus 會重新傳送這些請求。超過速率的請求會收到帶有 `Retry-After` 的 `429`，除非在 `queue_config` 中設定了 `retry_on_http_429`，否則 Prometheus 會捨棄它。
+
 ### 序列會變成什麼
 
 - **名稱與標籤保持不變。** `http_requests_total{job="checkout", code="500"}` 會成為帶有屬性 `job` 與 `code` 的指標 `http_requests_total`，因此從 Grafana 移過來的查詢也能找到它。

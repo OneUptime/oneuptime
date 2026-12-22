@@ -94,7 +94,7 @@ curl -fsSLO https://oneuptime.com/install/vmware-agent/otel-collector-config.yam
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -117,7 +117,7 @@ docker compose up -d
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.166.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -143,7 +143,7 @@ sudoedit /opt/oneuptime-vmware-agent/.env
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -197,7 +197,7 @@ Docker Compose читает их из `.env` рядом с `docker-compose.yml`;
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | Ваш URL OneUptime, например `https://oneuptime.com`, или ваш собственный экземпляр. Если экземпляр работает только по HTTP, используйте `http://` и его порт. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `VMWARE_VCENTER_NAME` | Нет | Имя vCenter в OneUptime, проставляемое на каждую метрику как атрибут ресурса `vmware.vcenter.name`. Не меняйте его: изменение позже регистрирует второй vCenter. По умолчанию `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Да | Схема и хост vCenter Server или отдельного хоста ESXi, **без** `/sdk`, например `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Да | Пользователь vSphere с ролью Read-Only, например `oneuptime@vsphere.local` (или `DOMAIN\user` для источника идентификации Active Directory). |
@@ -447,7 +447,7 @@ docker compose up -d --force-recreate
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.166.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ sudo rm -r /opt/oneuptime-vmware-agent
 
 ## ИИ-агент
 
-`docker-compose.yml` агента также запускает **ИИ-агент VMware**, `oneuptime-vmware-ai-agent` (образ `oneuptime/resource-ai-agent:release`). Пока OneUptime AI расследует инцидент или оповещение на этом vCenter, она выполняет через него команды `govc` только для чтения — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — и, только если вы это разрешите, применяет исправления, например снова включает ВМ. Он регистрируется, как и коллектор, как vCenter с именем `VMWARE_VCENTER_NAME` и появляется в OneUptime на странице **ИИ → ИИ-агент** vCenter.
+`docker-compose.yml` агента также запускает **ИИ-агент VMware**, `oneuptime-vmware-ai-agent` (образ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Пока OneUptime AI расследует инцидент или оповещение на этом vCenter, она выполняет через него команды `govc` только для чтения — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — и, только если вы это разрешите, применяет исправления, например снова включает ВМ. Он регистрируется, как и коллектор, как vCenter с именем `VMWARE_VCENTER_NAME` и появляется в OneUptime на странице **ИИ → ИИ-агент** vCenter.
 
 - **ИИ-расследования включены по умолчанию.** Как только агент подключается, OneUptime AI расследует с его помощью инциденты и оповещения на этом vCenter, а страница **Обзор** vCenter показывает статус агента. Чтобы отключить это, задайте `ONEUPTIME_AI_INVESTIGATION=false` там, где работает агент (как это сделать, показывает **Изменить** в разделе **Что может делать ИИ** на странице ИИ-агента), или не устанавливайте агента.
 - **Жёсткая граница — роль vSphere.** Расследования входят под пользователем **Read-Only** коллектора (`VCENTER_USERNAME` / `VCENTER_PASSWORD`), который может читать и ничего больше. Исправлениям нужен собственный пользователь ИИ-агента с ролью, которая может включать, выключать и сбрасывать ВМ (`VirtualMachine.Interact.PowerOn`, `PowerOff` и `Reset`), выданной только на папках, которые ИИ может исправлять, и заданный как `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`.

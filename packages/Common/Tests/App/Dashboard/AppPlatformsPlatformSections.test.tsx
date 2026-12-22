@@ -199,7 +199,7 @@ const MINUTE_MS: number = 60 * 1000;
 const APP_ID: string = "77000000-0000-4000-8000-000000000001";
 const ENVIRONMENT_ID: string = "77100000-0000-4000-8000-000000000001";
 const RESOURCE_ID: string = "77200000-0000-4000-8000-000000000001";
-const SUBSCRIPTION: string = "d6252cc9-f01c-428b-924d-9896199f9a13";
+const SUBSCRIPTION: string = "8c5e2b7a-3f91-4d06-b4a8-6e1f0c9d2b57";
 
 function minutesAgo(minutes: number): Date {
   return new Date(Date.now() - minutes * MINUTE_MS);

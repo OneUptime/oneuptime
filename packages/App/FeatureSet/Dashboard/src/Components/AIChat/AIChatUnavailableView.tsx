@@ -6,11 +6,19 @@ import AIChatUnavailableReason, {
 } from "./AIChatAvailability";
 import AskAiDocsResults from "./AskAiDocsResults";
 import Route from "Common/Types/API/Route";
+import URL from "Common/Types/API/URL";
+import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { ADMIN_DASHBOARD_URL, BILLING_ENABLED } from "Common/UI/Config";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import User from "Common/UI/Utils/User";
 import React, { FunctionComponent, ReactElement } from "react";
+
+export const GLOBAL_LLM_PROVIDERS_ACTION_LABEL: string = translationKey(
+  "Configure Global LLM Providers",
+);
 
 export interface ComponentProps {
   reason: AIChatUnavailableReason;
@@ -49,6 +57,17 @@ const AIChatUnavailableView: FunctionComponent<ComponentProps> = (
     RouteMap[copy.actionPage as PageMap] as Route,
   );
 
+  const isSelfHostedAdminMissingProvider: boolean =
+    props.reason === AIChatUnavailableReason.NoProviderConfigured &&
+    !BILLING_ENABLED &&
+    Boolean(User.isMasterAdmin());
+
+  const adminLlmProvidersUrl: URL | null = isSelfHostedAdminMissingProvider
+    ? URL.fromString(ADMIN_DASHBOARD_URL.toString()).addRoute(
+        new Route("/settings/llm-providers"),
+      )
+    : null;
+
   return (
     <div
       className="flex min-h-full w-full flex-1 flex-col items-center justify-center px-6 py-12"
@@ -78,13 +97,31 @@ const AIChatUnavailableView: FunctionComponent<ComponentProps> = (
           {translator.translateText(copy.description)}
         </p>
 
-        <Link
-          to={actionRoute}
-          className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-800"
-        >
-          <Icon icon={copy.actionIcon} className="h-4 w-4" />
-          <span>{translator.translateText(copy.actionLabel)}</span>
-        </Link>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          <Link
+            to={actionRoute}
+            dataTestId="ask-ai-unavailable-action"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-800"
+          >
+            <Icon icon={copy.actionIcon} className="h-4 w-4" />
+            <span>{translator.translateText(copy.actionLabel)}</span>
+          </Link>
+
+          {adminLlmProvidersUrl ? (
+            <Link
+              to={adminLlmProvidersUrl}
+              dataTestId="ask-ai-unavailable-admin-providers"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+            >
+              <Icon icon={IconProp.Brain} className="h-4 w-4 text-gray-500" />
+              <span>
+                {translator.translateText(GLOBAL_LLM_PROVIDERS_ACTION_LABEL)}
+              </span>
+            </Link>
+          ) : (
+            <></>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -117,9 +117,8 @@ const DeviceHealthCharts: FunctionComponent<ComponentProps> = (
               },
               aggegationType: AggregationType.Max,
             },
-            groupBy: {
-              attributes: true,
-            },
+            // The interface each line is named by (#12507).
+            groupByAttributeKeys: ["interfaceName"],
           },
           getSeries: (data: AggregateModel): ChartSeries => {
             return resolveSeriesTitleFromAttributes(
@@ -153,9 +152,8 @@ const DeviceHealthCharts: FunctionComponent<ComponentProps> = (
                */
               aggegationType: AggregationType.Avg,
             },
-            groupBy: {
-              attributes: true,
-            },
+            // The OID each line is named by (#12507).
+            groupByAttributeKeys: ["oidName", "oid"],
           },
           getSeries: (data: AggregateModel): ChartSeries => {
             return resolveSeriesTitleFromAttributes(

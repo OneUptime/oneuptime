@@ -1,6 +1,6 @@
 import { escapeRegExp } from "../../Utils/RegExpEscape";
 import { getLinearRegExp } from "../../Utils/LinearRegExp/PatternCache";
-import { sha256Hex } from "../AutoRemediation/RemediationPlanFingerprint";
+import { sha256Hex } from "../../Utils/DataSecurity/Sha256Hex";
 import { PluralTemplate, translationKey } from "../Translator";
 import { toStableJsonText } from "./DataSecurityAi";
 

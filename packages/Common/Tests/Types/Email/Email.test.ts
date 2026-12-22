@@ -55,15 +55,15 @@ describe("Email()", () => {
     expect(Email.fromDatabase("")).toBeNull();
   });
 
-  test("should return a string from the transformers to function", () => {
-    expect(Email.getDatabaseTransformer().to("test@gmail.com")).toBe(
+  test("should return a string from toDatabase for a raw email string", () => {
+    expect(Email.toDatabase("test@gmail.com" as unknown as Email)).toBe(
       "test@gmail.com",
     );
   });
 
-  test("should create an instance of Email through the transformer", () => {
+  test("should create an instance of Email from fromDatabase given an Email instance", () => {
     expect(
-      Email.getDatabaseTransformer().from(new Email("test@test.com")),
+      Email.fromDatabase(new Email("test@test.com") as unknown as string),
     ).toBeInstanceOf(Email);
   });
 });

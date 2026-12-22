@@ -1140,3 +1140,24 @@ export function findCategoryByName(
     }) || null
   );
 }
+
+/*
+ * Single-resource infrastructure inventory tables (Kubernetes pods/nodes/...,
+ * Docker/Podman containers/images/..., hypervisors, storage arrays) share a
+ * repetitive tabular pattern. Grouping them visually under a dedicated
+ * Infrastructure Resource Tables section keeps the picker scannable while
+ * leaving every category and widget type intact.
+ */
+const NON_RESOURCE_TABLE_INFRA_CATEGORIES: ReadonlySet<string> = new Set([
+  "Cloud Costs",
+  "Network",
+]);
+
+export function isInfrastructureResourceTableCategory(
+  category: WidgetCatalogCategory,
+): boolean {
+  return (
+    category.group === WidgetCategoryGroup.Infrastructure &&
+    !NON_RESOURCE_TABLE_INFRA_CATEGORIES.has(category.name)
+  );
+}

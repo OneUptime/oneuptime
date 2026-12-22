@@ -117,6 +117,12 @@ import { JSONObject } from "../../../Types/JSON";
 import { MASTER_API_KEY_ROUTE } from "../../../Types/MasterApiKey/MasterApiKeyAnswer";
 import ObjectID from "../../../Types/ObjectID";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
+import {
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
+  SHOWN_ONCE_SNIPPET_ENV_TEST_ID,
+  SHOWN_ONCE_SNIPPET_HEADER_TEST_ID,
+} from "../../../UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import API from "../../../UI/Utils/API/API";
 import UserUtil from "../../../UI/Utils/User";
 
@@ -424,6 +430,20 @@ describe("Settings > API Key", () => {
         "dir",
         "ltr",
       );
+
+      // Master API key dialog provides ApiKey header + ONEUPTIME_API_KEY quick-copy snippets (#12123).
+      fireEvent.click(
+        within(shown).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+      );
+      const snippets: HTMLElement = within(shown).getByTestId(
+        SHOWN_ONCE_SNIPPETS_TEST_ID,
+      );
+      expect(
+        within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_HEADER_TEST_ID),
+      ).toHaveTextContent(`ApiKey: ${NEW_KEY}`);
+      expect(
+        within(snippets).getByTestId(SHOWN_ONCE_SNIPPET_ENV_TEST_ID),
+      ).toHaveTextContent(`export ONEUPTIME_API_KEY="${NEW_KEY}"`);
     });
   });
 
@@ -474,6 +494,16 @@ describe("Settings > API Key", () => {
 
       await press(within(dialog()).getByRole("button", { name: "Done" }));
 
+      // Without copying first, the dialog asks once more before discarding the key (#12003).
+      expect(shownKey()).toBe(NEW_KEY);
+      expect(
+        within(dialog()).getByTestId("shown-once-uncopied-warning"),
+      ).toBeVisible();
+
+      await press(
+        within(dialog()).getByRole("button", { name: "Done anyway" }),
+      );
+
       expect(shownKey()).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(document.body.textContent).not.toContain(NEW_KEY);
@@ -485,6 +515,9 @@ describe("Settings > API Key", () => {
     test("the new key is on: the switch shows it on", async () => {
       await makeKey();
       await press(within(dialog()).getByRole("button", { name: "Done" }));
+      await press(
+        within(dialog()).getByRole("button", { name: "Done anyway" }),
+      );
 
       expect(screen.getByTestId(MASTER_API_KEY_SWITCH_TEST_ID)).toHaveAttribute(
         "aria-checked",
@@ -589,6 +622,9 @@ describe("Settings > API Key", () => {
       await press(button("Reset Key"));
       await press(within(dialog()).getByRole("button", { name: "Reset Key" }));
       await press(within(dialog()).getByRole("button", { name: "Done" }));
+      await press(
+        within(dialog()).getByRole("button", { name: "Done anyway" }),
+      );
 
       await press(button("Reset Key"));
       await press(within(dialog()).getByRole("button", { name: "Reset Key" }));
@@ -746,6 +782,9 @@ describe("Settings > API Key", () => {
 
       await press(button("Create Key"));
       await press(within(dialog()).getByRole("button", { name: "Done" }));
+      await press(
+        within(dialog()).getByRole("button", { name: "Done anyway" }),
+      );
 
       expect(factsLine()).toHaveTextContent(
         `Made by Ada Lovelace on ${madeOn(MADE_AT)} · Ends in ${NEW_KEY.slice(-4)}`,

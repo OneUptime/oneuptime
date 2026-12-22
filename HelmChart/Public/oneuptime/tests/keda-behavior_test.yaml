@@ -1,0 +1,112 @@
+suite: keda scaling behavior defaults and overrides
+templates:
+  - templates/keda-scaledobjects.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: uses fast selectPolicy Max scaleUp and smooth percentage scaleDown by default
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+    documentSelector:
+      path: kind
+      value: ScaledObject
+    asserts:
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleUp.selectPolicy
+          value: Max
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleUp.stabilizationWindowSeconds
+          value: 30
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleUp.policies
+          value:
+            - type: Percent
+              value: 100
+              periodSeconds: 60
+            - type: Pods
+              value: 4
+              periodSeconds: 60
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleDown.stabilizationWindowSeconds
+          value: 300
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleDown.selectPolicy
+          value: Max
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleDown.policies
+          value:
+            - type: Percent
+              value: 15
+              periodSeconds: 120
+
+  - it: honors global keda.behavior overrides across ScaledObjects
+    set:
+      keda.enabled: true
+      keda.behavior.scaleUp.stabilizationWindowSeconds: 15
+      keda.behavior.scaleDown.stabilizationWindowSeconds: 180
+      keda.behavior.scaleDown.policies:
+        - type: Percent
+          value: 25
+          periodSeconds: 60
+      worker.enabled: true
+      worker.keda.enabled: true
+    documentSelector:
+      path: kind
+      value: ScaledObject
+    asserts:
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleUp.stabilizationWindowSeconds
+          value: 15
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleUp.selectPolicy
+          value: Max
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleDown.stabilizationWindowSeconds
+          value: 180
+      - equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleDown.policies
+          value:
+            - type: Percent
+              value: 25
+              periodSeconds: 60
+
+  - it: lets per-tier keda.behavior override global keda.behavior without affecting other tiers
+    set:
+      keda.enabled: true
+      keda.behavior.scaleUp.stabilizationWindowSeconds: 45
+      worker.enabled: true
+      worker.keda.enabled: true
+      worker.keda.behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          selectPolicy: Max
+          policies:
+            - type: Percent
+              value: 200
+              periodSeconds: 30
+      globalRunner.keda.enabled: true
+    asserts:
+      - documentSelector:
+          path: metadata.name
+          value: ou-worker-scaledobject
+        equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleUp.stabilizationWindowSeconds
+          value: 0
+      - documentSelector:
+          path: metadata.name
+          value: ou-worker-scaledobject
+        equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleUp.policies
+          value:
+            - type: Percent
+              value: 200
+              periodSeconds: 30
+      - documentSelector:
+          path: metadata.name
+          value: ou-global-runner-scaledobject
+        equal:
+          path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleUp.stabilizationWindowSeconds
+          value: 45

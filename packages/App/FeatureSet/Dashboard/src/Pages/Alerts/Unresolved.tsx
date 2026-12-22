@@ -40,6 +40,7 @@ const AlertsPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
       }}
       title="Active Alerts"
       description="Alerts that are not resolved yet: problems your team should look into before users notice. View an alert to acknowledge or resolve it."
+      isActiveQueue={true}
     />
   );
 };

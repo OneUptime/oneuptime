@@ -20,7 +20,7 @@ iOS または iPadOS 16.4 以降の iPhone と iPad、Android 7.0 以降の Andr
 :::
 
 :::details セルフホストの OneUptime でも使えますか？
-はい。アプリの起動時にお使いの OneUptime の `https://` アドレスを入力するか、サインイン画面で **Change Server** をタップします。既定では、サーバーは OneUptime のプッシュリレーを通じてスマートフォンに呼び出しを送るため、Apple、Google、Expo のアカウントは不要です。[プッシュ通知](/docs/self-hosted/push-notifications) を参照してください。
+はい。サインイン画面で **Using self-hosted? Change server** をタップし、お使いの OneUptime の `https://` アドレスを入力します。既定では、サーバーは OneUptime のプッシュリレーを通じてスマートフォンに呼び出しを送るため、Apple、Google、Expo のアカウントは不要です。[プッシュ通知](/docs/self-hosted/push-notifications) を参照してください。
 :::
 
 :::details 複数のプロジェクトで使えますか？

@@ -7,7 +7,6 @@ import React, {
 import ObjectID from "Common/Types/ObjectID";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import OneUptimeDate from "Common/Types/Date";
-import OnCallDutyPolicyTimeLog from "Common/Models/DatabaseModels/OnCallDutyPolicyTimeLog";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import LocalTable from "Common/UI/Components/Table/LocalTable";
@@ -22,16 +21,7 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import BaseAPI from "Common/UI/Utils/API/API";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import LIMIT_MAX from "Common/Types/Database/LimitMax";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
-import LessThan from "Common/Types/BaseDatabase/LessThan";
-import GreaterThanOrNull from "Common/Types/BaseDatabase/GreaterThanOrNull";
-import {
-  getMinutesOnCallInRange,
-  OnCallStint,
-} from "Common/Types/OnCallDutyPolicy/OnCallTimeInRange";
+import OnCallTimeByUserApi, { OnCallTimeOfUser } from "./OnCallTimeByUserApi";
 
 export interface ComponentProps {
   projectId: ObjectID;
@@ -63,117 +53,40 @@ const OnCallPolicyLogTable: FunctionComponent<ComponentProps> = (
       const pickedStartAndEndDate: InBetween<Date> =
         RangeStartAndEndDateTimeUtil.getStartAndEndDate(startAndEndDate);
 
-      const startDate: Date = pickedStartAndEndDate.startValue;
-      const endDate: Date = pickedStartAndEndDate.endValue;
-
       /*
-       * The stints that overlap the range, and no others: started before it
-       * ends, and ended after it starts or still going on. Page by page, so
-       * a range with more stints than one page holds counts them all.
+       * Each person's time on call in the range, added up on the server
+       * (#12444): each stint cut to the range, one still going on counted up
+       * to now, overlapping stints counted once. One entry a person, where
+       * the page read every stint of the range, each joined to its person,
+       * to add them up here.
        */
-      const timeLogs: Array<OnCallDutyPolicyTimeLog> = [];
+      const minutesByUser: Array<OnCallTimeOfUser> =
+        await OnCallTimeByUserApi.fetchMinutesByUser({
+          projectId: props.projectId,
+          range: {
+            startsAt: pickedStartAndEndDate.startValue,
+            endsAt: pickedStartAndEndDate.endValue,
+          },
+        });
 
-      for (let skip: number = 0; ; skip += LIMIT_MAX) {
-        const page: ListResult<OnCallDutyPolicyTimeLog> =
-          await ModelAPI.getList<OnCallDutyPolicyTimeLog>({
-            modelType: OnCallDutyPolicyTimeLog,
-            query: {
-              projectId: props.projectId,
-              startsAt: new LessThan<Date>(endDate),
-              endsAt: new GreaterThanOrNull<Date>(startDate),
-            },
-            select: {
-              user: {
-                _id: true,
-                name: true,
-                email: true,
-                profilePictureId: true,
-              },
-              startsAt: true,
-              endsAt: true,
-            },
-            skip: skip,
-            limit: LIMIT_MAX,
-            // The id breaks ties, so no stint falls between two pages.
-            sort: {
-              startsAt: SortOrder.Ascending,
-              _id: SortOrder.Ascending,
-            },
-          });
-
-        timeLogs.push(...page.data);
-
-        if (page.data.length < LIMIT_MAX) {
-          break;
-        }
-      }
-
-      // Group time logs by user ID
-      const userTimeLogs: Map<string, OnCallDutyPolicyTimeLog[]> = new Map();
-      const userMap: Map<string, User> = new Map<string, User>();
-
-      timeLogs.forEach((timeLog: OnCallDutyPolicyTimeLog) => {
-        const userId: string | undefined = timeLog.user?.id?.toString();
-
-        if (!userId || !timeLog.startsAt) {
-          return;
-        }
-
-        if (!userTimeLogs.has(userId)) {
-          userTimeLogs.set(userId, []);
-          userMap.set(userId, timeLog.user!);
-        }
-        userTimeLogs.get(userId)!.push(timeLog);
-      });
-
-      /*
-       * Each user's time on call in the range: each stint cut to it, a stint
-       * still going on up to now, overlapping stints counted once
-       * (getMinutesOnCallInRange).
-       */
-      const timeLogMap: Map<string, number> = new Map<string, number>();
-      const now: Date = OneUptimeDate.getCurrentDate();
-
-      userTimeLogs.forEach(
-        (logs: OnCallDutyPolicyTimeLog[], userId: string) => {
-          timeLogMap.set(
-            userId,
-            getMinutesOnCallInRange({
-              stints: logs.map((log: OnCallDutyPolicyTimeLog): OnCallStint => {
-                return { startsAt: log.startsAt!, endsAt: log.endsAt };
-              }),
-              range: { startsAt: startDate, endsAt: endDate },
-              now: now,
-            }),
-          );
-        },
+      setTableDataItems(
+        minutesByUser.map((entry: OnCallTimeOfUser): TableDataItem => {
+          return {
+            user: entry.user,
+            totalTimeInMinutesOnCall: entry.minutes,
+          };
+        }),
       );
-
-      // Convert the results to the table data format
-      const tableDataItems: TableDataItem[] = [];
-      timeLogMap.forEach((totalTimeInMinutesOnCall: number, userId: string) => {
-        const user: User | undefined = userMap.get(userId);
-        if (user) {
-          tableDataItems.push({
-            user: user,
-            totalTimeInMinutesOnCall: totalTimeInMinutesOnCall,
-          });
-        }
-      });
-
-      setTableDataItems(tableDataItems);
     } catch (error: unknown) {
       setError(BaseAPI.getFriendlyErrorMessage(error as Error));
     }
     setLoading(false);
   };
 
-  useEffect(() => {
-    loadItems().catch((error: Error) => {
-      setError(error.message);
-    });
-  }, []);
-
+  /*
+   * On open, and again for each range picked: an effect runs on mount too,
+   * so the report is read once as it opens (it was read twice, #12444).
+   */
   useEffect(() => {
     loadItems().catch((error: Error) => {
       setError(error.message);

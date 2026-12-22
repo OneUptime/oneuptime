@@ -90,7 +90,7 @@ Alla meddelandeattribut i OpenTelemetry är fortfarande markerade som under utve
 - **Destinationen**: den första av nycklarna `messaging.destination.template`, `messaging.destination.name`, `messaging.source.template`, `messaging.source.name`, `messaging.destination` och `message_bus.destination` som spannet bär. Ett span utan någon av dem faller tillbaka på sitt systems egna nycklar: SQS-kö-URL:en (`aws.sqs.queue.url`, `aws.queue_url` eller en kö-URL i `messaging.url`, `server.address` eller `net.peer.name`), SNS-topic-ARN:et (`aws.sns.topic.arn`) och, för RabbitMQ, routingnyckeln (`messaging.rabbitmq.destination.routing_key` eller `messaging.rabbitmq.routing_key`), som är köns namn när ett meddelande går genom standard-exchangen.
 - **Riktningen**: först `messaging.operation.type`, sedan spantypen (PRODUCER publicerar, CONSUMER konsumerar), sedan den äldre `messaging.operation`, sedan `messaging.operation.name` och, för SQS och SNS, AWS-SDK-operationen i `rpc.method` (`SendMessage`, `ReceiveMessage`, …). Typen går före de äldre nycklarna eftersom vissa instrumenteringar fyllde i dem fel: confluent-kafka för Python skrev `receive` på sina producentspan.
 
-En kö **skapas** från spår så snart dess span i det 15-minutersfönster som en körning tittar på uppgår till minst 3 (`MESSAGE_QUEUE_MIN_SPANS`), så att ett engångsskript inte skapar en, och bara så länge projektet ligger under sin [budget för automatiskt skapande](#budgeten-för-automatiskt-skapande). Span som inte skapar en kö räknas ändå för en som finns.
+En kö **skapas** från spår så snart dess span i det 15-minutersfönster som en körning tittar på uppgår till minst 3, så att ett engångsskript inte skapar en, och bara så länge projektet ligger under sin [budget för automatiskt skapande](#budgeten-för-automatiskt-skapande). Span som inte skapar en kö räknas ändå för en som finns.
 
 Varje meddelandespan märks också med sin kö när det tas in, så att köns flik **Spår** visar varje span som namnger den, även span som skickades innan kön skapades.
 
@@ -156,7 +156,7 @@ OneUptime väljer hellre ingen kö: ett namn som hittas på per förfrågan elle
 
 ### Budgeten för automatiskt skapande
 
-Spår och brokermätvärden skapar bara köer av sig själva så länge projektet har färre än 500 aktiva, icke-arkiverade upptäckta köer (`MESSAGE_QUEUE_AUTO_CREATE_BUDGET`, se [Justering för självhosting](#justering-för-självhosting)). Köer som du skapar manuellt räknas aldrig och blockeras aldrig; arkiverade köer räknas inte, så [automatisk arkivering](#livscykel-och-arkivering) frigör budget; och köer som redan finns fortsätter att matchas och uppdateras.
+Spår och brokermätvärden skapar bara köer av sig själva så länge projektet har färre än 500 aktiva, icke-arkiverade upptäckta köer. Köer som du skapar manuellt räknas aldrig och blockeras aldrig; arkiverade köer räknas inte, så [automatisk arkivering](#livscykel-och-arkivering) frigör budget; och köer som redan finns fortsätter att matchas och uppdateras.
 
 ### Livscykel och arkivering
 
@@ -1047,8 +1047,6 @@ Självhostade installationer kan justera upptäckten med de här miljövariabler
 
 | Variabel | Standard | Vad den styr |
 | --- | --- | --- |
-| `MESSAGE_QUEUE_MIN_SPANS` | `3` | Span som en destination behöver inom det 15-minutersfönster som varje 10-minuterskörning tittar på innan spår skapar en kö för den |
-| `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | `500` | Aktiva, icke-arkiverade upptäckta köer som ett projekt kan ha innan spår och brokermätvärden slutar skapa nya. Bara köer som skapats manuellt är undantagna; `0` stänger av automatiskt skapande |
 | `MESSAGE_QUEUE_AUTO_ARCHIVE_DAYS` | `7` | Dagar utan observation innan en orörd upptäckt kö arkiveras (minst 1) |
 
 ## Felsökning

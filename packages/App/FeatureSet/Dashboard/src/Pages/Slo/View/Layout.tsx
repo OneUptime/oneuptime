@@ -24,12 +24,17 @@ const SloViewLayout: FunctionComponent<
   const path: string = Navigation.getRoutePath(RouteUtil.getRoutes());
 
   /*
-   * What the SLO measures, for its side menu: a request SLO has no Monitors
-   * or Monitor Rules pages. Read again on every page of the SLO, so a type
-   * changed on Settings shows in the menu on the next step; a read that
-   * fails, or lands after the reader moved to another SLO, changes nothing.
+   * What the SLO measures, for its side menu: Monitors and Monitor Rules are
+   * shown only for Monitor Uptime SLOs. Tracking the loaded sloId resets
+   * sliType when moving to a different SLO while keeping it steady across
+   * sub-page clicks on the same SLO so the menu never flickers (#11676).
    */
-  const [sliType, setSliType] = useState<SliType | null>(null);
+  const [loadedSliType, setLoadedSliType] = useState<{
+    sloId: string;
+    sliType: SliType | null;
+  }>({ sloId: "", sliType: null });
+  const sliType: SliType | null =
+    id && loadedSliType.sloId === id ? loadedSliType.sliType : null;
 
   useEffect(() => {
     let isCurrent: boolean = true;
@@ -47,11 +52,14 @@ const SloViewLayout: FunctionComponent<
     })
       .then((slo: ServiceLevelObjective | null) => {
         if (isCurrent) {
-          setSliType(slo?.sliType || null);
+          setLoadedSliType({
+            sloId: id,
+            sliType: slo?.sliType || null,
+          });
         }
       })
       .catch(() => {
-        // The menu keeps every page, so each one is still one click away.
+        // Keep the current type; no monitor-only entries flash on failure.
       });
 
     return () => {

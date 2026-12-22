@@ -12,6 +12,7 @@ import AddWaysToReach from "./PagingLadder/AddWaysToReach";
 import {
   PagingMethodChoice,
   getMemberMethodChoices,
+  isPagedMethodChoice,
 } from "./PagingLadder/PagingLadderMethods";
 import {
   DifferencesList,
@@ -248,8 +249,10 @@ const HowToReachMe: FunctionComponent<ComponentProps> = (
 
   /*
    * The project's default ladder as these steps (#9445): offered beside the
-   * title while the steps are not what it gives, mapped to the verified
-   * methods the way Readiness's Apply Default Ladder maps it.
+   * title while the steps are not what it gives, mapped to the methods a
+   * page reaches the way Readiness's Apply Default Ladder maps them - a
+   * number an administrator added counts when this server pages it
+   * unverified (#12627).
    */
   const defaultStart: PagingLadderFromDefault | null =
     data && reading
@@ -257,7 +260,7 @@ const HowToReachMe: FunctionComponent<ComponentProps> = (
           defaultSteps: data.defaultSteps || [],
           methods: methods
             .filter((choice: PagingMethodChoice): boolean => {
-              return choice.isVerified;
+              return isPagedMethodChoice(choice);
             })
             .map((choice: PagingMethodChoice): PagingLadderMethodReference => {
               return {
@@ -368,17 +371,20 @@ const HowToReachMe: FunctionComponent<ComponentProps> = (
     RouteMap[PageMap.USER_SETTINGS_NOTIFICATION_METHODS] as Route,
   );
 
+  // Something a step can name: a method a page reaches (isPagedMethodChoice).
   const hasVerifiedMethod: boolean = methods.some(
     (choice: PagingMethodChoice): boolean => {
-      return choice.isVerified;
+      return isPagedMethodChoice(choice);
     },
   );
 
   /*
    * Under the steps: a method waiting for its code, which cannot be a step
-   * until it is verified, and why nothing can be added yet. Setting up
-   * another method is the last item of every Add menu; with nothing
-   * verified there is no menu, so it is a link here.
+   * until it is verified - but for a number an administrator added that
+   * this server pages unverified (#12627), still worth verifying - and why
+   * nothing can be added yet. Setting up another method is the last item
+   * of every Add menu; with nothing verified there is no menu, so it is a
+   * link here.
    */
   const footer: ReactElement = (
     <div className="flex flex-col gap-3" data-testid="paging-ladder-footer">

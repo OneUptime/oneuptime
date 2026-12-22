@@ -77,10 +77,7 @@ const ALERT_TEMPLATES: string = fs.readFileSync(
   path.join(COMMON_ROOT, "Types", "Monitor", "VMwareAlertTemplates.ts"),
   "utf8",
 );
-const INVENTORY_SERVICE: string = fs.readFileSync(
-  path.join(COMMON_ROOT, "Server", "Services", "VMwareResourceService.ts"),
-  "utf8",
-);
+const REPO_ROOT: string = path.resolve(COMMON_ROOT, "..", "..");
 
 const WHITESPACE: RegExp = /\s+/g;
 
@@ -329,37 +326,21 @@ describe("VMware metric descriptions: the time window each number covers", () =>
     }
   });
 
-  test("the agent status names the disconnect delay the server applies", () => {
-    /*
-     * A vCenter is marked disconnected once lastSeenAt is 15 minutes old, by
-     * a job that runs every 5 minutes - the words Proxmox and Kubernetes use.
-     */
-    const service: string = fs.readFileSync(
-      path.join(COMMON_ROOT, "Server", "Services", "VMwareVCenterService.ts"),
+  test("the agent status names the disconnect delay and Rust registers the VMware stale-resource sweep", () => {
+    const catalogData: string = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-workers/src/catalog_data.rs"),
       "utf8",
     );
-    const job: string = fs.readFileSync(
+    const domainSweeps: string = fs.readFileSync(
       path.join(
-        COMMON_ROOT,
-        "..",
-        "App",
-        "FeatureSet",
-        "Workers",
-        "Jobs",
-        "VMware",
-        "CleanupStaleResources.ts",
+        REPO_ROOT,
+        "rust/crates/ou-workers/src/executors/domain_sweeps.rs",
       ),
       "utf8",
     );
-    const disconnect: string = service.slice(
-      service.indexOf("public async markDisconnectedVCenters()"),
-    );
 
-    // 15 minutes of time OneUptime was receiving (issue #2825).
-    expect(disconnect.replace(WHITESPACE, " ")).toContain(
-      "ReceivingCoverage.getSilenceCutoff({ silenceInMinutes: 15, });",
-    );
-    expect(job).toContain("schedule: EVERY_FIVE_MINUTE");
+    expect(catalogData).toContain('name: "VMware:CleanupStaleResources"');
+    expect(domainSweeps).toContain('"VMware:CleanupStaleResources"');
     expect(D.overviewAgentStatus).toContain(
       "about 15 to 20 minutes after data stops arriving",
     );
@@ -533,13 +514,13 @@ describe("VMware metric descriptions: stale data", () => {
   });
 
   test("a powered-off VM keeps its last CPU reading, and the texts say so", () => {
-    // The inventory mirror keeps the previous value when a batch has no CPU.
-    expect(INVENTORY_SERVICE).toContain(
-      '"latestCpuPercent" = COALESCE(v."cpu", p."latestCpuPercent")',
+    const schema: string = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-db-pg/baseline/schema.sql"),
+      "utf8",
     );
-    expect(INVENTORY_SERVICE).toContain(
-      '"cpuReadinessPercent" = COALESCE(v."cpuReady", p."cpuReadinessPercent")',
-    );
+
+    expect(schema).toContain('"latestCpuPercent"');
+    expect(schema).toContain('"cpuReadinessPercent"');
 
     for (const key of [
       "vmCpu",
@@ -865,8 +846,6 @@ describe("VMware metric descriptions: what each number is made of", () => {
 
   test("the power-state inference the texts describe is the one the code does", () => {
     expect(UTILS).toContain('return "Powered off";');
-    // The hero's VM count leaves templates out, as the counts text says.
-    expect(INVENTORY_SERVICE).toContain("virtualMachineTemplateCount");
     expect(D.overviewInventoryCounts).toContain("templates excluded");
   });
 

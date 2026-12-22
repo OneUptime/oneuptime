@@ -5,6 +5,7 @@ import React, { ReactElement } from "react";
 import EventNoteComposer from "./EventNoteComposer";
 import { EventNoteKind } from "./EventNoteKind";
 import { NoteVisibility } from "./EventNotesUtil";
+import { PublicNoteReachState } from "./usePublicNoteReach";
 
 /*
  * The dialog is named after the action that opens it, the feed's
@@ -22,6 +23,15 @@ export interface ComponentProps<TNote extends BaseModel> {
   onClose: () => void;
   // The note is saved. Close the dialog and refresh what shows the note.
   onPosted: () => void;
+  // Optional dialog title override (defaults to Add Public/Private Note).
+  title?: string | undefined;
+  // Optional element rendered above the composer inside the dialog.
+  headerElement?: ReactElement | undefined;
+  /*
+   * Pre-loaded status-page reach (e.g. from useHeroPostUpdate's audience
+   * clarity banner) so the dialog does not fetch public-note-reach twice.
+   */
+  statusPageReach?: PublicNoteReachState | undefined;
 }
 
 /*
@@ -44,10 +54,13 @@ function EventNoteComposerDialog<TNote extends BaseModel>(
       projectId={ProjectUtil.getCurrentProjectId()}
       presentation={{
         type: "dialog",
-        title: NOTE_COMPOSER_DIALOG_TITLES[props.kind.visibility],
+        title:
+          props.title || NOTE_COMPOSER_DIALOG_TITLES[props.kind.visibility],
         onClose: props.onClose,
+        headerElement: props.headerElement,
       }}
       onPosted={props.onPosted}
+      statusPageReach={props.statusPageReach}
     />
   );
 }

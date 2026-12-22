@@ -4,6 +4,7 @@ import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
 import FormValues from "../Forms/Types/FormValues";
 import { translateValidationMessage } from "../Forms/Validation";
 import Color from "../../../Types/Color";
+import { isFormFieldVisible } from "../../../Types/Form/FormField";
 import {
   FORM_SUBMISSION_FILES_TOO_LARGE_MESSAGE,
   FORM_SUBMISSION_TOO_MANY_FILES_MESSAGE,
@@ -63,6 +64,68 @@ export const getPublicFormFieldKey: GetPublicFormFieldKeyFunction = (
   fieldId: string,
 ): string => {
   return `${FORM_KEY_PREFIX}${fieldId}`;
+};
+
+type ReadChoiceFunction = (value: unknown) => string;
+
+// A choice can be held as the option it was picked as, or its value.
+const readChoice: ReadChoiceFunction = (value: unknown): string => {
+  const picked: unknown =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)["value"]
+      : value;
+
+  if (typeof picked === "string") {
+    return picked.trim();
+  }
+
+  if (typeof picked === "number" && Number.isFinite(picked)) {
+    return String(picked);
+  }
+
+  return "";
+};
+
+const extractVisibilityAnswers: (
+  form: PublicForm,
+  values: FormValues<JSONObject> | JSONObject | null | undefined,
+) => Record<string, unknown> = (
+  form: PublicForm,
+  values: FormValues<JSONObject> | JSONObject | null | undefined,
+): Record<string, unknown> => {
+  const source: JSONObject = (values as JSONObject) || {};
+  const map: Record<string, unknown> = {};
+
+  for (const question of form.fields || []) {
+    const raw: unknown = source[getPublicFormFieldKey(question.id)];
+
+    if (raw === undefined || raw === null) {
+      continue;
+    }
+
+    if (question.type === PublicFormFieldType.Dropdown) {
+      map[question.id] = readChoice(raw);
+    } else if (question.type === PublicFormFieldType.MultiSelectDropdown) {
+      const entries: Array<unknown> = Array.isArray(raw) ? raw : [raw];
+      map[question.id] = entries
+        .map((entry: unknown): string => {
+          return readChoice(entry);
+        })
+        .filter((choice: string): boolean => {
+          return choice.length > 0;
+        });
+    } else if (question.type === PublicFormFieldType.Boolean) {
+      if (raw === true || raw === "true") {
+        map[question.id] = true;
+      } else if (raw === false || raw === "false") {
+        map[question.id] = false;
+      }
+    } else {
+      map[question.id] = raw;
+    }
+  }
+
+  return map;
 };
 
 type ToSchemaTypeFunction = (type: PublicFormFieldType) => FormFieldSchemaType;
@@ -158,6 +221,16 @@ export const buildPublicFormFields: BuildPublicFormFieldsFunction = (
         required: question.isRequired,
         spanFullRow: true,
         dataTestId: `${prefix}-${question.id}`,
+        ...(question.visibleWhen
+          ? {
+              showIf: (values: FormValues<JSONObject>): boolean => {
+                return isFormFieldVisible(
+                  question,
+                  extractVisibilityAnswers(form, values),
+                );
+              },
+            }
+          : {}),
       };
 
       if (question.helpText) {
@@ -206,6 +279,13 @@ export const buildPublicFormFields: BuildPublicFormFieldsFunction = (
       field.customValidation = (
         values: FormValues<JSONObject>,
       ): string | null => {
+        if (
+          question.visibleWhen &&
+          !isFormFieldVisible(question, extractVisibilityAnswers(form, values))
+        ) {
+          return null;
+        }
+
         const value: unknown = (values as JSONObject)[key];
 
         /*
@@ -396,26 +476,6 @@ export const getPublicFormInitialValues: GetPublicFormInitialValuesFunction = (
   return values;
 };
 
-type ReadChoiceFunction = (value: unknown) => string;
-
-// A choice can be held as the option it was picked as, or its value.
-const readChoice: ReadChoiceFunction = (value: unknown): string => {
-  const picked: unknown =
-    value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)["value"]
-      : value;
-
-  if (typeof picked === "string") {
-    return picked.trim();
-  }
-
-  if (typeof picked === "number" && Number.isFinite(picked)) {
-    return String(picked);
-  }
-
-  return "";
-};
-
 type ToFormFileAnswersFunction = (value: unknown) => Array<FormFileAnswer>;
 
 /*
@@ -474,9 +534,16 @@ export const getPublicFormFilesProblem: GetPublicFormFilesProblemFunction =
   (data: { form: PublicForm; values: JSONObject }): string | null => {
     let count: number = 0;
     let bytes: number = 0;
+    const visibilityAnswers: Record<string, unknown> = extractVisibilityAnswers(
+      data.form,
+      data.values,
+    );
 
     for (const question of data.form.fields || []) {
-      if (!isPublicFormFileField(question)) {
+      if (
+        !isPublicFormFileField(question) ||
+        !isFormFieldVisible(question, visibilityAnswers)
+      ) {
         continue;
       }
 
@@ -531,8 +598,16 @@ export const packPublicFormAnswers: PackPublicFormAnswersFunction = (data: {
 }): JSONObject => {
   const answers: JSONObject = {};
   const values: JSONObject = data.values || {};
+  const visibilityAnswers: Record<string, unknown> = extractVisibilityAnswers(
+    data.form,
+    values,
+  );
 
   for (const question of data.form.fields || []) {
+    if (!isFormFieldVisible(question, visibilityAnswers)) {
+      continue;
+    }
+
     const raw: unknown = values[getPublicFormFieldKey(question.id)];
     let answer: JSONValue | undefined = undefined;
 

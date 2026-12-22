@@ -24,7 +24,7 @@ import {
   CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
   LIST_MCP_TOOLS_TOOL_NAME,
 } from "Common/Types/AI/ExternalMcpServer/ExternalMcpToolNames";
-import { RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME } from "Common/Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
+import { RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME } from "Common/Types/AI/ResourceAccessToolNames";
 import Icon from "Common/UI/Components/Icon/Icon";
 import {
   composedValue,
@@ -448,6 +448,7 @@ export const friendlyToolNames: { [key: string]: string } = {
   get_alert_timeline: translationKey("Reading the alert timeline"),
   query_traces: translationKey("Analyzing traces"),
   get_trace: translationKey("Reading trace"),
+  query_feature_flag_impact: translationKey("Checking feature flag impact"),
   lookup_context: translationKey("Resolving names"),
   create_incident: translationKey("Creating incident"),
   create_workflow: translationKey("Creating workflow"),
@@ -487,6 +488,10 @@ export const friendlyToolNames: { [key: string]: string } = {
   set_how_to_reach_me: translationKey("Setting how pages reach you"),
   invite_people: translationKey("Inviting people to this project"),
   set_up_service_monitor: translationKey("Creating a recommended monitor"),
+  // Expanded monitor setup, SLOs and Setup Health fixes (#11669).
+  set_up_monitor: translationKey("Setting up a monitor"),
+  set_up_slo: translationKey("Creating an SLO"),
+  apply_setup_health_fix: translationKey("Applying a Setup Health fix"),
   // The rest of a long output a command printed.
   read_tool_output: translationKey("Reading the rest of an output"),
   run_kubectl: translationKey("Running kubectl on the cluster"),

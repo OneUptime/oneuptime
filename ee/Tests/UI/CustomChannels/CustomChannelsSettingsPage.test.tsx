@@ -129,21 +129,30 @@ jest.mock("react-i18next", () => {
 import CustomChannelsSettingsPage, {
   CUSTOM_CHANNEL_FORM_STEPS,
   CUSTOM_CHANNEL_INSTANCE_TEST_PATH,
+  CUSTOM_CHANNEL_MQTT_QOS_OPTIONS,
+  CUSTOM_CHANNEL_TRANSPORT_OPTIONS,
   generateSigningSecret,
 } from "../../../AdminDashboard/CustomChannels/CustomChannelsSettingsPage";
+import { CustomChannelTransport } from "Common/Types/CustomNotificationChannel/CustomChannelTransport";
 import { CUSTOM_CHANNELS_SETTINGS_PAGE_TITLE } from "../../../AdminDashboard/CustomChannels/CustomChannelsPaths";
 import {
   EnterpriseLicenseMode,
   LicensedFeature,
 } from "../../../Dashboard/Identity/License/EnterpriseLicenseMode";
 import AdminModelAPI from "@oneuptime/admin-dashboard/Utils/ModelAPI";
+import { CUSTOM_CHANNEL_HEALTH_TEST_ID } from "../../../AdminDashboard/CustomChannels/CustomChannelHealthCell";
 import CustomNotificationChannel from "Common/Models/DatabaseModels/CustomNotificationChannel";
+import CustomChannelHealthUtil, {
+  CustomChannelFailure,
+  CustomChannelOutcome,
+} from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ActionButtonSchema from "Common/UI/Components/ActionButton/ActionButtonSchema";
+import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import API from "Common/UI/Utils/API/API";
 
@@ -168,10 +177,11 @@ interface FormField {
   field: Record<string, boolean>;
   title: string;
   stepId?: string;
-  required?: boolean;
+  required?: boolean | ((item: Record<string, unknown>) => boolean);
+  showIf?: (item: Record<string, unknown>) => boolean;
   defaultValue?: unknown;
   doNotShowWhenCreating?: boolean;
-  collapsibleSection?: unknown;
+  collapsibleSection?: { id: string; title: string };
 }
 
 interface Column {
@@ -302,7 +312,7 @@ describe("the page", () => {
     );
   });
 
-  test("lists the channels through the Admin Dashboard's model API, with their URL, whether they are on and whether they page everyone", async () => {
+  test("lists the channels through the Admin Dashboard's model API, with how their pages go, their URL, whether they are on and whether they page everyone", async () => {
     await renderPage();
 
     expect(table()["modelType"]).toBe(CustomNotificationChannel);
@@ -312,7 +322,11 @@ describe("the page", () => {
       (table()["columns"] as Array<Column>).map((column: Column): string => {
         return column.title;
       }),
-    ).toEqual(["Name", "Webhook URL", "On", "Pages Everyone"]);
+    ).toEqual(["Name", "Status", "Destination", "On", "Pages Everyone"]);
+    // How their pages go is read with the rows (#12943).
+    expect((table()["columns"] as Array<Column>)[1]!.field).toEqual({
+      deliveryHealth: true,
+    });
     expect(String(table()["deleteConfirmationWarning"])).toContain(
       "Everyone's on-call rules that use this channel are deleted with it.",
     );
@@ -378,7 +392,7 @@ describe("the license", () => {
 });
 
 describe("the form", () => {
-  test("walks two steps: the channel, then its delivery", async () => {
+  test("walks Channel -> Delivery for HTTP and adds the MQTT Broker step when MQTT transport is chosen", async () => {
     await renderPage();
 
     expect(table()["formSteps"]).toBe(CUSTOM_CHANNEL_FORM_STEPS);
@@ -390,22 +404,44 @@ describe("the form", () => {
       ),
     ).toEqual([
       ["channel", "Channel"],
+      ["mqtt", "MQTT Broker"],
       ["delivery", "Delivery"],
     ]);
+
+    const mqttStep: FormStep<CustomNotificationChannel> =
+      CUSTOM_CHANNEL_FORM_STEPS[1]!;
+    expect(mqttStep.showIf?.({ transport: CustomChannelTransport.Http })).toBe(
+      false,
+    );
+    expect(mqttStep.showIf?.({ transport: CustomChannelTransport.Mqtt })).toBe(
+      true,
+    );
+
     expect(
       formFields().map((field: FormField): [string, string | undefined] => {
         return [Object.keys(field.field)[0]!, field.stepId];
       }),
     ).toEqual([
       ["name", "channel"],
+      ["transport", "channel"],
       ["webhookUrl", "channel"],
       ["secret", "channel"],
+      ["mqttBrokerUrl", "mqtt"],
+      ["mqttTopicTemplate", "mqtt"],
+      ["mqttUsername", "mqtt"],
+      ["mqttPassword", "mqtt"],
+      ["mqttQos", "mqtt"],
+      ["mqttRetain", "mqtt"],
+      ["mqttClientIdPrefix", "mqtt"],
+      ["mqttClientCertPem", "mqtt"],
+      ["mqttClientKeyPem", "mqtt"],
+      ["mqttCaCertPem", "mqtt"],
       ["isEnabled", "delivery"],
       ["pageEveryoneByDefault", "delivery"],
     ]);
   });
 
-  test("every field is on a step the form has, and none is folded away", async () => {
+  test("every field is on a step the form has, and advanced MQTT options fold under More fields", async () => {
     await renderPage();
 
     const stepIds: Array<string> = CUSTOM_CHANNEL_FORM_STEPS.map(
@@ -414,29 +450,85 @@ describe("the form", () => {
       },
     );
 
+    const foldedKeys: Array<string> = [
+      "mqttQos",
+      "mqttRetain",
+      "mqttClientIdPrefix",
+      "mqttClientCertPem",
+      "mqttClientKeyPem",
+      "mqttCaCertPem",
+    ];
+
     for (const field of formFields()) {
+      const key: string = Object.keys(field.field)[0]!;
       expect(stepIds).toContain(field.stepId);
-      expect(field.collapsibleSection).toBeUndefined();
+      if (foldedKeys.includes(key)) {
+        expect(field.collapsibleSection?.id).toBe("advanced");
+      } else {
+        expect(field.collapsibleSection).toBeUndefined();
+      }
     }
   });
 
-  test("the name, the URL and the secret are required; the switches are not", async () => {
+  test("transport selector defaults to HTTP Webhook and conditionally requires HTTP vs MQTT endpoint fields", async () => {
     await renderPage();
 
+    expect(
+      CUSTOM_CHANNEL_TRANSPORT_OPTIONS.map((o: DropdownOption): unknown => {
+        return o.value;
+      }),
+    ).toEqual([CustomChannelTransport.Http, CustomChannelTransport.Mqtt]);
+    expect(
+      CUSTOM_CHANNEL_MQTT_QOS_OPTIONS.map((o: DropdownOption): unknown => {
+        return o.value;
+      }),
+    ).toEqual([0, 1, 2]);
+
     expect(formField("name").required).toBe(true);
-    expect(formField("webhookUrl").required).toBe(true);
+    expect(formField("transport").defaultValue).toBe(
+      CustomChannelTransport.Http,
+    );
     expect(formField("secret").required).toBe(true);
     expect(formField("isEnabled").required).toBe(false);
     expect(formField("pageEveryoneByDefault").required).toBe(false);
+
+    const webhookReq: (v: Record<string, unknown>) => boolean = formField(
+      "webhookUrl",
+    ).required as (v: Record<string, unknown>) => boolean;
+    const brokerReq: (v: Record<string, unknown>) => boolean = formField(
+      "mqttBrokerUrl",
+    ).required as (v: Record<string, unknown>) => boolean;
+    const topicReq: (v: Record<string, unknown>) => boolean = formField(
+      "mqttTopicTemplate",
+    ).required as (v: Record<string, unknown>) => boolean;
+
+    expect(webhookReq({ transport: CustomChannelTransport.Http })).toBe(true);
+    expect(webhookReq({ transport: CustomChannelTransport.Mqtt })).toBe(false);
+    expect(brokerReq({ transport: CustomChannelTransport.Http })).toBe(false);
+    expect(brokerReq({ transport: CustomChannelTransport.Mqtt })).toBe(true);
+    expect(topicReq({ transport: CustomChannelTransport.Mqtt })).toBe(true);
   });
 
-  test("the signing secret is made for the admin, once per visit, as 64 hex digits", async () => {
+  test("the signing secret is made for the admin, once per visit, as 64 hex digits, and MQTT fields are selected on edit", async () => {
     await renderPage();
 
     const secret: unknown = formField("secret").defaultValue;
 
     expect(secret).toMatch(/^[0-9a-f]{64}$/);
-    expect(table()["selectMoreFields"]).toEqual({ secret: true });
+    expect(table()["selectMoreFields"]).toEqual({
+      secret: true,
+      transport: true,
+      mqttBrokerUrl: true,
+      mqttTopicTemplate: true,
+      mqttQos: true,
+      mqttRetain: true,
+      mqttClientIdPrefix: true,
+      mqttUsername: true,
+      mqttPassword: true,
+      mqttClientCertPem: true,
+      mqttClientKeyPem: true,
+      mqttCaCertPem: true,
+    });
   });
 
   test("a new channel is on and pages everyone; whether it is on is asked only when editing", async () => {
@@ -697,7 +789,7 @@ describe("read the way they are written", () => {
         getElement?: (item: CustomNotificationChannel) => ReactElement;
       }>
     ).find((candidate: { title: string }): boolean => {
-      return candidate.title === "Webhook URL";
+      return candidate.title === "Destination";
     })!;
     const channel: CustomNotificationChannel = corpoApp();
     channel.webhookUrl = URL_VALUE;
@@ -713,6 +805,31 @@ describe("read the way they are written", () => {
     expect(cell).toHaveTextContent(URL_VALUE);
   });
 
+  test("an MQTT channel renders its broker URL in the Destination column", async () => {
+    await renderPage();
+
+    const BROKER_VALUE: string = "mqtts://broker.internal.gov:8883";
+    const column: {
+      getElement?: (item: CustomNotificationChannel) => ReactElement;
+    } = (
+      table()["columns"] as Array<{
+        title: string;
+        getElement?: (item: CustomNotificationChannel) => ReactElement;
+      }>
+    ).find((candidate: { title: string }): boolean => {
+      return candidate.title === "Destination";
+    })!;
+    const channel: CustomNotificationChannel = corpoApp();
+    channel.transport = CustomChannelTransport.Mqtt;
+    channel.mqttBrokerUrl = BROKER_VALUE;
+
+    render(<>{column.getElement!(channel)}</>);
+
+    const cell: HTMLElement = screen.getByTestId("custom-channel-webhook-url");
+    expect(cell).toHaveAttribute("title", BROKER_VALUE);
+    expect(cell).toHaveTextContent(BROKER_VALUE);
+  });
+
   test("a channel with no URL draws nothing in the column", async () => {
     await renderPage();
 
@@ -724,7 +841,7 @@ describe("read the way they are written", () => {
         getElement?: (item: CustomNotificationChannel) => ReactElement;
       }>
     ).find((candidate: { title: string }): boolean => {
-      return candidate.title === "Webhook URL";
+      return candidate.title === "Destination";
     })!;
 
     render(<div data-testid="no-url">{column.getElement!(corpoApp())}</div>);
@@ -756,5 +873,138 @@ describe("read the way they are written", () => {
     expect(within(dialog()).getByTestId("modal-title")).toHaveTextContent(
       "Send test: Custom channel",
     );
+  });
+});
+
+/*
+ * #12943: each row's Status says how the channel's pages go - failing since
+ * when and why, working, or untested - from what the sender wrote on it.
+ */
+describe("the Status column", () => {
+  const AT: Date = new Date("2026-12-04T08:12:00.000Z");
+
+  type StatusColumn = {
+    title: string;
+    getElement?: (item: CustomNotificationChannel) => ReactElement;
+    getExportValue?: (item: CustomNotificationChannel) => string;
+  };
+
+  function statusColumn(): StatusColumn {
+    return (table()["columns"] as Array<StatusColumn>).find(
+      (candidate: StatusColumn): boolean => {
+        return candidate.title === "Status";
+      },
+    )!;
+  }
+
+  function withHealth(
+    outcome: CustomChannelOutcome | null,
+  ): CustomNotificationChannel {
+    const channel: CustomNotificationChannel = corpoApp();
+
+    if (outcome) {
+      channel.deliveryHealth = CustomChannelHealthUtil.toJSON(
+        CustomChannelHealthUtil.withOutcome(
+          CustomChannelHealthUtil.readEntry(null),
+          outcome,
+          AT,
+        ),
+      );
+    }
+
+    return channel;
+  }
+
+  async function renderStatus(
+    channel: CustomNotificationChannel,
+  ): Promise<HTMLElement> {
+    await renderPage();
+
+    render(<>{statusColumn().getElement!(channel)}</>);
+
+    return screen.getByTestId(CUSTOM_CHANNEL_HEALTH_TEST_ID);
+  }
+
+  test("a page that ran out of retries: Failing since then, with the status its service answered", async () => {
+    const cell: HTMLElement = await renderStatus(
+      withHealth({
+        isDelivered: false,
+        failure: CustomChannelFailure.HttpStatus,
+        statusCode: 503,
+        attempts: 3,
+      }),
+    );
+
+    expect(cell).toHaveAttribute("data-state", "failing");
+    expect(within(cell).getByText("Failing")).toBeInTheDocument();
+    expect(
+      within(cell).getByTestId(`${CUSTOM_CHANNEL_HEALTH_TEST_ID}-since`),
+    ).toHaveTextContent(
+      `Failing since ${OneUptimeDate.getDateAsLocalShortDateTimeString(AT)} (HTTP 503).`,
+    );
+  });
+
+  test("a service that did not answer: how, in the reader's words, never its URL", async () => {
+    const cell: HTMLElement = await renderStatus(
+      withHealth({
+        isDelivered: false,
+        failure: CustomChannelFailure.Timeout,
+        attempts: 3,
+      }),
+    );
+
+    expect(
+      within(cell).getByTestId(`${CUSTOM_CHANNEL_HEALTH_TEST_ID}-since`),
+    ).toHaveTextContent("(no answer in time).");
+  });
+
+  test("an MQTT broker auth or delivery refusal shows its localized reason", async () => {
+    const authCell: HTMLElement = await renderStatus(
+      withHealth({
+        isDelivered: false,
+        failure: CustomChannelFailure.AuthenticationFailed,
+        attempts: 1,
+      }),
+    );
+    expect(
+      within(authCell).getByTestId(`${CUSTOM_CHANNEL_HEALTH_TEST_ID}-since`),
+    ).toHaveTextContent("(authentication refused).");
+  });
+
+  test("working: when a page last got through", async () => {
+    const cell: HTMLElement = await renderStatus(
+      withHealth({ isDelivered: true }),
+    );
+
+    expect(cell).toHaveAttribute("data-state", "working");
+    expect(within(cell).getByText("Working")).toBeInTheDocument();
+    expect(cell).toHaveTextContent(
+      `Last delivered ${OneUptimeDate.getDateAsLocalShortDateTimeString(AT)}.`,
+    );
+  });
+
+  test("untested until a page or a test goes through it", async () => {
+    const cell: HTMLElement = await renderStatus(withHealth(null));
+
+    expect(cell).toHaveAttribute("data-state", "untested");
+    expect(within(cell).getByText("Untested")).toBeInTheDocument();
+    expect(cell).toHaveTextContent(
+      "Says how it is doing once a page or a test goes through it.",
+    );
+  });
+
+  test("exported as where it stands", async () => {
+    await renderPage();
+
+    expect(
+      statusColumn().getExportValue!(
+        withHealth({
+          isDelivered: false,
+          failure: CustomChannelFailure.ConnectionRefused,
+          attempts: 3,
+        }),
+      ),
+    ).toBe("failing");
+    expect(statusColumn().getExportValue!(withHealth(null))).toBe("untested");
   });
 });

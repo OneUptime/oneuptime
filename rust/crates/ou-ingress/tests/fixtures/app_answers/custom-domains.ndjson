@@ -1,0 +1,9 @@
+{"domain":"shared.acme.com","certificate":"certificate of shared.acme.com, uploaded by a dashboard\n","key":"key of shared.acme.com, uploaded by a dashboard\n"}
+{"domain":"status.acme.com","certificate":"certificate of status.acme.com, uploaded by a status page\n","key":"key of status.acme.com, uploaded by a status page\n"}
+{"domain":"dash.acme.com","certificate":"certificate of dash.acme.com, uploaded by a dashboard\n","key":"key of dash.acme.com, uploaded by a dashboard\n"}
+{"domain":"form.acme.com","certificate":"certificate of form.acme.com, uploaded by a form\n","key":"key of form.acme.com, uploaded by a form\n"}
+{"domain":"oneuptime.acme.com","certificate":"certificate of oneuptime.acme.com, from Let's Encrypt\n","key":"key of oneuptime.acme.com, from Let's Encrypt\n"}
+{"domain":"le.acme.com","certificate":"certificate of le.acme.com, from Let's Encrypt\n","key":"key of le.acme.com, from Let's Encrypt\n"}
+{"domain":"mixed.acme.com","certificate":"certificate of Mixed.Acme.com, from Let's Encrypt\n","key":"key of Mixed.Acme.com, from Let's Encrypt\n"}
+{"domain":"le2.acme.com","certificate":"certificate of le2.acme.com, from Let's Encrypt\n","key":"key of le2.acme.com, from Let's Encrypt\n"}
+{"end":true,"etag":"e997de5e40854871e48e1ac794f426dc163d0950e28c2eff403b7f5955aa9697","unchanged":false,"count":8}

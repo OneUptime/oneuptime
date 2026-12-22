@@ -1,0 +1,176 @@
+<%#
+  The Network Overview page in the Dashboard: NetworkHealthHero verdict card
+  ("2 devices are down"), 4 KPI cards, Devices needing attention, Fleet by
+  vendor horizontal bars, and Recent discovery scans.
+-%>
+<%
+  const kpiCards = [
+    { label: 'Devices', value: '48', valueTone: 'text-gray-950', sub: '46 up · 2 down', subTone: 'text-gray-500' },
+    { label: 'Interfaces Down', value: '3', valueTone: 'text-red-600', sub: 'Across all devices', subTone: 'text-gray-500' },
+    { label: 'Sites', value: '6', valueTone: 'text-gray-950', sub: '1 unhealthy', subTone: 'text-amber-700' },
+    { label: 'Discovered Devices', value: '194', valueTone: 'text-gray-950', sub: 'Plugged into switches & routers', subTone: 'text-gray-500' },
+  ];
+
+  const attentionDevices = [
+    {
+      name: 'edge-fw-us-east-02',
+      site: 'US-East Core DC · Palo Alto',
+      reason: 'Monitor reports offline · 6m ago',
+      bar: 'bg-red-500',
+      pill: 'Down',
+      pillTone: 'bg-red-50 text-red-700 ring-red-200',
+      dot: 'bg-red-500',
+    },
+    {
+      name: 'leaf-sw-rack14',
+      site: 'US-East Core DC · Arista',
+      reason: 'Last seen 11m ago',
+      bar: 'bg-red-500',
+      pill: 'Down',
+      pillTone: 'bg-red-50 text-red-700 ring-red-200',
+      dot: 'bg-red-500',
+    },
+    {
+      name: 'core-rtr-nyc-01',
+      site: 'NYC Edge · Cisco',
+      reason: '3 interfaces down',
+      bar: 'bg-amber-500',
+      pill: 'Degraded',
+      pillTone: 'bg-amber-50 text-amber-800 ring-amber-200',
+      dot: 'bg-amber-500',
+    },
+    {
+      name: 'dist-sw-eu-04',
+      site: 'Frankfurt DC · Juniper',
+      reason: 'SNMP failing',
+      bar: 'bg-amber-500',
+      pill: 'Degraded',
+      pillTone: 'bg-amber-50 text-amber-800 ring-amber-200',
+      dot: 'bg-amber-500',
+    },
+  ];
+
+  const vendors = [
+    { name: 'Cisco', count: '19 devices', width: 'w-full' },
+    { name: 'Arista', count: '12 devices', width: 'w-[63%]' },
+    { name: 'Juniper', count: '9 devices', width: 'w-[47%]' },
+    { name: 'Palo Alto', count: '5 devices', width: 'w-[26%]' },
+    { name: 'MikroTik', count: '3 devices', width: 'w-[16%]' },
+  ];
+-%>
+<div role="img" aria-label="OneUptime Network Overview dashboard: health hero reporting 2 devices are down and 3 interfaces are down across US-East Core DC while 46 devices are up, with 4 alert policies raising incidents. Four KPI cards show 48 devices, 3 interfaces down, 6 sites with 1 unhealthy, and 194 discovered devices. Devices needing attention flags edge-fw-us-east-02 and leaf-sw-rack14 as down, core-rtr-nyc-01 with 3 interfaces down, and dist-sw-eu-04 with SNMP failing. Right cards show the fleet by vendor across Cisco, Arista, Juniper, Palo Alto and MikroTik, plus a completed 10.24.0.0/16 discovery scan finding 194 hosts.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Network <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="font-medium text-gray-700">Overview</span></div>
+
+      <!-- NetworkHealthHero verdict-first card -->
+      <div class="mt-2.5 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+        <div class="flex items-start justify-between gap-4">
+          <div class="flex min-w-0 items-start gap-3.5">
+            <span class="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-red-50 text-red-600 ring-1 ring-inset ring-red-200">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" /></svg>
+            </span>
+            <div class="min-w-0">
+              <p class="text-[16px] font-semibold leading-tight text-gray-950">2 devices are down</p>
+              <p class="mt-1 text-[11.5px] leading-snug text-gray-600">2 devices failed reachability checks and 3 interfaces are down across US-East Core DC. 46 devices are up.</p>
+              <div class="mt-2 flex items-center gap-1.5 text-[11px] text-gray-600">
+                <svg class="h-3.5 w-3.5 flex-none text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" /></svg>
+                <span>4 alert policies raise incidents for this network.</span>
+                <span class="font-medium text-indigo-600">Alert Policies</span>
+              </div>
+            </div>
+          </div>
+          <div class="flex flex-none items-center gap-2">
+            <span class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-gray-700 shadow-sm">
+              <svg class="h-3.5 w-3.5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" /></svg>
+              Discover Devices
+            </span>
+            <span class="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-sm">
+              + Add Device
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 KPI Cards -->
+      <div class="mt-3 grid grid-cols-4 gap-2.5">
+        <% kpiCards.forEach(function (kpi) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white px-3.5 py-3 shadow-sm">
+          <p class="truncate text-[10px] font-medium uppercase tracking-wider text-gray-500"><%= kpi.label %></p>
+          <p class="mt-1 text-[22px] font-semibold leading-none tabular-nums <%= kpi.valueTone %>"><%= kpi.value %></p>
+          <p class="mt-1.5 truncate text-[10.5px] <%= kpi.subTone %>"><%= kpi.sub %></p>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Bottom 2-col row -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Left: Devices needing attention -->
+        <div class="col-span-7 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+          <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Devices needing attention</p>
+              <p class="mt-0.5 text-[10.5px] text-gray-500">Unreachable devices, down interfaces and failing polls.</p>
+            </div>
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 ring-1 ring-inset ring-red-200">4 devices</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% attentionDevices.forEach(function (dev) { -%>
+            <div class="flex items-center gap-3 px-4 py-2.5">
+              <span class="h-8 w-1 flex-none rounded-full <%= dev.bar %>"></span>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span class="truncate font-mono text-[12px] font-semibold text-gray-950"><%= dev.name %></span>
+                  <span class="truncate text-[10.5px] text-gray-400"><%= dev.site %></span>
+                </div>
+                <p class="mt-0.5 truncate text-[11px] text-gray-600"><%= dev.reason %></p>
+              </div>
+              <span class="inline-flex flex-none items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= dev.pillTone %>"><span class="h-1.5 w-1.5 rounded-full <%= dev.dot %>"></span><%= dev.pill %></span>
+              <svg class="h-3.5 w-3.5 flex-none text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Right: Fleet by vendor + Recent discovery scans -->
+        <div class="col-span-5 flex flex-col gap-3">
+          <div class="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+            <div class="flex items-baseline justify-between gap-2">
+              <p class="text-[12.5px] font-semibold text-gray-950">Fleet by vendor</p>
+              <span class="text-[10px] text-gray-400">48 devices</span>
+            </div>
+            <div class="mt-2.5 space-y-2">
+              <% vendors.forEach(function (v) { -%>
+              <div>
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="font-medium text-gray-800"><%= v.name %></span>
+                  <span class="tabular-nums text-gray-500"><%= v.count %></span>
+                </div>
+                <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full bg-indigo-500 <%= v.width %>"></div>
+                </div>
+              </div>
+              <% }); -%>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+            <div class="flex items-baseline justify-between gap-2">
+              <p class="text-[12.5px] font-semibold text-gray-950">Recent discovery scans</p>
+              <span class="text-[10px] text-gray-400">probe: dc-east-1</span>
+            </div>
+            <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2">
+              <div class="min-w-0">
+                <p class="truncate font-mono text-[11.5px] font-semibold text-gray-900">10.24.0.0/16</p>
+                <p class="text-[10px] text-gray-500">194 hosts · 8m ago</p>
+              </div>
+              <span class="inline-flex flex-none items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Completed</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

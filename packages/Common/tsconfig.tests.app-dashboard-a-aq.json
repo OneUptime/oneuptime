@@ -1,0 +1,45 @@
+{
+  /*
+   * A part of tsconfig.tests.json that `npm run compile-tests`
+   * (Scripts/compile-tests.js) type-checks on its own: the tests in
+   * Tests/App/Dashboard whose names start with A to Aq, and the frontend
+   * sources they import. It includes every name that starts with A but those
+   * tsconfig.tests.app-dashboard-ar-b.json lists, so a name that fits none
+   * of the lists - its second letter a capital, say - is checked here. The
+   * other names are in the other tsconfig.tests.app-dashboard-*.json parts,
+   * which PARTS in Scripts/compile-tests.js lists, and every other Tests/App
+   * test is in tsconfig.tests.app-rest.json, which leaves out every name
+   * that starts with a capital. Tests/App/Dashboard is one directory of some
+   * 3,400 tests, so the lines are drawn by name; TypeScript's globs know *
+   * and ?, not ranges, so each prefix is listed. Why the program is checked
+   * in parts, and how much of its heap each part used when the lines were
+   * drawn: Scripts/compile-tests.js.
+   *
+   * Everything but "include" and "exclude" is inherited, so these tests are
+   * held to exactly the rules of the whole program.
+   */
+  "extends": "./tsconfig.tests.json",
+  "include": [
+    "Tests/App/Dashboard/A*.ts",
+    "Tests/App/Dashboard/A*.tsx",
+    // jest runs it before every test file (setupFilesAfterEnv), so the
+    // global types it brings in belong to every part, not only to the one
+    // whose include happens to match it.
+    "Tests/jest.setup.ts",
+    "Typings/**/*.d.ts",
+    "UI/index.d.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "build",
+    "Tests/App/Dashboard/Ar*",
+    "Tests/App/Dashboard/As*",
+    "Tests/App/Dashboard/At*",
+    "Tests/App/Dashboard/Au*",
+    "Tests/App/Dashboard/Av*",
+    "Tests/App/Dashboard/Aw*",
+    "Tests/App/Dashboard/Ax*",
+    "Tests/App/Dashboard/Ay*",
+    "Tests/App/Dashboard/Az*"
+  ]
+}

@@ -323,7 +323,7 @@ describe("the page", () => {
     });
 
     expect(rules.getAttribute("href")).toContain(
-      `/dashboard/${PROJECT_ID}/incidents/`,
+      `/dashboard/${PROJECT_ID}/settings/workspace-notification-rules`,
     );
   });
 

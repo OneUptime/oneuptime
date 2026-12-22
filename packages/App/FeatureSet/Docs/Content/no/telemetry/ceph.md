@@ -77,7 +77,7 @@ Opprett en `.env`-fil ved siden av dem:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Installasjonsskriptet skriver disse til `/opt/oneuptime-ceph-agent/.env`; en Doc
 | Variabel | Påkrevd | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | OneUptime-URL-en din, for eksempel `https://oneuptime.com` eller den selvhostede instansen din. Bruk `http://` og porten hvis instansen bare bruker HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
 | `CEPH_CLUSTER_NAME` | Nei | Klyngens navn i OneUptime, stemplet på hver måling som ressursattributtet `ceph.cluster.name`. Hold det stabilt: å endre det senere registrerer en ny klynge. Standard er `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Ja | Hver mgr-daemon som en kommaseparert `host:port`-liste i hakeparenteser, for eksempel `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. Installasjonsskriptet legger til parentesene for deg. |
 | `CEPH_AGENT_CONTAINER_NAME` | Nei | Containernavnet til collectoren. Standard er `oneuptime-ceph-agent`. Agenten for en andre klynge på samme maskin trenger sine egne navn: se [Overvåke flere klynger](#overvåke-flere-klynger). Installasjonsskriptet navngir containerne til en ny agent etter mappen dens med mindre du angir dem, og beholder dem når du kjører skriptet igjen. |
@@ -263,7 +263,7 @@ Hvis du opprettet AI-agentens Ceph-klient, fjern den på en adminnode med `ceph 
 
 ## AI-agent
 
-Agentens `docker-compose.yml` kjører også **Ceph-AI-agenten**, `oneuptime-ceph-ai-agent` (image `oneuptime/resource-ai-agent:release`). Mens OneUptime AI undersøker en hendelse eller et varsel på denne klyngen, kjører den skrivebeskyttede `ceph`-kommandoer gjennom den — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — og bruker, bare hvis du tillater det, rettinger som å merke en OSD som in igjen eller fjerne `noout`. Den registrerer seg som klyngen med navnet `CEPH_CLUSTER_NAME`, slik collectoren gjør, og vises på klyngens side **KI → AI-agent** i OneUptime.
+Agentens `docker-compose.yml` kjører også **Ceph-AI-agenten**, `oneuptime-ceph-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Mens OneUptime AI undersøker en hendelse eller et varsel på denne klyngen, kjører den skrivebeskyttede `ceph`-kommandoer gjennom den — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — og bruker, bare hvis du tillater det, rettinger som å merke en OSD som in igjen eller fjerne `noout`. Den registrerer seg som klyngen med navnet `CEPH_CLUSTER_NAME`, slik collectoren gjør, og vises på klyngens side **KI → AI-agent** i OneUptime.
 
 - **AI-undersøkelser er på som standard.** Så snart agenten kobler seg til, undersøker OneUptime AI hendelser og varsler på denne klyngen med den, og klyngens **Oversikt** viser agentens status. For å stoppe, sett `ONEUPTIME_AI_INVESTIGATION=false` der agenten kjører (**Endre** under **Hva AI kan gjøre** på AI-agentsiden viser hvordan), eller utelat agenten.
 - **Dens egen Ceph-klient er den harde grensen.** Den kobler til som `client.oneuptime-ai`, med klyngens minimale `ceph.conf` og den klientens nøkkelring i en mappe `ceph/` ved siden av `docker-compose.yml` (montert skrivebeskyttet på `/etc/ceph`). Med lese-caps kan ingenting den kjører, endre klyngen. Ved en ny installasjon tilbyr `install.sh` å opprette klienten; å kjøre det igjen gjør aldri det. Legg aldri admin-nøkkelringen i den mappen.

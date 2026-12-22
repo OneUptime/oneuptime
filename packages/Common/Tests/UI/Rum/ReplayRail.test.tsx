@@ -18,8 +18,25 @@ import {
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import Route from "../../../Types/API/Route";
-import { describe, expect, it, jest } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "../../App/Dashboard/SlowLoadHarness";
+import {
+  Deferred,
+  deferred,
+} from "../../App/Dashboard/TimeRangeZoomPageHarness";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import ObjectID from "../../../Types/ObjectID";
 import ExceptionInstance from "../../../Models/AnalyticsModels/ExceptionInstance";
@@ -35,10 +52,12 @@ import ReplayRail, {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/Rail/ReplayRail";
 import {
   REPLAY_BACKEND_SIGNALS_LIVE_REFRESH_MS,
+  REPLAY_BACKEND_SIGNALS_REFRESH_TICK_MS,
   ReplayBackendListRequest,
   ReplayBackendSignalsStore,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/Rail/ReplayBackendSignals";
 import {
+  ReplayBackendSignalKind,
   ReplayBackendSignalsSlot,
   ReplayRailTabId,
   ReplaySignal,
@@ -1647,6 +1666,107 @@ describe("ReplayRail telemetry tabs", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+/*
+ * #12692: a live session's rail asks its store whether a refresh is due
+ * every 5 seconds only while its tab is shown. It asked on a setInterval of
+ * its own, 720 times an hour in a tab left hidden, every due answer a round
+ * of telemetry reads.
+ */
+describe("ReplayRail live refresh while the tab is hidden", () => {
+  const HOUR_MS: number = 60 * 60 * 1000;
+
+  let store: ReplayBackendSignalsStore;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    tickOnTheInterval();
+
+    store = new ReplayBackendSignalsStore({
+      sessionId: SESSION_ID,
+      startTimeUnixMs: START_UNIX_MS,
+      endTimeUnixMs: null,
+      isFinalized: false,
+      isRecordingLive: true,
+      fetchList: async <T extends AnalyticsBaseModel>(): Promise<
+        ListResult<T>
+      > => {
+        return listResult<T>([]);
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    store.dispose();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+    resetTabVisibility();
+  });
+
+  it("hidden for an hour it asks nothing; shown again, once at once, and again 5 seconds later", async () => {
+    const asks: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      store,
+      "refreshIfDue",
+    );
+
+    renderRail({ backendStore: store, isFinalized: false });
+
+    await advance(REPLAY_BACKEND_SIGNALS_REFRESH_TICK_MS);
+    expect(asks).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("hidden");
+    await advance(HOUR_MS);
+    expect(asks).toHaveBeenCalledTimes(1);
+
+    await setTabVisibility("visible");
+    expect(asks).toHaveBeenCalledTimes(2);
+
+    await advance(REPLAY_BACKEND_SIGNALS_REFRESH_TICK_MS - 1_000);
+    expect(asks).toHaveBeenCalledTimes(2);
+    await advance(1_000);
+    expect(asks).toHaveBeenCalledTimes(3);
+  });
+
+  it("an ask whose reads outlast the tick is left to finish: no ask starts on top of it", async () => {
+    const held: Deferred<Array<ReplayBackendSignalKind>> =
+      deferred<Array<ReplayBackendSignalKind>>();
+    const asks: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(store, "refreshIfDue")
+      .mockImplementation((): Promise<Array<ReplayBackendSignalKind>> => {
+        return held.promise;
+      });
+
+    renderRail({ backendStore: store, isFinalized: false });
+
+    await advance(REPLAY_BACKEND_SIGNALS_REFRESH_TICK_MS);
+    expect(asks).toHaveBeenCalledTimes(1);
+
+    // Half a minute goes by while its reads run: not an ask among them.
+    await advance(6 * REPLAY_BACKEND_SIGNALS_REFRESH_TICK_MS);
+    expect(asks).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      held.resolve([]);
+    });
+
+    // The next tick asks once more, not the six it skipped.
+    await advance(REPLAY_BACKEND_SIGNALS_REFRESH_TICK_MS);
+    expect(asks).toHaveBeenCalledTimes(2);
+  });
+
+  it("a finalized session's rail asks nothing, shown or not", async () => {
+    const asks: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      store,
+      "refreshIfDue",
+    );
+
+    renderRail({ backendStore: store, isFinalized: true });
+
+    await advance(HOUR_MS);
+    expect(asks).not.toHaveBeenCalled();
   });
 });
 

@@ -21,10 +21,10 @@ import PacketCaptureStatus, {
   PacketCaptureStatusUtil,
   SETTLED_PACKET_CAPTURE_STATUSES,
 } from "../../../Types/PacketCapture/PacketCaptureStatus";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -40,17 +40,17 @@ function sorted(permissions: ReadonlyArray<Permission>): Array<Permission> {
   return [...permissions].sort();
 }
 
-function propsOf(permission: Permission): PermissionProps {
-  const props: PermissionProps | undefined =
-    PermissionHelper.getAllPermissionProps().find(
-      (item: PermissionProps): boolean => {
+function propsOf(permission: Permission): DescribedPermissionProps {
+  const props: DescribedPermissionProps | undefined =
+    PermissionDescriptions.getAllPermissionProps().find(
+      (item: DescribedPermissionProps): boolean => {
         return item.permission === permission;
       },
     );
 
   expect(props).toBeDefined();
 
-  return props as PermissionProps;
+  return props as DescribedPermissionProps;
 }
 
 describe("PacketCaptureStatus", () => {
@@ -290,7 +290,7 @@ describe("who may start, stop, download and delete a capture", () => {
       Permission.DeletePacketCapture,
       Permission.ReadPacketCapture,
     ]) {
-      const props: PermissionProps = propsOf(permission);
+      const props: DescribedPermissionProps = propsOf(permission);
 
       expect(props.isAssignableToTenant).toBe(true);
       expect(props.isRolePermission).toBe(false);

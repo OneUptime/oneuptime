@@ -64,7 +64,7 @@ Variablerne læses, når Claude Code starter. Metrikker sendes hvert 60. sekund 
 
 ### Tjek, at data ankommer
 
-Åbn **Metrikker**, og søg efter `claude_code.token.usage`, åbn derefter **Produkter → AI / LLM**, og gå til **Forbrug**: dine omkostninger vises under din e-mail, markeret med **Fra forbrugsmetrikker**.
+Åbn **Metrikker**, og søg efter `claude_code.token.usage`, åbn derefter **Produkter → LLM-observabilitet**, og gå til **Forbrug**: dine omkostninger vises under din e-mail, markeret med **Fra forbrugsmetrikker**.
 :::
 
 For at sende metrikker og hændelser til forskellige steder sætter du i stedet `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` og `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` med den fulde sti (`https://oneuptime.com/otlp/v1/metrics`, `https://oneuptime.com/otlp/v1/logs`).
@@ -137,7 +137,7 @@ export OTEL_RESOURCE_ATTRIBUTES="user.email=jdoe@example.com,team.id=platform"
 
 ## Hvad OneUptime viser
 
-På **Produkter → AI / LLM → Forbrug** fodrer `claude_code.cost.usage` tabellerne **Medarbejder**, **Team** og **Model**, og `claude_code.token.usage` tokentotalerne. To regler afgør, hvad du ser:
+På **Produkter → LLM-observabilitet → Forbrug** fodrer `claude_code.cost.usage` tabellerne **Medarbejder**, **Team** og **Model**, og `claude_code.token.usage` tokentotalerne. To regler afgør, hvad du ser:
 
 - **Claude Code tælles ved siden af dine apps.** Dets metrikker ankommer under dets egen tjeneste, så dets forbrug lægges til de AI-kald, dine apps sender til samme projekt. Hvis du slår dets traces (beta) til, så slå dem til for alle: derefter tælles Claude Code kun fra dets traces, én gang. Se [Hver tjeneste tælles ud fra det, den sender](/docs/telemetry/ai-llm-observability#hver-tjeneste-tælles-ud-fra-det-den-sender).
 - **En række fra metrikker nævner intet kald.** Den siger **Fra forbrugsmetrikker** under sit navn, dens celle for kald viser `—`, og tabellen **Udbyder** placerer den under **Ikke tildelt**: metrikkerne nævner ingen udbyder.

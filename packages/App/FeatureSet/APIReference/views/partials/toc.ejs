@@ -2,8 +2,17 @@
    "On this page". The list is filled in by scripts.ejs from the headings that
    are actually in the document, so it cannot list a section a page does not
    have. Hidden entirely when a page has fewer than two headings.
+
+   A resource's page never shows the rail (data-toc-rail="off"): its
+   endpoints are listed under its entry in the sidebar, with their methods,
+   and the width goes to its endpoints' requests and responses instead. The
+   script still reads the headings there, to list them in the sidebar and
+   to mark the one being read.
 -%>
-<aside id="reference-toc" class="max-xl:hidden xl:block no-print" hidden>
+<%
+   var isTocRailOff = typeof page !== 'undefined' && page === 'model';
+-%>
+<aside id="reference-toc" class="max-xl:hidden xl:block no-print" hidden<% if (isTocRailOff) { %> data-toc-rail="off"<% } %>>
    <div class="sticky top-14 max-h-[calc(100vh-3.5rem)] overflow-y-auto py-10">
       <h2 class="text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-ink-faint">
          <%= t('ui.onThisPage') %>

@@ -14,8 +14,10 @@ import { BrowserContext, Locator, Page, expect, test } from "@playwright/test";
  *
  * The fixture (Fixture/server.js) serves the Dashboard's real Labels and
  * Danger Zone pages, whose requests go through the Dashboard's own API
- * client to the fixture server, which answers with the permission headers
- * as OneUptime's API does and can hold a project's answers on request.
+ * client to the fixture server. It answers as OneUptime's API does: each
+ * answer names the person's permission snapshots by their hashes, and GET
+ * /api/permission-snapshot hands over a snapshot the browser does not
+ * have (#13705). It can also hold a project's answers on request.
  * Nothing between the pages and the wire is replaced.
  */
 
@@ -46,7 +48,8 @@ interface RecordedRequest {
   projectHash: string;
   globalHash: string;
   projectHashMatched: boolean;
-  sentProjectSnapshot: boolean;
+  // The answer named the project's snapshot by its hash: the browser did not have it.
+  namedProjectSnapshot: boolean;
 }
 
 interface Recorded {
@@ -255,7 +258,7 @@ test.describe("two projects open in two tabs", () => {
     });
   });
 
-  test("each tab's requests tell the server the snapshot of their own project, so it is sent once", async ({
+  test("each tab's requests tell the server the snapshot of their own project, so it is fetched once", async ({
     context,
     page,
   }: {
@@ -304,16 +307,30 @@ test.describe("two projects open in two tabs", () => {
       expect(request.projectHashMatched).toBe(true);
     }
 
-    // So the server sent each project's snapshot only with its first answers.
-    const snapshotsSentAfterTheFirst: Array<RecordedRequest> = sent.requests
+    // So the server named each project's snapshot only on its first answers.
+    const snapshotsNamedAfterTheFirst: Array<RecordedRequest> = sent.requests
       .filter((request: RecordedRequest): boolean => {
         return request.projectHash !== "";
       })
       .filter((request: RecordedRequest): boolean => {
-        return request.sentProjectSnapshot;
+        return request.namedProjectSnapshot;
       });
 
-    expect(snapshotsSentAfterTheFirst).toEqual([]);
+    expect(snapshotsNamedAfterTheFirst).toEqual([]);
+
+    /*
+     * And each tab fetched its project's snapshot once, though all of its
+     * first answers named it (#13705).
+     */
+    expect(
+      sent.requests
+        .filter((request: RecordedRequest): boolean => {
+          return request.route === "permission-snapshot";
+        })
+        .map((request: RecordedRequest): string => {
+          return request.tenantId;
+        }),
+    ).toEqual([OWNED.id, VIEWED.id]);
   });
 });
 

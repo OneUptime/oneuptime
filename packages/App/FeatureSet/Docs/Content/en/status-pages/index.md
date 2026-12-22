@@ -88,18 +88,17 @@ Next, in rough order of usefulness:
 
 ## Where everything lives
 
-Once a status page is open, its own left side menu is grouped into eight sections. Use this as a map for the rest of this documentation group.
+Once a status page is open, its own left side menu is grouped into seven sections. Use this as a map for the rest of this documentation group.
 
 | Section | What's in it |
 | --- | --- |
 | **Overview** | **Overview**, **Announcements**, **Owners**. |
 | **Resources** | A single **Resources** screen — groups on the left, the selected group's monitors on the right. |
-| **Rules** | **Monitor Rules** — rules that add every monitor that matches to the page, now and later. |
+| **Rules** | **Monitor Rules** — rules that add every monitor that matches to the page, now and later. **Monitor Group Rules** — the same for monitor groups, each added as one row, where the project has monitor groups turned on. |
 | **Subscribers** | **Subscribers** (one page, with a tab for each channel: Email, SMS, Slack, Microsoft Teams and Webhook), **Subscriber Settings**, **Notification Logs** — what was sent to subscribers. |
-| **Branding** | **Branding** (logo, title, favicon, links, footer, colors and languages, on one page), **Custom Domains**, **HTML, CSS & JavaScript**. |
-| **Security** | **Access** (who can see the page), **Private Users**, **Single Sign-On** (a tab each for SAML and OIDC), **SCIM**. |
+| **Branding** | **Appearance** (logo, title, favicon, links, footer, colors, languages and custom HTML, CSS & JavaScript with a live preview), **Custom Domains**. |
 | **Developer** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI Assistants** — the page as code. |
-| **Advanced** | **MCP**, **Embedded Status**, **Reports**, **Custom Fields**, **Settings**, **Audit Logs**, **Delete Status Page**. |
+| **Advanced** | **Access & Security** (who can see the page, private users, SAML and OIDC single sign-on, and SCIM), **Sharing & Reports** (email reports, embedded status badge and MCP), **Custom Fields**, **Settings**, **Audit Logs**, **Delete Status Page**. |
 
 Only **Overview** and **Resources**, what the page shows, start open. Every other section starts collapsed, like the rarely used sections of every menu in OneUptime: click a section's title to show its pages. A section opens by itself whenever you are on one of its pages, such as **Settings** or **Subscribers**.
 
@@ -120,6 +119,7 @@ The public page is its own app, with a small set of routes:
 - `/incidents` and `/incidents/:id` — the incident list and a single incident.
 - `/announcements` and `/announcements/:id`.
 - `/scheduled-events` and `/scheduled-events/:id`.
+- `/requests` — the **Requests** tab, where visitors fill in the forms the page attaches and follow up on the requests they sent. It shows only when the page attaches a form.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` and `/unsubscribe/:token` — the links in the messages subscribers get.
 - `/rss` — the feed.
@@ -154,6 +154,7 @@ What visitors see is set in one card: **What your status page shows**, on **Stat
 - **Only Show Incidents Scoped to This Page** (`onlyShowScopedIncidents`) — also in the incidents row, off by default. Turn it on and the page shows, and notifies its subscribers about, only the incidents limited to it with **Limit to these status pages**. Incidents that are not limited to any page, including the ones a monitor, Slack, Microsoft Teams, the API or AI opens on its own, never reach it until someone adds the page to them. It also decides which incidents bring their episodes onto the page, so it stays when **Show Incidents** is off. For pages that share monitors but serve different audiences, see [One Status Page per Audience](/docs/status-pages/one-status-page-per-audience).
 - **Show Episodes** (`showEpisodesOnStatusPage`) — on by default, with **Show the last … days** (`showEpisodeHistoryInDays`, default 14) and **Show Episode Labels** (`showEpisodeLabelsOnStatusPage`, off by default). Episodes are their own model with their own endpoints, not a view of incidents.
 - **Show Incidents Grouped by Episode** (`groupIncidentsByEpisode`) — under **Show Episodes**, on by default for a new status page, and offered while the page shows both incidents and episodes. Each episode then shows as one card: what happened, the resources its incidents affect by their names on the page, and its incidents folded under it until a visitor opens them, each with its state and opening its own page. Those incidents get no card of their own; an incident in no episode the page shows keeps its card. The card lists only the incidents the page would show on their own, never one hidden from status pages, private, limited to other pages or on a monitor the page does not list, and an episode with none of those is not listed. Off, every incident and every episode has a card of its own, so an incident in an episode shows twice. On or off, an episode's page lists those incidents, and an incident's page says which episode it is part of. A page made before this setting existed has it off, and keeps showing what it always did until you turn it on.
+- **Show Related Incidents on Episodes** (`showRelatedIncidentsOnEpisodes`) — under **Show Episodes**, on by default, and offered while the page shows both incidents and episodes. On, each episode lists its individual incidents under **Related incidents** on its card, its own page and the RSS feed. Turn it off to show only the affected resources (by their status-page display names) on an episode, without listing its individual incidents; while **Show Incidents Grouped by Episode** is also on, the uptime history's day details show the episode in place of its grouped incidents too.
 - **Show Announcements** (`showAnnouncementsOnStatusPage`) — on by default, with **Show the last … days** (`showAnnouncementHistoryInDays`, default 14).
 - **Show Maintenance Events** (`showScheduledMaintenanceEventsOnStatusPage`) — on by default, with **Show the last … days** (`showScheduledEventHistoryInDays`, default 14) and **Show Maintenance Event Labels** (`showScheduledEventLabelsOnStatusPage`, off by default).
 - **Uptime History** — everything about the page's uptime, in one row:
@@ -165,7 +166,7 @@ What visitors see is set in one card: **What your status page shows**, on **Stat
 
 **Powered by OneUptime**, folded under **More settings** below this card, has one switch: **Show Powered By OneUptime Branding**, on by default, so the visitor footer reads "Powered by OneUptime". Turn it off to hide the line; it saves at once. The column stores it the other way round, as `hidePoweredByOneUptimeBranding`. On OneUptime Cloud, hiding the line needs **Scale**; below it, the card says when a page still hides the line, with a button that shows it again. Self-hosted, hiding the line is part of the Enterprise Edition: on the Community Edition every status page shows it.
 
-**Plans.** On OneUptime Cloud, a setting your plan cannot change shows the plan it needs beside it. The four list switches, the three labels switches and the episodes' history need **Growth**; showing the overall uptime percent needs **Scale**. The other history windows, **Uptime History**, **Precision**, **Counts as downtime**, **Only Show Incidents Scoped to This Page** and **Show Incidents Grouped by Episode** can be changed on every plan, and each saves on its own: a page whose overall uptime percent is already on can change its precision on any plan. Putting a setting back the way a new page has it — showing a list again, hiding labels or the overall uptime percent, the episodes' history back to 14 days — works on every plan, so nothing a trial changed stays that way for want of a plan: the switch says it can still go back, and which plan it takes to change it again.
+**Plans.** On OneUptime Cloud, a setting your plan cannot change shows the plan it needs beside it. The four list switches, the three labels switches and the episodes' history need **Growth**; showing the overall uptime percent needs **Scale**. The other history windows, **Uptime History**, **Precision**, **Counts as downtime**, **Only Show Incidents Scoped to This Page**, **Show Incidents Grouped by Episode** and **Show Related Incidents on Episodes** can be changed on every plan, and each saves on its own: a page whose overall uptime percent is already on can change its precision on any plan. Putting a setting back the way a new page has it — showing a list again, hiding labels or the overall uptime percent, the episodes' history back to 14 days — works on every plan, so nothing a trial changed stays that way for want of a plan: the switch says it can still go back, and which plan it takes to change it again.
 
 Whether the page shows a **Subscribe** item (**Show Subscriber Page**, `showSubscriberPageOnStatusPage`, on by default), and which channels visitors can subscribe by, are not set on this screen: both are in the **Channels** card on **Subscribers → Subscriber Settings** (see [Subscription channels](/docs/status-pages/subscribers#subscription-channels)).
 

@@ -49,7 +49,7 @@ Klik bij **Testen** op **Verbinding testen**. OneUptime leest het gebruik van de
 Klik op **Koppelen**. De eerste leesronde start binnen een minuut en haalt de laatste 30 dagen op.
 :::
 
-Gekoppelde accounts staan onder de tegels, met hun **Status** en **Laatst gelezen**. **Nu lezen** leest meteen, **Testen** controleert de opgeslagen instellingen opnieuw, **Uitzetten** stopt met lezen en houdt wat gelezen is, en **Bewerken** wijzigt de instellingen: een leeg gelaten geheim houdt het opgeslagen geheim. **Fout bekijken** toont waarom een leesronde mislukte, zonder enig geheim. De status van een werkend account noemt de laatste dag met gebruik of, als zijn leesrondes er geen vonden, de eerste gelezen dag; een Azure-koppeling die geen resource vindt, zegt dat.
+Gekoppelde accounts staan onder de tegels, met hun **Status** en **Laatst gelezen**. **Nu lezen** leest meteen, **Testen** controleert de opgeslagen instellingen opnieuw, **Uitzetten** stopt met lezen en houdt wat gelezen is, en **Bewerken** wijzigt de instellingen: een leeg gelaten geheim houdt het opgeslagen geheim. **Fout bekijken** toont waarom een leesronde mislukte, zonder enig geheim. De status van een werkend account noemt de laatste dag met gebruik of, als zijn leesrondes er geen vonden, de eerste gelezen dag. Een Azure-koppeling waarvan de app geen Azure OpenAI- of Foundry-resource kan lezen, staat op **Werkt niet** en noemt de rol die je moet geven. Als je de instellingen of inloggegevens van een account wijzigt, beginnen de leesrondes opnieuw, 30 dagen terug.
 
 ## Wat elke provider levert
 
@@ -162,6 +162,8 @@ Met het Enterprise-abonnement kan Cursor zijn gebruik ook doorsturen terwijl het
 
 Open **Gebruik** en kies **Provideraccounts**. Je ziet er de kosten, tokens en verzoeken die je accounts voor de periode rapporteerden, gerangschikt per **Model**, **Persoon**, **Provider**, **Project of resource**, **API-sleutel** of **Verbinding**. De periode begint om middernacht UTC van de eerste dag, omdat providers hele dagen rapporteren.
 
+Een account waarvan de laatste leesronde mislukte, wordt boven de cijfers genoemd, omdat wat het sindsdien gebruikte erin kan ontbreken. **Koppelen openen** toont waarom, en wat je kunt doen.
+
 **Provideraccounts** en **Je AI-aanroepen** worden nooit opgeteld. Een aanroep die je app doet met een sleutel van een gekoppeld account zit in beide, dus optellen zou hem dubbel tellen.
 
 ## Budgetten en alarmen
@@ -183,6 +185,7 @@ Elk punt krijgt als tijdstempel het begin van zijn UTC-dag. Het draagt `oneuptim
 | Leesronde | Wanneer |
 | --- | --- |
 | De eerste | Binnen een minuut na het koppelen, 30 dagen terug |
+| Na een wijziging van de instellingen of inloggegevens | Binnen een minuut, 30 dagen terug |
 | De volgende | Elke 15 minuten |
 | Nadat een sleutel of machtiging is geweigerd | 60 minuten later |
 | Na elke andere fout | 15 minuten later |
@@ -205,6 +208,10 @@ Controleer of je alles hebt gekopieerd, of hij niet is ingetrokken en of het de 
 
 :::details De inloggegevens werken, maar mogen niet lezen wat de verbinding nodig heeft
 Geef ze de rol die deze pagina voor de provider noemt: Monitoring Reader op het Azure-abonnement, de twee CloudWatch-acties in AWS, Monitoring Viewer op het Google Cloud-project.
+:::
+
+:::details Azure heeft de app-registratie geaccepteerd, maar die mag de Azure OpenAI- of Foundry-resources van het abonnement niet lezen
+De app ziet geen Azure OpenAI- of Foundry-resource in het abonnement: de rol is ergens anders gegeven, of **Abonnements-ID** noemt een ander abonnement. Geef de app de rol Monitoring Reader op het abonnement, of op de resourcegroepen waarin ze staan, en klik dan op **Nu lezen**: de leesronde haalt de gemiste dagen binnen.
 :::
 
 :::details Cursor accepteerde de sleutel, maar hij mag het gebruik van het team niet lezen

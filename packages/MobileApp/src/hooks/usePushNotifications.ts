@@ -33,6 +33,15 @@ import {
   getCriticalAlertVolume,
 } from "../storage/preferences";
 import type { CriticalAlertSoundIdValue } from "../notifications/criticalAlertSounds";
+import { refreshForPush } from "../notifications/pushRefresh";
+import {
+  getPushTransportPreference,
+  obtainUnifiedPushToken,
+  subscribeUnifiedPushMessages,
+  type PushTransportPreference,
+  type UnifiedPushEnvelope,
+} from "../notifications/unifiedPush";
+import { queryClient } from "../api/queryClient";
 import logger from "../utils/logger";
 
 const RETRY_DELAY_MS: number = 5000;
@@ -59,7 +68,20 @@ type RegistrationListener = () => void;
 const registrationListeners: Set<RegistrationListener> =
   new Set<RegistrationListener>();
 
+/*
+ * While the first-run Get Ready onboarding flow is opening or active, avoid
+ * popping the raw OS notification permission dialog over the explanation screen;
+ * tapping "Allow notifications" calls requestPushRegistration() which clears
+ * this deferral immediately.
+ */
+let firstRunPushPromptDeferred: boolean = false;
+
+export function setFirstRunPushPromptDeferred(deferred: boolean): void {
+  firstRunPushPromptDeferred = deferred;
+}
+
 export function requestPushRegistration(): void {
+  firstRunPushPromptDeferred = false;
   for (const listener of Array.from(registrationListeners)) {
     listener();
   }
@@ -211,30 +233,62 @@ export function usePushNotifications(navigationRef: unknown): void {
      * (requestPermissionsAndGetToken): a switch back must never bring the
      * prompt back, and the next return tries again.
      */
-    const askForPermission: boolean = !isReturnToForeground;
+    const askForPermission: boolean =
+      !isReturnToForeground && !firstRunPushPromptDeferred;
     const maxAttempts: number = isReturnToForeground ? 1 : MAX_RETRIES;
 
     const register: () => Promise<void> = async (): Promise<void> => {
       lastRegistrationStartedAtRef.current = Date.now();
 
       let token: string | null = null;
-      let attempt: number = 0;
+      let resolvedDeviceType: "unifiedpush" | undefined = undefined;
+      const transportPreference: PushTransportPreference =
+        Platform.OS === "android" ? await getPushTransportPreference() : "expo";
 
-      // Retry obtaining the push token
-      while (!token && attempt < maxAttempts && !cancelled) {
-        token = await requestPermissionsAndGetToken({
-          askForPermission: askForPermission,
-        });
-        if (!token && !cancelled) {
-          attempt++;
-          if (attempt < maxAttempts) {
-            logger.warn(
-              `[PushNotifications] Push token not available, retrying in ${RETRY_DELAY_MS}ms (attempt ${attempt}/${maxAttempts})`,
-            );
-            await new Promise<void>((resolve: () => void): void => {
-              setTimeout(resolve, RETRY_DELAY_MS);
-            });
+      if (Platform.OS === "android" && transportPreference === "unifiedpush") {
+        token = await obtainUnifiedPushToken();
+        if (token) {
+          resolvedDeviceType = "unifiedpush";
+        }
+      }
+
+      if (!token && transportPreference !== "unifiedpush") {
+        let attempt: number = 0;
+
+        // Retry obtaining the push token
+        while (!token && attempt < maxAttempts && !cancelled) {
+          token = await requestPermissionsAndGetToken({
+            askForPermission: askForPermission,
+          });
+          if (!token && !cancelled) {
+            attempt++;
+            if (attempt < maxAttempts) {
+              logger.warn(
+                `[PushNotifications] Push token not available, retrying in ${RETRY_DELAY_MS}ms (attempt ${attempt}/${maxAttempts})`,
+              );
+              await new Promise<void>((resolve: () => void): void => {
+                setTimeout(resolve, RETRY_DELAY_MS);
+              });
+            }
           }
+        }
+      }
+
+      /*
+       * On de-Googled Android handsets without Google Play Services / FCM,
+       * Expo cannot issue a token. Automatically fall back to an installed
+       * UnifiedPush distributor (for example self-hosted ntfy or NextPush).
+       */
+      if (
+        !token &&
+        !cancelled &&
+        Platform.OS === "android" &&
+        transportPreference === "auto"
+      ) {
+        const unifiedPushToken: string | null = await obtainUnifiedPushToken();
+        if (unifiedPushToken) {
+          token = unifiedPushToken;
+          resolvedDeviceType = "unifiedpush";
         }
       }
 
@@ -316,6 +370,7 @@ export function usePushNotifications(navigationRef: unknown): void {
             await registerPushDevice({
               deviceToken: token,
               projectId: project._id,
+              ...(resolvedDeviceType ? { deviceType: resolvedDeviceType } : {}),
               ...(isCriticalAlertEnabled !== undefined
                 ? { isCriticalAlertEnabled: isCriticalAlertEnabled }
                 : {}),
@@ -379,15 +434,31 @@ export function usePushNotifications(navigationRef: unknown): void {
     if (Platform.OS === "web") {
       return undefined;
     }
+    /*
+     * A push that arrives with the app open is shown by the handler in
+     * setup.ts. What it is about - a new incident paging this phone, an
+     * incident resolved - is refreshed here, so the badge and the lists count
+     * it now rather than at their next timer (notifications/pushRefresh).
+     */
     receivedListenerRef.current = Notifications.addNotificationReceivedListener(
-      (_notification: Notifications.Notification): void => {
-        // Foreground notification received — handler in setup.ts shows it
+      (notification: Notifications.Notification): void => {
+        refreshForPush(queryClient, notification.request.content.data);
       },
     );
 
+    /*
+     * A tap on a push that arrived while the app was away: iOS told the app
+     * nothing when it arrived, so this is the first the app hears of it.
+     */
     responseListenerRef.current =
       Notifications.addNotificationResponseReceivedListener(
-        handleNotificationResponse,
+        (response: Notifications.NotificationResponse): void => {
+          refreshForPush(
+            queryClient,
+            response.notification.request.content.data,
+          );
+          handleNotificationResponse(response);
+        },
       );
 
     // Handle cold-start: check if app was opened via notification
@@ -399,12 +470,24 @@ export function usePushNotifications(navigationRef: unknown): void {
       },
     );
 
+    const unifiedPushSub: { remove: () => void } | null =
+      Platform.OS === "android"
+        ? subscribeUnifiedPushMessages(
+            (envelope: UnifiedPushEnvelope): void => {
+              refreshForPush(queryClient, envelope.data);
+            },
+          )
+        : null;
+
     return (): void => {
       if (receivedListenerRef.current) {
         receivedListenerRef.current.remove();
       }
       if (responseListenerRef.current) {
         responseListenerRef.current.remove();
+      }
+      if (unifiedPushSub) {
+        unifiedPushSub.remove();
       }
     };
   }, []);

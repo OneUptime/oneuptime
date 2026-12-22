@@ -39,7 +39,7 @@ kubectl apply -f provider.yaml
 kubectl get providers.pkg.crossplane.io provider-oneuptime
 ```
 
-When `INSTALLED` and `HEALTHY` both say `True`, the provider is running. The same package is on Docker Hub, as `docker.io/oneuptime/provider-oneuptime`.
+When `INSTALLED` and `HEALTHY` both say `True`, the provider is running. The same package is on Docker Hub, as `docker.io/oneuptime/provider-oneuptime`, and on Upbound, as `xpkg.upbound.io/oneuptime/provider-oneuptime`. The [Upbound Marketplace](https://marketplace.upbound.io/providers/oneuptime/provider-oneuptime/) lists it, with every kind it manages.
 
 ### Pick a version
 

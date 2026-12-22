@@ -1,6 +1,6 @@
 # Administrer applikationer
 
-OneUptime opretter en RUM-applikation, første gang telemetrien fra din app kommer ind. Denne side dækker det, du administrerer derfra: applikationens navn, dens etiketter og ejere, hvor længe dens data opbevares, arkivering, hvem der kan se den, og alarmer.
+OneUptime opretter en RUM-applikation, første gang telemetrien fra din app kommer ind. Denne side dækker det, du administrerer derfra: applikationens navn, dens etiketter og ejere, hvor længe dens data opbevares, arkivering, hvem der kan se den, og advarsler.
 
 :::cards
 - [Sådan oprettes en applikation](#sådan-oprettes-en-applikation): Genkendt på sit `service.name` og oprettet med sin første batch.
@@ -171,7 +171,7 @@ RUM-telemetri er almindelige logs, metrikker og spor, så der er ingen separat R
 | Fejl | App Crashes og App Not Responding (ANR) for en mobilapp samt deres rater, App Crash Rate og App ANR Rate, for en app med hundredvis af sessioner i timen, og Daily Crash Rate og Daily ANR Rate, andelen af en dags installationer, der gik ned eller frøs; Failed User Operations for begge og Unhandled Browser Exceptions for en webapp. |
 | Ydeevne | For en mobilapp: Slow Cold Start, når en koldstart tager 5 sekunder eller mere, hvilket Android vitals regner som overdrevent, og Frozen Frames, når det tager længere end 700 ms at rendere en frame. |
 | Tilgængelighed | For en mobilapp: App Stopped Reporting, når appen ikke sender nogen spans i 30 minutter, og Device Stopped Reporting, når en af dens enheder ikke sender nogen i en time efter at have sendt nogle i den seneste uge. |
-| Sessionsafspilning | De fire [alarmer for lagerbudgettet](/docs/telemetry/session-replay#alarmer-for-lagerbudgettet), som advarer, før projektets daglige grænse eller applikationens månedlige budget er brugt op. De tilbydes, så snart applikationen har optaget en afspilning, og det månedlige par, når den også har et månedligt budget. |
+| Sessionsafspilning | De fire [advarsler for lagerbudgettet](/docs/telemetry/session-replay#advarsler-for-lagerbudgettet), som advarer, før projektets daglige grænse eller applikationens månedlige budget er brugt op. De tilbydes, så snart applikationen har optaget en afspilning, og det månedlige par, når den også har et månedligt budget. |
 
 For at oprette din egen monitor skal du vælge den, der læser signalet:
 

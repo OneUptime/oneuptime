@@ -45,7 +45,7 @@ OpenTelemetry GCP 資源偵測器會讀取中繼資料伺服器，以及環境�
 
 ## 選擇遙測資料離開服務的方式
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar 收集器 |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------- |
 | 額外的容器 | 無 | 服務中的 `otel-collector` |
 | 最適合 | 單一服務，以及 Cloud Run 作業 | 一個專案中的多個服務，或無法執行偵測器的 SDK |
@@ -75,7 +75,7 @@ gcloud secrets add-iam-policy-binding oneuptime-otlp-headers \
 ```
 
 Cloud Run 會把機密的值原封不動放入變數，而 `OTEL_EXPORTER_OTLP_HEADERS` 需要完整的 `name=value` 組合，因此這個機密存放完整的標頭。
-@tab Sidecar collector
+@tab Sidecar 收集器
 ```bash
 printf '%s' "YOUR_TELEMETRY_INGESTION_TOKEN" | gcloud secrets create oneuptime-ingestion-token \
   --data-file=- \
@@ -127,7 +127,7 @@ gcloud run services update checkout-api --region us-central1 \
 ```
 
 前綴 `^@^` 會讓 `gcloud` 用 `@` 而不是 `,` 拆分該旗標的清單。少了它，`gcloud` 會在每個逗號處拆分 `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,gcp`，並以 `Bad syntax for dict arg [host]` 失敗。
-@tab Sidecar collector
+@tab Sidecar 收集器
 1. **Google Cloud console → Cloud Run → click the service → Edit & deploy new revision**。
 2. 在 **Containers** 分頁中開啟你的容器，前往 **Variables & Secrets**。加入下面的應用程式變數。
 3. 按一下 **+ Add container**。將容器映像檔 URL 設為 `otel/opentelemetry-collector-contrib:latest`，並在 **Container command and arguments** 下加入引數 `--config=env:OTEL_COLLECTOR_CONFIG`。

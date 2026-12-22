@@ -1074,6 +1074,25 @@ describe("filterPaletteCommands", () => {
       score: 100,
     });
   });
+
+  test("an exact word-set match in another order outranks a longer title with extra words", () => {
+    const matches: Array<PaletteCommandMatch> = filterPaletteCommands(
+      [
+        makePage("incident-policy", "Incident On-Call Policy", [
+          "Incidents",
+          "Settings",
+        ]),
+        makePage("on-call-policies", "On-Call Policies", [
+          "On-Call",
+          "Policies",
+        ]),
+      ],
+      "policies on-call",
+    );
+
+    expect(ids(matches)).toEqual(["on-call-policies", "incident-policy"]);
+    expect(matches[0]!.score).toBeGreaterThan(matches[1]!.score);
+  });
 });
 
 describe("getHighlightSegments", () => {

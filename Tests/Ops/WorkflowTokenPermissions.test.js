@@ -29,13 +29,8 @@ const READ_ONLY_SINCE_2026_10_27 = [
   "openapi-spec-generation.yml",
   "terraform-provider-generation.yml",
   "test.app.yaml",
-  "test.infrastructure-agent.yaml",
-  "test.kubernetes-ai-agent.yaml",
-  "test.kubernetes-log-tailer.yaml",
   "test.mobile-app.yaml",
   "test.nginx.yaml",
-  "test.probe.yaml",
-  "test.runner.yaml",
   "test.yaml",
 ];
 

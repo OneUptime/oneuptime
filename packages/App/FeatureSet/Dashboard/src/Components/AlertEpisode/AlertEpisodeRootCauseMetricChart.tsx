@@ -7,11 +7,12 @@ import AlertState from "Common/Models/DatabaseModels/AlertState";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { StateListType } from "Common/Utils/StateOrder";
 import EventRootCauseMetricChart, {
   RootCauseEventReader,
   RootCauseMoments,
+  readRootCauseMomentsListBestEffort,
 } from "../Telemetry/EventRootCauseMetricChart";
 import { readRootCauseMonitorSteps } from "../Telemetry/RootCauseMonitorSteps";
 import { MONITOR_THROUGH_RELATION_SELECT } from "../Monitor/ReadMonitorSteps";
@@ -67,8 +68,8 @@ export const ALERT_EPISODE_ROOT_CAUSE_READER: RootCauseEventReader = {
   readMoments: async (episodeId: ObjectID): Promise<RootCauseMoments> => {
     const [episode, timelines, states]: [
       AlertEpisode | null,
-      ListResult<AlertEpisodeStateTimeline>,
-      ListResult<AlertState>,
+      Array<AlertEpisodeStateTimeline>,
+      Array<AlertState>,
     ] = await Promise.all([
       ModelAPI.getItem<AlertEpisode>({
         modelType: AlertEpisode,
@@ -78,58 +79,63 @@ export const ALERT_EPISODE_ROOT_CAUSE_READER: RootCauseEventReader = {
           resolvedAt: true,
         },
       }),
-      ModelAPI.getList<AlertEpisodeStateTimeline>({
-        modelType: AlertEpisodeStateTimeline,
-        query: {
-          alertEpisodeId: episodeId,
+      readRootCauseMomentsListBestEffort(
+        new AlertEpisodeStateTimeline(),
+        () => {
+          return ModelAPI.getList<AlertEpisodeStateTimeline>({
+            modelType: AlertEpisodeStateTimeline,
+            query: {
+              alertEpisodeId: episodeId,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: {
+              _id: true,
+              startsAt: true,
+              alertStateId: true,
+            },
+            sort: {
+              startsAt: SortOrder.Ascending,
+            },
+          });
         },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          _id: true,
-          startsAt: true,
-          alertStateId: true,
-        },
-        sort: {
-          startsAt: SortOrder.Ascending,
-        },
-      }),
-      ModelAPI.getList<AlertState>({
-        modelType: AlertState,
-        query: {},
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-          isAcknowledgedState: true,
-          isResolvedState: true,
-          order: true,
-        },
-        sort: {
-          order: SortOrder.Ascending,
-        },
+      ),
+      readRootCauseMomentsListBestEffort(new AlertState(), () => {
+        return ModelAPI.getList<AlertState>({
+          modelType: AlertState,
+          query: {},
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            _id: true,
+            name: true,
+            isAcknowledgedState: true,
+            isResolvedState: true,
+            order: true,
+          },
+          sort: {
+            order: SortOrder.Ascending,
+          },
+        });
       }),
     ]);
 
-    const stateTimeline: Array<EventStateTimelineDate> = (
-      timelines.data || []
-    ).map((timeline: AlertEpisodeStateTimeline): EventStateTimelineDate => {
-      return {
-        stateId: timeline.alertStateId?.toString(),
-        startsAt: timeline.startsAt,
-      };
-    });
-    const projectStates: Array<AlertState> = (states.data ||
-      []) as Array<AlertState>;
+    const stateTimeline: Array<EventStateTimelineDate> = timelines.map(
+      (timeline: AlertEpisodeStateTimeline): EventStateTimelineDate => {
+        return {
+          stateId: timeline.alertStateId?.toString(),
+          startsAt: timeline.startsAt,
+        };
+      },
+    );
 
     return {
       stateTimeline: stateTimeline,
-      states: projectStates,
+      states: states,
       times: getAlertEpisodeRootCauseTimes({
         episode: episode,
         stateTimeline: stateTimeline,
-        states: projectStates,
+        states: states,
       }),
     };
   },

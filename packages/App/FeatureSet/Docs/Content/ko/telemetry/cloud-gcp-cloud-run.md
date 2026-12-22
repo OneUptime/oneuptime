@@ -45,7 +45,7 @@ OpenTelemetry GCP 리소스 감지기는 메타데이터 서버와 환경 변수
 
 ## 텔레메트리가 서비스를 떠나는 방식 선택하기
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | 사이드카 컬렉터 |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------- |
 | 추가 컨테이너 | 없음 | 서비스 안의 `otel-collector` |
 | 적합한 경우 | 서비스 하나, 그리고 Cloud Run 작업 | 한 프로젝트의 여러 서비스, 또는 감지기를 실행할 수 없는 SDK |
@@ -75,7 +75,7 @@ gcloud secrets add-iam-policy-binding oneuptime-otlp-headers \
 ```
 
 Cloud Run은 시크릿 값을 그대로 변수에 넣는데, `OTEL_EXPORTER_OTLP_HEADERS`에는 `name=value` 쌍 전체가 필요합니다. 그래서 이 시크릿에는 헤더 전체를 담습니다.
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 ```bash
 printf '%s' "YOUR_TELEMETRY_INGESTION_TOKEN" | gcloud secrets create oneuptime-ingestion-token \
   --data-file=- \
@@ -127,7 +127,7 @@ gcloud run services update checkout-api --region us-central1 \
 ```
 
 접두사 `^@^`를 붙이면 `gcloud`가 그 플래그의 목록을 `,` 대신 `@`로 나눕니다. 붙이지 않으면 `gcloud`가 `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,gcp`를 쉼표마다 나누어 `Bad syntax for dict arg [host]`로 실패합니다.
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 1. **Google Cloud console → Cloud Run → click the service → Edit & deploy new revision**.
 2. **Containers** 탭에서 컨테이너를 열고 **Variables & Secrets**로 이동합니다. 아래의 애플리케이션 변수를 추가합니다.
 3. **+ Add container**를 클릭합니다. 컨테이너 이미지 URL을 `otel/opentelemetry-collector-contrib:latest`로 설정하고, **Container command and arguments**에서 인수 `--config=env:OTEL_COLLECTOR_CONFIG`를 추가합니다.

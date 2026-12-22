@@ -5,7 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,7 +16,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * How many of an account's resources carried its required tags on a day
@@ -64,11 +62,6 @@ const readPermissions: Array<Permission> = [
   delete: [],
   update: [],
 })
-@Index(["cloudAccountId", "day"], { unique: true })
-@Index(["projectId", "day"])
-@Entity({
-  name: "CloudTagCoverageDay",
-})
 export default class CloudTagCoverageDay extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -82,18 +75,6 @@ export default class CloudTagCoverageDay extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -107,11 +88,6 @@ export default class CloudTagCoverageDay extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -127,18 +103,6 @@ export default class CloudTagCoverageDay extends BaseModel {
     title: "Cloud Account",
     description: "The account counted.",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl({
@@ -153,11 +117,6 @@ export default class CloudTagCoverageDay extends BaseModel {
     title: "Cloud Account ID",
     description: "ID of the account counted.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public cloudAccountId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -171,10 +130,6 @@ export default class CloudTagCoverageDay extends BaseModel {
     title: "Day",
     description: "The UTC day counted, at its start.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public day?: Date = undefined;
 
   @ColumnAccessControl({
@@ -187,11 +142,6 @@ export default class CloudTagCoverageDay extends BaseModel {
     type: TableColumnType.Number,
     title: "Resources",
     description: "The resources the account's connection listed that day.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 0,
   })
   public resourceCount?: number = undefined;
 
@@ -207,11 +157,6 @@ export default class CloudTagCoverageDay extends BaseModel {
     description:
       "Of them, those that carried every required tag, each with a value allowed.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public coveredCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -226,10 +171,6 @@ export default class CloudTagCoverageDay extends BaseModel {
     description:
       "Of them, how many carried each required tag with a value allowed, by the tag's key in lower case.",
     example: '{"team": 41, "env": 48}',
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public keyCounts?: JSONObject = undefined;
 }

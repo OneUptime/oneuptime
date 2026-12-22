@@ -12,10 +12,11 @@ import {
   moveApprovalsBeforeTheirSteps,
 } from "Common/Types/Runbook/RunbookStepApproval";
 import RunbookStepType from "Common/Types/Runbook/RunbookStepType";
-import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 
 /*
  * The upgrade note that says a runbook step asks for approval before it
@@ -43,6 +44,7 @@ import path from "path";
  */
 
 const PACKAGES_DIR: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES_DIR, "..");
 const CONTENT_DIR: string = path.resolve(
   __dirname,
   "../../../FeatureSet/Docs/Content",
@@ -73,8 +75,17 @@ const TRANSLATIONS: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
   },
 );
 
-function source(relativePath: string): string {
-  return fs.readFileSync(path.join(PACKAGES_DIR, relativePath), "utf8");
+function repoSource(relativePath: string): string {
+  const fullPath: string = path.join(REPO_ROOT, relativePath);
+
+  if (
+    relativePath.endsWith(".rs") ||
+    (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory())
+  ) {
+    return readRustModuleSource(fullPath);
+  }
+
+  return fs.readFileSync(fullPath, "utf8");
 }
 
 // The anchor of the authoring page's section on approvals, per language.
@@ -199,26 +210,33 @@ describe("the note is true to the upgrade", () => {
     ]);
   });
 
-  it("writes every stored runbook once, and reads every run's steps the same way", () => {
-    const migrations: string = source(
-      "App/FeatureSet/Workers/DataMigrations/Index.ts",
+  it("registers the one-time data migration and pauses on manual steps in the Rust runbook engine", () => {
+    const migrations: string = repoSource(
+      "rust/crates/ou-db-pg/baseline/data_migrations.txt",
     );
-    const starter: string = source(
-      "Common/Server/Utils/Runbook/RunbookStarter.ts",
-    );
+    const engine: string = repoSource("rust/crates/ou-runbook/src/engine");
 
-    expect(migrations).toContain("new MoveRunbookApprovalsBeforeTheirSteps(),");
-    expect(starter).toContain("moveApprovalsBeforeTheirSteps(steps)");
-  });
-
-  it("lets a run that started before the upgrade stop after the step, as it started", () => {
-    expect(source("App/FeatureSet/Runbook/Services/RunRunbook.ts")).toContain(
-      "if (hasApprovalAfterStep(stepExec.step)) {",
-    );
+    expect(migrations).toContain("MoveRunbookApprovalsBeforeTheirSteps");
+    expect(engine).toContain("RunbookStepType::Manual");
+    expect(engine).toContain("RunbookExecutionStatus::WaitingForManualStep");
   });
 
   it("stores a save as it was sent, so Terraform reads back what it wrote", () => {
-    expect(source("Common/Server/Services/RunbookService.ts")).not.toMatch(
+    const serviceDir: string = path.join(
+      REPO_ROOT,
+      "rust/crates/ou-db-pg/src/service",
+    );
+    const serviceSources: string = fs
+      .readdirSync(serviceDir)
+      .filter((name: string): boolean => {
+        return name.endsWith(".rs") && name !== "tests.rs";
+      })
+      .map((name: string): string => {
+        return fs.readFileSync(path.join(serviceDir, name), "utf8");
+      })
+      .join("\n");
+
+    expect(serviceSources).not.toMatch(
       /requireApproval|moveApprovalsBeforeTheirSteps/,
     );
   });

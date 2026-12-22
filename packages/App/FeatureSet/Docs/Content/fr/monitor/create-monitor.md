@@ -91,7 +91,7 @@ Gardez les **Sondes** sélectionnées ou choisissez-en d'autres. Un moniteur san
 
 ### Choisir la fréquence des vérifications
 
-Choisissez un **Intervalle de surveillance**, de **Chaque minute** à **Chaque semaine**. Les moniteurs Moniteur synthétique, Code JavaScript personnalisé et Certificat SSL se voient proposer des intervalles de 5 minutes ou plus.
+Choisissez un **Intervalle de surveillance**, de **Chaque minute** à **Chaque semaine**. Les moniteurs Moniteur synthétique, Code JavaScript personnalisé et Certificat SSL se voient proposer des intervalles de 5 minutes ou plus. Une sonde accorde à chaque vérification 90 % de l'intervalle : une tentative échouée n'est relancée que s'il reste le temps d'en faire une aussi longue, et une tentative d'une vérification Site web, API, Ping, IP, Port ou Certificat SSL ne reçoit que le temps restant quand son délai est plus long. Une sonde ne vérifie jamais un moniteur deux fois en même temps : quand une vérification dépasse l'intervalle, la suivante commence dès qu'elle se termine.
 
 ### Créer le moniteur
 

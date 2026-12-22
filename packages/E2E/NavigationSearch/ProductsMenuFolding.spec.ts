@@ -37,8 +37,7 @@ const FOLDED_SECTIONS: Array<string> = [
   "Observability",
   // Security Events and Data Security, a section of their own since #5592.
   "Security",
-  "AI",
-  "Code",
+  "AI & Code",
   "Resources",
   "Infrastructure",
   // Cloud, App Platforms and Serverless: what a cloud runs for you.
@@ -344,20 +343,33 @@ test.describe("the desktop products menu", () => {
     );
     expect((await boxOf(essentialsLine)).height).toBeLessThanOrEqual(48);
 
-    // The list spans the menu's content box: nothing sits beside it.
-    const content: { x: number; width: number } = await productsMenu(page)
-      .locator("#navbar-menu-listbox")
-      .evaluate((element: HTMLElement): { x: number; width: number } => {
-        const style: CSSStyleDeclaration = getComputedStyle(element);
-        const paddingLeft: number = parseFloat(style.paddingLeft);
-        return {
-          x: element.getBoundingClientRect().left + paddingLeft,
-          width:
-            element.clientWidth - paddingLeft - parseFloat(style.paddingRight),
-        };
-      });
-    const listBox: Box = await boxOf(list);
-    expect(Math.round(listBox.x)).toBe(Math.round(content.x));
+    /*
+     * The list spans the menu's content box: nothing sits beside it. Its
+     * padding and inner width are sizes; where the two start is read in one
+     * frame.
+     */
+    const listbox: Locator = productsMenu(page).locator("#navbar-menu-listbox");
+    const content: { paddingLeft: number; width: number } =
+      await listbox.evaluate(
+        (element: HTMLElement): { paddingLeft: number; width: number } => {
+          const style: CSSStyleDeclaration = getComputedStyle(element);
+          const paddingLeft: number = parseFloat(style.paddingLeft);
+          return {
+            paddingLeft: paddingLeft,
+            width:
+              element.clientWidth -
+              paddingLeft -
+              parseFloat(style.paddingRight),
+          };
+        },
+      );
+    const [listboxBox, listBox] = (await boxesInOneFrame([listbox, list])) as [
+      FrameBox,
+      FrameBox,
+    ];
+    expect(Math.round(listBox.x)).toBe(
+      Math.round(listboxBox.x + content.paddingLeft),
+    );
     expect(Math.round(listBox.width)).toBe(Math.round(content.width));
 
     // A long list of products is cut off with an ellipsis, not wrapped.
@@ -596,14 +608,14 @@ test.describe("the desktop products menu", () => {
   }: {
     page: Page;
   }) => {
-    await sectionToggle(page, "Code").click();
+    await sectionToggle(page, "AI & Code").click();
     await sectionToggle(page, "Settings").click();
     await sectionToggle(page, "Settings").click();
-    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 1);
+    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 2);
 
     await openMenuAt(page, "/home");
 
-    await expect(sectionToggle(page, "Code")).toHaveAttribute(
+    await expect(sectionToggle(page, "AI & Code")).toHaveAttribute(
       "aria-expanded",
       "true",
     );
@@ -611,8 +623,8 @@ test.describe("the desktop products menu", () => {
       "aria-expanded",
       "false",
     );
-    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 1);
-    // Code's one product: its repositories, their tasks and asking AI.
+    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 2);
+    // Code sits in AI & Code: its repositories, their tasks and asking AI.
     await expect(page.getByRole("option").last()).toContainText("Code");
     await expect(page.getByRole("option").last()).not.toContainText("Tasks");
   });
@@ -697,13 +709,13 @@ test.describe("the desktop products menu", () => {
     await page.evaluate((key: string) => {
       window.localStorage.setItem(
         key,
-        JSON.stringify({ Essentials: false, Code: true }),
+        JSON.stringify({ Essentials: false, "AI & Code": true }),
       );
     }, FOLDS_STORAGE_KEY);
 
     await openMenuAt(page, "/home");
 
-    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 1);
+    await expect(page.getByRole("option")).toHaveCount(ESSENTIALS.length + 2);
     for (const [index, title] of ESSENTIALS.entries()) {
       await expect(page.getByRole("option").nth(index)).toContainText(title);
     }
@@ -711,7 +723,7 @@ test.describe("the desktop products menu", () => {
       "aria-expanded",
       "true",
     );
-    await expect(sectionToggle(page, "Code")).toHaveAttribute(
+    await expect(sectionToggle(page, "AI & Code")).toHaveAttribute(
       "aria-expanded",
       "true",
     );

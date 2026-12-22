@@ -2,6 +2,9 @@
 
 Rikta den hjälp som OneUptime erbjuder mot ditt eget team: supportadressen, chatten och hjälpsidan som folk ser, vart **Ge feedback** går, vad enkel inloggning säger till den som behöver en inbjudan, och uppmaningarna att hämta mobilappen. Var och en kan stå kvar på OneUptimes standard, peka på en egen adress eller länk, eller döljas.
 
+> [!NOTE]
+> Anpassning av Hjälp och support är en del av [OneUptime Enterprise Edition](/docs/self-hosted/enterprise). Community Edition har ingen sida för **Hjälp och support**, och varje plats använder OneUptimes standardvärden.
+
 :::cards
 - [Ändra vart hjälpen går](#ändra-vart-hjälpen-går): En sida i Admin Dashboard.
 - [Vad varje inställning ändrar](#vad-varje-inställning-ändrar): Varje plats, dess standard och dess val.
@@ -120,6 +123,10 @@ helpAndSupport:
 - Varje värde kontrolleras på samma sätt som sidan kontrollerar det. Ett värde som skulle nekas, till exempel en `javascript:`-länk, utelämnas, och sidan och serverns logg säger varför. De andra anges ändå.
 - Lämna ett värde tomt för att behålla OneUptimes standard. `true` och `false` fungerar också för de två reglagen.
 - Sidan markerar varje inställning som kom från din konfiguration, tills du ändrar den.
+
+## Utan licens
+
+Efter provperioden eller fristen, utan giltig licens eller med en licens utan inställningar för hjälp och support, går inställningarna inte att ändra och varje plats återgår till OneUptimes standardvärden. Dina sparade inställningar behålls och börjar gälla igen så snart en licens aktiveras. På Community Edition-avbildningen gäller alltid OneUptimes standardvärden: sparade värden finns kvar i databasen och börjar gälla igen när du byter tillbaka.
 
 ## Nästa steg
 

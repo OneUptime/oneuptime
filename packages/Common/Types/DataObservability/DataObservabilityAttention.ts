@@ -241,6 +241,39 @@ export function getDataCheckHealthRank(health: DataCheckHealth): number {
 export const DATA_CHECK_HEALTHS_NEEDING_ATTENTION: ReadonlyArray<DataCheckHealth> =
   [DataCheckHealth.Failing, DataCheckHealth.CouldNotRun];
 
+/*
+ * The last run statuses that make a check need someone with no alert of
+ * its own (getDataCheckHealth): a query of OneUptime's that failed - could
+ * not run - and a dbt test that failed or errored.
+ */
+export const DATA_CHECK_RUN_STATUSES_NEEDING_ATTENTION: ReadonlyArray<string> =
+  Array.from(
+    new Set<string>([
+      DataCheckRunStatus.Failed,
+      DBT_TEST_FAILED_STATUS,
+      DBT_TEST_ERRORED_STATUS,
+    ]),
+  );
+
+/*
+ * WHETHER A CHECK CAN NEED SOMEONE AT ALL (#12988): it has an alert - its
+ * monitor, whose open alert makes it failing - or its last run failed or
+ * errored. A check that has neither is passing, waiting or off, whoever
+ * reads it, so a read of what needs someone reads the others alone. Every
+ * check getDataCheckHealth calls failing or not able to run is one of
+ * these (pinned by DataObservabilityAttention.test).
+ */
+export function canDataCheckNeedAttention(data: {
+  hasAlert: boolean;
+  lastRunStatus: string | undefined | null;
+}): boolean {
+  return (
+    data.hasAlert ||
+    (typeof data.lastRunStatus === "string" &&
+      DATA_CHECK_RUN_STATUSES_NEEDING_ATTENTION.includes(data.lastRunStatus))
+  );
+}
+
 export function isDataCheckHealth(value: unknown): value is DataCheckHealth {
   return (
     typeof value === "string" &&

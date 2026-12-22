@@ -29,7 +29,7 @@ flowchart TB
 | Arbetsbelastning | Typ | Vad den gör | Körs |
 | --- | --- | --- | --- |
 | Kluster-collector | Deployment | Klustermätvärden, Kubernetes-händelser och specifikationerna för poddar, noder och arbetsbelastningar, från Kubernetes-API:t. | Alltid |
-| Nod-collector | DaemonSet | Poddloggar från `/var/log/pods`, kubelet- och cAdvisor-mätvärden och nodens OS-mätvärden. | Överallt utom EKS Fargate |
+| Nod-collector | DaemonSet | Poddloggar från `/var/log/pods`, kubelet-mätvärden och, när du slår på dem, cAdvisor-mätvärden och nodens OS-mätvärden. | Överallt utom EKS Fargate |
 | eBPF-instrumentering (OBI) | DaemonSet | HTTP-, gRPC-, SQL- och Redis-spår och förfrågningsmätvärden från varje podd, och tjänstekartan. | Som standard, utom på GKE Autopilot och EKS Fargate |
 | Kubernetes-AI-agent | Deployment | Skrivskyddad `kubectl` för OneUptime AI medan den undersöker en incident eller ett larm. | Som standard |
 | Loggläsare | Deployment | Poddloggar via Kubernetes-API:t, där nod-collectorn inte kan läsa dem. | Med presetarna `gke-autopilot`, `eks-fargate` och `openshift-restricted` |
@@ -64,7 +64,7 @@ Ersätt `YOUR_ONEUPTIME_URL`, `YOUR_ONEUPTIME_API_KEY` (intagningsnyckeln) och k
 Självförvaltade kluster, EKS on EC2, GKE Standard, AKS, minikube, kind och k3s:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -74,7 +74,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab GKE Autopilot
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -85,7 +85,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab EKS Fargate
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -96,7 +96,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 @tab OpenShift
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -107,7 +107,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 :::
 
-**AI-undersökningar är på som standard.** `aiAgent.enabled=true` kör [Kubernetes-AI-agenten](#kubernetes-ai-agent) bredvid collectorn: när en incident eller ett larm uppstår på det här klustret undersöker OneUptime AI det med skrivskyddad `kubectl` (`get`, `describe`, `logs`, `events`, `top`) och ändrar ingenting. Åtgärder är avstängda tills du tillåter dem. För att installera utan den använder du `--set aiAgent.enabled=false` i stället.
+**Varje kommando slår på AI-undersökningar.** `aiAgent.enabled=true` kör [Kubernetes-AI-agenten](#kubernetes-ai-agent) bredvid collectorn: när en incident eller ett larm uppstår på det här klustret undersöker OneUptime AI det med skrivskyddad `kubectl` (`get`, `describe`, `logs`, `events`, `top`) och ändrar ingenting. Åtgärder är avstängda tills du tillåter dem. Chartet låter AI-agenten vara avstängd om inte `aiAgent.enabled` är satt: för att installera utan den använder du `--set aiAgent.enabled=false` i stället.
 
 ### Kontrollera att poddarna körs
 
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-Nod-collectorn körs fortfarande och läser kubelet- och cAdvisor-mätvärden utan `hostPath`, och en Deployment för loggläsaren läser poddloggar via Kubernetes-API:t:
+Nod-collectorn körs fortfarande och läser kubelet-mätvärden utan `hostPath`, och en Deployment för loggläsaren läser poddloggar via Kubernetes-API:t:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ En uppdatering ersätter hela konfigurationen: ett värde som du utelämnar åte
 
 | `preset` | Används för | Poddloggar | Nodmätvärden |
 | --- | --- | --- | --- |
-| `standard` (standard) | Självförvaltade kluster, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Nod-collectorn läser `/var/log/pods` via `hostPath` (lägst overhead) | Kubelet, cAdvisor och nodens OS-mätvärden |
-| `gke-autopilot` | **GKE Autopilot** | Loggläsaren läser dem via Kubernetes-API:t (ingen `hostPath`, ingen värdåtkomst) | Kubelet och cAdvisor, utan `hostPath` |
+| `standard` (standard) | Självförvaltade kluster, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Nod-collectorn läser `/var/log/pods` via `hostPath` (lägst overhead) | Kubelet-mätvärden, och cAdvisor och nodens OS-mätvärden när de är påslagna |
+| `gke-autopilot` | **GKE Autopilot** | Loggläsaren läser dem via Kubernetes-API:t (ingen `hostPath`, ingen värdåtkomst) | Kubelet-mätvärden, och cAdvisor när den är påslagen, utan `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Loggläsaren läser dem via Kubernetes-API:t (ingen `hostPath`, ingen värdåtkomst) | Inga: Fargate kör inga DaemonSets |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Nod-collectorn läser `/var/log/pods` via `hostPath`, under en säkerhetskontextbegränsning som chartet skapar åt den | Kubelet, cAdvisor och nodens OS-mätvärden |
-| `openshift-restricted` | **OpenShift**, om en administratör inte vill lägga till en SCC | Loggläsaren läser dem via Kubernetes-API:t (ingen `hostPath`, ingen värdåtkomst) | Kubelet och cAdvisor, utan `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Nod-collectorn läser `/var/log/pods` via `hostPath`, under en säkerhetskontextbegränsning som chartet skapar åt den | Kubelet-mätvärden, och cAdvisor och nodens OS-mätvärden när de är påslagna |
+| `openshift-restricted` | **OpenShift**, om en administratör inte vill lägga till en SCC | Loggläsaren läser dem via Kubernetes-API:t (ingen `hostPath`, ingen värdåtkomst) | Kubelet-mätvärden, och cAdvisor när den är påslagen, utan `hostPath` |
 
 Om du är osäker, börja med `standard`. Om installationen misslyckas med ett Pod Security-fel som nämner `hostPath`, installera igen med `preset=gke-autopilot` (eller `eks-fargate` på Fargate). GKE Autopilot och EKS Fargate nekar också privilegierade poddar, som eBPF och profileraren behöver, så de två presetarna utelämnar båda. På OpenShift använder du `openshift`, eller `openshift-restricted` om en administratör inte vill lägga till en SCC: se [OpenShift](#openshift).
 
@@ -240,7 +240,7 @@ Att skapa SCC:erna kräver cluster-admin-behörighet. Utan presetet installeras 
 **Om en administratör inte vill lägga till en SCC** installerar du i stället med `--set preset=openshift-restricted`. Chartet skapar då ingen SCC och varje podd körs under `restricted-v2`, som med `gke-autopilot`. Klustret visas fortfarande som OpenShift. I gengäld förlorar du:
 
 - Poddloggar från noderna: loggläsaren läser dem via Kubernetes-API:t, med en långlivad anslutning per container.
-- Nodens OS-mätvärden. Nod-, podd- och containermätvärden finns kvar: nod-collectorn läser kubelet och cAdvisor över nätverket.
+- Nodens OS-mätvärden. Nod-, podd- och containermätvärden finns kvar: nod-collectorn läser kubelet över nätverket.
 - eBPF-spår och profileraren, oavsett vad `ebpf.enabled` och `profiling.enabled` säger. För att spåra dina tjänster skickar du spår från dem med ett OpenTelemetry-SDK.
 - Granskningsloggar, som läses från noden.
 
@@ -269,13 +269,13 @@ För att få tillbaka dem byter du till `openshift` med `--set preset=openshift`
 | Kubernetes-händelser | Varje händelse, Warning och Normal, från varje namespace och varje slags objekt: se [Kubernetes-händelser](#kubernetes-händelser) |
 | Poddloggar | Stdout och stderr från varje container (via `hostPath` på standardkluster, via Kubernetes-API:t på Autopilot och Fargate) |
 | OpenShift-objekt (OpenShift-presetarna) | ClusterOperators, ClusterVersion, Routes, DeploymentConfigs och Services: se [OpenShift](#openshift) |
-| RBAC, tjänstkonton och NetworkPolicies | Roles, ClusterRoles och deras bindningar, ServiceAccounts och NetworkPolicies, med enbart läsbehörighet, varje `resourceSpecs.interval`, för att poängsätta klustrets härdning: se [Klusterhärdning](#klusterhärdning). Ingen Secret läses någonsin |
-| Applikationsspår (eBPF, på som standard) | HTTP-, gRPC-, SQL- och Redis-spans från varje podd, utan SDK eller kodändringar |
+| RBAC, tjänstkonton och NetworkPolicies | Roles, ClusterRoles och deras bindningar, ServiceAccounts och NetworkPolicies, med enbart läsbehörighet, varje ändring när den sker och alla på nytt varje `resourceSpecs.watchResyncInterval`, för att poängsätta klustrets härdning: se [Klusterhärdning](#klusterhärdning). Ingen Secret läses någonsin |
+| Applikationsspår (eBPF, avstängd som standard) | HTTP-, gRPC-, SQL- och Redis-spans från varje podd, utan SDK eller kodändringar |
 | HTTP RED-mätvärden (eBPF) | `http.server.request.duration`, och storleken på förfrågnings- och svarskroppar, per tjänst |
 | Tjänstegraf (eBPF) | Förfrågningsfrekvens, latens och fel från anropare till anropad, som ritar tjänstekartan |
 | Nätverksflödesmätvärden (eBPF) | Byte- och paketräknare för TCP och UDP från podd till podd, med Kubernetes-metadata |
 | TCP-statistik (eBPF) | Tur och retur-tid, misslyckade anslutningar och omsändningsräknare på nodnivå |
-| Kostnader för arbetsbelastningar (på som standard, utom på GKE Autopilot och EKS Fargate) | Utgifter per namespace, arbetsbelastning och podd, med ledig kapacitet och effektivitet, även som mätvärden att larma på, och timkostnader för noder och volymer: se [Kubernetes-kostnadsobserverbarhet](/docs/telemetry/kubernetes-cost) |
+| Kostnader för arbetsbelastningar (avstängda som standard) | Utgifter per namespace, arbetsbelastning och podd, med ledig kapacitet och effektivitet, även som mätvärden att larma på, och timkostnader för noder och volymer: se [Kubernetes-kostnadsobserverbarhet](/docs/telemetry/kubernetes-cost) |
 
 ## Kubernetes-händelser
 
@@ -344,7 +344,7 @@ Benchmarkens kontroller för noder och kontrollplan, flaggorna för API-servern,
 - Dess tjänstkonto monterar ingen token och är inte bundet till någon roll, och en NetworkPolicy håller dess poddar borta från nätverket. Den skriver varje kontrolls nummer och resultat som sin containers avslutningsmeddelande, som agentens ögonblicksbilder av resurserna redan skickar.
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set compliance.nodeBenchmark.enabled=true
 ```
@@ -379,7 +379,7 @@ Stäng av det som inte gäller för ett kluster. Varje reglage hör till just de
 
 ### Vad agenten läser för härdningen
 
-`resourceSpecs.compliance` (på som standard) läser Roles, ClusterRoles och deras bindningar, ServiceAccounts och NetworkPolicies varje `resourceSpecs.interval`, med `get`, `list` och `watch` på dem och inget mer. Ingen Secret läses någonsin: ett ServiceAccount nämner bara sina token-Secrets vid namn, och OneUptime släpper även namnen. När den är avstängd (`--set resourceSpecs.compliance=false`) är benchmarkens kontroller för RBAC, tjänstkonton och NetworkPolicies *inte utvärderade*, och säkerhetsstandarderna för poddar poängsätts fortfarande utifrån poddarna.
+`resourceSpecs.compliance` (på som standard) läser Roles, ClusterRoles och deras bindningar, ServiceAccounts och NetworkPolicies, med `get`, `list` och `watch` på dem och inget mer. Agenten bevakar dem, så varje ändring når OneUptime när den sker, och läser om dem alla varje `resourceSpecs.watchResyncInterval`; med `resourceSpecs.watch=false` läser den dem i stället varje `resourceSpecs.interval`. Ingen Secret läses någonsin: ett ServiceAccount nämner bara sina token-Secrets vid namn, och OneUptime släpper även namnen. När den är avstängd (`--set resourceSpecs.compliance=false`) är benchmarkens kontroller för RBAC, tjänstkonton och NetworkPolicies *inte utvärderade*, och säkerhetsstandarderna för poddar poängsätts fortfarande utifrån poddarna.
 
 ### Agentens egna behörigheter
 
@@ -400,20 +400,20 @@ Varje alternativ nedan är ett Helm-värde. Sätt det vid installationen, eller 
 
 ### Förvara intagningsnyckeln i en Secret
 
-`--set oneuptime.apiKey` håller nyckeln i releasens värden, som Helm lagrar med varje revision. För att hålla den utanför dem lägger du nyckeln i en Secret i agentens namespace, under `api-key`, och anger i stället den Secret som innehåller nyckeln:
+`--set oneuptime.ingestionKey` (eller äldre `--set oneuptime.apiKey`) håller nyckeln i releasens värden, som Helm lagrar med varje revision. För att hålla den utanför dem lägger du nyckeln i en Secret i agentens namespace, under `api-key`, och anger i stället den Secret som innehåller nyckeln:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
   --namespace oneuptime-agent \
   --from-literal=api-key="YOUR_ONEUPTIME_API_KEY"
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set oneuptime.ingestionKey="" \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-Alla agentens arbetsbelastningar läser då nyckeln från den Secret du angav, och chartet skapar ingen egen Secret. Sätt `oneuptime.apiKey` eller `oneuptime.existingSecretName`, inte båda: chartet nekar de två tillsammans. Din Secret kan komma från vad som helst som skriver Secrets, till exempel External Secrets Operator.
+Alla agentens arbetsbelastningar läser då nyckeln från den Secret du angav, och chartet skapar ingen egen Secret. Sätt `oneuptime.ingestionKey` (eller äldre `oneuptime.apiKey`) eller `oneuptime.existingSecretName`, inte båda: chartet nekar de två tillsammans. Din Secret kan komma från vad som helst som skriver Secrets, till exempel External Secrets Operator.
 
 ### Filtrering efter namespace
 
@@ -431,7 +431,7 @@ Ett mönster matchar hela namnet på namespacet och kan använda `*` (`team-*`).
 För att begränsa poddloggar och eBPF-identifiering till vissa namespaces:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -460,6 +460,22 @@ Lägg till dessa områden i en regel för att också filtrera mätvärden eller 
 > Mätvärden på nod- och klusternivå behålls alltid. Ett namespace hör till en podd, inte till en nod, så serier som nodens CPU, nodens minne och filsystemsanvändning har inget att matcha och släpps aldrig: en regel avgränsad till `metrics` trimmar serier per podd utan att dölja en nod som går sönder.
 
 Kubernetes-händelser filtreras inte efter namespace i agenten: den skickar alla, även de från systemnamespaces. Om du vill släppa några använder du **Loggar → Inställningar → Drop-filter** i OneUptime, som kan matcha en händelses `k8s.namespace.name`.
+
+### Hoppa över en podds loggar
+
+En podd som själv skickar sina loggar över OTLP skriver dem också till stdout, så agenten skulle skicka varje rad en gång till: utan dess trace-ID, med en allvarlighetsgrad gissad utifrån strömmen och under arbetslastens namn. Annoterar du poddmallen för en sådan arbetslast låter agenten dess stdout och stderr vara i båda loggmetoderna:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+Nod-collectorn släpper poddens poster innan de lämnar noden, och loggläsaren öppnar ingen ström för den. Bara värdet `"false"` räknas. Poddens eBPF-spår, dess mätvärden och Kubernetes-händelserna om den påverkas inte.
+
+OneUptimes Helm-chart annoterar sina egna poddar så medan `openTelemetryExporter` skickar deras loggar; sätt `openTelemetryExporter.skipAgentPodLogs` till `false` för att behålla agentens kopia. Utdata som poddens egen logger aldrig ser, till exempel en körmiljös kraschmeddelande, finns då bara i `kubectl logs`; agenten rapporterar fortfarande omstarten och orsaken.
 
 ### Filtrering efter loggallvarlighetsgrad
 
@@ -574,7 +590,7 @@ Matcha efter mönster i stället för efter exakt namn:
 Filtren ovan tar bort en kategori av telemetri: ett namespace, en allvarlighetsgrad, ett mätvärdesnamn. Sampling behåller varje kategori och glesar i stället ut populationen. Sätt `sampling.traces.percentage` till andelen spår som ska behållas:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -608,7 +624,7 @@ Det behåller ett spår av tio och släpper de andra nio i agenten, innan de lä
 Om du inte behöver poddloggar:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -617,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-Dina mätvärden påverkas inte: nod-collectorn fortsätter att köras för kubelet-, cAdvisor- och värdmätvärden, och slutar bara läsa poddloggar. Loggbaserade larm upphör, och inget annat.
+Dina mätvärden påverkas inte: nod-collectorn fortsätter att köras för dem, och slutar bara läsa poddloggar. Loggbaserade larm upphör, och inget annat.
 
 ### Tvinga ett visst logginsamlingsläge
 
@@ -627,16 +643,16 @@ Dina mätvärden påverkas inte: nod-collectorn fortsätter att köras för kube
 - `logs.mode=api`: Deployment för Kubernetes-API-loggläsaren (fungerar på alla kluster).
 - `logs.mode=disabled`: inga poddloggar.
 
-Läget avgör bara var poddloggar kommer ifrån: nodmätvärden samlas in i vilket fall som helst, så `api` och `disabled` behåller dina kubelet-, cAdvisor- och värdmätvärden. Undantaget är plattformen: EKS Fargate kan inte schemalägga DaemonSets alls, så den har ingen nod-collector och inga nod-, podd- eller containermätvärden. GKE Autopilot kör nod-collectorn men blockerar `hostPath`, så den samlar in kubelet- och cAdvisor-mätvärden utan de `hostmetrics`-mätvärden (disk-I/O, inoder, NIC-fel) som läser värdens `/proc` och `/sys`.
+Läget avgör bara var poddloggar kommer ifrån: nodmätvärden samlas in i vilket fall som helst, så `api` och `disabled` behåller dina kubelet-, cAdvisor- och värdmätvärden. Undantaget är plattformen: EKS Fargate kan inte schemalägga DaemonSets alls, så den har ingen nod-collector och inga nod-, podd- eller containermätvärden. GKE Autopilot kör nod-collectorn men blockerar `hostPath`, så den samlar in kubelet-mätvärden utan de `hostmetrics`-mätvärden (disk-I/O, inoder, NIC-fel) som läser värdens `/proc` och `/sys`.
 
-På kluster med Windows-nodpooler täcker `daemonset`-läget bara Linux-noderna, eftersom alla agentimages finns bara för Linux. Lägg till `--set logs.windowsPods.enabled=true` för att köra API-loggläsaren bredvid, bara för poddarna på Windows-noder: Linux-poddar behåller nodlokal filläsning, och de två skickar aldrig samma rad två gånger. Det kräver en `kubernetes-log-tailer`-image som är minst lika ny som chartet: en äldre image ignorerar begränsningen och skickar Linux-loggar två gånger.
+På kluster med Windows-nodpooler täcker `daemonset`-läget bara Linux-noderna, eftersom alla agentimages finns bara för Linux. Lägg till `--set logs.windowsPods.enabled=true` för att köra API-loggläsaren bredvid, bara för poddarna på Windows-noder: Linux-poddar behåller nodlokal filläsning, och de två skickar aldrig samma rad två gånger. Tailern körs från imagen `oneuptime/agent`, som håller sig till begränsningen, och chartet avvisar värden som fortfarande anger imagen `kubernetes-log-tailer`, som den ersatte.
 
 ### Aktivera övervakning av kontrollplanet
 
 Klustrets sida **Kontrollplan** visar diagram för etcd, API-servern, schemaläggaren och kontrollerhanteraren. Slå på `controlPlane.enabled` så läser agenten API-servern där den svarar inuti alla kluster, `https://kubernetes.default.svc:443/metrics`, med sitt tjänstekontos token:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -648,7 +664,7 @@ Den adressen är chartets standardvärde för `controlPlane.apiServer.endpoints`
 etcd, schemaläggaren och kontrollerhanteraren körs på kontrollplanets noder, och skrapningen körs i agentens podd, som inte har något värdnätverk: `localhost` är där själva podden. Därför är `controlPlane.etcd.endpoints`, `controlPlane.scheduler.endpoints` och `controlPlane.controllerManager.endpoints` tomma tills du anger varje nods adress, och en komponent utan slutpunkter skrapas inte:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -680,7 +696,7 @@ oc create secret generic etcd-client-cert \
   --from-file=tls.crt=etcd-cert/tls.crt \
   --from-file=tls.key=etcd-cert/tls.key
 rm -r etcd-cert
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set controlPlane.enabled=true \
@@ -696,7 +712,7 @@ Hanterade Kubernetes-tjänster (EKS, GKE, AKS) exponerar inte etcd, schemalägga
 Fliken **CoreDNS** på sidan **Kontrollplan** visar diagram för DNS-frågor, latens, cachen och vidarebefordran. Insamlingen är avstängd som standard:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set coreDns.enabled=true
@@ -709,14 +725,14 @@ Agenten skrapar port `9153` på poddarna märkta `k8s-app=kube-dns` i `kube-syst
 Klustrets sida **Service Mesh** visar diagram för Istio och Linkerd. Agenten skrapar ett mesh, det som `serviceMesh.provider` anger (`istio` eller `linkerd`):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set serviceMesh.enabled=true \
   --set serviceMesh.provider=istio
 ```
 
-För Istio läser den Envoy-statistiken för varje `istio-proxy`-sidecar (port `15090`); för Linkerd administratörsporten för varje `linkerd-proxy`. Inget av meshens kontrollplan skrapas: istiod (kortet **Pilot**) och Linkerds komponenter identity, destination och proxy-injector (kortet **Kontrollplan**) serverar sina mätvärden på egna administratörsportar, så de korten säger det i stället för att visa diagram.
+För Istio läser den Envoy-statistiken för varje `istio-proxy`-sidecar (port `15090`); för Linkerd administratörsporten för varje `linkerd-proxy`. Inget av meshens kontrollplan skrapas: istiod (kortet **Pilot**) och Linkerds komponenter identity, destination och proxy-injector (kortet **Kontrollplan**) serverar sina mätvärden på egna administratörsportar, så de korten säger det i stället för att visa diagram. Av varje sidecar behåller den bara de mätvärden som den sidan visar i diagram, och förfrågningslatensens buckets för percentiler, var 30:e sekund: en sidecar levererar hundratals serier, och varje pod i meshen har en. Lägg till deras namn i `serviceMesh.istio.metricsAllowlist` eller `serviceMesh.linkerd.metricsAllowlist` för att behålla fler, eller sätt listan till `[]` för att behålla alla.
 
 ### Mätvärden som agenten inte samlar in
 
@@ -724,10 +740,10 @@ Vissa diagram visar mätvärden som agenten inte skrapar: **kube-proxy** på sid
 
 ### Aktivera kostnadsobserverbarhet
 
-Kostnadsobserverbarhet är på som standard: klustrets översikt och dess sida **Kostnader** visar vad varje namespace, arbetsbelastning och podd kostar, med ledig kapacitet och hur mycket av varje request som används, och kostnadsmätvärdena kan visas i diagram och larmas på. Den är avstängd som standard med presetarna `gke-autopilot` och `eks-fargate`, som debiterar varje podd efter vad den begär, och på en agent som installerades innan den var på som standard. Slå på den där:
+Kostnadsobserverbarhet är avstängd som standard. När den är på visar klustrets översikt och dess sida **Kostnader** vad varje namespace, arbetsbelastning och podd kostar, med ledig kapacitet och hur mycket av varje request som används, och kostnadsmätvärdena kan visas i diagram och larmas på. `cost.enabled=auto` och `profile=full` slår också på den, utom med presetarna `gke-autopilot` och `eks-fargate`, som debiterar varje podd efter vad den begär. Slå på den med en uppgradering:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set cost.enabled=true
@@ -740,7 +756,7 @@ Det i sig är en fullständig installation: chartet levereras med motorn [OpenCo
 Varje resursattribut som börjar med `oneuptime.label.` blir en projektetikett, kopplad till klustret och till de tjänster och värdar som den här agenten rapporterar: `oneuptime.label.<dimension>=<value>` är etiketten `<dimension>:<value>`. Skicka etiketter vid installationen med `--set oneuptime.labels.<key>=<value>`:
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
@@ -766,9 +782,9 @@ clusterName: prod
 
 Etiketter matchas utan hänsyn till skiftläge, så en befintlig `Production`-etikett som du skapat för hand återanvänds i stället för att dupliceras, och etiketter som lagts till i OneUptime tas aldrig bort av agenten.
 
-## Applikationsspår och HTTP-mätvärden via eBPF (på som standard)
+## Applikationsspår och HTTP-mätvärden via eBPF (avstängt som standard)
 
-Chartet kör ett DaemonSet med [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på varje nod. Det läser in eBPF-program i kärnan och fångar HTTP- och HTTPS-, gRPC-, SQL- och Redis-trafiken för alla körtider som stöds (Go, .NET, Java, Node.js, Python, Ruby, Rust), utan SDK och utan sidecar. Spåren och förfrågningsmätvärdena går sedan genom collectorn i klustret till OneUptime.
+Med `ebpf.enabled=true` (eller `profile=full`) kör chartet ett DaemonSet med [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på varje nod. Det läser in eBPF-program i kärnan och fångar HTTP- och HTTPS-, gRPC-, SQL- och Redis-trafiken för alla körtider som stöds (Go, .NET, Java, Node.js, Python, Ruby, Rust), utan SDK och utan sidecar. Spåren och förfrågningsmätvärdena går sedan genom collectorn i klustret till OneUptime.
 
 Det kräver Linux-kärna 5.8 eller senare med BTF (standard på Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL och Stream 9+), och DaemonSet:et körs privilegierat, eftersom det krävs för att läsa in eBPF-program.
 
@@ -797,22 +813,19 @@ Namnen kommer från trafiken. HTTP-spans använder appens routemall när OBI kan
 
 Om en app redan exporterar spår med en OpenTelemetry SDK märker OBI det och slutar skicka eBPF-spår för den, så att den inte spåras två gånger (`ebpf.excludeOtelInstrumentedServices=true`, OBI:s standard). Sätt den till `false` om den SDK:n rapporterar till ett annat projekt och du vill ha eBPF-spår för appen även i det här.
 
-### Stäng av eBPF-autoinstrumentering
+### Slå på eBPF-autoinstrumentering
 
-Stäng av eBPF när:
+eBPF är avstängt som standard. Slå på det med uppgraderingen nedan, utom när:
 
 - Du installerar på **GKE Autopilot** eller **EKS Fargate**: de plattformarna nekar privilegierade poddar, så `preset=gke-autopilot` och `preset=eks-fargate` utelämnar redan eBPF åt dig, och profileraren med den. `preset=openshift-restricted` gör samma sak på OpenShift.
 - Noderna kör en kärna äldre än 5.8 utan BTF-bakåtporteringar.
 - Du redan skickar spår från OpenTelemetry SDK:er i varje app och inte heller vill ha eBPF-mätvärdena. (För enbart spår behöver du inte det: OBI slutar skicka eBPF-spår för en app som den ser exportera sina egna, som ovan.)
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
-  --create-namespace \
-  --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
-  --set clusterName="my-cluster" \
-  --set ebpf.enabled=false
+  --reset-then-reuse-values \
+  --set ebpf.enabled=true
 ```
 
 ### Slå på och av enskilda signalfamiljer
@@ -836,13 +849,13 @@ Att injicera huvudet innebär att skriva om trafik som redan är på väg: HTTP-
 
 När en incident eller ett larm uppstår på det här klustret undersöker OneUptime AI det. **Kubernetes-AI-agenten** i chartet ger den en terminal: den kör skrivskyddad `kubectl` som en jourhavande ingenjör skulle göra (beskriver den felande podden, läser dess händelser, följer loggarna från containern som kraschar, kontrollerar nodkapaciteten) och citerar varje kommando på incidentsidan.
 
-Agenten är **på som standard** och **skrivskyddad**: en liten Deployment (`kubernetes-agent-ai-agent`, poddetiketten `component=ai-agent`, imagen `oneuptime/kubernetes-ai-agent`) vars ServiceAccount bara får läsa. Den registrerar sig med samma `oneuptime.apiKey` och `clusterName` som collectorn använder, så det finns inget att ställa in i instrumentpanelen: klustrets sida **AI-agent** (Kubernetes → kluster → AI → Agent) visar den som ansluten inom en minut, och **Testa anslutningen**, i menyn **⋯** bredvid den statusen, kör `kubectl version` och `kubectl auth can-i --list` genom den. Allt AI har gjort med den finns på klustrets sida **AI-loggar** (AI → Loggar), och det som är värt att veta om klustret — de problem som hela tiden återkommer och varför, noden eller arbetsbelastningen bakom de flesta av dem, vad AI har åtgärdat — på sidan **AI-insikter** (AI → Insights). Agenten levereras med en låst kubectl (v1.36.7). Den är ingen Runner och visas aldrig under Runbooks → Runners: OneUptime ger den aldrig inloggningsuppgifter, kör aldrig runbooks på den, och den godtas aldrig som kommando-Runner för en AI-regel.
+Agenten är **avstängd som standard** och **skrivskyddad**: varje installationskommando ovan slår på den (`--set aiAgent.enabled=true`), och det gör `profile=full` också. Den är en liten Deployment (`kubernetes-agent-ai-agent`, poddetiketten `component=ai-agent`, imagen `oneuptime/agent`) vars ServiceAccount bara får läsa. Den registrerar sig med samma `oneuptime.ingestionKey` (eller äldre `oneuptime.apiKey`) och `clusterName` som collectorn använder, så det finns inget att ställa in i instrumentpanelen: klustrets sida **AI-agent** (Kubernetes → kluster → AI → Agent) visar den som ansluten inom en minut, och **Testa anslutningen**, i menyn **⋯** bredvid den statusen, kör `kubectl version` och `kubectl auth can-i --list` genom den. Allt AI har gjort med den finns på klustrets sida **AI-loggar** (AI → Loggar), och det som är värt att veta om klustret — de problem som hela tiden återkommer och varför, noden eller arbetsbelastningen bakom de flesta av dem, vad AI har åtgärdat — på sidan **AI-insikter** (AI → Insights). Agenten levereras med en låst kubectl (v1.37.4). Den är ingen Runner och visas aldrig under Runbooks → Runners: OneUptime ger den aldrig inloggningsuppgifter, kör aldrig runbooks på den, och den godtas aldrig som kommando-Runner för en AI-regel.
 
 På en agent som installerades innan AI-agenten fanns uppdaterar du först ditt chart-index och uppgraderar sedan (på en självhostad OneUptime uppgraderar du OneUptime först — se [Uppgradera agenten](#uppgradera-agenten)):
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true
 ```
@@ -864,7 +877,7 @@ AI-agenten rapporterar båda till OneUptime, som tillämpar dem på klustret och
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -877,7 +890,7 @@ Eller för hela klustret:
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set aiAgent.enabled=true \
   --set aiAgent.investigation=true \
@@ -903,17 +916,17 @@ Oavsett läge kräver en skrivning i kube-system, kube-public eller kube-node-le
 
 | Värde | Standard | Vad det gör |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Kör Kubernetes-AI-agenten med skrivskyddad RBAC (för hela klustret). `false` tar bort den. |
+| `aiAgent.enabled` | `false` | Kör Kubernetes-AI-agenten med skrivskyddad RBAC (för hela klustret). `false` tar bort den. |
 | `aiAgent.investigation` | osatt (`true`) | Om OneUptime AI kör skrivskyddad `kubectl` medan den undersöker. Klustrets AI-agentsida visar det skrivskyddat. |
 | `aiAgent.fixes` | osatt (`off`) | `off`, `ask-for-approval`, `automatic` eller `bypass-approval`. Varje nivå utom `off` ger skrivverben nedan. Klustrets AI-agentsida visar det skrivskyddat. |
 | `aiAgent.remediation.enabled` | `false` | Ersatt av `aiAgent.fixes`, och läses bara medan den är osatt. Ger också de skrivverb som OneUptime AI:s åtgärder använder: patch/update på Deployments, StatefulSets, DaemonSets, ReplicaSets (och deras scale-underresurs), Jobs, CronJobs, Pods och HPA:er; create på Jobs och HPA:er; delete bara på Pods och Jobs. Det ger aldrig Secrets, `exec`, `attach`, `port-forward`, CRD:er eller RBAC-skrivningar, så en ändring av någon annan typ — att ta bort en Deployment, märka en Service eller ConfigMap — misslyckas med `Forbidden` även när den är godkänd. |
 | `aiAgent.remediation.namespaces` | `[]` | Bind skrivrollen bara i dessa namespaces, en RoleBinding i vart och ett; en skrivning någon annanstans avvisas när den föreslås eller godkänns, och av AI-agenten. Vart och ett måste redan finnas, annars misslyckas uppgraderingen. Tom binder den för hela klustret; `--set-json 'aiAgent.remediation.namespaces=[]'` återställer en lagrad lista (`--set aiAgent.remediation.namespaces=null` återställer inte en lagrad lista under `--reuse-values`). Agentens eget namespace kan inte listas. |
 | `aiAgent.remediation.nodeOperations` | `true` | Med `remediation.enabled` ges också cordon/uncordon/taint (patch på noder) och drain (avhysning av poddar), för hela klustret. Sätt `false` för att hålla åtgärder borta från noder: ingen nod-RBAC, nodoperationer avvisas när de föreslås eller godkänns, och AI-agenten avvisar dem (`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`). |
-| `aiAgent.image.repository` | `oneuptime/kubernetes-ai-agent` | Agentens image. Peka den mot din spegel om noderna inte kan hämta från Docker Hub. |
-| `aiAgent.image.tag` | `release` | `release` följer varje OneUptime-release; lås en version för att behålla den. |
+| `aiAgent.image.repository` | `oneuptime/agent` | Agentens image. Peka den mot din spegel om noderna inte kan hämta från Docker Hub. |
+| `aiAgent.image.tag` | chartets `appVersion` (`release` på utvecklingsbyggen) | Använder som standard chartets OneUptime-version på publicerade charts eller `release` på utvecklingsbyggen; ange en version för att åsidosätta den. |
 | `aiAgent.image.pullPolicy` | `Always` för `release`, `IfNotPresent` för en låst tagg | Lämna den tom för det standardvärdet, så att en nods cachade agent aldrig överlever en uppgradering. |
 | `aiAgent.imagePullSecrets` | `[]` | Pull-secrets för ett privat register eller en spegel, som `[{name: <secret>}]`. |
-| `aiAgent.resources` | `50m` / `64Mi` i requests, `500m` / `256Mi` i limits | Agenten är inaktiv mellan kommandona. |
+| `aiAgent.resources` | `25m` / `32Mi` i requests, `250m` / `128Mi` i limits | Agenten är inaktiv mellan kommandona. |
 | `aiAgent.extraEnv` | `[]` | Extra `EnvVar`-objekt för agentens container — t.ex. `HTTPS_PROXY` / `NO_PROXY` bakom en utgående proxy, som agenten respekterar. Namn som chartet sätter själv (som `ONEUPTIME_KUBECTL_ALLOW_WRITES`, `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`, `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS` eller `ONEUPTIME_KUBERNETES_CLUSTER_NAME`) får renderingen att misslyckas i stället för att tyst ersätta chartets värde. |
 
 ### Om AI-agenten inte ansluter
@@ -936,7 +949,7 @@ När agenten är äldre än din OneUptime visas en varningssymbol bredvid **Agen
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values
 ```
@@ -946,7 +959,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```bash
 helm repo update
 helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.yaml && \
-  helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent -f values.yaml
 ```
 
@@ -954,16 +967,18 @@ Använd inte `--reuse-values`: den behåller också standardvärdena från det c
 
 Om uppgraderingen misslyckas med `namespaces "<name>" not found` listar `aiAgent.remediation.namespaces` (eller den äldre `aiAccess.remediation.namespaces`) ett namespace som inte finns (eller inte längre finns): chartet lägger en RoleBinding i varje listat namespace och skapar aldrig något. Skapa namespacet, eller uppgradera med listan utan det namespacet (`--set "aiAgent.remediation.namespaces={web}"`), eller med `--set-json 'aiAgent.remediation.namespaces=[]'` för att gå tillbaka till bindningen för hela klustret. `--set aiAgent.remediation.namespaces=null` återställer inte en lagrad lista under `--reuse-values`, så det misslyckas med samma fel.
 
+> **Kubernetes-AI-agenten, eBPF-autoinstrumentering och kostnadsövervakning körs nu bara när du slår på dem.** Tidigare charts körde alla tre som standard (`aiAgent.enabled` och `ebpf.enabled` var `true`, och `cost.enabled` var `auto`), och uppgraderingen ovan tar det nya chartets standardvärden för varje värde du inte har satt, så den stänger av var och en av dem som din agent lämnade på sitt gamla standardvärde. Ett kluster som förlitade sig på det gamla standardvärdet för AI-agenten måste sätta `aiAgent.enabled: true`, annars förlorar OneUptime AI sin `kubectl` i klustret; gör likadant med `ebpf.enabled: true` för eBPF-spår och `cost.enabled: auto` för kostnadsövervakning. Lägg till dem i uppgraderingen (`--set aiAgent.enabled=true`), eller sätt `profile=full`, som slår på alla tre.
+
 > **CIS Benchmarks RBAC-kontroller kräver en uppgraderad agent.** En agent som saknar `resourceSpecs.compliance` skickar ingen RBAC, inga tjänstkonton och inga NetworkPolicies, så klustrets sida **Efterlevnad** säger att benchmarkens kontroller för RBAC, tjänstkonton och NetworkPolicies är *inte utvärderade*, och hur du åtgärdar det. Uppgradera agenten med `resourceSpecs.compliance` påslagen, som den är som standard: det kräver collector 0.125.0 eller senare. Uppgraderingen slutar också att ge `nodes/proxy` där ingen nod behöver det: se [Agentens egna behörigheter](#agentens-egna-behörigheter).
 
 > **eBPF:s spanmätvärden har nya namn.** `ebpf.features.spanMetrics` skickar nu `traces.span.metrics.calls` och `traces.span.metrics.duration` (sekunder) i stället för `traces_spanmetrics_calls_total` och `traces_spanmetrics_latency`: samma serier, under de namn som OBI behåller (det har gjort de gamla föråldrade). En instrumentpanel, ett diagram eller en mätvärdesmonitor på ett gammalt namn tar inte emot några nya data efter uppgraderingen, utan något fel — flytta den till det nya namnet, och uppdatera varje `filters.metrics`-post som anger ett gammalt.
 
 ### Uppgradera till Kubernetes-AI-agenten
 
-Chartet kör nu [Kubernetes-AI-agenten](#kubernetes-ai-agent) som standard. Den ersätter Runnern i klustret (`component=ai-runner`) som `aiAccess.enabled=true` installerade i tidigare versioner. Innan du uppgraderar:
+Chartet kör [Kubernetes-AI-agenten](#kubernetes-ai-agent) när `aiAgent.enabled` är true, eller med `profile=full`: lägg till `--set aiAgent.enabled=true` i uppgraderingen. Den ersätter Runnern i klustret (`component=ai-runner`) som `aiAccess.enabled=true` installerade i tidigare versioner. Innan du uppgraderar:
 
 - **Självhostad OneUptime: uppgradera OneUptime-servern först.** AI-agenten behöver ett API som äldre servrar inte har. Mot en sådan loggar den "This OneUptime server does not have the Kubernetes AI agent API" och försöker igen var 5:e minut — och uppgraderingen har redan tagit bort den gamla Runnern i klustret, så OneUptime AI har ingen kubectl-åtkomst förrän servern är uppgraderad. Om du inte kan uppgradera servern än installerar du den chartversion som matchar den (`--version <your OneUptime version>`).
-- **Uppgraderingen lägger till en podd som hämtar `docker.io/oneuptime/kubernetes-ai-agent`.** Om dina noder hämtar via en spegel eller en tillåtelselista för images, och du uppgraderar med `--wait` eller `--atomic`, med Terraform eller med Flux (båda väntar som standard), speglar du imagen först och sätter `aiAgent.image.repository` (och `aiAgent.imagePullSecrets` för ett privat register) — eller skickar `--set aiAgent.enabled=false`. Annars blir podden aldrig redo, uppgraderingen överskrider tidsgränsen, och `--atomic` rullar tillbaka hela releasen, collectorn inräknad.
+- **Uppgraderingen lägger till en podd som hämtar `docker.io/oneuptime/agent`.** Om dina noder hämtar via en spegel eller en tillåtelselista för images, och du uppgraderar med `--wait` eller `--atomic`, med Terraform eller med Flux (båda väntar som standard), speglar du imagen först och sätter `aiAgent.image.repository` (och `aiAgent.imagePullSecrets` för ett privat register) — eller skickar `--set aiAgent.enabled=false`. Annars blir podden aldrig redo, uppgraderingen överskrider tidsgränsen, och `--atomic` rullar tillbaka hela releasen, collectorn inräknad.
 
 Dina `aiAccess`-inställningar förs över:
 
@@ -1014,7 +1029,7 @@ Containerloggar är nästan alltid den största andelen av intaget: en post per 
 - Vill du bara ha loggar från vissa namespaces? Använd en include-regel för `podLogs`. Matchningen sker vid källan, så filtrerade namespaces läses aldrig, och eBPF-telemetri påverkas inte:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production"],"scopes":["podLogs"]}]'
 ```
@@ -1023,7 +1038,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Bryr du dig bara om varningar och fel? `filters.logs.minSeverity` släpper resten i agenten. På ett pratigt kluster är detta ofta den största enskilda minskningen, eftersom INFO och DEBUG är det mesta av det applikationer skriver (se [Filtrering efter loggallvarlighetsgrad](#filtrering-efter-loggallvarlighetsgrad) för hur allvarlighetsgraden läses):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.logs.minSeverity=WARN
 ```
@@ -1031,7 +1046,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Behöver du inte poddloggar i OneUptime alls? Stäng av dem:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set logs.enabled=false
 ```
@@ -1045,7 +1060,7 @@ eBPF ger dig spår, RED-mätvärden, tjänstekartan och nätverksflödesmätvär
 - Skickar du redan spår från OpenTelemetry SDK:er, eller vill du inte ha automatiska spår? Stäng av eBPF:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.enabled=false
 ```
@@ -1053,7 +1068,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Behåll spåren och släpp de tunga mätvärdesfamiljerna. [Tabellen över signalfamiljer](#slå-på-och-av-enskilda-signalfamiljer) listar varje `ebpf.features.*`-flagga; nätverks- och spanmätvärdena är de största, och att stänga av dem behåller spår, HTTP RED-mätvärden och tjänstekartan:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set ebpf.features.networkMetrics=false \
   --set ebpf.features.tcpStats=false \
@@ -1064,7 +1079,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Instrumentera bara de körtider du bryr dig om. Som standard kopplar OBI till varje process den känner igen (`ebpf.autoTargetExe: "*"`); begränsa den, eller lägg till binärfiler i hopplistan (`ebpf.excludeExePaths` i chartets värden), för att minska de tjänster och spår som agenten producerar. `--set` delar på kommatecken, så escapa kommatecknet mellan de två mönstren:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set 'ebpf.autoTargetExe=*/python\,*/java'
 ```
@@ -1074,7 +1089,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 Mätvärdesvolymen är proportionell mot hur ofta agenten skrapar. Att fördubbla ett intervall halverar ungefär datapunkterna för det mätvärdet, med samma täckning och grövre upplösning. Om en upplösning på 30 sekunder är mer än du behöver är 60 eller 120 sekunder en stor, säker minskning:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set collectionInterval=60s \
   --set hostMetrics.collectionInterval=60s \
@@ -1082,21 +1097,22 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (standard `30s`) styr nod-, podd- och containermätvärdena (`kubeletstats`) och mätvärdena för klustertillstånd (`k8s_cluster`): det mesta av mätvärdesvolymen.
-- `hostMetrics.collectionInterval` och `cadvisor.scrapeInterval` täcker nodernas OS-mätvärden och räknarna för strypning och OOM.
-- `resourceSpecs.interval` (standard `300s`) anger hur ofta fullständiga resursspecifikationer (etiketter, annoteringar, status) läses: höj det om specifikationsändringar inte behöver synas snabbt.
+- `hostMetrics.collectionInterval` och `cadvisor.scrapeInterval` täcker nodernas OS-mätvärden och räknarna för strypning och OOM, som är avstängda som standard.
+- `resourceSpecs.interval` (standard `300s`) anger hur ofta fullständiga resursspecifikationer (etiketter, annoteringar, status) läses: höj det om specifikationsändringar inte behöver synas snabbt. Ett objekt som inte har ändrats sedan förra läsningen sparas som en loggpost högst en gång i timmen, så ett längre intervall sparar mer av agentens arbete och utgående trafik än av logglagringen. OpenShifts ClusterOperators och ClusterVersion sparas vid varje läsning, för deras larm.
+- `resourceSpecs.watch` (standard `true`) låter agenten i stället bevaka Roles, ClusterRoles och deras bindningar, ServiceAccounts, NetworkPolicies och PersistentVolumes: varje ändring skickas när den sker, ett borttaget objekt försvinner från klustrets sidor så snart borttagningen kommer fram, och alla läses om varje `resourceSpecs.watchResyncInterval` (standard `1h`). Övriga typer stannar på `resourceSpecs.interval`, eftersom deras hälsa bedöms efter hur länge ett tillstånd har varat, till exempel en podd som har väntat i fem minuter. På en självhostad OneUptime uppgraderar du servern före agenten, eller sätter `resourceSpecs.watch=false`: en äldre server tar bort bevakade objekt från klustrets sidor mellan två av dessa läsningar.
 - De valfria skraparna har sina egna: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Håll mätvärdeskardinaliteten begränsad
 
 Kardinalitet, antalet distinkta serier, betyder lika mycket som frekvens, eftersom varje serie lagras och faktureras för sig.
 
-- cAdvisor är tillåtelselistad med avsikt. cAdvisor-receivern (på som standard) kan skicka hundratals mätvärden; chartet vidarebefordrar bara räknarna för CPU-strypning och OOM-kills i `cadvisor.metricsAllowlist`, för dina egna diagram och mätvärdesmonitorer: ingen inbyggd mall läser dem. Håll listan kort: varje post behålls per container, så ett mätvärde till multipliceras med klustrets antal containrar. kube-state-metrics är avstängd som standard; om du slår på den (`kubeStateMetrics.enabled=true`) fungerar dess `kubeStateMetrics.metricsAllowlist` på samma sätt, och varje post måste matcha ett mätvärdes hela namn.
+- cAdvisor är tillåtelselistad med avsikt. cAdvisor-receivern (av som standard) kan skicka hundratals mätvärden; chartet vidarebefordrar bara räknarna för CPU-strypning och OOM-kills i `cadvisor.metricsAllowlist`, för dina egna diagram och mätvärdesmonitorer: ingen inbyggd mall läser dem. Håll listan kort: varje post behålls per container, så ett mätvärde till multipliceras med klustrets antal containrar. kube-state-metrics är avstängd som standard; om du slår på den (`kubeStateMetrics.enabled=true`) fungerar dess `kubeStateMetrics.metricsAllowlist` på samma sätt, och varje post måste matcha ett mätvärdes hela namn.
 - Volymmätvärden (`kubeletstats.volumeMetrics.enabled`, på som standard) skickar fem serier för varje volym med data i varje podd (ett claim, en emptyDir, en hostPath), fyller använt, ledigt och kapacitet på sidorna för Persistent Volume Claims och mallen PVC Almost Full, och visar ett nästan fullt claim under klustrets Kräver uppmärksamhet. En podds configMap-, secret-, downwardAPI- och serviceaccount-token-volymer, som stod för de flesta av dessa serier, släpps på noden. Fortfarande mycket på tillståndsbärande arbetsbelastningar (Kafka, databaser) med tusentals PVC:er: stäng av dem där om du inte bevakar PVC-diskutrymme, med `--set kubeletstats.volumeMetrics.enabled=false`.
 - Mättnadsmätvärden (`kubeletstats.utilizationMetrics.enabled`, på som standard) lägger till 8 härledda familjer av typen ”% av request eller limit”. De kostar ingen extra skrapning, men om du inte använder monitorerna för CPU och minne mot limit släpper du dem med `--set kubeletstats.utilizationMetrics.enabled=false`.
 - Släpp mätvärden efter namn med `filters.metrics.exclude`, som omfattar alla receivers, för allt som receivrarnas tillåtelselistor inte kan uttrycka (se [Inkludera eller utesluta mätvärden efter namn](#inkludera-eller-utesluta-mätvärden-efter-namn)):
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set filters.metrics.matchType=regexp \
   --set-json 'filters.metrics.exclude=["^container_network_"]'
@@ -1105,7 +1121,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - Släpp alla mätvärden från ett namespace med en exclude-regel avgränsad till `metrics`. Serier per podd och per container filtreras, och nod- och klusterserier utan namespace behålls alltid:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set-json 'namespaceFilters.rules=[{"action":"exclude","namespaces":["noisy-*"],"scopes":["metrics"]}]'
 ```
@@ -1123,14 +1139,14 @@ Dessa är avstängda som standard eftersom de ökar belastningen. Slå bara på 
 | `ebpf.features.networkInterZoneMetrics` | Fördubblar nätverksflödesserierna |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Fler Prometheus-skrapjobb |
 
-Kostnadsobserverbarhet (`cost.enabled`) är i stället på som standard: tre små poddar, en kostnadsrad per container och timme, och en skrapning av en prisserie per nod, volym och lastbalanserare. Stäng av den med `--set cost.enabled=false` om du inte använder den.
+Kostnadsobserverbarhet (`cost.enabled`) är också av som standard: att slå på den lägger till tre små poddar, en kostnadsrad per container och timme och en skrapning av en prisserie per nod, volym och lastbalanserare. Slå på den med `--set cost.enabled=auto` (eller `--set profile=full`) när du vill använda den.
 
 ### Sampla spår i stället för att släppa dem
 
 Varje inställning ovan köper volym genom att ge upp något: ett namespace du slutar bevaka, en allvarlighetsgrad du slutar behålla, en mätvärdesfamilj du slutar samla in. Sampling är undantaget, och på ett upptaget kluster är det ofta den största minskningen för den minsta förlusten:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set sampling.traces.percentage=10
 ```
@@ -1183,7 +1199,7 @@ ebpf:
 ```
 
 ```bash
-helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --create-namespace \
   -f lean-values.yaml
 ```
@@ -1215,7 +1231,7 @@ Ditt kluster nekar `hostPath`, som GKE Autopilot och EKS Fargate gör. Byt till 
 
 ```bash
 helm repo update
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
   --set preset=gke-autopilot   # or eks-fargate
@@ -1238,7 +1254,7 @@ curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/
 4. Om den svarar `401` är nyckeln i din release felaktig eller återkallad. Kopiera en aktiv nyckel från **Projektinställningar → Telemetri och APM → Intagningsnycklar** och driftsätt den:
 
 ```bash
-helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
   --namespace oneuptime-agent --reset-then-reuse-values \
   --set oneuptime.ingestionKey=<LIVE_KEY>
 ```

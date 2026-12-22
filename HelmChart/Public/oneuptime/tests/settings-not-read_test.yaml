@@ -1,0 +1,267 @@
+# What the values set that OneUptime no longer reads (#14400): an extraEnv
+# entry naming a setting nothing reads, or a value the chart no longer has.
+# files/settings-not-read.txt lists each, with why (npm run generate-settings
+# makes it from Scripts/Settings/Config/NoLongerRead.ts and the code that
+# reads settings). NOTES.txt names each with why, and the chart-findings
+# ConfigMap gives them to OneUptime Health; the server names such a setting
+# as it starts too.
+suite: what the values set that OneUptime no longer reads
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: names an extraEnv entry that sets a setting nothing reads, with where it is set and why
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      extraEnv:
+        - name: FLUENT_LOGS_CONCURRENCY
+          value: "100"
+      probes:
+        one:
+          extraEnv:
+            - name: FLUENT_LOGS_CONCURRENCY
+              value: "100"
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nWARNING -- the values set what OneUptime no longer reads, so each does nothing:\n  FLUENT_LOGS_CONCURRENCY \(extraEnv\): Nothing in OneUptime read it\.\n  FLUENT_LOGS_CONCURRENCY \(probes\.one\.extraEnv\): Nothing in OneUptime read it\.\n\nDelete each from the values \(extraEnv included\), and run helm upgrade\.'
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'extraEnv names a setting OneUptime does not read'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: FLUENT_LOGS_CONCURRENCY \(extraEnv\): Nothing in OneUptime read it\. FLUENT_LOGS_CONCURRENCY \(probes\.one\.extraEnv\): Nothing in OneUptime read it\.\|Delete each from the values'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'unknown-extra-env'
+
+  - it: says nothing when the values set only what OneUptime reads
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'OneUptime no longer reads'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read'
+
+  - it: names a value the chart no longer has, with why, and renders no setting from it
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+      - templates/app.yaml
+    set:
+      sessionReplay:
+        workerConcurrency: 50
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nWARNING -- the values set what OneUptime no longer reads, so each does nothing:\n  sessionReplay\.workerConcurrency: OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node\.js release left queued, so there is no replay worker to size\.\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: sessionReplay\.workerConcurrency: OneUptime stores'
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_REPLAY_WORKER_CONCURRENCY
+          any: true
+
+  # A value at what a release shipped was copied from that release's values.yaml, so it is not the install's own (#14400).
+  - it: names a value it no longer has when the install chose it, and not one at the value a release shipped
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      app:
+        telemetryFanInMaxPendingRows: 500000
+      worker:
+        telemetryFanInMaxPendingRows: 200000
+      testServer:
+        disableTelemetryCollection: false
+        enableProfiling: true
+      inboundEmail:
+        provider: SendGrid
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  app\.telemetryFanInMaxPendingRows: OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows\.\n'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  testServer\.enableProfiling: The test server has no profiler, so there is nothing to turn on\.\n'
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'worker\.telemetryFanInMaxPendingRows|testServer\.disableTelemetryCollection|inboundEmail\.provider'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: app\.telemetryFanInMaxPendingRows: '
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'worker\.telemetryFanInMaxPendingRows|testServer\.disableTelemetryCollection|inboundEmail\.provider'
+
+  - it: says nothing of values a release shipped, as a values file copied from 18.7.0 holds them
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      sessionReplay:
+        inlineStagingMaxBytes: 65536
+        workerConcurrency: 20
+      app:
+        telemetryFanInMaxBatchRowsSessionReplay: 2000
+        telemetryFanInMaxPendingRows: 200000
+        telemetryFanInRetryMaxAttempts: 6
+      testServer:
+        disableTelemetryCollection: false
+        enableProfiling: false
+      inboundEmail:
+        provider: SendGrid
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'OneUptime no longer reads'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read'
+
+  # The services run no Node.js, so a heap the values set sizes nothing (#14756).
+  - it: names a nodeMaxHeapMb the install set, and gives no pod a Node.js heap
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+      - templates/app.yaml
+      - templates/probe.yaml
+    set:
+      app:
+        nodeMaxHeapMb: 9500
+        resources:
+          limits:
+            memory: 16Gi
+      probes:
+        one:
+          nodeMaxHeapMb: 2048
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  app\.nodeMaxHeapMb: OneUptime''s services run no Node\.js any more, so there is no heap to size\.\n'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  probes\.one\.nodeMaxHeapMb: OneUptime''s services run no Node\.js any more, so there is no heap to size\.\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: .*app\.nodeMaxHeapMb: '
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_MAX_HEAP_MB
+          any: true
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_MAX_HEAP_MB
+          any: true
+
+  # The queues are in PostgreSQL, so a Valkey for them alone held a pod and a volume that nothing used (#14694).
+  - it: runs no Valkey for the queues under a scale profile, and gives the app no address of one
+    templates:
+      - templates/valkey-statefulset.yaml
+      - templates/app.yaml
+      - templates/NOTES.txt
+    set:
+      scale: large
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: metadata.name
+          value: ou-valkey
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_HOST
+          any: true
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'valkey\.queue'
+
+  - it: renders with the values of a queue Valkey, and says that each does nothing
+    templates:
+      - templates/valkey-statefulset.yaml
+      - templates/app.yaml
+      - templates/secrets.yaml
+      - templates/NOTES.txt
+    set:
+      valkey:
+        queue:
+          enabled: true
+          master:
+            persistence:
+              enabled: true
+              size: 8Gi
+              storageClass: ""
+          auth:
+            password: ""
+      externalValkey:
+        queue:
+          host: queue.example.com
+          port: 6380
+          password: the-queues-password
+          sentinel:
+            enabled: false
+            nodes: []
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_HOST
+          any: true
+      - template: templates/secrets.yaml
+        notMatchRegexRaw:
+          pattern: 'the-queues-password|valkey-queue'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  externalValkey\.queue\.host: OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them\.\n  externalValkey\.queue\.password: [^\n]+\n  externalValkey\.queue\.port: [^\n]+\n  valkey\.queue\.enabled: OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them\.\n\n'
+      # What a release shipped is not the install's own.
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'queue\.sentinel|queue\.master|queue\.auth'

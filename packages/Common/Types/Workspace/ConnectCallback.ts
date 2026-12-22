@@ -26,6 +26,7 @@ export enum ConnectProvider {
   Slack = "slack",
   MicrosoftTeams = "microsoft-teams",
   Mattermost = "mattermost",
+  Matrix = "matrix",
   GitHub = "github",
   /*
    * The one-click Connect of a video call provider. All three start from, and
@@ -45,13 +46,15 @@ export const VideoCallConnectProviders: Array<ConnectProvider> = [
 
 /*
  * The page a Slack or Microsoft Teams connection was started from, and goes
- * back to: the project's settings, or the person's own settings in the
- * project. A GitHub installation is always started from Code,
- * and a video call provider from Project Settings > Workspace > Video Calls.
+ * back to: the project's settings, the person's own settings in the
+ * project, or the guided member onboarding flow. A GitHub installation is
+ * always started from Code, and a video call provider from Project Settings >
+ * Workspace > Video Calls.
  */
 export enum ConnectStartPage {
   ProjectSettings = "project-settings",
   UserSettings = "user-settings",
+  MemberOnboarding = "member-onboarding",
 }
 
 export enum ConnectCallbackError {
@@ -90,6 +93,8 @@ export enum ConnectCallbackError {
   TeamsOtherAccount = "teams-other-account",
   // Mattermost sign-in: the project is no longer connected to the Mattermost team the link was sent from.
   MattermostNotConnected = "mattermost-not-connected",
+  // Matrix sign-in: the project is no longer connected to Matrix.
+  MatrixNotConnected = "matrix-not-connected",
   // GitHub: no installation came back (an owner may still have to approve it).
   GitHubNoInstallation = "github-no-installation",
   // GitHub: no authorization code came back, so the installation cannot be verified.
@@ -252,6 +257,8 @@ export default class ConnectCallbackUtil {
         return ConnectProvider.MicrosoftTeams;
       case WorkspaceType.Mattermost:
         return ConnectProvider.Mattermost;
+      case WorkspaceType.Matrix:
+        return ConnectProvider.Matrix;
       case WorkspaceType.Slack:
       default:
         return ConnectProvider.Slack;
@@ -262,6 +269,14 @@ export default class ConnectCallbackUtil {
     provider: ConnectProvider,
     startPage: ConnectStartPage,
   ): string {
+    if (
+      startPage === ConnectStartPage.MemberOnboarding &&
+      (provider === ConnectProvider.Slack ||
+        provider === ConnectProvider.MicrosoftTeams)
+    ) {
+      return "/user-settings/onboarding";
+    }
+
     const settings: string =
       startPage === ConnectStartPage.UserSettings
         ? "/user-settings"
@@ -274,6 +289,8 @@ export default class ConnectCallbackUtil {
         return `${settings}/microsoft-teams-integration`;
       case ConnectProvider.Mattermost:
         return `${settings}/mattermost-integration`;
+      case ConnectProvider.Matrix:
+        return `${settings}/matrix-integration`;
       // Code's first page, where the repositories are.
       case ConnectProvider.GitHub:
         return "/code";
@@ -356,9 +373,15 @@ export default class ConnectCallbackUtil {
 
   // The start page a `?from=` names; the project's settings for anything else.
   public static readStartPage(value: unknown): ConnectStartPage {
-    return value === ConnectStartPage.UserSettings
-      ? ConnectStartPage.UserSettings
-      : ConnectStartPage.ProjectSettings;
+    if (value === ConnectStartPage.UserSettings) {
+      return ConnectStartPage.UserSettings;
+    }
+
+    if (value === ConnectStartPage.MemberOnboarding) {
+      return ConnectStartPage.MemberOnboarding;
+    }
+
+    return ConnectStartPage.ProjectSettings;
   }
 
   /*

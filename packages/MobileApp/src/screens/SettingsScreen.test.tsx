@@ -41,6 +41,7 @@ const mockGetServerUrl: jest.Mock = jest.fn();
 interface MockUser {
   name?: string;
   email?: string;
+  timezone?: string;
 }
 
 const DEFAULT_USER: MockUser = {
@@ -393,27 +394,27 @@ describe("Settings groups", () => {
       "Workspace",
       "Appearance",
       "Notifications",
-      "Security",
       "On-Call",
+      "Offline & Cache",
       "Account",
     ]);
   });
 
-  test("Security disappears on a device without biometrics", async () => {
+  test("Biometric Unlock disappears from Account on a device without biometrics", async () => {
     mockBiometric.isAvailable = false;
     await render(<SettingsScreen />);
 
-    expect(headers()).not.toContain("Security");
     expect(screen.queryByLabelText("Biometric Unlock")).toBeNull();
-    expect(screen.queryByTestId("settings-section-security")).toBeNull();
+    expect(screen.getByTestId("settings-section-account")).toBeTruthy();
   });
 
-  test("Notifications disappears where critical alerts cannot work", async () => {
+  test("Notifications stays visible with push status even where critical alerts cannot work", async () => {
     mockCriticalAlerts.isSupported = false;
     await render(<SettingsScreen />);
 
-    expect(headers()).not.toContain("Notifications");
-    expect(screen.queryByTestId("settings-section-notifications")).toBeNull();
+    expect(headers()).toContain("Notifications");
+    expect(screen.getByTestId("settings-section-notifications")).toBeTruthy();
+    expect(screen.getByTestId("settings-row-push-status")).toBeTruthy();
     expect(screen.queryByLabelText("Critical On-Call Alerts")).toBeNull();
   });
 
@@ -426,7 +427,7 @@ describe("Settings groups", () => {
     expect(screen.queryByTestId("settings-row-calendar-feed")).toBeNull();
   });
 
-  test("Workspace, Appearance, On-Call and Account are always there", async () => {
+  test("Workspace, Appearance, Notifications, On-Call, Offline & Cache and Account are always there", async () => {
     mockBiometric.isAvailable = false;
     mockCriticalAlerts.isSupported = false;
     mockCalendarFeed.isAvailable = false;
@@ -436,7 +437,9 @@ describe("Settings groups", () => {
       "Settings",
       "Workspace",
       "Appearance",
+      "Notifications",
       "On-Call",
+      "Offline & Cache",
       "Account",
     ]);
   });
@@ -464,7 +467,7 @@ describe("Settings groups", () => {
     await fireEvent.press(
       within(screen.getByTestId("settings-section-oncall")).getByRole(
         "button",
-        { name: "Calendar feed" },
+        { name: "Calendar Feed" },
       ),
     );
 
@@ -871,7 +874,7 @@ describe("Appearance", () => {
       within(screen.getByTestId("settings-appearance-system")).getByText(
         "System",
       ),
-    ).toHaveStyle({ color: lightColors.actionPrimary, fontWeight: "700" });
+    ).toHaveStyle({ color: lightColors.actionPrimary, fontWeight: "600" });
     expect(
       within(screen.getByTestId("settings-appearance-light")).getByText(
         "Light",
@@ -948,8 +951,8 @@ describe("Settings half open on a table", () => {
     for (const id of [
       "settings-section-appearance",
       "settings-section-notifications",
-      "settings-section-security",
       "settings-section-oncall",
+      "settings-section-offline",
       "settings-section-account",
       "settings-footer",
     ]) {
@@ -1049,5 +1052,57 @@ describe("Settings half open on a table", () => {
     });
     expect(screen.getByTestId("settings-scroll")).toBeTruthy();
     expect(screen.getByText("https://team.example.com")).toBeTruthy();
+  });
+});
+
+describe("Enhanced Settings diagnostics, timezone, and full-row switches", () => {
+  test("displays the responder's timezone in the Account card when available", async () => {
+    mockAuth.user = {
+      name: "Alex Morgan",
+      email: "alex@example.test",
+      timezone: "America/Los_Angeles",
+    };
+
+    await render(<SettingsScreen />);
+
+    expect(screen.getByTestId("settings-account-timezone")).toHaveTextContent(
+      "Timezone: America/Los_Angeles",
+    );
+  });
+
+  test("tapping anywhere on the Biometric Unlock or Critical Alerts row toggles its switch", async () => {
+    mockSetBiometric.mockClear();
+    mockSetCriticalAlerts.mockClear();
+
+    await render(<SettingsScreen />);
+
+    await fireEvent.press(screen.getByTestId("settings-row-biometric"));
+    expect(mockSetBiometric).toHaveBeenCalledWith(true);
+
+    await fireEvent.press(screen.getByTestId("settings-row-critical-alerts"));
+    expect(mockSetCriticalAlerts).toHaveBeenCalledWith(true);
+  });
+
+  test("shows Offline & Cache controls and asks confirmation before clearing cache", async () => {
+    const alertSpy: jest.SpyInstance = jest
+      .spyOn(Alert, "alert")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    try {
+      await render(<SettingsScreen />);
+
+      expect(screen.getByTestId("settings-section-offline")).toBeTruthy();
+      expect(screen.getByTestId("settings-row-offline-queue")).toBeTruthy();
+
+      await fireEvent.press(screen.getByTestId("settings-row-clear-cache"));
+      expect(alertSpy).toHaveBeenCalledWith(
+        "Clear cached data?",
+        expect.any(String),
+        expect.any(Array),
+      );
+    } finally {
+      alertSpy.mockRestore();
+    }
   });
 });

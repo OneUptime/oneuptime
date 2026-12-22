@@ -24,11 +24,12 @@ flowchart TB
 | `table` | Eine Tabelle mit bis zu sechs Spalten; ein einzelner Datensatz als eine Zeile je Feld | Das Lesen im Terminal |
 | `json` | Die Antwort, wie OneUptime sie gesendet hat, um zwei Leerzeichen eingerückt | Skripte, `jq` und Dateien |
 | `wide` | Eine Tabelle mit einer Spalte für jedes Feld | Viele Felder auf einen Blick vergleichen |
+| `yaml` | Die Antwort als YAML | Konfigurationsdateien und lesbare Automatisierung |
 
 `-o` und `--json` funktionieren bei jedem Befehl, überall auf der Befehlszeile. Ein Befehl, der Datensätze ausgibt, wählt sein Format, wie das Diagramm zeigt. Ein Befehl, dessen Antwort ein Satz ist, etwa `delete` oder `acknowledge`, gibt den Satz aus, im Terminal wie in einer Pipe, es sei denn, `-o json` oder `--json` verlangt JSON. Jeder andere Wert von `-o` wird abgelehnt, bevor eine Anfrage gesendet wird:
 
 ```text
-error: option '-o, --output <format>' argument 'yaml' is invalid. Allowed choices are json, table, wide.
+error: option '-o, --output <format>' argument 'xml' is invalid. Allowed choices are json, table, wide, yaml.
 ```
 
 ## Tabelle
@@ -148,6 +149,7 @@ Datensätze und Anzahlen gehen in die Standardausgabe, Fehler und Warnungen in d
 | Ein `list`, das nichts findet | `No results found.` | `[]` |
 | Ein `get` oder ein `create` | Eine Zeile je Feld | Der Datensatz |
 | Ein `count` | Die Zahl | Die Zahl |
+| Ein `count-by-group` | Eine Zeile je Gruppe, mit ihrer Anzahl | `groups` und `hasMore` |
 | Ein `update` | Eine leere Zeile | `{}` |
 | Ein `delete` | `Monitor <id> deleted successfully.` | Die `_id` des Datensatzes und `"deleted": true` |
 | Ein `acknowledge`, `resolve`, `start` oder `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | Die `_id` des Datensatzes, die `action`, ob er sich geändert hat (`changed`), und sein `state` |

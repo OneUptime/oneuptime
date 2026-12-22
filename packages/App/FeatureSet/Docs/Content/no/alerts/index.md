@@ -58,14 +58,14 @@ Utløs et varsel når teamet ditt bør se på noe før noen utenfor merker det, 
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Varsler**       | **Alle varsler** og **Aktive varsler**, der det røde merket teller varslene som ikke er løst ennå.                          |
 | **Episoder** | **Alle episoder** og **Aktive episoder**: relaterte varsler samlet i ett problem å jobbe med. |
-| **KI**            | **Innsikt**, **Logger** og **Innstillinger**: hva OneUptime AI har lært av varslene dine, alt den har gjort, og hva den har lov til. |
-| **Arbeidsområde** | **Slack**, **Microsoft Teams** og **Mattermost**, avhengig av hva prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen av dem. |
-| **Regler**        | **Grupperingsregler**, **Vaktregler**, **Hendelsesregler**, **Eierregler**, **Runbook-regler**, **Personvernregler**, **Etikettregler**, **Påminnelsesregler**, **Revisjonslogger**. |
-| **Innstillinger** | **Varselsstatus**, **Varselsalvor**, **Notatmaler**, **Egendefinerte felt**, **Målinger**, **Medlemskap i episoder**, **Nummerering**, **Dataoppbevaring**.               |
+| **KI**            | **Innsikt**, **Aktivitet** og **Innstillinger**: hva OneUptime AI har lært av varslene dine, alt den har gjort, og hva den har lov til. |
+| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**, avhengig av hva prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen av dem. |
+| **Regler** | **Alle regler**, **Grupperingsregler**, **Vaktregler**, **Hendelsesregler**, **Eierregler**, **Runbook-regler**, **Personvernregler**, **Etikettregler**, **Påminnelsesregler**, **Revisjonslogger**. |
+| **Innstillinger** | **Tilstander og alvorlighetsgrad**, **Maler og felt**, **Nummerering**, **Dataoppbevaring**. |
 
 **Varsler** og **Episoder** er åpne; **KI**, **Arbeidsområde**, **Regler**, **Innstillinger** og **Utvikler** starter sammenfoldet, og en seksjon åpner seg selv når du er på en av sidene i den. Konfigurasjonen av varsler ligger her, ikke i **Prosjektinnstillinger**.
 
-Listen viser **Varselnummer**, **Tittel**, **Tilstand**, **Alvorlighetsgrad**, **Berørte ressurser** (varselets monitor først), **Opprettet**, **Varighet**, **Etiketter** og **Eiere**. Velg varsler for å handle på flere samtidig: **Bekreft**, **Løs**, **Endre tilstand**, **Endre alvorlighetsgrad**, **Tildel til meg**, **Legg til eier**, **Fjern eier**, **Legg til etiketter**, **Fjern etiketter**, **Knytt til en hendelse**, **Erklær hendelse** eller slett dem.
+Listen viser **Varselnummer**, **Tittel**, **Tilstand**, **Alvorlighetsgrad**, **Berørte ressurser** (tilknyttet infrastruktur eller tjenester, eller varselets monitor hvis ingen er tilknyttet), **Opprettet**, **Løst** (når det ble løst; kolonnen er skjult til du slår den på under **Kolonner** i menyen **⋯** på listen), **Varighet**, **Episode**, **Etiketter** og **Eiere**. Velg varsler for å handle på flere samtidig: **Bekreft**, **Løs**, **Endre tilstand**, **Endre alvorlighetsgrad**, **Tildel til meg**, **Legg til eier**, **Fjern eier**, **Legg til etiketter**, **Fjern etiketter**, **Knytt til en hendelse**, **Erklær hendelse** eller slett dem.
 
 Menyen **⋯** på slutten av raden til hvert varsel gjør det samme for bare det varselet: **Bekreft** og **Løs** så lenge varselet kan ta det steget, **Endre tilstand**, **Endre alvorlighetsgrad**, **Tildel til meg** til du eier det, og **Legg til eier** for å gi det videre til noen andre.
 
@@ -98,13 +98,15 @@ I det øyeblikket et varsel opprettes, går OneUptime gjennom disse trinnene, i 
 1. **Det får et nummer og en tilstand.** Varselnummeret kommer fra en teller per prosjekt og vises med prefikset ditt (`ALT-42`). Varselet starter i opprettelsestilstanden din, med mindre skjemaet, API-et, en arbeidsflyt eller Spør AI valgte en annen.
 2. **Personvernregler kjører først**, slik at alt etter dem vet om varselet er privat.
 3. **Eiere og etiketter legges til**: de som monitorens kriterier eller forespørselen nevner, deretter de fra samsvarende eier- og etikettregler.
-4. **Feeden og chatverktøyene dine får vite om det.** En oppføring **Varsel opprettet** skrives i **Varselsfeed** som feedens første oppføring, og kanalene som Slack- og Microsoft Teams-reglene dine nevner, får beskjed; en regel kan opprette en kanal for varselet. Reglene ser eierne og etikettene varselet ble opprettet med, så en regel som spør hvem som eier et varsel, eller hvilke etiketter det har, publiserer det også. Det som er sagt om varselet i mellomtiden, for eksempel eierne som nettopp ble lagt til, kommer etter **Varsel opprettet** i de kanalene.
-5. **Vaktregler legger til policyene sine**, deretter starter runbook-regler de samsvarende runbookene.
+4. **Vaktregler legger til policyene sine**, deretter starter runbook-regler de samsvarende runbookene.
+5. **Grupperingsregler legger det i en episode**, når en av dem samsvarer. Se [Varselepisoder og grupperingsregler](/docs/alerts/episodes).
 6. **Vaktpolicyer kjører.** Hver policy på varselet tilkaller personene sine parallelt; at én feiler, stopper ikke de andre. Deretter erklærer den første samsvarende hendelsesregelen en hendelse ut fra varselet, med en gang eller når ventetiden er over.
-7. **Grupperingsregler legger det i en episode**, når en av dem samsvarer. Se [Varselepisoder og grupperingsregler](/docs/alerts/episodes).
+7. **Feeden og chatverktøyene dine får vite om det.** En oppføring **Varsel opprettet** skrives i **Varselsfeed** som feedens første oppføring, og kanalene som Slack- og Microsoft Teams-reglene dine nevner, får beskjed; en regel kan opprette en kanal for varselet. Reglene ser eierne og etikettene varselet ble opprettet med, så en regel som spør hvem som eier et varsel, eller hvilke etiketter det har, publiserer det også. Det som er sagt om varselet i mellomtiden, for eksempel eierne som nettopp ble lagt til og hvem som ble tilkalt, kommer etter **Varsel opprettet** i de kanalene. Tilkallingen venter aldri på Slack eller Microsoft Teams: når de er trege, er det bare disse meldingene som kommer sent, og en kanal opprettet for varselet legger til personene som allerede er tilkalt, når regelen dens legger til folk på vakt.
 8. **Påminnelser planlegges**, når en påminnelsesregel samsvarer, og **OneUptime AI** undersøker varselet når **Undersøk nye varsler** er slått på under **Varsler → KI → Innstillinger**, og retter det når **Rett nye varsler automatisk** er slått på. Se [AI SRE](/docs/ai/ai-sre).
 
 En bakgrunnsjobb gir varselets eiere beskjed omtrent ett minutt etter at det er opprettet, alle eierne det har da, og arbeidsflytutløseren **Ved oppretting: Varsel** starter alle arbeidsflyter som bygger på den.
+
+Reglene, tilkallingene og grupperingen kjøres med en gang, på serveren som mottok opprettelsen. Feedoppføringen og chatmeldingene, påminnelser og OneUptime AI kjøres i en bakgrunnsjobb, og hver arbeider kjører et fast antall slike jobber om gangen (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard). I en storm av varsler venter de på tur i køen, og et prosjekt med færre nye varsler går først. Et varsel som er løst før jobben kjøres, får ingen egen kanal; meldingen **Varsel opprettet** går likevel til kanalene reglene dine nevner. Stopper den serveren før tilkallingene er ferdige, tar jobben over omtrent ett minutt senere. Den kjører hvert trinn som ikke ble ferdig, og ingenting kjøres to ganger: en policy som allerede har tilkalt, tilkaller ikke igjen.
 
 For å gjøre personer og team til varselets eiere idet det opprettes, slik at denne beskjeden når dem og ikke Prosjekteiere, gir du dem med opprettelsen: over API-et sender du id-ene deres i `miscDataProps`, som `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, med `POST /api/alert`; i en arbeidsflyt velger du dem under **Eierbrukere** og **Eierteam** i **Opprett Varsel (én post)**; over MCP gir du `ownerUsers` og `ownerTeams` til `create_alert`. En forespørsel der avsenderen ikke kan legge til de eierne, avvises før noe lagres. Eiere som en egen forespørsel legger til etter opprettelsen, får bare høre om det hvis de er lagt til innen det minuttet.
 
@@ -137,7 +139,7 @@ Mens du jobber med det, skriver du ned det du lærer som **Private notater**, fy
 | **Oversikt** | **Oversikt** og **Tilstandstidslinje** |
 | **Undersøkelse** | **Beskrivelse**, **Rotårsak**, **Utbedring**, **Runbooks**, **Tilknyttede hendelser**, **Private notater** |
 | **Team** | **Vaktutførelser** og **Eiere**: hvem som ble tilkalt for varselet, og hvem som eier det |
-| **Varslinger**           | **Varslingslogger** og **AI-logger**: hver melding som er sendt om varselet, og alt AI har gjort for det      |
+| **Varslinger**           | **Varslingslogger** og **KI-aktivitet**: hver melding som er sendt om varselet, og alt AI har gjort for det      |
 | **Utvikler**         | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: varselet styrt fra kode                              |
 | **Avansert** | **Egendefinerte felt**, **Innstillinger**, **Revisjonslogger**, **Slett varsel** |
 

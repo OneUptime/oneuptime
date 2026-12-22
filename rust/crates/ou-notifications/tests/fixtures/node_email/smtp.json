@@ -1,0 +1,568 @@
+{
+  "provider": "SMTP",
+  "cases": [
+    {
+      "name": "plain",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Incident #42 resolved",
+        "html": "<p>Hi Jane,</p><p>The incident is resolved.</p>"
+      },
+      "dataAnswer": "250 2.0.0 Ok: queued as 4ABCDEF123",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Incident #42 resolved\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHi Jane,\r\n\r\nThe incident is resolved.\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hi Jane,</p><p>The incident is resolved.</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "4ABCDEF123",
+      "hostname": "dev"
+    },
+    {
+      "name": "unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Équipe d'astreinte",
+        "to": "jane@acme.test",
+        "subject": "Störung behoben ✅ – Zahlungen",
+        "html": "<h1>Grüße</h1><p>Die Störung ist behoben. 🎉</p>"
+      },
+      "dataAnswer": "250 Ok 0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<alerts@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: =?UTF-8?Q?=C3=89quipe_d=27astreinte?= <alerts@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: =?UTF-8?Q?St=C3=B6rung_behoben_=E2=9C=85_=E2=80=93?=\r\n =?UTF-8?Q?_Zahlungen?=\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nGr=C3=BC=C3=9Fe\r\n\r\nDie St=C3=B6rung ist behoben. =F0=9F=8E=89\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<h1>Gr=C3=BC=C3=9Fe</h1><p>Die St=C3=B6rung ist behoben. =F0=9F=8E=89</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "hostname": "dev"
+    },
+    {
+      "name": "mostly_non_latin",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён",
+        "html": "<p>Инцидент решён.</p>"
+      },
+      "dataAnswer": "250 2.0.0 OK  1734084245 d9443c01a7336-21f7e5b1b4bsm1234567b3.12 - gsmtp",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<alerts@oneuptime.test>",
+        "RCPT TO:<ivan@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: =?UTF-8?B?0KHQu9GD0LbQsdCwINC/0L7QtNC00LXRgNC20Lo=?= =?UTF-8?B?0Lg=?=\r\n <alerts@oneuptime.test>\r\nTo: ivan@acme.test\r\nSubject: =?UTF-8?B?0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9?=\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9Lg==\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nPHA+0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9LjwvcD4=\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "MESSAGE-ID@oneuptime.test",
+      "hostname": "dev"
+    },
+    {
+      "name": "cc_and_reply_to",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "support@oneuptime.test",
+        "cc": [
+          "Jane@Acme.test",
+          "support@oneuptime.test",
+          "ops@acme.test",
+          "jane@acme.test"
+        ],
+        "replyTo": "Jane@Acme.test",
+        "subject": "Feedback (Something's broken): The SLO page shows no budget",
+        "html": "<p>The SLO page shows no budget.</p>"
+      },
+      "dataAnswer": "250-Requested mail action okay\r\n250 2.0.0 Ok: queued as <QUEUED.ID.7>",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<support@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "RCPT TO:<ops@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <notifications@oneuptime.test>\r\nTo: support@oneuptime.test\r\nCc: jane@acme.test, ops@acme.test\r\nReply-To: jane@acme.test\r\nSubject: Feedback (Something's broken): The SLO page shows no budget\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nThe SLO page shows no budget.\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>The SLO page shows no budget.</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "QUEUED.ID.7",
+      "hostname": "dev"
+    },
+    {
+      "name": "quoted_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Acme, \"Ops\" <Team>",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\"",
+        "html": "<p>Hello</p>"
+      },
+      "dataAnswer": "250 2.0.0 Ok: queued as 4ABCDEF123",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: \"Acme, \\\"Ops\\\" <Team>\" <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: =?UTF-8?Q?Say_=22hello=22?=\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nHello\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Hello</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "4ABCDEF123",
+      "hostname": "dev"
+    },
+    {
+      "name": "long_lines",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "A subject long enough that nodemailer has to fold its header line across more than one line of the message",
+        "html": "<p>The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; </p>"
+      },
+      "dataAnswer": "250 Ok 0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: A subject long enough that nodemailer has to fold its header line\r\n across more than one line of the message\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nThe checkout API answered slowly for every region; The checkout API =\r\nanswered slowly for every region; The checkout API answered slowly for =\r\nevery region; The checkout API answered slowly for every region; The =\r\ncheckout API answered slowly for every region; The checkout API answered =\r\nslowly for every region; The checkout API answered slowly for every region;=\r\n The checkout API answered slowly for every region;\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>The checkout API answered slowly for every region; The checkout API =\r\nanswered slowly for every region; The checkout API answered slowly for =\r\nevery region; The checkout API answered slowly for every region; The =\r\ncheckout API answered slowly for every region; The checkout API answered =\r\nslowly for every region; The checkout API answered slowly for every region;=\r\n The checkout API answered slowly for every region; =\r\n</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "hostname": "dev"
+    },
+    {
+      "name": "inline_image",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Latency graph",
+        "html": "<p>Graph</p><img src=\"cid:image-1@oneuptime\" alt=\"Latency\">",
+        "inlineImages": [
+          {
+            "contentId": "image-1@oneuptime",
+            "fileName": "image-1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "dataAnswer": "250 2.0.0 OK  1734084245 d9443c01a7336-21f7e5b1b4bsm1234567b3.12 - gsmtp",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Latency graph\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nGraph\r\n\r\nLatency\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: multipart/related; type=\"text/html\";\r\n boundary=\"--_NmP-BOUNDARY-Part_3\"\r\n\r\n----_NmP-BOUNDARY-Part_3\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Graph</p><img src=\"cid:image-1@oneuptime\" alt=\"Latency\">\r\n----_NmP-BOUNDARY-Part_3\r\nContent-Type: image/png; name=image-1.png\r\nContent-ID: <image-1@oneuptime>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=image-1.png\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-BOUNDARY-Part_3--\r\n\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "MESSAGE-ID@oneuptime.test",
+      "hostname": "dev"
+    },
+    {
+      "name": "files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime Reports",
+        "to": "finance@acme.test",
+        "subject": "Cloud cost report",
+        "html": "<p>Your report is attached.</p>",
+        "attachments": [
+          {
+            "fileName": "cost report (Dec).csv",
+            "mimeType": "text/csv",
+            "contentBase64": "c2VydmljZSxjb3N0CmFwaSwxMi41MAo="
+          },
+          {
+            "fileName": "Übersicht-2026.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "dataAnswer": "250-Requested mail action okay\r\n250 2.0.0 Ok: queued as <QUEUED.ID.7>",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<reports@oneuptime.test>",
+        "RCPT TO:<finance@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime Reports <reports@oneuptime.test>\r\nTo: finance@acme.test\r\nSubject: Cloud cost report\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_2\"\r\n\r\n----_NmP-BOUNDARY-Part_2\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nYour report is attached.\r\n----_NmP-BOUNDARY-Part_2\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Your report is attached.</p>\r\n----_NmP-BOUNDARY-Part_2--\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/csv; name=\"cost report (Dec).csv\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"cost report (Dec).csv\"\r\n\r\nc2VydmljZSxjb3N0CmFwaSwxMi41MAo=\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/csv; name=\"=?UTF-8?Q?=C3=9Cbersicht-2026=2Ecsv?=\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename*0*=utf-8''%C3%9Cbersicht-2026.csv\r\n\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcH\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "QUEUED.ID.7",
+      "hostname": "dev"
+    },
+    {
+      "name": "image_and_files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Report with chart",
+        "html": "<p>Chart</p><img src=\"cid:chart@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "chart@oneuptime",
+            "fileName": "chart.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [
+          {
+            "fileName": "data.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "YSxiCjEsMgo="
+          }
+        ]
+      },
+      "dataAnswer": "250 2.0.0 Ok: queued as 4ABCDEF123",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<reports@oneuptime.test>",
+        "RCPT TO:<finance@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <reports@oneuptime.test>\r\nTo: finance@acme.test\r\nSubject: Report with chart\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_2\"\r\n\r\n----_NmP-BOUNDARY-Part_2\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nChart\r\n----_NmP-BOUNDARY-Part_2\r\nContent-Type: multipart/related; type=\"text/html\";\r\n boundary=\"--_NmP-BOUNDARY-Part_4\"\r\n\r\n----_NmP-BOUNDARY-Part_4\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Chart</p><img src=\"cid:chart@oneuptime\">\r\n----_NmP-BOUNDARY-Part_4\r\nContent-Type: image/png; name=chart.png\r\nContent-ID: <chart@oneuptime>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=chart.png\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-BOUNDARY-Part_4--\r\n\r\n----_NmP-BOUNDARY-Part_2--\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/csv; name=data.csv\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=data.csv\r\n\r\nYSxiCjEsMgo=\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "4ABCDEF123",
+      "hostname": "dev"
+    },
+    {
+      "name": "no_words",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Image only",
+        "html": "<img src=\"cid:only@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "only@oneuptime",
+            "fileName": "only.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "dataAnswer": "250 Ok 0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Image only\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; type=\"text/html\";\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<img src=\"cid:only@oneuptime\">\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: image/png; name=only.png\r\nContent-ID: <only@oneuptime>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=only.png\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "hostname": "dev"
+    },
+    {
+      "name": "multiline_subject_and_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "One\r\nUptime",
+        "to": "jane@acme.test",
+        "subject": "Line one\nline two",
+        "html": "<p>x</p>"
+      },
+      "dataAnswer": "250 2.0.0 OK  1734084245 d9443c01a7336-21f7e5b1b4bsm1234567b3.12 - gsmtp",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: One  Uptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Line one line two\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nx\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>x</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "MESSAGE-ID@oneuptime.test",
+      "hostname": "dev"
+    },
+    {
+      "name": "empty_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "",
+        "to": "jane@acme.test",
+        "subject": "",
+        "html": "<p>No subject</p>"
+      },
+      "dataAnswer": "250-Requested mail action okay\r\n250 2.0.0 Ok: queued as <QUEUED.ID.7>",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: notifications@oneuptime.test\r\nTo: jane@acme.test\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nNo subject\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>No subject</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "QUEUED.ID.7",
+      "hostname": "dev"
+    },
+    {
+      "name": "specials_in_names",
+      "input": {
+        "fromEmail": "ops@oneuptime.test",
+        "fromName": "Acme, Inc. \"Ops\" \\ Team",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\" to the (new) dashboard: a=b; c<d>",
+        "html": "<p>Quotes</p>"
+      },
+      "dataAnswer": "250 2.0.0 Ok: queued as 4ABCDEF123",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<ops@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: \"Acme, Inc. \\\"Ops\\\" \\\\ Team\" <ops@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: =?UTF-8?Q?Say_=22hello=22_to_the_=28new=29_dashboa?=\r\n =?UTF-8?Q?rd=3A_a=3Db=3B_c=3Cd=3E?=\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nQuotes\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Quotes</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "4ABCDEF123",
+      "hostname": "dev"
+    },
+    {
+      "name": "long_ascii_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime Notifications for the Production Environment of Acme",
+        "to": "jane@acme.test",
+        "subject": "Monitor checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is degraded",
+        "html": "<p>Long subject</p>"
+      },
+      "dataAnswer": "250 Ok 0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime Notifications for the Production Environment of Acme\r\n <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Monitor checkout-api-eu-west-1 checkout-api-eu-west-1\r\n checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1\r\n checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1\r\n xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n is degraded\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nLong subject\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Long subject</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "hostname": "dev"
+    },
+    {
+      "name": "controls",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Ops\tTeam",
+        "to": "jane@acme.test",
+        "subject": "Alert\u0001 now\tplease",
+        "html": "<p>Controls</p>"
+      },
+      "dataAnswer": "250 2.0.0 OK  1734084245 d9443c01a7336-21f7e5b1b4bsm1234567b3.12 - gsmtp",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: =?UTF-8?Q?Ops=09Team?= <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: =?UTF-8?Q?Alert=01_now=09please=7F?=\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nControls\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Controls</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "MESSAGE-ID@oneuptime.test",
+      "hostname": "dev"
+    },
+    {
+      "name": "quoted_and_literal_addresses",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "\"jane@doe\"@acme.test",
+        "cc": [
+          "ops@[127.0.0.1]",
+          "OPS@[127.0.0.1]",
+          "\"x\\\"y\"@acme.test"
+        ],
+        "replyTo": "\"help@desk\"@acme.test",
+        "subject": "Addresses",
+        "html": "<p>Addresses</p>"
+      },
+      "dataAnswer": "250-Requested mail action okay\r\n250 2.0.0 Ok: queued as <QUEUED.ID.7>",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<\"jane@doe\"@acme.test>",
+        "RCPT TO:<ops@[127.0.0.1]>",
+        "RCPT TO:<\"x\\\"y\"@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <notifications@oneuptime.test>\r\nTo: <\"jane@doe\"@acme.test>\r\nCc: <ops@[127.0.0.1]>, <\"x\\\"y\"@acme.test>\r\nReply-To: <\"help@desk\"@acme.test>\r\nSubject: Addresses\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nAddresses\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Addresses</p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "QUEUED.ID.7",
+      "hostname": "dev"
+    },
+    {
+      "name": "long_unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки клиентов и мониторинга инцидентов компании",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён: платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз 🎉🎉🎉 ✅",
+        "html": "<p>Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. </p>"
+      },
+      "dataAnswer": "250 2.0.0 Ok: queued as 4ABCDEF123",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<alerts@oneuptime.test>",
+        "RCPT TO:<ivan@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: =?UTF-8?B?0KHQu9GD0LbQsdCwINC/0L7QtNC00LXRgNC20Lo=?=\r\n =?UTF-8?B?0Lgg0LrQu9C40LXQvdGC0L7QsiDQuCDQvNC+0L0=?=\r\n =?UTF-8?B?0LjRgtC+0YDQuNC90LPQsCDQuNC90YbQuNC00LU=?=\r\n =?UTF-8?B?0L3RgtC+0LIg0LrQvtC80L/QsNC90LjQuA==?= <alerts@oneuptime.test>\r\nTo: ivan@acme.test\r\nSubject: =?UTF-8?B?0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9OiA=?=\r\n =?UTF-8?B?0L/Qu9Cw0YLRkdC20L3Ri9C5INGI0LvRjtC3INC/?=\r\n =?UTF-8?B?0LvQsNGC0ZHQttC90YvQuSDRiNC70Y7QtyDQv9C7?=\r\n =?UTF-8?B?0LDRgtGR0LbQvdGL0Lkg0YjQu9GO0Lcg0L/Qu9Cw?=\r\n =?UTF-8?B?0YLRkdC20L3Ri9C5INGI0LvRjtC3INC/0LvQsNGC?=\r\n =?UTF-8?B?0ZHQttC90YvQuSDRiNC70Y7QtyDQv9C70LDRgtGR?=\r\n =?UTF-8?B?0LbQvdGL0Lkg0YjQu9GO0Lcg8J+OifCfjonwn46J?= =?UTF-8?B?IOKchQ==?=\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR0L0u\r\nINCY0L3RhtC40LTQtdC90YIg0YDQtdGI0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9\r\nLiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI0ZHQ\r\nvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR\r\n0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjR\r\nkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI\r\n0ZHQvS4=\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nPHA+0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR\r\n0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjR\r\nkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI\r\n0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC10YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXR\r\niNGR0L0uINCY0L3RhtC40LTQtdC90YIg0YDQtdGI0ZHQvS4g0JjQvdGG0LjQtNC10L3RgiDRgNC1\r\n0YjRkdC9LiDQmNC90YbQuNC00LXQvdGCINGA0LXRiNGR0L0uINCY0L3RhtC40LTQtdC90YIg0YDQ\r\ntdGI0ZHQvS4gPC9wPg==\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "4ABCDEF123",
+      "hostname": "dev"
+    },
+    {
+      "name": "emoji",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "🚨🚨 On-call 🚨🚨",
+        "to": "jane@acme.test",
+        "subject": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+        "html": "<p>🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥</p>"
+      },
+      "dataAnswer": "250 Ok 0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<alerts@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: =?UTF-8?B?8J+aqPCfmqggT24tY2FsbCDwn5qo8J+aqA==?=\r\n <alerts@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: =?UTF-8?B?8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpQ==?=\r\n =?UTF-8?B?8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpQ==?=\r\n =?UTF-8?B?8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpQ==?=\r\n =?UTF-8?B?8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpQ==?=\r\n =?UTF-8?B?8J+UpfCflKU=?=\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXw\r\nn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCf\r\nlKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpQ==\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nPHA+8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCf\r\nlKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+U\r\npfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpfCflKXwn5Sl8J+UpTwvcD4=\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "0102018c1234abcd-11111111-2222-3333-4444-555555555555-000000",
+      "hostname": "dev"
+    },
+    {
+      "name": "html_edges",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Edges",
+        "html": "<p>.leading dot</p>\n.\n<p>trailing space </p>\r\n<p>lone\rcr</p>\t<p>a=b c=d café</p>\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</p>\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz </p>"
+      },
+      "dataAnswer": "250 2.0.0 OK  1734084245 d9443c01a7336-21f7e5b1b4bsm1234567b3.12 - gsmtp",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Edges\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n..leading dot\r\n\r\n..\r\n\r\ntrailing space\r\n\r\nlone cr\r\n\r\na=3Db c=3Dd caf=C3=A9\r\n\r\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy=\r\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\r\n\r\nzzzzzzzzzzzzzzzzzzzzzzzzzzzz=\r\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>.leading dot</p>\r\n..\r\n<p>trailing space </p>\r\n<p>lone\r\ncr</p>\t<p>a=3Db c=3Dd caf=C3=A9</p>\r\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyy=\r\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy=\r\nyyyyyyyyyyyyyyyyy</p>\r\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz=\r\nzzzzzzzzzzzzzzzzzzzzzzzzz </p>\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "MESSAGE-ID@oneuptime.test",
+      "hostname": "dev"
+    },
+    {
+      "name": "file_names",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Files",
+        "html": "<p>Files</p>",
+        "attachments": [
+          {
+            "fileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "MQ=="
+          },
+          {
+            "fileName": "Bericht für die Geschäftsführung über den Monat Dezember 2026.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "Mg=="
+          },
+          {
+            "fileName": "say \"hi\".txt",
+            "mimeType": "text/plain",
+            "contentBase64": "aGkK"
+          },
+          {
+            "fileName": "semi;colon.json",
+            "mimeType": "application/json; charset=utf-8",
+            "contentBase64": "e30="
+          },
+          {
+            "fileName": "-dash.png",
+            "mimeType": "IMAGE/PNG",
+            "contentBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "fileName": "'quoted'",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "cQ=="
+          },
+          {
+            "fileName": "Отчёт.txt",
+            "mimeType": "text/plain",
+            "contentBase64": "0L7RgtGH0ZHRgg=="
+          },
+          {
+            "fileName": "big.bin",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "dataAnswer": "250-Requested mail action okay\r\n250 2.0.0 Ok: queued as <QUEUED.ID.7>",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<finance@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <notifications@oneuptime.test>\r\nTo: finance@acme.test\r\nSubject: Files\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_2\"\r\n\r\n----_NmP-BOUNDARY-Part_2\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nFiles\r\n----_NmP-BOUNDARY-Part_2\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Files</p>\r\n----_NmP-BOUNDARY-Part_2--\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: application/pdf;\r\n name=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename*0=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;\r\n filename*1=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf\r\n\r\nMQ==\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: application/pdf;\r\n name=\"=?UTF-8?Q?Bericht_f=C3=BCr_die_Gesch=C3=A4ftsf?=\r\n =?UTF-8?Q?=C3=BChrung_=C3=BCber_den_Monat_Dezember?=\r\n =?UTF-8?Q?_2026=2Epdf?=\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename*0*=utf-8''Bericht%20f%C3%BCr%20die%20Gesch%C3%A4ftsf;\r\n filename*1*=%C3%BChrung%20%C3%BCber%20den%20Monat%20Dezember; filename*2=\"\r\n 2026.pdf\"\r\n\r\nMg==\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; name=\"=?UTF-8?Q?say_=22hi=22=2Etxt?=\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename*0*=utf-8''say%20%22hi%22.txt\r\n\r\naGkK\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: application/json; charset=utf-8; name=\"semi;colon.json\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"semi;colon.json\"\r\n\r\ne30=\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: IMAGE/PNG; name=\"-dash.png\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"-dash.png\"\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: application/octet-stream; name=\"'quoted'\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"'quoted'\"\r\n\r\ncQ==\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; name=\"=?UTF-8?B?0J7RgtGH0ZHRgi50eHQ=?=\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename*0*=utf-8''%D0%9E%D1%82%D1%87%D1%91%D1%82.txt\r\n\r\n0L7RgtGH0ZHRgg==\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: application/octet-stream; name=big.bin\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=big.bin\r\n\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcH\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "QUEUED.ID.7",
+      "hostname": "dev"
+    },
+    {
+      "name": "many_images",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Images",
+        "html": "<p>One</p><img src=\"cid:img+1@oneuptime\"><p>Two</p><img src=\"cid:chart.2@oneuptime\"><img src=\"cid:three@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "img+1@oneuptime",
+            "fileName": "image 1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "chart.2@oneuptime",
+            "fileName": "Diagramm ü.gif",
+            "mimeType": "image/gif",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "three@oneuptime",
+            "fileName": "three.jpeg",
+            "mimeType": "image/jpeg",
+            "base64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "dataAnswer": "250 2.0.0 Ok: queued as 4ABCDEF123",
+      "session": [
+        "EHLO [127.0.0.1]",
+        "AUTH PLAIN AGZpeHR1cmUtdXNlcgBmaXh0dXJlLXBhc3N3b3Jk",
+        "MAIL FROM:<notifications@oneuptime.test>",
+        "RCPT TO:<jane@acme.test>",
+        "DATA",
+        "DATA-CONTENT From: OneUptime <notifications@oneuptime.test>\r\nTo: jane@acme.test\r\nSubject: Images\r\nMessage-ID: <MESSAGE-ID@oneuptime.test>\r\nDate: Sun, 13 Dec 2026 10:04:05 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n boundary=\"--_NmP-BOUNDARY-Part_1\"\r\n\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nOne\r\n\r\nTwo\r\n----_NmP-BOUNDARY-Part_1\r\nContent-Type: multipart/related; type=\"text/html\";\r\n boundary=\"--_NmP-BOUNDARY-Part_3\"\r\n\r\n----_NmP-BOUNDARY-Part_3\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>One</p><img src=3D\"cid:img+1@oneuptime\"><p>Two</p><img src=3D\"cid:chart.=\r\n2@oneuptime\"><img src=3D\"cid:three@oneuptime\">\r\n----_NmP-BOUNDARY-Part_3\r\nContent-Type: image/png; name=\"image 1.png\"\r\nContent-ID: <img+1@oneuptime>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=\"image 1.png\"\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-BOUNDARY-Part_3\r\nContent-Type: image/gif; name=\"=?UTF-8?Q?Diagramm_=C3=BC=2Egif?=\"\r\nContent-ID: <chart.2@oneuptime>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename*0*=utf-8''Diagramm%20%C3%BC.gif\r\n\r\niVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YA\r\nAAAASUVORK5CYII=\r\n----_NmP-BOUNDARY-Part_3\r\nContent-Type: image/jpeg; name=three.jpeg\r\nContent-ID: <three@oneuptime>\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename=three.jpeg\r\n\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\r\nBwcHBwcHBwcHBwcHBwcH\r\n----_NmP-BOUNDARY-Part_3--\r\n\r\n----_NmP-BOUNDARY-Part_1--\r\n"
+      ],
+      "messageId": "4ABCDEF123",
+      "hostname": "dev"
+    }
+  ]
+}

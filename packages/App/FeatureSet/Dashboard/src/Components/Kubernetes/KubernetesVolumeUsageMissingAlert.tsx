@@ -2,6 +2,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { AppVersion } from "Common/UI/Config";
 import { getKubernetesAgentChartUpgradeCommand } from "../../Pages/Kubernetes/Utils/DocumentationMarkdown";
 
 /*
@@ -45,7 +46,7 @@ const KubernetesVolumeUsageMissingAlert: FunctionComponent =
               </p>
               <CodeBlock
                 language="bash"
-                code={getKubernetesAgentChartUpgradeCommand()}
+                code={getKubernetesAgentChartUpgradeCommand(AppVersion)}
                 showCopyButton={true}
               />
             </div>

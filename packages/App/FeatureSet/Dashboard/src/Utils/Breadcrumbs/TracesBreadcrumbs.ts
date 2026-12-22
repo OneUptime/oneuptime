@@ -77,7 +77,7 @@ export function getTracesBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Traces",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.TRACES_AI_SETTINGS, [
       "Project",

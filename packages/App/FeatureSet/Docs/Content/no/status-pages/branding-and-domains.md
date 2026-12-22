@@ -220,7 +220,7 @@ I **Domene** (plassholder `status.example.com`) skriver du hele adressen folk sk
 
 #### Behold det gratis sertifikatet, eller last opp ditt eget
 
-**Flere felt** er slått sammen, og overskriften sier hvilket sertifikat domenet skal bruke: «Vi utsteder et gratis SSL-sertifikat for dette domenet og fornyer det automatisk.» Åpne det bare for å bruke ditt eget sertifikat: slå på **Last opp tilpasset sertifikat**, og lim deretter inn **Sertifikat** og **Sertifikatets private nøkkel** i PEM-format. Begge er da påkrevd. Nøkkelen lagres kryptert og vises aldri igjen. Et sertifikat og en nøkkel som ikke hører sammen, avvises, med årsaken under feltet som er feil.
+**Flere felt** er slått sammen, og overskriften sier hvilket sertifikat domenet skal bruke: «Vi utsteder et gratis SSL-sertifikat for dette domenet og fornyer det automatisk.» Åpne det bare for å bruke ditt eget sertifikat: slå på **Last opp tilpasset sertifikat**, og lim deretter inn **Sertifikat** og **Sertifikatets private nøkkel** i PEM-format. Begge er da påkrevd. Nøkkelen lagres kryptert og vises aldri igjen. Et sertifikat og en nøkkel som ikke hører sammen, avvises, med årsaken under feltet som er feil. Det samme gjelder et sertifikat som er utløpt eller ikke er gyldig ennå, og et sertifikat der navnene ikke dekker domenet: Et wildcard-sertifikat dekker navnene ett nivå under sitt eget.
 
 #### Fortsett
 
@@ -255,14 +255,14 @@ OneUptime følger hele CNAME-kjeden, så en post som peker på et av dine egne n
 
 Så snart CNAME-posten er funnet, sier dialogen «CNAME-posten din er verifisert.» og hva som skjer med sertifikatet videre. Det gratis sertifikatet bestilles i det øyeblikket. Hvis forespørsler til adressen fortsatt ikke når OneUptime, for eksempel fordi en proxy foran en egendriftet server ikke sender adressen videre, sier dialogen fra om det: sertifikatet kan ikke utstedes før de gjør det.
 
-OneUptime sjekker CNAME-posten til hvert uverifiserte domene hvert 15. minutt og verifiserer ditt så snart den er aktiv, enten du kommer tilbake eller ikke. Til et domene er verifisert og sertifikatet er på plass, har raden handlingen **DNS-oppsett**, som åpner den samme dialogen. På et verifisert domene der sertifikatbestillingen stadig mislykkes, eller der sertifikatet er utløpt, bestiller **Sjekk nå** der på nytt og viser hvorfor den siste bestillingen mislyktes. Den bestiller høyst én gang per domene hvert 15. minutt; i mellomtiden fortsetter OneUptime selv å prøve på nytt.
+OneUptime sjekker CNAME-posten til hvert uverifiserte domene og verifiserer ditt så snart den er aktiv, enten du kommer tilbake eller ikke: hvert 15. minutt den første timen etter at domenet er lagt til, hver time det første døgnet, daglig de første 30 dagene og ukentlig etter det. Redigerer du domenet, eller finner **Sjekk nå** ingen post, begynner dette på nytt. Til et domene er verifisert og sertifikatet er på plass, har raden handlingen **DNS-oppsett**, som åpner den samme dialogen. På et verifisert domene der sertifikatbestillingen stadig mislykkes, eller der sertifikatet er utløpt, bestiller **Sjekk nå** der på nytt og viser hvorfor den siste bestillingen mislyktes. Den bestiller høyst én gang per domene hvert 15. minutt; i mellomtiden fortsetter OneUptime selv å prøve på nytt.
 
 ### SSL-sertifikater
 
 Hvert egendefinerte domene får et gratis sertifikat fra Let's Encrypt, som utstedes og fornyes automatisk. Det er ingenting å klikke på:
 
 - **Sjekk nå** bestiller sertifikatet i det øyeblikket posten blir funnet. Dialogen sier deretter at sertifikatet vanligvis er aktivt innen 15 minutter.
-- Når sjekken hvert 15. minutt verifiserer et domene, bestiller den domenets sertifikat i samme sjekk.
+- Når en planlagt sjekk verifiserer et domene, bestiller den domenets sertifikat i samme sjekk.
 - Fornyelse skjer automatisk, i god tid før sertifikatet utløper. Hvis DNS-en din ikke svarer et øyeblikk mens et sertifikat fornyes, fortsetter sertifikatet å bli servert og fornyes i et senere forsøk. En mislykket DNS-sjekk fjerner aldri et sertifikat som fortsatt er gyldig.
 
 Et nytt sertifikat serveres innen 15 minutter etter at det er utstedt, fordi sertifikatene så ofte skrives ut til serverne som svarer for domenet ditt. Kolonnen Status sier _vanligvis_ innen 15 minutter: når mange domener venter samtidig, behandles de noen få om gangen.
@@ -273,7 +273,9 @@ Hvis en bestilling mislykkes, sier domenets kolonne Status det, med årsaken på
 
 Hvis du har lastet opp ditt eget sertifikat under **Flere felt**, serverer OneUptime det i stedet, innen 15 minutter etter at du lagret. Last opp erstatningen før det utløper, ved å redigere domenet.
 
-En selvdriftet installasjon uten en Let's Encrypt-kontonøkkel, `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` i Helm-chartet), utsteder ingen gratis sertifikater. Der er et domene i drift så snart CNAME-posten er verifisert, og Status-kolonnen sier det: lever HTTPS via din egen proxy eller lastbalanserer, eller last opp et sertifikat under **Flere felt**.
+Når et domene er i ferd med å slutte å åpnes over HTTPS av en årsak bare prosjektet ditt kan rette, får Prosjekteierne en e-post som nevner domenet, hvorfor, datoen det slutter å virke og siden **Egendefinerte domener**, og Oppsettets helse for prosjektet sier det øverst. Det gjelder et gratis sertifikat som ikke har latt seg fornye på et døgn med under tre uker igjen, en CNAME-post som ikke lenger peker til OneUptime mens sertifikatet fortsatt serveres, eller et sertifikat du lastet opp som utløper innen 30 dager, og igjen innen 7. Hver av dem meldes én gang, i høyst én e-post om dagen. En selvdriftet server sender ingen slik e-post med `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false` (`letsEncrypt.customDomainCertificateEmails: false` i Helm-chartet).
+
+En selvdriftet installasjon utsteder gratis sertifikater når den har en Let's Encrypt-kontonøkkel. Med `PROVISION_SSL=true` (`ssl.provision` i Helm-chartet) lager OneUptime en og tar vare på den. Bak en egen proxy gjør `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` i Helm-chartet) det samme: Egendefinerte domener må da nå selve serveren på port 80 og 443. `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey` i Helm-chartet) setter i stedet en egen nøkkel. Uten noen av disse utsteder den ingen gratis sertifikater. Der er et domene i drift så snart CNAME-posten er verifisert, og Status-kolonnen sier det: lever HTTPS via din egen proxy eller lastbalanserer, eller last opp et sertifikat under **Flere felt**.
 
 ### Utsted et sertifikat på nytt
 
@@ -290,17 +292,19 @@ Den samme knappen, med den samme grensen på 24 timer, finnes på dashbordenes e
 
 ### Slik leser du domenets kolonne Status
 
-Kolonnen **Status** sier hvor langt hvert domene har kommet på vei mot HTTPS, i én av åtte tilstander. Når en bestilling mislyktes, står årsaken på linjen under.
+Kolonnen **Status** sier hvor langt hvert domene har kommet på vei mot HTTPS, i én av ti tilstander. Når en bestilling mislyktes, står årsaken på linjen under.
 
 | Hva kolonnen Status sier | Hva det betyr |
 | --------------------------- | ------------- |
-| Venter på DNS: legg til CNAME-posten. | CNAME-posten er ikke funnet ennå. Åpne **DNS-oppsett** for å se posten, legg den til hos DNS-leverandøren din, og klikk deretter på **Sjekk nå**, eller vent på sjekken hvert 15. minutt. |
+| Venter på DNS: legg til CNAME-posten. | CNAME-posten er ikke funnet ennå. Åpne **DNS-oppsett** for å se posten, legg den til hos DNS-leverandøren din, og klikk deretter på **Sjekk nå**, eller vent på den neste planlagte sjekken. |
 | Utsteder et gratis sertifikat, vanligvis innen 15 minutter. | Posten er verifisert, og sertifikatet bestilles eller skrives ut. Du trenger ikke gjøre noe. |
 | Kunne ikke utstede et gratis sertifikat ennå. Vi fortsetter å prøve. | Posten er verifisert, men bestillingen av sertifikatet mislyktes, av årsaken på linjen under. Rett årsaken, åpne deretter **DNS-oppsett** og klikk på **Sjekk nå** for å bestille på nytt med en gang. |
 | Sertifikatet er utløpt. Vi fortsetter å prøve å fornye det. | Domenets sertifikat er utløpt fordi fornyelsene mislyktes. Åpne **DNS-oppsett** og klikk på **Sjekk nå** for å fornye det med en gang og se hvorfor. |
 | Sertifikat utstedt, fornyes automatisk. | Ferdig. Domenet serverer sertifikatet sitt over HTTPS, og OneUptime fornyer det. |
 | Sertifikat utstedt, men fornyelsen mislyktes. Vi fortsetter å prøve. | Domenet serverer fortsatt et gyldig sertifikat, men den siste fornyelsen mislyktes, av årsaken på linjen under. OneUptime prøver igjen i god tid før sertifikatet utløper. |
 | Bruker det opplastede sertifikatet ditt. | Posten er verifisert, og domenet serveres med sertifikatet du lastet opp. |
+| Det opplastede sertifikatet utløper snart. Last opp et fornyet. | Sertifikatet du lastet opp, utløper innen 30 dager, på datoen på linjen under. Rediger domenet, og lim inn det fornyede sertifikatet før da. Oppsettets helse for prosjektet sier det også. |
+| Det opplastede sertifikatet er utløpt. Last opp et fornyet. | Sertifikatet du lastet opp, utløp på datoen på linjen under, så nettlesere avviser domenet. Rediger domenet, og lim inn det fornyede sertifikatet. |
 | Bekreftet. Bruker HTTPS fra din egen proxy. | På en selvdriftet installasjon uten Let's Encrypt-kontonøkkel er posten verifisert og domenet i drift. HTTPS-en står din egen proxy for, med mindre du laster opp et sertifikat. |
 
 :::details Et domene blir stående på «Venter på DNS» lenge etter at jeg la til posten
@@ -308,7 +312,7 @@ Kolonnen **Status** sier hvor langt hvert domene har kommet på vei mot HTTPS, i
 :::
 
 :::details Kolonnen Status sier at den ikke kunne utstede et gratis sertifikat
-Se etter en CAA-post på domenet ditt som utelater `letsencrypt.org`, og sjekk på en egendriftet installasjon at serveren din svarer på port 80. Rett årsaken, og klikk deretter på **Sjekk nå** i **DNS-oppsett** for å bestille på nytt.
+Status-kolonnen gir Let's Encrypts egen årsak og hva du kan gjøre med den: ofte en CAA-post på domenet ditt som utelater `letsencrypt.org`, eller, på en egendriftet installasjon, en server som ikke svarer på port 80. Rett årsaken, og klikk deretter på **Sjekk nå** i **DNS-oppsett** for å bestille på nytt.
 :::
 
 ### Hvem som kan sjekke og utstede på nytt

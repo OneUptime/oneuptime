@@ -12,15 +12,17 @@ import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 /*
  * "NOTIFIED VIA" ON AN ON-CALL RUN'S EXECUTION TIMELINE: the channels each
  * step's page went out to its person by, as the step keeps them
- * (notificationChannels). The person's own notifications say the same, but
- * only that person can read them; whoever reviews the run can read this.
- * How the person answered stays in the record's feed, which says it.
+ * (notificationChannels) - each once its provider took the notification,
+ * so never one still being sent, or one that could not be sent (#13776).
+ * The person's own notifications say the same, but only that person can
+ * read them; whoever reviews the run can read this. How the person
+ * answered stays in the record's feed, which says it.
  */
 export const NOTIFIED_VIA_TITLE: string = translationKey("Notified Via");
 
 /*
- * Each channel by the name the feed's sentence gives it ("paged Nitin via
- * phone call"). Not the run's chat message's shorter "call" and "push":
+ * Each channel by the name the feed's sentence gives it ("is paging Nitin
+ * via phone call"). Not the run's chat message's shorter "call" and "push":
  * alone on a label, those read as something else in several languages.
  */
 export const NOTIFIED_VIA_CHANNEL_LABELS: Record<OnCallPageChannel, string> = {
@@ -57,8 +59,9 @@ export const NOTIFIED_VIA_CHANNEL_ICONS: Record<OnCallPageChannel, IconProp> = {
 
 /*
  * The channels a step kept, in the order the run's message lists them:
- * none for a step that reached nobody, and for one written before steps
- * kept their channels - that it reached nobody is not known.
+ * none for a step that reached nobody, or none of whose notifications has
+ * gone out yet, and for one written before steps kept their channels -
+ * that it reached nobody is not known.
  */
 export const getNotifiedViaChannels: (
   value: unknown,

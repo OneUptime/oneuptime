@@ -120,6 +120,8 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
   const previewTimerRef: React.MutableRefObject<ReturnType<
     typeof setTimeout
   > | null> = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Monotonic sequence token to discard superseded async preview starts.
+  const previewSeqRef: React.MutableRefObject<number> = useRef<number>(0);
 
   // Read whenever a change starts, so two quick taps cannot both save.
   const isSavingRef: React.MutableRefObject<boolean> = useRef<boolean>(false);
@@ -151,6 +153,7 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
 
   const clearPreview: () => Promise<void> =
     useCallback(async (): Promise<void> => {
+      previewSeqRef.current += 1;
       if (previewTimerRef.current) {
         clearTimeout(previewTimerRef.current);
         previewTimerRef.current = null;
@@ -357,6 +360,8 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
       async (soundToPlay: CriticalAlertSoundIdValue): Promise<void> => {
         // One preview at a time: a new one replaces whatever is playing.
         await clearPreview();
+        const sequence: number = previewSeqRef.current + 1;
+        previewSeqRef.current = sequence;
 
         const option: CriticalAlertSoundOption =
           getCriticalAlertSoundOption(soundToPlay);
@@ -364,7 +369,7 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
         try {
           const identifier: string = await previewCriticalAlertSound(option.id);
 
-          if (!isMountedRef.current) {
+          if (!isMountedRef.current || previewSeqRef.current !== sequence) {
             await stopCriticalAlertSoundPreview(identifier);
             return;
           }
@@ -375,10 +380,16 @@ export function useCriticalAlertSound(): CriticalAlertSoundState {
 
           // Over when the sound is: the notification goes with it.
           previewTimerRef.current = setTimeout((): void => {
+            if (previewSeqRef.current !== sequence) {
+              return;
+            }
             previewTimerRef.current = null;
             void stopPreview();
           }, option.previewSeconds * 1000);
         } catch (previewError: unknown) {
+          if (previewSeqRef.current !== sequence) {
+            return;
+          }
           logger.warn(
             "[CriticalAlerts] Could not play the alarm sound preview:",
             previewError,

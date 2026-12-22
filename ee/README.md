@@ -34,7 +34,7 @@ covered in [CONTRIBUTING](../.github/CONTRIBUTING.md#licensing-of-contributions)
 
 | Path | What it is |
 | --- | --- |
-| `Server/Index.ts` | The enterprise server module (the default export), assembled from one module per area, in order: License, Identity, TeamCompliance, AuditLog, LicenseServer, AdminHealth, Workers, WhiteLabel, Marketplace, AuditLogExport, Billing, CloudMarketplace. It implements `EnterpriseServerModule` from `packages/Common/Server/Enterprise/EnterpriseServerModule.ts`. |
+| `Server/Index.ts` | The enterprise server module (the default export), assembled from one module per area, in order: License, Identity, TeamCompliance, AuditLog, LicenseServer, AdminHealth, Workers, WhiteLabel, Marketplace, AuditLogExport, Backup, CustomNotificationChannels, SessionLength, HelpAndSupport, Billing, CloudMarketplace. It implements `EnterpriseServerModule` from `packages/Common/Server/Enterprise/EnterpriseServerModule.ts`. |
 | `Server/Identity/` | SCIM provisioning for projects and status pages. Route paths are byte-identical to the Community Edition paths they replaced, because customer identity providers have them configured. Every route starts with a license gate (`Middleware/LicensedFeatureGate.ts`, SCIM only), so it refuses while SCIM is not active. Single sign-on (SAML, OIDC, global SSO and "Require SSO to sign in") is not here: it is core, Apache-2.0, in `packages/App/FeatureSet/Identity`, and served in every edition. |
 | `Server/TeamCompliance/` | Team compliance settings and the compliance status route. |
 | `Server/AuditLog/` | The audit-log recorder behind `EnterpriseEdition.getAuditLogRecorder()`: the changes core reports, and people's sessions (sign-ins, sign-outs, timeouts and revocations, filed in every project of the person's; `AuditLogSessionEntries.ts` says what each entry holds). Its one job, `Jobs/EndSessionsThatRanOut.ts` (every five minutes), ends the sessions that ran out so their timeouts are recorded within minutes. |
@@ -46,10 +46,12 @@ covered in [CONTRIBUTING](../.github/CONTRIBUTING.md#licensing-of-contributions)
 | `Server/Marketplace/` | Billing of installations bought on a cloud marketplace: the `EnterpriseMarketplace:ReportUsage` job (`Jobs/`), the hourly billing state machine (`MarketplaceBilling.ts`), the run that drives it (`MarketplaceUsageRun.ts`) and its store. See [Cloud marketplace installations](#cloud-marketplace-installations). |
 | `Server/Workers/` | Enterprise cron jobs (PostgreSQL and Valkey/Redis health evaluation) and the probes they read: `InstanceHealth/PostgresHealth.ts` and the counter deltas in `InstanceHealth/RedisHealth.ts`. The Redis INFO read stays in core, because the admin health API uses it too. |
 | `Server/CustomNotificationChannels/` | Custom notification channels: the sender core hands every request for a channel to (`CustomChannelSender.ts`, served at `/api/notification/custom-channel/send` by `API/CustomChannelSendAPI.ts`), and the job that adds a channel paging everyone to everybody's on-call rules (`Jobs/AddCustomChannelToEveryonesRules.ts`). The `CustomNotificationChannel` model, its migrations, `CustomNotificationChannelService`, the payload (`packages/Common/Types/CustomNotificationChannel/`), the signed request and its retries (`packages/App/FeatureSet/Notification/Utils/SignedWebhookPost.ts`, shared with the Community Edition's SMS and call gateway), the action links and every place a channel is read stay in core, which asks `packages/Common/Server/Utils/Notification/CustomChannelEdition.ts` before anything reaches a channel. |
+| `Server/HelpAndSupport/` | Help and Support customisation (`EnterpriseFeature.HelpAndSupport`): the cached provider (`HelpAndSupportProvider.ts`), the first-boot configuration seeder (`HelpAndSupportSeeding.ts`, from `HELP_AND_SUPPORT_*` / Helm `helpAndSupport.*`), and the `/global-config/help-and-support` + `/global-config/help-and-support/links` routes (`API/HelpAndSupportAPI.ts`). `GlobalConfig.helpAndSupport`, its migration, pure types (`packages/Common/Types/HelpAndSupport/`) and the thin core facade (`packages/Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings.ts`) stay in core, which returns OneUptime's defaults on Community Edition or when the license lapses. |
 | `Server/Billing/` | OneUptime Cloud's card billing: the Stripe client core's `BillingService` hands every payment-provider call to, and the subscription and metered plan jobs. Only with billing on. See [OneUptime Cloud billing](#oneuptime-cloud-billing). |
 | `Server/CloudMarketplace/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace and Vercel Marketplace (its Google Cloud Marketplace integration is built but not listed): routes, purchases, the hourly usage report and the jobs. Only with billing on. See [OneUptime Cloud billing](#oneuptime-cloud-billing). |
-| `Dashboard/`, `AdminDashboard/` | The Enterprise UI plugins for the two frontends, each assembled from per-area `Plugins.ts(x)` files. `Dashboard/TelemetryRetention/` holds the retention override cards (retention by telemetry type on Settings > Telemetry, and the retention cards of every service and resource Settings page) and the form and summary they share. `Dashboard/Identity/` holds the SCIM screens, their license banner and the one read-only incident action (**Reset Bearer Token**); its license-mode hooks are also used by `Dashboard/AuditLogs/` and `Dashboard/AuditLogExport/`. `Dashboard/AuditLogExport/` holds Settings > Audit Logs > Export (a project's exports), and its table, form and test are shared with `AdminDashboard/AuditLogExport/`, Settings > Audit Log Export (the instance's exports). `Dashboard/CustomRoles/` holds the custom role screens (Teams > Settings > Roles, a role's page, and the custom roles of a team and of an API key), `Dashboard/IpAllowlists/` the IP allowlist card that status pages, public dashboards and forms share, `Dashboard/StatusPageAccessControls/` a status page's reader session limit and subscriber restrictions, and `Dashboard/StatusPageBranding/` its Powered by OneUptime switch; `Dashboard/EnterpriseSettings/` holds the license notice those four show. Core keeps a shell for each (the Roles pages, `IpAllowlistSettings`, `StatusPageSessionLengthSettings`, `SubscriberRestrictionsSettings`, `StatusPagePoweredBySettings`, `TeamCustomRolesSettings`, `ApiKeyCustomRolesSettings`), which draws the upsell and, while a record still holds the setting, a card with the one move every edition allows: removing it. One area is shared across the frontends by relative import: the license details (`AdminDashboard/License/LicenseDetails.tsx`, also used by the Dashboard). `AdminDashboard/WhiteLabel/` holds Settings > White Label, and `AdminDashboard/CustomChannels/` Settings > Notifications > Custom Channels (its menu entry is drawn through `SettingsNotificationSideMenuItems`, at the end of the folded Notifications section, rather than `SettingsSideMenuItems`, which draws Basic's). |
+| `Dashboard/`, `AdminDashboard/` | The Enterprise UI plugins for the two frontends, each assembled from per-area `Plugins.ts(x)` files. `Dashboard/TelemetryRetention/` holds the retention override cards (retention by telemetry type on Settings > Telemetry, and the retention cards of every service and resource Settings page) and the form and summary they share. `Dashboard/Identity/` holds the SCIM screens, their license banner and the one read-only incident action (**Reset Bearer Token**); its license-mode hooks are also used by `Dashboard/AuditLogs/` and `Dashboard/AuditLogExport/`. `Dashboard/AuditLogExport/` holds Settings > Audit Logs > Export (a project's exports), and its table, form and test are shared with `AdminDashboard/AuditLogExport/`, Settings > Audit Log Export (the instance's exports). `Dashboard/CustomRoles/` holds the custom role screens (Teams > Settings > Roles, a role's page, and the custom roles of a team and of an API key), `Dashboard/IpAllowlists/` the IP allowlist card that status pages, public dashboards and forms share, `Dashboard/StatusPageAccessControls/` a status page's reader session limit and subscriber restrictions, and `Dashboard/StatusPageBranding/` its Powered by OneUptime switch; `Dashboard/EnterpriseSettings/` holds the license notice those four show. Core keeps a shell for each (the Roles pages, `IpAllowlistSettings`, `StatusPageSessionLengthSettings`, `SubscriberRestrictionsSettings`, `StatusPagePoweredBySettings`, `TeamCustomRolesSettings`, `ApiKeyCustomRolesSettings`), which draws the upsell and, while a record still holds the setting, a card with the one move every edition allows: removing it. One area is shared across the frontends by relative import: the license details (`AdminDashboard/License/LicenseDetails.tsx`, also used by the Dashboard). `AdminDashboard/WhiteLabel/` holds Settings > White Label, `AdminDashboard/HelpAndSupport/` holds Settings > Help and Support, and `AdminDashboard/CustomChannels/` Settings > Notifications > Custom Channels (its menu entry is drawn through `SettingsNotificationSideMenuItems`, at the end of the folded Notifications section, rather than `SettingsSideMenuItems`, which draws Basic's). |
 | `Scripts/` | Operator scripts, such as `GenerateLicenseSigningKey.ts`. |
+| `Rust/` | The Rust release's port of `Server/` (#13706): the `ou-ee` crate, in a Cargo workspace of its own. See [The Rust port](#the-rust-port). |
 | `Tests/Server`, `Tests/UI` | The two jest projects in `jest.config.js`. |
 
 Models, migrations, CRUD services, the audit-log table, the license columns
@@ -164,7 +166,10 @@ load creates an import cycle that crashes the Enterprise bundle.
   `packages/Common/Server/Utils/StatusPage/StatusPagePoweredBy.ts`) and
   whether anything reaches a custom notification channel
   (`CustomNotificationChannels`, read through
-  `packages/Common/Server/Utils/Notification/CustomChannelEdition.ts`). Core reads
+  `packages/Common/Server/Utils/Notification/CustomChannelEdition.ts`), and
+  whether custom Help and Support links and copy apply (`HelpAndSupport`, read
+  through `EnterpriseEdition.getHelpAndSupportSettings()` and
+  `ProductFeedbackService`). Core reads
   the SCIM team locks through
   `packages/Common/Server/Utils/EditionEnforcement.ts`.
 - `EnterpriseEdition.isFeatureAvailable(feature)` and
@@ -208,6 +213,11 @@ what `isFeatureAvailableSync` treats as unavailable. Then:
 - **Custom channels stop.** Nothing is sent to a custom notification
   channel, and none is offered or counted (readiness, the fallback). The
   channels and the on-call rules that use them are kept.
+- **Help and Support returns to OneUptime's defaults.** Every link, address,
+  feedback destination, mobile app prompt and sign-in message reverts to
+  OneUptime's default, and `POST /api/global-config/help-and-support` answers
+  402. Saved settings are kept and apply again as soon as a license is
+  activated.
 - Enterprise configuration becomes read-only (`isFeatureAvailable`). For the
   retention overrides, which are columns of core models
   (`EnterpriseEdition.getEnterpriseColumnsForTableName`), that means a write
@@ -262,7 +272,7 @@ feature list must keep `sso` while those releases are supported.
 ## Working on `ee/`
 
 `ee/` has its own `package.json`, on the same jest major as `packages/Common`
-(28 today; `Tests/Server/ModuleShape.test.ts` checks they match). It links
+(29 today; `Tests/Server/ModuleShape.test.ts` checks they match). It links
 `packages/Common` and `packages/App` with `file:` dependencies, so install those
 two packages first:
 
@@ -287,6 +297,11 @@ npm run compile           # tsc for the server, then the Dashboard and Admin Das
   a project without a word (`Tests/Server/JestConfig.test.ts` fails on it).
   Give one slow test more time with `test(name, fn, timeoutInMs)`, or a whole
   run with `--testTimeout`.
+- `npm test` runs three jest workers with a 4 GB heap each, and jest restarts
+  a worker after a test file once its heap is past 2 GiB
+  (`workerIdleMemoryLimit`, a global option too, so it sits at the top level
+  of `jest.config.js`): a worker otherwise keeps what every file it ran left
+  behind, and on jest 28 one ran out of its 4 GB (#13510).
 - Core CI jobs run with `ee/` deleted, so core tests must never depend on it.
   Tests for code in `ee/` live in `ee/Tests`.
 - For the same reason a core guard that scans the repository's files never
@@ -304,6 +319,26 @@ npm run compile           # tsc for the server, then the Dashboard and Admin Das
   pin every test exercises the OneUptime Cloud path. The helpers are in
   `packages/Common/Tests/Server/Enterprise/` (`FakeEnterpriseModule.ts`,
   `TestBillingFlag.ts`).
+
+### The Rust port
+
+`Rust/` holds the Rust release's port of `Server/`, under this directory's
+license like the rest of `ee/`: its crate's `Cargo.toml` names `LICENSE` as
+its `license-file`, as `package.json` does. `Rust/` is a Cargo workspace of
+its own, with its own `Cargo.lock` and `deny.toml`, and depends on the
+Community Edition's crates in `rust/crates` by path, as `package.json` links
+Common and App. Nothing in `rust/` depends on it, so a Community Edition
+build of `rust/` never needs `ee/`. No binary mounts it yet.
+
+```bash
+cd ee/Rust
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo deny check bans licenses sources
+cargo nextest run --workspace   # with the OU_TEST_* datastores rust/crates/ou-testkit reads
+```
+
+The `ee-lint` and `ee-test` jobs of `.github/workflows/rust.yml` run these,
+and hold the crate's source to full line coverage.
 
 ### Running the Enterprise Edition from a checkout
 
@@ -470,7 +505,7 @@ switches all of it off: no route, no job, no Stripe client.
 
 | Path | What it is |
 | --- | --- |
-| `Server/Billing/` | The Stripe client (`StripeBillingProvider.ts`): customers, subscriptions, plan changes, trials, payment methods, invoices and the invoice webhook. The jobs that keep projects in step with it (`Jobs/`): `PaymentProvider:CheckSubscriptionStatus`, `PaymentProvider:PopulatePlanNameInProject`, `PaymentProvider:UpdateTeamMembersIfNull` (seat counts), `PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue` and `MeteredPlan:ReportTelemetryMeteredPlan` (metered usage). `stripe` is ee's runtime dependency (`package.json`). |
+| `Server/Billing/` | The Stripe client (`StripeBillingProvider.ts`): customers, subscriptions, plan changes, trials, payment methods, invoices and the webhook, which keeps each project's subscription statuses in step with Stripe's events (`SubscriptionStatusSync.ts`). The jobs that keep projects in step with it (`Jobs/`): `PaymentProvider:CheckSubscriptionStatus` (reconciles every subscription's status from Stripe's list of them, a hundred a call, in a daily pass that the job's hourly runs carry on until it is done: `SubscriptionStatusReconciliation.ts`), `PaymentProvider:PopulatePlanNameInProject`, `PaymentProvider:UpdateTeamMembersIfNull` (seat counts), `PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue` and `MeteredPlan:ReportTelemetryMeteredPlan` (metered usage: a daily pass over every project that the job's hourly runs carry on until it is done, kept in Valkey by `MeteredReportPass.ts`). `stripe` is ee's runtime dependency (`package.json`). |
 | `Server/CloudMarketplace/` | OneUptime Cloud sold on AWS Marketplace, Microsoft Marketplace and Vercel Marketplace (its Google Cloud Marketplace integration is built but not listed): each marketplace's client, adapter and inbound handling (`AWS/`, `Azure/`, `GoogleCloud/`, `Vercel/`), the routes (`API/`: landing pages, webhooks, the purchase page's routes, the provider API Vercel calls and sign-in from Vercel), what records, claims, links and unlinks a purchase (`MarketplacePurchases.ts`), the hourly usage report, and the `Marketplace:ReportUsage`, `Marketplace:SyncPurchases` and `Marketplace:VercelBilling` jobs (`Jobs/`). The guides are [RELEASING.md](../packages/Common/Server/Utils/Marketplace/RELEASING.md) and [VERCEL_RELEASING.md](../packages/Common/Server/Utils/Marketplace/VERCEL_RELEASING.md). |
 
 Core never imports them. It asks `EnterpriseEdition`, whose getters answer

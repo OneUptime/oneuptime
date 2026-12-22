@@ -1,4 +1,4 @@
-import Markdown, { MarkdownContentType } from "../../Server/Types/Markdown";
+import { marked } from "marked";
 import { replaceHtmlMarkup } from "../../Types/HtmlMarkup";
 import { ParagraphDirection } from "./BidiLayout";
 import { decodeHtmlEntities } from "./HtmlText";
@@ -298,10 +298,7 @@ export const getDocsPageArrows: (
   markdown: string,
   direction: ParagraphDirection,
 ): Promise<DocsPageArrows> => {
-  const html: string = await Markdown.convertToHTML(
-    markdown,
-    MarkdownContentType.Docs,
-  );
+  const html: string = await marked.parse(markdown, { gfm: true });
   const drawn: Array<{
     block: string;
     arrow: string;

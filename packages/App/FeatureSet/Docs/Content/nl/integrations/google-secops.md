@@ -309,7 +309,7 @@ Er is een poll geprobeerd en daarin ging iets mis, een poll kon zijn hele venste
 :::
 
 :::details Last Error citeert `Unknown name "pageSize": Cannot bind query parameter`
-De melding luidt `Google SecOps alerts fetch failed (HTTP 400)` en wijst een niet-ondersteunde verzoekparameter bij de waarschuwingsweergave aan. Upstream **13.0.0** heeft bij dat eindpunt `pageSize` al vervangen door `alertListOptions.maxReturnedAlerts`. Controleer de werkelijke app- en worker-images, ook eigen builds en apart gedeployde workers, als deze fout nog verschijnt. De sleutel van het serviceaccount vervangen corrigeert geen niet-ondersteunde queryparameter. Een geslaagde OAuth-tokenuitwisseling bevestigt dat de referentie is geaccepteerd; de weigering van de parameter alleen bewijst geen authenticatie of autorisatie.
+De foutmelding luidt `Google SecOps alerts fetch failed (HTTP 400)` en wijst een niet-ondersteunde verzoekparameter bij de waarschuwingsweergave aan. Upstream **13.0.0** heeft bij dat eindpunt `pageSize` al vervangen door `alertListOptions.maxReturnedAlerts`. Controleer de werkelijke app- en worker-images, ook eigen builds en apart gedeployde workers, als deze fout nog verschijnt. De sleutel van het serviceaccount vervangen corrigeert geen niet-ondersteunde queryparameter. Een geslaagde OAuth-tokenuitwisseling bevestigt dat de referentie is geaccepteerd; de weigering van de parameter alleen bewijst geen authenticatie of autorisatie.
 :::
 
 ### Een waarschuwingsverzoek geeft nog steeds `400 INVALID_ARGUMENT` terug

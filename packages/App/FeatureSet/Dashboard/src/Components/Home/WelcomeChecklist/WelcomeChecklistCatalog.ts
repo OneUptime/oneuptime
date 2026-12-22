@@ -457,12 +457,17 @@ export const WELCOME_STEPS: ReadonlyArray<WelcomeStepEntry> = [
     step: WelcomeStep.Infrastructure,
     title: translationKey("Connect a server or cluster"),
     description: translationKey(
-      "Install the agent on a server, or connect Kubernetes or a cloud account. Done when its first metrics arrive.",
+      "Install the agent on a server, or connect Kubernetes, Docker, or a cloud account. Done when its first metrics arrive.",
     ),
     icon: IconProp.ServerStack,
     iconBackgroundClassName: "bg-cyan-50 ring-1 ring-inset ring-cyan-200",
     iconColorClassName: "text-cyan-600",
     pageMap: PageMap.HOSTS,
+    /*
+     * The guided setup (#11670): pick Server/Host, Kubernetes, Cloud, or
+     * Docker, follow its connect guide, and verify first data arrived.
+     */
+    guidedSetupPage: PageMap.INFRASTRUCTURE_GUIDED_SETUP,
   },
   {
     step: WelcomeStep.Telemetry,

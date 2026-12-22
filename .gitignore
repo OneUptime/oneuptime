@@ -16,15 +16,27 @@ node_modules
 **/public/assets/monaco/
 
 # Tailwind, copied from Common/Server/Static/Vendor at build time, and the
-# reading direction config (Common/UI/Styles/TailwindReadingDirection.js)
+# reading direction config (Common/UI/Styles/TailwindReadingDirection.js),
+# each with the brotli and gzip a production build writes beside it
+# (Common/UI/esbuild-precompress.js)
 **/public/assets/js/tailwind-3.4.5.js
+**/public/assets/js/tailwind-3.4.5.js.br
+**/public/assets/js/tailwind-3.4.5.js.gz
 **/public/assets/js/tailwind-reading-direction.js
+**/public/assets/js/tailwind-reading-direction.js.br
+**/public/assets/js/tailwind-reading-direction.js.gz
 
 # mermaid for the docs and the blog, built by Common/Scripts/build-mermaid-browser.js
 packages/Common/build/mermaid-browser*/
 
 # What npm publishes as @oneuptime/common, built by Common/Scripts/NpmPackage/BuildNpmPackage.js
 packages/Common/build/npm/
+
+# The OpenAPI spec the App image builds (Common/Server/Utils/OpenAPISpecPrebuild.ts)
+packages/Common/build/openapi-spec/
+
+# The schema migrations' names the App and ingress images write (Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.ts)
+packages/Common/build/schema-migrations/
 
 .idea
 # testing
@@ -118,13 +130,28 @@ secret.env
 # package's image from it (Scripts/CrossplaneProvider/Tests/StaticFiles.test.ts
 # fails if it is ever ignored again).
 !Scripts/CrossplaneProvider/StaticFiles/Dockerfile
+# Rust workspace build artifacts (keep out of git and filesystem-walking tests):
+# the Community Edition's workspace and the Enterprise Edition's.
+rust/target/
+ee/Rust/target/
 # The resources Scripts/IronBank/fetch_resources.sh downloads into a project:
 # Iron Bank's pipeline downloads its own copies, and Repo1 never holds them.
 IronBank/**/*.deb
 config.env
 config.env.tmp
 config.env.temp
+# What npm run doctor -- --fix, npm run update and npm run upgrade-postgres keep of config.env, and a write one did not finish (Scripts/Install/WriteConfig.js).
+config.env.bak-*
+config.env.tmp-*
+# What npm run rotate-encryption-secret keeps of config.env: every key it held (Scripts/Install/RotateEncryptionSecret.js).
+config.env.before-*
+# What npm run export-helm-values writes: the chart's values, config.env's keys in them (Scripts/Install/ExportHelmValues.js).
+oneuptime-values.yaml
 logs.txt
+# What npm run doctor -- --bundle and diagnose.sh --bundle write: logs and settings, never to commit (#12797).
+oneuptime-support-*.tar.gz
+# The release npm start last started (Scripts/Install/RunningVersion.js).
+/.oneuptime/
 
 */Cert.crt
 */Key.key
@@ -166,8 +193,14 @@ Certs/ServerCerts/*.crt
 Certs/ServerCerts/*.key
 
 Backups/*.backup
+# A dump backup.sh is still writing, and the ClickHouse exports beside them.
+Backups/*.backup.partial
+Backups/clickhouse-*/
 Backups/*.sql
 Backups/*.tar
+# What the nightly backup npm start schedules did (backup.sh --scheduled).
+Backups/backup.log
+Backups/backup.log.1
 
 .env
 
@@ -217,6 +250,10 @@ terraform-provider-example/**
 # MCP Server
 MCP/build/
 MCP/.env
+
+# The MCP tool schemas `oneuptime generate mcp` writes: ou-mcp builds the
+# same catalog from ou-schema-ir when it starts, so nothing reads a copy.
+mcp-tools.json
 MCP/node_modules 
 Dashboard/public/sw.js
 packages/App/Dashboard/public/sw.js
@@ -247,6 +284,7 @@ eval-corpus.json
 eval-replays.json
 ai-benchmark-results.json
 ai-data-security-eval-results.json
+ai-fast-model-eval-results.json
 ask-ai-eval-results.json
 code-agent-benchmark-results.json
 

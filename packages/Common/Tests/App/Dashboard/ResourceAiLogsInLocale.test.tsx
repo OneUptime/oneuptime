@@ -752,7 +752,7 @@ describe("an AWS account's AI Logs page in the reader's language", () => {
       openLogsPage();
 
       const heading: HTMLElement = await findTestId("ai-logs-page-heading");
-      expect(heading).toHaveTextContent(wordingIn(code, "AI Logs"));
+      expect(heading).toHaveTextContent(wordingIn(code, "AI Activity"));
       expect(heading).toHaveTextContent(
         filledIn(
           code,

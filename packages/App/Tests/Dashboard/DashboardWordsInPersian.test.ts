@@ -27,6 +27,7 @@ import { getAllVMwareAlertTemplates } from "Common/Types/Monitor/VMwareAlertTemp
 import { getAllXcpNgAlertTemplates } from "Common/Types/Monitor/XcpNgAlertTemplates";
 import { getAllXcpNgEventAlertTemplates } from "Common/Types/Monitor/XcpNgEventAlertTemplates";
 import { isEnglishCopy } from "../../FeatureSet/Docs/Utils/Translations";
+import { writtenText } from "../FeatureSet/Docs/DocsContentSupport";
 
 /*
  * THE DASHBOARD, IN PERSIAN (#7089).
@@ -303,7 +304,7 @@ describe("what the Dashboard draws, in Persian", () => {
       "Team Audit Logs",
       "Add notification method",
       "Storage Array Label Rules",
-      "Re-sync Autopay",
+      "Set as Default",
       "Exception spike",
       "Health Rollup",
       "{{count}} requests per minute",
@@ -897,7 +898,7 @@ describe("the titles every resource repeats, worded alike", () => {
 
   test("its label rules are قواعد برچسب, and its owner rules قواعد مالکیت", () => {
     const labelRules: Array<[string, string, string]> = titled(
-      /^[A-Z][\w ]* Label Rules$/,
+      /^(?!Matched via )[A-Z][\w ]* Label Rules$/,
     );
     const ownerRules: Array<[string, string, string]> = titled(
       /^(?!Open )[A-Z][\w ]* Owner Rules$/,
@@ -1227,10 +1228,17 @@ function docsProseOf(line: string, names: ReadonlyArray<string>): string {
     .replace(DOCS_IDENTIFIER, " ");
 }
 
-// Every Persian page, by its path under Content/fa, with its markdown.
+/*
+ * Every Persian page, by its path under Content/fa, with its markdown: the
+ * settings reference's opening only, as its rows are the list of settings,
+ * written in English in every language by npm run generate-settings.
+ */
 const DOCS_PAGES: Array<[string, string]> = markdownFilesIn(DOCS).map(
   (file: string): [string, string] => {
-    return [path.relative(DOCS, file), fs.readFileSync(file, "utf8")];
+    return [
+      path.relative(DOCS, file),
+      writtenText(fs.readFileSync(file, "utf8")),
+    ];
   },
 );
 
@@ -1560,6 +1568,14 @@ describe("a cloud's zones and recordsets, in Persian words", () => {
     {
       name: "Zone Resources",
       why: "a section of Cloudflare's API token form, as Cloudflare draws it",
+    },
+    {
+      name: "Zone > Zone > Read",
+      why: "a Cloudflare API token permission, as Cloudflare's token form names it",
+    },
+    {
+      name: "Zone > DNS > Edit",
+      why: "a Cloudflare API token permission, as Cloudflare's token form names it",
     },
     {
       name: "List the zones",
@@ -2174,16 +2190,20 @@ describe("OpenStack's load balancers, floating IPs, pools and shares, in Persian
       "12: pool",
     ]);
 
-    // A copy the docs serve in English says one, and is not read.
-    const copy: string = "self-hosted/hardening.md";
+    /*
+     * A copy the docs serve in English says one, and is not read. No Persian
+     * page is such a copy any more (#13406 translated the last four), so the
+     * English Hardening Guide stands in for one.
+     */
+    const englishCopy: string = englishPageOf("self-hosted/hardening.md");
 
-    expect(isEnglishCopy(englishPageOf(copy), persianPage(copy))).toBe(true);
-    expect(latinNounsOnPage(persianPage(copy)).length).toBeGreaterThan(0);
+    expect(isEnglishCopy(englishCopy, englishCopy)).toBe(true);
+    expect(latinNounsOnPage(englishCopy).length).toBeGreaterThan(0);
     expect(
-      PERSIAN_PAGES.map(([page]: [string, string]): string => {
-        return page;
+      PERSIAN_PAGES.filter(([page, markdown]: [string, string]): boolean => {
+        return isEnglishCopy(englishPageOf(page), markdown);
       }),
-    ).not.toContain(copy);
+    ).toEqual([]);
   });
 
   /*

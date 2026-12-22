@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Produkt på markedspladsen | Ikke offentligt endnu: [kontakt os](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Ikke offentligt endnu: [kontakt os](https://oneuptime.com/enterprise/demo) |
+| Produkt på markedspladsen | [OneUptime Enterprise](https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | Kører på | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | Du installerer det med | Helm, fra produktets registry | Azure-portalen | Google Cloud-konsollen |
 | OneUptime rapporterer med | IAM-rollen på dets Kubernetes-tjenestekonto | Den administrerede identitet, Azure giver installationen | Den rapporteringshemmelighed, Google Cloud Marketplace opretter til udrulningen |
@@ -102,7 +102,13 @@ OneUptime starter med at migrere sin database, hvilket tager et par minutter på
 kubectl get service --namespace <namespace>
 ```
 
-Den tjeneste, hvis navn ender på `-nginx`, har en `EXTERNAL-IP`: Opret en DNS-post for dit domænenavn, der peger på den. Åbn domænenavnet, og tilmeld dig. Den første konto på en ny installation bliver dens masteradministrator, som kan åbne Admin-dashboardet på `/admin`.
+Den tjeneste, hvis navn ender på `-nginx`, har en `EXTERNAL-IP`: Opret en DNS-post for dit domænenavn, der peger på den. Den første konto på en ny installation bliver dens masteradministrator, som kan åbne Admin-dashboardet på `/admin`. Kun det tilmeldingslink, der indeholder installationens opsætningstoken, kan oprette den. Dette udskriver linket med det navn, du gav installationen, i stedet for `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Åbn det, og tilmeld dig.
 
 Inden for en time viser udgavemærket Enterprise Edition, licenseret gennem din markedsplads. Masteradministratorer ser udgavemærket i headeren på Admin-dashboardet og i bunden af Dashboardet.
 

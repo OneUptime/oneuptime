@@ -58,14 +58,14 @@ Open **Alerts** from the **Products** menu in the top bar. The alerts list is at
 | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Alerts**    | **All Alerts** and **Active Alerts**, whose red badge counts the alerts that are not resolved yet.                          |
 | **Episodes** | **All Episodes** and **Active Episodes**: related alerts grouped into one problem to work on. |
-| **AI**        | **Insights**, **Logs** and **Settings**: what OneUptime AI learned from your alerts, everything it did, and what it may do. |
-| **Workspace** | **Slack**, **Microsoft Teams** and **Mattermost**, whichever the project has connected, or **Connect a workspace** when it has none. |
-| **Rules**     | **Grouping Rules**, **On-Call Rules**, **Incident Rules**, **Owner Rules**, **Runbook Rules**, **Privacy Rules**, **Label Rules**, **Reminder Rules**, **Audit Logs**. |
-| **Settings**  | **Alert State**, **Alert Severity**, **Note Templates**, **Custom Fields**, **Measurements**, **Episode Membership**, **Numbering**, **Data Retention**.                |
+| **AI**        | **Insights**, **Activity** and **Settings**: what OneUptime AI learned from your alerts, everything it did, and what it may do. |
+| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost** and **Matrix**, whichever the project has connected, or **Connect a workspace** when it has none. |
+| **Rules**     | **All Rules**, **Grouping Rules**, **On-Call Rules**, **Incident Rules**, **Owner Rules**, **Runbook Rules**, **Privacy Rules**, **Label Rules**, **Reminder Rules**, **Audit Logs**. |
+| **Settings**  | **States & Severities**, **Templates & Fields**, **Numbering**, **Data Retention**. |
 
 **Alerts** and **Episodes** are open; **AI**, **Workspace**, **Rules**, **Settings** and **Developer** start folded, and a section opens by itself when you are on one of its pages. Alert configuration lives here, not in **Project Settings**.
 
-The list shows **Alert Number**, **Title**, **State**, **Severity**, **Affected Resources** (the alert's monitor first), **Created**, **Duration**, **Labels** and **Owners**. Select alerts to act on several at once: **Acknowledge**, **Resolve**, **Change State**, **Change Severity**, **Assign to Me**, **Add Owner**, **Remove Owner**, **Add Labels**, **Remove Labels**, **Link to Incident**, **Declare Incident** or delete them.
+The list shows **Alert Number**, **Title**, **State**, **Severity**, **Affected Resources** (linked infrastructure or services, or the alert's monitor if none are linked), **Created**, **Resolved** (when it was resolved, off until you turn it on under **Columns** in the list's **⋯** menu), **Duration**, **Episode**, **Labels** and **Owners**. Select alerts to act on several at once: **Acknowledge**, **Resolve**, **Change State**, **Change Severity**, **Assign to Me**, **Add Owner**, **Remove Owner**, **Add Labels**, **Remove Labels**, **Link to Incident**, **Declare Incident** or delete them.
 
 Each alert's **⋯** menu, at the end of its row, does the same for that alert alone: **Acknowledge** and **Resolve** while the alert can make that move, **Change State**, **Change Severity**, **Assign to Me** until you own it, and **Add Owner** to hand it to someone else.
 
@@ -98,13 +98,15 @@ The moment an alert is created, OneUptime works through these steps, in this ord
 1. **It gets a number and a state.** The alert number comes from a per-project counter, shown with your prefix (`ALT-42`). The alert starts in your created state unless the form, the API, a workflow or Ask AI picked another.
 2. **Privacy rules run first**, so everything after them sees whether the alert is private.
 3. **Owners and labels are added**: the ones the monitor's criteria or the request names, then those of matching owner and label rules.
-4. **The feed and your chat tools hear of it.** An **Alert Created** entry is written to the **Alert Feed**, as its first entry, and the channels your Slack and Microsoft Teams rules name are told; a rule can create a channel for the alert. The rules see the owners and labels the alert was created with, so a rule that asks who owns an alert, or how it is labelled, posts it too. Whatever was said about the alert meanwhile, such as the owners just added, follows **Alert Created** in those channels.
-5. **On-call rules add their policies**, then runbook rules start the runbooks that match.
+4. **On-call rules add their policies**, then runbook rules start the runbooks that match.
+5. **Grouping rules put it into an episode**, when one matches. See [Alert Episodes & Grouping Rules](/docs/alerts/episodes).
 6. **On-call policies run.** Every policy on the alert pages its people in parallel; one failing does not stop the others. Then the first incident rule that matches declares an incident from the alert, right away or once its wait is up.
-7. **Grouping rules put it into an episode**, when one matches. See [Alert Episodes & Grouping Rules](/docs/alerts/episodes).
+7. **The feed and your chat tools hear of it.** An **Alert Created** entry is written to the **Alert Feed**, as its first entry, and the channels your Slack and Microsoft Teams rules name are told; a rule can create a channel for the alert. The rules see the owners and labels the alert was created with, so a rule that asks who owns an alert, or how it is labelled, posts it too. Whatever was said about the alert meanwhile, such as the owners just added and who was paged, follows **Alert Created** in those channels. Paging never waits for Slack or Microsoft Teams: when they are slow, only these messages are late, and a channel created for the alert adds the people already paged when its rule adds on-call responders.
 8. **Reminders are scheduled**, when a reminder rule matches, and **OneUptime AI** investigates the alert when **Investigate new alerts** is on at **Alerts → AI → Settings**, and fixes it when **Fix new alerts automatically** is on. See [AI SRE](/docs/ai/ai-sre).
 
 A background job tells the alert's owners about a minute after it is created, every owner it has by then, and the **On Create Alert** workflow trigger starts any workflow built on it.
+
+Steps 1 to 6 run right away, in the server that received the create. Steps 7 and 8 run in a background job, and each worker runs a set number of these jobs at a time (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 by default). In an alert storm, they wait their turn in the queue, and a project with fewer new alerts goes first. An alert resolved before its job runs gets no channel of its own; its **Alert Created** post still goes to the channels your rules name. If that server stops before the pages are done, the job takes over about a minute later. It runs every step that was not finished, and nothing runs twice: a policy that already paged is not paged again.
 
 To make people and teams the alert's owners as it is created, so that this notification reaches them and not the Project Owners, hand them over with the create: over the API, send their ids in `miscDataProps`, as `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, with `POST /api/alert`; in a workflow, pick them under **Owner Users** and **Owner Teams** of **Create One Alert**; over MCP, pass `ownerUsers` and `ownerTeams` to `create_alert`. A request whose caller may not add those owners is refused before anything is saved. Owners that a separate request adds after the create hear of it only if they are in within that minute.
 
@@ -137,7 +139,7 @@ While you work it, write down what you learn as **Private Notes**, fill in its *
 | **Overview** | **Overview** and **State Timeline** |
 | **Investigation** | **Description**, **Root Cause**, **Remediation**, **Runbooks**, **Linked Incidents**, **Private Notes** |
 | **Team** | **On-Call Executions** and **Owners**: who was paged for the alert, and who owns it |
-| **Notifications**          | **Notification Logs** and **AI Logs**: every message sent about the alert, and everything AI did for it          |
+| **Notifications**          | **Notification Logs** and **AI Activity**: every message sent about the alert, and everything AI did for it          |
 | **Developer**     | **Terraform**, **Crossplane**, **API**, **CLI** and **AI Assistants**: the alert managed from code                              |
 | **Advanced** | **Custom Fields**, **Settings**, **Audit Logs**, **Delete Alert** |
 

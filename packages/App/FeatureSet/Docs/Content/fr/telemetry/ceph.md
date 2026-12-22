@@ -77,7 +77,7 @@ Créez un fichier `.env` à côté :
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Le script d'installation les écrit dans `/opt/oneuptime-ceph-agent/.env` ; une 
 | Variable | Obligatoire | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Oui | Votre URL OneUptime, comme `https://oneuptime.com` ou votre instance auto-hébergée. Utilisez `http://` et son port si l'instance ne parle que HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
+| `ONEUPTIME_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. |
 | `CEPH_CLUSTER_NAME` | Non | Le nom du cluster dans OneUptime, apposé sur chaque métrique comme attribut de ressource `ceph.cluster.name`. Gardez-le stable : le modifier plus tard enregistre un second cluster. Par défaut `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Oui | Chaque démon mgr, en liste `host:port` séparée par des virgules entre crochets, comme `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. Le script d'installation ajoute les crochets pour vous. |
 | `CEPH_AGENT_CONTAINER_NAME` | Non | Le nom du conteneur du collecteur. Par défaut `oneuptime-ceph-agent`. L'agent d'un deuxième cluster sur la même machine a besoin de ses propres noms : voir [Surveiller plusieurs clusters](#surveiller-plusieurs-clusters). Le script d'installation nomme les conteneurs d'un nouvel agent d'après son dossier, sauf si vous les définissez, et les conserve quand vous relancez le script. |
@@ -263,7 +263,7 @@ Si vous avez créé le client Ceph de l'agent IA, supprimez-le sur un nœud d'ad
 
 ## Agent IA
 
-Le `docker-compose.yml` de l'agent exécute aussi l'**Agent IA Ceph**, `oneuptime-ceph-ai-agent` (image `oneuptime/resource-ai-agent:release`). Pendant que OneUptime AI enquête sur un incident ou une alerte sur ce cluster, elle exécute à travers lui des commandes `ceph` en lecture seule — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — et, uniquement si vous l'autorisez, applique des corrections comme remettre un OSD à l'état in ou retirer `noout`. Il s'enregistre comme le cluster nommé `CEPH_CLUSTER_NAME`, comme le collecteur, et apparaît sur la page **IA → Agent IA** du cluster dans OneUptime.
+Le `docker-compose.yml` de l'agent exécute aussi l'**Agent IA Ceph**, `oneuptime-ceph-ai-agent` (image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Pendant que OneUptime AI enquête sur un incident ou une alerte sur ce cluster, elle exécute à travers lui des commandes `ceph` en lecture seule — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — et, uniquement si vous l'autorisez, applique des corrections comme remettre un OSD à l'état in ou retirer `noout`. Il s'enregistre comme le cluster nommé `CEPH_CLUSTER_NAME`, comme le collecteur, et apparaît sur la page **IA → Agent IA** du cluster dans OneUptime.
 
 - **Les enquêtes IA sont activées par défaut.** Dès que l'agent se connecte, OneUptime AI enquête avec lui sur les incidents et les alertes de ce cluster, et la **Vue d'ensemble** du cluster affiche l'état de l'agent. Pour arrêter, définissez `ONEUPTIME_AI_INVESTIGATION=false` là où l'agent s'exécute (**Modifier**, sous **Ce que l'IA peut faire** sur la page de l'agent IA, montre comment), ou ne lancez pas l'agent.
 - **Son propre client Ceph est la limite stricte.** Il se connecte en tant que `client.oneuptime-ai`, avec le `ceph.conf` minimal du cluster et le keyring de ce client dans un dossier `ceph/` à côté de `docker-compose.yml` (monté en lecture seule sur `/etc/ceph`). Avec des caps de lecture, rien de ce qu'il exécute ne peut modifier le cluster. Lors d'une nouvelle installation, `install.sh` propose de créer le client ; le relancer ne le fait jamais. Ne placez jamais le keyring admin dans ce dossier.

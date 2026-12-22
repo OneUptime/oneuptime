@@ -102,12 +102,16 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe("a maintenance event's AI Logs", () => {
+describe("a maintenance event's AI Activity", () => {
   test("say what they are about by the record's name", () => {
     const table: CapturedTable = tableOf(ScheduledMaintenanceAILogs);
 
-    expect(table.description).toBe("AI usage logs for this maintenance event.");
-    expect(table.noItemsMessage).toBe("No AI logs for this maintenance event.");
+    expect(table.description).toBe(
+      "OneUptime AI activity for this maintenance event.",
+    );
+    expect(table.noItemsMessage).toBe(
+      "No AI activity yet for this maintenance event.",
+    );
     expect(String(table.query["scheduledMaintenanceId"])).toBe(EVENT_ID);
   });
 
@@ -121,25 +125,25 @@ describe("a maintenance event's AI Logs", () => {
   });
 });
 
-describe("the other AI Logs pages", () => {
+describe("the other AI Activity pages", () => {
   test.each([
     [
       "an incident's",
       IncidentAILogs,
       "incident-llm-logs-table",
-      "AI usage logs for this incident.",
+      "OneUptime AI activity for this incident.",
     ],
     [
       "an alert's",
       AlertAILogs,
       "alert-llm-logs-table",
-      "AI usage logs for this alert.",
+      "OneUptime AI activity for this alert.",
     ],
     [
       "the project's",
       ProjectAILogs,
       "llm-logs-table",
-      "AI usage logs for this project.",
+      "OneUptime AI activity for this project.",
     ],
   ])(
     "%s keep their key and their words",

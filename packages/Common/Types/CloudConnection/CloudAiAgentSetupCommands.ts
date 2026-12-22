@@ -212,7 +212,13 @@ export interface CloudAiAgentEnvironmentVariable {
   isSecret: boolean;
 }
 
-// The released image, tagged as every other OneUptime agent's.
+/*
+ * The newest release's tag, which a setup that names no tag runs. The
+ * Dashboard names the release its OneUptime runs (#13276,
+ * Types/AI/ResourceAiAgentImage), so the agent is never ahead
+ * of its server; it names this one only on a development or pre-release
+ * build.
+ */
 export const CLOUD_AI_AGENT_IMAGE_TAG: string = "release";
 
 /*

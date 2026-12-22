@@ -390,7 +390,10 @@ describe("one XCP-ng pool's side menu", () => {
         title: "Insights",
         href: poolRoute(PageMap.XCP_NG_POOL_VIEW_AI_INSIGHTS),
       },
-      { title: "Logs", href: poolRoute(PageMap.XCP_NG_POOL_VIEW_AI_LOGS) },
+      {
+        title: "Activity",
+        href: poolRoute(PageMap.XCP_NG_POOL_VIEW_AI_LOGS),
+      },
       {
         title: "AI agent",
         href: poolRoute(PageMap.XCP_NG_POOL_VIEW_AI_AGENT),
@@ -588,7 +591,7 @@ describe("one XCP-ng pool's side menu", () => {
     [PageMap.XCP_NG_POOL_VIEW_STORAGE, "Storage", "Basic"],
     [PageMap.XCP_NG_POOL_VIEW_TOPOLOGY, "Topology", "Basic"],
     [PageMap.XCP_NG_POOL_VIEW_AI_INSIGHTS, "Insights", "AI"],
-    [PageMap.XCP_NG_POOL_VIEW_AI_LOGS, "Logs", "AI"],
+    [PageMap.XCP_NG_POOL_VIEW_AI_LOGS, "Activity", "AI"],
     [PageMap.XCP_NG_POOL_VIEW_AI_AGENT, "AI agent", "AI"],
     [PageMap.XCP_NG_POOL_VIEW_INSIGHTS, "Resource Usage", "Observability"],
     [PageMap.XCP_NG_POOL_VIEW_METRICS, "Metrics", "Observability"],

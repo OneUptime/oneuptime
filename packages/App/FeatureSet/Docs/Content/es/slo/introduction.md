@@ -143,7 +143,7 @@ OneUptime da un estado a cada SLO evaluado:
 | **Mal configurado** | El SLO no se puede medir: no tiene monitores, sus monitores ya no existen o todavía no han registrado ningún estado en su ventana, o su objetivo está fuera de rango. Un SLO de solicitudes está mal configurado si no tiene servicios, si no tiene umbral de latencia o mientras sus servicios no hayan servido ninguna solicitud en su ventana. |
 | **Pausado** | Todos los monitores que mide están archivados o tienen la supervisión activa desactivada, a mano, por un incidente manual o por un mantenimiento programado. Se reanuda solo en cuanto alguno de ellos vuelve a supervisarse. |
 
-Un SLO desactivado o archivado no se evalúa, así que su estado se queda como estaba; la lista de SLO muestra en su lugar una etiqueta **Deshabilitado** o **Archivado**. Se notifica a los propietarios de un SLO cuando el estado cambia a **En riesgo** o **Presupuesto agotado**: consulta [Presupuestos de errores](/docs/slo/error-budget). Una regla también puede publicar los cambios de estado en Slack, Microsoft Teams o Mattermost: consulta [Cambios de estado](/docs/slo/error-budget-policy#cambios-de-estado).
+Un SLO desactivado o archivado no se evalúa, así que su estado se queda como estaba; la lista de SLO muestra en su lugar una etiqueta **Deshabilitado** o **Archivado**. Se notifica a los propietarios de un SLO cuando el estado cambia a **En riesgo** o **Presupuesto agotado**: consulta [Presupuestos de errores](/docs/slo/error-budget). Una regla también puede publicar los cambios de estado en Slack, Microsoft Teams, Mattermost o Matrix: consulta [Cambios de estado](/docs/slo/error-budget-policy#cambios-de-estado).
 
 ## La lista de SLO
 
@@ -176,7 +176,7 @@ Abre un SLO para ver sus páginas en el menú lateral:
 | **Registros de auditoría** | Quién cambió el SLO, sus reglas y sus propietarios, y cuándo. |
 | **Eliminar SLO** | Elimina el SLO para siempre y resuelve las alertas e incidentes de tasa de consumo que tenía abiertos. |
 
-**Monitores** está en la sección **Vista general**, bajo **Vista general**; **Reglas de monitores**, **Reglas de tasa de consumo** y **Política de presupuesto de errores** en una sección **Reglas**; y **Propietarios**, **Ajustes**, **Registros de auditoría** y **Eliminar SLO** en una sección **Gestión**. **Reglas** y **Gestión** empiezan plegadas, igual que una sección **Desarrolladores** para gestionar el SLO desde código: haz clic en el título de una sección para abrirla.
+**Monitores** está en la sección **Vista general**, bajo **Vista general**; **Reglas de monitores**, **Reglas de tasa de consumo** y **Política de presupuesto de errores** en una sección **Reglas**; y **Propietarios**, **Ajustes**, **Registros de auditoría** y **Eliminar SLO** en una sección **Avanzado**. **Reglas** y **Avanzado** empiezan plegadas, igual que una sección **Desarrolladores** para gestionar el SLO desde código: haz clic en el título de una sección para abrirla.
 
 Cuando algo impide que un SLO mida, un aviso en la parte superior de cada una de sus páginas dice qué falla y enlaza a la página que lo arregla: consulta [Solución de problemas](#solución-de-problemas).
 

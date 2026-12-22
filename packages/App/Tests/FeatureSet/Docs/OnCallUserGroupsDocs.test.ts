@@ -1,12 +1,10 @@
 import WorkspaceUserGroup from "Common/Models/DatabaseModels/WorkspaceUserGroup";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { WORKSPACE_USER_GROUP_CHECK_EVERY_MINUTES } from "Common/Types/Workspace/WorkspaceUserGroup";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import {
   CONNECT_FORM_TEXT,
   USER_GROUP_STATUS_LABELS,
@@ -39,7 +37,7 @@ const CONTENT_DIR: string = path.resolve(
 
 const MANIFEST_PATH: string = path.resolve(
   __dirname,
-  "../../../../Common/Server/Utils/Workspace/Slack/app-manifest.json",
+  "../../../../../Docs/releasing/slack-app-manifest.json",
 );
 
 function read(page: string): string {

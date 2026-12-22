@@ -228,7 +228,7 @@ Hvad dine skyer koster, ved siden af de tjenester, der bruger pengene, for dashb
 - **Opdel efter**: tjenester, regioner, konti eller ressourcer. En omkostningsvisnings opdeling viser dens grupper og det, ingen gruppe tager.
 - **Omkostningsgrundlag**: faktureret, amortiseret eller netto. Tomt er det projektets, som Omkostninger åbner med.
 
-Tallene er i den valuta, de fleste af dine konti faktureres i. At se den kræver det samme som at se Omkostninger: hver læser ser det, de må læse. Et offentligt dashboard viser kun titlen. Se [Cloudomkostninger og besparelser](/docs/telemetry/cloud-costs#rapporter-og-eksporter) for rapporter og eksporter af de samme tal.
+Tallene er i den valuta, Omkostninger viser dem i: den, de fleste af dine konti faktureres i, eller amerikanske dollars, hvor deres clouds omregner nok af dem. At se den kræver det samme som at se Omkostninger: hver læser ser det, de må læse. Et offentligt dashboard viser kun titlen. Se [Cloudomkostninger og besparelser](/docs/telemetry/cloud-costs#rapporter-og-eksporter) for rapporter og eksporter af de samme tal.
 
 ## Eksterne datakilder
 

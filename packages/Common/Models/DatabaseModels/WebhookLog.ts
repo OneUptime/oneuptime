@@ -14,20 +14,18 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import WebhookStatus from "../../Types/WebhookStatus";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -44,9 +42,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/webhook-log"))
-@Entity({
-  name: "WebhookLog",
-})
+@TimeOrderedIds()
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
 @EnableWorkflow({
   create: true,
   delete: false,
@@ -60,6 +62,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Logs of all the outbound Webhook requests sent for this project.",
 })
+/*
+ * A row names the records it was sent about, and holds NULL in each other
+ * key. Every read by one of these keys asks for a value - the database's
+ * own when the record a key names is deleted, the logs of one record -
+ * never NULL. So each index holds only the rows that set its key (WHERE ...
+ * IS NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ */
 export default class WebhookLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -79,18 +89,6 @@ export default class WebhookLog extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -104,18 +102,12 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -147,11 +139,6 @@ export default class WebhookLog extends BaseModel {
       "Where the request was sent: the address's scheme, host and port. The rest of the address is left out, as it can hold the webhook's secret.",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public webhookUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -171,10 +158,6 @@ export default class WebhookLog extends BaseModel {
     title: "Request Body",
     description: "JSON body that was POSTed to the webhook URL",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public requestBody?: string = undefined;
 
@@ -196,11 +179,29 @@ export default class WebhookLog extends BaseModel {
     description: "HTTP status code returned by the webhook endpoint",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public responseStatusCode?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadWebhookLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Attempts",
+    description:
+      "How many times this webhook was sent to the webhook's address. One that never reached the webhook's address - its address did not resolve, or its connection was refused - is sent again, at most twice.",
+    canReadOnRelationQuery: false,
+    example: 1,
+  })
+  public attempts?: number = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -219,10 +220,6 @@ export default class WebhookLog extends BaseModel {
     title: "Response Body",
     description: "Response body returned by the webhook endpoint (truncated)",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public responseBody?: string = undefined;
 
@@ -243,11 +240,6 @@ export default class WebhookLog extends BaseModel {
     title: "Status Message",
     description: "Status Message (if any)",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public statusMessage?: string = undefined;
 
@@ -270,11 +262,6 @@ export default class WebhookLog extends BaseModel {
     description: "Status of the Webhook request",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public status?: WebhookStatus = undefined;
 
   @ColumnAccessControl({
@@ -295,18 +282,6 @@ export default class WebhookLog extends BaseModel {
     title: "Incident",
     description: "Incident associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -320,18 +295,12 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Incident ID",
     description: "ID of Incident associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -353,18 +322,6 @@ export default class WebhookLog extends BaseModel {
     title: "User",
     description: "User who initiated this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -378,18 +335,12 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of User who initiated this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -411,18 +362,6 @@ export default class WebhookLog extends BaseModel {
     title: "Alert",
     description: "Alert associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -436,18 +375,12 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Alert ID",
     description: "ID of Alert associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -469,18 +402,6 @@ export default class WebhookLog extends BaseModel {
     title: "Monitor",
     description: "Monitor associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -494,18 +415,12 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Monitor ID",
     description: "ID of Monitor associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -527,18 +442,6 @@ export default class WebhookLog extends BaseModel {
     title: "Scheduled Maintenance",
     description: "Scheduled Maintenance associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -552,7 +455,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -560,11 +462,6 @@ export default class WebhookLog extends BaseModel {
     title: "Scheduled Maintenance ID",
     description:
       "ID of Scheduled Maintenance associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
@@ -586,18 +483,6 @@ export default class WebhookLog extends BaseModel {
     title: "Status Page",
     description: "Status Page associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -611,18 +496,12 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Status Page ID",
     description: "ID of Status Page associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -645,18 +524,6 @@ export default class WebhookLog extends BaseModel {
     description:
       "Status Page Announcement associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return StatusPageAnnouncement;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageAnnouncementId" })
   public statusPageAnnouncement?: StatusPageAnnouncement = undefined;
 
   @ColumnAccessControl({
@@ -670,7 +537,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -678,11 +544,6 @@ export default class WebhookLog extends BaseModel {
     title: "Status Page Announcement ID",
     description:
       "ID of Status Page Announcement associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageAnnouncementId?: ObjectID = undefined;
 
@@ -704,22 +565,6 @@ export default class WebhookLog extends BaseModel {
     title: "Team",
     description: "Team associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the team keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -733,18 +578,12 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Team ID",
     description: "ID of Team associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -766,18 +605,6 @@ export default class WebhookLog extends BaseModel {
     title: "On-Call Policy",
     description: "On-Call Policy associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyId" })
   public onCallDutyPolicy?: OnCallDutyPolicy = undefined;
 
   @ColumnAccessControl({
@@ -791,18 +618,12 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "On-Call Policy ID",
     description: "ID of On-Call Policy associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyId?: ObjectID = undefined;
 
@@ -825,22 +646,6 @@ export default class WebhookLog extends BaseModel {
     description:
       "On-Call Policy Escalation Rule associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicyEscalationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the escalation rule keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyEscalationRuleId" })
   public onCallDutyPolicyEscalationRule?: OnCallDutyPolicyEscalationRule =
     undefined;
 
@@ -855,7 +660,6 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -863,11 +667,6 @@ export default class WebhookLog extends BaseModel {
     title: "On-Call Policy Escalation Rule ID",
     description:
       "ID of On-Call Policy Escalation Rule associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyEscalationRuleId?: ObjectID = undefined;
 
@@ -889,22 +688,6 @@ export default class WebhookLog extends BaseModel {
     title: "On-Call Schedule",
     description: "On-Call Schedule associated with this request (if any)",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the schedule keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleId" })
   public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
 
   @ColumnAccessControl({
@@ -918,18 +701,12 @@ export default class WebhookLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "On-Call Schedule ID",
     description: "ID of On-Call Schedule associated with this request (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 }

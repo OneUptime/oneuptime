@@ -16,7 +16,13 @@ test.describe("check public dashboard", () => {
     );
     expect(response?.ok()).toBeTruthy();
 
+    /*
+     * Its entry: Index-<HASH>.js, where a production build named it for its
+     * content (#12411), or a development build's Index.js.
+     */
     const content: string = await page.content();
-    expect(content).toContain("/public-dashboard/dist/Index.js");
+    expect(content).toMatch(
+      /src="\/public-dashboard\/dist\/Index(?:-[A-Z0-9]{8,})?\.js"/,
+    );
   });
 });

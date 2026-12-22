@@ -91,7 +91,7 @@ Behold de valgte **Sonder**, eller vælg andre. En monitor uden sonder bliver al
 
 ### Vælg, hvor ofte der tjekkes
 
-Vælg et **Overvågningsinterval** fra **Hvert minut** til **Hver uge**. Monitorer af typen Syntetisk monitor, Brugerdefineret JavaScript-kode og SSL-certifikat får tilbudt intervaller på 5 minutter eller mere.
+Vælg et **Overvågningsinterval** fra **Hvert minut** til **Hver uge**. Monitorer af typen Syntetisk monitor, Brugerdefineret JavaScript-kode og SSL-certifikat får tilbudt intervaller på 5 minutter eller mere. En sonde giver hvert tjek 90 % af intervallet: et mislykket forsøg prøves kun igen, når der er tid tilbage til et lige så langt, og et forsøg i et tjek af typen Websted, API, Ping, IP, Port eller SSL-certifikat får kun den resterende tid, når dets timeout er længere. En sonde tjekker aldrig en monitor to gange på én gang: når et tjek varer ud over intervallet, begynder det næste, så snart det slutter.
 
 ### Opret monitoren
 

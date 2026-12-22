@@ -428,26 +428,21 @@ describe("reading a collection issue", () => {
     },
   );
 
-  test("the probe writes OneUptime's own sentence word for word, so the summary finds it", () => {
-    const probe: string = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../../../Probe/Utils/Monitors/MonitorTypes/DatabaseMonitor.ts",
-      ),
-      "utf8",
-    );
-    // The probe's own messages: the string literals it hands as a message.
-    const written: Array<string> = Array.from(
-      probe.matchAll(/message:\s*\n?\s*"((?:[^"\\]|\\.)+)"/g),
-      (match: RegExpMatchArray): string => {
-        return JSON.parse(`"${match[1] as string}"`) as string;
-      },
-    );
+  test("the Rust probe writes OneUptime's own sentence word for word, so the summary finds it", () => {
+    const probe: string = fs
+      .readFileSync(
+        path.resolve(
+          __dirname,
+          "../../../../../rust/crates/ou-probe/src/monitors/database/mod.rs",
+        ),
+        "utf8",
+      )
+      .replace(/\\\r?\n[ \t]*/g, "");
 
-    expect(written).toContain(DATABASE_STATS_ACCESS_MESSAGE);
+    expect(probe).toContain(JSON.stringify(DATABASE_STATS_ACCESS_MESSAGE));
 
     for (const message of DATABASE_OWN_GROUP_MESSAGES) {
-      expect(written).toContain(message);
+      expect(probe).toContain(JSON.stringify(message));
     }
   });
 });

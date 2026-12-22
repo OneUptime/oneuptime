@@ -32,9 +32,9 @@ A team owns a schedule when it is listed on the schedule's **Owners** page. Sche
 | A bar | A shift: who is on call, from when to when. A person has the same colour on every schedule. |
 | A faded bar | A shift in the past. |
 | A bar marked **⇄** | An override: someone is covering a shift. The thin lane below it names the person whose shift is covered, struck through. |
-| A hatched amber block | A coverage gap: nobody is on call. An alert that escalates to that schedule then pages nobody. |
+| A hatched amber block | A coverage gap: nobody is on call. An alert that escalates to that schedule then pages nobody. A schedule that covers only its layers' active hours has gaps only inside those hours. |
 | The red line | Now. |
-| The line under a schedule's name | Who is on call now, or **No one on call now**. |
+| The line under a schedule's name | Who is on call now, or **No one on call now**. A schedule outside its [on-call hours](/docs/on-call/schedules#on-call-hours) says **Off hours**. |
 
 Hover over any bar or gap, or move to it with the keyboard, for its details.
 
@@ -53,7 +53,7 @@ Under the grid, **On call this week** (**On call this month** in the month view)
 
 - **Search** matches schedule names, team names and the people on call.
 - The team filter narrows the view to one team or to **My teams**; **Schedules I'm on** keeps only the schedules you are part of.
-- Above the grid, click **with no one on call now** or **with coverage gaps this week** (**with coverage gaps this month** in the month view) to see only those schedules. Click it again to see them all.
+- Above the grid, click **with no one on call now** or **with coverage gaps this week** (**with coverage gaps this month** in the month view) to see only those schedules. Click it again to see them all. A schedule in its off hours is counted in neither.
 - Click a person under the grid, or one of their bars, to highlight all of their shifts. **Clear highlight** undoes it, and **Clear filters** resets the search and the filters.
 
 ## Who sees what

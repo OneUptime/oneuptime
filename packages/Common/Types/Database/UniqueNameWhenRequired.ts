@@ -1,6 +1,6 @@
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import { createMetadataDecorator, getMetadata } from "./MetadataStore";
 import { ReflectionMetadataType } from "../Reflection";
-import "reflect-metadata";
 
 /*
  * A NAME ONE OF ITS KIND IN ITS PROJECT, WHILE THE PROJECT REQUIRES IT
@@ -44,7 +44,7 @@ import "reflect-metadata";
 const uniqueNameWhenRequired: symbol = Symbol("UniqueNameWhenRequired");
 
 export default (): ReflectionMetadataType => {
-  return Reflect.metadata(uniqueNameWhenRequired, true);
+  return createMetadataDecorator(uniqueNameWhenRequired, true);
 };
 
 // What each model's marked column is, worked out once per model.
@@ -78,7 +78,7 @@ export const getUniqueNameWhenRequiredColumn: (
   let found: string | null = null;
 
   for (const key of Object.keys(instance)) {
-    if (Reflect.getMetadata(uniqueNameWhenRequired, instance, key)) {
+    if (getMetadata(uniqueNameWhenRequired, instance, key)) {
       found = key;
       break;
     }
@@ -94,6 +94,6 @@ export const getUniqueNameWhenRequiredColumns: (
   model: BaseModel,
 ) => Array<string> = (model: BaseModel): Array<string> => {
   return Object.keys(model).filter((key: string): boolean => {
-    return Boolean(Reflect.getMetadata(uniqueNameWhenRequired, model, key));
+    return Boolean(getMetadata(uniqueNameWhenRequired, model, key));
   });
 };

@@ -417,6 +417,14 @@ const SITES: Readonly<Record<string, NounSite>> = {
   "packages/Common/Utils/SecurityCase/SecurityCaseMarkdown.ts": {
     inEnglish: "A security case feed's English markdown.",
   },
+  [`${DASHBOARD}/Components/Recommendations/FleetBaselineAlertsUtil.ts`]: {
+    inSentence:
+      'Plural resource nouns registered via translationKey for FleetBaselineAlertsBanner\'s sentence: "Protect all {{resources}} (including new ones) with {{count}} fleet-wide rule(s)..."',
+  },
+  "packages/Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder.ts": {
+    inSentence:
+      'pluralResourceLabel for each fleet scope, filled into FleetBaselineAlertsBanner\'s sentence: "Protect all {{resources}} (including new ones)..."',
+  },
 };
 
 function isShortNounKey(key: string): boolean {

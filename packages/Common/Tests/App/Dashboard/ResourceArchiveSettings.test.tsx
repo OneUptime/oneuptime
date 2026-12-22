@@ -301,6 +301,13 @@ beforeEach(() => {
   jest.spyOn(ModelAPI, "getItem").mockResolvedValue(resource);
   // Side-menu badges (the Databases menu counts open incidents and alerts).
   jest.spyOn(ModelAPI, "count").mockResolvedValue(0);
+  // RUM Settings mounts a TelemetrySourceMap ModelTable alongside the archive card.
+  jest.spyOn(ModelAPI, "getList").mockResolvedValue({
+    data: [],
+    count: 0,
+    skip: 0,
+    limit: 10,
+  } as never);
 });
 
 afterEach(() => {

@@ -222,8 +222,13 @@ describe.each(FRONTENDS)(
       );
 
       expect(config).toContain('require("Common/UI/esbuild-config")');
-      expect(config).toContain(`watch(config, "${frontend.name}")`);
-      expect(config).toContain(`build(config, "${frontend.name}")`);
+      // By its name; the frontend's stylesheet options may follow (#12407).
+      expect(config).toMatch(
+        new RegExp(`\\bwatch\\(config, "${frontend.name}"(, options)?\\)`),
+      );
+      expect(config).toMatch(
+        new RegExp(`\\bbuild\\(config, "${frontend.name}"(, options)?\\)`),
+      );
     });
   },
 );

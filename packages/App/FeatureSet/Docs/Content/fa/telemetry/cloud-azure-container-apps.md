@@ -15,7 +15,7 @@
 flowchart TB
     detector["تشخیص‌دهندهٔ Azure:<br/>بستر و رپلیکا"] --> exporter
     manual["منطقه و اشتراک در<br/>OTEL_RESOURCE_ATTRIBUTES"] --> exporter
-    exporter["برنامهٔ شما یا<br/>کالکتور sidecar آن"] -->|"ارسال OTLP روی HTTPS"| ou["OneUptime"]
+    exporter["برنامهٔ شما یا<br/>کالکتور جانبی آن"] -->|"ارسال OTLP روی HTTPS"| ou["OneUptime"]
     ou --> env["محیط ابری<br/>اشتراک و منطقه"]
     ou --> inst["نمونه‌ها<br/>یک ردیف برای هر رپلیکا"]
 ```
@@ -44,13 +44,13 @@ Container Apps تشخیص‌دهنده‌های منبع دارد: تشخیص‌
 
 ## انتخاب این‌که تله‌متری چگونه از برنامه خارج شود
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | کالکتور جانبی |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | کانتینر اضافه | هیچ | `otel-collector` در برنامه، که CPU و حافظهٔ رپلیکا را با آن شریک است |
 | تنظیم‌کنندهٔ ویژگی‌ها | SDK و `OTEL_RESOURCE_ATTRIBUTES` روی برنامه | Collector، برای هر چیزی که از آن می‌گذرد |
 | راز | `oneuptime-otlp-headers`، کل سرآیند | `oneuptime-token`، فقط توکن |
 
-راه سوم، عامل مدیریت‌شدهٔ OpenTelemetry محیط، دادهٔ همهٔ برنامه‌های محیط را بدون sidecar ارسال می‌کند: [استفاده از عامل مدیریت‌شدهٔ OpenTelemetry محیط](#استفاده-از-عامل-مدیریتشدهٔ-opentelemetry-محیط) را ببینید. هر گام زیر یک زبانه برای SDK direct و یکی برای کالکتور sidecar دارد؛ یکی را برگزینید تا همهٔ گام‌ها از آن پیروی کنند.
+راه سوم، عامل مدیریت‌شدهٔ OpenTelemetry محیط، دادهٔ همهٔ برنامه‌های محیط را بدون sidecar ارسال می‌کند: [استفاده از عامل مدیریت‌شدهٔ OpenTelemetry محیط](#استفاده-از-عامل-مدیریتشدهٔ-opentelemetry-محیط) را ببینید. هر گام زیر یک زبانه برای SDK direct و یکی برای کالکتور جانبی دارد؛ یکی را برگزینید تا همهٔ گام‌ها از آن پیروی کنند.
 
 ## راه‌اندازی
 
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 `OTEL_EXPORTER_OTLP_HEADERS` در SDK کل سرآیند `name=value` را می‌خواهد، پس راز همان را نگه می‌دارد.
-@tab Sidecar collector
+@tab کالکتور جانبی
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ resource = Resource.create({"service.instance.id": os.environ.get("CONTAINER_APP
 1. **Application → Containers → Edit and deploy** را باز کنید، کانتینر خود را در زبانهٔ **Container** برگزینید و روی **Edit** کلیک کنید.
 2. زیر **Environment variables** هر متغیر بالا را با منبع **Manual entry** اضافه کنید، و `OTEL_EXPORTER_OTLP_HEADERS` را با منبع **Reference a secret** که به `oneuptime-otlp-headers` اشاره می‌کند.
 3. روی **Save** کلیک کنید.
-@tab Sidecar collector
+@tab کالکتور جانبی
 sidecar در همان رپلیکا اجرا می‌شود، پس همان `CONTAINER_APP_NAME` و `CONTAINER_APP_REPLICA_NAME` را می‌بیند. تشخیص‌دهندهٔ `azurecontainerapps` آن، این‌ها را به `cloud.provider`، `cloud.platform`، `service.name` و `azure.container_app.instance.id` تبدیل می‌کند، و تشخیص‌دهندهٔ `env` آن، `cloud.region` و `cloud.account.id` را از `OTEL_RESOURCE_ATTRIBUTES` در محیط خود Collector می‌خواند. برنامه فقط به `http://localhost:4318` صادر می‌کند.
 
 تعریف برنامه را صادر کنید، Collector را به `template.containers` اضافه کنید، و آن را اعمال کنید:
@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **میزبانی شخصی:** از `YOUR-ONEUPTIME-HOST:443` استفاده کنید. OneUptime با میزبانی شخصی OTLP/gRPC را فقط روی TLS می‌پذیرد: [OTLP روی gRPC](/docs/telemetry/open-telemetry#otlp-روی-grpc) را ببینید.
+- **خودمیزبان:** وقتی OneUptime شما خودش HTTPS ارائه می‌دهد از `YOUR-ONEUPTIME-HOST:443` استفاده کنید، یا از `YOUR-ONEUPTIME-HOST:4317` با `--insecure true`، جایی که OTLP/gRPC را بدون TLS می‌پذیرد: [OTLP روی gRPC](/docs/telemetry/open-telemetry#otlp-روی-grpc) را ببینید.
 - **ویژگی‌ها را همچنان برنامه‌ها تنظیم می‌کنند.** عامل `OTEL_EXPORTER_OTLP_ENDPOINT` و `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` خودش را در هر برنامه می‌گذارد، پس این دو را از برنامه حذف کنید و `OTEL_SERVICE_NAME` و `OTEL_RESOURCE_ATTRIBUTES` را نگه دارید. عامل همان چیزی را که برنامه‌ها می‌فرستند ارسال می‌کند، پس `cloud.*` و شناسهٔ رپلیکا همچنان از هر برنامه می‌آیند.
 - **`OTEL_RESOURCE_ATTRIBUTES` شما برنده است.** عامل هم `OTEL_RESOURCE_ATTRIBUTES` را تنظیم می‌کند، و مقداری که روی برنامه تنظیم شود جای آن را می‌گیرد: نام Container App و شناسهٔ رپلیکا را در مقدار خود بگنجانید، یا آن‌ها را در کد تنظیم کنید.
 

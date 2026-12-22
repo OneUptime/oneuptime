@@ -23,6 +23,7 @@ import {
   readNumber,
   readString,
   readValue,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 
 /*
@@ -131,11 +132,16 @@ export default class CrowdStrikeFalconNormalizer {
      * created_timestamp, and a finding row dated by the underlying
      * activity (`timestamp`) can be hours older than the window that
      * imported it. The activity time stays queryable in attributes.
+     * updated_timestamp, read only when neither is there, moves each time
+     * the alert changes, so it says nothing of when a copy was stored.
      */
-    const time: Date | null =
+    const createdOrActivityTime: Date | null =
       parseEventTime(readValue(raw, "created_timestamp")) ||
-      parseEventTime(readValue(raw, "timestamp")) ||
-      parseEventTime(readValue(raw, "updated_timestamp"));
+      parseEventTime(readValue(raw, "timestamp"));
+    const updatedTime: Date | null = createdOrActivityTime
+      ? null
+      : parseEventTime(readValue(raw, "updated_timestamp"));
+    const time: Date | null = createdOrActivityTime || updatedTime;
 
     const displayName: string = readString(raw, "display_name");
     const name: string = readString(raw, "name");
@@ -157,7 +163,7 @@ export default class CrowdStrikeFalconNormalizer {
     );
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time, { moves: updatedTime !== null }),
       eventUid:
         readString(raw, "composite_id") ||
         readString(raw, "id") ||

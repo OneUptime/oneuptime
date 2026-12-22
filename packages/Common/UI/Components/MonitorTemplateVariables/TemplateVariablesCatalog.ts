@@ -958,6 +958,67 @@ export default class TemplateVariablesCatalog {
           ],
         };
 
+      /*
+       * What ExceptionMonitorTemplateExceptions reads for a record whose
+       * templates name {{exceptions}} (#12517): the first exception's fields
+       * ready to copy, and the list itself for a loop.
+       */
+      case MonitorType.Exceptions:
+        return {
+          title: "Exceptions",
+          description:
+            "The exceptions the incident or alert is about, at most 5, the most occurrences first: the new or regressed ones when its criteria checks for those, otherwise the ones the monitor counted. Use `{{exceptions[0].message}}` for the first, or a `{{#each exceptions}}` loop for every one.",
+          variables: [
+            {
+              key: "exceptionCount",
+              description:
+                "How many exceptions the monitor counted in its window.",
+              example: "42",
+            },
+            {
+              key: "exceptions",
+              description:
+                "Array of {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, one per exception.",
+            },
+            {
+              key: "exceptions[0].type",
+              description: "The exception's type.",
+              example: "TypeError",
+            },
+            {
+              key: "exceptions[0].message",
+              description: "The exception's message, up to 1,000 characters.",
+              example: "Cannot read properties of undefined (reading 'id')",
+            },
+            {
+              key: "exceptions[0].serviceName",
+              description: "The service that reported the exception.",
+              example: "checkout-api",
+            },
+            {
+              key: "exceptions[0].environment",
+              description:
+                "The environment of the exception's latest occurrence, when it reported one.",
+              example: "production",
+            },
+            {
+              key: "exceptions[0].occurrenceCount",
+              description:
+                "How many times the exception happened in the window.",
+              example: "17",
+            },
+            {
+              key: "exceptions[0].url",
+              description: "The link to the exception's page in OneUptime.",
+            },
+            {
+              key: "exceptions[0].stackTrace",
+              description:
+                "The exception's stack trace, its first and last lines when it is long. Best in a description.",
+            },
+          ],
+        };
+
       case MonitorType.ProbeStatus:
         return {
           title: "Probe Status",

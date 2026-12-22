@@ -105,10 +105,10 @@ function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 }
 
-// The PageMap keys the menu's Security section links to, in order.
-function securityEntries(): Array<string> {
+// The PageMap keys the menu's Advanced section links to, in order.
+function advancedEntries(): Array<string> {
   const menu: string = withoutComments(read(MENU_FILE));
-  const start: number = menu.indexOf('<SideMenuSection title="Security">');
+  const start: number = menu.indexOf('<SideMenuSection title="Advanced">');
 
   expect(start).toBeGreaterThan(-1);
 
@@ -176,20 +176,32 @@ function readLocale(code: string): Record<string, unknown> {
   >;
 }
 
-describe("the status page menu's Security section", () => {
-  test("is Access, then the pages that only a private page reads", () => {
-    expect(securityEntries()).toEqual([
-      ACCESS_PAGE_MAP,
-      ...PRIVATE_ONLY_PAGES.map((entry: { pageMap: string }): string => {
-        return entry.pageMap;
-      }),
-    ]);
+describe("the status page's consolidated Access & Security page", () => {
+  test("is linked from Advanced and renders Access plus every private-only tab", () => {
+    expect(advancedEntries()[0]).toBe(ACCESS_PAGE_MAP);
+    expect(routedFile(ACCESS_PAGE_MAP)).toBe("AccessAndSecurity.tsx");
+
+    const tabsDrawn: Array<string> = viewImports("AccessAndSecurity.tsx");
+    expect(tabsDrawn).toEqual(
+      expect.arrayContaining([
+        "AuthenticationSettings.tsx",
+        ...PRIVATE_ONLY_PAGES.map((entry: { file: string }): string => {
+          return entry.file;
+        }),
+      ]),
+    );
   });
 
   test.each(PRIVATE_ONLY_PAGES)(
-    "$pageMap is drawn by $file",
-    (entry: { pageMap: string; file: string }) => {
-      expect(routedFile(entry.pageMap)).toBe(entry.file);
+    "$pageMap forwards to Access & Security",
+    (entry: { pageMap: string }) => {
+      const routes: string = withoutComments(read(ROUTES_FILE));
+      const pathMatch: RegExpMatchArray | null = routes.match(
+        new RegExp(
+          `RouteUtil\\.getLastPathForKey\\(\\s*PageMap\\.${entry.pageMap}\\s*,?\\s*\\)[\\s\\S]*?<MovedPageRedirect[\\s\\S]*?pageMap=\\{PageMap\\.${ACCESS_PAGE_MAP}\\}`,
+        ),
+      );
+      expect(pathMatch).not.toBeNull();
     },
   );
 });

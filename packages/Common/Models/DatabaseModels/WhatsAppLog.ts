@@ -15,21 +15,19 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
 import WhatsAppStatus from "../../Types/WhatsAppStatus";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -46,9 +44,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/whatsapp-log"))
-@Entity({
-  name: "WhatsAppLog",
-})
+@TimeOrderedIds()
+// Notification logs table: time-range filter per project (#11747)
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
 @EnableWorkflow({
   create: true,
   delete: false,
@@ -62,6 +65,19 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Logs of all the WhatsApp messages sent out to all users and subscribers for this project.",
 })
+/*
+ * A row names the records it was sent about, and holds NULL in each other
+ * key. Every read by one of these keys asks for a value - the database's
+ * own when the record a key names is deleted, the logs of one record -
+ * never NULL. So each index holds only the rows that set its key (WHERE ...
+ * IS NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ *
+ * No index of their own, either, for:
+ *   - "projectId": ("projectId", "createdAt") leads with it;
+ *   - "fromNumber": nothing reads the log by its sender;
+ *   - "whatsAppCostInUSDCents": nothing reads the log by its cost.
+ */
 export default class WhatsAppLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -81,18 +97,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -106,18 +110,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -132,19 +130,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Phone,
     title: "To Number",
     description: "Phone Number WhatsApp message was sent to",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    transformer: Phone.getDatabaseTransformer(),
   })
   public toNumber?: Phone = undefined;
 
@@ -159,7 +150,6 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Phone,
@@ -167,12 +157,6 @@ export default class WhatsAppLog extends BaseModel {
     description:
       "Phone Number WhatsApp message was sent from (Business Number ID)",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    transformer: Phone.getDatabaseTransformer(),
   })
   public fromNumber?: Phone = undefined;
 
@@ -194,10 +178,6 @@ export default class WhatsAppLog extends BaseModel {
     description: "Text content of the WhatsApp message",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public messageText?: string = undefined;
 
   @ColumnAccessControl({
@@ -218,11 +198,6 @@ export default class WhatsAppLog extends BaseModel {
     description: "Status Message (if any)",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public statusMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -236,18 +211,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
     title: "WhatsApp Message ID",
     description: "Message ID returned by Meta's API",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public whatsAppMessageId?: string = undefined;
 
@@ -270,11 +239,6 @@ export default class WhatsAppLog extends BaseModel {
     description: "Status of the WhatsApp message sent",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public status?: WhatsAppStatus = undefined;
 
   @ColumnAccessControl({
@@ -288,7 +252,6 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Number,
@@ -298,12 +261,29 @@ export default class WhatsAppLog extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
-  })
   public whatsAppCostInUSDCents?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadWhatsAppLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Attempts",
+    description:
+      "How many times this message was sent to WhatsApp. One that never reached WhatsApp - its address did not resolve, or its connection was refused - is sent again, at most twice.",
+    canReadOnRelationQuery: false,
+    example: 1,
+  })
+  public attempts?: number = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -323,18 +303,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "Incident",
     description: "Incident associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -348,18 +316,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Incident ID",
     description: "ID of Incident associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -381,18 +343,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "User",
     description: "User who initiated this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -406,18 +356,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of User who initiated this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -439,18 +383,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "Alert",
     description: "Alert associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -464,18 +396,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Alert ID",
     description: "ID of Alert associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -497,18 +423,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "Monitor",
     description: "Monitor associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -522,18 +436,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Monitor ID",
     description: "ID of Monitor associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -555,18 +463,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "Scheduled Maintenance",
     description: "Scheduled Maintenance associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -580,7 +476,6 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -588,11 +483,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "Scheduled Maintenance ID",
     description:
       "ID of Scheduled Maintenance associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
@@ -614,18 +504,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "Status Page",
     description: "Status Page associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -639,18 +517,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Status Page ID",
     description: "ID of Status Page associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -673,18 +545,6 @@ export default class WhatsAppLog extends BaseModel {
     description:
       "Status Page Announcement associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return StatusPageAnnouncement;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageAnnouncementId" })
   public statusPageAnnouncement?: StatusPageAnnouncement = undefined;
 
   @ColumnAccessControl({
@@ -698,7 +558,6 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -706,11 +565,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "Status Page Announcement ID",
     description:
       "ID of Status Page Announcement associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageAnnouncementId?: ObjectID = undefined;
 
@@ -732,22 +586,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "Team",
     description: "Team associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the team keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -761,18 +599,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Team ID",
     description: "ID of Team associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -794,18 +626,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "On-Call Policy",
     description: "On-Call Policy associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyId" })
   public onCallDutyPolicy?: OnCallDutyPolicy = undefined;
 
   @ColumnAccessControl({
@@ -819,18 +639,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "On-Call Policy ID",
     description: "ID of On-Call Policy associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyId?: ObjectID = undefined;
 
@@ -853,22 +667,6 @@ export default class WhatsAppLog extends BaseModel {
     description:
       "On-Call Policy Escalation Rule associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicyEscalationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the escalation rule keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyEscalationRuleId" })
   public onCallDutyPolicyEscalationRule?: OnCallDutyPolicyEscalationRule =
     undefined;
 
@@ -883,7 +681,6 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -891,11 +688,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "On-Call Policy Escalation Rule ID",
     description:
       "ID of On-Call Policy Escalation Rule associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyEscalationRuleId?: ObjectID = undefined;
 
@@ -917,22 +709,6 @@ export default class WhatsAppLog extends BaseModel {
     title: "On-Call Schedule",
     description: "On-Call Schedule associated with this message (if any)",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the schedule keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleId" })
   public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
 
   @ColumnAccessControl({
@@ -946,18 +722,12 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "On-Call Schedule ID",
     description: "ID of On-Call Schedule associated with this message (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 
@@ -981,18 +751,6 @@ export default class WhatsAppLog extends BaseModel {
       "On-call notification timeline entry this WhatsApp message was sent for (if any): the message was an on-call page.",
     example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
   })
-  @ManyToOne(
-    () => {
-      return UserOnCallLogTimeline;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userOnCallLogTimelineId" })
   public userOnCallLogTimeline?: UserOnCallLogTimeline = undefined;
 
   @ColumnAccessControl({
@@ -1006,7 +764,6 @@ export default class WhatsAppLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1015,11 +772,6 @@ export default class WhatsAppLog extends BaseModel {
     description:
       "ID of the on-call notification timeline entry this WhatsApp message was sent for (if any).",
     example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userOnCallLogTimelineId?: ObjectID = undefined;
 }

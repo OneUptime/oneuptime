@@ -27,10 +27,7 @@ const output =
   path.join(repository, "output/playwright/dashboard-playlists-ui/fixture");
 const port = Number(process.env.DASHBOARD_PLAYLISTS_FIXTURE_PORT || 4535);
 
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
 /*
  * What every index.ejs loads right after the runtime: left and right follow
  * the page's reading direction, so a Persian page (dir="rtl") is laid out as
@@ -40,10 +37,7 @@ const readingDirection = path.join(
   common,
   "UI/Styles/TailwindReadingDirection.js",
 );
-const inter = path.join(
-  common,
-  "Server/Static/Vendor/fonts/InterVariable.woff2",
-);
+const inter = path.join(common, "Static/Vendor/fonts/InterVariable.woff2");
 
 const config = createConfig({
   serviceName: "dashboard-playlists-app-fixture",

@@ -1,4 +1,5 @@
 import FormsCopy from "./FormsCopy";
+import FormShareEmbedSection from "./FormShareEmbedSection";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import { FORM_EXAMPLE_DOMAIN, getFormShareLink } from "./FormShareLink";
 import {
@@ -219,6 +220,8 @@ const FormShareLinkCard: FunctionComponent<ComponentProps> = (
             dataTestId="form-share-link-turned-off"
           />
         )}
+
+        <FormShareEmbedSection url={link.toString()} />
       </div>
     </ResetObjectID>
   );

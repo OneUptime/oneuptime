@@ -1,0 +1,151 @@
+# A scale profile sized the stateless tiers and the built-in databases, but
+# left the operator-managed ones at one instance, one replica, one shard. Now,
+# with an operator on and its own setting left at the stock 1, the profile
+# sizes it: CloudNativePG instances and ClickHouse replicas from medium up,
+# ClickHouse shards for large and petabyte - for a new installation only,
+# since a shard's data does not move.
+suite: scale profiles size the operator-managed databases
+templates:
+  - templates/postgresql-cnpg-cluster.yaml
+  - templates/clickhouse-altinity-chi.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: keeps one CloudNativePG instance without a profile
+    set:
+      postgresOperator.cnpg.enabled: true
+    template: templates/postgresql-cnpg-cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    asserts:
+      - equal:
+          path: spec.instances
+          value: 1
+
+  - it: runs a primary and two standbys from medium up
+    set:
+      scale: medium
+      postgresOperator.cnpg.enabled: true
+    template: templates/postgresql-cnpg-cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    asserts:
+      - equal:
+          path: spec.instances
+          value: 3
+
+  - it: keeps an explicit instance count over the profile's
+    set:
+      scale: large
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 2
+    template: templates/postgresql-cnpg-cluster.yaml
+    documentSelector:
+      path: kind
+      value: Cluster
+    asserts:
+      - equal:
+          path: spec.instances
+          value: 2
+
+  - it: gives ClickHouse two replicas and one shard at medium
+    set:
+      scale: medium
+      clickhouseOperator.altinity.enabled: true
+    template: templates/clickhouse-altinity-chi.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - equal:
+          path: spec.configuration.clusters[0].layout.replicasCount
+          value: 2
+      - equal:
+          path: spec.configuration.clusters[0].layout.shardsCount
+          value: 1
+
+  - it: plans two shards for large
+    set:
+      scale: large
+      clickhouseOperator.altinity.enabled: true
+    template: templates/clickhouse-altinity-chi.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - equal:
+          path: spec.configuration.clusters[0].layout.shardsCount
+          value: 2
+
+  - it: plans four shards for petabyte
+    set:
+      scale: petabyte
+      clickhouseOperator.altinity.enabled: true
+    template: templates/clickhouse-altinity-chi.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - equal:
+          path: spec.configuration.clusters[0].layout.shardsCount
+          value: 4
+
+  - it: keeps an explicit shard count
+    set:
+      scale: petabyte
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.cluster.shardsCount: 3
+    template: templates/clickhouse-altinity-chi.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - equal:
+          path: spec.configuration.clusters[0].layout.shardsCount
+          value: 3
+
+  - it: keeps the shards an existing installation has when a profile would plan more
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: "clickhouse.altinity.com"
+            version: "v1"
+            resource: "clickhouseinstallations"
+          namespaced: true
+      objects:
+        - kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+          spec:
+            configuration:
+              clusters:
+                - name: oneuptime
+                  # Strings: the test's fake client cannot copy plain ints;
+                  # the API server returns int64, which int reads the same.
+                  layout:
+                    shardsCount: "1"
+                    replicasCount: "1"
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    set:
+      scale: petabyte
+      clickhouseOperator.altinity.enabled: true
+    template: templates/clickhouse-altinity-chi.yaml
+    documentSelector:
+      path: kind
+      value: ClickHouseInstallation
+    asserts:
+      - equal:
+          path: spec.configuration.clusters[0].layout.shardsCount
+          value: 1
+      # Replicas still follow the profile: a new replica copies its shard.
+      - equal:
+          path: spec.configuration.clusters[0].layout.replicasCount
+          value: 2

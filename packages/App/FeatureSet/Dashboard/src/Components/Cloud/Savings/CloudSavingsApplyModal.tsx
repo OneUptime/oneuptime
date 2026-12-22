@@ -27,6 +27,7 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { refreshSideMenuCounts } from "Common/UI/Components/SideMenu/SideMenuCountRefresh";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import API from "Common/UI/Utils/API/API";
 import Toast from "Common/UI/Utils/Toast";
@@ -283,6 +284,8 @@ const CloudSavingsApplyModal: FunctionComponent<ComponentProps> = (
               ? translator.translateText(APPLY_UNDER_WAY) || APPLY_UNDER_WAY
               : translator.translateText(APPLY_DONE) || APPLY_DONE,
       );
+      // A change that waits for an owner counts beside Savings in the side menu.
+      refreshSideMenuCounts();
       props.onDone();
       props.onClose();
     } catch (err) {

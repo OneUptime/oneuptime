@@ -20,7 +20,7 @@ iOS या iPadOS 16.4 या बाद के संस्करण वाल�
 :::
 
 :::details क्या यह सेल्फ-होस्टेड OneUptime के साथ काम करता है?
-हाँ। ऐप शुरू होने पर अपने OneUptime का `https://` पता डालें, या साइन-इन स्क्रीन पर **Change Server** पर टैप करें। डिफ़ॉल्ट रूप से आपका सर्वर फ़ोन पर पेज OneUptime के पुश रिले से भेजता है, इसलिए उसे किसी Apple, Google या Expo खाते की ज़रूरत नहीं होती: [पुश सूचनाएँ](/docs/self-hosted/push-notifications) देखें।
+हाँ। साइन-इन स्क्रीन पर **Using self-hosted? Change server** पर टैप करें और अपने OneUptime का `https://` पता डालें। डिफ़ॉल्ट रूप से आपका सर्वर फ़ोन पर पेज OneUptime के पुश रिले से भेजता है, इसलिए उसे किसी Apple, Google या Expo खाते की ज़रूरत नहीं होती: [पुश सूचनाएँ](/docs/self-hosted/push-notifications) देखें।
 :::
 
 :::details क्या मैं इसे कई प्रोजेक्ट के साथ इस्तेमाल कर सकता हूँ?

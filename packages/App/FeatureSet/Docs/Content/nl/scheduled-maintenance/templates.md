@@ -35,7 +35,7 @@ Ga naar **Gepland onderhoud → Instellingen → Onderhoudssjablonen**. **Instel
 
 ### Het sjabloon een naam geven
 
-Geef het onder **Sjablooninformatie** een **Sjabloonnaam** en een **Sjabloonbeschrijving**, zodat je team weet wanneer het te gebruiken. Beide zijn verplicht.
+Geef het onder **Sjablooninformatie** een **Sjabloonnaam** en eventueel een **Sjabloonbeschrijving**, zodat je team weet wanneer het te gebruiken.
 
 ### De gebeurtenis beschrijven
 
@@ -50,7 +50,7 @@ Kies onder **Getroffen middelen** de **Monitoren**, de **Monitorstatus wijzigen 
 Laat onder **Terugkerend** de schakelaar **Terugkerende gebeurtenis** uit voor een sjabloon dat je met de hand gebruikt, of zet hem aan, kies hoe vaak het terugkeert en zijn **Tijdzone**, en stel de tijden van de eerste gebeurtenis in onder **Eerste gebeurtenis**. Klik op **Volgende** om de controle na te lopen en maak dan het sjabloon.
 :::
 
-Een sjabloon vraagt om **Monitorstatus wijzigen naar**, ook als het geen monitoren noemt: de status geldt ook voor de monitoren die je toevoegt wanneer je er een gebeurtenis mee plant. Onder **Andere getroffen resources** neemt een sjabloon hosts, Kubernetes-clusters, Docker-hosts, Podman-hosts en services aan.
+Een sjabloon vraagt om **Monitorstatus wijzigen naar**, ook als het geen monitoren noemt: de status geldt ook voor de monitoren die je toevoegt wanneer je er een gebeurtenis mee plant. Onder **Andere getroffen resources** neemt een sjabloon dezelfde resources aan als een onderhoudsgebeurtenis: hosts, clusters, databases, cloudresources, netwerksites, services en meer.
 
 ## Wat een sjabloon invult
 
@@ -142,7 +142,7 @@ Open het sjabloon en controleer zijn **Tijdzone**: de gebeurtenissen houden de t
 :::
 
 :::details Een gebeurtenis van een sjabloon mist een resource die ik had gekozen
-Onder **Andere getroffen resources** neemt een sjabloon hosts, Kubernetes-clusters, Docker-hosts, Podman-hosts en services aan. Voeg andere soorten resources aan de gebeurtenis zelf toe, met **Bewerken** op haar kaart **Getroffen resources**.
+Onder **Andere getroffen resources** neemt een sjabloon dezelfde typen resources aan als een onderhoudsgebeurtenis. Je kunt ze ook op de gebeurtenis zelf aanpassen met **Bewerken** op haar kaart **Getroffen resources**.
 :::
 
 ## Volgende stappen

@@ -31,6 +31,7 @@ flowchart TB
 - A Server / VM monitor in your project.
 - Permission to edit monitors. The secret key, and the setup commands that contain it, are only shown to people who can edit monitors.
 - Root (Linux, macOS) or Administrator (Windows) on the server. The agent installs itself as a system service.
+- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - Outbound HTTPS from the server to your OneUptime URL, directly or through an HTTP proxy.
 
 ## Connect the agent
@@ -152,6 +153,12 @@ Run `sudo oneuptime-infrastructure-agent status` (no `sudo` on Windows): it prin
 
 ## Agent reference
 
+### Supported systems
+
+The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
+
 ### Commands
 
 | Command | What it does |
@@ -205,7 +212,7 @@ Every report carries the server's hostname and:
 | Load | 1-, 5- and 15-minute load averages |
 | Network | For each interface: bytes and packets sent and received, errors and drops in and out; plus established and listening connections |
 | Host | Operating system, platform and version, kernel version and architecture, uptime, boot time, virtualization and process count |
-| Processes | Each running process: name, PID, command, CPU %, memory, status, threads, user and start time; a process whose command line cannot be read, such as a protected Windows process, without its command |
+| Processes | Up to 100 processes, the ones using the most CPU, then memory, and any other process the monitor's process filters name: name, PID, command, CPU %, memory, status, threads, user and start time; a process whose command line cannot be read, such as a protected Windows process, without its command |
 
 Values the operating system does not provide are left out, and a criteria on a value the report does not have is not met: a missing value is not 0. The monitor's **Metrics** tab charts availability, CPU, memory, disk usage and I/O, load averages, swap, network traffic and errors, connections, uptime and the process count.
 
@@ -229,6 +236,8 @@ Criteria decide when the monitor is online, degraded or offline, and when it ope
 | Server Process PID | Whether a process with this PID is running | Is Executing, Is Not Executing |
 
 **Disk Path** takes a mount point or device, such as `/`, `/mnt/data`, `C:\` or `/dev/sda1`; it is `/` when left empty. Enter `*` to check every disk the agent reports: each disk that crosses the threshold gets an alert of its own, so a second disk filling up is not hidden behind the first one's open alert. Case and a trailing `/` or `\` do not matter, and a device stands for the disk mounted from it. A path that names no disk the agent reports does not match. When the agent cannot read the server's processes, its report has no process list, and no process filter matches, whether it checks that a process is executing or that it is not.
+
+A process filter checks every process on the server, not only the 100 a report lists. When the agent starts, and every 5 minutes after, it asks OneUptime for the names, command lines and PIDs the monitor's process filters name, and each report adds a process for each of those it finds among the rest. A filter added or changed since the agent last asked checks only the processes the report lists until the agent asks again: a process among them is running, and a process outside them is not known to be running or stopped, so neither condition is met. An agent of version 18.3.0 or older does not ask, and a process outside the 100 it lists counts as not executing: upgrade it to have every process checked.
 
 ### Evaluate over a period of time
 

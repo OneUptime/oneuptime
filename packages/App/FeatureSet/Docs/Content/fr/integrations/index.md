@@ -63,6 +63,7 @@ Commencez par le haut du tableau : plus une façon est haute, moins il y a à ma
 | [Google Workspace](/docs/integrations/google-workspace) | Entrant | Amène les connexions, les modifications d'administration et les détections de Google Workspace dans les Événements de sécurité. |
 | [Cloudflare](/docs/integrations/cloudflare) | Entrant | Amène ce que le pare-feu de Cloudflare a bloqué, soumis à un challenge et journalisé dans les Événements de sécurité, à côté de ce qui a atteint votre application. |
 | [CrowdSec](/docs/integrations/crowdsec) | Entrant | Amène les alertes de CrowdSec dans les Événements de sécurité, et bannit dans CrowdSec les adresses que vous bloquez. |
+| [NeuVector](/docs/integrations/neuvector) | Entrant | Amène les alertes d'exécution de conteneurs et les rapports d'analyse CVE de NeuVector dans les Événements de sécurité, et met en quarantaine les conteneurs compromis depuis les playbooks. |
 
 ### Outils de tickets et de gestion des services informatiques
 

@@ -503,8 +503,22 @@ describe("what does not", () => {
       "an attribute that is no tooltip",
       "<input placeholder={phonePlaceholder} value={phone} />",
     ],
+    [
+      "a static copy catalog string whose key mentions phone",
+      "<Button title={MEMBER_ONBOARDING_COPY.continueWithoutPhone} />",
+    ],
+    [
+      "a PascalCase copy catalog string whose key mentions phone",
+      "<span>{MemberOnboardingCopy.continueWithoutPhone}</span>",
+    ],
   ])("%s", (_name: string, source: string) => {
     expect(sitesOf(`const element = ${source};`)).toEqual([]);
+  });
+
+  test("still flags a phone property on a lowercase *Copy variable", () => {
+    expect(sitesOf("const element = <span>{userCopy.phone}</span>;")).toEqual([
+      `${PhoneNumberPrintKind.Child}: {userCopy.phone}`,
+    ]);
   });
 
   test("a sentence's number set apart for its line", () => {

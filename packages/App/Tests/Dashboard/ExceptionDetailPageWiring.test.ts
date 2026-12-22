@@ -250,7 +250,7 @@ describe("exception detail page wiring", () => {
      * exception), all only where the data plan shows them.
      */
     expect(exceptionExplorer).toContain(
-      "{...(dataPlan.showHeaderActions?{actions:{buttons:(<ExceptionTriageActionsisResolved={isResolved}isArchived={isArchived}pendingActionId={pendingActionId}onAction={onTriageAction}/>),more:(<ExceptionMoreActionsisResolved={isResolved}isArchived={isArchived}lastSeenInRelease={telemetryException.lastSeenInRelease}pendingActionId={pendingActionId}onAction={onTriageAction}onCreateMonitor={canCreateMonitor?navigateToCreateMonitor:undefined}/>),},}:{})}",
+      "{...(dataPlan.showHeaderActions?{actions:{buttons:(<ExceptionTriageActionsisResolved={isResolved}isArchived={isArchived}pendingActionId={pendingActionId}onAction={onTriageAction}/>),more:(<ExceptionMoreActionsisResolved={isResolved}isArchived={isArchived}lastSeenInRelease={telemetryException.lastSeenInRelease}pendingActionId={pendingActionId}onAction={onTriageAction}onCreateMonitor={canCreateMonitor?navigateToCreateMonitor:undefined}onAddToDashboard={canAddToDashboard?()=>{setShowAddToDashboardModal(true);}:undefined}onDeclareIncident={canDeclareIncident?navigateToDeclareIncident:undefined}/>),},}:{})}",
     );
     // No third button beside them: Create monitor waits in the ⋯.
     expect(exceptionExplorer).not.toContain('<Buttontitle="Createmonitor"');

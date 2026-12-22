@@ -7,6 +7,7 @@ import {
   ReadinessMethodWire,
   ReadinessStatusValue,
   getCoverageGaps,
+  getPagedMethods,
   getStatusConsequence,
   getVerifiedMethods,
 } from "../../../../Components/OnCallPolicy/Readiness/ReadinessTypes";
@@ -172,6 +173,7 @@ const UserViewOnCallReadiness: FunctionComponent<
 
     const verifiedMethods: Array<ReadinessMethodWire> =
       getVerifiedMethods(readiness);
+    const pagedMethods: Array<ReadinessMethodWire> = getPagedMethods(readiness);
     const gaps: Array<ReadinessCoverageCellWire> = getCoverageGaps(readiness);
     const coveredCount: number = readiness.coverage.length - gaps.length;
 
@@ -203,7 +205,13 @@ const UserViewOnCallReadiness: FunctionComponent<
                 : "Verified methods"
             }
             value={`${verifiedMethods.length}`}
-            tone={verifiedMethods.length > 0 ? "positive" : "critical"}
+            tone={
+              verifiedMethods.length > 0
+                ? "positive"
+                : pagedMethods.length > 0
+                  ? "neutral"
+                  : "critical"
+            }
           />
           <StatTile
             icon={IconProp.TableCells}

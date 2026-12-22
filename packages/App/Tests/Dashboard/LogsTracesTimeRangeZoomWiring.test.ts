@@ -128,11 +128,15 @@ describe("the explorer shells offer one zoom to everything they render", () => {
 
   test("the logs picker carries the keyboard way back out, like the telemetry one", () => {
     const source: string = read(LOG_TIME_RANGE_PICKER);
+    const telemetryPicker: string = read(TELEMETRY_TIME_RANGE_PICKER);
 
-    expect(source).toContain(
+    // LogTimeRangePicker delegates to TelemetryTimeRangePicker (#11684).
+    expect(source).toContain("<TelemetryTimeRangePicker");
+    expect(source).toContain("showResetZoom={props.showResetZoom}");
+    expect(telemetryPicker).toContain(
       'import ResetTimeRangeZoomButton from "../../Charts/TimeRangeZoom/ResetTimeRangeZoomButton";',
     );
-    expect(source).toContain("<ResetTimeRangeZoomButton />");
+    expect(telemetryPicker).toContain("<ResetTimeRangeZoomButton");
   });
 });
 
@@ -536,7 +540,7 @@ describe("an explorer follows a zoom around it only when that zoom is over its w
 
   test("the pickers hide their Reset zoom only when told to", () => {
     expect(read(LOG_TIME_RANGE_PICKER)).toContain(
-      "{props.showResetZoom === false ? null : <ResetTimeRangeZoomButton />}",
+      "showResetZoom={props.showResetZoom}",
     );
     expect(read(TELEMETRY_TIME_RANGE_PICKER)).toContain(
       "{props.showResetZoom === false ? null : ( <ResetTimeRangeZoomButton forTimeRange={props.value} /> )}",

@@ -268,6 +268,7 @@ Forespørgslen har ingen **Gruppér efter**. Hver kontrol læser så kun den mes
 ## Næste trin
 
 :::cards
+- [Værter uden agent](/docs/telemetry/hosts-agentless): Overvåg Linux-, Windows-, SNMP- eller bare-metal-BMC-værter fra en sonde uden en agent.
 - [OpenTelemetry-collector på værten](/docs/telemetry/host-otel-collector): Installér og konfigurér den collector, denne monitor læser.
 - [Server- / VM-monitor](/docs/monitor/server-monitor): Monitoren til maskiner, som en agent sender til.
 - [Metrik-monitor](/docs/monitor/metrics-monitor): Advar på enhver metrik på tværs af værter og tjenester.

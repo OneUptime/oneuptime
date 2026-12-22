@@ -1,18 +1,20 @@
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import { drawnActionLabel } from "./DocsDashboardLabels";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 
 /*
- * The docs say AI investigations are on by default wherever an AI agent is
- * installed — for a Kubernetes cluster and every other resource — and say
- * where to see it: the Overview's AI agent card.
+ * The docs say where AI investigations are on — for a Kubernetes cluster
+ * and every other resource — and where to see it: the Overview's AI agent
+ * card.
  *
- *   - The Kubernetes agent install commands spell the chart's default out
+ *   - The chart leaves the Kubernetes AI agent off unless aiAgent.enabled is
+ *     set (#11688, #12576), so every documented install command sets it
  *     (--set aiAgent.enabled=true) in every language the page ships in,
- *     with a note saying what it does and the value that turns it off; the
- *     chart's README does the same.
+ *     with a note saying what it does, that the chart leaves it off without
+ *     it, and the value that installs without it; the chart's README does
+ *     the same.
  *   - The Docker and Podman quick starts install the AI agent beside the
  *     collector, as install.sh and the agents' docker-compose.yml do, so
  *     "on by default" is true for the documented install too.
@@ -286,6 +288,7 @@ describe("the Kubernetes agent page", () => {
         );
 
         expect(note).not.toBe(englishNote);
+        expect(note).not.toContain("Each command turns on AI investigations");
         expect(note).not.toContain("AI investigations are on by default");
       });
     }
@@ -295,7 +298,7 @@ describe("the Kubernetes agent page", () => {
     const page: string = read("en/telemetry/kubernetes-agent.md");
     const note: string = between(
       page,
-      "**AI investigations are on by default.**",
+      "**Each command turns on AI investigations.**",
       "### Check the pods are running",
     );
 
@@ -306,12 +309,23 @@ describe("the Kubernetes agent page", () => {
     );
   });
 
-  it("the flag restates the chart's default", () => {
+  it("in English, the note says the chart leaves the AI agent off without the flag, not that it is on by default", () => {
+    const page: string = read("en/telemetry/kubernetes-agent.md");
+    const note: string = paragraphAfter(page, LAST_INSTALL_TAB);
+
+    expect(note).toContain(
+      "The chart leaves the AI agent off unless `aiAgent.enabled` is set",
+    );
+    expect(note).not.toContain("on by default");
+    expect(page).not.toContain("**AI investigations are on by default.**");
+  });
+
+  it("the flag explicitly turns the AI agent on because the chart leaves it off by default", () => {
     const values: { aiAgent: { enabled: unknown } } = yaml.load(
       fs.readFileSync(path.join(CHART_DIR, "values.yaml"), "utf8"),
     ) as { aiAgent: { enabled: unknown } };
 
-    expect(values.aiAgent.enabled).toBe(true);
+    expect(values.aiAgent.enabled).toBe(false);
   });
 });
 
@@ -342,14 +356,17 @@ describe("the Kubernetes agent chart's README", () => {
     }
   });
 
-  it("says what the flag does, and links to the AI agent section", () => {
+  it("says what the flag does, that the chart leaves the agent off without it, and links to the AI agent section", () => {
     const note: string = between(
       quickStartAndPresets,
-      "**AI investigations are on by default.**",
+      "**The quick start turns on AI investigations.**",
       "## Pick a preset",
     );
 
-    expect(note).toContain("the chart's default, spelled out above");
+    expect(note).toContain(
+      "The chart leaves the AI agent off unless `aiAgent.enabled` is set",
+    );
+    expect(note).not.toContain("the chart's default, spelled out above");
     expect(note).toContain(`\`${OFF_FLAG}\``);
     expect(note).toContain("Fixes stay off until you allow them.");
 
@@ -431,7 +448,12 @@ describe.each<[string, string, string, string, string, string]>([
       expect(runs).toHaveLength(2);
       expect(runs[0]).not.toContain(service);
       expect(runs[1]).toContain(`--name ${service}`);
-      expect(runs[1]).toContain(repoService.image);
+      expect(runs[1]).toContain(
+        "oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}",
+      );
+      expect(repoService.image).toBe(
+        "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+      );
       expect(runs[1]).toContain(`--user ${repoService.user}`);
       expect(runs[1]).toContain("--read-only --tmpfs /tmp");
       expect(runs[1]).toContain(`-v ${repoService.volumes[0]}`);
@@ -483,7 +505,12 @@ describe.each<[string, string, string, string, string, string]>([
       } = services.services[service]!;
 
       expect(Object.keys(services.services)).toHaveLength(2);
-      expect(documented.image).toBe(repoService.image);
+      expect(documented.image).toBe(
+        "oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}",
+      );
+      expect(repoService.image).toBe(
+        "oneuptime/resource-ai-agent:${ONEUPTIME_AI_AGENT_IMAGE_TAG:-release}",
+      );
       expect(documented.user).toBe(repoService.user);
       expect(documented.read_only).toBe(true);
       expect(documented.volumes).toEqual(repoService.volumes);
@@ -502,7 +529,9 @@ describe.each<[string, string, string, string, string, string]>([
         "\n## ",
       );
 
-      expect(upgrading).toContain("oneuptime/resource-ai-agent:release");
+      expect(upgrading).toContain(
+        "oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}",
+      );
       expect(upgrading).toContain(service);
     });
   },

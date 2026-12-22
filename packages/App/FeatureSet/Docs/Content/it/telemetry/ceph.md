@@ -77,7 +77,7 @@ Crea un file `.env` accanto a essi:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
 CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
@@ -118,7 +118,7 @@ Lo script di installazione le scrive in `/opt/oneuptime-ceph-agent/.env`; un'ins
 | Variabile | Obbligatoria | Descrizione |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sì | Il tuo URL di OneUptime, come `https://oneuptime.com` o la tua istanza self-hosted. Usa `http://` e la sua porta se l'istanza usa solo HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sì | La chiave di acquisizione da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. |
+| `ONEUPTIME_INGESTION_KEY` | Sì | La chiave di acquisizione da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. |
 | `CEPH_CLUSTER_NAME` | No | Il nome del cluster in OneUptime, applicato a ogni metrica come attributo di risorsa `ceph.cluster.name`. Mantienilo stabile: cambiarlo in seguito registra un secondo cluster. Il valore predefinito è `ceph`. |
 | `CEPH_MGR_ENDPOINTS` | Sì | Ogni daemon mgr come elenco `host:port` separato da virgole tra parentesi quadre, come `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`. Lo script di installazione aggiunge le parentesi per te. |
 | `CEPH_AGENT_CONTAINER_NAME` | No | Il nome del container del collector. Il valore predefinito è `oneuptime-ceph-agent`. L'agent di un secondo cluster sulla stessa macchina ha bisogno di nomi propri: vedi [Monitorare più cluster](#monitorare-più-cluster). Lo script di installazione dà ai container di un nuovo agent il nome della sua cartella, a meno che tu non li imposti, e li mantiene quando esegui di nuovo lo script. |
@@ -263,7 +263,7 @@ Se hai creato il client Ceph dell'agente IA, rimuovilo su un nodo di amministraz
 
 ## Agente IA
 
-Il `docker-compose.yml` dell'agent esegue anche l'**Agente IA Ceph**, `oneuptime-ceph-ai-agent` (immagine `oneuptime/resource-ai-agent:release`). Mentre OneUptime AI indaga su un incidente o un avviso in questo cluster, esegue tramite esso comandi `ceph` in sola lettura — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — e, solo se lo consenti, applica correzioni come rimettere un OSD in stato in o rimuovere `noout`. Si registra come il cluster chiamato `CEPH_CLUSTER_NAME`, come il collector, e compare nella pagina **IA → Agente IA** del cluster in OneUptime.
+Il `docker-compose.yml` dell'agent esegue anche l'**Agente IA Ceph**, `oneuptime-ceph-ai-agent` (immagine `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Mentre OneUptime AI indaga su un incidente o un avviso in questo cluster, esegue tramite esso comandi `ceph` in sola lettura — `ceph health detail`, `ceph osd tree`, `ceph pg dump_stuck`, `ceph crash ls` — e, solo se lo consenti, applica correzioni come rimettere un OSD in stato in o rimuovere `noout`. Si registra come il cluster chiamato `CEPH_CLUSTER_NAME`, come il collector, e compare nella pagina **IA → Agente IA** del cluster in OneUptime.
 
 - **Le indagini IA sono attive per impostazione predefinita.** Appena l'agent si connette, OneUptime AI lo usa per indagare sugli incidenti e sugli avvisi di questo cluster, e la **Panoramica** del cluster mostra lo stato dell'agent. Per fermarlo, imposta `ONEUPTIME_AI_INVESTIGATION=false` dove viene eseguito l'agent (**Cambia** sotto **Cosa può fare l'IA**, nella pagina dell'agente IA, mostra come), oppure ometti l'agent.
 - **Il suo client Ceph è il limite invalicabile.** Si connette come `client.oneuptime-ai`, con il `ceph.conf` minimo del cluster e il keyring di quel client in una cartella `ceph/` accanto a `docker-compose.yml` (montata in sola lettura in `/etc/ceph`). Con caps di sola lettura, nulla di ciò che esegue può modificare il cluster. In una nuova installazione, `install.sh` propone di creare il client; eseguirlo di nuovo non lo fa mai. Non mettere mai il keyring di amministrazione in quella cartella.

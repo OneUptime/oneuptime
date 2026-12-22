@@ -299,6 +299,7 @@ export const AI_READ_TELEMETRY_TABLE_TITLES: {
   rumWebVitals: string;
   whereTheTimeGoes: string;
   whatGotSlower: string;
+  featureFlagImpact: string;
   containersOfHost: string;
   securityEvents: string;
   securityEventsByClass: string;
@@ -310,6 +311,8 @@ export const AI_READ_TELEMETRY_TABLE_TITLES: {
   rumWebVitals: translationKey("RUM web vitals"),
   whereTheTimeGoes: translationKey("Where the time goes"),
   whatGotSlower: translationKey("What got slower"),
+  // The flags whose cohorts were compared (FeatureFlagTools).
+  featureFlagImpact: translationKey("Feature flag impact ({{count}})"),
   // {{host}} is the host's name, as it reports it.
   containersOfHost: translationKey("Containers of {{host}}"),
   securityEvents: translationKey("Security Events ({{count}})"),
@@ -918,6 +921,7 @@ export const AI_READ_RUNBOOK_STEP_TYPES: Record<RunbookStepType, string> = {
   [RunbookStepType.Kubernetes]: translationKey("kubectl script"),
   [RunbookStepType.Kubectl]: translationKey("kubectl command"),
   [RunbookStepType.ResourceCommand]: translationKey("Resource command"),
+  [RunbookStepType.McpProxy]: translationKey("External MCP Server"),
 };
 
 /*
@@ -1025,6 +1029,8 @@ export const AI_TOOL_CITATIONS: {
   profileHotspots: string;
   profileComparison: string;
   profileOfFunction: string;
+  // Feature flags (FeatureFlagTools)
+  featureFlagImpact: string;
   // Data observability, changes and health
   dataTable: string;
   dataTables: string;
@@ -1051,6 +1057,9 @@ export const AI_TOOL_CITATIONS: {
   incidentStatusUpdate: string;
   incidentSeverityChanged: string;
   setUpMonitor: string;
+  setUpSlo: string;
+  turnedOnNotificationChannel: string;
+  createdOnCallRule: string;
   createdOnCallPolicy: string;
   publishedStatusPage: string;
   addedMonitorsToStatusPage: string;
@@ -1209,6 +1218,14 @@ export const AI_TOOL_CITATIONS: {
   profileOfFunction: translationKey(
     "Profile of {{function}}, {{start}} to {{end}}",
   ),
+  /*
+   * {{flags}} is how many flag cohorts were compared, and {{regressions}}
+   * how many of them regressed, each in words of its own ("2 flags", "1
+   * regression": AI_TOOL_CITATION_PLURALS).
+   */
+  featureFlagImpact: translationKey(
+    "Feature flag impact ({{flags}}, {{regressions}})",
+  ),
   // {{table}}, {{name}} and {{reference}} are a data table's names, as given.
   dataTable: translationKey("Data table {{table}}"),
   dataTables: translationKey(
@@ -1256,6 +1273,11 @@ export const AI_TOOL_CITATIONS: {
   ),
   // {{name}} is the monitor's, the policy's, the page's or the workflow's name.
   setUpMonitor: translationKey('Set up monitor "{{name}}"'),
+  setUpSlo: translationKey('Created SLO "{{name}}"'),
+  turnedOnNotificationChannel: translationKey(
+    "Turned on {{channel}} notifications",
+  ),
+  createdOnCallRule: translationKey('Created on-call rule for "{{policy}}"'),
   createdOnCallPolicy: translationKey('Created on-call policy "{{name}}"'),
   publishedStatusPage: translationKey('Published status page "{{name}}"'),
   addedMonitorsToStatusPage: translationKey(
@@ -1417,6 +1439,8 @@ export const AI_TOOL_CITATION_PLURALS: {
   detections: PluralTemplate;
   values: PluralTemplate;
   hours: PluralTemplate;
+  flags: PluralTemplate;
+  regressions: PluralTemplate;
 } = {
   runs: {
     one: translationKey("{{count}} run"),
@@ -1441,6 +1465,15 @@ export const AI_TOOL_CITATION_PLURALS: {
   hours: {
     one: translationKey("{{count}} hour"),
     other: translationKey("{{count}} hours"),
+  },
+  // A feature flag's cohorts compared, and those that regressed.
+  flags: {
+    one: translationKey("{{count}} flag"),
+    other: translationKey("{{count}} flags"),
+  },
+  regressions: {
+    one: translationKey("{{count}} regression"),
+    other: translationKey("{{count}} regressions"),
   },
 };
 

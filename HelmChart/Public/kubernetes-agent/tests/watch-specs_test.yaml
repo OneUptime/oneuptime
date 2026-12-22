@@ -1,0 +1,177 @@
+# Which resource specs the cluster collector watches (#12449).
+#
+# It pulled every inventoried kind every resourceSpecs.interval (five
+# minutes), changed or not. The kinds whose verdicts read nothing of elapsed
+# time - the compliance kinds (RBAC, ServiceAccounts, NetworkPolicies) and
+# PersistentVolumes - are now watched while resourceSpecs.watch is on: each
+# change is sent as it happens, a deleted object's DELETED record takes its
+# row out of OneUptime's inventory, and each kind is pulled again every
+# resourceSpecs.watchResyncInterval (an hour), the pull starting at once so a
+# collector that starts sends every object. Each record of those kinds says
+# that interval (oneuptime.k8s.object.refresh_interval), for OneUptime's stale
+# sweep to wait three of them for its row instead of three pulls.
+#
+# Every other kind stays on the pull, and these tests pin it: pods,
+# workloads, Jobs, CronJobs, namespaces, claims and nodes are judged by how
+# long ago they were seen, an HPA's status changes on most of its controller's
+# syncs, and OpenShift's alerts count the operators' and version's snapshots.
+#
+# A release upgraded with --reuse-values has no such keys, and watches the
+# same kinds, every hour. resourceSpecs.watch: false pulls them all every
+# interval, as the charts before did.
+suite: the cluster collector watches the resource specs that allow it, and pulls the rest
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+templates:
+  - templates/configmap-deployment.yaml
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.apiKey: key-123
+tests:
+  - it: watches the compliance kinds, and pulls each of them again every hour
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  k8s_objects/compliance:\n    error_mode: ignore\n    objects:\n      - name: roles\n        mode: watch\n        group: rbac\.authorization\.k8s\.io\n      - name: roles\n        mode: pull\n        interval: 1h\n        group: rbac\.authorization\.k8s\.io\n      - name: rolebindings\n        mode: watch\n        group: rbac\.authorization\.k8s\.io\n      - name: rolebindings\n        mode: pull\n        interval: 1h\n        group: rbac\.authorization\.k8s\.io\n      - name: clusterroles\n        mode: watch\n        group: rbac\.authorization\.k8s\.io\n      - name: clusterroles\n        mode: pull\n        interval: 1h\n        group: rbac\.authorization\.k8s\.io\n      - name: clusterrolebindings\n        mode: watch\n        group: rbac\.authorization\.k8s\.io\n      - name: clusterrolebindings\n        mode: pull\n        interval: 1h\n        group: rbac\.authorization\.k8s\.io\n      - name: serviceaccounts\n        mode: watch\n      - name: serviceaccounts\n        mode: pull\n        interval: 1h\n      - name: networkpolicies\n        mode: watch\n        group: networking\.k8s\.io\n      - name: networkpolicies\n        mode: pull\n        interval: 1h\n        group: networking\.k8s\.io\n\n'
+
+  - it: watches PersistentVolumes, and pulls them again every hour
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      - name: persistentvolumeclaims\n        mode: pull\n        interval: 300s\n      - name: persistentvolumes\n        mode: watch\n      - name: persistentvolumes\n        mode: pull\n        interval: 1h\n      - name: horizontalpodautoscalers\n'
+
+  - it: keeps pods, workloads, Jobs, CronJobs, namespaces, nodes, claims and HPAs on the five-minute pull, never watched
+    set:
+      resourceSpecs.vpa: true
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  k8s_objects:\n    objects:\n      - name: events\n        mode: watch\n        group: events\.k8s\.io\n(?:      #[^\n]*\n)*      - name: pods\n        mode: pull\n        interval: 300s\n      - name: nodes\n        mode: pull\n        interval: 300s\n      - name: namespaces\n        mode: pull\n        interval: 300s\n      - name: deployments\n        mode: pull\n        interval: 300s\n        group: apps\n      - name: statefulsets\n        mode: pull\n        interval: 300s\n        group: apps\n      - name: daemonsets\n        mode: pull\n        interval: 300s\n        group: apps\n      - name: jobs\n        mode: pull\n        interval: 300s\n        group: batch\n      - name: cronjobs\n        mode: pull\n        interval: 300s\n        group: batch\n      - name: persistentvolumeclaims\n        mode: pull\n        interval: 300s\n      - name: persistentvolumes\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      - name: horizontalpodautoscalers\n        mode: pull\n        interval: 300s\n        group: autoscaling\n      - name: verticalpodautoscalers\n        mode: pull\n        interval: 300s\n        group: autoscaling\.k8s\.io\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '- name: (pods|nodes|namespaces|deployments|statefulsets|daemonsets|jobs|cronjobs|persistentvolumeclaims|horizontalpodautoscalers|verticalpodautoscalers)\n\s+mode: watch'
+
+  - it: keeps OpenShift's objects on the five-minute pull, for the alerts that count the operators' and version's snapshots
+    set:
+      preset: openshift
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  k8s_objects/openshift:\n    error_mode: ignore\n    objects:\n      - name: clusteroperators\n        mode: pull\n        interval: 300s\n        group: config\.openshift\.io\n      - name: clusterversions\n        mode: pull\n        interval: 300s\n        group: config\.openshift\.io\n      - name: routes\n        mode: pull\n        interval: 300s\n        group: route\.openshift\.io\n      - name: deploymentconfigs\n        mode: pull\n        interval: 300s\n        group: apps\.openshift\.io\n      - name: services\n        mode: pull\n        interval: 300s\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?s)  k8s_objects/openshift:\n.*?mode: watch.*?\n  k8s_objects/compliance:'
+
+  - it: tells OneUptime, on each record of a watched kind, how often its objects come again
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  transform/k8s-object-refresh:\n    error_mode: ignore\n    log_statements:\n      - context: log\n        statements:\n          - set\(attributes\["oneuptime\.k8s\.object\.refresh_interval"\], "1h"\) where attributes\["k8s\.resource\.name"\] == "persistentvolumes" or attributes\["k8s\.resource\.name"\] == "roles" or attributes\["k8s\.resource\.name"\] == "rolebindings" or attributes\["k8s\.resource\.name"\] == "clusterroles" or attributes\["k8s\.resource\.name"\] == "clusterrolebindings" or attributes\["k8s\.resource\.name"\] == "serviceaccounts" or attributes\["k8s\.resource\.name"\] == "networkpolicies"\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes\n'
+
+  - it: pulls the watched kinds again, and says so, every resourceSpecs.watchResyncInterval
+    set:
+      resourceSpecs.watchResyncInterval: 90m
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      - name: clusterroles\n        mode: pull\n        interval: 90m\n        group: rbac\.authorization\.k8s\.io\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      - name: persistentvolumes\n        mode: pull\n        interval: 90m\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'set\(attributes\["oneuptime\.k8s\.object\.refresh_interval"\], "90m"\) where '
+
+  - it: with the compliance kinds off, watches PersistentVolumes alone
+    set:
+      resourceSpecs.compliance: false
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'k8s_objects/compliance'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^          - set\(attributes\["oneuptime\.k8s\.object\.refresh_interval"\], "1h"\) where attributes\["k8s\.resource\.name"\] == "persistentvolumes"\n'
+
+  - it: watches as a fresh install does after --reuse-values from a chart without the keys
+    set:
+      resourceSpecs.watch: null
+      resourceSpecs.watchResyncInterval: null
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      - name: persistentvolumes\n        mode: watch\n      - name: persistentvolumes\n        mode: pull\n        interval: 1h\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'set\(attributes\["oneuptime\.k8s\.object\.refresh_interval"\], "1h"\) where '
+
+  - it: with resourceSpecs.watch false, pulls every kind every interval, and says no refresh interval
+    set:
+      resourceSpecs.watch: false
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      - name: persistentvolumes\n        mode: pull\n        interval: 300s\n      - name: horizontalpodautoscalers\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      - name: roles\n        mode: pull\n        interval: 300s\n        group: rbac\.authorization\.k8s\.io\n      - name: rolebindings\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'mode: watch\n(?:\s+group: [a-z.]+\n)?\s+- name: (?:[a-z]+)\n\s+mode: pull\n\s+interval: 1h'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'k8s-object-refresh|refresh_interval'
+
+  - it: watches nothing, and says no refresh interval, with resource specs off
+    set:
+      resourceSpecs.enabled: false
+    asserts:
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'name: persistentvolumes|k8s-object-refresh|refresh_interval'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^  k8s_objects:\n    objects:\n      - name: events\n        mode: watch\n        group: events\.k8s\.io\n'
+
+  - it: refuses a resync interval OneUptime could not read, rather than have it sweep the watched rows
+    set:
+      resourceSpecs.watchResyncInterval: 1.5h
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/resourceSpecs/watchResyncInterval': '1.5h' does not match pattern '^([0-9]+h)?([0-9]+m)?([0-9]+s)?$'
+
+  - it: refuses a resync interval of nothing
+    set:
+      resourceSpecs.watchResyncInterval: 0s
+    asserts:
+      - failedTemplate:
+          errorMessage: 'resourceSpecs.watchResyncInterval is "0s": give it in hours, minutes and seconds, such as 1h, 90m or 3600s'
+
+  - it: takes a resync interval of a day, the longest refresh interval OneUptime keeps
+    set:
+      resourceSpecs.watchResyncInterval: 1440m
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '(?m)^      - name: persistentvolumes\n        mode: pull\n        interval: 1440m\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'set\(attributes\["oneuptime\.k8s\.object\.refresh_interval"\], "1440m"\) where '
+
+  - it: refuses a resync interval longer than a day, the longest refresh interval OneUptime keeps
+    set:
+      resourceSpecs.watchResyncInterval: 86401s
+    asserts:
+      - failedTemplate:
+          errorMessage: 'resourceSpecs.watchResyncInterval is "86401s": give 24h or less, the longest refresh interval OneUptime reads'

@@ -168,7 +168,7 @@ OneUptime svarar på varje leverans så som Firehose förväntar sig:
 | `402` | Projektet kan inte debiteras för telemetri | Skickar den igen i upp till en timme |
 | `403` | Anslutningen är avstängd, eller projektet kan inte ta emot telemetri | Skickar den igen i upp till en timme |
 | `413` | Begäran är större än 4 MiB, eller blir uppackad större än 32 MiB | Sparar den i bucketen |
-| `429` | Anslutningens strömmar skickade fler än 600 leveranser på en minut | Skickar den igen senare |
+| `429` | Anslutningens strömmar skickade fler än 600 leveranser på en minut, eller så lagrar OneUptime fortfarande telemetri som skickades tidigare | Skickar den igen senare |
 
 ## Felsökning
 

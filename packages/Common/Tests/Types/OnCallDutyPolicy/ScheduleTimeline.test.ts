@@ -734,3 +734,136 @@ describe("parseResponse", () => {
     expect(parsed.schedules[0]?.isCurrentUserOnRoster).toBe(false);
   });
 });
+
+/*
+ * A SCHEDULE'S ON-CALL HOURS ON THE WIRE (#12654): sent only for a schedule
+ * that covers only its layers' active hours, cut to the served window, and
+ * read defensively - a server from before them sends none, and its rows
+ * read around the clock, as they always did.
+ */
+describe("on-call hours", () => {
+  const WINDOW: TimelineWindow = {
+    from: at("2026-09-14T00:00:00.000Z"),
+    to: at("2026-09-21T00:00:00.000Z"),
+  };
+
+  test("toTimelineIntervals cuts each stretch to the window, in order, dropping the empty and the outside", () => {
+    expect(
+      ScheduleTimelineUtil.toTimelineIntervals(
+        [
+          {
+            start: "2026-09-16T06:00:00.000Z",
+            end: "2026-09-16T14:00:00.000Z",
+          },
+          // Across the window's start.
+          {
+            start: at("2026-09-13T22:00:00.000Z"),
+            end: at("2026-09-14T14:00:00.000Z"),
+          },
+          // Wholly after it, and before it.
+          {
+            start: "2026-09-21T06:00:00.000Z",
+            end: "2026-09-21T14:00:00.000Z",
+          },
+          {
+            start: "2026-09-10T06:00:00.000Z",
+            end: "2026-09-10T14:00:00.000Z",
+          },
+          // Empty, and unreadable.
+          {
+            start: "2026-09-17T06:00:00.000Z",
+            end: "2026-09-17T06:00:00.000Z",
+          },
+          { start: "not a date", end: "2026-09-17T14:00:00.000Z" },
+        ],
+        WINDOW,
+      ),
+    ).toEqual([
+      { start: "2026-09-14T00:00:00.000Z", end: "2026-09-14T14:00:00.000Z" },
+      { start: "2026-09-16T06:00:00.000Z", end: "2026-09-16T14:00:00.000Z" },
+    ]);
+  });
+
+  test("a schedule's on-call hours parse, in order, the unreadable skipped", () => {
+    const parsed: ScheduleTimelineResponse = ScheduleTimelineUtil.parseResponse(
+      {
+        schedules: [
+          {
+            scheduleId: "sched-1",
+            onCallHours: [
+              {
+                start: "2026-09-16T06:00:00.000Z",
+                end: "2026-09-16T14:00:00.000Z",
+              },
+              {
+                start: "2026-09-15T06:00:00.000Z",
+                end: "2026-09-15T14:00:00.000Z",
+              },
+              "not an object",
+              { start: "2026-09-17T06:00:00.000Z" },
+              { start: "garbage", end: "2026-09-17T14:00:00.000Z" },
+              // Inverted: no length.
+              {
+                start: "2026-09-18T14:00:00.000Z",
+                end: "2026-09-18T06:00:00.000Z",
+              },
+            ],
+          },
+        ],
+      },
+    );
+
+    expect(parsed.schedules[0]?.onCallHours).toEqual([
+      { start: "2026-09-15T06:00:00.000Z", end: "2026-09-15T14:00:00.000Z" },
+      { start: "2026-09-16T06:00:00.000Z", end: "2026-09-16T14:00:00.000Z" },
+    ]);
+  });
+
+  test("an empty list still says the schedule covers only its on-call hours: none in the window", () => {
+    const parsed: ScheduleTimelineResponse = ScheduleTimelineUtil.parseResponse(
+      { schedules: [{ scheduleId: "sched-1", onCallHours: [] }] },
+    );
+
+    expect(parsed.schedules[0]?.onCallHours).toEqual([]);
+  });
+
+  test("no list - an older server, or one around the clock - leaves the schedule without on-call hours", () => {
+    for (const onCallHours of [undefined, null, "Mon-Fri", { start: "x" }]) {
+      const parsed: ScheduleTimelineResponse =
+        ScheduleTimelineUtil.parseResponse({
+          schedules: [{ scheduleId: "sched-1", onCallHours }],
+        });
+
+      expect(parsed.schedules[0]).not.toHaveProperty("onCallHours");
+    }
+  });
+
+  test("when a schedule's off hours end parses as the instant it is sent as", () => {
+    const parsed: ScheduleTimelineResponse = ScheduleTimelineUtil.parseResponse(
+      {
+        schedules: [
+          {
+            scheduleId: "sched-1",
+            onCallHours: [],
+            offHoursUntil: "2026-09-21T06:00:00.000Z",
+          },
+        ],
+      },
+    );
+
+    expect(parsed.schedules[0]?.offHoursUntil).toBe("2026-09-21T06:00:00.000Z");
+  });
+
+  test("an off-hours end that is no instant is left out", () => {
+    for (const offHoursUntil of [undefined, null, "", "Monday", 42, {}]) {
+      const parsed: ScheduleTimelineResponse =
+        ScheduleTimelineUtil.parseResponse({
+          schedules: [
+            { scheduleId: "sched-1", onCallHours: [], offHoursUntil },
+          ],
+        });
+
+      expect(parsed.schedules[0]).not.toHaveProperty("offHoursUntil");
+    }
+  });
+});

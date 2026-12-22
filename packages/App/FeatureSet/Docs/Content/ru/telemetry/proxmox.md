@@ -105,7 +105,7 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
@@ -156,7 +156,7 @@ Everything is ready. Begin running and processing data.
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | Ваш URL OneUptime, например `https://oneuptime.com`, или ваш собственный экземпляр. Если экземпляр работает только по HTTP, используйте `http://` и его порт. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `PROXMOX_CLUSTER_NAME` | Да | Имя кластера в OneUptime, проставляемое на каждую метрику как атрибут ресурса `proxmox.cluster.name`. Не меняйте его: изменение позже регистрирует второй кластер. По умолчанию `proxmox-cluster`. |
 | `PVE_HOST` | Да | Узел, через API Proxmox VE которого экспортёр читает кластер и к которому обращается ИИ-агент, например `192.168.1.10`. Пока его API не отвечает, оба используют следующий узел из `PVE_NODES`, который отвечает. |
 | `PVE_NODES` | В кластере | Собственный адрес API каждого узла, через запятую в квадратных скобках, например `[192.168.1.10,192.168.1.11,192.168.1.12]`. Экспортёр читает запуск при загрузке, репликацию и подписку только для узла, к которому обращается, поэтому к каждому узлу обращаются по очереди, а когда `PVE_HOST` выходит из строя, агент читает кластер через следующий из них. По умолчанию — только `PVE_HOST`, чего достаточно для одного узла. |
@@ -262,7 +262,7 @@ pvesh delete /cluster/notifications/endpoints/webhook/oneuptime
 Стандартный образ `otel/opentelemetry-collector-contrib` собран `FROM scratch`: в нём нет `journalctl`, который запускает приёмник journald, и он работает от пользователя, который не может читать журнал. Соберите эту обёртку и укажите её в `image:` в `docker-compose.yml`:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.166.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -397,7 +397,7 @@ docker compose down
 
 ## ИИ-агент
 
-`docker-compose.yml` агента также запускает **ИИ-агент Proxmox**, `oneuptime-proxmox-ai-agent` (образ `oneuptime/resource-ai-agent:release`). Пока OneUptime AI расследует инцидент или оповещение в этом кластере, он выполняет через него команды `pvesh` только для чтения — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — и, только если вы это разрешите, применяет исправления, например запуск или перезагрузку гостя. Бинарного файла `pvesh` в нём нет: каждая команда превращается ровно в один вызов API Proxmox VE по адресу `PVE_HOST` с токеном из того же `.env`. Он регистрируется как кластер с именем `PROXMOX_CLUSTER_NAME`, как и коллектор, и появляется на странице кластера **ИИ-агент** в OneUptime.
+`docker-compose.yml` агента также запускает **ИИ-агент Proxmox**, `oneuptime-proxmox-ai-agent` (образ `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Пока OneUptime AI расследует инцидент или оповещение в этом кластере, он выполняет через него команды `pvesh` только для чтения — `pvesh get /cluster/status`, `pvesh get /nodes/pve1/qemu/101/status/current`, `pvesh get /nodes/pve1/tasks --errors 1 --limit 20` — и, только если вы это разрешите, применяет исправления, например запуск или перезагрузку гостя. Бинарного файла `pvesh` в нём нет: каждая команда превращается ровно в один вызов API Proxmox VE по адресу `PVE_HOST` с токеном из того же `.env`. Он регистрируется как кластер с именем `PROXMOX_CLUSTER_NAME`, как и коллектор, и появляется на странице кластера **ИИ-агент** в OneUptime.
 
 - **ИИ-расследования включены по умолчанию.** Как только агент подключается, OneUptime AI расследует с его помощью инциденты и оповещения в этом кластере, а страница **Обзор** кластера показывает статус агента. Чтобы отключить это, задайте `ONEUPTIME_AI_INVESTIGATION=false` там, где работает агент (как это сделать, показывает **Изменить** в разделе **Что может делать ИИ** на странице ИИ-агента), или не устанавливайте агента.
 - Жёсткую границу задаёт токен API. Расследования используют токен PVEAuditor коллектора (`PVE_API_TOKEN_ID` / `PVE_API_TOKEN_SECRET`), который умеет читать, и ничего больше; если вы используете свой экспортёр и в `.env` нет токена, добавьте его. Для исправлений ИИ-агенту нужен собственный токен, которому разрешено включать и выключать гостей (`VM.PowerMgmt`, например роль `PVEVMUser` на `/vms` или на одном пуле), заданный как `ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`.

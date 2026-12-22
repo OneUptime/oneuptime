@@ -1,0 +1,260 @@
+//! "Test connection" for a vCenter (`VMwareVCenterConnectionTest`), as Node's
+//! `VMwareVCenterConnectionTestService` checks it like the connection it is about to become:
+//! the address, user and certificate fingerprint normalized as a vCenter's are, the probe one
+//! the project may collect with, the password typed or - for a test of a saved vCenter - the
+//! saved one, under the rule that keeps it bound to the address, probe and certificate it was
+//! entered for; a few tests at a time per project; and the probe woken.
+
+use super::connection_rules::{
+    check_active_tests, fingerprint_setting, id_in, is_given, is_true, presented_fingerprint,
+    project_of, read_address, read_one, refuse, text, wake, what_moved, AddressFault, Moved,
+    SecretBinding, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
+};
+use crate::probe_pending_work::feature;
+use async_trait::async_trait;
+use ou_cache::CacheBackend;
+use ou_db_pg::relation_id;
+use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgRow};
+use ou_model_hooks::js;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+/// `DEFAULT_VCENTER_HTTPS_PORT`.
+const DEFAULT_VCENTER_HTTPS_PORT: u16 = 443;
+/// `MAX_VMWARE_USERNAME_LENGTH`.
+pub(super) const MAX_VMWARE_USERNAME_LENGTH: usize = 256;
+/// `MAX_VMWARE_PASSWORD_LENGTH`.
+pub(super) const MAX_VMWARE_PASSWORD_LENGTH: usize = 256;
+const INVALID_ADDRESS_MESSAGE: &str =
+    "Enter vCenter's address as you open it in a browser, such as https://vcsa.example.com.";
+
+/// A vCenter's address as it is kept (`VCenterAddress`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VCenterAddress {
+    /// `https://host[:port]`: the port only when it is not 443.
+    pub url: String,
+    pub host: String,
+    pub port: u16,
+}
+
+/// `VMwareVCenterAddress.normalize`: the address as it is kept, or what to write instead.
+pub fn normalize_vcenter_address(input: &str) -> Result<VCenterAddress, &'static str> {
+    let words = |fault: AddressFault| {
+        match fault {
+        AddressFault::Empty => {
+            "Enter vCenter's address, such as vcsa.example.com or https://10.0.0.20."
+        }
+        AddressFault::Http => "Use https://. vCenter serves its API over HTTPS only, and OneUptime never sends a password unencrypted.",
+        AddressFault::Invalid => INVALID_ADDRESS_MESSAGE,
+        AddressFault::Credentials => {
+            "Leave the user name and password out of the address. They have fields of their own."
+        }
+        AddressFault::Forbidden => "Loopback, link-local and cloud metadata addresses are never used. Enter vCenter's own host name or IP address.",
+    }
+    };
+    let address = read_address(input).map_err(words)?;
+    let path = address.path.to_lowercase();
+    if !path.is_empty() && !["/sdk", "/ui"].contains(&path.as_str()) {
+        return Err(
+            "Enter only vCenter's address, without a path - such as https://vcsa.example.com.",
+        );
+    }
+    address.check_host().map_err(words)?;
+    Ok(VCenterAddress {
+        url: address.https_url(address.port),
+        port: address.port.unwrap_or(DEFAULT_VCENTER_HTTPS_PORT),
+        host: address.host,
+    })
+}
+
+/// `VMwareVCenterConnection.getBinding`: where a vCenter's password was entered for.
+pub(super) fn vcenter_binding(
+    url: Option<&str>,
+    probe: Option<&str>,
+    fingerprint: Option<&str>,
+) -> SecretBinding {
+    let endpoint_key = url
+        .and_then(|url| normalize_vcenter_address(url).ok())
+        .map(|address| format!("{}:{}", address.host, address.port));
+    SecretBinding::new(endpoint_key, probe, fingerprint)
+}
+
+/// `VMwareVCenterConnection.getRebindRefusal`: a saved password is only sent to the address,
+/// through the probe and to the certificate it was entered for - or to exactly the certificate
+/// the probe found at the saved address, through the saved probe.
+pub(super) fn vcenter_rebind_refusal(
+    saved: &SecretBinding,
+    next: &SecretBinding,
+    presented: Option<&str>,
+) -> Option<&'static str> {
+    what_moved(saved, next, presented).map(|moved| match moved {
+        Moved::Address => "Enter the password again: a saved password is only sent to the vCenter address it was entered for.",
+        Moved::Probe => "Enter the password again: a saved password is only sent through the probe it was entered for.",
+        Moved::Certificate => "Enter the password again: a saved password is only sent to the certificate that was trusted when it was entered.",
+    })
+}
+
+/// `readUsableSavedPassword`: a test of a saved vCenter may use its saved password, under the
+/// rule an update keeps it by. A test that brings its own password still names a vCenter of
+/// this project.
+async fn saved_password(
+    ctx: HookContext<'_>,
+    vcenter: &str,
+    project: &str,
+    needs_password: bool,
+    next: &SecretBinding,
+) -> Result<Option<String>, DbError> {
+    let saved = read_one(
+        ctx,
+        "VMwareVCenter",
+        json!({ "_id": vcenter, "projectId": project }),
+        &[
+            "_id",
+            "collectionMethod",
+            "vcenterUrl",
+            "vcenterPassword",
+            "isVCenterPasswordSet",
+            "collectionProbeId",
+            "trustedCertificateFingerprint",
+            "presentedCertificate",
+        ],
+    )
+    .await?
+    .ok_or_else(|| refuse("vCenter not found."))?;
+    if !needs_password {
+        return Ok(None);
+    }
+    let password = text(&saved, "vcenterPassword").filter(|password| !password.is_empty());
+    let is_usable = text(&saved, "collectionMethod") == Some("Probe")
+        && is_true(&saved, "isVCenterPasswordSet");
+    let (true, Some(password)) = (is_usable, password) else {
+        return Err(refuse("Enter the vCenter password."));
+    };
+    let saved_binding = vcenter_binding(
+        text(&saved, "vcenterUrl"),
+        id_in(&saved, "collectionProbeId").as_deref(),
+        text(&saved, "trustedCertificateFingerprint"),
+    );
+    if let Some(refusal) =
+        vcenter_rebind_refusal(&saved_binding, next, presented_fingerprint(&saved))
+    {
+        return Err(refuse(refusal));
+    }
+    Ok(Some(password.to_string()))
+}
+
+/// The hooks of `VMwareVCenterConnectionTest`.
+#[derive(Clone, Default)]
+pub struct VMwareVCenterConnectionTestHooks {
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for VMwareVCenterConnectionTestHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VMwareVCenterConnectionTestHooks")
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl VMwareVCenterConnectionTestHooks {
+    /// The hooks, waking probes through `cache` when there is one.
+    pub fn new(cache: Option<Arc<dyn CacheBackend>>) -> Self {
+        Self { cache }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for VMwareVCenterConnectionTestHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let project = project_of(&create_by.data, &create_by.props)
+            .ok_or_else(|| refuse("The test's project is missing."))?;
+        let data = &mut create_by.data;
+        let address = normalize_vcenter_address(text(data, "vcenterUrl").unwrap_or_default())
+            .map_err(refuse)?;
+        data.insert("vcenterUrl".to_string(), Value::String(address.url.clone()));
+        let username = text(data, "vcenterUsername")
+            .map(|name| js::trim(name).to_string())
+            .unwrap_or_default();
+        if username.is_empty() {
+            return Err(refuse(
+                "Enter the vCenter user name, such as oneuptime@vsphere.local.",
+            ));
+        }
+        if js::length(&username) > MAX_VMWARE_USERNAME_LENGTH {
+            return Err(refuse(format!(
+                "The vCenter user name may be at most {MAX_VMWARE_USERNAME_LENGTH} characters."
+            )));
+        }
+        data.insert("vcenterUsername".to_string(), Value::String(username));
+        let fingerprint = match data.get("trustedCertificateFingerprint") {
+            None => Value::Null,
+            Some(raw) => fingerprint_setting(raw)?,
+        };
+        data.insert(
+            "trustedCertificateFingerprint".to_string(),
+            fingerprint.clone(),
+        );
+        let probe = relation_id::read_into_id_column(data, &["probeId", "probe"], "Probe")?
+            .ok_or_else(|| {
+                refuse("Pick the probe to test from: one in a network that can reach vCenter on TCP 443.")
+            })?;
+        if text(data, "vcenterPassword")
+            .is_some_and(|password| js::length(password) > MAX_VMWARE_PASSWORD_LENGTH)
+        {
+            return Err(refuse(format!(
+                "The vCenter password may be at most {MAX_VMWARE_PASSWORD_LENGTH} characters."
+            )));
+        }
+        let is_password_given = is_given(data.get("vcenterPassword"));
+        let vcenter = relation_id::read_into_id_column(
+            data,
+            &["vmwareVCenterId", "vmwareVCenter"],
+            "vCenter",
+        )?;
+        match vcenter {
+            Some(vcenter) => {
+                let next = vcenter_binding(Some(&address.url), Some(&probe), fingerprint.as_str());
+                let saved =
+                    saved_password(ctx, &vcenter, &project, !is_password_given, &next).await?;
+                if let Some(saved) = saved {
+                    create_by
+                        .data
+                        .insert("vcenterPassword".to_string(), Value::String(saved));
+                }
+            }
+            None if !is_password_given => return Err(refuse("Enter the vCenter password.")),
+            None => {}
+        }
+        check_active_tests(
+            ctx,
+            &project,
+            MAX_ACTIVE_TESTS_PER_PROJECT,
+            TOO_MANY_TESTS_MESSAGE,
+        )
+        .await?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    /// The probe hears of the test within seconds; the answer never holds the password, which
+    /// for a test of a saved vCenter is one whoever tests never typed and may not read.
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        mut created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        wake(
+            self.cache.as_ref(),
+            id_in(&created, "probeId"),
+            feature::VMWARE,
+        )
+        .await;
+        created.remove("vcenterPassword");
+        Ok(created)
+    }
+}

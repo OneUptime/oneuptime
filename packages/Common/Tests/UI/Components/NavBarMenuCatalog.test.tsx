@@ -21,14 +21,19 @@ import {
   CategoryFoldState,
   CategoryFolds,
   MenuCategory,
+  MenuSearchMatch,
+  MenuSearchMatchRank,
   UNCATEGORIZED_TITLE,
   categoryOf,
+  doesItemMatchSearch,
   groupItemsByCategory,
   isCategoryFoldRemembered,
   isCategoryOpen,
   isMoreMenuItemActive,
+  matchMenuItem,
   readRememberedCategoryFolds,
   rememberCategoryFold,
+  searchMenuItems,
   useCategoryFolds,
 } from "../../../UI/Components/Navbar/NavBarMenuCatalog";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -800,5 +805,438 @@ describe("the fold state of one open menu", () => {
 
     expect(getItem).toHaveBeenCalledTimes(1);
     expect(setItem).not.toHaveBeenCalled();
+  });
+});
+
+describe("ranking and matching products menu search", () => {
+  const identity: (text: string) => string = (text: string): string => {
+    return text;
+  };
+
+  function makeProduct(
+    overrides: Partial<MoreMenuItem> & { title: string },
+  ): MoreMenuItem {
+    return {
+      description: `${overrides.title} description.`,
+      route: new Route(
+        `/p/${overrides.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+      ),
+      icon: IconProp.Cube,
+      category: "Other",
+      ...overrides,
+    };
+  }
+
+  function titlesOf(items: ReadonlyArray<MoreMenuItem>): Array<string> {
+    return items.map((entry: MoreMenuItem): string => {
+      return entry.title;
+    });
+  }
+
+  test("ranks title matches above keywords, hubs, descriptions and title substrings", () => {
+    const descMatch: MoreMenuItem = makeProduct({
+      title: "Metrics",
+      description: "Monitor system metrics across your services.",
+      category: "Observability",
+    });
+    const hubMatch: MoreMenuItem = makeProduct({
+      title: "Hosts",
+      description: "Server health.",
+      category: "Infrastructure",
+      hub: { id: "services-hub", title: "Core Services" },
+    });
+    const keywordWordsMatch: MoreMenuItem = makeProduct({
+      title: "Status Pages",
+      description: "Show what is up.",
+      keywords: ["service status"],
+      category: "Essentials",
+    });
+    const keywordExactMatch: MoreMenuItem = makeProduct({
+      title: "Cloud",
+      description: "Cloud resources.",
+      keywords: ["services"],
+      category: "Cloud",
+    });
+    const titleWordsMatch: MoreMenuItem = makeProduct({
+      title: "Managed Services",
+      description: "Run managed workloads.",
+      category: "Cloud",
+    });
+    const titlePrefixMatch: MoreMenuItem = makeProduct({
+      title: "Services Catalog",
+      description: "Catalog all entries.",
+      category: "Resources",
+    });
+    const titleExactMatch: MoreMenuItem = makeProduct({
+      title: "Services",
+      description: "Catalog every service you run.",
+      category: "Resources",
+    });
+    const titleSubstringMatch: MoreMenuItem = makeProduct({
+      title: "Microservices",
+      description: "Distributed apps.",
+      category: "Resources",
+    });
+
+    // Put weaker matches earlier in catalog order to prove ranking overrides order.
+    const catalog: Array<MoreMenuItem> = [
+      descMatch,
+      titleSubstringMatch,
+      hubMatch,
+      keywordWordsMatch,
+      keywordExactMatch,
+      titleWordsMatch,
+      titlePrefixMatch,
+      titleExactMatch,
+    ];
+
+    expect(titlesOf(searchMenuItems(catalog, "services", identity))).toEqual([
+      "Services",
+      "Services Catalog",
+      "Managed Services",
+      "Cloud",
+      "Status Pages",
+      "Hosts",
+      "Metrics",
+      "Microservices",
+    ]);
+
+    expect(matchMenuItem(titleExactMatch, "services", identity)?.rank).toBe(
+      MenuSearchMatchRank.TitleExact,
+    );
+    expect(matchMenuItem(titlePrefixMatch, "services", identity)?.rank).toBe(
+      MenuSearchMatchRank.TitlePrefix,
+    );
+    expect(matchMenuItem(titleWordsMatch, "services", identity)?.rank).toBe(
+      MenuSearchMatchRank.TitleWords,
+    );
+    expect(matchMenuItem(keywordExactMatch, "services", identity)?.rank).toBe(
+      MenuSearchMatchRank.KeywordExact,
+    );
+    expect(matchMenuItem(keywordWordsMatch, "services", identity)?.rank).toBe(
+      MenuSearchMatchRank.KeywordWords,
+    );
+    expect(matchMenuItem(hubMatch, "services", identity)?.rank).toBe(
+      MenuSearchMatchRank.Hub,
+    );
+    expect(matchMenuItem(descMatch, "services", identity)?.rank).toBe(
+      MenuSearchMatchRank.DescriptionWords,
+    );
+    expect(matchMenuItem(titleSubstringMatch, "services", identity)?.rank).toBe(
+      MenuSearchMatchRank.TitleSubstring,
+    );
+  });
+
+  test("prefers literal exact matches over singular/plural exact matches", () => {
+    const plural: MoreMenuItem = makeProduct({ title: "Services" });
+    const singular: MoreMenuItem = makeProduct({ title: "Service" });
+
+    expect(
+      titlesOf(searchMenuItems([plural, singular], "service", identity)),
+    ).toEqual(["Service", "Services"]);
+    expect(
+      titlesOf(searchMenuItems([singular, plural], "services", identity)),
+    ).toEqual(["Services", "Service"]);
+  });
+
+  test("matches case, accents, punctuation, hyphens, spacing and word order", () => {
+    const onCall: MoreMenuItem = makeProduct({
+      title: "On-Call",
+      description: "Who gets paged.",
+    });
+    const scheduled: MoreMenuItem = makeProduct({
+      title: "Scheduled Maintenance",
+      description: "Announce planned downtime.",
+    });
+    const metricsEs: MoreMenuItem = makeProduct({
+      title: "Métricas",
+      description: "Supervisa las métricas del sistema.",
+    });
+    const rum: MoreMenuItem = makeProduct({
+      title: "Real User Monitoring",
+      description: "Web and mobile apps.",
+    });
+
+    for (const q of ["on-call", "on call", "oncall", "ONCALL", "oncal"]) {
+      expect(titlesOf(searchMenuItems([onCall], q, identity))).toEqual([
+        "On-Call",
+      ]);
+    }
+
+    expect(
+      titlesOf(searchMenuItems([scheduled], "maintenance scheduled", identity)),
+    ).toEqual(["Scheduled Maintenance"]);
+    expect(
+      titlesOf(searchMenuItems([metricsEs], "metricas", identity)),
+    ).toEqual(["Métricas"]);
+    expect(
+      titlesOf(searchMenuItems([rum], "monitoring user", identity)),
+    ).toEqual(["Real User Monitoring"]);
+  });
+
+  test("prefers exact word-set title matches over longer titles with extra words", () => {
+    const longer: MoreMenuItem = makeProduct({
+      title: "Scheduled Maintenance Windows",
+    });
+    const exactSet: MoreMenuItem = makeProduct({
+      title: "Scheduled Maintenance",
+    });
+
+    expect(
+      titlesOf(
+        searchMenuItems([longer, exactSet], "maintenance scheduled", identity),
+      ),
+    ).toEqual(["Scheduled Maintenance", "Scheduled Maintenance Windows"]);
+  });
+
+  test("prefers contiguous phrase matches in descriptions over scattered words", () => {
+    const scattered: MoreMenuItem = makeProduct({
+      title: "Analytics",
+      description: "Understand behavior of each returning visitor.",
+    });
+    const phrase: MoreMenuItem = makeProduct({
+      title: "RUM",
+      description: "Understand actual visitor behavior.",
+    });
+
+    expect(
+      titlesOf(
+        searchMenuItems([scattered, phrase], "visitor behavior", identity),
+      ),
+    ).toEqual(["RUM", "Analytics"]);
+  });
+
+  test("breaks ties by preserving catalog order", () => {
+    const first: MoreMenuItem = makeProduct({
+      title: "Docker",
+      keywords: ["containers"],
+    });
+    const second: MoreMenuItem = makeProduct({
+      title: "Kubernetes",
+      keywords: ["containers"],
+    });
+
+    expect(
+      titlesOf(searchMenuItems([first, second], "containers", identity)),
+    ).toEqual(["Docker", "Kubernetes"]);
+    expect(
+      titlesOf(searchMenuItems([second, first], "containers", identity)),
+    ).toEqual(["Kubernetes", "Docker"]);
+  });
+
+  test("avoids 1-2 character mid-word noise in Latin scripts", () => {
+    const monitors: MoreMenuItem = makeProduct({
+      title: "Monitors",
+      description: "Know when websites fail.",
+    });
+    const maintenance: MoreMenuItem = makeProduct({
+      title: "Scheduled Maintenance",
+      description: "Planned downtime.",
+    });
+    const kubernetes: MoreMenuItem = makeProduct({
+      title: "Kubernetes",
+      description: "Monitor containers.",
+      keywords: ["containers"],
+    });
+    const aiInsights: MoreMenuItem = makeProduct({
+      title: "AI Insights",
+      description: "Proactive AI findings.",
+    });
+    const code: MoreMenuItem = makeProduct({
+      title: "Code",
+      description: "Ask AI to change your code.",
+      keywords: ["ai tasks"],
+    });
+
+    expect(
+      titlesOf(
+        searchMenuItems(
+          [monitors, maintenance, kubernetes, aiInsights, code],
+          "ai",
+          identity,
+        ),
+      ),
+    ).toEqual(["AI Insights", "Code"]);
+  });
+
+  test("supports non-space-delimited scripts (Japanese and Chinese) with title outranking description", () => {
+    const jaDescOnly: MoreMenuItem = makeProduct({
+      title: "ダッシュボード",
+      description: "メトリクス、ログ、トレースからチャートを作成。",
+    });
+    const jaTitleSub: MoreMenuItem = makeProduct({
+      title: "ステータスページ",
+      description: "何が正常かをお客様に伝えます。",
+    });
+    const zhDescOnly: MoreMenuItem = makeProduct({
+      title: "监视器",
+      description: "检查网站、API 和服务器，出故障时第一时间知道。",
+    });
+    const zhTitleSub: MoreMenuItem = makeProduct({
+      title: "状态页面",
+      description: "告诉客户哪些服务正常。",
+    });
+
+    expect(titlesOf(searchMenuItems([jaTitleSub], "ページ", identity))).toEqual(
+      ["ステータスページ"],
+    );
+    expect(titlesOf(searchMenuItems([jaDescOnly], "ログ", identity))).toEqual([
+      "ダッシュボード",
+    ]);
+    expect(titlesOf(searchMenuItems([zhTitleSub], "页面", identity))).toEqual([
+      "状态页面",
+    ]);
+    expect(titlesOf(searchMenuItems([zhDescOnly], "故障", identity))).toEqual([
+      "监视器",
+    ]);
+    expect(
+      titlesOf(
+        searchMenuItems(
+          [
+            makeProduct({
+              title: "其他",
+              description: "管理状态页面配置。",
+            }),
+            zhTitleSub,
+          ],
+          "页面",
+          identity,
+        ),
+      ),
+    ).toEqual(["状态页面", "其他"]);
+  });
+
+  test("offers initials, typo and mid-word fallbacks only when no direct match exists", () => {
+    const scheduled: MoreMenuItem = makeProduct({
+      title: "Scheduled Maintenance",
+      description: "Planned downtime.",
+    });
+    const services: MoreMenuItem = makeProduct({
+      title: "Services",
+      description: "Catalog every service you run.",
+    });
+    const statusPages: MoreMenuItem = makeProduct({
+      title: "Status Pages",
+      description: "Show customer status.",
+      keywords: ["service status"],
+    });
+    const storageArrays: MoreMenuItem = makeProduct({
+      title: "Storage Arrays",
+      description: "Monitor Pure Storage FlashArray and FlashBlade.",
+    });
+    const catalog: Array<MoreMenuItem> = [
+      scheduled,
+      statusPages,
+      services,
+      storageArrays,
+    ];
+
+    // Initials fallback.
+    expect(titlesOf(searchMenuItems(catalog, "sm", identity))).toEqual([
+      "Scheduled Maintenance",
+    ]);
+    expect(matchMenuItem(scheduled, "sm", identity)?.rank).toBe(
+      MenuSearchMatchRank.TitleInitials,
+    );
+
+    // Typo fallback ranks title typo ahead of keyword typo.
+    expect(titlesOf(searchMenuItems(catalog, "servcies", identity))).toEqual([
+      "Services",
+      "Status Pages",
+    ]);
+    const typoMatch: MenuSearchMatch | null = matchMenuItem(
+      services,
+      "servcies",
+      identity,
+    );
+    expect(typoMatch?.rank).toBe(MenuSearchMatchRank.Typo);
+
+    // Mid-word description fallback finds FlashBlade when nothing matches directly.
+    expect(titlesOf(searchMenuItems(catalog, "blade", identity))).toEqual([
+      "Storage Arrays",
+    ]);
+    expect(matchMenuItem(storageArrays, "blade", identity)?.rank).toBe(
+      MenuSearchMatchRank.FieldSubstring,
+    );
+
+    // Short (1-2 char) mid-word title matches act as fallbacks when no word-start matched, ranked behind initials.
+    const apiKeys: MoreMenuItem = makeProduct({ title: "API Keys" });
+    const statusCake: MoreMenuItem = makeProduct({
+      title: "StatusCake",
+    });
+    expect(
+      titlesOf(searchMenuItems([statusCake, apiKeys], "ak", identity)),
+    ).toEqual(["API Keys", "StatusCake"]);
+
+    // When a direct match exists, fallbacks are suppressed.
+    const forms: MoreMenuItem = makeProduct({
+      title: "Forms",
+      description: "Intake forms.",
+    });
+    const profiles: MoreMenuItem = makeProduct({
+      title: "Profiles",
+      description: "Slow functions.",
+      keywords: ["performance profiles"],
+    });
+    expect(
+      titlesOf(searchMenuItems([profiles, forms], "form", identity)),
+    ).toEqual(["Forms"]);
+  });
+
+  test("handles empty, whitespace and punctuation-only queries", () => {
+    expect(titlesOf(searchMenuItems(CATALOG, "", identity))).toEqual(
+      titlesOf(CATALOG),
+    );
+    expect(titlesOf(searchMenuItems(CATALOG, "   \t ", identity))).toEqual(
+      titlesOf(CATALOG),
+    );
+    expect(searchMenuItems(CATALOG, "???", identity)).toEqual([]);
+    expect(searchMenuItems(CATALOG, "...", identity)).toEqual([]);
+    expect(doesItemMatchSearch(MONITORS, "", identity)).toBe(true);
+    expect(doesItemMatchSearch(MONITORS, "???", identity)).toBe(false);
+  });
+
+  test("does not match category names or words split across title and description", () => {
+    const rum: MoreMenuItem = makeProduct({
+      title: "Real User Monitoring",
+      description: "Understand actual visitor behavior.",
+      category: "Resources",
+      keywords: ["RUM"],
+    });
+
+    expect(searchMenuItems([rum], "Resources", identity)).toEqual([]);
+    expect(searchMenuItems([rum], "monitoring understand", identity)).toEqual(
+      [],
+    );
+  });
+
+  test("matches both translated drawn words and raw English words", () => {
+    const esLookup: (text: string) => string = (text: string): string => {
+      const map: Record<string, string> = {
+        Users: "Usuarios",
+        "Manage all users.": "Gestiona a todos los usuarios.",
+        "Hosts & Network": "Servidores y red",
+      };
+      return map[text] || text;
+    };
+
+    const users: MoreMenuItem = makeProduct({
+      title: "Users",
+      description: "Manage all users.",
+      hub: { id: "hn", title: "Hosts & Network" },
+    });
+
+    expect(matchMenuItem(users, "usuarios", esLookup)?.rank).toBe(
+      MenuSearchMatchRank.TitleExact,
+    );
+    expect(matchMenuItem(users, "users", esLookup)?.rank).toBe(
+      MenuSearchMatchRank.TitleExact,
+    );
+    expect(matchMenuItem(users, "gestiona", esLookup)?.rank).toBe(
+      MenuSearchMatchRank.DescriptionWords,
+    );
+    expect(matchMenuItem(users, "servidores y red", esLookup)?.rank).toBe(
+      MenuSearchMatchRank.Hub,
+    );
   });
 });

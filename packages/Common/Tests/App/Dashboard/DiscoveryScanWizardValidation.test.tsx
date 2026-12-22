@@ -737,10 +737,13 @@ function validationErrorsOnStep(args: {
  * hands back the setter so a test can assert it was NOT called just as easily
  * as it can read what it was called with.
  */
+// What the toggle's onChange is handed to write the form's values with.
+type SetFormValues = (values: Record<string, unknown>) => void;
+
 function toggleScanMethodTo(
   value: boolean,
   currentFormValues: Record<string, unknown>,
-): jest.Mock<any, any> {
+): jest.Mock<SetFormValues> {
   const field: CapturedFormField = fieldNamed("isSnmpEnabled");
 
   if (!field.onChange) {
@@ -749,10 +752,7 @@ function toggleScanMethodTo(
     );
   }
 
-  const setNewFormValues: jest.Mock<any, any> = jest.fn() as jest.Mock<
-    any,
-    any
-  >;
+  const setNewFormValues: jest.Mock<SetFormValues> = jest.fn<SetFormValues>();
 
   field.onChange(value, currentFormValues, setNewFormValues);
 
@@ -762,14 +762,14 @@ function toggleScanMethodTo(
 function valuesAfterTurningSnmpOff(
   currentFormValues: Record<string, unknown>,
 ): Record<string, unknown> {
-  const setNewFormValues: jest.Mock<any, any> = toggleScanMethodTo(
+  const setNewFormValues: jest.Mock<SetFormValues> = toggleScanMethodTo(
     false,
     currentFormValues,
   );
 
   expect(setNewFormValues).toHaveBeenCalledTimes(1);
 
-  return setNewFormValues.mock.calls[0][0] as Record<string, unknown>;
+  return setNewFormValues.mock.calls[0]![0];
 }
 
 /*

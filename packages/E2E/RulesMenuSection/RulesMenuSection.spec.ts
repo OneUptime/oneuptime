@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { sideMenuAtRest } from "../SuiteHelpers/SideMenuAtRest";
 import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
@@ -50,7 +51,6 @@ const STATUS_PAGE_SECTIONS: ReadonlyArray<string> = [
   "Rules",
   "Subscribers",
   "Branding",
-  "Security",
   "Developer",
   "Advanced",
 ];
@@ -60,7 +60,7 @@ const SLO_SECTIONS: ReadonlyArray<string> = [
   "Activity",
   "Rules",
   "Developer",
-  "Management",
+  "Advanced",
 ];
 
 // The class on <html> that the Dashboard's dark mode is drawn from.
@@ -233,14 +233,6 @@ async function sectionTitles(menu: Locator): Promise<Array<string>> {
   );
 }
 
-async function topOf(target: Locator): Promise<number> {
-  const box: { y: number } | null = await target.boundingBox();
-
-  expect(box, "the element is drawn").not.toBeNull();
-
-  return box!.y;
-}
-
 test.describe("a status page's side menu", () => {
   test("on the Overview, Rules sits folded right below Resources, with Monitor Rules out of sight", async ({
     page,
@@ -267,11 +259,13 @@ test.describe("a status page's side menu", () => {
     await expect(monitorRules).toBeHidden();
 
     // Drawn between the resources entry and the Subscribers section.
-    const rulesTop: number = await topOf(sectionToggle(menu, "Rules"));
-    expect(rulesTop).toBeGreaterThan(await topOf(resources));
-    expect(rulesTop).toBeLessThan(
-      await topOf(sectionToggle(menu, "Subscribers")),
-    );
+    const [rulesBox, resourcesBox, subscribersBox] = (await boxesInOneFrame([
+      sectionToggle(menu, "Rules"),
+      resources,
+      sectionToggle(menu, "Subscribers"),
+    ])) as [FrameBox, FrameBox, FrameBox];
+    expect(rulesBox.y).toBeGreaterThan(resourcesBox.y);
+    expect(rulesBox.y).toBeLessThan(subscribersBox.y);
 
     await screenshot(page, "status-page-overview");
   });
@@ -465,7 +459,7 @@ test.describe("an SLO's side menu", () => {
     await expectOpen(menu, "Overview");
     await expectOpen(menu, "Activity");
 
-    for (const title of ["Rules", "Developer", "Management"]) {
+    for (const title of ["Rules", "Developer", "Advanced"]) {
       await expectFolded(menu, title);
     }
 
@@ -489,10 +483,14 @@ test.describe("an SLO's side menu", () => {
     await expect(monitorRules).toBeVisible();
     await expect(burnRateRules).toBeVisible();
     await expect(errorBudgetPolicy).toBeVisible();
-    expect(await topOf(monitorRules)).toBeLessThan(await topOf(burnRateRules));
-    expect(await topOf(burnRateRules)).toBeLessThan(
-      await topOf(errorBudgetPolicy),
-    );
+    const [monitorRulesBox, burnRateRulesBox, errorBudgetPolicyBox] =
+      (await boxesInOneFrame([
+        monitorRules,
+        burnRateRules,
+        errorBudgetPolicy,
+      ])) as [FrameBox, FrameBox, FrameBox];
+    expect(monitorRulesBox.y).toBeLessThan(burnRateRulesBox.y);
+    expect(burnRateRulesBox.y).toBeLessThan(errorBudgetPolicyBox.y);
 
     const body: Locator = await sectionBody(menu, "Rules");
     await expect(body.locator("a")).toHaveText([
@@ -503,7 +501,7 @@ test.describe("an SLO's side menu", () => {
 
     // Opening Rules opens nothing else, and the monitors stay in sight.
     await expectFolded(menu, "Developer");
-    await expectFolded(menu, "Management");
+    await expectFolded(menu, "Advanced");
     await expect(monitors).toBeVisible();
 
     await screenshot(page, "slo-overview-rules-open");
@@ -521,7 +519,7 @@ test.describe("an SLO's side menu", () => {
     await expectOpen(menu, "Rules");
     expect(await isMarked(burnRateRules)).toBe(true);
     await expectFolded(menu, "Developer");
-    await expectFolded(menu, "Management");
+    await expectFolded(menu, "Advanced");
     await expect(link(menu, `${SLO_PATH}/settings`)).toBeHidden();
 
     await screenshot(page, "slo-burn-rate-rules");
@@ -531,7 +529,7 @@ test.describe("an SLO's side menu", () => {
     await expectStandIn(page, "One of the Monitor Rules");
     await expectOpen(menu, "Rules");
     await expect(link(menu, `${SLO_PATH}/monitor-rules`)).toBeVisible();
-    await expectFolded(menu, "Management");
+    await expectFolded(menu, "Advanced");
   });
 
   /*
@@ -573,9 +571,11 @@ test.describe("an SLO's side menu", () => {
     );
 
     // Side by side, Add Monitors first, and the next stop after it.
-    expect(Math.round(await topOf(createRule))).toBe(
-      Math.round(await topOf(addMonitors)),
-    );
+    const [createRuleBox, addMonitorsBox] = (await boxesInOneFrame([
+      createRule,
+      addMonitors,
+    ])) as [FrameBox, FrameBox];
+    expect(Math.round(createRuleBox.y)).toBe(Math.round(addMonitorsBox.y));
     await addMonitors.focus();
     await page.keyboard.press("Tab");
     await expect(createRule).toBeFocused();
@@ -628,7 +628,7 @@ test.describe("an SLO's side menu", () => {
     await expect(sectionToggle(menu, "Developer")).toBeFocused();
 
     await page.keyboard.press("Tab");
-    await expect(sectionToggle(menu, "Management")).toBeFocused();
+    await expect(sectionToggle(menu, "Advanced")).toBeFocused();
   });
 });
 
@@ -688,7 +688,7 @@ test.describe("on a phone", () => {
 
     const menu: Locator = phoneMenu(page);
     await expectOpen(menu, "Rules");
-    await expectFolded(menu, "Management");
+    await expectFolded(menu, "Advanced");
   });
 });
 

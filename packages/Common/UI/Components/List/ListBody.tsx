@@ -3,7 +3,9 @@ import Field from "../Detail/Field";
 import ListRow, { ListDetailProps } from "./ListRow";
 import GenericObject from "../../../Types/GenericObject";
 import React, { ReactElement } from "react";
-import { Droppable, DroppableProvided } from "react-beautiful-dnd";
+// Type-only: List hands down the library it loaded (DragAndDropLoader).
+import type { DroppableProvided } from "react-beautiful-dnd";
+import { DragAndDropLibrary } from "../DragAndDrop/DragAndDropLoader";
 
 export interface ComponentProps<T extends GenericObject> {
   data: Array<T>;
@@ -18,6 +20,8 @@ export interface ComponentProps<T extends GenericObject> {
   dragDisabledReason?: string | undefined;
   itemToString?: ((item: T) => string) | undefined;
   listDetailOptions?: undefined | ListDetailProps;
+  // The drag-and-drop library, once List has loaded it: null until then.
+  dragAndDrop?: DragAndDropLibrary | null | undefined;
 }
 
 type ListBodyFunction = <T extends GenericObject>(
@@ -62,6 +66,7 @@ const ListBody: ListBodyFunction = <T extends GenericObject>(
                 dragDisabledReason={props.dragDisabledReason}
                 itemLabel={props.itemToString?.(item)}
                 listDetailOptions={props.listDetailOptions}
+                dragAndDrop={props.dragAndDrop}
               />
             );
           })}
@@ -70,7 +75,11 @@ const ListBody: ListBodyFunction = <T extends GenericObject>(
     );
   };
 
-  if (props.enableDragAndDrop) {
+  // The list the cards are dragged within, once the library is there.
+  const Droppable: DragAndDropLibrary["Droppable"] | undefined =
+    props.enableDragAndDrop ? props.dragAndDrop?.Droppable : undefined;
+
+  if (Droppable) {
     return (
       <Droppable droppableId={props.dragAndDropScope || ""}>
         {(provided: DroppableProvided) => {

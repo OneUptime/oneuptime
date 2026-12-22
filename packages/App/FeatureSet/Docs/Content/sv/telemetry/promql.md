@@ -125,6 +125,8 @@ API:t svarar på rutterna i Prometheus HTTP-API, med `GET` eller `POST`, under `
 
 Tider anges i Unix-sekunder eller RFC 3339, varaktigheter i sekunder eller som en varaktighet som `15s`, och svaren är i Prometheus-format. `/api/v1/status/buildinfo` svarar som en Prometheus 3-server; regler och larm är tomma, eftersom OneUptime larmar med [monitorer](/docs/monitor/metrics-monitor).
 
+Svar sparas i några sekunder. En fråga vars tid är nu, eller vars intervall slutar nu, beräknas högst en gång var 15:e sekund och delas av alla som ställer den och får läsa samma tjänster; ett intervall på mer än en timme beräknas högst var 30:e sekund, på mer än ett dygn var 45:e och på en vecka eller mer var 60:e. Därför delar de som tittar på en instrumentpanel ett svar, och dess nyaste punkt kan vara så många sekunder gammal. En fråga om en tidigare tid eller ett tidigare intervall svarar för exakt den tid den frågar om. En fråga som besvaras med ett sparat svar räknas in i de 12 000 anropen per minut, men inte i de 1 200.
+
 ## Vad PromQL omfattar
 
 - **Selektorer** med alla matchare (`=`, `!=`, `=~`, `!~`), intervall, `offset`, `@` (med `start()` och `end()`) och underfrågor.
@@ -147,7 +149,8 @@ Varje fråga är begränsad, så att en instrumentpanel med många paneler inte 
 | Tid som utvärderingen får ta | 30 sekunder |
 | Hur långt bakåt en selektor letar efter en series senaste sampel | 5 minuter |
 | En underfrågas steg, när frågan utelämnar det | 1 minut |
-| Frågor som ett projekt får skicka varje minut | 1 200 |
+| Anrop som ett projekt får skicka varje minut | 12 000 |
+| Anrop varje minut som inte besvaras med ett sparat svar | 1 200 |
 
 ## Felsökning
 
@@ -164,7 +167,7 @@ Frågan begär mer än en läsning får hålla. Lägg till etikettmatchare, kort
 :::
 
 :::details "This project sent more queries this minute than OneUptime answers."
-Projektets instrumentpaneler, Grafana och skript skickade tillsammans fler än 1 200 frågor till API:t den här minuten. Panelerna laddas igen nästa minut; uppdatera instrumentpanelerna mer sällan för att hålla dig under gränsen.
+Projektets instrumentpaneler, Grafana och skript skickade tillsammans fler än 1 200 anrop den här minuten som inte besvarades med ett sparat svar, eller fler än 12 000 totalt. Panelerna laddas igen nästa minut; uppdatera instrumentpanelerna mer sällan för att hålla dig under gränsen.
 :::
 
 ## Nästa steg

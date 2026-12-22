@@ -201,18 +201,26 @@ export function getCloudCommitmentPlanLines(data: {
     lines.push(what.join(" · "));
   }
 
-  if (plan.monthlySavings === null || plan.monthlyCost === null) {
-    lines.push(translator.translateText(PLAN_NO_FIGURES) || PLAN_NO_FIGURES);
+  if (
+    plan.monthlySavings === null ||
+    (plan.kind === "renewal" && plan.monthlyCost === null)
+  ) {
+    if (plan.kind === "renewal") {
+      lines.push(translator.translateText(PLAN_NO_FIGURES) || PLAN_NO_FIGURES);
+    }
+
     return lines;
   }
 
-  lines.push(
-    plan.monthlySavings > 0
-      ? translator.translateTemplate(PLAN_SAVES_A_MONTH, {
-          amount: money(plan.monthlySavings),
-        })
-      : translator.translateText(PLAN_COSTS_MORE) || PLAN_COSTS_MORE,
-  );
+  if (plan.monthlySavings > 0) {
+    lines.push(
+      translator.translateTemplate(PLAN_SAVES_A_MONTH, {
+        amount: money(plan.monthlySavings),
+      }),
+    );
+  } else if (plan.kind === "renewal") {
+    lines.push(translator.translateText(PLAN_COSTS_MORE) || PLAN_COSTS_MORE);
+  }
 
   if (plan.breakEvenMonths !== null && plan.monthlySavings > 0) {
     lines.push(

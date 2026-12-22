@@ -102,6 +102,8 @@ Incoming Webhook 或 Teams 工作流程 URL 都無法取代此機器人的訊息
 > [!IMPORTANT]
 > 複製密碼的 **Value**，而不是它的 **Secret ID**。值是較長的那個字串。
 
+記下用戶端密碼的到期日，並在那之前建立下一個：已到期的用戶端密碼會讓 bot 在每個專案中都停止發佈訊息。OneUptime 健康狀態會在一天內指出這一點，請參閱 [當 OneUptime 健康狀態顯示 Microsoft Teams 應用程式無法運作時](#當-oneuptime-健康狀態顯示-microsoft-teams-應用程式無法運作時)。
+
 ### 第 4 步：建立 Bot Service
 
 在 Azure 入口網站中建立一個 **Azure Bot** 資源：
@@ -390,6 +392,26 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 當 `MICROSOFT_TEAMS_APP_CLIENT_ID` 不是 GUID 時，**下載應用程式資訊清單 Zip** 會拒絕產生套件，因為 Teams 要求應用程式 ID 和機器人 ID 必須是 GUID。請從應用程式註冊的概觀頁面重新複製 **Application (client) ID**，設定它並套用設定。
+
+### 當 OneUptime 健康狀態顯示 Microsoft Teams 應用程式無法運作時
+
+bot 在為任何專案發佈訊息之前，會以 `MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 登入 Microsoft Entra ID。當 Entra 拒絕這次登入時，所有專案的 Teams 發佈會同時失敗。OneUptime 會在第一次發佈失敗時察覺，並每天自行檢查應用程式一次，失敗期間則每小時檢查一次，因此即使沒有任何發佈，Admin Dashboard 中的 **OneUptime 健康狀態** 和 **伺服器初始設定** 也會在一天內指出這一點。`npm run doctor` 會輸出相同的問題，並附上 Entra 的代碼。
+
+| Entra 的代碼 | 含義 | 該怎麼做 |
+| --- | --- | --- |
+| `AADSTS7000222` | 用戶端密碼已到期。 | 在應用程式註冊中開啟 **Certificates & secrets**，並建立新的用戶端密碼，如 [第 3 步](#第-3-步建立用戶端密碼) 所述。將 `MICROSOFT_TEAMS_APP_CLIENT_SECRET` 設為它的 **Value**，然後套用設定，如 [第 6 步](#第-6-步設定-oneuptime-環境變數) 所述。 |
+| `AADSTS7000215` | 該密碼不屬於這個應用程式：通常是複製了它的 **Secret ID**，而不是它的 **Value**。 | 將 `MICROSOFT_TEAMS_APP_CLIENT_SECRET` 設為該密碼的 **Value**。 |
+| `AADSTS700016` | 租用戶中沒有使用此用戶端 ID 的應用程式。 | 將 `MICROSOFT_TEAMS_APP_CLIENT_ID` 設為 **Application (client) ID**，並將 `MICROSOFT_TEAMS_APP_TENANT_ID` 設為 **Directory (tenant) ID**，兩者都在應用程式的 **Overview** 中。 |
+| `AADSTS90002` 或 `AADSTS900023` | Entra 找不到使用該 ID 的租用戶。 | 將 `MICROSOFT_TEAMS_APP_TENANT_ID` 設為應用程式 **Overview** 上的 **Directory (tenant) ID**。 |
+| `AADSTS7000112` | 該應用程式已停用。 | 在 **Enterprise applications** 下，開啟應用程式的 **Properties**，並將 **Enabled for users to sign-in?** 設為 Yes。 |
+
+其他任何代碼都會附上 Entra 自己的第一句說明。此問題會在下一次成功登入時清除：下一次發佈，或下一次每小時檢查。
+
+當 OneUptime 健康狀態顯示 Bot Framework 拒絕了 Microsoft Teams 機器人時，表示 Entra 已讓機器人登入，但 Bot Framework 以 `401` 或 `BotNotRegistered` 拒絕了它的訊息：Azure Bot 不接受這些設定所指定的應用程式。請在 Azure 入口網站中開啟該 Azure Bot：其 **Configuration** 必須顯示 `MICROSOFT_TEAMS_APP_CLIENT_ID` 作為 **Microsoft App ID**、`MICROSOFT_TEAMS_APP_TENANT_ID` 作為 **App Tenant ID**，其應用程式類型必須為 **Single Tenant**，如[第 4 步](#第-4-步建立-bot-service)所述；其 **Channels** 必須包含 **Microsoft Teams**，如[第 5 步](#第-5-步為機器人新增-microsoft-teams-頻道)所述。所有專案都以這一個機器人發佈訊息，因此不會為此標記任何專案的 Microsoft Teams 卡片：重新連線也無濟於事。下一則成功發出的訊息會清除這項發現。
+
+當 OneUptime 健康狀態顯示 Microsoft Teams 傳給此伺服器的訊息是傳往另一個應用程式 ID 的，或來自另一個 Azure 雲端的 Bot Framework 時，機器人會以 `401` 拒絕 Teams 傳給它的一切：卡片上按下的按鈕、傳給機器人的訊息、把機器人新增到聊天。Entra 仍會讓機器人登入，因此僅靠對應用程式的檢查看不出這一點。OneUptime 只計算由 Bot Framework 簽署、且來自此處某個專案所連接的 Microsoft 365 組織的訊息；當有三則被拒絕且此後沒有任何一則被接受時，才會顯示。若是另一個應用程式 ID，請開啟 **Messaging endpoint** 為此伺服器的 Azure Bot：其 **Configuration** 顯示這些訊息所傳往的 **Microsoft App ID**，也就是該發現中列出的 ID。將 `MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 設為該應用程式註冊的值並套用設定，如[第 6 步](#第-6-步設定-oneuptime-環境變數)所述。若是另一個雲端，請將 `MICROSOFT_TEAMS_CLOUD` 設為你的 Azure Bot 所在的雲端，如[美國政府雲端](#美國政府雲端)所述。機器人接受下一則來自 Teams 的訊息時，該發現即會清除：請傳送一則訊息給機器人。
+
+當伺服器初始設定顯示 OneUptime 無法檢查 Microsoft Teams 應用程式時，表示沒有收到 Entra 的任何回應：對外代理伺服器或網路拒絕了請求，或 Entra 無法使用。這與認證無關。請檢查伺服器能否連到 `login.microsoftonline.com`（在 US Government 雲端中為 `login.microsoftonline.us`），若有對外代理伺服器則需透過它：bot 會經由代理伺服器的路由要求其權杖。
 
 ### 連接未完成
 

@@ -45,3 +45,9 @@ cost:
   enabled: auto
   prometheus:
     nodesProxy: null
+# 14.0.10 scraped each kubelet's cAdvisor and read each node's OS metrics by
+# default; this chart leaves both off (#12452).
+cadvisor:
+  enabled: true
+hostMetrics:
+  enabled: true

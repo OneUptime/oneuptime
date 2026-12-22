@@ -619,24 +619,59 @@ describe("what a test says", () => {
 
   /*
    * Azure lists a subscription's resources without complaint when the app
-   * registration has no role where they are: a test that read none found
-   * nothing to read, which is not a quiet account (#5776).
+   * registration's role is where none of them are: a test that finds none
+   * has nothing to read, which is not a quiet account (#5776). Since
+   * #12551 it fails, as a missing role, as Azure's own refusal does, and
+   * says which role to give and where - not "a role or scope".
    */
-  test("an Azure test that found no resource says where the role belongs", () => {
-    const words: ReturnType<typeof getLlmConnectionTestWords> =
+  test("an Azure test that may read no resource says which role to give, and where", () => {
+    const message: string =
+      "The app registration can see no Azure OpenAI or Foundry resource in subscription d0cfe6b2-9ac0-4464-9919-dccaee2e48c0: check that it is the subscription that holds them. Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them.";
+
+    expect(
       getLlmConnectionTestWords({
         result: result({
           provider: LlmConnectionProvider.AzureOpenAI,
-          status: "warn",
-          counts: { days: 7, resources: 0 },
+          status: "fail",
+          failureKind: LlmConnectionFailureKind.Permission,
+          message,
         }),
         definition: definitionOf(LlmConnectionProvider.AzureOpenAI),
-      });
+      }),
+    ).toEqual({
+      headline:
+        "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.",
+      advice:
+        "Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them. Then test again.",
+      // The subscription it looked in, in the server's words, under them.
+      details: message,
+    });
+  });
 
-    expect(words.headline).toBe(
-      "It signs in, but it found no Azure OpenAI or Foundry resource in the subscription.",
-    );
-    expect(words.advice).toContain("Monitoring Reader role");
+  test("an Azure test's other failures keep the words every provider has", () => {
+    for (const [kind, headline] of [
+      [
+        LlmConnectionFailureKind.Authentication,
+        "The key or secret was not accepted.",
+      ],
+      [LlmConnectionFailureKind.Settings, "A setting is not right."],
+      [
+        LlmConnectionFailureKind.Unavailable,
+        "The provider could not be reached.",
+      ],
+    ] as Array<[LlmConnectionFailureKind, string]>) {
+      expect(
+        getLlmConnectionTestWords({
+          result: result({
+            provider: LlmConnectionProvider.AzureOpenAI,
+            status: "fail",
+            failureKind: kind,
+            message: "AADSTS7000215",
+          }),
+          definition: definitionOf(LlmConnectionProvider.AzureOpenAI),
+        }).headline,
+      ).toBe(headline);
+    }
   });
 
   test("an Azure test that read resources with no usage is a quiet account", () => {
@@ -808,7 +843,7 @@ describe("why a saved connection's last read failed", () => {
   test("a known failure says what went wrong and what to do, as a test would", () => {
     expect(
       getLlmConnectionReadFailureWords({
-        definition: definitionOf(LlmConnectionProvider.AzureOpenAI),
+        definition: definitionOf(LlmConnectionProvider.AwsBedrock),
         lastPullResult: { status: "failed", failureKind: "permission" },
       }),
     ).toEqual({
@@ -891,6 +926,56 @@ describe("why a saved connection's last read failed", () => {
         lastPullResult: { status: "failed", failureKind: "rate-limited" },
       })?.headline,
     ).toBe("The provider asked OneUptime to slow down.");
+  });
+
+  /*
+   * #12551: an Azure connection whose app registration may read no Azure
+   * OpenAI or Foundry resource is not working, and says which role to give
+   * and where - on its View error, and on the setup check's line.
+   */
+  test("an Azure app registration that may read no resource: Azure's own words", () => {
+    expect(
+      getLlmConnectionReadFailureWords({
+        definition: definitionOf(LlmConnectionProvider.AzureOpenAI),
+        lastPullResult: {
+          status: "failed",
+          failureKind: "permission",
+          readSince: "2026-10-01T00:00:00.000Z",
+        },
+      }),
+    ).toEqual({
+      headline:
+        "Azure accepted the app registration, but it may not read the subscription's Azure OpenAI or Foundry resources.",
+      advice:
+        "Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them. Then test again.",
+    });
+
+    expect(
+      getLlmConnectionReadFailureWords({
+        definition: definitionOf(LlmConnectionProvider.AzureOpenAI),
+        lastPullResult: { status: "failed", failureKind: "authentication" },
+      })?.headline,
+    ).toBe("The key or secret was not accepted.");
+  });
+
+  test("only Azure and Cursor have words of their own for a missing permission", () => {
+    for (const provider of [
+      LlmConnectionProvider.OpenAI,
+      LlmConnectionProvider.Anthropic,
+      LlmConnectionProvider.AwsBedrock,
+      LlmConnectionProvider.GoogleVertexAI,
+      LlmConnectionProvider.ClaudeEnterprise,
+      LlmConnectionProvider.Microsoft365Copilot,
+    ]) {
+      expect(
+        getLlmConnectionReadFailureWords({
+          definition: definitionOf(provider),
+          lastPullResult: { status: "failed", failureKind: "permission" },
+        })?.headline,
+      ).toBe(
+        "The credential works, but it may not read what this connection needs.",
+      );
+    }
   });
 });
 

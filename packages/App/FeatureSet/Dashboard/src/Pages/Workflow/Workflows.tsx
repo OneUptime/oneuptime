@@ -4,9 +4,11 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import PageComponentProps from "../PageComponentProps";
 import URL from "Common/Types/API/URL";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
+import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import OneUptimeDate from "Common/Types/Date";
 import WorkflowPlan from "Common/Types/Workflow/WorkflowPlan";
+import { WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS } from "Common/Types/Workflow/WorkflowStatus";
 import ModelProgress from "Common/UI/Components/ModelProgress/ModelProgress";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelActions";
@@ -162,6 +164,13 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
             modelType={WorkflowLog}
             countQuery={{
               createdAt: new InBetween(startDate, endDate),
+              /*
+               * The runs the plan counts: not a run refused for it, nor a
+               * schedule that could not be set (#12482).
+               */
+              workflowStatus: new IncludesNone([
+                ...WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS,
+              ]),
             }}
             title="Workflow Runs"
             description={translator.translateTemplate(

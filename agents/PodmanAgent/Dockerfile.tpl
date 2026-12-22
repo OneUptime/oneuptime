@@ -10,7 +10,7 @@
 #   - PODMAN_HOST_NAME (optional) (friendly host name, defaults to podman-host)
 #
 
-FROM otel/opentelemetry-collector-contrib:0.165.0
+FROM otel/opentelemetry-collector-contrib:0.166.0
 
 # Per-build args (GIT_SHA / APP_VERSION / IS_ENTERPRISE_EDITION) are declared at
 # the bottom so the COPY layer stays cacheable across the community + enterprise
@@ -42,6 +42,13 @@ ENV PODMAN_HOST_NAME=podman-host
 # Set it (-e DOCKER_API_VERSION=1.41) only to pin a version -- see
 # otel-collector-config.yaml.
 ENV DOCKER_API_VERSION=
+
+# The Go runtime's soft memory limit: the memory limiter's limit_mib (512)
+# in otel-collector-config.yaml, so the collector collects garbage harder as
+# the limiter starts shedding load, however the image is run. The compose
+# file and install.sh give the container a quarter more (mem_limit, --memory),
+# as the Kubernetes agent's chart sizes its collectors.
+ENV GOMEMLIMIT=512MiB
 
 # Run as root so the collector can read the Podman socket and
 # /var/lib/containers/storage/.../ctr.log without additional user/group

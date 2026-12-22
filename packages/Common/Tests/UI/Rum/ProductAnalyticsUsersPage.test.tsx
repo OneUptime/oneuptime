@@ -1162,7 +1162,7 @@ describe("ProductAnalyticsUsers range and refresh", () => {
     await waitForPeople(2);
 
     fireEvent.click(screen.getByTestId("telemetry-time-range-picker-button"));
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Week" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Week" }));
 
     await waitFor(() => {
       expect(requestsTo("summary")).toHaveLength(2);
@@ -1231,7 +1231,7 @@ describe("ProductAnalyticsUsers range and refresh", () => {
     renderPage();
 
     fireEvent.click(screen.getByTestId("telemetry-time-range-picker-button"));
-    fireEvent.click(screen.getByRole("button", { name: "Past 1 Week" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Past 1 Week" }));
 
     await waitFor(() => {
       expect(tileTexts()[4]).toContain("777");

@@ -1,5 +1,4 @@
-import OneUptimeLogo from "../../Images/logos/OneUptimeSVG/3-transparent.svg";
-import OneUptimeMark from "../../Images/logos/OneUptimeSVG/mark-transparent.svg";
+import { ONEUPTIME_LOGO, ONEUPTIME_MARK } from "./OneUptimeLogoImages";
 import {
   getProductBranding,
   getProductLogoUrl,
@@ -15,49 +14,10 @@ import React, { FunctionComponent, ReactElement } from "react";
  * (ProductBranding - for the current theme, the logo for dark backgrounds
  * when there is one); its name, drawn as text, when it goes by a name of its
  * own and has no logo (OneUptime's wordmark reads "OneUptime"); otherwise
- * OneUptime's wordmark, recoloured for a dark background. An image's alt text
- * is the product's name. Used wherever the product shows itself: the
- * Dashboard and Admin Dashboard headers and the sign-in pages.
+ * OneUptime's wordmark, in its file for the theme (OneUptimeLogoImages). An
+ * image's alt text is the product's name. Used wherever the product shows
+ * itself: the Dashboard and Admin Dashboard headers and the sign-in pages.
  */
-
-/*
- * OneUptime's wordmark for a dark background: the same SVG with its dark
- * text recoloured. The data: URL the bundler makes of the SVG is decoded,
- * recoloured and encoded again; anything unexpected keeps the original.
- */
-export const getDarkThemeLogo: (logo: string) => string = (
-  logo: string,
-): string => {
-  // Not a data: URL string (a test's asset stub): nothing to recolour.
-  if (typeof logo !== "string") {
-    return logo;
-  }
-
-  const base64Marker: string = "base64,";
-  const markerIndex: number = logo.indexOf(base64Marker);
-
-  if (
-    markerIndex === -1 ||
-    typeof window === "undefined" ||
-    typeof window.atob !== "function" ||
-    typeof window.btoa !== "function"
-  ) {
-    return logo;
-  }
-
-  try {
-    const prefix: string = logo.substring(0, markerIndex + base64Marker.length);
-    const source: string = window.atob(
-      logo.substring(markerIndex + base64Marker.length),
-    );
-    const darkSource: string = source.split("#121212").join("#f8fafc");
-    return `${prefix}${window.btoa(darkSource)}`;
-  } catch {
-    return logo;
-  }
-};
-
-const DarkOneUptimeLogo: string = getDarkThemeLogo(OneUptimeLogo);
 
 /*
  * The logo's address for a theme: the installation's own; null when the
@@ -77,17 +37,8 @@ export const getProductLogoSource: (theme: Theme) => string | null = (
     return null;
   }
 
-  return theme === Theme.Dark ? DarkOneUptimeLogo : OneUptimeLogo;
+  return theme === Theme.Dark ? ONEUPTIME_LOGO.dark : ONEUPTIME_LOGO.light;
 };
-
-/*
- * OneUptime's mark for a dark background, made the first time it is asked
- * for (getProductMarkSource). Made as this module loads, as the wordmark's
- * is, it would keep the mark - a data: URL of its SVG - in every bundle that
- * draws ProductLogo, the sign-in pages' among them, though only the
- * Dashboard's header draws it (packages/Common/Scripts/first-load-budgets.js).
- */
-let darkOneUptimeMark: string | null = null;
 
 /*
  * Below 640px, as a media query: Tailwind's max-sm, which the header's own
@@ -122,15 +73,7 @@ export const getProductMarkSource: (theme: Theme) => string | null = (
     return null;
   }
 
-  if (theme !== Theme.Dark) {
-    return OneUptimeMark;
-  }
-
-  if (darkOneUptimeMark === null) {
-    darkOneUptimeMark = getDarkThemeLogo(OneUptimeMark);
-  }
-
-  return darkOneUptimeMark;
+  return theme === Theme.Dark ? ONEUPTIME_MARK.dark : ONEUPTIME_MARK.light;
 };
 
 // The logo at the top of a sign-in page: centred, 40px tall, 48px from sm.

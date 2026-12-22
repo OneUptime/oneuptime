@@ -63,9 +63,15 @@ export const ATTACK_COVERAGE_QUERY_KEYS: { view: string; tactic: string } = {
   tactic: "tactic",
 };
 
+/*
+ * The matrix is "ATT&CK matrix", as MITRE names it. The bare "Matrix" is the
+ * Matrix chat integration's name, which every language keeps as written:
+ * worded as a mathematical matrix for this toggle, it named the integration
+ * "Matriz" and "マトリクス" in the settings menus.
+ */
 export const ATTACK_COVERAGE_VIEW_LABELS: Record<AttackCoverageView, string> = {
   [AttackCoverageView.Tactics]: translationKey("By tactic"),
-  [AttackCoverageView.Matrix]: translationKey("Matrix"),
+  [AttackCoverageView.Matrix]: translationKey("ATT&CK matrix"),
 };
 
 // The card's words, by view: a row of tactics opens; the matrix lights cells.

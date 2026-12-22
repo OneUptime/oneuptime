@@ -94,7 +94,7 @@ Legen Sie daneben eine Datei `.env` an. Sie enthält ein Passwort; schützen Sie
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -117,7 +117,7 @@ Laden Sie den Collector, die Konfiguration und die Unit herunter und installiere
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.166.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -143,7 +143,7 @@ Tragen Sie Folgendes ein:
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -197,7 +197,7 @@ Docker Compose liest diese aus der `.env` neben `docker-compose.yml`; die system
 | Variable | Erforderlich | Beschreibung |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Ihre OneUptime-URL, etwa `https://oneuptime.com` oder Ihre selbst gehostete Instanz. Verwenden Sie `http://` und ihren Port, wenn die Instanz nur HTTP spricht. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
 | `VMWARE_VCENTER_NAME` | Nein | Der Name des vCenter in OneUptime, an jede Metrik als Ressourcenattribut `vmware.vcenter.name` gehängt. Halten Sie ihn stabil: Eine spätere Änderung registriert ein zweites vCenter. Standard ist `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Ja | Schema und Host des vCenter Server oder eines eigenständigen ESXi-Hosts, **ohne** `/sdk`, etwa `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Ja | Der vSphere-Benutzer mit der Rolle Read-Only, etwa `oneuptime@vsphere.local` (oder `DOMAIN\user` für eine Active-Directory-Identitätsquelle). |
@@ -447,7 +447,7 @@ Führen Sie die Installationsbefehle erneut aus: Sie laden das Release, das dies
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.165.0   # the collector release the agent pins
+VERSION=0.166.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -485,7 +485,7 @@ Entfernen Sie dann die Berechtigung des Benutzers `oneuptime` im vCenter, wenn S
 
 ## KI-Agent
 
-Die `docker-compose.yml` des Agents führt außerdem den **VMware-KI-Agent** aus, `oneuptime-vmware-ai-agent` (Image `oneuptime/resource-ai-agent:release`). Während OneUptime AI einen Vorfall oder eine Warnung auf diesem vCenter untersucht, führt sie darüber lesende `govc`-Befehle aus — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — und wendet, nur wenn Sie es erlauben, Korrekturen an, etwa eine VM wieder einzuschalten. Er registriert sich wie der Collector als das vCenter namens `VMWARE_VCENTER_NAME` und erscheint in OneUptime auf der Seite **KI → KI-Agent** des vCenter.
+Die `docker-compose.yml` des Agents führt außerdem den **VMware-KI-Agent** aus, `oneuptime-vmware-ai-agent` (Image `oneuptime/resource-ai-agent:{{RESOURCE_AI_AGENT_IMAGE_TAG}}`). Während OneUptime AI einen Vorfall oder eine Warnung auf diesem vCenter untersucht, führt sie darüber lesende `govc`-Befehle aus — `govc vm.info web-01`, `govc events -n 50 /DC/vm/web-01`, `govc metric.sample -n 12 /DC/vm/web-01 cpu.usage.average` — und wendet, nur wenn Sie es erlauben, Korrekturen an, etwa eine VM wieder einzuschalten. Er registriert sich wie der Collector als das vCenter namens `VMWARE_VCENTER_NAME` und erscheint in OneUptime auf der Seite **KI → KI-Agent** des vCenter.
 
 - **KI-Untersuchungen sind standardmäßig aktiviert.** Sobald der Agent verbunden ist, untersucht OneUptime AI Vorfälle und Warnungen auf diesem vCenter mit ihm, und die Seite **Übersicht** des vCenter zeigt den Status des Agents an. Zum Beenden setzen Sie `ONEUPTIME_AI_INVESTIGATION=false` dort, wo der Agent läuft (**Ändern** unter **Was die KI tun darf** auf der Seite des KI-Agents zeigt, wie), oder lassen den Agent weg.
 - **Die vSphere-Rolle ist die harte Grenze.** Untersuchungen melden sich als der Benutzer **Read-Only** des Collectors an (`VCENTER_USERNAME` / `VCENTER_PASSWORD`), der lesen kann und sonst nichts. Korrekturen brauchen einen eigenen Benutzer des KI-Agents, dessen Rolle VMs ein- und ausschalten und zurücksetzen darf (`VirtualMachine.Interact.PowerOn`, `PowerOff` und `Reset`), nur auf den Ordnern zugewiesen, die die KI korrigieren darf, und gesetzt als `ONEUPTIME_AI_VCENTER_USERNAME` / `ONEUPTIME_AI_VCENTER_PASSWORD`.

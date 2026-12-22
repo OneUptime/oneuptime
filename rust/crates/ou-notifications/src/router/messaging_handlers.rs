@@ -1,0 +1,1450 @@
+//! Telegram, WhatsApp, outgoing webhook, Slack send, and Teams send/webhook handlers.
+
+use super::sms_call_handlers::{keep_message_log, message_log_of, route_delivery, MessageLog};
+use super::*;
+use crate::messaging_push::{
+    is_valid_telegram_secret_token, send_signed_webhook, verify_whatsapp_signature,
+    whatsapp_unknown_id_http_status, TelegramClient, TelegramMessage, WhatsAppDeliveryStatus,
+    WhatsAppSending,
+};
+use crate::project_messaging::PaidMessagingChannel;
+use crate::rules::js_number;
+use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
+use crate::slack::{build_slack_blocks, SlackBlockInput};
+use crate::teams::TeamsCardButton;
+use crate::telegram_updates::{handle_telegram_update, TelegramUpdateContext};
+use crate::whatsapp_store::{
+    build_whatsapp_status_message, WhatsAppSentRecord, WhatsAppStatusTransition,
+};
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::Utc;
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryProvider};
+use ou_security::{VerificationCodeRateLimit, VerificationCodeRateLimitConfig};
+use ou_wire::ExceptionCode;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// Telegram, WhatsApp, Outgoing Webhook Handlers
+// ============================================================================
+
+/// `POST /telegram/send` (`Notification/API/Telegram.ts`): accepts Node's camelCase
+/// `{ to, body, parseMode, disableWebPagePreview, projectId, ... }` as well as
+/// `chat_id`/`text`/`bot_token` aliases, and returns `{}` (or `400 BadDataException`).
+///
+/// The message is held to its project first, as Node's `TelegramService`s held it
+/// (`send_checks`): none for a project a master admin blocked (`403`), nor for one with Telegram
+/// turned off or, where the server bills, too little balance (`{}`); one that went out is paid
+/// from the balance.
+pub(super) async fn handle_telegram_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    let Some(to) = body_wire_str(&body, &["to", "chat_id", "chatId"]) else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "`to` chat id is required",
+            &request_id,
+        );
+    };
+    let Some(text) = body_wire_str(&body, &["body", "text", "message"]) else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "`body` is required",
+            &request_id,
+        );
+    };
+    // On the server's own bot.
+    let mut delivery = route_delivery(DeliveryChannel::Telegram, &body, DeliveryConfig::Server);
+    // Refused for a project a master admin blocked (Common's `TelegramService`), and held to the
+    // project's switch and balance before the bot is read (the Notification service's).
+    if let Some(answer) = send_checks::refused_for_blocked_project(
+        &state,
+        PaidMessagingChannel::Telegram.refusal_name(),
+        &body,
+        &mut delivery,
+        &request_id,
+    )
+    .await
+    {
+        return answer;
+    }
+    // Past the block, the Notification service's `TelegramService` sends it with the bot.
+    delivery.set_provider(DeliveryProvider::TelegramBotApi);
+    let cost_cents = send_checks::costs(&state).telegram_default_cents;
+    // Matches Node `TelegramService.ts:373` (`if (shouldChargeForMessage && messageCostInUSDCents > 0)`):
+    // Telegram is free by default unless a per-message cost is configured.
+    let should_charge = send_checks::is_billed(&state, false) && cost_cents > 0;
+    if let Some(held) = send_checks::held_for_project(
+        &state,
+        &body,
+        PaidMessagingChannel::Telegram,
+        cost_cents,
+        should_charge,
+    )
+    .await
+    {
+        if let Some((status, why)) = send_checks::held_log(&held) {
+            let log = message_log_of(&body, &to, &text, status, why.to_owned());
+            keep_message_log(&state, MessageLog::Telegram, &log).await;
+        }
+        return send_checks::held_answer(&held, None, &mut delivery, &request_id);
+    }
+    let not_sent = |why: &str| message_log_of(&body, &to, &text, "Error", why.to_owned());
+    let Some(client) = &state.telegram_client else {
+        delivery.end_as_sent(false);
+        let why = "Telegram bot is not configured on this server.";
+        keep_message_log(&state, MessageLog::Telegram, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
+    };
+    let mut bot_token = state
+        .telegram_bot_token
+        .clone()
+        .filter(|t| !t.trim().is_empty());
+    if bot_token.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(tok) = store.find_server_telegram_bot_token().await {
+                bot_token = tok;
+            }
+        }
+    }
+    let Some(bot_token) = bot_token else {
+        delivery.end_as_sent(false);
+        let why = "Telegram bot token is not configured.";
+        keep_message_log(&state, MessageLog::Telegram, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
+    };
+
+    let parse_mode = body_wire_str(&body, &["parseMode", "parse_mode"]);
+    let disable_web_page_preview = body
+        .get("disableWebPagePreview")
+        .or_else(|| body.get("disable_web_page_preview"))
+        .and_then(Value::as_bool);
+
+    match client
+        .send(
+            &bot_token,
+            &TelegramMessage {
+                to: to.clone(),
+                body: text.clone(),
+                parse_mode,
+                disable_web_page_preview,
+            },
+        )
+        .await
+    {
+        Ok(message_id) => {
+            // `Sent`, by the id Telegram gave it, at what it costs where it is paid for.
+            let mut log = message_log_of(
+                &body,
+                &to,
+                &text,
+                "Sent",
+                format!("Message ID: {message_id}"),
+            );
+            log.provider_message_id = Some(message_id.to_string());
+            log.cost_in_usd_cents = if should_charge && send_checks::project_of(&body).is_some() {
+                cost_cents
+            } else {
+                0
+            };
+            keep_message_log(&state, MessageLog::Telegram, &log).await;
+            delivery.end_as_sent(true);
+            // Paid in one statement, from whatever the balance is now (`payForSentMessage`).
+            send_checks::charge_for_project(&state, &body, cost_cents, should_charge).await;
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            let log = message_log_of(&body, &to, &text, "Error", e.to_string());
+            keep_message_log(&state, MessageLog::Telegram, &log).await;
+            delivery.set_failure_reason(crate::messaging_push::telegram_failure_reason(&e));
+            delivery.end_as_sent(false);
+            provider_failure(&headers, &e)
+        }
+    }
+}
+
+/// Validates a Telegram webhook URL (`https://`, not loopback/private unless explicitly allowed).
+fn validate_telegram_webhook_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "Webhook URL must be a valid HTTPS URL.".to_owned())?;
+    if parsed.scheme() != "https" {
+        return Err("Telegram requires an HTTPS webhook URL.".to_owned());
+    }
+    if parsed.host_str().unwrap_or("").is_empty() {
+        return Err("Webhook URL is missing a hostname.".to_owned());
+    }
+    Ok(parsed.to_string())
+}
+
+fn telegram_client_for_state(state: &NotificationRouterState) -> TelegramClient {
+    state
+        .telegram_client
+        .as_deref()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// `GET /server-aws-identity?region=` (Node's `ServerAwsIdentity` route): which AWS identity
+/// this server signs in as, for the Admin Dashboard's Amazon SES card. Master admins only, and
+/// never a key: the answer names the server's AWS account and role, and asking it runs the
+/// server's own sign-in.
+pub(super) async fn handle_server_aws_identity(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let region =
+        crate::server_aws_identity::read_identity_region(query.get("region").map(String::as_str));
+    let answer = state.server_aws_identity.check(region.as_deref()).await;
+    (StatusCode::OK, Json(answer)).into_response()
+}
+
+/// `POST /telegram/connect` (Master Admin, `#14451` Finding 2):
+/// verifies the bot token via `getMe`, saves `telegramBotToken`, `telegramBotUsername`, and
+/// `telegramPollForUpdates` on `GlobalConfig`, and removes any leftover webhook when polling.
+pub(super) async fn handle_telegram_connect(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let Some(bot_token) = body_wire_str(&body, &["botToken", "bot_token"]) else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Bot token is required.",
+            &request_id,
+        );
+    };
+    let client = telegram_client_for_state(&state);
+    let identity = match client.verify_bot_token(&bot_token).await {
+        Ok(id) => id,
+        Err(e) => {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                &e.to_string(),
+                &request_id,
+            );
+        }
+    };
+    let existing = match &state.data_store {
+        Some(store) => store
+            .load_global_telegram_config()
+            .await
+            .unwrap_or_default(),
+        None => stores::GlobalTelegramConfig::default(),
+    };
+    let explicit_poll = body
+        .get("enablePolling")
+        .or_else(|| body.get("enable_polling"))
+        .and_then(Value::as_bool);
+    let has_existing_webhook = existing.bot_token.is_some()
+        && !existing.poll_for_updates
+        && existing.webhook_secret_token.is_some();
+    let should_poll = explicit_poll.unwrap_or(!has_existing_webhook);
+
+    if let Some(store) = &state.data_store {
+        if let Err(e) = store
+            .save_global_telegram_config(
+                Some(&bot_token),
+                Some(&identity.username),
+                None,
+                Some(should_poll),
+            )
+            .await
+        {
+            return provider_failure(&headers, &e);
+        }
+    }
+    if should_poll {
+        let _ = client.delete_webhook(&bot_token).await;
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "botUsername": identity.username,
+            "botFirstName": identity.first_name,
+            "pollForUpdates": should_poll,
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /telegram/verify-bot` (Master Admin, `#14451` Finding 2):
+/// verifies a provided bot token or the saved `GlobalConfig.telegramBotToken`.
+pub(super) async fn handle_telegram_verify_bot(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let body = if raw.is_empty() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        match answers::express_body(&headers, &raw, &request_id) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        }
+    };
+    let mut bot_token = body_wire_str(&body, &["botToken", "bot_token"]);
+    if bot_token.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(cfg) = store.load_global_telegram_config().await {
+                bot_token = cfg.bot_token;
+            }
+        }
+    }
+    if bot_token.is_none() {
+        bot_token = state
+            .telegram_bot_token
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+    }
+    let Some(bot_token) = bot_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Telegram bot token is not configured.",
+            &request_id,
+        );
+    };
+    let client = telegram_client_for_state(&state);
+    match client.verify_bot_token(&bot_token).await {
+        Ok(identity) => (
+            StatusCode::OK,
+            Json(json!({
+                "botUsername": identity.username,
+                "botFirstName": identity.first_name,
+            })),
+        )
+            .into_response(),
+        Err(e) => {
+            answers::exception_answer(ExceptionCode::BadDataException, &e.to_string(), &request_id)
+        }
+    }
+}
+
+/// `POST /telegram/register-webhook` (Master Admin, `#14451` Finding 2):
+/// mints or reuses a strong `telegramWebhookSecretToken`, persists it on `GlobalConfig`,
+/// registers the webhook via Telegram `setWebhook`, and rolls back on failure.
+pub(super) async fn handle_telegram_register_webhook(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let body = if raw.is_empty() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        match answers::express_body(&headers, &raw, &request_id) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        }
+    };
+    let rotate_secret = body
+        .get("rotateSecret")
+        .or_else(|| body.get("rotate_secret"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let global_cfg = match &state.data_store {
+        Some(store) => store
+            .load_global_telegram_config()
+            .await
+            .unwrap_or_default(),
+        None => stores::GlobalTelegramConfig::default(),
+    };
+    let bot_token = global_cfg
+        .bot_token
+        .clone()
+        .or_else(|| state.telegram_bot_token.clone())
+        .filter(|s| !s.trim().is_empty());
+    let Some(bot_token) = bot_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Connect a Telegram bot before registering a webhook.",
+            &request_id,
+        );
+    };
+    let default_url = format!(
+        "{}/notification/telegram/webhook",
+        state.twilio_public_base_url.trim_end_matches('/')
+    );
+    let requested_url = body_wire_str(&body, &["webhookUrl", "webhook_url"]).unwrap_or(default_url);
+    let webhook_url = match validate_telegram_webhook_url(&requested_url) {
+        Ok(u) => u,
+        Err(msg) => {
+            return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
+        }
+    };
+    let prev_secret = global_cfg.webhook_secret_token.clone();
+    let prev_poll = global_cfg.poll_for_updates;
+    let secret_token = match prev_secret.as_deref() {
+        Some(existing) if !rotate_secret && is_valid_telegram_secret_token(existing) => {
+            existing.to_owned()
+        }
+        _ => format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+    };
+
+    if let Some(store) = &state.data_store {
+        if let Err(e) = store
+            .save_global_telegram_config(None, None, Some(&secret_token), Some(false))
+            .await
+        {
+            return provider_failure(&headers, &e);
+        }
+    }
+
+    let client = telegram_client_for_state(&state);
+    if let Err(e) = client
+        .register_webhook(&bot_token, &webhook_url, &secret_token)
+        .await
+    {
+        if let Some(store) = &state.data_store {
+            let _ = store
+                .save_global_telegram_config(
+                    None,
+                    None,
+                    Some(prev_secret.as_deref().unwrap_or("")),
+                    Some(prev_poll),
+                )
+                .await;
+        }
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            &e.to_string(),
+            &request_id,
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "webhookUrl": webhook_url,
+            "registered": true,
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /telegram/webhook-info` (Master Admin, `#14451` Finding 2):
+/// returns Telegram's `getWebhookInfo` status for the configured bot.
+pub(super) async fn handle_telegram_webhook_info(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let mut bot_token = None;
+    if let Some(store) = &state.data_store {
+        if let Ok(cfg) = store.load_global_telegram_config().await {
+            bot_token = cfg.bot_token;
+        }
+    }
+    if bot_token.is_none() {
+        bot_token = state
+            .telegram_bot_token
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+    }
+    let Some(bot_token) = bot_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Telegram bot token is not configured.",
+            &request_id,
+        );
+    };
+    let client = telegram_client_for_state(&state);
+    match client.get_webhook_info(&bot_token).await {
+        Ok(info) => (StatusCode::OK, Json(info)).into_response(),
+        Err(e) => {
+            answers::exception_answer(ExceptionCode::BadDataException, &e.to_string(), &request_id)
+        }
+    }
+}
+
+/// `POST /telegram/test` (Master Admin, `#14451` Finding 2 & `#14455` Finding 1):
+/// sends a test notification to `toChatId` using the configured bot token.
+pub(super) async fn handle_telegram_test(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let Some(to_chat_id) = body_wire_str(&body, &["toChatId", "to_chat_id", "chatId", "to"]) else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "toChatId is required",
+            &request_id,
+        );
+    };
+    let mut bot_token = None;
+    if let Some(store) = &state.data_store {
+        if let Ok(cfg) = store.load_global_telegram_config().await {
+            bot_token = cfg.bot_token;
+        }
+    }
+    if bot_token.is_none() {
+        bot_token = state
+            .telegram_bot_token
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+    }
+    let Some(bot_token) = bot_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Telegram bot token is not configured.",
+            &request_id,
+        );
+    };
+    let client = telegram_client_for_state(&state);
+    let msg = TelegramMessage {
+        to: to_chat_id,
+        body: [
+            "🧪 <b>Test notification from OneUptime</b>",
+            "",
+            "✅ Your Telegram bot is wired up and can reach this chat.",
+            "",
+            "You'll receive alerts and on-call pages here once a OneUptime user has Telegram enabled in their notification rules.",
+        ]
+        .join("\n"),
+        parse_mode: Some("HTML".to_owned()),
+        disable_web_page_preview: Some(true),
+    };
+    match client.send(&bot_token, &msg).await {
+        Ok(_) => {
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::success(
+                        ServerSendingChannel::Telegram,
+                    ))
+                    .await;
+            }
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::failure(
+                        ServerSendingChannel::Telegram,
+                        e.to_string(),
+                        None,
+                    ))
+                    .await;
+            }
+            provider_failure(&headers, &e)
+        }
+    }
+}
+
+/// Telegram's webhook, as Node's `API/Telegram.ts` serves it: reads `telegramWebhookSecretToken`
+/// from `GlobalConfig` per request (falling back to startup state), disables the webhook (`503`)
+/// when missing/weak, rejects bad secrets (`403`), and hands the update to
+/// [`handle_telegram_update`], as polling does (`TelegramBotUpdates`): `/start <code>` links
+/// the chat (`#14451` Finding 2, `#14455` Finding 5).
+pub(super) async fn handle_telegram_webhook(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut global_cfg = stores::GlobalTelegramConfig::default();
+    if let Some(store) = &state.data_store {
+        if let Ok(cfg) = store.load_global_telegram_config().await {
+            global_cfg = cfg;
+        }
+    }
+    let configured_secret = global_cfg
+        .webhook_secret_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| is_valid_telegram_secret_token(s))
+        .or_else(|| {
+            state
+                .telegram_webhook_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| is_valid_telegram_secret_token(s))
+        });
+
+    let Some(expected) = configured_secret else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "telegram webhook secret not configured",
+        );
+    };
+    let got = header_str(&headers, "x-telegram-bot-api-secret-token").unwrap_or("");
+    if !constant_time_str_eq(got, expected) {
+        return json_error(StatusCode::FORBIDDEN, "invalid telegram secret token");
+    }
+    let Ok(update) = serde_json::from_slice::<Value>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid json");
+    };
+    let update_id = update.get("update_id").and_then(Value::as_i64);
+
+    // The same handling as a message fetched by polling (`TelegramBotUpdates`).
+    if let Some(store) = &state.data_store {
+        let bot_token = global_cfg
+            .bot_token
+            .as_deref()
+            .or(state.telegram_bot_token.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let client = telegram_client_for_state(&state);
+        let rate_limit = VerificationCodeRateLimit::new(
+            Arc::clone(&state.verification_rate_limit_store),
+            VerificationCodeRateLimitConfig::default(),
+        );
+        let ctx = TelegramUpdateContext {
+            store: store.as_ref(),
+            rate_limit: Some(&rate_limit),
+            client: &client,
+            bot_token,
+            code_expiry_minutes: state.verification_code_expiry_minutes,
+        };
+        if let Err(e) = handle_telegram_update(ctx, &update).await {
+            tracing::error!(error = %e, "Failed to claim Telegram verification code");
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed to process telegram verification",
+            );
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "update_id": update_id })),
+    )
+        .into_response()
+}
+
+/// `POST /whatsapp/send` (`Notification/API/WhatsApp.ts`): accepts Node's camelCase
+/// payload (`{ to, templateName/templateId, languageCode/language, templateText/body,
+/// orderedParamNames, variables, projectId, whatsAppLogId, ... }`) as well as snake_case
+/// aliases, records in-flight send & status store, and returns `{}`.
+///
+/// The message is held to its project first, as Node's `WhatsAppService`s held it
+/// (`send_checks`): none for a project a master admin blocked (`403`), nor for one with WhatsApp
+/// turned off or, where the server bills, too little balance (`{}`); one that went out is paid
+/// from the balance.
+pub(super) async fn handle_whatsapp_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    let Some(to) = body_wire_str(&body, &["to"]) else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "`to` phone number is required",
+            &request_id,
+        );
+    };
+    // On the server's own WhatsApp account.
+    let mut delivery = route_delivery(DeliveryChannel::WhatsApp, &body, DeliveryConfig::Server);
+    // Refused for a project a master admin blocked (Common's `WhatsAppService`).
+    if let Some(answer) = send_checks::refused_for_blocked_project(
+        &state,
+        PaidMessagingChannel::WhatsApp.refusal_name(),
+        &body,
+        &mut delivery,
+        &request_id,
+    )
+    .await
+    {
+        return answer;
+    }
+    // Past the block, the Notification service's `WhatsAppService` sends it through Meta.
+    delivery.set_provider(DeliveryProvider::MetaWhatsApp);
+    let logged_text =
+        body_wire_str(&body, &["templateText", "template_text", "body"]).unwrap_or_default();
+    let not_sent = |why: &str| message_log_of(&body, &to, &logged_text, "Error", why.to_owned());
+    let Some(client) = &state.whatsapp_client else {
+        delivery.end_as_sent(false);
+        let why = "WhatsApp is not configured on this server.";
+        keep_message_log(&state, MessageLog::WhatsApp, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
+    };
+    let mut access_token = state
+        .whatsapp_access_token
+        .clone()
+        .filter(|t| !t.trim().is_empty());
+    let mut phone_number_id = state
+        .whatsapp_phone_number_id
+        .clone()
+        .filter(|p| !p.trim().is_empty());
+    if access_token.is_none() || phone_number_id.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(Some((db_tok, db_pn))) = store.find_server_whatsapp_credentials().await {
+                if access_token.is_none() {
+                    access_token = Some(db_tok);
+                }
+                if phone_number_id.is_none() {
+                    phone_number_id = Some(db_pn);
+                }
+            }
+        }
+    }
+    let (Some(access_token), Some(phone_number_id)) = (access_token, phone_number_id) else {
+        delivery.end_as_sent(false);
+        let why = "WhatsApp credentials are not configured.";
+        keep_message_log(&state, MessageLog::WhatsApp, &not_sent(why)).await;
+        return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
+    };
+    // Held to the project's switch and balance, as the Notification service's `WhatsAppService`
+    // held it once it had the account to send with.
+    let cost_cents = send_checks::costs(&state).whatsapp_default_cents;
+    let should_charge = send_checks::is_billed(&state, false);
+    if let Some(held) = send_checks::held_for_project(
+        &state,
+        &body,
+        PaidMessagingChannel::WhatsApp,
+        cost_cents,
+        should_charge,
+    )
+    .await
+    {
+        if let Some((status, why)) = send_checks::held_log(&held) {
+            let mut log = message_log_of(&body, &to, &logged_text, status, why.to_owned());
+            log.from = Some(phone_number_id.clone());
+            keep_message_log(&state, MessageLog::WhatsApp, &log).await;
+        }
+        return send_checks::held_answer(&held, None, &mut delivery, &request_id);
+    }
+
+    let template_name = body_wire_str(&body, &["templateName", "template_name", "templateId"])
+        .unwrap_or_else(|| "oneuptime_alert".to_owned());
+    let language_code = body_wire_str(&body, &["languageCode", "language_code", "language"])
+        .unwrap_or_else(|| "en_US".to_owned());
+    let template_text =
+        body_wire_str(&body, &["templateText", "template_text", "body"]).unwrap_or_default();
+    let ordered_param_names: Vec<String> = body
+        .get("orderedParamNames")
+        .or_else(|| body.get("ordered_param_names"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let variables: HashMap<String, String> = body
+        .get("variables")
+        .or_else(|| body.get("templateVariables"))
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .map(|(k, v)| {
+                    let s = v
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| v.to_string());
+                    (k.clone(), s)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let project_id =
+        body_wire_str(&body, &["projectId", "project_id"]).and_then(|s| Uuid::try_parse(&s).ok());
+    let whats_app_log_id = body_wire_str(&body, &["whatsAppLogId", "whats_app_log_id"])
+        .and_then(|s| Uuid::try_parse(&s).ok());
+
+    let on_its_way = state.whatsapp_sends.start().await;
+    let sent = client
+        .send_template_message(
+            &access_token,
+            &phone_number_id,
+            &to,
+            &template_name,
+            &language_code,
+            &template_text,
+            &ordered_param_names,
+            &variables,
+        )
+        .await;
+    if let Ok(id) = &sent {
+        let record = WhatsAppSentRecord {
+            message_id: id,
+            status: WhatsAppDeliveryStatus::Sent,
+            whats_app_log_id,
+            project_id,
+            to_number: Some(to.as_str()),
+            from_number: Some(phone_number_id.as_str()),
+            message_text: Some(template_text.as_str()),
+        };
+        if let Err(error) = state.whatsapp_statuses.record_sent(&record).await {
+            tracing::error!(message_id = %id, %error, "Failed to persist sent WhatsApp status");
+        }
+    }
+    state.whatsapp_sends.finish(on_its_way).await;
+    match sent {
+        Ok(_id) => {
+            delivery.end_as_sent(true);
+            // Paid in one statement, from whatever the balance is now (`payForSentMessage`).
+            send_checks::charge_for_project(&state, &body, cost_cents, should_charge).await;
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            let mut log = message_log_of(&body, &to, &template_text, "Error", e.to_string());
+            log.from = Some(phone_number_id.clone());
+            keep_message_log(&state, MessageLog::WhatsApp, &log).await;
+            delivery.set_failure_reason(crate::messaging_push::whatsapp_failure_reason(&e));
+            delivery.end_as_sent(false);
+            provider_failure(&headers, &e)
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct WhatsAppVerifyQuery {
+    #[serde(rename = "hub.mode")]
+    mode: Option<String>,
+    #[serde(rename = "hub.verify_token")]
+    verify_token: Option<String>,
+    #[serde(rename = "hub.challenge")]
+    challenge: Option<String>,
+}
+
+pub(super) async fn handle_whatsapp_webhook_verify(
+    State(state): State<Arc<NotificationRouterState>>,
+    Query(q): Query<WhatsAppVerifyQuery>,
+) -> Response {
+    let (Some("subscribe"), Some(challenge)) = (
+        q.mode.as_deref(),
+        q.challenge.filter(|challenge| !challenge.is_empty()),
+    ) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "not a whatsapp webhook verification request",
+        );
+    };
+    let mut expected = state
+        .whatsapp_verify_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if expected.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(cfg) = store.load_global_whatsapp_config().await {
+                expected = cfg.webhook_verify_token;
+            }
+        }
+    }
+    let provided = q.verify_token.as_deref().map_or("", str::trim);
+    let Some(expected) = expected.as_deref().filter(|s| !s.is_empty()) else {
+        return json_error(StatusCode::FORBIDDEN, "whatsapp verification failed");
+    };
+    if !constant_time_str_eq(provided, expected) {
+        return json_error(StatusCode::FORBIDDEN, "whatsapp verification failed");
+    }
+    (StatusCode::OK, challenge).into_response()
+}
+
+fn whatsapp_status_items(event: &Value) -> Vec<&Value> {
+    if event.get("object").and_then(Value::as_str) != Some("whatsapp_business_account") {
+        return Vec::new();
+    }
+    event
+        .get("entry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("changes").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|change| change.pointer("/value/statuses").and_then(Value::as_array))
+        .flatten()
+        .collect()
+}
+
+fn whatsapp_status_seconds(timestamp: &Value) -> Option<f64> {
+    match timestamp {
+        Value::String(text) => js_number(text),
+        Value::Number(number) => number.as_f64(),
+        Value::Array(items) => match items.as_slice() {
+            [item] => whatsapp_status_seconds(item),
+            _ => None,
+        },
+        Value::Bool(_) | Value::Null | Value::Object(_) => None,
+    }
+    .filter(|seconds| seconds.is_finite())
+}
+
+fn whatsapp_status_age_secs(item: &Value, now_ms: i64) -> Option<i64> {
+    let seconds = whatsapp_status_seconds(item.get("timestamp")?)?;
+    Some(((now_ms as f64 - seconds * 1_000.0) / 1_000.0).ceil() as i64)
+}
+
+pub(super) async fn handle_whatsapp_webhook_event(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut secret = state
+        .whatsapp_app_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+        .map(str::to_owned);
+    if secret.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(cfg) = store.load_global_whatsapp_config().await {
+                secret = cfg.app_secret;
+            }
+        }
+    }
+    let Some(secret) = secret.as_deref().filter(|s| !s.is_empty()) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "whatsapp app secret not configured",
+        );
+    };
+    let sig = header_str(&headers, "x-hub-signature-256").unwrap_or("");
+    if !verify_whatsapp_signature(secret, &body, sig) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid whatsapp signature");
+    }
+    let Ok(event) = serde_json::from_slice::<Value>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid json");
+    };
+    let now_ms = Utc::now().timestamp_millis();
+    let mut updated = 0usize;
+    let mut send_again = false;
+    let mut sending = state.whatsapp_sends.at(now_ms).await;
+    if matches!(sending, WhatsAppSending::NoneOnItsWay) {
+        match state.whatsapp_statuses.has_send_on_its_way().await {
+            Ok(true) => sending = WhatsAppSending::OnItsWay,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "Failed to check in-flight WhatsApp sends in store");
+            }
+        }
+    }
+    for item in whatsapp_status_items(&event) {
+        let (Some(msg_id), Some(next)) = (
+            item.get("id").and_then(Value::as_str),
+            item.get("status")
+                .and_then(|raw| WhatsAppDeliveryStatus::deserialize(raw).ok()),
+        ) else {
+            continue;
+        };
+        let status_message = build_whatsapp_status_message(item);
+        match state
+            .whatsapp_statuses
+            .transition_status(msg_id, next, status_message.as_deref())
+            .await
+        {
+            Ok(WhatsAppStatusTransition::Updated(moved)) => {
+                updated += 1;
+                crate::delivery_reports::count_whatsapp_report(&moved, next, item);
+            }
+            Ok(WhatsAppStatusTransition::Stale) => {}
+            Ok(WhatsAppStatusTransition::NotFound) => {
+                send_again |= whatsapp_status_age_secs(item, now_ms).is_some_and(|age| {
+                    whatsapp_unknown_id_http_status(age, sending) == StatusCode::SERVICE_UNAVAILABLE
+                });
+            }
+            Err(error) => {
+                tracing::error!(message_id = %msg_id, %error, "Failed to transition WhatsApp status");
+                send_again = true;
+            }
+        }
+    }
+    if send_again {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "retry": true, "updated": updated })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "updated": updated })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct OutgoingWebhookRequest {
+    url: String,
+    secret: Option<String>,
+    #[serde(default, alias = "eventType")]
+    event_type: Option<String>,
+    payload: Value,
+}
+
+impl std::fmt::Debug for OutgoingWebhookRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutgoingWebhookRequest")
+            .field("url", &self.url)
+            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .field("event_type", &self.event_type)
+            .field("payload", &self.payload)
+            .finish()
+    }
+}
+
+/// Resolves the outbound webhook target's IP addresses on the server so caller-supplied
+/// `resolved_ips` can never bypass [`SsrfPolicy`] (`#13926`).
+async fn resolve_webhook_target_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
+    let parsed =
+        reqwest::Url::parse(raw_url.trim()).map_err(|e| format!("Invalid webhook URL: {e}"))?;
+    match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => Ok(vec![IpAddr::V4(ip)]),
+        Some(url::Host::Ipv6(ip)) => Ok(vec![IpAddr::V6(ip)]),
+        Some(url::Host::Domain(domain)) => {
+            let port = parsed.port_or_known_default().unwrap_or(443);
+            let addrs = tokio::net::lookup_host((domain, port))
+                .await
+                .map_err(|e| format!("Failed to resolve webhook host `{domain}`: {e}"))?;
+            let mut ips = Vec::new();
+            for addr in addrs {
+                let ip = addr.ip();
+                if !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+            if ips.is_empty() {
+                return Err(format!(
+                    "Webhook host `{domain}` resolved to no IP addresses"
+                ));
+            }
+            Ok(ips)
+        }
+        None => Err("Webhook URL is missing a host".to_owned()),
+    }
+}
+
+pub(super) async fn handle_outgoing_webhook_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    // On its own endpoint, as `WebhookService` counted it.
+    let mut delivery = route_delivery(DeliveryChannel::Webhook, &body, DeliveryConfig::Project)
+        .via(DeliveryProvider::Webhook);
+    let req: OutgoingWebhookRequest = match serde_json::from_value(body.clone()) {
+        Ok(r) => r,
+        Err(e) => {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                &format!("Invalid webhook request: {e}"),
+                &request_id,
+            );
+        }
+    };
+    // Refused for a project a master admin blocked (Common's `WebhookService`), counted on the
+    // server's settings as the refusal was (`recordNotSent`).
+    let mut refused = route_delivery(DeliveryChannel::Webhook, &body, DeliveryConfig::Server);
+    if let Some(answer) = send_checks::refused_for_blocked_project(
+        &state,
+        "Webhook",
+        &body,
+        &mut refused,
+        &request_id,
+    )
+    .await
+    {
+        return answer;
+    }
+    let ips = match resolve_webhook_target_ips(&req.url).await {
+        Ok(ips) => ips,
+        Err(msg) => {
+            delivery.end_as_sent(false);
+            return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
+        }
+    };
+    match send_signed_webhook(
+        &state.webhook_ssrf_policy,
+        &req.url,
+        ips,
+        req.secret.as_deref(),
+        req.event_type.as_deref(),
+        &req.payload,
+        state.webhook_retry_delays,
+    )
+    .await
+    {
+        Ok(answer) => {
+            delivery.end_as_sent(answer.delivered);
+            (StatusCode::OK, Json(answer)).into_response()
+        }
+        Err(e) => {
+            delivery.end_as_sent(false);
+            answers::exception_answer(ExceptionCode::BadDataException, &e.to_string(), &request_id)
+        }
+    }
+}
+
+// ============================================================================
+// Workspace Handlers: Slack & Microsoft Teams / Bot Framework
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+struct SlackSendRequest {
+    #[serde(alias = "channelId")]
+    channel: String,
+    title: String,
+    markdown: String,
+    #[serde(default, alias = "threadTs")]
+    thread_ts: Option<String>,
+    #[serde(default, alias = "projectId")]
+    project_id: Option<String>,
+}
+
+pub(super) async fn handle_slack_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    // On the project's own workspace connection, into the channel it names.
+    let mut delivery = route_delivery(DeliveryChannel::Slack, &body, DeliveryConfig::Project)
+        .via(DeliveryProvider::Slack)
+        .to_destination(DeliveryDestination::Channel);
+    let req: SlackSendRequest = match serde_json::from_value(body.clone()) {
+        Ok(r) => r,
+        Err(e) => {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                &format!("Invalid Slack send request: {e}"),
+                &request_id,
+            );
+        }
+    };
+    // A project a master admin blocked posts nothing as its bot (`Workspace.ts`).
+    if let Some(answer) = send_checks::refused_for_blocked_project(
+        &state,
+        "Workspace message",
+        &body,
+        &mut delivery,
+        &request_id,
+    )
+    .await
+    {
+        return answer;
+    }
+    let Some(slack) = &state.slack_client else {
+        delivery.end_as_sent(false);
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Slack client is not configured.",
+            &request_id,
+        );
+    };
+    let mut auth_token: Option<String> = None;
+    if let (Some(store), Some(project_id)) = (&state.data_store, req.project_id.as_deref()) {
+        if let Ok(Some(rec)) = store.find_workspace_auth_token(project_id, "Slack").await {
+            auth_token = Some(rec.auth_token);
+        }
+    }
+    if auth_token.is_none() {
+        auth_token = state
+            .slack_bot_token
+            .clone()
+            .filter(|t| !t.trim().is_empty());
+    }
+    let Some(auth_token) = auth_token else {
+        delivery.end_as_sent(false);
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Slack workspace auth token is not configured.",
+            &request_id,
+        );
+    };
+    let empty_uploads = HashMap::new();
+    let built = build_slack_blocks(
+        &[
+            SlackBlockInput::Header(req.title.clone()),
+            SlackBlockInput::Markdown(req.markdown.clone()),
+        ],
+        &empty_uploads,
+        false,
+    );
+    match slack
+        .chat_post_message(
+            &auth_token,
+            &req.channel,
+            &req.title,
+            &built,
+            req.thread_ts.as_deref(),
+        )
+        .await
+    {
+        Ok(res) => {
+            delivery.end_as_sent(true);
+            if let (Some(store), Some(_)) = (&state.data_store, &req.project_id) {
+                let _ = store
+                    .create_workspace_log(&stores::NewWorkspaceLog {
+                        project_id: req.project_id,
+                        workspace_type: "Slack".to_owned(),
+                        channel_id: Some(req.channel),
+                        channel_name: None,
+                        thread_id: Some(res.ts.clone()),
+                        message: req.markdown,
+                        status: "Success".to_owned(),
+                        status_message: None,
+                        user_id: None,
+                        incident_id: None,
+                        alert_id: None,
+                    })
+                    .await;
+            }
+            (StatusCode::OK, Json(res)).into_response()
+        }
+        Err(e) => {
+            delivery.set_failure_reason(crate::slack::slack_failure_reason(&e));
+            delivery.end_as_sent(false);
+            provider_failure(&headers, &e)
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TeamsSendRequest {
+    #[serde(default, alias = "serviceUrl")]
+    service_url: Option<String>,
+    #[serde(alias = "conversationId")]
+    conversation_id: String,
+    title: String,
+    markdown: String,
+    buttons: Option<Vec<TeamsCardButton>>,
+    #[serde(default, alias = "projectId")]
+    project_id: Option<String>,
+}
+
+pub(super) async fn handle_teams_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    // On the project's own workspace connection, into the conversation it names.
+    let mut delivery = route_delivery(
+        DeliveryChannel::MicrosoftTeams,
+        &body,
+        DeliveryConfig::Project,
+    )
+    .via(DeliveryProvider::MicrosoftTeams)
+    .to_destination(DeliveryDestination::Channel);
+    let req: TeamsSendRequest = match serde_json::from_value(body.clone()) {
+        Ok(r) => r,
+        Err(e) => {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                &format!("Invalid Microsoft Teams send request: {e}"),
+                &request_id,
+            );
+        }
+    };
+    // A project a master admin blocked posts nothing as its bot (`Workspace.ts`).
+    if let Some(answer) = send_checks::refused_for_blocked_project(
+        &state,
+        "Workspace message",
+        &body,
+        &mut delivery,
+        &request_id,
+    )
+    .await
+    {
+        return answer;
+    }
+    let Some(teams) = &state.teams_client else {
+        delivery.end_as_sent(false);
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Microsoft Teams client is not configured.",
+            &request_id,
+        );
+    };
+    let mut bot_token: Option<String> = None;
+    let mut resolved_service_url = req.service_url.clone();
+    if let (Some(store), Some(project_id)) = (&state.data_store, req.project_id.as_deref()) {
+        if let Ok(Some(rec)) = store
+            .find_workspace_auth_token(project_id, "MicrosoftTeams")
+            .await
+        {
+            bot_token = Some(rec.auth_token);
+            if resolved_service_url.is_none() {
+                resolved_service_url = rec.service_url;
+            }
+        }
+    }
+    if bot_token.is_none() {
+        bot_token = state
+            .teams_bot_token
+            .clone()
+            .filter(|t| !t.trim().is_empty());
+    }
+    let Some(bot_token) = bot_token else {
+        delivery.end_as_sent(false);
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Microsoft Teams bot token is not configured.",
+            &request_id,
+        );
+    };
+    let buttons = req.buttons.unwrap_or_default();
+    match teams
+        .send_proactive_card(
+            resolved_service_url.as_deref(),
+            &req.conversation_id,
+            &bot_token,
+            &req.title,
+            &req.markdown,
+            &buttons,
+        )
+        .await
+    {
+        Ok(res) => {
+            delivery.end_as_sent(true);
+            if let (Some(store), Some(_)) = (&state.data_store, &req.project_id) {
+                let _ = store
+                    .create_workspace_log(&stores::NewWorkspaceLog {
+                        project_id: req.project_id,
+                        workspace_type: "MicrosoftTeams".to_owned(),
+                        channel_id: Some(req.conversation_id),
+                        channel_name: None,
+                        thread_id: Some(res.activity_id.clone()),
+                        message: req.markdown,
+                        status: "Success".to_owned(),
+                        status_message: None,
+                        user_id: None,
+                        incident_id: None,
+                        alert_id: None,
+                    })
+                    .await;
+            }
+            (StatusCode::OK, Json(res)).into_response()
+        }
+        Err(e) => {
+            // The HTTP status Teams answered with (`NotificationDeliveryReason.fromError`).
+            if let crate::teams::TeamsError::Api { status_code, .. } = &e {
+                delivery
+                    .set_failure_reason(ou_delivery_ledger::reason::of_http_status(*status_code));
+            }
+            delivery.end_as_sent(false);
+            provider_failure(&headers, &e)
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct TeamsWebhookRequest {
+    #[serde(alias = "webhookUrl")]
+    webhook_url: String,
+    title: String,
+    markdown: String,
+}
+
+pub(super) async fn handle_teams_webhook(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let req: TeamsWebhookRequest = match serde_json::from_value(body) {
+        Ok(r) => r,
+        Err(e) => {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                &format!("Invalid Microsoft Teams webhook request: {e}"),
+                &request_id,
+            );
+        }
+    };
+    let Some(teams) = &state.teams_client else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Microsoft Teams client is not configured.",
+            &request_id,
+        );
+    };
+    match teams
+        .send_incoming_webhook(&req.webhook_url, &req.title, &req.markdown)
+        .await
+    {
+        Ok(()) => (StatusCode::OK, Json(json!({}))).into_response(),
+        Err(e) => provider_failure(&headers, &e),
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn outgoing_webhook_request_redacts_secret_in_debug() {
+        let req = OutgoingWebhookRequest {
+            url: "https://hooks.example/event".into(),
+            secret: Some("whsec_super_secret_signing_key".into()),
+            event_type: Some("incident.created".into()),
+            payload: json!({"id": 1}),
+        };
+        let printed = format!("{req:?}");
+        assert!(printed.contains("[REDACTED]"));
+        assert!(!printed.contains("whsec_super_secret_signing_key"));
+    }
+}

@@ -347,11 +347,7 @@ function AssignmentRow({
           gap: spacing.md,
         }}
       >
-        <AppText
-          variant="headline"
-          numberOfLines={2}
-          style={{ flex: 1, fontSize: 17, lineHeight: 23 }}
-        >
+        <AppText variant="headline" numberOfLines={2} style={{ flex: 1 }}>
           {assignment.policyName}
         </AppText>
 

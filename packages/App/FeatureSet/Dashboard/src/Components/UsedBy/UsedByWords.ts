@@ -514,10 +514,10 @@ export const USED_BY_CARD_WORDS: Readonly<
     ),
     emptyTitle: translationKey("No monitor watches this service yet"),
     emptyDescription: translationKey(
-      "Link a monitor to it from the monitor's Linked Resources card, so the monitor's incidents and alerts are linked here too.",
+      "Link an existing monitor or create a new one from this service's Monitors tab, so its incidents and alerts are linked here too.",
     ),
-    emptyActionTitle: translationKey("Go to monitors"),
-    emptyActionPage: PageMap.MONITORS,
+    emptyActionTitle: translationKey("Open Monitors"),
+    emptyActionPage: PageMap.SERVICE_VIEW_MONITORS,
   },
   [UsedByRecordKind.StatusPage]: {
     title: translationKey("Showing now"),

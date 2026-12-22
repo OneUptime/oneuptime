@@ -3,6 +3,7 @@ import DetailListSkeleton from "../Skeleton/DetailListSkeleton";
 import DictionaryForm, { ValueType } from "../Dictionary/Dictionary";
 import ErrorMessage from "../ErrorMessage/ErrorMessage";
 import BasicForm, { FormProps } from "../Forms/BasicForm";
+import Validation from "../Forms/Validation";
 import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
 import {
   CustomElementProps,
@@ -20,6 +21,10 @@ import { getRecordListKind } from "./RecordList/RecordListKinds";
 import SwitchEditor from "./Switch/SwitchEditor";
 import { OutputConnections } from "./Switch/SwitchModel";
 import CronScheduleField from "./CronScheduleField";
+import JsonBodyEditor from "./JsonBodyEditor";
+import WorkspaceChannelPicker, {
+  WorkspacePickerKind,
+} from "./WorkspaceChannelPicker";
 import ModelColumnEditor, {
   ModelColumnEditorMode,
   RecordIntent,
@@ -676,6 +681,88 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
      */
     const autoFocus: boolean = argIndex === 0 && !isViewOnly;
 
+    /*
+     * Connected workspace pickers for Slack and Microsoft Teams steps: when
+     * the project already has Slack or Microsoft Teams connected, offer a
+     * dropdown of channels / teams while still allowing typed values or
+     * {{...}} expressions.
+     */
+    const workspacePickerKind: WorkspacePickerKind | null =
+      component.metadata.id === ComponentID.SlackSendMessageToChannel &&
+      arg.id === "channel-name"
+        ? WorkspacePickerKind.SlackChannel
+        : component.metadata.id ===
+              ComponentID.MicrosoftTeamsSendMessageToChannel &&
+            arg.id === "team-id"
+          ? WorkspacePickerKind.MicrosoftTeamsTeam
+          : component.metadata.id ===
+                ComponentID.MicrosoftTeamsSendMessageToChannel &&
+              arg.id === "channel-name"
+            ? WorkspacePickerKind.MicrosoftTeamsChannel
+            : null;
+
+    if (workspacePickerKind) {
+      return {
+        fieldType: FormFieldSchemaType.CustomComponent,
+        getCustomElement: (
+          values: FormValues<JSONObject>,
+          customProps: CustomElementProps,
+        ): ReactElement => {
+          const teamIdValue: unknown = (values as JSONObject)["team-id"];
+
+          return (
+            <WorkspaceChannelPicker
+              kind={workspacePickerKind}
+              value={(values as JSONObject)[arg.id]}
+              teamId={typeof teamIdValue === "string" ? teamIdValue : undefined}
+              onChange={(value: string) => {
+                void customProps.onChange?.(value);
+              }}
+              placeholder={customProps.placeholder}
+              ariaLabelledby={customProps.ariaLabelledby}
+              error={customProps.error}
+              autoFocus={autoFocus}
+              tabIndex={customProps.tabIndex}
+              dataTestId={`workflow-argument-${arg.id}`}
+              onBlur={customProps.onBlur}
+            />
+          );
+        },
+      };
+    }
+
+    /*
+     * Key-Value JSON Body builder for JSON arguments on non-database steps
+     * (such as API request-body, Execute Workflow arguments, Run Runbook
+     * inputs), with a one-click toggle to Raw JSON.
+     */
+    if (arg.type === ComponentInputType.JSON && !component.metadata.tableName) {
+      return {
+        fieldType: FormFieldSchemaType.CustomComponent,
+        getCustomElement: (
+          _values: FormValues<JSONObject>,
+          customProps: CustomElementProps,
+        ): ReactElement => {
+          return (
+            <JsonBodyEditor
+              argumentId={arg.id}
+              argumentName={arg.name}
+              allowJSON5={isJSON5ToleratedInputType(arg.type)}
+              initialValue={customProps.initialValue}
+              onChange={(value: string) => {
+                void customProps.onChange?.(value);
+              }}
+              onBlur={customProps.onBlur}
+              ariaLabelledby={customProps.ariaLabelledby}
+              placeholder={customProps.placeholder}
+              error={customProps.error}
+              tabIndex={customProps.tabIndex}
+            />
+          );
+        },
+      };
+    }
+
     if (
       control === ArgumentControl.Text ||
       control === ArgumentControl.MultiLineText
@@ -1187,7 +1274,22 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                               (values as JSONObject)[arg.id],
                             );
                           }
-                        : undefined,
+                        : arg.type === ComponentInputType.JSON &&
+                            !component.metadata.tableName
+                          ? (values: FormValues<JSONObject>): string | null => {
+                              return Validation.validateJSONSyntax(
+                                (values as JSONObject)[arg.id],
+                                {
+                                  field: { [arg.id]: true },
+                                  title: arg.name,
+                                  fieldType: FormFieldSchemaType.JSON,
+                                  allowJSON5: isJSON5ToleratedInputType(
+                                    arg.type,
+                                  ),
+                                },
+                              );
+                            }
+                          : undefined,
                     ...baseField,
                   };
                 })

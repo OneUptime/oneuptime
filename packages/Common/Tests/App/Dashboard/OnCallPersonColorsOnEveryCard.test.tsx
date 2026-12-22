@@ -12,21 +12,23 @@ import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
- * One person, one colour, on every on-call card.
+ * One person, one colour, on every on-call card of a page.
  *
  * The on-call screens draw a person in several places at once - the avatars
  * in a layer's header, its users list and the Add user dialog, the rotation
  * summary, the final schedule's "on call now" and hand-off rows, the
  * overrides card, and the Schedule Timeline's bars and legend - and a reader
- * follows a person from one to the next by colour. These tests render each
- * card for the same people and read the colours the DOM really paints:
+ * follows a person from one to the next by colour. A page colours its people
+ * together (LayerUserColors, #13789) and every card reads that colouring
+ * (PersonColorScope). These tests render each card on one page's colouring
+ * and read the colours the DOM really paints:
  *
- *   - every avatar is its person's palette colour, with white initials given
- *     inline (never a theme class the dark theme could fade);
+ *   - every avatar is its person's colour on the page, with their ink for the
+ *     initials given inline (never a theme class the dark theme could fade);
  *   - a person is the same colour on every card, and two people are not
  *     swapped;
- *   - a person the old palette drew black (one in twenty) now shows a palette
- *     colour everywhere.
+ *   - Dana, whose own colour is Alice's, is never drawn in Alice's colour:
+ *     each card reads the page's colouring, not the person's own colour.
  *
  * The users list and the Add user dialog load their people through the API,
  * which is stubbed here.
@@ -86,10 +88,13 @@ import {
   getLayerPreviewEvents,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerShiftPreview";
 import LayerUser from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerUser";
-import {
-  getColorForUserId,
+import PersonColors, {
+  ON_CALL_PERSON_COLORS,
+  PersonColor,
+  PersonToColor,
   getUserInitials,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerUserColors";
+import PersonColorScope from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/PersonColorScope";
 import {
   OverrideSummaryRow,
   OverrideUserDisplayInfo,
@@ -107,12 +112,10 @@ import TimelineModel, {
 import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
 import User from "../../../Models/DatabaseModels/User";
-import * as BrandColors from "../../../Types/BrandColors";
-import Color, { RGB } from "../../../Types/Color";
+import { RGB } from "../../../Types/Color";
 import OneUptimeDate from "../../../Types/Date";
 import Dictionary from "../../../Types/Dictionary";
 import EventInterval from "../../../Types/Events/EventInterval";
-import HashCode from "../../../Types/HashCode";
 import Recurring from "../../../Types/Events/Recurring";
 import ObjectID from "../../../Types/ObjectID";
 import RestrictionTimes, {
@@ -126,7 +129,6 @@ import { TimelineViewMode } from "../../../Types/OnCallDutyPolicy/ScheduleTimeli
 import { UserOverrideRecord } from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 import { rgbToHex } from "../../../UI/Components/ColorPicker/ColorValue";
 import { parseColor } from "../../../Utils/ColorContrast";
-import { DISTINCT_COLORS } from "../../../Utils/DistinctColor";
 
 interface Person {
   id: string;
@@ -142,9 +144,10 @@ function person(id: string, name: string): Person {
 }
 
 /*
- * Four people, each a different palette colour, so a card that drew one
- * person in another's colour is caught. Dana is one of the people the old
- * palette (BrandColors.BrightColors) drew black.
+ * Four people, each a different colour on the page, so a card that drew one
+ * person in another's colour is caught. Dana's own colour is Alice's: on the
+ * page, where Alice joined first, Dana wears her next choice - so a card
+ * that drew people in their own colours would paint the two alike.
  */
 const ALICE: Person = person(
   "a3f1c2d4-5b6e-4f70-8a9b-0c1d2e3f4a5b",
@@ -162,11 +165,29 @@ const DANA: Person = person(
 
 const PEOPLE: Array<Person> = [ALICE, BOB, CAROL, DANA];
 
-const PALETTE: Array<string> = DISTINCT_COLORS.map((color: Color): string => {
-  return color.toString();
+// Not on the page: a project member the Add user dialog lists.
+const EVE: Person = person("e5e5e5e5-1111-4222-8333-000000000000", "Eve Evans");
+
+// The page's colouring: the four joined the schedule in this order.
+const PAGE: PersonColors = PersonColors.of({
+  people: PEOPLE.map((somebody: Person, index: number): PersonToColor => {
+    return {
+      userId: somebody.id,
+      since: new Date(Date.UTC(2024, 0, 1 + index)),
+    };
+  }),
 });
 
-const WHITE: string = "#ffffff";
+const PALETTE: Array<string> = ON_CALL_PERSON_COLORS.map(
+  (entry: PersonColor): string => {
+    return entry.color;
+  },
+);
+
+// Draws a card on the page's colouring, as the page around it does.
+function renderOnPage(element: React.ReactElement): void {
+  render(<PersonColorScope colors={PAGE}>{element}</PersonColorScope>);
+}
 
 const noop: () => void = (): void => {
   return undefined;
@@ -200,8 +221,12 @@ function avatarsOf(somebody: Person): Array<HTMLElement> {
   return screen.getAllByText(somebody.initials, { exact: true });
 }
 
-// Each of this person's avatars: their colour, white initials, no theme class.
-function expectAvatarsPainted(somebody: Person, minimum: number = 1): void {
+// Each of this person's avatars: their colour, its ink, no theme class.
+function expectAvatarsPainted(
+  somebody: Person,
+  minimum: number = 1,
+  colors: PersonColors = PAGE,
+): void {
   const avatars: Array<HTMLElement> = avatarsOf(somebody);
 
   expect(avatars.length).toBeGreaterThanOrEqual(minimum);
@@ -209,7 +234,10 @@ function expectAvatarsPainted(somebody: Person, minimum: number = 1): void {
   for (const avatar of avatars) {
     expect({ who: somebody.name, paint: readPaint(avatar) }).toEqual({
       who: somebody.name,
-      paint: { background: getColorForUserId(somebody.id), text: WHITE },
+      paint: {
+        background: colors.getColor(somebody.id),
+        text: colors.getInk(somebody.id),
+      },
     });
     // The initials' colour is inline, so the dark theme cannot fade it.
     expect(avatar.className).not.toMatch(/\btext-white\b/);
@@ -290,8 +318,8 @@ function hoursFromNow(now: Date, hours: number): Date {
   return OneUptimeDate.addRemoveHours(now, hours);
 }
 
-function renderLayerCard(): void {
-  render(
+function renderLayerCard(onPage: boolean = true): void {
+  const card: React.ReactElement = (
     <LayerCard
       layer={makeLayer()}
       users={layerUsers()}
@@ -309,8 +337,14 @@ function renderLayerCard(): void {
       onDeleteLayer={noop}
       onLayerChange={noop}
       onUsersChange={noop}
-    />,
+    />
   );
+
+  if (onPage) {
+    renderOnPage(card);
+  } else {
+    render(card);
+  }
 }
 
 function renderRotationSummary(): void {
@@ -322,7 +356,7 @@ function renderRotationSummary(): void {
     overrides: [],
   });
 
-  render(
+  renderOnPage(
     <LayerRotationSummary
       layer={makeLayer()}
       users={layerUsers()}
@@ -358,7 +392,7 @@ function renderFinalScheduleSummary(): void {
     windowEnd,
   });
 
-  render(
+  renderOnPage(
     <FinalScheduleSummary
       shifts={shifts}
       now={now}
@@ -396,7 +430,7 @@ function renderActiveOverridesCard(): void {
     now,
   });
 
-  render(
+  renderOnPage(
     <ActiveOverridesCard
       rows={rows}
       userById={userInfoById()}
@@ -405,9 +439,11 @@ function renderActiveOverridesCard(): void {
   );
 }
 
-async function renderAddUserDialog(): Promise<void> {
+async function renderAddUserDialog(
+  members: Array<Person> = PEOPLE,
+): Promise<void> {
   searchProjectUsersMock.mockImplementation(async () => {
-    return PEOPLE.map((somebody: Person) => {
+    return members.map((somebody: Person) => {
       return {
         userId: somebody.id,
         name: somebody.name,
@@ -416,9 +452,9 @@ async function renderAddUserDialog(): Promise<void> {
     });
   });
 
-  render(<AddLayerUserModal onClose={noop} onAdd={noop} />);
+  renderOnPage(<AddLayerUserModal onClose={noop} onAdd={noop} />);
 
-  await screen.findByText(DANA.name);
+  await screen.findByText(members[members.length - 1]!.name);
 }
 
 async function renderUsersList(): Promise<void> {
@@ -428,7 +464,7 @@ async function renderUsersList(): Promise<void> {
   });
 
   // The page hands the list its people (Layers): the list reads none itself.
-  render(
+  renderOnPage(
     <LayerUser layer={makeLayer()} users={layerUsers()} onChange={noop} />,
   );
 
@@ -471,7 +507,7 @@ function renderTimelineBar(somebody: Person, coveringFor?: Person): void {
     coveringFor || null,
   );
 
-  render(
+  renderOnPage(
     <div>
       <ShiftBar
         positioned={{
@@ -530,9 +566,10 @@ function renderTimelineLegend(): Array<TimelinePerson> {
     ],
     window: { start: hoursFromNow(now, -24), end: hoursFromNow(now, 72) },
     now,
+    colors: PAGE,
   });
 
-  render(
+  renderOnPage(
     <TimelineLegend
       people={people}
       mode={TimelineViewMode.Week}
@@ -574,9 +611,9 @@ afterEach(() => {
 });
 
 describe("the people these tests draw", () => {
-  test("are four different palette colours, and Dana is one the old palette drew black", () => {
+  test("are four different colours on the page, though Dana's own colour is Alice's", () => {
     const colors: Array<string> = PEOPLE.map((somebody: Person): string => {
-      return getColorForUserId(somebody.id);
+      return PAGE.getColor(somebody.id);
     });
 
     expect(new Set(colors).size).toBe(PEOPLE.length);
@@ -585,11 +622,11 @@ describe("the people these tests draw", () => {
       expect(PALETTE).toContain(color);
     }
 
-    const oldIndex: number =
-      Math.abs(HashCode.fromString(DANA.id)) % BrandColors.BrightColors.length;
-
-    expect(BrandColors.BrightColors[oldIndex]!.toString()).toBe(
-      BrandColors.Black.toString(),
+    expect(PersonColors.NOBODY.getColor(DANA.id)).toBe(
+      PersonColors.NOBODY.getColor(ALICE.id),
+    );
+    expect(PAGE.getColor(ALICE.id)).toBe(
+      PersonColors.NOBODY.getColor(ALICE.id),
     );
   });
 
@@ -629,9 +666,7 @@ describe("the layer card's header", () => {
 
     const dot: HTMLElement = line.querySelector("span[style]") as HTMLElement;
 
-    expect(toHex(dot.style.backgroundColor)).toBe(
-      getColorForUserId(onCall!.id),
-    );
+    expect(toHex(dot.style.backgroundColor)).toBe(PAGE.getColor(onCall!.id));
   });
 });
 
@@ -678,6 +713,19 @@ describe("the Add user dialog", () => {
       expectAvatarsPainted(somebody, 1);
     }
   });
+
+  test("shows someone not on the schedule yet in the colour they would take, one nobody on it wears", async () => {
+    await renderAddUserDialog([...PEOPLE, EVE]);
+
+    const joined: PersonColors = PAGE.extend({ people: [{ userId: EVE.id }] });
+
+    expectAvatarsPainted(EVE, 1, joined);
+    expect(
+      PEOPLE.map((somebody: Person): string => {
+        return PAGE.getColor(somebody.id);
+      }),
+    ).not.toContain(PAGE.getColor(EVE.id));
+  });
 });
 
 describe("the layer's users list", () => {
@@ -699,9 +747,7 @@ describe("the Schedule Timeline", () => {
 
       const bar: HTMLElement = screen.getByTestId("timeline-shift-bar");
 
-      expect(toHex(bar.style.borderLeftColor)).toBe(
-        getColorForUserId(somebody.id),
-      );
+      expect(toHex(bar.style.borderLeftColor)).toBe(PAGE.getColor(somebody.id));
 
       cleanup();
     }
@@ -715,12 +761,12 @@ describe("the Schedule Timeline", () => {
     );
 
     expect(rgbaToHex(segment.style.borderTopColor)).toBe(
-      getColorForUserId(ALICE.id),
+      PAGE.getColor(ALICE.id),
     );
     // The bar above it is the person covering, in their own colour.
     expect(
       toHex(screen.getByTestId("timeline-shift-bar").style.borderLeftColor),
-    ).toBe(getColorForUserId(BOB.id));
+    ).toBe(PAGE.getColor(BOB.id));
   });
 
   test("lists each person under the grid with a dot in their colour", () => {
@@ -739,9 +785,7 @@ describe("the Schedule Timeline", () => {
 
       const dot: HTMLElement = chip.querySelector("span[style]") as HTMLElement;
 
-      expect(toHex(dot.style.backgroundColor)).toBe(
-        getColorForUserId(somebody.id),
-      );
+      expect(toHex(dot.style.backgroundColor)).toBe(PAGE.getColor(somebody.id));
     }
   });
 });
@@ -796,18 +840,29 @@ describe("one person, one colour", () => {
     async (_name: string, somebody: Person) => {
       const seen: Set<string> = await collectColorsOf(somebody);
 
-      expect(Array.from(seen)).toEqual([getColorForUserId(somebody.id)]);
+      expect(Array.from(seen)).toEqual([PAGE.getColor(somebody.id)]);
     },
   );
 
-  test("Dana, whom the old palette drew black, is a palette colour on every card", async () => {
+  test("Dana, whose own colour is Alice's, is never drawn in Alice's colour", async () => {
     const seen: Set<string> = await collectColorsOf(DANA);
 
-    expect(seen.has(BrandColors.Black.toString())).toBe(false);
+    expect(seen.has(PAGE.getColor(ALICE.id))).toBe(false);
     expect(
       Array.from(seen).every((color: string): boolean => {
         return PALETTE.includes(color);
       }),
     ).toBe(true);
+  });
+});
+
+describe("a card drawn where no page coloured anyone", () => {
+  // The on-call policy's summary: people in their own colours.
+  test("draws each person in their own colour", () => {
+    renderLayerCard(false);
+
+    for (const somebody of PEOPLE) {
+      expectAvatarsPainted(somebody, 1, PersonColors.NOBODY);
+    }
   });
 });

@@ -195,6 +195,10 @@ Without Group By, the same monitor is a single scalar: the query collapses every
 
 Each per-group alert tracks its own group. When host A drops back under the threshold its alert resolves on its own, and host B's alert stays open until host B recovers. One group recovering never closes another group's alert.
 
+### Many groups at once
+
+A check opens a criteria's alert for at most 50 groups, and its incident for at most 50. When more groups start to breach at once, as when a node goes down with every pod on it, the first 50 get their own, and one more alert (or incident) opens for the rest: its title says how many groups it stands for, and its description names them. While it is open, those groups open nothing of their own, and it resolves once none of them breaches. A group that starts to breach later gets its own, as any group does.
+
 ### Each series on the Overview
 
 The monitor's **Overview** lists each series its last check read in **Series**: the series' labels, as its alerts name them, its latest value, the criteria it meets and its open incident or alert. A series that keeps the monitor's status reads **Keeps the status**. A monitor with many series lists 50 of them, those that keep the status or meet a criteria first, and says how many there are.

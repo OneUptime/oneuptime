@@ -143,18 +143,38 @@ jest.mock("../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI", () => {
       },
       aggregate: (request: { aggregateBy: Record<string, unknown> }) => {
         mockAggregateRequests.push(request.aggregateBy);
-        if (mockSeries) {
+        const queryName: unknown = (
+          request.aggregateBy["query"] as { name?: unknown } | undefined
+        )?.name;
+        const batchedNames: Array<string> | null =
+          queryName &&
+          typeof queryName === "object" &&
+          Array.isArray((queryName as { values?: unknown }).values)
+            ? ((queryName as { values: Array<string> }).values as Array<string>)
+            : null;
+        const basePoints: Array<{ timestamp: Date; value: number }> = mockSeries
+          ? mockSeries(request.aggregateBy["aggregationType"])
+          : [
+              {
+                timestamp: new Date("2026-11-09T10:00:00.000Z"),
+                value:
+                  request.aggregateBy["aggregationType"] === "Sum"
+                    ? QUEUE_TOTAL
+                    : QUEUE_AVERAGE,
+              },
+            ];
+        if (batchedNames) {
           return Promise.resolve({
-            data: mockSeries(request.aggregateBy["aggregationType"]),
+            data: batchedNames.flatMap((metricName: string) => {
+              return basePoints.map(
+                (point: { timestamp: Date; value: number }) => {
+                  return { ...point, name: metricName };
+                },
+              );
+            }),
           });
         }
-        const value: number =
-          request.aggregateBy["aggregationType"] === "Sum"
-            ? QUEUE_TOTAL
-            : QUEUE_AVERAGE;
-        return Promise.resolve({
-          data: [{ timestamp: new Date("2026-11-09T10:00:00.000Z"), value }],
-        });
+        return Promise.resolve({ data: basePoints });
       },
       getCommonHeaders: () => {
         return {};
@@ -332,7 +352,20 @@ function lastRowOf(name: string): Record<string, unknown> {
 function requestOf(name: string): Record<string, unknown> {
   const requests: Array<Record<string, unknown>> = mockAggregateRequests.filter(
     (request: Record<string, unknown>) => {
-      return (request["query"] as { name: string }).name === name;
+      const queryName: unknown = (
+        request["query"] as { name?: unknown } | undefined
+      )?.name;
+      if (queryName === name) {
+        return true;
+      }
+      if (
+        queryName &&
+        typeof queryName === "object" &&
+        Array.isArray((queryName as { values?: unknown }).values)
+      ) {
+        return (queryName as { values: Array<unknown> }).values.includes(name);
+      }
+      return false;
     },
   );
   expect(requests).toHaveLength(1);

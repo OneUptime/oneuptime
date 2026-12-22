@@ -288,6 +288,13 @@ jest.mock(
     return stubModule("InvestigationPanel");
   },
 );
+// The header's own read of the AI status (#12512).
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/AI/InvestigationHeaderReader",
+  () => {
+    return stubModule("InvestigationHeaderReader");
+  },
+);
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Incident/IncidentFeed",
   () => {
@@ -705,6 +712,7 @@ async function chartSettled(): Promise<void> {
 async function renderSettled(pageCase: PageCase): Promise<RenderResult> {
   serve(pageCase);
   const rendered: RenderResult = pageCase.renderPage();
+  await openTab("Telemetry & AI");
   await chartSettled();
   return rendered;
 }
@@ -859,7 +867,8 @@ describe.each([
 
       for (const tabName of ["Metrics", "Logs", "Traces", "Exceptions"]) {
         await openTab(tabName);
-        const tabPanel: HTMLElement = screen.getByRole("tabpanel");
+        const tabPanels: Array<HTMLElement> = screen.getAllByRole("tabpanel");
+        const tabPanel: HTMLElement = tabPanels[tabPanels.length - 1]!;
         expect(
           within(tabPanel).getByTestId("metric-investigation-time-button"),
         ).toBeVisible();
@@ -980,6 +989,7 @@ describe.each([
       followLinkTo(SIBLING_EVENT_ID);
       fetchResultsMock.mockClear();
       rendered.rerender(pageCase.page());
+      await openTab("Telemetry & AI");
       await chartSettled();
 
       expect(chartWindow()).toBe(AROUND_START_TEXT);
@@ -992,6 +1002,7 @@ describe.each([
       followLinkTo(EVENT_ID);
       fetchResultsMock.mockClear();
       rendered.rerender(pageCase.page());
+      await openTab("Telemetry & AI");
       await chartSettled();
 
       expect(chartWindow()).toBe(AROUND_START_TEXT);
@@ -1027,6 +1038,7 @@ describe.each([
     async function openTheCompanionCard(): Promise<void> {
       serve(pageCase);
       pageCase.renderPage();
+      await openTab("Telemetry & AI");
       await openTab("Metrics");
       await chartSettled();
       expect(chartWindow()).toBe(SNAPSHOT_TEXT);

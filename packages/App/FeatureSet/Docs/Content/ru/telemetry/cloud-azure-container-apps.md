@@ -15,7 +15,7 @@
 flowchart TB
     detector["Детектор Azure:<br/>платформа и реплика"] --> exporter
     manual["OTEL_RESOURCE_<br/>ATTRIBUTES: регион<br/>и подписка"] --> exporter
-    exporter["Приложение или<br/>его коллектор-sidecar"] -->|"OTLP по HTTPS"| ou["OneUptime"]
+    exporter["Приложение или<br/>его коллектор-сайдкар"] -->|"OTLP по HTTPS"| ou["OneUptime"]
     ou --> env["Облачная среда<br/>подписка и регион"]
     ou --> inst["Экземпляры<br/>строка на реплику"]
 ```
@@ -44,13 +44,13 @@ flowchart TB
 
 ## Выберите, как телеметрия покидает приложение
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Коллектор-сайдкар |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | Дополнительный контейнер | Нет | `otel-collector` в приложении, который делит CPU и память реплики |
 | Кто задаёт атрибуты | SDK и `OTEL_RESOURCE_ATTRIBUTES` в приложении | Коллектор, для всего, что через него проходит |
 | Секрет | `oneuptime-otlp-headers`, весь заголовок | `oneuptime-token`, только токен |
 
-Третий способ, управляемый агент OpenTelemetry среды, пересылает данные всех приложений среды без sidecar: см. [Управляемый агент OpenTelemetry среды](#управляемый-агент-opentelemetry-среды). У каждого шага ниже есть вкладка для SDK direct и для коллектора-sidecar; выберите одну, и все шаги будут следовать ей.
+Третий способ, управляемый агент OpenTelemetry среды, пересылает данные всех приложений среды без sidecar: см. [Управляемый агент OpenTelemetry среды](#управляемый-агент-opentelemetry-среды). У каждого шага ниже есть вкладка для SDK direct и для коллектора-сайдкара; выберите одну, и все шаги будут следовать ей.
 
 ## Настройка
 
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 `OTEL_EXPORTER_OTLP_HEADERS` в SDK ожидает весь заголовок `name=value`, поэтому секрет содержит его.
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ resource = Resource.create({"service.instance.id": os.environ.get("CONTAINER_APP
 1. Откройте **Application → Containers → Edit and deploy**, выберите свой контейнер на вкладке **Container** и нажмите **Edit**.
 2. В разделе **Environment variables** добавьте каждую переменную выше с источником **Manual entry**, а `OTEL_EXPORTER_OTLP_HEADERS` — с источником **Reference a secret**, указывающим на `oneuptime-otlp-headers`.
 3. Нажмите **Save**.
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 Sidecar работает в той же реплике, поэтому видит те же `CONTAINER_APP_NAME` и `CONTAINER_APP_REPLICA_NAME`. Его детектор `azurecontainerapps` превращает их в `cloud.provider`, `cloud.platform`, `service.name` и `azure.container_app.instance.id`, а его детектор `env` читает `cloud.region` и `cloud.account.id` из `OTEL_RESOURCE_ATTRIBUTES` в собственном окружении коллектора. Приложение экспортирует только в `http://localhost:4318`.
 
 Экспортируйте определение приложения, добавьте коллектор в `template.containers` и примените его:
@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **Собственная установка:** используйте `YOUR-ONEUPTIME-HOST:443`. Самостоятельно размещённый OneUptime принимает OTLP/gRPC только поверх TLS: см. [OTLP поверх gRPC](/docs/telemetry/open-telemetry#otlp-поверх-grpc).
+- **Собственная установка:** используйте `YOUR-ONEUPTIME-HOST:443`, если ваш OneUptime сам обслуживает HTTPS, или `YOUR-ONEUPTIME-HOST:4317` с `--insecure true`, если он принимает OTLP/gRPC без TLS: см. [OTLP поверх gRPC](/docs/telemetry/open-telemetry#otlp-поверх-grpc).
 - **Атрибуты по-прежнему задают приложения.** Агент помещает в каждое приложение собственные `OTEL_EXPORTER_OTLP_ENDPOINT` и `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`, поэтому не задавайте эти две переменные в приложении и оставьте `OTEL_SERVICE_NAME` и `OTEL_RESOURCE_ATTRIBUTES`. Агент пересылает то, что отправляют приложения, поэтому `cloud.*` и ID реплики по-прежнему приходят от каждого приложения.
 - **Ваш `OTEL_RESOURCE_ATTRIBUTES` побеждает.** Агент тоже задаёт `OTEL_RESOURCE_ATTRIBUTES`, и значение, заданное в приложении, его заменяет: включите в своё значение имя Container App и ID реплики или задайте их в коде.
 

@@ -246,7 +246,7 @@ Feedet viser rotationen, **som den er sat op nu**, også for tidligere dage: en 
 OneUptimes egen Nginx holder feedforespørgsler ude af sine logs:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ Så havner et token aldrig i en logfil ved siden af en klientadresse; applikatio
 
 ## Konfiguration ved selvhosting
 
-Intet skal slås til: feeds virker på alle installationer. Fire miljøvariabler styrer dem, sat i `config.env` til Docker Compose eller under `onCallCalendarFeed` i Helm-værdierne (se chartets [konfigurationsreference](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
+Intet skal slås til: feeds virker på alle installationer. Fire miljøvariabler styrer dem, sat i `config.env` til Docker Compose eller under `onCallCalendarFeed` i Helm-værdierne (se chartets [konfigurationsreference](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
 
 | Variabel | Helm-værdi | Standard | Virkning |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Intet skal slås til: feeds virker på alle installationer. Fire miljøvariabler
 Også relevant:
 
 - **`HOST` og `HTTP_PROTOCOL`** bygger linkene. Er `HOST` tom eller `localhost`, eller er `HTTP_PROTOCOL` `http`, viser feedsiden en advarsel, og linkene virker ikke udefra. Er `HOST` en privat adresse — `10.x`, `172.16–31.x`, `192.168.x`, et navn uden punktum såsom et containernavn eller et navn under `.internal`, `.local`, `.lan` og lignende — siger siden, at Google Kalender og Outlook på nettet ikke kan nå linket; apps på en computer i samme netværk kan stadig.
-- **`TRUSTED_PROXY_HOPS`** afgør, hvilken adresse grænsen pr. adresse tæller. Standarden `1` passer til de medfølgende Docker Compose- og Helm-opsætninger; læg én til for hver egen proxy — en CDN, WAF eller load balancer — der føjer til `X-Forwarded-For`, ellers ligner hver kalenderklient den samme adresse og deler ét budget. Se [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) i chartets dokumentation.
+- **`TRUSTED_PROXY_HOPS`** afgør, hvilken adresse grænsen pr. adresse tæller. Standarden `1` passer til de medfølgende Docker Compose- og Helm-opsætninger; læg én til for hver egen proxy — en CDN, WAF eller load balancer — der føjer til `X-Forwarded-For`, ellers ligner hver kalenderklient den samme adresse og deler ét budget. Se [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) i chartets dokumentation.
 - **Redis** understøtter cachene og hastighedsbegrænseren. Begge falder pænt tilbage: uden Redis bygges feeds stadig, bare langsommere, og begrænseren lukker forespørgsler igennem.
 - I Helm-chartets opdelte tilstand (`worker.enabled: true`) bygges feeds på API-laget, så dimensionér det lag til en bølge af kalenderklienter, der henter ved hvert hele klokkeslæt.
 - Undtagelsen for Nginx-adgangsloggen ovenfor er en del af den medfølgende `packages/Nginx/default.conf.template`; behold den, hvis du tilpasser skabelonen.

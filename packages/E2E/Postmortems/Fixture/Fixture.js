@@ -26,8 +26,27 @@
  *   - fail=owner-add   every owner the postmortem's Add owners list adds is
  *                      refused, as the server refuses a second row for an
  *                      owner
- *   - lang=de          the Dashboard's German words
+ *   - lang=de          the Dashboard's German words; lang=fa its Persian
+ *                      ones, the page right to left
+ *   - note=rich        the postmortem written with every kind of block it
+ *                      holds - a table, tasks, code, a quote, a link, a
+ *                      picture - so its printout shows them all (#13585)
  *   - theme=dark       dark mode (set before the bundle by server.js)
+ *   - collaborator=bob Bob Jones writes the postmortem too: his cursor
+ *                      shows, and he types a sentence into it (#12070)
+ *   - live=readonly    the live postmortem lets the page read it, not
+ *                      change it; live=refused refuses the page outright
+ *   - frame=app        the page inside the app's own frame, as src/App.tsx
+ *                      draws it: the real master page
+ *                      (Common/UI/Components/MasterPage), its stand-in
+ *                      header and product bar sticky over the page as it
+ *                      scrolls, their height published as
+ *                      --app-header-height (#13602)
+ *
+ * The postmortem is the live document a page edits together with everyone
+ * else on it (LiveDocument.js, in place of Realtime.openPostmortemDocument):
+ * every edit the page sends is counted on window.__fixture.documentUpdates,
+ * and window.__fixture.markdown() reads it as Markdown.
  *
  * What the pages send is recorded on window.__fixture: `updates` (each
  * updateById: model, id, data as JSON) and `saves` (each createOrUpdate), so
@@ -48,6 +67,7 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { setPageLanguage } from "Common/UI/Utils/PageLanguage";
 import { initReactI18next } from "react-i18next";
 import PostmortemsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Postmortems";
 import IncidentPostmortemPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Postmortem";
@@ -55,6 +75,7 @@ import PostmortemStatusesPage from "../../../App/FeatureSet/Dashboard/src/Pages/
 import IncidentsSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/SideMenu";
 import IncidentViewSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/SideMenu";
 import Page from "Common/UI/Components/Page/Page";
+import MasterPage from "Common/UI/Components/MasterPage/MasterPage";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
@@ -79,7 +100,17 @@ import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import Realtime from "Common/UI/Utils/Realtime";
 import API from "Common/UI/Utils/API/API";
+import Name from "Common/Types/Name";
+import IncidentPostmortemComment from "Common/Models/DatabaseModels/IncidentPostmortemComment";
+import IncidentPostmortemVersion from "Common/Models/DatabaseModels/IncidentPostmortemVersion";
+import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
+import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalNote";
+import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
+import PostmortemVersionKind from "Common/Types/Incident/PostmortemVersionKind";
+import { createLiveDocument } from "./LiveDocument";
+import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
@@ -101,12 +132,20 @@ const templateCount = Math.min(
   2,
   Math.max(0, Number(params.get("templates") ?? 2)),
 );
-const language = params.get("lang") === "de" ? "de" : "en";
+const language = ["de", "fa"].includes(params.get("lang"))
+  ? params.get("lang")
+  : "en";
 let failNextMove = params.get("fail") === "move";
 const failOwnerAdds = params.get("fail") === "owner-add";
 const isOwnedByNobody = params.get("owners") === "none";
+const isInAppFrame = params.get("frame") === "app";
 
-window.__fixture = { updates: [], saves: [] };
+window.__fixture = {
+  updates: [],
+  saves: [],
+  documentUpdates: 0,
+  collaboratorDone: false,
+};
 
 // ---- who is signed in -------------------------------------------------------
 
@@ -117,6 +156,8 @@ const HELD = {
 
 UserUtil.isMasterAdmin = () => false;
 UserUtil.getUserId = () => new ObjectID(USER_ID);
+UserUtil.getName = () => new Name("Alice Smith");
+UserUtil.getEmail = () => null;
 PermissionUtil.getAllPermissions = () => HELD;
 PermissionUtil.getProjectPermissions = () => ({
   _type: "UserTenantAccessPermission",
@@ -339,7 +380,7 @@ const TEAMS = [
   }),
 ];
 
-const NOTE = `## Summary
+const PLAIN_NOTE = `## Summary
 
 The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 23 minutes, and the checkout API returned errors to about 4% of customers.
 
@@ -347,6 +388,39 @@ The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 
 
 1. Alert at 80% disk usage instead of 95%.
 2. Automate WAL archiving to object storage.`;
+
+const RICH_NOTE = `## Summary
+
+The primary Postgres node ran out of disk space at 09:12 UTC. Writes failed for 23 minutes, and the checkout API returned errors to about **4% of customers**. The [runbook](https://runbooks.acme.test/postgres-disk) has the steps that brought it back.
+
+## Timeline
+
+| Time (UTC) | What happened |
+| --- | --- |
+| 09:12 | The primary's disk filled up, and writes failed. |
+| 09:16 | Alice Smith acknowledged the page. |
+| 09:35 | Old WAL files were removed, and writes recovered. |
+
+## Root cause
+
+WAL archiving had failed since the bucket's credentials were rotated, so WAL files piled up on the primary:
+
+![Disk usage on the primary, 08:00 to 10:00 UTC](/pictures/disk-usage.svg)
+
+\`\`\`
+LOG:  archive command failed with exit code 1
+DETAIL:  The failed archive command was: wal-g wal-push /var/lib/postgresql/16/main/pg_wal/000000010000000A000000F3 --config /etc/wal-g/config.json
+\`\`\`
+
+> The 95% disk alert went to a channel nobody watches at night.
+
+## Action items
+
+- [x] Alert at 80% disk usage instead of 95%.
+- [ ] Automate WAL archiving to object storage.
+- [ ] Page the on-call engineer, not a channel, for disk alerts.`;
+
+const NOTE = params.get("note") === "rich" ? RICH_NOTE : PLAIN_NOTE;
 
 function incident(number, fields) {
   const postmortemStatus = statusNumbered(fields.statusNumber);
@@ -485,6 +559,139 @@ const OWNER_TEAMS =
         }),
       ];
 
+// ---- the first incident's postmortem, written together --------------------
+
+const at = (minutes) => {
+  return new Date(Date.UTC(2026, 9, 20, 9, 12 + minutes));
+};
+
+// Identified 09:12, acknowledged 09:16, resolved 09:35.
+const STATE_TIMELINES = INCIDENTS.length
+  ? [
+      [STATES[0], 0],
+      [STATES[1], 4],
+      [STATES[2], 23],
+    ].map(([state, minutes], index) => {
+      return record(IncidentStateTimeline, {
+        _id: `d0000000-0000-4000-8000-00000000000${index + 1}`,
+        incidentId: new ObjectID(INCIDENTS[0]._id),
+        incidentStateId: new ObjectID(state._id),
+        incidentState: state,
+        startsAt: at(minutes),
+      });
+    })
+  : [];
+
+const INTERNAL_NOTES = INCIDENTS.length
+  ? [
+      record(IncidentInternalNote, {
+        _id: "d1000000-0000-4000-8000-000000000001",
+        incidentId: new ObjectID(INCIDENTS[0]._id),
+        note: "Paged the database on-call; disk at 100% on pg-primary-1.",
+        createdAt: at(2),
+      }),
+    ]
+  : [];
+
+const PUBLIC_NOTES = INCIDENTS.length
+  ? [
+      record(IncidentPublicNote, {
+        _id: "d2000000-0000-4000-8000-000000000001",
+        incidentId: new ObjectID(INCIDENTS[0]._id),
+        note: "Some customers cannot check out. We are on it.",
+        createdAt: at(6),
+        postedAt: at(6),
+      }),
+    ]
+  : [];
+
+const THREAD_ON_WORDS = "e0000000-0000-4000-8000-000000000001";
+const THREAD_ON_ALL = "e0000000-0000-4000-8000-000000000002";
+const THREAD_RESOLVED = "e0000000-0000-4000-8000-000000000003";
+
+function comment(fields) {
+  const by = fields.by;
+  delete fields.by;
+  return record(IncidentPostmortemComment, {
+    incidentId: INCIDENTS.length ? new ObjectID(INCIDENTS[0]._id) : undefined,
+    projectId: new ObjectID(PROJECT_ID),
+    createdByUserId: new ObjectID(by._id),
+    createdByUser: by,
+    isResolved: false,
+    mentionedUserIds: [],
+    ...fields,
+  });
+}
+
+const COMMENTS = INCIDENTS.length
+  ? [
+      comment({
+        _id: THREAD_ON_WORDS,
+        by: USERS[1],
+        note: "Do we know why the 95% disk alert did not page anyone?",
+        quotedText: "ran out of disk space",
+        createdAt: new Date("2026-10-21T10:02:00Z"),
+      }),
+      comment({
+        _id: "e0000000-0000-4000-8000-000000000011",
+        by: USERS[0],
+        threadId: new ObjectID(THREAD_ON_WORDS),
+        note: "@Bob Jones it went to the old #db-alerts channel. I added an action item to move it.",
+        mentionedUserIds: [USERS[1]._id],
+        createdAt: new Date("2026-10-21T10:09:00Z"),
+      }),
+      comment({
+        _id: THREAD_ON_ALL,
+        by: USERS[1],
+        note: "Can we add the disk usage graph from the hour before?",
+        createdAt: new Date("2026-10-21T10:15:00Z"),
+      }),
+      comment({
+        _id: THREAD_RESOLVED,
+        by: USERS[1],
+        note: "Typo in the summary: Postgres, not Postgress.",
+        isResolved: true,
+        resolvedAt: new Date("2026-10-21T09:40:00Z"),
+        resolvedByUser: USERS[0],
+        createdAt: new Date("2026-10-21T09:30:00Z"),
+      }),
+    ]
+  : [];
+
+function version(number, fields) {
+  return record(IncidentPostmortemVersion, {
+    _id: `f0000000-0000-4000-8000-00000000000${number}`,
+    incidentId: INCIDENTS.length ? new ObjectID(INCIDENTS[0]._id) : undefined,
+    projectId: new ObjectID(PROJECT_ID),
+    ...fields,
+  });
+}
+
+const VERSIONS = INCIDENTS.length
+  ? [
+      version(3, {
+        name: "Shared with the customer",
+        kind: PostmortemVersionKind.Saved,
+        markdown: NOTE.replace("23 minutes", "about 25 minutes"),
+        createdAt: new Date("2026-10-21T08:30:00Z"),
+        createdByUser: USERS[0],
+      }),
+      version(2, {
+        kind: PostmortemVersionKind.EditingSession,
+        markdown: NOTE.split("\n\n## Action items")[0],
+        createdAt: new Date("2026-10-20T16:05:00Z"),
+        createdByUser: USERS[1],
+      }),
+      version(1, {
+        kind: PostmortemVersionKind.EditingSession,
+        markdown:
+          "## Summary\n\nThe primary Postgres node ran out of disk space.",
+        createdAt: new Date("2026-10-20T11:40:00Z"),
+        createdByUser: USERS[0],
+      }),
+    ]
+  : [];
+
 const TEMPLATES = [
   record(IncidentPostmortemTemplate, {
     _id: "80000000-0000-4000-8000-000000000b01",
@@ -524,6 +731,11 @@ const TABLES = {
   IncidentOwnerUser: OWNER_USERS,
   IncidentOwnerTeam: OWNER_TEAMS,
   IncidentPostmortemTemplate: TEMPLATES,
+  IncidentStateTimeline: STATE_TIMELINES,
+  IncidentInternalNote: INTERNAL_NOTES,
+  IncidentPublicNote: PUBLIC_NOTES,
+  IncidentPostmortemComment: COMMENTS,
+  IncidentPostmortemVersion: VERSIONS,
   User: USERS,
   Team: TEAMS,
 };
@@ -660,6 +872,19 @@ ModelAPI.count = async (options) => {
 };
 ModelAPI.getCount = ModelAPI.count;
 
+/*
+ * The status tiles' numbers, in one grouped count (#12442), from the records
+ * a count reads (SuiteHelpers/CountByGroupAnswers.js).
+ */
+ModelAPI.countByGroup = async (options) => {
+  return countByGroupOf({
+    records: (TABLES[tableName(options.modelType)] || []).filter((item) => {
+      return matchesQuery(item, options.query);
+    }),
+    groupBy: options.groupBy,
+  });
+};
+
 ModelAPI.getItem = async (options) => {
   const table = TABLES[tableName(options.modelType)] || [];
   return table.find((item) => idOf(item._id) === idOf(options.id)) || null;
@@ -684,6 +909,20 @@ ModelAPI.updateById = async (options) => {
   const item = (TABLES[name] || []).find(
     (candidate) => idOf(candidate._id) === idOf(options.id),
   );
+
+  // A comment resolved, reopened or changed: kept, as the server keeps it.
+  if (item && name === "IncidentPostmortemComment") {
+    if (options.data.isResolved !== undefined) {
+      item.isResolved = Boolean(options.data.isResolved);
+      item.resolvedAt = item.isResolved ? new Date() : undefined;
+      item.resolvedByUser = item.isResolved ? USERS[0] : undefined;
+    }
+
+    if (options.data.note !== undefined) {
+      item.note = options.data.note;
+      item.editedAt = new Date();
+    }
+  }
 
   if (item && options.data && options.data.postmortemStatusId) {
     const target = STATUSES.find(
@@ -740,12 +979,94 @@ ModelAPI.createOrUpdate = async (options) => {
     (isUser ? OWNER_USERS : OWNER_TEAMS).push(row);
   }
 
+  // A comment, or a version kept: a row the page reads again, as the server writes it.
+  if (name === "IncidentPostmortemComment") {
+    const id = `e1000000-0000-4000-8000-${String(COMMENTS.length + 1).padStart(12, "0")}`;
+    COMMENTS.push(
+      comment({
+        _id: id,
+        by: USERS[0],
+        note: options.model.note,
+        quotedText: options.model.quotedText,
+        threadId: options.model.threadId
+          ? new ObjectID(idOf(options.model.threadId))
+          : undefined,
+        mentionedUserIds: options.model.mentionedUserIds || [],
+        createdAt: new Date(),
+      }),
+    );
+    return new HTTPResponse(200, { ...json, _id: id }, {});
+  }
+
+  if (name === "IncidentPostmortemVersion") {
+    VERSIONS.unshift(
+      version(VERSIONS.length + 1, {
+        name: options.model.name,
+        kind: options.model.kind,
+        markdown: live ? live.getMarkdown() : "",
+        createdAt: new Date(),
+        createdByUser: USERS[0],
+      }),
+    );
+  }
+
   return new HTTPResponse(200, json, {});
 };
 ModelAPI.create = ModelAPI.createOrUpdate;
-ModelAPI.deleteItem = async () => {
+ModelAPI.deleteItem = async (options) => {
+  const name = tableName(options.modelType);
+  const table = TABLES[name] || [];
+  const index = table.findIndex((item) => idOf(item._id) === idOf(options.id));
+
+  if (index >= 0) {
+    table.splice(index, 1);
+  }
+
   return undefined;
 };
+
+// ---- the live postmortem -----------------------------------------------------
+
+const liveMode = params.get("live");
+const live = INCIDENTS.length
+  ? createLiveDocument({
+      markdown:
+        Math.max(1, Number(params.get("incident") || 1)) === 1
+          ? NOTE
+          : Number(params.get("incident")) === 3
+            ? NOTE
+            : "",
+      threads:
+        Math.max(1, Number(params.get("incident") || 1)) === 1
+          ? [{ words: "ran out of disk space", threadId: THREAD_ON_WORDS }]
+          : [],
+      canEdit: liveMode !== "readonly" && role !== "viewer",
+      refusal: liveMode === "refused" ? "NotAuthorized" : null,
+    })
+  : null;
+
+Realtime.isStarted = () => {
+  return false;
+};
+Realtime.listenToModelEvent = () => {
+  return () => {};
+};
+Realtime.openPostmortemDocument = (options) => {
+  return live.open(options.handlers);
+};
+window.__fixture.markdown = () => {
+  return live ? live.getMarkdown() : "";
+};
+
+if (live && params.get("collaborator") === "bob") {
+  live.startCollaborator({
+    id: USERS[1]._id,
+    name: "Bob Jones",
+    color: "#0d9488",
+    typesAfter: "returned errors to about 4% of customers.",
+    types: " The 95% disk alert went to a channel nobody watches any more.",
+  });
+}
 
 // Generate with AI's draft, and anything else the pages read beside ModelAPI.
 API.post = async () => {
@@ -761,15 +1082,18 @@ API.get = async () => {
  * turned off, as the Dashboard's own setup does.
  */
 /*
- * English, the fallback, is in the bundle; German is a chunk of its own,
- * loaded only by a page drawn in that language, as the Dashboard loads a
- * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
- * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
- * they were parsed on every page load of every test (#8366).
+ * English, the fallback, is in the bundle; German and Persian are chunks
+ * of their own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
  */
 const LOCALE_LOADERS = {
   de: () => {
     return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
   },
 };
 
@@ -787,7 +1111,8 @@ await i18next.use(initReactI18next).init({
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.
 followLanguageForDates(i18next);
-document.documentElement.lang = language;
+// <html lang>, and Persian right to left, as production's followLanguageForPage sets them.
+setPageLanguage(language);
 
 // ---- the pages ---------------------------------------------------------------
 
@@ -856,25 +1181,67 @@ if (window.location.pathname !== target) {
   window.history.replaceState(null, "", target + window.location.search);
 }
 
+const routes = (
+  <Routes>
+    <PageRoute
+      path="/dashboard/:projectId/incidents/postmortems"
+      element={<Shell kind="list" />}
+    />
+    <PageRoute
+      path="/dashboard/:projectId/incidents/settings/postmortem-statuses"
+      element={<Shell kind="settings" />}
+    />
+    <PageRoute
+      path="/dashboard/:projectId/incidents/:id/postmortem"
+      element={<Shell kind="tab" />}
+    />
+  </Routes>
+);
+
+/*
+ * frame=app: the app's frame around the page, as src/App.tsx draws it - the
+ * real master page, sticky over what scrolls under it, with a stand-in
+ * header (the Dashboard's is 64px high, as this one) and product bar.
+ */
+function AppFrame(props) {
+  return (
+    <MasterPage
+      isLoading={false}
+      error=""
+      className="flex flex-col min-h-screen"
+      header={
+        <header
+          className="flex h-16 items-center gap-3 bg-white px-6 text-sm font-semibold text-gray-800 shadow-sm"
+          data-testid="fixture-app-header"
+        >
+          <a href={`/dashboard/${PROJECT_ID}/incidents/postmortems`}>
+            OneUptime
+          </a>
+        </header>
+      }
+      navBar={
+        <nav
+          aria-label="Products"
+          className="flex h-12 items-center gap-6 border-b border-gray-200 bg-white px-6 text-sm text-gray-600"
+          data-testid="fixture-app-nav"
+        >
+          <a href={`/dashboard/${PROJECT_ID}/incidents/postmortems`}>
+            Incidents
+          </a>
+        </nav>
+      }
+    >
+      {props.children}
+    </MasterPage>
+  );
+}
+
 /*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
  * at once, not in a React transition (Tests/Ops/E2EFixtureRouters).
  */
 createRoot(document.getElementById("root")).render(
   <BrowserRouter useTransitions={false}>
-    <Routes>
-      <PageRoute
-        path="/dashboard/:projectId/incidents/postmortems"
-        element={<Shell kind="list" />}
-      />
-      <PageRoute
-        path="/dashboard/:projectId/incidents/settings/postmortem-statuses"
-        element={<Shell kind="settings" />}
-      />
-      <PageRoute
-        path="/dashboard/:projectId/incidents/:id/postmortem"
-        element={<Shell kind="tab" />}
-      />
-    </Routes>
+    {isInAppFrame ? <AppFrame>{routes}</AppFrame> : routes}
   </BrowserRouter>,
 );

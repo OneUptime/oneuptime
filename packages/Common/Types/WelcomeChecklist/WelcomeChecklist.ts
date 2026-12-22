@@ -202,7 +202,12 @@ export const WELCOME_STEP_PRODUCTS: Readonly<
 > = {
   [WelcomeStep.Import]: [],
   [WelcomeStep.Monitor]: [ProductKey.Monitors],
-  [WelcomeStep.Infrastructure]: [ProductKey.Hosts],
+  [WelcomeStep.Infrastructure]: [
+    ProductKey.Hosts,
+    ProductKey.Kubernetes,
+    ProductKey.Cloud,
+    ProductKey.Docker,
+  ],
   [WelcomeStep.Telemetry]: [
     ProductKey.Services,
     ProductKey.Logs,
@@ -225,10 +230,29 @@ export const GOAL_PRODUCTS: Readonly<
     ProductKey.Metrics,
     ProductKey.Traces,
   ],
-  [ProjectGoal.Infrastructure]: [ProductKey.Hosts],
+  [ProjectGoal.Infrastructure]: [
+    ProductKey.Hosts,
+    ProductKey.Kubernetes,
+    ProductKey.Cloud,
+    ProductKey.Docker,
+  ],
   [ProjectGoal.Import]: [],
   [ProjectGoal.Explore]: [],
 };
+
+/*
+ * Steps and goals that let a person pick any one of their products (e.g.
+ * Infrastructure lets you connect a server, Kubernetes, a cloud account, or
+ * Docker) stay offered as long as at least one of those products is enabled
+ * on the server; they are only off when every one of them is off.
+ */
+const ANY_PRODUCT_WELCOME_STEPS: ReadonlyArray<WelcomeStep> = [
+  WelcomeStep.Infrastructure,
+];
+
+const ANY_PRODUCT_GOALS: ReadonlyArray<ProjectGoal> = [
+  ProjectGoal.Infrastructure,
+];
 
 // Whether a step needs a product switched off on the server.
 export const isWelcomeStepOffOnServer: (
@@ -238,7 +262,19 @@ export const isWelcomeStepOffOnServer: (
   step: WelcomeStep,
   offProducts: ReadonlyArray<ProductKey>,
 ): boolean => {
-  return WELCOME_STEP_PRODUCTS[step].some((product: ProductKey): boolean => {
+  const products: ReadonlyArray<ProductKey> = WELCOME_STEP_PRODUCTS[step];
+
+  if (products.length === 0) {
+    return false;
+  }
+
+  if (ANY_PRODUCT_WELCOME_STEPS.includes(step)) {
+    return products.every((product: ProductKey): boolean => {
+      return offProducts.includes(product);
+    });
+  }
+
+  return products.some((product: ProductKey): boolean => {
     return offProducts.includes(product);
   });
 };
@@ -251,7 +287,19 @@ export const isGoalOffOnServer: (
   goal: ProjectGoal,
   offProducts: ReadonlyArray<ProductKey>,
 ): boolean => {
-  return GOAL_PRODUCTS[goal].some((product: ProductKey): boolean => {
+  const products: ReadonlyArray<ProductKey> = GOAL_PRODUCTS[goal];
+
+  if (products.length === 0) {
+    return false;
+  }
+
+  if (ANY_PRODUCT_GOALS.includes(goal)) {
+    return products.every((product: ProductKey): boolean => {
+      return offProducts.includes(product);
+    });
+  }
+
+  return products.some((product: ProductKey): boolean => {
     return offProducts.includes(product);
   });
 };
@@ -318,8 +366,9 @@ export interface WelcomeOutcomeFacts {
   /*
    * An on-call policy in service that can reach somebody
    * (OnCallReadinessService) is run when something breaks: an enabled
-   * incident or alert on-call rule runs it, or a monitor's criteria page it
-   * directly (#7017). Somebody would be told, though nobody has been yet.
+   * on-call rule of incidents, alerts or their episodes runs it, a grouping
+   * rule runs it for each episode it opens (#12124), or a monitor's criteria
+   * page it directly (#7017). Somebody would be told, though nobody has been yet.
    * Until a test page (#6811) has been acknowledged, this is how "who is
    * told" is known.
    */

@@ -31,7 +31,7 @@ flowchart TB
 
 - **Um ponto por minuto, por série.** Os registros são agrupados em buckets de 1 minuto pelo timestamp. Cada bucket produz um ponto para cada combinação distinta dos valores dos atributos de agrupamento.
 - **Calculado 30 segundos depois que o minuto termina.** A espera curta deixa os registros que chegam um pouco atrasados ainda caírem no minuto certo. Um registro que chega depois disso não é contado.
-- **Sem lacunas, sem contagem dupla.** Cada regra lembra o último minuto que gravou (mostrado como **Computed Until** na lista de regras). Depois de um reinício do worker ou de outra parada, ela recupera os minutos perdidos, até 60 minutos para trás, e nunca grava o mesmo minuto duas vezes.
+- **Sem lacunas, sem contagem dupla.** Cada regra lembra o último minuto que gravou (mostrado como **Calculado até** na lista de regras). Depois de um reinício do worker ou de outra parada, ela recupera os minutos perdidos, até 60 minutos para trás, e nunca grava o mesmo minuto duas vezes.
 - **Uma contagem sem agrupamento nunca tem lacunas.** Um minuto sem registros correspondentes é gravado como `0`. Qualquer outra regra não grava nada num minuto sem nada para agregar, então gráficos e monitores veem ausência de dados em vez de um zero inventado.
 - **Gravado como qualquer outra métrica derivada.** Os pontos são dados do tipo Gauge com o **Nome da métrica de saída** da regra, levam os atributos de agrupamento e `oneuptime.derived.log_rule_id` (o ID da regra) e seguem a mesma retenção dos pontos das regras de gravação de métricas e traces: 15 dias.
 
@@ -54,7 +54,7 @@ Em **Which Logs**, restrinja a regra com serviços de telemetria, gravidades, te
 
 ### Dividir o resultado e salvar
 
-Se quiser, adicione atributos em **Agrupar Por** e uma **Unidade**. Confira a linha no fim do editor e salve. Em poucos minutos a lista de regras mostra um horário em **Computed Until**.
+Se quiser, adicione atributos em **Agrupar Por** e uma **Unidade**. Confira a linha no fim do editor e salve. Em poucos minutos a lista de regras mostra um horário em **Calculado até**.
 :::
 
 | Campo | O que faz |
@@ -160,7 +160,7 @@ Pela API, pelo MCP ou pelo Terraform, a **definição** da mesma regra é:
 
 Repita com `jitter` (`sdwan.gateway.jitter.ms`, unidade `ms`) e `packet_loss` (`sdwan.gateway.packet_loss.percent`, unidade `%`) para as outras duas medições de SLA. Uma regra **Count of logs** filtrada por `gw_status` = `down` e agrupada por `gw_name` conta os avisos de gateway fora do ar por gateway.
 
-Em poucos minutos a lista de regras mostra um horário em **Computed Until**, e `sdwan.gateway.latency.ms` aparece no Explorador de Métricas: escolha-a, agrupe por `gw_name` e você terá uma linha de latência por gateway.
+Em poucos minutos a lista de regras mostra um horário em **Calculado até**, e `sdwan.gateway.latency.ms` aparece no Explorador de Métricas: escolha-a, agrupe por `gw_name` e você terá uma linha de latência por gateway.
 
 ### Alertar quando a latência de um gateway continua alta
 

@@ -1,0 +1,4379 @@
+{
+ "ar": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "‏",
+    " ¤",
+    "‏‎-",
+    " ¤"
+   ],
+   "own": {
+    "AED": [
+     "‏",
+     " د.إ.‏",
+     "‏‎-",
+     " د.إ.‏"
+    ],
+    "AUD": [
+     "‏",
+     " AU$",
+     "‏‎-",
+     " AU$"
+    ],
+    "BHD": [
+     "‏",
+     " د.ب.‏",
+     "‏‎-",
+     " د.ب.‏"
+    ],
+    "BRL": [
+     "‏",
+     " R$",
+     "‏‎-",
+     " R$"
+    ],
+    "CAD": [
+     "‏",
+     " CA$",
+     "‏‎-",
+     " CA$"
+    ],
+    "CNY": [
+     "‏",
+     " CN¥",
+     "‏‎-",
+     " CN¥"
+    ],
+    "DZD": [
+     "‏",
+     " د.ج.‏",
+     "‏‎-",
+     " د.ج.‏"
+    ],
+    "EGP": [
+     "‏",
+     " ج.م.‏",
+     "‏‎-",
+     " ج.م.‏"
+    ],
+    "EUR": [
+     "‏",
+     " €",
+     "‏‎-",
+     " €"
+    ],
+    "GBP": [
+     "‏",
+     " UK£",
+     "‏‎-",
+     " UK£"
+    ],
+    "HKD": [
+     "‏",
+     " HK$",
+     "‏‎-",
+     " HK$"
+    ],
+    "ILS": [
+     "‏",
+     " ₪",
+     "‏‎-",
+     " ₪"
+    ],
+    "INR": [
+     "‏",
+     " ₹",
+     "‏‎-",
+     " ₹"
+    ],
+    "IQD": [
+     "‏",
+     " د.ع.‏",
+     "‏‎-",
+     " د.ع.‏"
+    ],
+    "IRR": [
+     "‏",
+     " ر.إ.",
+     "‏‎-",
+     " ر.إ."
+    ],
+    "JOD": [
+     "‏",
+     " د.أ.‏",
+     "‏‎-",
+     " د.أ.‏"
+    ],
+    "JPY": [
+     "‏",
+     " JP¥",
+     "‏‎-",
+     " JP¥"
+    ],
+    "KRW": [
+     "‏",
+     " ₩",
+     "‏‎-",
+     " ₩"
+    ],
+    "KWD": [
+     "‏",
+     " د.ك.‏",
+     "‏‎-",
+     " د.ك.‏"
+    ],
+    "LBP": [
+     "‏",
+     " ل.ل.‏",
+     "‏‎-",
+     " ل.ل.‏"
+    ],
+    "LYD": [
+     "‏",
+     " د.ل.‏",
+     "‏‎-",
+     " د.ل.‏"
+    ],
+    "MAD": [
+     "‏",
+     " د.م.‏",
+     "‏‎-",
+     " د.م.‏"
+    ],
+    "MRU": [
+     "‏",
+     " أ.م.",
+     "‏‎-",
+     " أ.م."
+    ],
+    "MXN": [
+     "‏",
+     " MX$",
+     "‏‎-",
+     " MX$"
+    ],
+    "NZD": [
+     "‏",
+     " NZ$",
+     "‏‎-",
+     " NZ$"
+    ],
+    "OMR": [
+     "‏",
+     " ر.ع.‏",
+     "‏‎-",
+     " ر.ع.‏"
+    ],
+    "QAR": [
+     "‏",
+     " ر.ق.‏",
+     "‏‎-",
+     " ر.ق.‏"
+    ],
+    "SAR": [
+     "‏",
+     " ر.س.‏",
+     "‏‎-",
+     " ر.س.‏"
+    ],
+    "SDG": [
+     "‏",
+     " ج.س.",
+     "‏‎-",
+     " ج.س."
+    ],
+    "SYP": [
+     "‏",
+     " ل.س.‏",
+     "‏‎-",
+     " ل.س.‏"
+    ],
+    "THB": [
+     "‏",
+     " ฿",
+     "‏‎-",
+     " ฿"
+    ],
+    "TND": [
+     "‏",
+     " د.ت.‏",
+     "‏‎-",
+     " د.ت.‏"
+    ],
+    "TWD": [
+     "‏",
+     " NT$",
+     "‏‎-",
+     " NT$"
+    ],
+    "USD": [
+     "‏",
+     " US$",
+     "‏‎-",
+     " US$"
+    ],
+    "VND": [
+     "‏",
+     " ₫",
+     "‏‎-",
+     " ₫"
+    ],
+    "XAF": [
+     "‏",
+     " FCFA",
+     "‏‎-",
+     " FCFA"
+    ],
+    "XCD": [
+     "‏",
+     " EC$",
+     "‏‎-",
+     " EC$"
+    ],
+    "XCG": [
+     "‏",
+     " Cg.",
+     "‏‎-",
+     " Cg."
+    ],
+    "XOF": [
+     "‏",
+     " F CFA",
+     "‏‎-",
+     " F CFA"
+    ],
+    "XPF": [
+     "‏",
+     " CFPF",
+     "‏‎-",
+     " CFPF"
+    ],
+    "YER": [
+     "‏",
+     " ر.ي.‏",
+     "‏‎-",
+     " ر.ي.‏"
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "‎%‎"
+   ]
+  },
+  "dates": {
+   "month": "{m0} {y}",
+   "ranges": [
+    "{d}–{D} {m0} {y}",
+    "{d} {m0} – {D} {M0} {y}",
+    "{d} {m0} {y} – {D} {M0} {Y}"
+   ],
+   "months": [
+    [
+     "يناير",
+     "فبراير",
+     "مارس",
+     "أبريل",
+     "مايو",
+     "يونيو",
+     "يوليو",
+     "أغسطس",
+     "سبتمبر",
+     "أكتوبر",
+     "نوفمبر",
+     "ديسمبر"
+    ]
+   ],
+   "weekdays": [
+    "الأحد",
+    "الاثنين",
+    "الثلاثاء",
+    "الأربعاء",
+    "الخميس",
+    "الجمعة",
+    "السبت"
+   ],
+   "dayPeriods": [
+    "ص",
+    "م"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday}، {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday}، {d} {m0}",
+    "date-time24": "{d} {m0} {y}، {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}، {hour}:{minute}",
+    "weekday-date-time24": "{weekday}، {d} {m0} {y}، {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}، {d} {m0}، {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}، {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}، {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}، {d} {m0} {y}، {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}، {d} {m0}، {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "zero": "{amount} يوم",
+     "one": "يوم",
+     "two": "يومان",
+     "few": "{amount} أيام",
+     "many": "{amount} يومًا",
+     "other": "{amount} يوم"
+    },
+    "hour": {
+     "zero": "{amount} ساعة",
+     "one": "ساعة",
+     "two": "ساعتان",
+     "few": "{amount} ساعات",
+     "many": "{amount} ساعة",
+     "other": "{amount} ساعة"
+    },
+    "minute": {
+     "zero": "{amount} دقيقة",
+     "one": "دقيقة",
+     "two": "دقيقتان",
+     "few": "{amount} دقائق",
+     "many": "{amount} دقيقة",
+     "other": "{amount} دقيقة"
+    }
+   },
+   "lists": [
+    "{0} و{1}",
+    "{0}، و{1}، و{2}"
+   ]
+  }
+ },
+ "da": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "",
+    " ¤",
+    "-",
+    " ¤"
+   ],
+   "own": {
+    "AUD": [
+     "",
+     " AU$",
+     "-",
+     " AU$"
+    ],
+    "BRL": [
+     "",
+     " R$",
+     "-",
+     " R$"
+    ],
+    "CAD": [
+     "",
+     " CA$",
+     "-",
+     " CA$"
+    ],
+    "CNY": [
+     "",
+     " CN¥",
+     "-",
+     " CN¥"
+    ],
+    "DKK": [
+     "",
+     " kr.",
+     "-",
+     " kr."
+    ],
+    "EUR": [
+     "",
+     " €",
+     "-",
+     " €"
+    ],
+    "GBP": [
+     "",
+     " £",
+     "-",
+     " £"
+    ],
+    "HKD": [
+     "",
+     " HK$",
+     "-",
+     " HK$"
+    ],
+    "ILS": [
+     "",
+     " ₪",
+     "-",
+     " ₪"
+    ],
+    "INR": [
+     "",
+     " ₹",
+     "-",
+     " ₹"
+    ],
+    "JPY": [
+     "",
+     " JP¥",
+     "-",
+     " JP¥"
+    ],
+    "KRW": [
+     "",
+     " ₩",
+     "-",
+     " ₩"
+    ],
+    "MXN": [
+     "",
+     " MX$",
+     "-",
+     " MX$"
+    ],
+    "NZD": [
+     "",
+     " NZ$",
+     "-",
+     " NZ$"
+    ],
+    "THB": [
+     "",
+     " ฿",
+     "-",
+     " ฿"
+    ],
+    "TWD": [
+     "",
+     " NT$",
+     "-",
+     " NT$"
+    ],
+    "USD": [
+     "",
+     " US$",
+     "-",
+     " US$"
+    ],
+    "VND": [
+     "",
+     " ₫",
+     "-",
+     " ₫"
+    ],
+    "XAF": [
+     "",
+     " FCFA",
+     "-",
+     " FCFA"
+    ],
+    "XCD": [
+     "",
+     " EC$",
+     "-",
+     " EC$"
+    ],
+    "XCG": [
+     "",
+     " Cg.",
+     "-",
+     " Cg."
+    ],
+    "XOF": [
+     "",
+     " F CFA",
+     "-",
+     " F CFA"
+    ],
+    "XPF": [
+     "",
+     " CFPF",
+     "-",
+     " CFPF"
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    " %"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{d}.–{D}. {m0} {y}",
+    "{d}. {m0}–{D}. {M0} {y}",
+    "{d}. {m0} {y}–{D}. {M0} {Y}"
+   ],
+   "months": [
+    [
+     "jan.",
+     "feb.",
+     "mar.",
+     "apr.",
+     "maj",
+     "jun.",
+     "jul.",
+     "aug.",
+     "sep.",
+     "okt.",
+     "nov.",
+     "dec."
+    ],
+    [
+     "januar",
+     "februar",
+     "marts",
+     "april",
+     "maj",
+     "juni",
+     "juli",
+     "august",
+     "september",
+     "oktober",
+     "november",
+     "december"
+    ]
+   ],
+   "weekdays": [
+    "søn.",
+    "man.",
+    "tirs.",
+    "ons.",
+    "tors.",
+    "fre.",
+    "lør."
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d}. {m0} {y}",
+    "date-withoutYear": "{d}. {m0}",
+    "weekday-date": "{weekday} {d}. {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d}. {m0}",
+    "date-time24": "{d}. {m0} {y}, {hour}.{minute}",
+    "date-withoutYear-time24": "{d}. {m0}, {hour}.{minute}",
+    "weekday-date-time24": "{weekday} {d}. {m0} {y}, {hour}.{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d}. {m0}, {hour}.{minute}",
+    "date-time12": "{d}. {m0} {y}, {hour}.{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d}. {m0}, {hour}.{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d}. {m0} {y}, {hour}.{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d}. {m0}, {hour}.{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} dage",
+     "one": "{amount} dag"
+    },
+    "hour": {
+     "other": "{amount} timer",
+     "one": "{amount} time"
+    },
+    "minute": {
+     "other": "{amount} minutter",
+     "one": "{amount} minut"
+    }
+   },
+   "lists": [
+    "{0} og {1}",
+    "{0}, {1} og {2}"
+   ]
+  }
+ },
+ "de": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "",
+    " ¤",
+    "-",
+    " ¤"
+   ],
+   "own": {
+    "AUD": [
+     "",
+     " AU$",
+     "-",
+     " AU$"
+    ],
+    "BRL": [
+     "",
+     " R$",
+     "-",
+     " R$"
+    ],
+    "CAD": [
+     "",
+     " CA$",
+     "-",
+     " CA$"
+    ],
+    "CNY": [
+     "",
+     " CN¥",
+     "-",
+     " CN¥"
+    ],
+    "EUR": [
+     "",
+     " €",
+     "-",
+     " €"
+    ],
+    "GBP": [
+     "",
+     " £",
+     "-",
+     " £"
+    ],
+    "HKD": [
+     "",
+     " HK$",
+     "-",
+     " HK$"
+    ],
+    "ILS": [
+     "",
+     " ₪",
+     "-",
+     " ₪"
+    ],
+    "INR": [
+     "",
+     " ₹",
+     "-",
+     " ₹"
+    ],
+    "JPY": [
+     "",
+     " ¥",
+     "-",
+     " ¥"
+    ],
+    "KRW": [
+     "",
+     " ₩",
+     "-",
+     " ₩"
+    ],
+    "MXN": [
+     "",
+     " MX$",
+     "-",
+     " MX$"
+    ],
+    "NZD": [
+     "",
+     " NZ$",
+     "-",
+     " NZ$"
+    ],
+    "THB": [
+     "",
+     " ฿",
+     "-",
+     " ฿"
+    ],
+    "TWD": [
+     "",
+     " NT$",
+     "-",
+     " NT$"
+    ],
+    "USD": [
+     "",
+     " $",
+     "-",
+     " $"
+    ],
+    "VND": [
+     "",
+     " ₫",
+     "-",
+     " ₫"
+    ],
+    "XAF": [
+     "",
+     " FCFA",
+     "-",
+     " FCFA"
+    ],
+    "XCD": [
+     "",
+     " EC$",
+     "-",
+     " EC$"
+    ],
+    "XCG": [
+     "",
+     " Cg.",
+     "-",
+     " Cg."
+    ],
+    "XOF": [
+     "",
+     " F CFA",
+     "-",
+     " F CFA"
+    ],
+    "XPF": [
+     "",
+     " CFPF",
+     "-",
+     " CFPF"
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    " %"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{d}.–{D}. {m0} {y}",
+    "{d}. {m0} – {D}. {M0} {y}",
+    "{d}. {m0} {y} – {D}. {M0} {Y}"
+   ],
+   "months": [
+    [
+     "Jan.",
+     "Feb.",
+     "März",
+     "Apr.",
+     "Mai",
+     "Juni",
+     "Juli",
+     "Aug.",
+     "Sept.",
+     "Okt.",
+     "Nov.",
+     "Dez."
+    ],
+    [
+     "Januar",
+     "Februar",
+     "März",
+     "April",
+     "Mai",
+     "Juni",
+     "Juli",
+     "August",
+     "September",
+     "Oktober",
+     "November",
+     "Dezember"
+    ]
+   ],
+   "weekdays": [
+    "So.",
+    "Mo.",
+    "Di.",
+    "Mi.",
+    "Do.",
+    "Fr.",
+    "Sa."
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d}. {m0} {y}",
+    "date-withoutYear": "{d}. {m0}",
+    "weekday-date": "{weekday}, {d}. {m0} {y}",
+    "weekday-date-withoutYear": "{weekday}, {d}. {m0}",
+    "date-time24": "{d}. {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d}. {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d}. {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d}. {m0}, {hour}:{minute}",
+    "date-time12": "{d}. {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d}. {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d}. {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d}. {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} Tage",
+     "one": "{amount} Tag"
+    },
+    "hour": {
+     "other": "{amount} Stunden",
+     "one": "{amount} Stunde"
+    },
+    "minute": {
+     "other": "{amount} Minuten",
+     "one": "{amount} Minute"
+    }
+   },
+   "lists": [
+    "{0}, {1}",
+    "{0}, {1} und {2}"
+   ]
+  }
+ },
+ "en": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "¤ ",
+    "",
+    "-¤ ",
+    ""
+   ],
+   "own": {
+    "AUD": [
+     "A$",
+     "",
+     "-A$",
+     ""
+    ],
+    "BRL": [
+     "R$",
+     "",
+     "-R$",
+     ""
+    ],
+    "CAD": [
+     "CA$",
+     "",
+     "-CA$",
+     ""
+    ],
+    "CNY": [
+     "CN¥",
+     "",
+     "-CN¥",
+     ""
+    ],
+    "EUR": [
+     "€",
+     "",
+     "-€",
+     ""
+    ],
+    "GBP": [
+     "£",
+     "",
+     "-£",
+     ""
+    ],
+    "HKD": [
+     "HK$",
+     "",
+     "-HK$",
+     ""
+    ],
+    "ILS": [
+     "₪",
+     "",
+     "-₪",
+     ""
+    ],
+    "INR": [
+     "₹",
+     "",
+     "-₹",
+     ""
+    ],
+    "JPY": [
+     "¥",
+     "",
+     "-¥",
+     ""
+    ],
+    "KRW": [
+     "₩",
+     "",
+     "-₩",
+     ""
+    ],
+    "MXN": [
+     "MX$",
+     "",
+     "-MX$",
+     ""
+    ],
+    "NZD": [
+     "NZ$",
+     "",
+     "-NZ$",
+     ""
+    ],
+    "PHP": [
+     "₱",
+     "",
+     "-₱",
+     ""
+    ],
+    "TWD": [
+     "NT$",
+     "",
+     "-NT$",
+     ""
+    ],
+    "USD": [
+     "$",
+     "",
+     "-$",
+     ""
+    ],
+    "VND": [
+     "₫",
+     "",
+     "-₫",
+     ""
+    ],
+    "XAF": [
+     "FCFA ",
+     "",
+     "-FCFA ",
+     ""
+    ],
+    "XCD": [
+     "EC$",
+     "",
+     "-EC$",
+     ""
+    ],
+    "XCG": [
+     "Cg. ",
+     "",
+     "-Cg. ",
+     ""
+    ],
+    "XOF": [
+     "F CFA ",
+     "",
+     "-F CFA ",
+     ""
+    ],
+    "XPF": [
+     "CFPF ",
+     "",
+     "-CFPF ",
+     ""
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "%"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{m0} {d} – {D}, {y}",
+    "{m0} {d} – {M0} {D}, {y}",
+    "{m0} {d}, {y} – {M0} {D}, {Y}"
+   ],
+   "months": [
+    [
+     "Jan",
+     "Feb",
+     "Mar",
+     "Apr",
+     "May",
+     "Jun",
+     "Jul",
+     "Aug",
+     "Sep",
+     "Oct",
+     "Nov",
+     "Dec"
+    ],
+    [
+     "January",
+     "February",
+     "March",
+     "April",
+     "May",
+     "June",
+     "July",
+     "August",
+     "September",
+     "October",
+     "November",
+     "December"
+    ]
+   ],
+   "weekdays": [
+    "Sun",
+    "Mon",
+    "Tue",
+    "Wed",
+    "Thu",
+    "Fri",
+    "Sat"
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{m0} {d}, {y}",
+    "date-withoutYear": "{m0} {d}",
+    "weekday-date": "{weekday}, {m0} {d}, {y}",
+    "weekday-date-withoutYear": "{weekday}, {m0} {d}",
+    "date-time24": "{m0} {d}, {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{m0} {d}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {m0} {d}, {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {m0} {d}, {hour}:{minute}",
+    "date-time12": "{m0} {d}, {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{m0} {d}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {m0} {d}, {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {m0} {d}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} days",
+     "one": "{amount} day"
+    },
+    "hour": {
+     "other": "{amount} hours",
+     "one": "{amount} hour"
+    },
+    "minute": {
+     "other": "{amount} minutes",
+     "one": "{amount} minute"
+    }
+   },
+   "lists": [
+    "{0}, {1}",
+    "{0}, {1}, {2}"
+   ]
+  }
+ },
+ "es": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 2
+   },
+   "plain": [
+    "",
+    " ¤",
+    "-",
+    " ¤"
+   ],
+   "own": {
+    "EUR": [
+     "",
+     " €",
+     "-",
+     " €"
+    ],
+    "THB": [
+     "",
+     " ฿",
+     "-",
+     " ฿"
+    ],
+    "USD": [
+     "",
+     " US$",
+     "-",
+     " US$"
+    ],
+    "VND": [
+     "",
+     " ₫",
+     "-",
+     " ₫"
+    ],
+    "XCG": [
+     "",
+     " Cg.",
+     "-",
+     " Cg."
+    ],
+    "XPF": [
+     "",
+     " CFPF",
+     "-",
+     " CFPF"
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 2
+   },
+   "affixes": [
+    "",
+    " %"
+   ]
+  },
+  "dates": {
+   "month": "{m1} de {y}",
+   "ranges": [
+    "{d}–{D} {m0} {y}",
+    "{d} {m0} – {D} {M0} {y}",
+    "{d} {m0} {y} – {D} {M0} {Y}"
+   ],
+   "months": [
+    [
+     "ene",
+     "feb",
+     "mar",
+     "abr",
+     "may",
+     "jun",
+     "jul",
+     "ago",
+     "sept",
+     "oct",
+     "nov",
+     "dic"
+    ],
+    [
+     "enero",
+     "febrero",
+     "marzo",
+     "abril",
+     "mayo",
+     "junio",
+     "julio",
+     "agosto",
+     "septiembre",
+     "octubre",
+     "noviembre",
+     "diciembre"
+    ]
+   ],
+   "weekdays": [
+    "dom",
+    "lun",
+    "mar",
+    "mié",
+    "jue",
+    "vie",
+    "sáb"
+   ],
+   "dayPeriods": [
+    "a. m.",
+    "p. m."
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday}, {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday}, {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} días",
+     "one": "{amount} día"
+    },
+    "hour": {
+     "other": "{amount} horas",
+     "one": "{amount} hora"
+    },
+    "minute": {
+     "other": "{amount} minutos",
+     "one": "{amount} minuto"
+    }
+   },
+   "lists": [
+    "{0} y {1}",
+    "{0}, {1} y {2}"
+   ]
+  }
+ },
+ "fa": {
+  "digits": "۰۱۲۳۴۵۶۷۸۹",
+  "money": {
+   "number": {
+    "group": "٬",
+    "decimal": "٫",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "‎¤ ",
+    "",
+    "‎−‎¤ ",
+    ""
+   ],
+   "own": {
+    "AFN": [
+     "‎؋",
+     "",
+     "‎−‎؋",
+     ""
+    ],
+    "AUD": [
+     "‎A$",
+     "",
+     "‎−‎A$",
+     ""
+    ],
+    "BRL": [
+     "‎R$",
+     "",
+     "‎−‎R$",
+     ""
+    ],
+    "CAD": [
+     "‎$CA ",
+     "",
+     "‎−‎$CA ",
+     ""
+    ],
+    "CNY": [
+     "‎¥CN ",
+     "",
+     "‎−‎¥CN ",
+     ""
+    ],
+    "EUR": [
+     "‎€",
+     "",
+     "‎−‎€",
+     ""
+    ],
+    "GBP": [
+     "‎£",
+     "",
+     "‎−‎£",
+     ""
+    ],
+    "HKD": [
+     "‎$HK ",
+     "",
+     "‎−‎$HK ",
+     ""
+    ],
+    "ILS": [
+     "‎₪",
+     "",
+     "‎−‎₪",
+     ""
+    ],
+    "INR": [
+     "‎₹",
+     "",
+     "‎−‎₹",
+     ""
+    ],
+    "IRR": [
+     "‎ریال ",
+     "",
+     "‎−‎ریال ",
+     ""
+    ],
+    "JPY": [
+     "‎¥",
+     "",
+     "‎−‎¥",
+     ""
+    ],
+    "KRW": [
+     "‎₩",
+     "",
+     "‎−‎₩",
+     ""
+    ],
+    "MXN": [
+     "‎$MX ",
+     "",
+     "‎−‎$MX ",
+     ""
+    ],
+    "NZD": [
+     "‎$NZ ",
+     "",
+     "‎−‎$NZ ",
+     ""
+    ],
+    "THB": [
+     "‎฿",
+     "",
+     "‎−‎฿",
+     ""
+    ],
+    "TWD": [
+     "‎NT$",
+     "",
+     "‎−‎NT$",
+     ""
+    ],
+    "USD": [
+     "‎$",
+     "",
+     "‎−‎$",
+     ""
+    ],
+    "VND": [
+     "‎₫",
+     "",
+     "‎−‎₫",
+     ""
+    ],
+    "XAF": [
+     "‎FCFA ",
+     "",
+     "‎−‎FCFA ",
+     ""
+    ],
+    "XCD": [
+     "‎$EC ",
+     "",
+     "‎−‎$EC ",
+     ""
+    ],
+    "XCG": [
+     "‎Cg. ",
+     "",
+     "‎−‎Cg. ",
+     ""
+    ],
+    "XOF": [
+     "‎فرانک CFA ",
+     "",
+     "‎−‎فرانک CFA ",
+     ""
+    ],
+    "XPF": [
+     "‎CFPF ",
+     "",
+     "‎−‎CFPF ",
+     ""
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": "٬",
+    "decimal": "٫",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "٪"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{d} تا {D} {m0} {y}",
+    "{d} {m0} تا {D} {M0} {y}",
+    "{d} {m0} {y} تا {D} {M0} {Y}"
+   ],
+   "months": [
+    [
+     "ژانویه",
+     "فوریه",
+     "مارس",
+     "آوریل",
+     "مه",
+     "ژوئن",
+     "ژوئیه",
+     "اوت",
+     "سپتامبر",
+     "اکتبر",
+     "نوامبر",
+     "دسامبر"
+    ],
+    [
+     "ژانویهٔ",
+     "فوریهٔ",
+     "مارس",
+     "آوریل",
+     "مهٔ",
+     "ژوئن",
+     "ژوئیهٔ",
+     "اوت",
+     "سپتامبر",
+     "اکتبر",
+     "نوامبر",
+     "دسامبر"
+    ]
+   ],
+   "weekdays": [
+    "یکشنبه",
+    "دوشنبه",
+    "سه‌شنبه",
+    "چهارشنبه",
+    "پنجشنبه",
+    "جمعه",
+    "شنبه"
+   ],
+   "dayPeriods": [
+    "ق.ظ.",
+    "ب.ظ."
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y}، {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}، {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y}، {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0}، {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}، {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}، {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y}، {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0}، {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "one": "{amount} روز",
+     "other": "{amount} روز"
+    },
+    "hour": {
+     "one": "{amount} ساعت",
+     "other": "{amount} ساعت"
+    },
+    "minute": {
+     "one": "{amount} دقیقه",
+     "other": "{amount} دقیقه"
+    }
+   },
+   "lists": [
+    "{0} و {1}",
+    "{0}،‏ {1}، و {2}"
+   ]
+  }
+ },
+ "fr": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": " ",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "",
+    " ¤",
+    "-",
+    " ¤"
+   ],
+   "own": {
+    "ARS": [
+     "",
+     " $AR",
+     "-",
+     " $AR"
+    ],
+    "AUD": [
+     "",
+     " $AU",
+     "-",
+     " $AU"
+    ],
+    "BMD": [
+     "",
+     " $BM",
+     "-",
+     " $BM"
+    ],
+    "BND": [
+     "",
+     " $BN",
+     "-",
+     " $BN"
+    ],
+    "BRL": [
+     "",
+     " R$",
+     "-",
+     " R$"
+    ],
+    "BZD": [
+     "",
+     " $BZ",
+     "-",
+     " $BZ"
+    ],
+    "CAD": [
+     "",
+     " $CA",
+     "-",
+     " $CA"
+    ],
+    "CLP": [
+     "",
+     " $CL",
+     "-",
+     " $CL"
+    ],
+    "COP": [
+     "",
+     " $CO",
+     "-",
+     " $CO"
+    ],
+    "EUR": [
+     "",
+     " €",
+     "-",
+     " €"
+    ],
+    "FJD": [
+     "",
+     " $FJ",
+     "-",
+     " $FJ"
+    ],
+    "FKP": [
+     "",
+     " £FK",
+     "-",
+     " £FK"
+    ],
+    "GBP": [
+     "",
+     " £GB",
+     "-",
+     " £GB"
+    ],
+    "GIP": [
+     "",
+     " £GI",
+     "-",
+     " £GI"
+    ],
+    "ILS": [
+     "",
+     " ₪",
+     "-",
+     " ₪"
+    ],
+    "INR": [
+     "",
+     " ₹",
+     "-",
+     " ₹"
+    ],
+    "KRW": [
+     "",
+     " ₩",
+     "-",
+     " ₩"
+    ],
+    "LBP": [
+     "",
+     " £LB",
+     "-",
+     " £LB"
+    ],
+    "MXN": [
+     "",
+     " $MX",
+     "-",
+     " $MX"
+    ],
+    "NAD": [
+     "",
+     " $NA",
+     "-",
+     " $NA"
+    ],
+    "NZD": [
+     "",
+     " $NZ",
+     "-",
+     " $NZ"
+    ],
+    "SBD": [
+     "",
+     " $SB",
+     "-",
+     " $SB"
+    ],
+    "SGD": [
+     "",
+     " $SG",
+     "-",
+     " $SG"
+    ],
+    "SRD": [
+     "",
+     " $SR",
+     "-",
+     " $SR"
+    ],
+    "TTD": [
+     "",
+     " $TT",
+     "-",
+     " $TT"
+    ],
+    "USD": [
+     "",
+     " $US",
+     "-",
+     " $US"
+    ],
+    "UYU": [
+     "",
+     " $UY",
+     "-",
+     " $UY"
+    ],
+    "VND": [
+     "",
+     " ₫",
+     "-",
+     " ₫"
+    ],
+    "WST": [
+     "",
+     " $WS",
+     "-",
+     " $WS"
+    ],
+    "XAF": [
+     "",
+     " FCFA",
+     "-",
+     " FCFA"
+    ],
+    "XCG": [
+     "",
+     " Cg.",
+     "-",
+     " Cg."
+    ],
+    "XOF": [
+     "",
+     " F CFA",
+     "-",
+     " F CFA"
+    ],
+    "XPF": [
+     "",
+     " FCFP",
+     "-",
+     " FCFP"
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": " ",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    " %"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{d}–{D} {m0} {y}",
+    "{d} {m0} – {D} {M0} {y}",
+    "{d} {m0} {y} – {D} {M0} {Y}"
+   ],
+   "months": [
+    [
+     "janv.",
+     "févr.",
+     "mars",
+     "avr.",
+     "mai",
+     "juin",
+     "juil.",
+     "août",
+     "sept.",
+     "oct.",
+     "nov.",
+     "déc."
+    ],
+    [
+     "janvier",
+     "février",
+     "mars",
+     "avril",
+     "mai",
+     "juin",
+     "juillet",
+     "août",
+     "septembre",
+     "octobre",
+     "novembre",
+     "décembre"
+    ]
+   ],
+   "weekdays": [
+    "dim.",
+    "lun.",
+    "mar.",
+    "mer.",
+    "jeu.",
+    "ven.",
+    "sam."
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "one": "{amount} jour",
+     "other": "{amount} jours"
+    },
+    "hour": {
+     "one": "{amount} heure",
+     "other": "{amount} heures"
+    },
+    "minute": {
+     "one": "{amount} minute",
+     "other": "{amount} minutes"
+    }
+   },
+   "lists": [
+    "{0} et {1}",
+    "{0}, {1} et {2}"
+   ]
+  }
+ },
+ "hi": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 2,
+    "minimum": 1
+   },
+   "plain": [
+    "¤ ",
+    "",
+    "-¤ ",
+    ""
+   ],
+   "own": {
+    "AUD": [
+     "A$",
+     "",
+     "-A$",
+     ""
+    ],
+    "BRL": [
+     "R$",
+     "",
+     "-R$",
+     ""
+    ],
+    "CAD": [
+     "CA$",
+     "",
+     "-CA$",
+     ""
+    ],
+    "CNY": [
+     "CN¥",
+     "",
+     "-CN¥",
+     ""
+    ],
+    "EUR": [
+     "€",
+     "",
+     "-€",
+     ""
+    ],
+    "GBP": [
+     "£",
+     "",
+     "-£",
+     ""
+    ],
+    "HKD": [
+     "HK$",
+     "",
+     "-HK$",
+     ""
+    ],
+    "ILS": [
+     "₪",
+     "",
+     "-₪",
+     ""
+    ],
+    "INR": [
+     "₹",
+     "",
+     "-₹",
+     ""
+    ],
+    "JPY": [
+     "JP¥",
+     "",
+     "-JP¥",
+     ""
+    ],
+    "KRW": [
+     "₩",
+     "",
+     "-₩",
+     ""
+    ],
+    "MXN": [
+     "MX$",
+     "",
+     "-MX$",
+     ""
+    ],
+    "NZD": [
+     "NZ$",
+     "",
+     "-NZ$",
+     ""
+    ],
+    "THB": [
+     "฿",
+     "",
+     "-฿",
+     ""
+    ],
+    "TWD": [
+     "NT$",
+     "",
+     "-NT$",
+     ""
+    ],
+    "USD": [
+     "$",
+     "",
+     "-$",
+     ""
+    ],
+    "VND": [
+     "₫",
+     "",
+     "-₫",
+     ""
+    ],
+    "XAF": [
+     "FCFA ",
+     "",
+     "-FCFA ",
+     ""
+    ],
+    "XCD": [
+     "EC$",
+     "",
+     "-EC$",
+     ""
+    ],
+    "XCG": [
+     "Cg. ",
+     "",
+     "-Cg. ",
+     ""
+    ],
+    "XOF": [
+     "F CFA ",
+     "",
+     "-F CFA ",
+     ""
+    ],
+    "XPF": [
+     "CFPF ",
+     "",
+     "-CFPF ",
+     ""
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 2,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "%"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{d}–{D} {m0} {y}",
+    "{d} {m0} – {D} {M0} {y}",
+    "{d} {m0} {y} – {D} {M0} {Y}"
+   ],
+   "months": [
+    [
+     "जन॰",
+     "फ़र॰",
+     "मार्च",
+     "अप्रैल",
+     "मई",
+     "जून",
+     "जुल॰",
+     "अग॰",
+     "सित॰",
+     "अक्टू॰",
+     "नव॰",
+     "दिस॰"
+    ],
+    [
+     "जनवरी",
+     "फ़रवरी",
+     "मार्च",
+     "अप्रैल",
+     "मई",
+     "जून",
+     "जुलाई",
+     "अगस्त",
+     "सितंबर",
+     "अक्टूबर",
+     "नवंबर",
+     "दिसंबर"
+    ]
+   ],
+   "weekdays": [
+    "रवि",
+    "सोम",
+    "मंगल",
+    "बुध",
+    "गुरु",
+    "शुक्र",
+    "शनि"
+   ],
+   "dayPeriods": [
+    "am",
+    "pm"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday}, {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday}, {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "one": "{amount} दिन",
+     "other": "{amount} दिन"
+    },
+    "hour": {
+     "one": "{amount} घंटा",
+     "other": "{amount} घंटे"
+    },
+    "minute": {
+     "one": "{amount} मिनट",
+     "other": "{amount} मिनट"
+    }
+   },
+   "lists": [
+    "{0} और {1}",
+    "{0}, {1}, और {2}"
+   ]
+  }
+ },
+ "it": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 2
+   },
+   "plain": [
+    "",
+    " ¤",
+    "-",
+    " ¤"
+   ],
+   "own": {
+    "AUD": [
+     "",
+     " A$",
+     "-",
+     " A$"
+    ],
+    "CAD": [
+     "",
+     " CA$",
+     "-",
+     " CA$"
+    ],
+    "CNY": [
+     "",
+     " CN¥",
+     "-",
+     " CN¥"
+    ],
+    "EUR": [
+     "",
+     " €",
+     "-",
+     " €"
+    ],
+    "GBP": [
+     "",
+     " £",
+     "-",
+     " £"
+    ],
+    "ILS": [
+     "",
+     " ₪",
+     "-",
+     " ₪"
+    ],
+    "NZD": [
+     "",
+     " NZ$",
+     "-",
+     " NZ$"
+    ],
+    "PHP": [
+     "",
+     " ₱",
+     "-",
+     " ₱"
+    ],
+    "THB": [
+     "",
+     " ฿",
+     "-",
+     " ฿"
+    ],
+    "XAF": [
+     "",
+     " FCFA",
+     "-",
+     " FCFA"
+    ],
+    "XCD": [
+     "",
+     " EC$",
+     "-",
+     " EC$"
+    ],
+    "XCG": [
+     "",
+     " Cf",
+     "-",
+     " Cf"
+    ],
+    "XOF": [
+     "",
+     " F CFA",
+     "-",
+     " F CFA"
+    ],
+    "XPF": [
+     "",
+     " CFPF",
+     "-",
+     " CFPF"
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 2
+   },
+   "affixes": [
+    "",
+    "%"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{dd}–{DD} {m0} {y}",
+    "{dd} {m0} – {DD} {M0} {y}",
+    "{dd} {m0} {y} – {DD} {M0} {Y}"
+   ],
+   "months": [
+    [
+     "gen",
+     "feb",
+     "mar",
+     "apr",
+     "mag",
+     "giu",
+     "lug",
+     "ago",
+     "set",
+     "ott",
+     "nov",
+     "dic"
+    ],
+    [
+     "gennaio",
+     "febbraio",
+     "marzo",
+     "aprile",
+     "maggio",
+     "giugno",
+     "luglio",
+     "agosto",
+     "settembre",
+     "ottobre",
+     "novembre",
+     "dicembre"
+    ]
+   ],
+   "weekdays": [
+    "dom",
+    "lun",
+    "mar",
+    "mer",
+    "gio",
+    "ven",
+    "sab"
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} giorni",
+     "one": "{amount} giorno"
+    },
+    "hour": {
+     "other": "{amount} ore",
+     "one": "{amount} ora"
+    },
+    "minute": {
+     "other": "{amount} minuti",
+     "one": "{amount} minuto"
+    }
+   },
+   "lists": [
+    "{0} e {1}",
+    "{0}, {1} e {2}"
+   ]
+  }
+ },
+ "ja": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "¤ ",
+    "",
+    "-¤ ",
+    ""
+   ],
+   "own": {
+    "AUD": [
+     "A$",
+     "",
+     "-A$",
+     ""
+    ],
+    "BRL": [
+     "R$",
+     "",
+     "-R$",
+     ""
+    ],
+    "CAD": [
+     "CA$",
+     "",
+     "-CA$",
+     ""
+    ],
+    "CNY": [
+     "元 ",
+     "",
+     "-元 ",
+     ""
+    ],
+    "EUR": [
+     "€",
+     "",
+     "-€",
+     ""
+    ],
+    "GBP": [
+     "£",
+     "",
+     "-£",
+     ""
+    ],
+    "HKD": [
+     "HK$",
+     "",
+     "-HK$",
+     ""
+    ],
+    "ILS": [
+     "₪",
+     "",
+     "-₪",
+     ""
+    ],
+    "INR": [
+     "₹",
+     "",
+     "-₹",
+     ""
+    ],
+    "JPY": [
+     "￥",
+     "",
+     "-￥",
+     ""
+    ],
+    "KRW": [
+     "₩",
+     "",
+     "-₩",
+     ""
+    ],
+    "MXN": [
+     "MX$",
+     "",
+     "-MX$",
+     ""
+    ],
+    "NZD": [
+     "NZ$",
+     "",
+     "-NZ$",
+     ""
+    ],
+    "TWD": [
+     "NT$",
+     "",
+     "-NT$",
+     ""
+    ],
+    "USD": [
+     "$",
+     "",
+     "-$",
+     ""
+    ],
+    "VND": [
+     "₫",
+     "",
+     "-₫",
+     ""
+    ],
+    "XAF": [
+     "FCFA ",
+     "",
+     "-FCFA ",
+     ""
+    ],
+    "XCD": [
+     "EC$",
+     "",
+     "-EC$",
+     ""
+    ],
+    "XCG": [
+     "Cg ",
+     "",
+     "-Cg ",
+     ""
+    ],
+    "XOF": [
+     "F CFA ",
+     "",
+     "-F CFA ",
+     ""
+    ],
+    "XPF": [
+     "CFPF ",
+     "",
+     "-CFPF ",
+     ""
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "%"
+   ]
+  },
+  "dates": {
+   "month": "{y}年{m0}月",
+   "ranges": [
+    "{y}/{m1}/{dd}～{Y}/{M1}/{DD}",
+    "{y}/{m1}/{dd}～{Y}/{M1}/{DD}",
+    "{y}/{m1}/{dd}～{Y}/{M1}/{DD}"
+   ],
+   "months": [
+    [
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12"
+    ],
+    [
+     "01",
+     "02",
+     "03",
+     "04",
+     "05",
+     "06",
+     "07",
+     "08",
+     "09",
+     "10",
+     "11",
+     "12"
+    ]
+   ],
+   "weekdays": [
+    "日",
+    "月",
+    "火",
+    "水",
+    "木",
+    "金",
+    "土"
+   ],
+   "dayPeriods": [
+    "午前",
+    "午後"
+   ],
+   "shapes": {
+    "date": "{y}年{m0}月{d}日",
+    "date-withoutYear": "{m0}月{d}日",
+    "weekday-date": "{y}年{m0}月{d}日({weekday})",
+    "weekday-date-withoutYear": "{m0}月{d}日({weekday})",
+    "date-time24": "{y}年{m0}月{d}日 {hour}:{minute}",
+    "date-withoutYear-time24": "{m0}月{d}日 {hour}:{minute}",
+    "weekday-date-time24": "{y}年{m0}月{d}日({weekday}) {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{m0}月{d}日({weekday}) {hour}:{minute}",
+    "date-time12": "{y}年{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "date-withoutYear-time12": "{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "weekday-date-time12": "{y}年{m0}月{d}日({weekday}) {dayPeriod}{hour}:{minute}",
+    "weekday-date-withoutYear-time12": "{m0}月{d}日({weekday}) {dayPeriod}{hour}:{minute}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} 日"
+    },
+    "hour": {
+     "other": "{amount} 時間"
+    },
+    "minute": {
+     "other": "{amount} 分"
+    }
+   },
+   "lists": [
+    "{0} {1}",
+    "{0} {1} {2}"
+   ]
+  }
+ },
+ "ko": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "¤ ",
+    "",
+    "-¤ ",
+    ""
+   ],
+   "own": {
+    "AUD": [
+     "AU$",
+     "",
+     "-AU$",
+     ""
+    ],
+    "BRL": [
+     "R$",
+     "",
+     "-R$",
+     ""
+    ],
+    "CAD": [
+     "CA$",
+     "",
+     "-CA$",
+     ""
+    ],
+    "CNY": [
+     "CN¥",
+     "",
+     "-CN¥",
+     ""
+    ],
+    "EUR": [
+     "€",
+     "",
+     "-€",
+     ""
+    ],
+    "GBP": [
+     "£",
+     "",
+     "-£",
+     ""
+    ],
+    "HKD": [
+     "HK$",
+     "",
+     "-HK$",
+     ""
+    ],
+    "ILS": [
+     "₪",
+     "",
+     "-₪",
+     ""
+    ],
+    "INR": [
+     "₹",
+     "",
+     "-₹",
+     ""
+    ],
+    "JPY": [
+     "JP¥",
+     "",
+     "-JP¥",
+     ""
+    ],
+    "KRW": [
+     "₩",
+     "",
+     "-₩",
+     ""
+    ],
+    "MXN": [
+     "MX$",
+     "",
+     "-MX$",
+     ""
+    ],
+    "NZD": [
+     "NZ$",
+     "",
+     "-NZ$",
+     ""
+    ],
+    "TWD": [
+     "NT$",
+     "",
+     "-NT$",
+     ""
+    ],
+    "USD": [
+     "US$",
+     "",
+     "-US$",
+     ""
+    ],
+    "VND": [
+     "₫",
+     "",
+     "-₫",
+     ""
+    ],
+    "XAF": [
+     "FCFA ",
+     "",
+     "-FCFA ",
+     ""
+    ],
+    "XCD": [
+     "EC$",
+     "",
+     "-EC$",
+     ""
+    ],
+    "XCG": [
+     "Cg. ",
+     "",
+     "-Cg. ",
+     ""
+    ],
+    "XOF": [
+     "F CFA ",
+     "",
+     "-F CFA ",
+     ""
+    ],
+    "XPF": [
+     "CFPF ",
+     "",
+     "-CFPF ",
+     ""
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "%"
+   ]
+  },
+  "dates": {
+   "month": "{y}년 {m0}",
+   "ranges": [
+    "{y}년 {m1}월 {d}일~{D}일",
+    "{y}년 {m0} {d}일~{M0} {D}일",
+    "{y}년 {m0} {d}일~{Y}년 {M0} {D}일"
+   ],
+   "months": [
+    [
+     "1월",
+     "2월",
+     "3월",
+     "4월",
+     "5월",
+     "6월",
+     "7월",
+     "8월",
+     "9월",
+     "10월",
+     "11월",
+     "12월"
+    ],
+    [
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12"
+    ]
+   ],
+   "weekdays": [
+    "일",
+    "월",
+    "화",
+    "수",
+    "목",
+    "금",
+    "토"
+   ],
+   "dayPeriods": [
+    "오전",
+    "오후"
+   ],
+   "shapes": {
+    "date": "{y}년 {m0} {d}일",
+    "date-withoutYear": "{m0} {d}일",
+    "weekday-date": "{y}년 {m0} {d}일 ({weekday})",
+    "weekday-date-withoutYear": "{m0} {d}일 ({weekday})",
+    "date-time24": "{y}년 {m0} {d}일 {hour}:{minute}",
+    "date-withoutYear-time24": "{m0} {d}일 {hour}:{minute}",
+    "weekday-date-time24": "{y}년 {m0} {d}일 ({weekday}) {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{m0} {d}일 ({weekday}) {hour}:{minute}",
+    "date-time12": "{y}년 {m0} {d}일 {dayPeriod} {hour}:{minute}",
+    "date-withoutYear-time12": "{m0} {d}일 {dayPeriod} {hour}:{minute}",
+    "weekday-date-time12": "{y}년 {m0} {d}일 ({weekday}) {dayPeriod} {hour}:{minute}",
+    "weekday-date-withoutYear-time12": "{m0} {d}일 ({weekday}) {dayPeriod} {hour}:{minute}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount}일"
+    },
+    "hour": {
+     "other": "{amount}시간"
+    },
+    "minute": {
+     "other": "{amount}분"
+    }
+   },
+   "lists": [
+    "{0} {1}",
+    "{0} {1} {2}"
+   ]
+  }
+ },
+ "nl": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "¤ ",
+    "",
+    "¤ -",
+    ""
+   ],
+   "own": {
+    "AUD": [
+     "AU$ ",
+     "",
+     "AU$ -",
+     ""
+    ],
+    "BRL": [
+     "R$ ",
+     "",
+     "R$ -",
+     ""
+    ],
+    "CAD": [
+     "C$ ",
+     "",
+     "C$ -",
+     ""
+    ],
+    "CNY": [
+     "CN¥ ",
+     "",
+     "CN¥ -",
+     ""
+    ],
+    "EUR": [
+     "€ ",
+     "",
+     "€ -",
+     ""
+    ],
+    "FJD": [
+     "FJ$ ",
+     "",
+     "FJ$ -",
+     ""
+    ],
+    "GBP": [
+     "£ ",
+     "",
+     "£ -",
+     ""
+    ],
+    "HKD": [
+     "HK$ ",
+     "",
+     "HK$ -",
+     ""
+    ],
+    "ILS": [
+     "₪ ",
+     "",
+     "₪ -",
+     ""
+    ],
+    "INR": [
+     "₹ ",
+     "",
+     "₹ -",
+     ""
+    ],
+    "JPY": [
+     "JP¥ ",
+     "",
+     "JP¥ -",
+     ""
+    ],
+    "KRW": [
+     "₩ ",
+     "",
+     "₩ -",
+     ""
+    ],
+    "MXN": [
+     "MX$ ",
+     "",
+     "MX$ -",
+     ""
+    ],
+    "NZD": [
+     "NZ$ ",
+     "",
+     "NZ$ -",
+     ""
+    ],
+    "SBD": [
+     "SI$ ",
+     "",
+     "SI$ -",
+     ""
+    ],
+    "THB": [
+     "฿ ",
+     "",
+     "฿ -",
+     ""
+    ],
+    "TWD": [
+     "NT$ ",
+     "",
+     "NT$ -",
+     ""
+    ],
+    "USD": [
+     "US$ ",
+     "",
+     "US$ -",
+     ""
+    ],
+    "VND": [
+     "₫ ",
+     "",
+     "₫ -",
+     ""
+    ],
+    "XAF": [
+     "FCFA ",
+     "",
+     "FCFA -",
+     ""
+    ],
+    "XCD": [
+     "EC$ ",
+     "",
+     "EC$ -",
+     ""
+    ],
+    "XCG": [
+     "Cg. ",
+     "",
+     "Cg. -",
+     ""
+    ],
+    "XOF": [
+     "F CFA ",
+     "",
+     "F CFA -",
+     ""
+    ],
+    "ZWG": [
+     "ZiG ",
+     "",
+     "ZiG -",
+     ""
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "%"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{d}–{D} {m0} {y}",
+    "{d} {m0} – {D} {M0} {y}",
+    "{d} {m0} {y} – {D} {M0} {Y}"
+   ],
+   "months": [
+    [
+     "jan",
+     "feb",
+     "mrt",
+     "apr",
+     "mei",
+     "jun",
+     "jul",
+     "aug",
+     "sep",
+     "okt",
+     "nov",
+     "dec"
+    ],
+    [
+     "januari",
+     "februari",
+     "maart",
+     "april",
+     "mei",
+     "juni",
+     "juli",
+     "augustus",
+     "september",
+     "oktober",
+     "november",
+     "december"
+    ]
+   ],
+   "weekdays": [
+    "zo",
+    "ma",
+    "di",
+    "wo",
+    "do",
+    "vr",
+    "za"
+   ],
+   "dayPeriods": [
+    "a.m.",
+    "p.m."
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} dagen",
+     "one": "{amount} dag"
+    },
+    "hour": {
+     "other": "{amount} uur",
+     "one": "{amount} uur"
+    },
+    "minute": {
+     "other": "{amount} minuten",
+     "one": "{amount} minuut"
+    }
+   },
+   "lists": [
+    "{0} en {1}",
+    "{0}, {1} en {2}"
+   ]
+  }
+ },
+ "no": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": " ",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "",
+    " ¤",
+    "−",
+    " ¤"
+   ],
+   "own": {
+    "EUR": [
+     "",
+     " €",
+     "−",
+     " €"
+    ],
+    "GBP": [
+     "",
+     " £",
+     "−",
+     " £"
+    ],
+    "NOK": [
+     "",
+     " kr",
+     "−",
+     " kr"
+    ],
+    "XCG": [
+     "",
+     " Cg.",
+     "−",
+     " Cg."
+    ],
+    "XOF": [
+     "",
+     " F CFA",
+     "−",
+     " F CFA"
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": " ",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    " %"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{d}.–{D}. {m0} {y}",
+    "{d}. {m0}–{D}. {M0} {y}",
+    "{d}. {m0} {y}–{D}. {M0} {Y}"
+   ],
+   "months": [
+    [
+     "jan.",
+     "feb.",
+     "mars",
+     "apr.",
+     "mai",
+     "juni",
+     "juli",
+     "aug.",
+     "sep.",
+     "okt.",
+     "nov.",
+     "des."
+    ],
+    [
+     "januar",
+     "februar",
+     "mars",
+     "april",
+     "mai",
+     "juni",
+     "juli",
+     "august",
+     "september",
+     "oktober",
+     "november",
+     "desember"
+    ]
+   ],
+   "weekdays": [
+    "søn.",
+    "man.",
+    "tir.",
+    "ons.",
+    "tor.",
+    "fre.",
+    "lør."
+   ],
+   "dayPeriods": [
+    "a.m.",
+    "p.m."
+   ],
+   "shapes": {
+    "date": "{d}. {m0} {y}",
+    "date-withoutYear": "{d}. {m0}",
+    "weekday-date": "{weekday} {d}. {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d}. {m0}",
+    "date-time24": "{d}. {m0} {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d}. {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d}. {m0} {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d}. {m0}, {hour}:{minute}",
+    "date-time12": "{d}. {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d}. {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d}. {m0} {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d}. {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} døgn",
+     "one": "{amount} døgn"
+    },
+    "hour": {
+     "other": "{amount} timer",
+     "one": "{amount} time"
+    },
+    "minute": {
+     "other": "{amount} minutter",
+     "one": "{amount} minutt"
+    }
+   },
+   "lists": [
+    "{0} og {1}",
+    "{0}, {1} og {2}"
+   ]
+  }
+ },
+ "pt": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "¤ ",
+    "",
+    "-¤ ",
+    ""
+   ],
+   "own": {
+    "AUD": [
+     "AU$ ",
+     "",
+     "-AU$ ",
+     ""
+    ],
+    "BRL": [
+     "R$ ",
+     "",
+     "-R$ ",
+     ""
+    ],
+    "CAD": [
+     "CA$ ",
+     "",
+     "-CA$ ",
+     ""
+    ],
+    "CNY": [
+     "CN¥ ",
+     "",
+     "-CN¥ ",
+     ""
+    ],
+    "EUR": [
+     "€ ",
+     "",
+     "-€ ",
+     ""
+    ],
+    "GBP": [
+     "£ ",
+     "",
+     "-£ ",
+     ""
+    ],
+    "HKD": [
+     "HK$ ",
+     "",
+     "-HK$ ",
+     ""
+    ],
+    "ILS": [
+     "₪ ",
+     "",
+     "-₪ ",
+     ""
+    ],
+    "INR": [
+     "₹ ",
+     "",
+     "-₹ ",
+     ""
+    ],
+    "JPY": [
+     "JP¥ ",
+     "",
+     "-JP¥ ",
+     ""
+    ],
+    "KRW": [
+     "₩ ",
+     "",
+     "-₩ ",
+     ""
+    ],
+    "MXN": [
+     "MX$ ",
+     "",
+     "-MX$ ",
+     ""
+    ],
+    "NZD": [
+     "NZ$ ",
+     "",
+     "-NZ$ ",
+     ""
+    ],
+    "THB": [
+     "฿ ",
+     "",
+     "-฿ ",
+     ""
+    ],
+    "TWD": [
+     "NT$ ",
+     "",
+     "-NT$ ",
+     ""
+    ],
+    "USD": [
+     "US$ ",
+     "",
+     "-US$ ",
+     ""
+    ],
+    "VND": [
+     "₫ ",
+     "",
+     "-₫ ",
+     ""
+    ],
+    "XAF": [
+     "FCFA ",
+     "",
+     "-FCFA ",
+     ""
+    ],
+    "XCD": [
+     "EC$ ",
+     "",
+     "-EC$ ",
+     ""
+    ],
+    "XCG": [
+     "Cg. ",
+     "",
+     "-Cg. ",
+     ""
+    ],
+    "XOF": [
+     "F CFA ",
+     "",
+     "-F CFA ",
+     ""
+    ],
+    "XPF": [
+     "CFPF ",
+     "",
+     "-CFPF ",
+     ""
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ".",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "%"
+   ]
+  },
+  "dates": {
+   "month": "{m1} de {y}",
+   "ranges": [
+    "{d} – {D} de {m0} de {y}",
+    "{d} de {m0} – {D} de {M0} de {y}",
+    "{d} de {m0} de {y} – {D} de {M0} de {Y}"
+   ],
+   "months": [
+    [
+     "jan.",
+     "fev.",
+     "mar.",
+     "abr.",
+     "mai.",
+     "jun.",
+     "jul.",
+     "ago.",
+     "set.",
+     "out.",
+     "nov.",
+     "dez."
+    ],
+    [
+     "janeiro",
+     "fevereiro",
+     "março",
+     "abril",
+     "maio",
+     "junho",
+     "julho",
+     "agosto",
+     "setembro",
+     "outubro",
+     "novembro",
+     "dezembro"
+    ]
+   ],
+   "weekdays": [
+    "dom.",
+    "seg.",
+    "ter.",
+    "qua.",
+    "qui.",
+    "sex.",
+    "sáb."
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d} de {m0} de {y}",
+    "date-withoutYear": "{d} de {m0}",
+    "weekday-date": "{weekday}, {d} de {m0} de {y}",
+    "weekday-date-withoutYear": "{weekday}, {d} de {m0}",
+    "date-time24": "{d} de {m0} de {y}, {hour}:{minute}",
+    "date-withoutYear-time24": "{d} de {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d} de {m0} de {y}, {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d} de {m0}, {hour}:{minute}",
+    "date-time12": "{d} de {m0} de {y}, {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} de {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d} de {m0} de {y}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d} de {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "one": "{amount} dia",
+     "other": "{amount} dias"
+    },
+    "hour": {
+     "one": "{amount} hora",
+     "other": "{amount} horas"
+    },
+    "minute": {
+     "one": "{amount} minuto",
+     "other": "{amount} minutos"
+    }
+   },
+   "lists": [
+    "{0} e {1}",
+    "{0}, {1} e {2}"
+   ]
+  }
+ },
+ "ru": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": " ",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "",
+    " ¤",
+    "-",
+    " ¤"
+   ],
+   "own": {
+    "AUD": [
+     "",
+     " A$",
+     "-",
+     " A$"
+    ],
+    "BRL": [
+     "",
+     " R$",
+     "-",
+     " R$"
+    ],
+    "CAD": [
+     "",
+     " CA$",
+     "-",
+     " CA$"
+    ],
+    "CNY": [
+     "",
+     " CN¥",
+     "-",
+     " CN¥"
+    ],
+    "EUR": [
+     "",
+     " €",
+     "-",
+     " €"
+    ],
+    "GBP": [
+     "",
+     " £",
+     "-",
+     " £"
+    ],
+    "HKD": [
+     "",
+     " HK$",
+     "-",
+     " HK$"
+    ],
+    "ILS": [
+     "",
+     " ₪",
+     "-",
+     " ₪"
+    ],
+    "INR": [
+     "",
+     " ₹",
+     "-",
+     " ₹"
+    ],
+    "JPY": [
+     "",
+     " ¥",
+     "-",
+     " ¥"
+    ],
+    "KRW": [
+     "",
+     " ₩",
+     "-",
+     " ₩"
+    ],
+    "MXN": [
+     "",
+     " MX$",
+     "-",
+     " MX$"
+    ],
+    "NZD": [
+     "",
+     " NZ$",
+     "-",
+     " NZ$"
+    ],
+    "RUB": [
+     "",
+     " ₽",
+     "-",
+     " ₽"
+    ],
+    "THB": [
+     "",
+     " ฿",
+     "-",
+     " ฿"
+    ],
+    "TMT": [
+     "",
+     " ТМТ",
+     "-",
+     " ТМТ"
+    ],
+    "TWD": [
+     "",
+     " NT$",
+     "-",
+     " NT$"
+    ],
+    "UAH": [
+     "",
+     " ₴",
+     "-",
+     " ₴"
+    ],
+    "USD": [
+     "",
+     " $",
+     "-",
+     " $"
+    ],
+    "VND": [
+     "",
+     " ₫",
+     "-",
+     " ₫"
+    ],
+    "XAF": [
+     "",
+     " FCFA",
+     "-",
+     " FCFA"
+    ],
+    "XCD": [
+     "",
+     " EC$",
+     "-",
+     " EC$"
+    ],
+    "XCG": [
+     "",
+     " Cg",
+     "-",
+     " Cg"
+    ],
+    "XOF": [
+     "",
+     " F CFA",
+     "-",
+     " F CFA"
+    ],
+    "XPF": [
+     "",
+     " CFPF",
+     "-",
+     " CFPF"
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": " ",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    " %"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y} г.",
+   "ranges": [
+    "{d}–{D} {m0} {y} г.",
+    "{d} {m0} – {D} {M0} {y} г.",
+    "{d} {m0} {y} г. – {D} {M0} {Y} г."
+   ],
+   "months": [
+    [
+     "янв.",
+     "февр.",
+     "мар.",
+     "апр.",
+     "мая",
+     "июн.",
+     "июл.",
+     "авг.",
+     "сент.",
+     "окт.",
+     "нояб.",
+     "дек."
+    ],
+    [
+     "январь",
+     "февраль",
+     "март",
+     "апрель",
+     "май",
+     "июнь",
+     "июль",
+     "август",
+     "сентябрь",
+     "октябрь",
+     "ноябрь",
+     "декабрь"
+    ]
+   ],
+   "weekdays": [
+    "вс",
+    "пн",
+    "вт",
+    "ср",
+    "чт",
+    "пт",
+    "сб"
+   ],
+   "dayPeriods": [
+    "AM",
+    "PM"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y} г.",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday}, {d} {m0} {y} г.",
+    "weekday-date-withoutYear": "{weekday}, {d} {m0}",
+    "date-time24": "{d} {m0} {y} г., {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0}, {hour}:{minute}",
+    "weekday-date-time24": "{weekday}, {d} {m0} {y} г., {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday}, {d} {m0}, {hour}:{minute}",
+    "date-time12": "{d} {m0} {y} г., {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0}, {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday}, {d} {m0} {y} г., {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday}, {d} {m0}, {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "many": "{amount} дней",
+     "one": "{amount} день",
+     "few": "{amount} дня"
+    },
+    "hour": {
+     "many": "{amount} часов",
+     "one": "{amount} час",
+     "few": "{amount} часа"
+    },
+    "minute": {
+     "many": "{amount} минут",
+     "one": "{amount} минута",
+     "few": "{amount} минуты"
+    }
+   },
+   "lists": [
+    "{0} {1}",
+    "{0} {1} {2}"
+   ]
+  }
+ },
+ "sv": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": " ",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "",
+    " ¤",
+    "−",
+    " ¤"
+   ],
+   "own": {
+    "BBD": [
+     "",
+     " Bds$",
+     "−",
+     " Bds$"
+    ],
+    "BMD": [
+     "",
+     " BM$",
+     "−",
+     " BM$"
+    ],
+    "BRL": [
+     "",
+     " BR$",
+     "−",
+     " BR$"
+    ],
+    "BSD": [
+     "",
+     " BS$",
+     "−",
+     " BS$"
+    ],
+    "BZD": [
+     "",
+     " BZ$",
+     "−",
+     " BZ$"
+    ],
+    "CAD": [
+     "",
+     " CA$",
+     "−",
+     " CA$"
+    ],
+    "DKK": [
+     "",
+     " Dkr",
+     "−",
+     " Dkr"
+    ],
+    "DOP": [
+     "",
+     " RD$",
+     "−",
+     " RD$"
+    ],
+    "EGP": [
+     "",
+     " EG£",
+     "−",
+     " EG£"
+    ],
+    "EUR": [
+     "",
+     " €",
+     "−",
+     " €"
+    ],
+    "ILS": [
+     "",
+     " ₪",
+     "−",
+     " ₪"
+    ],
+    "ISK": [
+     "",
+     " Ikr",
+     "−",
+     " Ikr"
+    ],
+    "JMD": [
+     "",
+     " JM$",
+     "−",
+     " JM$"
+    ],
+    "MXN": [
+     "",
+     " MX$",
+     "−",
+     " MX$"
+    ],
+    "NOK": [
+     "",
+     " Nkr",
+     "−",
+     " Nkr"
+    ],
+    "SEK": [
+     "",
+     " kr",
+     "−",
+     " kr"
+    ],
+    "USD": [
+     "",
+     " US$",
+     "−",
+     " US$"
+    ],
+    "XAF": [
+     "",
+     " FCFA",
+     "−",
+     " FCFA"
+    ],
+    "XCD": [
+     "",
+     " EC$",
+     "−",
+     " EC$"
+    ],
+    "XOF": [
+     "",
+     " F CFA",
+     "−",
+     " F CFA"
+    ],
+    "XPF": [
+     "",
+     " CFPF",
+     "−",
+     " CFPF"
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": " ",
+    "decimal": ",",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    " %"
+   ]
+  },
+  "dates": {
+   "month": "{m1} {y}",
+   "ranges": [
+    "{d}–{D} {m0} {y}",
+    "{d} {m0}–{D} {M0} {y}",
+    "{d} {m0} {y}–{D} {M0} {Y}"
+   ],
+   "months": [
+    [
+     "jan.",
+     "feb.",
+     "mars",
+     "apr.",
+     "maj",
+     "juni",
+     "juli",
+     "aug.",
+     "sep.",
+     "okt.",
+     "nov.",
+     "dec."
+    ],
+    [
+     "januari",
+     "februari",
+     "mars",
+     "april",
+     "maj",
+     "juni",
+     "juli",
+     "augusti",
+     "september",
+     "oktober",
+     "november",
+     "december"
+    ]
+   ],
+   "weekdays": [
+    "sön",
+    "mån",
+    "tis",
+    "ons",
+    "tors",
+    "fre",
+    "lör"
+   ],
+   "dayPeriods": [
+    "fm",
+    "em"
+   ],
+   "shapes": {
+    "date": "{d} {m0} {y}",
+    "date-withoutYear": "{d} {m0}",
+    "weekday-date": "{weekday} {d} {m0} {y}",
+    "weekday-date-withoutYear": "{weekday} {d} {m0}",
+    "date-time24": "{d} {m0} {y} {hour}:{minute}",
+    "date-withoutYear-time24": "{d} {m0} {hour}:{minute}",
+    "weekday-date-time24": "{weekday} {d} {m0} {y} {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{weekday} {d} {m0} {hour}:{minute}",
+    "date-time12": "{d} {m0} {y} {hour}:{minute} {dayPeriod}",
+    "date-withoutYear-time12": "{d} {m0} {hour}:{minute} {dayPeriod}",
+    "weekday-date-time12": "{weekday} {d} {m0} {y} {hour}:{minute} {dayPeriod}",
+    "weekday-date-withoutYear-time12": "{weekday} {d} {m0} {hour}:{minute} {dayPeriod}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} dygn",
+     "one": "{amount} dygn"
+    },
+    "hour": {
+     "other": "{amount} timmar",
+     "one": "{amount} timme"
+    },
+    "minute": {
+     "other": "{amount} minuter",
+     "one": "{amount} minut"
+    }
+   },
+   "lists": [
+    "{0}, {1}",
+    "{0}, {1}, {2}"
+   ]
+  }
+ },
+ "zh-CN": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "¤ ",
+    "",
+    "-¤ ",
+    ""
+   ],
+   "own": {
+    "AUD": [
+     "AU$",
+     "",
+     "-AU$",
+     ""
+    ],
+    "BRL": [
+     "R$",
+     "",
+     "-R$",
+     ""
+    ],
+    "CAD": [
+     "CA$",
+     "",
+     "-CA$",
+     ""
+    ],
+    "CNY": [
+     "¥",
+     "",
+     "-¥",
+     ""
+    ],
+    "EUR": [
+     "€",
+     "",
+     "-€",
+     ""
+    ],
+    "GBP": [
+     "£",
+     "",
+     "-£",
+     ""
+    ],
+    "HKD": [
+     "HK$",
+     "",
+     "-HK$",
+     ""
+    ],
+    "ILS": [
+     "₪",
+     "",
+     "-₪",
+     ""
+    ],
+    "INR": [
+     "₹",
+     "",
+     "-₹",
+     ""
+    ],
+    "JPY": [
+     "JP¥",
+     "",
+     "-JP¥",
+     ""
+    ],
+    "KRW": [
+     "₩",
+     "",
+     "-₩",
+     ""
+    ],
+    "MXN": [
+     "MX$",
+     "",
+     "-MX$",
+     ""
+    ],
+    "NZD": [
+     "NZ$",
+     "",
+     "-NZ$",
+     ""
+    ],
+    "TWD": [
+     "NT$",
+     "",
+     "-NT$",
+     ""
+    ],
+    "USD": [
+     "US$",
+     "",
+     "-US$",
+     ""
+    ],
+    "VND": [
+     "₫",
+     "",
+     "-₫",
+     ""
+    ],
+    "XAF": [
+     "FCFA ",
+     "",
+     "-FCFA ",
+     ""
+    ],
+    "XCD": [
+     "EC$",
+     "",
+     "-EC$",
+     ""
+    ],
+    "XCG": [
+     "Cg. ",
+     "",
+     "-Cg. ",
+     ""
+    ],
+    "XOF": [
+     "F CFA ",
+     "",
+     "-F CFA ",
+     ""
+    ],
+    "XPF": [
+     "CFPF ",
+     "",
+     "-CFPF ",
+     ""
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "%"
+   ]
+  },
+  "dates": {
+   "month": "{y}年{m0}月",
+   "ranges": [
+    "{y}/{m0}/{d} – {Y}/{M0}/{D}",
+    "{y}/{m0}/{d} – {Y}/{M0}/{D}",
+    "{y}/{m0}/{d} – {Y}/{M0}/{D}"
+   ],
+   "months": [
+    [
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12"
+    ]
+   ],
+   "weekdays": [
+    "周日",
+    "周一",
+    "周二",
+    "周三",
+    "周四",
+    "周五",
+    "周六"
+   ],
+   "dayPeriods": [
+    "上午",
+    "下午"
+   ],
+   "shapes": {
+    "date": "{y}年{m0}月{d}日",
+    "date-withoutYear": "{m0}月{d}日",
+    "weekday-date": "{y}年{m0}月{d}日{weekday}",
+    "weekday-date-withoutYear": "{m0}月{d}日{weekday}",
+    "date-time24": "{y}年{m0}月{d}日 {hour}:{minute}",
+    "date-withoutYear-time24": "{m0}月{d}日 {hour}:{minute}",
+    "weekday-date-time24": "{y}年{m0}月{d}日{weekday} {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{m0}月{d}日{weekday} {hour}:{minute}",
+    "date-time12": "{y}年{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "date-withoutYear-time12": "{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "weekday-date-time12": "{y}年{m0}月{d}日{weekday} {dayPeriod}{hour}:{minute}",
+    "weekday-date-withoutYear-time12": "{m0}月{d}日{weekday} {dayPeriod}{hour}:{minute}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount}天"
+    },
+    "hour": {
+     "other": "{amount}小时"
+    },
+    "minute": {
+     "other": "{amount}分钟"
+    }
+   },
+   "lists": [
+    "{0}{1}",
+    "{0}{1}{2}"
+   ]
+  }
+ },
+ "zh-TW": {
+  "digits": "0123456789",
+  "money": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "plain": [
+    "¤ ",
+    "",
+    "-¤ ",
+    ""
+   ],
+   "own": {
+    "AUD": [
+     "AU$",
+     "",
+     "-AU$",
+     ""
+    ],
+    "BRL": [
+     "R$",
+     "",
+     "-R$",
+     ""
+    ],
+    "CAD": [
+     "CA$",
+     "",
+     "-CA$",
+     ""
+    ],
+    "CNY": [
+     "CN¥",
+     "",
+     "-CN¥",
+     ""
+    ],
+    "EUR": [
+     "€",
+     "",
+     "-€",
+     ""
+    ],
+    "GBP": [
+     "£",
+     "",
+     "-£",
+     ""
+    ],
+    "HKD": [
+     "HK$",
+     "",
+     "-HK$",
+     ""
+    ],
+    "ILS": [
+     "₪",
+     "",
+     "-₪",
+     ""
+    ],
+    "INR": [
+     "₹",
+     "",
+     "-₹",
+     ""
+    ],
+    "JPY": [
+     "¥",
+     "",
+     "-¥",
+     ""
+    ],
+    "KRW": [
+     "￦",
+     "",
+     "-￦",
+     ""
+    ],
+    "MXN": [
+     "MX$",
+     "",
+     "-MX$",
+     ""
+    ],
+    "NZD": [
+     "NZ$",
+     "",
+     "-NZ$",
+     ""
+    ],
+    "TWD": [
+     "$",
+     "",
+     "-$",
+     ""
+    ],
+    "USD": [
+     "US$",
+     "",
+     "-US$",
+     ""
+    ],
+    "VND": [
+     "₫",
+     "",
+     "-₫",
+     ""
+    ],
+    "XAF": [
+     "FCFA ",
+     "",
+     "-FCFA ",
+     ""
+    ],
+    "XCD": [
+     "EC$",
+     "",
+     "-EC$",
+     ""
+    ],
+    "XCG": [
+     "Cg. ",
+     "",
+     "-Cg. ",
+     ""
+    ],
+    "XOF": [
+     "F CFA ",
+     "",
+     "-F CFA ",
+     ""
+    ],
+    "XPF": [
+     "CFPF ",
+     "",
+     "-CFPF ",
+     ""
+    ]
+   }
+  },
+  "percent": {
+   "number": {
+    "group": ",",
+    "decimal": ".",
+    "secondary": 3,
+    "minimum": 1
+   },
+   "affixes": [
+    "",
+    "%"
+   ]
+  },
+  "dates": {
+   "month": "{y}年{m0}月",
+   "ranges": [
+    "{y}/{m0}/{d}至{Y}/{M0}/{D}",
+    "{y}/{m0}/{d}至{Y}/{M0}/{D}",
+    "{y}/{m0}/{d}至{Y}/{M0}/{D}"
+   ],
+   "months": [
+    [
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12"
+    ]
+   ],
+   "weekdays": [
+    "週日",
+    "週一",
+    "週二",
+    "週三",
+    "週四",
+    "週五",
+    "週六"
+   ],
+   "dayPeriods": [
+    "上午",
+    "下午"
+   ],
+   "shapes": {
+    "date": "{y}年{m0}月{d}日",
+    "date-withoutYear": "{m0}月{d}日",
+    "weekday-date": "{y}年{m0}月{d}日{weekday}",
+    "weekday-date-withoutYear": "{m0}月{d}日{weekday}",
+    "date-time24": "{y}年{m0}月{d}日 {hour}:{minute}",
+    "date-withoutYear-time24": "{m0}月{d}日 {hour}:{minute}",
+    "weekday-date-time24": "{y}年{m0}月{d}日{weekday} {hour}:{minute}",
+    "weekday-date-withoutYear-time24": "{m0}月{d}日{weekday} {hour}:{minute}",
+    "date-time12": "{y}年{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "date-withoutYear-time12": "{m0}月{d}日 {dayPeriod}{hour}:{minute}",
+    "weekday-date-time12": "{y}年{m0}月{d}日{weekday} {dayPeriod}{hour}:{minute}",
+    "weekday-date-withoutYear-time12": "{m0}月{d}日{weekday} {dayPeriod}{hour}:{minute}"
+   }
+  },
+  "durations": {
+   "units": {
+    "day": {
+     "other": "{amount} 天"
+    },
+    "hour": {
+     "other": "{amount} 小時"
+    },
+    "minute": {
+     "other": "{amount} 分鐘"
+    }
+   },
+   "lists": [
+    "{0} {1}",
+    "{0} {1} {2}"
+   ]
+  }
+ }
+}

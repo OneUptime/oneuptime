@@ -42,6 +42,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const mockGetList: MockFunction = getJestMockFunction();
 const mockCount: MockFunction = getJestMockFunction();
+const mockCountByGroup: MockFunction = getJestMockFunction();
 const mockUpdateById: MockFunction = getJestMockFunction();
 const mockTableProps: Array<Record<string, unknown>> = [];
 const mockResourceOwnersOptions: Array<Record<string, unknown>> = [];
@@ -57,6 +58,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       count: (...args: Array<unknown>): unknown => {
         return mockCount(...args);
+      },
+      countByGroup: (...args: Array<unknown>): unknown => {
+        return mockCountByGroup(...args);
       },
       updateById: (...args: Array<unknown>): unknown => {
         return mockUpdateById(...args);
@@ -425,10 +429,22 @@ function lastTable(): Record<string, unknown> {
   return mockTableProps[mockTableProps.length - 1]!;
 }
 
-function countCalls(): Array<Record<string, unknown>> {
-  return mockCount.mock.calls.map(
-    (call: Array<unknown>): Record<string, unknown> => {
-      return (call[0] as { query: Record<string, unknown> }).query;
+/*
+ * The tiles' counts: one grouped count of the project's incidents by
+ * postmortem status (#12442), each tile's number the group of its status.
+ */
+function countByGroupCalls(): Array<{
+  query: Record<string, unknown>;
+  groupBy: Array<string>;
+}> {
+  return mockCountByGroup.mock.calls.map(
+    (
+      call: Array<unknown>,
+    ): { query: Record<string, unknown>; groupBy: Array<string> } => {
+      return call[0] as {
+        query: Record<string, unknown>;
+        groupBy: Array<string>;
+      };
     },
   );
 }
@@ -483,6 +499,27 @@ beforeEach(() => {
       ).query;
 
       return counts[String(query["postmortemStatusId"])] || 0;
+    },
+  );
+
+  // The project's incidents by postmortem status, as the server groups them.
+  mockCountByGroup.mockReset();
+  mockCountByGroup.mockImplementation(
+    async (): Promise<{
+      groups: Array<{ values: Record<string, string>; count: number }>;
+      hasMore: boolean;
+    }> => {
+      return {
+        groups: Object.entries(counts).map(
+          ([statusId, count]: [string, number]): {
+            values: Record<string, string>;
+            count: number;
+          } => {
+            return { values: { postmortemStatusId: statusId }, count: count };
+          },
+        ),
+        hasMore: false,
+      };
     },
   );
 
@@ -699,23 +736,35 @@ describe("the Postmortems list", () => {
 });
 
 describe("the tiles above it", () => {
-  test("count the project's incidents in each status it uses, top first, one count each; an archived status gets none", async () => {
+  test("count the project's incidents in each status it uses, top first, in one grouped count; an archived status gets none", async () => {
     await renderPage();
 
     const strip: HTMLElement = await waitForTiles();
 
-    const queries: Array<Record<string, unknown>> = countCalls();
+    // One count of the project's incidents, grouped by status (#12442).
+    expect(countByGroupCalls()).toHaveLength(1);
+    expect(mockCount).not.toHaveBeenCalled();
+
+    const grouped: { query: Record<string, unknown>; groupBy: Array<string> } =
+      countByGroupCalls()[0]!;
+
+    expect(Object.keys(grouped.query)).toEqual(["projectId"]);
+    expect(String(grouped.query["projectId"])).toBe(PROJECT_ID);
+    expect(grouped.groupBy).toEqual(["postmortemStatusId"]);
 
     expect(
-      queries.map((query: Record<string, unknown>): string => {
-        return String(query["postmortemStatusId"]);
-      }),
-    ).toEqual([NOT_STARTED, DRAFT, IN_REVIEW, COMPLETED, NOT_NEEDED]);
-
-    for (const query of queries) {
-      expect(String(query["projectId"])).toBe(PROJECT_ID);
-      expect(query["postmortemStatusId"]).toBeInstanceOf(ObjectID);
-    }
+      within(strip)
+        .getAllByTestId(/^postmortem-status-count-/)
+        .map((tile: HTMLElement): string => {
+          return tile.getAttribute("data-testid") || "";
+        }),
+    ).toEqual(
+      [NOT_STARTED, DRAFT, IN_REVIEW, COMPLETED, NOT_NEEDED].map(
+        (id: string): string => {
+          return `postmortem-status-count-${id}`;
+        },
+      ),
+    );
 
     for (const [id, count] of Object.entries(counts)) {
       expect(
@@ -817,7 +866,7 @@ describe("the tiles above it", () => {
     await renderPage();
 
     await waitFor(() => {
-      expect(mockCount).toHaveBeenCalledTimes(5);
+      expect(mockCountByGroup).toHaveBeenCalledTimes(1);
     }, WAIT);
     await act(async () => {
       await Promise.resolve();
@@ -827,14 +876,14 @@ describe("the tiles above it", () => {
   });
 
   test("counts that cannot be read hide the tiles, and leave the list", async () => {
-    mockCount.mockImplementation(async (): Promise<number> => {
+    mockCountByGroup.mockImplementation(async (): Promise<number> => {
       throw new Error("count failed");
     });
 
     await renderPage();
 
     await waitFor(() => {
-      expect(mockCount).toHaveBeenCalled();
+      expect(mockCountByGroup).toHaveBeenCalled();
     }, WAIT);
     await act(async () => {
       await Promise.resolve();
@@ -858,7 +907,7 @@ describe("the tiles above it", () => {
 
     expect(screen.getByTestId("model-table")).toBeInTheDocument();
     expect(screen.queryByTestId("postmortem-status-summary-cards")).toBeNull();
-    expect(mockCount).not.toHaveBeenCalled();
+    expect(mockCountByGroup).not.toHaveBeenCalled();
     expect(screen.queryByText("Not allowed")).toBeNull();
   });
 });
@@ -876,7 +925,7 @@ describe("a row's postmortem status", () => {
     await renderPage();
     await waitForTiles();
 
-    const countsBefore: number = mockCount.mock.calls.length;
+    const countsBefore: number = mockCountByGroup.mock.calls.length;
     const refreshBefore: string = screen
       .getByTestId("model-table")
       .getAttribute("data-refresh")!;
@@ -928,7 +977,7 @@ describe("a row's postmortem status", () => {
 
     // The counts recount, and the rows read again.
     await waitFor(() => {
-      expect(mockCount.mock.calls.length).toBe(countsBefore + 5);
+      expect(mockCountByGroup.mock.calls.length).toBe(countsBefore + 1);
     }, WAIT);
     expect(
       screen.getByTestId("model-table").getAttribute("data-refresh"),
@@ -1042,7 +1091,7 @@ describe("Change Postmortem Status, for many at once", () => {
     await renderPage();
     await waitForTiles();
 
-    const countsBefore: number = mockCount.mock.calls.length;
+    const countsBefore: number = mockCountByGroup.mock.calls.length;
     const items: Array<Incident> = mockRows.slice(0, 3) as Array<Incident>;
     const run: BulkRun = await openDialog(items);
 
@@ -1094,7 +1143,7 @@ describe("Change Postmortem Status, for many at once", () => {
     // The dialog closed; the counts recount.
     expect(screen.queryByTestId("bulk-status-dialog")).toBeNull();
     await waitFor(() => {
-      expect(mockCount.mock.calls.length).toBe(countsBefore + 5);
+      expect(mockCountByGroup.mock.calls.length).toBe(countsBefore + 1);
     }, WAIT);
   });
 

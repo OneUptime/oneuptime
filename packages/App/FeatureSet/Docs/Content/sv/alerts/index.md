@@ -58,14 +58,14 @@ Utlös ett larm när ditt team bör titta innan någon utanför märker något, 
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Larm**     | **Alla larm** och **Aktiva larm**, där det röda märket räknar larmen som inte är lösta ännu.                     |
 | **Episoder** | **Alla episoder** och **Aktiva episoder**: relaterade larm samlade i ett problem att arbeta med. |
-| **AI**            | **Insikter**, **Loggar** och **Inställningar**: vad OneUptime AI har lärt sig av dina larm, allt den har gjort och vad den får göra. |
-| **Arbetsyta**     | **Slack**, **Microsoft Teams** och **Mattermost**, beroende på vad projektet har anslutit, eller **Anslut en arbetsyta** när det inte har någon av dem. |
-| **Regler**        | **Grupperingsregler**, **Jourregler**, **Incidentregler**, **Ägarregler**, **Runbook-regler**, **Sekretessregler**, **Etikettregler**, **Påminnelseregler**, **Granskningsloggar**. |
-| **Inställningar** | **Larmstatus**, **Larmallvar**, **Anteckningsmallar**, **Anpassade fält**, **Mätningar**, **Medlemskap i episoder**, **Numrering**, **Datalagring**.         |
+| **AI**            | **Insikter**, **Aktivitet** och **Inställningar**: vad OneUptime AI har lärt sig av dina larm, allt den har gjort och vad den får göra. |
+| **Arbetsyta**     | **Slack**, **Microsoft Teams**, **Mattermost** och **Matrix**, beroende på vad projektet har anslutit, eller **Anslut en arbetsyta** när det inte har någon av dem. |
+| **Regler** | **Alla regler**, **Grupperingsregler**, **Jourregler**, **Incidentregler**, **Ägarregler**, **Runbook-regler**, **Sekretessregler**, **Etikettregler**, **Påminnelseregler**, **Granskningsloggar**. |
+| **Inställningar** | **Statusar och allvarlighetsgrad**, **Mallar och fält**, **Numrering**, **Datalagring**. |
 
 **Larm** och **Episoder** är öppna; **AI**, **Arbetsyta**, **Regler**, **Inställningar** och **Utvecklare** börjar hopfällda, och ett avsnitt öppnar sig självt när du är på en av dess sidor. Konfigurationen av larm finns här, inte i **Projektinställningar**.
 
-Listan visar **Larmnummer**, **Titel**, **Tillstånd**, **Allvarlighetsgrad**, **Berörda resurser** (larmets monitor först), **Skapad**, **Varaktighet**, **Etiketter** och **Ägare**. Markera larm för att agera på flera samtidigt: **Bekräfta**, **Lös**, **Ändra tillstånd**, **Ändra allvarlighetsgrad**, **Tilldela mig**, **Lägg till ägare**, **Ta bort ägare**, **Lägg till etiketter**, **Ta bort etiketter**, **Länka till incident**, **Deklarera incident** eller ta bort dem.
+Listan visar **Larmnummer**, **Titel**, **Tillstånd**, **Allvarlighetsgrad**, **Berörda resurser** (länkad infrastruktur eller tjänster, eller larmets monitor om inget är länkat), **Skapad**, **Löst** (när det löstes; kolumnen är dold tills du slår på den under **Kolumner** i menyn **⋯** på listan), **Varaktighet**, **Episod**, **Etiketter** och **Ägare**. Markera larm för att agera på flera samtidigt: **Bekräfta**, **Lös**, **Ändra tillstånd**, **Ändra allvarlighetsgrad**, **Tilldela mig**, **Lägg till ägare**, **Ta bort ägare**, **Lägg till etiketter**, **Ta bort etiketter**, **Länka till incident**, **Deklarera incident** eller ta bort dem.
 
 Menyn **⋯** i slutet av varje larms rad gör samma sak för just det larmet: **Bekräfta** och **Lös** så länge larmet kan ta det steget, **Ändra tillstånd**, **Ändra allvarlighetsgrad**, **Tilldela mig** tills du äger det, och **Lägg till ägare** för att lämna över det till någon annan.
 
@@ -98,13 +98,15 @@ I samma ögonblick som ett larm skapas går OneUptime igenom de här stegen, i d
 1. **Det får ett nummer och ett tillstånd.** Larmnumret kommer från en räknare per projekt och visas med ditt prefix (`ALT-42`). Larmet börjar i ditt skapandetillstånd, om inte formuläret, API:et, ett arbetsflöde eller Fråga AI valde ett annat.
 2. **Sekretessregler körs först**, så att allt efter dem vet om larmet är privat.
 3. **Ägare och etiketter läggs till**: de som monitorns kriterier eller begäran anger, sedan de från matchande ägar- och etikettregler.
-4. **Flödet och dina chattverktyg får veta.** En post **Larm skapat** skrivs i **Larmflöde** som flödets första post, och kanalerna som dina Slack- och Microsoft Teams-regler anger meddelas; en regel kan skapa en kanal för larmet. Reglerna ser de ägare och etiketter som larmet skapades med, så en regel som frågar vem som äger ett larm, eller vilka etiketter det har, publicerar det också. Det som har sagts om larmet under tiden, till exempel ägarna som just lades till, kommer efter **Larm skapat** i de kanalerna.
-5. **Jourregler lägger till sina policyer**, sedan startar runbook-regler de runbooks som matchar.
+4. **Jourregler lägger till sina policyer**, sedan startar runbook-regler de runbooks som matchar.
+5. **Grupperingsregler lägger det i en episod**, när en av dem matchar. Se [Larmepisoder och grupperingsregler](/docs/alerts/episodes).
 6. **Jourpolicyer körs.** Varje policy på larmet larmar sina personer parallellt; att en misslyckas stoppar inte de andra. Sedan deklarerar den första matchande incidentregeln en incident från larmet, direkt eller när dess väntetid är slut.
-7. **Grupperingsregler lägger det i en episod**, när en av dem matchar. Se [Larmepisoder och grupperingsregler](/docs/alerts/episodes).
+7. **Flödet och dina chattverktyg får veta.** En post **Larm skapat** skrivs i **Larmflöde** som flödets första post, och kanalerna som dina Slack- och Microsoft Teams-regler anger meddelas; en regel kan skapa en kanal för larmet. Reglerna ser de ägare och etiketter som larmet skapades med, så en regel som frågar vem som äger ett larm, eller vilka etiketter det har, publicerar det också. Det som har sagts om larmet under tiden, till exempel ägarna som just lades till och vem som larmades, kommer efter **Larm skapat** i de kanalerna. Larmningen väntar aldrig på Slack eller Microsoft Teams: när de är långsamma är det bara de här meddelandena som blir sena, och en kanal som skapats för larmet lägger till de personer som redan larmats när dess regel lägger till jourhavande.
 8. **Påminnelser schemaläggs**, när en påminnelseregel matchar, och **OneUptime AI** utreder larmet när **Utred nya larm** är påslaget under **Larm → AI → Inställningar**, och åtgärdar det när **Åtgärda nya larm automatiskt** är påslaget. Se [AI SRE](/docs/ai/ai-sre).
 
 Ett bakgrundsjobb meddelar larmets ägare ungefär en minut efter att det skapats, alla ägare det har då, och arbetsflödesutlösaren **Vid skapande: Larm** startar alla arbetsflöden som bygger på den.
+
+Reglerna, larmningarna och grupperingen körs direkt, på servern som tog emot skapandet. Flödesposten och chattmeddelandena, påminnelser och OneUptime AI körs i ett bakgrundsjobb, och varje arbetare kör ett fast antal sådana jobb åt gången (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard). I en storm av larm väntar de på sin tur i kön, och ett projekt med färre nya larm går först. Ett larm som är löst innan dess jobb körs får ingen egen kanal; dess meddelande **Larm skapat** går ändå till kanalerna som dina regler anger. Stoppar den servern innan larmningarna är klara tar jobbet över ungefär en minut senare. Det kör varje steg som inte blev klart, och ingenting körs två gånger: en policy som redan har larmat larmar inte igen.
 
 För att göra personer och team till larmets ägare redan när det skapas, så att den här aviseringen når dem och inte Projektägare, lämnar du dem med när det skapas: via API:t skickar du deras id:n i `miscDataProps`, som `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, med `POST /api/alert`; i ett arbetsflöde väljer du dem under **Ägaranvändare** och **Ägarteam** i **Skapa Larm (en post)**; via MCP skickar du `ownerUsers` och `ownerTeams` till `create_alert`. En begäran vars avsändare inte får lägga till de ägarna avvisas innan något sparas. Ägare som en separat begäran lägger till efter att larmet skapats får bara veta om det om de läggs till inom den minuten.
 
@@ -137,7 +139,7 @@ Medan du arbetar med det skriver du ner det du lär dig som **Privata anteckning
 | **Översikt** | **Översikt** och **Tillståndstidslinje** |
 | **Utredning** | **Beskrivning**, **Rotorsak**, **Åtgärd**, **Runbooks**, **Länkade incidenter**, **Privata anteckningar** |
 | **Team** | **Jourexekveringar** och **Ägare**: vem som larmades för larmet, och vem som äger det |
-| **Aviseringar**           | **Aviseringsloggar** och **AI-loggar**: varje meddelande som skickats om larmet, och allt AI har gjort för det |
+| **Aviseringar**           | **Aviseringsloggar** och **AI-aktivitet**: varje meddelande som skickats om larmet, och allt AI har gjort för det |
 | **Utvecklare**       | **Terraform**, **Crossplane**, **API**, **CLI** och **AI-assistenter**: larmet hanterat från kod                            |
 | **Avancerad** | **Anpassade fält**, **Inställningar**, **Granskningsloggar**, **Ta bort larm** |
 

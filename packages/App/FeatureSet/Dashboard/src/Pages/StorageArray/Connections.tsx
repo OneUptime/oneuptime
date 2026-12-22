@@ -16,10 +16,19 @@ import {
 import Probe from "Common/Models/DatabaseModels/Probe";
 import StorageArrayConnection from "Common/Models/DatabaseModels/StorageArrayConnection";
 import Route from "Common/Types/API/Route";
+import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { StorageArrayProbeCollector } from "Common/Types/StorageArray/Collection/StorageArrayProbeCollector";
-import { CONNECT_PLATFORM_QUERY_PARAMETER } from "../../Components/StorageArray/Connection/StorageArrayConnectOffer";
+import StorageArrayProbeCollectors from "Common/Types/StorageArray/Collection/StorageArrayProbeCollectors";
+import StorageSystemUtil from "Common/Types/StorageArray/StorageSystemUtil";
+import {
+  CONNECT_PLATFORM_QUERY_PARAMETER,
+  canConnect,
+  getConnectRoute,
+} from "../../Components/StorageArray/Connection/StorageArrayConnectOffer";
+import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -65,7 +74,7 @@ const StorageArrayConnections: FunctionComponent<
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
   // The platform a Connect link named, or the default one (getCollector).
-  const [collector] = useState<StorageArrayProbeCollector>(
+  const [collector, setCollector] = useState<StorageArrayProbeCollector>(
     getCollector(
       Navigation.getQueryStringByName(CONNECT_PLATFORM_QUERY_PARAMETER),
     ),
@@ -89,6 +98,24 @@ const StorageArrayConnections: FunctionComponent<
     );
   };
 
+  const otherConnectButtons: Array<CardButtonSchema> = canConnect()
+    ? StorageArrayProbeCollectors.getAll()
+        .filter((item: StorageArrayProbeCollector): boolean => {
+          return item.storageSystem !== collector.storageSystem;
+        })
+        .map((other: StorageArrayProbeCollector): CardButtonSchema => {
+          return {
+            title: other.words.connectTitle,
+            icon: IconProp.Link,
+            buttonStyle: ButtonStyleType.OUTLINE,
+            onClick: () => {
+              setCollector(other);
+              Navigation.navigate(getConnectRoute(other));
+            },
+          };
+        })
+    : [];
+
   return (
     <ModelTable<StorageArrayConnection>
       modelType={StorageArrayConnection}
@@ -101,13 +128,15 @@ const StorageArrayConnections: FunctionComponent<
       createVerb="Connect"
       opensCreateFormFromAddress={true}
       name="Storage Array Connections"
-      singularName="Unisphere"
+      singularName={collector.serverShortName}
       pluralName="Connections"
       cardProps={{
         title: "Connections",
-        description: collector.words.listDescription,
+        description:
+          "Storage arrays and management servers a probe reads over HTTPS with a read-only account, such as Dell Unisphere for PowerMax, HPE 3PAR/Primera/Alletra 9000 and HPE Alletra 6000/Nimble.",
+        buttons: otherConnectButtons,
       }}
-      noItemsMessage="No Unisphere connected yet. Connect one with a read-only account, and every PowerMax it manages appears in Storage Arrays."
+      noItemsMessage="No connection added yet. Connect a management server or array with a read-only account, and its arrays appear in Storage Arrays."
       showRefreshButton={true}
       formSteps={STORAGE_ARRAY_CONNECTION_FORM_STEPS}
       formFields={getStorageArrayConnectFormFields({
@@ -115,6 +144,9 @@ const StorageArrayConnections: FunctionComponent<
         isBillingEnabled: BILLING_ENABLED,
         translator: translator,
         collector: collector,
+        onPlatformChange: (storageSystem: string) => {
+          setCollector(getCollector(storageSystem));
+        },
       })}
       onBeforeCreate={async (
         item: StorageArrayConnection,
@@ -139,6 +171,7 @@ const StorageArrayConnections: FunctionComponent<
       filters={[]}
       selectMoreFields={{
         projectId: true,
+        storageSystem: true,
         isPasswordSet: true,
         username: true,
         collectionProbeId: true,
@@ -170,6 +203,24 @@ const StorageArrayConnections: FunctionComponent<
               >
                 {(item.name as string) || <TableEmptyValue />}
               </AppLink>
+            );
+          },
+        },
+        {
+          field: {
+            storageSystem: true,
+          },
+          title: "Platform",
+          type: FieldType.Element,
+          hideOnMobile: true,
+          getElement: (item: StorageArrayConnection): ReactElement => {
+            if (!item.storageSystem) {
+              return <TableEmptyValue />;
+            }
+            return (
+              <span className="text-sm text-gray-700">
+                {StorageSystemUtil.getDisplayName(item.storageSystem)}
+              </span>
             );
           },
         },

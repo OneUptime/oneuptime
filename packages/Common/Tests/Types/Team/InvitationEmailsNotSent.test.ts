@@ -139,6 +139,48 @@ describe("the answer", () => {
     ).toEqual(people);
   });
 
+  /*
+   * #13093: an invitation the recipient's mail server refused says so, for
+   * the page to tell them to check the address. Sent only when it is so: an
+   * answer from before reads as it always did.
+   */
+  test("says a bounced one bounced, and of no other, and is read back so", () => {
+    const people: Array<InvitationEmailNotSent> = [
+      {
+        userId: GRACE,
+        statusMessage: "550 5.1.1 User unknown",
+        isBounced: true,
+      },
+      { userId: ALAN, statusMessage: "Quota exceeded" },
+    ];
+    const json: ReturnType<typeof toInvitationEmailsNotSentAnswerJSON> =
+      toInvitationEmailsNotSentAnswerJSON(people);
+
+    expect(json).toEqual({
+      people: [
+        {
+          userId: GRACE,
+          statusMessage: "550 5.1.1 User unknown",
+          isBounced: true,
+        },
+        { userId: ALAN, statusMessage: "Quota exceeded" },
+      ],
+    });
+    expect(
+      Object.keys((json["people"] as Array<Record<string, unknown>>)[1]!),
+    ).not.toContain("isBounced");
+    expect(readInvitationEmailsNotSentAnswer(json)).toEqual(people);
+  });
+
+  test("reads only true as bounced", () => {
+    const [person]: Array<InvitationEmailNotSent> =
+      readInvitationEmailsNotSentAnswer({
+        people: [{ userId: GRACE, statusMessage: "x", isBounced: "yes" }],
+      });
+
+    expect(person).not.toHaveProperty("isBounced");
+  });
+
   test("keeps each person once, drops a person with no id, and reads a reason that is no text as none", () => {
     expect(
       readInvitationEmailsNotSentAnswer({

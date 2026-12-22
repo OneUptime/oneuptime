@@ -55,6 +55,51 @@ export const SMS_AND_CALLS_NOT_SENT_COPY: { member: string; admin: string } = {
   ),
 };
 
+/*
+ * The project's Default Ladder for New Members holds channels rather than a
+ * person's specific addresses or phone numbers (#9473), so its notice speaks
+ * about members' steps rather than "these addresses" / "these numbers".
+ */
+export const DEFAULT_LADDER_NOT_SENT_COPY: Readonly<
+  Record<
+    ServerCannotSendChannel | "sms-and-call",
+    { member: string; admin: string }
+  >
+> = {
+  [ServerCannotSendChannel.Email]: {
+    member: translationKey(
+      "This server can't send email right now, so members' email steps are not sent. Ask your server's admin to set up email.",
+    ),
+    admin: translationKey(
+      "This server can't send email right now, so members' email steps are not sent. Set up email in the Admin Dashboard.",
+    ),
+  },
+  [ServerCannotSendChannel.SMS]: {
+    member: translationKey(
+      "This server can't send SMS right now, so members' SMS steps are not sent. Ask your server's admin to set up SMS and calls.",
+    ),
+    admin: translationKey(
+      "This server can't send SMS right now, so members' SMS steps are not sent. Set up SMS and calls in the Admin Dashboard.",
+    ),
+  },
+  [ServerCannotSendChannel.Call]: {
+    member: translationKey(
+      "This server can't make calls right now, so members' call steps are not sent. Ask your server's admin to set up SMS and calls.",
+    ),
+    admin: translationKey(
+      "This server can't make calls right now, so members' call steps are not sent. Set up SMS and calls in the Admin Dashboard.",
+    ),
+  },
+  "sms-and-call": {
+    member: translationKey(
+      "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Ask your server's admin to set up SMS and calls.",
+    ),
+    admin: translationKey(
+      "This server can't send SMS or make calls right now, so members' SMS and call steps are not sent. Set up SMS and calls in the Admin Dashboard.",
+    ),
+  },
+};
+
 export const STEPS_NOT_SENT_NOW_TEST_ID: string = "paging-ladder-not-sent-now";
 
 // The channels of the answer, in the order Notification Methods lists them.
@@ -165,6 +210,8 @@ export const NotSentNowMark: FunctionComponent = (): ReactElement => {
 export interface StepsNotSentNowNoticeProps {
   // The channels the steps use that can't send right now (getChannelsNotSentNowInSteps).
   channels: ReadonlyArray<OnCallPageChannel>;
+  // True on the project's Default Ladder for New Members, whose steps are channels (#9473).
+  isDefaultLadder?: boolean | undefined;
 }
 
 // One sentence of the notice: its words, and where a master admin fixes it.
@@ -181,15 +228,19 @@ export interface StepsNotSentNowLine {
  */
 export const getStepsNotSentNowLines: (
   channels: ReadonlyArray<OnCallPageChannel>,
+  isDefaultLadder?: boolean | undefined,
 ) => Array<StepsNotSentNowLine> = (
   channels: ReadonlyArray<OnCallPageChannel>,
+  isDefaultLadder?: boolean | undefined,
 ): Array<StepsNotSentNowLine> => {
   const lines: Array<StepsNotSentNowLine> = [];
 
   if (channels.includes(OnCallPageChannel.Email)) {
     lines.push({
       key: ServerCannotSendChannel.Email,
-      words: SERVER_CANNOT_SEND_COPY[ServerCannotSendChannel.Email],
+      words: isDefaultLadder
+        ? DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Email]
+        : SERVER_CANNOT_SEND_COPY[ServerCannotSendChannel.Email],
       fixChannel: ServerCannotSendChannel.Email,
     });
   }
@@ -200,19 +251,25 @@ export const getStepsNotSentNowLines: (
   if (isSmsStopped && isCallStopped) {
     lines.push({
       key: "sms-and-call",
-      words: SMS_AND_CALLS_NOT_SENT_COPY,
+      words: isDefaultLadder
+        ? DEFAULT_LADDER_NOT_SENT_COPY["sms-and-call"]
+        : SMS_AND_CALLS_NOT_SENT_COPY,
       fixChannel: ServerCannotSendChannel.SMS,
     });
   } else if (isSmsStopped) {
     lines.push({
       key: ServerCannotSendChannel.SMS,
-      words: SERVER_CANNOT_SEND_COPY[ServerCannotSendChannel.SMS],
+      words: isDefaultLadder
+        ? DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.SMS]
+        : SERVER_CANNOT_SEND_COPY[ServerCannotSendChannel.SMS],
       fixChannel: ServerCannotSendChannel.SMS,
     });
   } else if (isCallStopped) {
     lines.push({
       key: ServerCannotSendChannel.Call,
-      words: SERVER_CANNOT_SEND_COPY[ServerCannotSendChannel.Call],
+      words: isDefaultLadder
+        ? DEFAULT_LADDER_NOT_SENT_COPY[ServerCannotSendChannel.Call]
+        : SERVER_CANNOT_SEND_COPY[ServerCannotSendChannel.Call],
       fixChannel: ServerCannotSendChannel.Call,
     });
   }
@@ -231,6 +288,7 @@ export const StepsNotSentNowNotice: FunctionComponent<
   const translator: Translator = useTranslator();
   const lines: Array<StepsNotSentNowLine> = getStepsNotSentNowLines(
     props.channels,
+    props.isDefaultLadder,
   );
 
   if (lines.length === 0) {

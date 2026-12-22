@@ -26,6 +26,11 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * THE ROUNDS OF THE FIXES ON THE REMEDIATION STEP (issues #6436, #6487):
@@ -33,6 +38,10 @@ import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
  * or its status changes, and every few seconds while its round is at work -
  * never after, and never for another incident's fixes. A read that fails
  * leaves the fix as it was.
+ *
+ * The rounds at work are read again only while the tab is shown (#12692):
+ * nothing while it is hidden, once when it is shown again, and nothing more
+ * while a tick's reads outlast the 15 seconds.
  */
 
 const FIX_A: string = "0193c0de-6666-4aaa-8bbb-000000000091";
@@ -74,6 +83,11 @@ function readsOf(fixId: string): number {
 
 beforeEach(() => {
   jest.useFakeTimers();
+  /*
+   * The read every 15 seconds is spread by up to 10% either way; pinned at
+   * the middle, it comes exactly on its interval, as these tests expect.
+   */
+  tickOnTheInterval();
   runStatusByFix = {};
   isServerDown = false;
   tooManyRetryAfter = undefined;
@@ -117,6 +131,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 async function settle(): Promise<void> {
@@ -265,6 +280,95 @@ describe("useRemediationRounds", () => {
     expect(readsOf(FIX_A)).toBe(3);
 
     await advance(REMEDIATION_ROUND_POLL_INTERVAL_MS * 4);
+    expect(readsOf(FIX_A)).toBe(3);
+  });
+
+  test("hidden for an hour, a round at work is read nothing; shown again, once at once, and again 15 seconds later", async () => {
+    runStatusByFix[FIX_A] = AIRunStatus.Running;
+    renderHook(
+      (props: HookProps): RemediationRounds => {
+        return useRemediationRounds(props);
+      },
+      {
+        initialProps: {
+          suggestions: [
+            fix({
+              id: FIX_A,
+              status: AutoRemediationSuggestionStatus.Planning,
+              aiRunId: RUN_A,
+            }),
+          ],
+          subjectKey: "incident-1",
+        },
+      },
+    );
+    await settle();
+    expect(readsOf(FIX_A)).toBe(1);
+
+    await setTabVisibility("hidden");
+    await advance(60 * 60 * 1000);
+    expect(readsOf(FIX_A)).toBe(1);
+
+    await setTabVisibility("visible");
+    expect(readsOf(FIX_A)).toBe(2);
+
+    await advance(REMEDIATION_ROUND_POLL_INTERVAL_MS - 1);
+    expect(readsOf(FIX_A)).toBe(2);
+    await advance(1);
+    expect(readsOf(FIX_A)).toBe(3);
+  });
+
+  test("a round's read that outlasts the 15 seconds is left to land: no read starts on top of it", async () => {
+    runStatusByFix[FIX_A] = AIRunStatus.Running;
+    const { result } = renderHook(
+      (props: HookProps): RemediationRounds => {
+        return useRemediationRounds(props);
+      },
+      {
+        initialProps: {
+          suggestions: [
+            fix({
+              id: FIX_A,
+              status: AutoRemediationSuggestionStatus.Planning,
+              aiRunId: RUN_A,
+            }),
+          ],
+          subjectKey: "incident-1",
+        },
+      },
+    );
+    await settle();
+    expect(readsOf(FIX_A)).toBe(1);
+
+    // From now on a read answers only when the test says: still at work.
+    const answers: Array<() => void> = [];
+    const answerAsBefore: (request: unknown) => Promise<unknown> =
+      postSpy.getMockImplementation() as (request: unknown) => Promise<unknown>;
+    postSpy.mockImplementation(((request: unknown): Promise<unknown> => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push((): void => {
+          resolve(answerAsBefore(request));
+        });
+      });
+    }) as never);
+
+    await advance(REMEDIATION_ROUND_POLL_INTERVAL_MS);
+    expect(readsOf(FIX_A)).toBe(2);
+
+    // A minute goes by while it runs: not a read among them.
+    await advance(4 * REMEDIATION_ROUND_POLL_INTERVAL_MS);
+    expect(readsOf(FIX_A)).toBe(2);
+
+    await act(async () => {
+      answers.shift()!();
+    });
+    await settle();
+    expect(result.current.rounds.get(FIX_A)?.run?.status).toBe(
+      AIRunStatus.Running,
+    );
+
+    // The next 15 seconds read once more, not the four it skipped.
+    await advance(REMEDIATION_ROUND_POLL_INTERVAL_MS);
     expect(readsOf(FIX_A)).toBe(3);
   });
 

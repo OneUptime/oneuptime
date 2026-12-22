@@ -15,8 +15,9 @@
  * job joins a group nobody else is in, succeeds, and cancels nothing. So this
  * suite pins both sides:
  *
- *   - the canceller: it runs on pull_request_target `closed` only, with no
- *     permissions, checks out and runs nothing from the pull request, and
+ *   - the canceller: it runs on pull_request `closed` only (GitHub restricts
+ *     pull_request_target on public repositories since 2026-12-02, #15024),
+ *     with no permissions, checks out and runs nothing from the pull request, and
  *     interpolates nothing into a script; its job is queued the moment the run
  *     starts (no `needs`, no `if`); it joins "<matrix.workflow>-<PR number>"
  *     with cancel-in-progress; and its matrix is exactly the names of the
@@ -132,18 +133,18 @@ function pushToMainContext(workflowName) {
   };
 }
 
-// The canceller's context: pull_request_target runs on the base branch's ref.
+// The canceller's context: a pull request's `closed` event.
 function closedContext(cancellerName, matrixWorkflow) {
   return {
     github: {
       workflow: cancellerName,
-      event_name: "pull_request_target",
+      event_name: "pull_request",
       event: {
         action: "closed",
         number: PR_NUMBER,
         pull_request: { number: PR_NUMBER, merged: true },
       },
-      ref: "refs/heads/main",
+      ref: `refs/pull/${PR_NUMBER}/merge`,
       head_ref: "feature",
       base_ref: "main",
       sha: "3".repeat(40),
@@ -163,14 +164,15 @@ const workflowFiles = fs
     return `${WORKFLOWS_DIR}/${file}`;
   });
 
-// Every workflow that runs on pull_request, with the name it runs under:
-// github.workflow is the workflow's `name`, or its file's path without one.
+// Every workflow that runs on pull_request, but the canceller, with the name
+// it runs under: github.workflow is the workflow's `name`, or its file's path
+// without one.
 const pullRequestWorkflows = workflowFiles
   .map((file) => {
     return { file, workflow: readYaml(file) };
   })
-  .filter(({ workflow }) => {
-    return runsOn(workflow, "pull_request");
+  .filter(({ file, workflow }) => {
+    return file !== CANCELLER && runsOn(workflow, "pull_request");
   })
   .map(({ file, workflow }) => {
     return { file, workflow, name: workflow.name || file };
@@ -215,9 +217,14 @@ describe("the expression reader this suite uses", () => {
 });
 
 describe(CANCELLER, () => {
-  test("runs on pull_request_target when a pull request closes, and on nothing else", () => {
+  /*
+   * pull_request, not pull_request_target: GitHub restricts
+   * pull_request_target on public repositories by default since 2026-12-02,
+   * and every run of the canceller on it ended in startup_failure (#15024).
+   */
+  test("runs on pull_request when a pull request closes, and on nothing else", () => {
     expect(triggers(canceller)).toEqual({
-      pull_request_target: { types: ["closed"] },
+      pull_request: { types: ["closed"] },
     });
   });
 
@@ -229,11 +236,9 @@ describe(CANCELLER, () => {
   });
 
   /*
-   * pull_request_target runs with the base repository's context even for a
-   * pull request from a fork. That is safe while the workflow checks out and
-   * runs nothing from the pull request and nothing from the event (a branch
-   * name, a title) is pasted into a script. Every step is a plain `run`, and
-   * values reach it through `env`.
+   * The canceller runs nothing of the pull request's and pastes nothing from
+   * the event (a branch name, a title) into a script: every step is a plain
+   * `run`, and values reach it through `env`.
    */
   test("checks out nothing, uses no action, and interpolates nothing into a script", () => {
     for (const job of Object.values(canceller.jobs)) {
@@ -283,8 +288,12 @@ describe(CANCELLER, () => {
     );
   });
 
+  /*
+   * It runs on pull_request `closed` itself, so it has no group of its own
+   * that a run of it could cancel, and it is not in its own list.
+   */
   test("is not itself one of the workflows it cancels", () => {
-    expect(runsOn(canceller, "pull_request")).toBe(false);
+    expect(canceller.concurrency).toBeUndefined();
     expect(cancelJob.strategy.matrix.workflow).not.toContain(canceller.name);
   });
 });

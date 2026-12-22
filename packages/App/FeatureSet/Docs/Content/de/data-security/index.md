@@ -83,7 +83,7 @@ Die **Zeitachse** eines Datenspeichers sagt, was mit ihm geschah und wer es geta
 | Was | Wann |
 | --- | --- |
 | Neue Datenspeicher finden | Alle 15 Minuten |
-| Die Konfiguration einer Cloud-Verbindung lesen | Einmal am Tag, und innerhalb einer Stunde, nachdem CloudTrail eine Änderung an Zugriff, Verschlüsselung, Backups oder Freigabe eines AWS-Datenspeichers aufgezeichnet hat |
+| Die Konfiguration einer Cloud-Verbindung lesen | Einmal am Tag, und innerhalb einer Stunde, nachdem CloudTrail eine Änderung an Zugriff, Verschlüsselung, Backups oder Freigabe eines Datenspeichers in einem ihrer AWS-Konten aufgezeichnet hat, aber frühestens 3 Stunden nach dem letzten Lesen dieses Kontos. In einer AWS-Organisation werden dabei nur die Konten mit einer solchen Änderung gelesen |
 | Stichproben vom Inhalt eines Datenspeichers nehmen | Alle 24 Stunden, oder so oft, wie **Scan-Intervall (Stunden)** angibt |
 | Stichproben von der Telemetrie jedes Dienstes nehmen | Jede Stunde, aus der jeweils letzten Stunde |
 | Einen Such-Cluster, den Sie betreiben, fragen, ob er ohne Anmeldedaten antwortet | Bei jedem seiner Inhaltsscans |

@@ -119,6 +119,14 @@ export const getDetailGridTiers: (
   return tiers;
 };
 
+/*
+ * The grid's and its cells' classes are put together from the tiers above,
+ * so the stylesheet is built with every one they can be
+ * (Common/UI/esbuild-tailwind.js; Common/Tests/UI/
+ * TailwindRuntimeClassesGuard.test.ts holds them to it):
+ * tailwind-runtime-classes: grid-cols-1 sm:grid-cols-2 lg:grid-cols-{3..12} sm:col-span-{1..2} lg:col-span-{1..12} {sm,lg}:{border-t-0,pt-0,border-t,pt-4,pb-0,pb-4,pr-0,pr-6}
+ */
+
 // The grid's own classes: its columns at each tier, and no gap.
 export const getDetailGridClassName: (
   columns?: number | undefined,

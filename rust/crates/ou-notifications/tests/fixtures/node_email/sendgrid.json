@@ -1,0 +1,627 @@
+{
+  "provider": "SendGrid",
+  "cases": [
+    {
+      "name": "plain",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Incident #42 resolved",
+        "html": "<p>Hi Jane,</p><p>The incident is resolved.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"Incident #42 resolved\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"Hi Jane,\\n\\nThe incident is resolved.\",\"type\":\"text/plain\"},{\"value\":\"<p>Hi Jane,</p><p>The incident is resolved.</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Équipe d'astreinte",
+        "to": "jane@acme.test",
+        "subject": "Störung behoben ✅ – Zahlungen",
+        "html": "<h1>Grüße</h1><p>Die Störung ist behoben. 🎉</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"alerts@oneuptime.test\",\"name\":\"Équipe d'astreinte\"},\"subject\":\"Störung behoben ✅ – Zahlungen\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"Grüße\\n\\nDie Störung ist behoben. 🎉\",\"type\":\"text/plain\"},{\"value\":\"<h1>Grüße</h1><p>Die Störung ist behoben. 🎉</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "mostly_non_latin",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён",
+        "html": "<p>Инцидент решён.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"alerts@oneuptime.test\",\"name\":\"Служба поддержки\"},\"subject\":\"Инцидент решён\",\"personalizations\":[{\"to\":[{\"email\":\"ivan@acme.test\"}]}],\"content\":[{\"value\":\"Инцидент решён.\",\"type\":\"text/plain\"},{\"value\":\"<p>Инцидент решён.</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "cc_and_reply_to",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "support@oneuptime.test",
+        "cc": [
+          "Jane@Acme.test",
+          "support@oneuptime.test",
+          "ops@acme.test",
+          "jane@acme.test"
+        ],
+        "replyTo": "Jane@Acme.test",
+        "subject": "Feedback (Something's broken): The SLO page shows no budget",
+        "html": "<p>The SLO page shows no budget.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"Feedback (Something's broken): The SLO page shows no budget\",\"personalizations\":[{\"to\":[{\"email\":\"support@oneuptime.test\"}],\"cc\":[{\"email\":\"jane@acme.test\"},{\"email\":\"ops@acme.test\"}]}],\"content\":[{\"value\":\"The SLO page shows no budget.\",\"type\":\"text/plain\"},{\"value\":\"<p>The SLO page shows no budget.</p>\",\"type\":\"text/html\"}],\"reply_to\":{\"email\":\"jane@acme.test\"}}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "quoted_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Acme, \"Ops\" <Team>",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\"",
+        "html": "<p>Hello</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"Acme, \\\"Ops\\\" <Team>\"},\"subject\":\"Say \\\"hello\\\"\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"Hello\",\"type\":\"text/plain\"},{\"value\":\"<p>Hello</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "long_lines",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "A subject long enough that nodemailer has to fold its header line across more than one line of the message",
+        "html": "<p>The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"A subject long enough that nodemailer has to fold its header line across more than one line of the message\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region;\",\"type\":\"text/plain\"},{\"value\":\"<p>The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; </p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "inline_image",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Latency graph",
+        "html": "<p>Graph</p><img src=\"cid:image-1@oneuptime\" alt=\"Latency\">",
+        "inlineImages": [
+          {
+            "contentId": "image-1@oneuptime",
+            "fileName": "image-1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"Latency graph\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"attachments\":[{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"image-1.png\",\"type\":\"image/png\",\"disposition\":\"inline\",\"content_id\":\"image-1@oneuptime\"}],\"content\":[{\"value\":\"Graph\\n\\nLatency\",\"type\":\"text/plain\"},{\"value\":\"<p>Graph</p><img src=\\\"cid:image-1@oneuptime\\\" alt=\\\"Latency\\\">\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime Reports",
+        "to": "finance@acme.test",
+        "subject": "Cloud cost report",
+        "html": "<p>Your report is attached.</p>",
+        "attachments": [
+          {
+            "fileName": "cost report (Dec).csv",
+            "mimeType": "text/csv",
+            "contentBase64": "c2VydmljZSxjb3N0CmFwaSwxMi41MAo="
+          },
+          {
+            "fileName": "Übersicht-2026.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"reports@oneuptime.test\",\"name\":\"OneUptime Reports\"},\"subject\":\"Cloud cost report\",\"personalizations\":[{\"to\":[{\"email\":\"finance@acme.test\"}]}],\"attachments\":[{\"content\":\"c2VydmljZSxjb3N0CmFwaSwxMi41MAo=\",\"filename\":\"cost report (Dec).csv\",\"type\":\"text/csv\",\"disposition\":\"attachment\"},{\"content\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"filename\":\"Übersicht-2026.csv\",\"type\":\"text/csv\",\"disposition\":\"attachment\"}],\"content\":[{\"value\":\"Your report is attached.\",\"type\":\"text/plain\"},{\"value\":\"<p>Your report is attached.</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "image_and_files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Report with chart",
+        "html": "<p>Chart</p><img src=\"cid:chart@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "chart@oneuptime",
+            "fileName": "chart.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [
+          {
+            "fileName": "data.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "YSxiCjEsMgo="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"reports@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"Report with chart\",\"personalizations\":[{\"to\":[{\"email\":\"finance@acme.test\"}]}],\"attachments\":[{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"chart.png\",\"type\":\"image/png\",\"disposition\":\"inline\",\"content_id\":\"chart@oneuptime\"},{\"content\":\"YSxiCjEsMgo=\",\"filename\":\"data.csv\",\"type\":\"text/csv\",\"disposition\":\"attachment\"}],\"content\":[{\"value\":\"Chart\",\"type\":\"text/plain\"},{\"value\":\"<p>Chart</p><img src=\\\"cid:chart@oneuptime\\\">\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "no_words",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Image only",
+        "html": "<img src=\"cid:only@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "only@oneuptime",
+            "fileName": "only.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"Image only\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"attachments\":[{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"only.png\",\"type\":\"image/png\",\"disposition\":\"inline\",\"content_id\":\"only@oneuptime\"}],\"content\":[{\"value\":\"<img src=\\\"cid:only@oneuptime\\\">\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "multiline_subject_and_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "One\r\nUptime",
+        "to": "jane@acme.test",
+        "subject": "Line one\nline two",
+        "html": "<p>x</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"One  Uptime\"},\"subject\":\"Line one\\nline two\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"x\",\"type\":\"text/plain\"},{\"value\":\"<p>x</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "empty_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "",
+        "to": "jane@acme.test",
+        "subject": "",
+        "html": "<p>No subject</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"No subject\",\"type\":\"text/plain\"},{\"value\":\"<p>No subject</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "specials_in_names",
+      "input": {
+        "fromEmail": "ops@oneuptime.test",
+        "fromName": "Acme, Inc. \"Ops\" \\ Team",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\" to the (new) dashboard: a=b; c<d>",
+        "html": "<p>Quotes</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"ops@oneuptime.test\",\"name\":\"Acme, Inc. \\\"Ops\\\" \\\\ Team\"},\"subject\":\"Say \\\"hello\\\" to the (new) dashboard: a=b; c<d>\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"Quotes\",\"type\":\"text/plain\"},{\"value\":\"<p>Quotes</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "long_ascii_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime Notifications for the Production Environment of Acme",
+        "to": "jane@acme.test",
+        "subject": "Monitor checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is degraded",
+        "html": "<p>Long subject</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime Notifications for the Production Environment of Acme\"},\"subject\":\"Monitor checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is degraded\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"Long subject\",\"type\":\"text/plain\"},{\"value\":\"<p>Long subject</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "controls",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Ops\tTeam",
+        "to": "jane@acme.test",
+        "subject": "Alert\u0001 now\tplease",
+        "html": "<p>Controls</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"Ops\\tTeam\"},\"subject\":\"Alert\\u0001 now\\tplease\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"Controls\",\"type\":\"text/plain\"},{\"value\":\"<p>Controls</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "quoted_and_literal_addresses",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "\"jane@doe\"@acme.test",
+        "cc": [
+          "ops@[127.0.0.1]",
+          "OPS@[127.0.0.1]",
+          "\"x\\\"y\"@acme.test"
+        ],
+        "replyTo": "\"help@desk\"@acme.test",
+        "subject": "Addresses",
+        "html": "<p>Addresses</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"Addresses\",\"personalizations\":[{\"to\":[{\"email\":\"\\\"jane@doe\\\"@acme.test\"}],\"cc\":[{\"email\":\"ops@[127.0.0.1]\"},{\"email\":\"\\\"x\\\\\\\"y\\\"@acme.test\"}]}],\"content\":[{\"value\":\"Addresses\",\"type\":\"text/plain\"},{\"value\":\"<p>Addresses</p>\",\"type\":\"text/html\"}],\"reply_to\":{\"email\":\"\\\"help@desk\\\"@acme.test\"}}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "long_unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки клиентов и мониторинга инцидентов компании",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён: платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз 🎉🎉🎉 ✅",
+        "html": "<p>Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"alerts@oneuptime.test\",\"name\":\"Служба поддержки клиентов и мониторинга инцидентов компании\"},\"subject\":\"Инцидент решён: платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз 🎉🎉🎉 ✅\",\"personalizations\":[{\"to\":[{\"email\":\"ivan@acme.test\"}]}],\"content\":[{\"value\":\"Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён.\",\"type\":\"text/plain\"},{\"value\":\"<p>Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. </p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "emoji",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "🚨🚨 On-call 🚨🚨",
+        "to": "jane@acme.test",
+        "subject": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+        "html": "<p>🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"alerts@oneuptime.test\",\"name\":\"🚨🚨 On-call 🚨🚨\"},\"subject\":\"🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\"🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥\",\"type\":\"text/plain\"},{\"value\":\"<p>🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "html_edges",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Edges",
+        "html": "<p>.leading dot</p>\n.\n<p>trailing space </p>\r\n<p>lone\rcr</p>\t<p>a=b c=d café</p>\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</p>\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"Edges\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"content\":[{\"value\":\".leading dot\\n\\n.\\n\\ntrailing space\\n\\nlone cr\\n\\na=b c=d café\\n\\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\\n\\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\",\"type\":\"text/plain\"},{\"value\":\"<p>.leading dot</p>\\n.\\n<p>trailing space </p>\\r\\n<p>lone\\rcr</p>\\t<p>a=b c=d café</p>\\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</p>\\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz </p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "file_names",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Files",
+        "html": "<p>Files</p>",
+        "attachments": [
+          {
+            "fileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "MQ=="
+          },
+          {
+            "fileName": "Bericht für die Geschäftsführung über den Monat Dezember 2026.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "Mg=="
+          },
+          {
+            "fileName": "say \"hi\".txt",
+            "mimeType": "text/plain",
+            "contentBase64": "aGkK"
+          },
+          {
+            "fileName": "semi;colon.json",
+            "mimeType": "application/json; charset=utf-8",
+            "contentBase64": "e30="
+          },
+          {
+            "fileName": "-dash.png",
+            "mimeType": "IMAGE/PNG",
+            "contentBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "fileName": "'quoted'",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "cQ=="
+          },
+          {
+            "fileName": "Отчёт.txt",
+            "mimeType": "text/plain",
+            "contentBase64": "0L7RgtGH0ZHRgg=="
+          },
+          {
+            "fileName": "big.bin",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"Files\",\"personalizations\":[{\"to\":[{\"email\":\"finance@acme.test\"}]}],\"attachments\":[{\"content\":\"MQ==\",\"filename\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf\",\"type\":\"application/pdf\",\"disposition\":\"attachment\"},{\"content\":\"Mg==\",\"filename\":\"Bericht für die Geschäftsführung über den Monat Dezember 2026.pdf\",\"type\":\"application/pdf\",\"disposition\":\"attachment\"},{\"content\":\"aGkK\",\"filename\":\"say \\\"hi\\\".txt\",\"type\":\"text/plain\",\"disposition\":\"attachment\"},{\"content\":\"e30=\",\"filename\":\"semi;colon.json\",\"type\":\"application/json; charset=utf-8\",\"disposition\":\"attachment\"},{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"-dash.png\",\"type\":\"IMAGE/PNG\",\"disposition\":\"attachment\"},{\"content\":\"cQ==\",\"filename\":\"'quoted'\",\"type\":\"application/octet-stream\",\"disposition\":\"attachment\"},{\"content\":\"0L7RgtGH0ZHRgg==\",\"filename\":\"Отчёт.txt\",\"type\":\"text/plain\",\"disposition\":\"attachment\"},{\"content\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"filename\":\"big.bin\",\"type\":\"application/octet-stream\",\"disposition\":\"attachment\"}],\"content\":[{\"value\":\"Files\",\"type\":\"text/plain\"},{\"value\":\"<p>Files</p>\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    },
+    {
+      "name": "many_images",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Images",
+        "html": "<p>One</p><img src=\"cid:img+1@oneuptime\"><p>Two</p><img src=\"cid:chart.2@oneuptime\"><img src=\"cid:three@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "img+1@oneuptime",
+            "fileName": "image 1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "chart.2@oneuptime",
+            "fileName": "Diagramm ü.gif",
+            "mimeType": "image/gif",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "three@oneuptime",
+            "fileName": "three.jpeg",
+            "mimeType": "image/jpeg",
+            "base64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.sendgrid.com/v3/mail/send",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "user-agent": "sendgrid/8.1.6;nodejs",
+            "authorization": "Bearer SG.fixture-sendgrid-key"
+          },
+          "body": "{\"from\":{\"email\":\"notifications@oneuptime.test\",\"name\":\"OneUptime\"},\"subject\":\"Images\",\"personalizations\":[{\"to\":[{\"email\":\"jane@acme.test\"}]}],\"attachments\":[{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"image 1.png\",\"type\":\"image/png\",\"disposition\":\"inline\",\"content_id\":\"img+1@oneuptime\"},{\"content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"filename\":\"Diagramm ü.gif\",\"type\":\"image/gif\",\"disposition\":\"inline\",\"content_id\":\"chart.2@oneuptime\"},{\"content\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"filename\":\"three.jpeg\",\"type\":\"image/jpeg\",\"disposition\":\"inline\",\"content_id\":\"three@oneuptime\"}],\"content\":[{\"value\":\"One\\n\\nTwo\",\"type\":\"text/plain\"},{\"value\":\"<p>One</p><img src=\\\"cid:img+1@oneuptime\\\"><p>Two</p><img src=\\\"cid:chart.2@oneuptime\\\"><img src=\\\"cid:three@oneuptime\\\">\",\"type\":\"text/html\"}]}"
+        }
+      ],
+      "messageId": "sg-message-id-1"
+    }
+  ]
+}

@@ -4,7 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -14,7 +13,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import { SnmpTrapRefusal } from "../../Types/Probe/SnmpTrapReceiver";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE PROJECT'S SHARE OF A GLOBAL PROBE'S SNMP TRAP RECEIVER REPORT
@@ -45,7 +43,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/global-probe-snmp-trap-report"))
-@Index(["projectId", "probeId"], { unique: true })
 @TableMetadata({
   tableName: "GlobalProbeSnmpTrapReport",
   singularName: "Global Probe SNMP Trap Report",
@@ -53,9 +50,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Signal,
   tableDescription:
     "The SNMPv3 traps a global probe refused in the last day from this project's network devices, kept for this project alone. Written by OneUptime as the probe reports them.",
-})
-@Entity({
-  name: "GlobalProbeSnmpTrapReport",
 })
 export default class GlobalProbeSnmpTrapReport extends BaseModel {
   @ColumnAccessControl({
@@ -70,18 +64,6 @@ export default class GlobalProbeSnmpTrapReport extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -97,11 +79,6 @@ export default class GlobalProbeSnmpTrapReport extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -116,18 +93,6 @@ export default class GlobalProbeSnmpTrapReport extends BaseModel {
     title: "Probe",
     description: "The global probe that refused these SNMPv3 traps.",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "probeId" })
   public probe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -136,7 +101,6 @@ export default class GlobalProbeSnmpTrapReport extends BaseModel {
     update: [],
   })
   // A project's reads go by ("projectId", "probeId") above; a probe's writes by this.
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -144,11 +108,6 @@ export default class GlobalProbeSnmpTrapReport extends BaseModel {
     title: "Probe ID",
     description: "ID of the global probe that refused these SNMPv3 traps.",
     example: "a1b2c3d4-e5f6-7890-ab12-cd3456ef7890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public probeId?: ObjectID = undefined;
 
@@ -173,10 +132,6 @@ export default class GlobalProbeSnmpTrapReport extends BaseModel {
       "The SNMPv3 traps the global probe refused in the last day from this project's network devices, by source address, reason and user name, each with the devices it came from. Written by OneUptime.",
     serverOwned: ServerOwned.Always,
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public refusals?: Array<SnmpTrapRefusal> = undefined;
 }

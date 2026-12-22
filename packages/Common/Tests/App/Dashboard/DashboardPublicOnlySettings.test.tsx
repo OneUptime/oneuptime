@@ -61,7 +61,6 @@ import RouteMap, {
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import Navigation from "../../../UI/Utils/Navigation";
-import { getJestSpyOn } from "../../Spy";
 import {
   DESKTOP_WIDTH,
   MenuLink,
@@ -155,12 +154,11 @@ describe("the notice", () => {
 
   test("Change sharing opens the dashboard's Sharing page", async () => {
     dashboardRead = { isPublicDashboard: false };
-    const navigate: jest.SpyInstance<any, any> = getJestSpyOn(
-      Navigation,
-      "navigate",
-    ).mockImplementation(() => {
-      return undefined;
-    });
+    const navigate: jest.Spied<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation(() => {
+        return undefined;
+      });
 
     await renderSettings(DashboardPublicOnlyPage.CustomDomains);
 

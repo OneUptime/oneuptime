@@ -90,12 +90,9 @@ const PROJECTS: Array<Project> = [
   project(PERSIAN_ID, "پروژه آکمه"),
 ];
 
-const EVERY_ROW: Array<string> = [
-  ...PROJECTS.map((item: Project): string => {
-    return item.name!;
-  }),
-  "Create New Project",
-];
+const EVERY_ROW: Array<string> = PROJECTS.map((item: Project): string => {
+  return item.name!;
+});
 
 let calls: Array<string>;
 
@@ -161,14 +158,14 @@ function options(): Array<HTMLElement> {
 
 function rows(): Array<string> {
   return options().map((option: HTMLElement): string => {
-    return option.textContent || "";
+    return option.querySelector('[dir="auto"]')?.textContent || "";
   });
 }
 
 function rowOf(name: string): HTMLElement {
   const row: HTMLElement | undefined = options().find(
     (option: HTMLElement): boolean => {
-      return option.textContent === name;
+      return option.querySelector('[dir="auto"]')?.textContent === name;
     },
   );
 
@@ -229,11 +226,8 @@ describe("a project is found by any word of its name, best match first", () => {
     openWithEnter();
     type("kube");
 
-    expect(rows()).toEqual([
-      "Kube Prod",
-      "OneUptime Kubernetes",
-      "Create New Project",
-    ]);
+    expect(rows()).toEqual(["Kube Prod", "OneUptime Kubernetes"]);
+    expect(screen.getByTestId("project-picker-create-button")).toBeVisible();
   });
 
   test("acme lists Sample: Acme Shop, after the name that starts with it", () => {
@@ -241,11 +235,7 @@ describe("a project is found by any word of its name, best match first", () => {
     openWithEnter();
     type("acme");
 
-    expect(rows()).toEqual([
-      "Acme Staging",
-      "Sample: Acme Shop",
-      "Create New Project",
-    ]);
+    expect(rows()).toEqual(["Acme Staging", "Sample: Acme Shop"]);
   });
 
   test("the words in any order, case and punctuation aside", () => {
@@ -253,13 +243,13 @@ describe("a project is found by any word of its name, best match first", () => {
     openWithEnter();
 
     type("SHOP acme");
-    expect(rows()).toEqual(["Sample: Acme Shop", "Create New Project"]);
+    expect(rows()).toEqual(["Sample: Acme Shop"]);
 
     type("demo free");
-    expect(rows()).toEqual(["Free demo", "Create New Project"]);
+    expect(rows()).toEqual(["Free demo"]);
 
     type("oneuptime-kubernetes");
-    expect(rows()).toEqual(["OneUptime Kubernetes", "Create New Project"]);
+    expect(rows()).toEqual(["OneUptime Kubernetes"]);
   });
 
   test("the whole name first: test project lists both Test Project\\ before Project test", () => {
@@ -271,7 +261,6 @@ describe("a project is found by any word of its name, best match first", () => {
       "Test Project\\",
       "Test Project\\",
       "Project test",
-      "Create New Project",
     ]);
     // Two projects with one name are two rows, each with its own id.
     expect(options()[0]!.id).toContain(TEST_PROJECT_ONE_ID);
@@ -283,13 +272,13 @@ describe("a project is found by any word of its name, best match first", () => {
     openWithEnter();
 
     type("ouk");
-    expect(rows()).toEqual(["OneUptime Kubernetes", "Create New Project"]);
+    expect(rows()).toEqual(["OneUptime Kubernetes"]);
 
     type("kubernetse");
-    expect(rows()).toEqual(["OneUptime Kubernetes", "Create New Project"]);
+    expect(rows()).toEqual(["OneUptime Kubernetes"]);
 
     type("fd");
-    expect(rows()).toEqual(["Free demo", "Create New Project"]);
+    expect(rows()).toEqual(["Free demo"]);
   });
 
   test("an emoji finds the project whose name holds it", () => {
@@ -297,7 +286,7 @@ describe("a project is found by any word of its name, best match first", () => {
     openWithEnter();
     type("🚀");
 
-    expect(rows()).toEqual(["🚀 Launch Pad", "Create New Project"]);
+    expect(rows()).toEqual(["🚀 Launch Pad"]);
   });
 
   test("the best match is the keyboard's row, whichever row the keys were on before", () => {
@@ -366,8 +355,10 @@ describe("the part of a name the search matched is marked", () => {
 
     expect(marksIn(rowOf("Acme Staging"))).toEqual(["Acme"]);
     expect(marksIn(rowOf("Sample: Acme Shop"))).toEqual(["Acme"]);
-    // Create New Project is not a name the search matched.
-    expect(marksIn(rowOf("Create New Project"))).toEqual([]);
+    // Create New Project is in the footer and is not a name the search matched.
+    expect(marksIn(screen.getByTestId("project-picker-create-button"))).toEqual(
+      [],
+    );
   });
 
   test("the mark is the one Search (Cmd/Ctrl+K) draws", () => {
@@ -535,11 +526,8 @@ describe("a search that finds nothing", () => {
     type("acme");
 
     expect(noMatches()).toBeNull();
-    expect(rows()).toEqual([
-      "Acme Staging",
-      "Sample: Acme Shop",
-      "Create New Project",
-    ]);
+    expect(rows()).toEqual(["Acme Staging", "Sample: Acme Shop"]);
+    expect(screen.getByTestId("project-picker-create-button")).toBeVisible();
   });
 
   test("with Create New Project hidden, says so all the same", () => {
@@ -599,7 +587,8 @@ describe("what a screen reader hears", () => {
     openWithEnter();
     type("kube");
 
-    expect(rows()).toHaveLength(3);
+    expect(rows()).toHaveLength(2);
+    expect(screen.getByTestId("project-picker-create-button")).toBeVisible();
     expect(searchStatus()).toBe("2 projects");
   });
 
@@ -660,11 +649,7 @@ describe("the projects it is given change while it is open", () => {
     const view: RenderResult = render(picker());
     openWithEnter();
     type("kube");
-    expect(rows()).toEqual([
-      "Kube Prod",
-      "OneUptime Kubernetes",
-      "Create New Project",
-    ]);
+    expect(rows()).toEqual(["Kube Prod", "OneUptime Kubernetes"]);
 
     view.rerender(
       <ProjectPicker
@@ -687,7 +672,6 @@ describe("the projects it is given change while it is open", () => {
       "Kube Prod",
       "Kubernetes Lab",
       "OneUptime Kubernetes",
-      "Create New Project",
     ]);
   });
 });

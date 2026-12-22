@@ -54,6 +54,15 @@ describe("MonitorStep", () => {
   });
 
   describe("getValidationError", () => {
+    test("errors instead of throwing when value is null or undefined", () => {
+      expect(MonitorStep.getValidationError(null, MonitorType.Ping)).toBe(
+        "Monitor Step is required.",
+      );
+      expect(MonitorStep.getValidationError(undefined, MonitorType.Ping)).toBe(
+        "Monitor Step is required.",
+      );
+    });
+
     test("errors when data is missing", () => {
       const step: MonitorStep = new MonitorStep();
       step.data = undefined;
@@ -125,6 +134,21 @@ describe("MonitorStep", () => {
       step.data!.tlsClientKey = "----KEY----";
       expect(MonitorStep.getValidationError(step, MonitorType.API)).toBe(
         "Client certificate is required when a client private key is provided",
+      );
+    });
+
+    test("requires metricMonitor config for a Metrics monitor", () => {
+      const step: MonitorStep = MonitorStep.getDefaultMonitorStep({
+        ...DEFAULT_ARG,
+        monitorType: MonitorType.Metrics,
+      });
+      expect(MonitorStep.getValidationError(step, MonitorType.Metrics)).toBe(
+        null,
+      );
+
+      step.data!.metricMonitor = undefined;
+      expect(MonitorStep.getValidationError(step, MonitorType.Metrics)).toBe(
+        "Metric monitor configuration is required",
       );
     });
   });

@@ -207,8 +207,9 @@ describe("the product's mount", () => {
 
     const app: string = dense("App.tsx");
 
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(app).toContain(
-      'constFormsRoutes:LazyRoutes=lazy(()=>{returnimport("./Routes/FormsRoutes");});',
+      'constFormsRoutes:LazyRoutes=lazy(()=>{returnwithLocaleArea("./Routes/FormsRoutes",()=>{returnimport("./Routes/FormsRoutes");});});',
     );
     expect(
       routesAt(
@@ -360,12 +361,13 @@ describe("the menus", () => {
       "Build",
       "Templates",
       "OnSubmit",
+      "Submissions",
+      "PublicLink",
       "Share",
       "CustomDomains",
       // Who may sign in, once only people who sign in can open it (#10249).
       "PrivateUsers",
       "SingleSign-On",
-      "Submissions",
       "Advanced",
       "DuplicateForm",
       "AuditLogs",
@@ -438,7 +440,7 @@ describe("the product menu", () => {
     expect(item).toContain("activeRoute:RouteMap[PageMap.FORMS],");
     expect(item).toContain("icon:IconProp.ClipboardDocumentList,");
     expect(item).toContain(
-      'description:t("navbar.items.formsDescription","Formsanyonecanfillinthatcreateincidentsormaintenanceevents.",),',
+      'description:t("navbar.items.formsDescription","Formsanyonecanfillinthatcreateincidents,alerts,ormaintenanceevents.",),',
     );
   });
 

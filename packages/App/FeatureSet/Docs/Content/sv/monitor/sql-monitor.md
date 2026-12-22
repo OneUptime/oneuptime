@@ -159,12 +159,11 @@ Ett värde över maximum sänks till maximum.
 
 För Microsoft SQL Server väljer du **Windows Integrated Authentication** under **Autentisering** för att öppna en betrodd anslutning med sondprocessens identitet. Formuläret döljer då **Användarnamn** och **Lösenord**, och inget av dem skickas vidare till drivrutinen. Eftersom sonden behöver en identitet som din domän litar på bör du använda en självhostad sond för det här autentiseringsläget.
 
-| Sonden körs på | Vad du ska ställa in |
-|---|---|
-| **Windows** | Kör sondtjänsten som ett domänkonto som har en skrivskyddad inloggning i SQL Server. |
-| **Linux eller macOS** | Konfigurera Kerberos för SQL Server-domänen och ge sondprocessen en giltig biljett (till exempel via en keytab). Den officiella Linux-avbildningen för sonden innehåller Microsoft ODBC Driver 18, unixODBC och Kerberos-klienten. Montera Kerberos-konfigurationen och biljettcachen i containern, gör dem läsbara för sondprocessen och ange `KRB5_CONFIG` eller `KRB5CCNAME` när de inte ligger på standardplatsen. |
+Sonden loggar in med Kerberos, som bara den officiella sondavbildningen (`oneuptime/probe`) innehåller. Den behöver:
 
-Sonden behöver en Microsoft ODBC Driver for SQL Server installerad på värden där den körs. Den officiella sondavbildningen innehåller **ODBC Driver 18**. När du kör en självhostad eller anpassad sond hittar och använder sonden automatiskt den nyaste `ODBC Driver N for SQL Server` som är registrerad på värden (till exempel Driver 17 om det är den som är installerad) — du behöver inte exakt Driver 18. För att låsa en viss drivrutin anger du miljövariabeln `SQL_SERVER_ODBC_DRIVER` på sonden till drivrutinens exakta namn (till exempel `ODBC Driver 17 for SQL Server`).
+1. **Ett konto** i din domän för sonden, med en skrivskyddad inloggning i SQL Server.
+2. **Kerberos-konfigurationen** för SQL Server-domänen. Montera den i containern som `/etc/krb5.conf`, eller ange dess plats i `KRB5_CONFIG`. Sonden måste kunna nå en domänkontrollant på port `88`.
+3. **En keytab** för det kontot. Montera den i containern, gör den läsbar för sondprocessen, som körs som användare `65532`, och ange dess sökväg i `KRB5_CLIENT_KTNAME`. Då hämtar sonden sina Kerberos-biljetter själv och förnyar dem. Om du själv sköter en biljettcache anger du i stället den i `KRB5CCNAME`.
 
 SQL Server måste ha ett lämpligt service principal name `MSSQLSvc`, klockorna på sonden och domänkontrollanten måste vara synkroniserade, och sonden måste kunna slå upp och nå SQL Server via det värdnamn som det service principal name täcker. Ge den betrodda identiteten bara de databasbehörigheter som övervakningsfrågan behöver.
 
@@ -211,7 +210,7 @@ WHERE status = 'CANCELLED'
 För att databasens lösenord aldrig ska lagras som vanlig text på monitorn skapar du en [övervakningshemlighet](/docs/monitor/monitor-secrets) och hänvisar till den från fältet Lösenord:
 
 :::steps
-1. Gå till **Monitorer → Inställningar → Hemligheter** och skapa en övervakningshemlighet.
+1. Gå till **Monitorer → Inställningar → Utgående monitorhemligheter** och skapa en övervakningshemlighet.
 2. Ge den ett namn (till exempel `dbPassword`) och ge den här monitorn åtkomst till den.
 3. Skriv `{{monitorSecrets.dbPassword}}` i monitorns fält **Lösenord**.
 :::
@@ -274,7 +273,7 @@ Databasens certifikat är självsignerat, eller så litar sonden inte på det. S
 :::
 
 :::details Integrerad Windows-autentisering misslyckas
-Sonden behöver en Microsoft ODBC Driver for SQL Server och en identitet som din domän litar på. Kör den officiella sondavbildningen eller installera drivrutinen, och kontrollera sedan inställningarna under [Integrerad Windows-autentisering](#integrerad-windows-autentisering).
+Sonden behöver den officiella sondavbildningen och en identitet som din domän litar på. Felet från kontrollen säger varför Kerberos nekade, till exempel för att sonden inte har någon biljett, eller för att domänen inte har något sådant service principal name. Kontrollera inställningarna under [Integrerad Windows-autentisering](#integrerad-windows-autentisering).
 :::
 
 ## Nästa steg

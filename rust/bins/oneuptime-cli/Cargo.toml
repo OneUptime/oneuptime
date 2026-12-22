@@ -1,0 +1,16 @@
+[package]
+name = "oneuptime-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OneUptime native Rust CLI binary (Phase 2.7, replacing packages/CLI)"
+
+[lints]
+workspace = true
+
+[dependencies]
+ou-cli.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ou-config.workspace = true

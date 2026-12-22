@@ -551,7 +551,7 @@ phase_plain_docker() {
     "Bytes are leaving the collector and the server is returning 2xx."
 
   section "troubleshoot.sh on a key OneUptime refuses"
-  as_plain "cd '$PLAIN_DIR'; sed -i \"s/^ONEUPTIME_TELEMETRY_INGESTION_KEY=.*/ONEUPTIME_TELEMETRY_INGESTION_KEY='$BAD_INGESTION_KEY'/\" .env; docker compose up -d" \
+  as_plain "cd '$PLAIN_DIR'; sed -i -E \"s/^(ONEUPTIME_(TELEMETRY_)?INGESTION_KEY)=.*/\\1='$BAD_INGESTION_KEY'/\" .env; grep -qF '$BAD_INGESTION_KEY' .env; docker compose up -d" \
     >"$PHASE_DIR/bad-key.log" 2>&1
   since="$(date +%s)"
   wait_for 140 "a batch with the bad key is refused" asked "$since" refused
@@ -562,7 +562,7 @@ phase_plain_docker() {
     "Collector reports send_failed" \
     "Exporting failed"
   holds_no_secret "$DOCTOR_LOG"
-  as_plain "cd '$PLAIN_DIR'; sed -i \"s/^ONEUPTIME_TELEMETRY_INGESTION_KEY=.*/ONEUPTIME_TELEMETRY_INGESTION_KEY='$INGESTION_KEY'/\" .env; docker compose up -d" \
+  as_plain "cd '$PLAIN_DIR'; sed -i -E \"s/^(ONEUPTIME_(TELEMETRY_)?INGESTION_KEY)=.*/\\1='$INGESTION_KEY'/\" .env; grep -qF '$INGESTION_KEY' .env; docker compose up -d" \
     >>"$PHASE_DIR/bad-key.log" 2>&1
   since="$(date +%s)"
   wait_reports "$since" 140 openstack_nova_
@@ -681,7 +681,9 @@ phase_root_docker() {
   local log="$PHASE_DIR/install.log" status=0 started since folder clouds_before
   ln -sfn "$CURRENT_RELEASE" "$WORK/served"
   folder="$(mktemp -d)"
-  started="$(date +%s)"
+  # From the next second: the last phase's collector sent its last batch as it was taken away,
+  # moments ago, and it can land in this second.
+  started="$(($(date +%s) + 1))"
   application_credential_answers "uid-65532" \
     | timeout 900 sudo bash -euo pipefail -c "umask 077; cd '$folder'; $(cat "$DOCS/install-docker.sh")" \
       >"$log" 2>&1 || status=$?
@@ -811,7 +813,9 @@ phase_without_docker() {
   HOLDER_PID=$!
 
   section "The docs' commands, as written, under a umask of 077: no to an application credential"
-  started="$(date +%s)"
+  # From the next second: the last phase's collector sent its last batch as it was taken away,
+  # moments ago, and it can land in this second.
+  started="$(($(date +%s) + 1))"
   password_answers "$HOSTILE_CLOUD_NAME" \
     | timeout 900 bash -euo pipefail -c "umask 077; cd '$folder'; $(cat "$DOCS/install-without-docker.sh")" \
       >"$log" 2>&1 || status=$?
@@ -900,7 +904,8 @@ phase_without_docker() {
   sudo systemctl start "$EXPORTER_SERVICE"
 
   section "troubleshoot.sh on a key OneUptime refuses"
-  sudo sed -i "s/^ONEUPTIME_TELEMETRY_INGESTION_KEY=.*/ONEUPTIME_TELEMETRY_INGESTION_KEY=\"$BAD_INGESTION_KEY\"/" "$DEFAULT_DIR/.env"
+  sudo sed -i -E "s/^(ONEUPTIME_(TELEMETRY_)?INGESTION_KEY)=.*/\1=\"$BAD_INGESTION_KEY\"/" "$DEFAULT_DIR/.env"
+  sudo grep -qF "$BAD_INGESTION_KEY" "$DEFAULT_DIR/.env"
   sudo systemctl restart "$AGENT_SERVICE"
   since="$(date +%s)"
   wait_for 140 "a batch with the bad key is refused" asked "$since" refused
@@ -908,7 +913,8 @@ phase_without_docker() {
   (cd "$folder" && sudo bash troubleshoot.sh) </dev/null >"$PHASE_DIR/doctor-bad-key.log" 2>&1 || status=$?
   check_equal "troubleshoot.sh exits 1" 1 "$status"
   says "$PHASE_DIR/doctor-bad-key.log" "REJECTED the token" "ROOT CAUSE: the ingestion token is rejected by OneUptime." "Exporting failed"
-  sudo sed -i "s/^ONEUPTIME_TELEMETRY_INGESTION_KEY=.*/ONEUPTIME_TELEMETRY_INGESTION_KEY=\"$INGESTION_KEY\"/" "$DEFAULT_DIR/.env"
+  sudo sed -i -E "s/^(ONEUPTIME_(TELEMETRY_)?INGESTION_KEY)=.*/\1=\"$INGESTION_KEY\"/" "$DEFAULT_DIR/.env"
+  sudo grep -qF "$INGESTION_KEY" "$DEFAULT_DIR/.env"
   sudo systemctl restart "$AGENT_SERVICE"
 
   section "troubleshoot.sh on a setting the collector refuses to start with"

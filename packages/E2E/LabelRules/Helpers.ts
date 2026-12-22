@@ -1,5 +1,5 @@
 import { APIResponse, Page, expect } from "@playwright/test";
-import { E2E_SIGNUP_PASSWORD } from "../Config";
+import { E2E_SIGNUP_PASSWORD, registerUrl } from "../Config";
 import submitSignup from "../Tests/Helpers/submitSignup";
 
 export type JSONish = Record<string, any>;
@@ -134,7 +134,7 @@ export const registerAndCreateProject: (data: {
 }): Promise<string> => {
   const unique: string = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const email: string = `label-transfer-${unique}@example.com`;
-  await data.page.goto(buildUrl("/accounts/register"));
+  await data.page.goto(registerUrl().toString());
   await data.page.getByTestId("email").fill(email);
   await data.page.getByTestId("name").fill("Label Transfer Test");
   await data.page.getByTestId("password").fill(E2E_SIGNUP_PASSWORD);
